@@ -18,10 +18,13 @@
   <!--
     功能开关。默认关闭；由本机用户级配置的 LocalPreviewFeatures 或
     local.dev.props 显式开启。接入方只需检查这两个属性。
+    两个开关互相独立：EnableEnhancedPreview 只控制扩展组件，EnableDevTooling 只控制热重载；
+    关掉其中一个不会连带另一个。
   -->
   <PropertyGroup>
     <EnableEnhancedPreview Condition="'$(EnableEnhancedPreview)' == '' and '$(LocalPreviewFeatures)' == 'true'">true</EnableEnhancedPreview>
     <EnableEnhancedPreview Condition="'$(EnableEnhancedPreview)' == ''">false</EnableEnhancedPreview>
-    <EnableDevTooling Condition="'$(EnableDevTooling)' == ''">$(EnableEnhancedPreview)</EnableDevTooling>
+    <EnableDevTooling Condition="'$(EnableDevTooling)' == '' and '$(LocalPreviewFeatures)' == 'true'">true</EnableDevTooling>
+    <EnableDevTooling Condition="'$(EnableDevTooling)' == ''">false</EnableDevTooling>
   </PropertyGroup>
 </Project>
