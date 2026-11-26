@@ -7,7 +7,8 @@ namespace Fufucode.Fui;
 internal enum FuiCompletionKind
 {
     Word,
-    Emoji
+    Emoji,
+    Slash
 }
 
 internal readonly record struct CompletionToken(int Start, int End, string Query);

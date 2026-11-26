@@ -27,12 +27,7 @@ internal sealed partial class TuiController
         if (_approvals.Count != 0) return null;
         if (_picker is not null) return _picker.View;
         if (CompletionOverlay() is { } completion) return completion;
-        var text = _composer.Text;
-        if (_job is not null || !text.StartsWith('/') || text.StartsWith("//", StringComparison.Ordinal) ||
-            text.StartsWith("/skill:", StringComparison.Ordinal) || text.Any(char.IsWhiteSpace) || FuiCommands.Get(text[1..]) is not null)
-            return null;
-        var matches = FuiCommands.All.Where(c => c.Id.StartsWith(text[1..], StringComparison.OrdinalIgnoreCase)).Select(FuiCommands.Choice).ToArray();
-        return matches.Length == 0 ? null : new("命令 · Tab 补全", "", matches, 0);
+        return null;
     }
 
     private bool WorkbenchKey(ConsoleKeyInfo key, int pageSize)

@@ -304,7 +304,8 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
         _composer.Edit(key, Math.Max(1, viewportRows - 1));
         if (_composer.Revision == revision && _composer.Cursor == cursor) return;
         _pendingCompletionRefresh = 0;
-        if (key.Key != 0 || _completion is not null) RefreshCompletionAfterEdit();
+        if (key.Key != 0 || _completion is not null || _composer.Text.StartsWith('/'))
+            RefreshCompletionAfterEdit();
         else ScheduleCompletionRefresh();
     }
 

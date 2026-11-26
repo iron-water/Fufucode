@@ -51,6 +51,16 @@ internal sealed partial class TuiController
 
     private void RefreshCompletionAfterEdit()
     {
+        if (_composer.Text.StartsWith('/') &&
+            !_composer.Text.StartsWith("//", StringComparison.Ordinal) &&
+            !_composer.Text.StartsWith("/skill:", StringComparison.Ordinal) &&
+            !_composer.Text.Any(char.IsWhiteSpace) &&
+            FuiCommands.Get(_composer.Text[1..]) is null)
+        {
+            RefreshSlashCompletion();
+            return;
+        }
+        if (_completion is { Kind: FuiCompletionKind.Slash }) CloseCompletion();
         if (_completion is { Kind: FuiCompletionKind.Word } word)
         {
             var token = WordToken();
@@ -74,6 +84,23 @@ internal sealed partial class TuiController
             RefreshEmojiCompletion();
         else if (_settings.EmojiAutocomplete == "auto")
             RefreshEmojiCompletion();
+    }
+
+    private void RefreshSlashCompletion()
+    {
+        var text = _composer.Text;
+        var matches = FuiCommands.All
+            .Where(command => command.Id.StartsWith(text[1..], StringComparison.OrdinalIgnoreCase))
+            .Select(FuiCommands.Choice)
+            .ToArray();
+        if (matches.Length == 0)
+        {
+            if (_completion is { Kind: FuiCompletionKind.Slash }) CloseCompletion();
+            return;
+        }
+        _completion = new(FuiCompletionKind.Slash, "命令 · Tab 补全", 0, text.Length,
+            text[1..], matches);
+        Dirty = true;
     }
 
     private void RefreshEmojiCompletion()
@@ -118,10 +145,20 @@ internal sealed partial class TuiController
         var completion = _completion;
         CloseCompletion();
         PrepareComposerMutation();
-        _composer.ReplaceRange(completion.Start, completion.End, choice.Value);
-        _status = completion.Kind == FuiCompletionKind.Emoji
-            ? $"已补全 {choice.Value}"
-            : $"已补全 {TerminalText.Clip(choice.Value, 36, tail: true)}";
+        if (completion.Kind == FuiCompletionKind.Slash)
+        {
+            var command = FuiCommands.Get(choice.Value)
+                ?? throw new InvalidOperationException("命令补全项不存在：" + choice.Value);
+            _composer.Replace("/" + choice.Value + (command.NeedsText ? " " : ""));
+            _status = $"已选择 /{choice.Value}";
+        }
+        else
+        {
+            _composer.ReplaceRange(completion.Start, completion.End, choice.Value);
+            _status = completion.Kind == FuiCompletionKind.Emoji
+                ? $"已补全 {choice.Value}"
+                : $"已补全 {TerminalText.Clip(choice.Value, 36, tail: true)}";
+        }
         Dirty = true;
     }
 

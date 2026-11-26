@@ -11,6 +11,7 @@ internal static class EnterProtocolTests
         EnhancedEnterParsing();
         ProfilesAndPersistence();
         IdleRouting();
+        SlashCompletionRouting();
         BusyRouting();
         KeyboardReporting();
     }
@@ -136,6 +137,29 @@ internal static class EnterProtocolTests
         encoded.Key(Parse("\x1b[13;2u"), 12, 40, 8);
         Eq("reported\n", encoded.View().Draft, "CSI-u Shift+Enter reaches the newline route");
         Eq(0, encodedSession.Sent.Count, "CSI-u Shift+Enter cannot submit");
+    }
+
+    private static void SlashCompletionRouting()
+    {
+        var session = new BusySession();
+        var ui = new TuiController(session, CancellationToken.None);
+        Type(ui, "/");
+        var first = ui.View().Overlay;
+        Require(first is { Selected: 0 } && first.Items.Count >= 2 &&
+                first.Title.Contains("Tab 补全", StringComparison.Ordinal),
+            "slash commands did not open an interactive completion overlay");
+        var slashFrame = new TerminalLayout().Arrange(ui.View(), 120, 34);
+        Require(slashFrame.Rows.Any(row => row.Text.Contains("输入搜索", StringComparison.Ordinal)) &&
+                slashFrame.Rows.Any(row => row.Text.Contains("▸ /commands", StringComparison.Ordinal)),
+            "slash completion overlay did not paint its query and selected row");
+        Press(ui, ConsoleKey.DownArrow);
+        var second = ui.View().Overlay;
+        Require(second is { Selected: 1 } && second.Items[second.Selected].Value == "help",
+            "Down did not move slash completion");
+        Press(ui, ConsoleKey.UpArrow);
+        Require(ui.View().Overlay is { Selected: 0 }, "Up did not return slash completion");
+        Press(ui, ConsoleKey.Tab);
+        Eq("/commands", ui.View().Draft, "Tab accepted the selected slash command");
     }
 
     private static void BusyRouting()

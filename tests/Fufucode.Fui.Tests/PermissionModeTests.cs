@@ -14,9 +14,13 @@ internal static class PermissionModeTests
         Check(controller.View().StatusSegments!.Single().Contains("自动批准", StringComparison.Ordinal),
             "Shift+Tab status shows the automatic approval label");
 
+        await Task.Delay(25);
+        controller.Update();
         Press(controller, Shift: true);
         await Until(() => { controller.Update(); return session.Mode == FuiPermissionModes.FullAccess; },
             () => $"status={controller.View().Status}; mode={session.Mode}; actions={string.Join(',', session.Actions)}");
+        await Task.Delay(25);
+        controller.Update();
         Press(controller, Shift: true);
         await Until(() => { controller.Update(); return session.Mode == FuiPermissionModes.RequestEdit; },
             () => $"status={controller.View().Status}; mode={session.Mode}; actions={string.Join(',', session.Actions)}");
