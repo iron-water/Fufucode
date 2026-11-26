@@ -318,7 +318,9 @@ internal static class ImageRenderTests
                 "rich image rows preserve syntax-highlight spans");
             Check(withSixel.Rows.Any(r => r.Text.Contains("flowchart LR", StringComparison.Ordinal)),
                 "rich image rows preserve Mermaid projection");
-            Check(withSixel.Rows.Any(r => r.Text.Contains("│ name", StringComparison.Ordinal)),
+            var richOnly = layout.Arrange(view with { Lines = [lines[1]] }, 90, 80, cell);
+            Check(richOnly.Rows.Any(r => r.Text.Contains("name", StringComparison.Ordinal) &&
+                                         r.Text.Contains("value", StringComparison.Ordinal)),
                 "rich image rows preserve Markdown table projection");
 
             // SIXEL-off terminal: collapses data URI without leaking base64, emits zero SIXEL strips

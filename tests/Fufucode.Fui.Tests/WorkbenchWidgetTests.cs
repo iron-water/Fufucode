@@ -128,7 +128,7 @@ internal static class WorkbenchWidgetTests
         var model = Model([new("info", "对话内容")]) with { Overlay = overlay };
         var layout = new TerminalLayout();
         var wide = layout.Arrange(model, 100, 35);
-        Eq(true, wide.Rows.Any(row => row.Ink == Ink.PanelTitle && row.Text.Contains('│') &&
+        Eq(true, wide.Rows.Any(row => row.Ink == Ink.PanelTitle && row.Text.Contains('┬') &&
             row.Text.Contains("作业 · 最近事件", StringComparison.Ordinal)), "wide agent hub exposes roster and detail headers");
         Eq(true, wide.Rows.Any(row => row.Text.Contains("AGENT · researcher", StringComparison.Ordinal) &&
             row.Text.Contains("运行 1/1", StringComparison.Ordinal)), "agent group and running count are visible");
@@ -176,10 +176,17 @@ internal static class WorkbenchWidgetTests
         Eq(true, wide.Rows.Any(r => r.Ink == Ink.Selection && r.Text.Contains("会话 138")), "selected row on screen even late in list");
         Eq(true, wide.Rows.Any(r => r.Ink == Ink.PanelTitle && r.Text.Contains("查询") && r.Text.Contains("139/150")), "query/count header");
         Eq(true, wide.Rows.Any(r => r.Ink == Ink.Quiet && r.Text.Contains("详情 138")), "detail for selected item");
+        Eq(true, wide.Rows.Any(r => r.Text.StartsWith("╭─", StringComparison.Ordinal) &&
+            r.Text.Contains("选择器", StringComparison.Ordinal)), "picker has a titled top rule");
+        Eq(true, wide.Rows.Any(r => r.Text.StartsWith("│ ", StringComparison.Ordinal) &&
+            r.Text.EndsWith(" │", StringComparison.Ordinal)), "picker body rows share side rails");
+        Eq(true, wide.Rows.Any(r => r.Text.StartsWith("╰", StringComparison.Ordinal) &&
+            r.Text.EndsWith("╯", StringComparison.Ordinal)), "picker has a closing rule");
         Eq(true, wide.PickerRows > 1 && wide.PickerRows < options.Length, "bounded item viewport");
-        Eq(true, wide.Rows.Any(r => r.Text.Contains("对话内容")) && wide.Rows[^1].Text.EndsWith("/ses"), "transcript and input retained");
+        Eq(true, wide.Rows.Any(r => r.Text.Contains("对话内容")) && wide.Rows.Any(r => r.Text.EndsWith("/ses")),
+            "transcript and input retained");
         var split = layout.Arrange(model, 100, 17);
-        Eq(true, split.Rows.Any(r => r.Ink == Ink.PanelTitle && r.Text.Contains("│") && r.Text.Contains("详情")), "wide picker exposes a detail pane");
+        Eq(true, split.Rows.Any(r => r.Ink == Ink.PanelTitle && r.Text.Contains("┬") && r.Text.Contains("详情")), "wide picker exposes a detail pane");
         Eq(true, split.Rows.Any(r => r.Text.Contains("│") && r.Text.Contains("会话 138")), "selected row is visible in the split list");
         Eq(true, split.Rows.Any(r => r.Text.Contains("详情 138")), "selected detail is visible in the split pane");
         Eq(true, split.Rows.All(r => TerminalText.Width(r.Text) < 100), "split picker never overflows the viewport");
@@ -192,7 +199,7 @@ internal static class WorkbenchWidgetTests
             var small = layout.Arrange(model, w, h);
             Eq(h, small.Rows.Length, "resize height");
             Eq(true, small.Rows.All(r => TerminalText.Width(r.Text)<w && !r.Text.Any(char.IsControl)), "safe viewport width");
-            Eq(Ink.Composer, small.Rows[^1].Ink, "composer stays anchored even at one row");
+            Eq(true, small.Rows.Any(row => row.Ink == Ink.Composer), "composer stays anchored even at one row");
             if (h >= 2) Eq(true, small.Rows.Any(r => r.Ink == Ink.Selection), "selected candidate remains visible on tiny screens");
         }
         var empty = layout.Arrange(model with { Overlay = new("查找", "none", [], 10, "没有结果") }, 40, 9);

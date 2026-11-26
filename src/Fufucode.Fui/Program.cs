@@ -37,7 +37,7 @@ internal static class Program
                     if (surface.SizeChanged) controller.InvalidateApprovalFrame();
                     for (var n = 0; n < 128 && !controller.Exiting && surface.PollKey() is { } key; n++)
                         controller.Key(key, surface.ViewportRows, surface.MaxScroll, surface.PickerRows);
-                    if (controller.Dirty || surface.SizeChanged)
+                    if (controller.Dirty || controller.NeedsAnimation || surface.SizeChanged)
                     {
                         surface.Draw(controller.View());
                         if (controller.TakeScrollTarget() is { } target)

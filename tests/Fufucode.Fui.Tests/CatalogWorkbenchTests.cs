@@ -116,7 +116,7 @@ internal static class CatalogWorkbenchTests
         var model = Model([new("info", "transcript")]) with { Overlay = picker.View };
         var layout = new TerminalLayout();
         var wide = layout.Arrange(model, 100, 35);
-        Check(wide.Rows.Any(row => row.Text.Contains("│", StringComparison.Ordinal) &&
+        Check(wide.Rows.Any(row => row.Text.Contains("┬", StringComparison.Ordinal) &&
                 row.Text.Contains("上下文 · 详情", StringComparison.Ordinal)),
             "wide context viewer did not expose a detail column");
         Check(wide.Rows.Any(row => row.Ink == Ink.Selection && row.Text.Contains("模型 · model-1", StringComparison.Ordinal)),

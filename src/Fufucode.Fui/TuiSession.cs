@@ -1,4 +1,5 @@
 using System.Threading.Channels;
+using Fufucode.Core;
 
 namespace Fufucode.Fui;
 
@@ -14,7 +15,10 @@ internal sealed record TuiView(string Project, string Session, string Model, str
     IReadOnlyList<FileAttachment>? Attachments = null, bool CompactCards = true, bool MouseWheel = true,
     string Theme = "auto", bool Hyperlinks = false, IReadOnlyList<string>? StatusSegments = null,
     string CommandKey = "Ctrl+P", Func<string, ResolvedImage?>? ResolveImage = null,
-    int SelectionStart = -1, int SelectionEnd = -1, string? EditorMode = null);
+    int SelectionStart = -1, int SelectionEnd = -1, string? EditorMode = null,
+    string ComposerShape = "box", bool ShowWelcome = true, string? ThinkingLevel = null,
+    string? ExecutionMode = null, long? ContextWindow = null, long? ContextTokens = null,
+    long? BusySinceTimestamp = null, TimeSpan? LastTurnDuration = null);
 
 internal abstract record TuiEvent
 {
@@ -92,4 +96,13 @@ internal interface IFuiStatusProvider
     string RuntimeLabel => "FUMO";
     int QueuedCount => 0;
     string? UsageSummary => null;
+    string? ThinkingLevel => null;
+    string? ExecutionMode => null;
+    long? ContextWindow => null;
+    long? ContextTokens => null;
+}
+
+internal interface IFuiProviderSession
+{
+    Task<ITuiSession> ReconnectWithEndpointAsync(CompatibleEndpoint endpoint, CancellationToken ct);
 }

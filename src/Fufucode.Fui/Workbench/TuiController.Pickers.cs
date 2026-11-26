@@ -193,6 +193,7 @@ internal sealed partial class TuiController
                 return;
             case "agents": ShowAgentDetail(choice); return;
             case "jobs": ShowJobDetail(choice); return;
+            case "connect": ConnectChoice(choice); return;
             case "context": ContextChoice(choice); return;
             case "plan" or "todo": JumpToPlan(choice); return;
             case "links":

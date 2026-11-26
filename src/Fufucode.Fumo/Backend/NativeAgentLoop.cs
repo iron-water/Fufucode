@@ -14,10 +14,10 @@ namespace Fufucode.Core.Backend;
 /// </summary>
 public sealed class NativeAgentLoop
 {
-    private readonly IPureModelClient _modelClient;
+    private IPureModelClient _modelClient;
     private readonly IPureToolDispatcher? _toolDispatcher;
     private int? _maxIterations;
-    private readonly bool _streamingEnabled;
+    private bool _streamingEnabled;
 
     /// <summary>
     /// 可选的模型调用轮次预算。null 表示由模型终态、取消、超时或外部宿主结束。
@@ -46,6 +46,16 @@ public sealed class NativeAgentLoop
         _maxIterations = maxIterations is > 0 ? maxIterations : null;
         // 只有客户端真正声明支持流式时才启用流式路径，避免对旧的 IPureModelClient 实现在运行时失败。
         _streamingEnabled = enableStreaming && modelClient is IStreamingModelClient;
+    }
+
+    /// <summary>
+    /// Replaces the endpoint client only between turns. Preserve loop limits and
+    /// counters; streaming capability follows the new client.
+    /// </summary>
+    public void SetModelClient(IPureModelClient modelClient)
+    {
+        _modelClient = modelClient ?? throw new ArgumentNullException(nameof(modelClient));
+        _streamingEnabled = modelClient is IStreamingModelClient;
     }
 
     public async Task<PureAgentTurnResult> ExecuteLoopAsync(

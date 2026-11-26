@@ -17,6 +17,8 @@ internal sealed record FuiSettings
     public bool MouseWheel { get; init; } = true;
     public string EmojiAutocomplete { get; init; } = "auto";
     public bool VimMode { get; init; }
+    public string ComposerShape { get; init; } = "box";
+    public bool ShowWelcome { get; init; } = true;
     public IReadOnlyDictionary<string, string> Keybindings { get; init; } = FuiKeyBindingCatalog.DefaultBindings;
 
     internal static FuiSettings Default { get; } = new();
@@ -146,6 +148,8 @@ internal sealed class FuiSettingsStore
         RequireOneOf(notifications, "desktopNotifications", FuiSettingCatalog.NotificationValues);
         var emoji = ReadString(root, "emojiAutocomplete", "auto");
         RequireOneOf(emoji, "emojiAutocomplete", FuiSettingCatalog.EmojiValues);
+        var composerShape = ReadString(root, "composerShape", "box");
+        RequireOneOf(composerShape, "composerShape", FuiSettingCatalog.ComposerShapeValues);
 
         var segments = new List<string>();
         if (root.TryGetProperty("statusSegments", out var segmentNode))
@@ -199,6 +203,8 @@ internal sealed class FuiSettingsStore
             MouseWheel = ReadBool(root, "mouseWheel", true),
             EmojiAutocomplete = emoji,
             VimMode = ReadBool(root, "vimMode", false),
+            ComposerShape = composerShape,
+            ShowWelcome = ReadBool(root, "showWelcome", true),
             Keybindings = normalizedKeys
         });
     }
@@ -215,6 +221,8 @@ internal sealed class FuiSettingsStore
             throw new ArgumentException($"无效通知设置：{settings.DesktopNotifications}。");
         if (!FuiSettingCatalog.EmojiValues.Contains(settings.EmojiAutocomplete, StringComparer.Ordinal))
             throw new ArgumentException($"无效 Emoji 补全设置：{settings.EmojiAutocomplete}。");
+        if (!FuiSettingCatalog.ComposerShapeValues.Contains(settings.ComposerShape, StringComparer.Ordinal))
+            throw new ArgumentException($"无效输入框样式：{settings.ComposerShape}。");
 
         var segments = new List<string>();
         foreach (var id in settings.StatusSegments)
@@ -251,6 +259,8 @@ internal sealed class FuiSettingsStore
             writer.WriteBoolean("mouseWheel", settings.MouseWheel);
             writer.WriteString("emojiAutocomplete", settings.EmojiAutocomplete);
             writer.WriteBoolean("vimMode", settings.VimMode);
+            writer.WriteString("composerShape", settings.ComposerShape);
+            writer.WriteBoolean("showWelcome", settings.ShowWelcome);
             writer.WriteStartObject("keybindings");
             foreach (var action in FuiKeyBindingCatalog.All)
             {

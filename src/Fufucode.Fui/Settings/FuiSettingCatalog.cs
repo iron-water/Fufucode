@@ -55,6 +55,7 @@ internal static class FuiSettingCatalog
     internal static readonly string[] HyperlinkValues = ["auto", "on", "off"];
     internal static readonly string[] NotificationValues = ["auto", "off", "on"];
     internal static readonly string[] EmojiValues = ["auto", "off"];
+    internal static readonly string[] ComposerShapeValues = ["box", "band", "rail", "borderless"];
 
     internal static readonly IReadOnlyList<FuiSettingDefinition> Definitions = Build();
 
@@ -106,6 +107,8 @@ internal static class FuiSettingCatalog
         "mouse-wheel" => "滚轮滚动 transcript；关闭后仍保留点击。",
         "emoji-autocomplete" => "输入已知短码时显示本地 Emoji 候选；关闭后保留原始冒号文本。",
         "vim-mode" => "启用 Insert/Normal 模式；Normal 只支持文档列出的基础动作。",
+        "composer-shape" => "输入区外框：OMP 风格圆角框、状态带、强调轨或极简无框。",
+        "show-welcome" => "空会话时显示 FUI/FUMO 欢迎标识与快捷提示。",
         "keys" => "命令面板、搜索 transcript、工具展开和思考显示的按键。",
         _ => key.StartsWith("key.", StringComparison.Ordinal)
             ? "安全动作按键；冲突和输入/审批保留键会被拒绝。"
@@ -169,6 +172,13 @@ internal static class FuiSettingCatalog
                 Options(["false", "true"], ("false", "关闭"), ("true", "开启")),
                 false, settings => settings.VimMode ? "true" : "false",
                 (settings, value) => settings with { VimMode = value == "true" }),
+            new("composer-shape", "外观", "输入框样式", FuiSettingKind.Choice,
+                Options(ComposerShapeValues, ("box", "圆角框"), ("band", "状态带"), ("rail", "强调轨"), ("borderless", "无框")),
+                false, settings => settings.ComposerShape, (settings, value) => settings with { ComposerShape = value }),
+            new("show-welcome", "外观", "欢迎标识", FuiSettingKind.Toggle,
+                Options(["true", "false"], ("true", "显示"), ("false", "隐藏")),
+                false, settings => settings.ShowWelcome ? "true" : "false",
+                (settings, value) => settings with { ShowWelcome = value == "true" }),
             new("status-segments", "状态栏", "状态分段", FuiSettingKind.MultiSelect,
                 FuiStatusSegmentCatalog.All.Select(item => new FuiSettingOption(item.Id, item.Label)).ToArray(),
                 false, settings => string.Join(',', settings.StatusSegments),
@@ -193,7 +203,8 @@ internal static class FuiSettingCatalog
 internal static class FuiStatusLine
 {
     internal sealed record Snapshot(string Project, string Model, string Runtime, int Queue,
-        int RunningSubagents, int TotalSubagents, string? Usage);
+        int RunningSubagents, int TotalSubagents, string? Usage, string? ThinkingLevel = null,
+        string? ExecutionMode = null, long? ContextWindow = null);
 
     internal static string Segments(FuiSettings settings, Snapshot snapshot)
     {
@@ -203,18 +214,24 @@ internal static class FuiStatusLine
         {
             var value = id switch
             {
-                "model" => Clip("模型 " + snapshot.Model),
-                "project" => Clip("项目 " + snapshot.Project),
-                "runtime" => "运行时 " + snapshot.Runtime,
-                "queue" => "队列 " + snapshot.Queue,
+                "model" => "⬢ " + Clip(snapshot.Model),
+                "project" => "▸ " + Clip(snapshot.Project),
+                "runtime" => snapshot.Runtime,
+                "queue" => "⇥ " + snapshot.Queue,
                 "subagents" => snapshot.TotalSubagents == 0
-                    ? "子代理 0"
-                    : $"子代理 {snapshot.RunningSubagents}/{snapshot.TotalSubagents}",
-                "usage" => string.IsNullOrWhiteSpace(snapshot.Usage) ? "用量 未知" : "用量 " + snapshot.Usage,
+                    ? "◇ 0"
+                    : $"◇ {snapshot.RunningSubagents}/{snapshot.TotalSubagents}",
+                "usage" => string.IsNullOrWhiteSpace(snapshot.Usage) ? "∑ ?" : "∑ " + snapshot.Usage,
                 _ => ""
             };
             if (value.Length != 0) values.Add(value);
         }
+        if (!string.IsNullOrWhiteSpace(snapshot.ThinkingLevel))
+            values.Insert(Math.Min(1, values.Count), "◒ " + snapshot.ThinkingLevel);
+        if (!string.IsNullOrWhiteSpace(snapshot.ExecutionMode))
+            values.Insert(Math.Min(2, values.Count), "▣ " + snapshot.ExecutionMode);
+        if (snapshot.ContextWindow is > 0)
+            values.Add("◫ " + FuiProviderSetup.CompactTokens(snapshot.ContextWindow.Value));
         return string.Join(" · ", values);
     }
 

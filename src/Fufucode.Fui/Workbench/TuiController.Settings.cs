@@ -232,7 +232,8 @@ internal sealed partial class TuiController
         if (project.Length == 0) project = _active.Project;
         var snapshot = new FuiStatusLine.Snapshot(project, _active.Model ?? "未配置",
             provider?.RuntimeLabel ?? "FUMO", provider?.QueuedCount ?? 0,
-            _agentActivity.RunningCount, _agentActivity.Jobs.Count, provider?.UsageSummary);
+            _agentActivity.RunningCount, _agentActivity.Jobs.Count, provider?.UsageSummary,
+            provider?.ThinkingLevel, provider?.ExecutionMode, provider?.ContextWindow);
         var value = FuiStatusLine.Segments(_settings, snapshot);
         return value.Length == 0 ? [] : [value];
     }

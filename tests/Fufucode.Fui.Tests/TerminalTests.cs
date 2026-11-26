@@ -324,25 +324,26 @@ internal static class TerminalTests
         var lines = Enumerable.Range(0, 14).Select(i => new TuiLine("info", $"message-{i:D2}")).ToList();
         var view = new TuiView("C:/projects/示例", "session-abc", "model-a", "生成中", lines, "中e\u0301", 3, 0, null);
         var frame = layout.Arrange(view, 80, 9);
-        Eq(6, frame.ViewportRows, "rows reserved for header/status/composer");
-        Eq(8, frame.MaxScroll, "scroll extent");
-        Eq(true, frame.Rows[1].Text.EndsWith("message-08"), "follow newest");
-        Eq(true, frame.Rows[6].Text.EndsWith("message-13"), "last visible message");
+        Eq(5, frame.ViewportRows, "rows reserved for header/status/boxed composer");
+        Eq(22, frame.MaxScroll, "scroll extent includes stable block breathing room");
+        Eq(true, frame.Rows.Skip(1).Any(row => row.Text.EndsWith("message-11")), "follow newest");
+        Eq(true, frame.Rows[5].Text.EndsWith("message-13"), "last visible message");
         Eq(true, frame.Rows[0].Text.Contains("示例") && frame.Rows[0].Text.Contains("model-a") && frame.Rows[0].Text.Contains("session-abc"), "header metadata");
         Eq(true, frame.Rows[0].Text.StartsWith("FUI ", StringComparison.Ordinal), "terminal client brand");
         Eq(7, frame.CursorColumn, "caret cell counts CJK and composer rail, not UTF-16");
         Eq("", TerminalSurface.Diff(frame, layout.Arrange(view, 80, 9), true), "idle frame writes nothing");
         var older = layout.Arrange(view with { Scroll = int.MaxValue }, 80, 9);
-        Eq(true, older.Rows[1].Text.EndsWith("message-00"), "scroll clamp at head");
+        Eq(true, older.Rows.Skip(1).Any(row => row.Text.EndsWith("message-00")), "scroll clamp at head");
         Eq(frame.Rows[^1], older.Rows[^1], "composer fixed during scrolling");
         var streaming = view with { Lines = [.. lines.Take(13), new("info", "message-13 revised")] };
         var next = layout.Arrange(streaming, 80, 9);
         var diff = TerminalSurface.Diff(frame, next, true);
-        Eq(true, diff.Contains("message-13 revised") && !diff.Contains("message-08") && !diff.Contains("\x1b[2J") && !diff.Contains("示例"), "only changed line is painted");
+        Eq(true, diff.Contains("message-13 revised") && !diff.Contains("message-09") && !diff.Contains("\x1b[2J") && !diff.Contains("示例"), "only changed line is painted");
         Eq(true, TerminalSurface.Diff(next, layout.Arrange(view, 35, 8), true).Contains("\x1b[2J"), "resize clears stale geometry");
         var approval = view with { Approval = new string('中', 240) };
         var prompt = layout.Arrange(approval, 38, 11);
-        Eq(true, prompt.Rows.Any(r => r.Ink == Ink.Approval && r.Text.StartsWith("! F2")), "approval action visible");
+        Eq(true, prompt.Rows.Any(r => r.Ink == Ink.Approval && r.Text.Contains("! F2", StringComparison.Ordinal)),
+            "approval action visible");
         Eq(true, prompt.CanApprove, "painted request details enable an explicit grant");
         Eq(false, layout.Arrange(approval, 80, 2).CanApprove, "keys alone cannot arm a grant");
         Eq(false, layout.Arrange(approval, 7, 20).CanApprove, "clipped action keys cannot arm a grant");
@@ -389,6 +390,10 @@ internal static class TerminalTests
         var frame = layout.Arrange(view, 80, 24);
         Eq(true, frame.Rows.Any(r => r.Ink == Ink.User && r.Text.Contains("用户中")), "user card keeps Chinese/emoji text");
         Eq(true, frame.Rows.Any(r => r.Ink == Ink.Assistant && r.Text.Contains("正文")), "assistant card keeps markdown body style");
+        Eq(true, frame.Rows.Any(r => r.Text.StartsWith("▌ 你", StringComparison.Ordinal)),
+            "user content uses the OMP-style accent band");
+        Eq(true, frame.Rows.Any(r => r.Text.StartsWith("◆ FUMO", StringComparison.Ordinal)),
+            "assistant content uses a role marker instead of a full frame");
         Eq(true, frame.Rows.Any(r => r.Ink == Ink.Thinking && r.Text.StartsWith("┆", StringComparison.Ordinal)), "thinking uses a quiet rail");
         Eq(true, frame.Rows.Any(r => r.Ink == Ink.Tool && r.Text.Contains("工具") && r.Text.Contains("read") && r.Text.Contains("完成")),
             "tool card exposes name, status and argument summary");
@@ -426,9 +431,78 @@ internal static class TerminalTests
 
         var scrolled = layout.Arrange(view with { Scroll = int.MaxValue }, 80, 24);
         Eq(frame.Rows[^1], scrolled.Rows[^1], "composer remains fixed while scrolling cards");
-        Eq(true, scrolled.Rows.Any(r => r.Ink == Ink.Status && r.Text.StartsWith("├", StringComparison.Ordinal)),
-            "status uses the shared chrome rail");
-        Eq(true, scrolled.Rows[^1].Text.Contains("│ › ", StringComparison.Ordinal), "composer uses the shared chrome rail");
+        Eq(true, scrolled.Rows.Any(r => r.Ink == Ink.Status && r.Text.StartsWith("╭─", StringComparison.Ordinal)),
+            "status is embedded in the boxed composer top rail");
+        Eq(true, scrolled.Rows[^2].Text.Contains("│ › ", StringComparison.Ordinal), "composer uses the boxed input rail");
+        Eq(true, scrolled.Rows[^1].Text.StartsWith("╰", StringComparison.Ordinal), "composer has a closing border");
+
+        var rhythm = layout.Arrange(view with
+        {
+            Lines = [new("user", "问题"), new("assistant", "回答")],
+            Draft = "",
+            Cursor = 0
+        }, 80, 20);
+        var userRow = Array.FindIndex(rhythm.Rows, row => row.Text.StartsWith("▌ 你", StringComparison.Ordinal));
+        var assistantRow = Array.FindIndex(rhythm.Rows, row => row.Text.StartsWith("◆ FUMO", StringComparison.Ordinal));
+        Eq(true, userRow >= 0 && assistantRow > userRow, "role bands preserve transcript order");
+        Eq(true, rhythm.Rows[assistantRow - 1].Text.Trim().Length == 0, "turns are separated by breathing room");
+
+        var empty = view with { Lines = [], Draft = "", Cursor = 0, ShowWelcome = false };
+        var boxes = new[]
+        {
+            (Shape: "box", Status: "╭─", Prompt: "│ › ", Bottom: true),
+            (Shape: "band", Status: "▌", Prompt: "▌ › ", Bottom: false),
+            (Shape: "rail", Status: "▏", Prompt: "▎ › ", Bottom: false),
+            (Shape: "borderless", Status: "  ", Prompt: "❯ ", Bottom: false)
+        };
+        foreach (var item in boxes)
+        {
+            var shaped = layout.Arrange(empty with { ComposerShape = item.Shape }, 72, 16);
+            Eq(true, shaped.Rows.Any(row => row.Ink == Ink.Status && row.Text.StartsWith(item.Status, StringComparison.Ordinal)),
+                $"{item.Shape} status rail");
+            Eq(true, shaped.Rows.Any(row => row.Ink == Ink.Composer && row.Text.Contains(item.Prompt, StringComparison.Ordinal)),
+                $"{item.Shape} composer rail");
+            Eq(item.Bottom, shaped.Rows[^1].Text.StartsWith("╰", StringComparison.Ordinal),
+                $"{item.Shape} closing rule only when the composer is boxed");
+            Eq(true, shaped.Rows.Any(row => row.Text.Contains("Enter 发送", StringComparison.Ordinal)),
+                $"{item.Shape} exposes an actionable submit hint");
+            Eq("", TerminalSurface.Diff(shaped, layout.Arrange(empty with { ComposerShape = item.Shape }, 72, 16), true),
+                $"{item.Shape} idle frame is stable");
+        }
+
+        var streaming = layout.Arrange(view with
+        {
+            Lines = [new("assistant", "LIVE")],
+            Draft = "",
+            Cursor = 0,
+            Status = "生成中",
+            Busy = true,
+            BusySinceTimestamp = Environment.TickCount64
+        }, 80, 18);
+        Eq(true, streaming.Rows.Any(row => row.Text.Contains("◆ FUMO · 生成中", StringComparison.Ordinal)),
+            "live assistant identifies the active turn");
+        Eq(true, streaming.Rows.Any(row => row.Ink == Ink.Status && row.Text.Contains("生成中", StringComparison.Ordinal)),
+            "live status remains visible");
+        var settled = layout.Arrange(view with
+        {
+            Lines = [new("assistant", "LIVE")],
+            Draft = "",
+            Cursor = 0,
+            Busy = false
+        }, 80, 18);
+        var liveDiff = TerminalSurface.Diff(streaming, settled, true);
+        Eq(true, liveDiff.Contains("◆ FUMO") && !liveDiff.Contains("\x1b[2J"),
+            "finishing a turn repaints only the affected hierarchy");
+        Eq(true, layout.Arrange(view with { Status = "失败" }, 80, 18).Rows.Any(row =>
+                row.Ink == Ink.Status && row.Text.Contains("× 失败", StringComparison.Ordinal)),
+            "failed turns use a distinct terminal state");
+        Eq(true, layout.Arrange(view with
+            {
+                Status = "已完成",
+                LastTurnDuration = TimeSpan.FromSeconds(1.2)
+            }, 80, 18).Rows.Any(row =>
+                row.Ink == Ink.Status && row.Text.Contains("● 已完成 1.2s", StringComparison.Ordinal)),
+            "completed status keeps the measured turn duration");
 
         var approval = view with { Approval = "是否允许执行工具 read？\n{\"path\":\"src/中文.cs\"}" };
         var titleOnly = layout.Arrange(approval, 66, 6);
@@ -436,9 +510,40 @@ internal static class TerminalTests
         Eq(true, titleOnly.Rows.Any(r => r.Ink == Ink.Approval && r.Text.Contains("read")), "approval shows the tool name");
         var armed = layout.Arrange(approval, 66, 7);
         Eq(true, armed.CanApprove, "approval arms only after the argument row is painted");
-        Eq(true, armed.Rows.Any(r => r.Ink == Ink.Approval && r.Text.StartsWith("! F2", StringComparison.Ordinal)),
+        Eq(true, armed.Rows.Any(r => r.Ink == Ink.Approval && r.Text.Contains("! F2", StringComparison.Ordinal)),
             "approval keeps the explicit allow key");
-        Eq(true, armed.Rows[^1].Ink == Ink.Composer, "approval leaves the composer anchored");
+        Eq(true, armed.Rows.Any(row => row.Ink == Ink.Composer), "approval leaves the composer anchored");
+        Eq(true, armed.Rows.Any(row => row.Ink == Ink.Status && row.Text.Contains("! 等待许可", StringComparison.Ordinal)),
+            "approval changes the persistent state row");
+        var duplicate = "是否允许执行工具 write_file？\n{\"path\":\"review.txt\"}";
+        var focused = layout.Arrange(view with
+        {
+            Lines = [new("approval", duplicate)],
+            Approval = duplicate
+        }, 80, 20);
+        Eq(1, focused.Rows.Count(row => row.Text.Contains("是否允许执行工具 write_file", StringComparison.Ordinal)),
+            "the active approval owns its request row instead of duplicating it in the transcript");
+
+        var welcome = layout.Arrange(view with { Lines = [], ShowWelcome = true }, 80, 24);
+        Eq(true, welcome.Rows.Any(row => row.Text.Contains("███████╗", StringComparison.Ordinal)) &&
+                welcome.Rows.Any(row => row.Text.Trim() == "FUMO"),
+            "empty session renders the FUI welcome lockup");
+        var quiet = layout.Arrange(view with { Lines = [], ShowWelcome = false }, 80, 24);
+        Eq(false, quiet.Rows.Any(row => row.Text.Trim() == "FUMO"),
+            "welcome lockup can be disabled");
+        var longHeader = layout.Arrange(view with
+        {
+            Project = "C:/very/long/source/layout/project-name",
+            Model = "model-right",
+            Lines = [],
+            Draft = "",
+            Cursor = 0
+        }, 80, 18);
+        Eq(true, longHeader.Rows[0].Text.StartsWith("FUI  ◆  ▸ project-name", StringComparison.Ordinal) &&
+                longHeader.Rows[0].Text.EndsWith("model-right", StringComparison.Ordinal),
+            "header keeps a readable project identity and pins the model right");
+        Eq(false, longHeader.Rows[0].Text.Contains("C:/very/long/source/layout", StringComparison.Ordinal),
+            "header does not spend the row on an unusable clipped absolute path");
     }
 
     private static ConsoleKeyInfo Key(ConsoleKey key, bool control = false, bool shift = false, bool alt = false) =>

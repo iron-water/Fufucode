@@ -47,6 +47,7 @@ public sealed class NativeCSharpChatSession : IChatSession, IQueuedChatSession, 
     private readonly string? _persistFilePath;
     /// <summary>由本会话独占、需要随会话释放的资源（原生模型客户端及其 HttpClient）。</summary>
     private IDisposable? _ownedResource;
+    private readonly List<IDisposable> _retiredResources = [];
 
     public bool SupportsExecutionModes => true;
     public string ExecutionMode { get; private set; } = "manual";
@@ -214,6 +215,42 @@ public sealed class NativeCSharpChatSession : IChatSession, IQueuedChatSession, 
         {
             _modelId = modelId;
         }
+    }
+
+    /// <summary>
+    /// Replaces the HTTP/protocol client without releasing the session lease or
+    /// rebuilding history. The caller resolves credentials and owns the new client
+    /// until this method succeeds; retired clients remain alive until session close
+    /// because optional subagent runtimes may still hold the previous client.
+    /// </summary>
+    public async Task ReplaceModelClientAsync(
+        IPureModelClient modelClient,
+        string modelId,
+        Func<string?, CancellationToken, Task<long?>>? contextLengthResolver,
+        bool supportsImages,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(modelClient);
+        ArgumentException.ThrowIfNullOrWhiteSpace(modelId);
+        if (_engine is not PureCSharpAgentEngine engine)
+            throw new InvalidOperationException("当前 FUMO 引擎不支持热切换模型端点。");
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_activity != SessionActivity.Idle)
+                throw new InvalidOperationException("会话仍在运行；不能切换模型端点。");
+        }
+
+        await engine.UpdateModelClientAsync(modelClient, cancellationToken).ConfigureAwait(false);
+        lock (_gate)
+        {
+            _modelId = modelId;
+            _supportsImages = supportsImages;
+        }
+        engine.ContextLengthResolver = contextLengthResolver;
+        var retired = Interlocked.Exchange(ref _ownedResource, modelClient as IDisposable);
+        if (retired is not null) lock (_gate) _retiredResources.Add(retired);
+        PersistHistory();
     }
 
     private volatile string _thinkingLevel = "off";
@@ -948,6 +985,13 @@ public sealed class NativeCSharpChatSession : IChatSession, IQueuedChatSession, 
         // 回合已结束再释放模型客户端，避免关闭请求中途拆掉仍被使用的连接池。
         var owned = Interlocked.Exchange(ref _ownedResource, null);
         owned?.Dispose();
+        List<IDisposable> retired;
+        lock (_gate)
+        {
+            retired = [.. _retiredResources];
+            _retiredResources.Clear();
+        }
+        foreach (var resource in retired) resource.Dispose();
     }
 
     /// <summary>每个模型轮次独立建消息，工具调用通过轮次内索引关联，执行结果通过真实调用 ID 关联。</summary>

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text;
 using Fufucode.App.Abstractions;
 
@@ -34,6 +35,8 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
     private bool _canApprove, _approvalFocusChanged, _stopping;
     private string _status = "就绪";
     private bool _busy;
+    private long? _busySince;
+    private TimeSpan? _lastTurnDuration;
     private int _scroll;
     private sealed record Submission(Task Acknowledged, long DraftRevision, FileAttachment[] Files);
     private Submission? _send;
@@ -42,6 +45,7 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
 
     public bool Dirty { get; private set; } = true;
     public bool Exiting { get; private set; }
+    public bool NeedsAnimation => _busy;
 
     private static string?[] HistorySources(ITuiSession session)
     {
@@ -51,12 +55,19 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
             .ToArray();
     }
 
-    public TuiView View() => new(_active.Project, _active.Id, _active.Model ?? "未配置模型", StatusText, _lines,
+    public TuiView View()
+    {
+        var statusProvider = _active as IFuiStatusProvider;
+        return new(_active.Project, _active.Id, _active.Model ?? "未配置模型", StatusText, _lines,
         _composer.Text, _composer.Cursor, _scroll, _approvals.FirstOrDefault()?.Text,
         _busy, Overlay(), _expandTools, _showThinking,
         _attachments.Count == 0 ? null : [.. _attachments], _settings.CompactCards, _settings.MouseWheel,
         _settings.Theme, FuiTerminalDetector.HyperlinksEnabled(_settings, _terminal), StatusSegments(), CommandKeyHint,
-        ResolveProjectImage, _composer.SelectionStart, _composer.SelectionEnd, _composer.ModeLabel);
+        ResolveProjectImage, _composer.SelectionStart, _composer.SelectionEnd, _composer.ModeLabel,
+        _settings.ComposerShape, _settings.ShowWelcome, statusProvider?.ThinkingLevel,
+        statusProvider?.ExecutionMode ?? (_active as IFuiPlanSession)?.ExecutionMode,
+        statusProvider?.ContextWindow, statusProvider?.ContextTokens, _busySince, _lastTurnDuration);
+    }
 
     private static Composer ConfiguredComposer(FuiSettings settings)
     {
@@ -100,6 +111,16 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
             {
                 case TuiEvent.Message m: Message(m); break;
                 case TuiEvent.Status s:
+                    if (s.Busy)
+                    {
+                        _busySince ??= Stopwatch.GetTimestamp();
+                    }
+                    else
+                    {
+                        if (_busy && _busySince is { } started)
+                            _lastTurnDuration = Stopwatch.GetElapsedTime(started);
+                        _busySince = null;
+                    }
                     (_status, _busy) = (s.Text, s.Busy);
                     if (!s.Busy) _stopping = false;
                     else if (_job?.Id == "send-files") _job.Lifetime.Cancel();
@@ -204,6 +225,11 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
         }
         // The terminal still shows the old approval until the next frame. Its Enter/Esc cannot operate the draft.
         if (_approvalFocusChanged) return;
+        if (key.Key == ConsoleKey.Escape && _picker is null && _providerSetup is not null)
+        {
+            CancelProviderSetup();
+            return;
+        }
         if (_keyCaptureAction is not null)
         {
             CaptureKey(key);
@@ -375,6 +401,11 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
     private void Submit()
     {
         var text = _composer.Text;
+        if (_providerSetup is not null)
+        {
+            SubmitProviderSetup(text);
+            return;
+        }
         if (string.IsNullOrWhiteSpace(text) && !_attachments.Any(file => file.MimeType is not null)) return;
         if (text.StartsWith('/'))
         {
@@ -416,6 +447,7 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
     {
         _scroll = 0;
         _busy = true;
+        _busySince ??= Stopwatch.GetTimestamp();
         _status = "发送中";
         var acknowledged = Invoke(() => prompt.Images.Count == 0
             ? _active.SendAsync(prompt.Text, token)

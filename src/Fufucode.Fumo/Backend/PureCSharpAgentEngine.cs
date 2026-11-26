@@ -44,7 +44,7 @@ public sealed class PureCSharpAgentEngine : IObservablePureCSharpAgentEngine
     /// <summary>每轮模型请求之前读取的插队纠偏消息；null 表示不支持 Steer。</summary>
     public Func<string?>? TakeSteering { get; set; }
 
-    private readonly IPureModelClient _modelClient;
+    private IPureModelClient _modelClient;
     private readonly NativeAgentLoop _loop;
     private readonly List<PureAgentMessage> _history = new();
     private readonly object _gate = new();
@@ -98,6 +98,33 @@ public sealed class PureCSharpAgentEngine : IObservablePureCSharpAgentEngine
         {
             return new PureAgentState(_modelId, _history.Count, _isRunning, _history.ToArray());
         }
+    }
+
+    /// <summary>
+    /// Hot-swaps the model endpoint for an idle session. History, tools, approval
+    /// gates and compaction state remain owned by this engine; token accounting is
+    /// reset because the new model has a different context window and pricing.
+    /// </summary>
+    public async Task UpdateModelClientAsync(IPureModelClient modelClient,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(modelClient);
+        await _turnGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            lock (_gate)
+            {
+                if (_isRunning) throw new InvalidOperationException("运行中的回合不能切换模型端点。");
+                _modelClient = modelClient;
+                _loop.SetModelClient(modelClient);
+                _lastPromptTokens = 0;
+                _resolvedContextTokens = null;
+                _resolvedContextModel = null;
+                _contextResolved = false;
+                _compactionDeferred = false;
+            }
+        }
+        finally { _turnGate.Release(); }
     }
 
     public void Reset()

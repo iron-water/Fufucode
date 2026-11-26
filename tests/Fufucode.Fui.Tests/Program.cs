@@ -30,6 +30,10 @@ try
     Console.WriteLine("PASS runtime: FUMO session integration");
     await WorkbenchSessionTests.RunAsync();
     Console.WriteLine("PASS workbench sessions: native actions, model selection, branching and export");
+    await ProviderSetupTests.RunAsync();
+    Console.WriteLine("PASS provider setup: Magpie gateway and three-protocol manual flow");
+    await ProviderRuntimeTests.RunAsync();
+    Console.WriteLine("PASS provider runtime: same-lease endpoint hot swap reaches the replacement API");
     await TranscriptWorkbenchTests.RunAsync();
     Console.WriteLine("PASS transcript workbench: outline, search, jump, streaming, copy, filters, info, retry and large lists");
     await CatalogWorkbenchTests.RunAsync();

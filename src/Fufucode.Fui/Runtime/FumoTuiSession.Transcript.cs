@@ -54,6 +54,7 @@ internal sealed partial class FumoTuiSession
                 if (model?.ContextLength is > 0)
                 {
                     contextWindow = model.ContextLength;
+                    _statusContextWindow = model.ContextLength.Value;
                     contextWindowSource = "端点模型目录";
                 }
                 else

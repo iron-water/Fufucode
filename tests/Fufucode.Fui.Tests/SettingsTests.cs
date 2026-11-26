@@ -39,6 +39,8 @@ internal static class SettingsTests
                 MouseWheel = false,
                 EmojiAutocomplete = "off",
                 VimMode = true,
+                ComposerShape = "rail",
+                ShowWelcome = false,
                 Keybindings = new Dictionary<string, string>(settings.Keybindings, StringComparer.Ordinal)
                 {
                     [FuiKeyBindingCatalog.Commands] = "ctrl+g"
@@ -61,11 +63,16 @@ internal static class SettingsTests
             Eq(false, second.Current.MouseWheel, "mouse wheel persisted");
             Eq("off", second.Current.EmojiAutocomplete, "emoji completion setting persisted");
             Eq(true, second.Current.VimMode, "Vim mode persisted");
+            Eq("rail", second.Current.ComposerShape, "composer shape persisted");
+            Eq(false, second.Current.ShowWelcome, "welcome visibility persisted");
             Eq("ctrl+g", second.Current.Keybindings[FuiKeyBindingCatalog.Commands], "key binding persisted");
 
             using var document = JsonDocument.Parse(File.ReadAllText(path));
             Eq(JsonValueKind.Object, document.RootElement.ValueKind, "settings JSON root");
             Eq("light", document.RootElement.GetProperty("theme").GetString(), "JSON field names are stable");
+            Eq("rail", document.RootElement.GetProperty("composerShape").GetString(),
+                "composer shape JSON field");
+            Eq(false, document.RootElement.GetProperty("showWelcome").GetBoolean(), "welcome JSON field");
             Eq("ctrl+g", document.RootElement.GetProperty("keybindings")
                 .GetProperty(FuiKeyBindingCatalog.Commands).GetString(), "keybinding JSON shape");
         }
@@ -175,14 +182,25 @@ internal static class SettingsTests
             Key(ui, ConsoleKey.Enter);
             Eq(false, store.Current.MouseWheel, "mouse wheel setting persists");
             Eq(false, ui.View().MouseWheel, "mouse wheel setting reaches the view");
+            Key(ui, ConsoleKey.U, ctrl: true);
+            Type(ui, "输入框");
+            Key(ui, ConsoleKey.Enter);
+            Eq("band", store.Current.ComposerShape, "composer shape setting persists");
+            Eq("band", ui.View().ComposerShape, "composer shape reaches the view");
+            Key(ui, ConsoleKey.U, ctrl: true);
+            Type(ui, "欢迎");
+            Key(ui, ConsoleKey.Enter);
+            Eq(false, store.Current.ShowWelcome, "welcome visibility toggles through settings");
+            Eq(false, ui.View().ShowWelcome, "welcome visibility reaches the view");
             ui.Mouse(new MouseEvent(64, 0, 0, false, MouseWheel.Up, false, false), 24, 100, 12, MouseHit.None);
             Eq(0, ui.View().Scroll, "disabled mouse wheel cannot scroll through the direct route");
             var plain = new TerminalLayout().Arrange(ui.View() with
             {
                 Lines = [new("user", "hello")]
             }, 80, 12);
-            Require(!plain.Rows.Any(row => row.Text.StartsWith("╭─", StringComparison.Ordinal)),
-                "disabled cards render without card frames");
+            Require(!plain.Rows.Any(row => row.Text.StartsWith("▌ 你", StringComparison.Ordinal) ||
+                                           row.Text.StartsWith("◆ FUMO", StringComparison.Ordinal)),
+                "disabled cards render messages without role bands");
         }
         finally { root.Delete(true); }
     }
@@ -191,9 +209,9 @@ internal static class SettingsTests
     {
         var settings = FuiSettings.Default with { StatusSegments = ["model", "project", "usage"] };
         var rendered = FuiStatusLine.Segments(settings, new("fui", "model-a", "FUMO", 2, 1, 3, "17/4"));
-        Eq("模型 model-a · 项目 fui · 用量 17/4", rendered, "status segment registry render");
-        Require(!rendered.Contains("队列", StringComparison.Ordinal) &&
-                !rendered.Contains("子代理", StringComparison.Ordinal),
+        Eq("⬢ model-a · ▸ fui · ∑ 17/4", rendered, "status segment registry render");
+        Require(!rendered.Contains("⇥", StringComparison.Ordinal) &&
+                !rendered.Contains("◇", StringComparison.Ordinal),
             "disabled status segments are absent");
 
         settings = FuiStatusSegmentCatalog.Toggle(settings, "queue");
@@ -203,10 +221,10 @@ internal static class SettingsTests
 
         var all = FuiSettings.Default;
         var text = FuiStatusLine.Segments(all, new("fui", "m", "FUMO", 1, 2, 3, null));
-        Require(text.Contains("运行时 FUMO", StringComparison.Ordinal) &&
-                text.Contains("队列 1", StringComparison.Ordinal) &&
-                text.Contains("子代理 2/3", StringComparison.Ordinal) &&
-                text.Contains("用量 未知", StringComparison.Ordinal),
+        Require(text.Contains("FUMO", StringComparison.Ordinal) &&
+                text.Contains("⇥ 1", StringComparison.Ordinal) &&
+                text.Contains("◇ 2/3", StringComparison.Ordinal) &&
+                text.Contains("∑ ?", StringComparison.Ordinal),
             "all configured status segments are represented honestly");
 
         var root = NewRoot();
@@ -217,9 +235,9 @@ internal static class SettingsTests
             var session = new Session { Queue = 2, Usage = "9/3" };
             var ui = new TuiController(session, CancellationToken.None, root.FullName, store);
             var line = string.Join(" · ", ui.View().StatusSegments ?? []);
-            Require(line.Contains("模型 loopback", StringComparison.Ordinal) &&
-                    line.Contains("队列 2", StringComparison.Ordinal) &&
-                    !line.Contains("运行时", StringComparison.Ordinal),
+            Require(line.Contains("⬢ loopback", StringComparison.Ordinal) &&
+                    line.Contains("⇥ 2", StringComparison.Ordinal) &&
+                    !line.Contains("FUMO", StringComparison.Ordinal),
                 "controller status line follows persisted selection");
         }
         finally { root.Delete(true); }

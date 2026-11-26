@@ -174,7 +174,7 @@ internal sealed partial class FumoTuiSession
         RequireSuccess(response);
         if (response.Data is not { ValueKind: JsonValueKind.Object } data || !data.TryGetProperty("models", out var models) || models.ValueKind != JsonValueKind.Array)
             throw new InvalidDataException("端点未返回模型目录。");
-        return models.EnumerateArray().Select(row =>
+        var parsed = models.EnumerateArray().Select(row =>
         {
             var id = row.GetProperty("id").GetString() ?? throw new InvalidDataException("端点目录包含无 ID 的模型。");
             var name = row.TryGetProperty("name", out var label) && label.ValueKind == JsonValueKind.String ? label.GetString() : null;
@@ -186,6 +186,9 @@ internal sealed partial class FumoTuiSession
                     : null;
             return new CatalogModel(id, name ?? id, levels, contextLength);
         }).ToArray();
+        var current = parsed.FirstOrDefault(item => string.Equals(item.Id, Model, StringComparison.OrdinalIgnoreCase));
+        if (current?.ContextLength is > 0) _statusContextWindow = current.ContextLength.Value;
+        return parsed;
     }
 
     private async Task<IReadOnlyList<FuiChoice>> ThinkingChoicesAsync(CancellationToken ct)

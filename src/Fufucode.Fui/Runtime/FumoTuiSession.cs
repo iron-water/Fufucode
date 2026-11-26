@@ -10,7 +10,7 @@ namespace Fufucode.Fui;
 
 /// <summary>Owns one actual FUMO lease. No subprocess or external-backend selection path.</summary>
 internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession, IChatAttachments,
-    IFuiPlanSession, IFuiSessionInspector, IFuiStatusProvider, IFuiRuntimeCatalogSource
+    IFuiPlanSession, IFuiSessionInspector, IFuiStatusProvider, IFuiRuntimeCatalogSource, IFuiProviderSession
 {
     private readonly PersistentSession _session;
     private readonly FumoProjectRuntime _project;
@@ -27,6 +27,8 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
     private Task _settling = Task.CompletedTask;
     private bool _closing;
     private long _turnRevision;
+    private long _statusContextWindow = -1;
+    private long _statusContextTokens = -1;
     // Reserves an accepted prompt before the native worker announces ActivityChanged.
     private volatile bool _workerPending;
 
@@ -63,6 +65,9 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
     public string? Model => _session.Chat.CurrentModel;
     public string? CurrentPlanSnippet => (_session.Chat as NativeCSharpChatSession)?.CurrentPlanSnippet;
     public string ExecutionMode => (_session.Chat as IExecutionModeSession)?.ExecutionMode ?? "unknown";
+    public string? ThinkingLevel => (_session.Chat as NativeCSharpChatSession)?.ThinkingLevel;
+    public long? ContextWindow => _statusContextWindow > 0 ? _statusContextWindow : null;
+    public long? ContextTokens => _statusContextTokens >= 0 ? _statusContextTokens : null;
     public string RuntimeLabel => "FUMO";
     public int QueuedCount => _session.Chat.QueuedCount;
     public string? UsageSummary

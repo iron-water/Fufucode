@@ -21,6 +21,7 @@ internal static class FuiCommands
         new("export", "导出 Markdown", "会话", CommandKind.Session, "[文件]"), new("session", "当前会话", "会话"),
         new("info", "会话详情", "会话"),
         new("model", "切换模型", "模型", CommandKind.Session, "[模型 ID]", Picker: true),
+        new("connect", "连接模型提供商", "模型", Argument: "[magpie|preset|URL]", Picker: true),
         new("thinking", "思考等级", "模型", CommandKind.Session, "[等级]", Picker: true),
         new("usage", "查看用量", "模型", CommandKind.Session),
         new("skills", "选择本会话技能", "模型", CommandKind.Session, Picker: true),

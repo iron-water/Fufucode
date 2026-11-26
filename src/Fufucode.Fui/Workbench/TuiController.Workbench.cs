@@ -23,7 +23,8 @@ internal sealed partial class TuiController
         FuiCopyCatalog? Copy = null, FuiTranscriptCatalog? Transcript = null,
         IReadOnlyList<TuiImage>? Images = null,
         string? Message = null, string? Footer = null, FuiOverlayKind PanelKind = FuiOverlayKind.Picker,
-        FuiRuntimeCatalog? Runtime = null);
+        FuiRuntimeCatalog? Runtime = null,
+        IReadOnlyList<FuiProviderModel>? ProviderModels = null);
     private sealed record Job(string Id, Task<Result> Task, CancellationTokenSource Lifetime, bool Cancellable)
     {
         public bool PreemptedByApproval { get; set; }
@@ -99,6 +100,8 @@ internal sealed partial class TuiController
                 SwitchTo(replacement);
             }
             if (done.Lifetime.IsCancellationRequested) return;
+            if (result.ProviderModels is { } providerModels && _providerSetup is { } setup)
+                setup.Models = providerModels;
             if (result.Runtime is { } runtime)
             {
                 _runtimeCatalog = runtime;
@@ -284,6 +287,7 @@ internal sealed partial class TuiController
             case "doctor": Doctor(); break;
             case "keys": OpenKeys(); break;
             case "session": Info($"FUMO · {_active.Id}\n{_active.Project}\n{_active.Model ?? "未配置模型"}"); break;
+            case "connect": Connect(argument); break;
             case "context": Context(); break;
             case "capabilities": Capabilities(); break;
             case "extensions": Extensions(); break;

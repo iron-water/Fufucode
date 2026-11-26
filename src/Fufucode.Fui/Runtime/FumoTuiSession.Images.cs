@@ -8,8 +8,8 @@ internal sealed partial class FumoTuiSession
 {
     // Core's native bit follows the model configured on open, even after /model or restoring a different model.
     // Look up the actual model at the endpoint this chat's native HTTP client was constructed with.
-    private readonly CompatibleEndpoint? _imageEndpoint;
-    private readonly string? _nativeProbeModel;
+    private CompatibleEndpoint? _imageEndpoint;
+    private string? _nativeProbeModel;
     private string? _imageModel;
     private Task<bool?>? _imageProbe;
     private DateTimeOffset _imageProbeTime;
