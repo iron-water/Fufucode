@@ -7,4 +7,14 @@
                 Condition="'%(Analyzer.Filename)' == 'AvaloniaUI.DiagnosticsSupport.HotReload.Generator'" />
     </ItemGroup>
   </Target>
+
+  <!--
+    宿主不裁剪是硬约束，不是可调参数：插件在构建之后才安装，裁剪器看不到它们，裁掉的框架成员会让插件在运行期失败
+    （实测故障记录在 Fufucode.App.csproj）。桌面端与 CLI 共用一份运行时，两者都禁止裁剪；
+    这样打包只能承担体积代价，不能反过来破坏插件。FUI 是独立单文件进程，不受此约束。
+  -->
+  <Target Name="RejectTrimmedPluginHost" BeforeTargets="PrepareForPublish"
+          Condition="'$(PublishTrimmed)' == 'true' and ('$(MSBuildProjectName)' == 'Fufucode.App' or '$(MSBuildProjectName)' == 'Fufucode.Cli')">
+    <Error Text="$(MSBuildProjectName) 加载运行期安装的插件，不能裁剪发布（PublishTrimmed=true）。" />
+  </Target>
 </Project>

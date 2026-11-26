@@ -17,10 +17,10 @@
   </PropertyGroup>
 
   <!--
-    本地/发布的可执行启动速度：非裁剪 Release 默认 ReadyToRun，把启动路径的 IL 预编译为原生代码。
-    裁剪包在下面显式关闭（体积优先），需要时用 -p:PublishReadyToRun=true 覆盖。
+    本地/发布的可执行启动速度：Release 默认 ReadyToRun，把启动路径的 IL 预编译为原生代码。
+    宿主禁止裁剪（Directory.Build.targets 的 RejectTrimmedPluginHost），因此不再区分裁剪包。
   -->
-  <PropertyGroup Condition="'$(Configuration)' == 'Release' and '$(PublishTrimmed)' != 'true'">
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
     <PublishReadyToRun>true</PublishReadyToRun>
   </PropertyGroup>
 
