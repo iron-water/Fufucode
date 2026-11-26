@@ -1,7 +1,10 @@
 using System.Runtime.CompilerServices;
 
 // 定向测试使用宿主内部接缝（例如终端测试注入点）。插件只经 Fufucode.App.PluginUi 契约访问宿主，
-// 不使用 InternalsVisibleTo；可选插件在运行时动态加载，App 不静态引用插件程序集。
+// 不再编译期引用 Fufucode.App；可选插件在运行时动态加载，App 不静态引用插件程序集。
+// 仅为兼容按旧版 Fufucode.App 编译、已装在用户数据根里的终端插件二进制（其中直接调用 SkinDialog）。
+// 新的终端插件源码只引用 PluginUi，编译期已无法访问宿主内部类型；旧版本淘汰后删除此行。
+[assembly: InternalsVisibleTo("Fufucode.Plugins.Terminal")]
 [assembly: InternalsVisibleTo("Fufucode.App.Settings.Tests")]
 [assembly: InternalsVisibleTo("Fufucode.App.Terminal.Tests")]
 
