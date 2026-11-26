@@ -142,12 +142,8 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- 与自动开发插件共享的视图模型基类（插件链接同一份源码） -->
-    <Compile Include="..\Shared\ViewModelBase.cs" Link="ViewModels\ViewModelBase.cs" />
-  </ItemGroup>
-
-  <ItemGroup>
     <ProjectReference Include="..\Fufucode.App.Abstractions\Fufucode.App.Abstractions.csproj" />
+    <ProjectReference Include="..\Fufucode.App.PluginUi\Fufucode.App.PluginUi.csproj" />
     <!-- M2 集成：组合根经 PersistentSessionManager 构建真实会话（decisions.md：集成时由 App 引用 Core） -->
     <ProjectReference Include="..\Fufucode.Core\Fufucode.Core.csproj" />
     <ProjectReference Include="..\Fufucode.AutoDev\Fufucode.AutoDev.csproj" />

@@ -29,6 +29,11 @@
       <Private>false</Private>
       <ExcludeAssets>runtime</ExcludeAssets>
     </PackageReference>
+    <!-- 插件自检在宿主的无头平台上运行；程序集由宿主提供。 -->
+    <PackageReference Include="Avalonia.Headless" Version="12.1.3">
+      <Private>false</Private>
+      <ExcludeAssets>runtime</ExcludeAssets>
+    </PackageReference>
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2">
       <Private>false</Private>
       <ExcludeAssets>runtime</ExcludeAssets>
@@ -37,7 +42,7 @@
 
   <ItemGroup>
     <!-- 插件实现宿主工作区页面契约；App 在运行时加载本程序集，不静态引用插件。 -->
-    <ProjectReference Include="../Fufucode.App/Fufucode.App.csproj">
+    <ProjectReference Include="../Fufucode.App.PluginUi/Fufucode.App.PluginUi.csproj">
       <Private>false</Private>
       <ExcludeAssets>runtime</ExcludeAssets>
     </ProjectReference>

@@ -113,7 +113,7 @@ public partial class TerminalDockView : UserControl
         };
         cancel.Click += (_, _) => dialog.Close(false);
         apply.Click += (_, _) => dialog.Close(true);
-        if (!await Fufucode.App.Views.SkinDialog.ShowAsync<bool>(dialog, owner)) return;
+        if (!await Fufucode.App.Features.Plugins.HostDialogs.ShowAsync<bool>(dialog, owner)) return;
         // Index 0 is the automatic profile; the rest map one-to-one to ShellProfiles.All.
         var shellId = shell.SelectedIndex <= 0
             ? ShellProfiles.AutoId
@@ -186,7 +186,7 @@ public partial class TerminalDockView : UserControl
         cancel.Click += (_, _) => dialog.Close(false);
         apply.Click += (_, _) => dialog.Close(true);
         dialog.Opened += (_, _) => { box.Focus(); box.SelectAll(); };
-        if (await Fufucode.App.Views.SkinDialog.ShowAsync<bool>(dialog, owner) && !string.IsNullOrWhiteSpace(box.Text))
+        if (await Fufucode.App.Features.Plugins.HostDialogs.ShowAsync<bool>(dialog, owner) && !string.IsNullOrWhiteSpace(box.Text))
             tab.Title = box.Text.Trim();
     }
 
@@ -232,7 +232,7 @@ public partial class TerminalDockView : UserControl
         cancel.Click += (_, _) => dialog.Close(false);
         close.Click += (_, _) => dialog.Close(true);
         dialog.Opened += (_, _) => cancel.Focus();
-        return Fufucode.App.Views.SkinDialog.ShowAsync<bool>(dialog, owner);
+        return Fufucode.App.Features.Plugins.HostDialogs.ShowAsync<bool>(dialog, owner);
     }
 
     public TerminalDockView()
@@ -491,7 +491,7 @@ public partial class TerminalDockView : UserControl
         cancel.Click += (_, _) => dialog.Close(false);
         accept.Click += (_, _) => dialog.Close(true);
         dialog.Opened += (_, _) => cancel.Focus();
-        return Fufucode.App.Views.SkinDialog.ShowAsync<bool>(dialog, owner);
+        return Fufucode.App.Features.Plugins.HostDialogs.ShowAsync<bool>(dialog, owner);
     }
 
     /// <summary>清屏是纯本地操作：清空屏幕与滚动缓冲并把光标归位，不向 shell 写入任何字节。</summary>

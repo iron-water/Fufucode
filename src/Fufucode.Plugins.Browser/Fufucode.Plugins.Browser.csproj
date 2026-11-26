@@ -24,7 +24,7 @@
       <Private>false</Private>
       <ExcludeAssets>runtime</ExcludeAssets>
     </PackageReference>
-    <ProjectReference Include="../Fufucode.App/Fufucode.App.csproj">
+    <ProjectReference Include="../Fufucode.App.PluginUi/Fufucode.App.PluginUi.csproj">
       <Private>false</Private>
       <ExcludeAssets>runtime</ExcludeAssets>
     </ProjectReference>

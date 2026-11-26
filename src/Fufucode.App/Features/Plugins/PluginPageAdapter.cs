@@ -5,18 +5,6 @@ using Avalonia.Input;
 
 namespace Fufucode.App.Features.Plugins;
 
-/// <summary>资料库页面由 App 组合根创建；插件只声明安装生命周期。</summary>
-public interface ILibraryPageFactory
-{
-    IPluginWorkspacePage CreatePage();
-}
-
-/// <summary>本地审查页面由 App 组合根创建；插件只声明安装生命周期。</summary>
-public interface ILocalReviewPageFactory
-{
-    IPluginWorkspacePage CreatePage();
-}
-
 /// <summary>把 App 内已有页面包装成插件页面契约，集中处理项目切换与释放。</summary>
 internal sealed class PluginPageAdapter : IPluginWorkspacePage
 {

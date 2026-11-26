@@ -11,6 +11,8 @@
     <ProjectReference Include="../Fufucode.Core/Fufucode.Core.csproj" PrivateAssets="all" />
     <ProjectReference Include="../Fufucode.App.Abstractions/Fufucode.App.Abstractions.csproj" />
     <ProjectReference Include="../Fufucode.AutoDev/Fufucode.AutoDev.csproj" />
+    <!-- 视图模型基类来自插件界面契约，与宿主是同一个类型；不链接源码、不引用 Fufucode.App.exe。 -->
+    <ProjectReference Include="../Fufucode.App.PluginUi/Fufucode.App.PluginUi.csproj" Private="false" ExcludeAssets="runtime" />
     <ProjectReference Include="../Fufucode.Automation.Legacy/Fufucode.Automation.Legacy.csproj" />
   </ItemGroup>
   <ItemGroup>
@@ -21,8 +23,6 @@
   <ItemGroup>
     <Using Include="Fufucode.App.Abstractions.Automation.Harnesses" />
     <Using Include="Fufucode.Core.Automation.Harnesses" />
-    <!-- 视图模型基类与主程序集同一份源码：插件不引用 Fufucode.App.exe，宿主类型身份保持一致。 -->
-    <Compile Include="../Shared/ViewModelBase.cs" Link="Shared/ViewModelBase.cs" />
     <InternalsVisibleTo Include="Fufucode.App" />
     <InternalsVisibleTo Include="Fufucode.App.Automation.Persistence.Tests" />
     <InternalsVisibleTo Include="Fufucode.App.Automation.V4.Tests" />

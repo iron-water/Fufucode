@@ -36,7 +36,9 @@ public partial class App : Application
         Infrastructure.AppTypography.Initialize();
         AvaloniaXamlLoader.Load(this);
         Fufucode.Core.Diagnostics.StartupProbe.Mark("app.xaml", "Avalonia XAML loaded");
-
+        // 插件对话框经宿主展示以继承当前皮肤；插件只依赖 PluginUi 契约，不引用宿主内部类型。
+        // 这一步也让契约程序集先于任何插件进入默认加载上下文，插件解析到的是宿主同一份类型。
+        Features.Plugins.HostDialogs.Presenter = (dialog, owner) => Views.SkinDialog.ShowAsync<object?>(dialog, owner);
     }
 
     public override void OnFrameworkInitializationCompleted()
