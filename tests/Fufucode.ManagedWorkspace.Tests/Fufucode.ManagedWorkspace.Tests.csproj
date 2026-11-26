@@ -6,6 +6,6 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../../src/Fufucode.Core/Automation/ManagedDevelopmentWorkspace.cs" Link="ManagedDevelopmentWorkspace.cs" />
+    <ProjectReference Include="../../src/Fufucode.AutoDev/Fufucode.AutoDev.csproj" />
   </ItemGroup>
 </Project>

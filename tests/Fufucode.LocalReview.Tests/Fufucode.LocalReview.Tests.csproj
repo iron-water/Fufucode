@@ -10,6 +10,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/Fufucode.Core/Fufucode.Core.csproj" />
+    <ProjectReference Include="../../src/Fufucode.LocalReview/Fufucode.LocalReview.csproj" />
     <!-- 无头页面绑定测试需要真实 Avalonia 控件与编译绑定；沿用 App.Library.Tests 的做法引用 App。 -->
     <ProjectReference Include="../../src/Fufucode.App/Fufucode.App.csproj" />
   </ItemGroup>

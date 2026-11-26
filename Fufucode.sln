@@ -173,6 +173,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Fufucode.Fumo", "src\Fufuco
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Fufucode.App.PluginUi", "src\Fufucode.App.PluginUi\Fufucode.App.PluginUi.csproj", "{CA86E25B-3BDF-4696-AAE0-6188F950BCFB}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Fufucode.LocalReview", "src\Fufucode.LocalReview\Fufucode.LocalReview.csproj", "{A0EB2A6F-364F-43FC-B238-E0BBD863A798}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -1142,6 +1144,18 @@ Global
 		{CA86E25B-3BDF-4696-AAE0-6188F950BCFB}.Release|x64.Build.0 = Release|Any CPU
 		{CA86E25B-3BDF-4696-AAE0-6188F950BCFB}.Release|x86.ActiveCfg = Release|Any CPU
 		{CA86E25B-3BDF-4696-AAE0-6188F950BCFB}.Release|x86.Build.0 = Release|Any CPU
+		{A0EB2A6F-364F-43FC-B238-E0BBD863A798}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{A0EB2A6F-364F-43FC-B238-E0BBD863A798}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{A0EB2A6F-364F-43FC-B238-E0BBD863A798}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{A0EB2A6F-364F-43FC-B238-E0BBD863A798}.Debug|x64.Build.0 = Debug|Any CPU
+		{A0EB2A6F-364F-43FC-B238-E0BBD863A798}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{A0EB2A6F-364F-43FC-B238-E0BBD863A798}.Debug|x86.Build.0 = Debug|Any CPU
+		{A0EB2A6F-364F-43FC-B238-E0BBD863A798}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{A0EB2A6F-364F-43FC-B238-E0BBD863A798}.Release|Any CPU.Build.0 = Release|Any CPU
+		{A0EB2A6F-364F-43FC-B238-E0BBD863A798}.Release|x64.ActiveCfg = Release|Any CPU
+		{A0EB2A6F-364F-43FC-B238-E0BBD863A798}.Release|x64.Build.0 = Release|Any CPU
+		{A0EB2A6F-364F-43FC-B238-E0BBD863A798}.Release|x86.ActiveCfg = Release|Any CPU
+		{A0EB2A6F-364F-43FC-B238-E0BBD863A798}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -1225,5 +1239,6 @@ Global
 		{1D77CD9C-28E1-473C-8A92-9A6D03D4C838} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
 		{4481DFE1-6344-4014-8551-F06BA86A4044} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 		{CA86E25B-3BDF-4696-AAE0-6188F950BCFB} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
+		{A0EB2A6F-364F-43FC-B238-E0BBD863A798} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 	EndGlobalSection
 EndGlobal

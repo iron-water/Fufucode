@@ -56,7 +56,7 @@ public sealed class AppDataLayout
 
     internal static string PathKey(string path) => OperatingSystem.IsWindows() ? path.ToUpperInvariant() : path;
 
-    internal static bool IsUnderDirectory(string path, string directory)
+    public static bool IsUnderDirectory(string path, string directory)
     {
         var full = Path.GetFullPath(path);
         var prefix = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory)) + Path.DirectorySeparatorChar;
