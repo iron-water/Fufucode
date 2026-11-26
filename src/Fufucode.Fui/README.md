@@ -8,7 +8,7 @@ fui --continue            # 当前项目，最近一次 FUMO 会话
 fui --project C:\work\demo --session <ID>
 ```
 
-Enter 有两套可在 `/settings` 选择的方案。默认“Enter 发送”：空闲时 Enter 发送、Shift+Enter 换行；运行中 Enter 直接插话、Ctrl+Enter 排队、Shift+Enter 换行。另一套“Enter 换行”：空闲时 Ctrl+Enter 发送；运行中 Shift+Enter 插话、Ctrl+Enter 排队。`Alt+Enter` 与 `Ctrl+J` 始终换行。终端支持 xterm modifyOtherKeys 或 kitty CSI-u 时会启用增强键上报；完全不报告 Shift 的旧终端无法区分 Shift+Enter 与 Enter。`PgUp` / `PgDn` 翻看记录，`Esc` 先清选择或关闭候选，再停止当前回合，`Ctrl+D` 退出。`Alt+V` 粘贴剪贴板图片。`Ctrl+Z` 撤销，`Ctrl+Shift+Z` 或 `Alt+Z` 重做，`Ctrl+Y` 粘贴最近删除的文本，`Alt+Y` 轮换删除历史。工具确认使用 `F2` 允许、`F3` 或 `Esc` 拒绝。按 `F1` 看完整按键与本地命令；安全动作可在 `/keys` 中重绑。长审批参数可在对话区翻阅。
+Enter 有两套可在 `/settings` 选择的方案。默认“Enter 发送”：空闲时 Enter 发送、Shift+Enter 换行；运行中 Enter 直接插话、Ctrl+Enter 排队、Shift+Enter 换行。另一套“Enter 换行”：空闲时 Ctrl+Enter 发送；运行中 Shift+Enter 插话、Ctrl+Enter 排队。`Alt+Enter` 与 `Ctrl+J` 始终换行。`Shift+Tab` 在“请求编辑 → 自动批准 → 完全访问”三档权限间循环。终端支持 xterm modifyOtherKeys、kitty CSI-u、SS3 和带事件类型的 CSI 方向键时会启用增强键上报；完全不报告 Shift 的旧终端无法区分 Shift+Enter 与 Enter。`PgUp` / `PgDn` 翻看记录，`Esc` 先清选择或关闭候选，再停止当前回合，`Ctrl+D` 退出。`Alt+V` 粘贴剪贴板图片。`Ctrl+Z` 撤销，`Ctrl+Shift+Z` 或 `Alt+Z` 重做，`Ctrl+Y` 粘贴最近删除的文本，`Alt+Y` 轮换删除历史。工具确认使用 `F2` 允许、`F3` 或 `Esc` 拒绝。按 `F1` 看完整按键与本地命令；安全动作可在 `/keys` 中重绑。长审批参数可在对话区翻阅。
 
 输入区支持 `Ctrl+A` 全选，`Shift+方向/Home/End/PgUp/PgDn` 按字素扩选；选中区域使用终端反色。输入或粘贴会替换选区，`Ctrl+C` / `Ctrl+X` / `Ctrl+V` 与 `Shift+Insert` 分别复制、剪切、粘贴。`Esc` 先清选择。鼠标点击草稿可定位字符；点击已选中的选择器行执行该项，点击其他行只移动选择；点击工具卡片切换折叠/紧凑/详细；点击已绘制的模型、effort、执行模式、队列、子代理、用量或上下文状态分段会打开对应入口。`Ctrl+Space` 只用当前 transcript、输入历史和项目相对路径生成词候选，不读取文件正文、不调用模型；输入 `:smile:` 等已知短码会显示 Emoji 候选，可在设置关闭并保留原始冒号文本。
 
@@ -28,13 +28,15 @@ Vim 模式可通过 `/vim` 或 `/settings` 的 `vim-mode` 持久开关启用，�
 | 浏览项目和带入上下文 | `/preview` 在本机直接预览 UTF-8 文本或图片（支持 SIXEL 直接渲染）；`/diff` 查看 Git 文本差异。`/attach [相对路径]` 或在草稿内输入 `@路径前缀` 再按 `Tab`，选择 UTF-8 文本或图片附到下一条消息（允许纯图发送）；`/paste-image`（`/paste` 为别名）或 `Alt+V` 直接粘贴 Windows 剪贴板图片；`/detach` 移除。`/context` 是完整只读查看器：模型、会话、项目、可证明的上下文窗口、已报告 token、消息/思考/工具/错误计数、队列、计划和待发送附件（名称、类型、字节/字符、图片）；可搜索并跳转工具、图片或附件相关消息，未知值保持未知，绝不按字符估算 token。每回合最多 4 个附件、合计 10 MiB，单个文本文件最多 64 KiB；发送前复核内容、安全规则和当前模型的图片输入能力，文件已改或模型不支持图片时会拒绝发送并保留草稿。 |
 | 阅读和找回输入 | `/outline` 按用户、助手标题或摘要、工具、错误和审批生成大纲，搜索后跳到原文；`/transcript` 用 `Tab` 切换全部/用户/助手/工具/错误/审批，宽屏双栏、窄屏单栏，`Enter` 定位；`/copy` 选择最近或任意助手回复、任意用户消息、当前或指定代码块、工具结果、URL 和会话 ID，并通过统一 `IFuiClipboard.CopyText` 写入 Windows 文本剪贴板。`/links` 搜索回复中的链接目标并明确复制。`/info` 显示可证明的会话与用量事实，`/retry` 通过 FUMO 发送上一条用户文本并创建真实新回合。`Ctrl+F`（可改键）或 `/find` 快速搜索；`Ctrl+R` 或 `/history` 找回输入但不会自动发送。工具默认折叠；`Alt+H` 紧凑展开、`Ctrl+O` 详细展开，`/tools` 循环三态。`Ctrl+T` 或 `/thoughts` 切换思考。`Ctrl+U` / `Ctrl+K` / `Ctrl+W` 删除至行首/尾/前一词并写入 kill ring。 |
 
-Magpie 默认网关是 `http://127.0.0.1:3425/v1`。FUI 只调用它的标准 `/v1` 接口，不修改 Magpie 的第三方插件、路由或账户配置；Magpie 侧集成源码在 `integrations/magpie/agent-fui/`。
+Magpie 默认网关是 `http://127.0.0.1:3425/v1`。Magpie Agents 页面选中 FUI 后，直接正常启动 `fui` 即可；本机回环网关使用 Magpie 的本地 key，不需要特殊环境变量或 shell wrapper。远端网关仍要求 Windows Credential Manager 或 `MAGPIE_API_KEY`。FUI 只调用标准 `/v1` 接口，不修改 Magpie 的第三方插件、路由或账户配置；Magpie 侧集成源码在 `integrations/magpie/agent-fui/`。
 
 大纲在流式输出期间按节流刷新，选项身份使用稳定行位置，追加内容不会把当前选择指向另一条消息。复制成功显示 Unicode 字符数和 UTF-8 字节数，失败显示系统剪贴板原因；复制是本地操作，不发送消息、不改会话。FUI 不发射 OSC 52：终端协议没有可靠完成回执，无法证明远端剪贴板真的写入，因此不在失败时伪装成功。
 
 ### Markdown 呈现
 
 FUI 把终端 Markdown 作为只读呈现层：GFM 风格表格按显示宽度对齐，支持左/中/右列，中文与 emoji 不按字符数计算；`[文字](URL)` 显示为 `文字 (URL)`，引用和列表有可读前缀。代码围栏支持 C#、PowerShell、JSON、JavaScript/TypeScript、Python、Bash、Rust、Go、SQL 和 diff，并按真彩色、256 色、16 色和 `NO_COLOR` 降级。未闭合围栏保持已出现的代码行稳定，原始消息和历史文件不被改写。
+
+终端渲染契约单独维护在 [`RENDERER.md`](RENDERER.md)，构建时作为嵌入资源写入 `fui.exe`，并在每一轮 FUMO System Prompt 中注入。模型会明确知道 FUI 支持的 GFM 表格、代码围栏、LaTeX、Mermaid 子集、本地图片路径、SIXEL 能力和禁止输出 ANSI/OSC 控制序列的边界；插件人格仍追加在同一 System Prompt 之后。
 
 `/links` 索引回复中的 Markdown 链接、标题链接、`www.` 与裸 HTTP(S) URL；选择后显示完整目标，再选择“复制 URL”写入 Windows 文本剪贴板，不自动打开外部站点。`/settings` 的 hyperlinks 策略为 `auto/on/off`；`auto` 只在终端能力已知时发射 OSC 8，`on` 强制尝试，`off` 或 `NO_COLOR` 只显示可读文字。链接和显示文本会过滤控制字符，非 HTTP(S) 目标不会获得 OSC 8。
 

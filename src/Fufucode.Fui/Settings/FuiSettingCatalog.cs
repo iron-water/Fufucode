@@ -235,7 +235,7 @@ internal static class FuiStatusLine
         if (!string.IsNullOrWhiteSpace(snapshot.ThinkingLevel))
             values.Insert(Math.Min(1, values.Count), "◒ " + snapshot.ThinkingLevel);
         if (!string.IsNullOrWhiteSpace(snapshot.ExecutionMode))
-            values.Insert(Math.Min(2, values.Count), "▣ " + snapshot.ExecutionMode);
+            values.Insert(Math.Min(2, values.Count), "▣ " + FuiPermissionModes.Label(snapshot.ExecutionMode));
         if (snapshot.ContextWindow is > 0)
             values.Add("◫ " + FuiProviderSetup.CompactTokens(snapshot.ContextWindow.Value));
         return string.Join(" · ", values);

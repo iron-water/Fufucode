@@ -19,6 +19,7 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
         "Ctrl+Space 本地词补全 · :smile: Emoji 短码 · /vim 切换 Insert/Normal\n" +
         "Vim Normal：h/j/k/l · 0/$ · w/b · x · dd · yy/p · u · i/a/o · Esc\n" +
         "Ctrl+P 命令 · Tab 补全 /命令 或 @文件 · Alt+V 粘贴图片 · Ctrl+R 输入历史 · Ctrl+F 搜索\n" +
+        "Shift+Tab 切换权限：请求编辑 → 自动批准 → 完全访问\n" +
         "Ctrl+Z 撤销 · Ctrl+Shift+Z / Alt+Z 重做 · Ctrl+Y / Alt+Y 粘贴 / 轮换删除\n" +
         "Ctrl+U / Ctrl+K / Ctrl+W 删除至行首 / 行尾 / 前一词\n审批：F2 允许 · F3 / Esc 拒绝";
 

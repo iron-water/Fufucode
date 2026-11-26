@@ -38,6 +38,12 @@ internal sealed partial class TuiController
     private bool WorkbenchKey(ConsoleKeyInfo key, int pageSize)
     {
         var ctrl = key.Modifiers.HasFlag(ConsoleModifiers.Control);
+        if (_picker is null && key.Key == ConsoleKey.Tab &&
+            FuiKeyChord.Normalize(key.Modifiers) == ConsoleModifiers.Shift)
+        {
+            CyclePermissionMode();
+            return true;
+        }
         if (_picker is not null)
         {
             if (key.Key == ConsoleKey.Escape || ctrl && key.Key == ConsoleKey.C) { ClosePicker(); return true; }
@@ -142,6 +148,21 @@ internal sealed partial class TuiController
         _mentionStart = start;
         Browse("attach", slash < 0 ? "." : path[..(slash + 1)], path[(slash + 1)..]);
         return true;
+    }
+
+    private void CyclePermissionMode()
+    {
+        if (_busy || _job is not null || _approvals.Count != 0)
+        {
+            _status = "当前回合或后台操作运行中，不能切换权限";
+            Dirty = true;
+            return;
+        }
+        CloseCompletion();
+        var current = (_active as IFuiStatusProvider)?.ExecutionMode ??
+            (_active as IFuiPlanSession)?.ExecutionMode;
+        var next = FuiPermissionModes.Next(current);
+        Run(FuiCommands.Get("mode")!, next);
     }
 
     private void Complete(FuiCommand c) => _composer.Replace("/" + c.Id + (c.NeedsText ? " " : ""));

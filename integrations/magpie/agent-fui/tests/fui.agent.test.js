@@ -27,10 +27,7 @@ test("agent metadata matches FUI's root settings schema", () => {
   assert.equal(agent.config, "$LOCALAPPDATA/Fufucode/settings.json")
   assert.equal(agent.format, "json")
   assert.equal(agent.model, "selectedModel")
-  assert.deepEqual(agent.launch.env, {
-    MAGPIE_API_KEY: "{key}",
-    MAGPIE_GATEWAY_URL: "{v1}"
-  })
+  assert.equal(agent.launch, undefined)
 })
 
 test("connect writes the Magpie gateway endpoint and every model id", () => {

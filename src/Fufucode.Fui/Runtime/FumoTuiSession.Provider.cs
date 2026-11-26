@@ -21,11 +21,7 @@ internal sealed partial class FumoTuiSession
             IPureModelClient? client = null;
             try
             {
-                var key = OperatingSystem.IsWindows()
-                    ? await new WindowsPasswordVaultCredentialResolver()
-                        .ResolveAsync(endpoint.ApiKeyEnvironmentVariable, ct)
-                    : await new EnvironmentCredentialResolver()
-                        .ResolveAsync(endpoint.ApiKeyEnvironmentVariable, ct);
+                var key = await _project.Credentials.ResolveAsync(endpoint.ApiKeyEnvironmentVariable, ct);
                 client = ModelApi.CreateClient(endpoint.Api, endpoint.BaseUrl, key, endpoint.ModelId);
                 _project.Manager.Settings.Update(settings => settings with
                 {

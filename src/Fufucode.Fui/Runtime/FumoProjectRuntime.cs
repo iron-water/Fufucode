@@ -10,17 +10,21 @@ internal sealed class FumoProjectRuntime
     private int _references = 1; // The initial opener owns one temporary reference.
     public PersistentSessionManager Manager { get; }
     public PluginPackageManager Plugins { get; }
+    public ICredentialResolver Credentials { get; }
 
     public FumoProjectRuntime(AppDataLayout layout)
     {
         FileChangeJournal.Configure(layout.Root);
+        Credentials = new FuiCredentialResolver(layout);
         // null asks Core to discover an external backend; explicit empty paths disable discovery.
-        Manager = new("", "", layout, ompExecutablePath: "", claudeExecutablePath: "", codexExecutablePath: "", dshExecutablePath: "");
+        Manager = new("", "", layout, credentialResolver: Credentials,
+            ompExecutablePath: "", claudeExecutablePath: "", codexExecutablePath: "", dshExecutablePath: "");
         var state = new PluginStateStore(layout);
         var tools = new PluginToolRegistry(new PluginCapabilityGateway(state));
         Plugins = new(layout, tools, state);
         Manager.NativePluginToolProviders = () => [tools];
-        Manager.NativeSystemPromptProvider = new PluginStateSystemPromptProvider(state);
+        Manager.NativeSystemPromptProvider =
+            new FuiSystemPromptProvider(new PluginStateSystemPromptProvider(state));
     }
 
     public void Retain() => Interlocked.Increment(ref _references);

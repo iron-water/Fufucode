@@ -17,4 +17,7 @@
     <ProjectReference Include="../Fufucode.Core/Fufucode.Core.csproj" />
     <InternalsVisibleTo Include="Fufucode.Fui.Tests" />
   </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="RENDERER.md" LogicalName="Fufucode.Fui.RENDERER.md" />
+  </ItemGroup>
 </Project>

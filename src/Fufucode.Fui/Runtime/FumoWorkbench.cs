@@ -258,10 +258,10 @@ internal sealed partial class FumoTuiSession
         var current = (_session.Chat as IExecutionModeSession)?.ExecutionMode ?? "manual";
         return
         [
-            new("plan", "Plan · 只读规划", current == "plan" ? "当前 · 只允许只读工具和 update_plan" : "只读探索与计划；禁止写入和执行命令"),
-            new("manual", "Manual · 逐项确认", current == "manual" ? "当前 · 变更工具逐项确认" : "所有变更工具执行前确认"),
-            new("auto", "Auto · 仅确认 Shell", current == "auto" ? "当前 · 变更工具自动，Shell 确认" : "文件变更自动执行；命令仍需确认"),
-            new("full", "Full · 不弹确认", current == "full" ? "当前 · 不受工具确认阻挡" : "不弹工具确认；安全中心显式拒绝仍生效")
+            new("plan", "只读规划 · Plan", current == "plan" ? "当前 · 只允许只读工具和 update_plan" : "只读探索与计划；禁止写入和执行命令"),
+            new("manual", "请求编辑 · 逐项确认", current == "manual" ? "当前 · 变更工具逐项确认" : "所有变更工具执行前确认"),
+            new("auto", "自动批准 · Shell 确认", current == "auto" ? "当前 · 文件变更自动，Shell 确认" : "文件变更自动执行；命令仍需确认"),
+            new("full", "完全访问 · 不弹确认", current == "full" ? "当前 · 不受工具确认阻挡" : "不弹工具确认；安全中心显式拒绝仍生效")
         ];
     }
 

@@ -148,6 +148,14 @@ internal static class WorkbenchSessionTests
             Check(ended.OfType<TuiEvent.Message>().Any(m => m.Kind == "assistant" && m.Text == "follow received"), "turn reported idle before queued execution");
             var requests = api.Choices.ToArray();
             Check(requests.Select(r => r.Prompt).SequenceEqual(["first", "steered", "follow"]) && requests.All(r => r.Model == "vendor/fui-model" && r.Effort == "high"), "wire model, effort or delivery order incorrect");
+            var systems = api.MessageArrays.SelectMany(messages => messages.EnumerateArray())
+                .Where(message => message.GetProperty("role").GetString() == "system")
+                .Select(message => message.GetProperty("content").GetString() ?? "")
+                .ToArray();
+            Check(systems.Any(text => text.Contains("FUI 终端渲染契约", StringComparison.Ordinal) &&
+                                      text.Contains("Mermaid", StringComparison.Ordinal) &&
+                                      text.Contains("LaTeX", StringComparison.Ordinal)),
+                "FUMO request did not receive FUI's rendering contract");
             var report = (await parent.ExecuteAsync("usage", "", ct)).Notice!;
             Check(report.Contains("已报告 17") && report.Contains("已报告 4") && report.Contains("已报告 21") && report.Contains("2 条未报告"), "partial usage fabricated or omitted");
 

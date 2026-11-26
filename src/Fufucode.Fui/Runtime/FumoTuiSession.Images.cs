@@ -88,14 +88,13 @@ internal sealed partial class FumoTuiSession
             return _imageProbe;
         _imageModel = model;
         _imageProbeTime = DateTimeOffset.UtcNow;
-        return _imageProbe = QueryImageSupportAsync(_imageEndpoint!, model, _workbenchLifetime.Token);
+        return _imageProbe = QueryImageSupportAsync(_project, _imageEndpoint!, model, _workbenchLifetime.Token);
     }
 
-    private static async Task<bool?> QueryImageSupportAsync(CompatibleEndpoint endpoint, string model, CancellationToken ct)
+    private static async Task<bool?> QueryImageSupportAsync(FumoProjectRuntime project,
+        CompatibleEndpoint endpoint, string model, CancellationToken ct)
     {
-        ICredentialResolver credentials = OperatingSystem.IsWindows()
-            ? new WindowsPasswordVaultCredentialResolver() : new EnvironmentCredentialResolver();
-        var apiKey = await credentials.ResolveAsync(endpoint.ApiKeyEnvironmentVariable, ct);
+        var apiKey = await project.Credentials.ResolveAsync(endpoint.ApiKeyEnvironmentVariable, ct);
         return await ModelCapabilityProbe.SupportsImageInputAsync(endpoint.BaseUrl, apiKey, model, ct, endpoint.Api);
     }
 }

@@ -6,6 +6,12 @@ try
     Console.WriteLine("PASS controller: commands, streaming, drafts, approvals, stale requests and subagent activity");
     EnterProtocolTests.Run();
     Console.WriteLine("PASS Enter protocol: profiles, busy steering/queueing, CSI-u and modifyOtherKeys");
+    await PermissionModeTests.RunAsync();
+    Console.WriteLine("PASS permissions: Shift+Tab cycles request edit, auto approve and full access");
+    RenderingPromptTests.Run();
+    Console.WriteLine("PASS rendering prompt: FUI Markdown, LaTeX, Mermaid, images and safe terminal contract");
+    await CredentialResolverTests.RunAsync();
+    Console.WriteLine("PASS credentials: normal fui launch resolves only local Magpie keys");
     ToolDisplayTests.Run();
     Console.WriteLine("PASS tool display: collapsed/compact/detailed, Ctrl+O, Alt+H, migration and bindings");
     TerminalTests.Run();

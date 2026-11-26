@@ -22,7 +22,11 @@ This is a Magpie **agent plugin**, not a provider plugin and not an FUI plugin. 
 - `models`: every Magpie model id offered to FUI
 - `api`: `openai-completions`
 
-The launch wrapper receives `MAGPIE_API_KEY={key}` and `MAGPIE_GATEWAY_URL={v1}`. FUI resolves the endpoint key through `MAGPIE_API_KEY`; the endpoint's `baseUrl` remains the gateway address written by Magpie.
+The plugin has no launch wrapper. Start `fui` normally. FUI reads the endpoint
+from `settings.json`; when it points at a same-machine Magpie gateway and no
+explicit `MAGPIE_API_KEY` is stored, FUI uses Magpie's documented local gateway
+key (`magpie-fui`). This keeps Magpie's Agents page direct-use workflow without
+requiring a special shell command or environment injection.
 
 ## Own / direct models
 
@@ -45,7 +49,9 @@ The config path intentionally uses `$LOCALAPPDATA/Fufucode/settings.json`, as re
 
 In those cases, install or adapt the plugin for the actual root, or set the Windows root to `%LOCALAPPDATA%\Fufucode`.
 
-The shell integration supplied by Magpie for this agent is what provides `MAGPIE_API_KEY`. Starting `fui.exe` directly while it is connected to Magpie requires that environment variable to be present separately.
+Remote Magpie gateways still require a real key in Windows Credential Manager
+or in `MAGPIE_API_KEY`; the local fallback is never sent to a non-loopback
+endpoint.
 
 ## Test
 

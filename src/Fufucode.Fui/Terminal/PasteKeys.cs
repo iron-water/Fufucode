@@ -145,18 +145,24 @@ internal sealed class PasteKeys(Func<char, string, bool>? terminalReply = null, 
         if (args.Length is 0 or > 3 || (args[0].Length != 0 && !int.TryParse(args[0], out _))) return;
         if (args.Length > 2) return;
         var modifier = 1;
-        if (args.Length > 1 && (!int.TryParse(args[1], out modifier) || modifier is < 1 or > 8)) return;
+        var eventType = 1;
+        if (args.Length > 1 && !TryModifier(args[1], out modifier, out eventType)) return;
+        if (eventType == 3) return;
         var number = args[0].Length == 0 ? 0 : int.Parse(args[0]);
         ConsoleKey? code = c switch
         {
             'A' => ConsoleKey.UpArrow, 'B' => ConsoleKey.DownArrow, 'C' => ConsoleKey.RightArrow, 'D' => ConsoleKey.LeftArrow,
+            'Z' => ConsoleKey.Tab,
             'H' => ConsoleKey.Home, 'F' => ConsoleKey.End, 'P' => ConsoleKey.F1, 'Q' => ConsoleKey.F2, 'R' => ConsoleKey.F3,
             '~' => number switch { 1 or 7 => ConsoleKey.Home, 2 => ConsoleKey.Insert, 3 => ConsoleKey.Delete, 4 or 8 => ConsoleKey.End,
                 5 => ConsoleKey.PageUp, 6 => ConsoleKey.PageDown, 11 => ConsoleKey.F1, 12 => ConsoleKey.F2, 13 => ConsoleKey.F3, _ => null },
             _ => null
         };
         if (code is null || (c != '~' && number > 1)) return;
-        _ready.Enqueue((new('\0', code.Value, ((modifier - 1) & 1) != 0, ((modifier - 1) & 2) != 0, ((modifier - 1) & 4) != 0), null));
+        var bits = modifier - 1;
+        var shift = c == 'Z' || (bits & 1) != 0;
+        var decoded = new ConsoleKeyInfo('\0', code.Value, shift, (bits & 2) != 0, (bits & 4) != 0);
+        _ready.Enqueue((decoded, null));
     }
 
     private static bool TryDecodeEnhancedKey(char final, string parameters, out ConsoleKeyInfo key)
@@ -170,8 +176,7 @@ internal sealed class PasteKeys(Func<char, string, bool>? terminalReply = null, 
             modifier = 1;
             if (args.Length > 1)
             {
-                var value = args[1].Split(':', 2)[0];
-                if (!int.TryParse(value, out modifier)) return false;
+                if (!TryModifier(args[1], out modifier, out var eventType) || eventType == 3) return false;
             }
         }
         else if (final == '~')
@@ -211,6 +216,16 @@ internal sealed class PasteKeys(Func<char, string, bool>? terminalReply = null, 
         return true;
     }
 
+    private static bool TryModifier(string text, out int modifier, out int eventType)
+    {
+        var parts = text.Split(':', 2);
+        modifier = 1;
+        eventType = 1;
+        return int.TryParse(parts[0], out modifier) && modifier is >= 1 and <= 8 &&
+            (parts.Length == 1 || int.TryParse(parts[1], out eventType)) &&
+            eventType is >= 1 and <= 3;
+    }
+
     private static ConsoleKeyInfo CharacterKey(char c, bool alt)
     {
         if (c == '\0') return new(c, ConsoleKey.Spacebar, false, alt, true);
@@ -238,4 +253,5 @@ internal sealed class PasteKeys(Func<char, string, bool>? terminalReply = null, 
     }
 
     private static ConsoleKeyInfo Literal(char c) => new(c, (ConsoleKey)0, false, false, false);
+
 }

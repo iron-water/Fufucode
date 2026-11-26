@@ -538,11 +538,11 @@ internal sealed class TerminalLayout
                 : "Esc 停止 · Enter 插话 · Ctrl+Enter 排队";
         return view.Draft.Length == 0
             ? newline
-                ? "Enter 换行 · Ctrl+Enter 发送 · @ 文件"
-                : "Enter 发送 · Shift+Enter 换行 · @ 文件"
+                ? "Enter 换行 · Ctrl+Enter 发送 · Shift+Tab 权限 · @ 文件"
+                : "Enter 发送 · Shift+Enter 换行 · Shift+Tab 权限 · @ 文件"
             : newline
-                ? "Enter 换行 · Ctrl+Enter 发送"
-                : "Enter 发送 · Shift+Enter 换行";
+                ? "Enter 换行 · Ctrl+Enter 发送 · Shift+Tab 权限"
+                : "Enter 发送 · Shift+Enter 换行 · Shift+Tab 权限";
     }
 
     private static ScreenRow ComposerEmptyRow(string prefix, string hint, int columns)

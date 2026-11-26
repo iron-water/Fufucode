@@ -35,6 +35,11 @@ internal static class EnterProtocolTests
         Eq(ConsoleKey.Escape, Parse("\x1b[27u").Key, "kitty disambiguation preserves bare Escape");
         Eq(ConsoleKey.Tab, Parse("\x1b[9;2u").Key, "kitty disambiguation preserves Shift+Tab");
         Eq(ConsoleModifiers.Shift, Parse("\x1b[9;2u").Modifiers, "Shift+Tab keeps its modifier");
+        Eq(ConsoleKey.DownArrow, Parse("\x1b[1;1B").Key, "CSI modifier arrows decode");
+        Eq(ConsoleKey.UpArrow, Parse("\x1b[1;1:1A").Key, "CSI event-type arrows decode");
+        Eq(ConsoleKey.DownArrow, Parse("\x1bOB").Key, "SS3 arrows decode");
+        Eq(ConsoleKey.Tab, Parse("\x1b[Z").Key, "xterm backtab decodes");
+        Eq(ConsoleModifiers.Shift, Parse("\x1b[Z").Modifiers, "xterm backtab preserves Shift");
     }
 
     private static void ProfilesAndPersistence()

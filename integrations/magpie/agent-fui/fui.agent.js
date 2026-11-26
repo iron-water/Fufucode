@@ -7,13 +7,7 @@ export const agent = {
   config: "$LOCALAPPDATA/Fufucode/settings.json",
   format: "json",
   model: "selectedModel",
-  launch: {
-    env: {
-      MAGPIE_API_KEY: "{key}",
-      MAGPIE_GATEWAY_URL: "{v1}"
-    }
-  },
-  notice: "FUI reads settings.json when it starts: restart FUI to use the new model.",
+  notice: "Start fui normally. It reads this file and uses the local Magpie gateway.",
 }
 
 const MAGPIE_PROVIDER = "Magpie"
