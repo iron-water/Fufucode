@@ -45,9 +45,11 @@ internal static class FormulaTests
             lines.All(row => !row.Text.Contains(@"\frac") && !row.Text.Contains("pmatrix") && !row.Text.Contains("mc^")),
             "inline, display fraction and fenced matrix become raster images");
         Require(lines.Any(row => row.Text.Contains("text ") && row.Text.Contains(" end") && row.Images?.Count == 1), "inline prose and image share a row");
-        Require(lines.Any(row => row.Text.Contains("`$\\alpha$`, cost $5 and $10")) &&
+        Require(lines.Any(row => row.Text.Contains("$\\alpha$, cost $5 and $10")) &&
             lines.Any(row => row.Ink == Ink.Code && row.Text.Contains("$not_math$")) &&
-            lines.Any(row => row.Text.Contains(@"\unknown{a}") && row.Text.Contains("$x^")), "code, prices and incomplete or unsupported TeX remain literal");
+            lines.Any(row => row.Text.Contains(@"\unknown{a}") && row.Text.Contains("$x^")),
+            "code, prices and incomplete or unsupported TeX remain literal: " +
+            string.Join(" | ", lines.Where(row => row.Images is null).Select(row => row.Text)));
         var unchanged = layout.Arrange(View(source), 100, 32, support.Cell);
         Require(TerminalSurface.Diff(picture, unchanged, true) == "", "unchanged image stays in place without retransmission");
         var nested = "$" + new string('{', 800) + "x" + new string('}', 800) + "$";

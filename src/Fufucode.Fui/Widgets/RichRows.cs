@@ -36,6 +36,24 @@ internal sealed class RichRows
             var prior = fence;
             var ink = allowMarkdown ? MarkdownLines.Classify(line, ref fence) : ClassifyFenceOnly(line, ref fence, baseInk);
 
+            if (prior.Count == 0 && allowMarkdown &&
+                MarkdownLines.TryMermaidShorthand(lines, i, out var mermaidSource, out var mermaidNext))
+            {
+                RenderMermaidSource(mermaidSource, width);
+                fence = default;
+                i = mermaidNext;
+                continue;
+            }
+
+            if (prior.Count == 0 && allowMarkdown && MarkdownLines.TrySetext(lines, i, out var setext, out _))
+            {
+                var heading = MarkdownInline.Format(setext, Ink.Heading);
+                if (heading.Spans is null) Plain(heading.Text, Ink.Heading, width);
+                else AddStyledWrapped(heading.Spans, Ink.Heading, width);
+                i += 2;
+                continue;
+            }
+
             if (prior.Count == 0 && allowMath && cell is { } mathCell &&
                 TryDisplayMath(lines, i, ink, fence, out var latex, out var lastLine) &&
                 GetFormula(latex, true, width, mathCell) is { } formula)
@@ -123,11 +141,13 @@ internal sealed class RichRows
         }
 
         line = MarkdownImages.CollapseIncompleteDataUri(line);
-        var formatted = allowMarkdown ? MarkdownTable.FormatInline(line) : line;
-        if (allowMath && cell is { } pixels && MayContainInlineMath(formatted))
-            InlineMath(formatted, ink, width, pixels);
+        var inline = allowMarkdown ? MarkdownInline.Format(line, ink) : new MarkdownInlineResult(line, null);
+        if (allowMath && cell is { } pixels && MarkdownInline.HasMathOutsideCode(line))
+            InlineMath(line, ink, width, pixels);
+        else if (inline.Spans is { Count: > 0 })
+            AddStyledWrapped(inline.Spans, ink, width);
         else
-            AddInline(formatted, ink, width);
+            AddInline(inline.Text, ink, width);
     }
 
     private void RenderLineWithImages(string line, List<MarkdownImageRef> refs, Ink ink, int width, ImageCells? cell,
@@ -159,11 +179,13 @@ internal sealed class RichRows
         var remaining = MarkdownImages.CollapseIncompleteDataUri(textBuilder.ToString());
         if (blocks.Count == 0 || !string.IsNullOrWhiteSpace(remaining))
         {
-            var formatted = allowMarkdown ? MarkdownTable.FormatInline(remaining) : remaining;
-            if (allowMath && cell is { } pixels && MayContainInlineMath(formatted))
-                InlineMath(formatted, ink, width, pixels);
+            var inline = allowMarkdown ? MarkdownInline.Format(remaining, ink) : new MarkdownInlineResult(remaining, null);
+            if (allowMath && cell is { } pixels && MarkdownInline.HasMathOutsideCode(remaining))
+                InlineMath(remaining, ink, width, pixels);
+            else if (inline.Spans is { Count: > 0 })
+                AddStyledWrapped(inline.Spans, ink, width);
             else
-                AddInline(formatted, ink, width);
+                AddInline(inline.Text, ink, width);
         }
         foreach (var raster in blocks) AddImageRows(raster);
     }
@@ -215,6 +237,11 @@ internal sealed class RichRows
     private void RenderMermaid(IReadOnlyList<MarkdownLines.SourceLine> lines, int open, int close, int width)
     {
         var source = string.Join('\n', lines.Skip(open + 1).Take(close - open - 1).Select(line => line.Text));
+        RenderMermaidSource(source, width, lines[open].Text, lines[close].Text);
+    }
+
+    private void RenderMermaidSource(string source, int width, string? openFence = null, string? closeFence = null)
+    {
         if (MermaidDiagram.TryRender(source, width, out var diagram, out var reason))
         {
             foreach (var line in diagram)
@@ -228,9 +255,9 @@ internal sealed class RichRows
         }
 
         _rows.Add(new(TerminalText.Clip("此 Mermaid 子集不支持 · " + reason, width), Ink.Error));
-        Plain(lines[open].Text, Ink.CodeFence, width);
-        for (var i = open + 1; i < close; i++) Plain(lines[i].Text, Ink.Code, width);
-        Plain(lines[close].Text, Ink.CodeFence, width);
+        if (openFence is not null) Plain(openFence, Ink.CodeFence, width);
+        foreach (var line in source.Split('\n')) Plain(line, Ink.Code, width);
+        if (closeFence is not null) Plain(closeFence, Ink.CodeFence, width);
     }
 
     private static Ink ClassifyFenceOnly(string line, ref MarkdownLines.Fence fence, Ink baseInk)
@@ -330,9 +357,9 @@ internal sealed class RichRows
 
     private void AddInline(string text, Ink ink, int width)
     {
-        var spans = MarkdownLinks.Annotate(text, ink);
-        if (spans is null) Plain(text, ink, width);
-        else AddStyledWrapped(spans, ink, width);
+        var formatted = MarkdownInline.Format(text, ink);
+        if (formatted.Spans is null) Plain(formatted.Text, ink, width);
+        else AddStyledWrapped(formatted.Spans, ink, width);
     }
 
     private void AddStyledWrapped(IReadOnlyList<StyledSpan> spans, Ink baseInk, int width)
@@ -358,15 +385,14 @@ internal sealed class RichRows
         void Flush() { AddFormulaLine(buffer.ToString(), images, ink); buffer.Clear(); images.Clear(); column = 0; }
         void Text(ReadOnlySpan<char> part)
         {
-            while (!part.IsEmpty)
+            var formatted = MarkdownInline.Plain(part.ToString(), ink);
+            foreach (var glyph in formatted.EnumerateRunes())
             {
-                var size = StringInfo.GetNextTextElementLength(part);
-                var glyph = part[..size];
-                var cells = TerminalText.GlyphWidth(glyph);
+                var value = glyph.ToString();
+                var cells = TerminalText.GlyphWidth(value);
                 if (column > 0 && column + cells > width) Flush();
                 if (cells > width) { buffer.Append('…'); column++; }
-                else { buffer.Append(glyph); column += cells; }
-                part = part[size..];
+                else { buffer.Append(value); column += cells; }
             }
         }
         var literal = 0;

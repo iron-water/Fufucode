@@ -22,9 +22,24 @@ internal static class MermaidDiagram
         width = Math.Max(1, width);
         var input = source.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n').Split('\n');
         var lines = input.Select(line => line.Trim()).Where(line => line.Length != 0 && !line.StartsWith("%%", StringComparison.Ordinal)).ToArray();
-        if (lines.Length == 0 || !TryHeader(lines[0], out var direction))
+        if (lines.Length == 0)
         {
-            reason = "需要 flowchart/graph TD 或 LR 标题";
+            reason = "Mermaid 内容为空";
+            return false;
+        }
+        if (lines[0].StartsWith("sequenceDiagram", StringComparison.OrdinalIgnoreCase))
+            return TrySequence(lines, width, out rows, out reason);
+        if (lines[0].StartsWith("stateDiagram", StringComparison.OrdinalIgnoreCase))
+            return TryState(lines, width, out rows, out reason);
+        if (lines[0].StartsWith("classDiagram", StringComparison.OrdinalIgnoreCase))
+            return TryClass(lines, width, out rows, out reason);
+        if (lines[0].StartsWith("erDiagram", StringComparison.OrdinalIgnoreCase))
+            return TryEr(lines, width, out rows, out reason);
+        if (lines[0].StartsWith("xychart", StringComparison.OrdinalIgnoreCase))
+            return TryXyChart(lines, width, out rows, out reason);
+        if (!TryHeader(lines[0], out var direction))
+        {
+            reason = "支持 flowchart/graph、sequenceDiagram、stateDiagram、classDiagram、erDiagram、xychart";
             return false;
         }
 
@@ -80,6 +95,233 @@ internal static class MermaidDiagram
         }
         rows = output;
         return true;
+    }
+
+    private static bool TrySequence(string[] lines, int width, out IReadOnlyList<string> output, out string reason)
+    {
+        output = [];
+        reason = "";
+        var rows = new List<string> { lines[0] };
+        var aliases = new Dictionary<string, string>(StringComparer.Ordinal);
+        var messages = 0;
+        foreach (var line in lines.Skip(1))
+        {
+            if (line is "loop" or "alt" or "else" or "end" || line.StartsWith("loop ", StringComparison.Ordinal) ||
+                line.StartsWith("alt ", StringComparison.Ordinal) || line.StartsWith("else", StringComparison.Ordinal))
+            {
+                rows.Add(line);
+                continue;
+            }
+            if (line.StartsWith("participant ", StringComparison.Ordinal) ||
+                line.StartsWith("actor ", StringComparison.Ordinal))
+            {
+                var participantRest = line[(line.IndexOf(' ') + 1)..].Trim();
+                var aliasAt = participantRest.IndexOf(" as ", StringComparison.OrdinalIgnoreCase);
+                if (aliasAt < 0) aliases[participantRest] = participantRest;
+                else aliases[participantRest[..aliasAt].Trim()] = participantRest[(aliasAt + 4)..].Trim();
+                rows.Add("participant " + (aliasAt < 0 ? participantRest : participantRest[(aliasAt + 4)..].Trim()));
+                continue;
+            }
+            if (line.StartsWith("Note ", StringComparison.OrdinalIgnoreCase))
+            {
+                rows.Add(line);
+                continue;
+            }
+            var split = SequenceArrow(line);
+            if (split < 0) continue;
+            var arrowLength = line.AsSpan(split).StartsWith("-->>") ? 4 :
+                line.AsSpan(split).StartsWith("->>") ? 3 :
+                line.AsSpan(split).StartsWith("-->") ? 3 :
+                line.AsSpan(split).StartsWith("--x") ? 3 : 2;
+            var left = DisplayName(line[..split].Trim(), aliases);
+            var rest = line[(split + arrowLength)..].Trim();
+            var colon = rest.IndexOf(':');
+            var right = (colon < 0 ? rest : rest[..colon]).Trim();
+            var label = colon < 0 ? "" : rest[(colon + 1)..].Trim();
+            rows.Add($"{left} → {DisplayName(right, aliases)}" + (label.Length == 0 ? "" : ": " + label));
+            messages++;
+        }
+        if (messages == 0)
+        {
+            reason = "sequenceDiagram 没有可显示的消息";
+            return false;
+        }
+        output = rows.Select(line => TerminalText.Clip(line, width)).ToArray();
+        return true;
+    }
+
+    private static int SequenceArrow(string line)
+    {
+        var arrows = new[] { "-->>", "->>", "-->", "--x", "->", "-x" };
+        foreach (var arrow in arrows)
+        {
+            var at = line.IndexOf(arrow, StringComparison.Ordinal);
+            if (at > 0) return at;
+        }
+        return -1;
+    }
+
+    private static string DisplayName(string value, IReadOnlyDictionary<string, string> aliases) =>
+        aliases.GetValueOrDefault(value, value);
+
+    private static bool TryState(string[] lines, int width, out IReadOnlyList<string> output, out string reason)
+    {
+        var rows = new List<string> { lines[0] };
+        foreach (var line in lines.Skip(1))
+        {
+            if (line is "{" or "}" || line.StartsWith("state ", StringComparison.Ordinal)) continue;
+            var transition = Transition(line);
+            if (transition is null) continue;
+            rows.Add(transition.Value.From + " → " + transition.Value.To +
+                (transition.Value.Label.Length == 0 ? "" : " : " + transition.Value.Label));
+        }
+        if (rows.Count == 1)
+        {
+            reason = "stateDiagram 没有可显示的转移";
+            output = [];
+            return false;
+        }
+        output = rows.Select(line => TerminalText.Clip(line, width)).ToArray();
+        reason = "";
+        return true;
+    }
+
+    private static bool TryClass(string[] lines, int width, out IReadOnlyList<string> output, out string reason)
+    {
+        var rows = new List<string> { lines[0] };
+        var inClass = false;
+        foreach (var line in lines.Skip(1))
+        {
+            if (line.StartsWith("class ", StringComparison.Ordinal))
+            {
+                inClass = true;
+                rows.Add(line);
+                continue;
+            }
+            if (line == "}")
+            {
+                inClass = false;
+                continue;
+            }
+            if (inClass)
+            {
+                rows.Add("  " + line);
+                continue;
+            }
+            if (line.Contains("--" , StringComparison.Ordinal) || line.Contains(".." , StringComparison.Ordinal))
+                rows.Add(line);
+        }
+        if (rows.Count == 1)
+        {
+            reason = "classDiagram 没有可显示的类或关系";
+            output = [];
+            return false;
+        }
+        output = rows.Select(line => TerminalText.Clip(line, width)).ToArray();
+        reason = "";
+        return true;
+    }
+
+    private static bool TryEr(string[] lines, int width, out IReadOnlyList<string> output, out string reason)
+    {
+        var rows = new List<string> { lines[0] };
+        var inEntity = false;
+        foreach (var line in lines.Skip(1))
+        {
+            if (line.EndsWith('{'))
+            {
+                inEntity = true;
+                rows.Add(line);
+                continue;
+            }
+            if (line == "}")
+            {
+                inEntity = false;
+                continue;
+            }
+            if (inEntity)
+            {
+                rows.Add("  " + line);
+                continue;
+            }
+            if (line.Contains("||--", StringComparison.Ordinal) || line.Contains("}|--", StringComparison.Ordinal) ||
+                line.Contains("}o--", StringComparison.Ordinal) || line.Contains("||--o{", StringComparison.Ordinal))
+                rows.Add(line);
+        }
+        if (rows.Count == 1)
+        {
+            reason = "erDiagram 没有可显示的实体或关系";
+            output = [];
+            return false;
+        }
+        output = rows.Select(line => TerminalText.Clip(line, width)).ToArray();
+        reason = "";
+        return true;
+    }
+
+    private static bool TryXyChart(string[] lines, int width, out IReadOnlyList<string> output, out string reason)
+    {
+        var categories = new List<string>();
+        var series = new List<(string Name, double[] Values)>();
+        foreach (var line in lines.Skip(1))
+        {
+            if (line.StartsWith("x-axis", StringComparison.OrdinalIgnoreCase))
+            {
+                var axisOpen = line.IndexOf('[');
+                var axisClose = line.LastIndexOf(']');
+                if (axisOpen >= 0 && axisClose > axisOpen)
+                    categories = line[(axisOpen + 1)..axisClose].Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).ToList();
+                continue;
+            }
+            var space = line.IndexOf(' ');
+            if (space <= 0) continue;
+            var name = line[..space].Trim();
+            if (name is not ("bar" or "line")) continue;
+            var open = line.IndexOf('[');
+            var close = line.LastIndexOf(']');
+            if (open < 0 || close <= open) continue;
+            var values = line[(open + 1)..close].Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)
+                .Select(value => double.TryParse(value, System.Globalization.NumberStyles.Float,
+                    System.Globalization.CultureInfo.InvariantCulture, out var number) ? number : 0)
+                .ToArray();
+            if (values.Length != 0) series.Add((name, values));
+        }
+        if (series.Count == 0)
+        {
+            reason = "xychart 没有 bar/line 数据";
+            output = [];
+            return false;
+        }
+        var max = Math.Max(1, series.SelectMany(item => item.Values).Max());
+        var rows = new List<string> { lines[0] };
+        for (var s = 0; s < series.Count; s++)
+        {
+            var (name, values) = series[s];
+            rows.Add(name + ":");
+            for (var i = 0; i < values.Length; i++)
+            {
+                var label = i < categories.Count ? categories[i] : (i + 1).ToString();
+                var length = Math.Max(0, (int)Math.Round(values[i] / max * Math.Max(1, width - label.Length - 2)));
+                rows.Add($"  {label} {new string('█', length)} {values[i]:0.##}");
+            }
+        }
+        output = rows.Select(line => TerminalText.Clip(line, width)).ToArray();
+        reason = "";
+        return true;
+    }
+
+    private static (string From, string To, string Label)? Transition(string line)
+    {
+        var arrow = line.IndexOf("-->", StringComparison.Ordinal);
+        if (arrow < 0) arrow = line.IndexOf("->", StringComparison.Ordinal);
+        if (arrow <= 0) return null;
+        var from = line[..arrow].Trim();
+        var rest = line[(arrow + (line.AsSpan(arrow).StartsWith("-->") ? 3 : 2))..].Trim();
+        var colon = rest.IndexOf(':');
+        var to = (colon < 0 ? rest : rest[..colon]).Trim();
+        var label = colon < 0 ? "" : rest[(colon + 1)..].Trim();
+        return from.Length == 0 || to.Length == 0 ? null : (from.Replace("[*]", "开始", StringComparison.Ordinal),
+            to.Replace("[*]", "结束", StringComparison.Ordinal), label);
     }
 
     private static bool TryHeader(string line, out string direction)

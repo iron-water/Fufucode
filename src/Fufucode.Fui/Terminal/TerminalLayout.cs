@@ -11,7 +11,7 @@ internal enum Ink
     Plain, Header, User, Assistant, Tool, Quiet, Error, Status, Approval, Composer, PanelTitle, Selection,
     Heading, Code, CodeFence, Thinking, Info,
     SyntaxKeyword, SyntaxType, SyntaxString, SyntaxNumber, SyntaxComment, SyntaxFunction, SyntaxProperty,
-    SyntaxOperator, DiffAdded, DiffRemoved, DiffMeta, Link
+    SyntaxOperator, DiffAdded, DiffRemoved, DiffMeta, Link, MarkdownStrong, MarkdownEmphasis, MarkdownStrike
 }
 
 internal readonly record struct StyledSpan(string Text, Ink Ink = Ink.Plain, string? Link = null);

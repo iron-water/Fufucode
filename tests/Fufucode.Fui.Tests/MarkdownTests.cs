@@ -8,6 +8,7 @@ internal static class MarkdownTests
     {
         Tables();
         LinksAndBlocks();
+        InlineAndTasks();
         Fences();
         Streaming();
         Resize();
@@ -36,6 +37,10 @@ internal static class MarkdownTests
         Eq(true, clipped.Any(row => row.Text.Contains('…')), "overwide cell is clipped visibly");
         Eq(true, clipped.All(row => !row.Text.Any(char.IsControl)), "cell controls are removed");
         Eq(true, clipped[2].Text.Split('│').Length == 3, "empty cell keeps its column");
+        var boxed = Render("| A | B |\n| --- | --- |\n| x | y |", 80);
+        Eq(true, boxed[0].Text.StartsWith('┌') && boxed[0].Text.EndsWith('┐'), "boxed table top rule");
+        Eq(true, boxed[^1].Text.StartsWith('└') && boxed[^1].Text.EndsWith('┘'), "boxed table bottom rule");
+        Eq(true, boxed.Any(row => row.Text.StartsWith('│') && row.Text.EndsWith('│')), "boxed table cells");
     }
 
     private static void LinksAndBlocks()
@@ -47,7 +52,7 @@ internal static class MarkdownTests
         Eq(true, rows[1].Text.All(ch => ch == '─'), "horizontal rule");
         Eq("• item i (https://i)", rows[2].Text, "unordered list prefix");
         Eq("1. first", rows[3].Text, "ordered list prefix");
-        Eq("x (https://x) `[raw](https://raw)`", rows[4].Text, "link hint leaves inline code literal");
+        Eq("x (https://x) [raw](https://raw)", rows[4].Text, "link hint leaves inline code literal");
     }
 
     private static void Fences()
@@ -56,6 +61,23 @@ internal static class MarkdownTests
         Eq(true, rows.Any(row => row.Text.Contains("| A | B |")), "table pipes stay literal in an open fence");
         Eq(true, rows.Any(row => row.Text.Contains("[x](https://example.com) | y")), "fence link stays literal");
         Eq(false, rows.Any(row => row.Text.Contains("│") || row.Text.Contains("x (")), "fence content is not parsed");
+    }
+
+    private static void InlineAndTasks()
+    {
+        var rows = Render("Title\n===\n**bold** *italic* ~~gone~~ `code`", 80);
+        Eq("Title", rows[0].Text, "setext heading removes the underline");
+        Eq(Ink.Heading, rows[0].Ink, "setext heading style");
+        Eq("bold italic gone code", rows[1].Text, "inline Markdown markers are not shown");
+        var inks = rows[1].Spans?.Select(span => span.Ink).ToHashSet() ?? [];
+        Eq(true, inks.Contains(Ink.MarkdownStrong) && inks.Contains(Ink.MarkdownEmphasis) &&
+                inks.Contains(Ink.MarkdownStrike) && inks.Contains(Ink.Code),
+            "inline Markdown emits semantic styles");
+
+        var tasks = Render("- [x] done\n- [ ] todo\n  - nested", 80);
+        Eq("• ☑ done", tasks[0].Text, "checked task marker");
+        Eq("• ☐ todo", tasks[1].Text, "open task marker");
+        Eq("  • nested", tasks[2].Text, "nested list keeps its indentation");
     }
 
     private static void Streaming()

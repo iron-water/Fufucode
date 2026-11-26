@@ -133,7 +133,9 @@ internal static class MarkdownFeatureTests
         var linked = rows.SelectMany(row => row.Spans is null ? Enumerable.Empty<StyledSpan>() : row.Spans)
             .Where(span => span.Link is not null).ToArray();
         Require(linked.Length != 0 && linked.All(span => span.Link == "https://example.com/a_(b)"),
-            "only prose URL is decorated as a link");
+            "only prose URL is decorated as a link: " +
+            string.Join(" | ", rows.SelectMany(row => row.Spans is null ? Enumerable.Empty<StyledSpan>() : row.Spans)
+                .Select(span => $"{span.Text}={span.Link}")));
 
         var spans = StyledSpanList.From([
             new StyledSpan("Docs ", Ink.Assistant),
@@ -181,17 +183,42 @@ internal static class MarkdownFeatureTests
             compact.Any(line => line.Contains("B[结束]", StringComparison.Ordinal)),
             "compact --> edges without surrounding spaces render");
 
-        var unsupported = Render("```mermaid\nsequenceDiagram\nA->>B: hi\n```", 80);
+        var unsupported = Render("```mermaid\npie\n  title demo\n  \"A\": 1\n```", 80);
         var unsupportedText = string.Join('\n', unsupported.Select(row => row.Text));
         Require(unsupportedText.Contains("此 Mermaid 子集不支持", StringComparison.Ordinal) &&
-            unsupportedText.Contains("sequenceDiagram", StringComparison.Ordinal) &&
-            unsupportedText.Contains("A->>B: hi", StringComparison.Ordinal),
+            unsupportedText.Contains("pie", StringComparison.Ordinal) &&
+            unsupportedText.Contains("\"A\": 1", StringComparison.Ordinal),
             "unsupported Mermaid states the limit and preserves source");
 
         var supported = Render("```mermaid\n" + source + "\n```", 80);
         var supportedText = string.Join('\n', supported.Select(row => row.Text));
         Require(supportedText.Contains("flowchart TD", StringComparison.Ordinal) &&
             supportedText.Contains("A[开始]", StringComparison.Ordinal), "Mermaid fence reaches Markdown frame");
+
+        Require(MermaidDiagram.TryRender("sequenceDiagram\nparticipant A\nparticipant B\nA->>B: hello\nB-->>A: ok", 80,
+                out var sequence, out _) && sequence.Any(line => line.Contains("A → B: hello", StringComparison.Ordinal)),
+            "sequenceDiagram renders messages");
+        var sequenceFence = Render("```mermaid\nsequenceDiagram\nA->>B: hello\n```", 80);
+        Require(sequenceFence.Any(row => row.Text.Contains("A → B: hello", StringComparison.Ordinal)),
+            "sequenceDiagram reaches Markdown frame");
+        var shorthand = Render("mermaid:\nflowchart TD\nA[开始] --> B[结束]", 80);
+        Require(shorthand.Any(row => row.Text.Contains("A[开始]", StringComparison.Ordinal)),
+            "mermaid: shorthand reaches Markdown frame");
+        Require(MermaidDiagram.TryRender("stateDiagram-v2\n[*] --> Ready\nReady --> Done : finish", 80,
+                out var state, out _) && state.Any(line => line.Contains("开始 → Ready", StringComparison.Ordinal)) &&
+                state.Any(line => line.Contains("Ready → Done : finish", StringComparison.Ordinal)),
+            "stateDiagram renders transitions");
+        Require(MermaidDiagram.TryRender("classDiagram\nclass User {\n+string name\n}\nUser --> Order : owns", 80,
+                out var @class, out _) && @class.Any(line => line.Contains("+string name", StringComparison.Ordinal)),
+            "classDiagram renders members");
+        Require(MermaidDiagram.TryRender("erDiagram\nCUSTOMER ||--o{ ORDER : places", 80,
+                out var er, out _) && er.Any(line => line.Contains("CUSTOMER", StringComparison.Ordinal) &&
+                line.Contains("places", StringComparison.Ordinal)),
+            "erDiagram renders relationships");
+        Require(MermaidDiagram.TryRender("xychart-beta\nx-axis [A B]\nbar [1 3]", 60,
+                out var chart, out _) && chart.Any(line => line.Contains("A", StringComparison.Ordinal) &&
+                line.Contains('█')),
+            "xychart renders bars");
     }
 
     private static async Task LinkPickerAndCopyAsync()

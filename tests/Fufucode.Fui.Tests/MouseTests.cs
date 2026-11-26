@@ -143,9 +143,9 @@ internal static class MouseTests
         var session = new TestSession();
         var ui = new TuiController(session, CancellationToken.None);
         ui.Mouse(new MouseEvent(0, 0, 0, false, MouseWheel.Up, false, false), 10, 30, 5, MouseHit.None);
-        Eq(9, ui.View().Scroll, "wheel up maps to PageUp");
+        Eq(1, ui.View().Scroll, "wheel up scrolls one line");
         ui.Mouse(new MouseEvent(0, 0, 0, false, MouseWheel.Down, false, false), 10, 30, 5, MouseHit.None);
-        Eq(0, ui.View().Scroll, "wheel down maps to PageDown");
+        Eq(0, ui.View().Scroll, "wheel down scrolls one line");
 
         Type(ui, "/commands");
         Key(ui, ConsoleKey.Enter);

@@ -45,7 +45,7 @@ internal sealed class TuiTheme
 
         ColorDepth = DetectColorDepth(colorTerm, term, termProgram, windowsTerminal);
         Palette = ResolvePalette(_requestedTheme, noColor, colorFgBg, reportedBackground);
-        Reset = !stylingEnabled ? "" : Palette == TuiPalette.Mono ? "\x1b[22m\x1b[24m\x1b[27m" : "\x1b[0m";
+        Reset = !stylingEnabled ? "" : Palette == TuiPalette.Mono ? "\x1b[22m\x1b[23m\x1b[24m\x1b[27m\x1b[29m" : "\x1b[0m";
 
         var styles = new string[Enum.GetValues<Ink>().Length];
         foreach (var ink in Enum.GetValues<Ink>()) styles[(int)ink] = BuildStyle(ink);
@@ -122,8 +122,10 @@ internal sealed class TuiTheme
         var parameters = new StringBuilder(24);
         if (IsBold(ink)) AppendParameter(parameters, "1");
         if (IsDim(ink)) AppendParameter(parameters, "2");
+        if (ink == Ink.MarkdownEmphasis) AppendParameter(parameters, "3");
         if (ink == Ink.Link) AppendParameter(parameters, "4");
         if (ink == Ink.Selection) AppendParameter(parameters, "7");
+        if (ink == Ink.MarkdownStrike) AppendParameter(parameters, "9");
 
         if (ColorsEnabled)
         {
@@ -148,7 +150,7 @@ internal sealed class TuiTheme
 
     private static bool IsBold(Ink ink) => ink is Ink.Header or Ink.User or Ink.Error or Ink.Approval or
         Ink.Composer or Ink.PanelTitle or Ink.Heading or Ink.SyntaxKeyword or Ink.SyntaxType or Ink.DiffAdded or
-        Ink.DiffRemoved;
+        Ink.DiffRemoved or Ink.MarkdownStrong;
 
     private static bool IsDim(Ink ink) => ink is Ink.Quiet or Ink.Status or Ink.CodeFence or Ink.Thinking or Ink.Info;
 
@@ -182,6 +184,9 @@ internal sealed class TuiTheme
         Ink.DiffRemoved => SemanticColor.DiffRemoved,
         Ink.DiffMeta => SemanticColor.DiffMeta,
         Ink.Link => SemanticColor.Link,
+        Ink.MarkdownStrong => SemanticColor.Assistant,
+        Ink.MarkdownEmphasis => SemanticColor.Assistant,
+        Ink.MarkdownStrike => SemanticColor.Quiet,
         _ => SemanticColor.Assistant
     };
 

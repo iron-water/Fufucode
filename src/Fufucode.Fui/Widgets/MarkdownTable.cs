@@ -20,6 +20,7 @@ internal static class MarkdownTable
         var delimiters = SplitCells(lines[start + 1].Text);
         if (header.Length == 0 || header.Length != delimiters.Count || header.Length > MaxColumns) return false;
         if (!TryAlignment(delimiters, out var alignment)) return false;
+        var boxed = width >= 24 && width >= 4 + Gap.Length * (header.Length - 1) + header.Length;
 
         for (var i = 0; i < header.Length; i++) header[i] = FormatCell(header[i]);
         var rowCells = new List<string[]>();
@@ -41,12 +42,27 @@ internal static class MarkdownTable
             end++;
         }
 
-        var widths = ColumnWidths(header, rowCells, width, out var available);
+        var widths = ColumnWidths(header, rowCells, width - (boxed ? 4 : 0), out var available);
         if (widths is null) return false;
-        rows.Add(Styled(RenderRow(header, widths, alignment), Ink.Heading));
-        rows.Add(new(string.Join("─┼─", widths.Select(value => new string('─', value))), Ink.Quiet));
-        foreach (var cells in rowCells)
-            rows.Add(Styled(RenderRow(cells, widths, alignment), Ink.Plain));
+        if (boxed)
+        {
+            var top = "┌" + string.Join("┬", widths.Select(value => new string('─', value))) + "┐";
+            var middle = "├" + string.Join("┼", widths.Select(value => new string('─', value))) + "┤";
+            var bottom = "└" + string.Join("┴", widths.Select(value => new string('─', value))) + "┘";
+            rows.Add(new(top, Ink.Quiet));
+            rows.Add(Styled("│ " + RenderRow(header, widths, alignment) + " │", Ink.Heading));
+            rows.Add(new(middle, Ink.Quiet));
+            foreach (var cells in rowCells)
+                rows.Add(Styled("│ " + RenderRow(cells, widths, alignment) + " │", Ink.Plain));
+            rows.Add(new(bottom, Ink.Quiet));
+        }
+        else
+        {
+            rows.Add(Styled(RenderRow(header, widths, alignment), Ink.Heading));
+            rows.Add(new(string.Join("─┼─", widths.Select(value => new string('─', value))), Ink.Quiet));
+            foreach (var cells in rowCells)
+                rows.Add(Styled(RenderRow(cells, widths, alignment), Ink.Plain));
+        }
         if (partial is not null)
         {
             var prefix = width >= 3 ? "  " : "";
@@ -61,55 +77,7 @@ internal static class MarkdownTable
 
     internal static string FormatInline(string text)
     {
-        var source = TerminalText.Clean(text);
-        StringBuilder? result = null;
-        var copied = 0;
-        for (var i = 0; i < source.Length;)
-        {
-            if (source[i] == '`')
-            {
-                i = SkipCodeSpan(source, i);
-                continue;
-            }
-            if (source[i] == '\\')
-            {
-                i = Math.Min(source.Length, i + 2);
-                continue;
-            }
-            if (source[i] != '[' || IsEscaped(source, i) || i > 0 && source[i - 1] == '!' && !IsEscaped(source, i - 1))
-            {
-                i++;
-                continue;
-            }
-            var close = FindLabelEnd(source, i);
-            if (close < 0 || close + 1 >= source.Length || source[close + 1] != '(')
-            {
-                i++;
-                continue;
-            }
-            var destinationEnd = FindDestinationEnd(source, close + 2);
-            if (destinationEnd < 0)
-            {
-                i++;
-                continue;
-            }
-            var label = source[(i + 1)..close];
-            var destination = source[(close + 2)..destinationEnd].Trim();
-            if (destination.Length >= 2 && destination[0] == '<' && destination[^1] == '>')
-                destination = destination[1..^1];
-            if (destination.Length == 0)
-            {
-                i++;
-                continue;
-            }
-            var shown = label.Length == 0 ? destination : label;
-            var hint = shown.Equals(destination, StringComparison.Ordinal) ? shown : $"{shown} ({destination})";
-            result ??= new(source.Length + 16);
-            result.Append(source, copied, i - copied).Append(hint);
-            i = destinationEnd + 1;
-            copied = i;
-        }
-        return result is null ? source : result.Append(source, copied, source.Length - copied).ToString();
+        return MarkdownInline.Plain(text);
     }
 
     private static int[]? ColumnWidths(string[] header, List<string[]> data, int width, out int available)

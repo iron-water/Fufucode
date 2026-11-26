@@ -357,9 +357,13 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
     internal void Mouse(MouseEvent mouse, int viewportRows, int maxScroll, int pickerRows, MouseHit hit)
     {
         Dirty = true;
-        if (MouseInput.WheelKey(mouse) is { } wheel)
+        if (mouse.Wheel != MouseWheel.None)
         {
-            if (_settings.MouseWheel) Key(wheel, viewportRows, maxScroll, pickerRows);
+            if (_settings.MouseWheel)
+            {
+                var step = mouse.Wheel == MouseWheel.Up ? 1 : -1;
+                _scroll = Math.Clamp(_scroll + step, 0, Math.Max(0, maxScroll));
+            }
             return;
         }
         if (!mouse.LeftClick || mouse.Release || mouse.Motion || hit.Kind == MouseHitKind.None) return;

@@ -10,7 +10,7 @@ fui --project C:\work\demo --session <ID>
 
 Enter 有两套可在 `/settings` 选择的方案。默认“Enter 发送”：空闲时 Enter 发送、Shift+Enter 换行；运行中 Enter 直接插话、Ctrl+Enter 排队、Shift+Enter 换行。另一套“Enter 换行”：空闲时 Ctrl+Enter 发送；运行中 Shift+Enter 插话、Ctrl+Enter 排队。`Alt+Enter` 与 `Ctrl+J` 始终换行。`Shift+Tab` 在“请求编辑 → 自动批准 → 完全访问”三档权限间循环。终端支持 xterm modifyOtherKeys、kitty CSI-u、SS3 和带事件类型的 CSI 方向键时会启用增强键上报；完全不报告 Shift 的旧终端无法区分 Shift+Enter 与 Enter。`PgUp` / `PgDn` 翻看记录，`Esc` 先清选择或关闭候选，再停止当前回合，`Ctrl+D` 退出。`Alt+V` 粘贴剪贴板图片。`Ctrl+Z` 撤销，`Ctrl+Shift+Z` 或 `Alt+Z` 重做，`Ctrl+Y` 粘贴最近删除的文本，`Alt+Y` 轮换删除历史。工具确认使用 `F2` 允许、`F3` 或 `Esc` 拒绝。按 `F1` 看完整按键与本地命令；安全动作可在 `/keys` 中重绑。长审批参数可在对话区翻阅。
 
-输入区支持 `Ctrl+A` 全选，`Shift+方向/Home/End/PgUp/PgDn` 按字素扩选；选中区域使用终端反色。输入或粘贴会替换选区，`Ctrl+C` / `Ctrl+X` / `Ctrl+V` 与 `Shift+Insert` 分别复制、剪切、粘贴。`Esc` 先清选择。鼠标点击草稿可定位字符；点击已选中的选择器行执行该项，点击其他行只移动选择；点击工具卡片切换折叠/紧凑/详细；点击已绘制的模型、effort、执行模式、队列、子代理、用量或上下文状态分段会打开对应入口。`Ctrl+Space` 只用当前 transcript、输入历史和项目相对路径生成词候选，不读取文件正文、不调用模型；输入 `:smile:` 等已知短码会显示 Emoji 候选，可在设置关闭并保留原始冒号文本。
+输入区支持 `Ctrl+A` 全选，`Shift+方向/Home/End/PgUp/PgDn` 按字素扩选；选中区域使用终端反色。输入或粘贴会替换选区，`Ctrl+C` / `Ctrl+X` / `Ctrl+V` 与 `Shift+Insert` 分别复制、剪切、粘贴。`Esc` 先清选择。鼠标滚轮每次滚动一行，`PgUp` / `PgDn` 按页翻看；鼠标点击草稿可定位字符；点击已选中的选择器行执行该项，点击其他行只移动选择；点击工具卡片切换折叠/紧凑/详细；点击已绘制的模型、effort、执行模式、队列、子代理、用量或上下文状态分段会打开对应入口。`Ctrl+Space` 只用当前 transcript、输入历史和项目相对路径生成词候选，不读取文件正文、不调用模型；输入 `:smile:` 等已知短码会显示 Emoji 候选，可在设置关闭并保留原始冒号文本。
 
 Vim 模式可通过 `/vim` 或 `/settings` 的 `vim-mode` 持久开关启用，提示符显示 `INSERT` / `NORMAL`。实现的是明确子集：Insert 模式保持普通编辑；Normal 模式支持 `h/j/k/l`、`0/$`、`w/b`、`x`、`dd`、`yy/p`、`u`、`i/a/o`、`Esc`。Normal 中未列出的普通键会被吞掉，不会误提交；`Ctrl+C` 仍用于停止/清空/退出。
 
@@ -34,13 +34,13 @@ Magpie 默认网关是 `http://127.0.0.1:3425/v1`。Magpie Agents 页面选中 F
 
 ### Markdown 呈现
 
-FUI 把终端 Markdown 作为只读呈现层：GFM 风格表格按显示宽度对齐，支持左/中/右列，中文与 emoji 不按字符数计算；`[文字](URL)` 显示为 `文字 (URL)`，引用和列表有可读前缀。代码围栏支持 C#、PowerShell、JSON、JavaScript/TypeScript、Python、Bash、Rust、Go、SQL 和 diff，并按真彩色、256 色、16 色和 `NO_COLOR` 降级。未闭合围栏保持已出现的代码行稳定，原始消息和历史文件不被改写。
+FUI 把终端 Markdown 作为只读呈现层：GFM 风格表格按显示宽度对齐，支持左/中/右列，中文与 emoji 不按字符数计算；`[文字](URL)` 显示为 `文字 (URL)`，引用和列表有可读前缀。粗体、斜体、删除线、行内代码、任务列表、嵌套列表和 setext 标题由 FUI 消费标记并生成终端样式。代码围栏支持 C#、PowerShell、JSON、JavaScript/TypeScript、Python、Bash、Rust、Go、SQL 和 diff，并按真彩色、256 色、16 色和 `NO_COLOR` 降级。未闭合围栏保持已出现的代码行稳定，原始消息和历史文件不被改写。
 
 终端渲染契约单独维护在 [`RENDERER.md`](RENDERER.md)，构建时作为嵌入资源写入 `fui.exe`，并在每一轮 FUMO System Prompt 中注入。模型会明确知道 FUI 支持的 GFM 表格、代码围栏、LaTeX、Mermaid 子集、本地图片路径、SIXEL 能力和禁止输出 ANSI/OSC 控制序列的边界；插件人格仍追加在同一 System Prompt 之后。
 
 `/links` 索引回复中的 Markdown 链接、标题链接、`www.` 与裸 HTTP(S) URL；选择后显示完整目标，再选择“复制 URL”写入 Windows 文本剪贴板，不自动打开外部站点。`/settings` 的 hyperlinks 策略为 `auto/on/off`；`auto` 只在终端能力已知时发射 OSC 8，`on` 强制尝试，`off` 或 `NO_COLOR` 只显示可读文字。链接和显示文本会过滤控制字符，非 HTTP(S) 目标不会获得 OSC 8。
 
-Mermaid 围栏支持常见 `flowchart` / `graph` 的 `TD`、`TB`、`LR` 节点、`-->` 连线与条件标签；超出该子集时明确显示“此 Mermaid 子集不支持”并保留围栏源码。嵌套表格和其他完整 GFM/Mermaid 能力仍未实现。
+Mermaid 围栏支持 `flowchart` / `graph` 的 `TD`、`TB`、`LR` 节点、`-->` 连线与条件标签，以及常用的 `sequenceDiagram`、`stateDiagram[-v2]`、`classDiagram`、`erDiagram`、`xychart[-beta]`。超出该子集时明确显示“此 Mermaid 子集不支持”并保留围栏源码；不会把未渲染的图伪装成图片。
 
 ## 设置与诊断
 

@@ -31,6 +31,21 @@ internal sealed class MarkdownLines
             var line = lines[i].Text;
             var before = fence;
             var ink = Classify(line, ref fence);
+            if (before.Count == 0 && TryMermaidShorthand(lines, i, out var mermaidSource, out var mermaidNext))
+            {
+                RenderMermaidSource(mermaidSource, width);
+                fence = default;
+                i = mermaidNext;
+                continue;
+            }
+            if (before.Count == 0 && TrySetext(lines, i, out var setext, out var depth))
+            {
+                var heading = MarkdownInline.Format(setext, Ink.Heading);
+                if (heading.Spans is null) AddWrapped(heading.Text, Ink.Heading, width);
+                else AddStyledWrapped(heading.Spans, Ink.Heading, width);
+                i += 2;
+                continue;
+            }
             if (before.Count == 0 && ink == Ink.CodeFence &&
                 SyntaxHighlighter.NormalizeLanguage(fence.Language) == "mermaid" &&
                 TryClosingFence(lines, i + 1, fence, out var close))
@@ -91,9 +106,10 @@ internal sealed class MarkdownLines
             _rows.Add(new(new string('─', width), Ink.Quiet));
             return;
         }
-        if (TryQuote(line, out var quote)) AddInline(MarkdownTable.FormatInline(quote), Ink.Quiet, width);
-        else if (TryList(line, out var list)) AddInline(MarkdownTable.FormatInline(list), Ink.Plain, width);
-        else AddInline(MarkdownTable.FormatInline(line), ink, width);
+        if (ink == Ink.Heading) line = StripHeadingMarker(line);
+        if (TryQuote(line, out var quote)) AddInline(quote, Ink.Quiet, width);
+        else if (TryList(line, out var list)) AddInline(list, Ink.Plain, width);
+        else AddInline(line, ink, width);
     }
 
     private void AddWrapped(string text, Ink ink, int width)
@@ -105,9 +121,9 @@ internal sealed class MarkdownLines
 
     private void AddInline(string text, Ink ink, int width)
     {
-        var spans = MarkdownLinks.Annotate(text, ink);
-        if (spans is null) AddWrapped(text, ink, width);
-        else AddStyledWrapped(spans, ink, width);
+        var formatted = MarkdownInline.Format(text, ink);
+        if (formatted.Spans is null) AddWrapped(formatted.Text, ink, width);
+        else AddStyledWrapped(formatted.Spans, ink, width);
     }
 
     private void AddStyledWrapped(IReadOnlyList<StyledSpan> spans, Ink baseInk, int width)
@@ -151,7 +167,11 @@ internal sealed class MarkdownLines
         var marker = line[indent];
         if (marker is '-' or '+' or '*' && indent + 1 < line.Length && line[indent + 1] == ' ')
         {
-            list = line[..indent] + "•" + line[(indent + 1)..];
+            var taskBody = line[(indent + 2)..];
+            if (taskBody.Length >= 3 && taskBody[0] == '[' && taskBody[2] == ']' &&
+                taskBody[1] is ' ' or 'x' or 'X')
+                taskBody = (taskBody[1] is 'x' or 'X' ? "☑ " : "☐ ") + taskBody[3..].TrimStart();
+            list = line[..indent] + "• " + taskBody;
             return true;
         }
         var digits = indent;
@@ -175,6 +195,31 @@ internal sealed class MarkdownLines
             else if (ch is not (' ' or '\t')) return false;
         }
         return count >= 3;
+    }
+
+    internal static bool TrySetext(IReadOnlyList<SourceLine> lines, int start, out string text, out int depth)
+    {
+        text = "";
+        depth = 0;
+        if (start + 1 >= lines.Count || !lines[start].Complete || string.IsNullOrWhiteSpace(lines[start].Text)) return false;
+        var first = lines[start].Text.TrimStart();
+        if (first[0] is '>' or '#' or '|' || first.StartsWith("```", StringComparison.Ordinal) ||
+            first.StartsWith("~~~", StringComparison.Ordinal) ||
+            first.Length > 1 && first[0] is ('-' or '+' or '*') && first[1] == ' ') return false;
+        var underline = lines[start + 1].Text.Trim();
+        if (underline.Length < 3 || underline.Distinct().Count() != 1 || underline[0] is not ('=' or '-')) return false;
+        text = lines[start].Text.Trim();
+        depth = underline[0] == '=' ? 1 : 2;
+        return true;
+    }
+
+    private static string StripHeadingMarker(string line)
+    {
+        var indent = 0;
+        while (indent < line.Length && indent < 3 && line[indent] == ' ') indent++;
+        var depth = indent;
+        while (depth < line.Length && depth - indent < 6 && line[depth] == '#') depth++;
+        return depth > indent ? line[..indent] + line[depth..].TrimStart() : line;
     }
 
     internal static Ink Classify(ReadOnlySpan<char> line, ref Fence fence)
@@ -228,6 +273,11 @@ internal sealed class MarkdownLines
     private void RenderMermaid(IReadOnlyList<SourceLine> lines, int open, int close, Fence fence, int width)
     {
         var source = string.Join('\n', lines.Skip(open + 1).Take(close - open - 1).Select(line => line.Text));
+        RenderMermaidSource(source, width, lines[open].Text, lines[close].Text);
+    }
+
+    private void RenderMermaidSource(string source, int width, string? openFence = null, string? closeFence = null)
+    {
         if (MermaidDiagram.TryRender(source, width, out var diagram, out var reason))
         {
             foreach (var line in diagram)
@@ -241,8 +291,28 @@ internal sealed class MarkdownLines
         }
 
         _rows.Add(new(TerminalText.Clip("此 Mermaid 子集不支持 · " + reason, width), Ink.Error));
-        AddWrapped(lines[open].Text, Ink.CodeFence, width);
-        for (var i = open + 1; i < close; i++) AddWrapped(lines[i].Text, Ink.Code, width);
-        AddWrapped(lines[close].Text, Ink.CodeFence, width);
+        if (openFence is not null) AddWrapped(openFence, Ink.CodeFence, width);
+        foreach (var line in source.Split('\n')) AddWrapped(line, Ink.Code, width);
+        if (closeFence is not null) AddWrapped(closeFence, Ink.CodeFence, width);
+    }
+
+    internal static bool TryMermaidShorthand(IReadOnlyList<SourceLine> lines, int start,
+        out string source, out int next)
+    {
+        source = "";
+        next = start;
+        var text = lines[start].Text.Trim();
+        if (!text.Equals("mermaid:", StringComparison.OrdinalIgnoreCase) &&
+            !text.StartsWith("mermaid:", StringComparison.OrdinalIgnoreCase)) return false;
+        var first = text[8..].Trim();
+        var body = new List<string>();
+        if (first.Length != 0) body.Add(first);
+        var i = start + 1;
+        for (; i < lines.Count && !string.IsNullOrWhiteSpace(lines[i].Text); i++)
+            body.Add(lines[i].Text);
+        if (body.Count == 0) return false;
+        source = string.Join('\n', body);
+        next = i;
+        return true;
     }
 }

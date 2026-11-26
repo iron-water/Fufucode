@@ -9,7 +9,10 @@ internal readonly record struct MarkdownImageRef(string Alt, string Target, int 
 internal static class MarkdownImages
 {
     internal static bool MayContainImage(string text) =>
-        text.Contains("![", StringComparison.Ordinal) || text.Contains("<img", StringComparison.OrdinalIgnoreCase);
+        text.Contains("![", StringComparison.Ordinal) ||
+        text.Contains("<img", StringComparison.OrdinalIgnoreCase) ||
+        text.Contains("image:", StringComparison.OrdinalIgnoreCase) ||
+        text.Contains("图片：", StringComparison.Ordinal);
 
     internal static bool MayContainDataUri(string text) =>
         text.Contains("data:image/", StringComparison.OrdinalIgnoreCase);
@@ -25,6 +28,11 @@ internal static class MarkdownImages
     internal static List<MarkdownImageRef> Extract(string line)
     {
         var refs = new List<MarkdownImageRef>();
+        if (TryParseSimpleImage(line, out var simple))
+        {
+            refs.Add(simple);
+            return refs;
+        }
         var code = 0;
         for (var i = 0; i < line.Length; i++)
         {
@@ -53,6 +61,19 @@ internal static class MarkdownImages
             }
         }
         return refs;
+    }
+
+    private static bool TryParseSimpleImage(string line, out MarkdownImageRef result)
+    {
+        result = default;
+        var trimmed = line.TrimStart();
+        var prefixLength = trimmed.StartsWith("image:", StringComparison.OrdinalIgnoreCase) ? 6 :
+            trimmed.StartsWith("图片：", StringComparison.Ordinal) ? 3 : 0;
+        if (prefixLength == 0) return false;
+        var target = trimmed[prefixLength..].Trim().Trim('<', '>');
+        if (target.Length == 0) return false;
+        result = new("图片", target, line.Length - trimmed.Length, trimmed.Length);
+        return true;
     }
 
     internal static string CollapseDataUris(string line)

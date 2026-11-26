@@ -13,6 +13,8 @@
 ## Markdown
 
 - 支持标题、段落、引用、无序/有序列表、粗体、斜体、删除线、行内代码和分隔线。
+- 支持 `**粗体**`、`*斜体*`、`~~删除线~~`、`` `行内代码` ``；标记会被 FUI 消费，不会原样显示。
+- 支持 `- [x]` / `- [ ]` 任务列表、嵌套列表、setext 标题（`标题` + `===` / `---`）和基础 HTML 换行。
 - 支持 GFM 表格。表格用于少量、稳定的字段对比；列不要过多，单元格避免超长段落。
 - 支持 Markdown 链接和裸 HTTP(S) URL；链接会显示目标，用户可复制，不会自动打开浏览器。
 - 支持围栏代码块和 diff。常用语言：C#、PowerShell、JSON、JavaScript、TypeScript、Python、Bash、Rust、Go、SQL。
@@ -28,14 +30,17 @@
 
 ## Mermaid
 
-- 支持常见 `flowchart` / `graph` 的 `TD`、`TB`、`LR` 方向、节点、`-->` 连线和条件标签。
+- 支持 `flowchart` / `graph` 的 `TD`、`TB`、`LR` 方向、节点、`-->` 连线和条件标签。
+- 支持 `sequenceDiagram`、`stateDiagram[-v2]`、`classDiagram`、`erDiagram`、`xychart[-beta]` 的常用节点、关系、消息、类成员、实体和柱状数据。
 - 围栏使用 ```mermaid。
+- 更短的模型语法也可直接使用：以 `mermaid:` 起头，后面跟图表源；FUI 会收集到空行为止。
 - 超出该子集时明确写“当前 FUI Mermaid 子集不支持”，并保留可读的节点/边列表；不要声称图片已经渲染。
 - 复杂时序图、状态图、类图和甘特图目前不要假装支持；使用列表或表格表达。
 
 ## 图片与附件
 
 - 项目内的图片可直接使用 Markdown：`![说明](相对路径.png)`。
+- 更短的模型语法也可以直接使用：`image: 相对路径.png` 或 `图片：相对路径.png`。
 - 也支持 HTML `<img src="相对路径.png">` 和 `data:image/...`，但优先使用 Markdown。
 - FUI 只读取项目内且安全策略允许的本地路径；不会为回复自动下载 http(s) 远程图片。远程图片请给链接，不要声称已经显示。
 - 常见静态格式包括 PNG、JPEG、WebP、GIF（首帧）、BMP、ICO、SVG、TIFF、QOI、TGA、Netpbm、Farbfeld、HDR，以及系统解码器支持的 HEIC/AVIF/JXL/RAW。

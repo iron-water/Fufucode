@@ -202,6 +202,8 @@ internal static class ImageRenderTests
         var refs = MarkdownImages.Extract("""Look ![logo](<dir/my logo.png> "t") and <img alt="hero" src="hero.svg"/> and `![skip](no.png)`.""");
         Check(refs.Count == 2 && refs[0].Target == "dir/my logo.png" && refs[0].Alt == "logo" &&
               refs[1].Target == "hero.svg" && refs[1].Alt == "hero", "extracts Markdown + HTML images while ignoring inline code");
+        var simple = MarkdownImages.Extract("image: sample.svg");
+        Check(simple.Count == 1 && simple[0].Target == "sample.svg", "accepts image: path shorthand");
 
         var png = MakeSkiaBytes(SKEncodedImageFormat.Png, 4, 4, alpha: false);
         var dataUri = "data:image/png;base64," + Convert.ToBase64String(png);
