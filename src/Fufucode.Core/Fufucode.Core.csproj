@@ -5,7 +5,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../Fufucode.App/Abstractions/Fufucode.App.Abstractions.csproj" />
+    <ProjectReference Include="../Fufucode.App.Abstractions/Fufucode.App.Abstractions.csproj" />
     <ProjectReference Include="../Fufucode.Fumo/Fufucode.Fumo.csproj" />
   </ItemGroup>
   <ItemGroup>

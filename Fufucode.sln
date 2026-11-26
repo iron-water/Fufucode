@@ -25,7 +25,7 @@ Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "App", "App", "{BA481161-E14
 EndProject
 Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "Abstractions", "Abstractions", "{F42B91D1-9EC8-8DB1-133E-50E7CB36B70D}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Fufucode.App.Abstractions", "src\Fufucode.App\Abstractions\Fufucode.App.Abstractions.csproj", "{25159437-2171-4FBB-AB79-FA4F786DDB90}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Fufucode.App.Abstractions", "src\Fufucode.App.Abstractions\Fufucode.App.Abstractions.csproj", "{25159437-2171-4FBB-AB79-FA4F786DDB90}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Fufucode.App", "src\Fufucode.App\Fufucode.App.csproj", "{7B66E5BF-59D3-4903-9124-8E4FDFE453B9}"
 EndProject
