@@ -12,6 +12,7 @@ internal static class MouseTests
         PasteInterop();
         LayoutHits();
         ControllerInput();
+        ToolAndStatusClicks();
         ApprovalSafety();
         LifecycleAndBounds();
     }
@@ -157,7 +158,15 @@ internal static class MouseTests
         Eq(target, afterClick.Selected, "click changes picker focus");
         Eq(picker.Items.Count, afterClick.Items.Count, "click does not execute picker choice");
         Eq(0, session.Sent.Count, "picker focus is not submission");
+        ui.Mouse(new MouseEvent(0, 1, 1, false, MouseWheel.None, false, true), 10, 30, picker.Items.Count,
+            new MouseHit(MouseHitKind.PickerItem, target));
+        Eq(null, ui.View().Overlay, "clicking the selected picker row accepts it");
+        Require(ui.View().Lines.Any(line => line.Kind == "info" && line.Text.Contains("Enter", StringComparison.Ordinal)),
+            "accepted command renders its result");
 
+        Type(ui, "/commands");
+        Key(ui, ConsoleKey.Enter);
+        picker = ui.View().Overlay!;
         MouseInput.ClearPending();
         MouseInput.Stage(new MouseEvent(0, 1, 1, false, MouseWheel.None, false, true),
             new MouseHit(MouseHitKind.PickerItem, 2));
@@ -194,6 +203,46 @@ internal static class MouseTests
         Eq(1, session.Answers.Count, "duplicate mouse click cannot answer twice");
     }
 
+    private static void ToolAndStatusClicks()
+    {
+        var toolSession = new TestSession();
+        var toolUi = new TuiController(toolSession, CancellationToken.None);
+        toolSession.Channel.Writer.TryWrite(new TuiEvent.Message("tool", "tool", "read_file [完成] {}"));
+        toolUi.Update();
+        var toolFrame = new TerminalLayout().Arrange(toolUi.View(), 80, 24);
+        var toolRows = toolFrame.Mouse?.ToolRows;
+        Require(toolRows is { Length: > 0 }, "tool rows are painted");
+        var toolRow = toolRows![0];
+        var toolHit = new MouseHit(MouseHitKind.Tool);
+        toolUi.Mouse(new MouseEvent(0, 0, toolRow, false, MouseWheel.None, false, true), 10, 30, 5, toolHit);
+        Eq(true, toolUi.View().ExpandTools, "tool click enters compact");
+        Eq(false, toolUi.View().DetailedTools, "first tool click is compact, not detailed");
+        toolUi.Mouse(new MouseEvent(0, 0, toolRow, false, MouseWheel.None, false, true), 10, 30, 5, toolHit);
+        Eq(true, toolUi.View().DetailedTools, "second tool click enters detailed");
+        toolUi.Mouse(new MouseEvent(0, 0, toolRow, false, MouseWheel.None, false, true), 10, 30, 5, toolHit);
+        Eq(false, toolUi.View().ExpandTools, "third tool click returns to collapsed");
+
+        var statusSession = new TestSession();
+        var statusUi = new TuiController(statusSession, CancellationToken.None);
+        Type(statusUi, "keep draft");
+        var statusFrame = new TerminalLayout().Arrange(statusUi.View(), 80, 20);
+        var context = statusFrame.Mouse?.StatusZones?.FirstOrDefault(zone => zone.Action == "context");
+        Require(context is { End: > 0 }, "context status zone is painted");
+        var statusEvent = new MouseEvent(0, context!.Value.Start, statusFrame.Mouse!.StatusRow,
+            false, MouseWheel.None, false, true);
+        var statusHit = MouseInput.HitTest(statusFrame.Mouse, statusEvent);
+        Eq(MouseHitKind.StatusAction, statusHit.Kind, "status click routes through the painted zone");
+        Eq("context", statusHit.Action, "status click names the painted action");
+        statusUi.Mouse(statusEvent, 10, 30, 5, statusHit);
+        Eq(FuiContextWorkbench.Title, statusUi.View().Overlay?.Title, "status action runs its existing command");
+        Eq("keep draft", statusUi.View().Draft, "status action leaves composer draft untouched");
+
+        var noOp = new TuiController(new TestSession(), CancellationToken.None);
+        noOp.Mouse(new MouseEvent(0, 0, 0, false, MouseWheel.None, false, true), 10, 30, 5,
+            new MouseHit(MouseHitKind.StatusAction, Action: "queue"));
+        Eq(null, noOp.View().Overlay, "unsupported status action is a no-op");
+    }
+
     private static void LifecycleAndBounds()
     {
         Eq(true, TerminalSurface.MouseOnSequence.Contains("?1000h", StringComparison.Ordinal) &&
@@ -222,6 +271,11 @@ internal static class MouseTests
 
     private static void Key(TuiController ui, ConsoleKey key) =>
         ui.Key(new('\0', key, false, false, false), 10, 30);
+
+    private static void Require(bool condition, string message)
+    {
+        if (!condition) throw new Exception(message);
+    }
 
     private static ConsoleKey TypedKey(char c) => c switch
     {

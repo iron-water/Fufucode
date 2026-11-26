@@ -56,6 +56,8 @@ internal static class FuiSettingCatalog
     internal static readonly string[] NotificationValues = ["auto", "off", "on"];
     internal static readonly string[] EmojiValues = ["auto", "off"];
     internal static readonly string[] ComposerShapeValues = ["box", "band", "rail", "borderless"];
+    internal static readonly string[] ToolDetailValues = ["collapsed", "compact", "detailed"];
+    internal static readonly string[] EnterSchemeValues = FuiEnterProfiles.Ids;
 
     internal static readonly IReadOnlyList<FuiSettingDefinition> Definitions = Build();
 
@@ -99,7 +101,7 @@ internal static class FuiSettingCatalog
     {
         "theme" => "跟随终端、深色、浅色或单色。当前帧立即重绘。",
         "show-thinking" => "显示或隐藏 transcript 中的思考块。",
-        "expand-tools" => "展开或折叠工具卡片正文。",
+        "expand-tools" => "工具卡片默认折叠；可切换紧凑预览或详细正文。Ctrl+O 详细，Alt+H 紧凑。",
         "hyperlinks" => "自动按终端/复用器能力处理，或强制开启/关闭 OSC 8 链接。",
         "desktop-notifications" => "回合完成或失败后的终端协议通知。环境变量可强制关闭。",
         "status-segments" => "选择底部状态栏显示的分段；搜索时会显示全部候选。",
@@ -108,6 +110,7 @@ internal static class FuiSettingCatalog
         "emoji-autocomplete" => "输入已知短码时显示本地 Emoji 候选；关闭后保留原始冒号文本。",
         "vim-mode" => "启用 Insert/Normal 模式；Normal 只支持文档列出的基础动作。",
         "composer-shape" => "输入区外框：OMP 风格圆角框、状态带、强调轨或极简无框。",
+        "enter-scheme" => "选择 Enter 发送或 Enter 换行方案；Alt+Enter 与 Ctrl+J 始终换行。",
         "show-welcome" => "空会话时显示 FUI/FUMO 欢迎标识与快捷提示。",
         "keys" => "命令面板、搜索 transcript、工具展开和思考显示的按键。",
         _ => key.StartsWith("key.", StringComparison.Ordinal)
@@ -145,10 +148,10 @@ internal static class FuiSettingCatalog
                 Options(["true", "false"], ("true", "显示"), ("false", "隐藏")),
                 false, settings => settings.ShowThinking ? "true" : "false",
                 (settings, value) => settings with { ShowThinking = value == "true" }),
-            new("expand-tools", "阅读", "展开工具", FuiSettingKind.Toggle,
-                Options(["false", "true"], ("false", "折叠"), ("true", "展开")),
-                false, settings => settings.ExpandTools ? "true" : "false",
-                (settings, value) => settings with { ExpandTools = value == "true" }),
+            new("expand-tools", "阅读", "工具卡片", FuiSettingKind.Choice,
+                Options(ToolDetailValues, ("collapsed", "折叠"), ("compact", "紧凑展开"), ("detailed", "详细展开")),
+                false, settings => settings.ToolDetail,
+                (settings, value) => settings with { ToolDetail = value }),
             new("compact-cards", "阅读", "紧凑卡片", FuiSettingKind.Toggle,
                 Options(["true", "false"], ("true", "卡片"), ("false", "紧凑行")),
                 false, settings => settings.CompactCards ? "true" : "false",
@@ -175,6 +178,9 @@ internal static class FuiSettingCatalog
             new("composer-shape", "外观", "输入框样式", FuiSettingKind.Choice,
                 Options(ComposerShapeValues, ("box", "圆角框"), ("band", "状态带"), ("rail", "强调轨"), ("borderless", "无框")),
                 false, settings => settings.ComposerShape, (settings, value) => settings with { ComposerShape = value }),
+            new("enter-scheme", "按键", "Enter 方案", FuiSettingKind.Choice,
+                Options(EnterSchemeValues, ("send", "Enter 发送"), ("newline", "Enter 换行")),
+                false, settings => settings.EnterScheme, (settings, value) => settings with { EnterScheme = value }),
             new("show-welcome", "外观", "欢迎标识", FuiSettingKind.Toggle,
                 Options(["true", "false"], ("true", "显示"), ("false", "隐藏")),
                 false, settings => settings.ShowWelcome ? "true" : "false",

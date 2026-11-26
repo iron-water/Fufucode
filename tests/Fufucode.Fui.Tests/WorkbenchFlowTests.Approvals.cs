@@ -58,12 +58,17 @@ internal static partial class WorkbenchFlowTests
             // A catalogue can be searched during a turn. Committing a model change still requires idle.
             session.Action = null;
             session.ReadChoices = null;
+            session.RejectWorkbench = true;
             session.Emit(new TuiEvent.Status("运行中", true)); ui.Update();
             Command("model");
             await Until(v => v.Overlay?.Title == "切换模型");
             Key(ConsoleKey.Enter);
-            Check(ui.View().Lines[^1].Kind == "error" && !ui.View().Lines.Any(l => l.Text == "model=one"),
+            await Until(v => v.Overlay?.Title.StartsWith("选择 effort", StringComparison.Ordinal) == true);
+            Key(ConsoleKey.Enter);
+            await Until(v => v.Lines[^1].Kind == "error");
+            Check(!ui.View().Lines.Any(l => l.Text.Contains("model-effort=one", StringComparison.Ordinal)),
                 "a busy turn permits browsing, then rejects the selected model change");
+            session.RejectWorkbench = false;
             session.Emit(new TuiEvent.Status("就绪", false)); ui.Update();
 
             Type("@src/hello"); Key(ConsoleKey.Tab); Type("!");

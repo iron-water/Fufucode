@@ -1,7 +1,8 @@
 namespace Fufucode.Fui;
 
 internal sealed record FuiChoice(string Value, string Label, string? Detail = null, string? ParentSessionId = null,
-    string? SearchText = null)
+    string? SearchText = null, IReadOnlyList<string>? Efforts = null, string? CurrentEffort = null,
+    long? ContextLength = null)
 {
     public FuiTreePosition? TreePosition { get; init; }
 }

@@ -127,7 +127,7 @@ internal static class SettingsTests
             Eq("设置", ui.View().Overlay?.Title, "settings center reopens after a change");
 
             Key(ui, ConsoleKey.U, ctrl: true);
-            Type(ui, "工具");
+            Type(ui, "工具卡片");
             Key(ui, ConsoleKey.Enter);
             Eq(true, store.Current.ExpandTools, "toggle setting persists true");
             Eq(true, ui.View().ExpandTools, "toggle setting reaches transcript immediately");
@@ -253,8 +253,9 @@ internal static class SettingsTests
             Type(ui, "/keys");
             Key(ui, ConsoleKey.Enter);
             Eq("按键", ui.View().Overlay?.Title, "keys panel");
-            Eq(4, ui.View().Overlay!.Items.Count, "four safe actions are exposed");
+            Eq(5, ui.View().Overlay!.Items.Count, "five safe actions are exposed");
             Require(ui.View().Overlay!.Items.All(item => item.Label.Contains("ctrl+", StringComparison.Ordinal) ||
+                                                          item.Label.Contains("alt+", StringComparison.Ordinal) ||
                                                           item.Label.Contains("f", StringComparison.Ordinal)),
                 "keys panel shows current chords");
 

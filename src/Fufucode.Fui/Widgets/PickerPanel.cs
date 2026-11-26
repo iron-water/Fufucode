@@ -75,7 +75,8 @@ internal static class PickerPanel
             rows[0] = new(TerminalText.Clip("▸ " + label, columns), Ink.Selection);
             return count == 0 ? 0 : 1;
         }
-        var left = TerminalText.Clip(title + "  " + progress, columns);
+        var left = TerminalText.Clip(title + "  ⌕ " + (overlay.Query.Length == 0 ? "输入搜索" : overlay.Query) +
+                                     "  " + progress, columns);
         rows[0] = new(left, Ink.PanelTitle);
         if (count == 0)
         {
@@ -163,7 +164,8 @@ internal static class PickerPanel
         title = TerminalText.SingleLine(title);
         query = TerminalText.SingleLine(query);
         progress = TerminalText.SingleLine(progress);
-        var leftLabel = "─ " + title + (query.Length == 0 ? "" : "  /" + query) + " ";
+        var queryLabel = query.Length == 0 ? "⌕ 输入搜索" : "⌕ " + query;
+        var leftLabel = "─ " + title + "  " + queryLabel + " ";
         if (splitWidth is not { } leftWidth)
         {
             var right = " " + progress + " ─";

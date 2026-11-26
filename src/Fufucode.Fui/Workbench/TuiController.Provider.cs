@@ -6,6 +6,51 @@ namespace Fufucode.Fui;
 internal sealed partial class TuiController
 {
     private FuiProviderSetupState? _providerSetup;
+    private FuiChoice? _pendingModelEffort;
+
+    private void BeginModelEffort(FuiChoice model)
+    {
+        _pendingModelEffort = model;
+        var levels = new List<string> { "off" };
+        foreach (var level in model.Efforts ?? [])
+        {
+            var normalized = level.Trim().ToLowerInvariant();
+            if (normalized.Length == 0 || levels.Contains(normalized, StringComparer.Ordinal)) continue;
+            levels.Add(normalized);
+        }
+        var current = string.IsNullOrWhiteSpace(model.CurrentEffort)
+            ? levels[0]
+            : levels.Contains(model.CurrentEffort, StringComparer.Ordinal) ? model.CurrentEffort : levels[0];
+        var choices = levels.Select(level => new FuiChoice(
+            level,
+            (level == "off" ? "○ effort off" : "◆ effort " + level) +
+            (level == current ? " · 当前" : ""),
+            level == current
+                ? "沿用当前思考等级"
+                : level == "off" ? "不请求额外推理" : "请求 " + level + " 推理强度",
+            SearchText: level)).ToArray();
+        OpenPicker("model-effort", "选择 effort · " + model.Label, choices,
+            options: new(PreserveOrder: true, Detail: choice => choice.Detail,
+                Footer: "↑↓ 选择 · Enter 应用模型与 effort · Esc 返回草稿"));
+    }
+
+    private void ApplyModelEffort(FuiChoice effort)
+    {
+        var model = _pendingModelEffort;
+        if (model is null)
+        {
+            Error("模型选择已失效，请重新执行 /model。");
+            return;
+        }
+        _pendingModelEffort = null;
+        if (_active is not IFuiWorkbenchSession backend)
+        {
+            Error("当前会话没有模型工作台。");
+            return;
+        }
+        Begin("model-effort", async ct =>
+            new Result(Action: await backend.ExecuteAsync("model-effort", model.Value + "\n" + effort.Value, ct)));
+    }
 
     private void Connect(string argument)
     {

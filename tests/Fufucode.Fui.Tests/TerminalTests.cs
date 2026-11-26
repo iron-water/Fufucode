@@ -338,7 +338,8 @@ internal static class TerminalTests
         var streaming = view with { Lines = [.. lines.Take(13), new("info", "message-13 revised")] };
         var next = layout.Arrange(streaming, 80, 9);
         var diff = TerminalSurface.Diff(frame, next, true);
-        Eq(true, diff.Contains("message-13 revised") && !diff.Contains("message-09") && !diff.Contains("\x1b[2J") && !diff.Contains("示例"), "only changed line is painted");
+        Eq(true, diff.Contains("\x1b[2K") && diff.Contains("message-13 revised") && !diff.Contains("message-09") &&
+                !diff.Contains("\x1b[2J") && !diff.Contains("示例"), "changed rows are erased before painting");
         Eq(true, TerminalSurface.Diff(next, layout.Arrange(view, 35, 8), true).Contains("\x1b[2J"), "resize clears stale geometry");
         var approval = view with { Approval = new string('中', 240) };
         var prompt = layout.Arrange(approval, 38, 11);
@@ -400,7 +401,7 @@ internal static class TerminalTests
         Eq(true, frame.Rows.Any(r => r.Ink == Ink.Error && r.Text.Contains("错误")), "error card is visibly distinct");
         Eq(true, frame.Rows.Any(r => r.Ink == Ink.Info && r.Text.Contains("提示")), "info uses its own quiet style");
         Eq(false, frame.Rows.Any(r => r.Text.Contains("ONLY-IN-TOOL")), "collapsed tool keeps its body hidden");
-        var expanded = layout.Arrange(view with { ExpandTools = true }, 80, 30);
+        var expanded = layout.Arrange(view with { ExpandTools = true, DetailedTools = true }, 80, 30);
         Eq(true, expanded.Rows.Any(r => r.Text.Contains("ONLY-IN-TOOL")), "expanded tool shows its body");
         Eq(true, expanded.Rows.Any(r => r.Text.Contains("│") && r.Text.Contains("ONLY-IN-TOOL")), "expanded tool body stays inside the card rail");
         var changed = view with { Lines = [.. lines.Take(5), new("error", "changed")] };
@@ -469,6 +470,30 @@ internal static class TerminalTests
             Eq("", TerminalSurface.Diff(shaped, layout.Arrange(empty with { ComposerShape = item.Shape }, 72, 16), true),
                 $"{item.Shape} idle frame is stable");
         }
+        var enterNewline = layout.Arrange(empty with { EnterScheme = FuiEnterProfiles.IdleNewlineId }, 72, 16);
+        Eq(true, enterNewline.Rows.Any(row => row.Text.Contains("Enter 换行 · Ctrl+Enter 发送", StringComparison.Ordinal)),
+            "Enter-newline profile exposes its submit chord");
+        var busyNewline = layout.Arrange(view with
+        {
+            Draft = "",
+            Cursor = 0,
+            Status = "生成中",
+            Busy = true,
+            EnterScheme = FuiEnterProfiles.IdleNewlineId
+        }, 80, 18);
+        Eq(true, busyNewline.Rows.Any(row => row.Text.Contains("Shift+Enter 插话 · Ctrl+Enter 排队", StringComparison.Ordinal)),
+            "Enter-newline busy hint exposes steering and queue chords");
+        var busySend = layout.Arrange(view with
+        {
+            Draft = "",
+            Cursor = 0,
+            Status = "生成中",
+            Busy = true,
+            EnterScheme = FuiEnterProfiles.IdleSendId
+        }, 80, 18);
+        Eq(true, busySend.Rows.Any(row => row.Text.Contains("Enter 插话 · Ctrl+Enter 排队", StringComparison.Ordinal) &&
+                                           !row.Text.Contains("/steer", StringComparison.Ordinal)),
+            "Enter-sends busy hint uses the direct steering and queue chords");
 
         var streaming = layout.Arrange(view with
         {

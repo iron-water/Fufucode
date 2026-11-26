@@ -58,12 +58,7 @@ internal sealed partial class TuiController
             }
             if (key.Key == ConsoleKey.Enter && key.Modifiers == 0)
             {
-                if (_picker.Current is not { } choice) return true;
-                var id = _pickerAction!; var mention = _mentionStart;
-                var query = id == "settings" ? _picker.View.Query : "";
-                ClosePicker();
-                if (id == "attach") _mentionStart = mention;
-                Accept(id, choice, query);
+                AcceptPickerCurrent();
             }
             else _picker.Edit(key, Math.Max(1, pageSize));
             return true;
@@ -109,7 +104,13 @@ internal sealed partial class TuiController
         if (FuiKeyBindingCatalog.Matches(_settings, key, FuiKeyBindingCatalog.ToggleTools))
         {
             if (_job is not null) return true;
-            ToggleSetting("expand-tools");
+            ToggleDetailedTools();
+            return true;
+        }
+        if (FuiKeyBindingCatalog.Matches(_settings, key, FuiKeyBindingCatalog.CompactTools))
+        {
+            if (_job is not null) return true;
+            ToggleCompactTools();
             return true;
         }
         if (FuiKeyBindingCatalog.Matches(_settings, key, FuiKeyBindingCatalog.ToggleThinking))
@@ -167,7 +168,7 @@ internal sealed partial class TuiController
                 {
                     _scrollTarget = index;
                     if (_lines[index].Kind == "thinking" && !_showThinking) SetSetting("show-thinking", "true", announce: false);
-                    if (_lines[index].Kind == "tool" && !_expandTools) SetSetting("expand-tools", "true", announce: false);
+                    if (_lines[index].Kind == "tool") SetSetting("expand-tools", "detailed", announce: false);
                 }
                 return;
             case "settings": SettingSelected(choice.Value, query); return;
@@ -194,6 +195,8 @@ internal sealed partial class TuiController
             case "agents": ShowAgentDetail(choice); return;
             case "jobs": ShowJobDetail(choice); return;
             case "connect": ConnectChoice(choice); return;
+            case "model": BeginModelEffort(choice); return;
+            case "model-effort": ApplyModelEffort(choice); return;
             case "context": ContextChoice(choice); return;
             case "plan" or "todo": JumpToPlan(choice); return;
             case "links":
@@ -213,5 +216,17 @@ internal sealed partial class TuiController
                 if (FuiCommands.Get(action) is { } command && CanRun(command, choice.Value)) Run(command, choice.Value);
                 return;
         }
+    }
+
+    private bool AcceptPickerCurrent()
+    {
+        if (_picker?.Current is not { } choice) return false;
+        var id = _pickerAction!;
+        var mention = _mentionStart;
+        var query = id == "settings" ? _picker.View.Query : "";
+        ClosePicker();
+        if (id == "attach") _mentionStart = mention;
+        Accept(id, choice, query);
+        return true;
     }
 }

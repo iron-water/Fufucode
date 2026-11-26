@@ -169,15 +169,23 @@ public sealed class ModelCatalogClient : IDisposable
 
     private static IReadOnlyList<string> Efforts(JsonElement item)
     {
-        if (!item.TryGetProperty("supported_reasoning_levels", out var levels) ||
-            levels.ValueKind != JsonValueKind.Array)
-            return [];
-        return levels.EnumerateArray()
-            .Select(level => level.ValueKind == JsonValueKind.Object ? String(level, "effort") : null)
-            .OfType<string>()
-            .Where(value => value.Length > 0)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToArray();
+        foreach (var name in new[] { "supported_reasoning_levels", "reasoning_levels", "reasoning_efforts" })
+        {
+            if (!item.TryGetProperty(name, out var levels) || levels.ValueKind != JsonValueKind.Array) continue;
+            var parsed = levels.EnumerateArray()
+                .Select(level => level.ValueKind switch
+                {
+                    JsonValueKind.String => level.GetString(),
+                    JsonValueKind.Object => String(level, "effort") ?? String(level, "level") ?? String(level, "name"),
+                    _ => null,
+                })
+                .OfType<string>()
+                .Where(value => value.Length > 0)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+            if (parsed.Length > 0) return parsed;
+        }
+        return [];
     }
 
     private static string BuildModelsUrl(string baseUrl, bool anthropic = false)

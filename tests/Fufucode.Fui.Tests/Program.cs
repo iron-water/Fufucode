@@ -4,6 +4,10 @@ try
 {
     ControllerTests.Run();
     Console.WriteLine("PASS controller: commands, streaming, drafts, approvals, stale requests and subagent activity");
+    EnterProtocolTests.Run();
+    Console.WriteLine("PASS Enter protocol: profiles, busy steering/queueing, CSI-u and modifyOtherKeys");
+    ToolDisplayTests.Run();
+    Console.WriteLine("PASS tool display: collapsed/compact/detailed, Ctrl+O, Alt+H, migration and bindings");
     TerminalTests.Run();
     Console.WriteLine("PASS terminal: editor, layout and terminal rendering");
     ToolCardTests.Run();

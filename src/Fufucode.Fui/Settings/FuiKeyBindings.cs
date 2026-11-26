@@ -167,13 +167,15 @@ internal static class FuiKeyBindingCatalog
     internal const string Commands = "commands";
     internal const string SearchTranscript = "search";
     internal const string ToggleTools = "tools";
+    internal const string CompactTools = "tools-compact";
     internal const string ToggleThinking = "thoughts";
 
     internal static readonly FuiKeyAction[] All =
     [
         new(Commands, "打开命令面板", "ctrl+p", "随时打开可搜索的命令面板。"),
         new(SearchTranscript, "搜索 transcript", "ctrl+f", "按正文或角色搜索当前会话。"),
-        new(ToggleTools, "切换工具展开", "ctrl+o", "显示或收起工具卡片正文。"),
+        new(ToggleTools, "工具详细视图", "ctrl+o", "在详细展开与折叠之间切换。"),
+        new(CompactTools, "工具紧凑视图", "alt+h", "在紧凑预览与折叠之间切换；从详细切到紧凑。"),
         new(ToggleThinking, "切换思考显示", "ctrl+t", "显示或隐藏思考块。")
     ];
 

@@ -135,26 +135,18 @@ internal sealed class PasteKeys(Func<char, string, bool>? terminalReply = null, 
             return;
         }
         if (terminalReply?.Invoke(c, parameters) == true) return;
+        if (TryDecodeEnhancedKey(c, parameters, out var enhancedKey))
+        {
+            _ready.Enqueue((enhancedKey, null));
+            return;
+        }
         // A terminal response or an unknown CSI is not a shortcut (especially not approval).
         var args = parameters.Split(';');
         if (args.Length is 0 or > 3 || (args[0].Length != 0 && !int.TryParse(args[0], out _))) return;
-        // xterm modifyOtherKeys uses three parameters for Ctrl+Space.
-        if (c == '~' && args.Length == 3)
-        {
-            if (args[0] == "27" && args[1] == "5" && args[2] == "32")
-                _ready.Enqueue((new('\0', ConsoleKey.Spacebar, false, false, true), null));
-            return;
-        }
         if (args.Length > 2) return;
         var modifier = 1;
         if (args.Length > 1 && (!int.TryParse(args[1], out modifier) || modifier is < 1 or > 8)) return;
         var number = args[0].Length == 0 ? 0 : int.Parse(args[0]);
-        // Kitty CSI-u encoding of Ctrl+Space.
-        if (c == 'u' && number == 32 && modifier == 5)
-        {
-            _ready.Enqueue((new('\0', ConsoleKey.Spacebar, false, false, true), null));
-            return;
-        }
         ConsoleKey? code = c switch
         {
             'A' => ConsoleKey.UpArrow, 'B' => ConsoleKey.DownArrow, 'C' => ConsoleKey.RightArrow, 'D' => ConsoleKey.LeftArrow,
@@ -165,6 +157,58 @@ internal sealed class PasteKeys(Func<char, string, bool>? terminalReply = null, 
         };
         if (code is null || (c != '~' && number > 1)) return;
         _ready.Enqueue((new('\0', code.Value, ((modifier - 1) & 1) != 0, ((modifier - 1) & 2) != 0, ((modifier - 1) & 4) != 0), null));
+    }
+
+    private static bool TryDecodeEnhancedKey(char final, string parameters, out ConsoleKeyInfo key)
+    {
+        key = default;
+        var args = parameters.Split(';');
+        int code, modifier;
+        if (final == 'u')
+        {
+            if (args.Length is < 1 or > 3 || !int.TryParse(args[0], out code)) return false;
+            modifier = 1;
+            if (args.Length > 1)
+            {
+                var value = args[1].Split(':', 2)[0];
+                if (!int.TryParse(value, out modifier)) return false;
+            }
+        }
+        else if (final == '~')
+        {
+            if (args.Length != 3 || args[0] != "27" ||
+                !int.TryParse(args[1], out modifier) || !int.TryParse(args[2], out code)) return false;
+        }
+        else return false;
+
+        if (modifier is < 1 or > 8) return false;
+        var bits = modifier - 1;
+        var shift = (bits & 1) != 0;
+        var alt = (bits & 2) != 0;
+        var control = (bits & 4) != 0;
+        switch (code)
+        {
+            case 8 or 127:
+                key = new('\b', ConsoleKey.Backspace, shift, alt, control);
+                return true;
+            case 9:
+                key = new('\t', ConsoleKey.Tab, shift, alt, control);
+                return true;
+            case 13:
+                key = new('\r', ConsoleKey.Enter, shift, alt, control);
+                return true;
+            case 27:
+                key = new('\x1b', ConsoleKey.Escape, shift, alt, control);
+                return true;
+            case 32:
+                key = new('\0', ConsoleKey.Spacebar, shift, alt, control);
+                return true;
+        }
+        if (code is < 33 or > 126) return false;
+        var character = (char)code;
+        var identity = CharacterKey(character, alt);
+        key = new(identity.KeyChar, identity.Key, shift, alt, control);
+        return true;
     }
 
     private static ConsoleKeyInfo CharacterKey(char c, bool alt)

@@ -49,7 +49,7 @@ internal static class FuiCommands
         new("transcript", "对话浏览器", "阅读"),
         new("vim", "Vim 模式", "编辑"),
         new("history", "找回本次输入", "编辑", Argument: "[关键词]", Picker: true),
-        new("tools", "展开或折叠工具输出", "阅读"), new("thoughts", "隐藏或显示思考", "阅读"),
+        new("tools", "切换工具卡片显示", "阅读"), new("thoughts", "隐藏或显示思考", "阅读"),
         new("quit", "退出 FUI", "导航")
     ];
     private static readonly Dictionary<string, FuiCommand> Index = All.ToDictionary(c => c.Id, StringComparer.OrdinalIgnoreCase);
@@ -58,7 +58,7 @@ internal static class FuiCommands
     public static FuiChoice Choice(FuiCommand c) => new(c.Id, "/" + c.Id, c.Label + " · " + c.Group);
     public static string Help => HelpFor(FuiSettings.Default);
     public static string HelpFor(FuiSettings settings) =>
-        TuiController.KeyHelp + "\n\n快捷键\n" + FuiKeyBindingCatalog.Help(settings) +
+        TuiController.KeyHelpFor(settings) + "\n\n快捷键\n" + FuiKeyBindingCatalog.Help(settings) +
         "\n\n设置\n" + FuiSettingCatalog.Help(settings) + "\n\n命令\n" +
         string.Join("\n", All.GroupBy(c => c.Group)
             .Select(g => g.Key + "  " + string.Join("  ", g.Select(c =>

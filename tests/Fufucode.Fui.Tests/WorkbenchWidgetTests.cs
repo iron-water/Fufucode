@@ -220,7 +220,7 @@ internal static class WorkbenchWidgetTests
         Eq(true, normal.Rows.Any(r=>r.Ink == Ink.Code && r.Text.Contains("    var s")) && normal.Rows.Any(r=>r.Ink == Ink.Code && r.Text.Contains("# is not heading")), "indent and literal hashes in code survive");
         Eq(false, normal.Rows.Any(r=>r.Text.Contains("ONLY-IN-TOOL")), "tool body folded by default");
         Eq(true, normal.Rows.Any(r=>r.Text.Contains("ONLY-IN-THOUGHT")), "thinking on by default");
-        var expanded = layout.Arrange(view with { ExpandTools=true, ShowThinking=false }, 100, 18);
+        var expanded = layout.Arrange(view with { ExpandTools=true, DetailedTools=true, ShowThinking=false }, 100, 18);
         Eq(true, expanded.Rows.Any(r=>r.Text.Contains("ONLY-IN-TOOL")) && expanded.Rows.All(r=>!r.Text.Contains("UNTRUSTED") && !r.Text.Contains("ONLY-IN-THOUGHT")), "expanded output sanitized; hide thinking without removing source");
         Eq(markdown, lines[0].Text, "original assistant transcript never modified");
         Eq(true, normal.Rows.SequenceEqual(layout.Arrange(view, 100, 18).Rows), "restoring both modes restores all rows");

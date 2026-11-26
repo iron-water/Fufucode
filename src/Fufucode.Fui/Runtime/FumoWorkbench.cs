@@ -21,8 +21,31 @@ internal sealed partial class FumoTuiSession
                 "fork" => await ForkChoicesAsync(ct),
                 "skills" => BuildRuntimeCatalog().SkillChoices(),
                 "capabilities" => BuildRuntimeCatalog().CapabilityChoices(),
-                "model" => (await ModelsAsync(ct)).Select(m => new FuiChoice(m.Id, m.Name,
-                    m.Id == Model ? $"当前 · {m.Id}" : m.Id)).ToArray(),
+                "model" => (await ModelsAsync(ct))
+                    .OrderByDescending(m => string.Equals(m.Id, Model, StringComparison.Ordinal))
+                    .ThenBy(m => m.Name, StringComparer.OrdinalIgnoreCase)
+                    .Select(m =>
+                {
+                    var currentEffort = m.Id == Model ? ThinkingLevel : m.Reasoning.FirstOrDefault();
+                    IReadOnlyList<string> efforts = m.Reasoning.Count == 0 ? ["off"] : m.Reasoning;
+                    var effortLines = efforts.Select(level =>
+                        (string.Equals(level, currentEffort, StringComparison.OrdinalIgnoreCase) ? "● " : "○ ") + level);
+                    var facts = new[]
+                    {
+                        m.Id == Model ? "当前模型" : null,
+                        m.ContextLength is > 0 ? FuiProviderSetup.CompactTokens(m.ContextLength.Value) + " context" : null,
+                        m.Reasoning.Count == 0 ? "端点未声明可请求的 effort；仅 off" : null
+                    }.Where(value => value is not null);
+                    return new FuiChoice(
+                        m.Id,
+                        m.Name,
+                        "EFFORT\n" + string.Join("\n", effortLines) + "\n\n" + m.Id +
+                        (facts.Any() ? "\n" + string.Join(" · ", facts) : ""),
+                        SearchText: m.Id + "\n" + m.Name,
+                        Efforts: m.Reasoning,
+                        CurrentEffort: currentEffort,
+                        ContextLength: m.ContextLength);
+                }).ToArray(),
                 "thinking" => await ThinkingChoicesAsync(ct),
                 "mode" => ModeChoices(),
                 _ => throw new ArgumentException($"没有选择器：{action}")
@@ -93,6 +116,36 @@ internal sealed partial class FumoTuiSession
                     if (Model != model) throw new InvalidOperationException("FUMO 未确认模型变更。");
                     await SaveSettingsAsync(ct);
                     return new($"模型：{model}");
+                case "model-effort":
+                    var modelEffort = Required(argument, "模型 ID 与 effort").Split('\n', 2, StringSplitOptions.None);
+                    if (modelEffort.Length != 2 || string.IsNullOrWhiteSpace(modelEffort[1]))
+                        throw new ArgumentException("模型与 effort 参数不完整。");
+                    var nextModel = modelEffort[0].Trim();
+                    var nextEffort = modelEffort[1].Trim().ToLowerInvariant();
+                    if (!(await ModelsAsync(ct)).Any(m => m.Id == nextModel))
+                        throw new ArgumentException($"端点目录没有模型：{nextModel}");
+                    var previousModel = Model;
+                    var previousEffort = ThinkingLevel;
+                    try
+                    {
+                        RequireSuccess(await _session.Coordinator.SetModelAsync("fumo", nextModel, ct));
+                        if (Model != nextModel) throw new InvalidOperationException("FUMO 未确认模型变更。");
+                        if (!(await ThinkingChoicesAsync(ct)).Any(choice => choice.Value == nextEffort))
+                            throw new ArgumentException($"此模型不可选的思考等级：{nextEffort}");
+                        RequireSuccess(await _session.Coordinator.SetThinkingLevelAsync(nextEffort, ct));
+                        if ((await _session.Coordinator.QueryThinkingLevelsAsync(ct)).CurrentLevel != nextEffort)
+                            throw new InvalidOperationException("FUMO 未确认思考等级变更。");
+                        await SaveSettingsAsync(ct);
+                        return new($"模型：{nextModel} · effort {nextEffort}");
+                    }
+                    catch
+                    {
+                        if (!string.IsNullOrWhiteSpace(previousModel))
+                            try { await _session.Coordinator.SetModelAsync("fumo", previousModel, CancellationToken.None); } catch { }
+                        if (!string.IsNullOrWhiteSpace(previousEffort))
+                            try { await _session.Coordinator.SetThinkingLevelAsync(previousEffort, CancellationToken.None); } catch { }
+                        throw;
+                    }
                 case "thinking":
                     var thinking = Required(argument, "思考等级").ToLowerInvariant();
                     if (!(await ThinkingChoicesAsync(ct)).Any(c => c.Value == thinking))

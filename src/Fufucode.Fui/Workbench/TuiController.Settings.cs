@@ -128,6 +128,12 @@ internal sealed partial class TuiController
         ApplySettings(next, $"{definition.Label}：{FuiSettingCatalog.GroupValue(next, definition)}");
     }
 
+    private void ToggleDetailedTools() =>
+        SetSetting("expand-tools", _settings.ToolDetail == "detailed" ? "collapsed" : "detailed", announce: true);
+
+    private void ToggleCompactTools() =>
+        SetSetting("expand-tools", _settings.ToolDetail == "compact" ? "collapsed" : "compact", announce: true);
+
     private void SetSetting(string key, string value, bool announce)
     {
         if (FuiSettingCatalog.Find(key) is not { } definition)
@@ -150,6 +156,7 @@ internal sealed partial class TuiController
         }
         _settings = _settingsStore.Current;
         _expandTools = _settings.ExpandTools;
+        _detailedTools = string.Equals(_settings.ToolDetail, "detailed", StringComparison.Ordinal);
         _showThinking = _settings.ShowThinking;
         if (vimChanged)
         {

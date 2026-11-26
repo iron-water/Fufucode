@@ -10,7 +10,10 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
     FuiTerminalRuntimeState? terminalState = null,
     Action<FuiSettings, string, string>? notification = null)
 {
-    internal const string KeyHelp = "Enter 发送 · Alt+Enter / Ctrl+J 换行 · ↑↓ 历史 · PgUp/PgDn 滚动\n" +
+    internal static string KeyHelp => KeyHelpFor(FuiSettings.Default);
+
+    internal static string KeyHelpFor(FuiSettings settings) =>
+        FuiEnterProfiles.Help(settings.EnterScheme) + " · Alt+Enter / Ctrl+J 换行 · ↑↓ 历史 · PgUp/PgDn 滚动\n" +
         "Esc 清选择 / 关闭候选 / 停止 · Ctrl+C 复制选区 / 停止 / 清空 / 退出 · Ctrl+D 退出\n" +
         "Ctrl+A 全选 · Shift+方向/Home/End/PgUp/PgDn 扩选 · Ctrl+X 剪切 · Ctrl+V/Shift+Insert 粘贴\n" +
         "Ctrl+Space 本地词补全 · :smile: Emoji 短码 · /vim 切换 Insert/Normal\n" +
@@ -40,7 +43,9 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
     private int _scroll;
     private sealed record Submission(Task Acknowledged, long DraftRevision, FileAttachment[] Files);
     private Submission? _send;
-    private Task? _stop, _reply;
+    private Task? _stop, _reply, _busyPrompt;
+    private FuiEnterAction _busyPromptAction;
+    private long _busyPromptRevision;
     private ITuiSession _active = session;
 
     public bool Dirty { get; private set; } = true;
@@ -66,7 +71,8 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
         ResolveProjectImage, _composer.SelectionStart, _composer.SelectionEnd, _composer.ModeLabel,
         _settings.ComposerShape, _settings.ShowWelcome, statusProvider?.ThinkingLevel,
         statusProvider?.ExecutionMode ?? (_active as IFuiPlanSession)?.ExecutionMode,
-        statusProvider?.ContextWindow, statusProvider?.ContextTokens, _busySince, _lastTurnDuration);
+        statusProvider?.ContextWindow, statusProvider?.ContextTokens, _busySince, _lastTurnDuration,
+        _detailedTools, _settings.EnterScheme);
     }
 
     private static Composer ConfiguredComposer(FuiSettings settings)
@@ -152,6 +158,7 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
         }
         _deltas.Clear();
         ObserveSend();
+        ObserveBusyPrompt();
         Observe(ref _stop, () => { _stopping = false; _status = "停止失败"; });
         Observe(ref _reply, () => _answeredApproval = null);
         // There may still be an approval behind a large batch of streaming events.
@@ -290,7 +297,7 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
         }
         if (key.Key == ConsoleKey.Escape) { Stop(); return; }
         if (key.Key == ConsoleKey.F1) { Info(FuiCommands.HelpFor(_settings)); return; }
-        if (key.Key == ConsoleKey.Enter && key.Modifiers == 0) { Submit(); return; }
+        if (HandleEnterKey(key)) return;
         var revision = _composer.Revision;
         var cursor = _composer.Cursor;
         _composer.Edit(key, Math.Max(1, viewportRows - 1));
@@ -370,13 +377,30 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
         }
 
         if (hit.Kind == MouseHitKind.PickerItem && _picker is not null)
-            SelectPicker(hit.Index);
+        {
+            if (hit.Index == _picker.View.Selected) AcceptPickerCurrent();
+            else SelectPicker(hit.Index);
+        }
+        else if (hit.Kind == MouseHitKind.StatusAction)
+            ActivateStatusAction(hit.Action);
+        else if (hit.Kind == MouseHitKind.Tool)
+        {
+            if (_job is null) ToggleSetting("expand-tools");
+        }
         else if (hit.Kind == MouseHitKind.Composer)
         {
             _composer.SetCursor(hit.Index);
             CloseCompletion();
             Dirty = true;
         }
+    }
+
+    private void ActivateStatusAction(string? action)
+    {
+        if (_job is not null || action is not ("model" or "thinking" or "mode" or "agents" or "usage" or "context" or "queue"))
+            return;
+        if (FuiCommands.Get(action) is not { } command || !CanRun(command)) return;
+        Run(command, "");
     }
 
     private void SelectPicker(int index)
@@ -395,6 +419,96 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
             if (next == index) return;
             if (next == current) return;
             current = next;
+        }
+    }
+
+    private bool HandleEnterKey(ConsoleKeyInfo key)
+    {
+        if (key.Key != ConsoleKey.Enter) return false;
+        var ctrl = key.Modifiers.HasFlag(ConsoleModifiers.Control);
+        var shift = key.Modifiers.HasFlag(ConsoleModifiers.Shift);
+        var alt = key.Modifiers.HasFlag(ConsoleModifiers.Alt);
+        var action = FuiEnterProfiles.Resolve(_settings, _busy, ctrl, shift, alt);
+        switch (action)
+        {
+            case FuiEnterAction.Newline:
+                _composer.InsertNewline();
+                break;
+            case FuiEnterAction.Send:
+                Submit();
+                break;
+            case FuiEnterAction.Steer:
+            case FuiEnterAction.Queue:
+                SubmitBusyPrompt(action);
+                break;
+        }
+        return true;
+    }
+
+    private void SubmitBusyPrompt(FuiEnterAction action)
+    {
+        if (action is not (FuiEnterAction.Steer or FuiEnterAction.Queue)) return;
+        ObserveBusyPrompt();
+        if (_busyPrompt is not null)
+        {
+            _status = action == FuiEnterAction.Steer ? "插话仍在确认" : "排队仍在确认";
+            Dirty = true;
+            return;
+        }
+        var text = _composer.Text;
+        if (IsLocalCommand(text))
+        {
+            Submit();
+            return;
+        }
+        if (_attachments.Count != 0)
+        {
+            Error("运行中暂不支持附加文件的插话或排队；草稿已保留。");
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            _status = "草稿为空";
+            Dirty = true;
+            return;
+        }
+        if (_active is not IFuiBusyPromptSession input)
+        {
+            Error("当前会话未提供运行中插话/排队入口；草稿已保留。");
+            return;
+        }
+
+        if (_settings.EmojiAutocomplete == "auto") text = EmojiShortcodes.ExpandCompletedShortcodes(text);
+        var revision = _composer.Revision;
+        _busyPromptAction = action;
+        _busyPromptRevision = revision;
+        _status = action == FuiEnterAction.Steer ? "正在提交插话" : "正在排队";
+        _busyPrompt = Invoke(() => action == FuiEnterAction.Steer
+            ? input.SteerAsync(text, token)
+            : input.QueueAsync(text, token));
+        Dirty = true;
+        ObserveBusyPrompt();
+    }
+
+    private static bool IsLocalCommand(string text) =>
+        text.StartsWith('/') && !text.StartsWith("//", StringComparison.Ordinal) &&
+        !text.StartsWith("/skill:", StringComparison.Ordinal);
+
+    private void ObserveBusyPrompt()
+    {
+        if (_busyPrompt is not { IsCompleted: true } submitted) return;
+        _busyPrompt = null;
+        Dirty = true;
+        try
+        {
+            submitted.GetAwaiter().GetResult();
+            if (_composer.Revision == _busyPromptRevision) _composer.Take();
+            _status = _busyPromptAction == FuiEnterAction.Steer ? "插话已提交" : "已排队";
+        }
+        catch (Exception error)
+        {
+            _status = _busyPromptAction == FuiEnterAction.Steer ? "插话失败" : "排队失败";
+            Error(error.GetBaseException().Message);
         }
     }
 
@@ -514,7 +628,7 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
         try
         {
             var finishJob = _job is { } job ? FinishJobAsync(job) : Task.CompletedTask;
-            await Task.WhenAll(new[] { finishJob, _reply, _send?.Acknowledged, _stop, _release }.OfType<Task>());
+            await Task.WhenAll(new[] { finishJob, _reply, _send?.Acknowledged, _busyPrompt, _stop, _release }.OfType<Task>());
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         finally { _job?.Lifetime.Dispose(); await _active.DisposeAsync(); }

@@ -14,6 +14,7 @@ internal sealed partial class TuiController
     private string? _pickerAction;
     private int _mentionStart = -1;
     private bool _expandTools = settings?.Current.ExpandTools ?? false;
+    private bool _detailedTools = string.Equals(settings?.Current.ToolDetail, "detailed", StringComparison.Ordinal);
     private bool _showThinking = settings?.Current.ShowThinking ?? true;
     private int? _scrollTarget;
     private Task? _release;

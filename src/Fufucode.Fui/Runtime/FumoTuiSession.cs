@@ -10,7 +10,8 @@ namespace Fufucode.Fui;
 
 /// <summary>Owns one actual FUMO lease. No subprocess or external-backend selection path.</summary>
 internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession, IChatAttachments,
-    IFuiPlanSession, IFuiSessionInspector, IFuiStatusProvider, IFuiRuntimeCatalogSource, IFuiProviderSession
+    IFuiPlanSession, IFuiSessionInspector, IFuiStatusProvider, IFuiRuntimeCatalogSource, IFuiProviderSession,
+    IFuiBusyPromptSession
 {
     private readonly PersistentSession _session;
     private readonly FumoProjectRuntime _project;
@@ -185,6 +186,28 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
             EnsureIdleForPrompt(ct);
             return SubmitPrompt(() => _session.Chat.SendAsync(text, ct));
         }
+    }
+
+    public Task SteerAsync(string text, CancellationToken ct) => SubmitBusyPromptAsync(steer: true, text, ct);
+
+    public Task QueueAsync(string text, CancellationToken ct) => SubmitBusyPromptAsync(steer: false, text, ct);
+
+    private async Task SubmitBusyPromptAsync(bool steer, string text, CancellationToken ct)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(text);
+        Task submitted;
+        lock (_lifecycle)
+        {
+            ObjectDisposedException.ThrowIf(_closing, this);
+            ct.ThrowIfCancellationRequested();
+            if (_session.Chat is not NativeCSharpChatSession native)
+                throw new InvalidOperationException("FUMO 未提供原生排队和插话入口。");
+            if (!_workerPending || !_settling.IsCompleted ||
+                native.Activity is not (SessionActivity.Running or SessionActivity.Compacting or SessionActivity.Retrying))
+                throw new InvalidOperationException("仅能向运行中的会话插话或排队。");
+            submitted = steer ? native.SteerAsync(text, ct) : native.SendAsync(text, ct);
+        }
+        await submitted;
     }
 
     // Both checks and native submission run under _lifecycle; the worker otherwise treats a late prompt as a follow-up.

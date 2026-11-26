@@ -1,4 +1,8 @@
-<# Publish the standalone terminal host only. No GUI, CLI, installer or optional backend is built or updated. #>
+<#
+Publish the standalone terminal host only. No GUI, CLI, installer or optional backend is built or updated.
+The daily installed layout is <InstallRoot>\fui\fui.exe; deployment and PATH migration live in
+fucode/publish-local.ps1 and fucode/lib/fui-install.ps1.
+#>
 [CmdletBinding()]
 param(
     [string]$RuntimeIdentifier = 'win-x64',
@@ -21,4 +25,5 @@ if ($NoRestore) { $publishArgs += '--no-restore' }
 if ($LASTEXITCODE -ne 0) { throw 'FUI publish failed.' }
 $name = if ($RuntimeIdentifier -like 'win-*') { 'fui.exe' } else { 'fui' }
 $exe = Get-Item -LiteralPath (Join-Path $output $name) -ErrorAction Stop
-Write-Host "FUI: $($exe.FullName)"
+Write-Host "FUI: candidate $($exe.FullName)"
+Write-Host "FUI SHA-256: $((Get-FileHash -LiteralPath $exe.FullName -Algorithm SHA256).Hash)"

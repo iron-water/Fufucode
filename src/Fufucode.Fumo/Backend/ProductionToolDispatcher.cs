@@ -99,6 +99,11 @@ public sealed class ProductionToolDispatcher : IPureToolDispatcher
     private string Relative(string fullPath) =>
         Path.GetRelativePath(_workspaceRoot, fullPath).Replace('\\', '/');
 
+    private bool IsWorkspaceRoot(string fullPath) => string.Equals(
+        Path.TrimEndingDirectorySeparator(Path.GetFullPath(fullPath)),
+        _workspaceRoot,
+        PathComparison);
+
     private void InvalidateWorkspaceIndex()
     {
         lock (_workspaceFilesGate) _workspaceFiles = null;
@@ -1219,12 +1224,19 @@ public sealed class ProductionToolDispatcher : IPureToolDispatcher
         {
             await Task.Run(() =>
             {
+                if (!singleFile && !IsWorkspaceRoot(targetDir))
+                {
+                    // 非根路径直接扫描目标子树。工作区根索引在大型主目录下会触碰所有
+                    // 兄弟目录，既拖慢 scoped 查询，也让索引 TTL 产生子目录假阴性。
+                    SearchDirectoryRecursive(targetDir, globRegex, page, IgnoreMatcher(), ct);
+                    return;
+                }
+
                 var indexed = SearchIndexedFiles(targetDir, globRegex, page, ct, singleFile);
                 if (!singleFile && !indexed)
                 {
-                    // 索引在 30 秒 TTL 内可能不含外部创建/经 run_command 生成的大文件；
-                    // 该子树在索引里一条都没有时回退到磁盘真实枚举，
-                    // 否则"跳过大文件"的提示会被漏掉，未找到就成了假阴性。
+                    // 根目录没有可索引文件时仍做一次真实枚举，保证空/刚创建的
+                    // 工作区不会被误报为不存在的搜索范围。
                     SearchDirectoryRecursive(targetDir, globRegex, page, IgnoreMatcher(), ct);
                 }
             }, ct).ConfigureAwait(false);
@@ -1365,20 +1377,24 @@ public sealed class ProductionToolDispatcher : IPureToolDispatcher
         var matched = new List<string>();
         {
             using var scanSpan = PerfTracer.Step("tool.glob.scan");
-            var prefix = Relative(targetDir).TrimEnd('/');
-            if (prefix == ".") prefix = string.Empty;
-            var prefixWithSeparator = prefix.Length == 0 ? string.Empty : prefix + "/";
-            foreach (var relative in WorkspaceFiles(ct))
+            if (IsWorkspaceRoot(targetDir))
             {
-                ct.ThrowIfCancellationRequested();
-                if (matched.Count >= maxResults) break;
-                if (prefixWithSeparator.Length > 0 &&
-                    !relative.StartsWith(prefixWithSeparator, StringComparison.Ordinal)) continue;
-                if (!SecurityReadable(Path.Combine(_workspaceRoot, relative))) continue;
-                var fileName = Path.GetFileName(relative);
-                if (WildcardMatches(globRegex, fileName) || WildcardMatches(globRegex, relative))
-                    matched.Add(relative);
+                foreach (var relative in WorkspaceFiles(ct))
+                {
+                    ct.ThrowIfCancellationRequested();
+                    if (matched.Count >= maxResults) break;
+                    if (!SecurityReadable(Path.Combine(_workspaceRoot, relative))) continue;
+                    var fileName = Path.GetFileName(relative);
+                    if (WildcardMatches(globRegex, fileName) || WildcardMatches(globRegex, relative))
+                        matched.Add(relative);
+                }
             }
+            else
+            {
+                // 指定子目录时只枚举该子树；不先构建工作区根索引。
+                EnumerateGlobRecursive(targetDir, globRegex, maxResults, matched, IgnoreMatcher(), ct);
+            }
+            matched.Sort(StringComparer.Ordinal);
             scanSpan.Tag("matched", matched.Count);
             scanSpan.Tag("truncated", matched.Count >= maxResults);
         }
@@ -1409,6 +1425,7 @@ public sealed class ProductionToolDispatcher : IPureToolDispatcher
 
                 var fileName = Path.GetFileName(file);
                 var rel = Path.GetRelativePath(_workspaceRoot, file).Replace('\\', '/');
+                if (!SecurityReadable(file)) continue;
                 if (ignore.IsIgnored(rel)) continue;
                 if (WildcardMatches(regex, fileName) || WildcardMatches(regex, rel))
                 {

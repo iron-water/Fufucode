@@ -83,7 +83,7 @@ internal sealed partial class Composer
                 return;
             case ConsoleKey.J when control:
             case ConsoleKey.Enter when key.Modifiers != 0:
-                Insert("\n", literal: false);
+                InsertNewline();
                 return;
             case ConsoleKey.A when control:
                 SelectAll();
@@ -121,6 +121,8 @@ internal sealed partial class Composer
         Clear();
         return text;
     }
+
+    public void InsertNewline() => Insert("\n", literal: false);
 
     public void Clear()
     {

@@ -36,7 +36,7 @@ internal static class WorkbenchSessionTests
             new PluginStateStore(layout).Install(plugin.Id);
             await using var api = new Loopback
             {
-                Models = """{"data":[{"id":"fixture-model","context_length":128000},{"id":"vendor/fui-model","display_name":"Fixture Pro","context_length":128000,"supported_reasoning_levels":[{"effort":"high"}]}]}"""
+                Models = """{"data":[{"id":"fixture-model","context_length":128000},{"id":"vendor/fui-model","display_name":"Fixture Pro","context_length":128000,"reasoning_levels":[{"effort":"high"}]}]}"""
             };
             new AppSettingsStore(layout).Update(s => s with { Endpoint = new("fixture", api.Url, "fixture-model", env) });
             var metadata = new DesktopMetadataStore(layout);
@@ -105,8 +105,13 @@ internal static class WorkbenchSessionTests
             Check((await parent.ChoicesAsync("capabilities", ct)).Any(c => c.Value == "read_file" && c.Detail!.StartsWith("native")), "native tool missing");
             var models = await parent.ChoicesAsync("model", ct);
             Check(models.Any(c => c is { Value: "vendor/fui-model", Label: "Fixture Pro" }), "provider-prefixed catalogue id lost");
+            Check(models[0].Value == "fixture-model", "current model is not the first searchable model choice");
+            var vendorModel = models.Single(c => c.Value == "vendor/fui-model");
+            Check(vendorModel.Efforts?.SequenceEqual(["high"]) == true &&
+                  vendorModel.Detail?.Contains("EFFORT", StringComparison.Ordinal) == true,
+                "model picker did not expose its effort choices");
             await Reject<ArgumentException>(() => parent.ExecuteAsync("model", "invented", ct));
-            await parent.ExecuteAsync("model", "vendor/fui-model", ct);
+            await parent.ExecuteAsync("model-effort", "vendor/fui-model\nhigh", ct);
             var thinking = await parent.ChoicesAsync("thinking", ct);
             Check(thinking.Select(c => c.Value).ToHashSet().SetEquals(["off", "high"]), "unsupported provider levels listed");
             await Reject<ArgumentException>(() => parent.ExecuteAsync("thinking", "max", ct));

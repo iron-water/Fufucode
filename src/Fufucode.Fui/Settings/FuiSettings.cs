@@ -2,14 +2,92 @@ using System.Text.Json;
 
 namespace Fufucode.Fui;
 
+internal enum FuiEnterAction
+{
+    Newline,
+    Send,
+    Steer,
+    Queue
+}
+
+internal sealed record FuiEnterProfile(
+    string Id,
+    string Label,
+    IReadOnlyDictionary<string, FuiEnterAction> Bindings);
+
+// The selected profile is persisted by id. Bindings stay action-oriented so a later
+// per-action editor can override one chord without inventing controller-side switches.
+internal static class FuiEnterProfiles
+{
+    internal const string IdleSendId = "send";
+    internal const string IdleNewlineId = "newline";
+
+    internal static readonly FuiEnterProfile IdleSend = new(
+        IdleSendId,
+        "Enter 发送",
+        Bindings(
+            ("idle.enter", FuiEnterAction.Send),
+            ("idle.shift-enter", FuiEnterAction.Newline),
+            ("idle.ctrl-enter", FuiEnterAction.Newline),
+            ("idle.ctrl-shift-enter", FuiEnterAction.Newline),
+            ("busy.enter", FuiEnterAction.Steer),
+            ("busy.shift-enter", FuiEnterAction.Newline),
+            ("busy.ctrl-enter", FuiEnterAction.Queue),
+            ("busy.ctrl-shift-enter", FuiEnterAction.Queue)));
+
+    internal static readonly FuiEnterProfile IdleNewline = new(
+        IdleNewlineId,
+        "Enter 换行",
+        Bindings(
+            ("idle.enter", FuiEnterAction.Newline),
+            ("idle.shift-enter", FuiEnterAction.Newline),
+            ("idle.ctrl-enter", FuiEnterAction.Send),
+            ("idle.ctrl-shift-enter", FuiEnterAction.Send),
+            ("busy.enter", FuiEnterAction.Newline),
+            ("busy.shift-enter", FuiEnterAction.Steer),
+            ("busy.ctrl-enter", FuiEnterAction.Queue),
+            ("busy.ctrl-shift-enter", FuiEnterAction.Queue)));
+
+    internal static readonly FuiEnterProfile[] All = [IdleSend, IdleNewline];
+    internal static readonly string[] Ids = All.Select(profile => profile.Id).ToArray();
+
+    internal static FuiEnterProfile Find(string id) =>
+        All.FirstOrDefault(profile => profile.Id == id) ?? IdleSend;
+
+    internal static FuiEnterAction Resolve(FuiSettings settings, bool busy, bool control, bool shift, bool alt)
+    {
+        if (alt) return FuiEnterAction.Newline;
+        var profile = Find(settings.EnterScheme);
+        var key = (busy ? "busy." : "idle.") + (control ? "ctrl-" : "") +
+            (shift ? "shift-" : "") + "enter";
+        return profile.Bindings.GetValueOrDefault(key, FuiEnterAction.Newline);
+    }
+
+    internal static string Help(string id) => id == IdleNewlineId
+        ? "Enter 方案：空闲 Enter 换行，Ctrl+Enter 发送；运行中 Enter 换行，Shift+Enter 插话，Ctrl+Enter 排队"
+        : "Enter 方案：空闲 Enter 发送，Shift+Enter 换行；运行中 Enter 插话，Shift+Enter 换行，Ctrl+Enter 排队";
+
+    private static IReadOnlyDictionary<string, FuiEnterAction> Bindings(
+        params (string Key, FuiEnterAction Action)[] values) =>
+        values.ToDictionary(item => item.Key, item => item.Action, StringComparer.Ordinal);
+}
+
 internal sealed record FuiSettings
 {
     internal const int CurrentVersion = 1;
 
     public int Version { get; init; } = CurrentVersion;
+    private string _toolDetail = "collapsed";
     public string Theme { get; init; } = "auto";
     public bool ShowThinking { get; init; } = true;
-    public bool ExpandTools { get; init; }
+    public string ToolDetail { get => _toolDetail; init => _toolDetail = value; }
+    // Legacy source/JSON compatibility. Reading is true for compact or detailed;
+    // writing true selects the compact expanded state.
+    public bool ExpandTools
+    {
+        get => _toolDetail != "collapsed";
+        init => _toolDetail = value ? "compact" : "collapsed";
+    }
     public string Hyperlinks { get; init; } = "auto";
     public string DesktopNotifications { get; init; } = "auto";
     public IReadOnlyList<string> StatusSegments { get; init; } = FuiStatusSegmentCatalog.DefaultEnabled;
@@ -19,6 +97,7 @@ internal sealed record FuiSettings
     public bool VimMode { get; init; }
     public string ComposerShape { get; init; } = "box";
     public bool ShowWelcome { get; init; } = true;
+    public string EnterScheme { get; init; } = FuiEnterProfiles.IdleSendId;
     public IReadOnlyDictionary<string, string> Keybindings { get; init; } = FuiKeyBindingCatalog.DefaultBindings;
 
     internal static FuiSettings Default { get; } = new();
@@ -150,6 +229,12 @@ internal sealed class FuiSettingsStore
         RequireOneOf(emoji, "emojiAutocomplete", FuiSettingCatalog.EmojiValues);
         var composerShape = ReadString(root, "composerShape", "box");
         RequireOneOf(composerShape, "composerShape", FuiSettingCatalog.ComposerShapeValues);
+        var enterScheme = ReadString(root, "enterScheme", FuiEnterProfiles.IdleSendId);
+        RequireOneOf(enterScheme, "enterScheme", FuiEnterProfiles.Ids);
+        var toolDetail = root.TryGetProperty("toolDetail", out _)
+            ? ReadString(root, "toolDetail", "collapsed")
+            : ReadBool(root, "expandTools", false) ? "compact" : "collapsed";
+        RequireOneOf(toolDetail, "toolDetail", FuiSettingCatalog.ToolDetailValues);
 
         var segments = new List<string>();
         if (root.TryGetProperty("statusSegments", out var segmentNode))
@@ -195,7 +280,7 @@ internal sealed class FuiSettingsStore
             Version = version,
             Theme = theme,
             ShowThinking = ReadBool(root, "showThinking", true),
-            ExpandTools = ReadBool(root, "expandTools", false),
+            ToolDetail = toolDetail,
             Hyperlinks = hyperlinks,
             DesktopNotifications = notifications,
             StatusSegments = segments,
@@ -205,6 +290,7 @@ internal sealed class FuiSettingsStore
             VimMode = ReadBool(root, "vimMode", false),
             ComposerShape = composerShape,
             ShowWelcome = ReadBool(root, "showWelcome", true),
+            EnterScheme = enterScheme,
             Keybindings = normalizedKeys
         });
     }
@@ -223,6 +309,10 @@ internal sealed class FuiSettingsStore
             throw new ArgumentException($"无效 Emoji 补全设置：{settings.EmojiAutocomplete}。");
         if (!FuiSettingCatalog.ComposerShapeValues.Contains(settings.ComposerShape, StringComparer.Ordinal))
             throw new ArgumentException($"无效输入框样式：{settings.ComposerShape}。");
+        if (!FuiSettingCatalog.ToolDetailValues.Contains(settings.ToolDetail, StringComparer.Ordinal))
+            throw new ArgumentException($"无效工具卡片显示：{settings.ToolDetail}。");
+        if (!FuiEnterProfiles.Ids.Contains(settings.EnterScheme, StringComparer.Ordinal))
+            throw new ArgumentException($"无效 Enter 方案：{settings.EnterScheme}。");
 
         var segments = new List<string>();
         foreach (var id in settings.StatusSegments)
@@ -249,6 +339,7 @@ internal sealed class FuiSettingsStore
             writer.WriteNumber("version", settings.Version);
             writer.WriteString("theme", settings.Theme);
             writer.WriteBoolean("showThinking", settings.ShowThinking);
+            writer.WriteString("toolDetail", settings.ToolDetail);
             writer.WriteBoolean("expandTools", settings.ExpandTools);
             writer.WriteString("hyperlinks", settings.Hyperlinks);
             writer.WriteString("desktopNotifications", settings.DesktopNotifications);
@@ -261,6 +352,7 @@ internal sealed class FuiSettingsStore
             writer.WriteBoolean("vimMode", settings.VimMode);
             writer.WriteString("composerShape", settings.ComposerShape);
             writer.WriteBoolean("showWelcome", settings.ShowWelcome);
+            writer.WriteString("enterScheme", settings.EnterScheme);
             writer.WriteStartObject("keybindings");
             foreach (var action in FuiKeyBindingCatalog.All)
             {

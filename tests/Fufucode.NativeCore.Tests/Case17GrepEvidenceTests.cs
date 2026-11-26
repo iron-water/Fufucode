@@ -1,5 +1,7 @@
+using System.Diagnostics;
 using System.Text.Json;
 using Fufucode.Core.Backend;
+using Fufucode.Core.Security;
 
 namespace Fufucode.NativeCore.Tests;
 
@@ -45,7 +47,127 @@ internal static class Case17GrepEvidenceTests
             }
             checks.Check(!(await Search(dir, "match", limit: 1, offset: int.MaxValue)).Content.Contains("## "),
                 "large offset cannot overflow or allocate proportional to the offset");
+
+            await CheckScopedTraversalAsync(checks, root, dispatcher);
         }
         finally { TestTemp.Delete(root); }
+    }
+
+    private static async Task CheckScopedTraversalAsync(Checks checks, string root, ProductionToolDispatcher dispatcher)
+    {
+        var scope = Directory.CreateDirectory(Path.Combine(root, "scoped")).FullName;
+        var unrelated = Directory.CreateDirectory(Path.Combine(root, "unrelated")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(root, ".gitignore"), "scoped/ignored.cs\n");
+        await File.WriteAllTextAsync(Path.Combine(root, "root-only.cs"), "SCOPED_ROOT_ONLY SCOPED_NEW");
+        await File.WriteAllTextAsync(Path.Combine(unrelated, "outside.cs"), "SCOPED_SIBLING_ONLY SCOPED_NEW");
+        await File.WriteAllTextAsync(Path.Combine(scope, "old.cs"), "SCOPED_OLD");
+        await File.WriteAllTextAsync(Path.Combine(scope, "ignored.cs"), "SCOPED_IGNORED");
+        await File.WriteAllTextAsync(Path.Combine(scope, "blocked.cs"), "SCOPED_BLOCKED");
+
+        // Prime the root index, then add a file below the scoped directory without changing
+        // the workspace root timestamp. Scoped tools must still see it immediately.
+        var primed = await dispatcher.DispatchAsync(new("scope-prime", "grep_search",
+            JsonSerializer.Serialize(new { path = ".", pattern = "SCOPED_" })));
+        checks.Check(primed.Success && primed.Content.Contains("scoped/old.cs"),
+            "root grep primes the workspace index before scoped freshness checks");
+        await File.WriteAllTextAsync(Path.Combine(scope, "new.cs"), "SCOPED_NEW");
+
+        var grep = await ScopedDispatchWithinAsync(checks, dispatcher, "grep_search",
+            JsonSerializer.Serialize(new { path = "scoped", pattern = "SCOPED_NEW" }),
+            "scoped grep");
+        checks.Check(grep.Success && grep.Content.Contains("scoped/new.cs") &&
+                     !grep.Content.Contains("root-only.cs") && !grep.Content.Contains("outside.cs"),
+            "scoped grep sees a new child file and excludes root/sibling content");
+
+        var glob = await ScopedDispatchWithinAsync(checks, dispatcher, "glob_files",
+            JsonSerializer.Serialize(new { path = "scoped", pattern = "*.cs" }),
+            "scoped glob");
+        checks.Check(glob.Success && glob.Content.Contains("scoped/new.cs") &&
+                     !glob.Content.Contains("root-only.cs") && !glob.Content.Contains("outside.cs") &&
+                     !glob.Content.Contains("scoped/ignored.cs"),
+            "scoped glob sees a new child file, honors gitignore, and excludes root/sibling content");
+        var ignoredGrep = await dispatcher.DispatchAsync(new("scope-ignored-grep", "grep_search",
+            JsonSerializer.Serialize(new { path = "scoped", pattern = "SCOPED_IGNORED" })));
+        checks.Check(ignoredGrep.Success && !ignoredGrep.Content.Contains("ignored.cs"),
+            "scoped grep honors gitignore");
+
+        using (var cancelled = new CancellationTokenSource())
+        {
+            cancelled.Cancel();
+            await checks.ThrowsAsync<OperationCanceledException>(() =>
+                    dispatcher.DispatchAsync(new("scope-cancel-grep", "grep_search",
+                        JsonSerializer.Serialize(new { path = "scoped", pattern = "SCOPED_" })), cancelled.Token),
+                "scoped grep propagates cancellation");
+            await checks.ThrowsAsync<OperationCanceledException>(() =>
+                    dispatcher.DispatchAsync(new("scope-cancel-glob", "glob_files",
+                        JsonSerializer.Serialize(new { path = "scoped", pattern = "*.cs" })), cancelled.Token),
+                "scoped glob propagates cancellation");
+        }
+
+        var policyRoot = Path.Combine(root, ".security-policy");
+        var policy = new SecurityPolicyStore(policyRoot);
+        var rules = new List<FileSecurityRule>
+        {
+            new("scoped/blocked.cs", SecurityAction.Deny, SecurityAction.Deny, SecurityAction.Deny)
+        };
+        for (var index = 0; index < 600; index++)
+            rules.Add(new FileSecurityRule($"policy-only/{index:D3}/**",
+                SecurityAction.Allow, SecurityAction.Allow, SecurityAction.Allow));
+        policy.Update(settings => settings with
+        {
+            FileRules = rules
+        });
+        dispatcher.SecurityEvaluator = new SecurityPolicyEvaluator(policy, root);
+
+        var deniedGrep = await dispatcher.DispatchAsync(new("scope-sec-grep", "grep_search",
+            JsonSerializer.Serialize(new { path = "scoped", pattern = "SCOPED_BLOCKED" })));
+        checks.Check(deniedGrep.Success && !deniedGrep.Content.Contains("blocked.cs"),
+            "scoped grep keeps the security evaluator boundary");
+        var deniedGlob = await dispatcher.DispatchAsync(new("scope-sec-glob", "glob_files",
+            JsonSerializer.Serialize(new { path = "scoped", pattern = "blocked.cs" })));
+        checks.Check(deniedGlob.Success && !deniedGlob.Content.Contains("blocked.cs"),
+            "scoped glob keeps the security evaluator boundary");
+
+        // Each file name forces another security-policy read. A workspace-wide index would
+        // touch all of these entries; the scoped path must complete without enumerating them.
+        for (var directory = 0; directory < 20; directory++)
+        {
+            var child = Directory.CreateDirectory(Path.Combine(unrelated, directory.ToString("D3"))).FullName;
+            for (var file = 0; file < 10; file++)
+                File.Create(Path.Combine(child, $"{file:D3}.txt")).Dispose();
+        }
+
+        var boundedGrep = await ScopedDispatchWithinAsync(checks, dispatcher, "grep_search",
+            JsonSerializer.Serialize(new { path = "scoped", pattern = "SCOPED_NEW" }),
+            "bounded scoped grep");
+        checks.Check(boundedGrep.Success && boundedGrep.Content.Contains("scoped/new.cs"),
+            "scoped grep completes under a small timeout despite a large unrelated sibling tree");
+        var boundedGlob = await ScopedDispatchWithinAsync(checks, dispatcher, "glob_files",
+            JsonSerializer.Serialize(new { path = "scoped", pattern = "new.cs" }),
+            "bounded scoped glob");
+        checks.Check(boundedGlob.Success && boundedGlob.Content.Contains("scoped/new.cs"),
+            "scoped glob completes under a small timeout despite a large unrelated sibling tree");
+    }
+
+    private static async Task<PureToolResult> ScopedDispatchWithinAsync(Checks checks,
+        ProductionToolDispatcher dispatcher, string tool, string arguments, string label)
+    {
+        var timeout = TimeSpan.FromSeconds(2);
+        using var cts = new CancellationTokenSource(timeout);
+        var started = Stopwatch.StartNew();
+        var task = dispatcher.DispatchAsync(new("scope-bounded", tool, arguments), cts.Token);
+        try
+        {
+            var result = await task.WaitAsync(timeout);
+            started.Stop();
+            checks.Check(started.Elapsed < timeout, $"{label} finishes within {timeout.TotalSeconds:0}s");
+            return result;
+        }
+        catch (TimeoutException)
+        {
+            cts.Cancel();
+            try { await task; } catch (OperationCanceledException) { }
+            throw new InvalidOperationException($"FAIL {label} exceeded {timeout.TotalSeconds:0}s");
+        }
     }
 }

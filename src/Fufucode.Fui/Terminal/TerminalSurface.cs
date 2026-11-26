@@ -4,6 +4,14 @@ using System.Text;
 
 namespace Fufucode.Fui;
 
+[Flags]
+internal enum TerminalKeyboardProtocols
+{
+    None = 0,
+    Kitty = 1,
+    ModifyOtherKeys = 2
+}
+
 internal sealed class TerminalSurface : IDisposable
 {
     private readonly TerminalLayout _layout = new();
@@ -23,6 +31,7 @@ internal sealed class TerminalSurface : IDisposable
     private bool _alt, _changedCtrlC, _disposed;
     private bool _oldCursorVisible = true;
     private bool _mouseWheel = true;
+    private TerminalKeyboardProtocols _keyboardProtocols;
     private int _originalCodePage = Console.OutputEncoding.CodePage;
     private int? _reportedBackground;
 
@@ -37,6 +46,7 @@ internal sealed class TerminalSurface : IDisposable
     public TerminalSurface(string theme = "auto", FuiTerminalDetection? terminal = null)
     {
         _terminal = terminal ?? FuiTerminalDetector.DetectCurrent();
+        _keyboardProtocols = KeyboardReportingProtocols(_terminal);
         _theme = TuiTheme.FromEnvironment(theme);
         _keys = new(_graphics.Reply, ColorReply);
         if (!IsSupported) throw new InvalidOperationException("FUI 需要交互式终端。");
@@ -63,7 +73,8 @@ internal sealed class TerminalSurface : IDisposable
             AppDomain.CurrentDomain.ProcessExit += Exit;
             AppDomain.CurrentDomain.UnhandledException += Crash;
             _alt = true;
-            Write("\x1b[?25s\x1b[?2004s\x1b[?1049h\x1b[?2004h\x1b[?25l" + MouseOnSequence);
+            Write("\x1b[?25s\x1b[?2004s\x1b[?1049h\x1b[?2004h\x1b[?25l" + MouseOnSequence +
+                KeyboardEnableSequence(_keyboardProtocols));
             if (_graphics.Probe) Write(SixelSupport.Query);
             else if (_theme.NeedsBackgroundProbe) Write(TuiTheme.BackgroundQuery);
         }
@@ -78,6 +89,34 @@ internal sealed class TerminalSurface : IDisposable
     public bool SizeChanged => _previous is null || _paintedCell != _graphics.Cell || (Math.Max(1, Console.WindowWidth), Math.Max(1, Console.WindowHeight)) !=
         (_previous.Width, _previous.Rows.Length);
     internal FuiTerminalDetection Terminal => _terminal;
+
+    internal static TerminalKeyboardProtocols KeyboardReportingProtocols(FuiTerminalDetection terminal)
+    {
+        if (terminal.Multiplexers.Count != 0) return TerminalKeyboardProtocols.None;
+        var protocols = terminal.Profile.Id switch
+        {
+            "kitty" or "ghostty" or "wezterm" => TerminalKeyboardProtocols.Kitty,
+            "iterm2" or "windows-terminal" or "vscode" or "alacritty" or "vte" or "warp" =>
+                TerminalKeyboardProtocols.ModifyOtherKeys,
+            _ => TerminalKeyboardProtocols.None
+        };
+        if (protocols != TerminalKeyboardProtocols.None) return protocols;
+        // The generic detector has no xterm/foot profiles. Only infer when the captured TERM
+        // evidence names a terminal whose reporting protocol is known.
+        if (terminal.Profile.Evidence.Contains("TERM=xterm", StringComparison.OrdinalIgnoreCase))
+            return TerminalKeyboardProtocols.ModifyOtherKeys;
+        if (terminal.Profile.Evidence.Contains("TERM=foot", StringComparison.OrdinalIgnoreCase))
+            return TerminalKeyboardProtocols.Kitty;
+        return TerminalKeyboardProtocols.None;
+    }
+
+    internal static string KeyboardEnableSequence(TerminalKeyboardProtocols protocols) =>
+        (protocols.HasFlag(TerminalKeyboardProtocols.Kitty) ? "\x1b[>1u" : "") +
+        (protocols.HasFlag(TerminalKeyboardProtocols.ModifyOtherKeys) ? "\x1b[>4;2m" : "");
+
+    internal static string KeyboardRestoreSequence(TerminalKeyboardProtocols protocols) =>
+        (protocols.HasFlag(TerminalKeyboardProtocols.ModifyOtherKeys) ? "\x1b[>4;0m" : "") +
+        (protocols.HasFlag(TerminalKeyboardProtocols.Kitty) ? "\x1b[<u" : "");
 
     public void Draw(TuiView view)
     {
@@ -142,9 +181,11 @@ internal sealed class TerminalSurface : IDisposable
             if (!reset && row == old!.Rows[i]) continue;
             if (reset && row.Text.Length == 0 && row.Images is null) continue;
             paint.Append("\x1b[").Append(i + 1).Append(";1H");
-            if (!reset && old!.Rows[i].Images is { Count: > 0 }) paint.Append("\x1b[2K");
+            // A changed row is erased as a whole. Computing a suffix from Unicode cell
+            // widths is brittle when the host disagrees about ambiguous glyph widths;
+            // remnants then look like duplicated text or stale prompt/status segments.
+            if (!reset) paint.Append("\x1b[2K");
             PaintText(paint, row, theme, hyperlinks);
-            if (!reset) paint.Append("\x1b[K"); // remove remnants when a line contracts
             if (row.Images is not null)
                 foreach (var image in row.Images)
                     paint.Append("\x1b[").Append(i + 1).Append(';').Append(row.ImageIndent + image.Column + 1)
@@ -192,7 +233,12 @@ internal sealed class TerminalSurface : IDisposable
     }
 
     internal static string RestoreSequence(bool cursorVisible, TuiTheme theme) =>
-        "\x1b]8;;\x1b\\" + "\x1b[?2026l" + theme.Reset + "\x1b[?2004l" + MouseOffSequence + "\x1b[?1049l" +
+        RestoreSequence(cursorVisible, theme, TerminalKeyboardProtocols.None);
+
+    internal static string RestoreSequence(bool cursorVisible, TuiTheme theme,
+        TerminalKeyboardProtocols keyboardProtocols) =>
+        "\x1b]8;;\x1b\\" + "\x1b[?2026l" + theme.Reset + KeyboardRestoreSequence(keyboardProtocols) +
+        "\x1b[?2004l" + MouseOffSequence + "\x1b[?1049l" +
         (cursorVisible ? "\x1b[?25h" : "\x1b[?25l") + "\x1b[?25r\x1b[?2004r";
 
     internal static string RestoreSequence(bool cursorVisible) => RestoreSequence(cursorVisible, TuiTheme.Unstyled);
@@ -242,7 +288,7 @@ internal sealed class TerminalSurface : IDisposable
             AppDomain.CurrentDomain.ProcessExit -= Exit;
             AppDomain.CurrentDomain.UnhandledException -= Crash;
             // Each restoration is independent: a disconnected stdout must not leave input modes changed.
-            if (_alt) TryRestore(() => Write(RestoreSequence(_oldCursorVisible, _theme)));
+            if (_alt) TryRestore(() => Write(RestoreSequence(_oldCursorVisible, _theme, _keyboardProtocols)));
             if (_changedCtrlC) TryRestore(() => Console.TreatControlCAsInput = false);
             if (_encoding is not null) TryRestore(() => Console.OutputEncoding = _encoding);
             _modes?.Restore();

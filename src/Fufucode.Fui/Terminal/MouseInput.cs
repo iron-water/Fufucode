@@ -17,10 +17,12 @@ internal enum MouseHitKind
     PickerItem,
     ApprovalAllow,
     ApprovalReject,
-    Composer
+    Composer,
+    StatusAction,
+    Tool
 }
 
-internal readonly record struct MouseHit(MouseHitKind Kind, int Index = -1)
+internal readonly record struct MouseHit(MouseHitKind Kind, int Index = -1, string? Action = null)
 {
     internal static readonly MouseHit None = new(MouseHitKind.None);
     internal bool IsApproval => Kind is MouseHitKind.ApprovalAllow or MouseHitKind.ApprovalReject;
@@ -42,7 +44,12 @@ internal sealed record MouseRegions(
     int ComposerRows = 0,
     int ComposerPromptWidth = 0,
     string[]? ComposerLines = null,
-    int[]? ComposerStarts = null);
+    int[]? ComposerStarts = null,
+    int StatusRow = -1,
+    MouseZone[]? StatusZones = null,
+    int[]? ToolRows = null);
+
+internal readonly record struct MouseZone(int Start, int End, string Action);
 
 internal static class MouseInput
 {
@@ -104,6 +111,15 @@ internal static class MouseInput
         {
             var visibleRow = mouse.Row - regions.PickerTop - 1;
             if (visibleRow < regions.PickerVisible) return new(MouseHitKind.PickerItem, regions.PickerStart + visibleRow);
+        }
+
+        if (regions.ToolRows is { Length: > 0 } && regions.ToolRows.Contains(mouse.Row))
+            return new(MouseHitKind.Tool);
+        if (mouse.Row == regions.StatusRow && regions.StatusZones is { Length: > 0 } zones)
+        {
+            foreach (var zone in zones)
+                if (mouse.Column >= zone.Start && mouse.Column < zone.End)
+                    return new(MouseHitKind.StatusAction, Action: zone.Action);
         }
 
         if (regions.ComposerTop < 0 || regions.ComposerRows <= 0 || regions.ComposerLines is null ||

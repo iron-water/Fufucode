@@ -45,7 +45,7 @@ internal sealed partial class TuiController
             if (_lines[index].Kind != "tool" || !_lines[index].Text.Contains("update_plan", StringComparison.OrdinalIgnoreCase))
                 continue;
             if (title.Length != 0 && !_lines[index].Text.Contains(title, StringComparison.Ordinal)) continue;
-            _expandTools = true;
+            (_expandTools, _detailedTools) = (true, true);
             _scrollTarget = index;
             return;
         }

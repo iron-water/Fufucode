@@ -143,7 +143,7 @@ internal sealed class TerminalLayout
         // Cards need enough room for a header, content, and a closing rail. Narrow or tiny terminals
         // keep the same wrapped text with a compact role rail so a resize never makes rows disappear.
         var cardLayout = view.CompactCards && columns >= 24 && bodyRows >= 4;
-        var total = UpdateTranscript(view.Lines, columns, view.ExpandTools, view.ShowThinking, view.Busy, view.Approval,
+        var total = UpdateTranscript(view.Lines, columns, view.ExpandTools, view.DetailedTools, view.ShowThinking, view.Busy, view.Approval,
             view.Project, cell, cardLayout, view.ResolveImage);
         (_total, _bodyRows) = (total, bodyRows);
         var maxScroll = Math.Max(0, total - bodyRows);
@@ -153,6 +153,7 @@ internal sealed class TerminalLayout
 
         if (headerRows > 0) rows[0] = HeaderRow(view, columns);
         var row = headerRows;
+        var toolRows = new HashSet<int>();
         if (view.ShowWelcome && view.Lines.Count == 0 && bodyRows > 0)
         {
             var welcome = WelcomeRows(view, columns, bodyRows);
@@ -166,16 +167,22 @@ internal sealed class TerminalLayout
                 if (block.First >= end) break;
                 var from = Math.Max(0, first - block.First);
                 var to = Math.Min(block.RowCount, end - block.First);
+                if (to > from && block.Kind == "tool")
+                    for (var i = 0; i < to - from; i++) toolRows.Add(row + i);
                 for (var i = from; i < to; i++) rows[row++] = block.Visible(i, columns);
             }
         }
 
         row = headerRows + bodyRows;
+        var statusRow = -1;
+        MouseZone[] statusZones = [];
         if (statusRows > 0)
         {
             var segments = view.StatusSegments is { Count: > 0 } ? string.Join(" · ", view.StatusSegments) : "";
+            statusRow = row;
             rows[row++] = StatusRow(view, segments, scroll, columns, composerShape,
                 composerShape == "box" && composerBottomRows == 0 ? composerHint : "");
+            statusZones = StatusZones(rows[statusRow].Text);
         }
         var approvalRow = -1;
         var approvalAction = "";
@@ -248,7 +255,7 @@ internal sealed class TerminalLayout
         return new(width, rows, cursorRow, Math.Min(width - 1, promptWidth + caretCell), bodyRows, maxScroll, pickerRows, canApprove,
             new MouseRegions(pickerTop, pickerStart, pickerVisible, pickerColumns, approvalRow,
                 allowStart, allowEnd, rejectStart, rejectEnd, composerTop, draftRows, promptWidth,
-                composerLines, composerStarts));
+                composerLines, composerStarts, statusRow, statusZones, toolRows.ToArray()));
     }
 
     private static (int Start, int Visible) PickerWindow(FuiOverlay overlay, int panelRows, int columns)
@@ -407,6 +414,40 @@ internal sealed class TerminalLayout
         return TerminalText.Clip(text, width);
     }
 
+    private static MouseZone[] StatusZones(string row)
+    {
+        if (row.Length == 0) return [];
+        var zones = new List<MouseZone>();
+        var offset = 0;
+        var separator = TerminalText.Width(" · ");
+        foreach (var part in row.Split(" · ", StringSplitOptions.None))
+        {
+            var marker = part.IndexOfAny(['⬢', '◒', '▣', '⇥', '◇', '∑', '▸']);
+            if (marker >= 0)
+            {
+                var action = part[marker] switch
+                {
+                    '⬢' => "model",
+                    '◒' => "thinking",
+                    '▣' => "mode",
+                    '⇥' => "queue",
+                    '◇' => "agents",
+                    '∑' => "usage",
+                    '▸' => "context",
+                    _ => ""
+                };
+                if (action.Length != 0)
+                {
+                    var start = offset + TerminalText.Width(part.AsSpan(0, marker));
+                    var end = offset + TerminalText.Width(part);
+                    if (end > start) zones.Add(new(start, end, action));
+                }
+            }
+            offset += TerminalText.Width(part) + separator;
+        }
+        return zones.ToArray();
+    }
+
     private static string ProjectLabel(string value)
     {
         var project = TerminalText.SingleLine(value).TrimEnd('/', '\\');
@@ -490,10 +531,18 @@ internal sealed class TerminalLayout
     {
         if (view.Approval is not null) return "Esc 停止";
         if (overlay is not null) return "↑↓ 选择 · Enter 确认 · Esc 返回";
-        if (view.Busy) return "Esc 停止 · /steer 插话 · /queue 排队";
+        var newline = string.Equals(view.EnterScheme, FuiEnterProfiles.IdleNewlineId, StringComparison.Ordinal);
+        if (view.Busy)
+            return newline
+                ? "Esc 停止 · Shift+Enter 插话 · Ctrl+Enter 排队"
+                : "Esc 停止 · Enter 插话 · Ctrl+Enter 排队";
         return view.Draft.Length == 0
-            ? "Enter 发送 · Shift+Enter 换行 · @ 文件"
-            : "Enter 发送 · Shift+Enter 换行";
+            ? newline
+                ? "Enter 换行 · Ctrl+Enter 发送 · @ 文件"
+                : "Enter 发送 · Shift+Enter 换行 · @ 文件"
+            : newline
+                ? "Enter 换行 · Ctrl+Enter 发送"
+                : "Enter 发送 · Shift+Enter 换行";
     }
 
     private static ScreenRow ComposerEmptyRow(string prefix, string hint, int columns)
@@ -808,7 +857,7 @@ internal sealed class TerminalLayout
         return columns >= 2 ? "› " : "";
     }
 
-    private int UpdateTranscript(IReadOnlyList<TuiLine> lines, int columns, bool expandTools, bool showThinking,
+    private int UpdateTranscript(IReadOnlyList<TuiLine> lines, int columns, bool expandTools, bool detailedTools, bool showThinking,
         bool busy, string? approval, string project, ImageCells? cell, bool cards,
         Func<string, ResolvedImage?>? resolveImage)
     {
@@ -835,7 +884,7 @@ internal sealed class TerminalLayout
             var spaced = visible && previousVisibleKind is not null &&
                 !(CompactKind(previousVisibleKind) && CompactKind(line.Kind));
             var live = busy && i == lines.Count - 1 && line.Kind == "assistant";
-            block.Update(line, columns, expandTools, showThinking, cards, suppressed, spaced, live, cell, resolveImage);
+            block.Update(line, columns, expandTools, detailedTools, showThinking, cards, suppressed, spaced, live, cell, resolveImage);
             block.First = row;
             row += block.RowCount;
             if (visible) previousVisibleKind = line.Kind;
@@ -875,23 +924,25 @@ internal sealed class TerminalLayout
         private RichRows? _rich;
         private MarkdownLines? _markdown;
         private TuiLine? _line;
-        private bool _plain, _hidden, _collapsed, _cards, _suppressed, _spaced, _live;
+        private bool _plain, _hidden, _collapsed, _detailed, _cards, _suppressed, _spaced, _live;
         private string _kind = "";
         private Ink _roleInk;
         private int _columns;
 
         internal int RowCount => _hidden ? 0 : _rows.Count;
         internal int ContentRowOffset => _spaced ? 1 : 0;
+        internal string Kind => _kind;
         internal int First;
 
         internal ScreenRow Visible(int index, int columns) => columns == 0 ? new("") : _rows[index];
 
-        internal void Update(TuiLine line, int columns, bool expandTools, bool showThinking, bool cards, bool suppressed,
+        internal void Update(TuiLine line, int columns, bool expandTools, bool detailedTools, bool showThinking, bool cards, bool suppressed,
             bool spaced, bool live, ImageCells? cell, Func<string, ResolvedImage?>? resolveImage)
         {
             var hidden = suppressed || line.Kind == "thinking" && !showThinking;
             var collapsed = line.Kind == "tool" && !expandTools;
-            if (_line is not null && _cards == cards && _hidden == hidden && _collapsed == collapsed &&
+            var detailed = line.Kind == "tool" && detailedTools;
+            if (_line is not null && _cards == cards && _hidden == hidden && _collapsed == collapsed && _detailed == detailed &&
                 _suppressed == suppressed && _spaced == spaced && _live == live &&
                 (ReferenceEquals(line, _line) || (_line.Kind == line.Kind && ReferenceEquals(_line.Text, line.Text) &&
                     ReferenceEquals(_line.Tool, line.Tool) && ReferenceEquals(_line.Images, line.Images))))
@@ -904,8 +955,8 @@ internal sealed class TerminalLayout
             _spaced = spaced;
             _live = live;
             _columns = columns;
-            if (_hidden != hidden || _collapsed != collapsed) _plain = false;
-            (_hidden, _collapsed) = (hidden, collapsed);
+            if (_hidden != hidden || _collapsed != collapsed || _detailed != detailed) _plain = false;
+            (_hidden, _collapsed, _detailed) = (hidden, collapsed, detailed);
             _rows.Clear();
             _kind = line.Kind;
             _roleInk = RoleInk(_kind);
@@ -921,7 +972,7 @@ internal sealed class TerminalLayout
             if (_kind == "tool")
             {
                 Pieces.Clear();
-                BuildTool(line, columns, collapsed, cell, resolveImage);
+                BuildTool(line, columns, collapsed, detailed, cell, resolveImage);
                 return;
             }
 
@@ -1095,27 +1146,61 @@ internal sealed class TerminalLayout
             }
         }
 
-        private void BuildTool(TuiLine line, int columns, bool collapsed,
+        private void BuildTool(TuiLine line, int columns, bool collapsed, bool detailed,
             ImageCells? cell, Func<string, ResolvedImage?>? resolveImage)
         {
             var tool = line.Tool is { } snapshot
                 ? ToolCallProjection.Project(snapshot)
                 : ToolCallProjection.ProjectLegacy(line.Text);
-            var title = ToolTitle(tool, collapsed, columns);
+            var title = ToolTitle(tool, collapsed, detailed, columns);
             var tone = tool.IsError ? Ink.Error :
                 tool.Status == ToolCallStatus.Cancelled ? Ink.Quiet : Ink.Tool;
             if (!_cards)
             {
                 _rows.Add(new(TerminalText.Clip(title, columns), tone));
-                if (!collapsed) AddToolSections(tool, columns, tone, framed: false, cell, resolveImage);
+                if (!collapsed && detailed) AddToolSections(tool, columns, tone, framed: false, cell, resolveImage);
+                else if (!collapsed) AddCompactToolPreview(tool, columns, tone, framed: false);
                 if (!collapsed) AddToolAttachments(line.Images, Math.Max(1, columns - 2), cell, framed: false);
                 return;
             }
 
             _rows.Add(new(CardTop(title, columns), tone));
-            if (!collapsed) AddToolSections(tool, columns, tone, framed: true, cell, resolveImage);
+            if (!collapsed && detailed) AddToolSections(tool, columns, tone, framed: true, cell, resolveImage);
+            else if (!collapsed) AddCompactToolPreview(tool, columns, tone, framed: true);
             if (!collapsed) AddToolAttachments(line.Images, Math.Max(1, columns - 4), cell, framed: true);
             _rows.Add(new(CardBottom(columns), tone));
+        }
+
+        private void AddCompactToolPreview(ToolCardView tool, int columns, Ink tone, bool framed)
+        {
+            var emitted = 0;
+            foreach (var section in tool.Sections)
+            {
+                if (emitted >= 3) break;
+                var first = section.Lines.FirstOrDefault(line => !string.IsNullOrWhiteSpace(line.Text));
+                if (first is null) continue;
+                var remaining = Math.Max(0, section.Lines.Count - 1);
+                var text = TerminalText.SingleLine(section.Title) + "  " +
+                           TerminalText.SingleLine(first.Text) +
+                           (remaining == 0 ? "" : $"  … +{remaining} 行");
+                if (framed) AddFramedToolRow(new(text, Ink.Tool), columns, tone);
+                else _rows.Add(new("  " + TerminalText.Clip(text, Math.Max(1, columns - 2)), Ink.Tool));
+                emitted++;
+            }
+            if (emitted == 0 && !string.IsNullOrWhiteSpace(tool.StatusText))
+            {
+                var text = TerminalText.SingleLine(tool.StatusText);
+                if (framed) AddFramedToolRow(new(text, Ink.Quiet), columns, tone);
+                else _rows.Add(new("  " + TerminalText.Clip(text, Math.Max(1, columns - 2)), Ink.Quiet));
+                emitted++;
+            }
+            var omitted = Math.Max(0, tool.Sections.Count - emitted);
+            if (omitted > 0)
+            {
+                var text = $"… 还有 {omitted} 个区段；Ctrl+O 查看详细";
+                if (framed) AddFramedToolRow(new(text, Ink.Quiet), columns, tone);
+                else _rows.Add(new("  " + TerminalText.Clip(text, Math.Max(1, columns - 2)), Ink.Quiet));
+            }
         }
 
         private void AddToolSections(ToolCardView tool, int columns, Ink tone, bool framed,
@@ -1226,10 +1311,10 @@ internal sealed class TerminalLayout
                 Spans = FrameSpans(row, prefix, "", -1, prefixInk)
             };
 
-        private static string ToolTitle(ToolCardView tool, bool collapsed, int columns)
+        private static string ToolTitle(ToolCardView tool, bool collapsed, bool detailed, int columns)
         {
             var available = Math.Max(1, columns - 4);
-            var title = $"工具 {(collapsed ? "▸" : "▾")} {tool.Verb}";
+            var title = $"工具 {(collapsed ? "▸" : detailed ? "≡" : "▾")} {tool.Verb}";
 
             void Add(string value, bool clip = false)
             {

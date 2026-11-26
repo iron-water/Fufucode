@@ -8,9 +8,9 @@ fui --continue            # 当前项目，最近一次 FUMO 会话
 fui --project C:\work\demo --session <ID>
 ```
 
-`Enter` 发送，`Alt+Enter` 或 `Ctrl+J` 换行；`PgUp` / `PgDn` 翻看记录，`Esc` 先清选择或关闭候选，再停止当前回合，`Ctrl+D` 退出。`Alt+V` 粘贴剪贴板图片。`Ctrl+Z` 撤销，`Ctrl+Shift+Z` 或 `Alt+Z` 重做，`Ctrl+Y` 粘贴最近删除的文本，`Alt+Y` 轮换删除历史。工具确认使用 `F2` 允许、`F3` 或 `Esc` 拒绝。按 `F1` 看完整按键与本地命令；四个安全动作可在 `/keys` 中重绑。长审批参数可在对话区翻阅。
+Enter 有两套可在 `/settings` 选择的方案。默认“Enter 发送”：空闲时 Enter 发送、Shift+Enter 换行；运行中 Enter 直接插话、Ctrl+Enter 排队、Shift+Enter 换行。另一套“Enter 换行”：空闲时 Ctrl+Enter 发送；运行中 Shift+Enter 插话、Ctrl+Enter 排队。`Alt+Enter` 与 `Ctrl+J` 始终换行。终端支持 xterm modifyOtherKeys 或 kitty CSI-u 时会启用增强键上报；完全不报告 Shift 的旧终端无法区分 Shift+Enter 与 Enter。`PgUp` / `PgDn` 翻看记录，`Esc` 先清选择或关闭候选，再停止当前回合，`Ctrl+D` 退出。`Alt+V` 粘贴剪贴板图片。`Ctrl+Z` 撤销，`Ctrl+Shift+Z` 或 `Alt+Z` 重做，`Ctrl+Y` 粘贴最近删除的文本，`Alt+Y` 轮换删除历史。工具确认使用 `F2` 允许、`F3` 或 `Esc` 拒绝。按 `F1` 看完整按键与本地命令；安全动作可在 `/keys` 中重绑。长审批参数可在对话区翻阅。
 
-输入区支持 `Ctrl+A` 全选，`Shift+方向/Home/End/PgUp/PgDn` 按字素扩选；选中区域使用终端反色。输入或粘贴会替换选区，`Ctrl+C` / `Ctrl+X` / `Ctrl+V` 与 `Shift+Insert` 分别复制、剪切、粘贴。`Esc` 先清选择。鼠标点击草稿可定位字符。`Ctrl+Space` 只用当前 transcript、输入历史和项目相对路径生成词候选，不读取文件正文、不调用模型；输入 `:smile:` 等已知短码会显示 Emoji 候选，可在设置关闭并保留原始冒号文本。
+输入区支持 `Ctrl+A` 全选，`Shift+方向/Home/End/PgUp/PgDn` 按字素扩选；选中区域使用终端反色。输入或粘贴会替换选区，`Ctrl+C` / `Ctrl+X` / `Ctrl+V` 与 `Shift+Insert` 分别复制、剪切、粘贴。`Esc` 先清选择。鼠标点击草稿可定位字符；点击已选中的选择器行执行该项，点击其他行只移动选择；点击工具卡片切换折叠/紧凑/详细；点击已绘制的模型、effort、执行模式、队列、子代理、用量或上下文状态分段会打开对应入口。`Ctrl+Space` 只用当前 transcript、输入历史和项目相对路径生成词候选，不读取文件正文、不调用模型；输入 `:smile:` 等已知短码会显示 Emoji 候选，可在设置关闭并保留原始冒号文本。
 
 Vim 模式可通过 `/vim` 或 `/settings` 的 `vim-mode` 持久开关启用，提示符显示 `INSERT` / `NORMAL`。实现的是明确子集：Insert 模式保持普通编辑；Normal 模式支持 `h/j/k/l`、`0/$`、`w/b`、`x`、`dd`、`yy/p`、`u`、`i/a/o`、`Esc`。Normal 中未列出的普通键会被吞掉，不会误提交；`Ctrl+C` 仍用于停止/清空/退出。
 
@@ -22,11 +22,11 @@ Vim 模式可通过 `/vim` 或 `/settings` 的 `vim-mode` 持久开关启用，�
 |---|---|
 | 连接模型提供商 | `/connect` 选择 Magpie、OpenAI Chat Completions、OpenAI Responses、Anthropic Messages 或自定义端点。Magpie 是普通网关入口，直接读取实时 `/v1/models`；Magpie 侧另有 `agent-fui` 插件，可让 Magpie 的 Agent 模型选择写入 FUI 设置。手填端点可粘贴 `/v1` 或完整 `/chat/completions`、`/responses`、`/messages` 地址，有歧义时选择协议；模型目录不可用时仍可手填模型 ID。API Key 可直接存入 Windows Credential Manager，或输入 `env:NAME` 只引用环境变量。 |
 | 管理会话 | `/new` 新建；`/resume` 搜索同项目 FUMO 会话；`/tree` 按父子分支树展开、折叠与搜索后恢复；`/rename 名称` 改名；`/fork` 从选中的用户消息分叉；`/export [路径]` 导出 Markdown，不覆盖已有文件。切换后可找回本次打开期间原会话的未发草稿与附件。 |
-| 切模型、查看用量 | `/model` 从实际端点目录选择；`/thinking` 选当前模型可请求的等级；`/usage` 显示历史中报告的数量，未知不按字数估算。`/skills` 填入技能调用；`/capabilities` 用 `Tab` 按来源、`Shift+Tab` 按类型筛选当前 Plan 模式真实可调用的能力；`/extensions` 查看已加载插件、加载失败和工具来源，`/mcp` 只读列出 FUMO 已加载的 MCP 服务器。后两者不提供安装/卸载按钮，MCP 视图不扫描配置、不启动服务器也不联网。 |
-| 在运行中补充输入 | `/steer 文本` 插话，`/queue 文本` 追加下一轮，`/queue` 查看队列。若正在写草稿，可从命令面板选插话或跟进，再按 Enter 提交。 |
+| 切模型、effort、查看用量 | `/model` 从实际端点目录搜索选择；右侧详情列出该模型可用的 effort，选择模型后立即进入 effort 选择，再一次性应用模型与等级。`/thinking` 也可单独修改当前模型等级；`/usage` 显示历史中报告的数量，未知不按字数估算。`/skills` 填入技能调用；`/capabilities` 用 `Tab` 按来源、`Shift+Tab` 按类型筛选当前 Plan 模式真实可调用的能力；`/extensions` 查看已加载插件、加载失败和工具来源，`/mcp` 只读列出 FUMO 已加载的 MCP 服务器。后两者不提供安装/卸载按钮，MCP 视图不扫描配置、不启动服务器也不联网。 |
+| 在运行中补充输入 | 默认方案下直接 Enter 插话、Ctrl+Enter 排队；“Enter 换行”方案下 Shift+Enter 插话、Ctrl+Enter 排队。也可显式使用 `/steer 文本`、`/queue 文本`；草稿在服务端 ack 前保留，失败时显示真实错误。 |
 | 查看子代理活动 | 状态栏显示运行中的子代理数量；`/agents` 按代理分组列出 FUMO 实际上报的作业和事件，`/jobs` 用同一运行快照提供独立的运行/完成/失败、工具计数、最近活动和耗时视图。FUMO 没有父作业 ID 或取消/恢复事实源时明确标为不可用，不绘制假控制。插件未启用或没有事件时显示空态，不伪造实时转录。 |
 | 浏览项目和带入上下文 | `/preview` 在本机直接预览 UTF-8 文本或图片（支持 SIXEL 直接渲染）；`/diff` 查看 Git 文本差异。`/attach [相对路径]` 或在草稿内输入 `@路径前缀` 再按 `Tab`，选择 UTF-8 文本或图片附到下一条消息（允许纯图发送）；`/paste-image`（`/paste` 为别名）或 `Alt+V` 直接粘贴 Windows 剪贴板图片；`/detach` 移除。`/context` 是完整只读查看器：模型、会话、项目、可证明的上下文窗口、已报告 token、消息/思考/工具/错误计数、队列、计划和待发送附件（名称、类型、字节/字符、图片）；可搜索并跳转工具、图片或附件相关消息，未知值保持未知，绝不按字符估算 token。每回合最多 4 个附件、合计 10 MiB，单个文本文件最多 64 KiB；发送前复核内容、安全规则和当前模型的图片输入能力，文件已改或模型不支持图片时会拒绝发送并保留草稿。 |
-| 阅读和找回输入 | `/outline` 按用户、助手标题或摘要、工具、错误和审批生成大纲，搜索后跳到原文；`/transcript` 用 `Tab` 切换全部/用户/助手/工具/错误/审批，宽屏双栏、窄屏单栏，`Enter` 定位；`/copy` 选择最近或任意助手回复、任意用户消息、当前或指定代码块、工具结果、URL 和会话 ID，并通过统一 `IFuiClipboard.CopyText` 写入 Windows 文本剪贴板。`/links` 搜索回复中的链接目标并明确复制。`/info` 显示可证明的会话与用量事实，`/retry` 通过 FUMO 发送上一条用户文本并创建真实新回合。`Ctrl+F`（可改键）或 `/find` 快速搜索；`Ctrl+R` 或 `/history` 找回输入但不会自动发送。`Ctrl+O` / `Ctrl+T` 或 `/tools`、`/thoughts` 切换工具与思考呈现。`Ctrl+U` / `Ctrl+K` / `Ctrl+W` 删除至行首/尾/前一词并写入 kill ring。 |
+| 阅读和找回输入 | `/outline` 按用户、助手标题或摘要、工具、错误和审批生成大纲，搜索后跳到原文；`/transcript` 用 `Tab` 切换全部/用户/助手/工具/错误/审批，宽屏双栏、窄屏单栏，`Enter` 定位；`/copy` 选择最近或任意助手回复、任意用户消息、当前或指定代码块、工具结果、URL 和会话 ID，并通过统一 `IFuiClipboard.CopyText` 写入 Windows 文本剪贴板。`/links` 搜索回复中的链接目标并明确复制。`/info` 显示可证明的会话与用量事实，`/retry` 通过 FUMO 发送上一条用户文本并创建真实新回合。`Ctrl+F`（可改键）或 `/find` 快速搜索；`Ctrl+R` 或 `/history` 找回输入但不会自动发送。工具默认折叠；`Alt+H` 紧凑展开、`Ctrl+O` 详细展开，`/tools` 循环三态。`Ctrl+T` 或 `/thoughts` 切换思考。`Ctrl+U` / `Ctrl+K` / `Ctrl+W` 删除至行首/尾/前一词并写入 kill ring。 |
 
 Magpie 默认网关是 `http://127.0.0.1:3425/v1`。FUI 只调用它的标准 `/v1` 接口，不修改 Magpie 的第三方插件、路由或账户配置；Magpie 侧集成源码在 `integrations/magpie/agent-fui/`。
 
@@ -44,7 +44,7 @@ Mermaid 围栏支持常见 `flowchart` / `graph` 的 `TD`、`TB`、`LR` 节点�
 
 FUI 使用独立设置文件 `<data root>/fui/settings.json`，不读写 GUI 与底层 CLI 的 `settings.json`。文件损坏时回退默认值，在对话区和 `/doctor` 显示真实原因；下一次成功修改会保留 `.before-repair-*.bak`。写入使用同目录临时文件后替换。
 
-`/settings` 提供分组、搜索、当前值与即时切换；`/theme`、`/terminal` 是快捷面板。可配置主题（auto/dark/light/mono）、思考与工具呈现、状态栏分段、紧凑卡片、滚轮、超链接、桌面通知、Emoji 短码与 Vim 模式，以及命令面板/搜索/工具/思考四个按键。冲突、输入编辑键和审批键会被拒绝，坏按键配置不会阻止启动。
+`/settings` 提供分组、搜索、当前值与即时切换；`/theme`、`/terminal` 是快捷面板。可配置主题（auto/dark/light/mono）、Enter 方案、思考与工具三态、状态栏分段、紧凑卡片、滚轮、超链接、桌面通知、Emoji 短码与 Vim 模式，以及命令面板/搜索/详细工具/紧凑工具/思考按键。冲突、输入编辑键和审批键会被拒绝，坏按键配置不会阻止启动。
 
 `/keys` 展示并修改当前安全按键。`/doctor` 输出终端家族、尺寸、UTF-8/code page、bracketed paste、mouse、Sixel、颜色、hyperlinks、notifications、multiplexer、data root、FUMO shell 与 FUI build/version；未探测项明确写未知。tmux、Zellij、screen、Windows Terminal、kitty 等能力按实际宿主降级说明，不把 BEL 或复用器吞掉的 OSC 当成成功 toast。
 
@@ -91,6 +91,7 @@ x = \frac{-b \pm \sqrt{b^2-4ac}}{2a}
 dotnet run --project src/Fufucode.Fui -- --project C:\work\demo
 dotnet run --project tests/Fufucode.Fui.Tests
 pwsh scripts/packaging/publish-fui.ps1          # 可选，自包含，不改 App/CLI 安装
+pwsh fucode/tests/fui-install-layout.ps1        # 检查 fui\fui.exe、PATH、旧 cli\fui.exe 迁移
 ```
 
-默认 Windows 发布位置为 `out/fui/win-x64/fui.exe`。复制这个文件即可单独安装 FUI；Magpie 集成不由 `fui.exe` 携带。需要可交互的 VT 终端，建议 Windows Terminal。
+默认 Windows 构建位置为 `out/fui/win-x64/fui.exe`。本机安装版位于独立的 `C:\CustomPrograms\Fufucode\fui\fui.exe`，不在底层 CLI 的 `cli` 目录；`pwsh fucode/publish-local.ps1 -Configuration Release -SelfContained -FuiOnly` 会创建 `fui` 目录、原子替换文件、迁移旧 `cli\fui.exe`，并把 `fui` 目录加入用户 PATH 且排在 `cli` 前；已打开的终端需重开才会读到新 PATH。单文件仍可复制到其它目录便携运行；Magpie 集成不由 `fui.exe` 携带。需要可交互的 VT 终端，建议 Windows Terminal。

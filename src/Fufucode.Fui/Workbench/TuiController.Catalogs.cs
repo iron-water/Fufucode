@@ -178,7 +178,7 @@ internal sealed partial class TuiController
             }
             _scrollTarget = index;
             if (_lines[index].Kind == "thinking" && !_showThinking) SetSetting("show-thinking", "true", announce: false);
-            if (_lines[index].Kind == "tool" && !_expandTools) SetSetting("expand-tools", "true", announce: false);
+            if (_lines[index].Kind == "tool") SetSetting("expand-tools", "detailed", announce: false);
             _status = "已定位 · " + TerminalText.SingleLine(choice.Label);
             return;
         }

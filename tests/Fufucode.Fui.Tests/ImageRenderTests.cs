@@ -332,7 +332,8 @@ internal static class ImageRenderTests
 
             // Collapsed tool hides tool image; expanded shows it
             var collapsedTool = layout.Arrange(view with { ExpandTools = false, Lines = [lines[2]] }, 90, 20, cell);
-            var expandedTool = layout.Arrange(view with { ExpandTools = true, Lines = [lines[2]] }, 90, 20, cell);
+            var expandedTool = layout.Arrange(view with
+                { ExpandTools = true, DetailedTools = true, Lines = [lines[2]] }, 90, 20, cell);
             Check(collapsedTool.Rows.All(r => r.Images is null) && expandedTool.Rows.Any(r => r.Images is { Count: > 0 }),
                 "tool image only renders when tool block is expanded");
         }

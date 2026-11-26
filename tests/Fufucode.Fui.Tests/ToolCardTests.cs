@@ -213,10 +213,17 @@ internal static class ToolCardTests
               collapsedText.Contains("src/中文.cs", StringComparison.Ordinal), "collapsed tool header facts");
         Check(!collapsedText.Contains("SECRET-BODY", StringComparison.Ordinal), "collapsed tool hides body");
 
-        var expandedView = view with { ExpandTools = true };
+        var compactView = view with { ExpandTools = true };
+        var compact = layout.Arrange(compactView, 80, 30);
+        var compactText = string.Join('\n', compact.Rows.Select(row => row.Text));
+        Check(compactText.Contains("工具 ▾", StringComparison.Ordinal), "compact tool disclosure marker");
+        Check(compactText.Contains("参数", StringComparison.Ordinal) &&
+              !compactText.Contains("SECRET-BODY", StringComparison.Ordinal), "compact tool shows section previews only");
+
+        var expandedView = view with { ExpandTools = true, DetailedTools = true };
         var expanded = layout.Arrange(expandedView, 80, 40);
         var expandedText = string.Join('\n', expanded.Rows.Select(row => row.Text));
-        Check(expandedText.Contains("工具 ▾", StringComparison.Ordinal), "expanded tool disclosure marker");
+        Check(expandedText.Contains("工具 ≡", StringComparison.Ordinal), "detailed tool disclosure marker");
         Check(expandedText.Contains("参数", StringComparison.Ordinal) &&
               expandedText.Contains("内容", StringComparison.Ordinal), "expanded tool sections");
         Check(expandedText.Contains("SECRET-BODY", StringComparison.Ordinal), "expanded tool shows output");
@@ -233,11 +240,12 @@ internal static class ToolCardTests
 
         foreach (var width in new[] { 12, 20, 40, 80, 120 })
         {
-            foreach (var expand in new[] { false, true })
+            foreach (var state in new[] { (Expand: false, Detailed: false), (Expand: true, Detailed: false),
+                         (Expand: true, Detailed: true) })
             {
-                var frame = layout.Arrange(view with { ExpandTools = expand }, width, 32);
+                var frame = layout.Arrange(view with { ExpandTools = state.Expand, DetailedTools = state.Detailed }, width, 32);
                 Check(frame.Rows.All(row => TerminalText.Width(row.Text) < width && !row.Text.Any(char.IsControl)),
-                    $"tool card stays within width {width}, expand={expand}");
+                    $"tool card stays within width {width}, expand={state.Expand}, detailed={state.Detailed}");
                 Check(frame.CursorRow >= -1 && frame.CursorRow < 32 && frame.CursorColumn >= 0 &&
                       frame.CursorColumn < width, $"caret stays inside {width}x32");
             }

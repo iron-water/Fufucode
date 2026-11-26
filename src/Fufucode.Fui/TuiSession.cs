@@ -18,7 +18,8 @@ internal sealed record TuiView(string Project, string Session, string Model, str
     int SelectionStart = -1, int SelectionEnd = -1, string? EditorMode = null,
     string ComposerShape = "box", bool ShowWelcome = true, string? ThinkingLevel = null,
     string? ExecutionMode = null, long? ContextWindow = null, long? ContextTokens = null,
-    long? BusySinceTimestamp = null, TimeSpan? LastTurnDuration = null);
+    long? BusySinceTimestamp = null, TimeSpan? LastTurnDuration = null, bool DetailedTools = false,
+    string EnterScheme = FuiEnterProfiles.IdleSendId);
 
 internal abstract record TuiEvent
 {
@@ -51,6 +52,14 @@ internal interface ITuiSession : IAsyncDisposable
     Task SendAsync(string text, CancellationToken ct);
     Task StopAsync(CancellationToken ct);
     Task RespondAsync(string id, bool allow, CancellationToken ct);
+}
+
+// Busy prompt delivery is optional because test and recovery hosts may only expose ordinary sends.
+// A controller must surface the missing capability instead of silently discarding Enter.
+internal interface IFuiBusyPromptSession
+{
+    Task SteerAsync(string text, CancellationToken ct);
+    Task QueueAsync(string text, CancellationToken ct);
 }
 
 internal sealed record FuiUsageInfo(long? Input, long? Output, long? Total, long? CacheRead, long? CacheWrite);
