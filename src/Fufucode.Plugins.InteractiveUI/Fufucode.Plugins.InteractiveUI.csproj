@@ -14,26 +14,6 @@
     <None Update="manifest.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
-  <!-- 扩展组件（chart / table）只在完整特性轨道参与编译；纯净轨不引用、不产出。 -->
-  <PropertyGroup Condition="'$(EnableEnhancedPreview)' == 'true'">
-    <DefineConstants>$(DefineConstants);ENHANCED_PREVIEW</DefineConstants>
-  </PropertyGroup>
-
-  <ItemGroup Condition="'$(EnableEnhancedPreview)' == 'true'">
-    <!-- Charts 12.3.1 声明依赖 SkiaSharp 3.119.3-preview.1.1（预览版，缓存常缺，restore 会卡在下载）。
-     显式引用正式版 3.119.4，让 NuGet 直接取高版本，跳过预览版下载。 -->
-    <PackageReference Include="SkiaSharp" Version="3.119.4" />
-
-    <PackageReference Include="Avalonia.Controls.Charts" Version="12.3.1">
-      <Private>false</Private>
-      <ExcludeAssets>runtime</ExcludeAssets>
-    </PackageReference>
-    <PackageReference Include="Avalonia.Controls.TreeDataGrid" Version="12.3.2">
-      <Private>false</Private>
-      <ExcludeAssets>runtime</ExcludeAssets>
-    </PackageReference>
-  </ItemGroup>
-
   <ItemGroup>
     <!-- 宿主已加载的程序集不复制进插件包。 -->
     <PackageReference Include="Avalonia" Version="12.1.3">
@@ -43,6 +23,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="../Fufucode.App.PluginUi/Fufucode.App.PluginUi.csproj">
+      <Private>false</Private>
+      <ExcludeAssets>runtime</ExcludeAssets>
+    </ProjectReference>
     <ProjectReference Include="../Fufucode.Core/Fufucode.Core.csproj">
       <Private>false</Private>
       <ExcludeAssets>runtime</ExcludeAssets>

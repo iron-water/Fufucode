@@ -189,6 +189,34 @@ try
     outsideReference.Resolve(project);
     Check(!outsideReference.Exists && outsideReference.ResolvedPath is null, "相关文件拒绝越界路径");
 
+    // 插件扩展点：宿主不内置授权组件，扩展预览插件经 UiExtensionRegistry 登记后接管对应格式，撤回后恢复内置降级。
+    var extensions = new Fufucode.App.Features.Plugins.UiExtensionRegistry();
+    var changes = 0;
+    extensions.Changed += (_, _) => changes++;
+    using (var extendedRegistry = FilePreviewRegistry.CreateDefault(extensions))
+    {
+        var docx = new FilePreviewRequest(root, Path.Combine(root, "report.docx"));
+        Check(extendedRegistry.Resolve(docx) is UnsupportedFilePreviewPlugin, "未登记插件时 DOCX 走可读降级");
+        var contributed = new UnsupportedFilePreviewPlugin(new("document.office", "Office 文档", FilePreviewPluginMediaKind.Document,
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "docx" }, true, true));
+        var registration = extensions.AddFilePreview(contributed);
+        Check(ReferenceEquals(extendedRegistry.Resolve(docx), contributed), "插件登记的预览优先于内置降级");
+        registration.Dispose();
+        registration.Dispose();
+        Check(extendedRegistry.Resolve(docx) is UnsupportedFilePreviewPlugin unsupported && !ReferenceEquals(unsupported, contributed),
+            "撤回登记后恢复内置降级");
+        Check(changes == 2, "登记与撤回各通知一次，重复释放不重复通知");
+    }
+    var first = new NamedExport("pdf");
+    var second = new NamedExport("PDF");
+    using (extensions.AddSessionExport(first))
+    {
+        using (extensions.AddSessionExport(second))
+            Check(ReferenceEquals(extensions.FindSessionExport("pdf"), second), "同一导出格式后登记者优先");
+        Check(ReferenceEquals(extensions.FindSessionExport("pdf"), first), "后登记者撤回后恢复先前的登记");
+    }
+    Check(extensions.FindSessionExport("pdf") is null && extensions.FindWidget("chart") is null, "全部撤回后没有残留登记");
+
     Console.WriteLine($"FilePreview tests passed: {passed}");
 }
 finally
@@ -214,6 +242,12 @@ static async Task WaitUntil(Func<bool> condition)
 sealed class FakeClipboard : Fufucode.App.Infrastructure.IClipboardService
 {
     public Task SetTextAsync(string text) => Task.CompletedTask;
+}
+
+sealed class NamedExport(string id) : Fufucode.App.Features.Plugins.ISessionExportFormat
+{
+    public string Id { get; } = id;
+    public void Write(Stream output, Fufucode.App.Features.Plugins.SessionExportDocument document) { }
 }
 
 sealed class SynchronousPreviewProvider : IFilePreviewProvider

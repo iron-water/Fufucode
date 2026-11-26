@@ -12,6 +12,32 @@ internal static class PluginMarketplaceTests
     {
         CatalogDefaults(checks);
         LifecycleAndPersistence(checks);
+        LocalBuildOnlyOffer(checks);
+    }
+
+    /// <summary>只在本机构建产出载荷的插件：没有载荷时不列出、不播种，有分发载荷时与普通插件一样。</summary>
+    private static void LocalBuildOnlyOffer(Checks checks)
+    {
+        var enhanced = PluginMarketplaceCatalog.Find("preview.enhanced");
+        checks.Check(enhanced is { LocalBuildOnly: true, DefaultInstalled: true, DefaultEnabled: true },
+            "扩展预览插件登记为本机构建专有、默认安装并启用");
+        var root = Path.Combine(Path.GetTempPath(), "fufucode-local-offer-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(root);
+            var ordinary = PluginMarketplaceCatalog.Find("workspace.library")!;
+            checks.Check(PluginPackageManager.IsOffered(ordinary, root), "普通插件总在市场列出");
+            var hasHostPayload = PluginPackageManager.FindDistributionPayload("preview.enhanced", root) is not null;
+            checks.Check(hasHostPayload || !PluginPackageManager.IsOffered(enhanced!, root), "没有载荷时本机专有插件不列出");
+
+            var distribution = Path.Combine(root, "distribution", "preview.enhanced");
+            Directory.CreateDirectory(distribution);
+            checks.Check(PluginPackageManager.IsOffered(enhanced!, root), "数据根有分发载荷时本机专有插件可安装");
+        }
+        finally
+        {
+            try { Directory.Delete(root, true); } catch (IOException) { }
+        }
     }
 
     private static void CatalogDefaults(Checks checks)

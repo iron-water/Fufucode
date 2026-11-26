@@ -1,4 +1,5 @@
 using System;
+using Fufucode.App.Features.Plugins;
 using Fufucode.Core.Plugins;
 
 namespace Fufucode.Plugins.InteractiveUI;
@@ -15,6 +16,7 @@ public sealed class InteractiveUiPluginPackage : IPluginPackage
 
     public IPluginToolHandler? CreateToolHandler(PluginPackageContext context) => null;
 
+    /// <summary>额外组件类型（chart、table 等）由其它插件登记到宿主的界面扩展表，这里按需读取。</summary>
     public PluginContentContribution? CreateContentContribution(PluginPackageContext context) =>
-        new("ui", content => new WidgetsView(content));
+        new("ui", content => new WidgetsView(content, context.GetService<UiExtensionRegistry>()));
 }

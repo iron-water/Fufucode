@@ -20,9 +20,10 @@
 `actions` 会把当前所有组件的值汇总成一段文本作为新消息提交；
 `"mode":"insert"` 则改为填入输入框而不发送。
 
-## 扩展组件（仅完整特性轨道）
+## 其它插件提供的组件类型
 
-chart / table 需要 `EnableEnhancedPreview=true`。纯净轨道下这两类会被当作不支持的类型。
+`type` 不是上面的内置类型时，交互增强向宿主的界面扩展表（`UiExtensionRegistry`）查找由其它插件登记的组件。
+例如本机构建的扩展预览插件登记了 chart 与 table；没有登记时显示为不支持的类型。
 
 ```ui
 {"type":"chart","label":"耗时","chart":"bar","series":[{"name":"模型","points":[{"x":"A","y":12.5},{"x":"B","y":8}]}]}

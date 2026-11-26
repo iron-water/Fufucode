@@ -11,6 +11,7 @@ using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Fufucode.Core.Plugins;
+using Fufucode.App.Features.Plugins;
 
 namespace Fufucode.Plugins.InteractiveUI;
 
@@ -24,14 +25,16 @@ namespace Fufucode.Plugins.InteractiveUI;
 public sealed partial class WidgetsView : Border
 {
     private readonly PluginContentContext _context;
+    private readonly UiExtensionRegistry? _extensions;
     private readonly StackPanel _rows = new() { Spacing = 10 };
     private readonly List<(string Label, Func<string> Read)> _readers = new();
     private readonly List<Control> _actionButtons = new();
     private readonly TextBlock _feedback = new() { FontSize = 12, IsVisible = false, TextWrapping = TextWrapping.Wrap };
 
-    public WidgetsView(PluginContentContext context)
+    public WidgetsView(PluginContentContext context, UiExtensionRegistry? extensions = null)
     {
         _context = context;
+        _extensions = extensions;
         Padding = new Thickness(14, 12);
         CornerRadius = new CornerRadius(8);
         BorderThickness = new Thickness(1);
@@ -94,12 +97,20 @@ public sealed partial class WidgetsView : Border
             case "rating": AddRating(element, label); break;
             case "progress": AddProgress(element, label); break;
             case "actions": AddActions(element); break;
-#if ENHANCED_PREVIEW
-            case "chart": AddChart(element, label); break;
-            case "table": AddTable(element, label); break;
-#endif
-            default: AddError($"{type}", "不支持的组件类型"); break;
+            default: AddExtensionWidget(element, type, label); break;
         }
+    }
+
+    /// <summary>其它插件登记的组件类型（例如扩展预览插件的 chart、table）；没有登记时按不支持显示。</summary>
+    private void AddExtensionWidget(JsonElement element, string type, string label)
+    {
+        if (_extensions?.FindWidget(type) is not { } renderer)
+        {
+            AddError(type, "不支持的组件类型");
+            return;
+        }
+        try { AddRow(label, renderer.Create(element)); }
+        catch (FormatException error) { AddError(type, error.Message); }
     }
 
     private void AddSlider(JsonElement element, string label)

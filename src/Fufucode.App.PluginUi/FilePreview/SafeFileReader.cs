@@ -164,7 +164,7 @@ public sealed class SafeFileReader
         return (new UTF8Encoding(false, true), "UTF-8", 0);
     }
 
-    internal static string FormatSize(long bytes) => bytes switch
+    public static string FormatSize(long bytes) => bytes switch
     {
         < 1024 => $"{bytes} B",
         < 1024 * 1024 => $"{bytes / 1024d:F1} KiB",

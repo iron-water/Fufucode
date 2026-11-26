@@ -312,6 +312,7 @@ public sealed partial class SettingsPageViewModel
         MarketplacePlugins.Clear();
         foreach (var def in PluginMarketplaceCatalog.All)
         {
+            if (dataRoot is not null && !PluginPackageManager.IsOffered(def, dataRoot)) continue;
             var state = _pluginStore?.GetState(def.Id)
                 ?? new PluginState(def.Id, def.DefaultInstalled, def.DefaultEnabled, DateTime.UtcNow);
             MarketplacePlugins.Add(new PluginItemViewModel(def, state.IsInstalled, state.IsEnabled));

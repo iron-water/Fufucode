@@ -1703,6 +1703,7 @@ public partial class MainWindow : Window, Features.Plugins.IBrowserPageFactory,
         {
             // 语音服务归插件所有：窗口只解除状态广播订阅，进程由插件管理器在停用时释放。
             Fufucode.Core.Plugins.PluginStateNotifier.Changed -= OnPluginStateChanged;
+            Features.Plugins.HostUiExtensions.Registry.Changed -= OnUiExtensionsChanged;
             // SEEP-1：终止本插件启动的 MCP / 中继子进程，避免退出后残留。
             await ShutdownReverseLabAsync();
             await DisposeBrowserControlAsync();

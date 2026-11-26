@@ -42,7 +42,10 @@ public sealed record PluginDefinition(
     bool DefaultEnabled = true,
     bool IsCoreBuiltin = false,
     // 载荷内嵌在 Core（例如 Seep 逆向工作台）时，不要求 plugins/<id>/manifest.json。
-    bool IsEmbedded = false)
+    bool IsEmbedded = false,
+    // 只有本机构建才产出载荷（例如依赖本机授权组件的扩展预览）。没有分发载荷时不播种、不在市场列出，
+    // 公开构建因此看不到一个装不上的条目；有载荷时与普通插件完全一样。
+    bool LocalBuildOnly = false)
 {
     /// <summary>
     /// 插件提供的会话人格片段。仅当该插件处于"已安装且已启用"时，
@@ -165,6 +168,11 @@ public static class PluginMarketplaceCatalog
             "把模型输出的 ```ui 围栏渲染成原生交互组件：滑块、下拉、开关、多选、输入、评分、进度与提交按钮。",
             "1.0.0", "Fufucode Team", ["读取消息正文", "把汇总文本作为用户消息提交"],
             DefaultInstalled: true, DefaultEnabled: true),
+
+        new("preview.enhanced", "扩展预览", PluginCategory.ToolExtension,
+            "PDF 渲染、DOCX/RTF 与音视频预览，按流式文档排版导出 PDF 与 Word，并为交互组件提供图表与表格。",
+            "1.0.0", "Fufucode Team", ["读取项目内文件用于预览", "写入用户选择的导出文件"],
+            DefaultInstalled: true, DefaultEnabled: true, LocalBuildOnly: true),
 
         // ── 工作区页面插件（默认未安装，按需从市场安装） ──
         new("workspace.browser", "内置浏览器", PluginCategory.ToolExtension,

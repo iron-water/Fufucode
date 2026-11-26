@@ -18,7 +18,7 @@ internal static class CliPluginCommands
 
         if (arguments.Count == 0 || string.Equals(arguments[0], "status", StringComparison.OrdinalIgnoreCase))
         {
-            var rows = PluginMarketplaceCatalog.All.Select(definition => new
+            var rows = PluginMarketplaceCatalog.All.Where(definition => PluginPackageManager.IsOffered(definition, layout.Root)).Select(definition => new
             {
                 definition.Id,
                 definition.Name,

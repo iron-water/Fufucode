@@ -47,7 +47,11 @@ public partial class MainWindow
                 ? this
                 : type == typeof(Fufucode.Core.Plugins.IComputerUseCursorRegistry)
                     ? _computerCursors
-                    : priorResolver?.Invoke(type);
+                    : type == typeof(UiExtensionRegistry)
+                        ? HostUiExtensions.Registry
+                        : priorResolver?.Invoke(type);
+        // 插件登记或撤回导出格式后，菜单与命令面板按当前登记重建（例如“导出为 Word”出现或消失）。
+        HostUiExtensions.Registry.Changed += OnUiExtensionsChanged;
         _pluginPageHost.PagesChanged += OnPluginPagesChanged;
         // 性能监控插件页需要宿主服务（页面工厂、设置注册），必须在 InitializeInstalledPlugins 之前接好。
         InitializePerformance(root);
@@ -109,6 +113,12 @@ public partial class MainWindow
     }
 
     /// <summary>插件状态广播可能来自非 UI 线程（设置页安装、命令行部署），投影前统一切回 UI 线程。</summary>
+    private void OnUiExtensionsChanged(object? sender, EventArgs e)
+    {
+        if (!Dispatcher.UIThread.CheckAccess()) { Dispatcher.UIThread.Post(() => OnUiExtensionsChanged(sender, e)); return; }
+        if (!_closed && _customization is not null) BuildActionSurfaces(_customization.Current);
+    }
+
     private void OnPluginStateChanged()
     {
         if (_closed) return;

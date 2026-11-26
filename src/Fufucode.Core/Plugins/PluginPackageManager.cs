@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Runtime.Loader;
 using System.Text.Json;
 using System.Threading.Tasks;
@@ -331,7 +332,8 @@ public sealed class PluginPackageManager : IAsyncDisposable
             // 那样默认插件永远等不到播种。这里只按"默认安装且用户没做过显式选择"处理。
             if (seedDefaults)
             {
-                foreach (var def in PluginMarketplaceCatalog.All.Where(d => d.DefaultInstalled && !d.IsCoreBuiltin && !_stateStore.HasExplicitState(d.Id)))
+                foreach (var def in PluginMarketplaceCatalog.All.Where(d => d.DefaultInstalled && !d.IsCoreBuiltin &&
+                             !_stateStore.HasExplicitState(d.Id) && IsOffered(d, _layout.Root)))
                 {
                     if (HasPhysicalPayload(def.Id)) continue;
                     try
@@ -413,9 +415,22 @@ public sealed class PluginPackageManager : IAsyncDisposable
             if (!Directory.Exists(source)) throw new DirectoryNotFoundException($"分发目录不存在：{source}");
             return Path.GetFullPath(source);
         }
-        return new[] { Path.Combine(AppContext.BaseDirectory, "plugins-dist", id), Path.Combine(AppContext.BaseDirectory, "plugins", id),
-            Path.Combine(_layout.Root, "distribution", id) }.FirstOrDefault(Directory.Exists);
+        return FindDistributionPayload(id, _layout.Root);
     }
+
+    /// <summary>插件的分发载荷目录：程序目录的 plugins-dist、plugins，或数据根的 distribution。没有时返回 null。</summary>
+    public static string? FindDistributionPayload(string id, string dataRoot) =>
+        new[] { Path.Combine(AppContext.BaseDirectory, "plugins-dist", id), Path.Combine(AppContext.BaseDirectory, "plugins", id),
+            Path.Combine(dataRoot, "distribution", id) }.FirstOrDefault(Directory.Exists);
+
+    /// <summary>
+    /// 该插件是否应出现在市场与默认播种中：普通插件总是；<see cref="PluginDefinition.LocalBuildOnly"/> 的插件
+    /// 只有已安装或本机存在分发载荷时才出现。
+    /// </summary>
+    public static bool IsOffered(PluginDefinition definition, string dataRoot) =>
+        !definition.LocalBuildOnly
+        || File.Exists(Path.Combine(dataRoot, "plugins", definition.Id, "manifest.json"))
+        || FindDistributionPayload(definition.Id, dataRoot) is not null;
     private static void CopyDirectory(string source, string target)
     {
         PluginPathGuard.RejectLinks(source);
@@ -577,6 +592,25 @@ public sealed class PluginPackageManager : IAsyncDisposable
                 return LoadFromStream(stream);
             }
             return null;
+        }
+
+        /// <summary>
+        /// 插件自带的原生库（例如 PDF 渲染用的 pdfium）从插件目录解析：先找目录根，再找 runtimes/&lt;rid&gt;/native。
+        /// 找不到时交回运行时的默认探测（程序目录），宿主自己的原生库不受影响。
+        /// </summary>
+        protected override IntPtr LoadUnmanagedDll(string unmanagedDllName)
+        {
+            var file = unmanagedDllName.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) ? unmanagedDllName : unmanagedDllName + ".dll";
+            foreach (var candidate in new[]
+                     {
+                         Path.Combine(Directory, file),
+                         Path.Combine(Directory, "runtimes", RuntimeInformation.RuntimeIdentifier, "native", file),
+                         Path.Combine(Directory, "runtimes", "win-" + RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant(), "native", file),
+                     })
+            {
+                if (File.Exists(candidate)) return LoadUnmanagedDllFromPath(candidate);
+            }
+            return IntPtr.Zero;
         }
     }
     public ValueTask DisposeAsync()

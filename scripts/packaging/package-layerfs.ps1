@@ -3,7 +3,7 @@ $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $project = Join-Path $root 'src/Fufucode.Plugins.LayerFs/Fufucode.Plugins.LayerFs.csproj'
 $out = Join-Path $root 'out/plugins-dist/workspace.layerfs'
-& dotnet build $project -c $Configuration -p:EnableEnhancedPreview=false -p:EnableDevTooling=false --nologo -v quiet
+& dotnet build $project -c $Configuration -p:EnableDevTooling=false --nologo -v quiet
 if ($LASTEXITCODE -ne 0) { throw 'LayerFS build failed.' }
 New-Item -ItemType Directory -Force (Join-Path $out 'Bridge') | Out-Null
 $built = Join-Path $root "src/Fufucode.Plugins.LayerFs/bin/$Configuration/net10.0"

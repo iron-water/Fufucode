@@ -16,6 +16,7 @@ using Fufucode.App.Infrastructure;
 using Fufucode.App.Integration;
 using Fufucode.App.ViewModels;
 using Fufucode.Core;
+using Fufucode.App.Features.Plugins;
 
 namespace Fufucode.App;
 
@@ -87,9 +88,10 @@ public partial class MainWindow
         Action("session.export", "导出为 Markdown", "会话", ExportSessionAsync, Ready);
         Action("session.export.metadata", "导出元数据", "会话", ExportSessionMetadataAsync, Ready);
         Action("session.export.pdf", "导出为 PDF", "会话", ExportSessionPdfAsync, Ready);
-#if ENHANCED_PREVIEW
-        Action("session.export.docx", "导出为 Word", "会话", ExportSessionDocxAsync, Ready);
-#endif
+        // Word 导出由插件登记的 docx 格式提供；没有登记时动作不出现。
+        Action("session.export.docx", "导出为 Word", "会话", () => ExportSessionAsAsync("docx", "导出为 Word"),
+            () => HostUiExtensions.Registry.FindSessionExport("docx") is null ? "未安装扩展预览插件" : Ready(),
+            hideWhenUnavailable: true);
         Action("session.fork.worktree", "在新工作树中创建分支", "会话", ForkIntoWorktreeAsync,
             () => IdleReal() ?? (_host?.Current.Session.FilePath is null ? "会话尚未落盘" : null));
         Action("copy.id", "复制会话 ID", "会话", () => CopyAsync(CurrentSessionId ?? "mock-window"), Ready);
@@ -355,9 +357,14 @@ public partial class MainWindow
         return (string.IsNullOrWhiteSpace(title) ? "Fufucode 会话" : title!, metadata, messages);
     }
 
-    /// <summary>导出为 PDF：扩展轨走流动文档引擎，纯净轨沿用 SkiaSharp 排版。</summary>
+    /// <summary>导出为 PDF：插件登记了 pdf 格式时用插件排版，否则用内置 SkiaSharp 排版。</summary>
     private async Task ExportSessionPdfAsync()
     {
+        if (HostUiExtensions.Registry.FindSessionExport("pdf") is not null)
+        {
+            await ExportSessionAsAsync("pdf", "导出为 PDF");
+            return;
+        }
         if (_vm is null) return;
         var file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
         { Title = "导出为 PDF", SuggestedFileName = "fufucode-session.pdf", DefaultExtension = "pdf" });
@@ -366,28 +373,24 @@ public partial class MainWindow
         var (title, metadata, messages) = CollectSessionExport();
         using var stream = await file.OpenWriteAsync();
         stream.SetLength(0);
-#if ENHANCED_PREVIEW
-        EnhancedSessionExport.WritePdf(stream, title, metadata, messages);
-#else
         SessionPdfExporter.Write(stream, title, metadata, messages);
-#endif
     }
 
-#if ENHANCED_PREVIEW
-    /// <summary>导出为 Word：仅扩展轨提供；纯净轨没有该菜单项。</summary>
-    private async Task ExportSessionDocxAsync()
+    /// <summary>用插件登记的导出格式写文件；格式在选择文件期间被撤回时不写。</summary>
+    private async Task ExportSessionAsAsync(string formatId, string pickerTitle)
     {
         if (_vm is null) return;
         var file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
-        { Title = "导出为 Word", SuggestedFileName = "fufucode-session.docx", DefaultExtension = "docx" });
-        if (file is null) return;
+        { Title = pickerTitle, SuggestedFileName = "fufucode-session." + formatId, DefaultExtension = formatId });
+        if (file is null || HostUiExtensions.Registry.FindSessionExport(formatId) is not { } format) return;
 
         var (title, metadata, messages) = CollectSessionExport();
+        var document = new SessionExportDocument(title, metadata,
+            messages.Select(message => new SessionExportMessage(message.Speaker, message.Text, message.IsUser)).ToArray());
         using var stream = await file.OpenWriteAsync();
         stream.SetLength(0);
-        EnhancedSessionExport.WriteDocx(stream, title, metadata, messages);
+        format.Write(stream, document);
     }
-#endif
 
     private async Task ExportSessionAsync()
     {
