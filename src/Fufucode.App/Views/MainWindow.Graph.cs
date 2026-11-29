@@ -205,7 +205,8 @@ public partial class MainWindow
                     var dialogs = new ExtensionUiDialogHost(this);
                     dialogs.Attach(session.Chat);
                     return new GraphApprovalLease(dialogs);
-                }), sessionInUse: id => _sideSession?.Session.Id == id,
+                }), sessionInUse: id => _sideSession?.Session.Id == id ||
+                    SessionWindowRegistry.TryGetOwner(id, out _, out _),
                 authorize: request => service?.IsRunAuthorized(request.ProjectPath, request.TicketId, request.RunId) == true,
                 resolveRepair: request => developmentHost?.GetIntegrationRepairBindingAsync(request.TicketId) ?? Task.FromResult<GraphIntegrationRepairBinding?>(null));
             service = new GraphProjectService(GraphLayout.Root, executor);

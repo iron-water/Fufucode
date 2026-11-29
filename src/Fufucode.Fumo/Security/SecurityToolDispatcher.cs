@@ -17,7 +17,8 @@ public sealed class SecurityToolDispatcher : IPureToolDispatcher
     { Inner = inner; Evaluator = evaluator; _audit = audit; }
 
     public SecurityToolDispatcher Wrap(IPureToolDispatcher dispatcher, string? workspaceRoot = null) =>
-        new(dispatcher, workspaceRoot is null ? Evaluator : new SecurityPolicyEvaluator(Evaluator.Store, workspaceRoot), _audit);
+        new(dispatcher, workspaceRoot is null ? Evaluator : new SecurityPolicyEvaluator(Evaluator.Store, workspaceRoot)
+            { ManagedWorkspaceRoot = Evaluator.ManagedWorkspaceRoot }, _audit);
 
     public async Task<PureToolResult> ExecuteCheckedAsync(PureToolCall call,
         Func<PureToolCall, CancellationToken, Task<bool>>? approvalGate, bool ordinaryApproval,

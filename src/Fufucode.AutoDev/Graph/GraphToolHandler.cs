@@ -30,7 +30,9 @@ public sealed class GraphToolHandler : IPluginToolHandler
     [
         Tool("graph_propose_validation", "Propose exact verification commands and criterion coverage for this run. This records a proposal only; the host permission workflow must approve actual execution.", "\"executable\":" + S + ",\"arguments\":" + A + ",\"timeoutSeconds\":{\"type\":\"integer\"},\"coveredCriteria\":" + A + ",\"reason\":" + S, "\"executable\",\"arguments\",\"timeoutSeconds\",\"coveredCriteria\",\"reason\""),
         Tool("graph_organization", "Read current project responsibilities, work dependencies and organization version.", ""),
+        Tool("graph_metrics", "Read host-observed run, concurrency and delivery metrics to inform organization decisions. Missing token data is reported separately.", ""),
         Tool("graph_delegate", "Lead delegates one execution responsibility. Existing responsibilities are preserved. No TicketLead role exists.", "\"responsibilityId\":" + S + ",\"role\":{\"type\":\"string\",\"enum\":[\"Executor\",\"ScopeLead\",\"Verifier\"]},\"ticketId\":" + S + ",\"moduleIds\":" + A + ",\"expectedVersion\":{\"type\":\"integer\"},\"reason\":" + S, "\"responsibilityId\",\"moduleIds\",\"expectedVersion\",\"reason\""),
+        Tool("graph_delegate_work", "Lead creates a scoped Executor ticket, assigns its owner and records existing prerequisites atomically. Use this for new implementation work. Read graph_organization for expectedVersion.", "\"title\":" + S + ",\"goal\":" + S + ",\"moduleIds\":" + A + ",\"acceptance\":" + A + ",\"dependsOnTicketIds\":" + A + ",\"expectedVersion\":{\"type\":\"integer\"},\"reason\":" + S, "\"title\",\"goal\",\"moduleIds\",\"acceptance\",\"dependsOnTicketIds\",\"expectedVersion\",\"reason\""),
         Tool("graph_dependency", "Lead records an explicit work prerequisite; module relationships are not work dependencies.", "\"ticketId\":" + S + ",\"dependsOnTicketId\":" + S + ",\"remove\":{\"type\":\"boolean\"},\"reason\":" + S, "\"ticketId\",\"dependsOnTicketId\",\"remove\",\"reason\""),
         Tool("graph_send", "Send addressed collaboration or a human attention item. This does not grant authority or prove delivery.", "\"recipientId\":" + S + ",\"communication\":{\"type\":\"string\",\"enum\":[\"Notify\",\"Request\"]},\"targetTicketId\":" + S + ",\"targetModuleId\":" + S + ",\"targetRole\":{\"type\":\"string\",\"enum\":[\"ProjectLead\",\"ScopeLead\",\"Executor\"]},\"humanRecipient\":{\"type\":\"boolean\"},\"ticketId\":" + S + ",\"moduleId\":" + S + ",\"kind\":" + S + ",\"text\":" + S + ",\"revision\":{\"type\":\"integer\"}", "\"humanRecipient\",\"kind\",\"text\",\"revision\""),
         Tool("graph_release_responsibility", "Lead removes an inactive responsibility to shrink or reorganize a scope. Cannot change the ProjectLead or active execution ownership.", "\"responsibilityId\":" + S + ",\"expectedVersion\":{\"type\":\"integer\"},\"reason\":" + S, "\"responsibilityId\",\"expectedVersion\",\"reason\""),
@@ -98,6 +100,8 @@ public sealed class GraphToolHandler : IPluginToolHandler
                 return Success(call, GraphStorage.Serialize(new { state.ProjectId, state.Version, state.Responsibilities, state.Dependencies,
                     messageCount = state.Messages.Length, inbox = "Use graph_inbox to read addressed messages; organization does not broadcast private correspondence." }));
             }
+            if (call.Name == "graph_metrics")
+                return Success(call, GraphStorage.Serialize(GraphExecutionMetrics.Read(_service.ReadSnapshot())));
             if (call.Name == "graph_release_responsibility")
             {
                 var organization = (GraphProjectService)_service;
@@ -173,6 +177,10 @@ public sealed class GraphToolHandler : IPluginToolHandler
                     case "graph_upsert_relation": return _service.UpsertRelation(Text(data, "id"), Required(data, "sourceId"), Required(data, "targetId"), Required(data, "kind"), Required(data, "label"));
                     case "graph_remove_relation": _service.RemoveRelation(Required(data, "relationId")); return new { status = "removed" };
                     case "graph_create_ticket": return _service.CreateTicket(Required(data, "title"), Required(data, "goal"), Strings(data, "moduleIds"), Strings(data, "acceptance"));
+                    case "graph_delegate_work":
+                        return concrete.DelegateNewWork(call.Id, Integer(data, "expectedVersion")!.Value, Required(data, "reason"),
+                            Required(data, "title"), Required(data, "goal"), Strings(data, "moduleIds"), Strings(data, "acceptance"),
+                            Strings(data, "dependsOnTicketIds"), _identity!);
                     case "graph_add_entry":
                         var kind = Required(data, "kind");
                         if (kind is not ("message" or "suggestion" or "note")) throw new ArgumentException("Model entries cannot record human decisions.");
@@ -190,7 +198,7 @@ public sealed class GraphToolHandler : IPluginToolHandler
 
     private void ValidateExecutionIdentity(string name, JsonElement data)
     {
-        if (name is "graph_read" or "graph_context" or "graph_organization") return;
+        if (name is "graph_read" or "graph_context" or "graph_organization" or "graph_metrics") return;
         if (_identity is null)
             throw new InvalidOperationException("Graph mutations require a host-issued execution identity; ordinary discussions are read-only.");
         var run = _service.ReadSnapshot().Runs.SingleOrDefault(r => r.Id == _identity.RunId && r.TicketId == _identity.TicketId);
@@ -217,7 +225,7 @@ public sealed class GraphToolHandler : IPluginToolHandler
             var scope = _identity.ModuleIds.ToHashSet(StringComparer.Ordinal);
             var targets = name switch
             {
-                "graph_create_ticket" => Strings(data, "moduleIds"),
+                "graph_create_ticket" or "graph_delegate_work" => Strings(data, "moduleIds"),
                 "graph_upsert_relation" => new[] { Required(data, "sourceId"), Required(data, "targetId") },
                 "graph_remove_module" => new[] { Required(data, "moduleId") },
                 "graph_upsert_module" => new[] { Text(data, "id"), Text(data, "parentId") }.Where(x => x is not null).Cast<string>().ToArray(),

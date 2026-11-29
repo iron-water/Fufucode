@@ -7,7 +7,7 @@ internal static class ToolBoundaryTests
     public static async Task Run(string root)
     {
         GraphProjectService? service = null;
-        string? a = null, b = null, c = null;
+        string? a = null, b = null, c = null, moduleId = null;
         var leadReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var finishLead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var workerDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -38,6 +38,25 @@ internal static class ToolBoundaryTests
                     foreach (var pair in new[] { ("A", a), ("B", b), ("C", c) })
                         await Call("delegate-" + pair.Item1, "graph_delegate", new { responsibilityId = "worker-" + pair.Item1, ticketId = pair.Item2, moduleIds = Array.Empty<string>(), expectedVersion = s.ReadOrganizationSnapshot().Version, reason = "fixture delegation" });
                     await Call("dependency", "graph_dependency", new { ticketId = b, dependsOnTicketId = a, remove = false, reason = "B consumes A interface" });
+                    var version = s.ReadOrganizationSnapshot().Version;
+                    var atomic = new { title = "D", goal = "fixture", moduleIds = new[] { moduleId! }, acceptance = new[] { "fixture" },
+                        dependsOnTicketIds = new[] { a }, expectedVersion = version, reason = "D consumes A's result" };
+                    await Call("stale-delegation", "graph_delegate_work", atomic with { expectedVersion = version - 1 }, false);
+                    Check(s.ReadSnapshot().Tickets.All(t => t.Title != "D"), "stale delegation rolls back the created ticket");
+                    await Call("atomic-delegation", "graph_delegate_work", atomic);
+                    await Call("atomic-delegation", "graph_delegate_work", atomic);
+                    var delegatedTicket = s.ReadSnapshot().Tickets.Single(t => t.Title == "D");
+                    var organization = s.ReadOrganizationSnapshot();
+                    var delegatedOwner = organization.Responsibilities.Single(r => r.TicketId == delegatedTicket.Id);
+                    Check(organization.Dependencies.Contains(new GraphWorkDependency(delegatedTicket.Id, a!)) &&
+                        organization.Version == version + 1, "delegation replay preserves one ticket, owner and prerequisite");
+                    s.SendOrganizationMessage("open-delegation-request", new("", false, "question", "D owns the response",
+                        delegatedTicket.Id, null, s.ReadSnapshot().Revision)
+                    { Address = new(delegatedTicket.Id, Role: GraphExecutionRole.Executor), Communication = GraphCommunicationKind.Request }, request.Identity);
+                    await Call("release-request-owner", "graph_release_responsibility", new { responsibilityId = delegatedOwner.Id,
+                        expectedVersion = s.ReadOrganizationSnapshot().Version, reason = "fixture retirement attempt" }, false);
+                    Check(s.ReadOrganizationSnapshot().Responsibilities.Any(r => r.Id == delegatedOwner.Id),
+                        "topology change preserves the last recipient of an open Request");
                     await Call("read-private", "graph_read", new { full = true });
                     await Call("organization-private", "graph_organization", new { });
                     await Call("lead-send", "graph_send", new { recipientId = "human", humanRecipient = true, kind = "message", text = "attention", revision = s.ReadSnapshot().Revision });
@@ -75,6 +94,7 @@ internal static class ToolBoundaryTests
         var project = Path.Combine(root, "tool-project"); Directory.CreateDirectory(project);
         using var owned = new GraphProjectService(Path.Combine(root, "tool-data"), executor); service = owned;
         owned.SetProject("organization-tool-test", project);
+        moduleId = owned.UpsertModule(null, null, "Fixture scope", "Habitat for delegated work", []).Id;
         owned.SetPurpose("Verify organization tool privacy and scoped collaboration");
         owned.SendOrganizationMessage("private-human", new("human", true, "message", secret, null, null, owned.ReadSnapshot().Revision));
         await owned.SetAutonomyAsync(true);
@@ -89,7 +109,64 @@ internal static class ToolBoundaryTests
         }
         finally { finishLead.TrySetResult(); await owned.SetAutonomyAsync(false); }
         if (!failures.IsEmpty) throw new Exception("Tool boundary failures: " + string.Join("; ", failures));
+        await CheckUnknownDelegationAsync(root);
     }
+
+    private static async Task CheckUnknownDelegationAsync(string root)
+    {
+        var project = Directory.CreateDirectory(Path.Combine(root, "unknown-delegation")).FullName;
+        var decision = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        GraphProjectService graph = null!;
+        string unknownScope = "", independentScope = "";
+        var executor = new Callback(async request =>
+        {
+            if (request.Identity!.Role == GraphExecutionRole.Executor)
+                return new(request.Identity.ModuleIds.Contains(unknownScope) ? "unknown" : "completed", "");
+
+            var tools = new GraphToolHandler(graph, request.ProjectPath, request.Identity);
+            Task<Fufucode.Core.Backend.PureToolResult> Delegate(string title, string module) =>
+                tools.ExecuteAsync(new(title, "graph_delegate_work", JsonSerializer.Serialize(new
+                {
+                    title, goal = "Fixture work", moduleIds = new[] { module }, acceptance = new[] { "Fixture proof" },
+                    dependsOnTicketIds = Array.Empty<string>(), expectedVersion = graph.ReadOrganizationSnapshot().Version,
+                    reason = "Fixture delegation"
+                })));
+            try
+            {
+                if (request.Identity.OwnsPurposeWork)
+                {
+                    if (!(await Delegate("unknown-initial", unknownScope)).Success)
+                        throw new InvalidOperationException("Initial scoped delegation failed.");
+                }
+                else
+                {
+                    var repeated = await Delegate("unknown-replacement", unknownScope);
+                    if (repeated.Success || !repeated.Content.Contains("Reconcile unknown effects", StringComparison.Ordinal) ||
+                        graph.ReadSnapshot().Tickets.Any(t => t.Title == "unknown-replacement"))
+                        throw new InvalidOperationException("Overlapping replacement bypassed reconciliation.");
+                    if (!(await Delegate("independent-work", independentScope)).Success)
+                        throw new InvalidOperationException("Unknown effects blocked unrelated work.");
+                    decision.TrySetResult();
+                }
+                return new("completed", "");
+            }
+            catch (Exception error)
+            {
+                decision.TrySetException(error);
+                throw;
+            }
+        });
+        using var service = graph = new GraphProjectService(Path.Combine(root, "unknown-data"), executor);
+        graph.SetProject("unknown-delegation", project);
+        graph.SetPurpose("Exercise replacement gating after an unresolved run");
+        unknownScope = graph.UpsertModule(null, null, "Unknown scope", "Fixture", []).Id;
+        independentScope = graph.UpsertModule(null, null, "Independent scope", "Fixture", []).Id;
+        await graph.SetAutonomyAsync(true);
+        await decision.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        await graph.SetAutonomyAsync(false);
+        Console.WriteLine("PASS unresolved effects block overlapping automatic redelegation, and independent scope remains available");
+    }
+
     private sealed class Callback(Func<GraphRunRequest, Task<GraphRunResult>> callback) : IGraphRunExecutor
     {
         public Task<GraphRunResult> ExecuteAsync(GraphRunRequest request, Action<string>? progress, CancellationToken cancellationToken) => callback(request);

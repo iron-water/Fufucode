@@ -10,6 +10,7 @@ public sealed record SecurityDecision(SecurityAction Action, string Category, st
 public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string workspaceRoot)
 {
     public SecurityPolicyStore Store => store;
+    public string? ManagedWorkspaceRoot { get; init; }
     public Func<string, bool>? IsExternalTool { get; set; }
     public Func<string, bool>? IsApplicationTool { get; set; }
     public SecurityDecision Evaluate(PureToolCall call)
@@ -20,7 +21,7 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
     }
     private SecurityDecision Evaluate(PureToolCall call, SecuritySettings s)
     {
-        if (!s.Enabled) return new(SecurityAction.Allow, "policy", "安全中心已关闭。");
+        if (!s.Enabled && ManagedWorkspaceRoot is null) return new(SecurityAction.Allow, "policy", "安全中心已关闭。");
         using var doc = JsonDocument.Parse(call.ArgumentsJson);
         var args = doc.RootElement;
         if (args.ValueKind != JsonValueKind.Object) return new(SecurityAction.Deny, "arguments", "工具参数必须是对象。");
@@ -37,6 +38,8 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
             decisions.Add(new(FileAction(path, call.Name is "write_file" or "edit_file" ? "write" : "read", s),
                 "file", "文件访问规则"));
         }
+        if (!s.Enabled)
+            return decisions.FirstOrDefault() ?? new(SecurityAction.Allow, "policy", "安全中心已关闭。");
         if (call.Name == "run_command")
         {
             var command = args.TryGetProperty("command", out var c) ? c.GetString() ?? "" : "";
@@ -82,19 +85,33 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
     }
     private SecurityAction FileAction(string path, string operation, SecuritySettings settings)
     {
-        if (!settings.Enabled) return SecurityAction.Allow;
+        if (!settings.Enabled && ManagedWorkspaceRoot is null) return SecurityAction.Allow;
         var full = Path.GetFullPath(path, workspaceRoot);
         var real = RealPath(full);
+        if (ManagedWorkspaceRoot is { } managed)
+        {
+            bool IsManagedSource(string candidate)
+            {
+                var relative = Path.GetRelativePath(managed, candidate);
+                return !Path.IsPathRooted(relative) && relative != ".." &&
+                    !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal) &&
+                    !relative.Split(Path.DirectorySeparatorChar).Contains(".git", StringComparer.OrdinalIgnoreCase);
+            }
+            if (!IsManagedSource(full) || !IsManagedSource(real)) return SecurityAction.Deny;
+        }
+        if (!settings.Enabled) return SecurityAction.Allow;
         var dataRoot = RealPath(Path.GetDirectoryName(store.FilePath)!);
         bool IsPrivate(string candidate) => string.Equals(candidate, dataRoot, StringComparison.OrdinalIgnoreCase) ||
             candidate.StartsWith(Path.TrimEndingDirectorySeparator(dataRoot) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
-        if (IsPrivate(full) || IsPrivate(real)) return SecurityAction.Deny;
+        if (ManagedWorkspaceRoot is null && (IsPrivate(full) || IsPrivate(real))) return SecurityAction.Deny;
         // Both aliases and targets must pass; an alias cannot weaken a target rule.
         SecurityAction Match(string candidate)
         {
             var normalized = candidate.Replace('\\', '/');
+            var relative = Path.GetRelativePath(workspaceRoot, candidate).Replace('\\', '/');
             foreach (var rule in settings.FileRules)
-                if (Glob(normalized, rule.Pattern) || Glob(Path.GetRelativePath(workspaceRoot, candidate).Replace('\\', '/'), rule.Pattern))
+                if (Glob(relative, rule.Pattern) ||
+                    (ManagedWorkspaceRoot is null || TargetsAbsolutePath(rule.Pattern)) && Glob(normalized, rule.Pattern))
                     return operation switch { "write" => rule.Write, "delete" => rule.Delete, _ => rule.Read };
             return SecurityAction.Allow;
         }
@@ -102,6 +119,14 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
         if (literal == SecurityAction.Deny || target == SecurityAction.Deny) return SecurityAction.Deny;
         return literal == SecurityAction.Ask || target == SecurityAction.Ask ? SecurityAction.Ask : SecurityAction.Allow;
     }
+
+    // A relative rule applies to the candidate's contents, even when the worktree is stored under AppData.
+    private static bool TargetsAbsolutePath(string pattern)
+    {
+        var expanded = Environment.ExpandEnvironmentVariables(pattern).Replace('\\', '/');
+        return Path.IsPathRooted(expanded) || expanded == "~" || expanded.StartsWith("~/", StringComparison.Ordinal);
+    }
+
     public static string RealPath(string path)
     {
         var full = Path.GetFullPath(path);

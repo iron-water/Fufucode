@@ -49,8 +49,36 @@ internal static class Case17GrepEvidenceTests
                 "large offset cannot overflow or allocate proportional to the offset");
 
             await CheckScopedTraversalAsync(checks, root, dispatcher);
+            CheckManagedWorkspaceBoundary(checks, root);
         }
         finally { TestTemp.Delete(root); }
+    }
+
+    private static void CheckManagedWorkspaceBoundary(Checks checks, string root)
+    {
+        var data = Path.Combine(root, "AppData", "managed-data");
+        var tree = Directory.CreateDirectory(Path.Combine(data, "workspaces", "candidate", "tree")).FullName;
+        var policy = new SecurityPolicyStore(data);
+        var ordinary = new SecurityPolicyEvaluator(policy, tree);
+        var managed = new SecurityPolicyEvaluator(policy, tree) { ManagedWorkspaceRoot = tree };
+        PureToolCall Call(string tool, string path) => new("managed-boundary", tool, JsonSerializer.Serialize(new { path }));
+
+        checks.Check(ordinary.Evaluate(Call("edit_file", "source.cs")).Action == SecurityAction.Deny,
+            "ordinary sessions cannot write inside app data");
+        checks.Check(managed.Evaluate(Call("edit_file", "source.cs")).Action == SecurityAction.Allow,
+            "host-bound worktree can edit its own files inside app data");
+        checks.Check(managed.Evaluate(Call("read_file", "../manifest.json")).Action == SecurityAction.Deny &&
+                     managed.Evaluate(Call("read_file", ".git:1")).Action == SecurityAction.Deny,
+            "the worktree cannot read sibling app data or Git metadata");
+        policy.Update(settings => settings with
+        {
+            FileRules = [new FileSecurityRule(Path.Combine(tree, "source.cs"), Write: SecurityAction.Deny)]
+        });
+        checks.Check(managed.Evaluate(Call("edit_file", "source.cs")).Action == SecurityAction.Deny,
+            "host-bound worktrees still enforce absolute user rules targeting their files");
+        policy.Update(settings => settings with { Enabled = false });
+        checks.Check(managed.Evaluate(Call("write_file", Path.Combine(root, "outside.cs"))).Action == SecurityAction.Deny,
+            "disabling user policy does not remove the host worktree boundary");
     }
 
     private static async Task CheckScopedTraversalAsync(Checks checks, string root, ProductionToolDispatcher dispatcher)

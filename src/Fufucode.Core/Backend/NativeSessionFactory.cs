@@ -23,7 +23,7 @@ public static class NativeSessionFactory
         bool supportsImages = true, SkillRegistry? skills = null, McpManager? mcp = null,
         INativeSubagentRuntime? subagents = null,
         int? maxIterations = null, Func<string, bool>? hostToolAllowed = null,
-        Action<PureToolCall, string, int?>? hostExecutionAudit = null)
+        Action<PureToolCall, string, int?>? hostExecutionAudit = null, string? managedWorkspaceRoot = null)
     {
         ArgumentNullException.ThrowIfNull(settings);
         // run_command 的默认 shell、超时等高级设置按存储实时读取（含子代理自建的调度器）。
@@ -47,7 +47,7 @@ public static class NativeSessionFactory
         // 内置工具始终绑定当前会话的工作区；插件工具按组合根提供的实时注册表路由。
         var securityPolicy = new Security.SecurityPolicyStore(settings.DataRoot);
         var securityEvaluator = new Security.SecurityPolicyEvaluator(securityPolicy,
-            Path.GetFullPath(workspaceRoot ?? Environment.CurrentDirectory));
+            Path.GetFullPath(workspaceRoot ?? Environment.CurrentDirectory)) { ManagedWorkspaceRoot = managedWorkspaceRoot };
         var securityAudit = new Security.SecurityAuditStore(settings.DataRoot);
         var builtin = new ProductionToolDispatcher(workspaceRoot)
         {

@@ -863,8 +863,10 @@ public sealed class RebirthKernel : IDisposable
         Atomic((c, tx) =>
         {
             var ticket = GetTicket(c, tx, ticketId);
-            if (ticket.Status != RebirthTicketStatus.Review)
-                throw new InvalidOperationException("Only a reviewing ticket can be accepted by a human.");
+            if (ticket.Status is not (RebirthTicketStatus.Review or RebirthTicketStatus.Done))
+                throw new InvalidOperationException("Only reviewing or completed work can be accepted by a human.");
+            if (IsVetoed(c, tx, ticket))
+                throw new InvalidOperationException("The ticket is blocked by an active human veto.");
             using var evidence = c.CreateCommand();
             evidence.Transaction = tx;
             evidence.CommandText = "SELECT COUNT(*) FROM rb_evidence WHERE ticket_id=$id AND reference=$ref AND valid=1 AND passed=1 AND kind<>'Note' AND acceptance_digest=$digest";
@@ -882,12 +884,19 @@ public sealed class RebirthKernel : IDisposable
                 if (Convert.ToInt64(passing.ExecuteScalar()) == 0)
                     throw new InvalidOperationException("Missing valid non-note passing evidence for: " + criterion);
             }
-            var completed = CompleteTicket(commandId, ticketId, nowUtc);
+            using var prior = c.CreateCommand();
+            prior.Transaction = tx;
+            prior.CommandText = "SELECT 1 FROM rb_decisions WHERE ticket_id=$ticket AND kind='Acceptance' AND status='Accepted' AND text=$text";
+            prior.Parameters.AddWithValue("$ticket", ticketId);
+            prior.Parameters.AddWithValue("$text", reference);
+            if (prior.ExecuteScalar() is not null) return ticket;
+            var completed = ticket.Status == RebirthTicketStatus.Done ? ticket : CompleteTicket(commandId, ticketId, nowUtc);
             Execute(c, tx, """
                 INSERT INTO rb_decisions(decision_id,project_id,ticket_id,kind,actor,target,scope,text,created_utc,status)
                 VALUES($id,$project,$ticket,'Acceptance','human',$target,'ticket',$text,$now,'Accepted')
                 """, ("$id", "accept-" + Sha(commandId)[..24]), ("$project", ticket.ProjectId),
                 ("$ticket", ticketId), ("$target", "ticket:" + ticketId), ("$text", reference), ("$now", nowUtc));
+            if (ticket.Status == RebirthTicketStatus.Done) TouchProject(c, tx, ticket.ProjectId, nowUtc);
             return completed;
         });
 

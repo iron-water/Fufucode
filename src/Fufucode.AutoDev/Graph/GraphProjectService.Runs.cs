@@ -55,6 +55,12 @@ public sealed partial class GraphProjectService
                         ? organization.Responsibilities.Single(r => r.Id == ticket.Owner && r.Role == GraphExecutionRole.ScopeLead)
                     : organization.Responsibilities.SingleOrDefault(r => r.TicketId == ticketId && r.Role is GraphExecutionRole.Executor or GraphExecutionRole.ScopeLead or GraphExecutionRole.Verifier)
                         ?? throw new InvalidOperationException("Work requires an explicit execution delegation from the project responsibility.");
+                if (automatic && (responsibility.Role == GraphExecutionRole.Executor || ticket.Route == "project-work"))
+                {
+                    var graph = ReadSnapshot();
+                    if (FindUnreconciledScope(graph, snapshot.Tickets, graph.Tickets.Single(t => t.Id == ticketId).ModuleIds) is { } blocked)
+                        throw new InvalidOperationException("Reconcile unknown effects before executing overlapping work: " + blocked);
+                }
                 if (!automatic && ticket.Status == RebirthTicketStatus.ReplanRequired)
                     ticket = context.Kernel.ResumeTicket(CommandId(), ticketId, "human", Now());
                 if (ticket.Status is not (RebirthTicketStatus.Authorized or RebirthTicketStatus.Proposed))
@@ -97,7 +103,8 @@ public sealed partial class GraphProjectService
                     Read omitted records explicitly before relying on them. graph_read defaults to a bounded index;
                     use its paging parameters or full:true to read complete original records, and graph_context for another focus.
                     Your host-issued role is {responsibility.Role}: {(ticket.Route == "project-work" ? "own the human purpose: plan and implement tightly coupled work yourself in the isolated workspace; delegate independent work only when worthwhile" : responsibility.Role is GraphExecutionRole.ProjectLead or GraphExecutionRole.ScopeLead ? "organize work and maintain architecture only within your delegated scope" : "implement and repair this work in the host-managed workspace; report wider decisions to the responsible lead")}.
-                    Use graph_propose_validation for exact checks and criterion coverage. Read addressed mail as needed; notifications require no acknowledgement. Resolve requests only when answered. Delegate only independent work. Report unknowns explicitly.
+                    For automatic delivery, use graph_propose_validation with one exact host-approved check that covers all current acceptance criteria verbatim. If coverage is incomplete, report what remains for review.
+                    Read addressed mail as needed; notifications require no acknowledgement. Resolve requests only when answered. Delegate independent work with graph_delegate_work so its owner and prerequisites take effect together. Report unknowns explicitly.
                     Settlement is not delivery. Internal completion requires current host-verified evidence; final product acceptance belongs to the human.
                     """, options, sessionId)
                 {
@@ -214,13 +221,19 @@ public sealed partial class GraphProjectService
                         if (Ticket(context, managed.TicketId).Route == "project-planning")
                             BindLeadSession(context.Path, result.SessionId);
                     }
+                    var delegated = outcome == RebirthRunOutcome.Completed && result.DeliveryStatus == "EmptyCandidate" &&
+                        Convert.ToInt64(Scalar(c, tx, """
+                            SELECT COUNT(*) FROM graph_entries WHERE ticket_id=$ticket AND kind='work-delegated'
+                            AND json_extract(text,'$.runId')=$run
+                            """, ("$ticket", managed.TicketId), ("$run", managed.Id))) > 0;
+                    var deliveryStatus = delegated ? "DelegatedWork" : result.DeliveryStatus;
                     Entry(context, c, tx, managed.TicketId, null, "run-result", Serialize(new
                     {
                         managed.Id, status = outcome.ToString(), result.Output, result.Error, result.SessionId,
-                        outputHash = Hash(result.Output ?? ""), producer = "executor", result.CandidateManifestPath, result.DeliveryStatus,
-                        result.NoSideEffectsDispatched
+                        outputHash = Hash(result.Output ?? ""), producer = "executor", result.CandidateManifestPath, deliveryStatus,
+                        result.NoSideEffectsDispatched, role = request.Identity!.Role, request.Identity.ResponsibilityId, result.ModelUsage
                     }), managed.Id, "executor");
-                    if (result.DeliveryStatus == "EmptyCandidate")
+                    if (deliveryStatus == "EmptyCandidate")
                     {
                         Entry(context, c, tx, managed.TicketId, null, "delivery", "执行回合已结束，但没有代码候选变更；这不是产品交付。", managed.Id, "system");
                         SendHostOrganizationMessage("empty-candidate:" + managed.Id, new GraphMessageDraft("project-lead", false,
@@ -339,6 +352,22 @@ public sealed partial class GraphProjectService
         await StopContextAsync(context, cancellationToken).ConfigureAwait(false);
     }
 
+    internal async Task WaitForIdleAsync(CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            Task[] work;
+            lock (_gate)
+            {
+                var context = Current;
+                work = context.Runs.Values.Select(run => run.Task).ToArray();
+                if (context.Pump is { IsCompleted: false } pump) work = [..work, pump];
+            }
+            if (work.Length == 0) return;
+            await Task.WhenAll(work).WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+    }
+
     private void StartAutonomy(ProjectContext context)
     {
         if (context.Pump is { IsCompleted: false }) return;
@@ -414,13 +443,33 @@ public sealed partial class GraphProjectService
         var snapshot = context.Kernel.ReadSnapshot(context.AuthorityId);
         if (snapshot.Project.Status != RebirthProjectStatus.Active || snapshot.Brief.Brief.Autonomy != RebirthAutonomy.WithinMandate || string.IsNullOrWhiteSpace(snapshot.Brief.Brief.Statement)) return [];
         var organization = ReadOrganizationSnapshot();
-        var invalid = ReadSnapshot().Entries.Where(e => e.Kind == "mandate-invalidated" && e.Actor == "host").Select(e => e.TicketId).ToHashSet();
+        var graph = ReadSnapshot();
+        var invalid = graph.Entries.Where(e => e.Kind == "mandate-invalidated" && e.Actor == "host").Select(e => e.TicketId).ToHashSet();
         return snapshot.Tickets.Where(t => t.Status == RebirthTicketStatus.Authorized && !invalid.Contains(t.Id) && !context.Runs.ContainsKey(t.Id)
             && !snapshot.Runs.Any(r => r.TicketId == t.Id && r.Status == RebirthRunStatus.Unknown)
             && (t.Route is "project-work" or "project-planning" || organization.Responsibilities.Any(r =>
                 r.TicketId == t.Id && r.Role is GraphExecutionRole.Executor or GraphExecutionRole.ScopeLead or GraphExecutionRole.Verifier || t.Route == "scope-planning" && r.Id == t.Owner && r.Role == GraphExecutionRole.ScopeLead))
+            && (!(t.Route == "project-work" || organization.Responsibilities.Any(r => r.TicketId == t.Id && r.Role == GraphExecutionRole.Executor))
+                || FindUnreconciledScope(graph, snapshot.Tickets, graph.Tickets.Single(item => item.Id == t.Id).ModuleIds) is null)
             && !organization.Dependencies.Any(d => d.TicketId == t.Id && !snapshot.Tickets.Any(p => p.Id == d.DependsOnTicketId && p.Status == RebirthTicketStatus.Done))
             && context.Kernel.InspectAdmission(t.Id, t.Owner, Now()).ShouldRun).OrderBy(t => t.Priority).ThenBy(t => t.CreatedUtc).ThenBy(t => t.Id);
+    }
+
+    private static string? FindUnreconciledScope(GraphSnapshot graph, IReadOnlyList<RebirthTicket> tickets, string[] scope)
+    {
+        var unsettled = tickets.Where(t => t.Status == RebirthTicketStatus.NeedsReconciliation &&
+            t.Route is not ("project-planning" or "scope-planning")).Select(t => t.Id).ToHashSet(StringComparer.Ordinal);
+        if (unsettled.Count == 0) return null;
+        var parents = graph.Modules.ToDictionary(m => m.Id, m => m.ParentId, StringComparer.Ordinal);
+        bool Contains(string root, string module)
+        {
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            for (string? current = module; current is not null && seen.Add(current); current = parents.GetValueOrDefault(current))
+                if (current == root) return true;
+            return false;
+        }
+        return graph.Tickets.FirstOrDefault(t => unsettled.Contains(t.Id) && (t.ModuleIds.Length == 0 || scope.Length == 0 ||
+            t.ModuleIds.Any(left => scope.Any(right => Contains(left, right) || Contains(right, left)))))?.Id;
     }
 
     private async Task PumpAsync(ProjectContext context, CancellationToken token)

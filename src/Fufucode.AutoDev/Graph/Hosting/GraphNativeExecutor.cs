@@ -21,11 +21,15 @@ public sealed class GraphNativeExecutor : IGraphRunExecutor
     private readonly Func<string, bool>? _sessionInUse;
     private readonly Func<GraphRunRequest, bool>? _authorize;
     private readonly Func<GraphRunRequest, Task<GraphIntegrationRepairBinding?>>? _resolveRepair;
+    private readonly Func<string, bool>? _toolAllowed;
+    private readonly string? _thinkingLevel;
+    private readonly int? _maxIterations;
 
     public GraphNativeExecutor(AppDataLayout layout, Func<GraphRunRequest, IPluginToolHandler?> tools,
         Func<PersistentSession, Task<IDisposable?>>? attachApproval = null,
         Func<string, bool>? sessionInUse = null, Func<GraphRunRequest, bool>? authorize = null,
-        Func<GraphRunRequest, Task<GraphIntegrationRepairBinding?>>? resolveRepair = null)
+        Func<GraphRunRequest, Task<GraphIntegrationRepairBinding?>>? resolveRepair = null,
+        Func<string, bool>? toolAllowed = null, string? thinkingLevel = null, int? maxIterations = null)
     {
         _layout = layout;
         _tools = tools;
@@ -33,12 +37,15 @@ public sealed class GraphNativeExecutor : IGraphRunExecutor
         _sessionInUse = sessionInUse;
         _authorize = authorize;
         _resolveRepair = resolveRepair;
+        _toolAllowed = toolAllowed;
+        _thinkingLevel = thinkingLevel;
+        _maxIterations = maxIterations;
     }
 
     public async Task<GraphRunResult> ExecuteAsync(GraphRunRequest request, Action<string>? progress,
         CancellationToken cancellationToken)
     {
-        var manager = new PersistentSessionManager(string.Empty, string.Empty, _layout);
+        var manager = new PersistentSessionManager(string.Empty, string.Empty, _layout) { NativeMaxIterations = _maxIterations };
         Fufucode.Core.Automation.ManagedDevelopmentWorkspace? workspace = null;
         var repair = _resolveRepair is null ? null : await _resolveRepair(request).ConfigureAwait(false);
         using var repairLease = repair is null ? null : new System.IO.FileStream(
@@ -60,6 +67,7 @@ public sealed class GraphNativeExecutor : IGraphRunExecutor
                 trust.Decision ?? ProjectTrustDecision.DoNotTrust);
         }
         var executionPath = repair?.WorktreePath ?? workspace?.Manifest.WorktreePath ?? request.ProjectPath;
+        if (workspace is not null || repair is not null) manager.NativeManagedWorkspaceRoot = executionPath;
         if (repair is not null)
         {
             var trust = manager.GetProjectTrustStatus(request.ProjectPath);
@@ -77,6 +85,7 @@ public sealed class GraphNativeExecutor : IGraphRunExecutor
         };
         manager.NativeHostToolAllowed = name => !cancellationToken.IsCancellationRequested &&
             (_authorize?.Invoke(request) ?? true) &&
+            (_toolAllowed?.Invoke(name) ?? true) &&
             (request.Identity.CanWrite && (workspace is not null || repair is not null) ||
                 name.StartsWith("graph_", StringComparison.Ordinal) ||
                 name is "read_file" or "list_dir" or "glob_files" or "grep_search" or "update_plan");
@@ -119,8 +128,7 @@ public sealed class GraphNativeExecutor : IGraphRunExecutor
             // A discussion currently displayed in Chat owns its session lease. Background work gets
             // its own run session; the ticket context keeps the discussion's identity and correspondence.
             var resume = workspace is null && repair is null && !string.IsNullOrWhiteSpace(request.SessionId)
-                && _sessionInUse?.Invoke(request.SessionId) != true
-                && !SessionWindowRegistry.TryGetOwner(request.SessionId, out _, out _);
+                && _sessionInUse?.Invoke(request.SessionId) != true;
             session = resume
                 ? await manager.ResumeAsync(request.SessionId!, cancellationToken).ConfigureAwait(false)
                 : await manager.CreateAsync(executionPath, "工作 / " + request.TicketId,
@@ -135,6 +143,11 @@ public sealed class GraphNativeExecutor : IGraphRunExecutor
                     request.Options.Model, cancellationToken).ConfigureAwait(false);
                 if (!response.Success) throw new InvalidOperationException(response.Error);
             }
+            if (_thinkingLevel is not null)
+            {
+                var response = await session.Coordinator.SetThinkingLevelAsync(_thinkingLevel, cancellationToken).ConfigureAwait(false);
+                if (!response.Success) throw new InvalidOperationException(response.Error);
+            }
             await session.Coordinator.SetExecutionModeAsync("auto", cancellationToken).ConfigureAwait(false);
             using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             budget.CancelAfter(TimeSpan.FromMinutes(request.Options.BudgetMinutes));
@@ -142,8 +155,10 @@ public sealed class GraphNativeExecutor : IGraphRunExecutor
             var executionPrompt = workspace is null && repair is null ? request.Prompt :
                 $"Host execution workspace: {executionPath}\nOriginal project identity (not a writable path): {request.ProjectPath}\nAll file tools and command cwd must use relative paths under the execution workspace. Never write to the original project absolute path. Candidate changes are collected by the host.\n" +
                 (repair is null ? "" : "This is an existing integration repair tree. Resolve the retained Git conflicts/build failures, preserve both candidates and established acceptance tests, and commit the repaired integration in this tree. The host will require fresh validation; do not claim delivery from your own tests.\n") + request.Prompt;
+            var before = session.Coordinator.GetUsage().Session;
             await session.Coordinator.SendPromptAsync(executionPrompt, cancellationToken: budget.Token).ConfigureAwait(false);
             var result = await settled.Task.WaitAsync(budget.Token).ConfigureAwait(false);
+            var usage = session.Coordinator.GetUsage().Session;
             if (repair is not null && result.Outcome == SessionOutcome.Completed)
             {
                 if (cancellationToken.IsCancellationRequested || _authorize?.Invoke(request) == false)
@@ -157,7 +172,12 @@ public sealed class GraphNativeExecutor : IGraphRunExecutor
             captured = true;
             return new GraphRunResult(Volatile.Read(ref unknownExternalEffects) != 0 || error?.Contains("MANAGED_PROCESS_TERMINATION_UNKNOWN", StringComparison.Ordinal) == true ? "Unknown" : result.Outcome.ToString(), Collected(), error ??
                 (result.Outcome == SessionOutcome.Completed ? null : result.Summary), session.Session.Id)
-            { CandidateManifestPath = workspace?.ManifestPath, DeliveryStatus = delivery };
+            {
+                CandidateManifestPath = workspace?.ManifestPath, DeliveryStatus = delivery,
+                ModelUsage = usage.AssistantMessageCount > before.AssistantMessageCount
+                    ? new(session.Chat.CurrentModel, (usage.Input.Value ?? 0) - (before.Input.Value ?? 0),
+                        (usage.Output.Value ?? 0) - (before.Output.Value ?? 0)) : null
+            };
         }
         catch (OperationCanceledException)
         {

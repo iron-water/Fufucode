@@ -16,17 +16,22 @@ internal sealed class GraphDeliveryCoordinator : IDisposable
 {
     private readonly GraphProjectService graph;
     private readonly GraphDevelopmentHost host;
-    private readonly CancellationTokenSource lifetime = new();
+    private readonly CancellationTokenSource lifetime;
+    private readonly bool allowPublication;
     private readonly HashSet<string> attempted = new(StringComparer.Ordinal);
     private readonly object gate = new();
     private CancellationTokenSource? active;
     private string? activeTicket;
     private bool pending, running, disposed;
+    private Task drain = Task.CompletedTask;
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
-    internal GraphDeliveryCoordinator(GraphProjectService graph, GraphDevelopmentHost host)
+    internal GraphDeliveryCoordinator(GraphProjectService graph, GraphDevelopmentHost host,
+        CancellationToken cancellationToken = default, bool allowPublication = true)
     {
         this.graph = graph; this.host = host;
+        lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        this.allowPublication = allowPublication;
         graph.Changed += Changed;
         Changed();
     }
@@ -46,7 +51,21 @@ internal sealed class GraphDeliveryCoordinator : IDisposable
             pending = true;
             if (running) return;
             running = true;
-            _ = Task.Run(DrainAsync);
+            drain = Task.Run(DrainAsync);
+        }
+    }
+
+    internal async Task WaitForIdleAsync(CancellationToken token)
+    {
+        while (true)
+        {
+            Task work;
+            lock (gate)
+            {
+                if (!running) return;
+                work = drain;
+            }
+            await work.WaitAsync(token).ConfigureAwait(false);
         }
     }
     private async Task DrainAsync()
@@ -57,7 +76,7 @@ internal sealed class GraphDeliveryCoordinator : IDisposable
             {
                 lock (gate) { if (!pending || disposed) return; pending = false; }
                 var snapshot = graph.ReadSnapshot();
-                if (graph.ReadOptions().AutoPublish)
+                if (allowPublication && graph.ReadOptions().AutoPublish)
                 {
                     foreach (var version in snapshot.Entries.Where(e => e.Kind == "integration-version" && e.Actor == "host" &&
                         snapshot.Tickets.Any(t => t.Id == e.TicketId && t.Status == "Done")))
@@ -79,6 +98,8 @@ internal sealed class GraphDeliveryCoordinator : IDisposable
                     var receipt = snapshot.Entries.FirstOrDefault(e => e.Kind == "run-result" && e.Reference == run.Id && e.Actor == "executor");
                     if (receipt is null) continue;
                     using var receiptData = JsonDocument.Parse(receipt.Text);
+                    if (receiptData.RootElement.TryGetProperty("deliveryStatus", out var deliveryStatus) &&
+                        deliveryStatus.GetString() is "DelegatedWork" or "EmptyCandidate") continue;
                     if (!receiptData.RootElement.TryGetProperty("candidateManifestPath", out var path) || path.ValueKind != JsonValueKind.String) continue;
                     var proposalEntry = snapshot.Entries.Where(e => e.TicketId == ticket.Id && e.Kind == "validation-proposal" && e.Actor == "agent")
                         .OrderByDescending(e => e.CreatedUtc).FirstOrDefault(e =>
@@ -130,7 +151,7 @@ internal sealed class GraphDeliveryCoordinator : IDisposable
                         if (!host.VerifyIntegratedCurrent(verified)) throw new InvalidOperationException("Integrated validation did not pass: " + verified.Receipt.Status + " " + verified.Receipt.Error);
                         await host.CompleteInternalWorkAsync(verified, proposal.CoveredCriteria, "active_goal",
                             "Internal versioned work completed; the project goal and product acceptance remain separate.", token).ConfigureAwait(false);
-                        if (graph.ReadOptions().AutoPublish)
+                        if (allowPublication && graph.ReadOptions().AutoPublish)
                             await host.PublishIntegratedAsync(host.GetIntegrationJournalPath(verified), token).ConfigureAwait(false);
                     }
                     catch (Exception error) when (error is not OutOfMemoryException)
@@ -162,7 +183,7 @@ internal sealed class GraphDeliveryCoordinator : IDisposable
             lock (gate)
             {
                 running = false;
-                if (pending && !disposed) { running = true; _ = Task.Run(DrainAsync); }
+                if (pending && !disposed) { running = true; drain = Task.Run(DrainAsync); }
             }
         }
     }

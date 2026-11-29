@@ -65,7 +65,10 @@ public sealed record GraphRunResult(string Status, string Output, string? Error 
     public string? CandidateManifestPath { get; init; }
     public string? DeliveryStatus { get; init; }
     public bool NoSideEffectsDispatched { get; init; }
+    public GraphModelUsage? ModelUsage { get; init; }
 }
+
+public sealed record GraphModelUsage(string? Model, long InputTokens, long OutputTokens);
 
 public interface IGraphRunExecutor
 {

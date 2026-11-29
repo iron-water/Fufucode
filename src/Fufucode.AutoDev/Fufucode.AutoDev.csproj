@@ -15,6 +15,7 @@
     <InternalsVisibleTo Include="Fufucode.GraphDevelopmentHost.Tests" />
     <InternalsVisibleTo Include="Fufucode.GraphDevelopmentHost.Git.Tests" />
     <InternalsVisibleTo Include="Fufucode.App" />
+    <InternalsVisibleTo Include="Fufucode.Cli" />
     <InternalsVisibleTo Include="Fufucode.App.Automation.Persistence.Tests" />
     <InternalsVisibleTo Include="Fufucode.App.Automation.V4.Tests" />
     <InternalsVisibleTo Include="Fufucode.App.Ui1.Tests" />

@@ -117,7 +117,7 @@ public sealed partial class GraphProjectService
             if (conflict) throw new InvalidOperationException("Command content conflict.");
             // Only actual organization/dependency changes can make runnable work available.
             // Persisting correspondence never schedules or wakes a model.
-            if (lead && changed) KickQueue(context);
+            if (lead && changed && _mutationContext is null) KickQueue(context);
             return result;
         }
     }
@@ -162,6 +162,38 @@ public sealed partial class GraphProjectService
             (state, actor) => ValidateOrganizationChange(state, expectedVersion, reason,
                 state.Responsibilities.Where(r => r.Id != member.Id).Append(member).ToArray(), [member.Id], hostIdentity), true);
 
+    internal object DelegateNewWork(string commandId, long expectedVersion, string reason, string title,
+        string goal, string[] modules, string[] acceptance, string[] prerequisites, GraphExecutionIdentity identity)
+    {
+        GraphTicket? ticket = null;
+        var updated = OrganizationChange(commandId + ":delegation", new { expectedVersion, reason, title, goal, modules, acceptance, prerequisites },
+            identity, (state, actor) =>
+            {
+                var dependencies = Clean(prerequisites);
+                foreach (var prerequisite in dependencies)
+                {
+                    OrganizationScope(null, prerequisite, null);
+                    if (prerequisite == identity.TicketId)
+                        throw new InvalidOperationException("Delegated work cannot depend on the current planning ticket.");
+                }
+                var scope = Clean(modules);
+                if (scope.Length == 0)
+                    throw new ArgumentException("Delegated work requires at least one module.");
+                var context = Current;
+                if (FindUnreconciledScope(ReadSnapshot(), context.Kernel.ReadSnapshot(context.AuthorityId).Tickets, scope) is { } blocked)
+                    throw new InvalidOperationException("Reconcile unknown effects before delegating overlapping work: " + blocked);
+                ticket = CreateTicket(title, goal, scope, acceptance);
+                var member = new GraphResponsibility("executor:" + ticket.Id, GraphExecutionRole.Executor, ticket.ModuleIds, ticket.Id);
+                var next = ValidateOrganizationChange(state, expectedVersion, reason,
+                    [..state.Responsibilities, member], [member.Id], identity);
+                Entry(Current, _connection!, _transaction!, identity.TicketId, null, "work-delegated",
+                    Serialize(new { identity.RunId, ticketId = ticket.Id, responsibilityId = member.Id, prerequisites = dependencies }),
+                    ticket.Id, actor);
+                return next with { Dependencies = [..next.Dependencies, ..dependencies.Select(id => new GraphWorkDependency(ticket.Id, id))] };
+            }, true);
+        return new { updated.Version, ticketId = ticket!.Id, responsibilityId = "executor:" + ticket.Id };
+    }
+
     private GraphOrganizationSnapshot ValidateOrganizationChange(GraphOrganizationSnapshot state, long expectedVersion,
         string reason, GraphResponsibility[] responsibilities, string[] affectedIds, GraphExecutionIdentity? hostIdentity)
         {
@@ -193,7 +225,18 @@ public sealed partial class GraphProjectService
                         throw new InvalidOperationException("Active run prevents reassignment; stop and reconcile first.");
                 }
             }
-            return state with { Responsibilities = responsibilities };
+            var after = state with { Responsibilities = responsibilities };
+            foreach (var request in state.Messages.Where(message => message.IsOpenRequest))
+            {
+                var previous = ResolveMessageRecipients(state, request.Content);
+                var current = ResolveMessageRecipients(after, request.Content);
+                if (previous.Any(id => state.Responsibilities.Any(r => r.Id == id)) &&
+                        !current.Any(id => responsibilities.Any(r => r.Id == id)) ||
+                    state.Responsibilities.Any(r => r.Id == request.SenderId) &&
+                        !responsibilities.Any(r => r.Id == request.SenderId))
+                    throw new InvalidOperationException("Resolve or cancel the open request before removing its owner: " + request.Id);
+            }
+            return after;
         }
 
     public GraphOrganizationSnapshot SetWorkDependency(string commandId, string ticketId, string dependsOnTicketId, bool remove, string reason, GraphExecutionIdentity? hostIdentity = null) =>

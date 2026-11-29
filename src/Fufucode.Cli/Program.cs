@@ -30,7 +30,11 @@ public static class Program
         try
         {
             var options = CliOptions.Parse(args);
-            if (options.Help) { await Console.Out.WriteLineAsync(CliOptions.Usage); return 0; }
+            if (options.Help)
+            {
+                await Console.Out.WriteLineAsync(options.Command == "graph" ? CliGraphCommands.Usage : CliOptions.Usage);
+                return 0;
+            }
 
             string? pipedInput = null;
             if (Console.IsInputRedirected && options.Command is "" or "chat")
@@ -89,6 +93,7 @@ public static class Program
             case "usage": return await CliReportCommands.UsageAsync(options, Console.Out);
             case "control": return await AutomationCommands.RunControlAsync(options, Console.Out, cancellationToken);
             case "host": return await AutomationCommands.RunHostAsync(options, Console.Out, cancellationToken);
+            case "graph": return await CliGraphCommands.RunAsync(options, Console.Out, cancellationToken);
             case "ui":
                 // 无头预览始终使用 mock 会话；REPL 里也可以直接调用。
                 return await CliUiCommands.RunAsync(args, Console.Out, Console.Error, cancellationToken);
@@ -741,7 +746,7 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
     {
         "chat", "sessions", "models", "settings", "extensions", "diag", "approve",
         "changes", "usage", "control", "host", "ui", "open", "runtime", "plugins",
-        "status", "commands", "backends"
+        "status", "commands", "backends", "graph"
     };
 
     public const string Usage = """
@@ -767,6 +772,7 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
           fufucode usage show [options]
           fufucode control init|snapshot|state|groups|inbox|export <absolute.db>
           fufucode host serve|status|stop <absolute-host-options.json>
+          fufucode graph help
           fufucode control apply|relation|knowledge|restructure|integration|review|reconsider|repair|consume-repair|archive <absolute.db> <command.json>
           fufucode ui snapshot | screenshot <new.png> | invoke <action> [--allow-action]
           fufucode ui click|focus|toggle <automation-id> | set <automation-id> <value> --allow-action
