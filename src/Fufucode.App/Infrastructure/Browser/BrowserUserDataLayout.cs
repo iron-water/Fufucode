@@ -64,13 +64,14 @@ internal static class BrowserUserDataLayout
         if (!Directory.Exists(ebwebview))
             return new BrowserDataClearReport(true, removed, failures, folder);
 
+        // 相对路径用 /：Windows 同样接受，而 \ 在 Linux 上只是文件名字符。
         // WebView2 的缓存/站点数据都落在 EBWebView 下的具名子目录；Crashpad 与运行时元数据保留，
         // 因为删除它们只会破坏崩溃报告与运行时版本握手，不影响用户的缓存/Cookie/站点数据。
         var targets = scope switch
         {
-            BrowserDataScope.Cache => new[] { "Default\\Cache", "Default\\Code Cache", "Default\\GPUCache", "ShaderCache", "GrShaderCache", "Default\\Service Worker\\CacheStorage" },
-            BrowserDataScope.Cookies => new[] { "Default\\Network\\Cookies", "Default\\Network\\Cookies-journal" },
-            BrowserDataScope.SiteData => new[] { "Default\\Local Storage", "Default\\Session Storage", "Default\\IndexedDB", "Default\\WebStorage", "Default\\databases", "Default\\Service Worker" },
+            BrowserDataScope.Cache => new[] { "Default/Cache", "Default/Code Cache", "Default/GPUCache", "ShaderCache", "GrShaderCache", "Default/Service Worker/CacheStorage" },
+            BrowserDataScope.Cookies => new[] { "Default/Network/Cookies", "Default/Network/Cookies-journal" },
+            BrowserDataScope.SiteData => new[] { "Default/Local Storage", "Default/Session Storage", "Default/IndexedDB", "Default/WebStorage", "Default/databases", "Default/Service Worker" },
             _ => Array.Empty<string>(),
         };
 
@@ -103,7 +104,7 @@ internal static class BrowserUserDataLayout
         if (!File.Exists(target) && !Directory.Exists(target)) return;
         var full = Path.GetFullPath(target);
         var prefix = Path.TrimEndingDirectorySeparator(Path.GetFullPath(allowedRoot)) + Path.DirectorySeparatorChar;
-        if (!full.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+        if (!full.StartsWith(prefix, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
         {
             failures.Add(full + "：拒绝删除数据目录之外的路径。");
             return;

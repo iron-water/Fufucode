@@ -28,6 +28,20 @@ try
     evaluator.IsExternalTool = null;
     Check(evaluator.Evaluate(Call("read_file", new { path = "safe.txt" })).Action == SecurityAction.Allow, "ordinary file allow");
     Check(evaluator.Evaluate(Call("read_file", new { path = ".ssh/id_rsa" })).Action == SecurityAction.Ask, "sensitive directory ask");
+    {
+        // A workspace that itself lives under AppData (%TEMP% does) or ~/.config keeps its own files readable;
+        // the same patterns still guard what lies below the workspace and everything outside it.
+        var nestedWorkspace = Path.Combine(root, "AppData", "Local", "Temp", "project");
+        Directory.CreateDirectory(nestedWorkspace);
+        var nested = new SecurityPolicyEvaluator(new SecurityPolicyStore(Path.Combine(root, "nested-data")), nestedWorkspace);
+        Check(nested.FileAction(Path.Combine(nestedWorkspace, "src", "main.cs")) == SecurityAction.Allow,
+            "ancestor folders of the workspace do not trigger relative patterns");
+        Check(nested.FileAction(Path.Combine(nestedWorkspace, ".env")) == SecurityAction.Ask &&
+              nested.FileAction(Path.Combine(nestedWorkspace, "AppData", "x.json")) == SecurityAction.Ask,
+            "relative patterns still apply below the workspace root");
+        Check(nested.FileAction(Path.Combine(root, "AppData", "Roaming", "app.json")) == SecurityAction.Ask,
+            "relative patterns still apply outside the workspace");
+    }
     second.Update(s => s with { FileRules = [new("**/blocked.txt", SecurityAction.Deny)] });
     Check(evaluator.Evaluate(Call("read_file", new { path = "blocked.txt" })).Action == SecurityAction.Deny, "hot cross-instance deny");
     Check(evaluator.Evaluate(Call("read_file", new { path = store.FilePath })).Action == SecurityAction.Deny, "protect policy data root");

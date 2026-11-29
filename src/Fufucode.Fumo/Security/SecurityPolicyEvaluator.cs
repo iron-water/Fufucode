@@ -109,9 +109,12 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
         {
             var normalized = candidate.Replace('\\', '/');
             var relative = Path.GetRelativePath(workspaceRoot, candidate).Replace('\\', '/');
+            // Inside any workspace, not only a managed one, a relative rule judges the part below the
+            // root: the folders the workspace lives in (%TEMP% is under AppData) must not deny every file.
+            var inside = !Path.IsPathRooted(relative) && relative != ".." && !relative.StartsWith("../", StringComparison.Ordinal);
             foreach (var rule in settings.FileRules)
                 if (Glob(relative, rule.Pattern) ||
-                    (ManagedWorkspaceRoot is null || TargetsAbsolutePath(rule.Pattern)) && Glob(normalized, rule.Pattern))
+                    (!inside || TargetsAbsolutePath(rule.Pattern)) && Glob(normalized, rule.Pattern))
                     return operation switch { "write" => rule.Write, "delete" => rule.Delete, _ => rule.Read };
             return SecurityAction.Allow;
         }

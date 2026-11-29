@@ -27,10 +27,11 @@ public static class SeepReverseLabAssets
     public const string PythonEnvironmentVariable = "SEEP_PYTHON";
 
     /// <summary>MCP 服务脚本相对工作台根目录的路径。</summary>
-    public const string McpServerRelativePath = @"Tool\mcp\seep_mcp_server.py";
+    // 按段组合：\ 在 Linux 上只是文件名字符。
+    public static readonly string McpServerRelativePath = Path.Combine("Tool", "mcp", "seep_mcp_server.py");
 
     /// <summary>合规转译中继脚本相对工作台根目录的路径。</summary>
-    public const string RelayScriptRelativePath = @"Tool\scripts\compliance-relay\relay.py";
+    public static readonly string RelayScriptRelativePath = Path.Combine("Tool", "scripts", "compliance-relay", "relay.py");
 
     /// <summary>合规转译中继默认监听端口。</summary>
     public const int RelayPort = 17890;
