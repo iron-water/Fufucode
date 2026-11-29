@@ -14,12 +14,32 @@ internal static class CodexDshIntegrationTests
             await VerifyBackendAsync(Path.Combine(scratch, "cli-protocol-" + Guid.NewGuid().ToString("N")), backend);
     }
 
+    // Stands in for the Codex/DSH CLI: records its arguments, prints the given lines, exits with the given code.
+    // Windows echoes %* as the raw command line; the sh version quotes each argument the same way.
+    private static async Task WriteFixtureAsync(string executable, string? arguments, string[] stdout, string? stderr, int exitCode)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            await File.WriteAllLinesAsync(executable,
+                ["@echo off", .. arguments is null ? Array.Empty<string>() : [$"echo %* > \"{arguments}\""],
+                 .. stdout.Select(value => "echo " + value),
+                 .. stderr is null ? Array.Empty<string>() : [$"echo {stderr} 1>&2"], $"exit /b {exitCode}"]);
+            return;
+        }
+        static string Quote(string value) => "'" + value.Replace("'", @"'\''") + "'";
+        await File.WriteAllLinesAsync(executable,
+            ["#!/bin/sh", .. arguments is null ? Array.Empty<string>() : [$"for a in \"$@\"; do printf '\"%s\" ' \"$a\"; done > {Quote(arguments)}"],
+             .. stdout.Select(value => @"printf '%s\n' " + Quote(value)),
+             .. stderr is null ? Array.Empty<string>() : [@"printf '%s\n' " + Quote(stderr) + " >&2"], $"exit {exitCode}"]);
+        File.SetUnixFileMode(executable, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+    }
+
     private static async Task VerifyBackendAsync(string root, BackendId backend)
     {
         Directory.CreateDirectory(root);
         try
         {
-            var executable = Path.Combine(root, "fake.cmd");
+            var executable = Path.Combine(root, OperatingSystem.IsWindows() ? "fake.cmd" : "fake");
             var arguments = Path.Combine(root, "arguments.txt");
             var id = backend.ToString().ToLowerInvariant() + "-fixture";
             string[] events = backend == BackendId.Codex
@@ -32,9 +52,7 @@ internal static class CodexDshIntegrationTests
                    """{"type":"text","text":"answer"}""",
                    """{"type":"final","text":"answer"}""",
                    """{"type":"status","phase":"turn_end"}"""];
-            await File.WriteAllLinesAsync(executable,
-                ["@echo off", $"echo %* > \"{arguments}\"", "echo npm fixture noise",
-                 .. events.Select(value => "echo " + value), "exit /b 0"]);
+            await WriteFixtureAsync(executable, arguments, ["npm fixture noise", .. events], null, 0);
 
             var manager = new PersistentSessionManager("", "", new AppDataLayout(Path.Combine(root, "data")),
                 codexExecutablePath: executable, dshExecutablePath: executable);
@@ -84,7 +102,7 @@ internal static class CodexDshIntegrationTests
                     backend + " 次轮携带原后端会话 ID");
             }
 
-            await File.WriteAllLinesAsync(executable, ["@echo off", "echo fixture failure 1>&2", "exit /b 17"]);
+            await WriteFixtureAsync(executable, null, [], "fixture failure", 17);
             await using var failed = await manager.CreateAsync(root, backend: backend);
             var terminal = new TaskCompletionSource<SessionOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
             failed.Chat.Event += (_, value) =>

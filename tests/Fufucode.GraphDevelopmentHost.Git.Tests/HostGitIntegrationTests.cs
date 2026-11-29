@@ -8,9 +8,10 @@ using Fufucode.Plugins.AutoDev.Graph;
 
 var root = Path.Combine(Environment.GetEnvironmentVariable("FUFUCODE_GIT_TEST_ROOT") ?? Path.Combine(AppContext.BaseDirectory, "evidence"), "host-" + Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(root);
-var dotnet = Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? (OperatingSystem.IsWindows()
-    ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "dotnet", "dotnet.exe")
-    : "/usr/bin/dotnet");
+// The host that runs this test: <dotnet root>/shared/Microsoft.NETCore.App/<version>/ is the runtime directory.
+var dotnet = Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? Path.Combine(
+    Path.GetFullPath(Path.Combine(Path.GetDirectoryName(typeof(object).Assembly.Location)!, "..", "..", "..")),
+    OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet");
 int assertions = 0;
 void Check(bool condition, string name) { if (!condition) throw new Exception(name); assertions++; Console.WriteLine("PASS " + name); }
 async Task Reject(Func<Task> work, string name)

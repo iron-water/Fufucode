@@ -12,7 +12,8 @@ internal static class ClaudeSessionTests
 {
     public static async Task RunAsync(Checks checks, string root)
     {
-        var dotnet = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "dotnet", "dotnet.exe");
+        // The host that runs this test: <dotnet root>/shared/Microsoft.NETCore.App/<version>/ is the runtime directory.
+        var dotnet = Path.Combine(Path.GetFullPath(Path.Combine(Path.GetDirectoryName(typeof(object).Assembly.Location)!, "..", "..", "..")), OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet");
         var config = typeof(ClaudeSessionTests).Assembly.GetCustomAttribute<AssemblyConfigurationAttribute>()?.Configuration ?? "Debug";
         var fake = Path.Combine(root, "tests/Fufucode.FakeClaude/bin", config, "net10.0/Fufucode.FakeClaude.dll");
         checks.Check(File.Exists(fake), "假 CLI 夹具已构建");

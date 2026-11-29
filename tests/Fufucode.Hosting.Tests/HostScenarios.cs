@@ -417,6 +417,7 @@ internal static class HostScenarios
         }
         var journaled = await AwaitIdentity(runs, "run-mid");
         var writer = journaled.WriterPid!.Value;
+        await AwaitStarted(scenario.WriterCounter, writer);
         var supervisor = host.Id; // captured before the kill, so identity stays readable afterwards
         Check(self.Probe(writer).Liveness == ProcessLiveness.Alive,
             "midrun: a real harness writer is in flight when the host dies");

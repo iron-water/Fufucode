@@ -11,7 +11,7 @@ using Microsoft.Data.Sqlite;
 // All executors in this program are TEST-ONLY fakes. No provider, model, CLI backend or network is invoked.
 internal static class Program
 {
-    private static readonly string Sandbox = Path.Combine("C:/tmp/work/2026-11-08-autodev-core", "domain-data", Guid.NewGuid().ToString("N"));
+    private static readonly string Sandbox = Path.Combine((Environment.GetEnvironmentVariable("FUFUCODE_TEST_ROOT") is { Length: > 0 } testRoot ? testRoot : OperatingSystem.IsWindows() ? "C:/tmp/work/2026-11-08-autodev-core" : Path.GetTempPath()), "domain-data", Guid.NewGuid().ToString("N"));
     private static int _passed;
     public static async Task<int> Main(string[] args)
     {

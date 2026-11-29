@@ -37,12 +37,17 @@ void SetAge(string path, int days) => File.SetLastWriteTimeUtc(path, DateTime.Ut
 
 string HashFile(string path) => Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path)));
 
-/// <summary>用 mklink /J 建立 junction（Windows 上不需要额外权限；符号链接才需要）。</summary>
+/// <summary>用 mklink /J 建立 junction（Windows 上不需要额外权限；符号链接才需要）。其他平台建目录符号链接。</summary>
 bool MakeJunction(string linkPath, string targetPath)
 {
     try
     {
         Directory.CreateDirectory(Path.GetDirectoryName(linkPath)!);
+        if (!OperatingSystem.IsWindows())
+        {
+            Directory.CreateSymbolicLink(linkPath, targetPath);
+            return Directory.Exists(linkPath);
+        }
         var start = new ProcessStartInfo("cmd.exe", $"/c mklink /J \"{linkPath}\" \"{targetPath}\"")
         {
             RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true,
@@ -200,29 +205,34 @@ try
         "配置与数据库文件保持不变：" + DescribeDiff(settingsBefore, settingsAfter));
 
     // ── D. 活跃文件失败不损坏其余数据 ────────────────────────────────────
-    var locked = NewFile(Path.Combine(appRoot, "webview", "EBWebView", "GrShaderCache", "locked.bin"), 500);
-    NewFile(Path.Combine(appRoot, "webview", "EBWebView", "GrShaderCache", "free.bin"), 1000);
-    var secondCacheFile = NewFile(Path.Combine(appRoot, "webview", "EBWebView", "Default", "Cache", "new2.bin"), 2000);
-    var lockStream = new FileStream(locked, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
-    try
+    // 只有 Windows 会因进程占用而拒绝删除；Linux 上 unlink 不受打开的句柄影响。
+    if (!OperatingSystem.IsWindows()) Console.WriteLine("SKIP D 占用文件清理失败：仅 Windows");
+    else
     {
-        var lockedPreview = await cleaner.BuildPreviewAsync(StorageCleaner.DefaultScopes);
-        var lockedResult = await cleaner.CleanAsync(lockedPreview);
-        Check(lockedResult.Completed, "有占用文件时清理仍然完成（不抛异常）");
-        Check(lockedResult.Failures.Any(failure => failure.Reason.Contains("占用")), "占用文件被记录为失败并给出原因");
-        Check(File.Exists(locked), "被占用的文件保留原样");
-        Check(File.Exists(locked) && new FileInfo(locked).Length == 500, "被占用文件内容未被截断或改写");
-        Check(!File.Exists(Path.Combine(appRoot, "webview", "EBWebView", "GrShaderCache", "free.bin")), "同一目录中未被占用的文件正常清理");
-        Check(!File.Exists(secondCacheFile), "另一个缓存目录中的文件正常清理");
-        Check(lockedResult.DeletedBytes == 3000, $"只统计真正删除的字节（{lockedResult.DeletedBytes}）");
-        Check(lockedResult.BytesAfter == lockedResult.BytesBefore - lockedResult.DeletedBytes, "前后占用差等于实际删除量");
-        Check(Directory.Exists(Path.Combine(appRoot, "webview", "EBWebView", "GrShaderCache")), "含占用文件的目录保留");
-        Check(Snapshot(protectedRoots).All(pair => protectedBefore.TryGetValue(pair.Key, out var size) && size == pair.Value)
-            && Snapshot(protectedRoots).Count == protectedBefore.Count, "占用失败未影响保护范围");
-    }
-    finally
-    {
-        lockStream.Dispose();
+        var locked = NewFile(Path.Combine(appRoot, "webview", "EBWebView", "GrShaderCache", "locked.bin"), 500);
+        NewFile(Path.Combine(appRoot, "webview", "EBWebView", "GrShaderCache", "free.bin"), 1000);
+        var secondCacheFile = NewFile(Path.Combine(appRoot, "webview", "EBWebView", "Default", "Cache", "new2.bin"), 2000);
+        var lockStream = new FileStream(locked, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        try
+        {
+            var lockedPreview = await cleaner.BuildPreviewAsync(StorageCleaner.DefaultScopes);
+            var lockedResult = await cleaner.CleanAsync(lockedPreview);
+            Check(lockedResult.Completed, "有占用文件时清理仍然完成（不抛异常）");
+            Check(lockedResult.Failures.Any(failure => failure.Reason.Contains("占用")), "占用文件被记录为失败并给出原因");
+            Check(File.Exists(locked), "被占用的文件保留原样");
+            Check(File.Exists(locked) && new FileInfo(locked).Length == 500, "被占用文件内容未被截断或改写");
+            Check(!File.Exists(Path.Combine(appRoot, "webview", "EBWebView", "GrShaderCache", "free.bin")), "同一目录中未被占用的文件正常清理");
+            Check(!File.Exists(secondCacheFile), "另一个缓存目录中的文件正常清理");
+            Check(lockedResult.DeletedBytes == 3000, $"只统计真正删除的字节（{lockedResult.DeletedBytes}）");
+            Check(lockedResult.BytesAfter == lockedResult.BytesBefore - lockedResult.DeletedBytes, "前后占用差等于实际删除量");
+            Check(Directory.Exists(Path.Combine(appRoot, "webview", "EBWebView", "GrShaderCache")), "含占用文件的目录保留");
+            Check(Snapshot(protectedRoots).All(pair => protectedBefore.TryGetValue(pair.Key, out var size) && size == pair.Value)
+                && Snapshot(protectedRoots).Count == protectedBefore.Count, "占用失败未影响保护范围");
+        }
+        finally
+        {
+            lockStream.Dispose();
+        }
     }
 
     // ── E. 浏览器登录/站点数据范围 ──────────────────────────────────────
@@ -717,7 +727,7 @@ try
     var folderOpened = string.Empty;
     using (var vm = new StorageManagerViewModel(pageCatalog, 14, path => folderOpened = path))
     {
-        Fufucode.App.Storage.Tests.UiSmoke.Run(vm, pageRoot, pageLinkMade ? pageLinkedCache : null, pageOutside, Check);
+        Fufucode.App.Storage.Tests.UiSmoke.Run(vm, pageRoot, pageLinkMade ? pageLinkedCache : null, pageLinkMade ? pageOutside : null, Check);
     }
     Check(folderOpened.Length == 0 || folderOpened.StartsWith(pageRoot, StringComparison.OrdinalIgnoreCase),
         "页面打开目录回调指向真实路径");

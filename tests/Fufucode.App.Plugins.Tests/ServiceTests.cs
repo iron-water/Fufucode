@@ -462,29 +462,34 @@ internal static class ServiceTests
             "显式移除后只剩未请求的 v2");
 
         // ── 15. 返工反例 E3-REMOVE-FAILURE-1：删除失败如实报告并保目录状态 ──
-        var lockRemoveHost = new FakeHost();
-        var lockRemove = new LocalPluginService(new AppDataLayout(Path.Combine(root, "appdata-rmfail")),
-            lockRemoveHost);
-        var lr1 = await lockRemove.ImportAsync(new LocalPluginImportRequest(
-            PluginFixture.Create(root, "lr v1", "gamma", "gamma", "1.0")));
-        var lockedEntry = Path.Combine(lockRemove.Root, "gamma", lr1.DirectoryName, "index.js");
-        using (var held = new FileStream(lockedEntry, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        // 只有 Windows 会因进程占用而拒绝删除；Linux 上 unlink 不受打开的句柄影响。
+        if (!OperatingSystem.IsWindows()) Console.WriteLine("SKIP 15 真实文件锁移除失败：仅 Windows");
+        else
         {
-            var lockedRemoval = await lockRemove.RemoveVersionAsync("gamma", lr1.VersionId);
-            check(!lockedRemoval.Success, "真实文件锁：移除必须报告失败而不是成功");
-            check(lockedRemoval.Message.Contains("保留") && lockedRemoval.Message.Contains("可重试"),
-                "移除失败给出可恢复说明，不吞异常");
-            var lockedList = await lockRemove.ListAsync();
-            check(lockedList.Items.Count == 1 && lockedList.Items[0].Versions.Any(v => v.VersionId == lr1.VersionId),
-                "移除失败后目录记录仍保留该版本（未写成已移除）");
-            check(File.Exists(lockedEntry), "移除失败后文件仍在");
-            check(lockedList.Items[0].LoadError?.Contains("移除失败") == true,
-                "移除失败保留诊断线索");
+            var lockRemoveHost = new FakeHost();
+            var lockRemove = new LocalPluginService(new AppDataLayout(Path.Combine(root, "appdata-rmfail")),
+                lockRemoveHost);
+            var lr1 = await lockRemove.ImportAsync(new LocalPluginImportRequest(
+                PluginFixture.Create(root, "lr v1", "gamma", "gamma", "1.0")));
+            var lockedEntry = Path.Combine(lockRemove.Root, "gamma", lr1.DirectoryName, "index.js");
+            using (var held = new FileStream(lockedEntry, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                var lockedRemoval = await lockRemove.RemoveVersionAsync("gamma", lr1.VersionId);
+                check(!lockedRemoval.Success, "真实文件锁：移除必须报告失败而不是成功");
+                check(lockedRemoval.Message.Contains("保留") && lockedRemoval.Message.Contains("可重试"),
+                    "移除失败给出可恢复说明，不吞异常");
+                var lockedList = await lockRemove.ListAsync();
+                check(lockedList.Items.Count == 1 && lockedList.Items[0].Versions.Any(v => v.VersionId == lr1.VersionId),
+                    "移除失败后目录记录仍保留该版本（未写成已移除）");
+                check(File.Exists(lockedEntry), "移除失败后文件仍在");
+                check(lockedList.Items[0].LoadError?.Contains("移除失败") == true,
+                    "移除失败保留诊断线索");
+            }
+            var retryRemoval = await lockRemove.RemoveVersionAsync("gamma", lr1.VersionId);
+            check(retryRemoval.Success, "释放锁后重试移除可收敛");
+            var retryList = await lockRemove.ListAsync();
+            check(retryList.Items.Count == 0, "收敛后记录与副本都已移除");
         }
-        var retryRemoval = await lockRemove.RemoveVersionAsync("gamma", lr1.VersionId);
-        check(retryRemoval.Success, "释放锁后重试移除可收敛");
-        var retryList = await lockRemove.ListAsync();
-        check(retryList.Items.Count == 0, "收敛后记录与副本都已移除");
 
         // ── 15b. 目录状态提交失败：如实报告且重试可收敛 ──
         var commitHost = new FakeHost();

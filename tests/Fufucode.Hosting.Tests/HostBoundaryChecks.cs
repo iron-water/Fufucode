@@ -10,9 +10,11 @@ internal static class HostBoundaryChecks
     public static async Task Run(string root)
     {
         var directory = Path.Combine(root, "boundaries"); Directory.CreateDirectory(directory);
-        using var child = Fixture.Launch("--child", "hold", Path.Combine(directory, "child.log"), "unused", "30");
+        // hold <counter> <seconds>: an extra argument here made the child exit on int.Parse at once.
+        using var child = Fixture.Launch("--child", "hold", Path.Combine(directory, "child.log"), "30");
         try
         {
+            await Fixture.AwaitStarted(Path.Combine(directory, "child.log"), child.Id);
             var start = new DateTimeOffset(child.StartTime.ToUniversalTime());
             Check(ProcessTree.Children(Environment.ProcessId).Contains(child.Id), "birth boundary uses an actual held child in the OS process tree");
             Check(!ProcessTree.ChildrenOfWriter(Environment.ProcessId, start.AddMinutes(1).ToUnixTimeMilliseconds(),

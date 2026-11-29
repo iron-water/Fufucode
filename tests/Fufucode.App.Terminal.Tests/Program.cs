@@ -890,7 +890,10 @@ internal static partial class Program
 
         public void Ready()
         {
-            for (var index = 0; index < 6; index++)
+            // Wait by wall clock, not by sleep count: the dock debounces resizes for 80 ms, and
+            // Sleep(10) lasts ~15.6 ms on Windows but ~10 ms on Linux, where six of them fell short.
+            var until = System.Diagnostics.Stopwatch.GetTimestamp() + System.Diagnostics.Stopwatch.Frequency / 8;
+            for (var index = 0; index < 6 || System.Diagnostics.Stopwatch.GetTimestamp() < until; index++)
             {
                 Dispatcher.UIThread.RunJobs();
                 Window.UpdateLayout();

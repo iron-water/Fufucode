@@ -78,7 +78,9 @@ internal static class Fixture
     /// <summary>Launch a writer child that outlives its own parent process.</summary>
     public static (int Pid, long StartUtc) ExitSpawner(Scenario scenario, string pidFile,
         string seconds) =>
-        ExitIdentity("--child", "spawn", scenario.WriterCounter, pidFile, seconds,
+        // Started inside the worktree, as a real writer is; its child inherits that directory.
+        // Windows finds the orphan by its recorded creator pid, Linux by that working directory.
+        ExitIdentityIn(scenario.Worktree, "--child", "spawn", scenario.WriterCounter, pidFile, seconds,
             Path.Combine(scenario.State, "survivor-child.log"));
 
     /// <summary>Where the running host publishes its loopback port; deleted on a clean stop.</summary>
@@ -243,12 +245,15 @@ internal static class Fixture
         return c;
     }
 
-    public static Process Launch(params string[] args)
+    public static Process Launch(params string[] args) => LaunchIn(null, args);
+
+    public static Process LaunchIn(string? workingDirectory, params string[] args)
     {
         var start = new ProcessStartInfo(Environment.ProcessPath!)
         {
             UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true,
-            RedirectStandardError = true, RedirectStandardInput = true
+            RedirectStandardError = true, RedirectStandardInput = true,
+            WorkingDirectory = workingDirectory ?? ""
         };
         foreach (var arg in args) start.ArgumentList.Add(arg);
         var process = Process.Start(start) ?? throw new InvalidOperationException("child failed");
@@ -256,9 +261,11 @@ internal static class Fixture
         return process;
     }
 
-    public static (int Pid, long StartUtc) ExitIdentity(params string[] args)
+    public static (int Pid, long StartUtc) ExitIdentity(params string[] args) => ExitIdentityIn(null, args);
+
+    public static (int Pid, long StartUtc) ExitIdentityIn(string? workingDirectory, params string[] args)
     {
-        using var process = Launch(args);
+        using var process = LaunchIn(workingDirectory, args);
         var start = new DateTimeOffset(process.StartTime.ToUniversalTime(), TimeSpan.Zero);
         if (!process.WaitForExit(120_000)) throw new InvalidOperationException("fixture child hung.");
         return (process.Id, start.ToUnixTimeMilliseconds());
@@ -286,4 +293,20 @@ internal static class Fixture
 
     public static int StartCount(string counter) =>
         File.Exists(counter) ? File.ReadAllLines(counter).Length : 0;
+
+    /// <summary>
+    /// A journaled pid exists as soon as the process is spawned, before its runtime has run any code.
+    /// Wait for the child's own start record, so a kill right afterwards cannot erase that evidence
+    /// (slower runtime startup on Linux, or a loaded machine, would otherwise lose it).
+    /// </summary>
+    public static async Task AwaitStarted(string counter, int pid, int timeoutMs = 30_000)
+    {
+        var line = "started " + pid;
+        var deadline = Environment.TickCount64 + timeoutMs;
+        while (!(File.Exists(counter) && File.ReadAllLines(counter).Contains(line)))
+        {
+            if (Environment.TickCount64 > deadline) throw new TimeoutException("Child " + pid + " never recorded its start.");
+            await Task.Delay(20);
+        }
+    }
 }

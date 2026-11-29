@@ -322,17 +322,29 @@ internal static class PluginCapabilityTests
                      active.Contains(ComputerUsePlugin.KeyboardTool),
             "安装后截图/鼠标/键盘工具全部注册");
 
-        // 截图经可注入替身执行：验证参数解析、真实落盘与尺寸回填。
-        var shot = await registry.DispatchAsync(new PureToolCall("s1", ComputerUsePlugin.ScreenshotTool,
-            "{\"deliveryMode\":\"foreground\"}"));
-        checks.Check(shot.Success && shot.Content.Contains("屏幕截图成功", StringComparison.Ordinal), "截图工具经替身成功执行");
-        var files = Directory.Exists(Path.Combine(root, "shots"))
-            ? Directory.GetFiles(Path.Combine(root, "shots"), "*.png") : Array.Empty<string>();
-        checks.Check(files.Length == 1, "截图按真实路径落盘到输出目录");
+        // Win32 后端只在 Windows 上可用；其他平台必须如实拒绝，即使注入了替身。
+        if (!OperatingSystem.IsWindows())
+        {
+            var refused = await registry.DispatchAsync(new PureToolCall("s1", ComputerUsePlugin.ScreenshotTool,
+                "{\"deliveryMode\":\"foreground\"}"));
+            checks.Check(!refused.Success && refused.Content.Contains("仅支持 Windows", StringComparison.Ordinal),
+                "非 Windows 平台的 Win32 截图如实报告不可用");
+            Console.WriteLine("SKIP Win32 截图/鼠标/键盘替身执行：仅 Windows");
+        }
+        else
+        {
+            // 截图经可注入替身执行：验证参数解析、真实落盘与尺寸回填。
+            var shot = await registry.DispatchAsync(new PureToolCall("s1", ComputerUsePlugin.ScreenshotTool,
+                "{\"deliveryMode\":\"foreground\"}"));
+            checks.Check(shot.Success && shot.Content.Contains("屏幕截图成功", StringComparison.Ordinal), "截图工具经替身成功执行");
+            var files = Directory.Exists(Path.Combine(root, "shots"))
+                ? Directory.GetFiles(Path.Combine(root, "shots"), "*.png") : Array.Empty<string>();
+            checks.Check(files.Length == 1, "截图按真实路径落盘到输出目录");
 
-        var region = await registry.DispatchAsync(new PureToolCall("s2", ComputerUsePlugin.ScreenshotTool,
-            "{\"left\":10,\"top\":20,\"width\":200,\"height\":100,\"deliveryMode\":\"foreground\"}"));
-        checks.Check(region.Success, "带区域的截图同样成功");
+            var region = await registry.DispatchAsync(new PureToolCall("s2", ComputerUsePlugin.ScreenshotTool,
+                "{\"left\":10,\"top\":20,\"width\":200,\"height\":100,\"deliveryMode\":\"foreground\"}"));
+            checks.Check(region.Success, "带区域的截图同样成功");
+        }
 
         // 参数校验：错误参数不得被当作成功。
         var bad = await registry.DispatchAsync(new PureToolCall("s3", ComputerUsePlugin.MouseTool, "{\"action\":\"move\"}"));
@@ -340,22 +352,25 @@ internal static class PluginCapabilityTests
             "缺少坐标的鼠标动作按参数错误拒绝");
 
         // 输入动作默认后台；没有窗口目标时按设计拒绝。替身验证走显式 foreground。
-        var click = await registry.DispatchAsync(new PureToolCall("s4", ComputerUsePlugin.MouseTool,
-            "{\"action\":\"click\",\"x\":12,\"y\":34,\"deliveryMode\":\"foreground\"}"));
-        checks.Check(click.Success, "合法鼠标点击执行成功");
+        if (OperatingSystem.IsWindows())
+        {
+            var click = await registry.DispatchAsync(new PureToolCall("s4", ComputerUsePlugin.MouseTool,
+                "{\"action\":\"click\",\"x\":12,\"y\":34,\"deliveryMode\":\"foreground\"}"));
+            checks.Check(click.Success, "合法鼠标点击执行成功");
 
-        var backgroundClick = await registry.DispatchAsync(new PureToolCall("s4b", ComputerUsePlugin.MouseTool,
-            "{\"action\":\"click\",\"x\":12,\"y\":34}"));
-        checks.Check(!backgroundClick.Success && backgroundClick.Content.Contains("后台鼠标动作需要", StringComparison.Ordinal),
-            "后台鼠标没有窗口目标时拒绝，不触碰真实鼠标");
+            var backgroundClick = await registry.DispatchAsync(new PureToolCall("s4b", ComputerUsePlugin.MouseTool,
+                "{\"action\":\"click\",\"x\":12,\"y\":34}"));
+            checks.Check(!backgroundClick.Success && backgroundClick.Content.Contains("后台鼠标动作需要", StringComparison.Ordinal),
+                "后台鼠标没有窗口目标时拒绝，不触碰真实鼠标");
 
-        var hotkey = await registry.DispatchAsync(new PureToolCall("s5", ComputerUsePlugin.KeyboardTool,
-            "{\"action\":\"hotkey\",\"keys\":[\"Ctrl\",\"S\"],\"deliveryMode\":\"foreground\"}"));
-        checks.Check(hotkey.Success, "组合键执行成功");
+            var hotkey = await registry.DispatchAsync(new PureToolCall("s5", ComputerUsePlugin.KeyboardTool,
+                "{\"action\":\"hotkey\",\"keys\":[\"Ctrl\",\"S\"],\"deliveryMode\":\"foreground\"}"));
+            checks.Check(hotkey.Success, "组合键执行成功");
 
-        var capabilities = await registry.DispatchAsync(new PureToolCall("s6", ComputerUsePlugin.CapabilitiesTool, "{}"));
-        checks.Check(capabilities.Success && capabilities.Content.Contains("后台", StringComparison.Ordinal),
-            "能力查询报告后台与前台通道");
+            var capabilities = await registry.DispatchAsync(new PureToolCall("s6", ComputerUsePlugin.CapabilitiesTool, "{}"));
+            checks.Check(capabilities.Success && capabilities.Content.Contains("后台", StringComparison.Ordinal),
+                "能力查询报告后台与前台通道");
+        }
 
         // 注入式后台后端：验证窗口身份和 deliveryMode 会沿调用链传递，
         // 不需要启动真实桌面或移动用户鼠标。

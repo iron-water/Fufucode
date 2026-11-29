@@ -155,6 +155,7 @@ var git = GitCliEvidence.Shared;
     // The journaled writer exits, but its own child keeps holding the worktree.
     var (deadPid, deadStart) = ExitSpawner(scenario, pidFile, "120");
     var survivorPid = int.Parse(File.ReadAllText(pidFile));
+    await AwaitStarted(Path.Combine(scenario.State, "survivor-child.log"), survivorPid);
     SeedRunning(scenario.Database, "run-orphan", "thread", scenario.Worktree);
     SetOwner(scenario.Database, "run-orphan", deadPid, deadStart, deadPid, deadStart, "Unknown");
     var head = new RunReconciler(store, runs, self, git, "host-A@1");
@@ -239,6 +240,7 @@ var git = GitCliEvidence.Shared;
     using (var supervisor = LaunchHost(scenario, "host-A@1", "run-crash", "hang:120"))
     {
         var journaled = await AwaitIdentity(executor.Runs, "run-crash");
+        await AwaitStarted(scenario.WriterCounter, journaled.WriterPid!.Value);
         Check(self.Probe(journaled.WriterPid!.Value).Liveness == ProcessLiveness.Alive,
             "crash: a real writer process is in flight");
         KillTree(supervisor.Id);
@@ -378,6 +380,7 @@ var git = GitCliEvidence.Shared;
     using (var inflight = LaunchHost(scenario, "host-A@1", "run-open", "hang:120"))
     {
         var openRun = await AwaitIdentity(executor.Runs, "run-open");
+        await AwaitStarted(scenario.WriterCounter, openRun.WriterPid!.Value);
         var whileRunning = await receiver.ReceiveAsync(Candidate("run-open", openRun.WorktreeHead!,
             "rev-o", "gate-o"));
         Check(!whileRunning.AcceptedForReview && whileRunning.Code == "not-terminal",
@@ -614,6 +617,7 @@ var git = GitCliEvidence.Shared;
     using (var supervisor = LaunchHost(scenario, "host-A@1", "run-u", "hang:120"))
     {
         var journaled = await AwaitIdentity(executor.Runs, "run-u");
+        await AwaitStarted(scenario.WriterCounter, journaled.WriterPid!.Value);
         Check(journaled.TaskId == "task", "unknown: an in-flight run already carries its task identity");
         var whileOpen = await receiver.ReceiveAsync(new DeliveryCandidate("run-u", "thread", "task-b",
             "part-b", journaled.WorktreeHead!, "{}", "rev-u", "evt-u", Now())
@@ -655,7 +659,7 @@ var git = GitCliEvidence.Shared;
     // task identity can never be certified as a delivery.
     using (var second = LaunchHost(scenario, "host-A@1", "run-u2", "hang:120"))
     {
-        await AwaitIdentity(executor.Runs, "run-u2");
+        await AwaitStarted(scenario.WriterCounter, (await AwaitIdentity(executor.Runs, "run-u2")).WriterPid!.Value);
         KillTree(second.Id);
     }
     await WaitFor(async () => (await reconciler.AuditAsync("run-u2")).Verdict ==

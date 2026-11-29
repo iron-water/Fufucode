@@ -176,11 +176,23 @@ try
 
     var upperScope = Scope("proj-alpha", dbPathA.ToUpperInvariant(), "authority-1");
     var mixedScope = Scope("proj-alpha", dbPathA.Replace(Path.DirectorySeparatorChar, '/'), "authority-1");
-    Check(upperScope.SameTargetAs(scopeA) && mixedScope.SameTargetAs(scopeA),
-        "Windows 同一路径的大小写/斜杠差异归同 scope");
-    Check(upperScope.ScopeHash == scopeA.ScopeHash && mixedScope.ScopeHash == scopeA.ScopeHash,
-        "大小写/斜杠差异映射到同一文件名");
-    Check(draftsB2.Load(upperScope).ValueOrThrow().Count == 1, "用大写路径重新打开仍拿到原草稿");
+    if (OperatingSystem.IsWindows())
+    {
+        Check(upperScope.SameTargetAs(scopeA) && mixedScope.SameTargetAs(scopeA),
+            "Windows 同一路径的大小写/斜杠差异归同 scope");
+        Check(upperScope.ScopeHash == scopeA.ScopeHash && mixedScope.ScopeHash == scopeA.ScopeHash,
+            "大小写/斜杠差异映射到同一文件名");
+        Check(draftsB2.Load(upperScope).ValueOrThrow().Count == 1, "用大写路径重新打开仍拿到原草稿");
+    }
+    else
+    {
+        // 大小写敏感的文件系统上，只差大小写的是另一个库文件。
+        Check(!upperScope.SameTargetAs(scopeA) && upperScope.ScopeHash != scopeA.ScopeHash,
+            "大小写敏感平台上只差大小写的路径是不同 scope");
+        Check(mixedScope.SameTargetAs(scopeA) && mixedScope.ScopeHash == scopeA.ScopeHash,
+            "同一路径的等价写法归同 scope");
+        Check(draftsB2.Load(upperScope).ValueOrThrow().Count == 0, "大小写不同的路径读不到原草稿");
+    }
 
     // ── D. 重复 ID 输入保真 ─────────────────────────────────────────────
     var scopeFileB = StoreFile(rootA, scopeA);
@@ -532,14 +544,17 @@ try
 
     // ── P. M 首轮审核四个 finding 的逐条反例（对齐 tmp/c5-persist-review/Program.cs 的真实形态）──
     // P1. C5-PERSIST-SCOPE-1：合法 Unicode 分隔符不得让两个不同 scope 元组撞同一个文件名。
-    var tupleA = Scope("a∤C:\\X", "C:\\Y", "z");
-    var tupleB = Scope("a", "C:\\X", "C:\\Y∤z");
+    // 库路径必须是当前平台的绝对路径；碰撞构造本身与平台无关。
+    var absX = OperatingSystem.IsWindows() ? "C:\\X" : "/X";
+    var absY = OperatingSystem.IsWindows() ? "C:\\Y" : "/Y";
+    var tupleA = Scope("a∤" + absX, absY, "z");
+    var tupleB = Scope("a", absX, absY + "∤z");
     Check(!tupleA.SameTargetAs(tupleB), "P1 两个不同 scope 元组不是同一目标");
     Check(tupleA.ScopeHash != tupleB.ScopeHash, "P1 不同元组的 ScopeHash/文件名不同（长度前缀编码，不按分隔符切分）");
     var rootP = Path.Combine(work, "root-p");
     var draftsP = new AutomationDraftStore(rootP);
     var journalP = new AutomationRequestJournal(rootP);
-    var scopeP = Scope("a∤C:\\X", "C:\\Y", "z");
+    var scopeP = Scope("a∤" + absX, absY, "z");
     Check(GatedSave(draftsP, scopeP, Draft("d-p1", "todo-1", contextJson, "ev-p1")).IsSuccess, "P1 前置：含 U+2224 的合法 projectKey 可写");
     Check(draftsP.Load(tupleB).ValueOrThrow().Count == 0, "P1 另一元组读到空：两者独立存储，文件名不再碰撞");
 
@@ -548,8 +563,10 @@ try
         AutomationPersistenceErrorCode.InvalidArgument, "P2 盘相对 C:relative.db 被拒绝");
     CheckCode(AutomationPersistenceScope.TryCreate("p", @"\relative.db", "owner"),
         AutomationPersistenceErrorCode.InvalidArgument, "P2 根相对 \relative.db 被拒绝");
-    CheckCode(AutomationPersistenceScope.TryCreate("p", "/relative.db", "owner"),
-        AutomationPersistenceErrorCode.InvalidArgument, "P2 根相对 /relative.db 被拒绝");
+    // Linux 上 /relative.db 是完整绝对路径，只有 Windows 才把它当作随当前盘漂移的根相对路径。
+    if (OperatingSystem.IsWindows())
+        CheckCode(AutomationPersistenceScope.TryCreate("p", "/relative.db", "owner"),
+            AutomationPersistenceErrorCode.InvalidArgument, "P2 根相对 /relative.db 被拒绝");
     var fullyQualified = Path.GetFullPath(Path.Combine(work, "wb-p2", "workbench.db"));
     Check(AutomationPersistenceScope.TryCreate("p", fullyQualified, "owner").IsSuccess, "P2 完整绝对路径仍被接受（没有误伤合法路径）");
     Check(Scope("p", fullyQualified, "owner").SameTargetAs(Scope("p", fullyQualified.Replace(Path.DirectorySeparatorChar, '/'), "owner")),
@@ -641,7 +658,7 @@ try
         "Q1 纯空白身份仍然拒绝（不是「带空格的身份」）");
     var longLimits = new AutomationPersistenceLimits { MaxIdentifierLength = 10 };
     // 这组用例只用一个 7 字符绝对路径（本模块不做磁盘访问），否则库路径本身就会先撞同一个上限。
-    var shortDb = @"C:\x.db";
+    var shortDb = OperatingSystem.IsWindows() ? @"C:\x.db" : "/x.db";
     CheckCode(AutomationPersistenceScope.TryCreate("0123456789X", shortDb, "authority", longLimits),
         AutomationPersistenceErrorCode.InvalidArgument, "Q1 projectKey 原始长度 11 > 10 明示拒绝（不因 Trim 侥幸通过）");
     Check(AutomationPersistenceScope.TryCreate("0123456789", shortDb, "authority", longLimits).IsSuccess

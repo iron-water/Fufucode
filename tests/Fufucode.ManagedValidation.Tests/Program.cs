@@ -98,8 +98,8 @@ foreach (var unsafePath in new[] { "../src", ".", "bin/**", "C:/source", "bin/..
     try { _ = new ManagedValidationPolicy([unsafePath]); throw new Exception("unsafe rule accepted"); }
     catch (ArgumentException) { Check(true, "unsafe policy path rejected " + unsafePath); }
 }
-var dotnet = Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? Path.Combine(
-    Environment.GetEnvironmentVariable("DOTNET_ROOT") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "dotnet"), "dotnet.exe");
+// The host that runs this test: <dotnet root>/shared/Microsoft.NETCore.App/<version>/ is the runtime directory.
+var dotnet = Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? Path.Combine(Path.GetFullPath(Path.Combine(Path.GetDirectoryName(typeof(object).Assembly.Location)!, "..", "..", "..")), OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet");
 ManagedValidationContract BuildContract(ManagedValidationPolicy policy) => new(Guid.NewGuid().ToString("N"), "ticket", "run", "acceptance-sha",
     buildTree, ManagedValidation.Fingerprint(buildTree, policy), Path.GetFullPath(dotnet), ["build", "Fixture.csproj", "--nologo", "-v:q"],
     TimeSpan.FromSeconds(90), "test-env", policy.Digest);

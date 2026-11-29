@@ -1,0 +1,51 @@
+name: Offline tests
+
+# 离线回归套件（scripts/test-offline.ps1）在 Linux 上的常驻检查：
+# 核心逻辑不得写回 Windows 专属依赖。平台专属能力（文件锁、Win32 截图、LayerFs）
+# 在测试内部显式 SKIP，并写进 results.json 的 SkippedChecks。
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: offline-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      # 若干夹具会建临时 Git 仓库并提交。
+      - name: Configure Git identity
+        run: |
+          git config --global user.name 'offline-tests'
+          git config --global user.email 'offline-tests@example.invalid'
+
+      - name: Run offline suites
+        shell: pwsh
+        run: pwsh -NoProfile -File scripts/test-offline.ps1 -OutputDirectory "$env:RUNNER_TEMP/offline-tests"
+
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: offline-tests-linux
+          path: ${{ runner.temp }}/offline-tests
+          retention-days: 7

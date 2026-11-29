@@ -9,7 +9,9 @@ var root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../
 BackendPluginLoader.RegisterRpcClientFactory(BackendId.Pi, spec => new PiRpcClientFactory(spec));
 var config = typeof(Program).Assembly.GetCustomAttribute<AssemblyConfigurationAttribute>()?.Configuration ?? "Debug";
 var fake = Path.Combine(root, "tests/Fufucode.FakePi/bin", config, "net10.0/Fufucode.FakePi.dll");
-var dotnet = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "dotnet/dotnet.exe");
+// The host that runs this test: <dotnet root>/shared/Microsoft.NETCore.App/<version>/ is the runtime directory.
+var dotnet = Path.Combine(Path.GetFullPath(Path.Combine(Path.GetDirectoryName(typeof(object).Assembly.Location)!, "..", "..", "..")),
+    OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet");
 var node = Path.Combine(root, "src/Fufucode.Plugins.Pi/runtime/node.exe");
 var cli = Path.Combine(root, "src/Fufucode.Plugins.Pi/runtime/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js");
 var isOffline = args.Contains("--offline") || Environment.GetEnvironmentVariable("FUFUCODE_OFFLINE_TEST") == "1";

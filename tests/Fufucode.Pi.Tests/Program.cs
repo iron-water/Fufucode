@@ -5,7 +5,8 @@ using Fufucode.Pi;
 var root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../"));
 var config = typeof(Program).Assembly.GetCustomAttribute<AssemblyConfigurationAttribute>()?.Configuration ?? "Debug";
 var fake = Path.Combine(root, "tests/Fufucode.FakePi/bin", config, "net10.0/Fufucode.FakePi.dll");
-var dotnet = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "dotnet/dotnet.exe");
+// The host that runs this test: <dotnet root>/shared/Microsoft.NETCore.App/<version>/ is the runtime directory.
+var dotnet = Path.Combine(Path.GetFullPath(Path.Combine(Path.GetDirectoryName(typeof(object).Assembly.Location)!, "..", "..", "..")), OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet");
 var isOffline = args.Contains("--offline") || Environment.GetEnvironmentVariable("FUFUCODE_OFFLINE_TEST") == "1";
 // 统一工具链模型：系统已有 Pi 时用系统安装，没有才用插件随包的 runtime/。
 var systemNode = Environment.GetEnvironmentVariable("FUFUCODE_PI_NODE")

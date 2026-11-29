@@ -37,7 +37,8 @@ internal static class ChildRunner
         BatchHarnessAdapters.Register();
         var role = args[1];
         var counter = args[2];
-        File.AppendAllText(counter, "started\n");
+        // One line per start; the pid lets a scenario wait for this exact child to be running.
+        File.AppendAllText(counter, "started " + Environment.ProcessId + "\n");
 
         switch (role)
         {

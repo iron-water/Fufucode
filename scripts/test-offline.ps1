@@ -1,6 +1,6 @@
 <#
 Runs the solution's executable regression suites without live model probes.
-Requires Windows, .NET 10 and Git. Logs include explicit skipped probe projects.
+Runs on Windows and Linux; requires .NET 10 and Git. Logs include explicit skipped probe projects.
 Examples: pwsh scripts/test-offline.ps1
           pwsh scripts/test-offline.ps1 -NoBuild -Suite Fufucode.Security.Tests
 #>
@@ -14,7 +14,6 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-if (!$IsWindows) { throw 'The process fixtures currently require Windows apphosts.' }
 if (!$OutputDirectory) {
     $OutputDirectory = Join-Path $root ('tmp/offline-tests-' + [guid]::NewGuid().ToString('N'))
 }
@@ -26,6 +25,9 @@ $excluded = @{
     'Fufucode.FakePi' = 'Child-process fixture, not a test entrypoint.'
     'Fufucode.FakeClaude' = 'Child-process fixture, not a test entrypoint.'
     'Fufucode.App.Graph.Integration.Tests' = 'Live model/project integration requires explicit opt-in.'
+}
+if (!$IsWindows) {
+    $excluded['Fufucode.LayerFs.Tests'] = 'LayerFs is a Windows + WSL2 plugin.'
 }
 $known = @($projects | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_) })
 foreach ($name in $Suite) {
@@ -47,7 +49,7 @@ foreach ($project in $projects) {
     [xml]$definition = Get-Content -LiteralPath $project -Raw
     $assembly = @($definition.Project.PropertyGroup.AssemblyName | Where-Object { $_ }) | Select-Object -First 1
     if (!$assembly) { $assembly = $name }
-    $exe = Join-Path (Split-Path $project) "bin/$Configuration/net10.0/$assembly.exe"
+    $exe = Join-Path (Split-Path $project) "bin/$Configuration/net10.0/$assembly$(if ($IsWindows) { '.exe' })"
     $log = Join-Path $output "$name.log"
     $status = 'Failed'
     $exitCode = $null

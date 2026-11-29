@@ -515,13 +515,16 @@ internal static class ImageRenderTests
         return output;
     }
 
+    // 2×2 red/green/green/red. LZW (min code size 2): clear, 0, 1, 1, 0, EOI; the code width
+    // grows from 3 to 4 bits once the table reaches 8 entries. A truncated stream decodes only
+    // through Windows WIC, so this must stay complete for Skia on every platform.
     private static byte[] MakeMinimalGif() =>
     [
         (byte)'G', (byte)'I', (byte)'F', (byte)'8', (byte)'9', (byte)'a',
         2, 0, 2, 0, 0x80, 0, 0,
         255, 0, 0, 0, 255, 0,
         0x2c, 0, 0, 0, 0, 2, 0, 2, 0, 0,
-        2, 2, 0x44, 0x01, 0, 0x3b
+        2, 3, 0x44, 0x02, 0x05, 0, 0x3b
     ];
 
     private static byte[] MakeBmp24(int w, int h)
