@@ -88,6 +88,7 @@ public sealed partial class GraphProjectService
                     var pending = organization.Messages.Count(m => m.Content.HumanRecipient && m.IsOpenRequest);
                     state += "\nHuman attention items already open: " + pending + ". Send only actionable questions, core changes, blockers and product acceptance through graph_send with humanRecipient=true. Keep ordinary progress internal.";
                 }
+                state += MailDigest(context, c, tx, organization, responsibility.Id);
                 request = new GraphRunRequest(runId, ticketId, context.HostId, context.Path, $"""
                     Work on ticket {ticketId} in project {context.HostId}. Run identity: {runId}.
                     Allowed paths: {Serialize(snapshot.Brief.Brief.AllowedPaths)}

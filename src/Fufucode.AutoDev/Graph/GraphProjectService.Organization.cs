@@ -207,7 +207,15 @@ public sealed partial class GraphProjectService
             return state with { Dependencies = edges.ToArray() };
         }, true);
 
-    public GraphOrganizationSnapshot SendOrganizationMessage(string commandId, GraphMessageDraft message, GraphExecutionIdentity? hostIdentity = null) =>
+    public GraphOrganizationSnapshot SendOrganizationMessage(string commandId, GraphMessageDraft message, GraphExecutionIdentity? hostIdentity = null)
+    {
+        var result = StoreOrganizationMessage(commandId, message, hostIdentity);
+        // Requests and replies are the only correspondence that can become a lead event; storage stays first.
+        if (IsWakeCandidate(message)) SignalOrganizationMail(commandId);
+        return result;
+    }
+
+    private GraphOrganizationSnapshot StoreOrganizationMessage(string commandId, GraphMessageDraft message, GraphExecutionIdentity? hostIdentity) =>
         OrganizationChange(commandId, message, hostIdentity, (state, actor) =>
         {
             Required(message.Kind, nameof(message.Kind)); Required(message.Text, nameof(message.Text));
@@ -267,9 +275,14 @@ public sealed partial class GraphProjectService
     }
 
     public GraphOrganizationSnapshot ResolveOrganizationRequest(string commandId, string messageId, GraphRequestStatus status,
-        string reason, GraphExecutionIdentity? hostIdentity = null) =>
-        OrganizationChange(commandId, new { messageId, status, reason }, hostIdentity, (state, actor) =>
+        string reason, GraphExecutionIdentity? hostIdentity = null)
+    {
+        var result = OrganizationChange(commandId, new { messageId, status, reason }, hostIdentity, (state, actor) =>
             ResolveOrganizationRequestCore(state, state.Messages.Single(m => m.Id == messageId), actor, hostIdentity, status, reason));
+        // A recipient's answer can settle what a waiting lead asked; a sender's own cancellation cannot.
+        if (status != GraphRequestStatus.Cancelled) SignalOrganizationMail(commandId);
+        return result;
+    }
 
     private GraphOrganizationSnapshot ResolveOrganizationRequestCore(GraphOrganizationSnapshot state, GraphOrganizationMessage message,
         string actor, GraphExecutionIdentity? identity, GraphRequestStatus status, string reason)

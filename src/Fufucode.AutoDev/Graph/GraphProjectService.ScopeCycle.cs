@@ -42,6 +42,12 @@ public sealed partial class GraphProjectService
                     ("$p", context.AuthorityId), ("$recipient", lead.Id), ("$key", "run:" + run.Id), ("$ticket", ticket.Id),
                     ("$payload", Serialize(new { run.Id, run.Status, run.Detail })));
             }
+            var scopeLeads = organization.Responsibilities.Where(r => r.Role == GraphExecutionRole.ScopeLead).Select(r => r.Id).ToHashSet(StringComparer.Ordinal);
+            foreach (var wake in MailWakeEvents(organization).Where(w => scopeLeads.Contains(w.RecipientId)))
+                Execute(c, tx, "INSERT OR IGNORE INTO graph_scope_cycle_events VALUES($p,$recipient,$key,$ticket,$payload,NULL)",
+                    ("$p", context.AuthorityId), ("$recipient", wake.RecipientId), ("$key", wake.Key),
+                    ("$ticket", wake.Message.Content.TicketId ?? ""), ("$payload", Serialize(MailFact(wake))));
+            var stillOpen = organization.Messages.Where(m => m.IsOpenRequest).Select(m => "request:" + m.Id).ToHashSet(StringComparer.Ordinal);
             if (!options.Enabled || !options.AutoAdvance || authority.Brief.Brief.Autonomy != RebirthAutonomy.WithinMandate ||
                 RemainingExecutionBudget() <= TimeSpan.Zero) return true;
             var pending = Query(c, tx, "SELECT recipient_id,event_key,source_ticket,payload FROM graph_scope_cycle_events WHERE project_id=$p AND coordination_ticket IS NULL",
@@ -51,10 +57,13 @@ public sealed partial class GraphProjectService
                 var lead = organization.Responsibilities.SingleOrDefault(r => r.Id == lane.Key && r.Role == GraphExecutionRole.ScopeLead);
                 if (lead is null || authority.Tickets.Any(t => t.Route == "scope-planning" && t.Owner == lead.Id && t.Status is RebirthTicketStatus.Active or RebirthTicketStatus.Authorized or RebirthTicketStatus.Proposed)) continue;
                 // Unknown effects require deterministic/human reconciliation, not a new speculative executor run.
-                var actionable = lane.Where(e => !authority.Runs.Any(r => "run:" + r.Id == e.Key && r.Status == RebirthRunStatus.Unknown)).ToArray();
+                // A Request answered or cancelled before its lead ran is no longer work for that lead.
+                var actionable = lane.Where(e => !authority.Runs.Any(r => "run:" + r.Id == e.Key && r.Status == RebirthRunStatus.Unknown)
+                    && (!e.Key.StartsWith("request:", StringComparison.Ordinal) || stillOpen.Contains(e.Key))).ToArray();
                 if (actionable.Length == 0) continue;
                 var plan = context.Kernel.CreateTicket(CommandId(), context.AuthorityId, "Review local blocking work",
-                    "Review these scoped, persisted failures and decide the necessary local repair or replan. Delegate ordinary implementation repair to an Executor; preserve original acceptance and unknown effects. Events: " + Serialize(actionable),
+                    "Review these scoped, persisted failures and addressed requests or replies, and decide the necessary local repair, answer or replan. Delegate ordinary implementation repair to an Executor; resolve answered requests; preserve original acceptance and unknown effects. Events: " +
+                        Serialize(actionable.Select(e => new { key = e.Key, sourceTicket = e.Ticket, payload = System.Text.Json.Nodes.JsonNode.Parse(e.Payload) })),
                     ["Record a scoped response to the exact blocking event batch without replaying unknown effects."], "scope-planning", lead.Id, Now());
                 planned = true;
                 foreach (var module in lead.ModuleIds)

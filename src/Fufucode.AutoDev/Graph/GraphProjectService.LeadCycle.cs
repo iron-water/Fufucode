@@ -13,8 +13,8 @@ public sealed partial class GraphProjectService
     public LeadCycleResult SignalProjectLead(string projectPath, string reason, string sourceId)
     {
         Required(sourceId, nameof(sourceId));
-        if (reason is not ("run-terminal" or "human-message" or "lead-idle" or "autonomy-resumed"))
-            throw new ArgumentException("Only terminal, human-message, lead-idle and resume hints are supported.", nameof(reason));
+        if (reason is not ("run-terminal" or "human-message" or "lead-idle" or "autonomy-resumed" or "organization-mail"))
+            throw new ArgumentException("Only terminal, human-message, lead-idle, resume and organization-mail hints are supported.", nameof(reason));
         return ReconcileLeadCycle(projectPath);
     }
 
@@ -79,6 +79,10 @@ public sealed partial class GraphProjectService
             foreach (var input in authority.Inputs.Where(input => input.Actor == "human" &&
                 (input.TicketId is null || authority.Tickets.Any(t => t.Id == input.TicketId && t.Route is "project-planning" or "project-work"))))
                 Observe("human-input:" + input.Id, input);
+            // Addressed Requests to the lead, and replies settling the lead's own Requests. Keys are durable,
+            // so a still-open Request is observed once and never re-excites a completed plan.
+            foreach (var wake in MailWakeEvents(organization).Where(w => w.RecipientId == lead.Id))
+                Observe(wake.Key, MailFact(wake));
             var observed = Convert.ToInt64(Scalar(c, tx,
                 "SELECT COALESCE(MAX(sequence),0) FROM graph_lead_cycle_events WHERE project_id=$p", ("$p", context.AuthorityId)));
             var planned = Convert.ToInt64(Scalar(c, tx,

@@ -132,6 +132,7 @@ using (var legacy = new GraphProjectService(data, new NeverExecutor()))
     Check(legacy.SendOrganizationMessage("send", original).Messages.Length == 11, "pre-upgrade command hash replay compatible");
 }
 await ToolBoundaryTests.Run(root);
+await MailWakeTests.Run(root);
 Console.WriteLine("PASS organization communication; zero model calls; sandbox " + root);
 sealed class NeverExecutor : IGraphRunExecutor
 {
