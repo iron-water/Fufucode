@@ -73,8 +73,9 @@ public static class ProcessTree
             if (!int.TryParse(entry.AsSpan(entry.LastIndexOf('/') + 1), out var pid)) continue;
             try
             {
-                var cwd = new DirectoryInfo(File.ReadAllText(Path.Combine(entry, "cwd")));
-                var full = Path.TrimEndingDirectorySeparator(cwd.FullName);
+                // /proc/<pid>/cwd is a symlink to a directory: read the link, not its contents.
+                if (new DirectoryInfo(Path.Combine(entry, "cwd")).LinkTarget is not { Length: > 0 } cwd) continue;
+                var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(cwd));
                 if (string.Equals(full, target, StringComparison.Ordinal) ||
                     full.StartsWith(target + Path.DirectorySeparatorChar, StringComparison.Ordinal))
                     result.Add(pid);
@@ -95,10 +96,11 @@ public static class ProcessTree
             if (!int.TryParse(entry.AsSpan(entry.LastIndexOf('/') + 1), out var pid)) continue;
             try
             {
-                // field 1 pid, field 2 comm (may contain spaces), field 4 ppid.
+                // field 1 pid, field 2 comm (may contain spaces), field 3 state, field 4 ppid:
+                // after "comm) " the tail starts at the state, so ppid is tail[1] (tail[2] is the pgrp).
                 var stat = File.ReadAllText(Path.Combine(entry, "stat"));
                 var tail = stat[(stat.LastIndexOf(')') + 2)..].Split(' ');
-                if (tail.Length >= 3 && int.TryParse(tail[2], out var ppid) && ppid == parentId)
+                if (tail.Length >= 2 && int.TryParse(tail[1], out var ppid) && ppid == parentId)
                     result.Add(pid);
             }
             catch (IOException) { /* process vanished between enumeration and read */ }
