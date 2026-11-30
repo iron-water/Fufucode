@@ -25,7 +25,7 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
         "Ctrl+U / Ctrl+K / Ctrl+W 删除至行首 / 行尾 / 前一词\n审批：F2 允许 · F3 / Esc 拒绝";
 
     private readonly (FuiInputHistoryStore? History, Composer Composer) _editor =
-        CreateEditor(settings?.Current ?? FuiSettings.Default, dataRoot);
+        CreateEditor(settings?.Current ?? FuiSettings.Default, dataRoot, session);
     private FuiInputHistoryStore? _inputHistory => _editor.History;
     private Composer _composer => _editor.Composer;
     private readonly FuiSettingsStore _settingsStore = settings ?? FuiSettingsStore.CreateEphemeral();
@@ -168,13 +168,16 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
         _draggingDivider);
     }
 
-    private static (FuiInputHistoryStore? History, Composer Composer) CreateEditor(FuiSettings settings, string? dataRoot)
+    private static (FuiInputHistoryStore? History, Composer Composer) CreateEditor(FuiSettings settings, string? dataRoot,
+        ITuiSession session)
     {
         var history = FuiInputHistoryStore.OpenOrNull(dataRoot);
         var composer = new Composer();
         composer.SetVimEnabled(settings.VimMode);
         if (history is not null)
             composer.LoadInitialHistory(history.Recent());
+        if (session is IFuiSessionSyncSession sync && sync.LoadPersistedDraft() is { Length: > 0 } draft)
+            composer.Replace(draft, draft.Length);
         return (history, composer);
     }
 
@@ -217,6 +220,8 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
             _shellDockDirty = false;
             Dirty = true;
         }
+        if (!_busy && _job is null)
+            (_active as IFuiSessionSyncSession)?.PollExternalChanges();
         // Bound each batch so an always-ready token producer cannot starve keys or resize.
         for (var n = 0; n < 2048 && _active.Events.TryRead(out var ev); n++)
         {
@@ -279,6 +284,9 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
                     NotifyTurn(turn);
                     MaybeStartAutoTitle(turn);
                     break;
+                case TuiEvent.HistorySynced synced:
+                    ApplySyncedHistory(synced);
+                    break;
             }
         }
         if (_deltas.Count != 0)
@@ -297,6 +305,21 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
         ObserveAutoTitle();
         RefreshOpenTranscriptPanels();
         RefreshPendingCompletion();
+    }
+
+    private void ApplySyncedHistory(TuiEvent.HistorySynced synced)
+    {
+        if (_busy) return;
+        if (_scroll > 0) RequestScrollAnchor();
+        _lines.Clear();
+        _lineSources.Clear();
+        _indices.Clear();
+        _deltas.Clear();
+        _lines.AddRange(synced.Lines);
+        _lineSources.AddRange(synced.Sources);
+        _transcriptGeneration++;
+        _status = "已同步跨端更新";
+        Dirty = true;
     }
 
     private void Message(TuiEvent.Message m)
@@ -435,6 +458,11 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
         if (ctrl && !alt && !shift && key.Key == ConsoleKey.L && _picker is null)
         {
             HandleCtrlL();
+            return;
+        }
+        if (!ctrl && alt && !shift && key.Key == ConsoleKey.L && _picker is null)
+        {
+            HandleAltL();
             return;
         }
         if (!ctrl && alt && !shift && key.Key == ConsoleKey.R && _picker is null)
@@ -742,6 +770,18 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
             return;
         }
 
+        if (hit.Kind == MouseHitKind.SidebarCloseLeft && _sidePanelOpen)
+        {
+            _transcriptSelection = null;
+            CloseSidePanel(FuiSidePanelSide.Left);
+            return;
+        }
+        if (hit.Kind == MouseHitKind.SidebarCloseRight && _rightPanelOpen)
+        {
+            _transcriptSelection = null;
+            CloseSidePanel(FuiSidePanelSide.Right);
+            return;
+        }
         if (hit.Kind == MouseHitKind.SidebarDividerLeft && _sidePanelOpen)
         {
             _transcriptSelection = null;
@@ -1288,6 +1328,7 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         finally
         {
+            (_active as IFuiSessionSyncSession)?.SavePersistedDraft(_composer.Text);
             _busyPromptCts?.Dispose();
             _busyPromptCts = null;
             _job?.Lifetime.Dispose();

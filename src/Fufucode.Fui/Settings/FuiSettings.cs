@@ -74,7 +74,7 @@ internal static class FuiEnterProfiles
 
 internal sealed record FuiSettings
 {
-    internal const int CurrentVersion = 1;
+    internal const int CurrentVersion = 2;
 
     public int Version { get; init; } = CurrentVersion;
     private string _toolDetail = "collapsed";
@@ -148,11 +148,12 @@ internal sealed class FuiSettingsStore
         var path = System.IO.Path.Combine(root, RelativePath.Replace('/', System.IO.Path.DirectorySeparatorChar));
         var current = FuiSettings.Default;
         string? issue = null;
+        var migrated = false;
         if (File.Exists(path))
         {
             try
             {
-                current = Parse(File.ReadAllText(path));
+                current = Parse(File.ReadAllText(path), out migrated);
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or
                                           InvalidDataException or ArgumentException)
@@ -160,7 +161,21 @@ internal sealed class FuiSettingsStore
                 issue = $"设置文件损坏或不可读，已使用默认值：{path} · {error.GetBaseException().Message}";
             }
         }
-        return new(root, path, current, issue, persistent: true);
+        var store = new FuiSettingsStore(root, path, current, issue, persistent: true);
+        if (migrated)
+        {
+            // Persist migrated v2 settings once so legacy v1 "enterScheme": "send" does not keep
+            // overriding the new default while still honoring future explicit user switches back to "send".
+            try
+            {
+                var temp = path + ".tmp-" + Guid.NewGuid().ToString("N");
+                Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path)!);
+                File.WriteAllText(temp, Serialize(current));
+                store.Replace(temp);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        }
+        return store;
     }
 
     internal static FuiSettingsStore CreateEphemeral()
@@ -220,8 +235,9 @@ internal sealed class FuiSettingsStore
         }
     }
 
-    private static FuiSettings Parse(string json)
+    private static FuiSettings Parse(string json, out bool migrated)
     {
+        migrated = false;
         using var document = JsonDocument.Parse(json);
         var root = document.RootElement;
         if (root.ValueKind != JsonValueKind.Object) throw new InvalidDataException("设置根节点必须是 JSON 对象。");
@@ -241,6 +257,15 @@ internal sealed class FuiSettingsStore
         RequireOneOf(composerShape, "composerShape", FuiSettingCatalog.ComposerShapeValues);
         var enterScheme = ReadString(root, "enterScheme", FuiEnterProfiles.IdleNewlineId);
         RequireOneOf(enterScheme, "enterScheme", FuiEnterProfiles.Ids);
+        if (version < 2)
+        {
+            // v1 defaulted to "send" and auto-wrote it on any unrelated setting toggle (theme/sidebar).
+            // Upgrade v1 -> v2 to the new default (Enter newline, Ctrl+Enter submit/steer, Shift+Enter queue).
+            if (string.Equals(enterScheme, FuiEnterProfiles.IdleSendId, StringComparison.Ordinal))
+                enterScheme = FuiEnterProfiles.IdleNewlineId;
+            version = FuiSettings.CurrentVersion;
+            migrated = true;
+        }
         var toolDetail = root.TryGetProperty("toolDetail", out _)
             ? ReadString(root, "toolDetail", "collapsed")
             : ReadBool(root, "expandTools", false) ? "compact" : "collapsed";

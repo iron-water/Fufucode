@@ -2,6 +2,7 @@ using System.Threading.Channels;
 using Fufucode.App.Abstractions;
 using Fufucode.Core;
 using Fufucode.Core.Backend;
+using Fufucode.Core.Plugins;
 using SkiaSharp;
 
 namespace Fufucode.Fui.Tests;
@@ -19,6 +20,11 @@ internal static class FeedbackWaveTests
         OmpAnimationsDocksAndSlashParity();
         HardwareScrollRegionDiffSafety();
         await AsyncLiveSteerDetachesRunCommandAsync();
+        SidebarCloseButtonsAndAltLToggle();
+        EnterV1MigrationAndWin32ShortParams();
+        PromptParityAndImmutablePrefix();
+        await SharedSessionSyncTurnLockAndToolPairingAsync();
+        IncrementalMarkdownExactnessAndScrollPerf();
     }
 
     private static void EffortTiersAndAliases()
@@ -417,6 +423,253 @@ internal static class FeedbackWaveTests
         await bgCompleted.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Eq(0, session.BackgroundCommands.Count, "completed background command cleared from active list");
         Require(bgNotices.Any(n => n.Contains("后台已完成", StringComparison.Ordinal)), "background completion notice emitted");
+    }
+
+    private static void SidebarCloseButtonsAndAltLToggle()
+    {
+        var store = FuiSettingsStore.CreateEphemeral();
+        var ui = new TuiController(new WaveSession([new("user", "hello"), new("assistant", "world")]),
+            CancellationToken.None, settings: store);
+        var layout = new TerminalLayout();
+
+        // Alt+L opens left sidebar in 1 key; Alt+R opens right sidebar in 1 key.
+        ui.Key(new('l', ConsoleKey.L, false, true, false), 20, 40);
+        Require(ui.SidePanelOpen, "Alt+L should open left sidebar");
+        ui.Key(new('r', ConsoleKey.R, false, true, false), 20, 40);
+        Require(ui.RightPanelOpen, "Alt+R should open right sidebar");
+
+        var frame = layout.Arrange(ui.View(), 140, 24);
+        ui.UpdateLayoutMetrics(140, frame.Mouse!.SidebarWidth, frame.Mouse.SidebarMaxScroll,
+            frame.Mouse.RightSidebarWidth, frame.Mouse.RightSidebarMaxScroll, frame);
+        Require(frame.Mouse.LeftCloseZone.HasValue && frame.Mouse.RightCloseZone.HasValue,
+            "both left and right sidebars should expose clickable close zones on row 1");
+        var leftClose = frame.Mouse.LeftCloseZone!.Value;
+        Require(frame.Rows[1].Text.Contains("×", StringComparison.Ordinal), "row 1 should visibly paint × close buttons");
+
+        // Click left × closes left sidebar only.
+        var clickLeftClose = new MouseEvent(0, leftClose.Start, 1, false, MouseWheel.None, false, true);
+        var leftHit = MouseInput.HitTest(frame.Mouse, clickLeftClose);
+        Eq(MouseHitKind.SidebarCloseLeft, leftHit.Kind, "clicking left × hits SidebarCloseLeft");
+        ui.Mouse(clickLeftClose, frame.ViewportRows, frame.MaxScroll, frame.PickerRows, leftHit);
+        Require(!ui.SidePanelOpen && ui.RightPanelOpen, "left × closes left sidebar while keeping right open");
+
+        // Click right × closes right sidebar.
+        var frame2 = layout.Arrange(ui.View(), 140, 24);
+        var rightClose2 = frame2.Mouse!.RightCloseZone!.Value;
+        var clickRightClose = new MouseEvent(0, frame2.Mouse.RightSidebarStart + rightClose2.Start, 1, false, MouseWheel.None, false, true);
+        var rightHit = MouseInput.HitTest(frame2.Mouse, clickRightClose);
+        Eq(MouseHitKind.SidebarCloseRight, rightHit.Kind, "clicking right × hits SidebarCloseRight");
+        ui.Mouse(clickRightClose, frame2.ViewportRows, frame2.MaxScroll, frame2.PickerRows, rightHit);
+        Require(!ui.RightPanelOpen, "right × closes right sidebar");
+
+        // Alt+L opens and immediately closes again (1-key symmetric toggle).
+        ui.Key(new('l', ConsoleKey.L, false, true, false), 20, 40);
+        Require(ui.SidePanelOpen, "Alt+L reopens left sidebar");
+        ui.Key(new('l', ConsoleKey.L, false, true, false), 20, 40);
+        Require(!ui.SidePanelOpen, "second Alt+L immediately closes left sidebar");
+    }
+
+    private static void EnterV1MigrationAndWin32ShortParams()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "fui-v1-mig-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(root, "fui"));
+        try
+        {
+            var settingsPath = Path.Combine(root, "fui", "settings.json");
+            File.WriteAllText(settingsPath, """{"version":1,"enterScheme":"send","theme":"dark"}""");
+            var store = FuiSettingsStore.Load(root);
+            Eq(FuiSettings.CurrentVersion, store.Current.Version, "v1 settings auto-migrates to v2");
+            Eq("newline", store.Current.EnterScheme, "v1 enterScheme=send migrates to newline");
+            Eq("dark", store.Current.Theme, "other v1 preferences are preserved");
+            Require(File.ReadAllText(settingsPath).Contains("\"version\": 2", StringComparison.Ordinal),
+                "migrated v2 settings are persisted back to disk");
+
+            // Explicit user choice at v2 must NOT be overwritten on reload.
+            var upd = store.Update(s => s with { EnterScheme = "send" });
+            Require(upd.Ok, "v2 update to send should succeed");
+            var reloaded = FuiSettingsStore.Load(root);
+            Eq("send", reloaded.Current.EnterScheme, "explicit v2 enterScheme=send is preserved on reload");
+
+            // Hardened Win32 input parser: omitted parameters default cleanly per win32-input-mode spec.
+            var keys = new PasteKeys();
+            foreach (var ch in "\x1b[13;;13;1;8;1_") keys.Feed(new(ch, (ConsoleKey)0, false, false, false), 10);
+            var ctrlEnter = keys.Read();
+            Require(ctrlEnter is { Key: ConsoleKey.Enter } ke && ke.Modifiers.HasFlag(ConsoleModifiers.Control),
+                "win32-input-mode Ctrl+Enter with omitted scan code decodes cleanly");
+
+            foreach (var ch in "\x1b[13;;;1_") keys.Feed(new(ch, (ConsoleKey)0, false, false, false), 20);
+            var bareEnter = keys.Read();
+            Require(bareEnter is { Key: ConsoleKey.Enter, Modifiers: 0 },
+                "abbreviated win32-input-mode CSI 13;;;1 _ decodes as bare Enter");
+
+            foreach (var ch in "\x1b[13_") keys.Feed(new(ch, (ConsoleKey)0, false, false, false), 30);
+            Require(keys.Read() is null, "win32-input-mode CSI 13 _ with omitted Kd=0 key-up is ignored");
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private static void PromptParityAndImmutablePrefix()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "fui-parity-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var layout = new AppDataLayout(Path.Combine(root, "data"));
+            var plugins = new PluginStateStore(layout);
+            var appProvider = new PluginStateSystemPromptProvider(plugins);
+            var fuiProvider = new FuiSystemPromptProvider(appProvider);
+            Eq(appProvider.Current, fuiProvider.Current, "FUI and App system prompt providers must be 100% identical");
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private static async Task SharedSessionSyncTurnLockAndToolPairingAsync()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "fui-shared-" + Guid.NewGuid().ToString("N"));
+        var projectDir = Path.Combine(root, "proj");
+        Directory.CreateDirectory(projectDir);
+        try
+        {
+            var layout = new AppDataLayout(Path.Combine(root, "data"));
+            var appMgr = new PersistentSessionManager("", "", layout) { NativeClientName = "app" };
+            var fuiMgr = new PersistentSessionManager("", "", layout) { NativeClientName = "fui" };
+
+            await using var appSess = await appMgr.CreateAsync(projectDir, backend: BackendId.NativeCSharp);
+            await using var fuiSess = await fuiMgr.ResumeAsync(appSess.Session.Id);
+            Eq(appSess.Session.Id, fuiSess.Session.Id, "App and FUI open the exact same FUMO session concurrently");
+
+            // Verify SessionTurnLock blocks concurrent writers and reports busy owner.
+            var fumoDir = Path.Combine(layout.ProjectSessionsDirectory(appSess.Project.Id), "fumo");
+            Require(SessionTurnLock.TryAcquire(fumoDir, appSess.Session.Id, "app", out var lockA, out _) && lockA is not null,
+                "first turn lock acquisition succeeds");
+            using (lockA)
+            {
+                Require(SessionTurnLock.IsBusy(fumoDir, appSess.Session.Id, out var busyOwner) &&
+                        busyOwner?.Contains("app", StringComparison.Ordinal) == true,
+                    "IsBusy reports active owner client name");
+                var acquiredB = SessionTurnLock.TryAcquire(fumoDir, appSess.Session.Id, "fui", out var lockB, out var blocker);
+                Require(!acquiredB && lockB is null && blocker?.Contains("app", StringComparison.Ordinal) == true,
+                    "second concurrent turn lock is rejected with owner info");
+            }
+            Require(!SessionTurnLock.IsBusy(fumoDir, appSess.Session.Id, out _), "released turn lock is no longer busy");
+
+            // Write history with a paired tool call + tool result on disk, then verify live sync + FUI tool pairing.
+            var historyPath = appSess.Session.FilePath!;
+            var persistedMessages = new PureAgentMessage[]
+            {
+                new(PureAgentRole.User, "读取配置"),
+                new(PureAgentRole.Assistant, "", ToolCalls: [new PureToolCall("tc_1", "read_file", "{\"path\":\"a.txt\"}")]),
+                new(PureAgentRole.Tool, "hello world", ToolCallId: "tc_1"),
+                new(PureAgentRole.Assistant, "已读取完成。")
+            };
+            var payload = System.Text.Json.JsonSerializer.Serialize(new
+            {
+                version = 2,
+                messages = persistedMessages,
+                modelId = "test-model",
+                thinkingLevel = "off",
+                executionMode = "full",
+                updatedAtUtc = DateTimeOffset.UtcNow.ToString("O")
+            });
+            await File.WriteAllTextAsync(historyPath, payload);
+            File.SetLastWriteTimeUtc(historyPath, DateTime.UtcNow.AddSeconds(2));
+
+            var changed = fuiSess.TryRefreshFromExternalDisk(out var histChanged, out _);
+            Require(changed && histChanged, "FUI peer detects external disk write from App");
+            var (lines, _) = FumoEventProjection.ReadHistoryWithSources(fuiSess);
+            var toolLines = lines.Where(l => l.Kind == "tool").ToArray();
+            Eq(1, toolLines.Length, "restored tool call + tool result must pair into 1 tool card (no duplicate raw row)");
+            Require(toolLines[0].Tool is { Status: ToolCallStatus.Completed, Output: "hello world" },
+                "paired restored tool card preserves Completed status and output");
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private static void IncrementalMarkdownExactnessAndScrollPerf()
+    {
+        const string sample = """
+            # 一级标题
+
+            普通中文与 English 混合段落，包含 **加粗**、`行内代码` 和 [链接](https://example.com)。
+
+            Setext 标题测试
+            ===============
+
+            > 引用块第一行
+            > > 二级嵌套引用
+
+            | 列名 | 状态 | 说明 |
+            | --- | :---: | ---: |
+            | 编译 | 通过 | 100% 正常 |
+            | 渲染 | 丝滑 | 增量缓存生效 |
+
+            ```csharp
+            public static int Add(int a, int b)
+            {
+                return a + b;
+            }
+            ```
+
+            ```mermaid
+            flowchart LR
+                A[输入] --> B[解析]
+                B --> C[渲染]
+            ```
+
+            mermaid:
+            flowchart TD
+                X[开始] --> Y[结束]
+
+            收尾段落：增量解析必须与全量解析逐行完全一致。
+            """;
+
+        var incremental = new MarkdownLines();
+        for (var len = 1; len <= sample.Length; len += 3)
+            incremental.Project(sample[..len], 68);
+        incremental.Project(sample, 68);
+
+        var full = new MarkdownLines();
+        full.Project(sample, 68);
+
+        Eq(full.Count, incremental.Count, "incremental Markdown row count must match full parse");
+        for (var i = 0; i < full.Count; i++)
+        {
+            Eq(full[i].Text, incremental[i].Text, $"row {i} text mismatch");
+            Eq(full[i].Ink, incremental[i].Ink, $"row {i} ink mismatch");
+            Eq(full[i].Spans, incremental[i].Spans, $"row {i} spans mismatch");
+        }
+
+        // 200-turn (400-message) scroll micro-benchmark: 50 arranged frames + diffs must stay fast.
+        var bigTranscript = new List<TuiLine>(400);
+        for (var i = 0; i < 200; i++)
+        {
+            bigTranscript.Add(new("user", $"第 {i + 1} 轮：请检查模块 src/Core/Module{i}.cs 的行为"));
+            bigTranscript.Add(new("assistant",
+                $"### 第 {i + 1} 轮分析\n\n已完成核对，路径 `src/Core/Module{i}.cs` 状态正常。\n\n- 变更项 A\n- 变更项 B"));
+        }
+        var layout = new TerminalLayout();
+        var theme = TuiTheme.Resolve("dark", colorTerm: "truecolor");
+        var baseView = new TuiView(@"C:\Projects\Fufucode", "perf-sess", "gpt-5", "就绪", bigTranscript,
+            "", 0, 0, null, false, null, false, false);
+        var prev = layout.Arrange(baseView, 120, 36);
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        for (var step = 1; step <= 50; step++)
+        {
+            var next = layout.Arrange(baseView with { Scroll = step * 3 }, 120, 36);
+            _ = TerminalSurface.Diff(prev, next, theme);
+            prev = next;
+        }
+        sw.Stop();
+        Require(sw.ElapsedMilliseconds < 1500, $"50 scroll frames over 400 messages took too long: {sw.ElapsedMilliseconds} ms");
     }
 
     private static void Type(TuiController ui, string text)

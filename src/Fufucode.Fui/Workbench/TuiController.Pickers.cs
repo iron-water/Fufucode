@@ -58,7 +58,7 @@ internal sealed partial class TuiController
                 RefreshOutline(force: true);
                 return true;
             }
-            if (key.Key == ConsoleKey.Enter && key.Modifiers == 0)
+            if (key.Key == ConsoleKey.Enter && (key.Modifiers == 0 || key.Modifiers == ConsoleModifiers.Control))
             {
                 AcceptPickerCurrent();
             }
@@ -256,8 +256,19 @@ internal sealed partial class TuiController
             case "outline":
             case "transcript": LocateTranscriptChoice(choice); return;
             case "copy": CopyChoice(choice); return;
+            case "resume-all":
+                if (FuiCommands.Get("resume") is { } resumeCmd)
+                {
+                    if (DeferSessionCommand(resumeCmd, choice.Value)) return;
+                    if (CanRun(resumeCmd, choice.Value)) Run(resumeCmd, choice.Value);
+                }
+                return;
             default:
-                if (FuiCommands.Get(action) is { } command && CanRun(command, choice.Value)) Run(command, choice.Value);
+                if (FuiCommands.Get(action) is { } command)
+                {
+                    if (DeferSessionCommand(command, choice.Value)) return;
+                    if (CanRun(command, choice.Value)) Run(command, choice.Value);
+                }
                 return;
         }
     }

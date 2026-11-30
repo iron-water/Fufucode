@@ -9,25 +9,65 @@ internal sealed class MarkdownLines
     internal readonly record struct SourceLine(string Text, bool Complete);
     internal readonly record struct Row(string Text, Ink Ink, StyledSpanList? Spans = null);
     private readonly List<Row> _rows = [];
+    private readonly List<TerminalText.Slice> _wrapScratch = [];
+    private readonly List<SourceLine> _lineScratch = [];
+    private readonly List<int> _lineEndScratch = [];
+    private string? _rawSource;
     private string _source = "";
     private int _width = -1;
+    private int _safePrefixChars;
+    private int _safeRowCount;
+    private Fence _safeFence;
 
     internal int Count => _rows.Count;
     internal Row this[int index] => _rows[index];
 
     internal void Project(string source, int width)
     {
-        source = TerminalText.Clean(source);
         width = Math.Max(1, width);
-        if (source == _source && width == _width) return;
-        _source = source;
-        _width = width;
-        _rows.Clear();
+        if (ReferenceEquals(source, _rawSource) && width == _width) return;
+        var clean = TerminalText.Clean(source);
+        if (clean == _source && width == _width)
+        {
+            _rawSource = source;
+            return;
+        }
 
-        var lines = SplitLines(source);
-        var fence = default(Fence);
+        // Incremental prefix reuse for streaming append at unchanged width:
+        // rows emitted strictly before _safePrefixChars are provably immutable under arbitrary appends.
+        var incremental = width == _width &&
+                          _safePrefixChars > 0 &&
+                          clean.Length >= _safePrefixChars &&
+                          clean.AsSpan(0, _safePrefixChars).SequenceEqual(_source.AsSpan(0, _safePrefixChars));
+        int parseOffset;
+        Fence fence;
+        if (incremental)
+        {
+            _rows.RemoveRange(_safeRowCount, _rows.Count - _safeRowCount);
+            parseOffset = _safePrefixChars;
+            fence = _safeFence;
+        }
+        else
+        {
+            _rows.Clear();
+            _safePrefixChars = 0;
+            _safeRowCount = 0;
+            _safeFence = default;
+            parseOffset = 0;
+            fence = default;
+        }
+
+        _rawSource = source;
+        _source = clean;
+        _width = width;
+
+        _lineScratch.Clear();
+        _lineEndScratch.Clear();
+        SplitLinesFrom(clean, parseOffset, _lineScratch, _lineEndScratch);
+        var lines = _lineScratch;
         for (var i = 0; i < lines.Count;)
         {
+            var startI = i;
             var line = lines[i].Text;
             var before = fence;
             var ink = Classify(line, ref fence);
@@ -36,53 +76,74 @@ internal sealed class MarkdownLines
                 RenderMermaidSource(mermaidSource, width);
                 fence = default;
                 i = mermaidNext;
-                continue;
             }
-            if (before.Count == 0 && TrySetext(lines, i, out var setext, out var depth))
+            else if (before.Count == 0 && TrySetext(lines, i, out var setext, out var depth))
             {
                 var heading = MarkdownInline.Format(setext, Ink.Heading);
                 if (heading.Spans is null) AddWrapped(heading.Text, Ink.Heading, width);
                 else AddStyledWrapped(heading.Spans, Ink.Heading, width);
                 i += 2;
-                continue;
             }
-            if (before.Count == 0 && ink == Ink.CodeFence &&
+            else if (before.Count == 0 && ink == Ink.CodeFence &&
                 SyntaxHighlighter.NormalizeLanguage(fence.Language) == "mermaid" &&
                 TryClosingFence(lines, i + 1, fence, out var close))
             {
                 RenderMermaid(lines, i, close, fence, width);
                 fence = default;
                 i = close + 1;
-                continue;
             }
-            if (before.Count == 0 && ink == Ink.Plain && MarkdownTable.TryFormat(lines, i, width, _rows, out var next))
+            else if (before.Count == 0 && ink == Ink.Plain && MarkdownTable.TryFormat(lines, i, width, _rows, out var next))
             {
                 fence = before;
                 i = next;
-                continue;
             }
-            RenderLine(line, ink, before, width);
-            i++;
+            else
+            {
+                RenderLine(line, ink, before, width);
+                i++;
+            }
+
+            // Advance immutable checkpoint only when lines[0..i-1] cannot be affected by future appends.
+            if (i > startI && i < lines.Count && lines[i - 1].Complete)
+            {
+                var inMermaidFence = fence.Count > 0 &&
+                    SyntaxHighlighter.NormalizeLanguage(fence.Language) == "mermaid";
+                if (!inMermaidFence && (fence.Count > 0 || i < lines.Count - 1))
+                {
+                    _safePrefixChars = _lineEndScratch[i - 1];
+                    _safeRowCount = _rows.Count;
+                    _safeFence = fence;
+                }
+            }
         }
     }
 
     internal static List<SourceLine> SplitLines(string source)
     {
         var lines = new List<SourceLine>();
-        for (var start = 0;;)
+        SplitLinesFrom(source, 0, lines, null);
+        return lines;
+    }
+
+    private static void SplitLinesFrom(string source, int startOffset, List<SourceLine> lines, List<int>? lineEnds)
+    {
+        for (var start = startOffset;;)
         {
             var end = source.IndexOf('\n', start);
             if (end < 0)
             {
                 lines.Add(new(source[start..], false));
-                return lines;
+                lineEnds?.Add(source.Length);
+                return;
             }
             lines.Add(new(source[start..end], true));
             start = end + 1;
+            lineEnds?.Add(start);
             if (start == source.Length)
             {
                 lines.Add(new("", false));
-                return lines;
+                lineEnds?.Add(source.Length);
+                return;
             }
         }
     }
@@ -157,9 +218,9 @@ internal sealed class MarkdownLines
 
     private void AddWrapped(string text, Ink ink, int width)
     {
-        var wrapped = new List<TerminalText.Slice>();
-        TerminalText.Wrap(text, width, 0, wrapped);
-        foreach (var piece in wrapped) _rows.Add(new(piece.Text, ink));
+        _wrapScratch.Clear();
+        TerminalText.Wrap(text, width, 0, _wrapScratch);
+        for (var i = 0; i < _wrapScratch.Count; i++) _rows.Add(new(_wrapScratch[i].Text, ink));
     }
 
     private void AddInline(string text, Ink ink, int width)
@@ -250,7 +311,10 @@ internal sealed class MarkdownLines
             first.StartsWith("~~~", StringComparison.Ordinal) ||
             first.Length > 1 && first[0] is ('-' or '+' or '*') && first[1] == ' ') return false;
         var underline = lines[start + 1].Text.Trim();
-        if (underline.Length < 3 || underline.Distinct().Count() != 1 || underline[0] is not ('=' or '-')) return false;
+        if (underline.Length < 3 || underline[0] is not ('=' or '-')) return false;
+        var mark = underline[0];
+        for (var k = 1; k < underline.Length; k++)
+            if (underline[k] != mark) return false;
         text = lines[start].Text.Trim();
         depth = underline[0] == '=' ? 1 : 2;
         return true;

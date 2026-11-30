@@ -11,7 +11,8 @@ namespace Fufucode.Fui;
 /// <summary>Owns one actual FUMO lease. No subprocess or external-backend selection path.</summary>
 internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession, IChatAttachments,
     IFuiPlanSession, IFuiSessionInspector, IFuiStatusProvider, IFuiRuntimeCatalogSource, IFuiProviderSession,
-    IFuiBusyPromptSession, IFuiBusyAttachmentSession, IFuiQueueControlSession, IFuiContextNoteSession
+    IFuiBusyPromptSession, IFuiBusyAttachmentSession, IFuiQueueControlSession, IFuiContextNoteSession,
+    IFuiSessionSyncSession
 {
     private readonly PersistentSession _session;
     private readonly FumoProjectRuntime _project;
@@ -30,6 +31,7 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
     private long _turnRevision;
     private long _statusContextWindow = -1;
     private long _statusContextTokens = -1;
+    private long _lastExternalSyncTicks;
     // Reserves an accepted prompt before the native worker announces ActivityChanged.
     private volatile bool _workerPending;
 
@@ -101,13 +103,54 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
         var host = new FumoProjectRuntime(new AppDataLayout(dataRoot));
         try
         {
-            var selected = SelectSession(host.Manager, project, sessionId, resumeLatest);
-            var trust = host.Manager.GetProjectTrustStatus(project);
+            var selected = SelectSession(host.Manager, project, sessionId, resumeLatest,
+                allowOtherProjects: false);
+            var targetProject = selected is null
+                ? project
+                : host.Manager.Metadata.GetProject(selected.ProjectId).Path;
+            var trust = host.Manager.GetProjectTrustStatus(targetProject);
             if (trust.RequiresDecision) throw new ProjectTrustDecisionRequiredException(trust);
-            host.Plugins.InitializeInstalledPlugins(project, seedDefaults: false);
-            return await OpenSelectedAsync(host, project, selected, ct);
+            if (selected is null && sessionId is null && !resumeLatest)
+                selected = FindReusableEmptySession(host.Manager, targetProject);
+            host.Plugins.InitializeInstalledPlugins(targetProject, seedDefaults: false);
+            return await OpenSelectedAsync(host, targetProject, selected, ct);
         }
         finally { await host.ReleaseAsync(); }
+    }
+
+    private static SessionRecord? FindReusableEmptySession(PersistentSessionManager manager, string project)
+    {
+        var owner = manager.Metadata.TryGetProject(project);
+        if (owner is null) return null;
+        var archivedProjects = ProjectArchive.LoadSet(manager.Metadata);
+        var fumoDir = Path.Combine(manager.Layout.ProjectSessionsDirectory(owner.Id), "fumo");
+        foreach (var record in manager.Metadata.ListSessions(owner.Id))
+        {
+            if (record.Backend != BackendId.NativeCSharp) continue;
+            if (!string.IsNullOrWhiteSpace(record.Name)) continue;
+            if (SessionArchive.IsArchived(manager.Metadata, record, archivedProjects)) continue;
+            if (!IsKnownEmptySession(manager.Layout, manager.Metadata, record)) continue;
+            if (SessionTurnLock.IsBusy(fumoDir, record.Id, out _)) continue;
+            return record;
+        }
+        return null;
+    }
+
+    private static bool IsKnownEmptySession(AppDataLayout layout, DesktopMetadataStore metadata, SessionRecord record)
+    {
+        if (SessionPresence.IsEstablished(metadata, record)) return false;
+        var path = NativeSessionFactory.SessionFilePath(layout, record.ProjectId, record.Id);
+        if (!File.Exists(path)) return string.IsNullOrWhiteSpace(record.FilePath);
+        try
+        {
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            var parsed = PersistentSessionManager.ParseNativeMessages(stream);
+            return parsed is not null && parsed.Messages.Count == 0;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private static async Task<FumoTuiSession> OpenSelectedAsync(FumoProjectRuntime host, string project, SessionRecord? selected, CancellationToken ct)
@@ -127,10 +170,9 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
         {
             // PersistentSession owns the chat and lease; the separate native coordinator also owns a model catalogue.
             opened.Disposables.Add(opened.Coordinator);
-            if (!isNew && (!File.Exists(opened.Session.FilePath) ||
-                (hadMessages && opened.History.Entries.Count == 0)))
+            if (!isNew && hadMessages && (!File.Exists(opened.Session.FilePath) || opened.History.Entries.Count == 0))
                 throw new InvalidDataException("FUMO 未能恢复已有历史；未打开替代会话。");
-            if (isNew && !File.Exists(opened.Session.FilePath) && opened.Chat is IExecutionModeSession modes)
+            if (!File.Exists(opened.Session.FilePath) && opened.Chat is IExecutionModeSession modes)
             {
                 // FUI 默认开启完全访问权限并立即落盘，确保新建空会话同样可恢复且沿用完整权限。
                 await modes.SetExecutionModeAsync(FuiPermissionModes.FullAccess, ct);
@@ -148,38 +190,59 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
     }
 
     private static SessionRecord? SelectSession(PersistentSessionManager manager, string project,
-        string? id, bool resumeLatest)
+        string? id, bool resumeLatest, bool allowOtherProjects = false)
     {
         if (id is null && !resumeLatest) return null;
         var owner = manager.Metadata.TryGetProject(project);
         if (id is not null)
         {
-            SessionRecord? record = null;
-            try { record = manager.Metadata.GetSession(id); }
-            catch (KeyNotFoundException) { }
+            var record = manager.Metadata.TryGetSession(id);
             if (record is null && owner is not null)
             {
-                var prefixMatches = manager.Metadata.ListSessions(owner.Id)
+                var localMatches = manager.Metadata.ListSessions(owner.Id)
                     .Where(candidate => candidate.Backend == BackendId.NativeCSharp &&
                                         candidate.Id.StartsWith(id, StringComparison.OrdinalIgnoreCase))
                     .ToArray();
-                if (prefixMatches.Length == 1) record = prefixMatches[0];
-                else if (prefixMatches.Length > 1)
-                    throw new InvalidOperationException($"会话前缀“{id}”匹配多条会话，请使用完整 ID。");
+                if (localMatches.Length == 1) record = localMatches[0];
+                else if (localMatches.Length > 1)
+                    throw new InvalidOperationException($"会话前缀“{id}”匹配当前项目的多条会话，请使用更长前缀或完整 ID。");
+            }
+            if (record is null && allowOtherProjects)
+            {
+                var globalMatches = manager.Metadata.ListAllSessions()
+                    .Where(candidate => candidate.Backend == BackendId.NativeCSharp &&
+                                        candidate.Id.StartsWith(id, StringComparison.OrdinalIgnoreCase))
+                    .ToArray();
+                if (globalMatches.Length == 1) record = globalMatches[0];
+                else if (globalMatches.Length > 1)
+                    throw new InvalidOperationException($"会话前缀“{id}”匹配多条会话，请使用更长前缀或完整 ID。");
             }
             record ??= manager.Metadata.GetSession(id);
-            if (owner?.Id != record.ProjectId) throw new InvalidOperationException("所选会话不属于当前项目。");
-            if (record.Backend != BackendId.NativeCSharp) throw new InvalidOperationException("所选会话不是 FUMO 会话。");
+            if (!allowOtherProjects && owner?.Id != record.ProjectId)
+                throw new InvalidOperationException("所选会话不属于当前项目。");
+            if (record.Backend != BackendId.NativeCSharp)
+                throw new InvalidOperationException("所选会话不是 FUMO 会话。");
+            var recordProject = manager.Metadata.GetProject(record.ProjectId);
+            if (!Directory.Exists(recordProject.Path))
+                throw new DirectoryNotFoundException($"会话所属项目目录已不存在：{recordProject.Path}");
             return record;
         }
-        // ListSessions is ordered by last_opened_utc. Do not silently start a replacement if this one fails.
-        return (owner is null ? null : manager.Metadata.ListSessions(owner.Id)
-            .Where(record => record.Backend == BackendId.NativeCSharp)
-            .FirstOrDefault(record =>
-                File.Exists(NativeSessionFactory.SessionFilePath(manager.Layout, record.ProjectId, record.Id)))
-            ?? manager.Metadata.ListSessions(owner.Id)
-                .FirstOrDefault(record => record.Backend == BackendId.NativeCSharp))
-            ?? throw new InvalidOperationException("当前项目没有可继续的 FUMO 会话。");
+        // ListSessions is ordered by last_opened_utc. Skip known-empty ghost sessions so --continue
+        // lands on a real conversation, while never hiding corrupt or missing persisted files.
+        var archivedProjects = ProjectArchive.LoadSet(manager.Metadata);
+        if (owner is not null)
+        {
+            var candidates = manager.Metadata.ListSessions(owner.Id)
+                .Where(record => record.Backend == BackendId.NativeCSharp &&
+                                 !SessionArchive.IsArchived(manager.Metadata, record, archivedProjects))
+                .ToArray();
+            var nonEmpty = candidates.FirstOrDefault(record =>
+                !IsKnownEmptySession(manager.Layout, manager.Metadata, record));
+            if (nonEmpty is not null) return nonEmpty;
+            var fallback = candidates.FirstOrDefault();
+            if (fallback is not null) return fallback;
+        }
+        throw new InvalidOperationException("当前项目没有可继续的 FUMO 会话。");
     }
 
     private static bool CheckPersistedHistory(AppDataLayout layout, SessionRecord record)
@@ -189,6 +252,12 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
         if (Path.GetFileName(record.Id) != record.Id)
             throw new InvalidDataException("FUMO 会话历史路径无效。");
         var path = NativeSessionFactory.SessionFilePath(layout, record.ProjectId, record.Id);
+        if (!File.Exists(path))
+        {
+            if (!string.IsNullOrWhiteSpace(record.FilePath))
+                throw new FileNotFoundException("找不到 FUMO 会话历史文件。", path);
+            return false;
+        }
         var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         var relocatedMatch = record.FilePath is { Length: > 0 } stored &&
             string.Equals(Path.GetFileName(stored), record.Id + ".json", comparison) &&
@@ -277,12 +346,78 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
             throw new InvalidOperationException("会话仍在运行；请使用 /queue 排队或 /steer 插话。");
     }
 
+    public void PollExternalChanges()
+    {
+        if (_closing || _workerPending) return;
+        var now = Environment.TickCount64;
+        if (now - _lastExternalSyncTicks < 1000) return;
+        _lastExternalSyncTicks = now;
+        if (_session.Chat.Activity != SessionActivity.Idle) return;
+        try
+        {
+            if (_session.TryRefreshFromExternalDisk(out var historyChanged, out var metadataChanged))
+            {
+                if (historyChanged || metadataChanged)
+                {
+                    var projected = FumoEventProjection.ReadHistoryWithSources(_session);
+                    _events.Writer.TryWrite(new TuiEvent.HistorySynced(
+                        projected.Lines, projected.Sources, _session.Session.Name));
+                }
+            }
+        }
+        catch { }
+    }
+
+    public string? LoadPersistedDraft()
+    {
+        try { return _project.Manager.Metadata.GetDraft(Id); }
+        catch { return null; }
+    }
+
+    public void SavePersistedDraft(string text)
+    {
+        try { _project.Manager.Metadata.SetDraft(Id, text ?? ""); }
+        catch { }
+    }
+
+    public bool CanAutoTitle()
+    {
+        try
+        {
+            var pres = SessionPresentation.Load(_project.Manager.Metadata, Id);
+            return !pres.NameUserSet && !pres.NameAutoAttempted;
+        }
+        catch { return true; }
+    }
+
+    public void MarkAutoTitleAttempted()
+    {
+        try
+        {
+            var metadata = _project.Manager.Metadata;
+            var pres = SessionPresentation.Load(metadata, Id);
+            if (!pres.NameAutoAttempted)
+                SessionPresentation.Save(metadata, Id, pres with { NameAutoAttempted = true });
+        }
+        catch { }
+    }
+
     private Task SubmitPrompt(Func<Task> submit, IReadOnlyList<TuiImage>? images = null)
     {
         _workerPending = true;
         _turnRevision++;
         _projection.ExpectUserImages(images);
-        try { return submit(); }
+        try
+        {
+            // Keep Desktop App & FUI unified session presence and ordering in sync immediately.
+            try
+            {
+                SessionPresence.MarkEstablished(_project.Manager.Metadata, Id);
+                _project.Manager.Metadata.TouchSession(Id);
+            }
+            catch { }
+            return submit();
+        }
         catch { _workerPending = false; _projection.ExpectUserImages(null); throw; }
     }
 

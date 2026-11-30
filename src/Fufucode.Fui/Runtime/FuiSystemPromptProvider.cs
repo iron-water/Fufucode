@@ -4,17 +4,20 @@ using Fufucode.Core.Plugins;
 namespace Fufucode.Fui;
 
 /// <summary>
-/// Adds FUI's concrete rendering contract to every FUMO turn, while preserving
-/// the existing live plugin-persona provider.
+/// Preserves exact system-prompt parity between FUI, Desktop App, and CLI.
+/// FUI intentionally does NOT inject terminal-only rendering instructions into
+/// the immutable system prompt so shared sessions and LLM prompt caches remain
+/// byte-for-byte identical across App and FUI.
 /// </summary>
 internal sealed class FuiSystemPromptProvider(IPluginSystemPromptProvider? plugins) : IPluginSystemPromptProvider
 {
     private const string ResourceName = "Fufucode.Fui.RENDERER.md";
     private static readonly Lazy<string> Guide = new(LoadGuide);
 
+    /// <summary>Local documentation reference only; never injected into model prompts.</summary>
     internal static string RenderContract => Guide.Value;
 
-    public string? Current => PluginSystemPromptComposer.AppendTo(Guide.Value, plugins?.Current);
+    public string? Current => plugins?.Current;
 
     private static string LoadGuide()
     {

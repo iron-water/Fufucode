@@ -19,12 +19,14 @@ internal sealed class FumoProjectRuntime
         // null asks Core to discover an external backend; explicit empty paths disable discovery.
         Manager = new("", "", layout, credentialResolver: Credentials,
             ompExecutablePath: "", claudeExecutablePath: "", codexExecutablePath: "", dshExecutablePath: "");
+        Manager.NativeClientName = "fui";
         var state = new PluginStateStore(layout);
         var tools = new PluginToolRegistry(new PluginCapabilityGateway(state));
         Plugins = new(layout, tools, state, hostSupportsUi: false);
         Manager.NativePluginToolProviders = () => [tools];
-        Manager.NativeSystemPromptProvider =
-            new FuiSystemPromptProvider(new PluginStateSystemPromptProvider(state));
+        // Keep the immutable system prompt 100% identical across Desktop App, FUI, and CLI
+        // so shared sessions and prompt caches remain consistent across hosts.
+        Manager.NativeSystemPromptProvider = new PluginStateSystemPromptProvider(state);
     }
 
     public void Retain() => Interlocked.Increment(ref _references);

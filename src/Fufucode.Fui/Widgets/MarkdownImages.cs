@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Text;
 
 namespace Fufucode.Fui;
@@ -14,19 +15,16 @@ internal static class MarkdownImages
         ".tif", ".tiff", ".qoi", ".tga", ".avif", ".heic", ".jxl"
     ];
 
-    internal static bool MayContainImage(string text)
-    {
-        if (string.IsNullOrEmpty(text)) return false;
-        if (text.Contains("![", StringComparison.Ordinal) ||
-            text.Contains("<img", StringComparison.OrdinalIgnoreCase) ||
-            text.Contains("image:", StringComparison.OrdinalIgnoreCase) ||
-            text.Contains("图片：", StringComparison.Ordinal) ||
-            text.Contains("data:image/", StringComparison.OrdinalIgnoreCase))
-            return true;
-        foreach (var ext in ImageExtensions)
-            if (text.Contains(ext, StringComparison.OrdinalIgnoreCase)) return true;
-        return false;
-    }
+    private static readonly SearchValues<string> ImageMarkers = SearchValues.Create(
+        [
+            "![", "<img", "image:", "图片：", "data:image/",
+            ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".ico", ".svg",
+            ".tif", ".tiff", ".qoi", ".tga", ".avif", ".heic", ".jxl"
+        ],
+        StringComparison.OrdinalIgnoreCase);
+
+    internal static bool MayContainImage(string text) =>
+        !string.IsNullOrEmpty(text) && text.AsSpan().ContainsAny(ImageMarkers);
 
     internal static bool MayContainDataUri(string text) =>
         text.Contains("data:image/", StringComparison.OrdinalIgnoreCase);

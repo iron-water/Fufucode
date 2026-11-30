@@ -47,6 +47,7 @@ internal abstract record TuiEvent
     public sealed record TurnFinished(FuiTurnOutcome Outcome, string? Summary) : TuiEvent;
     public sealed record QueueUpdated(IReadOnlyList<FuiQueueEntry> Entries) : TuiEvent;
     public sealed record BackgroundCommandsUpdated(IReadOnlyList<FuiBackgroundCommand> Commands, string? Notice) : TuiEvent;
+    public sealed record HistorySynced(IReadOnlyList<TuiLine> Lines, IReadOnlyList<string?> Sources, string? Title) : TuiEvent;
 }
 
 internal enum FuiTurnOutcome
@@ -157,4 +158,13 @@ internal interface IFuiSessionTitleSession
     string? SessionTitle { get; }
     Task<string?> GenerateAutoTitleAsync(string userPrompt, string assistantReply, string? preferredModel, CancellationToken ct);
     Task RenameSessionAsync(string title, CancellationToken ct);
+}
+
+internal interface IFuiSessionSyncSession
+{
+    void PollExternalChanges();
+    string? LoadPersistedDraft();
+    void SavePersistedDraft(string text);
+    bool CanAutoTitle();
+    void MarkAutoTitleAttempted();
 }

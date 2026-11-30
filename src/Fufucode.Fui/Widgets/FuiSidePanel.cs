@@ -33,7 +33,8 @@ internal sealed record SidePanelPaintResult(
     MouseZone? TimelineToggleZone,
     int TimelineStartCol,
     int TimelineEndCol,
-    IReadOnlyDictionary<int, int>? TimelineRowScrolls);
+    IReadOnlyDictionary<int, int>? TimelineRowScrolls,
+    MouseZone? CloseZone = null);
 
 internal static class FuiSidePanelCatalog
 {
@@ -167,13 +168,15 @@ internal static class FuiSidePanelCatalog
                         ?? (panel.Tabs.Count > 0 ? panel.Tabs[0] : new("info", "ⓘ", "信息", "信"));
 
         // Map conversation ticks onto body rows [2 .. height - 1].
-        var timelineRowScrolls = new Dictionary<int, int>();
-        var tickByRow = new Dictionary<int, FuiSidePanelTimelineTick>();
+        Dictionary<int, int>? timelineRowScrolls = null;
+        Dictionary<int, FuiSidePanelTimelineTick>? tickByRow = null;
         var tickTopRow = 2;
         var tickBottomRow = Math.Max(tickTopRow, height - 1);
         var tickSpan = Math.Max(1, tickBottomRow - tickTopRow + 1);
         if (showTimeline && panel.TimelineTicks is { Count: > 0 } ticks && height > 2)
         {
+            timelineRowScrolls = new Dictionary<int, int>(Math.Min(ticks.Count, tickSpan));
+            tickByRow = new Dictionary<int, FuiSidePanelTimelineTick>(Math.Min(ticks.Count, tickSpan));
             for (var i = 0; i < ticks.Count; i++)
             {
                 var tick = ticks[i];
@@ -207,20 +210,34 @@ internal static class FuiSidePanelCatalog
         if (height == 1)
             return new(rows, tabZones, 0, toggleZone, showTimeline ? timelineStartX : -1,
                 showTimeline ? timelineStartX + timelineCols : -1,
-                timelineRowScrolls.Count == 0 ? null : timelineRowScrolls);
+                timelineRowScrolls is { Count: > 0 } ? timelineRowScrolls : null);
 
-        // Row 1: active panel title embedded cleanly in the divider rule.
+        // Row 1: active panel title embedded cleanly in the divider rule, with clickable close button `×`.
         var titleBadge = activeTab.Badge is { Length: > 0 } b ? $" ({b})" : "";
         var titlePill = $" {activeTab.Icon} {activeTab.Title}{titleBadge} ";
-        var titleClip = TerminalText.Clip(titlePill, Math.Max(1, contentWidth - 2));
-        var ruleRight = Math.Max(0, contentWidth - 1 - TerminalText.Width(titleClip));
-        var ruleSpans = new List<StyledSpan>
+        var showClose = contentWidth >= 10;
+        const string closePill = " × ";
+        var closeWidth = showClose ? TerminalText.Width(closePill) : 0;
+        var titleBudget = Math.Max(1, contentWidth - 2 - (showClose ? closeWidth + 1 : 0));
+        var titleClip = TerminalText.Clip(titlePill, titleBudget);
+        var titleW = TerminalText.Width(titleClip);
+        var ruleRight = Math.Max(0, contentWidth - 1 - titleW - (showClose ? closeWidth + 1 : 0));
+        var ruleSpans = new List<StyledSpan>(5)
         {
             new("─", accent),
             new(titleClip, panel.Focused ? Ink.Header : Ink.Info),
             new(new string('─', ruleRight), accent)
         };
-        var row1Content = new ScreenRow(string.Concat(ruleSpans.Select(s => s.Text)), accent,
+        MouseZone? closeZone = null;
+        if (showClose)
+        {
+            var closeStart = 1 + titleW + ruleRight;
+            closeZone = new MouseZone(contentOffsetX + closeStart, contentOffsetX + closeStart + closeWidth,
+                isRight ? "close-r" : "close-l");
+            ruleSpans.Add(new(closePill, panel.Focused ? Ink.Header : Ink.Info));
+            ruleSpans.Add(new("─", accent));
+        }
+        var row1Content = new ScreenRow(ConcatSpans(ruleSpans), accent,
             Spans: StyledSpanList.From(ruleSpans));
         if (showTimeline)
         {
@@ -236,7 +253,7 @@ internal static class FuiSidePanelCatalog
         if (height == 2)
             return new(rows, tabZones, 0, toggleZone, showTimeline ? timelineStartX : -1,
                 showTimeline ? timelineStartX + timelineCols : -1,
-                timelineRowScrolls.Count == 0 ? null : timelineRowScrolls);
+                timelineRowScrolls is { Count: > 0 } ? timelineRowScrolls : null, closeZone);
 
         var footerRows = height >= 5 ? 2 : height == 4 ? 1 : 0;
         var bodyRows = Math.Max(0, height - 2 - footerRows);
@@ -248,7 +265,7 @@ internal static class FuiSidePanelCatalog
         {
             if (!showTimeline) return contentRow;
             StyledSpan[] tickSpans;
-            if (tickByRow.TryGetValue(screenRow, out var tick))
+            if (tickByRow is not null && tickByRow.TryGetValue(screenRow, out var tick))
             {
                 var glyph = tick.Active
                     ? "━━"
@@ -295,7 +312,23 @@ internal static class FuiSidePanelCatalog
         return new(rows, tabZones, maxScroll, toggleZone,
             showTimeline ? timelineStartX : -1,
             showTimeline ? timelineStartX + timelineCols : -1,
-            timelineRowScrolls.Count == 0 ? null : timelineRowScrolls);
+            timelineRowScrolls is { Count: > 0 } ? timelineRowScrolls : null, closeZone);
+    }
+
+    private static string ConcatSpans(List<StyledSpan> spans)
+    {
+        var total = 0;
+        for (var i = 0; i < spans.Count; i++) total += spans[i].Text.Length;
+        return string.Create(total, spans, static (dest, list) =>
+        {
+            var pos = 0;
+            for (var i = 0; i < list.Count; i++)
+            {
+                var t = list[i].Text;
+                t.AsSpan().CopyTo(dest[pos..]);
+                pos += t.Length;
+            }
+        });
     }
 
     private static ScreenRow CombineInnerColumn(ScreenRow content, int contentWidth, StyledSpan[] innerSpans,
@@ -312,8 +345,8 @@ internal static class FuiSidePanelCatalog
             AppendRowSpans(spans, content, contentWidth, padToWidth: true);
             spans.AddRange(innerSpans);
         }
-        var text = string.Concat(spans.Select(s => s.Text));
-        return new(TerminalText.Clip(text, totalWidth), content.Ink, Spans: StyledSpanList.From(spans));
+        var spanList = StyledSpanList.From(spans);
+        return new(TerminalText.Clip(spanList.Text, totalWidth), content.Ink, Spans: spanList);
     }
 
     // Static-order, high-contrast tab bar: tabs NEVER jump positions when clicked, and inactive
@@ -386,9 +419,9 @@ internal static class FuiSidePanelCatalog
 
         zones = list.ToArray();
         collapsedToggleZone = localToggle;
-        var full = string.Concat(spans.Select(s => s.Text));
-        return new(TerminalText.Clip(full, width), panel.Focused ? Ink.PanelTitle : Ink.Header,
-            Spans: StyledSpanList.From(spans));
+        var spanList = StyledSpanList.From(spans);
+        return new(TerminalText.Clip(spanList.Text, width), panel.Focused ? Ink.PanelTitle : Ink.Header,
+            Spans: spanList);
     }
 
     private static List<ScreenRow> WrapContent(IReadOnlyList<ScreenRow> lines, int width)
@@ -434,9 +467,10 @@ internal static class FuiSidePanelCatalog
         var rightTotal = rightWidth > 0 ? rightWidth + DividerColumns : 0;
         var chatWidth = Math.Max(0, totalColumns - chatOffset - rightTotal);
 
+        var spans = new List<StyledSpan>(16);
         for (var r = 0; r < height; r++)
         {
-            var spans = new List<StyledSpan>();
+            spans.Clear();
             if (leftRows is not null && leftWidth > 0)
             {
                 AppendRowSpans(spans, leftRows[r], leftWidth, padToWidth: true);
@@ -450,13 +484,13 @@ internal static class FuiSidePanelCatalog
                 AppendRowSpans(spans, rightRows[r], rightWidth, padToWidth: false);
             }
 
-            var text = string.Concat(spans.Select(s => s.Text));
+            var spanList = StyledSpanList.From(spans);
             composed[r] = new(
-                TerminalText.Clip(text, totalColumns),
+                TerminalText.Clip(spanList.Text, totalColumns),
                 center.Ink,
                 center.Images,
                 center.ImageIndent + chatOffset,
-                StyledSpanList.From(spans));
+                spanList);
         }
         return composed;
     }

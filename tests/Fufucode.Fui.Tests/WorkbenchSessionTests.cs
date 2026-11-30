@@ -98,7 +98,11 @@ internal static class WorkbenchSessionTests
             await Reject<InvalidOperationException>(() => parent.ExecuteAsync("tree", external.Id, ct));
             await Reject<KeyNotFoundException>(() => parent.ExecuteAsync("tree", "absent-id", ct));
             Check((await parent.ExecuteAsync("tree", parent.Id, ct)).Replacement is null, "tree reacquired the current lease");
-            await Reject<InvalidOperationException>(() => parent.ExecuteAsync("resume", foreign.Id, ct));
+            var foreignCross = await Replace(parent, "resume", foreign.Id);
+            Check(foreignCross.Id == foreign.Id && foreignCross.Project == other,
+                "cross-project /resume did not switch cleanly to the foreign FUMO session");
+            await foreignCross.DisposeAsync();
+            active.Remove(foreignCross);
             await Reject<InvalidOperationException>(() => parent.ExecuteAsync("resume", external.Id, ct));
             Check((await parent.ExecuteAsync("resume", parent.Id, ct)).Replacement == null, "self-switch tried to get a second lease");
             Check((await parent.ChoicesAsync("skills", ct)).Any(c => c.Value == "skill:fui-fixture" && c.Detail!.Contains("demonstration")), "discovered skill missing");
@@ -152,10 +156,10 @@ internal static class WorkbenchSessionTests
                 .Where(message => message.GetProperty("role").GetString() == "system")
                 .Select(message => message.GetProperty("content").GetString() ?? "")
                 .ToArray();
-            Check(systems.Any(text => text.Contains("FUI 终端渲染契约", StringComparison.Ordinal) &&
-                                      text.Contains("Mermaid", StringComparison.Ordinal) &&
-                                      text.Contains("LaTeX", StringComparison.Ordinal)),
-                "FUMO request did not receive FUI's rendering contract");
+            Check(systems.Length > 0 &&
+                  systems.All(text => !text.Contains("FUI 终端渲染契约", StringComparison.Ordinal)) &&
+                  systems.Any(text => text.Contains("Fufucode 原生内核（FUMO）", StringComparison.Ordinal)),
+                "FUI FUMO system prompt must stay 100% identical to App without terminal-only prompt divergence");
             var report = (await parent.ExecuteAsync("usage", "", ct)).Notice!;
             Check(report.Contains("已报告 17") && report.Contains("已报告 4") && report.Contains("已报告 21") && report.Contains("2 条未报告"), "partial usage fabricated or omitted");
 
@@ -177,7 +181,12 @@ internal static class WorkbenchSessionTests
             Check(branch.Id != parent.Id && metadata.GetSession(branch.Id).ParentSessionId == parent.Id && branch.History.Single() == new TuiLine("user", "first"), "fork lost lineage or copied future history");
             Check(branch.Model == "vendor/fui-model" && (await branch.ChoicesAsync("thinking", ct)).Single(c => c.Detail == "当前").Value == "high", "fork lost session settings");
             Check(original.SequenceEqual(SHA256.HashData(File.ReadAllBytes(originalFile))), "fork changed parent file");
-            await Reject<InvalidOperationException>(() => branch.ExecuteAsync("resume", parent.Id, ct));
+            // Cooperative shared FUMO open: branch can open parent even while parent is still open in another client.
+            var sharedParent = await Replace(branch, "resume", parent.Id);
+            Check(sharedParent.Id == parent.Id && sharedParent.History.Any(l => l.Text == "follow received"),
+                "shared FUMO resume failed while parent remained open");
+            await sharedParent.DisposeAsync();
+            active.Remove(sharedParent);
             var sibling = await Replace(parent, "fork", entry.Value);
             await sibling.DisposeAsync();
             await parent.DisposeAsync();
@@ -265,8 +274,9 @@ internal static class WorkbenchSessionTests
             Press(ConsoleKey.LeftArrow);
             Check(Selected() == branch, "native tree left did not target the correct parent");
             Press(ConsoleKey.Enter);
-            await WaitFor(v => v.Lines.Any(l => l.Kind == "error"));
-            Check(ui.View().Session == grandchild.Id, "selecting a leased session abandoned the starting session");
+            // Cooperative shared FUMO session: switching to an idle sibling/parent held by another client succeeds cleanly.
+            await WaitFor(v => v.Session == branch);
+            Check(ui.View().Lines.Contains(new TuiLine("user", "child only")), "tree switch did not load branch history");
 
             await OpenTree();
             Press(ConsoleKey.LeftArrow); Press(ConsoleKey.LeftArrow);

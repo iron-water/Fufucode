@@ -64,11 +64,17 @@ public sealed class AppDataLayout
     }
 }
 
-/// <summary>An OS file-share lease prevents two Fufucode processes from writing one Pi session.</summary>
+/// <summary>An OS file-share lease prevents two Fufucode processes from writing one external-backend session.</summary>
 public sealed class SessionLease : IDisposable
 {
-    private readonly FileStream _stream;
-    private SessionLease(FileStream stream) => _stream = stream;
+    private readonly FileStream? _stream;
+    private SessionLease(FileStream? stream) => _stream = stream;
+
+    /// <summary>
+    /// Shared cooperative lease for native FUMO sessions: multiple clients (App + FUI) may keep the
+    /// same session open while active writes are serialized by <see cref="SessionTurnLock"/>.
+    /// </summary>
+    public static SessionLease Shared() => new(null);
 
     public static SessionLease Acquire(string sessionDirectory, string sessionId)
     {
@@ -86,6 +92,94 @@ public sealed class SessionLease : IDisposable
         catch (IOException error)
         {
             throw new InvalidOperationException("This session is already owned by another process.", error);
+        }
+    }
+
+    public void Dispose() => _stream?.Dispose();
+}
+
+/// <summary>
+/// Turn-scoped cross-process write lock for shared native FUMO sessions.
+/// Held only while a client is actively running a turn or compacting history so Desktop App and FUI
+/// can keep the same session open concurrently without racing on disk writes.
+/// </summary>
+public sealed class SessionTurnLock : IDisposable
+{
+    private readonly FileStream _stream;
+    private SessionTurnLock(FileStream stream) => _stream = stream;
+
+    private static string LockPath(string sessionDirectory, string sessionId)
+    {
+        var lockDirectory = Path.Combine(sessionDirectory, ".locks");
+        Directory.CreateDirectory(lockDirectory);
+        var name = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(sessionId.ToUpperInvariant())));
+        return Path.Combine(lockDirectory, name + ".turn.lock");
+    }
+
+    public static bool TryAcquire(string sessionDirectory, string sessionId, string clientName,
+        out SessionTurnLock? turnLock, out string? holderInfo)
+    {
+        turnLock = null;
+        holderInfo = null;
+        if (string.IsNullOrWhiteSpace(sessionDirectory) || string.IsNullOrWhiteSpace(sessionId))
+            return false;
+        var path = LockPath(sessionDirectory, sessionId);
+        try
+        {
+            var stream = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read);
+            try
+            {
+                var payload = Encoding.UTF8.GetBytes($"{clientName}|pid={Environment.ProcessId}|{DateTimeOffset.UtcNow:O}");
+                stream.SetLength(0);
+                stream.Write(payload, 0, payload.Length);
+                stream.Flush(flushToDisk: false);
+            }
+            catch (IOException) { }
+            turnLock = new SessionTurnLock(stream);
+            return true;
+        }
+        catch (IOException)
+        {
+            holderInfo = TryReadHolder(path);
+            return false;
+        }
+    }
+
+    public static bool IsBusy(string sessionDirectory, string sessionId, out string? holderInfo)
+    {
+        holderInfo = null;
+        if (string.IsNullOrWhiteSpace(sessionDirectory) || string.IsNullOrWhiteSpace(sessionId))
+            return false;
+        var path = LockPath(sessionDirectory, sessionId);
+        if (!File.Exists(path)) return false;
+        try
+        {
+            using var probe = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.Read);
+            return false;
+        }
+        catch (IOException)
+        {
+            holderInfo = TryReadHolder(path);
+            return true;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return true;
+        }
+    }
+
+    private static string? TryReadHolder(string path)
+    {
+        try
+        {
+            using var reader = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var sr = new StreamReader(reader, Encoding.UTF8);
+            var text = sr.ReadToEnd().Trim();
+            return text.Length == 0 ? null : text;
+        }
+        catch
+        {
+            return null;
         }
     }
 

@@ -101,14 +101,25 @@ internal sealed class PasteKeys(Func<char, string, bool>? terminalReply = null, 
 
     private static bool TryParseWin32Record(string prefix, out int vk, out int uc, out bool down, out int state, out int repeat)
     {
-        vk = uc = state = repeat = 0;
+        vk = uc = state = 0;
+        repeat = 1;
         down = false;
-        if (prefix.Length < 13 || !prefix.StartsWith("\x1b[", StringComparison.Ordinal)) return false;
+        // Official win32-input-mode grammar: CSI Vk ; Sc ; Uc ; Kd ; Cs ; Rc _
+        // Omitted or empty parameters default to 0 (Rc defaults to 1).
+        if (prefix.Length < 3 || !prefix.StartsWith("\x1b[", StringComparison.Ordinal)) return false;
         var parts = prefix[2..].Split(';');
-        if (parts.Length != 6) return false;
-        if (!int.TryParse(parts[0], out vk) || !int.TryParse(parts[1], out _) ||
-            !int.TryParse(parts[2], out uc) || !int.TryParse(parts[3], out var kd) ||
-            !int.TryParse(parts[4], out state) || !int.TryParse(parts[5], out repeat))
+        if (parts.Length is < 1 or > 6) return false;
+        static bool ParseOrDefault(string[] items, int index, int fallback, out int value)
+        {
+            if (index >= items.Length || items[index].Length == 0) { value = fallback; return true; }
+            return int.TryParse(items[index], out value);
+        }
+        if (!ParseOrDefault(parts, 0, 0, out vk) ||
+            !ParseOrDefault(parts, 1, 0, out _) ||
+            !ParseOrDefault(parts, 2, 0, out uc) ||
+            !ParseOrDefault(parts, 3, 0, out var kd) ||
+            !ParseOrDefault(parts, 4, 0, out state) ||
+            !ParseOrDefault(parts, 5, 1, out repeat))
             return false;
         down = kd != 0;
         return true;

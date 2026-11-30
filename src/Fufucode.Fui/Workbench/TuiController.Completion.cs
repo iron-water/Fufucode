@@ -21,7 +21,13 @@ internal sealed partial class TuiController
         if (key.Key == ConsoleKey.PageDown && key.Modifiers == 0) { _completion.Move(5); return true; }
         if (key.Key is ConsoleKey.Enter or ConsoleKey.Tab && key.Modifiers == 0)
         {
-            AcceptCompletion();
+            AcceptCompletion(executeSlash: false);
+            return true;
+        }
+        if (key.Key == ConsoleKey.Enter && key.Modifiers == ConsoleModifiers.Control &&
+            _completion.Kind == FuiCompletionKind.Slash)
+        {
+            AcceptCompletion(executeSlash: true);
             return true;
         }
         if (key.Key == ConsoleKey.Spacebar && key.Modifiers.HasFlag(ConsoleModifiers.Control))
@@ -139,7 +145,7 @@ internal sealed partial class TuiController
             _composer.History, _completionPaths);
     }
 
-    private void AcceptCompletion()
+    private void AcceptCompletion(bool executeSlash = false)
     {
         if (_completion?.Current is not { } choice) { CloseCompletion(); return; }
         var completion = _completion;
@@ -151,6 +157,11 @@ internal sealed partial class TuiController
                 ?? throw new InvalidOperationException("命令补全项不存在：" + choice.Value);
             _composer.Replace("/" + choice.Value + (command.NeedsText ? " " : ""));
             _status = $"已选择 /{choice.Value}";
+            if (executeSlash && !command.NeedsText)
+            {
+                Submit();
+                return;
+            }
         }
         else
         {

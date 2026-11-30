@@ -65,6 +65,7 @@ public sealed class RealSessionHost : IAsyncDisposable
         manager.NativeSessionToolProviders = (project, session) =>
             sessionToolProviders?.Invoke(project.Path, session.Id) ?? [];
         manager.NativeSystemPromptProvider = NativeBackendWiring.SystemPromptProvider;
+        manager.NativeClientName = "app";
         Fufucode.Core.Diagnostics.StartupProbe.Mark("host.manager", "PersistentSessionManager constructed");
         var project = manager.Metadata.GetOrCreateProject(projectPath);
         Fufucode.Core.Diagnostics.StartupProbe.Mark("host.project-metadata", project.Id);

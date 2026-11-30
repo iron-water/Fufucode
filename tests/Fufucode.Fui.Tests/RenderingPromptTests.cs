@@ -6,23 +6,16 @@ internal static class RenderingPromptTests
 {
     internal static void Run()
     {
+        // Local documentation asset remains readable for developers, but must NOT be injected into FUMO system prompts.
         var guide = FuiSystemPromptProvider.RenderContract;
-        foreach (var marker in new[]
-                 {
-                     "FUI 终端渲染契约", "GFM 表格", "csharp", "LaTeX", "mermaid", "SIXEL",
-                     "不要输出 ANSI/OSC", "Shift+Tab"
-                 })
-        {
-            if (!guide.Contains(marker, StringComparison.Ordinal))
-                throw new Exception($"FUI renderer guide lost marker: {marker}");
-        }
+        Check(guide.Contains("FUI 终端渲染契约", StringComparison.Ordinal), "local renderer reference asset remains intact");
 
-        var provider = new FuiSystemPromptProvider(new StaticPrompt("插件人格保留"));
-        Check(provider.Current!.StartsWith("FUI 终端渲染契约", StringComparison.Ordinal) ||
-              provider.Current.Contains("# FUI 终端渲染契约", StringComparison.Ordinal),
-            "renderer guide is the primary FUI prompt");
-        Check(provider.Current.Contains("插件人格保留", StringComparison.Ordinal),
-            "plugin personas survive the renderer prompt");
+        var passthrough = new FuiSystemPromptProvider(new StaticPrompt("插件人格保留"));
+        Check(string.Equals(passthrough.Current, "插件人格保留", StringComparison.Ordinal),
+            "FUI system prompt provider must pass through plugin personas verbatim with zero terminal-only prefix");
+
+        var empty = new FuiSystemPromptProvider(null);
+        Check(empty.Current is null, "FUI system prompt provider returns null when no plugins are active (100% App parity)");
     }
 
     private static void Check(bool condition, string message)

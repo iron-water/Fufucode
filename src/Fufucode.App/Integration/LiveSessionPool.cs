@@ -20,7 +20,7 @@ internal static class LiveSessionPool
         internal PersistentSession Session { get; } = session;
         internal int References { get; set; } = 1;
         internal object Sync { get; } = new();
-        internal MessageRebuilder Timeline { get; } = new();
+        internal MessageRebuilder Timeline { get; set; } = new();
         internal long Sequence { get; set; }
         internal EventHandler<SessionEvent>? Changed { get; set; }
     }
@@ -100,6 +100,28 @@ internal static class LiveSessionPool
 
     internal static PersistentSession? Find(PersistentSessionManager manager, string id) =>
         Entries.TryGetValue(Key(manager, id), out var entry) ? entry.Session : null;
+
+    /// <summary>
+    /// Refreshes a shared FUMO session from disk when another client (e.g. FUI) updated it while idle.
+    /// </summary>
+    internal static bool TrySyncExternalDisk(PersistentSessionManager manager, PersistentSession session,
+        out bool historyChanged, out bool metadataChanged)
+    {
+        if (!session.TryRefreshFromExternalDisk(out historyChanged, out metadataChanged))
+            return false;
+        if (historyChanged && Entries.TryGetValue(Key(manager, session.Session.Id), out var entry))
+        {
+            lock (entry.Sync)
+            {
+                entry.Timeline = new();
+                foreach (var message in MessageBlockMapper.MapTranscript(session.History.CurrentBranchMessages, session.Chat.CurrentModel))
+                    entry.Timeline.RestoreMessage(message);
+                entry.Timeline.Flush();
+                entry.Sequence = Interlocked.Increment(ref _sequence);
+            }
+        }
+        return true;
+    }
 
     internal static TranscriptSnapshot Snapshot(PersistentSessionManager manager, PersistentSession session)
     {

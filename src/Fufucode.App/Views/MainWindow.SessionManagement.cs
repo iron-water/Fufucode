@@ -5,6 +5,7 @@ using System.Windows.Input;
 using Avalonia.Controls;
 using Fufucode.App.Infrastructure;
 using Fufucode.App.ViewModels;
+using Fufucode.Core;
 
 namespace Fufucode.App;
 

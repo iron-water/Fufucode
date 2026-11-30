@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Text;
 
 namespace Fufucode.Fui;
@@ -10,7 +9,23 @@ internal sealed class StyledSpanList : IReadOnlyList<StyledSpan>, IEquatable<Sty
     private StyledSpanList(StyledSpan[] items)
     {
         _items = items;
-        Text = string.Concat(items.Select(span => span.Text));
+        if (items.Length == 0) Text = "";
+        else if (items.Length == 1) Text = items[0].Text;
+        else
+        {
+            var total = 0;
+            for (var i = 0; i < items.Length; i++) total += items[i].Text.Length;
+            Text = string.Create(total, items, static (dest, arr) =>
+            {
+                var pos = 0;
+                for (var i = 0; i < arr.Length; i++)
+                {
+                    var s = arr[i].Text;
+                    s.AsSpan().CopyTo(dest[pos..]);
+                    pos += s.Length;
+                }
+            });
+        }
     }
 
     internal static StyledSpanList From(IReadOnlyList<StyledSpan> spans) => new([.. spans]);
@@ -21,7 +36,7 @@ internal sealed class StyledSpanList : IReadOnlyList<StyledSpan>, IEquatable<Sty
     System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => _items.GetEnumerator();
 
     public bool Equals(StyledSpanList? other) =>
-        other is not null && _items.AsSpan().SequenceEqual(other._items);
+        ReferenceEquals(this, other) || (other is not null && _items.AsSpan().SequenceEqual(other._items));
 
     public override bool Equals(object? obj) => obj is StyledSpanList other && Equals(other);
 
@@ -80,23 +95,41 @@ internal static class StyledText
         foreach (var span in spans)
         {
             if (string.IsNullOrEmpty(span.Text)) continue;
-            for (var start = 0; start < span.Text.Length;)
+            var src = span.Text.AsSpan();
+            var start = 0;
+            while (start < src.Length)
             {
-                var length = StringInfo.GetNextTextElementLength(span.Text.AsSpan(start));
-                var glyph = span.Text.AsSpan(start, length);
-                var glyphWidth = TerminalText.GlyphWidth(glyph);
-                if (cells != 0 && cells + glyphWidth > width) Flush();
-                if (glyphWidth > width)
+                // Batch consecutive glyphs that fit on the current line to avoid per-char StringBuilder overhead.
+                var runStart = start;
+                var runCells = 0;
+                while (start < src.Length)
                 {
-                    Add("…", span.Ink, span.Link);
-                    cells = 1;
+                    var length = TerminalText.NextGlyph(src[start..], out var glyphWidth);
+                    if (cells + runCells != 0 && cells + runCells + glyphWidth > width)
+                        break;
+                    if (glyphWidth > width)
+                    {
+                        if (start > runStart)
+                        {
+                            Add(src[runStart..start], span.Ink, span.Link);
+                            cells += runCells;
+                            runCells = 0;
+                        }
+                        Add("…", span.Ink, span.Link);
+                        cells = 1;
+                        start += length;
+                        runStart = start;
+                        continue;
+                    }
+                    runCells += glyphWidth;
+                    start += length;
                 }
-                else
+                if (start > runStart)
                 {
-                    Add(glyph, span.Ink, span.Link);
-                    cells += glyphWidth;
+                    Add(src[runStart..start], span.Ink, span.Link);
+                    cells += runCells;
                 }
-                start += length;
+                if (start < src.Length) Flush();
             }
         }
         if (text.Length != 0 || lines.Count == 0) Flush();

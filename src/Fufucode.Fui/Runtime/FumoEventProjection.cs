@@ -59,12 +59,40 @@ internal sealed class FumoEventProjection(ChannelWriter<TuiEvent> writer, int in
         var assetsRoot = string.IsNullOrWhiteSpace(session.Session.FilePath)
             ? null
             : Path.GetFullPath(session.Session.FilePath + ".assets");
-        var imageGroups = (session.Chat as NativeCSharpChatSession)?.GetHistoryMessages()
+        var nativeHistory = (session.Chat as NativeCSharpChatSession)?.GetHistoryMessages();
+        var imageGroups = nativeHistory?
             .Where(m => m.Role == PureAgentRole.User && m.Images is { Count: > 0 })
             .ToLookup(m => "native_" + m.EntryId, m => ToHistoryImages(m.Images!, assetsRoot));
+        // Pair persisted tool results back onto their assistant tool calls so resumed sessions render
+        // completed cyan tool cards with expandable outputs rather than duplicate raw toolResult rows.
+        var toolResultsByCallId = new Dictionary<string, (string Content, bool IsError)>(StringComparer.Ordinal);
+        var pairedResultEntryIds = new HashSet<string>(StringComparer.Ordinal);
+        if (nativeHistory is not null)
+        {
+            var knownCallIds = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var msg in nativeHistory)
+            {
+                if (msg.Role == PureAgentRole.Assistant && msg.ToolCalls is { Count: > 0 } calls)
+                {
+                    foreach (var call in calls)
+                        if (!string.IsNullOrEmpty(call.Id)) knownCallIds.Add(call.Id);
+                }
+            }
+            foreach (var msg in nativeHistory)
+            {
+                if (msg.Role != PureAgentRole.Tool || string.IsNullOrEmpty(msg.ToolCallId)) continue;
+                var content = msg.Content ?? "";
+                var isError = content.StartsWith("<tool_use_error>", StringComparison.OrdinalIgnoreCase) ||
+                              content.StartsWith("Error:", StringComparison.OrdinalIgnoreCase);
+                toolResultsByCallId[msg.ToolCallId] = (content, isError);
+                if (knownCallIds.Contains(msg.ToolCallId))
+                    pairedResultEntryIds.Add("native_" + msg.EntryId);
+            }
+        }
         foreach (var entry in (history ?? session.History).Entries)
         {
             if (!entry.OnCurrentBranch || entry.Message is not { } message) continue;
+            if (message.Role == "toolResult" && pairedResultEntryIds.Contains(entry.Id)) continue;
             var kind = message.Role switch { "user" => "user", "assistant" => "assistant", "toolResult" => "tool", _ => "info" };
             var images = imageGroups?[entry.Id].FirstOrDefault();
             foreach (var block in message.Content)
@@ -78,8 +106,21 @@ internal sealed class FumoEventProjection(ChannelWriter<TuiEvent> writer, int in
                     case PiToolCallBlock tool:
                     {
                         var arguments = tool.Arguments?.GetRawText() ?? "";
-                        Add(new("tool", $"{tool.Name} {arguments}".TrimEnd(),
-                            new ToolCallSnapshot(tool.Name, arguments)), entry.Id);
+                        ToolCallSnapshot snapshot;
+                        string toolText;
+                        if (!string.IsNullOrEmpty(tool.Id) &&
+                            toolResultsByCallId.TryGetValue(tool.Id, out var paired))
+                        {
+                            var status = paired.IsError ? ToolCallStatus.Failed : ToolCallStatus.Completed;
+                            snapshot = new ToolCallSnapshot(tool.Name, arguments, status, null, paired.Content, paired.IsError);
+                            toolText = ToolText(tool.Name, arguments, status, paired.Content);
+                        }
+                        else
+                        {
+                            snapshot = new ToolCallSnapshot(tool.Name, arguments, ToolCallStatus.Completed);
+                            toolText = $"{tool.Name} {arguments}".TrimEnd();
+                        }
+                        Add(new("tool", toolText, snapshot), entry.Id);
                         break;
                     }
                 }

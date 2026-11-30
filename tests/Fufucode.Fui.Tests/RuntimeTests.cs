@@ -49,7 +49,9 @@ internal static class RuntimeTests
                 while (empty.Events.TryRead(out var initial))
                     Check(initial is not TuiEvent.Message { Id: var key } || !key.StartsWith("plugin:"), "standalone TUI attempted to seed missing optional payloads");
                 Check(FileChangeJournal.Root == Path.Combine(layout.Root, "turn-backups"), "journal outside isolated data root");
-                await Reject<InvalidOperationException>(() => Open(id)); // live lease
+                // Cooperative shared FUMO session: a second idle client can attach to the same session.
+                await using (var peer = await Open(id))
+                    Check(peer.Id == id && peer.History.Count == 0, "cooperative peer failed to open shared FUMO session");
             }
             await using (var empty = await Open(id))
             {

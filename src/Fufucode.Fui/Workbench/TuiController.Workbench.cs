@@ -159,13 +159,20 @@ internal sealed partial class TuiController
             else if (result.Choices is { } outlineChoices && done.Id == "outline")
                 OpenOutlinePicker(outlineChoices);
             else if (result.Choices is { } regularChoices)
+            {
                 OpenPicker(done.Id, result.Title ?? FuiCommands.Get(done.Id)?.Label ?? done.Id, regularChoices,
                     options: new(
                         GroupHeader: FuiChoiceGroups.IsGroup,
                         PreserveOrder: true,
-                        Footer: result.Footer,
+                        Footer: result.Footer ?? (done.Id is "resume" or "resume-all"
+                            ? "Enter / Ctrl+Enter 切换会话 · 输入关键词按标题/项目/ID过滤 · /resume all 含空/归档"
+                            : null),
                         Kind: result.PanelKind,
                         EmptyMessage: result.Message));
+                if (done.Id is "resume" or "resume-all" && regularChoices.Count > 1 &&
+                    string.Equals(regularChoices[0].Value, _active.Id, StringComparison.Ordinal))
+                    SelectPicker(1);
+            }
             if (result.Prompt is { } prompt)
             {
                 if (!done.PreemptedByApproval && _approvals.Count == 0 && !_busy && _send is null && _stop is null)
@@ -227,11 +234,14 @@ internal sealed partial class TuiController
         var prior = _active;
         if (_composer.Text.Length != 0 || _attachments.Count != 0)
             _drafts[prior.Id] = (_composer.ExportDraft(), [.. _attachments]);
+        (prior as IFuiSessionSyncSession)?.SavePersistedDraft(_composer.Text);
         _active = next;
         ClosePicker(); _composer.Clear(); _attachments.Clear(); _lines.Clear(); _indices.Clear(); _deltas.Clear();
         _lineSources.Clear(); _toolOverrides.Clear();
         ResetAgentActivity();
         if (_drafts.Remove(next.Id, out var saved)) { _composer.ImportDraft(saved.Draft); _attachments.AddRange(saved.Files); }
+        else if (next is IFuiSessionSyncSession sync && sync.LoadPersistedDraft() is { Length: > 0 } persistedDraft)
+            _composer.Replace(persistedDraft, persistedDraft.Length);
         _files = null; _lines.AddRange(next.History);
         _lineSources.AddRange(HistorySources(next));
         _scroll = 0; _unseenLines = 0; _scrollTarget = null; _busy = false; _status = "就绪"; _transcriptGeneration++;
@@ -323,6 +333,12 @@ internal sealed partial class TuiController
         if (c.Kind == CommandKind.Session)
         {
             var backend = (IFuiWorkbenchSession)_active;
+            if (c.Id == "resume" && argument.Equals("all", StringComparison.OrdinalIgnoreCase))
+            {
+                Begin("resume-all", async ct => new(Choices: await backend.ChoicesAsync("resume-all", ct),
+                    Title: "恢复会话（全部项目含空/归档）"), cancellable: true);
+                return;
+            }
             if (c.Picker && argument.Length == 0)
                 Begin(c.Id, async ct => new(Choices: await backend.ChoicesAsync(c.Id, ct)), cancellable: true);
             else Begin(c.Id, async ct => new(Action: await backend.ExecuteAsync(c.Id, argument, ct)),

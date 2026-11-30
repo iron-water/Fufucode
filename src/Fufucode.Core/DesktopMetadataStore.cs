@@ -45,9 +45,9 @@ public sealed class DesktopMetadataStore
             DefaultTimeout = 10
         }.ToString());
         connection.Open();
-        using var foreignKeys = connection.CreateCommand();
-        foreignKeys.CommandText = "PRAGMA foreign_keys=ON";
-        foreignKeys.ExecuteNonQuery();
+        using var pragmas = connection.CreateCommand();
+        pragmas.CommandText = "PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;";
+        pragmas.ExecuteNonQuery();
         return connection;
     }
 
@@ -346,13 +346,17 @@ public sealed class DesktopMetadataStore
 
     public SessionRecord GetSession(string sessionId)
     {
+        return TryGetSession(sessionId) ?? throw new KeyNotFoundException($"Unknown session {sessionId}.");
+    }
+
+    public SessionRecord? TryGetSession(string sessionId)
+    {
         using var connection = Open();
         using var command = connection.CreateCommand();
         command.CommandText = SelectSessions + " WHERE id=$id";
         command.Parameters.AddWithValue("$id", sessionId);
         using var reader = command.ExecuteReader();
-        if (!reader.Read()) throw new KeyNotFoundException($"Unknown session {sessionId}.");
-        return ReadSession(reader);
+        return reader.Read() ? ReadSession(reader) : null;
     }
 
     public IReadOnlyList<SessionRecord> ListSessions(string projectId)
@@ -365,6 +369,28 @@ public sealed class DesktopMetadataStore
         var sessions = new List<SessionRecord>();
         while (reader.Read()) sessions.Add(ReadSession(reader));
         return sessions;
+    }
+
+    /// <summary>Lists sessions across all projects, most recently opened first.</summary>
+    public IReadOnlyList<SessionRecord> ListAllSessions()
+    {
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = SelectSessions + " ORDER BY last_opened_utc DESC";
+        using var reader = command.ExecuteReader();
+        var sessions = new List<SessionRecord>();
+        while (reader.Read()) sessions.Add(ReadSession(reader));
+        return sessions;
+    }
+
+    public void TouchSession(string sessionId)
+    {
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "UPDATE sessions SET last_opened_utc=$opened WHERE id=$id";
+        command.Parameters.AddWithValue("$opened", DateTimeOffset.UtcNow.ToString("O"));
+        command.Parameters.AddWithValue("$id", sessionId);
+        command.ExecuteNonQuery();
     }
 
     private const string SelectSessions =

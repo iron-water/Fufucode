@@ -178,6 +178,7 @@ public partial class MainWindow : Window, Features.Plugins.IBrowserPageFactory,
 
         Program.Startup?.Mark("window.ctor.end", "MainWindow constructed");
         Loaded += OnLoaded;
+        Activated += OnWindowActivatedSyncExternal;
         Closing += OnClosing;
         Closed += OnClosed;
         // 同进程其它窗口改动会话元数据后刷新本窗口列表。
@@ -426,6 +427,33 @@ public partial class MainWindow : Window, Features.Plugins.IBrowserPageFactory,
         };
         ApplyWorkModeLayout(_vm.CurrentPage);
         _vm.Sidebar.SetConversationVisible(_vm.IsChatPage);
+    }
+
+    private void OnWindowActivatedSyncExternal(object? sender, EventArgs e)
+    {
+        if (_closed || _switching || _restarting || _host is not { HasLiveSession: true } host || _vm is null)
+            return;
+        if (host.Current.Chat.Activity != SessionActivity.Idle)
+            return;
+        try
+        {
+            if (Integration.LiveSessionPool.TrySyncExternalDisk(host.Manager, host.Current, out var historyChanged, out _))
+            {
+                if (historyChanged)
+                {
+                    var snapshot = host.CurrentTranscriptSnapshot();
+                    _vm.Timeline.LoadLiveHistory(snapshot);
+                }
+                RefreshSessionList();
+                Integration.SessionChangeBus.Publish(this);
+            }
+            else
+            {
+                // Also pick up new/renamed sessions created in FUI even if the current session didn't change.
+                RefreshSessionList();
+            }
+        }
+        catch { }
     }
 
     private async void OnLoaded(object? sender, RoutedEventArgs e)

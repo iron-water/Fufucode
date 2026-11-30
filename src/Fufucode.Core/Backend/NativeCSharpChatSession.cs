@@ -49,6 +49,10 @@ public sealed class NativeCSharpChatSession : IChatSession, IQueuedChatSession, 
     private bool _disposed;
 
     private readonly string? _persistFilePath;
+    private string? _turnLockDirectory;
+    private string _turnLockClientName = "fumo";
+    private DateTime _lastDiskWriteUtc;
+    private long _lastDiskLength = -1;
     /// <summary>由本会话独占、需要随会话释放的资源（原生模型客户端及其 HttpClient）。</summary>
     private IDisposable? _ownedResource;
     private readonly List<IDisposable> _retiredResources = [];
@@ -159,6 +163,14 @@ public sealed class NativeCSharpChatSession : IChatSession, IQueuedChatSession, 
 
     public Task SetExecutionModeAsync(string mode, CancellationToken cancellationToken = default)
     {
+        RestoreExecutionMode(mode);
+        PersistHistory(persistEmpty: true);
+        ExecutionModeChanged?.Invoke(mode);
+        return Task.CompletedTask;
+    }
+
+    internal void RestoreExecutionMode(string mode)
+    {
         if (mode is not ("manual" or "auto" or "full" or "plan"))
             throw new ArgumentException($"未知执行模式：'{mode}'。", nameof(mode));
 
@@ -179,10 +191,6 @@ public sealed class NativeCSharpChatSession : IChatSession, IQueuedChatSession, 
         {
             pureEngine.Mode = permMode;
         }
-
-        PersistHistory(persistEmpty: true);
-        ExecutionModeChanged?.Invoke(mode);
-        return Task.CompletedTask;
     }
 
     public Task SendWithImagesAsync(string text, IReadOnlyList<ChatImage> images, CancellationToken cancellationToken = default)
@@ -483,11 +491,13 @@ public sealed class NativeCSharpChatSession : IChatSession, IQueuedChatSession, 
             }
             catch (Security.SecurityPolicyException) { }
         }
+        // Immutable prefix first (Base -> Plugins -> Security -> Project AGENTS.md -> Skills -> MCP -> Subagents),
+        // volatile turn state (Plan snapshot) last, so prompt caches stay warm across turns and FUI/App handoffs.
         AppendSection(projectInstructions);
-        AppendSection(planSnippet);
         AppendSection(skillsSection);
         AppendSection(_mcp?.BuildPromptSection());
         AppendSection(_subagents is { IsActive: true } ? _subagents.BuildPromptSection() : null);
+        AppendSection(planSnippet);
 
         // 用户显式 /skill:name：把技能正文注入本轮用户消息。
         var effectiveText = _skills?.ExpandUserInvocation(text) ?? text;
@@ -798,9 +808,16 @@ public sealed class NativeCSharpChatSession : IChatSession, IQueuedChatSession, 
             if (_activity != SessionActivity.Idle)
                 throw new InvalidOperationException("请等待当前回合结束后再执行 /compact。");
         }
+        SessionTurnLock? turnLock = null;
+        if (!string.IsNullOrWhiteSpace(_turnLockDirectory) &&
+            !SessionTurnLock.TryAcquire(_turnLockDirectory, SessionId, _turnLockClientName, out turnLock, out _))
+        {
+            throw new InvalidOperationException("该会话正在另一个客户端运行回合，暂不能执行 /compact。");
+        }
         Emit(new SessionEvent.ActivityChanged(SessionActivity.Compacting));
         try
         {
+            TrySyncFromDiskIfNewer(out _);
             var res = await pureEngine.CompactNowAsync(_modelId, aggressive, cancellationToken).ConfigureAwait(false);
             if (!res.Compacted)
                 return $"当前上下文尚无需压缩（{res.BeforeMessages} 条消息 · {res.BeforeChars:N0} 字符）。";
@@ -809,6 +826,7 @@ public sealed class NativeCSharpChatSession : IChatSession, IQueuedChatSession, 
         }
         finally
         {
+            turnLock?.Dispose();
             Emit(new SessionEvent.ActivityChanged(SessionActivity.Idle));
         }
     }
@@ -929,8 +947,18 @@ public sealed class NativeCSharpChatSession : IChatSession, IQueuedChatSession, 
         var recorder = new RoundRecorder(this);
         var outcome = SessionOutcome.Failed;
         string? summary = null;
+        SessionTurnLock? turnLock = null;
         try
         {
+            if (!string.IsNullOrWhiteSpace(_turnLockDirectory) &&
+                !SessionTurnLock.TryAcquire(_turnLockDirectory, SessionId, _turnLockClientName, out turnLock, out _))
+            {
+                outcome = SessionOutcome.Failed;
+                summary = "该会话正在另一个客户端（App/FUI）中运行回合，请等待完成后再发送。";
+                return;
+            }
+            // Shared App/FUI session sync: pick up any turns completed by another client before building our prompt.
+            TrySyncFromDiskIfNewer(out _);
             Emit(new SessionEvent.ActivityChanged(SessionActivity.Running));
             ReplayMessage(MessageRole.User, text);
             // 会话构建请求时动态读取当前启用插件的人格片段（停用插件后下一次请求立即不再携带）。
@@ -1014,7 +1042,9 @@ public sealed class NativeCSharpChatSession : IChatSession, IQueuedChatSession, 
         {
             turnSpan.Tag("outcome", outcome.ToString());
             recorder.Finish(outcome);
-            PersistHistory();
+            if (turnLock is not null || string.IsNullOrWhiteSpace(_turnLockDirectory))
+                PersistHistory();
+            turnLock?.Dispose();
 
             bool ownsTurn;
             lock (_gate)
@@ -1137,15 +1167,101 @@ public sealed class NativeCSharpChatSession : IChatSession, IQueuedChatSession, 
                     else writer.WriteString("modelId", modelId);
                     writer.WriteString("thinkingLevel", thinkingLevel);
                     writer.WriteString("executionMode", executionMode);
+                    writer.WriteString("updatedAtUtc", DateTimeOffset.UtcNow.ToString("O"));
                     writer.WriteEndObject();
                 });
-                if (span.TraceId != 0) span.Tag("bytes", new System.IO.FileInfo(_persistFilePath).Length);
+                var info = new System.IO.FileInfo(_persistFilePath);
+                if (info.Exists)
+                {
+                    _lastDiskWriteUtc = info.LastWriteTimeUtc;
+                    _lastDiskLength = info.Length;
+                    if (span.TraceId != 0) span.Tag("bytes", info.Length);
+                }
             }
         }
         catch (Exception ex)
         {
             span.Fail(ex.GetType().Name);
             System.Diagnostics.Trace.TraceWarning("Failed to persist FUMO session: {0}", ex);
+        }
+    }
+
+    internal void ConfigureSharedTurnLock(string? sessionDirectory, string clientName = "fumo")
+    {
+        _turnLockDirectory = sessionDirectory;
+        if (!string.IsNullOrWhiteSpace(clientName)) _turnLockClientName = clientName;
+    }
+
+    internal void SyncDiskWatermark()
+    {
+        if (string.IsNullOrEmpty(_persistFilePath)) return;
+        lock (_persistGate)
+        {
+            try
+            {
+                var info = new FileInfo(_persistFilePath);
+                if (info.Exists)
+                {
+                    _lastDiskWriteUtc = info.LastWriteTimeUtc;
+                    _lastDiskLength = info.Length;
+                }
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+    }
+
+    /// <summary>
+    /// Shared session live sync: when idle, checks whether another client (App or FUI) has updated
+    /// the persisted FUMO session file and hot-reloads messages, model, thinking level, and execution mode.
+    /// </summary>
+    public bool TrySyncFromDiskIfNewer(out IReadOnlyList<PureAgentMessage>? updatedMessages)
+    {
+        updatedMessages = null;
+        if (string.IsNullOrEmpty(_persistFilePath)) return false;
+        lock (_gate)
+        {
+            if (_disposed) return false;
+        }
+        lock (_persistGate)
+        {
+            FileInfo info;
+            try
+            {
+                info = new FileInfo(_persistFilePath);
+                if (!info.Exists) return false;
+                if (info.LastWriteTimeUtc == _lastDiskWriteUtc && info.Length == _lastDiskLength)
+                    return false;
+            }
+            catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
+
+            var saved = PersistentSessionManager.LoadNativeMessages(_persistFilePath);
+            if (saved is null) return false;
+
+            _engine.RestoreHistory(saved.Messages);
+            if (!string.IsNullOrWhiteSpace(saved.ModelId)) SetModel(saved.ModelId);
+            if (!string.IsNullOrWhiteSpace(saved.ThinkingLevel)) SetThinkingLevel(saved.ThinkingLevel);
+            if (saved.ExecutionMode is "manual" or "auto" or "full" or "plan" &&
+                !string.Equals(ExecutionMode, saved.ExecutionMode, StringComparison.Ordinal))
+            {
+                lock (_gate) ExecutionMode = saved.ExecutionMode;
+                if (_engine is PureCSharpAgentEngine pureEngine)
+                {
+                    pureEngine.Mode = saved.ExecutionMode switch
+                    {
+                        "plan" => PermissionMode.Plan,
+                        "auto" => PermissionMode.AcceptEdits,
+                        "full" => PermissionMode.BypassPermissions,
+                        _ => PermissionMode.Default,
+                    };
+                }
+                ExecutionModeChanged?.Invoke(saved.ExecutionMode);
+            }
+            _lastDiskWriteUtc = info.LastWriteTimeUtc;
+            _lastDiskLength = info.Length;
+            updatedMessages = saved.Messages;
+            return true;
         }
     }
 

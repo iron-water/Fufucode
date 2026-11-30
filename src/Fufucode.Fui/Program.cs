@@ -31,6 +31,7 @@ internal static class Program
                 osc52Copy: surface.WriteOsc52Copy);
             try
             {
+                var lastAnimBucket = -1L;
                 while (!controller.Exiting)
                 {
                     lifetime.Token.ThrowIfCancellationRequested();
@@ -44,7 +45,9 @@ internal static class Program
                         else break;
                     }
                     controller.TickSmoothScroll(surface.MaxScroll);
-                    if (controller.Dirty || controller.NeedsAnimation || surface.SizeChanged)
+                    var animBucket = Environment.TickCount64 / 80;
+                    var animTickDue = controller.NeedsAnimation && animBucket != lastAnimBucket;
+                    if (controller.Dirty || controller.HasSmoothScrollPending || animTickDue || surface.SizeChanged)
                     {
                         var preserveAnchor = controller.TakeScrollAnchorRequest(out var anchorRow);
                         surface.Draw(controller.View(),
@@ -60,6 +63,7 @@ internal static class Program
                                 surface.RightSidebarWidth, surface.RightSidebarMaxScroll, surface.LastFrame);
                         }
                         controller.Painted(surface.MaxScroll, surface.CanApprove);
+                        lastAnimBucket = animBucket;
                     }
                     if (!controller.Exiting && !Console.KeyAvailable)
                     {

@@ -9,11 +9,11 @@ internal static class FuiHelpOverlay
         [
             (isNewline ? "Ctrl+Enter" : "Enter", "发送消息"),
             (isNewline ? "Enter" : "Shift+Enter", "输入框换行"),
-            (isNewline ? "Shift+Enter" : "Enter(运行中)", "实时插话"),
-            ("Ctrl+Enter(运行中)", "加入待发队列"),
+            (isNewline ? "Ctrl+Enter(运行中)" : "Enter(运行中)", "实时插队"),
+            (isNewline ? "Shift+Enter(运行中)" : "Ctrl+Enter(运行中)", "加入待发队列"),
             ("Alt+↑", "取回排队消息"),
             ("Shift+Tab", "切换三档权限"),
-            ("Ctrl+L", "开关/聚焦左侧栏"),
+            ("Alt+L / Alt+R", "开关左/右侧栏"),
             ("Ctrl+P", "命令面板"),
             ("Alt+H / Ctrl+O", "工具紧凑 / 详细"),
             ("?", "打开/关闭本面板")

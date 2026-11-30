@@ -167,8 +167,57 @@ internal sealed partial class TuiController
         Dirty = true;
     }
 
+    private void CloseSidePanel(FuiSidePanelSide side)
+    {
+        if (side == FuiSidePanelSide.Left)
+        {
+            if (!_sidePanelOpen) return;
+            _sidePanelOpen = false;
+            _sidePanelFocused = false;
+            _status = "已关闭左侧栏";
+        }
+        else
+        {
+            if (!_rightPanelOpen) return;
+            _rightPanelOpen = false;
+            _rightPanelFocused = false;
+            _status = "已关闭右侧栏";
+        }
+        PersistSidePanelSettings();
+        Dirty = true;
+    }
+
+    private void HandleAltL()
+    {
+        if (_sidePanelOpen)
+        {
+            CloseSidePanel(FuiSidePanelSide.Left);
+            return;
+        }
+        var minCols = _rightPanelOpen ? FuiSidePanelCatalog.MinDualTotalColumns : FuiSidePanelCatalog.MinTotalColumns;
+        if (_lastTerminalWidth > 0 && _lastTerminalWidth < minCols)
+        {
+            _status = $"窗口宽度不足（需 ≥ {minCols} 列）以显示左侧栏；可用 /panel <名称>";
+            Dirty = true;
+            return;
+        }
+        _sidePanelOpen = true;
+        _sidePanelFocused = true;
+        _rightPanelFocused = false;
+        _sidePanelScroll = 0;
+        PersistSidePanelSettings();
+        EnsureSidebarPanelData();
+        _status = $"已打开左侧栏 · {FuiSidePanelCatalog.Find(_sidePanelId)?.Title ?? _sidePanelId}";
+        Dirty = true;
+    }
+
     private void HandleAltR()
     {
+        if (_rightPanelOpen)
+        {
+            CloseSidePanel(FuiSidePanelSide.Right);
+            return;
+        }
         var minCols = _sidePanelOpen ? FuiSidePanelCatalog.MinDualTotalColumns : FuiSidePanelCatalog.MinTotalColumns;
         if (_lastTerminalWidth > 0 && _lastTerminalWidth < minCols)
         {
@@ -176,30 +225,13 @@ internal sealed partial class TuiController
             Dirty = true;
             return;
         }
-        if (!_rightPanelOpen)
-        {
-            _rightPanelOpen = true;
-            _rightPanelFocused = true;
-            _sidePanelFocused = false;
-            _rightPanelScroll = 0;
-            PersistSidePanelSettings();
-            EnsureSidebarPanelData();
-            _status = $"已打开右侧栏 · {FuiSidePanelCatalog.Find(_rightPanelId)?.Title ?? _rightPanelId}";
-        }
-        else if (!_rightPanelFocused)
-        {
-            _rightPanelFocused = true;
-            _sidePanelFocused = false;
-            EnsureSidebarPanelData();
-            _status = $"右侧栏已聚焦 · {FuiSidePanelCatalog.Find(_rightPanelId)?.Title ?? _rightPanelId}";
-        }
-        else
-        {
-            _rightPanelOpen = false;
-            _rightPanelFocused = false;
-            PersistSidePanelSettings();
-            _status = "已关闭右侧栏";
-        }
+        _rightPanelOpen = true;
+        _rightPanelFocused = true;
+        _sidePanelFocused = false;
+        _rightPanelScroll = 0;
+        PersistSidePanelSettings();
+        EnsureSidebarPanelData();
+        _status = $"已打开右侧栏 · {FuiSidePanelCatalog.Find(_rightPanelId)?.Title ?? _rightPanelId}";
         Dirty = true;
     }
 
@@ -421,6 +453,11 @@ internal sealed partial class TuiController
             HandleCtrlL();
             return true;
         }
+        if (alt && !ctrl && key.Key == ConsoleKey.L)
+        {
+            HandleAltL();
+            return true;
+        }
         if (alt && !ctrl && key.Key == ConsoleKey.R)
         {
             HandleAltR();
@@ -524,6 +561,9 @@ internal sealed partial class TuiController
             case 't' or 'T':
                 TogglePanelTimeline(side);
                 return true;
+            case 'x' or 'X' or 'q' or 'Q':
+                CloseSidePanel(side);
+                return true;
             case 'r' or 'R':
                 RefreshSidebarChanges(force: true);
                 Dirty = true;
@@ -622,8 +662,8 @@ internal sealed partial class TuiController
         var tabs = BuildSidePanelTabs();
         var lines = BuildSidePanelLines(_sidePanelId);
         var hint = _sidePanelFocused
-            ? "←→切页 ↑↓滚动 +/-宽 t刻度 Esc回聊天"
-            : "拖动分割线调宽 · ◨ 刻度 · Ctrl+L";
+            ? "←→切页 ↑↓滚动 +/-宽 t刻度 x关 Esc回聊"
+            : "Alt+L 开关 · × 关闭 · 拖动边界调宽";
         return new(_sidePanelId, _sidePanelFocused, _sidePanelZoomed, _sidePanelRatio, _sidePanelScroll, tabs, lines, hint,
             FuiSidePanelSide.Left, _sidePanelTimeline);
     }
@@ -634,8 +674,8 @@ internal sealed partial class TuiController
         var tabs = BuildSidePanelTabs();
         var lines = BuildSidePanelLines(_rightPanelId);
         var hint = _rightPanelFocused
-            ? "←→切页 ↑↓滚动 +/-宽 t刻度 Esc回聊天"
-            : "拖动分割线调宽 · ◧ 刻度 · Alt+R";
+            ? "←→切页 ↑↓滚动 +/-宽 t刻度 x关 Esc回聊"
+            : "Alt+R 开关 · × 关闭 · 拖动边界调宽";
         return new(_rightPanelId, _rightPanelFocused, _rightPanelZoomed, _rightPanelRatio, _rightPanelScroll, tabs, lines, hint,
             FuiSidePanelSide.Right, _rightPanelTimeline);
     }

@@ -34,7 +34,9 @@ internal enum MouseHitKind
     RightSidebarTab,
     RightSidebarBody,
     TimelineToggle,
-    TimelineTick
+    TimelineTick,
+    SidebarCloseLeft,
+    SidebarCloseRight
 }
 
 internal readonly record struct MouseHit(MouseHitKind Kind, int Index = -1, string? Action = null)
@@ -91,7 +93,9 @@ internal sealed record MouseRegions(
     IReadOnlyDictionary<int, int>? RightTimelineTicks = null,
     int TranscriptTopRow = -1,
     int TranscriptBottomRow = -1,
-    int ChatWidth = 0);
+    int ChatWidth = 0,
+    MouseZone? LeftCloseZone = null,
+    MouseZone? RightCloseZone = null);
 
 internal readonly record struct MouseZone(int Start, int End, string Action);
 
@@ -141,9 +145,12 @@ internal static class MouseInput
         if (regions.RightDividerColumn >= 0 && mouse.Column == regions.RightDividerColumn)
             return new(MouseHitKind.SidebarDividerRight);
 
-        // 2. Left sidebar + its inner timeline tick column.
+        // 2. Left sidebar + its inner timeline tick column + close button.
         if (regions.SidebarWidth > 0 && mouse.Column < regions.SidebarWidth)
         {
+            if (mouse.Row == regions.SidebarTabRow + 1 && regions.LeftCloseZone is { } leftClose &&
+                mouse.Column >= leftClose.Start && mouse.Column < leftClose.End)
+                return new(MouseHitKind.SidebarCloseLeft, Action: leftClose.Action);
             if (mouse.Row == regions.SidebarTabRow && regions.LeftTimelineToggle is { } leftToggle &&
                 mouse.Column >= leftToggle.Start && mouse.Column < leftToggle.End)
                 return new(MouseHitKind.TimelineToggle, Action: leftToggle.Action);
@@ -160,12 +167,15 @@ internal static class MouseInput
             return new(MouseHitKind.SidebarBody);
         }
 
-        // 3. Right sidebar + its inner timeline tick column.
+        // 3. Right sidebar + its inner timeline tick column + close button.
         if (regions.RightSidebarWidth > 0 && regions.RightSidebarStart >= 0 &&
             mouse.Column >= regions.RightSidebarStart &&
             mouse.Column < regions.RightSidebarStart + regions.RightSidebarWidth)
         {
             var relCol = mouse.Column - regions.RightSidebarStart;
+            if (mouse.Row == regions.SidebarTabRow + 1 && regions.RightCloseZone is { } rightClose &&
+                relCol >= rightClose.Start && relCol < rightClose.End)
+                return new(MouseHitKind.SidebarCloseRight, Action: rightClose.Action);
             if (mouse.Row == regions.SidebarTabRow && regions.RightTimelineToggle is { } rightToggle &&
                 relCol >= rightToggle.Start && relCol < rightToggle.End)
                 return new(MouseHitKind.TimelineToggle, Action: rightToggle.Action);

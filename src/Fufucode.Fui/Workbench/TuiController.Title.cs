@@ -21,6 +21,7 @@ internal sealed partial class TuiController
         if (!_settings.AutoTitle) return;
         if (!string.IsNullOrWhiteSpace(CurrentSessionTitle)) return;
         if (_autoTitleAttemptedSessionId == _active.Id) return;
+        if (_active is IFuiSessionSyncSession syncCheck && !syncCheck.CanAutoTitle()) return;
         if (_autoTitleTask is { IsCompleted: false }) return;
         if (_active is not IFuiSessionTitleSession titleSession) return;
 
@@ -31,6 +32,7 @@ internal sealed partial class TuiController
         var sessionId = _active.Id;
         var preferredModel = string.IsNullOrWhiteSpace(_settings.TitleModel) ? null : _settings.TitleModel;
         _autoTitleAttemptedSessionId = sessionId;
+        (_active as IFuiSessionSyncSession)?.MarkAutoTitleAttempted();
         _autoTitleCts?.Dispose();
         var cts = CancellationTokenSource.CreateLinkedTokenSource(token);
         _autoTitleCts = cts;

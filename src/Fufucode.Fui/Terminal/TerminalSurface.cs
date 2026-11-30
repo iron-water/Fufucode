@@ -18,6 +18,8 @@ internal sealed class TerminalSurface : IDisposable
     private readonly TerminalLayout _layout = new();
     private readonly SixelSupport _graphics = new(Environment.GetEnvironmentVariable("FUI_GRAPHICS"));
     private readonly PasteKeys _keys;
+    private readonly StringBuilder _diffBuffer = new(8192);
+    private static readonly int[] ScrollDeltas = [1, -1, 2, -2, 3, -3];
     private TuiHyperlinkPolicy _hyperlinks = TuiHyperlinkPolicy.Disabled;
     private readonly FuiTerminalDetection _terminal;
     private TuiTheme _theme;
@@ -178,17 +180,18 @@ internal sealed class TerminalSurface : IDisposable
                 }
             }
             var repaint = !ReferenceEquals(_paintedTheme, _theme) || _paintedHyperlinks != _hyperlinks.Enabled;
-            var paint = Diff(repaint ? null : _previous, frame, _theme, _hyperlinks);
+            _diffBuffer.Clear();
             var nextTitle = FuiTerminalTitle.FormatWindowTitle(view);
             var titleChanged = !string.Equals(_lastWindowTitle, nextTitle, StringComparison.Ordinal);
             if (titleChanged)
             {
                 _lastWindowTitle = nextTitle;
-                paint = FuiTerminalTitle.Osc0Sequence(nextTitle) + paint;
+                _diffBuffer.Append(FuiTerminalTitle.Osc0Sequence(nextTitle));
                 if (OperatingSystem.IsWindows())
                     TryRestore(() => Console.Title = nextTitle);
             }
-            if (paint.Length > 0) Write(paint);
+            DiffInto(_diffBuffer, repaint ? null : _previous, frame, _theme, _hyperlinks);
+            if (_diffBuffer.Length > 0) WriteBuffer(_diffBuffer);
             _previous = frame;
             _paintedTheme = _theme;
             _paintedHyperlinks = _hyperlinks.Enabled;
@@ -243,10 +246,28 @@ internal sealed class TerminalSurface : IDisposable
     internal static string Diff(TerminalFrame? old, TerminalFrame next, TuiTheme theme,
         TuiHyperlinkPolicy? hyperlinks = null)
     {
-        hyperlinks ??= TuiHyperlinkPolicy.Disabled;
+        var paint = new StringBuilder(4096);
+        DiffInto(paint, old, next, theme, hyperlinks ?? TuiHyperlinkPolicy.Disabled);
+        return paint.ToString();
+    }
+
+    private static void DiffInto(StringBuilder paint, TerminalFrame? old, TerminalFrame next, TuiTheme theme,
+        TuiHyperlinkPolicy hyperlinks)
+    {
         var reset = old is null || old.Width != next.Width || old.Rows.Length != next.Rows.Length;
-        var paint = new StringBuilder();
-        if (reset) paint.Append("\x1b[2J");
+        var paintedRows = false;
+        void BeginSyncPaint()
+        {
+            if (paintedRows) return;
+            paintedRows = true;
+            paint.Append("\x1b[?2026h");
+        }
+
+        if (reset)
+        {
+            BeginSyncPaint();
+            paint.Append("\x1b[2J");
+        }
 
         // Hardware scroll-region fast path (DECSTBM): when scrolling full-width text cleanly by
         // 1..3 rows (no sidebars, no SIXEL inside the scrolling band), ask the terminal GPU to
@@ -256,6 +277,7 @@ internal sealed class TerminalSurface : IDisposable
         var scrollShift = 0; // +k means content moved DOWN by k rows (user scrolled up); -k means UP by k rows
         if (!reset && TryDetectScrollShift(old!, next, out scrollBandTop, out scrollBandBottom, out scrollShift))
         {
+            BeginSyncPaint();
             var abs = Math.Abs(scrollShift);
             paint.Append("\x1b[").Append(scrollBandTop + 1).Append(';').Append(scrollBandBottom + 1).Append('r');
             if (scrollShift > 0)
@@ -280,6 +302,7 @@ internal sealed class TerminalSurface : IDisposable
                 continue;
             }
             if (reset && row.Text.Length == 0 && row.Images is null) continue;
+            BeginSyncPaint();
             paint.Append("\x1b[").Append(i + 1).Append(";1H");
             // A changed row is erased as a whole. Computing a suffix from Unicode cell
             // widths is brittle when the host disagrees about ambiguous glyph widths;
@@ -291,14 +314,12 @@ internal sealed class TerminalSurface : IDisposable
                     paint.Append("\x1b[").Append(i + 1).Append(';').Append(row.ImageIndent + image.Column + 1)
                         .Append('H').Append(image.Sixel);
         }
-        var paintedRows = paint.Length != 0;
-        if (!paintedRows && old is not null && old.CursorRow == next.CursorRow && old.CursorColumn == next.CursorColumn) return "";
+        if (!paintedRows && old is not null && old.CursorRow == next.CursorRow && old.CursorColumn == next.CursorColumn) return;
         if (next.CursorRow >= 0)
             paint.Append("\x1b[").Append(next.CursorRow + 1).Append(';').Append(next.CursorColumn + 1).Append('H');
         if (reset || old is null || (old.CursorRow < 0) != (next.CursorRow < 0))
             paint.Append(next.CursorRow >= 0 ? "\x1b[?25h" : "\x1b[?25l");
-        // One host write; terminals supporting synchronized output don't expose intermediate cursor moves.
-        return paintedRows ? "\x1b[?2026h" + paint + "\x1b[?2026l" : paint.ToString();
+        if (paintedRows) paint.Append("\x1b[?2026l");
     }
 
     private static void PaintText(StringBuilder paint, ScreenRow row, TuiTheme theme, TuiHyperlinkPolicy hyperlinks)
@@ -341,7 +362,7 @@ internal sealed class TerminalSurface : IDisposable
         {
             if (old.Rows[r].Images is not null || next.Rows[r].Images is not null) return false;
         }
-        foreach (var delta in new[] { 1, -1, 2, -2, 3, -3 })
+        foreach (var delta in ScrollDeltas)
         {
             var abs = Math.Abs(delta);
             if (bandHeight <= abs + 2) continue;
@@ -441,6 +462,11 @@ internal sealed class TerminalSurface : IDisposable
         _graphics.State, _theme, dataRoot);
 
     private void Write(string value) { _output.Write(value); _output.Flush(); }
+    private void WriteBuffer(StringBuilder buffer)
+    {
+        foreach (var chunk in buffer.GetChunks()) _output.Write(chunk.Span);
+        _output.Flush();
+    }
     private void Exit(object? sender, EventArgs args) => Dispose();
     private void Crash(object? sender, UnhandledExceptionEventArgs args) => Dispose();
 

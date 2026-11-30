@@ -92,6 +92,15 @@ public sealed class PersistentSessionManager
     /// <summary>组合根提供的插件人格片段（如 Seep 作战协议）；未接线时为 null。</summary>
     public IPluginSystemPromptProvider? NativeSystemPromptProvider { get; set; }
 
+    /// <summary>
+    /// 允许多个客户端（如 Desktop App 与 FUI）并发打开同一原生 FUMO 会话：
+    /// 写入仍由 <see cref="SessionTurnLock"/> 按回合互斥，避免互相覆盖或闲置锁死。
+    /// </summary>
+    public bool AllowSharedNativeSessions { get; set; } = true;
+
+    /// <summary>当前宿主标识（用于跨进程回合锁诊断，如 "app" / "fui" / "cli"）。</summary>
+    public string NativeClientName { get; set; } = "fumo";
+
     /// <summary>全局默认后端（backend.json）；缺省 FUMO 原生内核。</summary>
     public BackendId PreferredBackend => BackendCapabilities.FromEngineId(
         new Backend.BackendPreferenceStore(_layout).DefaultBackend) ?? BackendId.NativeCSharp;
@@ -473,7 +482,9 @@ public sealed class PersistentSessionManager
                 throw new InvalidOperationException("Stored session path is outside its project directory.");
         }
         Diagnostics.StartupProbe.Mark("open.lease.begin", session.Id);
-        var lease = SessionLease.Acquire(sessionDirectory, session.Id);
+        var lease = session.Backend == BackendId.NativeCSharp && AllowSharedNativeSessions
+            ? SessionLease.Shared()
+            : SessionLease.Acquire(sessionDirectory, session.Id);
         Diagnostics.StartupProbe.Mark("open.lease.end", "lease acquired");
         if (session.Backend == BackendId.NativeCSharp)
             return await OpenNativeAsync(project, session, sessionDirectory, lease, cancellationToken)
@@ -657,6 +668,8 @@ public sealed class PersistentSessionManager
                 managedWorkspaceRoot: NativeManagedWorkspaceRoot, maxIterations: NativeMaxIterations);
             if (NativeHostToolVisible is { } visible)
                 chat.HostToolAllowed = visible;
+            if (AllowSharedNativeSessions)
+                chat.ConfigureSharedTurnLock(sessionDirectory, NativeClientName);
             if (endpoint is not null && !string.IsNullOrWhiteSpace(resolvedModel))
             {
                 Diagnostics.StartupProbe.Mark("native.image-probe.begin", resolvedModel);
@@ -689,10 +702,11 @@ public sealed class PersistentSessionManager
                         interrupted |= saved.Messages[^1].Role == PureAgentRole.User;
                         if (interrupted) chat.MarkInterrupted();
                     }
-                    // 模式修改会立即落盘；先恢复历史，避免用空历史覆盖原文件。
+                    // 恢复已落盘的权限模式时只更新内存状态，绝不改写原会话文件。
                     if (saved.ExecutionMode is "manual" or "auto" or "full" or "plan")
-                        await chat.SetExecutionModeAsync(saved.ExecutionMode, cancellationToken).ConfigureAwait(false);
+                        chat.RestoreExecutionMode(saved.ExecutionMode);
                 }
+                chat.SyncDiskWatermark();
             }
 
             coordinator.RestoreHistory(history, interrupted);
@@ -1152,6 +1166,40 @@ public sealed class PersistentSession : IAsyncDisposable
             Session = Session with { FilePath = _sessionFile };
             _fileRecorded = true;
         }
+    }
+
+    /// <summary>
+    /// Shared App/FUI live sync: while idle, checks whether another client updated the native session file
+    /// or session metadata (title) and refreshes <see cref="History"/> and <see cref="Session"/> in place.
+    /// </summary>
+    public bool TryRefreshFromExternalDisk(out bool historyChanged, out bool metadataChanged)
+    {
+        historyChanged = false;
+        metadataChanged = false;
+        if (_disposed || Session.Backend != BackendId.NativeCSharp) return false;
+        if (_chat is not NativeCSharpChatSession native || _chat.Activity != Fufucode.App.Abstractions.SessionActivity.Idle)
+            return false;
+
+        if (native.TrySyncFromDiskIfNewer(out var updated) && updated is not null)
+        {
+            History.ApplyEntries(NativeEntries.Build(updated, stableIds: true),
+                leaf: NativeEntries.Leaf(updated, stableIds: true), replace: true);
+            Coordinator.RestoreHistory(History, updated.Count > 0 && updated[^1].Role == PureAgentRole.User);
+            historyChanged = true;
+        }
+
+        try
+        {
+            var latest = _metadata.TryGetSession(Session.Id);
+            if (latest is not null && !string.Equals(latest.Name, Session.Name, StringComparison.Ordinal))
+            {
+                Session = Session with { Name = latest.Name };
+                metadataChanged = true;
+            }
+        }
+        catch { }
+
+        return historyChanged || metadataChanged;
     }
 
     public async Task RefreshHistoryAsync(CancellationToken cancellationToken = default)

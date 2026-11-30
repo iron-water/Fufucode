@@ -17,8 +17,9 @@ internal sealed partial class FumoTuiSession
             ct.ThrowIfCancellationRequested();
             return action switch
             {
-                "resume" => SessionChoices(includeMissing: false),
-                "tree" => SessionChoices(includeMissing: true),
+                "resume" => SessionChoices(includeMissing: false, allProjects: true),
+                "resume-all" => SessionChoices(includeMissing: true, allProjects: true),
+                "tree" => SessionChoices(includeMissing: true, allProjects: false),
                 "fork" => await ForkChoicesAsync(ct),
                 "skills" => BuildRuntimeCatalog().SkillChoices(),
                 "capabilities" => BuildRuntimeCatalog().CapabilityChoices(),
@@ -85,11 +86,25 @@ internal sealed partial class FumoTuiSession
                     Empty(argument, action);
                     return new(Replacement: await OpenSelectedAsync(_project, Project, null, ct));
                 case "resume":
-                case "tree":
+                {
                     var id = Required(argument, "会话 ID");
                     if (id == Id) return new("已在当前会话。");
-                    var target = SelectSession(_project.Manager, Project, id, false);
+                    var target = SelectSession(_project.Manager, Project, id, false, allowOtherProjects: true)!;
+                    var targetProject = _project.Manager.Metadata.GetProject(target.ProjectId).Path;
+                    var trust = _project.Manager.GetProjectTrustStatus(targetProject);
+                    if (trust.RequiresDecision)
+                        throw new InvalidOperationException($"目标项目尚未确认信任，请先以该项目启动或信任：{targetProject}");
+                    if (!string.Equals(targetProject, Project, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+                        _project.Plugins.InitializeInstalledPlugins(targetProject, seedDefaults: false);
+                    return new(Replacement: await OpenSelectedAsync(_project, targetProject, target, ct));
+                }
+                case "tree":
+                {
+                    var id = Required(argument, "会话 ID");
+                    if (id == Id) return new("已在当前会话。");
+                    var target = SelectSession(_project.Manager, Project, id, false, allowOtherProjects: false)!;
                     return new(Replacement: await OpenSelectedAsync(_project, Project, target, ct));
+                }
                 case "fork":
                     var entry = Required(argument, "分叉点 ID");
                     var fork = await _project.Manager.ForkAsync(_session, entry, ct);
@@ -109,6 +124,12 @@ internal sealed partial class FumoTuiSession
                 case "rename":
                     var name = Required(argument, "名称");
                     await _session.RenameAsync(name, ct);
+                    try
+                    {
+                        var pres = SessionPresentation.Load(_project.Manager.Metadata, Id);
+                        SessionPresentation.Save(_project.Manager.Metadata, Id, pres with { NameUserSet = true, NameAutoAttempted = true });
+                    }
+                    catch { }
                     return new($"会话名称：{_session.Session.Name}");
                 case "export":
                     var path = await FuiTranscript.ExportAsync(await SnapshotAsync(ct), _session, _project.Manager.Layout, argument, ct);
@@ -205,30 +226,83 @@ internal sealed partial class FumoTuiSession
         }
     }
 
-    private IReadOnlyList<FuiChoice> SessionChoices(bool includeMissing)
+    private IReadOnlyList<FuiChoice> SessionChoices(bool includeMissing, bool allProjects = false)
     {
-        var choices = new List<FuiChoice>();
-        foreach (var record in _project.Manager.Metadata.ListSessions(_session.Project.Id))
+        var metadata = _project.Manager.Metadata;
+        var projects = metadata.ListProjects().ToDictionary(p => p.Id, StringComparer.Ordinal);
+        var archivedProjects = ProjectArchive.LoadSet(metadata);
+        var source = allProjects
+            ? metadata.ListAllSessions()
+            : metadata.ListSessions(_session.Project.Id);
+
+        var items = new List<(SessionRecord Record, ProjectRecord? Proj, SessionPresentation Pres, bool SameProject,
+            bool Exists, bool Readable, int Count, string? Preview, bool OtherBusy)>();
+
+        foreach (var record in source)
         {
             if (record.Backend != BackendId.NativeCSharp) continue;
+            var sameProject = string.Equals(record.ProjectId, _session.Project.Id, StringComparison.Ordinal);
+            projects.TryGetValue(record.ProjectId, out var proj);
+            if (allProjects && proj is not null && !Directory.Exists(proj.Path)) continue;
+
+            var pres = SessionPresentation.Load(metadata, record.Id);
+            var isArchived = pres.Archived || archivedProjects.Contains(record.ProjectId);
+            if (!includeMissing && record.Id != Id && isArchived) continue;
+
             var (exists, readable, count, preview) = InspectSessionSummary(record);
-            if (!includeMissing && record.Id != Id && (!exists || !readable)) continue;
+            if (!includeMissing && record.Id != Id)
+            {
+                if (!exists || !readable) continue;
+                // Keep /resume crisp and aligned with Desktop App: hide other unestablished empty ghost sessions.
+                var established = count > 0 || pres.HasUserMessage || !string.IsNullOrWhiteSpace(record.Name);
+                if (!established) continue;
+            }
+
+            var fumoDir = Path.Combine(_project.Manager.Layout.ProjectSessionsDirectory(record.ProjectId), "fumo");
+            var otherBusy = record.Id != Id && SessionTurnLock.IsBusy(fumoDir, record.Id, out _);
+            items.Add((record, proj, pres, sameProject, exists, readable, count, preview, otherBusy));
+        }
+
+        // Order: current project first -> pinned first -> most recently opened first.
+        var ordered = allProjects
+            ? items
+                .OrderByDescending(x => x.SameProject)
+                .ThenByDescending(x => x.Pres.Pinned)
+                .ThenByDescending(x => x.Record.LastOpened)
+                .ToList()
+            : items;
+
+        var choices = new List<FuiChoice>(ordered.Count);
+        foreach (var item in ordered)
+        {
+            var record = item.Record;
             var shortId = record.Id.Length <= 8 ? record.Id : record.Id[..8];
-            var label = !string.IsNullOrWhiteSpace(record.Name)
+            var baseTitle = !string.IsNullOrWhiteSpace(record.Name)
                 ? record.Name!
-                : preview ?? (exists && readable && count == 0 ? $"空会话 · {shortId}" : $"未命名 · {shortId}");
+                : item.Preview ?? (item.Exists && item.Readable && item.Count == 0 ? $"空会话 · {shortId}" : $"未命名 · {shortId}");
+            var projName = item.Proj is null ? null : Path.GetFileName(item.Proj.Path.TrimEnd('\\', '/'));
+            if (string.IsNullOrWhiteSpace(projName)) projName = item.Proj?.Path;
+            var pinPrefix = item.Pres.Pinned ? "★ " : "";
+            var label = pinPrefix + baseTitle + (!item.SameProject && projName is { Length: > 0 } ? $"  [{projName}]" : "");
+
             var state = record.Id == Id
                 ? (_workerPending ? "当前 · 运行中" : "当前")
-                : !exists ? "历史文件缺失"
-                : !readable ? "历史不可读"
-                : $"{count} 条消息";
+                : item.OtherBusy ? "其他端运行中"
+                : !item.Exists ? "空会话"
+                : !item.Readable ? "历史不可读"
+                : $"{item.Count} 条消息";
             var detail = string.Join(" · ", new[]
             {
                 state,
+                !item.SameProject ? projName : null,
                 record.LastOpened.ToLocalTime().ToString("g"),
-                record.Id
-            }.Where(value => value is not null));
-            var search = string.Join(" ", new[] { record.Name, preview, record.Id }.Where(value => !string.IsNullOrWhiteSpace(value)));
+                shortId,
+                item.Proj?.Path
+            }.Where(value => !string.IsNullOrWhiteSpace(value)));
+            var search = string.Join(" ", new[]
+            {
+                record.Name, item.Preview, projName, item.Proj?.Path, record.Id
+            }.Where(value => !string.IsNullOrWhiteSpace(value)));
             choices.Add(new FuiChoice(record.Id, label, detail, record.ParentSessionId, SearchText: search));
         }
         return choices;

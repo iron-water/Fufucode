@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Text;
 
 namespace Fufucode.Fui;
@@ -129,14 +130,76 @@ internal static class TerminalText
 
     internal static string SingleLine(string text) => Clean(text).Replace('\n', ' ');
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsNonExtendingNext(char next) =>
+        (next >= ' ' && next <= '~') || (next >= '\u4e00' && next <= '\u9fff') ||
+        (next >= '\uff01' && next <= '\uff60') || next is '\n' or '\t';
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static int NextGlyph(ReadOnlySpan<char> text, out int width)
+    {
+        var c = text[0];
+        if (c is >= ' ' and <= '~')
+        {
+            if (text.Length == 1 || IsNonExtendingNext(text[1]))
+            {
+                width = 1;
+                return 1;
+            }
+        }
+        else if (c is >= '\u4e00' and <= '\u9fff' or >= '\uff01' and <= '\uff60')
+        {
+            if (text.Length == 1 || IsNonExtendingNext(text[1]))
+            {
+                width = 2;
+                return 1;
+            }
+        }
+        else if (c == '\t')
+        {
+            width = 4;
+            return 1;
+        }
+        var length = StringInfo.GetNextTextElementLength(text);
+        width = GlyphWidth(text[..length]);
+        return length;
+    }
+
     internal static int Width(ReadOnlySpan<char> text)
     {
         var cells = 0;
-        while (!text.IsEmpty)
+        var i = 0;
+        var len = text.Length;
+        while (i < len)
         {
-            var length = StringInfo.GetNextTextElementLength(text);
-            cells += GlyphWidth(text[..length]);
-            text = text[length..];
+            var c = text[i];
+            if (c is >= ' ' and <= '~')
+            {
+                if (i + 1 == len || IsNonExtendingNext(text[i + 1]))
+                {
+                    cells++;
+                    i++;
+                    continue;
+                }
+            }
+            else if (c is >= '\u4e00' and <= '\u9fff' or >= '\uff01' and <= '\uff60')
+            {
+                if (i + 1 == len || IsNonExtendingNext(text[i + 1]))
+                {
+                    cells += 2;
+                    i++;
+                    continue;
+                }
+            }
+            else if (c == '\t')
+            {
+                cells += 4;
+                i++;
+                continue;
+            }
+            var length = StringInfo.GetNextTextElementLength(text[i..]);
+            cells += GlyphWidth(text.Slice(i, length));
+            i += length;
         }
         return cells;
     }
@@ -171,12 +234,25 @@ internal static class TerminalText
 
     internal static string Clip(string text, int limit, bool tail = false)
     {
-        if (limit <= 0) return "";
+        if (limit <= 0 || text.Length == 0) return "";
         if (!tail)
         {
-            if (IndexAtColumn(text, limit) == text.Length) return text;
-            var pos = IndexAtColumn(text, limit - 1);
-            return text[..pos] + "…";
+            var span = text.AsSpan();
+            var pos = 0;
+            var cells = 0;
+            var beforeEllipsis = 0;
+            var ellipsisLimit = limit - 1;
+            while (pos < span.Length)
+            {
+                var length = NextGlyph(span[pos..], out var width);
+                if (cells + width > limit)
+                    return text[..beforeEllipsis] + "…";
+                cells += width;
+                pos += length;
+                if (cells <= ellipsisLimit)
+                    beforeEllipsis = pos;
+            }
+            return text;
         }
         if (Width(text) <= limit) return text;
         var starts = StringInfo.ParseCombiningCharacters(text);
@@ -197,8 +273,7 @@ internal static class TerminalText
         var pos = 0;
         while (pos < text.Length)
         {
-            var length = StringInfo.GetNextTextElementLength(text[pos..]);
-            var width = GlyphWidth(text.Slice(pos, length));
+            var length = NextGlyph(text[pos..], out var width);
             if (width > column) break;
             column -= width;
             pos += length;
@@ -210,20 +285,20 @@ internal static class TerminalText
     internal static void Wrap(string text, int columns, int start, List<Slice> rows)
     {
         columns = Math.Max(1, columns);
+        var span = text.AsSpan();
         var rowStart = start;
         var cells = 0;
         string? substitute = null;
-        for (var i = start; i < text.Length;)
+        for (var i = start; i < span.Length;)
         {
-            if (text[i] == '\n') { Emit(i); rowStart = ++i; continue; }
-            var length = StringInfo.GetNextTextElementLength(text.AsSpan(i));
-            var width = GlyphWidth(text.AsSpan(i, length));
+            if (span[i] == '\n') { Emit(i); rowStart = ++i; continue; }
+            var length = NextGlyph(span[i..], out var width);
             if (cells > 0 && cells + width > columns) { Emit(i); rowStart = i; }
             if (width > columns) substitute = "…"; // a two-cell glyph in a one-cell viewport
             cells += Math.Min(width, columns);
             i += length;
         }
-        Emit(text.Length);
+        Emit(span.Length);
 
         void Emit(int end)
         {
