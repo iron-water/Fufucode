@@ -184,6 +184,7 @@ public sealed partial class GraphProjectService
                     var authority = context.Kernel.ReadSnapshot(context.AuthorityId);
                     if (authority.Project.Status != RebirthProjectStatus.Active) return false;
                     var ticket = authority.Tickets.SingleOrDefault(t => t.Id == ticketId);
+                    if (IsMandateInvalidated(context, c, tx, ticketId)) return false;
                     var repairEntry = ReadSnapshot().Entries.LastOrDefault(e => e.TicketId == ticketId && e.Kind == "integration-repair");
                     if (repairEntry is not null)
                     {

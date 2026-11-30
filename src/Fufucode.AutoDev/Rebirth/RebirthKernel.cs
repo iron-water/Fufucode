@@ -623,6 +623,8 @@ public sealed class RebirthKernel : IDisposable
             return new(false, RebirthTurnRoute.Blocked, "The ticket cannot run in state " + ticket.Status + ".");
         if (ticket.Status == RebirthTicketStatus.WaitingPerson && CountOpenAttention(c, tx, ticket.ProjectId) > 0)
             return new(false, RebirthTurnRoute.UserActionRequired, "The ticket is waiting for a human answer.");
+        if (ticket.Status == RebirthTicketStatus.WaitingDependency && ticket.ResumeWhen is null)
+            return new(false, RebirthTurnRoute.Wait, "The ticket is waiting for its recorded dependency.");
         if (IsVetoed(c, tx, ticket))
             return new(false, RebirthTurnRoute.Blocked, "The ticket is blocked by an active human veto.");
         if (!ResumeDue(c, tx, ticket, nowUtc))
@@ -752,7 +754,15 @@ public sealed class RebirthKernel : IDisposable
     }
 
     public RebirthRun CompleteRun(string commandId, string runId, RebirthRunOutcome outcome,
-        string? terminalCode, string? detail, long nowUtc)
+        string? terminalCode, string? detail, long nowUtc) =>
+        CompleteRunCore(commandId, runId, outcome, terminalCode, detail, nowUtc, null);
+
+    internal RebirthRun CompleteRunAtRequest(string commandId, string runId, bool clean, string? detail, long nowUtc) =>
+        CompleteRunCore(commandId, runId, RebirthRunOutcome.Completed, clean ? "waiting-for-request" : "request-checkpoint-rejected",
+            detail, nowUtc, clean ? RebirthTicketStatus.WaitingDependency : RebirthTicketStatus.ReplanRequired);
+
+    private RebirthRun CompleteRunCore(string commandId, string runId, RebirthRunOutcome outcome,
+        string? terminalCode, string? detail, long nowUtc, RebirthTicketStatus? settlement)
     {
         var payload = JsonSerializer.Serialize(new { runId, outcome, terminalCode, detail }, Json);
         return Mutate(commandId, payload, (c, tx) =>
@@ -785,7 +795,7 @@ public sealed class RebirthKernel : IDisposable
                 RebirthRunOutcome.Unknown => RebirthTicketStatus.NeedsReconciliation,
                 _ when ticket.Status is RebirthTicketStatus.HumanOwned or RebirthTicketStatus.Cancelled => ticket.Status,
                 _ when IsVetoed(c, tx, ticket) => RebirthTicketStatus.ReplanRequired,
-                RebirthRunOutcome.Completed => RebirthTicketStatus.Review,
+                RebirthRunOutcome.Completed => settlement ?? RebirthTicketStatus.Review,
                 _ => RebirthTicketStatus.ReplanRequired
             };
             Execute(c, tx, "UPDATE rb_decisions SET status=$status WHERE ticket_id=$id AND kind='Stop' AND status='Requested'",
@@ -798,6 +808,24 @@ public sealed class RebirthKernel : IDisposable
                 new { runId, outcome = outcome.ToString(), resultKind = resultKind.ToString(),
                     terminalCode, detail, ticketStatus = ticketStatus.ToString() }, nowUtc);
             return GetRun(c, tx, runId);
+        });
+    }
+
+    internal void ReleaseRequestDependency(string commandId, string runId, bool answered, long nowUtc)
+    {
+        Mutate(commandId, JsonSerializer.Serialize(new { runId, answered }, Json), (c, tx) =>
+        {
+            var run = GetRun(c, tx, runId);
+            var ticket = GetTicket(c, tx, run.TicketId);
+            if (run.TerminalCode != "waiting-for-request" || ticket.Status != RebirthTicketStatus.WaitingDependency)
+                throw new InvalidOperationException("The run did not leave a waiting dependency.");
+            var status = answered && !IsVetoed(c, tx, ticket) ? RebirthTicketStatus.Authorized : RebirthTicketStatus.ReplanRequired;
+            Execute(c, tx, "UPDATE rb_tickets SET status=$status,updated_utc=$now WHERE ticket_id=$id",
+                ("$status", status.ToString()), ("$now", nowUtc), ("$id", ticket.Id));
+            TouchProject(c, tx, ticket.ProjectId, nowUtc);
+            AppendEvent(c, tx, commandId + ":ticket.request-settled", "ticket.request-settled", ticket.ProjectId, ticket.Id,
+                new { runId, answered, status }, nowUtc);
+            return true;
         });
     }
 
@@ -936,6 +964,9 @@ public sealed class RebirthKernel : IDisposable
                         SELECT COUNT(*) FROM graph_entries r WHERE r.ticket_id=$ticket AND r.kind='run-result' AND r.actor='executor'
                         AND r.entry_id=(SELECT entry_id FROM graph_entries WHERE ticket_id=$ticket AND kind='run-result' AND actor='executor' ORDER BY created_utc DESC,entry_id DESC LIMIT 1)
                         AND json_valid(r.text) AND json_extract(r.text,'$.candidateManifestPath') IS NOT NULL
+                        AND NOT (COALESCE(json_extract(r.text,'$.deliveryStatus'),'')='DelegatedWork' AND EXISTS (
+                            SELECT 1 FROM graph_entries g WHERE g.ticket_id=$ticket AND g.kind='goal-verification' AND g.actor='host-verifier'
+                                AND json_extract(g.text,'$.runId')=json_extract(r.text,'$.id')))
                         AND NOT EXISTS (SELECT 1 FROM graph_entries v WHERE v.ticket_id=$ticket AND v.kind='integration-version' AND v.actor='host'
                             AND json_valid(v.text) AND json_extract(v.text,'$.runId')=json_extract(r.text,'$.id')
                             AND length(json_extract(v.text,'$.integrationCommit')) IN (40,64))

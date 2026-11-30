@@ -111,7 +111,8 @@ public static class NativeSessionFactory
         IPureToolDispatcher dispatcher = subagents is null ? capabilities :
             new Security.SecurityToolDispatcher(subagents.Wrap(capabilities), securityEvaluator, securityAudit);
 
-        if (hostToolAllowed is not null) dispatcher = new HostToolBoundary(dispatcher, hostToolAllowed);
+        if (hostToolAllowed is not null) dispatcher = new HostToolBoundary(dispatcher, hostToolAllowed,
+            hostExecutionAudit is null ? null : call => hostExecutionAudit(call, "host-dispatching", null));
         // 主会话默认不设置轮次预算。CLI/无人值守调用方如需预算，显式传入 maxIterations。
         var engine = new PureCSharpAgentEngine(dispatcher, client, maxIterations);
 

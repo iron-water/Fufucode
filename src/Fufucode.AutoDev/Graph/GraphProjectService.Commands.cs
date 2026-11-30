@@ -37,6 +37,9 @@ public sealed partial class GraphProjectService
                         Entry(context, c, tx, ticket.Id, null, "conflict", "Human purpose changed; the ticket retains its original mandate version. Review its scope against the new purpose.", null, "system");
                         Entry(context, c, tx, ticket.Id, null, "mandate-invalidated", Serialize(new { prior = snapshot.Project.BriefVersion, current = snapshot.Project.BriefVersion + 1 }), null, "host");
                     }
+                if (prior.Statement.Length > 0 && prior.Statement != purpose)
+                    foreach (var request in Organization(context, c, tx).Messages.Where(m => m.IsOpenRequest && m.BlockingRunId is not null))
+                        CancelBlockingRequest(request, "The human project purpose changed.");
                 return true;
             });
             if (priorPurpose.Length != 0 && priorPurpose != purpose)
@@ -371,7 +374,10 @@ public sealed partial class GraphProjectService
             var accepted = Change(context, "Human reviewed ticket evidence", (c, tx) =>
             {
                 Ticket(context, ticketId);
-                RequireVersionedDelivery(ticketId);
+                if (IsDelegatedGoal(ReadSnapshot(), ticketId))
+                    RequireCurrentGoalVerification(context, c, tx, ticketId, evidenceReference);
+                else
+                    RequireVersionedDelivery(ticketId);
                 var sources = Query(c, tx, """
                     SELECT s.evidence_id,s.file_path,s.content_hash,s.content_size FROM graph_evidence_sources s
                     JOIN rb_evidence e ON e.evidence_id=s.evidence_id WHERE e.ticket_id=$id AND e.valid=1
@@ -407,6 +413,8 @@ public sealed partial class GraphProjectService
             {
                 Ticket(context, ticketId);
                 context.Kernel.RecordVeto(CommandId(), context.AuthorityId, ticketId, "ticket:" + ticketId, "ticket", reason, "human", Now());
+                foreach (var request in Organization(context, c, tx).Messages.Where(m => m.IsOpenRequest && m.Content.BlocksTicketId == ticketId))
+                    CancelBlockingRequest(request, "Human vetoed the original work.");
                 if (context.Runs.TryGetValue(ticketId, out var run))
                 {
                     run.StopRequested = true;

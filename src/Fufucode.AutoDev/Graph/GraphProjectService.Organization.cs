@@ -1,4 +1,5 @@
 using Fufucode.App.Abstractions.Graph;
+using Fufucode.Core.Automation.Rebirth;
 using Microsoft.Data.Sqlite;
 using static Fufucode.Plugins.AutoDev.Graph.GraphStorage;
 
@@ -71,7 +72,7 @@ public sealed partial class GraphProjectService
     }
 
     private GraphOrganizationSnapshot OrganizationChange(string commandId, object payload, GraphExecutionIdentity? identity,
-        Func<GraphOrganizationSnapshot, string, GraphOrganizationSnapshot> mutate, bool lead = false)
+        Func<GraphOrganizationSnapshot, string, GraphOrganizationSnapshot> mutate, bool lead = false, Func<bool>? wakeQueue = null)
     {
         lock (_gate)
         {
@@ -87,7 +88,7 @@ public sealed partial class GraphProjectService
                     r => (Hash: r.GetString(0), Json: r.GetString(1)), ("$p", context.AuthorityId), ("$id", Required(commandId, nameof(commandId)))).SingleOrDefault();
                 if (receipt.Json is not null)
                 {
-                    var legacyHash = payload is GraphMessageDraft { Communication: GraphCommunicationKind.Notify, Address: null, InReplyTo: null } draft
+                    var legacyHash = payload is GraphMessageDraft { Communication: GraphCommunicationKind.Notify, Address: null, InReplyTo: null, BlocksTicketId: null } draft
                         ? Hash(Serialize(new { payload = new { draft.RecipientId, draft.HumanRecipient, draft.Kind, draft.Text,
                             draft.TicketId, draft.ModuleId, draft.Revision }, identity })) : null;
                     if (receipt.Hash != hash && receipt.Hash != legacyHash)
@@ -115,9 +116,7 @@ public sealed partial class GraphProjectService
                 return after;
             }, () => changed);
             if (conflict) throw new InvalidOperationException("Command content conflict.");
-            // Only actual organization/dependency changes can make runnable work available.
-            // Persisting correspondence never schedules or wakes a model.
-            if (lead && changed && _mutationContext is null) KickQueue(context);
+            if (changed && _mutationContext is null && (lead || wakeQueue?.Invoke() == true)) KickQueue(context);
             return result;
         }
     }
@@ -230,6 +229,10 @@ public sealed partial class GraphProjectService
             {
                 var previous = ResolveMessageRecipients(state, request.Content);
                 var current = ResolveMessageRecipients(after, request.Content);
+                if (request.Content.BlocksTicketId is { } blocked &&
+                    (!previous.SequenceEqual(current) || BlockingRecipient(after, request.Content, blocked) is null ||
+                        changed.Contains(request.SenderId)))
+                    throw new InvalidOperationException("Settle the blocking request before changing its sender or recipient: " + request.Id);
                 if (previous.Any(id => state.Responsibilities.Any(r => r.Id == id)) &&
                         !current.Any(id => responsibilities.Any(r => r.Id == id)) ||
                     state.Responsibilities.Any(r => r.Id == request.SenderId) &&
@@ -260,12 +263,13 @@ public sealed partial class GraphProjectService
             OrganizationScope(null, message.TicketId, message.ModuleId);
             ResolveMessageRecipients(state, message, validate: true); // Validate project entities, not edit permissions or DAG edges.
             if (message.Revision < 0 || message.Revision > ReadSnapshot().Revision) throw new InvalidOperationException("Invalid message revision.");
+            if (message.BlocksTicketId is not null) ValidateBlockingRequest(state, message, hostIdentity);
             var sequence = checked(state.Messages.Select(m => m.Sequence).DefaultIfEmpty().Max() + 1);
             var item = new GraphOrganizationMessage(sequence, Id("message"), actor, message, GraphMessageStatus.Received, null)
             {
-                RequestStatus = message.Communication == GraphCommunicationKind.Request ? GraphRequestStatus.Open : null
+                RequestStatus = message.Communication == GraphCommunicationKind.Request ? GraphRequestStatus.Open : null,
+                BlockingRunId = message.BlocksTicketId is null ? null : hostIdentity!.RunId
             };
-            // Claims and requests neither invalidate evidence nor schedule a model turn.
             return state with { Messages = [..state.Messages, item] };
         });
 
@@ -305,14 +309,22 @@ public sealed partial class GraphProjectService
         {
             var state = ReadOrganizationSnapshot(); var actor = OrganizationActor(state, hostIdentity);
             if (actor != recipientId || human != (actor == "human")) throw new InvalidOperationException("Inbox identity mismatch.");
-            return state.Messages.Where(m => m.Content.HumanRecipient == human && ResolveMessageRecipients(state, m.Content).Contains(recipientId)).ToArray();
+            return state.Messages.Where(m => m.Content.HumanRecipient == human && ResolveMessageRecipients(state, m.Content).Contains(recipientId)
+                && (hostIdentity?.RequestBatch is not { } batch || batch.Contains(m.Id))).ToArray();
         }
     }
 
     public GraphOrganizationSnapshot ResolveOrganizationRequest(string commandId, string messageId, GraphRequestStatus status,
-        string reason, GraphExecutionIdentity? hostIdentity = null) =>
-        OrganizationChange(commandId, new { messageId, status, reason }, hostIdentity, (state, actor) =>
-            ResolveOrganizationRequestCore(state, state.Messages.Single(m => m.Id == messageId), actor, hostIdentity, status, reason));
+        string reason, GraphExecutionIdentity? hostIdentity = null)
+    {
+        var blocking = false;
+        return OrganizationChange(commandId, new { messageId, status, reason }, hostIdentity, (state, actor) =>
+        {
+            var message = state.Messages.Single(m => m.Id == messageId);
+            blocking = message.BlockingRunId is not null;
+            return ResolveOrganizationRequestCore(state, message, actor, hostIdentity, status, reason);
+        }, wakeQueue: () => blocking);
+    }
 
     private GraphOrganizationSnapshot ResolveOrganizationRequestCore(GraphOrganizationSnapshot state, GraphOrganizationMessage message,
         string actor, GraphExecutionIdentity? identity, GraphRequestStatus status, string reason)
@@ -323,6 +335,28 @@ public sealed partial class GraphProjectService
             throw new InvalidOperationException("Invalid request lifecycle transition.");
         var authorized = status == GraphRequestStatus.Cancelled ? actor == message.SenderId :
             message.Content.HumanRecipient == (identity is null && actor == "human") && ResolveMessageRecipients(state, message.Content).Contains(actor);
+        if (identity?.RequestBatch is { } batch && !batch.Contains(message.Id))
+            throw new InvalidOperationException("This request is outside the host-assigned answer batch.");
+        if (message.BlockingRunId is { } runId)
+        {
+            if (reason.Length > MaxRequestText)
+                throw new ArgumentException($"A blocking request answer is limited to {MaxRequestText} characters.");
+            var context = Current;
+            var ticket = Ticket(context, message.Content.BlocksTicketId!);
+            if (actor is "human" or "host" && status == GraphRequestStatus.Cancelled) authorized = true;
+            if (authorized)
+            {
+                if (status != GraphRequestStatus.Cancelled &&
+                    (ticket.Status != RebirthTicketStatus.WaitingDependency || BlockingRecipient(state, message.Content, ticket.Id)?.Id != actor ||
+                        IsMandateInvalidated(context, _connection!, _transaction!, ticket.Id) ||
+                        identity is null || !IsRunAuthorized(context.Path, identity.TicketId, identity.RunId)))
+                    throw new InvalidOperationException("The blocking request has no authorized answer at this checkpoint.");
+                if (ticket.Status == RebirthTicketStatus.WaitingDependency)
+                    context.Kernel.ReleaseRequestDependency(CommandId(), runId, status == GraphRequestStatus.Resolved, Now());
+                else if (status == GraphRequestStatus.Cancelled && ticket.Status == RebirthTicketStatus.Active && actor == "human")
+                    throw new InvalidOperationException("Stop the live requesting run before cancelling its dependency.");
+            }
+        }
         if (!authorized) throw new InvalidOperationException("Only the recipient resolves/declines; only the sender cancels.");
         Required(reason, nameof(reason));
         var messages = state.Messages.Select(m => m.Id == message.Id ? m with
@@ -358,6 +392,8 @@ public sealed partial class GraphProjectService
                     run.StopRequested = true;
                     Execute(_connection!, _transaction, "UPDATE graph_run_links SET stop_requested=1 WHERE run_id=$id", ("$id", run.Id));
                 }
+                foreach (var request in state.Messages.Where(m => m.IsOpenRequest && m.Content.BlocksTicketId == ticketId))
+                    state = ResolveOrganizationRequestCore(state, request, "host", null, GraphRequestStatus.Cancelled, "Human withdrew execution authority.");
                 return state with { Controls = [..state.Controls, new GraphOrganizationControl(Id("control"), decision.Id,
                     ticketId, kind, reason, GraphControlStatus.Effective)] };
             });

@@ -110,6 +110,7 @@ internal static class ToolBoundaryTests
         finally { finishLead.TrySetResult(); await owned.SetAutonomyAsync(false); }
         if (!failures.IsEmpty) throw new Exception("Tool boundary failures: " + string.Join("; ", failures));
         await CheckUnknownDelegationAsync(root);
+        await BlockingRequestTests.RunAsync(root);
     }
 
     private static async Task CheckUnknownDelegationAsync(string root)

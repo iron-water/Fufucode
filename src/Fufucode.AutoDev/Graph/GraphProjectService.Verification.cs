@@ -33,8 +33,11 @@ public sealed partial class GraphProjectService
                 if (coveredCriteria.Length == 0 || coveredCriteria.Any(criterion => !ticket.Acceptance.Contains(criterion, StringComparer.Ordinal)))
                     throw new InvalidOperationException("Verification must explicitly identify current acceptance criteria.");
                 foreach (var criterion in coveredCriteria)
-                    context.Kernel.AddEvidence(CommandId(), ticketId, runId, RebirthEvidenceKind.Test,
+                {
+                    var evidence = context.Kernel.AddEvidence(CommandId(), ticketId, runId, RebirthEvidenceKind.Test,
                         criterion, reference, true, producer, Now());
+                    FingerprintEvidence(context, c, tx, evidence, "host-verifier");
+                }
                 Entry(context, c, tx, ticketId, null, "host-verification", Serialize(new
                 { runId, acceptanceDigest, reference, producer, internalCompletion, continuation, continuationReason }), reference, "host-verifier");
                 if (internalCompletion)

@@ -20,17 +20,22 @@ internal static class CliGraphCommands
           run <ticket-id> [--validation FILE]     Execute one ticket
           advance [--validation FILE]            Run the authorized queue until idle
           deliver --validation FILE              Process pending candidates using approved checks
+          goal-evidence <ticket-id>               Inspect delegated child evidence and verified versions
+          verify-goal <ticket-id> <file.json>     Check the current integrated version for the parent goal
           accept <ticket-id> <evidence-ref>       Explicitly accept reviewed evidence
+          cancel-request <message-id> <reason>    Release a blocked ticket for explicit replanning
           veto|lift-veto|reconcile <ticket-id> <reason>
 
         --model ID sets the project model on run or advance. --thinking and --max-iterations apply to this invocation.
         FILE is a JSON array of approved { "executable": "/absolute/path", "arguments": ["..."] } checks.
+        verify-goal uses one explicitly approved { "executable", "arguments", "coveredCriteria" } check.
         Headless delivery integrates internally. Publishing requires separate authorization.
         """;
 
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { WriteIndented = true };
     private sealed record TicketInput(string Title, string Goal, string[] ModuleIds, string[] Acceptance);
     private sealed record ValidationCheck(string Executable, string[] Arguments);
+    private sealed record GoalCheck(string Executable, string[] Arguments, string[] CoveredCriteria);
 
     internal static async Task<int> RunAsync(CliOptions cli, TextWriter output, CancellationToken token)
     {
@@ -97,6 +102,19 @@ internal static class CliGraphCommands
             case ["metrics"]:
                 await WriteAsync(output, GraphExecutionMetrics.Read(graph.ReadSnapshot()));
                 return 0;
+            case ["goal-evidence", var goal]:
+                await WriteAsync(output, graph.ReadGoalEvidence(goal));
+                return 0;
+            case ["verify-goal", var goal, var file]:
+                var check = await ReadAsync<GoalCheck>(file, token);
+                if (check.Executable is null || !Path.IsPathFullyQualified(check.Executable) || check.Arguments is null ||
+                    check.Arguments.Any(a => a is null) || check.CoveredCriteria is null)
+                    throw new ArgumentException("Specify an absolute executable, arguments and exact parent criteria.");
+                var reference = await GraphGoalVerification.VerifyAsync(layout, graph, goal,
+                    new(check.Executable, check.Arguments, TimeSpan.FromSeconds(graph.ReadOptions().ValidationTimeoutSeconds)),
+                    check.CoveredCriteria, token);
+                await WriteAsync(output, new { ticketId = goal, evidenceReference = reference });
+                return 0;
             case ["options", var file]:
                 await graph.SaveOptionsAsync(await ReadAsync<GraphOptions>(file, token), token);
                 await WriteAsync(output, graph.ReadOptions());
@@ -146,8 +164,13 @@ internal static class CliGraphCommands
                     var newEntries = snapshot.Entries.Where(e => !priorEntries.Contains(e.Id)).ToArray();
                     var pending = snapshot.Tickets.Where(t => t.Status == "Review").Select(t => t.Id).ToHashSet(StringComparer.Ordinal);
                     var relevantEntries = command == "deliver" ? snapshot.Entries : newEntries;
-                    return snapshot.Runs.Any(r => !prior.Contains(r.Id) && r.Status != "Completed") ||
+                    var waitingForAnswer = command == "advance" && graph.ReadOrganizationSnapshot().Messages.Any(m =>
+                        m.BlockingRunId is not null && snapshot.Tickets.Any(t => t.Id == m.Content.BlocksTicketId &&
+                            (m.IsOpenRequest && t.Status == "WaitingDependency" ||
+                                m.RequestStatus == GraphRequestStatus.Declined && t.Status == "ReplanRequired")));
+                    return waitingForAnswer || snapshot.Runs.Any(r => !prior.Contains(r.Id) && r.Status != "Completed") ||
                         newEntries.Any(e => e.Kind == "scheduler-error" ||
+                            e.Kind == "run-result" && DeliveryStatus(e) == "RequestCheckpointRejected" ||
                             checks is not null && e.Kind is ("recovery-inspection" or "delivery")) ||
                         checks is not null && relevantEntries.Any(e => e.Kind == "run-result" && e.Actor == "executor" &&
                             e.TicketId is not null && pending.Contains(e.TicketId) && HasCandidate(e)) ? 3 : 0;
@@ -155,6 +178,10 @@ internal static class CliGraphCommands
             case ["accept", var ticket, var evidence]:
                 graph.AcceptTicket(ticket, evidence);
                 break;
+            case ["cancel-request", var message, var reason]:
+                await WriteAsync(output, graph.ResolveOrganizationRequest("cli-cancel-" + Guid.NewGuid().ToString("N"),
+                    message, GraphRequestStatus.Cancelled, reason));
+                return 0;
             case ["veto", var ticket, var reason]:
                 graph.VetoTicket(ticket, reason);
                 break;
@@ -182,9 +209,11 @@ internal static class CliGraphCommands
     private static Task WriteAsync<T>(TextWriter output, T value) =>
         output.WriteLineAsync(JsonSerializer.Serialize(value, Json));
 
-    private static bool HasCandidate(GraphEntry entry)
+    private static bool HasCandidate(GraphEntry entry) => DeliveryStatus(entry) == "CandidateReady";
+
+    private static string? DeliveryStatus(GraphEntry entry)
     {
         using var data = JsonDocument.Parse(entry.Text);
-        return data.RootElement.TryGetProperty("deliveryStatus", out var status) && status.GetString() == "CandidateReady";
+        return data.RootElement.TryGetProperty("deliveryStatus", out var status) ? status.GetString() : null;
     }
 }

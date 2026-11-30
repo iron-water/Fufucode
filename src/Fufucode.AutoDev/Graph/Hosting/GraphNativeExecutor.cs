@@ -9,6 +9,7 @@ using Fufucode.App.Abstractions.Graph;
 using Fufucode.Core;
 using Fufucode.Core.Backend;
 using Fufucode.Core.Plugins;
+using Fufucode.Plugins.AutoDev.Graph;
 
 namespace Fufucode.App.Integration;
 
@@ -45,7 +46,9 @@ public sealed class GraphNativeExecutor : IGraphRunExecutor
     public async Task<GraphRunResult> ExecuteAsync(GraphRunRequest request, Action<string>? progress,
         CancellationToken cancellationToken)
     {
-        var manager = new PersistentSessionManager(string.Empty, string.Empty, _layout) { NativeMaxIterations = _maxIterations };
+        var answerOnly = request.Identity?.RequestBatch is not null;
+        var manager = new PersistentSessionManager(string.Empty, string.Empty, _layout)
+        { NativeMaxIterations = answerOnly ? Math.Min(_maxIterations ?? 6, 6) : _maxIterations };
         Fufucode.Core.Automation.ManagedDevelopmentWorkspace? workspace = null;
         var repair = _resolveRepair is null ? null : await _resolveRepair(request).ConfigureAwait(false);
         using var repairLease = repair is null ? null : new System.IO.FileStream(
@@ -78,14 +81,26 @@ public sealed class GraphNativeExecutor : IGraphRunExecutor
             System.IO.Path.Combine(_layout.Root, "auto-dev", "execution-audit", request.RunId),
             request.TicketId, request.RunId, executionPath);
         var unknownExternalEffects = 0;
+        var possibleExternalEffects = 0;
         manager.NativeHostExecutionAudit = (call, state, pid) =>
         {
+            if (state == "host-dispatching")
+            {
+                if (!call.Name.StartsWith("graph_", StringComparison.Ordinal) &&
+                    call.Name is not ("read_file" or "list_dir" or "glob_files" or "grep_search" or "update_plan"))
+                {
+                    Interlocked.Exchange(ref possibleExternalEffects, 1);
+                    executionAudit.Record(call, state, pid);
+                }
+                return;
+            }
             executionAudit.Record(call, state, pid);
             if (call.Name == "run_command" && state == "effects-unknown") Interlocked.Exchange(ref unknownExternalEffects, 1);
         };
         manager.NativeHostToolAllowed = name => !cancellationToken.IsCancellationRequested &&
             (_authorize?.Invoke(request) ?? true) &&
             (_toolAllowed?.Invoke(name) ?? true) &&
+            (!answerOnly || GraphToolHandler.IsAnswerTool(name) || name is "read_file" or "list_dir" or "glob_files" or "grep_search") &&
             (request.Identity.CanWrite && (workspace is not null || repair is not null) ||
                 name.StartsWith("graph_", StringComparison.Ordinal) ||
                 name is "read_file" or "list_dir" or "glob_files" or "grep_search" or "update_plan");
@@ -136,7 +151,7 @@ public sealed class GraphNativeExecutor : IGraphRunExecutor
             if (workspace is null && repair is null && session.Project.Id != request.ProjectId)
                 throw new InvalidOperationException("工单会话与项目身份不一致。");
             session.Chat.Event += OnEvent;
-            if (_attachApproval is not null) approval = await _attachApproval(session).ConfigureAwait(false);
+            if (_attachApproval is not null && !answerOnly) approval = await _attachApproval(session).ConfigureAwait(false);
             if (!string.IsNullOrWhiteSpace(request.Options.Model))
             {
                 var response = await session.Coordinator.SetModelAsync(request.Options.Provider,
@@ -174,6 +189,7 @@ public sealed class GraphNativeExecutor : IGraphRunExecutor
                 (result.Outcome == SessionOutcome.Completed ? null : result.Summary), session.Session.Id)
             {
                 CandidateManifestPath = workspace?.ManifestPath, DeliveryStatus = delivery,
+                CleanRequestCheckpoint = delivery == "EmptyCandidate" && error is null && Volatile.Read(ref possibleExternalEffects) == 0,
                 ModelUsage = usage.AssistantMessageCount > before.AssistantMessageCount
                     ? new(session.Chat.CurrentModel, (usage.Input.Value ?? 0) - (before.Input.Value ?? 0),
                         (usage.Output.Value ?? 0) - (before.Output.Value ?? 0)) : null

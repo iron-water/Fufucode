@@ -34,7 +34,7 @@ public sealed class GraphToolHandler : IPluginToolHandler
         Tool("graph_delegate", "Lead delegates one execution responsibility. Existing responsibilities are preserved. No TicketLead role exists.", "\"responsibilityId\":" + S + ",\"role\":{\"type\":\"string\",\"enum\":[\"Executor\",\"ScopeLead\",\"Verifier\"]},\"ticketId\":" + S + ",\"moduleIds\":" + A + ",\"expectedVersion\":{\"type\":\"integer\"},\"reason\":" + S, "\"responsibilityId\",\"moduleIds\",\"expectedVersion\",\"reason\""),
         Tool("graph_delegate_work", "Lead creates a scoped Executor ticket, assigns its owner and records existing prerequisites atomically. Use this for new implementation work. Read graph_organization for expectedVersion.", "\"title\":" + S + ",\"goal\":" + S + ",\"moduleIds\":" + A + ",\"acceptance\":" + A + ",\"dependsOnTicketIds\":" + A + ",\"expectedVersion\":{\"type\":\"integer\"},\"reason\":" + S, "\"title\",\"goal\",\"moduleIds\",\"acceptance\",\"dependsOnTicketIds\",\"expectedVersion\",\"reason\""),
         Tool("graph_dependency", "Lead records an explicit work prerequisite; module relationships are not work dependencies.", "\"ticketId\":" + S + ",\"dependsOnTicketId\":" + S + ",\"remove\":{\"type\":\"boolean\"},\"reason\":" + S, "\"ticketId\",\"dependsOnTicketId\",\"remove\",\"reason\""),
-        Tool("graph_send", "Send addressed collaboration or a human attention item. This does not grant authority or prove delivery.", "\"recipientId\":" + S + ",\"communication\":{\"type\":\"string\",\"enum\":[\"Notify\",\"Request\"]},\"targetTicketId\":" + S + ",\"targetModuleId\":" + S + ",\"targetRole\":{\"type\":\"string\",\"enum\":[\"ProjectLead\",\"ScopeLead\",\"Executor\"]},\"humanRecipient\":{\"type\":\"boolean\"},\"ticketId\":" + S + ",\"moduleId\":" + S + ",\"kind\":" + S + ",\"text\":" + S + ",\"revision\":{\"type\":\"integer\"}", "\"humanRecipient\",\"kind\",\"text\",\"revision\""),
+        Tool("graph_send", "Send addressed collaboration. An Executor can set blocksTicketId to its own ticketId on a Request to one responsible lead, then end the turn before editing or running commands.", "\"recipientId\":" + S + ",\"communication\":{\"type\":\"string\",\"enum\":[\"Notify\",\"Request\"]},\"targetTicketId\":" + S + ",\"targetModuleId\":" + S + ",\"targetRole\":{\"type\":\"string\",\"enum\":[\"ProjectLead\",\"ScopeLead\",\"Executor\"]},\"humanRecipient\":{\"type\":\"boolean\"},\"ticketId\":" + S + ",\"blocksTicketId\":" + S + ",\"moduleId\":" + S + ",\"kind\":" + S + ",\"text\":" + S + ",\"revision\":{\"type\":\"integer\"}", "\"humanRecipient\",\"kind\",\"text\",\"revision\""),
         Tool("graph_release_responsibility", "Lead removes an inactive responsibility to shrink or reorganize a scope. Cannot change the ProjectLead or active execution ownership.", "\"responsibilityId\":" + S + ",\"expectedVersion\":{\"type\":\"integer\"},\"reason\":" + S, "\"responsibilityId\",\"expectedVersion\",\"reason\""),
         Tool("graph_organization_decision", "Record a reasoned initial or revised single/multiple Agent organization choice after understanding and planning the work. This does not grant permissions or enable shared workspaces.", "\"mode\":{\"type\":\"string\",\"enum\":[\"single\",\"multiple\"]},\"reason\":" + S + ",\"coupling\":" + S + ",\"coordinationCost\":" + S, "\"mode\",\"reason\",\"coupling\",\"coordinationCost\""),
         Tool("graph_resolve_request", "Resolve, decline or cancel a collaboration request. Does not complete work or grant authority.", "\"messageId\":" + S + ",\"status\":{\"type\":\"string\",\"enum\":[\"Resolved\",\"Declined\",\"Cancelled\"]},\"reason\":" + S, "\"messageId\",\"status\",\"reason\""),
@@ -144,6 +144,7 @@ public sealed class GraphToolHandler : IPluginToolHandler
                     case "graph_send": response = organization.SendOrganizationMessage(call.Id, new GraphMessageDraft(Text(data, "recipientId") ?? "", data.GetProperty("humanRecipient").GetBoolean(), Required(data, "kind"), Required(data, "text"), Text(data, "ticketId"), Text(data, "moduleId"), Integer(data, "revision")!.Value)
                     {
                         Communication = Text(data, "communication") == "Request" ? GraphCommunicationKind.Request : GraphCommunicationKind.Notify,
+                        BlocksTicketId = Text(data, "blocksTicketId"),
                         Address = Text(data, "targetTicketId") is not null || Text(data, "targetModuleId") is not null || Text(data, "targetRole") is not null
                             ? new GraphMessageAddress(Text(data, "targetTicketId"), Text(data, "targetModuleId"), Text(data, "targetRole") is { } role ? Enum.Parse<GraphExecutionRole>(role) : null) : null
                     }, _identity); break;
@@ -198,6 +199,8 @@ public sealed class GraphToolHandler : IPluginToolHandler
 
     private void ValidateExecutionIdentity(string name, JsonElement data)
     {
+        if (_identity?.RequestBatch is not null && !IsAnswerTool(name))
+            throw new InvalidOperationException("A request answer run can only read project facts and answer its assigned requests.");
         if (name is "graph_read" or "graph_context" or "graph_organization" or "graph_metrics") return;
         if (_identity is null)
             throw new InvalidOperationException("Graph mutations require a host-issued execution identity; ordinary discussions are read-only.");
@@ -238,6 +241,9 @@ public sealed class GraphToolHandler : IPluginToolHandler
                 throw new InvalidOperationException("This change crosses the delegated architecture scope.");
         }
     }
+
+    internal static bool IsAnswerTool(string name) =>
+        name is "graph_read" or "graph_context" or "graph_inbox" or "graph_resolve_request";
 
     private static void Validate(JsonElement data, JsonElement schema)
     {

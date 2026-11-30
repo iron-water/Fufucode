@@ -71,7 +71,7 @@ public sealed partial class GraphProjectService
             foreach (var run in authority.Runs.Where(r => r.Status is RebirthRunStatus.Failed or RebirthRunStatus.Interrupted or RebirthRunStatus.Unknown))
             {
                 var ticket = authority.Tickets.Single(t => t.Id == run.TicketId);
-                if (ticket.Route is "project-planning" or "scope-planning") continue; // no self-completion feedback loop
+                if (ticket.Route is "project-planning" or "scope-planning" or RequestAnswerRoute) continue; // no coordinator feedback loop
                 if (ResolveScopeEventLead(ReadSnapshot(), organization, ticket.Id) is not null) continue;
                 Observe("run:" + run.Id, new { run.Id, run.TicketId, run.Status, run.Detail });
             }

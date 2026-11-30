@@ -50,6 +50,8 @@ public sealed record GraphExecutionIdentity(string ResponsibilityId, GraphExecut
     // Issued only for the initial work ticket, never inferred from model output or a role name.
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool OwnsPurposeWork { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string[]? RequestBatch { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]
     public bool CanWrite => Role == GraphExecutionRole.Executor || Role == GraphExecutionRole.ProjectLead && OwnsPurposeWork;
 }
@@ -65,6 +67,7 @@ public sealed record GraphRunResult(string Status, string Output, string? Error 
     public string? CandidateManifestPath { get; init; }
     public string? DeliveryStatus { get; init; }
     public bool NoSideEffectsDispatched { get; init; }
+    public bool CleanRequestCheckpoint { get; init; }
     public GraphModelUsage? ModelUsage { get; init; }
 }
 

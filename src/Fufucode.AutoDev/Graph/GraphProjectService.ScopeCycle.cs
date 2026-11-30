@@ -35,7 +35,7 @@ public sealed partial class GraphProjectService
             foreach (var run in authority.Runs.Where(r => r.Status is RebirthRunStatus.Failed or RebirthRunStatus.Interrupted or RebirthRunStatus.Unknown))
             {
                 var ticket = authority.Tickets.Single(t => t.Id == run.TicketId);
-                if (ticket.Route is "scope-planning" or "project-planning") continue;
+                if (ticket.Route is "scope-planning" or "project-planning" or RequestAnswerRoute) continue;
                 var lead = ResolveScopeEventLead(graph, organization, ticket.Id);
                 if (lead is null) continue;
                 Execute(c, tx, "INSERT OR IGNORE INTO graph_scope_cycle_events VALUES($p,$recipient,$key,$ticket,$payload,NULL)",

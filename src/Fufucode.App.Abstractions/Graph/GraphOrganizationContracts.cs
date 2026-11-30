@@ -23,10 +23,14 @@ public sealed record GraphMessageDraft(string RecipientId, bool HumanRecipient, 
     public GraphMessageAddress? Address { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? InReplyTo { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? BlocksTicketId { get; init; }
 }
 public sealed record GraphOrganizationMessage(long Sequence, string Id, string SenderId, GraphMessageDraft Content, GraphMessageStatus Status, string? Resolution)
 {
     public GraphRequestStatus? RequestStatus { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? BlockingRunId { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]
     public bool IsOpenRequest => Content.Communication == GraphCommunicationKind.Request && RequestStatus is null or GraphRequestStatus.Open;
 }
