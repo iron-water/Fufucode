@@ -242,6 +242,7 @@ public sealed partial class GraphProjectService : IGraphProjectService, IGraphOr
     private static void Capture(ProjectContext context, SqliteConnection c, SqliteTransaction tx, string summary)
     {
         var authority = context.Kernel.ReadSnapshot(context.AuthorityId);
+        SettleOrganizationReviews(context, c, tx);
         var version = checked(Revision(context, c, tx) + 1);
         var now = Now();
         Execute(c, tx, """
@@ -296,12 +297,16 @@ public sealed partial class GraphProjectService : IGraphProjectService, IGraphOr
     }
 
     private void Entry(ProjectContext context, SqliteConnection c, SqliteTransaction tx, string? ticketId, string? moduleId,
-        string kind, string text, string? reference = null, string? actor = null)
+        string kind, string text, string? reference = null, string? actor = null) =>
+        StoreEntry(context, c, tx, ticketId, moduleId, kind, text, reference, actor ?? _actor);
+
+    private static void StoreEntry(ProjectContext context, SqliteConnection c, SqliteTransaction tx, string? ticketId,
+        string? moduleId, string kind, string text, string? reference, string actor)
     {
         Execute(c, tx, """
             INSERT INTO graph_entries VALUES($id,$project,$ticket,$module,$kind,$actor,$text,$reference,$now,$version)
             """, ("$id", Id("entry")), ("$project", context.AuthorityId), ("$ticket", ticketId), ("$module", moduleId),
-            ("$kind", kind), ("$actor", actor ?? _actor), ("$text", text), ("$reference", reference), ("$now", Now()),
+            ("$kind", kind), ("$actor", actor), ("$text", text), ("$reference", reference), ("$now", Now()),
             ("$version", Revision(context, c, tx) + 1));
     }
 

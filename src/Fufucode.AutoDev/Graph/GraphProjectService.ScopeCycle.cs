@@ -50,6 +50,13 @@ public sealed partial class GraphProjectService
                     ("$p", context.AuthorityId), ("$recipient", lead.Id), ("$key", "run:" + run.Id), ("$ticket", ticket.Id),
                     ("$payload", Serialize(new { run.Id, run.Status, run.Detail })));
             }
+            var attention = OpenLeadAttention(organization).Where(item => item.TicketId is not null &&
+                organization.Responsibilities.Any(member => member.Role == GraphExecutionRole.ScopeLead && member.Id == item.Recipient))
+                .ToDictionary(item => "attention:" + item.MessageId);
+            foreach (var item in attention)
+                Execute(c, tx, "INSERT OR IGNORE INTO graph_scope_cycle_events VALUES($p,$recipient,$key,$ticket,$payload,NULL)",
+                    ("$p", context.AuthorityId), ("$recipient", item.Value.Recipient), ("$key", item.Key), ("$ticket", item.Value.TicketId),
+                    ("$payload", Serialize(new { item.Value.MessageId, item.Value.TicketId, Source = "graph_inbox" })));
             if (!options.Enabled || !options.AutoAdvance || authority.Brief.Brief.Autonomy != RebirthAutonomy.WithinMandate ||
                 RemainingExecutionBudget() <= TimeSpan.Zero || !HasWakeBudget(context, c, tx, options.Gates)) return true;
             var pending = Query(c, tx, "SELECT recipient_id,event_key,source_ticket,payload FROM graph_scope_cycle_events WHERE project_id=$p AND coordination_ticket IS NULL",
@@ -60,11 +67,13 @@ public sealed partial class GraphProjectService
                 if (!HasWakeBudget(context, c, tx, options.Gates, lane.Key)) continue;
                 var lead = organization.Responsibilities.SingleOrDefault(r => r.Id == lane.Key && r.Role == GraphExecutionRole.ScopeLead);
                 if (lead is null || authority.Tickets.Any(t => t.Route == "scope-planning" && t.Owner == lead.Id && t.Status is RebirthTicketStatus.Active or RebirthTicketStatus.Authorized or RebirthTicketStatus.Proposed)) continue;
-                var actionable = lane.Where(e => ResolveScopeEventLead(graph, organization, e.Ticket)?.Id == lead.Id &&
-                    (options.Gates.ScopeWakeEvents & signals.GetValueOrDefault(e.Key)) != 0).ToArray();
+                var actionable = lane.Where(e => attention.TryGetValue(e.Key, out var message)
+                    ? message.Recipient == lead.Id && (options.Gates.ScopeWakeEvents & GraphWakeEvent.Attention) != 0
+                    : ResolveScopeEventLead(graph, organization, e.Ticket)?.Id == lead.Id &&
+                        (options.Gates.ScopeWakeEvents & signals.GetValueOrDefault(e.Key)) != 0).ToArray();
                 if (actionable.Length < options.Gates.ScopeWakeThreshold) continue;
                 var plan = context.Kernel.CreateTicket(CommandId(), context.AuthorityId, "Review local blocking work",
-                    "Review these scoped, persisted failures and decide the necessary local repair or replan. Delegate ordinary implementation repair to an Executor; preserve original acceptance and unknown effects. Events: " + Serialize(actionable),
+                    "Review these scoped, persisted events. Read addressed questions with graph_inbox, or decide the necessary repair or replan from the failure records. Preserve the original acceptance and unknown effects. Events: " + Serialize(actionable),
                     ["Record a scoped response to the exact blocking event batch without replaying unknown effects."], "scope-planning", lead.Id, Now());
                 planned = true;
                 foreach (var module in lead.ModuleIds)

@@ -101,6 +101,8 @@ public sealed partial class GraphProjectService
                     affected = affected.Order(StringComparer.Ordinal), modules, before = sources, after = replacements,
                     handoffIds = handoffs.Select(h => h.Id), requestTransfers = plan.Requests
                 }), commandId, actor);
+                RecordOrganizationReview(context, _connection!, _transaction!, commandId, plan, options, graph,
+                    modules, affected, sourceTickets.Concat(replacements.SelectMany(member => member.OwnedTickets)), identity);
                 applied = true;
                 return next with { Handoffs = [..state.Handoffs, ..handoffs] };
             }, lead: true);

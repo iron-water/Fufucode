@@ -107,6 +107,10 @@ internal static class GraphStorage
           ticket_id TEXT REFERENCES rb_tickets(ticket_id), module_id TEXT, kind TEXT NOT NULL,
           actor TEXT NOT NULL, text TEXT NOT NULL, reference TEXT, created_utc INTEGER NOT NULL, version INTEGER NOT NULL);
         CREATE INDEX IF NOT EXISTS graph_entries_project ON graph_entries(project_id,created_utc);
+        CREATE INDEX IF NOT EXISTS graph_review_plans ON graph_entries(project_id,version,reference)
+          WHERE kind='organization-review-plan' AND actor='host';
+        CREATE INDEX IF NOT EXISTS graph_review_results ON graph_entries(project_id,reference)
+          WHERE kind='organization-review-result' AND actor='host';
         CREATE TABLE IF NOT EXISTS graph_revisions (
           project_id TEXT NOT NULL REFERENCES rb_projects(project_id), version INTEGER NOT NULL,
           summary TEXT NOT NULL, created_utc INTEGER NOT NULL, snapshot_json TEXT NOT NULL,

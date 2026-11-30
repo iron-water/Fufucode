@@ -11,12 +11,14 @@ internal static class CliGraphCommands
     internal const string Usage = """
         fufucode graph <command> --project PATH [--app-data PATH]
           init <purpose>                         Record the project purpose
+          input <text>                           Queue a human project input for the Lead
           scan                                   Scan project sources
           status [revision] | organization       Inspect persisted Graph state
           metrics                                Report observed run and delivery metrics
           options [file.json]                    Read or update Graph options (JSON)
           gates [file.json]                      Read or patch live gate requirements
           reorganize <file.json>                 Apply an assessed, versioned reorganization
+          reviews [change-id]                    Read pending and settled reorganization measurements
           ticket <file.json>                     Create work (title, goal, moduleIds, acceptance)
           trust <trusted|untrusted>              Record the project trust decision
           run <ticket-id> [--validation FILE]     Execute one ticket
@@ -94,6 +96,9 @@ internal static class CliGraphCommands
             case ["init", var purpose]:
                 graph.SetPurpose(purpose);
                 break;
+            case ["input", var text]:
+                await WriteAsync(output, new { inputId = graph.SubmitProjectInput(text) });
+                return 0;
             case ["scan"]:
                 await graph.ScanAsync(token);
                 break;
@@ -107,6 +112,9 @@ internal static class CliGraphCommands
                 return 0;
             case ["metrics"]:
                 await WriteAsync(output, GraphExecutionMetrics.Read(graph.ReadSnapshot()));
+                return 0;
+            case ["reviews"] or ["reviews", _]:
+                await WriteAsync(output, graph.ReadOrganizationReviews(args.Count == 2 ? args[1] : null));
                 return 0;
             case ["gates", var file]:
                 var change = await ReadAsync<GateChange>(file, token);

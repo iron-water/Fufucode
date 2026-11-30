@@ -18,7 +18,7 @@ public sealed partial class GraphProjectService
         var updated = new Dictionary<string, GraphOrganizationMessage>(StringComparer.Ordinal);
         foreach (var message in open)
         {
-            var priorRecipients = ResolveMessageRecipients(before, message.Content);
+            var priorRecipients = ResolveMessageRecipients(before, message);
             var transfer = transfers.SingleOrDefault(item => item.MessageId == message.Id);
             var mapped = message;
             if (transfer is not null)
@@ -39,7 +39,7 @@ public sealed partial class GraphProjectService
                 }
             }
 
-            var recipients = ResolveMessageRecipients(after, mapped.Content);
+            var recipients = ResolveMessageRecipients(after, mapped);
             if (priorRecipients.Any(id => before.Responsibilities.Any(member => member.Id == id)) &&
                     !recipients.Any(id => after.Responsibilities.Any(member => member.Id == id)) ||
                 before.Responsibilities.Any(member => member.Id == message.EffectiveSenderId) &&
@@ -105,7 +105,7 @@ public sealed partial class GraphProjectService
             .Where(ticket => ticket.Status is not ("Done" or "Cancelled")).ToArray();
         var ids = tickets.Select(ticket => ticket.Id).ToHashSet(StringComparer.Ordinal);
         var requests = state.Messages.Where(message => message.IsOpenRequest &&
-            (message.EffectiveSenderId == target.Id || !message.Content.HumanRecipient && ResolveMessageRecipients(state, message.Content).Contains(target.Id)));
+            (message.EffectiveSenderId == target.Id || !message.Content.HumanRecipient && ResolveMessageRecipients(state, message).Contains(target.Id)));
         var dependencies = state.Dependencies.Where(edge => ids.Contains(edge.TicketId) || ids.Contains(edge.DependsOnTicketId));
         var evidence = graph.Entries.Where(entry => entry.TicketId is { } ticket && ids.Contains(ticket) &&
             entry.Kind is "run-result" or "integration-version" or "host-verification" or "goal-verification" or "evidence");

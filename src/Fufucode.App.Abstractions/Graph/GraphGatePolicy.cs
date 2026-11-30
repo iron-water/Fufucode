@@ -12,7 +12,7 @@ public enum GraphFailureMatch { SameStatusAndDetail, SameStatus, FailedOrInterru
 
 [Flags]
 [JsonConverter(typeof(JsonStringEnumConverter<GraphWakeEvent>))]
-public enum GraphWakeEvent { None = 0, Failed = 1, Interrupted = 2, Unknown = 4, HumanInput = 8 }
+public enum GraphWakeEvent { None = 0, Failed = 1, Interrupted = 2, Unknown = 4, HumanInput = 8, Attention = 16 }
 
 [JsonConverter(typeof(JsonStringEnumConverter<GraphVerificationRequirement>))]
 public enum GraphVerificationRequirement { Evidence, LocalEvidence, HostVerified }
@@ -20,6 +20,9 @@ public enum GraphVerificationRequirement { Evidence, LocalEvidence, HostVerified
 [Flags]
 [JsonConverter(typeof(JsonStringEnumConverter<GraphVerificationRisk>))]
 public enum GraphVerificationRisk { None = 0, MultipleModules = 1, PriorFailedRun = 2, PriorUnknownRun = 4 }
+
+[JsonConverter(typeof(JsonStringEnumConverter<GraphHumanAttentionPolicy>))]
+public enum GraphHumanAttentionPolicy { ExistingRouting, LeadTriage }
 
 public sealed record GraphWakeAllowance(int Limit, int WindowMinutes);
 
@@ -40,4 +43,6 @@ public sealed record GraphGatePolicy
     public Dictionary<string, GraphWakeAllowance> WakeByResponsibility { get; init; } = new(StringComparer.Ordinal);
     public GraphVerificationRequirement Verification { get; init; }
     public GraphVerificationRisk HostVerificationOn { get; init; }
+    public GraphHumanAttentionPolicy HumanAttention { get; init; }
+    public bool RouteUnassignedRequests { get; init; }
 }

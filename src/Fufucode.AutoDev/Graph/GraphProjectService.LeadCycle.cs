@@ -84,6 +84,10 @@ public sealed partial class GraphProjectService
             foreach (var input in authority.Inputs.Where(input => input.Actor == "human" &&
                 (input.TicketId is null || authority.Tickets.Any(t => t.Id == input.TicketId && t.Route is "project-planning" or "project-work"))))
                 Observe("human-input:" + input.Id, input);
+            var attention = OpenLeadAttention(organization).Where(item => item.Recipient == lead.Id)
+                .ToDictionary(item => "attention:" + item.MessageId);
+            foreach (var item in attention)
+                Observe(item.Key, new { item.Value.MessageId, item.Value.TicketId, Source = "graph_inbox" });
             var observed = Convert.ToInt64(Scalar(c, tx,
                 "SELECT COALESCE(MAX(sequence),0) FROM graph_lead_cycle_events WHERE project_id=$p", ("$p", context.AuthorityId)));
             var planned = Convert.ToInt64(Scalar(c, tx,
@@ -127,7 +131,7 @@ public sealed partial class GraphProjectService
                 var sources = authority.Runs.Where(run => run.Status != RebirthRunStatus.Unknown || unresolved.Contains(run.TicketId))
                     .ToDictionary(run => "run:" + run.Id, run => WakeEvent(run.Status));
                 var matching = events.Count(e => (wake & (e.Key.StartsWith("human-input:", StringComparison.Ordinal)
-                    ? GraphWakeEvent.HumanInput : sources.GetValueOrDefault(e.Key))) != 0);
+                    ? GraphWakeEvent.HumanInput : attention.ContainsKey(e.Key) ? GraphWakeEvent.Attention : sources.GetValueOrDefault(e.Key))) != 0);
                 if (matching < options.Gates.ProjectWakeThreshold) return Result("wake-threshold");
                 if (!HasWakeBudget(context, c, tx, options.Gates, lead.Id)) return Result("wake-budget-exhausted");
             }

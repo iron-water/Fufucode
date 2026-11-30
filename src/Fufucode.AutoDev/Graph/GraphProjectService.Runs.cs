@@ -145,6 +145,18 @@ public sealed partial class GraphProjectService
                         RequestBatch = answerBatch.Length > 0 ? answerBatch : null
                     }
                 };
+                if (answerBatch.Length == 0 && responsibility.Role is GraphExecutionRole.ProjectLead or GraphExecutionRole.ScopeLead)
+                {
+                    var reviews = ReadOrganizationReviews(null, request.Identity);
+                    var recentReview = reviews.FirstOrDefault(review => review.Result is not null);
+                    if (recentReview is not null)
+                        request = request with { Prompt = request.Prompt + "\nLatest organization review (host-observed facts): " +
+                            Serialize(new { recentReview.ChangeId, recentReview.Operation, recentReview.DecisionModel,
+                                recentReview.Expectation, baselineValue = recentReview.Baseline.Value,
+                                result = recentReview.Result!.Status, observedValue = recentReview.Result.Observed?.Value }) +
+                            "\nUse graph_reviews to read the evidence and other plans. These observations do not establish causation. " +
+                            "If a target was missed, consider retuning or reversing the change when justified by current work and cost." };
+                }
                 cancellation = automatic && context.AutonomyCancellation is not null
                     ? CancellationTokenSource.CreateLinkedTokenSource(context.Lifetime.Token, cancellationToken, context.AutonomyCancellation.Token)
                     : CancellationTokenSource.CreateLinkedTokenSource(context.Lifetime.Token, cancellationToken);
@@ -285,7 +297,7 @@ public sealed partial class GraphProjectService
                         outputHash = Hash(result.Output ?? ""), producer = "executor", result.CandidateManifestPath, deliveryStatus,
                         result.NoSideEffectsDispatched, role = request.Identity!.Role, request.Identity.ResponsibilityId, result.ModelUsage,
                         requestedModel = request.Options.Model, request.ResponsibilitySettings, request.OrganizationVersion,
-                        gatesAtAdmission = request.Options.Gates
+                        gatesAtAdmission = request.Options.Gates, ticketRoute = Ticket(context, managed.TicketId).Route
                     }), managed.Id, "executor");
                     if (outcome == RebirthRunOutcome.Completed && request.Identity.RequestBatch is { } batch)
                         SettleRequestAnswer(context, c, tx, managed, batch);

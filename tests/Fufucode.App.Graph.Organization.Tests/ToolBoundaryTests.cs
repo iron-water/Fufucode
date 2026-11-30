@@ -119,6 +119,8 @@ internal static class ToolBoundaryTests
         await AdaptationTests.RunAsync(root);
         await GatePolicyTests.RunAsync(root);
         await ReorganizationTests.RunAsync(root);
+        await OrganizationReviewTests.RunAsync(root);
+        await AttentionRoutingTests.RunAsync(root);
     }
 
     private static async Task CheckUnknownDelegationAsync(string root)

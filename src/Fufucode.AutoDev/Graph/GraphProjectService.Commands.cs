@@ -75,10 +75,12 @@ public sealed partial class GraphProjectService
             Change(context, "Human updated Graph options", (c, tx) =>
             {
                 var before = Options(context, c, tx);
+                var routeExisting = options.Gates.RouteUnassignedRequests && !before.Gates.RouteUnassignedRequests;
                 if (Serialize(before.Adaptation) != Serialize(options.Adaptation))
-                    UpdateAdaptationPolicy(options.Adaptation);
+                    UpdateAdaptationPolicy(options.Adaptation, routeExisting);
                 else if (gatesChanged || before.Reorganization != options.Reorganization)
-                    OrganizationChange(CommandId(), new { operation = "operator-gate-options" }, null, (state, _) => state);
+                    OrganizationChange(CommandId(), new { operation = "operator-gate-options" }, null,
+                        (state, _) => routeExisting ? AddRequestFallbacks(state) : state);
                 if (gatesChanged)
                 {
                     ReturnUnstartedWakeBatches(context, before.Gates, options.Gates);

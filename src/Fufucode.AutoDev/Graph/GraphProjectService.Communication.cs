@@ -4,8 +4,49 @@ namespace Fufucode.Plugins.AutoDev.Graph;
 
 public sealed partial class GraphProjectService
 {
+    private GraphMessageDraft RouteHumanAttention(GraphOrganizationSnapshot state, GraphMessageDraft message, GraphExecutionIdentity? identity)
+    {
+        if (message.HumanDecision is { } category && !Enum.IsDefined(category))
+            throw new ArgumentException("Unknown human decision category.");
+        if (identity is null || !message.HumanRecipient ||
+            Options(Current, _connection!, _transaction!).Gates.HumanAttention != GraphHumanAttentionPolicy.LeadTriage)
+            return message;
+        if (!IsRunAuthorized(Current.Path, identity.TicketId, identity.RunId))
+            throw new InvalidOperationException("The sending run is no longer authorized.");
+        ResolveMessageRecipients(state, message, validate: true);
+        if (message.Communication != GraphCommunicationKind.Request || message.HumanDecision is null || message.BlocksTicketId is not null)
+            throw new InvalidOperationException("Human attention requires a categorized Request: Goal, Direction, HighRiskAuthorization or FinalAcceptance.");
+        if (identity.Role == GraphExecutionRole.ProjectLead) return message;
+        var lead = state.Responsibilities.Single(member => member.Role == GraphExecutionRole.ProjectLead);
+        var localLead = identity.Role is GraphExecutionRole.Executor or GraphExecutionRole.Verifier
+            ? ResolveScopeEventLead(ReadSnapshot(), state, identity.TicketId) : null;
+        return message with { HumanRecipient = false, RecipientId = (localLead ?? lead).Id, TicketId = message.TicketId ?? identity.TicketId };
+    }
+
     private static bool AllowsRequestWake(GraphOrganizationSnapshot state, string leadId) =>
         state.Settings.SingleOrDefault(item => item.ResponsibilityId == leadId)?.WakeOnBlockingRequest != false;
+
+    private static GraphOrganizationSnapshot AddRequestFallbacks(GraphOrganizationSnapshot state)
+    {
+        var lead = state.Responsibilities.Single(member => member.Role == GraphExecutionRole.ProjectLead);
+        return state with { Messages = state.Messages.Select(message => message.IsOpenRequest && message.FallbackRecipientId is null &&
+            message.Content is { Address: not null, HumanRecipient: false, BlocksTicketId: null }
+            ? message with { FallbackRecipientId = lead.Id } : message).ToArray() };
+    }
+
+    private IEnumerable<(string MessageId, string Recipient, string? TicketId)> OpenLeadAttention(GraphOrganizationSnapshot state)
+    {
+        foreach (var message in state.Messages.Where(item => item.IsOpenRequest && !item.Content.HumanRecipient &&
+                     (item.RoutedForLeadTriage || item.FallbackRecipientId is not null)))
+        {
+            var fallback = message.FallbackRecipientId;
+            var recipients = ResolveMessageRecipients(state, message.Content);
+            if (message.RoutedForLeadTriage && recipients.Length == 1)
+                yield return (message.Id, recipients[0], message.Content.TicketId);
+            else if (fallback is not null && recipients.Length == 0)
+                yield return (message.Id, fallback, message.Content.TicketId);
+        }
+    }
 
     private void RequireCommunicationRoute(GraphOrganizationSnapshot state, GraphExecutionIdentity identity, string[] recipients)
     {

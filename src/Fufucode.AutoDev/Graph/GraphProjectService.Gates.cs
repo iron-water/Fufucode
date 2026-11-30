@@ -9,7 +9,7 @@ namespace Fufucode.Plugins.AutoDev.Graph;
 
 public sealed partial class GraphProjectService
 {
-    private const GraphWakeEvent ScopeWakeSignals = GraphWakeEvent.Failed | GraphWakeEvent.Interrupted;
+    private const GraphWakeEvent ScopeWakeSignals = GraphWakeEvent.Failed | GraphWakeEvent.Interrupted | GraphWakeEvent.Attention;
     private const GraphWakeEvent ProjectWakeSignals = ScopeWakeSignals | GraphWakeEvent.Unknown | GraphWakeEvent.HumanInput;
     private const GraphVerificationRisk VerificationRisks = GraphVerificationRisk.MultipleModules |
         GraphVerificationRisk.PriorFailedRun | GraphVerificationRisk.PriorUnknownRun;
@@ -70,7 +70,7 @@ public sealed partial class GraphProjectService
                     Execute(c, tx, "UPDATE graph_state SET options_json=$json WHERE project_id=$p",
                         ("$json", Serialize(after)), ("$p", context.AuthorityId));
                     RecordGateChange(context, c, tx, options, after, reason, commandId, actor, identity, evidenceRunId);
-                    return state;
+                    return gates.RouteUnassignedRequests && !options.Gates.RouteUnassignedRequests ? AddRequestFallbacks(state) : state;
                 });
             if (applied) ReconcileConfiguredWakes(context);
             return ReadGates();
@@ -116,7 +116,7 @@ public sealed partial class GraphProjectService
         ArgumentNullException.ThrowIfNull(policy);
         if (policy.Supervision is { } level && !Enum.IsDefined(level) ||
             policy.FailureAction is { } action && !Enum.IsDefined(action) ||
-            !Enum.IsDefined(policy.FailureMatch) || !Enum.IsDefined(policy.Verification) ||
+            !Enum.IsDefined(policy.FailureMatch) || !Enum.IsDefined(policy.Verification) || !Enum.IsDefined(policy.HumanAttention) ||
             (policy.HostVerificationOn & ~VerificationRisks) != 0 ||
             (policy.ProjectWakeEvents & ~ProjectWakeSignals) != 0 || (policy.ScopeWakeEvents & ~ScopeWakeSignals) != 0 ||
             policy.FailureThreshold is < 1 || policy.ProjectWakeThreshold < 1 || policy.ScopeWakeThreshold < 1 || policy.WakeLimit is < 0 ||

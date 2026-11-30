@@ -88,7 +88,8 @@ public sealed partial class GraphProjectService
                     r => (Hash: r.GetString(0), Json: r.GetString(1)), ("$p", context.AuthorityId), ("$id", Required(commandId, nameof(commandId)))).SingleOrDefault();
                 if (receipt.Json is not null)
                 {
-                    var legacyHash = payload is GraphMessageDraft { Communication: GraphCommunicationKind.Notify, Address: null, InReplyTo: null, BlocksTicketId: null } draft
+                    var legacyHash = payload is GraphMessageDraft { Communication: GraphCommunicationKind.Notify, Address: null, InReplyTo: null,
+                        BlocksTicketId: null, HumanDecision: null } draft
                         ? Hash(Serialize(new { payload = new { draft.RecipientId, draft.HumanRecipient, draft.Kind, draft.Text,
                             draft.TicketId, draft.ModuleId, draft.Revision }, identity })) : null;
                     if (receipt.Hash != hash && receipt.Hash != legacyHash)
@@ -246,8 +247,8 @@ public sealed partial class GraphProjectService
             if (!validateRequests) return after;
             foreach (var request in state.Messages.Where(message => message.IsOpenRequest))
             {
-                var previous = ResolveMessageRecipients(state, request.Content);
-                var current = ResolveMessageRecipients(after, request.Content);
+                var previous = ResolveMessageRecipients(state, request);
+                var current = ResolveMessageRecipients(after, request);
                 if (request.Content.BlocksTicketId is { } blocked &&
                     (!previous.SequenceEqual(current) || BlockingRecipient(after, request.Content, blocked) is null ||
                         changed.Contains(request.EffectiveSenderId)))
@@ -280,19 +281,31 @@ public sealed partial class GraphProjectService
             if (!Enum.IsDefined(message.Communication) || message.Communication == GraphCommunicationKind.Control)
                 throw new InvalidOperationException("Control is a Kernel decision, not a message. Use IssueOrganizationControl.");
             OrganizationScope(null, message.TicketId, message.ModuleId);
-            var recipients = ResolveMessageRecipients(state, message, validate: true);
-            if (hostIdentity is not null && !message.HumanRecipient)
-                RequireCommunicationRoute(state, hostIdentity, recipients);
+            var addressed = RouteHumanAttention(state, message, hostIdentity);
+            var recipients = ResolveMessageRecipients(state, addressed, validate: true);
+            var fallback = addressed is { Communication: GraphCommunicationKind.Request, Address: not null, BlocksTicketId: null } &&
+                Options(Current, _connection!, _transaction!).Gates.RouteUnassignedRequests
+                ? state.Responsibilities.Single(member => member.Role == GraphExecutionRole.ProjectLead).Id : null;
+            if (hostIdentity is not null && !addressed.HumanRecipient)
+                RequireCommunicationRoute(state, hostIdentity, fallback is not null && recipients.Length == 0 ? [fallback] : recipients);
             if (message.Revision < 0 || message.Revision > ReadSnapshot().Revision) throw new InvalidOperationException("Invalid message revision.");
-            if (message.BlocksTicketId is not null) ValidateBlockingRequest(state, message, hostIdentity);
+            if (addressed.BlocksTicketId is not null) ValidateBlockingRequest(state, addressed, hostIdentity);
             var sequence = checked(state.Messages.Select(m => m.Sequence).DefaultIfEmpty().Max() + 1);
-            var item = new GraphOrganizationMessage(sequence, Id("message"), actor, message, GraphMessageStatus.Received, null)
+            var item = new GraphOrganizationMessage(sequence, Id("message"), actor, addressed, GraphMessageStatus.Received, null)
             {
-                RequestStatus = message.Communication == GraphCommunicationKind.Request ? GraphRequestStatus.Open : null,
-                BlockingRunId = message.BlocksTicketId is null ? null : hostIdentity!.RunId
+                RequestStatus = addressed.Communication == GraphCommunicationKind.Request ? GraphRequestStatus.Open : null,
+                BlockingRunId = addressed.BlocksTicketId is null ? null : hostIdentity!.RunId,
+                RoutedForLeadTriage = !addressed.HumanRecipient && message.HumanRecipient,
+                FallbackRecipientId = fallback
             };
             return state with { Messages = [..state.Messages, item] };
         });
+
+    private string[] ResolveMessageRecipients(GraphOrganizationSnapshot state, GraphOrganizationMessage message)
+    {
+        var assigned = ResolveMessageRecipients(state, message.Content);
+        return assigned.Length == 0 && message.IsOpenRequest && message.FallbackRecipientId is { } fallback ? [fallback] : assigned;
+    }
 
     private string[] ResolveMessageRecipients(GraphOrganizationSnapshot state, GraphMessageDraft message, bool validate = false)
     {
@@ -330,7 +343,7 @@ public sealed partial class GraphProjectService
         {
             var state = ReadOrganizationSnapshot(); var actor = OrganizationActor(state, hostIdentity);
             if (actor != recipientId || human != (actor == "human")) throw new InvalidOperationException("Inbox identity mismatch.");
-            return state.Messages.Where(m => m.Content.HumanRecipient == human && ResolveMessageRecipients(state, m.Content).Contains(recipientId)
+            return state.Messages.Where(m => m.Content.HumanRecipient == human && ResolveMessageRecipients(state, m).Contains(recipientId)
                 && (hostIdentity?.RequestBatch is not { } batch || batch.Contains(m.Id))).ToArray();
         }
     }
@@ -355,7 +368,7 @@ public sealed partial class GraphProjectService
             status is not (GraphRequestStatus.Resolved or GraphRequestStatus.Declined or GraphRequestStatus.Cancelled))
             throw new InvalidOperationException("Invalid request lifecycle transition.");
         var authorized = status == GraphRequestStatus.Cancelled ? actor == message.EffectiveSenderId :
-            message.Content.HumanRecipient == (identity is null && actor == "human") && ResolveMessageRecipients(state, message.Content).Contains(actor);
+            message.Content.HumanRecipient == (identity is null && actor == "human") && ResolveMessageRecipients(state, message).Contains(actor);
         if (identity?.RequestBatch is { } batch && !batch.Contains(message.Id))
             throw new InvalidOperationException("This request is outside the host-assigned answer batch.");
         if (message.BlockingRunId is { } runId)

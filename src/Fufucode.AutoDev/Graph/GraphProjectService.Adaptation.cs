@@ -33,12 +33,16 @@ public sealed partial class GraphProjectService
         };
     }
 
-    private void UpdateAdaptationPolicy(GraphAdaptationPolicy policy) =>
-        OrganizationChange(CommandId(), new { operation = "adaptation-policy", policy }, null, (state, _) => state with
+    private void UpdateAdaptationPolicy(GraphAdaptationPolicy policy, bool routeExisting) =>
+        OrganizationChange(CommandId(), new { operation = "adaptation-policy", policy }, null, (state, _) =>
         {
-            Settings = state.Settings.Select(item => item.Model is { } model && !policy.AllowedRebindModels.Contains(model, StringComparer.Ordinal)
+            if (routeExisting) state = AddRequestFallbacks(state);
+            return state with
+            {
+                Settings = state.Settings.Select(item => item.Model is { } model && !policy.AllowedRebindModels.Contains(model, StringComparer.Ordinal)
                     ? item with { Model = null } : item)
-                .Where(HasSettings).ToArray()
+                    .Where(HasSettings).ToArray()
+            };
         });
 
     private static bool HasSettings(GraphResponsibilitySettings item) =>

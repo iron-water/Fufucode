@@ -14,6 +14,7 @@ public sealed record GraphReorganizationPolicy
     public double SplitMinimumBenefitRatio { get; init; } = 1;
     public double MergeMinimumBenefitRatio { get; init; } = 1;
     public bool RequireModelTrialForCapacityChanges { get; init; } = true;
+    public bool RequireReview { get; init; }
 }
 
 public sealed record GraphReorganizationEstimate(string Unit, double ExpectedBenefit, double HandoffCost,
@@ -27,7 +28,20 @@ public sealed record GraphRequestTransfer(string MessageId, string? RecipientId 
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record GraphReorganizationPlan(GraphReorganizationKind Operation, string[] Sources,
-    GraphResponsibility[] Responsibilities, GraphRequestTransfer[] Requests, GraphReorganizationEstimate Estimate);
+    GraphResponsibility[] Responsibilities, GraphRequestTransfer[] Requests, GraphReorganizationEstimate Estimate)
+{
+    public GraphReorganizationReview? Review { get; init; }
+}
+
+[JsonConverter(typeof(JsonStringEnumConverter<GraphReviewMetric>))]
+public enum GraphReviewMetric { RunsPerTicket, RunMillisecondsPerTicket, TokensPerTicket }
+
+[JsonConverter(typeof(JsonStringEnumConverter<GraphReviewTarget>))]
+public enum GraphReviewTarget { AtMost, AtLeast, DecreaseBy, IncreaseBy }
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record GraphReorganizationReview(GraphReviewMetric Metric, GraphReviewTarget Target,
+    double Value, int AfterCompletedTickets, int? BaselineTickets = null);
 
 public sealed record GraphHandoff(string Id, GraphReorganizationKind Operation, string ResponsibilityId,
     string[] SourceIds, string[] Commitments, string? AcceptedRunId = null);

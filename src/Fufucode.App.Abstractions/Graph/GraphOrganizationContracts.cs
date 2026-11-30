@@ -40,6 +40,9 @@ public enum GraphCommunicationKind { Notify, Request, Control }
 public enum GraphRequestStatus { Open, Resolved, Declined, Cancelled }
 public enum GraphControlStatus { Effective, Superseded, Revoked }
 public enum GraphControlKind { Veto, Stop }
+[JsonConverter(typeof(JsonStringEnumConverter<GraphHumanDecision>))]
+public enum GraphHumanDecision { Goal, Direction, HighRiskAuthorization, FinalAcceptance }
+
 public sealed record GraphMessageAddress(string? TicketId = null, string? ModuleId = null, GraphExecutionRole? Role = null);
 public sealed record GraphMessageDraft(string RecipientId, bool HumanRecipient, string Kind, string Text, string? TicketId, string? ModuleId, long Revision)
 {
@@ -50,6 +53,8 @@ public sealed record GraphMessageDraft(string RecipientId, bool HumanRecipient, 
     public string? InReplyTo { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? BlocksTicketId { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public GraphHumanDecision? HumanDecision { get; init; }
 }
 public sealed record GraphOrganizationMessage(long Sequence, string Id, string SenderId, GraphMessageDraft Content, GraphMessageStatus Status, string? Resolution)
 {
@@ -58,6 +63,10 @@ public sealed record GraphOrganizationMessage(long Sequence, string Id, string S
     public string? BlockingRunId { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ResponsibleSenderId { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool RoutedForLeadTriage { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? FallbackRecipientId { get; init; }
     [JsonIgnore]
     public string EffectiveSenderId => ResponsibleSenderId ?? SenderId;
     [System.Text.Json.Serialization.JsonIgnore]

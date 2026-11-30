@@ -11,6 +11,15 @@ internal static class GraphExecutionMetrics
         var metadata = snapshot.Entries.Where(entry => entry.Kind == "run-result" && entry.Actor == "executor")
             .Select(entry => Parse(entry.Text)).ToArray();
         var receipts = metadata.Where(item => item.RunId is not null).ToLookup(item => item.RunId);
+        var observed = settled.Select(run => (Run: run, Receipt: receipts[run.Id].FirstOrDefault())).ToArray();
+        var coordination = observed.Where(item => item.Receipt.Route is "project-planning" or "scope-planning" or "request-answer").ToArray();
+        var withRoute = observed.Where(item => item.Receipt.Route is not null).ToArray();
+        var comparableElapsed = withRoute.Sum(item => item.Run.EndedUtc!.Value - item.Run.StartedUtc);
+        var coordinationElapsed = coordination.Sum(item => item.Run.EndedUtc!.Value - item.Run.StartedUtc);
+        double Tokens(GraphModelUsage? usage) => usage is null ? 0 : (double)usage.InputTokens + usage.OutputTokens;
+        var comparableTokens = withRoute.Sum(item => Tokens(item.Receipt.Usage));
+        var coordinationTokens = coordination.Sum(item => Tokens(item.Receipt.Usage));
+        var messages = snapshot.Organization?.Messages ?? [];
         var endpoints = settled.Where(run => run.EndedUtc > run.StartedUtc)
             .SelectMany(run => new[] { (At: run.StartedUtc, Change: 1), (At: run.EndedUtc!.Value, Change: -1) });
         var active = 0;
@@ -33,7 +42,7 @@ internal static class GraphExecutionMetrics
             usage = metadata.Where(item => item.Usage is not null).GroupBy(item => (item.Role, item.Usage!.Model))
                 .Select(group => new { group.Key.Role, group.Key.Model, runs = group.Count(),
                     inputTokens = group.Sum(item => item.Usage!.InputTokens), outputTokens = group.Sum(item => item.Usage!.OutputTokens) }).ToArray(),
-            byResponsibility = settled.Select(run => (Run: run, Receipt: receipts[run.Id].FirstOrDefault()))
+            byResponsibility = observed
                 .Where(item => item.Receipt.ResponsibilityId is not null)
                 .GroupBy(item => (item.Receipt.ResponsibilityId, item.Receipt.Usage?.Model))
                 .Select(group => new
@@ -45,16 +54,36 @@ internal static class GraphExecutionMetrics
                     outputTokens = group.Sum(item => item.Receipt.Usage?.OutputTokens ?? 0),
                     runsWithoutTokenUsage = group.Count(item => item.Receipt.Usage is null)
                 }).ToArray(),
+            coordination = new
+            {
+                runs = coordination.Length, elapsedMilliseconds = coordinationElapsed, tokens = coordinationTokens,
+                observedRunTimeShare = comparableElapsed > 0 ? coordinationElapsed / (double?)comparableElapsed : null,
+                observedTokenShare = comparableTokens > 0 ? coordinationTokens / (double?)comparableTokens : null,
+                runsWithoutRoute = settled.Length - withRoute.Length,
+                routedRunsWithoutTokenUsage = withRoute.Count(item => item.Receipt.Usage is null)
+            },
+            communication = new
+            {
+                notifications = messages.Count(item => item.Content.Communication == GraphCommunicationKind.Notify),
+                requests = messages.Count(item => item.Content.Communication == GraphCommunicationKind.Request),
+                openRequests = messages.Count(item => item.IsOpenRequest),
+                blockingRequests = messages.Count(item => item.Content.BlocksTicketId is not null),
+                byTicket = messages.Where(item => item.Content.TicketId is not null)
+                    .GroupBy(item => item.Content.TicketId)
+                    .Select(group => new { ticketId = group.Key, messages = group.Count(),
+                        requests = group.Count(item => item.Content.Communication == GraphCommunicationKind.Request),
+                        openRequests = group.Count(item => item.IsOpenRequest) }).ToArray()
+            },
             runsWithoutTokenUsage = settled.Length - metadata.Count(item => item.Usage is not null)
         };
     }
 
-    private static (string? RunId, string? ResponsibilityId, string? Role, GraphModelUsage? Usage) Parse(string receipt)
+    private static (string? RunId, string? ResponsibilityId, string? Role, string? Route, GraphModelUsage? Usage) Parse(string receipt)
     {
         using var document = JsonDocument.Parse(receipt);
         var root = document.RootElement;
         string? Text(string field) => root.TryGetProperty(field, out var value) ? value.GetString() : null;
-        return (Text("id"), Text("responsibilityId"), Text("role"), root.TryGetProperty("modelUsage", out var usage) && usage.ValueKind == JsonValueKind.Object
+        return (Text("id"), Text("responsibilityId"), Text("role"), Text("ticketRoute"), root.TryGetProperty("modelUsage", out var usage) && usage.ValueKind == JsonValueKind.Object
             ? GraphStorage.Deserialize<GraphModelUsage>(usage.GetRawText()) : null);
     }
 }

@@ -6,6 +6,20 @@ namespace Fufucode.Plugins.AutoDev.Graph;
 
 public sealed partial class GraphProjectService
 {
+    public string SubmitProjectInput(string text)
+    {
+        lock (_gate)
+        {
+            HumanOnly();
+            var context = Current;
+            var input = Change(context, "Recorded project lead input", (_, _) =>
+                context.Kernel.RecordHumanInput(CommandId(), context.AuthorityId, null, "human",
+                    RebirthInputKind.Query, Required(text, nameof(text)), Now()));
+            SignalProjectLead(context.Path, "human-message", input.Id);
+            return input.Id;
+        }
+    }
+
     /// <summary>
     /// Host-only ingestion of actual settled session messages. Never exposed as a model tool.
     /// User text is an input, assistant text is a claim; neither is a run receipt or acceptance.
