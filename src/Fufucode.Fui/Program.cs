@@ -1,3 +1,4 @@
+using System.Threading.Channels;
 using Fufucode.Core;
 
 namespace Fufucode.Fui;
@@ -14,6 +15,18 @@ internal static class Program
             return Fail("FUI 需要交互终端；脚本和管道请使用 fufucode（CLI）。", 2);
 
         using var lifetime = new CancellationTokenSource();
+        using var wakeSignal = new SemaphoreSlim(0, 1);
+        var wakePending = 0;
+        void SignalWake()
+        {
+            if (Interlocked.Exchange(ref wakePending, 1) == 0)
+            {
+                try { wakeSignal.Release(); }
+                catch (ObjectDisposedException) { }
+                catch (SemaphoreFullException) { }
+            }
+        }
+
         ConsoleCancelEventHandler cancel = (_, e) => { e.Cancel = true; lifetime.Cancel(); };
         Console.CancelKeyPress += cancel;
         try
@@ -23,15 +36,26 @@ internal static class Program
             Environment.SetEnvironmentVariable(AppDataLayout.RootEnvironmentVariable, layout.Root);
             var settings = FuiSettingsStore.Load(layout.Root);
             var terminal = FuiTerminalDetector.DetectCurrent();
-            using var surface = new TerminalSurface(settings.Current.Theme, terminal);
+            using var surface = new TerminalSurface(settings.Current.Theme, terminal, onInput: SignalWake);
             var session = await FumoTuiSession.OpenAsync(options.Project, layout.Root, options.SessionId, options.Continue, lifetime.Token);
             var controller = new TuiController(session, lifetime.Token, layout.Root, settings: settings,
                 terminal: terminal, terminalState: surface.DiagnosticsState(layout.Root),
                 notification: (current, title, body) => surface.Notify(current, title, body),
-                osc52Copy: surface.WriteOsc52Copy);
+                osc52Copy: surface.WriteOsc52Copy,
+                wake: SignalWake);
             try
             {
                 var lastAnimBucket = -1L;
+                ChannelReader<TuiEvent>? watchedEvents = null;
+                Task? eventsWatcher = null;
+                void EnsureEventWatcher(ChannelReader<TuiEvent> reader)
+                {
+                    if (ReferenceEquals(watchedEvents, reader) && eventsWatcher is { IsCompleted: false })
+                        return;
+                    watchedEvents = reader;
+                    eventsWatcher = WatchChannelAsync(reader, SignalWake, lifetime.Token);
+                }
+
                 while (!controller.Exiting)
                 {
                     lifetime.Token.ThrowIfCancellationRequested();
@@ -65,12 +89,33 @@ internal static class Program
                         controller.Painted(surface.MaxScroll, surface.CanApprove);
                         lastAnimBucket = animBucket;
                     }
-                    if (!controller.Exiting && !Console.KeyAvailable)
+                    if (controller.Exiting) break;
+                    if (controller.Dirty || surface.HasBufferedInput || controller.ActiveEvents.TryPeek(out _) || surface.SizeChanged)
+                        continue;
+
+                    int waitMs;
+                    if (controller.HasSmoothScrollPending)
                     {
-                        var delayMs = controller.HasSmoothScrollPending ? 8
-                            : controller.NeedsAnimation ? 16 : 24;
-                        await Task.Delay(delayMs, lifetime.Token);
+                        waitMs = 8;
                     }
+                    else
+                    {
+                        waitMs = controller.HasPendingBackgroundWork ? 16 : 250;
+                        if (controller.NeedsAnimation)
+                        {
+                            var untilAnim = 80 - (int)(Environment.TickCount64 % 80);
+                            waitMs = Math.Min(waitMs, Math.Clamp(untilAnim, 1, 80));
+                        }
+                        var flushDelay = surface.NextInputFlushDelayMs;
+                        if (flushDelay < waitMs)
+                            waitMs = Math.Max(1, flushDelay);
+                    }
+
+                    EnsureEventWatcher(controller.ActiveEvents);
+                    Volatile.Write(ref wakePending, 0);
+                    if (surface.HasBufferedInput || controller.ActiveEvents.TryPeek(out _) || controller.Dirty)
+                        continue;
+                    await wakeSignal.WaitAsync(waitMs, lifetime.Token);
                 }
                 return 0;
             }
@@ -83,6 +128,16 @@ internal static class Program
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { return 130; }
         catch (Exception error) { return Fail(error.GetBaseException().Message, 3); }
         finally { Console.CancelKeyPress -= cancel; }
+    }
+
+    private static async Task WatchChannelAsync(ChannelReader<TuiEvent> reader, Action signal, CancellationToken ct)
+    {
+        try
+        {
+            if (await reader.WaitToReadAsync(ct).ConfigureAwait(false))
+                signal();
+        }
+        catch (OperationCanceledException) { }
     }
 
     private static int Fail(string message, int code)

@@ -21,12 +21,17 @@ internal readonly record struct StyledSpan(string Text, Ink Ink = Ink.Plain, str
 internal readonly record struct ImageStrip(int Column, string Sixel);
 internal readonly record struct ScreenRow(string Text, Ink Ink = Ink.Plain, IReadOnlyList<ImageStrip>? Images = null,
     int ImageIndent = 0, StyledSpanList? Spans = null);
+internal sealed record PaneColumnsSnapshot(
+    ScreenRow[]? LeftRows, int LeftWidth, bool LeftFocused, bool LeftDragging,
+    ScreenRow[] ChatRows, int ChatOffsetX, int ChatWidth,
+    ScreenRow[]? RightRows, int RightStartCol, int RightWidth, bool RightFocused, bool RightDragging);
 internal sealed record TerminalFrame(int Width, ScreenRow[] Rows, int CursorRow, int CursorColumn, int ViewportRows, int MaxScroll,
-    int PickerRows = 0, bool CanApprove = false, MouseRegions? Mouse = null);
+    int PickerRows = 0, bool CanApprove = false, MouseRegions? Mouse = null, PaneColumnsSnapshot? Panes = null);
 
 internal sealed class TerminalLayout
 {
     private readonly List<MessageBlock> _blocks = [];
+    private readonly List<int> _timelineUserIndices = [];
     private int _columns;
     private ImageCells? _cell;
     private bool _cards;
@@ -402,6 +407,11 @@ internal sealed class TerminalLayout
         var rightTimelineEndCol = -1;
         IReadOnlyDictionary<int, int>? rightTimelineTicks = null;
 
+        var leftDividerCol = sidebarWidth > 0 ? sidebarWidth : -1;
+        var rightDividerCol = rightSidebarWidth > 0 ? chatOffsetX + columns : -1;
+        var rightSidebarStart = rightSidebarWidth > 0 ? rightDividerCol + FuiSidePanelCatalog.DividerColumns : -1;
+        PaneColumnsSnapshot? panes = null;
+
         if (sidebarWidth > 0 || rightSidebarWidth > 0)
         {
             var ticks = BuildTimelineTicks(total, transcriptRows, first, end, maxScroll);
@@ -437,16 +447,21 @@ internal sealed class TerminalLayout
                 rightTimelineTicks = painted.TimelineRowScrolls;
                 sidebarTabRow = 0;
             }
+            var chatRows = rows;
+            var leftFocused = view.SidePanel?.Focused == true;
+            var leftDragging = view.DraggingDivider == 1;
+            var rightFocused = view.RightPanel?.Focused == true;
+            var rightDragging = view.DraggingDivider == 2;
+            panes = new PaneColumnsSnapshot(
+                leftRows, sidebarWidth, leftFocused, leftDragging,
+                chatRows, chatOffsetX, columns,
+                rightRows, rightSidebarStart, rightSidebarWidth, rightFocused, rightDragging);
             rows = FuiSidePanelCatalog.ComposeSidebars(
-                leftRows, sidebarWidth, view.SidePanel?.Focused == true, view.DraggingDivider == 1,
-                rows,
-                rightRows, rightSidebarWidth, view.RightPanel?.Focused == true, view.DraggingDivider == 2,
+                leftRows, sidebarWidth, leftFocused, leftDragging,
+                chatRows,
+                rightRows, rightSidebarWidth, rightFocused, rightDragging,
                 totalColumns);
         }
-
-        var leftDividerCol = sidebarWidth > 0 ? sidebarWidth : -1;
-        var rightDividerCol = rightSidebarWidth > 0 ? chatOffsetX + columns : -1;
-        var rightSidebarStart = rightSidebarWidth > 0 ? rightDividerCol + FuiSidePanelCatalog.DividerColumns : -1;
 
         var (allowStart, allowEnd) = canApprove ? TextRange(approvalAction, "F2 允许") : (-1, -1);
         var (rejectStart, rejectEnd) = TextRange(approvalAction, "F3 拒绝");
@@ -461,14 +476,16 @@ internal sealed class TerminalLayout
                 rightSidebarTabZones, rightSidebarMaxScroll,
                 leftTimelineToggle, leftTimelineStartCol, leftTimelineEndCol, leftTimelineTicks,
                 rightTimelineToggle, rightTimelineStartCol, rightTimelineEndCol, rightTimelineTicks,
-                transcriptTopRow, transcriptBottomRow, columns, leftCloseZone, rightCloseZone));
+                transcriptTopRow, transcriptBottomRow, columns, leftCloseZone, rightCloseZone),
+            panes);
     }
 
     private IReadOnlyList<FuiSidePanelTimelineTick> BuildTimelineTicks(int total, int transcriptRows,
         int viewFirst, int viewEnd, int maxScroll)
     {
         if (_blocks.Count == 0 || total <= 0) return [];
-        var userIndices = new List<int>();
+        var userIndices = _timelineUserIndices;
+        userIndices.Clear();
         for (var i = 0; i < _blocks.Count; i++)
         {
             if (_blocks[i].Kind == "user" && _blocks[i].RowCount > 0)

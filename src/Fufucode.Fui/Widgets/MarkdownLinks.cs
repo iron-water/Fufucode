@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Text;
 using System.Text.RegularExpressions;
 
@@ -7,6 +8,12 @@ internal sealed record MarkdownLinkTarget(string Label, string Url, int Line);
 
 internal static class MarkdownLinks
 {
+    private static readonly SearchValues<string> UrlHints = SearchValues.Create(
+        ["http://", "https://", "www."], StringComparison.OrdinalIgnoreCase);
+
+    internal static bool MayContainUrl(string text) =>
+        !string.IsNullOrEmpty(text) && text.AsSpan().ContainsAny(UrlHints);
+
     private static readonly Regex BareUrl = new(
         """(?<![A-Za-z0-9_@])(?:https?://|www\.)[^\s<>"'`\x00-\x1f\x7f]+""",
         RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
@@ -65,7 +72,7 @@ internal static class MarkdownLinks
     // already been converted to `label (url)` by the formatter, so the URL remains a separate target.
     internal static IReadOnlyList<StyledSpan>? Annotate(string text, Ink ink)
     {
-        if (string.IsNullOrEmpty(text)) return null;
+        if (!MayContainUrl(text)) return null;
         var masked = MaskInlineCode(text);
         var matches = BareUrl.Matches(masked);
         if (matches.Count == 0) return null;

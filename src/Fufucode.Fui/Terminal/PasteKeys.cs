@@ -311,6 +311,18 @@ internal sealed class PasteKeys(Func<char, string, bool>? terminalReply = null, 
         else Release(key, now);
     }
 
+    internal bool HasReadyInput => _ready.Count > 0 || _mouse.Count > 0;
+
+    internal int NextFlushDelayMs(long now)
+    {
+        var delay = int.MaxValue;
+        if (_win32Raw.Count > 0) delay = Math.Min(delay, (int)Math.Max(1, 50 - (now - _win32Since)));
+        if (_matched > 0 && _paste is null) delay = Math.Min(delay, (int)Math.Max(1, 50 - (now - _since)));
+        if (_inOsc) delay = Math.Min(delay, (int)Math.Max(1, 500 - (now - _vtSince)));
+        if (_vt.Length > 0) delay = Math.Min(delay, (int)Math.Max(1, 50 - (now - _vtSince)));
+        return delay;
+    }
+
     internal void FlushExpired(long now)
     {
         if (_win32Raw.Count > 0 && now - _win32Since >= 50) FlushWin32Raw(_win32Since);

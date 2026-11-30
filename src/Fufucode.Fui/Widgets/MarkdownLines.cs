@@ -125,7 +125,7 @@ internal sealed class MarkdownLines
         return lines;
     }
 
-    private static void SplitLinesFrom(string source, int startOffset, List<SourceLine> lines, List<int>? lineEnds)
+    internal static void SplitLinesFrom(string source, int startOffset, List<SourceLine> lines, List<int>? lineEnds)
     {
         for (var start = startOffset;;)
         {

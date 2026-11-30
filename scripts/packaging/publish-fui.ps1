@@ -11,7 +11,8 @@ param(
     [string]$ArtifactsPath,
     [string]$AppVersion = '',
     [switch]$SharedRuntime,
-    [switch]$NoRestore
+    [switch]$NoRestore,
+    [switch]$NoReadyToRun
 )
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
@@ -22,6 +23,11 @@ $isWindowsTarget = $RuntimeIdentifier -like 'win-*'
 $publishArgs = @('publish', (Join-Path $root 'src/Fufucode.Fui/Fufucode.Fui.csproj'),
     '-c', $Configuration, '-r', $RuntimeIdentifier, '-p:PublishTrimmed=false',
     '-o', $output, '--nologo', '-warnaserror')
+if ($NoReadyToRun) {
+    $publishArgs += '-p:PublishReadyToRun=false'
+} elseif ($Configuration -eq 'Release') {
+    $publishArgs += '-p:PublishReadyToRun=true'
+}
 if ($SharedRuntime) {
     $publishArgs += @('--self-contained', 'false', '-p:PublishSingleFile=false')
 } else {

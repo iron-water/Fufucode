@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Text;
 
 namespace Fufucode.Fui;
@@ -11,15 +12,26 @@ internal readonly record struct MarkdownInlineResult(string Text, StyledSpanList
 /// </summary>
 internal static class MarkdownInline
 {
+    private static readonly SearchValues<char> InlineMarkers = SearchValues.Create("\\`*_~[<&");
+
     internal static MarkdownInlineResult Format(string source, Ink ink)
     {
         source = TerminalText.Clean(source);
+        if (source.Length == 0) return new("", null);
+        // Zero-allocation fast path for ordinary prose lines without inline Markdown markers or bare URLs.
+        if (source.AsSpan().IndexOfAny(InlineMarkers) < 0 && !MarkdownLinks.MayContainUrl(source))
+            return new(source, null);
         var text = new StringBuilder(source.Length);
         var spans = new List<StyledSpan>();
         Parse(source, 0, source.Length, ink, null, text, spans);
         var visible = text.ToString();
         var linkSpans = MarkdownLinks.Annotate(visible, ink);
-        if (linkSpans is null) return new(visible, spans.Count == 0 ? null : StyledSpanList.From(spans));
+        if (linkSpans is null)
+        {
+            if (spans.Count == 0 || (spans.Count == 1 && spans[0].Ink == ink && spans[0].Link is null))
+                return new(visible, null);
+            return new(visible, StyledSpanList.From(spans));
+        }
         if (spans.Count == 0)
             return new(visible, StyledSpanList.From(linkSpans));
 

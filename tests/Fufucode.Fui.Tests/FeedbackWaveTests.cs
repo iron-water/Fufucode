@@ -25,6 +25,8 @@ internal static class FeedbackWaveTests
         PromptParityAndImmutablePrefix();
         await SharedSessionSyncTurnLockAndToolPairingAsync();
         IncrementalMarkdownExactnessAndScrollPerf();
+        DualSidebarPartialDiffSgrCoalescingAndSubBandScroll();
+        IncrementalRichRowsAndPasteFlushExactness();
     }
 
     private static void EffortTiersAndAliases()
@@ -670,6 +672,131 @@ internal static class FeedbackWaveTests
         }
         sw.Stop();
         Require(sw.ElapsedMilliseconds < 1500, $"50 scroll frames over 400 messages took too long: {sw.ElapsedMilliseconds} ms");
+    }
+
+    private static void DualSidebarPartialDiffSgrCoalescingAndSubBandScroll()
+    {
+        var lines = Enumerable.Range(1, 40)
+            .Select(i => new TuiLine("assistant", $"第 {i} 行内容：普通文本与 English 代码片段"))
+            .ToArray();
+        var layout = new TerminalLayout();
+        var leftSide = new FuiSidePanelView("info", false, false, 0.25, 0,
+            [new("info", "ⓘ", "信息", "信")],
+            [new("UNIQUE_LEFT_SIDEBAR_MARKER", Ink.Info), new("左侧固定信息行", Ink.Plain)], "左侧提示",
+            FuiSidePanelSide.Left, TimelineExpanded: false);
+        var rightSide = new FuiSidePanelView("plan", false, false, 0.25, 0,
+            [new("plan", "≡", "计划", "计")],
+            [new("UNIQUE_RIGHT_SIDEBAR_MARKER", Ink.Info), new("右侧固定计划行", Ink.Plain)], "右侧提示",
+            FuiSidePanelSide.Right, TimelineExpanded: false);
+
+        var baseView = new TuiView("C:/demo", "S1", "m", "就绪", lines, "", 0, 10, null,
+            SidePanel: leftSide, RightPanel: rightSide);
+        var s1 = layout.Arrange(baseView, 160, 24);
+        var s2 = layout.Arrange(baseView with { Scroll = 11 }, 160, 24);
+        var theme = TuiTheme.Resolve("dark", colorTerm: "truecolor");
+        var diff = TerminalSurface.Diff(s1, s2, theme);
+
+        Require(!diff.Contains("UNIQUE_LEFT_SIDEBAR_MARKER", StringComparison.Ordinal),
+            "dual-sidebar chat scroll must NOT retransmit unchanged left sidebar content");
+        Require(!diff.Contains("UNIQUE_RIGHT_SIDEBAR_MARKER", StringComparison.Ordinal),
+            "dual-sidebar chat scroll must NOT retransmit unchanged right sidebar content");
+        Require(!diff.Contains("\x1b[2K", StringComparison.Ordinal),
+            "dual-sidebar pure chat scroll should use bounded pane repaint instead of full-row EL 2K");
+
+        // Left-only sidebar scroll uses EL 0 (\x1b[K) and never retransmits left sidebar.
+        var l1 = layout.Arrange(baseView with { RightPanel = null }, 140, 24);
+        var l2 = layout.Arrange(baseView with { RightPanel = null, Scroll = 11 }, 140, 24);
+        var leftOnlyDiff = TerminalSurface.Diff(l1, l2, theme);
+        Require(!leftOnlyDiff.Contains("UNIQUE_LEFT_SIDEBAR_MARKER", StringComparison.Ordinal),
+            "left-sidebar chat scroll must NOT retransmit unchanged left sidebar");
+        Require(leftOnlyDiff.Contains("\x1b[K", StringComparison.Ordinal),
+            "left-only sidebar chat scroll should clear tail via EL 0 (\\x1b[K)");
+
+        // SGR coalescing: consecutive spans with identical Ink emit only 1 style introducer and 1 Reset.
+        var coalescedRow = new ScreenRow("abcdef", Ink.Plain, Spans: StyledSpanList.From([
+            new("abc", Ink.Tool), new("def", Ink.Tool)
+        ]));
+        var frameA = new TerminalFrame(20, [coalescedRow], -1, 0, 1, 0);
+        var singleDiff = TerminalSurface.Diff(null, frameA, theme);
+        var toolStyle = theme.Style(Ink.Tool);
+        var firstIdx = singleDiff.IndexOf(toolStyle, StringComparison.Ordinal);
+        Require(firstIdx >= 0 && singleDiff.IndexOf(toolStyle, firstIdx + toolStyle.Length, StringComparison.Ordinal) < 0,
+            "adjacent spans with identical Ink should coalesce into a single SGR sequence");
+
+        // SIXEL-free sub-band DECSTBM: 2 image rows at top of transcript + 12 text rows below still hardware-scrolls text band.
+        var rows1 = new ScreenRow[16];
+        var rows2 = new ScreenRow[16];
+        rows1[0] = rows2[0] = new("header");
+        rows1[1] = new("img-row", Images: [new ImageStrip(0, "\x1bPq#0;2;0;0;0~\x1b\\")]);
+        rows2[1] = new("img-row-2", Images: [new ImageStrip(0, "\x1bPq#0;2;0;0;0~\x1b\\")]);
+        for (var r = 2; r < 15; r++)
+        {
+            rows1[r] = new($"text line {r}");
+            rows2[r] = new($"text line {r - 1}");
+        }
+        rows1[15] = rows2[15] = new("footer");
+        var mouse = new MouseRegions(TranscriptTopRow: 1, TranscriptBottomRow: 14);
+        var imgFrame1 = new TerminalFrame(80, rows1, -1, 0, 14, 10, Mouse: mouse);
+        var imgFrame2 = new TerminalFrame(80, rows2, -1, 0, 14, 11, Mouse: mouse);
+        var subBandDiff = TerminalSurface.Diff(imgFrame1, imgFrame2, theme);
+        Require(subBandDiff.Contains("\x1b[3;15r", StringComparison.Ordinal) && subBandDiff.Contains("T\x1b[r", StringComparison.Ordinal),
+            "SIXEL image at top of viewport should still allow DECSTBM hardware scrolling on the contiguous text sub-band");
+    }
+
+    private static void IncrementalRichRowsAndPasteFlushExactness()
+    {
+        const string richSample = """
+            # 带变量的富文本流式测试
+
+            PowerShell 变量 `$env:PATH` 与 $HOME 会触发 RichRows 路径。
+
+            | 项 | 值 |
+            | --- | --- |
+            | 价格 | $100 |
+            | 状态 | 正常 |
+
+            ```csharp
+            public async Task<int> RunAsync(string name)
+            {
+                // comment with spaces
+                var count = 42;
+                return count;
+            }
+            ```
+
+            ```mermaid
+            flowchart LR
+                A[开始] --> B[完成]
+            ```
+
+            最后一行普通文本，校验与全量投影逐行逐 span 完全一致。
+            """;
+
+        var inc = new RichRows();
+        for (var len = 1; len <= richSample.Length; len += 4)
+            inc.Project(richSample[..len], 72, null, allowMarkdown: true, allowMath: true, resolveImage: null, baseInk: Ink.Assistant);
+        inc.Project(richSample, 72, null, allowMarkdown: true, allowMath: true, resolveImage: null, baseInk: Ink.Assistant);
+
+        var full = new RichRows();
+        full.Project(richSample, 72, null, allowMarkdown: true, allowMath: true, resolveImage: null, baseInk: Ink.Assistant);
+
+        Eq(full.Rows.Count, inc.Rows.Count, "incremental RichRows count must match full parse");
+        for (var i = 0; i < full.Rows.Count; i++)
+        {
+            Eq(full.Rows[i].Text, inc.Rows[i].Text, $"RichRows[{i}] text mismatch");
+            Eq(full.Rows[i].Ink, inc.Rows[i].Ink, $"RichRows[{i}] ink mismatch");
+            Eq(full.Rows[i].Spans, inc.Rows[i].Spans, $"RichRows[{i}] spans mismatch");
+        }
+
+        // PasteKeys precise flush deadline: idle returns int.MaxValue, buffered ESC returns <= 50ms.
+        var pk = new PasteKeys();
+        Eq(int.MaxValue, pk.NextFlushDelayMs(1000), "idle PasteKeys has no pending flush deadline");
+        pk.Feed(new('\x1b', ConsoleKey.Escape, false, false, false), 1000);
+        var delay = pk.NextFlushDelayMs(1010);
+        Require(delay is >= 1 and <= 40, $"buffered ESC should report exact remaining flush delay (got {delay}ms)");
+        pk.FlushExpired(1060);
+        Eq(true, pk.HasReadyInput, "expired lone ESC becomes ready immediately");
+        Eq(ConsoleKey.Escape, pk.Read()?.Key, "flushed lone ESC decodes as Escape");
     }
 
     private static void Type(TuiController ui, string text)

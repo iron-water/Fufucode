@@ -9,9 +9,25 @@ namespace Fufucode.Fui;
 internal sealed class RichRows
 {
     private readonly List<ScreenRow> _rows = [];
+    private readonly List<MarkdownLines.SourceLine> _lineScratch = [];
+    private readonly List<int> _lineEndScratch = [];
+    private readonly List<MarkdownLines.Row> _tableScratch = [];
     private readonly Dictionary<(string Latex, bool Display), FormulaRaster?> _formulas = [];
     private readonly Dictionary<string, ImageRaster?> _embeddedImages = new(StringComparer.Ordinal);
     private readonly Dictionary<TuiImage, ImageRaster?> _attachedImages = new(ReferenceEqualityComparer.Instance);
+    private string? _rawSource;
+    private string _source = "";
+    private int _width = -1;
+    private ImageCells? _cell;
+    private bool _allowMarkdown;
+    private bool _allowMath;
+    private Ink _baseInk;
+    private IReadOnlyList<TuiImage>? _attached;
+    private int _safePrefixChars;
+    private int _safeRowCount;
+    private MarkdownLines.Fence _safeFence;
+    private bool _hasLoadingImage;
+    private bool _sawLoadingImageInPass;
     private const int MaxCachedFormulas = 48;
     private const int MaxCachedImages = 24;
 
@@ -29,14 +45,54 @@ internal sealed class RichRows
     internal void Project(string rawText, int width, ImageCells? cell, bool allowMarkdown, bool allowMath,
         Func<string, ResolvedImage?>? resolveImage, IReadOnlyList<TuiImage>? attached = null, Ink baseInk = Ink.Plain)
     {
-        _rows.Clear();
         width = Math.Max(1, width);
+        var sameConfig = width == _width && cell == _cell && allowMarkdown == _allowMarkdown &&
+            allowMath == _allowMath && baseInk == _baseInk;
+        if (sameConfig && !_hasLoadingImage && ReferenceEquals(rawText, _rawSource) && ReferenceEquals(attached, _attached))
+            return;
+
         var text = TerminalText.Clean(rawText);
-        var lines = MarkdownLines.SplitLines(text);
-        var fence = default(MarkdownLines.Fence);
+        var incremental = sameConfig && !_hasLoadingImage && _safePrefixChars > 0 &&
+            text.Length >= _safePrefixChars &&
+            text.AsSpan(0, _safePrefixChars).SequenceEqual(_source.AsSpan(0, _safePrefixChars));
+
+        int parseOffset;
+        MarkdownLines.Fence fence;
+        if (incremental)
+        {
+            _rows.RemoveRange(_safeRowCount, _rows.Count - _safeRowCount);
+            parseOffset = _safePrefixChars;
+            fence = _safeFence;
+        }
+        else
+        {
+            _rows.Clear();
+            _safePrefixChars = 0;
+            _safeRowCount = 0;
+            _safeFence = default;
+            parseOffset = 0;
+            fence = default;
+        }
+
+        _rawSource = rawText;
+        _source = text;
+        _width = width;
+        _cell = cell;
+        _allowMarkdown = allowMarkdown;
+        _allowMath = allowMath;
+        _baseInk = baseInk;
+        _attached = attached;
+        _sawLoadingImageInPass = false;
+
+        _lineScratch.Clear();
+        _lineEndScratch.Clear();
+        MarkdownLines.SplitLinesFrom(text, parseOffset, _lineScratch, _lineEndScratch);
+        var lines = _lineScratch;
+        var openMathBlock = false;
 
         for (var i = 0; i < lines.Count;)
         {
+            var startI = i;
             var line = lines[i].Text;
             var prior = fence;
             var ink = allowMarkdown ? MarkdownLines.Classify(line, ref fence) : ClassifyFenceOnly(line, ref fence, baseInk);
@@ -47,81 +103,94 @@ internal sealed class RichRows
                 RenderMermaidSource(mermaidSource, width);
                 fence = default;
                 i = mermaidNext;
-                continue;
             }
-
-            if (prior.Count == 0 && allowMarkdown && MarkdownLines.TrySetext(lines, i, out var setext, out _))
+            else if (prior.Count == 0 && allowMarkdown && MarkdownLines.TrySetext(lines, i, out var setext, out _))
             {
                 var heading = MarkdownInline.Format(setext, Ink.Heading);
                 if (heading.Spans is null) Plain(heading.Text, Ink.Heading, width);
                 else AddStyledWrapped(heading.Spans, Ink.Heading, width);
                 i += 2;
-                continue;
             }
-
-            if (prior.Count == 0 && allowMath && cell is { } mathCell &&
+            else if (prior.Count == 0 && allowMath && cell is { } mathCell &&
                 TryDisplayMath(lines, i, ink, fence, out var latex, out var lastLine) &&
                 GetFormula(latex, true, width, mathCell) is { } formula)
             {
                 AddFormulaLine("", [new(0, formula)], Ink.Plain);
                 i = lastLine + 1;
                 fence = default;
-                continue;
             }
-
-            if (prior.Count == 0 && allowMarkdown && ink == Ink.CodeFence &&
+            else if (prior.Count == 0 && allowMarkdown && ink == Ink.CodeFence &&
                 SyntaxHighlighter.NormalizeLanguage(fence.Language) == "mermaid" &&
                 MarkdownLines.TryClosingFence(lines, i + 1, fence, out var mermaidClose))
             {
                 RenderMermaid(lines, i, mermaidClose, width);
                 fence = default;
                 i = mermaidClose + 1;
-                continue;
             }
-
-            if (prior.Count == 0 && allowMarkdown && ink == Ink.Plain)
+            else if (prior.Count == 0 && allowMarkdown && ink == Ink.Plain && TryAppendTable(lines, i, width, baseInk, out var next))
             {
-                var tableRows = new List<MarkdownLines.Row>();
-                if (MarkdownTable.TryFormat(lines, i, width, tableRows, out var next))
-                {
-                    fence = prior;
-                    foreach (var row in tableRows)
-                        _rows.Add(new(row.Text, row.Ink == Ink.Plain ? baseInk : row.Ink, Spans: row.Spans));
-                    i = next;
-                    continue;
-                }
+                fence = prior;
+                i = next;
             }
-
-            if (ink is Ink.Code or Ink.CodeFence)
+            else if (ink is Ink.Code or Ink.CodeFence)
             {
                 if (ink == Ink.Code && prior.Count != 0 && prior.Language.Length != 0)
                     AddStyledWrapped(SyntaxHighlighter.Highlight(line, prior.Language), ink, width);
                 else
                     Plain(line, ink, width);
                 i++;
-                continue;
             }
-
-            if (allowMarkdown && MarkdownLines.IsRule(line))
+            else if (allowMarkdown && MarkdownLines.IsRule(line))
             {
                 _rows.Add(new(new string('─', width), Ink.Quiet));
                 i++;
-                continue;
             }
-
-            var effectiveLine = line;
-            var effectiveInk = ink == Ink.Plain ? baseInk : ink;
-            if (allowMarkdown)
+            else
             {
-                if (MarkdownLines.TryQuote(line, out var quote)) { effectiveLine = quote; effectiveInk = Ink.Quote; }
-                else if (MarkdownLines.TryList(line, out var list)) { effectiveLine = list; effectiveInk = baseInk; }
+                if (allowMath && prior.Count == 0)
+                {
+                    var trimmed = line.Trim();
+                    if (trimmed.StartsWith("$$", StringComparison.Ordinal) || trimmed.StartsWith(@"\[", StringComparison.Ordinal))
+                        openMathBlock = true;
+                }
+                var effectiveLine = line;
+                var effectiveInk = ink == Ink.Plain ? baseInk : ink;
+                if (allowMarkdown)
+                {
+                    if (MarkdownLines.TryQuote(line, out var quote)) { effectiveLine = quote; effectiveInk = Ink.Quote; }
+                    else if (MarkdownLines.TryList(line, out var list)) { effectiveLine = list; effectiveInk = baseInk; }
+                }
+                RenderProseLine(effectiveLine, effectiveInk, width, cell, allowMarkdown, allowMath, resolveImage);
+                i++;
             }
 
-            RenderProseLine(effectiveLine, effectiveInk, width, cell, allowMarkdown, allowMath, resolveImage);
-            i++;
+            if (!openMathBlock && !_sawLoadingImageInPass && i > startI && i < lines.Count && lines[i - 1].Complete)
+            {
+                var fenceLang = fence.Count > 0 ? SyntaxHighlighter.NormalizeLanguage(fence.Language) : "";
+                var deferredFence = fence.Count > 0 && fenceLang is "mermaid" or "math" or "latex";
+                if (!deferredFence && (fence.Count > 0 || i < lines.Count - 1))
+                {
+                    _safePrefixChars = _lineEndScratch[i - 1];
+                    _safeRowCount = _rows.Count;
+                    _safeFence = fence;
+                }
+            }
         }
 
+        _hasLoadingImage = _sawLoadingImageInPass;
         AppendAttached(attached, width, cell);
+    }
+
+    private bool TryAppendTable(IReadOnlyList<MarkdownLines.SourceLine> lines, int start, int width, Ink baseInk, out int next)
+    {
+        _tableScratch.Clear();
+        if (!MarkdownTable.TryFormat(lines, start, width, _tableScratch, out next)) return false;
+        for (var k = 0; k < _tableScratch.Count; k++)
+        {
+            var row = _tableScratch[k];
+            _rows.Add(new(row.Text, row.Ink == Ink.Plain ? baseInk : row.Ink, Spans: row.Spans));
+        }
+        return true;
     }
 
     internal void AppendAttached(IReadOnlyList<TuiImage>? attached, int width, ImageCells? cell)
@@ -242,6 +311,7 @@ internal sealed class RichRows
             else if (MarkdownImages.IsRemoteUrl(target) && RemoteImageCache.IsLoading(target))
             {
                 loading = true;
+                _sawLoadingImageInPass = true;
                 return null;
             }
         }

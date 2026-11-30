@@ -1,3 +1,5 @@
+using System.Collections.Frozen;
+
 namespace Fufucode.Fui;
 
 // A small, dependency-free lexer for the fence languages FUI advertises. It highlights one source
@@ -10,40 +12,40 @@ internal static class SyntaxHighlighter
         Plain, Keyword, Type, String, Number, Comment, Function, Property, Operator, Added, Removed, Meta
     }
 
-    private static readonly HashSet<string> CSharp = Words(
+    private static readonly FrozenSet<string>.AlternateLookup<ReadOnlySpan<char>> CSharp = Words(
         "abstract as async await base break case catch checked class const continue default delegate do else enum event explicit extern " +
         "false finally fixed for foreach goto if implicit in interface internal is lock namespace new null operator out override params " +
         "private protected public readonly record ref return sealed sizeof stackalloc static struct switch this throw true try typeof " +
         "unchecked unsafe using virtual void volatile while with yield get init set required file global");
-    private static readonly HashSet<string> JavaScript = Words(
+    private static readonly FrozenSet<string>.AlternateLookup<ReadOnlySpan<char>> JavaScript = Words(
         "async await break case catch class const continue debugger default delete do else export extends false finally for from function " +
         "get if implements import in instanceof interface let new null of package private protected public return set static super switch " +
         "this throw true try typeof undefined var void while with yield");
-    private static readonly HashSet<string> TypeScript = Words(
+    private static readonly FrozenSet<string>.AlternateLookup<ReadOnlySpan<char>> TypeScript = Words(
         "any as asserts bigint boolean break case catch class const constructor declare default delete do else enum export extends false " +
         "finally for from function get if implements import in infer instanceof interface is keyof let module namespace never new null " +
         "number object of package private protected public readonly return satisfies set static string super switch symbol this throw true " +
         "try type typeof undefined unique unknown var void while with yield");
-    private static readonly HashSet<string> Python = Words(
+    private static readonly FrozenSet<string>.AlternateLookup<ReadOnlySpan<char>> Python = Words(
         "and as assert async await break class continue def del elif else except False finally for from global if import in is lambda None " +
         "nonlocal not or pass raise return True try while with yield match case");
-    private static readonly HashSet<string> Bash = Words(
+    private static readonly FrozenSet<string>.AlternateLookup<ReadOnlySpan<char>> Bash = Words(
         "case do done elif else esac fi for function if in select then time until while");
-    private static readonly HashSet<string> PowerShell = Words(
+    private static readonly FrozenSet<string>.AlternateLookup<ReadOnlySpan<char>> PowerShell = Words(
         "begin break catch class continue data define do dynamicparam else elseif end enum exit filter finally for foreach from function " +
         "hidden if in parallel param process return sequence switch throw trap try until using var while workflow");
-    private static readonly HashSet<string> Rust = Words(
+    private static readonly FrozenSet<string>.AlternateLookup<ReadOnlySpan<char>> Rust = Words(
         "as async await break const continue crate dyn else enum extern false fn for if impl in let loop match mod move mut pub ref return " +
         "self Self static struct super trait true type unsafe use where while");
-    private static readonly HashSet<string> Go = Words(
+    private static readonly FrozenSet<string>.AlternateLookup<ReadOnlySpan<char>> Go = Words(
         "break case chan const continue default defer else fallthrough false for func go goto if import interface map nil package range " +
         "return select struct switch true type var");
-    private static readonly HashSet<string> Sql = Words(
+    private static readonly FrozenSet<string>.AlternateLookup<ReadOnlySpan<char>> Sql = Words(
         "add all alter and any as asc backup begin between by case check column commit constraint create database default delete desc distinct " +
         "drop else end exec exists foreign from full group having if in index inner insert into is join key left like limit not null on or " +
         "order outer primary procedure references right rollback rownum select set table then top transaction truncate union unique update " +
         "values view when where with");
-    private static readonly HashSet<string> TypeWords = Words(
+    private static readonly FrozenSet<string>.AlternateLookup<ReadOnlySpan<char>> TypeWords = Words(
         "bool byte char decimal double float int long object sbyte short string uint ulong ushort void nint nuint " +
         "any bigint boolean never number unknown string symbol i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize f32 f64 str bool " +
         "byte rune error int int8 int16 int32 int64 uint uint8 uint16 uint32 uint64 uintptr float32 float64 complex64 complex128");
@@ -56,7 +58,10 @@ internal static class SyntaxHighlighter
         if (languageId is not ("csharp" or "javascript" or "typescript" or "json" or "python" or "bash" or
             "powershell" or "rust" or "go" or "sql")) return [new(line, Ink.Code)];
 
-        var spans = new List<StyledSpan>();
+        var spans = new List<StyledSpan>(8);
+        var runStart = -1;
+        var runEnd = -1;
+        var runInk = Ink.Plain;
         var index = 0;
         while (index < line.Length)
         {
@@ -91,7 +96,7 @@ internal static class SyntaxHighlighter
             {
                 var end = index + 1;
                 while (end < line.Length && IsIdentifierPart(line[end], languageId)) end++;
-                var word = line[index..end];
+                var word = line.AsSpan(index, end - index);
                 var next = end;
                 while (next < line.Length && char.IsWhiteSpace(line[next])) next++;
                 var kind = WordKind(word, languageId, next < line.Length && line[next] == ':',
@@ -108,19 +113,28 @@ internal static class SyntaxHighlighter
                 index = end;
                 continue;
             }
-            Add(index, index + 1, Kind.Plain);
-            index++;
+            var plainEnd = index + 1;
+            while (plainEnd < line.Length && line[plainEnd] is ' ' or '\t' or '(' or ')' or '[' or ']' or '{' or '}' or ',' or ';')
+                plainEnd++;
+            Add(index, plainEnd, Kind.Plain);
+            index = plainEnd;
         }
+        if (runStart >= 0) spans.Add(new(line[runStart..runEnd], runInk));
         return spans;
 
         void Add(int start, int end, Kind kind)
         {
             if (end <= start) return;
             var ink = InkFor(kind);
-            var text = line[start..end];
-            if (spans.Count != 0 && spans[^1].Ink == ink)
-                spans[^1] = spans[^1] with { Text = spans[^1].Text + text };
-            else spans.Add(new(text, ink));
+            if (runStart >= 0 && runInk == ink && runEnd == start)
+            {
+                runEnd = end;
+                return;
+            }
+            if (runStart >= 0) spans.Add(new(line[runStart..runEnd], runInk));
+            runStart = start;
+            runEnd = end;
+            runInk = ink;
         }
     }
 
@@ -222,8 +236,7 @@ internal static class SyntaxHighlighter
     private static bool Quoted(string line, int start, char quote, string? multi, bool escaped, bool doubledEscape,
         out int end)
     {
-        var token = multi ?? quote.ToString();
-        var index = start + token.Length;
+        var index = start + (multi?.Length ?? 1);
         while (index < line.Length)
         {
             if (multi is not null && line.AsSpan(index).StartsWith(multi, StringComparison.Ordinal))
@@ -277,28 +290,29 @@ internal static class SyntaxHighlighter
         return end < line.Length && line[end] == ':';
     }
 
-    private static Kind WordKind(string word, string language, bool keyBeforeColon, bool call)
+    private static Kind WordKind(ReadOnlySpan<char> word, string language, bool keyBeforeColon, bool call)
     {
-        var words = language switch
-        {
-            "csharp" => CSharp,
-            "javascript" => JavaScript,
-            "typescript" => TypeScript,
-            "python" => Python,
-            "bash" => Bash,
-            "powershell" => PowerShell,
-            "rust" => Rust,
-            "go" => Go,
-            "sql" => Sql,
-            _ => null
-        };
         if (language == "json")
-            return keyBeforeColon ? Kind.Property : word is "true" or "false" or "null" ? Kind.Keyword : Kind.Plain;
+            return keyBeforeColon ? Kind.Property :
+                (word.SequenceEqual("true") || word.SequenceEqual("false") || word.SequenceEqual("null")) ? Kind.Keyword : Kind.Plain;
         if (TypeWords.Contains(word)) return Kind.Type;
         if (keyBeforeColon && language == "typescript") return Kind.Property;
         if ((language is "csharp" or "typescript" or "rust" or "go") && word.Length > 0 && char.IsUpper(word[0]))
             return Kind.Type;
-        if (words?.Contains(word) == true) return Kind.Keyword;
+        var isKeyword = language switch
+        {
+            "csharp" => CSharp.Contains(word),
+            "javascript" => JavaScript.Contains(word),
+            "typescript" => TypeScript.Contains(word),
+            "python" => Python.Contains(word),
+            "bash" => Bash.Contains(word),
+            "powershell" => PowerShell.Contains(word),
+            "rust" => Rust.Contains(word),
+            "go" => Go.Contains(word),
+            "sql" => Sql.Contains(word),
+            _ => false
+        };
+        if (isKeyword) return Kind.Keyword;
         if (call) return Kind.Function;
         if (language == "powershell" && word.Contains('-') && !word.StartsWith('-')) return Kind.Function;
         return Kind.Plain;
@@ -328,6 +342,8 @@ internal static class SyntaxHighlighter
         _ => Ink.Code
     };
 
-    private static HashSet<string> Words(string words) =>
-        new(words.Split(' ', StringSplitOptions.RemoveEmptyEntries), StringComparer.OrdinalIgnoreCase);
+    private static FrozenSet<string>.AlternateLookup<ReadOnlySpan<char>> Words(string words) =>
+        words.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+            .ToFrozenSet(StringComparer.OrdinalIgnoreCase)
+            .GetAlternateLookup<ReadOnlySpan<char>>();
 }

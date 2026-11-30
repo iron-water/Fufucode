@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -18,6 +19,9 @@ internal sealed class TerminalSurface : IDisposable
     private readonly TerminalLayout _layout = new();
     private readonly SixelSupport _graphics = new(Environment.GetEnvironmentVariable("FUI_GRAPHICS"));
     private readonly PasteKeys _keys;
+    private readonly ConcurrentQueue<(ConsoleKeyInfo Key, long Timestamp)> _rawKeys = new();
+    private readonly Action? _onInput;
+    private Thread? _inputThread;
     private readonly StringBuilder _diffBuffer = new(8192);
     private static readonly int[] ScrollDeltas = [1, -1, 2, -2, 3, -3];
     private TuiHyperlinkPolicy _hyperlinks = TuiHyperlinkPolicy.Disabled;
@@ -26,12 +30,17 @@ internal sealed class TerminalSurface : IDisposable
     private ImageCells? _paintedCell;
     private readonly object _gate = new();
     private TextWriter _output = Console.Out;
+    private Stream? _rawOutput;
+    private byte[] _utf8Buffer = new byte[16384];
+    private static readonly UTF8Encoding Utf8NoBom = new(false);
+    private readonly Encoder _utf8Encoder = Utf8NoBom.GetEncoder();
     private Encoding? _encoding;
     private WindowsModes? _modes;
     private TerminalFrame? _previous;
     private TuiTheme? _paintedTheme;
     private bool? _paintedHyperlinks;
-    private bool _alt, _changedCtrlC, _disposed;
+    private bool _alt, _changedCtrlC;
+    private volatile bool _disposed;
     private bool _oldCursorVisible = true;
     private bool _mouseWheel = true;
     private TerminalKeyboardProtocols _keyboardProtocols;
@@ -48,9 +57,10 @@ internal sealed class TerminalSurface : IDisposable
         OperatingSystem.IsWindows() && WindowsModes.Attached, OperatingSystem.IsWindows(),
         Environment.GetEnvironmentVariable("TERM"));
 
-    public TerminalSurface(string theme = "auto", FuiTerminalDetection? terminal = null)
+    public TerminalSurface(string theme = "auto", FuiTerminalDetection? terminal = null, Action? onInput = null)
     {
         _terminal = terminal ?? FuiTerminalDetector.DetectCurrent();
+        _onInput = onInput;
         _keyboardProtocols = KeyboardReportingProtocols(_terminal);
         _theme = TuiTheme.FromEnvironment(theme);
         _keys = new(_graphics.Reply, ColorReply);
@@ -71,6 +81,7 @@ internal sealed class TerminalSurface : IDisposable
                 Console.OutputEncoding = new UTF8Encoding(false);
                 _output = Console.Out;
             }
+            _rawOutput = Console.OpenStandardOutput();
             if (!Console.TreatControlCAsInput)
             {
                 Console.TreatControlCAsInput = true;
@@ -83,9 +94,42 @@ internal sealed class TerminalSurface : IDisposable
                 KeyboardEnableSequence(_keyboardProtocols));
             if (_graphics.Probe) Write(SixelSupport.Query);
             else if (_theme.NeedsBackgroundProbe) Write(TuiTheme.BackgroundQuery);
+            StartInputReader();
         }
         catch { Dispose(); throw; }
     }
+
+    private void StartInputReader()
+    {
+        _inputThread = new Thread(ReadInputLoop)
+        {
+            Name = "FuiConsoleInput",
+            IsBackground = true
+        };
+        _inputThread.Start();
+    }
+
+    private void ReadInputLoop()
+    {
+        while (!_disposed)
+        {
+            ConsoleKeyInfo key;
+            try
+            {
+                key = Console.ReadKey(intercept: true);
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or IOException or ObjectDisposedException)
+            {
+                break;
+            }
+            if (_disposed) break;
+            _rawKeys.Enqueue((key, Environment.TickCount64));
+            _onInput?.Invoke();
+        }
+    }
+
+    public bool HasBufferedInput => !_rawKeys.IsEmpty || _keys.HasReadyInput;
+    public int NextInputFlushDelayMs => _keys.NextFlushDelayMs(Environment.TickCount64);
 
     public int ViewportRows => _previous?.ViewportRows ?? 0;
     public int MaxScroll => _previous?.MaxScroll ?? 0;
@@ -217,10 +261,10 @@ internal sealed class TerminalSurface : IDisposable
             return null;
         }
         if (_keys.Read() is { } queued) return queued;
-        // No blocking ReadKey on idle. Bound a marker-only or large paste read so the controller can drain model events.
-        for (var i = 0; i < 512 && Console.KeyAvailable; i++)
+        // Drain from the dedicated blocking input reader thread; bound each batch so large pastes never starve model events.
+        for (var i = 0; i < 512 && _rawKeys.TryDequeue(out var raw); i++)
         {
-            _keys.Feed(Console.ReadKey(intercept: true), Environment.TickCount64);
+            _keys.Feed(raw.Key, raw.Timestamp);
             if (ReadMouse() is { } fedMouseKey) return fedMouseKey;
             if (batchPaste && _keys.TryTakePasteBlock(out var fedPaste))
             {
@@ -287,6 +331,17 @@ internal sealed class TerminalSurface : IDisposable
             paint.Append("\x1b[r");
         }
 
+        var samePaneGeometry = !reset && old!.Panes is { } oldPanes && next.Panes is { } nextPanes &&
+            oldPanes.LeftWidth == nextPanes.LeftWidth &&
+            oldPanes.ChatOffsetX == nextPanes.ChatOffsetX &&
+            oldPanes.ChatWidth == nextPanes.ChatWidth &&
+            oldPanes.RightStartCol == nextPanes.RightStartCol &&
+            oldPanes.RightWidth == nextPanes.RightWidth &&
+            oldPanes.LeftFocused == nextPanes.LeftFocused &&
+            oldPanes.LeftDragging == nextPanes.LeftDragging &&
+            oldPanes.RightFocused == nextPanes.RightFocused &&
+            oldPanes.RightDragging == nextPanes.RightDragging;
+
         for (var i = 0; i < next.Rows.Length; i++)
         {
             var row = next.Rows[i];
@@ -303,6 +358,15 @@ internal sealed class TerminalSurface : IDisposable
             }
             if (reset && row.Text.Length == 0 && row.Images is null) continue;
             BeginSyncPaint();
+
+            // Partial-row pane diff when sidebars are open: avoid erasing & retransmitting unchanged
+            // sidebar columns and dividers on every scroll frame, slashing ConPTY VT throughput.
+            if (samePaneGeometry && old!.Rows[i].Images is null && row.Images is null &&
+                TryPaintSingleChangedPane(paint, i, old.Panes!, next.Panes!, theme, hyperlinks))
+            {
+                continue;
+            }
+
             paint.Append("\x1b[").Append(i + 1).Append(";1H");
             // A changed row is erased as a whole. Computing a suffix from Unicode cell
             // widths is brittle when the host disagrees about ambiguous glyph widths;
@@ -322,24 +386,150 @@ internal sealed class TerminalSurface : IDisposable
         if (paintedRows) paint.Append("\x1b[?2026l");
     }
 
+    private static bool TryPaintSingleChangedPane(StringBuilder paint, int rowIndex,
+        PaneColumnsSnapshot oldPanes, PaneColumnsSnapshot nextPanes, TuiTheme theme, TuiHyperlinkPolicy hyperlinks)
+    {
+        var leftChanged = nextPanes.LeftWidth > 0 && oldPanes.LeftRows is not null && nextPanes.LeftRows is not null &&
+            rowIndex < oldPanes.LeftRows.Length && rowIndex < nextPanes.LeftRows.Length &&
+            nextPanes.LeftRows[rowIndex] != oldPanes.LeftRows[rowIndex];
+        var chatChanged = rowIndex < oldPanes.ChatRows.Length && rowIndex < nextPanes.ChatRows.Length &&
+            nextPanes.ChatRows[rowIndex] != oldPanes.ChatRows[rowIndex];
+        var rightChanged = nextPanes.RightWidth > 0 && oldPanes.RightRows is not null && nextPanes.RightRows is not null &&
+            rowIndex < oldPanes.RightRows.Length && rowIndex < nextPanes.RightRows.Length &&
+            nextPanes.RightRows[rowIndex] != oldPanes.RightRows[rowIndex];
+
+        var changedCount = (leftChanged ? 1 : 0) + (chatChanged ? 1 : 0) + (rightChanged ? 1 : 0);
+        if (changedCount != 1) return false;
+
+        if (chatChanged)
+        {
+            var oldChat = oldPanes.ChatRows[rowIndex];
+            var nextChat = nextPanes.ChatRows[rowIndex];
+            if (nextPanes.RightWidth == 0)
+            {
+                // No right sidebar: jump straight to chat column and clear to end-of-line (EL 0).
+                paint.Append("\x1b[").Append(rowIndex + 1).Append(';').Append(nextPanes.ChatOffsetX + 1).Append('H');
+                PaintClippedPane(paint, nextChat, nextPanes.ChatWidth, padToWidth: false, eraseToLineEnd: true, theme, hyperlinks);
+                return true;
+            }
+            if (IsSafeBoundedPaneText(oldChat.Text) && IsSafeBoundedPaneText(nextChat.Text))
+            {
+                // Dual sidebar / right sidebar: overwrite exact chat cell span without touching either sidebar or divider.
+                paint.Append("\x1b[").Append(rowIndex + 1).Append(';').Append(nextPanes.ChatOffsetX + 1).Append('H');
+                PaintClippedPane(paint, nextChat, nextPanes.ChatWidth, padToWidth: true, eraseToLineEnd: false, theme, hyperlinks);
+                return true;
+            }
+            return false;
+        }
+
+        if (rightChanged)
+        {
+            var nextRight = nextPanes.RightRows![rowIndex];
+            paint.Append("\x1b[").Append(rowIndex + 1).Append(';').Append(nextPanes.RightStartCol + 1).Append('H');
+            PaintClippedPane(paint, nextRight, nextPanes.RightWidth, padToWidth: false, eraseToLineEnd: true, theme, hyperlinks);
+            return true;
+        }
+
+        if (leftChanged)
+        {
+            var oldLeft = oldPanes.LeftRows![rowIndex];
+            var nextLeft = nextPanes.LeftRows![rowIndex];
+            if (IsSafeBoundedPaneText(oldLeft.Text) && IsSafeBoundedPaneText(nextLeft.Text))
+            {
+                paint.Append("\x1b[").Append(rowIndex + 1).Append(";1H");
+                PaintClippedPane(paint, nextLeft, nextPanes.LeftWidth, padToWidth: true, eraseToLineEnd: false, theme, hyperlinks);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Strict check for bounded partial-row repaints (to the left of a divider): accept only glyphs with
+    // invariant terminal cell widths across ConPTY, Windows Terminal, xterm, Kitty, and WezTerm.
+    private static bool IsSafeBoundedPaneText(string text)
+    {
+        for (var i = 0; i < text.Length; i++)
+        {
+            var c = text[i];
+            if (c is >= ' ' and <= '~') continue;
+            if (c is >= '\u4e00' and <= '\u9fff' or >= '\uff01' and <= '\uff60' or >= '\u3001' and <= '\u3011') continue;
+            if (c is >= '\u2500' and <= '\u257f' or >= '\u2580' and <= '\u2590') continue;
+            if (c is '\u25b8' or '\u25be' or '\u25c6' or '\u25c7' or '\u25c8' or '\u25cb' or '\u25cf' or
+                '\u25e7' or '\u25e8' or '\u2022' or '\u2026' or '\u203a' or '\u2713' or '\u276f' or
+                '\u00b7' or '\u00d7' or '\u2261' or '\u2211' or '\u2b22' or '\u24d8' or '\u2315' or '\u2317' or
+                '\u2190' or '\u2191' or '\u2192' or '\u2193' or '\u21e5')
+                continue;
+            return false;
+        }
+        return true;
+    }
+
+    private static void PaintClippedPane(StringBuilder paint, ScreenRow row, int maxWidth,
+        bool padToWidth, bool eraseToLineEnd, TuiTheme theme, TuiHyperlinkPolicy hyperlinks)
+    {
+        if (maxWidth <= 0) return;
+        var used = 0;
+        var activeStyle = "";
+        if (row.Spans is { Count: > 0 } spans && string.Equals(spans.Text, row.Text, StringComparison.Ordinal))
+        {
+            for (var i = 0; i < spans.Count && used < maxWidth; i++)
+            {
+                var span = spans[i];
+                var part = TerminalText.Clip(span.Text, maxWidth - used);
+                if (part.Length == 0) continue;
+                PaintSpanCoalesced(paint, part, span.Ink, span.Link, theme, hyperlinks, ref activeStyle);
+                used += TerminalText.Width(part);
+            }
+        }
+        else if (row.Text.Length > 0)
+        {
+            var part = TerminalText.Clip(row.Text, maxWidth);
+            if (part.Length > 0)
+            {
+                PaintSpanCoalesced(paint, part, row.Ink, null, theme, hyperlinks, ref activeStyle);
+                used += TerminalText.Width(part);
+            }
+        }
+        if (activeStyle.Length > 0) paint.Append(theme.Reset);
+        if (padToWidth && used < maxWidth) paint.Append(' ', maxWidth - used);
+        else if (eraseToLineEnd) paint.Append("\x1b[K");
+    }
+
     private static void PaintText(StringBuilder paint, ScreenRow row, TuiTheme theme, TuiHyperlinkPolicy hyperlinks)
     {
+        var activeStyle = "";
         if (row.Spans is not { Count: > 0 } spans ||
             !string.Equals(spans.Text, row.Text, StringComparison.Ordinal))
         {
-            PaintSpan(paint, row.Text, row.Ink, null, theme, hyperlinks);
-            return;
+            PaintSpanCoalesced(paint, row.Text, row.Ink, null, theme, hyperlinks, ref activeStyle);
         }
-        foreach (var span in spans) PaintSpan(paint, span.Text, span.Ink, span.Link, theme, hyperlinks);
+        else
+        {
+            for (var i = 0; i < spans.Count; i++)
+            {
+                var span = spans[i];
+                PaintSpanCoalesced(paint, span.Text, span.Ink, span.Link, theme, hyperlinks, ref activeStyle);
+            }
+        }
+        if (activeStyle.Length > 0) paint.Append(theme.Reset);
     }
 
-    private static void PaintSpan(StringBuilder paint, string text, Ink ink, string? link, TuiTheme theme,
-        TuiHyperlinkPolicy hyperlinks)
+    private static void PaintSpanCoalesced(StringBuilder paint, string text, Ink ink, string? link, TuiTheme theme,
+        TuiHyperlinkPolicy hyperlinks, ref string activeStyle)
     {
-        var style = theme.StylingEnabled && ink != Ink.Plain ? theme.Style(ink) : "";
-        if (style.Length > 0) paint.Append(style);
+        var nextStyle = theme.StylingEnabled && ink != Ink.Plain ? theme.Style(ink) : "";
+        if (!string.Equals(nextStyle, activeStyle, StringComparison.Ordinal))
+        {
+            // Pure foreground SGR ("\x1b[38;...") cleanly overrides another pure foreground without needing Reset.
+            var pureForegroundTransition = nextStyle.Length > 0 &&
+                activeStyle.StartsWith("\x1b[38;", StringComparison.Ordinal);
+            if (activeStyle.Length > 0 && !pureForegroundTransition)
+                paint.Append(theme.Reset);
+            if (nextStyle.Length > 0)
+                paint.Append(nextStyle);
+            activeStyle = nextStyle;
+        }
         paint.Append(hyperlinks.Wrap(text, link));
-        if (style.Length > 0) paint.Append(theme.Reset);
     }
 
     private static bool TryDetectScrollShift(TerminalFrame old, TerminalFrame next,
@@ -354,14 +544,35 @@ internal sealed class TerminalSurface : IDisposable
         if (om.TranscriptTopRow < 0 || om.TranscriptTopRow != nm.TranscriptTopRow ||
             om.TranscriptBottomRow != nm.TranscriptBottomRow)
             return false;
-        var t = nm.TranscriptTopRow;
-        var b = nm.TranscriptBottomRow;
-        var bandHeight = b - t + 1;
-        if (bandHeight < 6 || b >= next.Rows.Length || b >= old.Rows.Length) return false;
-        for (var r = t; r <= b; r++)
+        var bandTop = nm.TranscriptTopRow;
+        var bandBottom = nm.TranscriptBottomRow;
+        if (bandBottom >= next.Rows.Length || bandBottom >= old.Rows.Length) return false;
+
+        // Find the largest contiguous SIXEL-free sub-band so text outside an inline image still uses DECSTBM.
+        var bestTop = -1;
+        var bestBottom = -2;
+        var curTop = -1;
+        for (var r = bandTop; r <= bandBottom; r++)
         {
-            if (old.Rows[r].Images is not null || next.Rows[r].Images is not null) return false;
+            var hasImage = old.Rows[r].Images is not null || next.Rows[r].Images is not null;
+            if (!hasImage)
+            {
+                if (curTop < 0) curTop = r;
+                if (r - curTop > bestBottom - bestTop)
+                {
+                    bestTop = curTop;
+                    bestBottom = r;
+                }
+            }
+            else
+            {
+                curTop = -1;
+            }
         }
+        var t = bestTop;
+        var b = bestBottom;
+        var bandHeight = b - t + 1;
+        if (t < 0 || bandHeight < 6) return false;
         foreach (var delta in ScrollDeltas)
         {
             var abs = Math.Abs(delta);
@@ -461,11 +672,49 @@ internal sealed class TerminalSurface : IDisposable
             Environment.GetEnvironmentVariable("TERM")),
         _graphics.State, _theme, dataRoot);
 
-    private void Write(string value) { _output.Write(value); _output.Flush(); }
+    private void Write(string value)
+    {
+        if (value.Length == 0) return;
+        if (_rawOutput is { } raw)
+        {
+            var maxBytes = Utf8NoBom.GetMaxByteCount(value.Length);
+            EnsureUtf8Capacity(maxBytes);
+            var written = Utf8NoBom.GetBytes(value.AsSpan(), _utf8Buffer);
+            raw.Write(_utf8Buffer, 0, written);
+            return;
+        }
+        _output.Write(value);
+        _output.Flush();
+    }
+
     private void WriteBuffer(StringBuilder buffer)
     {
+        if (buffer.Length == 0) return;
+        if (_rawOutput is { } raw)
+        {
+            // Encode the entire synchronized frame into one contiguous UTF-8 byte buffer so
+            // ConPTY receives \x1b[?2026h ... \x1b[?2026l in a single WriteFile syscall
+            // instead of .NET Console.Out's 256-byte StreamWriter fragments.
+            var maxBytes = Utf8NoBom.GetMaxByteCount(buffer.Length) + 4;
+            EnsureUtf8Capacity(maxBytes);
+            _utf8Encoder.Reset();
+            var offset = 0;
+            foreach (var chunk in buffer.GetChunks())
+                offset += _utf8Encoder.GetBytes(chunk.Span, _utf8Buffer.AsSpan(offset), flush: false);
+            offset += _utf8Encoder.GetBytes(ReadOnlySpan<char>.Empty, _utf8Buffer.AsSpan(offset), flush: true);
+            raw.Write(_utf8Buffer, 0, offset);
+            return;
+        }
         foreach (var chunk in buffer.GetChunks()) _output.Write(chunk.Span);
         _output.Flush();
+    }
+
+    private void EnsureUtf8Capacity(int required)
+    {
+        if (_utf8Buffer.Length >= required) return;
+        var next = _utf8Buffer.Length;
+        while (next < required) next *= 2;
+        _utf8Buffer = new byte[next];
     }
     private void Exit(object? sender, EventArgs args) => Dispose();
     private void Crash(object? sender, UnhandledExceptionEventArgs args) => Dispose();
@@ -489,6 +738,11 @@ internal sealed class TerminalSurface : IDisposable
                 TryRestore(() => Console.Title = _originalConsoleTitle);
             if (_changedCtrlC) TryRestore(() => Console.TreatControlCAsInput = false);
             if (_encoding is not null) TryRestore(() => Console.OutputEncoding = _encoding);
+            if (_rawOutput is { } raw)
+            {
+                _rawOutput = null;
+                TryRestore(raw.Dispose);
+            }
             _modes?.Restore();
         }
     }

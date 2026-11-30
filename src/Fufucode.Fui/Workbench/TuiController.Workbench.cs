@@ -85,6 +85,7 @@ internal sealed partial class TuiController
             {
                 Interlocked.Increment(ref _imageGeneration);
                 _remoteImageDirty = true;
+                _wake?.Invoke();
             });
         if (string.IsNullOrWhiteSpace(_active.Project)) return null;
         try { return Files().TryReadDisplayImage(reference); }
@@ -599,6 +600,7 @@ internal sealed partial class TuiController
                             if (_shellDockLines.Count > 12) _shellDockLines.RemoveAt(0);
                             _shellDockDirty = true;
                         }
+                        _wake?.Invoke();
                     }, ct);
                 var injected = false;
                 if (shell.IncludeInContext && _active is IFuiContextNoteSession contextSession)
@@ -626,6 +628,7 @@ internal sealed partial class TuiController
                     _shellDockLines.Clear();
                     _shellDockDirty = true;
                 }
+                _wake?.Invoke();
             }
         }, cancellable: true);
     }

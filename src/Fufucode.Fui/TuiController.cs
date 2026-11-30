@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text;
+using System.Threading.Channels;
 using Fufucode.App.Abstractions;
 
 namespace Fufucode.Fui;
@@ -9,7 +10,8 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
     FuiSettingsStore? settings = null, IFuiClipboard? clipboard = null, FuiTerminalDetection? terminal = null,
     FuiTerminalRuntimeState? terminalState = null,
     Action<FuiSettings, string, string>? notification = null,
-    Action<string>? osc52Copy = null)
+    Action<string>? osc52Copy = null,
+    Action? wake = null)
 {
     internal static string KeyHelp => KeyHelpFor(FuiSettings.Default);
 
@@ -34,6 +36,7 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
     private readonly FuiTerminalRuntimeState? _terminalState = terminalState;
     private readonly Action<FuiSettings, string, string>? _notification = notification;
     private readonly Action<string>? _osc52Copy = osc52Copy;
+    private readonly Action? _wake = wake;
     private readonly List<TuiLine> _lines = InitialLines(session, settings);
     private readonly List<string?> _lineSources = InitialSources(session, settings);
     private readonly IFuiClipboard _clipboard = clipboard ?? WindowsTextClipboard.Instance;
@@ -90,6 +93,11 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
     public bool Exiting { get; private set; }
     public bool NeedsAnimation => _busy || _pendingWheelLines != 0 || _shellDockCommand is not null || _backgroundCommands.Count > 0;
     public bool HasSmoothScrollPending => _pendingWheelLines != 0;
+    internal ChannelReader<TuiEvent> ActiveEvents => _active.Events;
+    internal bool HasPendingBackgroundWork =>
+        _job is not null || _send is not null || _stop is not null || _reply is not null ||
+        _busyPrompt is not null || _sidebarChangesTask is not null || _autoTitleTask is not null ||
+        _remoteImageDirty || _shellDockDirty;
     internal FuiTranscriptSelection? TranscriptSelection => _transcriptSelection;
     internal string PlanDockMode => _planDockMode;
 
