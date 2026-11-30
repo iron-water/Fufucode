@@ -20,7 +20,8 @@ internal sealed record TuiView(string Project, string Session, string Model, str
     string ComposerShape = "box", bool ShowWelcome = true, string? ThinkingLevel = null,
     string? ExecutionMode = null, long? ContextWindow = null, long? ContextTokens = null,
     long? BusySinceTimestamp = null, TimeSpan? LastTurnDuration = null, bool DetailedTools = false,
-    string EnterScheme = FuiEnterProfiles.IdleSendId);
+    string EnterScheme = FuiEnterProfiles.IdleSendId, int UnseenLines = 0,
+    FuiSidePanelView? SidePanel = null, string? SessionTitle = null);
 
 internal abstract record TuiEvent
 {
@@ -128,6 +129,7 @@ internal interface IFuiStatusProvider
     string? ExecutionMode => null;
     long? ContextWindow => null;
     long? ContextTokens => null;
+    string? SessionTitle => null;
 }
 
 internal interface IFuiProviderSession

@@ -86,7 +86,7 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
         _settings.ComposerShape, _settings.ShowWelcome, statusProvider?.ThinkingLevel,
         statusProvider?.ExecutionMode ?? (_active as IFuiPlanSession)?.ExecutionMode,
         statusProvider?.ContextWindow, statusProvider?.ContextTokens, _busySince, _lastTurnDuration,
-        _detailedTools, _settings.EnterScheme);
+        _detailedTools, _settings.EnterScheme, _unseenLines, BuildSidePanelView(), CurrentSessionTitle);
     }
 
     private static (FuiInputHistoryStore? History, Composer Composer) CreateEditor(FuiSettings settings, string? dataRoot)
@@ -119,6 +119,7 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
         _canApprove = canApprove;
         _approvalFocusChanged = false;
         _scroll = Math.Clamp(_scroll, 0, maxScroll);
+        if (_scroll == 0) _unseenLines = 0;
         Dirty = false;
     }
 
@@ -184,6 +185,7 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
         Observe(ref _reply, () => _answeredApproval = null);
         // There may still be an approval behind a large batch of streaming events.
         if (!_active.Events.TryPeek(out _)) UpdateWorkbench();
+        ObserveSidebarTasks();
         RefreshOpenTranscriptPanels();
         RefreshPendingCompletion();
     }
@@ -231,11 +233,19 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
         var alt = key.Modifiers.HasFlag(ConsoleModifiers.Alt);
         if (key.Key != 0) _pendingCompletionRefresh = 0;
         if (ctrl && key.Key == ConsoleKey.D) { Exiting = true; return; }
-        if ((_approvals.Count != 0 || (_picker is null && _completion is null && !shift)) &&
+        if ((_approvals.Count != 0 || (_picker is null && _completion is null && !shift && !_sidePanelFocused)) &&
             key.Key is (ConsoleKey.PageUp or ConsoleKey.PageDown))
         {
             var step = Math.Max(1, viewportRows - 1);
             _scroll = key.Key == ConsoleKey.PageUp ? (int)Math.Min((long)_scroll + step, maxScroll) : Math.Max(0, _scroll - step);
+            if (_scroll == 0) _unseenLines = 0;
+            return;
+        }
+        if (_approvals.Count == 0 && _picker is null && _completion is null && !_sidePanelFocused &&
+            _scroll > 0 && key.Key == ConsoleKey.End &&
+            ((ctrl && !alt && !shift) || (!ctrl && !alt && !shift && _composer.Text.Length == 0)))
+        {
+            JumpToLatest();
             return;
         }
         if (_approvals.FirstOrDefault() is { } approval)
@@ -261,6 +271,19 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
         if (_keyCaptureAction is not null)
         {
             CaptureKey(key);
+            return;
+        }
+        if (HandleHelpModalKey(key, pickerRows)) return;
+        if (ctrl && !alt && !shift && key.Key == ConsoleKey.L && _picker is null)
+        {
+            HandleCtrlL();
+            return;
+        }
+        if (HandleSidePanelKey(key, viewportRows)) return;
+        if (!ctrl && !alt && _picker is null && _providerSetup is null && _composer.Text.Length == 0 &&
+            key.KeyChar is '?' or '？')
+        {
+            OpenHelpModal();
             return;
         }
         if (!ctrl && !alt && key.Key == ConsoleKey.Escape && _picker is null && _composer.HasSelection)
@@ -412,6 +435,13 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
         {
             if (_settings.MouseWheel)
             {
+                if (_approvals.Count == 0 && _sidePanelOpen && _lastSidebarWidth > 0 &&
+                    mouse.Column >= 0 && mouse.Column < _lastSidebarWidth)
+                {
+                    var delta = mouse.Wheel == MouseWheel.Up ? -1 : 1;
+                    _sidePanelScroll = Math.Clamp(_sidePanelScroll + delta, 0, Math.Max(0, _lastSidebarMaxScroll));
+                    return;
+                }
                 if (_approvals.Count == 0 && _picker is not null)
                 {
                     var arrow = mouse.Wheel == MouseWheel.Up ? ConsoleKey.UpArrow : ConsoleKey.DownArrow;
@@ -420,6 +450,7 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
                 }
                 var step = mouse.Wheel == MouseWheel.Up ? 1 : -1;
                 _scroll = Math.Clamp(_scroll + step, 0, Math.Max(0, maxScroll));
+                if (_scroll == 0) _unseenLines = 0;
             }
             return;
         }
@@ -439,8 +470,43 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
             return;
         }
 
+        if (hit.Kind == MouseHitKind.SidebarTab && _sidePanelOpen)
+        {
+            _sidePanelFocused = true;
+            if (hit.Action == "prev") CycleSidePanel(-1);
+            else if (hit.Action == "next") CycleSidePanel(1);
+            else if (!string.IsNullOrWhiteSpace(hit.Action)) SelectSidePanelTab(hit.Action);
+            return;
+        }
+        if (hit.Kind == MouseHitKind.SidebarBody && _sidePanelOpen)
+        {
+            _sidePanelFocused = true;
+            return;
+        }
+
+        _sidePanelFocused = false;
+        if (hit.Kind == MouseHitKind.ChatArea) return;
+
+        if (hit.Kind == MouseHitKind.PinnedPrompt)
+        {
+            _scroll = Math.Clamp(hit.Index, 0, Math.Max(0, maxScroll));
+            if (_scroll == 0) _unseenLines = 0;
+            return;
+        }
+        if (hit.Kind == MouseHitKind.JumpLatest)
+        {
+            JumpToLatest();
+            return;
+        }
+
         if (hit.Kind == MouseHitKind.PickerItem && _picker is not null)
         {
+            if (_pickerAction == "help")
+            {
+                SelectPicker(hit.Index);
+                AcceptHelpCommand();
+                return;
+            }
             if (hit.Index == _picker.View.Selected) AcceptPickerCurrent();
             else SelectPicker(hit.Index);
         }

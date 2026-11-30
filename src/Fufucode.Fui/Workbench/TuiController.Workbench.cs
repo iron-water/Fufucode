@@ -197,7 +197,8 @@ internal sealed partial class TuiController
         if (_drafts.Remove(next.Id, out var saved)) { _composer.ImportDraft(saved.Draft); _attachments.AddRange(saved.Files); }
         _files = null; _lines.AddRange(next.History);
         _lineSources.AddRange(HistorySources(next));
-        _scroll = 0; _scrollTarget = null; _busy = false; _status = "就绪"; _transcriptGeneration++;
+        _scroll = 0; _unseenLines = 0; _scrollTarget = null; _busy = false; _status = "就绪"; _transcriptGeneration++;
+        _sidePanelScroll = 0; _sidebarChangesReport = null;
         _release = Invoke(() => prior.DisposeAsync().AsTask());
     }
 
@@ -330,6 +331,7 @@ internal sealed partial class TuiController
         {
             case "commands": Commands(); break;
             case "help": Info(FuiCommands.HelpFor(_settings)); break;
+            case "panel": RunPanelCommand(argument); break;
             case "settings": OpenSettings(argument); break;
             case "theme": OpenTheme(); break;
             case "terminal": OpenTerminalPanel(); break;

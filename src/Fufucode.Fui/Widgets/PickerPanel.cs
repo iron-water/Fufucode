@@ -4,6 +4,8 @@ internal static class PickerPanel
 {
     internal static int DesiredRows(FuiOverlay overlay)
     {
+        if (overlay.Kind == FuiOverlayKind.Help)
+            return FuiHelpOverlay.DesiredRows(overlay);
         var count = overlay.Items.Count;
         if (FuiAgentActivityRoster.IsJobViewTitle(overlay.Title))
             return 2 + Math.Min(count, 7) + 5;
@@ -16,9 +18,11 @@ internal static class PickerPanel
         return overlay.Kind != FuiOverlayKind.Picker ? Math.Max(desired, 9) : desired;
     }
 
-    internal static int Paint(FuiOverlay overlay, Span<ScreenRow> rows, int columns)
+    internal static int Paint(FuiOverlay overlay, Span<ScreenRow> rows, int columns, FuiSettings? settings = null)
     {
         if (rows.Length == 0) return 0;
+        if (overlay.Kind == FuiOverlayKind.Help)
+            return FuiHelpOverlay.Paint(overlay, rows, columns, settings ?? FuiSettings.Default);
         var count = overlay.Items.Count;
         var selected = Math.Clamp(overlay.Selected, 0, Math.Max(0, count - 1));
         var footerRows = !string.IsNullOrWhiteSpace(overlay.Footer) && rows.Length >= 5 ? 1 : 0;

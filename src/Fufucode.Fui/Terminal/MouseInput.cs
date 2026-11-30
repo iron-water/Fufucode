@@ -19,7 +19,12 @@ internal enum MouseHitKind
     ApprovalReject,
     Composer,
     StatusAction,
-    Tool
+    Tool,
+    PinnedPrompt,
+    JumpLatest,
+    SidebarTab,
+    SidebarBody,
+    ChatArea
 }
 
 internal readonly record struct MouseHit(MouseHitKind Kind, int Index = -1, string? Action = null)
@@ -47,7 +52,18 @@ internal sealed record MouseRegions(
     int[]? ComposerStarts = null,
     int StatusRow = -1,
     MouseZone[]? StatusZones = null,
-    int[]? ToolRows = null);
+    int[]? ToolRows = null,
+    int PinnedPromptRow = -1,
+    int PinnedPromptScroll = 0,
+    int JumpLatestRow = -1,
+    int JumpLatestStart = -1,
+    int JumpLatestEnd = -1,
+    int PickerLeftColumn = 0,
+    int SidebarWidth = 0,
+    int SidebarTabRow = -1,
+    MouseZone[]? SidebarTabZones = null,
+    int SidebarMaxScroll = 0,
+    int ChatOffsetX = 0);
 
 internal readonly record struct MouseZone(int Start, int End, string Action);
 
@@ -92,42 +108,66 @@ internal static class MouseInput
         if (regions is null || !mouse.LeftClick || mouse.Release || mouse.Motion ||
             mouse.Column < 0 || mouse.Row < 0) return MouseHit.None;
 
+        if (regions.SidebarWidth > 0 && mouse.Column < regions.SidebarWidth)
+        {
+            if (mouse.Row == regions.SidebarTabRow && regions.SidebarTabZones is { Length: > 0 } tabZones)
+            {
+                foreach (var zone in tabZones)
+                    if (mouse.Column >= zone.Start && mouse.Column < zone.End)
+                        return new(MouseHitKind.SidebarTab, Action: zone.Action);
+            }
+            return new(MouseHitKind.SidebarBody);
+        }
+
+        if (regions.SidebarWidth > 0 && mouse.Column == regions.SidebarWidth)
+            return MouseHit.None;
+
+        var chatColumn = mouse.Column - regions.ChatOffsetX;
+        if (chatColumn < 0) return MouseHit.None;
+
         if (mouse.Row == regions.ApprovalRow && regions.ApprovalRow >= 0)
         {
-            if (regions.ApprovalAllowStart >= 0 && mouse.Column >= regions.ApprovalAllowStart &&
-                mouse.Column < regions.ApprovalAllowEnd)
+            if (regions.ApprovalAllowStart >= 0 && chatColumn >= regions.ApprovalAllowStart &&
+                chatColumn < regions.ApprovalAllowEnd)
                 return new(MouseHitKind.ApprovalAllow);
-            if (regions.ApprovalRejectStart >= 0 && mouse.Column >= regions.ApprovalRejectStart &&
-                mouse.Column < regions.ApprovalRejectEnd)
+            if (regions.ApprovalRejectStart >= 0 && chatColumn >= regions.ApprovalRejectStart &&
+                chatColumn < regions.ApprovalRejectEnd)
                 return new(MouseHitKind.ApprovalReject);
         }
 
-        if (regions.PickerTop < 0 || regions.PickerVisible <= 0 || regions.PickerColumns <= 0 ||
-            mouse.Row <= regions.PickerTop || mouse.Column >= regions.PickerColumns)
-        {
-            // A picker owns its visible rows; the composer below it remains clickable.
-        }
-        else
+        if (regions.PickerTop >= 0 && regions.PickerVisible > 0 && regions.PickerColumns > 0 &&
+            mouse.Row > regions.PickerTop &&
+            chatColumn >= regions.PickerLeftColumn && chatColumn < regions.PickerColumns)
         {
             var visibleRow = mouse.Row - regions.PickerTop - 1;
             if (visibleRow < regions.PickerVisible) return new(MouseHitKind.PickerItem, regions.PickerStart + visibleRow);
         }
+
+        if (mouse.Row == regions.PinnedPromptRow && regions.PinnedPromptRow >= 0)
+            return new(MouseHitKind.PinnedPrompt, Index: regions.PinnedPromptScroll);
+
+        if (mouse.Row == regions.JumpLatestRow && regions.JumpLatestRow >= 0 &&
+            (regions.JumpLatestStart < 0 ||
+             (chatColumn >= regions.JumpLatestStart && chatColumn < regions.JumpLatestEnd)))
+            return new(MouseHitKind.JumpLatest);
 
         if (regions.ToolRows is { Length: > 0 } && regions.ToolRows.Contains(mouse.Row))
             return new(MouseHitKind.Tool);
         if (mouse.Row == regions.StatusRow && regions.StatusZones is { Length: > 0 } zones)
         {
             foreach (var zone in zones)
-                if (mouse.Column >= zone.Start && mouse.Column < zone.End)
+                if (chatColumn >= zone.Start && chatColumn < zone.End)
                     return new(MouseHitKind.StatusAction, Action: zone.Action);
         }
 
         if (regions.ComposerTop < 0 || regions.ComposerRows <= 0 || regions.ComposerLines is null ||
             regions.ComposerStarts is null || mouse.Row < regions.ComposerTop ||
-            mouse.Row >= regions.ComposerTop + regions.ComposerRows) return MouseHit.None;
+            mouse.Row >= regions.ComposerTop + regions.ComposerRows)
+            return regions.SidebarWidth > 0 ? new(MouseHitKind.ChatArea) : MouseHit.None;
         var line = mouse.Row - regions.ComposerTop;
-        if (line >= regions.ComposerLines.Length || line >= regions.ComposerStarts.Length) return MouseHit.None;
-        var column = mouse.Column;
+        if (line >= regions.ComposerLines.Length || line >= regions.ComposerStarts.Length)
+            return regions.SidebarWidth > 0 ? new(MouseHitKind.ChatArea) : MouseHit.None;
+        var column = chatColumn;
         if (column < regions.ComposerPromptWidth) return new(MouseHitKind.Composer, regions.ComposerStarts[line]);
         column -= regions.ComposerPromptWidth;
         var source = regions.ComposerLines[line];

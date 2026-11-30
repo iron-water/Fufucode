@@ -46,7 +46,12 @@ internal sealed class TerminalLayout
     {
         width = Math.Max(1, width);
         height = Math.Max(1, height);
-        var columns = width - 1; // leave the terminal's wrap-pending cell unused, even on the bottom line
+        var totalColumns = width - 1; // leave the terminal's wrap-pending cell unused, even on the bottom line
+        var sidebarWidth = view.SidePanel is { } sp
+            ? FuiSidePanelCatalog.ComputeWidth(totalColumns, sp.Ratio, sp.Zoomed)
+            : 0;
+        var chatOffsetX = sidebarWidth > 0 ? sidebarWidth + FuiSidePanelCatalog.DividerColumns : 0;
+        var columns = Math.Max(0, totalColumns - chatOffsetX);
         var rows = new ScreenRow[height];
         Array.Fill(rows, new(""));
 
@@ -134,7 +139,7 @@ internal sealed class TerminalLayout
         var panelRoom = Math.Max(0, remaining - draftRows - (height >= 4 ? 1 : 0));
         var panelLimit = overlay is { Kind: FuiOverlayKind.Outline or FuiOverlayKind.Transcript or FuiOverlayKind.Copy
             or FuiOverlayKind.Context or FuiOverlayKind.Capabilities or FuiOverlayKind.Extensions
-            or FuiOverlayKind.Mcp or FuiOverlayKind.Jobs }
+            or FuiOverlayKind.Mcp or FuiOverlayKind.Jobs or FuiOverlayKind.Help }
             ? panelRoom
             : Math.Min(Math.Max(1, height / 2), panelRoom);
         var panelRows = overlay is null ? 0 : Math.Min(PickerPanel.DesiredRows(overlay), panelLimit);
@@ -145,19 +150,52 @@ internal sealed class TerminalLayout
         var cardLayout = view.CompactCards && columns >= 24 && bodyRows >= 4;
         var total = UpdateTranscript(view.Lines, columns, view.ExpandTools, view.DetailedTools, view.ShowThinking, view.Busy, view.Approval,
             view.Project, cell, cardLayout, view.ResolveImage);
-        (_total, _bodyRows) = (total, bodyRows);
-        var maxScroll = Math.Max(0, total - bodyRows);
+
+        var allowScrollChrome = overlay is null && view.Approval is null && bodyRows >= 6;
+        var tentativeMaxScroll = Math.Max(0, total - bodyRows);
+        var tentativeScroll = Math.Clamp(view.Scroll, 0, tentativeMaxScroll);
+        var showJumpLatest = allowScrollChrome && tentativeScroll > 0;
+        MessageBlock? pinnedPrompt = null;
+        if (allowScrollChrome && tentativeScroll > 0)
+        {
+            var probeEnd = Math.Max(0, total - tentativeScroll);
+            var probeFirst = Math.Max(0, probeEnd - bodyRows);
+            for (var i = _blocks.Count - 1; i >= 0; i--)
+            {
+                var candidate = _blocks[i];
+                if (candidate.Kind == "user" && candidate.RowCount > 0 && candidate.First < probeFirst)
+                {
+                    pinnedPrompt = candidate;
+                    break;
+                }
+            }
+        }
+        var pinnedPromptRows = pinnedPrompt is not null ? 1 : 0;
+        var jumpLatestRows = showJumpLatest ? 1 : 0;
+        var transcriptRows = Math.Max(1, bodyRows - pinnedPromptRows - jumpLatestRows);
+
+        (_total, _bodyRows) = (total, transcriptRows);
+        var maxScroll = Math.Max(0, total - transcriptRows);
         var scroll = Math.Clamp(view.Scroll, 0, maxScroll);
         var end = Math.Max(0, total - scroll);
-        var first = Math.Max(0, end - bodyRows);
+        var first = Math.Max(0, end - transcriptRows);
 
         if (headerRows > 0) rows[0] = HeaderRow(view, columns);
         var row = headerRows;
-        var toolRows = new HashSet<int>();
-        if (view.ShowWelcome && view.Lines.Count == 0 && bodyRows > 0)
+        var pinnedPromptRow = -1;
+        var pinnedPromptScroll = 0;
+        if (pinnedPrompt is not null && row < rows.Length)
         {
-            var welcome = WelcomeRows(view, columns, bodyRows);
-            for (var i = 0; i < welcome.Count && i < bodyRows; i++) rows[row++] = welcome[i];
+            pinnedPromptRow = row;
+            pinnedPromptScroll = Math.Clamp(total - transcriptRows - (pinnedPrompt.First + pinnedPrompt.ContentRowOffset), 0, maxScroll);
+            rows[row++] = PinnedPromptBar(pinnedPrompt.SourceText, columns);
+        }
+
+        var toolRows = new HashSet<int>();
+        if (view.ShowWelcome && view.Lines.Count == 0 && transcriptRows > 0)
+        {
+            var welcome = WelcomeRows(view, columns, transcriptRows);
+            for (var i = 0; i < welcome.Count && i < transcriptRows; i++) rows[row++] = welcome[i];
         }
         else
         {
@@ -171,6 +209,16 @@ internal sealed class TerminalLayout
                     for (var i = 0; i < to - from; i++) toolRows.Add(row + i);
                 for (var i = from; i < to; i++) rows[row++] = block.Visible(i, columns);
             }
+        }
+
+        row = headerRows + pinnedPromptRows + transcriptRows;
+        var jumpLatestRow = -1;
+        var jumpLatestStart = -1;
+        var jumpLatestEnd = -1;
+        if (showJumpLatest && row < rows.Length)
+        {
+            jumpLatestRow = row;
+            rows[row++] = JumpLatestBar(view.UnseenLines, columns, out jumpLatestStart, out jumpLatestEnd);
         }
 
         row = headerRows + bodyRows;
@@ -205,13 +253,23 @@ internal sealed class TerminalLayout
         var pickerTop = -1;
         var pickerStart = 0;
         var pickerVisible = 0;
+        var pickerLeftColumn = 0;
         var pickerColumns = 0;
         if (overlay is not null)
         {
             pickerTop = row;
-            pickerRows = PickerPanel.Paint(overlay, rows.AsSpan(row, panelRows), columns);
-            (pickerStart, pickerVisible) = PickerWindow(overlay, panelRows, columns);
-            pickerColumns = PickerHitColumns(overlay, panelRows, columns);
+            var helpSettings = FuiSettings.Default with { EnterScheme = view.EnterScheme };
+            pickerRows = PickerPanel.Paint(overlay, rows.AsSpan(row, panelRows), columns, helpSettings);
+            if (overlay.Kind == FuiOverlayKind.Help)
+            {
+                (pickerStart, pickerVisible) = FuiHelpOverlay.Window(overlay, panelRows, columns);
+                (pickerLeftColumn, pickerColumns) = FuiHelpOverlay.CommandHitRange(columns, Math.Max(0, panelRows - 3));
+            }
+            else
+            {
+                (pickerStart, pickerVisible) = PickerWindow(overlay, panelRows, columns);
+                pickerColumns = PickerHitColumns(overlay, panelRows, columns);
+            }
             row += panelRows;
         }
 
@@ -224,7 +282,7 @@ internal sealed class TerminalLayout
         }
 
         var start = Math.Clamp(caretLine - draftRows + 1, 0, Math.Max(0, draftLines.Count - draftRows));
-        var cursorRow = draftRows == 0 ? -1 : row + caretLine - start;
+        var cursorRow = draftRows == 0 || view.SidePanel is { Focused: true } ? -1 : row + caretLine - start;
         var composerTop = draftRows == 0 ? -1 : row;
         string[]? composerLines = draftRows == 0 ? null : new string[draftRows];
         int[]? composerStarts = draftRows == 0 ? null : new int[draftRows];
@@ -250,12 +308,25 @@ internal sealed class TerminalLayout
         }
         if (composerBottomRows != 0 && row < rows.Length)
             rows[row++] = new(ComposerBottom(columns, composerHint), Ink.Status);
+
+        MouseZone[]? sidebarTabZones = null;
+        var sidebarMaxScroll = 0;
+        var sidebarTabRow = -1;
+        if (sidebarWidth > 0 && view.SidePanel is { } sidePanel)
+        {
+            var sidebarRows = FuiSidePanelCatalog.Paint(sidePanel, sidebarWidth, height, out sidebarTabZones, out sidebarMaxScroll);
+            rows = FuiSidePanelCatalog.ComposeLeftSidebar(sidebarRows, rows, sidebarWidth, totalColumns, sidePanel.Focused);
+            sidebarTabRow = 0;
+        }
+
         var (allowStart, allowEnd) = canApprove ? TextRange(approvalAction, "F2 允许") : (-1, -1);
         var (rejectStart, rejectEnd) = TextRange(approvalAction, "F3 拒绝");
-        return new(width, rows, cursorRow, Math.Min(width - 1, promptWidth + caretCell), bodyRows, maxScroll, pickerRows, canApprove,
+        return new(width, rows, cursorRow, Math.Min(width - 1, chatOffsetX + promptWidth + caretCell), transcriptRows, maxScroll, pickerRows, canApprove,
             new MouseRegions(pickerTop, pickerStart, pickerVisible, pickerColumns, approvalRow,
                 allowStart, allowEnd, rejectStart, rejectEnd, composerTop, draftRows, promptWidth,
-                composerLines, composerStarts, statusRow, statusZones, toolRows.ToArray()));
+                composerLines, composerStarts, statusRow, statusZones, toolRows.ToArray(),
+                pinnedPromptRow, pinnedPromptScroll, jumpLatestRow, jumpLatestStart, jumpLatestEnd,
+                pickerLeftColumn, sidebarWidth, sidebarTabRow, sidebarTabZones, sidebarMaxScroll, chatOffsetX));
     }
 
     private static (int Start, int Visible) PickerWindow(FuiOverlay overlay, int panelRows, int columns)
@@ -318,14 +389,16 @@ internal sealed class TerminalLayout
 
         var project = ProjectLabel(view.Project);
         var model = TerminalText.SingleLine(view.Model);
+        var title = string.IsNullOrWhiteSpace(view.SessionTitle) ? "" : TerminalText.SingleLine(view.SessionTitle);
         var session = SessionLabel(view.Session);
         var modelText = columns >= 28 && model.Length != 0 ? "⬢ " + model : "";
+        var titleText = columns >= 52 && title.Length != 0 ? " · " + TerminalText.Clip(title, Math.Max(8, columns / 4)) : "";
         var sessionText = columns >= 72 && session.Length != 0 ? "  #" + session : "";
         var reserved = TerminalText.Width(brand) + TerminalText.Width(modelText) +
-            TerminalText.Width(sessionText) + (modelText.Length == 0 ? 2 : 4);
+            TerminalText.Width(titleText) + TerminalText.Width(sessionText) + (modelText.Length == 0 ? 2 : 4);
         var pathLimit = Math.Max(1, columns - reserved);
         var path = TerminalText.Clip(project, pathLimit, tail: true);
-        var left = brand + "  ▸ " + path + sessionText;
+        var left = brand + "  ▸ " + path + titleText + sessionText;
         var fill = Math.Max(1, columns - TerminalText.Width(left) - TerminalText.Width(modelText));
         var text = left + new string(' ', fill) + modelText;
         var spans = new List<StyledSpan>
@@ -334,10 +407,54 @@ internal sealed class TerminalLayout
             new("  ▸ ", Ink.Quiet),
             new(path, Ink.Info)
         };
+        if (titleText.Length != 0) spans.Add(new(titleText, Ink.Header));
         if (sessionText.Length != 0) spans.Add(new(sessionText, Ink.Quiet));
         spans.Add(new(new string(' ', fill), Ink.Quiet));
         if (modelText.Length != 0) spans.Add(new(modelText, Ink.Assistant));
         return new(TerminalText.Clip(text, columns), Ink.Header, Spans: FitSpans(spans, columns));
+    }
+
+    private static ScreenRow PinnedPromptBar(string promptText, int columns)
+    {
+        if (columns <= 0) return new("");
+        var preview = TerminalText.SingleLine(promptText).Trim();
+        if (preview.Length == 0) preview = "(上一条提问)";
+        const string prefix = "❯ ";
+        var hint = columns >= 46 ? "  ↑ 点击跳转" : "";
+        var budget = Math.Max(1, columns - TerminalText.Width(prefix) - TerminalText.Width(hint));
+        var shown = TerminalText.Clip(preview, budget);
+        var fill = Math.Max(0, columns - TerminalText.Width(prefix) - TerminalText.Width(shown) - TerminalText.Width(hint));
+        var spans = new List<StyledSpan>
+        {
+            new(prefix, Ink.User),
+            new(shown, Ink.Info)
+        };
+        if (fill > 0) spans.Add(new(new string(' ', fill), Ink.Quiet));
+        if (hint.Length > 0) spans.Add(new(hint, Ink.Quiet));
+        var full = string.Concat(spans.Select(s => s.Text));
+        return new(TerminalText.Clip(full, columns), Ink.User, Spans: FitSpans(spans, columns));
+    }
+
+    private static ScreenRow JumpLatestBar(int unseenLines, int columns, out int startCol, out int endCol)
+    {
+        startCol = -1;
+        endCol = -1;
+        if (columns <= 0) return new("");
+        var pill = unseenLines > 0
+            ? $" ↓ 回到最新 · {unseenLines} 条新内容 "
+            : " ↓ 回到最新 ";
+        var clipped = TerminalText.Clip(pill, columns);
+        var pillWidth = TerminalText.Width(clipped);
+        var leftPad = Math.Max(0, (columns - pillWidth) / 2);
+        startCol = leftPad;
+        endCol = leftPad + pillWidth;
+        var spans = new List<StyledSpan>();
+        if (leftPad > 0) spans.Add(new(new string(' ', leftPad), Ink.Quiet));
+        spans.Add(new(clipped, Ink.Selection));
+        var rightPad = Math.Max(0, columns - endCol);
+        if (rightPad > 0) spans.Add(new(new string(' ', rightPad), Ink.Quiet));
+        var full = string.Concat(spans.Select(s => s.Text));
+        return new(TerminalText.Clip(full, columns), Ink.Selection, Spans: FitSpans(spans, columns));
     }
 
     private static ScreenRow StatusRow(TuiView view, string segments, int scroll, int columns, string shape,
@@ -932,6 +1049,7 @@ internal sealed class TerminalLayout
         internal int RowCount => _hidden ? 0 : _rows.Count;
         internal int ContentRowOffset => _spaced ? 1 : 0;
         internal string Kind => _kind;
+        internal string SourceText => _line?.Text ?? "";
         internal int First;
 
         internal ScreenRow Visible(int index, int columns) => columns == 0 ? new("") : _rows[index];

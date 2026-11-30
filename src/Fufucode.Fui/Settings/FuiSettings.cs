@@ -98,6 +98,11 @@ internal sealed record FuiSettings
     public string ComposerShape { get; init; } = "box";
     public bool ShowWelcome { get; init; } = true;
     public string EnterScheme { get; init; } = FuiEnterProfiles.IdleSendId;
+    public bool SidePanelOpen { get; init; }
+    public string SidePanelId { get; init; } = "info";
+    public double SidePanelRatio { get; init; } = FuiSidePanelCatalog.DefaultRatio;
+    public bool AutoTitle { get; init; } = true;
+    public string TitleModel { get; init; } = "";
     public IReadOnlyDictionary<string, string> Keybindings { get; init; } = FuiKeyBindingCatalog.DefaultBindings;
 
     internal static FuiSettings Default { get; } = new();
@@ -291,6 +296,11 @@ internal sealed class FuiSettingsStore
             ComposerShape = composerShape,
             ShowWelcome = ReadBool(root, "showWelcome", true),
             EnterScheme = enterScheme,
+            SidePanelOpen = ReadBool(root, "sidePanelOpen", false),
+            SidePanelId = FuiSidePanelCatalog.NormalizeId(ReadString(root, "sidePanelId", "info")),
+            SidePanelRatio = ReadDouble(root, "sidePanelRatio", FuiSidePanelCatalog.DefaultRatio),
+            AutoTitle = ReadBool(root, "autoTitle", true),
+            TitleModel = ReadString(root, "titleModel", ""),
             Keybindings = normalizedKeys
         });
     }
@@ -326,6 +336,10 @@ internal sealed class FuiSettingsStore
         {
             Version = FuiSettings.CurrentVersion,
             StatusSegments = segments,
+            SidePanelId = FuiSidePanelCatalog.NormalizeId(settings.SidePanelId),
+            SidePanelRatio = Math.Clamp(double.IsFinite(settings.SidePanelRatio) ? settings.SidePanelRatio : FuiSidePanelCatalog.DefaultRatio,
+                FuiSidePanelCatalog.MinRatio, FuiSidePanelCatalog.MaxRatio),
+            TitleModel = (settings.TitleModel ?? "").Trim(),
             Keybindings = keys
         };
     }
@@ -353,6 +367,12 @@ internal sealed class FuiSettingsStore
             writer.WriteString("composerShape", settings.ComposerShape);
             writer.WriteBoolean("showWelcome", settings.ShowWelcome);
             writer.WriteString("enterScheme", settings.EnterScheme);
+            writer.WriteBoolean("sidePanelOpen", settings.SidePanelOpen);
+            writer.WriteString("sidePanelId", settings.SidePanelId);
+            writer.WriteNumber("sidePanelRatio", Math.Round(settings.SidePanelRatio, 3));
+            writer.WriteBoolean("autoTitle", settings.AutoTitle);
+            if (!string.IsNullOrWhiteSpace(settings.TitleModel))
+                writer.WriteString("titleModel", settings.TitleModel);
             writer.WriteStartObject("keybindings");
             foreach (var action in FuiKeyBindingCatalog.All)
             {
@@ -405,6 +425,14 @@ internal sealed class FuiSettingsStore
         if (!root.TryGetProperty(name, out var value)) return fallback;
         if (value.ValueKind != JsonValueKind.Number || !value.TryGetInt32(out var number))
             throw new InvalidDataException($"{name} 必须是整数。");
+        return number;
+    }
+
+    private static double ReadDouble(JsonElement root, string name, double fallback)
+    {
+        if (!root.TryGetProperty(name, out var value)) return fallback;
+        if (value.ValueKind != JsonValueKind.Number || !value.TryGetDouble(out var number) || !double.IsFinite(number))
+            throw new InvalidDataException($"{name} 必须是数字。");
         return number;
     }
 

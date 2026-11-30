@@ -50,6 +50,8 @@ try
     Console.WriteLine("PASS catalog workbench: context facts, runtime sources, filters, MCP empty state and read-only jobs");
     await OmpInputTests.RunAsync();
     Console.WriteLine("PASS OMP input: paste atoms, history sqlite, extractor security, partial queue retry, dequeue and shell boundaries");
+    NavigationPanelTests.Run();
+    Console.WriteLine("PASS navigation & panel: pinned prompt jump, jump-latest pill, ? help modal, Ctrl+L left sidebar and /panel");
     return 0;
 }
 catch (Exception e) { Console.Error.WriteLine(e); return 1; }

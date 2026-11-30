@@ -17,6 +17,7 @@ internal sealed partial class TuiController
     {
         _lines.Add(new(kind, text, tool, images));
         _lineSources.Add(source);
+        NoteTranscriptAppended(kind);
         _transcriptGeneration++;
         Dirty = true;
     }

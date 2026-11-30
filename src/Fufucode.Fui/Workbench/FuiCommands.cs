@@ -10,6 +10,7 @@ internal static class FuiCommands
     public static readonly FuiCommand[] All =
     [
         new("commands", "命令面板", "导航"), new("help", "按键与命令", "导航"),
+        new("panel", "左侧栏面板", "导航", Argument: "[toggle|focus|zoom|名称]"),
         new("settings", "设置中心", "设置", Argument: "[关键词]"),
         new("theme", "主题", "设置"), new("terminal", "终端能力", "设置"),
         new("doctor", "诊断", "设置"), new("keys", "按键绑定", "设置"),

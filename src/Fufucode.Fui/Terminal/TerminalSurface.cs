@@ -85,6 +85,9 @@ internal sealed class TerminalSurface : IDisposable
     public int MaxScroll => _previous?.MaxScroll ?? 0;
     public int PickerRows => _previous?.PickerRows ?? 0;
     public bool CanApprove => _previous?.CanApprove == true;
+    public int SidebarWidth => _previous?.Mouse?.SidebarWidth ?? 0;
+    public int SidebarMaxScroll => _previous?.Mouse?.SidebarMaxScroll ?? 0;
+    public int TerminalColumns => Math.Max(1, Console.WindowWidth);
     public int ScrollToLine(int transcriptIndex) => _layout.ScrollToLine(transcriptIndex);
     public bool SizeChanged => _previous is null || _paintedCell != _graphics.Cell || (Math.Max(1, Console.WindowWidth), Math.Max(1, Console.WindowHeight)) !=
         (_previous.Width, _previous.Rows.Length);

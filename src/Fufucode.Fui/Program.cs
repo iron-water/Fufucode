@@ -45,10 +45,12 @@ internal static class Program
                     if (controller.Dirty || controller.NeedsAnimation || surface.SizeChanged)
                     {
                         surface.Draw(controller.View());
+                        controller.UpdateLayoutMetrics(surface.TerminalColumns, surface.SidebarWidth, surface.SidebarMaxScroll);
                         if (controller.TakeScrollTarget() is { } target)
                         {
                             controller.ScrollTo(surface.ScrollToLine(target));
                             surface.Draw(controller.View());
+                            controller.UpdateLayoutMetrics(surface.TerminalColumns, surface.SidebarWidth, surface.SidebarMaxScroll);
                         }
                         controller.Painted(surface.MaxScroll, surface.CanApprove);
                     }

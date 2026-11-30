@@ -212,6 +212,17 @@ internal sealed partial class TuiController
             case "large-paste":
                 ApplyLargePasteChoice(choice.Value);
                 return;
+            case "panel":
+                OpenSidePanel(choice.Value, focus: true);
+                return;
+            case "help":
+                if (FuiCommands.Get(choice.Value) is { } helpCmd)
+                {
+                    var insert = "/" + helpCmd.Id + (helpCmd.Argument.Length > 0 ? " " : "");
+                    _composer.Replace(insert, insert.Length);
+                    RefreshCompletionAfterEdit();
+                }
+                return;
             case "history":
                 if (_composer.FindHistoryDraft(choice.Value) is { } draft) _composer.ImportDraft(draft);
                 else _composer.Replace(choice.Value);
