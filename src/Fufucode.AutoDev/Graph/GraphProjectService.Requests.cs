@@ -154,7 +154,8 @@ public sealed partial class GraphProjectService
         """ + "\n" + Serialize(organization.Messages.Where(m => m.IsOpenRequest && batch.Contains(m.Id)).Select(m =>
         {
             var ticket = tickets.Single(t => t.Id == m.Content.BlocksTicketId);
-            return new { messageId = m.Id, m.Content.Text, ticketId = ticket.Id, ticket.Title, ticket.Goal, ticket.Acceptance };
+            return new { messageId = m.Id, m.Content.Text, m.Content.References, m.Content.CompletionTicketId,
+                ticketId = ticket.Id, ticket.Title, ticket.Goal, ticket.Acceptance };
         }));
 
     private static string BuildRequestContinuation(GraphOrganizationSnapshot organization, string ticketId)
@@ -164,7 +165,8 @@ public sealed partial class GraphProjectService
         if (answer is null) return "";
         var responder = organization.Messages.LastOrDefault(m => m.Content.InReplyTo == answer.Id);
         return "Persisted answer for this ticket (correspondence, not host verification): " +
-            Serialize(new { answer.Id, Question = answer.Content.Text, Answer = answer.Resolution, AnsweredBy = responder?.SenderId });
+            Serialize(new { answer.Id, Question = answer.Content.Text, Answer = answer.Resolution,
+                References = answer.ResolutionReferences, AnsweredBy = responder?.SenderId });
     }
 
     private static bool IsLeadLaneBusy(RebirthTicket ticket, IReadOnlyList<RebirthTicket> tickets, bool queuedAnswersMayStart) => ticket.Route switch

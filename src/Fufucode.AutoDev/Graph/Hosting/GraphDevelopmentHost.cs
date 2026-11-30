@@ -371,6 +371,9 @@ public sealed class GraphDevelopmentHost
             if (state.AcceptanceDigest != result.Contract.AcceptanceDigest || state.CandidateCommit != result.Manifest.CandidateCommit ||
                 state.PreparedCommit != transaction.PreparedCommit)
                 throw new InvalidOperationException("Host integration binding changed.");
+            var changed = await ManagedDevelopmentWorkspace.Git(transaction.RepositoryPath,
+                ["diff", "--name-only", "-z", "--no-renames", transaction.BaseCommit, transaction.PreparedCommit!, "--"],
+                ct, allowFailure: true);
             graph.RequireDeliveryAuthorization(result.Original.TicketId);
             transaction = await ManagedGitIntegration.CommitAsync(transaction, transaction.PreparedCommit!, true, ct,
                 () => { graph.RequireDeliveryAuthorization(result.Original.TicketId); return VerifyIntegratedCurrent(result); });
@@ -380,7 +383,7 @@ public sealed class GraphDevelopmentHost
             if (!HasDatabaseVersion(state, transaction))
                 graph.RecordIntegratedVersion(result.Original.TicketId, result.Original.RunId,
                     result.Manifest.BaseHead, result.Manifest.CandidateCommit!, transaction.PreparedCommit!, transaction.JournalPath,
-                    result.Receipt.ContractHash);
+                    result.Receipt.ContractHash, changed.Code == 0 ? changed.Text.Split('\0', StringSplitOptions.RemoveEmptyEntries) : null);
             // A crash between Git and DB is deliberately recoverable but not falsely atomic.
             await SaveState(state with { Status = "DatabaseRecorded" });
             ct.ThrowIfCancellationRequested();

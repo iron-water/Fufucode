@@ -27,12 +27,16 @@ internal static class CliGraphCommands
           goal-evidence <ticket-id>               Inspect delegated child evidence and verified versions
           verify-goal <ticket-id> <file.json>     Check the current integrated version for the parent goal
           accept <ticket-id> <evidence-ref>       Explicitly accept reviewed evidence
+          send <file.json>                       Send a Notify or Request with optional Graph references
+          reference <kind> <id>                  Read an Entry, Run, Patch or VerificationReceipt
+          resolve-request <file.json>            Resolve a Request with optional Graph references
           cancel-request <message-id> <reason>    Release a blocked ticket for explicit replanning
           veto|lift-veto|reconcile <ticket-id> <reason>
 
         --model ID sets the project model on run or advance. --thinking and --max-iterations apply to this invocation.
         options JSON includes adaptation limits and the model allowlist for responsibility rebinds.
         gates accepts { "expectedVersion": 0, "policy": { "wakeLimit": 2 }, "reason": "..." }.
+        send and resolve-request accept an optional commandId for retrying the same operation. Include revision with a retryable send.
         FILE is a JSON array of approved { "executable": "/absolute/path", "arguments": ["..."] } checks.
         verify-goal uses one explicitly approved { "executable", "arguments", "coveredCriteria" } check.
         Headless delivery integrates internally. Publishing requires separate authorization.
@@ -44,6 +48,10 @@ internal static class CliGraphCommands
     private sealed record GoalCheck(string Executable, string[] Arguments, string[] CoveredCriteria);
     private sealed record GateChange(long ExpectedVersion, JsonElement Policy, string Reason);
     private sealed record ReorganizationChange(long ExpectedVersion, GraphReorganizationPlan Plan, string Reason);
+    private sealed record RequestResolution(string MessageId, string Status, string Reason, GraphReference[]? References, string? CommandId);
+    private sealed record MessageInput(string RecipientId, bool HumanRecipient, string Kind, string Text, string? TicketId, string? ModuleId,
+        long? Revision, string? Communication, GraphMessageAddress? Address, GraphHumanDecision? HumanDecision,
+        string? CompletionTicketId, GraphReference[]? References, string? CommandId);
 
     internal static async Task<int> RunAsync(CliOptions cli, TextWriter output, CancellationToken token)
     {
@@ -203,6 +211,28 @@ internal static class CliGraphCommands
             case ["accept", var ticket, var evidence]:
                 graph.AcceptTicket(ticket, evidence);
                 break;
+            case ["send", var file]:
+                var draft = await ReadAsync<MessageInput>(file, token);
+                if (draft.CommandId is not null && draft.Revision is null) throw new ArgumentException("A retryable send requires revision.");
+                var sent = graph.SendOrganizationMessage("cli-send-" + (draft.CommandId ?? Guid.NewGuid().ToString("N")), new(
+                    draft.RecipientId ?? "", draft.HumanRecipient, draft.Kind, draft.Text, draft.TicketId, draft.ModuleId,
+                    draft.Revision ?? graph.ReadSnapshot().Revision)
+                {
+                    Communication = Enum.Parse<GraphCommunicationKind>(draft.Communication ?? "Notify", ignoreCase: true),
+                    Address = draft.Address, HumanDecision = draft.HumanDecision, CompletionTicketId = draft.CompletionTicketId,
+                    References = draft.References
+                });
+                await WriteAsync(output, sent.Messages.Last());
+                return 0;
+            case ["reference", var kind, var id]:
+                await WriteAsync(output, graph.ReadMessageReference(new(Enum.Parse<GraphReferenceKind>(kind, ignoreCase: true), id)));
+                return 0;
+            case ["resolve-request", var file]:
+                var reply = await ReadAsync<RequestResolution>(file, token);
+                var resolved = graph.ResolveOrganizationRequestWithReferences("cli-resolve-" + (reply.CommandId ?? Guid.NewGuid().ToString("N")),
+                    reply.MessageId, Enum.Parse<GraphRequestStatus>(reply.Status, ignoreCase: true), reply.Reason, reply.References);
+                await WriteAsync(output, resolved.Messages.Single(message => message.Id == reply.MessageId));
+                return 0;
             case ["cancel-request", var message, var reason]:
                 await WriteAsync(output, graph.ResolveOrganizationRequest("cli-cancel-" + Guid.NewGuid().ToString("N"),
                     message, GraphRequestStatus.Cancelled, reason));

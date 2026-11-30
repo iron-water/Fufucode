@@ -89,7 +89,7 @@ public sealed partial class GraphProjectService
                 if (receipt.Json is not null)
                 {
                     var legacyHash = payload is GraphMessageDraft { Communication: GraphCommunicationKind.Notify, Address: null, InReplyTo: null,
-                        BlocksTicketId: null, HumanDecision: null } draft
+                        BlocksTicketId: null, HumanDecision: null, References: null, CompletionTicketId: null } draft
                         ? Hash(Serialize(new { payload = new { draft.RecipientId, draft.HumanRecipient, draft.Kind, draft.Text,
                             draft.TicketId, draft.ModuleId, draft.Revision }, identity })) : null;
                     if (receipt.Hash != hash && receipt.Hash != legacyHash)
@@ -281,6 +281,13 @@ public sealed partial class GraphProjectService
             if (!Enum.IsDefined(message.Communication) || message.Communication == GraphCommunicationKind.Control)
                 throw new InvalidOperationException("Control is a Kernel decision, not a message. Use IssueOrganizationControl.");
             OrganizationScope(null, message.TicketId, message.ModuleId);
+            if (message.CompletionTicketId is { } completion)
+            {
+                if (message.Communication != GraphCommunicationKind.Request || completion == message.BlocksTicketId)
+                    throw new InvalidOperationException("Completion must be requested for work that can finish independently of this request.");
+                OrganizationScope(null, Required(completion, nameof(message.CompletionTicketId)), null);
+            }
+            ValidateMessageReferences(message.References);
             var addressed = RouteHumanAttention(state, message, hostIdentity);
             var recipients = ResolveMessageRecipients(state, addressed, validate: true);
             var fallback = addressed is { Communication: GraphCommunicationKind.Request, Address: not null, BlocksTicketId: null } &&
@@ -296,7 +303,8 @@ public sealed partial class GraphProjectService
                 RequestStatus = addressed.Communication == GraphCommunicationKind.Request ? GraphRequestStatus.Open : null,
                 BlockingRunId = addressed.BlocksTicketId is null ? null : hostIdentity!.RunId,
                 RoutedForLeadTriage = !addressed.HumanRecipient && message.HumanRecipient,
-                FallbackRecipientId = fallback
+                FallbackRecipientId = fallback,
+                SentUtc = Now()
             };
             return state with { Messages = [..state.Messages, item] };
         });
@@ -349,19 +357,24 @@ public sealed partial class GraphProjectService
     }
 
     public GraphOrganizationSnapshot ResolveOrganizationRequest(string commandId, string messageId, GraphRequestStatus status,
-        string reason, GraphExecutionIdentity? hostIdentity = null)
+        string reason, GraphExecutionIdentity? hostIdentity = null) =>
+        ResolveOrganizationRequestWithReferences(commandId, messageId, status, reason, null, hostIdentity);
+
+    internal GraphOrganizationSnapshot ResolveOrganizationRequestWithReferences(string commandId, string messageId, GraphRequestStatus status,
+        string reason, GraphReference[]? references, GraphExecutionIdentity? hostIdentity = null)
     {
         var blocking = false;
-        return OrganizationChange(commandId, new { messageId, status, reason }, hostIdentity, (state, actor) =>
+        object payload = references is null ? new { messageId, status, reason } : new { messageId, status, reason, references };
+        return OrganizationChange(commandId, payload, hostIdentity, (state, actor) =>
         {
             var message = state.Messages.Single(m => m.Id == messageId);
             blocking = message.BlockingRunId is not null;
-            return ResolveOrganizationRequestCore(state, message, actor, hostIdentity, status, reason);
+            return ResolveOrganizationRequestCore(state, message, actor, hostIdentity, status, reason, references);
         }, wakeQueue: () => blocking);
     }
 
     private GraphOrganizationSnapshot ResolveOrganizationRequestCore(GraphOrganizationSnapshot state, GraphOrganizationMessage message,
-        string actor, GraphExecutionIdentity? identity, GraphRequestStatus status, string reason)
+        string actor, GraphExecutionIdentity? identity, GraphRequestStatus status, string reason, GraphReference[]? references = null)
     {
         if (message.Content.Communication != GraphCommunicationKind.Request ||
             message.RequestStatus is not (null or GraphRequestStatus.Open) ||
@@ -371,6 +384,11 @@ public sealed partial class GraphProjectService
             message.Content.HumanRecipient == (identity is null && actor == "human") && ResolveMessageRecipients(state, message).Contains(actor);
         if (identity?.RequestBatch is { } batch && !batch.Contains(message.Id))
             throw new InvalidOperationException("This request is outside the host-assigned answer batch.");
+        if (message.BlockingRunId is not null && actor is ("human" or "host") && status == GraphRequestStatus.Cancelled)
+            authorized = true;
+        if (!authorized) throw new InvalidOperationException("Only the recipient resolves/declines; only the sender cancels.");
+        Required(reason, nameof(reason));
+        ValidateMessageReferences(references, status == GraphRequestStatus.Resolved ? message.Content.CompletionTicketId : null);
         if (message.BlockingRunId is { } runId)
         {
             var context = Current;
@@ -378,33 +396,29 @@ public sealed partial class GraphProjectService
             if (identity is not null && status != GraphRequestStatus.Cancelled && reason.Length > limit)
                 throw new ArgumentException($"A blocking request answer is limited to {limit} characters.");
             var ticket = Ticket(context, message.Content.BlocksTicketId!);
-            if (actor is "human" or "host" && status == GraphRequestStatus.Cancelled) authorized = true;
-            if (authorized)
-            {
-                if (status != GraphRequestStatus.Cancelled &&
-                    (ticket.Status != RebirthTicketStatus.WaitingDependency || BlockingRecipient(state, message.Content, ticket.Id)?.Id != actor ||
-                        IsMandateInvalidated(context, _connection!, _transaction!, ticket.Id) ||
-                        identity is null || !IsRunAuthorized(context.Path, identity.TicketId, identity.RunId)))
-                    throw new InvalidOperationException("The blocking request has no authorized answer at this checkpoint.");
-                if (ticket.Status == RebirthTicketStatus.WaitingDependency)
-                    context.Kernel.ReleaseRequestDependency(CommandId(), runId, status == GraphRequestStatus.Resolved, Now());
-                else if (status == GraphRequestStatus.Cancelled && ticket.Status == RebirthTicketStatus.Active && actor == "human")
-                    throw new InvalidOperationException("Stop the live requesting run before cancelling its dependency.");
-            }
+            if (status != GraphRequestStatus.Cancelled &&
+                (ticket.Status != RebirthTicketStatus.WaitingDependency || BlockingRecipient(state, message.Content, ticket.Id)?.Id != actor ||
+                    IsMandateInvalidated(context, _connection!, _transaction!, ticket.Id) ||
+                    identity is null || !IsRunAuthorized(context.Path, identity.TicketId, identity.RunId)))
+                throw new InvalidOperationException("The blocking request has no authorized answer at this checkpoint.");
+            if (ticket.Status == RebirthTicketStatus.WaitingDependency)
+                context.Kernel.ReleaseRequestDependency(CommandId(), runId, status == GraphRequestStatus.Resolved, Now());
+            else if (status == GraphRequestStatus.Cancelled && ticket.Status == RebirthTicketStatus.Active && actor == "human")
+                throw new InvalidOperationException("Stop the live requesting run before cancelling its dependency.");
         }
-        if (!authorized) throw new InvalidOperationException("Only the recipient resolves/declines; only the sender cancels.");
-        Required(reason, nameof(reason));
+        var closed = Now();
         var messages = state.Messages.Select(m => m.Id == message.Id ? m with
         {
-            RequestStatus = status, Resolution = reason,
+            RequestStatus = status, Resolution = reason, ResolutionReferences = references, ClosedUtc = closed,
             Status = status == GraphRequestStatus.Resolved ? GraphMessageStatus.Applied : GraphMessageStatus.Rejected
         } : m).ToArray();
         if (actor != message.EffectiveSenderId && status != GraphRequestStatus.Cancelled)
         {
             var recipient = message.EffectiveSenderId == "host" ? "project-lead" : message.EffectiveSenderId;
             var reply = new GraphMessageDraft(recipient, recipient == "human", "reply", reason, message.Content.TicketId, message.Content.ModuleId,
-                Revision(Current, _connection!, _transaction!)) { InReplyTo = message.Id };
-            messages = [..messages, new GraphOrganizationMessage(checked(messages.Max(m => m.Sequence) + 1), Id("message"), actor, reply, GraphMessageStatus.Received, null)];
+                Revision(Current, _connection!, _transaction!)) { InReplyTo = message.Id, References = references };
+            messages = [..messages, new GraphOrganizationMessage(checked(messages.Max(m => m.Sequence) + 1), Id("message"), actor, reply, GraphMessageStatus.Received, null)
+                { SentUtc = closed }];
         }
         return state with { Messages = messages };
     }

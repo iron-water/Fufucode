@@ -154,7 +154,7 @@ public sealed partial class GraphProjectService
     }
 
     public void RecordIntegratedVersion(string ticketId, string runId, string baseCommit,
-        string candidateCommit, string integrationCommit, string journalPath, string verificationHash)
+        string candidateCommit, string integrationCommit, string journalPath, string verificationHash, string[]? changedFiles = null)
     {
         lock (_gate)
         {
@@ -162,7 +162,7 @@ public sealed partial class GraphProjectService
             Change(Current, "Recorded host integration version", (c, tx) =>
             {
                 Entry(Current, c, tx, ticketId, null, "integration-version", Serialize(new
-                { ticketId, runId, baseCommit, candidateCommit, integrationCommit, journalPath, verificationHash }), integrationCommit, "host");
+                { ticketId, runId, baseCommit, candidateCommit, integrationCommit, journalPath, verificationHash, changedFiles }), integrationCommit, "host");
                 return true;
             });
         }

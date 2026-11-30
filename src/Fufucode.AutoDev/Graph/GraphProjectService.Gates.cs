@@ -117,6 +117,7 @@ public sealed partial class GraphProjectService
         if (policy.Supervision is { } level && !Enum.IsDefined(level) ||
             policy.FailureAction is { } action && !Enum.IsDefined(action) ||
             !Enum.IsDefined(policy.FailureMatch) || !Enum.IsDefined(policy.Verification) || !Enum.IsDefined(policy.HumanAttention) ||
+            !Enum.IsDefined(policy.RequestCompletion) ||
             (policy.HostVerificationOn & ~VerificationRisks) != 0 ||
             (policy.ProjectWakeEvents & ~ProjectWakeSignals) != 0 || (policy.ScopeWakeEvents & ~ScopeWakeSignals) != 0 ||
             policy.FailureThreshold is < 1 || policy.ProjectWakeThreshold < 1 || policy.ScopeWakeThreshold < 1 || policy.WakeLimit is < 0 ||

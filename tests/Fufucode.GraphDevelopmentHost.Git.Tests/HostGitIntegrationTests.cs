@@ -125,11 +125,21 @@ Check((await Host(basic).RecoverIntegrationAsync(ready.Transaction.JournalPath))
 await Reject(() => Host(basic).PublishIntegratedAsync(ready.Transaction.JournalPath, baseline), "historical publication receipt cannot authorize retry");
 var quickGit = new GraphValidationSpec(OperatingSystem.IsWindows() ? "C:/Program Files/Git/cmd/git.exe" : "/usr/bin/git", ["--version"], TimeSpan.FromSeconds(10));
 var stalePrepared = await ManagedGitIntegration.PrepareAsync(first.Workspace, Path.Combine(basic.Layout.Root, "auto-dev", "integration"));
-var next = await Candidate(basic, "downstream delivery", integratedHead, "Extra.cs", "public static class Extra { }\n");
+var next = await Candidate(basic, "downstream delivery", integratedHead, "Other.cs", "public static class Other { public static int Value() => 3; }\n");
 var nextHost = Host(basic); var nextReady = await Prepare(basic, nextHost, next, quickGit);
 await nextHost.CompleteInternalWorkAsync(nextReady.Validation, ["verified"], "active_goal", "fixture downstream");
 await recoveryHost.CompleteInternalWorkAsync(final, ["verified"], "active_goal", "idempotent ancestor recovery");
 Check(await ManagedGitIntegration.GetIntegratedCommitAsync(basic.Repo) == nextReady.Transaction.PreparedCommit, "recovered old delivery never rewinds a later integrated descendant");
+using (var metrics = JsonDocument.Parse(JsonSerializer.Serialize(GraphExecutionMetrics.Read(basic.Graph.ReadSnapshot()))))
+{
+    var files = metrics.RootElement.GetProperty("integratedFileCoupling");
+    var pair = files.GetProperty("byResponsibilityPair").EnumerateArray().Single();
+    var owners = new[] { pair.GetProperty("First").GetString(), pair.GetProperty("Second").GetString() };
+    Check(files.GetProperty("measuredIntegrations").GetInt32() == 2 &&
+        owners.Contains("executor:" + first.Ticket) && owners.Contains("executor:" + next.Ticket) &&
+        pair.GetProperty("sharedFiles").EnumerateArray().Single().GetString() == "Other.cs",
+        "host measures the same integrated file changed by two distinct responsibilities");
+}
 await Reject(() => ManagedGitIntegration.CommitAsync(stalePrepared, stalePrepared.PreparedCommit!, true), "genuinely stale uncommitted preparation rejects integrated-ref drift");
 Check((await nextHost.RecoverIntegrationsAsync()).Any(r => r.Disposition == "UnboundGitJournalRequiresDecision"), "unbound legacy Git journal is surfaced rather than silently skipped");
 basic.Graph.Dispose(); // Simulate an actual process owner restart, not a concurrent second writer.
@@ -252,6 +262,41 @@ using (var automatic = await NewFixture("automatic-delivery"))
         (await Git(automatic.Repo, "show", "refs/heads/autodev/integrated:Other.cs")).Contains("=> 3;"), "one run produced the verified change on the integration branch");
     Check(await ManagedGitIntegration.GetIntegratedCommitAsync(automatic.Repo) is not null && await Git(automatic.Repo, "rev-parse", "HEAD") == automaticBase,
         "automatic internal delivery preserves user main without publication authorization");
+
+    var graph = automatic.Graph;
+    var snapshot = graph.ReadSnapshot();
+    var work = snapshot.Tickets.Single();
+    var runReference = new GraphReference(GraphReferenceKind.Run, snapshot.Runs.Single().Id);
+    var patchReference = new GraphReference(GraphReferenceKind.Patch, snapshot.Entries.Single(entry => entry.Kind == "integration-version").Id);
+    var receiptEntry = snapshot.Entries.Single(entry => entry.Kind == "host-verification");
+    var receiptReference = new GraphReference(GraphReferenceKind.VerificationReceipt, receiptEntry.Id);
+    GraphOrganizationMessage Request(string commandId) => graph.SendOrganizationMessage(commandId,
+        new("human", true, "completion", "Confirm current work completion", work.Id, null, graph.ReadSnapshot().Revision)
+        { Communication = GraphCommunicationKind.Request, CompletionTicketId = work.Id, References = [patchReference] }).Messages.Last();
+    GraphOrganizationSnapshot Resolve(string commandId, GraphOrganizationMessage request, params GraphReference[] references) =>
+        graph.ResolveOrganizationRequestWithReferences(commandId, request.Id, GraphRequestStatus.Resolved, "Verified work", references);
+    var strict = Request("ask-strict-completion");
+    await Reject(() => Task.Run(() => Resolve("missing-reference", strict)), "completion cannot be confirmed without a reference");
+    await Reject(() => Task.Run(() => Resolve("fake-receipt", strict, runReference with { Kind = GraphReferenceKind.VerificationReceipt })),
+        "run ID cannot impersonate a verification receipt");
+    await Reject(() => Task.Run(() => Resolve("strict-run-only", strict, runReference, patchReference)),
+        "strict completion rejects a completed run and integrated patch without host verification");
+    Check(graph.ReadMessageReference(patchReference).Entry?.Reference == await ManagedGitIntegration.GetIntegratedCommitAsync(automatic.Repo) &&
+        graph.ReadMessageReference(receiptReference).Entry?.Id == receiptEntry.Id, "typed references retrieve the linked patch and receipt");
+    var result = Resolve("strict-reply", strict, receiptReference);
+    Check(result.Messages.Single(item => item.Id == strict.Id).ResolutionReferences!.SequenceEqual([receiptReference]) &&
+        graph.ReadSnapshot(snapshot.Revision).Organization!.Messages.All(item => item.Id != strict.Id) &&
+        Resolve("strict-reply", strict, receiptReference).Version == result.Version,
+        "resolved references persist and replay idempotently without rewriting earlier revisions");
+
+    var unverifiedSource = Request("ask-after-receipt-mutation");
+    await File.AppendAllTextAsync(receiptEntry.Reference!, "tampered");
+    await Reject(() => Task.Run(() => Resolve("mutated-receipt", unverifiedSource, receiptReference)),
+        "host receipt with a changed fingerprint does not confirm work completion");
+    using var policy = JsonDocument.Parse("""{"requestCompletion":"AcceptedWork"}""");
+    graph.ConfigureGates(graph.ReadOrganizationSnapshot().Version, policy.RootElement, "Allow accepted work with the current completed run.");
+    Check(Resolve("relaxed-reply", unverifiedSource, runReference).Messages.Single(item => item.Id == unverifiedSource.Id)
+        .ResolutionReferences!.SequenceEqual([runReference]), "live gate change applies to an already open completion request");
 }
 using (var vetoDuringValidation = await NewFixture("validation-veto"))
 {

@@ -43,6 +43,11 @@ public enum GraphControlKind { Veto, Stop }
 [JsonConverter(typeof(JsonStringEnumConverter<GraphHumanDecision>))]
 public enum GraphHumanDecision { Goal, Direction, HighRiskAuthorization, FinalAcceptance }
 
+[JsonConverter(typeof(JsonStringEnumConverter<GraphReferenceKind>))]
+public enum GraphReferenceKind { Entry, Run, Patch, VerificationReceipt }
+
+public sealed record GraphReference(GraphReferenceKind Kind, string Id);
+
 public sealed record GraphMessageAddress(string? TicketId = null, string? ModuleId = null, GraphExecutionRole? Role = null);
 public sealed record GraphMessageDraft(string RecipientId, bool HumanRecipient, string Kind, string Text, string? TicketId, string? ModuleId, long Revision)
 {
@@ -55,6 +60,10 @@ public sealed record GraphMessageDraft(string RecipientId, bool HumanRecipient, 
     public string? BlocksTicketId { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public GraphHumanDecision? HumanDecision { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public GraphReference[]? References { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? CompletionTicketId { get; init; }
 }
 public sealed record GraphOrganizationMessage(long Sequence, string Id, string SenderId, GraphMessageDraft Content, GraphMessageStatus Status, string? Resolution)
 {
@@ -67,6 +76,12 @@ public sealed record GraphOrganizationMessage(long Sequence, string Id, string S
     public bool RoutedForLeadTriage { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? FallbackRecipientId { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public GraphReference[]? ResolutionReferences { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? SentUtc { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? ClosedUtc { get; init; }
     [JsonIgnore]
     public string EffectiveSenderId => ResponsibleSenderId ?? SenderId;
     [System.Text.Json.Serialization.JsonIgnore]

@@ -24,6 +24,9 @@ public enum GraphVerificationRisk { None = 0, MultipleModules = 1, PriorFailedRu
 [JsonConverter(typeof(JsonStringEnumConverter<GraphHumanAttentionPolicy>))]
 public enum GraphHumanAttentionPolicy { ExistingRouting, LeadTriage }
 
+[JsonConverter(typeof(JsonStringEnumConverter<GraphRequestCompletionRequirement>))]
+public enum GraphRequestCompletionRequirement { HostVerifiedWork, AcceptedWork }
+
 public sealed record GraphWakeAllowance(int Limit, int WindowMinutes);
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
@@ -45,4 +48,5 @@ public sealed record GraphGatePolicy
     public GraphVerificationRisk HostVerificationOn { get; init; }
     public GraphHumanAttentionPolicy HumanAttention { get; init; }
     public bool RouteUnassignedRequests { get; init; }
+    public GraphRequestCompletionRequirement RequestCompletion { get; init; }
 }

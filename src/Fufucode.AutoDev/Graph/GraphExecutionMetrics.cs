@@ -62,20 +62,106 @@ internal static class GraphExecutionMetrics
                 runsWithoutRoute = settled.Length - withRoute.Length,
                 routedRunsWithoutTokenUsage = withRoute.Count(item => item.Receipt.Usage is null)
             },
-            communication = new
-            {
-                notifications = messages.Count(item => item.Content.Communication == GraphCommunicationKind.Notify),
-                requests = messages.Count(item => item.Content.Communication == GraphCommunicationKind.Request),
-                openRequests = messages.Count(item => item.IsOpenRequest),
-                blockingRequests = messages.Count(item => item.Content.BlocksTicketId is not null),
-                byTicket = messages.Where(item => item.Content.TicketId is not null)
-                    .GroupBy(item => item.Content.TicketId)
-                    .Select(group => new { ticketId = group.Key, messages = group.Count(),
-                        requests = group.Count(item => item.Content.Communication == GraphCommunicationKind.Request),
-                        openRequests = group.Count(item => item.IsOpenRequest) }).ToArray()
-            },
+            communication = ReadCommunication(messages),
+            integratedFileCoupling = ReadIntegratedFileCoupling(snapshot.Entries,
+                runId => receipts[runId].FirstOrDefault().ResponsibilityId),
             runsWithoutTokenUsage = settled.Length - metadata.Count(item => item.Usage is not null)
         };
+    }
+
+    private static object ReadIntegratedFileCoupling(IEnumerable<GraphEntry> entries, Func<string, string?> responsibility)
+    {
+        var ownersByPath = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        var observed = 0;
+        var missing = 0;
+        foreach (var entry in entries.Where(entry => entry is { Kind: "integration-version", Actor: "host" }))
+        {
+            using var document = JsonDocument.Parse(entry.Text);
+            var root = document.RootElement;
+            var owner = root.TryGetProperty("runId", out var run) && run.GetString() is { } runId ? responsibility(runId) : null;
+            if (owner is null || !root.TryGetProperty("changedFiles", out var files) || files.ValueKind != JsonValueKind.Array)
+            {
+                missing++;
+                continue;
+            }
+            observed++;
+            foreach (var file in files.EnumerateArray())
+            {
+                if (file.GetString() is not { Length: > 0 } path) continue;
+                if (!ownersByPath.TryGetValue(path, out var owners)) ownersByPath.Add(path, owners = new(StringComparer.Ordinal));
+                owners.Add(owner);
+            }
+        }
+        var pathsByPair = new Dictionary<(string First, string Second), List<string>>();
+        foreach (var (path, owners) in ownersByPath.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+        {
+            var sorted = owners.Order(StringComparer.Ordinal).ToArray();
+            for (var i = 0; i < sorted.Length; i++)
+                for (var j = i + 1; j < sorted.Length; j++)
+                {
+                    var pair = (sorted[i], sorted[j]);
+                    if (!pathsByPair.TryGetValue(pair, out var paths)) pathsByPair.Add(pair, paths = []);
+                    paths.Add(path);
+                }
+        }
+        return new
+        {
+            measuredIntegrations = observed,
+            integrationsWithoutPathOrResponsibility = missing,
+            byResponsibilityPair = pathsByPair.OrderBy(pair => pair.Key.First, StringComparer.Ordinal)
+                .ThenBy(pair => pair.Key.Second, StringComparer.Ordinal)
+                .Select(pair => new { pair.Key.First, pair.Key.Second, sharedFiles = pair.Value.ToArray() }).ToArray()
+        };
+    }
+
+    private static object ReadCommunication(GraphOrganizationMessage[] messages)
+    {
+        var requests = messages.Where(item => item.Content.Communication == GraphCommunicationKind.Request).ToArray();
+        var replies = messages.Where(item => item.Content.InReplyTo is not null)
+            .Join(requests, item => item.Content.InReplyTo, request => request.Id, (reply, request) => (Reply: reply, Request: request));
+        var betweenResponsibilities = replies.Where(pair =>
+                pair.Request.SenderId is not ("human" or "host") && pair.Reply.SenderId is not ("human" or "host") &&
+                pair.Reply.Content.RecipientId != pair.Reply.SenderId)
+            .GroupBy(pair => (Requester: pair.Reply.Content.RecipientId, Responder: pair.Reply.SenderId))
+            .OrderBy(group => group.Key.Requester, StringComparer.Ordinal).ThenBy(group => group.Key.Responder, StringComparer.Ordinal)
+            .Select(group => new
+            {
+                group.Key.Requester, group.Key.Responder,
+                roundTrips = group.Count(),
+                blockingRoundTrips = group.Count(pair => pair.Request.BlockingRunId is not null),
+                wait = MeasureWait(group.Select(pair => pair.Request))
+            }).ToArray();
+        return new
+        {
+            notifications = messages.Count(item => item.Content.Communication == GraphCommunicationKind.Notify),
+            requests = requests.Length,
+            openRequests = requests.Count(item => item.IsOpenRequest),
+            blockingRequests = requests.Count(item => item.Content.BlocksTicketId is not null),
+            wait = MeasureWait(requests.Where(item => !item.IsOpenRequest)),
+            byResponsibilityPair = betweenResponsibilities,
+            byTicket = messages.Where(item => item.Content.TicketId is not null)
+                .GroupBy(item => item.Content.TicketId)
+                .Select(group => new { ticketId = group.Key, messages = group.Count(),
+                    requests = group.Count(item => item.Content.Communication == GraphCommunicationKind.Request),
+                    openRequests = group.Count(item => item.IsOpenRequest) }).ToArray()
+        };
+    }
+
+    private static object MeasureWait(IEnumerable<GraphOrganizationMessage> requests)
+    {
+        var count = 0;
+        var missing = 0;
+        long total = 0;
+        foreach (var request in requests)
+        {
+            if (request.SentUtc is { } sent && request.ClosedUtc is { } closed && closed >= sent)
+            {
+                count++;
+                total += closed - sent;
+            }
+            else missing++;
+        }
+        return new { measuredRequests = count, requestsWithoutTimestamps = missing, meanMilliseconds = count == 0 ? null : (double?)total / count };
     }
 
     private static (string? RunId, string? ResponsibilityId, string? Role, string? Route, GraphModelUsage? Usage) Parse(string receipt)

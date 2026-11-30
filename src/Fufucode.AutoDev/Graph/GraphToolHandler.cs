@@ -25,6 +25,9 @@ public sealed class GraphToolHandler : IPluginToolHandler
         new(name, description, "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{" + properties + "},\"required\":[" + required + "]}", PluginCapability.AutoDevelopment);
     private const string S = "{\"type\":\"string\"}";
     private const string A = "{\"type\":\"array\",\"items\":{\"type\":\"string\"}}";
+    private const string ReferenceKind = "{\"type\":\"string\",\"enum\":[\"Entry\",\"Run\",\"Patch\",\"VerificationReceipt\"]}";
+    private const string References = "\"references\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"kind\":" +
+        ReferenceKind + ",\"id\":" + S + "},\"required\":[\"kind\",\"id\"]}}";
     private const string V = "\"expectedRevision\":{\"type\":\"integer\"}";
     public IReadOnlyList<PluginToolRegistration> Registrations { get; } =
     [
@@ -46,7 +49,8 @@ public sealed class GraphToolHandler : IPluginToolHandler
                 "limit":{"type":"integer"},"windowMinutes":{"type":"integer"}},"required":["limit","windowMinutes"],"additionalProperties":false}]}},
               "verification":{"type":"string","enum":["Evidence","LocalEvidence","HostVerified"]},
               "hostVerificationOn":{"type":"string","description":"None or comma-separated MultipleModules, PriorFailedRun, PriorUnknownRun"},
-              "humanAttention":{"type":"string","enum":["ExistingRouting","LeadTriage"]},"routeUnassignedRequests":{"type":"boolean"}
+              "humanAttention":{"type":"string","enum":["ExistingRouting","LeadTriage"]},"routeUnassignedRequests":{"type":"boolean"},
+              "requestCompletion":{"type":"string","enum":["HostVerifiedWork","AcceptedWork"]}
             }}
             """, "\"expectedVersion\",\"policy\",\"reason\""),
         Tool("graph_tune_communication", "Lead changes a scoped responsibility's communication settings. Provide just the fields to change. The topology setting governs a lead's channel: Hierarchy allows parent/child and ProjectLead, SharedLead adds peers, WorkDependency adds directly dependent tickets, Open allows any recipient. SummaryCharacters bounds literal excerpts. Reset restores communication defaults.", """
@@ -86,11 +90,12 @@ public sealed class GraphToolHandler : IPluginToolHandler
         Tool("graph_delegate", "Lead delegates one execution responsibility. Existing responsibilities are preserved. No TicketLead role exists.", "\"responsibilityId\":" + S + ",\"role\":{\"type\":\"string\",\"enum\":[\"Executor\",\"ScopeLead\",\"Verifier\"]},\"ticketId\":" + S + ",\"moduleIds\":" + A + ",\"expectedVersion\":{\"type\":\"integer\"},\"reason\":" + S, "\"responsibilityId\",\"moduleIds\",\"expectedVersion\",\"reason\""),
         Tool("graph_delegate_work", "Lead creates a scoped Executor ticket, assigns its owner and records existing prerequisites atomically. Use this for new implementation work. Read graph_organization for expectedVersion.", "\"title\":" + S + ",\"goal\":" + S + ",\"moduleIds\":" + A + ",\"acceptance\":" + A + ",\"dependsOnTicketIds\":" + A + ",\"expectedVersion\":{\"type\":\"integer\"},\"reason\":" + S, "\"title\",\"goal\",\"moduleIds\",\"acceptance\",\"dependsOnTicketIds\",\"expectedVersion\",\"reason\""),
         Tool("graph_dependency", "Lead records an explicit work prerequisite; module relationships are not work dependencies.", "\"ticketId\":" + S + ",\"dependsOnTicketId\":" + S + ",\"remove\":{\"type\":\"boolean\"},\"reason\":" + S, "\"ticketId\",\"dependsOnTicketId\",\"remove\",\"reason\""),
-        Tool("graph_send", "Send addressed collaboration. A blocking Request must target one responsible lead and name the current Executor ticket as blocksTicketId. Under LeadTriage, a Request for human attention requires humanDecision, and only ProjectLead delivers it directly.", "\"recipientId\":" + S + ",\"communication\":{\"type\":\"string\",\"enum\":[\"Notify\",\"Request\"]},\"targetTicketId\":" + S + ",\"targetModuleId\":" + S + ",\"targetRole\":{\"type\":\"string\",\"enum\":[\"ProjectLead\",\"ScopeLead\",\"Executor\"]},\"humanRecipient\":{\"type\":\"boolean\"},\"humanDecision\":{\"type\":\"string\",\"enum\":[\"Goal\",\"Direction\",\"HighRiskAuthorization\",\"FinalAcceptance\"]},\"ticketId\":" + S + ",\"blocksTicketId\":" + S + ",\"moduleId\":" + S + ",\"kind\":" + S + ",\"text\":" + S + ",\"revision\":{\"type\":\"integer\"}", "\"humanRecipient\",\"kind\",\"text\",\"revision\""),
+        Tool("graph_send", "Send addressed collaboration and link shared facts by Graph ID. Set completionTicketId when asking the recipient to confirm work is Done. A blocking Request must target one responsible lead and name the current Executor ticket as blocksTicketId. Under LeadTriage, human attention requests require humanDecision and go through ProjectLead.", "\"recipientId\":" + S + ",\"communication\":{\"type\":\"string\",\"enum\":[\"Notify\",\"Request\"]},\"targetTicketId\":" + S + ",\"targetModuleId\":" + S + ",\"targetRole\":{\"type\":\"string\",\"enum\":[\"ProjectLead\",\"ScopeLead\",\"Executor\"]},\"humanRecipient\":{\"type\":\"boolean\"},\"humanDecision\":{\"type\":\"string\",\"enum\":[\"Goal\",\"Direction\",\"HighRiskAuthorization\",\"FinalAcceptance\"]},\"ticketId\":" + S + ",\"blocksTicketId\":" + S + ",\"completionTicketId\":" + S + ",\"moduleId\":" + S + ",\"kind\":" + S + ",\"text\":" + S + ",\"revision\":{\"type\":\"integer\"}," + References, "\"humanRecipient\",\"kind\",\"text\",\"revision\""),
         Tool("graph_release_responsibility", "ProjectLead removes an unused responsibility. Use graph_reorganize for explicit retirement or to transfer ongoing work.", "\"responsibilityId\":" + S + ",\"expectedVersion\":{\"type\":\"integer\"},\"reason\":" + S, "\"responsibilityId\",\"expectedVersion\",\"reason\""),
         Tool("graph_organization_decision", "Record a reasoned initial or revised single/multiple Agent organization choice after understanding and planning the work. This does not grant permissions or enable shared workspaces.", "\"mode\":{\"type\":\"string\",\"enum\":[\"single\",\"multiple\"]},\"reason\":" + S + ",\"coupling\":" + S + ",\"coordinationCost\":" + S, "\"mode\",\"reason\",\"coupling\",\"coordinationCost\""),
-        Tool("graph_resolve_request", "Resolve, decline or cancel a collaboration request. Does not complete work or grant authority.", "\"messageId\":" + S + ",\"status\":{\"type\":\"string\",\"enum\":[\"Resolved\",\"Declined\",\"Cancelled\"]},\"reason\":" + S, "\"messageId\",\"status\",\"reason\""),
+        Tool("graph_resolve_request", "Resolve, decline or cancel a collaboration request. When the request has completionTicketId, cite the completed work using VerificationReceipt entry IDs or, if requestCompletion is AcceptedWork, the completed Run ID. This records correspondence only.", "\"messageId\":" + S + ",\"status\":{\"type\":\"string\",\"enum\":[\"Resolved\",\"Declined\",\"Cancelled\"]},\"reason\":" + S + "," + References, "\"messageId\",\"status\",\"reason\""),
         Tool("graph_inbox", "Read this host-issued responsibility's addressed messages.", ""),
+        Tool("graph_reference", "Read one exact shared Entry, Run, Patch or VerificationReceipt by ID. Use the entry ID for Patch and VerificationReceipt.", "\"kind\":" + ReferenceKind + ",\"id\":" + S, "\"kind\",\"id\""),
         Tool("graph_read", "Read a bounded project graph index by default. Page modules/entries explicitly or request full:true for the entire unabridged snapshot. Counts and omitted fields are explicit; pin revision for stable pages.", "\"revision\":{\"type\":\"integer\"},\"full\":{\"type\":\"boolean\"},\"moduleOffset\":{\"type\":\"integer\"},\"moduleLimit\":{\"type\":\"integer\"},\"includeEntries\":{\"type\":\"boolean\"},\"entryOffset\":{\"type\":\"integer\"},\"entryLimit\":{\"type\":\"integer\"}"),
         Tool("graph_context", "Read project context focused on a module or ticket; historical data stays at its revision.", "\"moduleId\":" + S + ",\"ticketId\":" + S + ",\"revision\":{\"type\":\"integer\"}"),
         Tool("graph_upsert_module", "Propose a sourced module definition within the human project mandate. Changes are attributed to agent.", "\"id\":" + S + ",\"parentId\":" + S + ",\"name\":" + S + ",\"summary\":" + S + ",\"sourcePaths\":" + A + "," + V, "\"name\",\"summary\",\"sourcePaths\",\"expectedRevision\""),
@@ -132,6 +137,9 @@ public sealed class GraphToolHandler : IPluginToolHandler
             Validate(data, schema.RootElement);
             ValidateExecutionIdentity(call.Name, data);
             var revision = Integer(data, "revision");
+            if (call.Name == "graph_reference")
+                return Success(call, GraphStorage.Serialize(((GraphProjectService)_service).ReadMessageReference(
+                    new(Enum.Parse<GraphReferenceKind>(Required(data, "kind")), Required(data, "id")))));
             if (call.Name == "graph_read")
             {
                 var snapshot = GraphProjectService.WithoutCorrespondence(_service.ReadSnapshot(revision));
@@ -249,6 +257,8 @@ public sealed class GraphToolHandler : IPluginToolHandler
                             Communication = Text(data, "communication") == "Request" ? GraphCommunicationKind.Request : GraphCommunicationKind.Notify,
                             HumanDecision = Text(data, "humanDecision") is { } category ? Enum.Parse<GraphHumanDecision>(category) : null,
                             BlocksTicketId = Text(data, "blocksTicketId"),
+                            CompletionTicketId = Text(data, "completionTicketId"),
+                            References = ReadReferences(data),
                             Address = Text(data, "targetTicketId") is not null || Text(data, "targetModuleId") is not null || Text(data, "targetRole") is not null
                                 ? new GraphMessageAddress(Text(data, "targetTicketId"), Text(data, "targetModuleId"), Text(data, "targetRole") is { } role ? Enum.Parse<GraphExecutionRole>(role) : null) : null
                         }, _identity);
@@ -256,7 +266,10 @@ public sealed class GraphToolHandler : IPluginToolHandler
                         response = new { sent.Version, status = "recorded", messageId = delivered.Id, delivered.Content.RecipientId,
                             delivered.Content.HumanRecipient, delivered.Content.Address, delivered.RoutedForLeadTriage, delivered.FallbackRecipientId };
                         break;
-                    case "graph_resolve_request": response = organization.ResolveOrganizationRequest(call.Id, Required(data, "messageId"), Enum.Parse<GraphRequestStatus>(Required(data, "status")), Required(data, "reason"), _identity); break;
+                    case "graph_resolve_request":
+                        response = organization.ResolveOrganizationRequestWithReferences(call.Id, Required(data, "messageId"),
+                            Enum.Parse<GraphRequestStatus>(Required(data, "status")), Required(data, "reason"), ReadReferences(data), _identity);
+                        break;
                     case "graph_inbox": response = organization.ReadOrganizationInbox(_identity.ResponsibilityId, false, _identity); break;
                     default: throw new InvalidOperationException("Unknown organization operation.");
                 }
@@ -316,7 +329,7 @@ public sealed class GraphToolHandler : IPluginToolHandler
     {
         if (_identity?.RequestBatch is not null && !IsAnswerTool(name))
             throw new InvalidOperationException("A request answer run can only read project facts and answer its assigned requests.");
-        if (name is "graph_read" or "graph_context" or "graph_organization" or "graph_metrics" or "graph_reviews") return;
+        if (name is "graph_read" or "graph_context" or "graph_organization" or "graph_metrics" or "graph_reviews" or "graph_reference") return;
         if (_identity is null)
             throw new InvalidOperationException("Graph mutations require a host-issued execution identity; ordinary discussions are read-only.");
         var run = _service.ReadSnapshot().Runs.SingleOrDefault(r => r.Id == _identity.RunId && r.TicketId == _identity.TicketId);
@@ -361,7 +374,7 @@ public sealed class GraphToolHandler : IPluginToolHandler
     }
 
     internal static bool IsAnswerTool(string name) =>
-        name is "graph_read" or "graph_context" or "graph_inbox" or "graph_resolve_request" or "graph_ack_handoff";
+        name is "graph_read" or "graph_context" or "graph_inbox" or "graph_resolve_request" or "graph_ack_handoff" or "graph_reference";
 
     internal bool AllowsHandoffEffects() => _identity is not null && (_service is not GraphProjectService service ||
         (_projectPath is null ? service.IsHandoffAcknowledged(_identity) :
@@ -378,13 +391,21 @@ public sealed class GraphToolHandler : IPluginToolHandler
             if (!properties.TryGetProperty(property.Name, out var rule)) throw new ArgumentException("Unsupported tool argument: " + property.Name);
             var expected = rule.GetProperty("type").GetString();
             if (expected == "string" && property.Value.ValueKind != JsonValueKind.String
-                || expected == "array" && (property.Value.ValueKind != JsonValueKind.Array || property.Value.EnumerateArray().Any(v => v.ValueKind != JsonValueKind.String))
+                || expected == "array" && property.Value.ValueKind != JsonValueKind.Array
                 || expected == "integer" && !property.Value.TryGetInt64(out _)
                 || expected == "object" && property.Value.ValueKind != JsonValueKind.Object
                 || expected == "boolean" && property.Value.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
                 throw new ArgumentException("Invalid tool argument type: " + property.Name);
             if (rule.TryGetProperty("enum", out var choices) && !choices.EnumerateArray().Any(v => v.GetString() == property.Value.GetString()))
                 throw new ArgumentException("Invalid tool argument value: " + property.Name);
+            if (expected == "array")
+            {
+                var items = rule.GetProperty("items");
+                var itemType = items.GetProperty("type").GetString();
+                foreach (var item in property.Value.EnumerateArray())
+                    if (itemType == "object") Validate(item, items);
+                    else if (item.ValueKind != JsonValueKind.String) throw new ArgumentException("Invalid tool array item: " + property.Name);
+            }
         }
         foreach (var name in schema.GetProperty("required").EnumerateArray())
             if (!data.TryGetProperty(name.GetString()!, out _)) throw new ArgumentException("Missing tool argument: " + name.GetString());
@@ -400,6 +421,8 @@ public sealed class GraphToolHandler : IPluginToolHandler
         return value.TryGetInt32(out var number) ? number : throw new ArgumentOutOfRangeException(name);
     }
     private static string[] Strings(JsonElement data, string name) => data.GetProperty(name).EnumerateArray().Select(v => v.GetString()!).ToArray();
+    private static GraphReference[]? ReadReferences(JsonElement data) => data.TryGetProperty("references", out var references)
+        ? GraphStorage.Deserialize<GraphReference[]>(references.GetRawText()) : null;
     private static int PageNumber(JsonElement data, string name, int fallback, int minimum, int maximum)
     {
         var value = Integer(data, name) ?? fallback;

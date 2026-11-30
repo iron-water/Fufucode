@@ -65,6 +65,17 @@ internal static class AttentionRoutingTests
                     Check(assigned.Success, assigned.Content);
                     Check(graph.ReadOrganizationInbox(identity.ResponsibilityId, false, identity).All(message => message.Id != unowned.Id),
                         "fallback relinquishes the request when the semantic recipient appears");
+                    var answered = await Call("graph_resolve_request", new { messageId = escalated.Id, status = "Resolved", reason = "Lead response" });
+                    Check(answered.Success, answered.Content);
+                    var measured = await Call("graph_metrics", new { });
+                    Check(measured.Success, measured.Content);
+                    using var metrics = JsonDocument.Parse(measured.Content);
+                    var pair = metrics.RootElement.GetProperty("communication").GetProperty("byResponsibilityPair").EnumerateArray().Single();
+                    Check(pair.GetProperty("requester").GetString() == escalated.SenderId &&
+                        pair.GetProperty("responder").GetString() == identity.ResponsibilityId &&
+                        pair.GetProperty("roundTrips").GetInt32() == 1 &&
+                        pair.GetProperty("wait").GetProperty("measuredRequests").GetInt32() == 1,
+                        "mail metrics attribute the round trip and measured wait to the actual participants");
                     routed.TrySetResult();
                 }
                 return new("completed", "fixture");
