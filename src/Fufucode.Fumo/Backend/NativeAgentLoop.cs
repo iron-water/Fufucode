@@ -94,7 +94,10 @@ public sealed class NativeAgentLoop
         Action<PureUsage>? onModelUsage = null,
         Func<CancellationToken, Task<bool>>? recoverFromContextOverflow = null,
         Func<PermissionMode>? currentMode = null,
-        Func<PureAgentMessage?>? takeSteeringMessage = null)
+        Func<PureAgentMessage?>? takeSteeringMessage = null,
+        Func<CancellationToken, Task>? waitForSteering = null,
+        Func<PureToolCall, CancellationToken>? toolCancellationProvider = null,
+        Action<PureToolCall, Task<PureToolResult>>? onToolDetachedToBackground = null)
     {
         ArgumentNullException.ThrowIfNull(conversationHistory);
         cancellationToken.ThrowIfCancellationRequested();
@@ -267,23 +270,23 @@ public sealed class NativeAgentLoop
                     return null;
                 }
 
-                async Task<PureToolResult> ExecuteOneAsync(PureToolCall call)
+                async Task<PureToolResult> ExecuteOneAsync(PureToolCall call, CancellationToken toolToken)
                 {
-                    cancellationToken.ThrowIfCancellationRequested();
+                    toolToken.ThrowIfCancellationRequested();
                     if (Denied(call) is { } denied) return denied;
                     var needsApproval = !ProductionToolDispatcher.IsConcurrencySafe(call.Name) &&
                                         !string.Equals(call.Name, "update_plan", StringComparison.Ordinal);
                     using var toolSpan = PerfTracer.Step("tool", "tool", call.Name);
                     if (_toolDispatcher is Security.SecurityToolDispatcher security)
                         return await security.ExecuteCheckedAsync(call, approvalGate, needsApproval,
-                            () => Denied(call), cancellationToken).ConfigureAwait(false);
+                            () => Denied(call), toolToken).ConfigureAwait(false);
                     if (approvalGate is not null && needsApproval)
                     {
                         bool approved;
                         using (var approvalSpan = PerfTracer.Step("tool.approval", "tool", call.Name))
                         {
                             approvalSpan.Tag("safe", ProductionToolDispatcher.IsConcurrencySafe(call.Name));
-                            approved = await approvalGate(call, cancellationToken).ConfigureAwait(false);
+                            approved = await approvalGate(call, toolToken).ConfigureAwait(false);
                             approvalSpan.Tag("approved", approved);
                             if (!approved) approvalSpan.Cancel();
                         }
@@ -298,10 +301,10 @@ public sealed class NativeAgentLoop
 
                     try
                     {
-                        cancellationToken.ThrowIfCancellationRequested();
+                        toolToken.ThrowIfCancellationRequested();
                         // 审批等待期间模式可能已经切换；所有外层路由都必须重新过门。
                         if (Denied(call) is { } changed) return changed;
-                        var result = await _toolDispatcher.DispatchAsync(call, cancellationToken).ConfigureAwait(false);
+                        var result = await _toolDispatcher.DispatchAsync(call, toolToken).ConfigureAwait(false);
                         toolSpan.Tag("ok", result.Success);
                         toolSpan.Tag("outputChars", result.Content?.Length ?? 0);
                         if (!result.Success) toolSpan.Fail("tool_failed");
@@ -336,20 +339,53 @@ public sealed class NativeAgentLoop
                             if (batch.Count == 1)
                             {
                                 onToolStarting?.Invoke(call);
-                                Record(call, await ExecuteOneAsync(call).ConfigureAwait(false));
+                                Record(call, await ExecuteOneAsync(call, cancellationToken).ConfigureAwait(false));
                             }
                             else
                             {
                                 using var batchSpan = PerfTracer.Step("tool.batch", "count", PerfTracer.Invariant(batch.Count));
                                 foreach (var b in batch) onToolStarting?.Invoke(b);
-                                var results = await Task.WhenAll(batch.Select(ExecuteOneAsync)).ConfigureAwait(false);
+                                var results = await Task.WhenAll(batch.Select(c => ExecuteOneAsync(c, cancellationToken))).ConfigureAwait(false);
                                 for (var j = 0; j < batch.Count; j++) Record(batch[j], results[j]);
+                            }
+                        }
+                        else if (string.Equals(call.Name, "run_command", StringComparison.Ordinal) &&
+                                 waitForSteering is not null &&
+                                 onToolDetachedToBackground is not null)
+                        {
+                            onToolStarting?.Invoke(call);
+                            var toolToken = toolCancellationProvider?.Invoke(call) ?? cancellationToken;
+                            var toolTask = ExecuteOneAsync(call, toolToken);
+                            using var steerWaitCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                            Task steerTask;
+                            try { steerTask = waitForSteering(steerWaitCts.Token); }
+                            catch (OperationCanceledException) { throw; }
+                            var winner = await Task.WhenAny(toolTask, steerTask).ConfigureAwait(false);
+                            if (winner == toolTask || toolTask.IsCompleted)
+                            {
+                                steerWaitCts.Cancel();
+                                try { await steerTask.ConfigureAwait(false); } catch (OperationCanceledException) { }
+                                Record(call, await toolTask.ConfigureAwait(false));
+                            }
+                            else
+                            {
+                                cancellationToken.ThrowIfCancellationRequested();
+                                onToolDetachedToBackground(call, toolTask);
+                                Record(call, new PureToolResult(call.Id, true,
+                                    "[命令已转入后台继续运行（未中断），用户已发起实时插话；命令完成后结果会自动注入上下文。请立即回应用户的插话。]"));
+                                for (var k = i + 1; k < callList.Count; k++)
+                                {
+                                    var deferred = callList[k];
+                                    Record(deferred, new PureToolResult(deferred.Id, false,
+                                        "<tool_use_error>deferred due to user steer</tool_use_error>"));
+                                }
+                                break;
                             }
                         }
                         else
                         {
                             onToolStarting?.Invoke(call);
-                            Record(call, await ExecuteOneAsync(call).ConfigureAwait(false));
+                            Record(call, await ExecuteOneAsync(call, cancellationToken).ConfigureAwait(false));
                         }
 
                         i++;

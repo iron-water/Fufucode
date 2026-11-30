@@ -149,7 +149,15 @@ public sealed class AnthropicMessagesModelClient : SseModelClientBase
             }
             return;
         }
-        var budget = effort switch { "low" => 4096, "medium" => 10000, "high" => 24000, _ => 32000 };
+        var budget = effort switch
+        {
+            "low" => 4096,
+            "medium" => 10000,
+            "high" => 24000,
+            "xhigh" => 32000,
+            "max" => 48000,
+            _ => 32000
+        };
         budget = Math.Max(1024, Math.Min(budget, maxTokens - 2048));
         body["thinking"] = new JsonObject { ["type"] = "enabled", ["budget_tokens"] = budget };
     }

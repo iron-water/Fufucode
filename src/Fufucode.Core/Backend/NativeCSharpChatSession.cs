@@ -36,6 +36,9 @@ public sealed class NativeCSharpChatSession : IChatSession, IQueuedChatSession, 
     private static readonly TimeSpan ApprovalTimeout = TimeSpan.FromMinutes(5);
     private readonly List<(string Text, IReadOnlyList<PureImageAttachment>? Images)> _queue = [];
     private readonly List<(string Text, IReadOnlyList<PureImageAttachment>? Images)> _steerQueue = [];
+    private TaskCompletionSource<bool> _steerSignal = CreateSteerSignal();
+    private CancellationTokenSource _backgroundToolsCts = new();
+    private readonly List<BackgroundCommandInfo> _backgroundCommands = [];
     private readonly List<string> _pendingContextNotes = [];
     private string? _modelId;
     private CancellationTokenSource? _activeCts;
@@ -141,11 +144,15 @@ public sealed class NativeCSharpChatSession : IChatSession, IQueuedChatSession, 
         }
         finally
         {
+            TaskCompletionSource<bool>? pendingSteer = null;
             lock (_gate)
             {
                 _pendingApprovals.Remove(request.Id);
                 _pendingUi.Remove(request);
+                if (_pendingApprovals.Count == 0 && _steerQueue.Count > 0 && !_stopRequested)
+                    pendingSteer = _steerSignal;
             }
+            pendingSteer?.TrySetResult(true);
             ExtensionUiRequestClosed?.Invoke(request);
         }
     }
@@ -321,6 +328,9 @@ public sealed class NativeCSharpChatSession : IChatSession, IQueuedChatSession, 
             pureEngine.ApprovalGate = RequestApprovalAsync;
             pureEngine.TakeSteering = TakeSteeringMessage;
             pureEngine.TakeSteeringMessage = TakeSteeringAgentMessage;
+            pureEngine.WaitForSteeringAsync = WaitForSteeringSignalAsync;
+            pureEngine.ToolCancellationProvider = GetToolCancellationToken;
+            pureEngine.OnToolDetachedToBackground = HandleToolDetachedToBackground;
             if (_subagents is not null)
             {
                 _subagents.ApprovalGate = pureEngine.ApprovalGate;
@@ -628,16 +638,179 @@ public sealed class NativeCSharpChatSession : IChatSession, IQueuedChatSession, 
         if (images is not { Count: > 0 }) ArgumentException.ThrowIfNullOrWhiteSpace(text);
         cancellationToken.ThrowIfCancellationRequested();
         bool running;
+        TaskCompletionSource<bool>? signal = null;
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             running = _activity is SessionActivity.Running or SessionActivity.Compacting or SessionActivity.Retrying;
-            if (running) _steerQueue.Add((text, images));
+            if (running)
+            {
+                _steerQueue.Add((text, images));
+                if (_pendingApprovals.Count == 0 && !_stopRequested)
+                    signal = _steerSignal;
+            }
         }
         if (!running) return SendCoreAsync(text, images, cancellationToken);
 
+        signal?.TrySetResult(true);
         EmitQueueChanged();
         return Task.CompletedTask;
+    }
+
+    private static TaskCompletionSource<bool> CreateSteerSignal() =>
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    private Task WaitForSteeringSignalAsync(CancellationToken cancellationToken)
+    {
+        Task<bool> waitTask;
+        lock (_gate)
+        {
+            if (_steerQueue.Count > 0 && _pendingApprovals.Count == 0 && !_stopRequested)
+                return Task.CompletedTask;
+            if (_steerSignal.Task.IsCompleted)
+                _steerSignal = CreateSteerSignal();
+            waitTask = _steerSignal.Task;
+        }
+        return waitTask.WaitAsync(cancellationToken);
+    }
+
+    private CancellationToken GetToolCancellationToken(PureToolCall call)
+    {
+        if (string.Equals(call.Name, "run_command", StringComparison.Ordinal))
+        {
+            lock (_gate) return _backgroundToolsCts.Token;
+        }
+        lock (_gate) return _activeCts?.Token ?? CancellationToken.None;
+    }
+
+    public sealed record BackgroundCommandInfo(string Id, string Command, DateTimeOffset StartedAt);
+
+    public IReadOnlyList<BackgroundCommandInfo> BackgroundCommands
+    {
+        get { lock (_gate) return _backgroundCommands.ToArray(); }
+    }
+
+    public event Action<IReadOnlyList<BackgroundCommandInfo>, string?>? BackgroundCommandsChanged;
+
+    private void HandleToolDetachedToBackground(PureToolCall call, Task<PureToolResult> task)
+    {
+        var command = ExtractCommandPreview(call.ArgumentsJson);
+        var info = new BackgroundCommandInfo(call.Id, command, DateTimeOffset.UtcNow);
+        BackgroundCommandInfo[] snapshot;
+        lock (_gate)
+        {
+            _backgroundCommands.Add(info);
+            snapshot = _backgroundCommands.ToArray();
+        }
+        NotifyBackgroundCommandsChanged(snapshot, $"命令已转入后台继续运行：{command}");
+        _ = ObserveDetachedBackgroundCommandAsync(info, task);
+    }
+
+    private async Task ObserveDetachedBackgroundCommandAsync(BackgroundCommandInfo info, Task<PureToolResult> task)
+    {
+        PureToolResult? result = null;
+        string? error = null;
+        try
+        {
+            result = await task.ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            error = "已取消";
+        }
+        catch (Exception ex)
+        {
+            error = ex.GetBaseException().Message;
+        }
+
+        BackgroundCommandInfo[] snapshot;
+        lock (_gate)
+        {
+            _backgroundCommands.RemoveAll(item => string.Equals(item.Id, info.Id, StringComparison.Ordinal));
+            snapshot = _backgroundCommands.ToArray();
+        }
+
+        string notice;
+        if (error is not null)
+        {
+            notice = $"$ {info.Command} [后台{error}]";
+        }
+        else
+        {
+            var body = result!.Content ?? "";
+            if (body.Length > 12_000) body = body[..12_000] + "\n… [后台输出已截断]";
+            var state = result.Success ? "完成" : "失败";
+            try
+            {
+                AddUserContextNote(
+                    $"<background_command_completed command=\"{info.Command}\" success=\"{(result.Success ? "true" : "false")}\">\n{body}\n</background_command_completed>");
+            }
+            catch (ObjectDisposedException) { }
+            notice = $"$ {info.Command} [后台已{state} · 输出已加入上下文]";
+        }
+        NotifyBackgroundCommandsChanged(snapshot, notice);
+    }
+
+    private void NotifyBackgroundCommandsChanged(IReadOnlyList<BackgroundCommandInfo> snapshot, string? notice)
+    {
+        var handlers = BackgroundCommandsChanged;
+        if (handlers is null) return;
+        foreach (Action<IReadOnlyList<BackgroundCommandInfo>, string?> handler in handlers.GetInvocationList())
+        {
+            try { handler(snapshot, notice); }
+            catch (Exception ex) { Trace.TraceError("Native background command subscriber: {0}", ex); }
+        }
+    }
+
+    private static string ExtractCommandPreview(string argumentsJson)
+    {
+        if (!string.IsNullOrWhiteSpace(argumentsJson))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(argumentsJson);
+                if (doc.RootElement.ValueKind == JsonValueKind.Object)
+                {
+                    foreach (var prop in new[] { "command", "cmd", "CommandLine" })
+                    {
+                        if (doc.RootElement.TryGetProperty(prop, out var value) && value.ValueKind == JsonValueKind.String)
+                        {
+                            var text = value.GetString()?.Trim();
+                            if (!string.IsNullOrEmpty(text))
+                                return text.Length <= 80 ? text : text[..80] + "…";
+                        }
+                    }
+                }
+            }
+            catch (JsonException) { }
+        }
+        return "run_command";
+    }
+
+    /// <summary>显式触发上下文压缩（供 /compact 命令使用）。</summary>
+    public async Task<string> CompactContextAsync(bool aggressive = false, CancellationToken cancellationToken = default)
+    {
+        if (_engine is not PureCSharpAgentEngine pureEngine)
+            throw new InvalidOperationException("当前 FUMO 引擎不支持手动上下文压缩。");
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_activity != SessionActivity.Idle)
+                throw new InvalidOperationException("请等待当前回合结束后再执行 /compact。");
+        }
+        Emit(new SessionEvent.ActivityChanged(SessionActivity.Compacting));
+        try
+        {
+            var res = await pureEngine.CompactNowAsync(_modelId, aggressive, cancellationToken).ConfigureAwait(false);
+            if (!res.Compacted)
+                return $"当前上下文尚无需压缩（{res.BeforeMessages} 条消息 · {res.BeforeChars:N0} 字符）。";
+            PersistHistory();
+            return $"上下文已压缩：{res.BeforeMessages} → {res.AfterMessages} 条消息（{res.BeforeChars:N0} → {res.AfterChars:N0} 字符）。";
+        }
+        finally
+        {
+            Emit(new SessionEvent.ActivityChanged(SessionActivity.Idle));
+        }
     }
 
     internal string? TakeSteeringMessage()
@@ -653,6 +826,8 @@ public sealed class NativeCSharpChatSession : IChatSession, IQueuedChatSession, 
             if (_steerQueue.Count == 0 || _stopRequested) return null;
             pending = _steerQueue[0];
             _steerQueue.RemoveAt(0);
+            if (_steerQueue.Count == 0 && _steerSignal.Task.IsCompleted)
+                _steerSignal = CreateSteerSignal();
         }
         EmitQueueChanged();
         return new PureAgentMessage(PureAgentRole.User, pending.Text, Images: pending.Images);
@@ -1029,6 +1204,9 @@ public sealed class NativeCSharpChatSession : IChatSession, IQueuedChatSession, 
             cts = _activeCts;
             if (cts is not null && _activity != SessionActivity.Cancelling)
                 _activity = SessionActivity.Cancelling;
+            var oldBg = _backgroundToolsCts;
+            _backgroundToolsCts = new CancellationTokenSource();
+            try { oldBg.Cancel(); oldBg.Dispose(); } catch (ObjectDisposedException) { }
         }
         if (cleared.Length > 0)
         {
@@ -1054,6 +1232,7 @@ public sealed class NativeCSharpChatSession : IChatSession, IQueuedChatSession, 
             if (_disposed) return;
             _disposed = true;
             _activeCts?.Cancel();
+            try { _backgroundToolsCts.Cancel(); } catch (ObjectDisposedException) { }
         }
     }
 

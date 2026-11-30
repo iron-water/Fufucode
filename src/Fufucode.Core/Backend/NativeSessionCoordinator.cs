@@ -233,7 +233,7 @@ public sealed class NativeSessionCoordinator : ISessionCoordinator
             JsonSerializer.SerializeToElement(new { model = new { provider, id = modelId } }), null));
     }
 
-    private static readonly string[] ThinkingLevels = ["off", "low", "medium", "high", "max"];
+    private static readonly string[] ThinkingLevels = ["off", "low", "medium", "high", "xhigh", "max"];
 
     public Task<RpcResponse> SetThinkingLevelAsync(string level, CancellationToken cancellationToken = default)
     {

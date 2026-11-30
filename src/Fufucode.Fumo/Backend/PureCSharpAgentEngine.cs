@@ -47,6 +47,15 @@ public sealed class PureCSharpAgentEngine : IObservablePureCSharpAgentEngine
     /// <summary>每轮模型请求之前读取的完整插队消息（支持附图）；优先于 <see cref="TakeSteering"/>。</summary>
     public Func<PureAgentMessage?>? TakeSteeringMessage { get; set; }
 
+    /// <summary>等待实时插话信号；用于在长命令运行期间立即将命令转入后台并响应用户插话。</summary>
+    public Func<CancellationToken, Task>? WaitForSteeringAsync { get; set; }
+
+    /// <summary>为可转入后台的工具调用提供独立于单回合释放的取消令牌。</summary>
+    public Func<PureToolCall, CancellationToken>? ToolCancellationProvider { get; set; }
+
+    /// <summary>长命令因用户实时插话被转入后台时的宿主回调。</summary>
+    public Action<PureToolCall, Task<PureToolResult>>? OnToolDetachedToBackground { get; set; }
+
     private IPureModelClient _modelClient;
     private readonly NativeAgentLoop _loop;
     private readonly List<PureAgentMessage> _history = new();
@@ -322,12 +331,39 @@ public sealed class PureCSharpAgentEngine : IObservablePureCSharpAgentEngine
                 onModelUsage: OnModelUsage,
                 recoverFromContextOverflow: ct => RecoverFromContextOverflowAsync(effectiveModel, ct),
                 currentMode: () => Mode,
-                takeSteeringMessage: TakeSteeringMessage)
+                takeSteeringMessage: TakeSteeringMessage,
+                waitForSteering: WaitForSteeringAsync,
+                toolCancellationProvider: ToolCancellationProvider,
+                onToolDetachedToBackground: OnToolDetachedToBackground)
                 .ConfigureAwait(false);
         }
         finally
         {
             _isRunning = false;
+            _turnGate.Release();
+        }
+    }
+
+    /// <summary>主动触发一次上下文压缩（供 /compact 等显式命令使用）。</summary>
+    public async Task<(bool Compacted, int BeforeMessages, int AfterMessages, long BeforeChars, long AfterChars)> CompactNowAsync(
+        string? modelId = null,
+        bool aggressive = false,
+        CancellationToken cancellationToken = default)
+    {
+        await _turnGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var effectiveModel = modelId ?? _modelId;
+            await ResolveContextTokensAsync(effectiveModel, cancellationToken).ConfigureAwait(false);
+            var beforeMessages = _history.Count;
+            var beforeChars = TotalChars(_history);
+            var compacted = await CompactIfNeededAsync(_history, effectiveModel, cancellationToken,
+                force: true, aggressive: aggressive).ConfigureAwait(false);
+            if (compacted) _compactionDeferred = true;
+            return (compacted, beforeMessages, _history.Count, beforeChars, TotalChars(_history));
+        }
+        finally
+        {
             _turnGate.Release();
         }
     }
