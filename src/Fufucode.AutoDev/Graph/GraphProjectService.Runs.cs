@@ -85,7 +85,9 @@ public sealed partial class GraphProjectService
                 var remaining = options.BudgetMinutes * 60_000L - (now - budgetStart);
                 if (remaining <= 0) throw new InvalidOperationException("The project execution budget expired. Update the budget explicitly before continuing.");
                 Execute(c, tx, "UPDATE graph_state SET budget_started_utc=$start WHERE project_id=$id", ("$start", budgetStart), ("$id", context.AuthorityId));
-                context.Kernel.StartRun(CommandId(), ticketId, "graph", string.IsNullOrWhiteSpace(options.Model) ? "host-default (unspecified)" : options.Model,
+                var settings = EffectiveSettings(options.Adaptation, organization, responsibility.Id);
+                var runOptions = settings.Model is null ? options : options with { Model = settings.Model };
+                context.Kernel.StartRun(CommandId(), ticketId, "graph", string.IsNullOrWhiteSpace(runOptions.Model) ? "host-default (unspecified)" : runOptions.Model,
                     context.Path, now, runId, Math.Clamp((int)(remaining / 1000), 30, 3600));
                 Execute(c, tx, "INSERT INTO graph_run_links(run_id) VALUES($id)", ("$id", runId));
                 var sessionId = Scalar(c, tx, "SELECT session_id FROM graph_ticket_links WHERE ticket_id=$id", ("$id", ticketId)) as string;
@@ -116,11 +118,14 @@ public sealed partial class GraphProjectService
                     Read addressed mail as needed; notifications require no acknowledgement. Resolve requests only when answered. Delegate independent work with graph_delegate_work so its owner and prerequisites take effect together. Report unknowns explicitly.
                     If you are a delegated Executor and a lead's answer is required, send one Request with blocksTicketId and ticketId set to this ticket. Ask before editing or running commands, then end the turn. The host will provide the answer in the resumed ticket context.
                     {BuildRequestContinuation(organization, ticketId)}
+                    Leads can inspect graph_organization and graph_metrics for collaboration controls and observed results. Prefer the smallest relevant adjustment. Explain which observation motivates any change and check its effect before changing responsibilities.
                     Settlement is not delivery. Internal completion requires current host-verified evidence; final product acceptance belongs to the human.
                     """;
                 request = new GraphRunRequest(runId, ticketId, context.HostId, context.Path, prompt,
-                    options, answerBatch.Length > 0 ? null : sessionId)
+                    runOptions, answerBatch.Length > 0 ? null : sessionId)
                 {
+                    ResponsibilitySettings = settings,
+                    OrganizationVersion = organization.Version,
                     Identity = new GraphExecutionIdentity(responsibility.Id, responsibility.Role,
                         responsibility.ModuleIds, ticketId, runId)
                     {
@@ -259,7 +264,8 @@ public sealed partial class GraphProjectService
                     {
                         managed.Id, status = outcome.ToString(), result.Output, result.Error, result.SessionId,
                         outputHash = Hash(result.Output ?? ""), producer = "executor", result.CandidateManifestPath, deliveryStatus,
-                        result.NoSideEffectsDispatched, role = request.Identity!.Role, request.Identity.ResponsibilityId, result.ModelUsage
+                        result.NoSideEffectsDispatched, role = request.Identity!.Role, request.Identity.ResponsibilityId, result.ModelUsage,
+                        requestedModel = request.Options.Model, request.ResponsibilitySettings, request.OrganizationVersion
                     }), managed.Id, "executor");
                     if (outcome == RebirthRunOutcome.Completed && request.Identity.RequestBatch is { } batch)
                         SettleRequestAnswer(context, c, tx, managed, batch);

@@ -29,8 +29,10 @@ public sealed class GraphToolHandler : IPluginToolHandler
     public IReadOnlyList<PluginToolRegistration> Registrations { get; } =
     [
         Tool("graph_propose_validation", "Propose exact verification commands and criterion coverage for this run. This records a proposal only; the host permission workflow must approve actual execution.", "\"executable\":" + S + ",\"arguments\":" + A + ",\"timeoutSeconds\":{\"type\":\"integer\"},\"coveredCriteria\":" + A + ",\"reason\":" + S, "\"executable\",\"arguments\",\"timeoutSeconds\",\"coveredCriteria\",\"reason\""),
-        Tool("graph_organization", "Read current project responsibilities, work dependencies and organization version.", ""),
+        Tool("graph_organization", "Read project responsibilities, work dependencies, adaptation limits and organization version.", ""),
         Tool("graph_metrics", "Read host-observed run, concurrency and delivery metrics to inform organization decisions. Missing token data is reported separately.", ""),
+        Tool("graph_tune_communication", "Lead adjusts the answer batch and iteration limits of a responsible lead for future work, within operator policy. Use graph_organization for the current version and limits. Cite a settled run if one informs this change.", "\"responsibilityId\":" + S + ",\"answerBatchSize\":{\"type\":\"integer\"},\"answerIterations\":{\"type\":\"integer\"},\"expectedVersion\":{\"type\":\"integer\"},\"reason\":" + S + ",\"evidenceRunId\":" + S, "\"responsibilityId\",\"answerBatchSize\",\"answerIterations\",\"expectedVersion\",\"reason\""),
+        Tool("graph_rebind_model", "Lead binds a responsibility to an operator-approved model for subsequent runs. Use graph_organization for the current version and approved models. Use an empty model to restore the project model. Explain why the change is appropriate and cite a settled run if available.", "\"responsibilityId\":" + S + ",\"model\":" + S + ",\"expectedVersion\":{\"type\":\"integer\"},\"reason\":" + S + ",\"evidenceRunId\":" + S, "\"responsibilityId\",\"model\",\"expectedVersion\",\"reason\""),
         Tool("graph_delegate", "Lead delegates one execution responsibility. Existing responsibilities are preserved. No TicketLead role exists.", "\"responsibilityId\":" + S + ",\"role\":{\"type\":\"string\",\"enum\":[\"Executor\",\"ScopeLead\",\"Verifier\"]},\"ticketId\":" + S + ",\"moduleIds\":" + A + ",\"expectedVersion\":{\"type\":\"integer\"},\"reason\":" + S, "\"responsibilityId\",\"moduleIds\",\"expectedVersion\",\"reason\""),
         Tool("graph_delegate_work", "Lead creates a scoped Executor ticket, assigns its owner and records existing prerequisites atomically. Use this for new implementation work. Read graph_organization for expectedVersion.", "\"title\":" + S + ",\"goal\":" + S + ",\"moduleIds\":" + A + ",\"acceptance\":" + A + ",\"dependsOnTicketIds\":" + A + ",\"expectedVersion\":{\"type\":\"integer\"},\"reason\":" + S, "\"title\",\"goal\",\"moduleIds\",\"acceptance\",\"dependsOnTicketIds\",\"expectedVersion\",\"reason\""),
         Tool("graph_dependency", "Lead records an explicit work prerequisite; module relationships are not work dependencies.", "\"ticketId\":" + S + ",\"dependsOnTicketId\":" + S + ",\"remove\":{\"type\":\"boolean\"},\"reason\":" + S, "\"ticketId\",\"dependsOnTicketId\",\"remove\",\"reason\""),
@@ -98,10 +100,26 @@ public sealed class GraphToolHandler : IPluginToolHandler
             {
                 var state = ((GraphProjectService)_service).ReadOrganizationSnapshot();
                 return Success(call, GraphStorage.Serialize(new { state.ProjectId, state.Version, state.Responsibilities, state.Dependencies,
+                    state.Settings, adaptation = _service.ReadOptions().Adaptation,
                     messageCount = state.Messages.Length, inbox = "Use graph_inbox to read addressed messages; organization does not broadcast private correspondence." }));
             }
             if (call.Name == "graph_metrics")
                 return Success(call, GraphStorage.Serialize(GraphExecutionMetrics.Read(_service.ReadSnapshot())));
+            if (call.Name is "graph_tune_communication" or "graph_rebind_model")
+            {
+                var organization = (GraphProjectService)_service;
+                var target = Required(data, "responsibilityId");
+                var version = Integer(data, "expectedVersion")!.Value;
+                var reason = Required(data, "reason");
+                var evidence = Text(data, "evidenceRunId");
+                var after = call.Name == "graph_tune_communication"
+                    ? organization.TuneCommunication(call.Id, version, target,
+                        PageNumber(data, "answerBatchSize", 0, 1, int.MaxValue), PageNumber(data, "answerIterations", 0, 2, int.MaxValue),
+                        reason, evidence, _identity!)
+                    : organization.RebindModel(call.Id, version, target, Required(data, "model"), reason, evidence, _identity!);
+                return Success(call, GraphStorage.Serialize(new { after.Version, responsibilityId = target,
+                    settings = after.Settings.SingleOrDefault(item => item.ResponsibilityId == target) }));
+            }
             if (call.Name == "graph_release_responsibility")
             {
                 var organization = (GraphProjectService)_service;
@@ -224,7 +242,8 @@ public sealed class GraphToolHandler : IPluginToolHandler
             throw new InvalidOperationException("Executors submit results and suggestions; only a responsible lead can organize work or architecture.");
         if (_identity.Role == GraphExecutionRole.ScopeLead)
         {
-            if (name is "graph_delegate" or "graph_dependency" or "graph_organization_decision" or "graph_release_responsibility") return; // Domain service checks all proposed affected scopes.
+            if (name is "graph_delegate" or "graph_dependency" or "graph_organization_decision" or "graph_release_responsibility" or
+                "graph_tune_communication" or "graph_rebind_model") return; // Domain service checks all affected scopes.
             var scope = _identity.ModuleIds.ToHashSet(StringComparer.Ordinal);
             var targets = name switch
             {

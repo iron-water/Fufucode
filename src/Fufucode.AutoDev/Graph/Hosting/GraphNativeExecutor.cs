@@ -47,8 +47,9 @@ public sealed class GraphNativeExecutor : IGraphRunExecutor
         CancellationToken cancellationToken)
     {
         var answerOnly = request.Identity?.RequestBatch is not null;
+        var answerIterations = request.ResponsibilitySettings?.AnswerIterations ?? request.Options.Adaptation.AnswerIterations;
         var manager = new PersistentSessionManager(string.Empty, string.Empty, _layout)
-        { NativeMaxIterations = answerOnly ? Math.Min(_maxIterations ?? 6, 6) : _maxIterations };
+        { NativeMaxIterations = answerOnly ? Math.Min(_maxIterations ?? answerIterations, answerIterations) : _maxIterations };
         Fufucode.Core.Automation.ManagedDevelopmentWorkspace? workspace = null;
         var repair = _resolveRepair is null ? null : await _resolveRepair(request).ConfigureAwait(false);
         using var repairLease = repair is null ? null : new System.IO.FileStream(

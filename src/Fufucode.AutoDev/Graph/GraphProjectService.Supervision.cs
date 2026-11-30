@@ -10,18 +10,22 @@ public sealed partial class GraphProjectService
     private void InspectRepeatedFailure(ProjectContext context, string ticketId)
     {
         var authority = context.Kernel.ReadSnapshot(context.AuthorityId);
-        var recent = authority.Runs.Where(r => r.TicketId == ticketId).OrderByDescending(r => r.StartedUtc).Take(4).ToArray();
+        var recent = authority.Runs.Where(r => r.TicketId == ticketId).OrderByDescending(r => r.StartedUtc).ToArray();
         if (recent.Length < 2 || recent[0].Status is not (RebirthRunStatus.Failed or RebirthRunStatus.Interrupted)) return;
         var identical = recent.TakeWhile(r => r.Status == recent[0].Status && r.Detail == recent[0].Detail).Count();
         if (identical < 2) return;
         var options = context.Kernel.Atomic((c, tx) => Options(context, c, tx));
-        // Thresholds are reactions to identical objective failures, not a cap on repair attempts.
-        var pause = options.Supervision == GraphSupervisionLevel.Strict ||
-            options.Supervision == GraphSupervisionLevel.Standard && identical >= 3;
+        var pauseAfter = options.Supervision switch
+        {
+            GraphSupervisionLevel.Strict => options.Adaptation.StrictPauseAfter,
+            GraphSupervisionLevel.Standard => options.Adaptation.StandardPauseAfter,
+            _ => (int?)null
+        };
+        var pause = pauseAfter.HasValue && identical >= pauseAfter.Value;
         Change(context, "Kernel observed repeated execution failure", (c, tx) =>
         {
             Entry(context, c, tx, ticketId, null, "supervision", Serialize(new
-            { level = options.Supervision.ToString(), identicalFailures = identical, action = pause ? "pause-and-replan" : "record-warning",
+            { level = options.Supervision.ToString(), identicalFailures = identical, pauseAfter, action = pause ? "pause-and-replan" : "record-warning",
                 sourceRuns = recent.Take(identical).Select(r => r.Id), technicalProgress = "not inferred" }), null, "host");
             return true;
         });

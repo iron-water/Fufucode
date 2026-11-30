@@ -27,6 +27,7 @@ internal static class CliGraphCommands
           veto|lift-veto|reconcile <ticket-id> <reason>
 
         --model ID sets the project model on run or advance. --thinking and --max-iterations apply to this invocation.
+        options JSON includes adaptation limits and the model allowlist for responsibility rebinds.
         FILE is a JSON array of approved { "executable": "/absolute/path", "arguments": ["..."] } checks.
         verify-goal uses one explicitly approved { "executable", "arguments", "coveredCriteria" } check.
         Headless delivery integrates internally. Publishing requires separate authorization.

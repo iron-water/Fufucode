@@ -224,7 +224,11 @@ public sealed partial class GraphProjectService
                         throw new InvalidOperationException("Active run prevents reassignment; stop and reconcile first.");
                 }
             }
-            var after = state with { Responsibilities = responsibilities };
+            var after = state with
+            {
+                Responsibilities = responsibilities,
+                Settings = state.Settings.Where(item => !changed.Contains(item.ResponsibilityId)).ToArray()
+            };
             foreach (var request in state.Messages.Where(message => message.IsOpenRequest))
             {
                 var previous = ResolveMessageRecipients(state, request.Content);
@@ -339,9 +343,10 @@ public sealed partial class GraphProjectService
             throw new InvalidOperationException("This request is outside the host-assigned answer batch.");
         if (message.BlockingRunId is { } runId)
         {
-            if (reason.Length > MaxRequestText)
-                throw new ArgumentException($"A blocking request answer is limited to {MaxRequestText} characters.");
             var context = Current;
+            var limit = Options(context, _connection!, _transaction!).Adaptation.MessageCharacters;
+            if (identity is not null && status != GraphRequestStatus.Cancelled && reason.Length > limit)
+                throw new ArgumentException($"A blocking request answer is limited to {limit} characters.");
             var ticket = Ticket(context, message.Content.BlocksTicketId!);
             if (actor is "human" or "host" && status == GraphRequestStatus.Cancelled) authorized = true;
             if (authorized)

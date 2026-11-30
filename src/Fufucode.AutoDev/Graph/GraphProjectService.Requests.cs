@@ -8,9 +8,6 @@ namespace Fufucode.Plugins.AutoDev.Graph;
 public sealed partial class GraphProjectService
 {
     private const string RequestAnswerRoute = "request-answer";
-    private const int MaxRequestsPerTicket = 3;
-    private const int MaxRequestsPerAnswer = 4;
-    private const int MaxRequestText = 2048;
 
     private static bool IsMandateInvalidated(ProjectContext context, SqliteConnection c, SqliteTransaction tx, string ticketId) =>
         Scalar(c, tx, """
@@ -41,11 +38,13 @@ public sealed partial class GraphProjectService
             throw new InvalidOperationException("An integration repair cannot suspend its retained worktree for an answer.");
         if (BlockingRecipient(state, message, identity.TicketId) is null)
             throw new InvalidOperationException("Address exactly one lead responsible for this work.");
-        if (message.Text.Length > MaxRequestText)
-            throw new ArgumentException($"A blocking question is limited to {MaxRequestText} characters.");
-        if (state.Messages.Any(m => m.BlockingRunId == identity.RunId) ||
-            state.Messages.Count(m => m.Content.BlocksTicketId == identity.TicketId) >= MaxRequestsPerTicket)
-            throw new InvalidOperationException("Blocking requests are limited to one per run and three per ticket.");
+        var policy = Options(context, _connection!, _transaction!).Adaptation;
+        if (message.Text.Length > policy.MessageCharacters)
+            throw new ArgumentException($"A blocking question is limited to {policy.MessageCharacters} characters.");
+        if (state.Messages.Any(m => m.BlockingRunId == identity.RunId))
+            throw new InvalidOperationException("This run already recorded its blocking request.");
+        if (state.Messages.Count(m => m.Content.BlocksTicketId == identity.TicketId) >= policy.BlockingRequestsPerTicket)
+            throw new InvalidOperationException($"Project policy permits {policy.BlockingRequestsPerTicket} blocking requests per ticket.");
     }
 
     private void CancelBlockingRequest(GraphOrganizationMessage request, string reason)
@@ -100,14 +99,16 @@ public sealed partial class GraphProjectService
                 if (responseTickets.Any(t => t.Owner == lead.Id && (t.Status == RebirthTicketStatus.Active ||
                         t.Status is RebirthTicketStatus.Authorized or RebirthTicketStatus.Proposed && AnswerBatch(t).Any(actionable.Contains))))
                     continue;
-                var batch = lane.Take(MaxRequestsPerAnswer).Select(item => item.Question.Id).ToArray();
+                var settings = EffectiveSettings(options.Adaptation, organization, lead.Id);
+                var batch = lane.Take(settings.AnswerBatchSize!.Value).Select(item => item.Question.Id).ToArray();
                 var ticket = context.Kernel.CreateTicket(CommandId(), context.AuthorityId, "Answer blocking requests",
                     "Answer the assigned questions from persisted project facts. Decline when a reliable answer requires a separate decision.",
                     ["Account for each assigned Request with a durable terminal outcome."], RequestAnswerRoute, lead.Id, Now(),
                     planVersion: authority.Project.BriefVersion, mandateJson: Serialize(batch), priority: RebirthPriority.P0);
                 foreach (var module in lead.ModuleIds)
                     Execute(c, tx, "INSERT INTO graph_ticket_modules VALUES($t,$m)", ("$t", ticket.Id), ("$m", module));
-                Entry(context, c, tx, ticket.Id, null, "request-answer-batch", Serialize(new { questions = batch, recipientId = lead.Id }), null, "host");
+                Entry(context, c, tx, ticket.Id, null, "request-answer-batch",
+                    Serialize(new { questions = batch, recipientId = lead.Id, batchLimit = settings.AnswerBatchSize, organization.Version }), null, "host");
                 changed = true;
             }
             return changed;

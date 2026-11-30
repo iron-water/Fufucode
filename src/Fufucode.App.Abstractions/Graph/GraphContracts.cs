@@ -26,6 +26,17 @@ public sealed record GraphSnapshot(string ProjectId, string ProjectPath, string 
 
 public enum GraphSupervisionLevel { Lenient, Standard, Strict }
 
+public sealed record GraphAdaptationPolicy
+{
+    public int BlockingRequestsPerTicket { get; init; } = 3;
+    public int AnswerBatchSize { get; init; } = 4;
+    public int AnswerIterations { get; init; } = 6;
+    public int MessageCharacters { get; init; } = 2048;
+    public int StrictPauseAfter { get; init; } = 2;
+    public int StandardPauseAfter { get; init; } = 3;
+    public string[] AllowedRebindModels { get; init; } = [];
+}
+
 public sealed record GraphOptions
 {
     public bool Enabled { get; init; } = true;
@@ -39,6 +50,7 @@ public sealed record GraphOptions
     public int ValidationTimeoutSeconds { get; init; } = 120;
     public GraphSupervisionLevel Supervision { get; init; } = GraphSupervisionLevel.Standard;
     public bool AutoPublish { get; init; }
+    public GraphAdaptationPolicy Adaptation { get; init; } = new();
 }
 
 public enum GraphExecutionRole { Executor, ProjectLead, ScopeLead, Verifier }
@@ -60,6 +72,8 @@ public sealed record GraphRunRequest(string RunId, string TicketId, string Proje
     string ProjectPath, string Prompt, GraphOptions Options, string? SessionId = null)
 {
     public GraphExecutionIdentity? Identity { get; init; }
+    public GraphResponsibilitySettings? ResponsibilitySettings { get; init; }
+    public long OrganizationVersion { get; init; }
 }
 public sealed record GraphRunResult(string Status, string Output, string? Error = null,
     string? SessionId = null)

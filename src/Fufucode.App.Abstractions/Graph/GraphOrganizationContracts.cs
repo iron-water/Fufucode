@@ -10,6 +10,12 @@ public sealed record GraphValidationProposal(string TicketId, string RunId, stri
     string[] Arguments, int TimeoutSeconds, string[] CoveredCriteria, string Reason);
 
 public sealed record GraphResponsibility(string Id, GraphExecutionRole Role, string[] ModuleIds, string? TicketId = null);
+public sealed record GraphResponsibilitySettings(string ResponsibilityId)
+{
+    public int? AnswerBatchSize { get; init; }
+    public int? AnswerIterations { get; init; }
+    public string? Model { get; init; }
+}
 public enum GraphMessageStatus { Received, Delivered, Read, Applied, Rejected }
 public enum GraphCommunicationKind { Notify, Request, Control }
 public enum GraphRequestStatus { Open, Resolved, Declined, Cancelled }
@@ -41,4 +47,5 @@ public sealed record GraphCompletionBarrier(string TicketId, long Watermark, boo
 public sealed record GraphOrganizationSnapshot(string ProjectId, long Version, GraphResponsibility[] Responsibilities, GraphWorkDependency[] Dependencies, GraphOrganizationMessage[] Messages, GraphCompletionBarrier[] Barriers)
 {
     public GraphOrganizationControl[] Controls { get; init; } = [];
+    public GraphResponsibilitySettings[] Settings { get; init; } = [];
 }

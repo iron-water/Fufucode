@@ -58,6 +58,7 @@ public sealed partial class GraphProjectService
             || !Enum.IsDefined(options.Supervision)
             || options.ScanDepth is < 0 or > 20 || options.ValidationTimeoutSeconds is < 1 or > 86400)
             throw new ArgumentOutOfRangeException(nameof(options));
+        ValidateAdaptationPolicy(options.Adaptation);
         ProjectContext context;
         bool stop;
         lock (_gate)
@@ -68,6 +69,8 @@ public sealed partial class GraphProjectService
             Change(context, "Human updated Graph options", (c, tx) =>
             {
                 var before = Options(context, c, tx);
+                if (Serialize(before.Adaptation) != Serialize(options.Adaptation))
+                    UpdateAdaptationPolicy(options.Adaptation);
                 Execute(c, tx, "UPDATE graph_state SET options_json=$json WHERE project_id=$id", ("$json", Serialize(options)), ("$id", context.AuthorityId));
                 if (options.BudgetMinutes != before.BudgetMinutes && context.Runs.Count == 0)
                     Execute(c, tx, "UPDATE graph_state SET budget_started_utc=NULL WHERE project_id=$id", ("$id", context.AuthorityId));
