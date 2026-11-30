@@ -47,11 +47,19 @@ internal static class GraphGoalVerification
                 parents.Add((await ManagedDevelopmentWorkspace.Git(path, ["rev-parse", "--verify", commit + "^1"], ct).ConfigureAwait(false)).Text.Trim());
             var baseline = parents.Count == 1 ? parents.Single() : (await ManagedDevelopmentWorkspace.Git(path,
                 ["merge-base", "--octopus", ..parents.Order(StringComparer.Ordinal)], ct).ConfigureAwait(false)).Text.Trim();
+            var tickets = graph.ReadSnapshot().Tickets.ToDictionary(ticket => ticket.Id, StringComparer.Ordinal);
             independentReview = await GraphIndependentVerification.ReviewAsync(graph, ticketId, evidence.RunId!, path,
-                baseline, evidence.IntegratedCommit!, receipt, ct, evidence.Children.Select(child => new
+                baseline, evidence.IntegratedCommit!, receipt, ct, new
                 {
-                    child.TicketId, child.State, child.DelegatingRun, child.DeliveryRun, child.VerifiedCommit, child.CoveredCriteria
-                })).ConfigureAwait(false);
+                    parentRunId = evidence.RunId,
+                    parentDeliveryStatus = "DelegatedWork",
+                    delegation = evidence.Children.Select(child => new
+                    {
+                        child.ParentId, child.TicketId, child.State, child.DelegatingRun, child.DeliveryRun, child.VerifiedCommit,
+                        tickets[child.TicketId].ModuleIds, tickets[child.TicketId].Acceptance, child.CoveredCriteria
+                    }),
+                    verifiedCommand = new { check.Executable, check.Arguments, coveredCriteria }
+                }).ConfigureAwait(false);
         }
         ct.ThrowIfCancellationRequested();
         graph.RecordGoalVerification(evidence, runner, receipt, independentReview);
