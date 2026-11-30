@@ -24,15 +24,20 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 
-$root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
-$packageName = if ($FrameworkDependent) { 'build-native-slim' } else { 'build-native' }
-$packageRoot = Join-Path $root "out\$packageName"
+$root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
+$isWindowsTarget = $RuntimeIdentifier -like 'win-*'
+# 非 Windows 包以 tar.gz 分发（zip 不保留可执行位），顶层目录名就是解压后看到的目录名。
+$packageName = if ($isWindowsTarget) { if ($FrameworkDependent) { 'build-native-slim' } else { 'build-native' } }
+    else { "fufucode-$RuntimeIdentifier" + $(if ($FrameworkDependent) { '-slim' } else { '' }) }
+$packageRoot = Join-Path $root "out/$packageName"
 $zipName = if ($FrameworkDependent) { 'FufucodeNative-Slim.zip' } else { 'FufucodeNative.zip' }
-$zipPath = Join-Path $root "out\$zipName"
+$zipPath = Join-Path $root "out/$zipName"
 if ([string]::IsNullOrWhiteSpace($OutName)) {
     $OutName = if ($FrameworkDependent) { 'Fufucode-Native-Slim-Setup' } else { 'Fufucode-Native-Setup' }
 }
 $selfContained = if ($FrameworkDependent) { 'false' } else { 'true' }
+# Windows 文件系统不记录 Unix 可执行位，在 Windows 上打出的 Linux 包解压后无法运行。
+if (-not $isWindowsTarget -and $IsWindows) { throw "Build $RuntimeIdentifier packages on that platform (for example in WSL)." }
 
 # 发布输出必须落在仓库内，避免误删仓库外目录。
 if (-not [IO.Path]::GetFullPath($packageRoot).StartsWith($root + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
@@ -148,12 +153,29 @@ if ($RuntimeIdentifier -like 'win-*') {
     }
 }
 
+# 非 Windows 包：同一份 tar.gz 带 App、CLI、FUI、sh 入口与用户级安装脚本。
+# Windows 的 FUI 由 fucode/publish-local.ps1 单独安装，这里不改变 Windows 包内容。
+if (-not $isWindowsTarget) {
+    & (Join-Path $PSScriptRoot 'publish-fui.ps1') -RuntimeIdentifier $RuntimeIdentifier -Configuration Release `
+        -OutputDirectory (Join-Path $packageRoot 'fui')
+    $linux = Join-Path $PSScriptRoot 'linux'
+    $binDir = Join-Path $packageRoot 'bin'
+    $shareDir = Join-Path $packageRoot 'share'
+    New-Item -ItemType Directory -Force $binDir, $shareDir | Out-Null
+    Copy-Item -LiteralPath (Join-Path $linux 'fufucode'), (Join-Path $linux 'fui') -Destination $binDir -Force
+    Copy-Item -LiteralPath (Join-Path $linux 'install.sh') -Destination $packageRoot -Force
+    Copy-Item -LiteralPath (Join-Path $root 'assets/icon/icon-256.png') -Destination (Join-Path $shareDir 'fufucode.png') -Force
+    & chmod +x (Join-Path $binDir 'fufucode') (Join-Path $binDir 'fui') (Join-Path $packageRoot 'install.sh') `
+        (Join-Path $appDir 'Fufucode.App') (Join-Path $appDir 'Fufucode.Cli') (Join-Path $packageRoot 'fui/fui')
+    if ($LASTEXITCODE -ne 0) { throw 'chmod failed.' }
+}
+
 # --- 分离符号文件（PDB）与 SDK 开发文档（XML），不随用户默认安装包发布 ---
 $symbolsSuffix = if ($FrameworkDependent) { '-Slim' } else { '' }
-$symbolsDir = Join-Path $root "out\symbols$symbolsSuffix"
+$symbolsDir = Join-Path $root "out/symbols$symbolsSuffix"
 if (Test-Path -LiteralPath $symbolsDir) { Remove-Item -LiteralPath $symbolsDir -Recurse -Force }
 New-Item -ItemType Directory -Force $symbolsDir | Out-Null
-$symbolsZip = Join-Path $root "out\FufucodeNative-Symbols$symbolsSuffix.zip"
+$symbolsZip = Join-Path $root "out/FufucodeNative-Symbols$symbolsSuffix.zip"
 if (Test-Path -LiteralPath $symbolsZip) { Remove-Item -LiteralPath $symbolsZip -Force }
 
 $pdbFiles = Get-ChildItem -Path $packageRoot -Filter *.pdb -Recurse
@@ -277,6 +299,38 @@ exit $LASTEXITCODE
 ' -Encoding Utf8
 }
 
+if (-not $isWindowsTarget) {
+# Linux 包没有 cli/ 转发层：bin/fufucode 直接调用 app/ 里的 CLI。
+Remove-Item -LiteralPath $cliDir -Recurse -Force
+Set-Content -Path (Join-Path $packageRoot 'README.txt') -Value @"
+Fufucode native package ($RuntimeIdentifier)
+
+Install for the current user (no root needed):
+  ./install.sh                  copies this folder to ~/.local/lib/fufucode, links fufucode and fui
+                                into ~/.local/bin and adds a desktop menu entry
+  ./install.sh --prefix DIR     install somewhere else
+  ./install.sh --uninstall      remove the installation; user data is kept
+
+Run:
+  fufucode                  start the desktop app (detached from the terminal)
+  fufucode --selftest       headless self-test
+  fufucode <command>        run the CLI (for example: fufucode status)
+  fufucode open [path]      open a project in the desktop app
+  fui                       terminal UI
+
+Layout:
+  app/              .NET 10.0 $RuntimeIdentifier publish of Fufucode.App and Fufucode.Cli ($(if ($FrameworkDependent) { 'framework-dependent' } else { 'self-contained' }))
+  fui/              self-contained single-file terminal UI
+  bin/              sh entries used by the links in ~/.local/bin
+  share/            desktop icon
+  integrity-native.sha256.json   SHA256 manifest of every shipped file
+
+Data is written to ~/.local/share/Fufucode (or `$XDG_DATA_HOME/Fufucode); set FUFUCODE_DATA_ROOT to use
+another folder. The desktop app needs an X11 or Wayland (XWayland) session.
+Windows-only features are reported as unavailable: LayerFS, Win32 screen capture and input,
+and the embedded WebView2 browser.
+"@
+} else {
 Set-Content -Path (Join-Path $packageRoot 'README.txt') -Value @"
 Fufucode native package (PKG-1)
 
@@ -311,6 +365,7 @@ The embedded browser requires Microsoft Edge WebView2 Runtime on the target mach
 If unavailable, the app reports the missing runtime and offers an external-browser fallback.
 Installer validation evidence is maintained separately in docs/records/.
 "@
+}
 
 # --- Build marker: local channel discovery; release builds write the github channel ---
 $buildChannel = if ($env:FUFUCODE_BUILD_CHANNEL) { $env:FUFUCODE_BUILD_CHANNEL } else { 'local' }
@@ -325,7 +380,7 @@ $buildInfo = [ordered]@{
 if ($buildCommit) { $buildInfo.commit = $buildCommit.Trim() }
 if (-not [string]::IsNullOrWhiteSpace($githubRepo)) { $buildInfo.githubRepository = $githubRepo }
 $buildInfo | ConvertTo-Json -Depth 3 | Set-Content -Path (Join-Path $appDir 'build-info.json') -Encoding Utf8
-$buildInfo | ConvertTo-Json -Depth 3 | Set-Content -Path (Join-Path $cliDir 'build-info.json') -Encoding Utf8
+if (Test-Path -LiteralPath $cliDir) { $buildInfo | ConvertTo-Json -Depth 3 | Set-Content -Path (Join-Path $cliDir 'build-info.json') -Encoding Utf8 }
 Write-Host "Build marker: channel=$buildChannel version=$AppVersion"
 
 # --- 4. 发布文件完整性清单 ---
@@ -334,7 +389,16 @@ Write-Host "Build marker: channel=$buildChannel version=$AppVersion"
 # --- 5. 归档（归档校验器同样按 integrity-native.sha256.json 逐文件校验） ---
 Write-Host "Archiving native package..."
 New-Item -ItemType Directory -Force (Split-Path $zipPath) | Out-Null
-& (Join-Path $PSScriptRoot 'archive-package.ps1') -PackageRoot $packageRoot -Destination $zipPath -ManifestName 'integrity-native.sha256.json'
+if ($isWindowsTarget) {
+    & (Join-Path $PSScriptRoot 'archive-package.ps1') -PackageRoot $packageRoot -Destination $zipPath -ManifestName 'integrity-native.sha256.json'
+} else {
+    # tar 保留可执行位；归档前按清单复核，避免把与清单不符的目录打进包。
+    & (Join-Path $PSScriptRoot 'integrity.ps1') -Mode Verify -PackageRoot $packageRoot -ManifestName 'integrity-native.sha256.json' | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Package tree does not match its integrity manifest.' }
+    $zipPath = Join-Path $root ("out/Fufucode-$AppVersion-$RuntimeIdentifier" + $(if ($FrameworkDependent) { '-slim' } else { '' }) + '.tar.gz')
+    & tar -czf $zipPath -C (Split-Path $packageRoot) $packageName
+    if ($LASTEXITCODE -ne 0) { throw 'tar failed.' }
+}
 Write-Host "Package: $zipPath"
 $zipSize = (Get-Item $zipPath).Length
 Write-Host ("{0:N0} bytes ({1:N2} MB)" -f $zipSize, ($zipSize / 1MB))
@@ -354,7 +418,7 @@ if ($RuntimeIdentifier -like 'win-*') {
 }
 
 # --- 7. 独立发布可选插件分发包（plugins-dist，按需瘦身与依赖池分离） ---
-$distRoot = Join-Path $root 'out\plugins-dist'
+$distRoot = Join-Path $root 'out/plugins-dist'
 if (Test-Path -LiteralPath $distRoot) { Remove-Item -LiteralPath $distRoot -Recurse -Force }
 New-Item -ItemType Directory -Force $distRoot | Out-Null
 $sharedDistPool = Join-Path $distRoot '.shared-packages'
@@ -433,7 +497,7 @@ foreach ($p in $plugins) {
 }
 
 # --- 8. 生成官方主程序更新清单（仅默认自包含渠道） ---
-$setupPath = Join-Path $root "out\$OutName.exe"
+$setupPath = Join-Path $root "out/$OutName.exe"
 if (-not $FrameworkDependent -and (Test-Path -LiteralPath $setupPath)) {
     $setupBytes = (Get-Item $setupPath).Length
     $setupSha256 = (Get-FileHash -Path $setupPath -Algorithm SHA256).Hash
@@ -448,7 +512,7 @@ if (-not $FrameworkDependent -and (Test-Path -LiteralPath $setupPath)) {
         signaturePolicy = "Unsigned"
     }
     $feedJson = ConvertTo-Json $updateManifest -Depth 5
-    Set-Content -Path (Join-Path $root 'out\feed.json') -Value $feedJson -Encoding Utf8
+    Set-Content -Path (Join-Path $root 'out/feed.json') -Value $feedJson -Encoding Utf8
     Write-Host "Generated update feed manifest: out\feed.json (v$AppVersion, SHA-256: $setupSha256)"
 }
 
