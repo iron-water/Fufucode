@@ -63,6 +63,7 @@ public sealed partial class GraphProjectService
             Execute(c, tx, "INSERT OR IGNORE INTO graph_lead_cycle_preferences(project_id) VALUES($p)", ("$p", context.AuthorityId));
             var authority = context.Kernel.ReadSnapshot(context.AuthorityId);
             var organization = Organization(context, c, tx);
+            var options = Options(context, c, tx);
             var lead = organization.Responsibilities.Single(r => r.Role == GraphExecutionRole.ProjectLead);
             void Observe(string key, object payload) => Execute(c, tx,
                 "INSERT OR IGNORE INTO graph_lead_cycle_events(project_id,event_key,payload) VALUES($p,$key,$payload)",
@@ -72,7 +73,11 @@ public sealed partial class GraphProjectService
             {
                 var ticket = authority.Tickets.Single(t => t.Id == run.TicketId);
                 if (ticket.Route is "project-planning" or "scope-planning" or RequestAnswerRoute) continue; // no coordinator feedback loop
-                if (ResolveScopeEventLead(ReadSnapshot(), organization, ticket.Id) is not null) continue;
+                if (run.TerminalCode == "owner-restarted" && !humanRecovery) continue;
+                if ((options.Gates.ScopeWakeEvents & WakeEvent(run.Status)) != 0 &&
+                    ResolveScopeEventLead(ReadSnapshot(), organization, ticket.Id) is not null) continue;
+                if (Scalar(c, tx, "SELECT 1 FROM graph_scope_cycle_events WHERE project_id=$p AND event_key=$key AND coordination_ticket IS NOT NULL",
+                    ("$p", context.AuthorityId), ("$key", "run:" + run.Id)) is not null) continue;
                 Observe("run:" + run.Id, new { run.Id, run.TicketId, run.Status, run.Detail });
             }
             // Explicit human project dialogue is an event. Ordinary Notify/Request storage is not a wake signal.
@@ -103,7 +108,6 @@ public sealed partial class GraphProjectService
             if (pending.Count > 0 && !humanRecovery) return Result("reconciliation-required", pending[0].Ticket);
             var fromWatermark = pending.Count > 0 ? Math.Min(planned, pending.Min(b => b.From)) : planned;
             if (observed <= planned && pending.Count == 0) return Result("idle");
-            var options = Options(context, c, tx);
             if (!options.Enabled || !options.AutoAdvance || options.ComputeQuota <= 0 || options.BudgetMinutes <= 0
                 || authority.Project.Status != RebirthProjectStatus.Active
                 || authority.Brief.Brief.Autonomy != RebirthAutonomy.WithinMandate
@@ -111,6 +115,22 @@ public sealed partial class GraphProjectService
             var started = Scalar(c, tx, "SELECT budget_started_utc FROM graph_state WHERE project_id=$p", ("$p", context.AuthorityId));
             if (started is not null && Now() - Convert.ToInt64(started) >= options.BudgetMinutes * 60_000L)
                 return Result("budget-exhausted");
+            var events = Query(c, tx,
+                "SELECT sequence,event_key FROM graph_lead_cycle_events WHERE project_id=$p AND sequence>$from AND sequence<=$to ORDER BY sequence",
+                r => new { Sequence = r.GetInt64(0), Key = r.GetString(1) },
+                ("$p", context.AuthorityId), ("$from", fromWatermark), ("$to", observed));
+            if (!humanRecovery)
+            {
+                var wake = options.Gates.ProjectWakeEvents;
+                var unresolved = authority.Tickets.Where(ticket => ticket.Status == RebirthTicketStatus.NeedsReconciliation)
+                    .Select(ticket => ticket.Id).ToHashSet();
+                var sources = authority.Runs.Where(run => run.Status != RebirthRunStatus.Unknown || unresolved.Contains(run.TicketId))
+                    .ToDictionary(run => "run:" + run.Id, run => WakeEvent(run.Status));
+                var matching = events.Count(e => (wake & (e.Key.StartsWith("human-input:", StringComparison.Ordinal)
+                    ? GraphWakeEvent.HumanInput : sources.GetValueOrDefault(e.Key))) != 0);
+                if (matching < options.Gates.ProjectWakeThreshold) return Result("wake-threshold");
+                if (!HasWakeBudget(context, c, tx, options.Gates, lead.Id)) return Result("wake-budget-exhausted");
+            }
             var planning = authority.Tickets.Where(t => t.Route == "project-planning").ToArray();
             if (authority.Tickets.Where(t => t.Route is "project-planning" or "project-work").Any(t => context.Runs.ContainsKey(t.Id)
                 || authority.Runs.Any(r => r.TicketId == t.Id && r.Status is RebirthRunStatus.Queued or RebirthRunStatus.Running)))
@@ -128,10 +148,6 @@ public sealed partial class GraphProjectService
                     ["Record a source-grounded follow-up plan covering the event batch; preserve unknown effects and explicit human gates."],
                     "project-planning", lead.Id, Now(), planVersion: authority.Project.BriefVersion,
                     mandateJson: Serialize(new { leadCycleThrough = observed, purposeVersion = authority.Project.BriefVersion }));
-            var events = Query(c, tx,
-                "SELECT sequence,event_key FROM graph_lead_cycle_events WHERE project_id=$p AND sequence>$from AND sequence<=$to ORDER BY sequence",
-                r => new { Sequence = r.GetInt64(0), Key = r.GetString(1) },
-                ("$p", context.AuthorityId), ("$from", fromWatermark), ("$to", observed));
             Entry(context, c, tx, next.Id, null, "lead-cycle", Serialize(new { fromExclusive = fromWatermark, throughInclusive = observed, events }), null, "system");
             Execute(c, tx, "INSERT INTO graph_lead_cycle_batches(project_id,ticket_id,from_watermark,through_watermark) VALUES($p,$ticket,$from,$to) ON CONFLICT(ticket_id) DO UPDATE SET from_watermark=MIN(from_watermark,$from),through_watermark=$to",
                 ("$p", context.AuthorityId), ("$ticket", next.Id), ("$from", fromWatermark), ("$to", observed));

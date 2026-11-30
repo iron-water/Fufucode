@@ -11,25 +11,26 @@ public sealed partial class GraphProjectService
     {
         var authority = context.Kernel.ReadSnapshot(context.AuthorityId);
         var recent = authority.Runs.Where(r => r.TicketId == ticketId).OrderByDescending(r => r.StartedUtc).ToArray();
-        if (recent.Length < 2 || recent[0].Status is not (RebirthRunStatus.Failed or RebirthRunStatus.Interrupted)) return;
-        var identical = recent.TakeWhile(r => r.Status == recent[0].Status && r.Detail == recent[0].Detail).Count();
-        if (identical < 2) return;
+        if (recent.Length == 0 || recent[0].Status is not (RebirthRunStatus.Failed or RebirthRunStatus.Interrupted)) return;
         var options = context.Kernel.Atomic((c, tx) => Options(context, c, tx));
-        var pauseAfter = options.Supervision switch
+        var (level, action, threshold) = EffectiveFailureGate(options);
+        if (action == GraphFailureAction.Ignore) return;
+        var matching = recent.TakeWhile(run => options.Gates.FailureMatch switch
         {
-            GraphSupervisionLevel.Strict => options.Adaptation.StrictPauseAfter,
-            GraphSupervisionLevel.Standard => options.Adaptation.StandardPauseAfter,
-            _ => (int?)null
-        };
-        var pause = pauseAfter.HasValue && identical >= pauseAfter.Value;
+            GraphFailureMatch.FailedOrInterrupted => run.Status is RebirthRunStatus.Failed or RebirthRunStatus.Interrupted,
+            GraphFailureMatch.SameStatus => run.Status == recent[0].Status,
+            _ => run.Status == recent[0].Status && run.Detail == recent[0].Detail
+        }).ToArray();
+        var pause = action == GraphFailureAction.Pause && matching.Length >= threshold;
+        if (!pause && matching.Length < (options.Gates.FailureThreshold ?? options.Adaptation.StrictPauseAfter)) return;
         Change(context, "Kernel observed repeated execution failure", (c, tx) =>
         {
             Entry(context, c, tx, ticketId, null, "supervision", Serialize(new
-            { level = options.Supervision.ToString(), identicalFailures = identical, pauseAfter, action = pause ? "pause-and-replan" : "record-warning",
-                sourceRuns = recent.Take(identical).Select(r => r.Id), technicalProgress = "not inferred" }), null, "host");
+            { level, matchingFailures = matching.Length, match = options.Gates.FailureMatch, threshold, configuredAction = action,
+                action = pause ? "pause-and-replan" : "record-warning", sourceRuns = matching.Select(r => r.Id) }), null, "host");
             return true;
         });
-        if (pause) PauseAutonomy(context, "Current human supervision policy paused repeated identical failures");
+        if (pause) PauseAutonomy(context, "Current supervision policy paused after matching execution failures");
     }
 
     private void PersistWatchdogInspection(ProjectContext context)
@@ -63,7 +64,7 @@ public sealed partial class GraphProjectService
                     !context.Runs.Values.Any(m => m.Id == r.Id)).Select(r => r.Id),
                 pendingRequests = ReadOrganizationSnapshot().Messages.Where(m => m.RequestStatus == GraphRequestStatus.Open)
                     .Select(m => new { m.Id, m.Content.Address, m.Content.RecipientId }),
-                policy = context.Kernel.Atomic((c, tx) => Options(context, c, tx)).Supervision.ToString(),
+                policy = ReadGates(),
                 automaticReplay = false
             });
         }

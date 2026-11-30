@@ -31,13 +31,55 @@ public sealed class GraphToolHandler : IPluginToolHandler
         Tool("graph_propose_validation", "Propose exact verification commands and criterion coverage for this run. This records a proposal only; the host permission workflow must approve actual execution.", "\"executable\":" + S + ",\"arguments\":" + A + ",\"timeoutSeconds\":{\"type\":\"integer\"},\"coveredCriteria\":" + A + ",\"reason\":" + S, "\"executable\",\"arguments\",\"timeoutSeconds\",\"coveredCriteria\",\"reason\""),
         Tool("graph_organization", "Read project responsibilities, work dependencies, adaptation limits and organization version.", ""),
         Tool("graph_metrics", "Read host-observed run, concurrency and delivery metrics to inform organization decisions. Missing token data is reported separately.", ""),
-        Tool("graph_tune_communication", "Lead adjusts the answer batch and iteration limits of a responsible lead for future work, within operator policy. Use graph_organization for the current version and limits. Cite a settled run if one informs this change.", "\"responsibilityId\":" + S + ",\"answerBatchSize\":{\"type\":\"integer\"},\"answerIterations\":{\"type\":\"integer\"},\"expectedVersion\":{\"type\":\"integer\"},\"reason\":" + S + ",\"evidenceRunId\":" + S, "\"responsibilityId\",\"answerBatchSize\",\"answerIterations\",\"expectedVersion\",\"reason\""),
+        Tool("graph_configure_gates", "An authorized ProjectLead changes project gate requirements. An authorized ScopeLead can patch its own wakeByResponsibility entry, with null to remove it. Read graph_organization first. Project wake signals: Failed, Interrupted, Unknown, HumanInput. Scope signals: Failed, Interrupted. Combine signals with commas or use None. Null restores inherited supervision, failure behavior, or unlimited project wake budget.", """
+            "expectedVersion":{"type":"integer"},"reason":{"type":"string"},"evidenceRunId":{"type":"string"},
+            "policy":{"type":"object","additionalProperties":false,"properties":{
+              "supervision":{"type":["string","null"],"enum":["Lenient","Standard","Strict",null]},
+              "failureAction":{"type":["string","null"],"enum":["Observe","Pause","Ignore",null]},
+              "failureMatch":{"type":"string","enum":["SameStatusAndDetail","SameStatus","FailedOrInterrupted"]},
+              "failureThreshold":{"type":["integer","null"]},
+              "projectWakeEvents":{"type":"string"},"projectWakeThreshold":{"type":"integer"},
+              "scopeWakeEvents":{"type":"string"},"scopeWakeThreshold":{"type":"integer"},
+              "wakeForBlockingRequests":{"type":"boolean"},"wakeLimit":{"type":["integer","null"]},
+              "wakeByResponsibility":{"type":"object","additionalProperties":{"anyOf":[{"type":"null"},{"type":"object","properties":{
+                "limit":{"type":"integer"},"windowMinutes":{"type":"integer"}},"required":["limit","windowMinutes"],"additionalProperties":false}]}},
+              "verification":{"type":"string","enum":["Evidence","LocalEvidence","HostVerified"]},
+              "hostVerificationOn":{"type":"string","description":"None or comma-separated MultipleModules, PriorFailedRun, PriorUnknownRun"}
+            }}
+            """, "\"expectedVersion\",\"policy\",\"reason\""),
+        Tool("graph_tune_communication", "Lead changes a scoped responsibility's communication settings. Provide just the fields to change. The topology setting governs a lead's channel: Hierarchy allows parent/child and ProjectLead, SharedLead adds peers, WorkDependency adds directly dependent tickets, Open allows any recipient. SummaryCharacters bounds literal excerpts. Reset restores communication defaults.", """
+            "responsibilityId":{"type":"string"},"expectedVersion":{"type":"integer"},"reason":{"type":"string"},
+            "answerBatchSize":{"type":"integer"},"answerIterations":{"type":"integer"},"summaryCharacters":{"type":"integer"},
+            "communicationTopology":{"type":"string","enum":["Open","Hierarchy","SharedLead","WorkDependency"]},
+            "wakeOnBlockingRequest":{"type":"boolean"},"reset":{"type":"boolean"},"evidenceRunId":{"type":"string"}
+            """, "\"responsibilityId\",\"expectedVersion\",\"reason\""),
         Tool("graph_rebind_model", "Lead binds a responsibility to an operator-approved model for subsequent runs. Use graph_organization for the current version and approved models. Use an empty model to restore the project model. Explain why the change is appropriate and cite a settled run if available.", "\"responsibilityId\":" + S + ",\"model\":" + S + ",\"expectedVersion\":{\"type\":\"integer\"},\"reason\":" + S + ",\"evidenceRunId\":" + S, "\"responsibilityId\",\"model\",\"expectedVersion\",\"reason\""),
+        Tool("graph_reorganize", "Reorganize commitments atomically at an idle checkpoint. Rescope, Promote and Demote keep the same ID. Preserve every unfinished ticket. Spawn adds one responsibility, Retire removes one idle responsibility. Split and Merge name every source and replacement. Only ProjectLead executes topology changes. Explain why L0-L2 are insufficient and estimate costs and benefit in the same unit.", """
+            "expectedVersion":{"type":"integer"},"reason":{"type":"string"},
+            "plan":{"type":"object","additionalProperties":false,"properties":{
+              "operation":{"type":"string","enum":["Rescope","Promote","Demote","Spawn","Retire","Split","Merge"]},
+              "sources":{"type":"array","items":{"type":"string"}},
+              "responsibilities":{"type":"array","items":{"type":"object","additionalProperties":false,"properties":{
+                "id":{"type":"string"},"role":{"type":"string","enum":["Executor","ScopeLead","Verifier"]},
+                "moduleIds":{"type":"array","items":{"type":"string"}},"ticketId":{"type":"string"},
+                "additionalTicketIds":{"type":"array","items":{"type":"string"}}
+              },"required":["id","role","moduleIds"]}},
+              "requests":{"type":"array","items":{"type":"object","additionalProperties":false,"properties":{
+                "messageId":{"type":"string"},"recipientId":{"type":"string"},"responsibleSenderId":{"type":"string"}
+              },"required":["messageId"]}},
+              "estimate":{"type":"object","additionalProperties":false,"properties":{
+                "unit":{"type":"string"},"expectedBenefit":{"type":"number"},"handoffCost":{"type":"number"},
+                "coordinationCost":{"type":"number"},"stabilityCost":{"type":"number"},"lowerLevelAssessment":{"type":"string"},
+                "evidenceRunId":{"type":"string"},"modelCapacityConcern":{"type":"boolean","description":"True if the reorganization addresses model capacity. Cite an alternate-model trial when the project requires one."}
+              },"required":["unit","expectedBenefit","handoffCost","coordinationCost","stabilityCost","lowerLevelAssessment"]}
+            },"required":["operation","sources","responsibilities","requests","estimate"]}
+            """, "\"expectedVersion\",\"plan\",\"reason\""),
+        Tool("graph_ack_handoff", "Confirm the complete host-issued commitment list for a pending handoff to your responsibility. Read its factual references before accepting the commitments.", "\"handoffId\":" + S + ",\"commitments\":" + A, "\"handoffId\",\"commitments\""),
         Tool("graph_delegate", "Lead delegates one execution responsibility. Existing responsibilities are preserved. No TicketLead role exists.", "\"responsibilityId\":" + S + ",\"role\":{\"type\":\"string\",\"enum\":[\"Executor\",\"ScopeLead\",\"Verifier\"]},\"ticketId\":" + S + ",\"moduleIds\":" + A + ",\"expectedVersion\":{\"type\":\"integer\"},\"reason\":" + S, "\"responsibilityId\",\"moduleIds\",\"expectedVersion\",\"reason\""),
         Tool("graph_delegate_work", "Lead creates a scoped Executor ticket, assigns its owner and records existing prerequisites atomically. Use this for new implementation work. Read graph_organization for expectedVersion.", "\"title\":" + S + ",\"goal\":" + S + ",\"moduleIds\":" + A + ",\"acceptance\":" + A + ",\"dependsOnTicketIds\":" + A + ",\"expectedVersion\":{\"type\":\"integer\"},\"reason\":" + S, "\"title\",\"goal\",\"moduleIds\",\"acceptance\",\"dependsOnTicketIds\",\"expectedVersion\",\"reason\""),
         Tool("graph_dependency", "Lead records an explicit work prerequisite; module relationships are not work dependencies.", "\"ticketId\":" + S + ",\"dependsOnTicketId\":" + S + ",\"remove\":{\"type\":\"boolean\"},\"reason\":" + S, "\"ticketId\",\"dependsOnTicketId\",\"remove\",\"reason\""),
         Tool("graph_send", "Send addressed collaboration. An Executor can set blocksTicketId to its own ticketId on a Request to one responsible lead, then end the turn before editing or running commands.", "\"recipientId\":" + S + ",\"communication\":{\"type\":\"string\",\"enum\":[\"Notify\",\"Request\"]},\"targetTicketId\":" + S + ",\"targetModuleId\":" + S + ",\"targetRole\":{\"type\":\"string\",\"enum\":[\"ProjectLead\",\"ScopeLead\",\"Executor\"]},\"humanRecipient\":{\"type\":\"boolean\"},\"ticketId\":" + S + ",\"blocksTicketId\":" + S + ",\"moduleId\":" + S + ",\"kind\":" + S + ",\"text\":" + S + ",\"revision\":{\"type\":\"integer\"}", "\"humanRecipient\",\"kind\",\"text\",\"revision\""),
-        Tool("graph_release_responsibility", "Lead removes an inactive responsibility to shrink or reorganize a scope. Cannot change the ProjectLead or active execution ownership.", "\"responsibilityId\":" + S + ",\"expectedVersion\":{\"type\":\"integer\"},\"reason\":" + S, "\"responsibilityId\",\"expectedVersion\",\"reason\""),
+        Tool("graph_release_responsibility", "ProjectLead removes an unused responsibility. Use graph_reorganize for explicit retirement or to transfer ongoing work.", "\"responsibilityId\":" + S + ",\"expectedVersion\":{\"type\":\"integer\"},\"reason\":" + S, "\"responsibilityId\",\"expectedVersion\",\"reason\""),
         Tool("graph_organization_decision", "Record a reasoned initial or revised single/multiple Agent organization choice after understanding and planning the work. This does not grant permissions or enable shared workspaces.", "\"mode\":{\"type\":\"string\",\"enum\":[\"single\",\"multiple\"]},\"reason\":" + S + ",\"coupling\":" + S + ",\"coordinationCost\":" + S, "\"mode\",\"reason\",\"coupling\",\"coordinationCost\""),
         Tool("graph_resolve_request", "Resolve, decline or cancel a collaboration request. Does not complete work or grant authority.", "\"messageId\":" + S + ",\"status\":{\"type\":\"string\",\"enum\":[\"Resolved\",\"Declined\",\"Cancelled\"]},\"reason\":" + S, "\"messageId\",\"status\",\"reason\""),
         Tool("graph_inbox", "Read this host-issued responsibility's addressed messages.", ""),
@@ -98,13 +140,34 @@ public sealed class GraphToolHandler : IPluginToolHandler
             }
             if (call.Name == "graph_organization")
             {
-                var state = ((GraphProjectService)_service).ReadOrganizationSnapshot();
+                var organization = (GraphProjectService)_service;
+                var state = organization.ReadOrganizationSnapshot();
+                var options = _service.ReadOptions();
                 return Success(call, GraphStorage.Serialize(new { state.ProjectId, state.Version, state.Responsibilities, state.Dependencies,
-                    state.Settings, adaptation = _service.ReadOptions().Adaptation,
+                    state.Settings, options.Adaptation, options.Reorganization, options.Model, gates = organization.ReadGates(),
+                    handoffs = state.Handoffs.Where(h => h.ResponsibilityId == _identity?.ResponsibilityId).ToArray(),
                     messageCount = state.Messages.Length, inbox = "Use graph_inbox to read addressed messages; organization does not broadcast private correspondence." }));
             }
             if (call.Name == "graph_metrics")
                 return Success(call, GraphStorage.Serialize(GraphExecutionMetrics.Read(_service.ReadSnapshot())));
+            if (call.Name == "graph_configure_gates")
+            {
+                var updated = ((GraphProjectService)_service).ConfigureGates(call.Id, Integer(data, "expectedVersion")!.Value,
+                    data.GetProperty("policy"), Required(data, "reason"), Text(data, "evidenceRunId"), _identity!);
+                return Success(call, GraphStorage.Serialize(updated));
+            }
+            if (call.Name == "graph_reorganize")
+            {
+                var plan = GraphStorage.Deserialize<GraphReorganizationPlan>(data.GetProperty("plan").GetRawText());
+                var updated = ((GraphProjectService)_service).Reorganize(call.Id, Integer(data, "expectedVersion")!.Value, plan,
+                    Required(data, "reason"), _identity!);
+                return Success(call, GraphStorage.Serialize(new { updated.Version, updated.Responsibilities,
+                    handoffs = updated.Handoffs.Where(h => plan.Responsibilities.Any(member => member.Id == h.ResponsibilityId))
+                        .Select(h => new { h.Id, h.ResponsibilityId, h.AcceptedRunId }) }));
+            }
+            if (call.Name == "graph_ack_handoff")
+                return Success(call, GraphStorage.Serialize(((GraphProjectService)_service).AcknowledgeHandoff(call.Id,
+                    Required(data, "handoffId"), Strings(data, "commitments"), _identity!)));
             if (call.Name is "graph_tune_communication" or "graph_rebind_model")
             {
                 var organization = (GraphProjectService)_service;
@@ -114,7 +177,10 @@ public sealed class GraphToolHandler : IPluginToolHandler
                 var evidence = Text(data, "evidenceRunId");
                 var after = call.Name == "graph_tune_communication"
                     ? organization.TuneCommunication(call.Id, version, target,
-                        PageNumber(data, "answerBatchSize", 0, 1, int.MaxValue), PageNumber(data, "answerIterations", 0, 2, int.MaxValue),
+                        OptionalInt(data, "answerBatchSize"), OptionalInt(data, "answerIterations"), OptionalInt(data, "summaryCharacters"),
+                        Text(data, "communicationTopology") is { } mode ? Enum.Parse<GraphCommunicationTopology>(mode) : null,
+                        data.TryGetProperty("wakeOnBlockingRequest", out var wake) ? wake.GetBoolean() : null,
+                        data.TryGetProperty("reset", out var reset) && reset.GetBoolean(),
                         reason, evidence, _identity!)
                     : organization.RebindModel(call.Id, version, target, Required(data, "model"), reason, evidence, _identity!);
                 return Success(call, GraphStorage.Serialize(new { after.Version, responsibilityId = target,
@@ -125,7 +191,9 @@ public sealed class GraphToolHandler : IPluginToolHandler
                 var organization = (GraphProjectService)_service;
                 var before = organization.ReadOrganizationSnapshot();
                 var id = Required(data, "responsibilityId");
-                if (!before.Responsibilities.Any(r => r.Id == id)) throw new InvalidOperationException("Unknown responsibility.");
+                var owner = before.Responsibilities.SingleOrDefault(r => r.Id == id) ?? throw new InvalidOperationException("Unknown responsibility.");
+                if (_identity?.Role != GraphExecutionRole.ProjectLead || owner.OwnedTickets.Any() || owner.ModuleIds.Length > 0)
+                    throw new InvalidOperationException("Use graph_reorganize to retire a delegated responsibility.");
                 var after = organization.ApplyOrganization(call.Id, Integer(data, "expectedVersion")!.Value,
                     Required(data, "reason"), before.Responsibilities.Where(r => r.Id != id).ToArray(), [id], _identity);
                 return Success(call, GraphStorage.Serialize(new { after.Version, status = "released" }));
@@ -175,7 +243,14 @@ public sealed class GraphToolHandler : IPluginToolHandler
                     ? new { updated.Version, status = "recorded", inbox = "Use graph_inbox for your addressed correspondence." }
                     : response));
             }
-            if (call.Name == "graph_context") return Success(call, _service.BuildContext(Text(data, "moduleId"), Text(data, "ticketId"), revision));
+            if (call.Name == "graph_context")
+            {
+                var module = Text(data, "moduleId");
+                var ticket = Text(data, "ticketId");
+                return Success(call, _identity is not null && _service is GraphProjectService scopedService
+                    ? scopedService.BuildExecutionContext(module, ticket, revision, _identity.ResponsibilityId)
+                    : _service.BuildContext(module, ticket, revision));
+            }
             if (_service is not GraphProjectService concrete)
                 throw new InvalidOperationException("This Graph service cannot provide an authenticated agent mutation scope.");
             var result = concrete.ExecuteAgentCommand(call.Id, GraphStorage.Serialize(new { call.Name, arguments = data.Clone() }), Integer(data, "expectedRevision"), () =>
@@ -225,6 +300,8 @@ public sealed class GraphToolHandler : IPluginToolHandler
         var run = _service.ReadSnapshot().Runs.SingleOrDefault(r => r.Id == _identity.RunId && r.TicketId == _identity.TicketId);
         if (run is null || run.Status != "Running")
             throw new InvalidOperationException("The host execution identity is no longer active.");
+        if (name is "graph_ack_handoff" or "graph_inbox") return;
+        if (!AllowsHandoffEffects()) throw new InvalidOperationException("Acknowledge every pending handoff before making changes.");
         if (name is "graph_send" or "graph_inbox" or "graph_resolve_request" or "graph_propose_validation") return;
         if (name == "graph_evidence")
         {
@@ -243,7 +320,7 @@ public sealed class GraphToolHandler : IPluginToolHandler
         if (_identity.Role == GraphExecutionRole.ScopeLead)
         {
             if (name is "graph_delegate" or "graph_dependency" or "graph_organization_decision" or "graph_release_responsibility" or
-                "graph_tune_communication" or "graph_rebind_model") return; // Domain service checks all affected scopes.
+                "graph_configure_gates" or "graph_tune_communication" or "graph_rebind_model" or "graph_reorganize") return; // Domain service checks all affected scopes.
             var scope = _identity.ModuleIds.ToHashSet(StringComparer.Ordinal);
             var targets = name switch
             {
@@ -262,7 +339,11 @@ public sealed class GraphToolHandler : IPluginToolHandler
     }
 
     internal static bool IsAnswerTool(string name) =>
-        name is "graph_read" or "graph_context" or "graph_inbox" or "graph_resolve_request";
+        name is "graph_read" or "graph_context" or "graph_inbox" or "graph_resolve_request" or "graph_ack_handoff";
+
+    internal bool AllowsHandoffEffects() => _identity is not null && (_service is not GraphProjectService service ||
+        (_projectPath is null ? service.IsHandoffAcknowledged(_identity) :
+            service.InProjectScope(_projectPath, () => service.IsHandoffAcknowledged(_identity))));
 
     private static void Validate(JsonElement data, JsonElement schema)
     {
@@ -277,6 +358,7 @@ public sealed class GraphToolHandler : IPluginToolHandler
             if (expected == "string" && property.Value.ValueKind != JsonValueKind.String
                 || expected == "array" && (property.Value.ValueKind != JsonValueKind.Array || property.Value.EnumerateArray().Any(v => v.ValueKind != JsonValueKind.String))
                 || expected == "integer" && !property.Value.TryGetInt64(out _)
+                || expected == "object" && property.Value.ValueKind != JsonValueKind.Object
                 || expected == "boolean" && property.Value.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
                 throw new ArgumentException("Invalid tool argument type: " + property.Name);
             if (rule.TryGetProperty("enum", out var choices) && !choices.EnumerateArray().Any(v => v.GetString() == property.Value.GetString()))
@@ -290,6 +372,11 @@ public sealed class GraphToolHandler : IPluginToolHandler
     private static string? Text(JsonElement data, string name) => data.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
     private static string Required(JsonElement data, string name) => Text(data, name) ?? throw new ArgumentException("Missing argument: " + name);
     private static long? Integer(JsonElement data, string name) => data.TryGetProperty(name, out var value) ? value.GetInt64() : null;
+    private static int? OptionalInt(JsonElement data, string name)
+    {
+        if (!data.TryGetProperty(name, out var value)) return null;
+        return value.TryGetInt32(out var number) ? number : throw new ArgumentOutOfRangeException(name);
+    }
     private static string[] Strings(JsonElement data, string name) => data.GetProperty(name).EnumerateArray().Select(v => v.GetString()!).ToArray();
     private static int PageNumber(JsonElement data, string name, int fallback, int minimum, int maximum)
     {

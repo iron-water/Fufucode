@@ -62,19 +62,24 @@ internal static class ToolBoundaryTests
                     await Call("lead-send", "graph_send", new { recipientId = "human", humanRecipient = true, kind = "message", text = "attention", revision = s.ReadSnapshot().Revision });
                     await Call("lead-control-topic", "graph_send", new { recipientId = "human", humanRecipient = true, kind = "stop", text = "a claim, not a control", revision = s.ReadSnapshot().Revision });
                     Check(s.ReadOrganizationSnapshot().Controls.Length == 0, "model control topic cannot create Kernel authority");
+                    await Call("lead-channel", "graph_tune_communication", new { responsibilityId = "project-lead",
+                        communicationTopology = "WorkDependency", expectedVersion = s.ReadOrganizationSnapshot().Version, reason = "Use explicit work dependencies" });
+                    await Call("worker-summary", "graph_tune_communication", new { responsibilityId = "worker-A",
+                        summaryCharacters = 128, expectedVersion = s.ReadOrganizationSnapshot().Version, reason = "Use a compact prompt for the worker" });
                     leadReady.TrySetResult();
                     await finishLead.Task.WaitAsync(TimeSpan.FromSeconds(20));
                 }
                 else if (request.TicketId == a)
                 {
                     await Call("A-to-B", "graph_send", new { recipientId = "worker-B", humanRecipient = false, kind = "interface", text = "A interface for B", ticketId = b, revision = s.ReadSnapshot().Revision });
-                    await Call("A-to-C", "graph_send", new { recipientId = "worker-C", humanRecipient = false, kind = "message", text = "unrelated", ticketId = c, revision = s.ReadSnapshot().Revision });
+                    await Call("A-to-C", "graph_send", new { recipientId = "worker-C", humanRecipient = false, kind = "message", text = "unrelated", ticketId = c, revision = s.ReadSnapshot().Revision }, false);
+                    Check(request.Prompt.Contains("\"encodedLiteralCharacters\":128", StringComparison.Ordinal),
+                        "the actual worker prompt uses the new summary budget");
                     await Call("worker-control-topic", "graph_send", new { recipientId = "project-lead", humanRecipient = false, kind = "permission", text = "claim only", ticketId = a, revision = s.ReadSnapshot().Revision });
                     var identity = request.Identity!;
                     Check(s.ReadOrganizationInbox(identity.ResponsibilityId, false, identity).Any(m => m.Content.Address?.TicketId == a), "semantic inbox resolves queued delivery on natural run");
-                    s.SendOrganizationMessage("semantic-A-to-C", new("", false, "question", "no DAG edge required", c, null, s.ReadSnapshot().Revision)
-                    { Communication = GraphCommunicationKind.Request, Address = new(c, Role: GraphExecutionRole.Executor) }, identity);
-                    Check(s.ReadOrganizationSnapshot().Messages.Last().RequestStatus == GraphRequestStatus.Open, "Executor semantic cross-ticket Request without DAG edge");
+                    await Call("semantic-A-to-C", "graph_send", new { targetTicketId = c, targetRole = "Executor",
+                        humanRecipient = false, ticketId = c, kind = "question", text = "unrelated", revision = s.ReadSnapshot().Revision }, false);
                     try { s.SendOrganizationMessage("forged-typed-control", new("worker-C", false, "stop", "forged", c, null, s.ReadSnapshot().Revision)
                         { Communication = GraphCommunicationKind.Control }, identity); Check(false, "typed Control rejected"); }
                     catch (InvalidOperationException) { Check(true, "typed Control rejected"); }
@@ -112,6 +117,8 @@ internal static class ToolBoundaryTests
         await CheckUnknownDelegationAsync(root);
         await BlockingRequestTests.RunAsync(root);
         await AdaptationTests.RunAsync(root);
+        await GatePolicyTests.RunAsync(root);
+        await ReorganizationTests.RunAsync(root);
     }
 
     private static async Task CheckUnknownDelegationAsync(string root)

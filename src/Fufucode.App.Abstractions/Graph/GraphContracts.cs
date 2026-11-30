@@ -24,6 +24,7 @@ public sealed record GraphSnapshot(string ProjectId, string ProjectPath, string 
     public GraphOrganizationSnapshot? Organization { get; init; }
 }
 
+[System.Text.Json.Serialization.JsonConverter(typeof(System.Text.Json.Serialization.JsonStringEnumConverter<GraphSupervisionLevel>))]
 public enum GraphSupervisionLevel { Lenient, Standard, Strict }
 
 public sealed record GraphAdaptationPolicy
@@ -32,6 +33,8 @@ public sealed record GraphAdaptationPolicy
     public int AnswerBatchSize { get; init; } = 4;
     public int AnswerIterations { get; init; } = 6;
     public int MessageCharacters { get; init; } = 2048;
+    public const int DefaultSummaryCharacters = 22000;
+    public int SummaryCharacters { get; init; } = DefaultSummaryCharacters;
     public int StrictPauseAfter { get; init; } = 2;
     public int StandardPauseAfter { get; init; } = 3;
     public string[] AllowedRebindModels { get; init; } = [];
@@ -51,8 +54,12 @@ public sealed record GraphOptions
     public GraphSupervisionLevel Supervision { get; init; } = GraphSupervisionLevel.Standard;
     public bool AutoPublish { get; init; }
     public GraphAdaptationPolicy Adaptation { get; init; } = new();
+    public GraphGatePolicy Gates { get; init; } = new();
+    public bool AllowLeadGateChanges { get; init; }
+    public GraphReorganizationPolicy Reorganization { get; init; } = new();
 }
 
+[System.Text.Json.Serialization.JsonConverter(typeof(System.Text.Json.Serialization.JsonStringEnumConverter<GraphExecutionRole>))]
 public enum GraphExecutionRole { Executor, ProjectLead, ScopeLead, Verifier }
 
 /// <summary>Issued by the host, never deserialized from model tool arguments. No TicketLead role exists.</summary>
@@ -74,6 +81,7 @@ public sealed record GraphRunRequest(string RunId, string TicketId, string Proje
     public GraphExecutionIdentity? Identity { get; init; }
     public GraphResponsibilitySettings? ResponsibilitySettings { get; init; }
     public long OrganizationVersion { get; init; }
+    public bool HandoffRequired { get; init; }
 }
 public sealed record GraphRunResult(string Status, string Output, string? Error = null,
     string? SessionId = null)

@@ -47,6 +47,7 @@ public sealed partial class GraphProjectService
                 return true;
             });
             SignalProjectLead(context.Path, "run-terminal", runId);
+            if (internalCompletion) KickQueue(context);
         }
     }
 }

@@ -16,7 +16,7 @@ public sealed partial class GraphProjectService
             var organization = ReadOrganizationSnapshot();
             if (ticket.Route == RequestAnswerRoute)
                 throw new InvalidOperationException("Request answer tickets are scheduled by the host.");
-            if (ticket.Route is not ("project-work" or "project-planning" or "scope-planning") && !organization.Responsibilities.Any(r => r.TicketId == ticketId && r.Role == GraphExecutionRole.Executor))
+            if (ticket.Route is not ("project-work" or "project-planning" or "scope-planning") && !organization.Responsibilities.Any(r => r.OwnsTicket(ticketId)))
             {
                 var modules = ReadSnapshot().Tickets.Single(t => t.Id == ticketId).ModuleIds;
                 var responsibility = new GraphResponsibility("executor:" + ticketId, GraphExecutionRole.Executor, modules, ticketId);
@@ -49,7 +49,12 @@ public sealed partial class GraphProjectService
                 if (ReadSnapshot().Entries.Any(e => e.TicketId == ticketId && e.Kind == "mandate-invalidated" && e.Actor == "host"))
                     throw new UnauthorizedAccessException("Project purpose changed; create current scoped work rather than replaying the old mandate.");
                 var organization = Organization(context, c, tx);
-                if (IsLeadLaneBusy(ticket, snapshot.Tickets))
+                var wakeAvailable = HasWakeBudget(context, c, tx, options.Gates, ticket.Owner);
+                var allowRequestWake = options.Gates.WakeForBlockingRequests && AllowsRequestWake(organization, ticket.Owner);
+                if (automatic && IsWakeRoute(ticket.Route) && (!wakeAvailable || !WakeRouteEnabled(options.Gates, ticket.Route) ||
+                    ticket.Route == RequestAnswerRoute && !allowRequestWake))
+                    throw new InvalidOperationException("The current Graph gate policy defers this coordination run.");
+                if (IsLeadLaneBusy(ticket, snapshot.Tickets, wakeAvailable && allowRequestWake))
                     throw new InvalidOperationException("This lead already has work in the request answer lane.");
                 if (organization.Dependencies.Any(d => d.TicketId == ticketId && Ticket(context, d.DependsOnTicketId).Status != RebirthTicketStatus.Done))
                     throw new InvalidOperationException("A required work result is not complete.");
@@ -60,8 +65,10 @@ public sealed partial class GraphProjectService
                     ? organization.Responsibilities.Single(r => r.Role == GraphExecutionRole.ProjectLead)
                     : ticket.Route == "scope-planning"
                         ? organization.Responsibilities.Single(r => r.Id == ticket.Owner && r.Role == GraphExecutionRole.ScopeLead)
-                    : organization.Responsibilities.SingleOrDefault(r => r.TicketId == ticketId && r.Role is GraphExecutionRole.Executor or GraphExecutionRole.ScopeLead or GraphExecutionRole.Verifier)
+                    : organization.Responsibilities.SingleOrDefault(r => r.OwnsTicket(ticketId) && r.Role is GraphExecutionRole.Executor or GraphExecutionRole.ScopeLead or GraphExecutionRole.Verifier)
                         ?? throw new InvalidOperationException("Work requires an explicit execution delegation from the project responsibility.");
+                if (MergedResponsibilityBusy(context, organization, ticketId))
+                    throw new InvalidOperationException("The merged responsibility already has an active ticket.");
                 if (automatic && (responsibility.Role == GraphExecutionRole.Executor || ticket.Route == "project-work"))
                 {
                     var graph = ReadSnapshot();
@@ -86,12 +93,13 @@ public sealed partial class GraphProjectService
                 if (remaining <= 0) throw new InvalidOperationException("The project execution budget expired. Update the budget explicitly before continuing.");
                 Execute(c, tx, "UPDATE graph_state SET budget_started_utc=$start WHERE project_id=$id", ("$start", budgetStart), ("$id", context.AuthorityId));
                 var settings = EffectiveSettings(options.Adaptation, organization, responsibility.Id);
+                var handoffs = PendingHandoffs(organization, responsibility.Id);
                 var runOptions = settings.Model is null ? options : options with { Model = settings.Model };
                 context.Kernel.StartRun(CommandId(), ticketId, "graph", string.IsNullOrWhiteSpace(runOptions.Model) ? "host-default (unspecified)" : runOptions.Model,
                     context.Path, now, runId, Math.Clamp((int)(remaining / 1000), 30, 3600));
                 Execute(c, tx, "INSERT INTO graph_run_links(run_id) VALUES($id)", ("$id", runId));
                 var sessionId = Scalar(c, tx, "SELECT session_id FROM graph_ticket_links WHERE ticket_id=$id", ("$id", ticketId)) as string;
-                var state = answerBatch.Length > 0 ? "" : CaptureForPrompt(context, c, tx, ticketId);
+                var state = answerBatch.Length > 0 ? "" : CaptureForPrompt(context, c, tx, ticketId, settings.SummaryCharacters!.Value);
                 if (responsibility.Role == GraphExecutionRole.ProjectLead && answerBatch.Length == 0)
                 {
                     if (ticket.Route == "project-planning")
@@ -118,14 +126,18 @@ public sealed partial class GraphProjectService
                     Read addressed mail as needed; notifications require no acknowledgement. Resolve requests only when answered. Delegate independent work with graph_delegate_work so its owner and prerequisites take effect together. Report unknowns explicitly.
                     If you are a delegated Executor and a lead's answer is required, send one Request with blocksTicketId and ticketId set to this ticket. Ask before editing or running commands, then end the turn. The host will provide the answer in the resumed ticket context.
                     {BuildRequestContinuation(organization, ticketId)}
-                    Leads can inspect graph_organization and graph_metrics for collaboration controls and observed results. Prefer the smallest relevant adjustment. Explain which observation motivates any change and check its effect before changing responsibilities.
+                    Leads can inspect graph_organization and graph_metrics. Compare adjustable gates, communication, and an operator-approved model rebind before moving work across responsibilities. Cite the observed blocker and explain why lower-cost changes suffice or fall short.
                     Settlement is not delivery. Internal completion requires current host-verified evidence; final product acceptance belongs to the human.
                     """;
+                if (handoffs.Length > 0)
+                    prompt += "\nHost-listed handoffs for this responsibility (stored facts):\n" + Serialize(handoffs) +
+                        "\nUse graph_ack_handoff for each package with its exact id and complete commitments array before any mutations. Read the listed records as needed.";
                 request = new GraphRunRequest(runId, ticketId, context.HostId, context.Path, prompt,
-                    runOptions, answerBatch.Length > 0 ? null : sessionId)
+                    runOptions, answerBatch.Length > 0 || handoffs.Length > 0 ? null : sessionId)
                 {
                     ResponsibilitySettings = settings,
                     OrganizationVersion = organization.Version,
+                    HandoffRequired = handoffs.Length > 0,
                     Identity = new GraphExecutionIdentity(responsibility.Id, responsibility.Role,
                         responsibility.ModuleIds, ticketId, runId)
                     {
@@ -148,7 +160,8 @@ public sealed partial class GraphProjectService
         catch { cancellation?.Dispose(); throw; }
     }
 
-    private static string CaptureForPrompt(ProjectContext context, Microsoft.Data.Sqlite.SqliteConnection c, Microsoft.Data.Sqlite.SqliteTransaction tx, string ticketId)
+    private static string CaptureForPrompt(ProjectContext context, Microsoft.Data.Sqlite.SqliteConnection c,
+        Microsoft.Data.Sqlite.SqliteTransaction tx, string ticketId, int summaryCharacters)
     {
         // Load stored facts, but serialize only the focused projection. The authority overlay includes
         // the just-started run without manufacturing another historical architecture version.
@@ -167,7 +180,7 @@ public sealed partial class GraphProjectService
                 Scalar(c, tx, "SELECT session_id FROM graph_run_links WHERE run_id=$id", ("$id", r.Id)) as string,
                 r.Detail, r.StartedUtc, r.EndedUtc)).ToArray()
         };
-        return GraphFocusedContext.Build(graph, null, ticketId);
+        return GraphFocusedContext.Build(graph, null, ticketId, summaryCharacters);
     }
 
     private async Task ExecuteManagedAsync(ProjectContext context, ManagedRun managed, GraphRunRequest request)
@@ -233,7 +246,13 @@ public sealed partial class GraphProjectService
                         "interrupted" or "cancelled" or "canceled" => RebirthRunOutcome.Interrupted,
                         _ => RebirthRunOutcome.Unknown
                     };
-                    var question = Organization(context, c, tx).Messages.SingleOrDefault(m => m.BlockingRunId == managed.Id && m.IsOpenRequest);
+                    var organization = Organization(context, c, tx);
+                    if (outcome == RebirthRunOutcome.Completed && PendingHandoffs(organization, request.Identity!.ResponsibilityId).Length > 0)
+                    {
+                        outcome = RebirthRunOutcome.Failed;
+                        result = result with { Status = "HandoffNotAcknowledged", Error = "The run ended with unacknowledged commitments." };
+                    }
+                    var question = organization.Messages.SingleOrDefault(m => m.BlockingRunId == managed.Id && m.IsOpenRequest);
                     var cleanCheckpoint = question is not null && result.CleanRequestCheckpoint &&
                         result.DeliveryStatus == "EmptyCandidate" && !managed.StopRequested && !managed.Cancellation.IsCancellationRequested &&
                         !IsMandateInvalidated(context, c, tx, managed.TicketId);
@@ -265,7 +284,8 @@ public sealed partial class GraphProjectService
                         managed.Id, status = outcome.ToString(), result.Output, result.Error, result.SessionId,
                         outputHash = Hash(result.Output ?? ""), producer = "executor", result.CandidateManifestPath, deliveryStatus,
                         result.NoSideEffectsDispatched, role = request.Identity!.Role, request.Identity.ResponsibilityId, result.ModelUsage,
-                        requestedModel = request.Options.Model, request.ResponsibilitySettings, request.OrganizationVersion
+                        requestedModel = request.Options.Model, request.ResponsibilitySettings, request.OrganizationVersion,
+                        gatesAtAdmission = request.Options.Gates
                     }), managed.Id, "executor");
                     if (outcome == RebirthRunOutcome.Completed && request.Identity.RequestBatch is { } batch)
                         SettleRequestAnswer(context, c, tx, managed, batch);
@@ -325,13 +345,13 @@ public sealed partial class GraphProjectService
                     {
                         InProjectScope(context.Path, () =>
                         {
-                            ReconcileBlockingRequests(context);
-                            KickQueue(context);
                             if (request.Identity?.RequestBatch is null)
                             {
                                 InspectRepeatedFailure(context, managed.TicketId);
                                 PersistWatchdogInspection(context);
                             }
+                            ReconcileBlockingRequests(context);
+                            KickQueue(context);
                             return true;
                         });
                         ReconcileScopeCycles(context.Path);
@@ -449,6 +469,7 @@ public sealed partial class GraphProjectService
             return true;
         });
         LaunchPump(context);
+        ReconcileConfiguredWakes(context);
     }
 
     private void LaunchPump(ProjectContext context)
@@ -496,16 +517,24 @@ public sealed partial class GraphProjectService
         if (snapshot.Project.Status != RebirthProjectStatus.Active || snapshot.Brief.Brief.Autonomy != RebirthAutonomy.WithinMandate || string.IsNullOrWhiteSpace(snapshot.Brief.Brief.Statement)) return [];
         var organization = ReadOrganizationSnapshot();
         var graph = ReadSnapshot();
+        var (gates, affordableOwners) = context.Kernel.Atomic((c, tx) =>
+        {
+            var policy = Options(context, c, tx).Gates;
+            var owners = snapshot.Tickets.Where(ticket => IsWakeRoute(ticket.Route)).Select(ticket => ticket.Owner).Distinct();
+            return (policy, owners.Where(owner => HasWakeBudget(context, c, tx, policy, owner)).ToHashSet());
+        });
         var invalid = graph.Entries.Where(e => e.Kind == "mandate-invalidated" && e.Actor == "host").Select(e => e.TicketId).ToHashSet();
         return snapshot.Tickets.Where(t => t.Status == RebirthTicketStatus.Authorized && !invalid.Contains(t.Id) && !context.Runs.ContainsKey(t.Id)
             && !snapshot.Runs.Any(r => r.TicketId == t.Id && r.Status == RebirthRunStatus.Unknown)
-            && !IsLeadLaneBusy(t, snapshot.Tickets)
-            && (t.Route is "project-work" or "project-planning" || t.Route == RequestAnswerRoute &&
+            && (!IsWakeRoute(t.Route) || affordableOwners.Contains(t.Owner) && WakeRouteEnabled(gates, t.Route))
+            && !MergedResponsibilityBusy(context, organization, t.Id)
+            && !IsLeadLaneBusy(t, snapshot.Tickets, affordableOwners.Contains(t.Owner) && gates.WakeForBlockingRequests && AllowsRequestWake(organization, t.Owner))
+            && (t.Route is "project-work" or "project-planning" || t.Route == RequestAnswerRoute && AllowsRequestWake(organization, t.Owner) &&
                 AnswerBatch(t).Any(id => organization.Messages.Any(m => m.Id == id && m.IsOpenRequest &&
                     snapshot.Tickets.Any(source => source.Id == m.Content.BlocksTicketId && source.Status == RebirthTicketStatus.WaitingDependency))) ||
                 organization.Responsibilities.Any(r =>
-                r.TicketId == t.Id && r.Role is GraphExecutionRole.Executor or GraphExecutionRole.ScopeLead or GraphExecutionRole.Verifier || t.Route == "scope-planning" && r.Id == t.Owner && r.Role == GraphExecutionRole.ScopeLead))
-            && (!(t.Route == "project-work" || organization.Responsibilities.Any(r => r.TicketId == t.Id && r.Role == GraphExecutionRole.Executor))
+                r.OwnsTicket(t.Id) && r.Role is GraphExecutionRole.Executor or GraphExecutionRole.ScopeLead or GraphExecutionRole.Verifier || t.Route == "scope-planning" && r.Id == t.Owner && r.Role == GraphExecutionRole.ScopeLead))
+            && (!(t.Route == "project-work" || organization.Responsibilities.Any(r => r.OwnsTicket(t.Id) && r.Role == GraphExecutionRole.Executor))
                 || FindUnreconciledScope(graph, snapshot.Tickets, graph.Tickets.Single(item => item.Id == t.Id).ModuleIds) is null)
             && !organization.Dependencies.Any(d => d.TicketId == t.Id && !snapshot.Tickets.Any(p => p.Id == d.DependsOnTicketId && p.Status == RebirthTicketStatus.Done))
             && context.Kernel.InspectAdmission(t.Id, t.Owner, Now()).ShouldRun).OrderBy(t => t.Priority).ThenBy(t => t.CreatedUtc).ThenBy(t => t.Id);
@@ -545,7 +574,7 @@ public sealed partial class GraphProjectService
                     work = InProjectScope(context.Path, () =>
                     {
                         ReconcileBlockingRequests(context);
-                        foreach (var ticket in ReadyTickets(context).Take(Math.Max(0, options.Concurrency - context.Runs.Count)))
+                        while (context.Runs.Count < options.Concurrency && ReadyTickets(context).FirstOrDefault() is { } ticket)
                             StartManagedRun(context, ticket.Id, token, true);
                         return context.Runs.Values.Select(r => r.Task).ToArray();
                     });

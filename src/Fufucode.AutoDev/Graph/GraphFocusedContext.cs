@@ -10,7 +10,8 @@ internal static class GraphFocusedContext
     private const int ModuleLimit = 24, RelationLimit = 24, TicketLimit = 6;
     private const int RecentLimit = 12, DecisionLimit = 8, SourceLimit = 6, RunLimit = 8;
 
-    internal static string Build(GraphSnapshot snapshot, string? moduleId, string? ticketId)
+    internal static string Build(GraphSnapshot snapshot, string? moduleId, string? ticketId,
+        int summaryCharacters = GraphAdaptationPolicy.DefaultSummaryCharacters)
     {
         var byId = snapshot.Modules.ToDictionary(m => m.Id, StringComparer.Ordinal);
         if (moduleId is not null && !byId.ContainsKey(moduleId)) throw new KeyNotFoundException("Unknown module in selected revision.");
@@ -99,7 +100,7 @@ internal static class GraphFocusedContext
             .ThenByDescending(r => r.StartedUtc).ThenBy(r => r.Id, StringComparer.Ordinal).ToArray();
         var runs = relatedRuns.Take(RunLimit).ToArray();
         var entries = includedDecisions.Concat(includedRecent).Concat(includedSources).ToArray();
-        var previews = new LiteralBudget();
+        var previews = new LiteralBudget(summaryCharacters);
         object Module(GraphModule m) => new
         {
             id = m.Id, parentId = m.ParentId, name = previews.Text(m.Name, 160),
@@ -182,15 +183,14 @@ internal static class GraphFocusedContext
                 description = "Explicitly request the complete stored snapshot, including all original sources and unabridged records." },
             focusedRead = new { tool = "graph_context", description = "Pass moduleId or ticketId from graph_read to inspect another bounded scope; include revision for a fixed historical version." },
             limits = new { modules = ModuleLimit, relations = RelationLimit, candidateTickets = TicketLimit, recentEntries = RecentLimit,
-                decisions = DecisionLimit, sources = SourceLimit, runs = RunLimit, encodedLiteralCharacters = LiteralBudget.Maximum }
+                decisions = DecisionLimit, sources = SourceLimit, runs = RunLimit, encodedLiteralCharacters = summaryCharacters }
         });
     }
 
-    private sealed class LiteralBudget
+    private sealed class LiteralBudget(int maximum)
     {
-        internal const int Maximum = 22000;
-        private int _remaining = Maximum;
-        private int _sectionRemaining = Maximum;
+        private int _remaining = maximum;
+        private int _sectionRemaining = maximum;
         internal void BeginSection(int allowance) => _sectionRemaining = Math.Min(allowance, _remaining);
         internal int OmittedFields { get; private set; }
         internal long OmittedCharacters { get; private set; }

@@ -59,23 +59,37 @@ public sealed partial class GraphProjectService
             || options.ScanDepth is < 0 or > 20 || options.ValidationTimeoutSeconds is < 1 or > 86400)
             throw new ArgumentOutOfRangeException(nameof(options));
         ValidateAdaptationPolicy(options.Adaptation);
+        ValidateGatePolicy(options.Gates);
+        ValidateReorganizationPolicy(options.Reorganization);
         ProjectContext context;
-        bool stop;
+        bool stop, gatesChanged;
         lock (_gate)
         {
             HumanOnly(); context = Current; cancellationToken.ThrowIfCancellationRequested();
             var priorOptions = context.Kernel.Atomic((c, tx) => Options(context, c, tx));
+            gatesChanged = Serialize(priorOptions.Gates) != Serialize(options.Gates) || priorOptions.Supervision != options.Supervision ||
+                priorOptions.AllowLeadGateChanges != options.AllowLeadGateChanges ||
+                priorOptions.Adaptation.StrictPauseAfter != options.Adaptation.StrictPauseAfter ||
+                priorOptions.Adaptation.StandardPauseAfter != options.Adaptation.StandardPauseAfter;
             stop = !options.Enabled || priorOptions.AutoAdvance && !options.AutoAdvance || options.BudgetMinutes == 0 || options.ComputeQuota == 0;
             Change(context, "Human updated Graph options", (c, tx) =>
             {
                 var before = Options(context, c, tx);
                 if (Serialize(before.Adaptation) != Serialize(options.Adaptation))
                     UpdateAdaptationPolicy(options.Adaptation);
+                else if (gatesChanged || before.Reorganization != options.Reorganization)
+                    OrganizationChange(CommandId(), new { operation = "operator-gate-options" }, null, (state, _) => state);
+                if (gatesChanged)
+                {
+                    ReturnUnstartedWakeBatches(context, before.Gates, options.Gates);
+                    RecordGateChange(context, c, tx, before, options, "Operator updated Graph options", CommandId(), "human");
+                }
                 Execute(c, tx, "UPDATE graph_state SET options_json=$json WHERE project_id=$id", ("$json", Serialize(options)), ("$id", context.AuthorityId));
                 if (options.BudgetMinutes != before.BudgetMinutes && context.Runs.Count == 0)
                     Execute(c, tx, "UPDATE graph_state SET budget_started_utc=NULL WHERE project_id=$id", ("$id", context.AuthorityId));
                 var snapshot = context.Kernel.ReadSnapshot(context.AuthorityId);
-                if (!string.IsNullOrWhiteSpace(snapshot.Brief.Brief.Statement))
+                if (!string.IsNullOrWhiteSpace(snapshot.Brief.Brief.Statement) &&
+                    (options.BudgetMinutes != before.BudgetMinutes || options.ComputeQuota != before.ComputeQuota))
                     context.Kernel.UpdateBrief(CommandId(), context.AuthorityId, snapshot.Project.BriefVersion,
                         snapshot.Brief.Brief with { BudgetMinutes = Math.Max(1, options.BudgetMinutes), ComputeQuota = options.ComputeQuota }, "human", Now());
                 if (stop) Execute(c, tx, "UPDATE graph_state SET autonomy=0 WHERE project_id=$id", ("$id", context.AuthorityId));
@@ -99,6 +113,7 @@ public sealed partial class GraphProjectService
             {
                 var brief = context.Kernel.ReadSnapshot(context.AuthorityId).Brief.Brief;
                 if (!string.IsNullOrWhiteSpace(brief.Statement)) StartAutonomy(context);
+                if (gatesChanged) ReconcileConfiguredWakes(context);
             }
         }
     }
@@ -369,6 +384,15 @@ public sealed partial class GraphProjectService
     public string BuildContext(string? moduleId, string? ticketId, long? revision = null) =>
         GraphFocusedContext.Build(WithoutCorrespondence(ReadSnapshot(revision)), moduleId, ticketId);
 
+    internal string BuildExecutionContext(string? moduleId, string? ticketId, long? revision, string responsibilityId)
+    {
+        lock (_gate)
+        {
+            var settings = EffectiveSettings(ReadOptions().Adaptation, ReadOrganizationSnapshot(), responsibilityId);
+            return GraphFocusedContext.Build(WithoutCorrespondence(ReadSnapshot(revision)), moduleId, ticketId, settings.SummaryCharacters!.Value);
+        }
+    }
+
     public void AcceptTicket(string ticketId, string evidenceReference)
     {
         lock (_gate)
@@ -376,7 +400,8 @@ public sealed partial class GraphProjectService
             HumanOnly(); var context = Current;
             var accepted = Change(context, "Human reviewed ticket evidence", (c, tx) =>
             {
-                Ticket(context, ticketId);
+                var ticket = Ticket(context, ticketId);
+                evidenceReference = Required(evidenceReference, nameof(evidenceReference));
                 if (IsDelegatedGoal(ReadSnapshot(), ticketId))
                     RequireCurrentGoalVerification(context, c, tx, ticketId, evidenceReference);
                 else
@@ -400,10 +425,12 @@ public sealed partial class GraphProjectService
                     Entry(context, c, tx, ticketId, null, "conflict", "Evidence content changed; previous passing evidence invalidated", source.File, "system");
                 }
                 if (stale) return false;
-                context.Kernel.AcceptTicket(CommandId(), ticketId, Required(evidenceReference, nameof(evidenceReference)), Now());
+                RequireConfiguredVerification(context, c, tx, ticket, evidenceReference, Options(context, c, tx).Gates);
+                context.Kernel.AcceptTicket(CommandId(), ticketId, evidenceReference, Now());
                 return true;
             });
             if (!accepted) throw new InvalidOperationException("Evidence changed or disappeared; record fresh evidence before accepting this ticket.");
+            KickQueue(context);
         }
     }
 
@@ -426,7 +453,7 @@ public sealed partial class GraphProjectService
                 return true;
             });
             var organization = ReadOrganizationSnapshot();
-            var recipient = organization.Responsibilities.FirstOrDefault(r => r.TicketId == ticketId && r.Role == GraphExecutionRole.Executor)?.Id ?? "project-lead";
+            var recipient = organization.Responsibilities.FirstOrDefault(r => r.OwnsTicket(ticketId) && r.Role == GraphExecutionRole.Executor)?.Id ?? "project-lead";
             SendOrganizationMessage(CommandId(), new GraphMessageDraft(recipient, false, "veto", reason, ticketId, null, ReadSnapshot().Revision));
             CancelLinkedRepairs(context, ticketId);
             if (context.Runs.TryGetValue(ticketId, out var managed)) managed.Cancellation.Cancel();

@@ -24,7 +24,7 @@ public sealed partial class GraphProjectService
         {
             HumanOnly();
             var state = ReadOrganizationSnapshot();
-            if (state.Responsibilities.Any(r => r.TicketId == ticketId && r.Role == GraphExecutionRole.Executor))
+            if (state.Responsibilities.Any(r => r.OwnsTicket(ticketId) && r.Role == GraphExecutionRole.Executor))
             { KickQueue(Current); return; }
             var ticket = ReadSnapshot().Tickets.Single(t => t.Id == ticketId);
             var previous = _organizationHostActor; _organizationHostActor = "host";

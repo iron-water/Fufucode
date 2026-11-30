@@ -42,7 +42,7 @@ public sealed partial class GraphProjectService
             OrganizationScope(null, ticketId, null);
             var state = ReadOrganizationSnapshot();
             if (role == GraphExecutionRole.ProjectLead) return state.Responsibilities.Single(r => r.Role == role);
-            var matches = state.Responsibilities.Where(r => r.TicketId == ticketId && r.Role == role).ToArray();
+            var matches = state.Responsibilities.Where(r => r.OwnsTicket(ticketId) && r.Role == role).ToArray();
             if (matches.Length > 1) throw new InvalidOperationException("Ambiguous ticket responsibility; explicit delegation required.");
             return matches.SingleOrDefault();
         }
@@ -53,7 +53,7 @@ public sealed partial class GraphProjectService
         if (identity is null) { HumanOnly(); return _organizationHostActor ?? "human"; }
         var member = state.Responsibilities.SingleOrDefault(r => r.Id == identity.ResponsibilityId)
             ?? throw new InvalidOperationException("Unregistered execution responsibility.");
-        if (member.Role != identity.Role || (member.Role is GraphExecutionRole.Executor or GraphExecutionRole.Verifier && member.TicketId != identity.TicketId) ||
+        if (member.Role != identity.Role || (member.Role is GraphExecutionRole.Executor or GraphExecutionRole.Verifier && !member.OwnsTicket(identity.TicketId)) ||
             !member.ModuleIds.Order().SequenceEqual(identity.ModuleIds.Order()))
             throw new InvalidOperationException("Execution identity no longer matches organization.");
         if (lead && member.Role is not (GraphExecutionRole.ProjectLead or GraphExecutionRole.ScopeLead))
@@ -158,8 +158,13 @@ public sealed partial class GraphProjectService
     public GraphOrganizationSnapshot DelegateResponsibility(string commandId, long expectedVersion, string reason,
         GraphResponsibility member, GraphExecutionIdentity? hostIdentity = null) =>
         OrganizationChange(commandId, new { operation = "delegate-responsibility", expectedVersion, reason, member }, hostIdentity,
-            (state, actor) => ValidateOrganizationChange(state, expectedVersion, reason,
-                state.Responsibilities.Where(r => r.Id != member.Id).Append(member).ToArray(), [member.Id], hostIdentity), true);
+            (state, actor) =>
+            {
+                if (hostIdentity is not null && state.Responsibilities.Any(current => current.Id == member.Id))
+                    throw new InvalidOperationException("Use graph_reorganize to change an existing responsibility.");
+                return ValidateOrganizationChange(state, expectedVersion, reason,
+                    state.Responsibilities.Where(r => r.Id != member.Id).Append(member).ToArray(), [member.Id], hostIdentity);
+            }, true);
 
     internal object DelegateNewWork(string commandId, long expectedVersion, string reason, string title,
         string goal, string[] modules, string[] acceptance, string[] prerequisites, GraphExecutionIdentity identity)
@@ -194,18 +199,27 @@ public sealed partial class GraphProjectService
     }
 
     private GraphOrganizationSnapshot ValidateOrganizationChange(GraphOrganizationSnapshot state, long expectedVersion,
-        string reason, GraphResponsibility[] responsibilities, string[] affectedIds, GraphExecutionIdentity? hostIdentity)
+        string reason, GraphResponsibility[] responsibilities, string[] affectedIds, GraphExecutionIdentity? hostIdentity,
+        bool validateRequests = true)
         {
             Required(reason, nameof(reason));
             if (state.Version != expectedVersion) throw new InvalidOperationException("Organization version conflict.");
             if (responsibilities.Select(r => r.Id).Distinct().Count() != responsibilities.Length || responsibilities.Any(r => string.IsNullOrWhiteSpace(r.Id) || !Enum.IsDefined(r.Role)))
                 throw new InvalidOperationException("Invalid responsibilities.");
+        if (responsibilities.Any(member => member.OwnedTickets.Any(string.IsNullOrWhiteSpace) ||
+                member.OwnedTickets.Distinct(StringComparer.Ordinal).Count() != member.OwnedTickets.Count()))
+            throw new InvalidOperationException("A responsibility must list distinct, nonempty ticket IDs.");
+        if (Options(Current, _connection!, _transaction!).Reorganization.MaximumResponsibilities is { } maximum &&
+            responsibilities.Length > Math.Max(maximum, state.Responsibilities.Length))
+            throw new InvalidOperationException("The project responsibility limit is reached.");
             if (responsibilities.Count(r => r.Role == GraphExecutionRole.ProjectLead) != 1) throw new InvalidOperationException("Exactly one stable ProjectLead is required.");
             var oldLead = state.Responsibilities.SingleOrDefault(r => r.Role == GraphExecutionRole.ProjectLead);
             if (oldLead is not null && !responsibilities.Any(r => r.Id == oldLead.Id && r.Role == oldLead.Role)) throw new InvalidOperationException("ProjectLead identity is stable.");
             var changed = state.Responsibilities.Select(r => r.Id).Union(responsibilities.Select(r => r.Id)).Where(id =>
                 Serialize(state.Responsibilities.SingleOrDefault(r => r.Id == id)) != Serialize(responsibilities.SingleOrDefault(r => r.Id == id))).ToArray();
             if (!changed.Order().SequenceEqual(affectedIds.Distinct().Order())) throw new InvalidOperationException("Affected responsibilities must exactly describe the change.");
+        if (validateRequests && state.Handoffs.Any(handoff => handoff.AcceptedRunId is null && changed.Contains(handoff.ResponsibilityId)))
+            throw new InvalidOperationException("A pending handoff prevents changing its responsibility.");
             var graph = ReadSnapshot();
             var active = graph.Runs.Where(r => r.Status is "Running" or "Queued" or "StopRequested").Select(r => r.TicketId).ToHashSet();
             foreach (var id in changed)
@@ -216,9 +230,9 @@ public sealed partial class GraphProjectService
                 {
                     if (hostIdentity?.Role == GraphExecutionRole.ScopeLead && (member.Role == GraphExecutionRole.ProjectLead || member.ModuleIds.Length == 0))
                         throw new InvalidOperationException("ScopeLead cannot change unscoped responsibility.");
-                    foreach (var module in member.ModuleIds) OrganizationScope(hostIdentity, member.TicketId, module);
-                    if (member.TicketId is not null) OrganizationScope(hostIdentity, member.TicketId, null);
-                    if (member.TicketId is {} bound && active.Contains(bound) || member.Role == GraphExecutionRole.ProjectLead && active.Count != 0 ||
+                    foreach (var module in member.ModuleIds) OrganizationScope(hostIdentity, null, module);
+                    foreach (var bound in member.OwnedTickets) OrganizationScope(hostIdentity, bound, null);
+                    if (member.OwnedTickets.Any(active.Contains) || member.Role == GraphExecutionRole.ProjectLead && active.Count != 0 ||
                         graph.Tickets.Any(t => active.Contains(t.Id) && (t.Id != hostIdentity?.TicketId || member.Role == GraphExecutionRole.ScopeLead) &&
                             t.ModuleIds.Any(m => IsModuleInScope(member.ModuleIds, m))))
                         throw new InvalidOperationException("Active run prevents reassignment; stop and reconcile first.");
@@ -229,18 +243,19 @@ public sealed partial class GraphProjectService
                 Responsibilities = responsibilities,
                 Settings = state.Settings.Where(item => !changed.Contains(item.ResponsibilityId)).ToArray()
             };
+            if (!validateRequests) return after;
             foreach (var request in state.Messages.Where(message => message.IsOpenRequest))
             {
                 var previous = ResolveMessageRecipients(state, request.Content);
                 var current = ResolveMessageRecipients(after, request.Content);
                 if (request.Content.BlocksTicketId is { } blocked &&
                     (!previous.SequenceEqual(current) || BlockingRecipient(after, request.Content, blocked) is null ||
-                        changed.Contains(request.SenderId)))
+                        changed.Contains(request.EffectiveSenderId)))
                     throw new InvalidOperationException("Settle the blocking request before changing its sender or recipient: " + request.Id);
                 if (previous.Any(id => state.Responsibilities.Any(r => r.Id == id)) &&
                         !current.Any(id => responsibilities.Any(r => r.Id == id)) ||
-                    state.Responsibilities.Any(r => r.Id == request.SenderId) &&
-                        !responsibilities.Any(r => r.Id == request.SenderId))
+                    state.Responsibilities.Any(r => r.Id == request.EffectiveSenderId) &&
+                        !responsibilities.Any(r => r.Id == request.EffectiveSenderId))
                     throw new InvalidOperationException("Resolve or cancel the open request before removing its owner: " + request.Id);
             }
             return after;
@@ -265,7 +280,9 @@ public sealed partial class GraphProjectService
             if (!Enum.IsDefined(message.Communication) || message.Communication == GraphCommunicationKind.Control)
                 throw new InvalidOperationException("Control is a Kernel decision, not a message. Use IssueOrganizationControl.");
             OrganizationScope(null, message.TicketId, message.ModuleId);
-            ResolveMessageRecipients(state, message, validate: true); // Validate project entities, not edit permissions or DAG edges.
+            var recipients = ResolveMessageRecipients(state, message, validate: true);
+            if (hostIdentity is not null && !message.HumanRecipient)
+                RequireCommunicationRoute(state, hostIdentity, recipients);
             if (message.Revision < 0 || message.Revision > ReadSnapshot().Revision) throw new InvalidOperationException("Invalid message revision.");
             if (message.BlocksTicketId is not null) ValidateBlockingRequest(state, message, hostIdentity);
             var sequence = checked(state.Messages.Select(m => m.Sequence).DefaultIfEmpty().Max() + 1);
@@ -294,7 +311,7 @@ public sealed partial class GraphProjectService
         if (address.Role.HasValue && !Enum.IsDefined(address.Role.Value)) throw new InvalidOperationException("Unknown role.");
         if (validate) OrganizationScope(null, address.TicketId, address.ModuleId);
         return state.Responsibilities.Where(r =>
-            (address.TicketId is null || r.TicketId == address.TicketId) &&
+            (address.TicketId is null || r.OwnsTicket(address.TicketId)) &&
             (address.ModuleId is null || IsModuleInScope(r.ModuleIds, address.ModuleId)) &&
             (address.Role is null || r.Role == address.Role)).Select(r => r.Id).Order(StringComparer.Ordinal).ToArray();
     }
@@ -337,7 +354,7 @@ public sealed partial class GraphProjectService
             message.RequestStatus is not (null or GraphRequestStatus.Open) ||
             status is not (GraphRequestStatus.Resolved or GraphRequestStatus.Declined or GraphRequestStatus.Cancelled))
             throw new InvalidOperationException("Invalid request lifecycle transition.");
-        var authorized = status == GraphRequestStatus.Cancelled ? actor == message.SenderId :
+        var authorized = status == GraphRequestStatus.Cancelled ? actor == message.EffectiveSenderId :
             message.Content.HumanRecipient == (identity is null && actor == "human") && ResolveMessageRecipients(state, message.Content).Contains(actor);
         if (identity?.RequestBatch is { } batch && !batch.Contains(message.Id))
             throw new InvalidOperationException("This request is outside the host-assigned answer batch.");
@@ -369,9 +386,9 @@ public sealed partial class GraphProjectService
             RequestStatus = status, Resolution = reason,
             Status = status == GraphRequestStatus.Resolved ? GraphMessageStatus.Applied : GraphMessageStatus.Rejected
         } : m).ToArray();
-        if (actor != message.SenderId && status != GraphRequestStatus.Cancelled)
+        if (actor != message.EffectiveSenderId && status != GraphRequestStatus.Cancelled)
         {
-            var recipient = message.SenderId == "host" ? "project-lead" : message.SenderId;
+            var recipient = message.EffectiveSenderId == "host" ? "project-lead" : message.EffectiveSenderId;
             var reply = new GraphMessageDraft(recipient, recipient == "human", "reply", reason, message.Content.TicketId, message.Content.ModuleId,
                 Revision(Current, _connection!, _transaction!)) { InReplyTo = message.Id };
             messages = [..messages, new GraphOrganizationMessage(checked(messages.Max(m => m.Sequence) + 1), Id("message"), actor, reply, GraphMessageStatus.Received, null)];

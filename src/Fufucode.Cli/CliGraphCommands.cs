@@ -15,6 +15,8 @@ internal static class CliGraphCommands
           status [revision] | organization       Inspect persisted Graph state
           metrics                                Report observed run and delivery metrics
           options [file.json]                    Read or update Graph options (JSON)
+          gates [file.json]                      Read or patch live gate requirements
+          reorganize <file.json>                 Apply an assessed, versioned reorganization
           ticket <file.json>                     Create work (title, goal, moduleIds, acceptance)
           trust <trusted|untrusted>              Record the project trust decision
           run <ticket-id> [--validation FILE]     Execute one ticket
@@ -28,6 +30,7 @@ internal static class CliGraphCommands
 
         --model ID sets the project model on run or advance. --thinking and --max-iterations apply to this invocation.
         options JSON includes adaptation limits and the model allowlist for responsibility rebinds.
+        gates accepts { "expectedVersion": 0, "policy": { "wakeLimit": 2 }, "reason": "..." }.
         FILE is a JSON array of approved { "executable": "/absolute/path", "arguments": ["..."] } checks.
         verify-goal uses one explicitly approved { "executable", "arguments", "coveredCriteria" } check.
         Headless delivery integrates internally. Publishing requires separate authorization.
@@ -37,6 +40,8 @@ internal static class CliGraphCommands
     private sealed record TicketInput(string Title, string Goal, string[] ModuleIds, string[] Acceptance);
     private sealed record ValidationCheck(string Executable, string[] Arguments);
     private sealed record GoalCheck(string Executable, string[] Arguments, string[] CoveredCriteria);
+    private sealed record GateChange(long ExpectedVersion, JsonElement Policy, string Reason);
+    private sealed record ReorganizationChange(long ExpectedVersion, GraphReorganizationPlan Plan, string Reason);
 
     internal static async Task<int> RunAsync(CliOptions cli, TextWriter output, CancellationToken token)
     {
@@ -102,6 +107,17 @@ internal static class CliGraphCommands
                 return 0;
             case ["metrics"]:
                 await WriteAsync(output, GraphExecutionMetrics.Read(graph.ReadSnapshot()));
+                return 0;
+            case ["gates", var file]:
+                var change = await ReadAsync<GateChange>(file, token);
+                await WriteAsync(output, graph.ConfigureGates(change.ExpectedVersion, change.Policy, change.Reason));
+                return 0;
+            case ["gates"]:
+                await WriteAsync(output, graph.ReadGates());
+                return 0;
+            case ["reorganize", var file]:
+                var reorganization = await ReadAsync<ReorganizationChange>(file, token);
+                await WriteAsync(output, graph.Reorganize(reorganization.ExpectedVersion, reorganization.Plan, reorganization.Reason));
                 return 0;
             case ["goal-evidence", var goal]:
                 await WriteAsync(output, graph.ReadGoalEvidence(goal));

@@ -157,7 +157,8 @@ public sealed class GraphWorkspaceViewModel : GraphObservable, IDisposable
     public string OrganizationVersion => Snapshot.Organization is { } organization ? $"组织 v{organization.Version}" : "此快照无组织记录";
     public string ResponsibilityText(GraphResponsibility responsibility) => responsibility.Id + " · " + responsibility.Role + "\n范围：" +
         string.Join("、", responsibility.ModuleIds.Select(id => Snapshot.Modules.FirstOrDefault(m => m.Id == id)?.Name ?? id)) +
-        "\n指派：" + (responsibility.TicketId is { } ticket ? Snapshot.Tickets.FirstOrDefault(t => t.Id == ticket)?.Title ?? ticket : "项目持续职责");
+        "\n指派：" + string.Join("、", responsibility.OwnedTickets.Select(id => Snapshot.Tickets.FirstOrDefault(t => t.Id == id)?.Title ?? id)
+            .DefaultIfEmpty("项目持续职责"));
     public string DependencyText(GraphWorkDependency dependency) =>
         (Snapshot.Tickets.FirstOrDefault(t => t.Id == dependency.TicketId)?.Title ?? dependency.TicketId) + " ← " +
         (Snapshot.Tickets.FirstOrDefault(t => t.Id == dependency.DependsOnTicketId)?.Title ?? dependency.DependsOnTicketId);

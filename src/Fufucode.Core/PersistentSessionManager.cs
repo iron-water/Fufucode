@@ -83,6 +83,7 @@ public sealed class PersistentSessionManager
     /// </summary>
     public Func<IReadOnlyList<IPureToolDispatcher>>? NativePluginToolProviders { get; set; }
     public Func<string, bool>? NativeHostToolAllowed { get; set; }
+    public Func<string, bool>? NativeHostToolVisible { get; set; }
     public Action<PureToolCall, string, int?>? NativeHostExecutionAudit { get; set; }
     public string? NativeManagedWorkspaceRoot { get; set; }
     public int? NativeMaxIterations { get; set; }
@@ -645,6 +646,8 @@ public sealed class PersistentSessionManager
                     .Concat(NativeSessionToolProviders?.Invoke(project, session) ?? []).ToArray(),
                 supportsImages: true, hostToolAllowed: NativeHostToolAllowed, hostExecutionAudit: NativeHostExecutionAudit,
                 managedWorkspaceRoot: NativeManagedWorkspaceRoot, maxIterations: NativeMaxIterations);
+            if (NativeHostToolVisible is { } visible)
+                chat.HostToolAllowed = visible;
             if (endpoint is not null && !string.IsNullOrWhiteSpace(resolvedModel))
             {
                 Diagnostics.StartupProbe.Mark("native.image-probe.begin", resolvedModel);

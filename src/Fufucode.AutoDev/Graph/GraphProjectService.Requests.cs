@@ -67,7 +67,10 @@ public sealed partial class GraphProjectService
                 RemainingExecutionBudget() <= TimeSpan.Zero) return false;
 
             var responseTickets = authority.Tickets.Where(t => t.Route == RequestAnswerRoute).ToArray();
-            var used = responseTickets
+            var superseded = Query(c, tx, """
+                SELECT ticket_id FROM graph_entries WHERE project_id=$p AND kind='request-answer-superseded' AND actor='host'
+                """, row => row.GetString(0), ("$p", context.AuthorityId)).ToHashSet();
+            var used = responseTickets.Where(ticket => !superseded.Contains(ticket.Id))
                 .SelectMany(t => Deserialize<string[]>(t.MandateJson!)).ToHashSet(StringComparer.Ordinal);
             var answers = new List<(GraphOrganizationMessage Question, GraphResponsibility Recipient)>();
             var actionable = new HashSet<string>(StringComparer.Ordinal);
@@ -93,10 +96,13 @@ public sealed partial class GraphProjectService
                 changed = true;
             }
 
+            if (!options.Gates.WakeForBlockingRequests || !HasWakeBudget(context, c, tx, options.Gates))
+                return changed;
             foreach (var lane in answers.GroupBy(item => item.Recipient.Id, StringComparer.Ordinal))
             {
                 var lead = lane.First().Recipient;
-                if (responseTickets.Any(t => t.Owner == lead.Id && (t.Status == RebirthTicketStatus.Active ||
+                if (!AllowsRequestWake(organization, lead.Id) || !HasWakeBudget(context, c, tx, options.Gates, lead.Id)) continue;
+                if (responseTickets.Any(t => !superseded.Contains(t.Id) && t.Owner == lead.Id && (t.Status == RebirthTicketStatus.Active ||
                         t.Status is RebirthTicketStatus.Authorized or RebirthTicketStatus.Proposed && AnswerBatch(t).Any(actionable.Contains))))
                     continue;
                 var settings = EffectiveSettings(options.Adaptation, organization, lead.Id);
@@ -161,12 +167,13 @@ public sealed partial class GraphProjectService
             Serialize(new { answer.Id, Question = answer.Content.Text, Answer = answer.Resolution, AnsweredBy = responder?.SenderId });
     }
 
-    private static bool IsLeadLaneBusy(RebirthTicket ticket, IReadOnlyList<RebirthTicket> tickets) => ticket.Route switch
+    private static bool IsLeadLaneBusy(RebirthTicket ticket, IReadOnlyList<RebirthTicket> tickets, bool queuedAnswersMayStart) => ticket.Route switch
     {
         RequestAnswerRoute => tickets.Any(t => t.Id != ticket.Id && t.Owner == ticket.Owner &&
             t.Status == RebirthTicketStatus.Active && t.Route is RequestAnswerRoute or "project-work" or "project-planning" or "scope-planning"),
         "project-work" or "project-planning" or "scope-planning" => tickets.Any(t => t.Owner == ticket.Owner &&
-            t.Route == RequestAnswerRoute && t.Status is RebirthTicketStatus.Authorized or RebirthTicketStatus.Active),
+            t.Route == RequestAnswerRoute && (t.Status == RebirthTicketStatus.Active ||
+                queuedAnswersMayStart && t.Status == RebirthTicketStatus.Authorized)),
         _ => false
     };
 }

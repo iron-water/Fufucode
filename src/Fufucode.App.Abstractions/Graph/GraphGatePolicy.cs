@@ -1,0 +1,43 @@
+using System;
+using System.Collections.Generic;
+using System.Text.Json.Serialization;
+
+namespace Fufucode.App.Abstractions.Graph;
+
+[JsonConverter(typeof(JsonStringEnumConverter<GraphFailureAction>))]
+public enum GraphFailureAction { Observe, Pause, Ignore }
+
+[JsonConverter(typeof(JsonStringEnumConverter<GraphFailureMatch>))]
+public enum GraphFailureMatch { SameStatusAndDetail, SameStatus, FailedOrInterrupted }
+
+[Flags]
+[JsonConverter(typeof(JsonStringEnumConverter<GraphWakeEvent>))]
+public enum GraphWakeEvent { None = 0, Failed = 1, Interrupted = 2, Unknown = 4, HumanInput = 8 }
+
+[JsonConverter(typeof(JsonStringEnumConverter<GraphVerificationRequirement>))]
+public enum GraphVerificationRequirement { Evidence, LocalEvidence, HostVerified }
+
+[Flags]
+[JsonConverter(typeof(JsonStringEnumConverter<GraphVerificationRisk>))]
+public enum GraphVerificationRisk { None = 0, MultipleModules = 1, PriorFailedRun = 2, PriorUnknownRun = 4 }
+
+public sealed record GraphWakeAllowance(int Limit, int WindowMinutes);
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record GraphGatePolicy
+{
+    public GraphSupervisionLevel? Supervision { get; init; }
+    public GraphFailureAction? FailureAction { get; init; }
+    public GraphFailureMatch FailureMatch { get; init; }
+    public int? FailureThreshold { get; init; }
+    public GraphWakeEvent ProjectWakeEvents { get; init; } =
+        GraphWakeEvent.Failed | GraphWakeEvent.Interrupted | GraphWakeEvent.Unknown | GraphWakeEvent.HumanInput;
+    public int ProjectWakeThreshold { get; init; } = 1;
+    public GraphWakeEvent ScopeWakeEvents { get; init; } = GraphWakeEvent.Failed | GraphWakeEvent.Interrupted;
+    public int ScopeWakeThreshold { get; init; } = 1;
+    public bool WakeForBlockingRequests { get; init; } = true;
+    public int? WakeLimit { get; init; }
+    public Dictionary<string, GraphWakeAllowance> WakeByResponsibility { get; init; } = new(StringComparer.Ordinal);
+    public GraphVerificationRequirement Verification { get; init; }
+    public GraphVerificationRisk HostVerificationOn { get; init; }
+}

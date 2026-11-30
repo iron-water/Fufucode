@@ -1,3 +1,8 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.Json.Serialization;
+
 namespace Fufucode.App.Abstractions.Graph;
 
 public interface IGraphOrganizationService
@@ -9,11 +14,25 @@ public interface IGraphOrganizationService
 public sealed record GraphValidationProposal(string TicketId, string RunId, string Executable,
     string[] Arguments, int TimeoutSeconds, string[] CoveredCriteria, string Reason);
 
-public sealed record GraphResponsibility(string Id, GraphExecutionRole Role, string[] ModuleIds, string? TicketId = null);
+public sealed record GraphResponsibility(string Id, GraphExecutionRole Role, string[] ModuleIds, string? TicketId = null)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string[]? AdditionalTicketIds { get; init; }
+
+    [JsonIgnore]
+    public IEnumerable<string> OwnedTickets => (TicketId is null ? Array.Empty<string>() : new[] { TicketId }).Concat(AdditionalTicketIds ?? []);
+
+    public bool OwnsTicket(string ticketId) => TicketId == ticketId || AdditionalTicketIds?.Contains(ticketId, StringComparer.Ordinal) == true;
+}
+public enum GraphCommunicationTopology { Open, Hierarchy, SharedLead, WorkDependency }
+
 public sealed record GraphResponsibilitySettings(string ResponsibilityId)
 {
     public int? AnswerBatchSize { get; init; }
     public int? AnswerIterations { get; init; }
+    public int? SummaryCharacters { get; init; }
+    public GraphCommunicationTopology? CommunicationTopology { get; init; }
+    public bool? WakeOnBlockingRequest { get; init; }
     public string? Model { get; init; }
 }
 public enum GraphMessageStatus { Received, Delivered, Read, Applied, Rejected }
@@ -37,6 +56,10 @@ public sealed record GraphOrganizationMessage(long Sequence, string Id, string S
     public GraphRequestStatus? RequestStatus { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? BlockingRunId { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ResponsibleSenderId { get; init; }
+    [JsonIgnore]
+    public string EffectiveSenderId => ResponsibleSenderId ?? SenderId;
     [System.Text.Json.Serialization.JsonIgnore]
     public bool IsOpenRequest => Content.Communication == GraphCommunicationKind.Request && RequestStatus is null or GraphRequestStatus.Open;
 }
@@ -48,4 +71,5 @@ public sealed record GraphOrganizationSnapshot(string ProjectId, long Version, G
 {
     public GraphOrganizationControl[] Controls { get; init; } = [];
     public GraphResponsibilitySettings[] Settings { get; init; } = [];
+    public GraphHandoff[] Handoffs { get; init; } = [];
 }

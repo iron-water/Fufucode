@@ -98,14 +98,19 @@ public sealed class GraphNativeExecutor : IGraphRunExecutor
             executionAudit.Record(call, state, pid);
             if (call.Name == "run_command" && state == "effects-unknown") Interlocked.Exchange(ref unknownExternalEffects, 1);
         };
-        manager.NativeHostToolAllowed = name => !cancellationToken.IsCancellationRequested &&
+        var handler = _tools(request);
+        bool VisibleTool(string name) => !cancellationToken.IsCancellationRequested &&
             (_authorize?.Invoke(request) ?? true) &&
             (_toolAllowed?.Invoke(name) ?? true) &&
             (!answerOnly || GraphToolHandler.IsAnswerTool(name) || name is "read_file" or "list_dir" or "glob_files" or "grep_search") &&
             (request.Identity.CanWrite && (workspace is not null || repair is not null) ||
                 name.StartsWith("graph_", StringComparison.Ordinal) ||
                 name is "read_file" or "list_dir" or "glob_files" or "grep_search" or "update_plan");
-        var handler = _tools(request);
+        manager.NativeHostToolVisible = VisibleTool;
+        manager.NativeHostToolAllowed = name => VisibleTool(name) &&
+            (!request.HandoffRequired || name.StartsWith("graph_", StringComparison.Ordinal) ||
+                name is "read_file" or "list_dir" or "glob_files" or "grep_search" or "update_plan" ||
+                handler is GraphToolHandler graphHandler && graphHandler.AllowsHandoffEffects());
         manager.NativePluginToolProviders = () => handler is null ? [] : [new GraphApplicationToolDispatcher(handler)];
         PersistentSession? session = null;
         IDisposable? approval = null;
