@@ -90,14 +90,14 @@ public sealed partial class GraphProjectService
         {
             if (!merged.ContainsKey(property.Name) || !names.Add(property.Name))
                 throw new ArgumentException("Unknown or duplicate gate requirement: " + property.Name);
-            if (property.Name == "independentReview" && property.Value.ValueKind == JsonValueKind.Object)
+            if (property.Name is "independentReview" or "requests" && property.Value.ValueKind == JsonValueKind.Object)
             {
                 var review = merged[property.Name]!.AsObject();
                 var reviewNames = new HashSet<string>(StringComparer.Ordinal);
                 foreach (var item in property.Value.EnumerateObject())
                 {
                     if (!review.ContainsKey(item.Name) || !reviewNames.Add(item.Name))
-                        throw new ArgumentException("Unknown or duplicate independent review requirement: " + item.Name);
+                        throw new ArgumentException("Unknown or duplicate " + property.Name + " requirement: " + item.Name);
                     review[item.Name] = JsonNode.Parse(item.Value.GetRawText());
                 }
             }
@@ -133,7 +133,10 @@ public sealed partial class GraphProjectService
         if (policy.Supervision is { } level && !Enum.IsDefined(level) ||
             policy.FailureAction is { } action && !Enum.IsDefined(action) ||
             !Enum.IsDefined(policy.FailureMatch) || !Enum.IsDefined(policy.Verification) || !Enum.IsDefined(policy.HumanAttention) ||
-            !Enum.IsDefined(policy.RequestCompletion) || policy.IndependentReview is null ||
+            !Enum.IsDefined(policy.RequestCompletion) || policy.IndependentReview is null || policy.Requests is null ||
+            !Enum.IsDefined(policy.Requests.OnExhaustion) ||
+            new[] { policy.Requests.Fact, policy.Requests.Decision, policy.Requests.Action }.Any(mode => mode is { } value && !Enum.IsDefined(value)) ||
+            policy.Requests.BatchWindowMilliseconds < 0 || policy.Requests.RetryLimit < 0 || policy.Requests.RetryDelayMilliseconds < 0 ||
             (policy.IndependentReview.OnRisk & ~VerificationRisks) != 0 || policy.IndependentReview.PatchCharacters < 1 ||
             ((policy.IndependentReview.Required || policy.IndependentReview.OnRisk != GraphVerificationRisk.None) &&
                 string.IsNullOrWhiteSpace(policy.IndependentReview.Model)) ||
@@ -168,12 +171,14 @@ public sealed partial class GraphProjectService
     {
         var project = before.ProjectWakeEvents != after.ProjectWakeEvents || before.ProjectWakeThreshold != after.ProjectWakeThreshold;
         var scope = before.ScopeWakeEvents != after.ScopeWakeEvents || before.ScopeWakeThreshold != after.ScopeWakeThreshold;
-        if (!project && !scope) return;
+        var requests = before.Requests != after.Requests;
+        if (!project && !scope && !requests) return;
         var c = _connection!;
         var tx = _transaction!;
         var authority = context.Kernel.ReadSnapshot(context.AuthorityId);
         foreach (var ticket in authority.Tickets.Where(ticket => (ticket.Route == "project-planning" && project ||
-                     ticket.Route == "scope-planning" && scope) && ticket.Status is RebirthTicketStatus.Proposed or RebirthTicketStatus.Authorized &&
+                     ticket.Route == "scope-planning" && scope || ticket.Route == RequestAnswerRoute && requests) &&
+                     ticket.Status is RebirthTicketStatus.Proposed or RebirthTicketStatus.Authorized &&
                      authority.Runs.All(run => run.TicketId != ticket.Id)))
         {
             context.Kernel.StopTicket(CommandId(), ticket.Id, "The wake requirements changed before dispatch.", "host", Now());
@@ -185,9 +190,11 @@ public sealed partial class GraphProjectService
                     WHERE project_id=$p;
                     UPDATE graph_lead_cycle_batches SET state='policy-returned' WHERE ticket_id=$t;
                     """, ("$p", context.AuthorityId), ("$t", ticket.Id));
-            else
+            else if (ticket.Route == "scope-planning")
                 Execute(c, tx, "UPDATE graph_scope_cycle_events SET coordination_ticket=NULL WHERE project_id=$p AND coordination_ticket=$t",
                     ("$p", context.AuthorityId), ("$t", ticket.Id));
+            else
+                Entry(context, c, tx, ticket.Id, null, "request-answer-superseded", "Answer gate changed before dispatch.", null, "host");
         }
     }
 

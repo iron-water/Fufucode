@@ -29,6 +29,23 @@ public enum GraphRequestCompletionRequirement { HostVerifiedWork, AcceptedWork }
 
 public sealed record GraphWakeAllowance(int Limit, int WindowMinutes);
 
+[JsonConverter(typeof(JsonStringEnumConverter<GraphRequestExhaustion>))]
+public enum GraphRequestExhaustion { Hold, Replan, Escalate }
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record GraphRequestPolicy
+{
+    public GraphCommunicationTopology? Fact { get; init; }
+    public GraphCommunicationTopology? Decision { get; init; }
+    public GraphCommunicationTopology? Action { get; init; }
+    public bool PrioritizeOpenRequests { get; init; } = true;
+    public int BatchWindowMilliseconds { get; init; }
+    public int RetryLimit { get; init; }
+    public int RetryDelayMilliseconds { get; init; }
+    public GraphRequestExhaustion OnExhaustion { get; init; } = GraphRequestExhaustion.Replan;
+    public bool ReplanAtProjectLead { get; init; } = true;
+}
+
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record GraphIndependentReviewPolicy
 {
@@ -60,4 +77,5 @@ public sealed record GraphGatePolicy
     public bool RouteUnassignedRequests { get; init; }
     public GraphRequestCompletionRequirement RequestCompletion { get; init; }
     public GraphIndependentReviewPolicy IndependentReview { get; init; } = new();
+    public GraphRequestPolicy Requests { get; init; } = new();
 }

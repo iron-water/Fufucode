@@ -28,7 +28,10 @@ internal static class AttentionRoutingTests
                 {
                     var untyped = await Call("graph_send", new { recipientId = "human", humanRecipient = true, kind = "progress",
                         text = "Routine progress", revision = graph.ReadSnapshot().Revision });
-                    Check(!untyped.Success && untyped.Content.Contains("categorized Request"), "routine mail cannot reach the human");
+                    Check(!untyped.Success && untyped.Content.Contains("communication"), "graph_send requires an explicit delivery mode");
+                    var routine = await Call("graph_send", new { recipientId = "human", humanRecipient = true, communication = "Notify",
+                        kind = "progress", text = "Routine progress", revision = graph.ReadSnapshot().Revision });
+                    Check(!routine.Success && routine.Content.Contains("categorized Request"), "routine mail cannot reach the human");
                     var directed = await Human("Direction");
                     Check(directed.Success, directed.Content);
                     var target = await Call("graph_create_ticket", new { title = "No owner", goal = "May be assigned later",
@@ -65,6 +68,19 @@ internal static class AttentionRoutingTests
                     Check(assigned.Success, assigned.Content);
                     Check(graph.ReadOrganizationInbox(identity.ResponsibilityId, false, identity).All(message => message.Id != unowned.Id),
                         "fallback relinquishes the request when the semantic recipient appears");
+                    var ambiguous = await Call("graph_send", new { targetRole = "Executor", humanRecipient = false,
+                        communication = "Request", kind = "question", text = "One executor should confirm.", revision = graph.ReadSnapshot().Revision });
+                    Check(ambiguous.Success, ambiguous.Content);
+                    var pendingAssignment = graph.ReadOrganizationSnapshot().Messages.Last();
+                    Check(graph.ReadOrganizationInbox(identity.ResponsibilityId, false, identity).Any(message => message.Id == pendingAssignment.Id),
+                        "an ambiguous request appears in the Lead's inbox for assignment");
+                    var transfer = await Call("graph_assign_request", new { messageId = pendingAssignment.Id, recipientId = "late-owner",
+                        expectedVersion = graph.ReadOrganizationSnapshot().Version, reason = "Assign one matching executor." });
+                    Check(transfer.Success && graph.ReadOrganizationInbox(identity.ResponsibilityId, false, identity).All(message => message.Id != pendingAssignment.Id),
+                        "assignment removes the fallback from the Lead's inbox");
+                    var take = graph.ReadOrganizationSnapshot().Messages.Single(message => message.Id == pendingAssignment.Id);
+                    Check(take.AssignedRecipientId == "late-owner" && take.Content.Address?.Role == GraphExecutionRole.Executor,
+                        "assignment leaves the original semantic address available for audit");
                     var answered = await Call("graph_resolve_request", new { messageId = escalated.Id, status = "Resolved", reason = "Lead response" });
                     Check(answered.Success, answered.Content);
                     var measured = await Call("graph_metrics", new { });

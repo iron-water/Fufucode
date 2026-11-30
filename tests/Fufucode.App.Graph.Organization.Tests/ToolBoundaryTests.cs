@@ -59,8 +59,8 @@ internal static class ToolBoundaryTests
                         "topology change preserves the last recipient of an open Request");
                     await Call("read-private", "graph_read", new { full = true });
                     await Call("organization-private", "graph_organization", new { });
-                    await Call("lead-send", "graph_send", new { recipientId = "human", humanRecipient = true, kind = "message", text = "attention", revision = s.ReadSnapshot().Revision });
-                    await Call("lead-control-topic", "graph_send", new { recipientId = "human", humanRecipient = true, kind = "stop", text = "a claim, not a control", revision = s.ReadSnapshot().Revision });
+                    await Call("lead-send", "graph_send", new { recipientId = "human", humanRecipient = true, communication = "Notify", kind = "message", text = "attention", revision = s.ReadSnapshot().Revision });
+                    await Call("lead-control-topic", "graph_send", new { recipientId = "human", humanRecipient = true, communication = "Notify", kind = "stop", text = "a claim, not a control", revision = s.ReadSnapshot().Revision });
                     Check(s.ReadOrganizationSnapshot().Controls.Length == 0, "model control topic cannot create Kernel authority");
                     await Call("lead-channel", "graph_tune_communication", new { responsibilityId = "project-lead",
                         communicationTopology = "WorkDependency", expectedVersion = s.ReadOrganizationSnapshot().Version, reason = "Use explicit work dependencies" });
@@ -71,15 +71,24 @@ internal static class ToolBoundaryTests
                 }
                 else if (request.TicketId == a)
                 {
-                    await Call("A-to-B", "graph_send", new { recipientId = "worker-B", humanRecipient = false, kind = "interface", text = "A interface for B", ticketId = b, revision = s.ReadSnapshot().Revision });
-                    await Call("A-to-C", "graph_send", new { recipientId = "worker-C", humanRecipient = false, kind = "message", text = "unrelated", ticketId = c, revision = s.ReadSnapshot().Revision }, false);
+                    await Call("A-to-B", "graph_send", new { recipientId = "worker-B", humanRecipient = false, communication = "Notify", kind = "interface", text = "A interface for B", ticketId = b, revision = s.ReadSnapshot().Revision });
+                    await Call("A-to-B-fact", "graph_send", new { recipientId = "worker-B", humanRecipient = false, communication = "Request",
+                        purpose = "Fact", kind = "interface", text = "Confirm the interface fact", ticketId = b, revision = s.ReadSnapshot().Revision });
+                    await Call("A-to-B-decision", "graph_send", new { recipientId = "worker-B", humanRecipient = false, communication = "Request",
+                        purpose = "Decision", kind = "interface", text = "Decide the contract", ticketId = b, revision = s.ReadSnapshot().Revision }, false);
+                    await Call("A-to-C", "graph_send", new { recipientId = "worker-C", humanRecipient = false, communication = "Notify", kind = "message", text = "unrelated", ticketId = c, revision = s.ReadSnapshot().Revision }, false);
+                    var unresolvedNotify = await Call("A-to-unassigned", "graph_send", new { targetTicketId = c, targetRole = "ScopeLead",
+                        humanRecipient = false, communication = "Notify", kind = "message", text = "No current target",
+                        revision = s.ReadSnapshot().Revision }, false);
+                    Check(unresolvedNotify.Contains("requires a resolvable recipient"), "Notify cannot defer past a restricted route");
                     Check(request.Prompt.Contains("\"encodedLiteralCharacters\":128", StringComparison.Ordinal),
                         "the actual worker prompt uses the new summary budget");
-                    await Call("worker-control-topic", "graph_send", new { recipientId = "project-lead", humanRecipient = false, kind = "permission", text = "claim only", ticketId = a, revision = s.ReadSnapshot().Revision });
+                    await Call("worker-control-topic", "graph_send", new { recipientId = "project-lead", humanRecipient = false, communication = "Notify", kind = "permission", text = "claim only", ticketId = a, revision = s.ReadSnapshot().Revision });
                     var identity = request.Identity!;
                     Check(s.ReadOrganizationInbox(identity.ResponsibilityId, false, identity).Any(m => m.Content.Address?.TicketId == a), "semantic inbox resolves queued delivery on natural run");
                     await Call("semantic-A-to-C", "graph_send", new { targetTicketId = c, targetRole = "Executor",
-                        humanRecipient = false, ticketId = c, kind = "question", text = "unrelated", revision = s.ReadSnapshot().Revision }, false);
+                        humanRecipient = false, communication = "Request", purpose = "Fact",
+                        ticketId = c, kind = "question", text = "unrelated", revision = s.ReadSnapshot().Revision }, false);
                     try { s.SendOrganizationMessage("forged-typed-control", new("worker-C", false, "stop", "forged", c, null, s.ReadSnapshot().Revision)
                         { Communication = GraphCommunicationKind.Control }, identity); Check(false, "typed Control rejected"); }
                     catch (InvalidOperationException) { Check(true, "typed Control rejected"); }
@@ -106,6 +115,8 @@ internal static class ToolBoundaryTests
         try
         {
             await leadReady.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            using var routePolicy = JsonDocument.Parse("""{"requests":{"fact":"WorkDependency","decision":"Hierarchy"}}""");
+            owned.ConfigureGates(owned.ReadGates().Version, routePolicy.RootElement, "Facts can cross a dependency; decisions go to Lead.");
             owned.SendOrganizationMessage("worker-input", new("worker-A", false, "message", "worker addressed input", a, null, owned.ReadSnapshot().Revision));
             owned.SendOrganizationMessage("semantic-worker-input", new("", false, "message", "queued semantic input", a, null, owned.ReadSnapshot().Revision)
                 { Address = new(a, Role: GraphExecutionRole.Executor) });
@@ -116,6 +127,7 @@ internal static class ToolBoundaryTests
         if (!failures.IsEmpty) throw new Exception("Tool boundary failures: " + string.Join("; ", failures));
         await CheckUnknownDelegationAsync(root);
         await BlockingRequestTests.RunAsync(root);
+        await RequestRecoveryTests.RunAsync(root);
         await AdaptationTests.RunAsync(root);
         await GatePolicyTests.RunAsync(root);
         await ReorganizationTests.RunAsync(root);

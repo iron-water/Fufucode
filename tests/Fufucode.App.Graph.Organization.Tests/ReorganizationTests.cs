@@ -65,7 +65,8 @@ internal static class ReorganizationTests
             var merged = Apply(merge);
             Check(merged.Responsibilities.Single(member => member.Id == "combined").OwnedTickets.SequenceEqual([a.Id, b.Id]),
                 "merge retains the original ticket IDs");
-            Check(merged.Messages.Single().Id == request.Id && merged.Messages.Single().Content.RecipientId == "combined", "open request moves without a new message");
+            Check(merged.Messages.Single().Id == request.Id && merged.Messages.Single().AssignedRecipientId == "combined" &&
+                merged.Messages.Single().Content.RecipientId == request.Content.RecipientId, "open request moves without rewriting its original address");
             Check(merged.Dependencies.Contains(new(b.Id, a.Id)), "merge preserves dependencies");
 
             await graph.RunTicketAsync(a.Id);

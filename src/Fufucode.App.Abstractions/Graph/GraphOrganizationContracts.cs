@@ -24,7 +24,8 @@ public sealed record GraphResponsibility(string Id, GraphExecutionRole Role, str
 
     public bool OwnsTicket(string ticketId) => TicketId == ticketId || AdditionalTicketIds?.Contains(ticketId, StringComparer.Ordinal) == true;
 }
-public enum GraphCommunicationTopology { Open, Hierarchy, SharedLead, WorkDependency }
+[JsonConverter(typeof(JsonStringEnumConverter<GraphCommunicationTopology>))]
+public enum GraphCommunicationTopology { Open, Hierarchy, SharedLead, WorkDependency, SharedLeadOrDependency }
 
 public sealed record GraphResponsibilitySettings(string ResponsibilityId)
 {
@@ -37,6 +38,8 @@ public sealed record GraphResponsibilitySettings(string ResponsibilityId)
 }
 public enum GraphMessageStatus { Received, Delivered, Read, Applied, Rejected }
 public enum GraphCommunicationKind { Notify, Request, Control }
+[JsonConverter(typeof(JsonStringEnumConverter<GraphRequestPurpose>))]
+public enum GraphRequestPurpose { Fact, Decision, Action }
 public enum GraphRequestStatus { Open, Resolved, Declined, Cancelled }
 public enum GraphControlStatus { Effective, Superseded, Revoked }
 public enum GraphControlKind { Veto, Stop }
@@ -64,6 +67,8 @@ public sealed record GraphMessageDraft(string RecipientId, bool HumanRecipient, 
     public GraphReference[]? References { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? CompletionTicketId { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public GraphRequestPurpose? Purpose { get; init; }
 }
 public sealed record GraphOrganizationMessage(long Sequence, string Id, string SenderId, GraphMessageDraft Content, GraphMessageStatus Status, string? Resolution)
 {
@@ -76,6 +81,12 @@ public sealed record GraphOrganizationMessage(long Sequence, string Id, string S
     public bool RoutedForLeadTriage { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? FallbackRecipientId { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? AssignedRecipientId { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SenderTicketId { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? AnswerRunId { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public GraphReference[]? ResolutionReferences { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

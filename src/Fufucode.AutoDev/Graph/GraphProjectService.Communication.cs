@@ -1,4 +1,5 @@
 using Fufucode.App.Abstractions.Graph;
+using static Fufucode.Plugins.AutoDev.Graph.GraphStorage;
 
 namespace Fufucode.Plugins.AutoDev.Graph;
 
@@ -40,17 +41,70 @@ public sealed partial class GraphProjectService
                      (item.RoutedForLeadTriage || item.FallbackRecipientId is not null)))
         {
             var fallback = message.FallbackRecipientId;
-            var recipients = ResolveMessageRecipients(state, message.Content);
+            var recipients = ResolveRequestCandidates(state, message);
             if (message.RoutedForLeadTriage && recipients.Length == 1)
                 yield return (message.Id, recipients[0], message.Content.TicketId);
-            else if (fallback is not null && recipients.Length == 0)
+            else if (fallback is not null && recipients.Length != 1 && ReadOptions().Gates.RouteUnassignedRequests)
                 yield return (message.Id, fallback, message.Content.TicketId);
         }
     }
 
-    private void RequireCommunicationRoute(GraphOrganizationSnapshot state, GraphExecutionIdentity identity, string[] recipients)
+    internal GraphOrganizationSnapshot AssignOrganizationRequest(string commandId, string messageId, string recipientId,
+        long expectedVersion, string reason, GraphExecutionIdentity? identity = null) =>
+        OrganizationChange(commandId, new { operation = "assign-request", messageId, recipientId, expectedVersion, reason }, identity,
+            (state, actor) =>
+            {
+                if (state.Version != expectedVersion) throw new InvalidOperationException("Organization version conflict.");
+                var message = state.Messages.SingleOrDefault(item => item.Id == messageId);
+                if (message is not { IsOpenRequest: true, BlockingRunId: null } || message.Content.HumanRecipient)
+                    throw new InvalidOperationException("Assign an open, nonblocking agent request.");
+                var recipient = state.Responsibilities.SingleOrDefault(member => member.Id == recipientId)
+                    ?? throw new ArgumentException("Unknown request recipient.");
+                if (identity?.Role == GraphExecutionRole.ScopeLead)
+                {
+                    OrganizationScope(identity, message.Content.TicketId ?? message.Content.Address?.TicketId,
+                        message.Content.ModuleId ?? message.Content.Address?.ModuleId);
+                    if (recipient.Role == GraphExecutionRole.ProjectLead || recipient.ModuleIds.Length == 0 ||
+                        recipient.ModuleIds.Any(module => !IsModuleInScope(identity.ModuleIds, module)))
+                        throw new InvalidOperationException("The new recipient exceeds the ScopeLead's authority.");
+                }
+                var assigned = message with { AssignedRecipientId = recipient.Id };
+                if (ResolveRequestCandidates(state, assigned).Length != 1)
+                    throw new InvalidOperationException("The current communication policy does not permit the assignment.");
+                Entry(Current, _connection!, _transaction!, message.Content.TicketId, message.Content.ModuleId, "request-assigned",
+                    Serialize(new { messageId, previous = ResolveMessageRecipients(state, message), recipientId,
+                        address = message.Content.Address, reason = Required(reason, nameof(reason)) }), messageId, actor);
+                return state with { Messages = state.Messages.Select(item => item.Id == messageId ? assigned : item).ToArray() };
+            }, lead: true);
+
+    private string[] ResolveRequestCandidates(GraphOrganizationSnapshot state, GraphOrganizationMessage message)
     {
-        if (state.Settings.All(setting => setting.CommunicationTopology is null or GraphCommunicationTopology.Open)) return;
+        var recipients = message.AssignedRecipientId is { } assigned
+            ? state.Responsibilities.Any(member => member.Id == assigned) ? new[] { assigned } : []
+            : ResolveMessageRecipients(state, message.Content);
+        if (message.Content.HumanRecipient || !message.IsOpenRequest || message.SenderTicketId is null) return recipients;
+        return AllowedCommunicationRecipients(state, message.EffectiveSenderId, message.SenderTicketId, message.Content.Purpose, recipients);
+    }
+
+    private GraphCommunicationTopology? RequestTopology(GraphRequestPurpose? purpose)
+    {
+        if (purpose is null) return null;
+        var policy = ReadOptions().Gates.Requests;
+        return purpose switch
+        {
+            GraphRequestPurpose.Fact => policy.Fact,
+            GraphRequestPurpose.Decision => policy.Decision,
+            GraphRequestPurpose.Action => policy.Action,
+            _ => null
+        };
+    }
+
+    private string[] AllowedCommunicationRecipients(GraphOrganizationSnapshot state, string senderId, string ticketId,
+        GraphRequestPurpose? purpose, string[] recipients, bool requireResolvable = false)
+    {
+        var requestPolicy = RequestTopology(purpose) ?? GraphCommunicationTopology.Open;
+        if (requestPolicy == GraphCommunicationTopology.Open &&
+            state.Settings.All(setting => setting.CommunicationTopology is null or GraphCommunicationTopology.Open)) return recipients;
         var graph = ReadSnapshot();
         var people = state.Responsibilities.ToDictionary(member => member.Id);
         var lead = state.Responsibilities.Single(member => member.Role == GraphExecutionRole.ProjectLead);
@@ -77,30 +131,30 @@ public sealed partial class GraphProjectService
             return state.Settings.SingleOrDefault(item => item.ResponsibilityId == owner)?.CommunicationTopology ?? GraphCommunicationTopology.Open;
         }
 
-        var sender = people[identity.ResponsibilityId];
-        var senderParent = Parent(sender, sender.OwnsTicket(identity.TicketId) ? identity.TicketId : null);
+        if (!people.TryGetValue(senderId, out var sender)) return [];
+        var senderParent = Parent(sender, sender.OwnsTicket(ticketId) ? ticketId : null);
         var senderPolicy = Policy(sender, senderParent);
-        if (recipients.Length == 0 && senderPolicy != GraphCommunicationTopology.Open)
+        if (requireResolvable && recipients.Length == 0 && senderPolicy != GraphCommunicationTopology.Open)
             throw new InvalidOperationException("The current communication policy requires a resolvable recipient.");
-        foreach (var id in recipients)
+        return recipients.Where(id =>
         {
             var receiver = people[id];
             var receiverParent = Parent(receiver);
             if (sender.Id == receiver.Id || sender.Id == receiverParent || receiver.Id == senderParent ||
-                sender.Id == lead.Id || receiver.Id == lead.Id) continue;
+                sender.Id == lead.Id || receiver.Id == lead.Id) return true;
             var sameLead = senderParent is not null && senderParent == receiverParent;
-            var linked = sender.OwnsTicket(identity.TicketId) && state.Dependencies.Any(edge =>
-                edge.TicketId == identity.TicketId && receiver.OwnsTicket(edge.DependsOnTicketId) ||
-                edge.DependsOnTicketId == identity.TicketId && receiver.OwnsTicket(edge.TicketId));
+            var linked = sender.OwnsTicket(ticketId) && state.Dependencies.Any(edge =>
+                edge.TicketId == ticketId && receiver.OwnsTicket(edge.DependsOnTicketId) ||
+                edge.DependsOnTicketId == ticketId && receiver.OwnsTicket(edge.TicketId));
             bool Permits(GraphCommunicationTopology mode) => mode switch
             {
                 GraphCommunicationTopology.Open => true,
                 GraphCommunicationTopology.SharedLead => sameLead,
                 GraphCommunicationTopology.WorkDependency => linked,
+                GraphCommunicationTopology.SharedLeadOrDependency => sameLead || linked,
                 _ => false
             };
-            if (!Permits(senderPolicy) || !Permits(Policy(receiver, receiverParent)))
-                throw new InvalidOperationException("The current communication topology does not permit this direct route.");
-        }
+            return Permits(requestPolicy) && Permits(senderPolicy) && Permits(Policy(receiver, receiverParent));
+        }).ToArray();
     }
 }

@@ -64,7 +64,7 @@ internal static class GraphExecutionMetrics
                 runsWithoutRoute = settled.Length - withRoute.Length,
                 routedRunsWithoutTokenUsage = withRoute.Count(item => item.Receipt.Usage is null)
             },
-            communication = ReadCommunication(messages),
+            communication = ReadCommunication(messages, snapshot),
             independentVerification = independentReviews.GroupBy(review => (review.RequestedModel, review.Model))
                 .Select(group => new
                 {
@@ -125,7 +125,7 @@ internal static class GraphExecutionMetrics
         };
     }
 
-    private static object ReadCommunication(GraphOrganizationMessage[] messages)
+    private static object ReadCommunication(GraphOrganizationMessage[] messages, GraphSnapshot snapshot)
     {
         var requests = messages.Where(item => item.Content.Communication == GraphCommunicationKind.Request).ToArray();
         var replies = messages.Where(item => item.Content.InReplyTo is not null)
@@ -149,6 +149,7 @@ internal static class GraphExecutionMetrics
             openRequests = requests.Count(item => item.IsOpenRequest),
             blockingRequests = requests.Count(item => item.Content.BlocksTicketId is not null),
             wait = MeasureWait(requests.Where(item => !item.IsOpenRequest)),
+            phases = ReadRequestPhases(snapshot, requests),
             byResponsibilityPair = betweenResponsibilities,
             byTicket = messages.Where(item => item.Content.TicketId is not null)
                 .GroupBy(item => item.Content.TicketId)
@@ -156,6 +157,50 @@ internal static class GraphExecutionMetrics
                     requests = group.Count(item => item.Content.Communication == GraphCommunicationKind.Request),
                     openRequests = group.Count(item => item.IsOpenRequest) }).ToArray()
         };
+    }
+
+    private static object ReadRequestPhases(GraphSnapshot snapshot, GraphOrganizationMessage[] requests)
+    {
+        var runsByTicket = snapshot.Runs.ToLookup(run => run.TicketId);
+        var runsById = snapshot.Runs.ToDictionary(run => run.Id, StringComparer.Ordinal);
+        var batches = snapshot.Entries.Where(entry => entry is { Kind: "request-answer-batch", Actor: "host", TicketId: not null })
+            .SelectMany(entry =>
+            {
+                using var data = JsonDocument.Parse(entry.Text);
+                return data.RootElement.GetProperty("questions").EnumerateArray()
+                    .Select(id => (RequestId: id.GetString()!, AnswerTicket: entry.TicketId!)).ToArray();
+            }).ToLookup(item => item.RequestId);
+        var resumed = snapshot.Entries.Where(entry => entry is { Kind: "request-resumed", Actor: "host", Reference: not null })
+            .ToLookup(entry => entry.Reference!);
+        var admitted = snapshot.Entries.Where(entry => entry is { Kind: "request-answer-admitted", Actor: "host", Reference: not null })
+            .ToDictionary(entry => entry.Reference!, entry => GraphStorage.Deserialize<string[]>(entry.Text), StringComparer.Ordinal);
+        long? Difference(long? start, long? end) => start is { } from && end is { } to && to >= from ? to - from : null;
+        var phases = requests.Select(request =>
+        {
+            var blockedAt = request.BlockingRunId is { } block ? runsById.GetValueOrDefault(block)?.EndedUtc : request.SentUtc;
+            var attempts = batches[request.Id].SelectMany(batch => runsByTicket[batch.AnswerTicket])
+                .Where(run => !admitted.TryGetValue(run.Id, out var assigned) || assigned.Contains(request.Id)).ToArray();
+            if (request.AnswerRunId is { } answer && runsById.TryGetValue(answer, out var replyingRun) && !attempts.Any(run => run.Id == answer))
+                attempts = [..attempts, replyingRun];
+            var start = blockedAt is { } queued && attempts.Length > 0 ? Math.Max(queued, attempts.Min(run => run.StartedUtc)) : (long?)null;
+            var closed = request.ClosedUtc;
+            var answerElapsed = Difference(start, closed);
+            var answerActive = answerElapsed is not null ? attempts.Sum(run => Math.Max(0,
+                Math.Min(run.EndedUtc ?? closed!.Value, closed!.Value) - Math.Max(run.StartedUtc, start!.Value))) : (long?)null;
+            var resume = resumed[request.Id].Select(entry =>
+            {
+                using var data = JsonDocument.Parse(entry.Text);
+                return runsById.GetValueOrDefault(data.RootElement.GetProperty("runId").GetString()!);
+            }).FirstOrDefault(run => run is not null);
+            return new
+            {
+                requestId = request.Id, blockingTicketId = request.Content.BlocksTicketId, attempts = attempts.Length,
+                queueMilliseconds = Difference(blockedAt, start), answerElapsedMilliseconds = answerElapsed,
+                answerActiveMilliseconds = answerActive, resumeMilliseconds = Difference(closed, resume?.StartedUtc),
+                resumedRunId = resume?.Id, resumedRunStatus = resume?.Status
+            };
+        }).ToArray();
+        return phases;
     }
 
     private static object MeasureWait(IEnumerable<GraphOrganizationMessage> requests)

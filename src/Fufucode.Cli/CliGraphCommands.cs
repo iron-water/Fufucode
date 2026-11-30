@@ -31,6 +31,8 @@ internal static class CliGraphCommands
           send <file.json>                       Send a Notify or Request with optional Graph references
           reference <kind> <id>                  Read an Entry, Run, Patch or VerificationReceipt
           resolve-request <file.json>            Resolve a Request with optional Graph references
+          requests [message-id]                  Inspect request owners, attempts and pending reasons
+          assign-request <file.json>             Assign one owner to an open internal request
           cancel-request <message-id> <reason>    Release a blocked ticket for explicit replanning
           veto|lift-veto|reconcile <ticket-id> <reason>
 
@@ -38,6 +40,7 @@ internal static class CliGraphCommands
         options JSON includes adaptation limits and the model allowlist for responsibility rebinds.
         gates accepts { "expectedVersion": 0, "policy": { "wakeLimit": 2 }, "reason": "..." }.
         gates.independentReview supports required, onRisk, model, requireDifferentModel and patchCharacters.
+        gates.requests supports per-purpose topology, batchWindowMilliseconds, retryLimit, retryDelayMilliseconds and onExhaustion.
         send and resolve-request accept an optional commandId for retrying the same operation. Include revision with a retryable send.
         FILE is a JSON array of approved { "executable": "/absolute/path", "arguments": ["..."] } checks.
         verify-goal uses one explicitly approved { "executable", "arguments", "coveredCriteria" } check.
@@ -51,9 +54,10 @@ internal static class CliGraphCommands
     private sealed record GateChange(long ExpectedVersion, JsonElement Policy, string Reason);
     private sealed record ReorganizationChange(long ExpectedVersion, GraphReorganizationPlan Plan, string Reason);
     private sealed record RequestResolution(string MessageId, string Status, string Reason, GraphReference[]? References, string? CommandId);
+    private sealed record RequestAssignment(string MessageId, string RecipientId, long ExpectedVersion, string Reason, string? CommandId);
     private sealed record MessageInput(string RecipientId, bool HumanRecipient, string Kind, string Text, string? TicketId, string? ModuleId,
         long? Revision, string? Communication, GraphMessageAddress? Address, GraphHumanDecision? HumanDecision,
-        string? CompletionTicketId, GraphReference[]? References, string? CommandId);
+        string? CompletionTicketId, GraphReference[]? References, string? CommandId, GraphRequestPurpose? Purpose);
 
     internal static async Task<int> RunAsync(CliOptions cli, TextWriter output, CancellationToken token)
     {
@@ -122,6 +126,15 @@ internal static class CliGraphCommands
                 return 0;
             case ["metrics"]:
                 await WriteAsync(output, GraphExecutionMetrics.Read(graph.ReadSnapshot()));
+                return 0;
+            case ["requests"] or ["requests", _]:
+                await WriteAsync(output, graph.ReadRequestStatus(args.Count == 2 ? args[1] : null));
+                return 0;
+            case ["assign-request", var file]:
+                var assignment = await ReadAsync<RequestAssignment>(file, token);
+                var assigned = graph.AssignOrganizationRequest("cli-assign-" + (assignment.CommandId ?? Guid.NewGuid().ToString("N")),
+                    assignment.MessageId, assignment.RecipientId, assignment.ExpectedVersion, assignment.Reason);
+                await WriteAsync(output, assigned.Messages.Single(message => message.Id == assignment.MessageId));
                 return 0;
             case ["reviews"] or ["reviews", _]:
                 await WriteAsync(output, graph.ReadOrganizationReviews(args.Count == 2 ? args[1] : null));
@@ -206,7 +219,7 @@ internal static class CliGraphCommands
                     var waitingForAnswer = command == "advance" && graph.ReadOrganizationSnapshot().Messages.Any(m =>
                         m.BlockingRunId is not null && snapshot.Tickets.Any(t => t.Id == m.Content.BlocksTicketId &&
                             (m.IsOpenRequest && t.Status == "WaitingDependency" ||
-                                m.RequestStatus == GraphRequestStatus.Declined && t.Status == "ReplanRequired")));
+                                m.RequestStatus is GraphRequestStatus.Declined or GraphRequestStatus.Cancelled && t.Status == "ReplanRequired")));
                     return waitingForAnswer || snapshot.Runs.Any(r => !prior.Contains(r.Id) && r.Status != "Completed") ||
                         newEntries.Any(e => e.Kind == "scheduler-error" ||
                             e.Kind == "run-result" && DeliveryStatus(e) == "RequestCheckpointRejected" ||
@@ -226,7 +239,7 @@ internal static class CliGraphCommands
                 {
                     Communication = Enum.Parse<GraphCommunicationKind>(draft.Communication ?? "Notify", ignoreCase: true),
                     Address = draft.Address, HumanDecision = draft.HumanDecision, CompletionTicketId = draft.CompletionTicketId,
-                    References = draft.References
+                    References = draft.References, Purpose = draft.Purpose
                 });
                 await WriteAsync(output, sent.Messages.Last());
                 return 0;

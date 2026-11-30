@@ -20,6 +20,8 @@ public sealed partial class GraphProjectService : IGraphProjectService, IGraphOr
         internal readonly SemaphoreSlim ScanGate = new(1, 1);
         internal CancellationTokenSource? AutonomyCancellation;
         internal Task? Pump;
+        internal long? RequestWakeUtc;
+        internal TaskCompletionSource? RequestWakeSignal;
         internal Task? Scan;
         internal CancellationTokenSource? ScanCancellation;
         public void Dispose()

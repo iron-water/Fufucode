@@ -58,7 +58,9 @@ public sealed partial class GraphProjectService
                     throw new InvalidOperationException("This lead already has work in the request answer lane.");
                 if (organization.Dependencies.Any(d => d.TicketId == ticketId && Ticket(context, d.DependsOnTicketId).Status != RebirthTicketStatus.Done))
                     throw new InvalidOperationException("A required work result is not complete.");
-                var answerBatch = AnswerBatch(ticket);
+                var answerBatch = CurrentAnswerBatch(ticket, organization, snapshot.Tickets);
+                if (ticket.Route == RequestAnswerRoute && answerBatch.Length == 0)
+                    throw new InvalidOperationException("No open blocking request is still assigned to this answer run.");
                 var responsibility = ticket.Route == RequestAnswerRoute
                     ? organization.Responsibilities.Single(r => r.Id == ticket.Owner)
                     : ticket.Route is "project-work" or "project-planning"
@@ -98,6 +100,14 @@ public sealed partial class GraphProjectService
                 context.Kernel.StartRun(CommandId(), ticketId, "graph", string.IsNullOrWhiteSpace(runOptions.Model) ? "host-default (unspecified)" : runOptions.Model,
                     context.Path, now, runId, Math.Clamp((int)(remaining / 1000), 30, 3600));
                 Execute(c, tx, "INSERT INTO graph_run_links(run_id) VALUES($id)", ("$id", runId));
+                if (answerBatch.Length > 0)
+                    Entry(context, c, tx, ticketId, null, "request-answer-admitted", Serialize(answerBatch), runId, "host");
+                var resumedRequest = organization.Messages.LastOrDefault(message => message.Content.BlocksTicketId == ticketId &&
+                    message.RequestStatus == GraphRequestStatus.Resolved && message.ClosedUtc is { } closed &&
+                    !snapshot.Runs.Any(run => run.TicketId == ticketId && run.StartedUtc >= closed && run.Id != message.BlockingRunId));
+                if (resumedRequest is not null)
+                    Entry(context, c, tx, ticketId, null, "request-resumed", Serialize(new { requestId = resumedRequest.Id, runId }),
+                        resumedRequest.Id, "host");
                 var sessionId = Scalar(c, tx, "SELECT session_id FROM graph_ticket_links WHERE ticket_id=$id", ("$id", ticketId)) as string;
                 var state = answerBatch.Length > 0 ? "" : CaptureForPrompt(context, c, tx, ticketId, settings.SummaryCharacters!.Value);
                 if (responsibility.Role == GraphExecutionRole.ProjectLead && answerBatch.Length == 0)
@@ -496,13 +506,18 @@ public sealed partial class GraphProjectService
     // changes purpose/budget or labels an automatic decision as human.
     private void KickQueue(ProjectContext context)
     {
-        if (_disposing || _disposed || context.Pump is { IsCompleted: false }) return;
+        if (_disposing || _disposed) return;
+        if (context.Pump is { IsCompleted: false })
+        {
+            context.RequestWakeSignal?.TrySetResult();
+            return;
+        }
         if (_current != context) { InProjectScope(context.Path, () => { KickQueue(context); return true; }); return; }
         var ready = context.Kernel.Atomic((c, tx) =>
         {
             var options = Options(context, c, tx);
             if (!options.Enabled || !options.AutoAdvance || options.BudgetMinutes <= 0 || options.ComputeQuota <= 0) return false;
-            if (!ReadyTickets(context).Any()) return false;
+            if (context.RequestWakeUtc is null && !ReadyTickets(context).Any()) return false;
             var start = Scalar(c, tx, "SELECT budget_started_utc FROM graph_state WHERE project_id=$id", ("$id", context.AuthorityId));
             if (start is not null && Now() - Convert.ToInt64(start) >= options.BudgetMinutes * 60_000L) return false;
             Execute(c, tx, "UPDATE graph_state SET autonomy=1 WHERE project_id=$id", ("$id", context.AuthorityId));
@@ -542,8 +557,7 @@ public sealed partial class GraphProjectService
             && !MergedResponsibilityBusy(context, organization, t.Id)
             && !IsLeadLaneBusy(t, snapshot.Tickets, affordableOwners.Contains(t.Owner) && gates.WakeForBlockingRequests && AllowsRequestWake(organization, t.Owner))
             && (t.Route is "project-work" or "project-planning" || t.Route == RequestAnswerRoute && AllowsRequestWake(organization, t.Owner) &&
-                AnswerBatch(t).Any(id => organization.Messages.Any(m => m.Id == id && m.IsOpenRequest &&
-                    snapshot.Tickets.Any(source => source.Id == m.Content.BlocksTicketId && source.Status == RebirthTicketStatus.WaitingDependency))) ||
+                CurrentAnswerBatch(t, organization, snapshot.Tickets).Length > 0 ||
                 organization.Responsibilities.Any(r =>
                 r.OwnsTicket(t.Id) && r.Role is GraphExecutionRole.Executor or GraphExecutionRole.ScopeLead or GraphExecutionRole.Verifier || t.Route == "scope-planning" && r.Id == t.Owner && r.Role == GraphExecutionRole.ScopeLead))
             && (!(t.Route == "project-work" || organization.Responsibilities.Any(r => r.OwnsTicket(t.Id) && r.Role == GraphExecutionRole.Executor))
@@ -576,6 +590,8 @@ public sealed partial class GraphProjectService
             while (!token.IsCancellationRequested)
             {
                 Task[] work;
+                TaskCompletionSource? requestWake = null;
+                long? wakeAt = null;
                 double quota;
                 lock (_gate)
                 {
@@ -590,10 +606,25 @@ public sealed partial class GraphProjectService
                             StartManagedRun(context, ticket.Id, token, true);
                         return context.Runs.Values.Select(r => r.Task).ToArray();
                     });
-                    if (work.Length == 0) return;
+                    wakeAt = context.RequestWakeUtc;
+                    if (wakeAt is not null && work.Length < options.Concurrency)
+                    {
+                        requestWake = context.RequestWakeSignal = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                    }
+                    else if (work.Length == 0) return;
                 }
                 var started = Now();
-                await await Task.WhenAny(work).ConfigureAwait(false);
+                if (requestWake is not null)
+                {
+                    using var wait = CancellationTokenSource.CreateLinkedTokenSource(token);
+                    var delay = Task.Delay((int)Math.Clamp(wakeAt!.Value - Now(), 0, int.MaxValue), wait.Token);
+                    var completed = await Task.WhenAny([requestWake.Task, delay, ..work]).ConfigureAwait(false);
+                    wait.Cancel();
+                    lock (_gate) context.RequestWakeSignal = null;
+                    if (completed == requestWake.Task || completed == delay) continue;
+                    await completed.ConfigureAwait(false);
+                }
+                else await await Task.WhenAny(work).ConfigureAwait(false);
                 var elapsed = Math.Max(1, Now() - started);
                 var rest = elapsed * (1 - quota) / quota;
                 // Duty-cycle wait is cancellable. Budget cancellation on each run is independent.

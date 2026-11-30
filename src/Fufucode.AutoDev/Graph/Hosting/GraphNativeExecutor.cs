@@ -60,6 +60,10 @@ public sealed class GraphNativeExecutor : IGraphRunExecutor, IGraphIndependentRe
         CancellationToken cancellationToken, bool independentReview)
     {
         var answerOnly = request.Identity?.RequestBatch is not null;
+        // A settled, read-only answer can exhaust its iteration budget after host tools returned.
+        // A work turn can have external effects and retains the existing truncation semantics.
+        string Status(SessionOutcome outcome) =>
+            answerOnly && outcome == SessionOutcome.Truncated ? "Failed" : outcome.ToString();
         var answerIterations = request.ResponsibilitySettings?.AnswerIterations ?? request.Options.Adaptation.AnswerIterations;
         var manager = new PersistentSessionManager(string.Empty, string.Empty, _layout)
         { NativeMaxIterations = answerOnly ? Math.Min(_maxIterations ?? answerIterations, answerIterations) : _maxIterations };
@@ -205,7 +209,7 @@ public sealed class GraphNativeExecutor : IGraphRunExecutor, IGraphIndependentRe
                 (await workspace.CaptureCandidateAsync(CancellationToken.None).ConfigureAwait(false)).PatchSize > 0
                     ? "CandidateReady" : "EmptyCandidate";
             captured = true;
-            return new GraphRunResult(Volatile.Read(ref unknownExternalEffects) != 0 || error?.Contains("MANAGED_PROCESS_TERMINATION_UNKNOWN", StringComparison.Ordinal) == true ? "Unknown" : result.Outcome.ToString(), Collected(), error ??
+            return new GraphRunResult(Volatile.Read(ref unknownExternalEffects) != 0 || error?.Contains("MANAGED_PROCESS_TERMINATION_UNKNOWN", StringComparison.Ordinal) == true ? "Unknown" : Status(result.Outcome), Collected(), error ??
                 (result.Outcome == SessionOutcome.Completed ? null : result.Summary), session.Session.Id)
             {
                 CandidateManifestPath = workspace?.ManifestPath, DeliveryStatus = delivery,
@@ -227,7 +231,7 @@ public sealed class GraphNativeExecutor : IGraphRunExecutor, IGraphIndependentRe
                 if (settled.Task.IsCompletedSuccessfully)
                 {
                     var result = await settled.Task.ConfigureAwait(false);
-                    return new GraphRunResult(result.Outcome.ToString(), Collected(), result.Summary, session.Session.Id)
+                    return new GraphRunResult(Status(result.Outcome), Collected(), result.Summary, session.Session.Id)
                     { CandidateManifestPath = workspace?.ManifestPath };
                 }
                 if (session.Chat.Activity == SessionActivity.Idle)

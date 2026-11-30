@@ -29,7 +29,7 @@ public sealed partial class GraphProjectService
                 {
                     if (message.Content.HumanRecipient || !after.Responsibilities.Any(member => member.Id == recipient && affected.Contains(member.Id)))
                         throw new InvalidOperationException("A request transfer requires an affected agent recipient.");
-                    mapped = mapped with { Content = mapped.Content with { RecipientId = recipient, Address = null } };
+                    mapped = mapped with { AssignedRecipientId = recipient };
                 }
                 if (transfer.ResponsibleSenderId is { } sender)
                 {
@@ -48,7 +48,7 @@ public sealed partial class GraphProjectService
 
             if (mapped.Content.BlocksTicketId is { } blocked)
             {
-                var lead = BlockingRecipient(after, mapped.Content, blocked);
+                var lead = BlockingRecipient(after, mapped);
                 if (lead is null || !after.Responsibilities.Any(member => member.Id == mapped.EffectiveSenderId &&
                         member.Role == GraphExecutionRole.Executor && member.OwnsTicket(blocked)))
                     throw new InvalidOperationException("Keep a blocking request with its Executor and an in-scope Lead: " + message.Id);
