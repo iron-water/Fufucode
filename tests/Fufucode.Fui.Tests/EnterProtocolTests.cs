@@ -41,56 +41,70 @@ internal static class EnterProtocolTests
         Eq(ConsoleKey.DownArrow, Parse("\x1bOB").Key, "SS3 arrows decode");
         Eq(ConsoleKey.Tab, Parse("\x1b[Z").Key, "xterm backtab decodes");
         Eq(ConsoleModifiers.Shift, Parse("\x1b[Z").Modifiers, "xterm backtab preserves Shift");
+
+        // Win32 Input Mode (CSI ? 9001 h) disambiguation for Windows Terminal.
+        var winShiftEnter = Parse("\x1b[13;28;13;1;16;1_");
+        Eq(ConsoleKey.Enter, winShiftEnter.Key, "win32 Shift+Enter key");
+        Eq(ConsoleModifiers.Shift, winShiftEnter.Modifiers, "win32 Shift+Enter modifier");
+        var winCtrlEnter = Parse("\x1b[13;28;13;1;8;1_");
+        Eq(ConsoleKey.Enter, winCtrlEnter.Key, "win32 Ctrl+Enter key");
+        Eq(ConsoleModifiers.Control, winCtrlEnter.Modifiers, "win32 Ctrl+Enter modifier");
+        var winAltEnter = Parse("\x1b[13;28;13;1;2;1_");
+        Eq(ConsoleKey.Enter, winAltEnter.Key, "win32 Alt+Enter key");
+        Eq(ConsoleModifiers.Alt, winAltEnter.Modifiers, "win32 Alt+Enter modifier");
     }
 
     private static void ProfilesAndPersistence()
     {
-        Eq(FuiEnterProfiles.IdleSendId, FuiSettings.Default.EnterScheme, "default Enter profile");
-        Eq(FuiEnterAction.Send, FuiEnterProfiles.Resolve(FuiSettings.Default, false, false, false, false),
-            "Enter-sends idle Enter");
-        Eq(FuiEnterAction.Newline, FuiEnterProfiles.Resolve(FuiSettings.Default, false, false, true, false),
-            "Enter-sends idle Shift+Enter is newline");
-        Eq(FuiEnterAction.Steer, FuiEnterProfiles.Resolve(FuiSettings.Default, true, false, false, false),
-            "Enter-sends busy Enter is steer");
-        Eq(FuiEnterAction.Queue, FuiEnterProfiles.Resolve(FuiSettings.Default, true, true, false, false),
-            "Enter-sends busy Ctrl+Enter is queue");
-
-        var newline = FuiSettings.Default with { EnterScheme = FuiEnterProfiles.IdleNewlineId };
-        Eq(FuiEnterAction.Newline, FuiEnterProfiles.Resolve(newline, false, false, false, false),
-            "Enter-newline idle Enter");
-        Eq(FuiEnterAction.Send, FuiEnterProfiles.Resolve(newline, false, true, false, false),
-            "Enter-newline idle Ctrl+Enter");
-        Eq(FuiEnterAction.Newline, FuiEnterProfiles.Resolve(newline, true, false, false, false),
-            "Enter-newline busy Enter");
-        Eq(FuiEnterAction.Steer, FuiEnterProfiles.Resolve(newline, true, false, true, false),
-            "Enter-newline busy Shift+Enter");
-        Eq(FuiEnterAction.Newline, FuiEnterProfiles.Resolve(newline, true, false, true, true),
+        Eq(FuiEnterProfiles.IdleNewlineId, FuiSettings.Default.EnterScheme, "default Enter profile is Enter-newline");
+        Eq(FuiEnterAction.Newline, FuiEnterProfiles.Resolve(FuiSettings.Default, false, false, false, false),
+            "default idle Enter inserts newline");
+        Eq(FuiEnterAction.Send, FuiEnterProfiles.Resolve(FuiSettings.Default, false, true, false, false),
+            "default idle Ctrl+Enter submits");
+        Eq(FuiEnterAction.Newline, FuiEnterProfiles.Resolve(FuiSettings.Default, true, false, false, false),
+            "default busy Enter inserts newline");
+        Eq(FuiEnterAction.Queue, FuiEnterProfiles.Resolve(FuiSettings.Default, true, false, true, false),
+            "default busy Shift+Enter queues");
+        Eq(FuiEnterAction.Steer, FuiEnterProfiles.Resolve(FuiSettings.Default, true, true, false, false),
+            "default busy Ctrl+Enter steers");
+        Eq(FuiEnterAction.Newline, FuiEnterProfiles.Resolve(FuiSettings.Default, true, false, true, true),
             "Alt+Enter always newlines");
+
+        var send = FuiSettings.Default with { EnterScheme = FuiEnterProfiles.IdleSendId };
+        Eq(FuiEnterAction.Send, FuiEnterProfiles.Resolve(send, false, false, false, false),
+            "Enter-sends idle Enter");
+        Eq(FuiEnterAction.Newline, FuiEnterProfiles.Resolve(send, false, false, true, false),
+            "Enter-sends idle Shift+Enter is newline");
+        Eq(FuiEnterAction.Steer, FuiEnterProfiles.Resolve(send, true, false, false, false),
+            "Enter-sends busy Enter is steer");
+        Eq(FuiEnterAction.Queue, FuiEnterProfiles.Resolve(send, true, true, false, false),
+            "Enter-sends busy Ctrl+Enter is queue");
 
         var definition = FuiSettingCatalog.Find("enter-scheme");
         Require(definition is { Kind: FuiSettingKind.Choice, Options.Count: 2 },
             "Enter scheme is a two-profile setting");
-        Require(FuiCommands.HelpFor(newline).Contains("运行中 Enter 换行", StringComparison.Ordinal),
-            "help follows the selected profile");
+        Require(FuiCommands.HelpFor(FuiSettings.Default).Contains("Ctrl+Enter 插队", StringComparison.Ordinal) &&
+                FuiCommands.HelpFor(FuiSettings.Default).Contains("Shift+Enter 排队", StringComparison.Ordinal),
+            "help follows the default Enter profile");
         var selectableStore = FuiSettingsStore.CreateEphemeral();
         var selectable = new TuiController(new BusySession(), CancellationToken.None, settings: selectableStore);
         Type(selectable, "/settings");
-        Press(selectable, ConsoleKey.Enter);
+        Press(selectable, ConsoleKey.Enter, ctrl: true);
         Type(selectable, "Enter 方案");
         Press(selectable, ConsoleKey.Enter);
-        Eq(FuiEnterProfiles.IdleNewlineId, selectableStore.Current.EnterScheme,
-            "settings center selects the second Enter profile");
+        Eq(FuiEnterProfiles.IdleSendId, selectableStore.Current.EnterScheme,
+            "settings center cycles to the alternate Enter profile");
 
         var root = NewRoot();
         try
         {
             var store = FuiSettingsStore.Load(root.FullName);
-            var update = store.Update(settings => settings with { EnterScheme = FuiEnterProfiles.IdleNewlineId });
+            var update = store.Update(settings => settings with { EnterScheme = FuiEnterProfiles.IdleSendId });
             Require(update.Ok, update.Error ?? "Enter profile update failed");
             var reloaded = FuiSettingsStore.Load(root.FullName);
-            Eq(FuiEnterProfiles.IdleNewlineId, reloaded.Current.EnterScheme, "Enter profile persisted");
+            Eq(FuiEnterProfiles.IdleSendId, reloaded.Current.EnterScheme, "Enter profile persisted");
             using var document = JsonDocument.Parse(File.ReadAllText(reloaded.Path));
-            Eq(FuiEnterProfiles.IdleNewlineId, document.RootElement.GetProperty("enterScheme").GetString(),
+            Eq(FuiEnterProfiles.IdleSendId, document.RootElement.GetProperty("enterScheme").GetString(),
                 "Enter profile JSON field");
         }
         finally { root.Delete(true); }
@@ -98,29 +112,28 @@ internal static class EnterProtocolTests
 
     private static void IdleRouting()
     {
+        var defaultSession = new BusySession();
+        var defaultUi = new TuiController(defaultSession, CancellationToken.None);
+        Type(defaultUi, "line");
+        Press(defaultUi, ConsoleKey.Enter);
+        Eq("line\n", defaultUi.View().Draft, "default Enter inserts newline");
+        Eq(0, defaultSession.Sent.Count, "default Enter does not submit");
+        Press(defaultUi, ConsoleKey.Enter, ctrl: true);
+        Eq("line\n", defaultSession.Sent.Single(), "default Ctrl+Enter submits");
+        Eq("", defaultUi.View().Draft, "sent draft clears after acknowledgement");
+
         var sendSession = new BusySession();
-        var send = new TuiController(sendSession, CancellationToken.None);
+        var send = new TuiController(sendSession, CancellationToken.None, settings: StoreFor(FuiEnterProfiles.IdleSendId));
         Type(send, "send me");
         Press(send, ConsoleKey.Enter);
-        Eq("send me", sendSession.Sent.Single(), "default Enter sends");
-        Eq("", send.View().Draft, "sent draft clears after acknowledgement");
+        Eq("send me", sendSession.Sent.Single(), "Enter-sends profile sends on Enter");
 
         var shiftSession = new BusySession();
-        var shift = new TuiController(shiftSession, CancellationToken.None);
+        var shift = new TuiController(shiftSession, CancellationToken.None, settings: StoreFor(FuiEnterProfiles.IdleSendId));
         Type(shift, "line");
         Press(shift, ConsoleKey.Enter, shift: true);
         Eq("line\n", shift.View().Draft, "Shift+Enter inserts a newline");
         Eq(0, shiftSession.Sent.Count, "Shift+Enter never submits in the idle profile");
-
-        var newlineSession = new BusySession();
-        var newlineStore = StoreFor(FuiEnterProfiles.IdleNewlineId);
-        var newline = new TuiController(newlineSession, CancellationToken.None, settings: newlineStore);
-        Type(newline, "line");
-        Press(newline, ConsoleKey.Enter);
-        Eq("line\n", newline.View().Draft, "Enter-newline profile inserts on Enter");
-        Eq(0, newlineSession.Sent.Count, "Enter-newline profile does not submit on Enter");
-        Press(newline, ConsoleKey.Enter, ctrl: true);
-        Eq("line\n", newlineSession.Sent.Single(), "Enter-newline profile submits on Ctrl+Enter");
 
         var altSession = new BusySession();
         var alt = new TuiController(altSession, CancellationToken.None);
@@ -197,8 +210,8 @@ internal static class EnterProtocolTests
 
         var (newlineSteerSession, newlineSteer) = BusyUi(FuiEnterProfiles.IdleNewlineId);
         Type(newlineSteer, "redirect");
-        Press(newlineSteer, ConsoleKey.Enter, shift: true);
-        Eq("redirect", newlineSteerSession.Steered.Single(), "Enter-newline busy Shift+Enter steers");
+        Press(newlineSteer, ConsoleKey.Enter, ctrl: true);
+        Eq("redirect", newlineSteerSession.Steered.Single(), "Enter-newline busy Ctrl+Enter steers");
 
         var (newlineSession, newline) = BusyUi(FuiEnterProfiles.IdleNewlineId);
         Type(newline, "line");
@@ -209,15 +222,15 @@ internal static class EnterProtocolTests
 
         var (newlineQueueSession, newlineQueue) = BusyUi(FuiEnterProfiles.IdleNewlineId);
         Type(newlineQueue, "follow up");
-        Press(newlineQueue, ConsoleKey.Enter, ctrl: true);
-        Eq("follow up", newlineQueueSession.Queued.Single(), "Enter-newline busy Ctrl+Enter queues");
+        Press(newlineQueue, ConsoleKey.Enter, shift: true);
+        Eq("follow up", newlineQueueSession.Queued.Single(), "Enter-newline busy Shift+Enter queues");
 
         var pendingSession = new BusySession();
         var pending = new TuiController(pendingSession, CancellationToken.None);
-        BeginBusy(pending, FuiEnterProfiles.IdleSendId);
+        BeginBusy(pending, FuiEnterProfiles.IdleNewlineId);
         pendingSession.SteerAck = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Type(pending, "keep until ack");
-        Press(pending, ConsoleKey.Enter);
+        Press(pending, ConsoleKey.Enter, ctrl: true);
         Eq("keep until ack", pending.View().Draft, "draft remains while steer acknowledgement is pending");
         Eq("正在提交插话", pending.View().Status, "pending steer status is explicit");
         pendingSession.SteerAck.SetResult();
@@ -227,9 +240,9 @@ internal static class EnterProtocolTests
 
         var failedSession = new BusySession { SteerFailure = new InvalidOperationException("steer rejected") };
         var failed = new TuiController(failedSession, CancellationToken.None);
-        BeginBusy(failed, FuiEnterProfiles.IdleSendId);
+        BeginBusy(failed, FuiEnterProfiles.IdleNewlineId);
         Type(failed, "keep after failure");
-        Press(failed, ConsoleKey.Enter);
+        Press(failed, ConsoleKey.Enter, ctrl: true);
         Eq("keep after failure", failed.View().Draft, "failed steer retains the draft");
         Eq("插话失败", failed.View().Status, "failed steer status is explicit");
         Require(failed.View().Lines.Any(line => line.Kind == "error" &&
@@ -238,9 +251,9 @@ internal static class EnterProtocolTests
         var plainSession = new PlainSession();
         var plain = new TuiController(plainSession, CancellationToken.None);
         Type(plain, "initial");
-        Press(plain, ConsoleKey.Enter);
+        Press(plain, ConsoleKey.Enter, ctrl: true);
         Type(plain, "keep");
-        Press(plain, ConsoleKey.Enter);
+        Press(plain, ConsoleKey.Enter, ctrl: true);
         Eq("keep", plain.View().Draft, "missing busy route retains the draft");
         Require(plain.View().Lines.Any(line => line.Kind == "error" &&
             line.Text.Contains("未提供运行中插话", StringComparison.Ordinal)),
@@ -259,8 +272,12 @@ internal static class EnterProtocolTests
 
         var windows = FuiTerminalDetector.Detect(Env(("WT_SESSION", "1"), ("TERM_PROGRAM", "Windows_Terminal")),
             true, true);
-        Eq(TerminalKeyboardProtocols.ModifyOtherKeys,
-            TerminalSurface.KeyboardReportingProtocols(windows), "Windows Terminal enables modifyOtherKeys");
+        Eq(TerminalKeyboardProtocols.Win32Input,
+            TerminalSurface.KeyboardReportingProtocols(windows), "Windows Terminal enables Win32Input");
+        Eq("\x1b[?9001h", TerminalSurface.KeyboardEnableSequence(TerminalKeyboardProtocols.Win32Input),
+            "Win32Input enable sequence");
+        Eq("\x1b[?9001l", TerminalSurface.KeyboardRestoreSequence(TerminalKeyboardProtocols.Win32Input),
+            "Win32Input restore sequence");
         Eq("\x1b[>4;2m", TerminalSurface.KeyboardEnableSequence(TerminalKeyboardProtocols.ModifyOtherKeys),
             "modifyOtherKeys enable sequence");
         Eq("\x1b[>4;0m", TerminalSurface.KeyboardRestoreSequence(TerminalKeyboardProtocols.ModifyOtherKeys),

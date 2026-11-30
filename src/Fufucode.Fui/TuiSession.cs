@@ -10,6 +10,13 @@ internal sealed record TuiImage(string Label, string MimeType, byte[]? Bytes = n
 internal sealed record TuiLine(string Kind, string Text, ToolCallSnapshot? Tool = null,
     IReadOnlyList<TuiImage>? Images = null);
 
+internal sealed record FuiBackgroundCommand(string Id, string Command, DateTimeOffset StartedAt);
+
+internal sealed record FuiShellDock(string Command, DateTimeOffset StartedAt, IReadOnlyList<string> OutputLines,
+    bool IncludeInContext);
+
+internal readonly record struct FuiTranscriptSelection(int AnchorRow, int AnchorCol, int HeadRow, int HeadCol);
+
 internal sealed record TuiView(string Project, string Session, string Model, string Status,
     IReadOnlyList<TuiLine> Lines, string Draft, int Cursor, int Scroll, string? Approval, bool Busy = false,
     FuiOverlay? Overlay = null, bool ExpandTools = false, bool ShowThinking = true,
@@ -20,8 +27,14 @@ internal sealed record TuiView(string Project, string Session, string Model, str
     string ComposerShape = "box", bool ShowWelcome = true, string? ThinkingLevel = null,
     string? ExecutionMode = null, long? ContextWindow = null, long? ContextTokens = null,
     long? BusySinceTimestamp = null, TimeSpan? LastTurnDuration = null, bool DetailedTools = false,
-    string EnterScheme = FuiEnterProfiles.IdleSendId, int UnseenLines = 0,
-    FuiSidePanelView? SidePanel = null, string? SessionTitle = null);
+    string EnterScheme = FuiEnterProfiles.IdleNewlineId, int UnseenLines = 0,
+    FuiSidePanelView? SidePanel = null, string? SessionTitle = null,
+    long ImageGeneration = 0, IReadOnlyDictionary<int, string>? ToolOverrides = null,
+    FuiSidePanelView? RightPanel = null, FuiTranscriptSelection? TranscriptSelection = null,
+    string? LiveThinkingLine = null, string? LiveWorkingLabel = null,
+    FuiPlanSnapshot? PlanDock = null, string PlanDockMode = "compact",
+    FuiShellDock? ShellDock = null, IReadOnlyList<FuiBackgroundCommand>? BackgroundCommands = null,
+    IReadOnlyList<FuiQueueEntry>? QueuedEntries = null, int DraggingDivider = 0);
 
 internal abstract record TuiEvent
 {
@@ -32,6 +45,8 @@ internal abstract record TuiEvent
     public sealed record ApprovalClosed(string Id) : TuiEvent;
     public sealed record AgentsChanged(FuiAgentActivitySnapshot Snapshot) : TuiEvent;
     public sealed record TurnFinished(FuiTurnOutcome Outcome, string? Summary) : TuiEvent;
+    public sealed record QueueUpdated(IReadOnlyList<FuiQueueEntry> Entries) : TuiEvent;
+    public sealed record BackgroundCommandsUpdated(IReadOnlyList<FuiBackgroundCommand> Commands, string? Notice) : TuiEvent;
 }
 
 internal enum FuiTurnOutcome

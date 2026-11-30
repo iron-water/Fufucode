@@ -148,7 +148,7 @@ internal static class MouseTests
         Eq(0, ui.View().Scroll, "wheel down scrolls one line");
 
         Type(ui, "/commands");
-        Key(ui, ConsoleKey.Enter);
+        ui.Key(new('\0', ConsoleKey.Enter, false, false, true), 10, 30);
         var picker = ui.View().Overlay!;
         Eq(true, picker.Items.Count > 1, "command picker opened");
         var target = 1;
@@ -165,7 +165,7 @@ internal static class MouseTests
             "accepted command renders its result");
 
         Type(ui, "/commands");
-        Key(ui, ConsoleKey.Enter);
+        ui.Key(new('\0', ConsoleKey.Enter, false, false, true), 10, 30);
         picker = ui.View().Overlay!;
         MouseInput.ClearPending();
         MouseInput.Stage(new MouseEvent(0, 1, 1, false, MouseWheel.None, false, true),

@@ -2,11 +2,17 @@ using System.Text;
 
 namespace Fufucode.Fui;
 
-// Decode bracketed paste before converting VT function keys; native ConsoleKey events retain host modifiers.
-// A pasted CR, LF, escape sequence or function key is never handed to the command dispatcher as a key press.
+// Decode win32-input-mode records and bracketed paste before converting VT function keys; native ConsoleKey events
+// retain host modifiers. A pasted CR, LF, escape sequence or function key is never handed to the command dispatcher.
 internal sealed class PasteKeys(Func<char, string, bool>? terminalReply = null, Action<string>? colorReply = null)
 {
     private const string Begin = "\x1b[200~", End = "\x1b[201~";
+    private const int VkBack = 8, VkTab = 9, VkReturn = 13, VkEscape = 27, VkSpace = 32, VkPacket = 231;
+    private const int RightAlt = 0x01, LeftAlt = 0x02, RightCtrl = 0x04, LeftCtrl = 0x08, ShiftMask = 0x10;
+    private readonly List<ConsoleKeyInfo> _win32Raw = new(24);
+    private readonly StringBuilder _win32Text = new(24);
+    private long _win32Since;
+    private char _highSurrogate;
     private readonly List<ConsoleKeyInfo> _candidate = new(6);
     private readonly Queue<(ConsoleKeyInfo Key, string? Text)> _ready = new();
     private readonly Queue<MouseEvent> _mouse = new();
@@ -23,6 +29,245 @@ internal sealed class PasteKeys(Func<char, string, bool>? terminalReply = null, 
     private long _lastPasteEndMs;
 
     internal void Feed(ConsoleKeyInfo key, long now)
+    {
+        if (TryBufferWin32(key, now)) return;
+        FeedBracketed(key, now);
+    }
+
+    private bool TryBufferWin32(ConsoleKeyInfo key, long now)
+    {
+        var c = key.Key == ConsoleKey.Escape ? '\x1b' : key.KeyChar;
+        var altBracket = c == '[' && key.Modifiers == ConsoleModifiers.Alt;
+        if (_win32Raw.Count == 0)
+        {
+            if (c == '\x1b' && key.Modifiers == 0)
+            {
+                _win32Raw.Add(key);
+                _win32Text.Clear().Append('\x1b');
+                _win32Since = now;
+                return true;
+            }
+            if (altBracket)
+            {
+                _win32Raw.Add(key);
+                _win32Text.Clear().Append("\x1b[");
+                _win32Since = now;
+                return true;
+            }
+            return false;
+        }
+
+        if (_win32Text.Length == 1)
+        {
+            if (c == '[')
+            {
+                _win32Raw.Add(key);
+                _win32Text.Append('[');
+                _win32Since = now;
+                return true;
+            }
+            FlushWin32Raw(now);
+            return TryBufferWin32(key, now);
+        }
+
+        if ((c is >= '0' and <= '9' or ';') && _win32Text.Length < 48)
+        {
+            _win32Raw.Add(key);
+            _win32Text.Append(c);
+            _win32Since = now;
+            return true;
+        }
+
+        if (c == '_' && TryParseWin32Record(_win32Text.ToString(), out var vk, out var uc, out var down, out var state, out var repeat))
+        {
+            _win32Raw.Clear();
+            _win32Text.Clear();
+            DispatchWin32Record(vk, uc, down, state, repeat, now);
+            return true;
+        }
+
+        FlushWin32Raw(now);
+        return TryBufferWin32(key, now);
+    }
+
+    private void FlushWin32Raw(long now)
+    {
+        if (_win32Raw.Count == 0) return;
+        var items = _win32Raw.ToArray();
+        _win32Raw.Clear();
+        _win32Text.Clear();
+        foreach (var item in items) FeedBracketed(item, now);
+    }
+
+    private static bool TryParseWin32Record(string prefix, out int vk, out int uc, out bool down, out int state, out int repeat)
+    {
+        vk = uc = state = repeat = 0;
+        down = false;
+        if (prefix.Length < 13 || !prefix.StartsWith("\x1b[", StringComparison.Ordinal)) return false;
+        var parts = prefix[2..].Split(';');
+        if (parts.Length != 6) return false;
+        if (!int.TryParse(parts[0], out vk) || !int.TryParse(parts[1], out _) ||
+            !int.TryParse(parts[2], out uc) || !int.TryParse(parts[3], out var kd) ||
+            !int.TryParse(parts[4], out state) || !int.TryParse(parts[5], out repeat))
+            return false;
+        down = kd != 0;
+        return true;
+    }
+
+    private void DispatchWin32Record(int vk, int uc, bool down, int state, int repeat, long now)
+    {
+        var count = Math.Clamp(repeat, 1, 256);
+        if (!down)
+        {
+            // Alt+Numpad composition arrives on Alt release.
+            if (vk == 18 && uc > 0 && uc <= 0xFFFF)
+                EmitWin32Char((char)uc, relayToParser: true, now);
+            return;
+        }
+
+        if (vk == 0 || vk == VkPacket)
+        {
+            if (uc > 0 && uc <= 0xFFFF)
+                for (var i = 0; i < count; i++) EmitWin32Char((char)uc, relayToParser: true, now);
+            return;
+        }
+
+        if (IsModifierVirtualKey(vk) && uc == 0) return;
+
+        var shift = (state & ShiftMask) != 0;
+        var alt = (state & (LeftAlt | RightAlt)) != 0;
+        var ctrl = (state & (LeftCtrl | RightCtrl)) != 0;
+
+        // AltGr arrives as Right Alt + Left Ctrl with a composed Unicode character.
+        if (ctrl && alt && uc >= 0x20 && uc <= 0xFFFF)
+        {
+            for (var i = 0; i < count; i++) EmitWin32Char((char)uc, relayToParser: false, now);
+            return;
+        }
+
+        if (_paste is not null)
+        {
+            if (vk == VkReturn)
+                for (var i = 0; i < count; i++) _paste.Append('\r');
+            else if (vk == VkTab)
+                for (var i = 0; i < count; i++) _paste.Append('\t');
+            else if (uc > 0 && uc <= 0xFFFF)
+                for (var i = 0; i < count; i++) EmitWin32Char((char)uc, relayToParser: true, now);
+            return;
+        }
+
+        var decoded = MapWin32Key(vk, uc, shift, alt, ctrl);
+        if (decoded is { } key)
+        {
+            for (var i = 0; i < count; i++) EnqueueKey(key, now);
+            return;
+        }
+
+        if (uc > 0 && uc <= 0xFFFF)
+        {
+            var ch = (char)uc;
+            if (char.IsHighSurrogate(ch))
+            {
+                _highSurrogate = ch;
+                return;
+            }
+            if (_highSurrogate != '\0' && char.IsLowSurrogate(ch))
+            {
+                var pair = new string([_highSurrogate, ch]);
+                _highSurrogate = '\0';
+                for (var i = 0; i < count; i++) _ready.Enqueue((default, pair));
+                return;
+            }
+            _highSurrogate = '\0';
+            for (var i = 0; i < count; i++)
+            {
+                var k = alt && !ctrl
+                    ? CharacterKey(ch, alt: true)
+                    : new ConsoleKeyInfo(ch, (ConsoleKey)0, shift, alt, ctrl);
+                EnqueueKey(k, now);
+            }
+        }
+    }
+
+    private void EmitWin32Char(char ch, bool relayToParser, long now)
+    {
+        if (char.IsHighSurrogate(ch))
+        {
+            _highSurrogate = ch;
+            return;
+        }
+        if (_highSurrogate != '\0' && char.IsLowSurrogate(ch))
+        {
+            var pair = new string([_highSurrogate, ch]);
+            _highSurrogate = '\0';
+            if (_paste is not null) _paste.Append(pair);
+            else _ready.Enqueue((default, pair));
+            return;
+        }
+        _highSurrogate = '\0';
+        if (relayToParser)
+        {
+            var key = ch == '\x1b'
+                ? new ConsoleKeyInfo('\x1b', ConsoleKey.Escape, false, false, false)
+                : new ConsoleKeyInfo(ch, (ConsoleKey)0, false, false, false);
+            FeedBracketed(key, now);
+            return;
+        }
+        if (_paste is not null) _paste.Append(ch);
+        else EnqueueKey(new(ch, (ConsoleKey)0, false, false, false), now);
+    }
+
+    private static bool IsModifierVirtualKey(int vk) =>
+        vk is 16 or 17 or 18 or 20 or 91 or 92 or 93 or 144 or 145 or 160 or 161 or 162 or 163 or 164 or 165;
+
+    private static ConsoleKeyInfo? MapWin32Key(int vk, int uc, bool shift, bool alt, bool ctrl)
+    {
+        switch (vk)
+        {
+            case VkReturn:
+                if (uc is not (0 or 10 or 13) && uc >= 0x20 && uc <= 0xFFFF)
+                    return new((char)uc, (ConsoleKey)0, shift, alt, ctrl);
+                return new('\r', ConsoleKey.Enter, shift, alt, ctrl);
+            case VkTab:
+                if (uc is not (0 or 9) && uc >= 0x20 && uc <= 0xFFFF)
+                    return new((char)uc, (ConsoleKey)0, shift, alt, ctrl);
+                return new('\t', ConsoleKey.Tab, shift, alt, ctrl);
+            case VkBack:
+                return new('\b', ConsoleKey.Backspace, shift, alt, ctrl);
+            case VkEscape:
+                return new('\x1b', ConsoleKey.Escape, shift, alt, ctrl);
+            case VkSpace:
+                if (uc is not (0 or 32) && uc >= 0x20 && uc <= 0xFFFF)
+                    return new((char)uc, (ConsoleKey)0, shift, alt, ctrl);
+                return new(ctrl ? '\0' : ' ', ConsoleKey.Spacebar, shift, alt, ctrl);
+            case 33: return new('\0', ConsoleKey.PageUp, shift, alt, ctrl);
+            case 34: return new('\0', ConsoleKey.PageDown, shift, alt, ctrl);
+            case 35: return new('\0', ConsoleKey.End, shift, alt, ctrl);
+            case 36: return new('\0', ConsoleKey.Home, shift, alt, ctrl);
+            case 37: return new('\0', ConsoleKey.LeftArrow, shift, alt, ctrl);
+            case 38: return new('\0', ConsoleKey.UpArrow, shift, alt, ctrl);
+            case 39: return new('\0', ConsoleKey.RightArrow, shift, alt, ctrl);
+            case 40: return new('\0', ConsoleKey.DownArrow, shift, alt, ctrl);
+            case 45: return new('\0', ConsoleKey.Insert, shift, alt, ctrl);
+            case 46: return new('\0', ConsoleKey.Delete, shift, alt, ctrl);
+            case >= 112 and <= 123:
+                return new('\0', ConsoleKey.F1 + (vk - 112), shift, alt, ctrl);
+        }
+
+        if ((ctrl || alt) && vk is >= 65 and <= 90)
+        {
+            var c = uc is > 0 and <= 0xFFFF ? (char)uc : (char)(shift ? vk : vk + 32);
+            return new(c, ConsoleKey.A + (vk - 65), shift, alt, ctrl);
+        }
+        if ((ctrl || alt) && vk is >= 48 and <= 57)
+        {
+            var c = uc is > 0 and <= 0xFFFF ? (char)uc : (char)vk;
+            return new(c, ConsoleKey.D0 + (vk - 48), shift, alt, ctrl);
+        }
+        return null;
+    }
+
+    private void FeedBracketed(ConsoleKeyInfo key, long now)
     {
         _vtSince = now;
         var expected = _paste is null ? Begin : End;
@@ -51,13 +296,14 @@ internal sealed class PasteKeys(Func<char, string, bool>? terminalReply = null, 
             return;
         }
 
-        if (_matched > 0) { FlushCandidate(now); Feed(key, now); }
+        if (_matched > 0) { FlushCandidate(now); FeedBracketed(key, now); }
         else Release(key, now);
     }
 
     internal void FlushExpired(long now)
     {
-        if (_matched > 0 && _paste is null && now - _since >= 50) FlushCandidate(now);
+        if (_win32Raw.Count > 0 && now - _win32Since >= 50) FlushWin32Raw(_win32Since);
+        if (_matched > 0 && _paste is null && now - _since >= 50) FlushCandidate(_since);
         if (_inOsc && now - _vtSince >= 500) _inOsc = false;
         if (_vt.Length > 0 && now - _vtSince >= 50)
         {
@@ -270,6 +516,7 @@ internal sealed class PasteKeys(Func<char, string, bool>? terminalReply = null, 
         }
         _ready.Enqueue((key, null));
     }
+
     internal bool TryReadMouse(out MouseEvent mouse)
     {
         if (_mouse.TryDequeue(out mouse)) return true;
@@ -278,5 +525,4 @@ internal sealed class PasteKeys(Func<char, string, bool>? terminalReply = null, 
     }
 
     private static ConsoleKeyInfo Literal(char c) => new(c, (ConsoleKey)0, false, false, false);
-
 }

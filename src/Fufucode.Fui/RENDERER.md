@@ -30,20 +30,19 @@
 
 ## Mermaid
 
-- 支持 `flowchart` / `graph` 的 `TD`、`TB`、`LR` 方向、节点、`-->` 连线和条件标签。
-- 支持 `sequenceDiagram`、`stateDiagram[-v2]`、`classDiagram`、`erDiagram`、`xychart[-beta]` 的常用节点、关系、消息、类成员、实体和柱状数据。
-- 围栏使用 ```mermaid。
-- 更短的模型语法也可直接使用：以 `mermaid:` 起头，后面跟图表源；FUI 会收集到空行为止。
-- 超出该子集时明确写“当前 FUI Mermaid 子集不支持”，并保留可读的节点/边列表；不要声称图片已经渲染。
-- 复杂时序图、状态图、类图和甘特图目前不要假装支持；使用列表或表格表达。
+- 支持 `flowchart` / `graph`（`TD`、`TB`、`LR`、`RL`、`BT`）、`sequenceDiagram`、`stateDiagram[-v2]`、`classDiagram`、`erDiagram`、`xychart[-beta]` 与 `pie` 的二维终端框线图渲染。
+- 围栏使用 ```mermaid，也支持以 `mermaid:` 起头、到空行为止的短语法。
+- 优先保持节点和连线简洁，FUI 会按终端宽度自动对齐框线、生命线与中文宽度。
 
 ## 图片与附件
 
-- 项目内的图片可直接使用 Markdown：`![说明](相对路径.png)`。
-- 更短的模型语法也可以直接使用：`image: 相对路径.png` 或 `图片：相对路径.png`。
-- 也支持 HTML `<img src="相对路径.png">` 和 `data:image/...`，但优先使用 Markdown。
-- FUI 只读取项目内且安全策略允许的本地路径；不会为回复自动下载 http(s) 远程图片。远程图片请给链接，不要声称已经显示。
-- 常见静态格式包括 PNG、JPEG、WebP、GIF（首帧）、BMP、ICO、SVG、TIFF、QOI、TGA、Netpbm、Farbfeld、HDR，以及系统解码器支持的 HEIC/AVIF/JXL/RAW。
+- 支持所有形式的图片在任意消息位置直接内联渲染：
+  - 工作区相对路径：`![说明](相对路径.png)` 或 `image: 相对路径.png`
+  - 本机绝对路径 / `file://` URI：例如 `![截图](C:\path\to\file.png)` 或直接给出路径
+  - 远程 HTTP(S) 图片 URL：`![说明](https://example.com/image.png)`（FUI 会在后台自动拉取并直接渲染，不阻塞界面）
+  - 内联 `data:image/...` 与 HTML `<img src="...">`
+- 当终端支持 SIXEL 时直接输出高分辨率 SIXEL 像素；在不支持 SIXEL 的终端自动降级为 TrueColor 半块像素渲染，不拒绝显示。
+- 常见格式包括 PNG、JPEG、WebP、GIF（首帧）、BMP、ICO、SVG、TIFF、QOI、TGA、Netpbm、Farbfeld、HDR，以及系统解码器支持的 HEIC/AVIF/JXL/RAW。
 - 图片说明要简洁；不要把 Base64 原文作为普通文本输出。
 
 ## 工具与状态

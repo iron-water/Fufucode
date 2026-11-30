@@ -213,7 +213,7 @@ internal sealed partial class TuiController
                 ApplyLargePasteChoice(choice.Value);
                 return;
             case "panel":
-                OpenSidePanel(choice.Value, focus: true);
+                ApplyPanelPickerChoice(choice.Value);
                 return;
             case "title-model":
                 ApplyTitleModel(choice.Value);

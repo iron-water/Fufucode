@@ -85,7 +85,7 @@ internal static class ProviderSetupTests
     {
         state.Endpoint = null;
         Type(ui, "/connect custom");
-        Press(ui, ConsoleKey.Enter);
+        Press(ui, ConsoleKey.Enter, ctrl: true);
         Check(ui.View().Status == "连接 · 地址", "custom setup starts at the address step");
         Replace(ui, url);
         Press(ui, ConsoleKey.Enter);
@@ -129,7 +129,7 @@ internal static class ProviderSetupTests
         try
         {
             Type(ui, "/connect custom");
-            Press(ui, ConsoleKey.Enter);
+            Press(ui, ConsoleKey.Enter, ctrl: true);
             Replace(ui, "http://127.0.0.1:9/v1");
             Press(ui, ConsoleKey.Enter);
             await Until(ui, () => ui.View().Overlay?.Title == "模型协议");
@@ -186,7 +186,7 @@ internal static class ProviderSetupTests
         try
         {
             Type(ui, "/connect magpie");
-            Press(ui, ConsoleKey.Enter);
+            Press(ui, ConsoleKey.Enter, ctrl: true);
             Check(ui.View().Status == "连接 · 地址" &&
                   ui.View().Draft == "http://127.0.0.1:3425/v1",
                 "Magpie opens the same address, credential and model wizard as other gateways");

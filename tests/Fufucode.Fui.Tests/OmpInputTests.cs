@@ -44,7 +44,7 @@ internal static class OmpInputTests
         Require(controller.View().Draft.StartsWith("[📄 #1", StringComparison.Ordinal),
             "long paste collapses into an atom token");
 
-        controller.Key(new('\r', ConsoleKey.Enter, false, false, false), 10, 0);
+        controller.Key(new('\r', ConsoleKey.Enter, false, false, true), 10, 0);
         controller.Update();
         Eq(1, session.Sent.Count, "submitting folded paste starting with / sends normal prompt, not slash command");
         Require(session.Sent[0].StartsWith("/help\nline 2", StringComparison.Ordinal),
@@ -52,7 +52,7 @@ internal static class OmpInputTests
 
         var pastedShell = "!echo SHOULD_NOT_RUN\n" + string.Join("\n", Enumerable.Range(2, 12).Select(i => $"row {i}"));
         Require(controller.PasteText(pastedShell), "long shell-like paste inserts folded atom");
-        controller.Key(new('\r', ConsoleKey.Enter, false, false, false), 10, 0);
+        controller.Key(new('\r', ConsoleKey.Enter, false, false, true), 10, 0);
         controller.Update();
         Eq(2, session.Sent.Count, "submitting folded paste starting with ! sends normal prompt, not shell command");
         Require(session.Sent[1].StartsWith("!echo SHOULD_NOT_RUN\nrow 2", StringComparison.Ordinal),
@@ -146,7 +146,7 @@ internal static class OmpInputTests
         controller.Update();
 
         Type(controller, "1. first step\n2. second step\n3. third step");
-        controller.Key(new('\r', ConsoleKey.Enter, false, false, true), 10, 0); // Ctrl+Enter = Queue
+        controller.Key(new('\r', ConsoleKey.Enter, true, false, false), 10, 0); // Shift+Enter = Queue
         await WaitUntilAsync(() =>
         {
             controller.Update();
@@ -163,7 +163,7 @@ internal static class OmpInputTests
             "unsent segments remain in draft for retry");
 
         session.FailQueueOnCall = 0;
-        controller.Key(new('\r', ConsoleKey.Enter, false, false, true), 10, 0);
+        controller.Key(new('\r', ConsoleKey.Enter, true, false, false), 10, 0);
         await WaitUntilAsync(() =>
         {
             controller.Update();
@@ -202,7 +202,7 @@ internal static class OmpInputTests
             "dequeued image attachment is restored");
 
         // Submitting verifies the preserved atom still expands to its full original lines.
-        controller.Key(new('\r', ConsoleKey.Enter, false, false, false), 10, 0);
+        controller.Key(new('\r', ConsoleKey.Enter, false, false, true), 10, 0);
         await WaitUntilAsync(() =>
         {
             controller.Update();
@@ -225,20 +225,20 @@ internal static class OmpInputTests
             var session = new InputTestSession(projectDir) { ExecutionMode = FuiPermissionModes.Plan };
             var controller = new TuiController(session, CancellationToken.None, dataRoot: dataDir);
             Type(controller, "!echo blocked");
-            controller.Key(new('\r', ConsoleKey.Enter, false, false, false), 10, 0);
+            controller.Key(new('\r', ConsoleKey.Enter, false, false, true), 10, 0);
             controller.Update();
             Require(controller.View().Lines.Any(l => l.Kind == "error" && l.Text.Contains("Plan 模式", StringComparison.Ordinal)),
                 "Plan mode blocks ! shell commands");
             Eq(0, session.ContextNotes.Count, "blocked shell injects no context note");
 
             session.ExecutionMode = FuiPermissionModes.RequestEdit;
-            controller.Key(new('\r', ConsoleKey.Enter, false, false, false), 10, 0);
+            controller.Key(new('\r', ConsoleKey.Enter, false, false, true), 10, 0);
             controller.Update();
             Require(controller.View().Lines.Any(l => l.Kind == "error" && l.Text.Contains("Shift+Tab", StringComparison.Ordinal)),
                 "manual permission mode blocks Ask-rated shell commands");
 
             session.ExecutionMode = FuiPermissionModes.FullAccess;
-            controller.Key(new('\r', ConsoleKey.Enter, false, false, false), 10, 0);
+            controller.Key(new('\r', ConsoleKey.Enter, false, false, true), 10, 0);
             await WaitUntilAsync(() =>
             {
                 controller.Update();
@@ -248,7 +248,7 @@ internal static class OmpInputTests
                 "! command in full access injects shell output into context notes");
 
             Type(controller, "!!echo local_only");
-            controller.Key(new('\r', ConsoleKey.Enter, false, false, false), 10, 0);
+            controller.Key(new('\r', ConsoleKey.Enter, false, false, true), 10, 0);
             await WaitUntilAsync(() =>
             {
                 controller.Update();
@@ -258,7 +258,7 @@ internal static class OmpInputTests
 
             var slowCmd = OperatingSystem.IsWindows() ? "!Start-Sleep -Seconds 15" : "!sleep 15";
             Type(controller, slowCmd);
-            controller.Key(new('\r', ConsoleKey.Enter, false, false, false), 10, 0);
+            controller.Key(new('\r', ConsoleKey.Enter, false, false, true), 10, 0);
             await Task.Delay(120);
             controller.Key(new('\x1b', ConsoleKey.Escape, false, false, false), 10, 0);
             await WaitUntilAsync(() =>
@@ -280,8 +280,10 @@ internal static class OmpInputTests
         var wheelUp = new MouseEvent(64, 5, 5, false, MouseWheel.Up, false, false);
         controller.Mouse(wheelUp, viewportRows: 20, maxScroll: 50, pickerRows: 5, MouseHit.None);
         Eq(1, controller.View().Scroll, "mouse wheel up scrolls exactly 1 line");
+        controller.Painted(50, false);
         controller.Mouse(wheelUp, viewportRows: 20, maxScroll: 50, pickerRows: 5, MouseHit.None);
         Eq(2, controller.View().Scroll, "second wheel notch scrolls to line 2");
+        controller.Painted(50, false);
         var wheelDown = new MouseEvent(65, 5, 5, false, MouseWheel.Down, false, false);
         controller.Mouse(wheelDown, viewportRows: 20, maxScroll: 50, pickerRows: 5, MouseHit.None);
         Eq(1, controller.View().Scroll, "mouse wheel down scrolls back by 1 line");
@@ -291,7 +293,7 @@ internal static class OmpInputTests
     {
         foreach (var ch in text)
         {
-            if (ch == '\n') controller.Key(new('\r', ConsoleKey.Enter, true, false, false), 10, 0);
+            if (ch == '\n') controller.Key(new('\r', ConsoleKey.Enter, false, false, false), 10, 0);
             else controller.Key(new(ch, (ConsoleKey)0, false, false, false), 10, 0);
         }
     }

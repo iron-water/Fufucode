@@ -122,7 +122,7 @@ internal sealed partial class TuiController
         }
     }
 
-    private void ToggleSetting(string key)
+    private void ToggleSetting(string key, bool preserveScroll = false, int? anchorRow = null)
     {
         if (FuiSettingCatalog.Find(key) is not { } definition)
         {
@@ -130,16 +130,20 @@ internal sealed partial class TuiController
             return;
         }
         var next = FuiSettingCatalog.Cycle(_settings, definition);
-        ApplySettings(next, $"{definition.Label}：{FuiSettingCatalog.GroupValue(next, definition)}");
+        ApplySettings(next, $"{definition.Label}：{FuiSettingCatalog.GroupValue(next, definition)}",
+            preserveScroll: preserveScroll || key is "expand-tools" or "show-thinking",
+            anchorRow: anchorRow);
     }
 
     private void ToggleDetailedTools() =>
-        SetSetting("expand-tools", _settings.ToolDetail == "detailed" ? "collapsed" : "detailed", announce: true);
+        SetSetting("expand-tools", _settings.ToolDetail == "detailed" ? "collapsed" : "detailed",
+            announce: true, preserveScroll: true);
 
     private void ToggleCompactTools() =>
-        SetSetting("expand-tools", _settings.ToolDetail == "compact" ? "collapsed" : "compact", announce: true);
+        SetSetting("expand-tools", _settings.ToolDetail == "compact" ? "collapsed" : "compact",
+            announce: true, preserveScroll: true);
 
-    private void SetSetting(string key, string value, bool announce)
+    private void SetSetting(string key, string value, bool announce, bool preserveScroll = false, int? anchorRow = null)
     {
         if (FuiSettingCatalog.Find(key) is not { } definition)
         {
@@ -147,10 +151,11 @@ internal sealed partial class TuiController
             return;
         }
         var next = FuiSettingCatalog.Set(_settings, definition, value);
-        ApplySettings(next, announce ? $"{definition.Label}：{FuiSettingCatalog.GroupValue(next, definition)}" : null);
+        ApplySettings(next, announce ? $"{definition.Label}：{FuiSettingCatalog.GroupValue(next, definition)}" : null,
+            preserveScroll: preserveScroll, anchorRow: anchorRow);
     }
 
-    private void ApplySettings(FuiSettings next, string? notice)
+    private void ApplySettings(FuiSettings next, string? notice, bool preserveScroll = false, int? anchorRow = null)
     {
         var vimChanged = _settings.VimMode != next.VimMode;
         var result = _settingsStore.Update(_ => next);
@@ -160,9 +165,12 @@ internal sealed partial class TuiController
             return;
         }
         _settings = _settingsStore.Current;
+        var toolGlobalChanged = _expandTools != _settings.ExpandTools ||
+            _detailedTools != string.Equals(_settings.ToolDetail, "detailed", StringComparison.Ordinal);
         _expandTools = _settings.ExpandTools;
         _detailedTools = string.Equals(_settings.ToolDetail, "detailed", StringComparison.Ordinal);
         _showThinking = _settings.ShowThinking;
+        if (toolGlobalChanged) _toolOverrides.Clear();
         if (vimChanged)
         {
             _composer.SetVimEnabled(_settings.VimMode);
@@ -170,6 +178,12 @@ internal sealed partial class TuiController
         }
         if (_settings.EmojiAutocomplete != "auto") CloseCompletion();
         Dirty = true;
+        if (preserveScroll)
+        {
+            RequestScrollAnchor(anchorRow);
+            if (notice is { Length: > 0 }) _status = notice;
+            return;
+        }
         if (notice is { Length: > 0 }) Info(notice);
     }
 

@@ -9,7 +9,8 @@ internal enum TerminalKeyboardProtocols
 {
     None = 0,
     Kitty = 1,
-    ModifyOtherKeys = 2
+    ModifyOtherKeys = 2,
+    Win32Input = 4
 }
 
 internal sealed class TerminalSurface : IDisposable
@@ -37,8 +38,8 @@ internal sealed class TerminalSurface : IDisposable
     private string? _lastWindowTitle;
     private string? _originalConsoleTitle;
 
-    internal const string MouseOnSequence = "\x1b[?1000h\x1b[?1006h";
-    internal const string MouseOffSequence = "\x1b[?1006l\x1b[?1000l";
+    internal const string MouseOnSequence = "\x1b[?1000h\x1b[?1002h\x1b[?1006h";
+    internal const string MouseOffSequence = "\x1b[?1006l\x1b[?1002l\x1b[?1000l";
 
     public static bool IsSupported => MouseInput.CanEnableMouse(
         Console.IsInputRedirected, Console.IsOutputRedirected,
@@ -90,8 +91,25 @@ internal sealed class TerminalSurface : IDisposable
     public bool CanApprove => _previous?.CanApprove == true;
     public int SidebarWidth => _previous?.Mouse?.SidebarWidth ?? 0;
     public int SidebarMaxScroll => _previous?.Mouse?.SidebarMaxScroll ?? 0;
+    public int RightSidebarWidth => _previous?.Mouse?.RightSidebarWidth ?? 0;
+    public int RightSidebarMaxScroll => _previous?.Mouse?.RightSidebarMaxScroll ?? 0;
+    public TerminalFrame? LastFrame => _previous;
     public int TerminalColumns => Math.Max(1, Console.WindowWidth);
+
+    public void WriteOsc52Copy(string text)
+    {
+        var seq = TranscriptSelectionHelper.Osc52CopySequence(text);
+        if (seq.Length == 0) return;
+        lock (_gate)
+        {
+            if (_disposed) return;
+            TryRestore(() => Write(seq));
+        }
+    }
     public int ScrollToLine(int transcriptIndex) => _layout.ScrollToLine(transcriptIndex);
+    public TranscriptScrollAnchor? CaptureScrollAnchor(int? preferredScreenRow = null) =>
+        _layout.CaptureScrollAnchor(preferredScreenRow);
+    public int ResolveScrollAnchor(TranscriptScrollAnchor anchor) => _layout.ResolveScrollAnchor(anchor);
     public bool SizeChanged => _previous is null || _paintedCell != _graphics.Cell || (Math.Max(1, Console.WindowWidth), Math.Max(1, Console.WindowHeight)) !=
         (_previous.Width, _previous.Rows.Length);
     internal FuiTerminalDetection Terminal => _terminal;
@@ -102,7 +120,8 @@ internal sealed class TerminalSurface : IDisposable
         var protocols = terminal.Profile.Id switch
         {
             "kitty" or "ghostty" or "wezterm" => TerminalKeyboardProtocols.Kitty,
-            "iterm2" or "windows-terminal" or "vscode" or "alacritty" or "vte" or "warp" =>
+            "windows-terminal" or "conpty" => TerminalKeyboardProtocols.Win32Input,
+            "iterm2" or "vscode" or "alacritty" or "vte" or "warp" =>
                 TerminalKeyboardProtocols.ModifyOtherKeys,
             _ => TerminalKeyboardProtocols.None
         };
@@ -118,13 +137,15 @@ internal sealed class TerminalSurface : IDisposable
 
     internal static string KeyboardEnableSequence(TerminalKeyboardProtocols protocols) =>
         (protocols.HasFlag(TerminalKeyboardProtocols.Kitty) ? "\x1b[>1u" : "") +
-        (protocols.HasFlag(TerminalKeyboardProtocols.ModifyOtherKeys) ? "\x1b[>4;2m" : "");
+        (protocols.HasFlag(TerminalKeyboardProtocols.ModifyOtherKeys) ? "\x1b[>4;2m" : "") +
+        (protocols.HasFlag(TerminalKeyboardProtocols.Win32Input) ? "\x1b[?9001h" : "");
 
     internal static string KeyboardRestoreSequence(TerminalKeyboardProtocols protocols) =>
+        (protocols.HasFlag(TerminalKeyboardProtocols.Win32Input) ? "\x1b[?9001l" : "") +
         (protocols.HasFlag(TerminalKeyboardProtocols.ModifyOtherKeys) ? "\x1b[>4;0m" : "") +
         (protocols.HasFlag(TerminalKeyboardProtocols.Kitty) ? "\x1b[<u" : "");
 
-    public void Draw(TuiView view)
+    public void Draw(TuiView view, int? preserveAnchorRow = null, Action<int>? applyAnchoredScroll = null)
     {
         lock (_gate)
         {
@@ -143,7 +164,19 @@ internal sealed class TerminalSurface : IDisposable
                 else if (_theme.NeedsBackgroundProbe) Write(TuiTheme.BackgroundQuery);
             }
             _paintedCell = _graphics.Cell;
+            TranscriptScrollAnchor? anchor = applyAnchoredScroll is not null
+                ? _layout.CaptureScrollAnchor(preserveAnchorRow)
+                : null;
             var frame = _layout.Arrange(view, width, height, _paintedCell);
+            if (anchor is { } captured && applyAnchoredScroll is not null)
+            {
+                var anchoredScroll = _layout.ResolveScrollAnchor(captured);
+                if (anchoredScroll != view.Scroll)
+                {
+                    applyAnchoredScroll(anchoredScroll);
+                    frame = _layout.Arrange(view with { Scroll = anchoredScroll }, width, height, _paintedCell);
+                }
+            }
             var repaint = !ReferenceEquals(_paintedTheme, _theme) || _paintedHyperlinks != _hyperlinks.Enabled;
             var paint = Diff(repaint ? null : _previous, frame, _theme, _hyperlinks);
             var nextTitle = FuiTerminalTitle.FormatWindowTitle(view);
@@ -214,10 +247,38 @@ internal sealed class TerminalSurface : IDisposable
         var reset = old is null || old.Width != next.Width || old.Rows.Length != next.Rows.Length;
         var paint = new StringBuilder();
         if (reset) paint.Append("\x1b[2J");
+
+        // Hardware scroll-region fast path (DECSTBM): when scrolling full-width text cleanly by
+        // 1..3 rows (no sidebars, no SIXEL inside the scrolling band), ask the terminal GPU to
+        // shift existing rows in-place and transmit only the newly revealed edge rows.
+        var scrollBandTop = -1;
+        var scrollBandBottom = -1;
+        var scrollShift = 0; // +k means content moved DOWN by k rows (user scrolled up); -k means UP by k rows
+        if (!reset && TryDetectScrollShift(old!, next, out scrollBandTop, out scrollBandBottom, out scrollShift))
+        {
+            var abs = Math.Abs(scrollShift);
+            paint.Append("\x1b[").Append(scrollBandTop + 1).Append(';').Append(scrollBandBottom + 1).Append('r');
+            if (scrollShift > 0)
+                paint.Append("\x1b[").Append(scrollBandTop + 1).Append(";1H\x1b[").Append(abs).Append('T');
+            else
+                paint.Append("\x1b[").Append(scrollBandBottom + 1).Append(";1H\x1b[").Append(abs).Append('S');
+            paint.Append("\x1b[r");
+        }
+
         for (var i = 0; i < next.Rows.Length; i++)
         {
             var row = next.Rows[i];
-            if (!reset && row == old!.Rows[i]) continue;
+            if (scrollShift != 0 && i >= scrollBandTop && i <= scrollBandBottom)
+            {
+                var revealed = scrollShift > 0
+                    ? i < scrollBandTop + scrollShift
+                    : i > scrollBandBottom + scrollShift;
+                if (!revealed) continue;
+            }
+            else if (!reset && row == old!.Rows[i])
+            {
+                continue;
+            }
             if (reset && row.Text.Length == 0 && row.Images is null) continue;
             paint.Append("\x1b[").Append(i + 1).Append(";1H");
             // A changed row is erased as a whole. Computing a suffix from Unicode cell
@@ -260,6 +321,61 @@ internal sealed class TerminalSurface : IDisposable
         if (style.Length > 0) paint.Append(theme.Reset);
     }
 
+    private static bool TryDetectScrollShift(TerminalFrame old, TerminalFrame next,
+        out int top, out int bottom, out int shift)
+    {
+        top = -1;
+        bottom = -1;
+        shift = 0;
+        if (old.Mouse is not { } om || next.Mouse is not { } nm) return false;
+        if (om.SidebarWidth > 0 || om.RightSidebarWidth > 0 || nm.SidebarWidth > 0 || nm.RightSidebarWidth > 0)
+            return false;
+        if (om.TranscriptTopRow < 0 || om.TranscriptTopRow != nm.TranscriptTopRow ||
+            om.TranscriptBottomRow != nm.TranscriptBottomRow)
+            return false;
+        var t = nm.TranscriptTopRow;
+        var b = nm.TranscriptBottomRow;
+        var bandHeight = b - t + 1;
+        if (bandHeight < 6 || b >= next.Rows.Length || b >= old.Rows.Length) return false;
+        for (var r = t; r <= b; r++)
+        {
+            if (old.Rows[r].Images is not null || next.Rows[r].Images is not null) return false;
+        }
+        foreach (var delta in new[] { 1, -1, 2, -2, 3, -3 })
+        {
+            var abs = Math.Abs(delta);
+            if (bandHeight <= abs + 2) continue;
+            var allMatch = true;
+            var hasNonEmpty = false;
+            var from = delta > 0 ? t + delta : t;
+            var to = delta > 0 ? b : b + delta;
+            for (var r = from; r <= to; r++)
+            {
+                if (next.Rows[r] != old.Rows[r - delta])
+                {
+                    allMatch = false;
+                    break;
+                }
+                if (next.Rows[r].Text.Length > 0) hasNonEmpty = true;
+            }
+            if (allMatch && hasNonEmpty)
+            {
+                // Verify frame actually changed (not uniform blank rows).
+                var anyDiff = false;
+                for (var r = t; r <= b; r++)
+                {
+                    if (next.Rows[r] != old.Rows[r]) { anyDiff = true; break; }
+                }
+                if (!anyDiff) return false;
+                top = t;
+                bottom = b;
+                shift = delta;
+                return true;
+            }
+        }
+        return false;
+    }
+
     private ConsoleKeyInfo? ReadMouse()
     {
         if (!_keys.TryReadMouse(out var mouse)) return null;
@@ -267,6 +383,11 @@ internal sealed class TerminalSurface : IDisposable
         {
             if (!_mouseWheel) return null;
             MouseInput.Stage(mouse, MouseInput.HitTest(_previous?.Mouse, mouse));
+            return MouseInput.RoutedKeyInfo;
+        }
+        if (mouse.IsLeftDrag || mouse.IsLeftRelease)
+        {
+            MouseInput.Stage(mouse, MouseHit.None);
             return MouseInput.RoutedKeyInfo;
         }
         if (!mouse.LeftClick || mouse.Release || mouse.Motion) return null;

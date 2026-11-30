@@ -190,7 +190,7 @@ internal static class FuiSettingCatalog
                 Options(ComposerShapeValues, ("box", "圆角框"), ("band", "状态带"), ("rail", "强调轨"), ("borderless", "无框")),
                 false, settings => settings.ComposerShape, (settings, value) => settings with { ComposerShape = value }),
             new("enter-scheme", "按键", "Enter 方案", FuiSettingKind.Choice,
-                Options(EnterSchemeValues, ("send", "Enter 发送"), ("newline", "Enter 换行")),
+                Options(EnterSchemeValues, ("newline", "Enter 换行 (Ctrl+Enter 提交/插队)"), ("send", "Enter 发送")),
                 false, settings => settings.EnterScheme, (settings, value) => settings with { EnterScheme = value }),
             new("show-welcome", "外观", "欢迎标识", FuiSettingKind.Toggle,
                 Options(["true", "false"], ("true", "显示"), ("false", "隐藏")),
@@ -244,7 +244,7 @@ internal static class FuiStatusLine
             if (value.Length != 0) values.Add(value);
         }
         if (!string.IsNullOrWhiteSpace(snapshot.ThinkingLevel))
-            values.Insert(Math.Min(1, values.Count), "◒ " + snapshot.ThinkingLevel);
+            values.Insert(Math.Min(1, values.Count), "◒ " + FuiThinkingLevels.Format(snapshot.ThinkingLevel));
         if (!string.IsNullOrWhiteSpace(snapshot.ExecutionMode))
             values.Insert(Math.Min(2, values.Count), "▣ " + FuiPermissionModes.Label(snapshot.ExecutionMode));
         if (snapshot.ContextWindow is > 0)

@@ -102,7 +102,7 @@ internal static class ToolDisplayTests
     private static void Command(TuiController ui, string command)
     {
         Type(ui, command);
-        Key(ui, ConsoleKey.Enter);
+        Key(ui, ConsoleKey.Enter, ctrl: true);
     }
 
     private static void Type(TuiController ui, string text)

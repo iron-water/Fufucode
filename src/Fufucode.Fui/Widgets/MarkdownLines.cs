@@ -107,9 +107,52 @@ internal sealed class MarkdownLines
             return;
         }
         if (ink == Ink.Heading) line = StripHeadingMarker(line);
-        if (TryQuote(line, out var quote)) AddInline(quote, Ink.Quiet, width);
+        if (TryQuote(line, out var quote)) AddQuote(quote, width);
         else if (TryList(line, out var list)) AddInline(list, Ink.Plain, width);
         else AddInline(line, ink, width);
+    }
+
+    private void AddQuote(string quote, int width)
+    {
+        var formatted = MarkdownInline.Format(quote, Ink.Quote);
+        IReadOnlyList<StyledSpan> inputSpans = formatted.Spans is { Count: > 0 } existing
+            ? existing
+            : [new StyledSpan(formatted.Text, Ink.Quote)];
+        var spans = HighlightQuoteRails(inputSpans);
+        AddStyledWrapped(spans, Ink.Quote, width);
+    }
+
+    internal static IReadOnlyList<StyledSpan> HighlightQuoteRails(IReadOnlyList<StyledSpan> spans)
+    {
+        if (spans.Count == 0) return spans;
+        var result = new List<StyledSpan>(spans.Count + 2);
+        var inLeadingRails = true;
+        foreach (var span in spans)
+        {
+            if (!inLeadingRails)
+            {
+                result.Add(span);
+                continue;
+            }
+            var text = span.Text;
+            var pos = 0;
+            while (pos < text.Length && (text[pos] == ' ' || text[pos] == '│')) pos++;
+            if (pos > 0)
+            {
+                result.Add(new StyledSpan(text[..pos], Ink.QuoteBar));
+                if (pos < text.Length)
+                {
+                    result.Add(span with { Text = text[pos..] });
+                    inLeadingRails = false;
+                }
+            }
+            else
+            {
+                result.Add(span);
+                inLeadingRails = false;
+            }
+        }
+        return result;
     }
 
     private void AddWrapped(string text, Ink ink, int width)

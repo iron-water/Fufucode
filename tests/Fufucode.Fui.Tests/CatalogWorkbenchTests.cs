@@ -349,7 +349,7 @@ internal static class CatalogWorkbenchTests
     {
         foreach (var c in command)
             ui.Key(new(c, (ConsoleKey)0, false, false, false), 30, 0, 12);
-        Press(ui, ConsoleKey.Enter);
+        Press(ui, ConsoleKey.Enter, ctrl: true);
         for (var i = 0; i < 600; i++)
         {
             ui.Update();

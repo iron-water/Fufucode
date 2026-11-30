@@ -207,7 +207,7 @@ internal static class ToolCardTests
 
         var collapsed = layout.Arrange(view, 80, 30);
         var collapsedText = string.Join('\n', collapsed.Rows.Select(row => row.Text));
-        Check(collapsedText.Contains("工具 ▸", StringComparison.Ordinal) &&
+        Check(collapsedText.Contains("▸ ", StringComparison.Ordinal) &&
               collapsedText.Contains("读取", StringComparison.Ordinal) &&
               collapsedText.Contains("执行中", StringComparison.Ordinal) &&
               collapsedText.Contains("src/中文.cs", StringComparison.Ordinal), "collapsed tool header facts");
@@ -216,14 +216,14 @@ internal static class ToolCardTests
         var compactView = view with { ExpandTools = true };
         var compact = layout.Arrange(compactView, 80, 30);
         var compactText = string.Join('\n', compact.Rows.Select(row => row.Text));
-        Check(compactText.Contains("工具 ▾", StringComparison.Ordinal), "compact tool disclosure marker");
+        Check(compactText.Contains("▾ ", StringComparison.Ordinal), "compact tool disclosure marker");
         Check(compactText.Contains("参数", StringComparison.Ordinal) &&
               !compactText.Contains("SECRET-BODY", StringComparison.Ordinal), "compact tool shows section previews only");
 
         var expandedView = view with { ExpandTools = true, DetailedTools = true };
         var expanded = layout.Arrange(expandedView, 80, 40);
         var expandedText = string.Join('\n', expanded.Rows.Select(row => row.Text));
-        Check(expandedText.Contains("工具 ≡", StringComparison.Ordinal), "detailed tool disclosure marker");
+        Check(expandedText.Contains("≡ ", StringComparison.Ordinal), "detailed tool disclosure marker");
         Check(expandedText.Contains("参数", StringComparison.Ordinal) &&
               expandedText.Contains("内容", StringComparison.Ordinal), "expanded tool sections");
         Check(expandedText.Contains("SECRET-BODY", StringComparison.Ordinal), "expanded tool shows output");

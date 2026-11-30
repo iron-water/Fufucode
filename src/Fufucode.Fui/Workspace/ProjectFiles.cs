@@ -207,6 +207,72 @@ internal sealed class ProjectFiles
         }
     }
 
+    // Read-only local display helper for rendering any readable local image path on the user's own terminal
+    // (workspace-relative, absolute Windows/Unix paths, ~/..., or file:// URIs). Never sends bytes to a model.
+    public ResolvedImage? TryReadDisplayImage(string reference)
+    {
+        if (string.IsNullOrWhiteSpace(reference) || MarkdownImages.IsRemoteUrl(reference) || MarkdownImages.IsDataUri(reference))
+            return null;
+        try
+        {
+            var full = ResolveDisplayPath(reference);
+            if (full is null || !File.Exists(full)) return null;
+            var mime = ProjectImage.MimeType(full);
+            if (mime is null) return null;
+            const int maxDisplayFileBytes = 16 * 1024 * 1024;
+            using var stream = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 8192);
+            var length = stream.Length;
+            if (length is <= 0 or > maxDisplayFileBytes) return null;
+            var bytes = new byte[(int)length];
+            stream.ReadExactly(bytes);
+            var label = TryGetProjectRelativePath(full, out var rel) ? rel : Path.GetFileName(full);
+            if (mime == "image/svg+xml")
+            {
+                if (ImageDecoder.UnpackAndAuditSvg(bytes) is null) return null;
+                return new(label, mime, bytes);
+            }
+            if (!ProjectImage.TryInspect(bytes, mime, out _, out _, out _, out var decoded)) return null;
+            return new(label, mime, bytes, decoded);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or InvalidDataException or NotSupportedException or PathTooLongException)
+        {
+            return null;
+        }
+    }
+
+    private string? ResolveDisplayPath(string reference)
+    {
+        var value = reference.Trim().Trim('"', '\'', '<', '>');
+        if (value.Length == 0) return null;
+        if (value.StartsWith("file://", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!Uri.TryCreate(value, UriKind.Absolute, out var uri) || !uri.IsFile) return null;
+            return Path.GetFullPath(uri.LocalPath);
+        }
+        var trim = value.IndexOfAny(['?', '#']);
+        if (trim >= 0) value = value[..trim];
+        if (value.Length == 0) return null;
+        if (value.StartsWith("~/", StringComparison.Ordinal) || value.StartsWith("~\\", StringComparison.Ordinal))
+        {
+            var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            if (!string.IsNullOrEmpty(home))
+                value = Path.Combine(home, value[2..]);
+        }
+        var candidate = Path.IsPathRooted(value) ? Path.GetFullPath(value) : Path.GetFullPath(value, _root);
+        if (File.Exists(candidate)) return candidate;
+        if (value.Contains('%'))
+        {
+            try
+            {
+                var unescaped = Uri.UnescapeDataString(value);
+                var alt = Path.IsPathRooted(unescaped) ? Path.GetFullPath(unescaped) : Path.GetFullPath(unescaped, _root);
+                if (File.Exists(alt)) return alt;
+            }
+            catch (Exception ex) when (ex is ArgumentException or UriFormatException) { }
+        }
+        return null;
+    }
+
     private string? NormalizeImageReference(string reference)
     {
         var value = reference.Trim();

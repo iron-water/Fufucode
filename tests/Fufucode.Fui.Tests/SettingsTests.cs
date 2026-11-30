@@ -113,7 +113,7 @@ internal static class SettingsTests
             var store = FuiSettingsStore.Load(root.FullName);
             var ui = new TuiController(new Session(), CancellationToken.None, root.FullName, store);
             Type(ui, "/settings");
-            Key(ui, ConsoleKey.Enter);
+            Key(ui, ConsoleKey.Enter, ctrl: true);
             var overlay = ui.View().Overlay!;
             Eq("设置", overlay.Title, "settings picker title");
             Require(overlay.Items.Any(item => item.Value == "settings-group:外观"), "settings are grouped");
@@ -143,7 +143,7 @@ internal static class SettingsTests
 
             Key(ui, ConsoleKey.Escape);
             Type(ui, "/settings");
-            Key(ui, ConsoleKey.Enter);
+            Key(ui, ConsoleKey.Enter, ctrl: true);
             Type(ui, "Emoji");
             Key(ui, ConsoleKey.Enter);
             Eq("off", store.Current.EmojiAutocomplete, "emoji completion toggles through settings center");
@@ -164,7 +164,7 @@ internal static class SettingsTests
             var store = FuiSettingsStore.Load(root.FullName);
             var ui = new TuiController(new Session(), CancellationToken.None, root.FullName, store);
             Type(ui, "/theme");
-            Key(ui, ConsoleKey.Enter);
+            Key(ui, ConsoleKey.Enter, ctrl: true);
             Eq("主题", ui.View().Overlay?.Title, "theme quick panel");
             Type(ui, "light");
             Key(ui, ConsoleKey.Enter);
@@ -172,7 +172,7 @@ internal static class SettingsTests
             Eq("light", ui.View().Theme, "theme quick panel applies immediately");
 
             Type(ui, "/settings");
-            Key(ui, ConsoleKey.Enter);
+            Key(ui, ConsoleKey.Enter, ctrl: true);
             Type(ui, "紧凑卡片");
             Key(ui, ConsoleKey.Enter);
             Eq(false, store.Current.CompactCards, "compact cards setting persists");
@@ -252,7 +252,7 @@ internal static class SettingsTests
             var store = FuiSettingsStore.Load(root.FullName);
             var ui = new TuiController(new Session(), CancellationToken.None, root.FullName, store);
             Type(ui, "/keys");
-            Key(ui, ConsoleKey.Enter);
+            Key(ui, ConsoleKey.Enter, ctrl: true);
             Eq("按键", ui.View().Overlay?.Title, "keys panel");
             Eq(5, ui.View().Overlay!.Items.Count, "five safe actions are exposed");
             Require(ui.View().Overlay!.Items.All(item => item.Label.Contains("ctrl+", StringComparison.Ordinal) ||
@@ -437,12 +437,12 @@ internal static class SettingsTests
 
         var ui = new TuiController(new Session(), CancellationToken.None, terminal: wt, terminalState: runtime);
         Type(ui, "/terminal");
-        Key(ui, ConsoleKey.Enter);
+        Key(ui, ConsoleKey.Enter, ctrl: true);
         Eq("终端", ui.View().Overlay?.Title, "terminal quick panel");
         Require(ui.View().Overlay!.Items.Any(item => item.Value == "links"), "terminal panel exposes links");
         Key(ui, ConsoleKey.Escape);
         Type(ui, "/doctor");
-        Key(ui, ConsoleKey.Enter);
+        Key(ui, ConsoleKey.Enter, ctrl: true);
         Require(ui.View().Lines.Any(line => line.Kind == "info" && line.Text.Contains("FUI doctor", StringComparison.Ordinal) &&
             line.Text.Contains("hyperlinks", StringComparison.Ordinal)), "doctor command prints the diagnostic matrix");
     }

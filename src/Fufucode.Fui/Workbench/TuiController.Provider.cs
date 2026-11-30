@@ -11,24 +11,20 @@ internal sealed partial class TuiController
     private void BeginModelEffort(FuiChoice model)
     {
         _pendingModelEffort = model;
-        var levels = new List<string> { "off" };
-        foreach (var level in model.Efforts ?? [])
-        {
-            var normalized = level.Trim().ToLowerInvariant();
-            if (normalized.Length == 0 || levels.Contains(normalized, StringComparer.Ordinal)) continue;
-            levels.Add(normalized);
-        }
+        var levels = FuiThinkingLevels.OrderWithOff(model.Efforts);
         var current = string.IsNullOrWhiteSpace(model.CurrentEffort)
             ? levels[0]
-            : levels.Contains(model.CurrentEffort, StringComparer.Ordinal) ? model.CurrentEffort : levels[0];
+            : levels.Contains(model.CurrentEffort, StringComparer.OrdinalIgnoreCase)
+                ? FuiThinkingLevels.Normalize(model.CurrentEffort)
+                : levels[0];
         var choices = levels.Select(level => new FuiChoice(
             level,
-            (level == "off" ? "○ effort off" : "◆ effort " + level) +
-            (level == current ? " · 当前" : ""),
-            level == current
+            (level == "off" ? "○ " : "◆ ") + FuiThinkingLevels.Format(level) +
+            (string.Equals(level, current, StringComparison.OrdinalIgnoreCase) ? " · 当前" : ""),
+            string.Equals(level, current, StringComparison.OrdinalIgnoreCase)
                 ? "沿用当前思考等级"
-                : level == "off" ? "不请求额外推理" : "请求 " + level + " 推理强度",
-            SearchText: level)).ToArray();
+                : level == "off" ? "不请求额外推理" : $"请求 {FuiThinkingLevels.ChineseLabel(level)} ({level}) 推理强度",
+            SearchText: level + " " + FuiThinkingLevels.ChineseLabel(level))).ToArray();
         OpenPicker("model-effort", "选择 effort · " + model.Label, choices,
             options: new(PreserveOrder: true, Detail: choice => choice.Detail,
                 Footer: "↑↓ 选择 · Enter 应用模型与 effort · Esc 返回草稿"));

@@ -65,7 +65,7 @@ internal static class SessionTitleTests
 
             // Configure dedicated naming model via /title-model and verify persistence + invocation.
             Type(ui, "/title-model fast-namer-v1");
-            ui.Key(new('\r', ConsoleKey.Enter, false, false, false), 20, 0);
+            ui.Key(new('\r', ConsoleKey.Enter, false, false, true), 20, 0);
             ui.Update();
             Eq("fast-namer-v1", FuiSettingsStore.Load(root.FullName).Current.TitleModel,
                 "/title-model persists custom naming model");
@@ -85,7 +85,7 @@ internal static class SessionTitleTests
 
             // Reset back to default main model.
             Type(ui2, "/title-model default");
-            ui2.Key(new('\r', ConsoleKey.Enter, false, false, false), 20, 0);
+            ui2.Key(new('\r', ConsoleKey.Enter, false, false, true), 20, 0);
             ui2.Update();
             Eq("", FuiSettingsStore.Load(root.FullName).Current.TitleModel, "/title-model default restores main model");
 

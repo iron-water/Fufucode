@@ -154,20 +154,21 @@ internal static class NavigationPanelTests
 
         // /panel commands: /panel agents, /panel zoom, /panel toggle
         Type(ui, "/panel agents");
-        ui.Key(new('\r', ConsoleKey.Enter, false, false, false), 20, 0);
+        ui.Key(new('\r', ConsoleKey.Enter, false, false, true), 20, 0);
         Require(ui.SidePanelOpen && ui.SidePanelId == "agents", "/panel agents opens agents tab");
 
         ui.Key(new('\x1b', ConsoleKey.Escape, false, false, false), 20, 0);
         Type(ui, "/panel zoom");
-        ui.Key(new('\r', ConsoleKey.Enter, false, false, false), 20, 0);
+        ui.Key(new('\r', ConsoleKey.Enter, false, false, true), 20, 0);
         var zoomed = layout.Arrange(ui.View(), 120, 26);
         Require(zoomed.Mouse!.SidebarWidth > frame.Mouse!.SidebarWidth, "/panel zoom widens sidebar");
 
-        // Bare /panel opens picker listing built-in panels.
+        // Bare /panel opens picker listing built-in panels (both left & right).
         ui.Key(new('\x1b', ConsoleKey.Escape, false, false, false), 20, 0);
         Type(ui, "/panel");
-        ui.Key(new('\r', ConsoleKey.Enter, false, false, false), 20, 0);
-        Require(ui.View().Overlay is { Title: "左侧栏面板", Items.Count: >= 6 }, "bare /panel opens panel picker");
+        ui.Key(new('\r', ConsoleKey.Enter, false, false, true), 20, 0);
+        Require(ui.View().Overlay is { Items.Count: >= 6 } ov && ov.Title.Contains("侧栏面板", StringComparison.Ordinal),
+            "bare /panel opens panel picker");
     }
 
     private static void LeftSidebarMouseAndWheelIsolation()
@@ -195,13 +196,13 @@ internal static class NavigationPanelTests
         Eq(1, ui.View().Scroll, "wheel over chat scrolls transcript by 1");
         Eq(1, ui.View().SidePanel!.Scroll, "wheel over chat does not move sidebar scroll");
 
-        // Clicking sidebar next-arrow switches panel tab.
-        var nextZone = frame.Mouse.SidebarTabZones!.First(z => z.Action == "next");
-        var clickNext = new MouseEvent(0, nextZone.Start, 0, false, MouseWheel.None, false, true);
-        var hitNext = MouseInput.HitTest(frame.Mouse, clickNext);
-        Eq(MouseHitKind.SidebarTab, hitNext.Kind, "clicking sidebar arrow hits SidebarTab");
-        ui.Mouse(clickNext, frame.ViewportRows, frame.MaxScroll, frame.PickerRows, hitNext);
-        Eq("plan", ui.SidePanelId, "clicking next arrow advances active sidebar tab");
+        // Clicking static sidebar tab switches directly to plan without reordering tabs.
+        var planZone = frame.Mouse.SidebarTabZones!.First(z => z.Action == "plan");
+        var clickPlan = new MouseEvent(0, planZone.Start, 0, false, MouseWheel.None, false, true);
+        var hitPlan = MouseInput.HitTest(frame.Mouse, clickPlan);
+        Eq(MouseHitKind.SidebarTab, hitPlan.Kind, "clicking sidebar tab hits SidebarTab");
+        ui.Mouse(clickPlan, frame.ViewportRows, frame.MaxScroll, frame.PickerRows, hitPlan);
+        Eq("plan", ui.SidePanelId, "clicking static plan tab switches active sidebar tab");
 
         // Clicking inside chat area returns focus to chat.
         var clickChat = new MouseEvent(0, frame.Mouse.ChatOffsetX + 5, 3, false, MouseWheel.None, false, true);

@@ -48,7 +48,8 @@ internal static class MarkdownTests
         var rows = Render("> quote [q](https://q)\n---\n- item [i](https://i)\n1. first\n" +
             "[x](https://x) `[raw](https://raw)`", 80);
         Eq("│ quote q (https://q)", rows[0].Text, "blockquote link hint");
-        Eq(Ink.Quiet, rows[0].Ink, "blockquote is quiet");
+        Eq(Ink.Quote, rows[0].Ink, "blockquote uses readable quote ink");
+        Eq(Ink.QuoteBar, rows[0].Spans![0].Ink, "blockquote leading bar uses accent quote rail");
         Eq(true, rows[1].Text.All(ch => ch == '─'), "horizontal rule");
         Eq("• item i (https://i)", rows[2].Text, "unordered list prefix");
         Eq("1. first", rows[3].Text, "ordered list prefix");

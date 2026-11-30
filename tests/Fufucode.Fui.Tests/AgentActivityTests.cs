@@ -227,7 +227,7 @@ internal static class AgentActivityTests
             foreach (var ch in text) ui.Key(new(ch, (ConsoleKey)0, false, false, false), 12, 25);
         }
         void Key(ConsoleKey key, bool ctrl = false) => ui.Key(new('\0', key, false, false, ctrl), 12, 25);
-        void Command(string command) { Type("/" + command); Key(ConsoleKey.Enter); }
+        void Command(string command) { Type("/" + command); Key(ConsoleKey.Enter, ctrl: true); }
         void Emit(TuiEvent item) { session.Channel.Writer.TryWrite(item); ui.Update(); }
         void Paint() => ui.Painted(25, ui.View().Approval is not null);
 

@@ -224,39 +224,39 @@ internal static class ImageAttachmentTests
 
         try
         {
-            Type("/attach images/screen.PNG"); ui.Key(new('\0', ConsoleKey.Enter, false, false, false), 12, 25);
+            Type("/attach images/screen.PNG"); ui.Key(new('\0', ConsoleKey.Enter, false, false, true), 12, 25);
             await Until(view => view.Attachments is { Count: 1 });
             Check(ui.View().Attachments![0].MimeType == "image/png", "controller dropped the real image attachment");
 
             var alternate = ProjectImage.DibToPng(ClipboardDib(), ProjectFiles.MaxAttachmentBytes);
             await File.WriteAllBytesAsync(imagePath, alternate, ct);
-            Type("changed image"); ui.Key(new('\0', ConsoleKey.Enter, false, false, false), 12, 25);
+            Type("changed image"); ui.Key(new('\0', ConsoleKey.Enter, false, false, true), 12, 25);
             await Until(view => view.Lines.Any(line => line.Kind == "error" && line.Text.Contains("已更改")));
             Check(ui.View() is { Draft: "changed image", Attachments.Count: 1 },
                 "fingerprint failure consumed the draft or attachment");
 
             await File.WriteAllBytesAsync(imagePath, png, ct);
             session.Reject = true;
-            ui.Key(new('\0', ConsoleKey.Enter, false, false, false), 12, 25);
+            ui.Key(new('\0', ConsoleKey.Enter, false, false, true), 12, 25);
             await Until(view => view.Lines.Any(line => line.Kind == "error" && line.Text.Contains("测试图片请求失败")));
             Check(ui.View() is { Draft: "changed image", Attachments.Count: 1 },
                 "image request failure consumed the draft or attachment");
 
             session.Reject = false;
-            ui.Key(new('\0', ConsoleKey.Enter, false, false, false), 12, 25);
+            ui.Key(new('\0', ConsoleKey.Enter, false, false, true), 12, 25);
             await Until(view => view.Draft == "" && view.Attachments is null);
             Check(session.Images.SequenceEqual([Png]), "controller submitted different image bytes");
 
             for (var i = 0; i < textFiles.Length; i++)
             {
                 Type("/attach images/" + textFiles[i]);
-                ui.Key(new('\0', ConsoleKey.Enter, false, false, false), 12, 25);
+                ui.Key(new('\0', ConsoleKey.Enter, false, false, true), 12, 25);
                 var expected = i + 1;
                 await Until(view => view.Attachments is { Count: var count } && count == expected);
             }
             var maximumErrors = ui.View().Lines.Count(line => line.Kind == "error" && line.Text.Contains("最多附加 4"));
             Type("/paste-image");
-            ui.Key(new('\0', ConsoleKey.Enter, false, false, false), 12, 25);
+            ui.Key(new('\0', ConsoleKey.Enter, false, false, true), 12, 25);
             await Until(view => view.Lines.Count(line => line.Kind == "error" && line.Text.Contains("最多附加 4")) > maximumErrors);
             Check(ui.View() is { Attachments.Count: 4 }, "typed /paste-image bypassed the attachment limit");
 

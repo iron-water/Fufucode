@@ -2,17 +2,31 @@ using System.Text;
 
 namespace Fufucode.Fui;
 
-internal readonly record struct MarkdownImageRef(string Alt, string Target, int Start, int Length);
+internal readonly record struct MarkdownImageRef(string Alt, string Target, int Start, int Length, bool KeepText = false);
 
-// Extracts Markdown ![alt](target) and single-line <img src="..."> image references outside inline
-// code spans. Decodes bounded data:image/... URIs in memory; never performs remote network fetches.
+// Extracts Markdown ![alt](target), single-line <img src="...">, image:/图片： shorthand,
+// and bare local/remote image paths & URLs outside inline code spans.
 internal static class MarkdownImages
 {
-    internal static bool MayContainImage(string text) =>
-        text.Contains("![", StringComparison.Ordinal) ||
-        text.Contains("<img", StringComparison.OrdinalIgnoreCase) ||
-        text.Contains("image:", StringComparison.OrdinalIgnoreCase) ||
-        text.Contains("图片：", StringComparison.Ordinal);
+    private static readonly string[] ImageExtensions =
+    [
+        ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".ico", ".svg",
+        ".tif", ".tiff", ".qoi", ".tga", ".avif", ".heic", ".jxl"
+    ];
+
+    internal static bool MayContainImage(string text)
+    {
+        if (string.IsNullOrEmpty(text)) return false;
+        if (text.Contains("![", StringComparison.Ordinal) ||
+            text.Contains("<img", StringComparison.OrdinalIgnoreCase) ||
+            text.Contains("image:", StringComparison.OrdinalIgnoreCase) ||
+            text.Contains("图片：", StringComparison.Ordinal) ||
+            text.Contains("data:image/", StringComparison.OrdinalIgnoreCase))
+            return true;
+        foreach (var ext in ImageExtensions)
+            if (text.Contains(ext, StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
+    }
 
     internal static bool MayContainDataUri(string text) =>
         text.Contains("data:image/", StringComparison.OrdinalIgnoreCase);
@@ -58,9 +72,68 @@ internal static class MarkdownImages
             {
                 refs.Add(html);
                 i = html.Start + html.Length - 1;
+                continue;
+            }
+            if ((i == 0 || char.IsWhiteSpace(line[i - 1]) || line[i - 1] is '(' or '[' or '"' or '\'' or '：' or ':') &&
+                TryParseBareImageToken(line, i, out var bare))
+            {
+                refs.Add(bare);
+                i = bare.Start + bare.Length - 1;
             }
         }
         return refs;
+    }
+
+    private static bool TryParseBareImageToken(string line, int start, out MarkdownImageRef result)
+    {
+        result = default;
+        if (start >= line.Length) return false;
+        var quoted = line[start] is '"' or '\'';
+        var end = start;
+        if (quoted)
+        {
+            var q = line[start];
+            end = start + 1;
+            while (end < line.Length && line[end] != q && line[end] != '\n') end++;
+            if (end >= line.Length || line[end] != q) return false;
+            end++;
+        }
+        else
+        {
+            while (end < line.Length && !char.IsWhiteSpace(line[end]) && line[end] is not ('`' or '<' or '>'))
+                end++;
+        }
+
+        var token = line[start..end];
+        var raw = quoted ? token[1..^1] : token.TrimEnd(',', ';', '。', '，', ')', ']', '!', '?');
+        if (raw.Length < 5) return false;
+        // Skip Markdown links handled elsewhere unless the target itself is an image URL/path.
+        if (raw.StartsWith("![", StringComparison.Ordinal) || raw.StartsWith("[", StringComparison.Ordinal))
+            return false;
+        var pathOnly = raw;
+        var qIdx = pathOnly.IndexOfAny(['?', '#']);
+        if (qIdx >= 0) pathOnly = pathOnly[..qIdx];
+        if (!HasImageExtension(pathOnly)) return false;
+
+        var looksLikePathOrUrl =
+            IsRemoteUrl(raw) ||
+            raw.StartsWith("file://", StringComparison.OrdinalIgnoreCase) ||
+            raw.StartsWith("~/", StringComparison.Ordinal) ||
+            raw.StartsWith("~\\", StringComparison.Ordinal) ||
+            raw.Contains('/') ||
+            raw.Contains('\\') ||
+            (raw.Length >= 3 && char.IsAsciiLetter(raw[0]) && raw[1] == ':');
+        if (!looksLikePathOrUrl) return false;
+
+        result = new(Path.GetFileName(pathOnly), raw, start, quoted ? end - start : raw.Length, KeepText: true);
+        return true;
+    }
+
+    private static bool HasImageExtension(string path)
+    {
+        foreach (var ext in ImageExtensions)
+            if (path.EndsWith(ext, StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
     }
 
     private static bool TryParseSimpleImage(string line, out MarkdownImageRef result)

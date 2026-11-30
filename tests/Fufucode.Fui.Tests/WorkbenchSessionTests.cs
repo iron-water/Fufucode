@@ -242,7 +242,7 @@ internal static class WorkbenchSessionTests
     {
         var ui = new TuiController(grandchild, ct, dataRoot);
         void Type(string text) { foreach (var c in text) ui.Key(new(c, (ConsoleKey)0, false, false, false), 12, 20); }
-        void Press(ConsoleKey key) => ui.Key(new('\0', key, false, false, false), 12, 20);
+        void Press(ConsoleKey key, bool ctrl = false) => ui.Key(new('\0', key, false, false, ctrl), 12, 20);
         async Task WaitFor(Func<TuiView, bool> predicate)
         {
             while (true)
@@ -254,7 +254,7 @@ internal static class WorkbenchSessionTests
         }
         async Task OpenTree()
         {
-            Type("/tree"); Press(ConsoleKey.Enter);
+            Type("/tree"); Press(ConsoleKey.Enter, ctrl: true);
             await WaitFor(v => v.Overlay?.Title == "会话分支树");
         }
         string Selected() { var panel = ui.View().Overlay!; return panel.Items[panel.Selected].Value; }

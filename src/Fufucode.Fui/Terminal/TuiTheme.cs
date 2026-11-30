@@ -150,7 +150,7 @@ internal sealed class TuiTheme
 
     private static bool IsBold(Ink ink) => ink is Ink.Header or Ink.User or Ink.Error or Ink.Approval or
         Ink.Composer or Ink.PanelTitle or Ink.Heading or Ink.SyntaxKeyword or Ink.SyntaxType or Ink.DiffAdded or
-        Ink.DiffRemoved or Ink.MarkdownStrong;
+        Ink.DiffRemoved or Ink.MarkdownStrong or Ink.ToolRunning;
 
     private static bool IsDim(Ink ink) => ink is Ink.Quiet or Ink.Status or Ink.CodeFence or Ink.Thinking or Ink.Info;
 
@@ -187,6 +187,10 @@ internal sealed class TuiTheme
         Ink.MarkdownStrong => SemanticColor.Assistant,
         Ink.MarkdownEmphasis => SemanticColor.Assistant,
         Ink.MarkdownStrike => SemanticColor.Quiet,
+        Ink.QuoteBar => SemanticColor.QuoteBar,
+        Ink.Quote => SemanticColor.Quote,
+        Ink.ToolSuccess => SemanticColor.ToolSuccess,
+        Ink.ToolRunning => SemanticColor.Accent,
         _ => SemanticColor.Assistant
     };
 
@@ -194,16 +198,17 @@ internal sealed class TuiTheme
     {
         TuiPalette.Dark => semantic switch
         {
-            SemanticColor.Accent => new(94, 39, 88, 166, 255),
-            SemanticColor.User => new(96, 45, 78, 201, 245),
-            SemanticColor.Assistant => new(97, 255, 216, 222, 233),
-            SemanticColor.Tool => new(94, 33, 79, 140, 255),
+            SemanticColor.Accent => new(96, 45, 34, 211, 238),
+            SemanticColor.User => new(96, 81, 103, 232, 249),
+            SemanticColor.Assistant => new(97, 255, 224, 230, 238),
+            SemanticColor.Tool => new(96, 44, 38, 198, 218),
+            SemanticColor.ToolSuccess => new(92, 78, 74, 222, 128),
             SemanticColor.Quiet => new(90, 245, 139, 148, 158),
             SemanticColor.Error => new(91, 203, 255, 107, 107),
             SemanticColor.Status => new(90, 244, 125, 133, 144),
             SemanticColor.Approval => new(93, 221, 227, 179, 65),
             SemanticColor.Composer => new(97, 255, 230, 237, 243),
-            SemanticColor.PanelTitle => new(96, 51, 86, 212, 221),
+            SemanticColor.PanelTitle => new(96, 51, 56, 232, 255),
             SemanticColor.Selection => new(97, 255, 240, 246, 252),
             SemanticColor.Heading => new(93, 221, 227, 179, 65),
             SemanticColor.Code => new(96, 45, 86, 182, 194),
@@ -221,21 +226,24 @@ internal sealed class TuiTheme
             SemanticColor.DiffAdded => new(92, 126, 198, 153, 116),
             SemanticColor.DiffRemoved => new(91, 224, 108, 117, 130),
             SemanticColor.DiffMeta => new(90, 140, 170, 190, 210),
-            SemanticColor.Link => new(94, 110, 166, 255, 246),
-            _ => new(97, 255, 216, 222, 233)
+            SemanticColor.Link => new(96, 81, 103, 232, 249),
+            SemanticColor.QuoteBar => new(96, 45, 34, 211, 238),
+            SemanticColor.Quote => new(97, 252, 204, 218, 232),
+            _ => new(97, 255, 224, 230, 238)
         },
         TuiPalette.Light => semantic switch
         {
-            SemanticColor.Accent => new(34, 25, 11, 92, 173),
-            SemanticColor.User => new(36, 30, 9, 105, 218),
+            SemanticColor.Accent => new(36, 31, 8, 145, 178),
+            SemanticColor.User => new(36, 30, 14, 116, 144),
             SemanticColor.Assistant => new(30, 235, 36, 41, 47),
-            SemanticColor.Tool => new(34, 25, 5, 80, 174),
+            SemanticColor.Tool => new(36, 31, 8, 145, 178),
+            SemanticColor.ToolSuccess => new(32, 28, 22, 163, 74),
             SemanticColor.Quiet => new(90, 243, 110, 119, 129),
             SemanticColor.Error => new(31, 124, 207, 34, 46),
             SemanticColor.Status => new(90, 240, 87, 96, 106),
             SemanticColor.Approval => new(33, 130, 154, 103, 0),
             SemanticColor.Composer => new(30, 235, 36, 41, 47),
-            SemanticColor.PanelTitle => new(36, 30, 15, 107, 116),
+            SemanticColor.PanelTitle => new(36, 30, 8, 145, 178),
             SemanticColor.Selection => new(30, 235, 31, 35, 40),
             SemanticColor.Heading => new(33, 130, 154, 103, 0),
             SemanticColor.Code => new(36, 30, 15, 107, 116),
@@ -253,7 +261,9 @@ internal sealed class TuiTheme
             SemanticColor.DiffAdded => new(32, 29, 20, 115, 60),
             SemanticColor.DiffRemoved => new(31, 160, 175, 40, 40),
             SemanticColor.DiffMeta => new(90, 90, 100, 110, 124),
-            SemanticColor.Link => new(34, 25, 90, 180, 242),
+            SemanticColor.Link => new(36, 31, 8, 145, 178),
+            SemanticColor.QuoteBar => new(36, 31, 8, 145, 178),
+            SemanticColor.Quote => new(30, 238, 52, 64, 78),
             _ => new(30, 235, 36, 41, 47)
         },
         _ => new(39, 255, 255, 255, 255)
@@ -384,7 +394,10 @@ internal sealed class TuiTheme
         DiffAdded,
         DiffRemoved,
         DiffMeta,
-        Link
+        Link,
+        QuoteBar,
+        Quote,
+        ToolSuccess
     }
 
     private readonly record struct ColorChoice(byte Ansi16, byte Ansi256, byte Red, byte Green, byte Blue);

@@ -46,9 +46,9 @@ internal static class MarkdownTable
         if (widths is null) return false;
         if (boxed)
         {
-            var top = "┌" + string.Join("┬", widths.Select(value => new string('─', value))) + "┐";
-            var middle = "├" + string.Join("┼", widths.Select(value => new string('─', value))) + "┤";
-            var bottom = "└" + string.Join("┴", widths.Select(value => new string('─', value))) + "┘";
+            var top = "┌" + string.Join("┬", widths.Select(value => new string('─', value + 2))) + "┐";
+            var middle = "├" + string.Join("┼", widths.Select(value => new string('─', value + 2))) + "┤";
+            var bottom = "└" + string.Join("┴", widths.Select(value => new string('─', value + 2))) + "┘";
             rows.Add(new(top, Ink.Quiet));
             rows.Add(Styled("│ " + RenderRow(header, widths, alignment) + " │", Ink.Heading));
             rows.Add(new(middle, Ink.Quiet));

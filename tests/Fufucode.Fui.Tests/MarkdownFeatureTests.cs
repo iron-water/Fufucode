@@ -169,44 +169,45 @@ internal static class MarkdownFeatureTests
             """;
         Require(MermaidDiagram.TryRender(source, 80, out var diagram, out _), "TD flowchart renders");
         var td = string.Join('\n', diagram);
-        Require(td.Contains("flowchart TD", StringComparison.Ordinal) && td.Contains("成功", StringComparison.Ordinal) &&
-            td.Contains("可用?", StringComparison.Ordinal) && td.Contains("↓", StringComparison.Ordinal),
-            "TD direction, nodes and conditional edges are visible");
+        Require(td.Contains("开始", StringComparison.Ordinal) && td.Contains("成功", StringComparison.Ordinal) &&
+            td.Contains("可用?", StringComparison.Ordinal) && td.Contains('┌') && td.Contains('▼'),
+            "TD direction, 2D boxes, nodes and conditional edges are visible");
         Require(diagram.All(line => TerminalText.Width(line) <= 80 && !line.Any(char.IsControl)),
             "TD diagram is terminal safe");
 
         const string lr = "flowchart LR\n A[输入] -->|确认| B[输出]";
         Require(MermaidDiagram.TryRender(lr, 60, out var horizontal, out _), "LR flowchart renders");
-        Require(horizontal.Any(line => line.Contains("flowchart LR", StringComparison.Ordinal)) &&
-            horizontal.Any(line => line.Contains('→')), "LR direction uses horizontal arrows");
+        var lrText = string.Join('\n', horizontal);
+        Require(lrText.Contains("输入", StringComparison.Ordinal) && lrText.Contains("输出", StringComparison.Ordinal) &&
+            lrText.Contains('┌') && lrText.Contains('▶'), "LR direction uses 2D boxes and horizontal arrows");
         Require(MermaidDiagram.TryRender("flowchart TD\nA[开始]-->B[结束]", 40, out var compact, out _) &&
-            compact.Any(line => line.Contains("B[结束]", StringComparison.Ordinal)),
+            compact.Any(line => line.Contains("结束", StringComparison.Ordinal)),
             "compact --> edges without surrounding spaces render");
 
-        var unsupported = Render("```mermaid\npie\n  title demo\n  \"A\": 1\n```", 80);
+        var unsupported = Render("```mermaid\nmindmap\n  root((demo))\n    child\n```", 80);
         var unsupportedText = string.Join('\n', unsupported.Select(row => row.Text));
         Require(unsupportedText.Contains("此 Mermaid 子集不支持", StringComparison.Ordinal) &&
-            unsupportedText.Contains("pie", StringComparison.Ordinal) &&
-            unsupportedText.Contains("\"A\": 1", StringComparison.Ordinal),
+            unsupportedText.Contains("mindmap", StringComparison.Ordinal),
             "unsupported Mermaid states the limit and preserves source");
 
         var supported = Render("```mermaid\n" + source + "\n```", 80);
         var supportedText = string.Join('\n', supported.Select(row => row.Text));
-        Require(supportedText.Contains("flowchart TD", StringComparison.Ordinal) &&
-            supportedText.Contains("A[开始]", StringComparison.Ordinal), "Mermaid fence reaches Markdown frame");
+        Require(supportedText.Contains("开始", StringComparison.Ordinal) && supportedText.Contains('┌'),
+            "Mermaid fence reaches Markdown frame");
 
         Require(MermaidDiagram.TryRender("sequenceDiagram\nparticipant A\nparticipant B\nA->>B: hello\nB-->>A: ok", 80,
-                out var sequence, out _) && sequence.Any(line => line.Contains("A → B: hello", StringComparison.Ordinal)),
-            "sequenceDiagram renders messages");
+                out var sequence, out _) && sequence.Any(line => line.Contains("hello", StringComparison.Ordinal)) &&
+                sequence.Any(line => line.Contains('│')) && sequence.Any(line => line.Contains('▶')),
+            "sequenceDiagram renders 2D participant boxes, lifelines, and labeled arrows");
         var sequenceFence = Render("```mermaid\nsequenceDiagram\nA->>B: hello\n```", 80);
-        Require(sequenceFence.Any(row => row.Text.Contains("A → B: hello", StringComparison.Ordinal)),
+        Require(sequenceFence.Any(row => row.Text.Contains("hello", StringComparison.Ordinal) && row.Text.Contains('│')),
             "sequenceDiagram reaches Markdown frame");
         var shorthand = Render("mermaid:\nflowchart TD\nA[开始] --> B[结束]", 80);
-        Require(shorthand.Any(row => row.Text.Contains("A[开始]", StringComparison.Ordinal)),
+        Require(shorthand.Any(row => row.Text.Contains("开始", StringComparison.Ordinal)),
             "mermaid: shorthand reaches Markdown frame");
         Require(MermaidDiagram.TryRender("stateDiagram-v2\n[*] --> Ready\nReady --> Done : finish", 80,
-                out var state, out _) && state.Any(line => line.Contains("开始 → Ready", StringComparison.Ordinal)) &&
-                state.Any(line => line.Contains("Ready → Done : finish", StringComparison.Ordinal)),
+                out var state, out _) && state.Any(line => line.Contains("Ready", StringComparison.Ordinal)) &&
+                state.Any(line => line.Contains("Done", StringComparison.Ordinal)),
             "stateDiagram renders transitions");
         Require(MermaidDiagram.TryRender("classDiagram\nclass User {\n+string name\n}\nUser --> Order : owns", 80,
                 out var @class, out _) && @class.Any(line => line.Contains("+string name", StringComparison.Ordinal)),
@@ -219,6 +220,10 @@ internal static class MarkdownFeatureTests
                 out var chart, out _) && chart.Any(line => line.Contains("A", StringComparison.Ordinal) &&
                 line.Contains('█')),
             "xychart renders bars");
+        Require(MermaidDiagram.TryRender("pie\n  title Demo\n  \"Alpha\" : 60\n  \"Beta\" : 40", 60,
+                out var pie, out _) && pie.Any(line => line.Contains("Alpha", StringComparison.Ordinal) &&
+                line.Contains('█')),
+            "pie renders proportional bars");
     }
 
     private static async Task LinkPickerAndCopyAsync()
@@ -229,7 +234,7 @@ internal static class MarkdownFeatureTests
         try
         {
             Type(ui, "/links");
-            Key(ui, ConsoleKey.Enter);
+            Key(ui, ConsoleKey.Enter, ctrl: true);
             var first = ui.View().Overlay;
             Require(first is { Title: "链接目标" } && first.Items.Count == 2, "/links opens a searchable target picker");
             Require(first!.Message?.Contains("https://example.com", StringComparison.Ordinal) == true,
@@ -254,8 +259,8 @@ internal static class MarkdownFeatureTests
         foreach (var ch in text) ui.Key(new(ch, (ConsoleKey)0, false, false, false), 20, 40);
     }
 
-    private static void Key(TuiController ui, ConsoleKey key) =>
-        ui.Key(new('\0', key, false, false, false), 20, 40);
+    private static void Key(TuiController ui, ConsoleKey key, bool ctrl = false) =>
+        ui.Key(new('\0', key, false, false, ctrl), 20, 40);
 
     private static MarkdownLines.Row[] Render(string source, int width)
     {

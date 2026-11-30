@@ -22,13 +22,13 @@ internal static class ControllerTests
             ui.Key(new('\0', key, shift, alt, ctrl), 10, 30);
         void Emit(TuiEvent ev) => s.Channel.Writer.TryWrite(ev);
 
-        Type("/session"); Key(ConsoleKey.Enter);
+        Type("/session"); Key(ConsoleKey.Enter, ctrl: true);
         Expect(s.Sent.Count == 0 && ui.View().Lines.Last().Text.Contains(s.Id), "session command remains local");
         Type("first\nsecond");
         Expect(s.Sent.Count == 0 && ui.View().Draft == "first\nsecond", "literal paste did not submit");
-        Key(ConsoleKey.Enter); ui.Update();
+        Key(ConsoleKey.Enter, ctrl: true); ui.Update();
         Expect(s.Sent.SequenceEqual(["first\nsecond"]) && ui.View().Draft == "", "submit once");
-        Type("next"); Key(ConsoleKey.Enter);
+        Type("next"); Key(ConsoleKey.Enter, ctrl: true);
         Expect(s.Sent.Count == 1 && ui.View().Draft == "next", "preserve next draft while busy");
         Emit(new TuiEvent.Message("u", "user", "first\nsecond"));
         Emit(new TuiEvent.Message("a", "assistant", "one", true));

@@ -11,8 +11,11 @@ internal enum Ink
     Plain, Header, User, Assistant, Tool, Quiet, Error, Status, Approval, Composer, PanelTitle, Selection,
     Heading, Code, CodeFence, Thinking, Info,
     SyntaxKeyword, SyntaxType, SyntaxString, SyntaxNumber, SyntaxComment, SyntaxFunction, SyntaxProperty,
-    SyntaxOperator, DiffAdded, DiffRemoved, DiffMeta, Link, MarkdownStrong, MarkdownEmphasis, MarkdownStrike
+    SyntaxOperator, DiffAdded, DiffRemoved, DiffMeta, Link, MarkdownStrong, MarkdownEmphasis, MarkdownStrike,
+    QuoteBar, Quote, ToolSuccess, ToolRunning
 }
+
+internal readonly record struct TranscriptScrollAnchor(int BlockIndex, int RowOffsetInBlock, int ViewportRowOffset);
 
 internal readonly record struct StyledSpan(string Text, Ink Ink = Ink.Plain, string? Link = null);
 internal readonly record struct ImageStrip(int Column, string Sixel);
@@ -28,7 +31,7 @@ internal sealed class TerminalLayout
     private ImageCells? _cell;
     private bool _cards;
     private string? _project;
-    private int _total, _bodyRows;
+    private int _total, _bodyRows, _transcriptTopRow, _viewportFirst;
     private AttachmentPreviewCache? _attachmentPreview;
     private readonly record struct AttachmentPreviewPlan(ProjectImagePreview Preview, int Column);
     private sealed record AttachmentPreviewCache(string Key, ScreenRow[] Rows);
@@ -42,16 +45,50 @@ internal sealed class TerminalLayout
         return Math.Clamp(_total - _bodyRows - target, 0, Math.Max(0, _total - _bodyRows));
     }
 
+    internal TranscriptScrollAnchor? CaptureScrollAnchor(int? preferredScreenRow = null)
+    {
+        if (_blocks.Count == 0 || _bodyRows <= 0) return null;
+        var viewportOffset = preferredScreenRow is { } screenRow &&
+                             screenRow >= _transcriptTopRow &&
+                             screenRow < _transcriptTopRow + _bodyRows
+            ? screenRow - _transcriptTopRow
+            : 0;
+        var targetLine = Math.Clamp(_viewportFirst + viewportOffset, 0, Math.Max(0, _total - 1));
+        for (var i = 0; i < _blocks.Count; i++)
+        {
+            var block = _blocks[i];
+            if (block.RowCount <= 0) continue;
+            if (targetLine >= block.First && targetLine < block.First + block.RowCount)
+                return new(i, targetLine - block.First, viewportOffset);
+        }
+        return null;
+    }
+
+    internal int ResolveScrollAnchor(TranscriptScrollAnchor anchor)
+    {
+        if (_blocks.Count == 0 || _bodyRows <= 0) return 0;
+        var maxScroll = Math.Max(0, _total - _bodyRows);
+        var idx = Math.Clamp(anchor.BlockIndex, 0, _blocks.Count - 1);
+        while (idx > 0 && _blocks[idx].RowCount == 0) idx--;
+        while (idx < _blocks.Count - 1 && _blocks[idx].RowCount == 0) idx++;
+        var block = _blocks[idx];
+        var clampedOffset = block.RowCount > 0 ? Math.Clamp(anchor.RowOffsetInBlock, 0, block.RowCount - 1) : 0;
+        var desiredLine = block.First + clampedOffset;
+        var desiredFirst = Math.Max(0, desiredLine - Math.Clamp(anchor.ViewportRowOffset, 0, Math.Max(0, _bodyRows - 1)));
+        var desiredEnd = desiredFirst + _bodyRows;
+        return Math.Clamp(_total - desiredEnd, 0, maxScroll);
+    }
+
     internal TerminalFrame Arrange(TuiView view, int width, int height, ImageCells? cell = null)
     {
         width = Math.Max(1, width);
         height = Math.Max(1, height);
         var totalColumns = width - 1; // leave the terminal's wrap-pending cell unused, even on the bottom line
-        var sidebarWidth = view.SidePanel is { } sp
-            ? FuiSidePanelCatalog.ComputeWidth(totalColumns, sp.Ratio, sp.Zoomed)
-            : 0;
+        FuiSidePanelCatalog.ComputeWidths(totalColumns, view.SidePanel, view.RightPanel,
+            out var sidebarWidth, out var rightSidebarWidth);
         var chatOffsetX = sidebarWidth > 0 ? sidebarWidth + FuiSidePanelCatalog.DividerColumns : 0;
-        var columns = Math.Max(0, totalColumns - chatOffsetX);
+        var rightTotalWidth = rightSidebarWidth > 0 ? rightSidebarWidth + FuiSidePanelCatalog.DividerColumns : 0;
+        var columns = Math.Max(0, totalColumns - chatOffsetX - rightTotalWidth);
         var rows = new ScreenRow[height];
         Array.Fill(rows, new(""));
 
@@ -143,13 +180,18 @@ internal sealed class TerminalLayout
             ? panelRoom
             : Math.Min(Math.Max(1, height / 2), panelRoom);
         var panelRows = overlay is null ? 0 : Math.Min(PickerPanel.DesiredRows(overlay), panelLimit);
-        var bodyRows = remaining - draftRows - panelRows;
+        var dockRoom = overlay is null && view.Approval is null && remaining - draftRows - panelRows >= 6
+            ? Math.Min(Math.Max(0, (remaining - draftRows - panelRows) / 2), Math.Max(0, remaining - draftRows - panelRows - 4))
+            : 0;
+        var dockRowsList = FuiComposerDocks.BuildRows(view, columns, dockRoom, overlay is not null);
+        var dockRows = dockRowsList.Count;
+        var bodyRows = remaining - draftRows - panelRows - dockRows;
 
         // Cards need enough room for a header, content, and a closing rail. Narrow or tiny terminals
         // keep the same wrapped text with a compact role rail so a resize never makes rows disappear.
         var cardLayout = view.CompactCards && columns >= 24 && bodyRows >= 4;
         var total = UpdateTranscript(view.Lines, columns, view.ExpandTools, view.DetailedTools, view.ShowThinking, view.Busy, view.Approval,
-            view.Project, cell, cardLayout, view.ResolveImage);
+            view.Project, cell, cardLayout, view.ResolveImage, view.ImageGeneration, view.ToolOverrides);
 
         var allowScrollChrome = overlay is null && view.Approval is null && bodyRows >= 6;
         var tentativeMaxScroll = Math.Max(0, total - bodyRows);
@@ -179,6 +221,8 @@ internal sealed class TerminalLayout
         var scroll = Math.Clamp(view.Scroll, 0, maxScroll);
         var end = Math.Max(0, total - scroll);
         var first = Math.Max(0, end - transcriptRows);
+        _transcriptTopRow = headerRows + pinnedPromptRows;
+        _viewportFirst = first;
 
         if (headerRows > 0) rows[0] = HeaderRow(view, columns);
         var row = headerRows;
@@ -192,6 +236,7 @@ internal sealed class TerminalLayout
         }
 
         var toolRows = new HashSet<int>();
+        var toolRowBlocks = new Dictionary<int, int>();
         if (view.ShowWelcome && view.Lines.Count == 0 && transcriptRows > 0)
         {
             var welcome = WelcomeRows(view, columns, transcriptRows);
@@ -200,18 +245,27 @@ internal sealed class TerminalLayout
         else
         {
             // Only materialize visible rows. Finished messages retain their wrapped content across frames.
-            foreach (var block in _blocks)
+            for (var blockIdx = 0; blockIdx < _blocks.Count; blockIdx++)
             {
+                var block = _blocks[blockIdx];
                 if (block.First >= end) break;
                 var from = Math.Max(0, first - block.First);
                 var to = Math.Min(block.RowCount, end - block.First);
                 if (to > from && block.Kind == "tool")
-                    for (var i = 0; i < to - from; i++) toolRows.Add(row + i);
+                {
+                    for (var i = 0; i < to - from; i++)
+                    {
+                        toolRows.Add(row + i);
+                        toolRowBlocks[row + i] = blockIdx;
+                    }
+                }
                 for (var i = from; i < to; i++) rows[row++] = block.Visible(i, columns);
             }
         }
 
         row = headerRows + pinnedPromptRows + transcriptRows;
+        var transcriptTopRow = headerRows + pinnedPromptRows;
+        var transcriptBottomRow = Math.Max(transcriptTopRow, row - 1);
         var jumpLatestRow = -1;
         var jumpLatestStart = -1;
         var jumpLatestEnd = -1;
@@ -221,7 +275,13 @@ internal sealed class TerminalLayout
             rows[row++] = JumpLatestBar(view.UnseenLines, columns, out jumpLatestStart, out jumpLatestEnd);
         }
 
+        // Apply mouse drag / double-click selection highlight cleanly in chat-local coordinates.
+        TranscriptSelectionHelper.ApplyHighlight(rows, view.TranscriptSelection,
+            transcriptTopRow, transcriptBottomRow, columns);
+
         row = headerRows + bodyRows;
+        for (var i = 0; i < dockRows && row < rows.Length; i++)
+            rows[row++] = dockRowsList[i];
         var statusRow = -1;
         MouseZone[] statusZones = [];
         if (statusRows > 0)
@@ -282,7 +342,8 @@ internal sealed class TerminalLayout
         }
 
         var start = Math.Clamp(caretLine - draftRows + 1, 0, Math.Max(0, draftLines.Count - draftRows));
-        var cursorRow = draftRows == 0 || view.SidePanel is { Focused: true } ? -1 : row + caretLine - start;
+        var anyPanelFocused = view.SidePanel is { Focused: true } || view.RightPanel is { Focused: true };
+        var cursorRow = draftRows == 0 || anyPanelFocused ? -1 : row + caretLine - start;
         var composerTop = draftRows == 0 ? -1 : row;
         string[]? composerLines = draftRows == 0 ? null : new string[draftRows];
         int[]? composerStarts = draftRows == 0 ? null : new int[draftRows];
@@ -312,12 +373,61 @@ internal sealed class TerminalLayout
         MouseZone[]? sidebarTabZones = null;
         var sidebarMaxScroll = 0;
         var sidebarTabRow = -1;
-        if (sidebarWidth > 0 && view.SidePanel is { } sidePanel)
+        MouseZone? leftTimelineToggle = null;
+        var leftTimelineStartCol = -1;
+        var leftTimelineEndCol = -1;
+        IReadOnlyDictionary<int, int>? leftTimelineTicks = null;
+
+        MouseZone[]? rightSidebarTabZones = null;
+        var rightSidebarMaxScroll = 0;
+        MouseZone? rightTimelineToggle = null;
+        var rightTimelineStartCol = -1;
+        var rightTimelineEndCol = -1;
+        IReadOnlyDictionary<int, int>? rightTimelineTicks = null;
+
+        if (sidebarWidth > 0 || rightSidebarWidth > 0)
         {
-            var sidebarRows = FuiSidePanelCatalog.Paint(sidePanel, sidebarWidth, height, out sidebarTabZones, out sidebarMaxScroll);
-            rows = FuiSidePanelCatalog.ComposeLeftSidebar(sidebarRows, rows, sidebarWidth, totalColumns, sidePanel.Focused);
-            sidebarTabRow = 0;
+            var ticks = BuildTimelineTicks(total, transcriptRows, first, end, maxScroll);
+            ScreenRow[]? leftRows = null;
+            ScreenRow[]? rightRows = null;
+            if (sidebarWidth > 0 && view.SidePanel is { } leftPanel)
+            {
+                var painted = FuiSidePanelCatalog.PaintDetailed(
+                    leftPanel with { Side = FuiSidePanelSide.Left, TimelineTicks = ticks },
+                    sidebarWidth, height);
+                leftRows = painted.Rows;
+                sidebarTabZones = painted.TabZones;
+                sidebarMaxScroll = painted.MaxScroll;
+                leftTimelineToggle = painted.TimelineToggleZone;
+                leftTimelineStartCol = painted.TimelineStartCol;
+                leftTimelineEndCol = painted.TimelineEndCol;
+                leftTimelineTicks = painted.TimelineRowScrolls;
+                sidebarTabRow = 0;
+            }
+            if (rightSidebarWidth > 0 && view.RightPanel is { } rightPanel)
+            {
+                var painted = FuiSidePanelCatalog.PaintDetailed(
+                    rightPanel with { Side = FuiSidePanelSide.Right, TimelineTicks = ticks },
+                    rightSidebarWidth, height);
+                rightRows = painted.Rows;
+                rightSidebarTabZones = painted.TabZones;
+                rightSidebarMaxScroll = painted.MaxScroll;
+                rightTimelineToggle = painted.TimelineToggleZone;
+                rightTimelineStartCol = painted.TimelineStartCol;
+                rightTimelineEndCol = painted.TimelineEndCol;
+                rightTimelineTicks = painted.TimelineRowScrolls;
+                sidebarTabRow = 0;
+            }
+            rows = FuiSidePanelCatalog.ComposeSidebars(
+                leftRows, sidebarWidth, view.SidePanel?.Focused == true, view.DraggingDivider == 1,
+                rows,
+                rightRows, rightSidebarWidth, view.RightPanel?.Focused == true, view.DraggingDivider == 2,
+                totalColumns);
         }
+
+        var leftDividerCol = sidebarWidth > 0 ? sidebarWidth : -1;
+        var rightDividerCol = rightSidebarWidth > 0 ? chatOffsetX + columns : -1;
+        var rightSidebarStart = rightSidebarWidth > 0 ? rightDividerCol + FuiSidePanelCatalog.DividerColumns : -1;
 
         var (allowStart, allowEnd) = canApprove ? TextRange(approvalAction, "F2 允许") : (-1, -1);
         var (rejectStart, rejectEnd) = TextRange(approvalAction, "F3 拒绝");
@@ -326,7 +436,56 @@ internal sealed class TerminalLayout
                 allowStart, allowEnd, rejectStart, rejectEnd, composerTop, draftRows, promptWidth,
                 composerLines, composerStarts, statusRow, statusZones, toolRows.ToArray(),
                 pinnedPromptRow, pinnedPromptScroll, jumpLatestRow, jumpLatestStart, jumpLatestEnd,
-                pickerLeftColumn, sidebarWidth, sidebarTabRow, sidebarTabZones, sidebarMaxScroll, chatOffsetX));
+                pickerLeftColumn, sidebarWidth, sidebarTabRow, sidebarTabZones, sidebarMaxScroll, chatOffsetX,
+                toolRowBlocks.Count == 0 ? null : toolRowBlocks,
+                leftDividerCol, rightDividerCol, rightSidebarStart, rightSidebarWidth,
+                rightSidebarTabZones, rightSidebarMaxScroll,
+                leftTimelineToggle, leftTimelineStartCol, leftTimelineEndCol, leftTimelineTicks,
+                rightTimelineToggle, rightTimelineStartCol, rightTimelineEndCol, rightTimelineTicks,
+                transcriptTopRow, transcriptBottomRow, columns));
+    }
+
+    private IReadOnlyList<FuiSidePanelTimelineTick> BuildTimelineTicks(int total, int transcriptRows,
+        int viewFirst, int viewEnd, int maxScroll)
+    {
+        if (_blocks.Count == 0 || total <= 0) return [];
+        var userIndices = new List<int>();
+        for (var i = 0; i < _blocks.Count; i++)
+        {
+            if (_blocks[i].Kind == "user" && _blocks[i].RowCount > 0)
+                userIndices.Add(i);
+        }
+        if (userIndices.Count == 0)
+        {
+            // Fall back to assistant/tool anchors if a restored session has no explicit user block.
+            for (var i = 0; i < _blocks.Count; i++)
+                if (_blocks[i].RowCount > 0) userIndices.Add(i);
+        }
+        if (userIndices.Count == 0) return [];
+
+        var activeTurn = 0;
+        for (var t = 0; t < userIndices.Count; t++)
+        {
+            var block = _blocks[userIndices[t]];
+            if (block.First < viewEnd) activeTurn = t;
+            else break;
+        }
+
+        var ticks = new FuiSidePanelTimelineTick[userIndices.Count];
+        for (var t = 0; t < userIndices.Count; t++)
+        {
+            var startBlock = _blocks[userIndices[t]];
+            var nextStart = t + 1 < userIndices.Count ? _blocks[userIndices[t + 1]].First : total;
+            var spanRows = Math.Max(1, nextStart - startBlock.First);
+            var targetLine = startBlock.First + startBlock.ContentRowOffset;
+            var targetScroll = Math.Clamp(total - transcriptRows - targetLine, 0, maxScroll);
+            var pos = userIndices.Count == 1
+                ? 0.0
+                : Math.Clamp((double)startBlock.First / Math.Max(1, total - 1), 0.0, 1.0);
+            var weight = spanRows >= 12 ? 2 : 1;
+            ticks[t] = new(t, targetScroll, pos, t == activeTurn, weight);
+        }
+        return ticks;
     }
 
     private static (int Start, int Visible) PickerWindow(FuiOverlay overlay, int panelRows, int columns)
@@ -648,18 +807,18 @@ internal sealed class TerminalLayout
     {
         if (view.Approval is not null) return "Esc 停止";
         if (overlay is not null) return "↑↓ 选择 · Enter 确认 · Esc 返回";
-        var newline = string.Equals(view.EnterScheme, FuiEnterProfiles.IdleNewlineId, StringComparison.Ordinal);
+        var sendMode = string.Equals(view.EnterScheme, FuiEnterProfiles.IdleSendId, StringComparison.Ordinal);
         if (view.Busy)
-            return newline
-                ? "Esc 停止 · Shift+Enter 插话 · Ctrl+Enter 排队"
-                : "Esc 停止 · Enter 插话 · Ctrl+Enter 排队";
+            return sendMode
+                ? "Esc 停止 · Enter 插话 · Ctrl+Enter 排队"
+                : "Esc 停止 · Enter 换行 · Ctrl+Enter 插队 · Shift+Enter 排队";
         return view.Draft.Length == 0
-            ? newline
-                ? "Enter 换行 · Ctrl+Enter 发送 · Shift+Tab 权限 · @ 文件"
-                : "Enter 发送 · Shift+Enter 换行 · Shift+Tab 权限 · @ 文件"
-            : newline
-                ? "Enter 换行 · Ctrl+Enter 发送 · Shift+Tab 权限"
-                : "Enter 发送 · Shift+Enter 换行 · Shift+Tab 权限";
+            ? sendMode
+                ? "Enter 发送 · Shift+Enter 换行 · Shift+Tab 权限 · @ 文件"
+                : "Enter 换行 · Ctrl+Enter 提交 · Shift+Tab 权限 · @ 文件"
+            : sendMode
+                ? "Enter 发送 · Shift+Enter 换行 · Shift+Tab 权限"
+                : "Enter 换行 · Ctrl+Enter 提交 · Shift+Tab 权限";
     }
 
     private static ScreenRow ComposerEmptyRow(string prefix, string hint, int columns)
@@ -976,7 +1135,8 @@ internal sealed class TerminalLayout
 
     private int UpdateTranscript(IReadOnlyList<TuiLine> lines, int columns, bool expandTools, bool detailedTools, bool showThinking,
         bool busy, string? approval, string project, ImageCells? cell, bool cards,
-        Func<string, ResolvedImage?>? resolveImage)
+        Func<string, ResolvedImage?>? resolveImage, long imageGeneration = 0,
+        IReadOnlyDictionary<int, string>? toolOverrides = null)
     {
         if (columns != _columns || cell != _cell || cards != _cards || !string.Equals(project, _project, StringComparison.Ordinal))
         {
@@ -1001,7 +1161,15 @@ internal sealed class TerminalLayout
             var spaced = visible && previousVisibleKind is not null &&
                 !(CompactKind(previousVisibleKind) && CompactKind(line.Kind));
             var live = busy && i == lines.Count - 1 && line.Kind == "assistant";
-            block.Update(line, columns, expandTools, detailedTools, showThinking, cards, suppressed, spaced, live, cell, resolveImage);
+            var blockExpand = expandTools;
+            var blockDetailed = detailedTools;
+            if (line.Kind == "tool" && toolOverrides is not null && toolOverrides.TryGetValue(i, out var overrideState))
+            {
+                blockExpand = overrideState != "collapsed";
+                blockDetailed = overrideState == "detailed";
+            }
+            block.Update(line, columns, blockExpand, blockDetailed, showThinking, cards, suppressed, spaced, live,
+                cell, resolveImage, imageGeneration);
             block.First = row;
             row += block.RowCount;
             if (visible) previousVisibleKind = line.Kind;
@@ -1042,6 +1210,8 @@ internal sealed class TerminalLayout
         private MarkdownLines? _markdown;
         private TuiLine? _line;
         private bool _plain, _hidden, _collapsed, _detailed, _cards, _suppressed, _spaced, _live;
+        private long _imageGeneration;
+        private int _spinnerFrame = -1;
         private string _kind = "";
         private Ink _roleInk;
         private int _columns;
@@ -1055,12 +1225,19 @@ internal sealed class TerminalLayout
         internal ScreenRow Visible(int index, int columns) => columns == 0 ? new("") : _rows[index];
 
         internal void Update(TuiLine line, int columns, bool expandTools, bool detailedTools, bool showThinking, bool cards, bool suppressed,
-            bool spaced, bool live, ImageCells? cell, Func<string, ResolvedImage?>? resolveImage)
+            bool spaced, bool live, ImageCells? cell, Func<string, ResolvedImage?>? resolveImage, long imageGeneration = 0)
         {
             var hidden = suppressed || line.Kind == "thinking" && !showThinking;
             var collapsed = line.Kind == "tool" && !expandTools;
             var detailed = line.Kind == "tool" && detailedTools;
-            if (_line is not null && _cards == cards && _hidden == hidden && _collapsed == collapsed && _detailed == detailed &&
+            var toolRunning = line.Kind == "tool" && line.Tool?.Status is ToolCallStatus.Running or ToolCallStatus.Pending;
+            var spinnerFrame = toolRunning ? (int)(Environment.TickCount64 / 80 % 8) : -1;
+            var hasRemoteImage = MarkdownImages.MayContainImage(line.Text) &&
+                (line.Text.Contains("http://", StringComparison.OrdinalIgnoreCase) ||
+                 line.Text.Contains("https://", StringComparison.OrdinalIgnoreCase));
+            var imageChanged = hasRemoteImage && _imageGeneration != imageGeneration;
+            if (_line is not null && !imageChanged && _spinnerFrame == spinnerFrame &&
+                _cards == cards && _hidden == hidden && _collapsed == collapsed && _detailed == detailed &&
                 _suppressed == suppressed && _spaced == spaced && _live == live &&
                 (ReferenceEquals(line, _line) || (_line.Kind == line.Kind && ReferenceEquals(_line.Text, line.Text) &&
                     ReferenceEquals(_line.Tool, line.Tool) && ReferenceEquals(_line.Images, line.Images))))
@@ -1073,6 +1250,8 @@ internal sealed class TerminalLayout
             _spaced = spaced;
             _live = live;
             _columns = columns;
+            _imageGeneration = imageGeneration;
+            _spinnerFrame = spinnerFrame;
             if (_hidden != hidden || _collapsed != collapsed || _detailed != detailed) _plain = false;
             (_hidden, _collapsed, _detailed) = (hidden, collapsed, detailed);
             _rows.Clear();
@@ -1104,7 +1283,10 @@ internal sealed class TerminalLayout
                 rail ? Math.Max(1, columns - 2) : Math.Max(1, columns - (showCompactLabel ? TerminalText.Width(compactLabel) : 0));
 
             if (_kind == "assistant" &&
-                ((cell is not null && (RichRows.MayContainMath(line.Text) || MarkdownImages.MayContainImage(line.Text) || line.Images is { Count: > 0 })) ||
+                ((cell is not null && RichRows.MayContainMath(line.Text)) ||
+                 RichRows.MayContainMermaid(line.Text) ||
+                 MarkdownImages.MayContainImage(line.Text) ||
+                 line.Images is { Count: > 0 } ||
                  MarkdownImages.MayContainDataUri(line.Text)))
             {
                 Pieces.Clear();
@@ -1134,7 +1316,7 @@ internal sealed class TerminalLayout
                 return;
             }
 
-            if ((cell is not null && (MarkdownImages.MayContainImage(line.Text) || line.Images is { Count: > 0 })) ||
+            if (MarkdownImages.MayContainImage(line.Text) || line.Images is { Count: > 0 } ||
                 MarkdownImages.MayContainDataUri(line.Text))
             {
                 Pieces.Clear();
@@ -1278,54 +1460,129 @@ internal sealed class TerminalLayout
             var tool = line.Tool is { } snapshot
                 ? ToolCallProjection.Project(snapshot)
                 : ToolCallProjection.ProjectLegacy(line.Text);
-            var title = ToolTitle(tool, collapsed, detailed, columns);
-            var tone = tool.IsError ? Ink.Error :
+            var railInk = tool.IsError ? Ink.Error :
                 tool.Status == ToolCallStatus.Cancelled ? Ink.Quiet : Ink.Tool;
-            if (!_cards)
+            _rows.Add(BuildToolHeadRow(tool, collapsed, detailed, columns));
+            if (collapsed) return;
+
+            var innerWidth = Math.Max(1, columns - 3);
+            if (detailed) AddToolSections(tool, columns, railInk, framed: false, cell, resolveImage);
+            else AddCompactToolPreview(tool, columns, railInk, framed: false);
+            AddToolAttachments(line.Images, innerWidth, cell, framed: false);
+            if (detailed && columns >= 6)
+                _rows.Add(new("  ╰" + new string('─', Math.Min(12, columns - 3)), Ink.CodeFence));
+        }
+
+        private static ScreenRow BuildToolHeadRow(ToolCardView tool, bool collapsed, bool detailed, int columns)
+        {
+            var spans = new List<StyledSpan>(10);
+            var remaining = Math.Max(0, columns);
+
+            void Push(string text, Ink ink, bool clip = false)
             {
-                _rows.Add(new(TerminalText.Clip(title, columns), tone));
-                if (!collapsed && detailed) AddToolSections(tool, columns, tone, framed: false, cell, resolveImage);
-                else if (!collapsed) AddCompactToolPreview(tool, columns, tone, framed: false);
-                if (!collapsed) AddToolAttachments(line.Images, Math.Max(1, columns - 2), cell, framed: false);
-                return;
+                if (remaining <= 0 || text.Length == 0) return;
+                var shown = clip ? TerminalText.Clip(text, remaining) : text;
+                var w = TerminalText.Width(shown);
+                if (w == 0 || w > remaining) return;
+                spans.Add(new(shown, ink));
+                remaining -= w;
             }
 
-            _rows.Add(new(CardTop(title, columns), tone));
-            if (!collapsed && detailed) AddToolSections(tool, columns, tone, framed: true, cell, resolveImage);
-            else if (!collapsed) AddCompactToolPreview(tool, columns, tone, framed: true);
-            if (!collapsed) AddToolAttachments(line.Images, Math.Max(1, columns - 4), cell, framed: true);
-            _rows.Add(new(CardBottom(columns), tone));
+            // Sleek OMP-inspired Fufucode Cyan tool row:
+            //   ▸ ✓ 读取  path/to/File.kt  280 行 · 40 ms
+            var chevron = collapsed ? "▸ " : detailed ? "≡ " : "▾ ";
+            Push(chevron, collapsed ? Ink.Quiet : Ink.Tool);
+
+            var (glyph, glyphInk) = tool.IsError
+                ? ("× ", Ink.Error)
+                : tool.Status switch
+                {
+                    ToolCallStatus.Running or ToolCallStatus.Pending => (Spinner() + " ", Ink.ToolRunning),
+                    ToolCallStatus.Cancelled => ("○ ", Ink.Quiet),
+                    _ => ("✓ ", Ink.ToolSuccess)
+                };
+            Push(glyph, glyphInk);
+            Push(tool.Verb, tool.IsError ? Ink.Error : Ink.Tool, clip: true);
+
+            if (tool.Status is ToolCallStatus.Running or ToolCallStatus.Pending or ToolCallStatus.Failed or ToolCallStatus.Cancelled)
+                Push(" " + tool.StatusLabel, tool.IsError ? Ink.Error : tool.Status == ToolCallStatus.Cancelled ? Ink.Quiet : Ink.ToolRunning);
+
+            if (tool.Target is { Length: > 0 } rawTarget)
+            {
+                var target = TerminalText.SingleLine(rawTarget);
+                Push("  ", Ink.Plain);
+                // Split directory prefix (dim) and filename (crisp bright) when target looks like a path.
+                var sep = target.LastIndexOfAny(['/', '\\']);
+                if (sep > 0 && sep + 1 < target.Length && !target.Contains(' '))
+                {
+                    var dir = target[..(sep + 1)];
+                    var name = target[(sep + 1)..];
+                    var nameW = TerminalText.Width(name);
+                    var dirBudget = remaining - nameW;
+                    if (dirBudget >= 4)
+                    {
+                        Push(TerminalText.Clip(dir, dirBudget, tail: true), Ink.Quiet, clip: true);
+                        Push(name, Ink.Assistant, clip: true);
+                    }
+                    else
+                    {
+                        Push(name, Ink.Assistant, clip: true);
+                    }
+                }
+                else
+                {
+                    var targetBudget = tool.Stats.Count > 0 && remaining > 28 ? remaining - 14 : remaining;
+                    Push(TerminalText.Clip(target, Math.Max(8, targetBudget)), Ink.Assistant, clip: true);
+                }
+            }
+
+            if (tool.Stats.Count > 0 && remaining >= 4)
+            {
+                var meta = "  " + string.Join(" · ", tool.Stats);
+                Push(meta, Ink.Quiet, clip: true);
+            }
+
+            var full = string.Concat(spans.Select(s => s.Text));
+            return new(TerminalText.Clip(full, columns), tool.IsError ? Ink.Error : Ink.Tool,
+                Spans: StyledSpanList.From(spans));
         }
 
         private void AddCompactToolPreview(ToolCardView tool, int columns, Ink tone, bool framed)
         {
             var emitted = 0;
+            var rail = "  │ ";
+            var contentW = Math.Max(1, columns - TerminalText.Width(rail));
             foreach (var section in tool.Sections)
             {
                 if (emitted >= 3) break;
                 var first = section.Lines.FirstOrDefault(line => !string.IsNullOrWhiteSpace(line.Text));
                 if (first is null) continue;
                 var remaining = Math.Max(0, section.Lines.Count - 1);
-                var text = TerminalText.SingleLine(section.Title) + "  " +
-                           TerminalText.SingleLine(first.Text) +
-                           (remaining == 0 ? "" : $"  … +{remaining} 行");
-                if (framed) AddFramedToolRow(new(text, Ink.Tool), columns, tone);
-                else _rows.Add(new("  " + TerminalText.Clip(text, Math.Max(1, columns - 2)), Ink.Tool));
+                var title = TerminalText.SingleLine(section.Title);
+                var body = TerminalText.SingleLine(first.Text);
+                var tail = remaining == 0 ? "" : $"  +{remaining} 行";
+                var spans = new List<StyledSpan>
+                {
+                    new(rail, tone),
+                    new(title + " ", Ink.Quiet),
+                    new(body, Ink.Assistant)
+                };
+                if (tail.Length > 0) spans.Add(new(tail, Ink.Quiet));
+                var fitted = FitSpans(spans, columns);
+                _rows.Add(new(fitted?.Text ?? TerminalText.Clip(rail + title + " " + body + tail, columns), Ink.Assistant, Spans: fitted));
                 emitted++;
             }
             if (emitted == 0 && !string.IsNullOrWhiteSpace(tool.StatusText))
             {
-                var text = TerminalText.SingleLine(tool.StatusText);
-                if (framed) AddFramedToolRow(new(text, Ink.Quiet), columns, tone);
-                else _rows.Add(new("  " + TerminalText.Clip(text, Math.Max(1, columns - 2)), Ink.Quiet));
+                var text = TerminalText.Clip(TerminalText.SingleLine(tool.StatusText), contentW);
+                _rows.Add(new(rail + text, Ink.Quiet, Spans: StyledSpanList.From([new(rail, tone), new(text, Ink.Quiet)])));
                 emitted++;
             }
             var omitted = Math.Max(0, tool.Sections.Count - emitted);
             if (omitted > 0)
             {
-                var text = $"… 还有 {omitted} 个区段；Ctrl+O 查看详细";
-                if (framed) AddFramedToolRow(new(text, Ink.Quiet), columns, tone);
-                else _rows.Add(new("  " + TerminalText.Clip(text, Math.Max(1, columns - 2)), Ink.Quiet));
+                var hint = TerminalText.Clip($"… 还有 {omitted} 个区段 · 再点一次查看详细", contentW);
+                _rows.Add(new(rail + hint, Ink.Quiet, Spans: StyledSpanList.From([new(rail, tone), new(hint, Ink.Quiet)])));
             }
         }
 
@@ -1333,52 +1590,49 @@ internal sealed class TerminalLayout
             ImageCells? cell, Func<string, ResolvedImage?>? resolveImage)
         {
             const int maxRows = 320;
+            const string rail = "  │ ";
+            var width = Math.Max(1, columns - TerminalText.Width(rail));
             foreach (var section in tool.Sections)
             {
                 if (_rows.Count >= maxRows)
                 {
-                    AddToolDisplayLimit(columns, tone, framed);
+                    AddToolDisplayLimit(columns, tone, framed: false);
                     return;
                 }
-                if (framed) AddFramedToolRow(new(section.Title, Ink.CodeFence), columns, tone);
-                else _rows.Add(new("  " + TerminalText.Clip(section.Title, Math.Max(1, columns - 2)), Ink.CodeFence));
+                var title = TerminalText.Clip(section.Title, width);
+                _rows.Add(new(rail + title, Ink.Quiet, Spans: StyledSpanList.From([new(rail, tone), new(title, Ink.Quiet)])));
 
-                var width = framed ? Math.Max(1, columns - 4) : Math.Max(1, columns - 2);
                 foreach (var row in ToolBodyRows(section, width, cell, resolveImage))
                 {
                     if (_rows.Count >= maxRows)
                     {
-                        AddToolDisplayLimit(columns, tone, framed);
+                        AddToolDisplayLimit(columns, tone, framed: false);
                         return;
                     }
-                    if (framed) AddFramedToolRow(row, columns, tone);
-                    else
-                        _rows.Add(ToolIndented(row with { Ink = row.Ink == Ink.Plain ? tone : row.Ink },
-                            "  ", Ink.CodeFence));
+                    _rows.Add(ToolIndented(row with { Ink = row.Ink is Ink.Plain or Ink.Tool ? Ink.Assistant : row.Ink },
+                        rail, tone));
                 }
             }
         }
 
         private void AddToolAttachments(IReadOnlyList<TuiImage>? images, int width, ImageCells? cell, bool framed)
         {
-            if (cell is null || images is not { Count: > 0 }) return;
+            if (images is not { Count: > 0 }) return;
             _rich ??= new();
             _rich.Project("", width, cell, allowMarkdown: false, allowMath: false, resolveImage: null,
-                images, Ink.Tool);
+                images, Ink.Assistant);
+            const string rail = "  │ ";
             foreach (var row in _rich.Rows)
             {
-                var ink = row.Ink == Ink.Plain ? Ink.Tool : row.Ink;
-                if (framed) AddFramedToolRow(row, width + 4, Ink.Tool);
-                else
-                    _rows.Add(ToolIndented(row with { Ink = ink }, "  ", Ink.CodeFence));
+                var ink = row.Ink == Ink.Plain ? Ink.Assistant : row.Ink;
+                _rows.Add(ToolIndented(row with { Ink = ink }, rail, Ink.Tool));
             }
         }
 
         private void AddToolDisplayLimit(int columns, Ink tone, bool framed)
         {
             var marker = new ScreenRow("… [显示内容已截断]", Ink.DiffMeta);
-            if (framed) AddFramedToolRow(marker, columns, tone);
-            else _rows.Add(ToolIndented(marker, "  ", Ink.CodeFence));
+            _rows.Add(ToolIndented(marker, "  │ ", tone));
         }
 
         private void AddFramedToolRow(ScreenRow row, int columns, Ink fallback)
@@ -1389,6 +1643,7 @@ internal sealed class TerminalLayout
             {
                 Text = "│ " + Pad(row.Text, inner) + " │",
                 Ink = ink,
+                ImageIndent = row.ImageIndent + 2,
                 Spans = FrameSpans(row, "│ ", " │", inner, ink)
             });
         }
@@ -1434,7 +1689,10 @@ internal sealed class TerminalLayout
             row with
             {
                 Text = prefix + row.Text,
-                Spans = FrameSpans(row, prefix, "", -1, prefixInk)
+                ImageIndent = row.ImageIndent + TerminalText.Width(prefix),
+                Spans = row.Spans is not null
+                    ? FrameSpans(row, prefix, "", -1, prefixInk)
+                    : StyledSpanList.From([new(prefix, prefixInk), new(row.Text, row.Ink)])
             };
 
         private static string ToolTitle(ToolCardView tool, bool collapsed, bool detailed, int columns)

@@ -37,22 +37,22 @@ internal static class FuiEnterProfiles
 
     internal static readonly FuiEnterProfile IdleNewline = new(
         IdleNewlineId,
-        "Enter 换行",
+        "Enter 换行 (Ctrl+Enter 提交/插队 · Shift+Enter 排队)",
         Bindings(
             ("idle.enter", FuiEnterAction.Newline),
             ("idle.shift-enter", FuiEnterAction.Newline),
             ("idle.ctrl-enter", FuiEnterAction.Send),
             ("idle.ctrl-shift-enter", FuiEnterAction.Send),
             ("busy.enter", FuiEnterAction.Newline),
-            ("busy.shift-enter", FuiEnterAction.Steer),
-            ("busy.ctrl-enter", FuiEnterAction.Queue),
-            ("busy.ctrl-shift-enter", FuiEnterAction.Queue)));
+            ("busy.shift-enter", FuiEnterAction.Queue),
+            ("busy.ctrl-enter", FuiEnterAction.Steer),
+            ("busy.ctrl-shift-enter", FuiEnterAction.Steer)));
 
-    internal static readonly FuiEnterProfile[] All = [IdleSend, IdleNewline];
+    internal static readonly FuiEnterProfile[] All = [IdleNewline, IdleSend];
     internal static readonly string[] Ids = All.Select(profile => profile.Id).ToArray();
 
     internal static FuiEnterProfile Find(string id) =>
-        All.FirstOrDefault(profile => profile.Id == id) ?? IdleSend;
+        All.FirstOrDefault(profile => profile.Id == id) ?? IdleNewline;
 
     internal static FuiEnterAction Resolve(FuiSettings settings, bool busy, bool control, bool shift, bool alt)
     {
@@ -63,9 +63,9 @@ internal static class FuiEnterProfiles
         return profile.Bindings.GetValueOrDefault(key, FuiEnterAction.Newline);
     }
 
-    internal static string Help(string id) => id == IdleNewlineId
-        ? "Enter 方案：空闲 Enter 换行，Ctrl+Enter 发送；运行中 Enter 换行，Shift+Enter 插话，Ctrl+Enter 排队"
-        : "Enter 方案：空闲 Enter 发送，Shift+Enter 换行；运行中 Enter 插话，Shift+Enter 换行，Ctrl+Enter 排队";
+    internal static string Help(string id) => id == IdleSendId
+        ? "Enter 方案：空闲 Enter 发送，Shift+Enter 换行；运行中 Enter 插话，Shift+Enter 换行，Ctrl+Enter 排队"
+        : "Enter 方案：空闲 Enter 换行，Ctrl+Enter 提交；运行中 Enter 换行，Ctrl+Enter 插队，Shift+Enter 排队";
 
     private static IReadOnlyDictionary<string, FuiEnterAction> Bindings(
         params (string Key, FuiEnterAction Action)[] values) =>
@@ -97,10 +97,15 @@ internal sealed record FuiSettings
     public bool VimMode { get; init; }
     public string ComposerShape { get; init; } = "box";
     public bool ShowWelcome { get; init; } = true;
-    public string EnterScheme { get; init; } = FuiEnterProfiles.IdleSendId;
+    public string EnterScheme { get; init; } = FuiEnterProfiles.IdleNewlineId;
     public bool SidePanelOpen { get; init; }
     public string SidePanelId { get; init; } = "info";
     public double SidePanelRatio { get; init; } = FuiSidePanelCatalog.DefaultRatio;
+    public bool SidePanelTimeline { get; init; } = true;
+    public bool RightPanelOpen { get; init; }
+    public string RightPanelId { get; init; } = "plan";
+    public double RightPanelRatio { get; init; } = FuiSidePanelCatalog.DefaultRightRatio;
+    public bool RightPanelTimeline { get; init; } = true;
     public bool AutoTitle { get; init; } = true;
     public string TitleModel { get; init; } = "";
     public IReadOnlyDictionary<string, string> Keybindings { get; init; } = FuiKeyBindingCatalog.DefaultBindings;
@@ -234,7 +239,7 @@ internal sealed class FuiSettingsStore
         RequireOneOf(emoji, "emojiAutocomplete", FuiSettingCatalog.EmojiValues);
         var composerShape = ReadString(root, "composerShape", "box");
         RequireOneOf(composerShape, "composerShape", FuiSettingCatalog.ComposerShapeValues);
-        var enterScheme = ReadString(root, "enterScheme", FuiEnterProfiles.IdleSendId);
+        var enterScheme = ReadString(root, "enterScheme", FuiEnterProfiles.IdleNewlineId);
         RequireOneOf(enterScheme, "enterScheme", FuiEnterProfiles.Ids);
         var toolDetail = root.TryGetProperty("toolDetail", out _)
             ? ReadString(root, "toolDetail", "collapsed")
@@ -299,6 +304,11 @@ internal sealed class FuiSettingsStore
             SidePanelOpen = ReadBool(root, "sidePanelOpen", false),
             SidePanelId = FuiSidePanelCatalog.NormalizeId(ReadString(root, "sidePanelId", "info")),
             SidePanelRatio = ReadDouble(root, "sidePanelRatio", FuiSidePanelCatalog.DefaultRatio),
+            SidePanelTimeline = ReadBool(root, "sidePanelTimeline", true),
+            RightPanelOpen = ReadBool(root, "rightPanelOpen", false),
+            RightPanelId = FuiSidePanelCatalog.NormalizeId(ReadString(root, "rightPanelId", "plan")),
+            RightPanelRatio = ReadDouble(root, "rightPanelRatio", FuiSidePanelCatalog.DefaultRightRatio),
+            RightPanelTimeline = ReadBool(root, "rightPanelTimeline", true),
             AutoTitle = ReadBool(root, "autoTitle", true),
             TitleModel = ReadString(root, "titleModel", ""),
             Keybindings = normalizedKeys
@@ -339,6 +349,9 @@ internal sealed class FuiSettingsStore
             SidePanelId = FuiSidePanelCatalog.NormalizeId(settings.SidePanelId),
             SidePanelRatio = Math.Clamp(double.IsFinite(settings.SidePanelRatio) ? settings.SidePanelRatio : FuiSidePanelCatalog.DefaultRatio,
                 FuiSidePanelCatalog.MinRatio, FuiSidePanelCatalog.MaxRatio),
+            RightPanelId = FuiSidePanelCatalog.NormalizeId(settings.RightPanelId),
+            RightPanelRatio = Math.Clamp(double.IsFinite(settings.RightPanelRatio) ? settings.RightPanelRatio : FuiSidePanelCatalog.DefaultRightRatio,
+                FuiSidePanelCatalog.MinRatio, FuiSidePanelCatalog.MaxRatio),
             TitleModel = (settings.TitleModel ?? "").Trim(),
             Keybindings = keys
         };
@@ -370,6 +383,11 @@ internal sealed class FuiSettingsStore
             writer.WriteBoolean("sidePanelOpen", settings.SidePanelOpen);
             writer.WriteString("sidePanelId", settings.SidePanelId);
             writer.WriteNumber("sidePanelRatio", Math.Round(settings.SidePanelRatio, 3));
+            writer.WriteBoolean("sidePanelTimeline", settings.SidePanelTimeline);
+            writer.WriteBoolean("rightPanelOpen", settings.RightPanelOpen);
+            writer.WriteString("rightPanelId", settings.RightPanelId);
+            writer.WriteNumber("rightPanelRatio", Math.Round(settings.RightPanelRatio, 3));
+            writer.WriteBoolean("rightPanelTimeline", settings.RightPanelTimeline);
             writer.WriteBoolean("autoTitle", settings.AutoTitle);
             if (!string.IsNullOrWhiteSpace(settings.TitleModel))
                 writer.WriteString("titleModel", settings.TitleModel);

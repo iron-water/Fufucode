@@ -28,14 +28,17 @@ internal sealed partial class FumoTuiSession
                     .Select(m =>
                 {
                     var currentEffort = m.Id == Model ? ThinkingLevel : m.Reasoning.FirstOrDefault();
-                    IReadOnlyList<string> efforts = m.Reasoning.Count == 0 ? ["off"] : m.Reasoning;
+                    IReadOnlyList<string> efforts = m.Reasoning.Count == 0
+                        ? FuiThinkingLevels.All
+                        : FuiThinkingLevels.OrderWithOff(m.Reasoning);
                     var effortLines = efforts.Select(level =>
-                        (string.Equals(level, currentEffort, StringComparison.OrdinalIgnoreCase) ? "● " : "○ ") + level);
+                        (string.Equals(level, currentEffort, StringComparison.OrdinalIgnoreCase) ? "● " : "○ ") +
+                        FuiThinkingLevels.Format(level));
                     var facts = new[]
                     {
                         m.Id == Model ? "当前模型" : null,
                         m.ContextLength is > 0 ? FuiProviderSetup.CompactTokens(m.ContextLength.Value) + " context" : null,
-                        m.Reasoning.Count == 0 ? "端点未声明可请求的 effort；仅 off" : null
+                        m.Reasoning.Count == 0 ? "端点未声明；FUMO 支持低/中/高/很高/最高" : null
                     }.Where(value => value is not null);
                     return new FuiChoice(
                         m.Id,
@@ -122,7 +125,7 @@ internal sealed partial class FumoTuiSession
                     if (modelEffort.Length != 2 || string.IsNullOrWhiteSpace(modelEffort[1]))
                         throw new ArgumentException("模型与 effort 参数不完整。");
                     var nextModel = modelEffort[0].Trim();
-                    var nextEffort = modelEffort[1].Trim().ToLowerInvariant();
+                    var nextEffort = FuiThinkingLevels.Normalize(modelEffort[1]);
                     if (!(await ModelsAsync(ct)).Any(m => m.Id == nextModel))
                         throw new ArgumentException($"端点目录没有模型：{nextModel}");
                     var previousModel = Model;
@@ -137,7 +140,7 @@ internal sealed partial class FumoTuiSession
                         if ((await _session.Coordinator.QueryThinkingLevelsAsync(ct)).CurrentLevel != nextEffort)
                             throw new InvalidOperationException("FUMO 未确认思考等级变更。");
                         await SaveSettingsAsync(ct);
-                        return new($"模型：{nextModel} · effort {nextEffort}");
+                        return new($"模型：{nextModel} · effort {FuiThinkingLevels.Format(nextEffort)}");
                     }
                     catch
                     {
@@ -148,14 +151,23 @@ internal sealed partial class FumoTuiSession
                         throw;
                     }
                 case "thinking":
-                    var thinking = Required(argument, "思考等级").ToLowerInvariant();
+                    var thinking = FuiThinkingLevels.Normalize(Required(argument, "思考等级"));
                     if (!(await ThinkingChoicesAsync(ct)).Any(c => c.Value == thinking))
                         throw new ArgumentException($"此模型不可选的思考等级：{thinking}");
                     RequireSuccess(await _session.Coordinator.SetThinkingLevelAsync(thinking, ct));
                     if ((await _session.Coordinator.QueryThinkingLevelsAsync(ct)).CurrentLevel != thinking)
                         throw new InvalidOperationException("FUMO 未确认思考等级变更。");
                     await SaveSettingsAsync(ct);
-                    return new($"思考等级：{thinking}");
+                    return new($"思考等级：{FuiThinkingLevels.Format(thinking)}");
+                case "compact":
+                {
+                    if (_session.Chat is not NativeCSharpChatSession nativeCompact)
+                        throw new InvalidOperationException("当前会话不支持手动上下文压缩。");
+                    var aggressive = argument.Contains("force", StringComparison.OrdinalIgnoreCase) ||
+                                     argument.Contains("aggressive", StringComparison.OrdinalIgnoreCase);
+                    var summary = await nativeCompact.CompactContextAsync(aggressive, ct);
+                    return new(summary);
+                }
                 case "mode":
                     var mode = Required(argument, "执行模式").ToLowerInvariant();
                     if (ModeChoices().All(choice => choice.Value != mode))
@@ -300,7 +312,11 @@ internal sealed partial class FumoTuiSession
         var selected = (await ModelsAsync(ct)).FirstOrDefault(m => m.Id == Model);
         if (selected is null) throw new InvalidOperationException("当前模型不在端点目录中，无法核对思考等级。");
         return native.Levels.Where(l => l == "off" || selected.Reasoning.Count == 0 || selected.Reasoning.Contains(l, StringComparer.OrdinalIgnoreCase))
-            .Select(l => new FuiChoice(l, l, l == native.CurrentLevel ? "当前" : selected.Reasoning.Count == 0 && l != "off" ? "端点未声明；FUMO 可请求" : null)).ToArray();
+            .Select(l => new FuiChoice(
+                l,
+                FuiThinkingLevels.Format(l),
+                l == native.CurrentLevel ? "当前" : selected.Reasoning.Count == 0 && l != "off" ? "端点未声明；FUMO 可请求" : null,
+                SearchText: l + " " + FuiThinkingLevels.ChineseLabel(l))).ToArray();
     }
 
     private IReadOnlyList<FuiChoice> ModeChoices()

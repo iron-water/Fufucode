@@ -9,7 +9,11 @@ internal enum MouseWheel
 
 // Column/row are zero-based frame coordinates, matching a rendered TerminalFrame.
 internal readonly record struct MouseEvent(
-    int Button, int Column, int Row, bool Release, MouseWheel Wheel, bool Motion, bool LeftClick);
+    int Button, int Column, int Row, bool Release, MouseWheel Wheel, bool Motion, bool LeftClick)
+{
+    internal bool IsLeftDrag => !Release && Motion && Wheel == MouseWheel.None && (Button & 3) == 0;
+    internal bool IsLeftRelease => Release && Wheel == MouseWheel.None && (Button & 3) == 0;
+}
 
 internal enum MouseHitKind
 {
@@ -24,7 +28,13 @@ internal enum MouseHitKind
     JumpLatest,
     SidebarTab,
     SidebarBody,
-    ChatArea
+    ChatArea,
+    SidebarDividerLeft,
+    SidebarDividerRight,
+    RightSidebarTab,
+    RightSidebarBody,
+    TimelineToggle,
+    TimelineTick
 }
 
 internal readonly record struct MouseHit(MouseHitKind Kind, int Index = -1, string? Action = null)
@@ -63,7 +73,25 @@ internal sealed record MouseRegions(
     int SidebarTabRow = -1,
     MouseZone[]? SidebarTabZones = null,
     int SidebarMaxScroll = 0,
-    int ChatOffsetX = 0);
+    int ChatOffsetX = 0,
+    IReadOnlyDictionary<int, int>? ToolRowBlocks = null,
+    int LeftDividerColumn = -1,
+    int RightDividerColumn = -1,
+    int RightSidebarStart = -1,
+    int RightSidebarWidth = 0,
+    MouseZone[]? RightSidebarTabZones = null,
+    int RightSidebarMaxScroll = 0,
+    MouseZone? LeftTimelineToggle = null,
+    int LeftTimelineStartCol = -1,
+    int LeftTimelineEndCol = -1,
+    IReadOnlyDictionary<int, int>? LeftTimelineTicks = null,
+    MouseZone? RightTimelineToggle = null,
+    int RightTimelineStartCol = -1,
+    int RightTimelineEndCol = -1,
+    IReadOnlyDictionary<int, int>? RightTimelineTicks = null,
+    int TranscriptTopRow = -1,
+    int TranscriptBottomRow = -1,
+    int ChatWidth = 0);
 
 internal readonly record struct MouseZone(int Start, int End, string Action);
 
@@ -71,8 +99,7 @@ internal static class MouseInput
 {
     internal const ConsoleKey RoutedKey = ConsoleKey.F24;
     private static readonly object PendingGate = new();
-    private static MouseEvent? _pendingEvent;
-    private static MouseHit _pendingHit = MouseHit.None;
+    private static readonly Queue<(MouseEvent Event, MouseHit Hit)> PendingQueue = new();
 
     internal static bool TryParse(string sequence, out MouseEvent mouse)
     {
@@ -108,8 +135,22 @@ internal static class MouseInput
         if (regions is null || !mouse.LeftClick || mouse.Release || mouse.Motion ||
             mouse.Column < 0 || mouse.Row < 0) return MouseHit.None;
 
+        // 1. Draggable dividers take priority.
+        if (regions.LeftDividerColumn >= 0 && mouse.Column == regions.LeftDividerColumn)
+            return new(MouseHitKind.SidebarDividerLeft);
+        if (regions.RightDividerColumn >= 0 && mouse.Column == regions.RightDividerColumn)
+            return new(MouseHitKind.SidebarDividerRight);
+
+        // 2. Left sidebar + its inner timeline tick column.
         if (regions.SidebarWidth > 0 && mouse.Column < regions.SidebarWidth)
         {
+            if (mouse.Row == regions.SidebarTabRow && regions.LeftTimelineToggle is { } leftToggle &&
+                mouse.Column >= leftToggle.Start && mouse.Column < leftToggle.End)
+                return new(MouseHitKind.TimelineToggle, Action: leftToggle.Action);
+            if (regions.LeftTimelineStartCol >= 0 && mouse.Column >= regions.LeftTimelineStartCol &&
+                mouse.Column < regions.LeftTimelineEndCol && regions.LeftTimelineTicks is not null &&
+                regions.LeftTimelineTicks.TryGetValue(mouse.Row, out var leftScroll))
+                return new(MouseHitKind.TimelineTick, Index: leftScroll);
             if (mouse.Row == regions.SidebarTabRow && regions.SidebarTabZones is { Length: > 0 } tabZones)
             {
                 foreach (var zone in tabZones)
@@ -119,11 +160,34 @@ internal static class MouseInput
             return new(MouseHitKind.SidebarBody);
         }
 
+        // 3. Right sidebar + its inner timeline tick column.
+        if (regions.RightSidebarWidth > 0 && regions.RightSidebarStart >= 0 &&
+            mouse.Column >= regions.RightSidebarStart &&
+            mouse.Column < regions.RightSidebarStart + regions.RightSidebarWidth)
+        {
+            var relCol = mouse.Column - regions.RightSidebarStart;
+            if (mouse.Row == regions.SidebarTabRow && regions.RightTimelineToggle is { } rightToggle &&
+                relCol >= rightToggle.Start && relCol < rightToggle.End)
+                return new(MouseHitKind.TimelineToggle, Action: rightToggle.Action);
+            if (regions.RightTimelineStartCol >= 0 && relCol >= regions.RightTimelineStartCol &&
+                relCol < regions.RightTimelineEndCol && regions.RightTimelineTicks is not null &&
+                regions.RightTimelineTicks.TryGetValue(mouse.Row, out var rightScroll))
+                return new(MouseHitKind.TimelineTick, Index: rightScroll);
+            if (mouse.Row == regions.SidebarTabRow && regions.RightSidebarTabZones is { Length: > 0 } rightTabZones)
+            {
+                foreach (var zone in rightTabZones)
+                    if (relCol >= zone.Start && relCol < zone.End)
+                        return new(MouseHitKind.RightSidebarTab, Action: zone.Action);
+            }
+            return new(MouseHitKind.RightSidebarBody);
+        }
+
         if (regions.SidebarWidth > 0 && mouse.Column == regions.SidebarWidth)
-            return MouseHit.None;
+            return new(MouseHitKind.SidebarDividerLeft);
 
         var chatColumn = mouse.Column - regions.ChatOffsetX;
         if (chatColumn < 0) return MouseHit.None;
+        if (regions.ChatWidth > 0 && chatColumn >= regions.ChatWidth) return MouseHit.None;
 
         if (mouse.Row == regions.ApprovalRow && regions.ApprovalRow >= 0)
         {
@@ -152,7 +216,11 @@ internal static class MouseInput
             return new(MouseHitKind.JumpLatest);
 
         if (regions.ToolRows is { Length: > 0 } && regions.ToolRows.Contains(mouse.Row))
-            return new(MouseHitKind.Tool);
+        {
+            var blockIndex = regions.ToolRowBlocks is not null && regions.ToolRowBlocks.TryGetValue(mouse.Row, out var idx)
+                ? idx : -1;
+            return new(MouseHitKind.Tool, Index: blockIndex);
+        }
         if (mouse.Row == regions.StatusRow && regions.StatusZones is { Length: > 0 } zones)
         {
             foreach (var zone in zones)
@@ -160,19 +228,29 @@ internal static class MouseInput
                     return new(MouseHitKind.StatusAction, Action: zone.Action);
         }
 
-        if (regions.ComposerTop < 0 || regions.ComposerRows <= 0 || regions.ComposerLines is null ||
-            regions.ComposerStarts is null || mouse.Row < regions.ComposerTop ||
-            mouse.Row >= regions.ComposerTop + regions.ComposerRows)
-            return regions.SidebarWidth > 0 ? new(MouseHitKind.ChatArea) : MouseHit.None;
-        var line = mouse.Row - regions.ComposerTop;
-        if (line >= regions.ComposerLines.Length || line >= regions.ComposerStarts.Length)
-            return regions.SidebarWidth > 0 ? new(MouseHitKind.ChatArea) : MouseHit.None;
-        var column = chatColumn;
-        if (column < regions.ComposerPromptWidth) return new(MouseHitKind.Composer, regions.ComposerStarts[line]);
-        column -= regions.ComposerPromptWidth;
-        var source = regions.ComposerLines[line];
-        var offset = TerminalText.IndexAtColumn(source, Math.Max(0, column));
-        return new(MouseHitKind.Composer, regions.ComposerStarts[line] + offset);
+        if (regions.ComposerTop >= 0 && regions.ComposerRows > 0 && regions.ComposerLines is not null &&
+            regions.ComposerStarts is not null && mouse.Row >= regions.ComposerTop &&
+            mouse.Row < regions.ComposerTop + regions.ComposerRows)
+        {
+            var line = mouse.Row - regions.ComposerTop;
+            if (line < regions.ComposerLines.Length && line < regions.ComposerStarts.Length)
+            {
+                var column = chatColumn;
+                if (column < regions.ComposerPromptWidth) return new(MouseHitKind.Composer, regions.ComposerStarts[line]);
+                column -= regions.ComposerPromptWidth;
+                var source = regions.ComposerLines[line];
+                var offset = TerminalText.IndexAtColumn(source, Math.Max(0, column));
+                return new(MouseHitKind.Composer, regions.ComposerStarts[line] + offset);
+            }
+        }
+
+        if (regions.TranscriptTopRow >= 0 && mouse.Row >= regions.TranscriptTopRow &&
+            mouse.Row <= regions.TranscriptBottomRow)
+            return new(MouseHitKind.ChatArea);
+
+        return regions.SidebarWidth > 0 || regions.RightSidebarWidth > 0
+            ? new(MouseHitKind.ChatArea)
+            : MouseHit.None;
     }
 
     internal static bool IsRoutedKey(ConsoleKey key) => key == RoutedKey;
@@ -182,8 +260,8 @@ internal static class MouseInput
     {
         lock (PendingGate)
         {
-            _pendingEvent = mouse;
-            _pendingHit = hit;
+            if (PendingQueue.Count >= 64) PendingQueue.Dequeue();
+            PendingQueue.Enqueue((mouse, hit));
         }
     }
 
@@ -191,27 +269,20 @@ internal static class MouseInput
     {
         lock (PendingGate)
         {
-            if (_pendingEvent is not { } pending)
+            if (PendingQueue.Count == 0)
             {
                 mouse = default;
                 hit = MouseHit.None;
                 return false;
             }
-            mouse = pending;
-            hit = _pendingHit;
-            _pendingEvent = null;
-            _pendingHit = MouseHit.None;
+            (mouse, hit) = PendingQueue.Dequeue();
             return true;
         }
     }
 
     internal static void ClearPending()
     {
-        lock (PendingGate)
-        {
-            _pendingEvent = null;
-            _pendingHit = MouseHit.None;
-        }
+        lock (PendingGate) PendingQueue.Clear();
     }
 
     // Capability gate shared by TerminalSurface and tests. Redirected streams and

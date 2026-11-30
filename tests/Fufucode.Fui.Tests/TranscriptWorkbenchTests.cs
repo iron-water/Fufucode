@@ -65,7 +65,7 @@ internal static class TranscriptWorkbenchTests
         ]);
         var ui = new TuiController(session, CancellationToken.None, clipboard: new FakeClipboard());
         Type(ui, "/outline");
-        Key(ui, ConsoleKey.Enter);
+        Key(ui, ConsoleKey.Enter, ctrl: true);
         await WaitAsync(ui, () => ui.View().Overlay?.Kind == FuiOverlayKind.Outline, "outline opens");
         Eq(true, ui.View().Overlay!.Items.Any(item => item.Label.Contains("错误 · UNIQUE-ERROR", StringComparison.Ordinal)),
             "outline includes errors");
@@ -85,7 +85,7 @@ internal static class TranscriptWorkbenchTests
         Eq(true, ui.View().Lines[1].Text.Contains("UNIQUE-OUTLINE", StringComparison.Ordinal), "outline target text is correct");
 
         Type(ui, "/transcript");
-        Key(ui, ConsoleKey.Enter);
+        Key(ui, ConsoleKey.Enter, ctrl: true);
         await WaitAsync(ui, () => ui.View().Overlay?.Kind == FuiOverlayKind.Transcript, "transcript opens asynchronously");
         Eq("对话 · 全部", ui.View().Overlay!.Title, "initial transcript filter");
         Key(ui, ConsoleKey.Tab);
@@ -98,7 +98,7 @@ internal static class TranscriptWorkbenchTests
         Eq(1, ui.TakeScrollTarget(), "filtered transcript search resolves the assistant row");
 
         Type(ui, "/transcript");
-        Key(ui, ConsoleKey.Enter);
+        Key(ui, ConsoleKey.Enter, ctrl: true);
         await WaitAsync(ui, () => ui.View().Overlay?.Kind == FuiOverlayKind.Transcript, "transcript reopens");
         Eq("对话 · 助手", ui.View().Overlay!.Title, "last valid filter remains active across reopen");
         Key(ui, ConsoleKey.Tab, shift: true);
@@ -125,7 +125,7 @@ internal static class TranscriptWorkbenchTests
         var ui = new TuiController(session, CancellationToken.None, clipboard: clipboard);
 
         Type(ui, "/copy");
-        Key(ui, ConsoleKey.Enter);
+        Key(ui, ConsoleKey.Enter, ctrl: true);
         await WaitAsync(ui, () => ui.View().Overlay?.Kind == FuiOverlayKind.Copy, "copy picker opens");
         Type(ui, "当前代码块");
         Key(ui, ConsoleKey.Enter);
@@ -136,7 +136,7 @@ internal static class TranscriptWorkbenchTests
 
         clipboard.Fail = "剪贴板被占用";
         Type(ui, "/copy");
-        Key(ui, ConsoleKey.Enter);
+        Key(ui, ConsoleKey.Enter, ctrl: true);
         await WaitAsync(ui, () => ui.View().Overlay?.Kind == FuiOverlayKind.Copy, "copy reopens");
         Type(ui, "USER-COPY");
         Key(ui, ConsoleKey.Enter);
@@ -144,7 +144,7 @@ internal static class TranscriptWorkbenchTests
             "copy failure explains the platform error");
 
         Type(ui, "/info");
-        Key(ui, ConsoleKey.Enter);
+        Key(ui, ConsoleKey.Enter, ctrl: true);
         await WaitAsync(ui, () => ui.View().Lines.Any(line => line.Text.Contains("session-copy", StringComparison.Ordinal)), "info reports real facts");
         var info = ui.View().Lines.Last(line => line.Text.Contains("session-copy", StringComparison.Ordinal)).Text;
         Eq(true, info.Contains("模型  model-copy", StringComparison.Ordinal) &&
@@ -160,21 +160,21 @@ internal static class TranscriptWorkbenchTests
         var session = new TestSession([new("user", "previous")]) { RetryError = "当前回合仍在运行；历史未修改。" };
         var ui = new TuiController(session, CancellationToken.None, clipboard: new FakeClipboard());
         Type(ui, "/retry");
-        Key(ui, ConsoleKey.Enter);
+        Key(ui, ConsoleKey.Enter, ctrl: true);
         await WaitAsync(ui, () => ui.View().Lines.Any(line => line.Text.Contains("当前回合仍在运行", StringComparison.Ordinal)), "running retry refusal");
         Eq(1, session.RetryCalls, "retry interface was consulted");
         Eq(0, session.Sent.Count, "refused retry does not issue a send");
 
         session.RetryError = null;
         Type(ui, "/retry");
-        Key(ui, ConsoleKey.Enter);
+        Key(ui, ConsoleKey.Enter, ctrl: true);
         await WaitAsync(ui, () => ui.View().Lines.Any(line => line.Text.Contains("已重发上一条用户消息", StringComparison.Ordinal)), "retry can start");
         Eq(2, session.RetryCalls, "retry retried once");
 
         var noHistory = new TestSession([]) { RetryError = "当前分支没有可重发的用户文本消息，历史未修改。" };
         var noHistoryUi = new TuiController(noHistory, CancellationToken.None, clipboard: new FakeClipboard());
         Type(noHistoryUi, "/retry");
-        Key(noHistoryUi, ConsoleKey.Enter);
+        Key(noHistoryUi, ConsoleKey.Enter, ctrl: true);
         await WaitAsync(noHistoryUi, () => noHistoryUi.View().Lines.Any(line => line.Text.Contains("没有可重发", StringComparison.Ordinal)),
             "empty history refusal");
         Eq(0, noHistory.Sent.Count, "empty-history retry leaves session unchanged");
@@ -182,7 +182,7 @@ internal static class TranscriptWorkbenchTests
         var noInspector = new InspectorlessSession();
         var noInspectorUi = new TuiController(noInspector, CancellationToken.None, clipboard: new FakeClipboard());
         Type(noInspectorUi, "/retry");
-        Key(noInspectorUi, ConsoleKey.Enter);
+        Key(noInspectorUi, ConsoleKey.Enter, ctrl: true);
         Eq(true, noInspectorUi.View().Lines.Any(line => line.Text.Contains("没有可证明的重试接口", StringComparison.Ordinal)),
             "session without a retry contract refuses locally");
         Eq(0, noInspector.Sent.Count, "missing retry interface leaves session unchanged");
@@ -203,7 +203,7 @@ internal static class TranscriptWorkbenchTests
         var largeSession = new TestSession(lines);
         var largeUi = new TuiController(largeSession, CancellationToken.None, clipboard: new FakeClipboard());
         Type(largeUi, "/transcript");
-        Key(largeUi, ConsoleKey.Enter);
+        Key(largeUi, ConsoleKey.Enter, ctrl: true);
         largeSession.Emit(new TuiEvent.Message("while-opening", "assistant", "EVENT-WHILE-OPENING"));
         largeUi.Update();
         Eq(true, largeUi.View().Lines.Any(line => line.Text == "EVENT-WHILE-OPENING"),

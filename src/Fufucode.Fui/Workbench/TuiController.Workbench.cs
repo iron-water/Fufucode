@@ -19,7 +19,32 @@ internal sealed partial class TuiController
     private string? _pendingLargePasteToken;
     private bool _expandTools = settings?.Current.ExpandTools ?? false;
     private bool _detailedTools = string.Equals(settings?.Current.ToolDetail, "detailed", StringComparison.Ordinal);
+    private readonly Dictionary<int, string> _toolOverrides = [];
     private bool _showThinking = settings?.Current.ShowThinking ?? true;
+
+    private void ToggleSingleToolCard(int blockIndex, int screenRow)
+    {
+        var current = _toolOverrides.TryGetValue(blockIndex, out var over)
+            ? over
+            : _detailedTools ? "detailed" : _expandTools ? "compact" : "collapsed";
+        var next = current switch
+        {
+            "collapsed" => "compact",
+            "compact" => "detailed",
+            _ => "collapsed"
+        };
+        var globalState = _detailedTools ? "detailed" : _expandTools ? "compact" : "collapsed";
+        if (next == globalState) _toolOverrides.Remove(blockIndex);
+        else _toolOverrides[blockIndex] = next;
+        RequestScrollAnchor(screenRow);
+        _status = next switch
+        {
+            "compact" => "工具卡片：紧凑展开（单项）",
+            "detailed" => "工具卡片：详细展开（单项）",
+            _ => "工具卡片：已折叠（单项）"
+        };
+        Dirty = true;
+    }
     private int? _scrollTarget;
     private Task? _release;
     private (FuiCommand Command, string Argument)? _deferred;
@@ -49,10 +74,20 @@ internal sealed partial class TuiController
         }
     }
 
+    private long _imageGeneration;
+    private volatile bool _remoteImageDirty;
+
     private ResolvedImage? ResolveProjectImage(string reference)
     {
+        if (string.IsNullOrWhiteSpace(reference)) return null;
+        if (MarkdownImages.IsRemoteUrl(reference))
+            return RemoteImageCache.TryGetOrFetch(reference, () =>
+            {
+                Interlocked.Increment(ref _imageGeneration);
+                _remoteImageDirty = true;
+            });
         if (string.IsNullOrWhiteSpace(_active.Project)) return null;
-        try { return Files().TryReadAllowedImage(reference); }
+        try { return Files().TryReadDisplayImage(reference); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { return null; }
     }
 
@@ -194,13 +229,15 @@ internal sealed partial class TuiController
             _drafts[prior.Id] = (_composer.ExportDraft(), [.. _attachments]);
         _active = next;
         ClosePicker(); _composer.Clear(); _attachments.Clear(); _lines.Clear(); _indices.Clear(); _deltas.Clear();
-        _lineSources.Clear();
+        _lineSources.Clear(); _toolOverrides.Clear();
         ResetAgentActivity();
         if (_drafts.Remove(next.Id, out var saved)) { _composer.ImportDraft(saved.Draft); _attachments.AddRange(saved.Files); }
         _files = null; _lines.AddRange(next.History);
         _lineSources.AddRange(HistorySources(next));
         _scroll = 0; _unseenLines = 0; _scrollTarget = null; _busy = false; _status = "就绪"; _transcriptGeneration++;
-        _sidePanelScroll = 0; _sidebarChangesReport = null;
+        _sidePanelScroll = 0; _rightPanelScroll = 0; _sidebarChangesReport = null;
+        _queuedEntries.Clear(); _backgroundCommands.Clear(); _transcriptSelection = null;
+        _selectingTranscript = false; _liveThinkingLine = null; _liveWorkingLabel = null;
         _release = Invoke(() => prior.DisposeAsync().AsTask());
     }
 
@@ -256,7 +293,7 @@ internal sealed partial class TuiController
         var browsing = command.Picker && argument.Length == 0 && command.Id != "fork";
         if (browsing || _release is null || _job is not null || _busy || _send is not null || _stop is not null || _reply is not null)
             return false;
-        if (command.Id is not ("new" or "resume" or "tree" or "fork" or "rename" or "export" or "model" or "thinking"))
+        if (command.Id is not ("new" or "resume" or "tree" or "fork" or "rename" or "export" or "model" or "thinking" or "compact"))
             return false;
         _deferred = (command, argument);
         _status = "等待切换完成";
@@ -272,7 +309,7 @@ internal sealed partial class TuiController
         if (c.Kind == CommandKind.Session && _active is not IFuiWorkbenchSession) { Error("当前会话未提供此操作。"); return false; }
         if (c.Id == "steer" && !_busy) { Error("仅能向运行中的回合插话。"); return false; }
         var browsing = c.Picker && argument.Length == 0 && c.Id != "fork";
-        if (!browsing && c.Id is ("new" or "resume" or "tree" or "fork" or "rename" or "export" or "model" or "thinking"))
+        if (!browsing && c.Id is ("new" or "resume" or "tree" or "fork" or "rename" or "export" or "model" or "thinking" or "compact"))
         {
             Observe(ref _release, () => { });
             if (_busy || _send is not null || _stop is not null || _reply is not null || _release is not null)
@@ -335,7 +372,14 @@ internal sealed partial class TuiController
             case "help": Info(FuiCommands.HelpFor(_settings)); break;
             case "panel": RunPanelCommand(argument); break;
             case "settings": OpenSettings(argument); break;
-            case "theme": OpenTheme(); break;
+            case "theme":
+                if (argument.Length > 0 && FuiSettingCatalog.ThemeValues.Contains(argument.ToLowerInvariant(), StringComparer.Ordinal))
+                    SetSetting("theme", argument.ToLowerInvariant(), announce: true);
+                else if (argument.Length > 0)
+                    Error($"未知主题：{argument}。可选：auto、dark、light、mono。");
+                else
+                    OpenTheme();
+                break;
             case "terminal": OpenTerminalPanel(); break;
             case "doctor": Doctor(); break;
             case "keys": OpenKeys(); break;
@@ -347,12 +391,25 @@ internal sealed partial class TuiController
             case "extensions": Extensions(); break;
             case "mcp": Mcp(); break;
             case "tools": ToggleSetting("expand-tools"); break;
+            case "expand":
+                _toolOverrides.Clear();
+                SetSetting("expand-tools", "detailed", announce: true, preserveScroll: true);
+                break;
+            case "collapse":
+                _toolOverrides.Clear();
+                SetSetting("expand-tools", "collapsed", announce: true, preserveScroll: true);
+                break;
             case "thoughts": ToggleSetting("show-thinking"); break;
             case "vim": ToggleSetting("vim-mode"); break;
             case "agents": Agents(); break;
             case "jobs": Jobs(); break;
+            case "bg":
+                if (_backgroundCommands.Count == 0) Info("当前没有后台运行中的命令。");
+                else Info("后台运行中的命令\n" + string.Join('\n', _backgroundCommands.Select(bg =>
+                    $"  ▸ $ {bg.Command} ({(DateTimeOffset.UtcNow - bg.StartedAt).TotalSeconds:0.0}s)")));
+                break;
             case "plan": Plan(c.Id); break;
-            case "todo": Plan(c.Id); break;
+            case "todo": HandleTodoCommand(argument); break;
             case "stats": Stats(); break;
             case "changes": Changes(argument); break;
             case "review": Review(); break;
@@ -505,27 +562,87 @@ internal sealed partial class TuiController
         AppendLine("user", rawText);
         _scroll = 0;
         var workingDir = _active.Project;
+        lock (_shellDockGate)
+        {
+            _shellDockCommand = shellCommand;
+            _shellDockStartedAt = DateTimeOffset.UtcNow;
+            _shellDockIncludeInContext = includeInContext;
+            _shellDockLines.Clear();
+            _shellDockDirty = true;
+        }
         Begin("shell", async ct =>
         {
-            var shell = await ComposerInputExtractor.ExecuteShellAsync(workingDir, shellCommand, includeInContext, ct);
-            var injected = false;
-            if (shell.IncludeInContext && _active is IFuiContextNoteSession contextSession)
+            try
             {
-                var note = new StringBuilder();
-                note.Append("<shell_output command=\"").Append(shell.Command).Append("\" exit_code=\"")
-                    .Append(shell.ExitCode).Append('"');
-                if (shell.TimedOut) note.Append(" timed_out=\"true\"");
-                note.Append(">\n").Append(string.IsNullOrEmpty(shell.Output) ? "(无输出)" : shell.Output).Append("\n</shell_output>");
-                contextSession.AddContextNote(note.ToString());
-                injected = true;
+                var shell = await ComposerInputExtractor.ExecuteShellStreamingAsync(
+                    workingDir, shellCommand, includeInContext, line =>
+                    {
+                        lock (_shellDockGate)
+                        {
+                            _shellDockLines.Add(line);
+                            if (_shellDockLines.Count > 12) _shellDockLines.RemoveAt(0);
+                            _shellDockDirty = true;
+                        }
+                    }, ct);
+                var injected = false;
+                if (shell.IncludeInContext && _active is IFuiContextNoteSession contextSession)
+                {
+                    var note = new StringBuilder();
+                    note.Append("<shell_output command=\"").Append(shell.Command).Append("\" exit_code=\"")
+                        .Append(shell.ExitCode).Append('"');
+                    if (shell.TimedOut) note.Append(" timed_out=\"true\"");
+                    note.Append(">\n").Append(string.IsNullOrEmpty(shell.Output) ? "(无输出)" : shell.Output).Append("\n</shell_output>");
+                    contextSession.AddContextNote(note.ToString());
+                    injected = true;
+                }
+                var mode = !shell.IncludeInContext ? "仅本地输出"
+                    : injected ? "已加入模型上下文"
+                    : "仅本地输出（当前会话不支持上下文注入）";
+                var state = shell.TimedOut ? "超时" : $"退出码 {shell.ExitCode}";
+                var body = string.IsNullOrEmpty(shell.Output) ? "(无输出)" : shell.Output;
+                return new Result(Action: new(Notice: $"$ {shell.Command} [{state} · {mode}]\n{body}"));
             }
-            var mode = !shell.IncludeInContext ? "仅本地输出"
-                : injected ? "已加入模型上下文"
-                : "仅本地输出（当前会话不支持上下文注入）";
-            var state = shell.TimedOut ? "超时" : $"退出码 {shell.ExitCode}";
-            var body = string.IsNullOrEmpty(shell.Output) ? "(无输出)" : shell.Output;
-            return new Result(Action: new(Notice: $"$ {shell.Command} [{state} · {mode}]\n{body}"));
+            finally
+            {
+                lock (_shellDockGate)
+                {
+                    _shellDockCommand = null;
+                    _shellDockLines.Clear();
+                    _shellDockDirty = true;
+                }
+            }
         }, cancellable: true);
+    }
+
+    private void HandleTodoCommand(string argument)
+    {
+        var arg = argument.Trim().ToLowerInvariant();
+        if (arg.Length == 0)
+        {
+            Plan("todo");
+            return;
+        }
+        switch (arg)
+        {
+            case "expand" or "expanded":
+                _planDockMode = "expanded";
+                _status = "待办底栏：已展开";
+                Dirty = true;
+                break;
+            case "collapse" or "compact" or "show":
+                _planDockMode = "compact";
+                _status = "待办底栏：紧凑显示";
+                Dirty = true;
+                break;
+            case "hide" or "off":
+                _planDockMode = "hide";
+                _status = "待办底栏：已隐藏";
+                Dirty = true;
+                break;
+            default:
+                Error($"未知 /todo 参数：{argument}。可选：expand、collapse、hide、show。");
+                break;
+        }
     }
 
     private void TryDequeueLastBusyPrompt()

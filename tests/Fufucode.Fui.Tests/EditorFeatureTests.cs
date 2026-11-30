@@ -344,7 +344,7 @@ internal static class EditorFeatureTests
             var command = new TuiController(new Session(root), CancellationToken.None, Path.Combine(root, ".data"),
                 FuiSettingsStore.Load(Path.Combine(root, ".data")));
             Type(command, "/vim");
-            Key(command, ConsoleKey.Enter);
+            Key(command, ConsoleKey.Enter, ctrl: true);
             Eq("INSERT", command.View().EditorMode, "/vim persistently enables Vim mode");
             Eq(true, FuiSettingsStore.Load(Path.Combine(root, ".data")).Current.VimMode,
                 "/vim writes the Vim mode setting to disk");
@@ -354,7 +354,7 @@ internal static class EditorFeatureTests
             var off = new TuiController(offSession, CancellationToken.None, Path.Combine(root, ".data"), store);
             Type(off, ":smile:");
             Eq(null, off.View().Overlay, "emoji completion can be disabled");
-            Key(off, ConsoleKey.Enter);
+            Key(off, ConsoleKey.Enter, ctrl: true);
             Eq(":smile:", offSession.Sent.Single(), "disabled emoji completion preserves literal shortcode");
         }
         finally { Directory.Delete(root, recursive: true); }

@@ -14,7 +14,7 @@ internal static partial class WorkbenchFlowTests
 
         void Key(ConsoleKey key, bool ctrl = false) => ui.Key(new('\0', key, false, false, ctrl), 12, 25);
         void Type(string text) { foreach (var c in text) ui.Key(new(c, 0, false, false, false), 12, 25); }
-        void Command(string text) { Type("/" + text); Key(ConsoleKey.Enter); }
+        void Command(string text) { Type("/" + text); Key(ConsoleKey.Enter, ctrl: true); }
         void Paint() => ui.Painted(25, canApprove: ui.View().Approval is not null);
         void Arrive(string id) { session.Emit(new TuiEvent.Approval(id, "tool " + id)); ui.Update(); Paint(); }
         void Close(string id) { session.Emit(new TuiEvent.ApprovalClosed(id)); ui.Update(); Paint(); }
@@ -77,22 +77,22 @@ internal static partial class WorkbenchFlowTests
             Key(ConsoleKey.C, true);
             Command("attach src/hello world.cs");
             await Until(v => v.Status == "就绪 · 附件 1");
-            Type("review"); Key(ConsoleKey.Enter);
+            Type("review"); Key(ConsoleKey.Enter, ctrl: true);
             // Both the edit and the later approval precede the next event-loop commit point.
             Type(" changed");
             await Until(v => v.Status == "就绪 · 附件 1");
             Check(ui.View().Draft == "review changed" && session.Sent.Count == 0, "editing during file preflight keeps the new draft and cancels sending");
-            Key(ConsoleKey.Enter);
+            Key(ConsoleKey.Enter, ctrl: true);
             Arrive("files");
             Close("files");
             await Until(v => v.Status == "就绪 · 附件 1");
             Check(ui.View().Draft == "review changed" && session.Sent.Count == 0, "preempted file preflight never dispatches or consumes the attachments");
             session.RejectSend = true;
-            Key(ConsoleKey.Enter);
+            Key(ConsoleKey.Enter, ctrl: true);
             await Until(v => v.Status == "发送失败 · 附件 1");
             Check(ui.View().Draft == "review changed" && session.Sent.Count == 0, "a rejected submission preserves both text and selected files");
             session.RejectSend = false;
-            Key(ConsoleKey.Enter);
+            Key(ConsoleKey.Enter, ctrl: true);
             await Until(v => v.Draft.Length == 0 && !v.Busy);
             Check(session.Sent.Single().StartsWith("review changed\n\n[项目文件：src/hello world.cs]", StringComparison.Ordinal),
                 "explicit resubmission sends the preserved context exactly once");

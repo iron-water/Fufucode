@@ -54,6 +54,8 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
         _approvals.Decided += OnDecision;
         _ui.ExtensionUiRequestReceived += OnNativeRequest;
         session.Chat.Event += OnSessionEvent;
+        if (session.Chat is NativeCSharpChatSession nativeChat)
+            nativeChat.BackgroundCommandsChanged += OnBackgroundCommandsChanged;
         foreach (var (id, reason) in project.Plugins.LoadErrors)
             _events.Writer.TryWrite(new TuiEvent.Message("plugin:" + id, "info", $"插件 {id}：{reason}"));
         if (session.Coordinator.Snapshot.LastResult == TaskResult.Interrupted)
@@ -352,6 +354,13 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
                 _events.Writer.TryWrite(new TuiEvent.ApprovalClosed(decision.ApprovalId));
     }
 
+    private void OnBackgroundCommandsChanged(
+        IReadOnlyList<NativeCSharpChatSession.BackgroundCommandInfo> commands, string? notice)
+    {
+        var projected = commands.Select(item => new FuiBackgroundCommand(item.Id, item.Command, item.StartedAt)).ToArray();
+        _events.Writer.TryWrite(new TuiEvent.BackgroundCommandsUpdated(projected, notice));
+    }
+
     private void OnSessionEvent(object? sender, SessionEvent ev)
     {
         if (ev is SessionEvent.TurnSettled or SessionEvent.ActivityChanged or SessionEvent.QueueChanged)
@@ -431,6 +440,8 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
             finally
             {
                 _session.Chat.Event -= OnSessionEvent;
+                if (_session.Chat is NativeCSharpChatSession nativeChat)
+                    nativeChat.BackgroundCommandsChanged -= OnBackgroundCommandsChanged;
                 _ui.ExtensionUiRequestReceived -= OnNativeRequest;
                 _approvals.Requested -= OnApproval;
                 _approvals.Decided -= OnDecision;

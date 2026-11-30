@@ -10,9 +10,9 @@ internal static class FuiCommands
     public static readonly FuiCommand[] All =
     [
         new("commands", "命令面板", "导航"), new("help", "按键与命令", "导航"),
-        new("panel", "左侧栏面板", "导航", Argument: "[toggle|focus|zoom|名称]"),
+        new("panel", "左右侧栏面板", "导航", Argument: "[l|r] [toggle|focus|zoom|timeline|名称]"),
         new("settings", "设置中心", "设置", Argument: "[关键词]"),
-        new("theme", "主题", "设置"), new("terminal", "终端能力", "设置"),
+        new("theme", "主题", "设置", Argument: "[auto|dark|light|mono]"), new("terminal", "终端能力", "设置"),
         new("doctor", "诊断", "设置"), new("keys", "按键绑定", "设置"),
         new("new", "新建会话", "会话", CommandKind.Session),
         new("resume", "恢复项目会话", "会话", CommandKind.Session, "[ID]", Picker: true),
@@ -20,6 +20,7 @@ internal static class FuiCommands
         new("fork", "从历史消息分叉", "会话", CommandKind.Session, "[节点]", Picker: true),
         new("rename", "重命名当前会话", "会话", CommandKind.Session, "<名称>", NeedsText: true),
         new("title-model", "设置会话命名模型", "会话", Argument: "[模型 ID|default]", Picker: true),
+        new("compact", "压缩会话上下文", "会话", CommandKind.Session, "[force]"),
         new("export", "导出 Markdown", "会话", CommandKind.Session, "[文件]"), new("session", "当前会话", "会话"),
         new("info", "会话详情", "会话"),
         new("model", "切换模型", "模型", CommandKind.Session, "[模型 ID]", Picker: true),
@@ -36,7 +37,8 @@ internal static class FuiCommands
         new("retry", "重发上一条用户消息", "回合"),
         new("agents", "子代理活动", "回合", Picker: true),
         new("jobs", "后台作业", "回合"),
-        new("plan", "计划面板", "工作流"), new("todo", "待办清单", "工作流"),
+        new("bg", "后台运行中的命令", "回合"),
+        new("plan", "计划面板", "工作流"), new("todo", "待办清单与底栏控制", "工作流", Argument: "[expand|collapse|hide|show]"),
         new("stats", "会话统计", "工作流"), new("changes", "Git 变更浏览", "工作流"),
         new("review", "审查工作区变更", "工作流"),
         new("attach", "附加项目文件", "项目", CommandKind.Files, "[路径]", Picker: true),
@@ -52,11 +54,26 @@ internal static class FuiCommands
         new("vim", "Vim 模式", "编辑"),
         new("history", "找回本次输入", "编辑", Argument: "[关键词]", Picker: true),
         new("tools", "切换工具卡片显示", "阅读"), new("thoughts", "隐藏或显示思考", "阅读"),
+        new("expand", "展开全部工具卡片", "阅读"), new("collapse", "折叠全部工具卡片", "阅读"),
         new("quit", "退出 FUI", "导航")
     ];
     private static readonly Dictionary<string, FuiCommand> Index = All.ToDictionary(c => c.Id, StringComparer.OrdinalIgnoreCase);
-    public static FuiCommand? Get(string id) =>
-        Index.GetValueOrDefault(id.Equals("paste", StringComparison.OrdinalIgnoreCase) ? "paste-image" : id);
+    private static readonly Dictionary<string, string> Aliases = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["paste"] = "paste-image",
+        ["clear"] = "new",
+        ["effort"] = "thinking",
+        ["hotkeys"] = "keys",
+        ["exit"] = "quit",
+        ["q"] = "quit"
+    };
+
+    public static FuiCommand? Get(string id)
+    {
+        if (Aliases.TryGetValue(id, out var canonical)) id = canonical;
+        return Index.GetValueOrDefault(id);
+    }
+
     public static FuiChoice Choice(FuiCommand c) => new(c.Id, "/" + c.Id, c.Label + " · " + c.Group);
     public static string Help => HelpFor(FuiSettings.Default);
     public static string HelpFor(FuiSettings settings) =>

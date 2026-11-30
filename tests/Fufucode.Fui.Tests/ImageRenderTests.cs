@@ -318,19 +318,21 @@ internal static class ImageRenderTests
                 "rich image rows preserve link/OSC8 spans");
             Check(withSixel.Rows.Any(r => r.Spans?.Any(s => s.Ink == Ink.SyntaxKeyword) == true),
                 "rich image rows preserve syntax-highlight spans");
-            Check(withSixel.Rows.Any(r => r.Text.Contains("flowchart LR", StringComparison.Ordinal)),
-                "rich image rows preserve Mermaid projection");
+            Check(withSixel.Rows.Any(r => r.Text.Contains('┌') && r.Text.Contains('┐')),
+                "rich image rows preserve 2D Mermaid projection");
             var richOnly = layout.Arrange(view with { Lines = [lines[1]] }, 90, 80, cell);
             Check(richOnly.Rows.Any(r => r.Text.Contains("name", StringComparison.Ordinal) &&
                                          r.Text.Contains("value", StringComparison.Ordinal)),
                 "rich image rows preserve Markdown table projection");
 
-            // SIXEL-off terminal: collapses data URI without leaking base64, emits zero SIXEL strips
+            // SIXEL-off terminal: uses TrueColor half-block fallback (▀) with zero SIXEL escapes and zero base64 leak
             var noSixel = layout.Arrange(view, 90, 48, cell: null);
-            Check(noSixel.Rows.All(r => r.Images is null), "SIXEL-off produces zero SIXEL strips");
-            Check(noSixel.Rows.All(r => !r.Text.Contains(pngB64, StringComparison.Ordinal)) &&
-                  noSixel.Rows.Any(r => r.Text.Contains("[图片：dot (image/png)]", StringComparison.Ordinal)),
-                "SIXEL-off collapses data URI into clean placeholder");
+            Check(noSixel.Rows.All(r => r.Images is null || r.Images.All(img => !img.Sixel.Contains("\x1bP", StringComparison.Ordinal))),
+                "SIXEL-off emits zero SIXEL protocol escapes");
+            Check(noSixel.Rows.Any(r => r.Images is { Count: > 0 } && r.Images.Any(img => img.Sixel.Contains('▀'))),
+                "SIXEL-off renders images via TrueColor half-block fallback");
+            Check(noSixel.Rows.All(r => !r.Text.Contains(pngB64, StringComparison.Ordinal)),
+                "SIXEL-off never leaks raw base64 data URI");
 
             // Collapsed tool hides tool image; expanded shows it
             var collapsedTool = layout.Arrange(view with { ExpandTools = false, Lines = [lines[2]] }, 90, 20, cell);
@@ -383,7 +385,7 @@ internal static class ImageRenderTests
 
                 // /context displays attached image thumbnail
                 foreach (var ch in "/context") controller.Key(new(ch, 0, false, false, false), 20, 0);
-                controller.Key(new('\r', ConsoleKey.Enter, false, false, false), 20, 0);
+                controller.Key(new('\r', ConsoleKey.Enter, false, false, true), 20, 0);
                 await UntilAsync(controller, v => v.Overlay is { Kind: FuiOverlayKind.Context });
                 Check(controller.View().Overlay!.Items.Any(item => item.Value.StartsWith(FuiContextWorkbench.AttachmentPrefix, StringComparison.Ordinal)),
                     "/context viewer lists the clipboard attachment");
@@ -402,7 +404,7 @@ internal static class ImageRenderTests
                 Check(controller.View().Lines.Last().Images is { Count: 1 }, "/context renders attached clipboard image thumbnail");
 
                 // Submit pure clipboard image turn
-                controller.Key(new('\r', ConsoleKey.Enter, false, false, false), 20, 0);
+                controller.Key(new('\r', ConsoleKey.Enter, false, false, true), 20, 0);
                 await UntilAsync(controller, _ => fakeSession.SentImages.Count == 1);
                 Check(fakeSession.SentImages[0].MimeType == "image/png" &&
                       Convert.FromBase64String(fakeSession.SentImages[0].Data).SequenceEqual(pngBytes),

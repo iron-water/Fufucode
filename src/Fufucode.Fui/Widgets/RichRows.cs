@@ -21,6 +21,11 @@ internal sealed class RichRows
         text.Contains(@"\[", StringComparison.Ordinal) || ((text.Contains("```", StringComparison.Ordinal) || text.Contains("~~~", StringComparison.Ordinal)) &&
         (text.Contains("math", StringComparison.OrdinalIgnoreCase) || text.Contains("latex", StringComparison.OrdinalIgnoreCase)));
 
+    internal static bool MayContainMermaid(string text) =>
+        text.Contains("```mermaid", StringComparison.OrdinalIgnoreCase) ||
+        text.Contains("~~~mermaid", StringComparison.OrdinalIgnoreCase) ||
+        text.Contains("mermaid:", StringComparison.OrdinalIgnoreCase);
+
     internal void Project(string rawText, int width, ImageCells? cell, bool allowMarkdown, bool allowMath,
         Func<string, ResolvedImage?>? resolveImage, IReadOnlyList<TuiImage>? attached = null, Ink baseInk = Ink.Plain)
     {
@@ -108,7 +113,7 @@ internal sealed class RichRows
             var effectiveInk = ink == Ink.Plain ? baseInk : ink;
             if (allowMarkdown)
             {
-                if (MarkdownLines.TryQuote(line, out var quote)) { effectiveLine = quote; effectiveInk = Ink.Quiet; }
+                if (MarkdownLines.TryQuote(line, out var quote)) { effectiveLine = quote; effectiveInk = Ink.Quote; }
                 else if (MarkdownLines.TryList(line, out var list)) { effectiveLine = list; effectiveInk = baseInk; }
             }
 
@@ -121,10 +126,10 @@ internal sealed class RichRows
 
     internal void AppendAttached(IReadOnlyList<TuiImage>? attached, int width, ImageCells? cell)
     {
-        if (cell is not { } pixels || attached is not { Count: > 0 }) return;
+        if (attached is not { Count: > 0 }) return;
         foreach (var item in attached)
         {
-            var raster = GetAttachedImage(item, width, pixels);
+            var raster = GetAttachedImage(item, width, cell);
             if (raster is not null) AddImageRows(raster);
             else _rows.Add(new(TerminalText.Clip($"[图片不可读：{item.Label}]", width), Ink.Quiet));
         }
@@ -145,7 +150,7 @@ internal sealed class RichRows
         if (allowMath && cell is { } pixels && MarkdownInline.HasMathOutsideCode(line))
             InlineMath(line, ink, width, pixels);
         else if (inline.Spans is { Count: > 0 })
-            AddStyledWrapped(inline.Spans, ink, width);
+            AddStyledWrapped(ink == Ink.Quote ? MarkdownLines.HighlightQuoteRails(inline.Spans) : inline.Spans, ink, width);
         else
             AddInline(inline.Text, ink, width);
     }
@@ -154,39 +159,51 @@ internal sealed class RichRows
         bool allowMarkdown, bool allowMath, Func<string, ResolvedImage?>? resolveImage)
     {
         var textBuilder = new StringBuilder(line.Length);
+        var literalFallbacks = new List<string>();
         var blocks = new List<ImageRaster>();
         var copied = 0;
 
         foreach (var item in refs)
         {
             textBuilder.Append(line, copied, item.Start - copied);
-            ImageRaster? raster = null;
-            if (cell is { } pixels)
-                raster = GetEmbeddedImage(item.Target, width, pixels, resolveImage);
+            var raster = GetEmbeddedImage(item.Target, width, cell, resolveImage, out var loading);
 
-            if (raster is not null)
+            if (item.KeepText)
+            {
+                textBuilder.Append(line, item.Start, item.Length);
+                if (raster is not null) blocks.Add(raster);
+                else if (loading) literalFallbacks.Add($"[图片加载中：{item.Target}]");
+            }
+            else if (raster is not null)
             {
                 blocks.Add(raster);
             }
+            else if (loading)
+            {
+                literalFallbacks.Add($"[图片加载中：{item.Target}]");
+            }
             else
             {
-                textBuilder.Append(MarkdownImages.FormatFallback(item));
+                literalFallbacks.Add(MarkdownImages.FormatFallback(item));
             }
             copied = item.Start + item.Length;
         }
         textBuilder.Append(line, copied, line.Length - copied);
 
         var remaining = MarkdownImages.CollapseIncompleteDataUri(textBuilder.ToString());
-        if (blocks.Count == 0 || !string.IsNullOrWhiteSpace(remaining))
+        if (!string.IsNullOrWhiteSpace(remaining))
         {
             var inline = allowMarkdown ? MarkdownInline.Format(remaining, ink) : new MarkdownInlineResult(remaining, null);
             if (allowMath && cell is { } pixels && MarkdownInline.HasMathOutsideCode(remaining))
                 InlineMath(remaining, ink, width, pixels);
             else if (inline.Spans is { Count: > 0 })
-                AddStyledWrapped(inline.Spans, ink, width);
+                AddStyledWrapped(ink == Ink.Quote ? MarkdownLines.HighlightQuoteRails(inline.Spans) : inline.Spans, ink, width);
             else
                 AddInline(inline.Text, ink, width);
         }
+        // Emit image fallbacks literally without Markdown emphasis parsing so underscores in file paths survive intact.
+        foreach (var fallback in literalFallbacks)
+            Plain(fallback, Ink.Quiet, width);
         foreach (var raster in blocks) AddImageRows(raster);
     }
 
@@ -199,40 +216,57 @@ internal sealed class RichRows
         }
     }
 
-    private ImageRaster? GetEmbeddedImage(string target, int width, ImageCells cell, Func<string, ResolvedImage?>? resolveImage)
+    private ImageRaster? GetEmbeddedImage(string target, int width, ImageCells? cell,
+        Func<string, ResolvedImage?>? resolveImage, out bool loading)
     {
-        if (_embeddedImages.TryGetValue(target, out var cached)) return cached;
+        loading = false;
+        if (_embeddedImages.TryGetValue(target, out var cached))
+        {
+            if (cached is not null) return cached;
+            if (!MarkdownImages.IsRemoteUrl(target)) return null;
+        }
         if (_embeddedImages.Count >= MaxCachedImages) return null;
 
         ImageRaster? raster = null;
         if (MarkdownImages.IsDataUri(target))
         {
             if (MarkdownImages.TryDecodeDataUri(target, out var mime, out var bytes))
-                raster = ImageRaster.Create(bytes, mime, width, cell, maxRows: 16);
+                raster = RasterizeImage(bytes, mime, width, cell, maxRows: 16);
         }
-        else if (!MarkdownImages.IsRemoteUrl(target) && resolveImage is not null)
+        else if (resolveImage is not null)
         {
             var resolved = resolveImage(target);
             if (resolved is not null)
-                raster = ImageRaster.Create(resolved.Bytes, resolved.MimeType, width, cell, maxRows: 16,
+                raster = RasterizeImage(resolved.Bytes, resolved.MimeType, width, cell, maxRows: 16,
                     predecoded: resolved.MimeType == "image/svg+xml" ? null : resolved.Decoded);
+            else if (MarkdownImages.IsRemoteUrl(target) && RemoteImageCache.IsLoading(target))
+            {
+                loading = true;
+                return null;
+            }
         }
         _embeddedImages[target] = raster;
         return raster;
     }
 
-    private ImageRaster? GetAttachedImage(TuiImage item, int width, ImageCells cell)
+    private ImageRaster? GetAttachedImage(TuiImage item, int width, ImageCells? cell)
     {
         if (_attachedImages.TryGetValue(item, out var cached)) return cached;
         if (_attachedImages.Count >= MaxCachedImages) return null;
 
         var bytes = item.Bytes ?? item.LoadBytes?.Invoke();
         var raster = bytes is { Length: > 0 }
-            ? ImageRaster.Create(bytes, item.MimeType, width, cell, item.MaxRows)
+            ? RasterizeImage(bytes, item.MimeType, width, cell, item.MaxRows)
             : null;
         _attachedImages[item] = raster;
         return raster;
     }
+
+    private static ImageRaster? RasterizeImage(ReadOnlySpan<byte> bytes, string? mime, int width, ImageCells? cell,
+        int maxRows, DecodedImage? predecoded = null) =>
+        cell is { } pixels
+            ? ImageRaster.Create(bytes, mime, width, pixels, maxRows, predecoded)
+            : ImageRaster.CreateHalfBlock(bytes, mime, width, Math.Min(maxRows, 14), predecoded: predecoded);
 
     private void RenderMermaid(IReadOnlyList<MarkdownLines.SourceLine> lines, int open, int close, int width)
     {
@@ -245,12 +279,7 @@ internal sealed class RichRows
         if (MermaidDiagram.TryRender(source, width, out var diagram, out var reason))
         {
             foreach (var line in diagram)
-            {
-                var trimmed = line.TrimStart();
-                var ink = trimmed.StartsWith("flowchart", StringComparison.Ordinal) ||
-                    trimmed.StartsWith("graph", StringComparison.Ordinal) ? Ink.Heading : Ink.Assistant;
-                _rows.Add(new(TerminalText.Clip(line, width), ink));
-            }
+                _rows.Add(new(TerminalText.Clip(line, width), Ink.Assistant));
             return;
         }
 
@@ -358,6 +387,15 @@ internal sealed class RichRows
     private void AddInline(string text, Ink ink, int width)
     {
         var formatted = MarkdownInline.Format(text, ink);
+        if (ink == Ink.Quote)
+        {
+            IReadOnlyList<StyledSpan> inputSpans = formatted.Spans is { Count: > 0 } existing
+                ? existing
+                : [new StyledSpan(formatted.Text, Ink.Quote)];
+            var spans = MarkdownLines.HighlightQuoteRails(inputSpans);
+            AddStyledWrapped(spans, Ink.Quote, width);
+            return;
+        }
         if (formatted.Spans is null) Plain(formatted.Text, ink, width);
         else AddStyledWrapped(formatted.Spans, ink, width);
     }

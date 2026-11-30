@@ -27,7 +27,8 @@ internal static class Program
             var session = await FumoTuiSession.OpenAsync(options.Project, layout.Root, options.SessionId, options.Continue, lifetime.Token);
             var controller = new TuiController(session, lifetime.Token, layout.Root, settings: settings,
                 terminal: terminal, terminalState: surface.DiagnosticsState(layout.Root),
-                notification: (current, title, body) => surface.Notify(current, title, body));
+                notification: (current, title, body) => surface.Notify(current, title, body),
+                osc52Copy: surface.WriteOsc52Copy);
             try
             {
                 while (!controller.Exiting)
@@ -42,19 +43,30 @@ internal static class Program
                         else if (key is { } k) controller.Key(k, surface.ViewportRows, surface.MaxScroll, surface.PickerRows);
                         else break;
                     }
+                    controller.TickSmoothScroll(surface.MaxScroll);
                     if (controller.Dirty || controller.NeedsAnimation || surface.SizeChanged)
                     {
-                        surface.Draw(controller.View());
-                        controller.UpdateLayoutMetrics(surface.TerminalColumns, surface.SidebarWidth, surface.SidebarMaxScroll);
+                        var preserveAnchor = controller.TakeScrollAnchorRequest(out var anchorRow);
+                        surface.Draw(controller.View(),
+                            preserveAnchorRow: preserveAnchor ? anchorRow : null,
+                            applyAnchoredScroll: preserveAnchor ? controller.ScrollTo : null);
+                        controller.UpdateLayoutMetrics(surface.TerminalColumns, surface.SidebarWidth, surface.SidebarMaxScroll,
+                            surface.RightSidebarWidth, surface.RightSidebarMaxScroll, surface.LastFrame);
                         if (controller.TakeScrollTarget() is { } target)
                         {
                             controller.ScrollTo(surface.ScrollToLine(target));
                             surface.Draw(controller.View());
-                            controller.UpdateLayoutMetrics(surface.TerminalColumns, surface.SidebarWidth, surface.SidebarMaxScroll);
+                            controller.UpdateLayoutMetrics(surface.TerminalColumns, surface.SidebarWidth, surface.SidebarMaxScroll,
+                                surface.RightSidebarWidth, surface.RightSidebarMaxScroll, surface.LastFrame);
                         }
                         controller.Painted(surface.MaxScroll, surface.CanApprove);
                     }
-                    if (!controller.Exiting) await Task.Delay(30, lifetime.Token);
+                    if (!controller.Exiting && !Console.KeyAvailable)
+                    {
+                        var delayMs = controller.HasSmoothScrollPending ? 8
+                            : controller.NeedsAnimation ? 16 : 24;
+                        await Task.Delay(delayMs, lifetime.Token);
+                    }
                 }
                 return 0;
             }

@@ -180,13 +180,16 @@ internal sealed class FumoEventProjection(ChannelWriter<TuiEvent> writer, int in
                 case SessionEvent.TurnSettled settled:
                     if (settled.Outcome == SessionOutcome.Failed && settled.Summary is { Length: > 0 } reason && reason != _lastError)
                         Notice("error", reason);
-                    var queued = sender is IChatSession chat ? chat.QueuedCount : 0;
-                    writer.TryWrite(new TuiEvent.Status(queued > 0 ? $"运行中 · 排队 {queued}" : settled.Outcome switch
+                    var pending = (sender as IQueuedChatSession)?.PendingQueue;
+                    var queued = pending?.QueuedCount ?? (sender is IChatSession chat ? chat.QueuedCount : 0);
+                    writer.TryWrite(new TuiEvent.Status(queued > 0 ? FormatQueueStatus(pending, queued) : settled.Outcome switch
                     {
                         SessionOutcome.Completed => "已完成", SessionOutcome.Failed => "失败", SessionOutcome.Interrupted => "已中断",
                         SessionOutcome.Truncated => settled.Summary ?? "结果不完整", _ => settled.Summary ?? "结果未知"
                     }, queued > 0));
                     if (queued == 0)
+                    {
+                        writer.TryWrite(new TuiEvent.QueueUpdated([]));
                         writer.TryWrite(new TuiEvent.TurnFinished(settled.Outcome switch
                         {
                             SessionOutcome.Completed => FuiTurnOutcome.Completed,
@@ -194,11 +197,25 @@ internal sealed class FumoEventProjection(ChannelWriter<TuiEvent> writer, int in
                             SessionOutcome.Interrupted => FuiTurnOutcome.Interrupted,
                             _ => FuiTurnOutcome.Other
                         }, settled.Summary));
+                    }
                     break;
-                case SessionEvent.QueueChanged { QueuedCount: > 0 } queue:
-                    writer.TryWrite(new TuiEvent.Status($"运行中 · 排队 {queue.QueuedCount}", true));
+                case SessionEvent.QueueChanged queue:
+                {
+                    var entries = new FuiQueueEntry[queue.QueuedTexts.Count];
+                    for (var i = 0; i < queue.QueuedTexts.Count; i++)
+                    {
+                        var steering = queue.Steering is { } flags && i < flags.Count && flags[i];
+                        entries[i] = new(queue.QueuedTexts[i], steering);
+                    }
+                    writer.TryWrite(new TuiEvent.QueueUpdated(entries));
+                    if (queue.QueuedCount > 0)
+                        writer.TryWrite(new TuiEvent.Status(FormatQueueStatus(queue, queue.QueuedCount), true));
+                    else if (sender is IChatSession activeChat && activeChat.Activity != SessionActivity.Idle)
+                        writer.TryWrite(new TuiEvent.Status("运行中", true));
                     break;
+                }
                 case SessionEvent.QueueCleared queue:
+                    writer.TryWrite(new TuiEvent.QueueUpdated([]));
                     foreach (var text in queue.ClearedTexts) Notice("info", "已取消排队：" + text);
                     break;
                 case SessionEvent.SubagentUpdated subagent:
@@ -206,6 +223,22 @@ internal sealed class FumoEventProjection(ChannelWriter<TuiEvent> writer, int in
                     break;
             }
         }
+    }
+
+    private static string FormatQueueStatus(SessionEvent.QueueChanged? queue, int total)
+    {
+        if (queue?.Steering is not { Count: > 0 } flags)
+            return $"运行中 · 排队 {total}";
+        var steer = 0;
+        for (var i = 0; i < flags.Count && i < total; i++)
+            if (flags[i]) steer++;
+        var follow = Math.Max(0, total - steer);
+        return (steer, follow) switch
+        {
+            (> 0, > 0) => $"运行中 · 插队 {steer} · 排队 {follow}",
+            (> 0, 0) => $"运行中 · 插队 {steer}",
+            _ => $"运行中 · 排队 {follow}"
+        };
     }
 
     private void Row(string message, int index, string kind, string text, bool append = false,

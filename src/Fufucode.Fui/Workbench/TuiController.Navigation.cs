@@ -5,15 +5,33 @@ namespace Fufucode.Fui;
 internal sealed partial class TuiController
 {
     private int _unseenLines;
+    // Left panel state (backwards-compatible with SidePanel* properties)
     private bool _sidePanelOpen = settings?.Current.SidePanelOpen ?? false;
     private bool _sidePanelFocused;
     private bool _sidePanelZoomed;
     private string _sidePanelId = FuiSidePanelCatalog.NormalizeId(settings?.Current.SidePanelId);
     private double _sidePanelRatio = settings?.Current.SidePanelRatio ?? FuiSidePanelCatalog.DefaultRatio;
+    private bool _sidePanelTimeline = settings?.Current.SidePanelTimeline ?? true;
     private int _sidePanelScroll;
+
+    // Right panel state (panel r — dual sidebar support matching Fufucode Desktop)
+    private bool _rightPanelOpen = settings?.Current.RightPanelOpen ?? false;
+    private bool _rightPanelFocused;
+    private bool _rightPanelZoomed;
+    private string _rightPanelId = FuiSidePanelCatalog.NormalizeId(settings?.Current.RightPanelId ?? "plan");
+    private double _rightPanelRatio = settings?.Current.RightPanelRatio ?? FuiSidePanelCatalog.DefaultRightRatio;
+    private bool _rightPanelTimeline = settings?.Current.RightPanelTimeline ?? true;
+    private int _rightPanelScroll;
+
+    // Divider drag state: 0 = none, 1 = left divider, 2 = right divider
+    private int _draggingDivider;
+
     private int _lastTerminalWidth;
     private int _lastSidebarWidth;
     private int _lastSidebarMaxScroll;
+    private int _lastRightSidebarWidth;
+    private int _lastRightSidebarMaxScroll;
+    private TerminalFrame? _lastFrame;
     private Task<ChangeRangeReport>? _sidebarChangesTask;
     private ChangeRangeReport? _sidebarChangesReport;
     private string? _sidebarChangesProject;
@@ -24,14 +42,27 @@ internal sealed partial class TuiController
     internal bool SidePanelOpen => _sidePanelOpen;
     internal bool SidePanelFocused => _sidePanelFocused;
     internal string SidePanelId => _sidePanelId;
+    internal bool SidePanelTimeline => _sidePanelTimeline;
+    internal bool RightPanelOpen => _rightPanelOpen;
+    internal bool RightPanelFocused => _rightPanelFocused;
+    internal string RightPanelId => _rightPanelId;
+    internal bool RightPanelTimeline => _rightPanelTimeline;
+    internal double SidePanelRatio => _sidePanelRatio;
+    internal double RightPanelRatio => _rightPanelRatio;
 
-    internal void UpdateLayoutMetrics(int terminalWidth, int sidebarWidth, int sidebarMaxScroll)
+    internal void UpdateLayoutMetrics(int terminalWidth, int sidebarWidth, int sidebarMaxScroll,
+        int rightSidebarWidth = 0, int rightSidebarMaxScroll = 0, TerminalFrame? lastFrame = null)
     {
         _lastTerminalWidth = terminalWidth;
         _lastSidebarWidth = sidebarWidth;
         _lastSidebarMaxScroll = sidebarMaxScroll;
+        _lastRightSidebarWidth = rightSidebarWidth;
+        _lastRightSidebarMaxScroll = rightSidebarMaxScroll;
+        if (lastFrame is not null) _lastFrame = lastFrame;
         if (_sidePanelScroll > sidebarMaxScroll) _sidePanelScroll = Math.Max(0, sidebarMaxScroll);
+        if (_rightPanelScroll > rightSidebarMaxScroll) _rightPanelScroll = Math.Max(0, rightSidebarMaxScroll);
         if (sidebarWidth == 0 && _sidePanelFocused) _sidePanelFocused = false;
+        if (rightSidebarWidth == 0 && _rightPanelFocused) _rightPanelFocused = false;
     }
 
     private void NoteTranscriptAppended(string kind)
@@ -45,6 +76,7 @@ internal sealed partial class TuiController
         _scroll = 0;
         _unseenLines = 0;
         _sidePanelFocused = false;
+        _rightPanelFocused = false;
         Dirty = true;
     }
 
@@ -112,6 +144,7 @@ internal sealed partial class TuiController
         {
             _sidePanelOpen = true;
             _sidePanelFocused = true;
+            _rightPanelFocused = false;
             _sidePanelScroll = 0;
             PersistSidePanelSettings();
             EnsureSidebarPanelData();
@@ -120,6 +153,7 @@ internal sealed partial class TuiController
         else if (!_sidePanelFocused)
         {
             _sidePanelFocused = true;
+            _rightPanelFocused = false;
             EnsureSidebarPanelData();
             _status = $"左侧栏已聚焦 · {FuiSidePanelCatalog.Find(_sidePanelId)?.Title ?? _sidePanelId}";
         }
@@ -133,79 +167,253 @@ internal sealed partial class TuiController
         Dirty = true;
     }
 
+    private void HandleAltR()
+    {
+        var minCols = _sidePanelOpen ? FuiSidePanelCatalog.MinDualTotalColumns : FuiSidePanelCatalog.MinTotalColumns;
+        if (_lastTerminalWidth > 0 && _lastTerminalWidth < minCols)
+        {
+            _status = $"窗口宽度不足（双侧栏需 ≥ {minCols} 列）";
+            Dirty = true;
+            return;
+        }
+        if (!_rightPanelOpen)
+        {
+            _rightPanelOpen = true;
+            _rightPanelFocused = true;
+            _sidePanelFocused = false;
+            _rightPanelScroll = 0;
+            PersistSidePanelSettings();
+            EnsureSidebarPanelData();
+            _status = $"已打开右侧栏 · {FuiSidePanelCatalog.Find(_rightPanelId)?.Title ?? _rightPanelId}";
+        }
+        else if (!_rightPanelFocused)
+        {
+            _rightPanelFocused = true;
+            _sidePanelFocused = false;
+            EnsureSidebarPanelData();
+            _status = $"右侧栏已聚焦 · {FuiSidePanelCatalog.Find(_rightPanelId)?.Title ?? _rightPanelId}";
+        }
+        else
+        {
+            _rightPanelOpen = false;
+            _rightPanelFocused = false;
+            PersistSidePanelSettings();
+            _status = "已关闭右侧栏";
+        }
+        Dirty = true;
+    }
+
     private void RunPanelCommand(string argument)
     {
         var arg = argument.Trim();
         if (arg.Length == 0)
         {
             var tabs = BuildSidePanelTabs();
-            var choices = tabs.Select(tab => new FuiChoice(
-                tab.Id,
-                $"{tab.Icon} {tab.Title}" + (tab.Badge is { Length: > 0 } b ? $" ({b})" : ""),
-                tab.Id == _sidePanelId && _sidePanelOpen ? "当前打开" : "打开并聚焦左侧栏")).ToArray();
-            OpenPicker("panel", "左侧栏面板", choices, options: new(PreserveOrder: true));
+            var choices = new List<FuiChoice>();
+            foreach (var tab in tabs)
+            {
+                var badge = tab.Badge is { Length: > 0 } b ? $" ({b})" : "";
+                choices.Add(new($"l:{tab.Id}", $"[左栏] {tab.Icon} {tab.Title}{badge}",
+                    tab.Id == _sidePanelId && _sidePanelOpen ? "左侧当前打开" : "打开并聚焦左侧栏 (/panel l)"));
+            }
+            foreach (var tab in tabs)
+            {
+                var badge = tab.Badge is { Length: > 0 } b ? $" ({b})" : "";
+                choices.Add(new($"r:{tab.Id}", $"[右栏] {tab.Icon} {tab.Title}{badge}",
+                    tab.Id == _rightPanelId && _rightPanelOpen ? "右侧当前打开" : "打开并聚焦右侧栏 (/panel r)"));
+            }
+            choices.Add(new("l:timeline", $"[左栏] 会话刻度：{(_sidePanelTimeline ? "已展开" : "已收起")}", "切换左侧栏内会话刻度"));
+            choices.Add(new("r:timeline", $"[右栏] 会话刻度：{(_rightPanelTimeline ? "已展开" : "已收起")}", "切换右侧栏内会话刻度"));
+            OpenPicker("panel", "左右侧栏面板 (panel l / r)", choices, options: new(PreserveOrder: true));
             return;
         }
-        var lower = arg.ToLowerInvariant();
+
+        var parts = arg.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
+        var side = FuiSidePanelSide.Left;
+        var verbIndex = 0;
+        if (parts[0].Equals("l", StringComparison.OrdinalIgnoreCase) ||
+            parts[0].Equals("left", StringComparison.OrdinalIgnoreCase))
+        {
+            side = FuiSidePanelSide.Left;
+            verbIndex = 1;
+        }
+        else if (parts[0].Equals("r", StringComparison.OrdinalIgnoreCase) ||
+                 parts[0].Equals("right", StringComparison.OrdinalIgnoreCase))
+        {
+            side = FuiSidePanelSide.Right;
+            verbIndex = 1;
+        }
+
+        var lower = verbIndex < parts.Length ? parts[verbIndex].ToLowerInvariant() : "toggle";
+        ExecuteSidePanelAction(side, lower);
+    }
+
+    private void ApplyPanelPickerChoice(string value)
+    {
+        if (value.StartsWith("r:", StringComparison.Ordinal))
+            ExecuteSidePanelAction(FuiSidePanelSide.Right, value[2..]);
+        else if (value.StartsWith("l:", StringComparison.Ordinal))
+            ExecuteSidePanelAction(FuiSidePanelSide.Left, value[2..]);
+        else
+            OpenSidePanel(value, focus: true, FuiSidePanelSide.Left);
+    }
+
+    private void ExecuteSidePanelAction(FuiSidePanelSide side, string lower)
+    {
+        var label = side == FuiSidePanelSide.Left ? "左侧栏" : "右侧栏";
         if (lower == "toggle")
         {
-            if (_sidePanelOpen)
+            if (side == FuiSidePanelSide.Left)
             {
-                _sidePanelOpen = false;
-                _sidePanelFocused = false;
-                PersistSidePanelSettings();
-                _status = "已关闭左侧栏";
+                if (_sidePanelOpen)
+                {
+                    _sidePanelOpen = false;
+                    _sidePanelFocused = false;
+                    PersistSidePanelSettings();
+                    _status = "已关闭左侧栏";
+                }
+                else OpenSidePanel(_sidePanelId, focus: true, FuiSidePanelSide.Left);
             }
-            else OpenSidePanel(_sidePanelId, focus: true);
+            else
+            {
+                if (_rightPanelOpen)
+                {
+                    _rightPanelOpen = false;
+                    _rightPanelFocused = false;
+                    PersistSidePanelSettings();
+                    _status = "已关闭右侧栏";
+                }
+                else OpenSidePanel(_rightPanelId, focus: true, FuiSidePanelSide.Right);
+            }
             Dirty = true;
             return;
         }
         if (lower == "focus")
         {
-            OpenSidePanel(_sidePanelId, focus: true);
+            OpenSidePanel(side == FuiSidePanelSide.Left ? _sidePanelId : _rightPanelId, focus: true, side);
             return;
         }
         if (lower == "zoom")
         {
-            if (!_sidePanelOpen) OpenSidePanel(_sidePanelId, focus: true);
-            _sidePanelZoomed = !_sidePanelZoomed;
-            _status = _sidePanelZoomed ? "左侧栏已放大" : "左侧栏已恢复默认宽度";
+            if (side == FuiSidePanelSide.Left)
+            {
+                if (!_sidePanelOpen) OpenSidePanel(_sidePanelId, focus: true, FuiSidePanelSide.Left);
+                _sidePanelZoomed = !_sidePanelZoomed;
+                _status = _sidePanelZoomed ? "左侧栏已放大" : "左侧栏已恢复默认宽度";
+            }
+            else
+            {
+                if (!_rightPanelOpen) OpenSidePanel(_rightPanelId, focus: true, FuiSidePanelSide.Right);
+                _rightPanelZoomed = !_rightPanelZoomed;
+                _status = _rightPanelZoomed ? "右侧栏已放大" : "右侧栏已恢复默认宽度";
+            }
             Dirty = true;
+            return;
+        }
+        if (lower is "timeline" or "ticks" or "刻度")
+        {
+            TogglePanelTimeline(side);
             return;
         }
         if (FuiSidePanelCatalog.Find(lower) is { } target)
         {
-            OpenSidePanel(target.Id, focus: true);
+            OpenSidePanel(target.Id, focus: true, side);
             return;
         }
-        Error($"未知侧栏面板：{arg}。可选：info、plan、agents、jobs、context、changes、toggle、focus、zoom。");
+        Error($"未知{label}操作：{lower}。可选：info、plan、agents、jobs、context、changes、toggle、focus、zoom、timeline。");
     }
 
-    private void OpenSidePanel(string id, bool focus)
+    internal void TogglePanelTimeline(FuiSidePanelSide side)
+    {
+        if (side == FuiSidePanelSide.Left)
+        {
+            _sidePanelTimeline = !_sidePanelTimeline;
+            _status = _sidePanelTimeline ? "左侧栏：已展开会话刻度" : "左侧栏：已收起会话刻度";
+        }
+        else
+        {
+            _rightPanelTimeline = !_rightPanelTimeline;
+            _status = _rightPanelTimeline ? "右侧栏：已展开会话刻度" : "右侧栏：已收起会话刻度";
+        }
+        PersistSidePanelSettings();
+        Dirty = true;
+    }
+
+    private void OpenSidePanel(string id, bool focus, FuiSidePanelSide side = FuiSidePanelSide.Left)
     {
         var desc = FuiSidePanelCatalog.Find(id) ?? FuiSidePanelCatalog.All[0];
-        if (_lastTerminalWidth > 0 && _lastTerminalWidth < FuiSidePanelCatalog.MinTotalColumns)
+        var otherOpen = side == FuiSidePanelSide.Left ? _rightPanelOpen : _sidePanelOpen;
+        var minCols = otherOpen ? FuiSidePanelCatalog.MinDualTotalColumns : FuiSidePanelCatalog.MinTotalColumns;
+        if (_lastTerminalWidth > 0 && _lastTerminalWidth < minCols)
         {
             if (FuiCommands.Get(desc.FullscreenCommand) is { } fallback && CanRun(fallback))
                 Run(fallback, "");
             else
-                Error($"窗口宽度不足（需 ≥ {FuiSidePanelCatalog.MinTotalColumns} 列）以显示左侧栏。");
+                Error($"窗口宽度不足（需 ≥ {minCols} 列）以显示侧栏。");
             return;
         }
-        _sidePanelOpen = true;
-        _sidePanelId = desc.Id;
-        _sidePanelFocused = focus;
-        _sidePanelScroll = 0;
+        if (side == FuiSidePanelSide.Left)
+        {
+            _sidePanelOpen = true;
+            _sidePanelId = desc.Id;
+            _sidePanelFocused = focus;
+            if (focus) _rightPanelFocused = false;
+            _sidePanelScroll = 0;
+            _status = $"左侧栏 · {desc.Title}";
+        }
+        else
+        {
+            _rightPanelOpen = true;
+            _rightPanelId = desc.Id;
+            _rightPanelFocused = focus;
+            if (focus) _sidePanelFocused = false;
+            _rightPanelScroll = 0;
+            _status = $"右侧栏 · {desc.Title}";
+        }
         PersistSidePanelSettings();
         EnsureSidebarPanelData();
-        _status = $"左侧栏 · {desc.Title}";
+        Dirty = true;
+    }
+
+    private void UpdateDraggedDivider(int mouseColumn)
+    {
+        if (_draggingDivider == 0) return;
+        var totalCols = Math.Max(1, (_lastTerminalWidth > 0 ? _lastTerminalWidth : 120) - 1);
+        if (_draggingDivider == 1)
+        {
+            _sidePanelZoomed = false;
+            var desiredWidth = Math.Clamp(mouseColumn, FuiSidePanelCatalog.MinPanelColumns, totalCols - FuiSidePanelCatalog.MinChatColumns);
+            _sidePanelRatio = Math.Clamp(desiredWidth / (double)totalCols, FuiSidePanelCatalog.MinRatio, FuiSidePanelCatalog.MaxRatio);
+            _status = $"左侧栏宽度：{(int)Math.Round(_sidePanelRatio * 100)}%";
+            Dirty = true;
+        }
+        else if (_draggingDivider == 2)
+        {
+            _rightPanelZoomed = false;
+            var desiredWidth = Math.Clamp(totalCols - mouseColumn - 1, FuiSidePanelCatalog.MinPanelColumns, totalCols - FuiSidePanelCatalog.MinChatColumns);
+            _rightPanelRatio = Math.Clamp(desiredWidth / (double)totalCols, FuiSidePanelCatalog.MinRatio, FuiSidePanelCatalog.MaxRatio);
+            _status = $"右侧栏宽度：{(int)Math.Round(_rightPanelRatio * 100)}%";
+            Dirty = true;
+        }
+    }
+
+    private void FinishDividerDrag()
+    {
+        if (_draggingDivider == 0) return;
+        _draggingDivider = 0;
+        PersistSidePanelSettings();
         Dirty = true;
     }
 
     private bool HandleSidePanelKey(ConsoleKeyInfo key, int viewportRows)
     {
-        if (!_sidePanelOpen || !_sidePanelFocused || _picker is not null || _approvals.Count != 0)
+        var activeSide = _sidePanelOpen && _sidePanelFocused ? FuiSidePanelSide.Left
+            : _rightPanelOpen && _rightPanelFocused ? FuiSidePanelSide.Right
+            : (FuiSidePanelSide?)null;
+        if (activeSide is null || _picker is not null || _approvals.Count != 0)
             return false;
+
+        var side = activeSide.Value;
         var ctrl = key.Modifiers.HasFlag(ConsoleModifiers.Control);
         var alt = key.Modifiers.HasFlag(ConsoleModifiers.Alt);
         if (ctrl && key.Key == ConsoleKey.L)
@@ -213,50 +421,62 @@ internal sealed partial class TuiController
             HandleCtrlL();
             return true;
         }
+        if (alt && !ctrl && key.Key == ConsoleKey.R)
+        {
+            HandleAltR();
+            return true;
+        }
         if (ctrl || alt) return false;
+
+        var isLeft = side == FuiSidePanelSide.Left;
+        var maxPanelScroll = isLeft ? _lastSidebarMaxScroll : _lastRightSidebarMaxScroll;
+        ref var panelScroll = ref (isLeft ? ref _sidePanelScroll : ref _rightPanelScroll);
 
         switch (key.Key)
         {
             case ConsoleKey.Escape:
                 _sidePanelFocused = false;
+                _rightPanelFocused = false;
                 _status = "焦点已返回聊天";
                 Dirty = true;
                 return true;
             case ConsoleKey.LeftArrow:
-                CycleSidePanel(-1);
+                CycleSidePanel(-1, side);
                 return true;
             case ConsoleKey.RightArrow:
-                CycleSidePanel(1);
+                CycleSidePanel(1, side);
                 return true;
             case ConsoleKey.UpArrow:
-                _sidePanelScroll = Math.Max(0, _sidePanelScroll - 1);
+                panelScroll = Math.Max(0, panelScroll - 1);
                 Dirty = true;
                 return true;
             case ConsoleKey.DownArrow:
-                _sidePanelScroll = Math.Min(_lastSidebarMaxScroll, _sidePanelScroll + 1);
+                panelScroll = Math.Min(maxPanelScroll, panelScroll + 1);
                 Dirty = true;
                 return true;
             case ConsoleKey.PageUp:
-                _sidePanelScroll = Math.Max(0, _sidePanelScroll - Math.Max(1, viewportRows - 2));
+                panelScroll = Math.Max(0, panelScroll - Math.Max(1, viewportRows - 2));
                 Dirty = true;
                 return true;
             case ConsoleKey.PageDown:
-                _sidePanelScroll = Math.Min(_lastSidebarMaxScroll, _sidePanelScroll + Math.Max(1, viewportRows - 2));
+                panelScroll = Math.Min(maxPanelScroll, panelScroll + Math.Max(1, viewportRows - 2));
                 Dirty = true;
                 return true;
             case ConsoleKey.Home:
-                _sidePanelScroll = 0;
+                panelScroll = 0;
                 Dirty = true;
                 return true;
             case ConsoleKey.End:
-                _sidePanelScroll = _lastSidebarMaxScroll;
+                panelScroll = maxPanelScroll;
                 Dirty = true;
                 return true;
             case ConsoleKey.Enter:
-                if (FuiSidePanelCatalog.Find(_sidePanelId) is { } current &&
+                var activeId = isLeft ? _sidePanelId : _rightPanelId;
+                if (FuiSidePanelCatalog.Find(activeId) is { } current &&
                     FuiCommands.Get(current.FullscreenCommand) is { } cmd && CanRun(cmd))
                 {
                     _sidePanelFocused = false;
+                    _rightPanelFocused = false;
                     Run(cmd, "");
                 }
                 return true;
@@ -265,27 +485,44 @@ internal sealed partial class TuiController
         switch (key.KeyChar)
         {
             case '[':
-                CycleSidePanel(-1);
+                CycleSidePanel(-1, side);
                 return true;
             case ']':
-                CycleSidePanel(1);
+                CycleSidePanel(1, side);
                 return true;
             case '+' or '=':
-                _sidePanelZoomed = false;
-                _sidePanelRatio = Math.Clamp(_sidePanelRatio + 0.04, FuiSidePanelCatalog.MinRatio, FuiSidePanelCatalog.MaxRatio);
+                if (isLeft)
+                {
+                    _sidePanelZoomed = false;
+                    _sidePanelRatio = Math.Clamp(_sidePanelRatio + 0.04, FuiSidePanelCatalog.MinRatio, FuiSidePanelCatalog.MaxRatio);
+                }
+                else
+                {
+                    _rightPanelZoomed = false;
+                    _rightPanelRatio = Math.Clamp(_rightPanelRatio + 0.04, FuiSidePanelCatalog.MinRatio, FuiSidePanelCatalog.MaxRatio);
+                }
                 PersistSidePanelSettings();
                 Dirty = true;
                 return true;
             case '-' or '_':
-                _sidePanelZoomed = false;
-                _sidePanelRatio = Math.Clamp(_sidePanelRatio - 0.04, FuiSidePanelCatalog.MinRatio, FuiSidePanelCatalog.MaxRatio);
+                if (isLeft)
+                {
+                    _sidePanelZoomed = false;
+                    _sidePanelRatio = Math.Clamp(_sidePanelRatio - 0.04, FuiSidePanelCatalog.MinRatio, FuiSidePanelCatalog.MaxRatio);
+                }
+                else
+                {
+                    _rightPanelZoomed = false;
+                    _rightPanelRatio = Math.Clamp(_rightPanelRatio - 0.04, FuiSidePanelCatalog.MinRatio, FuiSidePanelCatalog.MaxRatio);
+                }
                 PersistSidePanelSettings();
                 Dirty = true;
                 return true;
             case 'z' or 'Z':
-                _sidePanelZoomed = !_sidePanelZoomed;
-                _status = _sidePanelZoomed ? "左侧栏已放大" : "左侧栏已恢复默认宽度";
-                Dirty = true;
+                ExecuteSidePanelAction(side, "zoom");
+                return true;
+            case 't' or 'T':
+                TogglePanelTimeline(side);
                 return true;
             case 'r' or 'R':
                 RefreshSidebarChanges(force: true);
@@ -294,30 +531,40 @@ internal sealed partial class TuiController
             case >= '1' and <= '9':
                 var idx = key.KeyChar - '1';
                 if (idx < FuiSidePanelCatalog.All.Length)
-                    SelectSidePanelTab(FuiSidePanelCatalog.All[idx].Id);
+                    SelectSidePanelTab(FuiSidePanelCatalog.All[idx].Id, side);
                 return true;
         }
         return true;
     }
 
-    private void CycleSidePanel(int delta)
+    private void CycleSidePanel(int delta, FuiSidePanelSide side = FuiSidePanelSide.Left)
     {
         var all = FuiSidePanelCatalog.All;
-        var current = Array.FindIndex(all, d => d.Id.Equals(_sidePanelId, StringComparison.OrdinalIgnoreCase));
+        var currentId = side == FuiSidePanelSide.Left ? _sidePanelId : _rightPanelId;
+        var current = Array.FindIndex(all, d => d.Id.Equals(currentId, StringComparison.OrdinalIgnoreCase));
         if (current < 0) current = 0;
         var next = (current + delta + all.Length) % all.Length;
-        SelectSidePanelTab(all[next].Id);
+        SelectSidePanelTab(all[next].Id, side);
     }
 
-    private void SelectSidePanelTab(string id)
+    private void SelectSidePanelTab(string id, FuiSidePanelSide side = FuiSidePanelSide.Left)
     {
         var desc = FuiSidePanelCatalog.Find(id);
         if (desc is null) return;
-        _sidePanelId = desc.Id;
-        _sidePanelScroll = 0;
+        if (side == FuiSidePanelSide.Left)
+        {
+            _sidePanelId = desc.Id;
+            _sidePanelScroll = 0;
+            _status = $"左侧栏 · {desc.Title}";
+        }
+        else
+        {
+            _rightPanelId = desc.Id;
+            _rightPanelScroll = 0;
+            _status = $"右侧栏 · {desc.Title}";
+        }
         PersistSidePanelSettings();
         EnsureSidebarPanelData();
-        _status = $"左侧栏 · {desc.Title}";
         Dirty = true;
     }
 
@@ -327,15 +574,19 @@ internal sealed partial class TuiController
         {
             SidePanelOpen = _sidePanelOpen,
             SidePanelId = _sidePanelId,
-            SidePanelRatio = _sidePanelRatio
+            SidePanelRatio = _sidePanelRatio,
+            SidePanelTimeline = _sidePanelTimeline,
+            RightPanelOpen = _rightPanelOpen,
+            RightPanelId = _rightPanelId,
+            RightPanelRatio = _rightPanelRatio,
+            RightPanelTimeline = _rightPanelTimeline
         });
         if (updated.Ok) _settings = _settingsStore.Current;
     }
 
     private void EnsureSidebarPanelData()
     {
-        if (!_sidePanelOpen) return;
-        if (_sidePanelId == "changes")
+        if ((_sidePanelOpen && _sidePanelId == "changes") || (_rightPanelOpen && _rightPanelId == "changes"))
             RefreshSidebarChanges(force: false);
     }
 
@@ -371,9 +622,22 @@ internal sealed partial class TuiController
         var tabs = BuildSidePanelTabs();
         var lines = BuildSidePanelLines(_sidePanelId);
         var hint = _sidePanelFocused
-            ? "←→ 切页 · ↑↓ 滚动 · +/- 宽 · z 缩放 · Enter 全屏 · Esc 回聊天"
-            : "Ctrl+L 聚焦/关闭 · 点击标签切页";
-        return new(_sidePanelId, _sidePanelFocused, _sidePanelZoomed, _sidePanelRatio, _sidePanelScroll, tabs, lines, hint);
+            ? "←→切页 ↑↓滚动 +/-宽 t刻度 Esc回聊天"
+            : "拖动分割线调宽 · ◨ 刻度 · Ctrl+L";
+        return new(_sidePanelId, _sidePanelFocused, _sidePanelZoomed, _sidePanelRatio, _sidePanelScroll, tabs, lines, hint,
+            FuiSidePanelSide.Left, _sidePanelTimeline);
+    }
+
+    private FuiSidePanelView? BuildRightPanelView()
+    {
+        if (!_rightPanelOpen) return null;
+        var tabs = BuildSidePanelTabs();
+        var lines = BuildSidePanelLines(_rightPanelId);
+        var hint = _rightPanelFocused
+            ? "←→切页 ↑↓滚动 +/-宽 t刻度 Esc回聊天"
+            : "拖动分割线调宽 · ◧ 刻度 · Alt+R";
+        return new(_rightPanelId, _rightPanelFocused, _rightPanelZoomed, _rightPanelRatio, _rightPanelScroll, tabs, lines, hint,
+            FuiSidePanelSide.Right, _rightPanelTimeline);
     }
 
     private IReadOnlyList<FuiSidePanelTab> BuildSidePanelTabs()
@@ -389,12 +653,12 @@ internal sealed partial class TuiController
 
         return
         [
-            new("info", "ⓘ", "信息"),
-            new("plan", "≡", "计划", planBadge),
-            new("agents", "◆", "代理", agentBadge),
-            new("jobs", "▸", "作业", jobBadge),
-            new("context", "◈", "上下文", ctxBadge),
-            new("changes", "⌗", "变更", chgBadge)
+            new("info", "ⓘ", "信息", "信"),
+            new("plan", "≡", "计划", "计", planBadge),
+            new("agents", "◆", "代理", "代", agentBadge),
+            new("jobs", "▸", "作业", "作", jobBadge),
+            new("context", "◈", "上下文", "上", ctxBadge),
+            new("changes", "⌗", "变更", "变", chgBadge)
         ];
     }
 
@@ -422,7 +686,7 @@ internal sealed partial class TuiController
             new(""),
             new("模型与权限", Ink.Header),
             new($"模型：{_active.Model ?? "未配置"}", Ink.Assistant),
-            new($"思考：{status?.ThinkingLevel ?? "默认"}", Ink.Plain),
+            new($"思考：{(string.IsNullOrWhiteSpace(status?.ThinkingLevel) ? "默认" : FuiThinkingLevels.Format(status.ThinkingLevel))}", Ink.Plain),
             new($"权限：{FuiPermissionModes.Label(mode)}", Ink.User),
             new(""),
             new("状态", Ink.Header),
@@ -430,6 +694,8 @@ internal sealed partial class TuiController
             new($"消息：{_lines.Count} 条 · 附件：{_attachments.Count}", Ink.Plain),
             new($"队列：{status?.QueuedCount ?? 0} · 子代理：{_agentActivity.RunningCount} 运行/{_agentActivity.Jobs.Count} 总", Ink.Plain)
         };
+        if (_backgroundCommands.Count > 0)
+            lines.Add(new($"后台命令：{_backgroundCommands.Count} 个运行中", Ink.ToolRunning));
         if (status?.UsageSummary is { Length: > 0 } usage)
             lines.Add(new($"用量：{usage}", Ink.Quiet));
         if (status?.ContextWindow is { } win && win > 0)
@@ -454,8 +720,8 @@ internal sealed partial class TuiController
         {
             var ink = item.State switch
             {
-                FuiPlanItemState.Completed => Ink.Status,
-                FuiPlanItemState.InProgress => Ink.User,
+                FuiPlanItemState.Completed => Ink.ToolSuccess,
+                FuiPlanItemState.InProgress => Ink.ToolRunning,
                 _ => Ink.Plain
             };
             lines.Add(new($"{item.Glyph} {item.Number}. {item.Title}", ink));
@@ -488,7 +754,7 @@ internal sealed partial class TuiController
                 FuiAgentState.Truncated => "截断",
                 _ => "未知"
             };
-            var ink = job.State == FuiAgentState.Running ? Ink.User
+            var ink = job.State == FuiAgentState.Running ? Ink.ToolRunning
                 : job.State == FuiAgentState.Failed ? Ink.Error : Ink.Plain;
             lines.Add(new($"◆ {job.Agent} [{statusLabel}]", ink));
             if (!string.IsNullOrWhiteSpace(job.LastDetail))
@@ -500,9 +766,9 @@ internal sealed partial class TuiController
     private IReadOnlyList<ScreenRow> BuildJobsSidebarLines()
     {
         var jobs = _agentActivity.Jobs;
-        if (jobs.Count == 0)
+        if (jobs.Count == 0 && _backgroundCommands.Count == 0)
             return [new("尚无后台作业记录", Ink.Quiet)];
-        var running = jobs.Count(j => j.State == FuiAgentState.Running);
+        var running = jobs.Count(j => j.State == FuiAgentState.Running) + _backgroundCommands.Count;
         var failed = jobs.Count(j => j.State == FuiAgentState.Failed);
         var done = jobs.Count(j => j.State == FuiAgentState.Completed);
         var lines = new List<ScreenRow>
@@ -510,10 +776,12 @@ internal sealed partial class TuiController
             new($"运行 {running} · 完成 {done} · 失败 {failed}", Ink.Header),
             new("")
         };
+        foreach (var bg in _backgroundCommands)
+            lines.Add(new($"▸ 后台 $ {bg.Command}", Ink.ToolRunning));
         foreach (var job in jobs.Take(20))
         {
-            var ink = job.State == FuiAgentState.Running ? Ink.User
-                : job.State == FuiAgentState.Failed ? Ink.Error : Ink.Status;
+            var ink = job.State == FuiAgentState.Running ? Ink.ToolRunning
+                : job.State == FuiAgentState.Failed ? Ink.Error : Ink.ToolSuccess;
             lines.Add(new($"▸ {job.JobId} ({job.Agent})", ink));
             lines.Add(new($"  工具 {job.ToolCompleted}/{job.ToolStarted} · 事件 {job.EventCount}", Ink.Quiet));
         }
@@ -561,7 +829,7 @@ internal sealed partial class TuiController
         if (!_sidebarChangesReport.Available)
             return [new("工作区不可用", Ink.Quiet), new(FuiChangeProjection.Overview(_sidebarChangesReport), Ink.Quiet)];
         if (_sidebarChangesReport.Files.Count == 0)
-            return [new("工作区干净", Ink.Status), new(""), new("按 r 刷新，Enter 打开 /changes。", Ink.Quiet)];
+            return [new("工作区干净", Ink.ToolSuccess), new(""), new("按 r 刷新，Enter 打开 /changes。", Ink.Quiet)];
         var entries = FuiChangeProjection.Entries(_sidebarChangesReport);
         var lines = new List<ScreenRow>
         {

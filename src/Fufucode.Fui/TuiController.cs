@@ -8,7 +8,8 @@ namespace Fufucode.Fui;
 internal sealed partial class TuiController(ITuiSession session, CancellationToken token, string? dataRoot = null,
     FuiSettingsStore? settings = null, IFuiClipboard? clipboard = null, FuiTerminalDetection? terminal = null,
     FuiTerminalRuntimeState? terminalState = null,
-    Action<FuiSettings, string, string>? notification = null)
+    Action<FuiSettings, string, string>? notification = null,
+    Action<string>? osc52Copy = null)
 {
     internal static string KeyHelp => KeyHelpFor(FuiSettings.Default);
 
@@ -32,6 +33,7 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
     private readonly FuiTerminalDetection _terminal = terminal ?? FuiTerminalDetector.DetectCurrent();
     private readonly FuiTerminalRuntimeState? _terminalState = terminalState;
     private readonly Action<FuiSettings, string, string>? _notification = notification;
+    private readonly Action<string>? _osc52Copy = osc52Copy;
     private readonly List<TuiLine> _lines = InitialLines(session, settings);
     private readonly List<string?> _lineSources = InitialSources(session, settings);
     private readonly IFuiClipboard _clipboard = clipboard ?? WindowsTextClipboard.Instance;
@@ -45,6 +47,28 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
     private long? _busySince;
     private TimeSpan? _lastTurnDuration;
     private int _scroll;
+    private int _pendingWheelLines;
+    private int _lastWheelDirection;
+    private bool _wheelSteppedThisFrame;
+    private bool _scrollAnchorRequested;
+    private int? _scrollAnchorRow;
+    private FuiTranscriptSelection? _transcriptSelection;
+    private bool _selectingTranscript;
+    private long _lastClickTicks;
+    private int _lastClickRow = -1;
+    private int _lastClickCol = -1;
+    private int _clickStreak;
+    private string? _liveThinkingLine;
+    private string? _liveWorkingLabel;
+    private string _planDockMode = "compact";
+    private readonly List<FuiQueueEntry> _queuedEntries = [];
+    private readonly List<FuiBackgroundCommand> _backgroundCommands = [];
+    private readonly object _shellDockGate = new();
+    private string? _shellDockCommand;
+    private DateTimeOffset _shellDockStartedAt;
+    private bool _shellDockIncludeInContext;
+    private readonly List<string> _shellDockLines = [];
+    private volatile bool _shellDockDirty;
     private sealed record Submission(Task Acknowledged, long DraftRevision, FileAttachment[] Files,
         string? HistoryText = null);
     private sealed class BusyPromptProgress
@@ -64,7 +88,48 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
 
     public bool Dirty { get; private set; } = true;
     public bool Exiting { get; private set; }
-    public bool NeedsAnimation => _busy;
+    public bool NeedsAnimation => _busy || _pendingWheelLines != 0 || _shellDockCommand is not null || _backgroundCommands.Count > 0;
+    public bool HasSmoothScrollPending => _pendingWheelLines != 0;
+    internal FuiTranscriptSelection? TranscriptSelection => _transcriptSelection;
+    internal string PlanDockMode => _planDockMode;
+
+    internal void RequestScrollAnchor(int? screenRow = null)
+    {
+        if (_scroll == 0 && screenRow is null) return;
+        _scrollAnchorRequested = true;
+        if (screenRow is not null) _scrollAnchorRow = screenRow;
+    }
+
+    internal bool TakeScrollAnchorRequest(out int? screenRow)
+    {
+        if (!_scrollAnchorRequested)
+        {
+            screenRow = null;
+            return false;
+        }
+        _scrollAnchorRequested = false;
+        screenRow = _scrollAnchorRow;
+        _scrollAnchorRow = null;
+        return true;
+    }
+
+    internal void TickSmoothScroll(int maxScroll)
+    {
+        if (_pendingWheelLines == 0) return;
+        var sign = Math.Sign(_pendingWheelLines);
+        var abs = Math.Abs(_pendingWheelLines);
+        // Drain 1 line per frame for gentle scrolling, accelerating proportionally on rapid wheel bursts.
+        var step = abs <= 3 ? 1 : Math.Min(abs, Math.Max(2, abs / 2));
+        _pendingWheelLines -= sign * step;
+        var next = Math.Clamp(_scroll + sign * step, 0, Math.Max(0, maxScroll));
+        if (next == _scroll) _pendingWheelLines = 0;
+        else
+        {
+            _scroll = next;
+            if (_scroll == 0) _unseenLines = 0;
+            Dirty = true;
+        }
+    }
 
     private static string?[] HistorySources(ITuiSession session)
     {
@@ -77,6 +142,13 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
     public TuiView View()
     {
         var statusProvider = _active as IFuiStatusProvider;
+        var planSnapshot = CurrentPlan;
+        FuiShellDock? shellDock = null;
+        lock (_shellDockGate)
+        {
+            if (_shellDockCommand is not null)
+                shellDock = new(_shellDockCommand, _shellDockStartedAt, [.. _shellDockLines], _shellDockIncludeInContext);
+        }
         return new(_active.Project, _active.Id, _active.Model ?? "未配置模型", StatusText, _lines,
         _composer.Text, _composer.Cursor, _scroll, _approvals.FirstOrDefault()?.Text,
         _busy, Overlay(), _expandTools, _showThinking,
@@ -86,7 +158,14 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
         _settings.ComposerShape, _settings.ShowWelcome, statusProvider?.ThinkingLevel,
         statusProvider?.ExecutionMode ?? (_active as IFuiPlanSession)?.ExecutionMode,
         statusProvider?.ContextWindow, statusProvider?.ContextTokens, _busySince, _lastTurnDuration,
-        _detailedTools, _settings.EnterScheme, _unseenLines, BuildSidePanelView(), CurrentSessionTitle);
+        _detailedTools, _settings.EnterScheme, _unseenLines, BuildSidePanelView(), CurrentSessionTitle,
+        Volatile.Read(ref _imageGeneration),
+        _toolOverrides.Count == 0 ? null : new Dictionary<int, string>(_toolOverrides),
+        BuildRightPanelView(), _transcriptSelection, _liveThinkingLine, _liveWorkingLabel,
+        planSnapshot.HasItems ? planSnapshot : null, _planDockMode, shellDock,
+        _backgroundCommands.Count == 0 ? null : [.. _backgroundCommands],
+        _queuedEntries.Count == 0 ? null : [.. _queuedEntries],
+        _draggingDivider);
     }
 
     private static (FuiInputHistoryStore? History, Composer Composer) CreateEditor(FuiSettings settings, string? dataRoot)
@@ -118,6 +197,7 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
         _paintedApproval = _approvals.FirstOrDefault()?.Id;
         _canApprove = canApprove;
         _approvalFocusChanged = false;
+        _wheelSteppedThisFrame = false;
         _scroll = Math.Clamp(_scroll, 0, maxScroll);
         if (_scroll == 0) _unseenLines = 0;
         Dirty = false;
@@ -127,6 +207,16 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
 
     public void Update()
     {
+        if (_remoteImageDirty)
+        {
+            _remoteImageDirty = false;
+            Dirty = true;
+        }
+        if (_shellDockDirty)
+        {
+            _shellDockDirty = false;
+            Dirty = true;
+        }
         // Bound each batch so an always-ready token producer cannot starve keys or resize.
         for (var n = 0; n < 2048 && _active.Events.TryRead(out var ev); n++)
         {
@@ -149,9 +239,26 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
                     if (!s.Busy)
                     {
                         _stopping = false;
+                        _liveThinkingLine = null;
+                        _liveWorkingLabel = null;
                         CancelPendingBusyPrompt();
                     }
-                    else if (_job?.Id == "send-files") _job.Lifetime.Cancel();
+                    else
+                    {
+                        if (s.Text.Contains("压缩", StringComparison.Ordinal)) _liveWorkingLabel = "压缩上下文";
+                        else if (s.Text.Contains("重试", StringComparison.Ordinal)) _liveWorkingLabel = "重试请求";
+                        if (_job?.Id == "send-files") _job.Lifetime.Cancel();
+                    }
+                    break;
+                case TuiEvent.QueueUpdated q:
+                    _queuedEntries.Clear();
+                    _queuedEntries.AddRange(q.Entries);
+                    break;
+                case TuiEvent.BackgroundCommandsUpdated bg:
+                    _backgroundCommands.Clear();
+                    _backgroundCommands.AddRange(bg.Commands);
+                    if (!string.IsNullOrWhiteSpace(bg.Notice))
+                        AppendLine("info", bg.Notice);
                     break;
                 case TuiEvent.Approval a when !_approvals.Exists(x => x.Id == a.Id):
                     PreemptWorkbench();
@@ -217,6 +324,55 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
             }; // A final snapshot supersedes all preceding deltas.
             _transcriptGeneration++;
         }
+
+        // Update live 1-line thinking preview and OMP Working activity label.
+        if (_busy)
+        {
+            if (m.Kind == "thinking")
+            {
+                var line = ExtractLatestNonEmptyLine(m.Text);
+                if (line is not null) _liveThinkingLine = line;
+                _liveWorkingLabel = "思考中";
+            }
+            else if (m.Kind == "tool")
+            {
+                if (m.Tool is { } tool)
+                {
+                    if (tool.Status is ToolCallStatus.Pending or ToolCallStatus.Running)
+                    {
+                        var card = ToolCallProjection.Project(tool);
+                        _liveWorkingLabel = string.IsNullOrWhiteSpace(card.Target)
+                            ? $"{card.Verb} {tool.Name}"
+                            : $"{card.Verb} {card.Target}";
+                    }
+                    else
+                    {
+                        _liveWorkingLabel = "整理工具结果";
+                    }
+                }
+            }
+            else if (m.Kind == "assistant" && !string.IsNullOrWhiteSpace(m.Text))
+            {
+                _liveThinkingLine = null;
+                _liveWorkingLabel = "生成回复";
+            }
+        }
+    }
+
+    private static string? ExtractLatestNonEmptyLine(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        var span = text.AsSpan().TrimEnd();
+        var nl = span.LastIndexOf('\n');
+        var tail = (nl >= 0 ? span[(nl + 1)..] : span).Trim();
+        if (tail.Length > 0) return tail.ToString();
+        var lines = text.Split('\n');
+        for (var idx = lines.Length - 1; idx >= 0; idx--)
+        {
+            var trimmed = lines[idx].Trim();
+            if (trimmed.Length > 0) return trimmed;
+        }
+        return null;
     }
 
     public void Key(ConsoleKeyInfo key, int viewportRows, int maxScroll, int pickerRows = 5)
@@ -281,11 +437,22 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
             HandleCtrlL();
             return;
         }
+        if (!ctrl && alt && !shift && key.Key == ConsoleKey.R && _picker is null)
+        {
+            HandleAltR();
+            return;
+        }
         if (HandleSidePanelKey(key, viewportRows)) return;
         if (!ctrl && !alt && _picker is null && _providerSetup is null && _composer.Text.Length == 0 &&
             key.KeyChar is '?' or '？')
         {
             OpenHelpModal();
+            return;
+        }
+        if (!ctrl && !alt && key.Key == ConsoleKey.Escape && _picker is null && _transcriptSelection is not null)
+        {
+            _transcriptSelection = null;
+            _selectingTranscript = false;
             return;
         }
         if (!ctrl && !alt && key.Key == ConsoleKey.Escape && _picker is null && _composer.HasSelection)
@@ -308,6 +475,14 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
         if (ctrl && key.Key == ConsoleKey.C && _picker is null && _composer.HasSelection)
         {
             CopyComposerSelection();
+            return;
+        }
+        if (ctrl && key.Key == ConsoleKey.C && _picker is null &&
+            _transcriptSelection is { } activeTranscriptSel && !TranscriptSelectionHelper.IsEmpty(activeTranscriptSel))
+        {
+            CopyTranscriptSelection(activeTranscriptSel);
+            _transcriptSelection = null;
+            _selectingTranscript = false;
             return;
         }
         if (((ctrl && key.Key == ConsoleKey.V) || (shift && key.Key == ConsoleKey.Insert)) && _picker is null)
@@ -430,11 +605,28 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
         return _composer.HandleVimKey(key, Math.Max(1, viewportRows - 1));
     }
 
+    private void CopyTranscriptSelection(FuiTranscriptSelection selection)
+    {
+        var text = TranscriptSelectionHelper.ExtractText(_lastFrame, selection);
+        if (string.IsNullOrEmpty(text)) return;
+        var result = _clipboard.CopyText(text);
+        _osc52Copy?.Invoke(text);
+        if (result.Success)
+            _status = $"已复制 {text.EnumerateRunes().Count()} 字符";
+        else if (_osc52Copy is not null)
+            _status = $"已通过终端复制 {text.EnumerateRunes().Count()} 字符";
+        else
+            Error("复制失败：" + (result.Error ?? "未知原因"));
+        Dirty = true;
+    }
+
     internal void Mouse(MouseEvent mouse, int viewportRows, int maxScroll, int pickerRows, MouseHit hit)
     {
         Dirty = true;
         if (mouse.Wheel != MouseWheel.None)
         {
+            _transcriptSelection = null;
+            _selectingTranscript = false;
             if (_settings.MouseWheel)
             {
                 if (_approvals.Count == 0 && _sidePanelOpen && _lastSidebarWidth > 0 &&
@@ -444,6 +636,14 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
                     _sidePanelScroll = Math.Clamp(_sidePanelScroll + delta, 0, Math.Max(0, _lastSidebarMaxScroll));
                     return;
                 }
+                if (_approvals.Count == 0 && _rightPanelOpen && _lastRightSidebarWidth > 0 &&
+                    _lastFrame?.Mouse is { RightSidebarStart: >= 0 } rm &&
+                    mouse.Column >= rm.RightSidebarStart && mouse.Column < rm.RightSidebarStart + rm.RightSidebarWidth)
+                {
+                    var delta = mouse.Wheel == MouseWheel.Up ? -1 : 1;
+                    _rightPanelScroll = Math.Clamp(_rightPanelScroll + delta, 0, Math.Max(0, _lastRightSidebarMaxScroll));
+                    return;
+                }
                 if (_approvals.Count == 0 && _picker is not null)
                 {
                     var arrow = mouse.Wheel == MouseWheel.Up ? ConsoleKey.UpArrow : ConsoleKey.DownArrow;
@@ -451,12 +651,82 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
                     return;
                 }
                 var step = mouse.Wheel == MouseWheel.Up ? 1 : -1;
-                _scroll = Math.Clamp(_scroll + step, 0, Math.Max(0, maxScroll));
-                if (_scroll == 0) _unseenLines = 0;
+                if ((!_wheelSteppedThisFrame && _pendingWheelLines == 0) ||
+                    (_lastWheelDirection != 0 && _lastWheelDirection != step))
+                {
+                    _pendingWheelLines = 0;
+                    _lastWheelDirection = step;
+                    _wheelSteppedThisFrame = true;
+                    _scroll = Math.Clamp(_scroll + step, 0, Math.Max(0, maxScroll));
+                    if (_scroll == 0) _unseenLines = 0;
+                }
+                else
+                {
+                    _lastWheelDirection = step;
+                    _pendingWheelLines = Math.Clamp(_pendingWheelLines + step, -24, 24);
+                }
             }
             return;
         }
+
+        // Handle active divider dragging and transcript mouse drag/release.
+        if (mouse.IsLeftDrag)
+        {
+            if (_draggingDivider != 0)
+            {
+                UpdateDraggedDivider(mouse.Column);
+                return;
+            }
+            if (_selectingTranscript && _transcriptSelection is { } sel)
+            {
+                var chatOffsetX = _lastFrame?.Mouse?.ChatOffsetX ?? 0;
+                var chatWidth = _lastFrame?.Mouse?.ChatWidth ?? Math.Max(1, (_lastFrame?.Width ?? 80) - chatOffsetX);
+                var topRow = _lastFrame?.Mouse?.TranscriptTopRow ?? 0;
+                var bottomRow = _lastFrame?.Mouse?.TranscriptBottomRow ?? Math.Max(0, (_lastFrame?.Rows.Length ?? 24) - 1);
+                var headRow = Math.Clamp(mouse.Row, topRow, Math.Max(topRow, bottomRow));
+                var headCol = Math.Clamp(mouse.Column - chatOffsetX, 0, chatWidth);
+                _transcriptSelection = sel with { HeadRow = headRow, HeadCol = headCol };
+                return;
+            }
+            return;
+        }
+
+        if (mouse.IsLeftRelease)
+        {
+            if (_draggingDivider != 0)
+            {
+                FinishDividerDrag();
+                return;
+            }
+            if (_selectingTranscript)
+            {
+                _selectingTranscript = false;
+                if (_transcriptSelection is { } sel && !TranscriptSelectionHelper.IsEmpty(sel))
+                    CopyTranscriptSelection(sel);
+                else
+                    _transcriptSelection = null;
+                return;
+            }
+            return;
+        }
+
         if (!mouse.LeftClick || mouse.Release || mouse.Motion || hit.Kind == MouseHitKind.None) return;
+
+        // Track click streak for double-click word select & triple-click line select.
+        var nowTicks = Stopwatch.GetTimestamp();
+        if (_lastClickTicks != 0 &&
+            Stopwatch.GetElapsedTime(_lastClickTicks, nowTicks).TotalMilliseconds <= 450 &&
+            mouse.Row == _lastClickRow && Math.Abs(mouse.Column - _lastClickCol) <= 1)
+        {
+            _clickStreak = Math.Min(3, _clickStreak + 1);
+        }
+        else
+        {
+            _clickStreak = 1;
+        }
+        _lastClickTicks = nowTicks;
+        _lastClickRow = mouse.Row;
+        _lastClickCol = mouse.Column;
 
         if (_approvals.FirstOrDefault() is { } approval)
         {
@@ -472,22 +742,102 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
             return;
         }
 
+        if (hit.Kind == MouseHitKind.SidebarDividerLeft && _sidePanelOpen)
+        {
+            _transcriptSelection = null;
+            _draggingDivider = 1;
+            _status = "拖动调整左侧栏宽度";
+            return;
+        }
+        if (hit.Kind == MouseHitKind.SidebarDividerRight && _rightPanelOpen)
+        {
+            _transcriptSelection = null;
+            _draggingDivider = 2;
+            _status = "拖动调整右侧栏宽度";
+            return;
+        }
+        if (hit.Kind == MouseHitKind.TimelineToggle)
+        {
+            _transcriptSelection = null;
+            TogglePanelTimeline(hit.Action == "timeline-r" ? FuiSidePanelSide.Right : FuiSidePanelSide.Left);
+            return;
+        }
+        if (hit.Kind == MouseHitKind.TimelineTick)
+        {
+            _transcriptSelection = null;
+            _scroll = Math.Clamp(hit.Index, 0, Math.Max(0, maxScroll));
+            if (_scroll == 0) _unseenLines = 0;
+            _sidePanelFocused = false;
+            _rightPanelFocused = false;
+            return;
+        }
+
         if (hit.Kind == MouseHitKind.SidebarTab && _sidePanelOpen)
         {
+            _transcriptSelection = null;
             _sidePanelFocused = true;
-            if (hit.Action == "prev") CycleSidePanel(-1);
-            else if (hit.Action == "next") CycleSidePanel(1);
-            else if (!string.IsNullOrWhiteSpace(hit.Action)) SelectSidePanelTab(hit.Action);
+            _rightPanelFocused = false;
+            if (hit.Action == "prev") CycleSidePanel(-1, FuiSidePanelSide.Left);
+            else if (hit.Action == "next") CycleSidePanel(1, FuiSidePanelSide.Left);
+            else if (!string.IsNullOrWhiteSpace(hit.Action)) SelectSidePanelTab(hit.Action, FuiSidePanelSide.Left);
             return;
         }
         if (hit.Kind == MouseHitKind.SidebarBody && _sidePanelOpen)
         {
+            _transcriptSelection = null;
             _sidePanelFocused = true;
+            _rightPanelFocused = false;
+            return;
+        }
+        if (hit.Kind == MouseHitKind.RightSidebarTab && _rightPanelOpen)
+        {
+            _transcriptSelection = null;
+            _rightPanelFocused = true;
+            _sidePanelFocused = false;
+            if (hit.Action == "prev") CycleSidePanel(-1, FuiSidePanelSide.Right);
+            else if (hit.Action == "next") CycleSidePanel(1, FuiSidePanelSide.Right);
+            else if (!string.IsNullOrWhiteSpace(hit.Action)) SelectSidePanelTab(hit.Action, FuiSidePanelSide.Right);
+            return;
+        }
+        if (hit.Kind == MouseHitKind.RightSidebarBody && _rightPanelOpen)
+        {
+            _transcriptSelection = null;
+            _rightPanelFocused = true;
+            _sidePanelFocused = false;
             return;
         }
 
         _sidePanelFocused = false;
-        if (hit.Kind == MouseHitKind.ChatArea) return;
+        _rightPanelFocused = false;
+
+        if (hit.Kind == MouseHitKind.ChatArea)
+        {
+            var chatOffsetX = _lastFrame?.Mouse?.ChatOffsetX ?? 0;
+            var chatWidth = _lastFrame?.Mouse?.ChatWidth ?? Math.Max(1, (_lastFrame?.Width ?? 80) - chatOffsetX);
+            var chatCol = Math.Clamp(mouse.Column - chatOffsetX, 0, chatWidth);
+            if (_clickStreak >= 3)
+            {
+                _transcriptSelection = new(mouse.Row, 0, mouse.Row, chatWidth);
+                _selectingTranscript = true;
+            }
+            else if (_clickStreak == 2 && _lastFrame is not null && mouse.Row >= 0 && mouse.Row < _lastFrame.Rows.Length)
+            {
+                var chatSlice = TranscriptSelectionHelper.SliceByDisplayColumns(
+                    _lastFrame.Rows[mouse.Row].Text, chatOffsetX, chatOffsetX + chatWidth);
+                var (wordStart, wordEnd) = TranscriptSelectionHelper.WordBoundsAt(chatSlice, chatCol);
+                _transcriptSelection = new(mouse.Row, wordStart, mouse.Row, wordEnd);
+                _selectingTranscript = true;
+            }
+            else
+            {
+                _transcriptSelection = new(mouse.Row, chatCol, mouse.Row, chatCol);
+                _selectingTranscript = true;
+            }
+            return;
+        }
+
+        _transcriptSelection = null;
+        _selectingTranscript = false;
 
         if (hit.Kind == MouseHitKind.PinnedPrompt)
         {
@@ -516,7 +866,13 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
             ActivateStatusAction(hit.Action);
         else if (hit.Kind == MouseHitKind.Tool)
         {
-            if (_job is null) ToggleSetting("expand-tools");
+            if (_job is null)
+            {
+                if (hit.Index >= 0 && hit.Index < _lines.Count && _lines[hit.Index].Kind == "tool")
+                    ToggleSingleToolCard(hit.Index, mouse.Row);
+                else
+                    ToggleSetting("expand-tools", preserveScroll: true, anchorRow: mouse.Row);
+            }
         }
         else if (hit.Kind == MouseHitKind.Composer)
         {
@@ -556,6 +912,11 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
     private bool HandleEnterKey(ConsoleKeyInfo key)
     {
         if (key.Key != ConsoleKey.Enter) return false;
+        if (_providerSetup is not null && key.Modifiers == 0)
+        {
+            Submit();
+            return true;
+        }
         var ctrl = key.Modifiers.HasFlag(ConsoleModifiers.Control);
         var shift = key.Modifiers.HasFlag(ConsoleModifiers.Shift);
         var alt = key.Modifiers.HasFlag(ConsoleModifiers.Alt);

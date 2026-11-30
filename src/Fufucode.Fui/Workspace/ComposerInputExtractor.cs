@@ -170,8 +170,12 @@ internal static partial class ComposerInputExtractor
         return false;
     }
 
-    internal static async Task<ShellRunResult> ExecuteShellAsync(string workingDirectory, string command,
-        bool includeInContext, CancellationToken ct)
+    internal static Task<ShellRunResult> ExecuteShellAsync(string workingDirectory, string command,
+        bool includeInContext, CancellationToken ct) =>
+        ExecuteShellStreamingAsync(workingDirectory, command, includeInContext, null, ct);
+
+    internal static async Task<ShellRunResult> ExecuteShellStreamingAsync(string workingDirectory, string command,
+        bool includeInContext, Action<string>? onLine, CancellationToken ct)
     {
         var (exe, args) = ResolveShell(command);
         var psi = new ProcessStartInfo
@@ -194,8 +198,28 @@ internal static partial class ComposerInputExtractor
         process.Start();
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeoutCts.CancelAfter(TimeSpan.FromSeconds(60));
-        var stdoutTask = process.StandardOutput.ReadToEndAsync(timeoutCts.Token);
-        var stderrTask = process.StandardError.ReadToEndAsync(timeoutCts.Token);
+
+        async Task<string> ReadStreamAsync(StreamReader reader)
+        {
+            var sb = new StringBuilder();
+            while (true)
+            {
+                string? line;
+                try { line = await reader.ReadLineAsync(timeoutCts.Token).ConfigureAwait(false); }
+                catch (OperationCanceledException) { break; }
+                if (line is null) break;
+                if (sb.Length < 20_000)
+                {
+                    if (sb.Length > 0) sb.Append('\n');
+                    sb.Append(line);
+                }
+                onLine?.Invoke(line);
+            }
+            return sb.ToString();
+        }
+
+        var stdoutTask = ReadStreamAsync(process.StandardOutput);
+        var stderrTask = ReadStreamAsync(process.StandardError);
         var timedOut = false;
         try
         {

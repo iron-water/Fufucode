@@ -397,8 +397,8 @@ internal static class TerminalTests
         Eq(true, frame.Rows.Any(r => r.Text.StartsWith("◆ FUMO", StringComparison.Ordinal)),
             "assistant content uses a role marker instead of a full frame");
         Eq(true, frame.Rows.Any(r => r.Ink == Ink.Thinking && r.Text.StartsWith("┆", StringComparison.Ordinal)), "thinking uses a quiet rail");
-        Eq(true, frame.Rows.Any(r => r.Ink == Ink.Tool && r.Text.Contains("工具") && r.Text.Contains("read") && r.Text.Contains("完成")),
-            "tool card exposes name, status and argument summary");
+        Eq(true, frame.Rows.Any(r => r.Ink == Ink.Tool && r.Text.Contains("读取") && r.Text.Contains("src/中文.cs") && r.Text.Contains('✓')),
+            "tool card exposes verb, status glyph and target summary");
         Eq(true, frame.Rows.Any(r => r.Ink == Ink.Error && r.Text.Contains("错误")), "error card is visibly distinct");
         Eq(true, frame.Rows.Any(r => r.Ink == Ink.Info && r.Text.Contains("提示")), "info uses its own quiet style");
         Eq(false, frame.Rows.Any(r => r.Text.Contains("ONLY-IN-TOOL")), "collapsed tool keeps its body hidden");
@@ -466,13 +466,13 @@ internal static class TerminalTests
                 $"{item.Shape} composer rail");
             Eq(item.Bottom, shaped.Rows[^1].Text.StartsWith("╰", StringComparison.Ordinal),
                 $"{item.Shape} closing rule only when the composer is boxed");
-            Eq(true, shaped.Rows.Any(row => row.Text.Contains("Enter 发送", StringComparison.Ordinal)),
+            Eq(true, shaped.Rows.Any(row => row.Text.Contains("Ctrl+Enter 提交", StringComparison.Ordinal)),
                 $"{item.Shape} exposes an actionable submit hint");
             Eq("", TerminalSurface.Diff(shaped, layout.Arrange(empty with { ComposerShape = item.Shape }, 72, 16), true),
                 $"{item.Shape} idle frame is stable");
         }
         var enterNewline = layout.Arrange(empty with { EnterScheme = FuiEnterProfiles.IdleNewlineId }, 72, 16);
-        Eq(true, enterNewline.Rows.Any(row => row.Text.Contains("Enter 换行 · Ctrl+Enter 发送", StringComparison.Ordinal)),
+        Eq(true, enterNewline.Rows.Any(row => row.Text.Contains("Enter 换行 · Ctrl+Enter 提交", StringComparison.Ordinal)),
             "Enter-newline profile exposes its submit chord");
         var busyNewline = layout.Arrange(view with
         {
@@ -482,7 +482,7 @@ internal static class TerminalTests
             Busy = true,
             EnterScheme = FuiEnterProfiles.IdleNewlineId
         }, 80, 18);
-        Eq(true, busyNewline.Rows.Any(row => row.Text.Contains("Shift+Enter 插话 · Ctrl+Enter 排队", StringComparison.Ordinal)),
+        Eq(true, busyNewline.Rows.Any(row => row.Text.Contains("Ctrl+Enter 插队 · Shift+Enter 排队", StringComparison.Ordinal)),
             "Enter-newline busy hint exposes steering and queue chords");
         var busySend = layout.Arrange(view with
         {
