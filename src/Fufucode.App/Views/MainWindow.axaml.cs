@@ -178,6 +178,7 @@ public partial class MainWindow : Window, Features.Plugins.IBrowserPageFactory,
 
         Program.Startup?.Mark("window.ctor.end", "MainWindow constructed");
         Loaded += OnLoaded;
+        Opened += (_, _) => Core.Diagnostics.StartupProbe.Mark("window.opened", "native window shown");
         Activated += OnWindowActivatedSyncExternal;
         Closing += OnClosing;
         Closed += OnClosed;
@@ -268,8 +269,13 @@ public partial class MainWindow : Window, Features.Plugins.IBrowserPageFactory,
         Core.Diagnostics.StartupProbe.Mark("attach.session-mgmt", "session management ready");
         // 常驻页面：ChatPage 继承窗口 DataContext（MainViewModel），扩展/设置页绑定自己的 VM。
         _extensionsPage.DataContext = vm.Extensions;
-        _settingsPage.DataContext = vm.Settings;
+        Core.Diagnostics.StartupProbe.Mark("attach.extensions-page", "extensions page bound");
+        // 设置页只在显示时绑定：它不在可视树里时绑定整套设置 VM 约耗 0.2 秒，且启动从不落在设置页。
+        // 换 VM 时先解除旧绑定，避免隐藏的设置页继续持有上一个会话的设置。
+        BindSettingsPage(showing: vm.CurrentPage == AppPage.Settings);
+        Core.Diagnostics.StartupProbe.Mark("attach.settings-page", "settings page bound");
         UpdatePageHost();
+        Core.Diagnostics.StartupProbe.Mark("attach.page-host.update", "page host content swapped");
         _actions.RefreshCapabilities();
         if (_customization is not null) BuildActionSurfaces(_customization.Current);
         Core.Diagnostics.StartupProbe.Mark("attach.page-host", "page host updated");
@@ -418,6 +424,7 @@ public partial class MainWindow : Window, Features.Plugins.IBrowserPageFactory,
             return;
         }
 
+        if (_vm.CurrentPage == AppPage.Settings) BindSettingsPage(showing: true);
         PageHost.Content = _vm.CurrentPage switch
         {
             AppPage.Extensions => _extensionsPage,
@@ -427,6 +434,12 @@ public partial class MainWindow : Window, Features.Plugins.IBrowserPageFactory,
         };
         ApplyWorkModeLayout(_vm.CurrentPage);
         _vm.Sidebar.SetConversationVisible(_vm.IsChatPage);
+    }
+
+    private void BindSettingsPage(bool showing)
+    {
+        var target = showing ? _vm?.Settings : null;
+        if (!ReferenceEquals(_settingsPage.DataContext, target)) _settingsPage.DataContext = target;
     }
 
     private void OnWindowActivatedSyncExternal(object? sender, EventArgs e)
@@ -458,6 +471,7 @@ public partial class MainWindow : Window, Features.Plugins.IBrowserPageFactory,
 
     private async void OnLoaded(object? sender, RoutedEventArgs e)
     {
+        Core.Diagnostics.StartupProbe.Mark("window.loaded", "first layout pass done");
         ApplyMicaOverrides();
         AttachComputerCursorOverlay();
         // 发布渠道构建：启动后台检查 GitHub 新版本，有更新弹提示窗口（自身延迟，不阻塞启动）。

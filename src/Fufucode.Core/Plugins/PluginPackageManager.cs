@@ -33,6 +33,7 @@ public sealed class PluginPackageManager : IAsyncDisposable
     private readonly PluginStateStore _stateStore;
     private readonly PluginDependencyStore _dependencyStore;
     private readonly bool _hostSupportsUi;
+    private readonly bool _toolHostOnly;
     private volatile Func<Type, object?>? _serviceResolver;
 
     /// <summary>
@@ -97,7 +98,7 @@ public sealed class PluginPackageManager : IAsyncDisposable
     private readonly object _gate = new();
     private bool _changing;
     public PluginPackageManager(AppDataLayout layout, PluginToolRegistry toolRegistry, PluginStateStore? stateStore = null,
-        Func<Type, object?>? serviceResolver = null, bool hostSupportsUi = true)
+        Func<Type, object?>? serviceResolver = null, bool hostSupportsUi = true, bool toolHostOnly = false)
     {
         _layout = layout ?? throw new ArgumentNullException(nameof(layout));
         _toolRegistry = toolRegistry ?? throw new ArgumentNullException(nameof(toolRegistry));
@@ -105,6 +106,9 @@ public sealed class PluginPackageManager : IAsyncDisposable
         _dependencyStore = new(layout.PluginsDirectory);
         _serviceResolver = serviceResolver;
         _hostSupportsUi = hostSupportsUi;
+        // 只承载工具的管理器（与工作区页面宿主并存）不激活纯界面插件：
+        // 它们没有工具处理器，重复激活只会多加载一份程序集并覆盖进程级内容/皮肤登记。
+        _toolHostOnly = toolHostOnly;
         _stateStore.Changed += SyncActivePlugins;
         PluginStateNotifier.Changed += OnNotifiedStateChanged;
     }
@@ -391,7 +395,7 @@ public sealed class PluginPackageManager : IAsyncDisposable
 
     private void TryActivatePluginForHostLocked(PluginDefinition def, string? projectPath = null)
     {
-        if (!_hostSupportsUi && !_registeredFactories.ContainsKey(def.Id) && IsDesktopUiOnlyPlugin(def, Target(def.Id)))
+        if ((!_hostSupportsUi || _toolHostOnly) && !_registeredFactories.ContainsKey(def.Id) && IsDesktopUiOnlyPlugin(def, Target(def.Id)))
         {
             _loadErrors.Remove(def.Id);
             return;
@@ -513,6 +517,7 @@ public sealed class PluginPackageManager : IAsyncDisposable
         try
         {
             var (package, loadContext) = ResolvePackage(id, Target(id));
+            Diagnostics.StartupProbe.Mark("plugin.activate.resolved", id);
             ActivatePrepared(id, package, Target(id), loadContext, projectPath);
         }
         finally { Diagnostics.StartupProbe.Mark("plugin.activate.end", id); }
@@ -526,6 +531,7 @@ public sealed class PluginPackageManager : IAsyncDisposable
         try
         {
             package.InitializeAsync(context).GetAwaiter().GetResult();
+            Diagnostics.StartupProbe.Mark("plugin.activate.initialized", id);
             handler = package.CreateToolHandler(context);
             if (handler is not null) _toolRegistry.Register(handler);
             var rawPage = package.CreatePageContribution(context);

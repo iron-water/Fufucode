@@ -74,7 +74,7 @@ public partial class MainWindow
                 if (type == typeof(ExternalBrowserBridge) && _browserSettings.Store?.Current.ExternalBrowserEnabled == true)
                     return _externalBrowserBridge;
                 return null;
-            });
+            }, toolHostOnly: true);
         _pluginPackageManager.InitializeInstalledPlugins(_host?.ProjectPath);
     }
 

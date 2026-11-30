@@ -182,7 +182,11 @@ public partial class MainWindow
             dock.PageDragged += DropDockPageAtScreen;
         }
         LeftDock.Zone = DockZone.Left; RightDock.Zone = DockZone.Right; BottomDock.Zone = DockZone.Bottom;
-        Opened += (_, _) => RenderDockPages();
+        Opened += (_, _) =>
+        {
+            Core.Diagnostics.StartupProbe.Mark("window.opened.docks", "native window shown; re-rendering docks");
+            RenderDockPages();
+        };
         SizeChanged += (_, _) => ApplyWorkspaceLayout(snap: true);
         _chatPage.FindControl<Border>("ComposerCard")!.SizeChanged += (_, e) =>
         {

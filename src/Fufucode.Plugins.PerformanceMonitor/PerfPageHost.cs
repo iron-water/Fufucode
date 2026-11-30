@@ -33,7 +33,17 @@ public sealed class PerfPageHost : IPerfPageHost, IPerfPageViewSource, IPerfAnom
 
     public object PageContent => _pageContent();
 
-    public object SettingsView => _settingsView ??= new PerfSettingsView(_recorder, ExportSafely, () => { });
+    /// <summary>
+    /// 设置视图。同一进程可有多个窗口各自挂设置页：已挂在别处的视图不能再交出去，否则第二个窗口挂接时抛异常。
+    /// </summary>
+    public object SettingsView
+    {
+        get
+        {
+            if (_settingsView is { Parent: not null }) return new PerfSettingsView(_recorder, ExportSafely, () => { });
+            return _settingsView ??= new PerfSettingsView(_recorder, ExportSafely, () => { });
+        }
+    }
 
     public string? DataDirectory => _dataRoot;
 

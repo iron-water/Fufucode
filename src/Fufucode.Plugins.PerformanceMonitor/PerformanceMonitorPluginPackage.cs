@@ -27,10 +27,6 @@ public sealed class PerformanceMonitorPluginPackage : IPluginPackage, IPerfPlugi
     private string? _dataRoot;
     /// <summary>共享计数：两个管理器各自从默认加载上下文创建包实例，计数必须跨实例共享。</summary>
     private static int s_instances;
-    /// <summary>进程内唯一的页面与宿主；两个管理器共用同一实例，避免一份被释放、另一份仍在显示。</summary>
-    private static PerfDockPage? s_sharedPage;
-    private static Avalonia.Controls.Control? s_sharedContent;
-    private static int s_pageOwners;
 
 
     public string Id => PluginId;
@@ -85,11 +81,7 @@ public sealed class PerformanceMonitorPluginPackage : IPluginPackage, IPerfPlugi
         PerfHostSamples.Subscribe(null);
         var recorder = _recorder;
         _recorder = null;
-        // 页面只在最后一个插件实例停用时释放；中途停掉某个管理器不能停掉仍在显示的控件。
-        s_sharedPage?.Dispose();
-        s_sharedPage = null;
-        s_sharedContent = null;
-        Interlocked.Exchange(ref s_pageOwners, 0);
+        (_page as IDisposable)?.Dispose();
         _page = null;
         _host = null;
         _bridge = null;
@@ -109,8 +101,9 @@ public sealed class PerformanceMonitorPluginPackage : IPluginPackage, IPerfPlugi
 
         if (!_ownsSink)
         {
-            // 接收端在另一个加载上下文里：复用它的页面与设置宿主（都通过 Core 契约跨上下文），
-            // 绝不能拿本地这个收不到数据的记录器再建一份页面。
+            // 接收端由另一个实例持有（另一个窗口的页面宿主，或另一个加载上下文）：
+            // 本窗口建自己的页面，数据经 Core 契约读取持有者的接收端。
+            // 不能借宿主桥拿持有者的页面：那是另一个窗口可视树里的同一个控件，再挂一次会抛异常。
             PerfDockPage? fallback = null;
             // 接收端由另一个加载上下文持有，但共享的 Core 契约可以跨上下文读取它的数据。
             var remote = PerfTracer.Sink as IPerfDataSource;
@@ -119,31 +112,34 @@ public sealed class PerformanceMonitorPluginPackage : IPluginPackage, IPerfPlugi
                 Title: "性能",
                 IconKey: "Speedometer",
                 ModuleId: PluginId,
-                CreateView: () => bridge.CreatePageView() ??
-                                 (fallback ??= new PerfDockPage(recorder, _dataRoot, remote)).Content,
+                CreateView: () => (fallback ??= new PerfDockPage(recorder, _dataRoot, remote)).Content,
                 DetachView: _ => (fallback as IDisposable)?.Dispose());
         }
 
-        // 持有接收端的实例独占页面、设置宿主与导出能力。
-        s_sharedPage ??= new PerfDockPage(recorder, _dataRoot);
-        s_sharedContent ??= s_sharedPage.Content;
-        _page = s_sharedPage;
-        _host ??= new PerfPageHost(recorder, _dataRoot, () => s_sharedContent!);
+        // 持有接收端的实例独占设置宿主与导出能力。
+        // 页面整套视图（概览/分析/时间线）在页面宿主第一次要视图时创建，且每份页面贡献各有一份：
+        // 同一进程可先后有多个窗口，进程级共享的控件会在第二个窗口里被重复挂接。
+        var dataRoot = _dataRoot;
+        PerfDockPage? page = null;
+        Avalonia.Controls.Control Content()
+        {
+            page ??= new PerfDockPage(recorder, dataRoot);
+            _page = page;
+            return page.Content;
+        }
+        _host = new PerfPageHost(recorder, _dataRoot, Content);
         bridge.RegisterSettings(_host);
-        var content = s_sharedContent;
-        Interlocked.Increment(ref s_pageOwners);
         return new PluginPageContribution(
             PageId: PageId,
             Title: "性能",
             IconKey: "Speedometer",
             ModuleId: PluginId,
-            // 每次调用都回到宿主桥取页面提供者：它实现宿主侧 IPluginPageProvider，宿主据此得到停靠页契约。
-            CreateView: () => bridge.CreatePageView() ?? content,
+            CreateView: Content,
             DetachView: _ =>
             {
-                // 页面生命周期由最后一个插件实例的 ShutdownAsync 统一结束，这里只归还引用计数。
-                if (Interlocked.Decrement(ref s_pageOwners) < 0)
-                    Interlocked.Exchange(ref s_pageOwners, 0);
+                page?.Dispose();
+                if (ReferenceEquals(_page, page)) _page = null;
+                page = null;
             });
     }
 

@@ -46,7 +46,7 @@ public static class PluginBootstrapper
                 // 随包插件每次启动都从分发载荷同步：旧逻辑看到 manifest 就跳过，
                 // 升级后的新 DLL 永远进不到已有数据根，用户一直看到旧页面。
                 Directory.CreateDirectory(target);
-                CopyTree(source, target);
+                SyncPayload(source, target);
                 results.Add((id, File.Exists(manifest), File.Exists(manifest) ? null : "复制后 manifest 缺失"));
             }
             catch (IOException error)
@@ -86,23 +86,37 @@ public static class PluginBootstrapper
         return null;
     }
 
-    private static void CopyTree(string source, string target)
+    /// <summary>把分发载荷同步到插件目录；内容未变的文件不重写。</summary>
+    internal static void SyncPayload(string source, string target)
     {
+        Directory.CreateDirectory(target);
         foreach (var file in Directory.EnumerateFiles(source))
         {
             var name = Path.GetFileName(file);
             // 宿主已加载的共享程序集不复制进插件目录：PackageLoadContext 先解析宿主程序集，
             // 复制进来只会在升级后留下过期副本。
             if (IsHostAssembly(name)) continue;
-            File.Copy(file, Path.Combine(target, name), overwrite: true);
+            var destination = Path.Combine(target, name);
+            // 内容未变就不重写：每次启动覆盖 DLL 会让杀毒软件在加载前重新扫描整个插件（实测约 0.5 秒），
+            // 也平白产生磁盘写入。File.Copy 保留修改时间，升级后的新载荷大小或时间必然不同，仍会同步。
+            if (IsSameFile(file, destination)) continue;
+            File.Copy(file, destination, overwrite: true);
         }
         foreach (var directory in Directory.EnumerateDirectories(source))
         {
             var name = Path.GetFileName(directory);
             if (string.Equals(name, "runtimes", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(name, ".shared-packages", StringComparison.OrdinalIgnoreCase)) continue;
-            CopyTree(directory, Path.Combine(target, name));
+            SyncPayload(directory, Path.Combine(target, name));
         }
+    }
+
+    private static bool IsSameFile(string source, string destination)
+    {
+        var target = new FileInfo(destination);
+        if (!target.Exists) return false;
+        var origin = new FileInfo(source);
+        return origin.Length == target.Length && origin.LastWriteTimeUtc == target.LastWriteTimeUtc;
     }
 
     private static bool IsHostAssembly(string name) =>
