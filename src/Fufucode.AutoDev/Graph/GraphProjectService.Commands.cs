@@ -428,6 +428,7 @@ public sealed partial class GraphProjectService
                 }
                 if (stale) return false;
                 RequireConfiguredVerification(context, c, tx, ticket, evidenceReference, Options(context, c, tx).Gates);
+                RequireIndependentAcceptance(context, c, tx, ticket, evidenceReference);
                 context.Kernel.AcceptTicket(CommandId(), ticketId, evidenceReference, Now());
                 return true;
             });

@@ -50,7 +50,11 @@ public sealed class GraphToolHandler : IPluginToolHandler
               "verification":{"type":"string","enum":["Evidence","LocalEvidence","HostVerified"]},
               "hostVerificationOn":{"type":"string","description":"None or comma-separated MultipleModules, PriorFailedRun, PriorUnknownRun"},
               "humanAttention":{"type":"string","enum":["ExistingRouting","LeadTriage"]},"routeUnassignedRequests":{"type":"boolean"},
-              "requestCompletion":{"type":"string","enum":["HostVerifiedWork","AcceptedWork"]}
+              "requestCompletion":{"type":"string","enum":["HostVerifiedWork","AcceptedWork"]},
+              "independentReview":{"type":"object","additionalProperties":false,"properties":{
+                "required":{"type":"boolean"},"onRisk":{"type":"string"},"model":{"type":"string"},
+                "requireDifferentModel":{"type":"boolean"},"patchCharacters":{"type":"integer"}
+              }}
             }}
             """, "\"expectedVersion\",\"policy\",\"reason\""),
         Tool("graph_tune_communication", "Lead changes a scoped responsibility's communication settings. Provide just the fields to change. The topology setting governs a lead's channel: Hierarchy allows parent/child and ProjectLead, SharedLead adds peers, WorkDependency adds directly dependent tickets, Open allows any recipient. SummaryCharacters bounds literal excerpts. Reset restores communication defaults.", """

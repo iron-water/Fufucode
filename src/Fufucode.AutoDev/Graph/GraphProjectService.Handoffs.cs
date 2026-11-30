@@ -108,7 +108,7 @@ public sealed partial class GraphProjectService
             (message.EffectiveSenderId == target.Id || !message.Content.HumanRecipient && ResolveMessageRecipients(state, message).Contains(target.Id)));
         var dependencies = state.Dependencies.Where(edge => ids.Contains(edge.TicketId) || ids.Contains(edge.DependsOnTicketId));
         var evidence = graph.Entries.Where(entry => entry.TicketId is { } ticket && ids.Contains(ticket) &&
-            entry.Kind is "run-result" or "integration-version" or "host-verification" or "goal-verification" or "evidence");
+            entry.Kind is "run-result" or "integration-version" or "host-verification" or "goal-verification" or "independent-review" or "evidence");
         var decisions = graph.Entries.Where(entry => entry.ModuleId is { } module && IsModuleInScope(target.ModuleIds, module) &&
             entry.Kind is "module" or "relation" or "decision");
         return new(Id("handoff"), operation, target.Id, sources.Select(member => member.Id).ToArray(),

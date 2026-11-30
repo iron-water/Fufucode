@@ -63,6 +63,10 @@ public sealed partial class GraphProjectService
                     reason = Required(reason, nameof(reason));
                     var gates = identity?.Role == GraphExecutionRole.ScopeLead
                         ? MergeScopedWakeAllowance(options.Gates, policy, identity.ResponsibilityId) : MergeGatePolicy(options.Gates, policy);
+                    if (identity is not null && gates.IndependentReview.Model is { } reviewer &&
+                        reviewer != options.Gates.IndependentReview.Model &&
+                        !options.Adaptation.AllowedRebindModels.Contains(reviewer, StringComparer.Ordinal))
+                        throw new InvalidOperationException("The independent review model must be approved by the operator.");
                     var after = options with { Gates = gates };
                     applied = Serialize(gates) != Serialize(options.Gates);
                     if (!applied) throw new InvalidOperationException("These gate requirements are already effective.");
@@ -86,7 +90,19 @@ public sealed partial class GraphProjectService
         {
             if (!merged.ContainsKey(property.Name) || !names.Add(property.Name))
                 throw new ArgumentException("Unknown or duplicate gate requirement: " + property.Name);
-            merged[property.Name] = JsonNode.Parse(property.Value.GetRawText());
+            if (property.Name == "independentReview" && property.Value.ValueKind == JsonValueKind.Object)
+            {
+                var review = merged[property.Name]!.AsObject();
+                var reviewNames = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var item in property.Value.EnumerateObject())
+                {
+                    if (!review.ContainsKey(item.Name) || !reviewNames.Add(item.Name))
+                        throw new ArgumentException("Unknown or duplicate independent review requirement: " + item.Name);
+                    review[item.Name] = JsonNode.Parse(item.Value.GetRawText());
+                }
+            }
+            else
+                merged[property.Name] = JsonNode.Parse(property.Value.GetRawText());
         }
         var after = Deserialize<GraphGatePolicy>(merged.ToJsonString());
         ValidateGatePolicy(after);
@@ -117,7 +133,11 @@ public sealed partial class GraphProjectService
         if (policy.Supervision is { } level && !Enum.IsDefined(level) ||
             policy.FailureAction is { } action && !Enum.IsDefined(action) ||
             !Enum.IsDefined(policy.FailureMatch) || !Enum.IsDefined(policy.Verification) || !Enum.IsDefined(policy.HumanAttention) ||
-            !Enum.IsDefined(policy.RequestCompletion) ||
+            !Enum.IsDefined(policy.RequestCompletion) || policy.IndependentReview is null ||
+            (policy.IndependentReview.OnRisk & ~VerificationRisks) != 0 || policy.IndependentReview.PatchCharacters < 1 ||
+            ((policy.IndependentReview.Required || policy.IndependentReview.OnRisk != GraphVerificationRisk.None) &&
+                string.IsNullOrWhiteSpace(policy.IndependentReview.Model)) ||
+            policy.IndependentReview.Model is { } model && (model.Length == 0 || model != model.Trim()) ||
             (policy.HostVerificationOn & ~VerificationRisks) != 0 ||
             (policy.ProjectWakeEvents & ~ProjectWakeSignals) != 0 || (policy.ScopeWakeEvents & ~ScopeWakeSignals) != 0 ||
             policy.FailureThreshold is < 1 || policy.ProjectWakeThreshold < 1 || policy.ScopeWakeThreshold < 1 || policy.WakeLimit is < 0 ||
@@ -220,20 +240,24 @@ public sealed partial class GraphProjectService
         _ => true
     };
 
+    private static GraphVerificationRisk VerificationRisk(ProjectContext context, SqliteConnection c, SqliteTransaction tx, string ticketId)
+    {
+        var risks = GraphVerificationRisk.None;
+        if (Convert.ToInt64(Scalar(c, tx, "SELECT COUNT(*) FROM graph_ticket_modules WHERE ticket_id=$t", ("$t", ticketId))) > 1)
+            risks |= GraphVerificationRisk.MultipleModules;
+        var runs = context.Kernel.ReadSnapshot(context.AuthorityId).Runs.Where(run => run.TicketId == ticketId);
+        if (runs.Any(run => run.Status == RebirthRunStatus.Failed)) risks |= GraphVerificationRisk.PriorFailedRun;
+        if (runs.Any(run => run.Status == RebirthRunStatus.Unknown)) risks |= GraphVerificationRisk.PriorUnknownRun;
+        return risks;
+    }
+
     private static void RequireConfiguredVerification(ProjectContext context, SqliteConnection c, SqliteTransaction tx,
         RebirthTicket ticket, string reference, GraphGatePolicy policy)
     {
         var requirement = policy.Verification;
-        if (requirement != GraphVerificationRequirement.HostVerified && policy.HostVerificationOn != GraphVerificationRisk.None)
-        {
-            var risks = GraphVerificationRisk.None;
-            if (Convert.ToInt64(Scalar(c, tx, "SELECT COUNT(*) FROM graph_ticket_modules WHERE ticket_id=$t", ("$t", ticket.Id))) > 1)
-                risks |= GraphVerificationRisk.MultipleModules;
-            var runs = context.Kernel.ReadSnapshot(context.AuthorityId).Runs.Where(run => run.TicketId == ticket.Id);
-            if (runs.Any(run => run.Status == RebirthRunStatus.Failed)) risks |= GraphVerificationRisk.PriorFailedRun;
-            if (runs.Any(run => run.Status == RebirthRunStatus.Unknown)) risks |= GraphVerificationRisk.PriorUnknownRun;
-            if ((risks & policy.HostVerificationOn) != 0) requirement = GraphVerificationRequirement.HostVerified;
-        }
+        if (policy.HostVerificationOn != GraphVerificationRisk.None &&
+            (VerificationRisk(context, c, tx, ticket.Id) & policy.HostVerificationOn) != 0)
+            requirement = GraphVerificationRequirement.HostVerified;
         if (requirement == GraphVerificationRequirement.Evidence) return;
         var run = context.Kernel.ReadSnapshot(context.AuthorityId).Runs.Where(r => r.TicketId == ticket.Id)
             .OrderByDescending(r => r.StartedUtc).FirstOrDefault();

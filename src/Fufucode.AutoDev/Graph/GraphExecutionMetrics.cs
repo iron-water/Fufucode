@@ -20,6 +20,8 @@ internal static class GraphExecutionMetrics
         var comparableTokens = withRoute.Sum(item => Tokens(item.Receipt.Usage));
         var coordinationTokens = coordination.Sum(item => Tokens(item.Receipt.Usage));
         var messages = snapshot.Organization?.Messages ?? [];
+        var independentReviews = snapshot.Entries.Where(entry => entry is { Kind: "independent-review", Actor: "host-verifier" })
+            .Select(entry => GraphStorage.Deserialize<GraphIndependentReviewReceipt>(entry.Text)).ToArray();
         var endpoints = settled.Where(run => run.EndedUtc > run.StartedUtc)
             .SelectMany(run => new[] { (At: run.StartedUtc, Change: 1), (At: run.EndedUtc!.Value, Change: -1) });
         var active = 0;
@@ -63,6 +65,15 @@ internal static class GraphExecutionMetrics
                 routedRunsWithoutTokenUsage = withRoute.Count(item => item.Receipt.Usage is null)
             },
             communication = ReadCommunication(messages),
+            independentVerification = independentReviews.GroupBy(review => (review.RequestedModel, review.Model))
+                .Select(group => new
+                {
+                    group.Key.RequestedModel, group.Key.Model,
+                    outcomes = group.GroupBy(review => review.Status).ToDictionary(items => items.Key, items => items.Count()),
+                    inputTokens = group.Sum(review => review.Usage?.InputTokens ?? 0),
+                    outputTokens = group.Sum(review => review.Usage?.OutputTokens ?? 0),
+                    reviewsWithoutTokenUsage = group.Count(review => review.Usage is null)
+                }).ToArray(),
             integratedFileCoupling = ReadIntegratedFileCoupling(snapshot.Entries,
                 runId => receipts[runId].FirstOrDefault().ResponsibilityId),
             runsWithoutTokenUsage = settled.Length - metadata.Count(item => item.Usage is not null)

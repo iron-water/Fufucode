@@ -25,6 +25,7 @@ internal static class CliGraphCommands
           advance [--validation FILE]            Run the authorized queue until idle
           deliver --validation FILE              Process pending candidates using approved checks
           goal-evidence <ticket-id>               Inspect delegated child evidence and verified versions
+          verification-reviews [ticket-id]        Inspect independent model review receipts
           verify-goal <ticket-id> <file.json>     Check the current integrated version for the parent goal
           accept <ticket-id> <evidence-ref>       Explicitly accept reviewed evidence
           send <file.json>                       Send a Notify or Request with optional Graph references
@@ -36,6 +37,7 @@ internal static class CliGraphCommands
         --model ID sets the project model on run or advance. --thinking and --max-iterations apply to this invocation.
         options JSON includes adaptation limits and the model allowlist for responsibility rebinds.
         gates accepts { "expectedVersion": 0, "policy": { "wakeLimit": 2 }, "reason": "..." }.
+        gates.independentReview supports required, onRisk, model, requireDifferentModel and patchCharacters.
         send and resolve-request accept an optional commandId for retrying the same operation. Include revision with a retryable send.
         FILE is a JSON array of approved { "executable": "/absolute/path", "arguments": ["..."] } checks.
         verify-goal uses one explicitly approved { "executable", "arguments", "coveredCriteria" } check.
@@ -138,6 +140,9 @@ internal static class CliGraphCommands
             case ["goal-evidence", var goal]:
                 await WriteAsync(output, graph.ReadGoalEvidence(goal));
                 return 0;
+            case ["verification-reviews"] or ["verification-reviews", _]:
+                await WriteAsync(output, graph.ReadIndependentReviews(args.Count == 2 ? args[1] : null));
+                return 0;
             case ["verify-goal", var goal, var file]:
                 var check = await ReadAsync<GoalCheck>(file, token);
                 if (check.Executable is null || !Path.IsPathFullyQualified(check.Executable) || check.Arguments is null ||
@@ -170,7 +175,8 @@ internal static class CliGraphCommands
                     await graph.SaveOptionsAsync(graph.ReadOptions() with { Model = model }, token);
                 var policy = checks is null ? null : await GraphDevelopmentHost.CreateRepositoryValidationPolicyAsync(path, token);
                 host = new GraphDevelopmentHost(layout, graph, permission => Task.FromResult(checks?.Any(
-                        check => check.Executable == permission.Executable &&
+                        check => string.Equals(Path.GetFullPath(check.Executable), permission.Executable,
+                            OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal) &&
                             check.Arguments.SequenceEqual(permission.Arguments, StringComparer.Ordinal)) == true),
                     permission =>
                     {

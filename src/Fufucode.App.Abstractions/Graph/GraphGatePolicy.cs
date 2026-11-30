@@ -30,6 +30,16 @@ public enum GraphRequestCompletionRequirement { HostVerifiedWork, AcceptedWork }
 public sealed record GraphWakeAllowance(int Limit, int WindowMinutes);
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record GraphIndependentReviewPolicy
+{
+    public bool Required { get; init; }
+    public GraphVerificationRisk OnRisk { get; init; }
+    public string? Model { get; init; }
+    public bool RequireDifferentModel { get; init; }
+    public int PatchCharacters { get; init; } = 30000;
+}
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record GraphGatePolicy
 {
     public GraphSupervisionLevel? Supervision { get; init; }
@@ -49,4 +59,5 @@ public sealed record GraphGatePolicy
     public GraphHumanAttentionPolicy HumanAttention { get; init; }
     public bool RouteUnassignedRequests { get; init; }
     public GraphRequestCompletionRequirement RequestCompletion { get; init; }
+    public GraphIndependentReviewPolicy IndependentReview { get; init; } = new();
 }

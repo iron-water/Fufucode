@@ -9,7 +9,7 @@ public sealed partial class GraphProjectService
     /// <summary>Application composition-root bridge only. Never exposed as an agent tool or a historical JSON receipt.</summary>
     internal void CompleteHostVerifiedWork(string ticketId, string runId, string acceptanceDigest,
         string reference, string producer, string[] coveredCriteria, Func<bool> verifyLiveReceipt, bool internalCompletion,
-        string continuation, string continuationReason)
+        string continuation, string continuationReason, string? independentReviewId)
     {
         lock (_gate)
         {
@@ -39,7 +39,7 @@ public sealed partial class GraphProjectService
                     FingerprintEvidence(context, c, tx, evidence, "host-verifier");
                 }
                 Entry(context, c, tx, ticketId, null, "host-verification", Serialize(new
-                { runId, acceptanceDigest, reference, producer, internalCompletion, continuation, continuationReason }), reference, "host-verifier");
+                { runId, acceptanceDigest, reference, producer, internalCompletion, continuation, continuationReason, independentReviewId }), reference, "host-verifier");
                 if (internalCompletion)
                 {
                     context.Kernel.CompleteTicket(CommandId(), ticketId, Now());

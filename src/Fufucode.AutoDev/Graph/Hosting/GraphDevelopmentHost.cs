@@ -374,9 +374,21 @@ public sealed class GraphDevelopmentHost
             var changed = await ManagedDevelopmentWorkspace.Git(transaction.RepositoryPath,
                 ["diff", "--name-only", "-z", "--no-renames", transaction.BaseCommit, transaction.PreparedCommit!, "--"],
                 ct, allowFailure: true);
+            using var reviewAuthorization = new GraphValidationAuthorization(graph, ticket.Id, ct);
+            var review = ticket.Status == "Done" ? null : await GraphIndependentVerification.ReviewAsync(graph, ticket.Id,
+                result.Original.RunId, transaction.RepositoryPath, transaction.BaseCommit, transaction.PreparedCommit!,
+                result.Receipt, reviewAuthorization.Token).ConfigureAwait(false);
+            bool StillAuthorized()
+            {
+                graph.RequireDeliveryAuthorization(result.Original.TicketId);
+                if (ticket.Status != "Done")
+                    graph.EnsureIndependentReview(ticket.Id, result.Original.RunId, transaction.PreparedCommit!, result.Receipt.ContractHash, review);
+                return VerifyIntegratedCurrent(result);
+            }
             graph.RequireDeliveryAuthorization(result.Original.TicketId);
+            if (!StillAuthorized()) throw new InvalidOperationException("The integrated validation changed before delivery.");
             transaction = await ManagedGitIntegration.CommitAsync(transaction, transaction.PreparedCommit!, true, ct,
-                () => { graph.RequireDeliveryAuthorization(result.Original.TicketId); return VerifyIntegratedCurrent(result); });
+                StillAuthorized);
             transactions[result.Original] = transaction;
             await SaveState(state with { Status = "GitIntegrated" });
             graph.RequireDeliveryAuthorization(result.Original.TicketId);
@@ -390,8 +402,7 @@ public sealed class GraphDevelopmentHost
             if (ticket.Status != "Done")
                 graph.CompleteHostVerifiedWork(result.Original.TicketId, result.Original.RunId,
                     result.Contract.AcceptanceDigest, output, result.Receipt.Producer, coverage,
-                    () => { graph.RequireDeliveryAuthorization(result.Original.TicketId); return VerifyIntegratedCurrent(result); }, true,
-                    continuation, continuationReason);
+                    StillAuthorized, true, continuation, continuationReason, review?.Id);
             graph.CompleteLinkedRepairs(result.Original.TicketId, transaction.PreparedCommit!, output);
             await SaveState(state with { Status = "Completed" });
         }

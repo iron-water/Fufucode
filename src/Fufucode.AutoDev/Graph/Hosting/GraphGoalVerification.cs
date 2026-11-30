@@ -39,8 +39,22 @@ internal static class GraphGoalVerification
         var receipt = await runner.RunAsync(contract, ct).ConfigureAwait(false);
         if (receipt.Status != ManagedValidationStatus.Passed)
             throw new InvalidOperationException("Goal check " + receipt.Status + ". " + receipt.Error + " " + receipt.StandardError?.Path);
+        GraphIndependentReviewReceipt? independentReview = null;
+        if (graph.ReadIndependentReviewBinding(ticketId, evidence.RunId!) is not null)
+        {
+            var parents = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var commit in evidence.Children.Where(child => child.State == "Integrated").Select(child => child.VerifiedCommit!).Distinct())
+                parents.Add((await ManagedDevelopmentWorkspace.Git(path, ["rev-parse", "--verify", commit + "^1"], ct).ConfigureAwait(false)).Text.Trim());
+            var baseline = parents.Count == 1 ? parents.Single() : (await ManagedDevelopmentWorkspace.Git(path,
+                ["merge-base", "--octopus", ..parents.Order(StringComparer.Ordinal)], ct).ConfigureAwait(false)).Text.Trim();
+            independentReview = await GraphIndependentVerification.ReviewAsync(graph, ticketId, evidence.RunId!, path,
+                baseline, evidence.IntegratedCommit!, receipt, ct, evidence.Children.Select(child => new
+                {
+                    child.TicketId, child.State, child.DelegatingRun, child.DeliveryRun, child.VerifiedCommit, child.CoveredCriteria
+                })).ConfigureAwait(false);
+        }
         ct.ThrowIfCancellationRequested();
-        graph.RecordGoalVerification(evidence, runner, receipt);
+        graph.RecordGoalVerification(evidence, runner, receipt, independentReview);
         return receipt.StandardOutput!.Path;
     }
 }

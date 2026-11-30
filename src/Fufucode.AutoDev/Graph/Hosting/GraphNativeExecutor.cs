@@ -14,7 +14,7 @@ using Fufucode.Plugins.AutoDev.Graph;
 namespace Fufucode.App.Integration;
 
 /// <summary>Runs a project ticket through the same persistent FUMO sessions as Chat.</summary>
-public sealed class GraphNativeExecutor : IGraphRunExecutor
+public sealed class GraphNativeExecutor : IGraphRunExecutor, IGraphIndependentReviewer
 {
     private readonly AppDataLayout _layout;
     private readonly Func<GraphRunRequest, IPluginToolHandler?> _tools;
@@ -43,15 +43,29 @@ public sealed class GraphNativeExecutor : IGraphRunExecutor
         _maxIterations = maxIterations;
     }
 
-    public async Task<GraphRunResult> ExecuteAsync(GraphRunRequest request, Action<string>? progress,
-        CancellationToken cancellationToken)
+    public Task<GraphRunResult> ExecuteAsync(GraphRunRequest request, Action<string>? progress,
+        CancellationToken cancellationToken) => ExecuteCoreAsync(request, progress, cancellationToken, independentReview: false);
+
+    Task<GraphRunResult> IGraphIndependentReviewer.ReviewAsync(GraphIndependentReviewRun review, CancellationToken token)
+    {
+        var path = System.IO.Directory.CreateDirectory(System.IO.Path.Combine(_layout.Root, "auto-dev", "independent-review", review.ReviewId)).FullName;
+        return ExecuteCoreAsync(new(review.ReviewId, review.TicketId, "", path, review.Prompt,
+            new() { Model = review.Model, BudgetMinutes = review.BudgetMinutes })
+        {
+            Identity = new("independent-verifier", GraphExecutionRole.Verifier, [], review.TicketId, review.ReviewId)
+        }, null, token, independentReview: true);
+    }
+
+    private async Task<GraphRunResult> ExecuteCoreAsync(GraphRunRequest request, Action<string>? progress,
+        CancellationToken cancellationToken, bool independentReview)
     {
         var answerOnly = request.Identity?.RequestBatch is not null;
         var answerIterations = request.ResponsibilitySettings?.AnswerIterations ?? request.Options.Adaptation.AnswerIterations;
         var manager = new PersistentSessionManager(string.Empty, string.Empty, _layout)
         { NativeMaxIterations = answerOnly ? Math.Min(_maxIterations ?? answerIterations, answerIterations) : _maxIterations };
+        if (independentReview) manager.SetProjectTrustDecision(request.ProjectPath, ProjectTrustDecision.DoNotTrust);
         Fufucode.Core.Automation.ManagedDevelopmentWorkspace? workspace = null;
-        var repair = _resolveRepair is null ? null : await _resolveRepair(request).ConfigureAwait(false);
+        var repair = independentReview || _resolveRepair is null ? null : await _resolveRepair(request).ConfigureAwait(false);
         using var repairLease = repair is null ? null : new System.IO.FileStream(
             System.IO.Path.Combine(System.IO.Path.GetDirectoryName(repair.JournalPath)!, "repair-execution.lock"),
             System.IO.FileMode.OpenOrCreate, System.IO.FileAccess.ReadWrite, System.IO.FileShare.None);
@@ -98,8 +112,8 @@ public sealed class GraphNativeExecutor : IGraphRunExecutor
             executionAudit.Record(call, state, pid);
             if (call.Name == "run_command" && state == "effects-unknown") Interlocked.Exchange(ref unknownExternalEffects, 1);
         };
-        var handler = _tools(request);
-        bool VisibleTool(string name) => !cancellationToken.IsCancellationRequested &&
+        var handler = independentReview ? null : _tools(request);
+        bool VisibleTool(string name) => !independentReview && !cancellationToken.IsCancellationRequested &&
             (_authorize?.Invoke(request) ?? true) &&
             (_toolAllowed?.Invoke(name) ?? true) &&
             (!answerOnly || GraphToolHandler.IsAnswerTool(name) || name is "read_file" or "list_dir" or "glob_files" or "grep_search") &&
@@ -154,10 +168,10 @@ public sealed class GraphNativeExecutor : IGraphRunExecutor
                 ? await manager.ResumeAsync(request.SessionId!, cancellationToken).ConfigureAwait(false)
                 : await manager.CreateAsync(executionPath, "工作 / " + request.TicketId,
                     cancellationToken, BackendId.NativeCSharp).ConfigureAwait(false);
-            if (workspace is null && repair is null && session.Project.Id != request.ProjectId)
+            if (!independentReview && workspace is null && repair is null && session.Project.Id != request.ProjectId)
                 throw new InvalidOperationException("工单会话与项目身份不一致。");
             session.Chat.Event += OnEvent;
-            if (_attachApproval is not null && !answerOnly) approval = await _attachApproval(session).ConfigureAwait(false);
+            if (_attachApproval is not null && !answerOnly && !independentReview) approval = await _attachApproval(session).ConfigureAwait(false);
             if (!string.IsNullOrWhiteSpace(request.Options.Model))
             {
                 var response = await session.Coordinator.SetModelAsync(request.Options.Provider,

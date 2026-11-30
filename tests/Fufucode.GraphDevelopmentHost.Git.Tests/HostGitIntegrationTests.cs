@@ -127,7 +127,38 @@ var quickGit = new GraphValidationSpec(OperatingSystem.IsWindows() ? "C:/Program
 var stalePrepared = await ManagedGitIntegration.PrepareAsync(first.Workspace, Path.Combine(basic.Layout.Root, "auto-dev", "integration"));
 var next = await Candidate(basic, "downstream delivery", integratedHead, "Other.cs", "public static class Other { public static int Value() => 3; }\n");
 var nextHost = Host(basic); var nextReady = await Prepare(basic, nextHost, next, quickGit);
+using (var requireReview = JsonDocument.Parse("""{"independentReview":{"required":true,"model":"fixture/reviewer","patchCharacters":10}}"""))
+    basic.Graph.ConfigureGates(basic.Graph.ReadGates().Version, requireReview.RootElement, "Review completed versions with a dedicated reviewer.");
+var reviewCalls = 0;
+basic.Executor.OnReview = review =>
+{
+    reviewCalls++;
+    using var reviewEvidence = JsonDocument.Parse(review.Prompt[(review.Prompt.LastIndexOf('\n') + 1)..]);
+    var diff = reviewEvidence.RootElement.GetProperty("diff").GetString()!;
+    Check(review.Model == "fixture/reviewer" && diff.Contains("Other.cs") && diff.Contains("=> 3;"),
+        "independent reviewer gets the immutable integration patch and configured model");
+    return new("Completed", JsonSerializer.Serialize(new { criteria = new[] { new { criterionId = 1,
+        verdict = reviewCalls == 1 ? "Fail" : "Pass", reason = "Inspected the actual change to Other.cs." } } }), SessionId: "fresh-review-" + reviewCalls)
+    { ModelUsage = new("fixture/reviewer", 25, 12) };
+};
+await Reject(() => nextHost.CompleteInternalWorkAsync(nextReady.Validation, ["verified"], "active_goal", "review diff before delivery"),
+    "review patch limit blocks integration without a model call");
+Check(reviewCalls == 0 && await ManagedGitIntegration.GetIntegratedCommitAsync(basic.Repo) == integratedHead,
+    "an oversized patch leaves the Git ref unchanged");
+using (var expandBudget = JsonDocument.Parse("""{"independentReview":{"patchCharacters":12000}}"""))
+    basic.Graph.ConfigureGates(basic.Graph.ReadGates().Version, expandBudget.RootElement, "Allow the complete patch to fit.");
+await Reject(() => nextHost.CompleteInternalWorkAsync(nextReady.Validation, ["verified"], "active_goal", "must refuse a failing review"),
+    "independent rejection prevents integration even after a passing deterministic check");
+Check(await ManagedGitIntegration.GetIntegratedCommitAsync(basic.Repo) == integratedHead &&
+    basic.Graph.ReadSnapshot().Tickets.Single(ticket => ticket.Id == next.Ticket).Status == "Review",
+    "a failed independent review preserves the previous Git version and the pending work");
 await nextHost.CompleteInternalWorkAsync(nextReady.Validation, ["verified"], "active_goal", "fixture downstream");
+var independentReviews = basic.Graph.ReadIndependentReviews(next.Ticket);
+Check(independentReviews.Length == 3 && independentReviews.Any(r => r.Status == "Rejected") &&
+    independentReviews.Single(r => r.Status == "Passed").Commit == nextReady.Transaction.PreparedCommit,
+    "durable independent receipts bind the rejected and passing outcomes to the exact prepared commit");
+using (var resetReview = JsonDocument.Parse("""{"independentReview":{"required":false}}"""))
+    basic.Graph.ConfigureGates(basic.Graph.ReadGates().Version, resetReview.RootElement, "Keep the rest of the fixture on its original verification policy.");
 await recoveryHost.CompleteInternalWorkAsync(final, ["verified"], "active_goal", "idempotent ancestor recovery");
 Check(await ManagedGitIntegration.GetIntegratedCommitAsync(basic.Repo) == nextReady.Transaction.PreparedCommit, "recovered old delivery never rewinds a later integrated descendant");
 using (var metrics = JsonDocument.Parse(JsonSerializer.Serialize(GraphExecutionMetrics.Read(basic.Graph.ReadSnapshot()))))
@@ -322,10 +353,13 @@ using (var vetoDuringValidation = await NewFixture("validation-veto"))
 }
 Console.WriteLine($"PASS {assertions} Host/Git assertions; evidence {root}");
 
-sealed class Executor : IGraphRunExecutor
+sealed class Executor : IGraphRunExecutor, IGraphIndependentReviewer
 {
     public Dictionary<string, string> Manifests { get; } = [];
     public Func<GraphRunRequest, Task>? OnRun { get; set; }
+    public Func<GraphIndependentReviewRun, GraphRunResult>? OnReview { get; set; }
+    public Task<GraphRunResult> ReviewAsync(GraphIndependentReviewRun request, CancellationToken token) =>
+        Task.FromResult(OnReview?.Invoke(request) ?? throw new InvalidOperationException("No independent reviewer fixture configured."));
     public async Task<GraphRunResult> ExecuteAsync(GraphRunRequest request, Action<string>? progress, CancellationToken cancellationToken)
     {
         if (OnRun is not null) await OnRun(request);

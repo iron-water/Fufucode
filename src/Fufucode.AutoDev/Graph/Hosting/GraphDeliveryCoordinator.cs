@@ -158,7 +158,7 @@ internal sealed class GraphDeliveryCoordinator : IDisposable
                     {
                         // A diagnostic does not complete work, change its acceptance, or turn a claim into a fact.
                         graph.RecordHostInspection(ticket.Id, JsonSerializer.Serialize(new { phase = "automatic-delivery", runId = run.Id, error = error.Message }));
-                        if (candidate is not null && error is not (UnauthorizedAccessException or OperationCanceledException))
+                        if (candidate is not null && error is not (UnauthorizedAccessException or OperationCanceledException or GraphIndependentReviewException))
                         {
                             try
                             {

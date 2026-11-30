@@ -17,7 +17,8 @@ public sealed partial class GraphProjectService
     private sealed record Delegation(string RunId, string TicketId);
     private sealed record HostCheck(string RunId, string AcceptanceDigest, string Reference, string Producer);
     private sealed record IntegrationVersion(string RunId, string IntegrationCommit, string JournalPath, string VerificationHash);
-    private sealed record GoalCheck(string RunId, string Basis, string IntegratedCommit, string Reference, string ContractHash);
+    private sealed record GoalCheck(string RunId, string Basis, string IntegratedCommit, string Reference, string ContractHash,
+        string? IndependentReviewId = null);
 
     internal GoalEvidence ReadGoalEvidence(string ticketId)
     {
@@ -150,7 +151,8 @@ public sealed partial class GraphProjectService
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
     }
 
-    internal void RecordGoalVerification(GoalEvidence reviewed, ManagedValidation runner, ManagedValidationReceipt receipt)
+    internal void RecordGoalVerification(GoalEvidence reviewed, ManagedValidation runner, ManagedValidationReceipt receipt,
+        GraphIndependentReviewReceipt? independentReview)
     {
         lock (_gate)
         {
@@ -166,6 +168,7 @@ public sealed partial class GraphProjectService
                     receipt.Status != ManagedValidationStatus.Passed || receipt.TicketId != ticket.Id || receipt.RunId != current.RunId ||
                     output is null || !runner.VerifyCurrent(receipt))
                     throw new InvalidOperationException("Goal or child verification changed before the host could record the check.");
+                EnsureIndependentReview(ticket.Id, current.RunId!, current.IntegratedCommit!, receipt.ContractHash, independentReview);
                 foreach (var criterion in ticket.Acceptance)
                 {
                     var evidence = context.Kernel.AddEvidence(CommandId(), ticket.Id, current.RunId, RebirthEvidenceKind.Test,
@@ -173,7 +176,7 @@ public sealed partial class GraphProjectService
                     FingerprintEvidence(context, c, tx, evidence, "host-verifier");
                 }
                 Entry(context, c, tx, ticket.Id, null, "goal-verification",
-                    Serialize(new GoalCheck(current.RunId!, current.Basis, current.IntegratedCommit!, output, receipt.ContractHash)),
+                    Serialize(new GoalCheck(current.RunId!, current.Basis, current.IntegratedCommit!, output, receipt.ContractHash, independentReview?.Id)),
                     output, "host-verifier");
                 return true;
             });
