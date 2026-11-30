@@ -1,3 +1,4 @@
+#define _CRT_SECURE_NO_WARNINGS
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <stdio.h>
@@ -14,15 +15,12 @@ int main(void) {
     // Strip file name: <installDir>\cli\fufucode.exe -> <installDir>\cli
     char* p = strrchr(exePath, '\\');
     if (p) *p = '\0';
-    // Strip cli directory: <installDir>\cli -> <installDir>
-    p = strrchr(exePath, '\\');
-    if (p) *p = '\0';
-    // Append target: <installDir>\app\Fufucode.Cli.exe
-    if (strlen(exePath) + strlen("\\app\\Fufucode.Cli.exe") >= MAX_PATH) {
+    // Append target in the same cli directory: <installDir>\cli\Fufucode.Cli.exe
+    if (strlen(exePath) + strlen("\\Fufucode.Cli.exe") >= MAX_PATH) {
         fprintf(stderr, "fufucode: path too long\n");
         return 1;
     }
-    strcat(exePath, "\\app\\Fufucode.Cli.exe");
+    strcat(exePath, "\\Fufucode.Cli.exe");
 
     STARTUPINFOA si;
     PROCESS_INFORMATION pi;

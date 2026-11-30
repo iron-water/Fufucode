@@ -3,11 +3,14 @@
 # any argument runs the CLI. --selftest stays in the foreground so its exit code is visible.
 set -e
 self=$(readlink -f "$0")
-app=$(dirname "$(dirname "$self")")/app
+root=$(dirname "$(dirname "$self")")
+if [ -d "$root/cli/dotnet" ]; then
+    export DOTNET_ROOT="$root/cli/dotnet"
+fi
 if [ "$#" -eq 0 ]; then
-    command -v setsid >/dev/null 2>&1 || exec "$app/Fufucode.App"
-    setsid -f "$app/Fufucode.App" </dev/null >/dev/null 2>&1
+    command -v setsid >/dev/null 2>&1 || exec "$root/app/Fufucode.App"
+    setsid -f "$root/app/Fufucode.App" </dev/null >/dev/null 2>&1
     exit 0
 fi
-if [ "$1" = "--selftest" ]; then exec "$app/Fufucode.App" "$@"; fi
-exec "$app/Fufucode.Cli" "$@"
+if [ "$1" = "--selftest" ] || [ "$1" = "--headless-ui" ]; then exec "$root/app/Fufucode.App" "$@"; fi
+exec "$root/cli/Fufucode.Cli" "$@"

@@ -1,11 +1,12 @@
 /* Fufucode native launcher.
  *
- * 无参 / --selftest  -> 启动 app\Fufucode.App.exe（GUI，无 console）
- * 其他参数           -> AttachConsole 后转发 app\Fufucode.Cli.exe（保持 Ctrl+C 语义）
+ * 无参 / --selftest / --headless-ui -> 启动 app\Fufucode.App.exe（GUI，无 console）
+ * 其他参数                          -> AttachConsole 后转发 cli\Fufucode.Cli.exe（保持 Ctrl+C 语义）
  *
  * 编译为 windows 子系统：双击/开始菜单不产生黑框；作为快捷方式目标时 Windows
  * 把它当普通应用（有图标、版本信息、进"应用"列表）。
  */
+#define _CRT_SECURE_NO_WARNINGS
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <stdio.h>
@@ -142,8 +143,9 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmdLine, int nShow)
               || strncmp(args, "--headless-ui", 13) == 0;
 
     char target[MAX_PATH];
+    const char* subdir = gui ? "app" : "cli";
     const char* exe = gui ? "Fufucode.App.exe" : "Fufucode.Cli.exe";
-    if (snprintf(target, sizeof(target), "%s\\app\\%s", installDir, exe) < 0) {
+    if (snprintf(target, sizeof(target), "%s\\%s\\%s", installDir, subdir, exe) < 0) {
         return 1;
     }
     return run_target(target, args, /*wantConsole=*/!gui);

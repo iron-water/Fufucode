@@ -1,4 +1,4 @@
-<#
+﻿<#
 PKG-1 原生安装包渠道（零 Node / 零 Pi 运行时的极简 Setup 构建）。
 
 范围与边界：
@@ -46,24 +46,23 @@ if (-not [IO.Path]::GetFullPath($packageRoot).StartsWith($root + [IO.Path]::Dire
 if (Test-Path -LiteralPath $packageRoot) { Remove-Item -LiteralPath $packageRoot -Recurse -Force }
 New-Item -ItemType Directory -Force $packageRoot | Out-Null
 
-# --- 1. .NET self-contained 发布（win-x64，App 与 Cli 共享单份托管运行库底座） ---
+# --- 1. 分层发布：CLI 为最底层并托管唯一共享 .NET 10 运行时（cli/dotnet），App 与 FUI 独立且不再混入 CLI ---
 $appDir = Join-Path $packageRoot 'app'
 $cliDir = Join-Path $packageRoot 'cli'
 New-Item -ItemType Directory -Force $appDir | Out-Null
 New-Item -ItemType Directory -Force $cliDir | Out-Null
 
-# 两个入口共用一份裁剪运行时。不能把两次 publish 直接写进同一目录：
-# 第二次 publish 的增量复制会按大小/时间跳过同名的框架程序集，导致 CLI 的
-# 更小裁剪结果（缺少 App 需要的类型）覆盖 App。正确做法是各自发布到独立
-# 目录，再只把 CLI 专属文件并入 App 的发布结果。
-$cliStaging = Join-Path $packageRoot '.cli-staging'
-New-Item -ItemType Directory -Force $cliStaging | Out-Null
-Write-Host "Publishing Fufucode.Cli $RuntimeIdentifier (self-contained=$selfContained)..."
-dotnet publish (Join-Path $root 'src/Fufucode.Cli/Fufucode.Cli.csproj') -c Release -r $RuntimeIdentifier --self-contained $selfContained "-p:Version=$AppVersion" -o $cliStaging
+Write-Host "Publishing Fufucode.Cli $RuntimeIdentifier (shared-runtime, framework-dependent=$FrameworkDependent)..."
+dotnet publish (Join-Path $root 'src/Fufucode.Cli/Fufucode.Cli.csproj') -c Release -r $RuntimeIdentifier --self-contained false "-p:Version=$AppVersion" -o $cliDir
 if ($LASTEXITCODE -ne 0) { throw "Fufucode.Cli publish failed." }
 
-Write-Host "Publishing Fufucode.App into shared app layout (self-contained=$selfContained)..."
-dotnet publish (Join-Path $root 'src/Fufucode.App/Fufucode.App.csproj') -c Release -r $RuntimeIdentifier --self-contained $selfContained "-p:Version=$AppVersion" -o $appDir
+if (-not $FrameworkDependent) {
+    & (Join-Path $PSScriptRoot 'copy-shared-runtime.ps1') -Destination (Join-Path $cliDir 'dotnet') -RuntimeIdentifier $RuntimeIdentifier -MajorVersion 10 | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Failed to assemble shared .NET runtime under cli/dotnet.' }
+}
+
+Write-Host "Publishing Fufucode.App $RuntimeIdentifier (shared-runtime, decoupled from CLI)..."
+dotnet publish (Join-Path $root 'src/Fufucode.App/Fufucode.App.csproj') -c Release -r $RuntimeIdentifier --self-contained false "-p:Version=$AppVersion" -o $appDir
 if ($LASTEXITCODE -ne 0) { throw 'Fufucode.App publish failed.' }
 
 # 默认随包分发的对话增强插件：宿主首次启动从 app/plugins/<id> 播种到数据目录。
@@ -75,7 +74,6 @@ Get-ChildItem -LiteralPath $interactiveUiDir -Filter 'Fufucode.*.dll' |
     Remove-Item -Force
 Get-ChildItem -LiteralPath $interactiveUiDir -Filter 'Avalonia*.dll' -ErrorAction SilentlyContinue | Remove-Item -Force
 if (Test-Path (Join-Path $interactiveUiDir 'runtimes')) { Remove-Item -LiteralPath (Join-Path $interactiveUiDir 'runtimes') -Recurse -Force }
-if ($LASTEXITCODE -ne 0) { throw "Fufucode.App publish failed." }
 
 # 默认随包的性能监控插件：PluginBootstrapper 只从 <程序目录>/plugins-dist/<id> 播种。
 # 历史缺陷：本脚本只在第 7 段把它作为"可选 zip"发布到 out/plugins-dist，
@@ -93,27 +91,7 @@ foreach ($pattern in @('Avalonia*.dll', 'CommunityToolkit*.dll', '*.pdb')) {
 }
 if (Test-Path (Join-Path $performanceDir 'runtimes')) { Remove-Item -LiteralPath (Join-Path $performanceDir 'runtimes') -Recurse -Force }
 
-# 只并入 CLI 入口相关文件；共享框架程序集以 App 的裁剪结果为准。
-& (Join-Path $PSScriptRoot 'copy-cli-entry.ps1') -From $cliStaging -To $appDir -Symbols
-Remove-Item -LiteralPath $cliStaging -Recurse -Force
-
-# 共享裁剪运行时冒烟：App 的裁剪结果覆盖后面发布的 CLI 时，CLI 必须仍能启动。
-$cliProbeData = Join-Path ([IO.Path]::GetTempPath()) ('fufucode-cli-probe-' + [Guid]::NewGuid().ToString('N'))
-try {
-    $previousData = $env:FUFUCODE_DATA
-    $env:FUFUCODE_DATA = $cliProbeData
-    $cliExeName = if ($RuntimeIdentifier -like 'win-*') { 'Fufucode.Cli.exe' } else { 'Fufucode.Cli' }
-    $cliProbe = & (Join-Path $appDir $cliExeName) --help 2>&1
-    if ($LASTEXITCODE -ne 0) {
-        throw "Packaged CLI failed to start on the shared trimmed runtime: $($cliProbe -join [Environment]::NewLine)"
-    }
-} finally {
-    $env:FUFUCODE_DATA = $previousData
-    if (Test-Path -LiteralPath $cliProbeData) { Remove-Item -LiteralPath $cliProbeData -Recurse -Force -ErrorAction SilentlyContinue }
-}
-
-# 平台守卫：不裁剪后，非 Windows 的 Avalonia 平台后端会原样留在载荷里，
-# 按 RID 手工移除，Windows 包不带 X11 / Linux / macOS 后端。
+# 平台守卫：非 Windows 的 Avalonia 平台后端按 RID 手工移除，Windows 包不带 X11 / Linux / macOS 后端。
 $nonWindowsBackends = @('Avalonia.X11.dll', 'Avalonia.FreeDesktop.dll', 'Avalonia.FreeDesktop.AtSpi.dll',
     'Avalonia.Native.dll', 'Tmds.DBus.Protocol.dll')
 if ($RuntimeIdentifier -like 'win-*') {
@@ -123,41 +101,68 @@ if ($RuntimeIdentifier -like 'win-*') {
     }
 }
 
-# Windows 专属入口（原生转发器与 GUI 启动器）只在 win-* 包中生成。
+# Windows 专属入口：原生进程内 hostfxr 宿主（自动解析 cli\dotnet）+ 根目录 GUI 启动器。
 if ($RuntimeIdentifier -like 'win-*') {
-    # 编译并部署 CLI 原生转发入口 fufucode.exe（仅 22KB，避免 cmd 批处理作业提示吞 Ctrl+C，并共享 app 运行库）
-    $cliForwarderSrc = Join-Path $root 'tools/fufucode-cli-forwarder/fufucode.exe'
-    if (-not (Test-Path -LiteralPath $cliForwarderSrc)) {
-        $cSrc = Join-Path $root 'tools/fufucode-cli-forwarder/fufucode.c'
-        if (Get-Command gcc -ErrorAction SilentlyContinue) {
-            & gcc -O2 -s $cSrc -o $cliForwarderSrc
-        }
-    }
-    if (Test-Path -LiteralPath $cliForwarderSrc) {
-        Copy-Item -LiteralPath $cliForwarderSrc -Destination (Join-Path $cliDir 'fufucode.exe') -Force
-        Copy-Item -LiteralPath $cliForwarderSrc -Destination (Join-Path $cliDir 'Fufucode.Cli.exe') -Force
-    }
+    & (Join-Path $PSScriptRoot 'build-native-host.ps1') -Role cli -Destination (Join-Path $cliDir 'Fufucode.Cli.exe') `
+        -AppVersion $AppVersion -ProductName 'Fufucode CLI' -InternalName 'Fufucode.Cli.exe'
+    if ($LASTEXITCODE -ne 0) { throw 'CLI native host build failed.' }
+    Copy-Item -LiteralPath (Join-Path $cliDir 'Fufucode.Cli.exe') -Destination (Join-Path $cliDir 'fufucode.exe') -Force
 
-    # 部署根目录 GUI 启动器 Fufucode.exe：无参起 App、有参转发 Cli，带图标和版本信息。
-    # 开始菜单/桌面快捷方式都指向它，替代 Fufucode.cmd 的黑框体验。
-    # 每次打包都重编，版本资源才能跟 -AppVersion 一致（仓库里的 fufucode.exe 是旧产物）。
+    & (Join-Path $PSScriptRoot 'build-native-host.ps1') -Role app -Destination (Join-Path $appDir 'Fufucode.App.exe') `
+        -AppVersion $AppVersion -ProductName 'Fufucode' -InternalName 'Fufucode.App.exe'
+    if ($LASTEXITCODE -ne 0) { throw 'App native host build failed.' }
+
+    # 部署根目录 GUI 启动器 Fufucode.exe：无参起 app\Fufucode.App.exe、有参转发 cli\Fufucode.Cli.exe。
     $launcherExe = Join-Path $packageRoot 'Fufucode.exe'
-    if ((Get-Command gcc -ErrorAction SilentlyContinue) -and (Get-Command windres -ErrorAction SilentlyContinue)) {
-        & (Join-Path $PSScriptRoot 'build-launcher.ps1') -Destination $launcherExe -AppVersion $AppVersion
-        if ($LASTEXITCODE -ne 0) { throw 'Fufucode launcher build failed.' }
-    } elseif (Test-Path -LiteralPath (Join-Path $root 'tools/fufucode-launcher/fufucode.exe')) {
-        Copy-Item -LiteralPath (Join-Path $root 'tools/fufucode-launcher/fufucode.exe') -Destination $launcherExe -Force
-        Write-Warning "Launcher rebuilt from the committed binary; its version resource may not match $AppVersion."
-    } else {
-        Write-Warning "Fufucode.exe launcher not available; shortcuts will keep using Fufucode.cmd."
+    & (Join-Path $PSScriptRoot 'build-launcher.ps1') -Destination $launcherExe -AppVersion $AppVersion
+    if ($LASTEXITCODE -ne 0) { throw 'Fufucode launcher build failed.' }
+}
+
+# 解耦硬守卫：app/ 不得包含任何 CLI 入口或 Legacy 自动化程序集，cli/ 不得混入 App/Avalonia。
+foreach ($forbiddenInApp in @('Fufucode.Cli.exe', 'Fufucode.Cli', 'Fufucode.Cli.dll', 'Fufucode.Cli.deps.json',
+        'Fufucode.Cli.runtimeconfig.json', 'Fufucode.Automation.Legacy.dll', 'coreclr.dll', 'libcoreclr.so')) {
+    if (Test-Path -LiteralPath (Join-Path $appDir $forbiddenInApp)) {
+        throw "Decoupled app/ must not contain '$forbiddenInApp'."
+    }
+}
+foreach ($forbiddenInCli in @('Fufucode.App.exe', 'Fufucode.App', 'Fufucode.App.dll', 'Avalonia.Base.dll')) {
+    if (Test-Path -LiteralPath (Join-Path $cliDir $forbiddenInCli)) {
+        throw "Decoupled cli/ must not contain '$forbiddenInCli'."
     }
 }
 
-# 非 Windows 包：同一份 tar.gz 带 App、CLI、FUI、sh 入口与用户级安装脚本。
-# Windows 的 FUI 由 fucode/publish-local.ps1 单独安装，这里不改变 Windows 包内容。
+# 共享运行时冒烟：CLI 必须通过 cli/dotnet（非系统 DOTNET_ROOT）正常启动。
+$cliProbeData = Join-Path ([IO.Path]::GetTempPath()) ('fufucode-cli-probe-' + [Guid]::NewGuid().ToString('N'))
+try {
+    $previousData = $env:FUFUCODE_DATA
+    $previousDotnet = $env:DOTNET_ROOT
+    $previousDotnetX64 = $env:DOTNET_ROOT_X64
+    $env:FUFUCODE_DATA = $cliProbeData
+    if (-not $FrameworkDependent) {
+        if ($isWindowsTarget) {
+            $env:DOTNET_ROOT = 'C:\fufucode-nonexistent-dotnet-probe'
+            $env:DOTNET_ROOT_X64 = 'C:\fufucode-nonexistent-dotnet-probe'
+        } else {
+            $env:DOTNET_ROOT = Join-Path $cliDir 'dotnet'
+        }
+    }
+    $cliExeName = if ($isWindowsTarget) { 'Fufucode.Cli.exe' } else { 'Fufucode.Cli' }
+    $cliProbe = & (Join-Path $cliDir $cliExeName) --help 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        throw "Packaged CLI failed to start on shared cli/dotnet runtime: $($cliProbe -join [Environment]::NewLine)"
+    }
+} finally {
+    $env:FUFUCODE_DATA = $previousData
+    $env:DOTNET_ROOT = $previousDotnet
+    $env:DOTNET_ROOT_X64 = $previousDotnetX64
+    if (Test-Path -LiteralPath $cliProbeData) { Remove-Item -LiteralPath $cliProbeData -Recurse -Force -ErrorAction SilentlyContinue }
+}
+
+# 非 Windows 包：同一份 tar.gz 带 CLI（含共享运行时）、App、FUI、sh 入口与用户级安装脚本。
+# Windows 的 FUI 由 fucode/publish-local.ps1 / deploy-install.ps1 独立安装。
 if (-not $isWindowsTarget) {
     & (Join-Path $PSScriptRoot 'publish-fui.ps1') -RuntimeIdentifier $RuntimeIdentifier -Configuration Release `
-        -OutputDirectory (Join-Path $packageRoot 'fui')
+        -OutputDirectory (Join-Path $packageRoot 'fui') -AppVersion $AppVersion -SharedRuntime
     $linux = Join-Path $PSScriptRoot 'linux'
     $binDir = Join-Path $packageRoot 'bin'
     $shareDir = Join-Path $packageRoot 'share'
@@ -166,7 +171,7 @@ if (-not $isWindowsTarget) {
     Copy-Item -LiteralPath (Join-Path $linux 'install.sh') -Destination $packageRoot -Force
     Copy-Item -LiteralPath (Join-Path $root 'assets/icon/icon-256.png') -Destination (Join-Path $shareDir 'fufucode.png') -Force
     & chmod +x (Join-Path $binDir 'fufucode') (Join-Path $binDir 'fui') (Join-Path $packageRoot 'install.sh') `
-        (Join-Path $appDir 'Fufucode.App') (Join-Path $appDir 'Fufucode.Cli') (Join-Path $packageRoot 'fui/fui')
+        (Join-Path $appDir 'Fufucode.App') (Join-Path $cliDir 'Fufucode.Cli') (Join-Path $packageRoot 'fui/fui')
     if ($LASTEXITCODE -ne 0) { throw 'chmod failed.' }
 }
 
@@ -267,10 +272,12 @@ setlocal DisableDelayedExpansion
 set "FUFUCODE_DATA=%LocalAppData%\Fufucode"
 if not exist "%FUFUCODE_DATA%" mkdir "%FUFUCODE_DATA%"
 set "APP_DIR=%~dp0app"
+set "CLI_DIR=%~dp0cli"
 
 if "%~1"=="" goto gui
 if /i "%~1"=="--selftest" goto gui
-"%APP_DIR%\Fufucode.Cli.exe" %*
+if /i "%~1"=="--headless-ui" goto gui
+"%CLI_DIR%\Fufucode.Cli.exe" %*
 exit /b %ERRORLEVEL%
 :gui
 "%APP_DIR%\Fufucode.App.exe" %*
@@ -279,20 +286,20 @@ exit /b %ERRORLEVEL%
 
 Set-Content -Path (Join-Path $packageRoot 'cli/fufucode.cmd') -Value '@echo off
 setlocal DisableDelayedExpansion
-"%~dp0..\app\Fufucode.Cli.exe" %*
+"%~dp0Fufucode.Cli.exe" %*
 exit /b %ERRORLEVEL%
 ' -Encoding Ascii
 
 Set-Content -Path (Join-Path $packageRoot 'cli/Fufucode.Cli.cmd') -Value '@echo off
 setlocal DisableDelayedExpansion
-"%~dp0..\app\Fufucode.Cli.exe" %*
+"%~dp0Fufucode.Cli.exe" %*
 exit /b %ERRORLEVEL%
 ' -Encoding Ascii
 
 Set-Content -Path (Join-Path $packageRoot 'Fufucode.ps1') -Value '$ErrorActionPreference = ''Stop''
 $Env:FUFUCODE_DATA = Join-Path $Env:LocalAppData ''Fufucode''
 $null = New-Item -ItemType Directory -Force $Env:FUFUCODE_DATA
-$component = if ($args.Count -eq 0 -or $args[0] -eq ''--selftest'') { ''app\Fufucode.App.exe'' } else { ''app\Fufucode.Cli.exe'' }
+$component = if ($args.Count -eq 0 -or $args[0] -eq ''--selftest'' -or $args[0] -eq ''--headless-ui'') { ''app\Fufucode.App.exe'' } else { ''cli\Fufucode.Cli.exe'' }
 $exe = Join-Path $PSScriptRoot $component
 & $exe @args
 exit $LASTEXITCODE
@@ -300,8 +307,6 @@ exit $LASTEXITCODE
 }
 
 if (-not $isWindowsTarget) {
-# Linux 包没有 cli/ 转发层：bin/fufucode 直接调用 app/ 里的 CLI。
-Remove-Item -LiteralPath $cliDir -Recurse -Force
 Set-Content -Path (Join-Path $packageRoot 'README.txt') -Value @"
 Fufucode native package ($RuntimeIdentifier)
 
@@ -319,8 +324,9 @@ Run:
   fui                       terminal UI
 
 Layout:
-  app/              .NET 10.0 $RuntimeIdentifier publish of Fufucode.App and Fufucode.Cli ($(if ($FrameworkDependent) { 'framework-dependent' } else { 'self-contained' }))
-  fui/              self-contained single-file terminal UI
+  cli/              lowest layer: Fufucode.Cli$(if (-not $FrameworkDependent) { ' + shared .NET 10 runtime (cli/dotnet)' } else { ' (framework-dependent)' })
+  app/              desktop GUI (Fufucode.App, decoupled from CLI, shares cli/dotnet)
+  fui/              terminal UI (fui, shares cli/dotnet)
   bin/              sh entries used by the links in ~/.local/bin
   share/            desktop icon
   integrity-native.sha256.json   SHA256 manifest of every shipped file
@@ -345,13 +351,13 @@ Run:
   fufucode <command>        installed CLI (open a new terminal after installation)
 
 Layout:
-  app/              .NET 10.0 $RuntimeIdentifier publish (Avalonia 12.1.3, $(if ($FrameworkDependent) { 'framework-dependent slim' } else { 'self-contained trimmed' }))
-  cli/              PATH launcher (fufucode.exe forwarder + fufucode.cmd)
+  cli/              lowest layer: Fufucode.Cli + fufucode.exe$(if (-not $FrameworkDependent) { ' + shared .NET 10 runtime (cli/dotnet)' } else { ' (framework-dependent slim)' })
+  app/              desktop GUI (Avalonia 12.1.3, decoupled from CLI, shares cli/dotnet)
   integrity-native.sha256.json   SHA256 manifest of every shipped file
 
-This package ships ONLY the native core (Fufucode.App + Fufucode.Cli). It contains no Node
-runtime, no Pi runtime and no bundled extensions, so the default FUMO native backend
-(pure C#) starts and runs with zero Node/Python/external-agent processes.
+This package ships ONLY the native core (CLI + App). It contains no Node
+runtime, no Pi runtime and no bundled extensions, so the default FUMO native
+backend (pure C#) starts and runs with zero Node/Python/external-agent processes.
 
 Pi, OMP, DSH and Codex are optional backend plugins: install them from the marketplace,
 which provisions each plugin's own runtime (Node, Pi bundle, OMP/Codex binary). FUMO

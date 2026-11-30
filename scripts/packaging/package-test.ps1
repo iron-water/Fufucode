@@ -1,4 +1,4 @@
-# Fufucode 实验性测试渠道安装包（TEST-1）。
+﻿# Fufucode 实验性测试渠道安装包（TEST-1）。
 #
 # 与正式渠道（package-native.ps1 → Fufucode-Native-Setup.exe）的区别只在"安装身份"，
 # 载体内容相同：同一套 App + CLI + 随包插件，同样的自包含裁剪运行时。
@@ -50,7 +50,7 @@ if (-not [IO.Path]::GetFullPath($packageRoot).StartsWith($root + [IO.Path]::Dire
 if (Test-Path -LiteralPath $packageRoot) { Remove-Item -LiteralPath $packageRoot -Recurse -Force }
 New-Item -ItemType Directory -Force $packageRoot | Out-Null
 
-# --- 1. 自包含发布（App 与 CLI 共享一份裁剪运行时；与正式渠道同样的布局） ---
+# --- 1. 分层发布：CLI 为最底层并托管唯一共享 .NET 10 运行时（cli/dotnet），App 与 CLI 解耦 ---
 $appDir = Join-Path $packageRoot 'app'
 $cliDir = Join-Path $packageRoot 'cli'
 New-Item -ItemType Directory -Force $appDir | Out-Null
@@ -58,23 +58,21 @@ New-Item -ItemType Directory -Force $cliDir | Out-Null
 
 # 版本号显式下传，保证程序集元数据、build-info.json、安装器与 feed.json 完全一致。
 $versionProps = @("--property:Version=$AppVersion")
-
-# 测试渠道不裁剪。实测（2026-10-24）：裁剪后的共享运行时会让随包插件在激活期失效
-# ——performance.monitor 在未裁剪构建里正常加载，裁剪构建里则静默不激活，且 CLI 会因
-# DefaultInterpolatedStringHandler 的泛型重载被裁掉而 MethodNotFound。
-# 实验性构建的目标是"行为正确、可验证"，不是体积；代价是载荷从约 25 MB 涨到约 130 MB。
 $trimProps = @('--property:PublishTrimmed=false', '--property:PublishReadyToRun=true')
 
-$cliStaging = Join-Path $packageRoot '.cli-staging'
-New-Item -ItemType Directory -Force $cliStaging | Out-Null
-Write-Host "Publishing Fufucode.Cli $RuntimeIdentifier (self-contained=$selfContained, version=$AppVersion, trimmed=false)..."
+Write-Host "Publishing Fufucode.Cli $RuntimeIdentifier (shared-runtime, version=$AppVersion, trimmed=false)..."
 dotnet publish (Join-Path $root 'src/Fufucode.Cli/Fufucode.Cli.csproj') -c Release -r $RuntimeIdentifier `
-    --self-contained $selfContained @versionProps @trimProps -o $cliStaging
+    --self-contained false @versionProps @trimProps -o $cliDir
 if ($LASTEXITCODE -ne 0) { throw 'Fufucode.Cli publish failed.' }
 
-Write-Host "Publishing Fufucode.App into shared app layout..."
+if (-not $FrameworkDependent) {
+    & (Join-Path $PSScriptRoot 'copy-shared-runtime.ps1') -Destination (Join-Path $cliDir 'dotnet') -RuntimeIdentifier $RuntimeIdentifier -MajorVersion 10 | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Failed to assemble shared .NET runtime under cli/dotnet.' }
+}
+
+Write-Host "Publishing Fufucode.App into decoupled app layout..."
 dotnet publish (Join-Path $root 'src/Fufucode.App/Fufucode.App.csproj') -c Release -r $RuntimeIdentifier `
-    --self-contained $selfContained @versionProps @trimProps -o $appDir
+    --self-contained false @versionProps @trimProps -o $appDir
 if ($LASTEXITCODE -ne 0) { throw 'Fufucode.App publish failed.' }
 
 # 默认随包插件：chat.interactive-ui 落在 app/plugins（宿主首次启动播种）。
@@ -89,8 +87,7 @@ Get-ChildItem -LiteralPath $interactiveUiDir -Filter 'Avalonia*.dll' -ErrorActio
 if (Test-Path (Join-Path $interactiveUiDir 'runtimes')) { Remove-Item -LiteralPath (Join-Path $interactiveUiDir 'runtimes') -Recurse -Force }
 
 # 默认随包插件：performance.monitor 必须落在 app/plugins-dist（PluginBootstrapper 从
-# <程序目录>/plugins-dist/<id> 播种）。正式渠道只在 out/plugins-dist 出可选 zip，
-# 从不把载荷放进包内，导致"默认安装"的插件在安装后永远缺载荷 —— 这里一并修掉。
+# <程序目录>/plugins-dist/<id> 播种）。
 $performanceDir = Join-Path $appDir 'plugins-dist/performance.monitor'
 New-Item -ItemType Directory -Force (Split-Path $performanceDir) | Out-Null
 dotnet publish (Join-Path $root 'src/Fufucode.Plugins.PerformanceMonitor/Fufucode.Plugins.PerformanceMonitor.csproj') `
@@ -104,26 +101,7 @@ foreach ($pattern in @('Avalonia*.dll', 'CommunityToolkit*.dll', '*.pdb')) {
 }
 if (Test-Path (Join-Path $performanceDir 'runtimes')) { Remove-Item -LiteralPath (Join-Path $performanceDir 'runtimes') -Recurse -Force }
 
-# 只并入 CLI 入口相关文件；共享框架程序集以 App 的裁剪结果为准。
-& (Join-Path $PSScriptRoot 'copy-cli-entry.ps1') -From $cliStaging -To $appDir
-Remove-Item -LiteralPath $cliStaging -Recurse -Force
-
-# 共享裁剪运行时冒烟：CLI 必须仍能在这个布局里启动。
-$cliProbeData = Join-Path ([IO.Path]::GetTempPath()) ('fufucode-test-cli-probe-' + [Guid]::NewGuid().ToString('N'))
-try {
-    $previousData = $env:FUFUCODE_DATA_ROOT
-    $env:FUFUCODE_DATA_ROOT = $cliProbeData
-    $probe = & (Join-Path $appDir 'Fufucode.Cli.exe') --help 2>&1
-    if ($LASTEXITCODE -ne 0) {
-        throw "Packaged CLI failed to start on the shared trimmed runtime: $($probe -join [Environment]::NewLine)"
-    }
-} finally {
-    $env:FUFUCODE_DATA_ROOT = $previousData
-    if (Test-Path -LiteralPath $cliProbeData) { Remove-Item -LiteralPath $cliProbeData -Recurse -Force -ErrorAction SilentlyContinue }
-}
-
-# 平台守卫：测试渠道不裁剪，非 Windows 的 Avalonia 后端会原样出现在载荷里，按 RID 手工移除，
-# 免得 Windows 包带上 X11/FreeDesktop/macOS 后端。
+# 平台守卫：非 Windows 的 Avalonia 后端按 RID 手工移除，免得 Windows 包带上 X11/FreeDesktop/macOS 后端。
 $nonWindowsBackends = @('Avalonia.X11.dll', 'Avalonia.FreeDesktop.dll', 'Avalonia.FreeDesktop.AtSpi.dll',
     'Avalonia.Native.dll', 'Tmds.DBus.Protocol.dll')
 if ($RuntimeIdentifier -like 'win-*') {
@@ -133,35 +111,37 @@ if ($RuntimeIdentifier -like 'win-*') {
     }
 }
 
-# --- 2. 入口：原生转发器 + 渠道专属 GUI 启动器 ---
+# --- 2. 入口：原生进程内 hostfxr 宿主 + 渠道专属 GUI 启动器 ---
 if ($RuntimeIdentifier -like 'win-*') {
-    $cliForwarderSrc = Join-Path $root 'tools/fufucode-cli-forwarder/fufucode.exe'
-    if (-not (Test-Path -LiteralPath $cliForwarderSrc) -and (Get-Command gcc -ErrorAction SilentlyContinue)) {
-        & gcc -O2 -s (Join-Path $root 'tools/fufucode-cli-forwarder/fufucode.c') -o $cliForwarderSrc
-    }
-    if (Test-Path -LiteralPath $cliForwarderSrc) {
-        Copy-Item -LiteralPath $cliForwarderSrc -Destination (Join-Path $cliDir 'fufucode.exe') -Force
-        Copy-Item -LiteralPath $cliForwarderSrc -Destination (Join-Path $cliDir 'Fufucode.Cli.exe') -Force
-    }
+    & (Join-Path $PSScriptRoot 'build-native-host.ps1') -Role cli -Destination (Join-Path $cliDir 'Fufucode.Cli.exe') `
+        -AppVersion $AppVersion -ProductName 'Fufucode Test CLI' -InternalName 'Fufucode.Cli.exe'
+    if ($LASTEXITCODE -ne 0) { throw 'CLI native host build failed.' }
+    Copy-Item -LiteralPath (Join-Path $cliDir 'Fufucode.Cli.exe') -Destination (Join-Path $cliDir 'fufucode.exe') -Force
+
+    & (Join-Path $PSScriptRoot 'build-native-host.ps1') -Role app -Destination (Join-Path $appDir 'Fufucode.App.exe') `
+        -AppVersion $AppVersion -ProductName 'Fufucode Test' -InternalName 'Fufucode.App.exe'
+    if ($LASTEXITCODE -ne 0) { throw 'App native host build failed.' }
 
     # 启动器按渠道重编：产品名与版本号写进资源，桌面快捷方式和"应用"列表都显示 Fufucode Test。
     & (Join-Path $PSScriptRoot 'build-launcher.ps1') -Destination (Join-Path $packageRoot 'Fufucode.exe') `
         -AppVersion $AppVersion -ProductName 'Fufucode Test' -InternalName 'FufucodeTest.exe'
     if ($LASTEXITCODE -ne 0) { throw 'Fufucode Test launcher build failed.' }
 
-    # 数据根隔离：启动器读取安装根目录的 data-root.txt 并注入 FUFUCODE_DATA_ROOT。
+    # 数据根隔离：启动器与宿主读取安装根目录的 data-root.txt 并注入 FUFUCODE_DATA_ROOT。
     Set-Content -LiteralPath (Join-Path $packageRoot 'data-root.txt') -Value $dataRootName -Encoding Ascii
 
-    # 批处理/PowerShell 入口同样先设置数据根，再转交 app，免得绕过启动器启动时串用正式数据。
+    # 批处理/PowerShell 入口同样先设置数据根，GUI 走 app\、CLI 走 cli\。
     Set-Content -Path (Join-Path $packageRoot 'Fufucode.cmd') -Value @"
 @echo off
 setlocal DisableDelayedExpansion
 if not defined FUFUCODE_DATA_ROOT set "FUFUCODE_DATA_ROOT=%LocalAppData%\$dataRootName"
 set "APP_DIR=%~dp0app"
+set "CLI_DIR=%~dp0cli"
 
 if "%~1"=="" goto gui
 if /i "%~1"=="--selftest" goto gui
-"%APP_DIR%\Fufucode.Cli.exe" %*
+if /i "%~1"=="--headless-ui" goto gui
+"%CLI_DIR%\Fufucode.Cli.exe" %*
 exit /b %ERRORLEVEL%
 :gui
 "%APP_DIR%\Fufucode.App.exe" %*
@@ -172,7 +152,7 @@ exit /b %ERRORLEVEL%
 @echo off
 setlocal DisableDelayedExpansion
 if not defined FUFUCODE_DATA_ROOT set "FUFUCODE_DATA_ROOT=%LocalAppData%\$dataRootName"
-"%~dp0..\app\Fufucode.Cli.exe" %*
+"%~dp0Fufucode.Cli.exe" %*
 exit /b %ERRORLEVEL%
 "@ -Encoding Ascii
 
@@ -180,11 +160,39 @@ exit /b %ERRORLEVEL%
 `$ErrorActionPreference = 'Stop'
 if (-not `$Env:FUFUCODE_DATA_ROOT) { `$Env:FUFUCODE_DATA_ROOT = Join-Path `$Env:LocalAppData '$dataRootName' }
 `$null = New-Item -ItemType Directory -Force `$Env:FUFUCODE_DATA_ROOT
-`$component = if (`$args.Count -eq 0 -or `$args[0] -eq '--selftest') { 'app\Fufucode.App.exe' } else { 'app\Fufucode.Cli.exe' }
+`$component = if (`$args.Count -eq 0 -or `$args[0] -eq '--selftest' -or `$args[0] -eq '--headless-ui') { 'app\Fufucode.App.exe' } else { 'cli\Fufucode.Cli.exe' }
 `$exe = Join-Path `$PSScriptRoot `$component
 & `$exe @args
 exit `$LASTEXITCODE
 "@ -Encoding Utf8
+}
+
+# 解耦守卫与共享运行时冒烟
+foreach ($forbiddenInApp in @('Fufucode.Cli.exe', 'Fufucode.Cli.dll', 'Fufucode.Cli.deps.json',
+        'Fufucode.Cli.runtimeconfig.json', 'Fufucode.Automation.Legacy.dll', 'coreclr.dll')) {
+    if (Test-Path -LiteralPath (Join-Path $appDir $forbiddenInApp)) {
+        throw "Decoupled test app/ must not contain '$forbiddenInApp'."
+    }
+}
+$cliProbeData = Join-Path ([IO.Path]::GetTempPath()) ('fufucode-test-cli-probe-' + [Guid]::NewGuid().ToString('N'))
+try {
+    $previousData = $env:FUFUCODE_DATA_ROOT
+    $previousDotnet = $env:DOTNET_ROOT
+    $previousDotnetX64 = $env:DOTNET_ROOT_X64
+    $env:FUFUCODE_DATA_ROOT = $cliProbeData
+    if (-not $FrameworkDependent -and ($RuntimeIdentifier -like 'win-*')) {
+        $env:DOTNET_ROOT = 'C:\fufucode-nonexistent-dotnet-probe'
+        $env:DOTNET_ROOT_X64 = 'C:\fufucode-nonexistent-dotnet-probe'
+    }
+    $probe = & (Join-Path $cliDir 'Fufucode.Cli.exe') --help 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        throw "Packaged CLI failed to start on the shared runtime: $($probe -join [Environment]::NewLine)"
+    }
+} finally {
+    $env:FUFUCODE_DATA_ROOT = $previousData
+    $env:DOTNET_ROOT = $previousDotnet
+    $env:DOTNET_ROOT_X64 = $previousDotnetX64
+    if (Test-Path -LiteralPath $cliProbeData) { Remove-Item -LiteralPath $cliProbeData -Recurse -Force -ErrorAction SilentlyContinue }
 }
 
 # --- 3. 剥离符号与开发文档（与正式渠道一致，符号另发） ---

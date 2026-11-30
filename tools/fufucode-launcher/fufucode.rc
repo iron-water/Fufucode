@@ -6,7 +6,9 @@
  * 内层引号吃掉，导致 rc 语法错误）。
  * 历史问题：这里曾写死 1.4.6，与安装器/更新清单的版本脱节。
  */
-#if defined(__has_include)
+#ifdef FUFUCODE_USE_VERSION_OVERRIDES
+#  include "version-overrides.h"
+#elif defined(__has_include)
 #  if __has_include("version-overrides.h")
 #    include "version-overrides.h"
 #  endif

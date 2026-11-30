@@ -1,3 +1,7 @@
 #!/bin/sh
 self=$(readlink -f "$0")
-exec "$(dirname "$(dirname "$self")")/fui/fui" "$@"
+root=$(dirname "$(dirname "$self")")
+if [ -d "$root/cli/dotnet" ]; then
+    export DOTNET_ROOT="$root/cli/dotnet"
+fi
+exec "$root/fui/fui" "$@"
