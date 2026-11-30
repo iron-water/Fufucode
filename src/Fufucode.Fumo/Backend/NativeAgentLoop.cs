@@ -93,7 +93,8 @@ public sealed class NativeAgentLoop
         Func<CancellationToken, Task>? prepareRequest = null,
         Action<PureUsage>? onModelUsage = null,
         Func<CancellationToken, Task<bool>>? recoverFromContextOverflow = null,
-        Func<PermissionMode>? currentMode = null)
+        Func<PermissionMode>? currentMode = null,
+        Func<PureAgentMessage?>? takeSteeringMessage = null)
     {
         ArgumentNullException.ThrowIfNull(conversationHistory);
         cancellationToken.ThrowIfCancellationRequested();
@@ -128,9 +129,8 @@ public sealed class NativeAgentLoop
             // 交互主会话不注入人为的预算提示，也不在最后一轮禁用工具。
             // 没有显式预算时只受取消、模型错误、工具超时和模型自身终态控制。
             // Steer：在下一轮模型请求之前注入用户插队消息。
-            while (takeSteering?.Invoke() is { Length: > 0 } steering)
+            while (NextSteering(takeSteeringMessage, takeSteering) is { } steerMsg)
             {
-                var steerMsg = new PureAgentMessage(PureAgentRole.User, steering);
                 conversationHistory.Add(steerMsg);
                 onMessageAppended?.Invoke(steerMsg);
             }
@@ -204,9 +204,8 @@ public sealed class NativeAgentLoop
                 onMessageAppended?.Invoke(finalMsg);
                 // 纯文本流期间也允许插话：模型本轮结束不代表在途用户输入已处理。
                 // 先将它入历史，再继续请求，避免留到用户下一次发送才生效。
-                if (takeSteering?.Invoke() is { Length: > 0 } pendingSteering)
+                if (NextSteering(takeSteeringMessage, takeSteering) is { } userMessage)
                 {
-                    var userMessage = new PureAgentMessage(PureAgentRole.User, pendingSteering);
                     conversationHistory.Add(userMessage);
                     onMessageAppended?.Invoke(userMessage);
                     continue;
@@ -381,6 +380,16 @@ public sealed class NativeAgentLoop
 
             // 4. 结果已全部按序回填，继续进入下一轮循环，再次请求模型！
         }
+    }
+
+    private static PureAgentMessage? NextSteering(
+        Func<PureAgentMessage?>? takeSteeringMessage,
+        Func<string?>? takeSteering)
+    {
+        if (takeSteeringMessage?.Invoke() is { } rich) return rich;
+        return takeSteering?.Invoke() is { Length: > 0 } text
+            ? new PureAgentMessage(PureAgentRole.User, text)
+            : null;
     }
 
     /// <summary>

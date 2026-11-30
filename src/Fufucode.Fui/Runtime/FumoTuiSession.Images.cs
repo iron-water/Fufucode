@@ -63,6 +63,58 @@ internal sealed partial class FumoTuiSession
         await submitted;
     }
 
+    public Task SteerWithImagesAsync(string text, IReadOnlyList<ChatImage> images, CancellationToken ct) =>
+        SubmitBusyWithImagesAsync(steer: true, text, images, ct);
+
+    public Task QueueWithImagesAsync(string text, IReadOnlyList<ChatImage> images, CancellationToken ct) =>
+        SubmitBusyWithImagesAsync(steer: false, text, images, ct);
+
+    private async Task SubmitBusyWithImagesAsync(bool steer, string text, IReadOnlyList<ChatImage> images, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        ArgumentNullException.ThrowIfNull(images);
+        if (images.Count == 0)
+        {
+            if (steer) await SteerAsync(text, ct);
+            else await QueueAsync(text, ct);
+            return;
+        }
+
+        string model;
+        long revision;
+        Task<bool?> probe;
+        lock (_lifecycle)
+        {
+            ObjectDisposedException.ThrowIf(_closing, this);
+            ct.ThrowIfCancellationRequested();
+            if (_imageEndpoint is null || Model is not { Length: > 0 } selected)
+                throw new InvalidOperationException("未配置图片输入所需的模型端点或模型。");
+            model = selected;
+            revision = _turnRevision;
+            probe = GetImageProbe(model);
+        }
+        var declared = await probe.WaitAsync(ct);
+        Task submitted;
+        lock (_lifecycle)
+        {
+            ObjectDisposedException.ThrowIf(_closing, this);
+            ct.ThrowIfCancellationRequested();
+            if (Model != model || revision != _turnRevision)
+                throw new InvalidOperationException("模型或回合已切换；请重新提交。");
+            if (_session.Chat is not NativeCSharpChatSession native)
+                throw new InvalidOperationException("FUMO 未提供原生排队和插话入口。");
+            if (!_workerPending || !_settling.IsCompleted ||
+                native.Activity is not (SessionActivity.Running or SessionActivity.Compacting or SessionActivity.Retrying))
+                throw new InvalidOperationException("仅能向运行中的会话插话或排队。");
+            if (!AllowsImages(model, native, declared))
+                throw new InvalidOperationException(declared == false
+                    ? $"模型 {model} 不支持图片输入。"
+                    : $"无法确认模型 {model} 的图片输入能力。");
+            submitted = steer ? native.SteerWithImagesAsync(text, images, ct) : native.SendWithImagesAsync(text, images, ct);
+        }
+        await submitted;
+    }
+
     private static TuiImage[] ToDisplayImages(IReadOnlyList<ChatImage> images)
     {
         var list = new TuiImage[images.Count];
@@ -79,7 +131,7 @@ internal sealed partial class FumoTuiSession
     }
 
     private bool AllowsImages(string model, IChatAttachments media, bool? declared) =>
-        model == _nativeProbeModel ? media.CanSendImages && declared != false : declared == true;
+        declared != false && (model != _nativeProbeModel || media.CanSendImages);
 
     private Task<bool?> GetImageProbe(string model)
     {

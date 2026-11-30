@@ -35,7 +35,8 @@ public sealed class NativeCSharpChatSession : IChatSession, IQueuedChatSession, 
     // 在思考时被静默驳回；放宽到 5 分钟，仍保留超时拒绝的安全语义。
     private static readonly TimeSpan ApprovalTimeout = TimeSpan.FromMinutes(5);
     private readonly List<(string Text, IReadOnlyList<PureImageAttachment>? Images)> _queue = [];
-    private readonly List<string> _steerQueue = [];
+    private readonly List<(string Text, IReadOnlyList<PureImageAttachment>? Images)> _steerQueue = [];
+    private readonly List<string> _pendingContextNotes = [];
     private string? _modelId;
     private CancellationTokenSource? _activeCts;
     private Task _activeTurn = Task.CompletedTask;
@@ -319,6 +320,7 @@ public sealed class NativeCSharpChatSession : IChatSession, IQueuedChatSession, 
         {
             pureEngine.ApprovalGate = RequestApprovalAsync;
             pureEngine.TakeSteering = TakeSteeringMessage;
+            pureEngine.TakeSteeringMessage = TakeSteeringAgentMessage;
             if (_subagents is not null)
             {
                 _subagents.ApprovalGate = pureEngine.ApprovalGate;
@@ -479,6 +481,20 @@ public sealed class NativeCSharpChatSession : IChatSession, IQueuedChatSession, 
 
         // 用户显式 /skill:name：把技能正文注入本轮用户消息。
         var effectiveText = _skills?.ExpandUserInvocation(text) ?? text;
+        string[]? contextNotes = null;
+        lock (_gate)
+        {
+            if (_pendingContextNotes.Count > 0)
+            {
+                contextNotes = _pendingContextNotes.ToArray();
+                _pendingContextNotes.Clear();
+            }
+        }
+        if (contextNotes is { Length: > 0 })
+        {
+            var prefix = string.Join("\n\n", contextNotes);
+            effectiveText = string.IsNullOrEmpty(effectiveText) ? prefix : $"{prefix}\n\n{effectiveText}";
+        }
         var userMsg = new PureAgentMessage(PureAgentRole.User, effectiveText, Images: images);
         if (string.IsNullOrWhiteSpace(systemContent))
             return [userMsg];
@@ -569,7 +585,7 @@ public sealed class NativeCSharpChatSession : IChatSession, IQueuedChatSession, 
         {
             lock (_gate)
             {
-                var texts = _steerQueue.Concat(_queue.Select(entry => entry.Text)).ToArray();
+                var texts = _steerQueue.Concat(_queue).Select(entry => entry.Text).ToArray();
                 return new SessionEvent.QueueChanged(texts.Length, texts)
                 {
                     Steering = Enumerable.Repeat(true, _steerQueue.Count)
@@ -590,18 +606,35 @@ public sealed class NativeCSharpChatSession : IChatSession, IQueuedChatSession, 
         SendCoreAsync(text, null, cancellationToken);
 
     /// <summary>运行中插队纠偏：在下一轮模型请求之前注入一条用户消息。空闲时退化为普通发送。</summary>
-    public Task SteerAsync(string text, CancellationToken cancellationToken = default)
+    public Task SteerAsync(string text, CancellationToken cancellationToken = default) =>
+        SteerCoreAsync(text, null, cancellationToken);
+
+    /// <summary>运行中带图插队纠偏；空闲时退化为普通带图发送。</summary>
+    public Task SteerWithImagesAsync(string text, IReadOnlyList<ChatImage> images,
+        CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(text);
+        ArgumentNullException.ThrowIfNull(text);
+        ArgumentNullException.ThrowIfNull(images);
+        if (string.IsNullOrWhiteSpace(text) && images.Count == 0)
+            throw new ArgumentException("插话内容和图片不能同时为空。", nameof(text));
+        var attachments = images.Count == 0
+            ? null
+            : images.Select(i => new PureImageAttachment(i.Data, i.MimeType).Externalize(_persistFilePath)).ToArray();
+        return SteerCoreAsync(text, attachments, cancellationToken);
+    }
+
+    private Task SteerCoreAsync(string text, IReadOnlyList<PureImageAttachment>? images, CancellationToken cancellationToken)
+    {
+        if (images is not { Count: > 0 }) ArgumentException.ThrowIfNullOrWhiteSpace(text);
         cancellationToken.ThrowIfCancellationRequested();
         bool running;
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             running = _activity is SessionActivity.Running or SessionActivity.Compacting or SessionActivity.Retrying;
-            if (running) _steerQueue.Add(text);
+            if (running) _steerQueue.Add((text, images));
         }
-        if (!running) return SendCoreAsync(text, null, cancellationToken);
+        if (!running) return SendCoreAsync(text, images, cancellationToken);
 
         EmitQueueChanged();
         return Task.CompletedTask;
@@ -609,15 +642,65 @@ public sealed class NativeCSharpChatSession : IChatSession, IQueuedChatSession, 
 
     internal string? TakeSteeringMessage()
     {
-        string text;
+        return TakeSteeringAgentMessage()?.Content;
+    }
+
+    internal PureAgentMessage? TakeSteeringAgentMessage()
+    {
+        (string Text, IReadOnlyList<PureImageAttachment>? Images) pending;
         lock (_gate)
         {
             if (_steerQueue.Count == 0 || _stopRequested) return null;
-            text = _steerQueue[0];
+            pending = _steerQueue[0];
             _steerQueue.RemoveAt(0);
         }
         EmitQueueChanged();
-        return text;
+        return new PureAgentMessage(PureAgentRole.User, pending.Text, Images: pending.Images);
+    }
+
+    /// <summary>将一条待发送排队/插话条目弹出回编辑器（优先最近插话，再最近排队）。</summary>
+    public bool TryDequeueLast(out string text, out bool wasSteering, out IReadOnlyList<PureImageAttachment>? images)
+    {
+        text = "";
+        wasSteering = false;
+        images = null;
+        lock (_gate)
+        {
+            if (_disposed) return false;
+            if (_steerQueue.Count > 0)
+            {
+                var entry = _steerQueue[^1];
+                _steerQueue.RemoveAt(_steerQueue.Count - 1);
+                text = entry.Text;
+                images = entry.Images;
+                wasSteering = true;
+            }
+            else if (_queue.Count > 0)
+            {
+                var entry = _queue[^1];
+                _queue.RemoveAt(_queue.Count - 1);
+                text = entry.Text;
+                images = entry.Images;
+                wasSteering = false;
+            }
+            else
+            {
+                return false;
+            }
+        }
+        EmitQueueChanged();
+        return true;
+    }
+
+    /// <summary>记录由宿主执行的本地上下文摘要（如 !cmd 输出），随下一次用户请求一并送入模型。</summary>
+    public void AddUserContextNote(string note)
+    {
+        if (string.IsNullOrWhiteSpace(note)) return;
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            _pendingContextNotes.Add(note.Trim());
+        }
     }
 
     private Task SendCoreAsync(string text, IReadOnlyList<PureImageAttachment>? images, CancellationToken cancellationToken)
@@ -794,7 +877,7 @@ public sealed class NativeCSharpChatSession : IChatSession, IQueuedChatSession, 
                         var pending = _steerQueue[0];
                         _steerQueue.RemoveAt(0);
                         queueAdvanced = true;
-                        StartTurnLocked(pending, null, CancellationToken.None);
+                        StartTurnLocked(pending.Text, pending.Images, CancellationToken.None);
                     }
                     else if (!_disposed && !_stopRequested && _queue.Count > 0)
                     {
@@ -940,7 +1023,7 @@ public sealed class NativeCSharpChatSession : IChatSession, IQueuedChatSession, 
             if (_disposed) return;
             turn = _activeTurn;
             _stopRequested = true;
-            cleared = _steerQueue.Concat(_queue.Select(entry => entry.Text)).ToArray();
+            cleared = _steerQueue.Concat(_queue).Select(entry => entry.Text).ToArray();
             _queue.Clear();
             _steerQueue.Clear();
             cts = _activeCts;

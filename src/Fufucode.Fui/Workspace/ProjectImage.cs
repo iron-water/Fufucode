@@ -48,6 +48,96 @@ internal static class ProjectImage
     public static bool IsNativeModelMime(string mimeType) => mimeType is
         "image/png" or "image/jpeg" or "image/webp" or "image/gif";
 
+    internal const int MaxModelImageDimension = 2048;
+    internal const int MaxModelImageBytes = 4 * 1024 * 1024;
+
+    /// <summary>
+    /// 规范化发送给视觉模型的图片字节：非原生格式转为 PNG；超过尺寸或体积上限时等比缩放并压缩，
+    /// 对已经满足约束的原生小图原样透传字节（保持哈希和无损测试契约）。
+    /// </summary>
+    internal static (byte[] Bytes, string MimeType) PrepareModelImage(string path, byte[] sourceBytes,
+        string sourceMime, DecodedImage? decoded, int maxBytes)
+    {
+        var wireBytes = sourceBytes;
+        var wireMime = sourceMime;
+        if (!IsNativeModelMime(wireMime))
+        {
+            decoded ??= ImageDecoder.TryDecode(wireBytes, wireMime)
+                ?? throw new InvalidDataException($"{path} 无法解码为模型图片。");
+            wireBytes = ImageDecoder.EncodePng(decoded)
+                ?? throw new InvalidDataException($"{path} 无法转换为 PNG 图片。");
+            wireMime = "image/png";
+        }
+        var needsDownscale = wireBytes.Length > MaxModelImageBytes ||
+            (TryInspect(wireBytes, wireMime, out var w, out var h, out _, out _) &&
+             (w > MaxModelImageDimension || h > MaxModelImageDimension));
+        if (needsDownscale)
+        {
+            if (TryDownscale(wireBytes, wireMime, MaxModelImageDimension, Math.Min(maxBytes, MaxModelImageBytes),
+                    out var scaledBytes, out var scaledMime))
+            {
+                wireBytes = scaledBytes;
+                wireMime = scaledMime;
+            }
+        }
+        if (wireBytes.Length > maxBytes)
+            throw new IOException($"每条消息的附件总量最多 {maxBytes / 1024 / 1024} MiB。");
+        return (wireBytes, wireMime);
+    }
+
+    private static bool TryDownscale(byte[] bytes, string mimeType, int maxDimension, int targetMaxBytes,
+        out byte[] resultBytes, out string resultMime)
+    {
+        resultBytes = bytes;
+        resultMime = mimeType;
+        try
+        {
+            using var bitmap = SKBitmap.Decode(bytes);
+            if (bitmap is null || bitmap.Width <= 0 || bitmap.Height <= 0) return false;
+            var scale = Math.Min(1f, Math.Min((float)maxDimension / bitmap.Width, (float)maxDimension / bitmap.Height));
+            var targetW = Math.Max(1, (int)Math.Round(bitmap.Width * scale));
+            var targetH = Math.Max(1, (int)Math.Round(bitmap.Height * scale));
+            SKBitmap? ownedResized = null;
+            if (targetW != bitmap.Width || targetH != bitmap.Height)
+            {
+                ownedResized = new SKBitmap(new SKImageInfo(targetW, targetH, SKColorType.Bgra8888, SKAlphaType.Premul));
+                using var canvas = new SKCanvas(ownedResized);
+                using var paint = new SKPaint { IsAntialias = true, FilterQuality = SKFilterQuality.High };
+                canvas.DrawBitmap(bitmap, new SKRect(0, 0, targetW, targetH), paint);
+                canvas.Flush();
+            }
+            using var guard = ownedResized;
+            var resized = ownedResized ?? bitmap;
+            using var image = SKImage.FromBitmap(resized);
+            if (mimeType == "image/png")
+            {
+                using var png = image.Encode(SKEncodedImageFormat.Png, 100);
+                if (png is not null && png.Size <= targetMaxBytes)
+                {
+                    resultBytes = png.ToArray();
+                    resultMime = "image/png";
+                    return true;
+                }
+            }
+            foreach (var quality in new[] { 85, 75, 60 })
+            {
+                using var jpg = image.Encode(SKEncodedImageFormat.Jpeg, quality);
+                if (jpg is null) continue;
+                if (jpg.Size <= targetMaxBytes || quality == 60)
+                {
+                    resultBytes = jpg.ToArray();
+                    resultMime = "image/jpeg";
+                    return resultBytes.Length <= targetMaxBytes;
+                }
+            }
+            return false;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return false;
+        }
+    }
+
     public static bool Matches(ReadOnlySpan<byte> data, string mimeType) => mimeType switch
     {
         "image/png" => IsPng(data),

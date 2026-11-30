@@ -23,7 +23,10 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
         "Ctrl+Z 撤销 · Ctrl+Shift+Z / Alt+Z 重做 · Ctrl+Y / Alt+Y 粘贴 / 轮换删除\n" +
         "Ctrl+U / Ctrl+K / Ctrl+W 删除至行首 / 行尾 / 前一词\n审批：F2 允许 · F3 / Esc 拒绝";
 
-    private readonly Composer _composer = ConfiguredComposer(settings?.Current ?? FuiSettings.Default);
+    private readonly (FuiInputHistoryStore? History, Composer Composer) _editor =
+        CreateEditor(settings?.Current ?? FuiSettings.Default, dataRoot);
+    private FuiInputHistoryStore? _inputHistory => _editor.History;
+    private Composer _composer => _editor.Composer;
     private readonly FuiSettingsStore _settingsStore = settings ?? FuiSettingsStore.CreateEphemeral();
     private FuiSettings _settings = settings?.Current ?? FuiSettings.Default;
     private readonly FuiTerminalDetection _terminal = terminal ?? FuiTerminalDetector.DetectCurrent();
@@ -42,11 +45,21 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
     private long? _busySince;
     private TimeSpan? _lastTurnDuration;
     private int _scroll;
-    private sealed record Submission(Task Acknowledged, long DraftRevision, FileAttachment[] Files);
+    private sealed record Submission(Task Acknowledged, long DraftRevision, FileAttachment[] Files,
+        string? HistoryText = null);
+    private sealed class BusyPromptProgress
+    {
+        public int SentCount;
+        public string[] RemainingSegments = [];
+    }
     private Submission? _send;
     private Task? _stop, _reply, _busyPrompt;
+    private BusyPromptProgress? _busyPromptProgress;
+    private CancellationTokenSource? _busyPromptCts;
     private FuiEnterAction _busyPromptAction;
     private long _busyPromptRevision;
+    private FileAttachment[] _busyPromptFiles = [];
+    private string? _busyPromptHistoryText;
     private ITuiSession _active = session;
 
     public bool Dirty { get; private set; } = true;
@@ -76,11 +89,14 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
         _detailedTools, _settings.EnterScheme);
     }
 
-    private static Composer ConfiguredComposer(FuiSettings settings)
+    private static (FuiInputHistoryStore? History, Composer Composer) CreateEditor(FuiSettings settings, string? dataRoot)
     {
+        var history = FuiInputHistoryStore.OpenOrNull(dataRoot);
         var composer = new Composer();
         composer.SetVimEnabled(settings.VimMode);
-        return composer;
+        if (history is not null)
+            composer.LoadInitialHistory(history.Recent());
+        return (history, composer);
     }
 
     private static List<TuiLine> InitialLines(ITuiSession session, FuiSettingsStore? store)
@@ -129,7 +145,11 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
                         _busySince = null;
                     }
                     (_status, _busy) = (s.Text, s.Busy);
-                    if (!s.Busy) _stopping = false;
+                    if (!s.Busy)
+                    {
+                        _stopping = false;
+                        CancelPendingBusyPrompt();
+                    }
                     else if (_job?.Id == "send-files") _job.Lifetime.Cancel();
                     break;
                 case TuiEvent.Approval a when !_approvals.Exists(x => x.Id == a.Id):
@@ -268,6 +288,8 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
         if (((ctrl && key.Key == ConsoleKey.V) || (shift && key.Key == ConsoleKey.Insert)) && _picker is null)
         {
             if (PasteClipboardText()) return;
+            PasteClipboardImage();
+            return;
         }
         if (ctrl && key.Key == ConsoleKey.X && _composer.HasSelection && _picker is null)
         {
@@ -337,12 +359,41 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
     private bool PasteClipboardText()
     {
         if (!_clipboard.TryReadText(out var text, out _)) return false;
-        var clean = TerminalText.Clean(text, 0, out _, expandTabs: false);
+        return PasteText(text);
+    }
+
+    internal bool PasteText(string rawText)
+    {
+        var clean = TerminalText.Clean(rawText, 0, out _, expandTabs: false);
         if (clean.Length == 0) return false;
+        if (_approvals.Count != 0 || _keyCaptureAction is not null) return false;
+        if (_picker is { } picker)
+        {
+            foreach (var ch in clean) picker.Edit(new(ch, (ConsoleKey)0, false, false, false), 5);
+            Dirty = true;
+            return true;
+        }
         PrepareComposerMutation();
-        _composer.InsertPastedText(clean);
+        _composer.InsertPastedText(clean, out var foldedAtom);
         CloseCompletion();
-        RefreshCompletionAfterEdit();
+        if (foldedAtom is not null)
+        {
+            if (foldedAtom.LineCount >= Composer.LargePasteMenuLines && _job is null && _providerSetup is null)
+            {
+                _pendingLargePasteToken = foldedAtom.Token;
+                OpenPicker("large-paste", $"大粘贴处理 ({foldedAtom.LineCount} 行)",
+                [
+                    new("wrap", "作为 <attachment> 包裹块发送", $"保留 {foldedAtom.Token}，提交时包裹在 <attachment> 中"),
+                    new("artifact", "保存为粘贴文件并附加", "保存到会话隔离目录并作为上下文附件随消息发送"),
+                    new("inline", "保留行内折叠片段", $"保留 {foldedAtom.Token}，提交时直接展开为原文"),
+                    new("expand", "立即在输入框中展开正文", "将折叠片段还原为完整多行文本")
+                ], options: new(PreserveOrder: true, Detail: choice => choice.Detail));
+                _status = $"检测到 {foldedAtom.LineCount} 行大粘贴";
+                return true;
+            }
+            _status = $"已折叠粘贴 ({foldedAtom.LineCount} 行 · {foldedAtom.Expansion.Length} 字)";
+        }
+        else RefreshCompletionAfterEdit();
         Dirty = true;
         return true;
     }
@@ -361,6 +412,12 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
         {
             if (_settings.MouseWheel)
             {
+                if (_approvals.Count == 0 && _picker is not null)
+                {
+                    var arrow = mouse.Wheel == MouseWheel.Up ? ConsoleKey.UpArrow : ConsoleKey.DownArrow;
+                    _picker.Edit(new('\0', arrow, false, false, false), 1);
+                    return;
+                }
                 var step = mouse.Wheel == MouseWheel.Up ? 1 : -1;
                 _scroll = Math.Clamp(_scroll + step, 0, Math.Max(0, maxScroll));
             }
@@ -451,6 +508,11 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
         return true;
     }
 
+    private void CancelPendingBusyPrompt()
+    {
+        try { _busyPromptCts?.Cancel(); } catch (ObjectDisposedException) { }
+    }
+
     private void SubmitBusyPrompt(FuiEnterAction action)
     {
         if (action is not (FuiEnterAction.Steer or FuiEnterAction.Queue)) return;
@@ -461,18 +523,38 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
             Dirty = true;
             return;
         }
-        var text = _composer.Text;
-        if (IsLocalCommand(text))
+        var rawDraft = _composer.Text;
+        var rawExpanded = _composer.HasAtoms ? _composer.ExpandText() : rawDraft;
+        // Command/shell/queue prefixes must come from user-typed raw draft text, never from an expanded paste atom.
+        if (IsLocalCommand(rawDraft))
         {
             Submit();
             return;
         }
-        if (_attachments.Count != 0)
+        if (ComposerInputExtractor.TryParseShellCommand(rawDraft, out var includeInContext, out _))
         {
-            Error("运行中暂不支持附加文件的插话或排队；草稿已保留。");
-            return;
+            var shellCommand = rawDraft.StartsWith("!!", StringComparison.Ordinal)
+                ? rawExpanded[2..].Trim()
+                : rawExpanded[1..].Trim();
+            if (shellCommand.Length > 0)
+            {
+                RunComposerShellCommand(rawExpanded, shellCommand, includeInContext);
+                return;
+            }
         }
-        if (string.IsNullOrWhiteSpace(text))
+        var effectiveAction = action;
+        var text = rawExpanded;
+        if (ComposerInputExtractor.TryParseQueueShorthand(rawDraft, out _))
+        {
+            var queueBody = rawExpanded[2..].Trim();
+            if (queueBody.Length > 0)
+            {
+                effectiveAction = FuiEnterAction.Queue;
+                text = queueBody;
+            }
+        }
+        if (string.IsNullOrWhiteSpace(text) &&
+            !_attachments.Any(file => file.MimeType is not null || file.Source == FileAttachmentSource.External))
         {
             _status = "草稿为空";
             Dirty = true;
@@ -486,12 +568,74 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
 
         if (_settings.EmojiAutocomplete == "auto") text = EmojiShortcodes.ExpandCompletedShortcodes(text);
         var revision = _composer.Revision;
-        _busyPromptAction = action;
+        var segments = ComposerInputExtractor.SplitQueuedMessages(text);
+        var needsExtraction = _attachments.Count != 0 || ComposerInputExtractor.HasPotentialReference(text);
+        var attached = _attachments.ToArray();
+        var activeSession = _active;
+        var progress = new BusyPromptProgress { RemainingSegments = [.. segments] };
+        _busyPromptCts?.Dispose();
+        var promptCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var promptToken = promptCts.Token;
+        _busyPromptCts = promptCts;
+        _busyPromptProgress = progress;
+        _busyPromptAction = effectiveAction;
         _busyPromptRevision = revision;
-        _status = action == FuiEnterAction.Steer ? "正在提交插话" : "正在排队";
-        _busyPrompt = Invoke(() => action == FuiEnterAction.Steer
-            ? input.SteerAsync(text, token)
-            : input.QueueAsync(text, token));
+        _busyPromptFiles = attached;
+        _busyPromptHistoryText = rawExpanded;
+        _status = effectiveAction == FuiEnterAction.Steer ? "正在提交插话" : "正在排队";
+        if (!needsExtraction && segments.Count == 1)
+        {
+            var single = segments[0];
+            _busyPrompt = Invoke(() => effectiveAction == FuiEnterAction.Steer
+                ? input.SteerAsync(single, promptToken)
+                : input.QueueAsync(single, promptToken));
+        }
+        else
+        {
+            var files = Files();
+            var project = activeSession.Project;
+            _busyPrompt = Task.Run(async () =>
+            {
+                for (var i = 0; i < segments.Count; i++)
+                {
+                    promptToken.ThrowIfCancellationRequested();
+                    var stepAction = i == 0 ? effectiveAction : FuiEnterAction.Queue;
+                    var stepFiles = i == 0 ? attached : Array.Empty<FileAttachment>();
+                    var extracted = await ComposerInputExtractor.ExtractAsync(
+                        segments[i], stepFiles, files, project, promptToken);
+                    promptToken.ThrowIfCancellationRequested();
+                    if (string.IsNullOrWhiteSpace(extracted.Text) &&
+                        !extracted.Attachments.Any(f => f.MimeType is not null || f.Source == FileAttachmentSource.External))
+                    {
+                        progress.SentCount = i + 1;
+                        progress.RemainingSegments = segments.Skip(i + 1).ToArray();
+                        continue;
+                    }
+                    var prepared = extracted.Attachments.Length == 0
+                        ? new FuiPrompt(extracted.Text, [])
+                        : await files.PrepareAsync(extracted.Text, extracted.Attachments, promptToken);
+                    promptToken.ThrowIfCancellationRequested();
+                    if (prepared.Images.Count > 0)
+                    {
+                        if (activeSession is not IFuiBusyAttachmentSession mediaInput)
+                            throw new InvalidOperationException("当前会话未提供带图插话/排队入口；草稿已保留。");
+                        if (stepAction == FuiEnterAction.Steer)
+                            await mediaInput.SteerWithImagesAsync(prepared.Text, prepared.Images, promptToken);
+                        else
+                            await mediaInput.QueueWithImagesAsync(prepared.Text, prepared.Images, promptToken);
+                    }
+                    else
+                    {
+                        if (stepAction == FuiEnterAction.Steer)
+                            await input.SteerAsync(prepared.Text, promptToken);
+                        else
+                            await input.QueueAsync(prepared.Text, promptToken);
+                    }
+                    progress.SentCount = i + 1;
+                    progress.RemainingSegments = segments.Skip(i + 1).ToArray();
+                }
+            }, promptToken);
+        }
         Dirty = true;
         ObserveBusyPrompt();
     }
@@ -504,33 +648,86 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
     {
         if (_busyPrompt is not { IsCompleted: true } submitted) return;
         _busyPrompt = null;
+        var cts = _busyPromptCts;
+        _busyPromptCts = null;
+        var progress = _busyPromptProgress;
+        _busyPromptProgress = null;
+        var canceledByHost = cts?.IsCancellationRequested == true && !token.IsCancellationRequested;
+        cts?.Dispose();
+        var files = _busyPromptFiles;
+        var historyText = _busyPromptHistoryText;
+        _busyPromptFiles = [];
+        _busyPromptHistoryText = null;
         Dirty = true;
         try
         {
             submitted.GetAwaiter().GetResult();
-            if (_composer.Revision == _busyPromptRevision) _composer.Take();
+            if (_composer.Revision == _busyPromptRevision)
+            {
+                var taken = _composer.Take();
+                RecordInputHistory(historyText ?? taken);
+            }
+            foreach (var file in files) _attachments.Remove(file);
             _status = _busyPromptAction == FuiEnterAction.Steer ? "插话已提交" : "已排队";
+        }
+        catch (OperationCanceledException) when (canceledByHost)
+        {
+            var sentCount = progress?.SentCount ?? 0;
+            if (sentCount > 0)
+            {
+                foreach (var file in files) _attachments.Remove(file);
+                if (_composer.Revision == _busyPromptRevision)
+                {
+                    var remainingText = FormatRemainingQueueDraft(progress?.RemainingSegments ?? []);
+                    _composer.Replace(remainingText, remainingText.Length);
+                }
+            }
+            _status = sentCount > 0
+                ? $"已提交前 {sentCount} 条，剩余已保留"
+                : "运行状态变化，草稿已保留";
         }
         catch (Exception error)
         {
+            var sentCount = progress?.SentCount ?? 0;
+            if (sentCount > 0)
+            {
+                foreach (var file in files) _attachments.Remove(file);
+                if (_composer.Revision == _busyPromptRevision)
+                {
+                    var remainingText = FormatRemainingQueueDraft(progress?.RemainingSegments ?? []);
+                    _composer.Replace(remainingText, remainingText.Length);
+                }
+            }
             _status = _busyPromptAction == FuiEnterAction.Steer ? "插话失败" : "排队失败";
-            Error(error.GetBaseException().Message);
+            var msg = error.GetBaseException().Message;
+            Error(sentCount > 0 ? $"已提交前 {sentCount} 条，剩余已保留在草稿：{msg}" : msg);
         }
+    }
+
+    private static string FormatRemainingQueueDraft(string[] remaining)
+    {
+        if (remaining.Length <= 1) return remaining.Length == 1 ? remaining[0] : "";
+        return string.Join("\n", remaining.Select((segment, index) => $"{index + 1}. {segment}"));
     }
 
     private void Submit()
     {
-        var text = _composer.Text;
+        var rawDraft = _composer.Text;
+        var text = _composer.HasAtoms ? _composer.ExpandText() : rawDraft;
         if (_providerSetup is not null)
         {
             SubmitProviderSetup(text);
             return;
         }
-        if (string.IsNullOrWhiteSpace(text) && !_attachments.Any(file => file.MimeType is not null)) return;
-        if (text.StartsWith('/'))
+        if (string.IsNullOrWhiteSpace(text) &&
+            !_attachments.Any(file => file.MimeType is not null || file.Source == FileAttachmentSource.External))
+            return;
+        // Only treat leading '/' or '!' as local command/shell syntax when typed directly in raw draft text,
+        // never when produced by expanding a folded paste atom.
+        if (rawDraft.StartsWith('/'))
         {
-            if (text.StartsWith("//", StringComparison.Ordinal)) text = text[1..];
-            else if (!text.StartsWith("/skill:", StringComparison.Ordinal))
+            if (rawDraft.StartsWith("//", StringComparison.Ordinal)) text = text[1..];
+            else if (!rawDraft.StartsWith("/skill:", StringComparison.Ordinal))
             {
                 var command = text.TrimEnd();
                 if (command is "/paste-image" or "/paste" ||
@@ -539,7 +736,7 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
                 {
                     if (CanRun(FuiCommands.Get(command[1..])!))
                     {
-                        _composer.Take();
+                        TakeComposerText();
                         PasteClipboardImage();
                     }
                 }
@@ -547,9 +744,24 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
                 return;
             }
         }
+        if (ComposerInputExtractor.TryParseShellCommand(rawDraft, out var includeInContext, out _))
+        {
+            var shellCommand = rawDraft.StartsWith("!!", StringComparison.Ordinal)
+                ? text[2..].Trim()
+                : text[1..].Trim();
+            if (shellCommand.Length > 0)
+            {
+                RunComposerShellCommand(text, shellCommand, includeInContext);
+                return;
+            }
+        }
         if (_busy || _send is not null || _stop is not null || _job is not null) return; // Keep the next draft editable.
         if (_settings.EmojiAutocomplete == "auto") text = EmojiShortcodes.ExpandCompletedShortcodes(text);
-        if (_attachments.Count != 0) { SendWithContext(text); return; }
+        if (_attachments.Count != 0 || ComposerInputExtractor.HasPotentialReference(text))
+        {
+            SendWithContext(text);
+            return;
+        }
         Send(new FuiPrompt(text, []));
     }
 
@@ -563,17 +775,19 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
         Begin("paste-image", async ct => new(File: await Files().ReadClipboardImageAsync(ct)), cancellable: true);
     }
 
-    private void Send(FuiPrompt prompt)
+    private void Send(FuiPrompt prompt, string? historyText = null, IReadOnlyList<string>? autoAttachedPaths = null)
     {
         _scroll = 0;
         _busy = true;
         _busySince ??= Stopwatch.GetTimestamp();
-        _status = "发送中";
+        _status = autoAttachedPaths is { Count: > 0 }
+            ? $"发送中 · 自动附加 {autoAttachedPaths.Count} 项"
+            : "发送中";
         var acknowledged = Invoke(() => prompt.Images.Count == 0
             ? _active.SendAsync(prompt.Text, token)
             : _active is IChatAttachments images ? images.SendWithImagesAsync(prompt.Text, prompt.Images, token)
             : throw new InvalidOperationException("当前会话没有图片发送入口。"));
-        _send = new(acknowledged, _composer.Revision, [.. _attachments]);
+        _send = new(acknowledged, _composer.Revision, [.. _attachments], historyText);
         ObserveSend();
     }
 
@@ -585,7 +799,11 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
         try
         {
             sent.Acknowledged.GetAwaiter().GetResult();
-            if (_composer.Revision == sent.DraftRevision) _composer.Take();
+            if (_composer.Revision == sent.DraftRevision)
+            {
+                var taken = _composer.Take();
+                RecordInputHistory(sent.HistoryText ?? taken);
+            }
             foreach (var file in sent.Files) _attachments.Remove(file);
         }
         catch (Exception error)
@@ -633,11 +851,18 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
     {
         try
         {
+            CancelPendingBusyPrompt();
             var finishJob = _job is { } job ? FinishJobAsync(job) : Task.CompletedTask;
             await Task.WhenAll(new[] { finishJob, _reply, _send?.Acknowledged, _busyPrompt, _stop, _release }.OfType<Task>());
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-        finally { _job?.Lifetime.Dispose(); await _active.DisposeAsync(); }
+        finally
+        {
+            _busyPromptCts?.Dispose();
+            _busyPromptCts = null;
+            _job?.Lifetime.Dispose();
+            await _active.DisposeAsync();
+        }
     }
 
     private async Task FinishJobAsync(Job job)

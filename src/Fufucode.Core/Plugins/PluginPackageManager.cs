@@ -32,6 +32,7 @@ public sealed class PluginPackageManager : IAsyncDisposable
     private readonly PluginToolRegistry _toolRegistry;
     private readonly PluginStateStore _stateStore;
     private readonly PluginDependencyStore _dependencyStore;
+    private readonly bool _hostSupportsUi;
     private volatile Func<Type, object?>? _serviceResolver;
 
     /// <summary>
@@ -96,13 +97,14 @@ public sealed class PluginPackageManager : IAsyncDisposable
     private readonly object _gate = new();
     private bool _changing;
     public PluginPackageManager(AppDataLayout layout, PluginToolRegistry toolRegistry, PluginStateStore? stateStore = null,
-        Func<Type, object?>? serviceResolver = null)
+        Func<Type, object?>? serviceResolver = null, bool hostSupportsUi = true)
     {
         _layout = layout ?? throw new ArgumentNullException(nameof(layout));
         _toolRegistry = toolRegistry ?? throw new ArgumentNullException(nameof(toolRegistry));
         _stateStore = stateStore ?? new(layout);
         _dependencyStore = new(layout.PluginsDirectory);
         _serviceResolver = serviceResolver;
+        _hostSupportsUi = hostSupportsUi;
         _stateStore.Changed += SyncActivePlugins;
         PluginStateNotifier.Changed += OnNotifiedStateChanged;
     }
@@ -346,8 +348,7 @@ public sealed class PluginPackageManager : IAsyncDisposable
             }
 
             foreach (var def in PluginMarketplaceCatalog.All.Where(d => _stateStore.IsActive(d.Id) && HasPhysicalPayload(d.Id)))
-                try { ActivatePluginLocked(def.Id, projectPath); _loadErrors.Remove(def.Id); }
-                catch (Exception e) { _loadErrors[def.Id] = e.Message; }
+                TryActivatePluginForHostLocked(def, projectPath);
         }
     }
     private void SyncActivePlugins()
@@ -382,13 +383,75 @@ public sealed class PluginPackageManager : IAsyncDisposable
                 }
 
                 if (_stateStore.IsActive(def.Id) && !_activePlugins.ContainsKey(def.Id) && HasPhysicalPayload(def.Id))
-                {
-                    try { ActivatePluginLocked(def.Id); _loadErrors.Remove(def.Id); }
-                    catch (Exception e) { _loadErrors[def.Id] = e.Message; }
-                }
+                    TryActivatePluginForHostLocked(def);
                 else if (!_stateStore.IsActive(def.Id) && _activePlugins.ContainsKey(def.Id)) DeactivatePluginLocked(def.Id);
             }
         }
+    }
+
+    private void TryActivatePluginForHostLocked(PluginDefinition def, string? projectPath = null)
+    {
+        if (!_hostSupportsUi && !_registeredFactories.ContainsKey(def.Id) && IsDesktopUiOnlyPlugin(def, Target(def.Id)))
+        {
+            _loadErrors.Remove(def.Id);
+            return;
+        }
+        try
+        {
+            ActivatePluginLocked(def.Id, projectPath);
+            _loadErrors.Remove(def.Id);
+        }
+        catch (Exception e) when (!_hostSupportsUi && !_registeredFactories.ContainsKey(def.Id) && IsMissingDesktopHostDependency(e))
+        {
+            _loadErrors.Remove(def.Id);
+        }
+        catch (Exception e)
+        {
+            _loadErrors[def.Id] = e.Message;
+        }
+    }
+
+    private static bool IsDesktopUiOnlyPlugin(PluginDefinition def, string directory)
+    {
+        if (def.Category == PluginCategory.Theme) return true;
+        try
+        {
+            var manifestPath = PluginPathGuard.Within(directory, "manifest.json");
+            if (!File.Exists(manifestPath)) return false;
+            using var manifest = JsonDocument.Parse(File.ReadAllText(manifestPath));
+            var root = manifest.RootElement;
+            if (!root.TryGetProperty("id", out var identity) ||
+                !string.Equals(identity.GetString(), def.Id, StringComparison.OrdinalIgnoreCase))
+                return false;
+            if (!root.TryGetProperty("capabilities", out var caps) || caps.ValueKind != JsonValueKind.Array ||
+                caps.GetArrayLength() == 0)
+                return false;
+            foreach (var cap in caps.EnumerateArray())
+            {
+                var name = cap.GetString();
+                if (name is not ("WorkspacePage" or "FilePreview" or "SessionExport" or "MessageContent" or "Composer" or "Skin" or "Theme"))
+                    return false;
+            }
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool IsMissingDesktopHostDependency(Exception error)
+    {
+        if (error is AggregateException aggregate)
+            return aggregate.InnerExceptions.Any(IsMissingDesktopHostDependency);
+        for (var current = error; current is not null; current = current.InnerException)
+        {
+            if (current is FileNotFoundException or FileLoadException or TypeLoadException or BadImageFormatException &&
+                (current.Message.Contains("Avalonia", StringComparison.OrdinalIgnoreCase) ||
+                 current.Message.Contains("Fufucode.App", StringComparison.OrdinalIgnoreCase)))
+                return true;
+        }
+        return false;
     }
 
     private string DistributionDirectory(string pluginId) =>

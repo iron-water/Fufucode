@@ -1082,9 +1082,17 @@ internal sealed class TerminalLayout
             }
             if (band)
             {
-                var bandLabel = _kind == "user" ? "▌ 你" : _live ? "◆ FUMO · 生成中" : "◆ FUMO";
                 var bandPrefix = _kind == "user" ? "▌ " : "│ ";
-                _rows.Add(new(TerminalText.Clip(bandLabel, _columns), _roleInk));
+                if (_kind != "user")
+                {
+                    var bandLabel = _live ? "◆ FUMO · 生成中" : "◆ FUMO";
+                    _rows.Add(new(TerminalText.Clip(bandLabel, _columns), _roleInk));
+                }
+                else if (rows.Count == 0)
+                {
+                    _rows.Add(new(TerminalText.Clip(bandPrefix, _columns), _roleInk));
+                    return;
+                }
                 foreach (var row in rows)
                 {
                     _rows.Add(row with
@@ -1348,7 +1356,7 @@ internal sealed class TerminalLayout
 
         private static string RoleTitle(string kind) => kind switch
         {
-            "user" => "你",
+            "user" => "",
             "assistant" => "FUMO",
             "approval" => "许可",
             "error" => "错误",
@@ -1357,7 +1365,7 @@ internal sealed class TerminalLayout
 
         private static string CompactLabel(string kind) => kind switch
         {
-            "user" => "你 › ",
+            "user" => "› ",
             "assistant" => "FUMO › ",
             "thinking" => "思考 › ",
             "approval" => "许可 › ",

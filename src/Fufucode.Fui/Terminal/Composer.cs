@@ -112,14 +112,20 @@ internal sealed partial class Composer
 
     public string Take()
     {
-        var text = Text;
-        if (!string.IsNullOrWhiteSpace(text) && (_history.Count == 0 || _history[^1] != text))
+        var raw = Text;
+        var expanded = ExpandText();
+        if (!string.IsNullOrWhiteSpace(expanded) && (_history.Count == 0 || _history[^1] != expanded))
         {
-            if (_history.Count == 100) _history.RemoveAt(0);
-            _history.Add(text);
+            if (_history.Count == 100)
+            {
+                _history.RemoveAt(0);
+                if (_historyEntries.Count > 0) _historyEntries.RemoveAt(0);
+            }
+            _history.Add(expanded);
+            _historyEntries.Add(new(raw, raw.Length, _atoms.Count == 0 ? null : CloneAtoms(_atoms)));
         }
         Clear();
-        return text;
+        return expanded;
     }
 
     public void InsertNewline() => Insert("\n", literal: false);
@@ -129,6 +135,7 @@ internal sealed partial class Composer
         Set("", 0);
         _historyIndex = _history.Count;
         _unfinished = ("", 0);
+        _unfinishedAtoms = null;
         _undo.Clear();
         _redo.Clear();
         BreakEditGroup();
@@ -139,34 +146,33 @@ internal sealed partial class Composer
     {
         Set(text, cursor ?? text.Length);
         Cursor = Ceiling(Cursor);
+        Cursor = SnapAtomCursor(Cursor);
         _historyIndex = _history.Count;
         _unfinished = ("", 0);
+        _unfinishedAtoms = null;
         _undo.Clear();
         _redo.Clear();
         BreakEditGroup();
     }
 
-    public void InsertPastedText(string text)
-    {
-        if (text.Length == 0) return;
-        BeginTyped(literal: true);
-        InsertValue(text);
-    }
+    public void InsertPastedText(string text) => InsertPastedText(text, out _);
 
     // Used by local completions. The replacement is one undo step even when it spans a selection.
     public void ReplaceRange(int start, int end, string text)
     {
-        start = Ceiling(Math.Clamp(start, 0, _buffer.Length));
-        end = Ceiling(Math.Clamp(end, start, _buffer.Length));
+        start = SnapAtomCursor(Ceiling(Math.Clamp(start, 0, _buffer.Length)));
+        end = SnapAtomCursor(Ceiling(Math.Clamp(end, start, _buffer.Length)));
+        (start, end) = ExpandDeleteRangeForAtoms(start, end);
         if (start == end && text.Length == 0) return;
         BeginCommand();
         RemoveCore(start, end);
+        Changed();
         InsertValue(text);
     }
 
     public void SetCursor(int position, bool extend = false)
     {
-        position = Ceiling(Math.Clamp(position, 0, _buffer.Length));
+        position = SnapAtomCursor(Ceiling(Math.Clamp(position, 0, _buffer.Length)));
         BreakEditGroup();
         if (extend)
         {
@@ -197,13 +203,15 @@ internal sealed partial class Composer
         return selected;
     }
 
-    private void Set(string text, int cursor)
+    private void Set(string text, int cursor, Dictionary<string, ComposerAtom>? atoms = null)
     {
         Revision++;
         _buffer.Clear().Append(text);
         _snapshot = text;
         _boundaries = null;
-        Cursor = Ceiling(Math.Clamp(cursor, 0, text.Length));
+        _atoms = atoms ?? new Dictionary<string, ComposerAtom>(StringComparer.Ordinal);
+        PruneOrphanedAtoms();
+        Cursor = SnapAtomCursor(Ceiling(Math.Clamp(cursor, 0, text.Length)));
         _selectionAnchor = Cursor;
         _preferredColumn = null;
     }
@@ -220,8 +228,7 @@ internal sealed partial class Composer
         if (value.Length == 0) return;
         if (HasSelection)
         {
-            var start = SelectionStart;
-            var end = SelectionEnd;
+            var (start, end) = ExpandDeleteRangeForAtoms(SelectionStart, SelectionEnd);
             _buffer.Remove(start, end - start);
             Cursor = start;
             _selectionAnchor = start;
@@ -231,6 +238,7 @@ internal sealed partial class Composer
         Changed();
         // A split surrogate or a base inserted before combining marks may leave the caret inside a cluster.
         if (Cursor < _buffer.Length && !char.IsHighSurrogate(value[^1])) Cursor = Ceiling(Cursor);
+        Cursor = SnapAtomCursor(Cursor);
         _selectionAnchor = Cursor;
     }
 
@@ -248,9 +256,8 @@ internal sealed partial class Composer
     private void DeleteSelection(bool addToKillRing, KillDirection direction = KillDirection.Forward)
     {
         if (!HasSelection) return;
-        var start = SelectionStart;
-        var end = SelectionEnd;
-        var text = Text[start..end];
+        var (start, end) = ExpandDeleteRangeForAtoms(SelectionStart, SelectionEnd);
+        var text = ExpandText(Text[start..end], _atoms);
         BeginCommand();
         Remove(start, end);
         if (addToKillRing) AddKill(text, direction, accumulate: false);
@@ -258,10 +265,11 @@ internal sealed partial class Composer
 
     private void Remove(int start, int end)
     {
+        (start, end) = ExpandDeleteRangeForAtoms(start, end);
         if (end <= start) return;
         RemoveCore(start, end);
         Changed();
-        Cursor = Ceiling(start);
+        Cursor = SnapAtomCursor(Ceiling(start));
         _selectionAnchor = Cursor;
     }
 
@@ -276,12 +284,13 @@ internal sealed partial class Composer
 
     private void Kill(int start, int end, KillDirection direction)
     {
+        (start, end) = ExpandDeleteRangeForAtoms(start, end);
         if (end <= start)
         {
             BreakEditGroup();
             return;
         }
-        var text = Text[start..end];
+        var text = ExpandText(Text[start..end], _atoms);
         var accumulate = _killDirection == direction;
         BeginCommand();
         Remove(start, end);
@@ -408,16 +417,17 @@ internal sealed partial class Composer
         _redo.Add(snapshot);
     }
 
-    private EditSnapshot CurrentSnapshot() => new(Text, Cursor, _selectionAnchor);
+    private EditSnapshot CurrentSnapshot() =>
+        new(Text, Cursor, _selectionAnchor, _atoms.Count == 0 ? null : CloneAtoms(_atoms));
 
     private bool Matches(EditSnapshot snapshot) =>
         Cursor == snapshot.Cursor && string.Equals(Text, snapshot.Text, StringComparison.Ordinal);
 
     private void ApplySnapshot(EditSnapshot snapshot)
     {
-        Set(snapshot.Text, snapshot.Cursor);
-        Cursor = Ceiling(Cursor);
-        _selectionAnchor = Ceiling(Math.Clamp(snapshot.SelectionAnchor, 0, _buffer.Length));
+        Set(snapshot.Text, snapshot.Cursor, snapshot.Atoms is null ? null : CloneAtoms(snapshot.Atoms));
+        Cursor = SnapAtomCursor(Ceiling(Cursor));
+        _selectionAnchor = SnapAtomCursor(Ceiling(Math.Clamp(snapshot.SelectionAnchor, 0, _buffer.Length)));
         _historyIndex = _history.Count;
     }
 
@@ -426,6 +436,7 @@ internal sealed partial class Composer
         Revision++;
         _snapshot = null;
         _boundaries = null;
+        PruneOrphanedAtoms();
         _historyIndex = _history.Count;
     }
 
@@ -434,6 +445,8 @@ internal sealed partial class Composer
     private int Previous(int position)
     {
         if (position <= 0) return 0;
+        if (TryFindAtomContaining(position, includeStart: false, includeEnd: true, out var atomStart, out _))
+            return atomStart;
         var i = Array.BinarySearch(Boundaries, position);
         return Boundaries[Math.Max(0, (i < 0 ? ~i : i) - 1)];
     }
@@ -446,7 +459,13 @@ internal sealed partial class Composer
         return ~i < Boundaries.Length ? Boundaries[~i] : _buffer.Length;
     }
 
-    private int Next(int position) => position >= _buffer.Length ? _buffer.Length : Ceiling(position + 1);
+    private int Next(int position)
+    {
+        if (position >= _buffer.Length) return _buffer.Length;
+        if (TryFindAtomContaining(position, includeStart: true, includeEnd: false, out _, out var atomEnd))
+            return atomEnd;
+        return Ceiling(position + 1);
+    }
 
     private void MoveHorizontal(int direction, bool word, bool extend)
     {
@@ -467,7 +486,7 @@ internal sealed partial class Composer
     private void MoveTo(int position, bool extend)
     {
         BreakEditGroup();
-        position = Ceiling(Math.Clamp(position, 0, _buffer.Length));
+        position = SnapAtomCursor(Ceiling(Math.Clamp(position, 0, _buffer.Length)));
         if (extend)
         {
             if (!HasSelection) _selectionAnchor = Cursor;
@@ -533,13 +552,22 @@ internal sealed partial class Composer
 
         var index = Math.Clamp(_historyIndex + direction, 0, _history.Count);
         if (index == _historyIndex) return;
-        if (_historyIndex == _history.Count) _unfinished = (Text, Cursor);
+        if (_historyIndex == _history.Count)
+        {
+            _unfinished = (Text, Cursor);
+            _unfinishedAtoms = _atoms.Count == 0 ? null : CloneAtoms(_atoms);
+        }
         _undo.Clear();
         _redo.Clear();
         _historyIndex = index;
-        if (index == _history.Count) Set(_unfinished.Text, _unfinished.Cursor);
+        if (index == _history.Count) Set(_unfinished.Text, _unfinished.Cursor, CloneAtoms(_unfinishedAtoms));
+        else if (index < _historyEntries.Count)
+        {
+            var entry = _historyEntries[index];
+            Set(entry.Text, entry.Cursor, CloneAtoms(entry.Atoms));
+        }
         else Set(_history[index], _history[index].Length);
-        Cursor = Ceiling(Cursor);
+        Cursor = SnapAtomCursor(Ceiling(Cursor));
     }
 
     // Called by the controller only after Shift is known to be active.
@@ -570,10 +598,11 @@ internal sealed partial class Composer
         var lineEnd = direction < 0 ? start - 1 : Text.IndexOf('\n', lineStart);
         if (lineEnd < 0) lineEnd = _buffer.Length;
         var target = lineStart + TerminalText.IndexAtColumn(Text.AsSpan(lineStart, lineEnd - lineStart), _preferredColumn.Value);
-        Cursor = Ceiling(target);
+        Cursor = SnapAtomCursor(Ceiling(target));
     }
 
-    private readonly record struct EditSnapshot(string Text, int Cursor, int SelectionAnchor);
+    private readonly record struct EditSnapshot(string Text, int Cursor, int SelectionAnchor,
+        IReadOnlyDictionary<string, ComposerAtom>? Atoms);
 
     private enum EditGroup
     {

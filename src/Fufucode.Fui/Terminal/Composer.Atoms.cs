@@ -1,0 +1,239 @@
+using System.Text;
+
+namespace Fufucode.Fui;
+
+internal enum ComposerAtomKind
+{
+    Paste
+}
+
+internal sealed record ComposerAtom(
+    int Id,
+    ComposerAtomKind Kind,
+    string Token,
+    string Expansion,
+    int LineCount);
+
+internal sealed record ComposerDraftState(
+    string Text,
+    int Cursor,
+    IReadOnlyDictionary<string, ComposerAtom>? Atoms);
+
+internal sealed partial class Composer
+{
+    internal const int PasteCollapseLines = 10;
+    internal const int PasteCollapseChars = 1000;
+    internal const int LargePasteMenuLines = 100;
+
+    private Dictionary<string, ComposerAtom> _atoms = new(StringComparer.Ordinal);
+    private readonly List<ComposerDraftState> _historyEntries = [];
+    private int _nextAtomId;
+
+    internal IReadOnlyDictionary<string, ComposerAtom> Atoms => _atoms;
+    internal bool HasAtoms => _atoms.Count != 0;
+
+    internal void LoadInitialHistory(IEnumerable<string> items)
+    {
+        foreach (var raw in items)
+        {
+            var clean = TerminalText.Clean(raw, 0, out _, expandTabs: false);
+            if (string.IsNullOrWhiteSpace(clean)) continue;
+            if (_history.Count != 0 && _history[^1] == clean) continue;
+            if (_history.Count == 100)
+            {
+                _history.RemoveAt(0);
+                if (_historyEntries.Count > 0) _historyEntries.RemoveAt(0);
+            }
+            _history.Add(clean);
+            _historyEntries.Add(new(clean, clean.Length, null));
+        }
+        _historyIndex = _history.Count;
+    }
+
+    internal ComposerDraftState ExportDraft() =>
+        new(Text, Cursor, CloneAtoms(_atoms));
+
+    internal void ImportDraft(ComposerDraftState draft)
+    {
+        Set(draft.Text, draft.Cursor, CloneAtoms(draft.Atoms));
+        Cursor = SnapAtomCursor(Ceiling(Cursor));
+        _selectionAnchor = Cursor;
+        _historyIndex = _history.Count;
+        _unfinished = ("", 0);
+        _unfinishedAtoms = null;
+        _undo.Clear();
+        _redo.Clear();
+        BreakEditGroup();
+    }
+
+    internal ComposerDraftState? FindHistoryDraft(string expandedText)
+    {
+        for (var i = _history.Count - 1; i >= 0; i--)
+        {
+            if (!string.Equals(_history[i], expandedText, StringComparison.Ordinal)) continue;
+            if (i < _historyEntries.Count)
+                return new(_historyEntries[i].Text, _historyEntries[i].Cursor, CloneAtoms(_historyEntries[i].Atoms));
+            return new(_history[i], _history[i].Length, null);
+        }
+        return null;
+    }
+
+    internal void InsertPastedText(string text, out ComposerAtom? foldedAtom)
+    {
+        foldedAtom = null;
+        if (text.Length == 0) return;
+        var normalized = NormalizeNewlines(text);
+        var lines = CountLines(normalized);
+        if (lines > PasteCollapseLines || normalized.Length > PasteCollapseChars)
+        {
+            BeginCommand();
+            var id = ++_nextAtomId;
+            var token = lines > PasteCollapseLines
+                ? $"[📄 #{id} · {lines}行]"
+                : $"[📄 #{id} · {normalized.Length}字]";
+            foldedAtom = new(id, ComposerAtomKind.Paste, token, normalized, lines);
+            _atoms[token] = foldedAtom;
+            InsertValue(token);
+            return;
+        }
+        BeginTyped(literal: true);
+        InsertValue(normalized);
+    }
+
+    internal bool SetAtomExpansion(string token, string expansion)
+    {
+        if (!_atoms.TryGetValue(token, out var existing)) return false;
+        _atoms[token] = existing with { Expansion = expansion };
+        return true;
+    }
+
+    internal bool ExpandAtomInDraft(string token)
+    {
+        if (!_atoms.TryGetValue(token, out var existing)) return false;
+        var current = Text;
+        var index = current.IndexOf(token, StringComparison.Ordinal);
+        if (index < 0)
+        {
+            _atoms.Remove(token);
+            return false;
+        }
+        BeginCommand();
+        _atoms.Remove(token);
+        RemoveCore(index, index + token.Length);
+        Cursor = index;
+        _selectionAnchor = index;
+        InsertValue(existing.Expansion);
+        return true;
+    }
+
+    internal string ExpandText() => ExpandText(Text, _atoms);
+
+    internal static string ExpandText(string text, IReadOnlyDictionary<string, ComposerAtom>? atoms)
+    {
+        if (atoms is not { Count: > 0 } || text.Length == 0) return text;
+        var spans = FindAtomSpans(text, atoms);
+        if (spans.Count == 0) return text;
+        var sb = new StringBuilder(text.Length);
+        var cursor = 0;
+        foreach (var (start, end, atom) in spans)
+        {
+            if (start < cursor) continue;
+            sb.Append(text, cursor, start - cursor);
+            sb.Append(atom.Expansion);
+            cursor = end;
+        }
+        if (cursor < text.Length) sb.Append(text, cursor, text.Length - cursor);
+        return sb.ToString();
+    }
+
+    private Dictionary<string, ComposerAtom>? _unfinishedAtoms;
+
+    private static Dictionary<string, ComposerAtom> CloneAtoms(IReadOnlyDictionary<string, ComposerAtom>? source) =>
+        source is { Count: > 0 }
+            ? new Dictionary<string, ComposerAtom>(source, StringComparer.Ordinal)
+            : new Dictionary<string, ComposerAtom>(StringComparer.Ordinal);
+
+    private void PruneOrphanedAtoms()
+    {
+        if (_atoms.Count == 0) return;
+        var current = Text;
+        List<string>? dead = null;
+        foreach (var key in _atoms.Keys)
+        {
+            if (!current.Contains(key, StringComparison.Ordinal))
+                (dead ??= []).Add(key);
+        }
+        if (dead is null) return;
+        foreach (var key in dead) _atoms.Remove(key);
+    }
+
+    private bool TryFindAtomContaining(int position, bool includeStart, bool includeEnd,
+        out int start, out int end)
+    {
+        start = end = -1;
+        if (_atoms.Count == 0) return false;
+        foreach (var (s, e, _) in FindAtomSpans(Text, _atoms))
+        {
+            var inside = (includeStart ? position >= s : position > s) &&
+                         (includeEnd ? position <= e : position < e);
+            if (!inside) continue;
+            start = s;
+            end = e;
+            return true;
+        }
+        return false;
+    }
+
+    private int SnapAtomCursor(int position)
+    {
+        if (!TryFindAtomContaining(position, includeStart: false, includeEnd: false, out var start, out var end))
+            return position;
+        return position - start <= end - position ? start : end;
+    }
+
+    private (int Start, int End) ExpandDeleteRangeForAtoms(int start, int end)
+    {
+        if (_atoms.Count == 0 || end <= start) return (start, end);
+        foreach (var (s, e, _) in FindAtomSpans(Text, _atoms))
+        {
+            if (e <= start || s >= end) continue;
+            start = Math.Min(start, s);
+            end = Math.Max(end, e);
+        }
+        return (start, end);
+    }
+
+    private static List<(int Start, int End, ComposerAtom Atom)> FindAtomSpans(
+        string text, IReadOnlyDictionary<string, ComposerAtom> atoms)
+    {
+        var spans = new List<(int Start, int End, ComposerAtom Atom)>();
+        foreach (var (token, atom) in atoms)
+        {
+            var searchFrom = 0;
+            while (searchFrom < text.Length)
+            {
+                var idx = text.IndexOf(token, searchFrom, StringComparison.Ordinal);
+                if (idx < 0) break;
+                spans.Add((idx, idx + token.Length, atom));
+                searchFrom = idx + token.Length;
+            }
+        }
+        if (spans.Count > 1) spans.Sort((a, b) => a.Start.CompareTo(b.Start));
+        return spans;
+    }
+
+    private static string NormalizeNewlines(string text)
+    {
+        if (!text.Contains('\r')) return text;
+        return text.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
+    }
+
+    private static int CountLines(string text)
+    {
+        if (text.Length == 0) return 0;
+        var lines = 1;
+        foreach (var ch in text)
+            if (ch == '\n') lines++;
+        return lines;
+    }
+}

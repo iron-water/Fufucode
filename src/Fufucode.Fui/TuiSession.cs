@@ -1,4 +1,5 @@
 using System.Threading.Channels;
+using Fufucode.App.Abstractions;
 using Fufucode.Core;
 
 namespace Fufucode.Fui;
@@ -60,6 +61,24 @@ internal interface IFuiBusyPromptSession
 {
     Task SteerAsync(string text, CancellationToken ct);
     Task QueueAsync(string text, CancellationToken ct);
+}
+
+internal sealed record FuiDequeuedPrompt(string Text, bool WasSteering, IReadOnlyList<ChatImage>? Images = null);
+
+internal interface IFuiBusyAttachmentSession
+{
+    Task SteerWithImagesAsync(string text, IReadOnlyList<ChatImage> images, CancellationToken ct);
+    Task QueueWithImagesAsync(string text, IReadOnlyList<ChatImage> images, CancellationToken ct);
+}
+
+internal interface IFuiQueueControlSession
+{
+    Task<FuiDequeuedPrompt?> DequeueLastAsync(CancellationToken ct);
+}
+
+internal interface IFuiContextNoteSession
+{
+    void AddContextNote(string note);
 }
 
 internal sealed record FuiUsageInfo(long? Input, long? Output, long? Total, long? CacheRead, long? CacheWrite);

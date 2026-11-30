@@ -17,7 +17,8 @@ internal sealed partial class FumoTuiSession
             ct.ThrowIfCancellationRequested();
             return action switch
             {
-                "resume" or "tree" => SessionChoices(),
+                "resume" => SessionChoices(includeMissing: false),
+                "tree" => SessionChoices(includeMissing: true),
                 "fork" => await ForkChoicesAsync(ct),
                 "skills" => BuildRuntimeCatalog().SkillChoices(),
                 "capabilities" => BuildRuntimeCatalog().CapabilityChoices(),
@@ -192,12 +193,61 @@ internal sealed partial class FumoTuiSession
         }
     }
 
-    private IReadOnlyList<FuiChoice> SessionChoices() => _project.Manager.Metadata.ListSessions(_session.Project.Id)
-        .Where(record => record.Backend == BackendId.NativeCSharp)
-        .Select(record => new FuiChoice(record.Id, string.IsNullOrWhiteSpace(record.Name) ? record.Id : record.Name,
-            string.Join(" · ", new[] { record.Id == Id ? (_workerPending ? "当前 · 运行中" : "当前")
-                : record.WasActive ? "记录为活动" : null, record.LastOpened.ToLocalTime().ToString("g"), record.Id }.Where(v => v != null)),
-            record.ParentSessionId)).ToArray();
+    private IReadOnlyList<FuiChoice> SessionChoices(bool includeMissing)
+    {
+        var choices = new List<FuiChoice>();
+        foreach (var record in _project.Manager.Metadata.ListSessions(_session.Project.Id))
+        {
+            if (record.Backend != BackendId.NativeCSharp) continue;
+            var (exists, readable, count, preview) = InspectSessionSummary(record);
+            if (!includeMissing && record.Id != Id && (!exists || !readable)) continue;
+            var shortId = record.Id.Length <= 8 ? record.Id : record.Id[..8];
+            var label = !string.IsNullOrWhiteSpace(record.Name)
+                ? record.Name!
+                : preview ?? (exists && readable && count == 0 ? $"空会话 · {shortId}" : $"未命名 · {shortId}");
+            var state = record.Id == Id
+                ? (_workerPending ? "当前 · 运行中" : "当前")
+                : !exists ? "历史文件缺失"
+                : !readable ? "历史不可读"
+                : $"{count} 条消息";
+            var detail = string.Join(" · ", new[]
+            {
+                state,
+                record.LastOpened.ToLocalTime().ToString("g"),
+                record.Id
+            }.Where(value => value is not null));
+            var search = string.Join(" ", new[] { record.Name, preview, record.Id }.Where(value => !string.IsNullOrWhiteSpace(value)));
+            choices.Add(new FuiChoice(record.Id, label, detail, record.ParentSessionId, SearchText: search));
+        }
+        return choices;
+    }
+
+    private (bool Exists, bool Readable, int Count, string? Preview) InspectSessionSummary(SessionRecord record)
+    {
+        var path = NativeSessionFactory.SessionFilePath(_project.Manager.Layout, record.ProjectId, record.Id);
+        if (!File.Exists(path)) return (false, false, 0, null);
+        try
+        {
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            var parsed = PersistentSessionManager.ParseNativeMessages(stream);
+            if (parsed is null) return (true, false, 0, null);
+            string? preview = null;
+            foreach (var message in parsed.Messages)
+            {
+                if (message.Role != PureAgentRole.User || string.IsNullOrWhiteSpace(message.Content)) continue;
+                if (message.Content.StartsWith("[预算提示]", StringComparison.Ordinal)) continue;
+                var line = TerminalText.SingleLine(message.Content).Trim();
+                if (line.Length == 0) continue;
+                preview = line.Length <= 42 ? line : line[..42] + "…";
+                break;
+            }
+            return (true, true, parsed.Messages.Count, preview);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
+        {
+            return (true, false, 0, null);
+        }
+    }
 
     private async Task<IReadOnlyList<FuiChoice>> ForkChoicesAsync(CancellationToken ct)
     {

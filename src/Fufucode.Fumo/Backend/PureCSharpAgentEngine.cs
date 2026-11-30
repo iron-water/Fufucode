@@ -44,6 +44,9 @@ public sealed class PureCSharpAgentEngine : IObservablePureCSharpAgentEngine
     /// <summary>每轮模型请求之前读取的插队纠偏消息；null 表示不支持 Steer。</summary>
     public Func<string?>? TakeSteering { get; set; }
 
+    /// <summary>每轮模型请求之前读取的完整插队消息（支持附图）；优先于 <see cref="TakeSteering"/>。</summary>
+    public Func<PureAgentMessage?>? TakeSteeringMessage { get; set; }
+
     private IPureModelClient _modelClient;
     private readonly NativeAgentLoop _loop;
     private readonly List<PureAgentMessage> _history = new();
@@ -318,7 +321,8 @@ public sealed class PureCSharpAgentEngine : IObservablePureCSharpAgentEngine
                 prepareRequest: ct => PrepareRequestAsync(effectiveModel, ct),
                 onModelUsage: OnModelUsage,
                 recoverFromContextOverflow: ct => RecoverFromContextOverflowAsync(effectiveModel, ct),
-                currentMode: () => Mode)
+                currentMode: () => Mode,
+                takeSteeringMessage: TakeSteeringMessage)
                 .ConfigureAwait(false);
         }
         finally

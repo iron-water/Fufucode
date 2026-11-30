@@ -1,4 +1,7 @@
+using System.Security.Cryptography;
+using System.Text;
 using Fufucode.Core;
+using Fufucode.Core.Security;
 
 namespace Fufucode.Fui;
 
@@ -9,10 +12,11 @@ internal sealed partial class TuiController
     private ProjectFiles Files() => LazyInitializer.EnsureInitialized(ref _files,
         () => new ProjectFiles(_active.Project, _dataRoot ?? AppDataLayout.DefaultRoot()));
     private readonly List<FileAttachment> _attachments = [];
-    private readonly Dictionary<string, (string Text, int Cursor, FileAttachment[] Files)> _drafts = new();
+    private readonly Dictionary<string, (ComposerDraftState Draft, FileAttachment[] Files)> _drafts = new();
     private FuiPicker? _picker;
     private string? _pickerAction;
     private int _mentionStart = -1;
+    private string? _pendingLargePasteToken;
     private bool _expandTools = settings?.Current.ExpandTools ?? false;
     private bool _detailedTools = string.Equals(settings?.Current.ToolDetail, "detailed", StringComparison.Ordinal);
     private bool _showThinking = settings?.Current.ShowThinking ?? true;
@@ -25,7 +29,10 @@ internal sealed partial class TuiController
         IReadOnlyList<TuiImage>? Images = null,
         string? Message = null, string? Footer = null, FuiOverlayKind PanelKind = FuiOverlayKind.Picker,
         FuiRuntimeCatalog? Runtime = null,
-        IReadOnlyList<FuiProviderModel>? ProviderModels = null);
+        IReadOnlyList<FuiProviderModel>? ProviderModels = null,
+        string? HistoryText = null,
+        IReadOnlyList<string>? AutoAttachedPaths = null,
+        FuiDequeuedPrompt? Dequeued = null);
     private sealed record Job(string Id, Task<Result> Task, CancellationTokenSource Lifetime, bool Cancellable)
     {
         public bool PreemptedByApproval { get; set; }
@@ -68,6 +75,7 @@ internal sealed partial class TuiController
         _deferred = null;
         ClosePicker();
         _scrollTarget = null;
+        CancelPendingBusyPrompt();
         if (_job is not { } job) return;
         job.PreemptedByApproval = true;
         if (job.Cancellable) job.Lifetime.Cancel();
@@ -123,7 +131,19 @@ internal sealed partial class TuiController
                         Footer: result.Footer,
                         Kind: result.PanelKind,
                         EmptyMessage: result.Message));
-            if (result.Prompt is { } prompt) Send(prompt);
+            if (result.Prompt is { } prompt)
+            {
+                if (!done.PreemptedByApproval && _approvals.Count == 0 && !_busy && _send is null && _stop is null)
+                    Send(prompt, result.HistoryText, result.AutoAttachedPaths);
+            }
+            if (result.Dequeued is { } dequeued)
+            {
+                RestoreDequeuedPrompt(dequeued);
+            }
+            else if (done.Id == "dequeue-queue")
+            {
+                _status = "当前没有待撤回的排队/插话消息";
+            }
             if (result.File is { } file)
             {
                 if (_attachments.Count >= ProjectFiles.MaxAttachments && !_attachments.Any(x => SamePath(x.Path, file.Path)))
@@ -150,7 +170,11 @@ internal sealed partial class TuiController
             }
             else if (result.Action?.Replacement is not null) Info(done.Id switch { "fork" => "已打开分叉会话。", "new" => "已新建会话。", _ => "已恢复会话。" });
         }
-        catch (Exception) when (done.Cancellable && done.Lifetime.IsCancellationRequested) { ClosePicker(); }
+        catch (Exception) when (done.Cancellable && done.Lifetime.IsCancellationRequested)
+        {
+            ClosePicker();
+            if (done.Id == "shell") _status = "Shell 命令已取消";
+        }
         catch (Exception ex)
         {
             ClosePicker();
@@ -162,14 +186,15 @@ internal sealed partial class TuiController
 
     private void SwitchTo(ITuiSession next)
     {
+        CancelPendingBusyPrompt();
         var prior = _active;
         if (_composer.Text.Length != 0 || _attachments.Count != 0)
-            _drafts[prior.Id] = (_composer.Text, _composer.Cursor, [.. _attachments]);
+            _drafts[prior.Id] = (_composer.ExportDraft(), [.. _attachments]);
         _active = next;
         ClosePicker(); _composer.Clear(); _attachments.Clear(); _lines.Clear(); _indices.Clear(); _deltas.Clear();
         _lineSources.Clear();
         ResetAgentActivity();
-        if (_drafts.Remove(next.Id, out var saved)) { _composer.Replace(saved.Text, saved.Cursor); _attachments.AddRange(saved.Files); }
+        if (_drafts.Remove(next.Id, out var saved)) { _composer.ImportDraft(saved.Draft); _attachments.AddRange(saved.Files); }
         _files = null; _lines.AddRange(next.History);
         _lineSources.AddRange(HistorySources(next));
         _scroll = 0; _scrollTarget = null; _busy = false; _status = "就绪"; _transcriptGeneration++;
@@ -178,10 +203,33 @@ internal sealed partial class TuiController
 
     private static bool SamePath(string a, string b) => a.Equals(b, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
 
-    private void SendWithContext(string prompt)
+    private string TakeComposerText(bool recordHistory = true)
+    {
+        var text = _composer.Take();
+        if (recordHistory) RecordInputHistory(text);
+        return text;
+    }
+
+    private void RecordInputHistory(string? text)
+    {
+        if (!string.IsNullOrWhiteSpace(text))
+            _inputHistory?.Record(text, _active.Project, _active.Id);
+    }
+
+    private void SendWithContext(string expandedPrompt)
     {
         var attached = _attachments.ToArray();
-        Begin("send-files", async ct => new(Prompt: await Files().PrepareAsync(prompt, attached, ct)), cancellable: true);
+        var files = Files();
+        var project = _active.Project;
+        Begin("send-files", async ct =>
+        {
+            var extracted = await ComposerInputExtractor.ExtractAsync(expandedPrompt, attached, files, project, ct);
+            if (string.IsNullOrWhiteSpace(extracted.Text) &&
+                !extracted.Attachments.Any(file => file.MimeType is not null || file.Source == FileAttachmentSource.External))
+                throw new InvalidOperationException("请输入内容或附加有效文件后再发送。");
+            var prompt = await files.PrepareAsync(extracted.Text, extracted.Attachments, ct);
+            return new Result(Prompt: prompt, HistoryText: expandedPrompt, AutoAttachedPaths: extracted.AutoAttachedPaths);
+        }, cancellable: true);
     }
 
     private void SubmitCommand(string text)
@@ -196,7 +244,7 @@ internal sealed partial class TuiController
         if (argument.Length != 0 && command.Argument.Length == 0) { Error($"/{command.Id} 不接受参数。"); return; }
         if (DeferSessionCommand(command, argument)) return;
         if (!CanRun(command, argument)) return;
-        _composer.Take();
+        TakeComposerText(recordHistory: !command.Id.Equals("history", StringComparison.Ordinal));
         Run(command, argument);
     }
 
@@ -209,7 +257,7 @@ internal sealed partial class TuiController
             return false;
         _deferred = (command, argument);
         _status = "等待切换完成";
-        _composer.Take();
+        TakeComposerText();
         Dirty = true;
         return true;
     }
@@ -303,7 +351,8 @@ internal sealed partial class TuiController
             case "stats": Stats(); break;
             case "changes": Changes(argument); break;
             case "review": Review(); break;
-            case "history": OpenPicker(c.Id, c.Label, _composer.History.Reverse().Where(s => !s.StartsWith("/history", StringComparison.OrdinalIgnoreCase)).Select(s => new FuiChoice(s, s)).ToArray(), argument); break;
+            case "history": OpenPicker(c.Id, c.Label, BuildHistoryChoices(), argument,
+                new FuiPickerOptions(PreserveOrder: true, Detail: item => item.Detail)); break;
             case "find": OpenPicker(c.Id, c.Label, _lines.Select((l, i) => new FuiChoice(i.ToString(), l.Text, l.Kind)).Reverse().ToArray(), argument); break;
             case "links":
                 var links = MarkdownLinks.Choices(_lines);
@@ -329,5 +378,200 @@ internal sealed partial class TuiController
             var page = Files().List(folder, ct);
             return Task.FromResult(new Result(Choices: page.Items, Title: $"{FuiCommands.Get(action)!.Label} · {page.Folder}"));
         }, cancellable: true);
+    }
+    private IReadOnlyList<FuiChoice> BuildHistoryChoices()
+    {
+        var choices = new List<FuiChoice>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var item in _composer.History.Reverse())
+        {
+            if (item.StartsWith("/history", StringComparison.OrdinalIgnoreCase) || !seen.Add(item)) continue;
+            choices.Add(new(item, TerminalText.SingleLine(item), "当前/近期输入"));
+        }
+        if (_inputHistory is not null)
+        {
+            foreach (var entry in _inputHistory.Search("", 300))
+            {
+                if (entry.Text.StartsWith("/history", StringComparison.OrdinalIgnoreCase) || !seen.Add(entry.Text))
+                    continue;
+                var scope = string.IsNullOrWhiteSpace(entry.Project) ? "历史" : Path.GetFileName(entry.Project.TrimEnd('\\', '/'));
+                var detail = entry.CommittedUtc == DateTimeOffset.MinValue
+                    ? scope
+                    : $"{scope} · {entry.CommittedUtc.ToLocalTime():MM-dd HH:mm}";
+                choices.Add(new(entry.Text, TerminalText.SingleLine(entry.Text), detail));
+            }
+        }
+        return choices;
+    }
+
+    private void ApplyLargePasteChoice(string mode)
+    {
+        var pasteToken = _pendingLargePasteToken;
+        _pendingLargePasteToken = null;
+        if (pasteToken is null || !_composer.Atoms.TryGetValue(pasteToken, out var atom)) return;
+        switch (mode)
+        {
+            case "wrap":
+                _composer.SetAtomExpansion(pasteToken,
+                    $"<attachment name=\"paste-{atom.Id}.txt\" lines=\"{atom.LineCount}\">\n{atom.Expansion}\n</attachment>");
+                _status = $"已将 {pasteToken} 设为 <attachment> 块";
+                break;
+            case "artifact":
+                AttachLargePasteArtifact(atom, pasteToken);
+                break;
+            case "expand":
+                _composer.ExpandAtomInDraft(pasteToken);
+                _status = $"已展开 {atom.LineCount} 行内容";
+                break;
+            default:
+                _status = $"已保留行内片段 {pasteToken}";
+                break;
+        }
+        Dirty = true;
+    }
+
+    private void AttachLargePasteArtifact(ComposerAtom atom, string pasteToken)
+    {
+        if (_attachments.Count >= ProjectFiles.MaxAttachments)
+        {
+            Error($"每条消息最多附加 {ProjectFiles.MaxAttachments} 个文件；已保留折叠片段。");
+            return;
+        }
+        var utf8 = Encoding.UTF8.GetBytes(atom.Expansion);
+        if (utf8.Length > ProjectFiles.MaxAttachmentBytes)
+        {
+            Error($"粘贴内容超过单条附件上限 ({ProjectFiles.MaxAttachmentBytes / 1024 / 1024} MiB)。");
+            return;
+        }
+        var name = $"paste-{atom.Id}.txt";
+        var displayPath = name;
+        if (!string.IsNullOrWhiteSpace(_dataRoot))
+        {
+            try
+            {
+                var folder = Path.Combine(_dataRoot, "fui", "pastes", SanitizePathSegment(_active.Id));
+                Directory.CreateDirectory(folder);
+                var fullPath = Path.Combine(folder, $"paste-{atom.Id}-{Guid.NewGuid():N}.txt");
+                File.WriteAllBytes(fullPath, utf8);
+                displayPath = Path.Combine("pastes", $"paste-{atom.Id}.txt");
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+            }
+        }
+        _attachments.Add(new(displayPath, atom.Expansion, SHA256.HashData(utf8),
+            Source: FileAttachmentSource.External, ByteCount: utf8.Length));
+        var idx = _composer.Text.IndexOf(pasteToken, StringComparison.Ordinal);
+        if (idx >= 0) _composer.ReplaceRange(idx, idx + pasteToken.Length, "");
+        Info($"已将大粘贴保存并附加为 {displayPath}（{atom.LineCount} 行）");
+    }
+
+    private static string SanitizePathSegment(string value)
+    {
+        var invalid = Path.GetInvalidFileNameChars();
+        var chars = value.Select(c => Array.IndexOf(invalid, c) >= 0 ? '_' : c).ToArray();
+        return chars.Length == 0 ? "session" : new string(chars);
+    }
+
+    private void RunComposerShellCommand(string rawText, string shellCommand, bool includeInContext)
+    {
+        if (_job is not null) { Error("上一项操作尚未结束。"); return; }
+        var executionMode = (_active as IFuiStatusProvider)?.ExecutionMode ?? (_active as IFuiPlanSession)?.ExecutionMode;
+        if (string.Equals(executionMode, FuiPermissionModes.Plan, StringComparison.OrdinalIgnoreCase))
+        {
+            Error("Plan 模式下禁止执行 ! / !! Shell 命令。");
+            return;
+        }
+        var decision = Files().EvaluateShellCommand(shellCommand);
+        if (decision.Action == SecurityAction.Deny)
+        {
+            Error($"安全中心阻止执行命令：{decision.Summary}");
+            return;
+        }
+        if (decision.Action == SecurityAction.Ask &&
+            !string.IsNullOrWhiteSpace(executionMode) &&
+            !string.Equals(executionMode, "unknown", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(executionMode, FuiPermissionModes.FullAccess, StringComparison.OrdinalIgnoreCase))
+        {
+            Error($"当前权限模式（{FuiPermissionModes.Label(executionMode)}）禁止直接执行需确认的 Shell 命令（{decision.Summary}）；可按 Shift+Tab 切换到完全访问。");
+            return;
+        }
+        TakeComposerText();
+        AppendLine("user", rawText);
+        _scroll = 0;
+        var workingDir = _active.Project;
+        Begin("shell", async ct =>
+        {
+            var shell = await ComposerInputExtractor.ExecuteShellAsync(workingDir, shellCommand, includeInContext, ct);
+            var injected = false;
+            if (shell.IncludeInContext && _active is IFuiContextNoteSession contextSession)
+            {
+                var note = new StringBuilder();
+                note.Append("<shell_output command=\"").Append(shell.Command).Append("\" exit_code=\"")
+                    .Append(shell.ExitCode).Append('"');
+                if (shell.TimedOut) note.Append(" timed_out=\"true\"");
+                note.Append(">\n").Append(string.IsNullOrEmpty(shell.Output) ? "(无输出)" : shell.Output).Append("\n</shell_output>");
+                contextSession.AddContextNote(note.ToString());
+                injected = true;
+            }
+            var mode = !shell.IncludeInContext ? "仅本地输出"
+                : injected ? "已加入模型上下文"
+                : "仅本地输出（当前会话不支持上下文注入）";
+            var state = shell.TimedOut ? "超时" : $"退出码 {shell.ExitCode}";
+            var body = string.IsNullOrEmpty(shell.Output) ? "(无输出)" : shell.Output;
+            return new Result(Action: new(Notice: $"$ {shell.Command} [{state} · {mode}]\n{body}"));
+        }, cancellable: true);
+    }
+
+    private void TryDequeueLastBusyPrompt()
+    {
+        if (_active is not IFuiQueueControlSession queueSession)
+        {
+            _status = "当前会话不支持撤回排队消息";
+            Dirty = true;
+            return;
+        }
+        Begin("dequeue-queue", async ct => new Result(Dequeued: await queueSession.DequeueLastAsync(ct)), cancellable: true);
+    }
+
+    private void RestoreDequeuedPrompt(FuiDequeuedPrompt dequeued)
+    {
+        PrepareComposerMutation();
+        var existingDraft = _composer.ExportDraft();
+        var prefix = dequeued.Text ?? "";
+        var merged = existingDraft.Text.Length == 0 ? prefix
+            : prefix.Length == 0 ? existingDraft.Text
+            : prefix + "\n" + existingDraft.Text;
+        _composer.ImportDraft(new(merged, prefix.Length, existingDraft.Atoms));
+        if (dequeued.Images is { Count: > 0 } imgs)
+        {
+            for (var i = 0; i < imgs.Count && _attachments.Count < ProjectFiles.MaxAttachments; i++)
+            {
+                try
+                {
+                    var bytes = Convert.FromBase64String(imgs[i].Data);
+                    var mime = string.IsNullOrWhiteSpace(imgs[i].MimeType) ? "image/png" : imgs[i].MimeType;
+                    var ext = mime switch
+                    {
+                        "image/jpeg" => "jpg",
+                        "image/webp" => "webp",
+                        "image/gif" => "gif",
+                        _ => "png"
+                    };
+                    ProjectImage.TryInspect(bytes, mime, out var width, out var height, out var format, out var decoded);
+                    var preview = decoded is not null
+                        ? ProjectImage.CreatePreview(decoded)
+                        : ProjectImage.CreatePreview(bytes, mime);
+                    _attachments.Add(new($"queued-image-{i + 1}.{ext}", "", SHA256.HashData(bytes),
+                        mime, bytes, width, height, format, Preview: preview, Payload: bytes,
+                        Source: FileAttachmentSource.External, ByteCount: bytes.Length));
+                }
+                catch (FormatException)
+                {
+                }
+            }
+        }
+        _status = dequeued.WasSteering ? "已取出最后一条插话" : "已取出最后一条排队消息";
+        Dirty = true;
     }
 }

@@ -462,7 +462,16 @@ public sealed class PersistentSessionManager
         Directory.CreateDirectory(sessionDirectory);
         Diagnostics.StartupProbe.Mark("open.session-dir", sessionDirectory);
         if (session.FilePath is { } previous && !AppDataLayout.IsUnderDirectory(previous, sessionDirectory))
-            throw new InvalidOperationException("Stored session path is outside its project directory.");
+        {
+            var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            var relocatedCanonical = Path.Combine(sessionDirectory, session.Id + ".json");
+            var sameLayoutLocation = session.Backend == BackendId.NativeCSharp &&
+                string.Equals(Path.GetFileName(previous), session.Id + ".json", comparison) &&
+                string.Equals(Path.GetFileName(Path.GetDirectoryName(previous)), Path.GetFileName(sessionDirectory), comparison) &&
+                File.Exists(relocatedCanonical);
+            if (!sameLayoutLocation)
+                throw new InvalidOperationException("Stored session path is outside its project directory.");
+        }
         Diagnostics.StartupProbe.Mark("open.lease.begin", session.Id);
         var lease = SessionLease.Acquire(sessionDirectory, session.Id);
         Diagnostics.StartupProbe.Mark("open.lease.end", "lease acquired");

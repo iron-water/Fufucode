@@ -35,8 +35,13 @@ internal static class Program
                     lifetime.Token.ThrowIfCancellationRequested();
                     controller.Update();
                     if (surface.SizeChanged) controller.InvalidateApprovalFrame();
-                    for (var n = 0; n < 128 && !controller.Exiting && surface.PollKey() is { } key; n++)
-                        controller.Key(key, surface.ViewportRows, surface.MaxScroll, surface.PickerRows);
+                    for (var n = 0; n < 128 && !controller.Exiting; n++)
+                    {
+                        var key = surface.PollKey(out var pasted);
+                        if (pasted is not null) controller.PasteText(pasted);
+                        else if (key is { } k) controller.Key(k, surface.ViewportRows, surface.MaxScroll, surface.PickerRows);
+                        else break;
+                    }
                     if (controller.Dirty || controller.NeedsAnimation || surface.SizeChanged)
                     {
                         surface.Draw(controller.View());

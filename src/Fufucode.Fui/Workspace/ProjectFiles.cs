@@ -7,7 +7,7 @@ using SkiaSharp;
 
 namespace Fufucode.Fui;
 
-internal enum FileAttachmentSource { Project, Clipboard }
+internal enum FileAttachmentSource { Project, Clipboard, External }
 internal sealed record ProjectImagePreview(int Width, int Height, SKColor[] Pixels, int SourceWidth, int SourceHeight);
 internal sealed record FileAttachment(string Path, string Text, byte[] Digest, string? MimeType = null,
     byte[]? ImageBytes = null, int ImageWidth = 0, int ImageHeight = 0, string? FormatLabel = null,
@@ -42,6 +42,67 @@ internal sealed class ProjectFiles
     }
 
     public string Relative(string path) => Path.GetRelativePath(_root, path).Replace('\\', '/');
+
+    internal bool TryGetProjectRelativePath(string path, out string relativePath)
+    {
+        relativePath = "";
+        if (string.IsNullOrWhiteSpace(path)) return false;
+        if (!Path.IsPathRooted(path))
+        {
+            relativePath = path.Replace('\\', '/');
+            return true;
+        }
+        try
+        {
+            var full = Path.GetFullPath(path);
+            var rel = Path.GetRelativePath(_root, full);
+            if (Path.IsPathRooted(rel) || rel == ".." ||
+                rel.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+                return false;
+            relativePath = rel.Replace('\\', '/');
+            return true;
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
+        }
+    }
+
+    internal bool CanReadExternalFile(string fullPath)
+    {
+        try
+        {
+            var full = Path.GetFullPath(fullPath);
+            if (HasReparsePointInChain(full)) return false;
+            return _policy.FileAction(full, "read") == SecurityAction.Allow;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    internal SecurityDecision EvaluateShellCommand(string command)
+    {
+        var settings = _policy.Store.Current;
+        if (!settings.Enabled) return new(SecurityAction.Allow, "policy", "安全中心已关闭。");
+        return SecurityPolicyEvaluator.EvaluateCommand(command, settings);
+    }
+
+    private static bool HasReparsePointInChain(string fullPath)
+    {
+        var root = Path.GetPathRoot(fullPath);
+        if (string.IsNullOrEmpty(root)) return true;
+        var current = root;
+        foreach (var part in fullPath[root.Length..].Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries))
+        {
+            current = Path.Combine(current, part);
+            if ((File.Exists(current) || Directory.Exists(current)) &&
+                File.GetAttributes(current).HasFlag(FileAttributes.ReparsePoint))
+                return true;
+        }
+        return false;
+    }
 
     public FilePage List(string folder, CancellationToken ct)
     {
@@ -291,6 +352,40 @@ internal sealed class ProjectFiles
                     ByteCount = bytes.Length
                 };
             }
+            else if (file.Source == FileAttachmentSource.External)
+            {
+                if (file.MimeType is { } externalMime)
+                {
+                    if (file.EncodedBytes is not { Length: > 0 } payload)
+                        throw new InvalidDataException($"外部图片附件 {file.Path} 数据缺失。");
+                    if (payload.Length > remaining)
+                        throw new IOException($"每条消息的附件总量最多 {MaxAttachmentBytes / 1024 / 1024} MiB。");
+                    if (!SHA256.HashData(payload).AsSpan().SequenceEqual(file.Digest))
+                        throw new IOException($"{file.Path} 已更改；请先移除，再重新附加。");
+                    if (externalMime == "image/svg+xml")
+                    {
+                        if (ImageDecoder.UnpackAndAuditSvg(payload) is null)
+                            throw new InvalidDataException($"{file.Path} 不是有效的 SVG 图片。");
+                        decoded = null;
+                    }
+                    else if (!ProjectImage.TryInspect(payload, externalMime, out _, out _, out _, out decoded))
+                    {
+                        throw new InvalidDataException($"{file.Path} 不是有效或与扩展名相符的图片文件。");
+                    }
+                    bytes = payload;
+                    current = file;
+                }
+                else
+                {
+                    var textBytes = Utf8.GetBytes(file.Text);
+                    if (textBytes.Length > remaining)
+                        throw new IOException($"每条消息的附件总量最多 {MaxAttachmentBytes / 1024 / 1024} MiB。");
+                    if (!SHA256.HashData(textBytes).AsSpan().SequenceEqual(file.Digest))
+                        throw new IOException($"{file.Path} 已更改；请先移除，再重新附加。");
+                    bytes = textBytes;
+                    current = file;
+                }
+            }
             else
             {
                 (current, bytes, decoded) = await ReadFileAsync(file.Path, allowImages: true, remaining, ct);
@@ -300,18 +395,8 @@ internal sealed class ProjectFiles
             if (current.MimeType is { } mime)
             {
                 var sourceBytes = current.ImageBytes ?? bytes;
-                var wireBytes = sourceBytes;
-                var wireMime = mime;
-                if (!ProjectImage.IsNativeModelMime(mime))
-                {
-                    decoded ??= ImageDecoder.TryDecode(wireBytes, mime)
-                        ?? throw new InvalidDataException($"{file.Path} 无法解码为模型图片。");
-                    wireBytes = ImageDecoder.EncodePng(decoded)
-                        ?? throw new InvalidDataException($"{file.Path} 无法转换为 PNG 图片。");
-                    if (wireBytes.Length > remaining)
-                        throw new IOException($"每条消息的附件总量最多 {MaxAttachmentBytes / 1024 / 1024} MiB。");
-                    wireMime = "image/png";
-                }
+                var (wireBytes, wireMime) = ProjectImage.PrepareModelImage(
+                    file.Path, sourceBytes, mime, decoded, remaining);
                 images.Add(new(Convert.ToBase64String(wireBytes), wireMime));
                 remaining -= Math.Max(sourceBytes.Length, wireBytes.Length);
             }

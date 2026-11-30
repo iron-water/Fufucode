@@ -198,7 +198,8 @@ internal static class SettingsTests
             {
                 Lines = [new("user", "hello")]
             }, 80, 12);
-            Require(!plain.Rows.Any(row => row.Text.StartsWith("▌ 你", StringComparison.Ordinal) ||
+            Require(!plain.Rows.Any(row => row.Text.StartsWith("▌ hello", StringComparison.Ordinal) ||
+                                           row.Text.StartsWith("▌ 你", StringComparison.Ordinal) ||
                                            row.Text.StartsWith("◆ FUMO", StringComparison.Ordinal)),
                 "disabled cards render messages without role bands");
         }

@@ -21,7 +21,7 @@ internal sealed class FumoProjectRuntime
             ompExecutablePath: "", claudeExecutablePath: "", codexExecutablePath: "", dshExecutablePath: "");
         var state = new PluginStateStore(layout);
         var tools = new PluginToolRegistry(new PluginCapabilityGateway(state));
-        Plugins = new(layout, tools, state);
+        Plugins = new(layout, tools, state, hostSupportsUi: false);
         Manager.NativePluginToolProviders = () => [tools];
         Manager.NativeSystemPromptProvider =
             new FuiSystemPromptProvider(new PluginStateSystemPromptProvider(state));

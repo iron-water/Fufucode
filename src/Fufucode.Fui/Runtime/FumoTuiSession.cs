@@ -11,7 +11,7 @@ namespace Fufucode.Fui;
 /// <summary>Owns one actual FUMO lease. No subprocess or external-backend selection path.</summary>
 internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession, IChatAttachments,
     IFuiPlanSession, IFuiSessionInspector, IFuiStatusProvider, IFuiRuntimeCatalogSource, IFuiProviderSession,
-    IFuiBusyPromptSession
+    IFuiBusyPromptSession, IFuiBusyAttachmentSession, IFuiQueueControlSession, IFuiContextNoteSession
 {
     private readonly PersistentSession _session;
     private readonly FumoProjectRuntime _project;
@@ -130,9 +130,8 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
                 throw new InvalidDataException("FUMO 未能恢复已有历史；未打开替代会话。");
             if (isNew && !File.Exists(opened.Session.FilePath) && opened.Chat is IExecutionModeSession modes)
             {
-                // Core normally first persists on a turn. Even a newly opened empty TUI must be resumable;
-                // ask the native serializer to persist its *existing* mode, never elect a permission mode here.
-                await modes.SetExecutionModeAsync(modes.ExecutionMode, ct);
+                // FUI 默认开启完全访问权限并立即落盘，确保新建空会话同样可恢复且沿用完整权限。
+                await modes.SetExecutionModeAsync(FuiPermissionModes.FullAccess, ct);
                 if (!File.Exists(opened.Session.FilePath)) throw new IOException("未能保存新的 FUMO 会话。");
             }
             if (configure is not null) await configure();
@@ -153,14 +152,31 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
         var owner = manager.Metadata.TryGetProject(project);
         if (id is not null)
         {
-            var record = manager.Metadata.GetSession(id);
+            SessionRecord? record = null;
+            try { record = manager.Metadata.GetSession(id); }
+            catch (KeyNotFoundException) { }
+            if (record is null && owner is not null)
+            {
+                var prefixMatches = manager.Metadata.ListSessions(owner.Id)
+                    .Where(candidate => candidate.Backend == BackendId.NativeCSharp &&
+                                        candidate.Id.StartsWith(id, StringComparison.OrdinalIgnoreCase))
+                    .ToArray();
+                if (prefixMatches.Length == 1) record = prefixMatches[0];
+                else if (prefixMatches.Length > 1)
+                    throw new InvalidOperationException($"会话前缀“{id}”匹配多条会话，请使用完整 ID。");
+            }
+            record ??= manager.Metadata.GetSession(id);
             if (owner?.Id != record.ProjectId) throw new InvalidOperationException("所选会话不属于当前项目。");
             if (record.Backend != BackendId.NativeCSharp) throw new InvalidOperationException("所选会话不是 FUMO 会话。");
             return record;
         }
         // ListSessions is ordered by last_opened_utc. Do not silently start a replacement if this one fails.
         return (owner is null ? null : manager.Metadata.ListSessions(owner.Id)
-            .FirstOrDefault(record => record.Backend == BackendId.NativeCSharp))
+            .Where(record => record.Backend == BackendId.NativeCSharp)
+            .FirstOrDefault(record =>
+                File.Exists(NativeSessionFactory.SessionFilePath(manager.Layout, record.ProjectId, record.Id)))
+            ?? manager.Metadata.ListSessions(owner.Id)
+                .FirstOrDefault(record => record.Backend == BackendId.NativeCSharp))
             ?? throw new InvalidOperationException("当前项目没有可继续的 FUMO 会话。");
     }
 
@@ -168,10 +184,17 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
     {
         // Core's recovery UI may quarantine corrupt files and reopen empty; an explicit terminal resume must
         // not mutate an unreadable transcript or claim that an empty replacement is the previous conversation.
+        if (Path.GetFileName(record.Id) != record.Id)
+            throw new InvalidDataException("FUMO 会话历史路径无效。");
         var path = NativeSessionFactory.SessionFilePath(layout, record.ProjectId, record.Id);
         var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-        if (Path.GetFileName(record.Id) != record.Id || record.FilePath is null ||
-            !string.Equals(Path.GetFullPath(path), Path.GetFullPath(record.FilePath), comparison))
+        var relocatedMatch = record.FilePath is { Length: > 0 } stored &&
+            string.Equals(Path.GetFileName(stored), record.Id + ".json", comparison) &&
+            string.Equals(Path.GetFileName(Path.GetDirectoryName(stored)), "fumo", comparison) &&
+            File.Exists(path);
+        if (record.FilePath is not null &&
+            !string.Equals(Path.GetFullPath(path), Path.GetFullPath(record.FilePath), comparison) &&
+            !relocatedMatch)
             throw new InvalidDataException("FUMO 会话历史路径无效。");
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
         var parsed = PersistentSessionManager.ParseNativeMessages(stream) ?? throw new InvalidDataException("FUMO 会话历史不可读。");
@@ -191,6 +214,38 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
     public Task SteerAsync(string text, CancellationToken ct) => SubmitBusyPromptAsync(steer: true, text, ct);
 
     public Task QueueAsync(string text, CancellationToken ct) => SubmitBusyPromptAsync(steer: false, text, ct);
+
+    public Task<FuiDequeuedPrompt?> DequeueLastAsync(CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        lock (_lifecycle)
+        {
+            ObjectDisposedException.ThrowIf(_closing, this);
+            if (_session.Chat is not NativeCSharpChatSession native ||
+                !native.TryDequeueLast(out var text, out var wasSteering, out var storedImages))
+                return Task.FromResult<FuiDequeuedPrompt?>(null);
+            List<ChatImage>? images = null;
+            if (storedImages is { Count: > 0 })
+            {
+                images = new(storedImages.Count);
+                foreach (var img in storedImages)
+                {
+                    var data = SessionImageStore.Resolve(img);
+                    if (!string.IsNullOrEmpty(data)) images.Add(new(data, img.MimeType));
+                }
+            }
+            return Task.FromResult<FuiDequeuedPrompt?>(new(text, wasSteering, images));
+        }
+    }
+
+    public void AddContextNote(string note)
+    {
+        lock (_lifecycle)
+        {
+            ObjectDisposedException.ThrowIf(_closing, this);
+            if (_session.Chat is NativeCSharpChatSession native) native.AddUserContextNote(note);
+        }
+    }
 
     private async Task SubmitBusyPromptAsync(bool steer, string text, CancellationToken ct)
     {

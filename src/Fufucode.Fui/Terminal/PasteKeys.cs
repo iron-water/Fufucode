@@ -19,6 +19,8 @@ internal sealed class PasteKeys(Func<char, string, bool>? terminalReply = null, 
     private StringBuilder? _paste;
     private string _literal = "";
     private int _offset;
+    private bool _suppressImmediateEnter;
+    private long _lastPasteEndMs;
 
     internal void Feed(ConsoleKeyInfo key, long now)
     {
@@ -43,17 +45,19 @@ internal sealed class PasteKeys(Func<char, string, bool>? terminalReply = null, 
                 var text = TerminalText.Clean(_paste.ToString(), 0, out _, expandTabs: false);
                 if (text.Length != 0) _ready.Enqueue((default, text));
                 _paste = null;
+                _suppressImmediateEnter = true;
+                _lastPasteEndMs = now;
             }
             return;
         }
 
-        if (_matched > 0) { FlushCandidate(); Feed(key, now); }
-        else Release(key);
+        if (_matched > 0) { FlushCandidate(now); Feed(key, now); }
+        else Release(key, now);
     }
 
     internal void FlushExpired(long now)
     {
-        if (_matched > 0 && _paste is null && now - _since >= 50) FlushCandidate();
+        if (_matched > 0 && _paste is null && now - _since >= 50) FlushCandidate(now);
         if (_inOsc && now - _vtSince >= 500) _inOsc = false;
         if (_vt.Length > 0 && now - _vtSince >= 50)
         {
@@ -62,28 +66,28 @@ internal sealed class PasteKeys(Func<char, string, bool>? terminalReply = null, 
         }
     }
 
-    private void FlushCandidate()
+    private void FlushCandidate(long now)
     {
         // Some Unix hosts deliver the ESC [ introducer as one Alt+[ event.
         // Reconstruct the ESC before the bracket so the following final byte
         // can still be decoded as a CSI (including SGR mouse).
         if (_paste is null && _candidate.Count == 1 && _candidate[0].KeyChar == '[' &&
             _candidate[0].Modifiers == ConsoleModifiers.Alt)
-            Release(new('\x1b', ConsoleKey.Escape, false, false, false));
-        foreach (var key in _candidate) Release(key);
+            Release(new('\x1b', ConsoleKey.Escape, false, false, false), now);
+        foreach (var key in _candidate) Release(key, now);
         _candidate.Clear();
         _matched = 0;
     }
 
-    private void Release(ConsoleKeyInfo key)
+    private void Release(ConsoleKeyInfo key, long now)
     {
-        if (_paste is null) DecodeKey(key);
+        if (_paste is null) DecodeKey(key, now);
         else if (key.KeyChar != '\0') _paste.Append(key.KeyChar);
         else if (key.Key == ConsoleKey.Enter) _paste.Append('\r');
         else if (key.Key == ConsoleKey.Tab) _paste.Append('\t');
     }
 
-    private void DecodeKey(ConsoleKeyInfo key)
+    private void DecodeKey(ConsoleKeyInfo key, long now)
     {
         var c = key.KeyChar;
         if (_inOsc)
@@ -113,15 +117,15 @@ internal sealed class PasteKeys(Func<char, string, bool>? terminalReply = null, 
         if (key.Key != 0 && (_vt.Length == 0 || c == '\0'))
         {
             _vt.Clear();
-            _ready.Enqueue((key, null));
+            EnqueueKey(key, now);
             return;
         }
-        if (_vt.Length == 0) { _ready.Enqueue((CharacterKey(c, alt: false), null)); return; }
+        if (_vt.Length == 0) { EnqueueKey(CharacterKey(c, alt: false), now); return; }
         if (_vt.Length == 1)
         {
             if (c is '[' or 'O') { _vt.Append(c); return; }
             _vt.Clear();
-            _ready.Enqueue((CharacterKey(c, alt: true), null));
+            EnqueueKey(CharacterKey(c, alt: true), now);
             return;
         }
         if (c is >= ' ' and <= '?') { if (_vt.Length < 128) _vt.Append(c); return; }
@@ -137,7 +141,7 @@ internal sealed class PasteKeys(Func<char, string, bool>? terminalReply = null, 
         if (terminalReply?.Invoke(c, parameters) == true) return;
         if (TryDecodeEnhancedKey(c, parameters, out var enhancedKey))
         {
-            _ready.Enqueue((enhancedKey, null));
+            EnqueueKey(enhancedKey, now);
             return;
         }
         // A terminal response or an unknown CSI is not a shortcut (especially not approval).
@@ -245,6 +249,27 @@ internal sealed class PasteKeys(Func<char, string, bool>? terminalReply = null, 
         return Literal(_literal[0]);
     }
 
+    internal bool TryTakePasteBlock(out string text)
+    {
+        if (_offset >= _literal.Length && _ready.TryPeek(out var item) && item.Text is not null)
+        {
+            text = _ready.Dequeue().Text!;
+            return true;
+        }
+        text = "";
+        return false;
+    }
+
+    private void EnqueueKey(ConsoleKeyInfo key, long now)
+    {
+        if (_suppressImmediateEnter)
+        {
+            _suppressImmediateEnter = false;
+            if (key.Key == ConsoleKey.Enter && key.Modifiers == 0 && now - _lastPasteEndMs <= 20)
+                return;
+        }
+        _ready.Enqueue((key, null));
+    }
     internal bool TryReadMouse(out MouseEvent mouse)
     {
         if (_mouse.TryDequeue(out mouse)) return true;

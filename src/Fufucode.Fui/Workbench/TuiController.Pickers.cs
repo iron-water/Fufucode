@@ -19,6 +19,7 @@ internal sealed partial class TuiController
     {
         _picker = null; _pickerAction = null; _browseFilter = ""; _mentionStart = -1;
         _outlineGeneration = -1;
+        _pendingLargePasteToken = null;
         CloseCompletion();
     }
 
@@ -126,6 +127,13 @@ internal sealed partial class TuiController
             Run(FuiCommands.Get("paste-image")!, "");
             return true;
         }
+        if (!ctrl && !key.Modifiers.HasFlag(ConsoleModifiers.Shift) &&
+            key.Modifiers.HasFlag(ConsoleModifiers.Alt) && key.Key == ConsoleKey.UpArrow)
+        {
+            if (_job is not null || _busyPrompt is not null) return true;
+            TryDequeueLastBusyPrompt();
+            return true;
+        }
         if (key.Key != ConsoleKey.Tab || key.Modifiers != 0 || _job is not null) return false;
         var text = _composer.Text;
         if (text.StartsWith('/') && !text.StartsWith("//", StringComparison.Ordinal) && !text.Any(char.IsWhiteSpace))
@@ -201,7 +209,13 @@ internal sealed partial class TuiController
             case "keys" when FuiKeyBindingCatalog.Find(choice.Value) is not null:
                 BeginKeyCapture(choice.Value);
                 return;
-            case "history": _composer.Replace(choice.Value); return;
+            case "large-paste":
+                ApplyLargePasteChoice(choice.Value);
+                return;
+            case "history":
+                if (_composer.FindHistoryDraft(choice.Value) is { } draft) _composer.ImportDraft(draft);
+                else _composer.Replace(choice.Value);
+                return;
             case "skills": _composer.Replace("/" + choice.Value.TrimStart('/') + " " + _composer.Text); return;
             case "capabilities":
             case "extensions":
@@ -239,9 +253,11 @@ internal sealed partial class TuiController
         if (_picker?.Current is not { } choice) return false;
         var id = _pickerAction!;
         var mention = _mentionStart;
+        var pasteToken = _pendingLargePasteToken;
         var query = id == "settings" ? _picker.View.Query : "";
         ClosePicker();
         if (id == "attach") _mentionStart = mention;
+        if (id == "large-paste") _pendingLargePasteToken = pasteToken;
         Accept(id, choice, query);
         return true;
     }

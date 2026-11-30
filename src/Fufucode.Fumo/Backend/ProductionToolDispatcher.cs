@@ -415,7 +415,11 @@ public sealed class ProductionToolDispatcher : IPureToolDispatcher
 
         // 二进制文件不读入上下文：检测前缀中的 NUL 字节。
         if (await LooksBinaryAsync(target, ct).ConfigureAwait(false))
+        {
+            if (Path.GetExtension(target).ToLowerInvariant() is ".png" or ".jpg" or ".jpeg" or ".webp" or ".gif" or ".bmp" or ".ico" or ".tiff" or ".tif" or ".avif" or ".heic")
+                return new PureToolResult(call.Id, false, $"'{relPath}' 是图片文件，read_file 仅支持文本。请提示用户在输入框中使用 @'{relPath}' 或 Ctrl+V 粘贴图片以便模型直接查看。");
             return new PureToolResult(call.Id, false, $"'{relPath}' 看起来是二进制文件，read_file 只读取文本。");
+        }
 
         var offset = 1;
         var limit = 2000;

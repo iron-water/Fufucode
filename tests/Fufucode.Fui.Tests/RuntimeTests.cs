@@ -78,6 +78,8 @@ internal static class RuntimeTests
             string streamedId;
             await using (var session = await Open())
             {
+                Check(session.ExecutionMode == FuiPermissionModes.FullAccess,
+                    "new FUI session should default to full access");
                 streamedId = session.Id;
                 var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 endpoint.When("stream", false, Frame(new { reasoning_content = "think" }) + Frame(new { content = "first" }),
@@ -103,6 +105,7 @@ internal static class RuntimeTests
                     "retry did not create a real new FUMO turn");
                 Check(endpoint.Choices.Count(choice => choice.Prompt == "stream") >= 2, "retry target never reached the model endpoint");
 
+                await session.ExecuteAsync("mode", FuiPermissionModes.RequestEdit, ct);
                 foreach (var allow in new[] { false, true })
                 {
                     var name = allow ? "allowed.txt" : "refused.txt";

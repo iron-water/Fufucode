@@ -149,18 +149,42 @@ internal sealed class TerminalSurface : IDisposable
 
     public ConsoleKeyInfo? PollKey()
     {
+        return PollKeyCore(batchPaste: false, out _);
+    }
+
+    public ConsoleKeyInfo? PollKey(out string? pastedText) =>
+        PollKeyCore(batchPaste: true, out pastedText);
+
+    private ConsoleKeyInfo? PollKeyCore(bool batchPaste, out string? pastedText)
+    {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        pastedText = null;
         if (ReadMouse() is { } mouseKey) return mouseKey;
+        if (batchPaste && _keys.TryTakePasteBlock(out var queuedPaste))
+        {
+            pastedText = queuedPaste;
+            return null;
+        }
         if (_keys.Read() is { } queued) return queued;
         // No blocking ReadKey on idle. Bound a marker-only or large paste read so the controller can drain model events.
         for (var i = 0; i < 512 && Console.KeyAvailable; i++)
         {
             _keys.Feed(Console.ReadKey(intercept: true), Environment.TickCount64);
             if (ReadMouse() is { } fedMouseKey) return fedMouseKey;
+            if (batchPaste && _keys.TryTakePasteBlock(out var fedPaste))
+            {
+                pastedText = fedPaste;
+                return null;
+            }
             if (_keys.Read() is { } key) return key;
         }
         _keys.FlushExpired(Environment.TickCount64);
         if (ReadMouse() is { } delayedMouseKey) return delayedMouseKey;
+        if (batchPaste && _keys.TryTakePasteBlock(out var delayedPaste))
+        {
+            pastedText = delayedPaste;
+            return null;
+        }
         return _keys.Read();
     }
 
@@ -224,7 +248,12 @@ internal sealed class TerminalSurface : IDisposable
     private ConsoleKeyInfo? ReadMouse()
     {
         if (!_keys.TryReadMouse(out var mouse)) return null;
-        if (MouseInput.WheelKey(mouse) is { } wheel) return _mouseWheel ? wheel : null;
+        if (mouse.Wheel != MouseWheel.None)
+        {
+            if (!_mouseWheel) return null;
+            MouseInput.Stage(mouse, MouseInput.HitTest(_previous?.Mouse, mouse));
+            return MouseInput.RoutedKeyInfo;
+        }
         if (!mouse.LeftClick || mouse.Release || mouse.Motion) return null;
         var hit = MouseInput.HitTest(_previous?.Mouse, mouse);
         if (hit.Kind == MouseHitKind.None) return null;

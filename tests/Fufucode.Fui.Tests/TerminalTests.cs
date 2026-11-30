@@ -391,8 +391,9 @@ internal static class TerminalTests
         var frame = layout.Arrange(view, 80, 24);
         Eq(true, frame.Rows.Any(r => r.Ink == Ink.User && r.Text.Contains("用户中")), "user card keeps Chinese/emoji text");
         Eq(true, frame.Rows.Any(r => r.Ink == Ink.Assistant && r.Text.Contains("正文")), "assistant card keeps markdown body style");
-        Eq(true, frame.Rows.Any(r => r.Text.StartsWith("▌ 你", StringComparison.Ordinal)),
-            "user content uses the OMP-style accent band");
+        Eq(true, frame.Rows.Any(r => r.Ink == Ink.User && r.Text.StartsWith("▌ ", StringComparison.Ordinal)) &&
+                 !frame.Rows.Any(r => r.Text.StartsWith("▌ 你", StringComparison.Ordinal)),
+            "user content uses the OMP-style accent band without the redundant label");
         Eq(true, frame.Rows.Any(r => r.Text.StartsWith("◆ FUMO", StringComparison.Ordinal)),
             "assistant content uses a role marker instead of a full frame");
         Eq(true, frame.Rows.Any(r => r.Ink == Ink.Thinking && r.Text.StartsWith("┆", StringComparison.Ordinal)), "thinking uses a quiet rail");
@@ -443,7 +444,7 @@ internal static class TerminalTests
             Draft = "",
             Cursor = 0
         }, 80, 20);
-        var userRow = Array.FindIndex(rhythm.Rows, row => row.Text.StartsWith("▌ 你", StringComparison.Ordinal));
+        var userRow = Array.FindIndex(rhythm.Rows, row => row.Ink == Ink.User && row.Text.StartsWith("▌ 问题", StringComparison.Ordinal));
         var assistantRow = Array.FindIndex(rhythm.Rows, row => row.Text.StartsWith("◆ FUMO", StringComparison.Ordinal));
         Eq(true, userRow >= 0 && assistantRow > userRow, "role bands preserve transcript order");
         Eq(true, rhythm.Rows[assistantRow - 1].Text.Trim().Length == 0, "turns are separated by breathing room");

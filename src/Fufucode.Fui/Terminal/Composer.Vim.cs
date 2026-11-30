@@ -149,8 +149,9 @@ internal sealed partial class Composer
             end = start;
             start = Previous(start);
         }
+        (start, end) = ExpandDeleteRangeForAtoms(start, end);
         if (end <= start) return;
-        var text = Text[start..end];
+        var text = ExpandText(Text[start..end], _atoms);
         BeginCommand();
         Remove(start, end);
         AddKill(text, KillDirection.Forward, accumulate: false);
@@ -165,8 +166,9 @@ internal sealed partial class Composer
         {
             start--;
         }
+        (start, end) = ExpandDeleteRangeForAtoms(start, end);
         if (end <= start) return;
-        var text = Text[start..end];
+        var text = ExpandText(Text[start..end], _atoms);
         BeginCommand();
         Remove(start, end);
         AddKill(text, KillDirection.Forward, accumulate: false);
@@ -177,7 +179,8 @@ internal sealed partial class Composer
         var start = LineStart();
         var end = LineEnd();
         if (end < _buffer.Length) end++;
-        AddKill(Text[start..end], KillDirection.Forward, accumulate: false);
+        (start, end) = ExpandDeleteRangeForAtoms(start, end);
+        AddKill(ExpandText(Text[start..end], _atoms), KillDirection.Forward, accumulate: false);
         _killDirection = null;
         BreakEditGroup();
     }
