@@ -170,6 +170,7 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
                     break;
                 case TuiEvent.TurnFinished turn:
                     NotifyTurn(turn);
+                    MaybeStartAutoTitle(turn);
                     break;
             }
         }
@@ -186,6 +187,7 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
         // There may still be an approval behind a large batch of streaming events.
         if (!_active.Events.TryPeek(out _)) UpdateWorkbench();
         ObserveSidebarTasks();
+        ObserveAutoTitle();
         RefreshOpenTranscriptPanels();
         RefreshPendingCompletion();
     }
@@ -918,6 +920,7 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
         try
         {
             CancelPendingBusyPrompt();
+            CancelAutoTitle();
             var finishJob = _job is { } job ? FinishJobAsync(job) : Task.CompletedTask;
             await Task.WhenAll(new[] { finishJob, _reply, _send?.Acknowledged, _busyPrompt, _stop, _release }.OfType<Task>());
         }

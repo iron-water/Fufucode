@@ -136,3 +136,10 @@ internal interface IFuiProviderSession
 {
     Task<ITuiSession> ReconnectWithEndpointAsync(CompatibleEndpoint endpoint, CancellationToken ct);
 }
+
+internal interface IFuiSessionTitleSession
+{
+    string? SessionTitle { get; }
+    Task<string?> GenerateAutoTitleAsync(string userPrompt, string assistantReply, string? preferredModel, CancellationToken ct);
+    Task RenameSessionAsync(string title, CancellationToken ct);
+}

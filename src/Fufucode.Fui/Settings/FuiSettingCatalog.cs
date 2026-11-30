@@ -69,7 +69,8 @@ internal static class FuiSettingCatalog
 
     internal static FuiSettings Cycle(FuiSettings settings, FuiSettingDefinition definition)
     {
-        if (definition.Apply is null || definition.Kind is FuiSettingKind.MultiSelect or FuiSettingKind.KeyBinding)
+        if (definition.Apply is null || definition.Kind is FuiSettingKind.MultiSelect or FuiSettingKind.KeyBinding ||
+            definition.Options.Count == 0)
             return settings;
         var current = definition.Read(settings);
         var index = definition.Options.FindIndex(option => option.Value == current);
@@ -107,6 +108,8 @@ internal static class FuiSettingCatalog
         "status-segments" => "选择底部状态栏显示的分段；搜索时会显示全部候选。",
         "compact-cards" => "使用卡片角色边框；关闭后改用紧凑行。",
         "mouse-wheel" => "滚轮滚动 transcript；关闭后仍保留点击。",
+        "auto-title" => "首轮回复完成后自动为未命名会话生成标题并写入数据库与终端页签。",
+        "title-model" => "自动命名使用的模型；留空表示跟随当前会话主模型。",
         "emoji-autocomplete" => "输入已知短码时显示本地 Emoji 候选；关闭后保留原始冒号文本。",
         "vim-mode" => "启用 Insert/Normal 模式；Normal 只支持文档列出的基础动作。",
         "composer-shape" => "输入区外框：OMP 风格圆角框、状态带、强调轨或极简无框。",
@@ -167,6 +170,14 @@ internal static class FuiSettingCatalog
                 Options(["true", "false"], ("true", "开启"), ("false", "关闭")),
                 false, settings => settings.MouseWheel ? "true" : "false",
                 (settings, value) => settings with { MouseWheel = value == "true" }),
+            new("auto-title", "终端", "自动命名会话", FuiSettingKind.Toggle,
+                Options(["true", "false"], ("true", "开启"), ("false", "关闭")),
+                false, settings => settings.AutoTitle ? "true" : "false",
+                (settings, value) => settings with { AutoTitle = value == "true" }),
+            new("title-model", "终端", "会话命名模型", FuiSettingKind.Choice,
+                [], false,
+                settings => string.IsNullOrWhiteSpace(settings.TitleModel) ? "跟随主对话模型" : settings.TitleModel,
+                (settings, value) => settings with { TitleModel = value }),
             new("emoji-autocomplete", "编辑", "Emoji 短码", FuiSettingKind.Choice,
                 Options(EmojiValues, ("auto", "自动"), ("off", "关闭")),
                 false, settings => settings.EmojiAutocomplete,

@@ -34,6 +34,8 @@ internal sealed class TerminalSurface : IDisposable
     private TerminalKeyboardProtocols _keyboardProtocols;
     private int _originalCodePage = Console.OutputEncoding.CodePage;
     private int? _reportedBackground;
+    private string? _lastWindowTitle;
+    private string? _originalConsoleTitle;
 
     internal const string MouseOnSequence = "\x1b[?1000h\x1b[?1006h";
     internal const string MouseOffSequence = "\x1b[?1006l\x1b[?1000l";
@@ -57,6 +59,7 @@ internal sealed class TerminalSurface : IDisposable
                 _modes = new();
                 _modes.Enable();
                 _oldCursorVisible = Console.CursorVisible;
+                try { _originalConsoleTitle = Console.Title; } catch { }
             }
             if (Console.OutputEncoding.CodePage != Encoding.UTF8.CodePage)
             {
@@ -73,7 +76,7 @@ internal sealed class TerminalSurface : IDisposable
             AppDomain.CurrentDomain.ProcessExit += Exit;
             AppDomain.CurrentDomain.UnhandledException += Crash;
             _alt = true;
-            Write("\x1b[?25s\x1b[?2004s\x1b[?1049h\x1b[?2004h\x1b[?25l" + MouseOnSequence +
+            Write(FuiTerminalTitle.PushTitleSequence + "\x1b[?25s\x1b[?2004s\x1b[?1049h\x1b[?2004h\x1b[?25l" + MouseOnSequence +
                 KeyboardEnableSequence(_keyboardProtocols));
             if (_graphics.Probe) Write(SixelSupport.Query);
             else if (_theme.NeedsBackgroundProbe) Write(TuiTheme.BackgroundQuery);
@@ -143,6 +146,15 @@ internal sealed class TerminalSurface : IDisposable
             var frame = _layout.Arrange(view, width, height, _paintedCell);
             var repaint = !ReferenceEquals(_paintedTheme, _theme) || _paintedHyperlinks != _hyperlinks.Enabled;
             var paint = Diff(repaint ? null : _previous, frame, _theme, _hyperlinks);
+            var nextTitle = FuiTerminalTitle.FormatWindowTitle(view);
+            var titleChanged = !string.Equals(_lastWindowTitle, nextTitle, StringComparison.Ordinal);
+            if (titleChanged)
+            {
+                _lastWindowTitle = nextTitle;
+                paint = FuiTerminalTitle.Osc0Sequence(nextTitle) + paint;
+                if (OperatingSystem.IsWindows())
+                    TryRestore(() => Console.Title = nextTitle);
+            }
             if (paint.Length > 0) Write(paint);
             _previous = frame;
             _paintedTheme = _theme;
@@ -320,7 +332,14 @@ internal sealed class TerminalSurface : IDisposable
             AppDomain.CurrentDomain.ProcessExit -= Exit;
             AppDomain.CurrentDomain.UnhandledException -= Crash;
             // Each restoration is independent: a disconnected stdout must not leave input modes changed.
-            if (_alt) TryRestore(() => Write(RestoreSequence(_oldCursorVisible, _theme, _keyboardProtocols)));
+            if (_alt)
+            {
+                var restore = RestoreSequence(_oldCursorVisible, _theme, _keyboardProtocols);
+                if (_lastWindowTitle is not null) restore += FuiTerminalTitle.PopTitleSequence;
+                TryRestore(() => Write(restore));
+            }
+            if (OperatingSystem.IsWindows() && _originalConsoleTitle is not null && _lastWindowTitle is not null)
+                TryRestore(() => Console.Title = _originalConsoleTitle);
             if (_changedCtrlC) TryRestore(() => Console.TreatControlCAsInput = false);
             if (_encoding is not null) TryRestore(() => Console.OutputEncoding = _encoding);
             _modes?.Restore();

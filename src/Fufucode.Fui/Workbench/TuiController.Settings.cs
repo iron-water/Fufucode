@@ -101,6 +101,11 @@ internal sealed partial class TuiController
             Error($"未知设置：{key}");
             return;
         }
+        if (key == "title-model")
+        {
+            OpenTitleModel("");
+            return;
+        }
         switch (definition.Kind)
         {
             case FuiSettingKind.MultiSelect:

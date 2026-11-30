@@ -52,6 +52,8 @@ try
     Console.WriteLine("PASS OMP input: paste atoms, history sqlite, extractor security, partial queue retry, dequeue and shell boundaries");
     NavigationPanelTests.Run();
     Console.WriteLine("PASS navigation & panel: pinned prompt jump, jump-latest pill, ? help modal, Ctrl+L left sidebar and /panel");
+    await SessionTitleTests.RunAsync();
+    Console.WriteLine("PASS session titles: OSC 0 sanitization, auto-naming with main/custom model, and desktop.db persistence");
     return 0;
 }
 catch (Exception e) { Console.Error.WriteLine(e); return 1; }

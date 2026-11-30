@@ -18,7 +18,8 @@ internal sealed partial class TuiController
     private ChangeRangeReport? _sidebarChangesReport;
     private string? _sidebarChangesProject;
 
-    private string? CurrentSessionTitle => (_active as IFuiStatusProvider)?.SessionTitle;
+    private string? CurrentSessionTitle =>
+        (_active as IFuiSessionTitleSession)?.SessionTitle ?? (_active as IFuiStatusProvider)?.SessionTitle;
 
     internal bool SidePanelOpen => _sidePanelOpen;
     internal bool SidePanelFocused => _sidePanelFocused;

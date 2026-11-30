@@ -215,6 +215,9 @@ internal sealed partial class TuiController
             case "panel":
                 OpenSidePanel(choice.Value, focus: true);
                 return;
+            case "title-model":
+                ApplyTitleModel(choice.Value);
+                return;
             case "help":
                 if (FuiCommands.Get(choice.Value) is { } helpCmd)
                 {

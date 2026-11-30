@@ -19,6 +19,7 @@ internal static class FuiCommands
         new("tree", "会话分支树", "会话", CommandKind.Session, "[ID]", Picker: true),
         new("fork", "从历史消息分叉", "会话", CommandKind.Session, "[节点]", Picker: true),
         new("rename", "重命名当前会话", "会话", CommandKind.Session, "<名称>", NeedsText: true),
+        new("title-model", "设置会话命名模型", "会话", Argument: "[模型 ID|default]", Picker: true),
         new("export", "导出 Markdown", "会话", CommandKind.Session, "[文件]"), new("session", "当前会话", "会话"),
         new("info", "会话详情", "会话"),
         new("model", "切换模型", "模型", CommandKind.Session, "[模型 ID]", Picker: true),

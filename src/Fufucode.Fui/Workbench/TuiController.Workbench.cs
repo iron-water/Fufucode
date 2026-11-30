@@ -165,6 +165,7 @@ internal sealed partial class TuiController
             }
             if (result.Action?.Notice is { Length: > 0 } notice)
             {
+                if (done.Id == "rename") _autoTitleAttemptedSessionId = _active.Id;
                 if (done.PreemptedByApproval) AppendLine("info", notice, images: result.Images);
                 else Info(notice, result.Images);
             }
@@ -187,6 +188,7 @@ internal sealed partial class TuiController
     private void SwitchTo(ITuiSession next)
     {
         CancelPendingBusyPrompt();
+        CancelAutoTitle();
         var prior = _active;
         if (_composer.Text.Length != 0 || _attachments.Count != 0)
             _drafts[prior.Id] = (_composer.ExportDraft(), [.. _attachments]);
@@ -338,6 +340,7 @@ internal sealed partial class TuiController
             case "doctor": Doctor(); break;
             case "keys": OpenKeys(); break;
             case "session": Info($"FUMO · {_active.Id}\n{_active.Project}\n{_active.Model ?? "未配置模型"}"); break;
+            case "title-model": OpenTitleModel(argument); break;
             case "connect": Connect(argument); break;
             case "context": Context(); break;
             case "capabilities": Capabilities(); break;
