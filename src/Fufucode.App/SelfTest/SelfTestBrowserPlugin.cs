@@ -32,7 +32,7 @@ internal static class SelfTestBrowserPlugin
         var directory = new DirectoryInfo(AppContext.BaseDirectory);
         while (directory is not null)
         {
-            var dev = Path.Combine(directory.FullName, "src", "Fufucode.Plugins.Browser", "bin", "Debug", "net10.0",
+            var dev = Path.Combine(directory.FullName, "src", "Fufucode.Web", "BrowserPlugin", "bin", "Debug", "net10.0",
                 "Fufucode.Plugins.Browser.dll");
             if (File.Exists(dev)) return dev;
             var dist = Path.Combine(directory.FullName, "out", "plugins-dist", "workspace.browser",

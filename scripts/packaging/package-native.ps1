@@ -65,6 +65,9 @@ Write-Host "Publishing Fufucode.App $RuntimeIdentifier (shared-runtime, decouple
 dotnet publish (Join-Path $root 'src/Fufucode.App/Fufucode.App.csproj') -c Release -r $RuntimeIdentifier --self-contained false "-p:Version=$AppVersion" -o $appDir
 if ($LASTEXITCODE -ne 0) { throw 'Fufucode.App publish failed.' }
 
+& (Join-Path $PSScriptRoot 'publish-web.ps1') -PackageRoot $packageRoot -RuntimeIdentifier $RuntimeIdentifier `
+    -AppVersion $AppVersion -FrameworkDependent:$FrameworkDependent
+
 # 默认随包分发的对话增强插件：宿主首次启动从 app/plugins/<id> 播种到数据目录。
 $interactiveUiDir = Join-Path $appDir 'plugins/chat.interactive-ui'
 dotnet publish (Join-Path $root 'src/Fufucode.Plugins.InteractiveUI/Fufucode.Plugins.InteractiveUI.csproj') -c Release "-p:Version=$AppVersion" -o $interactiveUiDir
@@ -443,7 +446,7 @@ $plugins = @(
     @{ Id = 'skin.liquidglass'; Project = 'src/Fufucode.Plugins.SkinLiquidGlass/Fufucode.Plugins.SkinLiquidGlass.csproj' },
     @{ Id = 'workspace.terminal'; Project = 'src/Fufucode.Plugins.Terminal/Fufucode.Plugins.Terminal.csproj' },
     @{ Id = 'workspace.layerfs'; Project = 'src/Fufucode.Plugins.LayerFs/Fufucode.Plugins.LayerFs.csproj' },
-    @{ Id = 'workspace.browser'; Project = 'src/Fufucode.Plugins.Browser/Fufucode.Plugins.Browser.csproj' },
+    @{ Id = 'workspace.browser'; Project = 'src/Fufucode.Web/BrowserPlugin/Fufucode.Plugins.Browser.csproj' },
     @{ Id = 'workspace.library'; Project = 'src/Fufucode.Plugins.Library/Fufucode.Plugins.Library.csproj' },
     @{ Id = 'workspace.local-review'; Project = 'src/Fufucode.Plugins.LocalReview/Fufucode.Plugins.LocalReview.csproj' },
     # 性能监控插件：可选安装，默认包不含其程序集。

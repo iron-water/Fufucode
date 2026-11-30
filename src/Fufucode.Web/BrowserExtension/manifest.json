@@ -1,7 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Fufucode Assistant - 浏览器双向协同插件",
-  "version": "1.1.0",
+  "version": "1.2.0",
+  "minimum_chrome_version": "116",
   "description": "连接 Fufucode 桌面端，实现网页 DOM 元素拾取、正文一键引用、智能体网页操作与双向控制。",
   "permissions": [
     "activeTab",
@@ -17,11 +18,11 @@
     "<all_urls>"
   ],
   "action": {
-    "default_popup": "popup/popup.html",
     "default_title": "Fufucode 浏览器助手"
   },
+  "options_ui": { "page": "popup/popup.html", "open_in_tab": true },
   "side_panel": {
-    "default_path": "workbench/index.html"
+    "default_path": "client/index.html"
   },
   "background": {
     "service_worker": "background/service-worker.js"

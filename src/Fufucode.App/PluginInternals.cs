@@ -10,6 +10,11 @@ using System.Runtime.CompilerServices;
 
 // 插件界面契约已迁入 Fufucode.App.PluginUi。按 Fufucode.App 编译的已安装插件经类型转发继续加载。
 [assembly: TypeForwardedTo(typeof(Fufucode.App.ViewModels.ViewModelBase))]
+[assembly: TypeForwardedTo(typeof(Fufucode.App.Streaming.MessageRebuilder))]
+[assembly: TypeForwardedTo(typeof(Fufucode.App.Streaming.TimelineEntry))]
+[assembly: TypeForwardedTo(typeof(Fufucode.App.Streaming.TimelineEntryKind))]
+[assembly: TypeForwardedTo(typeof(Fufucode.App.Streaming.ErrorEntry))]
+[assembly: TypeForwardedTo(typeof(Fufucode.App.Streaming.TimelineBatch))]
 [assembly: TypeForwardedTo(typeof(Fufucode.App.Features.Plugins.IPluginWorkspacePage))]
 [assembly: TypeForwardedTo(typeof(Fufucode.App.Features.Plugins.IPluginPageProvider))]
 [assembly: TypeForwardedTo(typeof(Fufucode.App.Features.Plugins.PluginPageView))]

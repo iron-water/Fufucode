@@ -50,8 +50,7 @@ public static class ExternalBrowserExtensionInstaller
         var candidates = new[]
         {
             Path.Combine(AppContext.BaseDirectory, "extensions", SourceFolderName),
-            Path.Combine(Environment.CurrentDirectory, "extensions", SourceFolderName),
-            Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "extensions", SourceFolderName),
+            Path.Combine(Environment.CurrentDirectory, "src", "Fufucode.Web", "BrowserExtension"),
         };
         foreach (var candidate in candidates)
         {

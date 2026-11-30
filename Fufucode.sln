@@ -97,7 +97,7 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Fufucode.Plugins.SkinLuna",
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Fufucode.Plugins.SkinLiquidGlass", "src\Fufucode.Plugins.SkinLiquidGlass\Fufucode.Plugins.SkinLiquidGlass.csproj", "{A3461DB0-182B-4B66-9F23-B45DF62FDA04}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Fufucode.Plugins.Browser", "src\Fufucode.Plugins.Browser\Fufucode.Plugins.Browser.csproj", "{099D7BB5-311E-4EA1-AAD7-4269E0E9B5A2}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Fufucode.Plugins.Browser", "src\Fufucode.Web\BrowserPlugin\Fufucode.Plugins.Browser.csproj", "{099D7BB5-311E-4EA1-AAD7-4269E0E9B5A2}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Fufucode.Plugins.Library", "src\Fufucode.Plugins.Library\Fufucode.Plugins.Library.csproj", "{F6D68EDE-DD37-42FC-8DB7-6C909E8AC960}"
 EndProject
@@ -174,6 +174,8 @@ EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Fufucode.App.PluginUi", "src\Fufucode.App.PluginUi\Fufucode.App.PluginUi.csproj", "{CA86E25B-3BDF-4696-AAE0-6188F950BCFB}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Fufucode.LocalReview", "src\Fufucode.LocalReview\Fufucode.LocalReview.csproj", "{A0EB2A6F-364F-43FC-B238-E0BBD863A798}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Fufucode.Web", "src\Fufucode.Web\Fufucode.Web.csproj", "{F0345C11-46B5-4977-982A-DAFCE2935095}"
 EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
@@ -1156,6 +1158,18 @@ Global
 		{A0EB2A6F-364F-43FC-B238-E0BBD863A798}.Release|x64.Build.0 = Release|Any CPU
 		{A0EB2A6F-364F-43FC-B238-E0BBD863A798}.Release|x86.ActiveCfg = Release|Any CPU
 		{A0EB2A6F-364F-43FC-B238-E0BBD863A798}.Release|x86.Build.0 = Release|Any CPU
+		{F0345C11-46B5-4977-982A-DAFCE2935095}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{F0345C11-46B5-4977-982A-DAFCE2935095}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{F0345C11-46B5-4977-982A-DAFCE2935095}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{F0345C11-46B5-4977-982A-DAFCE2935095}.Debug|x64.Build.0 = Debug|Any CPU
+		{F0345C11-46B5-4977-982A-DAFCE2935095}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{F0345C11-46B5-4977-982A-DAFCE2935095}.Debug|x86.Build.0 = Debug|Any CPU
+		{F0345C11-46B5-4977-982A-DAFCE2935095}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{F0345C11-46B5-4977-982A-DAFCE2935095}.Release|Any CPU.Build.0 = Release|Any CPU
+		{F0345C11-46B5-4977-982A-DAFCE2935095}.Release|x64.ActiveCfg = Release|Any CPU
+		{F0345C11-46B5-4977-982A-DAFCE2935095}.Release|x64.Build.0 = Release|Any CPU
+		{F0345C11-46B5-4977-982A-DAFCE2935095}.Release|x86.ActiveCfg = Release|Any CPU
+		{F0345C11-46B5-4977-982A-DAFCE2935095}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -1240,5 +1254,6 @@ Global
 		{4481DFE1-6344-4014-8551-F06BA86A4044} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 		{CA86E25B-3BDF-4696-AAE0-6188F950BCFB} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 		{A0EB2A6F-364F-43FC-B238-E0BBD863A798} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
+		{F0345C11-46B5-4977-982A-DAFCE2935095} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 	EndGlobalSection
 EndGlobal

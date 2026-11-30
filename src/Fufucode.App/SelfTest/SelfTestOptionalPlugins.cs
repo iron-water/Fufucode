@@ -10,7 +10,7 @@ internal static class SelfTestOptionalPlugins
 {
     private static readonly (string Id, string Dll, string Project)[] Plugins =
     [
-        ("workspace.browser", "Fufucode.Plugins.Browser.dll", "Fufucode.Plugins.Browser"),
+        ("workspace.browser", "Fufucode.Plugins.Browser.dll", Path.Combine("Fufucode.Web", "BrowserPlugin")),
         ("workspace.library", "Fufucode.Plugins.Library.dll", "Fufucode.Plugins.Library"),
         ("workspace.local-review", "Fufucode.Plugins.LocalReview.dll", "Fufucode.Plugins.LocalReview"),
     ];

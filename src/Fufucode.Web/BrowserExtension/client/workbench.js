@@ -13,6 +13,7 @@
     connecting: false,
     alive: false,
     session: null,
+    selectedId: null,
     sessions: [],
     entries: new Map(),
     order: [],
@@ -20,7 +21,6 @@
     context: null,
     sending: false,
     stopping: false,
-    generation: 0,
     nearBottom: true,
     expanded: new Set(),
     collapsed: new Set(),
@@ -47,7 +47,10 @@
     $("connectionDot").className = `dot ${kind}`;
   }
 
-  function setError(text) { $("errorText").textContent = text || ""; }
+  function setError(text) {
+    $("errorText").textContent = text || "";
+    $("draftHint").textContent = text || "";
+  }
 
   function api(path, options = {}) {
     const headers = { ...(options.headers || {}) };
@@ -79,20 +82,23 @@
 
   /* ── 配对与连接 ── */
   async function pair() {
-    state.host = normalizeHost($("hostInput").value);
+    const host = normalizeHost($("hostInput").value);
     setError("");
-    if (!state.host) { setError("请输入 Fufucode 远控地址。"); return; }
+    if (!/^http:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?$/i.test(host)) { setError("请输入本机 Web 服务地址。"); return; }
     if (!/^\d{4}$/.test($("pinInput").value.trim())) { setError("请输入 4 位 PIN。"); return; }
     $("pairBtn").disabled = true;
     try {
-      const response = await api("/api/pair", { method: "POST", body: JSON.stringify({ pin: $("pinInput").value.trim() }) });
+      const response = await fetch(`${host}/api/pair`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pin: $("pinInput").value.trim() }) });
       const data = await response.json().catch(() => ({}));
-      if (!response.ok || !data.success || !data.token) throw new Error(data.error || "配对失败。");
+      if (!response.ok || !data.token) throw new Error(response.status === 429 ? "尝试次数过多，请一分钟后重试。" : "配对失败，请核对 Web 服务显示的 PIN。");
+      disconnect(false);
+      state.host = host;
       state.token = data.token;
       localStorage.setItem(HOST_KEY, state.host);
-      localStorage.setItem(TOKEN_KEY, state.token);
+      sessionStorage.setItem(TOKEN_KEY, state.token);
+      $("pinInput").value = "";
       closeDrawers();
-      connect();
+      await refreshSessions(true);
     } catch (error) {
       setError(error.message || "配对失败。");
       setConnection("配对失败", "error");
@@ -102,12 +108,12 @@
   }
 
   function connect() {
-    if (!state.host || !state.token || state.connecting || state.alive) return;
+    if (!state.host || !state.token || !state.selectedId || state.connecting || state.alive) return;
     state.connecting = true;
     setConnection("连接中");
     let socket;
     try {
-      socket = new WebSocket(state.host.replace(/^http/i, "ws") + `/api/events?token=${encodeURIComponent(state.token)}`);
+      socket = new WebSocket(state.host.replace(/^http/i, "ws") + sessionPath("events"), ["fufucode", state.token]);
     } catch (error) {
       state.connecting = false;
       setConnection("连接失败", "error");
@@ -127,7 +133,7 @@
     };
     socket.onmessage = event => {
       if (state.socket !== socket) return;
-      try { applyUpdate(JSON.parse(event.data)); } catch (error) { console.warn("无效远控事件", error); }
+      try { applyUpdate(JSON.parse(event.data)); } catch (error) { console.warn("无效会话事件", error); }
     };
     socket.onerror = () => {};
     socket.onclose = () => {
@@ -136,6 +142,7 @@
       state.alive = false;
       state.connecting = false;
       setConnection("已断开", "error");
+      renderHeader();
       scheduleReconnect();
     };
   }
@@ -144,34 +151,44 @@
     if (!state.token || state.reconnectTimer) return;
     state.retry = Math.min(state.retry + 1, 7);
     const delay = Math.min(700 * 1.7 ** state.retry, 10000);
-    state.reconnectTimer = setTimeout(() => { state.reconnectTimer = null; connect(); }, delay);
+    state.reconnectTimer = setTimeout(() => { state.reconnectTimer = null; refreshSessions(true); }, delay);
   }
 
-  async function refreshSessions() {
+  async function refreshSessions(select = false) {
     if (!state.token) return;
+    const token = state.token;
     try {
       const response = await api("/api/sessions");
-      if (response.status === 401) { disconnect(true); return; }
+      if (token !== state.token) return;
+      if (response.status === 401) { disconnect(true); setError("配对已过期，请输入 Web 服务当前的 PIN。"); openDrawer("settings"); return; }
+      if (!response.ok) throw new Error("会话目录读取失败。");
       const data = await response.json();
+      if (token !== state.token) return;
       state.sessions = Array.isArray(data.sessions) ? data.sessions : Array.isArray(data) ? data : [];
       renderSessions();
-    } catch (error) { console.warn("会话目录读取失败", error); }
+      if (select === true) {
+        const saved = state.selectedId || sessionStorage.getItem("fufucode.session");
+        const id = state.sessions.find(s => s.id === saved)?.id || state.sessions[0]?.id;
+        if (id) switchSession(id);
+        else { setConnection("已配对", "ready"); openDrawer("sessions"); }
+      }
+    } catch (error) { setError(error.message); if (select === true) scheduleReconnect(); }
   }
 
-  async function switchSession(sessionId) {
-    if (!sessionId || sessionId === state.session?.sessionId) { closeDrawers(); return; }
-    try {
-      const response = await api("/api/sessions/switch", { method: "POST", body: JSON.stringify({ sessionId }) });
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok || data.accepted === false) throw new Error(data.message || "会话切换失败。");
-      state.entries.clear();
-      state.order = [];
-      state.approvals = [];
-      closeDrawers();
-      renderTimeline();
-      renderApprovals();
-      setConnection("已切换", "ready");
-    } catch (error) { setError(error.message || "会话切换失败。"); }
+  function sessionPath(action) {
+    return `/api/sessions/${encodeURIComponent(state.selectedId)}/${action}`;
+  }
+
+  function switchSession(id) {
+    closeDrawers();
+    if (state.selectedId === id && state.alive) return;
+    if (state.selectedId) sessionStorage.setItem(`draft.${state.selectedId}`, $("composer").value);
+    disconnect(false);
+    state.selectedId = id;
+    sessionStorage.setItem("fufucode.session", id);
+    $("composer").value = sessionStorage.getItem(`draft.${id}`) || "";
+    resizeComposer();
+    connect();
   }
 
   /* ── 增量更新 ── */
@@ -230,7 +247,13 @@
 
   function renderHeader() {
     const session = state.session;
-    if (!session) return;
+    if (!session) {
+      $("sendBtn").disabled = true;
+      $("stopBtn").classList.add("hidden");
+      $("sessionTitle").textContent = "Fufucode";
+      $("sessionMeta").textContent = "";
+      return;
+    }
     $("sessionTitle").textContent = session.title || "Fufucode";
     $("sessionMeta").textContent = [session.model, activityLabel(session.activity), session.queuedCount ? `队列 ${session.queuedCount}` : ""].filter(Boolean).join(" · ") || "已连接";
     $("stopBtn").classList.toggle("hidden", !(state.alive && session.canStop));
@@ -262,7 +285,7 @@
   function renderTimeline() {
     const root = $("timeline");
     if (!state.order.length) {
-      root.innerHTML = '<div class="welcome"><h2>开始新的对话</h2><p>在下方输入消息，或先把当前网页引用给 Agent。</p></div>';
+      root.innerHTML = '<div class="welcome"><h2>开始新的对话</h2></div>';
       return;
     }
     const near = state.nearBottom;
@@ -439,7 +462,7 @@
 
   async function resolveApproval(id, decision) {
     try {
-      const response = await api("/api/approval", { method: "POST", body: JSON.stringify({ approvalId: id, decision }) });
+      const response = await api(sessionPath("approval"), { method: "POST", body: JSON.stringify({ approvalId: id, decision }) });
       const data = await response.json().catch(() => ({}));
       if (!response.ok || data.accepted === false) setError(data.message || "审批已失效。");
     } catch (error) { setError(error.message || "审批提交失败。"); }
@@ -452,11 +475,13 @@
     if (!text || !state.alive || state.sending || state.session?.canSend === false) return;
     state.sending = true; renderHeader();
     const submitted = input.value;
+    const sessionId = state.selectedId;
     try {
-      const response = await api("/api/message", { method: "POST", body: JSON.stringify({ text }) });
+      const response = await api(sessionPath("message"), { method: "POST", body: JSON.stringify({ text }) });
       const data = await response.json().catch(() => ({}));
       if (!response.ok || data.accepted === false) throw new Error(data.message || "消息未受理。");
-      if (input.value === submitted) { input.value = ""; resizeComposer(); }
+      if (state.selectedId === sessionId && input.value === submitted) { input.value = ""; resizeComposer(); }
+      if (sessionStorage.getItem(`draft.${sessionId}`) === submitted) sessionStorage.removeItem(`draft.${sessionId}`);
       state.nearBottom = true;
     } catch (error) { setError(error.message || "发送失败。"); }
     finally { state.sending = false; renderHeader(); }
@@ -466,7 +491,7 @@
     if (!state.alive || state.stopping) return;
     state.stopping = true;
     try {
-      const response = await api("/api/stop", { method: "POST", body: "{}" });
+      const response = await api(sessionPath("stop"), { method: "POST", body: "{}" });
       const data = await response.json().catch(() => ({}));
       if (!response.ok || data.accepted === false) setError(data.message || "停止未受理。");
     } catch (error) { setError(error.message || "停止失败。"); }
@@ -484,13 +509,15 @@
     return typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.sendMessage;
   }
 
-  function refreshContext() {
-    if (!chromeAvailable()) { $("pageStrip").hidden = true; return; }
-    chrome.runtime.sendMessage({ type: "WORKBENCH_CONTEXT" }, result => {
-      if (chrome.runtime.lastError) return;
-      state.context = result && result.url ? result : null;
-      renderContext();
-    });
+  let contextVersion = 0;
+  async function refreshContext() {
+    if (!chromeAvailable()) { renderContext(); return; }
+    const version = ++contextVersion;
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true }).catch(() => []);
+    if (version !== contextVersion) return;
+    state.context = tab?.url && /^https?:/i.test(tab.url)
+      ? { tabId: tab.id, title: tab.title, url: tab.url, host: new URL(tab.url).host } : null;
+    renderContext();
   }
 
   function renderContext() {
@@ -498,65 +525,102 @@
     const usable = !!context && /^https?:/i.test(context.url || "");
     $("pageStrip").hidden = !usable;
     document.querySelector(".action-row").hidden = !usable;
-    if (!usable) return;
     $("pageTitle").textContent = context?.title || "当前网页";
     $("pageUrl").textContent = context?.url || "";
     const card = $("contextCard");
     card.innerHTML = "";
-    if (!usable) { card.innerHTML = '<div class="placeholder">打开一个 http/https 网页后，这里会显示当前标签页。</div>'; return; }
+    if (!usable) { card.textContent = "当前标签页无法引用"; return; }
     const title = document.createElement("div"); title.className = "page-title"; title.textContent = context.title || "当前网页";
     const link = document.createElement("div"); link.className = "page-link"; link.textContent = context.url;
     const host = document.createElement("div"); host.className = "page-host"; host.textContent = context.host || "";
     card.append(title, link, host);
   }
 
-  function runBrowserAction(action) {
+  function collectPage() {
     if (!chromeAvailable()) return;
-    chrome.runtime.sendMessage({ type: "WORKBENCH_BROWSER_ACTION", action }, result => {
+    const target = state.selectedId;
+    const tabId = state.context?.tabId;
+    if (!tabId) return;
+    chrome.tabs.sendMessage(tabId, { type: "EXTRACT_PAGE" }, result => {
       if (chrome.runtime.lastError) { setError(chrome.runtime.lastError.message); return; }
-      if (result?.error) setError(result.error);
-      else if (result?.message) $("draftHint").textContent = result.message;
-      else if (action === "state") $("draftHint").textContent = "已读取当前页面状态。";
+      if (!result?.url) { setError("读取网页失败。"); return; }
+      if (state.selectedId !== target || state.context?.tabId !== tabId || state.context.url !== result.url) return;
+      const input = $("composer");
+      input.value = [input.value, [result.title, result.url, result.content].filter(Boolean).join("\n")].filter(Boolean).join("\n\n");
+      saveDraft(); closeDrawers(); resizeComposer(); input.focus();
     });
   }
 
   function disconnect(clear) {
-    state.generation++;
     if (state.socket) { try { state.socket.close(); } catch (error) {} }
     state.socket = null;
     state.alive = false;
     state.connecting = false;
-    if (clear) { state.token = null; localStorage.removeItem(TOKEN_KEY); }
+    clearTimeout(state.reconnectTimer);
+    state.reconnectTimer = null;
+    state.session = null;
+    state.entries.clear();
+    state.approvals = [];
+    state.order = [];
+    if (clear) { state.token = null; sessionStorage.removeItem(TOKEN_KEY); state.sessions = []; }
+    renderAll();
     setConnection(clear ? "未连接" : "已断开", clear ? "" : "error");
   }
 
   /* ── 事件 ── */
   $("pairBtn").addEventListener("click", pair);
   $("pinInput").addEventListener("keydown", event => { if (event.key === "Enter") pair(); });
-  $("reconnectBtn").addEventListener("click", () => { if (state.socket) state.socket.close(); else connect(); });
+  $("reconnectBtn").addEventListener("click", () => { disconnect(false); refreshSessions(true); });
+  $("newSession").addEventListener("click", async () => {
+    if (!state.token) { openDrawer("settings"); return; }
+    $("newSession").disabled = true;
+    try {
+      const response = await api("/api/sessions", { method: "POST" });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.message || "创建会话失败。");
+      await refreshSessions();
+      switchSession(data.id);
+    } catch (error) { setError(error.message); }
+    finally { $("newSession").disabled = false; }
+  });
   $("refreshSessions").addEventListener("click", refreshSessions);
   $("refreshContext").addEventListener("click", refreshContext);
-  $("quickCollect").addEventListener("click", () => runBrowserAction("collect"));
-  $("quickRead").addEventListener("click", () => runBrowserAction("state"));
-  $("quickBrowser").addEventListener("click", () => openDrawer("context"));
-  $("quickShot").addEventListener("click", () => runBrowserAction("screenshot"));
+  $("quickCollect").addEventListener("click", collectPage);
+  $("collectContext").addEventListener("click", collectPage);
   $("sendBtn").addEventListener("click", send);
   $("stopBtn").addEventListener("click", stop);
   $("composer").addEventListener("keydown", event => {
     if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); send(); }
   });
-  $("composer").addEventListener("input", resizeComposer);
+  function saveDraft() {
+    if (state.selectedId) sessionStorage.setItem(`draft.${state.selectedId}`, $("composer").value);
+  }
+  $("composer").addEventListener("input", () => { saveDraft(); resizeComposer(); });
 
   /* ── 启动 ── */
-  state.host = normalizeHost(localStorage.getItem(HOST_KEY) || "");
-  state.token = localStorage.getItem(TOKEN_KEY) || null;
+  const extension = !!chromeAvailable();
+  document.body.classList.toggle("extension", extension);
+  $("extensionOptions").hidden = !extension;
+  $("extensionOptions").addEventListener("click", () => {
+    const page = chrome.runtime.getURL("popup/popup.html");
+    chrome.tabs.create({ url: state.context?.tabId ? `${page}?tab=${state.context.tabId}` : page });
+  });
+  if (extension) {
+    chrome.tabs.onActivated.addListener(refreshContext);
+    chrome.tabs.onUpdated.addListener((_id, change, tab) => {
+      if (tab.active && (change.url || change.title || change.status === "complete")) refreshContext();
+    });
+  }
+  state.host = extension ? normalizeHost(localStorage.getItem(HOST_KEY) || "http://127.0.0.1:53124") : location.origin;
+  state.token = sessionStorage.getItem(TOKEN_KEY);
   $("hostInput").value = state.host;
+  $("hostInput").readOnly = !extension;
   if (!state.token || !state.host) {
     setConnection("未连接");
     setError("");
-    $("draftHint").textContent = "连接 Fufucode 桌面端后即可开始对话。";
+    openDrawer("settings");
   } else {
-    connect();
+    refreshSessions(true);
   }
   refreshContext();
 })();

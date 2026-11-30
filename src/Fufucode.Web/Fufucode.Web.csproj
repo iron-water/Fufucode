@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <DefaultItemExcludes>$(DefaultItemExcludes);DesktopBrowser/**;BrowserPlugin/**</DefaultItemExcludes>
+    <AppHostRelativeDotNet>../cli/dotnet</AppHostRelativeDotNet>
+    <AppHostDotNetSearch>AppRelative;Global</AppHostDotNetSearch>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Fufucode.Core/Fufucode.Core.csproj" />
+    <EmbeddedResource Include="BrowserExtension/client/*" LogicalName="client/%(Filename)%(Extension)" />
+    <Content Remove="BrowserExtension/**" />
+    <Content Include="BrowserExtension/**" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

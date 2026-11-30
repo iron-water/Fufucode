@@ -12,8 +12,9 @@ Fufucode renders the session: streaming timeline, tool cards, approval gate, bui
 | `src/Fufucode.App` | Avalonia UI shell | yes |
 | `src/Fufucode.Cli` | Headless CLI | yes |
 | [FUI](src/Fufucode.Fui/README.md) | Standalone full-screen FUMO client (`fui`); the lower-level `fufucode` CLI stays scriptable | yes |
+| `src/Fufucode.Web` | Web layer: local Fufucode workbench, Chrome/Edge extension, desktop browser implementation and `workspace.browser` plugin package | yes |
 | `src/Fufucode.AutoDev` | Built-in automated development domain and execution services | yes |
-| `src/Fufucode.Plugins.*` | Backend and feature plugins (Pi, OMP, Claude, Codex, DSH, browser, computer, speech, cron, skins); legacy AutoDev compatibility UI | yes |
+| `src/Fufucode.Plugins.*` | Backend and feature plugins (Pi, OMP, Claude, Codex, DSH, computer, speech, cron, skins); legacy AutoDev compatibility UI | yes |
 | Backend plugin projects | Protocol adapters compiled by their owning plugins; check the project files before moving shared sources | yes |
 | `tools/` | Native launcher and CLI forwarder | yes |
 | `scripts/packaging/` | Package, installer, toolchain and runtime packaging | yes |
@@ -21,7 +22,7 @@ Fufucode renders the session: streaming timeline, tool cards, approval gate, bui
 | `docs/` | Local development authority, design, tasks and evidence; start at `docs/README.md` when present | locally excluded |
 | Mobile / desktop pet | Moved outside the active solution; historical paths are not build targets | no |
 | `assets/` | Product visual assets | yes |
-| `extensions/` | Optional extension payloads | yes |
+| `extensions/` | Historical optional extension location; active browser extension sources are under `src/Fufucode.Web/BrowserExtension` | yes |
 | `labs/` | Historical packaging experiments and logs | yes |
 | `out/` | Generated build/package output; not a source of truth | ignored |
 | `output/` | Generated screenshot output; use `out/evidence` instead | ignored |

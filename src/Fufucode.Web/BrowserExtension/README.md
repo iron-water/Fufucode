@@ -1,6 +1,6 @@
 # Fufucode Assistant - 浏览器双向协同插件 (Chrome / Edge MV3)
 
-基于 Google Chrome / Microsoft Edge **Manifest V3** 规范构建的扩展程序，实现外部浏览器与 Fufucode 桌面客户端的无缝双向通信。
+扩展同时提供 Fufucode Web 工作台入口和桌面浏览器桥。工作台连接本机 `Fufucode.Web` 进程，桌面浏览器桥连接 App 的浏览器设置中启用的本机接口。
 
 ## 核心特性
 
@@ -9,7 +9,17 @@
 3. **智能体控制**：长轮询桌面端命令，在真实登录态里执行导航、点击、输入、滚动、悬停、按键、下拉选择、等待、DOM 读取、截图、JS 求值、页签管理；
 4. **安全 PIN 配对**：4 位 PIN 换长期令牌，5 次错误锁定；扩展会读取同目录 `config.json` 自动配对。
 
-## 安装（推荐：从应用数据目录加载）
+## 安装 Web 工作台
+
+从仓库根目录运行：
+
+```powershell
+dotnet run --project src/Fufucode.Web/Fufucode.Web.csproj -- --project C:\Projects\MyProject --data-root .\tmp\web-data
+```
+
+终端会显示本机地址和 4 位 PIN。在浏览器中加载本目录后，工具栏按钮会打开侧栏。侧栏的“设置”中填写地址和 PIN，普通浏览器页面也可以直接打开 `client/index.html` 使用完整工作台。
+
+## 安装桌面浏览器桥
 
 1. 启动 Fufucode，打开 设置 → 浏览器 → 设备自带浏览器扩展；
 2. 点“打开扩展目录”，应用已把扩展和 `config.json`（端口 + PIN）写在这里；
@@ -17,7 +27,9 @@
 4. “加载已解压的扩展程序”，选择上面打开的目录；
 5. 扩展自动重连后，设置页状态变为“扩展已连接”。
 
-也可以直接加载仓库里的 `extensions/browser-extension-mv3/`，在弹窗底部填写应用设置页显示的实际端口，再用 PIN 配对。
+也可以直接加载仓库里的 `src/Fufucode.Web/BrowserExtension/`，在弹窗底部填写 App 浏览器设置页显示的实际端口，再用 PIN 配对。
+
+侧栏工作台和桌面浏览器桥共用扩展资源，但连接地址和令牌分别由对应服务提供。桌面浏览器桥保留网页引用、元素拾取和网页动作能力。
 
 ## 连接与动作协议
 

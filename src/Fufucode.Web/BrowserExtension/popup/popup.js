@@ -18,6 +18,8 @@ const tabsDetail = document.getElementById("tabs-detail");
 const capabilitiesDetail = document.getElementById("capabilities-detail");
 const handshakeBtn = document.getElementById("handshake-btn");
 const readyError = document.getElementById("ready-error");
+const sourceTab = Number(new URLSearchParams(location.search).get("tab"));
+collectBtn.hidden = inspectBtn.hidden = !sourceTab;
 
 function showPanel(panel) {
   authPanel.classList.add("hidden");
@@ -86,10 +88,8 @@ pairBtn.addEventListener("click", () => {
 });
 
 collectBtn.addEventListener("click", async () => {
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  if (!tab || !tab.id) return;
-
-  chrome.runtime.sendMessage({ type: "EXTRACT_PAGE", tabId: tab.id }, pageData => {
+  chrome.tabs.sendMessage(sourceTab, { type: "EXTRACT_PAGE" }, pageData => {
+    if (chrome.runtime.lastError) { alert("来源标签页已关闭或无法访问。"); return; }
     if (!pageData || pageData.ok === false) {
       alert(pageData?.error || "无法读取当前页面内容（可能为受保护页面如 chrome://）");
       return;
@@ -122,9 +122,9 @@ if (workbenchBtn) workbenchBtn.addEventListener("click", () => {
 });
 
 inspectBtn.addEventListener("click", async () => {
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  if (!tab || !tab.id) return;
-  chrome.tabs.sendMessage(tab.id, { type: "START_INSPECT" }, () => {
+  chrome.tabs.sendMessage(sourceTab, { type: "START_INSPECT" }, async () => {
+    if (chrome.runtime.lastError) { alert("来源标签页已关闭或无法访问。"); return; }
+    await chrome.tabs.update(sourceTab, { active: true });
     window.close();
   });
 });
