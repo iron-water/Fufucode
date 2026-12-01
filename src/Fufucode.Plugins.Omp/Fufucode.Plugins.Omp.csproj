@@ -9,7 +9,10 @@
     RPC 客户端载荷；omp.exe 本身由用户安装或由运行时分发包提供。
   -->
   <ItemGroup>
-    <ProjectReference Include="../Fufucode.Core/Fufucode.Core.csproj" PrivateAssets="all" />
+    <ProjectReference Include="../Fufucode.Core/Fufucode.Core.csproj" Private="false" ExcludeAssets="runtime" />
     <ProjectReference Include="../Fufucode.Plugins.Pi/Fufucode.Plugins.Pi.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Update="manifest.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

@@ -8,7 +8,11 @@
        RPC 适配器内联在 Rpc/ 下，与 OMP/Claude/Codex/DSH 一样"一个后端一个插件工程"。 -->
   <ItemGroup>
     <ProjectReference Include="../Fufucode.Core/Fufucode.Core.csproj">
-      <PrivateAssets>all</PrivateAssets>
+      <Private>false</Private>
+      <ExcludeAssets>runtime</ExcludeAssets>
     </ProjectReference>
+  </ItemGroup>
+  <ItemGroup>
+    <None Update="manifest.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

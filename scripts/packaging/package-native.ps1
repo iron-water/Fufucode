@@ -68,31 +68,11 @@ if ($LASTEXITCODE -ne 0) { throw 'Fufucode.App publish failed.' }
 & (Join-Path $PSScriptRoot 'publish-web.ps1') -PackageRoot $packageRoot -RuntimeIdentifier $RuntimeIdentifier `
     -AppVersion $AppVersion -FrameworkDependent:$FrameworkDependent
 
-# 默认随包分发的对话增强插件：宿主首次启动从 app/plugins/<id> 播种到数据目录。
-$interactiveUiDir = Join-Path $appDir 'plugins/chat.interactive-ui'
-dotnet publish (Join-Path $root 'src/Fufucode.Plugins.InteractiveUI/Fufucode.Plugins.InteractiveUI.csproj') -c Release "-p:Version=$AppVersion" -o $interactiveUiDir
-if ($LASTEXITCODE -ne 0) { throw 'Interactive UI plugin publish failed.' }
-Get-ChildItem -LiteralPath $interactiveUiDir -Filter 'Fufucode.*.dll' |
-    Where-Object { $_.Name -ne 'Fufucode.Plugins.InteractiveUI.dll' } |
-    Remove-Item -Force
-Get-ChildItem -LiteralPath $interactiveUiDir -Filter 'Avalonia*.dll' -ErrorAction SilentlyContinue | Remove-Item -Force
-if (Test-Path (Join-Path $interactiveUiDir 'runtimes')) { Remove-Item -LiteralPath (Join-Path $interactiveUiDir 'runtimes') -Recurse -Force }
-
-# 默认随包的性能监控插件：PluginBootstrapper 只从 <程序目录>/plugins-dist/<id> 播种。
-# 历史缺陷：本脚本只在第 7 段把它作为"可选 zip"发布到 out/plugins-dist，
-# 从不放进包内，于是目录里标着"默认安装"、装机后却永远缺载荷。这里补上随包副本。
-$performanceDir = Join-Path $appDir 'plugins-dist/performance.monitor'
-New-Item -ItemType Directory -Force (Split-Path $performanceDir) | Out-Null
-dotnet publish (Join-Path $root 'src/Fufucode.Plugins.PerformanceMonitor/Fufucode.Plugins.PerformanceMonitor.csproj') `
-    -c Release "-p:Version=$AppVersion" -o $performanceDir
-if ($LASTEXITCODE -ne 0) { throw 'Performance monitor plugin publish failed.' }
-Get-ChildItem -LiteralPath $performanceDir -Filter 'Fufucode.*.dll' |
-    Where-Object { $_.Name -ne 'Fufucode.Plugins.PerformanceMonitor.dll' } |
-    Remove-Item -Force
-foreach ($pattern in @('Avalonia*.dll', 'CommunityToolkit*.dll', '*.pdb')) {
-    Get-ChildItem -LiteralPath $performanceDir -Filter $pattern -ErrorAction SilentlyContinue | Remove-Item -Force
-}
-if (Test-Path (Join-Path $performanceDir 'runtimes')) { Remove-Item -LiteralPath (Join-Path $performanceDir 'runtimes') -Recurse -Force }
+# 默认随包分发的对话增强插件（plugins/chat.interactive-ui）与性能监控插件（plugins-dist/performance.monitor）
+# 统一经 stage-plugins.ps1 从 plugins-catalog.psd1 编译与裁剪。
+& (Join-Path $PSScriptRoot 'stage-plugins.ps1') -AppStageDir $appDir -BundledOnly `
+    -Configuration Release -RuntimeIdentifier $RuntimeIdentifier -AppVersion $AppVersion -DisableSourceLink:$false
+if ($LASTEXITCODE -ne 0) { throw 'Bundled plugin staging failed.' }
 
 # 平台守卫：非 Windows 的 Avalonia 平台后端按 RID 手工移除，Windows 包不带 X11 / Linux / macOS 后端。
 $nonWindowsBackends = @('Avalonia.X11.dll', 'Avalonia.FreeDesktop.dll', 'Avalonia.FreeDesktop.AtSpi.dll',
@@ -250,6 +230,7 @@ $forbiddenPluginDlls = @(
     'Fufucode.Plugins.AutoDev.dll',
     'Fufucode.Plugins.Terminal.dll',
     'Fufucode.Plugins.LayerFs.dll',
+    'Fufucode.Plugins.Nvx.dll',
     'Fufucode.Plugins.Browser.dll',
     'Fufucode.Plugins.Library.dll',
     'Fufucode.Plugins.LocalReview.dll'
@@ -426,84 +407,17 @@ if ($RuntimeIdentifier -like 'win-*') {
     Write-Host "Skipping Inno Setup installer for $RuntimeIdentifier (zip only)."
 }
 
-# --- 7. 独立发布可选插件分发包（plugins-dist，按需瘦身与依赖池分离） ---
+# --- 7. 独立发布可选插件分发包（plugins-dist，由 plugins-catalog.psd1 统一驱动） ---
 $distRoot = Join-Path $root 'out/plugins-dist'
 if (Test-Path -LiteralPath $distRoot) { Remove-Item -LiteralPath $distRoot -Recurse -Force }
 New-Item -ItemType Directory -Force $distRoot | Out-Null
 $sharedDistPool = Join-Path $distRoot '.shared-packages'
 New-Item -ItemType Directory -Force $sharedDistPool | Out-Null
 
-$plugins = @(
-    @{ Id = 'workspace.subagents'; Project = 'src/Fufucode.Plugins.Subagents/Fufucode.Plugins.Subagents.csproj' },
-    @{ Id = 'agent.browser-use'; Project = 'src/Fufucode.Plugins.BrowserUse/Fufucode.Plugins.BrowserUse.csproj' },
-    @{ Id = 'agent.computer-use'; Project = 'src/Fufucode.Plugins.ComputerUse/Fufucode.Plugins.ComputerUse.csproj' },
-    @{ Id = 'service.speech-synthesis'; Project = 'src/Fufucode.Plugins.Speech/Fufucode.Plugins.Speech.csproj' },
-    @{ Id = 'automation.cron'; Project = 'src/Fufucode.Plugins.CronSchedules/Fufucode.Plugins.CronSchedules.csproj' },
-    @{ Id = 'skin.aero'; Project = 'src/Fufucode.Plugins.AeroSkin/Fufucode.Plugins.AeroSkin.csproj' },
-    @{ Id = 'skin.metro'; Project = 'src/Fufucode.Plugins.SkinMetro/Fufucode.Plugins.SkinMetro.csproj' },
-    @{ Id = 'skin.material3'; Project = 'src/Fufucode.Plugins.SkinMaterial3/Fufucode.Plugins.SkinMaterial3.csproj' },
-    @{ Id = 'skin.luna'; Project = 'src/Fufucode.Plugins.SkinLuna/Fufucode.Plugins.SkinLuna.csproj' },
-    @{ Id = 'skin.liquidglass'; Project = 'src/Fufucode.Plugins.SkinLiquidGlass/Fufucode.Plugins.SkinLiquidGlass.csproj' },
-    @{ Id = 'workspace.terminal'; Project = 'src/Fufucode.Plugins.Terminal/Fufucode.Plugins.Terminal.csproj' },
-    @{ Id = 'workspace.layerfs'; Project = 'src/Fufucode.Plugins.LayerFs/Fufucode.Plugins.LayerFs.csproj' },
-    @{ Id = 'workspace.browser'; Project = 'src/Fufucode.Web/BrowserPlugin/Fufucode.Plugins.Browser.csproj' },
-    @{ Id = 'workspace.library'; Project = 'src/Fufucode.Plugins.Library/Fufucode.Plugins.Library.csproj' },
-    @{ Id = 'workspace.local-review'; Project = 'src/Fufucode.Plugins.LocalReview/Fufucode.Plugins.LocalReview.csproj' },
-    # 性能监控插件：可选安装，默认包不含其程序集。
-    @{ Id = 'performance.monitor'; Project = 'src/Fufucode.Plugins.PerformanceMonitor/Fufucode.Plugins.PerformanceMonitor.csproj' },
-    # 草图绘制插件：默认不安装；用户从插件市场安装后才向输入栏贡献入口。
-    @{ Id = 'tool.sketch'; Project = 'src/Fufucode.Plugins.Sketch/Fufucode.Plugins.Sketch.csproj' },
-    @{ Id = 'tool.memory'; Project = 'src/Fufucode.Plugins.Memory/Fufucode.Plugins.Memory.csproj' },
-    # 五类后端插件结构完全同级；各自携带协议适配器，运行时由用户安装或按需下发。
-    @{ Id = 'backend.pi'; Project = 'src/Fufucode.Plugins.Pi/Fufucode.Plugins.Pi.csproj' },
-    @{ Id = 'backend.omp'; Project = 'src/Fufucode.Plugins.Omp/Fufucode.Plugins.Omp.csproj' },
-    @{ Id = 'backend.claude'; Project = 'src/Fufucode.Plugins.Claude/Fufucode.Plugins.Claude.csproj' },
-    @{ Id = 'backend.codex'; Project = 'src/Fufucode.Plugins.Codex/Fufucode.Plugins.Codex.csproj' },
-    @{ Id = 'backend.dsh'; Project = 'src/Fufucode.Plugins.Dsh/Fufucode.Plugins.Dsh.csproj' }
-)
-
-# 宿主已提供的共享核心与基础运行时程序集（严禁在插件包中重复打包第二份）
-$hostAssemblies = @(
-    'Fufucode.Core.*',
-    'Fufucode.Fumo.*',
-    # Fufucode.Pi.* 已迁出为后端插件载荷，宿主不再提供，无需剥离。
-    'Fufucode.App.*',
-    'Fufucode.App.Abstractions.*',
-    'Avalonia.*',
-    'Microsoft.Web.WebView2.*',
-    'Microsoft.Data.Sqlite.*',
-    'SQLitePCLRaw.*',
-    'CommunityToolkit.Mvvm.*'
-)
-
-foreach ($p in $plugins) {
-    $pluginId = $p.Id
-    $proj = Join-Path $root $p.Project
-    $targetDir = Join-Path $distRoot $pluginId
-    Write-Host "Publishing independent plugin '$pluginId' to plugins-dist (lean package)..."
-    dotnet publish $proj -c Release "-p:Version=$AppVersion" -o $targetDir
-    if ($LASTEXITCODE -ne 0) { throw "Plugin $pluginId publish failed." }
-
-    # 1. 物理剥离宿主已有的程序集
-    foreach ($pattern in $hostAssemblies) {
-        Get-ChildItem -Path $targetDir -Filter $pattern | Remove-Item -Force -Recurse
-    }
-    # 2. 剥离无用的跨平台非 win-x64 原生运行时
-    $runtimesDir = Join-Path $targetDir 'runtimes'
-    if (Test-Path -LiteralPath $runtimesDir) {
-        Remove-Item -LiteralPath $runtimesDir -Recurse -Force
-    }
-
-    # 3. 复制 manifest.json
-    $manifestSrc = Join-Path (Split-Path $proj) 'manifest.json'
-    if (Test-Path -LiteralPath $manifestSrc) {
-        Copy-Item -LiteralPath $manifestSrc -Destination $targetDir -Force
-    }
-    $pluginZip = Join-Path $distRoot "$pluginId-1.0.0.zip"
-    Compress-Archive -Path (Join-Path $targetDir '*') -DestinationPath $pluginZip -Force
-    $zipLen = (Get-Item $pluginZip).Length
-    Write-Host ("  -> Slimmed package $pluginId-1.0.0.zip: {0:N0} bytes ({1:N2} KB)" -f $zipLen, ($zipLen / 1KB))
-}
+& (Join-Path $PSScriptRoot 'stage-plugins.ps1') -DistRoot $distRoot -DistOnly `
+    -Configuration Release -RuntimeIdentifier $RuntimeIdentifier -AppVersion $AppVersion `
+    -NoRestore -CreateZips -DisableSourceLink:$false
+if ($LASTEXITCODE -ne 0) { throw 'Plugin dist staging failed.' }
 
 # --- 8. 生成官方主程序更新清单（仅默认自包含渠道） ---
 $setupPath = Join-Path $root "out/$OutName.exe"

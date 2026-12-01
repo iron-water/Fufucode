@@ -1,4 +1,4 @@
-<#
+﻿<#
 Build one optional plugin as a lean package that the host can install under
 %LOCALAPPDATA%\Fufucode\plugins\<id>.
 
@@ -13,6 +13,7 @@ param(
     [ValidateSet('Debug','Release')][string]$Configuration = 'Release',
     [string]$Version,
     [string]$ZipPath,
+    [string]$ArtifactsPath = '',
     [switch]$NoRestore
 )
 $ErrorActionPreference = 'Stop'
@@ -39,12 +40,17 @@ New-Item -ItemType Directory -Force -Path $staging | Out-Null
 try {
     $args = @('publish', $projectPath, '-c', $Configuration, '-o', $staging, '--nologo', '-v', 'q')
     if ($NoRestore) { $args += '--no-restore' }
+    if (![string]::IsNullOrWhiteSpace($ArtifactsPath)) { $args += @('--artifacts-path', $ArtifactsPath) }
+    $channel = if ([string]::IsNullOrWhiteSpace($env:FUFUCODE_BUILD_CHANNEL)) { 'local' } else { $env:FUFUCODE_BUILD_CHANNEL }
+    if ($channel -eq 'local') {
+        $args += @('-p:EnableSourceLink=false', '-p:EmbedUntrackedSources=false')
+    }
     & dotnet @args
     if ($LASTEXITCODE -ne 0) { throw "插件 publish 失败：$id" }
 
     $hostPatterns = @(
         'Fufucode.Core.*', 'Fufucode.Fumo.*', 'Fufucode.App.*', 'Fufucode.App.Abstractions.*',
-        'Fufucode.Cli.*', 'Avalonia.*', 'CommunityToolkit.Mvvm.*',
+        'Fufucode.App.PluginUi.*', 'Fufucode.Cli.*', 'Avalonia.*', 'CommunityToolkit.Mvvm.*',
         'Microsoft.*', 'SQLitePCLRaw.*'
     )
     foreach ($pattern in $hostPatterns) {

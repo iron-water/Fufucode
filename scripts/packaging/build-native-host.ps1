@@ -1,6 +1,7 @@
 <#
 Compiles the Fufucode Windows native in-process hostfxr executable (tools/fufucode-dotnet-host/host.c)
-for CLI, App, or FUI. Supports both MinGW (gcc + windres) and MSVC BuildTools (cl.exe + rc.exe).
+for CLI, App, or FUI. Supports both MinGW (gcc + windres) and MSVC BuildTools (cl.exe + rc.exe),
+with content-addressed caching under <MainRepoRoot>/tmp/native-host-cache.
 #>
 [CmdletBinding()]
 param(
@@ -13,6 +14,8 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
+. (Join-Path $PSScriptRoot 'native-build-cache.ps1')
+
 $hostDir = Join-Path $root 'tools\fufucode-dotnet-host'
 $destFull = [IO.Path]::GetFullPath($Destination)
 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $destFull) | Out-Null
@@ -28,32 +31,32 @@ if ([string]::IsNullOrWhiteSpace($InternalName)) {
 $isGui = ($Role -eq 'app')
 $allowCurrent = ($Role -eq 'fui')
 
-$numericParts = @($AppVersion.Split('-')[0].Split('.')) | ForEach-Object {
-    $value = 0
-    if ([int]::TryParse($_, [ref]$value)) { $value } else { 0 }
-}
-$numeric = ($numericParts + @(0, 0, 0, 0))[0..3] -join ','
-$numericString = ($numericParts + @(0, 0, 0, 0))[0..3] -join '.'
+$ver = ConvertTo-VersionParts -AppVersion $AppVersion
+$numeric = $ver.Csv
+$numericString = $ver.Text
 
-function Find-MsvcVcvars64 {
-    $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
-    if (Test-Path -LiteralPath $vswhere -PathType Leaf) {
-        $installPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath 2>$null
-        if ($installPath) {
-            $candidate = Join-Path $installPath.Trim() 'VC\Auxiliary\Build\vcvars64.bat'
-            if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
-        }
-    }
-    foreach ($base in @(
-        'C:\Program Files (x86)\Microsoft Visual Studio',
-        'C:\Program Files\Microsoft Visual Studio'
-    )) {
-        if (!(Test-Path -LiteralPath $base -PathType Container)) { continue }
-        $found = Get-ChildItem -LiteralPath $base -Recurse -Filter 'vcvars64.bat' -ErrorAction SilentlyContinue |
-            Sort-Object FullName -Descending | Select-Object -First 1
-        if ($found) { return $found.FullName }
-    }
-    return $null
+$toolchain = Resolve-NativeToolchain
+if (!$toolchain) {
+    throw 'Neither MinGW (gcc + windres) nor Visual Studio C++ Build Tools (vcvars64.bat) was found.'
+}
+
+$inputFiles = @(
+    (Join-Path $hostDir 'host.c'),
+    (Join-Path $hostDir 'host.rc')
+)
+if ($isGui) {
+    $inputFiles += (Join-Path $root 'assets\icon\fufucode.ico')
+    $inputFiles += (Join-Path $root 'src\Fufucode.App\app.manifest')
+}
+$cacheKey = Get-NativeBinaryCacheKey -TargetKind 'host' -Role $Role -NumericVersion $numericString `
+    -ProductName $ProductName -InternalName $InternalName -ToolchainIdentity $toolchain.Identity -InputFiles $inputFiles
+$cacheDir = Get-NativeBinaryCacheDirectory -RepoRoot $root
+$cacheFile = Join-Path $cacheDir "$cacheKey.exe"
+
+if (Test-Path -LiteralPath $cacheFile -PathType Leaf) {
+    Copy-Item -LiteralPath $cacheFile -Destination $destFull -Force
+    Write-Host "Native host ($Role): $destFull (v$numericString, cached)"
+    return
 }
 
 $tempDir = Join-Path ([IO.Path]::GetTempPath()) ('fufucode-host-' + $Role + '-' + [Guid]::NewGuid().ToString('N'))
@@ -69,9 +72,7 @@ try {
     )
     Set-Content -LiteralPath (Join-Path $tempDir 'version-overrides.h') -Value $header -Encoding Ascii
 
-    $gcc = Get-Command gcc -ErrorAction SilentlyContinue
-    $windres = Get-Command windres -ErrorAction SilentlyContinue
-    if ($gcc -and $windres) {
+    if ($toolchain.Kind -eq 'gcc') {
         $resObj = Join-Path $tempDir 'host_res.o'
         $rcArgs = @('-I', $tempDir, '-DFUFUCODE_USE_VERSION_OVERRIDES')
         if ($isGui) { $rcArgs += '-DFUFUCODE_EMBED_APP_RESOURCES' }
@@ -84,18 +85,14 @@ try {
 
         Push-Location $hostDir
         try {
-            & $windres.Source @rcArgs
+            & $toolchain.WindresPath @rcArgs
             if ($LASTEXITCODE -ne 0) { throw "windres failed for $Role host." }
-            & $gcc.Source @ccArgs
+            & $toolchain.GccPath @ccArgs
             if ($LASTEXITCODE -ne 0) { throw "gcc failed for $Role host." }
         } finally {
             Pop-Location
         }
     } else {
-        $vcvars = Find-MsvcVcvars64
-        if (!$vcvars) {
-            throw 'Neither MinGW (gcc + windres) nor Visual Studio C++ Build Tools (vcvars64.bat) was found.'
-        }
         $resFile = Join-Path $tempDir 'host.res'
         $objFile = Join-Path $tempDir 'host.obj'
         $rcDefines = '/DFUFUCODE_USE_VERSION_OVERRIDES' + $(if ($isGui) { ' /DFUFUCODE_EMBED_APP_RESOURCES' } else { '' })
@@ -105,7 +102,7 @@ try {
         $linkSub = if ($isGui) { '/SUBSYSTEM:WINDOWS' } else { '/SUBSYSTEM:CONSOLE' }
         $bat = @"
 @echo off
-call "$vcvars" >nul
+call "$($toolchain.VcvarsPath)" >nul
 if errorlevel 1 exit /b 1
 cd /d "$hostDir" || exit /b 1
 rc /nologo /I "$tempDir" $rcDefines /fo "$resFile" host.rc || exit /b 1
@@ -120,6 +117,7 @@ cl /nologo /O2 /W3 /WX $clDefines host.c /Fo"$objFile" /Fe"$destFull" /link $lin
     if (!(Test-Path -LiteralPath $destFull -PathType Leaf)) {
         throw "Native host binary was not produced: $destFull"
     }
+    Save-NativeBinaryCache -BinaryPath $destFull -CacheFile $cacheFile
 } finally {
     Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue
 }

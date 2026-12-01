@@ -1,6 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <ItemGroup>
-    <Compile Remove="Abstractions/**" />
     <Compile Include="../Fufucode.Web/DesktopBrowser/**/*.cs" Link="DesktopBrowser/%(RecursiveDir)%(Filename)%(Extension)" />
     <AvaloniaXaml Include="../Fufucode.Web/DesktopBrowser/Views/BrowserView.axaml" Link="Views/BrowserView.axaml" />
   </ItemGroup>
@@ -25,7 +24,7 @@
     本地/发布的可执行启动速度：Release 默认 ReadyToRun，把启动路径的 IL 预编译为原生代码。
     宿主禁止裁剪（Directory.Build.targets 的 RejectTrimmedPluginHost），因此不再区分裁剪包。
   -->
-  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+  <PropertyGroup Condition="'$(Configuration)' == 'Release' and '$(PublishReadyToRun)' == ''">
     <PublishReadyToRun>true</PublishReadyToRun>
   </PropertyGroup>
 
