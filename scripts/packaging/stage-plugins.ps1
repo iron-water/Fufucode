@@ -24,6 +24,95 @@ $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $catalog = Import-PowerShellDataFile -LiteralPath (Join-Path $PSScriptRoot 'plugins-catalog.psd1')
 $hostPatterns = @($catalog.HostStripPatterns)
 
+if (!('Fufucode.PluginPayloadCopier' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.IO;
+
+namespace Fufucode
+{
+    public static class PluginPayloadCopier
+    {
+        private static bool MatchesPrefix(string name, string[] prefixes)
+        {
+            foreach (var p in prefixes)
+            {
+                if (name.StartsWith(p, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+            return false;
+        }
+
+        public static void CopyLean(
+            string buildOutputDir,
+            string destinationDir,
+            string entryDll,
+            string[] keepNames,
+            string[] hostPrefixes,
+            bool stripAllPdbs)
+        {
+            if (Directory.Exists(destinationDir))
+                Directory.Delete(destinationDir, true);
+            Directory.CreateDirectory(destinationDir);
+
+            var entryBase = Path.GetFileNameWithoutExtension(entryDll);
+            var keep = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                entryDll,
+                entryBase + ".pdb",
+                entryBase + ".deps.json"
+            };
+            if (keepNames != null)
+            {
+                foreach (var k in keepNames)
+                {
+                    if (!string.IsNullOrWhiteSpace(k)) keep.Add(k);
+                }
+            }
+
+            var srcFull = Path.GetFullPath(buildOutputDir);
+            foreach (var file in Directory.EnumerateFiles(srcFull, "*", SearchOption.AllDirectories))
+            {
+                var rel = Path.GetRelativePath(srcFull, file);
+                if (rel.StartsWith("runtimes\\", StringComparison.OrdinalIgnoreCase) ||
+                    rel.StartsWith("runtimes/", StringComparison.OrdinalIgnoreCase) ||
+                    rel.StartsWith("ref\\", StringComparison.OrdinalIgnoreCase) ||
+                    rel.StartsWith("ref/", StringComparison.OrdinalIgnoreCase) ||
+                    rel.StartsWith("refint\\", StringComparison.OrdinalIgnoreCase) ||
+                    rel.StartsWith("refint/", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                var name = Path.GetFileName(file);
+                if (name.EndsWith(".pdb", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (stripAllPdbs) continue;
+                    if (!name.StartsWith("Fufucode.", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (name.StartsWith("Fufucode.Plugins.", StringComparison.OrdinalIgnoreCase) && !keep.Contains(name)) continue;
+                    if (MatchesPrefix(name, hostPrefixes)) continue;
+                }
+                else
+                {
+                    if (name.StartsWith("Fufucode.Plugins.", StringComparison.OrdinalIgnoreCase) && !keep.Contains(name)) continue;
+                    if (!keep.Contains(name) && MatchesPrefix(name, hostPrefixes)) continue;
+                }
+
+                var dest = Path.Combine(destinationDir, rel);
+                var parent = Path.GetDirectoryName(dest);
+                if (!string.IsNullOrEmpty(parent))
+                    Directory.CreateDirectory(parent);
+                File.Copy(file, dest, true);
+            }
+        }
+    }
+}
+'@ -ErrorAction Stop
+}
+
+$hostPrefixes = @($hostPatterns | ForEach-Object { $_.TrimEnd('*') })
+
 function Test-MatchesAnyPattern {
     param([string]$Name, [string[]]$Patterns)
     foreach ($pattern in $Patterns) {
@@ -37,48 +126,12 @@ function Copy-LeanPluginPayload {
         [Parameter(Mandatory = $true)][hashtable]$Entry,
         [Parameter(Mandatory = $true)][string]$BuildOutputDir,
         [Parameter(Mandatory = $true)][string]$DestinationDir,
-        [string[]]$HostPatterns,
-        [bool]$StripAllPdbs,
-        [string]$AppVersion
+        [bool]$StripAllPdbs
     )
 
-    if (Test-Path -LiteralPath $DestinationDir) {
-        Remove-Item -LiteralPath $DestinationDir -Recurse -Force
-    }
-    New-Item -ItemType Directory -Force -Path $DestinationDir | Out-Null
-
     $entryDll = [string]$Entry.Dll
-    $entryBase = [IO.Path]::GetFileNameWithoutExtension($entryDll)
-    $keepNames = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-    [void]$keepNames.Add($entryDll)
-    [void]$keepNames.Add("$entryBase.pdb")
-    [void]$keepNames.Add("$entryBase.deps.json")
-    foreach ($k in @($Entry.Keep)) {
-        if (![string]::IsNullOrWhiteSpace($k)) { [void]$keepNames.Add([string]$k) }
-    }
-
-    foreach ($file in Get-ChildItem -LiteralPath $BuildOutputDir -Recurse -File) {
-        $rel = [IO.Path]::GetRelativePath($BuildOutputDir, $file.FullName)
-        if ($rel -match '^(runtimes|ref|refint)([\\/]|$)') { continue }
-
-        $name = $file.Name
-        if ($name.EndsWith('.pdb', [StringComparison]::OrdinalIgnoreCase)) {
-            if ($StripAllPdbs) { continue }
-            if ($name -notlike 'Fufucode.*') { continue }
-            if ($name -like 'Fufucode.Plugins.*' -and !$keepNames.Contains($name)) { continue }
-            if (Test-MatchesAnyPattern -Name $name -Patterns $HostPatterns) { continue }
-        } else {
-            if ($name -like 'Fufucode.Plugins.*' -and !$keepNames.Contains($name)) { continue }
-            if (!$keepNames.Contains($name) -and (Test-MatchesAnyPattern -Name $name -Patterns $HostPatterns)) { continue }
-        }
-
-        $dest = Join-Path $DestinationDir $rel
-        $destParent = Split-Path -Parent $dest
-        if (!(Test-Path -LiteralPath $destParent -PathType Container)) {
-            New-Item -ItemType Directory -Force -Path $destParent | Out-Null
-        }
-        Copy-Item -LiteralPath $file.FullName -Destination $dest -Force
-    }
+    $keepArray = @($Entry.Keep | ForEach-Object { [string]$_ })
+    [Fufucode.PluginPayloadCopier]::CopyLean($BuildOutputDir, $DestinationDir, $entryDll, $keepArray, $hostPrefixes, $StripAllPdbs)
 
     $manifestDest = Join-Path $DestinationDir 'manifest.json'
     if (!(Test-Path -LiteralPath $manifestDest -PathType Leaf)) {
@@ -117,12 +170,12 @@ if ($standardEntries.Count -gt 0) {
             $buildArgs += @('-p:EnableSourceLink=false', '-p:EmbedUntrackedSources=false')
         }
 
-        Write-Host "Building $($standardEntries.Count) plugins in parallel via Plugins.Build.proj ($Configuration)..."
+        Write-Host "Building $($standardEntries.Count) plugins in parallel via Plugins.Build.csproj ($Configuration)..."
         & dotnet @buildArgs
         if ($LASTEXITCODE -ne 0) { throw 'Plugins parallel build failed.' }
 
         if (!(Test-Path -LiteralPath $mapFile -PathType Leaf)) {
-            throw "Plugins.Build.proj 未生成输出映射：$mapFile"
+            throw "Plugins.Build.csproj 未生成输出映射：$mapFile"
         }
         $outputByDll = @{}
         foreach ($line in Get-Content -LiteralPath $mapFile) {
@@ -141,13 +194,11 @@ if ($standardEntries.Count -gt 0) {
             if (![string]::IsNullOrWhiteSpace($AppStageDir)) {
                 $targetDir = Join-Path $AppStageDir $entry.StageSubdir
                 $stripPdbs = $StripAllPdbs -or ($BundledOnly -and $entry.Id -eq 'performance.monitor')
-                Copy-LeanPluginPayload -Entry $entry -BuildOutputDir $buildDir -DestinationDir $targetDir `
-                    -HostPatterns $hostPatterns -StripAllPdbs:$stripPdbs -AppVersion $AppVersion
+                Copy-LeanPluginPayload -Entry $entry -BuildOutputDir $buildDir -DestinationDir $targetDir -StripAllPdbs:$stripPdbs
             }
             if (![string]::IsNullOrWhiteSpace($DistRoot)) {
                 $distTarget = Join-Path $DistRoot $entry.Id
-                Copy-LeanPluginPayload -Entry $entry -BuildOutputDir $buildDir -DestinationDir $distTarget `
-                    -HostPatterns $hostPatterns -StripAllPdbs:$StripAllPdbs -AppVersion $AppVersion
+                Copy-LeanPluginPayload -Entry $entry -BuildOutputDir $buildDir -DestinationDir $distTarget -StripAllPdbs:$StripAllPdbs
                 if ($CreateZips) {
                     $pluginZip = Join-Path $DistRoot "$($entry.Id)-1.0.0.zip"
                     Compress-Archive -Path (Join-Path $distTarget '*') -DestinationPath $pluginZip -Force
