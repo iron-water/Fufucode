@@ -97,6 +97,13 @@ internal sealed class FuiPicker
         Filter(selected);
     }
 
+    internal void SetQuery(string query)
+    {
+        _query.Replace(TerminalText.SingleLine(query));
+        _filteredQuery = null;
+        Filter();
+    }
+
     public void Edit(ConsoleKeyInfo key, int pageSize)
     {
         long step = key.Key switch

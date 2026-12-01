@@ -167,7 +167,9 @@ internal sealed partial class TuiController
                         PreserveOrder: true,
                         Footer: result.Footer ?? (done.Id is "resume" or "resume-all"
                             ? "Enter / Ctrl+Enter 切换会话 · 输入关键词按标题/项目/ID过滤 · /resume all 含空/归档"
-                            : null),
+                            : done.Id == "move"
+                                ? "Enter 移入项目或目录 · 输入路径自动联想子目录 · Tab 进入目录 · 新目录自动建项"
+                                : null),
                         Kind: result.PanelKind,
                         EmptyMessage: result.Message));
                 if (done.Id is "resume" or "resume-all" && regularChoices.Count > 1 &&
@@ -240,7 +242,17 @@ internal sealed partial class TuiController
         ClosePicker(); _composer.Clear(); _attachments.Clear(); _lines.Clear(); _indices.Clear(); _deltas.Clear();
         _lineSources.Clear(); _toolOverrides.Clear();
         ResetAgentActivity();
-        if (_drafts.Remove(next.Id, out var saved)) { _composer.ImportDraft(saved.Draft); _attachments.AddRange(saved.Files); }
+        var sameProject = SamePath(prior.Project, next.Project);
+        if (_drafts.Remove(next.Id, out var saved))
+        {
+            _composer.ImportDraft(saved.Draft);
+            foreach (var att in saved.Files)
+            {
+                // 跨项目移动同一会话时保留外部/图片附件，剔除指向旧项目的相对路径文件附件。
+                if (sameProject || att.Source != FileAttachmentSource.Project)
+                    _attachments.Add(att);
+            }
+        }
         else if (next is IFuiSessionSyncSession sync && sync.LoadPersistedDraft() is { Length: > 0 } persistedDraft)
             _composer.Replace(persistedDraft, persistedDraft.Length);
         _files = null; _lines.AddRange(next.History);
@@ -304,7 +316,7 @@ internal sealed partial class TuiController
         var browsing = command.Picker && argument.Length == 0 && command.Id != "fork";
         if (browsing || _release is null || _job is not null || _busy || _send is not null || _stop is not null || _reply is not null)
             return false;
-        if (command.Id is not ("new" or "resume" or "tree" or "fork" or "rename" or "export" or "model" or "thinking" or "compact"))
+        if (command.Id is not ("new" or "resume" or "tree" or "fork" or "move" or "rename" or "export" or "model" or "thinking" or "compact"))
             return false;
         _deferred = (command, argument);
         _status = "等待切换完成";
@@ -320,7 +332,7 @@ internal sealed partial class TuiController
         if (c.Kind == CommandKind.Session && _active is not IFuiWorkbenchSession) { Error("当前会话未提供此操作。"); return false; }
         if (c.Id == "steer" && !_busy) { Error("仅能向运行中的回合插话。"); return false; }
         var browsing = c.Picker && argument.Length == 0 && c.Id != "fork";
-        if (!browsing && c.Id is ("new" or "resume" or "tree" or "fork" or "rename" or "export" or "model" or "thinking" or "compact"))
+        if (!browsing && c.Id is ("new" or "resume" or "tree" or "fork" or "move" or "rename" or "export" or "model" or "thinking" or "compact"))
         {
             Observe(ref _release, () => { });
             if (_busy || _send is not null || _stop is not null || _reply is not null || _release is not null)

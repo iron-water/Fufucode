@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Fufucode.Core;
 using Fufucode.Core.Backend;
@@ -256,6 +257,132 @@ internal static class WorkbenchSessionTests
             var nextLaunch = await Open();
             Check(nextLaunch.Model == "vendor/multi-model" && nextLaunch.ThinkingLevel == "medium",
                 "next FUI open (including reused empty session) starts on persisted default model and default tier");
+
+            // --- /move: existing session (with history + .assets) -> existing sectioned project & new folder auto-project ---
+            var sectionedDir = root.CreateSubdirectory("sectioned-proj").FullName;
+            var brandNewDir = root.CreateSubdirectory("brand-new-folder").FullName;
+            var sectionedProj = metadata.GetOrCreateProject(sectionedDir);
+            var scratchDir = SessionOrganizationBridge.ScratchWorkspacePath(layout);
+            Directory.CreateDirectory(scratchDir);
+            _ = metadata.GetOrCreateProject(scratchDir);
+
+            // Seed App's 3-tier organization: Section "核心研发" -> Project "核心引擎" (sectionedProj).
+            var sectionId = "sec-core";
+            var seededOrg = new SessionOrganizationSnapshot
+            {
+                Sections = [new(sectionId, "核心研发")],
+                Projects = new Dictionary<string, SessionProjectOptionsRecord>(StringComparer.Ordinal)
+                {
+                    [sectionedProj.Id] = new("核心引擎", sectionedDir, sectionId)
+                },
+                Sessions = new Dictionary<string, SessionPlacementRecord>(StringComparer.Ordinal)
+                {
+                    // Stale loose section placement to verify /move cleanly clears old placement.
+                    [planBranch.Id] = new(null, sectionId)
+                }
+            };
+            metadata.SetPreference(SessionOrganizationBridge.OrganizationKey, JsonSerializer.Serialize(seededOrg));
+
+            // Attach a real externalized .assets image onto planBranch before moving.
+            var origBranchFile = metadata.GetSession(planBranch.Id).FilePath!;
+            var origAssetsDir = origBranchFile + ".assets";
+            Directory.CreateDirectory(origAssetsDir);
+            var origAssetPath = Path.Combine(origAssetsDir, "TESTASSET01.png");
+            File.WriteAllBytes(origAssetPath, [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+            var branchJson = JsonNode.Parse(File.ReadAllText(origBranchFile))!.AsObject();
+            var firstMsg = branchJson["messages"]!.AsArray()[0]!.AsObject();
+            firstMsg["Images"] = new JsonArray(new JsonObject
+            {
+                ["Base64Data"] = "",
+                ["MimeType"] = "image/png",
+                ["FilePath"] = origAssetPath
+            });
+            File.WriteAllText(origBranchFile, branchJson.ToJsonString());
+
+            // 1) /move picker reflects App's 3-tier hierarchy (分区 -> 项目) and hides ScratchWorkspace.
+            var moveChoices = await planBranch.ChoicesAsync("move", ct);
+            Check(moveChoices.Any(c => FuiChoiceGroups.IsGroup(c) && c.Label.Contains("分区 · 核心研发", StringComparison.Ordinal)),
+                "/move picker groups projects under App sections");
+            Check(moveChoices.Any(c => c.Value == "project:" + sectionedProj.Id &&
+                                       c.Label.Contains("核心引擎", StringComparison.Ordinal) &&
+                                       (c.Detail?.Contains("分区：核心研发", StringComparison.Ordinal) ?? false)),
+                "/move picker uses App custom project display name and section");
+            Check(moveChoices.All(c => !(c.Detail?.Contains(scratchDir, StringComparison.OrdinalIgnoreCase) ?? false)),
+                "/move picker excludes App ScratchWorkspace");
+
+            // 2) Turn lock held by another client refuses move without touching disk.
+            var origFumoDir = Path.GetDirectoryName(origBranchFile)!;
+            Check(SessionTurnLock.TryAcquire(origFumoDir, planBranch.Id, "app", out var foreignLock, out _),
+                "foreign turn lock acquired for negative test");
+            try
+            {
+                await Reject<InvalidOperationException>(() => planBranch.ExecuteAsync("move", "project:" + sectionedProj.Id, ct));
+                Check(File.Exists(origBranchFile) && File.Exists(origAssetPath),
+                    "refused move while locked leaves source file and assets untouched");
+            }
+            finally { foreignLock?.Dispose(); }
+
+            // 3) Direct move to nonexistent folder fails safely without creating directories.
+            var missingDir = Path.Combine(root.FullName, "does-not-exist-dir");
+            await Reject<DirectoryNotFoundException>(() => planBranch.ExecuteAsync("move", missingDir, ct));
+            Check(!Directory.Exists(missingDir), "direct /move to missing path does not create directory silently");
+
+            // 4) Move existing session (with history + .assets) to existing sectioned project.
+            var moveToSectioned = await planBranch.ExecuteAsync("move", "project:" + sectionedProj.Id, ct);
+            var movedSession = (FumoTuiSession)moveToSectioned.Replacement!;
+            active.Add(movedSession);
+            Check(moveToSectioned.Notice!.Contains("核心引擎", StringComparison.Ordinal) &&
+                  moveToSectioned.Notice.Contains("分区：核心研发", StringComparison.Ordinal) &&
+                  moveToSectioned.Notice.Contains("1 张图片资产", StringComparison.Ordinal),
+                "move notice reports project name, section, and relocated image assets");
+            Check(movedSession.Id == planBranch.Id &&
+                  string.Equals(movedSession.Project, sectionedDir, StringComparison.OrdinalIgnoreCase) &&
+                  movedSession.History.Any(l => l.Text.Contains("first", StringComparison.Ordinal)),
+                "moved session keeps same ID and full transcript under new project");
+            var movedRow = metadata.GetSession(planBranch.Id);
+            Check(movedRow.ProjectId == sectionedProj.Id &&
+                  !File.Exists(origBranchFile) && !Directory.Exists(origAssetsDir) &&
+                  File.Exists(movedRow.FilePath!) && File.Exists(Path.Combine(movedRow.FilePath! + ".assets", "TESTASSET01.png")),
+                "session JSON and .assets relocated cleanly to target project");
+            var movedJsonText = File.ReadAllText(movedRow.FilePath!);
+            Check(movedJsonText.Contains(sectionedProj.Id, StringComparison.Ordinal) &&
+                  !movedJsonText.Contains(origBranchFile, StringComparison.OrdinalIgnoreCase),
+                "relocated session JSON rewrote image asset FilePath to target .assets directory");
+            var orgAfterFirstMove = SessionOrganizationBridge.Load(metadata);
+            Check(orgAfterFirstMove.Sessions.TryGetValue(planBranch.Id, out var firstPlacement) &&
+                  firstPlacement.ProjectId == sectionedProj.Id && firstPlacement.SectionId is null,
+                "3-tier organization placement updated to target project (inheriting project's section in App)");
+            await planBranch.DisposeAsync();
+            active.Remove(planBranch);
+
+            // 5) Move SAME session into a brand-new folder -> auto-creates a Project + adoption marker + ProjectOrder!
+            Check(metadata.TryGetProject(brandNewDir) is null, "brand-new folder has no project yet");
+            var moveToNewFolder = await movedSession.ExecuteAsync("move", brandNewDir, ct);
+            var autoProjectSession = (FumoTuiSession)moveToNewFolder.Replacement!;
+            active.Add(autoProjectSession);
+            Check(moveToNewFolder.Notice!.Contains("已自动新建项目", StringComparison.Ordinal) &&
+                  moveToNewFolder.Notice.Contains("brand-new-folder", StringComparison.Ordinal),
+                "moving into unregistered folder reports auto-created project");
+            var createdProj = metadata.TryGetProject(brandNewDir);
+            Check(createdProj is not null &&
+                  autoProjectSession.Id == planBranch.Id &&
+                  string.Equals(autoProjectSession.Project, brandNewDir, StringComparison.OrdinalIgnoreCase) &&
+                  File.Exists(SessionAdoption.MarkerPath(layout, createdProj.Id)),
+                "moving into new folder auto-registers project, writes adoption marker, and switches session cwd");
+            var orderedProjects = SessionOrganizationBridge.OrderProjects(metadata, metadata.ListProjects());
+            Check(orderedProjects[0].Id == createdProj!.Id,
+                "auto-created project is promoted to the top of App ProjectOrder");
+            var orgAfterAuto = SessionOrganizationBridge.Load(metadata);
+            Check(orgAfterAuto.Sessions.TryGetValue(planBranch.Id, out var autoPlacement) &&
+                  autoPlacement.ProjectId == createdProj.Id && autoPlacement.SectionId is null,
+                "3-tier organization synced to auto-created project");
+            var finalRow = metadata.GetSession(planBranch.Id);
+            Check(finalRow.ProjectId == createdProj.Id &&
+                  File.Exists(Path.Combine(finalRow.FilePath! + ".assets", "TESTASSET01.png")),
+                "second move into auto-created project preserves relocated .assets cleanly");
+            await Reject<InvalidOperationException>(() => autoProjectSession.ExecuteAsync("move", brandNewDir, ct));
+            await movedSession.DisposeAsync();
+            active.Remove(movedSession);
         }
         finally
         {

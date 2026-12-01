@@ -18,6 +18,7 @@ internal static class FuiCommands
         new("resume", "恢复项目会话", "会话", CommandKind.Session, "[ID]", Picker: true),
         new("tree", "会话分支树", "会话", CommandKind.Session, "[ID]", Picker: true),
         new("fork", "从历史消息分叉", "会话", CommandKind.Session, "[节点]", Picker: true),
+        new("move", "移动会话到项目或文件夹", "会话", CommandKind.Session, "[项目或路径]", Picker: true),
         new("rename", "重命名当前会话", "会话", CommandKind.Session, "<名称>", NeedsText: true),
         new("title-model", "设置会话命名模型", "会话", Argument: "[模型 ID|default]", Picker: true),
         new("compact", "压缩会话上下文", "会话", CommandKind.Session, "[force]"),
@@ -62,6 +63,7 @@ internal static class FuiCommands
     {
         ["paste"] = "paste-image",
         ["clear"] = "new",
+        ["mv"] = "move",
         ["effort"] = "thinking",
         ["hotkeys"] = "keys",
         ["exit"] = "quit",

@@ -3,6 +3,7 @@ namespace Fufucode.Fui;
 internal sealed partial class TuiController
 {
     private string _browseFilter = "";
+    private IReadOnlyList<FuiChoice>? _moveBaseChoices;
     private void Commands() => OpenPicker("commands", "命令", FuiCommands.All.Select(FuiCommands.Choice).ToArray());
 
     private void OpenPicker(string id, string title, IReadOnlyList<FuiChoice> choices, string query = "",
@@ -11,13 +12,16 @@ internal sealed partial class TuiController
         if (id is "attach" or "preview" or "diff") { query = _browseFilter; _browseFilter = ""; }
         CloseCompletion();
         _pickerAction = id;
+        _moveBaseChoices = id == "move" ? choices : null;
         _picker = new(title, choices, query, currentTreeSession: id == "tree" ? _active.Id : null, options);
+        if (id == "move" && !string.IsNullOrWhiteSpace(query)) RefreshMovePickerChoices();
         Dirty = true;
     }
 
     private void ClosePicker()
     {
         _picker = null; _pickerAction = null; _browseFilter = ""; _mentionStart = -1;
+        _moveBaseChoices = null;
         _outlineGeneration = -1;
         _pendingLargePasteToken = null;
         CloseCompletion();
@@ -58,11 +62,28 @@ internal sealed partial class TuiController
                 RefreshOutline(force: true);
                 return true;
             }
+            if (_pickerAction == "move" && key.Key == ConsoleKey.Tab && key.Modifiers == 0)
+            {
+                if (_picker.Current is { } current && FuiMoveDirectorySource.TryExtractDrillPath(current) is { Length: > 0 } dir)
+                {
+                    var sep = Path.DirectorySeparatorChar;
+                    var nextQuery = dir.EndsWith(sep) ? dir : dir + sep;
+                    _picker.SetQuery(nextQuery);
+                    RefreshMovePickerChoices();
+                }
+                return true;
+            }
             if (key.Key == ConsoleKey.Enter && (key.Modifiers == 0 || key.Modifiers == ConsoleModifiers.Control))
             {
                 AcceptPickerCurrent();
             }
-            else _picker.Edit(key, Math.Max(1, pageSize));
+            else
+            {
+                var beforeQuery = _pickerAction == "move" ? _picker.View.Query : null;
+                _picker.Edit(key, Math.Max(1, pageSize));
+                if (_pickerAction == "move" && _picker.View.Query != beforeQuery)
+                    RefreshMovePickerChoices();
+            }
             return true;
         }
         if (_job is { } job)
@@ -273,17 +294,38 @@ internal sealed partial class TuiController
         }
     }
 
+    private void RefreshMovePickerChoices()
+    {
+        if (_picker is null || _pickerAction != "move" || _moveBaseChoices is null) return;
+        var dynamicChoices = FuiMoveDirectorySource.BuildDynamicChoices(
+            _picker.View.Query, _active.Project, _moveBaseChoices);
+        _picker.ReplaceChoices(dynamicChoices);
+        Dirty = true;
+    }
+
     private bool AcceptPickerCurrent()
     {
-        if (_picker?.Current is not { } choice) return false;
+        if (_picker is null) return false;
         var id = _pickerAction!;
+        var current = _picker.Current;
+        if (current is null)
+        {
+            if (id == "move" && !string.IsNullOrWhiteSpace(_picker.View.Query))
+            {
+                var typedPath = _picker.View.Query.Trim();
+                ClosePicker();
+                Accept(id, new FuiChoice(typedPath, typedPath), typedPath);
+                return true;
+            }
+            return false;
+        }
         var mention = _mentionStart;
         var pasteToken = _pendingLargePasteToken;
         var query = id == "settings" ? _picker.View.Query : "";
         ClosePicker();
         if (id == "attach") _mentionStart = mention;
         if (id == "large-paste") _pendingLargePasteToken = pasteToken;
-        Accept(id, choice, query);
+        Accept(id, current, query);
         return true;
     }
 }

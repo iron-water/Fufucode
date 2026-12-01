@@ -14,7 +14,12 @@ internal sealed record FuiActionResult(string? Notice = null, ITuiSession? Repla
 
 internal static class FuiChoiceGroups
 {
+    private const string Prefix = "__group__:";
+
+    internal static FuiChoice Header(string label) => new(Prefix + label, label);
+
     internal static bool IsGroup(FuiChoice choice) =>
+        choice.Value.StartsWith(Prefix, StringComparison.Ordinal) ||
         FuiAgentActivityRoster.IsGroupChoice(choice) ||
         FuiContextWorkbench.IsGroupChoice(choice) ||
         FuiRuntimeCatalog.IsGroupChoice(choice);

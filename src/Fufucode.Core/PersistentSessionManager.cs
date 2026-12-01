@@ -7,7 +7,7 @@ using Fufucode.Core.Plugins;
 namespace Fufucode.Core;
 
 /// <summary>Creates and reopens Pi sessions under the application's private data root.</summary>
-public sealed class PersistentSessionManager
+public sealed partial class PersistentSessionManager
 {
     private readonly string _nodePath;
     private readonly string _cliPath;
@@ -1065,6 +1065,7 @@ public sealed class PersistentSession : IAsyncDisposable
     private bool _recordedActive;
     private bool _disposed;
     private bool _transferred;
+    private bool _relocated;
 
     internal PersistentSession(SessionRecord session, ProjectRecord project, ISessionCoordinator coordinator,
         SessionHistory history, DesktopMetadataStore metadata, SessionLease lease, string sessionFile,
@@ -1119,6 +1120,17 @@ public sealed class PersistentSession : IAsyncDisposable
         _lease.Dispose();
     }
 
+    /// <summary>标记会话文件与索引已迁移至新项目：旧实例释放时不再回写旧路径或活跃位。</summary>
+    internal void MarkRelocated()
+    {
+        lock (_metadataLock)
+        {
+            _relocated = true;
+            _fileRecorded = true;
+        }
+        Coordinator.SnapshotChanged -= OnSnapshot;
+    }
+
     public async Task RenameAsync(string name, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
@@ -1161,7 +1173,7 @@ public sealed class PersistentSession : IAsyncDisposable
     {
         lock (_metadataLock)
         {
-            if (_fileRecorded || !File.Exists(_sessionFile)) return;
+            if (_relocated || _fileRecorded || !File.Exists(_sessionFile)) return;
             _metadata.UpdateSessionFile(Session.Id, _sessionFile);
             Session = Session with { FilePath = _sessionFile };
             _fileRecorded = true;

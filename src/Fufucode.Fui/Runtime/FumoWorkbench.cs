@@ -21,6 +21,7 @@ internal sealed partial class FumoTuiSession
                 "resume-all" => SessionChoices(includeMissing: true, allProjects: true),
                 "tree" => SessionChoices(includeMissing: true, allProjects: false),
                 "fork" => await ForkChoicesAsync(ct),
+                "move" => MoveTargetChoices(),
                 "skills" => BuildRuntimeCatalog().SkillChoices(),
                 "capabilities" => BuildRuntimeCatalog().CapabilityChoices(),
                 "model" => (await ModelsAsync(ct))
@@ -123,6 +124,8 @@ internal sealed partial class FumoTuiSession
                         await childModes.SetExecutionModeAsync(mode, ct);
                     });
                     return new(Replacement: child);
+                case "move":
+                    return await ExecuteMoveAsync(argument, ct);
                 case "rename":
                     var name = Required(argument, "名称");
                     await _session.RenameAsync(name, ct);
@@ -253,16 +256,173 @@ internal sealed partial class FumoTuiSession
         }
     }
 
+    private IReadOnlyList<FuiChoice> MoveTargetChoices()
+    {
+        var metadata = _project.Manager.Metadata;
+        var layout = _project.Manager.Layout;
+        var org = SessionOrganizationBridge.Load(metadata);
+        var archivedProjects = ProjectArchive.LoadSet(metadata);
+        var allProjects = SessionOrganizationBridge.OrderProjects(metadata, metadata.ListProjects())
+            .Where(p => !SessionOrganizationBridge.IsScratchWorkspace(layout, p.Path) && Directory.Exists(p.Path))
+            .ToArray();
+
+        // 按桌面端三级制统计各项目下的已成立会话数（遵循 SessionPlacement 展示归属）。
+        var sessionCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var record in metadata.ListAllSessions())
+        {
+            var effectiveProjectId = org.Sessions.TryGetValue(record.Id, out var placement)
+                ? placement.ProjectId
+                : record.ProjectId;
+            if (string.IsNullOrWhiteSpace(effectiveProjectId)) continue;
+            if (SessionArchive.IsArchived(metadata, record, archivedProjects)) continue;
+            if (!SessionPresence.IsEstablished(metadata, record)) continue;
+            sessionCounts[effectiveProjectId] = sessionCounts.GetValueOrDefault(effectiveProjectId) + 1;
+        }
+
+        var choices = new List<FuiChoice>(allProjects.Length + org.Sections.Count + 4);
+        var placedIds = new HashSet<string>(StringComparer.Ordinal);
+
+        void AppendProject(ProjectRecord project, ProjectDisplayInfo info, bool archived)
+        {
+            placedIds.Add(project.Id);
+            var isCurrent = string.Equals(project.Id, _session.Project.Id, StringComparison.Ordinal);
+            var count = sessionCounts.GetValueOrDefault(project.Id);
+            var label = info.Name + (isCurrent ? "  (当前项目)" : archived ? "  (已归档)" : "");
+            var detail = string.Join(" · ", new[]
+            {
+                info.SectionName is { Length: > 0 } s ? $"分区：{s}" : "未分区",
+                $"{count} 个会话",
+                archived ? "移入后自动取消归档" : null,
+                project.Path
+            }.Where(v => !string.IsNullOrWhiteSpace(v)));
+            var search = string.Join(" ", new[]
+            {
+                info.Name, info.SectionName, project.Path, info.Folder, project.Id
+            }.Where(v => !string.IsNullOrWhiteSpace(v)));
+            choices.Add(new FuiChoice("project:" + project.Id, label, detail, SearchText: search));
+        }
+
+        // 一级：分区 → 二级：项目（与桌面端 Overview 三级树一致）。
+        foreach (var section in org.Sections)
+        {
+            var inSection = allProjects
+                .Where(p => !archivedProjects.Contains(p.Id))
+                .Select(p => (Project: p, Info: SessionOrganizationBridge.DescribeProject(org, p)))
+                .Where(x => string.Equals(x.Info.SectionId, section.Id, StringComparison.Ordinal))
+                .ToArray();
+            if (inSection.Length == 0) continue;
+            choices.Add(FuiChoiceGroups.Header($"分区 · {section.Name} ({inSection.Length})"));
+            foreach (var item in inSection) AppendProject(item.Project, item.Info, archived: false);
+        }
+
+        // 未归入分区的活跃项目。
+        var unsectioned = allProjects
+            .Where(p => !archivedProjects.Contains(p.Id) && !placedIds.Contains(p.Id))
+            .Select(p => (Project: p, Info: SessionOrganizationBridge.DescribeProject(org, p)))
+            .ToArray();
+        if (unsectioned.Length > 0)
+        {
+            choices.Add(FuiChoiceGroups.Header($"项目 · 未分区 ({unsectioned.Length})"));
+            foreach (var item in unsectioned) AppendProject(item.Project, item.Info, archived: false);
+        }
+
+        // 已归档项目（移入会自动恢复为活跃项目）。
+        var archivedList = allProjects
+            .Where(p => archivedProjects.Contains(p.Id) && !placedIds.Contains(p.Id))
+            .Select(p => (Project: p, Info: SessionOrganizationBridge.DescribeProject(org, p)))
+            .ToArray();
+        if (archivedList.Length > 0)
+        {
+            choices.Add(FuiChoiceGroups.Header($"已归档项目 ({archivedList.Length})"));
+            foreach (var item in archivedList) AppendProject(item.Project, item.Info, archived: true);
+        }
+
+        return choices;
+    }
+
+    private async Task<FuiActionResult> ExecuteMoveAsync(string argument, CancellationToken ct)
+    {
+        var raw = Required(argument, "目标项目或目录路径");
+        string? targetProjectId = null;
+        string? targetPath = null;
+        var createDirectory = false;
+
+        if (raw.StartsWith("project:", StringComparison.Ordinal))
+        {
+            targetProjectId = raw["project:".Length..].Trim();
+        }
+        else if (raw.StartsWith("mkdir:", StringComparison.Ordinal))
+        {
+            targetPath = raw["mkdir:".Length..].Trim();
+            createDirectory = true;
+        }
+        else if (raw.StartsWith("path:", StringComparison.Ordinal))
+        {
+            targetPath = raw["path:".Length..].Trim();
+        }
+        else if (FuiMoveDirectorySource.LooksLikePath(raw))
+        {
+            targetPath = raw;
+        }
+        else
+        {
+            // 非路径形态优先按已有项目显示名/目录名匹配，未命中则按相对目录路径解析（新目录自动建项）。
+            var metadata = _project.Manager.Metadata;
+            var layout = _project.Manager.Layout;
+            var org = SessionOrganizationBridge.Load(metadata);
+            var matches = metadata.ListProjects()
+                .Where(p => !SessionOrganizationBridge.IsScratchWorkspace(layout, p.Path) && Directory.Exists(p.Path))
+                .Where(p =>
+                {
+                    var info = SessionOrganizationBridge.DescribeProject(org, p);
+                    var baseName = Path.GetFileName(p.Path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+                    return string.Equals(info.Name, raw, StringComparison.OrdinalIgnoreCase) ||
+                           string.Equals(baseName, raw, StringComparison.OrdinalIgnoreCase) ||
+                           string.Equals(p.Id, raw, StringComparison.Ordinal);
+                })
+                .ToArray();
+            if (matches.Length == 1) targetProjectId = matches[0].Id;
+            else if (matches.Length > 1)
+                throw new InvalidOperationException($"项目名“{raw}”匹配多个项目，请输入完整路径或运行 /move 打开选择器。");
+            else targetPath = raw;
+        }
+
+        SessionMoveResult moved;
+        try
+        {
+            moved = await _project.Manager.MoveSessionAsync(
+                _session, targetProjectId, targetPath, createDirectory, ct);
+        }
+        catch (ProjectTrustDecisionRequiredException trustError)
+        {
+            throw new InvalidOperationException($"目标项目尚未确认信任，请先以该项目启动或信任：{trustError.Status.ProjectPath}", trustError);
+        }
+
+        _project.Plugins.InitializeInstalledPlugins(moved.TargetProject.Path, seedDefaults: false);
+        var hadMessages = CheckPersistedHistory(_project.Manager.Layout, moved.Session.Session);
+        var replacement = await AttachAsync(_project, moved.Session, isNew: false, hadMessages, ct);
+
+        var location = moved.TargetSectionName is { Length: > 0 } sec
+            ? $"项目「{moved.TargetProjectName}」（分区：{sec}）"
+            : $"项目「{moved.TargetProjectName}」";
+        var prefix = moved.CreatedProject
+            ? $"已自动新建项目「{moved.TargetProjectName}」并移入当前会话"
+            : $"已将当前会话移动到{location}";
+        var assets = moved.RelocatedAssets > 0 ? $" · 已迁移 {moved.RelocatedAssets} 张图片资产" : "";
+        return new FuiActionResult($"{prefix} · {moved.TargetProject.Path}{assets}", Replacement: replacement);
+    }
+
     private IReadOnlyList<FuiChoice> SessionChoices(bool includeMissing, bool allProjects = false)
     {
         var metadata = _project.Manager.Metadata;
+        var org = SessionOrganizationBridge.Load(metadata);
         var projects = metadata.ListProjects().ToDictionary(p => p.Id, StringComparer.Ordinal);
         var archivedProjects = ProjectArchive.LoadSet(metadata);
         var source = allProjects
             ? metadata.ListAllSessions()
             : metadata.ListSessions(_session.Project.Id);
 
-        var items = new List<(SessionRecord Record, ProjectRecord? Proj, SessionPresentation Pres, bool SameProject,
+        var items = new List<(SessionRecord Record, ProjectRecord? Proj, ProjectDisplayInfo? ProjInfo, SessionPresentation Pres, bool SameProject,
             bool Exists, bool Readable, int Count, string? Preview, bool OtherBusy)>();
 
         foreach (var record in source)
@@ -271,6 +431,7 @@ internal sealed partial class FumoTuiSession
             var sameProject = string.Equals(record.ProjectId, _session.Project.Id, StringComparison.Ordinal);
             projects.TryGetValue(record.ProjectId, out var proj);
             if (allProjects && proj is not null && !Directory.Exists(proj.Path)) continue;
+            var projInfo = proj is null ? null : SessionOrganizationBridge.DescribeProject(org, proj);
 
             var pres = SessionPresentation.Load(metadata, record.Id);
             var isArchived = pres.Archived || archivedProjects.Contains(record.ProjectId);
@@ -287,7 +448,7 @@ internal sealed partial class FumoTuiSession
 
             var fumoDir = Path.Combine(_project.Manager.Layout.ProjectSessionsDirectory(record.ProjectId), "fumo");
             var otherBusy = record.Id != Id && SessionTurnLock.IsBusy(fumoDir, record.Id, out _);
-            items.Add((record, proj, pres, sameProject, exists, readable, count, preview, otherBusy));
+            items.Add((record, proj, projInfo, pres, sameProject, exists, readable, count, preview, otherBusy));
         }
 
         // Order: current project first -> pinned first -> most recently opened first.
@@ -307,10 +468,12 @@ internal sealed partial class FumoTuiSession
             var baseTitle = !string.IsNullOrWhiteSpace(record.Name)
                 ? record.Name!
                 : item.Preview ?? (item.Exists && item.Readable && item.Count == 0 ? $"空会话 · {shortId}" : $"未命名 · {shortId}");
-            var projName = item.Proj is null ? null : Path.GetFileName(item.Proj.Path.TrimEnd('\\', '/'));
-            if (string.IsNullOrWhiteSpace(projName)) projName = item.Proj?.Path;
+            var projName = item.ProjInfo?.Name;
+            var projTag = item.ProjInfo is { SectionName.Length: > 0 } pi
+                ? $"{pi.SectionName}/{pi.Name}"
+                : projName;
             var pinPrefix = item.Pres.Pinned ? "★ " : "";
-            var label = pinPrefix + baseTitle + (!item.SameProject && projName is { Length: > 0 } ? $"  [{projName}]" : "");
+            var label = pinPrefix + baseTitle + (!item.SameProject && projTag is { Length: > 0 } ? $"  [{projTag}]" : "");
 
             var state = record.Id == Id
                 ? (_workerPending ? "当前 · 运行中" : "当前")
@@ -321,14 +484,14 @@ internal sealed partial class FumoTuiSession
             var detail = string.Join(" · ", new[]
             {
                 state,
-                !item.SameProject ? projName : null,
+                !item.SameProject ? projTag : null,
                 record.LastOpened.ToLocalTime().ToString("g"),
                 shortId,
                 item.Proj?.Path
             }.Where(value => !string.IsNullOrWhiteSpace(value)));
             var search = string.Join(" ", new[]
             {
-                record.Name, item.Preview, projName, item.Proj?.Path, record.Id
+                record.Name, item.Preview, projName, item.ProjInfo?.SectionName, item.Proj?.Path, record.Id
             }.Where(value => !string.IsNullOrWhiteSpace(value)));
             choices.Add(new FuiChoice(record.Id, label, detail, record.ParentSessionId, SearchText: search));
         }

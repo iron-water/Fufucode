@@ -30,6 +30,7 @@ internal static class FeedbackWaveTests
         TimelinePreviewPagingScrollAndEscapeRestore();
         ToolCardGroupingAndDetailedBoxLayout();
         FumoHeaderOnlyOncePerTurn();
+        MoveCommandAliasAndDirectorySuggestions();
     }
 
     private static void EffortTiersAndAliases()
@@ -1014,6 +1015,49 @@ internal static class FeedbackWaveTests
         var compact = layout.Arrange(view with { CompactCards = false }, 96, 50);
         var compactHeaderCount = compact.Rows.Count(r => r.Text.StartsWith("FUMO › ", StringComparison.Ordinal));
         Eq(2, compactHeaderCount, "compact mode FUMO › label also appears only once per turn");
+    }
+
+    private static void MoveCommandAliasAndDirectorySuggestions()
+    {
+        Eq("move", FuiCommands.Get("move")?.Id, "/move command is registered");
+        Eq("move", FuiCommands.Get("mv")?.Id, "/mv aliases /move");
+
+        var baseDir = Environment.GetEnvironmentVariable("FUFUCODE_TEST_ROOT") ?? Path.GetTempPath();
+        var root = Directory.CreateDirectory(Path.Combine(baseDir, "fui-move-dir-" + Guid.NewGuid().ToString("N")));
+        try
+        {
+            var cur = root.CreateSubdirectory("cur-proj").FullName;
+            var siblingRegistered = root.CreateSubdirectory("alpha-registered").FullName;
+            var siblingFresh = root.CreateSubdirectory("beta-fresh").FullName;
+            var nested = Directory.CreateDirectory(Path.Combine(siblingFresh, "inner-sub")).FullName;
+
+            var baseChoices = new FuiChoice[]
+            {
+                FuiChoiceGroups.Header("分区 · 研发"),
+                new("project:p1", "Alpha项目", $"分区：研发 · 2 个会话 · {siblingRegistered}", SearchText: $"Alpha项目 研发 {siblingRegistered}")
+            };
+
+            // Typing "../" lists sibling folders and distinguishes registered projects from fresh folders.
+            var siblings = FuiMoveDirectorySource.BuildDynamicChoices("../", cur, baseChoices);
+            Require(siblings.Any(c => c.Value == "project:p1" && c.Label.Contains("alpha-registered/", StringComparison.Ordinal)),
+                "directory suggestions recognize existing registered project");
+            Require(siblings.Any(c => c.Value == "path:" + siblingFresh && c.Label.Contains("beta-fresh/", StringComparison.Ordinal)),
+                "directory suggestions expose unregistered sibling folder as path target");
+
+            // Typing exact unregistered folder path offers auto-create project + lists its child folders.
+            var freshList = FuiMoveDirectorySource.BuildDynamicChoices(siblingFresh, cur, baseChoices);
+            Require(freshList.Any(c => c.Value == "path:" + siblingFresh && c.Label.Contains("新建项目并移入", StringComparison.Ordinal)),
+                "exact unregistered folder offers 新建项目并移入");
+            Require(freshList.Any(c => c.Value == "path:" + nested && c.Label.Contains("inner-sub/", StringComparison.Ordinal)),
+                "exact folder query lists nested subdirectories for Tab drill-down");
+
+            // Typing nonexistent folder whose parent exists offers explicit mkdir confirmation entry.
+            var newFolder = Path.Combine(root.FullName, "gamma-new");
+            var missingList = FuiMoveDirectorySource.BuildDynamicChoices(newFolder, cur, baseChoices);
+            Require(missingList.Any(c => c.Value == "mkdir:" + newFolder && c.Label.Contains("创建目录并新建项目", StringComparison.Ordinal)),
+                "missing folder with existing parent offers explicit mkdir + auto-project choice");
+        }
+        finally { root.Delete(true); }
     }
 
     private static void Type(TuiController ui, string text)
