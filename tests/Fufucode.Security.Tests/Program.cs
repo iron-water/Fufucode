@@ -61,6 +61,25 @@ try
     Check(SecurityPolicyEvaluator.EvaluateCommand("\"rm\" -rf .", commands).Action == SecurityAction.Deny, "quoted command cannot bypass deny");
     Check(SecurityPolicyEvaluator.EvaluateCommand("/bin/rm -rf .", commands).Action == SecurityAction.Deny, "absolute executable cannot bypass deny");
     Check(SecurityPolicyEvaluator.EvaluateCommand("echo ok && banned.exe", new SecuritySettings { BlockedPrograms = ["banned"] }).Action == SecurityAction.Deny, "blocked program in compound command");
+    {
+        // An outside start directory joins the command approval as one Ask; a grant removes only the directory part.
+        var outside = Path.Combine(root, "outside-repo"); Directory.CreateDirectory(outside);
+        var grants = new CommandDirectoryGrants();
+        var scoped = new SecurityPolicyEvaluator(store, workspace) { CommandDirectories = grants };
+        var outsideCall = Call("run_command", new { command = "git status", cwd = outside });
+        var asked = scoped.Evaluate(outsideCall);
+        Check(asked.Action == SecurityAction.Ask && asked.Category == "shell" &&
+            string.Equals(asked.DirectoryApproval?.Directory, outside, StringComparison.OrdinalIgnoreCase) &&
+            asked.DirectoryApproval?.Command == "git status", "outside start directory and command share one approval");
+        Check(evaluator.Evaluate(outsideCall).Action == SecurityAction.Deny, "no grant table refuses outside start directories");
+        Check(scoped.Evaluate(Call("run_command", new { command = "git status", cwd = "." })).DirectoryApproval is null,
+            "workspace start directory needs no directory approval");
+        grants.Grant(outside);
+        Check(scoped.Evaluate(outsideCall) is { Action: SecurityAction.Ask, DirectoryApproval: null }, "grant keeps the command check");
+        second.Update(s => s with { CommandRules = [new("git status", SecurityAction.Deny)] });
+        Check(scoped.Evaluate(outsideCall).Action == SecurityAction.Deny, "explicit command deny wins over a directory grant");
+        second.Update(s => s with { CommandRules = [] });
+    }
     var audit = new SecurityAuditStore(data); var fake = new FakeDispatcher();
     var guard = new SecurityToolDispatcher(fake, evaluator, audit);
     var ask = Call("plugin_tool", new { query = "hello" });

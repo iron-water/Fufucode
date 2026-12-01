@@ -758,10 +758,16 @@ internal static class PureCSharpContractTests
                 "{\"command\":\"" + cwdCommand + "\",\"cwd\":\"sub\",\"timeout_seconds\":5" + cwdShell + "}"));
             checks.Check(cwdResult.Success && cwdResult.Content.Contains("sub"),
                 "run_command 支持 cwd 并在指定目录执行");
-            var badCwd = await dispatcher.DispatchAsync(new PureToolCall("cli2", "run_command",
-                "{\"command\":\"" + cwdCommand + "\",\"cwd\":\"../outside\"}"));
-            checks.Check(!badCwd.Success && badCwd.Content.Contains("超出工作区"),
-                "run_command 的 cwd 仍受工作区沙箱约束");
+            // 未接安全链的调度器没有授权表：工作区外的已有目录同样不启动。
+            var outsideCwd = Directory.CreateDirectory(tempDir + "-outside").FullName;
+            try
+            {
+                var badCwd = await dispatcher.DispatchAsync(new PureToolCall("cli2", "run_command",
+                    "{\"command\":\"" + cwdCommand + "\",\"cwd\":" + JsonSerializer.Serialize(outsideCwd) + cwdShell + "}"));
+                checks.Check(!badCwd.Success && badCwd.Content.Contains("工作区外"),
+                    "run_command 的工作区外 cwd 未经授权不启动");
+            }
+            finally { Directory.Delete(outsideCwd, recursive: true); }
 
             // ════════════════ MCP：stdio 客户端 + 网关工具 ════════════════
             var mcpHome = Path.Combine(tempDir, "mcp-home");

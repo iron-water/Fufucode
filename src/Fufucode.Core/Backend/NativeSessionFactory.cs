@@ -47,7 +47,12 @@ public static class NativeSessionFactory
         // 内置工具始终绑定当前会话的工作区；插件工具按组合根提供的实时注册表路由。
         var securityPolicy = new Security.SecurityPolicyStore(settings.DataRoot);
         var securityEvaluator = new Security.SecurityPolicyEvaluator(securityPolicy,
-            Path.GetFullPath(workspaceRoot ?? Environment.CurrentDirectory)) { ManagedWorkspaceRoot = managedWorkspaceRoot };
+            Path.GetFullPath(workspaceRoot ?? Environment.CurrentDirectory))
+        {
+            ManagedWorkspaceRoot = managedWorkspaceRoot,
+            // 受管工作树会话不接受工作区外的命令起始目录授权。
+            CommandDirectories = managedWorkspaceRoot is null ? new Security.CommandDirectoryGrants() : null
+        };
         var securityAudit = new Security.SecurityAuditStore(settings.DataRoot);
         var builtin = new ProductionToolDispatcher(workspaceRoot)
         {

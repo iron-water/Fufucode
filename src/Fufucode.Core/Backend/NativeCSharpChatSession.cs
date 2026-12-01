@@ -68,7 +68,8 @@ public sealed class NativeCSharpChatSession : IChatSession, IQueuedChatSession, 
     public event Action? PromptHandled;
 
     // ── 会话内工具审批（复用扩展 UI 请求通道，无外部审批桥） ──
-    private readonly Dictionary<string, TaskCompletionSource<bool>> _pendingApprovals = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, TaskCompletionSource<(bool Approved, bool ForSession)>> _pendingApprovals =
+        new(StringComparer.Ordinal);
     private readonly List<ExtensionUiRequest> _pendingUi = [];
 
     public IReadOnlyList<ExtensionUiRequest> PendingExtensionUiRequests
@@ -86,7 +87,7 @@ public sealed class NativeCSharpChatSession : IChatSession, IQueuedChatSession, 
     public Task RespondToExtensionUiAsync(ExtensionUiRequest request, PiExtensionUiResponse response,
         CancellationToken cancellationToken = default)
     {
-        TaskCompletionSource<bool>? waiter;
+        TaskCompletionSource<(bool Approved, bool ForSession)>? waiter;
         lock (_gate) _pendingApprovals.TryGetValue(request.Id, out waiter);
         if (waiter is null) throw new InvalidOperationException("审批请求已失效。");
 
@@ -96,13 +97,16 @@ public sealed class NativeCSharpChatSession : IChatSession, IQueuedChatSession, 
             PiExtensionUiResponseKind.Value => true,
             _ => false
         };
-        waiter.TrySetResult(approved);
+        // 只有工作区外起始目录的确认会把它用作本会话授权；其它确认收到该值仍只批准这一次。
+        var forSession = response.Kind == PiExtensionUiResponseKind.Value &&
+                         response.Value == Security.CommandDirectoryApproval.SessionResponse;
+        waiter.TrySetResult((approved, forSession));
         return Task.CompletedTask;
     }
 
     /// <summary>
     /// 工具执行前审批：manual 询问所有变更工具；auto 仅询问 Shell；
-    /// full 不弹确认；安全中心显式拒绝在调用此审批门之前处理。
+    /// full 不弹确认（工作区外起始目录也只批准这一次）；安全中心显式拒绝在调用此审批门之前处理。
     /// </summary>
     private async Task<bool> RequestApprovalAsync(PureToolCall call, CancellationToken cancellationToken)
     {
@@ -111,26 +115,42 @@ public sealed class NativeCSharpChatSession : IChatSession, IQueuedChatSession, 
         if (mode == "full") return true;
         if (!securityRequired && mode == "auto" && !string.Equals(call.Name, "run_command", StringComparison.Ordinal)) return true;
 
+        var directory = Security.SecurityToolDispatcher.PendingDirectoryApproval;
         Action<ExtensionUiRequest>? notify;
         ExtensionUiRequest request;
-        TaskCompletionSource<bool> waiter;
+        TaskCompletionSource<(bool Approved, bool ForSession)> waiter;
         lock (_gate)
         {
             notify = ExtensionUiRequestReceived;
             if (notify is null) return !securityRequired;
 
             var id = Guid.NewGuid().ToString("N");
-            var payload = JsonSerializer.SerializeToElement(new
-            {
-                securityRequired,
-                title = securityRequired ? "安全中心确认" : "工具执行确认",
-                message = $"是否允许执行工具 {call.Name}？\n{Security.SecurityContentScanner.Redact(call.ArgumentsJson)}",
-                toolName = call.Name,
-                arguments = Security.SecurityContentScanner.Redact(call.ArgumentsJson)
-            });
+            var arguments = Security.SecurityContentScanner.Redact(call.ArgumentsJson);
+            var payload = directory is null
+                ? JsonSerializer.SerializeToElement(new
+                {
+                    securityRequired,
+                    title = securityRequired ? "安全中心确认" : "工具执行确认",
+                    message = $"是否允许执行工具 {call.Name}？\n{arguments}",
+                    toolName = call.Name,
+                    arguments
+                })
+                : JsonSerializer.SerializeToElement(new
+                {
+                    securityRequired,
+                    title = "在工作区外启动命令",
+                    message = DirectoryApprovalMessage(directory),
+                    toolName = call.Name,
+                    arguments,
+                    directory = directory.Directory,
+                    shell = directory.Shell,
+                    command = Security.SecurityContentScanner.Redact(directory.Command),
+                    // 应答值 "session"：批准这次调用，并允许本会话之后在该目录树内启动命令。
+                    allowSession = true
+                });
             request = new ExtensionUiRequest(Guid.NewGuid(), id, "confirm", payload,
                 DateTimeOffset.UtcNow, ApprovalTimeout);
-            waiter = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            waiter = new TaskCompletionSource<(bool Approved, bool ForSession)>(TaskCreationOptions.RunContinuationsAsynchronously);
             _pendingApprovals[id] = waiter;
             _pendingUi.Add(request);
         }
@@ -140,7 +160,9 @@ public sealed class NativeCSharpChatSession : IChatSession, IQueuedChatSession, 
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
         try
         {
-            return await waiter.Task.WaitAsync(linked.Token).ConfigureAwait(false);
+            var answer = await waiter.Task.WaitAsync(linked.Token).ConfigureAwait(false);
+            if (answer is { Approved: true, ForSession: true }) directory?.RequestSessionGrant();
+            return answer.Approved;
         }
         catch (OperationCanceledException)
         {
@@ -159,6 +181,17 @@ public sealed class NativeCSharpChatSession : IChatSession, IQueuedChatSession, 
             pendingSteer?.TrySetResult(true);
             ExtensionUiRequestClosed?.Invoke(request);
         }
+    }
+
+    /// <summary>首行是实际目录（链接解析后），其后是 shell 与原始命令（已脱敏）。</summary>
+    private static string DirectoryApprovalMessage(Security.CommandDirectoryApproval directory)
+    {
+        var message = new StringBuilder().Append("工作区外目录：").Append(directory.Directory);
+        if (!string.Equals(directory.RequestedDirectory, directory.Directory,
+                OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+            message.Append("\n请求路径：").Append(directory.RequestedDirectory);
+        return message.Append("\nShell：").Append(directory.Shell)
+            .Append("\n命令：").Append(Security.SecurityContentScanner.Redact(directory.Command)).ToString();
     }
 
     public Task SetExecutionModeAsync(string mode, CancellationToken cancellationToken = default)

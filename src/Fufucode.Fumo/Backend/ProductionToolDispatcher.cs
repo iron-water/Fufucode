@@ -1483,10 +1483,10 @@ public sealed class ProductionToolDispatcher : IPureToolDispatcher
         if (doc.RootElement.TryGetProperty("cwd", out var cwdElem) && cwdElem.ValueKind == JsonValueKind.String &&
             cwdElem.GetString() is { Length: > 0 } relativeCwd)
         {
-            var resolved = ResolveSafePath(relativeCwd, out var cwdError);
+            // 工作区外的起始目录须已授权到本会话或由审批绑定到这次调用；此处是启动前的最后复核。
+            var resolved = Security.CommandDirectoryGrants.AuthorizeStart(SecurityEvaluator?.CommandDirectories, call,
+                _workspaceRoot, relativeCwd, out var cwdError);
             if (resolved is null) return new PureToolResult(call.Id, false, cwdError);
-            if (!Directory.Exists(resolved))
-                return new PureToolResult(call.Id, false, $"工作目录不存在：'{relativeCwd}'。");
             workingDirectory = resolved;
         }
 
@@ -1968,13 +1968,13 @@ public sealed class ProductionToolDispatcher : IPureToolDispatcher
             }
             """),
         new("run_command",
-            "工作区内执行构建、测试等 shell 命令，返回退出码和输出头尾。超时终止进程树。读写优先用文件工具。",
+            "执行构建、测试等 shell 命令，返回退出码和输出头尾。超时终止进程树。读写优先用文件工具。",
             """
             {
                 "type": "object",
                 "properties": {
                     "command": { "type": "string" },
-                    "cwd": { "type": "string", "description": "相对工作区" },
+                    "cwd": { "type": "string", "description": "起始目录，相对路径按工作区解析；工作区外的目录需用户授权" },
                     "shell": { "type": "string", "enum": ["pwsh", "powershell", "cmd", "git-bash", "sh", "bash"], "description": "省略时用系统提示中的默认 shell；只在需要其他语法时指定" },
                     "timeout_seconds": { "type": "integer", "description": "1–3600，省略时用设置中的默认值" }
                 },

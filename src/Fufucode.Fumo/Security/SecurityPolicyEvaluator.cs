@@ -2,15 +2,22 @@ using System.Net;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Fufucode.Core.Backend;
+using Fufucode.Core.Shell;
 
 namespace Fufucode.Core.Security;
 
-public sealed record SecurityDecision(SecurityAction Action, string Category, string Summary);
+public sealed record SecurityDecision(SecurityAction Action, string Category, string Summary)
+{
+    /// <summary>这次确认同时要授权的工作区外命令起始目录；与命令确认合并为一次审批。</summary>
+    public CommandDirectoryApproval? DirectoryApproval { get; init; }
+}
 
 public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string workspaceRoot)
 {
     public SecurityPolicyStore Store => store;
     public string? ManagedWorkspaceRoot { get; init; }
+    /// <summary>本会话授权过的命令起始目录。为 null 时工作区外的起始目录一律拒绝（受管工作树、子代理工作树）。</summary>
+    public CommandDirectoryGrants? CommandDirectories { get; init; }
     public Func<string, bool>? IsExternalTool { get; set; }
     public Func<string, bool>? IsApplicationTool { get; set; }
     public SecurityDecision Evaluate(PureToolCall call)
@@ -20,6 +27,48 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
         { return new(SecurityAction.Deny, "policy", "安全策略或工具参数无效，已拒绝执行。"); }
     }
     private SecurityDecision Evaluate(PureToolCall call, SecuritySettings s)
+    {
+        // The start directory replaced a hard workspace wall, so it applies even with the security center off.
+        var directory = call.Name == "run_command" ? EvaluateCommandDirectory(call.ArgumentsJson, s) : null;
+        if (directory?.Action == SecurityAction.Deny) return directory;
+        var decision = EvaluateTool(call, s);
+        if (directory is null || decision.Action == SecurityAction.Deny) return decision;
+        return decision.Action == SecurityAction.Ask ? decision with { DirectoryApproval = directory.DirectoryApproval } : directory;
+    }
+    /// <summary>
+    /// run_command 显式 cwd：命中禁止规则或离开受管工作树时拒绝；工作区外且未授权到本会话时要求确认。
+    /// 批准只表示允许在那里启动命令，不限制进程启动后的读写。返回 null 表示没有起始目录约束。
+    /// </summary>
+    private SecurityDecision? EvaluateCommandDirectory(string argumentsJson, SecuritySettings s)
+    {
+        using var doc = JsonDocument.Parse(argumentsJson);
+        var args = doc.RootElement;
+        if (args.ValueKind != JsonValueKind.Object || !args.TryGetProperty("cwd", out var cwd) ||
+            cwd.ValueKind != JsonValueKind.String || cwd.GetString() is not { Length: > 0 } requested) return null;
+        CommandDirectory directory;
+        try { directory = CommandDirectoryGrants.Resolve(workspaceRoot, requested); }
+        catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException or NotSupportedException)
+        { return new(SecurityAction.Deny, "directory", "命令起始目录无法解析。"); }
+        if (!directory.InWorkspace && ManagedWorkspaceRoot is not null)
+            return new(SecurityAction.Deny, "directory", "受管工作树会话只能在工作树内启动命令。");
+        var path = FileAction(directory.Requested, "read", s);
+        if (path == SecurityAction.Deny) return new(SecurityAction.Deny, "directory", "命令起始目录命中禁止规则。");
+        SecurityDecision? rule = path == SecurityAction.Ask ? new(SecurityAction.Ask, "directory", "命令起始目录命中确认规则。") : null;
+        // A missing directory is reported by the dispatcher; its pre-launch recheck still rejects unapproved targets.
+        if (directory.InWorkspace || !Directory.Exists(directory.Requested)) return rule;
+        if (CommandDirectories is not { } grants) return new(SecurityAction.Deny, "directory", "此会话只能在工作区内启动命令。");
+        if (grants.Covers(directory.Target)) return rule;
+        var command = args.TryGetProperty("command", out var c) && c.ValueKind == JsonValueKind.String ? c.GetString()! : "";
+        return new(SecurityAction.Ask, "directory", "命令起始目录在工作区外，需要用户授权。")
+        { DirectoryApproval = new(directory.Requested, directory.Target, ShellName(args), command) };
+    }
+    private static string ShellName(JsonElement args)
+    {
+        var requested = args.TryGetProperty("shell", out var shell) && shell.ValueKind == JsonValueKind.String &&
+            shell.GetString() is { Length: > 0 } id ? id : null;
+        return CommandShells.Resolve(requested ?? FumoRuntimeSettings.Current.Shell, out _)?.Kind.DisplayName ?? requested ?? "默认 shell";
+    }
+    private SecurityDecision EvaluateTool(PureToolCall call, SecuritySettings s)
     {
         if (!s.Enabled && ManagedWorkspaceRoot is null) return new(SecurityAction.Allow, "policy", "安全中心已关闭。");
         using var doc = JsonDocument.Parse(call.ArgumentsJson);

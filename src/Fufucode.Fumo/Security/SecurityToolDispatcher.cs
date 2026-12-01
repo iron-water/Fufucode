@@ -8,8 +8,11 @@ public sealed class SecurityToolDispatcher : IPureToolDispatcher
 {
     private static readonly AsyncLocal<Authorization?> AuthorizationSlot = new();
     private static readonly AsyncLocal<bool> RequiredSlot = new();
+    private static readonly AsyncLocal<CommandDirectoryApproval?> DirectorySlot = new();
     private sealed record Authorization(string Name, string Arguments, string Policy);
     public static bool SecurityApprovalRequired => RequiredSlot.Value;
+    /// <summary>当前审批还要授权的工作区外命令起始目录；审批入口据此展示目录、shell 与命令。</summary>
+    public static CommandDirectoryApproval? PendingDirectoryApproval => DirectorySlot.Value;
     public IPureToolDispatcher Inner { get; }
     public SecurityPolicyEvaluator Evaluator { get; }
     private readonly SecurityAuditStore _audit;
@@ -36,7 +39,9 @@ public sealed class SecurityToolDispatcher : IPureToolDispatcher
             if (approvalGate is not null)
             {
                 var priorRequired = RequiredSlot.Value;
+                var priorDirectory = DirectorySlot.Value;
                 RequiredSlot.Value = decision.Action == SecurityAction.Ask;
+                DirectorySlot.Value = decision.DirectoryApproval;
                 try
                 {
                     using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -47,7 +52,7 @@ public sealed class SecurityToolDispatcher : IPureToolDispatcher
                     if (!approved)
                         return Reject(call, new(SecurityAction.Deny, "approval", "人工确认被拒绝、超时或取消。"));
                 }
-                finally { RequiredSlot.Value = priorRequired; }
+                finally { RequiredSlot.Value = priorRequired; DirectorySlot.Value = priorDirectory; }
             }
         }
         ct.ThrowIfCancellationRequested();
@@ -58,6 +63,7 @@ public sealed class SecurityToolDispatcher : IPureToolDispatcher
             if (snapshot != Snapshot()) return Reject(call, new(SecurityAction.Deny, "policy", "审批期间安全策略已变更，请重试。"));
         }
         catch (SecurityPolicyException) { return Reject(call, new(SecurityAction.Deny, "policy", "安全策略不可读。")); }
+        using var directory = decision.DirectoryApproval is { } approval ? ApproveDirectory(call, approval) : null;
         var previous = AuthorizationSlot.Value;
         AuthorizationSlot.Value = new(call.Name, call.ArgumentsJson, snapshot);
         try { return await DispatchAsync(call, ct).ConfigureAwait(false); }
@@ -104,6 +110,17 @@ public sealed class SecurityToolDispatcher : IPureToolDispatcher
         }
         if (decision is not null) _audit.Record(decision.Category, decision.Action, decision.Summary, settings);
         return result with { Content = content };
+    }
+    /// <summary>
+    /// Binds a directory approval to this call and the target the user saw; the dispatcher rechecks it before launch.
+    /// A session grant is recorded only after every recheck passed, and covers later calls in that directory tree.
+    /// </summary>
+    private IDisposable ApproveDirectory(PureToolCall call, CommandDirectoryApproval approval)
+    {
+        // The evaluator only asks for a directory when it has a grant table.
+        var grants = Evaluator.CommandDirectories!;
+        if (approval.SessionGrantRequested) grants.Grant(approval.Directory);
+        return grants.ApproveOnce(call, approval.Directory);
     }
     private string Snapshot() => JsonSerializer.Serialize(Evaluator.Store.Current, SecurityPolicyStore.Json);
     private PureToolResult Reject(PureToolCall call, SecurityDecision decision)
