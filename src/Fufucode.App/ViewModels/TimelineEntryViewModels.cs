@@ -433,7 +433,8 @@ public sealed class AssistantMessageViewModel : TimelineEntryViewModel
 
         _finalAnswerStarted = true;
         foreach (var group in _groups) group.CollapseOnTurnSettled();
-        foreach (var thinking in Blocks.OfType<ThinkingBlockViewModel>()) thinking.IsLive = false;
+        foreach (var tool in Blocks.OfType<ToolCallBlockViewModel>()) tool.CollapseOnTurnSettled();
+        foreach (var thinking in Blocks.OfType<ThinkingBlockViewModel>()) thinking.CollapseOnTurnSettled();
 
         RefreshReferences();
 
@@ -588,8 +589,8 @@ public sealed class AssistantMessageViewModel : TimelineEntryViewModel
     }
 
     /// <summary>
-    /// 回合结束：定阶段、记耗时、收起未手动展开的工具组与思考块，
-    /// 并把最后一个文本块标记为最终总结（上方过程内容弱化但不删除）。
+    /// 回合结束：定阶段、记耗时、收起全部工具组、工具明细与思考块，
+    /// 并把最后一个文本块标记为最终总结（上方过程内容保留但不占据正文）。
     /// </summary>
     /// <summary>
     /// 从普通文本段提取链接与文件路径。
@@ -654,7 +655,8 @@ public sealed class AssistantMessageViewModel : TimelineEntryViewModel
         if (elapsed > TimeSpan.Zero) DurationMs = (long)elapsed.TotalMilliseconds;
 
         foreach (var group in _groups) group.CollapseOnTurnSettled();
-        foreach (var thinking in Blocks.OfType<ThinkingBlockViewModel>()) thinking.IsLive = false;
+        foreach (var tool in Blocks.OfType<ToolCallBlockViewModel>()) tool.CollapseOnTurnSettled();
+        foreach (var thinking in Blocks.OfType<ThinkingBlockViewModel>()) thinking.CollapseOnTurnSettled();
 
         RefreshReferences();
 

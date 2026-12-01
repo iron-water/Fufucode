@@ -41,8 +41,8 @@ public static class TimelineHistorySelfTest
             Check(turn.IsComplete && !turn.IsStreaming && turn.Phase == expected,
                 $"空闲会话恢复末回合为终态（{outcome?.ToString() ?? "unknown"}）");
             var thinking = turn.Blocks.OfType<ThinkingBlockViewModel>().Single();
-            Check(!thinking.IsLive && thinking.CanToggle && thinking.Text == "fixture reasoning",
-                "已恢复思考块停止生成且可折叠");
+            Check(!thinking.IsLive && thinking.IsCollapsed && thinking.CanToggle && thinking.Text == "fixture reasoning",
+                "已恢复思考块停止生成且自动收起");
             Check(turn.DurationMs is null, "不把回放耗时当成任务耗时");
             Check(session.Sent.Count == 0, "恢复历史没有发起新模型请求");
         }
@@ -88,6 +88,33 @@ public static class TimelineHistorySelfTest
                 "回到最新后重新裁到窗口上限");
         }
 
+        var interjection = new ScriptedChatSession { Activity = SessionActivity.Running };
+        using (var timeline = new TimelineViewModel(interjection, SynchronousRefreshScheduler.Instance, new RecordingClipboardService()))
+        {
+            var assistantId = "interjection-assistant";
+            interjection.Raise(new SessionEvent.MessageStarted(assistantId, MessageRole.Assistant, "fixture-model", 3));
+            interjection.Raise(new SessionEvent.MessageFinished(assistantId, new ChatMessage(assistantId, MessageRole.Assistant,
+                "fixture-model",
+                [
+                    new ThinkingBlock("thinking before interjection"),
+                    new ToolCallBlock("interjection-tool", "read_file", "{}", ToolCallStatus.Completed, null, "ok", false),
+                    new TextBlock("intermediate output"),
+                ], null, true), null));
+            var assistant = timeline.Entries.OfType<AssistantMessageViewModel>().Single();
+            var interjectionGroup = assistant.DisplayBlocks.OfType<ToolGroupViewModel>().Single();
+            interjectionGroup.IsExpanded = true;
+            assistant.Blocks.OfType<ToolCallBlockViewModel>().Single().IsExpanded = true;
+
+            var userId = "interjection-user";
+            interjection.Raise(new SessionEvent.MessageStarted(userId, MessageRole.User, null, 1));
+            interjection.Raise(new SessionEvent.MessageFinished(userId,
+                new ChatMessage(userId, MessageRole.User, null, [new TextBlock("插话")], null, true), null));
+            var thinking = assistant.Blocks.OfType<ThinkingBlockViewModel>().Single();
+            Check(assistant.IsComplete && thinking.IsCollapsed && !interjectionGroup.IsExpanded &&
+                  assistant.Blocks.OfType<ToolCallBlockViewModel>().Single().IsCollapsed,
+                "插话到达时前一回合同步收起思考与工具");
+        }
+
         var jump = new ScriptedChatSession { Activity = SessionActivity.Idle };
         using (var timeline = new TimelineViewModel(jump, SynchronousRefreshScheduler.Instance, new RecordingClipboardService()))
         {
@@ -128,8 +155,34 @@ public static class TimelineHistorySelfTest
         Check(group.VisibleTools.Count == 0, "折叠工具组不实例化子卡片");
         group.IsExpanded = true;
         Check(group.VisibleTools.Count == 1, "展开工具组时投影子卡片");
-        group.IsExpanded = false;
-        Check(group.VisibleTools.Count == 0, "收起工具组时释放子卡片");
+        group.CollapseOnTurnSettled();
+        Check(!group.IsExpanded && group.VisibleTools.Count == 0, "回合结束强制收起工具组");
+        var tool = group.Tools.Single();
+        tool.IsExpanded = true;
+        tool.CollapseOnTurnSettled();
+        Check(!tool.IsExpanded, "回合结束强制收起工具明细");
+
+        var liveThinking = new ThinkingBlockViewModel { Text = "streaming reasoning" };
+        Check(liveThinking.IsLive && liveThinking.IsExpanded, "流式思考默认在思考框内展开");
+        liveThinking.ToggleExpandedCommand.Execute(null);
+        liveThinking.CollapseOnTurnSettled();
+        Check(!liveThinking.IsLive && liveThinking.IsCollapsed, "回合结束强制收起思考块");
+
+        var settledTurn = new AssistantMessageViewModel(new RecordingClipboardService()) { Id = "settled" };
+        settledTurn.MergeMessage(new ChatMessage("settled-message", MessageRole.Assistant, "fixture-model",
+        [
+            new ThinkingBlock("settled reasoning"),
+            new ToolCallBlock("settled-tool", "read_file", "{}", ToolCallStatus.Completed, null, "ok", false),
+            new TextBlock("settled answer"),
+        ], null, true));
+        var settledGroup = settledTurn.DisplayBlocks.OfType<ToolGroupViewModel>().Single();
+        settledGroup.IsExpanded = true;
+        settledTurn.Blocks.OfType<ToolCallBlockViewModel>().Single().IsExpanded = true;
+        settledTurn.FinalizeTurn(SessionOutcome.Completed, TimeSpan.FromMilliseconds(10));
+        Check(settledTurn.Blocks.OfType<ThinkingBlockViewModel>().Single().IsCollapsed &&
+              !settledGroup.IsExpanded &&
+              settledTurn.Blocks.OfType<ToolCallBlockViewModel>().Single().IsCollapsed,
+            "回合结束同时收起思考、工具组和工具明细");
 
         var output = new ToolOutputView
         {

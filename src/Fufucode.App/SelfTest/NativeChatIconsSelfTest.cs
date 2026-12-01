@@ -133,6 +133,10 @@ internal static class NativeChatIconsSelfTest
             var thinkingPanel = page.GetVisualDescendants().OfType<Border>().First(b => b.Classes.Contains("thinkingBlock"));
             var brainIcon = thinkingPanel.GetVisualDescendants().OfType<PathIcon>().First();
             AssertIconColor(brainIcon, emphasis, "思考过程大脑图标");
+            var thinkingText = thinkingPanel.GetVisualDescendants().OfType<Avalonia.Controls.TextBlock>()
+                .FirstOrDefault(text => text.Text?.Contains("正在思考颜色体系", StringComparison.Ordinal) == true);
+            Check(thinkingText is { IsEffectivelyVisible: true } && thinkingText.FontSize <= 12,
+                "思考过程在思考框内以流式小字显示");
 
             var toolCard = page.GetVisualDescendants().OfType<Border>().First(b => b.Classes.Contains("toolGroupCard") && !b.Classes.Contains("thinkingBlock"));
             var wrenchIcon = toolCard.GetVisualDescendants().OfType<PathIcon>().First();

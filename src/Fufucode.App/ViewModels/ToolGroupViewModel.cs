@@ -89,7 +89,7 @@ public sealed partial class ToolGroupViewModel : ObservableObject
 
     public bool HasHint => IsActive && !string.IsNullOrEmpty(LatestHint);
 
-    /// <summary>是否展开明细。用户手动展开后置 <see cref="IsUserPinned"/>，回合结束不再自动收起。</summary>
+    /// <summary>是否展开明细。回合结束时统一收起，用户可再次打开查看。</summary>
     public bool IsExpanded
     {
         get => _isExpanded;
@@ -243,9 +243,10 @@ public sealed partial class ToolGroupViewModel : ObservableObject
         Recompute();
     }
 
-    /// <summary>回合结束：收起用户未手动展开的组。</summary>
+    /// <summary>回合结束：统一收起工具组，避免过程内容继续占用正文空间。</summary>
     public void CollapseOnTurnSettled()
     {
-        if (!IsUserPinned) IsExpanded = false;
+        IsUserPinned = false;
+        IsExpanded = false;
     }
 }

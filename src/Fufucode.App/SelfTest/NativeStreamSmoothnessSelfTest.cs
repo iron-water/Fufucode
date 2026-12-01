@@ -63,6 +63,7 @@ internal static class NativeStreamSmoothnessSelfTest
             var tailMembers = new HashSet<Visual>();
             string? tailId = null;
             var started = System.Diagnostics.Stopwatch.GetTimestamp();
+            AssistantMessageViewModel? roundTurn = null;
             var settled = false;
             var finishedAt = double.MaxValue;
             var tcs = new TaskCompletionSource();
@@ -70,6 +71,11 @@ internal static class NativeStreamSmoothnessSelfTest
             void Frame(TimeSpan _)
             {
                 var t = System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                if (!settled && roundTurn is { IsComplete: true })
+                {
+                    settled = true;
+                    finishedAt = t;
+                }
                 // 尾部消息：同一条消息里已显示的控件若被移出可视树，就是一次整块重建。
                 var tailContainer = items.GetRealizedContainers().LastOrDefault() as Control;
                 var tailMessage = (tailContainer as ContentPresenter)?.Content ?? tailContainer?.DataContext;
@@ -103,7 +109,8 @@ internal static class NativeStreamSmoothnessSelfTest
                         track.Visible = visible; track.ChangedAt = t; track.Changes++;
                     }
                     // 已稳定显示的控件透明度骤降（不是入场淡入）：闪烁。
-                    if (visible && track.Opacity > .95 && opacity < .6 && t - track.ChangedAt > 200 && Describe(control) is { } dipName)
+                    if (t < finishedAt && visible && track.Opacity > .95 && opacity < .6 &&
+                        t - track.ChangedAt > 200 && Describe(control) is { } dipName)
                         dips[dipName] = dips.GetValueOrDefault(dipName) + 1;
                     track.Opacity = opacity;
                 }
@@ -136,7 +143,11 @@ internal static class NativeStreamSmoothnessSelfTest
             {
                 var busy = vm.Input.IsTurnActive;
                 if (busy) wasBusy = true;
-                if (wasBusy && !busy && !settled) { settled = true; finishedAt = System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds; }
+                if (!settled && wasBusy && !busy)
+                {
+                    settled = true;
+                    finishedAt = System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                }
             }
             vm.Input.PropertyChanged += Watch;
             top.RequestAnimationFrame(Frame);
@@ -144,22 +155,32 @@ internal static class NativeStreamSmoothnessSelfTest
             var send = page.FindControl<Button>("SendButton")!;
             var sendAt = System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds;
             send.Command!.Execute(send.CommandParameter);
+            roundTurn = vm.Timeline.Entries.OfType<AssistantMessageViewModel>().LastOrDefault();
             await tcs.Task;
             Save(window, Path.Combine(evidence, $"round{round}-settled.png"));
             vm.Input.PropertyChanged -= Watch;
 
-            // 分析
+            // 分析。回合收束时过程块按产品要求收起，会产生一次预期的内容缩短，
+            // 因此流式稳定性判据只检查 TurnSettled 之前的帧。
             var after = samples.Where(s => s.Time >= sendAt).ToList();
+            var streaming = after.Where(s => s.Time < finishedAt).ToList();
+            const double toolStatusReflowTolerance = 8;
             var composerJumps = after.Zip(after.Skip(1), (a, b) => (a, b))
                 .Where(p => Math.Abs(p.b.ComposerHeight - p.a.ComposerHeight) > 10 || Math.Abs(p.b.ComposerTop - p.a.ComposerTop) > 10).ToList();
-            var extentShrinks = after.Zip(after.Skip(1), (a, b) => (a, b))
-                .Where(p => p.b.Extent < p.a.Extent - 4).ToList();
-            var tailShrinks = after.Zip(after.Skip(1), (a, b) => (a, b))
-                .Where(p => p.b.TailHeight < p.a.TailHeight - 4 && p.a.TailHeight > 0 && p.b.TailHeight > 0).ToList();
-            var tailJumps = after.Zip(after.Skip(1), (a, b) => (a, b))
+            // 工具从运行态进入完成态会移除一行最新路径提示，允许这段小范围重排。
+            var extentShrinks = streaming.Zip(streaming.Skip(1), (a, b) => (a, b))
+                .Where(p => p.b.Extent < p.a.Extent - toolStatusReflowTolerance).ToList();
+            var tailShrinks = streaming.Zip(streaming.Skip(1), (a, b) => (a, b))
+                .Where(p => p.b.TailHeight < p.a.TailHeight - toolStatusReflowTolerance && p.a.TailHeight > 0 && p.b.TailHeight > 0).ToList();
+            var tailJumps = streaming.Zip(streaming.Skip(1), (a, b) => (a, b))
                 .Where(p => p.b.TailHeight - p.a.TailHeight > 120).ToList();
-            var rebuilds = after.Where(s => s.TailRebuilt > 0).ToList();
+            var rebuilds = streaming.Where(s => s.TailRebuilt > 0).ToList();
             var frameGaps = after.Zip(after.Skip(1), (a, b) => b.Time - a.Time).ToList();
+            var settledTurn = roundTurn;
+            var processCollapsed = settled && settledTurn is { IsComplete: true } &&
+                settledTurn.Blocks.OfType<ThinkingBlockViewModel>().All(block => block.IsCollapsed) &&
+                settledTurn.Blocks.OfType<ToolCallBlockViewModel>().All(block => block.IsCollapsed) &&
+                settledTurn.DisplayBlocks.OfType<ToolGroupViewModel>().All(group => !group.IsExpanded);
             var longFrames = frameGaps.Count(g => g > 50);
             log.AppendLine($"== round {round}: frames {after.Count}, p50 {Percentile(frameGaps, .5):0.0}ms, p95 {Percentile(frameGaps, .95):0.0}ms, max {frameGaps.DefaultIfEmpty().Max():0.0}ms, >50ms {longFrames}");
             foreach (var (a, b) in composerJumps) log.AppendLine($"composer jump {a.Time - sendAt:0}ms: h {a.ComposerHeight:0}->{b.ComposerHeight:0} top {a.ComposerTop:0}->{b.ComposerTop:0} input {a.InputHeight:0}->{b.InputHeight:0} [{a.Sections}]->[{b.Sections}]");
@@ -175,7 +196,8 @@ internal static class NativeStreamSmoothnessSelfTest
             Check(composerJumps.Count == 0, $"round {round}: composer never jumps more than 10px in one frame ({composerJumps.Count})");
             Check(extentShrinks.Count == 0, $"round {round}: timeline content never shrinks while streaming ({extentShrinks.Count})");
             Check(tailShrinks.Count == 0, $"round {round}: streaming message never collapses ({tailShrinks.Count})");
-            Check(rebuilds.Count == 0, $"round {round}: shown text is never torn down and rebuilt ({rebuilds.Sum(s => s.TailRebuilt)})");
+            Check(rebuilds.Count == 0, $"round {round}: shown text is never torn down and rebuilt during streaming ({rebuilds.Sum(s => s.TailRebuilt)})");
+            Check(processCollapsed, $"round {round}: settled turn collapses thinking and tool details");
             Check(flashes.Count == 0, $"round {round}: no control flashes in and out within 400ms ({flashes.Values.Sum()})");
             Check(dips.Count == 0, $"round {round}: no shown control dips in opacity ({dips.Values.Sum()})");
             await Task.Delay(600);

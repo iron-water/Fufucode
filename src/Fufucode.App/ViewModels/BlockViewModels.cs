@@ -118,7 +118,7 @@ public sealed partial class ThinkingBlockViewModel : BlockViewModel
         set => SetProperty(ref _text, value);
     }
 
-    /// <summary>思考仍在生成：用于状态提示；展开与否完全由用户决定。</summary>
+    /// <summary>思考仍在生成：思考框保持展开，让增量文本能直接跟随显示。</summary>
     public bool IsLive
     {
         get => _isLive;
@@ -131,8 +131,8 @@ public sealed partial class ThinkingBlockViewModel : BlockViewModel
         }
     }
 
-    /// <summary>默认折叠；只有用户点开才展开。</summary>
-    public bool IsExpanded => _userExpanded;
+    /// <summary>生成期间自动展开，回合结束后由收束逻辑统一收起。</summary>
+    public bool IsExpanded => IsLive || _userExpanded;
 
     public bool CanToggle => true;
 
@@ -146,8 +146,21 @@ public sealed partial class ThinkingBlockViewModel : BlockViewModel
         OnPropertyChanged(nameof(IsCollapsed));
     }
 
-    /// <summary>回合结束：只停 live 标记，不改变用户当前的展开状态。</summary>
-    public void Settle() => IsLive = false;
+    /// <summary>回合结束：清除手动展开状态并收起思考内容。</summary>
+    public void CollapseOnTurnSettled()
+    {
+        var wasExpanded = IsExpanded;
+        var wasLive = IsLive;
+        _userExpanded = false;
+        IsLive = false;
+        if (!wasLive && wasExpanded && !IsExpanded)
+        {
+            OnPropertyChanged(nameof(IsExpanded));
+            OnPropertyChanged(nameof(IsCollapsed));
+        }
+    }
+
+    public void Settle() => CollapseOnTurnSettled();
 }
 
 public sealed partial class ToolCallBlockViewModel : BlockViewModel
@@ -483,4 +496,7 @@ public sealed partial class ToolCallBlockViewModel : BlockViewModel
 
     [RelayCommand]
     private void ToggleOutput() => IsOutputExpanded = !IsOutputExpanded;
+
+    /// <summary>回合结束时收起工具输出，避免过程内容继续占用正文空间。</summary>
+    public void CollapseOnTurnSettled() => IsExpanded = false;
 }
