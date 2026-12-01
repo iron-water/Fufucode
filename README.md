@@ -116,7 +116,7 @@ pwsh scripts/switch-track.ps1 -Track min     # simulate a clean clone
 pwsh scripts/switch-track.ps1 -Track auto    # back to automatic
 ```
 
-Re-run `dotnet restore` after switching. Full details: [docs/dual-track-workflow.md](docs/dual-track-workflow.md).
+Re-run `dotnet restore` after switching. Full details: [docs/archive/dual-track-workflow.md](docs/archive/dual-track-workflow.md).
 
 ### Debugging tools
 
