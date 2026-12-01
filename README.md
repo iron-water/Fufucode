@@ -1,270 +1,292 @@
+<div align="center">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/icon/icon-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="assets/icon/icon-light.svg" />
+  <img src="assets/icon/icon-128.png" alt="Fufucode" width="88" height="88" />
+</picture>
+
 # Fufucode
 
-Windows-first desktop client for AI coding agents, built in C# on [Avalonia](https://avaloniaui.net/). Default backend is **FUMO**, a pure C# agent kernel with zero external runtime dependencies. Pi, OMP, Claude Code, Codex and DeepSeek Harness are optional backend plugins.
+**Local-first AI coding & multi-agent workbench built in C# on .NET 10**
 
-Fufucode renders the session: streaming timeline, tool cards, approval gate, built-in browser, terminal, file preview and Git panel.
+Powered by **FUMO** — a pure C#, zero-dependency native agent kernel — spanning **Desktop GUI**, **Full-Screen TUI (`FUI`)**, **Local Web & Browser Extension**, and **Headless CLI**.
 
-## Layout
+[![Offline Tests](https://github.com/iron-water/Fufucode/actions/workflows/offline-tests.yml/badge.svg)](https://github.com/iron-water/Fufucode/actions/workflows/offline-tests.yml)
+[![.NET 10](https://img.shields.io/badge/.NET-10.0-512BD4?logo=dotnet&logoColor=white)](https://dotnet.microsoft.com/)
+[![Avalonia 12](https://img.shields.io/badge/Avalonia-12-8B44AC)](https://avaloniaui.net/)
+[![Platforms](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-0078D4)](#quick-start)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-| Path | Contents | Tracked? |
-|---|---|---|
-| `src/Fufucode.Core` | Sessions, persistence, trust, diffs, updates, plugin host, toolchain catalog | yes |
-| `src/Fufucode.App` | Avalonia UI shell | yes |
-| `src/Fufucode.Cli` | Headless CLI | yes |
-| [FUI](src/Fufucode.Fui/README.md) | Standalone full-screen FUMO client (`fui`); the lower-level `fufucode` CLI stays scriptable | yes |
-| `src/Fufucode.Web` | Web layer: local Fufucode workbench, Chrome/Edge extension, desktop browser implementation and `workspace.browser` plugin package | yes |
-| `src/Fufucode.AutoDev` | Built-in automated development domain and execution services | yes |
-| `src/Fufucode.Plugins.*` | Backend and feature plugins (Pi, OMP, Claude, Codex, DSH, computer, speech, cron, skins); legacy AutoDev compatibility UI | yes |
-| Backend plugin projects | Protocol adapters compiled by their owning plugins; check the project files before moving shared sources | yes |
-| `tools/` | Native launcher and CLI forwarder | yes |
-| `scripts/packaging/` | Package, installer, toolchain and runtime packaging | yes |
-| `tests/` | Executable verification suites | yes |
-| `docs/` | Local development authority, design, tasks and evidence; start at `docs/README.md` when present | locally excluded |
-| Mobile / desktop pet | Moved outside the active solution; historical paths are not build targets | no |
-| `assets/` | Product visual assets | yes |
-| `extensions/` | Historical optional extension location; active browser extension sources are under `src/Fufucode.Web/BrowserExtension` | yes |
-| `labs/` | Historical packaging experiments and logs | yes |
-| `out/` | Generated build/package output; not a source of truth | ignored |
-| `output/` | Generated screenshot output; use `out/evidence` instead | ignored |
-| `runtime/` | Local Node/Pi payload for optional backends; not shipped by default | ignored (provenance only) |
-| `reference/` | Third-party read-only references | ignored |
-| `tmp/` | Test artifacts; safe to clean | ignored |
+**English** · [简体中文](README.zh-CN.md)
 
-## Requirements
+</div>
 
-### Offline regression checks
+---
 
-Most tests are executable harnesses, not `dotnet test` projects. Run the solution's
-offline suites with `pwsh scripts/test-offline.ps1`; use `-NoBuild` only after a
-matching Debug/Release build, or `-Suite Fufucode.Security.Tests` for one suite.
-The runner records per-suite exit codes, timeouts and skipped checks under `tmp/`.
-Live model/project probes are excluded; fake child processes, temporary Git
-repositories and loopback HTTP servers still run. It does not validate native
-desktop interaction or installed-package behavior.
+## Why Fufucode
 
-### Build prerequisites
+Most AI coding tools either bundle heavy Node/Electron stacks or lock you into a single interface and provider protocol. **Fufucode** takes a different approach:
 
-- Windows 10+ (x64)
-- .NET 10 SDK to build. End users need nothing with the self-contained installer; the slim installer requires the **.NET 10 Runtime** (`Microsoft.NETCore.App 10.x`).
-- Optional: Node, Bun, Python, Git Bash, or any backend CLI. Fufucode uses what is already installed and only offers a download for what is missing.
+- **Zero-Runtime Native Kernel (`FUMO`)** — [`src/Fufucode.Fumo`](src/Fufucode.Fumo) is a standalone pure-C# agent engine that depends **only on the .NET 10 BCL**. No mandatory Node.js, Python, or external CLI wrapper is required to run full coding sessions.
+- **Three Native Wire Protocols** — Built-in streaming clients for **OpenAI Chat Completions** (`openai-completions`), **OpenAI Responses** (`openai-responses`), and **Anthropic Messages** (`anthropic-messages`), with 6 thinking/reasoning effort levels (`off`, `low`, `medium`, `high`, `xhigh`, `max`).
+- **Four Peer Surfaces, One Shared Core** — Use the **Desktop App** (Avalonia 12 Fluent 2 GUI), **FUI** (full-screen interactive terminal workbench), **Web Workbench & MV3 Browser Extension**, or **Headless CLI** (`fufucode`). Packaged builds share a single `.NET 10` runtime (`cli/dotnet`), and sessions stay synchronized across surfaces via SQLite WAL and cooperative leases.
+- **Built-in Multi-Agent AutoDev** — Native Graph & Mail automated development orchestration (`src/Fufucode.AutoDev`) with structured roles, supervision tiers, configurable gates, and auditable handoffs.
+- **Security Center & Unified Approvals** — Path boundary enforcement, per-session outside-workspace command directory grants, content scanning, automatic file backups, and audit logging enforced consistently across App, FUI, Web, CLI, and subagents.
+- **Small Core, Real Plugins** — Optional third-party backends (**Pi**, **OMP**, **Claude Code**, **Codex**, **DeepSeek Harness**), browser/desktop automation, micro-VM/Docker sandboxes, tools, and 5 visual skins ship as real on-demand plugins with SHA-256 verification. Missing plugins fail honestly instead of silently falling back to another engine.
 
-## Build and run
+---
 
-For a desktop change, build the app and its dependencies first:
+## Architecture
 
-```bash
-dotnet build src/Fufucode.App/Fufucode.App.csproj -c Debug
+```mermaid
+flowchart TB
+    subgraph Surfaces["Peer Product Surfaces"]
+        APP["Desktop App<br/>(Avalonia 12 · Fluent 2 GUI)"]
+        FUI["FUI (fui)<br/>(Full-Screen Interactive TUI)"]
+        WEB["Web & Browser Extension<br/>(Loopback Web Workbench · Chrome/Edge MV3)"]
+        CLI["Headless CLI (fufucode)<br/>(One-Shot · REPL · --json · Shared cli/dotnet)"]
+    end
+
+    subgraph Platform["Shared Application Platform"]
+        CORE["Fufucode.Core<br/>Sessions (SQLite WAL) · Approvals · Plugin Host · Toolchain · Updates"]
+        AUTO["Fufucode.AutoDev<br/>Graph Orchestration · Mail Negotiation · Gates & Verification"]
+    end
+
+    subgraph Engines["Agent Engines"]
+        FUMO["FUMO (Default · Built-in)<br/>Pure C# (.NET 10 BCL only)<br/>OpenAI Completions / Responses · Anthropic Messages<br/>Tools · Shell · MCP · Skills · Security · Live Async Steer"]
+        PLUGINS["Optional Backend Plugins<br/>backend.pi · backend.omp · backend.claude<br/>backend.codex · backend.dsh"]
+    end
+
+    APP & FUI & WEB & CLI --> CORE
+    APP & CLI --> AUTO
+    CORE --> FUMO
+    CORE -.->|on-demand| PLUGINS
 ```
 
-Build the full solution when the change requires integration coverage:
+---
+
+## Four Product Surfaces
+
+| Surface | Entry Point | Designed For |
+| --- | --- | --- |
+| **Desktop App** | `Fufucode.App` | Daily GUI workbench: streaming timeline, auto-collapsing thinking & tool cards, approval gate, Graph/Mail AutoDev, file preview, Git diff, plugin marketplace, skins, and performance/memory controls. |
+| **FUI** | `fui` | Standalone full-screen terminal workbench with GUI-grade controls, 60 slash commands, rich Markdown/Mermaid/LaTeX/image rendering, dual sidebars, and shared sessions with the Desktop App. See [FUI docs](src/Fufucode.Fui/README.md). |
+| **Web & Extension** | `Fufucode.Web` | Local loopback web workbench with 4-digit PIN pairing & WebSocket streaming, plus a Chrome/Edge MV3 extension for side-panel chat, page citation, element picking, and authenticated browser actions. See [Extension docs](src/Fufucode.Web/BrowserExtension/README.md). |
+| **Headless CLI** | `fufucode` | Scriptable one-shot execution, stdin piping, line REPL, `--json` structured output, deterministic exit codes (`0`/`2`/`3`/`130`), session export/import, and runtime/plugin management. |
+
+### Inside FUMO (Default Agent Kernel)
+
+- **Built-in Workspace Tools**: `read_file`, `write_file`, `edit_file`, `list_dir`, `grep_search` (with pagination & `.gitignore`-aware cached workspace index), `glob_files`, `run_command`, and `update_plan`.
+- **Cross-Platform Shell Engine**: Defaults to **PowerShell 7 (`pwsh`)** on Windows (falling back to Windows PowerShell 5.1 → `cmd.exe`, plus optional Git Bash), and `sh` / `bash` / `pwsh` on Linux.
+- **Live Async Steer & Context Control**: Steering mid-turn detaches long-running commands to the background and resumes conversation immediately; supports manual & automatic context compaction.
+- **MCP & Markdown Skills**: Native Model Context Protocol (`McpClient` / `McpGateway` / `McpOAuth`) and Markdown skill discovery.
+
+### Highlights of FUI (`fui`)
+
+- **GUI-Grade Terminal Controls**: Interactive dialogs (`select`, `input`, `editor`, `confirm`), inline toggles, draggable sliders, segmented chips, multi-select batch removal, draggable transcript/picker scrollbars, and resizable composer divider.
+- **Rich Terminal Rendering**: GFM tables with CJK/emoji display-width alignment, multi-language syntax highlighting, 2D Unicode Mermaid diagrams (`flowchart`, `sequenceDiagram`, `stateDiagram`, `classDiagram`, `erDiagram`, `xychart`), inline SIXEL image rendering (with TrueColor half-block fallback across PNG, JPEG, WebP, GIF, SVG, QOI, TGA, HDR, WIC formats), and transparent-background LaTeX math typesetting.
+- **Productivity & Parity**: 60 slash commands + 16 customizable safe keybindings, dual resizable sidebars with 1:1 timeline preview, Vim mode, `@path` / clipboard image attachments, `!<cmd>` / `!!<cmd>` inline shell, `/move` cross-project session relocation synced with the Desktop App's `Section → Project → Session` hierarchy, and JSONC settings with hot reload.
+- **Magpie Integration**: Includes a self-contained Magpie agent plugin under [`integrations/magpie/agent-fui/`](integrations/magpie/agent-fui/README.md).
+
+---
+
+## Quick Start
+
+### Option 1: Prebuilt Releases (Windows x64)
+
+Download an installer from [GitHub Releases](https://github.com/iron-water/Fufucode/releases):
+
+| Installer | Download | Installed | Requirements | Channel |
+| --- | ---: | ---: | --- | --- |
+| `Fufucode-Native-Setup.exe` | ~50 MB | ~154 MB | None (self-contained) | Release |
+| `Fufucode-Native-Slim-Setup.exe` | ~12 MB | ~38 MB | [.NET 10 Runtime](https://dotnet.microsoft.com/download/dotnet/10.0) | Release (Slim) |
+| `Fufucode-Test-Setup.exe` | ~50 MB | ~154 MB | None (self-contained) | Experimental Test |
+
+> **Side-by-side Test Channel**: `Fufucode-Test-Setup.exe` installs with an isolated AppId, install directory (`%LocalAppData%\Programs\Fufucode Test`), data root (`%LocalAppData%\FufucodeTest`), URL schemes (`fufucode-test:`), and single-instance lock so it runs alongside the Release build without conflict. Packaged installers are intentionally **untrimmed** so on-demand .NET plugins load reliably.
+
+### Option 2: Build & Run from Source (Windows & Linux)
+
+#### Prerequisites
+
+- **OS**: Windows 10+ (x64) or Linux (x64)
+- **[.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)** and **Git**
+- **Optional**: PowerShell 7 (`pwsh`) for running offline regression suites and packaging scripts; Node.js, Bun, Python, Git Bash, or third-party backend CLIs only if you enable optional backend/tool plugins.
+
+#### Build
 
 ```bash
+git clone https://github.com/iron-water/Fufucode.git
+cd Fufucode
+
+# Build the Desktop App (fast iteration)
+dotnet build src/Fufucode.App/Fufucode.App.csproj -c Debug
+
+# Or build the full solution
 dotnet build Fufucode.sln -c Release
 ```
 
-On the local development machine, AI contributors should read `AGENTS.md`,
-`docs/ai-development-guide.md` and `docs/README.md` before editing. These files and
-`fucode/` are local development material excluded from public distribution; a clean
-clone may not contain them. The guide maps bug symptoms to source code and targeted
-executable tests, and explains how to preserve incremental builds.
-
-On the local development machine, the publish script builds the app, CLI and plugin
-payloads. Its default mode deploys and restarts `out/app`; use it when a deployment is
-intended. Updating an existing self-contained installation requires the same layout:
+#### Run Any Surface
 
 ```bash
-pwsh fucode/publish-local.ps1 -SelfContained
+# 1. Desktop App (Avalonia GUI)
+dotnet run --project src/Fufucode.App
+
+# 2. FUI (Standalone Full-Screen Terminal Workbench)
+dotnet run --project src/Fufucode.Fui -- --project /path/to/repo
+
+# 3. Local Web Workbench (prints loopback URL + 4-digit PIN)
+dotnet run --project src/Fufucode.Web -- --project /path/to/repo
+
+# 4. Headless CLI
+dotnet run --project src/Fufucode.Cli -- "Summarize the architecture of this repo"
 ```
 
-### Optional local extensions
+### Option 3: Linux User-Level Package & Install
 
-A clean checkout uses the minimal feature track unless local properties enable
-additional components. Some enhancements (hot reload and richer previews) depend on
-local configuration or implementation files excluded from version control.
-
-They are gated behind two compile symbols:
-
-| Symbol | Enables | Scope |
-| --- | --- | --- |
-| `ENHANCED_PREVIEW` | Extended component set (file preview, later chat widgets) | Any configuration |
-| `DEV_TOOLING` | Developer Tools bridge + XAML hot reload | Debug only |
-
-Both are always off unless a local configuration file exists, so you will see them in the
-source but they never affect a clean clone:
-
-```csharp
-#if ENHANCED_PREVIEW
-    plugins.Register(new PdfViewerPreviewPlugin());
-#else
-    plugins.Register(new PdfPreviewPlugin());   // fallback, always present
-#endif
-```
-
-To enable them on your own machine, copy the template and set the corresponding flag in a
-user-level `Directory.Build.props`:
+On Linux (or WSL2), build a self-contained `.tar.gz` archive containing `cli/` (with shared .NET 10 runtime), `app/`, `fui/`, `web/`, and an unprivileged user installer:
 
 ```bash
-cp local.dev.props.example local.dev.props
+pwsh scripts/packaging/package-native.ps1 -AppVersion 1.4.3 -RuntimeIdentifier linux-x64
+
+tar -xzf out/Fufucode-1.4.3-linux-x64.tar.gz
+cd fufucode-linux-x64
+./install.sh                  # installs to ~/.local/lib/fufucode, links fufucode & fui into ~/.local/bin
+# ./install.sh --uninstall    # cleanly removes binaries without touching user data (~/.local/share/Fufucode)
 ```
 
-Local-only implementation files use the `.local.cs` suffix and are gitignored. To switch
-between the two tracks explicitly:
+---
+
+## CLI Quick Reference
+
+`fufucode` is script-friendly: `--json` writes structured data strictly to `stdout` and diagnostics to `stderr`. Exit codes are deterministic: `0` (success), `2` (usage error), `3` (runtime error), `130` (interrupted).
 
 ```bash
-pwsh scripts/switch-track.ps1 -Status
-pwsh scripts/switch-track.ps1 -Track min     # simulate a clean clone
-pwsh scripts/switch-track.ps1 -Track auto    # back to automatic
-```
+# Chat & interactive line REPL
+fufucode "Explain the session persistence layer"
+fufucode -c                                      # continue latest session in current directory
+fufucode --backend claude --new "Review diff"    # explicit optional backend plugin
+git diff | fufucode "Review these changes"       # pipe stdin into prompt
 
-Re-run `dotnet restore` after switching. Full details: [docs/archive/dual-track-workflow.md](docs/archive/dual-track-workflow.md).
-
-### Debugging tools
-
-Debug builds can use XAML/C# hot reload when `EnableDevTooling` is enabled.
-Avalonia Developer Tools was removed on 2026-10-27; do not reinstall it or use F12
-as a verification step.
-
-Use the isolated local watch entry when available:
-
-```bash
-pwsh fucode/watch-dev.ps1
-```
-
-The wrapper preserves `FUFUCODE_DATA_ROOT` across watch restarts. Its default
-`tmp/watch-data` directory is shared, so coordinate concurrent use. Literal property
-edits such as text, colour and spacing can update in place; layout structure,
-compiled binding paths and event wiring require a rebuild. Inspect watch logs for
-compilation failures before diagnosing a blank window. UI changes need actual
-native UI verification; compilation alone is insufficient.
-
-### Contribution rule
-
-When adding code that depends on a locally maintained extension, keep it in a file ending
-with `.local.cs` and wrap it in `#if ENHANCED_PREVIEW`. The calling site must always
-provide a working `#else` fallback. `.local.cs` files are excluded from version control.
-
-## Parallel feature review
-
-The local workflow permits concurrent edits to different files in the main checkout.
-Coordinate before editing the same file. Use a temporary feature worktree when overlap
-would block progress; consult the current local `AGENTS.md` for ownership and merge rules.
-
-The remaining command reference below describes the local review tooling.
-
-Several models can work at once without sharing a worktree or overwriting `out/app`:
-
-```bash
-pwsh fucode/feature-worktree.ps1 -Name review-ui
-```
-
-Small fixes can stay on `main`; large or blocking features use a worktree. Publish either lane
-with one command:
-
-```bash
-pwsh fucode/feature-publish.ps1          # feature worktree
-pwsh fucode/feature-publish.ps1 -Main    # small change on main
-```
-
-Without `-Main`, the script refuses `main`; it checks that the worktree is clean, generates the
-`branch@commit` label, builds into the main worktree's `out/review/<branch>`, verifies the
-result, and **launches the new window immediately**. Re-publishing the same feature closes
-its previous window first; other features and the user's main instance keep running.
-
-Each build lands in `out/review/<branch>`, has a `branch@commit` label, and uses its own
-`--data-root` and window title. The review board is only an inventory/fallback:
-
-```bash
-pwsh fucode/review-parallel.ps1 -NoBuild -Open
-```
-
-After the user approves a feature, merge it with a guard that only accepts a clean,
-main-synchronized branch:
-
-```bash
-pwsh fucode/feature-merge.ps1 -Name review-ui
-```
-
-Cleanup is refused unless the worktree is clean and merged:
-
-```bash
-pwsh fucode/feature-worktree.ps1 -Name review-ui -Remove
-```
-
-See [docs/operations/parallel-review.md](docs/operations/parallel-review.md) for the workflow and
-[docs/tasks/parallel-feature-brief.md](docs/tasks/parallel-feature-brief.md) for the model-facing rules.
-
-## CLI
-
-```bash
-fufucode "<prompt>"                  # one-shot chat
-fufucode sessions list
+# Sessions, models & settings
+fufucode sessions list --json
+fufucode sessions show <id>                      # offline read by default (--live for active state)
+fufucode sessions export <id> --format md -o session.md
+fufucode sessions import-claude --all            # import local Claude Code history
+fufucode models list
 fufucode settings get --json
-fufucode runtime status              # node / bun / python / git-bash / backends
-fufucode plugins status              # installed plugin payloads
-```
 
-Runtime and plugin payloads install from a local zip or URL with SHA-256 verification:
+# Backends, runtimes, plugins & diagnostics
+fufucode backends list
+fufucode runtime status                          # node / bun / python / git-bash / nvx / backends
+fufucode plugins status                          # installed plugin payloads
+fufucode changes list --scope workspace
+fufucode diag export                             # redacted diagnostics archive
 
-```bash
+# SHA-256 verified runtime & plugin installation
 fufucode runtime install pi --from Fufucode-Pi-Runtime.zip --sha256 <hex>
-fufucode plugins install backend.claude --from backend.claude-1.0.0.zip
+fufucode plugins install backend.claude --from backend.claude-1.0.0.zip --sha256 <hex>
 ```
 
-## Packaging
+---
 
-```bash
-pwsh scripts/packaging/package-native.ps1 -AppVersion 1.4.0                     # release channel, self-contained
-pwsh scripts/packaging/package-native.ps1 -AppVersion 1.4.0 -FrameworkDependent # release, needs .NET 10
-pwsh scripts/packaging/package-test.ps1   -AppVersion 0.1.0-test.1             # experimental test channel
-pwsh scripts/packaging/package-toolchain.ps1 -Id pi
-```
+## Backends & Plugin Ecosystem
 
-| Installer | Download | Installed | Requires |
-|---|---:|---:|---|
-| `Fufucode-Native-Setup.exe` | 50.5 MB | 154 MB | nothing |
-| `Fufucode-Native-Slim-Setup.exe` | 12.2 MB | 37.60 MB | .NET 10 Runtime |
-| `Fufucode-Test-Setup.exe` | ~50 MB | ~154 MB | nothing |
+Fufucode keeps its default package lean and ships optional capabilities as real plugins defined in [`scripts/packaging/plugins-catalog.psd1`](scripts/packaging/plugins-catalog.psd1):
 
-The test channel is a side-by-side experimental build: its own AppId, install directory
-(`%LocalAppData%\Programs\Fufucode Test`), data root (`%LocalAppData%\FufucodeTest`), URL schemes
-(`fufucode-test:`) and single-instance lock, so it can run next to the release build. It consumes
-GitHub Releases marked pre-release, which the release channel never sees. It is **not trimmed**
-(untrimmed payload loads optional plugins reliably; trimming has been observed to break plugin
-activation). `.github/workflows/test-release.yml` builds it from a `v*-test.*` tag.
+| Category | Plugin IDs | Shipped by Default | Highlights |
+| --- | --- | --- | --- |
+| **Core Built-in** | `core.csharp` (FUMO), `AutoDev` | Built-in | Pure C# agent kernel + built-in Graph/Mail multi-agent AutoDev |
+| **Bundled Default** | `chat.interactive-ui`, `performance.monitor` | Yes | Native ` ```ui ` interactive chat widgets ([README](src/Fufucode.Plugins.InteractiveUI/README.md)) & per-turn waterfall performance monitor |
+| **Optional Backends** | `backend.pi`, `backend.omp`, `backend.claude`, `backend.codex`, `backend.dsh` | On demand | Protocol adapters for Pi RPC, Oh My Pi, Claude Code (`stream-json`), Codex (`exec --json`), and DeepSeek Harness |
+| **Agent & Sandboxes** | `workspace.subagents`, `agent.browser-use`, `agent.computer-use`, `sandbox.nvx`, `workspace.layerfs` | On demand | Subagent evidence handoffs, WebView2 CDP control, Windows desktop automation, WHP/OpenVMM micro-VM (`nvx`), and WSL2+Docker workspaces ([LayerFS README](src/Fufucode.Plugins.LayerFs/README.md)) |
+| **Workspace & Tools** | `workspace.browser`, `workspace.terminal`, `workspace.library`, `workspace.local-review`, `tool.memory`, `tool.sketch`, `tool.seep-reverse-lab` | On demand | WebView2 browser, ConPTY terminal, Library, read-only Git review, Markdown cross-session memory, inline sketch pad, and Seep Reverse Lab |
+| **Services & Automation** | `automation.cron`, `service.speech-synthesis` | On demand | Scheduled Heartbeat/Cron tasks and system TTS playback |
+| **Visual Skins** | `skin.aero`, `skin.metro`, `skin.material3`, `skin.luna`, `skin.liquidglass` | On demand | Built-in default is **Fluent 2**; optional skins include Vista/7 Aero, Metro, Material 3, XP Luna, and Skia SKSL Liquid Glass |
 
-`plugins-dist/` and `runtimes/` are separate download assets. Build output is not committed.
+---
 
-## Performance and memory
+## Performance, Memory & Background Mode
 
-Settings → 性能与内存 provides opt-in switches; the default is high performance.
+### Performance & Memory Controls
+
+Default mode prioritizes responsiveness. Opt-in low-memory switches are available in **Settings → Performance & Memory** (`performance`):
 
 | Switch | Effect | Applies |
-|---|---|---|
-| 软件渲染 | Skips ANGLE/D3D and the GPU driver stack; ~130–140 MB less working set | after restart |
-| 关闭视觉特效 | Stops glass/blur luminance sampling | immediately |
-| 减少终端回滚 | Terminal history 1500 → 500 lines | new terminals |
-| 浏览器后台降内存 | Background tabs skip early WebView2 creation and use `MemoryUsageTargetLevel.Low`; background scripts keep running | next tab switch |
+| --- | --- | --- |
+| **Software Rendering** | Skips ANGLE/D3D and the GPU driver stack (~130–140 MB lower working set on measured Windows builds) | After restart |
+| **Disable Visual Effects** | Disables glass/blur luminance sampling and heavy transitions | Immediately |
+| **Reduce Terminal Scrollback** | Limits ConPTY terminal scrollback from 1500 to 500 lines | New terminals |
+| **Background Browser Low Memory** | Defers WebView2 initialization for background tabs and uses `MemoryUsageTargetLevel.Low` | Next tab switch |
 
-Measured idle build: 327 MB working set (default) vs 189 MB (low-memory preset).
+Long sessions render only the **20 most recent timeline entries** (with older entries loaded on demand via **Load Earlier**). Collapsed tool groups do not instantiate their cards, and collapsed tool outputs lay out only their first 20 and last 10 lines until expanded.
 
-Long sessions render only the most recent 20 timeline entries; older entries stay in memory and appear through **加载更早**. Collapsed tool groups do not instantiate their cards, and a collapsed tool output lays out only its first 20 and last 10 lines until expanded.
+### Background & Tray Mode
 
-## Verify
+Closing the window exits Fufucode by default. Enable **Settings → Other → Background and tray** to keep the process, active sessions, and backend subprocesses running in the system tray. Only one instance runs per data root; launching Fufucode again brings the existing window forward (including from the tray).
+
+---
+
+## Testing & Packaging
+
+### Offline Regression Suites
+
+Most test projects under `tests/` are standalone executable harnesses (not `dotnet test`). Run all offline suites on Windows or Linux with:
 
 ```bash
+pwsh scripts/test-offline.ps1                                # full offline regression run
+pwsh scripts/test-offline.ps1 -NoBuild -Suite Fufucode.Security.Tests   # targeted suite
+```
+
+Live model/project probes are excluded automatically; fake child processes, temporary Git repositories, and loopback HTTP fixtures run fully offline. Linux CI executes this suite continuously via [`.github/workflows/offline-tests.yml`](.github/workflows/offline-tests.yml).
+
+### Packaging & Verification
+
+```bash
+# Release installers (Windows x64, requires Inno Setup 6 + MinGW for native launchers)
+pwsh scripts/packaging/package-native.ps1 -AppVersion 1.4.3
+pwsh scripts/packaging/package-native.ps1 -AppVersion 1.4.3 -FrameworkDependent
+
+# Side-by-side experimental test channel (also triggered in CI by git tags matching v*-test.*)
+pwsh scripts/packaging/package-test.ps1 -AppVersion 1.4.3-test.1
+
+# Standalone portable single-file FUI binary
+pwsh scripts/packaging/publish-fui.ps1 -RuntimeIdentifier win-x64
+
+# Optional external toolchain bundle (pi / node / bun / python / git-bash)
+pwsh scripts/packaging/package-toolchain.ps1 -Id pi
+
+# Package smoke verification
 out/build-native/app/Fufucode.App.exe --selftest
 pwsh scripts/packaging/native-start-smoke.ps1 -PackageRoot out/build-native
 pwsh scripts/packaging/test-native-channel.ps1
 ```
 
-## Background mode
+---
 
-Closing the window exits Fufucode by default. Enable **Settings → Other → Background and tray** to keep the process, sessions and backend subprocesses running after the window closes: the tray icon restores the window, and its menu can show the window or exit. Only one Fufucode process runs per login session; launching it again brings the existing window forward (even from the tray) and the second process exits.
+## Repository Layout
 
-## Status
+| Path | Contents |
+| --- | --- |
+| `src/Fufucode.Fumo` | Pure C# native agent kernel (BCL-only): model clients, tools, shell, MCP, skills, security |
+| `src/Fufucode.Core` | Sessions (SQLite WAL), approvals, diffs, plugin host/catalog, toolchain catalog, updates |
+| `src/Fufucode.App` | Avalonia 12 Desktop GUI shell (Fluent 2 default theme, views, ViewModels, self-tests) |
+| `src/Fufucode.Fui` | Standalone full-screen terminal workbench ([`src/Fufucode.Fui/README.md`](src/Fufucode.Fui/README.md)) |
+| `src/Fufucode.Web` | Local Web workbench, Chrome/Edge MV3 extension, and `workspace.browser` plugin |
+| `src/Fufucode.Cli` | Scriptable headless CLI & shared `.NET 10` runtime host layer |
+| `src/Fufucode.AutoDev` | Built-in multi-agent automated development domain & Graph/Mail orchestration |
+| `src/Fufucode.Plugins.*` | On-demand backend, workspace, agent, sandbox, tool, service, and skin plugins |
+| `integrations/` | External host integrations (e.g., [Magpie FUI agent plugin](integrations/magpie/agent-fui/README.md)) |
+| `tools/` | Native C launcher, CLI forwarder, in-process `hostfxr` host, and harness host |
+| `scripts/` | Offline test runner (`test-offline.ps1`) and Windows/Linux packaging scripts (`scripts/packaging/`) |
+| `tests/` | Executable offline regression suites and protocol/security/UI harnesses |
+| `assets/` | Brand icons, titlebar/action glyphs, and installer artwork |
+| `build/` | Single-source version properties (`Version.props`) |
 
-Actively developed. FUMO is the default kernel; backend plugins are installed on demand. The plugin marketplace is under active iteration. Mobile remote control is archived outside the active solution. `THIRD-PARTY-NOTICES.md` records the licence position; the application code has no licence file yet.
+---
 
-## LINK
+## Status, Community & License
 
-https://linux.do
+- **Status**: Actively developed. FUMO is the default kernel; optional backends and extensions are delivered through the plugin system. Windows x64 is the primary target with active same-codebase Linux x64 support verified in CI.
+- **Community & Links**: [GitHub Issues](https://github.com/iron-water/Fufucode/issues) · [GitHub Releases](https://github.com/iron-water/Fufucode/releases) · [LINUX DO](https://linux.do)
+- **License**: Released under the [MIT License](LICENSE). Third-party dependency notices are recorded in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
