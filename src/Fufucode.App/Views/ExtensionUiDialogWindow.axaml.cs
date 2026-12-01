@@ -6,6 +6,8 @@ using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Fufucode.Core;
+using Fufucode.Core.Approvals;
+using Fufucode.Core.Security;
 
 namespace Fufucode.App;
 
@@ -49,7 +51,17 @@ public partial class ExtensionUiDialogWindow : Window
                 // “始终允许”与系统通知上的同名按钮同义：落一条按项目 + 工具的记忆规则。
                 if (_alwaysAllow is not null)
                     AddButton("始终允许", () => { _alwaysAllow(); Answer(PiExtensionUiResponse.Confirm(true)); });
-                AddButton("允许", () => Answer(PiExtensionUiResponse.Confirm(true)), accent: true);
+                // FUMO 工作区外的命令起始目录：只批准这一次，或允许本会话之后在该目录树启动命令。
+                if (SharedApprovalGate.AllowsSession(request))
+                {
+                    AddButton("本会话允许在此启动命令",
+                        () => Answer(PiExtensionUiResponse.WithValue(CommandDirectoryApproval.SessionResponse)));
+                    AddButton("仅本次允许", () => Answer(PiExtensionUiResponse.Confirm(true)), accent: true);
+                }
+                else
+                {
+                    AddButton("允许", () => Answer(PiExtensionUiResponse.Confirm(true)), accent: true);
+                }
                 break;
 
             case "select":

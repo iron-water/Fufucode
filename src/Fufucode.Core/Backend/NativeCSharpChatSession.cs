@@ -314,6 +314,13 @@ public sealed class NativeCSharpChatSession : IChatSession, IQueuedChatSession, 
     public string? WorkspaceRoot => _workspaceRoot;
 
     /// <summary>
+    /// Optional host-owned base identity and execution instructions. Null preserves the
+    /// coding-agent default. Security policy, project instructions, skills and MCP are
+    /// appended independently and remain enforced by the existing dispatch pipeline.
+    /// </summary>
+    public string? BaseSystemPromptOverride { get; init; }
+
+    /// <summary>
     /// Last structured plan produced by the native <c>update_plan</c> tool. The
     /// TUI uses this as a read-only projection; execution still belongs to the
     /// native engine and is never synthesized by a host.
@@ -560,6 +567,9 @@ public sealed class NativeCSharpChatSession : IChatSession, IQueuedChatSession, 
 
     private string BuildBaseSystemPrompt()
     {
+        if (!string.IsNullOrWhiteSpace(BaseSystemPromptOverride))
+            return BaseSystemPromptOverride.TrimEnd();
+
         var isWindows = OperatingSystem.IsWindows();
         var osName = isWindows ? "Windows" : (OperatingSystem.IsMacOS() ? "macOS" : "Linux");
         // 每轮按设置重新解析：设置页切换默认 shell 后，下一轮提示与实际执行保持一致。

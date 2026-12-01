@@ -178,8 +178,8 @@ body.sidepanel-surface .drawer-context { grid-column: auto; border-left: 0; }
 .approval-actions { display: flex; gap: 6px; }
 .approval-actions button { flex: 1; min-height: 30px; border-radius: var(--radius); font-size: 12px; }
 .approve { background: var(--accent); color: var(--on-accent); }
-.deny { background: transparent; border: 1px solid var(--line); color: var(--ink-2); }
-.deny:hover { background: var(--hover); }
+.deny, .approve-session { background: transparent; border: 1px solid var(--line); color: var(--ink-2); }
+.deny:hover, .approve-session:hover { background: var(--hover); }
 
 /* ── 连接设置 ── */
 .settings-body { padding: 4px 12px 16px; }

@@ -1,6 +1,8 @@
 using System.Text;
 using System.Text.Json;
 using Fufucode.Core;
+using Fufucode.Core.Approvals;
+using Fufucode.Core.Security;
 
 namespace Fufucode.Cli;
 
@@ -41,8 +43,12 @@ public static class CliApprovalCommands
         switch (token.Method)
         {
             case "confirm":
-                if (value is not null) throw new ArgumentException("confirm does not take a value.");
-                return PiExtensionUiResponse.Confirm(true);
+                if (value is null) return PiExtensionUiResponse.Confirm(true);
+                // FUMO start directory outside the workspace: "session" also allows later commands under it.
+                if (!SharedApprovalGate.AllowsSession(token)) throw new ArgumentException("confirm does not take a value.");
+                if (value != CommandDirectoryApproval.SessionResponse)
+                    throw new ArgumentException($"confirm only takes the value \"{CommandDirectoryApproval.SessionResponse}\".");
+                return PiExtensionUiResponse.WithValue(value);
             case "select":
                 if (value is null || !Options(token).Contains(value, StringComparer.Ordinal))
                     throw new ArgumentException("select requires an exact option value.");

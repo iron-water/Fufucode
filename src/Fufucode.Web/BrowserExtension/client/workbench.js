@@ -454,7 +454,13 @@
       const approve = document.createElement("button"); approve.className = "approve"; approve.textContent = "允许一次";
       deny.addEventListener("click", () => resolveApproval(item.approvalId, "deny"));
       approve.addEventListener("click", () => resolveApproval(item.approvalId, "approve"));
-      actions.append(deny, approve);
+      actions.append(deny);
+      if (item.allowSession) {
+        const session = document.createElement("button"); session.className = "approve-session"; session.textContent = "本会话允许在此启动命令";
+        session.addEventListener("click", () => resolveApproval(item.approvalId, "approve-session"));
+        actions.append(session);
+      }
+      actions.append(approve);
       card.append(name, summary, actions);
       root.appendChild(card);
     }

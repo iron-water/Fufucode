@@ -27,6 +27,7 @@ internal enum MouseHitKind
     PickerOutside,
     ApprovalAllow,
     ApprovalReject,
+    ApprovalSession,
     Composer,
     ComposerHintAction,
     HeaderAction,
@@ -58,7 +59,7 @@ internal enum MouseHitKind
 internal readonly record struct MouseHit(MouseHitKind Kind, int Index = -1, string? Action = null, int Extra = -1)
 {
     internal static readonly MouseHit None = new(MouseHitKind.None);
-    internal bool IsApproval => Kind is MouseHitKind.ApprovalAllow or MouseHitKind.ApprovalReject;
+    internal bool IsApproval => Kind is MouseHitKind.ApprovalAllow or MouseHitKind.ApprovalReject or MouseHitKind.ApprovalSession;
 }
 
 // The layout publishes only the regions that were actually painted. A stale or
@@ -139,7 +140,9 @@ internal sealed record MouseRegions(
     IReadOnlyDictionary<int, MouseZone[]>? TranscriptLinks = null,
     int PickerBottom = -1,
     IReadOnlyDictionary<int, string>? LeftSidebarBodyActions = null,
-    IReadOnlyDictionary<int, string>? RightSidebarBodyActions = null);
+    IReadOnlyDictionary<int, string>? RightSidebarBodyActions = null,
+    int ApprovalSessionStart = -1,
+    int ApprovalSessionEnd = -1);
 
 internal readonly record struct MouseZone(int Start, int End, string Action);
 
@@ -294,6 +297,9 @@ internal static class MouseInput
             if (regions.ApprovalAllowStart >= 0 && chatColumn >= regions.ApprovalAllowStart &&
                 chatColumn < regions.ApprovalAllowEnd)
                 return new(MouseHitKind.ApprovalAllow);
+            if (regions.ApprovalSessionStart >= 0 && chatColumn >= regions.ApprovalSessionStart &&
+                chatColumn < regions.ApprovalSessionEnd)
+                return new(MouseHitKind.ApprovalSession);
             if (regions.ApprovalRejectStart >= 0 && chatColumn >= regions.ApprovalRejectStart &&
                 chatColumn < regions.ApprovalRejectEnd)
                 return new(MouseHitKind.ApprovalReject);

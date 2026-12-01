@@ -35,14 +35,15 @@ internal sealed record TuiView(string Project, string Session, string Model, str
     FuiPlanSnapshot? PlanDock = null, string PlanDockMode = "compact",
     FuiShellDock? ShellDock = null, IReadOnlyList<FuiBackgroundCommand>? BackgroundCommands = null,
     IReadOnlyList<FuiQueueEntry>? QueuedEntries = null, int DraggingDivider = 0,
-    int MaxDraftRows = 6, string? InlineEditHint = null);
+    int MaxDraftRows = 6, string? InlineEditHint = null, bool ApprovalAllowsSession = false);
 
 internal abstract record TuiEvent
 {
     public sealed record Message(string Id, string Kind, string Text, bool Append = false,
         ToolCallSnapshot? Tool = null, IReadOnlyList<TuiImage>? Images = null) : TuiEvent;
     public sealed record Status(string Text, bool Busy) : TuiEvent;
-    public sealed record Approval(string Id, string Text) : TuiEvent;
+    // AllowSession: an outside command start directory that may be granted for the rest of the session.
+    public sealed record Approval(string Id, string Text, bool AllowSession = false) : TuiEvent;
     public sealed record ApprovalClosed(string Id) : TuiEvent;
     public sealed record AgentsChanged(FuiAgentActivitySnapshot Snapshot) : TuiEvent;
     public sealed record TurnFinished(FuiTurnOutcome Outcome, string? Summary) : TuiEvent;
@@ -71,6 +72,9 @@ internal interface ITuiSession : IAsyncDisposable
     Task SendAsync(string text, CancellationToken ct);
     Task StopAsync(CancellationToken ct);
     Task RespondAsync(string id, bool allow, CancellationToken ct);
+    // Only sessions that announce Approval.AllowSession can grant a start directory for the session.
+    Task RespondForSessionAsync(string id, CancellationToken ct) =>
+        Task.FromException(new NotSupportedException("此会话不支持本会话授权。"));
 }
 
 // Busy prompt delivery is optional because test and recovery hosts may only expose ordinary sends.

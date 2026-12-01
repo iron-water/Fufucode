@@ -16,6 +16,7 @@ internal static class MouseTests
         ToolAndStatusClicks();
         FullSurfaceMouseClicksAndKeyDecode();
         ApprovalSafety();
+        SessionGrantApproval();
         LifecycleAndBounds();
     }
 
@@ -269,6 +270,74 @@ internal static class MouseTests
         Eq(1, session.Answers.Count, "duplicate mouse click cannot answer twice");
     }
 
+    private static void SessionGrantApproval()
+    {
+        const string request = "工作区外目录：D:\\work\\sibling\nShell：Command Prompt\n命令：git status";
+        var layout = new TerminalLayout();
+        var view = new TuiView("/demo", "S1", "model", "审批", [], "", 0, 0, request, ApprovalAllowsSession: true);
+        static MouseHitKind Hit(MouseRegions regions, int column) => MouseInput.HitTest(regions,
+            new MouseEvent(0, column, regions.ApprovalRow, false, MouseWheel.None, false, true)).Kind;
+
+        var wide = layout.Arrange(view, 80, 9);
+        Eq(true, wide.CanApprove, "outside directory approval is armed once its details are painted");
+        Eq(true, wide.Rows[wide.Mouse!.ApprovalRow].Text.Contains(
+                "! F2 仅本次允许 · F3 拒绝 · F4 本会话允许在此启动命令", StringComparison.Ordinal),
+            "approval bar offers once, reject and the session grant");
+        Eq(MouseHitKind.ApprovalAllow, Hit(wide.Mouse, wide.Mouse.ApprovalAllowStart), "once label hit");
+        Eq(MouseHitKind.ApprovalReject, Hit(wide.Mouse, wide.Mouse.ApprovalRejectStart), "reject label hit");
+        Eq(MouseHitKind.ApprovalSession, Hit(wide.Mouse, wide.Mouse.ApprovalSessionStart), "session label hit");
+        Eq(MouseHitKind.ApprovalSession, Hit(wide.Mouse, wide.Mouse.ApprovalSessionEnd - 1), "session hit spans its label");
+
+        var narrow = layout.Arrange(view, 40, 15);
+        Eq(true, narrow.CanApprove, "a narrow window can still approve the outside directory once");
+        Eq(-1, narrow.Mouse!.ApprovalSessionStart, "a clipped session label is not clickable");
+        Eq(MouseHitKind.ApprovalReject, Hit(narrow.Mouse, narrow.Mouse.ApprovalRejectStart), "narrow bar keeps reject");
+
+        var plain = layout.Arrange(view with { ApprovalAllowsSession = false }, 80, 9);
+        Eq(-1, plain.Mouse!.ApprovalSessionStart, "ordinary approval has no session grant region");
+        Eq(true, plain.Rows[plain.Mouse.ApprovalRow].Text.Contains("! F2 允许 · F3 拒绝", StringComparison.Ordinal),
+            "ordinary approval bar is unchanged");
+
+        var click = new MouseEvent(0, 0, 0, false, MouseWheel.None, false, true);
+        var sessionHit = new MouseHit(MouseHitKind.ApprovalSession);
+        var f4 = new ConsoleKeyInfo('\0', ConsoleKey.F4, false, false, false);
+
+        var ordinary = new TestSession();
+        var ordinaryUi = new TuiController(ordinary, CancellationToken.None);
+        ordinary.Channel.Writer.TryWrite(new TuiEvent.Approval("a", request));
+        ordinaryUi.Update();
+        ordinaryUi.Painted(30, canApprove: true);
+        ordinaryUi.Key(f4, 10, 30);
+        ordinaryUi.Mouse(click, 10, 30, 5, sessionHit);
+        Eq(0, ordinary.Answers.Count + ordinary.SessionAnswers.Count, "ordinary approval ignores F4 and session clicks");
+
+        var keyed = new TestSession();
+        var keyedUi = new TuiController(keyed, CancellationToken.None);
+        keyed.Channel.Writer.TryWrite(new TuiEvent.Approval("b", request, AllowSession: true));
+        keyedUi.Update();
+        Eq(true, keyedUi.View().ApprovalAllowsSession, "view announces the session grant");
+        keyedUi.Painted(30, canApprove: false);
+        keyedUi.Key(f4, 10, 30);
+        keyedUi.Mouse(click, 10, 30, 5, sessionHit);
+        Eq(0, keyed.SessionAnswers.Count, "unarmed approval cannot be granted for the session");
+        keyedUi.Painted(30, canApprove: true);
+        keyedUi.Key(f4, 10, 30);
+        keyedUi.Key(f4, 10, 30);
+        Eq(1, keyed.SessionAnswers.Count, "F4 grants the session once");
+        Eq("b", keyed.SessionAnswers[0], "F4 answers the painted approval");
+        Eq(0, keyed.Answers.Count, "session grant is not also sent as a plain approval");
+
+        var clicked = new TestSession();
+        var clickedUi = new TuiController(clicked, CancellationToken.None);
+        clicked.Channel.Writer.TryWrite(new TuiEvent.Approval("c", request, AllowSession: true));
+        clickedUi.Update();
+        clickedUi.Painted(30, canApprove: true);
+        clickedUi.Mouse(click, 10, 30, 5, sessionHit);
+        clickedUi.Mouse(click, 10, 30, 5, sessionHit);
+        Eq(1, clicked.SessionAnswers.Count, "session click grants once");
+        Eq(0, clicked.Answers.Count, "session click is not a plain approval");
+    }
+
     private static void ToolAndStatusClicks()
     {
         var toolSession = new TestSession();
@@ -462,9 +531,11 @@ internal static class MouseTests
         public ChannelReader<TuiEvent> Events => Channel.Reader;
         public List<string> Sent { get; } = [];
         public List<(string Id, bool Allow)> Answers { get; } = [];
+        public List<string> SessionAnswers { get; } = [];
         public Task SendAsync(string text, CancellationToken ct) { Sent.Add(text); return Task.CompletedTask; }
         public Task StopAsync(CancellationToken ct) => Task.CompletedTask;
         public Task RespondAsync(string id, bool allow, CancellationToken ct) { Answers.Add((id, allow)); return Task.CompletedTask; }
+        public Task RespondForSessionAsync(string id, CancellationToken ct) { SessionAnswers.Add(id); return Task.CompletedTask; }
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 }

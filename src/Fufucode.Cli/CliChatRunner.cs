@@ -2,6 +2,8 @@ using System.Text.Json;
 using System.Threading.Channels;
 using Fufucode.App.Abstractions;
 using Fufucode.Core;
+using Fufucode.Core.Approvals;
+using Fufucode.Core.Security;
 
 namespace Fufucode.Cli;
 
@@ -217,7 +219,9 @@ public static class CliChatRunner
                     if (!json)
                     {
                         await diagnostics.WriteLineAsync($"[Pi extension: {request.Method}] {request.Id}: {request.Payload.GetRawText()}");
-                        await diagnostics.WriteLineAsync("approve list | approve accept <id> [value] | approve reject <id>; or enter a direct reply.");
+                        await diagnostics.WriteLineAsync(SharedApprovalGate.AllowsSession(request)
+                            ? "approve list | approve accept <id> [session] | approve reject <id>; or reply y (once) / s (this session) / n."
+                            : "approve list | approve accept <id> [value] | approve reject <id>; or enter a direct reply.");
                         await diagnostics.FlushAsync();
                     }
                     using var read = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
@@ -278,6 +282,8 @@ public static class CliChatRunner
 
     private static PiExtensionUiResponse DirectReply(string line, ExtensionUiRequest request) => request.Method switch
     {
+        "confirm" when line.Trim().Equals("s", StringComparison.OrdinalIgnoreCase) && SharedApprovalGate.AllowsSession(request)
+            => PiExtensionUiResponse.WithValue(CommandDirectoryApproval.SessionResponse),
         "confirm" => PiExtensionUiResponse.Confirm(line.Trim().Equals("y", StringComparison.OrdinalIgnoreCase)),
         "select" when int.TryParse(line.Trim(), out var number) && number > 0 && number <= CliApprovalCommands.Options(request).Length
             => PiExtensionUiResponse.WithValue(CliApprovalCommands.Options(request)[number - 1]),

@@ -25,7 +25,7 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
         "Ctrl+P 命令 · Tab 补全 /命令 或 @文件 · Alt+V 粘贴图片 · Ctrl+R 输入历史 · Ctrl+F 搜索\n" +
         "Shift+Tab 切换权限：请求编辑 → 自动批准 → 完全访问\n" +
         "Ctrl+Z 撤销 · Ctrl+Shift+Z / Alt+Z 重做 · Ctrl+Y / Alt+Y 粘贴 / 轮换删除\n" +
-        "Ctrl+U / Ctrl+K / Ctrl+W 删除至行首 / 行尾 / 前一词\n审批：F2 允许 · F3 / Esc 拒绝";
+        "Ctrl+U / Ctrl+K / Ctrl+W 删除至行首 / 行尾 / 前一词\n审批：F2 允许 · F3 / Esc 拒绝 · F4 本会话允许在此启动命令";
 
     private readonly (FuiInputHistoryStore? History, Composer Composer) _editor =
         CreateEditor(settings?.Current ?? FuiSettings.Default, dataRoot, session);
@@ -163,7 +163,7 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
         planSnapshot.HasItems ? planSnapshot : null, _planDockMode, shellDock,
         _backgroundCommands.Count == 0 ? null : [.. _backgroundCommands],
         _queuedEntries.Count == 0 ? null : [.. _queuedEntries],
-        _draggingDivider, _settings.MaxDraftRows, _inlineEdit?.Hint);
+        _draggingDivider, _settings.MaxDraftRows, _inlineEdit?.Hint, _approvals.FirstOrDefault()?.AllowSession == true);
     }
 
     private static (FuiInputHistoryStore? History, Composer Composer) CreateEditor(FuiSettings settings, string? dataRoot,
@@ -430,12 +430,16 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
         {
             if (ctrl && key.Key == ConsoleKey.C) { Stop(); return; }
             // A buffered key must not approve a newly arrived or newly revealed request before it was painted.
-            if (key.Modifiers == 0 && key.Key is (ConsoleKey.F2 or ConsoleKey.F3 or ConsoleKey.Escape) &&
-                !_approvalFocusChanged && !_stopping && (key.Key != ConsoleKey.F2 || _canApprove) &&
+            // F4 grants an outside command start directory for the session; it exists only on such requests.
+            if (key.Modifiers == 0 && key.Key is (ConsoleKey.F2 or ConsoleKey.F3 or ConsoleKey.F4 or ConsoleKey.Escape) &&
+                (key.Key != ConsoleKey.F4 || approval.AllowSession) &&
+                !_approvalFocusChanged && !_stopping && (key.Key is not (ConsoleKey.F2 or ConsoleKey.F4) || _canApprove) &&
                 _paintedApproval == approval.Id && _answeredApproval != approval.Id && _reply is null)
             {
                 _answeredApproval = approval.Id;
-                _reply = Invoke(() => _active.RespondAsync(approval.Id, key.Key == ConsoleKey.F2, token));
+                _reply = key.Key == ConsoleKey.F4
+                    ? Invoke(() => _active.RespondForSessionAsync(approval.Id, token))
+                    : Invoke(() => _active.RespondAsync(approval.Id, key.Key == ConsoleKey.F2, token));
             }
             return;
         }
@@ -822,9 +826,12 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
                 _paintedApproval != approval.Id || _answeredApproval == approval.Id || _reply is not null)
                 return;
             var allow = hit.Kind == MouseHitKind.ApprovalAllow;
-            if (allow && !_canApprove) return;
+            var forSession = hit.Kind == MouseHitKind.ApprovalSession;
+            if (((allow || forSession) && !_canApprove) || (forSession && !approval.AllowSession)) return;
             _answeredApproval = approval.Id;
-            _reply = Invoke(() => _active.RespondAsync(approval.Id, allow, token));
+            _reply = forSession
+                ? Invoke(() => _active.RespondForSessionAsync(approval.Id, token))
+                : Invoke(() => _active.RespondAsync(approval.Id, allow, token));
             return;
         }
 

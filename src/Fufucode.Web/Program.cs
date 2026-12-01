@@ -94,10 +94,10 @@ app.MapPost("/api/sessions/{id}/stop", async (string id, CancellationToken ct) =
 });
 app.MapPost("/api/sessions/{id}/approval", async (string id, ApprovalRequest body, CancellationToken ct) =>
 {
-    if (body.Decision is not ("approve" or "deny")) return Results.BadRequest();
+    if (body.Decision is not ("approve" or "approve-session" or "deny")) return Results.BadRequest();
     if (await project.OpenAsync(id, ct) is not { } session) return Results.NotFound();
-    return await session.DecideAsync(body.ApprovalId, body.Decision == "approve", ct)
-        ? Results.Ok(new { accepted = true }) : Results.Conflict(new { message = "审批已失效。" });
+    return await session.DecideAsync(body.ApprovalId, body.Decision != "deny", body.Decision == "approve-session", ct)
+        is { } error ? Results.Conflict(new { message = error }) : Results.Ok(new { accepted = true });
 });
 app.MapGet("/api/sessions/{id}/events", async (string id, HttpContext ctx) =>
 {

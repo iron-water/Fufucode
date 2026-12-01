@@ -53,6 +53,31 @@ internal static class CliTests
     {
         SessionUsageQueryTests.Run();
         await ReadOnlyReportTests.RunAsync(root);
+        await TestSessionGrantRepliesAsync();
+    }
+
+    /// <summary>FUMO confirms for an outside command start directory accept "session"; other confirms take no value.</summary>
+    private static async Task TestSessionGrantRepliesAsync()
+    {
+        const string session = Fufucode.Core.Security.CommandDirectoryApproval.SessionResponse;
+        var grant = new StubApprovals(new { title = "在工作区外启动命令", allowSession = true });
+        using var output = new StringWriter();
+        await CliApprovalCommands.ExecuteAsync(grant, ["accept", "r1", session], true, output);
+        Check(grant.Responses.Single() is { Kind: PiExtensionUiResponseKind.Value, Value: session } &&
+              output.ToString().Contains("\"accepted\":true", StringComparison.Ordinal),
+            "CLI approve accept <id> session grants an outside command start directory for the session");
+
+        var once = new StubApprovals(new { title = "在工作区外启动命令", allowSession = true });
+        await CliApprovalCommands.ExecuteAsync(once, ["accept", "r1"], true, TextWriter.Null);
+        await ExpectAsync<ArgumentException>(() => CliApprovalCommands.ExecuteAsync(
+            new StubApprovals(new { allowSession = true }), ["accept", "r1", "always"], true, TextWriter.Null));
+        Check(once.Responses.Single() is { Kind: PiExtensionUiResponseKind.Confirmation, Confirmed: true },
+            "CLI approve accept <id> without a value still approves the outside directory once");
+
+        var plain = new StubApprovals(new { title = "工具执行确认" });
+        await ExpectAsync<ArgumentException>(() => CliApprovalCommands.ExecuteAsync(
+            plain, ["accept", "r1", session], true, TextWriter.Null));
+        Check(plain.Responses.Count == 0, "CLI refuses a session grant on a confirm that does not offer one");
     }
 
     private static async Task TestApprovalsAsync(Func<PiRpcOptions> options)
@@ -409,5 +434,27 @@ internal static class CliTests
         public override string? ReadLine() { _release.Wait(); return null; }
         public void Release() => _release.Set();
         protected override void Dispose(bool disposing) { if (disposing) Release(); base.Dispose(disposing); }
+    }
+
+    /// <summary>One pending confirm "r1" with the given payload; records every reply.</summary>
+    private sealed class StubApprovals(object payload) : IExtensionUiSession
+    {
+        private readonly ExtensionUiRequest[] _pending =
+            [new(Guid.NewGuid(), "r1", "confirm", JsonSerializer.SerializeToElement(payload), DateTimeOffset.UtcNow, TimeSpan.FromMinutes(1))];
+        public List<PiExtensionUiResponse> Responses { get; } = [];
+        public IReadOnlyList<ExtensionUiRequest> PendingExtensionUiRequests => _pending;
+        public ApprovalAvailability ApprovalAvailability => ApprovalAvailability.Verified;
+        public string? ApprovalDiagnostic => null;
+        public event Action<ExtensionUiRequest>? ExtensionUiRequestReceived { add { } remove { } }
+        public event Action<ExtensionUiRequest>? ExtensionUiRequestClosed { add { } remove { } }
+        public event Action<PiExtensionUiRequestEvent>? ExtensionUiNotification { add { } remove { } }
+        public event Action<PiExtensionErrorEvent>? ExtensionError { add { } remove { } }
+
+        public Task RespondToExtensionUiAsync(ExtensionUiRequest request, PiExtensionUiResponse response,
+            CancellationToken cancellationToken = default)
+        {
+            Responses.Add(response);
+            return Task.CompletedTask;
+        }
     }
 }

@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text.Json;
 using Fufucode.App.Abstractions;
 using Fufucode.Core;
+using Fufucode.Core.Approvals;
 using Fufucode.Core.Backend;
 using Fufucode.Core.Security;
 using Fufucode.Core.Shell;
@@ -326,6 +327,34 @@ internal static class Case19CommandDirectoryTests
                 "native approval shows directory, shell and command and offers the session grant");
             checks.Check(!payloads[1].TryGetProperty("allowSession", out _) && chain.Grants!.Covers(sibling),
                 "session answer is recorded and the follow-up asks only for the command");
+        }
+        {
+            // FUI and the connection plugins answer through the shared gate.
+            var chain = Chain.Create(workspace, store, audit);
+            using var session = chain.Session(Command(sibling), Command(sibling));
+            using var gate = new SharedApprovalGate(session);
+            var offered = new List<bool>();
+            var decisions = new List<SharedApprovalResolution>();
+            var answering = new List<Task>();
+            gate.Requested += request =>
+            {
+                offered.Add(request.AllowSession);
+                answering.Add(Task.Run(async () =>
+                {
+                    decisions.Add(await gate.DecideForSessionAsync(request.ApprovalId, "test"));
+                    if (!request.AllowSession) decisions.Add(await gate.DecideAsync(request.ApprovalId, true, "test"));
+                }));
+            };
+            await DriveAsync(session);
+            await Task.WhenAll(answering).WaitAsync(TimeSpan.FromSeconds(10));
+            var results = ToolResults(session);
+            checks.Check(offered.SequenceEqual([true, false]) && decisions.Count == 3 && decisions[0].Accepted &&
+                         chain.Grants!.Covers(sibling) &&
+                         results.Length == 2 && RanIn(results[0], sibling) && RanIn(results[1], sibling),
+                "shared gate session decision grants the directory; the next call asks only for the command");
+            checks.Check(decisions.Count == 3 && !decisions[1].Accepted && decisions[1].Message == "该审批不能授权到本会话。" &&
+                         decisions[2].Accepted,
+                "shared gate refuses a session decision on an approval that does not offer one, leaving it open");
         }
         {
             var chain = Chain.Create(workspace, store, audit);

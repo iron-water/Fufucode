@@ -151,7 +151,7 @@ internal sealed class TerminalLayout
         var approvalRows = view.Approval is null
             ? 0
             : Math.Min(2 + approval.Count, Math.Min(Math.Max(3, height / 3), approvalRoom));
-        const string allowKeys = "! F2 允许 · F3 拒绝";
+        var allowKeys = ApprovalKeys(view.ApprovalAllowsSession);
         // Native confirms put the tool name on the first line and its arguments on the following lines.
         // The title and action sit in the card rules, so a short approval still paints one detail row.
         var visibleDetails = approvalRows >= 3 && approval.Take(approvalRows - 2)
@@ -383,7 +383,7 @@ internal sealed class TerminalLayout
                 for (var i = 0; i < approvalRows - 2; i++)
                     rows[row++] = new(ApprovalContent(approval[i].Text, columns), Ink.Approval);
                 approvalRow = row;
-                approvalAction = ApprovalAction(canApprove, columns);
+                approvalAction = ApprovalAction(canApprove, view.ApprovalAllowsSession, columns);
                 rows[row++] = new(approvalAction, Ink.Approval);
             }
         }
@@ -571,7 +571,10 @@ internal sealed class TerminalLayout
                 totalColumns);
         }
 
-        var (allowStart, allowEnd) = canApprove ? TextRange(approvalAction, "F2 允许") : (-1, -1);
+        var (allowStart, allowEnd) = canApprove
+            ? TextRange(approvalAction, view.ApprovalAllowsSession ? ApprovalOnceKey : "F2 允许") : (-1, -1);
+        var (sessionStart, sessionEnd) = canApprove && view.ApprovalAllowsSession
+            ? TextRange(approvalAction, ApprovalSessionKey) : (-1, -1);
         var (rejectStart, rejectEnd) = TextRange(approvalAction, "F3 拒绝");
         return new(width, rows, cursorRow, Math.Min(width - 1, chatOffsetX + promptWidth + caretCell), transcriptRows, maxScroll, pickerRows, canApprove,
             new MouseRegions(pickerTop, pickerStart, pickerVisible, pickerColumns, approvalRow,
@@ -594,7 +597,8 @@ internal sealed class TerminalLayout
                 headerRowIndex, headerZones, composerBottomRow, composerBottomZones,
                 dockRowActions, attachmentHeaderRow, welcomeRowZones,
                 thinkingRows is null ? null : thinkingRows.ToArray(),
-                transcriptLinks, pickerBottom, leftSidebarBodyActions, rightSidebarBodyActions),
+                transcriptLinks, pickerBottom, leftSidebarBodyActions, rightSidebarBodyActions,
+                sessionStart, sessionEnd),
             panes);
     }
 
@@ -1342,9 +1346,18 @@ internal sealed class TerminalLayout
         return "╰" + new string('─', Math.Max(0, columns - 2)) + "╯";
     }
 
-    private static string ApprovalAction(bool canApprove, int columns)
+    private const string ApprovalOnceKey = "F2 仅本次允许";
+    private const string ApprovalSessionKey = "F4 本会话允许在此启动命令";
+
+    // Keys that must fit before an approval is armed. An outside command start directory can also be
+    // granted for the rest of the session; that key follows F3 so a narrow bar clips it before reject.
+    private static string ApprovalKeys(bool allowSession) =>
+        allowSession ? $"! {ApprovalOnceKey} · F3 拒绝" : "! F2 允许 · F3 拒绝";
+
+    private static string ApprovalAction(bool canApprove, bool allowSession, int columns)
     {
-        var text = canApprove ? "! F2 允许 · F3 拒绝" : "! F3 拒绝 · 放大窗口查看请求";
+        var text = !canApprove ? "! F3 拒绝 · 放大窗口查看请求"
+            : allowSession ? $"{ApprovalKeys(true)} · {ApprovalSessionKey}" : ApprovalKeys(false);
         if (columns <= 0) return "";
         if (columns < 8) return TerminalText.Clip(text, columns);
         const string left = "╰─ ";

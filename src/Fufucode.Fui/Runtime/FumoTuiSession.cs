@@ -480,7 +480,14 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
         await settled;
     }
 
-    public async Task RespondAsync(string id, bool allow, CancellationToken ct)
+    public Task RespondAsync(string id, bool allow, CancellationToken ct) =>
+        DecideAsync(id, () => _approvals.DecideAsync(id, allow, "FUI", ct), ct);
+
+    // Grants an outside command start directory for the rest of this session (only offered when AllowSession).
+    public Task RespondForSessionAsync(string id, CancellationToken ct) =>
+        DecideAsync(id, () => _approvals.DecideForSessionAsync(id, "FUI", ct), ct);
+
+    private async Task DecideAsync(string id, Func<Task<SharedApprovalResolution>> decide, CancellationToken ct)
     {
         Task<SharedApprovalResolution> decision;
         lock (_lifecycle)
@@ -492,7 +499,7 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
                 string.Equals($"{r.Generation:N}:{r.Id}", id, StringComparison.Ordinal));
             if (request is null || DateTimeOffset.UtcNow >= request.ReceivedAt + request.Timeout)
                 throw new InvalidOperationException("审批不存在或已失效。");
-            decision = _approvals.DecideAsync(id, allow, "FUI", ct);
+            decision = decide();
         }
         var result = await decision;
         if (!result.Accepted) throw new InvalidOperationException(result.Message ?? "审批已失效。");
@@ -510,7 +517,8 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
             if (!_closing && _workerPending && _session.Chat.Activity != SessionActivity.Cancelling &&
                 _visibleApprovals.Add(request.ApprovalId))
                 _events.Writer.TryWrite(new TuiEvent.Approval(request.ApprovalId,
-                    string.IsNullOrWhiteSpace(text) ? $"{request.ToolName}\n{request.ArgsJson}" : text));
+                    string.IsNullOrWhiteSpace(text) ? $"{request.ToolName}\n{request.ArgsJson}" : text,
+                    request.AllowSession));
     }
 
     private void OnDecision(SharedApprovalResolution decision)

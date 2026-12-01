@@ -3,14 +3,18 @@ using System.Text.Json;
 
 namespace Fufucode.Core.Approvals;
 
-/// <summary>待审批请求的规范化投影。ApprovalId = generation + 原始 id，不会跨会话复用。</summary>
+/// <summary>
+/// 待审批请求的规范化投影。ApprovalId = generation + 原始 id，不会跨会话复用。
+/// AllowSession：请求是工作区外的命令起始目录，可用 <see cref="SharedApprovalGate.DecideForSessionAsync"/> 授权到本会话。
+/// </summary>
 public sealed record SharedApprovalRequest(
     string ApprovalId,
     string ToolCallId,
     string ToolName,
     string ArgsJson,
     string? Summary,
-    DateTimeOffset RequestedAtUtc);
+    DateTimeOffset RequestedAtUtc,
+    bool AllowSession = false);
 
 /// <summary>
 /// 审批结果。Accepted=false 表示请求不存在、已失效，或已被另一个入口先决定；
@@ -69,11 +73,29 @@ public sealed class SharedApprovalGate : IDisposable
     /// <summary>
     /// 由任一入口提交决定。只有第一个调用生效；重复、过期或未知请求返回 Accepted=false。
     /// </summary>
-    public async Task<SharedApprovalResolution> DecideAsync(
+    public Task<SharedApprovalResolution> DecideAsync(
         string approvalId,
         bool approved,
         string source,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        DecideCoreAsync(approvalId, approved, forSession: false, source, cancellationToken);
+
+    /// <summary>
+    /// 批准这次调用，并允许本会话之后在请求所示目录树内启动命令。只接受 AllowSession 的请求；
+    /// 授权只决定命令从哪里启动，不限制进程启动后的读写。
+    /// </summary>
+    public Task<SharedApprovalResolution> DecideForSessionAsync(
+        string approvalId,
+        string source,
+        CancellationToken cancellationToken = default) =>
+        DecideCoreAsync(approvalId, approved: true, forSession: true, source, cancellationToken);
+
+    private async Task<SharedApprovalResolution> DecideCoreAsync(
+        string approvalId,
+        bool approved,
+        bool forSession,
+        string source,
+        CancellationToken cancellationToken)
     {
         if (_disposed)
             return Rejected(approvalId, source, "审批入口已关闭。");
@@ -98,6 +120,8 @@ public sealed class SharedApprovalGate : IDisposable
             var request = FindPending(approvalId);
             if (request is null)
                 return Rejected(approvalId, source, "审批不存在或已失效。");
+            if (forSession && !AllowsSession(request))
+                return Rejected(approvalId, source, "该审批不能授权到本会话。");
 
             lock (_state) _deciding.Add(approvalId);
             try
@@ -105,7 +129,9 @@ public sealed class SharedApprovalGate : IDisposable
                 // 原始请求对象与 generation 原样回传，不重建、不替换。
                 await _session.RespondToExtensionUiAsync(
                         request,
-                        PiExtensionUiResponse.Confirm(approved),
+                        forSession
+                            ? PiExtensionUiResponse.WithValue(Security.CommandDirectoryApproval.SessionResponse)
+                            : PiExtensionUiResponse.Confirm(approved),
                         cancellationToken)
                     .ConfigureAwait(false);
             }
@@ -226,7 +252,14 @@ public sealed class SharedApprovalGate : IDisposable
         ReadString(request.Payload, "toolName") ?? request.Method,
         request.Payload.GetRawText(),
         ReadString(request.Payload, "title") ?? ReadString(request.Payload, "message"),
-        request.ReceivedAt);
+        request.ReceivedAt,
+        AllowsSession(request));
+
+    /// <summary>FUMO 工作区外起始目录的确认在载荷里标 allowSession=true。</summary>
+    public static bool AllowsSession(ExtensionUiRequest request) =>
+        request.Payload.ValueKind == JsonValueKind.Object &&
+        request.Payload.TryGetProperty("allowSession", out var value) &&
+        value.ValueKind == JsonValueKind.True;
 
     private static string? ReadString(JsonElement payload, string name) =>
         payload.ValueKind == JsonValueKind.Object &&

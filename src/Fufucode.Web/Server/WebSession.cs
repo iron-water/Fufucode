@@ -4,6 +4,8 @@ using System.Threading.Channels;
 using Fufucode.App.Abstractions;
 using Fufucode.App.Streaming;
 using Fufucode.Core;
+using Fufucode.Core.Approvals;
+using Fufucode.Core.Security;
 
 namespace Fufucode.Web;
 
@@ -55,12 +57,16 @@ internal sealed class WebSession : IAsyncDisposable
 
     private void ApprovalChanged(ExtensionUiRequest _) => Changed?.Invoke();
     private static string Key(ExtensionUiRequest r) => $"{r.Generation:N}:{r.Id}";
-    public async Task<bool> DecideAsync(string approvalId, bool approved, CancellationToken ct)
+    /// <summary>应答一条确认；返回 null 表示已应答，否则是未应答的原因。</summary>
+    public async Task<string?> DecideAsync(string approvalId, bool approved, bool forSession, CancellationToken ct)
     {
         var request = ui?.PendingExtensionUiRequests.FirstOrDefault(r => r.Method == "confirm" && Key(r) == approvalId);
-        if (request is null) return false;
-        await ui!.RespondToExtensionUiAsync(request, PiExtensionUiResponse.Confirm(approved), ct);
-        return true;
+        if (request is null) return "审批已失效。";
+        if (forSession && !SharedApprovalGate.AllowsSession(request)) return "该审批不能授权到本会话。";
+        await ui!.RespondToExtensionUiAsync(request, forSession
+            ? PiExtensionUiResponse.WithValue(CommandDirectoryApproval.SessionResponse)
+            : PiExtensionUiResponse.Confirm(approved), ct);
+        return null;
     }
 
     private static object ProjectBlock(MessageBlock block) => block switch
@@ -82,7 +88,8 @@ internal sealed class WebSession : IAsyncDisposable
                 blocks = e.Message?.Blocks.Select(ProjectBlock) ?? [new { kind = "error", message = e.Error?.Message }] });
             var approvals = ui?.PendingExtensionUiRequests.Where(r => r.Method == "confirm").Select(r => new
             { approvalId = Key(r), toolName = r.Payload.TryGetProperty("title", out var t) ? t.GetString() : "会话确认",
-                summary = r.Payload.TryGetProperty("message", out var m) ? m.GetString() : r.Payload.GetRawText() });
+                summary = r.Payload.TryGetProperty("message", out var m) ? m.GetString() : r.Payload.GetRawText(),
+                allowSession = SharedApprovalGate.AllowsSession(r) });
             return JsonSerializer.SerializeToUtf8Bytes(new { type = "snapshot", session = new
             {
                 sessionId = Id, title = live.Session.Name ?? "新会话", activity = Chat.Activity.ToString(),
