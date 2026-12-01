@@ -19,11 +19,11 @@ internal sealed class TerminalSurface : IDisposable
     private readonly TerminalLayout _layout = new();
     private readonly SixelSupport _graphics = new(Environment.GetEnvironmentVariable("FUI_GRAPHICS"));
     private readonly PasteKeys _keys;
-    private readonly ConcurrentQueue<(ConsoleKeyInfo Key, long Timestamp)> _rawKeys = new();
+    private readonly ConcurrentQueue<(ConsoleKeyInfo Key, long Timestamp, double PreciseMs)> _rawKeys = new();
     private readonly Action? _onInput;
     private Thread? _inputThread;
     private readonly StringBuilder _diffBuffer = new(8192);
-    private static readonly int[] ScrollDeltas = [1, -1, 2, -2, 3, -3];
+    private static readonly int[] ScrollDeltas = [1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6, -6];
     private TuiHyperlinkPolicy _hyperlinks = TuiHyperlinkPolicy.Disabled;
     private readonly FuiTerminalDetection _terminal;
     private TuiTheme _theme;
@@ -123,7 +123,7 @@ internal sealed class TerminalSurface : IDisposable
                 break;
             }
             if (_disposed) break;
-            _rawKeys.Enqueue((key, Environment.TickCount64));
+            _rawKeys.Enqueue((key, Environment.TickCount64, TranscriptWheel.NowMs()));
             _onInput?.Invoke();
         }
     }
@@ -262,9 +262,9 @@ internal sealed class TerminalSurface : IDisposable
         }
         if (_keys.Read() is { } queued) return queued;
         // Drain from the dedicated blocking input reader thread; bound each batch so large pastes never starve model events.
-        for (var i = 0; i < 512 && _rawKeys.TryDequeue(out var raw); i++)
+        for (var i = 0; i < 2048 && _rawKeys.TryDequeue(out var raw); i++)
         {
-            _keys.Feed(raw.Key, raw.Timestamp);
+            _keys.Feed(raw.Key, raw.Timestamp, raw.PreciseMs);
             if (ReadMouse() is { } fedMouseKey) return fedMouseKey;
             if (batchPaste && _keys.TryTakePasteBlock(out var fedPaste))
             {
@@ -314,7 +314,7 @@ internal sealed class TerminalSurface : IDisposable
         }
 
         // Hardware scroll-region fast path (DECSTBM): when scrolling full-width text cleanly by
-        // 1..3 rows (no sidebars, no SIXEL inside the scrolling band), ask the terminal GPU to
+        // 1..6 rows (no sidebars, no SIXEL inside the scrolling band), ask the terminal GPU to
         // shift existing rows in-place and transmit only the newly revealed edge rows.
         var scrollBandTop = -1;
         var scrollBandBottom = -1;
@@ -455,9 +455,10 @@ internal sealed class TerminalSurface : IDisposable
             if (c is >= '\u4e00' and <= '\u9fff' or >= '\uff01' and <= '\uff60' or >= '\u3001' and <= '\u3011') continue;
             if (c is >= '\u2500' and <= '\u257f' or >= '\u2580' and <= '\u2590') continue;
             if (c is '\u25b8' or '\u25be' or '\u25c6' or '\u25c7' or '\u25c8' or '\u25cb' or '\u25cf' or
-                '\u25e7' or '\u25e8' or '\u2022' or '\u2026' or '\u203a' or '\u2713' or '\u276f' or
+                '\u25e7' or '\u25e8' or '\u2022' or '\u2026' or '\u203a' or '\u2713' or '\u2715' or '\u276f' or
                 '\u00b7' or '\u00d7' or '\u2261' or '\u2211' or '\u2b22' or '\u24d8' or '\u2315' or '\u2317' or
-                '\u2190' or '\u2191' or '\u2192' or '\u2193' or '\u21e5')
+                '\u2190' or '\u2191' or '\u2192' or '\u2193' or '\u21e5' or
+                '\u2669' or '\u266a' or '\u266b' or '\u266c')
                 continue;
             return false;
         }

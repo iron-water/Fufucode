@@ -150,7 +150,8 @@ internal sealed class TuiTheme
 
     private static bool IsBold(Ink ink) => ink is Ink.Header or Ink.User or Ink.Error or Ink.Approval or
         Ink.Composer or Ink.PanelTitle or Ink.Heading or Ink.SyntaxKeyword or Ink.SyntaxType or Ink.DiffAdded or
-        Ink.DiffRemoved or Ink.MarkdownStrong or Ink.ToolRunning;
+        Ink.DiffRemoved or Ink.MarkdownStrong or Ink.ToolRunning or Ink.ToolTitle or
+        Ink.AnimBright or Ink.AnimPeak or Ink.AnimNotePeak;
 
     private static bool IsDim(Ink ink) => ink is Ink.Quiet or Ink.Status or Ink.CodeFence or Ink.Thinking or Ink.Info;
 
@@ -191,6 +192,18 @@ internal sealed class TuiTheme
         Ink.Quote => SemanticColor.Quote,
         Ink.ToolSuccess => SemanticColor.ToolSuccess,
         Ink.ToolRunning => SemanticColor.Accent,
+        Ink.ToolBorder => SemanticColor.ToolBorder,
+        Ink.ToolTitle => SemanticColor.ToolTitle,
+        Ink.ToolTarget => SemanticColor.ToolTarget,
+        Ink.ToolPath => SemanticColor.ToolPath,
+        Ink.ToolError => SemanticColor.ToolError,
+        Ink.AnimDim => SemanticColor.AnimDim,
+        Ink.AnimLow => SemanticColor.AnimLow,
+        Ink.AnimMid => SemanticColor.AnimMid,
+        Ink.AnimBright => SemanticColor.AnimBright,
+        Ink.AnimPeak => SemanticColor.AnimPeak,
+        Ink.AnimNoteLow => SemanticColor.AnimNoteLow,
+        Ink.AnimNotePeak => SemanticColor.AnimNotePeak,
         _ => SemanticColor.Assistant
     };
 
@@ -202,7 +215,19 @@ internal sealed class TuiTheme
             SemanticColor.User => new(96, 81, 103, 232, 249),
             SemanticColor.Assistant => new(97, 255, 224, 230, 238),
             SemanticColor.Tool => new(96, 44, 38, 198, 218),
-            SemanticColor.ToolSuccess => new(92, 78, 74, 222, 128),
+            SemanticColor.ToolSuccess => new(92, 78, 95, 184, 138),
+            SemanticColor.ToolBorder => new(90, 240, 79, 95, 112),
+            SemanticColor.ToolTitle => new(97, 253, 216, 226, 236),
+            SemanticColor.ToolTarget => new(97, 255, 236, 244, 252),
+            SemanticColor.ToolPath => new(90, 247, 146, 164, 184),
+            SemanticColor.ToolError => new(91, 167, 229, 115, 115),
+            SemanticColor.AnimDim => new(90, 240, 84, 102, 118),
+            SemanticColor.AnimLow => new(36, 67, 94, 146, 168),
+            SemanticColor.AnimMid => new(96, 74, 86, 194, 232),
+            SemanticColor.AnimBright => new(96, 45, 56, 224, 248),
+            SemanticColor.AnimPeak => new(97, 231, 235, 250, 255),
+            SemanticColor.AnimNoteLow => new(95, 141, 167, 139, 250),
+            SemanticColor.AnimNotePeak => new(96, 183, 196, 181, 253),
             SemanticColor.Quiet => new(90, 245, 139, 148, 158),
             SemanticColor.Error => new(91, 203, 255, 107, 107),
             SemanticColor.Status => new(90, 244, 125, 133, 144),
@@ -237,7 +262,19 @@ internal sealed class TuiTheme
             SemanticColor.User => new(36, 30, 14, 116, 144),
             SemanticColor.Assistant => new(30, 235, 36, 41, 47),
             SemanticColor.Tool => new(36, 31, 8, 145, 178),
-            SemanticColor.ToolSuccess => new(32, 28, 22, 163, 74),
+            SemanticColor.ToolSuccess => new(32, 28, 31, 136, 61),
+            SemanticColor.ToolBorder => new(90, 250, 180, 192, 204),
+            SemanticColor.ToolTitle => new(30, 236, 31, 41, 55),
+            SemanticColor.ToolTarget => new(30, 233, 15, 23, 42),
+            SemanticColor.ToolPath => new(90, 242, 87, 96, 106),
+            SemanticColor.ToolError => new(31, 160, 207, 34, 46),
+            SemanticColor.AnimDim => new(90, 249, 148, 163, 184),
+            SemanticColor.AnimLow => new(36, 67, 71, 119, 145),
+            SemanticColor.AnimMid => new(36, 31, 14, 148, 184),
+            SemanticColor.AnimBright => new(36, 30, 6, 118, 148),
+            SemanticColor.AnimPeak => new(30, 232, 12, 74, 110),
+            SemanticColor.AnimNoteLow => new(35, 98, 124, 58, 237),
+            SemanticColor.AnimNotePeak => new(35, 55, 91, 33, 182),
             SemanticColor.Quiet => new(90, 243, 110, 119, 129),
             SemanticColor.Error => new(31, 124, 207, 34, 46),
             SemanticColor.Status => new(90, 240, 87, 96, 106),
@@ -397,7 +434,19 @@ internal sealed class TuiTheme
         Link,
         QuoteBar,
         Quote,
-        ToolSuccess
+        ToolSuccess,
+        ToolBorder,
+        ToolTitle,
+        ToolTarget,
+        ToolPath,
+        ToolError,
+        AnimDim,
+        AnimLow,
+        AnimMid,
+        AnimBright,
+        AnimPeak,
+        AnimNoteLow,
+        AnimNotePeak
     }
 
     private readonly record struct ColorChoice(byte Ansi16, byte Ansi256, byte Red, byte Green, byte Blue);

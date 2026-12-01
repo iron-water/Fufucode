@@ -37,6 +37,7 @@ internal static class SettingsTests
                 StatusSegments = ["model", "usage"],
                 CompactCards = false,
                 MouseWheel = false,
+                WheelLines = 3,
                 EmojiAutocomplete = "off",
                 VimMode = true,
                 ComposerShape = "rail",
@@ -61,6 +62,7 @@ internal static class SettingsTests
             Eq("model,usage", string.Join(',', second.Current.StatusSegments), "status segments persisted");
             Eq(false, second.Current.CompactCards, "compact cards persisted");
             Eq(false, second.Current.MouseWheel, "mouse wheel persisted");
+            Eq(3, second.Current.WheelLines, "wheel lines persisted");
             Eq("off", second.Current.EmojiAutocomplete, "emoji completion setting persisted");
             Eq(true, second.Current.VimMode, "Vim mode persisted");
             Eq("rail", second.Current.ComposerShape, "composer shape persisted");

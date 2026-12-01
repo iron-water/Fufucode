@@ -57,6 +57,7 @@ internal static class FuiSettingCatalog
     internal static readonly string[] EmojiValues = ["auto", "off"];
     internal static readonly string[] ComposerShapeValues = ["box", "band", "rail", "borderless"];
     internal static readonly string[] ToolDetailValues = ["collapsed", "compact", "detailed"];
+    internal static readonly string[] WheelLinesValues = ["0", "1", "2", "3", "4", "5", "6"];
     internal static readonly string[] EnterSchemeValues = FuiEnterProfiles.Ids;
 
     internal static readonly IReadOnlyList<FuiSettingDefinition> Definitions = Build();
@@ -108,6 +109,7 @@ internal static class FuiSettingCatalog
         "status-segments" => "选择底部状态栏显示的分段；搜索时会显示全部候选。",
         "compact-cards" => "使用卡片角色边框；关闭后改用紧凑行。",
         "mouse-wheel" => "滚轮滚动 transcript；关闭后仍保留点击。",
+        "wheel-lines" => "每次滚轮事件移动行数；0 按 OMP 速度曲线自动加速（1→6 行），Alt+滚轮 ×5。",
         "auto-title" => "首轮回复完成后自动为未命名会话生成标题并写入数据库与终端页签。",
         "title-model" => "自动命名使用的模型；留空表示跟随当前会话主模型。",
         "emoji-autocomplete" => "输入已知短码时显示本地 Emoji 候选；关闭后保留原始冒号文本。",
@@ -170,6 +172,11 @@ internal static class FuiSettingCatalog
                 Options(["true", "false"], ("true", "开启"), ("false", "关闭")),
                 false, settings => settings.MouseWheel ? "true" : "false",
                 (settings, value) => settings with { MouseWheel = value == "true" }),
+            new("wheel-lines", "终端", "滚轮行数", FuiSettingKind.Choice,
+                Options(WheelLinesValues, ("0", "自动加速"), ("1", "1 行"), ("2", "2 行"),
+                    ("3", "3 行"), ("4", "4 行"), ("5", "5 行"), ("6", "6 行")),
+                false, settings => settings.WheelLines.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                (settings, value) => settings with { WheelLines = int.TryParse(value, out var n) ? Math.Clamp(n, 0, 20) : 0 }),
             new("auto-title", "终端", "自动命名会话", FuiSettingKind.Toggle,
                 Options(["true", "false"], ("true", "开启"), ("false", "关闭")),
                 false, settings => settings.AutoTitle ? "true" : "false",

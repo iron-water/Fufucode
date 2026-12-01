@@ -13,6 +13,10 @@ internal sealed partial class TuiController
     private double _sidePanelRatio = settings?.Current.SidePanelRatio ?? FuiSidePanelCatalog.DefaultRatio;
     private bool _sidePanelTimeline = settings?.Current.SidePanelTimeline ?? true;
     private int _sidePanelScroll;
+    private bool _sidePanelTimelinePreview;
+    private int _sidePanelPreviewTurn = -1;
+    private int _sidePanelPreviewScroll;
+    private int _sidePanelTimelinePage = -1;
 
     // Right panel state (panel r — dual sidebar support matching Fufucode Desktop)
     private bool _rightPanelOpen = settings?.Current.RightPanelOpen ?? false;
@@ -22,6 +26,10 @@ internal sealed partial class TuiController
     private double _rightPanelRatio = settings?.Current.RightPanelRatio ?? FuiSidePanelCatalog.DefaultRightRatio;
     private bool _rightPanelTimeline = settings?.Current.RightPanelTimeline ?? true;
     private int _rightPanelScroll;
+    private bool _rightPanelTimelinePreview;
+    private int _rightPanelPreviewTurn = -1;
+    private int _rightPanelPreviewScroll;
+    private int _rightPanelTimelinePage = -1;
 
     // Divider drag state: 0 = none, 1 = left divider, 2 = right divider
     private int _draggingDivider;
@@ -43,10 +51,16 @@ internal sealed partial class TuiController
     internal bool SidePanelFocused => _sidePanelFocused;
     internal string SidePanelId => _sidePanelId;
     internal bool SidePanelTimeline => _sidePanelTimeline;
+    internal bool SidePanelTimelinePreview => _sidePanelTimelinePreview;
+    internal int SidePanelPreviewTurn => _sidePanelPreviewTurn;
+    internal int SidePanelTimelinePage => _sidePanelTimelinePage;
     internal bool RightPanelOpen => _rightPanelOpen;
     internal bool RightPanelFocused => _rightPanelFocused;
     internal string RightPanelId => _rightPanelId;
     internal bool RightPanelTimeline => _rightPanelTimeline;
+    internal bool RightPanelTimelinePreview => _rightPanelTimelinePreview;
+    internal int RightPanelPreviewTurn => _rightPanelPreviewTurn;
+    internal int RightPanelTimelinePage => _rightPanelTimelinePage;
     internal double SidePanelRatio => _sidePanelRatio;
     internal double RightPanelRatio => _rightPanelRatio;
 
@@ -59,8 +73,16 @@ internal sealed partial class TuiController
         _lastRightSidebarWidth = rightSidebarWidth;
         _lastRightSidebarMaxScroll = rightSidebarMaxScroll;
         if (lastFrame is not null) _lastFrame = lastFrame;
-        if (_sidePanelScroll > sidebarMaxScroll) _sidePanelScroll = Math.Max(0, sidebarMaxScroll);
-        if (_rightPanelScroll > rightSidebarMaxScroll) _rightPanelScroll = Math.Max(0, rightSidebarMaxScroll);
+        if (_sidePanelTimelinePreview)
+        {
+            if (_sidePanelPreviewScroll > sidebarMaxScroll) _sidePanelPreviewScroll = Math.Max(0, sidebarMaxScroll);
+        }
+        else if (_sidePanelScroll > sidebarMaxScroll) _sidePanelScroll = Math.Max(0, sidebarMaxScroll);
+        if (_rightPanelTimelinePreview)
+        {
+            if (_rightPanelPreviewScroll > rightSidebarMaxScroll) _rightPanelPreviewScroll = Math.Max(0, rightSidebarMaxScroll);
+        }
+        else if (_rightPanelScroll > rightSidebarMaxScroll) _rightPanelScroll = Math.Max(0, rightSidebarMaxScroll);
         if (sidebarWidth == 0 && _sidePanelFocused) _sidePanelFocused = false;
         if (rightSidebarWidth == 0 && _rightPanelFocused) _rightPanelFocused = false;
     }
@@ -169,6 +191,7 @@ internal sealed partial class TuiController
 
     private void CloseSidePanel(FuiSidePanelSide side)
     {
+        ExitTimelinePreview(side);
         if (side == FuiSidePanelSide.Left)
         {
             if (!_sidePanelOpen) return;
@@ -360,14 +383,134 @@ internal sealed partial class TuiController
         if (side == FuiSidePanelSide.Left)
         {
             _sidePanelTimeline = !_sidePanelTimeline;
+            if (!_sidePanelTimeline) ExitTimelinePreview(FuiSidePanelSide.Left);
             _status = _sidePanelTimeline ? "左侧栏：已展开会话刻度" : "左侧栏：已收起会话刻度";
         }
         else
         {
             _rightPanelTimeline = !_rightPanelTimeline;
+            if (!_rightPanelTimeline) ExitTimelinePreview(FuiSidePanelSide.Right);
             _status = _rightPanelTimeline ? "右侧栏：已展开会话刻度" : "右侧栏：已收起会话刻度";
         }
         PersistSidePanelSettings();
+        Dirty = true;
+    }
+
+    private void ExitTimelinePreview(FuiSidePanelSide side)
+    {
+        if (side == FuiSidePanelSide.Left)
+        {
+            _sidePanelTimelinePreview = false;
+            _sidePanelPreviewTurn = -1;
+            _sidePanelPreviewScroll = 0;
+            _sidePanelTimelinePage = -1;
+        }
+        else
+        {
+            _rightPanelTimelinePreview = false;
+            _rightPanelPreviewTurn = -1;
+            _rightPanelPreviewScroll = 0;
+            _rightPanelTimelinePage = -1;
+        }
+    }
+
+    private void HandleTimelineClick(FuiSidePanelSide side, int turnIndex, int scrollOffset, int maxScroll)
+    {
+        var isLeft = side == FuiSidePanelSide.Left;
+        var regions = _lastFrame?.Mouse;
+        var currentPage = isLeft ? (regions?.LeftTimelinePage ?? 0) : (regions?.RightTimelinePage ?? 0);
+        var targets = isLeft ? regions?.LeftTimelineTicks : regions?.RightTimelineTicks;
+        string? snippet = null;
+        if (turnIndex >= 0 && targets is not null)
+        {
+            foreach (var target in targets.Values)
+            {
+                if (target.TurnIndex == turnIndex)
+                {
+                    snippet = target.Preview;
+                    if (scrollOffset < 0) scrollOffset = target.ScrollOffset;
+                    break;
+                }
+            }
+        }
+        var shortSnippet = string.IsNullOrWhiteSpace(snippet)
+            ? ""
+            : "：" + TerminalText.Clip(snippet, 28);
+
+        ref var previewOpen = ref (isLeft ? ref _sidePanelTimelinePreview : ref _rightPanelTimelinePreview);
+        ref var previewTurn = ref (isLeft ? ref _sidePanelPreviewTurn : ref _rightPanelPreviewTurn);
+        ref var previewScroll = ref (isLeft ? ref _sidePanelPreviewScroll : ref _rightPanelPreviewScroll);
+        ref var timelinePage = ref (isLeft ? ref _sidePanelTimelinePage : ref _rightPanelTimelinePage);
+
+        if (!previewOpen)
+        {
+            previewOpen = true;
+            timelinePage = currentPage;
+            var offsetInPage = turnIndex >= 0 ? Math.Max(0, turnIndex - currentPage * FuiSidePanelCatalog.MaxTicksPerPage) : 0;
+            previewScroll = Math.Max(0, offsetInPage - 2);
+            previewTurn = turnIndex;
+            _sidePanelFocused = isLeft;
+            _rightPanelFocused = !isLeft;
+            _status = turnIndex >= 0
+                ? $"预览 #{turnIndex + 1}{shortSnippet} · 再次点击跳转"
+                : "会话预览 · 点击条目预览，再次点击跳转";
+            Dirty = true;
+            return;
+        }
+
+        if (turnIndex < 0)
+        {
+            _sidePanelFocused = isLeft;
+            _rightPanelFocused = !isLeft;
+            Dirty = true;
+            return;
+        }
+
+        if (turnIndex == previewTurn)
+        {
+            if (scrollOffset >= 0)
+            {
+                _scroll = Math.Clamp(scrollOffset, 0, Math.Max(0, maxScroll));
+                if (_scroll == 0) _unseenLines = 0;
+            }
+            ExitTimelinePreview(side);
+            _sidePanelFocused = false;
+            _rightPanelFocused = false;
+            _status = $"已跳转至 #{turnIndex + 1}{shortSnippet}";
+            Dirty = true;
+            return;
+        }
+
+        previewTurn = turnIndex;
+        _sidePanelFocused = isLeft;
+        _rightPanelFocused = !isLeft;
+        _status = $"预览 #{turnIndex + 1}{shortSnippet} · 再次点击跳转";
+        Dirty = true;
+    }
+
+    private void ChangeTimelinePage(FuiSidePanelSide side, int delta)
+    {
+        var isLeft = side == FuiSidePanelSide.Left;
+        var regions = _lastFrame?.Mouse;
+        var currentPage = isLeft ? (regions?.LeftTimelinePage ?? Math.Max(0, _sidePanelTimelinePage))
+            : (regions?.RightTimelinePage ?? Math.Max(0, _rightPanelTimelinePage));
+        var pageCount = Math.Max(1, isLeft ? (regions?.LeftTimelinePageCount ?? 1) : (regions?.RightTimelinePageCount ?? 1));
+        var nextPage = Math.Clamp(currentPage + delta, 0, pageCount - 1);
+        if (isLeft)
+        {
+            _sidePanelTimelinePage = nextPage;
+            _sidePanelPreviewScroll = 0;
+            _sidePanelPreviewTurn = -1;
+            if (_sidePanelTimelinePreview) { _sidePanelFocused = true; _rightPanelFocused = false; }
+        }
+        else
+        {
+            _rightPanelTimelinePage = nextPage;
+            _rightPanelPreviewScroll = 0;
+            _rightPanelPreviewTurn = -1;
+            if (_rightPanelTimelinePreview) { _rightPanelFocused = true; _sidePanelFocused = false; }
+        }
+        _status = $"会话刻度：第 {nextPage + 1}/{pageCount} 页";
         Dirty = true;
     }
 
@@ -466,22 +609,34 @@ internal sealed partial class TuiController
         if (ctrl || alt) return false;
 
         var isLeft = side == FuiSidePanelSide.Left;
+        var inPreview = isLeft ? _sidePanelTimelinePreview : _rightPanelTimelinePreview;
         var maxPanelScroll = isLeft ? _lastSidebarMaxScroll : _lastRightSidebarMaxScroll;
-        ref var panelScroll = ref (isLeft ? ref _sidePanelScroll : ref _rightPanelScroll);
+        ref var panelScroll = ref (inPreview
+            ? ref (isLeft ? ref _sidePanelPreviewScroll : ref _rightPanelPreviewScroll)
+            : ref (isLeft ? ref _sidePanelScroll : ref _rightPanelScroll));
 
         switch (key.Key)
         {
             case ConsoleKey.Escape:
+                if (inPreview)
+                {
+                    ExitTimelinePreview(side);
+                    _status = "已退出会话预览，恢复原面板";
+                    Dirty = true;
+                    return true;
+                }
                 _sidePanelFocused = false;
                 _rightPanelFocused = false;
                 _status = "焦点已返回聊天";
                 Dirty = true;
                 return true;
             case ConsoleKey.LeftArrow:
-                CycleSidePanel(-1, side);
+                if (inPreview) ChangeTimelinePage(side, -1);
+                else CycleSidePanel(-1, side);
                 return true;
             case ConsoleKey.RightArrow:
-                CycleSidePanel(1, side);
+                if (inPreview) ChangeTimelinePage(side, 1);
+                else CycleSidePanel(1, side);
                 return true;
             case ConsoleKey.UpArrow:
                 panelScroll = Math.Max(0, panelScroll - 1);
@@ -508,6 +663,13 @@ internal sealed partial class TuiController
                 Dirty = true;
                 return true;
             case ConsoleKey.Enter:
+                if (inPreview)
+                {
+                    var selectedTurn = isLeft ? _sidePanelPreviewTurn : _rightPanelPreviewTurn;
+                    if (selectedTurn >= 0)
+                        HandleTimelineClick(side, selectedTurn, -1, _lastFrame?.MaxScroll ?? 0);
+                    return true;
+                }
                 var activeId = isLeft ? _sidePanelId : _rightPanelId;
                 if (FuiSidePanelCatalog.Find(activeId) is { } current &&
                     FuiCommands.Get(current.FullscreenCommand) is { } cmd && CanRun(cmd))
@@ -522,10 +684,12 @@ internal sealed partial class TuiController
         switch (key.KeyChar)
         {
             case '[':
-                CycleSidePanel(-1, side);
+                if (inPreview) ChangeTimelinePage(side, -1);
+                else CycleSidePanel(-1, side);
                 return true;
             case ']':
-                CycleSidePanel(1, side);
+                if (inPreview) ChangeTimelinePage(side, 1);
+                else CycleSidePanel(1, side);
                 return true;
             case '+' or '=':
                 if (isLeft)
@@ -591,6 +755,7 @@ internal sealed partial class TuiController
     {
         var desc = FuiSidePanelCatalog.Find(id);
         if (desc is null) return;
+        ExitTimelinePreview(side);
         if (side == FuiSidePanelSide.Left)
         {
             _sidePanelId = desc.Id;
@@ -660,24 +825,32 @@ internal sealed partial class TuiController
     {
         if (!_sidePanelOpen) return null;
         var tabs = BuildSidePanelTabs();
-        var lines = BuildSidePanelLines(_sidePanelId);
+        var lines = _sidePanelTimelinePreview ? [] : BuildSidePanelLines(_sidePanelId);
         var hint = _sidePanelFocused
             ? "←→切页 ↑↓滚动 +/-宽 t刻度 x关 Esc回聊"
             : "Alt+L 开关 · × 关闭 · 拖动边界调宽";
-        return new(_sidePanelId, _sidePanelFocused, _sidePanelZoomed, _sidePanelRatio, _sidePanelScroll, tabs, lines, hint,
-            FuiSidePanelSide.Left, _sidePanelTimeline);
+        var scroll = _sidePanelTimelinePreview ? _sidePanelPreviewScroll : _sidePanelScroll;
+        return new(_sidePanelId, _sidePanelFocused, _sidePanelZoomed, _sidePanelRatio, scroll, tabs, lines, hint,
+            FuiSidePanelSide.Left, _sidePanelTimeline,
+            TimelinePreviewOpen: _sidePanelTimelinePreview,
+            TimelinePreviewTurn: _sidePanelPreviewTurn,
+            TimelinePage: _sidePanelTimelinePage);
     }
 
     private FuiSidePanelView? BuildRightPanelView()
     {
         if (!_rightPanelOpen) return null;
         var tabs = BuildSidePanelTabs();
-        var lines = BuildSidePanelLines(_rightPanelId);
+        var lines = _rightPanelTimelinePreview ? [] : BuildSidePanelLines(_rightPanelId);
         var hint = _rightPanelFocused
             ? "←→切页 ↑↓滚动 +/-宽 t刻度 x关 Esc回聊"
             : "Alt+R 开关 · × 关闭 · 拖动边界调宽";
-        return new(_rightPanelId, _rightPanelFocused, _rightPanelZoomed, _rightPanelRatio, _rightPanelScroll, tabs, lines, hint,
-            FuiSidePanelSide.Right, _rightPanelTimeline);
+        var scroll = _rightPanelTimelinePreview ? _rightPanelPreviewScroll : _rightPanelScroll;
+        return new(_rightPanelId, _rightPanelFocused, _rightPanelZoomed, _rightPanelRatio, scroll, tabs, lines, hint,
+            FuiSidePanelSide.Right, _rightPanelTimeline,
+            TimelinePreviewOpen: _rightPanelTimelinePreview,
+            TimelinePreviewTurn: _rightPanelPreviewTurn,
+            TimelinePage: _rightPanelTimelinePage);
     }
 
     private IReadOnlyList<FuiSidePanelTab> BuildSidePanelTabs()

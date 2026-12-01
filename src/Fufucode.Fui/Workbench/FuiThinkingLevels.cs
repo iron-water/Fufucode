@@ -57,4 +57,28 @@ internal static class FuiThinkingLevels
         }
         return seen;
     }
+
+    internal static string ResolveDefault(IReadOnlyList<string>? supportedLevels, string? explicitDefault = null)
+    {
+        if (!string.IsNullOrWhiteSpace(explicitDefault))
+        {
+            var normalized = Normalize(explicitDefault);
+            if (All.Contains(normalized, StringComparer.Ordinal))
+                return normalized;
+        }
+        if (supportedLevels is null || supportedLevels.Count == 0)
+            return "off";
+
+        string? firstSupported = null;
+        foreach (var raw in supportedLevels)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) continue;
+            var normalized = Normalize(raw);
+            if (!All.Contains(normalized, StringComparer.Ordinal)) continue;
+            if (normalized == "medium") return "medium";
+            if (firstSupported is null && normalized != "off")
+                firstSupported = normalized;
+        }
+        return firstSupported ?? "off";
+    }
 }

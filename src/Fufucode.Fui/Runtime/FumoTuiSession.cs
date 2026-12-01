@@ -110,10 +110,14 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
                 : host.Manager.Metadata.GetProject(selected.ProjectId).Path;
             var trust = host.Manager.GetProjectTrustStatus(targetProject);
             if (trust.RequiresDecision) throw new ProjectTrustDecisionRequiredException(trust);
+            var reusedEmpty = false;
             if (selected is null && sessionId is null && !resumeLatest)
+            {
                 selected = FindReusableEmptySession(host.Manager, targetProject);
+                reusedEmpty = selected is not null;
+            }
             host.Plugins.InitializeInstalledPlugins(targetProject, seedDefaults: false);
-            return await OpenSelectedAsync(host, targetProject, selected, ct);
+            return await OpenSelectedAsync(host, targetProject, selected, ct, reusedEmpty);
         }
         finally { await host.ReleaseAsync(); }
     }
@@ -153,14 +157,41 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
         }
     }
 
-    private static async Task<FumoTuiSession> OpenSelectedAsync(FumoProjectRuntime host, string project, SessionRecord? selected, CancellationToken ct)
+    private static async Task<FumoTuiSession> OpenSelectedAsync(FumoProjectRuntime host, string project, SessionRecord? selected,
+        CancellationToken ct, bool reusedEmpty = false)
     {
         var hadMessages = selected is not null && CheckPersistedHistory(host.Manager.Layout, selected);
         ct.ThrowIfCancellationRequested();
         var opened = selected is null
             ? await host.Manager.CreateAsync(project, backend: BackendId.NativeCSharp, cancellationToken: ct)
             : await host.Manager.ResumeAsync(selected.Id, ct);
-        return await AttachAsync(host, opened, selected is null, hadMessages, ct);
+        return await AttachAsync(host, opened, selected is null, hadMessages, ct,
+            configure: reusedEmpty ? () => SyncReusedEmptyDefaultsAsync(host.Manager.Settings.Current, opened, ct) : null);
+    }
+
+    private static async Task SyncReusedEmptyDefaultsAsync(AppSettings settings, PersistentSession opened, CancellationToken ct)
+    {
+        var desiredModel = string.IsNullOrWhiteSpace(settings.Endpoint?.ModelId)
+            ? settings.SelectedModel
+            : settings.Endpoint.ModelId;
+        var desiredThinking = string.IsNullOrWhiteSpace(settings.ThinkingLevel)
+            ? "off"
+            : FuiThinkingLevels.Normalize(settings.ThinkingLevel);
+        var changed = false;
+        if (!string.IsNullOrWhiteSpace(desiredModel) &&
+            !string.Equals(opened.Chat.CurrentModel, desiredModel, StringComparison.Ordinal))
+        {
+            RequireSuccess(await opened.Coordinator.SetModelAsync("fumo", desiredModel, ct));
+            changed = true;
+        }
+        var currentThinking = (opened.Chat as NativeCSharpChatSession)?.ThinkingLevel ?? "off";
+        if (!string.Equals(currentThinking, desiredThinking, StringComparison.OrdinalIgnoreCase))
+        {
+            var response = await opened.Coordinator.SetThinkingLevelAsync(desiredThinking, ct);
+            if (response.Success) changed = true;
+        }
+        if (changed && opened.Chat is IExecutionModeSession modes)
+            await modes.SetExecutionModeAsync(modes.ExecutionMode, ct);
     }
 
     internal static async Task<FumoTuiSession> AttachAsync(FumoProjectRuntime host, PersistentSession opened, bool isNew, bool hadMessages, CancellationToken ct,

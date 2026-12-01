@@ -6,7 +6,23 @@ namespace Fufucode.Fui;
 // pending Steer/Queue pills, and animated Working... + 1-line streaming Thinking bar.
 internal static class FuiComposerDocks
 {
-    private static readonly string[] Starburst = ["✳", "✶", "✻", "✽", "✢", "✦"];
+    // Fufucode signature Thinking notes: bouncing musical rhythm pairs (left note, right note, accent slot).
+    private static readonly (string Left, string Right, int Accent)[] ThinkingNotes =
+    [
+        ("♩", "♪", 1),
+        ("♪", "♫", 1),
+        ("♫", "♬", 0),
+        ("♬", "♪", 0),
+        ("·", "♫", 1),
+        ("♪", "♬", 1),
+        ("♫", "♪", 0),
+        ("♩", "·", 0)
+    ];
+
+    // Fufucode signature Working EDM audio spectrum equalizer bars (8 vertical heights).
+    private static readonly char[] EqualizerBlocks = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+    private static readonly double[] EqFreqs = [0.0095, 0.0135, 0.0110, 0.0160, 0.0125, 0.0085];
+    private static readonly double[] EqPhases = [0.0, 1.3, 2.7, 0.8, 3.9, 5.1];
     private static readonly string[] BrailleSpinner = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧"];
 
     internal static List<ScreenRow> BuildRows(TuiView view, int columns, int maxRows, bool hasOverlay)
@@ -192,40 +208,98 @@ internal static class FuiComposerDocks
     private static void AppendActivityDock(List<ScreenRow> target, TuiView view, int columns, int budget)
     {
         var tick = Environment.TickCount64;
-        // Optional row 1: 1-line live streaming Thinking preview with animated starburst.
+        // Row 1: Fufucode Thinking — bouncing musical notes + letters bouncing in rhythm.
         if (budget >= 2 && !string.IsNullOrWhiteSpace(view.LiveThinkingLine))
         {
-            var star = Starburst[(int)(tick / 120 % Starburst.Length)];
-            var prefix = $" {star} Thinking · ";
-            var snippet = TerminalText.Clip(TerminalText.SingleLine(view.LiveThinkingLine),
-                Math.Max(4, columns - TerminalText.Width(prefix)));
-            var spans = new List<StyledSpan>
+            const string thinkWord = "Thinking";
+            var noteIdx = (int)(tick / 140 % ThinkingNotes.Length);
+            var (leftNote, rightNote, accentSlot) = ThinkingNotes[noteIdx];
+            var spans = new List<StyledSpan>(16)
             {
-                new($" {star} ", Ink.Header),
-                new("Thinking", Ink.Info),
-                new(" · ", Ink.Quiet),
-                new(snippet, Ink.Thinking)
+                new(" ", Ink.Plain),
+                new(leftNote, accentSlot == 0 ? Ink.AnimNotePeak : Ink.AnimNoteLow),
+                new(rightNote, accentSlot == 1 ? Ink.AnimNotePeak : Ink.AnimNoteLow),
+                new(" ", Ink.Plain)
             };
+
+            // Ping-pong rhythmic bounce across every letter of "Thinking" in sync with the notes.
+            var bounceSpan = thinkWord.Length - 1;
+            var bounceCycle = (tick / 95.0) % (bounceSpan * 2.0);
+            var bounceCenter = bounceCycle <= bounceSpan ? bounceCycle : (bounceSpan * 2.0) - bounceCycle;
+            for (var i = 0; i < thinkWord.Length; i++)
+            {
+                var dist = Math.Abs(i - bounceCenter);
+                // Parabolic bounce lift + subtle beat pulse across neighboring letters.
+                var lift = dist < 2.6 ? Math.Cos((dist / 2.6) * (Math.PI / 2.0)) : 0.0;
+                var ink = lift >= 0.86 ? Ink.AnimPeak
+                    : lift >= 0.62 ? Ink.AnimNotePeak
+                    : lift >= 0.36 ? Ink.AnimNoteLow
+                    : lift >= 0.14 ? Ink.AnimLow
+                    : Ink.AnimDim;
+                spans.Add(new(thinkWord[i].ToString(), ink));
+            }
+
+            var prefixWidth = 1 + TerminalText.Width(leftNote) + TerminalText.Width(rightNote) + 1 + thinkWord.Length + 3;
+            var snippet = TerminalText.Clip(TerminalText.SingleLine(view.LiveThinkingLine),
+                Math.Max(4, columns - prefixWidth));
+            spans.Add(new(" · ", Ink.ToolBorder));
+            spans.Add(new(snippet, Ink.Thinking));
             target.Add(ToRow(spans, Ink.Thinking, columns));
             budget--;
         }
 
         if (budget <= 0) return;
 
-        // Row 2: Animated OMP-style shimmer "Working..." + current activity phase + elapsed.
-        var spin = BrailleSpinner[(int)(tick / 80 % BrailleSpinner.Length)];
+        // Row 2: Fufucode Working — EDM audio spectrum equalizer bars + dark-to-bright letter sweep.
         const string word = "Working…";
-        var phase = (int)(tick / 95 % (word.Length + 4));
-        var workingSpans = new List<StyledSpan>
+        var workingSpans = new List<StyledSpan>(20) { new(" ", Ink.Plain) };
+        for (var bar = 0; bar < EqFreqs.Length; bar++)
         {
-            new($" {spin} ", Ink.ToolRunning)
-        };
+            var primary = Math.Sin(tick * EqFreqs[bar] + EqPhases[bar]);
+            var overtone = 0.35 * Math.Sin(tick * (EqFreqs[bar] * 1.9) + EqPhases[bar] * 1.7);
+            var norm = Math.Clamp((primary + overtone + 1.35) / 2.70, 0.0, 1.0);
+            var level = Math.Clamp((int)Math.Round(norm * (EqualizerBlocks.Length - 1)), 0, EqualizerBlocks.Length - 1);
+            var barInk = level >= 6 ? Ink.AnimPeak
+                : level >= 4 ? Ink.AnimBright
+                : level >= 2 ? Ink.AnimMid
+                : Ink.AnimLow;
+            workingSpans.Add(new(EqualizerBlocks[level].ToString(), barInk));
+        }
+        workingSpans.Add(new(" ", Ink.Plain));
+
+        // Smooth 5-step dark -> bright -> peak light sweep travelling left-to-right across "Working…".
+        var sweepRange = word.Length + 8.0;
+        var sweepPos = ((tick / 65.0) % sweepRange) - 4.0;
         for (var i = 0; i < word.Length; i++)
         {
-            var dist = Math.Abs(i - phase);
-            var ink = dist == 0 ? Ink.Header : dist == 1 ? Ink.Info : Ink.Quiet;
+            var delta = i - sweepPos;
+            double intensity;
+            if (delta > 1.8)
+            {
+                // Leading edge (not yet lit): dark.
+                intensity = 0.0;
+            }
+            else if (delta >= -0.8)
+            {
+                // Rising front from dark -> peak.
+                var u = 1.0 - Math.Abs(delta) / 1.8;
+                intensity = Math.Clamp(0.5 * (1.0 + Math.Cos(Math.PI * (1.0 - Math.Clamp(u, 0.0, 1.0)))), 0.0, 1.0);
+            }
+            else
+            {
+                // Soft glowing trail behind the wave head.
+                var trail = (-delta - 0.8) / 3.8;
+                intensity = trail >= 1.0 ? 0.0 : (1.0 - trail) * (1.0 - trail) * 0.85;
+            }
+
+            var ink = intensity >= 0.85 ? Ink.AnimPeak
+                : intensity >= 0.62 ? Ink.AnimBright
+                : intensity >= 0.38 ? Ink.AnimMid
+                : intensity >= 0.16 ? Ink.AnimLow
+                : Ink.AnimDim;
             workingSpans.Add(new(word[i].ToString(), ink));
         }
+
         var label = !string.IsNullOrWhiteSpace(view.LiveWorkingLabel)
             ? TerminalText.SingleLine(view.LiveWorkingLabel)
             : !string.IsNullOrWhiteSpace(view.LiveThinkingLine)
@@ -234,21 +308,21 @@ internal static class FuiComposerDocks
         var elapsed = view.BusySinceTimestamp is { } started
             ? FormatElapsed(Stopwatch.GetElapsedTime(started))
             : "";
-        var usedWidth = 3 + TerminalText.Width(word);
+        var usedWidth = 1 + EqFreqs.Length + 1 + TerminalText.Width(word);
         if (label.Length > 0)
         {
             var tailWidth = elapsed.Length > 0 ? TerminalText.Width(elapsed) + 3 : 0;
             var labelBudget = Math.Max(0, columns - usedWidth - 3 - tailWidth);
             if (labelBudget >= 4)
             {
-                workingSpans.Add(new(" · ", Ink.Quiet));
-                workingSpans.Add(new(TerminalText.Clip(label, labelBudget), Ink.Plain));
+                workingSpans.Add(new(" · ", Ink.ToolBorder));
+                workingSpans.Add(new(TerminalText.Clip(label, labelBudget), Ink.ToolTarget));
             }
         }
         if (elapsed.Length > 0)
         {
-            workingSpans.Add(new(" · ", Ink.Quiet));
-            workingSpans.Add(new(elapsed, Ink.Quiet));
+            workingSpans.Add(new(" · ", Ink.ToolBorder));
+            workingSpans.Add(new(elapsed, Ink.ToolPath));
         }
         target.Add(ToRow(workingSpans, Ink.ToolRunning, columns));
     }

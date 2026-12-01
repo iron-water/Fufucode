@@ -9,10 +9,14 @@ internal enum MouseWheel
 
 // Column/row are zero-based frame coordinates, matching a rendered TerminalFrame.
 internal readonly record struct MouseEvent(
-    int Button, int Column, int Row, bool Release, MouseWheel Wheel, bool Motion, bool LeftClick)
+    int Button, int Column, int Row, bool Release, MouseWheel Wheel, bool Motion, bool LeftClick,
+    double? TimestampMs = null)
 {
     internal bool IsLeftDrag => !Release && Motion && Wheel == MouseWheel.None && (Button & 3) == 0;
     internal bool IsLeftRelease => Release && Wheel == MouseWheel.None && (Button & 3) == 0;
+    internal bool Shift => (Button & 4) != 0;
+    internal bool Alt => (Button & 8) != 0;
+    internal bool Ctrl => (Button & 16) != 0;
 }
 
 internal enum MouseHitKind
@@ -35,11 +39,14 @@ internal enum MouseHitKind
     RightSidebarBody,
     TimelineToggle,
     TimelineTick,
+    TimelinePreviewItem,
+    TimelinePagePrev,
+    TimelinePageNext,
     SidebarCloseLeft,
     SidebarCloseRight
 }
 
-internal readonly record struct MouseHit(MouseHitKind Kind, int Index = -1, string? Action = null)
+internal readonly record struct MouseHit(MouseHitKind Kind, int Index = -1, string? Action = null, int Extra = -1)
 {
     internal static readonly MouseHit None = new(MouseHitKind.None);
     internal bool IsApproval => Kind is MouseHitKind.ApprovalAllow or MouseHitKind.ApprovalReject;
@@ -86,16 +93,32 @@ internal sealed record MouseRegions(
     MouseZone? LeftTimelineToggle = null,
     int LeftTimelineStartCol = -1,
     int LeftTimelineEndCol = -1,
-    IReadOnlyDictionary<int, int>? LeftTimelineTicks = null,
+    IReadOnlyDictionary<int, TimelineRowTarget>? LeftTimelineTicks = null,
     MouseZone? RightTimelineToggle = null,
     int RightTimelineStartCol = -1,
     int RightTimelineEndCol = -1,
-    IReadOnlyDictionary<int, int>? RightTimelineTicks = null,
+    IReadOnlyDictionary<int, TimelineRowTarget>? RightTimelineTicks = null,
     int TranscriptTopRow = -1,
     int TranscriptBottomRow = -1,
     int ChatWidth = 0,
     MouseZone? LeftCloseZone = null,
-    MouseZone? RightCloseZone = null);
+    MouseZone? RightCloseZone = null,
+    bool LeftTimelinePreviewOpen = false,
+    int LeftTimelinePage = 0,
+    int LeftTimelinePageCount = 1,
+    MouseZone? LeftTimelinePrevPage = null,
+    MouseZone? LeftTimelineNextPage = null,
+    int LeftTimelinePageButtonRow = -1,
+    int LeftTimelineStripPrevRow = -1,
+    int LeftTimelineStripNextRow = -1,
+    bool RightTimelinePreviewOpen = false,
+    int RightTimelinePage = 0,
+    int RightTimelinePageCount = 1,
+    MouseZone? RightTimelinePrevPage = null,
+    MouseZone? RightTimelineNextPage = null,
+    int RightTimelinePageButtonRow = -1,
+    int RightTimelineStripPrevRow = -1,
+    int RightTimelineStripNextRow = -1);
 
 internal readonly record struct MouseZone(int Start, int End, string Action);
 
@@ -145,7 +168,7 @@ internal static class MouseInput
         if (regions.RightDividerColumn >= 0 && mouse.Column == regions.RightDividerColumn)
             return new(MouseHitKind.SidebarDividerRight);
 
-        // 2. Left sidebar + its inner timeline tick column + close button.
+        // 2. Left sidebar + its inner timeline tick column + close button + preview/paging controls.
         if (regions.SidebarWidth > 0 && mouse.Column < regions.SidebarWidth)
         {
             if (mouse.Row == regions.SidebarTabRow + 1 && regions.LeftCloseZone is { } leftClose &&
@@ -155,19 +178,40 @@ internal static class MouseInput
                 mouse.Column >= leftToggle.Start && mouse.Column < leftToggle.End)
                 return new(MouseHitKind.TimelineToggle, Action: leftToggle.Action);
             if (regions.LeftTimelineStartCol >= 0 && mouse.Column >= regions.LeftTimelineStartCol &&
-                mouse.Column < regions.LeftTimelineEndCol && regions.LeftTimelineTicks is not null &&
-                regions.LeftTimelineTicks.TryGetValue(mouse.Row, out var leftScroll))
-                return new(MouseHitKind.TimelineTick, Index: leftScroll);
+                mouse.Column < regions.LeftTimelineEndCol && mouse.Row >= 2)
+            {
+                if (mouse.Row == regions.LeftTimelineStripPrevRow)
+                    return new(MouseHitKind.TimelinePagePrev, Action: "l");
+                if (mouse.Row == regions.LeftTimelineStripNextRow)
+                    return new(MouseHitKind.TimelinePageNext, Action: "l");
+                if (regions.LeftTimelineTicks is not null &&
+                    regions.LeftTimelineTicks.TryGetValue(mouse.Row, out var leftTarget))
+                    return new(MouseHitKind.TimelineTick, Index: leftTarget.TurnIndex, Action: "l", Extra: leftTarget.ScrollOffset);
+                return new(MouseHitKind.TimelineTick, Index: -1, Action: "l", Extra: -1);
+            }
             if (mouse.Row == regions.SidebarTabRow && regions.SidebarTabZones is { Length: > 0 } tabZones)
             {
                 foreach (var zone in tabZones)
                     if (mouse.Column >= zone.Start && mouse.Column < zone.End)
                         return new(MouseHitKind.SidebarTab, Action: zone.Action);
             }
+            if (regions.LeftTimelinePreviewOpen)
+            {
+                if (mouse.Row == regions.LeftTimelinePageButtonRow)
+                {
+                    if (regions.LeftTimelinePrevPage is { } prev && mouse.Column >= prev.Start && mouse.Column < prev.End)
+                        return new(MouseHitKind.TimelinePagePrev, Action: "l");
+                    if (regions.LeftTimelineNextPage is { } next && mouse.Column >= next.Start && mouse.Column < next.End)
+                        return new(MouseHitKind.TimelinePageNext, Action: "l");
+                }
+                if (regions.LeftTimelineTicks is not null &&
+                    regions.LeftTimelineTicks.TryGetValue(mouse.Row, out var previewTarget))
+                    return new(MouseHitKind.TimelinePreviewItem, Index: previewTarget.TurnIndex, Action: "l", Extra: previewTarget.ScrollOffset);
+            }
             return new(MouseHitKind.SidebarBody);
         }
 
-        // 3. Right sidebar + its inner timeline tick column + close button.
+        // 3. Right sidebar + its inner timeline tick column + close button + preview/paging controls.
         if (regions.RightSidebarWidth > 0 && regions.RightSidebarStart >= 0 &&
             mouse.Column >= regions.RightSidebarStart &&
             mouse.Column < regions.RightSidebarStart + regions.RightSidebarWidth)
@@ -180,14 +224,35 @@ internal static class MouseInput
                 relCol >= rightToggle.Start && relCol < rightToggle.End)
                 return new(MouseHitKind.TimelineToggle, Action: rightToggle.Action);
             if (regions.RightTimelineStartCol >= 0 && relCol >= regions.RightTimelineStartCol &&
-                relCol < regions.RightTimelineEndCol && regions.RightTimelineTicks is not null &&
-                regions.RightTimelineTicks.TryGetValue(mouse.Row, out var rightScroll))
-                return new(MouseHitKind.TimelineTick, Index: rightScroll);
+                relCol < regions.RightTimelineEndCol && mouse.Row >= 2)
+            {
+                if (mouse.Row == regions.RightTimelineStripPrevRow)
+                    return new(MouseHitKind.TimelinePagePrev, Action: "r");
+                if (mouse.Row == regions.RightTimelineStripNextRow)
+                    return new(MouseHitKind.TimelinePageNext, Action: "r");
+                if (regions.RightTimelineTicks is not null &&
+                    regions.RightTimelineTicks.TryGetValue(mouse.Row, out var rightTarget))
+                    return new(MouseHitKind.TimelineTick, Index: rightTarget.TurnIndex, Action: "r", Extra: rightTarget.ScrollOffset);
+                return new(MouseHitKind.TimelineTick, Index: -1, Action: "r", Extra: -1);
+            }
             if (mouse.Row == regions.SidebarTabRow && regions.RightSidebarTabZones is { Length: > 0 } rightTabZones)
             {
                 foreach (var zone in rightTabZones)
                     if (relCol >= zone.Start && relCol < zone.End)
                         return new(MouseHitKind.RightSidebarTab, Action: zone.Action);
+            }
+            if (regions.RightTimelinePreviewOpen)
+            {
+                if (mouse.Row == regions.RightTimelinePageButtonRow)
+                {
+                    if (regions.RightTimelinePrevPage is { } prev && relCol >= prev.Start && relCol < prev.End)
+                        return new(MouseHitKind.TimelinePagePrev, Action: "r");
+                    if (regions.RightTimelineNextPage is { } next && relCol >= next.Start && relCol < next.End)
+                        return new(MouseHitKind.TimelinePageNext, Action: "r");
+                }
+                if (regions.RightTimelineTicks is not null &&
+                    regions.RightTimelineTicks.TryGetValue(mouse.Row, out var previewTarget))
+                    return new(MouseHitKind.TimelinePreviewItem, Index: previewTarget.TurnIndex, Action: "r", Extra: previewTarget.ScrollOffset);
             }
             return new(MouseHitKind.RightSidebarBody);
         }

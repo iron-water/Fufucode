@@ -11,7 +11,10 @@ internal sealed record FuiSidePanelDescriptor(string Id, string Icon, string Tit
 
 internal sealed record FuiSidePanelTab(string Id, string Icon, string Title, string ShortTitle = "", string? Badge = null);
 
-internal readonly record struct FuiSidePanelTimelineTick(int TurnIndex, int ScrollOffset, double Position, bool Active, int Weight = 1);
+internal readonly record struct FuiSidePanelTimelineTick(
+    int TurnIndex, int ScrollOffset, double Position, bool Active, int Weight = 1, string Preview = "");
+
+internal readonly record struct TimelineRowTarget(int TurnIndex, int ScrollOffset, string Preview);
 
 internal sealed record FuiSidePanelView(
     string ActiveId,
@@ -24,7 +27,10 @@ internal sealed record FuiSidePanelView(
     string FooterHint,
     FuiSidePanelSide Side = FuiSidePanelSide.Left,
     bool TimelineExpanded = true,
-    IReadOnlyList<FuiSidePanelTimelineTick>? TimelineTicks = null);
+    IReadOnlyList<FuiSidePanelTimelineTick>? TimelineTicks = null,
+    bool TimelinePreviewOpen = false,
+    int TimelinePreviewTurn = -1,
+    int TimelinePage = -1);
 
 internal sealed record SidePanelPaintResult(
     ScreenRow[] Rows,
@@ -33,8 +39,16 @@ internal sealed record SidePanelPaintResult(
     MouseZone? TimelineToggleZone,
     int TimelineStartCol,
     int TimelineEndCol,
-    IReadOnlyDictionary<int, int>? TimelineRowScrolls,
-    MouseZone? CloseZone = null);
+    IReadOnlyDictionary<int, TimelineRowTarget>? TimelineRowTargets,
+    MouseZone? CloseZone = null,
+    int TimelinePageCount = 1,
+    int TimelinePage = 0,
+    MouseZone? TimelinePrevPageZone = null,
+    MouseZone? TimelineNextPageZone = null,
+    int TimelinePageButtonRow = -1,
+    int TimelineStripPrevRow = -1,
+    int TimelineStripNextRow = -1,
+    bool TimelinePreviewOpen = false);
 
 internal static class FuiSidePanelCatalog
 {
@@ -44,6 +58,7 @@ internal static class FuiSidePanelCatalog
     internal const int MinChatColumns = 44;
     internal const int DividerColumns = 1;
     internal const int TimelineColumns = 3;
+    internal const int MaxTicksPerPage = 16;
     internal const double DefaultRatio = 0.28;
     internal const double DefaultRightRatio = 0.26;
     internal const double ZoomRatio = 0.46;
@@ -167,30 +182,23 @@ internal static class FuiSidePanelCatalog
         var activeTab = panel.Tabs.FirstOrDefault(t => t.Id.Equals(panel.ActiveId, StringComparison.OrdinalIgnoreCase))
                         ?? (panel.Tabs.Count > 0 ? panel.Tabs[0] : new("info", "ⓘ", "信息", "信"));
 
-        // Map conversation ticks onto body rows [2 .. height - 1].
-        Dictionary<int, int>? timelineRowScrolls = null;
-        Dictionary<int, FuiSidePanelTimelineTick>? tickByRow = null;
-        var tickTopRow = 2;
-        var tickBottomRow = Math.Max(tickTopRow, height - 1);
-        var tickSpan = Math.Max(1, tickBottomRow - tickTopRow + 1);
-        if (showTimeline && panel.TimelineTicks is { Count: > 0 } ticks && height > 2)
+        var ticks = panel.TimelineTicks;
+        var totalTicks = ticks?.Count ?? 0;
+        var totalPages = Math.Max(1, (totalTicks + MaxTicksPerPage - 1) / MaxTicksPerPage);
+        var activeTickIdx = -1;
+        if (ticks is { Count: > 0 })
         {
-            timelineRowScrolls = new Dictionary<int, int>(Math.Min(ticks.Count, tickSpan));
-            tickByRow = new Dictionary<int, FuiSidePanelTimelineTick>(Math.Min(ticks.Count, tickSpan));
             for (var i = 0; i < ticks.Count; i++)
-            {
-                var tick = ticks[i];
-                var targetRow = ticks.Count == 1
-                    ? tickTopRow
-                    : tickTopRow + (int)Math.Round(Math.Clamp(tick.Position, 0, 1) * (tickSpan - 1));
-                targetRow = Math.Clamp(targetRow, tickTopRow, tickBottomRow);
-                if (!tickByRow.TryGetValue(targetRow, out var existing) || tick.Active || !existing.Active)
-                {
-                    tickByRow[targetRow] = tick;
-                    timelineRowScrolls[targetRow] = tick.ScrollOffset;
-                }
-            }
+                if (ticks[i].Active) { activeTickIdx = i; break; }
+            if (activeTickIdx < 0) activeTickIdx = ticks.Count - 1;
         }
+        var defaultPage = activeTickIdx >= 0 ? activeTickIdx / MaxTicksPerPage : 0;
+        var page = panel.TimelinePage < 0
+            ? Math.Clamp(defaultPage, 0, totalPages - 1)
+            : Math.Clamp(panel.TimelinePage, 0, totalPages - 1);
+        var pageStart = page * MaxTicksPerPage;
+        var pageCount = Math.Min(MaxTicksPerPage, Math.Max(0, totalTicks - pageStart));
+        var previewOpen = panel.TimelinePreviewOpen && showTimeline;
 
         // Compose row 0 (Tab bar + timeline toggle pin at inner edge).
         MouseZone? toggleZone = collapsedToggleZone;
@@ -209,12 +217,13 @@ internal static class FuiSidePanelCatalog
         }
         if (height == 1)
             return new(rows, tabZones, 0, toggleZone, showTimeline ? timelineStartX : -1,
-                showTimeline ? timelineStartX + timelineCols : -1,
-                timelineRowScrolls is { Count: > 0 } ? timelineRowScrolls : null);
+                showTimeline ? timelineStartX + timelineCols : -1, null,
+                TimelinePageCount: totalPages, TimelinePage: page, TimelinePreviewOpen: previewOpen);
 
-        // Row 1: active panel title embedded cleanly in the divider rule, with clickable close button `×`.
-        var titleBadge = activeTab.Badge is { Length: > 0 } b ? $" ({b})" : "";
-        var titlePill = $" {activeTab.Icon} {activeTab.Title}{titleBadge} ";
+        // Row 1: active panel title (or timeline preview header) embedded in the divider rule, with clickable `×`.
+        var titlePill = previewOpen
+            ? (totalPages > 1 ? $" ☰ 会话预览 {page + 1}/{totalPages} " : $" ☰ 会话预览 ({totalTicks}) ")
+            : $" {activeTab.Icon} {activeTab.Title}{(activeTab.Badge is { Length: > 0 } b ? $" ({b})" : "")} ";
         var showClose = contentWidth >= 10;
         const string closePill = " × ";
         var closeWidth = showClose ? TerminalText.Width(closePill) : 0;
@@ -225,7 +234,7 @@ internal static class FuiSidePanelCatalog
         var ruleSpans = new List<StyledSpan>(5)
         {
             new("─", accent),
-            new(titleClip, panel.Focused ? Ink.Header : Ink.Info),
+            new(titleClip, panel.Focused || previewOpen ? Ink.Header : Ink.Info),
             new(new string('─', ruleRight), accent)
         };
         MouseZone? closeZone = null;
@@ -252,25 +261,120 @@ internal static class FuiSidePanelCatalog
         }
         if (height == 2)
             return new(rows, tabZones, 0, toggleZone, showTimeline ? timelineStartX : -1,
-                showTimeline ? timelineStartX + timelineCols : -1,
-                timelineRowScrolls is { Count: > 0 } ? timelineRowScrolls : null, closeZone);
+                showTimeline ? timelineStartX + timelineCols : -1, null, closeZone,
+                TimelinePageCount: totalPages, TimelinePage: page, TimelinePreviewOpen: previewOpen);
 
         var footerRows = height >= 5 ? 2 : height == 4 ? 1 : 0;
         var bodyRows = Math.Max(0, height - 2 - footerRows);
-        var wrapped = WrapContent(panel.Lines, Math.Max(1, contentWidth - 2));
-        var maxScroll = Math.Max(0, wrapped.Count - bodyRows);
-        var scroll = Math.Clamp(panel.Scroll, 0, maxScroll);
 
-        ScreenRow AttachTick(ScreenRow contentRow, int screenRow)
+        Dictionary<int, TimelineRowTarget>? timelineRowTargets = null;
+        Dictionary<int, FuiSidePanelTimelineTick>? tickByRow = null;
+        int maxScroll;
+        int scroll;
+
+        if (previewOpen)
+        {
+            maxScroll = Math.Max(0, pageCount - bodyRows);
+            scroll = Math.Clamp(panel.Scroll, 0, maxScroll);
+            if (pageCount > 0 && bodyRows > 0)
+            {
+                timelineRowTargets = new Dictionary<int, TimelineRowTarget>(Math.Min(pageCount, bodyRows));
+                tickByRow = new Dictionary<int, FuiSidePanelTimelineTick>(Math.Min(pageCount, bodyRows));
+                for (var i = 0; i < bodyRows; i++)
+                {
+                    var idx = scroll + i;
+                    if (idx >= pageCount) break;
+                    var screenRow = 2 + i;
+                    var tick = ticks![pageStart + idx];
+                    tickByRow[screenRow] = tick;
+                    timelineRowTargets[screenRow] = new(tick.TurnIndex, tick.ScrollOffset, tick.Preview);
+                }
+            }
+        }
+        else
+        {
+            var wrapped = WrapContent(panel.Lines, Math.Max(1, contentWidth - 2));
+            maxScroll = Math.Max(0, wrapped.Count - bodyRows);
+            scroll = Math.Clamp(panel.Scroll, 0, maxScroll);
+            if (showTimeline && pageCount > 0 && bodyRows > 0)
+            {
+                var stripOffset = 0;
+                if (pageCount > bodyRows)
+                {
+                    var activeInPage = activeTickIdx >= pageStart && activeTickIdx < pageStart + pageCount
+                        ? activeTickIdx - pageStart
+                        : 0;
+                    stripOffset = Math.Clamp(activeInPage - bodyRows / 2, 0, pageCount - bodyRows);
+                }
+                var visibleTicks = Math.Min(bodyRows, pageCount - stripOffset);
+                timelineRowTargets = new Dictionary<int, TimelineRowTarget>(visibleTicks);
+                tickByRow = new Dictionary<int, FuiSidePanelTimelineTick>(visibleTicks);
+                for (var i = 0; i < visibleTicks; i++)
+                {
+                    var screenRow = 2 + i;
+                    var tick = ticks![pageStart + stripOffset + i];
+                    tickByRow[screenRow] = tick;
+                    timelineRowTargets[screenRow] = new(tick.TurnIndex, tick.ScrollOffset, tick.Preview);
+                }
+            }
+            for (var i = 0; i < bodyRows; i++)
+            {
+                var idx = scroll + i;
+                var screenRow = 2 + i;
+                var bodyRow = idx < wrapped.Count
+                    ? new ScreenRow(" " + TerminalText.Clip(wrapped[idx].Text, Math.Max(1, contentWidth - 2)), wrapped[idx].Ink)
+                    : new ScreenRow("");
+                rows[screenRow] = AttachTick(bodyRow, screenRow);
+            }
+        }
+
+        if (previewOpen)
+        {
+            var labelBudget = Math.Max(1, contentWidth - 1);
+            for (var i = 0; i < bodyRows; i++)
+            {
+                var screenRow = 2 + i;
+                ScreenRow bodyRow;
+                if (tickByRow is not null && tickByRow.TryGetValue(screenRow, out var tick))
+                {
+                    var isSelected = tick.TurnIndex == panel.TimelinePreviewTurn;
+                    var marker = isSelected ? "▸" : (tick.Active ? "●" : " ");
+                    var snippet = string.IsNullOrWhiteSpace(tick.Preview) ? $"第 {tick.TurnIndex + 1} 轮" : tick.Preview;
+                    var text = TerminalText.Clip($"{marker}#{tick.TurnIndex + 1} {snippet}", labelBudget);
+                    var rowInk = isSelected ? Ink.Selection : (tick.Active ? Ink.Header : Ink.Plain);
+                    bodyRow = new ScreenRow(text, rowInk);
+                }
+                else if (totalTicks == 0 && i == 0)
+                {
+                    bodyRow = new ScreenRow(" 暂无会话刻度", Ink.Quiet);
+                }
+                else
+                {
+                    bodyRow = new ScreenRow("");
+                }
+                rows[screenRow] = AttachTick(bodyRow, screenRow);
+            }
+        }
+
+        ScreenRow AttachTick(ScreenRow contentRow, int screenRow, string? stripGlyph = null, Ink stripInk = Ink.Quiet)
         {
             if (!showTimeline) return contentRow;
             StyledSpan[] tickSpans;
-            if (tickByRow is not null && tickByRow.TryGetValue(screenRow, out var tick))
+            if (stripGlyph is not null)
             {
-                var glyph = tick.Active
+                tickSpans = isRight
+                    ? [new(stripGlyph, stripInk), new("│", accent)]
+                    : [new("│", accent), new(stripGlyph, stripInk)];
+            }
+            else if (tickByRow is not null && tickByRow.TryGetValue(screenRow, out var tick))
+            {
+                var highlighted = previewOpen
+                    ? (tick.TurnIndex == panel.TimelinePreviewTurn || (panel.TimelinePreviewTurn < 0 && tick.Active))
+                    : tick.Active;
+                var glyph = highlighted
                     ? "━━"
                     : tick.Weight >= 2 ? "──" : (isRight ? " ─" : "─ ");
-                var tickInk = tick.Active ? Ink.Header : Ink.Info;
+                var tickInk = highlighted ? Ink.Header : Ink.Info;
                 tickSpans = isRight
                     ? [new(glyph, tickInk), new("│", accent)]
                     : [new("│", accent), new(glyph, tickInk)];
@@ -284,35 +388,110 @@ internal static class FuiSidePanelCatalog
             return CombineInnerColumn(contentRow, contentWidth, tickSpans, isRight, width);
         }
 
-        for (var i = 0; i < bodyRows; i++)
+        MouseZone? prevPageZone = null;
+        MouseZone? nextPageZone = null;
+        var pageButtonRow = -1;
+        var stripPrevRow = -1;
+        var stripNextRow = -1;
+        var hasPaging = showTimeline && totalPages > 1;
+
+        ScreenRow BuildFooterHintRow(int screenRow)
         {
-            var idx = scroll + i;
-            var screenRow = 2 + i;
-            var bodyRow = idx < wrapped.Count
-                ? new ScreenRow(" " + TerminalText.Clip(wrapped[idx].Text, Math.Max(1, contentWidth - 2)), wrapped[idx].Ink)
-                : new ScreenRow("");
-            rows[screenRow] = AttachTick(bodyRow, screenRow);
+            if (previewOpen && totalPages > 1)
+            {
+                pageButtonRow = screenRow;
+                return PaintTimelinePaginationBar(contentWidth, contentOffsetX, page, totalPages, isRight,
+                    out prevPageZone, out nextPageZone);
+            }
+            var hintText = previewOpen
+                ? "再点跳转 · ↑↓滚动 · Esc返回"
+                : TerminalText.SingleLine(panel.FooterHint);
+            return new ScreenRow(" " + TerminalText.Clip(hintText, Math.Max(1, contentWidth - 2)),
+                panel.Focused || previewOpen ? Ink.Status : Ink.Quiet);
         }
 
         if (footerRows == 2)
         {
             var divRow = new ScreenRow(new string('─', contentWidth), accent);
-            rows[height - 2] = AttachTick(divRow, height - 2);
-            var hintRow = new ScreenRow(" " + TerminalText.Clip(TerminalText.SingleLine(panel.FooterHint), Math.Max(1, contentWidth - 2)),
-                panel.Focused ? Ink.Status : Ink.Quiet);
-            rows[height - 1] = AttachTick(hintRow, height - 1);
+            if (hasPaging)
+            {
+                if (page > 0) stripPrevRow = height - 2;
+                rows[height - 2] = AttachTick(divRow, height - 2,
+                    isRight ? "▲ " : " ▲", page > 0 ? Ink.Header : Ink.Quiet);
+            }
+            else
+            {
+                rows[height - 2] = AttachTick(divRow, height - 2);
+            }
+            var hintRow = BuildFooterHintRow(height - 1);
+            if (hasPaging)
+            {
+                if (page < totalPages - 1) stripNextRow = height - 1;
+                rows[height - 1] = AttachTick(hintRow, height - 1,
+                    isRight ? "▼ " : " ▼", page < totalPages - 1 ? Ink.Header : Ink.Quiet);
+            }
+            else
+            {
+                rows[height - 1] = AttachTick(hintRow, height - 1);
+            }
         }
         else if (footerRows == 1)
         {
-            var hintRow = new ScreenRow(" " + TerminalText.Clip(TerminalText.SingleLine(panel.FooterHint), Math.Max(1, contentWidth - 2)),
-                Ink.Quiet);
-            rows[height - 1] = AttachTick(hintRow, height - 1);
+            var hintRow = BuildFooterHintRow(height - 1);
+            if (hasPaging)
+            {
+                if (page < totalPages - 1) stripNextRow = height - 1;
+                rows[height - 1] = AttachTick(hintRow, height - 1,
+                    isRight ? "▼ " : " ▼", page < totalPages - 1 ? Ink.Header : Ink.Quiet);
+            }
+            else
+            {
+                rows[height - 1] = AttachTick(hintRow, height - 1);
+            }
         }
 
         return new(rows, tabZones, maxScroll, toggleZone,
             showTimeline ? timelineStartX : -1,
             showTimeline ? timelineStartX + timelineCols : -1,
-            timelineRowScrolls is { Count: > 0 } ? timelineRowScrolls : null, closeZone);
+            timelineRowTargets is { Count: > 0 } ? timelineRowTargets : null,
+            closeZone, totalPages, page, prevPageZone, nextPageZone, pageButtonRow,
+            stripPrevRow, stripNextRow, previewOpen);
+    }
+
+    private static ScreenRow PaintTimelinePaginationBar(int width, int columnOffset, int page, int totalPages,
+        bool isRight, out MouseZone? prevZone, out MouseZone? nextZone)
+    {
+        MouseZone? prev = null;
+        MouseZone? next = null;
+        var spans = new List<StyledSpan>(5);
+        var col = 0;
+
+        void Add(string text, Ink ink, bool isPrev = false, bool isNext = false)
+        {
+            if (col >= width || text.Length == 0) return;
+            var clipped = TerminalText.Clip(text, width - col);
+            if (clipped.Length == 0) return;
+            var w = TerminalText.Width(clipped);
+            if (isPrev) prev = new MouseZone(columnOffset + col, columnOffset + col + w, isRight ? "r" : "l");
+            if (isNext) next = new MouseZone(columnOffset + col, columnOffset + col + w, isRight ? "r" : "l");
+            spans.Add(new(clipped, ink));
+            col += w;
+        }
+
+        Add(" ", Ink.Plain);
+        var compact = width < 22;
+        var prevLabel = compact ? "‹上" : "‹上页";
+        var nextLabel = compact ? "下›" : "下页›";
+        Add(prevLabel, page > 0 ? Ink.Header : Ink.Quiet, isPrev: page > 0);
+        Add($" {page + 1}/{totalPages} ", Ink.Info);
+        Add(nextLabel, page < totalPages - 1 ? Ink.Header : Ink.Quiet, isNext: page < totalPages - 1);
+        if (width - col >= 9)
+            Add(" 再点跳转", Ink.Quiet);
+
+        prevZone = prev;
+        nextZone = next;
+        var spanList = StyledSpanList.From(spans);
+        return new(TerminalText.Clip(spanList.Text, width), Ink.Status, Spans: spanList);
     }
 
     private static string ConcatSpans(List<StyledSpan> spans)

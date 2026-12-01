@@ -11,7 +11,8 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
     FuiTerminalRuntimeState? terminalState = null,
     Action<FuiSettings, string, string>? notification = null,
     Action<string>? osc52Copy = null,
-    Action? wake = null)
+    Action? wake = null,
+    Func<double>? clock = null)
 {
     internal static string KeyHelp => KeyHelpFor(FuiSettings.Default);
 
@@ -37,6 +38,7 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
     private readonly Action<FuiSettings, string, string>? _notification = notification;
     private readonly Action<string>? _osc52Copy = osc52Copy;
     private readonly Action? _wake = wake;
+    private readonly Func<double> _clock = clock ?? TranscriptWheel.NowMs;
     private readonly List<TuiLine> _lines = InitialLines(session, settings);
     private readonly List<string?> _lineSources = InitialSources(session, settings);
     private readonly IFuiClipboard _clipboard = clipboard ?? WindowsTextClipboard.Instance;
@@ -50,9 +52,9 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
     private long? _busySince;
     private TimeSpan? _lastTurnDuration;
     private int _scroll;
-    private int _pendingWheelLines;
-    private int _lastWheelDirection;
-    private bool _wheelSteppedThisFrame;
+    private readonly TranscriptWheel _transcriptWheel = new();
+    private readonly TranscriptWheel _leftSidebarWheel = new();
+    private readonly TranscriptWheel _rightSidebarWheel = new();
     private bool _scrollAnchorRequested;
     private int? _scrollAnchorRow;
     private FuiTranscriptSelection? _transcriptSelection;
@@ -91,8 +93,7 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
 
     public bool Dirty { get; private set; } = true;
     public bool Exiting { get; private set; }
-    public bool NeedsAnimation => _busy || _pendingWheelLines != 0 || _shellDockCommand is not null || _backgroundCommands.Count > 0;
-    public bool HasSmoothScrollPending => _pendingWheelLines != 0;
+    public bool NeedsAnimation => _busy || _shellDockCommand is not null || _backgroundCommands.Count > 0;
     internal ChannelReader<TuiEvent> ActiveEvents => _active.Events;
     internal bool HasPendingBackgroundWork =>
         _job is not null || _send is not null || _stop is not null || _reply is not null ||
@@ -121,22 +122,11 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
         return true;
     }
 
-    internal void TickSmoothScroll(int maxScroll)
+    private void ResetWheelGestures()
     {
-        if (_pendingWheelLines == 0) return;
-        var sign = Math.Sign(_pendingWheelLines);
-        var abs = Math.Abs(_pendingWheelLines);
-        // Drain 1 line per frame for gentle scrolling, accelerating proportionally on rapid wheel bursts.
-        var step = abs <= 3 ? 1 : Math.Min(abs, Math.Max(2, abs / 2));
-        _pendingWheelLines -= sign * step;
-        var next = Math.Clamp(_scroll + sign * step, 0, Math.Max(0, maxScroll));
-        if (next == _scroll) _pendingWheelLines = 0;
-        else
-        {
-            _scroll = next;
-            if (_scroll == 0) _unseenLines = 0;
-            Dirty = true;
-        }
+        _transcriptWheel.Reset();
+        _leftSidebarWheel.Reset();
+        _rightSidebarWheel.Reset();
     }
 
     private static string?[] HistorySources(ITuiSession session)
@@ -208,7 +198,6 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
         _paintedApproval = _approvals.FirstOrDefault()?.Id;
         _canApprove = canApprove;
         _approvalFocusChanged = false;
-        _wheelSteppedThisFrame = false;
         _scroll = Math.Clamp(_scroll, 0, maxScroll);
         if (_scroll == 0) _unseenLines = 0;
         Dirty = false;
@@ -665,19 +654,29 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
             _selectingTranscript = false;
             if (_settings.MouseWheel)
             {
+                var nowMs = mouse.TimestampMs ?? _clock();
+                var altMultiplier = mouse.Alt ? TranscriptWheel.AltMultiplier : 1;
                 if (_approvals.Count == 0 && _sidePanelOpen && _lastSidebarWidth > 0 &&
                     mouse.Column >= 0 && mouse.Column < _lastSidebarWidth)
                 {
-                    var delta = mouse.Wheel == MouseWheel.Up ? -1 : 1;
-                    _sidePanelScroll = Math.Clamp(_sidePanelScroll + delta, 0, Math.Max(0, _lastSidebarMaxScroll));
+                    var dir = mouse.Wheel == MouseWheel.Up ? -1 : 1;
+                    var lines = _leftSidebarWheel.Lines(dir, nowMs, _settings.WheelLines) * altMultiplier;
+                    if (_sidePanelTimelinePreview)
+                        _sidePanelPreviewScroll = Math.Clamp(_sidePanelPreviewScroll + dir * lines, 0, Math.Max(0, _lastSidebarMaxScroll));
+                    else
+                        _sidePanelScroll = Math.Clamp(_sidePanelScroll + dir * lines, 0, Math.Max(0, _lastSidebarMaxScroll));
                     return;
                 }
                 if (_approvals.Count == 0 && _rightPanelOpen && _lastRightSidebarWidth > 0 &&
                     _lastFrame?.Mouse is { RightSidebarStart: >= 0 } rm &&
                     mouse.Column >= rm.RightSidebarStart && mouse.Column < rm.RightSidebarStart + rm.RightSidebarWidth)
                 {
-                    var delta = mouse.Wheel == MouseWheel.Up ? -1 : 1;
-                    _rightPanelScroll = Math.Clamp(_rightPanelScroll + delta, 0, Math.Max(0, _lastRightSidebarMaxScroll));
+                    var dir = mouse.Wheel == MouseWheel.Up ? -1 : 1;
+                    var lines = _rightSidebarWheel.Lines(dir, nowMs, _settings.WheelLines) * altMultiplier;
+                    if (_rightPanelTimelinePreview)
+                        _rightPanelPreviewScroll = Math.Clamp(_rightPanelPreviewScroll + dir * lines, 0, Math.Max(0, _lastRightSidebarMaxScroll));
+                    else
+                        _rightPanelScroll = Math.Clamp(_rightPanelScroll + dir * lines, 0, Math.Max(0, _lastRightSidebarMaxScroll));
                     return;
                 }
                 if (_approvals.Count == 0 && _picker is not null)
@@ -686,24 +685,14 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
                     _picker.Edit(new('\0', arrow, false, false, false), 1);
                     return;
                 }
-                var step = mouse.Wheel == MouseWheel.Up ? 1 : -1;
-                if ((!_wheelSteppedThisFrame && _pendingWheelLines == 0) ||
-                    (_lastWheelDirection != 0 && _lastWheelDirection != step))
-                {
-                    _pendingWheelLines = 0;
-                    _lastWheelDirection = step;
-                    _wheelSteppedThisFrame = true;
-                    _scroll = Math.Clamp(_scroll + step, 0, Math.Max(0, maxScroll));
-                    if (_scroll == 0) _unseenLines = 0;
-                }
-                else
-                {
-                    _lastWheelDirection = step;
-                    _pendingWheelLines = Math.Clamp(_pendingWheelLines + step, -24, 24);
-                }
+                var direction = mouse.Wheel == MouseWheel.Up ? 1 : -1;
+                var step = _transcriptWheel.Lines(direction, nowMs, _settings.WheelLines) * altMultiplier;
+                _scroll = Math.Clamp(_scroll + direction * step, 0, Math.Max(0, maxScroll));
+                if (_scroll == 0) _unseenLines = 0;
             }
             return;
         }
+        if (mouse.LeftClick) ResetWheelGestures();
 
         // Handle active divider dragging and transcript mouse drag/release.
         if (mouse.IsLeftDrag)
@@ -810,13 +799,18 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
             TogglePanelTimeline(hit.Action == "timeline-r" ? FuiSidePanelSide.Right : FuiSidePanelSide.Left);
             return;
         }
-        if (hit.Kind == MouseHitKind.TimelineTick)
+        if (hit.Kind is MouseHitKind.TimelineTick or MouseHitKind.TimelinePreviewItem)
         {
             _transcriptSelection = null;
-            _scroll = Math.Clamp(hit.Index, 0, Math.Max(0, maxScroll));
-            if (_scroll == 0) _unseenLines = 0;
-            _sidePanelFocused = false;
-            _rightPanelFocused = false;
+            var side = hit.Action == "r" ? FuiSidePanelSide.Right : FuiSidePanelSide.Left;
+            HandleTimelineClick(side, hit.Index, hit.Extra, maxScroll);
+            return;
+        }
+        if (hit.Kind is MouseHitKind.TimelinePagePrev or MouseHitKind.TimelinePageNext)
+        {
+            _transcriptSelection = null;
+            var side = hit.Action == "r" ? FuiSidePanelSide.Right : FuiSidePanelSide.Left;
+            ChangeTimelinePage(side, hit.Kind == MouseHitKind.TimelinePagePrev ? -1 : 1);
             return;
         }
 
@@ -1255,6 +1249,7 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
     private void Send(FuiPrompt prompt, string? historyText = null, IReadOnlyList<string>? autoAttachedPaths = null)
     {
         _scroll = 0;
+        ResetWheelGestures();
         _busy = true;
         _busySince ??= Stopwatch.GetTimestamp();
         _status = autoAttachedPaths is { Count: > 0 }

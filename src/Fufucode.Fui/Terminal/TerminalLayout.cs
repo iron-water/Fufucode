@@ -12,7 +12,9 @@ internal enum Ink
     Heading, Code, CodeFence, Thinking, Info,
     SyntaxKeyword, SyntaxType, SyntaxString, SyntaxNumber, SyntaxComment, SyntaxFunction, SyntaxProperty,
     SyntaxOperator, DiffAdded, DiffRemoved, DiffMeta, Link, MarkdownStrong, MarkdownEmphasis, MarkdownStrike,
-    QuoteBar, Quote, ToolSuccess, ToolRunning
+    QuoteBar, Quote, ToolSuccess, ToolRunning,
+    ToolBorder, ToolTitle, ToolTarget, ToolPath, ToolError,
+    AnimDim, AnimLow, AnimMid, AnimBright, AnimPeak, AnimNoteLow, AnimNotePeak
 }
 
 internal readonly record struct TranscriptScrollAnchor(int BlockIndex, int RowOffsetInBlock, int ViewportRowOffset);
@@ -397,7 +399,15 @@ internal sealed class TerminalLayout
         MouseZone? leftCloseZone = null;
         var leftTimelineStartCol = -1;
         var leftTimelineEndCol = -1;
-        IReadOnlyDictionary<int, int>? leftTimelineTicks = null;
+        IReadOnlyDictionary<int, TimelineRowTarget>? leftTimelineTicks = null;
+        var leftTimelinePreviewOpen = false;
+        var leftTimelinePage = 0;
+        var leftTimelinePageCount = 1;
+        MouseZone? leftTimelinePrevPage = null;
+        MouseZone? leftTimelineNextPage = null;
+        var leftTimelinePageButtonRow = -1;
+        var leftTimelineStripPrevRow = -1;
+        var leftTimelineStripNextRow = -1;
 
         MouseZone[]? rightSidebarTabZones = null;
         var rightSidebarMaxScroll = 0;
@@ -405,7 +415,15 @@ internal sealed class TerminalLayout
         MouseZone? rightCloseZone = null;
         var rightTimelineStartCol = -1;
         var rightTimelineEndCol = -1;
-        IReadOnlyDictionary<int, int>? rightTimelineTicks = null;
+        IReadOnlyDictionary<int, TimelineRowTarget>? rightTimelineTicks = null;
+        var rightTimelinePreviewOpen = false;
+        var rightTimelinePage = 0;
+        var rightTimelinePageCount = 1;
+        MouseZone? rightTimelinePrevPage = null;
+        MouseZone? rightTimelineNextPage = null;
+        var rightTimelinePageButtonRow = -1;
+        var rightTimelineStripPrevRow = -1;
+        var rightTimelineStripNextRow = -1;
 
         var leftDividerCol = sidebarWidth > 0 ? sidebarWidth : -1;
         var rightDividerCol = rightSidebarWidth > 0 ? chatOffsetX + columns : -1;
@@ -429,7 +447,15 @@ internal sealed class TerminalLayout
                 leftCloseZone = painted.CloseZone;
                 leftTimelineStartCol = painted.TimelineStartCol;
                 leftTimelineEndCol = painted.TimelineEndCol;
-                leftTimelineTicks = painted.TimelineRowScrolls;
+                leftTimelineTicks = painted.TimelineRowTargets;
+                leftTimelinePreviewOpen = painted.TimelinePreviewOpen;
+                leftTimelinePage = painted.TimelinePage;
+                leftTimelinePageCount = painted.TimelinePageCount;
+                leftTimelinePrevPage = painted.TimelinePrevPageZone;
+                leftTimelineNextPage = painted.TimelineNextPageZone;
+                leftTimelinePageButtonRow = painted.TimelinePageButtonRow;
+                leftTimelineStripPrevRow = painted.TimelineStripPrevRow;
+                leftTimelineStripNextRow = painted.TimelineStripNextRow;
                 sidebarTabRow = 0;
             }
             if (rightSidebarWidth > 0 && view.RightPanel is { } rightPanel)
@@ -444,7 +470,15 @@ internal sealed class TerminalLayout
                 rightCloseZone = painted.CloseZone;
                 rightTimelineStartCol = painted.TimelineStartCol;
                 rightTimelineEndCol = painted.TimelineEndCol;
-                rightTimelineTicks = painted.TimelineRowScrolls;
+                rightTimelineTicks = painted.TimelineRowTargets;
+                rightTimelinePreviewOpen = painted.TimelinePreviewOpen;
+                rightTimelinePage = painted.TimelinePage;
+                rightTimelinePageCount = painted.TimelinePageCount;
+                rightTimelinePrevPage = painted.TimelinePrevPageZone;
+                rightTimelineNextPage = painted.TimelineNextPageZone;
+                rightTimelinePageButtonRow = painted.TimelinePageButtonRow;
+                rightTimelineStripPrevRow = painted.TimelineStripPrevRow;
+                rightTimelineStripNextRow = painted.TimelineStripNextRow;
                 sidebarTabRow = 0;
             }
             var chatRows = rows;
@@ -476,7 +510,13 @@ internal sealed class TerminalLayout
                 rightSidebarTabZones, rightSidebarMaxScroll,
                 leftTimelineToggle, leftTimelineStartCol, leftTimelineEndCol, leftTimelineTicks,
                 rightTimelineToggle, rightTimelineStartCol, rightTimelineEndCol, rightTimelineTicks,
-                transcriptTopRow, transcriptBottomRow, columns, leftCloseZone, rightCloseZone),
+                transcriptTopRow, transcriptBottomRow, columns, leftCloseZone, rightCloseZone,
+                leftTimelinePreviewOpen, leftTimelinePage, leftTimelinePageCount,
+                leftTimelinePrevPage, leftTimelineNextPage, leftTimelinePageButtonRow,
+                leftTimelineStripPrevRow, leftTimelineStripNextRow,
+                rightTimelinePreviewOpen, rightTimelinePage, rightTimelinePageCount,
+                rightTimelinePrevPage, rightTimelineNextPage, rightTimelinePageButtonRow,
+                rightTimelineStripPrevRow, rightTimelineStripNextRow),
             panes);
     }
 
@@ -519,7 +559,8 @@ internal sealed class TerminalLayout
                 ? 0.0
                 : Math.Clamp((double)startBlock.First / Math.Max(1, total - 1), 0.0, 1.0);
             var weight = spanRows >= 12 ? 2 : 1;
-            ticks[t] = new(t, targetScroll, pos, t == activeTurn, weight);
+            var preview = TerminalText.SingleLine(startBlock.SourceText).Trim();
+            ticks[t] = new(t, targetScroll, pos, t == activeTurn, weight, preview);
         }
         return ticks;
     }
@@ -1185,7 +1226,19 @@ internal sealed class TerminalLayout
         if (_blocks.Count > lines.Count) _blocks.RemoveRange(lines.Count, _blocks.Count - lines.Count);
         var row = 0;
         string? previousVisibleKind = null;
+        var assistantHeaderShownInTurn = false;
         var approvalText = approval is null ? "" : TerminalText.Clean(approval).Trim();
+        var projectPrefix = ProjectLabel(project);
+        bool IsCollapsedToolAt(int index)
+        {
+            if (index < 0 || index >= lines.Count) return false;
+            var candidate = lines[index];
+            if (candidate.Kind != "tool") return false;
+            var exp = expandTools;
+            if (toolOverrides is not null && toolOverrides.TryGetValue(index, out var ov))
+                exp = ov != "collapsed";
+            return !exp;
+        }
         for (var i = 0; i < lines.Count; i++)
         {
             if (_blocks.Count == i) _blocks.Add(new());
@@ -1197,6 +1250,17 @@ internal sealed class TerminalLayout
             var spaced = visible && previousVisibleKind is not null &&
                 !(CompactKind(previousVisibleKind) && CompactKind(line.Kind));
             var live = busy && i == lines.Count - 1 && line.Kind == "assistant";
+            var showRoleHeader = true;
+            if (visible && line.Kind == "user")
+            {
+                assistantHeaderShownInTurn = false;
+            }
+            else if (visible && line.Kind == "assistant")
+            {
+                var hasBody = live || !string.IsNullOrWhiteSpace(line.Text) || line.Images is { Count: > 0 };
+                showRoleHeader = hasBody && !assistantHeaderShownInTurn;
+                if (hasBody) assistantHeaderShownInTurn = true;
+            }
             var blockExpand = expandTools;
             var blockDetailed = detailedTools;
             if (line.Kind == "tool" && toolOverrides is not null && toolOverrides.TryGetValue(i, out var overrideState))
@@ -1204,14 +1268,98 @@ internal sealed class TerminalLayout
                 blockExpand = overrideState != "collapsed";
                 blockDetailed = overrideState == "detailed";
             }
+
+            var toolGroup = default(ToolGroupContext);
+            if (line.Kind == "tool" && !blockExpand)
+            {
+                var prevTool = IsCollapsedToolAt(i - 1);
+                var nextTool = IsCollapsedToolAt(i + 1);
+                if (prevTool || nextTool)
+                {
+                    var runCount = 0;
+                    string? runSummary = null;
+                    var runHasError = false;
+                    var runHasRunning = false;
+                    if (!prevTool)
+                    {
+                        var endIdx = i;
+                        while (endIdx < lines.Count && IsCollapsedToolAt(endIdx)) endIdx++;
+                        runCount = endIdx - i;
+                        runSummary = SummarizeToolRun(lines, i, endIdx, out runHasError, out runHasRunning);
+                    }
+                    toolGroup = new(InRun: true, IsFirst: !prevTool, IsLast: !nextTool,
+                        RunCount: runCount, RunSummary: runSummary, RunHasError: runHasError,
+                        RunHasRunning: runHasRunning, ProjectPrefix: projectPrefix);
+                }
+                else
+                {
+                    toolGroup = new(InRun: false, IsFirst: false, IsLast: false,
+                        RunCount: 1, RunSummary: null, RunHasError: false,
+                        RunHasRunning: false, ProjectPrefix: projectPrefix);
+                }
+            }
+            else if (line.Kind == "tool")
+            {
+                toolGroup = new(InRun: false, IsFirst: false, IsLast: false,
+                    RunCount: 1, RunSummary: null, RunHasError: false,
+                    RunHasRunning: false, ProjectPrefix: projectPrefix);
+            }
+
             block.Update(line, columns, blockExpand, blockDetailed, showThinking, cards, suppressed, spaced, live,
-                cell, resolveImage, imageGeneration);
+                cell, resolveImage, imageGeneration, toolGroup, showRoleHeader);
             block.First = row;
             row += block.RowCount;
             if (visible) previousVisibleKind = line.Kind;
         }
         return row;
     }
+
+    private static string SummarizeToolRun(IReadOnlyList<TuiLine> lines, int start, int end,
+        out bool hasError, out bool hasRunning)
+    {
+        hasError = false;
+        hasRunning = false;
+        var counts = new Dictionary<string, int>(StringComparer.Ordinal);
+        var order = new List<string>(6);
+        var failed = 0;
+        for (var i = start; i < end; i++)
+        {
+            var line = lines[i];
+            var tool = line.Tool is { } snap ? ToolCallProjection.Project(snap) : ToolCallProjection.ProjectLegacy(line.Text);
+            if (tool.IsError) { hasError = true; failed++; }
+            if (tool.Status is ToolCallStatus.Running or ToolCallStatus.Pending) hasRunning = true;
+            var label = tool.Kind switch
+            {
+                ToolCardKind.Read => "读取",
+                ToolCardKind.Grep or ToolCardKind.Glob => "搜索",
+                ToolCardKind.List => "目录",
+                ToolCardKind.Command => "命令",
+                ToolCardKind.Edit => "编辑",
+                ToolCardKind.Write => "写入",
+                ToolCardKind.Task => "代理",
+                ToolCardKind.WebSearch or ToolCardKind.Fetch => "网络",
+                _ => tool.Verb
+            };
+            if (!counts.TryGetValue(label, out var n))
+                order.Add(label);
+            counts[label] = n + 1;
+        }
+        var parts = new List<string>(order.Count + 1);
+        foreach (var key in order)
+            parts.Add($"{counts[key]} {key}");
+        if (failed > 0) parts.Add($"{failed} 失败");
+        return string.Join(" · ", parts);
+    }
+
+    private readonly record struct ToolGroupContext(
+        bool InRun,
+        bool IsFirst,
+        bool IsLast,
+        int RunCount,
+        string? RunSummary,
+        bool RunHasError,
+        bool RunHasRunning,
+        string? ProjectPrefix);
 
     private static bool CompactKind(string kind) => kind is "thinking" or "tool";
 
@@ -1246,9 +1394,10 @@ internal sealed class TerminalLayout
         private RichRows? _rich;
         private MarkdownLines? _markdown;
         private TuiLine? _line;
-        private bool _plain, _hidden, _collapsed, _detailed, _cards, _suppressed, _spaced, _live, _hasRemoteImage;
+        private bool _plain, _hidden, _collapsed, _detailed, _cards, _suppressed, _spaced, _live, _hasRemoteImage, _showRoleHeader = true;
         private long _imageGeneration;
         private int _spinnerFrame = -1;
+        private ToolGroupContext _toolGroup;
         private string _kind = "";
         private Ink _roleInk;
         private int _columns;
@@ -1262,7 +1411,8 @@ internal sealed class TerminalLayout
         internal ScreenRow Visible(int index, int columns) => columns == 0 ? new("") : _rows[index];
 
         internal void Update(TuiLine line, int columns, bool expandTools, bool detailedTools, bool showThinking, bool cards, bool suppressed,
-            bool spaced, bool live, ImageCells? cell, Func<string, ResolvedImage?>? resolveImage, long imageGeneration = 0)
+            bool spaced, bool live, ImageCells? cell, Func<string, ResolvedImage?>? resolveImage, long imageGeneration = 0,
+            ToolGroupContext toolGroup = default, bool showRoleHeader = true)
         {
             var hidden = suppressed || line.Kind == "thinking" && !showThinking;
             var collapsed = line.Kind == "tool" && !expandTools;
@@ -1276,6 +1426,8 @@ internal sealed class TerminalLayout
             if (sameLine &&
                 !(_hasRemoteImage && _imageGeneration != imageGeneration) &&
                 _spinnerFrame == spinnerFrame &&
+                _toolGroup == toolGroup &&
+                _showRoleHeader == showRoleHeader &&
                 _cards == cards && _hidden == hidden && _collapsed == collapsed && _detailed == detailed &&
                 _suppressed == suppressed && _spaced == spaced && _live == live)
                 return;
@@ -1293,9 +1445,11 @@ internal sealed class TerminalLayout
             _suppressed = suppressed;
             _spaced = spaced;
             _live = live;
+            _showRoleHeader = showRoleHeader;
             _columns = columns;
             _imageGeneration = imageGeneration;
             _spinnerFrame = spinnerFrame;
+            _toolGroup = toolGroup;
             if (_hidden != hidden || _collapsed != collapsed || _detailed != detailed) _plain = false;
             (_hidden, _collapsed, _detailed) = (hidden, collapsed, detailed);
             _rows.Clear();
@@ -1313,7 +1467,7 @@ internal sealed class TerminalLayout
             if (_kind == "tool")
             {
                 Pieces.Clear();
-                BuildTool(line, columns, collapsed, detailed, cell, resolveImage);
+                BuildTool(line, columns, collapsed, detailed, cell, resolveImage, toolGroup);
                 return;
             }
 
@@ -1431,8 +1585,11 @@ internal sealed class TerminalLayout
                 var bandPrefix = _kind == "user" ? "▌ " : "│ ";
                 if (_kind != "user")
                 {
-                    var bandLabel = _live ? "◆ FUMO · 生成中" : "◆ FUMO";
-                    _rows.Add(new(TerminalText.Clip(bandLabel, _columns), _roleInk));
+                    if (_showRoleHeader)
+                    {
+                        var bandLabel = _live ? "◆ FUMO · 生成中" : "◆ FUMO";
+                        _rows.Add(new(TerminalText.Clip(bandLabel, _columns), _roleInk));
+                    }
                 }
                 else if (rows.Count == 0)
                 {
@@ -1463,7 +1620,7 @@ internal sealed class TerminalLayout
                     });
                 return;
             }
-            var prefix = compactLabel ? label : "";
+            var prefix = compactLabel ? (_showRoleHeader ? label : new string(' ', TerminalText.Width(label))) : "";
             var indent = new string(' ', TerminalText.Width(prefix));
             foreach (var row in rows)
             {
@@ -1501,28 +1658,206 @@ internal sealed class TerminalLayout
         }
 
         private void BuildTool(TuiLine line, int columns, bool collapsed, bool detailed,
-            ImageCells? cell, Func<string, ResolvedImage?>? resolveImage)
+            ImageCells? cell, Func<string, ResolvedImage?>? resolveImage, ToolGroupContext group)
         {
             var tool = line.Tool is { } snapshot
                 ? ToolCallProjection.Project(snapshot)
                 : ToolCallProjection.ProjectLegacy(line.Text);
-            var railInk = tool.IsError ? Ink.Error :
-                tool.Status == ToolCallStatus.Cancelled ? Ink.Quiet : Ink.Tool;
-            _rows.Add(BuildToolHeadRow(tool, collapsed, detailed, columns));
-            if (collapsed) return;
+            var safeCols = Math.Max(1, columns - 1);
+            var borderInk = tool.IsError ? Ink.ToolError
+                : tool.Status is ToolCallStatus.Running or ToolCallStatus.Pending ? Ink.ToolRunning
+                : Ink.ToolBorder;
 
-            var innerWidth = Math.Max(1, columns - 3);
-            if (detailed) AddToolSections(tool, columns, railInk, framed: false, cell, resolveImage);
-            else AddCompactToolPreview(tool, columns, railInk, framed: false);
-            AddToolAttachments(line.Images, innerWidth, cell, framed: false);
-            if (detailed && columns >= 6)
-                _rows.Add(new("  ╰" + new string('─', Math.Min(12, columns - 3)), Ink.CodeFence));
+            if (collapsed)
+            {
+                if (group.InRun && group.IsFirst && group.RunCount >= 2)
+                    _rows.Add(BuildToolGroupHeaderRow(group, safeCols));
+                _rows.Add(BuildToolHeadRow(tool, collapsed: true, detailed: false, safeCols, group));
+                return;
+            }
+
+            if (detailed && safeCols >= 24)
+            {
+                BuildDetailedFramedTool(tool, line.Images, safeCols, borderInk, cell, resolveImage, group);
+                return;
+            }
+
+            _rows.Add(BuildToolHeadRow(tool, collapsed: false, detailed, safeCols, group));
+            var innerWidth = Math.Max(1, safeCols - 3);
+            if (detailed)
+            {
+                AddToolSections(tool, safeCols, borderInk, framed: false, cell, resolveImage);
+                AddToolAttachments(line.Images, innerWidth, cell, framed: false);
+                if (safeCols >= 8)
+                    _rows.Add(BuildRailFooterRow("点击折叠", safeCols, borderInk));
+            }
+            else
+            {
+                var omitted = AddCompactToolPreview(tool, safeCols, borderInk);
+                AddToolAttachments(line.Images, innerWidth, cell, framed: false);
+                if (safeCols >= 10)
+                {
+                    var footerText = omitted > 0
+                        ? $"还有 {omitted} 段 · 再点查看详情"
+                        : "再点查看详情";
+                    _rows.Add(BuildRailFooterRow(footerText, safeCols, borderInk));
+                }
+            }
         }
 
-        private static ScreenRow BuildToolHeadRow(ToolCardView tool, bool collapsed, bool detailed, int columns)
+        private static ScreenRow BuildToolGroupHeaderRow(ToolGroupContext group, int columns)
+        {
+            var spans = new List<StyledSpan>(6);
+            var remaining = Math.Max(0, columns);
+            void Push(string text, Ink ink, bool clip = false)
+            {
+                if (remaining <= 0 || text.Length == 0) return;
+                var shown = clip ? TerminalText.Clip(text, remaining) : text;
+                var w = TerminalText.Width(shown);
+                if (w == 0 || w > remaining) return;
+                spans.Add(new(shown, ink));
+                remaining -= w;
+            }
+            var dotInk = group.RunHasRunning ? Ink.ToolRunning : group.RunHasError ? Ink.ToolError : Ink.Tool;
+            Push("╭─ ", Ink.ToolBorder);
+            Push("● ", dotInk);
+            Push($"工具调用 ({group.RunCount})", Ink.ToolTitle, clip: true);
+            if (!string.IsNullOrWhiteSpace(group.RunSummary) && remaining >= 6)
+                Push("  " + group.RunSummary, Ink.ToolPath, clip: true);
+            var list = StyledSpanList.From(spans);
+            return new(TerminalText.Clip(list.Text, columns), Ink.ToolBorder, Spans: list);
+        }
+
+        private void BuildDetailedFramedTool(ToolCardView tool, IReadOnlyList<TuiImage>? images, int width,
+            Ink borderInk, ImageCells? cell, Func<string, ResolvedImage?>? resolveImage, ToolGroupContext group)
+        {
+            var headSpans = BuildToolSummarySpans(tool, collapsed: false, detailed: true,
+                Math.Max(1, width - 8), group, inTree: false);
+            _rows.Add(BuildFrameEdgeRow('╭', '╮', headSpans, width, borderInk, tool.IsError ? Ink.Error : Ink.Tool));
+
+            const int maxRows = 320;
+            var inner = Math.Max(1, width - 4);
+            foreach (var section in tool.Sections)
+            {
+                if (_rows.Count >= maxRows)
+                {
+                    AddFramedToolRow(new ScreenRow("… [显示内容已截断]", Ink.DiffMeta), width, borderInk, Ink.DiffMeta);
+                    break;
+                }
+                var labelSpans = new List<StyledSpan> { new(TerminalText.Clip(section.Title, Math.Max(1, width - 8)), Ink.ToolPath) };
+                _rows.Add(BuildFrameEdgeRow('├', '┤', labelSpans, width, borderInk, borderInk));
+
+                foreach (var row in ToolBodyRows(section, inner, cell, resolveImage))
+                {
+                    if (_rows.Count >= maxRows)
+                    {
+                        AddFramedToolRow(new ScreenRow("… [显示内容已截断]", Ink.DiffMeta), width, borderInk, Ink.DiffMeta);
+                        break;
+                    }
+                    var bodyInk = row.Ink is Ink.Plain or Ink.Tool ? Ink.Assistant : row.Ink;
+                    AddFramedToolRow(row with { Ink = bodyInk }, width, borderInk, bodyInk);
+                }
+            }
+
+            if (images is { Count: > 0 })
+            {
+                _rich ??= new();
+                _rich.Project("", inner, cell, allowMarkdown: false, allowMath: false, resolveImage: null,
+                    images, Ink.Assistant);
+                foreach (var imgRow in _rich.Rows)
+                {
+                    var bodyInk = imgRow.Ink == Ink.Plain ? Ink.Assistant : imgRow.Ink;
+                    AddFramedToolRow(imgRow with { Ink = bodyInk }, width, borderInk, bodyInk);
+                }
+            }
+
+            var footSpans = new List<StyledSpan> { new("点击折叠", Ink.ToolPath) };
+            _rows.Add(BuildFrameEdgeRow('╰', '╯', footSpans, width, borderInk, borderInk));
+        }
+
+        private static ScreenRow BuildFrameEdgeRow(char left, char right, List<StyledSpan> labelSpans,
+            int width, Ink borderInk, Ink rowInk)
+        {
+            var spans = new List<StyledSpan>(labelSpans.Count + 4);
+            var lead = $"{left}── ";
+            var leadW = TerminalText.Width(lead);
+            var maxLabel = Math.Max(0, width - leadW - 3);
+            if (maxLabel <= 0 || labelSpans.Count == 0)
+            {
+                var plain = $"{left}{new string('─', Math.Max(0, width - 2))}{right}";
+                return new(TerminalText.Clip(plain, width), rowInk, Spans: StyledSpanList.From([new(plain, borderInk)]));
+            }
+
+            spans.Add(new(lead, borderInk));
+            var used = leadW;
+            var rem = maxLabel;
+            foreach (var s in labelSpans)
+            {
+                if (rem <= 0) break;
+                var clipped = TerminalText.Clip(s.Text, rem);
+                var w = TerminalText.Width(clipped);
+                if (w == 0) continue;
+                spans.Add(s with { Text = clipped });
+                used += w;
+                rem -= w;
+            }
+            var tailLen = Math.Max(0, width - used - 2);
+            var tail = " " + new string('─', tailLen) + right;
+            spans.Add(new(tail, borderInk));
+            var list = StyledSpanList.From(spans);
+            return new(TerminalText.Clip(list.Text, width), rowInk, Spans: list);
+        }
+
+        private static ScreenRow BuildRailFooterRow(string hint, int columns, Ink borderInk)
+        {
+            var shown = TerminalText.Clip(hint, Math.Max(0, columns - 3));
+            var spans = new List<StyledSpan>(2) { new("╰─ ", borderInk) };
+            if (shown.Length > 0) spans.Add(new(shown, Ink.ToolPath));
+            var list = StyledSpanList.From(spans);
+            return new(TerminalText.Clip(list.Text, columns), borderInk, Spans: list);
+        }
+
+        private static ScreenRow BuildToolHeadRow(ToolCardView tool, bool collapsed, bool detailed, int columns,
+            ToolGroupContext group)
+        {
+            var inTree = collapsed && group.InRun;
+            var spans = new List<StyledSpan>(12);
+            var remaining = Math.Max(0, columns);
+
+            void Push(string text, Ink ink)
+            {
+                if (remaining <= 0 || text.Length == 0) return;
+                var shown = TerminalText.Clip(text, remaining);
+                var w = TerminalText.Width(shown);
+                if (w == 0) return;
+                spans.Add(new(shown, ink));
+                remaining -= w;
+            }
+
+            if (inTree)
+            {
+                Push(group.IsLast ? "╰─ " : "├─ ", Ink.ToolBorder);
+            }
+            else if (!collapsed)
+            {
+                var railInk = tool.IsError ? Ink.ToolError
+                    : tool.Status is ToolCallStatus.Running or ToolCallStatus.Pending ? Ink.ToolRunning
+                    : Ink.ToolBorder;
+                Push("╭─ ", railInk);
+            }
+
+            var summary = BuildToolSummarySpans(tool, collapsed, detailed, remaining, group, inTree);
+            spans.AddRange(summary);
+            var spanList = StyledSpanList.From(spans);
+            return new(TerminalText.Clip(spanList.Text, columns), tool.IsError ? Ink.Error : Ink.Tool,
+                Spans: spanList);
+        }
+
+        private static List<StyledSpan> BuildToolSummarySpans(ToolCardView tool, bool collapsed, bool detailed,
+            int budget, ToolGroupContext group, bool inTree)
         {
             var spans = new List<StyledSpan>(10);
-            var remaining = Math.Max(0, columns);
+            var remaining = Math.Max(0, budget);
 
             void Push(string text, Ink ink, bool clip = false)
             {
@@ -1534,69 +1869,130 @@ internal sealed class TerminalLayout
                 remaining -= w;
             }
 
-            // Sleek OMP-inspired Fufucode Cyan tool row:
-            //   ▸ ✓ 读取  path/to/File.kt  280 行 · 40 ms
-            var chevron = collapsed ? "▸ " : detailed ? "≡ " : "▾ ";
-            Push(chevron, collapsed ? Ink.Quiet : Ink.Tool);
+            // Disclosure chevron on standalone or expanded cards; omitted inside grouped trees to avoid noise.
+            if (!inTree)
+            {
+                var chevron = collapsed ? "▸ " : detailed ? "≡ " : "▾ ";
+                Push(chevron, collapsed ? Ink.ToolBorder : Ink.Tool);
+            }
 
-            var (glyph, glyphInk) = tool.IsError
-                ? ("× ", Ink.Error)
-                : tool.Status switch
-                {
-                    ToolCallStatus.Running or ToolCallStatus.Pending => (Spinner() + " ", Ink.ToolRunning),
-                    ToolCallStatus.Cancelled => ("○ ", Ink.Quiet),
-                    _ => ("✓ ", Ink.ToolSuccess)
-                };
-            Push(glyph, glyphInk);
-            Push(tool.Verb, tool.IsError ? Ink.Error : Ink.Tool, clip: true);
+            // Status glyph: OMP-style restraint — omit redundant ✓ inside multi-tool trees so only running/failed pop.
+            if (tool.IsError)
+            {
+                Push("✕ ", Ink.ToolError);
+            }
+            else if (tool.Status is ToolCallStatus.Running or ToolCallStatus.Pending)
+            {
+                Push(Spinner() + " ", Ink.ToolRunning);
+            }
+            else if (tool.Status == ToolCallStatus.Cancelled)
+            {
+                Push("○ ", Ink.ToolPath);
+            }
+            else if (!inTree)
+            {
+                Push("✓ ", Ink.ToolSuccess);
+            }
+
+            var verb = inTree && tool.Kind == ToolCardKind.Command ? "命令" : tool.Verb;
+            Push(verb, tool.IsError ? Ink.ToolError : Ink.ToolTitle, clip: true);
 
             if (tool.Status is ToolCallStatus.Running or ToolCallStatus.Pending or ToolCallStatus.Failed or ToolCallStatus.Cancelled)
-                Push(" " + tool.StatusLabel, tool.IsError ? Ink.Error : tool.Status == ToolCallStatus.Cancelled ? Ink.Quiet : Ink.ToolRunning);
+                Push(" " + tool.StatusLabel, tool.IsError ? Ink.ToolError
+                    : tool.Status == ToolCallStatus.Cancelled ? Ink.ToolPath : Ink.ToolRunning);
 
-            if (tool.Target is { Length: > 0 } rawTarget)
+            var compactStats = FormatCompactToolStats(tool.Stats);
+            var metaWidth = compactStats.Length > 0 ? TerminalText.Width(compactStats) + 2 : 0;
+
+            if (tool.Target is { Length: > 0 } rawTarget && remaining >= 4)
             {
-                var target = TerminalText.SingleLine(rawTarget);
+                var target = StripProjectPrefix(TerminalText.SingleLine(rawTarget), group.ProjectPrefix);
                 Push("  ", Ink.Plain);
-                // Split directory prefix (dim) and filename (crisp bright) when target looks like a path.
+                if (tool.Kind == ToolCardKind.Command)
+                    Push("$ ", Ink.ToolBorder);
+
                 var sep = target.LastIndexOfAny(['/', '\\']);
-                if (sep > 0 && sep + 1 < target.Length && !target.Contains(' '))
+                if (sep > 0 && sep + 1 < target.Length && !target.Contains(' ') && tool.Kind != ToolCardKind.Command)
                 {
                     var dir = target[..(sep + 1)];
                     var name = target[(sep + 1)..];
                     var nameW = TerminalText.Width(name);
-                    var dirBudget = remaining - nameW;
-                    if (dirBudget >= 4)
+                    var targetBudget = metaWidth > 0 && remaining > metaWidth + 14 ? remaining - metaWidth : remaining;
+                    if (inTree)
                     {
-                        Push(TerminalText.Clip(dir, dirBudget, tail: true), Ink.Quiet, clip: true);
-                        Push(name, Ink.Assistant, clip: true);
+                        // Inside grouped trees: filename hero FIRST, then legible muted directory path!
+                        Push(name, Ink.ToolTarget, clip: true);
+                        var dirRoom = Math.Min(remaining, targetBudget - nameW - 2);
+                        if (dirRoom >= 6)
+                        {
+                            Push("  ", Ink.Plain);
+                            Push(TerminalText.Clip(dir.TrimEnd('/', '\\'), dirRoom, tail: true), Ink.ToolPath, clip: true);
+                        }
                     }
                     else
                     {
-                        Push(name, Ink.Assistant, clip: true);
+                        var dirBudget = targetBudget - nameW;
+                        if (dirBudget >= 4)
+                        {
+                            Push(TerminalText.Clip(dir, dirBudget, tail: true), Ink.ToolPath, clip: true);
+                            Push(name, Ink.ToolTarget, clip: true);
+                        }
+                        else
+                        {
+                            Push(name, Ink.ToolTarget, clip: true);
+                        }
                     }
                 }
                 else
                 {
-                    var targetBudget = tool.Stats.Count > 0 && remaining > 28 ? remaining - 14 : remaining;
-                    Push(TerminalText.Clip(target, Math.Max(8, targetBudget)), Ink.Assistant, clip: true);
+                    var targetBudget = metaWidth > 0 && remaining > metaWidth + 12
+                        ? remaining - metaWidth
+                        : remaining;
+                    Push(TerminalText.Clip(target, Math.Max(8, targetBudget)), Ink.ToolTarget, clip: true);
                 }
             }
 
-            if (tool.Stats.Count > 0 && remaining >= 4)
-            {
-                var meta = "  " + string.Join(" · ", tool.Stats);
-                Push(meta, Ink.Quiet, clip: true);
-            }
+            if (compactStats.Length > 0 && remaining >= 4)
+                Push("  " + compactStats, Ink.ToolPath, clip: true);
 
-            var spanList = StyledSpanList.From(spans);
-            return new(TerminalText.Clip(spanList.Text, columns), tool.IsError ? Ink.Error : Ink.Tool,
-                Spans: spanList);
+            return spans;
         }
 
-        private void AddCompactToolPreview(ToolCardView tool, int columns, Ink tone, bool framed)
+        private static string StripProjectPrefix(string target, string? projectPrefix)
+        {
+            if (string.IsNullOrWhiteSpace(projectPrefix)) return target;
+            var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            if (target.Length > projectPrefix.Length + 1 &&
+                target.StartsWith(projectPrefix, comparison) &&
+                target[projectPrefix.Length] is '/' or '\\')
+            {
+                return target[(projectPrefix.Length + 1)..];
+            }
+            return target;
+        }
+
+        private static string FormatCompactToolStats(IReadOnlyList<string> stats)
+        {
+            if (stats.Count == 0) return "";
+            var parts = new List<string>(stats.Count);
+            foreach (var raw in stats)
+            {
+                var item = raw.Trim();
+                if (item.Length == 0) continue;
+                if (item.StartsWith("内容 ", StringComparison.Ordinal)) item = item[3..];
+                else if (item.StartsWith("耗时 ", StringComparison.Ordinal))
+                    item = item[3..].Replace(" ms", "ms", StringComparison.Ordinal).Replace(" s", "s", StringComparison.Ordinal);
+                item = item.Replace(" · 文件 0", "", StringComparison.Ordinal)
+                    .Replace("目录 0 · ", "", StringComparison.Ordinal);
+                if (item.Length > 0) parts.Add(item);
+            }
+            return string.Join(" · ", parts);
+        }
+
+        private int AddCompactToolPreview(ToolCardView tool, int columns, Ink tone)
         {
             var emitted = 0;
-            var rail = "  │ ";
+            const string rail = "│  ";
             var contentW = Math.Max(1, columns - TerminalText.Width(rail));
             foreach (var section in tool.Sections)
             {
@@ -1610,33 +2006,28 @@ internal sealed class TerminalLayout
                 var spans = new List<StyledSpan>
                 {
                     new(rail, tone),
-                    new(title + " ", Ink.Quiet),
-                    new(body, Ink.Assistant)
+                    new(title + "  ", Ink.ToolPath),
+                    new(body, Ink.ToolTarget)
                 };
-                if (tail.Length > 0) spans.Add(new(tail, Ink.Quiet));
+                if (tail.Length > 0) spans.Add(new(tail, Ink.ToolPath));
                 var fitted = FitSpans(spans, columns);
-                _rows.Add(new(fitted?.Text ?? TerminalText.Clip(rail + title + " " + body + tail, columns), Ink.Assistant, Spans: fitted));
+                _rows.Add(new(fitted?.Text ?? TerminalText.Clip(rail + title + "  " + body + tail, columns), Ink.Assistant, Spans: fitted));
                 emitted++;
             }
             if (emitted == 0 && !string.IsNullOrWhiteSpace(tool.StatusText))
             {
                 var text = TerminalText.Clip(TerminalText.SingleLine(tool.StatusText), contentW);
-                _rows.Add(new(rail + text, Ink.Quiet, Spans: StyledSpanList.From([new(rail, tone), new(text, Ink.Quiet)])));
+                _rows.Add(new(rail + text, Ink.ToolPath, Spans: StyledSpanList.From([new(rail, tone), new(text, Ink.ToolPath)])));
                 emitted++;
             }
-            var omitted = Math.Max(0, tool.Sections.Count - emitted);
-            if (omitted > 0)
-            {
-                var hint = TerminalText.Clip($"… 还有 {omitted} 个区段 · 再点一次查看详细", contentW);
-                _rows.Add(new(rail + hint, Ink.Quiet, Spans: StyledSpanList.From([new(rail, tone), new(hint, Ink.Quiet)])));
-            }
+            return Math.Max(0, tool.Sections.Count - emitted);
         }
 
         private void AddToolSections(ToolCardView tool, int columns, Ink tone, bool framed,
             ImageCells? cell, Func<string, ResolvedImage?>? resolveImage)
         {
             const int maxRows = 320;
-            const string rail = "  │ ";
+            const string rail = "│  ";
             var width = Math.Max(1, columns - TerminalText.Width(rail));
             foreach (var section in tool.Sections)
             {
@@ -1646,7 +2037,7 @@ internal sealed class TerminalLayout
                     return;
                 }
                 var title = TerminalText.Clip(section.Title, width);
-                _rows.Add(new(rail + title, Ink.Quiet, Spans: StyledSpanList.From([new(rail, tone), new(title, Ink.Quiet)])));
+                _rows.Add(new(rail + title, Ink.ToolPath, Spans: StyledSpanList.From([new(rail, tone), new(title, Ink.ToolPath)])));
 
                 foreach (var row in ToolBodyRows(section, width, cell, resolveImage))
                 {
@@ -1667,30 +2058,54 @@ internal sealed class TerminalLayout
             _rich ??= new();
             _rich.Project("", width, cell, allowMarkdown: false, allowMath: false, resolveImage: null,
                 images, Ink.Assistant);
-            const string rail = "  │ ";
+            const string rail = "│  ";
             foreach (var row in _rich.Rows)
             {
                 var ink = row.Ink == Ink.Plain ? Ink.Assistant : row.Ink;
-                _rows.Add(ToolIndented(row with { Ink = ink }, rail, Ink.Tool));
+                _rows.Add(ToolIndented(row with { Ink = ink }, rail, Ink.ToolBorder));
             }
         }
 
         private void AddToolDisplayLimit(int columns, Ink tone, bool framed)
         {
             var marker = new ScreenRow("… [显示内容已截断]", Ink.DiffMeta);
-            _rows.Add(ToolIndented(marker, "  │ ", tone));
+            _rows.Add(ToolIndented(marker, "│  ", tone));
         }
 
-        private void AddFramedToolRow(ScreenRow row, int columns, Ink fallback)
+        private void AddFramedToolRow(ScreenRow row, int columns, Ink borderInk, Ink fallback)
         {
             var inner = Math.Max(1, columns - 4);
             var ink = row.Ink == Ink.Plain ? fallback : row.Ink;
+            var clipped = TerminalText.Clip(row.Text, inner);
+            var pad = new string(' ', Math.Max(0, inner - TerminalText.Width(clipped)));
+            var spans = new List<StyledSpan>((row.Spans?.Count ?? 1) + 3) { new("│ ", borderInk) };
+            if (row.Spans is { Count: > 0 } src && string.Equals(src.Text, row.Text, StringComparison.Ordinal))
+            {
+                var rem = inner;
+                foreach (var s in src)
+                {
+                    if (rem <= 0) break;
+                    var part = TerminalText.Clip(s.Text, rem);
+                    var w = TerminalText.Width(part);
+                    if (w == 0) continue;
+                    spans.Add(s with { Text = part });
+                    rem -= w;
+                }
+                if (rem > 0) spans.Add(new(new string(' ', rem), ink));
+            }
+            else
+            {
+                if (clipped.Length > 0) spans.Add(new(clipped, ink));
+                if (pad.Length > 0) spans.Add(new(pad, ink));
+            }
+            spans.Add(new(" │", borderInk));
+            var list = StyledSpanList.From(spans);
             _rows.Add(row with
             {
-                Text = "│ " + Pad(row.Text, inner) + " │",
+                Text = "│ " + clipped + pad + " │",
                 Ink = ink,
                 ImageIndent = row.ImageIndent + 2,
-                Spans = FrameSpans(row, "│ ", " │", inner, ink)
+                Spans = list
             });
         }
 

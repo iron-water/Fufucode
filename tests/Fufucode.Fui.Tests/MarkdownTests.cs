@@ -34,7 +34,9 @@ internal static class MarkdownTests
         var clipped = Render("| A | B | C |\n| --- | --- | --- |\n| " + new string('x', 80) +
             " | | x\u0001y |", 20);
         Eq(true, clipped.All(row => TerminalText.Width(row.Text) <= 20), "overwide table stays bounded");
-        Eq(true, clipped.Any(row => row.Text.Contains('…')), "overwide cell is clipped visibly");
+        var xCount = clipped.Skip(2).Sum(row => row.Text.Count(ch => ch == 'x'));
+        Eq(81, xCount, "overwide cell wraps onto multiple lines without truncating content");
+        Eq(true, clipped.Length > 3, "overwide cell spans multiple wrapped rows");
         Eq(true, clipped.All(row => !row.Text.Any(char.IsControl)), "cell controls are removed");
         Eq(true, clipped[2].Text.Split('│').Length == 3, "empty cell keeps its column");
         var boxed = Render("| A | B |\n| --- | --- |\n| x | y |", 80);

@@ -93,6 +93,7 @@ internal sealed record FuiSettings
     public IReadOnlyList<string> StatusSegments { get; init; } = FuiStatusSegmentCatalog.DefaultEnabled;
     public bool CompactCards { get; init; } = true;
     public bool MouseWheel { get; init; } = true;
+    public int WheelLines { get; init; }
     public string EmojiAutocomplete { get; init; } = "auto";
     public bool VimMode { get; init; }
     public string ComposerShape { get; init; } = "box";
@@ -321,6 +322,7 @@ internal sealed class FuiSettingsStore
             StatusSegments = segments,
             CompactCards = ReadBool(root, "compactCards", true),
             MouseWheel = ReadBool(root, "mouseWheel", true),
+            WheelLines = ReadInt(root, "wheelLines", 0),
             EmojiAutocomplete = emoji,
             VimMode = ReadBool(root, "vimMode", false),
             ComposerShape = composerShape,
@@ -370,6 +372,7 @@ internal sealed class FuiSettingsStore
         return settings with
         {
             Version = FuiSettings.CurrentVersion,
+            WheelLines = Math.Clamp(settings.WheelLines, 0, 20),
             StatusSegments = segments,
             SidePanelId = FuiSidePanelCatalog.NormalizeId(settings.SidePanelId),
             SidePanelRatio = Math.Clamp(double.IsFinite(settings.SidePanelRatio) ? settings.SidePanelRatio : FuiSidePanelCatalog.DefaultRatio,
@@ -400,6 +403,7 @@ internal sealed class FuiSettingsStore
             writer.WriteEndArray();
             writer.WriteBoolean("compactCards", settings.CompactCards);
             writer.WriteBoolean("mouseWheel", settings.MouseWheel);
+            writer.WriteNumber("wheelLines", settings.WheelLines);
             writer.WriteString("emojiAutocomplete", settings.EmojiAutocomplete);
             writer.WriteBoolean("vimMode", settings.VimMode);
             writer.WriteString("composerShape", settings.ComposerShape);

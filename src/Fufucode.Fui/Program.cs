@@ -68,10 +68,9 @@ internal static class Program
                         else if (key is { } k) controller.Key(k, surface.ViewportRows, surface.MaxScroll, surface.PickerRows);
                         else break;
                     }
-                    controller.TickSmoothScroll(surface.MaxScroll);
                     var animBucket = Environment.TickCount64 / 80;
                     var animTickDue = controller.NeedsAnimation && animBucket != lastAnimBucket;
-                    if (controller.Dirty || controller.HasSmoothScrollPending || animTickDue || surface.SizeChanged)
+                    if (controller.Dirty || animTickDue || surface.SizeChanged)
                     {
                         var preserveAnchor = controller.TakeScrollAnchorRequest(out var anchorRow);
                         surface.Draw(controller.View(),
@@ -93,23 +92,15 @@ internal static class Program
                     if (controller.Dirty || surface.HasBufferedInput || controller.ActiveEvents.TryPeek(out _) || surface.SizeChanged)
                         continue;
 
-                    int waitMs;
-                    if (controller.HasSmoothScrollPending)
+                    var waitMs = controller.HasPendingBackgroundWork ? 16 : 250;
+                    if (controller.NeedsAnimation)
                     {
-                        waitMs = 8;
+                        var untilAnim = 80 - (int)(Environment.TickCount64 % 80);
+                        waitMs = Math.Min(waitMs, Math.Clamp(untilAnim, 1, 80));
                     }
-                    else
-                    {
-                        waitMs = controller.HasPendingBackgroundWork ? 16 : 250;
-                        if (controller.NeedsAnimation)
-                        {
-                            var untilAnim = 80 - (int)(Environment.TickCount64 % 80);
-                            waitMs = Math.Min(waitMs, Math.Clamp(untilAnim, 1, 80));
-                        }
-                        var flushDelay = surface.NextInputFlushDelayMs;
-                        if (flushDelay < waitMs)
-                            waitMs = Math.Max(1, flushDelay);
-                    }
+                    var flushDelay = surface.NextInputFlushDelayMs;
+                    if (flushDelay < waitMs)
+                        waitMs = Math.Max(1, flushDelay);
 
                     EnsureEventWatcher(controller.ActiveEvents);
                     Volatile.Write(ref wakePending, 0);

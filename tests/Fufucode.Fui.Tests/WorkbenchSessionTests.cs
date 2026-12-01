@@ -36,7 +36,7 @@ internal static class WorkbenchSessionTests
             new PluginStateStore(layout).Install(plugin.Id);
             await using var api = new Loopback
             {
-                Models = """{"data":[{"id":"fixture-model","context_length":128000},{"id":"vendor/fui-model","display_name":"Fixture Pro","context_length":128000,"reasoning_levels":[{"effort":"high"}]}]}"""
+                Models = """{"data":[{"id":"fixture-model","context_length":128000},{"id":"vendor/fui-model","display_name":"Fixture Pro","context_length":128000,"reasoning_levels":[{"effort":"high"}]},{"id":"vendor/multi-model","display_name":"Fixture Multi","context_length":128000,"reasoning_levels":["low","medium","high","xhigh"],"default_reasoning_effort":"medium"}]}"""
             };
             new AppSettingsStore(layout).Update(s => s with { Endpoint = new("fixture", api.Url, "fixture-model", env) });
             var metadata = new DesktopMetadataStore(layout);
@@ -120,7 +120,11 @@ internal static class WorkbenchSessionTests
             Check(thinking.Select(c => c.Value).ToHashSet().SetEquals(["off", "high"]), "unsupported provider levels listed");
             await Reject<ArgumentException>(() => parent.ExecuteAsync("thinking", "max", ct));
             await parent.ExecuteAsync("thinking", "high", ct);
-            Check(new AppSettingsStore(layout).Current.Endpoint!.ModelId == "fixture-model", "session change mutated global default");
+            var persistedAfterSwitch = new AppSettingsStore(layout).Current;
+            Check(persistedAfterSwitch.Endpoint!.ModelId == "vendor/fui-model" &&
+                  persistedAfterSwitch.SelectedModel == "vendor/fui-model" &&
+                  persistedAfterSwitch.ThinkingLevel == "high",
+                "model switch must persist the new default model and its default thinking tier");
             Check((await parent.ExecuteAsync("usage", "", ct)).Notice!.Contains("输入 未提供"), "empty history fabricated usage");
             await Reject<InvalidOperationException>(() => parent.ExecuteAsync("queue", "follow", ct));
 
@@ -222,7 +226,8 @@ internal static class WorkbenchSessionTests
             Check((await again.ExecuteAsync("queue", "", ct)).Notice!.Contains("已取消：cancelled-follow") && !File.Exists(Path.Combine(project, "never-created.txt")), "stopped queue disappeared or unanswered write ran");
             var fresh = await Replace(again, "new", "");
             await again.DisposeAsync();
-            Check(fresh.Model == "fixture-model" && fresh.History.Count == 0 && plugin.Starts == 1 && plugin.Stops == 0, "fresh session inherited history/model or duplicated plugin host");
+            Check(fresh.Model == "vendor/fui-model" && fresh.ThinkingLevel == "high" && fresh.History.Count == 0 && plugin.Starts == 1 && plugin.Stops == 0,
+                "fresh session uses persisted default model & tier without inheriting history or duplicating plugin host");
             await fresh.DisposeAsync();
             Check(plugin.Stops == 1, "last session did not stop the plugin exactly once");
 
@@ -234,6 +239,23 @@ internal static class WorkbenchSessionTests
             var planBranch = await Replace(plan, "fork", entry.Value);
             Check(JsonNode.Parse(File.ReadAllText(metadata.GetSession(planBranch.Id).FilePath!))!["executionMode"]!.ToString() == "plan" &&
                 (await planBranch.ChoicesAsync("capabilities", ct)).All(c => c.Value != "write_file"), "read-only fork gained write authority");
+
+            // Switching to a multi-tier model with temporary xhigh effort persists that model + its default tier (medium),
+            // and reopening FUI (even reusing an earlier empty session) starts on that model + its default tier.
+            var staleEmpty = await Open();
+            await staleEmpty.DisposeAsync();
+            active.Remove(staleEmpty);
+            await plan.ExecuteAsync("model-effort", "vendor/multi-model\nxhigh", ct);
+            Check(plan.Model == "vendor/multi-model" && plan.ThinkingLevel == "xhigh",
+                "current session applies chosen temporary effort");
+            var savedMulti = new AppSettingsStore(layout).Current;
+            Check(savedMulti.SelectedModel == "vendor/multi-model" &&
+                  savedMulti.Endpoint!.ModelId == "vendor/multi-model" &&
+                  savedMulti.ThinkingLevel == "medium",
+                "global defaults persist chosen model with its catalog default tier (medium)");
+            var nextLaunch = await Open();
+            Check(nextLaunch.Model == "vendor/multi-model" && nextLaunch.ThinkingLevel == "medium",
+                "next FUI open (including reused empty session) starts on persisted default model and default tier");
         }
         finally
         {

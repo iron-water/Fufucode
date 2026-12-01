@@ -12,6 +12,7 @@ internal static class MouseTests
         PasteInterop();
         LayoutHits();
         ControllerInput();
+        OmpWheelVelocityCurve();
         ToolAndStatusClicks();
         ApprovalSafety();
         LifecycleAndBounds();
@@ -173,6 +174,70 @@ internal static class MouseTests
         ui.Key(MouseInput.RoutedKeyInfo, 10, 30, picker.Items.Count);
         Eq(2, ui.View().Overlay!.Selected, "routed mouse key reaches picker focus");
         Eq(0, session.Sent.Count, "routed click still does not execute");
+    }
+
+    private static void OmpWheelVelocityCurve()
+    {
+        // Exact oh-my-pi TranscriptWheel test vectors (packages/tui/test/term/fullscreen-pointer.test.tsx).
+        var wheel = new TranscriptWheel(accelerate: true);
+        var accelerated = new[] { 0.0, 50.0, 52.0, 72.0, 400.0 }
+            .Select(t => wheel.Lines(-1, t, 0))
+            .ToArray();
+        Eq("1,2,1,2,1", string.Join(',', accelerated), "OMP discrete notch acceleration + sub-5ms burst guard + pause reset");
+        Eq(1, wheel.Lines(1, 420.0, 0), "OMP direction reversal resets to 1 row");
+
+        // Fast continuous spin (16ms cadence) caps at MAX_LINES = 6.
+        var fast = new TranscriptWheel(accelerate: true);
+        var fastSteps = Enumerable.Range(0, 8).Select(i => fast.Lines(-1, i * 16.0, 0)).ToArray();
+        Eq(1, fastSteps[0], "first fast spin notch starts at 1");
+        Eq(6, fastSteps[^1], "fast spin caps at OMP MAX_LINES=6");
+
+        // Local macOS OS-accelerated ramp (RAMP_GAP_MS=40, RAMP_STEP=0.3, MAX_LINES=6).
+        var smooth = new TranscriptWheel(accelerate: false);
+        var sustained = Enumerable.Range(0, 20).Select(i => smooth.Lines(-1, i * 16.0, 0)).ToArray();
+        Eq("1,1,1,1", string.Join(',', sustained[..4]), "macOS ramp first 4 reports stay at 1");
+        Eq(2, sustained[6], "macOS ramp reaches 2 by 7th report");
+        Eq(6, sustained[^1], "macOS ramp reaches MAX_LINES=6");
+        Eq(1, smooth.Lines(-1, 400.0, 0), "macOS ramp resets after >40ms pause");
+        Eq(1, smooth.Lines(1, 410.0, 0), "macOS ramp resets on reversal");
+
+        // Fixed wheelLines overrides automatic velocity.
+        Eq(3, wheel.Lines(-1, 500.0, fixedLines: 3), "fixed wheelLines=3 overrides velocity");
+
+        // SGR Alt+wheel modifier decoding and PasteKeys precise timestamp propagation.
+        Eq(true, MouseInput.TryParse("\x1b[<72;10;5M", out var altWheelUp), "Alt+wheel up parses");
+        Eq(MouseWheel.Up, altWheelUp.Wheel, "Alt+wheel up direction");
+        Eq(true, altWheelUp.Alt, "Alt+wheel sets Alt modifier bit");
+
+        var parser = new PasteKeys();
+        var seq = "\x1b[<64;3;2M";
+        for (var i = 0; i < seq.Length; i++)
+            parser.Feed(new(seq[i], seq[i] == '\x1b' ? ConsoleKey.Escape : (ConsoleKey)0, false, false, false),
+                100 + i, preciseNowMs: 250.5);
+        Eq(true, parser.TryReadMouse(out var stamped), "PasteKeys yields stamped wheel event");
+        Eq(250.5, stamped.TimestampMs, "PasteKeys preserves sub-ms TimestampMs");
+
+        // End-to-end controller verification: auto velocity curve, Alt ×5, and fixed WheelLines setting.
+        var session = new TestSession();
+        var store = FuiSettingsStore.CreateEphemeral();
+        var now = 0.0;
+        var ui = new TuiController(session, CancellationToken.None, settings: store, clock: () => now);
+
+        ui.Mouse(new MouseEvent(64, 5, 5, false, MouseWheel.Up, false, false, TimestampMs: 0.0), 20, 100, 5, MouseHit.None);
+        Eq(1, ui.View().Scroll, "isolated notch scrolls 1 line");
+        ui.Mouse(new MouseEvent(64, 5, 5, false, MouseWheel.Up, false, false, TimestampMs: 50.0), 20, 100, 5, MouseHit.None);
+        var expectedAfterSecond = TranscriptWheel.DefaultAccelerate() ? 3 : 2;
+        Eq(expectedAfterSecond, ui.View().Scroll, "50ms continuous notch follows platform OMP curve");
+        ui.Mouse(new MouseEvent(72, 5, 5, false, MouseWheel.Up, false, false, TimestampMs: 400.0), 20, 100, 5, MouseHit.None);
+        Eq(expectedAfterSecond + 5, ui.View().Scroll, "Alt+wheel multiplies isolated notch by 5");
+
+        store.Update(s => s with { WheelLines = 3 });
+        // Reconstruct controller with fixed wheelLines=3 to verify setting applies directly.
+        var fixedUi = new TuiController(session, CancellationToken.None, settings: store, clock: () => now);
+        fixedUi.Mouse(new MouseEvent(64, 5, 5, false, MouseWheel.Up, false, false, TimestampMs: 0.0), 20, 100, 5, MouseHit.None);
+        Eq(3, fixedUi.View().Scroll, "fixed WheelLines=3 scrolls 3 lines per wheel tick");
+        fixedUi.Mouse(new MouseEvent(72, 5, 5, false, MouseWheel.Up, false, false, TimestampMs: 500.0), 20, 100, 5, MouseHit.None);
+        Eq(18, fixedUi.View().Scroll, "fixed WheelLines=3 with Alt scrolls 15 lines (3 -> 18)");
     }
 
     private static void ApprovalSafety()

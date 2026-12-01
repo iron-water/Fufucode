@@ -27,6 +27,9 @@ internal static class FeedbackWaveTests
         IncrementalMarkdownExactnessAndScrollPerf();
         DualSidebarPartialDiffSgrCoalescingAndSubBandScroll();
         IncrementalRichRowsAndPasteFlushExactness();
+        TimelinePreviewPagingScrollAndEscapeRestore();
+        ToolCardGroupingAndDetailedBoxLayout();
+        FumoHeaderOnlyOncePerTurn();
     }
 
     private static void EffortTiersAndAliases()
@@ -114,13 +117,32 @@ internal static class FeedbackWaveTests
         Require(tickFrame.Mouse.RightTimelineStartCol == 0,
             "right timeline ticks are fixed inside right panel on chat-facing edge");
 
-        // Click earliest tick to jump up in history.
+        // First click on timeline strip enters 1:1 aligned session preview WITHOUT jumping yet.
         var topTick = tickFrame.Mouse.LeftTimelineTicks!.OrderBy(kv => kv.Key).First();
         var tickClick = new MouseEvent(0, tickFrame.Mouse.LeftTimelineStartCol + 1, topTick.Key, false, MouseWheel.None, false, true);
         var tickHit = MouseInput.HitTest(tickFrame.Mouse, tickClick);
         Eq(MouseHitKind.TimelineTick, tickHit.Kind, "clicking timeline tick hits TimelineTick");
         ui.Mouse(tickClick, tickFrame.ViewportRows, tickFrame.MaxScroll, tickFrame.PickerRows, tickHit);
-        Require(ui.View().Scroll > 0, "clicking earlier timeline tick scrolls transcript to that turn");
+        Eq(true, ui.SidePanelTimelinePreview, "first click on timeline enters session preview mode");
+        Eq(0, ui.View().Scroll, "first click previews without jumping transcript");
+
+        var previewFrame = layout.Arrange(ui.View(), 140, 26);
+        ui.UpdateLayoutMetrics(140, previewFrame.Mouse!.SidebarWidth, previewFrame.Mouse.SidebarMaxScroll,
+            previewFrame.Mouse.RightSidebarWidth, previewFrame.Mouse.RightSidebarMaxScroll, previewFrame);
+        Require(previewFrame.Mouse.LeftTimelinePreviewOpen, "preview frame publishes LeftTimelinePreviewOpen");
+        var alignedTick = previewFrame.Mouse.LeftTimelineTicks!.First(kv => kv.Value.TurnIndex == topTick.Value.TurnIndex);
+        Require(previewFrame.Rows[alignedTick.Key].Text.Contains("#1", StringComparison.Ordinal) &&
+                previewFrame.Rows[alignedTick.Key].Text.Contains("第一轮问题", StringComparison.Ordinal),
+            "preview row is 1:1 row-aligned with its timeline tick");
+
+        // Second click on the same aligned preview item jumps transcript AND restores the original panel.
+        var confirmClick = new MouseEvent(0, 2, alignedTick.Key, false, MouseWheel.None, false, true);
+        var confirmHit = MouseInput.HitTest(previewFrame.Mouse, confirmClick);
+        Eq(MouseHitKind.TimelinePreviewItem, confirmHit.Kind, "clicking aligned preview row hits TimelinePreviewItem");
+        ui.Mouse(confirmClick, previewFrame.ViewportRows, previewFrame.MaxScroll, previewFrame.PickerRows, confirmHit);
+        Require(ui.View().Scroll > 0, "second click on same preview item jumps transcript to that turn");
+        Eq(false, ui.SidePanelTimelinePreview, "second click restores original sidebar panel");
+        Eq("plan", ui.SidePanelId, "restored panel keeps previously active tab");
 
         // Click top toggle icon to collapse, then click again to restore!
         var toggleZone = tickFrame.Mouse.LeftTimelineToggle!.Value;
@@ -151,14 +173,51 @@ internal static class FeedbackWaveTests
         var md = new MarkdownLines();
         md.Project(tableMd, 76);
         var rows = Enumerable.Range(0, md.Count).Select(i => md[i].Text).ToArray();
-        Require(rows.Length == 7, $"expected 7 boxed table rows, got {rows.Length}");
+        Require(rows.Length == 9, $"expected 9 boxed table rows with OMP row separators, got {rows.Length}");
         var topWidth = TerminalText.Width(rows[0]);
         Require(rows.All(r => TerminalText.Width(r) == topWidth),
             "every boxed CJK table border and data row has exact identical display width");
         Require(rows[0].StartsWith('┌') && rows[0].EndsWith('┐') &&
                 rows[2].StartsWith('├') && rows[2].EndsWith('┤') &&
+                rows[4].StartsWith('├') && rows[4].EndsWith('┤') &&
                 rows[^1].StartsWith('└') && rows[^1].EndsWith('┘'),
-            "boxed table renders complete top, middle and bottom Unicode borders");
+            "boxed table renders complete top, middle, inter-row and bottom Unicode borders");
+
+        // Multi-line CJK table wrapping (OMP table.ts port): never truncate cells with '…'!
+        const string multiLineMd = """
+            | 工具 | 功能 | 优点 | 局限 |
+            | --- | --- | --- | --- |
+            | read_file | 读取已知路径的文本文件，支持按行范围精确分段读取 | 适合精确查看代码，输出可控，避免上下文爆炸 | 需要先知道文件路径，不能用于目录遍历 |
+            | write_file | 新建文件或完整覆盖文件，并自动创建父目录 | 生成新文件很方便，适合一次写入完整内容 | 覆盖已有文件的风险较高，不能只改局部 |
+            | edit_file | 按 old_string 和 new_string 精确替换文本 | 适合安全修改已有代码，支持 CRLF 保留 | 依赖原文锚点稳定且唯一，代码已改则失败 |
+            """;
+        var multi = new MarkdownLines();
+        multi.Project(multiLineMd, 68);
+        var multiRows = Enumerable.Range(0, multi.Count).Select(i => multi[i].Text).ToArray();
+        Require(multiRows.Length > 12, $"multi-line table must wrap into multiple rows per entry, got {multiRows.Length}");
+        var multiWidth = TerminalText.Width(multiRows[0]);
+        Require(multiWidth <= 68 && multiRows.All(r => TerminalText.Width(r) == multiWidth),
+            "every wrapped multi-line table row keeps exact uniform display width within viewport");
+        var joinedMulti = string.Join('\n', multiRows);
+        Require(!joinedMulti.Contains('…'), "multi-line table cells wrap cleanly without ellipsis truncation");
+        // Reassemble each column vertically across wrapped rows to confirm 100% of text is preserved per column.
+        var colStreams = new string[4];
+        for (var c = 0; c < 4; c++) colStreams[c] = "";
+        foreach (var r in multiRows)
+        {
+            if (!r.StartsWith('│')) continue;
+            var parts = r.Split('│');
+            if (parts.Length < 5) continue;
+            for (var c = 0; c < 4; c++) colStreams[c] += parts[c + 1].Trim();
+        }
+        Require(colStreams[0].Contains("read_file", StringComparison.Ordinal) &&
+                colStreams[0].Contains("write_file", StringComparison.Ordinal) &&
+                colStreams[0].Contains("edit_file", StringComparison.Ordinal) &&
+                colStreams[1].Contains("读取已知路径的文本文件，支持按行范围精确分段读取", StringComparison.Ordinal) &&
+                colStreams[1].Contains("新建文件或完整覆盖文件，并自动创建父目录", StringComparison.Ordinal) &&
+                colStreams[2].Contains("适合精确查看代码，输出可控，避免上下文爆炸", StringComparison.Ordinal) &&
+                colStreams[3].Contains("依赖原文锚点稳定且唯一，代码已改则失败", StringComparison.Ordinal),
+            "multi-line table preserves 100% of wrapped cell content across all columns");
 
         const string seq = """
             sequenceDiagram
@@ -319,10 +378,17 @@ internal static class FeedbackWaveTests
         var text = string.Join('\n', frame.Rows.Select(r => r.Text));
         Require(text.Contains("TODO 1/3", StringComparison.Ordinal) && text.Contains("实现功能", StringComparison.Ordinal),
             "above-composer Plan/Todo dock renders live plan items");
-        Require(text.Contains("Thinking", StringComparison.Ordinal) && text.Contains("正在分析并发调度路径", StringComparison.Ordinal),
-            "1-line live streaming Thinking preview renders above composer");
-        Require(text.Contains("Working…", StringComparison.Ordinal),
-            "OMP-style Working... animation renders above composer");
+        var thinkingRow = frame.Rows.FirstOrDefault(r => r.Text.Contains("Thinking", StringComparison.Ordinal));
+        Require(!string.IsNullOrEmpty(thinkingRow.Text) &&
+                thinkingRow.Text.Contains("正在分析并发调度路径", StringComparison.Ordinal) &&
+                thinkingRow.Text.IndexOfAny(['♩', '♪', '♫', '♬']) >= 0 &&
+                thinkingRow.Spans is { Count: > 3 },
+            "Fufucode Thinking dock renders bouncing musical notes and animated letters");
+        var workingRow = frame.Rows.FirstOrDefault(r => r.Text.Contains("Working…", StringComparison.Ordinal));
+        Require(!string.IsNullOrEmpty(workingRow.Text) &&
+                workingRow.Text.IndexOfAny(['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█']) >= 0 &&
+                workingRow.Spans is { Count: > 6 },
+            "Fufucode Working dock renders EDM equalizer bars and dark-to-bright letter sweep");
         Require(text.Contains("插队: 请顺便检查测试", StringComparison.Ordinal),
             "queued/steering pill bar renders above composer");
 
@@ -358,6 +424,10 @@ internal static class FeedbackWaveTests
         var fullWidthDiff = TerminalSurface.Diff(f1, f2, true);
         Require(fullWidthDiff.Contains("\x1b[", StringComparison.Ordinal) && fullWidthDiff.Contains("T\x1b[r", StringComparison.Ordinal),
             "full-width 1-line scroll uses DECSTBM hardware scroll region");
+        var f6 = layout.Arrange(baseView with { Scroll = 16 }, 80, 20);
+        var sixLineDiff = TerminalSurface.Diff(f1, f6, true);
+        Require(sixLineDiff.Contains("6T\x1b[r", StringComparison.Ordinal),
+            "full-width 6-line OMP accelerated scroll still uses DECSTBM hardware scroll region");
 
         // With sidebar open, DECSTBM MUST NOT fire (would corrupt sidebar!).
         var side = new FuiSidePanelView("info", false, false, 0.28, 0,
@@ -797,6 +867,153 @@ internal static class FeedbackWaveTests
         pk.FlushExpired(1060);
         Eq(true, pk.HasReadyInput, "expired lone ESC becomes ready immediately");
         Eq(ConsoleKey.Escape, pk.Read()?.Key, "flushed lone ESC decodes as Escape");
+    }
+
+    private static void TimelinePreviewPagingScrollAndEscapeRestore()
+    {
+        var lines = new List<TuiLine>(44);
+        for (var t = 1; t <= 22; t++)
+        {
+            lines.Add(new("user", $"第{t}轮任务：检查模块 {t}"));
+            lines.Add(new("assistant", string.Join('\n', Enumerable.Range(1, 5).Select(k => $"T{t}-L{k}"))));
+        }
+
+        var store = FuiSettingsStore.CreateEphemeral();
+        var ui = new TuiController(new WaveSession(lines), CancellationToken.None, settings: store);
+        var layout = new TerminalLayout();
+        Type(ui, "/panel l info");
+        Submit(ui);
+        ui.Key(new('\x1b', ConsoleKey.Escape, false, false, false), 20, 40);
+
+        // Short height (14 rows) forces both paging (22 > 16) AND vertical scrolling within a 16-item page.
+        var initFrame = layout.Arrange(ui.View(), 120, 14);
+        ui.UpdateLayoutMetrics(120, initFrame.Mouse!.SidebarWidth, initFrame.Mouse.SidebarMaxScroll,
+            initFrame.Mouse.RightSidebarWidth, initFrame.Mouse.RightSidebarMaxScroll, initFrame);
+        Eq(2, initFrame.Mouse.LeftTimelinePageCount, "22 turns split across 2 bounded timeline pages");
+        Eq(1, initFrame.Mouse.LeftTimelinePage, "auto-follows latest page (page 2 of 2)");
+        Require(initFrame.Mouse.LeftTimelineStripPrevRow >= 0, "timeline strip renders clickable ▲ previous page button");
+
+        // Click timeline strip to enter preview mode without jumping.
+        var stripTick = initFrame.Mouse.LeftTimelineTicks!.First();
+        var enterClick = new MouseEvent(0, initFrame.Mouse.LeftTimelineStartCol + 1, stripTick.Key, false, MouseWheel.None, false, true);
+        ui.Mouse(enterClick, initFrame.ViewportRows, initFrame.MaxScroll, initFrame.PickerRows,
+            MouseInput.HitTest(initFrame.Mouse, enterClick));
+        Eq(true, ui.SidePanelTimelinePreview, "clicking timeline opens preview mode");
+        Eq(0, ui.View().Scroll, "entering preview never jumps transcript");
+
+        var page2Frame = layout.Arrange(ui.View(), 120, 14);
+        ui.UpdateLayoutMetrics(120, page2Frame.Mouse!.SidebarWidth, page2Frame.Mouse.SidebarMaxScroll,
+            page2Frame.Mouse.RightSidebarWidth, page2Frame.Mouse.RightSidebarMaxScroll, page2Frame);
+        Require(page2Frame.Mouse.LeftTimelinePrevPage is not null && page2Frame.Mouse.LeftTimelinePageButtonRow >= 0,
+            "preview footer exposes clickable ‹上页 button");
+        Require(page2Frame.Rows[page2Frame.Mouse.LeftTimelinePageButtonRow].Text.Contains("2/2", StringComparison.Ordinal),
+            "preview footer shows page 2/2");
+
+        // Click ‹上页 to go to page 1 (turns #1..#16) and scroll down within page 1.
+        var prevZone = page2Frame.Mouse.LeftTimelinePrevPage!.Value;
+        var prevClick = new MouseEvent(0, prevZone.Start, page2Frame.Mouse.LeftTimelinePageButtonRow, false, MouseWheel.None, false, true);
+        var prevHit = MouseInput.HitTest(page2Frame.Mouse, prevClick);
+        Eq(MouseHitKind.TimelinePagePrev, prevHit.Kind, "clicking ‹上页 hits TimelinePagePrev");
+        ui.Mouse(prevClick, page2Frame.ViewportRows, page2Frame.MaxScroll, page2Frame.PickerRows, prevHit);
+
+        var page1Frame = layout.Arrange(ui.View(), 120, 14);
+        ui.UpdateLayoutMetrics(120, page1Frame.Mouse!.SidebarWidth, page1Frame.Mouse.SidebarMaxScroll,
+            page1Frame.Mouse.RightSidebarWidth, page1Frame.Mouse.RightSidebarMaxScroll, page1Frame);
+        Eq(0, page1Frame.Mouse.LeftTimelinePage, "clicking ‹上页 moves to page 1");
+        Require(page1Frame.Mouse.SidebarMaxScroll > 0, "16 items in a 14-row window can scroll vertically");
+        var firstTickBeforeScroll = page1Frame.Mouse.LeftTimelineTicks!.OrderBy(kv => kv.Key).First();
+        Eq(0, firstTickBeforeScroll.Value.TurnIndex, "top visible item on page 1 starts at turn #1");
+
+        // Scroll down inside the preview sidebar -> both preview text and tick targets advance in 1:1 lockstep.
+        var wheelDown = new MouseEvent(65, 4, 4, false, MouseWheel.Down, false, false, TimestampMs: 1000);
+        ui.Mouse(wheelDown, page1Frame.ViewportRows, page1Frame.MaxScroll, page1Frame.PickerRows,
+            MouseInput.HitTest(page1Frame.Mouse, wheelDown));
+        var scrolledPage1 = layout.Arrange(ui.View(), 120, 14);
+        var firstTickAfterScroll = scrolledPage1.Mouse!.LeftTimelineTicks!.OrderBy(kv => kv.Key).First();
+        Require(firstTickAfterScroll.Value.TurnIndex > 0, "wheel scrolling advances timeline preview window");
+        Require(scrolledPage1.Rows[firstTickAfterScroll.Key].Text.Contains($"#{firstTickAfterScroll.Value.TurnIndex + 1}", StringComparison.Ordinal),
+            "scrolled preview row remains 1:1 aligned with its adjacent tick");
+
+        // Pressing Esc restores the original panel without jumping the transcript.
+        ui.Key(new('\x1b', ConsoleKey.Escape, false, false, false), scrolledPage1.ViewportRows, scrolledPage1.MaxScroll);
+        Eq(false, ui.SidePanelTimelinePreview, "Esc exits timeline preview mode and restores panel");
+        Eq(0, ui.View().Scroll, "Esc restore does not alter transcript scroll");
+    }
+
+    private static void ToolCardGroupingAndDetailedBoxLayout()
+    {
+        var lines = new TuiLine[]
+        {
+            new("user", "分析项目"),
+            new("tool", "read_file", new ToolCallSnapshot("read_file",
+                """{"path":"Fufucode/src/Fufucode.App/ViewModels/TimelineEntryViewModels.cs"}""",
+                ToolCallStatus.Completed, null, string.Join('\n', Enumerable.Range(1, 736).Select(i => $"{i}\tline")), false, 72)),
+            new("tool", "grep_search", new ToolCallSnapshot("grep_search",
+                """{"pattern":"Timeline","path":"src"}""",
+                ToolCallStatus.Completed, null, "## a.cs (2 处命中)\n1: Timeline\n2: Timeline", false, 1200)),
+            new("tool", "run_command", new ToolCallSnapshot("run_command",
+                """{"command":"dotnet build"}""",
+                ToolCallStatus.Failed, "退出码 1", "ExitCode: 1\nSTDOUT:\n\nSTDERR:\nerror CS0103", true, 3400))
+        };
+        var layout = new TerminalLayout();
+        var view = new TuiView(@"C:\Projects\Fufucode", "S1", "model", "就绪", lines, "", 0, 0, null);
+        var collapsed = layout.Arrange(view, 100, 30);
+        var collapsedRows = collapsed.Rows.Select(r => r.Text).ToArray();
+        var collapsedAll = string.Join('\n', collapsedRows);
+        Require(collapsedAll.Contains("╭─ ● 工具调用 (3)", StringComparison.Ordinal) &&
+                collapsedAll.Contains("1 失败", StringComparison.Ordinal),
+            "consecutive collapsed tools render a cohesive group header with summary and failure count");
+        var readRow = collapsedRows.First(r => r.Contains("TimelineEntryViewModels.cs", StringComparison.Ordinal));
+        Require(readRow.Contains("├─ ", StringComparison.Ordinal) &&
+                !readRow.Contains('✓') &&
+                !readRow.Contains("Fufucode/src/", StringComparison.Ordinal) &&
+                readRow.Contains("736 行", StringComparison.Ordinal) &&
+                readRow.Contains("72ms", StringComparison.Ordinal),
+            "grouped succeeded tool omits noisy checkmark, strips redundant project prefix, and formats compact stats");
+        var failRow = collapsedRows.First(r => r.Contains("dotnet build", StringComparison.Ordinal));
+        Require(failRow.Contains("╰─ ", StringComparison.Ordinal) && failRow.Contains('✕'),
+            "last failed tool closes the tree with ╰─ and keeps error glyph ✕");
+
+        // Detailed view renders OMP-style rounded box card with header, section divider, and footer.
+        var detailed = layout.Arrange(view with { ExpandTools = true, DetailedTools = true }, 90, 60);
+        var detailedText = string.Join('\n', detailed.Rows.Select(r => r.Text));
+        Require(detailedText.Contains("╭── ", StringComparison.Ordinal) &&
+                detailedText.Contains("├── ", StringComparison.Ordinal) &&
+                detailedText.Contains("╰── 点击折叠", StringComparison.Ordinal),
+            "detailed expanded tool renders rounded OMP-style framed box");
+    }
+
+    private static void FumoHeaderOnlyOncePerTurn()
+    {
+        var lines = new TuiLine[]
+        {
+            new("user", "第一轮问题"),
+            new("assistant", "先帮你检查一下源码。"),
+            new("tool", "read_file", new ToolCallSnapshot("read_file", """{"path":"a.cs"}""", ToolCallStatus.Completed, null, "ok")),
+            new("assistant", "第一张截图里堆满正文的，已经是逐条折叠后的。"),
+            new("tool", "update_plan", new ToolCallSnapshot("update_plan", """{"steps":[]}""", ToolCallStatus.Completed, null, "[计划已更新]")),
+            new("assistant", "已经全部改完，测试通过。"),
+            new("user", "第二轮问题"),
+            new("assistant", "第二轮的首次回复。"),
+            new("tool", "grep_search", new ToolCallSnapshot("grep_search", """{"pattern":"x"}""", ToolCallStatus.Completed, null, "ok")),
+            new("assistant", "第二轮的中途续写回复。")
+        };
+        var layout = new TerminalLayout();
+        var view = new TuiView(@"C:\Projects\Fufucode", "S1", "model", "就绪", lines, "", 0, 0, null);
+        var frame = layout.Arrange(view, 96, 50);
+        var headerCount = frame.Rows.Count(r => r.Text.StartsWith("◆ FUMO", StringComparison.Ordinal));
+        Eq(2, headerCount, "◆ FUMO header appears exactly once per user turn (2 turns -> 2 headers)");
+        var allText = string.Join('\n', frame.Rows.Select(r => r.Text));
+        Require(allText.Contains("│ 先帮你检查一下源码。", StringComparison.Ordinal) &&
+                allText.Contains("│ 第一张截图里堆满正文的", StringComparison.Ordinal) &&
+                allText.Contains("│ 已经全部改完，测试通过。", StringComparison.Ordinal) &&
+                allText.Contains("│ 第二轮的中途续写回复。", StringComparison.Ordinal),
+            "mid-turn and final continuation replies keep their vertical rail and full text without repeating ◆ FUMO");
+
+        // Compact non-card mode also emits "FUMO › " only once per turn.
+        var compact = layout.Arrange(view with { CompactCards = false }, 96, 50);
+        var compactHeaderCount = compact.Rows.Count(r => r.Text.StartsWith("FUMO › ", StringComparison.Ordinal));
+        Eq(2, compactHeaderCount, "compact mode FUMO › label also appears only once per turn");
     }
 
     private static void Type(TuiController ui, string text)

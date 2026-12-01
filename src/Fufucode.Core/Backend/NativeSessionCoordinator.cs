@@ -213,6 +213,7 @@ public sealed class NativeSessionCoordinator : ISessionCoordinator
                 name = model.DisplayName,
                 contextLength = model.ContextLength,
                 reasoningLevels = model.ReasoningEfforts,
+                defaultReasoningLevel = model.DefaultReasoningEffort,
             }).ToArray();
             return new RpcResponse("fumo", "get_available_models", true,
                 JsonSerializer.SerializeToElement(new { models = payload }), null);

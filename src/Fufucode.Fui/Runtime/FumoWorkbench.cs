@@ -28,7 +28,9 @@ internal sealed partial class FumoTuiSession
                     .ThenBy(m => m.Name, StringComparer.OrdinalIgnoreCase)
                     .Select(m =>
                 {
-                    var currentEffort = m.Id == Model ? ThinkingLevel : m.Reasoning.FirstOrDefault();
+                    var currentEffort = m.Id == Model
+                        ? ThinkingLevel
+                        : FuiThinkingLevels.ResolveDefault(m.Reasoning, m.DefaultReasoning);
                     IReadOnlyList<string> efforts = m.Reasoning.Count == 0
                         ? FuiThinkingLevels.All
                         : FuiThinkingLevels.OrderWithOff(m.Reasoning);
@@ -135,20 +137,43 @@ internal sealed partial class FumoTuiSession
                     var path = await FuiTranscript.ExportAsync(await SnapshotAsync(ct), _session, _project.Manager.Layout, argument, ct);
                     return new(path);
                 case "model":
+                {
                     var model = Required(argument, "模型 ID");
-                    if (!(await ModelsAsync(ct)).Any(m => m.Id == model)) throw new ArgumentException($"端点目录没有模型：{model}");
-                    RequireSuccess(await _session.Coordinator.SetModelAsync("fumo", model, ct));
-                    if (Model != model) throw new InvalidOperationException("FUMO 未确认模型变更。");
-                    await SaveSettingsAsync(ct);
-                    return new($"模型：{model}");
+                    var catalogModel = (await ModelsAsync(ct)).FirstOrDefault(m => m.Id == model)
+                        ?? throw new ArgumentException($"端点目录没有模型：{model}");
+                    var defaultEffort = FuiThinkingLevels.ResolveDefault(catalogModel.Reasoning, catalogModel.DefaultReasoning);
+                    var prevModel = Model;
+                    var prevEffort = ThinkingLevel;
+                    try
+                    {
+                        RequireSuccess(await _session.Coordinator.SetModelAsync("fumo", model, ct));
+                        if (Model != model) throw new InvalidOperationException("FUMO 未确认模型变更。");
+                        RequireSuccess(await _session.Coordinator.SetThinkingLevelAsync(defaultEffort, ct));
+                        if ((await _session.Coordinator.QueryThinkingLevelsAsync(ct)).CurrentLevel != defaultEffort)
+                            throw new InvalidOperationException("FUMO 未确认思考等级变更。");
+                        await SaveSettingsAsync(ct);
+                        PersistDefaultModelAndEffort(model, defaultEffort);
+                        return new($"模型：{model} · 默认档位 {FuiThinkingLevels.Format(defaultEffort)}");
+                    }
+                    catch
+                    {
+                        if (!string.IsNullOrWhiteSpace(prevModel))
+                            try { await _session.Coordinator.SetModelAsync("fumo", prevModel, CancellationToken.None); } catch { }
+                        if (!string.IsNullOrWhiteSpace(prevEffort))
+                            try { await _session.Coordinator.SetThinkingLevelAsync(prevEffort, CancellationToken.None); } catch { }
+                        throw;
+                    }
+                }
                 case "model-effort":
+                {
                     var modelEffort = Required(argument, "模型 ID 与 effort").Split('\n', 2, StringSplitOptions.None);
                     if (modelEffort.Length != 2 || string.IsNullOrWhiteSpace(modelEffort[1]))
                         throw new ArgumentException("模型与 effort 参数不完整。");
                     var nextModel = modelEffort[0].Trim();
                     var nextEffort = FuiThinkingLevels.Normalize(modelEffort[1]);
-                    if (!(await ModelsAsync(ct)).Any(m => m.Id == nextModel))
-                        throw new ArgumentException($"端点目录没有模型：{nextModel}");
+                    var catalogModel = (await ModelsAsync(ct)).FirstOrDefault(m => m.Id == nextModel)
+                        ?? throw new ArgumentException($"端点目录没有模型：{nextModel}");
+                    var defaultEffort = FuiThinkingLevels.ResolveDefault(catalogModel.Reasoning, catalogModel.DefaultReasoning);
                     var previousModel = Model;
                     var previousEffort = ThinkingLevel;
                     try
@@ -161,6 +186,7 @@ internal sealed partial class FumoTuiSession
                         if ((await _session.Coordinator.QueryThinkingLevelsAsync(ct)).CurrentLevel != nextEffort)
                             throw new InvalidOperationException("FUMO 未确认思考等级变更。");
                         await SaveSettingsAsync(ct);
+                        PersistDefaultModelAndEffort(nextModel, defaultEffort);
                         return new($"模型：{nextModel} · effort {FuiThinkingLevels.Format(nextEffort)}");
                     }
                     catch
@@ -171,6 +197,7 @@ internal sealed partial class FumoTuiSession
                             try { await _session.Coordinator.SetThinkingLevelAsync(previousEffort, CancellationToken.None); } catch { }
                         throw;
                     }
+                }
                 case "thinking":
                     var thinking = FuiThinkingLevels.Normalize(Required(argument, "思考等级"));
                     if (!(await ThinkingChoicesAsync(ct)).Any(c => c.Value == thinking))
@@ -354,7 +381,8 @@ internal sealed partial class FumoTuiSession
         return history;
     }
 
-    private sealed record CatalogModel(string Id, string Name, IReadOnlyList<string> Reasoning, long? ContextLength);
+    private sealed record CatalogModel(string Id, string Name, IReadOnlyList<string> Reasoning, long? ContextLength,
+        string? DefaultReasoning = null);
 
     private async Task<IReadOnlyList<CatalogModel>> ModelsAsync(CancellationToken ct)
     {
@@ -369,15 +397,30 @@ internal sealed partial class FumoTuiSession
             var name = row.TryGetProperty("name", out var label) && label.ValueKind == JsonValueKind.String ? label.GetString() : null;
             var levels = row.TryGetProperty("reasoningLevels", out var values) && values.ValueKind == JsonValueKind.Array
                 ? values.EnumerateArray().Where(v => v.ValueKind == JsonValueKind.String).Select(v => v.GetString()!).ToArray() : [];
+            var defaultReasoning = row.TryGetProperty("defaultReasoningLevel", out var def) && def.ValueKind == JsonValueKind.String
+                ? def.GetString()
+                : null;
             long? contextLength = row.TryGetProperty("contextLength", out var context) &&
                 context.ValueKind == JsonValueKind.Number && context.TryGetInt64(out var length) && length > 0
                     ? length
                     : null;
-            return new CatalogModel(id, name ?? id, levels, contextLength);
+            return new CatalogModel(id, name ?? id, levels, contextLength, defaultReasoning);
         }).ToArray();
         var current = parsed.FirstOrDefault(item => string.Equals(item.Id, Model, StringComparison.OrdinalIgnoreCase));
         if (current?.ContextLength is > 0) _statusContextWindow = current.ContextLength.Value;
         return parsed;
+    }
+
+    private void PersistDefaultModelAndEffort(string modelId, string defaultEffort)
+    {
+        var normalized = FuiThinkingLevels.Normalize(defaultEffort);
+        string? persistedThinking = normalized == "off" ? null : normalized;
+        _project.Manager.Settings.Update(settings => settings with
+        {
+            SelectedModel = modelId,
+            Endpoint = settings.Endpoint is { } endpoint ? endpoint with { ModelId = modelId } : settings.Endpoint,
+            ThinkingLevel = persistedThinking
+        });
     }
 
     private async Task<IReadOnlyList<FuiChoice>> ThinkingChoicesAsync(CancellationToken ct)

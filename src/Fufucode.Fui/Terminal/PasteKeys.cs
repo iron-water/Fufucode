@@ -27,9 +27,11 @@ internal sealed class PasteKeys(Func<char, string, bool>? terminalReply = null, 
     private int _offset;
     private bool _suppressImmediateEnter;
     private long _lastPasteEndMs;
+    private double? _preciseNowMs;
 
-    internal void Feed(ConsoleKeyInfo key, long now)
+    internal void Feed(ConsoleKeyInfo key, long now, double? preciseNowMs = null)
     {
+        _preciseNowMs = preciseNowMs;
         if (TryBufferWin32(key, now)) return;
         FeedBracketed(key, now);
     }
@@ -325,6 +327,7 @@ internal sealed class PasteKeys(Func<char, string, bool>? terminalReply = null, 
 
     internal void FlushExpired(long now)
     {
+        _preciseNowMs = null;
         if (_win32Raw.Count > 0 && now - _win32Since >= 50) FlushWin32Raw(_win32Since);
         if (_matched > 0 && _paste is null && now - _since >= 50) FlushCandidate(_since);
         if (_inOsc && now - _vtSince >= 500) _inOsc = false;
@@ -404,7 +407,7 @@ internal sealed class PasteKeys(Func<char, string, bool>? terminalReply = null, 
         _vt.Clear();
         if (MouseInput.TryParse(sequence, out var mouse))
         {
-            _mouse.Enqueue(mouse);
+            _mouse.Enqueue(_preciseNowMs is { } ts ? mouse with { TimestampMs = ts } : mouse);
             return;
         }
         if (terminalReply?.Invoke(c, parameters) == true) return;

@@ -13,7 +13,7 @@ namespace Fufucode.Core.Backend;
 /// <summary>模型目录条目（顶层类型，供 XAML 编译绑定引用）。</summary>
 public sealed record ModelEntry(string Id, string DisplayName, long? ContextLength,
     IReadOnlyList<string> ReasoningEfforts, string Provider = "",
-    IReadOnlyList<string>? InputModalities = null)
+    IReadOnlyList<string>? InputModalities = null, string? DefaultReasoningEffort = null)
 {
     /// <summary>是否声明支持图片输入；目录缺失该信息时为 null（未知，不伪造）。</summary>
     public bool? SupportsImages => InputModalities is { Count: > 0 } modalities
@@ -128,7 +128,7 @@ public sealed class ModelCatalogClient : IDisposable
             // Magpie 的 id 形如 provider/model 或 group/auto-*；取第一段作为提供商。
             var slash = id!.IndexOf('/');
             var provider = slash > 0 ? id[..slash] : "default";
-            result.Add(new ModelEntry(id, display!, context, Efforts(item), provider, Modalities(item)));
+            result.Add(new ModelEntry(id, display!, context, Efforts(item), provider, Modalities(item), DefaultEffort(item)));
         }
 
         return result
@@ -186,6 +186,22 @@ public sealed class ModelCatalogClient : IDisposable
             if (parsed.Length > 0) return parsed;
         }
         return [];
+    }
+
+    private static string? DefaultEffort(JsonElement item)
+    {
+        foreach (var name in new[] { "default_reasoning_effort", "default_reasoning_level", "default_effort", "default_thinking_level" })
+        {
+            if (!item.TryGetProperty(name, out var value)) continue;
+            var parsed = value.ValueKind switch
+            {
+                JsonValueKind.String => value.GetString(),
+                JsonValueKind.Object => String(value, "effort") ?? String(value, "level") ?? String(value, "name"),
+                _ => null,
+            };
+            if (!string.IsNullOrWhiteSpace(parsed)) return parsed.Trim();
+        }
+        return null;
     }
 
     private static string BuildModelsUrl(string baseUrl, bool anthropic = false)
