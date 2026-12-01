@@ -14,6 +14,7 @@ internal static class MouseTests
         ControllerInput();
         OmpWheelVelocityCurve();
         ToolAndStatusClicks();
+        FullSurfaceMouseClicksAndKeyDecode();
         ApprovalSafety();
         LifecycleAndBounds();
     }
@@ -306,6 +307,98 @@ internal static class MouseTests
         noOp.Mouse(new MouseEvent(0, 0, 0, false, MouseWheel.None, false, true), 10, 30, 5,
             new MouseHit(MouseHitKind.StatusAction, Action: "queue"));
         Eq(null, noOp.View().Overlay, "unsupported status action is a no-op");
+    }
+
+    private static void FullSurfaceMouseClicksAndKeyDecode()
+    {
+        // 1. Right-click SGR decoding.
+        Eq(true, MouseInput.TryParse("\x1b[<2;5;5M", out var rightClick), "SGR right-click parses");
+        Eq(true, rightClick.IsRightClick, "button=2 press sets IsRightClick");
+        Eq(false, rightClick.LeftClick, "right-click is not LeftClick");
+
+        // 2. Ctrl+Alt+L/R decoding via Win32 input mode (LeftCtrl=8 | LeftAlt=2 => 10), Kitty CSI-u, and VT ESC+Ctrl.
+        var paste = new PasteKeys();
+        long tick = 0;
+        foreach (var c in "\x1b[76;38;0;1;10;1_") paste.Feed(new(c, c == '\x1b' ? ConsoleKey.Escape : (ConsoleKey)0, false, false, false), ++tick);
+        var winCtrlAltL = paste.Read();
+        Require(winCtrlAltL is { Key: ConsoleKey.L } &&
+                winCtrlAltL.Value.Modifiers == (ConsoleModifiers.Control | ConsoleModifiers.Alt),
+            "Win32 input mode decodes LeftCtrl+LeftAlt+L cleanly without AltGr suppression");
+
+        foreach (var c in "\x1b[114;7u") paste.Feed(new(c, c == '\x1b' ? ConsoleKey.Escape : (ConsoleKey)0, false, false, false), ++tick);
+        var kittyCtrlAltR = paste.Read();
+        Require(kittyCtrlAltR is { Key: ConsoleKey.R } &&
+                kittyCtrlAltR.Value.Modifiers == (ConsoleModifiers.Control | ConsoleModifiers.Alt),
+            "Kitty CSI-u decodes Ctrl+Alt+R cleanly");
+
+        // 3. Header clicks (brand->commands, toggles->panel-left/right), ComposerBottom clicks (settings, toggle-enter), Welcome clicks (help).
+        var session = new TestSession();
+        var ui = new TuiController(session, CancellationToken.None);
+        var layout = new TerminalLayout();
+        var frame = layout.Arrange(ui.View(), 120, 26);
+        ui.UpdateLayoutMetrics(120, 0, 0, 0, 0, frame);
+
+        var headerZones = frame.Mouse!.HeaderZones!;
+        Require(headerZones.Any(z => z.Action == "commands") &&
+                headerZones.Any(z => z.Action == "move") &&
+                headerZones.Any(z => z.Action == "panel-left") &&
+                headerZones.Any(z => z.Action == "panel-right") &&
+                headerZones.Any(z => z.Action == "model"),
+            "header publishes clickable zones for brand, project/move, panel toggles, and model");
+
+        var leftToggle = headerZones.First(z => z.Action == "panel-left");
+        var leftClick = new MouseEvent(0, leftToggle.Start, 0, false, MouseWheel.None, false, true);
+        var leftHit = MouseInput.HitTest(frame.Mouse, leftClick);
+        Eq(MouseHitKind.HeaderAction, leftHit.Kind, "header left-panel pill hits HeaderAction");
+        Eq("panel-left", leftHit.Action, "header left-panel pill action");
+        ui.Mouse(leftClick, frame.ViewportRows, frame.MaxScroll, frame.PickerRows, leftHit);
+        Eq(true, ui.SidePanelOpen, "clicking header left-panel pill opens left sidebar");
+
+        // Click ComposerBottom `⚙ 设置` to open /settings, then click outside picker to close!
+        var bottomZones = frame.Mouse.ComposerBottomZones!;
+        var settingsZone = bottomZones.First(z => z.Action == "settings");
+        var settingsClick = new MouseEvent(0, settingsZone.Start, frame.Mouse.ComposerBottomRow, false, MouseWheel.None, false, true);
+        var settingsHit = MouseInput.HitTest(frame.Mouse, settingsClick);
+        Eq(MouseHitKind.ComposerHintAction, settingsHit.Kind, "composer bottom settings hint hits ComposerHintAction");
+        ui.Mouse(settingsClick, frame.ViewportRows, frame.MaxScroll, frame.PickerRows, settingsHit);
+        Eq("设置", ui.View().Overlay?.Title, "clicking composer bottom settings opens /settings");
+
+        var pickerFrame = layout.Arrange(ui.View(), 120, 26);
+        var outsideClick = new MouseEvent(0, pickerFrame.Mouse!.ChatOffsetX + 2, 1, false, MouseWheel.None, false, true);
+        var outsideHit = MouseInput.HitTest(pickerFrame.Mouse, outsideClick);
+        Eq(MouseHitKind.PickerOutside, outsideHit.Kind, "clicking transcript above picker hits PickerOutside");
+        ui.Mouse(outsideClick, pickerFrame.ViewportRows, pickerFrame.MaxScroll, pickerFrame.PickerRows, outsideHit);
+        Eq(null, ui.View().Overlay, "clicking outside picker closes it cleanly");
+
+        // Click Welcome `F1 帮助` to open interactive help overlay.
+        var welcomeFrame = layout.Arrange(ui.View() with { SidePanel = null }, 100, 24);
+        Require(welcomeFrame.Mouse?.WelcomeRowZones is { Count: > 0 }, "welcome screen publishes clickable hint zones");
+        var welcomeEntry = welcomeFrame.Mouse!.WelcomeRowZones!.First();
+        var helpZone = welcomeEntry.Value.First(z => z.Action == "help");
+        var helpClick = new MouseEvent(0, helpZone.Start, welcomeEntry.Key, false, MouseWheel.None, false, true);
+        var helpHit = MouseInput.HitTest(welcomeFrame.Mouse, helpClick);
+        Eq(MouseHitKind.WelcomeAction, helpHit.Kind, "welcome help link hits WelcomeAction");
+        ui.Mouse(helpClick, welcomeFrame.ViewportRows, welcomeFrame.MaxScroll, welcomeFrame.PickerRows, helpHit);
+        Eq("快捷键与命令", ui.View().Overlay?.Title, "clicking welcome F1 帮助 opens help modal");
+        ui.Key(new('\x1b', ConsoleKey.Escape, false, false, false), 20, 0);
+
+        // Toggle enter scheme by clicking ComposerBottom `Enter 换行`.
+        var enterZone = frame.Mouse.ComposerBottomZones!.First(z => z.Action == "toggle-enter");
+        var enterClick = new MouseEvent(0, enterZone.Start, frame.Mouse.ComposerBottomRow, false, MouseWheel.None, false, true);
+        ui.Mouse(enterClick, frame.ViewportRows, frame.MaxScroll, frame.PickerRows, MouseInput.HitTest(frame.Mouse, enterClick));
+        Eq(FuiEnterProfiles.IdleSendId, ui.View().EnterScheme, "clicking Enter hint toggles enter scheme");
+
+        // Sidebar body row click: info tab `权限：` opens /mode or runs mode action without crashing.
+        var sidebarFrame = layout.Arrange(ui.View(), 120, 26);
+        Require(sidebarFrame.Mouse?.LeftSidebarBodyActions is { Count: > 0 },
+            "left sidebar body publishes clickable row actions");
+        var statsRow = sidebarFrame.Mouse!.LeftSidebarBodyActions!.First(kv => kv.Value == "stats").Key;
+        var sbClick = new MouseEvent(0, 3, statsRow, false, MouseWheel.None, false, true);
+        var sbHit = MouseInput.HitTest(sidebarFrame.Mouse, sbClick);
+        Eq(MouseHitKind.SidebarBody, sbHit.Kind, "sidebar body row hits SidebarBody");
+        Eq("stats", sbHit.Action, "sidebar body row carries its mapped action");
+        ui.Mouse(sbClick, sidebarFrame.ViewportRows, sidebarFrame.MaxScroll, sidebarFrame.PickerRows, sbHit);
+        Require(ui.View().Lines.Any(l => l.Kind == "info"), "clicking sidebar stats row runs /stats");
     }
 
     private static void LifecycleAndBounds()

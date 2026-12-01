@@ -345,6 +345,16 @@ internal sealed partial class TuiController
     {
         if (c.Kind == CommandKind.Session)
         {
+            if (c.Id == "rename" && argument.Length == 0)
+            {
+                BeginRenameEdit();
+                return;
+            }
+            if (c.Id == "steer" && argument.Length == 0)
+            {
+                BeginSteerEdit();
+                return;
+            }
             var backend = (IFuiWorkbenchSession)_active;
             if (c.Id == "resume" && argument.Equals("all", StringComparison.OrdinalIgnoreCase))
             {
@@ -401,6 +411,7 @@ internal sealed partial class TuiController
             case "help": Info(FuiCommands.HelpFor(_settings)); break;
             case "panel": RunPanelCommand(argument); break;
             case "settings": OpenSettings(argument); break;
+            case "config": RunConfigCommand(argument); break;
             case "theme":
                 if (argument.Length > 0 && FuiSettingCatalog.ThemeValues.Contains(argument.ToLowerInvariant(), StringComparer.Ordinal))
                     SetSetting("theme", argument.ToLowerInvariant(), announce: true);
@@ -656,17 +667,17 @@ internal sealed partial class TuiController
         switch (arg)
         {
             case "expand" or "expanded":
-                _planDockMode = "expanded";
+                SetSetting("plan-dock", "expanded", announce: false);
                 _status = "待办底栏：已展开";
                 Dirty = true;
                 break;
             case "collapse" or "compact" or "show":
-                _planDockMode = "compact";
+                SetSetting("plan-dock", "compact", announce: false);
                 _status = "待办底栏：紧凑显示";
                 Dirty = true;
                 break;
             case "hide" or "off":
-                _planDockMode = "hide";
+                SetSetting("plan-dock", "hide", announce: false);
                 _status = "待办底栏：已隐藏";
                 Dirty = true;
                 break;

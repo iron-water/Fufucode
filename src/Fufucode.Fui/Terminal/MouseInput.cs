@@ -14,6 +14,7 @@ internal readonly record struct MouseEvent(
 {
     internal bool IsLeftDrag => !Release && Motion && Wheel == MouseWheel.None && (Button & 3) == 0;
     internal bool IsLeftRelease => Release && Wheel == MouseWheel.None && (Button & 3) == 0;
+    internal bool IsRightClick => !Release && Wheel == MouseWheel.None && !Motion && (Button & 3) == 2;
     internal bool Shift => (Button & 4) != 0;
     internal bool Alt => (Button & 8) != 0;
     internal bool Ctrl => (Button & 16) != 0;
@@ -23,11 +24,19 @@ internal enum MouseHitKind
 {
     None,
     PickerItem,
+    PickerOutside,
     ApprovalAllow,
     ApprovalReject,
     Composer,
+    ComposerHintAction,
+    HeaderAction,
     StatusAction,
+    DockAction,
+    AttachmentHeader,
+    WelcomeAction,
     Tool,
+    ThinkingBlock,
+    TranscriptLink,
     PinnedPrompt,
     JumpLatest,
     SidebarTab,
@@ -118,7 +127,19 @@ internal sealed record MouseRegions(
     MouseZone? RightTimelineNextPage = null,
     int RightTimelinePageButtonRow = -1,
     int RightTimelineStripPrevRow = -1,
-    int RightTimelineStripNextRow = -1);
+    int RightTimelineStripNextRow = -1,
+    int HeaderRow = -1,
+    MouseZone[]? HeaderZones = null,
+    int ComposerBottomRow = -1,
+    MouseZone[]? ComposerBottomZones = null,
+    IReadOnlyDictionary<int, string>? DockRowActions = null,
+    int AttachmentHeaderRow = -1,
+    IReadOnlyDictionary<int, MouseZone[]>? WelcomeRowZones = null,
+    int[]? ThinkingRows = null,
+    IReadOnlyDictionary<int, MouseZone[]>? TranscriptLinks = null,
+    int PickerBottom = -1,
+    IReadOnlyDictionary<int, string>? LeftSidebarBodyActions = null,
+    IReadOnlyDictionary<int, string>? RightSidebarBodyActions = null);
 
 internal readonly record struct MouseZone(int Start, int End, string Action);
 
@@ -208,7 +229,9 @@ internal static class MouseInput
                     regions.LeftTimelineTicks.TryGetValue(mouse.Row, out var previewTarget))
                     return new(MouseHitKind.TimelinePreviewItem, Index: previewTarget.TurnIndex, Action: "l", Extra: previewTarget.ScrollOffset);
             }
-            return new(MouseHitKind.SidebarBody);
+            string? leftBodyAction = null;
+            regions.LeftSidebarBodyActions?.TryGetValue(mouse.Row, out leftBodyAction);
+            return new(MouseHitKind.SidebarBody, Index: mouse.Row, Action: leftBodyAction);
         }
 
         // 3. Right sidebar + its inner timeline tick column + close button + preview/paging controls.
@@ -254,7 +277,9 @@ internal static class MouseInput
                     regions.RightTimelineTicks.TryGetValue(mouse.Row, out var previewTarget))
                     return new(MouseHitKind.TimelinePreviewItem, Index: previewTarget.TurnIndex, Action: "r", Extra: previewTarget.ScrollOffset);
             }
-            return new(MouseHitKind.RightSidebarBody);
+            string? rightBodyAction = null;
+            regions.RightSidebarBodyActions?.TryGetValue(mouse.Row, out rightBodyAction);
+            return new(MouseHitKind.RightSidebarBody, Index: mouse.Row, Action: rightBodyAction);
         }
 
         if (regions.SidebarWidth > 0 && mouse.Column == regions.SidebarWidth)
@@ -274,13 +299,50 @@ internal static class MouseInput
                 return new(MouseHitKind.ApprovalReject);
         }
 
-        if (regions.PickerTop >= 0 && regions.PickerVisible > 0 && regions.PickerColumns > 0 &&
-            mouse.Row > regions.PickerTop &&
-            chatColumn >= regions.PickerLeftColumn && chatColumn < regions.PickerColumns)
+        if (mouse.Row == regions.HeaderRow && regions.HeaderRow >= 0 && regions.HeaderZones is { Length: > 0 } headerZones)
         {
-            var visibleRow = mouse.Row - regions.PickerTop - 1;
-            if (visibleRow < regions.PickerVisible) return new(MouseHitKind.PickerItem, regions.PickerStart + visibleRow);
+            foreach (var zone in headerZones)
+                if (chatColumn >= zone.Start && chatColumn < zone.End)
+                    return new(MouseHitKind.HeaderAction, Action: zone.Action);
         }
+
+        if (mouse.Row == regions.ComposerBottomRow && regions.ComposerBottomRow >= 0 &&
+            regions.ComposerBottomZones is { Length: > 0 } bottomZones)
+        {
+            foreach (var zone in bottomZones)
+                if (chatColumn >= zone.Start && chatColumn < zone.End)
+                    return new(MouseHitKind.ComposerHintAction, Action: zone.Action);
+        }
+
+        if (regions.PickerTop >= 0)
+        {
+            var pickerBottom = regions.PickerBottom >= regions.PickerTop
+                ? regions.PickerBottom
+                : regions.PickerTop + regions.PickerVisible + 1;
+            if (mouse.Row >= regions.PickerTop && mouse.Row <= pickerBottom)
+            {
+                if (regions.PickerVisible > 0 && regions.PickerColumns > 0 &&
+                    mouse.Row > regions.PickerTop &&
+                    chatColumn >= regions.PickerLeftColumn && chatColumn < regions.PickerColumns)
+                {
+                    var visibleRow = mouse.Row - regions.PickerTop - 1;
+                    if (visibleRow < regions.PickerVisible)
+                        return new(MouseHitKind.PickerItem, regions.PickerStart + visibleRow);
+                }
+                // Header, border, footer, and split-picker right detail pane remain non-clickable.
+                return MouseHit.None;
+            }
+        }
+
+        if (mouse.Row == regions.StatusRow && regions.StatusZones is { Length: > 0 } zones)
+        {
+            foreach (var zone in zones)
+                if (chatColumn >= zone.Start && chatColumn < zone.End)
+                    return new(MouseHitKind.StatusAction, Action: zone.Action);
+        }
+
+        if (regions.PickerTop >= 0 && mouse.Row < regions.PickerTop)
+            return new(MouseHitKind.PickerOutside);
 
         if (mouse.Row == regions.PinnedPromptRow && regions.PinnedPromptRow >= 0)
             return new(MouseHitKind.PinnedPrompt, Index: regions.PinnedPromptScroll);
@@ -290,18 +352,35 @@ internal static class MouseInput
              (chatColumn >= regions.JumpLatestStart && chatColumn < regions.JumpLatestEnd)))
             return new(MouseHitKind.JumpLatest);
 
+        if (regions.DockRowActions is not null && regions.DockRowActions.TryGetValue(mouse.Row, out var dockAction))
+            return new(MouseHitKind.DockAction, Action: dockAction);
+
+        if (mouse.Row == regions.AttachmentHeaderRow && regions.AttachmentHeaderRow >= 0)
+            return new(MouseHitKind.AttachmentHeader);
+
+        if (regions.WelcomeRowZones is not null && regions.WelcomeRowZones.TryGetValue(mouse.Row, out var welcomeZones))
+        {
+            foreach (var zone in welcomeZones)
+                if (chatColumn >= zone.Start && chatColumn < zone.End)
+                    return new(MouseHitKind.WelcomeAction, Action: zone.Action);
+        }
+
         if (regions.ToolRows is { Length: > 0 } && regions.ToolRows.Contains(mouse.Row))
         {
             var blockIndex = regions.ToolRowBlocks is not null && regions.ToolRowBlocks.TryGetValue(mouse.Row, out var idx)
                 ? idx : -1;
             return new(MouseHitKind.Tool, Index: blockIndex);
         }
-        if (mouse.Row == regions.StatusRow && regions.StatusZones is { Length: > 0 } zones)
+
+        if (regions.TranscriptLinks is not null && regions.TranscriptLinks.TryGetValue(mouse.Row, out var linkZones))
         {
-            foreach (var zone in zones)
+            foreach (var zone in linkZones)
                 if (chatColumn >= zone.Start && chatColumn < zone.End)
-                    return new(MouseHitKind.StatusAction, Action: zone.Action);
+                    return new(MouseHitKind.TranscriptLink, Action: zone.Action);
         }
+
+        if (regions.ThinkingRows is { Length: > 0 } && regions.ThinkingRows.Contains(mouse.Row))
+            return new(MouseHitKind.ThinkingBlock, Index: mouse.Row);
 
         if (regions.ComposerTop >= 0 && regions.ComposerRows > 0 && regions.ComposerLines is not null &&
             regions.ComposerStarts is not null && mouse.Row >= regions.ComposerTop &&

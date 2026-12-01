@@ -618,7 +618,7 @@ internal sealed class TerminalSurface : IDisposable
             MouseInput.Stage(mouse, MouseInput.HitTest(_previous?.Mouse, mouse));
             return MouseInput.RoutedKeyInfo;
         }
-        if (mouse.IsLeftDrag || mouse.IsLeftRelease)
+        if (mouse.IsLeftDrag || mouse.IsLeftRelease || mouse.IsRightClick)
         {
             MouseInput.Stage(mouse, MouseHit.None);
             return MouseInput.RoutedKeyInfo;

@@ -300,7 +300,7 @@ internal static class FeedbackWaveTests
         var betaStart = frame.Rows[rowIdx].Text.IndexOf("BetaToken", StringComparison.Ordinal);
         Require(betaStart >= 0, "BetaToken column found");
 
-        // Double-click on BetaToken then release -> copies whole word via clipboard + OSC 52!
+        // Default CopyOnSelect == false: double-click selects whole word WITHOUT auto-copying to clipboard!
         var press1 = new MouseEvent(0, betaStart + 2, rowIdx, false, MouseWheel.None, false, true);
         var hit1 = MouseInput.HitTest(frame.Mouse, press1);
         ui.Mouse(press1, frame.ViewportRows, frame.MaxScroll, frame.PickerRows, hit1);
@@ -310,15 +310,22 @@ internal static class FeedbackWaveTests
         ui.Mouse(press2, frame.ViewportRows, frame.MaxScroll, frame.PickerRows, MouseInput.HitTest(frame.Mouse, press2));
         ui.Mouse(new MouseEvent(0, betaStart + 2, rowIdx, true, MouseWheel.None, false, false),
             frame.ViewportRows, frame.MaxScroll, frame.PickerRows, MouseHit.None);
-        Eq("BetaToken", clip.LastText, "double-click copies exact word to clipboard");
-        Eq("BetaToken", osc52, "double-click also emits OSC 52 clipboard copy");
+        Eq(null, clip.LastText, "default copyOnSelect=false does NOT auto-copy on double-click");
+        Eq(null, osc52, "default copyOnSelect=false does NOT emit OSC 52 on double-click");
+        Require(ui.TranscriptSelection is not null && !TranscriptSelectionHelper.IsEmpty(ui.TranscriptSelection.Value),
+            "double-click keeps visual highlight ready for explicit copy");
 
-        // Click + drag across multiple characters -> highlights in Ink.Selection & copies on release!
+        // Explicit right-click copies the highlighted selection via clipboard + OSC 52!
+        ui.Mouse(new MouseEvent(2, betaStart + 2, rowIdx, false, MouseWheel.None, false, false),
+            frame.ViewportRows, frame.MaxScroll, frame.PickerRows, MouseHit.None);
+        Eq("BetaToken", clip.LastText, "right-click copies exact selected word to clipboard");
+        Eq("BetaToken", osc52, "right-click also emits OSC 52 clipboard copy");
+
+        // Click + drag across multiple characters -> highlights in Ink.Selection, does NOT auto-copy, then Ctrl+Shift+C copies!
         clip.LastText = null;
-        var dragStart = new MouseEvent(0, betaStart, rowIdx, false, MouseWheel.None, false, true);
-        // Move column slightly away from last double-click so it starts a fresh single-click drag.
+        osc52 = null;
         var alphaStart = frame.Rows[rowIdx].Text.IndexOf("AlphaToken", StringComparison.Ordinal);
-        dragStart = new MouseEvent(0, alphaStart, rowIdx, false, MouseWheel.None, false, true);
+        var dragStart = new MouseEvent(0, alphaStart, rowIdx, false, MouseWheel.None, false, true);
         ui.Mouse(dragStart, frame.ViewportRows, frame.MaxScroll, frame.PickerRows, MouseInput.HitTest(frame.Mouse, dragStart));
         ui.Mouse(new MouseEvent(32, alphaStart + 10, rowIdx, false, MouseWheel.None, true, false),
             frame.ViewportRows, frame.MaxScroll, frame.PickerRows, MouseHit.None);
@@ -327,7 +334,24 @@ internal static class FeedbackWaveTests
             "active drag renders Ink.Selection highlight in frame");
         ui.Mouse(new MouseEvent(0, alphaStart + 10, rowIdx, true, MouseWheel.None, false, false),
             frame.ViewportRows, frame.MaxScroll, frame.PickerRows, MouseHit.None);
-        Eq("AlphaToken", clip.LastText, "drag-release copies selected range");
+        Eq(null, clip.LastText, "default copyOnSelect=false does NOT auto-copy on drag-release");
+        ui.Key(new('\0', ConsoleKey.C, true, false, true), frame.ViewportRows, frame.MaxScroll);
+        Eq("AlphaToken", clip.LastText, "Ctrl+Shift+C copies selected range cleanly");
+
+        // Opt-in copyOnSelect=true: drag-release auto-copies immediately for users who prefer it!
+        clip.LastText = null;
+        var optInStore = FuiSettingsStore.CreateEphemeral();
+        optInStore.Update(s => s with { CopyOnSelect = true });
+        var optInUi = new TuiController(new WaveSession(lines), CancellationToken.None,
+            settings: optInStore, clipboard: clip, osc52Copy: text => osc52 = text);
+        var optFrame = layout.Arrange(optInUi.View(), 80, 20);
+        optInUi.UpdateLayoutMetrics(80, 0, 0, 0, 0, optFrame);
+        optInUi.Mouse(dragStart, optFrame.ViewportRows, optFrame.MaxScroll, optFrame.PickerRows, MouseInput.HitTest(optFrame.Mouse, dragStart));
+        optInUi.Mouse(new MouseEvent(32, alphaStart + 10, rowIdx, false, MouseWheel.None, true, false),
+            optFrame.ViewportRows, optFrame.MaxScroll, optFrame.PickerRows, MouseHit.None);
+        optInUi.Mouse(new MouseEvent(0, alphaStart + 10, rowIdx, true, MouseWheel.None, false, false),
+            optFrame.ViewportRows, optFrame.MaxScroll, optFrame.PickerRows, MouseHit.None);
+        Eq("AlphaToken", clip.LastText, "opt-in copyOnSelect=true auto-copies on drag-release");
     }
 
     private static void PerCardToolClickAndScrollAnchorPreservation()

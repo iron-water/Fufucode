@@ -44,9 +44,9 @@ internal readonly record struct FuiKeyChord(ConsoleKey Key, ConsoleModifiers Mod
         }
 
         var pieces = value.Split('+', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        if (pieces.Length == 0 || pieces.Length > 3)
+        if (pieces.Length == 0 || pieces.Length > 4)
         {
-            error = "按键格式应为 ctrl+p、alt+f4 或 f8。";
+            error = "按键格式应为 ctrl+p、ctrl+alt+l、ctrl+shift+c 或 f8。";
             return false;
         }
 
@@ -92,18 +92,13 @@ internal readonly record struct FuiKeyChord(ConsoleKey Key, ConsoleModifiers Mod
             key = ConsoleKey.A + (baseName[0] - 'a');
             if (!modifiers.HasFlag(ConsoleModifiers.Control) && !modifiers.HasFlag(ConsoleModifiers.Alt))
             {
-                error = "安全动作必须使用 Ctrl+字母、Alt+字母或功能键。";
-                return false;
-            }
-            if (modifiers.HasFlag(ConsoleModifiers.Control) && modifiers.HasFlag(ConsoleModifiers.Alt))
-            {
-                error = "不支持同时使用 Ctrl 和 Alt；部分终端无法可靠区分。";
+                error = "安全动作必须使用 Ctrl+字母、Alt+字母、Ctrl+Alt+字母或功能键。";
                 return false;
             }
         }
-        else if (baseName is ['f', var digits] && char.IsAsciiDigit(digits))
+        else if (baseName.Length is 2 or 3 && baseName[0] == 'f' &&
+                 int.TryParse(baseName.AsSpan(1), NumberStyles.None, CultureInfo.InvariantCulture, out var number))
         {
-            var number = digits - '0';
             if (number is < 4 or > 12)
             {
                 error = "安全动作只能绑定 F4–F12。";
@@ -139,12 +134,7 @@ internal readonly record struct FuiKeyChord(ConsoleKey Key, ConsoleModifiers Mod
         {
             if (!Modifiers.HasFlag(ConsoleModifiers.Control) && !Modifiers.HasFlag(ConsoleModifiers.Alt))
             {
-                error = "安全动作必须使用 Ctrl+字母、Alt+字母或功能键。";
-                return false;
-            }
-            if (Modifiers.HasFlag(ConsoleModifiers.Control) && Modifiers.HasFlag(ConsoleModifiers.Alt))
-            {
-                error = "不支持同时使用 Ctrl 和 Alt；部分终端无法可靠区分。";
+                error = "安全动作必须使用 Ctrl+字母、Alt+字母、Ctrl+Alt+字母或功能键。";
                 return false;
             }
             return true;
@@ -169,14 +159,36 @@ internal static class FuiKeyBindingCatalog
     internal const string ToggleTools = "tools";
     internal const string CompactTools = "tools-compact";
     internal const string ToggleThinking = "thoughts";
+    internal const string ToggleLeftPanel = "panel-left";
+    internal const string ToggleRightPanel = "panel-right";
+    internal const string ToggleTimelinePreview = "panel-timeline";
+    internal const string SwitchModel = "model";
+    internal const string CycleThinking = "thinking-cycle";
+    internal const string ResumeSession = "resume";
+    internal const string NewSession = "new-session";
+    internal const string MoveSession = "move-session";
+    internal const string OpenSettings = "settings";
+    internal const string CopySelection = "copy-selection";
+    internal const string CyclePlanDock = "plan-dock";
 
     internal static readonly FuiKeyAction[] All =
     [
         new(Commands, "打开命令面板", "ctrl+p", "随时打开可搜索的命令面板。"),
-        new(SearchTranscript, "搜索 transcript", "ctrl+f", "按正文或角色搜索当前会话。"),
+        new(SearchTranscript, "搜索对话正文", "ctrl+f", "按正文或角色搜索当前会话。"),
         new(ToggleTools, "工具详细视图", "ctrl+o", "在详细展开与折叠之间切换。"),
         new(CompactTools, "工具紧凑视图", "alt+h", "在紧凑预览与折叠之间切换；从详细切到紧凑。"),
-        new(ToggleThinking, "切换思考显示", "ctrl+t", "显示或隐藏思考块。")
+        new(ToggleThinking, "切换思考显示", "ctrl+t", "显示或隐藏思考块。"),
+        new(ToggleLeftPanel, "开关左侧栏", "ctrl+alt+l", "打开或关闭左侧栏（兼容 Alt+L 与 Ctrl+L 聚焦）。"),
+        new(ToggleRightPanel, "开关右侧栏", "ctrl+alt+r", "打开或关闭右侧栏（兼容 Alt+R）。"),
+        new(ToggleTimelinePreview, "会话刻度预览", "ctrl+alt+t", "进入或退出侧栏的 1:1 会话刻度预览。"),
+        new(SwitchModel, "切换模型与档位", "ctrl+alt+m", "打开模型与推理强度选择器（/model）。"),
+        new(CycleThinking, "切换思考等级", "alt+t", "打开当前模型的推理/思考等级选择器（/thinking）。"),
+        new(ResumeSession, "恢复历史会话", "ctrl+alt+o", "打开跨项目会话恢复选择器（/resume）。"),
+        new(NewSession, "新建会话", "ctrl+alt+n", "在当前项目新建空白会话（/new）。"),
+        new(MoveSession, "移动会话到项目", "ctrl+alt+g", "打开 /move 选择器，移入其他项目或新文件夹。"),
+        new(OpenSettings, "打开设置中心", "ctrl+alt+s", "打开 /settings 配置面板。"),
+        new(CopySelection, "复制选中正文", "ctrl+shift+c", "复制当前选中的对话或输入文本（不触发 Ctrl+C 停止/清空）。"),
+        new(CyclePlanDock, "切换待办底栏", "ctrl+alt+p", "循环切换输入框上方 TODO 栏（紧凑/展开/隐藏）。")
     ];
 
     private static readonly Dictionary<string, FuiKeyAction> ById =
@@ -279,6 +291,11 @@ internal static class FuiKeyBindingCatalog
     internal static bool Matches(FuiSettings settings, ConsoleKeyInfo key, string action) =>
         TryResolve(settings.Keybindings, action, out var chord, out _) && chord.Matches(key);
 
+    internal static string Format(FuiSettings settings, string action) =>
+        TryResolve(settings.Keybindings, action, out var chord, out _)
+            ? chord.FormatDisplay()
+            : Find(action)?.DefaultChord ?? "";
+
     internal static string Help(FuiSettings settings)
     {
         var text = new StringBuilder();
@@ -298,10 +315,10 @@ internal static class FuiKeyBindingCatalog
         if (key is ConsoleKey.Escape or ConsoleKey.Enter or ConsoleKey.Tab or ConsoleKey.PageUp or
             ConsoleKey.PageDown or ConsoleKey.UpArrow or ConsoleKey.DownArrow or ConsoleKey.LeftArrow or
             ConsoleKey.RightArrow or ConsoleKey.F1 or ConsoleKey.F2 or ConsoleKey.F3) return true;
-        if (modifiers.HasFlag(ConsoleModifiers.Control) &&
+        if (modifiers == ConsoleModifiers.Control &&
             key is ConsoleKey.A or ConsoleKey.C or ConsoleKey.D or ConsoleKey.E or ConsoleKey.J or ConsoleKey.K or
                 ConsoleKey.R or ConsoleKey.U or ConsoleKey.W or ConsoleKey.Y or ConsoleKey.Z) return true;
-        if (modifiers.HasFlag(ConsoleModifiers.Alt) && key is ConsoleKey.Y or ConsoleKey.Z) return true;
+        if (modifiers == ConsoleModifiers.Alt && key is ConsoleKey.Y or ConsoleKey.Z) return true;
         return false;
     }
 }

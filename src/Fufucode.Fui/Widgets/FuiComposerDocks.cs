@@ -25,9 +25,14 @@ internal static class FuiComposerDocks
     private static readonly double[] EqPhases = [0.0, 1.3, 2.7, 0.8, 3.9, 5.1];
     private static readonly string[] BrailleSpinner = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧"];
 
-    internal static List<ScreenRow> BuildRows(TuiView view, int columns, int maxRows, bool hasOverlay)
+    internal static List<ScreenRow> BuildRows(TuiView view, int columns, int maxRows, bool hasOverlay) =>
+        BuildRows(view, columns, maxRows, hasOverlay, out _);
+
+    internal static List<ScreenRow> BuildRows(TuiView view, int columns, int maxRows, bool hasOverlay,
+        out List<string?> rowActions)
     {
         var result = new List<ScreenRow>();
+        rowActions = new List<string?>();
         if (columns < 12 || maxRows <= 0 || view.Approval is not null || hasOverlay)
             return result;
 
@@ -36,37 +41,37 @@ internal static class FuiComposerDocks
             !string.Equals(view.PlanDockMode, "hide", StringComparison.OrdinalIgnoreCase) &&
             result.Count < maxRows)
         {
-            AppendPlanDock(result, plan, view.PlanDockMode, columns, maxRows - result.Count);
+            AppendPlanDock(result, rowActions, plan, view.PlanDockMode, columns, maxRows - result.Count);
         }
 
         // 2. Live !cmd Shell dock (matches OMP ui/dock/pending-shell.tsx).
         if (view.ShellDock is { } shell && result.Count < maxRows)
         {
-            AppendShellDock(result, shell, columns, maxRows - result.Count);
+            AppendShellDock(result, rowActions, shell, columns, maxRows - result.Count);
         }
 
         // 3. Detached background run_command jobs (S2 async steer).
         if (view.BackgroundCommands is { Count: > 0 } bgCommands && result.Count < maxRows)
         {
-            AppendBackgroundCommands(result, bgCommands, columns, maxRows - result.Count);
+            AppendBackgroundCommands(result, rowActions, bgCommands, columns, maxRows - result.Count);
         }
 
         // 4. Queued / Steering pills right above composer.
         if (view.QueuedEntries is { Count: > 0 } queued && result.Count < maxRows)
         {
-            AppendQueuedPills(result, queued, columns, maxRows - result.Count);
+            AppendQueuedPills(result, rowActions, queued, columns, maxRows - result.Count);
         }
 
         // 5. Animated Thinking (1-line live stream) + Working... shimmer (OMP frame/working.tsx).
         if (view.Busy && result.Count < maxRows)
         {
-            AppendActivityDock(result, view, columns, maxRows - result.Count);
+            AppendActivityDock(result, rowActions, view, columns, maxRows - result.Count);
         }
 
         return result;
     }
 
-    private static void AppendPlanDock(List<ScreenRow> target, FuiPlanSnapshot plan, string mode,
+    private static void AppendPlanDock(List<ScreenRow> target, List<string?> actions, FuiPlanSnapshot plan, string mode,
         int columns, int budget)
     {
         if (budget <= 0) return;
@@ -82,6 +87,7 @@ internal static class FuiComposerDocks
             new(TerminalText.Clip(headerSummary, Math.Max(0, columns - TerminalText.Width(headerPrefix))), Ink.Info)
         };
         target.Add(ToRow(headerSpans, Ink.Header, columns));
+        actions.Add("plan-dock-toggle");
         budget--;
         if (budget <= 0) return;
 
@@ -120,11 +126,12 @@ internal static class FuiComposerDocks
                 new(title, textInk)
             };
             target.Add(ToRow(spans, textInk, columns));
+            actions.Add("plan");
             budget--;
         }
     }
 
-    private static void AppendShellDock(List<ScreenRow> target, FuiShellDock shell, int columns, int budget)
+    private static void AppendShellDock(List<ScreenRow> target, List<string?> actions, FuiShellDock shell, int columns, int budget)
     {
         if (budget <= 0) return;
         var spin = BrailleSpinner[(int)(Environment.TickCount64 / 80 % BrailleSpinner.Length)];
@@ -142,6 +149,7 @@ internal static class FuiComposerDocks
             new(suffix, Ink.Quiet)
         };
         target.Add(ToRow(spans, Ink.ToolRunning, columns));
+        actions.Add("shell-cancel");
         budget--;
 
         var maxOut = Math.Min(4, budget);
@@ -155,11 +163,12 @@ internal static class FuiComposerDocks
                 new(line, Ink.Quiet)
             };
             target.Add(ToRow(outSpans, Ink.Quiet, columns));
+            actions.Add("shell-cancel");
             budget--;
         }
     }
 
-    private static void AppendBackgroundCommands(List<ScreenRow> target, IReadOnlyList<FuiBackgroundCommand> commands,
+    private static void AppendBackgroundCommands(List<ScreenRow> target, List<string?> actions, IReadOnlyList<FuiBackgroundCommand> commands,
         int columns, int budget)
     {
         var spin = BrailleSpinner[(int)(Environment.TickCount64 / 100 % BrailleSpinner.Length)];
@@ -179,11 +188,12 @@ internal static class FuiComposerDocks
                 new(suffix, Ink.Quiet)
             };
             target.Add(ToRow(spans, Ink.Info, columns));
+            actions.Add("bg");
             budget--;
         }
     }
 
-    private static void AppendQueuedPills(List<ScreenRow> target, IReadOnlyList<FuiQueueEntry> queued,
+    private static void AppendQueuedPills(List<ScreenRow> target, List<string?> actions, IReadOnlyList<FuiQueueEntry> queued,
         int columns, int budget)
     {
         var maxShow = Math.Min(2, budget);
@@ -202,10 +212,11 @@ internal static class FuiComposerDocks
             };
             if (more.Length > 0) spans.Add(new(more, Ink.Quiet));
             target.Add(ToRow(spans, badgeInk, columns));
+            actions.Add("dequeue");
         }
     }
 
-    private static void AppendActivityDock(List<ScreenRow> target, TuiView view, int columns, int budget)
+    private static void AppendActivityDock(List<ScreenRow> target, List<string?> actions, TuiView view, int columns, int budget)
     {
         var tick = Environment.TickCount64;
         // Row 1: Fufucode Thinking — bouncing musical notes + letters bouncing in rhythm.
@@ -245,6 +256,7 @@ internal static class FuiComposerDocks
             spans.Add(new(" · ", Ink.ToolBorder));
             spans.Add(new(snippet, Ink.Thinking));
             target.Add(ToRow(spans, Ink.Thinking, columns));
+            actions.Add("thoughts");
             budget--;
         }
 
@@ -325,6 +337,7 @@ internal static class FuiComposerDocks
             workingSpans.Add(new(elapsed, Ink.ToolPath));
         }
         target.Add(ToRow(workingSpans, Ink.ToolRunning, columns));
+        actions.Add("working");
     }
 
     private static string FormatElapsed(TimeSpan duration) => duration.TotalMinutes >= 1

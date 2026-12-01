@@ -30,7 +30,9 @@ internal sealed record FuiSidePanelView(
     IReadOnlyList<FuiSidePanelTimelineTick>? TimelineTicks = null,
     bool TimelinePreviewOpen = false,
     int TimelinePreviewTurn = -1,
-    int TimelinePage = -1);
+    int TimelinePage = -1,
+    int TimelinePageSize = FuiSidePanelCatalog.MaxTicksPerPage,
+    IReadOnlyList<string?>? LineActions = null);
 
 internal sealed record SidePanelPaintResult(
     ScreenRow[] Rows,
@@ -48,7 +50,8 @@ internal sealed record SidePanelPaintResult(
     int TimelinePageButtonRow = -1,
     int TimelineStripPrevRow = -1,
     int TimelineStripNextRow = -1,
-    bool TimelinePreviewOpen = false);
+    bool TimelinePreviewOpen = false,
+    IReadOnlyDictionary<int, string>? BodyRowActions = null);
 
 internal static class FuiSidePanelCatalog
 {
@@ -183,8 +186,9 @@ internal static class FuiSidePanelCatalog
                         ?? (panel.Tabs.Count > 0 ? panel.Tabs[0] : new("info", "ⓘ", "信息", "信"));
 
         var ticks = panel.TimelineTicks;
+        var pageSize = Math.Clamp(panel.TimelinePageSize, 6, 40);
         var totalTicks = ticks?.Count ?? 0;
-        var totalPages = Math.Max(1, (totalTicks + MaxTicksPerPage - 1) / MaxTicksPerPage);
+        var totalPages = Math.Max(1, (totalTicks + pageSize - 1) / pageSize);
         var activeTickIdx = -1;
         if (ticks is { Count: > 0 })
         {
@@ -192,12 +196,12 @@ internal static class FuiSidePanelCatalog
                 if (ticks[i].Active) { activeTickIdx = i; break; }
             if (activeTickIdx < 0) activeTickIdx = ticks.Count - 1;
         }
-        var defaultPage = activeTickIdx >= 0 ? activeTickIdx / MaxTicksPerPage : 0;
+        var defaultPage = activeTickIdx >= 0 ? activeTickIdx / pageSize : 0;
         var page = panel.TimelinePage < 0
             ? Math.Clamp(defaultPage, 0, totalPages - 1)
             : Math.Clamp(panel.TimelinePage, 0, totalPages - 1);
-        var pageStart = page * MaxTicksPerPage;
-        var pageCount = Math.Min(MaxTicksPerPage, Math.Max(0, totalTicks - pageStart));
+        var pageStart = page * pageSize;
+        var pageCount = Math.Min(pageSize, Math.Max(0, totalTicks - pageStart));
         var previewOpen = panel.TimelinePreviewOpen && showTimeline;
 
         // Compose row 0 (Tab bar + timeline toggle pin at inner edge).
@@ -269,6 +273,7 @@ internal static class FuiSidePanelCatalog
 
         Dictionary<int, TimelineRowTarget>? timelineRowTargets = null;
         Dictionary<int, FuiSidePanelTimelineTick>? tickByRow = null;
+        Dictionary<int, string>? bodyRowActions = null;
         int maxScroll;
         int scroll;
 
@@ -293,7 +298,7 @@ internal static class FuiSidePanelCatalog
         }
         else
         {
-            var wrapped = WrapContent(panel.Lines, Math.Max(1, contentWidth - 2));
+            var wrapped = WrapContent(panel.Lines, panel.LineActions, Math.Max(1, contentWidth - 2));
             maxScroll = Math.Max(0, wrapped.Count - bodyRows);
             scroll = Math.Clamp(panel.Scroll, 0, maxScroll);
             if (showTimeline && pageCount > 0 && bodyRows > 0)
@@ -321,9 +326,20 @@ internal static class FuiSidePanelCatalog
             {
                 var idx = scroll + i;
                 var screenRow = 2 + i;
-                var bodyRow = idx < wrapped.Count
-                    ? new ScreenRow(" " + TerminalText.Clip(wrapped[idx].Text, Math.Max(1, contentWidth - 2)), wrapped[idx].Ink)
-                    : new ScreenRow("");
+                ScreenRow bodyRow;
+                if (idx < wrapped.Count)
+                {
+                    bodyRow = new ScreenRow(" " + TerminalText.Clip(wrapped[idx].Row.Text, Math.Max(1, contentWidth - 2)), wrapped[idx].Row.Ink);
+                    if (wrapped[idx].Action is { Length: > 0 } act)
+                    {
+                        bodyRowActions ??= [];
+                        bodyRowActions[screenRow] = act;
+                    }
+                }
+                else
+                {
+                    bodyRow = new ScreenRow("");
+                }
                 rows[screenRow] = AttachTick(bodyRow, screenRow);
             }
         }
@@ -455,7 +471,8 @@ internal static class FuiSidePanelCatalog
             showTimeline ? timelineStartX + timelineCols : -1,
             timelineRowTargets is { Count: > 0 } ? timelineRowTargets : null,
             closeZone, totalPages, page, prevPageZone, nextPageZone, pageButtonRow,
-            stripPrevRow, stripNextRow, previewOpen);
+            stripPrevRow, stripNextRow, previewOpen,
+            bodyRowActions is { Count: > 0 } ? bodyRowActions : null);
     }
 
     private static ScreenRow PaintTimelinePaginationBar(int width, int columnOffset, int page, int totalPages,
@@ -603,22 +620,25 @@ internal static class FuiSidePanelCatalog
             Spans: spanList);
     }
 
-    private static List<ScreenRow> WrapContent(IReadOnlyList<ScreenRow> lines, int width)
+    private static List<(ScreenRow Row, string? Action)> WrapContent(IReadOnlyList<ScreenRow> lines,
+        IReadOnlyList<string?>? lineActions, int width)
     {
-        var result = new List<ScreenRow>(lines.Count);
+        var result = new List<(ScreenRow, string?)>(lines.Count);
         var slices = new List<TerminalText.Slice>();
-        foreach (var line in lines)
+        for (var i = 0; i < lines.Count; i++)
         {
+            var line = lines[i];
+            var action = lineActions is not null && i < lineActions.Count ? lineActions[i] : null;
             var clean = TerminalText.Clean(line.Text);
             if (clean.Length == 0)
             {
-                result.Add(new("", line.Ink));
+                result.Add((new("", line.Ink), action));
                 continue;
             }
             slices.Clear();
             TerminalText.Wrap(clean, width, 0, slices);
             foreach (var slice in slices)
-                result.Add(new(slice.Text, line.Ink));
+                result.Add((new(slice.Text, line.Ink), action));
         }
         return result;
     }

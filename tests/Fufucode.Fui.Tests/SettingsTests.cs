@@ -13,6 +13,7 @@ internal static class SettingsTests
         ThemeAndPresentation();
         StatusSegments();
         KeyBindings();
+        HandTunableConfigAndInlineEditing();
         await NotificationsAsync();
         CapabilityMatrix();
         HyperlinkRendering();
@@ -256,11 +257,20 @@ internal static class SettingsTests
             Type(ui, "/keys");
             Key(ui, ConsoleKey.Enter, ctrl: true);
             Eq("按键", ui.View().Overlay?.Title, "keys panel");
-            Eq(5, ui.View().Overlay!.Items.Count, "five safe actions are exposed");
+            Eq(FuiKeyBindingCatalog.All.Length, ui.View().Overlay!.Items.Count, "all safe actions are exposed");
             Require(ui.View().Overlay!.Items.All(item => item.Label.Contains("ctrl+", StringComparison.Ordinal) ||
                                                           item.Label.Contains("alt+", StringComparison.Ordinal) ||
                                                           item.Label.Contains("f", StringComparison.Ordinal)),
                 "keys panel shows current chords");
+            Require(store.Current.Keybindings[FuiKeyBindingCatalog.ToggleLeftPanel] == "ctrl+alt+l" &&
+                    store.Current.Keybindings[FuiKeyBindingCatalog.ToggleRightPanel] == "ctrl+alt+r" &&
+                    store.Current.Keybindings[FuiKeyBindingCatalog.CopySelection] == "ctrl+shift+c",
+                "default keybindings include Ctrl+Alt+L/R sidebars and Ctrl+Shift+C copy");
+            Require(FuiKeyChord.TryParse("f12", out var f12, out _) && f12.Key == ConsoleKey.F12 &&
+                    FuiKeyChord.TryParse("ctrl+alt+r", out var ctrlAltR, out _) &&
+                    ctrlAltR.Modifiers == (ConsoleModifiers.Control | ConsoleModifiers.Alt) &&
+                    ctrlAltR.Key == ConsoleKey.R,
+                "F12 and Ctrl+Alt+R parse cleanly");
 
             Key(ui, ConsoleKey.Enter); // choose "commands"
             Eq("等待按键", ui.View().Status, "capture mode");
@@ -321,6 +331,134 @@ internal static class SettingsTests
                 _ = new TuiController(new Session(), CancellationToken.None, conflictRoot.FullName, broken);
             }
             finally { conflictRoot.Delete(true); }
+        }
+        finally { root.Delete(true); }
+    }
+
+    private static void HandTunableConfigAndInlineEditing()
+    {
+        var root = NewRoot();
+        try
+        {
+            // 1. Default copyOnSelect is false; JSONC comments & trailing commas parse cleanly for manual editing.
+            var cfgPath = Path.Combine(root.FullName, "fui", "settings.json");
+            Directory.CreateDirectory(Path.GetDirectoryName(cfgPath)!);
+            File.WriteAllText(cfgPath, """
+                {
+                  // 用户手调配置文件（支持注释与尾随逗号）
+                  "version": 2,
+                  "theme": "dark",
+                  "copyOnSelect": false,
+                  "wheelLines": 2,
+                  "timelinePageSize": 20,
+                  "largePasteLines": 150,
+                  "maxDraftRows": 9,
+                  "planDockMode": "expanded",
+                  "keybindings": {
+                    "panel-left": "ctrl+alt+l",
+                    "panel-right": "ctrl+alt+r",
+                  },
+                }
+                """);
+            var store = FuiSettingsStore.Load(root.FullName);
+            Eq(null, store.LoadIssue, "JSON with comments and trailing commas loads without issue");
+            Eq(false, store.Current.CopyOnSelect, "copyOnSelect defaults/loads false");
+            Eq(2, store.Current.WheelLines, "wheelLines loaded");
+            Eq(20, store.Current.TimelinePageSize, "timelinePageSize loaded");
+            Eq(150, store.Current.LargePasteLines, "largePasteLines loaded");
+            Eq(9, store.Current.MaxDraftRows, "maxDraftRows loaded");
+            Eq("expanded", store.Current.PlanDockMode, "planDockMode loaded");
+
+            // 2. /config set, export, reload, reset confirm
+            var ui = new TuiController(new Session(), CancellationToken.None, root.FullName, store);
+            Eq("expanded", ui.PlanDockMode, "controller initializes PlanDockMode from persisted settings");
+            Eq(9, ui.View().MaxDraftRows, "controller exposes MaxDraftRows to view");
+
+            Type(ui, "/config set copy-on-select true");
+            Key(ui, ConsoleKey.Enter, ctrl: true);
+            Eq(true, store.Current.CopyOnSelect, "/config set updates copyOnSelect");
+
+            Type(ui, "/config set key.panel-left ctrl+alt+k");
+            Key(ui, ConsoleKey.Enter, ctrl: true);
+            Eq("ctrl+alt+k", store.Current.Keybindings[FuiKeyBindingCatalog.ToggleLeftPanel],
+                "/config set key.<action> updates keybinding");
+
+            Type(ui, "/config export");
+            Key(ui, ConsoleKey.Enter, ctrl: true);
+            var examplePath = Path.Combine(root.FullName, "fui", "settings.example.jsonc");
+            Require(File.Exists(examplePath), "/config export creates annotated settings.example.jsonc");
+            var exampleText = File.ReadAllText(examplePath);
+            Require(exampleText.Contains("copyOnSelect", StringComparison.Ordinal) &&
+                    exampleText.Contains("ctrl+alt+r", StringComparison.Ordinal),
+                "annotated config template documents copyOnSelect and keybindings");
+
+            // External manual edit + /config reload hot-reloads live state.
+            File.WriteAllText(cfgPath, """
+                {
+                  // 手动改成 light 与 4 行滚轮
+                  "version": 2,
+                  "theme": "light",
+                  "copyOnSelect": false,
+                  "wheelLines": 4,
+                  "maxDraftRows": 11,
+                }
+                """);
+            Type(ui, "/config reload");
+            Key(ui, ConsoleKey.Enter, ctrl: true);
+            Eq("light", ui.View().Theme, "/config reload updates live theme immediately");
+            Eq(false, store.Current.CopyOnSelect, "/config reload picks up copyOnSelect=false");
+            Eq(4, store.Current.WheelLines, "/config reload picks up wheelLines=4");
+            Eq(11, ui.View().MaxDraftRows, "/config reload picks up maxDraftRows=11");
+
+            // 3. Inline editing of numeric settings in /settings (preserves & restores prior draft!).
+            Type(ui, "keep-my-draft");
+            // Open /settings via Ctrl+Alt+S keybinding!
+            ui.Key(new('\0', ConsoleKey.S, false, true, true), 20, 0);
+            Eq("设置", ui.View().Overlay?.Title, "Ctrl+Alt+S opens /settings directly");
+            Type(ui, "wheel-lines");
+            Key(ui, ConsoleKey.Enter);
+            Require(ui.IsInlineEditing, "selecting Number setting enters inline edit mode");
+            Eq("4", ui.View().Draft, "inline edit pre-fills current numeric value");
+            Key(ui, ConsoleKey.Backspace);
+            Type(ui, "6");
+            Key(ui, ConsoleKey.Enter);
+            Eq(false, ui.IsInlineEditing, "Enter commits inline edit");
+            Eq(6, store.Current.WheelLines, "inline edit persists wheelLines=6");
+            Eq("设置", ui.View().Overlay?.Title, "settings reopens after inline edit");
+            Key(ui, ConsoleKey.Escape);
+            Eq("keep-my-draft", ui.View().Draft, "prior composer draft is restored after inline edit");
+
+            // Percentage input for sidebar ratio ("32%" -> 0.32) + Esc cancellation preserves draft.
+            ui.Key(new('\0', ConsoleKey.S, false, true, true), 20, 0);
+            Type(ui, "left-panel-ratio");
+            Key(ui, ConsoleKey.Enter);
+            Require(ui.IsInlineEditing, "left-panel-ratio opens inline edit");
+            Key(ui, ConsoleKey.A, ctrl: true);
+            Type(ui, "32%");
+            Key(ui, ConsoleKey.Enter);
+            Require(Math.Abs(store.Current.SidePanelRatio - 0.32) < 0.001, "percentage input 32% saves as 0.32");
+            Require(Math.Abs(ui.SidePanelRatio - 0.32) < 0.001, "ratio live-syncs to sidebar controller");
+            Key(ui, ConsoleKey.Escape);
+
+            // Ctrl+Alt+L / Ctrl+Alt+R toggle left and right sidebars directly.
+            ui.UpdateLayoutMetrics(130, 0, 0);
+            ui.Key(new('\0', ConsoleKey.L, false, true, true), 20, 0);
+            Eq(true, ui.SidePanelOpen, "Ctrl+Alt+L opens left sidebar");
+            ui.Key(new('\0', ConsoleKey.R, false, true, true), 20, 0);
+            Eq(true, ui.RightPanelOpen, "Ctrl+Alt+R opens right sidebar");
+            ui.Key(new('\0', ConsoleKey.R, false, true, true), 20, 0);
+            Eq(false, ui.RightPanelOpen, "second Ctrl+Alt+R closes right sidebar");
+            ui.Key(new('\0', ConsoleKey.L, false, true, true), 20, 0);
+            Eq(false, ui.SidePanelOpen, "second Ctrl+Alt+L closes left sidebar");
+
+            // /config reset confirm restores all defaults.
+            ui.Key(new('\0', ConsoleKey.A, false, false, true), 20, 0);
+            Key(ui, ConsoleKey.Backspace);
+            Type(ui, "/config reset confirm");
+            Key(ui, ConsoleKey.Enter, ctrl: true);
+            Eq("auto", store.Current.Theme, "/config reset confirm resets theme");
+            Eq(0, store.Current.WheelLines, "/config reset confirm resets wheelLines");
+            Eq(false, store.Current.CopyOnSelect, "/config reset confirm resets copyOnSelect to false");
         }
         finally { root.Delete(true); }
     }

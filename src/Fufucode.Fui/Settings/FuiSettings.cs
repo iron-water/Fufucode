@@ -92,8 +92,13 @@ internal sealed record FuiSettings
     public string DesktopNotifications { get; init; } = "auto";
     public IReadOnlyList<string> StatusSegments { get; init; } = FuiStatusSegmentCatalog.DefaultEnabled;
     public bool CompactCards { get; init; } = true;
+    public bool CopyOnSelect { get; init; }
     public bool MouseWheel { get; init; } = true;
     public int WheelLines { get; init; }
+    public string PlanDockMode { get; init; } = "compact";
+    public int TimelinePageSize { get; init; } = FuiSidePanelCatalog.MaxTicksPerPage;
+    public int LargePasteLines { get; init; } = Composer.LargePasteMenuLines;
+    public int MaxDraftRows { get; init; } = 6;
     public string EmojiAutocomplete { get; init; } = "auto";
     public bool VimMode { get; init; }
     public string ComposerShape { get; init; } = "box";
@@ -236,10 +241,38 @@ internal sealed class FuiSettingsStore
         }
     }
 
+    internal FuiSettingsUpdateResult Reload()
+    {
+        lock (_gate)
+        {
+            if (!_persistent || !File.Exists(Path))
+            {
+                Current = FuiSettings.Default;
+                LoadIssue = null;
+                return FuiSettingsUpdateResult.Success;
+            }
+            try
+            {
+                Current = Parse(File.ReadAllText(Path), out _);
+                LoadIssue = null;
+                return FuiSettingsUpdateResult.Success;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or
+                                          InvalidDataException or ArgumentException)
+            {
+                return new(false, $"配置重载失败：{error.GetBaseException().Message}");
+            }
+        }
+    }
+
     private static FuiSettings Parse(string json, out bool migrated)
     {
         migrated = false;
-        using var document = JsonDocument.Parse(json);
+        using var document = JsonDocument.Parse(json, new JsonDocumentOptions
+        {
+            CommentHandling = JsonCommentHandling.Skip,
+            AllowTrailingCommas = true
+        });
         var root = document.RootElement;
         if (root.ValueKind != JsonValueKind.Object) throw new InvalidDataException("设置根节点必须是 JSON 对象。");
         var version = ReadInt(root, "version", FuiSettings.CurrentVersion);
@@ -311,6 +344,9 @@ internal sealed class FuiSettingsStore
         if (!FuiKeyBindingCatalog.TryNormalizeBindings(keybindings, out var normalizedKeys, out var keyError))
             throw new InvalidDataException(keyError);
 
+        var planDockMode = ReadString(root, "planDockMode", "compact");
+        RequireOneOf(planDockMode, "planDockMode", FuiSettingCatalog.PlanDockValues);
+
         return Normalize(new FuiSettings
         {
             Version = version,
@@ -321,8 +357,13 @@ internal sealed class FuiSettingsStore
             DesktopNotifications = notifications,
             StatusSegments = segments,
             CompactCards = ReadBool(root, "compactCards", true),
+            CopyOnSelect = ReadBool(root, "copyOnSelect", false),
             MouseWheel = ReadBool(root, "mouseWheel", true),
             WheelLines = ReadInt(root, "wheelLines", 0),
+            PlanDockMode = planDockMode,
+            TimelinePageSize = ReadInt(root, "timelinePageSize", FuiSidePanelCatalog.MaxTicksPerPage),
+            LargePasteLines = ReadInt(root, "largePasteLines", Composer.LargePasteMenuLines),
+            MaxDraftRows = ReadInt(root, "maxDraftRows", 6),
             EmojiAutocomplete = emoji,
             VimMode = ReadBool(root, "vimMode", false),
             ComposerShape = composerShape,
@@ -358,6 +399,8 @@ internal sealed class FuiSettingsStore
             throw new ArgumentException($"无效输入框样式：{settings.ComposerShape}。");
         if (!FuiSettingCatalog.ToolDetailValues.Contains(settings.ToolDetail, StringComparer.Ordinal))
             throw new ArgumentException($"无效工具卡片显示：{settings.ToolDetail}。");
+        if (!FuiSettingCatalog.PlanDockValues.Contains(settings.PlanDockMode, StringComparer.Ordinal))
+            throw new ArgumentException($"无效待办底栏模式：{settings.PlanDockMode}。");
         if (!FuiEnterProfiles.Ids.Contains(settings.EnterScheme, StringComparer.Ordinal))
             throw new ArgumentException($"无效 Enter 方案：{settings.EnterScheme}。");
 
@@ -373,6 +416,9 @@ internal sealed class FuiSettingsStore
         {
             Version = FuiSettings.CurrentVersion,
             WheelLines = Math.Clamp(settings.WheelLines, 0, 20),
+            TimelinePageSize = Math.Clamp(settings.TimelinePageSize, 6, 40),
+            LargePasteLines = Math.Clamp(settings.LargePasteLines, 20, 2000),
+            MaxDraftRows = Math.Clamp(settings.MaxDraftRows, 2, 16),
             StatusSegments = segments,
             SidePanelId = FuiSidePanelCatalog.NormalizeId(settings.SidePanelId),
             SidePanelRatio = Math.Clamp(double.IsFinite(settings.SidePanelRatio) ? settings.SidePanelRatio : FuiSidePanelCatalog.DefaultRatio,
@@ -396,14 +442,19 @@ internal sealed class FuiSettingsStore
             writer.WriteBoolean("showThinking", settings.ShowThinking);
             writer.WriteString("toolDetail", settings.ToolDetail);
             writer.WriteBoolean("expandTools", settings.ExpandTools);
+            writer.WriteString("planDockMode", settings.PlanDockMode);
+            writer.WriteNumber("timelinePageSize", settings.TimelinePageSize);
             writer.WriteString("hyperlinks", settings.Hyperlinks);
             writer.WriteString("desktopNotifications", settings.DesktopNotifications);
             writer.WriteStartArray("statusSegments");
             foreach (var segment in settings.StatusSegments) writer.WriteStringValue(segment);
             writer.WriteEndArray();
             writer.WriteBoolean("compactCards", settings.CompactCards);
+            writer.WriteBoolean("copyOnSelect", settings.CopyOnSelect);
             writer.WriteBoolean("mouseWheel", settings.MouseWheel);
             writer.WriteNumber("wheelLines", settings.WheelLines);
+            writer.WriteNumber("largePasteLines", settings.LargePasteLines);
+            writer.WriteNumber("maxDraftRows", settings.MaxDraftRows);
             writer.WriteString("emojiAutocomplete", settings.EmojiAutocomplete);
             writer.WriteBoolean("vimMode", settings.VimMode);
             writer.WriteString("composerShape", settings.ComposerShape);

@@ -65,7 +65,7 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
     private int _clickStreak;
     private string? _liveThinkingLine;
     private string? _liveWorkingLabel;
-    private string _planDockMode = "compact";
+    private string _planDockMode = settings?.Current.PlanDockMode ?? "compact";
     private readonly List<FuiQueueEntry> _queuedEntries = [];
     private readonly List<FuiBackgroundCommand> _backgroundCommands = [];
     private readonly object _shellDockGate = new();
@@ -163,7 +163,7 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
         planSnapshot.HasItems ? planSnapshot : null, _planDockMode, shellDock,
         _backgroundCommands.Count == 0 ? null : [.. _backgroundCommands],
         _queuedEntries.Count == 0 ? null : [.. _queuedEntries],
-        _draggingDivider);
+        _draggingDivider, _settings.MaxDraftRows, _inlineEdit?.Hint);
     }
 
     private static (FuiInputHistoryStore? History, Composer Composer) CreateEditor(FuiSettings settings, string? dataRoot,
@@ -451,18 +451,48 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
             CaptureKey(key);
             return;
         }
+        if (HandleInlineEditKey(key, viewportRows)) return;
         if (HandleHelpModalKey(key, pickerRows)) return;
+        if (_picker is null && FuiKeyBindingCatalog.Matches(_settings, key, FuiKeyBindingCatalog.ToggleLeftPanel))
+        {
+            HandleAltL();
+            return;
+        }
+        if (_picker is null && FuiKeyBindingCatalog.Matches(_settings, key, FuiKeyBindingCatalog.ToggleRightPanel))
+        {
+            HandleAltR();
+            return;
+        }
+        if (_picker is null && FuiKeyBindingCatalog.Matches(_settings, key, FuiKeyBindingCatalog.ToggleTimelinePreview))
+        {
+            ToggleActivePanelTimelinePreview();
+            return;
+        }
+        if (_picker is null && FuiKeyBindingCatalog.Matches(_settings, key, FuiKeyBindingCatalog.CopySelection))
+        {
+            if (_composer.HasSelection) { CopyComposerSelection(); return; }
+            if (_transcriptSelection is { } selCopy && !TranscriptSelectionHelper.IsEmpty(selCopy))
+            {
+                CopyTranscriptSelection(selCopy);
+                _transcriptSelection = null;
+                _selectingTranscript = false;
+                return;
+            }
+            _status = "当前没有选中的文字";
+            Dirty = true;
+            return;
+        }
         if (ctrl && !alt && !shift && key.Key == ConsoleKey.L && _picker is null)
         {
             HandleCtrlL();
             return;
         }
-        if (!ctrl && alt && !shift && key.Key == ConsoleKey.L && _picker is null)
+        if (!ctrl && alt && !shift && key.Key == ConsoleKey.L && _picker is null && !IsKeyBoundToAnyAction(key))
         {
             HandleAltL();
             return;
         }
-        if (!ctrl && alt && !shift && key.Key == ConsoleKey.R && _picker is null)
+        if (!ctrl && alt && !shift && key.Key == ConsoleKey.R && _picker is null && !IsKeyBoundToAnyAction(key))
         {
             HandleAltR();
             return;
@@ -603,7 +633,7 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
         CloseCompletion();
         if (foldedAtom is not null)
         {
-            if (foldedAtom.LineCount >= Composer.LargePasteMenuLines && _job is null && _providerSetup is null)
+            if (foldedAtom.LineCount >= _settings.LargePasteLines && _job is null && _providerSetup is null && _inlineEdit is null)
             {
                 _pendingLargePasteToken = foldedAtom.Token;
                 OpenPicker("large-paste", $"大粘贴处理 ({foldedAtom.LineCount} 行)",
@@ -727,9 +757,40 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
             {
                 _selectingTranscript = false;
                 if (_transcriptSelection is { } sel && !TranscriptSelectionHelper.IsEmpty(sel))
-                    CopyTranscriptSelection(sel);
+                {
+                    if (_settings.CopyOnSelect)
+                    {
+                        CopyTranscriptSelection(sel);
+                    }
+                    else
+                    {
+                        var selectedText = TranscriptSelectionHelper.ExtractText(_lastFrame, sel);
+                        var count = string.IsNullOrEmpty(selectedText) ? 0 : selectedText.EnumerateRunes().Count();
+                        _status = count > 0
+                            ? $"已选中 {count} 字符 · Ctrl+C / 右键复制 · Esc 取消"
+                            : "就绪";
+                    }
+                }
                 else
                     _transcriptSelection = null;
+                return;
+            }
+            return;
+        }
+
+        // Right-click copies active transcript selection (or composer selection) without mutating clipboard on mere highlight.
+        if (mouse.IsRightClick)
+        {
+            if (_transcriptSelection is { } rightSel && !TranscriptSelectionHelper.IsEmpty(rightSel))
+            {
+                CopyTranscriptSelection(rightSel);
+                _transcriptSelection = null;
+                _selectingTranscript = false;
+                return;
+            }
+            if (_composer.HasSelection)
+            {
+                CopyComposerSelection();
                 return;
             }
             return;
@@ -829,6 +890,8 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
             _transcriptSelection = null;
             _sidePanelFocused = true;
             _rightPanelFocused = false;
+            if (!string.IsNullOrWhiteSpace(hit.Action))
+                ActivateSidebarBodyAction(hit.Action);
             return;
         }
         if (hit.Kind == MouseHitKind.RightSidebarTab && _rightPanelOpen)
@@ -846,6 +909,8 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
             _transcriptSelection = null;
             _rightPanelFocused = true;
             _sidePanelFocused = false;
+            if (!string.IsNullOrWhiteSpace(hit.Action))
+                ActivateSidebarBodyAction(hit.Action);
             return;
         }
 
@@ -878,9 +943,44 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
             return;
         }
 
+        var priorTranscriptSelection = _transcriptSelection;
         _transcriptSelection = null;
         _selectingTranscript = false;
 
+        if (hit.Kind == MouseHitKind.PickerOutside)
+        {
+            if (_picker is not null) ClosePicker();
+            return;
+        }
+        if (hit.Kind == MouseHitKind.HeaderAction)
+        {
+            ActivateHeaderAction(hit.Action);
+            return;
+        }
+        if (hit.Kind == MouseHitKind.ComposerHintAction)
+        {
+            ActivateComposerHintAction(hit.Action);
+            return;
+        }
+        if (hit.Kind == MouseHitKind.DockAction)
+        {
+            ActivateDockAction(hit.Action);
+            return;
+        }
+        if (hit.Kind == MouseHitKind.AttachmentHeader)
+        {
+            if (_job is null)
+            {
+                var cmdName = _attachments.Count > 0 ? "detach" : "attach";
+                if (FuiCommands.Get(cmdName) is { } cmd && CanRun(cmd)) Run(cmd, "");
+            }
+            return;
+        }
+        if (hit.Kind == MouseHitKind.WelcomeAction)
+        {
+            ActivateWelcomeAction(hit.Action);
+            return;
+        }
         if (hit.Kind == MouseHitKind.PinnedPrompt)
         {
             _scroll = Math.Clamp(hit.Index, 0, Math.Max(0, maxScroll));
@@ -905,7 +1005,7 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
             else SelectPicker(hit.Index);
         }
         else if (hit.Kind == MouseHitKind.StatusAction)
-            ActivateStatusAction(hit.Action);
+            ActivateStatusAction(hit.Action, priorTranscriptSelection);
         else if (hit.Kind == MouseHitKind.Tool)
         {
             if (_job is null)
@@ -916,6 +1016,19 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
                     ToggleSetting("expand-tools", preserveScroll: true, anchorRow: mouse.Row);
             }
         }
+        else if (hit.Kind == MouseHitKind.ThinkingBlock)
+        {
+            if (_job is null)
+                ToggleSetting("show-thinking", preserveScroll: true, anchorRow: mouse.Row);
+        }
+        else if (hit.Kind == MouseHitKind.TranscriptLink && !string.IsNullOrWhiteSpace(hit.Action))
+        {
+            var result = _clipboard.CopyText(hit.Action);
+            _osc52Copy?.Invoke(hit.Action);
+            _status = result.Success || _osc52Copy is not null
+                ? $"已复制链接：{TerminalText.Clip(hit.Action, 48)}"
+                : "复制链接失败：" + (result.Error ?? "未知原因");
+        }
         else if (hit.Kind == MouseHitKind.Composer)
         {
             _composer.SetCursor(hit.Index);
@@ -924,12 +1037,172 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
         }
     }
 
-    private void ActivateStatusAction(string? action)
+    private void ActivateStatusAction(string? action, FuiTranscriptSelection? priorSelection = null)
     {
-        if (_job is not null || action is not ("model" or "thinking" or "mode" or "agents" or "usage" or "context" or "queue"))
+        if (action == "copy-selection")
+        {
+            if (priorSelection is { } sel && !TranscriptSelectionHelper.IsEmpty(sel))
+                CopyTranscriptSelection(sel);
+            return;
+        }
+        if (action == "clear-selection")
+        {
+            _status = "已取消选区";
+            return;
+        }
+        if (action == "jump-latest")
+        {
+            JumpToLatest();
+            return;
+        }
+        if (action == "status-pill")
+        {
+            if (_busy) Stop();
+            else if (_job is null && FuiCommands.Get("stats") is { } statsCmd && CanRun(statsCmd)) Run(statsCmd, "");
+            return;
+        }
+        if (_job is not null) return;
+        if (action is not ("model" or "thinking" or "mode" or "agents" or "usage" or "context" or "queue" or "doctor"))
             return;
         if (FuiCommands.Get(action) is not { } command || !CanRun(command)) return;
         Run(command, "");
+    }
+
+    private void ActivateHeaderAction(string? action)
+    {
+        switch (action)
+        {
+            case "panel-left":
+                HandleAltL();
+                return;
+            case "panel-right":
+                HandleAltR();
+                return;
+            case "commands":
+                if (_job is null) Commands();
+                return;
+            case "rename":
+                if (_job is null) BeginRenameEdit();
+                return;
+            case "move" or "resume" or "model":
+                if (_job is null && FuiCommands.Get(action) is { } cmd && CanRun(cmd)) Run(cmd, "");
+                return;
+        }
+    }
+
+    private void ActivateComposerHintAction(string? action)
+    {
+        switch (action)
+        {
+            case "inline-submit":
+                SubmitInlineEdit();
+                return;
+            case "inline-cancel":
+                CancelInlineEdit();
+                return;
+            case "picker-accept":
+                if (_picker is not null) AcceptPickerCurrent();
+                return;
+            case "picker-close":
+                if (_picker is not null) ClosePicker();
+                return;
+            case "stop":
+                Stop();
+                return;
+            case "toggle-enter":
+                if (_job is null) ToggleSetting("enter-scheme");
+                return;
+            case "submit":
+                Submit();
+                return;
+            case "busy-steer":
+                SubmitBusyPrompt(FuiEnterAction.Steer);
+                return;
+            case "busy-queue":
+                SubmitBusyPrompt(FuiEnterAction.Queue);
+                return;
+            case "cycle-mode":
+                CyclePermissionMode();
+                return;
+            case "attach":
+                if (_job is null && FuiCommands.Get("attach") is { } attachCmd && CanRun(attachCmd)) Run(attachCmd, "");
+                return;
+            case "settings":
+                if (_job is null) OpenSettings();
+                return;
+        }
+    }
+
+    private void ActivateDockAction(string? action)
+    {
+        switch (action)
+        {
+            case "plan-dock-toggle":
+                var nextMode = string.Equals(_planDockMode, "expanded", StringComparison.OrdinalIgnoreCase)
+                    ? "compact"
+                    : "expanded";
+                SetSetting("plan-dock", nextMode, announce: false);
+                _status = nextMode == "expanded" ? "计划栏：已展开全部步骤" : "计划栏：已切换为紧凑模式";
+                return;
+            case "plan":
+                if (_job is null && FuiCommands.Get("plan") is { } planCmd && CanRun(planCmd)) Run(planCmd, "");
+                return;
+            case "shell-cancel":
+                if (_job is { Id: "shell", Cancellable: true } shellJob) shellJob.Lifetime.Cancel();
+                return;
+            case "bg":
+                if (_job is null && FuiCommands.Get("bg") is { } bgCmd && CanRun(bgCmd)) Run(bgCmd, "");
+                return;
+            case "dequeue":
+                if (_job is null && _busyPrompt is null) TryDequeueLastBusyPrompt();
+                return;
+            case "thoughts":
+                if (_job is null) ToggleSetting("show-thinking");
+                return;
+            case "working":
+                if (_job is not null) return;
+                var target = CurrentPlan.HasItems ? "plan" : _agentActivity.Jobs.Count > 0 ? "agents" : "stats";
+                if (FuiCommands.Get(target) is { } workCmd && CanRun(workCmd)) Run(workCmd, "");
+                return;
+        }
+    }
+
+    private void ActivateWelcomeAction(string? action)
+    {
+        if (_job is not null) return;
+        switch (action)
+        {
+            case "commands": Commands(); return;
+            case "attach":
+                if (FuiCommands.Get("attach") is { } cmd && CanRun(cmd)) Run(cmd, "");
+                return;
+            case "help": OpenHelpModal(); return;
+        }
+    }
+
+    private void ActivateSidebarBodyAction(string action)
+    {
+        if (action == "rename") { _sidePanelFocused = false; _rightPanelFocused = false; BeginRenameEdit(); return; }
+        if (action == "stop") { Stop(); return; }
+        if (action == "changes-refresh") { RefreshSidebarChanges(force: true); _status = "正在刷新 Git 变更…"; return; }
+        if (_job is not null) return;
+        if (action.StartsWith("diff:", StringComparison.Ordinal))
+        {
+            var path = action[5..];
+            if (FuiCommands.Get("diff") is { } diffCmd && CanRun(diffCmd, path))
+            {
+                _sidePanelFocused = false;
+                _rightPanelFocused = false;
+                Run(diffCmd, path);
+            }
+            return;
+        }
+        if (FuiCommands.Get(action) is { } cmd && CanRun(cmd))
+        {
+            _sidePanelFocused = false;
+            _rightPanelFocused = false;
+            Run(cmd, "");
+        }
     }
 
     private void SelectPicker(int index)

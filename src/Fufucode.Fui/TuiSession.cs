@@ -34,7 +34,8 @@ internal sealed record TuiView(string Project, string Session, string Model, str
     string? LiveThinkingLine = null, string? LiveWorkingLabel = null,
     FuiPlanSnapshot? PlanDock = null, string PlanDockMode = "compact",
     FuiShellDock? ShellDock = null, IReadOnlyList<FuiBackgroundCommand>? BackgroundCommands = null,
-    IReadOnlyList<FuiQueueEntry>? QueuedEntries = null, int DraggingDivider = 0);
+    IReadOnlyList<FuiQueueEntry>? QueuedEntries = null, int DraggingDivider = 0,
+    int MaxDraftRows = 6, string? InlineEditHint = null);
 
 internal abstract record TuiEvent
 {

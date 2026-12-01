@@ -3,6 +3,7 @@ namespace Fufucode.Fui;
 internal sealed partial class TuiController
 {
     private const string DefaultTitleModelChoice = "__default__";
+    private const string ManualTitleModelChoice = "__manual__";
     private string? _autoTitleAttemptedSessionId;
     private Task<(string SessionId, string? Title)>? _autoTitleTask;
     private CancellationTokenSource? _autoTitleCts;
@@ -100,11 +101,14 @@ internal sealed partial class TuiController
                 IReadOnlyList<FuiChoice> models;
                 try { models = await backend.ChoicesAsync("model", ct); }
                 catch { models = []; }
-                var list = new List<FuiChoice>(models.Count + 1)
+                var list = new List<FuiChoice>(models.Count + 2)
                 {
                     new(DefaultTitleModelChoice,
                         "跟随主对话模型" + (string.IsNullOrWhiteSpace(_settings.TitleModel) ? " · 当前" : ""),
-                        "默认使用当前会话的主模型自动命名")
+                        "默认使用当前会话的主模型自动命名"),
+                    new(ManualTitleModelChoice,
+                        "✎ 手动输入模型 ID…",
+                        "直接输入自定义模型 ID（如 group/deepseek-flash）")
                 };
                 foreach (var model in models)
                 {
@@ -128,7 +132,10 @@ internal sealed partial class TuiController
         {
             new(DefaultTitleModelChoice,
                 "跟随主对话模型" + (string.IsNullOrWhiteSpace(_settings.TitleModel) ? " · 当前" : ""),
-                "默认使用当前会话的主模型自动命名")
+                "默认使用当前会话的主模型自动命名"),
+            new(ManualTitleModelChoice,
+                "✎ 手动输入模型 ID…",
+                "直接输入自定义模型 ID")
         };
         if (!string.IsNullOrWhiteSpace(_settings.TitleModel))
             choices.Add(new(_settings.TitleModel, _settings.TitleModel + " · 当前命名模型", "已指定的命名模型"));
@@ -137,6 +144,12 @@ internal sealed partial class TuiController
 
     private void ApplyTitleModel(string modelId)
     {
+        if (modelId == ManualTitleModelChoice)
+        {
+            if (FuiSettingCatalog.Find("title-model") is { } def)
+                BeginSettingEdit(def, "");
+            return;
+        }
         var normalized = modelId == DefaultTitleModelChoice ? "" : modelId.Trim();
         var next = _settings with { TitleModel = normalized };
         var label = string.IsNullOrWhiteSpace(normalized) ? "跟随主对话模型" : normalized;

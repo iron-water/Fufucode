@@ -5,6 +5,9 @@ internal static class FuiHelpOverlay
     internal static (string Key, string Label)[] PrimaryShortcuts(FuiSettings settings)
     {
         var isNewline = string.Equals(settings.EnterScheme, FuiEnterProfiles.IdleNewlineId, StringComparison.Ordinal);
+        string Bind(string action, string fallback) =>
+            FuiKeyBindingCatalog.TryResolve(settings.Keybindings, action, out var chord, out _)
+                ? chord.FormatDisplay() : fallback;
         return
         [
             (isNewline ? "Ctrl+Enter" : "Enter", "发送消息"),
@@ -13,10 +16,10 @@ internal static class FuiHelpOverlay
             (isNewline ? "Shift+Enter(运行中)" : "Ctrl+Enter(运行中)", "加入待发队列"),
             ("Alt+↑", "取回排队消息"),
             ("Shift+Tab", "切换三档权限"),
-            ("Alt+L / Alt+R", "开关左/右侧栏"),
-            ("Ctrl+P", "命令面板"),
-            ("Alt+H / Ctrl+O", "工具紧凑 / 详细"),
-            ("?", "打开/关闭本面板")
+            ($"{Bind(FuiKeyBindingCatalog.ToggleLeftPanel, "Ctrl+Alt+L")} / R", "开关左/右侧栏"),
+            (Bind(FuiKeyBindingCatalog.Commands, "Ctrl+P"), "命令面板"),
+            ($"{Bind(FuiKeyBindingCatalog.CompactTools, "Alt+H")} / {Bind(FuiKeyBindingCatalog.ToggleTools, "Ctrl+O")}", "工具紧凑 / 详细"),
+            ($"{Bind(FuiKeyBindingCatalog.CopySelection, "Ctrl+Shift+C")} / 右键", "复制选中正文")
         ];
     }
 

@@ -142,6 +142,48 @@ internal sealed partial class TuiController
             ToggleSetting("show-thinking");
             return true;
         }
+        if (FuiKeyBindingCatalog.Matches(_settings, key, FuiKeyBindingCatalog.SwitchModel))
+        {
+            if (_job is not null) return true;
+            if (FuiCommands.Get("model") is { } cmd && CanRun(cmd)) Run(cmd, "");
+            return true;
+        }
+        if (FuiKeyBindingCatalog.Matches(_settings, key, FuiKeyBindingCatalog.CycleThinking))
+        {
+            if (_job is not null) return true;
+            if (FuiCommands.Get("thinking") is { } cmd && CanRun(cmd)) Run(cmd, "");
+            return true;
+        }
+        if (FuiKeyBindingCatalog.Matches(_settings, key, FuiKeyBindingCatalog.ResumeSession))
+        {
+            if (_job is not null) return true;
+            if (FuiCommands.Get("resume") is { } cmd && CanRun(cmd)) Run(cmd, "");
+            return true;
+        }
+        if (FuiKeyBindingCatalog.Matches(_settings, key, FuiKeyBindingCatalog.NewSession))
+        {
+            if (_job is not null) return true;
+            if (FuiCommands.Get("new") is { } cmd && CanRun(cmd)) Run(cmd, "");
+            return true;
+        }
+        if (FuiKeyBindingCatalog.Matches(_settings, key, FuiKeyBindingCatalog.MoveSession))
+        {
+            if (_job is not null) return true;
+            if (FuiCommands.Get("move") is { } cmd && CanRun(cmd)) Run(cmd, "");
+            return true;
+        }
+        if (FuiKeyBindingCatalog.Matches(_settings, key, FuiKeyBindingCatalog.OpenSettings))
+        {
+            if (_job is not null) return true;
+            OpenSettings();
+            return true;
+        }
+        if (FuiKeyBindingCatalog.Matches(_settings, key, FuiKeyBindingCatalog.CyclePlanDock))
+        {
+            if (_job is not null) return true;
+            ToggleSetting("plan-dock");
+            return true;
+        }
         if (!ctrl && key.Modifiers.HasFlag(ConsoleModifiers.Alt) && key.Key == ConsoleKey.V)
         {
             if (_job is not null) return true;
@@ -217,6 +259,7 @@ internal sealed partial class TuiController
                 }
                 return;
             case "settings": SettingSelected(choice.Value, query); return;
+            case "config": ApplyConfigChoice(choice.Value); return;
             case "status-segments":
                 ApplySettings(FuiStatusSegmentCatalog.Toggle(_settings, choice.Value), null);
                 OpenStatusSegments();

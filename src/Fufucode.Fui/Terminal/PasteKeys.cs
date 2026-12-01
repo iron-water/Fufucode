@@ -151,8 +151,9 @@ internal sealed class PasteKeys(Func<char, string, bool>? terminalReply = null, 
         var alt = (state & (LeftAlt | RightAlt)) != 0;
         var ctrl = (state & (LeftCtrl | RightCtrl)) != 0;
 
-        // AltGr arrives as Right Alt + Left Ctrl with a composed Unicode character.
-        if (ctrl && alt && uc >= 0x20 && uc <= 0xFFFF)
+        // AltGr arrives specifically as Right Alt + Left Ctrl with a composed printable Unicode character.
+        // Ordinary LeftCtrl+LeftAlt shortcuts (e.g. Ctrl+Alt+L/R) must continue to MapWin32Key.
+        if ((state & RightAlt) != 0 && (state & LeftCtrl) != 0 && uc >= 0x20 && uc <= 0xFFFF)
         {
             for (var i = 0; i < count; i++) EmitWin32Char((char)uc, relayToParser: false, now);
             return;
