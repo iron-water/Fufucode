@@ -28,7 +28,7 @@ if (!$FrameworkDependent -and !$SkipRuntimeStaging) {
     if ($hostRid -ne $RuntimeIdentifier) { throw "Web 共享运行时需在目标平台 $RuntimeIdentifier 发布，当前为 $hostRid。" }
     & (Join-Path $PSScriptRoot 'copy-shared-runtime.ps1') -Destination (Join-Path $PackageRoot 'cli/dotnet') `
         -RuntimeIdentifier $RuntimeIdentifier -MajorVersion 10 -IncludeAspNetCore | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw 'Web 共享运行时装配失败。' }
+    if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { throw 'Web 共享运行时装配失败。' }
 }
 & dotnet @publish
 if ($LASTEXITCODE -ne 0) { throw 'Fufucode.Web publish failed.' }

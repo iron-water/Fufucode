@@ -96,6 +96,7 @@ if ($VerifyOnly) {
     if ($info -and $info.rid -and $info.rid -ne $RuntimeIdentifier) {
         throw "共享运行时 RID 不匹配：期望 $RuntimeIdentifier，实际 $($info.rid)"
     }
+    $global:LASTEXITCODE = 0
     return [pscustomobject]@{
         Root = $destFull
         Framework = 'Microsoft.NETCore.App'
