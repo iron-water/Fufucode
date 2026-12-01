@@ -1,5 +1,12 @@
 namespace Fufucode.Fui;
 
+internal sealed record PickerPaintResult(
+    int Visible,
+    PickerControlHit[] ControlHits,
+    int ScrollbarCol = -1,
+    int ScrollbarTop = -1,
+    int ScrollbarBottom = -1);
+
 internal static class PickerPanel
 {
     internal static int DesiredRows(FuiOverlay overlay)
@@ -18,20 +25,24 @@ internal static class PickerPanel
         return overlay.Kind != FuiOverlayKind.Picker ? Math.Max(desired, 9) : desired;
     }
 
-    internal static int Paint(FuiOverlay overlay, Span<ScreenRow> rows, int columns, FuiSettings? settings = null)
+    internal static int Paint(FuiOverlay overlay, Span<ScreenRow> rows, int columns, FuiSettings? settings = null) =>
+        PaintDetailed(overlay, rows, 0, columns, settings).Visible;
+
+    internal static PickerPaintResult PaintDetailed(FuiOverlay overlay, Span<ScreenRow> rows, int startRow,
+        int columns, FuiSettings? settings = null)
     {
-        if (rows.Length == 0) return 0;
+        if (rows.Length == 0) return new(0, []);
         if (overlay.Kind == FuiOverlayKind.Help)
-            return FuiHelpOverlay.Paint(overlay, rows, columns, settings ?? FuiSettings.Default);
+            return new(FuiHelpOverlay.Paint(overlay, rows, columns, settings ?? FuiSettings.Default), []);
         var count = overlay.Items.Count;
         var selected = Math.Clamp(overlay.Selected, 0, Math.Max(0, count - 1));
         var footerRows = !string.IsNullOrWhiteSpace(overlay.Footer) && rows.Length >= 5 ? 1 : 0;
         if (rows.Length < 4 || columns < 12)
-            return PaintCompact(overlay, rows, columns, selected);
+            return new(PaintCompact(overlay, rows, columns, selected), []);
         var bodyRows = rows.Length - 2 - footerRows;
         if (columns >= 80 && count > 0 &&
             (bodyRows >= 4 || overlay.Kind != FuiOverlayKind.Picker && bodyRows >= 2))
-            return PaintSplit(overlay, rows, columns, selected, footerRows);
+            return PaintSplit(overlay, rows, startRow, columns, selected, footerRows);
 
         var title = TerminalText.SingleLine(overlay.Title);
         var query = TerminalText.SingleLine(overlay.Query);
@@ -46,7 +57,7 @@ internal static class PickerPanel
         {
             if (bodyRows > 0)
                 rows[1] = Framed(TerminalText.SingleLine(overlay.Message ?? "没有匹配项"), columns, Ink.Quiet);
-            return 0;
+            return new(0, []);
         }
 
         var detail = jobView
@@ -55,17 +66,27 @@ internal static class PickerPanel
         var hasDetail = detail.Length > 0 && bodyRows >= 2;
         var visible = Math.Max(1, Math.Min(count, bodyRows - (hasDetail ? 1 : 0)));
         var start = Math.Clamp(selected - visible / 2, 0, Math.Max(0, count - visible));
+        var showScrollbar = count > visible && visible >= 2 && columns >= 16;
+        var thumbIdx = showScrollbar
+            ? (int)Math.Round((selected / (double)Math.Max(1, count - 1)) * (visible - 1))
+            : -1;
+        var controlHits = new List<PickerControlHit>();
+        var innerWidth = Math.Max(1, columns - 4);
         for (var i = 0; i < visible; i++)
         {
             var index = start + i;
             var active = index == selected;
-            rows[i + 1] = Framed((active ? "▸ " : "  ") + Label(overlay.Items[index], columns - 4), columns,
-                active ? Ink.Selection : jobView ? FuiAgentActivityRoster.InkFor(overlay.Items[index]) : Ink.Plain,
-                active);
+            var choice = overlay.Items[index];
+            var baseInk = active ? Ink.Selection : jobView ? FuiAgentActivityRoster.InkFor(choice) : Ink.Plain;
+            var rowSpans = BuildItemSpans(choice, index, startRow + i + 1, 2, innerWidth, active, baseInk, controlHits);
+            rows[i + 1] = FramedSpans(rowSpans, columns, baseInk, showScrollbar, i == thumbIdx);
         }
         if (hasDetail) rows[visible + 1] = Framed("  " + detail, columns, Ink.Quiet);
         if (footerRows != 0) rows[1 + bodyRows] = Framed("  " + TerminalText.SingleLine(overlay.Footer!), columns, Ink.Quiet);
-        return visible;
+        return new(visible, controlHits.ToArray(),
+            showScrollbar ? columns - 2 : -1,
+            showScrollbar ? startRow + 1 : -1,
+            showScrollbar ? startRow + visible : -1);
     }
 
     private static int PaintCompact(FuiOverlay overlay, Span<ScreenRow> rows, int columns, int selected)
@@ -98,12 +119,13 @@ internal static class PickerPanel
         return visible;
     }
 
-    private static int PaintSplit(FuiOverlay overlay, Span<ScreenRow> rows, int columns, int selected, int footerRows)
+    private static PickerPaintResult PaintSplit(FuiOverlay overlay, Span<ScreenRow> rows, int startRow,
+        int columns, int selected, int footerRows)
     {
         var count = overlay.Items.Count;
         var leftWidth = Math.Clamp(columns / 2, 30, 56);
         var rightWidth = columns - leftWidth - 7;
-        if (rightWidth < 18) return PaintCompact(overlay, rows, columns, selected);
+        if (rightWidth < 18) return new(PaintCompact(overlay, rows, columns, selected), []);
 
         var title = TerminalText.SingleLine(overlay.Title);
         var query = TerminalText.SingleLine(overlay.Query);
@@ -142,25 +164,160 @@ internal static class PickerPanel
         var bodyRows = rows.Length - 2 - footerRows;
         var visible = Math.Max(1, Math.Min(count, bodyRows));
         var start = Math.Clamp(selected - visible / 2, 0, Math.Max(0, count - visible));
+        var showScrollbar = count > visible && visible >= 2;
+        var thumbIdx = showScrollbar
+            ? (int)Math.Round((selected / (double)Math.Max(1, count - 1)) * (visible - 1))
+            : -1;
+        var controlHits = new List<PickerControlHit>();
         for (var i = 0; i < bodyRows; i++)
         {
             var hasItem = i < visible;
             var index = start + i;
             var active = hasItem && index == selected;
             var choice = hasItem ? overlay.Items[index] : null;
-            var left = choice is null ? "" : (active ? "▸ " : "  ") + Label(choice, leftWidth);
             var right = i < detail.Count ? detail[i].Text : "";
-            rows[i + 1] = SplitRow(left, right, columns, leftWidth,
-                active ? Ink.Selection : choice is not null && agentHub
-                    ? FuiAgentActivityRoster.InkFor(choice)
-                    : Ink.Plain,
-                active);
+            var ink = active ? Ink.Selection : choice is not null && agentHub
+                ? FuiAgentActivityRoster.InkFor(choice)
+                : Ink.Plain;
+            var leftSpans = choice is null
+                ? [new StyledSpan(new string(' ', leftWidth), Ink.Plain)]
+                : BuildItemSpans(choice, index, startRow + i + 1, 2, leftWidth, active, ink, controlHits);
+            rows[i + 1] = SplitRowSpans(leftSpans, right, columns, leftWidth, ink, showScrollbar && hasItem, i == thumbIdx);
         }
         if (footerRows != 0)
             rows[1 + bodyRows] = SplitRow("", "  " + TerminalText.SingleLine(overlay.Footer!), columns, leftWidth,
                 Ink.Quiet);
         rows[^1] = BottomBorder(columns, leftWidth);
-        return visible;
+        return new(visible, controlHits.ToArray(),
+            showScrollbar ? leftWidth + 2 : -1,
+            showScrollbar ? startRow + 1 : -1,
+            showScrollbar ? startRow + visible : -1);
+    }
+
+    private static List<StyledSpan> BuildItemSpans(
+        FuiChoice choice,
+        int itemIndex,
+        int screenRow,
+        int startCol,
+        int width,
+        bool active,
+        Ink baseInk,
+        List<PickerControlHit> hits)
+    {
+        var prefix = active ? "▸ " : "  ";
+        var ctrl = choice.Control;
+        var settingKey = ctrl?.SettingKey ?? choice.Value;
+        var contentWidth = Math.Max(1, width - 2);
+
+        if (ctrl is null)
+        {
+            var text = Pad(TerminalText.Clip(prefix + Label(choice, contentWidth), width), width);
+            return [new(text, baseInk)];
+        }
+
+        var spans = new List<StyledSpan>(10);
+        var col = startCol;
+        void Emit(string text, Ink ink)
+        {
+            if (text.Length == 0) return;
+            spans.Add(new(text, ink));
+            col += TerminalText.Width(text);
+        }
+
+        // Extract clean human label (before the double-space value separator used in SettingsChoices).
+        var rawLabel = Label(choice, contentWidth);
+        var sep = rawLabel.IndexOf("  ", StringComparison.Ordinal);
+        var displayName = sep > 0 ? rawLabel[..sep] : rawLabel;
+
+        switch (ctrl.Kind)
+        {
+            case FuiChoiceControlKind.Toggle when contentWidth >= 14:
+            {
+                var pill = ctrl.BoolValue ? "[● 开]" : "[○ 关]";
+                var pillW = TerminalText.Width(pill);
+                var nameW = Math.Max(1, contentWidth - pillW - 1);
+                Emit(prefix, active ? Ink.Header : Ink.Plain);
+                Emit(Pad(TerminalText.Clip(displayName, nameW), nameW) + " ", active ? Ink.Selection : Ink.Plain);
+                var pillStart = col;
+                var pillInk = active ? Ink.Selection : (ctrl.BoolValue ? Ink.ToolSuccess : Ink.Quiet);
+                Emit(pill, pillInk);
+                hits.Add(new(PickerControlHitKind.Toggle, screenRow, pillStart, pillStart + pillW, itemIndex, settingKey));
+                break;
+            }
+            case FuiChoiceControlKind.Slider when contentWidth >= 24:
+            {
+                var valText = TerminalText.Clip(ctrl.ValueLabel, 8);
+                var valW = TerminalText.Width(valText);
+                const int minusW = 3; // "[-]"
+                const int plusW = 3;  // "[+]"
+                var trackW = Math.Clamp(contentWidth - 18 - valW, 5, 10);
+                var widgetW = minusW + 1 + trackW + 1 + plusW + (valW > 0 ? 1 + valW : 0);
+                var nameW = Math.Max(1, contentWidth - widgetW - 1);
+                Emit(prefix, active ? Ink.Header : Ink.Plain);
+                Emit(Pad(TerminalText.Clip(displayName, nameW), nameW) + " ", active ? Ink.Selection : Ink.Plain);
+
+                var minusStart = col;
+                Emit("[-]", active ? Ink.Header : Ink.Info);
+                hits.Add(new(PickerControlHitKind.SliderMinus, screenRow, minusStart, minusStart + minusW, itemIndex, settingKey));
+                Emit(" ", Ink.Plain);
+
+                var trackStart = col;
+                var ratio = ctrl.Max <= ctrl.Min ? 0.0 : Math.Clamp((ctrl.NumericValue - ctrl.Min) / (ctrl.Max - ctrl.Min), 0.0, 1.0);
+                var thumb = Math.Clamp((int)Math.Round(ratio * (trackW - 1)), 0, trackW - 1);
+                if (thumb > 0) Emit(new string('━', thumb), active ? Ink.Header : Ink.Info);
+                Emit("●", active ? Ink.AnimPeak : Ink.Header);
+                var rest = trackW - thumb - 1;
+                if (rest > 0) Emit(new string('─', rest), Ink.ToolBorder);
+                hits.Add(new(PickerControlHitKind.SliderTrack, screenRow, trackStart, trackStart + trackW, itemIndex, settingKey));
+                Emit(" ", Ink.Plain);
+
+                var plusStart = col;
+                Emit("[+]", active ? Ink.Header : Ink.Info);
+                hits.Add(new(PickerControlHitKind.SliderPlus, screenRow, plusStart, plusStart + plusW, itemIndex, settingKey));
+                if (valW > 0) Emit(" " + valText, active ? Ink.Assistant : Ink.Info);
+                break;
+            }
+            case FuiChoiceControlKind.Choice when contentWidth >= 18:
+            {
+                var valText = TerminalText.Clip(ctrl.ValueLabel, Math.Max(4, contentWidth / 2));
+                var valW = TerminalText.Width(valText);
+                var widgetW = 2 + valW + 2; // "‹ " + val + " ›"
+                var nameW = Math.Max(1, contentWidth - widgetW - 1);
+                Emit(prefix, active ? Ink.Header : Ink.Plain);
+                Emit(Pad(TerminalText.Clip(displayName, nameW), nameW) + " ", active ? Ink.Selection : Ink.Plain);
+
+                var prevStart = col;
+                Emit("‹ ", active ? Ink.Header : Ink.Info);
+                hits.Add(new(PickerControlHitKind.ChoicePrev, screenRow, prevStart, prevStart + 2, itemIndex, settingKey));
+                Emit(valText, active ? Ink.Selection : Ink.Assistant);
+                var nextStart = col;
+                Emit(" ›", active ? Ink.Header : Ink.Info);
+                hits.Add(new(PickerControlHitKind.ChoiceNext, screenRow, nextStart, nextStart + 2, itemIndex, settingKey));
+                break;
+            }
+            case FuiChoiceControlKind.Checkbox when contentWidth >= 8:
+            {
+                Emit(prefix, active ? Ink.Header : Ink.Plain);
+                var boxStart = col;
+                var box = ctrl.BoolValue ? "[✓]" : "[ ]";
+                Emit(box, active ? Ink.Selection : (ctrl.BoolValue ? Ink.ToolSuccess : Ink.Quiet));
+                hits.Add(new(PickerControlHitKind.Checkbox, screenRow, boxStart, boxStart + 3, itemIndex, settingKey));
+                var labelPart = TerminalText.Clip(" " + ctrl.ValueLabel, Math.Max(1, contentWidth - 3));
+                Emit(labelPart, active ? Ink.Selection : Ink.Plain);
+                break;
+            }
+            default:
+            {
+                var text = Pad(TerminalText.Clip(prefix + rawLabel, width), width);
+                return [new(text, baseInk)];
+            }
+        }
+
+        // Pad trailing space to exact width so borders stay aligned.
+        var used = col - startCol;
+        if (used < width)
+            spans.Add(new(new string(' ', width - used), active ? Ink.Selection : Ink.Plain));
+        return spans;
     }
 
     private static ScreenRow TopBorder(string title, string query, string progress, int? splitWidth, int columns)
@@ -203,6 +360,24 @@ internal static class PickerPanel
         return new("│ " + shown + " │", ink, Spans: StyledSpanList.From(spans));
     }
 
+    private static ScreenRow FramedSpans(List<StyledSpan> innerSpans, int columns, Ink fallbackInk,
+        bool showScrollbar, bool isThumb)
+    {
+        var spans = new List<StyledSpan>(innerSpans.Count + 4) { new("│ ", Ink.CodeFence) };
+        spans.AddRange(innerSpans);
+        if (showScrollbar)
+        {
+            spans.Add(new(isThumb ? "┃" : "│", isThumb ? Ink.Header : Ink.ToolBorder));
+            spans.Add(new("│", Ink.CodeFence));
+        }
+        else
+        {
+            spans.Add(new(" │", Ink.CodeFence));
+        }
+        var list = StyledSpanList.From(spans);
+        return new(TerminalText.Clip(list.Text, columns), fallbackInk, Spans: list);
+    }
+
     private static ScreenRow SplitRow(string left, string right, int columns, int leftWidth, Ink ink,
         bool selected = false)
     {
@@ -218,6 +393,31 @@ internal static class PickerPanel
             new(" │", Ink.CodeFence)
         };
         return new("│ " + shownLeft + " │ " + shownRight + " │", ink, Spans: StyledSpanList.From(spans));
+    }
+
+    private static ScreenRow SplitRowSpans(List<StyledSpan> leftSpans, string right, int columns, int leftWidth,
+        Ink fallbackInk, bool showScrollbar, bool isThumb)
+    {
+        var rightWidth = columns - leftWidth - 7;
+        var shownRight = Pad(TerminalText.Clip(right, rightWidth), rightWidth);
+        var spans = new List<StyledSpan>(leftSpans.Count + 6)
+        {
+            new("│ ", Ink.CodeFence)
+        };
+        spans.AddRange(leftSpans);
+        if (showScrollbar)
+        {
+            spans.Add(new(isThumb ? "┃" : "│", isThumb ? Ink.Header : Ink.ToolBorder));
+            spans.Add(new("│ ", Ink.CodeFence));
+        }
+        else
+        {
+            spans.Add(new(" │ ", Ink.CodeFence));
+        }
+        spans.Add(new(shownRight, Ink.Plain));
+        spans.Add(new(" │", Ink.CodeFence));
+        var list = StyledSpanList.From(spans);
+        return new(TerminalText.Clip(list.Text, columns), fallbackInk, Spans: list);
     }
 
     private static ScreenRow BottomBorder(int columns, int? splitWidth)

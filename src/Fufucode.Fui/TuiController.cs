@@ -59,6 +59,12 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
     private int? _scrollAnchorRow;
     private FuiTranscriptSelection? _transcriptSelection;
     private bool _selectingTranscript;
+    private PickerControlHit? _draggingPickerSlider;
+    private bool _draggingPickerScrollbar;
+    private bool _draggingTranscriptScrollbar;
+    private bool _draggingComposerResize;
+    private int _composerResizeStartRow;
+    private int _composerResizeStartMaxRows;
     private long _lastClickTicks;
     private int _lastClickRow = -1;
     private int _lastClickCol = -1;
@@ -163,7 +169,8 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
         planSnapshot.HasItems ? planSnapshot : null, _planDockMode, shellDock,
         _backgroundCommands.Count == 0 ? null : [.. _backgroundCommands],
         _queuedEntries.Count == 0 ? null : [.. _queuedEntries],
-        _draggingDivider, _settings.MaxDraftRows, _inlineEdit?.Hint, _approvals.FirstOrDefault()?.AllowSession == true);
+        _draggingTranscriptScrollbar ? 3 : _draggingDivider,
+        _settings.MaxDraftRows, _inlineEdit?.Hint, _approvals.FirstOrDefault()?.AllowSession == true, _dialog?.Snapshot());
     }
 
     private static (FuiInputHistoryStore? History, Composer Composer) CreateEditor(FuiSettings settings, string? dataRoot,
@@ -273,6 +280,12 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
                     if (_approvals.FirstOrDefault()?.Id == a.Id) _approvalFocusChanged = true;
                     _approvals.RemoveAll(x => x.Id == a.Id);
                     if (_answeredApproval == a.Id) _answeredApproval = null;
+                    break;
+                case TuiEvent.DialogRequest d:
+                    EnqueueExtensionDialog(d);
+                    break;
+                case TuiEvent.DialogClosed dc:
+                    DismissExtensionDialog(dc.Id);
                     break;
                 case TuiEvent.AgentsChanged a:
                     UpdateAgentActivity(a.Snapshot);
@@ -455,6 +468,7 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
             CaptureKey(key);
             return;
         }
+        if (HandleDialogKey(key)) return;
         if (HandleInlineEditKey(key, viewportRows)) return;
         if (HandleHelpModalKey(key, pickerRows)) return;
         if (_picker is null && FuiKeyBindingCatalog.Matches(_settings, key, FuiKeyBindingCatalog.ToggleLeftPanel))
@@ -626,6 +640,12 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
         var clean = TerminalText.Clean(rawText, 0, out _, expandTabs: false);
         if (clean.Length == 0) return false;
         if (_approvals.Count != 0 || _keyCaptureAction is not null) return false;
+        if (_dialog is { } activeDialog)
+        {
+            var pasted = activeDialog.PasteText(clean);
+            if (pasted) Dirty = true;
+            return pasted;
+        }
         if (_picker is { } picker)
         {
             foreach (var ch in clean) picker.Edit(new(ch, (ConsoleKey)0, false, false, false), 5);
@@ -713,6 +733,13 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
                         _rightPanelScroll = Math.Clamp(_rightPanelScroll + dir * lines, 0, Math.Max(0, _lastRightSidebarMaxScroll));
                     return;
                 }
+                if (_approvals.Count == 0 && _dialog is { } wheelDialog)
+                {
+                    var dir = mouse.Wheel == MouseWheel.Up ? -1 : 1;
+                    var maxDialogScroll = _lastFrame?.Mouse?.DialogMaxScroll ?? 0;
+                    wheelDialog.Scroll = Math.Clamp(wheelDialog.Scroll + dir * 2, 0, Math.Max(0, maxDialogScroll));
+                    return;
+                }
                 if (_approvals.Count == 0 && _picker is not null)
                 {
                     var arrow = mouse.Wheel == MouseWheel.Up ? ConsoleKey.UpArrow : ConsoleKey.DownArrow;
@@ -728,9 +755,47 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
         }
         if (mouse.LeftClick) ResetWheelGestures();
 
-        // Handle active divider dragging and transcript mouse drag/release.
+        // Handle active dragging: sliders, scrollbars, sidebar dividers, composer resize, and transcript selection.
         if (mouse.IsLeftDrag)
         {
+            var chatOffsetX = _lastFrame?.Mouse?.ChatOffsetX ?? 0;
+            var chatCol = mouse.Column - chatOffsetX;
+            if (_draggingDialogSlider is { } dlgSlider && _dialog is not null)
+            {
+                _dialog.DragSlider(dlgSlider, chatCol);
+                return;
+            }
+            if (_draggingDialogScrollbar)
+            {
+                HandleDialogScrollbarClickOrDrag(mouse.Row);
+                return;
+            }
+            if (_draggingPickerSlider is { } pickerSlider && _picker is not null)
+            {
+                HandlePickerSliderDrag(pickerSlider, chatCol);
+                return;
+            }
+            if (_draggingPickerScrollbar)
+            {
+                ScrubPickerScrollbar(mouse.Row);
+                return;
+            }
+            if (_draggingTranscriptScrollbar)
+            {
+                ScrubTranscriptScrollbar(mouse.Row, maxScroll);
+                return;
+            }
+            if (_draggingComposerResize)
+            {
+                var delta = _composerResizeStartRow - mouse.Row;
+                var nextRows = Math.Clamp(_composerResizeStartMaxRows + delta, 2, 16);
+                if (nextRows != _settings.MaxDraftRows)
+                {
+                    _settings = _settings with { MaxDraftRows = nextRows };
+                    _status = $"拖动调整输入框最大行数：{nextRows} 行";
+                }
+                return;
+            }
             if (_draggingDivider != 0)
             {
                 UpdateDraggedDivider(mouse.Column);
@@ -738,12 +803,11 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
             }
             if (_selectingTranscript && _transcriptSelection is { } sel)
             {
-                var chatOffsetX = _lastFrame?.Mouse?.ChatOffsetX ?? 0;
                 var chatWidth = _lastFrame?.Mouse?.ChatWidth ?? Math.Max(1, (_lastFrame?.Width ?? 80) - chatOffsetX);
                 var topRow = _lastFrame?.Mouse?.TranscriptTopRow ?? 0;
                 var bottomRow = _lastFrame?.Mouse?.TranscriptBottomRow ?? Math.Max(0, (_lastFrame?.Rows.Length ?? 24) - 1);
                 var headRow = Math.Clamp(mouse.Row, topRow, Math.Max(topRow, bottomRow));
-                var headCol = Math.Clamp(mouse.Column - chatOffsetX, 0, chatWidth);
+                var headCol = Math.Clamp(chatCol, 0, chatWidth);
                 _transcriptSelection = sel with { HeadRow = headRow, HeadCol = headCol };
                 return;
             }
@@ -752,6 +816,31 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
 
         if (mouse.IsLeftRelease)
         {
+            if (_draggingDialogSlider is not null || _draggingDialogScrollbar)
+            {
+                _draggingDialogSlider = null;
+                _draggingDialogScrollbar = false;
+                return;
+            }
+            if (_draggingPickerSlider is not null || _draggingPickerScrollbar)
+            {
+                _draggingPickerSlider = null;
+                _draggingPickerScrollbar = false;
+                return;
+            }
+            if (_draggingTranscriptScrollbar)
+            {
+                _draggingTranscriptScrollbar = false;
+                return;
+            }
+            if (_draggingComposerResize)
+            {
+                _draggingComposerResize = false;
+                var targetMax = _settings.MaxDraftRows;
+                ApplySettings(_settings, null);
+                _status = $"输入框最大行数：{targetMax} 行（已保存）";
+                return;
+            }
             if (_draggingDivider != 0)
             {
                 FinishDividerDrag();
@@ -954,6 +1043,49 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
         _transcriptSelection = null;
         _selectingTranscript = false;
 
+        if (hit.Kind == MouseHitKind.DialogControl && _dialog is not null &&
+            _lastFrame?.Mouse?.DialogHits is { Length: > 0 } dlgHits &&
+            hit.Index >= 0 && hit.Index < dlgHits.Length)
+        {
+            HandleDialogMouseClick(mouse, dlgHits[hit.Index]);
+            return;
+        }
+        if (hit.Kind == MouseHitKind.DialogScrollbar && _dialog is not null)
+        {
+            _draggingDialogScrollbar = true;
+            HandleDialogScrollbarClickOrDrag(mouse.Row);
+            return;
+        }
+        if (hit.Kind == MouseHitKind.PickerControl && _picker is not null &&
+            _lastFrame?.Mouse?.PickerControlHits is { Length: > 0 } ctrlHits &&
+            hit.Index >= 0 && hit.Index < ctrlHits.Length)
+        {
+            var ctrlHit = ctrlHits[hit.Index];
+            var chatCol = mouse.Column - (_lastFrame?.Mouse?.ChatOffsetX ?? 0);
+            if (HandlePickerControlClick(ctrlHit, chatCol, out var startDrag) && startDrag)
+                _draggingPickerSlider = ctrlHit;
+            return;
+        }
+        if (hit.Kind == MouseHitKind.PickerScrollbar && _picker is not null)
+        {
+            _draggingPickerScrollbar = true;
+            ScrubPickerScrollbar(mouse.Row);
+            return;
+        }
+        if (hit.Kind == MouseHitKind.TranscriptScrollbar)
+        {
+            _draggingTranscriptScrollbar = true;
+            ScrubTranscriptScrollbar(mouse.Row, maxScroll);
+            return;
+        }
+        if (hit.Kind == MouseHitKind.ComposerResizeHandle)
+        {
+            _draggingComposerResize = true;
+            _composerResizeStartRow = mouse.Row;
+            _composerResizeStartMaxRows = _settings.MaxDraftRows;
+            _status = $"上下拖动调整输入框高度（当前 {_settings.MaxDraftRows} 行）";
+            return;
+        }
         if (hit.Kind == MouseHitKind.PickerOutside)
         {
             if (_picker is not null) ClosePicker();
@@ -1042,6 +1174,29 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
             CloseCompletion();
             Dirty = true;
         }
+    }
+
+    private void ScrubTranscriptScrollbar(int mouseRow, int maxScroll)
+    {
+        if (_lastFrame?.Mouse is not { TranscriptScrollbarTop: >= 0 } regions) return;
+        var effectiveMax = Math.Max(maxScroll, regions.TranscriptMaxScroll);
+        if (effectiveMax <= 0) return;
+        var span = Math.Max(1, regions.TranscriptScrollbarBottom - regions.TranscriptScrollbarTop);
+        var ratio = Math.Clamp((mouseRow - regions.TranscriptScrollbarTop) / (double)span, 0.0, 1.0);
+        // Top of scrollbar == maxScroll (oldest); bottom == 0 (latest).
+        _scroll = (int)Math.Round((1.0 - ratio) * effectiveMax);
+        if (_scroll == 0) _unseenLines = 0;
+        Dirty = true;
+    }
+
+    private void ScrubPickerScrollbar(int mouseRow)
+    {
+        if (_picker is null || _lastFrame?.Mouse is not { PickerScrollbarTop: >= 0, PickerTotalItems: > 1 } regions) return;
+        var span = Math.Max(1, regions.PickerScrollbarBottom - regions.PickerScrollbarTop);
+        var ratio = Math.Clamp((mouseRow - regions.PickerScrollbarTop) / (double)span, 0.0, 1.0);
+        var targetIndex = (int)Math.Round(ratio * (regions.PickerTotalItems - 1));
+        _picker.SelectIndex(targetIndex);
+        Dirty = true;
     }
 
     private void ActivateStatusAction(string? action, FuiTranscriptSelection? priorSelection = null)

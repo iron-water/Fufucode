@@ -27,8 +27,11 @@ internal sealed record PaneColumnsSnapshot(
     ScreenRow[]? LeftRows, int LeftWidth, bool LeftFocused, bool LeftDragging,
     ScreenRow[] ChatRows, int ChatOffsetX, int ChatWidth,
     ScreenRow[]? RightRows, int RightStartCol, int RightWidth, bool RightFocused, bool RightDragging);
+internal sealed record TranscriptScrollbarSnapshot(
+    int Column, int TopRow, int BottomRow, int ThumbStart, int ThumbEnd, bool Dragging);
 internal sealed record TerminalFrame(int Width, ScreenRow[] Rows, int CursorRow, int CursorColumn, int ViewportRows, int MaxScroll,
-    int PickerRows = 0, bool CanApprove = false, MouseRegions? Mouse = null, PaneColumnsSnapshot? Panes = null);
+    int PickerRows = 0, bool CanApprove = false, MouseRegions? Mouse = null, PaneColumnsSnapshot? Panes = null,
+    TranscriptScrollbarSnapshot? Scrollbar = null);
 
 internal sealed class TerminalLayout
 {
@@ -131,9 +134,11 @@ internal sealed class TerminalLayout
         var caretStart = draftLines[caretLine].Start;
         var caretCell = Math.Min(draftWidth, TerminalText.Width(draft.AsSpan(caretStart, cursor - caretStart)));
 
-        var overlay = view.Approval is null ? view.Overlay : null;
-        var headerRows = height >= (overlay is null ? 4 : 6) ? 1 : 0;
-        var statusRows = height >= (overlay is null ? 5 : 7) ? 1 : 0;
+        var dialog = view.Approval is null ? view.Dialog : null;
+        var overlay = view.Approval is null && dialog is null ? view.Overlay : null;
+        var hasModal = overlay is not null || dialog is not null;
+        var headerRows = height >= (!hasModal ? 4 : 6) ? 1 : 0;
+        var statusRows = height >= (!hasModal ? 5 : 7) ? 1 : 0;
         var composerBottomRows = composerShape == "box" && columns >= 8 && height >= 9 ? 1 : 0;
         var keepTranscript = height >= 3 ? 1 : 0;
 
@@ -194,16 +199,20 @@ internal sealed class TerminalLayout
         var maxDraftRows = Math.Clamp(view.MaxDraftRows, 2, 16);
         var draftRows = Math.Min(draftLines.Count, Math.Min(Math.Clamp(height / 3, 1, maxDraftRows), Math.Max(0, remaining - keepTranscript)));
         var panelRoom = Math.Max(0, remaining - draftRows - (height >= 4 ? 1 : 0));
-        var panelLimit = overlay is { Kind: FuiOverlayKind.Outline or FuiOverlayKind.Transcript or FuiOverlayKind.Copy
+        var panelLimit = dialog is not null
+            ? Math.Min(Math.Max(6, (height * 3) / 4), panelRoom)
+            : overlay is { Kind: FuiOverlayKind.Outline or FuiOverlayKind.Transcript or FuiOverlayKind.Copy
             or FuiOverlayKind.Context or FuiOverlayKind.Capabilities or FuiOverlayKind.Extensions
             or FuiOverlayKind.Mcp or FuiOverlayKind.Jobs or FuiOverlayKind.Help }
             ? panelRoom
             : Math.Min(Math.Max(1, height / 2), panelRoom);
-        var panelRows = overlay is null ? 0 : Math.Min(PickerPanel.DesiredRows(overlay), panelLimit);
-        var dockRoom = overlay is null && view.Approval is null && remaining - draftRows - panelRows >= 6
+        var panelRows = dialog is not null
+            ? Math.Min(FuiDialogPanel.DesiredRows(dialog, columns), panelLimit)
+            : overlay is null ? 0 : Math.Min(PickerPanel.DesiredRows(overlay), panelLimit);
+        var dockRoom = !hasModal && view.Approval is null && remaining - draftRows - panelRows >= 6
             ? Math.Min(Math.Max(0, (remaining - draftRows - panelRows) / 2), Math.Max(0, remaining - draftRows - panelRows - 4))
             : 0;
-        var dockRowsList = FuiComposerDocks.BuildRows(view, columns, dockRoom, overlay is not null, out var dockActions);
+        var dockRowsList = FuiComposerDocks.BuildRows(view, columns, dockRoom, hasModal, out var dockActions);
         var dockRows = dockRowsList.Count;
         var bodyRows = remaining - draftRows - panelRows - dockRows;
 
@@ -213,7 +222,7 @@ internal sealed class TerminalLayout
         var total = UpdateTranscript(view.Lines, columns, view.ExpandTools, view.DetailedTools, view.ShowThinking, view.Busy, view.Approval,
             view.Project, cell, cardLayout, view.ResolveImage, view.ImageGeneration, view.ToolOverrides);
 
-        var allowScrollChrome = overlay is null && view.Approval is null && bodyRows >= 6;
+        var allowScrollChrome = !hasModal && view.Approval is null && bodyRows >= 6;
         var tentativeMaxScroll = Math.Max(0, total - bodyRows);
         var tentativeScroll = Math.Clamp(view.Scroll, 0, tentativeMaxScroll);
         var showJumpLatest = allowScrollChrome && tentativeScroll > 0;
@@ -344,6 +353,27 @@ internal sealed class TerminalLayout
         TranscriptSelectionHelper.ApplyHighlight(rows, view.TranscriptSelection,
             transcriptTopRow, transcriptBottomRow, columns);
 
+        // Compute sleek 1-column draggable overlay scrollbar (painted by TerminalSurface without
+        // mutating transcript row text, keeping copy-selection & DECSTBM hardware scroll 100% pure).
+        var transcriptScrollbarCol = -1;
+        var transcriptScrollbarTop = -1;
+        var transcriptScrollbarBottom = -1;
+        TranscriptScrollbarSnapshot? scrollbarSnapshot = null;
+        if (maxScroll > 0 && transcriptRows >= 3 && columns >= 24 && dialog is null)
+        {
+            transcriptScrollbarCol = columns - 1;
+            transcriptScrollbarTop = transcriptTopRow;
+            transcriptScrollbarBottom = transcriptBottomRow;
+            var trackHeight = transcriptBottomRow - transcriptTopRow + 1;
+            var thumbSize = Math.Clamp((int)Math.Round(trackHeight * (transcriptRows / (double)Math.Max(1, total))), 1, Math.Max(1, trackHeight - 1));
+            var travel = Math.Max(0, trackHeight - thumbSize);
+            var ratio = 1.0 - Math.Clamp(scroll / (double)maxScroll, 0.0, 1.0);
+            var thumbStart = transcriptTopRow + (int)Math.Round(ratio * travel);
+            var thumbEnd = Math.Min(transcriptBottomRow, thumbStart + thumbSize - 1);
+            scrollbarSnapshot = new(chatOffsetX + transcriptScrollbarCol, transcriptTopRow, transcriptBottomRow,
+                thumbStart, thumbEnd, view.DraggingDivider == 3);
+        }
+
         row = headerRows + bodyRows;
         Dictionary<int, string>? dockRowActions = null;
         for (var i = 0; i < dockRows && row < rows.Length; i++)
@@ -395,12 +425,48 @@ internal sealed class TerminalLayout
         var pickerVisible = 0;
         var pickerLeftColumn = 0;
         var pickerColumns = 0;
-        if (overlay is not null)
+        PickerControlHit[]? pickerControlHits = null;
+        var pickerScrollbarCol = -1;
+        var pickerScrollbarTop = -1;
+        var pickerScrollbarBottom = -1;
+        var pickerTotalItems = 0;
+
+        var dialogTop = -1;
+        var dialogBottom = -1;
+        FuiDialogHit[]? dialogHits = null;
+        var dialogScrollbarCol = -1;
+        var dialogScrollbarTop = -1;
+        var dialogScrollbarBottom = -1;
+        var dialogMaxScroll = 0;
+        var dialogCursorRow = -1;
+        var dialogCursorCol = -1;
+
+        if (dialog is not null && panelRows > 0)
+        {
+            dialogTop = row;
+            dialogBottom = row + panelRows - 1;
+            var painted = FuiDialogPanel.Paint(dialog, rows.AsSpan(row, panelRows), row, columns);
+            dialogHits = painted.Hits;
+            dialogScrollbarCol = painted.ScrollbarCol;
+            dialogScrollbarTop = painted.ScrollbarTopRow;
+            dialogScrollbarBottom = painted.ScrollbarBottomRow;
+            dialogMaxScroll = painted.MaxScroll;
+            dialogCursorRow = painted.CursorRow;
+            dialogCursorCol = painted.CursorCol;
+            row += panelRows;
+        }
+        else if (overlay is not null)
         {
             pickerTop = row;
             pickerBottom = row + Math.Max(0, panelRows - 1);
+            pickerTotalItems = overlay.Items.Count;
             var helpSettings = FuiSettings.Default with { EnterScheme = view.EnterScheme };
-            pickerRows = PickerPanel.Paint(overlay, rows.AsSpan(row, panelRows), columns, helpSettings);
+            var painted = PickerPanel.PaintDetailed(overlay, rows.AsSpan(row, panelRows), row, columns, helpSettings);
+            pickerRows = painted.Visible;
+            pickerControlHits = painted.ControlHits.Length > 0 ? painted.ControlHits : null;
+            pickerScrollbarCol = painted.ScrollbarCol;
+            pickerScrollbarTop = painted.ScrollbarTop;
+            pickerScrollbarBottom = painted.ScrollbarBottom;
             if (overlay.Kind == FuiOverlayKind.Help)
             {
                 (pickerStart, pickerVisible) = FuiHelpOverlay.Window(overlay, panelRows, columns);
@@ -428,7 +494,12 @@ internal sealed class TerminalLayout
 
         var start = Math.Clamp(caretLine - draftRows + 1, 0, Math.Max(0, draftLines.Count - draftRows));
         var anyPanelFocused = view.SidePanel is { Focused: true } || view.RightPanel is { Focused: true };
-        var cursorRow = draftRows == 0 || anyPanelFocused ? -1 : row + caretLine - start;
+        var cursorRow = dialog is not null
+            ? dialogCursorRow
+            : draftRows == 0 || anyPanelFocused ? -1 : row + caretLine - start;
+        var cursorColumn = dialog is not null && dialogCursorCol >= 0
+            ? Math.Min(width - 1, chatOffsetX + dialogCursorCol)
+            : Math.Min(width - 1, chatOffsetX + promptWidth + caretCell);
         var composerTop = draftRows == 0 ? -1 : row;
         string[]? composerLines = draftRows == 0 ? null : new string[draftRows];
         int[]? composerStarts = draftRows == 0 ? null : new int[draftRows];
@@ -576,7 +647,7 @@ internal sealed class TerminalLayout
         var (sessionStart, sessionEnd) = canApprove && view.ApprovalAllowsSession
             ? TextRange(approvalAction, ApprovalSessionKey) : (-1, -1);
         var (rejectStart, rejectEnd) = TextRange(approvalAction, "F3 拒绝");
-        return new(width, rows, cursorRow, Math.Min(width - 1, chatOffsetX + promptWidth + caretCell), transcriptRows, maxScroll, pickerRows, canApprove,
+        return new(width, rows, cursorRow, cursorColumn, transcriptRows, maxScroll, pickerRows, canApprove,
             new MouseRegions(pickerTop, pickerStart, pickerVisible, pickerColumns, approvalRow,
                 allowStart, allowEnd, rejectStart, rejectEnd, composerTop, draftRows, promptWidth,
                 composerLines, composerStarts, statusRow, statusZones, toolRows is null ? [] : toolRows.ToArray(),
@@ -598,8 +669,11 @@ internal sealed class TerminalLayout
                 dockRowActions, attachmentHeaderRow, welcomeRowZones,
                 thinkingRows is null ? null : thinkingRows.ToArray(),
                 transcriptLinks, pickerBottom, leftSidebarBodyActions, rightSidebarBodyActions,
-                sessionStart, sessionEnd),
-            panes);
+                sessionStart, sessionEnd,
+                dialogTop, dialogBottom, dialogHits, dialogScrollbarCol, dialogScrollbarTop, dialogScrollbarBottom, dialogMaxScroll,
+                pickerControlHits, pickerScrollbarCol, pickerScrollbarTop, pickerScrollbarBottom, pickerTotalItems,
+                transcriptScrollbarCol, transcriptScrollbarTop, transcriptScrollbarBottom, maxScroll),
+            panes, scrollbarSnapshot);
     }
 
     private IReadOnlyList<FuiSidePanelTimelineTick> BuildTimelineTicks(int total, int transcriptRows,

@@ -12,6 +12,7 @@ internal static class FuiCommands
         new("commands", "命令面板", "导航"), new("help", "按键与命令", "导航"),
         new("panel", "左右侧栏面板", "导航", Argument: "[l|r] [toggle|focus|zoom|timeline|名称]"),
         new("settings", "设置中心", "设置", Argument: "[关键词]"),
+        new("layout", "界面与侧栏交互调优", "设置"),
         new("config", "配置表与文件管理", "设置", Argument: "[path|set|reload|export|reset]"),
         new("theme", "主题", "设置", Argument: "[auto|dark|light|mono]"), new("terminal", "终端能力", "设置"),
         new("doctor", "诊断", "设置"), new("keys", "按键绑定", "设置"),

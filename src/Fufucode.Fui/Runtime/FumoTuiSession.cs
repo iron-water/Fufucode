@@ -12,7 +12,7 @@ namespace Fufucode.Fui;
 internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession, IChatAttachments,
     IFuiPlanSession, IFuiSessionInspector, IFuiStatusProvider, IFuiRuntimeCatalogSource, IFuiProviderSession,
     IFuiBusyPromptSession, IFuiBusyAttachmentSession, IFuiQueueControlSession, IFuiContextNoteSession,
-    IFuiSessionSyncSession
+    IFuiSessionSyncSession, IFuiDialogSession
 {
     private readonly PersistentSession _session;
     private readonly FumoProjectRuntime _project;
@@ -25,6 +25,7 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
     private readonly FumoEventProjection _projection;
     private readonly object _lifecycle = new();
     private readonly HashSet<string> _visibleApprovals = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, ExtensionUiRequest> _visibleDialogs = new(StringComparer.Ordinal);
     private Task? _shutdown;
     private Task _settling = Task.CompletedTask;
     private bool _closing;
@@ -55,6 +56,7 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
         _approvals.Requested += OnApproval;
         _approvals.Decided += OnDecision;
         _ui.ExtensionUiRequestReceived += OnNativeRequest;
+        _ui.ExtensionUiRequestClosed += OnNativeRequestClosed;
         session.Chat.Event += OnSessionEvent;
         if (session.Chat is NativeCSharpChatSession nativeChat)
             nativeChat.BackgroundCommandsChanged += OnBackgroundCommandsChanged;
@@ -570,15 +572,72 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
         }
     }
 
+    public async Task RespondDialogAsync(string id, PiExtensionUiResponse response, CancellationToken ct)
+    {
+        ExtensionUiRequest? request;
+        lock (_lifecycle)
+        {
+            ObjectDisposedException.ThrowIf(_closing, this);
+            ct.ThrowIfCancellationRequested();
+            if (!_visibleDialogs.Remove(id, out request))
+                throw new InvalidOperationException("交互请求不存在或已失效。");
+        }
+        await _ui.RespondToExtensionUiAsync(request, response, ct);
+    }
+
     private void CloseApprovals()
     {
         foreach (var id in _visibleApprovals) _events.Writer.TryWrite(new TuiEvent.ApprovalClosed(id));
         _visibleApprovals.Clear();
+        foreach (var id in _visibleDialogs.Keys) _events.Writer.TryWrite(new TuiEvent.DialogClosed(id));
+        _visibleDialogs.Clear();
     }
 
     private void OnNativeRequest(ExtensionUiRequest request)
     {
-        if (request.Method != "confirm") _ = DeclineUnsupportedAsync(request);
+        if (request.Method == "confirm") return;
+        if (request.Method is "select" or "input" or "editor")
+        {
+            var id = $"{request.Generation:N}:{request.Id}";
+            var payload = request.Payload;
+            string? Field(string name) =>
+                payload.ValueKind == JsonValueKind.Object &&
+                payload.TryGetProperty(name, out var prop) && prop.ValueKind == JsonValueKind.String
+                    ? prop.GetString() : null;
+            string[]? Options() =>
+                payload.ValueKind == JsonValueKind.Object &&
+                payload.TryGetProperty("options", out var arr) && arr.ValueKind == JsonValueKind.Array
+                    ? arr.EnumerateArray().Where(e => e.ValueKind == JsonValueKind.String).Select(e => e.GetString()!).ToArray()
+                    : null;
+
+            var title = Field("title") ?? request.Method switch
+            {
+                "select" => "请选择一项",
+                "input" => "请输入内容",
+                "editor" => "编辑内容",
+                _ => $"交互请求（{request.Method}）"
+            };
+            var message = Field("message");
+            var options = Options();
+            var placeholder = Field("placeholder");
+            var prefill = Field("prefill");
+            lock (_lifecycle)
+            {
+                if (_closing) return;
+                _visibleDialogs[id] = request;
+            }
+            _events.Writer.TryWrite(new TuiEvent.DialogRequest(id, request.Method, title, message, options, placeholder, prefill));
+            return;
+        }
+        _ = DeclineUnsupportedAsync(request);
+    }
+
+    private void OnNativeRequestClosed(ExtensionUiRequest request)
+    {
+        var id = $"{request.Generation:N}:{request.Id}";
+        bool removed;
+        lock (_lifecycle) removed = _visibleDialogs.Remove(id);
+        if (removed) _events.Writer.TryWrite(new TuiEvent.DialogClosed(id));
     }
 
     private async Task DeclineUnsupportedAsync(ExtensionUiRequest request)
@@ -617,6 +676,7 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
                 if (_session.Chat is NativeCSharpChatSession nativeChat)
                     nativeChat.BackgroundCommandsChanged -= OnBackgroundCommandsChanged;
                 _ui.ExtensionUiRequestReceived -= OnNativeRequest;
+                _ui.ExtensionUiRequestClosed -= OnNativeRequestClosed;
                 _approvals.Requested -= OnApproval;
                 _approvals.Decided -= OnDecision;
                 _approvals.Dispose();

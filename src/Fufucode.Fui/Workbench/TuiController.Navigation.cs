@@ -279,7 +279,14 @@ internal sealed partial class TuiController
             }
             choices.Add(new("l:timeline", $"[左栏] 会话刻度：{(_sidePanelTimeline ? "已展开" : "已收起")}", "切换左侧栏内会话刻度"));
             choices.Add(new("r:timeline", $"[右栏] 会话刻度：{(_rightPanelTimeline ? "已展开" : "已收起")}", "切换右侧栏内会话刻度"));
+            choices.Add(new("layout", "⚙ 界面与双侧栏交互调优（滑条 / 开关 / 实时预览）", "打开 GUI 调优弹窗 (/layout)"));
             OpenPicker("panel", "左右侧栏面板 (panel l / r)", choices, options: new(PreserveOrder: true));
+            return;
+        }
+
+        if (arg.Equals("layout", StringComparison.OrdinalIgnoreCase))
+        {
+            OpenLayoutStudioDialog();
             return;
         }
 
@@ -305,7 +312,9 @@ internal sealed partial class TuiController
 
     private void ApplyPanelPickerChoice(string value)
     {
-        if (value.StartsWith("r:", StringComparison.Ordinal))
+        if (value == "layout")
+            OpenLayoutStudioDialog();
+        else if (value.StartsWith("r:", StringComparison.Ordinal))
             ExecuteSidePanelAction(FuiSidePanelSide.Right, value[2..]);
         else if (value.StartsWith("l:", StringComparison.Ordinal))
             ExecuteSidePanelAction(FuiSidePanelSide.Left, value[2..]);

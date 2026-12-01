@@ -110,6 +110,7 @@ internal sealed partial class TuiController
     {
         _deferred = null;
         ClosePicker();
+        if (_dialog is { IsExtensionDialog: false }) CloseDialog();
         _scrollTarget = null;
         CancelPendingBusyPrompt();
         if (_job is not { } job) return;
@@ -159,6 +160,8 @@ internal sealed partial class TuiController
                 OpenTranscriptPicker(transcript);
             else if (result.Choices is { } outlineChoices && done.Id == "outline")
                 OpenOutlinePicker(outlineChoices);
+            else if (result.Choices is { Count: >= 2 } thinkingChoices && done.Id == "thinking")
+                OpenThinkingSliderDialog(thinkingChoices);
             else if (result.Choices is { } regularChoices)
             {
                 OpenPicker(done.Id, result.Title ?? FuiCommands.Get(done.Id)?.Label ?? done.Id, regularChoices,
@@ -239,7 +242,7 @@ internal sealed partial class TuiController
             _drafts[prior.Id] = (_composer.ExportDraft(), [.. _attachments]);
         (prior as IFuiSessionSyncSession)?.SavePersistedDraft(_composer.Text);
         _active = next;
-        ClosePicker(); _composer.Clear(); _attachments.Clear(); _lines.Clear(); _indices.Clear(); _deltas.Clear();
+        ClosePicker(); CloseDialog(); _pendingExtensionDialogs.Clear(); _composer.Clear(); _attachments.Clear(); _lines.Clear(); _indices.Clear(); _deltas.Clear();
         _lineSources.Clear(); _toolOverrides.Clear();
         ResetAgentActivity();
         var sameProject = SamePath(prior.Project, next.Project);
@@ -379,7 +382,11 @@ internal sealed partial class TuiController
             }
             if (c.Id == "detach")
             {
-                if (argument.Length == 0) OpenPicker("detach", c.Label, _attachments.Select(a => new FuiChoice(a.Path, a.Path)).ToArray());
+                if (argument.Length == 0)
+                {
+                    if (_attachments.Count >= 2) OpenDetachMultiSelectDialog();
+                    else OpenPicker("detach", c.Label, _attachments.Select(a => new FuiChoice(a.Path, a.Path)).ToArray());
+                }
                 else if (_attachments.RemoveAll(a => SamePath(a.Path, argument)) != 0) Info($"已移除 {argument}");
                 else Error("该文件不在当前草稿中。");
                 return;
@@ -411,6 +418,7 @@ internal sealed partial class TuiController
             case "help": Info(FuiCommands.HelpFor(_settings)); break;
             case "panel": RunPanelCommand(argument); break;
             case "settings": OpenSettings(argument); break;
+            case "layout": OpenLayoutStudioDialog(); break;
             case "config": RunConfigCommand(argument); break;
             case "theme":
                 if (argument.Length > 0 && FuiSettingCatalog.ThemeValues.Contains(argument.ToLowerInvariant(), StringComparer.Ordinal))

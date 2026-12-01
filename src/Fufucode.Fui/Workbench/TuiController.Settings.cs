@@ -210,7 +210,7 @@ internal sealed partial class TuiController
                     ApplySettings(FuiSettings.Default, "已将全部 FUI 配置恢复为默认值。");
                     return;
                 }
-                Info("确认恢复默认配置请执行：/config reset confirm");
+                OpenConfigResetConfirmDialog();
                 return;
             case "set":
                 if (parts.Length < 3)
@@ -235,7 +235,7 @@ internal sealed partial class TuiController
             case "reload": RunConfigCommand("reload"); break;
             case "path": RunConfigCommand("path"); break;
             case "settings": OpenSettings(); break;
-            case "reset": ApplySettings(FuiSettings.Default, "已将全部 FUI 配置恢复为默认值。"); break;
+            case "reset": OpenConfigResetConfirmDialog(); break;
         }
     }
 
@@ -298,7 +298,8 @@ internal sealed partial class TuiController
                     ? FuiSettingCatalog.Description(definition)
                     : null,
                 GroupHeader: choice => choice.Value.StartsWith(SettingsGroupPrefix, StringComparison.Ordinal),
-                PreserveOrder: true));
+                PreserveOrder: true,
+                Footer: "←→ 滑条/选项微调 · Space 开关 · 拖动滑条实时调参 · Enter 切换或手输"));
 
     private IReadOnlyList<FuiChoice> SettingsChoices()
     {
@@ -315,23 +316,169 @@ internal sealed partial class TuiController
                 var restart = definition.RestartRequired ? " · 需新进程" : "";
                 return new FuiChoice(definition.Key,
                     $"{definition.Label}  {value}{editable}{restart}",
-                    FuiSettingCatalog.Detail(definition.Key));
+                    FuiSettingCatalog.Detail(definition.Key))
+                {
+                    Control = BuildSettingControl(_settings, definition)
+                };
             }));
         }
         return choices;
     }
 
-    private void OpenStatusSegments()
+    private static FuiChoiceControl? BuildSettingControl(FuiSettings settings, FuiSettingDefinition definition) =>
+        definition.Kind switch
+        {
+            FuiSettingKind.Toggle => new(FuiChoiceControlKind.Toggle,
+                BoolValue: string.Equals(definition.Read(settings), "true", StringComparison.Ordinal),
+                SettingKey: definition.Key),
+            FuiSettingKind.Choice => new(FuiChoiceControlKind.Choice,
+                ValueLabel: definition.Options.FirstOrDefault(o => o.Value == definition.Read(settings))?.Label
+                    ?? definition.Read(settings),
+                SettingKey: definition.Key),
+            FuiSettingKind.Number => definition.Key switch
+            {
+                "wheel-lines" => new(FuiChoiceControlKind.Slider, NumericValue: settings.WheelLines,
+                    Min: 0, Max: 20, Step: 1, CoarseStep: 5,
+                    ValueLabel: settings.WheelLines == 0 ? "自动" : $"{settings.WheelLines}行",
+                    SettingKey: definition.Key),
+                "timeline-page-size" => new(FuiChoiceControlKind.Slider, NumericValue: settings.TimelinePageSize,
+                    Min: 6, Max: 40, Step: 1, CoarseStep: 4,
+                    ValueLabel: $"{settings.TimelinePageSize}轮",
+                    SettingKey: definition.Key),
+                "large-paste-lines" => new(FuiChoiceControlKind.Slider, NumericValue: settings.LargePasteLines,
+                    Min: 20, Max: 2000, Step: 10, CoarseStep: 100,
+                    ValueLabel: $"{settings.LargePasteLines}",
+                    SettingKey: definition.Key),
+                "max-draft-rows" => new(FuiChoiceControlKind.Slider, NumericValue: settings.MaxDraftRows,
+                    Min: 2, Max: 16, Step: 1, CoarseStep: 2,
+                    ValueLabel: $"{settings.MaxDraftRows}行",
+                    SettingKey: definition.Key),
+                "left-panel-ratio" => new(FuiChoiceControlKind.Slider, NumericValue: Math.Round(settings.SidePanelRatio * 100),
+                    Min: 16, Max: 55, Step: 1, CoarseStep: 5,
+                    ValueLabel: $"{Math.Round(settings.SidePanelRatio * 100):0}%",
+                    SettingKey: definition.Key),
+                "right-panel-ratio" => new(FuiChoiceControlKind.Slider, NumericValue: Math.Round(settings.RightPanelRatio * 100),
+                    Min: 16, Max: 55, Step: 1, CoarseStep: 5,
+                    ValueLabel: $"{Math.Round(settings.RightPanelRatio * 100):0}%",
+                    SettingKey: definition.Key),
+                _ => null
+            },
+            _ => null
+        };
+
+    private bool AdjustSettingInline(string key, int direction, bool coarse = false, double? sliderRatio = null)
     {
-        var choices = FuiStatusSegmentCatalog.All.Select(segment =>
+        if (_pickerAction == "status-segments")
+        {
+            ApplySettings(FuiStatusSegmentCatalog.Toggle(_settings, key), null);
+            _picker?.ReplaceChoices(StatusSegmentChoices());
+            _status = "已更新状态栏分段";
+            Dirty = true;
+            return true;
+        }
+        if (FuiSettingCatalog.Find(key) is not { } definition || definition.Apply is null)
+            return false;
+
+        FuiSettings next;
+        switch (definition.Kind)
+        {
+            case FuiSettingKind.Toggle:
+                var currentBool = string.Equals(definition.Read(_settings), "true", StringComparison.Ordinal);
+                var targetBool = direction == 0 ? !currentBool : direction > 0;
+                if (targetBool == currentBool && direction != 0) return true;
+                next = definition.Apply(_settings, targetBool ? "true" : "false");
+                break;
+
+            case FuiSettingKind.Choice when definition.Options.Count > 0:
+                var curVal = definition.Read(_settings);
+                var idx = definition.Options.FindIndex(o => o.Value == curVal);
+                if (idx < 0) idx = 0;
+                var delta = direction == 0 ? 1 : Math.Sign(direction);
+                var nextIdx = (idx + delta + definition.Options.Count) % definition.Options.Count;
+                next = definition.Apply(_settings, definition.Options[nextIdx].Value);
+                break;
+
+            case FuiSettingKind.Number when BuildSettingControl(_settings, definition) is { Kind: FuiChoiceControlKind.Slider } slider:
+                double raw;
+                if (sliderRatio is { } ratio)
+                {
+                    raw = slider.Min + (slider.Max - slider.Min) * Math.Clamp(ratio, 0.0, 1.0);
+                }
+                else
+                {
+                    var step = coarse ? slider.CoarseStep : slider.Step;
+                    raw = slider.NumericValue + step * Math.Sign(direction == 0 ? 1 : direction);
+                }
+                var snapped = Math.Clamp(slider.Min + Math.Round((Math.Clamp(raw, slider.Min, slider.Max) - slider.Min) / slider.Step) * slider.Step,
+                    slider.Min, slider.Max);
+                var formatted = definition.Key is "left-panel-ratio" or "right-panel-ratio"
+                    ? $"{Math.Round(snapped):0}%"
+                    : Math.Round(snapped).ToString(System.Globalization.CultureInfo.InvariantCulture);
+                next = FuiSettingCatalog.Set(_settings, definition, formatted);
+                break;
+
+            default:
+                return false;
+        }
+
+        ApplySettings(next, null);
+        _status = $"{definition.Label}：{FuiSettingCatalog.GroupValue(_settings, definition)}";
+        if (_picker is not null && _pickerAction == "settings")
+            _picker.ReplaceChoices(SettingsChoices());
+        Dirty = true;
+        return true;
+    }
+
+    private bool HandlePickerControlClick(PickerControlHit hit, int chatCol, out bool startSliderDrag)
+    {
+        startSliderDrag = false;
+        if (_picker is null) return false;
+        _picker.SelectIndex(hit.ItemIndex);
+        switch (hit.Kind)
+        {
+            case PickerControlHitKind.Toggle:
+            case PickerControlHitKind.Checkbox:
+                return AdjustSettingInline(hit.SettingKey, 0);
+            case PickerControlHitKind.ChoicePrev:
+            case PickerControlHitKind.SliderMinus:
+                return AdjustSettingInline(hit.SettingKey, -1);
+            case PickerControlHitKind.ChoiceNext:
+            case PickerControlHitKind.SliderPlus:
+                return AdjustSettingInline(hit.SettingKey, 1);
+            case PickerControlHitKind.SliderTrack:
+                startSliderDrag = true;
+                var span = Math.Max(1, hit.EndCol - hit.StartCol - 1);
+                var ratio = (chatCol - hit.StartCol) / (double)span;
+                return AdjustSettingInline(hit.SettingKey, 0, sliderRatio: ratio);
+            default:
+                return false;
+        }
+    }
+
+    private void HandlePickerSliderDrag(PickerControlHit hit, int chatCol)
+    {
+        if (hit.Kind != PickerControlHitKind.SliderTrack) return;
+        var span = Math.Max(1, hit.EndCol - hit.StartCol - 1);
+        var ratio = (chatCol - hit.StartCol) / (double)span;
+        AdjustSettingInline(hit.SettingKey, 0, sliderRatio: ratio);
+    }
+
+    private IReadOnlyList<FuiChoice> StatusSegmentChoices() =>
+        FuiStatusSegmentCatalog.All.Select(segment =>
         {
             var enabled = _settings.StatusSegments.Contains(segment.Id, StringComparer.Ordinal);
             return new FuiChoice(segment.Id, $"{(enabled ? "✓" : "·")} {segment.Label}",
-                enabled ? "已显示" : "已隐藏");
+                enabled ? "已显示" : "已隐藏")
+            {
+                Control = new FuiChoiceControl(FuiChoiceControlKind.Checkbox, BoolValue: enabled,
+                    ValueLabel: segment.Label, SettingKey: segment.Id)
+            };
         }).ToArray();
-        OpenPicker("status-segments", "设置 · 状态分段", choices,
-            options: new FuiPickerOptions(Detail: choice => choice.Detail, PreserveOrder: true));
-    }
+
+    private void OpenStatusSegments() =>
+        OpenPicker("status-segments", "设置 · 状态分段", StatusSegmentChoices(),
+            options: new FuiPickerOptions(Detail: choice => choice.Detail, PreserveOrder: true,
+                Footer: "Space / 点击复选框开关分段 · Esc 返回"));
 
     private void OpenTheme()
     {

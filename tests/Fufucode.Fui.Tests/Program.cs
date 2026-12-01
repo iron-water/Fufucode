@@ -43,6 +43,7 @@ await Suite("OMP input", OmpInputTests.RunAsync);
 await Sync("navigation & panel", NavigationPanelTests.Run);
 await Suite("session titles", SessionTitleTests.RunAsync);
 await Suite("feedback wave (18 items)", FeedbackWaveTests.RunAsync);
+await Suite("interactive GUI controls", InteractiveControlsTests.RunAsync);
 if (failed.Count > 0)
 {
     Console.Error.WriteLine($"\nTOTAL FAILED: {failed.Count} ({string.Join(", ", failed)})");

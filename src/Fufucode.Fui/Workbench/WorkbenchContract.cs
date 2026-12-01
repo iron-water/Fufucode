@@ -1,10 +1,24 @@
 namespace Fufucode.Fui;
 
+internal enum FuiChoiceControlKind { Toggle, Slider, Choice, Checkbox }
+
+internal sealed record FuiChoiceControl(
+    FuiChoiceControlKind Kind,
+    bool BoolValue = false,
+    double NumericValue = 0,
+    double Min = 0,
+    double Max = 100,
+    double Step = 1,
+    double CoarseStep = 5,
+    string ValueLabel = "",
+    string? SettingKey = null);
+
 internal sealed record FuiChoice(string Value, string Label, string? Detail = null, string? ParentSessionId = null,
     string? SearchText = null, IReadOnlyList<string>? Efforts = null, string? CurrentEffort = null,
     long? ContextLength = null)
 {
     public FuiTreePosition? TreePosition { get; init; }
+    public FuiChoiceControl? Control { get; init; }
 }
 internal readonly record struct FuiTreePosition(int Depth, bool? Expanded);
 internal enum FuiOverlayKind { Picker, Outline, Transcript, Copy, Context, Capabilities, Extensions, Mcp, Jobs, Help }

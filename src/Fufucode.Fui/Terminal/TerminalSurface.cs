@@ -378,6 +378,33 @@ internal sealed class TerminalSurface : IDisposable
                     paint.Append("\x1b[").Append(i + 1).Append(';').Append(row.ImageIndent + image.Column + 1)
                         .Append('H').Append(image.Sixel);
         }
+        if (next.Scrollbar is { } nextSb &&
+            (reset || paintedRows || old?.Scrollbar != nextSb))
+        {
+            var prevSb = reset ? null : old?.Scrollbar;
+            var fullRepaint = reset || prevSb is null ||
+                prevSb.Column != nextSb.Column ||
+                prevSb.TopRow != nextSb.TopRow ||
+                prevSb.BottomRow != nextSb.BottomRow ||
+                prevSb.Dragging != nextSb.Dragging ||
+                scrollShift != 0;
+            var col1 = nextSb.Column + 1;
+            for (var r = nextSb.TopRow; r <= nextSb.BottomRow && r < next.Rows.Length; r++)
+            {
+                if (next.Rows[r].Images is { Count: > 0 }) continue;
+                var nowThumb = r >= nextSb.ThumbStart && r <= nextSb.ThumbEnd;
+                var wasThumb = prevSb is not null && r >= prevSb.ThumbStart && r <= prevSb.ThumbEnd;
+                var rowRepainted = !reset && old is not null && r < old.Rows.Length && next.Rows[r] != old.Rows[r];
+                if (!fullRepaint && !rowRepainted && nowThumb == wasThumb) continue;
+                BeginSyncPaint();
+                var glyph = nowThumb ? (nextSb.Dragging ? "█" : "┃") : "│";
+                var ink = nowThumb ? (nextSb.Dragging ? Ink.Selection : Ink.Header) : Ink.ToolBorder;
+                var style = theme.StylingEnabled ? theme.Style(ink) : "";
+                paint.Append("\x1b[").Append(r + 1).Append(';').Append(col1).Append('H')
+                    .Append(style).Append(glyph);
+                if (style.Length > 0) paint.Append(theme.Reset);
+            }
+        }
         if (!paintedRows && old is not null && old.CursorRow == next.CursorRow && old.CursorColumn == next.CursorColumn) return;
         if (next.CursorRow >= 0)
             paint.Append("\x1b[").Append(next.CursorRow + 1).Append(';').Append(next.CursorColumn + 1).Append('H');

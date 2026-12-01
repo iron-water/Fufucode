@@ -77,6 +77,17 @@ internal sealed partial class TuiController
             {
                 AcceptPickerCurrent();
             }
+            else if (_pickerAction is "settings" or "status-segments" &&
+                     _picker.Current is { Control: not null } controlled &&
+                     ((key.Key is ConsoleKey.LeftArrow or ConsoleKey.RightArrow &&
+                       (_picker.View.Query.Length == 0 || key.Modifiers.HasFlag(ConsoleModifiers.Shift))) ||
+                      (key.Key == ConsoleKey.Spacebar && _picker.View.Query.Length == 0 &&
+                       controlled.Control.Kind is FuiChoiceControlKind.Toggle or FuiChoiceControlKind.Checkbox)))
+            {
+                var dir = key.Key == ConsoleKey.LeftArrow ? -1 : key.Key == ConsoleKey.RightArrow ? 1 : 0;
+                AdjustSettingInline(controlled.Control.SettingKey ?? controlled.Value, dir,
+                    coarse: key.Modifiers.HasFlag(ConsoleModifiers.Shift));
+            }
             else
             {
                 var beforeQuery = _pickerAction == "move" ? _picker.View.Query : null;

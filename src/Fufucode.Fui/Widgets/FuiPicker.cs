@@ -104,6 +104,12 @@ internal sealed class FuiPicker
         Filter();
     }
 
+    internal void SelectIndex(int index)
+    {
+        Filter();
+        NormalizeSelection(index);
+    }
+
     public void Edit(ConsoleKeyInfo key, int pageSize)
     {
         long step = key.Key switch

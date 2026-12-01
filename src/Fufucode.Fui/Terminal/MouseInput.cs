@@ -20,15 +20,39 @@ internal readonly record struct MouseEvent(
     internal bool Ctrl => (Button & 16) != 0;
 }
 
+internal enum PickerControlHitKind
+{
+    Toggle,
+    SliderMinus,
+    SliderTrack,
+    SliderPlus,
+    ChoicePrev,
+    ChoiceNext,
+    Checkbox
+}
+
+internal readonly record struct PickerControlHit(
+    PickerControlHitKind Kind,
+    int Row,
+    int StartCol,
+    int EndCol,
+    int ItemIndex,
+    string SettingKey);
+
 internal enum MouseHitKind
 {
     None,
+    DialogControl,
+    DialogScrollbar,
     PickerItem,
+    PickerControl,
+    PickerScrollbar,
     PickerOutside,
     ApprovalAllow,
     ApprovalReject,
     ApprovalSession,
     Composer,
+    ComposerResizeHandle,
     ComposerHintAction,
     HeaderAction,
     StatusAction,
@@ -38,6 +62,7 @@ internal enum MouseHitKind
     Tool,
     ThinkingBlock,
     TranscriptLink,
+    TranscriptScrollbar,
     PinnedPrompt,
     JumpLatest,
     SidebarTab,
@@ -142,7 +167,23 @@ internal sealed record MouseRegions(
     IReadOnlyDictionary<int, string>? LeftSidebarBodyActions = null,
     IReadOnlyDictionary<int, string>? RightSidebarBodyActions = null,
     int ApprovalSessionStart = -1,
-    int ApprovalSessionEnd = -1);
+    int ApprovalSessionEnd = -1,
+    int DialogTop = -1,
+    int DialogBottom = -1,
+    FuiDialogHit[]? DialogHits = null,
+    int DialogScrollbarCol = -1,
+    int DialogScrollbarTop = -1,
+    int DialogScrollbarBottom = -1,
+    int DialogMaxScroll = 0,
+    PickerControlHit[]? PickerControlHits = null,
+    int PickerScrollbarCol = -1,
+    int PickerScrollbarTop = -1,
+    int PickerScrollbarBottom = -1,
+    int PickerTotalItems = 0,
+    int TranscriptScrollbarCol = -1,
+    int TranscriptScrollbarTop = -1,
+    int TranscriptScrollbarBottom = -1,
+    int TranscriptMaxScroll = 0);
 
 internal readonly record struct MouseZone(int Start, int End, string Action);
 
@@ -305,6 +346,23 @@ internal static class MouseInput
                 return new(MouseHitKind.ApprovalReject);
         }
 
+        if (regions.DialogTop >= 0)
+        {
+            if (regions.DialogScrollbarCol >= 0 && chatColumn == regions.DialogScrollbarCol &&
+                mouse.Row >= regions.DialogScrollbarTop && mouse.Row <= regions.DialogScrollbarBottom)
+                return new(MouseHitKind.DialogScrollbar, Index: mouse.Row);
+            if (regions.DialogHits is { Length: > 0 } dialogHits)
+            {
+                for (var i = 0; i < dialogHits.Length; i++)
+                {
+                    var dh = dialogHits[i];
+                    if (mouse.Row == dh.Row && chatColumn >= dh.StartCol && chatColumn < dh.EndCol)
+                        return new(MouseHitKind.DialogControl, Index: i, Action: dh.Action);
+                }
+            }
+            return MouseHit.None;
+        }
+
         if (mouse.Row == regions.HeaderRow && regions.HeaderRow >= 0 && regions.HeaderZones is { Length: > 0 } headerZones)
         {
             foreach (var zone in headerZones)
@@ -327,6 +385,18 @@ internal static class MouseInput
                 : regions.PickerTop + regions.PickerVisible + 1;
             if (mouse.Row >= regions.PickerTop && mouse.Row <= pickerBottom)
             {
+                if (regions.PickerScrollbarCol >= 0 && chatColumn == regions.PickerScrollbarCol &&
+                    mouse.Row >= regions.PickerScrollbarTop && mouse.Row <= regions.PickerScrollbarBottom)
+                    return new(MouseHitKind.PickerScrollbar, Index: mouse.Row);
+                if (regions.PickerControlHits is { Length: > 0 } controlHits)
+                {
+                    for (var i = 0; i < controlHits.Length; i++)
+                    {
+                        var ch = controlHits[i];
+                        if (mouse.Row == ch.Row && chatColumn >= ch.StartCol && chatColumn < ch.EndCol)
+                            return new(MouseHitKind.PickerControl, Index: i, Action: ch.SettingKey, Extra: ch.ItemIndex);
+                    }
+                }
                 if (regions.PickerVisible > 0 && regions.PickerColumns > 0 &&
                     mouse.Row > regions.PickerTop &&
                     chatColumn >= regions.PickerLeftColumn && chatColumn < regions.PickerColumns)
@@ -340,15 +410,24 @@ internal static class MouseInput
             }
         }
 
-        if (mouse.Row == regions.StatusRow && regions.StatusZones is { Length: > 0 } zones)
+        if (mouse.Row == regions.StatusRow && regions.StatusRow >= 0)
         {
-            foreach (var zone in zones)
-                if (chatColumn >= zone.Start && chatColumn < zone.End)
-                    return new(MouseHitKind.StatusAction, Action: zone.Action);
+            if (regions.StatusZones is { Length: > 0 } zones)
+            {
+                foreach (var zone in zones)
+                    if (chatColumn >= zone.Start && chatColumn < zone.End)
+                        return new(MouseHitKind.StatusAction, Action: zone.Action);
+            }
+            if (regions.ComposerTop >= 0)
+                return new(MouseHitKind.ComposerResizeHandle, Index: mouse.Row);
         }
 
         if (regions.PickerTop >= 0 && mouse.Row < regions.PickerTop)
             return new(MouseHitKind.PickerOutside);
+
+        if (regions.TranscriptScrollbarCol >= 0 && chatColumn == regions.TranscriptScrollbarCol &&
+            mouse.Row >= regions.TranscriptScrollbarTop && mouse.Row <= regions.TranscriptScrollbarBottom)
+            return new(MouseHitKind.TranscriptScrollbar, Index: mouse.Row);
 
         if (mouse.Row == regions.PinnedPromptRow && regions.PinnedPromptRow >= 0)
             return new(MouseHitKind.PinnedPrompt, Index: regions.PinnedPromptScroll);

@@ -35,7 +35,7 @@ internal sealed record TuiView(string Project, string Session, string Model, str
     FuiPlanSnapshot? PlanDock = null, string PlanDockMode = "compact",
     FuiShellDock? ShellDock = null, IReadOnlyList<FuiBackgroundCommand>? BackgroundCommands = null,
     IReadOnlyList<FuiQueueEntry>? QueuedEntries = null, int DraggingDivider = 0,
-    int MaxDraftRows = 6, string? InlineEditHint = null, bool ApprovalAllowsSession = false);
+    int MaxDraftRows = 6, string? InlineEditHint = null, bool ApprovalAllowsSession = false, FuiDialogView? Dialog = null);
 
 internal abstract record TuiEvent
 {
@@ -45,11 +45,19 @@ internal abstract record TuiEvent
     // AllowSession: an outside command start directory that may be granted for the rest of the session.
     public sealed record Approval(string Id, string Text, bool AllowSession = false) : TuiEvent;
     public sealed record ApprovalClosed(string Id) : TuiEvent;
+    public sealed record DialogRequest(string Id, string Method, string Title, string? Body = null,
+        IReadOnlyList<string>? Options = null, string? Placeholder = null, string? Prefill = null) : TuiEvent;
+    public sealed record DialogClosed(string Id) : TuiEvent;
     public sealed record AgentsChanged(FuiAgentActivitySnapshot Snapshot) : TuiEvent;
     public sealed record TurnFinished(FuiTurnOutcome Outcome, string? Summary) : TuiEvent;
     public sealed record QueueUpdated(IReadOnlyList<FuiQueueEntry> Entries) : TuiEvent;
     public sealed record BackgroundCommandsUpdated(IReadOnlyList<FuiBackgroundCommand> Commands, string? Notice) : TuiEvent;
     public sealed record HistorySynced(IReadOnlyList<TuiLine> Lines, IReadOnlyList<string?> Sources, string? Title) : TuiEvent;
+}
+
+internal interface IFuiDialogSession
+{
+    Task RespondDialogAsync(string id, PiExtensionUiResponse response, CancellationToken ct);
 }
 
 internal enum FuiTurnOutcome
