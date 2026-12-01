@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Fufucode.Core.Backend;
 using Fufucode.Core.Security;
 
@@ -13,9 +14,33 @@ internal static class Case17GrepEvidenceTests
         try
         {
             var dispatcher = new ProductionToolDispatcher(root);
-            Task<PureToolResult> Search(string path, string pattern, int context = 0, int limit = 100, int offset = 0) =>
+            var options = new JsonSerializerOptions { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
+            Task<PureToolResult> Search(string path, string pattern, int context = 0, int limit = 100, int offset = 0, string? cursor = null) =>
                 dispatcher.DispatchAsync(new("grep-test", "grep_search", JsonSerializer.Serialize(new { path, pattern,
-                    context_lines = context, max_matches = limit, offset })));
+                    context_lines = context, max_matches = limit, offset, cursor }, options)));
+
+            async Task<string[]> CollectMatchesAsync(string path, string pattern, int limit, int context = 0)
+            {
+                var seen = new HashSet<string>(StringComparer.Ordinal);
+                var matches = new List<string>();
+                string? cursor = null;
+                for (var i = 0; i < 10; i++)
+                {
+                    var page = await Search(path, pattern, context, limit, cursor: cursor);
+                    checks.Check(page.Success, $"cursor page {i + 1} succeeds for {path}");
+                    checks.Check(page.Content == NativeAgentLoop.PruneForTest(page.Content),
+                        "an entire grep page fits the model output budget");
+                    foreach (var row in page.Content.Split('\n'))
+                    {
+                        var colon = row.IndexOf(": ", StringComparison.Ordinal);
+                        if (colon > 0 && int.TryParse(row.AsSpan(0, colon), out _)) matches.Add(row.TrimEnd('\r'));
+                    }
+                    cursor = ReadCursor(page.Content);
+                    if (cursor is null) return matches.ToArray();
+                    checks.Check(seen.Add(cursor), "next_cursor advances without repeating a position");
+                }
+                throw new InvalidOperationException("Grep cursor did not reach the end of the fixture");
+            }
 
             var path = Path.Combine(root, "trace.txt");
             var tag = "Release_Tag=7a9b2e";
@@ -35,6 +60,15 @@ internal static class Case17GrepEvidenceTests
             checks.Check(around.Split("4- between").Length == 2 && around.Contains("6- after"), "overlapping context emitted once in line order");
             var last = (await Search(path, "hit", context: 1, limit: 1)).Content;
             checks.Check(last.Contains("1- before") && last.Contains("3- hit B") && !last.Contains("4- between"), "last allowed hit gets its requested trailing context");
+            checks.Check(ReadCursor(last) == "2:trace.txt", "the cursor points at the last hit, not the trailing context");
+            var singleFile = await CollectMatchesAsync(path, "hit", limit: 1, context: 1);
+            checks.Check(singleFile.SequenceEqual(new[] { "2: hit A", "3: hit B", "5: hit C" }),
+                "paging an explicit file recovers every hit, including a hit previously shown only as context");
+            checks.Check(!(await Search(path, "hit", cursor: "99:trace.txt")).Success,
+                "a cursor beyond the end of a shortened file is rejected");
+            checks.Check(!(await Search(path, "hit", cursor: "invalid")).Success &&
+                         !(await Search(path, "hit", offset: 1, cursor: "2:trace.txt")).Success,
+                "invalid and conflicting cursor arguments are rejected");
 
             var dir = Directory.CreateDirectory(Path.Combine(root, "pages")).FullName;
             foreach (var name in new[] { "a", "b", "c" }) await File.WriteAllTextAsync(Path.Combine(dir, name + ".txt"), "match\n");
@@ -43,15 +77,47 @@ internal static class Case17GrepEvidenceTests
                 var page = (await Search(dir, "match", limit: 1, offset: offset)).Content;
                 checks.Check(page.Contains($"## pages/{(char)('a' + offset)}.txt") && page.Split("## ").Length == 2,
                     "file offset reaches the next unique group: " + offset);
-                if (offset < 2) checks.Check(page.Contains($"offset: {offset + 1}"), "full page supplies an advancing file cursor");
+                checks.Check(ReadCursor(page) == $"1:pages/{(char)('a' + offset)}.txt", "full page supplies a line cursor");
             }
             checks.Check(!(await Search(dir, "match", limit: 1, offset: int.MaxValue)).Content.Contains("## "),
                 "large offset cannot overflow or allocate proportional to the offset");
+
+            var cursorDir = Directory.CreateDirectory(Path.Combine(root, "cursor-pages")).FullName;
+            var nested = Directory.CreateDirectory(Path.Combine(cursorDir, "z-child")).FullName;
+            await File.WriteAllLinesAsync(Path.Combine(cursorDir, "a.txt"), ["CURSOR_HIT A1", "CURSOR_HIT A2", "CURSOR_HIT A3"]);
+            await File.WriteAllLinesAsync(Path.Combine(cursorDir, "b.txt"), ["no match", "CURSOR_HIT B2", "CURSOR_HIT B3"]);
+            await File.WriteAllTextAsync(Path.Combine(nested, "c.txt"), "CURSOR_HIT C1\n");
+            var expected = new[] { "1: CURSOR_HIT A1", "2: CURSOR_HIT A2", "3: CURSOR_HIT A3",
+                "2: CURSOR_HIT B2", "3: CURSOR_HIT B3", "1: CURSOR_HIT C1" };
+            foreach (var scope in new[] { "cursor-pages", "." })
+            {
+                var actual = await CollectMatchesAsync(scope, "CURSOR_HIT", limit: 2);
+                checks.Check(actual.SequenceEqual(expected), $"cursor spans files and directories without loss in {scope}");
+            }
+            checks.Check(!(await Search(path, "hit", cursor: "1:cursor-pages/a.txt")).Success,
+                "a cursor cannot select a file outside the query scope");
+
+            var budgetFile = Path.Combine(root, "budget.txt");
+            var longMatch = "BUDGET_HIT " + new string('x', 500);
+            await File.WriteAllLinesAsync(budgetFile, Enumerable.Repeat(longMatch, 200));
+            var budgetPage = await Search(budgetFile, "BUDGET_HIT", context: 20, limit: 1000);
+            checks.Check(budgetPage.Success && ReadCursor(budgetPage.Content) is not null,
+                "the output budget also emits a cursor before the match limit is reached");
+            var budgetMatches = await CollectMatchesAsync(budgetFile, "BUDGET_HIT", limit: 1000, context: 20);
+            checks.Check(budgetMatches.SequenceEqual(Enumerable.Range(1, 200).Select(i => $"{i}: {longMatch}")),
+                "no match is lost to model-output pruning, even with long lines and context");
 
             await CheckScopedTraversalAsync(checks, root, dispatcher);
             CheckManagedWorkspaceBoundary(checks, root);
         }
         finally { TestTemp.Delete(root); }
+    }
+
+    private static string? ReadCursor(string page)
+    {
+        const string prefix = "next_cursor: ";
+        var line = page[(page.LastIndexOf('\n') + 1)..];
+        return line.StartsWith(prefix, StringComparison.Ordinal) ? JsonSerializer.Deserialize<string>(line[prefix.Length..]) : null;
     }
 
     private static void CheckManagedWorkspaceBoundary(Checks checks, string root)

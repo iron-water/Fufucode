@@ -1198,10 +1198,20 @@ public sealed class ProductionToolDispatcher : IPureToolDispatcher
         if (doc.RootElement.TryGetProperty("max_matches", out var mmElem) && mmElem.TryGetInt32(out var mm) && mm > 0)
             maxMatches = Math.Min(mm, 1000);
 
-        // 分页游标：命中很多时按文件分组后分页，避免有用结果被平铺输出埋掉。
+        // 保留旧的文件偏移；常规续页用游标，不跳过文件内的剩余命中。
         var offset = 0;
         if (doc.RootElement.TryGetProperty("offset", out var offElem) && offElem.TryGetInt32(out var off) && off > 0)
             offset = off;
+
+        GrepSearchPage.Cursor? cursor = null;
+        if (doc.RootElement.TryGetProperty("cursor", out var cursorElem))
+        {
+            if (offset != 0) return new PureToolResult(call.Id, false, "cursor 不能和非零 offset 同时使用。");
+            if (cursorElem.ValueKind != JsonValueKind.String ||
+                !GrepSearchPage.Cursor.TryParse(cursorElem.GetString(), out var next))
+                return new PureToolResult(call.Id, false, "cursor 无效；请传入上页的 next_cursor 字符串。");
+            cursor = next;
+        }
 
         var targetDir = ResolveReadablePath(relPath, _workspaceRoot, out var error);
         if (targetDir is null) return new PureToolResult(call.Id, false, error);
@@ -1213,7 +1223,7 @@ public sealed class ProductionToolDispatcher : IPureToolDispatcher
         GrepSearchPage page;
         try
         {
-            page = new GrepSearchPage(pattern, caseSensitive, maxMatches, contextLines, offset);
+            page = new GrepSearchPage(pattern, caseSensitive, maxMatches, contextLines, offset, cursor);
         }
         catch (ArgumentException ex)
         {
@@ -1251,6 +1261,10 @@ public sealed class ProductionToolDispatcher : IPureToolDispatcher
                 "正则匹配超时（灾难性回溯），搜索已中止。请简化正则表达式后重试。");
         }
 
+        if (page.CursorNotReached)
+            return new PureToolResult(call.Id, false, "cursor 已失效或不在本次检索范围内；请从第一页重新搜索。");
+        if (page.BudgetError)
+            return new PureToolResult(call.Id, false, "路径或上下文过长，无法在输出预算内返回一条命中。请减少 context_lines 或使用较短路径。");
         return new PureToolResult(call.Id, true, page.Format());
     }
 
@@ -1938,7 +1952,7 @@ public sealed class ProductionToolDispatcher : IPureToolDispatcher
             }
             """),
         new("grep_search",
-            "查找符号或字段时直接按正则搜索文本，可附带上下文。指定单文件或递归目录（遵守 .gitignore）。返回文件、行号、匹配附近原文；页内按命中数排序。",
+            "按正则搜索单文件或目录（遵守 .gitignore），返回文件、行号和上下文，页内按命中数排序。若有 next_cursor，用原查询参数及 cursor 续页（可续查同一文件），直到成功结果不再返回 next_cursor。",
             """
             {
                 "type": "object",
@@ -1948,8 +1962,9 @@ public sealed class ProductionToolDispatcher : IPureToolDispatcher
                     "glob": { "type": "string", "description": "如 *.cs" },
                     "case_sensitive": { "type": "boolean", "description": "默认 false" },
                     "context_lines": { "type": "integer", "description": "前后各 0–20 行，默认 0" },
-                    "max_matches": { "type": "integer", "description": "每页命中行数，默认 100" },
-                    "offset": { "type": "integer", "description": "跳过的命中文件数，默认 0" }
+                    "max_matches": { "type": "integer", "description": "每页命中行数上限，默认 100；也可能因输出预算提前分页" },
+                    "cursor": { "type": "string", "description": "上页返回的 next_cursor；保持搜索参数和文件不变" },
+                    "offset": { "type": "integer", "description": "旧参数：跳过的命中文件数，默认 0。续页请用 cursor，非零 offset 不能与之同用" }
                 },
                 "required": ["pattern"]
             }
