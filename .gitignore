@@ -6,7 +6,7 @@ node_modules/
 __pycache__/
 *.py[cod]
 # Pi 插件的本地载荷（可选 node.exe）；npm ci 生成物不入库。
-src/Fufucode.Plugins.Pi/runtime/node.exe
+ext/Fufucode.Plugins.Pi/runtime/node.exe
 *.user
 /logs/
 /tmp/

@@ -10,7 +10,7 @@
 
 **Local-first AI coding & multi-agent workbench built in C# on .NET 10**
 
-Powered by **FUMO** — a pure C#, zero-dependency native agent kernel — spanning **Desktop GUI**, **Full-Screen TUI (`FUI`)**, **Local Web & Browser Extension**, and **Headless CLI**.
+Powered by **FUMO** — a pure C#, zero-dependency native agent kernel — spanning **Desktop GUI**, **Full-Screen TUI (`FUI`)**, and **Headless CLI**, backed by a unified cross-host **`ext/`** plugin & browser-extension ecosystem.
 
 [![Offline Tests](https://github.com/iron-water/Fufucode/actions/workflows/offline-tests.yml/badge.svg)](https://github.com/iron-water/Fufucode/actions/workflows/offline-tests.yml)
 [![.NET 10](https://img.shields.io/badge/.NET-10.0-512BD4?logo=dotnet&logoColor=white)](https://dotnet.microsoft.com/)
@@ -30,10 +30,10 @@ Most AI coding tools either bundle heavy Node/Electron stacks or lock you into a
 
 - **Zero-Runtime Native Kernel (`FUMO`)** — [`src/Fufucode.Fumo`](src/Fufucode.Fumo) is a standalone pure-C# agent engine that depends **only on the .NET 10 BCL**. No mandatory Node.js, Python, or external CLI wrapper is required to run full coding sessions.
 - **Three Native Wire Protocols** — Built-in streaming clients for **OpenAI Chat Completions** (`openai-completions`), **OpenAI Responses** (`openai-responses`), and **Anthropic Messages** (`anthropic-messages`), with 6 thinking/reasoning effort levels (`off`, `low`, `medium`, `high`, `xhigh`, `max`).
-- **Four Peer Surfaces, One Shared Core** — Use the **Desktop App** (Avalonia 12 Fluent 2 GUI), **FUI** (full-screen interactive terminal workbench), **Web Workbench & MV3 Browser Extension**, or **Headless CLI** (`fufucode`). Packaged builds share a single `.NET 10` runtime (`cli/dotnet`), and sessions stay synchronized across surfaces via SQLite WAL and cooperative leases.
+- **Three Peer Surfaces, One Shared Core** — Use the **Desktop App** (Avalonia 12 Fluent 2 GUI), **FUI** (full-screen interactive terminal workbench), or **Headless CLI** (`fufucode`). Packaged builds share a single `.NET 10` runtime (`cli/dotnet`), sessions stay synchronized across surfaces via SQLite WAL and cooperative leases, and cross-host plugins plus the Chrome/Edge MV3 browser extension live together under [`ext/`](ext).
 - **Built-in Multi-Agent AutoDev** — Native Graph & Mail automated development orchestration (`src/Fufucode.AutoDev`) with structured roles, supervision tiers, configurable gates, and auditable handoffs.
-- **Security Center & Unified Approvals** — Path boundary enforcement, per-session outside-workspace command directory grants, content scanning, automatic file backups, and audit logging enforced consistently across App, FUI, Web, CLI, and subagents.
-- **Small Core, Real Plugins** — Optional third-party backends (**Pi**, **OMP**, **Claude Code**, **Codex**, **DeepSeek Harness**), browser/desktop automation, micro-VM/Docker sandboxes, tools, and 5 visual skins ship as real on-demand plugins with SHA-256 verification. Missing plugins fail honestly instead of silently falling back to another engine.
+- **Security Center & Unified Approvals** — Path boundary enforcement, per-session outside-workspace command directory grants, content scanning, automatic file backups, and audit logging enforced consistently across App, FUI, CLI, and subagents.
+- **Small Core, Unified `ext/` Plugins** — Optional third-party backends (**Pi**, **OMP**, **Claude Code**, **Codex**, **DeepSeek Harness**), browser/desktop automation, micro-VM/Docker sandboxes, tools, skins, and the Chrome/Edge MV3 browser extension live under `ext/` outside `app`, `cli`, and `fui`, shipping as on-demand packages with SHA-256 verification. Missing plugins fail honestly instead of silently falling back to another engine.
 
 ---
 
@@ -44,7 +44,6 @@ flowchart TB
     subgraph Surfaces["Peer Product Surfaces"]
         APP["Desktop App<br/>(Avalonia 12 · Fluent 2 GUI)"]
         FUI["FUI (fui)<br/>(Full-Screen Interactive TUI)"]
-        WEB["Web & Browser Extension<br/>(Loopback Web Workbench · Chrome/Edge MV3)"]
         CLI["Headless CLI (fufucode)<br/>(One-Shot · REPL · --json · Shared cli/dotnet)"]
     end
 
@@ -53,27 +52,27 @@ flowchart TB
         AUTO["Fufucode.AutoDev<br/>Graph Orchestration · Mail Negotiation · Gates & Verification"]
     end
 
-    subgraph Engines["Agent Engines"]
+    subgraph Engines["Agent Kernel & Unified Extensions (ext/)"]
         FUMO["FUMO (Default · Built-in)<br/>Pure C# (.NET 10 BCL only)<br/>OpenAI Completions / Responses · Anthropic Messages<br/>Tools · Shell · MCP · Skills · Security · Live Async Steer"]
-        PLUGINS["Optional Backend Plugins<br/>backend.pi · backend.omp · backend.claude<br/>backend.codex · backend.dsh"]
+        EXT["Unified Extensions (ext/)<br/>Cross-Host .NET Plugins · Optional Backends (Pi / OMP / Claude / Codex / DSH)<br/>browser-extension-mv3 · magpie-agent-fui · Sandboxes & Skins"]
     end
 
-    APP & FUI & WEB & CLI --> CORE
+    APP & FUI & CLI --> CORE
     APP & CLI --> AUTO
     CORE --> FUMO
-    CORE -.->|on-demand| PLUGINS
+    CORE -.->|on-demand| EXT
 ```
 
 ---
 
-## Four Product Surfaces
+## Three Product Surfaces & Unified Extensions
 
-| Surface | Entry Point | Designed For |
+| Layer | Entry Point | Designed For |
 | --- | --- | --- |
 | **Desktop App** | `Fufucode.App` | Daily GUI workbench: streaming timeline, auto-collapsing thinking & tool cards, approval gate, Graph/Mail AutoDev, file preview, Git diff, plugin marketplace, skins, and performance/memory controls. |
 | **FUI** | `fui` | Standalone full-screen terminal workbench with GUI-grade controls, 60 slash commands, rich Markdown/Mermaid/LaTeX/image rendering, dual sidebars, and shared sessions with the Desktop App. See [FUI docs](src/Fufucode.Fui/README.md). |
-| **Web & Extension** | `Fufucode.Web` | Local loopback web workbench with 4-digit PIN pairing & WebSocket streaming, plus a Chrome/Edge MV3 extension for side-panel chat, page citation, element picking, and authenticated browser actions. See [Extension docs](src/Fufucode.Web/BrowserExtension/README.md). |
 | **Headless CLI** | `fufucode` | Scriptable one-shot execution, stdin piping, line REPL, `--json` structured output, deterministic exit codes (`0`/`2`/`3`/`130`), session export/import, and runtime/plugin management. |
+| **Unified Extensions** | `ext/` | Dedicated plugin & extension home outside `app`, `cli`, and `fui` — housing shared `.NET` plugins across App & FUI, optional backend adapters, [Chrome/Edge MV3 Browser Extension](ext/browser-extension-mv3/README.md), and external host integrations. |
 
 ### Inside FUMO (Default Agent Kernel)
 
@@ -87,7 +86,7 @@ flowchart TB
 - **GUI-Grade Terminal Controls**: Interactive dialogs (`select`, `input`, `editor`, `confirm`), inline toggles, draggable sliders, segmented chips, multi-select batch removal, draggable transcript/picker scrollbars, and resizable composer divider.
 - **Rich Terminal Rendering**: GFM tables with CJK/emoji display-width alignment, multi-language syntax highlighting, 2D Unicode Mermaid diagrams (`flowchart`, `sequenceDiagram`, `stateDiagram`, `classDiagram`, `erDiagram`, `xychart`), inline SIXEL image rendering (with TrueColor half-block fallback across PNG, JPEG, WebP, GIF, SVG, QOI, TGA, HDR, WIC formats), and transparent-background LaTeX math typesetting.
 - **Productivity & Parity**: 60 slash commands + 16 customizable safe keybindings, dual resizable sidebars with 1:1 timeline preview, Vim mode, `@path` / clipboard image attachments, `!<cmd>` / `!!<cmd>` inline shell, `/move` cross-project session relocation synced with the Desktop App's `Section → Project → Session` hierarchy, and JSONC settings with hot reload.
-- **Magpie Integration**: Includes a self-contained Magpie agent plugin under [`integrations/magpie/agent-fui/`](integrations/magpie/agent-fui/README.md).
+- **Magpie Integration**: Includes a self-contained Magpie agent plugin under [`ext/magpie-agent-fui/`](ext/magpie-agent-fui/README.md).
 
 ---
 
@@ -135,16 +134,13 @@ dotnet run --project src/Fufucode.App
 # 2. FUI (Standalone Full-Screen Terminal Workbench)
 dotnet run --project src/Fufucode.Fui -- --project /path/to/repo
 
-# 3. Local Web Workbench (prints loopback URL + 4-digit PIN)
-dotnet run --project src/Fufucode.Web -- --project /path/to/repo
-
-# 4. Headless CLI
+# 3. Headless CLI
 dotnet run --project src/Fufucode.Cli -- "Summarize the architecture of this repo"
 ```
 
 ### Option 3: Linux User-Level Package & Install
 
-On Linux (or WSL2), build a self-contained `.tar.gz` archive containing `cli/` (with shared .NET 10 runtime), `app/`, `fui/`, `web/`, and an unprivileged user installer:
+On Linux (or WSL2), build a self-contained `.tar.gz` archive containing `cli/` (with shared .NET 10 runtime), `app/`, `fui/`, and an unprivileged user installer:
 
 ```bash
 pwsh scripts/packaging/package-native.ps1 -AppVersion 1.4.3 -RuntimeIdentifier linux-x64
@@ -192,15 +188,16 @@ fufucode plugins install backend.claude --from backend.claude-1.0.0.zip --sha256
 
 ## Backends & Plugin Ecosystem
 
-Fufucode keeps its default package lean and ships optional capabilities as real plugins defined in [`scripts/packaging/plugins-catalog.psd1`](scripts/packaging/plugins-catalog.psd1):
+Fufucode keeps its core lean and gathers optional capabilities under [`ext/`](ext) (cataloged in [`scripts/packaging/plugins-catalog.psd1`](scripts/packaging/plugins-catalog.psd1)):
 
 | Category | Plugin IDs | Shipped by Default | Highlights |
 | --- | --- | --- | --- |
 | **Core Built-in** | `core.csharp` (FUMO), `AutoDev` | Built-in | Pure C# agent kernel + built-in Graph/Mail multi-agent AutoDev |
-| **Bundled Default** | `chat.interactive-ui`, `performance.monitor` | Yes | Native ` ```ui ` interactive chat widgets ([README](src/Fufucode.Plugins.InteractiveUI/README.md)) & per-turn waterfall performance monitor |
+| **Bundled Default** | `chat.interactive-ui`, `performance.monitor` | Yes | Native ` ```ui ` interactive chat widgets ([README](ext/Fufucode.Plugins.InteractiveUI/README.md)) & per-turn waterfall performance monitor |
 | **Optional Backends** | `backend.pi`, `backend.omp`, `backend.claude`, `backend.codex`, `backend.dsh` | On demand | Protocol adapters for Pi RPC, Oh My Pi, Claude Code (`stream-json`), Codex (`exec --json`), and DeepSeek Harness |
-| **Agent & Sandboxes** | `workspace.subagents`, `agent.browser-use`, `agent.computer-use`, `sandbox.nvx`, `workspace.layerfs` | On demand | Subagent evidence handoffs, WebView2 CDP control, Windows desktop automation, WHP/OpenVMM micro-VM (`nvx`), and WSL2+Docker workspaces ([LayerFS README](src/Fufucode.Plugins.LayerFs/README.md)) |
+| **Agent & Sandboxes** | `workspace.subagents`, `agent.browser-use`, `agent.computer-use`, `sandbox.nvx`, `workspace.layerfs` | On demand | Subagent evidence handoffs, WebView2 CDP control, Windows desktop automation, WHP/OpenVMM micro-VM (`nvx`), and WSL2+Docker workspaces ([LayerFS README](ext/Fufucode.Plugins.LayerFs/README.md)) |
 | **Workspace & Tools** | `workspace.browser`, `workspace.terminal`, `workspace.library`, `workspace.local-review`, `tool.memory`, `tool.sketch`, `tool.seep-reverse-lab` | On demand | WebView2 browser, ConPTY terminal, Library, read-only Git review, Markdown cross-session memory, inline sketch pad, and Seep Reverse Lab |
+| **Browser Extension** | `browser-extension-mv3` | Unpacked / Ext | Chrome & Edge Manifest V3 companion ([README](ext/browser-extension-mv3/README.md)) for page citation, DOM element picking, and authenticated browser control |
 | **Services & Automation** | `automation.cron`, `service.speech-synthesis` | On demand | Scheduled Heartbeat/Cron tasks and system TTS playback |
 | **Visual Skins** | `skin.aero`, `skin.metro`, `skin.material3`, `skin.luna`, `skin.liquidglass` | On demand | Built-in default is **Fluent 2**; optional skins include Vista/7 Aero, Metro, Material 3, XP Luna, and Skia SKSL Liquid Glass |
 
@@ -272,11 +269,9 @@ pwsh scripts/packaging/test-native-channel.ps1
 | `src/Fufucode.Core` | Sessions (SQLite WAL), approvals, diffs, plugin host/catalog, toolchain catalog, updates |
 | `src/Fufucode.App` | Avalonia 12 Desktop GUI shell (Fluent 2 default theme, views, ViewModels, self-tests) |
 | `src/Fufucode.Fui` | Standalone full-screen terminal workbench ([`src/Fufucode.Fui/README.md`](src/Fufucode.Fui/README.md)) |
-| `src/Fufucode.Web` | Local Web workbench, Chrome/Edge MV3 extension, and `workspace.browser` plugin |
 | `src/Fufucode.Cli` | Scriptable headless CLI & shared `.NET 10` runtime host layer |
 | `src/Fufucode.AutoDev` | Built-in multi-agent automated development domain & Graph/Mail orchestration |
-| `src/Fufucode.Plugins.*` | On-demand backend, workspace, agent, sandbox, tool, service, and skin plugins |
-| `integrations/` | External host integrations (e.g., [Magpie FUI agent plugin](integrations/magpie/agent-fui/README.md)) |
+| `ext/` | Unified plugin & extension directory shared across App & FUI: `.NET` backend/workspace/agent/sandbox/tool/service/skin plugins, [Chrome/Edge MV3 browser extension](ext/browser-extension-mv3/README.md), [Magpie FUI agent plugin](ext/magpie-agent-fui/README.md), and widget extensions |
 | `tools/` | Native C launcher, CLI forwarder, in-process `hostfxr` host, and harness host |
 | `scripts/` | Offline test runner (`test-offline.ps1`) and Windows/Linux packaging scripts (`scripts/packaging/`) |
 | `tests/` | Executable offline regression suites and protocol/security/UI harnesses |
@@ -287,6 +282,6 @@ pwsh scripts/packaging/test-native-channel.ps1
 
 ## Status, Community & License
 
-- **Status**: Actively developed. FUMO is the default kernel; optional backends and extensions are delivered through the plugin system. Windows x64 is the primary target with active same-codebase Linux x64 support verified in CI.
+- **Status**: Actively developed. FUMO is the default kernel; optional backends and cross-host extensions live under `ext/` and are delivered through the plugin system. Windows x64 is the primary target with active same-codebase Linux x64 support verified in CI.
 - **Community & Links**: [GitHub Issues](https://github.com/iron-water/Fufucode/issues) · [GitHub Releases](https://github.com/iron-water/Fufucode/releases) · [LINUX DO](https://linux.do)
 - **License**: Released under the [MIT License](LICENSE). Third-party dependency notices are recorded in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
