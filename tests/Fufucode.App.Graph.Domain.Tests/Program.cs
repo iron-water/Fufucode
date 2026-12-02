@@ -499,6 +499,12 @@ internal static class Program
         Check(service.ReadSnapshot().Runs.Count == runs, "scoped coordinator does not self-excite or replay the event batch");
         Check(service.ReadSnapshot().Tickets.Count(t => t.Title == "Review local blocking work") == 1,
             "one failed source event coalesces into one scoped planning item");
+        var scopePlan = service.ReadSnapshot().Tickets.Single(t => t.Title == "Review local blocking work");
+        Check(!scopePlan.Goal.Contains("[{}]", StringComparison.Ordinal)
+            && scopePlan.Goal.Contains("\"key\":\"run:", StringComparison.Ordinal)
+            && scopePlan.Goal.Contains(ticket.Id, StringComparison.Ordinal)
+            && scopePlan.Goal.Contains("Failed", StringComparison.Ordinal),
+            "scope plan goal serializes actual event key, source ticket, and payload instead of empty tuple objects");
         Check(!service.ReadSnapshot().Tickets.Any(t => t.Title == "Plan project follow-up"),
             "local failure does not automatically wake global ProjectLead");
         await service.SetAutonomyAsync(false);

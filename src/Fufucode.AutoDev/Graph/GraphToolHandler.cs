@@ -105,7 +105,7 @@ public sealed class GraphToolHandler : IPluginToolHandler
         Tool("graph_release_responsibility", "ProjectLead removes an unused responsibility. Use graph_reorganize for explicit retirement or to transfer ongoing work.", "\"responsibilityId\":" + S + ",\"expectedVersion\":{\"type\":\"integer\"},\"reason\":" + S, "\"responsibilityId\",\"expectedVersion\",\"reason\""),
         Tool("graph_organization_decision", "Record a reasoned initial or revised single/multiple Agent organization choice after understanding and planning the work. This does not grant permissions or enable shared workspaces.", "\"mode\":{\"type\":\"string\",\"enum\":[\"single\",\"multiple\"]},\"reason\":" + S + ",\"coupling\":" + S + ",\"coordinationCost\":" + S, "\"mode\",\"reason\",\"coupling\",\"coordinationCost\""),
         Tool("graph_resolve_request", "Resolve, decline or cancel a collaboration request. When the request has completionTicketId, cite the completed work using VerificationReceipt entry IDs or, if requestCompletion is AcceptedWork, the completed Run ID. This records correspondence only.", "\"messageId\":" + S + ",\"status\":{\"type\":\"string\",\"enum\":[\"Resolved\",\"Declined\",\"Cancelled\"]},\"reason\":" + S + "," + References, "\"messageId\",\"status\",\"reason\""),
-        Tool("graph_inbox", "Read this host-issued responsibility's addressed messages.", ""),
+        Tool("graph_inbox", "Read this host-issued responsibility's addressed messages in bounded pages. Without since, returns only mail after your read cursor and advances it; pass since:0 to page through history.", "\"since\":{\"type\":\"integer\"},\"limit\":{\"type\":\"integer\"}"),
         Tool("graph_reference", "Read one exact shared Entry, Run, Patch or VerificationReceipt by ID. Use the entry ID for Patch and VerificationReceipt.", "\"kind\":" + ReferenceKind + ",\"id\":" + S, "\"kind\",\"id\""),
         Tool("graph_read", "Read a bounded project graph index by default. Page modules/entries explicitly or request full:true for the entire unabridged snapshot. Counts and omitted fields are explicit; pin revision for stable pages.", "\"revision\":{\"type\":\"integer\"},\"full\":{\"type\":\"boolean\"},\"moduleOffset\":{\"type\":\"integer\"},\"moduleLimit\":{\"type\":\"integer\"},\"includeEntries\":{\"type\":\"boolean\"},\"entryOffset\":{\"type\":\"integer\"},\"entryLimit\":{\"type\":\"integer\"}"),
         Tool("graph_context", "Read project context focused on a module or ticket; historical data stays at its revision.", "\"moduleId\":" + S + ",\"ticketId\":" + S + ",\"revision\":{\"type\":\"integer\"}"),
@@ -288,9 +288,8 @@ public sealed class GraphToolHandler : IPluginToolHandler
                             Enum.Parse<GraphRequestStatus>(Required(data, "status")), Required(data, "reason"), ReadReferences(data), _identity);
                         break;
                     case "graph_inbox":
-                        var inbox = organization.ReadOrganizationInbox(_identity.ResponsibilityId, false, _identity);
-                        response = organization.ReadOptions().Gates.Requests.PrioritizeOpenRequests
-                            ? inbox.OrderByDescending(message => message.IsOpenRequest).ToArray() : inbox;
+                        response = organization.ReadOrganizationInboxPage(_identity.ResponsibilityId, _identity,
+                            Integer(data, "since"), Integer(data, "limit") is { } limit ? (int)Math.Clamp(limit, 1, 100) : null);
                         break;
                     default: throw new InvalidOperationException("Unknown organization operation.");
                 }

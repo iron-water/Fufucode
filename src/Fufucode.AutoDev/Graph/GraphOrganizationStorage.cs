@@ -27,6 +27,7 @@ internal static class GraphOrganizationStorage
         CREATE TABLE IF NOT EXISTS graph_organization_commands(project_id TEXT NOT NULL,command_id TEXT NOT NULL,payload_hash TEXT NOT NULL,result_json TEXT NOT NULL,PRIMARY KEY(project_id,command_id));
         CREATE TABLE IF NOT EXISTS graph_mail_versions(project_id TEXT NOT NULL,message_id TEXT NOT NULL,version INTEGER NOT NULL,body TEXT NOT NULL,PRIMARY KEY(project_id,message_id,version));
         CREATE TABLE IF NOT EXISTS graph_org_revision(project_id TEXT NOT NULL,revision INTEGER NOT NULL,org_version INTEGER NOT NULL,PRIMARY KEY(project_id,revision));
+        CREATE TABLE IF NOT EXISTS graph_mail_cursors(project_id TEXT NOT NULL,recipient_id TEXT NOT NULL,delivered_through INTEGER NOT NULL DEFAULT 0,read_through INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(project_id,recipient_id));
         """);
 
     internal static void StoreMail(SqliteConnection c, SqliteTransaction tx, GraphOrganizationSnapshot state, IEnumerable<GraphOrganizationMessage> changed)

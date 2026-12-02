@@ -121,6 +121,8 @@ public sealed partial class GraphProjectService
                     var pending = organization.Messages.Count(m => m.Content.HumanRecipient && m.IsOpenRequest);
                     state += "\nHuman attention items already open: " + pending + ". Send only actionable questions, core changes, blockers and product acceptance through graph_send with humanRecipient=true. Keep ordinary progress internal.";
                 }
+                if (answerBatch.Length == 0)
+                    state += MailDigest(context, c, tx, organization, responsibility.Id);
                 var prompt = answerBatch.Length > 0
                     ? BuildRequestAnswerPrompt(organization, answerBatch, snapshot.Tickets)
                     : $"""

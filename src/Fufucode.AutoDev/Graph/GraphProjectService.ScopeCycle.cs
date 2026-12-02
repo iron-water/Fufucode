@@ -73,7 +73,8 @@ public sealed partial class GraphProjectService
                         (options.Gates.ScopeWakeEvents & signals.GetValueOrDefault(e.Key)) != 0).ToArray();
                 if (actionable.Length < options.Gates.ScopeWakeThreshold) continue;
                 var plan = context.Kernel.CreateTicket(CommandId(), context.AuthorityId, "Review local blocking work",
-                    "Review these scoped, persisted events. Read addressed questions with graph_inbox, or decide the necessary repair or replan from the failure records. Preserve the original acceptance and unknown effects. Events: " + Serialize(actionable),
+                    "Review these scoped, persisted events. Read addressed questions with graph_inbox, or decide the necessary repair or replan from the failure records. Preserve the original acceptance and unknown effects. Events: " +
+                        Serialize(actionable.Select(e => new { key = e.Key, sourceTicket = e.Ticket, payload = System.Text.Json.Nodes.JsonNode.Parse(e.Payload) })),
                     ["Record a scoped response to the exact blocking event batch without replaying unknown effects."], "scope-planning", lead.Id, Now());
                 planned = true;
                 foreach (var module in lead.ModuleIds)
