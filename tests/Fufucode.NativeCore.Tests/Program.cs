@@ -14,6 +14,7 @@ for (var i = 0; i < args.Length; i++)
     {
         requested.AddRange(Enumerable.Range(1, 19).Select(n => n.ToString("00")));
         requested.Add("shared");
+        requested.Add("kernel");
         continue;
     }
     if (args[i] == "--case" && i + 1 < args.Length)
@@ -28,7 +29,7 @@ if (requested.Count == 0) requested.Add("12");
 
 var implemented = new HashSet<string>(StringComparer.Ordinal)
 {
-    "01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "shared",
+    "01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "shared", "kernel",
 };
 var failures = 0;
 var passed = new HashSet<string>(StringComparer.Ordinal);
@@ -87,6 +88,7 @@ static Task RunCaseAsync(string name, Checks checks) => name switch
     "18" => Case18SubagentEvidenceTests.RunAsync(checks),
     "19" => Case19CommandDirectoryTests.RunAsync(checks),
     "shared" => RunSharedAsync(checks),
+    "kernel" => KernelContractTests.RunAsync(checks),
     _ => throw new InvalidOperationException("unknown case " + name),
 };
 

@@ -291,7 +291,7 @@ internal static class Case03PlanGuardTests
         public IReadOnlyList<string> ActiveToolNames { get; } = new[] { PluginTool };
 
         public IReadOnlyList<PluginToolRegistration> ActiveRegistrations { get; } =
-            Array.Empty<PluginToolRegistration>();
+            [new(PluginTool, "离线测试工具", "{}", PluginCapability.Memory)];
 
         public Task<PureToolResult> DispatchAsync(PureToolCall call,
             CancellationToken cancellationToken = default)

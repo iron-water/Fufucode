@@ -23,7 +23,7 @@ internal static class Case07FactoryChainTests
                     new SkillAwareDispatcher(builtin, SkillRegistry.Discover(root, root)), mcp);
                 var runtime = NativeSubagentRegistry.Factory!.Create(new NoNetwork(), capabilities, null, root, []);
                 var wrapped = runtime.Wrap(capabilities);
-                var engine = new PureCSharpAgentEngine(wrapped, new NoNetwork());
+                var engine = new PureCSharpAgentEngine(wrapped, new NoNetwork()) { Primitives = builtin };
                 engine.Mode = PermissionMode.Plan;
                 checks.Check(((INativeSubagentDispatcher)wrapped).IsActive, "factory wrapper activity");
                 checks.Check(builtin.Mode == PermissionMode.Plan, "factory MCP Skill mode propagation");

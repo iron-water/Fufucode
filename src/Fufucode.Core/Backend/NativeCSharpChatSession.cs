@@ -110,12 +110,17 @@ public sealed class NativeCSharpChatSession : IChatSession, IQueuedChatSession, 
     /// 工具执行前审批：manual 询问所有变更工具；auto 仅询问 Shell；
     /// full 不弹确认（工作区外起始目录也只批准这一次）；安全中心显式拒绝在调用此审批门之前处理。
     /// </summary>
-    private async Task<bool> RequestApprovalAsync(PureToolCall call, CancellationToken cancellationToken)
+    private readonly KernelPermissions _localPermissions = new();
+    private KernelPermissions Permissions => Host?.Permissions ?? _localPermissions;
+    private IApprover? _approver;
+    public bool TightenApproval(ApprovalLevel minimum) => Permissions.Tighten(minimum);
+    private Task<bool> RequestApprovalAsync(PureToolCall call, CancellationToken token) =>
+        (_approver ??= new SessionApprover(Permissions, c => (_engine as PureCSharpAgentEngine)?.Describe(c.Name)
+            ?? ProductionToolDispatcher.Describe(c.Name), AskHumanAsync)).ApproveAsync(call, token);
+
+    private async Task<bool> AskHumanAsync(PureToolCall call, CancellationToken cancellationToken)
     {
-        var mode = ExecutionMode;
         var securityRequired = Security.SecurityToolDispatcher.SecurityApprovalRequired;
-        if (mode == "full") return true;
-        if (!securityRequired && mode == "auto" && !string.Equals(call.Name, "run_command", StringComparison.Ordinal)) return true;
 
         var directory = Security.SecurityToolDispatcher.PendingDirectoryApproval;
         var arguments = Security.SecurityContentScanner.Redact(call.ArgumentsJson);
@@ -141,7 +146,7 @@ public sealed class NativeCSharpChatSession : IChatSession, IQueuedChatSession, 
                 // 应答值 "session"：批准这次调用，并允许本会话之后在该目录树内启动命令。
                 allowSession = true
             });
-        var answer = await DispatchConfirmAsync(payload, !securityRequired, cancellationToken).ConfigureAwait(false);
+        var answer = await DispatchConfirmAsync(payload, defaultIfNoSubscriber: false, cancellationToken).ConfigureAwait(false);
         if (answer is { Approved: true, ForSession: true }) directory?.RequestSessionGrant();
         return answer.Approved;
     }
@@ -238,6 +243,7 @@ public sealed class NativeCSharpChatSession : IChatSession, IQueuedChatSession, 
 
         lock (_gate)
         {
+            Permissions.SetByHost(mode switch { "full" => ApprovalLevel.Full, "auto" => ApprovalLevel.Automatic, _ => ApprovalLevel.Human });
             ExecutionMode = mode;
         }
 
@@ -399,6 +405,7 @@ public sealed class NativeCSharpChatSession : IChatSession, IQueuedChatSession, 
         _persistFilePath = persistFilePath;
         SessionId = sessionId ?? Guid.NewGuid().ToString("N");
         _modelId = modelId ?? engine.GetState().ModelId;
+        Permissions.Tighten(ApprovalLevel.Human);
 
         if (engine is PureCSharpAgentEngine pureEngine)
         {
@@ -455,46 +462,11 @@ public sealed class NativeCSharpChatSession : IChatSession, IQueuedChatSession, 
     /// <summary>子代理运行器；未接线时为 null（不声明 subagent 工具）。</summary>
     public INativeSubagentRuntime? Subagents => _subagents;
 
-    /// <summary>内置工具集合：读取、写入、精确定位编辑、目录列表、正则检索、通配发现、命令执行与任务计划。</summary>
-    private static readonly string[] BuiltInToolNames =
-        ["read_file", "write_file", "edit_file", "list_dir", "grep_search", "glob_files", "run_command", "update_plan"];
-
-    /// <summary>
-    /// 每次请求重新计算可声明工具：内置工具 + 当前门禁放行的插件工具。
-    /// 插件停用/卸载后 <see cref="PluginToolRegistry.ActiveToolNames"/> 立即为空，
-    /// 下一次请求不再向模型声明这些工具（不留幽灵工具）。
-    /// Plan 模式只声明明确只读的内置工具与 update_plan：声明一个必然被拒绝的写工具，
-    /// 既浪费输入 Token，也会诱发模型反复尝试无效调用。
-    /// </summary>
-    public Func<string, bool>? HostToolAllowed { get; set; }
-
-    private IReadOnlyList<string> BuildToolNames()
-    {
-        var planOnly = IsPlanMode();
-        var merged = new List<string>(BuiltInToolNames.Length);
-        foreach (var name in BuiltInToolNames)
-        {
-            if (HostToolAllowed?.Invoke(name) == false) continue;
-            if (planOnly && !ProductionToolDispatcher.IsPlanSafeTool(name)) continue;
-            merged.Add(name);
-        }
-
-        if (!planOnly)
-        {
-            if (_skills?.HasModelInvocableSkills == true) merged.Add(SkillRegistry.ToolName);
-            if (_mcp?.HasServers == true) merged.Add(McpGatewayDispatcher.ToolName);
-            if (_subagents is { IsActive: true }) merged.Add(NativeSubagentContract.ToolName);
-        }
-
-        // Plan 模式不声明插件工具：第三方工具无法静态证明只读，调度器必然拒绝，
-        // 声明它们只会制造无效调用。
-        if (planOnly || _pluginTools is not { } pluginTools) return HostToolAllowed is null ? merged : merged.Where(HostToolAllowed).ToList();
-        foreach (var name in pluginTools.ActiveToolNames)
-        {
-            if (HostToolAllowed?.Invoke(name) != false && !merged.Contains(name, StringComparer.Ordinal)) merged.Add(name);
-        }
-        return HostToolAllowed is null ? merged : merged.Where(HostToolAllowed).ToList();
-    }
+    public IKernelEventLog KernelEvents => ((PureCSharpAgentEngine)_engine).Events;
+    public TerminalFacts TerminalFacts => TerminalFacts.From(KernelEvents.Read());
+    public KernelHost? Host => (_engine as PureCSharpAgentEngine)?.Host;
+    public IReadOnlyList<PureToolDefinition> DeclaredTools => BuildToolDefinitions();
+    private IReadOnlyList<string> BuildToolNames() => BuildToolDefinitions().Select(d => d.Name).ToArray();
 
     /// <summary>当前会话是否处于只读 Plan 模式（非 FUMO 引擎时按 false 处理）。</summary>
     private bool IsPlanMode() =>
@@ -504,10 +476,11 @@ public sealed class NativeCSharpChatSession : IChatSession, IQueuedChatSession, 
     private IReadOnlyList<PureToolDefinition> BuildToolDefinitions()
     {
         var planOnly = IsPlanMode();
+        if (_engine is PureCSharpAgentEngine { Bus: { } bus })
+            return bus.Catalog().Where(d => !planOnly || d.PlanSafe).Select(d => d.Definition).ToArray();
         var list = new List<PureToolDefinition>();
         foreach (var definition in ProductionToolDispatcher.GetBuiltinToolDefinitions())
         {
-            if (HostToolAllowed?.Invoke(definition.Name) == false) continue;
             if (planOnly && !ProductionToolDispatcher.IsPlanSafeTool(definition.Name)) continue;
             list.Add(definition);
         }
@@ -526,7 +499,7 @@ public sealed class NativeCSharpChatSession : IChatSession, IQueuedChatSession, 
                 list.Add(new PureToolDefinition(reg.Name, reg.Description, reg.ParametersJsonSchema));
             }
         }
-        return HostToolAllowed is null ? list : list.Where(definition => HostToolAllowed(definition.Name)).ToList();
+        return list;
     }
 
     /// <summary>
@@ -992,6 +965,7 @@ public sealed class NativeCSharpChatSession : IChatSession, IQueuedChatSession, 
         _stopRequested = false;
         _activity = SessionActivity.Running;
         _activeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        if (Host?.Budget.WallTime is { } time) _activeCts.CancelAfter(time);
         var cts = _activeCts;
         var queuedAt = Stopwatch.GetTimestamp();
         _activeTurn = Task.Run(() => RunTurnAsync(text, images, cts, queuedAt), CancellationToken.None);
@@ -1025,6 +999,13 @@ public sealed class NativeCSharpChatSession : IChatSession, IQueuedChatSession, 
             // Shared App/FUI session sync: pick up any turns completed by another client before building our prompt.
             TrySyncFromDiskIfNewer(out _);
             Emit(new SessionEvent.ActivityChanged(SessionActivity.Running));
+            if (text.Trim() == "/kernel rollback" && _engine is PureCSharpAgentEngine kernel)
+            {
+                summary = kernel.RollbackGeneration();
+                ReplayMessage(MessageRole.Assistant, summary);
+                outcome = SessionOutcome.Completed;
+                return;
+            }
             ReplayMessage(MessageRole.User, text);
             // 会话构建请求时动态读取当前启用插件的人格片段（停用插件后下一次请求立即不再携带）。
             PureModelRequest request;
@@ -1034,7 +1015,7 @@ public sealed class NativeCSharpChatSession : IChatSession, IQueuedChatSession, 
                 var toolDefinitions = BuildToolDefinitions();
                 request = new PureModelRequest(
                     messages,
-                    BuildToolNames(),
+                    toolDefinitions.Select(d => d.Name).ToArray(),
                     _modelId,
                     toolDefinitions,
                     _thinkingLevel == "off" ? null : _thinkingLevel);

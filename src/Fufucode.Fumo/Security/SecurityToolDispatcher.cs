@@ -6,10 +6,8 @@ namespace Fufucode.Core.Security;
 /// <summary>Enforces native policy at the capability boundary, including child agent dispatch.</summary>
 public sealed class SecurityToolDispatcher : IPureToolDispatcher
 {
-    private static readonly AsyncLocal<Authorization?> AuthorizationSlot = new();
     private static readonly AsyncLocal<bool> RequiredSlot = new();
     private static readonly AsyncLocal<CommandDirectoryApproval?> DirectorySlot = new();
-    private sealed record Authorization(string Name, string Arguments, string Policy);
     public static bool SecurityApprovalRequired => RequiredSlot.Value;
     /// <summary>当前审批还要授权的工作区外命令起始目录；审批入口据此展示目录、shell 与命令。</summary>
     public static CommandDirectoryApproval? PendingDirectoryApproval => DirectorySlot.Value;
@@ -64,25 +62,14 @@ public sealed class SecurityToolDispatcher : IPureToolDispatcher
         }
         catch (SecurityPolicyException) { return Reject(call, new(SecurityAction.Deny, "policy", "安全策略不可读。")); }
         using var directory = decision.DirectoryApproval is { } approval ? ApproveDirectory(call, approval) : null;
-        var previous = AuthorizationSlot.Value;
-        AuthorizationSlot.Value = new(call.Name, call.ArgumentsJson, snapshot);
-        try { return await DispatchAsync(call, ct).ConfigureAwait(false); }
-        finally { AuthorizationSlot.Value = previous; }
+        return await DispatchApprovedAsync(call, decision, ct).ConfigureAwait(false);
     }
 
-    public async Task<PureToolResult> DispatchAsync(PureToolCall call, CancellationToken cancellationToken = default)
+    public Task<PureToolResult> DispatchAsync(PureToolCall call, CancellationToken cancellationToken = default) =>
+        ExecuteCheckedAsync(call, null, false, () => null, cancellationToken);
+
+    private async Task<PureToolResult> DispatchApprovedAsync(PureToolCall call, SecurityDecision decision, CancellationToken cancellationToken)
     {
-        cancellationToken.ThrowIfCancellationRequested();
-        var decision = Evaluator.Evaluate(call);
-        if (decision.Action == SecurityAction.Deny) return Reject(call, decision);
-        if (decision.Action == SecurityAction.Ask)
-        {
-            var authorization = AuthorizationSlot.Value;
-            if (authorization is null || authorization.Name != call.Name || authorization.Arguments != call.ArgumentsJson || authorization.Policy != Snapshot())
-                return Reject(call, new(SecurityAction.Deny, "approval", "安全规则要求通过原生审批后执行。"));
-        }
-        // Do not allow an outer agent's approval lease to authorize arbitrary nested calls.
-        var prior = AuthorizationSlot.Value;
         try
         {
             var result = await Inner.DispatchAsync(call, cancellationToken).ConfigureAwait(false);
@@ -92,7 +79,6 @@ public sealed class SecurityToolDispatcher : IPureToolDispatcher
         catch (OperationCanceledException) { throw; }
         catch (Exception ex)
         { return new(call.Id, false, "安全执行失败（" + ex.GetType().Name + "），工具结果已隐藏。"); }
-        finally { AuthorizationSlot.Value = prior; }
     }
 
     /// <summary>筛整份结果再取预览/分页，避免从规则命中区间中途切片绕过保护。使用当前策略。</summary>

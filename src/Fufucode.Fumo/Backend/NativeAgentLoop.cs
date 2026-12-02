@@ -58,55 +58,22 @@ public sealed class NativeAgentLoop
         _streamingEnabled = modelClient is IStreamingModelClient;
     }
 
-    public async Task<PureAgentTurnResult> ExecuteLoopAsync(
-        List<PureAgentMessage> conversationHistory,
-        IReadOnlyList<string> toolNames,
-        string? modelId,
-        Action<PureAgentMessage>? onMessageAppended = null,
+    public async Task<PureAgentTurnResult> ExecuteLoopAsync(List<PureAgentMessage> conversationHistory,
+        IReadOnlyList<string> toolNames, string? modelId, LoopOptions? options = null,
         CancellationToken cancellationToken = default)
-        => await ExecuteLoopAsync(
-            conversationHistory,
-            toolNames,
-            modelId,
-            onMessageAppended,
-            streamCallbacks: null,
-            cancellationToken).ConfigureAwait(false);
-
-    /// <summary>
-    /// 执行多轮 Agent Loop，并把流式增量回调透传给支持流式的模型客户端：
-    /// 每轮的 delta.content 与 delta.tool_calls 分片在请求过程中实时派发，
-    /// 轮次结束后仍按「工具结果回填 → 再次请求模型」推进，直至终态或有界停止。
-    /// </summary>
-    public async Task<PureAgentTurnResult> ExecuteLoopAsync(
-        List<PureAgentMessage> conversationHistory,
-        IReadOnlyList<string> toolNames,
-        string? modelId,
-        Action<PureAgentMessage>? onMessageAppended,
-        ModelStreamCallbacks? streamCallbacks,
-        CancellationToken cancellationToken = default,
-        Action<PureToolCall>? onToolStarting = null,
-        Action<PureToolCall, PureToolResult>? onToolCompleted = null,
-        IReadOnlyList<PureToolDefinition>? toolDefinitions = null,
-        Func<PureToolCall, CancellationToken, Task<bool>>? approvalGate = null,
-        Func<string?>? takeSteering = null,
-        string? reasoningEffort = null,
-        Func<CancellationToken, Task>? prepareRequest = null,
-        Action<PureUsage>? onModelUsage = null,
-        Func<CancellationToken, Task<bool>>? recoverFromContextOverflow = null,
-        Func<PermissionMode>? currentMode = null,
-        Func<PureAgentMessage?>? takeSteeringMessage = null,
-        Func<CancellationToken, Task>? waitForSteering = null,
-        Func<PureToolCall, CancellationToken>? toolCancellationProvider = null,
-        Action<PureToolCall, Task<PureToolResult>>? onToolDetachedToBackground = null)
     {
+        options ??= new();
+        long tokens = 0;
         ArgumentNullException.ThrowIfNull(conversationHistory);
         cancellationToken.ThrowIfCancellationRequested();
         ArgumentNullException.ThrowIfNull(toolNames);
         // 固定本回合声明，避免请求在途或审批期间调用方修改集合扩展执行权限。
         toolNames = Array.AsReadOnly(toolNames.ToArray());
         var declaredToolNames = new HashSet<string>(toolNames, StringComparer.Ordinal);
-        toolDefinitions = toolDefinitions is null ? null : Array.AsReadOnly(toolDefinitions.ToArray());
+        var definitions = options.ToolDefinitions is { } defs ? Array.AsReadOnly(defs.ToArray()) : null;
 
+        CapabilityDescriptor Describe(PureToolCall call) => options.Describe(call.Name);
+        ResourceClaim Claim(PureToolCall call) => Describe(call).Claim(call, options.Workspace);
         var allToolResults = new List<PureToolResult>();
         PureUsage? lastUsage = null;
         var iterations = 0;
@@ -117,14 +84,14 @@ public sealed class NativeAgentLoop
             cancellationToken.ThrowIfCancellationRequested();
             using var iterationSpan = PerfTracer.Step("agent.iteration", "n", PerfTracer.Invariant(iterations));
 
-            if (_maxIterations is { } budget && iterations > budget)
+            if ((_maxIterations is { } budget && iterations > budget) || options.Budget.Tokens is { } limit && tokens >= limit)
             {
-                var budgetText = $"[外部任务轮次预算已耗尽（{budget} 轮）。当前执行在工具调用后停止，" +
+                var budgetText = $"[外部任务轮次预算已耗尽（轮次或 token）。当前执行在工具调用后停止，" +
                                  "结果可能未完成；请检查已完成的工具结果后继续。]";
                 var budgetResponse = PureModelResponse.FromText(budgetText);
                 var budgetMsg = new PureAgentMessage(PureAgentRole.Assistant, budgetText);
                 conversationHistory.Add(budgetMsg);
-                onMessageAppended?.Invoke(budgetMsg);
+                options.OnMessageAppended?.Invoke(budgetMsg);
                 return new PureAgentTurnResult(PureAgentTurnStatus.Completed, budgetResponse, allToolResults,
                     "外部任务轮次预算已耗尽", lastUsage, Truncated: true);
             }
@@ -132,20 +99,20 @@ public sealed class NativeAgentLoop
             // 交互主会话不注入人为的预算提示，也不在最后一轮禁用工具。
             // 没有显式预算时只受取消、模型错误、工具超时和模型自身终态控制。
             // Steer：在下一轮模型请求之前注入用户插队消息。
-            while (NextSteering(takeSteeringMessage, takeSteering) is { } steerMsg)
+            while (NextSteering(options.TakeSteeringMessage, options.TakeSteering) is { } steerMsg)
             {
                 conversationHistory.Add(steerMsg);
-                onMessageAppended?.Invoke(steerMsg);
+                options.OnMessageAppended?.Invoke(steerMsg);
             }
 
             // 每轮请求前给宿主一次准备机会（上下文压缩等）。必须在历史写入之后、
             // 请求序列化之前执行，且不能改变本轮已经追加的用户/工具消息语义。
-            if (prepareRequest is not null)
-                await prepareRequest(cancellationToken).ConfigureAwait(false);
+            if (options.PrepareRequest is not null)
+                await options.PrepareRequest(cancellationToken).ConfigureAwait(false);
 
             // 直接引用实时历史列表发送请求；所有变更都发生在 await 之后、请求序列化之前，
             // 因此模型客户端看到的是一致的前缀（回合闸门保证无并发写者）。
-            var request = new PureModelRequest(conversationHistory, toolNames, modelId, toolDefinitions, reasoningEffort);
+            var request = new PureModelRequest(conversationHistory, toolNames, modelId, definitions, options.ReasoningEffort);
             PerfContextEstimate.Record(request);
             PureModelResponse response;
             try
@@ -158,14 +125,15 @@ public sealed class NativeAgentLoop
                     modelSpan.PublishProgress();
                     try
                     {
-                        response = await RequestModelAsync(request, streamCallbacks, cancellationToken).ConfigureAwait(false);
+                        response = await RequestModelAsync(request, options.StreamCallbacks, cancellationToken).ConfigureAwait(false);
                     }
                     catch (OperationCanceledException) { modelSpan.Cancel(); throw; }
                     catch (Exception error) { modelSpan.Fail(error.GetType().Name); throw; }
                 }
                 CompletedModelCalls++;
+                tokens += response.Usage?.TotalTokens ?? (response.Usage?.InputTokens ?? 0) + (response.Usage?.OutputTokens ?? 0);
                 lastUsage = response.Usage ?? lastUsage;
-                if (response.Usage is { IsEmpty: false } usage) onModelUsage?.Invoke(usage);
+                if (response.Usage is { IsEmpty: false } usage) options.OnModelUsage?.Invoke(usage);
                 iterationSpan.Tag("toolCalls", response.ToolCalls.Count);
             }
             catch (OperationCanceledException)
@@ -173,12 +141,12 @@ public sealed class NativeAgentLoop
                 iterationSpan.Cancel();
                 throw;
             }
-            catch (ModelClientException ex) when (recoverFromContextOverflow is not null &&
+            catch (ModelClientException ex) when (options.RecoverFromContextOverflow is not null &&
                                                   IsContextOverflow(ex))
             {
                 // 上下文超限是可恢复错误：压缩一次后重试本轮，而不是把长任务判死。
                 iterationSpan.Tag("contextOverflow", true);
-                if (await recoverFromContextOverflow(cancellationToken).ConfigureAwait(false))
+                if (await options.RecoverFromContextOverflow(cancellationToken).ConfigureAwait(false))
                     continue;
                 return new PureAgentTurnResult(
                     PureAgentTurnStatus.Failed,
@@ -204,13 +172,13 @@ public sealed class NativeAgentLoop
                 var finalMsg = new PureAgentMessage(PureAgentRole.Assistant, finalText,
                     Usage: response.Usage) { ReasoningContent = response.ReasoningContent, ProviderState = response.ProviderState };
                 conversationHistory.Add(finalMsg);
-                onMessageAppended?.Invoke(finalMsg);
+                options.OnMessageAppended?.Invoke(finalMsg);
                 // 纯文本流期间也允许插话：模型本轮结束不代表在途用户输入已处理。
                 // 先将它入历史，再继续请求，避免留到用户下一次发送才生效。
-                if (NextSteering(takeSteeringMessage, takeSteering) is { } userMessage)
+                if (NextSteering(options.TakeSteeringMessage, options.TakeSteering) is { } userMessage)
                 {
                     conversationHistory.Add(userMessage);
-                    onMessageAppended?.Invoke(userMessage);
+                    options.OnMessageAppended?.Invoke(userMessage);
                     continue;
                 }
                 return new PureAgentTurnResult(PureAgentTurnStatus.Completed,
@@ -220,13 +188,16 @@ public sealed class NativeAgentLoop
             }
 
             // 2. 模型请求调用工具：先将带有 ToolCalls 的 Assistant 消息入库
+            if (response.ToolCalls.Any(c => string.IsNullOrWhiteSpace(c.Id)) ||
+                response.ToolCalls.Select(c => c.Id).Distinct(StringComparer.Ordinal).Count() != response.ToolCalls.Count)
+                return new(PureAgentTurnStatus.Failed, response, allToolResults, "模型返回了空或重复的工具调用 ID。");
             var assistantToolMsg = new PureAgentMessage(
                 PureAgentRole.Assistant,
                 response.Text ?? "",
                 ToolCalls: response.ToolCalls,
                 Usage: response.Usage) { ReasoningContent = response.ReasoningContent, ProviderState = response.ProviderState };
             conversationHistory.Add(assistantToolMsg);
-            onMessageAppended?.Invoke(assistantToolMsg);
+            options.OnMessageAppended?.Invoke(assistantToolMsg);
 
             // 3. 执行工具调用：只读安全工具并发并行执行，写操作独占串行执行，结果严格保序回填
             //    索引遍历响应中的调用快照；历史在循环中追加不影响正在遍历的 callList。
@@ -236,10 +207,10 @@ public sealed class NativeAgentLoop
                 {
                     var failRes = new PureToolResult(call.Id, false, "当前未配置工具调度器，无法执行工具。");
                     allToolResults.Add(failRes);
-                    onToolCompleted?.Invoke(call, failRes);
+                    options.OnToolCompleted?.Invoke(call, failRes);
                     var failMsg = new PureAgentMessage(PureAgentRole.Tool, failRes.Content, ToolCallId: call.Id);
                     conversationHistory.Add(failMsg);
-                    onMessageAppended?.Invoke(failMsg);
+                    options.OnMessageAppended?.Invoke(failMsg);
                 }
             }
             else
@@ -249,22 +220,24 @@ public sealed class NativeAgentLoop
 
                 void Record(PureToolCall call, PureToolResult result)
                 {
+                    result = result with { Id = call.Id };
                     completed.Add(call.Id);
                     allToolResults.Add(result);
-                    onToolCompleted?.Invoke(call, result);
+                    options.RecordEvent?.Invoke(new("result", Call: call, Result: result, ExternalEffects: Describe(call).ExternalEffects));
+                    options.OnToolCompleted?.Invoke(call, result);
                     var toolMsg = new PureAgentMessage(PureAgentRole.Tool, PruneToolResult(result.Content),
                         ToolCallId: call.Id);
                     conversationHistory.Add(toolMsg);
-                    onMessageAppended?.Invoke(toolMsg);
+                    options.OnMessageAppended?.Invoke(toolMsg);
                 }
 
                 PureToolResult? Denied(PureToolCall call)
                 {
-                    if (!declaredToolNames.Contains(call.Name))
+                    if (!declaredToolNames.Contains(call.Name) || definitions is not null && !definitions.Any(d => d.Name == call.Name))
                         return new PureToolResult(call.Id, false,
                             $"<tool_use_error>本次请求未声明工具 '{call.Name}'。</tool_use_error>");
-                    if (currentMode?.Invoke() == PermissionMode.Plan &&
-                        !ProductionToolDispatcher.IsPlanSafeTool(call.Name))
+                    if (options.CurrentMode?.Invoke() == PermissionMode.Plan &&
+                        !Describe(call).PlanSafe)
                         return new PureToolResult(call.Id, false,
                             $"<tool_use_error>Plan 模式禁止执行工具 '{call.Name}'。</tool_use_error>");
                     return null;
@@ -274,19 +247,18 @@ public sealed class NativeAgentLoop
                 {
                     toolToken.ThrowIfCancellationRequested();
                     if (Denied(call) is { } denied) return denied;
-                    var needsApproval = !ProductionToolDispatcher.IsConcurrencySafe(call.Name) &&
-                                        !string.Equals(call.Name, "update_plan", StringComparison.Ordinal);
+                    var needsApproval = !Describe(call).PlanSafe;
                     using var toolSpan = PerfTracer.Step("tool", "tool", call.Name);
                     if (_toolDispatcher is Security.SecurityToolDispatcher security)
-                        return await security.ExecuteCheckedAsync(call, approvalGate, needsApproval,
+                        return await security.ExecuteCheckedAsync(call, options.ApprovalGate, needsApproval,
                             () => Denied(call), toolToken).ConfigureAwait(false);
-                    if (approvalGate is not null && needsApproval)
+                    if (options.ApprovalGate is not null && needsApproval)
                     {
                         bool approved;
                         using (var approvalSpan = PerfTracer.Step("tool.approval", "tool", call.Name))
                         {
-                            approvalSpan.Tag("safe", ProductionToolDispatcher.IsConcurrencySafe(call.Name));
-                            approved = await approvalGate(call, toolToken).ConfigureAwait(false);
+                            approvalSpan.Tag("safe", Describe(call).PlanSafe);
+                            approved = await options.ApprovalGate(call, toolToken).ConfigureAwait(false);
                             approvalSpan.Tag("approved", approved);
                             if (!approved) approvalSpan.Cancel();
                         }
@@ -326,11 +298,11 @@ public sealed class NativeAgentLoop
                     {
                         cancellationToken.ThrowIfCancellationRequested();
                         var call = callList[i];
-                        if (ProductionToolDispatcher.IsConcurrencySafe(call.Name))
+                        if (Claim(call).Access != ResourceAccess.Barrier)
                         {
                             var batch = new List<PureToolCall> { call };
                             while (i + 1 < callList.Count &&
-                                   ProductionToolDispatcher.IsConcurrencySafe(callList[i + 1].Name))
+                                   !batch.Any(prior => options.Scheduler.Conflicts(Claim(prior), Claim(callList[i + 1]))))
                             {
                                 i++;
                                 batch.Add(callList[i]);
@@ -338,27 +310,33 @@ public sealed class NativeAgentLoop
 
                             if (batch.Count == 1)
                             {
-                                onToolStarting?.Invoke(call);
+                                options.OnToolStarting?.Invoke(call);
                                 Record(call, await ExecuteOneAsync(call, cancellationToken).ConfigureAwait(false));
                             }
                             else
                             {
                                 using var batchSpan = PerfTracer.Step("tool.batch", "count", PerfTracer.Invariant(batch.Count));
-                                foreach (var b in batch) onToolStarting?.Invoke(b);
-                                var results = await Task.WhenAll(batch.Select(c => ExecuteOneAsync(c, cancellationToken))).ConfigureAwait(false);
-                                for (var j = 0; j < batch.Count; j++) Record(batch[j], results[j]);
+                                foreach (var b in batch) options.OnToolStarting?.Invoke(b);
+                                var tasks = batch.Select(c => ExecuteOneAsync(c, cancellationToken)).ToArray();
+                                try { await Task.WhenAll(tasks).ConfigureAwait(false); }
+                                finally
+                                {
+                                    for (var j = 0; j < batch.Count; j++)
+                                        Record(batch[j], tasks[j].IsCompletedSuccessfully ? tasks[j].Result :
+                                            new(batch[j].Id, false, "<tool_use_error>canceled before completion</tool_use_error>"));
+                                }
                             }
                         }
-                        else if (string.Equals(call.Name, "run_command", StringComparison.Ordinal) &&
-                                 waitForSteering is not null &&
-                                 onToolDetachedToBackground is not null)
+                        else if (Describe(call).Detachable &&
+                                 options.WaitForSteering is not null &&
+                                 options.OnToolDetachedToBackground is not null)
                         {
-                            onToolStarting?.Invoke(call);
-                            var toolToken = toolCancellationProvider?.Invoke(call) ?? cancellationToken;
+                            options.OnToolStarting?.Invoke(call);
+                            var toolToken = options.ToolCancellationProvider?.Invoke(call) ?? cancellationToken;
                             var toolTask = ExecuteOneAsync(call, toolToken);
                             using var steerWaitCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                             Task steerTask;
-                            try { steerTask = waitForSteering(steerWaitCts.Token); }
+                            try { steerTask = options.WaitForSteering(steerWaitCts.Token); }
                             catch (OperationCanceledException) { throw; }
                             var winner = await Task.WhenAny(toolTask, steerTask).ConfigureAwait(false);
                             if (winner == toolTask || toolTask.IsCompleted)
@@ -370,7 +348,7 @@ public sealed class NativeAgentLoop
                             else
                             {
                                 cancellationToken.ThrowIfCancellationRequested();
-                                onToolDetachedToBackground(call, toolTask);
+                                options.OnToolDetachedToBackground(call, toolTask);
                                 Record(call, new PureToolResult(call.Id, true,
                                     "[命令已转入后台继续运行（未中断），用户已发起实时插话；命令完成后结果会自动注入上下文。请立即回应用户的插话。]"));
                                 for (var k = i + 1; k < callList.Count; k++)
@@ -384,7 +362,7 @@ public sealed class NativeAgentLoop
                         }
                         else
                         {
-                            onToolStarting?.Invoke(call);
+                            options.OnToolStarting?.Invoke(call);
                             Record(call, await ExecuteOneAsync(call, cancellationToken).ConfigureAwait(false));
                         }
 
@@ -395,7 +373,7 @@ public sealed class NativeAgentLoop
                 {
                     // 中断时仍未完成的调用必须补一条合成 tool_result，
                     // 否则 assistant(tool_calls) 后面缺少配对的 tool 消息，下一次请求会被 API 拒绝。
-                    // 同一消息也必须经 onMessageAppended 通知会话：RoundRecorder 借此关闭
+                    // 同一消息也必须经 options.OnMessageAppended 通知会话：RoundRecorder 借此关闭
                     // 等待中的工具消息，否则取消后会话无法开始新的助手消息。
                     foreach (var pending in callList)
                     {
@@ -403,12 +381,12 @@ public sealed class NativeAgentLoop
                         var cancelled = new PureToolResult(pending.Id, false,
                             "<tool_use_error>canceled before completion</tool_use_error>");
                         allToolResults.Add(cancelled);
-                        // 不调用 onToolCompleted：UI 状态由会话终态标记为 Cancelled，
+                        // 不调用 options.OnToolCompleted：UI 状态由会话终态标记为 Cancelled，
                         // 这里只补上协议所需的 tool_result 配对。
                         var cancelledMsg = new PureAgentMessage(PureAgentRole.Tool, cancelled.Content,
                             ToolCallId: pending.Id);
                         conversationHistory.Add(cancelledMsg);
-                        onMessageAppended?.Invoke(cancelledMsg);
+                        options.OnMessageAppended?.Invoke(cancelledMsg);
                     }
                     throw;
                 }

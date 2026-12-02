@@ -22,8 +22,7 @@ public static class NativeSessionFactory
         Func<IReadOnlyList<IPureToolDispatcher>>? pluginProviders = null,
         bool supportsImages = true, SkillRegistry? skills = null, McpManager? mcp = null,
         INativeSubagentRuntime? subagents = null,
-        int? maxIterations = null, Func<string, bool>? hostToolAllowed = null,
-        Action<PureToolCall, string, int?>? hostExecutionAudit = null, string? managedWorkspaceRoot = null)
+        KernelHost? host = null)
     {
         ArgumentNullException.ThrowIfNull(settings);
         // run_command 的默认 shell、超时等高级设置按存储实时读取（含子代理自建的调度器）。
@@ -44,80 +43,48 @@ public static class NativeSessionFactory
             modelId = current.SelectedModel;
         }
 
-        // 内置工具始终绑定当前会话的工作区；插件工具按组合根提供的实时注册表路由。
-        var securityPolicy = new Security.SecurityPolicyStore(settings.DataRoot);
-        var securityEvaluator = new Security.SecurityPolicyEvaluator(securityPolicy,
-            Path.GetFullPath(workspaceRoot ?? Environment.CurrentDirectory))
-        {
-            ManagedWorkspaceRoot = managedWorkspaceRoot,
-            // 受管工作树会话不接受工作区外的命令起始目录授权。
-            CommandDirectories = managedWorkspaceRoot is null ? new Security.CommandDirectoryGrants() : null
-        };
-        var securityAudit = new Security.SecurityAuditStore(settings.DataRoot);
-        var builtin = new ProductionToolDispatcher(workspaceRoot)
-        {
-            SecurityEvaluator = securityEvaluator,
-            HostAuthorization = hostToolAllowed,
-            HostExecutionAudit = hostExecutionAudit
-        };
-        var baseDispatcher = toolRegistry
-            ?? (pluginProviders is null ? builtin : new NativeToolComposite(builtin, pluginProviders));
-        var pluginCatalog = toolRegistry as Plugins.IPluginToolCatalog
-                            ?? baseDispatcher as Plugins.IPluginToolCatalog;
-        // 兼容调用方提供的插件注册表：实际 fallback 调度器也必须拿到资源守卫。
-        var resourceDispatcher = baseDispatcher switch
-        {
-            ProductionToolDispatcher production => production,
-            Plugins.PluginToolRegistry { InnerDispatcher: ProductionToolDispatcher production } => production,
-            _ => null,
-        };
-        if (resourceDispatcher is not null)
-        {
-            resourceDispatcher.SecurityEvaluator = securityEvaluator;
-            resourceDispatcher.HostAuthorization = hostToolAllowed;
-            resourceDispatcher.HostExecutionAudit = hostExecutionAudit;
-        }
-        securityEvaluator.IsApplicationTool = name => baseDispatcher is Plugins.IApplicationToolCatalog application &&
-            application.ApplicationToolNames.Contains(name, StringComparer.Ordinal);
-        securityEvaluator.IsExternalTool = name => pluginCatalog?.ActiveToolNames.Contains(name, StringComparer.Ordinal) == true ||
-            (toolRegistry is not null && toolRegistry is not ProductionToolDispatcher && pluginCatalog is null);
-
-        // 技能是轻量的 Markdown 资源：发现失败不影响会话；skill 工具统一由注册表处理。
-        Diagnostics.StartupProbe.Mark("fumo.skills.begin", "discover skills");
+        host ??= new("chat", Path.GetFullPath(workspaceRoot ?? Environment.CurrentDirectory));
+        workspaceRoot = Path.GetFullPath(host.Workspace);
+        var log = new KernelEventLog();
+        var evaluator = new Security.SecurityPolicyEvaluator(new(settings.DataRoot), workspaceRoot)
+            { ManagedWorkspaceRoot = workspaceRoot };
+        var audit = new Security.SecurityAuditStore(settings.DataRoot);
+        var builtin = new ProductionToolDispatcher(workspaceRoot) { SecurityEvaluator = evaluator };
+        builtin.HostExecutionAudit = (call, state, pid) => log.Append(new(state, Call: call, ProcessId: pid,
+            ExternalEffects: ProductionToolDispatcher.Describe(call.Name).ExternalEffects));
+        var plugins = new NativeToolComposite(builtin, pluginProviders);
+        var catalog = toolRegistry as IPluginToolCatalog ?? plugins;
         skills ??= SkillRegistry.Discover(workspaceRoot);
-        Diagnostics.StartupProbe.Mark("fumo.skills.end", $"{skills.All.Count} skills" );
-        Diagnostics.StartupProbe.Mark("fumo.mcp.begin", "load MCP manager");
         mcp ??= McpManager.Load(workspaceRoot);
-        Diagnostics.StartupProbe.Mark("fumo.mcp.end", $"{mcp.Servers.Count} MCP servers");
-        // 能力链：插件/内置 → Skill → MCP。子代理可按定义白名单使用这些能力。
-        IPureToolDispatcher capabilities = new SkillAwareDispatcher(baseDispatcher, skills);
-        capabilities = new McpGatewayDispatcher(capabilities, mcp);
-        // Recheck live authority inside the approval wrapper, after any human/policy wait.
-        if (hostToolAllowed is not null) capabilities = new HostToolBoundary(capabilities, hostToolAllowed);
-        capabilities = new Security.SecurityToolDispatcher(capabilities, securityEvaluator, securityAudit);
-
-        var capabilityDefinitions = new List<PureToolDefinition>();
-        if (skills.HasModelInvocableSkills) capabilityDefinitions.Add(SkillRegistry.Definition);
-        if (mcp.HasServers) capabilityDefinitions.Add(McpGatewayDispatcher.Definition);
-        if (pluginCatalog is { } catalog)
+        var gateway = new McpGatewayDispatcher(builtin, mcp);
+        IEnumerable<Capability> BaseRoutes()
         {
-            capabilityDefinitions.AddRange(catalog.ActiveRegistrations.Select(registration =>
-                new PureToolDefinition(registration.Name, registration.Description,
-                    registration.ParametersJsonSchema)));
+            foreach (var c in builtin.Capabilities) yield return c;
+            yield return ApprovalCapability.For(host.Permissions);
+            foreach (var c in host.Tools()) yield return c with { Descriptor = c.Descriptor with { Trust = TrustTier.Host } };
+            foreach (var c in catalog.ActiveRegistrations)
+                yield return new(CapabilityDescriptor.External(new(c.Name, c.Description, c.ParametersJsonSchema)),
+                    (toolRegistry ?? plugins).DispatchAsync);
+            if (skills.HasModelInvocableSkills) yield return new(CapabilityDescriptor.External(SkillRegistry.Definition), skills.DispatchAsync);
+            if (mcp.HasServers) yield return new(CapabilityDescriptor.External(McpGatewayDispatcher.Definition), gateway.DispatchAsync);
         }
-
-        // Subagent 是可选插件能力；核心未安装时不创建、不声明、也不注入工具。
+        var childBus = new CapabilityBus(BaseRoutes, host) { Observe = entry => log.Append(entry) };
+        var childTools = new Security.SecurityToolDispatcher(childBus, evaluator, audit);
         if (subagents is null && client is not null && NativeSubagentRegistry.Factory is { } factory)
-            subagents = factory.Create(client, capabilities, modelId, workspaceRoot, capabilityDefinitions);
-
-        // 调度链：可选 Subagent → MCP → Skill → 插件/内置。
-        IPureToolDispatcher dispatcher = subagents is null ? capabilities :
-            new Security.SecurityToolDispatcher(subagents.Wrap(capabilities), securityEvaluator, securityAudit);
-
-        if (hostToolAllowed is not null) dispatcher = new HostToolBoundary(dispatcher, hostToolAllowed,
-            hostExecutionAudit is null ? null : call => hostExecutionAudit(call, "host-dispatching", null));
-        // 主会话默认不设置轮次预算。CLI/无人值守调用方如需预算，显式传入 maxIterations。
-        var engine = new PureCSharpAgentEngine(dispatcher, client, maxIterations);
+            subagents = factory.Create(client, childTools, modelId, workspaceRoot,
+                childBus.Catalog().Select(c => c.Definition).ToArray());
+        var subagentTool = subagents?.Wrap(childBus);
+        IEnumerable<Capability> Routes()
+        {
+            foreach (var c in BaseRoutes()) yield return c;
+            if (subagents is { IsActive: true } && subagentTool is not null)
+                yield return new(CapabilityDescriptor.External(subagents.ToolDefinition), subagentTool.DispatchAsync);
+        }
+        var bus = new CapabilityBus(Routes, host) { Observe = entry => log.Append(entry) };
+        evaluator.Describe = name => bus.Find(name) ?? ProductionToolDispatcher.Describe(name);
+        var dispatcher = new Security.SecurityToolDispatcher(bus, evaluator, audit);
+        var engine = new PureCSharpAgentEngine(dispatcher, client, host.Budget.Rounds)
+            { Host = host, Bus = bus, Primitives = builtin, Events = log };
 
         // 上下文压缩阈值来自模型目录声明的真实窗口，而不是写死的字符数。
         // 目录不可用时返回 null，引擎退回物理内存保护。
@@ -141,7 +108,7 @@ public static class NativeSessionFactory
         var chat = new NativeCSharpChatSession(
             engine, sessionId, modelId,
             systemPromptProvider: systemPromptProvider,
-            pluginTools: pluginCatalog,
+            pluginTools: catalog,
             persistFilePath: persistFilePath,
             supportsImages: supportsImages,
             skills: skills,
@@ -150,7 +117,6 @@ public static class NativeSessionFactory
             workspaceRoot: workspaceRoot,
             ownedResource: client as IDisposable);
 
-        chat.HostToolAllowed = hostToolAllowed;
         if (!string.IsNullOrWhiteSpace(current.ThinkingLevel) && current.ThinkingLevel != "off")
             chat.SetThinkingLevel(current.ThinkingLevel);
 

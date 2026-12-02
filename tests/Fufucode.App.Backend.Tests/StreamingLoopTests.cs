@@ -58,12 +58,11 @@ internal static class StreamingLoopTests
 
             var callbacks = client.RecordingCallbacks();
             var appended = new List<PureAgentMessage>();
-            var result = await loop.ExecuteLoopAsync(
-                history,
-                new[] { "read_file" },
-                "deepseek-chat",
-                appended.Add,
-                callbacks);
+            var result = await loop.ExecuteLoopAsync(history, new[] { "read_file" }, "deepseek-chat", new LoopOptions
+            {
+                OnMessageAppended = appended.Add,
+                StreamCallbacks = callbacks
+            });
 
             checks.Equal(PureAgentTurnStatus.Completed, result.Status, "流式多轮循环达到 Completed");
             checks.Equal(0, client.NonStreamingCalls, "循环全程未回退到一次性请求");
@@ -130,8 +129,10 @@ internal static class StreamingLoopTests
             var loop = new NativeAgentLoop(client, dispatcher, maxIterations: 5);
             var history = new List<PureAgentMessage> { new(PureAgentRole.User, "都看一下") };
 
-            var result = await loop.ExecuteLoopAsync(history, new[] { "list_dir", "read_file" }, null,
-                null, client.RecordingCallbacks());
+            var result = await loop.ExecuteLoopAsync(history, new[] { "list_dir", "read_file" }, null, new LoopOptions
+            {
+                StreamCallbacks = client.RecordingCallbacks()
+            });
 
             checks.Equal(PureAgentTurnStatus.Completed, result.Status, "多工具轮次收敛到 Completed");
             checks.Equal(2, result.ToolResults.Count, "两个工具调用都被调度");
@@ -201,8 +202,10 @@ internal static class StreamingLoopTests
         var history = new List<PureAgentMessage> { new(PureAgentRole.User, "触发流错误") };
         var deltas = new List<string>();
 
-        var result = await loop.ExecuteLoopAsync(history, Array.Empty<string>(), null, null,
-            new ModelStreamCallbacks { OnTextDelta = deltas.Add });
+        var result = await loop.ExecuteLoopAsync(history, Array.Empty<string>(), null, new LoopOptions
+            {
+                StreamCallbacks = new ModelStreamCallbacks { OnTextDelta = deltas.Add }
+            });
 
         checks.Equal(PureAgentTurnStatus.Failed, result.Status, "流内错误使循环进入 Failed 终态");
         checks.Check(result.Error?.Contains("invalid tool schema") == true, "失败结果携带服务端 error.message");
@@ -219,7 +222,7 @@ internal static class StreamingLoopTests
         var loop = new NativeAgentLoop(client, null, maxIterations: 2);
         var history = new List<PureAgentMessage> { new(PureAgentRole.User, "hi") };
 
-        var result = await loop.ExecuteLoopAsync(history, Array.Empty<string>(), null, null, null);
+        var result = await loop.ExecuteLoopAsync(history, Array.Empty<string>(), null);
         checks.Equal(PureAgentTurnStatus.Completed, result.Status, "无流式回调时循环正常完成");
         checks.Equal("无回调也正常", result.Response.Text, "无回调时仍返回聚合文本");
     }
@@ -261,8 +264,10 @@ internal static class StreamingLoopTests
             var history = new List<PureAgentMessage> { new(PureAgentRole.User, "读取 e2e.txt") };
 
             var deltas = new List<string>();
-            var result = await loop.ExecuteLoopAsync(history, new[] { "read_file" }, "gpt-4o", null,
-                new ModelStreamCallbacks { OnTextDelta = deltas.Add });
+            var result = await loop.ExecuteLoopAsync(history, new[] { "read_file" }, "gpt-4o", new LoopOptions
+            {
+                StreamCallbacks = new ModelStreamCallbacks { OnTextDelta = deltas.Add }
+            });
 
             checks.Equal(PureAgentTurnStatus.Completed, result.Status, "真实客户端端到端循环 Completed");
             checks.Equal(2, requestCount, "端到端循环发出 2 次 HTTP 请求");
@@ -298,7 +303,7 @@ internal static class StreamingLoopTests
         var cancelled = false;
         try
         {
-            await loop.ExecuteLoopAsync(history, Array.Empty<string>(), null, null, null, cts.Token);
+            await loop.ExecuteLoopAsync(history, Array.Empty<string>(), null, cancellationToken: cts.Token);
         }
         catch (OperationCanceledException)
         {

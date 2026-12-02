@@ -47,15 +47,14 @@ internal static class LiveAgentLoopProbe
             var tools = new[] { "read_file", "write_file", "edit_file", "list_dir", "grep_search", "glob_files", "run_command" };
             var toolDefs = ProductionToolDispatcher.GetBuiltinToolDefinitions();
 
-            var result = await loop.ExecuteLoopAsync(history,
-                tools, model,
-                onMessageAppended: message => Console.WriteLine($"[{message.Role}] {Truncate(message.Content)}"),
-                streamCallbacks: null,
-                cancellationToken: CancellationToken.None,
-                onToolStarting: call => Console.WriteLine($"  -> {call.Name} {Truncate(call.ArgumentsJson, 120)}"),
-                onToolCompleted: (call, toolResult) =>
+            var result = await loop.ExecuteLoopAsync(history, tools, model, new LoopOptions
+            {
+                OnMessageAppended = message => Console.WriteLine($"[{message.Role}] {Truncate(message.Content)}"),
+                OnToolStarting = call => Console.WriteLine($"  -> {call.Name} {Truncate(call.ArgumentsJson, 120)}"),
+                OnToolCompleted = (call, toolResult) =>
                     Console.WriteLine($"  <- {(toolResult.Success ? "ok" : "FAIL")} {Truncate(toolResult.Content, 120)}"),
-                toolDefinitions: toolDefs);
+                ToolDefinitions = toolDefs
+            }, cancellationToken: CancellationToken.None);
 
             Console.WriteLine();
             Console.WriteLine($"loop status : {result.Status}");
@@ -77,15 +76,14 @@ internal static class LiveAgentLoopProbe
             history.Add(new PureAgentMessage(PureAgentRole.User,
                 "使用 edit_file 工具把 result.txt 中的 '-done' 精确替换为 '-edited-by-deepseek'。完成后简述。"));
 
-            var editResult = await loop.ExecuteLoopAsync(history,
-                tools, model,
-                onMessageAppended: message => Console.WriteLine($"[{message.Role}] {Truncate(message.Content)}"),
-                streamCallbacks: null,
-                cancellationToken: CancellationToken.None,
-                onToolStarting: call => Console.WriteLine($"  -> {call.Name} {Truncate(call.ArgumentsJson, 120)}"),
-                onToolCompleted: (call, toolResult) =>
+            var editResult = await loop.ExecuteLoopAsync(history, tools, model, new LoopOptions
+            {
+                OnMessageAppended = message => Console.WriteLine($"[{message.Role}] {Truncate(message.Content)}"),
+                OnToolStarting = call => Console.WriteLine($"  -> {call.Name} {Truncate(call.ArgumentsJson, 120)}"),
+                OnToolCompleted = (call, toolResult) =>
                     Console.WriteLine($"  <- {(toolResult.Success ? "ok" : "FAIL")} {Truncate(toolResult.Content, 120)}"),
-                toolDefinitions: toolDefs);
+                ToolDefinitions = toolDefs
+            }, cancellationToken: CancellationToken.None);
 
             var editedContent = File.Exists(resultPath) ? await File.ReadAllTextAsync(resultPath) : null;
             Console.WriteLine($"edited result.txt : {editedContent ?? "<missing>"}");

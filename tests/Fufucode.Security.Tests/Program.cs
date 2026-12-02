@@ -104,7 +104,7 @@ try
     Check(!string.Join("", Directory.GetFiles(data, "security-audit*").Select(File.ReadAllText)).Contains(secret), "audit never stores raw secret");
     fake.Output = "ok";
     using (var restricted = (NativeCSharpChatSession)NativeSessionFactory.Create(new AppSettingsStore(new AppDataLayout(Path.Combine(root, "restricted"))),
-        "restricted-lead", workspace, toolRegistry: fake, hostToolAllowed: name => name == "read_file"))
+        "restricted-lead", workspace, host: new("verifier", workspace, ToolEffect.Read)))
     {
         var names = (IReadOnlyList<string>)typeof(NativeCSharpChatSession).GetMethod("BuildToolNames", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(restricted, null)!;
         Check(names.Contains("read_file") && !names.Contains("run_command") && !names.Contains("write_file"), "host role hides shell and writes from lead tool catalog");
@@ -174,14 +174,6 @@ try
     var path = Path.Combine(workspace, "restore.txt"); File.WriteAllText(path, "original");
     var production = new ProductionToolDispatcher(workspace) { SecurityEvaluator = evaluator };
     var direct = new SecurityToolDispatcher(production, evaluator, audit);
-    production.HostAuthorization = _ => false;
-    foreach (var deniedCall in new[] {
-        Call("write_file", new { path = "revoked.txt", content = "must not write" }),
-        Call("edit_file", new { path = "restore.txt", old_text = "changed", new_text = "must not edit" }),
-        Call("run_command", new { command = "exit 0" }) })
-        Check(!(await production.DispatchAsync(deniedCall)).Success, "revoked host authority blocks " + deniedCall.Name);
-    Check(!File.Exists(Path.Combine(workspace, "revoked.txt")), "revoked file tool created no artifact");
-    production.HostAuthorization = null;
     var processEvents = new List<(string State, int? Pid)>();
     production.HostExecutionAudit = (_, state, pid) => processEvents.Add((state, pid));
     using (var stopProcess = new CancellationTokenSource(TimeSpan.FromMilliseconds(500)))
@@ -228,11 +220,17 @@ try
     var readAsk = Call("read_file", new { path = "read-ask.txt" });
     var model = new TestModel(readAsk); var loop = new NativeAgentLoop(model, guard);
     var approvedReads = 0; var callsBefore = fake.Calls;
-    await loop.ExecuteLoopAsync([], ["read_file"], null, null, null, approvalGate: (_, _) => { approvedReads++; return Task.FromResult(true); });
+    await loop.ExecuteLoopAsync([], ["read_file"], null, new LoopOptions
+            {
+                ApprovalGate = (_, _) => { approvedReads++; return Task.FromResult(true); }
+            });
     Check(approvedReads == 1 && fake.Calls == callsBefore + 1, "actual agent loop approves reads before dispatch");
     callsBefore = fake.Calls;
     model = new TestModel(readAsk); loop = new NativeAgentLoop(model, guard);
-    await loop.ExecuteLoopAsync([], ["read_file"], null, null, null, approvalGate: (_, _) => { second.Update(s => s with { FileRules = [new("**/read-ask.txt", SecurityAction.Deny)] }); return Task.FromResult(true); });
+    await loop.ExecuteLoopAsync([], ["read_file"], null, new LoopOptions
+            {
+                ApprovalGate = (_, _) => { second.Update(s => s with { FileRules = [new("**/read-ask.txt", SecurityAction.Deny)] }); return Task.FromResult(true); }
+            });
     Check(fake.Calls == callsBefore, "actual agent loop rechecks policy after approval");
     second.Update(s => s with { FileRules = [new("**/read-ask.txt", SecurityAction.Ask)] });
     var childGuard = new SecurityToolDispatcher(fake, evaluator, audit);

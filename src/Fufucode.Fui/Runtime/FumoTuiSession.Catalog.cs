@@ -49,6 +49,6 @@ internal sealed partial class FumoTuiSession
             subagents,
             _project.Plugins.GetActivePluginSnapshots(),
             errors,
-            native?.HostToolAllowed));
+            native is null ? null : native.DeclaredTools.Select(d => d.Name).ToHashSet(StringComparer.Ordinal).Contains));
     }
 }

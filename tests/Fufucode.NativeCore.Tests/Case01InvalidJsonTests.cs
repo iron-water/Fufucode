@@ -99,13 +99,15 @@ internal static class Case01InvalidJsonTests
             var chunks = 0;
             var completed = false;
 
-            var result = await loop.ExecuteLoopAsync(history, new[] { "read_file", "write_file" }, "fixture", null,
-                new ModelStreamCallbacks
+            var result = await loop.ExecuteLoopAsync(history, new[] { "read_file", "write_file" }, "fixture", new LoopOptions
+            {
+                StreamCallbacks = new ModelStreamCallbacks
                 {
                     OnToolCallChunk = (_, _, _) => chunks++,
                     OnCompleted = () => completed = true,
                 },
-                onToolStarting: _ => started++);
+                OnToolStarting = _ => started++
+            });
 
             checks.Equal(PureAgentTurnStatus.Failed, result.Status, "corrupt middle frame fails the whole round");
             checks.Check(result.Error?.Contains("损坏的 JSON") == true, "failure explains the corrupt JSON frame");
@@ -140,13 +142,15 @@ internal static class Case01InvalidJsonTests
             var chunks = 0;
             var deltas = new List<string>();
 
-            var result = await loop.ExecuteLoopAsync(history, new[] { "read_file", "write_file" }, "fixture", null,
-                new ModelStreamCallbacks
+            var result = await loop.ExecuteLoopAsync(history, new[] { "read_file", "write_file" }, "fixture", new LoopOptions
+            {
+                StreamCallbacks = new ModelStreamCallbacks
                 {
                     OnToolCallChunk = (_, _, _) => chunks++,
                     OnTextDelta = deltas.Add,
                 },
-                onToolStarting: _ => started++);
+                OnToolStarting = _ => started++
+            });
 
             checks.Equal(PureAgentTurnStatus.Completed, result.Status, "explicit heartbeats do not fail the round");
             checks.Equal(2, result.ToolResults.Count, "read and write tool calls both dispatch");

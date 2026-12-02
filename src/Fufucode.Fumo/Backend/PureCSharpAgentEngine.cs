@@ -167,43 +167,21 @@ public sealed class PureCSharpAgentEngine : IObservablePureCSharpAgentEngine
     /// </summary>
     public static void RepairToolCallPairing(List<PureAgentMessage> history)
     {
-        var knownCallIds = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var message in history)
+        for (int i = 0; i < history.Count; i++)
         {
-            if (message.Role != PureAgentRole.Assistant || message.ToolCalls is not { Count: > 0 } calls)
-                continue;
-            foreach (var call in calls) knownCallIds.Add(call.Id);
-        }
-
-        // 移除找不到对应 tool_call 的孤立工具结果。
-        history.RemoveAll(message => message.Role == PureAgentRole.Tool &&
-                                     message.ToolCallId is { Length: > 0 } id &&
-                                     !knownCallIds.Contains(id));
-
-        for (var i = 0; i < history.Count; i++)
-        {
-            var message = history[i];
-            if (message.Role != PureAgentRole.Assistant || message.ToolCalls is not { Count: > 0 } calls)
-                continue;
-
-            var answered = new HashSet<string>(StringComparer.Ordinal);
-            var insertAt = i + 1;
-            while (insertAt < history.Count && history[insertAt].Role == PureAgentRole.Tool)
+            if (history[i].Role == PureAgentRole.Tool) { history.RemoveAt(i--); continue; }
+            if (history[i] is not { Role: PureAgentRole.Assistant, ToolCalls.Count: > 0 } message) continue;
+            int start = i + 1, end = start;
+            var answers = new Dictionary<string, PureAgentMessage>(StringComparer.Ordinal);
+            while (end < history.Count && history[end].Role == PureAgentRole.Tool)
             {
-                if (history[insertAt].ToolCallId is { Length: > 0 } id) answered.Add(id);
-                insertAt++;
+                if (history[end].ToolCallId is { } id) answers.TryAdd(id, history[end]);
+                end++;
             }
-
-            var missing = calls.Where(call => !answered.Contains(call.Id)).ToArray();
-            if (missing.Length == 0) continue;
-            for (var m = 0; m < missing.Length; m++)
-            {
-                history.Insert(insertAt + m, new PureAgentMessage(
-                    PureAgentRole.Tool,
-                    "<tool_use_error>canceled before completion</tool_use_error>",
-                    ToolCallId: missing[m].Id));
-            }
-            i = insertAt + missing.Length - 1;
+            history.RemoveRange(start, end - start);
+            foreach (var call in message.ToolCalls)
+                history.Insert(++i, answers.GetValueOrDefault(call.Id) ?? new(PureAgentRole.Tool,
+                    "<tool_use_error>canceled before completion</tool_use_error>", ToolCallId: call.Id));
         }
     }
 
@@ -235,22 +213,13 @@ public sealed class PureCSharpAgentEngine : IObservablePureCSharpAgentEngine
         }
     }
 
-    private ProductionToolDispatcher? ResolveProductionDispatcher() =>
-        ResolveProductionDispatcher(_toolDispatcher);
-
-    /// <summary>沿调度链向下找到真正的生产调度器（权限模式与计划状态都在它上面）。</summary>
-    private static ProductionToolDispatcher? ResolveProductionDispatcher(IPureToolDispatcher? dispatcher) =>
-        dispatcher switch
-        {
-            ProductionToolDispatcher production => production,
-            Security.SecurityToolDispatcher security => ResolveProductionDispatcher(security.Inner),
-            Plugins.IDelegatingToolDispatcher wrapper => ResolveProductionDispatcher(wrapper.InnerDispatcher),
-            SkillAwareDispatcher skill => ResolveProductionDispatcher(skill.Inner),
-            McpGatewayDispatcher mcp => ResolveProductionDispatcher(mcp.Inner),
-            INativeSubagentDispatcher { IsActive: true } subagent => ResolveProductionDispatcher(subagent.Inner),
-            NativeToolComposite composite => ResolveProductionDispatcher(composite.Builtin),
-            _ => null
-        };
+    public KernelEventLog Events { get; init; } = new();
+    public string RollbackGeneration() => "当前为种子代，没有可退回的上一代。";
+    public KernelHost? Host { get; init; }
+    public ICapabilityBus? Bus { get; init; }
+    public CapabilityDescriptor Describe(string name) => Bus?.Find(name) ?? ProductionToolDispatcher.Describe(name);
+    public ProductionToolDispatcher? Primitives { get; init; }
+    private ProductionToolDispatcher? ResolveProductionDispatcher() => Primitives ?? _toolDispatcher as ProductionToolDispatcher;
 
     public Task<PureAgentTurnResult> RunTurnAsync(PureModelRequest request, CancellationToken cancellationToken = default)
         => RunTurnCoreAsync(request, null, cancellationToken);
@@ -314,27 +283,29 @@ public sealed class PureCSharpAgentEngine : IObservablePureCSharpAgentEngine
             cancellationToken.ThrowIfCancellationRequested();
 
             var effectiveModel = request.ModelId ?? _modelId;
-            return await _loop.ExecuteLoopAsync(
-                _history,
-                request.ToolNames,
-                request.ModelId,
-                onMessageAppended: callbacks?.OnMessageAppended,
-                streamCallbacks: callbacks?.Stream,
-                cancellationToken,
-                onToolStarting: callbacks?.OnToolStarting,
-                onToolCompleted: callbacks?.OnToolCompleted,
-                toolDefinitions: request.ToolDefinitions,
-                approvalGate: ApprovalGate,
-                takeSteering: TakeSteering,
-                reasoningEffort: request.ReasoningEffort,
-                prepareRequest: ct => PrepareRequestAsync(effectiveModel, ct),
-                onModelUsage: OnModelUsage,
-                recoverFromContextOverflow: ct => RecoverFromContextOverflowAsync(effectiveModel, ct),
-                currentMode: () => Mode,
-                takeSteeringMessage: TakeSteeringMessage,
-                waitForSteering: WaitForSteeringAsync,
-                toolCancellationProvider: ToolCancellationProvider,
-                onToolDetachedToBackground: OnToolDetachedToBackground)
+            return await _loop.ExecuteLoopAsync(_history, request.ToolNames, request.ModelId, new LoopOptions
+            {
+                OnMessageAppended = callbacks?.OnMessageAppended,
+                StreamCallbacks = callbacks?.Stream,
+                OnToolStarting = callbacks?.OnToolStarting,
+                OnToolCompleted = callbacks?.OnToolCompleted,
+                ToolDefinitions = request.ToolDefinitions,
+                ApprovalGate = ApprovalGate,
+                TakeSteering = TakeSteering,
+                ReasoningEffort = request.ReasoningEffort,
+                PrepareRequest = ct => PrepareRequestAsync(effectiveModel, ct),
+                OnModelUsage = OnModelUsage,
+                RecoverFromContextOverflow = ct => RecoverFromContextOverflowAsync(effectiveModel, ct),
+                CurrentMode = () => Mode,
+                TakeSteeringMessage = TakeSteeringMessage,
+                WaitForSteering = WaitForSteeringAsync,
+                ToolCancellationProvider = ToolCancellationProvider,
+                OnToolDetachedToBackground = OnToolDetachedToBackground,
+                Describe = Describe,
+                Workspace = Host?.Workspace ?? Primitives?.WorkspaceRoot ?? Environment.CurrentDirectory,
+                Budget = Host?.Budget ?? new(),
+                RecordEvent = e => Events.Append(e)
+            }, cancellationToken: cancellationToken)
                 .ConfigureAwait(false);
         }
         finally

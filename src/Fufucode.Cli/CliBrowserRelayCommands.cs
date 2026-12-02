@@ -273,7 +273,7 @@ internal static class CliBrowserRelayCommands
 
         var manager = new PersistentSessionManager(options.PiNodePath ?? string.Empty, options.PiCliPath ?? string.Empty, layout)
         {
-            NativeClientName = "browser-relay-serve"
+            ClientName = "browser-relay-serve"
         };
         var pluginState = new PluginStateStore(layout);
         var toolRegistry = new PluginToolRegistry(new PluginCapabilityGateway(pluginState));
@@ -304,8 +304,8 @@ internal static class CliBrowserRelayCommands
         };
 
         plugins.ServiceResolver = type => type == typeof(ExternalBrowserBridge) ? server : null;
-        manager.NativePluginToolProviders = () => [toolRegistry];
-        manager.NativeSystemPromptProvider = new PluginStateSystemPromptProvider(pluginState);
+        manager.BindKernel = (project, _) => new(new("cli", project.Path), () => [toolRegistry], new PluginStateSystemPromptProvider(pluginState));
+
         try { plugins.InitializeInstalledPlugins(options.ProjectPath); } catch { }
 
         foreach (var o in origins)

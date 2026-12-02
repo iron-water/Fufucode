@@ -39,9 +39,12 @@ internal static class NativeTaskBench
                 var (prompt, verify) = MakeTask(root, task, id);
                 string[] tools = task == "edit" ? ["grep_search", "glob_files", "list_dir", "read_file", "edit_file", "write_file"]
                     : ["grep_search", "glob_files", "list_dir", "read_file"];
-                var engine = new PureCSharpAgentEngine(new FixtureTools(root), client, maxIterations: 5);
+                var fixture = new FixtureTools(root);
+                var host = new KernelHost("bench", root);
+                var bus = new CapabilityBus(() => tools.Select(n => new Capability(ProductionToolDispatcher.Describe(n), fixture.DispatchAsync)), host);
+                var engine = new PureCSharpAgentEngine(bus, client, maxIterations: 5) { Bus = bus, Host = host };
                 await using var session = new NativeCSharpChatSession(engine, modelId: model, workspaceRoot: ".",
-                    persistFilePath: Path.Combine(data, "session.json")) { HostToolAllowed = tools.Contains };
+                    persistFilePath: Path.Combine(data, "session.json"));
                 session.SetThinkingLevel("low");
                 var settled = new TaskCompletionSource<SessionOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
                 var failedTools = new HashSet<string>(StringComparer.Ordinal);

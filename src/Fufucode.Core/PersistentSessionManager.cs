@@ -107,16 +107,8 @@ public sealed partial class PersistentSessionManager
     /// 组合根提供的插件工具注册表（Browser Use / Seep 等）。FUMO 会话打开时读取，
     /// 安装/卸载插件后下一次请求立即反映；未接线时只暴露内置工具。
     /// </summary>
-    public Func<IReadOnlyList<IPureToolDispatcher>>? NativePluginToolProviders { get; set; }
-    public Func<string, bool>? NativeHostToolAllowed { get; set; }
-    public Func<string, bool>? NativeHostToolVisible { get; set; }
-    public Action<PureToolCall, string, int?>? NativeHostExecutionAudit { get; set; }
-    public string? NativeManagedWorkspaceRoot { get; set; }
-    public int? NativeMaxIterations { get; set; }
-    public Func<ProjectRecord, SessionRecord, IReadOnlyList<IPureToolDispatcher>>? NativeSessionToolProviders { get; set; }
-
-    /// <summary>组合根提供的插件人格片段（如 Seep 作战协议）；未接线时为 null。</summary>
-    public IPluginSystemPromptProvider? NativeSystemPromptProvider { get; set; }
+    public Func<ProjectRecord, SessionRecord, ChatKernelBinding> BindKernel { get; set; } =
+        (project, _) => new(new("chat", project.Path));
 
     /// <summary>
     /// 允许多个客户端（如 Desktop App 与 FUI）并发打开同一原生 FUMO 会话：
@@ -125,7 +117,7 @@ public sealed partial class PersistentSessionManager
     public bool AllowSharedNativeSessions { get; set; } = true;
 
     /// <summary>当前宿主标识（用于跨进程回合锁诊断，如 "app" / "fui" / "cli"）。</summary>
-    public string NativeClientName { get; set; } = "fumo";
+    public string ClientName { get; set; } = "fumo";
 
     /// <summary>全局默认后端（backend.json）；缺省 FUMO 原生内核。</summary>
     public BackendId PreferredBackend => BackendCapabilities.FromEngineId(
@@ -685,17 +677,12 @@ public sealed partial class PersistentSessionManager
                 : string.IsNullOrWhiteSpace(endpoint.ModelId) ? _settings.Current.SelectedModel : endpoint.ModelId;
             // 图片能力探测是可选能力，不是打开会话的前置条件：本地网关未就绪时会白等 2 秒。
             // 先按“支持图片”创建会话，探测在后台完成后再更新能力位。
+            var binding = BindKernel(project, session);
             var chat = (NativeCSharpChatSession)NativeSessionFactory.Create(
-                _settings, session.Id, project.Path, persistFilePath: file, apiKey: apiKey,
-                systemPromptProvider: NativeSystemPromptProvider,
-                pluginProviders: () => (NativePluginToolProviders?.Invoke() ?? [])
-                    .Concat(NativeSessionToolProviders?.Invoke(project, session) ?? []).ToArray(),
-                supportsImages: true, hostToolAllowed: NativeHostToolAllowed, hostExecutionAudit: NativeHostExecutionAudit,
-                managedWorkspaceRoot: NativeManagedWorkspaceRoot, maxIterations: NativeMaxIterations);
-            if (NativeHostToolVisible is { } visible)
-                chat.HostToolAllowed = visible;
+                _settings, session.Id, binding.Host.Workspace, persistFilePath: file, apiKey: apiKey,
+                systemPromptProvider: binding.Prompt, pluginProviders: binding.Plugins, host: binding.Host);
             if (AllowSharedNativeSessions)
-                chat.ConfigureSharedTurnLock(sessionDirectory, NativeClientName);
+                chat.ConfigureSharedTurnLock(sessionDirectory, ClientName);
             if (endpoint is not null && !string.IsNullOrWhiteSpace(resolvedModel))
             {
                 Diagnostics.StartupProbe.Mark("native.image-probe.begin", resolvedModel);

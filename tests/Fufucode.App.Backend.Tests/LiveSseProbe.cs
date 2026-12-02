@@ -99,12 +99,10 @@ internal static class LiveSseProbe
             };
 
             var loopDeltas = new List<string>();
-            var loopResult = await loop.ExecuteLoopAsync(
-                history,
-                new[] { "read_file", "list_dir" },
-                model,
-                null,
-                new ModelStreamCallbacks { OnTextDelta = loopDeltas.Add });
+            var loopResult = await loop.ExecuteLoopAsync(history, new[] { "read_file", "list_dir" }, model, new LoopOptions
+            {
+                StreamCallbacks = new ModelStreamCallbacks { OnTextDelta = loopDeltas.Add }
+            });
 
             Console.WriteLine($"[live-sse] loop status={loopResult.Status} " +
                               $"modelCalls={loop.CompletedModelCalls} toolResults={loopResult.ToolResults.Count}");

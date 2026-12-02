@@ -61,11 +61,10 @@ public sealed class RealSessionHost : IAsyncDisposable
             claudeExecutablePath: RealSessionBootstrap.ResolveClaudeRuntime(options),
             codexExecutablePath: RealSessionBootstrap.ResolveCodexRuntime(options),
             dshExecutablePath: RealSessionBootstrap.ResolveDshRuntime(options));
-        manager.NativePluginToolProviders = NativeBackendWiring.ToolProviders;
-        manager.NativeSessionToolProviders = (project, session) =>
-            sessionToolProviders?.Invoke(project.Path, session.Id) ?? [];
-        manager.NativeSystemPromptProvider = NativeBackendWiring.SystemPromptProvider;
-        manager.NativeClientName = "app";
+        manager.BindKernel = (project, session) => new(new("app", project.Path),
+            () => (NativeBackendWiring.ToolProviders?.Invoke() ?? []).Concat(sessionToolProviders?.Invoke(project.Path, session.Id) ?? []).ToArray(),
+            NativeBackendWiring.SystemPromptProvider);
+        manager.ClientName = "app";
         Fufucode.Core.Diagnostics.StartupProbe.Mark("host.manager", "PersistentSessionManager constructed");
         var project = manager.Metadata.GetOrCreateProject(projectPath);
         Fufucode.Core.Diagnostics.StartupProbe.Mark("host.project-metadata", project.Id);

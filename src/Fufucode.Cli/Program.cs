@@ -632,8 +632,8 @@ public static class Program
             pluginManager.InitializeInstalledPlugins(projectPath);
             foreach (var (k, v) in pluginManager.LoadErrors)
                 Console.Error.WriteLine($"[Plugin load error: {k}] {v}");
-            manager.NativePluginToolProviders = () => [toolRegistry];
-            manager.NativeSystemPromptProvider = new PluginStateSystemPromptProvider(stateStore);
+            manager.BindKernel = (project, _) => new(new("cli", project.Path), () => [toolRegistry], new PluginStateSystemPromptProvider(stateStore));
+
         }
         catch (Exception ex)
         {

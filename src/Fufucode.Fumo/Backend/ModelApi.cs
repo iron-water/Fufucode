@@ -5,7 +5,10 @@ using System.Linq;
 namespace Fufucode.Core.Backend;
 
 /// <summary>一种模型线协议。Id 与 Pi models.json 的 <c>api</c> 字段同名，两边配置可以互通。</summary>
-public sealed record ModelApiKind(string Id, string DisplayName);
+[Flags]
+public enum DriverFeatures { Images = 1, Reasoning = 2, PromptCache = 4 }
+public sealed record ModelApiKind(string Id, string DisplayName, DriverFeatures Features,
+    Func<string, string?, string, IPureModelClient> Connect);
 
 /// <summary>
 /// FUMO 原生支持的模型协议目录（唯一真源）：设置校验、设置页选项与客户端工厂都从这里读。
@@ -19,9 +22,9 @@ public static class ModelApi
 
     public static readonly IReadOnlyList<ModelApiKind> All =
     [
-        new(OpenAiCompletions, "OpenAI Chat Completions"),
-        new(OpenAiResponses, "OpenAI Responses"),
-        new(AnthropicMessages, "Anthropic Messages"),
+        new(OpenAiCompletions, "OpenAI Chat Completions", DriverFeatures.Images | DriverFeatures.Reasoning, (url, key, model) => new OpenAiCompatibleModelClient(url, key, model)),
+        new(OpenAiResponses, "OpenAI Responses", DriverFeatures.Images | DriverFeatures.Reasoning, (url, key, model) => new OpenAiResponsesModelClient(url, key, model)),
+        new(AnthropicMessages, "Anthropic Messages", DriverFeatures.Images | DriverFeatures.Reasoning | DriverFeatures.PromptCache, (url, key, model) => new AnthropicMessagesModelClient(url, key, model)),
     ];
 
     public static ModelApiKind? Find(string? id) =>
@@ -34,11 +37,6 @@ public static class ModelApi
 
     /// <summary>按协议创建原生客户端。未知协议抛出，不悄悄退回 Chat Completions。</summary>
     public static IPureModelClient CreateClient(string? api, string baseUrl, string? apiKey, string defaultModelId) =>
-        Normalize(api) switch
-        {
-            OpenAiCompletions => new OpenAiCompatibleModelClient(baseUrl, apiKey, defaultModelId),
-            OpenAiResponses => new OpenAiResponsesModelClient(baseUrl, apiKey, defaultModelId),
-            AnthropicMessages => new AnthropicMessagesModelClient(baseUrl, apiKey, defaultModelId),
-            var unknown => throw new ArgumentException($"不支持的模型协议 '{unknown}'。可用：{string.Join("、", All.Select(kind => kind.Id))}。"),
-        };
+        Find(Normalize(api))?.Connect(baseUrl, apiKey, defaultModelId) ??
+        throw new ArgumentException($"不支持的模型协议 '{api}'。可用：{string.Join("、", All.Select(kind => kind.Id))}。");
 }

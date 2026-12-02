@@ -1,0 +1,52 @@
+namespace Fufucode.Core.Backend;
+
+public sealed record KernelBudget(int? Rounds = null, TimeSpan? WallTime = null, long? Tokens = null);
+public enum ApprovalLevel { Full, Automatic, Rules, Human }
+public interface IKernelPermissions { ApprovalLevel Level { get; } bool Tighten(ApprovalLevel level); }
+
+/// <summary>宿主的最低审批强度不可由模型解除；只有持有宿主对象的人类入口可放宽。</summary>
+public sealed class KernelPermissions(ApprovalLevel minimum = ApprovalLevel.Full) : IKernelPermissions
+{
+    private readonly Lock _gate = new();
+    private readonly ApprovalLevel _minimum = minimum;
+    private ApprovalLevel _level = minimum;
+    public ApprovalLevel Level { get { lock (_gate) return _level; } }
+    public bool Tighten(ApprovalLevel level)
+    {
+        lock (_gate)
+        {
+            if (!Enum.IsDefined(level) || level < _level) return false;
+            _level = level;
+            return true;
+        }
+    }
+    public void SetByHost(ApprovalLevel level)
+    {
+        if (!Enum.IsDefined(level) || level < _minimum) throw new UnauthorizedAccessException("不能放宽宿主设定的审批上限。");
+        lock (_gate) _level = level;
+    }
+}
+
+/// <summary>Chat、CLI 或其他宿主为一场会话提供的契约。外部插件没有授予自己宿主信任的入口。</summary>
+public sealed record KernelHost(string Identity, string Workspace, ToolEffect Allowed = ToolEffect.All)
+{
+    public KernelBudget Budget { get; init; } = new();
+    public KernelPermissions Permissions { get; init; } = new();
+    public Func<IEnumerable<Capability>> Tools { get; init; } = () => [];
+    public bool Allows(CapabilityDescriptor tool) => (tool.Effects & ~Allowed) == 0;
+}
+
+public interface IApprover { Task<bool> ApproveAsync(PureToolCall call, CancellationToken token); }
+
+public sealed class SessionApprover(KernelPermissions permissions, Func<PureToolCall, CapabilityDescriptor> describe,
+    Func<PureToolCall, CancellationToken, Task<bool>> ask) : IApprover
+{
+    public Task<bool> ApproveAsync(PureToolCall call, CancellationToken token) => permissions.Level switch
+    {
+        ApprovalLevel.Full => Task.FromResult(true),
+        ApprovalLevel.Automatic when !Security.SecurityToolDispatcher.SecurityApprovalRequired &&
+            !describe(call).ExternalEffects => Task.FromResult(true),
+        ApprovalLevel.Rules when !Security.SecurityToolDispatcher.SecurityApprovalRequired && describe(call).PlanSafe => Task.FromResult(true),
+        _ => ask(call, token)
+    };
+}

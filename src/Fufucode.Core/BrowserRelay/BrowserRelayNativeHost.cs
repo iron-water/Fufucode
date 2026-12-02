@@ -56,7 +56,7 @@ public sealed class BrowserRelayNativeHost : IAsyncDisposable
         else
         {
             var manager = new PersistentSessionManager(string.Empty, string.Empty, _layout);
-            manager.NativeClientName = "browser-relay";
+            manager.ClientName = "browser-relay";
             var pluginState = new PluginStateStore(_layout);
             var toolRegistry = new PluginToolRegistry(new PluginCapabilityGateway(pluginState));
             var plugins = new PluginPackageManager(
@@ -65,8 +65,8 @@ public sealed class BrowserRelayNativeHost : IAsyncDisposable
                 pluginState,
                 serviceResolver: type => type == typeof(ExternalBrowserBridge) ? _reverseBridge : null,
                 hostSupportsUi: false);
-            manager.NativePluginToolProviders = () => [toolRegistry];
-            manager.NativeSystemPromptProvider = new PluginStateSystemPromptProvider(pluginState);
+            manager.BindKernel = (project, _) => new(new("cli", project.Path), () => [toolRegistry], new PluginStateSystemPromptProvider(pluginState));
+
             _pluginInitializer = ct =>
             {
                 ct.ThrowIfCancellationRequested();

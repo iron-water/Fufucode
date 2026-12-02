@@ -560,8 +560,7 @@ internal static class PureCSharpContractTests
             var cancelLoop = new NativeAgentLoop(new ScriptedToolEchoClient(), cancelDispatcher, 3);
             var cancelHistory = new List<PureAgentMessage> { new(PureAgentRole.User, "读取 sample.txt") };
             using var cancelCts = new CancellationTokenSource();
-            var cancelRun = cancelLoop.ExecuteLoopAsync(cancelHistory, new[] { "read_file" }, "m",
-                null, null, cancelCts.Token);
+            var cancelRun = cancelLoop.ExecuteLoopAsync(cancelHistory, new[] { "read_file" }, "m", cancellationToken: cancelCts.Token);
             await cancelDispatcher.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
             cancelCts.Cancel();
             await checks.ThrowsAsync<OperationCanceledException>(() => cancelRun, "取消沿 Agent 循环传播");
@@ -1225,7 +1224,7 @@ internal static class PureCSharpContractTests
                 var planResult = await planRunner.RunAsync("writer", "写文件", null, CancellationToken.None);
                 checks.Check(!planResult.Success && planResult.Error?.Contains("Plan 模式") == true,
                     "Plan 模式拒绝 patch 子代理，只允许 read");
-                checks.Check(ProductionToolDispatcher.IsConcurrencySafe(SubagentDispatcher.ToolName),
+                checks.Check(ProductionToolDispatcher.Describe(SubagentDispatcher.ToolName).Effects == ToolEffect.Unknown,
                     "subagent 工具可并行派发（read 只读、patch 独立 worktree）");
 
                 var patchDispatcher = new SubagentDispatcher(new RecordingDispatcher(), writerRunner);

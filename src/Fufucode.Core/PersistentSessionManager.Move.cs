@@ -68,7 +68,7 @@ public sealed partial class PersistentSessionManager
         SessionTurnLock? moveLock = null;
         if (Directory.Exists(sourceFumoDir))
         {
-            if (!SessionTurnLock.TryAcquire(sourceFumoDir, sessionId, NativeClientName, out moveLock, out var holder))
+            if (!SessionTurnLock.TryAcquire(sourceFumoDir, sessionId, ClientName, out moveLock, out var holder))
                 throw new InvalidOperationException($"该会话正由其他端运行中（{holder ?? "其他客户端"}），请等待其结束后再移动。");
         }
 

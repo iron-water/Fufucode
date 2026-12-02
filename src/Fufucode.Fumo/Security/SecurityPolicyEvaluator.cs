@@ -29,7 +29,7 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
     private SecurityDecision Evaluate(PureToolCall call, SecuritySettings s)
     {
         // The start directory replaced a hard workspace wall, so it applies even with the security center off.
-        var directory = call.Name == "run_command" ? EvaluateCommandDirectory(call.ArgumentsJson, s) : null;
+        var directory = Describe(call.Name).Effects.HasFlag(ToolEffect.Execute) ? EvaluateCommandDirectory(call.ArgumentsJson, s) : null;
         if (directory?.Action == SecurityAction.Deny) return directory;
         var decision = EvaluateTool(call, s);
         if (directory is null || decision.Action == SecurityAction.Deny) return decision;
@@ -68,6 +68,8 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
             shell.GetString() is { Length: > 0 } id ? id : null;
         return CommandShells.Resolve(requested ?? FumoRuntimeSettings.Current.Shell, out _)?.Kind.DisplayName ?? requested ?? "默认 shell";
     }
+    public Func<string, CapabilityDescriptor> Describe { get; set; } = ProductionToolDispatcher.Describe;
+
     private SecurityDecision EvaluateTool(PureToolCall call, SecuritySettings s)
     {
         if (!s.Enabled && ManagedWorkspaceRoot is null) return new(SecurityAction.Allow, "policy", "安全中心已关闭。");
@@ -75,21 +77,22 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
         var args = doc.RootElement;
         if (args.ValueKind != JsonValueKind.Object) return new(SecurityAction.Deny, "arguments", "工具参数必须是对象。");
         var decisions = new List<SecurityDecision>();
-        bool builtin = call.Name is "read_file" or "write_file" or "edit_file" or "list_dir" or "grep_search" or "glob_files" or "run_command" or "update_plan";
+        var descriptor = Describe(call.Name);
+        bool builtin = descriptor.Trust != TrustTier.External;
         var applicationTool = IsApplicationTool?.Invoke(call.Name) == true;
         if (applicationTool) builtin = true;
         else if (IsExternalTool?.Invoke(call.Name) == true) builtin = false;
-        if (call.Name is "read_file" or "write_file" or "edit_file" or "list_dir" or "grep_search" or "glob_files")
+        if (descriptor.PathArgument is { } pathKey)
         {
-            var path = args.TryGetProperty("path", out var p) ? p.GetString() ?? "." : ".";
+            var path = args.TryGetProperty(pathKey, out var p) ? p.GetString() ?? "." : ".";
             // read_file permits path:line selectors; protect the underlying path as well.
-            if (call.Name == "read_file") path = Regex.Replace(path, @":-?\d+(?:[-+,\d]*)$", "");
-            decisions.Add(new(FileAction(path, call.Name is "write_file" or "edit_file" ? "write" : "read", s),
+            if (descriptor.LineSelector) path = Regex.Replace(path, @":-?\d+(?:[-+,\d]*)$", "");
+            decisions.Add(new(FileAction(path, descriptor.ChangesWorkspace ? "write" : "read", s),
                 "file", "文件访问规则"));
         }
         if (!s.Enabled)
             return decisions.FirstOrDefault() ?? new(SecurityAction.Allow, "policy", "安全中心已关闭。");
-        if (call.Name == "run_command")
+        if (Describe(call.Name).Effects.HasFlag(ToolEffect.Execute))
         {
             var command = args.TryGetProperty("command", out var c) ? c.GetString() ?? "" : "";
             decisions.Add(EvaluateCommand(command, s));
@@ -102,7 +105,7 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
                     decisions.Add(new(NetworkAction(uri, s), "network", "HTTP 目标规则；shell 与插件内部连接不能隔离。"));
         }
         if (s.SensitiveDataProtectionEnabled && SecurityContentScanner.ContainsSecret(call.ArgumentsJson, s) &&
-            (call.Name == "run_command" || !builtin))
+            (Describe(call.Name).Effects.HasFlag(ToolEffect.Execute) || !builtin))
             decisions.Add(new(SecurityAction.Deny, "secret-egress", "调用参数包含敏感凭据，已阻止向 shell 或外部工具传递。"));
         return decisions.FirstOrDefault(d => d.Action == SecurityAction.Deny)
             ?? decisions.FirstOrDefault(d => d.Action == SecurityAction.Ask)
