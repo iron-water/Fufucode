@@ -1,0 +1,10 @@
+{
+  "id": "workspace.browser",
+  "name": "内置浏览器",
+  "version": "1.0.0",
+  "adapters": {
+    "avalonia": "Fufucode.Plugins.Browser.dll"
+  },
+  "category": "Workspace",
+  "capabilities": ["WorkspacePage"]
+}

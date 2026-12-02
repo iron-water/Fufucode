@@ -1,0 +1,9 @@
+{
+  "id": "skin.aero",
+  "name": "Windows Aero 玻璃皮肤",
+  "version": "1.0.0",
+  "adapters": {
+    "avalonia": "Fufucode.Plugins.AeroSkin.dll"
+  },
+  "category": "Theme"
+}

@@ -1,0 +1,10 @@
+{
+  "id": "workspace.library",
+  "name": "资料库",
+  "version": "1.0.0",
+  "adapters": {
+    "avalonia": "Fufucode.Plugins.Library.dll"
+  },
+  "category": "Workspace",
+  "capabilities": ["WorkspacePage"]
+}

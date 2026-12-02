@@ -1,0 +1,9 @@
+{
+  "id": "skin.metro",
+  "name": "Metro 皮肤",
+  "version": "1.0.0",
+  "adapters": {
+    "avalonia": "Fufucode.Plugins.SkinMetro.dll"
+  },
+  "category": "Theme"
+}

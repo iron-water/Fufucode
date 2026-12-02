@@ -1,0 +1,10 @@
+{
+  "id": "chat.interactive-ui",
+  "name": "交互增强",
+  "version": "1.0.0",
+  "adapters": {
+    "avalonia": "Fufucode.Plugins.InteractiveUI.dll"
+  },
+  "category": "Chat",
+  "capabilities": ["MessageContent"]
+}

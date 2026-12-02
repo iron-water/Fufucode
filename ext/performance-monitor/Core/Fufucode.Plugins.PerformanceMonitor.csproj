@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>Fufucode.Plugins.PerformanceMonitor</AssemblyName>
+    <RootNamespace>Fufucode.Plugins.PerformanceMonitor</RootNamespace>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="..\manifest.json" Link="manifest.json" CopyToOutputDirectory="PreserveNewest" />
+    <InternalsVisibleTo Include="Fufucode.Plugins.PerformanceMonitor.Avalonia" />
+    <InternalsVisibleTo Include="Fufucode.PerformanceMonitor.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 无头核心包只依赖 Core契约，不携带 Avalonia，也不重复复制宿主程序集。 -->
+    <ProjectReference Include="../../../src/Fufucode.Core/Fufucode.Core.csproj">
+      <Private>false</Private>
+      <ExcludeAssets>runtime</ExcludeAssets>
+    </ProjectReference>
+  </ItemGroup>
+</Project>

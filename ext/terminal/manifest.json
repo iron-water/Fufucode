@@ -1,0 +1,10 @@
+{
+  "id": "workspace.terminal",
+  "name": "交互终端",
+  "version": "2.0.1",
+  "adapters": {
+    "avalonia": "Fufucode.Plugins.Terminal.dll"
+  },
+  "category": "Workspace",
+  "capabilities": ["WorkspacePage"]
+}

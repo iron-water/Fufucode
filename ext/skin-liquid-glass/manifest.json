@@ -1,0 +1,9 @@
+{
+  "id": "skin.liquidglass",
+  "name": "Liquid Glass 皮肤",
+  "version": "1.0.0",
+  "adapters": {
+    "avalonia": "Fufucode.Plugins.SkinLiquidGlass.dll"
+  },
+  "category": "Theme"
+}
