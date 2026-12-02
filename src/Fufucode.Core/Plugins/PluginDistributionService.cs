@@ -1,6 +1,5 @@
 using System.IO.Compression;
 using System.Security.Cryptography;
-using System.Text.Json;
 
 namespace Fufucode.Core.Plugins;
 
@@ -72,12 +71,9 @@ public sealed class PluginDistributionService
             var manifestPath = Path.Combine(staging, "manifest.json");
             if (!File.Exists(manifestPath))
                 throw new InvalidDataException("插件包缺少 manifest.json。");
-            using (var document = JsonDocument.Parse(File.ReadAllText(manifestPath)))
-            {
-                if (!document.RootElement.TryGetProperty("id", out var id) ||
-                    !string.Equals(id.GetString(), pluginId, StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidDataException("插件包 manifest.json 的 id 与请求不一致。");
-            }
+            var manifest = PluginManifest.Load(manifestPath);
+            if (!string.Equals(manifest.Id, pluginId, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("插件包 manifest.json 的 id 与请求不一致。");
 
             var target = Directory(pluginId);
             var backup = target + ".old-" + Guid.NewGuid().ToString("N");

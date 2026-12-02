@@ -53,10 +53,30 @@ public sealed partial class PersistentSessionManager
         _approvalBridgePath = null;
         if (_nodePath.Length > 0)
         {
-            var candidate = approvalBridgePath ?? Path.Combine(Path.GetDirectoryName(_nodePath)!, "..", "..",
-                "extensions", "fufucode-bridge");
-            candidate = Path.GetFullPath(candidate);
-            if (File.Exists(Path.Combine(candidate, "index.ts"))) _approvalBridgePath = candidate;
+            if (approvalBridgePath is not null)
+            {
+                var explicitBridge = Path.GetFullPath(approvalBridgePath);
+                if (File.Exists(Path.Combine(explicitBridge, "index.ts"))) _approvalBridgePath = explicitBridge;
+            }
+            else
+            {
+                var nodeDir = Path.GetDirectoryName(_nodePath)!;
+                foreach (var raw in new[]
+                         {
+                             Path.Combine(nodeDir, "..", "bridge"),
+                             Path.Combine(nodeDir, "..", "..", "ext", "backend-pi", "bridge"),
+                             Path.Combine(AppContext.BaseDirectory, "ext", "backend-pi", "bridge"),
+                             Path.Combine(nodeDir, "..", "..", "extensions", "fufucode-bridge"),
+                         })
+                {
+                    var candidate = Path.GetFullPath(raw);
+                    if (File.Exists(Path.Combine(candidate, "index.ts")))
+                    {
+                        _approvalBridgePath = candidate;
+                        break;
+                    }
+                }
+            }
         }
         _requireApprovalBridge = requireApprovalBridge;
         _layout = layout ?? new AppDataLayout();

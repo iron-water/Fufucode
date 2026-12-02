@@ -11,8 +11,29 @@ namespace Fufucode.Core.Plugins;
 /// </summary>
 public static class PluginSkinRegistry
 {
+    private sealed class Entry(string pluginId, PluginSkinContribution contribution)
+    {
+        public string PluginId { get; } = pluginId;
+        public PluginSkinContribution Contribution { get; } = contribution;
+    }
+
+    private sealed class Registration(Entry entry) : IDisposable
+    {
+        public void Dispose()
+        {
+            bool removed;
+            lock (Gate)
+            {
+                removed = Entries.TryGetValue(entry.PluginId, out var current) &&
+                          ReferenceEquals(current, entry) &&
+                          Entries.Remove(entry.PluginId);
+            }
+            if (removed) Changed?.Invoke();
+        }
+    }
+
     private static readonly object Gate = new();
-    private static readonly Dictionary<string, PluginSkinContribution> Entries = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly Dictionary<string, Entry> Entries = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>插件皮肤集合发生变化（安装、启用、停用、卸载）。</summary>
     public static event Action? Changed;
@@ -22,22 +43,30 @@ public static class PluginSkinRegistry
     {
         get
         {
-            lock (Gate) return Entries.Values.ToArray();
+            lock (Gate) return Entries.Values.Select(entry => entry.Contribution).ToArray();
         }
     }
 
     /// <summary>插件激活后登记其皮肤贡献；同一插件重复登记按覆盖处理。</summary>
-    public static void Register(string pluginId, PluginSkinContribution contribution)
+    public static void Register(string pluginId, PluginSkinContribution contribution) =>
+        _ = RegisterCore(pluginId, contribution);
+
+    internal static IDisposable RegisterScoped(string pluginId, PluginSkinContribution contribution) =>
+        new Registration(RegisterCore(pluginId, contribution));
+
+    private static Entry RegisterCore(string pluginId, PluginSkinContribution contribution)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(pluginId);
         ArgumentNullException.ThrowIfNull(contribution);
+        var entry = new Entry(pluginId, contribution);
         bool changed;
         lock (Gate)
         {
-            changed = !Entries.TryGetValue(pluginId, out var existing) || !Equals(existing, contribution);
-            Entries[pluginId] = contribution;
+            changed = !Entries.TryGetValue(pluginId, out var existing) || !Equals(existing.Contribution, contribution);
+            Entries[pluginId] = entry;
         }
         if (changed) Changed?.Invoke();
+        return entry;
     }
 
     /// <summary>插件停用/卸载时撤销贡献。</summary>
@@ -54,7 +83,7 @@ public static class PluginSkinRegistry
     {
         if (string.IsNullOrWhiteSpace(storageKey)) return null;
         var key = storageKey.Trim();
-        lock (Gate) return Entries.Values.FirstOrDefault(c => string.Equals(c.StorageKey, key, StringComparison.OrdinalIgnoreCase));
+        lock (Gate) return Entries.Values.Select(e => e.Contribution).FirstOrDefault(c => string.Equals(c.StorageKey, key, StringComparison.OrdinalIgnoreCase));
     }
 
     /// <summary>清空注册表（测试用；不触发业务副作用）。</summary>

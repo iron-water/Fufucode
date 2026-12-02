@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Loader;
 using System.Text.Json;
@@ -25,16 +26,28 @@ public sealed class PluginPackageManager : IAsyncDisposable
     /// 未安装或已停用时为 null，宿主据此隐藏朗读入口，而不是显示一个不可用的替身。
     /// </summary>
     public static ISpeechService? ActiveSpeechService { get; set; }
+
     // 进程级工厂登记表：键是插件 id，数量受市场目录限制；提供注销入口供测试/卸载清理，
     // 避免宿主生命周期内重复登记留下无法回收的闭包。
     private static readonly ConcurrentDictionary<string, Func<IPluginPackage>> _registeredFactories = new(StringComparer.OrdinalIgnoreCase);
+
+    private sealed record ActivePluginEntry(
+        PluginManifest Manifest,
+        IPluginPackage? Package,
+        IPluginViewAdapter? Adapter,
+        PluginScope Scope,
+        PluginPackageContext Context,
+        bool AdapterLoaded);
+
     private readonly AppDataLayout _layout;
     private readonly PluginToolRegistry _toolRegistry;
     private readonly PluginStateStore _stateStore;
     private readonly PluginDependencyStore _dependencyStore;
-    private readonly bool _hostSupportsUi;
+    private readonly string? _hostAdapter;
     private readonly bool _toolHostOnly;
     private volatile Func<Type, object?>? _serviceResolver;
+    private volatile IPluginInteraction? _interaction;
+    private volatile Func<IPluginInteraction?>? _interactionResolver;
 
     /// <summary>
     /// 宿主服务解析器：组合根可以在构造后注入（例如性能监控插件需要的宿主桥）。
@@ -45,22 +58,91 @@ public sealed class PluginPackageManager : IAsyncDisposable
         get => _serviceResolver;
         set => _serviceResolver = value;
     }
-    private readonly Dictionary<string, (IPluginPackage Package, IPluginToolHandler? Handler, PluginPackageContext Context)> _activePlugins = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>宿主无关交互原语实例；激活时注入到 <see cref="PluginPackageContext.Interaction"/>。</summary>
+    public IPluginInteraction? Interaction
+    {
+        get => _interaction;
+        set => _interaction = value;
+    }
+
+    /// <summary>宿主无关交互原语延迟解析器（优先级高于静态 <see cref="Interaction"/>）。</summary>
+    public Func<IPluginInteraction?>? InteractionResolver
+    {
+        get => _interactionResolver;
+        set => _interactionResolver = value;
+    }
+
+    /// <summary>当前宿主声明的视图适配器标识（如 "avalonia"），无头宿主为 null。</summary>
+    public string? HostAdapter => _hostAdapter;
+
+    private readonly Dictionary<string, ActivePluginEntry> _activePlugins = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _hostViewOnlyPlugins = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, PluginPageContribution> _pageContributions = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, PluginComposerContribution> _composerContributions = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, AssemblyLoadContext> _loadContexts = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, string> _loadErrors = new(StringComparer.OrdinalIgnoreCase);
+    private readonly object _gate = new();
+    private bool _changing;
 
     /// <summary>
     /// 页面贡献装饰钩子：宿主可包装插件返回的贡献（例如把页面包装进自己的持久化层、
     /// 为设置页提供额外内容）。Core 不引用任何具体插件。
     /// </summary>
-    public static Func<string, IPluginPackage, PluginPageContribution?, PluginPageContribution?>? PageDecorator { get; set; }
+    public static Func<string, IPluginPackage?, PluginPageContribution?, PluginPageContribution?>? PageDecorator { get; set; }
 
     /// <summary>已激活插件的页面贡献发生变化（激活、停用、更新）。宿主据此挂载/卸载页面。</summary>
     public event Action? PagesChanged;
 
+    /// <summary>页面贡献集合发生变化（插件激活/停用/更新）。事件可能在非 UI 线程触发。</summary>
+    public event Action? PageContributionsChanged;
+
     /// <summary>已激活插件的输入栏贡献发生变化（激活、停用、更新）。宿主据此刷新输入栏菜单。</summary>
     public event Action? ComposerContributionsChanged;
+
+    public PluginPackageManager(
+        AppDataLayout layout,
+        PluginToolRegistry toolRegistry,
+        PluginStateStore? stateStore = null,
+        Func<Type, object?>? serviceResolver = null,
+        bool hostSupportsUi = true,
+        bool toolHostOnly = false,
+        string? hostAdapter = null,
+        IPluginInteraction? interaction = null,
+        Func<IPluginInteraction?>? interactionResolver = null)
+    {
+        _layout = layout ?? throw new ArgumentNullException(nameof(layout));
+        _toolRegistry = toolRegistry ?? throw new ArgumentNullException(nameof(toolRegistry));
+        _stateStore = stateStore ?? new(layout);
+        _dependencyStore = new(layout.PluginsDirectory);
+        _serviceResolver = serviceResolver;
+        _toolHostOnly = toolHostOnly;
+        _hostAdapter = hostAdapter is not null
+            ? (string.IsNullOrWhiteSpace(hostAdapter) ? null : hostAdapter.Trim())
+            : (hostSupportsUi ? "avalonia" : null);
+        _interaction = interaction;
+        _interactionResolver = interactionResolver;
+        _stateStore.Changed += SyncActivePlugins;
+        PluginStateNotifier.Changed += OnNotifiedStateChanged;
+    }
+
+    private void OnNotifiedStateChanged()
+    {
+        // 设置页、浏览器和工作区宿主各自持有一个管理器；跨实例写入后先刷新
+        // 本地快照，再让统一 Changed 链路收敛工具和页面贡献。
+        _stateStore.Reload();
+    }
+
+    public AppDataLayout Layout => _layout;
+    public PluginStateStore StateStore => _stateStore;
+    public PluginDependencyStore DependencyStore => _dependencyStore;
+    public IReadOnlyDictionary<string, string> LoadErrors => _loadErrors;
+
+    /// <summary>当前活动插件贡献的工作区页面；宿主据此动态注册/移除页面，不在应用里静态写死。</summary>
+    public IReadOnlyDictionary<string, PluginPageContribution> PageContributions
+    {
+        get { lock (_gate) return new Dictionary<string, PluginPageContribution>(_pageContributions, StringComparer.OrdinalIgnoreCase); }
+    }
 
     /// <summary>诊断：当前已激活的插件 id。</summary>
     public IReadOnlyCollection<string> GetActivePluginIds()
@@ -68,18 +150,46 @@ public sealed class PluginPackageManager : IAsyncDisposable
         lock (_gate) return _activePlugins.Keys.ToArray();
     }
 
-    /// <summary>当前已装载插件的真实工具/页面/输入栏贡献快照。</summary>
+    /// <summary>诊断：当前仅提供宿主视图适配器、因此在当前宿主跳过的插件 id。</summary>
+    public IReadOnlyCollection<string> GetHostViewOnlyPluginIds()
+    {
+        lock (_gate) return _hostViewOnlyPlugins.OrderBy(id => id, StringComparer.OrdinalIgnoreCase).ToArray();
+    }
+
+    /// <summary>当前已装载插件（含仅视图跳过项）的真实运行快照。</summary>
     public IReadOnlyList<PluginRuntimeSnapshot> GetActivePluginSnapshots()
     {
         lock (_gate)
-            return _activePlugins
-                .OrderBy(entry => entry.Key, StringComparer.OrdinalIgnoreCase)
-                .Select(entry => new PluginRuntimeSnapshot(
+        {
+            var snapshots = new List<PluginRuntimeSnapshot>(_activePlugins.Count + _hostViewOnlyPlugins.Count);
+            foreach (var entry in _activePlugins)
+            {
+                snapshots.Add(new PluginRuntimeSnapshot(
                     entry.Key,
-                    entry.Value.Handler?.Registrations.Count ?? 0,
-                    _pageContributions.ContainsKey(entry.Key),
-                    _composerContributions.ContainsKey(entry.Key)))
-                .ToArray();
+                    entry.Value.Scope.ToolCount,
+                    entry.Value.Scope.HasPageContribution,
+                    entry.Value.Scope.HasComposerContribution,
+                    entry.Value.Scope.HasSettingsSection,
+                    entry.Value.Scope.HasDataPanel,
+                    IsHostViewOnly: false,
+                    AdapterLoaded: entry.Value.AdapterLoaded));
+            }
+            foreach (var id in _hostViewOnlyPlugins)
+            {
+                if (_activePlugins.ContainsKey(id)) continue;
+                snapshots.Add(new PluginRuntimeSnapshot(
+                    id,
+                    ToolCount: 0,
+                    HasPageContribution: false,
+                    HasComposerContribution: false,
+                    HasSettingsSection: false,
+                    HasDataPanel: false,
+                    IsHostViewOnly: true,
+                    AdapterLoaded: false));
+            }
+            snapshots.Sort((a, b) => StringComparer.OrdinalIgnoreCase.Compare(a.Id, b.Id));
+            return snapshots;
+        }
     }
 
     /// <summary>页面贡献被宿主就地替换后，让页面宿主重新同步（不触发插件激活/停用事件）。</summary>
@@ -95,44 +205,6 @@ public sealed class PluginPackageManager : IAsyncDisposable
     {
         lock (_gate) return _composerContributions.TryGetValue(pluginId, out contribution!);
     }
-    private readonly object _gate = new();
-    private bool _changing;
-    public PluginPackageManager(AppDataLayout layout, PluginToolRegistry toolRegistry, PluginStateStore? stateStore = null,
-        Func<Type, object?>? serviceResolver = null, bool hostSupportsUi = true, bool toolHostOnly = false)
-    {
-        _layout = layout ?? throw new ArgumentNullException(nameof(layout));
-        _toolRegistry = toolRegistry ?? throw new ArgumentNullException(nameof(toolRegistry));
-        _stateStore = stateStore ?? new(layout);
-        _dependencyStore = new(layout.PluginsDirectory);
-        _serviceResolver = serviceResolver;
-        _hostSupportsUi = hostSupportsUi;
-        // 只承载工具的管理器（与工作区页面宿主并存）不激活纯界面插件：
-        // 它们没有工具处理器，重复激活只会多加载一份程序集并覆盖进程级内容/皮肤登记。
-        _toolHostOnly = toolHostOnly;
-        _stateStore.Changed += SyncActivePlugins;
-        PluginStateNotifier.Changed += OnNotifiedStateChanged;
-    }
-
-    private void OnNotifiedStateChanged()
-    {
-        // 设置页、浏览器和工作区宿主各自持有一个管理器；跨实例写入后先刷新
-        // 本地快照，再让统一 Changed 链路收敛工具和页面贡献。
-        _stateStore.Reload();
-    }
-    public AppDataLayout Layout => _layout;
-    public PluginStateStore StateStore => _stateStore;
-    public PluginDependencyStore DependencyStore => _dependencyStore;
-    public IReadOnlyDictionary<string, string> LoadErrors => _loadErrors;
-    private readonly Dictionary<string, string> _loadErrors = new(StringComparer.OrdinalIgnoreCase);
-
-    /// <summary>当前活动插件贡献的工作区页面；宿主据此动态注册/移除页面，不在应用里静态写死。</summary>
-    public IReadOnlyDictionary<string, PluginPageContribution> PageContributions
-    {
-        get { lock (_gate) return new Dictionary<string, PluginPageContribution>(_pageContributions, StringComparer.OrdinalIgnoreCase); }
-    }
-
-    /// <summary>页面贡献集合发生变化（插件激活/停用/更新）。事件可能在非 UI 线程触发。</summary>
-    public event Action? PageContributionsChanged;
 
     public static void RegisterPackageFactory(string pluginId, Func<IPluginPackage> factory)
     {
@@ -146,13 +218,17 @@ public sealed class PluginPackageManager : IAsyncDisposable
         if (string.IsNullOrWhiteSpace(pluginId)) return;
         _registeredFactories.TryRemove(pluginId, out _);
     }
+
     private string Target(string id) => PluginPathGuard.Within(_layout.PluginsDirectory, PluginPathGuard.Segment(id));
+
     private static void Known(string id)
     {
         PluginPathGuard.Segment(id);
         if (PluginMarketplaceCatalog.Find(id) is null) throw new ArgumentException($"未知插件 '{id}'。");
     }
+
     public bool HasPhysicalPayload(string pluginId) => File.Exists(Path.Combine(Target(pluginId), "manifest.json"));
+
     public void InstallPackage(string pluginId, string? sourcePayloadDirectory = null)
     {
         Known(pluginId);
@@ -168,9 +244,10 @@ public sealed class PluginPackageManager : IAsyncDisposable
             }
             if (_stateStore.GetState(pluginId).IsInstalled && HasPhysicalPayload(pluginId))
                 throw new InvalidOperationException("插件已安装，请使用更新操作。");
-            Deploy(pluginId, sourcePayloadDirectory, false);
+            Deploy(pluginId, sourcePayloadDirectory, update: false);
         }
     }
+
     public void UpdatePackage(string pluginId, string? newSourcePayloadDirectory = null)
     {
         Known(pluginId);
@@ -178,7 +255,7 @@ public sealed class PluginPackageManager : IAsyncDisposable
         {
             if (!_stateStore.GetState(pluginId).IsInstalled || !HasPhysicalPayload(pluginId))
                 throw new InvalidOperationException($"插件 '{pluginId}' 尚未安装。");
-            Deploy(pluginId, newSourcePayloadDirectory, true);
+            Deploy(pluginId, newSourcePayloadDirectory, update: true);
         }
     }
 
@@ -192,10 +269,15 @@ public sealed class PluginPackageManager : IAsyncDisposable
         var hadExplicitState = _stateStore.TryGetStoredState(id, out var storedState);
         var previous = hadExplicitState ? storedState : _stateStore.GetState(id);
         var wasActive = _activePlugins.ContainsKey(id);
-        var oldDeps = wasActive ? _activePlugins[id].Package.Dependencies.ToArray() : Array.Empty<PluginDependencyDeclaration>();
+        var oldDeps = wasActive && _activePlugins[id].Package is { } oldPackage
+            ? oldPackage.Dependencies.ToArray()
+            : Array.Empty<PluginDependencyDeclaration>();
         var acquired = new List<PluginDependencyDeclaration>();
-        IPluginPackage? prepared = null;
+        PluginManifest? manifest = null;
+        IPluginPackage? preparedPackage = null;
+        IPluginViewAdapter? preparedAdapter = null;
         AssemblyLoadContext? preparedContext = null;
+        bool adapterLoaded = false;
         var swapped = false;
         _changing = true;
         try
@@ -203,26 +285,42 @@ public sealed class PluginPackageManager : IAsyncDisposable
             var source = ResolveSourceDirectory(id, sourceDirectory);
             Directory.CreateDirectory(staging);
             if (source is not null)
+            {
                 CopyDirectory(source, staging);
+            }
             else if (_registeredFactories.TryGetValue(id, out var factory))
+            {
                 File.WriteAllText(Path.Combine(staging, "manifest.json"),
                     JsonSerializer.Serialize(new { id, version = factory().Version, entryAssembly = id + ".dll" }));
-            else throw new FileNotFoundException($"无法安装插件 '{id}'：没有可用的分发载荷。");
+            }
+            else
+            {
+                throw new FileNotFoundException($"无法安装插件 '{id}'：没有可用的分发载荷。");
+            }
 
-            (prepared, preparedContext) = ResolvePackage(id, staging);
-            foreach (var dep in prepared.Dependencies)
+            (manifest, preparedPackage, preparedAdapter, preparedContext, adapterLoaded) = ResolveFromDirectory(id, staging, validatePhysicalAdapters: true);
+            var newDeps = preparedPackage?.Dependencies ?? Array.Empty<PluginDependencyDeclaration>();
+            foreach (var dep in newDeps)
             {
                 _dependencyStore.ResolveAndAcquire(dep, id, source);
                 if (!oldDeps.Any(old => DependencyKey(old) == DependencyKey(dep))) acquired.Add(dep);
             }
+
             DeactivatePluginLocked(id);
             if (Directory.Exists(target)) Directory.Move(target, backup);
             Directory.Move(staging, target);
             swapped = true;
+
             if (!update || previous.IsEnabled)
-                ActivatePrepared(id, prepared, target, preparedContext);
-            else preparedContext?.Unload();
+            {
+                ActivateResolved(id, manifest, preparedPackage, preparedAdapter, target, preparedContext, adapterLoaded);
+            }
+            else
+            {
+                preparedContext?.Unload();
+            }
             preparedContext = null;
+
             _stateStore.RestoreState(previous with { IsInstalled = true, IsEnabled = !update || previous.IsEnabled, LastUpdatedUtc = DateTime.UtcNow });
         }
         catch (Exception error)
@@ -253,15 +351,19 @@ public sealed class PluginPackageManager : IAsyncDisposable
             _changing = false;
             if (Directory.Exists(staging)) Directory.Delete(staging, true);
         }
+
         // Cleanup failures are reported as cleanup failures, never roll back a committed installation.
         try
         {
             if (Directory.Exists(backup)) Directory.Delete(backup, true);
-            _dependencyStore.ReleaseDependencies(id, oldDeps.Where(old => !prepared!.Dependencies.Any(dep => DependencyKey(dep) == DependencyKey(old))));
+            var keptDeps = preparedPackage?.Dependencies ?? Array.Empty<PluginDependencyDeclaration>();
+            _dependencyStore.ReleaseDependencies(id, oldDeps.Where(old => !keptDeps.Any(dep => DependencyKey(dep) == DependencyKey(old))));
         }
         catch (Exception e) { throw new IOException($"插件已更新，但旧载荷/依赖清理未完成：{e.Message}", e); }
     }
-    private static string DependencyKey(PluginDependencyDeclaration d) => $"{d.PackageId}@{d.Version}/{d.TargetFileName ?? d.PackageId + ".dll"}".ToUpperInvariant();
+
+    private static string DependencyKey(PluginDependencyDeclaration d) =>
+        $"{d.PackageId}@{d.Version}/{d.TargetFileName ?? d.PackageId + ".dll"}".ToUpperInvariant();
 
     public void UninstallPackage(string pluginId)
     {
@@ -276,7 +378,9 @@ public sealed class PluginPackageManager : IAsyncDisposable
         lock (_gate)
         {
             var previous = _stateStore.GetState(pluginId);
-            var deps = _activePlugins.TryGetValue(pluginId, out var entry) ? entry.Package.Dependencies : Array.Empty<PluginDependencyDeclaration>();
+            var deps = _activePlugins.TryGetValue(pluginId, out var entry) && entry.Package is { } pkg
+                ? pkg.Dependencies
+                : Array.Empty<PluginDependencyDeclaration>();
             _changing = true;
             try
             {
@@ -291,6 +395,7 @@ public sealed class PluginPackageManager : IAsyncDisposable
             finally { _changing = false; }
         }
     }
+
     public void SetPackageEnabled(string pluginId, bool enabled)
     {
         Known(pluginId);
@@ -324,6 +429,7 @@ public sealed class PluginPackageManager : IAsyncDisposable
             finally { _changing = false; }
         }
     }
+
     public void InitializeInstalledPlugins(string? projectPath = null) =>
         InitializeInstalledPlugins(projectPath, seedDefaults: true);
 
@@ -332,16 +438,17 @@ public sealed class PluginPackageManager : IAsyncDisposable
     {
         lock (_gate)
         {
-            // 默认安装的插件随包分发：首次启动（或数据目录被清空）时从程序目录的 plugins/<id> 播种，
-            // 之后按正常安装状态加载。缺载荷只记录错误，不影响其它插件。
-            // 注意不能先判断 IsActive：状态库把"没有载荷"视为未安装，
-            // 那样默认插件永远等不到播种。这里只按"默认安装且用户没做过显式选择"处理。
             if (seedDefaults)
             {
                 foreach (var def in PluginMarketplaceCatalog.All.Where(d => d.DefaultInstalled && !d.IsCoreBuiltin &&
                              !_stateStore.HasExplicitState(d.Id) && IsOffered(d, _layout.Root)))
                 {
                     if (HasPhysicalPayload(def.Id)) continue;
+                    if (!def.IsEmbedded && !_registeredFactories.ContainsKey(def.Id) &&
+                        FindDistributionPayload(def.Id, _layout.Root) is null)
+                    {
+                        continue;
+                    }
                     try
                     {
                         InstallPackage(def.Id);
@@ -355,6 +462,7 @@ public sealed class PluginPackageManager : IAsyncDisposable
                 TryActivatePluginForHostLocked(def, projectPath);
         }
     }
+
     private void SyncActivePlugins()
     {
         lock (_gate)
@@ -362,20 +470,12 @@ public sealed class PluginPackageManager : IAsyncDisposable
             if (_changing) return;
             foreach (var def in PluginMarketplaceCatalog.All)
             {
-                // CLI 的 `plugins install` 只把载荷放进 distribution/<id>，而激活要求
-                // plugins/<id> 下有 manifest。更糟的是 GetState 在缺载荷时会把"已安装"
-                // 改判为未安装，于是 IsActive 永远为 false、激活分支根本进不去——
-                // 市场里显示已启用，进程里却拿不到任何能力。
-                // 这里按"磁盘上用户真实选择"（TryGetStoredState）判断，就地把分发载荷
-                // 部署成可激活形态。
                 if (!HasPhysicalPayload(def.Id) && HasDistributionPayload(def.Id) &&
                     _stateStore.TryGetStoredState(def.Id, out var stored) && stored.IsInstalled)
                 {
                     try
                     {
                         InstallPackage(def.Id, DistributionDirectory(def.Id));
-                        // Deploy 回写时用的是被掩码过的状态（未安装/未启用），
-                        // 这里按用户真实选择恢复，否则装完仍是"未启用"。
                         _stateStore.RestoreState(stored with
                         {
                             IsInstalled = true,
@@ -386,76 +486,33 @@ public sealed class PluginPackageManager : IAsyncDisposable
                     catch (Exception e) { _loadErrors[def.Id] = e.Message; }
                 }
 
-                if (_stateStore.IsActive(def.Id) && !_activePlugins.ContainsKey(def.Id) && HasPhysicalPayload(def.Id))
+                if (_stateStore.IsActive(def.Id) &&
+                    !_activePlugins.ContainsKey(def.Id) &&
+                    !_hostViewOnlyPlugins.Contains(def.Id) &&
+                    HasPhysicalPayload(def.Id))
+                {
                     TryActivatePluginForHostLocked(def);
-                else if (!_stateStore.IsActive(def.Id) && _activePlugins.ContainsKey(def.Id)) DeactivatePluginLocked(def.Id);
+                }
+                else if (!_stateStore.IsActive(def.Id) &&
+                         (_activePlugins.ContainsKey(def.Id) || _hostViewOnlyPlugins.Contains(def.Id)))
+                {
+                    DeactivatePluginLocked(def.Id);
+                }
             }
         }
     }
 
     private void TryActivatePluginForHostLocked(PluginDefinition def, string? projectPath = null)
     {
-        if ((!_hostSupportsUi || _toolHostOnly) && !_registeredFactories.ContainsKey(def.Id) && IsDesktopUiOnlyPlugin(def, Target(def.Id)))
-        {
-            _loadErrors.Remove(def.Id);
-            return;
-        }
         try
         {
             ActivatePluginLocked(def.Id, projectPath);
             _loadErrors.Remove(def.Id);
         }
-        catch (Exception e) when (!_hostSupportsUi && !_registeredFactories.ContainsKey(def.Id) && IsMissingDesktopHostDependency(e))
+        catch (Exception error)
         {
-            _loadErrors.Remove(def.Id);
+            _loadErrors[def.Id] = error.Message;
         }
-        catch (Exception e)
-        {
-            _loadErrors[def.Id] = e.Message;
-        }
-    }
-
-    private static bool IsDesktopUiOnlyPlugin(PluginDefinition def, string directory)
-    {
-        if (def.Category == PluginCategory.Theme) return true;
-        try
-        {
-            var manifestPath = PluginPathGuard.Within(directory, "manifest.json");
-            if (!File.Exists(manifestPath)) return false;
-            using var manifest = JsonDocument.Parse(File.ReadAllText(manifestPath));
-            var root = manifest.RootElement;
-            if (!root.TryGetProperty("id", out var identity) ||
-                !string.Equals(identity.GetString(), def.Id, StringComparison.OrdinalIgnoreCase))
-                return false;
-            if (!root.TryGetProperty("capabilities", out var caps) || caps.ValueKind != JsonValueKind.Array ||
-                caps.GetArrayLength() == 0)
-                return false;
-            foreach (var cap in caps.EnumerateArray())
-            {
-                var name = cap.GetString();
-                if (name is not ("WorkspacePage" or "FilePreview" or "SessionExport" or "MessageContent" or "Composer" or "Skin" or "Theme"))
-                    return false;
-            }
-            return true;
-        }
-        catch
-        {
-            return false;
-        }
-    }
-
-    private static bool IsMissingDesktopHostDependency(Exception error)
-    {
-        if (error is AggregateException aggregate)
-            return aggregate.InnerExceptions.Any(IsMissingDesktopHostDependency);
-        for (var current = error; current is not null; current = current.InnerException)
-        {
-            if (current is FileNotFoundException or FileLoadException or TypeLoadException or BadImageFormatException &&
-                (current.Message.Contains("Avalonia", StringComparison.OrdinalIgnoreCase) ||
-                 current.Message.Contains("Fufucode.App", StringComparison.OrdinalIgnoreCase)))
-                return true;
-        }
-        return false;
     }
 
     private string DistributionDirectory(string pluginId) =>
@@ -464,6 +521,7 @@ public sealed class PluginPackageManager : IAsyncDisposable
     /// <summary>分发目录里是否有可直接部署的载荷（CLI 安装落点）。</summary>
     private bool HasDistributionPayload(string pluginId) =>
         File.Exists(Path.Combine(DistributionDirectory(pluginId), "manifest.json"));
+
     /// <summary>把插件 id 映射到后端标识，并同步 BackendPluginLoader 的启用状态。</summary>
     private static void SetBackendEnabledFor(string pluginId, bool enabled)
     {
@@ -485,10 +543,9 @@ public sealed class PluginPackageManager : IAsyncDisposable
         return FindDistributionPayload(id, _layout.Root);
     }
 
-    /// <summary>插件的分发载荷目录：程序目录的 plugins-dist、plugins，或数据根的 distribution。没有时返回 null。</summary>
+    /// <summary>插件的分发载荷目录：依次探测 ext/、plugins-dist/、plugins/、out/ 与数据根 distribution/。</summary>
     public static string? FindDistributionPayload(string id, string dataRoot) =>
-        new[] { Path.Combine(AppContext.BaseDirectory, "plugins-dist", id), Path.Combine(AppContext.BaseDirectory, "plugins", id),
-            Path.Combine(dataRoot, "distribution", id) }.FirstOrDefault(Directory.Exists);
+        PluginPayloadLocator.FindPayload(id, dataRoot);
 
     /// <summary>
     /// 该插件是否应出现在市场与默认播种中：普通插件总是；<see cref="PluginDefinition.LocalBuildOnly"/> 的插件
@@ -498,6 +555,7 @@ public sealed class PluginPackageManager : IAsyncDisposable
         !definition.LocalBuildOnly
         || File.Exists(Path.Combine(dataRoot, "plugins", definition.Id, "manifest.json"))
         || FindDistributionPayload(definition.Id, dataRoot) is not null;
+
     private static void CopyDirectory(string source, string target)
     {
         PluginPathGuard.RejectLinks(source);
@@ -508,158 +566,354 @@ public sealed class PluginPackageManager : IAsyncDisposable
             PluginPathGuard.RejectLinks(file);
             File.Copy(file, Path.Combine(target, Path.GetFileName(file)), true);
         }
-        foreach (var dir in Directory.GetDirectories(source)) CopyDirectory(dir, Path.Combine(target, Path.GetFileName(dir)));
+        foreach (var dir in Directory.GetDirectories(source))
+            CopyDirectory(dir, Path.Combine(target, Path.GetFileName(dir)));
     }
+
     private void ActivatePluginLocked(string id, string? projectPath = null)
     {
         if (_activePlugins.ContainsKey(id)) return;
         Diagnostics.StartupProbe.Mark("plugin.activate.begin", id);
         try
         {
-            var (package, loadContext) = ResolvePackage(id, Target(id));
+            var directory = Target(id);
+            var (manifest, package, adapter, loadContext, adapterLoaded) =
+                ResolveFromDirectory(id, directory, validatePhysicalAdapters: false);
             Diagnostics.StartupProbe.Mark("plugin.activate.resolved", id);
-            ActivatePrepared(id, package, Target(id), loadContext, projectPath);
+            ActivateResolved(id, manifest, package, adapter, directory, loadContext, adapterLoaded, projectPath);
         }
-        finally { Diagnostics.StartupProbe.Mark("plugin.activate.end", id); }
-    }
-    private void ActivatePrepared(string id, IPluginPackage package, string directory, AssemblyLoadContext? loadContext, string? projectPath = null)
-    {
-        if (loadContext is PackageLoadContext packageContext) packageContext.Directory = directory;
-        var context = new PluginPackageContext(id, directory, projectPath, _serviceResolver, _layout.Root);
-        IPluginToolHandler? handler = null;
-        PluginPageContribution? page = null;
-        try
+        finally
         {
-            package.InitializeAsync(context).GetAwaiter().GetResult();
-            Diagnostics.StartupProbe.Mark("plugin.activate.initialized", id);
-            handler = package.CreateToolHandler(context);
-            if (handler is not null) _toolRegistry.Register(handler);
-            var rawPage = package.CreatePageContribution(context);
-            page = PageDecorator is { } decorator ? decorator(id, package, rawPage) : rawPage;
-            var content = package.CreateContentContribution(context);
-            if (content is not null) PluginContentRegistry.Register(id, content);
-            var composer = package.CreateComposerContribution(context);
-            if (composer is not null)
+            Diagnostics.StartupProbe.Mark("plugin.activate.end", id);
+        }
+    }
+
+    private void ActivateResolved(
+        string id,
+        PluginManifest manifest,
+        IPluginPackage? package,
+        IPluginViewAdapter? adapter,
+        string directory,
+        AssemblyLoadContext? loadContext,
+        bool adapterLoaded,
+        string? projectPath = null)
+    {
+        var hasFactory = _registeredFactories.ContainsKey(id);
+        if (!hasFactory && _toolHostOnly && manifest.IsAdapterOnly)
+        {
+            loadContext?.Unload();
+            _hostViewOnlyPlugins.Remove(id);
+            _loadErrors.Remove(id);
+            return;
+        }
+
+        if (!hasFactory && manifest.IsAdapterOnly && (_hostAdapter is null || !manifest.TryGetAdapter(_hostAdapter, out _)))
+        {
+            loadContext?.Unload();
+            _hostViewOnlyPlugins.Add(id);
+            _loadErrors.Remove(id);
+            return;
+        }
+
+        _hostViewOnlyPlugins.Remove(id);
+        if (loadContext is PackageLoadContext packageContext) packageContext.Directory = directory;
+
+        var interaction = _interactionResolver?.Invoke() ?? _interaction;
+        var context = new PluginPackageContext(id, directory, projectPath, _serviceResolver, _layout.Root, interaction);
+        var suppressingEvents = true;
+        var composerUpdated = false;
+
+        var scope = new PluginScope(
+            context,
+            _toolRegistry,
+            registerPage: rawPage =>
+            {
+                var decorated = PageDecorator is { } decorator ? decorator(id, package, rawPage) : rawPage;
+                if (decorated is not null)
+                {
+                    _pageContributions[id] = decorated;
+                    if (!suppressingEvents)
+                    {
+                        PagesChanged?.Invoke();
+                        PageContributionsChanged?.Invoke();
+                    }
+                }
+                return decorated;
+            },
+            unregisterPage: page =>
+            {
+                var removed = _pageContributions.TryGetValue(id, out var existing) &&
+                              ReferenceEquals(existing, page) &&
+                              _pageContributions.Remove(id);
+                if (removed && !suppressingEvents)
+                {
+                    PagesChanged?.Invoke();
+                    PageContributionsChanged?.Invoke();
+                }
+            },
+            registerComposer: composer =>
             {
                 _composerContributions[id] = composer;
-                ComposerContributionsChanged?.Invoke();
+                composerUpdated = true;
+                if (!suppressingEvents) ComposerContributionsChanged?.Invoke();
+            },
+            unregisterComposer: composer =>
+            {
+                var removed = _composerContributions.TryGetValue(id, out var existing) &&
+                              ReferenceEquals(existing, composer) &&
+                              _composerContributions.Remove(id);
+                if (removed && !suppressingEvents) ComposerContributionsChanged?.Invoke();
+            });
+
+        try
+        {
+            if (package is not null)
+            {
+                package.ActivateAsync(scope).GetAwaiter().GetResult();
+                Diagnostics.StartupProbe.Mark("plugin.activate.initialized", id);
             }
-            var skin = package.CreateSkinContribution(context);
-            if (skin is not null) PluginSkinRegistry.Register(id, skin);
-            _activePlugins.Add(id, (package, handler, context));
+            if (adapter is not null)
+            {
+                adapter.AttachAsync(scope).GetAwaiter().GetResult();
+            }
+
+            _activePlugins.Add(id, new ActivePluginEntry(manifest, package, adapter, scope, context, adapterLoaded));
             if (loadContext is not null) _loadContexts[id] = loadContext;
-            if (page is not null) _pageContributions[id] = page;
+            suppressingEvents = false;
         }
         catch (Exception error)
         {
-            // 激活可能已经登记了部分贡献；失败时必须按相反顺序全部撤回，
-            // 不能只注销工具处理器，否则失败的插件仍会出现在代码块视图/输入栏/皮肤列表里。
-            if (handler is not null) _toolRegistry.Unregister(handler);
             _activePlugins.Remove(id);
             _loadContexts.Remove(id);
-            _pageContributions.Remove(id);
-            PluginContentRegistry.Unregister(id);
-            PluginSkinRegistry.Unregister(id);
-            var hadComposer = _composerContributions.Remove(id);
-            try { package.ShutdownAsync().GetAwaiter().GetResult(); }
-            catch (Exception cleanup) { throw new AggregateException("插件激活和副作用恢复均失败。", error, cleanup); }
-            finally { loadContext?.Unload(); }
-            if (hadComposer) ComposerContributionsChanged?.Invoke();
+            try
+            {
+                scope.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            }
+            catch (Exception cleanup)
+            {
+                throw new AggregateException("插件激活和副作用恢复均失败。", error, cleanup);
+            }
+            finally
+            {
+                loadContext?.Unload();
+            }
             throw;
         }
-        if (page is not null) { PagesChanged?.Invoke(); PageContributionsChanged?.Invoke(); }
+
+        if (scope.HasPageContribution)
+        {
+            PagesChanged?.Invoke();
+            PageContributionsChanged?.Invoke();
+        }
+        if (composerUpdated)
+        {
+            ComposerContributionsChanged?.Invoke();
+        }
     }
+
     private void DeactivatePluginLocked(string id)
     {
-        // 先摘掉渲染贡献：即使后续 shutdown 失败，也不能让已停用插件的控件继续被创建。
-        PluginContentRegistry.Unregister(id);
-        PluginSkinRegistry.Unregister(id);
-        var hadComposer = _composerContributions.Remove(id);
-        if (!_activePlugins.TryGetValue(id, out var entry))
+        _hostViewOnlyPlugins.Remove(id);
+        if (!_activePlugins.Remove(id, out var entry))
         {
-            if (hadComposer) ComposerContributionsChanged?.Invoke();
+            var removedPage = _pageContributions.Remove(id);
+            var removedComposer = _composerContributions.Remove(id);
+            if (removedPage) { PagesChanged?.Invoke(); PageContributionsChanged?.Invoke(); }
+            if (removedComposer) ComposerContributionsChanged?.Invoke();
             return;
         }
-        if (entry.Handler is not null) _toolRegistry.Unregister(entry.Handler);
-        // Preserve the entry when shutdown fails so a later stop can retry.
-        entry.Package.ShutdownAsync().GetAwaiter().GetResult();
-        _activePlugins.Remove(id);
-        var hadPage = _pageContributions.Remove(id);
-        if (_loadContexts.Remove(id, out var context)) context.Unload();
-        if (hadPage) { PagesChanged?.Invoke(); PageContributionsChanged?.Invoke(); }
-        if (hadComposer) ComposerContributionsChanged?.Invoke();
+
+        var hadPage = _pageContributions.ContainsKey(id);
+        var hadComposer = _composerContributions.ContainsKey(id);
+        try
+        {
+            entry.Scope.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        }
+        finally
+        {
+            _pageContributions.Remove(id);
+            _composerContributions.Remove(id);
+            if (_loadContexts.Remove(id, out var context)) context.Unload();
+            if (hadPage) { PagesChanged?.Invoke(); PageContributionsChanged?.Invoke(); }
+            if (hadComposer) ComposerContributionsChanged?.Invoke();
+        }
     }
-    private (IPluginPackage Package, AssemblyLoadContext? Context) ResolvePackage(string id, string directory)
+
+    private (PluginManifest Manifest, IPluginPackage? Package, IPluginViewAdapter? Adapter, AssemblyLoadContext? Context, bool AdapterLoaded)
+        ResolveFromDirectory(string id, string directory, bool validatePhysicalAdapters)
     {
         var manifestPath = PluginPathGuard.Within(directory, "manifest.json");
-        using var manifest = JsonDocument.Parse(File.ReadAllText(manifestPath));
-        var root = manifest.RootElement;
-        if (!root.TryGetProperty("id", out var identity) || !string.Equals(identity.GetString(), id, StringComparison.OrdinalIgnoreCase))
+        if (!File.Exists(manifestPath))
+            throw new FileNotFoundException("插件清单不存在。", manifestPath);
+
+        var manifest = PluginManifest.Load(manifestPath);
+        if (!string.Equals(manifest.Id, id, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("插件清单ID与请求不一致。");
+
         if (_registeredFactories.TryGetValue(id, out var factory))
         {
             var fixture = factory();
-            if (fixture.Id != id) throw new InvalidDataException("插件工厂ID与请求不一致。");
-            return (fixture, null);
+            if (!string.Equals(fixture.Id, id, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("插件工厂ID与请求不一致。");
+            return (manifest, fixture, null, null, false);
         }
-        var name = PluginPathGuard.Segment(root.GetProperty("entryAssembly").GetString() ?? "");
-        var path = PluginPathGuard.Within(directory, name);
-        if (!File.Exists(path)) throw new FileNotFoundException("插件入口程序集不存在。", path);
+
+        if (validatePhysicalAdapters && manifest.IsAdapterOnly)
+        {
+            foreach (var dll in manifest.Adapters.Values)
+            {
+                var dllPath = PluginPathGuard.Within(directory, dll);
+                if (!File.Exists(dllPath))
+                    throw new FileNotFoundException("插件视图适配器程序集不存在。", dllPath);
+            }
+        }
+
+        var adapterDll = string.Empty;
+        var needsAdapter = !_toolHostOnly && _hostAdapter is not null && manifest.TryGetAdapter(_hostAdapter, out adapterDll);
+        if (!manifest.HasHeadlessEntry && !needsAdapter)
+        {
+            return (manifest, null, null, null, false);
+        }
+
         var context = new PackageLoadContext(directory, _dependencyStore.SharedPoolDirectory);
         try
         {
-            using var stream = File.OpenRead(path);
-            var asm = context.LoadFromStream(stream);
-            var type = root.TryGetProperty("packageType", out var typeName)
-                ? asm.GetType(typeName.GetString() ?? "", true)
-                : asm.GetTypes().SingleOrDefault(t => typeof(IPluginPackage).IsAssignableFrom(t) && !t.IsAbstract);
-            if (type is null || !typeof(IPluginPackage).IsAssignableFrom(type) || Activator.CreateInstance(type) is not IPluginPackage package ||
-                !string.Equals(package.Id, id, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidDataException("插件入口不符合宿主契约或身份。");
-            if (!root.TryGetProperty("version", out var version) || package.Version != version.GetString())
-                throw new InvalidDataException("插件版本与清单不一致。");
-            context.Dependencies = package.Dependencies;
-            return (package, context);
+            Assembly? entryAsm = null;
+            IPluginPackage? package = null;
+            IPluginViewAdapter? adapter = null;
+            var adapterLoaded = false;
+
+            if (manifest.HasHeadlessEntry)
+            {
+                var entryPath = PluginPathGuard.Within(directory, manifest.EntryAssembly!);
+                if (!File.Exists(entryPath))
+                    throw new FileNotFoundException("插件入口程序集不存在。", entryPath);
+
+                entryAsm = LoadAssemblyFromStream(context, entryPath);
+                package = InstantiatePackage(entryAsm, manifest.PackageType, id, manifest.Version);
+                context.Dependencies = package.Dependencies;
+            }
+
+            if (needsAdapter)
+            {
+                var adapterFile = PluginPathGuard.Segment(adapterDll!);
+                var adapterPath = PluginPathGuard.Within(directory, adapterFile);
+                if (!File.Exists(adapterPath))
+                    throw new FileNotFoundException("插件视图适配器程序集不存在。", adapterPath);
+
+                var adapterAsm = entryAsm is not null &&
+                                 string.Equals(adapterFile, manifest.EntryAssembly, StringComparison.OrdinalIgnoreCase)
+                    ? entryAsm
+                    : LoadAssemblyFromStream(context, adapterPath);
+
+                adapterLoaded = true;
+                var adapterType = ResolveAdapterType(adapterAsm, manifest.PackageType, !manifest.HasHeadlessEntry);
+                if (adapterType is not null)
+                {
+                    if (Activator.CreateInstance(adapterType) is not IPluginViewAdapter resolvedAdapter ||
+                        !string.Equals(resolvedAdapter.PluginId, id, StringComparison.OrdinalIgnoreCase) ||
+                        !string.Equals(resolvedAdapter.HostAdapter, _hostAdapter, StringComparison.OrdinalIgnoreCase))
+                    {
+                        throw new InvalidDataException("插件视图适配器不符合宿主契约或身份。");
+                    }
+                    adapter = resolvedAdapter;
+                }
+                else if (!manifest.HasHeadlessEntry)
+                {
+                    // 单 DLL 仅适配器包：允许 adapters["avalonia"] 直接承载 IPluginPackage 实现。
+                    package = InstantiatePackage(adapterAsm, manifest.PackageType, id, manifest.Version);
+                    context.Dependencies = package.Dependencies;
+                }
+                else
+                {
+                    throw new InvalidDataException("插件视图适配器程序集未实现 IPluginViewAdapter。");
+                }
+            }
+
+            return (manifest, package, adapter, context, adapterLoaded);
         }
-        catch { context.Unload(); throw; }
+        catch
+        {
+            context.Unload();
+            throw;
+        }
     }
+
+    private static Assembly LoadAssemblyFromStream(PackageLoadContext context, string assemblyPath)
+    {
+        var simpleName = Path.GetFileNameWithoutExtension(assemblyPath);
+        var loaded = context.Assemblies.FirstOrDefault(a =>
+            string.Equals(a.GetName().Name, simpleName, StringComparison.OrdinalIgnoreCase));
+        if (loaded is not null) return loaded;
+
+        using var stream = File.OpenRead(assemblyPath);
+        return context.LoadFromStream(stream);
+    }
+
+    private static IPluginPackage InstantiatePackage(Assembly asm, string? packageType, string expectedId, string expectedVersion)
+    {
+        var type = !string.IsNullOrWhiteSpace(packageType)
+            ? asm.GetType(packageType, throwOnError: true)
+            : asm.GetTypes().SingleOrDefault(t => typeof(IPluginPackage).IsAssignableFrom(t) && !t.IsAbstract && !t.IsInterface);
+
+        if (type is null || !typeof(IPluginPackage).IsAssignableFrom(type) ||
+            Activator.CreateInstance(type) is not IPluginPackage package ||
+            !string.Equals(package.Id, expectedId, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidDataException("插件入口不符合宿主契约或身份。");
+        }
+
+        if (!string.Equals(package.Version, expectedVersion, StringComparison.Ordinal))
+            throw new InvalidDataException("插件版本与清单不一致。");
+
+        return package;
+    }
+
+    private static Type? ResolveAdapterType(Assembly asm, string? explicitType, bool allowExplicitLookup)
+    {
+        if (allowExplicitLookup && !string.IsNullOrWhiteSpace(explicitType))
+        {
+            var named = asm.GetType(explicitType, throwOnError: true);
+            if (named is not null && typeof(IPluginViewAdapter).IsAssignableFrom(named) && !named.IsAbstract && !named.IsInterface)
+                return named;
+        }
+        return asm.GetTypes().SingleOrDefault(t => typeof(IPluginViewAdapter).IsAssignableFrom(t) && !t.IsAbstract && !t.IsInterface);
+    }
+
     private sealed class PackageLoadContext(string directory, string pool) : AssemblyLoadContext(isCollectible: true)
     {
         public string Directory { get; set; } = directory;
         public IReadOnlyList<PluginDependencyDeclaration> Dependencies { get; set; } = Array.Empty<PluginDependencyDeclaration>();
+
         protected override Assembly? Load(AssemblyName name)
         {
-            var host = Default.Assemblies.FirstOrDefault(a => a.GetName().Name == name.Name);
+            if (string.IsNullOrWhiteSpace(name.Name)) return null;
+
+            var existing = Assemblies.FirstOrDefault(a =>
+                string.Equals(a.GetName().Name, name.Name, StringComparison.OrdinalIgnoreCase));
+            if (existing is not null) return existing;
+
+            var host = Default.Assemblies.FirstOrDefault(a =>
+                string.Equals(a.GetName().Name, name.Name, StringComparison.OrdinalIgnoreCase));
             if (host is not null) return host;
-            var local = PluginPathGuard.Within(Directory, PluginPathGuard.Segment(name.Name + ".dll"));
-            var shared = Dependencies.FirstOrDefault(d => (d.TargetFileName ?? d.PackageId + ".dll") == name.Name + ".dll");
+
+            var fileName = PluginPathGuard.Segment(name.Name + ".dll");
+            var local = PluginPathGuard.Within(Directory, fileName);
+            var shared = Dependencies.FirstOrDefault(d =>
+                string.Equals(d.TargetFileName ?? d.PackageId + ".dll", fileName, StringComparison.OrdinalIgnoreCase));
             if (!File.Exists(local) && shared is not null)
-                local = PluginPathGuard.Within(pool, shared.PackageId, shared.Version, shared.TargetFileName ?? shared.PackageId + ".dll");
+                local = PluginPathGuard.Within(pool, shared.PackageId, shared.Version, fileName);
             if (File.Exists(local))
             {
                 using var stream = File.OpenRead(local);
                 return LoadFromStream(stream);
             }
-            // 宿主程序集回退：在发布单目录或开发目录下查找宿主提供的共享程序集（如 Avalonia）
-            var fileName = PluginPathGuard.Segment(name.Name + ".dll");
+
+            // 宿主程序集回退：在发布目录或运行目录查找宿主共享程序集，并加载进 Default 上下文保持类型同一性。
             var candidateApp = Path.Combine(AppContext.BaseDirectory, fileName);
             if (File.Exists(candidateApp))
-            {
-                using var stream = File.OpenRead(candidateApp);
-                return LoadFromStream(stream);
-            }
-            var devAppRelease = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "Fufucode.App", "bin", "Release", "net10.0", fileName);
-            if (File.Exists(devAppRelease))
-            {
-                using var stream = File.OpenRead(Path.GetFullPath(devAppRelease));
-                return LoadFromStream(stream);
-            }
-            var devAppDebug = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "Fufucode.App", "bin", "Debug", "net10.0", fileName);
-            if (File.Exists(devAppDebug))
-            {
-                using var stream = File.OpenRead(Path.GetFullPath(devAppDebug));
-                return LoadFromStream(stream);
-            }
+                return Default.LoadFromAssemblyPath(candidateApp);
+
             return null;
         }
 
@@ -669,7 +923,9 @@ public sealed class PluginPackageManager : IAsyncDisposable
         /// </summary>
         protected override IntPtr LoadUnmanagedDll(string unmanagedDllName)
         {
-            var file = unmanagedDllName.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) ? unmanagedDllName : unmanagedDllName + ".dll";
+            var file = unmanagedDllName.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)
+                ? unmanagedDllName
+                : unmanagedDllName + ".dll";
             foreach (var candidate in new[]
                      {
                          Path.Combine(Directory, file),
@@ -682,12 +938,58 @@ public sealed class PluginPackageManager : IAsyncDisposable
             return IntPtr.Zero;
         }
     }
-    public ValueTask DisposeAsync()
+
+    public ValueTask DisposeAsync() => DisposeAsyncCore();
+
+    private async ValueTask DisposeAsyncCore()
     {
         PluginStateNotifier.Changed -= OnNotifiedStateChanged;
         _stateStore.Changed -= SyncActivePlugins;
+
+        List<(PluginScope Scope, AssemblyLoadContext? LoadContext, bool HadPage, bool HadComposer)> toDispose = [];
         lock (_gate)
-            foreach (var id in _activePlugins.Keys.ToArray()) DeactivatePluginLocked(id);
-        return ValueTask.CompletedTask;
+        {
+            _hostViewOnlyPlugins.Clear();
+            foreach (var id in _activePlugins.Keys.ToArray())
+            {
+                if (_activePlugins.Remove(id, out var entry))
+                {
+                    var hadPage = _pageContributions.Remove(id);
+                    var hadComposer = _composerContributions.Remove(id);
+                    _loadContexts.Remove(id, out var alc);
+                    toDispose.Add((entry.Scope, alc, hadPage, hadComposer));
+                }
+            }
+        }
+
+        var anyPage = false;
+        var anyComposer = false;
+        List<Exception>? errors = null;
+        foreach (var item in toDispose)
+        {
+            if (item.HadPage) anyPage = true;
+            if (item.HadComposer) anyComposer = true;
+            try
+            {
+                await item.Scope.DisposeAsync().ConfigureAwait(false);
+            }
+            catch (Exception error)
+            {
+                errors ??= [];
+                errors.Add(error);
+            }
+            finally
+            {
+                item.LoadContext?.Unload();
+            }
+        }
+
+        if (anyPage) { PagesChanged?.Invoke(); PageContributionsChanged?.Invoke(); }
+        if (anyComposer) ComposerContributionsChanged?.Invoke();
+
+        if (errors is { Count: 1 })
+            ExceptionDispatchInfo.Capture(errors[0]).Throw();
+        if (errors is { Count: > 1 })
+            throw new AggregateException("插件管理器释放期间发生多个异常。", errors);
     }
 }

@@ -12,28 +12,60 @@ namespace Fufucode.Core.Plugins;
 /// </summary>
 public static class PluginContentRegistry
 {
+    private sealed class Entry(string pluginId, PluginContentContribution contribution)
+    {
+        public string PluginId { get; } = pluginId;
+        public PluginContentContribution Contribution { get; } = contribution;
+    }
+
+    private sealed class Registration(string fenceLanguage, Entry entry) : IDisposable
+    {
+        public void Dispose()
+        {
+            lock (Gate)
+            {
+                if (Entries.TryGetValue(fenceLanguage, out var current) && ReferenceEquals(current, entry))
+                    Entries.Remove(fenceLanguage);
+            }
+        }
+    }
+
     private static readonly object Gate = new();
-    private static readonly Dictionary<string, (string PluginId, PluginContentContribution Contribution)> Entries =
-        new(StringComparer.OrdinalIgnoreCase);
+    private static readonly Dictionary<string, Entry> Entries = new(StringComparer.OrdinalIgnoreCase);
 
     public static void Register(string pluginId, PluginContentContribution contribution)
     {
         if (string.IsNullOrWhiteSpace(pluginId) || string.IsNullOrWhiteSpace(contribution.FenceLanguage)) return;
         lock (Gate)
         {
-            Entries[contribution.FenceLanguage] = (pluginId, contribution);
+            Entries[contribution.FenceLanguage] = new Entry(pluginId, contribution);
         }
+    }
+
+    internal static IDisposable RegisterScoped(string pluginId, PluginContentContribution contribution)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(pluginId);
+        ArgumentNullException.ThrowIfNull(contribution);
+        if (string.IsNullOrWhiteSpace(contribution.FenceLanguage))
+            throw new ArgumentException("富内容贡献缺少围栏语言。", nameof(contribution));
+        var entry = new Entry(pluginId, contribution);
+        lock (Gate)
+        {
+            Entries[contribution.FenceLanguage] = entry;
+        }
+        return new Registration(contribution.FenceLanguage, entry);
     }
 
     /// <summary>注销某插件注册的全部语言；被别的插件接管的语言保持不动。</summary>
     public static void Unregister(string pluginId)
     {
+        if (string.IsNullOrWhiteSpace(pluginId)) return;
         lock (Gate)
         {
             var owned = new List<string>();
             foreach (var pair in Entries)
             {
-                if (string.Equals(pair.Value.PluginId, pluginId, StringComparison.Ordinal)) owned.Add(pair.Key);
+                if (string.Equals(pair.Value.PluginId, pluginId, StringComparison.OrdinalIgnoreCase)) owned.Add(pair.Key);
             }
             foreach (var key in owned) Entries.Remove(key);
         }

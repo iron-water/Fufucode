@@ -70,7 +70,11 @@ public sealed record PluginRuntimeSnapshot(
     string Id,
     int ToolCount,
     bool HasPageContribution,
-    bool HasComposerContribution);
+    bool HasComposerContribution,
+    bool HasSettingsSection = false,
+    bool HasDataPanel = false,
+    bool IsHostViewOnly = false,
+    bool AdapterLoaded = false);
 
 /// <summary>插件持久化配置。</summary>
 public sealed record PluginConfiguration(
