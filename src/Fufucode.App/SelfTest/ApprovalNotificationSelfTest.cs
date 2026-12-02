@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
+using Avalonia.Controls;
 using Fufucode.App.Abstractions;
 using Fufucode.App.Integration;
 using Fufucode.App.Infrastructure;
@@ -145,6 +146,31 @@ internal static class ApprovalNotificationSelfTest
             "deny answers the original request with a refusal");
         denyHost.Detach();
         center.Dispose();
+
+        // 工作区外命令起始目录：实际弹窗按钮回传一次批准或会话授权。
+        var directoryRequest = new ExtensionUiRequest(Guid.NewGuid(), "directory", "confirm",
+            JsonSerializer.SerializeToElement(new { title = "在工作区外启动命令", message = "目录：D:\\work\nShell：cmd\n命令：git status", securityRequired = true, allowSession = true }),
+            DateTimeOffset.UtcNow, TimeSpan.FromMinutes(5));
+        foreach (var forSession in new[] { false, true })
+        {
+            PiExtensionUiResponse? reply = null;
+            var dialog = new ExtensionUiDialogWindow(directoryRequest, (_, response) =>
+            {
+                reply = response;
+                return Task.CompletedTask;
+            });
+            dialog.Show();
+            var buttonsPanel = dialog.FindControl<Avalonia.Controls.StackPanel>("DialogButtons")!;
+            var directoryButtons = buttonsPanel.Children.OfType<Avalonia.Controls.Button>().ToArray();
+            Check(directoryButtons.Select(button => button.Content?.ToString()).SequenceEqual(
+                ["拒绝", "本会话允许在此启动命令", "仅本次允许"]), "directory dialog offers both approval scopes");
+            directoryButtons.Single(button => button.Content?.ToString() == (forSession ? "本会话允许在此启动命令" : "仅本次允许"))
+                .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+            Check(forSession
+                ? reply is { Kind: PiExtensionUiResponseKind.Value, Value: Fufucode.Core.Security.CommandDirectoryApproval.SessionResponse }
+                : reply is { Kind: PiExtensionUiResponseKind.Confirmation, Confirmed: true },
+                forSession ? "directory dialog returns session grant" : "directory dialog returns once approval");
+        }
 
         // 5) 应用级提示走 NoticeHub：不进时间线，只在边角提示与活动记录里出现。
         NoticeHub.Shared.Clear();
