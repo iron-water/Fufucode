@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <ItemGroup>
-    <Compile Include="../Fufucode.Web/DesktopBrowser/**/*.cs" Link="DesktopBrowser/%(RecursiveDir)%(Filename)%(Extension)" />
-    <AvaloniaXaml Include="../Fufucode.Web/DesktopBrowser/Views/BrowserView.axaml" Link="Views/BrowserView.axaml" />
+    <Compile Include="../../ext/Fufucode.Plugins.Browser/DesktopBrowser/**/*.cs" Link="DesktopBrowser/%(RecursiveDir)%(Filename)%(Extension)" />
+    <AvaloniaXaml Include="../../ext/Fufucode.Plugins.Browser/DesktopBrowser/Views/BrowserView.axaml" Link="Views/BrowserView.axaml" />
   </ItemGroup>
 
   <PropertyGroup>
@@ -63,7 +63,7 @@
   <ItemGroup>
     <Content Include="..\..\assets\licenses\FLUENT-SYSTEM-ICONS-LICENSE.txt" Link="Licenses\FLUENT-SYSTEM-ICONS-LICENSE.txt" CopyToOutputDirectory="PreserveNewest" />
     <!-- 设备自带浏览器扩展：随应用输出，首次启动复制到应用数据目录供用户加载。 -->
-    <Content Include="..\Fufucode.Web\BrowserExtension\**\*"
+    <Content Include="..\..\ext\browser-extension-mv3\**\*"
              Link="extensions\browser-extension-mv3\%(RecursiveDir)%(Filename)%(Extension)"
              CopyToOutputDirectory="PreserveNewest" />
     <!-- G 品牌/空态资产（轨道 G 所有）：Link 引用，不复制不修改 -->
