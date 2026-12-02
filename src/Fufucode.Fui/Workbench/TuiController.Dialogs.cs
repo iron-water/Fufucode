@@ -65,8 +65,13 @@ internal sealed partial class TuiController
 
     private void TryPumpPendingExtensionDialog()
     {
-        if (_dialog is null && _pendingExtensionDialogs.Count > 0)
+        if (_dialog is not null || _approvals.Count != 0) return;
+        if (_pendingExtensionDialogs.Count > 0)
+        {
             OpenExtensionDialog(_pendingExtensionDialogs.Dequeue());
+            return;
+        }
+        TryPumpPendingPluginDialog();
     }
 
     private void OpenExtensionDialog(TuiEvent.DialogRequest request)

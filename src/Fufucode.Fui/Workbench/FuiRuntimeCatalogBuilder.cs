@@ -64,7 +64,8 @@ internal static class FuiRuntimeCatalogBuilder
                 snapshot.ToolCount,
                 snapshot.HasPageContribution,
                 snapshot.HasComposerContribution,
-                definition?.Description ?? "插件目录没有此条目的说明。");
+                definition?.Description ?? "插件目录没有此条目的说明。",
+                snapshot.IsHostViewOnly);
         }).ToArray();
 
         var failures = input.PluginLoadErrors.Select(pair =>

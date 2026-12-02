@@ -40,7 +40,8 @@ internal sealed record FuiPluginRuntime(
     int ToolCount,
     bool HasPageContribution,
     bool HasComposerContribution,
-    string Description);
+    string Description,
+    bool IsHostViewOnly = false);
 
 internal sealed record FuiPluginLoadFailure(string Id, string Name, string Reason);
 
@@ -117,16 +118,20 @@ internal sealed record FuiRuntimeCatalog(
             choices.Add(GroupChoice("extension-group:loaded", $"已加载插件 · {LoadedPlugins.Count}"));
             foreach (var plugin in LoadedPlugins)
             {
+                var statusLabel = plugin.IsHostViewOnly ? "已启用 · 仅桌面端" : "已加载";
                 var contributions = new List<string>();
                 if (plugin.HasPageContribution) contributions.Add("页面");
                 if (plugin.HasComposerContribution) contributions.Add("输入栏");
-                var summary = $"能力 · 工具 {plugin.ToolCount}" +
-                    (contributions.Count == 0 ? "" : " · 贡献 " + string.Join("/", contributions));
+                var summary = plugin.IsHostViewOnly
+                    ? "仅桌面端视图适配器（FUI 未加载）"
+                    : $"能力 · 工具 {plugin.ToolCount}" +
+                      (contributions.Count == 0 ? "" : " · 贡献 " + string.Join("/", contributions));
                 choices.Add(new FuiChoice(
                     "extension:plugin:" + plugin.Id,
-                    $"{StateGlyph(true)} {plugin.Name} · {plugin.Id}",
-                    $"{plugin.Name}\n版本 {plugin.Version} · {plugin.Category} · 状态 已加载\n{summary}\n{plugin.Description}",
-                    SearchText: $"{plugin.Id}\n{plugin.Name}\n{plugin.Description}"));
+                    $"{StateGlyph(!plugin.IsHostViewOnly)} {plugin.Name} · {plugin.Id}" +
+                    (plugin.IsHostViewOnly ? " · 仅桌面端" : ""),
+                    $"{plugin.Name}\n版本 {plugin.Version} · {plugin.Category} · 状态 {statusLabel}\n{summary}",
+                    SearchText: $"{plugin.Id}\n{plugin.Name}\n{statusLabel}"));
             }
         }
 

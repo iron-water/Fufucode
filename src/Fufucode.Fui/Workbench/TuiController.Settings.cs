@@ -368,6 +368,8 @@ internal sealed partial class TuiController
 
     private bool AdjustSettingInline(string key, int direction, bool coarse = false, double? sliderRatio = null)
     {
+        if (_pickerAction == "plugin-detail")
+            return AdjustPluginSettingInline(key, direction);
         if (_pickerAction == "status-segments")
         {
             ApplySettings(FuiStatusSegmentCatalog.Toggle(_settings, key), null);
@@ -716,7 +718,11 @@ internal sealed partial class TuiController
             _agentActivity.RunningCount, _agentActivity.Jobs.Count, provider?.UsageSummary,
             provider?.ThinkingLevel, provider?.ExecutionMode, provider?.ContextWindow);
         var value = FuiStatusLine.Segments(_settings, snapshot);
-        return value.Length == 0 ? [] : [value];
+        if (_pluginStatuses.Count == 0)
+            return value.Length == 0 ? [] : [value];
+        var pluginText = string.Join(" · ",
+            _pluginStatuses.OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase).Select(pair => pair.Value));
+        return value.Length == 0 ? [pluginText] : [value + " · " + pluginText];
     }
 
     private bool IsKeyBoundToAnyAction(ConsoleKeyInfo key) =>

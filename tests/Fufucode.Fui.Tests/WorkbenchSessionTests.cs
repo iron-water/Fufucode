@@ -33,7 +33,8 @@ internal static class WorkbenchSessionTests
             var skillRoot = Directory.CreateDirectory(Path.Combine(project, ".fumo", "skills", "fixture"));
             File.WriteAllText(Path.Combine(skillRoot.FullName, "SKILL.md"), "---\nname: fui-fixture\ndescription: local demonstration skill\n---\nReturn the fixture label.");
             var payload = Directory.CreateDirectory(layout.PluginDirectory(plugin.Id));
-            File.WriteAllText(Path.Combine(payload.FullName, "manifest.json"), $$"""{"id":"{{plugin.Id}}"}""");
+            File.WriteAllText(Path.Combine(payload.FullName, "manifest.json"),
+                $$"""{"id":"{{plugin.Id}}","version":"{{plugin.Version}}","entryAssembly":"{{plugin.Id}}.dll"}""");
             new PluginStateStore(layout).Install(plugin.Id);
             await using var api = new Loopback
             {
@@ -446,9 +447,13 @@ internal static class WorkbenchSessionTests
         public string Id => "tool.memory";
         public string Version => "1.0.0";
         public int Starts, Stops;
-        public IPluginToolHandler? CreateToolHandler(PluginPackageContext context) => new FixtureToolHandler();
-        public Task InitializeAsync(PluginPackageContext context, CancellationToken ct = default) { Starts++; return Task.CompletedTask; }
-        public Task ShutdownAsync(CancellationToken ct = default) { Stops++; return Task.CompletedTask; }
+        public Task ActivateAsync(IPluginScope scope, CancellationToken ct = default)
+        {
+            Starts++;
+            scope.AddTools(new FixtureToolHandler());
+            scope.OnDispose(() => Stops++);
+            return Task.CompletedTask;
+        }
     }
 
     private sealed class FixtureToolHandler : IPluginToolHandler

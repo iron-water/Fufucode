@@ -39,6 +39,7 @@ await Suite("provider setup", ProviderSetupTests.RunAsync);
 await Suite("provider runtime", ProviderRuntimeTests.RunAsync);
 await Suite("transcript workbench", TranscriptWorkbenchTests.RunAsync);
 await Suite("catalog workbench", CatalogWorkbenchTests.RunAsync);
+await Suite("plugins workbench", PluginsWorkbenchTests.RunAsync);
 await Suite("OMP input", OmpInputTests.RunAsync);
 await Sync("navigation & panel", NavigationPanelTests.Run);
 await Suite("session titles", SessionTitleTests.RunAsync);

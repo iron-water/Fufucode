@@ -24,6 +24,8 @@ internal sealed class FumoProjectRuntime
 
     public PersistentSessionManager Manager { get; }
     public PluginPackageManager Plugins { get; }
+    public PluginToolRegistry Tools { get; }
+    public FuiPluginInteraction Interaction { get; }
     public ICredentialResolver Credentials { get; }
     public BrowserRelayServer Relay => _relay;
 
@@ -37,7 +39,8 @@ internal sealed class FumoProjectRuntime
             ompExecutablePath: "", claudeExecutablePath: "", codexExecutablePath: "", dshExecutablePath: "");
         Manager.NativeClientName = "fui";
         var state = new PluginStateStore(layout);
-        var tools = new PluginToolRegistry(new PluginCapabilityGateway(state));
+        Tools = new PluginToolRegistry(new PluginCapabilityGateway(state));
+        Interaction = new FuiPluginInteraction();
 
         _relayToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(24)).ToLowerInvariant();
         _relayDevices = new BrowserRelayDeviceStore(layout);
@@ -58,10 +61,12 @@ internal sealed class FumoProjectRuntime
             CollectHandler = HandleCollectAsync
         };
 
-        Plugins = new(layout, tools, state,
+        Plugins = new(layout, Tools, state,
             serviceResolver: type => type == typeof(ExternalBrowserBridge) ? _relay : null,
-            hostSupportsUi: false);
-        Manager.NativePluginToolProviders = () => [tools];
+            hostSupportsUi: false,
+            interaction: Interaction,
+            interactionResolver: () => Interaction);
+        Manager.NativePluginToolProviders = () => [Tools];
         // Keep the immutable system prompt 100% identical across Desktop App, FUI, and CLI
         // so shared sessions and prompt caches remain consistent across hosts.
         Manager.NativeSystemPromptProvider = new PluginStateSystemPromptProvider(state);
@@ -154,6 +159,7 @@ internal sealed class FumoProjectRuntime
     {
         if (Interlocked.Decrement(ref _references) != 0)
             return;
+        Interaction.DetachAll();
         BrowserRelayEndpointRegistry.Unregister(_endpointPath);
         _endpointPath = null;
         await _relay.DisposeAsync().ConfigureAwait(false);

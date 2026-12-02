@@ -7,7 +7,7 @@ namespace Fufucode.Fui;
 
 internal sealed partial class TuiController
 {
-    private readonly string? _dataRoot = dataRoot;
+    private readonly string? _dataRoot;
     private ProjectFiles? _files;
     private ProjectFiles Files() => LazyInitializer.EnsureInitialized(ref _files,
         () => new ProjectFiles(_active.Project, _dataRoot ?? AppDataLayout.DefaultRoot()));
@@ -17,10 +17,10 @@ internal sealed partial class TuiController
     private string? _pickerAction;
     private int _mentionStart = -1;
     private string? _pendingLargePasteToken;
-    private bool _expandTools = settings?.Current.ExpandTools ?? false;
-    private bool _detailedTools = string.Equals(settings?.Current.ToolDetail, "detailed", StringComparison.Ordinal);
+    private bool _expandTools;
+    private bool _detailedTools;
     private readonly Dictionary<int, string> _toolOverrides = [];
-    private bool _showThinking = settings?.Current.ShowThinking ?? true;
+    private bool _showThinking = true;
 
     private void ToggleSingleToolCard(int blockIndex, int screenRow)
     {
@@ -57,7 +57,10 @@ internal sealed partial class TuiController
         IReadOnlyList<FuiProviderModel>? ProviderModels = null,
         string? HistoryText = null,
         IReadOnlyList<string>? AutoAttachedPaths = null,
-        FuiDequeuedPrompt? Dequeued = null);
+        FuiDequeuedPrompt? Dequeued = null,
+        string? Query = null,
+        string? SelectedValue = null,
+        string? Error = null);
     private sealed record Job(string Id, Task<Result> Task, CancellationTokenSource Lifetime, bool Cancellable)
     {
         public bool PreemptedByApproval { get; set; }
@@ -110,7 +113,7 @@ internal sealed partial class TuiController
     {
         _deferred = null;
         ClosePicker();
-        if (_dialog is { IsExtensionDialog: false }) CloseDialog();
+        if (_dialog is { IsExtensionDialog: false }) CloseDialog(invokeCancel: true);
         _scrollTarget = null;
         CancelPendingBusyPrompt();
         if (_job is not { } job) return;
@@ -165,6 +168,7 @@ internal sealed partial class TuiController
             else if (result.Choices is { } regularChoices)
             {
                 OpenPicker(done.Id, result.Title ?? FuiCommands.Get(done.Id)?.Label ?? done.Id, regularChoices,
+                    query: result.Query ?? "",
                     options: new(
                         GroupHeader: FuiChoiceGroups.IsGroup,
                         PreserveOrder: true,
@@ -174,7 +178,8 @@ internal sealed partial class TuiController
                                 ? "Enter 移入项目或目录 · 输入路径自动联想子目录 · Tab 进入目录 · 新目录自动建项"
                                 : null),
                         Kind: result.PanelKind,
-                        EmptyMessage: result.Message));
+                        EmptyMessage: result.Message),
+                    selectedValue: result.SelectedValue);
                 if (done.Id is "resume" or "resume-all" && regularChoices.Count > 1 &&
                     string.Equals(regularChoices[0].Value, _active.Id, StringComparison.Ordinal))
                     SelectPicker(1);
@@ -218,6 +223,11 @@ internal sealed partial class TuiController
                 else Info(notice, result.Images);
             }
             else if (result.Action?.Replacement is not null) Info(done.Id switch { "fork" => "已打开分叉会话。", "new" => "已新建会话。", _ => "已恢复会话。" });
+            if (result.Error is { Length: > 0 } errorNotice)
+            {
+                if (done.PreemptedByApproval) AppendLine("error", errorNotice);
+                else Error(errorNotice);
+            }
         }
         catch (Exception) when (done.Cancellable && done.Lifetime.IsCancellationRequested)
         {
@@ -241,7 +251,10 @@ internal sealed partial class TuiController
         if (_composer.Text.Length != 0 || _attachments.Count != 0)
             _drafts[prior.Id] = (_composer.ExportDraft(), [.. _attachments]);
         (prior as IFuiSessionSyncSession)?.SavePersistedDraft(_composer.Text);
+        FailClosedPendingPluginDialogs();
+        DetachPluginInteraction(prior);
         _active = next;
+        AttachPluginInteraction(next);
         ClosePicker(); CloseDialog(); _pendingExtensionDialogs.Clear(); _composer.Clear(); _attachments.Clear(); _lines.Clear(); _indices.Clear(); _deltas.Clear();
         _lineSources.Clear(); _toolOverrides.Clear();
         ResetAgentActivity();
@@ -418,6 +431,7 @@ internal sealed partial class TuiController
             case "help": Info(FuiCommands.HelpFor(_settings)); break;
             case "panel": RunPanelCommand(argument); break;
             case "settings": OpenSettings(argument); break;
+            case "plugins": Plugins(argument); break;
             case "layout": OpenLayoutStudioDialog(); break;
             case "config": RunConfigCommand(argument); break;
             case "theme":

@@ -7,7 +7,7 @@ internal sealed partial class TuiController
     private void Commands() => OpenPicker("commands", "命令", FuiCommands.All.Select(FuiCommands.Choice).ToArray());
 
     private void OpenPicker(string id, string title, IReadOnlyList<FuiChoice> choices, string query = "",
-        FuiPickerOptions? options = null)
+        FuiPickerOptions? options = null, string? selectedValue = null)
     {
         if (id is "attach" or "preview" or "diff") { query = _browseFilter; _browseFilter = ""; }
         CloseCompletion();
@@ -15,6 +15,19 @@ internal sealed partial class TuiController
         _moveBaseChoices = id == "move" ? choices : null;
         _picker = new(title, choices, query, currentTreeSession: id == "tree" ? _active.Id : null, options);
         if (id == "move" && !string.IsNullOrWhiteSpace(query)) RefreshMovePickerChoices();
+        if (!string.IsNullOrWhiteSpace(selectedValue))
+        {
+            var idx = -1;
+            for (var i = 0; i < choices.Count; i++)
+            {
+                if (string.Equals(choices[i].Value, selectedValue, StringComparison.Ordinal))
+                {
+                    idx = i;
+                    break;
+                }
+            }
+            if (idx >= 0) _picker.SelectIndex(idx);
+        }
         Dirty = true;
     }
 
@@ -77,7 +90,7 @@ internal sealed partial class TuiController
             {
                 AcceptPickerCurrent();
             }
-            else if (_pickerAction is "settings" or "status-segments" &&
+            else if (_pickerAction is "settings" or "status-segments" or "plugin-detail" &&
                      _picker.Current is { Control: not null } controlled &&
                      ((key.Key is ConsoleKey.LeftArrow or ConsoleKey.RightArrow &&
                        (_picker.View.Query.Length == 0 || key.Modifiers.HasFlag(ConsoleModifiers.Shift))) ||
@@ -311,6 +324,10 @@ internal sealed partial class TuiController
             case "mcp":
                 Info(choice.Detail ?? choice.Label);
                 return;
+            case "plugins": AcceptPluginListChoice(choice); return;
+            case "plugin-detail": AcceptPluginDetailChoice(choice); return;
+            case "plugin-setting-choice": AcceptPluginSettingChoice(choice); return;
+            case "plugin-panel": AcceptPluginPanelChoice(choice); return;
             case "agents": ShowAgentDetail(choice); return;
             case "jobs": ShowJobDetail(choice); return;
             case "connect": ConnectChoice(choice); return;

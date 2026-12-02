@@ -6,13 +6,7 @@ using Fufucode.App.Abstractions;
 namespace Fufucode.Fui;
 
 // Only the terminal loop mutates view state. Backend callbacks and commands never write to the screen.
-internal sealed partial class TuiController(ITuiSession session, CancellationToken token, string? dataRoot = null,
-    FuiSettingsStore? settings = null, IFuiClipboard? clipboard = null, FuiTerminalDetection? terminal = null,
-    FuiTerminalRuntimeState? terminalState = null,
-    Action<FuiSettings, string, string>? notification = null,
-    Action<string>? osc52Copy = null,
-    Action? wake = null,
-    Func<double>? clock = null)
+internal sealed partial class TuiController
 {
     internal static string KeyHelp => KeyHelpFor(FuiSettings.Default);
 
@@ -27,21 +21,21 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
         "Ctrl+Z 撤销 · Ctrl+Shift+Z / Alt+Z 重做 · Ctrl+Y / Alt+Y 粘贴 / 轮换删除\n" +
         "Ctrl+U / Ctrl+K / Ctrl+W 删除至行首 / 行尾 / 前一词\n审批：F2 允许 · F3 / Esc 拒绝 · F4 本会话允许在此启动命令";
 
-    private readonly (FuiInputHistoryStore? History, Composer Composer) _editor =
-        CreateEditor(settings?.Current ?? FuiSettings.Default, dataRoot, session);
+    private readonly CancellationToken token;
+    private readonly (FuiInputHistoryStore? History, Composer Composer) _editor;
     private FuiInputHistoryStore? _inputHistory => _editor.History;
     private Composer _composer => _editor.Composer;
-    private readonly FuiSettingsStore _settingsStore = settings ?? FuiSettingsStore.CreateEphemeral();
-    private FuiSettings _settings = settings?.Current ?? FuiSettings.Default;
-    private readonly FuiTerminalDetection _terminal = terminal ?? FuiTerminalDetector.DetectCurrent();
-    private readonly FuiTerminalRuntimeState? _terminalState = terminalState;
-    private readonly Action<FuiSettings, string, string>? _notification = notification;
-    private readonly Action<string>? _osc52Copy = osc52Copy;
-    private readonly Action? _wake = wake;
-    private readonly Func<double> _clock = clock ?? TranscriptWheel.NowMs;
-    private readonly List<TuiLine> _lines = InitialLines(session, settings);
-    private readonly List<string?> _lineSources = InitialSources(session, settings);
-    private readonly IFuiClipboard _clipboard = clipboard ?? WindowsTextClipboard.Instance;
+    private readonly FuiSettingsStore _settingsStore;
+    private FuiSettings _settings;
+    private readonly FuiTerminalDetection _terminal;
+    private readonly FuiTerminalRuntimeState? _terminalState;
+    private readonly Action<FuiSettings, string, string>? _notification;
+    private readonly Action<string>? _osc52Copy;
+    private readonly Action? _wake;
+    private readonly Func<double> _clock;
+    private readonly List<TuiLine> _lines;
+    private readonly List<string?> _lineSources;
+    private readonly IFuiClipboard _clipboard;
     private readonly Dictionary<string, int> _indices = new(StringComparer.Ordinal);
     private readonly Dictionary<int, StringBuilder> _deltas = [];
     private readonly List<TuiEvent.Approval> _approvals = [];
@@ -71,7 +65,7 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
     private int _clickStreak;
     private string? _liveThinkingLine;
     private string? _liveWorkingLabel;
-    private string _planDockMode = settings?.Current.PlanDockMode ?? "compact";
+    private string _planDockMode;
     private readonly List<FuiQueueEntry> _queuedEntries = [];
     private readonly List<FuiBackgroundCommand> _backgroundCommands = [];
     private readonly object _shellDockGate = new();
@@ -95,7 +89,39 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
     private long _busyPromptRevision;
     private FileAttachment[] _busyPromptFiles = [];
     private string? _busyPromptHistoryText;
-    private ITuiSession _active = session;
+    private ITuiSession _active;
+
+    internal TuiController(ITuiSession session, CancellationToken token, string? dataRoot = null,
+        FuiSettingsStore? settings = null, IFuiClipboard? clipboard = null, FuiTerminalDetection? terminal = null,
+        FuiTerminalRuntimeState? terminalState = null,
+        Action<FuiSettings, string, string>? notification = null,
+        Action<string>? osc52Copy = null,
+        Action? wake = null,
+        Func<double>? clock = null)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+        this.token = token;
+        _dataRoot = dataRoot;
+        _settingsStore = settings ?? FuiSettingsStore.CreateEphemeral();
+        _settings = _settingsStore.Current;
+        _editor = CreateEditor(_settings, dataRoot, session);
+        _terminal = terminal ?? FuiTerminalDetector.DetectCurrent();
+        _terminalState = terminalState;
+        _notification = notification;
+        _osc52Copy = osc52Copy;
+        _wake = wake;
+        _clock = clock ?? TranscriptWheel.NowMs;
+        _lines = InitialLines(session, settings);
+        _lineSources = InitialSources(session, settings);
+        _clipboard = clipboard ?? WindowsTextClipboard.Instance;
+        _planDockMode = _settings.PlanDockMode;
+        _expandTools = _settings.ExpandTools;
+        _detailedTools = string.Equals(_settings.ToolDetail, "detailed", StringComparison.Ordinal);
+        _showThinking = _settings.ShowThinking;
+        InitNavigationSettings(_settings);
+        _active = session;
+        AttachPluginInteraction(session);
+    }
 
     public bool Dirty { get; private set; } = true;
     public bool Exiting { get; private set; }
@@ -280,6 +306,7 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
                     if (_approvals.FirstOrDefault()?.Id == a.Id) _approvalFocusChanged = true;
                     _approvals.RemoveAll(x => x.Id == a.Id);
                     if (_answeredApproval == a.Id) _answeredApproval = null;
+                    TryPumpPendingExtensionDialog();
                     break;
                 case TuiEvent.DialogRequest d:
                     EnqueueExtensionDialog(d);
@@ -309,6 +336,7 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
         ObserveBusyPrompt();
         Observe(ref _stop, () => { _stopping = false; _status = "停止失败"; });
         Observe(ref _reply, () => _answeredApproval = null);
+        DrainPluginUiEvents();
         // There may still be an approval behind a large batch of streaming events.
         if (!_active.Events.TryPeek(out _)) UpdateWorkbench();
         ObserveSidebarTasks();
@@ -1766,6 +1794,8 @@ internal sealed partial class TuiController(ITuiSession session, CancellationTok
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         finally
         {
+            DetachPluginInteraction(_active);
+            FailClosedPendingPluginDialogs(markDisposed: true);
             (_active as IFuiSessionSyncSession)?.SavePersistedDraft(_composer.Text);
             _busyPromptCts?.Dispose();
             _busyPromptCts = null;

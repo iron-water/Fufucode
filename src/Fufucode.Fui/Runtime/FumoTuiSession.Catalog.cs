@@ -5,6 +5,16 @@ namespace Fufucode.Fui;
 
 internal sealed partial class FumoTuiSession
 {
+    public PluginPackageManager PluginManager => _project.Plugins;
+
+    public void RefreshPluginTools() => _project.Tools.Refresh();
+
+    public void AttachPluginInteraction(FuiPluginInteraction.ISink sink) =>
+        _project.Interaction.Attach(sink);
+
+    public void DetachPluginInteraction(FuiPluginInteraction.ISink sink) =>
+        _project.Interaction.Detach(sink);
+
     public async Task<FuiRuntimeCatalog> ReadRuntimeCatalogAsync(CancellationToken ct)
     {
         using var operation = BeginOperation(ct);

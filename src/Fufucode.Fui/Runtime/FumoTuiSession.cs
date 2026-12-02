@@ -12,7 +12,7 @@ namespace Fufucode.Fui;
 internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession, IChatAttachments,
     IFuiPlanSession, IFuiSessionInspector, IFuiStatusProvider, IFuiRuntimeCatalogSource, IFuiProviderSession,
     IFuiBusyPromptSession, IFuiBusyAttachmentSession, IFuiQueueControlSession, IFuiContextNoteSession,
-    IFuiSessionSyncSession, IFuiDialogSession
+    IFuiSessionSyncSession, IFuiDialogSession, IFuiPluginSession
 {
     private readonly PersistentSession _session;
     private readonly FumoProjectRuntime _project;

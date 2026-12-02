@@ -6,12 +6,12 @@ internal sealed partial class TuiController
 {
     private int _unseenLines;
     // Left panel state (backwards-compatible with SidePanel* properties)
-    private bool _sidePanelOpen = settings?.Current.SidePanelOpen ?? false;
+    private bool _sidePanelOpen;
     private bool _sidePanelFocused;
     private bool _sidePanelZoomed;
-    private string _sidePanelId = FuiSidePanelCatalog.NormalizeId(settings?.Current.SidePanelId);
-    private double _sidePanelRatio = settings?.Current.SidePanelRatio ?? FuiSidePanelCatalog.DefaultRatio;
-    private bool _sidePanelTimeline = settings?.Current.SidePanelTimeline ?? true;
+    private string _sidePanelId = FuiSidePanelCatalog.NormalizeId(null);
+    private double _sidePanelRatio = FuiSidePanelCatalog.DefaultRatio;
+    private bool _sidePanelTimeline = true;
     private int _sidePanelScroll;
     private bool _sidePanelTimelinePreview;
     private int _sidePanelPreviewTurn = -1;
@@ -19,12 +19,24 @@ internal sealed partial class TuiController
     private int _sidePanelTimelinePage = -1;
 
     // Right panel state (panel r — dual sidebar support matching Fufucode Desktop)
-    private bool _rightPanelOpen = settings?.Current.RightPanelOpen ?? false;
+    private bool _rightPanelOpen;
     private bool _rightPanelFocused;
     private bool _rightPanelZoomed;
-    private string _rightPanelId = FuiSidePanelCatalog.NormalizeId(settings?.Current.RightPanelId ?? "plan");
-    private double _rightPanelRatio = settings?.Current.RightPanelRatio ?? FuiSidePanelCatalog.DefaultRightRatio;
-    private bool _rightPanelTimeline = settings?.Current.RightPanelTimeline ?? true;
+    private string _rightPanelId = FuiSidePanelCatalog.NormalizeId("plan");
+    private double _rightPanelRatio = FuiSidePanelCatalog.DefaultRightRatio;
+    private bool _rightPanelTimeline = true;
+
+    private void InitNavigationSettings(FuiSettings settings)
+    {
+        _sidePanelOpen = settings.SidePanelOpen;
+        _sidePanelId = FuiSidePanelCatalog.NormalizeId(settings.SidePanelId);
+        _sidePanelRatio = settings.SidePanelRatio;
+        _sidePanelTimeline = settings.SidePanelTimeline;
+        _rightPanelOpen = settings.RightPanelOpen;
+        _rightPanelId = FuiSidePanelCatalog.NormalizeId(settings.RightPanelId);
+        _rightPanelRatio = settings.RightPanelRatio;
+        _rightPanelTimeline = settings.RightPanelTimeline;
+    }
     private int _rightPanelScroll;
     private bool _rightPanelTimelinePreview;
     private int _rightPanelPreviewTurn = -1;
