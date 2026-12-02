@@ -12,6 +12,7 @@ using Fufucode.App.Infrastructure.Browser;
 using Fufucode.App.ViewModels;
 using Fufucode.App.Views;
 using Fufucode.Core.Backend;
+using Fufucode.Core.BrowserRelay;
 using Fufucode.Core.Plugins;
 using Fufucode.Core;
 
@@ -28,6 +29,9 @@ public partial class MainWindow
     private PluginStateStore? _browserPluginState;
     private WebView2BrowserUseBridge? _wiredBridge;
     private ExternalBrowserBridgeServer? _externalBrowserBridge;
+    private BrowserRelaySessionService? _browserRelaySessions;
+    private string? _externalBrowserEndpointPath;
+    private (int Port, string? SessionId, string? ProjectPath) _lastRegisteredEndpointKey;
     private readonly SemaphoreSlim _externalBrowserLifecycle = new(1, 1);
     private readonly CancellationTokenSource _browserControlLifetime = new();
     private bool _browserControlDisposed;
@@ -139,6 +143,7 @@ public partial class MainWindow
             if (!IsBrowserUsePluginEnabled || !settings.ExternalBrowserEnabled)
             {
                 if (_externalBrowserBridge is not null) await _externalBrowserBridge.StopAsync();
+                UnregisterExternalBrowserEndpoint();
                 UpdateExternalBrowserStatus();
                 return;
             }
@@ -151,11 +156,25 @@ public partial class MainWindow
                     _externalBrowserBridge.StatusChanged -= UpdateExternalBrowserStatus;
                     await _externalBrowserBridge.DisposeAsync();
                 }
+                if (_browserRelaySessions is not null)
+                    await _browserRelaySessions.DisposeAsync();
+                var appLayout = new AppDataLayout(_browserSettingsRoot());
+                _browserRelaySessions = new BrowserRelaySessionService(
+                    appLayout,
+                    _host?.Manager,
+                    activeSessionIdAccessor: () => _host is { HasLiveSession: true } ? _host.Current.Session.Id : null,
+                    hostSessionResolver: id => _host is { HasLiveSession: true } && _host.Current.Session.Id == id ? _host.Current : null,
+                    activeProjectPathAccessor: () => _host?.ProjectPath);
                 _externalBrowserBridge = new ExternalBrowserBridgeServer(
                     () => IsBrowserUsePluginEnabled ? _browserSettings.Store?.Current ?? BrowserSettings.Default
-                        : BrowserSettings.Default, settings.ExternalBrowserToken, settings.ExternalBrowserPin)
+                        : BrowserSettings.Default,
+                    settings.ExternalBrowserToken,
+                    settings.ExternalBrowserPin,
+                    appLayout,
+                    _browserRelaySessions)
                 {
                     PageReferenceHandler = AcceptExternalBrowserReferenceAsync,
+                    CollectHandler = AcceptExternalBrowserCollectAsync,
                     ApprovalHandler = ApproveBrowserAgentActionAsync,
                 };
                 _externalBrowserBridge.StatusChanged += UpdateExternalBrowserStatus;
@@ -168,10 +187,16 @@ public partial class MainWindow
                 await bridge.StartAsync(settings.ExternalBrowserPort, settings.ExternalBrowserPin);
             }
             if (_browserControlDisposed || !IsBrowserUsePluginEnabled || _browserSettings.Store?.Current.ExternalBrowserEnabled != true)
+            {
                 await bridge.StopAsync();
+                UnregisterExternalBrowserEndpoint();
+            }
             else if (bridge.Running)
+            {
                 _externalBrowserExtensionPath = ExternalBrowserExtensionInstaller.Ensure(
                     _browserSettingsRoot(), bridge.Port, settings.ExternalBrowserPin);
+                SyncExternalBrowserEndpoint(bridge);
+            }
             UpdateExternalBrowserStatus();
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Net.Sockets.SocketException)
@@ -210,6 +235,8 @@ public partial class MainWindow
                 : "未启动";
             _browserSettings.ViewModel.ReportExternalBrowser(status, running ? bridge!.Port : 0,
                 running && bridge!.IsConnected, running ? _externalBrowserExtensionPath : string.Empty, running ? bridge!.Status : null);
+            if (running) SyncExternalBrowserEndpoint(bridge!);
+            else UnregisterExternalBrowserEndpoint();
         }
         if (Avalonia.Threading.Dispatcher.UIThread.CheckAccess()) Apply();
         else Avalonia.Threading.Dispatcher.UIThread.Post(Apply);
@@ -227,11 +254,17 @@ public partial class MainWindow
         await _externalBrowserLifecycle.WaitAsync();
         try
         {
+            UnregisterExternalBrowserEndpoint();
             if (_externalBrowserBridge is not null)
             {
                 _externalBrowserBridge.StatusChanged -= UpdateExternalBrowserStatus;
                 await _externalBrowserBridge.DisposeAsync();
                 _externalBrowserBridge = null;
+            }
+            if (_browserRelaySessions is not null)
+            {
+                await _browserRelaySessions.DisposeAsync();
+                _browserRelaySessions = null;
             }
             if (_pluginPackageManager is not null)
             {
@@ -254,6 +287,63 @@ public partial class MainWindow
         if (dispatcher.CheckAccess())
             return await AcceptBrowserReferenceAsync(new BrowserChatReference(text.ToString().TrimEnd(), null));
         return await dispatcher.InvokeAsync(() => AcceptBrowserReferenceAsync(new BrowserChatReference(text.ToString().TrimEnd(), null)));
+    }
+
+    private async Task<string> AcceptExternalBrowserCollectAsync(BrowserRelayCollectRequest request)
+    {
+        var layout = new AppDataLayout(_browserSettingsRoot());
+        var (formattedText, savedImages) = BrowserRelayCaptureStore.SaveAndFormat(layout, request);
+        async Task<string> DeliverAsync()
+        {
+            var result = await AcceptBrowserReferenceAsync(
+                new BrowserChatReference(formattedText, savedImages.FirstOrDefault()));
+            if (savedImages.Count > 1 && _vm is { IsChatPage: true } target)
+            {
+                for (var i = 1; i < savedImages.Count; i++)
+                {
+                    try { target.Input.AddAttachment(await AttachedFile.LoadAsync(savedImages[i])); }
+                    catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException) { }
+                }
+            }
+            return result;
+        }
+        var dispatcher = Avalonia.Threading.Dispatcher.UIThread;
+        if (dispatcher.CheckAccess())
+            return await DeliverAsync();
+        return await dispatcher.InvokeAsync(DeliverAsync);
+    }
+
+    private void SyncExternalBrowserEndpoint(ExternalBrowserBridgeServer bridge)
+    {
+        if (!bridge.Running || bridge.Port <= 0) return;
+        var projectPath = _host?.ProjectPath ?? Environment.CurrentDirectory;
+        var sessionId = _host is { HasLiveSession: true } ? _host.Current.Session.Id : null;
+        var sessionTitle = _host is { HasLiveSession: true } ? _host.Current.Session.Name : null;
+        var key = (bridge.Port, sessionId, projectPath);
+        if (_externalBrowserEndpointPath is not null && key == _lastRegisteredEndpointKey)
+            return;
+        var layout = new AppDataLayout(_browserSettingsRoot());
+        var projectName = Path.GetFileName(projectPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+        _externalBrowserEndpointPath = BrowserRelayEndpointRegistry.Register(layout, new BrowserRelayEndpoint(
+            Environment.ProcessId,
+            $"app-{Environment.ProcessId}-{bridge.Port}",
+            "app",
+            projectPath,
+            string.IsNullOrWhiteSpace(projectName) ? projectPath : projectName,
+            sessionId,
+            sessionTitle,
+            bridge.Port,
+            bridge.Token,
+            ["remote", "reverse-browser", "collect", "git-diff"],
+            DateTimeOffset.UtcNow));
+        _lastRegisteredEndpointKey = key;
+    }
+
+    private void UnregisterExternalBrowserEndpoint()
+    {
+        BrowserRelayEndpointRegistry.Unregister(_externalBrowserEndpointPath);
+        _externalBrowserEndpointPath = null;
+        _lastRegisteredEndpointKey = default;
     }
 
     private async Task<bool> ApproveBrowserAgentActionAsync(BrowserApprovalRequest request, CancellationToken cancellationToken)

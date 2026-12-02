@@ -65,6 +65,7 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
         if (session.Coordinator.Snapshot.LastResult == TaskResult.Interrupted)
             _events.Writer.TryWrite(new TuiEvent.Status("上次运行已中断", false));
         project.Retain();
+        project.AttachSession(session, OnExternalBrowserCollect);
     }
 
     public string Project => _session.Project.Path;
@@ -348,6 +349,21 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
         {
             ObjectDisposedException.ThrowIf(_closing, this);
             if (_session.Chat is NativeCSharpChatSession native) native.AddUserContextNote(note);
+        }
+    }
+
+    private void OnExternalBrowserCollect(string formattedText, int imageCount, string title)
+    {
+        lock (_lifecycle)
+        {
+            if (_closing) return;
+            if (_session.Chat is NativeCSharpChatSession native)
+                native.AddUserContextNote(formattedText);
+            _events.Writer.TryWrite(new TuiEvent.Status(
+                imageCount > 0
+                    ? $"已注入浏览器上下文：{title}（含 {imageCount} 张截图）"
+                    : $"已注入浏览器上下文：{title}",
+                false));
         }
     }
 
@@ -682,6 +698,7 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
                 _approvals.Dispose();
                 _workbenchLifetime.Dispose();
                 _events.Writer.TryComplete();
+                _project.DetachSession(_session);
                 try { await _project.ReleaseAsync(); }
                 finally { _operations.Release(); }
             }

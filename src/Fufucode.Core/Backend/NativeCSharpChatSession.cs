@@ -116,38 +116,67 @@ public sealed class NativeCSharpChatSession : IChatSession, IQueuedChatSession, 
         if (!securityRequired && mode == "auto" && !string.Equals(call.Name, "run_command", StringComparison.Ordinal)) return true;
 
         var directory = Security.SecurityToolDispatcher.PendingDirectoryApproval;
+        var arguments = Security.SecurityContentScanner.Redact(call.ArgumentsJson);
+        var payload = directory is null
+            ? JsonSerializer.SerializeToElement(new
+            {
+                securityRequired,
+                title = securityRequired ? "安全中心确认" : "工具执行确认",
+                message = $"是否允许执行工具 {call.Name}？\n{arguments}",
+                toolName = call.Name,
+                arguments
+            })
+            : JsonSerializer.SerializeToElement(new
+            {
+                securityRequired,
+                title = "在工作区外启动命令",
+                message = DirectoryApprovalMessage(directory),
+                toolName = call.Name,
+                arguments,
+                directory = directory.Directory,
+                shell = directory.Shell,
+                command = Security.SecurityContentScanner.Redact(directory.Command),
+                // 应答值 "session"：批准这次调用，并允许本会话之后在该目录树内启动命令。
+                allowSession = true
+            });
+        var answer = await DispatchConfirmAsync(payload, !securityRequired, cancellationToken).ConfigureAwait(false);
+        if (answer is { Approved: true, ForSession: true }) directory?.RequestSessionGrant();
+        return answer.Approved;
+    }
+
+    public async Task<bool> ConfirmExternalActionAsync(
+        string title,
+        string message,
+        string toolName,
+        string arguments,
+        CancellationToken cancellationToken = default)
+    {
+        var payload = JsonSerializer.SerializeToElement(new
+        {
+            securityRequired = false,
+            title,
+            message,
+            toolName,
+            arguments = Security.SecurityContentScanner.Redact(arguments)
+        });
+        var answer = await DispatchConfirmAsync(payload, defaultIfNoSubscriber: false, cancellationToken).ConfigureAwait(false);
+        return answer.Approved;
+    }
+
+    private async Task<(bool Approved, bool ForSession)> DispatchConfirmAsync(
+        JsonElement payload,
+        bool defaultIfNoSubscriber,
+        CancellationToken cancellationToken)
+    {
         Action<ExtensionUiRequest>? notify;
         ExtensionUiRequest request;
         TaskCompletionSource<(bool Approved, bool ForSession)> waiter;
         lock (_gate)
         {
             notify = ExtensionUiRequestReceived;
-            if (notify is null) return !securityRequired;
+            if (notify is null) return (defaultIfNoSubscriber, false);
 
             var id = Guid.NewGuid().ToString("N");
-            var arguments = Security.SecurityContentScanner.Redact(call.ArgumentsJson);
-            var payload = directory is null
-                ? JsonSerializer.SerializeToElement(new
-                {
-                    securityRequired,
-                    title = securityRequired ? "安全中心确认" : "工具执行确认",
-                    message = $"是否允许执行工具 {call.Name}？\n{arguments}",
-                    toolName = call.Name,
-                    arguments
-                })
-                : JsonSerializer.SerializeToElement(new
-                {
-                    securityRequired,
-                    title = "在工作区外启动命令",
-                    message = DirectoryApprovalMessage(directory),
-                    toolName = call.Name,
-                    arguments,
-                    directory = directory.Directory,
-                    shell = directory.Shell,
-                    command = Security.SecurityContentScanner.Redact(directory.Command),
-                    // 应答值 "session"：批准这次调用，并允许本会话之后在该目录树内启动命令。
-                    allowSession = true
-                });
             request = new ExtensionUiRequest(Guid.NewGuid(), id, "confirm", payload,
                 DateTimeOffset.UtcNow, ApprovalTimeout);
             waiter = new TaskCompletionSource<(bool Approved, bool ForSession)>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -160,13 +189,11 @@ public sealed class NativeCSharpChatSession : IChatSession, IQueuedChatSession, 
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
         try
         {
-            var answer = await waiter.Task.WaitAsync(linked.Token).ConfigureAwait(false);
-            if (answer is { Approved: true, ForSession: true }) directory?.RequestSessionGrant();
-            return answer.Approved;
+            return await waiter.Task.WaitAsync(linked.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
-            return false; // 超时或回合取消 = 拒绝
+            return (false, false); // 超时或回合取消 = 拒绝
         }
         finally
         {

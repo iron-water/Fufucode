@@ -1,0 +1,12 @@
+declare module "bun:test" {
+  export function describe(name: string, fn: () => void): void;
+  export function it(name: string, fn: () => void | Promise<void>): void;
+  export function expect(value: unknown): {
+    toBe(expected: unknown): void;
+    toContain(expected: unknown): void;
+    toBeNull(): void;
+    not: {
+      toContain(expected: unknown): void;
+    };
+  };
+}

@@ -32,7 +32,7 @@ public static class Program
             var options = CliOptions.Parse(args);
             if (options.Help)
             {
-                await Console.Out.WriteLineAsync(options.Command == "graph" ? CliGraphCommands.Usage : CliOptions.Usage);
+                await Console.Out.WriteLineAsync(options.Command switch { "graph" => CliGraphCommands.Usage, "browser-relay" => CliBrowserRelayCommands.Usage, _ => CliOptions.Usage });
                 return 0;
             }
 
@@ -94,6 +94,7 @@ public static class Program
             case "control": return await AutomationCommands.RunControlAsync(options, Console.Out, cancellationToken);
             case "host": return await AutomationCommands.RunHostAsync(options, Console.Out, cancellationToken);
             case "graph": return await CliGraphCommands.RunAsync(options, Console.Out, cancellationToken);
+            case "browser-relay": return await CliBrowserRelayCommands.RunAsync(options, Console.Out, cancellationToken);
             case "ui":
                 // 无头预览始终使用 mock 会话；REPL 里也可以直接调用。
                 return await CliUiCommands.RunAsync(args, Console.Out, Console.Error, cancellationToken);
@@ -671,7 +672,7 @@ public static class Program
     {
         for (var index = 0; index + 1 < args.Length; index++)
         {
-            if (args[index] == "--app-data") return args[index + 1];
+            if (args[index] is "--app-data" or "--data-root") return args[index + 1];
         }
         return null;
     }
@@ -746,7 +747,7 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
     {
         "chat", "sessions", "models", "settings", "extensions", "diag", "approve",
         "changes", "usage", "control", "host", "ui", "open", "runtime", "plugins",
-        "status", "commands", "backends", "graph"
+        "status", "commands", "backends", "graph", "browser-relay"
     };
 
     public const string Usage = """
@@ -773,6 +774,7 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
           fufucode control init|snapshot|state|groups|inbox|export <absolute.db>
           fufucode host serve|status|stop <absolute-host-options.json>
           fufucode graph help
+          fufucode browser-relay install|sync|status|pair|devices|serve|native-host
           fufucode control apply|relation|knowledge|restructure|integration|review|reconsider|repair|consume-repair|archive <absolute.db> <command.json>
           fufucode ui snapshot | screenshot <new.png> | invoke <action> [--allow-action]
           fufucode ui click|focus|toggle <automation-id> | set <automation-id> <value> --allow-action
@@ -851,7 +853,7 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
                     newSession = true; break;
                 case "--backend":
                     backend = ParseBackend(RequireValue(args, ref index)); break;
-                case "--app-data": data = RequireValue(args, ref index); break;
+                case "--app-data" or "--data-root": data = RequireValue(args, ref index); break;
                 case "--pi-node": node = RequireValue(args, ref index); break;
                 case "--pi-cli": cli = RequireValue(args, ref index); break;
                 default: positional.Add(args[index]); break;

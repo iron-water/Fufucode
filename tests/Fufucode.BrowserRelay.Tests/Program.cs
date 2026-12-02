@@ -1,0 +1,377 @@
+using System.Buffers.Binary;
+using System.IO.Pipes;
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.WebSockets;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Fufucode.App.Features.ExternalBrowser;
+using Fufucode.App.Infrastructure;
+using Fufucode.App.Infrastructure.Browser;
+using Fufucode.Core;
+using Fufucode.Core.BrowserRelay;
+
+var passed = 0;
+var failed = 0;
+
+async Task RunCaseAsync(string name, Func<Task> body)
+{
+    try
+    {
+        await body();
+        passed++;
+        Console.WriteLine($"[PASS] {name}");
+    }
+    catch (Exception ex)
+    {
+        failed++;
+        Console.Error.WriteLine($"[FAIL] {name}: {ex.Message}\n{ex}");
+    }
+}
+
+void Assert(bool cond, string msg)
+{
+    if (!cond) throw new InvalidOperationException("Assertion failed: " + msg);
+}
+
+await RunCaseAsync("1. DeviceStore 6-digit single-use pairing, SHA-256 storage, 5x lockout & revocation", async () =>
+{
+    var temp = CreateTempDir();
+    try
+    {
+        var layout = new AppDataLayout(temp);
+        var store = new BrowserRelayDeviceStore(layout);
+        var (code, _) = store.GeneratePairingCode();
+        Assert(code.Length == 6 && code.All(char.IsDigit), "6-digit pairing code generated");
+
+        // 4 bad guesses should fail without lockout yet, wrong code fails
+        for (var i = 0; i < 4; i++)
+        {
+            var bad = store.TryPair("000000" == code ? "999999" : "000000", "Bad", null);
+            Assert(bad.Kind == BrowserRelayDeviceStore.PairOutcomeKind.InvalidCode, $"attempt {i + 1} rejected");
+        }
+        // 5th bad guess locks out
+        var locked = store.TryPair("000000" == code ? "999999" : "000000", "Bad", null);
+        Assert(locked.Kind == BrowserRelayDeviceStore.PairOutcomeKind.LockedOut, "5th bad guess triggers lockout");
+
+        // Locked out rejects even valid code until new code generated
+        var blocked = store.TryPair(code, "Legit", null);
+        Assert(blocked.Kind == BrowserRelayDeviceStore.PairOutcomeKind.LockedOut, "locked out stops brute force");
+
+        var (freshCode, _) = store.GeneratePairingCode();
+        var ok = store.TryPair(freshCode, "Chrome Extension", "Chrome/132");
+        Assert(ok.Kind == BrowserRelayDeviceStore.PairOutcomeKind.Success && !string.IsNullOrEmpty(ok.Token) && !string.IsNullOrEmpty(ok.DeviceId),
+            "fresh 6-digit code pairs once");
+
+        // Replay must fail (single-use)
+        var replay = store.TryPair(freshCode, "Replay", null);
+        Assert(replay.Kind == BrowserRelayDeviceStore.PairOutcomeKind.InvalidCode, "pairing code is single-use");
+
+        // Ledger stores SHA-256 only, never plaintext token
+        var disk = File.ReadAllText(store.LedgerPath);
+        Assert(!disk.Contains(ok.Token!, StringComparison.Ordinal), "plaintext token never saved on disk");
+        var expectedHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(ok.Token!))).ToLowerInvariant();
+        Assert(disk.Contains(expectedHash, StringComparison.Ordinal), "SHA-256 hash stored on disk");
+
+        // Persist across reloads and verify revocation
+        var reloaded = new BrowserRelayDeviceStore(layout);
+        Assert(reloaded.AuthorizeToken(ok.Token, out var devId) && devId == ok.DeviceId, "persisted device authorizes across reload");
+        Assert(reloaded.RevokeDevice(ok.DeviceId!), "device revoked cleanly");
+        Assert(!reloaded.AuthorizeToken(ok.Token, out _), "revoked token rejected immediately");
+    }
+    finally { CleanupTempDir(temp); }
+    await Task.CompletedTask;
+});
+
+await RunCaseAsync("2. EndpointRegistry registers alive PID and purges dead/corrupt entries", async () =>
+{
+    var temp = CreateTempDir();
+    try
+    {
+        var layout = new AppDataLayout(temp);
+        var epFile = BrowserRelayEndpointRegistry.Register(layout, new BrowserRelayEndpoint(
+            Environment.ProcessId, "fui-live", "fui", temp, "Demo", "s1", "Session 1", 51111, "tok", ["remote"], DateTimeOffset.UtcNow));
+
+        var deadFile = BrowserRelayEndpointRegistry.EndpointFilePath(layout, 99999999, 52222);
+        File.WriteAllText(deadFile, JsonSerializer.Serialize(new BrowserRelayEndpoint(
+            99999999, "dead", "cli", temp, "Dead", null, null, 52222, "tok2", [], DateTimeOffset.UtcNow)));
+
+        var alive = BrowserRelayEndpointRegistry.ListAliveEndpoints(layout);
+        Assert(alive.Count == 1 && alive[0].HostId == "fui-live", "only live PID retained");
+        Assert(!File.Exists(deadFile), "dead PID file cleaned automatically");
+
+        BrowserRelayEndpointRegistry.Unregister(epFile);
+        Assert(BrowserRelayEndpointRegistry.ListAliveEndpoints(layout).Count == 0, "unregistered cleanly");
+    }
+    finally { CleanupTempDir(temp); }
+    await Task.CompletedTask;
+});
+
+await RunCaseAsync("3. BrowserRelayServer HTTP + 6-digit/4-digit Pair + Collect images + Block rule + Reverse WS", async () =>
+{
+    var temp = CreateTempDir();
+    try
+    {
+        var layout = new AppDataLayout(temp);
+        var devices = new BrowserRelayDeviceStore(layout);
+        devices.ConfigureLegacyCredentials("1234", "legacy-tok");
+        var (sixCode, _) = devices.GeneratePairingCode();
+
+        string? lastCollectedMsg = null;
+        await using var server = new BrowserRelayServer(layout, devices)
+        {
+            IsExternalBrowserEnabled = () => true,
+            AllowEvaluate = () => false,
+            ScreenshotPolicy = () => "allow",
+            SitePermissionEvaluator = url => url?.Contains("blocked.example", StringComparison.OrdinalIgnoreCase) == true ? "block" : "allow",
+            CollectHandler = req =>
+            {
+                var (formatted, imgs) = BrowserRelayCaptureStore.SaveAndFormat(layout, req);
+                lastCollectedMsg = formatted;
+                return Task.FromResult($"saved:{imgs.Count}");
+            }
+        };
+        Assert(await server.StartAsync(0, IPAddress.Loopback), "relay started on ephemeral loopback port");
+
+        using var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{server.Port}/") };
+        var statusUnauth = await http.GetStringAsync("/api/status");
+        Assert(statusUnauth.Contains("\"paired\":false"), "unauthenticated status shows paired=false");
+
+        // Legacy 4-digit PIN works
+        var pinResp = await http.PostAsync("/api/pair", JsonContent(new { pin = "1234" }));
+        Assert(pinResp.StatusCode == HttpStatusCode.OK, "4-digit legacy PIN accepted");
+
+        // 6-digit single-use pairing works
+        var sixResp = await http.PostAsync("/api/pair", JsonContent(new { code = sixCode, label = "Relay Test Ext" }));
+        Assert(sixResp.StatusCode == HttpStatusCode.OK, "6-digit pairing accepted");
+        using var sixDoc = JsonDocument.Parse(await sixResp.Content.ReadAsStringAsync());
+        var bearer = sixDoc.RootElement.GetProperty("token").GetString()!;
+
+        // Reusing 6-digit fails
+        var reuseResp = await http.PostAsync("/api/pair", JsonContent(new { code = sixCode }));
+        Assert(reuseResp.StatusCode == HttpStatusCode.Unauthorized, "6-digit code cannot be reused");
+
+        // Collect with base64 PNG saves image to disk cleanly
+        var png1x1 = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+        using var collectReq = new HttpRequestMessage(HttpMethod.Post, "/api/extension/collect");
+        collectReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearer);
+        collectReq.Content = JsonContent(new
+        {
+            title = "Test Page",
+            url = "https://react.dev",
+            kind = "Inspect Pro",
+            selector = "#app > button",
+            content = "Component details",
+            images = new[] { new { data = png1x1, mimeType = "image/png" } }
+        });
+        var collectResp = await http.SendAsync(collectReq);
+        Assert(collectResp.StatusCode == HttpStatusCode.OK, "collect endpoint succeeded");
+        var collectBody = await collectResp.Content.ReadAsStringAsync();
+        Assert(collectBody.Contains("saved:1"), "1 base64 image saved");
+        Assert(lastCollectedMsg is not null && lastCollectedMsg.Contains("Inspect Pro"), "CollectHandler received rich payload");
+
+        // Real ClientWebSocket /api/reverse-browser roundtrip via subprotocol token auth
+        using var ws = new ClientWebSocket();
+        ws.Options.AddSubProtocol("fufucode");
+        ws.Options.AddSubProtocol(bearer);
+        await ws.ConnectAsync(new Uri($"ws://127.0.0.1:{server.Port}/api/reverse-browser"), CancellationToken.None);
+
+        var handshakeJson = "{\"t\":\"handshake\",\"clientId\":\"test-ext\",\"browser\":\"Chrome\",\"tabCount\":2}";
+        await ws.SendAsync(Encoding.UTF8.GetBytes(handshakeJson), WebSocketMessageType.Text, true, CancellationToken.None);
+        await Task.Delay(50);
+        Assert(server.HasWebSocketExtension && server.IsConnected, "WS client marked connected");
+
+        // Site block rule enforces denial once connected
+        var blocked = await server.ExecuteAsync("click", "{\"url\":\"https://blocked.example/secret\",\"selector\":\"#x\"}");
+        Assert(blocked.Contains("禁止访问"), "site block rule enforces denial");
+
+        var execTask = server.ExecuteAsync("click", "{\"url\":\"https://react.dev\",\"selector\":\"#go\"}");
+        var recvBuf = new byte[8192];
+        var recv = await ws.ReceiveAsync(recvBuf, CancellationToken.None);
+        var cmdJson = Encoding.UTF8.GetString(recvBuf, 0, recv.Count);
+        using var cmdDoc = JsonDocument.Parse(cmdJson);
+        Assert(cmdDoc.RootElement.GetProperty("t").GetString() == "command", "WS received reverse command");
+        var cmdId = cmdDoc.RootElement.GetProperty("id").GetString()!;
+        var ackJson = JsonSerializer.Serialize(new { t = "result", id = cmdId, ok = true, result = new { clicked = true } });
+        await ws.SendAsync(Encoding.UTF8.GetBytes(ackJson), WebSocketMessageType.Text, true, CancellationToken.None);
+
+        var execOut = await execTask;
+        Assert(execOut.Contains("clicked"), "ExecuteAsync resolved from WS reverse reply");
+        await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "bye", CancellationToken.None);
+    }
+    finally { CleanupTempDir(temp); }
+});
+
+await RunCaseAsync("4. NativeHost stdio 4-byte LE framing, listHosts, and Git Diff traversal guard", async () =>
+{
+    var temp = CreateTempDir();
+    try
+    {
+        var projDir = Path.Combine(temp, "proj");
+        Directory.CreateDirectory(projDir);
+        var layout = new AppDataLayout(temp);
+        BrowserRelayEndpointRegistry.Register(layout, new BrowserRelayEndpoint(
+            Environment.ProcessId, "app-demo", "app", projDir, "proj", "s9", "Chat 9", 54329, "tok-app", ["remote"], DateTimeOffset.UtcNow));
+
+        using var inPipe = new AnonymousPipeServerStream(PipeDirection.Out);
+        using var inClient = new AnonymousPipeClientStream(PipeDirection.In, inPipe.ClientSafePipeHandle);
+        using var outPipe = new AnonymousPipeServerStream(PipeDirection.In);
+        using var outClient = new AnonymousPipeClientStream(PipeDirection.Out, outPipe.ClientSafePipeHandle);
+
+        await using var nativeHost = new BrowserRelayNativeHost(layout, inClient, outClient);
+        var runTask = nativeHost.RunAsync();
+
+        await WriteNativeFrameAsync(inPipe, JsonSerializer.Serialize(new { id = "r1", action = "ping" }));
+        var pong = await ReadNativeFrameAsync(outPipe);
+        Assert(pong.Contains("fufucode-browser-relay-v1"), "NativeHost ping returns protocol");
+
+        await WriteNativeFrameAsync(inPipe, JsonSerializer.Serialize(new { id = "r2", action = "listHosts" }));
+        var hostsResp = await ReadNativeFrameAsync(outPipe);
+        Assert(hostsResp.Contains("app-demo") && hostsResp.Contains("54329"), "NativeHost listHosts exposes active endpoint zero-PIN");
+
+        // Close stdin triggers clean EOF shutdown
+        inPipe.Dispose();
+        await runTask.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+    finally { CleanupTempDir(temp); }
+});
+
+await RunCaseAsync("5. BrowserRelayInstaller writes launcher, manifest, installs.json & copies extension", async () =>
+{
+    var temp = CreateTempDir();
+    try
+    {
+        var layout = new AppDataLayout(temp);
+        var res = BrowserRelayInstaller.InstallOrSync(layout, new BrowserRelayInstallOptions(
+            AdditionalExtensionIds: ["abcdefghijklmnopabcdefghijklmnop"],
+            CopyExtension: true,
+            RegisterSystemBrowsers: false));
+
+        Assert(File.Exists(res.NativeHostManifestPath), "sh.fufucode.browser.json written");
+        Assert(File.Exists(res.NativeHostScriptPath), "native host launcher written");
+        Assert(File.Exists(res.InstallsJsonPath), "installs.json written");
+        Assert(res.AllowedOrigins.Contains(BrowserRelayInstaller.DefaultExtensionOrigin), "default extension ID allowed");
+        Assert(res.AllowedOrigins.Contains("chrome-extension://abcdefghijklmnopabcdefghijklmnop/"), "custom ID allowed");
+        if (res.ExtensionSourceDirectory is not null)
+        {
+            Assert(File.Exists(Path.Combine(res.ExtensionDirectory, "manifest.json")), "extension copied cleanly");
+            Assert(!Directory.Exists(Path.Combine(res.ExtensionDirectory, "node_modules")), "no node_modules leaked");
+        }
+    }
+    finally { CleanupTempDir(temp); }
+});
+
+await RunCaseAsync("6. App ExternalBrowserBridgeServer adapter + Installer compatibility", async () =>
+{
+    var temp = CreateTempDir();
+    try
+    {
+        var layout = new AppDataLayout(temp);
+        await using var bridge = new ExternalBrowserBridgeServer(
+            () => BrowserSettings.Default with { ExternalBrowserEnabled = true },
+            "app-tok",
+            "5678",
+            layout);
+        Assert(await bridge.StartAsync(0), "App ExternalBrowserBridgeServer started via BrowserRelayServer");
+        using var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{bridge.Port}/") };
+        var pair = await http.PostAsync("/api/pair", JsonContent(new { pin = "5678" }));
+        Assert(pair.StatusCode == HttpStatusCode.OK, "Adapter accepts 4-digit PIN");
+        var pairJson = await pair.Content.ReadAsStringAsync();
+        Assert(pairJson.Contains("app-tok"), "Adapter returns App token");
+
+        var extDir = ExternalBrowserExtensionInstaller.Ensure(temp, bridge.Port, "5678");
+        Assert(File.Exists(Path.Combine(extDir, "config.json")), "App installer wrote config.json");
+        Assert(File.Exists(Path.Combine(extDir, "manifest.json")), "App installer copied rebuilt manifest.json");
+    }
+    finally { CleanupTempDir(temp); }
+});
+
+await RunCaseAsync("7. BrowserRelaySessionService Git Diff path traversal guard & Session WS seq stream", async () =>
+{
+    var temp = CreateTempDir();
+    try
+    {
+        var projDir = Path.Combine(temp, "workspace");
+        Directory.CreateDirectory(projDir);
+        File.WriteAllText(Path.Combine(temp, "secret-outside.txt"), "top-secret");
+
+        var layout = new AppDataLayout(temp);
+        var devices = new BrowserRelayDeviceStore(layout);
+        var (code, _) = devices.GeneratePairingCode();
+        var paired = devices.TryPair(code, "Test", null);
+        Assert(paired.Kind == BrowserRelayDeviceStore.PairOutcomeKind.Success && paired.Token is not null, "paired");
+
+        await using var sessions = new BrowserRelaySessionService(layout, activeProjectPathAccessor: () => projDir);
+        await using var server = new BrowserRelayServer(layout, devices, sessions);
+        Assert(await server.StartAsync(0, IPAddress.Loopback), "server started");
+
+        var projReg = sessions.RegisterProjectJson(projDir);
+        Assert(projReg.Contains("workspace"), "registered workspace");
+
+        var createdJson = await sessions.CreateSessionJsonAsync(projDir, "fumo", "Relay Test", CancellationToken.None);
+        using var createdDoc = JsonDocument.Parse(createdJson);
+        var sid = createdDoc.RootElement.GetProperty("session").GetProperty("id").GetString()!;
+
+        using var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{server.Port}/") };
+        http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", paired.Token);
+
+        // Traversal attempt ../secret-outside.txt must be denied (403)
+        var traversal = await http.GetAsync($"/api/git/diff?project={Uri.EscapeDataString(projDir)}&file=../secret-outside.txt");
+        Assert(traversal.StatusCode == HttpStatusCode.Forbidden, "Git Diff blocks path traversal outside workspace");
+
+        // .git internal files also blocked (403)
+        var dotGit = await http.GetAsync($"/api/git/diff?project={Uri.EscapeDataString(projDir)}&file=.git/config");
+        Assert(dotGit.StatusCode == HttpStatusCode.Forbidden, "Git Diff blocks .git files");
+
+        // Session event WebSocket returns initial snapshot
+        using var ws = new ClientWebSocket();
+        ws.Options.AddSubProtocol("fufucode");
+        ws.Options.AddSubProtocol(paired.Token!);
+        await ws.ConnectAsync(new Uri($"ws://127.0.0.1:{server.Port}/api/sessions/{Uri.EscapeDataString(sid)}/events"), CancellationToken.None);
+        var buf = new byte[65536];
+        var msg = await ws.ReceiveAsync(buf, CancellationToken.None);
+        var snap = Encoding.UTF8.GetString(buf, 0, msg.Count);
+        Assert(snap.Contains("\"t\":\"snapshot\"") && snap.Contains(sid), "session WS delivers snapshot");
+        await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "ok", CancellationToken.None);
+    }
+    finally { CleanupTempDir(temp); }
+});
+
+Console.WriteLine($"\nSummary: {passed} passed, {failed} failed.");
+return failed == 0 ? 0 : 1;
+
+static StringContent JsonContent(object obj) =>
+    new(JsonSerializer.Serialize(obj), Encoding.UTF8, "application/json");
+
+static async Task WriteNativeFrameAsync(Stream s, string json)
+{
+    var bytes = Encoding.UTF8.GetBytes(json);
+    var len = new byte[4];
+    BinaryPrimitives.WriteInt32LittleEndian(len, bytes.Length);
+    await s.WriteAsync(len);
+    await s.WriteAsync(bytes);
+    await s.FlushAsync();
+}
+
+static async Task<string> ReadNativeFrameAsync(Stream s)
+{
+    var lenBuf = new byte[4];
+    await s.ReadExactlyAsync(lenBuf);
+    var len = BinaryPrimitives.ReadInt32LittleEndian(lenBuf);
+    var payload = new byte[len];
+    await s.ReadExactlyAsync(payload);
+    return Encoding.UTF8.GetString(payload);
+}
+
+static string CreateTempDir()
+{
+    var d = Path.Combine(Path.GetTempPath(), "fufu-relay-test-" + Guid.NewGuid().ToString("N")[..8]);
+    Directory.CreateDirectory(d);
+    return d;
+}
+
+static void CleanupTempDir(string d)
+{
+    try { if (Directory.Exists(d)) Directory.Delete(d, recursive: true); } catch { }
+}

@@ -1,0 +1,84 @@
+{
+  "manifest_version": 3,
+  "name": "Fufucode Browser Assistant",
+  "version": "2.0.0",
+  "minimum_chrome_version": "120",
+  "description": "Fufucode Chrome/Edge MV3 协同驾驶舱：零配置 Native Messaging、Side Panel 与三栏控制台、Inspect Pro、F12 HAR 抓错、Teach 录屏工作流与受控反向 Browser-Use。",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAwFMM9mqDm/3Y2296Ic+ECANnkYvyd0QD8O9hdU57EVYCRjZa9zRfAd33tspSD1/q0wps8rmCEd3ZflblFtvoUlTwbEMB94DoAxD9YslzC6PxOD+OfY+cQkwBC9TUZPDFZsNOa7R2muR9HzbvEElBA2i5YW/5Yv4/wEqbqFv4srPXGYRgO/IPjYIVnz1uORTOozENuauITq5FtazXKTdW16uM7y0TRNz0gS/+Ivpi6IMpcLflgje0U4W990/EP/lNbTewqiFeo0o97LGstMmbSOcbP3shoAZ9BNcgdyjEPZHndnfgxuMKJRaW+5NtLxD9lcMOxIFevm2LAjAf1b652wIDAQAB",
+  "icons": {
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "action": {
+    "default_title": "打开 Fufucode 协同侧栏",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "32": "icons/icon-32.png"
+    }
+  },
+  "side_panel": {
+    "default_path": "panel.html"
+  },
+  "devtools_page": "devtools.html",
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "permissions": [
+    "debugger",
+    "tabs",
+    "tabGroups",
+    "storage",
+    "unlimitedStorage",
+    "alarms",
+    "scripting",
+    "downloads",
+    "sidePanel",
+    "nativeMessaging",
+    "notifications",
+    "offscreen",
+    "contextMenus",
+    "activeTab"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "commands": {
+    "_execute_action": {
+      "suggested_key": {
+        "default": "Ctrl+Shift+E",
+        "mac": "Command+Shift+E"
+      },
+      "description": "打开 Fufucode 侧栏"
+    },
+    "capture-region": {
+      "suggested_key": {
+        "default": "Ctrl+Shift+S",
+        "mac": "Command+Shift+S"
+      },
+      "description": "区域截图与画笔标注并送入会话"
+    },
+    "inspect-element": {
+      "suggested_key": {
+        "default": "Ctrl+Shift+X",
+        "mac": "Command+Shift+X"
+      },
+      "description": "启动 Inspect Pro 元素与 React/Vue 拾取"
+    },
+    "open-fulltab": {
+      "suggested_key": {
+        "default": "Ctrl+Shift+Y",
+        "mac": "Command+Shift+Y"
+      },
+      "description": "在新标签页打开三栏全屏控制台"
+    }
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'self';"
+  }
+}
