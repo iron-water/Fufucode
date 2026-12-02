@@ -43,9 +43,10 @@ public sealed class TerminalDockPage : IPluginWorkspacePage
     /// <summary>当前设置；页面据此构造新会话并应用显示选项。</summary>
     public TerminalSettings Settings => _settings;
 
-    /// <summary>替换设置并持久化；新终端生效，现有终端保留自己的设置直到关闭。</summary>
+    /// <summary>替换设置并持久化；显示/交互项即时生效，shell 配置对新标签生效。</summary>
     public void ApplySettings(TerminalSettings settings)
     {
+        if (_disposed) return;
         _settings = settings.Normalize();
         _settingsStore?.Save(_settings);
         foreach (var project in _projects.Values) project.ConfigureNewTabs(_settings);
@@ -86,12 +87,13 @@ public sealed class TerminalDockPage : IPluginWorkspacePage
         _useMock = useMock;
         _view.DataContext = next;
         next.PropertyChanged += OnCurrentChanged;
-        if (wasVisible) next.Show(); else next.Hide();
+        if (wasVisible) next.IsVisible = true; else next.Hide();
         StateChanged?.Invoke(this, EventArgs.Empty);
     }
 
     public void Show()
     {
+        if (_disposed) return;
         if (_current is null) SetProject(Environment.CurrentDirectory, _useMock);
         _current?.Show();
     }

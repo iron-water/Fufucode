@@ -25,11 +25,11 @@ public static class TerminalSelfTest
     {
         var buffer = new TerminalBuffer(40, 5);
         buffer.Append("hello\rworld\r\n\u001b[31mred\u001b[0m\r\n");
-        check("terminal-vt-carriage-color", buffer.PlainText.StartsWith("world\nred", StringComparison.Ordinal) && buffer.Snapshot().Lines[1][0].Foreground == 0xE06C75);
+        check("terminal-vt-carriage-color", buffer.PlainText.StartsWith("world\nred", StringComparison.Ordinal) && TerminalColorScheme.Dark.Resolve(buffer.Snapshot().Lines[1][0].Foreground) == 0xE06C75);
         buffer.Append("abcdef\r\u001b[2Kok");
         check("terminal-vt-erase-line", buffer.PlainText.EndsWith("ok", StringComparison.Ordinal));
         buffer.Append("\u001b["); buffer.Append("32m绿\u001b[0m");
-        check("terminal-vt-split-sequence-wide", buffer.PlainText.EndsWith("ok绿", StringComparison.Ordinal) && buffer.Snapshot().Lines[2][2].Foreground == 0x98C379 && buffer.Snapshot().Lines[2][3].Text == string.Empty);
+        check("terminal-vt-split-sequence-wide", buffer.PlainText.EndsWith("ok绿", StringComparison.Ordinal) && TerminalColorScheme.Dark.Resolve(buffer.Snapshot().Lines[2][2].Foreground) == 0x98C379 && buffer.Snapshot().Lines[2][3].Text == string.Empty);
         for (var i = 0; i < 1700; i++) buffer.Append("\r\nrow");
         check("terminal-scrollback-bounded", buffer.Snapshot().Lines.Length <= 1505);
         buffer.Resize(60, 8);

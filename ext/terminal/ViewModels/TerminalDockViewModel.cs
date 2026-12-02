@@ -116,6 +116,7 @@ public sealed partial class TerminalTabViewModel : ViewModelBase, IDisposable
     private ITerminalSession _session;
     private Action<string>? _outputHandler;
     private Action<int?, string?>? _exitHandler;
+    private int _sessionGeneration;
     private bool _disposed;
     private TerminalSnapshot? _snapshot;
     public TerminalTabViewModel(int number, bool isMock, Func<ITerminalSession> sessionFactory, TerminalSettings? settings = null)
@@ -129,18 +130,23 @@ public sealed partial class TerminalTabViewModel : ViewModelBase, IDisposable
         Buffer.ScrollbackLimit = Settings.ScrollbackLines;
         Buffer.Bell += OnBell;
         AttachSession(_session);
-        Buffer.Changed += () => _snapshot = null;
+        Buffer.Changed += OnBufferChangedClearSnapshot;
     }
+
+    public int SessionGeneration => _sessionGeneration;
+
+    private void OnBufferChangedClearSnapshot() => _snapshot = null;
 
     private void AttachSession(ITerminalSession session)
     {
-        session.Output += _outputHandler = text => Dispatch(() => { if (!_disposed && ReferenceEquals(_session, session)) OnOutput(text); });
-        session.Exited += _exitHandler = (code, error) => Dispatch(() => { if (!_disposed && ReferenceEquals(_session, session)) OnExited(code, error); });
+        var generation = _sessionGeneration;
+        session.Output += _outputHandler = text => Dispatch(() => { if (!_disposed && generation == _sessionGeneration && ReferenceEquals(_session, session)) OnOutput(text); });
+        session.Exited += _exitHandler = (code, error) => Dispatch(() => { if (!_disposed && generation == _sessionGeneration && ReferenceEquals(_session, session)) OnExited(code, error); });
     }
     private void ReleaseSession()
     {
         _session.Output -= _outputHandler; _session.Exited -= _exitHandler;
-        _session.Dispose();
+        try { _session.Dispose(); } catch (ObjectDisposedException) { }
     }
 
     public TerminalSettings Settings { get; }
@@ -202,7 +208,7 @@ public sealed partial class TerminalTabViewModel : ViewModelBase, IDisposable
             IsRunning = _session.IsRunning;
             StatusText = IsMock ? "演示" : ShellProfiles.DescribeResolution(Settings.ShellProfile);
         }
-        catch (Exception error) when (error is System.ComponentModel.Win32Exception or PlatformNotSupportedException or IOException or System.Runtime.InteropServices.COMException)
+        catch (Exception error) when (error is System.ComponentModel.Win32Exception or PlatformNotSupportedException or IOException or System.Runtime.InteropServices.COMException or InvalidOperationException or UnauthorizedAccessException)
         {
             StatusText = "启动失败";
             Buffer.Append("\u001b[31m终端启动失败：" + error.Message + "\u001b[0m\r\n");
@@ -213,6 +219,8 @@ public sealed partial class TerminalTabViewModel : ViewModelBase, IDisposable
     public void Restart()
     {
         if (_disposed || IsRunning) return;
+        _sessionGeneration++;
+        OnPropertyChanged(nameof(SessionGeneration));
         ReleaseSession();
         _session = _factory();
         AttachSession(_session);
@@ -324,6 +332,7 @@ public sealed partial class TerminalTabViewModel : ViewModelBase, IDisposable
     }
     public void SendRaw(string text)
     {
+        if (_disposed) return;
         try { _session.Write(text); }
         catch (Exception error) when (error is IOException or ObjectDisposedException)
         {
@@ -335,12 +344,19 @@ public sealed partial class TerminalTabViewModel : ViewModelBase, IDisposable
         if (_disposed || (columns == Buffer.Columns && rows == Buffer.Rows)) return;
         Buffer.Resize(columns, rows);
         try { _session.Resize(columns, rows); }
-        catch (System.Runtime.InteropServices.COMException error) { OnExited(null, error.Message); }
+        catch (Exception error) when (error is System.Runtime.InteropServices.COMException or IOException or ObjectDisposedException)
+        {
+            OnExited(null, error.Message);
+        }
     }
     public void Dispose()
     {
         if (_disposed) return;
         _disposed = true;
+        _sessionGeneration++;
+        OnPropertyChanged(nameof(SessionGeneration));
+        Buffer.Bell -= OnBell;
+        Buffer.Changed -= OnBufferChangedClearSnapshot;
         ReleaseSession(); IsRunning = false;
         _snapshot = null;
         ClearOutputInteraction();

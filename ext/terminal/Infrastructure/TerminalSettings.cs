@@ -30,6 +30,8 @@ public sealed record TerminalSettings
     public int ScrollbackLines { get; init; } = 1500;
     /// <summary>响铃方式：none / visual / beep。</summary>
     public string Bell { get; init; } = "visual";
+    /// <summary>终端配色主题：follow / light / dark。</summary>
+    public string Theme { get; init; } = "follow";
     /// <summary>光标是否闪烁。</summary>
     public bool BlinkCursor { get; init; } = true;
     /// <summary>Ctrl+Click 打开 OSC 8 链接。</summary>
@@ -38,6 +40,7 @@ public sealed record TerminalSettings
     public bool ConfirmClose { get; init; } = true;
 
     public static readonly string[] BellModes = { "none", "visual", "beep" };
+    public static readonly string[] ThemeModes = { "follow", "light", "dark" };
 
     public static TerminalSettings Default => new();
 
@@ -53,6 +56,7 @@ public sealed record TerminalSettings
         FontSize = Math.Clamp(double.IsFinite(FontSize) ? FontSize : 13, 9, 28),
         ScrollbackLines = Math.Clamp(ScrollbackLines, 0, 100_000),
         Bell = BellModes.Contains(Bell, StringComparer.OrdinalIgnoreCase) ? Bell.ToLowerInvariant() : "visual",
+        Theme = ThemeModes.Contains(Theme, StringComparer.OrdinalIgnoreCase) ? Theme.ToLowerInvariant() : "follow",
         OpenLinks = OpenLinks,
         ConfirmClose = ConfirmClose,
     };

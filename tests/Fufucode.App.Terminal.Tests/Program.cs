@@ -74,6 +74,7 @@ internal static partial class Program
             RunVtP0Checks();
             RunPluginPageChecks();
             RunEnhancementChecks();
+            RunNativeExperienceChecks();
             RunHostWithoutTerminalPlugin();
             RunMainWindowPluginIntegration();
             Console.WriteLine($"\n全部通过：{_passed} 项断言");
@@ -182,15 +183,20 @@ internal static partial class Program
         Check(harness.Tab.InputText == "keep-me\npaste-😀\nline2" && session.Writes.Count == 1,
             "terminal-ctrl-v-pastes-into-draft-only");
 
-        // Direct paste to the shell: without bracketed paste line breaks become CR; with bracketed paste
-        // the text is wrapped so interactive programs receive it as one paste.
+        // Direct paste to the shell: multiline unprotected paste confirms first, while bracketed paste
+        // wraps embedded newlines directly without prompting.
         var writesBeforeDirect = session.Writes.Count;
+        var pasteConfirmations = 0;
         harness.ClipboardReader = () => "line1\nline2";
-        Check(harness.Surface.PasteToShellAsync().GetAwaiter().GetResult() &&
+        harness.Surface.ConfirmMultilinePaste = () => { pasteConfirmations++; return System.Threading.Tasks.Task.FromResult(false); };
+        Check(!harness.Surface.PasteToShellAsync().GetAwaiter().GetResult() && session.Writes.Count == writesBeforeDirect && pasteConfirmations == 1,
+            "terminal-direct-multiline-paste-cancel-sends-nothing");
+        harness.Surface.ConfirmMultilinePaste = () => { pasteConfirmations++; return System.Threading.Tasks.Task.FromResult(true); };
+        Check(harness.Surface.PasteToShellAsync().GetAwaiter().GetResult() && pasteConfirmations == 2 &&
               session.Writes[^1] == "line1\rline2", "terminal-direct-paste-sends-to-shell");
         harness.Tab.Buffer.Append("\u001b[?2004h");
         harness.Surface.PasteToShellAsync().GetAwaiter().GetResult();
-        Check(session.Writes[^1] == "\u001b[200~line1\nline2\u001b[201~", "terminal-direct-paste-honors-bracketed-paste");
+        Check(session.Writes[^1] == "\u001b[200~line1\nline2\u001b[201~" && pasteConfirmations == 2, "terminal-direct-paste-honors-bracketed-paste");
         Check(session.Writes.Count == writesBeforeDirect + 2, "terminal-direct-paste-count");
 
         // Shift+Insert 同义。
@@ -525,7 +531,9 @@ internal static partial class Program
         // Palette override (OSC 4) affects SGR 31 output.
         var palette = new TerminalBuffer(10, 2);
         palette.Append("\u001b]4;1;#123456\u001b\\\u001b[31mR");
-        Check(palette.Snapshot().Lines[0][0].Foreground == 0x123456, "terminal-osc4-palette-override");
+        var paletteSnapshot = palette.Snapshot();
+        Check(TerminalColorScheme.Dark.Resolve(paletteSnapshot.Lines[0][0].Foreground, overrides: paletteSnapshot.PaletteOverrides) == 0x123456,
+            "terminal-osc4-palette-override");
 
         // Selection helpers: select-all, double-click word, triple-click row.
         var text = new TerminalBuffer(20, 3);

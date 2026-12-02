@@ -8,8 +8,8 @@ namespace Fufucode.Plugins.Terminal.Infrastructure;
 
 public readonly record struct TerminalCell(
     string Text,
-    int Foreground,
-    int Background,
+    TerminalColor Foreground,
+    TerminalColor Background,
     bool Bold = false,
     bool Underline = false,
     bool Italic = false,
@@ -29,7 +29,10 @@ public sealed record TerminalSnapshot(
     bool BracketedPaste = false,
     bool MouseTracking = false,
     int CursorStyle = 0,
-    int MouseMode = 0);
+    int MouseMode = 0,
+    IReadOnlyDictionary<int, int>? PaletteOverrides = null,
+    bool ApplicationCursorKeys = false,
+    bool MouseSgrEncoding = false);
 
 /// <summary>
 /// Bounded VT screen plus scrollback. Escape sequences are interpreted, never shown as raw control text.
@@ -40,9 +43,7 @@ public sealed class TerminalBuffer
 {
     public const int DefaultForeground = 0xDEE3EC;
     public const int DefaultBackground = 0x14171D;
-    private static readonly int[] Palette = { 0x20242C, 0xE06C75, 0x98C379, 0xE5C07B, 0x61AFEF, 0xC678DD, 0x56B6C2, 0xD8DEE9, 0x6F7785, 0xFF8590, 0xB4E88D, 0xFFDA91, 0x85C9FF, 0xE7A0FF, 0x80DFE8, 0xFFFFFF };
-    // Default palette for readers; OSC 4 overrides live in the per-buffer palette above.
-    public static IReadOnlyList<int> DefaultPalette => Array.AsReadOnly(Palette);
+    public static IReadOnlyList<int> DefaultPalette => TerminalColorScheme.Dark.Ansi;
     private const int DefaultScrollbackLimit = 1500;
 
     // Active screen. While an alternate screen runs, the primary screen lives in _mainScreen/_mainHistory.
@@ -58,13 +59,13 @@ public sealed class TerminalBuffer
     private int _savedColumn, _savedRow;
     private int _mainRow, _mainSavedRow, _mainSavedColumn;
     private int _top, _bottom;              // inclusive scroll region, 0-based
-    private int _foreground = DefaultForeground, _background = DefaultBackground;
+    private TerminalColor _foreground = TerminalColor.Default, _background = TerminalColor.Default;
     private bool _bold, _underline, _italic, _reverse, _dim, _conceal, _strike;
     private bool _cursorVisible = true, _wrapPending, _autoWrap = true, _originMode, _insertMode, _newLineMode;
-    private bool _bracketedPaste, _mouseTracking;
+    private bool _bracketedPaste, _mouseTracking, _applicationCursorKeys, _mouseSgrEncoding;
     private int _mouseMode;
     private int _cursorStyle, _scrollbackLimit = DefaultScrollbackLimit;
-    private readonly int[] _palette = (int[])Palette.Clone();
+    private readonly Dictionary<int, int> _paletteOverrides = new();
     private string _title = string.Empty;
     private string? _currentLink;
     private readonly StringBuilder _osc = new();
@@ -87,8 +88,10 @@ public sealed class TerminalBuffer
     public string Title => _title;
     public bool BracketedPaste => _bracketedPaste;
     public bool MouseTracking => _mouseTracking;
-    /// <summary>Mouse tracking DEC mode last enabled (1000/1002/1003/1006); 0 when disabled.</summary>
+    /// <summary>Mouse tracking DEC mode last enabled (1000/1002/1003); 0 when disabled.</summary>
     public int MouseMode => _mouseMode;
+    public bool ApplicationCursorKeys => _applicationCursorKeys;
+    public bool MouseSgrEncoding => _mouseSgrEncoding;
     /// <summary>DECSCUSR: 0/1 blinking block, 2 steady block, 3/4 underline, 5/6 bar.</summary>
     public int CursorStyle => _cursorStyle;
     public int ScrollbackLimit
@@ -256,7 +259,10 @@ public sealed class TerminalBuffer
         _bracketedPaste,
         _mouseTracking,
         _cursorStyle,
-        _mouseMode);
+        _mouseMode,
+        new System.Collections.ObjectModel.ReadOnlyDictionary<int, int>(new Dictionary<int, int>(_paletteOverrides)),
+        _applicationCursorKeys,
+        _mouseSgrEncoding);
 
     public string PlainText => string.Join("\n", _history.Concat(_screen).Select(line => string.Concat(line.Select(cell => cell.Text)).TrimEnd())).TrimEnd();
 
@@ -344,7 +350,7 @@ public sealed class TerminalBuffer
 
     private TerminalCell[] BlankLine() => BlankLine(Columns);
     private static TerminalCell[] BlankLine(int columns) => Enumerable.Repeat(BlankCell(), columns).ToArray();
-    private static TerminalCell BlankCell() => new(" ", DefaultForeground, DefaultBackground);
+    private static TerminalCell BlankCell() => new(" ", TerminalColor.Default, TerminalColor.Default);
     private TerminalCell ErasedCell() => new(" ", _foreground, _background, _bold, _underline, _italic, _reverse, _dim, _conceal, _strike, _currentLink);
 
     /// <summary>Scroll the scroll region up; a full-region scroll enters the bounded history.</summary>
@@ -468,10 +474,16 @@ public sealed class TerminalBuffer
                 _currentLink = string.IsNullOrEmpty(uri) ? null : uri;
                 break;
             case "4":
-                // OSC 4 ; index ; color — override a palette entry (the first 16 colors).
+                // OSC 4 ; index ; color — override palette entries (0..255).
                 var parts = body.Split(';');
-                if (parts.Length >= 2 && int.TryParse(parts[0], out var index) && index is >= 0 and < 16 && TryParseColor(parts[1], out var value))
-                    _palette[index] = value;
+                for (var i = 0; i + 1 < parts.Length; i += 2)
+                    if (int.TryParse(parts[i], out var index) && index is >= 0 and <= 255 && TryParseColor(parts[i + 1], out var value))
+                        _paletteOverrides[index] = value;
+                break;
+            case "104":
+                if (body.Length == 0) _paletteOverrides.Clear();
+                else foreach (var entry in body.Split(';'))
+                    if (int.TryParse(entry, out var index)) _paletteOverrides.Remove(index);
                 break;
             case "9": case "777": break; // notifications: no visual state in the terminal itself
         }
@@ -529,11 +541,11 @@ public sealed class TerminalBuffer
     private void Reset()
     {
         LeaveAlternateScreen();
-        _foreground = DefaultForeground; _background = DefaultBackground; _bold = false;
         _cursorVisible = true; _autoWrap = true; _originMode = false; _insertMode = false; _newLineMode = false;
         ResetAttributes();
-        _bracketedPaste = false; _mouseTracking = false; _mouseMode = 0; _cursorStyle = 0; _currentLink = null;
-        Array.Copy(Palette, _palette, Palette.Length);
+        _bracketedPaste = _mouseTracking = _applicationCursorKeys = _mouseSgrEncoding = false;
+        _mouseMode = _cursorStyle = 0; _currentLink = null;
+        _paletteOverrides.Clear();
         for (var i = 0; i < Rows; i++) _screen[i] = BlankLine();
         _top = 0; _bottom = Rows - 1; _row = 0; _column = 0; _wrapPending = false;
     }
@@ -550,7 +562,7 @@ public sealed class TerminalBuffer
 
     private void ResetAttributes()
     {
-        _foreground = DefaultForeground; _background = DefaultBackground;
+        _foreground = _background = TerminalColor.Default;
         _bold = _underline = _italic = _reverse = _dim = _conceal = _strike = false;
     }
 
@@ -612,7 +624,7 @@ public sealed class TerminalBuffer
             case 'm': ApplyColors(values); break;
             case 'n':
                 if (values.Length > 0 && values[0] == 5) _replies.Append("\u001b[0n");
-                else if (values.Length > 0 && values[0] == 6) _replies.Append($"\u001b[{_row + 1};{_column + 1}R");
+                else if (values.Length > 0 && values[0] == 6) _replies.Append($"\u001b[{(_originMode ? _row - _top : _row) + 1};{_column + 1}R");
                 break;
             case 'q':
                 // DECSCUSR: 0..6; out-of-range values fall back to the default block cursor.
@@ -663,13 +675,15 @@ public sealed class TerminalBuffer
                     else if (!set && AlternateScreen) { LeaveAlternateScreen(); RestoreCursor(); }
                     break;
                 case 2004: _bracketedPaste = set; break;
-                case 1000: case 1002: case 1003: case 1006:
-                    _mouseTracking = set;
+                case 1: _applicationCursorKeys = set; break;
+                case 1006: _mouseSgrEncoding = set; break;
+                case 1000: case 1002: case 1003:
                     if (set) _mouseMode = mode;
                     else if (_mouseMode == mode) _mouseMode = 0;
+                    _mouseTracking = _mouseMode != 0;
                     break;
-                case 1: case 3: case 12: case 1004: case 1005: case 1015:
-                    break; // cursor-key/blink modes and focus events change input, not the rendered screen
+                case 3: case 12: case 1004: case 1005: case 1015:
+                    break; // unsupported column, blink and focus-report modes
             }
         }
     }
@@ -752,6 +766,7 @@ public sealed class TerminalBuffer
     }
     private void ApplyColors(int[] values)
     {
+        if (values.Length == 0) { ResetAttributes(); return; }
         for (var i = 0; i < values.Length; i++)
         {
             var value = values[i];
@@ -771,31 +786,24 @@ public sealed class TerminalBuffer
             else if (value == 28) _conceal = false;
             else if (value == 9) _strike = true;
             else if (value == 29) _strike = false;
-            else if (value == 39) _foreground = DefaultForeground;
-            else if (value == 49) _background = DefaultBackground;
-            else if (value is >= 30 and <= 37) _foreground = _palette[value - 30];
-            else if (value is >= 90 and <= 97) _foreground = _palette[value - 90 + 8];
-            else if (value is >= 40 and <= 47) _background = _palette[value - 40];
-            else if (value is >= 100 and <= 107) _background = _palette[value - 100 + 8];
+            else if (value == 39) _foreground = TerminalColor.Default;
+            else if (value == 49) _background = TerminalColor.Default;
+            else if (value is >= 30 and <= 37) _foreground = TerminalColor.Indexed(value - 30);
+            else if (value is >= 90 and <= 97) _foreground = TerminalColor.Indexed(value - 90 + 8);
+            else if (value is >= 40 and <= 47) _background = TerminalColor.Indexed(value - 40);
+            else if (value is >= 100 and <= 107) _background = TerminalColor.Indexed(value - 100 + 8);
             else if ((value == 38 || value == 48) && i + 2 < values.Length)
             {
-                int color;
+                TerminalColor color;
                 if (values[i + 1] == 2 && i + 4 < values.Length)
                 {
-                    color = (Math.Clamp(values[i + 2], 0, 255) << 16) | (Math.Clamp(values[i + 3], 0, 255) << 8) | Math.Clamp(values[i + 4], 0, 255); i += 4;
+                    color = TerminalColor.Rgb((Math.Clamp(values[i + 2], 0, 255) << 16) | (Math.Clamp(values[i + 3], 0, 255) << 8) | Math.Clamp(values[i + 4], 0, 255));
+                    i += 4;
                 }
-                else if (values[i + 1] == 5) { color = PaletteColor(Math.Clamp(values[i + 2], 0, 255)); i += 2; }
+                else if (values[i + 1] == 5) { color = TerminalColor.Indexed(values[i + 2]); i += 2; }
                 else continue;
                 if (value == 38) _foreground = color; else _background = color;
             }
         }
-    }
-    private int PaletteColor(int index)
-    {
-        if (index < 16) return _palette[index];
-        if (index >= 232) { var grey = 8 + (index - 232) * 10; return (grey << 16) | (grey << 8) | grey; }
-        var cube = index - 16;
-        int Channel(int coordinate) => coordinate == 0 ? 0 : coordinate * 40 + 55;
-        return (Channel(cube / 36) << 16) | (Channel((cube / 6) % 6) << 8) | Channel(cube % 6);
     }
 }

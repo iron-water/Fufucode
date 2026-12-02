@@ -7,6 +7,7 @@ using Avalonia.Controls;
 using Avalonia.Controls.Presenters;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Styling;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Fufucode.App.Infrastructure;
@@ -47,19 +48,34 @@ public partial class TerminalDockView : UserControl
     /// <summary>设置对话框点击“应用”后触发；插件页面负责持久化。</summary>
     public event Action<TerminalSettings>? SettingsChanged;
 
-    /// <summary>应用插件设置中的显示项（字号、闪烁光标、响铃）。</summary>
+    /// <summary>应用插件设置中的显示与交互选项（主题、字号、闪烁光标、链接）。</summary>
     public void ApplyDisplaySettings(TerminalSettings settings)
     {
         CurrentSettings = settings.Normalize();
+        TerminalSurface.DefaultFontSizeDip = CurrentSettings.FontSize;
         TerminalSurface.FontSizeDip = CurrentSettings.FontSize;
         TerminalSurface.BlinkCursor = CurrentSettings.BlinkCursor;
-        _bellVisual = CurrentSettings.Bell == "visual";
-        TerminalSurface.InvalidateMeasure();
-        TerminalSurface.InvalidateVisual();
-        ScheduleResize();
+        TerminalSurface.OpenLinks = CurrentSettings.OpenLinks;
+        TerminalInput.FontSize = CurrentSettings.FontSize;
+        CommandBar.Height = Math.Max(36, Math.Ceiling(CurrentSettings.FontSize * 2.1));
+        TerminalThemeScope.RequestedThemeVariant = CurrentSettings.Theme switch
+        {
+            "light" => ThemeVariant.Light,
+            "dark" => ThemeVariant.Dark,
+            _ => ThemeVariant.Default
+        };
+        ApplyTerminalColors();
     }
 
-    private bool _bellVisual = true;
+    private void ApplyTerminalColors()
+    {
+        var scheme = TerminalThemeScope.ActualThemeVariant == ThemeVariant.Light
+            ? TerminalColorScheme.Light : TerminalColorScheme.Dark;
+        TerminalSurface.ApplyColorScheme(scheme);
+        OutputScroller.Background = CommandBar.Background = TerminalSurface.SurfaceBrush;
+        TerminalInput.Foreground = TerminalInput.CaretBrush = TerminalSurface.TextBrush;
+        TerminalInput.SelectionBrush = TerminalSurface.SelectionFill;
+    }
 
     private async void Settings_Click(object? sender, RoutedEventArgs e)
     {
@@ -77,6 +93,12 @@ public partial class TerminalDockView : UserControl
             MinWidth = 300
         };
         var overrideBox = new TextBox { Text = CurrentSettings.CommandOverride, PlaceholderText = "留空使用所选 shell 的默认命令" };
+        var theme = new ComboBox
+        {
+            ItemsSource = new[] { "跟随应用", "浅色", "深色" },
+            SelectedIndex = Math.Max(0, Array.IndexOf(TerminalSettings.ThemeModes, CurrentSettings.Theme)),
+            HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Stretch
+        };
         var font = new NumericUpDown { Minimum = 9, Maximum = 28, Value = (decimal)CurrentSettings.FontSize, Increment = 1 };
         var scrollback = new NumericUpDown { Minimum = 0, Maximum = 100000, Value = CurrentSettings.ScrollbackLines, Increment = 500 };
         var bell = new ComboBox
@@ -91,29 +113,42 @@ public partial class TerminalDockView : UserControl
         var apply = new Button { Content = "应用", MinWidth = 80, IsDefault = true };
         var dialog = new Window
         {
-            Title = "终端设置", Width = 460, Height = 470, CanResize = false,
+            Title = "终端设置", Width = 460, Height = 620, MinHeight = 320,
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
-            Content = new StackPanel
+            RequestedThemeVariant = TerminalThemeScope.ActualThemeVariant,
+            Content = new DockPanel
             {
-                Margin = new Thickness(20), Spacing = 10, Children =
+                Margin = new Thickness(20), LastChildFill = true, Children =
                 {
-                    new TextBlock { Text = "默认 shell（新终端生效）" }, shell, overrideBox,
-                    new TextBlock { Text = "字号（DIP）" }, font,
-                    new TextBlock { Text = "回滚行数" }, scrollback,
-                    new TextBlock { Text = "响铃" }, bell,
-                    blink, links, confirm,
                     new StackPanel
                     {
+                        [DockPanel.DockProperty] = Dock.Bottom,
                         Orientation = Avalonia.Layout.Orientation.Horizontal, Spacing = 8,
                         HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Right,
-                        Children = { cancel, apply }
+                        Margin = new Thickness(0, 16, 0, 0), Children = { cancel, apply }
+                    },
+                    new ScrollViewer
+                    {
+                        HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled,
+                        Content = new StackPanel
+                        {
+                            Spacing = 10, Children =
+                            {
+                                new TextBlock { Text = "默认 shell（新终端生效）" }, shell, overrideBox,
+                                new TextBlock { Text = "主题" }, theme,
+                                new TextBlock { Text = "字号（DIP）" }, font,
+                                new TextBlock { Text = "回滚行数" }, scrollback,
+                                new TextBlock { Text = "响铃" }, bell,
+                                blink, links, confirm
+                            }
+                        }
                     }
                 }
             }
         };
         cancel.Click += (_, _) => dialog.Close(false);
         apply.Click += (_, _) => dialog.Close(true);
-        if (!await Fufucode.App.Features.Plugins.HostDialogs.ShowAsync<bool>(dialog, owner)) return;
+        if (!await ShowTerminalDialogAsync(dialog, owner)) return;
         // Index 0 is the automatic profile; the rest map one-to-one to ShellProfiles.All.
         var shellId = shell.SelectedIndex <= 0
             ? ShellProfiles.AutoId
@@ -121,6 +156,7 @@ public partial class TerminalDockView : UserControl
         var settings = (CurrentSettings with
         {
             ShellProfile = shellId,
+            Theme = TerminalSettings.ThemeModes[Math.Clamp(theme.SelectedIndex, 0, TerminalSettings.ThemeModes.Length - 1)],
             CommandOverride = overrideBox.Text ?? string.Empty,
             FontSize = (double)(font.Value ?? 13),
             ScrollbackLines = (int)(scrollback.Value ?? 1500),
@@ -186,7 +222,7 @@ public partial class TerminalDockView : UserControl
         cancel.Click += (_, _) => dialog.Close(false);
         apply.Click += (_, _) => dialog.Close(true);
         dialog.Opened += (_, _) => { box.Focus(); box.SelectAll(); };
-        if (await Fufucode.App.Features.Plugins.HostDialogs.ShowAsync<bool>(dialog, owner) && !string.IsNullOrWhiteSpace(box.Text))
+        if (await ShowTerminalDialogAsync(dialog, owner) && !string.IsNullOrWhiteSpace(box.Text))
             tab.Title = box.Text.Trim();
     }
 
@@ -209,8 +245,9 @@ public partial class TerminalDockView : UserControl
         _confirmingClose = true;
         try
         {
+            var generation = tab.SessionGeneration;
             if (tab.IsRunning && CurrentSettings.ConfirmClose && !await ConfirmCloseAsync(tab)) return;
-            dock.CloseTerminal(tab);
+            if (!tab.IsDisposed && tab.SessionGeneration == generation) dock.CloseTerminal(tab);
         }
         finally { _confirmingClose = false; }
     }
@@ -232,7 +269,7 @@ public partial class TerminalDockView : UserControl
         cancel.Click += (_, _) => dialog.Close(false);
         close.Click += (_, _) => dialog.Close(true);
         dialog.Opened += (_, _) => cancel.Focus();
-        return Fufucode.App.Features.Plugins.HostDialogs.ShowAsync<bool>(dialog, owner);
+        return ShowTerminalDialogAsync(dialog, owner);
     }
 
     public TerminalDockView()
@@ -251,12 +288,16 @@ public partial class TerminalDockView : UserControl
         TerminalSurface.FindRequested += (_, _) => OpenFind();
         TerminalSurface.FindDismissRequested += (_, _) => CloseFind();
         TerminalSurface.PasteCompleted += (_, _) => TerminalInput.Focus();
-        TerminalSurface.LinkActivated += (_, uri) => LinkActivated?.Invoke(uri);
+        TerminalSurface.LinkActivated += (_, uri) => _ = OpenLinkAsync(uri);
+        TerminalSurface.ConfirmMultilinePaste = () => ConfirmAsync("直接粘贴到终端", "粘贴包含多行，当前程序未启用括号粘贴。换行可能立即执行命令。", "取消", "粘贴并发送");
         _composition.Changed += UpdateCompositionPreview;
         TerminalContextMenu.Opening += OnContextMenuOpening;
         TerminalSurface.PointerPressed += (_, e) => _surfacePointer = e.GetPosition(TerminalSurface);
         _resizeTimer.Tick += (_, _) => { _resizeTimer.Stop(); ResizeTerminal(); };
-        TerminalSurface.CellMetricsChanged += ScheduleResize;
+        TerminalSurface.CellMetricsChanged += () => { TerminalInput.FontSize = TerminalSurface.FontSizeDip; CommandBar.Height = Math.Max(36, Math.Ceiling(TerminalSurface.FontSizeDip * 2.1)); ScheduleResize(); };
+        TerminalSurface.InputSent += (_, _) => ReturnToBottom();
+        TerminalThemeScope.ActualThemeVariantChanged += (_, _) => ApplyTerminalColors();
+        ApplyDisplaySettings(CurrentSettings);
         OutputScroller.SizeChanged += (_, _) => ScheduleResize();
         Loaded += (_, _) => { HookPreedit(); ScheduleResize(); };
         DataContextChanged += (_, _) => AttachDock();
@@ -281,6 +322,7 @@ public partial class TerminalDockView : UserControl
         _dock = DataContext as TerminalDockViewModel;
         if (_dock is null) return;
         _dock.PropertyChanged += OnDockChanged;
+        ApplyDisplaySettings(_dock.Settings);
         AttachTab();
     }
     private void DetachDock()
@@ -294,6 +336,7 @@ public partial class TerminalDockView : UserControl
         }
         if (_dock is not null) _dock.PropertyChanged -= OnDockChanged;
         if (_tab is not null) { _tab.Buffer.Changed -= OnOutputChanged; _tab.PropertyChanged -= OnTabChanged; _tab.BellRequested -= OnBellRequested; }
+        _restoringScroll = false;
         _dock = null; _tab = null;
     }
     private void OnDockChanged(object? sender, PropertyChangedEventArgs e)
@@ -423,11 +466,8 @@ public partial class TerminalDockView : UserControl
     internal void SyncContextMenuState()
     {
         ContextCopyItem.IsEnabled = TerminalSurface.HasSelection;
-        ContextOpenLinkItem.IsVisible = _contextLink is { Length: > 0 };
+        ContextOpenLinkItem.IsVisible = CurrentSettings.OpenLinks && IsWebLink(_contextLink);
         ContextPasteShellItem.IsEnabled = _dock?.SelectedTab?.IsRunning == true;
-        ContextPasteShellItem.Header = TerminalSurface.DirectPasteNeedsConfirmation
-            ? "粘贴到终端（直接发送…）"
-            : "粘贴到终端（直接发送）";
     }
 
     private string? _contextLink;
@@ -445,7 +485,30 @@ public partial class TerminalDockView : UserControl
 
     private void ContextOpenLink_Click(object? sender, RoutedEventArgs e)
     {
-        if (_contextLink is { Length: > 0 } link) LinkActivated?.Invoke(link);
+        if (_contextLink is { Length: > 0 } link) _ = OpenLinkAsync(link);
+    }
+
+    internal static bool IsWebLink(string? link) => Uri.TryCreate(link, UriKind.Absolute, out var uri) &&
+        uri.Scheme is "https" or "http" && !string.IsNullOrEmpty(uri.Host);
+
+    internal Func<Uri, Task<bool>>? LinkLauncherForTesting { get; set; }
+
+    internal async Task<bool> OpenLinkAsync(string link)
+    {
+        if (!CurrentSettings.OpenLinks || !IsWebLink(link)) return false;
+        var uri = new Uri(link, UriKind.Absolute);
+        try
+        {
+            var opened = LinkLauncherForTesting is { } launch
+                ? await launch(uri)
+                : TopLevel.GetTopLevel(this)?.Launcher is { } launcher && await launcher.LaunchUriAsync(uri);
+            if (opened) LinkActivated?.Invoke(link);
+            return opened;
+        }
+        catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
+        {
+            return false;
+        }
     }
 
     private void ContextCopy_Click(object? sender, RoutedEventArgs e) => _ = TerminalSurface.CopySelectionAsync();
@@ -454,15 +517,15 @@ public partial class TerminalDockView : UserControl
 
     private async void ContextPasteShell_Click(object? sender, RoutedEventArgs e)
     {
-        if (_dock?.SelectedTab is not { IsRunning: true }) return;
-        if (TerminalSurface.DirectPasteNeedsConfirmation)
-        {
-            // Without bracketed paste an embedded newline runs each line immediately; ask first.
-            if (!await ConfirmAsync("直接粘贴到终端", "当前程序未启用括号粘贴。粘贴内容中的换行会立即执行，是否继续？", "取消", "粘贴并发送"))
-                return;
-        }
-        await TerminalSurface.PasteToShellAsync();
-        TerminalSurface.FocusForInput();
+        if (await TerminalSurface.PasteToShellAsync()) TerminalSurface.FocusForInput();
+    }
+
+    private async Task<bool> ShowTerminalDialogAsync(Window dialog, Window owner)
+    {
+        void ApplyTheme(object? sender, EventArgs args) => dialog.RequestedThemeVariant = TerminalThemeScope.ActualThemeVariant;
+        dialog.Opened += ApplyTheme;
+        try { return await Fufucode.App.Features.Plugins.HostDialogs.ShowAsync<bool>(dialog, owner); }
+        finally { dialog.Opened -= ApplyTheme; }
     }
 
     private Task<bool> ConfirmAsync(string title, string message, string cancelText, string acceptText)
@@ -491,7 +554,7 @@ public partial class TerminalDockView : UserControl
         cancel.Click += (_, _) => dialog.Close(false);
         accept.Click += (_, _) => dialog.Close(true);
         dialog.Opened += (_, _) => cancel.Focus();
-        return Fufucode.App.Features.Plugins.HostDialogs.ShowAsync<bool>(dialog, owner);
+        return ShowTerminalDialogAsync(dialog, owner);
     }
 
     /// <summary>清屏是纯本地操作：清空屏幕与滚动缓冲并把光标归位，不向 shell 写入任何字节。</summary>

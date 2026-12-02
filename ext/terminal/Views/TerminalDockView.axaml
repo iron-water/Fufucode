@@ -33,8 +33,9 @@
           <Setter Property="Margin" Value="0,0,6,0"/>
         </Style>
     </UserControl.Styles>
+    <ThemeVariantScope x:Name="TerminalThemeScope">
     <Border Background="{DynamicResource AppDockBackground}">
-        <Grid RowDefinitions="40,Auto,*,36">
+        <Grid RowDefinitions="40,Auto,*,Auto">
             <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="6,0">
                 <ListBox Grid.Column="0" x:Name="TerminalTabs" Classes="terminalTabs" FontSize="13" ItemsSource="{Binding Tabs}" SelectedItem="{Binding SelectedTab, Mode=TwoWay}" ScrollViewer.HorizontalScrollBarVisibility="Auto" ScrollViewer.VerticalScrollBarVisibility="Disabled" HorizontalAlignment="Left" VerticalAlignment="Center">
                     <ListBox.ItemsPanel><ItemsPanelTemplate><StackPanel Orientation="Horizontal"/></ItemsPanelTemplate></ListBox.ItemsPanel>
@@ -90,18 +91,17 @@
                     </views:TerminalScreenControl.ContextMenu>
                 </views:TerminalScreenControl>
             </ScrollViewer>
-            <ThemeVariantScope Grid.Row="3" RequestedThemeVariant="Dark">
-                <Grid ColumnDefinitions="*,Auto,Auto" Classes="terminalSurface" Margin="0">
-                    <Grid Grid.Column="0">
-                        <TextBox x:Name="TerminalInput" Classes="flatInput" Text="{Binding SelectedTab.InputText}" IsEnabled="{Binding SelectedTab.IsRunning}" PlaceholderText="命令（↑↓ 浏览历史）" FontFamily="{StaticResource AppMonoFont}" FontSize="13" Foreground="{DynamicResource AppTerminalForeground}" Background="Transparent" BorderThickness="0" Margin="6,0" Padding="4,6"/>
-                        <Border x:Name="CompositionPreview" Classes="terminalComposition" IsVisible="False" IsHitTestVisible="False" HorizontalAlignment="Right" VerticalAlignment="Center" AutomationProperties.Name="输入法组合预览">
-                            <TextBlock x:Name="CompositionPreviewText" Classes="meta" FontSize="12" Text="" Foreground="{DynamicResource AppTextSecondary}" VerticalAlignment="Center"/>
-                        </Border>
-                    </Grid>
-                    <Button Grid.Column="1" Classes="subtle" Content="运行" Command="{Binding SelectedTab.SendInputCommand}" IsEnabled="{Binding SelectedTab.IsRunning}" FontSize="12" Padding="10,4" Margin="0,2" AutomationProperties.HelpText="把命令草稿写入当前终端（Enter 同义）" AutomationProperties.Name="运行命令"/>
-                    <Button Grid.Column="2" Content="中断" Command="{Binding SelectedTab.InterruptCommand}" IsEnabled="{Binding SelectedTab.IsRunning}" AutomationProperties.HelpText="中断当前 shell 命令" Classes="subtle" FontSize="12" Padding="8,4" Margin="2,2,8,2" AutomationProperties.Name="中断命令"/>
+            <Grid Grid.Row="3" x:Name="CommandBar" ColumnDefinitions="*,Auto,Auto" MinHeight="36">
+                <Grid Grid.Column="0">
+                    <TextBox x:Name="TerminalInput" Classes="flatInput" Text="{Binding SelectedTab.InputText}" IsEnabled="{Binding SelectedTab.IsRunning}" PlaceholderText="命令（↑↓ 浏览历史）" FontFamily="{StaticResource AppMonoFont}" FontSize="13" Foreground="{DynamicResource AppTerminalForeground}" Background="Transparent" BorderThickness="0" Margin="6,0" Padding="4,6"/>
+                    <Border x:Name="CompositionPreview" Classes="terminalComposition" IsVisible="False" IsHitTestVisible="False" HorizontalAlignment="Right" VerticalAlignment="Center" AutomationProperties.Name="输入法组合预览">
+                        <TextBlock x:Name="CompositionPreviewText" Classes="meta" FontSize="12" Text="" Foreground="{DynamicResource AppTextSecondary}" VerticalAlignment="Center"/>
+                    </Border>
                 </Grid>
-            </ThemeVariantScope>
+                <Button Grid.Column="1" Classes="subtle" Content="运行" Command="{Binding SelectedTab.SendInputCommand}" IsEnabled="{Binding SelectedTab.IsRunning}" FontSize="12" Padding="10,4" Margin="0,2" AutomationProperties.HelpText="把命令草稿写入当前终端（Enter 同义）" AutomationProperties.Name="运行命令"/>
+                <Button Grid.Column="2" Content="中断" Command="{Binding SelectedTab.InterruptCommand}" IsEnabled="{Binding SelectedTab.IsRunning}" AutomationProperties.HelpText="中断当前 shell 命令" Classes="subtle" FontSize="12" Padding="8,4" Margin="2,2,8,2" AutomationProperties.Name="中断命令"/>
+            </Grid>
         </Grid>
     </Border>
+    </ThemeVariantScope>
 </UserControl>

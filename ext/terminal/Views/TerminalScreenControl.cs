@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Globalization;
 using System.Text;
 using System.Threading.Tasks;
@@ -27,15 +28,19 @@ public sealed class TerminalScreenControl : Control
     public const double OriginY = 0;
     internal event Action? CellMetricsChanged;
 
+    /// <summary>Font size restored by Ctrl+0; falls back to the tab settings or 13 when unset.</summary>
+    public double? DefaultFontSizeDip { get; set; }
+
     /// <summary>Glyph size in DIP; the fixed cell advances scale with it (monospace metrics).</summary>
     public double FontSizeDip
     {
         get => _fontSizeDip;
         set
         {
-            var next = Math.Clamp(value, 9, 28);
+            var next = Math.Clamp(double.IsFinite(value) ? value : 13, 9, 28);
             if (Math.Abs(next - _fontSizeDip) < 0.01) return;
             _fontSizeDip = next;
+            _textCache.Clear();
             RecomputeCellMetrics();
             InvalidateMeasure(); InvalidateVisual();
         }
@@ -74,16 +79,59 @@ public sealed class TerminalScreenControl : Control
     }
 
     /// <summary>Cursor blink; the style comes from the shell's DECSCUSR, this only stops the animation.</summary>
-    public bool BlinkCursor { get; set; } = true;
+    public bool BlinkCursor
+    {
+        get => _blinkCursor;
+        set { _blinkCursor = value; UpdateCursorTimer(); }
+    }
+    /// <summary>Whether Ctrl+Click opens OSC 8 hyperlinks.</summary>
+    public bool OpenLinks { get; set; } = true;
 
-    // The terminal surface is a fixed dark palette independent of the app theme (see WorkbenchStyles),
-    // so the interaction highlights are tuned against that surface rather than against theme resources.
-    private static readonly IBrush SelectionBrush = new SolidColorBrush(Color.FromArgb(0x5A, 0x61, 0xAF, 0xEF));
-    private static readonly IBrush SearchBrush = new SolidColorBrush(Color.FromArgb(0x8C, 0xE5, 0xC0, 0x7B));
+    private bool _blinkCursor = true, _cursorPhase = true, _attached;
+    private readonly DispatcherTimer _cursorTimer = new() { Interval = TimeSpan.FromMilliseconds(530) };
+    private TerminalColorScheme _scheme = TerminalColorScheme.Dark;
+    public TerminalColorScheme ColorScheme => _scheme;
+
+    private IBrush SelectionBrush => SelectionFill ?? Translucent(_scheme.Selection, 0x48);
+    private IBrush SearchBrush => Translucent(_scheme.Search, 0x58);
+    private static IBrush Translucent(int rgb, byte alpha) =>
+        new SolidColorBrush(Color.FromArgb(alpha, (byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb));
+
+    public void ApplyColorScheme(TerminalColorScheme scheme)
+    {
+        _scheme = scheme;
+        SurfaceBrush = Brush(scheme.Background);
+        TextBrush = Brush(scheme.Foreground);
+        SelectionFill = Translucent(scheme.Selection, 0x48);
+        _textCache.Clear();
+        InvalidateVisual();
+    }
+
+    public event EventHandler? InputSent;
+    internal bool CursorTimerRunning => _cursorTimer.IsEnabled;
+    internal int CachedTextCount => _textCache.Count;
+
+    private void UpdateCursorTimer()
+    {
+        var shouldBlink = _attached && IsEffectivelyVisible && IsFocused && BlinkCursor &&
+            Session?.IsRunning == true && _snapshot is { CursorVisible: true, CursorStyle: 0 or 1 or 3 or 5 };
+        if (shouldBlink) _cursorTimer.Start();
+        else { _cursorTimer.Stop(); _cursorPhase = true; }
+        InvalidateVisual();
+    }
+
+    private void AfterInput()
+    {
+        Session?.OutputSelection.Clear();
+        _cursorPhase = true;
+        SelectionChanged?.Invoke(this, EventArgs.Empty);
+        InputSent?.Invoke(this, EventArgs.Empty);
+        InvalidateVisual();
+    }
+
     public static readonly StyledProperty<FontFamily> FontFamilyProperty = AvaloniaProperty.Register<TerminalScreenControl, FontFamily>(
         nameof(FontFamily), new FontFamily("Consolas, Cascadia Mono, Microsoft YaHei UI"));
     public FontFamily FontFamily { get => GetValue(FontFamilyProperty); set => SetValue(FontFamilyProperty, value); }
-    private static readonly IBrush BellFlashBrush = new SolidColorBrush(Color.FromArgb(0x1C, 0xFF, 0xFF, 0xFF));
     private DateTime _bellFlashUntil;
 
     /// <summary>Visual bell: a brief surface flash, used when the shell sends BEL and the setting is “visual”.</summary>
@@ -160,16 +208,32 @@ public sealed class TerminalScreenControl : Control
     {
         Focusable = true; ClipToBounds = true;
         this.Bind(FontFamilyProperty, new DynamicResourceExtension("AppMonoFont"));
-        this.Bind(SurfaceBrushProperty, new DynamicResourceExtension("AppTerminalBackground"));
-        this.Bind(TextBrushProperty, new DynamicResourceExtension("AppTerminalForeground"));
-        this.Bind(SelectionFillProperty, new DynamicResourceExtension("AppTerminalSelection"));
+        ApplyColorScheme(TerminalColorScheme.Dark);
         RecomputeCellMetrics();
-        TextInput += (_, e) => { if (Session?.IsRunning == true && !string.IsNullOrEmpty(e.Text)) { Session.SendRaw(e.Text); e.Handled = true; } };
+        _cursorTimer.Tick += (_, _) =>
+        {
+            if (!IsEffectivelyVisible || !IsFocused) { UpdateCursorTimer(); return; }
+            _cursorPhase = !_cursorPhase;
+            InvalidateVisual();
+        };
+        GotFocus += (_, _) => UpdateCursorTimer();
+        LostFocus += (_, _) => UpdateCursorTimer();
+        TextInput += (_, e) =>
+        {
+            if (Session?.IsRunning != true || string.IsNullOrEmpty(e.Text)) return;
+            Session.SendRaw(e.Text);
+            AfterInput();
+            e.Handled = true;
+        };
         PointerPressed += OnPointerPressed;
         PointerMoved += OnPointerMoved;
         PointerReleased += OnPointerReleased;
         PointerWheelChanged += OnPointerWheelChanged;
-        PointerCaptureLost += (_, _) => SelectionChanged?.Invoke(this, EventArgs.Empty);
+        PointerCaptureLost += (_, _) =>
+        {
+            _applicationMousePressed = false;
+            SelectionChanged?.Invoke(this, EventArgs.Empty);
+        };
         KeyDown += OnTerminalKeyDown;
     }
 
@@ -181,31 +245,64 @@ public sealed class TerminalScreenControl : Control
             _textCache.Clear();
             RecomputeCellMetrics(); InvalidateMeasure(); InvalidateVisual();
         }
+        if (change.Property == IsVisibleProperty) UpdateCursorTimer();
         if (change.Property != SessionProperty) return;
-        if (_subscribed is not null) _subscribed.Buffer.Changed -= OnBufferChanged;
+        UnsubscribeSession();
         _subscribed = Session;
-        if (_subscribed is not null) _subscribed.Buffer.Changed += OnBufferChanged;
+        SubscribeSession();
+        _cursorPhase = true;
         OnBufferChanged();
     }
+
+    private void SubscribeSession()
+    {
+        if (_subscribed is null) return;
+        _subscribed.Buffer.Changed -= OnBufferChanged;
+        _subscribed.Buffer.Changed += OnBufferChanged;
+        _subscribed.PropertyChanged -= OnSessionChanged;
+        _subscribed.PropertyChanged += OnSessionChanged;
+    }
+
+    private void UnsubscribeSession()
+    {
+        if (_subscribed is null) return;
+        _subscribed.Buffer.Changed -= OnBufferChanged;
+        _subscribed.PropertyChanged -= OnSessionChanged;
+    }
+
+    private void OnSessionChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(TerminalTabViewModel.IsRunning) or nameof(TerminalTabViewModel.SessionGeneration))
+            UpdateCursorTimer();
+    }
+
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
+        _attached = false;
+        _cursorTimer.Stop();
+        UnsubscribeSession();
         base.OnDetachedFromVisualTree(e);
-        if (_subscribed is not null) _subscribed.Buffer.Changed -= OnBufferChanged;
     }
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
     {
         base.OnAttachedToVisualTree(e);
-        if (_subscribed is not null) { _subscribed.Buffer.Changed -= OnBufferChanged; _subscribed.Buffer.Changed += OnBufferChanged; }
+        _attached = true;
+        SubscribeSession();
         OnBufferChanged();
     }
-    private void OnBufferChanged() { _snapshot = Session?.Snapshot; InvalidateMeasure(); InvalidateVisual(); }
+    private void OnBufferChanged()
+    {
+        _snapshot = Session?.Snapshot;
+        UpdateCursorTimer();
+        InvalidateMeasure(); InvalidateVisual();
+    }
     protected override Size MeasureOverride(Size availableSize) => new(double.IsFinite(availableSize.Width) ? availableSize.Width : (Session?.Buffer.Columns ?? 100) * CellWidth + 2 * OriginX, OriginY + (_snapshot?.Lines.Length ?? 3) * CellHeight);
     public override void Render(DrawingContext context)
     {
         base.Render(context);
-        context.FillRectangle(SurfaceBrush ?? Brush(TerminalBuffer.DefaultBackground), new Rect(Bounds.Size));
+        context.FillRectangle(SurfaceBrush ?? Brush(_scheme.Background), new Rect(Bounds.Size));
         if (_bellFlashUntil > DateTime.UtcNow)
-            context.FillRectangle(BellFlashBrush, new Rect(Bounds.Size));
+            context.FillRectangle(Translucent(_scheme.Foreground, 0x1C), new Rect(Bounds.Size));
         if (_snapshot is null) return;
         var scroller = this.FindAncestorOfType<ScrollViewer>();
         var firstRow = scroller is null ? 0 : Math.Max(0, (int)((scroller.Offset.Y - OriginY) / CellHeight));
@@ -224,7 +321,7 @@ public sealed class TerminalScreenControl : Control
             {
                 var cell = line[col];
                 var background = ResolveBackground(cell);
-                if (background != TerminalBuffer.DefaultBackground)
+                if (cell.Reverse || cell.Background.Kind != TerminalColorKind.Default)
                     context.FillRectangle(Brush(background), new Rect(OriginX + col * CellWidth, OriginY + row * CellHeight, CellWidth, CellHeight));
             }
             if (searchMatch is { } hit && hit.Row == row)
@@ -265,12 +362,16 @@ public sealed class TerminalScreenControl : Control
                 DrawRun(context, builder.ToString(), cell, origin, (col - start) * CellWidth);
             }
         }
-        if (_snapshot.CursorVisible && Session?.IsRunning == true && !selectionFocusHidesCursor)
+        if (_snapshot.CursorVisible && Session?.IsRunning == true && !selectionFocusHidesCursor && _cursorPhase)
         {
-            var cursorColumn = Math.Min(_snapshot.CursorColumn, (Session.Buffer.Columns - 1));
+            var cursorColumn = Math.Min(_snapshot.CursorColumn, Session.Buffer.Columns - 1);
             var cursorRect = new Rect(OriginX + cursorColumn * CellWidth, OriginY + _snapshot.CursorLine * CellHeight, CellWidth, CellHeight);
-            var cursorBrush = TextBrush ?? Brush(TerminalBuffer.DefaultForeground);
-            switch (_snapshot.CursorStyle)
+            var cursorBrush = Brush(_scheme.Cursor);
+            if (!IsFocused)
+            {
+                context.DrawRectangle(null, new Pen(cursorBrush, 1), cursorRect.Deflate(0.5));
+            }
+            else switch (_snapshot.CursorStyle)
             {
                 case 3: case 4: // underline
                     context.FillRectangle(cursorBrush, new Rect(cursorRect.X, cursorRect.Bottom - 2, CellWidth, 2));
@@ -278,11 +379,14 @@ public sealed class TerminalScreenControl : Control
                 case 5: case 6: // vertical bar
                     context.FillRectangle(cursorBrush, new Rect(cursorRect.X, cursorRect.Y, 2, CellHeight));
                     break;
-                case 2: // steady block: hollow block so text stays readable
-                    context.DrawRectangle(null, new Pen(cursorBrush, 1), cursorRect.Deflate(0.5));
-                    break;
-                default: // blinking block, drawn hollow like the steady variant
-                    context.DrawRectangle(null, new Pen(cursorBrush, 1), cursorRect.Deflate(0.5));
+                default: // block cursor (steady or blinking); invert covered glyph for readability
+                    context.FillRectangle(cursorBrush, cursorRect);
+                    if (_snapshot.CursorLine < _snapshot.Lines.Length && cursorColumn < _snapshot.Lines[_snapshot.CursorLine].Length)
+                    {
+                        var cell = _snapshot.Lines[_snapshot.CursorLine][cursorColumn];
+                        if (!cell.Conceal && !string.IsNullOrWhiteSpace(cell.Text))
+                            context.DrawText(TextFor(cell.Text, _scheme.Background, TypefaceFor(cell), Brush(_scheme.Background), false), cursorRect.TopLeft);
+                    }
                     break;
             }
         }
@@ -290,36 +394,27 @@ public sealed class TerminalScreenControl : Control
 
     private bool selectionFocusHidesCursor => Session?.OutputSelection.HasRange == true;
 
-    private int ResolveBackground(TerminalCell cell)
-    {
-        if (cell.Reverse) return cell.Foreground == TerminalBuffer.DefaultForeground ? TerminalBuffer.DefaultForeground : cell.Foreground;
-        return cell.Background;
-    }
+    internal int ResolveBackground(TerminalCell cell) => cell.Reverse
+        ? _scheme.Resolve(cell.Foreground, overrides: _snapshot?.PaletteOverrides)
+        : _scheme.Resolve(cell.Background, background: true, overrides: _snapshot?.PaletteOverrides);
 
-    private int ResolveColor(TerminalCell cell)
-    {
-        if (cell.Reverse)
-            return cell.Background == TerminalBuffer.DefaultBackground ? TerminalBuffer.DefaultBackground : cell.Background;
-        return cell.Foreground;
-    }
+    internal int ResolveColor(TerminalCell cell) => cell.Reverse
+        ? _scheme.Resolve(cell.Background, background: true, overrides: _snapshot?.PaletteOverrides)
+        : _scheme.Resolve(cell.Foreground, overrides: _snapshot?.PaletteOverrides);
 
-    private IBrush ResolveForeground(TerminalCell cell)
-    {
-        var color = ResolveColor(cell);
-        if (cell.Dim) return new SolidColorBrush(Color.FromArgb(0x9A, (byte)(color >> 16), (byte)(color >> 8), (byte)color));
-        return color == TerminalBuffer.DefaultForeground ? TextBrush ?? Brush(color) : Brush(color);
-    }
+    private IBrush ResolveForeground(TerminalCell cell) => cell.Dim
+        ? Translucent(ResolveColor(cell), 0x9A)
+        : Brush(ResolveColor(cell));
 
-    private readonly record struct RunStyleKey(int Color, bool Bold, bool Italic, bool Underline, bool Strike, string? Link);
-    private static RunStyleKey StyleKeyFor(TerminalCell cell) =>
-        new(cell.Reverse ? (cell.Background == TerminalBuffer.DefaultBackground ? TerminalBuffer.DefaultBackground : cell.Background) : cell.Foreground,
-            cell.Bold, cell.Italic, cell.Underline || cell.Link is not null, cell.Strike, cell.Link);
+    private readonly record struct RunStyleKey(int Color, bool Dim, bool Bold, bool Italic, bool Underline, bool Strike, string? Link);
+    private RunStyleKey StyleKeyFor(TerminalCell cell) =>
+        new(ResolveColor(cell), cell.Dim, cell.Bold, cell.Italic, cell.Underline || cell.Link is not null, cell.Strike, cell.Link);
 
     private void DrawRun(DrawingContext context, string text, TerminalCell cell, Point origin, double width)
     {
         var typeface = TypefaceFor(cell);
         var foreground = ResolveForeground(cell);
-        var formatted = TextFor(text, ResolveColor(cell), typeface, foreground);
+        var formatted = TextFor(text, ResolveColor(cell), typeface, foreground, cell.Dim);
         context.DrawText(formatted, origin);
         if (cell.Underline || cell.Link is not null)
             context.FillRectangle(foreground, new Rect(origin.X, origin.Y + CellHeight - 2, Math.Max(width, formatted.Width), 1));
@@ -337,7 +432,7 @@ public sealed class TerminalScreenControl : Control
             || codepoint >= 0x1F300);
     }
 
-    private readonly record struct TextKey(string Text, int Color, bool Bold, bool Italic, double Size);
+    private readonly record struct TextKey(string Text, int Color, bool Dim, bool Bold, bool Italic, double Size);
 
     private readonly Dictionary<TextKey, FormattedText> _textCache = new();
 
@@ -345,9 +440,9 @@ public sealed class TerminalScreenControl : Control
     /// Cached <see cref="FormattedText"/> per (text, color, style, size). Static output and scrollback reuse
     /// the same objects across frames instead of allocating one per cell per repaint.
     /// </summary>
-    private FormattedText TextFor(string text, int color, Typeface typeface, IBrush brush)
+    private FormattedText TextFor(string text, int color, Typeface typeface, IBrush brush, bool dim)
     {
-        var key = new TextKey(text, color, typeface.Weight == FontWeight.Bold, typeface.Style == FontStyle.Italic, _fontSizeDip);
+        var key = new TextKey(text, color, dim, typeface.Weight == FontWeight.Bold, typeface.Style == FontStyle.Italic, _fontSizeDip);
         if (_textCache.TryGetValue(key, out var cached)) return cached;
         if (_textCache.Count >= 4096) _textCache.Clear();
         var formatted = new FormattedText(text, CultureInfo.CurrentCulture, FlowDirection.LeftToRight, typeface, _fontSizeDip, brush);
@@ -393,24 +488,32 @@ public sealed class TerminalScreenControl : Control
 
     /// <summary>
     /// Paste directly into the running shell (interactive programs such as vim/REPLs need this).
-    /// When the application enabled bracketed paste the text is wrapped so embedded newlines are safe.
+    /// When the application enabled bracketed paste the text is wrapped so embedded newlines are safe;
+    /// control characters other than tab/newline are filtered and multiline unprotected paste confirms first.
     /// </summary>
+    public Func<Task<bool>>? ConfirmMultilinePaste { get; set; }
+    private bool _pasting;
+
     public async Task<bool> PasteToShellAsync()
     {
-        if (Session is not { IsRunning: true } tab) return false;
-        var text = await ReadClipboardAsync();
-        if (string.IsNullOrEmpty(text)) return false;
-        var normalized = text.Replace("\r\n", "\n").Replace('\r', '\n');
-        if (_snapshot?.BracketedPaste == true)
-            tab.SendRaw("\u001b[200~" + normalized + "\u001b[201~");
-        else
-            tab.SendRaw(normalized.Replace("\n", "\r"));
-        return true;
+        if (_pasting || Session is not { IsRunning: true, IsDisposed: false } tab) return false;
+        var generation = tab.SessionGeneration;
+        bool IsCurrent() => ReferenceEquals(Session, tab) && !tab.IsDisposed && tab.IsRunning && generation == tab.SessionGeneration;
+        _pasting = true;
+        try
+        {
+            var text = TerminalPaste.Normalize(await ReadClipboardAsync());
+            if (text.Length == 0 || !IsCurrent()) return false;
+            if (!tab.Buffer.BracketedPaste && text.Contains('\n'))
+            {
+                if (ConfirmMultilinePaste is not { } confirm || !await confirm() || !IsCurrent()) return false;
+            }
+            tab.SendRaw(TerminalPaste.Encode(text, tab.Buffer.BracketedPaste));
+            AfterInput();
+            return true;
+        }
+        finally { _pasting = false; }
     }
-
-    /// <summary>True when direct paste would send a line break without bracketed-paste protection.</summary>
-    public bool DirectPasteNeedsConfirmation =>
-        Session?.Buffer.BracketedPaste != true;
 
     /// <summary>Read the clipboard and merge it into the current tab's command draft (never sent to the shell).</summary>
     public async Task PasteToDraftAsync()
@@ -437,6 +540,7 @@ public sealed class TerminalScreenControl : Control
         Focus();
         if (string.IsNullOrEmpty(text)) return false;
         tab.SendRaw(text);
+        AfterInput();
         return true;
     }
 
@@ -459,6 +563,8 @@ public sealed class TerminalScreenControl : Control
         catch (Exception) { return null; }
     }
 
+    private bool _applicationMousePressed;
+
     private void OnPointerPressed(object? sender, PointerPressedEventArgs e)
     {
         Focus();
@@ -469,6 +575,8 @@ public sealed class TerminalScreenControl : Control
         if (_snapshot.MouseTracking && !e.KeyModifiers.HasFlag(KeyModifiers.Shift) &&
             TrySendMouse(point.Position, button: 0, release: false, wheel: 0))
         {
+            _applicationMousePressed = true;
+            e.Pointer.Capture(this);
             e.Handled = true;
             return;
         }
@@ -486,7 +594,7 @@ public sealed class TerminalScreenControl : Control
         if (LinkAt(point.Position) is { Length: > 0 } link)
         {
             // Ctrl+Click opens an OSC 8 hyperlink; a plain click keeps selecting text.
-            if (e.KeyModifiers.HasFlag(KeyModifiers.Control)) { LinkActivated?.Invoke(this, link); e.Handled = true; return; }
+            if (OpenLinks && e.KeyModifiers == KeyModifiers.Control) { LinkActivated?.Invoke(this, link); e.Handled = true; return; }
         }
         if (CellAt(point.Position) is not { } cell) return;
         tab.OutputSelection.Begin(_snapshot, cell);
@@ -499,14 +607,23 @@ public sealed class TerminalScreenControl : Control
     {
         var position = e.GetCurrentPoint(this).Position;
         UpdateHoverLink(position);
+        if (_snapshot?.MouseTracking == true && !e.KeyModifiers.HasFlag(KeyModifiers.Shift) &&
+            (_snapshot.MouseMode == 1003 || _snapshot.MouseMode == 1002 && _applicationMousePressed) &&
+            TrySendMouse(position, button: _applicationMousePressed ? 32 : 35, release: false, wheel: 0))
+        {
+            e.Handled = true;
+            return;
+        }
+        if (_applicationMousePressed) return;
         // Capture is only taken by a left-button press, so a captured move is always a drag.
         if (!ReferenceEquals(e.Pointer.Captured, this) || Session is not { } tab || _snapshot is null) return;
         // Drag beyond the viewport scrolls one row per event so long scrollback is reachable while selecting.
         if (this.FindAncestorOfType<ScrollViewer>() is { } scroller)
         {
             var maximum = Math.Max(0, scroller.Extent.Height - scroller.Viewport.Height);
-            if (position.Y < OriginY) scroller.Offset = new Vector(0, Math.Max(0, scroller.Offset.Y - CellHeight));
-            else if (position.Y > Bounds.Height - OriginY) scroller.Offset = new Vector(0, Math.Min(maximum, scroller.Offset.Y + CellHeight));
+            var viewportY = position.Y - scroller.Offset.Y;
+            if (viewportY < OriginY) scroller.Offset = new Vector(0, Math.Max(0, scroller.Offset.Y - CellHeight));
+            else if (viewportY > scroller.Viewport.Height - OriginY) scroller.Offset = new Vector(0, Math.Min(maximum, scroller.Offset.Y + CellHeight));
         }
         if (CellAt(position) is not { } cell) return;
         if (!tab.OutputSelection.Extend(_snapshot, cell)) return;
@@ -529,9 +646,12 @@ public sealed class TerminalScreenControl : Control
 
     private void OnPointerReleased(object? sender, PointerReleasedEventArgs e)
     {
-        if (_snapshot?.MouseTracking == true && !e.KeyModifiers.HasFlag(KeyModifiers.Shift) &&
-            TrySendMouse(e.GetCurrentPoint(this).Position, button: 0, release: true, wheel: 0))
+        if (_applicationMousePressed)
         {
+            if (_snapshot?.MouseTracking == true)
+                TrySendMouse(e.GetCurrentPoint(this).Position, button: 0, release: true, wheel: 0);
+            _applicationMousePressed = false;
+            e.Pointer.Capture(null);
             e.Handled = true;
             return;
         }
@@ -555,9 +675,12 @@ public sealed class TerminalScreenControl : Control
         if (Session is not { IsRunning: true } tab || _snapshot is null) return false;
         var cell = CellAt(position);
         if (cell is null) return false;
-        var x = Math.Clamp(cell.Value.Column + 1, 1, 999);
-        var y = Math.Clamp(cell.Value.Row + 1, 1, 999);
-        if (_snapshot.MouseMode == 1006)
+        var screenRow = cell.Value.Row - Math.Max(0, _snapshot.Lines.Length - tab.Buffer.Rows);
+        if (screenRow < 0 || screenRow >= tab.Buffer.Rows) return false;
+        var x = cell.Value.Column + 1;
+        var y = screenRow + 1;
+        if (!_snapshot.MouseSgrEncoding && (x > 223 || y > 223)) return false;
+        if (_snapshot.MouseSgrEncoding)
         {
             var code = wheel != 0 ? wheel : button;
             tab.SendRaw($"\u001b[<{code};{x};{y}{(release ? 'm' : 'M')}");
@@ -591,32 +714,28 @@ public sealed class TerminalScreenControl : Control
     {
         var tab = Session;
         if (tab is null) return;
-        var control = e.KeyModifiers.HasFlag(KeyModifiers.Control);
-        var shift = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
+        var control = e.KeyModifiers == KeyModifiers.Control;
+        var controlShift = e.KeyModifiers == (KeyModifiers.Control | KeyModifiers.Shift);
+        // Direct paste must precede the configurable draft shortcut, which may include Ctrl+V.
+        if (controlShift && e.Key == Key.V) { e.Handled = true; _ = PasteToShellAsync(); return; }
         // Copy / paste / find stay available after the shell exits so old output is still readable.
-        if (Matches("terminal.copy", control && shift && e.Key == Key.C)) { e.Handled = true; _ = CopySelectionAsync(); return; }
-        if (Matches("terminal.paste", control && e.Key == Key.V || shift && e.Key == Key.Insert)) { e.Handled = true; _ = PasteToDraftAsync(); return; }
-        if (control && shift && e.Key == Key.V) { e.Handled = true; _ = PasteToShellAsync(); return; }
+        if (Matches("terminal.copy", controlShift && e.Key == Key.C)) { e.Handled = true; _ = CopySelectionAsync(); return; }
+        if (Matches("terminal.paste", control && e.Key == Key.V || e.KeyModifiers == KeyModifiers.Shift && e.Key == Key.Insert)) { e.Handled = true; _ = PasteToDraftAsync(); return; }
         if (Matches("terminal.find", control && e.Key == Key.F)) { e.Handled = true; FindRequested?.Invoke(this, EventArgs.Empty); return; }
-        if (control && shift && e.Key == Key.A) { e.Handled = true; SelectAll(); return; }
-        if (control && e.Key is Key.OemPlus or Key.Add) { e.Handled = true; FontSizeDip += 1; return; }
+        if (controlShift && e.Key == Key.A) { e.Handled = true; SelectAll(); return; }
+        if ((control || controlShift) && e.Key is Key.OemPlus or Key.Add) { e.Handled = true; FontSizeDip += 1; return; }
         if (control && e.Key is Key.OemMinus or Key.Subtract) { e.Handled = true; FontSizeDip -= 1; return; }
-        if (control && e.Key is Key.D0 or Key.NumPad0) { e.Handled = true; FontSizeDip = 13; return; }
+        if (control && e.Key is Key.D0 or Key.NumPad0) { e.Handled = true; FontSizeDip = DefaultFontSizeDip ?? Session?.Settings.FontSize ?? 13; return; }
         if (e.Key == Key.Escape && FindActive) { e.Handled = true; FindDismissRequested?.Invoke(this, EventArgs.Empty); return; }
         // With a selection Ctrl+C copies; without one it must still interrupt the running shell command.
         if (Matches("terminal.copy-or-interrupt", e.KeyModifiers == KeyModifiers.Control && e.Key == Key.C))
         { e.Handled = true; if (HasSelection) _ = CopySelectionAsync(); else tab.Interrupt(); return; }
         if (tab.IsRunning != true) return;
-        string? text;
-        if (control && e.Key >= Key.A && e.Key <= Key.Z) text = ((char)(e.Key - Key.A + 1)).ToString();
-        else text = e.Key switch
-        {
-            Key.Enter => "\r", Key.Back => "\u007f", Key.Tab => "\t", Key.Escape => "\u001b",
-            Key.Up => "\u001b[A", Key.Down => "\u001b[B", Key.Right => "\u001b[C", Key.Left => "\u001b[D",
-            Key.Home => "\u001b[H", Key.End => "\u001b[F", Key.Delete => "\u001b[3~", Key.PageUp => "\u001b[5~", Key.PageDown => "\u001b[6~", _ => null,
-        };
+        var text = TerminalKeySequences.Encode(e.Key, e.KeyModifiers, _snapshot?.ApplicationCursorKeys == true);
         if (text is null) return;
-        tab.SendRaw(text); e.Handled = true;
+        tab.SendRaw(text);
+        AfterInput();
+        e.Handled = true;
         bool Matches(string id, bool standaloneDefault) => ShortcutMatches?.Invoke(id, e) ?? standaloneDefault;
     }
 }
