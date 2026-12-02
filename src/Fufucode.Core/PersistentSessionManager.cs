@@ -35,19 +35,19 @@ public sealed partial class PersistentSessionManager
     {
         _nodePath = string.IsNullOrWhiteSpace(nodePath) ? string.Empty : Path.GetFullPath(nodePath);
         _cliPath = string.IsNullOrWhiteSpace(cliPath) ? string.Empty : Path.GetFullPath(cliPath);
-        var runtimeLayout = layout ?? new AppDataLayout();
+        _layout = layout ?? new AppDataLayout();
         // 五个后端同一解析顺序：显式参数 > 用户按需安装的 runtime/<id> > 系统安装。
         _ompExecutablePath = ompExecutablePath is null
-            ? ResolveFromCatalog(BackendId.Omp, runtimeLayout)
+            ? ResolveFromCatalog(BackendId.Omp, _layout)
             : (string.IsNullOrWhiteSpace(ompExecutablePath) ? null : Path.GetFullPath(ompExecutablePath));
         _claudeExecutablePath = claudeExecutablePath is null
-            ? ResolveClaudeExecutable(runtimeLayout)
+            ? ResolveClaudeExecutable(_layout)
             : (string.IsNullOrWhiteSpace(claudeExecutablePath) ? null : Path.GetFullPath(claudeExecutablePath));
         _codexExecutablePath = codexExecutablePath is null
-            ? ResolveCodexExecutable(runtimeLayout)
+            ? ResolveCodexExecutable(_layout)
             : (string.IsNullOrWhiteSpace(codexExecutablePath) ? null : Path.GetFullPath(codexExecutablePath));
         _dshExecutablePath = dshExecutablePath is null
-            ? ResolveDshExecutable(runtimeLayout)
+            ? ResolveDshExecutable(_layout)
             : (string.IsNullOrWhiteSpace(dshExecutablePath) ? null : Path.GetFullPath(dshExecutablePath));
         // 只有显式给出 Pi 运行时路径时才探测审批桥；FUMO 默认路径不触碰任何 Pi 文件。
         _approvalBridgePath = null;
@@ -61,14 +61,21 @@ public sealed partial class PersistentSessionManager
             else
             {
                 var nodeDir = Path.GetDirectoryName(_nodePath)!;
-                foreach (var raw in new[]
+                foreach (var raw in new string?[]
                          {
                              Path.Combine(nodeDir, "..", "bridge"),
+                             Path.Combine(_layout.PluginsDirectory, "backend.pi", "bridge"),
+                             PluginPayloadLocator.FindPayload("backend.pi", _layout.Root) is { } stagedPi
+                                 ? Path.Combine(stagedPi, "bridge")
+                                 : null,
+                             Path.Combine(nodeDir, "..", "..", "ext", "backend.pi", "bridge"),
                              Path.Combine(nodeDir, "..", "..", "ext", "backend-pi", "bridge"),
+                             Path.Combine(AppContext.BaseDirectory, "ext", "backend.pi", "bridge"),
                              Path.Combine(AppContext.BaseDirectory, "ext", "backend-pi", "bridge"),
                              Path.Combine(nodeDir, "..", "..", "extensions", "fufucode-bridge"),
                          })
                 {
+                    if (string.IsNullOrWhiteSpace(raw)) continue;
                     var candidate = Path.GetFullPath(raw);
                     if (File.Exists(Path.Combine(candidate, "index.ts")))
                     {
@@ -79,7 +86,6 @@ public sealed partial class PersistentSessionManager
             }
         }
         _requireApprovalBridge = requireApprovalBridge;
-        _layout = layout ?? new AppDataLayout();
         _metadata = new DesktopMetadataStore(_layout);
         _settings = new AppSettingsStore(_layout);
         _credentials = credentialResolver ?? (OperatingSystem.IsWindows() ?
