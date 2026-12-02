@@ -31,8 +31,8 @@ internal static class D1BackendTests
         var scratch = Path.Combine(root, "tmp", "d1-tests", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(scratch);
         Console.WriteLine("EVIDENCE " + scratch);
-        var node = Environment.GetEnvironmentVariable("D1_PI_NODE") ?? Path.Combine(root, "src/Fufucode.Plugins.Pi/runtime/node.exe");
-        var cli = Environment.GetEnvironmentVariable("D1_PI_CLI") ?? Path.Combine(root, "src/Fufucode.Plugins.Pi/runtime/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js");
+        var node = Environment.GetEnvironmentVariable("D1_PI_NODE") ?? Path.Combine(root, "ext/backend-pi/runtime/node.exe");
+        var cli = Environment.GetEnvironmentVariable("D1_PI_CLI") ?? Path.Combine(root, "ext/backend-pi/runtime/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js");
         var omp = Environment.GetEnvironmentVariable("D1_OMP_EXE") ?? Path.Combine(root, "runtime/omp/omp.exe");
         var layout = new AppDataLayout(Path.Combine(scratch, "data"));
         var metadata = new DesktopMetadataStore(layout);
@@ -51,7 +51,7 @@ internal static class D1BackendTests
         await using var server = new ModelServer();
         Environment.SetEnvironmentVariable("D1_FIXTURE_KEY", "local-fixture-only");
         var manager = new PersistentSessionManager(node, cli, layout,
-            approvalBridgePath: Path.Combine(root, "extensions/fufucode-bridge"),
+            approvalBridgePath: Path.Combine(root, "ext/backend-pi/bridge"),
             credentialResolver: new EnvironmentCredentialResolver(), ompExecutablePath: omp);
         manager.Settings.Update(_ => new AppSettings(SelectedModel: "d1/d1-fixture",
             Endpoint: new CompatibleEndpoint("d1", server.BaseUrl, "d1-fixture", "D1_FIXTURE_KEY")));
@@ -115,7 +115,7 @@ internal static class D1BackendTests
             if (backend == BackendId.Pi) engineArgs.Add(cli);
             engineArgs.AddRange(["--mode", "rpc", "--model", "d1/d1-fixture", "--no-extensions", "--no-skills",
                 backend == BackendId.Pi ? "--session" : "--resume", file,
-                "-e", Path.Combine(root, "extensions/fufucode-bridge/index.ts"),
+                "-e", Path.Combine(root, "ext/backend-pi/bridge/index.ts"),
                 "-e", Path.Combine(root, "tests/fixtures/d1-crash-extension.ts")]);
             if (backend == BackendId.Omp) engineArgs.AddRange(["--no-title", "--no-rules", "--no-lsp"]);
             using (var lease = SessionLease.Acquire(Path.GetDirectoryName(file)!, savedId))

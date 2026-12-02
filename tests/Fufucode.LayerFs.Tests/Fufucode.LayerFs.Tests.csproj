@@ -4,6 +4,6 @@
     <Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../../src/Fufucode.Plugins.LayerFs/LayerFsClient.cs" Link="LayerFsClient.cs" />
+    <Compile Include="../../ext/layerfs/Core/LayerFsClient.cs" Link="LayerFsClient.cs" />
   </ItemGroup>
 </Project>

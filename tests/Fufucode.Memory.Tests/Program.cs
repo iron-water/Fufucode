@@ -73,9 +73,9 @@ try
     new MemoryNotebook(appRoot).Add("记忆插件测试条目", day);
     var package = new MemoryPluginPackage();
     var context = new PluginPackageContext(MemoryNotebook.PluginId, Path.Combine(layout.PluginsDirectory, MemoryNotebook.PluginId), null, null, appRoot);
-    await package.InitializeAsync(context);
     var registry = new PluginToolRegistry(new PluginCapabilityGateway(store));
-    registry.Register(package.CreateToolHandler(context)!);
+    var scope = PluginScope.CreateStandalone(context, registry);
+    await package.ActivateAsync(scope);
 
     Check(PluginSystemPromptComposer.Compose(store) is not { } p0 || !p0.Contains("记忆插件测试条目"), "未安装时不注入记忆");
     Check(!registry.ActiveRegistrations.Any(r => r.Name == "memory_save"), "未安装时不提供记忆工具");
@@ -94,7 +94,7 @@ try
     Check(!blocked.Success && blocked.Content.Contains("停用"), "停用后工具调用给出真实原因");
 
     store.SetEnabled(MemoryNotebook.PluginId, true);
-    await package.ShutdownAsync();
+    await scope.DisposeAsync();
     Check(PluginSystemPromptComposer.Compose(store)?.Contains("记忆插件测试条目") != true, "插件关闭后撤回注入");
     Check(File.Exists(new MemoryNotebook(appRoot).FilePath), "插件关闭不删除记忆文件");
 }

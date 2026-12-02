@@ -9,7 +9,7 @@ namespace Fufucode.App.Integration;
 /// <summary>
 /// 启动期把默认安装的插件从分发载荷部署到 `<c>&lt;dataRoot&gt;/plugins/&lt;id&gt;/</c>`。
 /// `PluginStateStore` 只按磁盘载荷判断“已安装”，没有载荷的默认安装项会被当成未安装，
-/// 因此每次启动都做一次幂等同步：已存在则跳过，不存在则从 `plugins-dist` 复制。
+/// 因此每次启动都做一次幂等同步：已存在则跳过，不存在则从统一 `ext/` 载荷复制。
 /// </summary>
 public static class PluginBootstrapper
 {
@@ -34,12 +34,12 @@ public static class PluginBootstrapper
 
                 var target = Path.Combine(layout.PluginsDirectory, id);
                 var manifest = Path.Combine(target, "manifest.json");
-                var source = ResolveSource(id);
+                var source = ResolveSource(id, layout.Root);
                 if (source is null)
                 {
                     // 已有安装但当前分发载荷缺失：保留现有版本，不把用户插件删掉。
                     if (File.Exists(manifest)) { results.Add((id, true, null)); continue; }
-                    results.Add((id, false, "分发载荷缺失：未找到 plugins-dist/" + id + " 或开发构建输出"));
+                    results.Add((id, false, "分发载荷缺失：未找到 ext/" + id + " 或开发构建输出"));
                     continue;
                 }
 
@@ -47,6 +47,9 @@ public static class PluginBootstrapper
                 // 升级后的新 DLL 永远进不到已有数据根，用户一直看到旧页面。
                 Directory.CreateDirectory(target);
                 SyncPayload(source, target);
+                var companion = ResolveDevAdapterSource(id, source);
+                if (companion is not null)
+                    SyncPayload(companion, target);
                 results.Add((id, File.Exists(manifest), File.Exists(manifest) ? null : "复制后 manifest 缺失"));
             }
             catch (IOException error)
@@ -61,29 +64,39 @@ public static class PluginBootstrapper
         return results;
     }
 
-    /// <summary>默认插件的开发/打包载荷目录；生产优先程序目录，开发再回溯仓库 out 与项目输出。</summary>
-    private static string? ResolveSource(string pluginId)
+    /// <summary>默认插件的开发/打包载荷目录；生产优先统一 ext 定位器，开发再回溯项目输出。</summary>
+    private static string? ResolveSource(string pluginId, string dataRoot)
     {
-        var direct = Path.Combine(AppContext.BaseDirectory, "plugins-dist", pluginId);
-        if (Directory.Exists(direct)) return direct;
+        var located = PluginPayloadLocator.FindPayload(pluginId, dataRoot);
+        if (located is not null) return located;
 
-        var project = pluginId switch
+        var slug = pluginId switch
         {
-            "performance.monitor" => "Fufucode.Plugins.PerformanceMonitor",
+            "performance.monitor" => "performance-monitor",
             _ => null,
         };
+        if (slug is null) return null;
         for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory is not null; directory = directory.Parent)
         {
-            var packaged = Path.Combine(directory.FullName, "out", "plugins-dist", pluginId);
-            if (Directory.Exists(packaged)) return packaged;
-            if (project is null) continue;
             foreach (var configuration in new[] { "Debug", "Release" })
             {
-                var built = Path.Combine(directory.FullName, "src", project, "bin", configuration, "net10.0");
+                var built = Path.Combine(directory.FullName, "ext", slug, "Core", "bin", configuration, "net10.0");
                 if (File.Exists(Path.Combine(built, "manifest.json"))) return built;
             }
         }
         return null;
+    }
+
+    private static string? ResolveDevAdapterSource(string pluginId, string coreSource)
+    {
+        if (!string.Equals(pluginId, "performance.monitor", StringComparison.OrdinalIgnoreCase)) return null;
+        var netDir = new DirectoryInfo(coreSource);
+        var configDir = netDir.Parent;
+        var binDir = configDir?.Parent;
+        var projectDir = binDir?.Parent;
+        if (!string.Equals(projectDir?.Name, "Core", StringComparison.OrdinalIgnoreCase)) return null;
+        var avalonia = Path.Combine(projectDir!.Parent!.FullName, "Avalonia", "bin", configDir!.Name, netDir.Name);
+        return Directory.Exists(avalonia) ? avalonia : null;
     }
 
     /// <summary>把分发载荷同步到插件目录；内容未变的文件不重写。</summary>

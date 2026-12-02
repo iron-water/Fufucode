@@ -246,11 +246,11 @@ sealed class PartialPackage : IPluginPackage
 {
     public string Id => "workspace.library";
     public string Version => "1.0.0";
-    public IPluginToolHandler? CreateToolHandler(PluginPackageContext context) => null;
-    public PluginContentContribution? CreateContentContribution(PluginPackageContext context) =>
-        new("review-partial", _ => new object());
-    public PluginComposerContribution? CreateComposerContribution(PluginPackageContext context) =>
+    public Task ActivateAsync(IPluginScope scope, CancellationToken cancellationToken = default)
+    {
+        scope.AddContent(new PluginContentContribution("review-partial", _ => new object()));
         throw new InvalidOperationException("fixture composer contribution failed");
+    }
 }
 
 sealed class Package : IPluginPackage
@@ -259,10 +259,10 @@ sealed class Package : IPluginPackage
     public string Version => "1.0.0";
     public bool Fail { get; init; }
     public Action? Started { get; init; }
-    public IPluginToolHandler? CreateToolHandler(PluginPackageContext context) => null;
-    public Task InitializeAsync(PluginPackageContext context, CancellationToken cancellationToken = default)
+    public Task ActivateAsync(IPluginScope scope, CancellationToken cancellationToken = default)
     {
         if (Fail) throw new InvalidOperationException("fixture initialization failed");
-        Started?.Invoke(); return Task.CompletedTask;
+        Started?.Invoke();
+        return Task.CompletedTask;
     }
 }

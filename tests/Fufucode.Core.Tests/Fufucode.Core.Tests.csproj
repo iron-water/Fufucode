@@ -9,14 +9,14 @@
     <ProjectReference Include="../../src/Fufucode.Core/Fufucode.Core.csproj" />
     <ProjectReference Include="../../src/Fufucode.Cli/Fufucode.Cli.csproj" />
     <ProjectReference Include="../../src/Fufucode.App.Abstractions/Fufucode.App.Abstractions.csproj" />
-    <ProjectReference Include="../../src/Fufucode.Plugins.Pi/Fufucode.Plugins.Pi.csproj" />
+    <ProjectReference Include="../../ext/backend-pi/Fufucode.Plugins.Pi.csproj" />
     <!-- 后端会话适配已迁出 Core；测试直接加载插件工厂。 -->
-    <ProjectReference Include="../../src/Fufucode.Plugins.Claude/Fufucode.Plugins.Claude.csproj" />
-    <ProjectReference Include="../../src/Fufucode.Plugins.Codex/Fufucode.Plugins.Codex.csproj" />
-    <ProjectReference Include="../../src/Fufucode.Plugins.Dsh/Fufucode.Plugins.Dsh.csproj" />
+    <ProjectReference Include="../../ext/backend-claude/Fufucode.Plugins.Claude.csproj" />
+    <ProjectReference Include="../../ext/backend-codex/Fufucode.Plugins.Codex.csproj" />
+    <ProjectReference Include="../../ext/backend-dsh/Fufucode.Plugins.Dsh.csproj" />
   </ItemGroup>
   <ItemGroup>
-    <ProjectReference Include="../../src/Fufucode.Plugins.AutoDev/Fufucode.Plugins.AutoDev.csproj" />
+    <ProjectReference Include="../../src/Fufucode.Automation.Legacy.Ui/Fufucode.Plugins.AutoDev.csproj" />
     <Using Include="Fufucode.App.Abstractions.Automation.Harnesses" />
   </ItemGroup>
 </Project>

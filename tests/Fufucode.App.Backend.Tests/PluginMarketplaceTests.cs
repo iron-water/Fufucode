@@ -32,6 +32,7 @@ internal static class PluginMarketplaceTests
 
             var distribution = Path.Combine(root, "distribution", "preview.enhanced");
             Directory.CreateDirectory(distribution);
+            File.WriteAllText(Path.Combine(distribution, "manifest.json"), """{"id":"preview.enhanced","version":"1.0.0"}""");
             checks.Check(PluginPackageManager.IsOffered(enhanced!, root), "数据根有分发载荷时本机专有插件可安装");
         }
         finally

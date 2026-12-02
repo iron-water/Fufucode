@@ -10,11 +10,11 @@
 
   <!--
     宿主不裁剪是硬约束，不是可调参数：插件在构建之后才安装，裁剪器看不到它们，裁掉的框架成员会让插件在运行期失败
-    （实测故障记录在 Fufucode.App.csproj）。App、CLI、FUI 与 Web 四个宿主都在运行期经 PluginPackageManager 加载插件
+    App、CLI 与 FUI 三个宿主都在运行期经 PluginPackageManager 加载插件
     并共用 cli\dotnet 共享运行时，因此均禁止裁剪（PublishTrimmed=true）。
   -->
   <Target Name="RejectTrimmedPluginHost" BeforeTargets="PrepareForPublish"
-          Condition="'$(PublishTrimmed)' == 'true' and ('$(MSBuildProjectName)' == 'Fufucode.App' or '$(MSBuildProjectName)' == 'Fufucode.Cli' or '$(MSBuildProjectName)' == 'Fufucode.Fui' or '$(MSBuildProjectName)' == 'Fufucode.Web')">
+          Condition="'$(PublishTrimmed)' == 'true' and ('$(MSBuildProjectName)' == 'Fufucode.App' or '$(MSBuildProjectName)' == 'Fufucode.Cli' or '$(MSBuildProjectName)' == 'Fufucode.Fui')">
     <Error Text="$(MSBuildProjectName) 加载运行期安装的插件，不能裁剪发布（PublishTrimmed=true）。" />
   </Target>
 </Project>

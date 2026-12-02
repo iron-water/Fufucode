@@ -1,7 +1,7 @@
-<#
+﻿<#
 全量渠道打包脚本：默认零 Pi/Node 载荷。
 
-历史版本会把 runtime/node、runtime/pi（约 149MB node_modules）与 extensions/fufucode-bridge
+历史版本会把 runtime/node、runtime/pi（约 149MB node_modules）与 ext/backend-pi/bridge
 打进安装包。按"FUMO 原生内核（纯 C# 实现）为默认后端、其它后端以插件身份下发"的方向，
 本渠道与 package-native.ps1 等价：只发布 Fufucode.App + Fufucode.Cli。
 
@@ -30,15 +30,10 @@ foreach ($component in @('App', 'Cli')) {
     dotnet publish $project -c Release -r win-x64 --self-contained true "-p:Version=$AppVersion" -o $destination
     if ($LASTEXITCODE -ne 0) { throw "Fufucode.$component publish failed." }
 }
-# 默认随包分发的对话增强插件。
-$interactiveUiDir = Join-Path $packageRoot 'app/plugins/chat.interactive-ui'
-dotnet publish (Join-Path $root 'src/Fufucode.Plugins.InteractiveUI/Fufucode.Plugins.InteractiveUI.csproj') -c Release -r win-x64 --self-contained false -o $interactiveUiDir
-if ($LASTEXITCODE -ne 0) { throw 'Interactive UI plugin publish failed.' }
-Get-ChildItem -LiteralPath $interactiveUiDir -Filter 'Fufucode.*.dll' |
-    Where-Object { $_.Name -ne 'Fufucode.Plugins.InteractiveUI.dll' } |
-    Remove-Item -Force
-Get-ChildItem -LiteralPath $interactiveUiDir -Filter 'Avalonia*.dll' -ErrorAction SilentlyContinue | Remove-Item -Force
-if (Test-Path (Join-Path $interactiveUiDir 'runtimes')) { Remove-Item -LiteralPath (Join-Path $interactiveUiDir 'runtimes') -Recurse -Force }
+# 默认随包分发的对话增强插件与性能监控插件统一由 stage-plugins.ps1 提取。
+& (Join-Path $PSScriptRoot 'stage-plugins.ps1') -AppStageDir (Join-Path $packageRoot 'app') -BundledOnly `
+    -Configuration Release -RuntimeIdentifier win-x64 -AppVersion $AppVersion -StripAllPdbs -DisableSourceLink:$false
+if ($LASTEXITCODE -ne 0) { throw 'Bundled plugin staging failed.' }
 
 # Keep the original apphost for root launchers, and expose a native PATH entry
 # so Ctrl+C reaches the CLI directly instead of cmd's batch-job prompt.
@@ -164,43 +159,11 @@ Get-ChildItem -Directory $packageRoot | ForEach-Object {
 & (Join-Path $PSScriptRoot 'build-installer-version.ps1') -AppVersion $AppVersion -OutName "Fufucode-$AppVersion-setup"
 if ($LASTEXITCODE -ne 0) { throw 'Installer build failed.' }
 
-# --- 8. 独立发布可选后端插件（与 native 渠道同构：Pi 后端按需安装） ---
-$distRoot = Join-Path $root 'out\plugins-dist'
-$backendPlugins = @(
-    @{ Id = 'backend.pi'; Project = 'src/Fufucode.Plugins.Pi/Fufucode.Plugins.Pi.csproj' },
-    @{ Id = 'backend.omp'; Project = 'src/Fufucode.Plugins.Omp/Fufucode.Plugins.Omp.csproj' },
-    @{ Id = 'backend.claude'; Project = 'src/Fufucode.Plugins.Claude/Fufucode.Plugins.Claude.csproj' },
-    @{ Id = 'backend.codex'; Project = 'src/Fufucode.Plugins.Codex/Fufucode.Plugins.Codex.csproj' },
-    @{ Id = 'backend.dsh'; Project = 'src/Fufucode.Plugins.Dsh/Fufucode.Plugins.Dsh.csproj' },
-    # 工作区页面插件：终端已按 2026-10-18 用户指令拆为可选插件。
-    @{ Id = 'workspace.terminal'; Project = 'src/Fufucode.Plugins.Terminal/Fufucode.Plugins.Terminal.csproj' },
-    @{ Id = 'workspace.layerfs'; Project = 'src/Fufucode.Plugins.LayerFs/Fufucode.Plugins.LayerFs.csproj' },
-    # 性能监控插件（2026-10-19）：可选安装。
-    @{ Id = 'performance.monitor'; Project = 'src/Fufucode.Plugins.PerformanceMonitor/Fufucode.Plugins.PerformanceMonitor.csproj' },
-    @{ Id = 'tool.sketch'; Project = 'src/Fufucode.Plugins.Sketch/Fufucode.Plugins.Sketch.csproj' },
-    @{ Id = 'tool.memory'; Project = 'src/Fufucode.Plugins.Memory/Fufucode.Plugins.Memory.csproj' },
-    # 语音朗读（2026-10-23）：可选服务插件，默认不安装；未安装时朗读入口整条不出现。
-    @{ Id = 'service.speech-synthesis'; Project = 'src/Fufucode.Plugins.Speech/Fufucode.Plugins.Speech.csproj' }
-)
-foreach ($p in $backendPlugins) {
-    $proj = Join-Path $root $p.Project
-    if (-not (Test-Path -LiteralPath $proj)) {
-        Write-Warning "Backend plugin project missing, skipped: $proj"
-        continue
-    }
-    $targetDir = Join-Path $distRoot $p.Id
-    if (Test-Path -LiteralPath $targetDir) { Remove-Item -LiteralPath $targetDir -Recurse -Force }
-    Write-Host "Publishing backend plugin '$($p.Id)'..."
-    dotnet publish $proj -c Release -o $targetDir
-    if ($LASTEXITCODE -ne 0) { throw "Backend plugin $($p.Id) publish failed." }
-    foreach ($pattern in @('Fufucode.Core.*', 'Fufucode.Fumo.*', 'Fufucode.App.*', 'Fufucode.App.Abstractions.*', 'Avalonia.*',
-            'Microsoft.Web.WebView2.*', 'Microsoft.Data.Sqlite.*', 'SQLitePCLRaw.*', 'CommunityToolkit.Mvvm.*')) {
-        Get-ChildItem -Path $targetDir -Filter $pattern | Remove-Item -Force -Recurse
-    }
-    $runtimesDir = Join-Path $targetDir 'runtimes'
-    if (Test-Path -LiteralPath $runtimesDir) { Remove-Item -LiteralPath $runtimesDir -Recurse -Force }
-    $manifestSrc = Join-Path (Split-Path $proj) 'manifest.json'
-    if (Test-Path -LiteralPath $manifestSrc) { Copy-Item -LiteralPath $manifestSrc -Destination $targetDir -Force }
-    Compress-Archive -Path (Join-Path $targetDir '*') -DestinationPath (Join-Path $distRoot "$($p.Id)-1.0.0.zip") -Force
-    Write-Host "  -> $($p.Id)-1.0.0.zip"
-}
+# --- 8. 独立发布可选插件分发包（out/ext，由 plugins-catalog.psd1 统一驱动） ---
+$distRoot = Join-Path $root 'out/ext'
+if (Test-Path -LiteralPath $distRoot) { Remove-Item -LiteralPath $distRoot -Recurse -Force }
+New-Item -ItemType Directory -Force $distRoot | Out-Null
+& (Join-Path $PSScriptRoot 'stage-plugins.ps1') -DistRoot $distRoot -DistOnly `
+    -Configuration Release -RuntimeIdentifier win-x64 -AppVersion $AppVersion `
+    -CreateZips -DisableSourceLink:$false
+if ($LASTEXITCODE -ne 0) { throw 'Plugin dist staging failed.' }

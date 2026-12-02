@@ -27,7 +27,7 @@ internal static class BridgeIntegrationTests
 
     public static async Task RunAsync(string root, string node, string cli)
     {
-        var bridge = Path.Combine(root, "extensions", "fufucode-bridge");
+        var bridge = Path.Combine(root, "ext", "backend-pi", "bridge");
         var scratch = Path.Combine(root, "tmp", "bridge-core", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(scratch);
 

@@ -12,8 +12,8 @@ var fake = Path.Combine(root, "tests/Fufucode.FakePi/bin", config, "net10.0/Fufu
 // The host that runs this test: <dotnet root>/shared/Microsoft.NETCore.App/<version>/ is the runtime directory.
 var dotnet = Path.Combine(Path.GetFullPath(Path.Combine(Path.GetDirectoryName(typeof(object).Assembly.Location)!, "..", "..", "..")),
     OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet");
-var node = Path.Combine(root, "src/Fufucode.Plugins.Pi/runtime/node.exe");
-var cli = Path.Combine(root, "src/Fufucode.Plugins.Pi/runtime/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js");
+var node = Path.Combine(root, "ext/backend-pi/runtime/node.exe");
+var cli = Path.Combine(root, "ext/backend-pi/runtime/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js");
 var isOffline = args.Contains("--offline") || Environment.GetEnvironmentVariable("FUFUCODE_OFFLINE_TEST") == "1";
 if (args.Contains("--d1-only")) { await D1BackendTests.RunAsync(root); return; }
 if (args.Contains("--claude-only")) { await ClaudeBackendIntegrationTests.RunAsync(root); return; }

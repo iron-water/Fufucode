@@ -29,7 +29,7 @@ internal static class CrashReproTests
         Directory.CreateDirectory(scratch);
         var iterations = Math.Clamp(Environment.GetEnvironmentVariable("FUFUCODE_CRASH_REPRO_ITERATIONS") is { } raw &&
             int.TryParse(raw, out var parsed) ? parsed : 4, 1, 50);
-        var bridge = Path.Combine(root, "extensions", "fufucode-bridge");
+        var bridge = Path.Combine(root, "ext", "backend-pi", "bridge");
         var runs = new List<Iteration>();
         var index = 0;
         foreach (var decision in new bool?[] { true, false, null })

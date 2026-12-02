@@ -81,9 +81,12 @@ internal static class WiringIntegrationTests
     {
         public string Id => PluginId;
         public string Version => "1.0.0";
-        public IPluginToolHandler? CreateToolHandler(PluginPackageContext context) => new FakeHandler();
-        public PluginPageContribution? CreatePageContribution(PluginPackageContext context) =>
-            new(PageId, "接线测试页", "Globe", "test.module", () => new object());
+        public Task ActivateAsync(IPluginScope scope, CancellationToken cancellationToken = default)
+        {
+            scope.AddTools(new FakeHandler());
+            scope.AddPage(new PluginPageContribution(PageId, "接线测试页", "Globe", "test.module", () => new object()));
+            return Task.CompletedTask;
+        }
     }
 
     private sealed class FakeHandler : IPluginToolHandler

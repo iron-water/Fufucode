@@ -10,14 +10,14 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/Fufucode.App/Fufucode.App.csproj" />
-    <ProjectReference Include="../../src/Fufucode.Plugins.BrowserUse/Fufucode.Plugins.BrowserUse.csproj" />
-    <ProjectReference Include="../../src/Fufucode.Plugins.ComputerUse/Fufucode.Plugins.ComputerUse.csproj" />
-    <ProjectReference Include="../../src/Fufucode.Plugins.Subagents/Fufucode.Plugins.Subagents.csproj" />
-    <ProjectReference Include="../../src/Fufucode.Plugins.AeroSkin/Fufucode.Plugins.AeroSkin.csproj" />
+    <ProjectReference Include="../../ext/browser-use/Fufucode.Plugins.BrowserUse.csproj" />
+    <ProjectReference Include="../../ext/computer-use/Fufucode.Plugins.ComputerUse.csproj" />
+    <ProjectReference Include="../../ext/subagents/Fufucode.Plugins.Subagents.csproj" />
+    <ProjectReference Include="../../ext/skin-aero/Fufucode.Plugins.AeroSkin.csproj" />
   </ItemGroup>
   <!-- 真实 seep MCP tools/list 录制清单：驱动 23 工具映射与门禁测试，避免硬编码工具名。 -->
   <ItemGroup>
     <None Include="Fixtures\seep-tools-list.json" CopyToOutputDirectory="PreserveNewest" />
-    <None Include="../../src/Fufucode.Plugins.Subagents/manifest.json" Link="Fixtures/subagent-manifest.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../ext/subagents/manifest.json" Link="Fixtures/subagent-manifest.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

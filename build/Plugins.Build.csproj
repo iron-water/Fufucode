@@ -19,31 +19,33 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\src\Fufucode.Plugins.InteractiveUI\Fufucode.Plugins.InteractiveUI.csproj" ReferenceOutputAssembly="false" Private="false" />
-    <ProjectReference Include="..\src\Fufucode.Plugins.PerformanceMonitor\Fufucode.Plugins.PerformanceMonitor.csproj" ReferenceOutputAssembly="false" Private="false" />
-    <ProjectReference Include="..\src\Fufucode.Web\BrowserPlugin\Fufucode.Plugins.Browser.csproj" ReferenceOutputAssembly="false" Private="false" />
-    <ProjectReference Include="..\src\Fufucode.Plugins.BrowserUse\Fufucode.Plugins.BrowserUse.csproj" ReferenceOutputAssembly="false" Private="false" />
-    <ProjectReference Include="..\src\Fufucode.Plugins.ComputerUse\Fufucode.Plugins.ComputerUse.csproj" ReferenceOutputAssembly="false" Private="false" />
-    <ProjectReference Include="..\src\Fufucode.Plugins.Terminal\Fufucode.Plugins.Terminal.csproj" ReferenceOutputAssembly="false" Private="false" />
-    <ProjectReference Include="..\src\Fufucode.Plugins.Subagents\Fufucode.Plugins.Subagents.csproj" ReferenceOutputAssembly="false" Private="false" />
-    <ProjectReference Include="..\src\Fufucode.Plugins.CronSchedules\Fufucode.Plugins.CronSchedules.csproj" ReferenceOutputAssembly="false" Private="false" />
-    <ProjectReference Include="..\src\Fufucode.Plugins.AeroSkin\Fufucode.Plugins.AeroSkin.csproj" ReferenceOutputAssembly="false" Private="false" />
-    <ProjectReference Include="..\src\Fufucode.Plugins.SkinMetro\Fufucode.Plugins.SkinMetro.csproj" ReferenceOutputAssembly="false" Private="false" />
-    <ProjectReference Include="..\src\Fufucode.Plugins.SkinMaterial3\Fufucode.Plugins.SkinMaterial3.csproj" ReferenceOutputAssembly="false" Private="false" />
-    <ProjectReference Include="..\src\Fufucode.Plugins.SkinLuna\Fufucode.Plugins.SkinLuna.csproj" ReferenceOutputAssembly="false" Private="false" />
-    <ProjectReference Include="..\src\Fufucode.Plugins.SkinLiquidGlass\Fufucode.Plugins.SkinLiquidGlass.csproj" ReferenceOutputAssembly="false" Private="false" />
-    <ProjectReference Include="..\src\Fufucode.Plugins.Library\Fufucode.Plugins.Library.csproj" ReferenceOutputAssembly="false" Private="false" />
-    <ProjectReference Include="..\src\Fufucode.Plugins.LocalReview\Fufucode.Plugins.LocalReview.csproj" ReferenceOutputAssembly="false" Private="false" />
-    <ProjectReference Include="..\src\Fufucode.Plugins.LayerFs\Fufucode.Plugins.LayerFs.csproj" ReferenceOutputAssembly="false" Private="false" />
-    <ProjectReference Include="..\src\Fufucode.Plugins.Nvx\Fufucode.Plugins.Nvx.csproj" ReferenceOutputAssembly="false" Private="false" />
-    <ProjectReference Include="..\src\Fufucode.Plugins.Sketch\Fufucode.Plugins.Sketch.csproj" ReferenceOutputAssembly="false" Private="false" />
-    <ProjectReference Include="..\src\Fufucode.Plugins.Memory\Fufucode.Plugins.Memory.csproj" ReferenceOutputAssembly="false" Private="false" />
-    <ProjectReference Include="..\src\Fufucode.Plugins.Speech\Fufucode.Plugins.Speech.csproj" ReferenceOutputAssembly="false" Private="false" />
-    <ProjectReference Include="..\src\Fufucode.Plugins.Pi\Fufucode.Plugins.Pi.csproj" ReferenceOutputAssembly="false" Private="false" />
-    <ProjectReference Include="..\src\Fufucode.Plugins.Omp\Fufucode.Plugins.Omp.csproj" ReferenceOutputAssembly="false" Private="false" />
-    <ProjectReference Include="..\src\Fufucode.Plugins.Claude\Fufucode.Plugins.Claude.csproj" ReferenceOutputAssembly="false" Private="false" />
-    <ProjectReference Include="..\src\Fufucode.Plugins.Codex\Fufucode.Plugins.Codex.csproj" ReferenceOutputAssembly="false" Private="false" />
-    <ProjectReference Include="..\src\Fufucode.Plugins.Dsh\Fufucode.Plugins.Dsh.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <ProjectReference Include="..\ext\interactive-ui\Fufucode.Plugins.InteractiveUI.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <ProjectReference Include="..\ext\performance-monitor\Core\Fufucode.Plugins.PerformanceMonitor.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <ProjectReference Include="..\ext\performance-monitor\Avalonia\Fufucode.Plugins.PerformanceMonitor.Avalonia.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <ProjectReference Include="..\ext\browser\Fufucode.Plugins.Browser.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <ProjectReference Include="..\ext\browser-use\Fufucode.Plugins.BrowserUse.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <ProjectReference Include="..\ext\computer-use\Fufucode.Plugins.ComputerUse.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <ProjectReference Include="..\ext\terminal\Fufucode.Plugins.Terminal.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <ProjectReference Include="..\ext\subagents\Fufucode.Plugins.Subagents.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <ProjectReference Include="..\ext\cron\Fufucode.Plugins.CronSchedules.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <ProjectReference Include="..\ext\skin-aero\Fufucode.Plugins.AeroSkin.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <ProjectReference Include="..\ext\skin-metro\Fufucode.Plugins.SkinMetro.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <ProjectReference Include="..\ext\skin-material3\Fufucode.Plugins.SkinMaterial3.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <ProjectReference Include="..\ext\skin-luna\Fufucode.Plugins.SkinLuna.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <ProjectReference Include="..\ext\skin-liquid-glass\Fufucode.Plugins.SkinLiquidGlass.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <ProjectReference Include="..\ext\library\Fufucode.Plugins.Library.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <ProjectReference Include="..\ext\local-review\Fufucode.Plugins.LocalReview.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <ProjectReference Include="..\ext\layerfs\Core\Fufucode.Plugins.LayerFs.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <ProjectReference Include="..\ext\layerfs\Avalonia\Fufucode.Plugins.LayerFs.Avalonia.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <ProjectReference Include="..\ext\sandbox-nvx\Fufucode.Plugins.Nvx.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <ProjectReference Include="..\ext\sketch\Fufucode.Plugins.Sketch.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <ProjectReference Include="..\ext\memory\Fufucode.Plugins.Memory.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <ProjectReference Include="..\ext\speech\Fufucode.Plugins.Speech.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <ProjectReference Include="..\ext\backend-pi\Fufucode.Plugins.Pi.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <ProjectReference Include="..\ext\backend-omp\Fufucode.Plugins.Omp.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <ProjectReference Include="..\ext\backend-claude\Fufucode.Plugins.Claude.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <ProjectReference Include="..\ext\backend-codex\Fufucode.Plugins.Codex.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <ProjectReference Include="..\ext\backend-dsh\Fufucode.Plugins.Dsh.csproj" ReferenceOutputAssembly="false" Private="false" />
   </ItemGroup>
 
   <Target Name="WritePluginOutputMap" AfterTargets="Build" Condition="'$(PluginOutputMapFile)' != ''">

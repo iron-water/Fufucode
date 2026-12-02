@@ -137,7 +137,8 @@ internal static class Case18SubagentEvidenceTests
         var policy = new SecurityPolicyStore(policyRoot);
         var security = new SecurityToolDispatcher(builtin, new SecurityPolicyEvaluator(policy, root), new SecurityAuditStore(policyRoot));
         var plugin = new SubagentPluginPackage();
-        await plugin.InitializeAsync(new PluginPackageContext(plugin.Id, root, null));
+        var scope = PluginScope.CreateStandalone(new PluginPackageContext(plugin.Id, root, null));
+        await plugin.ActivateAsync(scope);
         try
         {
             var runtime = NativeSubagentRegistry.Factory!.Create(model, security, "test", root, []);
@@ -153,11 +154,11 @@ internal static class Case18SubagentEvidenceTests
             var blocked = await Call(parent, new { prompt = "blocked content" });
             var blockedPage = await Call(parent, new { action = "read_evidence", jobId = JobId(blocked), offset = 4100 });
             checks.Check(!blockedPage.Success && !blockedPage.Content.Contains("blocked-tail"), "a slice cannot bypass an injection block elsewhere in the section");
-            await plugin.ShutdownAsync();
+            await scope.DisposeAsync();
             checks.Check(!(await Call(parent, new { action = "read_evidence", jobId = id })).Success,
                 "an old session wrapper cannot read evidence after plugin revocation");
         }
-        finally { await plugin.ShutdownAsync(); }
+        finally { await scope.DisposeAsync(); }
     }
     private static PureToolCall Tool(string name, object args) => new(Guid.NewGuid().ToString("N"), name, JsonSerializer.Serialize(args));
     internal static Task<PureToolResult> Call(IPureToolDispatcher parent, object args, CancellationToken ct = default) =>

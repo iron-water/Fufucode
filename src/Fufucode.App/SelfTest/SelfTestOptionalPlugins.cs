@@ -8,11 +8,11 @@ namespace Fufucode.App.SelfTest;
 /// <summary>自测专用：把可选页面插件从开发输出装进隔离数据根；生产启动不安装。</summary>
 internal static class SelfTestOptionalPlugins
 {
-    private static readonly (string Id, string Dll, string Project)[] Plugins =
+    private static readonly (string Id, string Dll, string Slug)[] Plugins =
     [
-        ("workspace.browser", "Fufucode.Plugins.Browser.dll", Path.Combine("Fufucode.Web", "BrowserPlugin")),
-        ("workspace.library", "Fufucode.Plugins.Library.dll", "Fufucode.Plugins.Library"),
-        ("workspace.local-review", "Fufucode.Plugins.LocalReview.dll", "Fufucode.Plugins.LocalReview"),
+        ("workspace.browser", "Fufucode.Plugins.Browser.dll", "browser"),
+        ("workspace.library", "Fufucode.Plugins.Library.dll", "library"),
+        ("workspace.local-review", "Fufucode.Plugins.LocalReview.dll", "local-review"),
     ];
 
     public static void EnsureInstalled(string dataRoot)
@@ -22,7 +22,7 @@ internal static class SelfTestOptionalPlugins
             var target = Path.Combine(dataRoot, "plugins", plugin.Id);
             if (File.Exists(Path.Combine(target, "manifest.json")) &&
                 File.Exists(Path.Combine(target, plugin.Dll))) continue;
-            var dll = LocatePayload(plugin.Id, plugin.Project, plugin.Dll);
+            var dll = LocatePayload(dataRoot, plugin.Id, plugin.Slug, plugin.Dll);
             if (dll is null) continue;
             Directory.CreateDirectory(target);
             File.Copy(dll, Path.Combine(target, plugin.Dll), true);
@@ -34,18 +34,20 @@ internal static class SelfTestOptionalPlugins
         }
     }
 
-    private static string? LocatePayload(string id, string project, string dllName)
+    private static string? LocatePayload(string dataRoot, string id, string slug, string dllName)
     {
         // A published app must exercise its own plugin, not a nearby developer checkout.
-        var packaged = Path.Combine(AppContext.BaseDirectory, "plugins-dist", id, dllName);
-        if (File.Exists(packaged)) return packaged;
+        var located = PluginPayloadLocator.FindPayload(id, dataRoot);
+        if (located is not null)
+        {
+            var packaged = Path.Combine(located, dllName);
+            if (File.Exists(packaged)) return packaged;
+        }
         var directory = new DirectoryInfo(AppContext.BaseDirectory);
         while (directory is not null)
         {
-            var dev = Path.Combine(directory.FullName, "src", project, "bin", "Debug", "net10.0", dllName);
+            var dev = Path.Combine(directory.FullName, "ext", slug, "bin", "Debug", "net10.0", dllName);
             if (File.Exists(dev)) return dev;
-            var dist = Path.Combine(directory.FullName, "out", "plugins-dist", id, dllName);
-            if (File.Exists(dist)) return dist;
             directory = directory.Parent;
         }
         return null;

@@ -631,45 +631,76 @@ internal static partial class Program
         Check(bounded.Snapshot().Lines.Length <= 8, "terminal-scrollback-limit-configurable");
     }
 
-    // ---------- 6. 插件页面契约：插件包 → 宿主页面 → 项目级状态 ----------
+    // ---------- 6. 插件页面契约：视图适配器 → 宿主页面 → 项目级状态 ----------
     private static void RunPluginPageChecks()
     {
-        var package = new Fufucode.Plugins.Terminal.TerminalPluginPackage();
-        Check(package.Id == "workspace.terminal" && package.Version == Fufucode.Core.Plugins.PluginMarketplaceCatalog.Find(package.Id)?.Version,
-            "terminal-plugin-identity-and-catalog-version");
-        var contribution = package.CreatePageContribution(
+        var adapter = new Fufucode.Plugins.Terminal.TerminalAvaloniaAdapter();
+        Check(adapter.PluginId == "workspace.terminal" && adapter.HostAdapter == "avalonia",
+            "terminal-adapter-identity");
+        var standaloneScope = Fufucode.Core.Plugins.PluginScope.CreateStandalone(
             new Fufucode.Core.Plugins.PluginPackageContext("workspace.terminal", Environment.CurrentDirectory, null));
-        Check(contribution is { PageId: "terminal", Title: "终端", IconKey: "Terminal" }, "terminal-plugin-page-contribution");
+        adapter.AttachAsync(standaloneScope).GetAwaiter().GetResult();
+        Check(standaloneScope.HasPageContribution, "terminal-adapter-contributes-page");
+        standaloneScope.DisposeAsync().AsTask().GetAwaiter().GetResult();
 
-        using var page = (Fufucode.Plugins.Terminal.TerminalDockPage)contribution!.CreateView();
-        page.SetProject(Environment.CurrentDirectory, useMock: true);
-        Check(!page.HasTabs && page.CommandInput is not null, "terminal-page-starts-empty-with-command-input");
-        page.CreateTerminal();
-        Check(page.HasTabs && page.IsVisible && page.HasRunningTab, "terminal-page-creates-running-tab");
-        var stateEvents = 0;
-        page.StateChanged += (_, _) => stateEvents++;
-        page.Hide();
-        Check(!page.IsVisible && stateEvents > 0, "terminal-page-state-changes-reach-host");
-        page.Show();
-        Check(page.IsVisible, "terminal-page-show-restores-visibility");
-        page.Dispose();
+        // Direct TerminalDockPage contract checks in default load context.
+        using (var directPage = new Fufucode.Plugins.Terminal.TerminalDockPage(Environment.CurrentDirectory))
+        {
+            directPage.SetProject(Environment.CurrentDirectory, useMock: true);
+            Check(!directPage.HasTabs && directPage.CommandInput is not null, "terminal-page-starts-empty-with-command-input");
+            directPage.CreateTerminal();
+            Check(directPage.HasTabs && directPage.IsVisible && directPage.HasRunningTab, "terminal-page-creates-running-tab");
+            var stateEvents = 0;
+            directPage.StateChanged += (_, _) => stateEvents++;
+            directPage.Hide();
+            Check(!directPage.IsVisible && stateEvents > 0, "terminal-page-state-changes-reach-host");
+            directPage.Show();
+            Check(directPage.IsVisible, "terminal-page-show-restores-visibility");
+        }
 
-        // Full host path: marketplace install -> page contribution -> workbench page registration.
+        // Full host path: marketplace install -> adapter load -> page contribution -> workbench page registration.
         var root = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "fufucode-terminal-plugin-" + Guid.NewGuid().ToString("N"));
         try
         {
+            var payloadSource = System.IO.Path.Combine(root, "payload");
+            System.IO.Directory.CreateDirectory(payloadSource);
+            var pluginSource = System.IO.Path.GetDirectoryName(typeof(Fufucode.Plugins.Terminal.TerminalAvaloniaAdapter).Assembly.Location)!;
+            System.IO.File.Copy(
+                System.IO.Path.Combine(pluginSource, "Fufucode.Plugins.Terminal.dll"),
+                System.IO.Path.Combine(payloadSource, "Fufucode.Plugins.Terminal.dll"),
+                overwrite: true);
+            var manifestPath = System.IO.Path.Combine(pluginSource, "manifest.json");
+            if (System.IO.File.Exists(manifestPath))
+                System.IO.File.Copy(manifestPath, System.IO.Path.Combine(payloadSource, "manifest.json"), overwrite: true);
+            else
+                System.IO.File.WriteAllText(
+                    System.IO.Path.Combine(payloadSource, "manifest.json"),
+                    """{"id":"workspace.terminal","version":"2.0.1","adapters":{"avalonia":"Fufucode.Plugins.Terminal.dll"}}""");
+
             var layout = new Fufucode.Core.AppDataLayout(root);
             var store = new Fufucode.Core.Plugins.PluginStateStore(layout);
-            Fufucode.Core.Plugins.PluginPackageManager.RegisterPackageFactory(
-                "workspace.terminal", () => new Fufucode.Plugins.Terminal.TerminalPluginPackage());
             var manager = new Fufucode.Core.Plugins.PluginPackageManager(
                 layout, new Fufucode.Core.Plugins.PluginToolRegistry(new Fufucode.Core.Plugins.PluginCapabilityGateway(store)), store);
-            manager.InstallPackage("workspace.terminal");
+            manager.InstallPackage("workspace.terminal", payloadSource);
+
+            var contribution = manager.PageContribution("workspace.terminal");
+            Check(contribution is { PageId: "terminal", Title: "终端", IconKey: "Terminal" }, "terminal-plugin-page-contribution");
+            Check(Fufucode.Core.Plugins.PluginMarketplaceCatalog.Find("workspace.terminal")?.Version is not null, "terminal-plugin-catalog-present");
+
+            using var page = (Fufucode.App.Features.Plugins.IPluginWorkspacePage)contribution!.CreateView();
+            page.SetProject(Environment.CurrentDirectory, useMock: true);
+            page.Show();
+            Check(page.IsVisible, "terminal-isolated-page-show-works");
+            page.Hide();
+            Check(!page.IsVisible, "terminal-isolated-page-hide-works");
+            page.Dispose();
+
             using var registry = new Fufucode.App.Views.WorkbenchPageRegistry();
             using var host = new Fufucode.App.Features.Plugins.PluginWorkspacePageHost(root, registry, () => true, manager);
             host.Start(Environment.CurrentDirectory);
             Check(host.TryGet("terminal", out var hosted) && hosted.HasTabs == false, "terminal-plugin-host-registers-page");
             Check(registry.ContainsKey("terminal"), "terminal-plugin-page-is-in-workbench-registry");
+            manager.DisposeAsync().AsTask().GetAwaiter().GetResult();
         }
         finally
         {
@@ -728,9 +759,18 @@ internal static partial class Program
             }
             else
             {
-                var pluginSource = System.IO.Path.GetDirectoryName(typeof(Fufucode.Plugins.Terminal.TerminalPluginPackage).Assembly.Location)!;
-                foreach (var file in new[] { "Fufucode.Plugins.Terminal.dll", "manifest.json" })
-                    System.IO.File.Copy(System.IO.Path.Combine(pluginSource, file), System.IO.Path.Combine(target, file), true);
+                var pluginSource = System.IO.Path.GetDirectoryName(typeof(Fufucode.Plugins.Terminal.TerminalAvaloniaAdapter).Assembly.Location)!;
+                System.IO.File.Copy(
+                    System.IO.Path.Combine(pluginSource, "Fufucode.Plugins.Terminal.dll"),
+                    System.IO.Path.Combine(target, "Fufucode.Plugins.Terminal.dll"),
+                    true);
+                var manifestFile = System.IO.Path.Combine(pluginSource, "manifest.json");
+                if (System.IO.File.Exists(manifestFile))
+                    System.IO.File.Copy(manifestFile, System.IO.Path.Combine(target, "manifest.json"), true);
+                else
+                    System.IO.File.WriteAllText(
+                        System.IO.Path.Combine(target, "manifest.json"),
+                        """{"id":"workspace.terminal","version":"2.0.1","adapters":{"avalonia":"Fufucode.Plugins.Terminal.dll"}}""");
             }
             var layout = new Fufucode.Core.AppDataLayout(root);
             new Fufucode.Core.Plugins.PluginStateStore(layout).Install("workspace.terminal");

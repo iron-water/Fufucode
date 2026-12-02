@@ -65,10 +65,7 @@ Write-Host "Publishing Fufucode.App $RuntimeIdentifier (shared-runtime, decouple
 dotnet publish (Join-Path $root 'src/Fufucode.App/Fufucode.App.csproj') -c Release -r $RuntimeIdentifier --self-contained false "-p:Version=$AppVersion" -o $appDir
 if ($LASTEXITCODE -ne 0) { throw 'Fufucode.App publish failed.' }
 
-& (Join-Path $PSScriptRoot 'publish-web.ps1') -PackageRoot $packageRoot -RuntimeIdentifier $RuntimeIdentifier `
-    -AppVersion $AppVersion -FrameworkDependent:$FrameworkDependent
-
-# 默认随包分发的对话增强插件（plugins/chat.interactive-ui）与性能监控插件（plugins-dist/performance.monitor）
+# 默认随包分发的对话增强插件（ext/chat.interactive-ui）与性能监控插件（ext/performance.monitor）
 # 统一经 stage-plugins.ps1 从 plugins-catalog.psd1 编译与裁剪。
 & (Join-Path $PSScriptRoot 'stage-plugins.ps1') -AppStageDir $appDir -BundledOnly `
     -Configuration Release -RuntimeIdentifier $RuntimeIdentifier -AppVersion $AppVersion -DisableSourceLink:$false
@@ -211,10 +208,9 @@ foreach ($name in $forbidden) {
 
 # 验证：默认核心 App 包中严禁静态包含未安装插件的实现程序集（真实物理剥离）。
 # performance.monitor 与 chat.interactive-ui 是唯一两个默认随包插件，不在此列：
-# 它们在 app/plugins-dist 与 app/plugins 下作为独立载荷存在，不是 App 的静态依赖。
+# 它们在 app/ext 下作为独立载荷存在，不是 App 的静态依赖。
 $forbiddenPluginDlls = @(
-    # 后端插件：宿主不再静态依赖，插件载荷由 plugins-dist 下发。
-    'Fufucode.Plugins.Pi.dll',
+    # 后端插件：宿主不再静态依赖，插件载荷由 ext 下发。
     'Fufucode.Plugins.Pi.dll',
     # 可选功能插件。
     'Fufucode.Plugins.BrowserUse.dll',
@@ -230,6 +226,7 @@ $forbiddenPluginDlls = @(
     'Fufucode.Plugins.AutoDev.dll',
     'Fufucode.Plugins.Terminal.dll',
     'Fufucode.Plugins.LayerFs.dll',
+    'Fufucode.Plugins.LayerFs.Avalonia.dll',
     'Fufucode.Plugins.Nvx.dll',
     'Fufucode.Plugins.Browser.dll',
     'Fufucode.Plugins.Library.dll',
@@ -241,8 +238,8 @@ foreach ($dll in $forbiddenPluginDlls) {
     }
 }
 # 默认插件必须有真实载荷，否则"默认安装"是假的。
-foreach ($required in @('app/plugins/chat.interactive-ui/manifest.json',
-        'app/plugins-dist/performance.monitor/manifest.json')) {
+foreach ($required in @('app/ext/chat.interactive-ui/manifest.json',
+        'app/ext/performance.monitor/manifest.json')) {
     if (-not (Test-Path -LiteralPath (Join-Path $packageRoot $required))) {
         throw "Package is missing the bundled plugin payload '$required'."
     }
@@ -407,8 +404,8 @@ if ($RuntimeIdentifier -like 'win-*') {
     Write-Host "Skipping Inno Setup installer for $RuntimeIdentifier (zip only)."
 }
 
-# --- 7. 独立发布可选插件分发包（plugins-dist，由 plugins-catalog.psd1 统一驱动） ---
-$distRoot = Join-Path $root 'out/plugins-dist'
+# --- 7. 独立发布可选插件分发包（out/ext，由 plugins-catalog.psd1 统一驱动） ---
+$distRoot = Join-Path $root 'out/ext'
 if (Test-Path -LiteralPath $distRoot) { Remove-Item -LiteralPath $distRoot -Recurse -Force }
 New-Item -ItemType Directory -Force $distRoot | Out-Null
 $sharedDistPool = Join-Path $distRoot '.shared-packages'

@@ -50,9 +50,10 @@ namespace Fufucode
             string entryDll,
             string[] keepNames,
             string[] hostPrefixes,
-            bool stripAllPdbs)
+            bool stripAllPdbs,
+            bool clearDestination)
         {
-            if (Directory.Exists(destinationDir))
+            if (clearDestination && Directory.Exists(destinationDir))
                 Directory.Delete(destinationDir, true);
             Directory.CreateDirectory(destinationDir);
 
@@ -124,18 +125,49 @@ function Test-MatchesAnyPattern {
 function Copy-LeanPluginPayload {
     param(
         [Parameter(Mandatory = $true)][hashtable]$Entry,
+        [Parameter(Mandatory = $true)][hashtable]$OutputByDll,
         [Parameter(Mandatory = $true)][string]$BuildOutputDir,
         [Parameter(Mandatory = $true)][string]$DestinationDir,
         [bool]$StripAllPdbs
     )
 
     $entryDll = [string]$Entry.Dll
-    $keepArray = @($Entry.Keep | ForEach-Object { [string]$_ })
-    [Fufucode.PluginPayloadCopier]::CopyLean($BuildOutputDir, $DestinationDir, $entryDll, $keepArray, $hostPrefixes, $StripAllPdbs)
+    $extraDlls = @($Entry.ExtraDlls | ForEach-Object { [string]$_ } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    $allKeep = [Collections.Generic.List[string]]::new()
+    foreach ($k in @($Entry.Keep)) {
+        $ks = [string]$k
+        if (![string]::IsNullOrWhiteSpace($ks)) { $allKeep.Add($ks) }
+    }
+    $entryBase = [IO.Path]::GetFileNameWithoutExtension($entryDll)
+    $allKeep.Add($entryDll)
+    $allKeep.Add("$entryBase.pdb")
+    $allKeep.Add("$entryBase.deps.json")
+    foreach ($extraDll in $extraDlls) {
+        $extraBase = [IO.Path]::GetFileNameWithoutExtension($extraDll)
+        $allKeep.Add($extraDll)
+        $allKeep.Add("$extraBase.pdb")
+        $allKeep.Add("$extraBase.deps.json")
+    }
+    $keepArray = $allKeep.ToArray()
+
+    [Fufucode.PluginPayloadCopier]::CopyLean($BuildOutputDir, $DestinationDir, $entryDll, $keepArray, $hostPrefixes, $StripAllPdbs, $true)
+    foreach ($extraDll in $extraDlls) {
+        $extraDir = $OutputByDll[$extraDll]
+        if ([string]::IsNullOrWhiteSpace($extraDir) -or !(Test-Path -LiteralPath $extraDir -PathType Container)) {
+            throw "未找到插件 $($Entry.Id) 的附加程序集编译输出目录（$extraDll）。"
+        }
+        [Fufucode.PluginPayloadCopier]::CopyLean($extraDir, $DestinationDir, $extraDll, $keepArray, $hostPrefixes, $StripAllPdbs, $false)
+    }
+
+    $projDir = Split-Path (Join-Path $root $Entry.Project) -Parent
+    $manifestSrc = Join-Path $projDir 'manifest.json'
+    if (!(Test-Path -LiteralPath $manifestSrc -PathType Leaf)) {
+        $manifestSrc = Join-Path (Split-Path $projDir -Parent) 'manifest.json'
+    }
+    $pluginRootDir = if (Test-Path -LiteralPath $manifestSrc -PathType Leaf) { Split-Path $manifestSrc -Parent } else { $projDir }
 
     $manifestDest = Join-Path $DestinationDir 'manifest.json'
     if (!(Test-Path -LiteralPath $manifestDest -PathType Leaf)) {
-        $manifestSrc = Join-Path (Split-Path (Join-Path $root $Entry.Project) -Parent) 'manifest.json'
         if (Test-Path -LiteralPath $manifestSrc -PathType Leaf) {
             Copy-Item -LiteralPath $manifestSrc -Destination $manifestDest -Force
         } else {
@@ -143,8 +175,31 @@ function Copy-LeanPluginPayload {
         }
     }
 
+    $copySubdirs = if ($Entry.ContainsKey('CopySubdirs')) {
+        @($Entry.CopySubdirs | ForEach-Object { [string]$_ } | Where-Object { ![string]::IsNullOrWhiteSpace($_) })
+    } else {
+        @()
+    }
+    foreach ($subdir in $copySubdirs) {
+        $subdirSrc = Join-Path $pluginRootDir $subdir
+        if (!(Test-Path -LiteralPath $subdirSrc -PathType Container)) {
+            throw "插件 $($Entry.Id) 缺少必需子目录：$subdirSrc"
+        }
+        $subdirDest = Join-Path $DestinationDir $subdir
+        if (Test-Path -LiteralPath $subdirDest) { Remove-Item -LiteralPath $subdirDest -Recurse -Force }
+        Copy-Item -LiteralPath $subdirSrc -Destination $subdirDest -Recurse -Force
+        if (!(Test-Path -LiteralPath $subdirDest -PathType Container)) {
+            throw "插件 $($Entry.Id) 复制后缺少子目录：$subdirDest"
+        }
+    }
+
     if (!(Test-Path -LiteralPath (Join-Path $DestinationDir $entryDll) -PathType Leaf)) {
         throw "插件 $($Entry.Id) 裁剪后缺少入口程序集：$entryDll"
+    }
+    foreach ($extraDll in $extraDlls) {
+        if (!(Test-Path -LiteralPath (Join-Path $DestinationDir $extraDll) -PathType Leaf)) {
+            throw "插件 $($Entry.Id) 裁剪后缺少附加程序集：$extraDll"
+        }
     }
     if (!(Test-Path -LiteralPath $manifestDest -PathType Leaf)) {
         throw "插件 $($Entry.Id) 裁剪后缺少 manifest.json：$manifestDest"
@@ -194,11 +249,11 @@ if ($standardEntries.Count -gt 0) {
             if (![string]::IsNullOrWhiteSpace($AppStageDir)) {
                 $targetDir = Join-Path $AppStageDir $entry.StageSubdir
                 $stripPdbs = $StripAllPdbs -or ($BundledOnly -and $entry.Id -eq 'performance.monitor')
-                Copy-LeanPluginPayload -Entry $entry -BuildOutputDir $buildDir -DestinationDir $targetDir -StripAllPdbs:$stripPdbs
+                Copy-LeanPluginPayload -Entry $entry -OutputByDll $outputByDll -BuildOutputDir $buildDir -DestinationDir $targetDir -StripAllPdbs:$stripPdbs
             }
             if (![string]::IsNullOrWhiteSpace($DistRoot)) {
                 $distTarget = Join-Path $DistRoot $entry.Id
-                Copy-LeanPluginPayload -Entry $entry -BuildOutputDir $buildDir -DestinationDir $distTarget -StripAllPdbs:$StripAllPdbs
+                Copy-LeanPluginPayload -Entry $entry -OutputByDll $outputByDll -BuildOutputDir $buildDir -DestinationDir $distTarget -StripAllPdbs:$StripAllPdbs
                 if ($CreateZips) {
                     $pluginZip = Join-Path $DistRoot "$($entry.Id)-1.0.0.zip"
                     Compress-Archive -Path (Join-Path $distTarget '*') -DestinationPath $pluginZip -Force

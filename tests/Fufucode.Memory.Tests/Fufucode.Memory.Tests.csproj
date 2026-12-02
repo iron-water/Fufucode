@@ -7,6 +7,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/Fufucode.Core/Fufucode.Core.csproj" />
-    <ProjectReference Include="../../src/Fufucode.Plugins.Memory/Fufucode.Plugins.Memory.csproj" />
+    <ProjectReference Include="../../ext/memory/Fufucode.Plugins.Memory.csproj" />
   </ItemGroup>
 </Project>

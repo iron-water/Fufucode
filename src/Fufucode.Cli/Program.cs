@@ -767,7 +767,7 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
           fufucode extensions list | enable <path> | disable <path> [options]
           fufucode diag export [path] [options]
           fufucode runtime status [id] | install <id> --from <zip|url> [--sha256 HEX] | remove <id>
-          fufucode plugins status | install <id> --from <zip|url> [--sha256 HEX] | remove <id>
+          fufucode plugins status | install <id> --from <zip|url> [--sha256 HEX] | remove <id> | enable <id> | disable <id>
           fufucode changes list [--scope workspace|session] [options]
           fufucode changes diff <path> [--context N] [options]
           fufucode usage show [options]

@@ -6,7 +6,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../../src/Fufucode.Plugins.Claude/Fufucode.Plugins.Claude.csproj" />
+    <ProjectReference Include="../../ext/backend-claude/Fufucode.Plugins.Claude.csproj" />
     <ProjectReference Include="../../src/Fufucode.Core/Fufucode.Core.csproj" />
   </ItemGroup>
 </Project>

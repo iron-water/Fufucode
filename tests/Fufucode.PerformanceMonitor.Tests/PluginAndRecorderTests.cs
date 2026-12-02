@@ -184,16 +184,18 @@ internal static class PluginTests
             var package = new PerformanceMonitorPluginPackage();
             Check(package.Id == "performance.monitor" && package.Version == "1.0.0", "package identity");
             var manifestId = System.Text.Json.JsonDocument.Parse(
-                File.ReadAllText(Path.Combine(RepoRoot(), "src/Fufucode.Plugins.PerformanceMonitor/manifest.json")));
+                File.ReadAllText(Path.Combine(RepoRoot(), "ext/performance-monitor/manifest.json")));
             Check(manifestId.RootElement.GetProperty("id").GetString() == package.Id, "manifest id matches package");
             Check(manifestId.RootElement.GetProperty("version").GetString() == package.Version, "manifest version matches package");
 
             var context = new Fufucode.Core.Plugins.PluginPackageContext(package.Id, root, null, null, root);
-            package.InitializeAsync(context).GetAwaiter().GetResult();
+            var scope = Fufucode.Core.Plugins.PluginScope.CreateStandalone(context);
+            package.ActivateAsync(scope).GetAwaiter().GetResult();
             recovery.Attached = PerfTracer.Sink is PerfRecorder;
-            Check(PerfTracer.Enabled, "plugin installs sink on initialize");
-            // 没有宿主桥时不贡献页面，也不抛异常。
-            Check(package.CreatePageContribution(context) is null, "no page without host bridge");
+            Check(PerfTracer.Enabled, "plugin installs sink on activate");
+            // Core 无宿主桥时不贡献页面，也不抛异常。
+            Check(!scope.HasPageContribution, "no page without avalonia adapter");
+            Check(scope.HasSettingsSection && scope.HasDataPanel, "core registers settings section and data panel");
 
             using (PerfTracer.Step("plugin-test-span"))
             {
@@ -204,13 +206,14 @@ internal static class PluginTests
 
             // 模拟第二个管理器激活同一插件：复用接收端，不重复安装。
             var second = new PerformanceMonitorPluginPackage();
-            second.InitializeAsync(context).GetAwaiter().GetResult();
+            var secondScope = Fufucode.Core.Plugins.PluginScope.CreateStandalone(context);
+            second.ActivateAsync(secondScope).GetAwaiter().GetResult();
             Check(ReferenceEquals(PerfTracer.Sink, recorder), "second activation reuses sink");
-            second.ShutdownAsync().GetAwaiter().GetResult();
+            secondScope.DisposeAsync().AsTask().GetAwaiter().GetResult();
             Check(PerfTracer.Enabled, "first instance keeps sink while second stops");
 
-            package.ShutdownAsync().GetAwaiter().GetResult();
-            Check(!PerfTracer.Enabled, "shutdown detaches sink");
+            scope.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            Check(!PerfTracer.Enabled, "dispose detaches sink");
         }
         finally
         {

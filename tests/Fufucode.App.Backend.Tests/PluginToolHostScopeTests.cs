@@ -25,10 +25,13 @@ internal static class PluginToolHostScopeTests
             var layout = new AppDataLayout(root);
             var directory = Path.Combine(layout.PluginsDirectory, UiOnlyPluginId);
             Directory.CreateDirectory(directory);
-            File.WriteAllText(Path.Combine(directory, "manifest.json"), $$"""
-                {"id":"{{UiOnlyPluginId}}","entryAssembly":"Missing.Plugin.dll",
-                 "packageType":"Missing.Plugin.Package","capabilities":["WorkspacePage"]}
-                """);
+            File.WriteAllText(Path.Combine(directory, "manifest.json"),
+                System.Text.Json.JsonSerializer.Serialize(new
+                {
+                    id = UiOnlyPluginId,
+                    version = "1.0.0",
+                    adapters = new { avalonia = "Missing.Plugin.dll" }
+                }));
             File.WriteAllText(Path.Combine(layout.Root, "plugins.json"), $$"""
                 {"version":1,"states":{"{{UiOnlyPluginId}}":{"id":"{{UiOnlyPluginId}}",
                 "isInstalled":true,"isEnabled":true,"lastUpdatedUtc":"2026-12-01T00:00:00Z"} } }

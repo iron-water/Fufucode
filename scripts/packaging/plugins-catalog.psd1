@@ -16,198 +16,211 @@
     Plugins = @(
         @{
             Id = 'chat.interactive-ui'
-            Project = 'src/Fufucode.Plugins.InteractiveUI/Fufucode.Plugins.InteractiveUI.csproj'
+            Project = 'ext/interactive-ui/Fufucode.Plugins.InteractiveUI.csproj'
             Dll = 'Fufucode.Plugins.InteractiveUI.dll'
-            StageSubdir = 'plugins/chat.interactive-ui'
+            StageSubdir = 'ext/chat.interactive-ui'
             BundledInNativeSetup = $true
             AlsoDistZip = $false
             Keep = @()
         }
         @{
             Id = 'performance.monitor'
-            Project = 'src/Fufucode.Plugins.PerformanceMonitor/Fufucode.Plugins.PerformanceMonitor.csproj'
+            Project = 'ext/performance-monitor/Core/Fufucode.Plugins.PerformanceMonitor.csproj'
+            ExtraProjects = @('ext/performance-monitor/Avalonia/Fufucode.Plugins.PerformanceMonitor.Avalonia.csproj')
             Dll = 'Fufucode.Plugins.PerformanceMonitor.dll'
-            StageSubdir = 'plugins-dist/performance.monitor'
+            ExtraDlls = @('Fufucode.Plugins.PerformanceMonitor.Avalonia.dll')
+            StageSubdir = 'ext/performance.monitor'
             BundledInNativeSetup = $true
             AlsoDistZip = $true
-            Keep = @()
+            Keep = @(
+                'Fufucode.Plugins.PerformanceMonitor.Avalonia.dll'
+                'Fufucode.Plugins.PerformanceMonitor.Avalonia.pdb'
+                'Fufucode.Plugins.PerformanceMonitor.Avalonia.deps.json'
+            )
         }
         @{
             Id = 'workspace.browser'
-            Project = 'src/Fufucode.Web/BrowserPlugin/Fufucode.Plugins.Browser.csproj'
+            Project = 'ext/browser/Fufucode.Plugins.Browser.csproj'
             Dll = 'Fufucode.Plugins.Browser.dll'
-            StageSubdir = 'plugins-dist/workspace.browser'
+            StageSubdir = 'ext/workspace.browser'
             BundledInNativeSetup = $false
             AlsoDistZip = $true
             Keep = @()
         }
         @{
             Id = 'agent.browser-use'
-            Project = 'src/Fufucode.Plugins.BrowserUse/Fufucode.Plugins.BrowserUse.csproj'
+            Project = 'ext/browser-use/Fufucode.Plugins.BrowserUse.csproj'
             Dll = 'Fufucode.Plugins.BrowserUse.dll'
-            StageSubdir = 'plugins-dist/agent.browser-use'
+            StageSubdir = 'ext/agent.browser-use'
             BundledInNativeSetup = $false
             AlsoDistZip = $true
             Keep = @()
         }
         @{
             Id = 'agent.computer-use'
-            Project = 'src/Fufucode.Plugins.ComputerUse/Fufucode.Plugins.ComputerUse.csproj'
+            Project = 'ext/computer-use/Fufucode.Plugins.ComputerUse.csproj'
             Dll = 'Fufucode.Plugins.ComputerUse.dll'
-            StageSubdir = 'plugins-dist/agent.computer-use'
+            StageSubdir = 'ext/agent.computer-use'
             BundledInNativeSetup = $false
             AlsoDistZip = $true
             Keep = @()
         }
         @{
             Id = 'workspace.terminal'
-            Project = 'src/Fufucode.Plugins.Terminal/Fufucode.Plugins.Terminal.csproj'
+            Project = 'ext/terminal/Fufucode.Plugins.Terminal.csproj'
             Dll = 'Fufucode.Plugins.Terminal.dll'
-            StageSubdir = 'plugins-dist/workspace.terminal'
+            StageSubdir = 'ext/workspace.terminal'
             BundledInNativeSetup = $false
             AlsoDistZip = $true
             Keep = @()
         }
         @{
             Id = 'workspace.subagents'
-            Project = 'src/Fufucode.Plugins.Subagents/Fufucode.Plugins.Subagents.csproj'
+            Project = 'ext/subagents/Fufucode.Plugins.Subagents.csproj'
             Dll = 'Fufucode.Plugins.Subagents.dll'
-            StageSubdir = 'plugins-dist/workspace.subagents'
+            StageSubdir = 'ext/workspace.subagents'
             BundledInNativeSetup = $false
             AlsoDistZip = $true
             Keep = @()
         }
         @{
             Id = 'automation.cron'
-            Project = 'src/Fufucode.Plugins.CronSchedules/Fufucode.Plugins.CronSchedules.csproj'
+            Project = 'ext/cron/Fufucode.Plugins.CronSchedules.csproj'
             Dll = 'Fufucode.Plugins.CronSchedules.dll'
-            StageSubdir = 'plugins-dist/automation.cron'
+            StageSubdir = 'ext/automation.cron'
             BundledInNativeSetup = $false
             AlsoDistZip = $true
             Keep = @()
         }
         @{
             Id = 'skin.aero'
-            Project = 'src/Fufucode.Plugins.AeroSkin/Fufucode.Plugins.AeroSkin.csproj'
+            Project = 'ext/skin-aero/Fufucode.Plugins.AeroSkin.csproj'
             Dll = 'Fufucode.Plugins.AeroSkin.dll'
-            StageSubdir = 'plugins-dist/skin.aero'
+            StageSubdir = 'ext/skin.aero'
             BundledInNativeSetup = $false
             AlsoDistZip = $true
             Keep = @()
         }
         @{
             Id = 'skin.metro'
-            Project = 'src/Fufucode.Plugins.SkinMetro/Fufucode.Plugins.SkinMetro.csproj'
+            Project = 'ext/skin-metro/Fufucode.Plugins.SkinMetro.csproj'
             Dll = 'Fufucode.Plugins.SkinMetro.dll'
-            StageSubdir = 'plugins-dist/skin.metro'
+            StageSubdir = 'ext/skin.metro'
             BundledInNativeSetup = $false
             AlsoDistZip = $true
             Keep = @()
         }
         @{
             Id = 'skin.material3'
-            Project = 'src/Fufucode.Plugins.SkinMaterial3/Fufucode.Plugins.SkinMaterial3.csproj'
+            Project = 'ext/skin-material3/Fufucode.Plugins.SkinMaterial3.csproj'
             Dll = 'Fufucode.Plugins.SkinMaterial3.dll'
-            StageSubdir = 'plugins-dist/skin.material3'
+            StageSubdir = 'ext/skin.material3'
             BundledInNativeSetup = $false
             AlsoDistZip = $true
             Keep = @()
         }
         @{
             Id = 'skin.luna'
-            Project = 'src/Fufucode.Plugins.SkinLuna/Fufucode.Plugins.SkinLuna.csproj'
+            Project = 'ext/skin-luna/Fufucode.Plugins.SkinLuna.csproj'
             Dll = 'Fufucode.Plugins.SkinLuna.dll'
-            StageSubdir = 'plugins-dist/skin.luna'
+            StageSubdir = 'ext/skin.luna'
             BundledInNativeSetup = $false
             AlsoDistZip = $true
             Keep = @()
         }
         @{
             Id = 'skin.liquidglass'
-            Project = 'src/Fufucode.Plugins.SkinLiquidGlass/Fufucode.Plugins.SkinLiquidGlass.csproj'
+            Project = 'ext/skin-liquid-glass/Fufucode.Plugins.SkinLiquidGlass.csproj'
             Dll = 'Fufucode.Plugins.SkinLiquidGlass.dll'
-            StageSubdir = 'plugins-dist/skin.liquidglass'
+            StageSubdir = 'ext/skin.liquidglass'
             BundledInNativeSetup = $false
             AlsoDistZip = $true
             Keep = @()
         }
         @{
             Id = 'workspace.library'
-            Project = 'src/Fufucode.Plugins.Library/Fufucode.Plugins.Library.csproj'
+            Project = 'ext/library/Fufucode.Plugins.Library.csproj'
             Dll = 'Fufucode.Plugins.Library.dll'
-            StageSubdir = 'plugins-dist/workspace.library'
+            StageSubdir = 'ext/workspace.library'
             BundledInNativeSetup = $false
             AlsoDistZip = $true
             Keep = @()
         }
         @{
             Id = 'workspace.local-review'
-            Project = 'src/Fufucode.Plugins.LocalReview/Fufucode.Plugins.LocalReview.csproj'
+            Project = 'ext/local-review/Fufucode.Plugins.LocalReview.csproj'
             Dll = 'Fufucode.Plugins.LocalReview.dll'
-            StageSubdir = 'plugins-dist/workspace.local-review'
+            StageSubdir = 'ext/workspace.local-review'
             BundledInNativeSetup = $false
             AlsoDistZip = $true
             Keep = @()
         }
         @{
             Id = 'workspace.layerfs'
-            Project = 'src/Fufucode.Plugins.LayerFs/Fufucode.Plugins.LayerFs.csproj'
+            Project = 'ext/layerfs/Core/Fufucode.Plugins.LayerFs.csproj'
+            ExtraProjects = @('ext/layerfs/Avalonia/Fufucode.Plugins.LayerFs.Avalonia.csproj')
             Dll = 'Fufucode.Plugins.LayerFs.dll'
-            StageSubdir = 'plugins-dist/workspace.layerfs'
+            ExtraDlls = @('Fufucode.Plugins.LayerFs.Avalonia.dll')
+            StageSubdir = 'ext/workspace.layerfs'
             BundledInNativeSetup = $false
             AlsoDistZip = $true
-            Keep = @()
+            Keep = @(
+                'Fufucode.Plugins.LayerFs.Avalonia.dll'
+                'Fufucode.Plugins.LayerFs.Avalonia.pdb'
+                'Fufucode.Plugins.LayerFs.Avalonia.deps.json'
+            )
         }
         @{
             Id = 'sandbox.nvx'
-            Project = 'src/Fufucode.Plugins.Nvx/Fufucode.Plugins.Nvx.csproj'
+            Project = 'ext/sandbox-nvx/Fufucode.Plugins.Nvx.csproj'
             Dll = 'Fufucode.Plugins.Nvx.dll'
-            StageSubdir = 'plugins-dist/sandbox.nvx'
+            StageSubdir = 'ext/sandbox.nvx'
             BundledInNativeSetup = $false
             AlsoDistZip = $true
             Keep = @()
         }
         @{
             Id = 'tool.sketch'
-            Project = 'src/Fufucode.Plugins.Sketch/Fufucode.Plugins.Sketch.csproj'
+            Project = 'ext/sketch/Fufucode.Plugins.Sketch.csproj'
             Dll = 'Fufucode.Plugins.Sketch.dll'
-            StageSubdir = 'plugins-dist/tool.sketch'
+            StageSubdir = 'ext/tool.sketch'
             BundledInNativeSetup = $false
             AlsoDistZip = $true
             Keep = @()
         }
         @{
             Id = 'tool.memory'
-            Project = 'src/Fufucode.Plugins.Memory/Fufucode.Plugins.Memory.csproj'
+            Project = 'ext/memory/Fufucode.Plugins.Memory.csproj'
             Dll = 'Fufucode.Plugins.Memory.dll'
-            StageSubdir = 'plugins-dist/tool.memory'
+            StageSubdir = 'ext/tool.memory'
             BundledInNativeSetup = $false
             AlsoDistZip = $true
             Keep = @()
         }
         @{
             Id = 'service.speech-synthesis'
-            Project = 'src/Fufucode.Plugins.Speech/Fufucode.Plugins.Speech.csproj'
+            Project = 'ext/speech/Fufucode.Plugins.Speech.csproj'
             Dll = 'Fufucode.Plugins.Speech.dll'
-            StageSubdir = 'plugins-dist/service.speech-synthesis'
+            StageSubdir = 'ext/service.speech-synthesis'
             BundledInNativeSetup = $false
             AlsoDistZip = $true
             Keep = @()
         }
         @{
             Id = 'backend.pi'
-            Project = 'src/Fufucode.Plugins.Pi/Fufucode.Plugins.Pi.csproj'
+            Project = 'ext/backend-pi/Fufucode.Plugins.Pi.csproj'
             Dll = 'Fufucode.Plugins.Pi.dll'
-            StageSubdir = 'plugins-dist/backend.pi'
+            StageSubdir = 'ext/backend.pi'
             BundledInNativeSetup = $false
             AlsoDistZip = $true
             Keep = @()
+            CopySubdirs = @('bridge')
         }
         @{
             Id = 'backend.omp'
-            Project = 'src/Fufucode.Plugins.Omp/Fufucode.Plugins.Omp.csproj'
+            Project = 'ext/backend-omp/Fufucode.Plugins.Omp.csproj'
             Dll = 'Fufucode.Plugins.Omp.dll'
-            StageSubdir = 'plugins-dist/backend.omp'
+            StageSubdir = 'ext/backend.omp'
             BundledInNativeSetup = $false
             AlsoDistZip = $true
             # OMP 与 Pi 共用同一套 RPC 实现，backend.omp 的载荷里必须保留 Fufucode.Plugins.Pi.dll。
@@ -215,36 +228,36 @@
         }
         @{
             Id = 'backend.claude'
-            Project = 'src/Fufucode.Plugins.Claude/Fufucode.Plugins.Claude.csproj'
+            Project = 'ext/backend-claude/Fufucode.Plugins.Claude.csproj'
             Dll = 'Fufucode.Plugins.Claude.dll'
-            StageSubdir = 'plugins-dist/backend.claude'
+            StageSubdir = 'ext/backend.claude'
             BundledInNativeSetup = $false
             AlsoDistZip = $true
             Keep = @()
         }
         @{
             Id = 'backend.codex'
-            Project = 'src/Fufucode.Plugins.Codex/Fufucode.Plugins.Codex.csproj'
+            Project = 'ext/backend-codex/Fufucode.Plugins.Codex.csproj'
             Dll = 'Fufucode.Plugins.Codex.dll'
-            StageSubdir = 'plugins-dist/backend.codex'
+            StageSubdir = 'ext/backend.codex'
             BundledInNativeSetup = $false
             AlsoDistZip = $true
             Keep = @()
         }
         @{
             Id = 'backend.dsh'
-            Project = 'src/Fufucode.Plugins.Dsh/Fufucode.Plugins.Dsh.csproj'
+            Project = 'ext/backend-dsh/Fufucode.Plugins.Dsh.csproj'
             Dll = 'Fufucode.Plugins.Dsh.dll'
-            StageSubdir = 'plugins-dist/backend.dsh'
+            StageSubdir = 'ext/backend.dsh'
             BundledInNativeSetup = $false
             AlsoDistZip = $true
             Keep = @()
         }
         @{
             Id = 'preview.enhanced'
-            Project = 'src/Fufucode.Plugins.EnhancedPreview.local/Fufucode.Plugins.EnhancedPreview.csproj'
+            Project = 'ext/enhanced-preview.local/Fufucode.Plugins.EnhancedPreview.csproj'
             Dll = 'Fufucode.Plugins.EnhancedPreview.dll'
-            StageSubdir = 'plugins-dist/preview.enhanced'
+            StageSubdir = 'ext/preview.enhanced'
             BundledInNativeSetup = $false
             AlsoDistZip = $false
             LocalOnly = $true

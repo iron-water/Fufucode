@@ -28,8 +28,10 @@ internal static class BrowserControlRegressionTests
 
         BrowserUseBridge? current = null;
         var package = new BrowserUsePluginPackage();
-        var plugin = (BrowserUsePlugin)package.CreateToolHandler(new PluginPackageContext("agent.browser-use", "unused", null,
-            type => type == typeof(BrowserUseBridge) ? current : null))!;
+        var scope = PluginScope.CreateStandalone(new PluginPackageContext("agent.browser-use", "unused", null,
+            type => type == typeof(BrowserUseBridge) ? current : null));
+        Wait(package.ActivateAsync(scope));
+        var plugin = (BrowserUsePlugin)scope.Handler!;
         check(!Wait(plugin.ExecuteAsync(new PureToolCall("late", BrowserUsePlugin.GetStateTool, "{}"))).Success,
             "无视图时工具明确拒绝");
         current = new FakeBridge("first");
@@ -44,6 +46,7 @@ internal static class BrowserControlRegressionTests
         current = new FakeBridge("error");
         check(!Wait(plugin.ExecuteAsync(new PureToolCall("evaluate", BrowserUsePlugin.EvaluateTool, "{\"script\":\"1\"}"))).Success,
             "evaluate 的宿主拒绝不会被包装成成功");
+        Wait(scope.DisposeAsync().AsTask());
 
         var gate = new BrowserSettingsGate(false, true);
         var disabled = new WebView2BrowserUseBridge(() => throw new Exception("关闭控制时不应访问视图"), () => gate);

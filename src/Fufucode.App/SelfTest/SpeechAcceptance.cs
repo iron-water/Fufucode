@@ -16,13 +16,14 @@ internal static class SpeechAcceptance
     internal static async Task<int> RunAsync()
     {
         IPluginPackage? package = null;
+        PluginScope? scope = null;
         try
         {
             package = LoadPackage();
             if (package is null) throw new FileNotFoundException(
                 "未找到 service.speech-synthesis 插件载荷；先执行 fucode/publish-local.ps1 或安装插件。");
-            package.InitializeAsync(new PluginPackageContext("service.speech-synthesis", PayloadDirectory!, null))
-                .GetAwaiter().GetResult();
+            scope = PluginScope.CreateStandalone(new PluginPackageContext("service.speech-synthesis", PayloadDirectory!, null));
+            await package.ActivateAsync(scope);
             var service = PluginPackageManager.ActiveSpeechService
                 ?? throw new InvalidOperationException("插件已初始化但没有登记朗读服务。");
 
@@ -53,7 +54,7 @@ internal static class SpeechAcceptance
         catch (Exception error) { Console.WriteLine("FAIL SAPI " + error.GetBaseException().Message); return 1; }
         finally
         {
-            if (package is not null) { try { package.ShutdownAsync().GetAwaiter().GetResult(); } catch { } }
+            if (scope is not null) { try { await scope.DisposeAsync(); } catch { } }
         }
     }
 
@@ -89,12 +90,17 @@ internal static class SpeechAcceptance
     private static string[] CandidateDirectories()
     {
         var layout = new AppDataLayout();
-        return
-        [
+        var candidates = new System.Collections.Generic.List<string>
+        {
             layout.PluginDirectory("service.speech-synthesis"),
-            Path.Combine(AppContext.BaseDirectory, "plugins", "service.speech-synthesis"),
-            Path.Combine(AppContext.BaseDirectory, "plugins-dist", "service.speech-synthesis"),
-            Path.Combine(AppContext.BaseDirectory, "distribution", "service.speech-synthesis"),
-        ];
+        };
+        var located = PluginPayloadLocator.FindPayload("service.speech-synthesis", layout.Root);
+        if (located is not null) candidates.Add(located);
+        candidates.Add(Path.Combine(AppContext.BaseDirectory, "ext", "service.speech-synthesis"));
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
+        {
+            candidates.Add(Path.Combine(dir.FullName, "ext", "speech", "bin", "Debug", "net10.0"));
+        }
+        return [.. candidates];
     }
 }

@@ -1,6 +1,6 @@
 ﻿<#
 Assembles or verifies the single shared .NET runtime directory hosted at the CLI layer
-(<InstallRoot>\cli\dotnet). App, FUI, and Web load this runtime instead of shipping duplicate copies.
+(<InstallRoot>\cli\dotnet). App and FUI load this runtime instead of shipping duplicate copies.
 #>
 [CmdletBinding()]
 param(

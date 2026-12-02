@@ -65,7 +65,8 @@ internal static class Case10ShutdownTests
         async Task RunPluginLifecycleAsync()
         {
             var package = new SubagentPluginPackage();
-            await package.InitializeAsync(new PluginPackageContext(SubagentPluginPackage.PluginId, root, null));
+            var scope = PluginScope.CreateStandalone(new PluginPackageContext(SubagentPluginPackage.PluginId, root, null));
+            await package.ActivateAsync(scope);
             var factory = NativeSubagentRegistry.Factory ??
                           throw new InvalidOperationException("registry did not register factory");
             var runtime = factory.Create(new NoNetworkClient(), new NullDispatcher(), "m", root, []);
@@ -82,7 +83,7 @@ internal static class Case10ShutdownTests
             checks.Check(listBefore.Success && listBefore.Content.Contains("explore"),
                 "old session dispatcher lists agents before shutdown");
 
-            await package.ShutdownAsync();
+            await scope.DisposeAsync();
             checks.Check(NativeSubagentRegistry.Factory is null, "shutdown unregisters the factory");
             checks.Check(!runtime.IsActive && !((INativeSubagentDispatcher)runtime).IsActive,
                 "old runtime reports revoked after shutdown");
@@ -101,14 +102,15 @@ internal static class Case10ShutdownTests
             checks.Check(await runtime.RunUtilityAsync("x", CancellationToken.None) is null,
                 "utility run falls back to null after shutdown");
 
-            await package.ShutdownAsync();
-            await package.ShutdownAsync();
+            await scope.DisposeAsync();
+            await scope.DisposeAsync();
             checks.Check(true, "repeated shutdown is idempotent");
 
-            await package.InitializeAsync(new PluginPackageContext(SubagentPluginPackage.PluginId, root, null));
+            var secondScope = PluginScope.CreateStandalone(new PluginPackageContext(SubagentPluginPackage.PluginId, root, null));
+            await package.ActivateAsync(secondScope);
             checks.Check(NativeSubagentRegistry.Factory is not null && !runtime.IsActive,
                 "reinitialize registers a new generation while the old runtime stays revoked");
-            await package.ShutdownAsync();
+            await secondScope.DisposeAsync();
         }
 
         async Task RunInflightRunnerAsync()
@@ -149,7 +151,8 @@ internal static class Case10ShutdownTests
         async Task RunInflightDispatcherAsync()
         {
             var package = new SubagentPluginPackage();
-            await package.InitializeAsync(new PluginPackageContext(SubagentPluginPackage.PluginId, root, null));
+            var scope = PluginScope.CreateStandalone(new PluginPackageContext(SubagentPluginPackage.PluginId, root, null));
+            await package.ActivateAsync(scope);
             var blocking = new BlockingClient();
             var runtime = NativeSubagentRegistry.Factory!.Create(blocking, new NullDispatcher(), "m", root, []);
             var wrapped = runtime.Wrap(new NullDispatcher());
@@ -158,20 +161,21 @@ internal static class Case10ShutdownTests
                 "{\"agent\":\"explore\",\"prompt\":\"等待卸载\"}"));
             await blocking.Started.WaitAsync(TimeSpan.FromSeconds(5));
 
-            var shutdown = package.ShutdownAsync();
+            var shutdown = scope.DisposeAsync().AsTask();
             checks.Check(!runtime.IsActive, "shutdown revokes the runtime before waiting");
             try { await dispatch.WaitAsync(TimeSpan.FromSeconds(5)); }
             catch (OperationCanceledException) { }
             await shutdown.WaitAsync(TimeSpan.FromSeconds(5));
             checks.Check(!((INativeSubagentDispatcher)wrapped).IsActive,
                 "dispatcher is revoked after shutdown completes");
-            await package.ShutdownAsync();
+            await scope.DisposeAsync();
         }
 
         async Task RunIntegrationAsync()
         {
             var package = new SubagentPluginPackage();
-            await package.InitializeAsync(new PluginPackageContext(SubagentPluginPackage.PluginId, root, null));
+            var scope = PluginScope.CreateStandalone(new PluginPackageContext(SubagentPluginPackage.PluginId, root, null));
+            await package.ActivateAsync(scope);
             var runtime = NativeSubagentRegistry.Factory!.Create(new NoNetworkClient(), new NullDispatcher(),
                 "m", root, []);
             var wrapped = runtime.Wrap(new NullDispatcher());
@@ -185,7 +189,7 @@ internal static class Case10ShutdownTests
             checks.Check(SystemPrompts(session).Any(text => text.Contains("# 可用子代理")),
                 "session prompt contains subagent section while plugin is active");
 
-            await package.ShutdownAsync();
+            await scope.DisposeAsync();
             checks.Check(!ToolNames(session).Contains(NativeSubagentContract.ToolName),
                 "old session stops declaring subagent tool after shutdown");
             checks.Check(!ToolDefinitions(session).Any(definition => definition.Name == NativeSubagentContract.ToolName),
@@ -193,7 +197,7 @@ internal static class Case10ShutdownTests
             checks.Check(!SystemPrompts(session).Any(text => text.Contains("# 可用子代理")),
                 "old session prompt stops containing subagent section after shutdown");
             await session.DisposeAsync();
-            await package.ShutdownAsync();
+            await scope.DisposeAsync();
         }
     }
 

@@ -45,7 +45,7 @@ internal sealed class PerfHostBridge : IPerfHostServices, IPerfHostBridge
         }
         var bridge = new PerfHostBridge();
         Current = bridge;
-        // 同一程序集身份下的静态入口：插件的 InitializeAsync 通过它取到宿主桥。
+        // 同一程序集身份下的静态入口：插件适配器通过它取到宿主桥。
         PerfHostAccess.Set(bridge);
         return bridge;
     }

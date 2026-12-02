@@ -1,4 +1,4 @@
-<#
+﻿<#
 可选工具链打包器：与后端插件同级，为 node / bun / python / git-bash / pi 生成
 可下载的纯净运行时分发包。主安装包不包含任何工具链。
 
@@ -37,8 +37,8 @@ $layouts = @{
     'bun'      = @{ Root = (Join-Path $env:USERPROFILE '.bun\bin'); Exe = 'bun.exe'; Smoke = @('--version') }
     'python'   = @{ Root = $null; Exe = 'python.exe'; Smoke = @('--version') }
     'git-bash' = @{ Root = (Join-Path $env:ProgramFiles 'Git'); Exe = 'bin\bash.exe'; Smoke = @('--version') }
-    # Pi 的运行时配方归插件所有：先 npm ci --prefix src/Fufucode.Plugins.Pi/runtime 生成 node_modules。
-    'pi'       = @{ Root = (Join-Path $root 'src\Fufucode.Plugins.Pi\runtime'); Exe = 'node_modules\@earendil-works\pi-coding-agent\dist\bundle\cli.js'; Smoke = @('--version') }
+    # Pi 的运行时配方归插件所有：先 npm ci --prefix ext/backend-pi/runtime 生成 node_modules。
+    'pi'       = @{ Root = (Join-Path $root 'ext\backend-pi\runtime'); Exe = 'node_modules\@earendil-works\pi-coding-agent\dist\bundle\cli.js'; Smoke = @('--version') }
 }
 $layout = $layouts[$Id]
 if ([string]::IsNullOrWhiteSpace($Source)) {

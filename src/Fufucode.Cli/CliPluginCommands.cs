@@ -18,13 +18,22 @@ internal static class CliPluginCommands
 
         if (arguments.Count == 0 || string.Equals(arguments[0], "status", StringComparison.OrdinalIgnoreCase))
         {
-            var rows = PluginMarketplaceCatalog.All.Where(definition => PluginPackageManager.IsOffered(definition, layout.Root)).Select(definition => new
+            var stateStore = new PluginStateStore(layout);
+            var rows = PluginMarketplaceCatalog.All.Where(definition => PluginPackageManager.IsOffered(definition, layout.Root)).Select(definition =>
             {
-                definition.Id,
-                definition.Name,
-                definition.Category,
-                PayloadInstalled = service.IsInstalled(definition.Id) || definition.IsEmbedded,
-                definition.IsCoreBuiltin,
+                var payloadInstalled = service.IsInstalled(definition.Id) ||
+                                       PluginPayloadLocator.FindPayload(definition.Id, layout.Root) is not null ||
+                                       definition.IsEmbedded;
+                var state = stateStore.GetState(definition.Id);
+                return new
+                {
+                    definition.Id,
+                    definition.Name,
+                    definition.Category,
+                    PayloadInstalled = payloadInstalled,
+                    state.IsEnabled,
+                    definition.IsCoreBuiltin,
+                };
             }).ToArray();
             if (options.Json)
             {
@@ -34,7 +43,7 @@ internal static class CliPluginCommands
             {
                 foreach (var row in rows)
                 {
-                    output.WriteLine($"{row.Id,-28} {row.Name,-28} payload={(row.PayloadInstalled ? "present" : "missing")}");
+                    output.WriteLine($"{row.Id,-28} {row.Name,-28} payload={(row.PayloadInstalled ? "present" : "missing"),-7} enabled={(row.IsEnabled ? "yes" : "no")}");
                 }
             }
             return Task.FromResult(0);
@@ -74,8 +83,26 @@ internal static class CliPluginCommands
             return Task.FromResult(0);
         }
 
+        if (string.Equals(arguments[0], "enable", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(arguments[0], "disable", StringComparison.OrdinalIgnoreCase))
+        {
+            var enable = string.Equals(arguments[0], "enable", StringComparison.OrdinalIgnoreCase);
+            var id = arguments.Count > 1 ? arguments[1] : null;
+            if (string.IsNullOrWhiteSpace(id))
+                throw new ArgumentException($"Usage: fufucode plugins {(enable ? "enable" : "disable")} <id>");
+
+            var stateStore = new PluginStateStore(layout);
+            var manager = new PluginPackageManager(layout, new PluginToolRegistry(new PluginCapabilityGateway(stateStore)), stateStore, hostSupportsUi: false);
+            if (enable && !stateStore.GetState(id).IsInstalled)
+                manager.InstallPackage(id);
+            if (stateStore.GetState(id).IsEnabled != enable)
+                manager.SetPackageEnabled(id, enable);
+            output.WriteLine($"plugin {id}: {(enable ? "enabled" : "disabled")}");
+            return Task.FromResult(0);
+        }
+
         throw new ArgumentException(
-            "Usage: fufucode plugins status | install <id> --from <zip|url> [--sha256 HEX] | remove <id>");
+            "Usage: fufucode plugins status | install <id> --from <zip|url> [--sha256 HEX] | remove <id> | enable <id> | disable <id>");
     }
 
     private static string Require(IReadOnlyList<string> arguments, ref int index)

@@ -10,6 +10,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/Fufucode.App/Fufucode.App.csproj" />
-    <ProjectReference Include="../../src/Fufucode.Plugins.BrowserUse/Fufucode.Plugins.BrowserUse.csproj" />
+    <ProjectReference Include="../../ext/browser-use/Fufucode.Plugins.BrowserUse.csproj" />
   </ItemGroup>
 </Project>

@@ -29,7 +29,7 @@ internal static class UserExtensionTests
         var two = Path.Combine(scratch, "two.ts");
         File.WriteAllText(one, "export default function() {};");
         File.WriteAllText(two, "export default function() {};");
-        var bridge = Path.Combine(root, "extensions", "fufucode-bridge");
+        var bridge = Path.Combine(root, "ext", "backend-pi", "bridge");
         var manager = new PersistentSessionManager(dotnet, fake,
             new AppDataLayout(Path.Combine(scratch, "appdata")), bridge, requireApprovalBridge: false);
         manager.UserExtensionPaths = [one, one, two];

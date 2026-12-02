@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <ItemGroup>
-    <Compile Include="../../ext/Fufucode.Plugins.Browser/DesktopBrowser/**/*.cs" Link="DesktopBrowser/%(RecursiveDir)%(Filename)%(Extension)" />
-    <AvaloniaXaml Include="../../ext/Fufucode.Plugins.Browser/DesktopBrowser/Views/BrowserView.axaml" Link="Views/BrowserView.axaml" />
+    <Compile Include="../../ext/browser/DesktopBrowser/**/*.cs" Link="DesktopBrowser/%(RecursiveDir)%(Filename)%(Extension)" />
+    <AvaloniaXaml Include="../../ext/browser/DesktopBrowser/Views/BrowserView.axaml" Link="Views/BrowserView.axaml" />
   </ItemGroup>
 
   <PropertyGroup>

@@ -148,7 +148,7 @@ public static partial class SelfTestRunner
         // W2 设置应用链路：代理/端点校验、密钥路径、运行中仅保存、待重启提示、存会合写
         await RunOnHeadlessUiThreadAsync(TestSettingsApplyAsync);
 
-        // 真实 Pi 集成段：仅 --realpi 显式启用（需要 src/Fufucode.Plugins.Pi/runtime/node.exe 与 node_modules）
+        // 真实 Pi 集成段：仅 --realpi 显式启用（需要 ext/backend-pi/runtime/node.exe 与 node_modules）
         if (args.Contains("--realpi"))
         {
             await RunOnHeadlessUiThreadAsync(TestRealPiIntegrationAsync);
@@ -3128,8 +3128,18 @@ public static partial class SelfTestRunner
                 host.AgentDirectory);
             var snapshot = await catalog.QueryAsync();
             var bridge = snapshot.LoadedExtensions.FirstOrDefault(e => e.IsApprovalBridge);
-            var expectedBridgeDir = Path.GetFullPath(Path.Combine(
-                Path.GetDirectoryName(node)!, "..", "..", "extensions", "fufucode-bridge"));
+            var nodeDir = Path.GetDirectoryName(node)!;
+            var expectedBridgeDir = new[]
+                {
+                    Path.Combine(nodeDir, "..", "bridge"),
+                    Path.Combine(nodeDir, "..", "..", "ext", "backend-pi", "bridge"),
+                    Path.Combine(AppContext.BaseDirectory, "ext", "backend-pi", "bridge"),
+                    Path.Combine(nodeDir, "..", "..", "extensions", "fufucode-bridge"),
+                    Path.Combine(repoRoot, "ext", "backend-pi", "bridge"),
+                }
+                .Select(Path.GetFullPath)
+                .FirstOrDefault(dir => File.Exists(Path.Combine(dir, "index.ts")))
+                ?? Path.GetFullPath(Path.Combine(repoRoot, "ext", "backend-pi", "bridge"));
             var pathMatches = bridge is not null &&
                 Path.GetFullPath(bridge.Path).TrimEnd(Path.DirectorySeparatorChar)
                     .Equals(expectedBridgeDir.TrimEnd(Path.DirectorySeparatorChar),

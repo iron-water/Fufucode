@@ -13,7 +13,8 @@ internal static class Case07FactoryChainTests
         try
         {
             var package = new SubagentPluginPackage();
-            await package.InitializeAsync(new PluginPackageContext(SubagentPluginPackage.PluginId, root, null));
+            var scope = PluginScope.CreateStandalone(new PluginPackageContext(SubagentPluginPackage.PluginId, root, null));
+            await package.ActivateAsync(scope);
             try
             {
                 var builtin = new ProductionToolDispatcher(root);
@@ -49,7 +50,7 @@ internal static class Case07FactoryChainTests
             }
             finally
             {
-                await package.ShutdownAsync();
+                await scope.DisposeAsync();
             }
         }
         finally

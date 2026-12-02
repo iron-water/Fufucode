@@ -165,13 +165,23 @@ internal static class PluginCapabilityTests
             PluginPackageManager.UnregisterPackageFactory(retiredId);
         }
 
-        // 8. AeroSkin 插件包物理生命周期与皮肤贡献验证
-        PluginPackageManager.RegisterPackageFactory("skin.aero", () => new Fufucode.Plugins.AeroSkin.AeroSkinPluginPackage());
-        packageManager.InstallPackage("skin.aero");
+        // 8. AeroSkin 适配器包物理生命周期与皮肤贡献验证
+        var aeroSource = Path.Combine(layout.Root, "aero-source");
+        Directory.CreateDirectory(aeroSource);
+        var aeroAsmPath = typeof(Fufucode.Plugins.AeroSkin.AeroSkinAvaloniaAdapter).Assembly.Location;
+        var aeroDllName = Path.GetFileName(aeroAsmPath);
+        File.Copy(aeroAsmPath, Path.Combine(aeroSource, aeroDllName), overwrite: true);
+        File.WriteAllText(Path.Combine(aeroSource, "manifest.json"),
+            System.Text.Json.JsonSerializer.Serialize(new
+            {
+                id = "skin.aero",
+                version = "1.0.0",
+                adapters = new { avalonia = aeroDllName }
+            }));
+        packageManager.InstallPackage("skin.aero", aeroSource);
         checks.Check(packageManager.HasPhysicalPayload("skin.aero"),
             "AeroSkin 物理安装成功：产生载荷与 manifest");
-        var aeroPkg = new Fufucode.Plugins.AeroSkin.AeroSkinPluginPackage();
-        var skinContrib = aeroPkg.CreateSkinContribution(new PluginPackageContext("skin.aero", layout.PluginDirectory("skin.aero"), null));
+        var skinContrib = PluginSkinRegistry.Contributions.FirstOrDefault(c => c.StorageKey == "aero");
         checks.Check(skinContrib is not null, "AeroSkin 插件提供真实皮肤贡献");
         checks.Equal("aero", skinContrib!.StorageKey, "Aero 皮肤键为 aero");
         checks.Check(skinContrib.TokenDictionaryUri?.Contains("AeroTokens") == true, "Aero 包含真实 TokenDictionaryUri");
@@ -179,6 +189,8 @@ internal static class PluginCapabilityTests
         packageManager.UninstallPackage("skin.aero");
         checks.Check(!Directory.Exists(layout.PluginDirectory("skin.aero")),
             "AeroSkin 物理卸载成功：物理目录已彻底删除");
+        checks.Check(PluginSkinRegistry.Contributions.All(c => c.StorageKey != "aero"),
+            "AeroSkin 物理卸载成功：皮肤注册已注销");
 
         await packageManager.DisposeAsync();
     }
@@ -235,9 +247,11 @@ internal static class PluginCapabilityTests
     {
         public string Id => "tool.sketch";
         public string Version => "1.0.0";
-        public IPluginToolHandler? CreateToolHandler(PluginPackageContext context) => null;
-        public PluginComposerContribution? CreateComposerContribution(PluginPackageContext context) =>
-            new("绘制草图", _ => Task.CompletedTask);
+        public Task ActivateAsync(IPluginScope scope, CancellationToken cancellationToken = default)
+        {
+            scope.AddComposer(new PluginComposerContribution("绘制草图", _ => Task.CompletedTask));
+            return Task.CompletedTask;
+        }
     }
 
     private static Task CapabilityMapping(Checks checks)

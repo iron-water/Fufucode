@@ -10,9 +10,9 @@ var dotnet = Path.Combine(Path.GetFullPath(Path.Combine(Path.GetDirectoryName(ty
 var isOffline = args.Contains("--offline") || Environment.GetEnvironmentVariable("FUFUCODE_OFFLINE_TEST") == "1";
 // 统一工具链模型：系统已有 Pi 时用系统安装，没有才用插件随包的 runtime/。
 var systemNode = Environment.GetEnvironmentVariable("FUFUCODE_PI_NODE")
-    ?? Path.Combine(root, "src/Fufucode.Plugins.Pi/runtime/node.exe");
+    ?? Path.Combine(root, "ext/backend-pi/runtime/node.exe");
 var systemCli = Environment.GetEnvironmentVariable("FUFUCODE_PI_CLI")
-    ?? Path.Combine(root, "src/Fufucode.Plugins.Pi/runtime/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js");
+    ?? Path.Combine(root, "ext/backend-pi/runtime/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js");
 PiRpcOptions fakeOptions(int maxBytes = 8 * 1024 * 1024) => new(dotnet, [fake], root, MaxRecordBytes: maxBytes);
 if (args.Contains("--shutdown-only"))
     return await PiShutdownTests.RunAsync(root, systemNode) == 0 ? 0 : 1;

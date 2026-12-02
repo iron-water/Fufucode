@@ -75,31 +75,10 @@ dotnet publish (Join-Path $root 'src/Fufucode.App/Fufucode.App.csproj') -c Relea
     --self-contained false @versionProps @trimProps -o $appDir
 if ($LASTEXITCODE -ne 0) { throw 'Fufucode.App publish failed.' }
 
-# 默认随包插件：chat.interactive-ui 落在 app/plugins（宿主首次启动播种）。
-$interactiveUiDir = Join-Path $appDir 'plugins/chat.interactive-ui'
-dotnet publish (Join-Path $root 'src/Fufucode.Plugins.InteractiveUI/Fufucode.Plugins.InteractiveUI.csproj') `
-    -c Release @versionProps -o $interactiveUiDir
-if ($LASTEXITCODE -ne 0) { throw 'Interactive UI plugin publish failed.' }
-Get-ChildItem -LiteralPath $interactiveUiDir -Filter 'Fufucode.*.dll' |
-    Where-Object { $_.Name -ne 'Fufucode.Plugins.InteractiveUI.dll' } |
-    Remove-Item -Force
-Get-ChildItem -LiteralPath $interactiveUiDir -Filter 'Avalonia*.dll' -ErrorAction SilentlyContinue | Remove-Item -Force
-if (Test-Path (Join-Path $interactiveUiDir 'runtimes')) { Remove-Item -LiteralPath (Join-Path $interactiveUiDir 'runtimes') -Recurse -Force }
-
-# 默认随包插件：performance.monitor 必须落在 app/plugins-dist（PluginBootstrapper 从
-# <程序目录>/plugins-dist/<id> 播种）。
-$performanceDir = Join-Path $appDir 'plugins-dist/performance.monitor'
-New-Item -ItemType Directory -Force (Split-Path $performanceDir) | Out-Null
-dotnet publish (Join-Path $root 'src/Fufucode.Plugins.PerformanceMonitor/Fufucode.Plugins.PerformanceMonitor.csproj') `
-    -c Release @versionProps -o $performanceDir
-if ($LASTEXITCODE -ne 0) { throw 'Performance monitor plugin publish failed.' }
-Get-ChildItem -LiteralPath $performanceDir -Filter 'Fufucode.*.dll' |
-    Where-Object { $_.Name -ne 'Fufucode.Plugins.PerformanceMonitor.dll' } |
-    Remove-Item -Force
-foreach ($pattern in @('Avalonia*.dll', 'CommunityToolkit*.dll', '*.pdb')) {
-    Get-ChildItem -LiteralPath $performanceDir -Filter $pattern -ErrorAction SilentlyContinue | Remove-Item -Force
-}
-if (Test-Path (Join-Path $performanceDir 'runtimes')) { Remove-Item -LiteralPath (Join-Path $performanceDir 'runtimes') -Recurse -Force }
+# 默认随包插件：chat.interactive-ui 与 performance.monitor 统一落入 app/ext/<id>。
+& (Join-Path $PSScriptRoot 'stage-plugins.ps1') -AppStageDir $appDir -BundledOnly `
+    -Configuration Release -RuntimeIdentifier $RuntimeIdentifier -AppVersion $AppVersion -StripAllPdbs -DisableSourceLink:$false
+if ($LASTEXITCODE -ne 0) { throw 'Bundled plugin staging failed.' }
 
 # 平台守卫：非 Windows 的 Avalonia 后端按 RID 手工移除，免得 Windows 包带上 X11/FreeDesktop/macOS 后端。
 $nonWindowsBackends = @('Avalonia.X11.dll', 'Avalonia.FreeDesktop.dll', 'Avalonia.FreeDesktop.AtSpi.dll',
@@ -250,6 +229,7 @@ $forbiddenPluginDlls = @(
     'Fufucode.Plugins.AutoDev.dll',
     'Fufucode.Plugins.Terminal.dll',
     'Fufucode.Plugins.LayerFs.dll',
+    'Fufucode.Plugins.LayerFs.Avalonia.dll',
     'Fufucode.Plugins.Browser.dll',
     'Fufucode.Plugins.Library.dll',
     'Fufucode.Plugins.LocalReview.dll'
@@ -259,8 +239,8 @@ foreach ($dll in $forbiddenPluginDlls) {
         throw "Test app package must not contain uninstalled plugin assembly '$dll'."
     }
 }
-foreach ($required in @('app/plugins/chat.interactive-ui/manifest.json',
-        'app/plugins-dist/performance.monitor/manifest.json')) {
+foreach ($required in @('app/ext/chat.interactive-ui/manifest.json',
+        'app/ext/performance.monitor/manifest.json')) {
     if (-not (Test-Path -LiteralPath (Join-Path $packageRoot $required))) {
         throw "Test package is missing the bundled plugin payload '$required'."
     }
@@ -317,7 +297,7 @@ the release build as an update.
 
 Layout:
   app/              self-contained .NET 10.0 $RuntimeIdentifier publish (Avalonia 12.1.3)
-  app/plugins/      bundled plugins seeded into the data root on first start
+  app/ext/          bundled plugins seeded into the data root on first start
   cli/              CLI entry
   data-root.txt     data root name the launcher injects as FUFUCODE_DATA_ROOT
   $manifestName    SHA256 manifest of every shipped file

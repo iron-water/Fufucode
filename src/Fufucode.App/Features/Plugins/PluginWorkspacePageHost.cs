@@ -11,7 +11,7 @@ namespace Fufucode.App.Features.Plugins;
 
 /// <summary>
 /// 把插件市场里"已安装且已启用"的插件工作区页面接入停靠区。
-/// 宿主不静态引用任何页面插件；页面由 <see cref="IPluginPackage.CreatePageContribution"/> 提供，
+/// 宿主不静态引用任何页面插件；页面由插件适配器（<see cref="IPluginViewAdapter"/> / <see cref="IPluginScope"/>）提供，
 /// 未安装/未启用/加载失败时页面不存在，而不是显示一个空壳。
 /// </summary>
 internal sealed class PluginWorkspacePageHost : IDisposable
