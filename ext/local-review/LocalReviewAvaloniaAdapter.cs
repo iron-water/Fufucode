@@ -6,6 +6,7 @@ namespace Fufucode.Plugins.LocalReview;
 /// <summary>可选本地审查页的 Avalonia 视图适配器；页面实现仍由宿主组合根提供。</summary>
 public sealed class LocalReviewAvaloniaAdapter : IPluginViewAdapter
 {
+    public System.Collections.Generic.IReadOnlyList<System.Type> Optional => [typeof(ILocalReviewPageFactory)];
     public string PluginId => "workspace.local-review";
     public string HostAdapter => "avalonia";
 

@@ -13,6 +13,7 @@ namespace Fufucode.Plugins.Nvx;
 /// </summary>
 public sealed class NvxSandboxPluginPackage : IPluginPackage
 {
+    public System.Collections.Generic.IReadOnlyList<System.Type> Optional => [typeof(ISandboxExecutionService)];
     public string Id => "sandbox.nvx";
     public string Version => "0.1.0";
 

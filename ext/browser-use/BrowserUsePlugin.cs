@@ -414,6 +414,7 @@ public sealed class BrowserUsePlugin : IPluginToolHandler
 /// </summary>
 public sealed class BrowserUsePluginPackage : IPluginPackage
 {
+    public System.Collections.Generic.IReadOnlyList<System.Type> Optional => [typeof(BrowserUseBridge), typeof(ExternalBrowserBridge)];
     public string Id => "agent.browser-use";
     public string Version => "1.0.0";
 

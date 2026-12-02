@@ -40,16 +40,12 @@ public partial class MainWindow
         _chatPage.ComposerPluginHost = new Features.Plugins.PluginComposerHost(this);
         _pluginPageHost.ComposerContributionsChanged += _chatPage.RefreshComposerPluginMenu;
         // 浏览器页面由 workspace.browser 插件贡献；宿主只向插件暴露受控的页面工厂。
-        var priorResolver = _pluginPageHost.Manager.ServiceResolver;
-        _pluginPageHost.Manager.ServiceResolver = type =>
-            type == typeof(IBrowserPageFactory) || type == typeof(ILibraryPageFactory) ||
-            type == typeof(ILocalReviewPageFactory)
-                ? this
-                : type == typeof(Fufucode.Core.Plugins.IComputerUseCursorRegistry)
-                    ? _computerCursors
-                    : type == typeof(UiExtensionRegistry)
-                        ? HostUiExtensions.Registry
-                        : priorResolver?.Invoke(type);
+        var services = _pluginPageHost.Manager.Services;
+        services.Provide<IBrowserPageFactory>(this);
+        services.Provide<ILibraryPageFactory>(this);
+        services.Provide<ILocalReviewPageFactory>(this);
+        services.Provide<Fufucode.Core.Plugins.IComputerUseCursorRegistry>(_computerCursors);
+        services.Provide(HostUiExtensions.Registry);
         // 插件登记或撤回导出格式后，菜单与命令面板按当前登记重建（例如“导出为 Word”出现或消失）。
         HostUiExtensions.Registry.Changed += OnUiExtensionsChanged;
         _pluginPageHost.PagesChanged += OnPluginPagesChanged;

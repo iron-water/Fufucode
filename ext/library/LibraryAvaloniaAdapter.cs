@@ -6,6 +6,7 @@ namespace Fufucode.Plugins.Library;
 /// <summary>可选资料库页的 Avalonia 视图适配器；页面实现仍由宿主组合根提供。</summary>
 public sealed class LibraryAvaloniaAdapter : IPluginViewAdapter
 {
+    public System.Collections.Generic.IReadOnlyList<System.Type> Optional => [typeof(ILibraryPageFactory)];
     public string PluginId => "workspace.library";
     public string HostAdapter => "avalonia";
 

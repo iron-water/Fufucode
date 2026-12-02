@@ -244,8 +244,6 @@ public sealed partial class ProductionToolDispatcher : IPureToolDispatcher, ICap
     public static IReadOnlyList<PureToolDefinition> GetBuiltinToolDefinitions() =>
         Registry.Value.Values.Select(p => p.Descriptor.Definition).ToArray();
     public IEnumerable<Capability> Capabilities => Registry.Value.Values.Select(p => new Capability(p.Descriptor, DispatchAsync));
-    public static bool IsPlanSafeTool(string name) => Describe(name).PlanSafe;
-    public static bool IsMutatingTool(string name) => Describe(name).ChangesWorkspace;
 
     /// <summary>是否为原生内置工具名（插件不得同名覆盖）。`skill` 也属于保留名。</summary>
     public static bool IsBuiltinToolName(string toolName) =>
@@ -261,7 +259,7 @@ public sealed partial class ProductionToolDispatcher : IPureToolDispatcher, ICap
 
         // Plan 模式权限守卫：只允许明确只读的原生工具与 update_plan。
         // 第三方插件/MCP/子代理无法证明只读，统一按变更性拦截。
-        if (Mode == PermissionMode.Plan && !IsPlanSafeTool(call.Name))
+        if (Mode == PermissionMode.Plan && !Describe(call.Name).PlanSafe)
         {
             return new PureToolResult(call.Id, false,
                 $"【Plan 规划模式拦截】：当前会话处于只读 Plan 模式，禁止执行变更工具 '{call.Name}'。请先使用 update_plan 整理并确认规划，再由用户切换执行模式。");
@@ -278,12 +276,12 @@ public sealed partial class ProductionToolDispatcher : IPureToolDispatcher, ICap
         }
         catch (OperationCanceledException)
         {
-            HostExecutionAudit?.Invoke(call, IsMutatingTool(call.Name) ? "effects-unknown" : "cancelled", null);
+            HostExecutionAudit?.Invoke(call, Describe(call.Name).ChangesWorkspace ? "effects-unknown" : "cancelled", null);
             throw;
         }
         catch (Exception ex)
         {
-            HostExecutionAudit?.Invoke(call, IsMutatingTool(call.Name) ? "effects-unknown" : "failed", null);
+            HostExecutionAudit?.Invoke(call, Describe(call.Name).ChangesWorkspace ? "effects-unknown" : "failed", null);
             using var errorSpan = PerfTracer.Step("tool.error", "tool", call.Name);
             errorSpan.Fail(ex.GetType().Name);
             return new PureToolResult(call.Id, false, $"工具执行异常：{ex.Message}");

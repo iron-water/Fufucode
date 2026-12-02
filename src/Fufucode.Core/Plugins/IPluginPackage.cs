@@ -1,3 +1,4 @@
+using Fufucode.Core.Services;
 using System;
 using System.Collections.Generic;
 using System.Threading;
@@ -75,11 +76,12 @@ public sealed record PluginPackageContext(
     string PluginId,
     string PackageDirectory,
     string? ProjectPath,
-    Func<Type, object?>? ServiceResolver = null,
+    KernelServices? Services = null,
     string? DataRoot = null,
     IPluginInteraction? Interaction = null)
 {
-    public T? GetService<T>() where T : class => ServiceResolver?.Invoke(typeof(T)) as T;
+    internal ServiceLifetime? Lifetime { get; init; }
+    public T? GetService<T>() where T : class => Lifetime is not null ? Lifetime.Get<T>() : Services?.Get<T>();
 }
 
 /// <summary>
@@ -94,6 +96,10 @@ public interface IPluginPackage
 
     /// <summary>插件版本。</summary>
     string Version { get; }
+
+    IReadOnlyList<ServiceSlot> Provides => [];
+    IReadOnlyList<Type> Requires => [];
+    IReadOnlyList<Type> Optional => [];
 
     /// <summary>插件声明的外部共享依赖列表（默认无依赖）。</summary>
     IReadOnlyList<PluginDependencyDeclaration> Dependencies => Array.Empty<PluginDependencyDeclaration>();

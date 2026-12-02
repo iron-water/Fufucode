@@ -25,7 +25,7 @@ internal static class FuiRuntimeCatalogBuilder
         foreach (var tool in input.NativeTools)
         {
             if (input.HostToolAllowed?.Invoke(tool.Name) == false) continue;
-            if (input.PlanMode && !ProductionToolDispatcher.IsPlanSafeTool(tool.Name)) continue;
+            if (input.PlanMode && !ProductionToolDispatcher.Describe(tool.Name).PlanSafe) continue;
             capabilities.Add(new(tool.Name, tool.Description, FuiCapabilitySource.Native, FuiCapabilityKind.Tool));
         }
 

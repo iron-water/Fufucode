@@ -10,6 +10,7 @@ namespace Fufucode.Plugins.PerformanceMonitor;
 /// </summary>
 public sealed class PerformanceMonitorAvaloniaAdapter : IPluginViewAdapter
 {
+    public System.Collections.Generic.IReadOnlyList<System.Type> Optional => [typeof(IPerfHostServices)];
     public string PluginId => PerformanceMonitorPluginPackage.PluginId;
     public string HostAdapter => "avalonia";
 

@@ -26,24 +26,28 @@ internal static class BrowserControlRegressionTests
             !BrowserUseBridge.IsErrorResult("{\"text\":\"error\",\"html\":\"<div>error</div>\"}"),
             "错误只按 JSON 结果字段判定，不误伤网页内容");
 
-        BrowserUseBridge? current = null;
+        var services = new Fufucode.Core.Services.KernelServices();
+        IAsyncDisposable? current = null;
         var package = new BrowserUsePluginPackage();
         var scope = PluginScope.CreateStandalone(new PluginPackageContext("agent.browser-use", "unused", null,
-            type => type == typeof(BrowserUseBridge) ? current : null));
+            services));
         Wait(package.ActivateAsync(scope));
         var plugin = (BrowserUsePlugin)scope.Handler!;
         check(!Wait(plugin.ExecuteAsync(new PureToolCall("late", BrowserUsePlugin.GetStateTool, "{}"))).Success,
             "无视图时工具明确拒绝");
-        current = new FakeBridge("first");
+        current?.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        current = services.Provide<BrowserUseBridge>(new FakeBridge("first"));
         check(Wait(plugin.ExecuteAsync(new PureToolCall("late", BrowserUsePlugin.GetStateTool, "{}"))).Content.Contains("first"),
             "插件创建后晚绑定的真实桥立即生效");
-        current = new FakeBridge("second");
+        current?.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        current = services.Provide<BrowserUseBridge>(new FakeBridge("second"));
         check(Wait(plugin.ExecuteAsync(new PureToolCall("late", BrowserUsePlugin.GetStateTool, "{}"))).Content.Contains("second"),
             "替换浏览器桥后不使用旧视图");
-        current = null;
+        current?.DisposeAsync().AsTask().GetAwaiter().GetResult();
         check(!Wait(plugin.ExecuteAsync(new PureToolCall("late", BrowserUsePlugin.GetStateTool, "{}"))).Success,
             "桥移除后不会继续调用上一个视图");
-        current = new FakeBridge("error");
+        current?.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        current = services.Provide<BrowserUseBridge>(new FakeBridge("error"));
         check(!Wait(plugin.ExecuteAsync(new PureToolCall("evaluate", BrowserUsePlugin.EvaluateTool, "{\"script\":\"1\"}"))).Success,
             "evaluate 的宿主拒绝不会被包装成成功");
         Wait(scope.DisposeAsync().AsTask());

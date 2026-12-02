@@ -9,6 +9,7 @@ namespace Fufucode.Plugins.InteractiveUI;
 /// </summary>
 public sealed class InteractiveUiAvaloniaAdapter : IPluginViewAdapter
 {
+    public System.Collections.Generic.IReadOnlyList<System.Type> Optional => [typeof(UiExtensionRegistry)];
     public string PluginId => "chat.interactive-ui";
     public string HostAdapter => "avalonia";
 

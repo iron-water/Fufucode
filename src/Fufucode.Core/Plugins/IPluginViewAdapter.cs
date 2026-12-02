@@ -10,6 +10,7 @@ namespace Fufucode.Core.Plugins;
 /// </summary>
 public interface IPluginViewAdapter
 {
+    IReadOnlyList<Type> Optional => [];
     string PluginId { get; }
     string HostAdapter { get; }
     Task AttachAsync(IPluginScope scope, CancellationToken cancellationToken = default);

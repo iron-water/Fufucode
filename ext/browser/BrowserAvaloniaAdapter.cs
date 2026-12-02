@@ -9,6 +9,7 @@ namespace Fufucode.Plugins.Browser;
 /// </summary>
 public sealed class BrowserAvaloniaAdapter : IPluginViewAdapter
 {
+    public System.Collections.Generic.IReadOnlyList<System.Type> Optional => [typeof(IBrowserPageFactory)];
     public string PluginId => "workspace.browser";
     public string HostAdapter => "avalonia";
 

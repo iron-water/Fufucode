@@ -1,3 +1,4 @@
+using Fufucode.Core.Services;
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
@@ -45,19 +46,10 @@ public sealed class PluginPackageManager : IAsyncDisposable
     private readonly PluginDependencyStore _dependencyStore;
     private readonly string? _hostAdapter;
     private readonly bool _toolHostOnly;
-    private volatile Func<Type, object?>? _serviceResolver;
+    private readonly Dictionary<string, IAsyncDisposable> _modules = new(StringComparer.OrdinalIgnoreCase);
+    public KernelServices Services { get; } = new();
     private volatile IPluginInteraction? _interaction;
     private volatile Func<IPluginInteraction?>? _interactionResolver;
-
-    /// <summary>
-    /// 宿主服务解析器：组合根可以在构造后注入（例如性能监控插件需要的宿主桥）。
-    /// 插件激活时通过 <see cref="PluginPackageContext.GetService{T}"/> 取得。
-    /// </summary>
-    public Func<Type, object?>? ServiceResolver
-    {
-        get => _serviceResolver;
-        set => _serviceResolver = value;
-    }
 
     /// <summary>宿主无关交互原语实例；激活时注入到 <see cref="PluginPackageContext.Interaction"/>。</summary>
     public IPluginInteraction? Interaction
@@ -104,7 +96,6 @@ public sealed class PluginPackageManager : IAsyncDisposable
         AppDataLayout layout,
         PluginToolRegistry toolRegistry,
         PluginStateStore? stateStore = null,
-        Func<Type, object?>? serviceResolver = null,
         bool hostSupportsUi = true,
         bool toolHostOnly = false,
         string? hostAdapter = null,
@@ -115,7 +106,6 @@ public sealed class PluginPackageManager : IAsyncDisposable
         _toolRegistry = toolRegistry ?? throw new ArgumentNullException(nameof(toolRegistry));
         _stateStore = stateStore ?? new(layout);
         _dependencyStore = new(layout.PluginsDirectory);
-        _serviceResolver = serviceResolver;
         _toolHostOnly = toolHostOnly;
         _hostAdapter = hostAdapter is not null
             ? (string.IsNullOrWhiteSpace(hostAdapter) ? null : hostAdapter.Trim())
@@ -487,14 +477,14 @@ public sealed class PluginPackageManager : IAsyncDisposable
                 }
 
                 if (_stateStore.IsActive(def.Id) &&
-                    !_activePlugins.ContainsKey(def.Id) &&
+                    !_modules.ContainsKey(def.Id) &&
                     !_hostViewOnlyPlugins.Contains(def.Id) &&
                     HasPhysicalPayload(def.Id))
                 {
                     TryActivatePluginForHostLocked(def);
                 }
                 else if (!_stateStore.IsActive(def.Id) &&
-                         (_activePlugins.ContainsKey(def.Id) || _hostViewOnlyPlugins.Contains(def.Id)))
+                         (_modules.ContainsKey(def.Id) || _hostViewOnlyPlugins.Contains(def.Id)))
                 {
                     DeactivatePluginLocked(def.Id);
                 }
@@ -572,7 +562,7 @@ public sealed class PluginPackageManager : IAsyncDisposable
 
     private void ActivatePluginLocked(string id, string? projectPath = null)
     {
-        if (_activePlugins.ContainsKey(id)) return;
+        if (_modules.ContainsKey(id)) return;
         Diagnostics.StartupProbe.Mark("plugin.activate.begin", id);
         try
         {
@@ -618,125 +608,119 @@ public sealed class PluginPackageManager : IAsyncDisposable
         _hostViewOnlyPlugins.Remove(id);
         if (loadContext is PackageLoadContext packageContext) packageContext.Directory = directory;
 
-        var interaction = _interactionResolver?.Invoke() ?? _interaction;
-        var context = new PluginPackageContext(id, directory, projectPath, _serviceResolver, _layout.Root, interaction);
-        var suppressingEvents = true;
-        var composerUpdated = false;
-
-        var scope = new PluginScope(
-            context,
-            _toolRegistry,
-            registerPage: rawPage =>
+        var module = new ServiceModule(id, package?.Provides ?? [], package?.Requires ?? [],
+            (package?.Optional ?? []).Concat(adapter?.Optional ?? []).Distinct().ToArray(), (life, token) =>
             {
-                var decorated = PageDecorator is { } decorator ? decorator(id, package, rawPage) : rawPage;
-                if (decorated is not null)
+                ActivateContributions(life, token);
+                return ValueTask.CompletedTask;
+            });
+        var registration = Services.RegisterAsync(module).AsTask().GetAwaiter().GetResult();
+        var status = Services.Status.Single(n => n.Id == id);
+        if (status.Error is { } failure)
+        {
+            registration.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            loadContext?.Unload();
+            throw new InvalidOperationException(failure);
+        }
+        _modules[id] = registration;
+        if (loadContext is not null) _loadContexts[id] = loadContext;
+
+        void ActivateContributions(ServiceLifetime life, CancellationToken token)
+        {
+            var interaction = _interactionResolver?.Invoke() ?? _interaction;
+            var context = new PluginPackageContext(id, directory, projectPath, Services, _layout.Root, interaction) { Lifetime = life };
+            var suppressingEvents = true;
+            var composerUpdated = false;
+
+            var scope = new PluginScope(
+                context,
+                _toolRegistry,
+                registerPage: rawPage =>
                 {
-                    _pageContributions[id] = decorated;
-                    if (!suppressingEvents)
+                    var decorated = PageDecorator is { } decorator ? decorator(id, package, rawPage) : rawPage;
+                    if (decorated is not null)
+                    {
+                        _pageContributions[id] = decorated;
+                        if (!suppressingEvents)
+                        {
+                            PagesChanged?.Invoke();
+                            PageContributionsChanged?.Invoke();
+                        }
+                    }
+                    return decorated;
+                },
+                unregisterPage: page =>
+                {
+                    var removed = _pageContributions.TryGetValue(id, out var existing) &&
+                                  ReferenceEquals(existing, page) &&
+                                  _pageContributions.Remove(id);
+                    if (removed && !suppressingEvents)
                     {
                         PagesChanged?.Invoke();
                         PageContributionsChanged?.Invoke();
                     }
-                }
-                return decorated;
-            },
-            unregisterPage: page =>
-            {
-                var removed = _pageContributions.TryGetValue(id, out var existing) &&
-                              ReferenceEquals(existing, page) &&
-                              _pageContributions.Remove(id);
-                if (removed && !suppressingEvents)
+                },
+                registerComposer: composer =>
                 {
-                    PagesChanged?.Invoke();
-                    PageContributionsChanged?.Invoke();
-                }
-            },
-            registerComposer: composer =>
-            {
-                _composerContributions[id] = composer;
-                composerUpdated = true;
-                if (!suppressingEvents) ComposerContributionsChanged?.Invoke();
-            },
-            unregisterComposer: composer =>
-            {
-                var removed = _composerContributions.TryGetValue(id, out var existing) &&
-                              ReferenceEquals(existing, composer) &&
-                              _composerContributions.Remove(id);
-                if (removed && !suppressingEvents) ComposerContributionsChanged?.Invoke();
-            });
+                    _composerContributions[id] = composer;
+                    composerUpdated = true;
+                    if (!suppressingEvents) ComposerContributionsChanged?.Invoke();
+                },
+                unregisterComposer: composer =>
+                {
+                    var removed = _composerContributions.TryGetValue(id, out var existing) &&
+                                  ReferenceEquals(existing, composer) &&
+                                  _composerContributions.Remove(id);
+                    if (removed && !suppressingEvents) ComposerContributionsChanged?.Invoke();
+                });
 
-        try
-        {
-            if (package is not null)
-            {
-                package.ActivateAsync(scope).GetAwaiter().GetResult();
-                Diagnostics.StartupProbe.Mark("plugin.activate.initialized", id);
-            }
-            if (adapter is not null)
-            {
-                adapter.AttachAsync(scope).GetAwaiter().GetResult();
-            }
-
-            _activePlugins.Add(id, new ActivePluginEntry(manifest, package, adapter, scope, context, adapterLoaded));
-            if (loadContext is not null) _loadContexts[id] = loadContext;
-            suppressingEvents = false;
-        }
-        catch (Exception error)
-        {
-            _activePlugins.Remove(id);
-            _loadContexts.Remove(id);
             try
             {
-                scope.DisposeAsync().AsTask().GetAwaiter().GetResult();
-            }
-            catch (Exception cleanup)
-            {
-                throw new AggregateException("插件激活和副作用恢复均失败。", error, cleanup);
-            }
-            finally
-            {
-                loadContext?.Unload();
-            }
-            throw;
-        }
+                if (package is not null)
+                {
+                    package.ActivateAsync(scope, token).GetAwaiter().GetResult();
+                    Diagnostics.StartupProbe.Mark("plugin.activate.initialized", id);
+                }
+                if (adapter is not null)
+                {
+                    adapter.AttachAsync(scope).GetAwaiter().GetResult();
+                }
 
-        if (scope.HasPageContribution)
-        {
-            PagesChanged?.Invoke();
-            PageContributionsChanged?.Invoke();
-        }
-        if (composerUpdated)
-        {
-            ComposerContributionsChanged?.Invoke();
+                _activePlugins.Add(id, new ActivePluginEntry(manifest, package, adapter, scope, context, adapterLoaded));
+                life.OnDispose(async () => { _activePlugins.Remove(id); await scope.DisposeAsync(); });
+                suppressingEvents = false;
+            }
+            catch (Exception error)
+            {
+                _activePlugins.Remove(id);
+                try
+                {
+                    scope.DisposeAsync().AsTask().GetAwaiter().GetResult();
+                }
+                catch (Exception cleanup)
+                {
+                    throw new AggregateException("插件激活和副作用恢复均失败。", error, cleanup);
+                }
+                throw;
+            }
+
+            if (scope.HasPageContribution)
+            {
+                PagesChanged?.Invoke();
+                PageContributionsChanged?.Invoke();
+            }
+            if (composerUpdated)
+            {
+                ComposerContributionsChanged?.Invoke();
+            }
         }
     }
 
     private void DeactivatePluginLocked(string id)
     {
         _hostViewOnlyPlugins.Remove(id);
-        if (!_activePlugins.Remove(id, out var entry))
-        {
-            var removedPage = _pageContributions.Remove(id);
-            var removedComposer = _composerContributions.Remove(id);
-            if (removedPage) { PagesChanged?.Invoke(); PageContributionsChanged?.Invoke(); }
-            if (removedComposer) ComposerContributionsChanged?.Invoke();
-            return;
-        }
-
-        var hadPage = _pageContributions.ContainsKey(id);
-        var hadComposer = _composerContributions.ContainsKey(id);
-        try
-        {
-            entry.Scope.DisposeAsync().AsTask().GetAwaiter().GetResult();
-        }
-        finally
-        {
-            _pageContributions.Remove(id);
-            _composerContributions.Remove(id);
-            if (_loadContexts.Remove(id, out var context)) context.Unload();
-            if (hadPage) { PagesChanged?.Invoke(); PageContributionsChanged?.Invoke(); }
-            if (hadComposer) ComposerContributionsChanged?.Invoke();
-        }
+        if (_modules.Remove(id, out var lease)) lease.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        if (_loadContexts.Remove(id, out var context)) context.Unload();
     }
 
     private (PluginManifest Manifest, IPluginPackage? Package, IPluginViewAdapter? Adapter, AssemblyLoadContext? Context, bool AdapterLoaded)
@@ -946,50 +930,13 @@ public sealed class PluginPackageManager : IAsyncDisposable
         PluginStateNotifier.Changed -= OnNotifiedStateChanged;
         _stateStore.Changed -= SyncActivePlugins;
 
-        List<(PluginScope Scope, AssemblyLoadContext? LoadContext, bool HadPage, bool HadComposer)> toDispose = [];
+        await Services.DisposeAsync().ConfigureAwait(false);
         lock (_gate)
         {
+            _modules.Clear();
+            foreach (var context in _loadContexts.Values) context.Unload();
+            _loadContexts.Clear();
             _hostViewOnlyPlugins.Clear();
-            foreach (var id in _activePlugins.Keys.ToArray())
-            {
-                if (_activePlugins.Remove(id, out var entry))
-                {
-                    var hadPage = _pageContributions.Remove(id);
-                    var hadComposer = _composerContributions.Remove(id);
-                    _loadContexts.Remove(id, out var alc);
-                    toDispose.Add((entry.Scope, alc, hadPage, hadComposer));
-                }
-            }
         }
-
-        var anyPage = false;
-        var anyComposer = false;
-        List<Exception>? errors = null;
-        foreach (var item in toDispose)
-        {
-            if (item.HadPage) anyPage = true;
-            if (item.HadComposer) anyComposer = true;
-            try
-            {
-                await item.Scope.DisposeAsync().ConfigureAwait(false);
-            }
-            catch (Exception error)
-            {
-                errors ??= [];
-                errors.Add(error);
-            }
-            finally
-            {
-                item.LoadContext?.Unload();
-            }
-        }
-
-        if (anyPage) { PagesChanged?.Invoke(); PageContributionsChanged?.Invoke(); }
-        if (anyComposer) ComposerContributionsChanged?.Invoke();
-
-        if (errors is { Count: 1 })
-            ExceptionDispatchInfo.Capture(errors[0]).Throw();
-        if (errors is { Count: > 1 })
-            throw new AggregateException("插件管理器释放期间发生多个异常。", errors);
     }
 }

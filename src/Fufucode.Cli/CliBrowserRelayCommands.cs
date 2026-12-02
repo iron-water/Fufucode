@@ -281,7 +281,6 @@ internal static class CliBrowserRelayCommands
             layout,
             toolRegistry,
             pluginState,
-            serviceResolver: null,
             hostSupportsUi: false);
         await using var sessions = new BrowserRelaySessionService(
             layout,
@@ -303,7 +302,7 @@ internal static class CliBrowserRelayCommands
             }
         };
 
-        plugins.ServiceResolver = type => type == typeof(ExternalBrowserBridge) ? server : null;
+        plugins.Services.Provide<ExternalBrowserBridge>(server);
         manager.BindKernel = (project, _) => new(new("cli", project.Path), () => [toolRegistry], new PluginStateSystemPromptProvider(pluginState));
 
         try { plugins.InitializeInstalledPlugins(options.ProjectPath); } catch { }

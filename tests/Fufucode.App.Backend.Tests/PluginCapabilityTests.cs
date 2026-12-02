@@ -73,13 +73,10 @@ internal static class PluginCapabilityTests
         PluginPackageManager.RegisterPackageFactory("agent.computer-use", () => new ComputerUsePluginPackage());
 
         var testRegistry = new PluginToolRegistry(gateway);
-        var packageManager = new PluginPackageManager(layout, testRegistry, store, type =>
-        {
-            if (type == typeof(BrowserUseBridge)) return new FakeBridge();
-            if (type == typeof(IComputerScreenCapture)) return new FakeScreenCapture();
-            if (type == typeof(IComputerInput)) return new FakeInput();
-            return null;
-        });
+        var packageManager = new PluginPackageManager(layout, testRegistry, store);
+        packageManager.Services.Provide<BrowserUseBridge>(new FakeBridge());
+        packageManager.Services.Provide<IComputerScreenCapture>(new FakeScreenCapture());
+        packageManager.Services.Provide<IComputerInput>(new FakeInput());
 
         // 1. 物理未安装确凿证据：目录不存在，无物理文件，无工具
         checks.Check(!packageManager.HasPhysicalPayload("agent.browser-use"),

@@ -8,7 +8,7 @@ namespace Fufucode.App;
 public partial class MainWindow
 {
     /// <summary>
-    /// 进程级虚拟光标注册表。插件通过 ServiceResolver 取得它；
+    /// 进程级虚拟光标注册表。插件通过宿主服务取得它；
     /// 这里持有同一实例并交给 Overlay 绘制，插件程序集不直接引用 App。
     /// </summary>
     private readonly ComputerUseVirtualCursorRegistry _computerCursors = new();

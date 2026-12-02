@@ -62,10 +62,10 @@ internal sealed class FumoProjectRuntime
         };
 
         Plugins = new(layout, Tools, state,
-            serviceResolver: type => type == typeof(ExternalBrowserBridge) ? _relay : null,
             hostSupportsUi: false,
             interaction: Interaction,
             interactionResolver: () => Interaction);
+        Plugins.Services.Provide<ExternalBrowserBridge>(_relay);
         Manager.BindKernel = (project, _) => new(new("fui", project.Path), () => [Tools], new PluginStateSystemPromptProvider(state));
         // Keep the immutable system prompt 100% identical across Desktop App, FUI, and CLI
         // so shared sessions and prompt caches remain consistent across hosts.

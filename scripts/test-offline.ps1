@@ -9,7 +9,8 @@ param(
     [string[]]$Suite = @(),
     [switch]$NoBuild,
     [ValidateRange(1, 3600)][int]$TimeoutSeconds = 300,
-    [string]$OutputDirectory = ''
+    [string]$OutputDirectory = '',
+    [string]$ArtifactsPath = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -34,7 +35,8 @@ foreach ($name in $Suite) {
     if ($name -notin $known -or $excluded.ContainsKey($name)) { throw "Not an offline suite: $name" }
 }
 if (!$NoBuild) {
-    & dotnet build (Join-Path $root 'Fufucode.sln') -c $Configuration --nologo -m:1 *> (Join-Path $output 'build.log')
+    $buildArgs = if ($ArtifactsPath) { @('--artifacts-path', $ArtifactsPath) } else { @() }
+    & dotnet build (Join-Path $root 'Fufucode.sln') -c $Configuration --nologo -m:1 @buildArgs *> (Join-Path $output 'build.log')
     if ($LASTEXITCODE -ne 0) { throw "Build failed; see $output/build.log" }
 }
 
@@ -50,6 +52,9 @@ foreach ($project in $projects) {
     $assembly = @($definition.Project.PropertyGroup.AssemblyName | Where-Object { $_ }) | Select-Object -First 1
     if (!$assembly) { $assembly = $name }
     $exe = Join-Path (Split-Path $project) "bin/$Configuration/net10.0/$assembly$(if ($IsWindows) { '.exe' })"
+    if ($ArtifactsPath) {
+        $exe = Join-Path ([IO.Path]::GetFullPath($ArtifactsPath)) "bin/$name/$($Configuration.ToLowerInvariant())/$assembly$(if ($IsWindows) { '.exe' })"
+    }
     $log = Join-Path $output "$name.log"
     $status = 'Failed'
     $exitCode = $null

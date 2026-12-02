@@ -50,7 +50,7 @@ public sealed class ManagedExecutionJournal
                     catch (ArgumentException) { alive = false; }
                 }
                 return new { receipt, matchingProcessAlive = alive,
-                    effectsKnown = ProductionToolDispatcher.IsPlanSafeTool(receipt.Tool) && receipt.State is "completed" or "failed" or "cancelled" };
+                    effectsKnown = ProductionToolDispatcher.Describe(receipt.Tool).PlanSafe && receipt.State is "completed" or "failed" or "cancelled" };
             }).ToArray();
         return new { receiptsAvailable = true, receipts, detachedChildrenProvenAbsent = false, externalEffectsAutomaticallyReplayed = false };
     }

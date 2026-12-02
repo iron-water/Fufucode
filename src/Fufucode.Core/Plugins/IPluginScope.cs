@@ -14,6 +14,8 @@ namespace Fufucode.Core.Plugins;
 public interface IPluginScope : IAsyncDisposable
 {
     PluginPackageContext Context { get; }
+    void Provide<T>(T value) where T : class;
+    void On<T>(Func<T, CancellationToken, ValueTask> handler) where T : notnull;
     void AddTools(IPluginToolHandler handler);
     void AddPromptSection(Func<string?> provider);
     void AddSettingsSection(PluginSettingsSection section);
@@ -68,6 +70,17 @@ public sealed class PluginScope : IPluginScope
     }
 
     public PluginPackageContext Context { get; }
+    public void Provide<T>(T value) where T : class
+    {
+        ThrowIfDisposed();
+        if (Context.Lifetime is { } life) life.Provide(value);
+        else OnDisposeAsync((Context.Services ?? throw new InvalidOperationException("宿主未提供服务注册表。")).Provide(value).DisposeAsync);
+    }
+    public void On<T>(Func<T, CancellationToken, ValueTask> handler) where T : notnull
+    {
+        ThrowIfDisposed();
+        OnDisposeAsync((Context.Services ?? throw new InvalidOperationException("宿主未提供事件总线。")).Events.On(handler).DisposeAsync);
+    }
 
     public IPluginToolHandler? Handler
     {

@@ -481,7 +481,7 @@ public sealed class NativeCSharpChatSession : IChatSession, IQueuedChatSession, 
         var list = new List<PureToolDefinition>();
         foreach (var definition in ProductionToolDispatcher.GetBuiltinToolDefinitions())
         {
-            if (planOnly && !ProductionToolDispatcher.IsPlanSafeTool(definition.Name)) continue;
+            if (planOnly && !ProductionToolDispatcher.Describe(definition.Name).PlanSafe) continue;
             list.Add(definition);
         }
 

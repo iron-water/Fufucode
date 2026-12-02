@@ -527,6 +527,7 @@ public sealed partial class ComputerUsePlugin : IPluginToolHandler
 /// <summary>电脑操控插件包入口，被 <see cref="PluginPackageManager"/> 动态实例化。</summary>
 public sealed class ComputerUsePluginPackage : IPluginPackage
 {
+    public System.Collections.Generic.IReadOnlyList<System.Type> Optional => [typeof(IComputerScreenCapture), typeof(IComputerInput), typeof(IComputerUseBackend), typeof(ISkyComputerUseBackend), typeof(IComputerUseCursorRegistry)];
     public string Id => "agent.computer-use";
     public string Version => "1.3.0";
 

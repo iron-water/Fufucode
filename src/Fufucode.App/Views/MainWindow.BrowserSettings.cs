@@ -71,14 +71,8 @@ public partial class MainWindow
             return new BrowserSettingsGate(IsBrowserUsePluginEnabled && settings.BrowserUseEnabled, settings.EnableFullCdpAccess);
         }) { ApprovalHandler = ApproveBrowserAgentActionAsync };
         _pluginPackageManager = new PluginPackageManager(layout, _browserToolRegistry, _browserPluginState,
-            serviceResolver: type =>
-            {
-                if (!IsBrowserUsePluginEnabled) return null;
-                if (type == typeof(BrowserUseBridge)) return _wiredBridge;
-                if (type == typeof(ExternalBrowserBridge) && _browserSettings.Store?.Current.ExternalBrowserEnabled == true)
-                    return _externalBrowserBridge;
-                return null;
-            }, toolHostOnly: true);
+            toolHostOnly: true);
+        _pluginPackageManager.Services.Provide<BrowserUseBridge>(_wiredBridge);
         _pluginPackageManager.InitializeInstalledPlugins(_host?.ProjectPath);
     }
 
@@ -177,6 +171,7 @@ public partial class MainWindow
                     CollectHandler = AcceptExternalBrowserCollectAsync,
                     ApprovalHandler = ApproveBrowserAgentActionAsync,
                 };
+                _pluginPackageManager?.Services.Provide<ExternalBrowserBridge>(_externalBrowserBridge);
                 _externalBrowserBridge.StatusChanged += UpdateExternalBrowserStatus;
             }
             var bridge = _externalBrowserBridge;
