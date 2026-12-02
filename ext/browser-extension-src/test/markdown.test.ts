@@ -1,15 +1,23 @@
 import { describe, expect, it } from "bun:test";
-import { renderSafeMarkdown } from "../src/shared/markdown";
+import { renderSafeMarkdown, texToMathML } from "../src/shared/markdown";
 
-describe("markdown, KaTeX & XSS sanitizer", () => {
-  it("renders GFM, highlight.js code blocks, and KaTeX math", () => {
+describe("markdown, MathML & XSS sanitizer", () => {
+  it("compiles TeX to native MathML fractions, roots, and symbols", () => {
+    const ml = texToMathML("\\frac{-b + \\sqrt{\\Delta}}{2a}", true);
+    expect(ml).toContain("<math");
+    expect(ml).toContain("<mfrac>");
+    expect(ml).toContain("<msqrt>");
+    expect(ml).toContain("Δ");
+  });
+
+  it("renders GFM, syntax spans, and MathML while keeping inline code intact", () => {
     const html = renderSafeMarkdown(
       "# 标题\n\n内联公式 $E = mc^2$，代码 `$HOME` 不变。\n\n```ts\nconst x: number = 1;\n```"
     );
     expect(html).toContain("<h1");
-    expect(html).toContain("katex");
+    expect(html).toContain("<math");
     expect(html).toContain("<code>$HOME</code>");
-    expect(html).toContain("language-ts");
+    expect(html).toContain("hl-k");
   });
 
   it("strips script tags, event handlers, and javascript URIs", () => {

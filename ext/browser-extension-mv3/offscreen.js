@@ -4,17 +4,14 @@
   var __defProp = Object.defineProperty;
   var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
   var __getOwnPropNames = Object.getOwnPropertyNames;
-  var __getProtoOf = Object.getPrototypeOf;
-  var __hasOwnProp = Object.prototype.hasOwnProperty;
-  var __commonJS = (cb, mod) => function __require() {
+  var __getProtoOf = Object.getPrototypeOf, __hasOwnProp = Object.prototype.hasOwnProperty;
+  var __commonJS = (cb, mod) => function() {
     return mod || (0, cb[__getOwnPropNames(cb)[0]])((mod = { exports: {} }).exports, mod), mod.exports;
   };
   var __copyProps = (to, from, except, desc) => {
-    if (from && typeof from === "object" || typeof from === "function") {
+    if (from && typeof from == "object" || typeof from == "function")
       for (let key of __getOwnPropNames(from))
-        if (!__hasOwnProp.call(to, key) && key !== except)
-          __defProp(to, key, { get: () => from[key], enumerable: !(desc = __getOwnPropDesc(from, key)) || desc.enumerable });
-    }
+        !__hasOwnProp.call(to, key) && key !== except && __defProp(to, key, { get: () => from[key], enumerable: !(desc = __getOwnPropDesc(from, key)) || desc.enumerable });
     return to;
   };
   var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__getProtoOf(mod)) : {}, __copyProps(
@@ -22,18 +19,16 @@
     // file that has been converted to a CommonJS file using a Babel-
     // compatible transform (i.e. "__esModule" has not been set), then set
     // "default" to the CommonJS "module.exports" for node compatibility.
-    isNodeMode || !mod || !mod.__esModule ? __defProp(target, "default", { value: mod, enumerable: true }) : target,
+    isNodeMode || !mod || !mod.__esModule ? __defProp(target, "default", { value: mod, enumerable: !0 }) : target,
     mod
   ));
 
   // node_modules/gifenc/dist/gifenc.js
   var require_gifenc = __commonJS({
     "node_modules/gifenc/dist/gifenc.js"(exports) {
-      var __defProp2 = Object.defineProperty;
-      var __markAsModule = (target) => __defProp2(target, "__esModule", { value: true });
-      var __export = (target, all) => {
+      var __defProp2 = Object.defineProperty, __markAsModule = (target) => __defProp2(target, "__esModule", { value: !0 }), __export = (target, all) => {
         for (var name in all)
-          __defProp2(target, name, { get: all[name], enumerable: true });
+          __defProp2(target, name, { get: all[name], enumerable: !0 });
       };
       __markAsModule(exports);
       __export(exports, {
@@ -72,8 +67,7 @@
         localColorTableSizeMask: 7
       };
       function createStream(initialCapacity = 256) {
-        let cursor = 0;
-        let contents = new Uint8Array(initialCapacity);
+        let cursor = 0, contents = new Uint8Array(initialCapacity);
         return {
           get buffer() {
             return contents.buffer;
@@ -88,20 +82,15 @@
             return contents.slice(0, cursor);
           },
           writeByte(byte) {
-            expand(cursor + 1);
-            contents[cursor] = byte;
-            cursor++;
+            expand(cursor + 1), contents[cursor] = byte, cursor++;
           },
           writeBytes(data, offset = 0, byteLength = data.length) {
             expand(cursor + byteLength);
-            for (let i = 0; i < byteLength; i++) {
+            for (let i = 0; i < byteLength; i++)
               contents[cursor++] = data[i + offset];
-            }
           },
           writeBytesView(data, offset = 0, byteLength = data.byteLength) {
-            expand(cursor + byteLength);
-            contents.set(data.subarray(offset, offset + byteLength), cursor);
-            cursor += byteLength;
+            expand(cursor + byteLength), contents.set(data.subarray(offset, offset + byteLength), cursor), cursor += byteLength;
           }
         };
         function expand(newCapacity) {
@@ -109,18 +98,12 @@
           if (prevCapacity >= newCapacity)
             return;
           var CAPACITY_DOUBLING_MAX = 1024 * 1024;
-          newCapacity = Math.max(newCapacity, prevCapacity * (prevCapacity < CAPACITY_DOUBLING_MAX ? 2 : 1.125) >>> 0);
-          if (prevCapacity != 0)
-            newCapacity = Math.max(newCapacity, 256);
-          const oldContents = contents;
-          contents = new Uint8Array(newCapacity);
-          if (cursor > 0)
-            contents.set(oldContents.subarray(0, cursor), 0);
+          newCapacity = Math.max(newCapacity, prevCapacity * (prevCapacity < CAPACITY_DOUBLING_MAX ? 2 : 1.125) >>> 0), prevCapacity != 0 && (newCapacity = Math.max(newCapacity, 256));
+          let oldContents = contents;
+          contents = new Uint8Array(newCapacity), cursor > 0 && contents.set(oldContents.subarray(0, cursor), 0);
         }
       }
-      var BITS = 12;
-      var DEFAULT_HSIZE = 5003;
-      var MASKS = [
+      var BITS = 12, DEFAULT_HSIZE = 5003, MASKS = [
         0,
         1,
         3,
@@ -140,110 +123,36 @@
         65535
       ];
       function lzwEncode(width, height, pixels, colorDepth, outStream = createStream(512), accum = new Uint8Array(256), htab = new Int32Array(DEFAULT_HSIZE), codetab = new Int32Array(DEFAULT_HSIZE)) {
-        const hsize = htab.length;
-        const initCodeSize = Math.max(2, colorDepth);
-        accum.fill(0);
-        codetab.fill(0);
-        htab.fill(-1);
-        let cur_accum = 0;
-        let cur_bits = 0;
-        const init_bits = initCodeSize + 1;
-        const g_init_bits = init_bits;
-        let clear_flg = false;
-        let n_bits = g_init_bits;
-        let maxcode = (1 << n_bits) - 1;
-        const ClearCode = 1 << init_bits - 1;
-        const EOFCode = ClearCode + 1;
-        let free_ent = ClearCode + 2;
-        let a_count = 0;
-        let ent = pixels[0];
-        let hshift = 0;
-        for (let fcode = hsize; fcode < 65536; fcode *= 2) {
+        let hsize = htab.length, initCodeSize = Math.max(2, colorDepth);
+        accum.fill(0), codetab.fill(0), htab.fill(-1);
+        let cur_accum = 0, cur_bits = 0, init_bits = initCodeSize + 1, g_init_bits = init_bits, clear_flg = !1, n_bits = g_init_bits, maxcode = (1 << n_bits) - 1, ClearCode = 1 << init_bits - 1, EOFCode = ClearCode + 1, free_ent = ClearCode + 2, a_count = 0, ent = pixels[0], hshift = 0;
+        for (let fcode = hsize; fcode < 65536; fcode *= 2)
           ++hshift;
-        }
-        hshift = 8 - hshift;
-        outStream.writeByte(initCodeSize);
-        output(ClearCode);
-        const length = pixels.length;
-        for (let idx = 1; idx < length; idx++) {
+        hshift = 8 - hshift, outStream.writeByte(initCodeSize), output(ClearCode);
+        let length = pixels.length;
+        for (let idx = 1; idx < length; idx++)
           next_block: {
-            const c = pixels[idx];
-            const fcode = (c << BITS) + ent;
-            let i = c << hshift ^ ent;
+            let c = pixels[idx], fcode = (c << BITS) + ent, i = c << hshift ^ ent;
             if (htab[i] === fcode) {
               ent = codetab[i];
               break next_block;
             }
-            const disp = i === 0 ? 1 : hsize - i;
-            while (htab[i] >= 0) {
-              i -= disp;
-              if (i < 0)
-                i += hsize;
-              if (htab[i] === fcode) {
+            let disp = i === 0 ? 1 : hsize - i;
+            for (; htab[i] >= 0; )
+              if (i -= disp, i < 0 && (i += hsize), htab[i] === fcode) {
                 ent = codetab[i];
                 break next_block;
               }
-            }
-            output(ent);
-            ent = c;
-            if (free_ent < 1 << BITS) {
-              codetab[i] = free_ent++;
-              htab[i] = fcode;
-            } else {
-              htab.fill(-1);
-              free_ent = ClearCode + 2;
-              clear_flg = true;
-              output(ClearCode);
-            }
+            output(ent), ent = c, free_ent < 1 << BITS ? (codetab[i] = free_ent++, htab[i] = fcode) : (htab.fill(-1), free_ent = ClearCode + 2, clear_flg = !0, output(ClearCode));
           }
-        }
-        output(ent);
-        output(EOFCode);
-        outStream.writeByte(0);
-        return outStream.bytesView();
+        return output(ent), output(EOFCode), outStream.writeByte(0), outStream.bytesView();
         function output(code) {
-          cur_accum &= MASKS[cur_bits];
-          if (cur_bits > 0)
-            cur_accum |= code << cur_bits;
-          else
-            cur_accum = code;
-          cur_bits += n_bits;
-          while (cur_bits >= 8) {
-            accum[a_count++] = cur_accum & 255;
-            if (a_count >= 254) {
-              outStream.writeByte(a_count);
-              outStream.writeBytesView(accum, 0, a_count);
-              a_count = 0;
-            }
-            cur_accum >>= 8;
-            cur_bits -= 8;
-          }
-          if (free_ent > maxcode || clear_flg) {
-            if (clear_flg) {
-              n_bits = g_init_bits;
-              maxcode = (1 << n_bits) - 1;
-              clear_flg = false;
-            } else {
-              ++n_bits;
-              maxcode = n_bits === BITS ? 1 << n_bits : (1 << n_bits) - 1;
-            }
-          }
-          if (code == EOFCode) {
-            while (cur_bits > 0) {
-              accum[a_count++] = cur_accum & 255;
-              if (a_count >= 254) {
-                outStream.writeByte(a_count);
-                outStream.writeBytesView(accum, 0, a_count);
-                a_count = 0;
-              }
-              cur_accum >>= 8;
-              cur_bits -= 8;
-            }
-            if (a_count > 0) {
-              outStream.writeByte(a_count);
-              outStream.writeBytesView(accum, 0, a_count);
-              a_count = 0;
-            }
+          for (cur_accum &= MASKS[cur_bits], cur_bits > 0 ? cur_accum |= code << cur_bits : cur_accum = code, cur_bits += n_bits; cur_bits >= 8; )
+            accum[a_count++] = cur_accum & 255, a_count >= 254 && (outStream.writeByte(a_count), outStream.writeBytesView(accum, 0, a_count), a_count = 0), cur_accum >>= 8, cur_bits -= 8;
+          if ((free_ent > maxcode || clear_flg) && (clear_flg ? (n_bits = g_init_bits, maxcode = (1 << n_bits) - 1, clear_flg = !1) : (++n_bits, maxcode = n_bits === BITS ? 1 << n_bits : (1 << n_bits) - 1)), code == EOFCode) {
+            for (; cur_bits > 0; )
+              accum[a_count++] = cur_accum & 255, a_count >= 254 && (outStream.writeByte(a_count), outStream.writeBytesView(accum, 0, a_count), a_count = 0), cur_accum >>= 8, cur_bits -= 8;
+            a_count > 0 && (outStream.writeByte(a_count), outStream.writeBytesView(accum, 0, a_count), a_count = 0);
           }
         }
       }
@@ -264,40 +173,16 @@
         return value * value;
       }
       function find_nn(bins, idx, hasAlpha) {
-        var nn = 0;
-        var err = 1e100;
-        const bin1 = bins[idx];
-        const n1 = bin1.cnt;
-        const wa = bin1.ac;
-        const wr = bin1.rc;
-        const wg = bin1.gc;
-        const wb = bin1.bc;
+        var nn = 0, err = 1e100;
+        let bin1 = bins[idx], n1 = bin1.cnt, wa = bin1.ac, wr = bin1.rc, wg = bin1.gc, wb = bin1.bc;
         for (var i = bin1.fw; i != 0; i = bins[i].fw) {
-          const bin = bins[i];
-          const n2 = bin.cnt;
-          const nerr2 = n1 * n2 / (n1 + n2);
-          if (nerr2 >= err)
-            continue;
-          var nerr = 0;
-          if (hasAlpha) {
-            nerr += nerr2 * sqr(bin.ac - wa);
-            if (nerr >= err)
-              continue;
+          let bin = bins[i], n2 = bin.cnt, nerr2 = n1 * n2 / (n1 + n2);
+          if (!(nerr2 >= err)) {
+            var nerr = 0;
+            hasAlpha && (nerr += nerr2 * sqr(bin.ac - wa), nerr >= err) || (nerr += nerr2 * sqr(bin.rc - wr), !(nerr >= err) && (nerr += nerr2 * sqr(bin.gc - wg), !(nerr >= err) && (nerr += nerr2 * sqr(bin.bc - wb), !(nerr >= err) && (err = nerr, nn = i))));
           }
-          nerr += nerr2 * sqr(bin.rc - wr);
-          if (nerr >= err)
-            continue;
-          nerr += nerr2 * sqr(bin.gc - wg);
-          if (nerr >= err)
-            continue;
-          nerr += nerr2 * sqr(bin.bc - wb);
-          if (nerr >= err)
-            continue;
-          err = nerr;
-          nn = i;
         }
-        bin1.err = err;
-        bin1.nn = nn;
+        bin1.err = err, bin1.nn = nn;
       }
       function create_bin() {
         return {
@@ -315,192 +200,94 @@
         };
       }
       function create_bin_list(data, format) {
-        const bincount = format === "rgb444" ? 4096 : 65536;
-        const bins = new Array(bincount);
-        const size = data.length;
-        if (format === "rgba4444") {
+        let bincount = format === "rgb444" ? 4096 : 65536, bins = new Array(bincount), size = data.length;
+        if (format === "rgba4444")
           for (let i = 0; i < size; ++i) {
-            const color = data[i];
-            const a = color >> 24 & 255;
-            const b = color >> 16 & 255;
-            const g = color >> 8 & 255;
-            const r = color & 255;
-            const index = rgba8888_to_rgba4444(r, g, b, a);
-            let bin = index in bins ? bins[index] : bins[index] = create_bin();
-            bin.rc += r;
-            bin.gc += g;
-            bin.bc += b;
-            bin.ac += a;
-            bin.cnt++;
+            let color = data[i], a = color >> 24 & 255, b = color >> 16 & 255, g = color >> 8 & 255, r = color & 255, index = rgba8888_to_rgba4444(r, g, b, a), bin = index in bins ? bins[index] : bins[index] = create_bin();
+            bin.rc += r, bin.gc += g, bin.bc += b, bin.ac += a, bin.cnt++;
           }
-        } else if (format === "rgb444") {
+        else if (format === "rgb444")
           for (let i = 0; i < size; ++i) {
-            const color = data[i];
-            const b = color >> 16 & 255;
-            const g = color >> 8 & 255;
-            const r = color & 255;
-            const index = rgb888_to_rgb444(r, g, b);
-            let bin = index in bins ? bins[index] : bins[index] = create_bin();
-            bin.rc += r;
-            bin.gc += g;
-            bin.bc += b;
-            bin.cnt++;
+            let color = data[i], b = color >> 16 & 255, g = color >> 8 & 255, r = color & 255, index = rgb888_to_rgb444(r, g, b), bin = index in bins ? bins[index] : bins[index] = create_bin();
+            bin.rc += r, bin.gc += g, bin.bc += b, bin.cnt++;
           }
-        } else {
+        else
           for (let i = 0; i < size; ++i) {
-            const color = data[i];
-            const b = color >> 16 & 255;
-            const g = color >> 8 & 255;
-            const r = color & 255;
-            const index = rgb888_to_rgb565(r, g, b);
-            let bin = index in bins ? bins[index] : bins[index] = create_bin();
-            bin.rc += r;
-            bin.gc += g;
-            bin.bc += b;
-            bin.cnt++;
+            let color = data[i], b = color >> 16 & 255, g = color >> 8 & 255, r = color & 255, index = rgb888_to_rgb565(r, g, b), bin = index in bins ? bins[index] : bins[index] = create_bin();
+            bin.rc += r, bin.gc += g, bin.bc += b, bin.cnt++;
           }
-        }
         return bins;
       }
       function quantize2(rgba, maxColors, opts = {}) {
-        const {
+        let {
           format = "rgb565",
-          clearAlpha = true,
+          clearAlpha = !0,
           clearAlphaColor = 0,
           clearAlphaThreshold = 0,
-          oneBitAlpha = false
+          oneBitAlpha = !1
         } = opts;
-        if (!rgba || !rgba.buffer) {
+        if (!rgba || !rgba.buffer)
           throw new Error("quantize() expected RGBA Uint8Array data");
-        }
-        if (!(rgba instanceof Uint8Array) && !(rgba instanceof Uint8ClampedArray)) {
+        if (!(rgba instanceof Uint8Array) && !(rgba instanceof Uint8ClampedArray))
           throw new Error("quantize() expected RGBA Uint8Array data");
-        }
-        const data = new Uint32Array(rgba.buffer);
-        let useSqrt = opts.useSqrt !== false;
-        const hasAlpha = format === "rgba4444";
-        const bins = create_bin_list(data, format);
-        const bincount = bins.length;
-        const bincountMinusOne = bincount - 1;
-        const heap = new Uint32Array(bincount + 1);
-        var maxbins = 0;
-        for (var i = 0; i < bincount; ++i) {
-          const bin = bins[i];
+        let data = new Uint32Array(rgba.buffer), useSqrt = opts.useSqrt !== !1, hasAlpha = format === "rgba4444", bins = create_bin_list(data, format), bincount = bins.length, bincountMinusOne = bincount - 1, heap = new Uint32Array(bincount + 1);
+        for (var maxbins = 0, i = 0; i < bincount; ++i) {
+          let bin = bins[i];
           if (bin != null) {
             var d = 1 / bin.cnt;
-            if (hasAlpha)
-              bin.ac *= d;
-            bin.rc *= d;
-            bin.gc *= d;
-            bin.bc *= d;
-            bins[maxbins++] = bin;
+            hasAlpha && (bin.ac *= d), bin.rc *= d, bin.gc *= d, bin.bc *= d, bins[maxbins++] = bin;
           }
         }
-        if (sqr(maxColors) / maxbins < 0.022) {
-          useSqrt = false;
-        }
-        var i = 0;
-        for (; i < maxbins - 1; ++i) {
-          bins[i].fw = i + 1;
-          bins[i + 1].bk = i;
-          if (useSqrt)
-            bins[i].cnt = Math.sqrt(bins[i].cnt);
-        }
-        if (useSqrt)
-          bins[i].cnt = Math.sqrt(bins[i].cnt);
+        sqr(maxColors) / maxbins < 0.022 && (useSqrt = !1);
+        for (var i = 0; i < maxbins - 1; ++i)
+          bins[i].fw = i + 1, bins[i + 1].bk = i, useSqrt && (bins[i].cnt = Math.sqrt(bins[i].cnt));
+        useSqrt && (bins[i].cnt = Math.sqrt(bins[i].cnt));
         var h, l, l2;
         for (i = 0; i < maxbins; ++i) {
-          find_nn(bins, i, false);
+          find_nn(bins, i, !1);
           var err = bins[i].err;
-          for (l = ++heap[0]; l > 1; l = l2) {
-            l2 = l >> 1;
-            if (bins[h = heap[l2]].err <= err)
-              break;
+          for (l = ++heap[0]; l > 1 && (l2 = l >> 1, !(bins[h = heap[l2]].err <= err)); l = l2)
             heap[l] = h;
-          }
           heap[l] = i;
         }
         var extbins = maxbins - maxColors;
         for (i = 0; i < extbins; ) {
-          var tb;
-          for (; ; ) {
+          for (var tb; ; ) {
             var b1 = heap[1];
-            tb = bins[b1];
-            if (tb.tm >= tb.mtm && bins[tb.nn].mtm <= tb.tm)
+            if (tb = bins[b1], tb.tm >= tb.mtm && bins[tb.nn].mtm <= tb.tm)
               break;
-            if (tb.mtm == bincountMinusOne)
-              b1 = heap[1] = heap[heap[0]--];
-            else {
-              find_nn(bins, b1, false);
-              tb.tm = i;
-            }
+            tb.mtm == bincountMinusOne ? b1 = heap[1] = heap[heap[0]--] : (find_nn(bins, b1, !1), tb.tm = i);
             var err = bins[b1].err;
-            for (l = 1; (l2 = l + l) <= heap[0]; l = l2) {
-              if (l2 < heap[0] && bins[heap[l2]].err > bins[heap[l2 + 1]].err)
-                l2++;
-              if (err <= bins[h = heap[l2]].err)
-                break;
+            for (l = 1; (l2 = l + l) <= heap[0] && (l2 < heap[0] && bins[heap[l2]].err > bins[heap[l2 + 1]].err && l2++, !(err <= bins[h = heap[l2]].err)); l = l2)
               heap[l] = h;
-            }
             heap[l] = b1;
           }
-          var nb = bins[tb.nn];
-          var n1 = tb.cnt;
-          var n2 = nb.cnt;
-          var d = 1 / (n1 + n2);
-          if (hasAlpha)
-            tb.ac = d * (n1 * tb.ac + n2 * nb.ac);
-          tb.rc = d * (n1 * tb.rc + n2 * nb.rc);
-          tb.gc = d * (n1 * tb.gc + n2 * nb.gc);
-          tb.bc = d * (n1 * tb.bc + n2 * nb.bc);
-          tb.cnt += nb.cnt;
-          tb.mtm = ++i;
-          bins[nb.bk].fw = nb.fw;
-          bins[nb.fw].bk = nb.bk;
-          nb.mtm = bincountMinusOne;
+          var nb = bins[tb.nn], n1 = tb.cnt, n2 = nb.cnt, d = 1 / (n1 + n2);
+          hasAlpha && (tb.ac = d * (n1 * tb.ac + n2 * nb.ac)), tb.rc = d * (n1 * tb.rc + n2 * nb.rc), tb.gc = d * (n1 * tb.gc + n2 * nb.gc), tb.bc = d * (n1 * tb.bc + n2 * nb.bc), tb.cnt += nb.cnt, tb.mtm = ++i, bins[nb.bk].fw = nb.fw, bins[nb.fw].bk = nb.bk, nb.mtm = bincountMinusOne;
         }
         let palette = [];
         var k = 0;
         for (i = 0; ; ++k) {
-          let r = clamp(Math.round(bins[i].rc), 0, 255);
-          let g = clamp(Math.round(bins[i].gc), 0, 255);
-          let b = clamp(Math.round(bins[i].bc), 0, 255);
-          let a = 255;
-          if (hasAlpha) {
-            a = clamp(Math.round(bins[i].ac), 0, 255);
-            if (oneBitAlpha) {
-              const threshold = typeof oneBitAlpha === "number" ? oneBitAlpha : 127;
-              a = a <= threshold ? 0 : 255;
-            }
-            if (clearAlpha && a <= clearAlphaThreshold) {
-              r = g = b = clearAlphaColor;
-              a = 0;
-            }
-          }
-          const color = hasAlpha ? [r, g, b, a] : [r, g, b];
-          const exists = existsInPalette(palette, color);
-          if (!exists)
-            palette.push(color);
-          if ((i = bins[i].fw) == 0)
+          let r = clamp(Math.round(bins[i].rc), 0, 255), g = clamp(Math.round(bins[i].gc), 0, 255), b = clamp(Math.round(bins[i].bc), 0, 255), a = 255;
+          hasAlpha && (a = clamp(Math.round(bins[i].ac), 0, 255), oneBitAlpha && (a = a <= (typeof oneBitAlpha == "number" ? oneBitAlpha : 127) ? 0 : 255), clearAlpha && a <= clearAlphaThreshold && (r = g = b = clearAlphaColor, a = 0));
+          let color = hasAlpha ? [r, g, b, a] : [r, g, b];
+          if (existsInPalette(palette, color) || palette.push(color), (i = bins[i].fw) == 0)
             break;
         }
         return palette;
       }
       function existsInPalette(palette, color) {
         for (let i = 0; i < palette.length; i++) {
-          const p = palette[i];
-          let matchesRGB = p[0] === color[0] && p[1] === color[1] && p[2] === color[2];
-          let matchesAlpha = p.length >= 4 && color.length >= 4 ? p[3] === color[3] : true;
+          let p = palette[i], matchesRGB = p[0] === color[0] && p[1] === color[1] && p[2] === color[2], matchesAlpha = p.length >= 4 && color.length >= 4 ? p[3] === color[3] : !0;
           if (matchesRGB && matchesAlpha)
-            return true;
+            return !0;
         }
-        return false;
+        return !1;
       }
       function euclideanDistanceSquared(a, b) {
-        var sum = 0;
-        var n;
+        var sum = 0, n;
         for (n = 0; n < a.length; n++) {
-          const dx = a[n] - b[n];
+          let dx = a[n] - b[n];
           sum += dx * dx;
         }
         return sum;
@@ -509,162 +296,92 @@
         return step > 1 ? Math.round(byte / step) * step : byte;
       }
       function prequantize(rgba, { roundRGB = 5, roundAlpha = 10, oneBitAlpha = null } = {}) {
-        const data = new Uint32Array(rgba.buffer);
+        let data = new Uint32Array(rgba.buffer);
         for (let i = 0; i < data.length; i++) {
-          const color = data[i];
-          let a = color >> 24 & 255;
-          let b = color >> 16 & 255;
-          let g = color >> 8 & 255;
-          let r = color & 255;
-          a = roundStep(a, roundAlpha);
-          if (oneBitAlpha) {
-            const threshold = typeof oneBitAlpha === "number" ? oneBitAlpha : 127;
-            a = a <= threshold ? 0 : 255;
-          }
-          r = roundStep(r, roundRGB);
-          g = roundStep(g, roundRGB);
-          b = roundStep(b, roundRGB);
-          data[i] = a << 24 | b << 16 | g << 8 | r << 0;
+          let color = data[i], a = color >> 24 & 255, b = color >> 16 & 255, g = color >> 8 & 255, r = color & 255;
+          a = roundStep(a, roundAlpha), oneBitAlpha && (a = a <= (typeof oneBitAlpha == "number" ? oneBitAlpha : 127) ? 0 : 255), r = roundStep(r, roundRGB), g = roundStep(g, roundRGB), b = roundStep(b, roundRGB), data[i] = a << 24 | b << 16 | g << 8 | r << 0;
         }
       }
       function applyPalette2(rgba, palette, format = "rgb565") {
-        if (!rgba || !rgba.buffer) {
+        if (!rgba || !rgba.buffer)
           throw new Error("quantize() expected RGBA Uint8Array data");
-        }
-        if (!(rgba instanceof Uint8Array) && !(rgba instanceof Uint8ClampedArray)) {
+        if (!(rgba instanceof Uint8Array) && !(rgba instanceof Uint8ClampedArray))
           throw new Error("quantize() expected RGBA Uint8Array data");
-        }
-        if (palette.length > 256) {
+        if (palette.length > 256)
           throw new Error("applyPalette() only works with 256 colors or less");
-        }
-        const data = new Uint32Array(rgba.buffer);
-        const length = data.length;
-        const bincount = format === "rgb444" ? 4096 : 65536;
-        const index = new Uint8Array(length);
-        const cache = new Array(bincount);
-        const hasAlpha = format === "rgba4444";
-        if (format === "rgba4444") {
+        let data = new Uint32Array(rgba.buffer), length = data.length, bincount = format === "rgb444" ? 4096 : 65536, index = new Uint8Array(length), cache = new Array(bincount), hasAlpha = format === "rgba4444";
+        if (format === "rgba4444")
           for (let i = 0; i < length; i++) {
-            const color = data[i];
-            const a = color >> 24 & 255;
-            const b = color >> 16 & 255;
-            const g = color >> 8 & 255;
-            const r = color & 255;
-            const key = rgba8888_to_rgba4444(r, g, b, a);
-            const idx = key in cache ? cache[key] : cache[key] = nearestColorIndexRGBA(r, g, b, a, palette);
+            let color = data[i], a = color >> 24 & 255, b = color >> 16 & 255, g = color >> 8 & 255, r = color & 255, key = rgba8888_to_rgba4444(r, g, b, a), idx = key in cache ? cache[key] : cache[key] = nearestColorIndexRGBA(r, g, b, a, palette);
             index[i] = idx;
           }
-        } else {
-          const rgb888_to_key = format === "rgb444" ? rgb888_to_rgb444 : rgb888_to_rgb565;
+        else {
+          let rgb888_to_key = format === "rgb444" ? rgb888_to_rgb444 : rgb888_to_rgb565;
           for (let i = 0; i < length; i++) {
-            const color = data[i];
-            const b = color >> 16 & 255;
-            const g = color >> 8 & 255;
-            const r = color & 255;
-            const key = rgb888_to_key(r, g, b);
-            const idx = key in cache ? cache[key] : cache[key] = nearestColorIndexRGB(r, g, b, palette);
+            let color = data[i], b = color >> 16 & 255, g = color >> 8 & 255, r = color & 255, key = rgb888_to_key(r, g, b), idx = key in cache ? cache[key] : cache[key] = nearestColorIndexRGB(r, g, b, palette);
             index[i] = idx;
           }
         }
         return index;
       }
       function nearestColorIndexRGBA(r, g, b, a, palette) {
-        let k = 0;
-        let mindist = 1e100;
+        let k = 0, mindist = 1e100;
         for (let i = 0; i < palette.length; i++) {
-          const px2 = palette[i];
-          const a2 = px2[3];
-          let curdist = sqr2(a2 - a);
+          let px2 = palette[i], a2 = px2[3], curdist = sqr2(a2 - a);
           if (curdist > mindist)
             continue;
-          const r2 = px2[0];
-          curdist += sqr2(r2 - r);
-          if (curdist > mindist)
+          let r2 = px2[0];
+          if (curdist += sqr2(r2 - r), curdist > mindist)
             continue;
-          const g2 = px2[1];
-          curdist += sqr2(g2 - g);
-          if (curdist > mindist)
+          let g2 = px2[1];
+          if (curdist += sqr2(g2 - g), curdist > mindist)
             continue;
-          const b2 = px2[2];
-          curdist += sqr2(b2 - b);
-          if (curdist > mindist)
-            continue;
-          mindist = curdist;
-          k = i;
+          let b2 = px2[2];
+          curdist += sqr2(b2 - b), !(curdist > mindist) && (mindist = curdist, k = i);
         }
         return k;
       }
       function nearestColorIndexRGB(r, g, b, palette) {
-        let k = 0;
-        let mindist = 1e100;
+        let k = 0, mindist = 1e100;
         for (let i = 0; i < palette.length; i++) {
-          const px2 = palette[i];
-          const r2 = px2[0];
-          let curdist = sqr2(r2 - r);
+          let px2 = palette[i], r2 = px2[0], curdist = sqr2(r2 - r);
           if (curdist > mindist)
             continue;
-          const g2 = px2[1];
-          curdist += sqr2(g2 - g);
-          if (curdist > mindist)
+          let g2 = px2[1];
+          if (curdist += sqr2(g2 - g), curdist > mindist)
             continue;
-          const b2 = px2[2];
-          curdist += sqr2(b2 - b);
-          if (curdist > mindist)
-            continue;
-          mindist = curdist;
-          k = i;
+          let b2 = px2[2];
+          curdist += sqr2(b2 - b), !(curdist > mindist) && (mindist = curdist, k = i);
         }
         return k;
       }
       function snapColorsToPalette(palette, knownColors, threshold = 5) {
         if (!palette.length || !knownColors.length)
           return;
-        const paletteRGB = palette.map((p) => p.slice(0, 3));
-        const thresholdSq = threshold * threshold;
-        const dim = palette[0].length;
+        let paletteRGB = palette.map((p) => p.slice(0, 3)), thresholdSq = threshold * threshold, dim = palette[0].length;
         for (let i = 0; i < knownColors.length; i++) {
           let color = knownColors[i];
-          if (color.length < dim) {
-            color = [color[0], color[1], color[2], 255];
-          } else if (color.length > dim) {
-            color = color.slice(0, 3);
-          } else {
-            color = color.slice();
-          }
-          const r = nearestColorIndexWithDistance(paletteRGB, color.slice(0, 3), euclideanDistanceSquared);
-          const idx = r[0];
-          const distanceSq = r[1];
-          if (distanceSq > 0 && distanceSq <= thresholdSq) {
-            palette[idx] = color;
-          }
+          color.length < dim ? color = [color[0], color[1], color[2], 255] : color.length > dim ? color = color.slice(0, 3) : color = color.slice();
+          let r = nearestColorIndexWithDistance(paletteRGB, color.slice(0, 3), euclideanDistanceSquared), idx = r[0], distanceSq = r[1];
+          distanceSq > 0 && distanceSq <= thresholdSq && (palette[idx] = color);
         }
       }
       function sqr2(a) {
         return a * a;
       }
       function nearestColorIndex(colors, pixel, distanceFn = euclideanDistanceSquared) {
-        let minDist = Infinity;
-        let minDistIndex = -1;
+        let minDist = 1 / 0, minDistIndex = -1;
         for (let j = 0; j < colors.length; j++) {
-          const paletteColor = colors[j];
-          const dist = distanceFn(pixel, paletteColor);
-          if (dist < minDist) {
-            minDist = dist;
-            minDistIndex = j;
-          }
+          let paletteColor = colors[j], dist = distanceFn(pixel, paletteColor);
+          dist < minDist && (minDist = dist, minDistIndex = j);
         }
         return minDistIndex;
       }
       function nearestColorIndexWithDistance(colors, pixel, distanceFn = euclideanDistanceSquared) {
-        let minDist = Infinity;
-        let minDistIndex = -1;
+        let minDist = 1 / 0, minDistIndex = -1;
         for (let j = 0; j < colors.length; j++) {
-          const paletteColor = colors[j];
-          const dist = distanceFn(pixel, paletteColor);
-          if (dist < minDist) {
-            minDist = dist;
-            minDistIndex = j;
-          }
+          let paletteColor = colors[j], dist = distanceFn(pixel, paletteColor);
+          dist < minDist && (minDist = dist, minDistIndex = j);
         }
         return [minDistIndex, minDist];
       }
@@ -672,17 +389,10 @@
         return colors[nearestColorIndex(colors, pixel, distanceFn)];
       }
       function GIFEncoder2(opt = {}) {
-        const { initialCapacity = 4096, auto = true } = opt;
-        const stream = createStream(initialCapacity);
-        const HSIZE = 5003;
-        const accum = new Uint8Array(256);
-        const htab = new Int32Array(HSIZE);
-        const codetab = new Int32Array(HSIZE);
-        let hasInit = false;
+        let { initialCapacity = 4096, auto = !0 } = opt, stream = createStream(initialCapacity), HSIZE = 5003, accum = new Uint8Array(256), htab = new Int32Array(HSIZE), codetab = new Int32Array(HSIZE), hasInit = !1;
         return {
           reset() {
-            stream.reset();
-            hasInit = false;
+            stream.reset(), hasInit = !1;
           },
           finish() {
             stream.writeByte(constants_default.trailer);
@@ -701,44 +411,24 @@
           },
           writeHeader,
           writeFrame(index, width, height, opts = {}) {
-            const {
-              transparent = false,
+            let {
+              transparent = !1,
               transparentIndex = 0,
               delay = 0,
               palette = null,
               repeat = 0,
               colorDepth = 8,
               dispose = -1
-            } = opts;
-            let first = false;
-            if (auto) {
-              if (!hasInit) {
-                first = true;
-                writeHeader();
-                hasInit = true;
-              }
-            } else {
-              first = Boolean(opts.first);
-            }
-            width = Math.max(0, Math.floor(width));
-            height = Math.max(0, Math.floor(height));
-            if (first) {
-              if (!palette) {
+            } = opts, first = !1;
+            if (auto ? hasInit || (first = !0, writeHeader(), hasInit = !0) : first = !!opts.first, width = Math.max(0, Math.floor(width)), height = Math.max(0, Math.floor(height)), first) {
+              if (!palette)
                 throw new Error("First frame must include a { palette } option");
-              }
-              encodeLogicalScreenDescriptor(stream, width, height, palette, colorDepth);
-              encodeColorTable(stream, palette);
-              if (repeat >= 0) {
-                encodeNetscapeExt(stream, repeat);
-              }
+              encodeLogicalScreenDescriptor(stream, width, height, palette, colorDepth), encodeColorTable(stream, palette), repeat >= 0 && encodeNetscapeExt(stream, repeat);
             }
-            const delayTime = Math.round(delay / 10);
+            let delayTime = Math.round(delay / 10);
             encodeGraphicControlExt(stream, dispose, delayTime, transparent, transparentIndex);
-            const useLocalColorTable = Boolean(palette) && !first;
-            encodeImageDescriptor(stream, width, height, useLocalColorTable ? palette : null);
-            if (useLocalColorTable)
-              encodeColorTable(stream, palette);
-            encodePixels(stream, index, width, height, colorDepth, accum, htab, codetab);
+            let useLocalColorTable = !!palette && !first;
+            encodeImageDescriptor(stream, width, height, useLocalColorTable ? palette : null), useLocalColorTable && encodeColorTable(stream, palette), encodePixels(stream, index, width, height, colorDepth, accum, htab, codetab);
           }
         };
         function writeHeader() {
@@ -746,90 +436,40 @@
         }
       }
       function encodeGraphicControlExt(stream, dispose, delay, transparent, transparentIndex) {
-        stream.writeByte(33);
-        stream.writeByte(249);
-        stream.writeByte(4);
-        if (transparentIndex < 0) {
-          transparentIndex = 0;
-          transparent = false;
-        }
+        stream.writeByte(33), stream.writeByte(249), stream.writeByte(4), transparentIndex < 0 && (transparentIndex = 0, transparent = !1);
         var transp, disp;
-        if (!transparent) {
-          transp = 0;
-          disp = 0;
-        } else {
-          transp = 1;
-          disp = 2;
-        }
-        if (dispose >= 0) {
-          disp = dispose & 7;
-        }
-        disp <<= 2;
-        const userInput = 0;
-        stream.writeByte(0 | disp | userInput | transp);
-        writeUInt16(stream, delay);
-        stream.writeByte(transparentIndex || 0);
-        stream.writeByte(0);
+        transparent ? (transp = 1, disp = 2) : (transp = 0, disp = 0), dispose >= 0 && (disp = dispose & 7), disp <<= 2, stream.writeByte(0 | disp | 0 | transp), writeUInt16(stream, delay), stream.writeByte(transparentIndex || 0), stream.writeByte(0);
       }
       function encodeLogicalScreenDescriptor(stream, width, height, palette, colorDepth = 8) {
-        const globalColorTableFlag = 1;
-        const sortFlag = 0;
-        const globalColorTableSize = colorTableSize(palette.length) - 1;
-        const fields = globalColorTableFlag << 7 | colorDepth - 1 << 4 | sortFlag << 3 | globalColorTableSize;
-        const backgroundColorIndex = 0;
-        const pixelAspectRatio = 0;
-        writeUInt16(stream, width);
-        writeUInt16(stream, height);
-        stream.writeBytes([fields, backgroundColorIndex, pixelAspectRatio]);
+        let globalColorTableSize = colorTableSize(palette.length) - 1, fields = 128 | colorDepth - 1 << 4 | 0 | globalColorTableSize, backgroundColorIndex = 0, pixelAspectRatio = 0;
+        writeUInt16(stream, width), writeUInt16(stream, height), stream.writeBytes([fields, backgroundColorIndex, pixelAspectRatio]);
       }
       function encodeNetscapeExt(stream, repeat) {
-        stream.writeByte(33);
-        stream.writeByte(255);
-        stream.writeByte(11);
-        writeUTFBytes(stream, "NETSCAPE2.0");
-        stream.writeByte(3);
-        stream.writeByte(1);
-        writeUInt16(stream, repeat);
-        stream.writeByte(0);
+        stream.writeByte(33), stream.writeByte(255), stream.writeByte(11), writeUTFBytes(stream, "NETSCAPE2.0"), stream.writeByte(3), stream.writeByte(1), writeUInt16(stream, repeat), stream.writeByte(0);
       }
       function encodeColorTable(stream, palette) {
-        const colorTableLength = 1 << colorTableSize(palette.length);
+        let colorTableLength = 1 << colorTableSize(palette.length);
         for (let i = 0; i < colorTableLength; i++) {
           let color = [0, 0, 0];
-          if (i < palette.length) {
-            color = palette[i];
-          }
-          stream.writeByte(color[0]);
-          stream.writeByte(color[1]);
-          stream.writeByte(color[2]);
+          i < palette.length && (color = palette[i]), stream.writeByte(color[0]), stream.writeByte(color[1]), stream.writeByte(color[2]);
         }
       }
       function encodeImageDescriptor(stream, width, height, localPalette) {
-        stream.writeByte(44);
-        writeUInt16(stream, 0);
-        writeUInt16(stream, 0);
-        writeUInt16(stream, width);
-        writeUInt16(stream, height);
-        if (localPalette) {
-          const interlace = 0;
-          const sorted = 0;
-          const palSize = colorTableSize(localPalette.length) - 1;
-          stream.writeByte(128 | interlace | sorted | 0 | palSize);
-        } else {
+        if (stream.writeByte(44), writeUInt16(stream, 0), writeUInt16(stream, 0), writeUInt16(stream, width), writeUInt16(stream, height), localPalette) {
+          let palSize = colorTableSize(localPalette.length) - 1;
+          stream.writeByte(128 | palSize);
+        } else
           stream.writeByte(0);
-        }
       }
       function encodePixels(stream, index, width, height, colorDepth = 8, accum, htab, codetab) {
         lzwEncode_default(width, height, index, colorDepth, stream, accum, htab, codetab);
       }
       function writeUInt16(stream, short) {
-        stream.writeByte(short & 255);
-        stream.writeByte(short >> 8 & 255);
+        stream.writeByte(short & 255), stream.writeByte(short >> 8 & 255);
       }
       function writeUTFBytes(stream, text) {
-        for (var i = 0; i < text.length; i++) {
+        for (var i = 0; i < text.length; i++)
           stream.writeByte(text.charCodeAt(i));
-        }
       }
       function colorTableSize(length) {
         return Math.max(Math.ceil(Math.log2(length)), 1);
@@ -840,50 +480,31 @@
 
   // src/offscreen/offscreen.ts
   var import_gifenc = __toESM(require_gifenc(), 1);
-  chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
-    if (!msg || msg.target !== "offscreen" || msg.t !== "gif:encode") return false;
-    encodeGif(msg.frames || [], msg.delayMs ?? 700, msg.maxWidth ?? 960).then((dataUrl) => sendResponse({ ok: true, dataUrl })).catch((err) => sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) }));
-    return true;
-  });
+  chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => !msg || msg.target !== "offscreen" || msg.t !== "gif:encode" ? !1 : (encodeGif(msg.frames || [], msg.delayMs ?? 700, msg.maxWidth ?? 960).then((dataUrl) => sendResponse({ ok: !0, dataUrl })).catch((err) => sendResponse({ ok: !1, error: err instanceof Error ? err.message : String(err) })), !0));
   async function encodeGif(frameDataUrls, delayMs, maxWidth) {
     if (!frameDataUrls.length) throw new Error("\u6CA1\u6709\u53EF\u7528\u4E8E\u751F\u6210 GIF \u7684\u622A\u56FE\u5E27\u3002");
-    const firstImg = await loadBitmap(frameDataUrls[0]);
-    const scale = firstImg.width > maxWidth ? maxWidth / firstImg.width : 1;
-    const width = Math.max(64, Math.round(firstImg.width * scale));
-    const height = Math.max(64, Math.round(firstImg.height * scale));
-    const canvas = document.createElement("canvas");
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    let firstImg = await loadBitmap(frameDataUrls[0]), scale = firstImg.width > maxWidth ? maxWidth / firstImg.width : 1, width = Math.max(64, Math.round(firstImg.width * scale)), height = Math.max(64, Math.round(firstImg.height * scale)), canvas = document.createElement("canvas");
+    canvas.width = width, canvas.height = height;
+    let ctx = canvas.getContext("2d", { willReadFrequently: !0 });
     if (!ctx) throw new Error("\u65E0\u6CD5\u521B\u5EFA Canvas 2D \u4E0A\u4E0B\u6587\u3002");
-    const gif = (0, import_gifenc.GIFEncoder)();
+    let gif = (0, import_gifenc.GIFEncoder)();
     for (let i = 0; i < frameDataUrls.length; i++) {
-      const bmp = i === 0 ? firstImg : await loadBitmap(frameDataUrls[i]);
-      ctx.clearRect(0, 0, width, height);
-      ctx.fillStyle = "#0f1722";
-      ctx.fillRect(0, 0, width, height);
-      ctx.drawImage(bmp, 0, 0, width, height);
-      bmp.close?.();
-      const { data } = ctx.getImageData(0, 0, width, height);
-      const palette = (0, import_gifenc.quantize)(data, 128);
-      const index = (0, import_gifenc.applyPalette)(data, palette);
+      let bmp = i === 0 ? firstImg : await loadBitmap(frameDataUrls[i]);
+      ctx.clearRect(0, 0, width, height), ctx.fillStyle = "#0f1722", ctx.fillRect(0, 0, width, height), ctx.drawImage(bmp, 0, 0, width, height), bmp.close?.();
+      let { data } = ctx.getImageData(0, 0, width, height), palette = (0, import_gifenc.quantize)(data, 128), index = (0, import_gifenc.applyPalette)(data, palette);
       gif.writeFrame(index, width, height, {
         palette,
         delay: Math.max(150, delayMs)
       });
     }
     gif.finish();
-    const bytes = gif.bytes();
-    let binary = "";
-    const chunk = 32768;
-    for (let i = 0; i < bytes.length; i += chunk) {
+    let bytes = gif.bytes(), binary = "", chunk = 32768;
+    for (let i = 0; i < bytes.length; i += chunk)
       binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
-    }
     return `data:image/gif;base64,${btoa(binary)}`;
   }
   async function loadBitmap(dataUrl) {
-    const resp = await fetch(dataUrl);
-    const blob = await resp.blob();
+    let blob = await (await fetch(dataUrl)).blob();
     return await createImageBitmap(blob);
   }
 })();

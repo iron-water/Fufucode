@@ -1,198 +1,80 @@
 import { NATIVE_HOST_NAME } from "../shared/constants";
 
-export interface NativeRelayEvent {
-  t: "relayEvent";
-  sessionId: string;
-  seq: number;
-  eventType: string;
-  payload: unknown;
-  timestampUtc: string;
-}
+export interface NativeRelayEvent { t: "relayEvent"; sessionId: string; seq: number; eventType: string; payload: unknown; timestampUtc: string; }
+export interface NativeReverseCommand { t: "reverseCommand"; id: string; action: string; arguments: Record<string, unknown>; }
 
-export interface NativeReverseCommand {
-  t: "reverseCommand";
-  id: string;
-  action: string;
-  arguments: Record<string, unknown>;
-}
-
-const MAX_CHUNK_CHARS = 220 * 1024;
+const CHUNK_CHARS = 220 * 1024;
 
 export class NativeRelayClient {
   private port: chrome.runtime.Port | null = null;
-  private pending = new Map<string, { resolve: (val: unknown) => void; reject: (err: Error) => void; timer: ReturnType<typeof setTimeout> }>();
-  private inboundChunks = new Map<string, { parts: Map<number, string>; totalChars: number }>();
-  private available = false;
-  private lastError: string | null = null;
-  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-
+  private pending = new Map<string, { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }>();
+  private chunks = new Map<string, { parts: Map<number, string>; len: number }>();
+  public isConnected = false;
+  public error: string | null = null;
   public onEvent: ((ev: NativeRelayEvent) => void) | null = null;
   public onReverseCommand: ((cmd: NativeReverseCommand) => void) | null = null;
-  public onStateChanged: ((connected: boolean, error: string | null) => void) | null = null;
+  public onStateChanged: ((ok: boolean, err: string | null) => void) | null = null;
 
-  public get isConnected(): boolean {
-    return this.port !== null && this.available;
-  }
-
-  public get error(): string | null {
-    return this.lastError;
-  }
-
-  public connect(): boolean {
+  connect(): boolean {
     if (this.port) return true;
     try {
       const p = chrome.runtime.connectNative(NATIVE_HOST_NAME);
-      this.port = p;
-      this.available = true;
-      this.lastError = null;
-
-      p.onMessage.addListener((raw) => this.handleRawMessage(raw));
+      this.port = p; this.isConnected = true; this.error = null;
+      p.onMessage.addListener((raw) => this.onRaw(raw));
       p.onDisconnect.addListener(() => {
-        const msg = chrome.runtime.lastError?.message || "Native Messaging 宿主已断开连接";
-        this.port = null;
-        this.available = false;
-        this.lastError = msg;
-        for (const [, waiter] of this.pending) {
-          clearTimeout(waiter.timer);
-          waiter.reject(new Error(msg));
-        }
-        this.pending.clear();
-        this.onStateChanged?.(false, msg);
+        const msg = chrome.runtime.lastError?.message || "Native Host 已断开";
+        this.port = null; this.isConnected = false; this.error = msg;
+        for (const w of this.pending.values()) { clearTimeout(w.timer); w.reject(new Error(msg)); }
+        this.pending.clear(); this.onStateChanged?.(false, msg);
       });
-
       this.onStateChanged?.(true, null);
       return true;
-    } catch (err) {
-      this.available = false;
-      this.lastError = err instanceof Error ? err.message : String(err);
-      this.onStateChanged?.(false, this.lastError);
+    } catch (e) {
+      this.isConnected = false; this.error = e instanceof Error ? e.message : String(e);
+      this.onStateChanged?.(false, this.error);
       return false;
     }
   }
 
-  public scheduleReconnect(delayMs = 3000): void {
-    if (this.reconnectTimer) return;
-    this.reconnectTimer = setTimeout(() => {
-      this.reconnectTimer = null;
-      this.connect();
-    }, delayMs);
-  }
-
-  public async request<T = unknown>(
-    action: string,
-    params: Record<string, unknown> = {},
-    timeoutMs = 25_000
-  ): Promise<T> {
-    if (!this.port && !this.connect()) {
-      throw new Error(this.lastError || "未检测到本机 Fufucode Native Messaging 注册。");
-    }
-    const id = `nm_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
-    return await new Promise<T>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(id);
-        reject(new Error(`Native Messaging 请求 "${action}" 超时。`));
-      }, timeoutMs);
-      this.pending.set(id, {
-        resolve: (val) => resolve(val as T),
-        reject,
-        timer
-      });
-      try {
-        this.postChunkSafe({ id, action, params });
-      } catch (err) {
-        clearTimeout(timer);
-        this.pending.delete(id);
-        reject(err instanceof Error ? err : new Error(String(err)));
-      }
+  async request<T = unknown>(action: string, params: Record<string, unknown> = {}, ms = 25_000): Promise<T> {
+    if (!this.port && !this.connect()) throw new Error(this.error || "未安装 Fufucode Native Messaging");
+    const id = `nm_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => { this.pending.delete(id); reject(new Error(`Native "${action}" 超时`)); }, ms);
+      this.pending.set(id, { resolve: (v) => resolve(v as T), reject, timer });
+      try { this.sendChunked({ id, action, params }); }
+      catch (e) { clearTimeout(timer); this.pending.delete(id); reject(e instanceof Error ? e : new Error(String(e))); }
     });
   }
 
-  public sendReverseResult(requestId: string, result: unknown): void {
-    if (!this.port) return;
-    try {
-      this.postChunkSafe({
-        id: `rr_${Date.now().toString(36)}`,
-        action: "reverseResult",
-        params: { requestId, result }
-      });
-    } catch {
-      // Ignore post error when disconnected
-    }
+  sendReverseResult(requestId: string, result: unknown) {
+    if (this.port) try { this.sendChunked({ id: `rr_${Date.now()}`, action: "reverseResult", params: { requestId, result } }); } catch {}
   }
 
-  private postChunkSafe(obj: unknown): void {
-    if (!this.port) throw new Error("Native Messaging 未连接。");
-    const json = JSON.stringify(obj);
-    if (json.length <= MAX_CHUNK_CHARS) {
-      this.port.postMessage(obj);
-      return;
-    }
-    const chunkId = `out_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
-    let idx = 0;
-    for (let offset = 0; offset < json.length; offset += MAX_CHUNK_CHARS) {
-      const slice = json.slice(offset, offset + MAX_CHUNK_CHARS);
-      const last = offset + MAX_CHUNK_CHARS >= json.length;
-      this.port.postMessage({ t: "chunk", id: chunkId, index: idx++, data: slice, last });
+  private sendChunked(obj: unknown) {
+    const s = JSON.stringify(obj);
+    if (s.length <= CHUNK_CHARS) return this.port!.postMessage(obj);
+    const id = `c_${Date.now().toString(36)}`;
+    for (let off = 0, i = 0; off < s.length; off += CHUNK_CHARS, i++) {
+      this.port!.postMessage({ t: "chunk", id, index: i, data: s.slice(off, off + CHUNK_CHARS), last: off + CHUNK_CHARS >= s.length });
     }
   }
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  private handleRawMessage(raw: any): void {
-    if (!raw || typeof raw !== "object") return;
-    if (raw.t === "chunk") {
-      const id = String(raw.id || "");
-      const data = String(raw.data || "");
-      const idx = Number(raw.index || 0);
-      const last = Boolean(raw.last);
-      let buf = this.inboundChunks.get(id);
-      if (!buf) {
-        buf = { parts: new Map(), totalChars: 0 };
-        this.inboundChunks.set(id, buf);
-      }
-      buf.parts.set(idx, data);
-      buf.totalChars += data.length;
-      if (buf.totalChars > 16 * 1024 * 1024) {
-        this.inboundChunks.delete(id);
-        return;
-      }
-      if (!last) return;
-      const merged = Array.from(buf.parts.entries())
-        .sort((a, b) => a[0] - b[0])
-        .map((e) => e[1])
-        .join("");
-      this.inboundChunks.delete(id);
-      try {
-        this.dispatchEnvelope(JSON.parse(merged));
-      } catch {
-        // Ignore malformed reassembly
-      }
-      return;
+  private onRaw(m: any) {
+    if (!m || typeof m !== "object") return;
+    if (m.t === "chunk") {
+      const b = this.chunks.get(m.id) ?? { parts: new Map(), len: 0 };
+      this.chunks.set(m.id, b); b.parts.set(m.index, m.data); b.len += String(m.data).length;
+      if (b.len > 16 * 1024 * 1024) return void this.chunks.delete(m.id);
+      if (!m.last) return;
+      const merged = [...b.parts.entries()].sort((a, x) => a[0] - x[0]).map((x) => x[1]).join("");
+      this.chunks.delete(m.id);
+      try { m = JSON.parse(merged); } catch { return; }
     }
-    this.dispatchEnvelope(raw);
-  }
-
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  private dispatchEnvelope(msg: any): void {
-    if (!msg || typeof msg !== "object") return;
-    if (msg.t === "relayEvent") {
-      this.onEvent?.(msg as NativeRelayEvent);
-      return;
-    }
-    if (msg.t === "reverseCommand") {
-      this.onReverseCommand?.(msg as NativeReverseCommand);
-      return;
-    }
-    if (typeof msg.id === "string") {
-      const waiter = this.pending.get(msg.id);
-      if (waiter) {
-        clearTimeout(waiter.timer);
-        this.pending.delete(msg.id);
-        if (msg.ok === false) {
-          waiter.reject(new Error(msg.error || "Native Host 执行失败。"));
-        } else {
-          waiter.resolve(msg.data ?? msg);
-        }
-      }
-    }
+    if (m.t === "relayEvent") return void this.onEvent?.(m);
+    if (m.t === "reverseCommand") return void this.onReverseCommand?.(m);
+    const w = this.pending.get(m.id);
+    if (w) { clearTimeout(w.timer); this.pending.delete(m.id); m.ok === false ? w.reject(new Error(m.error || "失败")) : w.resolve(m.data ?? m); }
   }
 }

@@ -1,109 +1,101 @@
-import { Readability } from "@mozilla/readability";
-import TurndownService from "turndown";
 import { redactText, redactUrl } from "../shared/redaction";
 
 declare global {
   interface Window {
-    __fufucodeCollect?: () => {
-      title: string;
-      url: string;
-      selection: string;
-      markdown: string;
-      devErrors: string[];
-    };
+    __fufucodeCollect?: () => { title: string; url: string; selection: string; markdown: string; devErrors: string[] };
   }
 }
 
 (() => {
+  const SKIP = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "SVG", "NAV", "FOOTER", "ASIDE", "IFRAME", "TEMPLATE"]);
+
   function scrapeDevErrorOverlays(): string[] {
-    const errors: string[] = [];
-
-    // Vite error overlay (uses shadow DOM)
-    document.querySelectorAll("vite-error-overlay").forEach((el) => {
-      const sr = el.shadowRoot;
-      const msg = sr?.querySelector(".message-body, .message")?.textContent?.trim();
-      const file = sr?.querySelector(".file")?.textContent?.trim();
-      const stack = sr?.querySelector(".stack")?.textContent?.trim();
-      const combined = [msg, file, stack].filter(Boolean).join("\n");
-      if (combined) errors.push(`[Vite Error Overlay]\n${combined}`);
+    const out: string[] = [];
+    document.querySelectorAll("vite-error-overlay, nextjs-portal").forEach((el) => {
+      const t = el.shadowRoot?.textContent?.trim();
+      if (t) out.push(`[${el.tagName.toLowerCase()}]\n${t.slice(0, 3000)}`);
     });
-
-    // Next.js error overlay
-    document.querySelectorAll("nextjs-portal").forEach((el) => {
-      const sr = el.shadowRoot;
-      const text = sr?.textContent?.trim();
-      if (text) errors.push(`[Next.js Error Overlay]\n${text.slice(0, 3000)}`);
-    });
-
-    // Webpack Dev Server overlay
     const wp = document.getElementById("webpack-dev-server-client-overlay");
     if (wp) {
-      if (wp.tagName === "IFRAME") {
-        try {
-          const doc = (wp as HTMLIFrameElement).contentDocument;
-          const t = doc?.body?.innerText?.trim();
-          if (t) errors.push(`[Webpack Overlay]\n${t.slice(0, 3000)}`);
-        } catch {
-          errors.push("[Webpack Error Overlay active in cross-origin iframe]");
-        }
-      } else if (wp.textContent?.trim()) {
-        errors.push(`[Webpack Overlay]\n${wp.textContent.trim().slice(0, 3000)}`);
+      try {
+        const t = (wp.tagName === "IFRAME" ? (wp as HTMLIFrameElement).contentDocument?.body?.innerText : wp.textContent)?.trim();
+        if (t) out.push(`[webpack-overlay]\n${t.slice(0, 3000)}`);
+      } catch {
+        out.push("[webpack-overlay active]");
       }
     }
-
-    // Avalonia / Blazor / generic crash banner
     const blazor = document.getElementById("blazor-error-ui");
     if (blazor && getComputedStyle(blazor).display !== "none" && blazor.textContent?.trim()) {
-      errors.push(`[Wasm Error Banner]\n${blazor.textContent.trim().slice(0, 1500)}`);
+      out.push(`[blazor-error]\n${blazor.textContent.trim().slice(0, 1500)}`);
     }
-
-    return errors.map((e) => redactText(e));
+    return out.map(redactText);
   }
 
-  function extractCleanMarkdown(): { title: string; markdown: string } {
-    const turndown = new TurndownService({
-      headingStyle: "atx",
-      codeBlockStyle: "fenced",
-      bulletListMarker: "-"
+  function pickMainRoot(): Element {
+    const explicit = document.querySelector("article, main, [role='main'], .markdown-body");
+    if (explicit && (explicit.textContent?.trim().length ?? 0) > 180) return explicit;
+    let best: Element = document.body || document.documentElement;
+    let bestScore = -1;
+    document.querySelectorAll("section, div, article, main").forEach((el) => {
+      if (SKIP.has(el.tagName)) return;
+      let score = 0;
+      el.querySelectorAll(":scope > p, :scope > pre, :scope > h1, :scope > h2").forEach((c) => {
+        score += Math.min(400, c.textContent?.trim().length ?? 0);
+      });
+      if (score > bestScore) { bestScore = score; best = el; }
     });
-    turndown.remove(["script", "style", "noscript"]);
-    turndown.addRule("stripSvg", {
-      filter: (node) => node.nodeName.toLowerCase() === "svg",
-      replacement: () => ""
-    });
+    return best;
+  }
 
-    try {
-      const cloned = document.cloneNode(true) as Document;
-      const article = new Readability(cloned).parse();
-      if (article?.content) {
-        const md = turndown.turndown(article.content).trim();
-        return {
-          title: article.title || document.title || location.hostname,
-          markdown: redactText(md).slice(0, 48000)
-        };
-      }
-    } catch {
-      // Fallback to visible main/body
+  function nodeToMd(node: Node, listDepth = 0): string {
+    if (node.nodeType === Node.TEXT_NODE) return (node.textContent || "").replace(/\s+/g, " ");
+    if (node.nodeType !== Node.ELEMENT_NODE) return "";
+    const el = node as Element;
+    if (SKIP.has(el.tagName) || (el as HTMLElement).hidden) return "";
+    const children = (d = listDepth) => Array.from(el.childNodes).map((c) => nodeToMd(c, d)).join("");
+    const tag = el.tagName;
+    if (/^H[1-6]$/.test(tag)) return `\n\n${"#".repeat(+tag[1])} ${children().trim()}\n\n`;
+    if (tag === "PRE") {
+      const code = el.querySelector("code");
+      const lang = /language-([\w-]+)/.exec(code?.className || el.className)?.[1] || "";
+      return `\n\n\`\`\`${lang}\n${(code || el).textContent?.trim() || ""}\n\`\`\`\n\n`;
     }
-
-    const root = document.querySelector("main, article, [role='main']") || document.body;
-    const md = root ? turndown.turndown(root.innerHTML).trim() : document.body?.innerText?.trim() || "";
-    return {
-      title: document.title || location.hostname,
-      markdown: redactText(md).slice(0, 48000)
-    };
+    if (tag === "CODE") return `\`${el.textContent || ""}\``;
+    if (tag === "A") {
+      const href = el.getAttribute("href");
+      const txt = children().trim();
+      return href && !href.startsWith("javascript:") ? `[${txt || href}](${new URL(href, location.href).href})` : txt;
+    }
+    if (tag === "IMG") {
+      const src = el.getAttribute("src");
+      return src ? `![${el.getAttribute("alt") || ""}](${src})` : "";
+    }
+    if (tag === "STRONG" || tag === "B") return `**${children().trim()}**`;
+    if (tag === "EM" || tag === "I") return `*${children().trim()}*`;
+    if (tag === "BR") return "\n";
+    if (tag === "HR") return "\n\n---\n\n";
+    if (tag === "BLOCKQUOTE") return `\n\n${children().trim().split("\n").map((l) => `> ${l}`).join("\n")}\n\n`;
+    if (tag === "UL" || tag === "OL") return `\n${children(listDepth + 1)}\n`;
+    if (tag === "LI") {
+      const idx = el.parentElement?.tagName === "OL" ? `${Array.from(el.parentElement.children).indexOf(el) + 1}. ` : "- ";
+      return `${"  ".repeat(Math.max(0, listDepth - 1))}${idx}${children().trim()}\n`;
+    }
+    if (tag === "TR") {
+      const cells = Array.from(el.children).map((c) => nodeToMd(c, listDepth).trim().replace(/\|/g, "\\|"));
+      return `| ${cells.join(" | ")} |\n`;
+    }
+    if (/^(P|DIV|SECTION|ARTICLE|HEADER|TABLE)$/.test(tag)) return `\n\n${children().trim()}\n\n`;
+    return children();
   }
 
   window.__fufucodeCollect = () => {
-    const selection = redactText((window.getSelection()?.toString() || "").trim()).slice(0, 12000);
-    const extracted = extractCleanMarkdown();
-    const devErrors = scrapeDevErrorOverlays();
+    const raw = nodeToMd(pickMainRoot()).replace(/\n{3,}/g, "\n\n").trim();
     return {
-      title: extracted.title,
+      title: document.title || location.hostname,
       url: redactUrl(location.href),
-      selection,
-      markdown: extracted.markdown,
-      devErrors
+      selection: redactText((window.getSelection()?.toString() || "").trim()).slice(0, 12000),
+      markdown: redactText(raw).slice(0, 48000),
+      devErrors: scrapeDevErrorOverlays()
     };
   };
 })();

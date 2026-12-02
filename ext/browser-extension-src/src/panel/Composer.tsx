@@ -1,477 +1,100 @@
-import React, { useRef, useState } from "react";
-import {
-  Bug,
-  Camera,
-  Crosshair,
-  FileCode2,
-  Mic,
-  Send,
-  Square,
-  Trash2,
-  Undo2,
-  Zap
-} from "lucide-react";
+import { useState } from "preact/hooks";
 import type { ShortcutWorkflow, TabAttachMode, TabBrief } from "../shared/protocol";
 
-export interface DraftImageAttachment {
-  id: string;
-  dataUrl: string;
-  mimeType: string;
-  caption?: string;
-}
+export interface DraftImage { id: string; dataUrl: string; mimeType: string; caption?: string; }
 
-interface ComposerProps {
-  draft: string;
-  onDraftChange: (v: string) => void;
-  attachments: DraftImageAttachment[];
-  onAddAttachment: (img: DraftImageAttachment) => void;
-  onRemoveAttachment: (id: string) => void;
-  busy: boolean;
-  queuedTexts: string[];
-  model: string;
-  models: { provider: string; id: string; label: string }[];
-  thinking: string;
-  thinkingLevels: string[];
-  executionMode: string;
-  tabMode: TabAttachMode;
-  onTabModeChange: (m: TabAttachMode) => void;
-  tabs: TabBrief[];
-  pinnedTabId: number | null;
-  onPinTabChange: (id: number | null) => void;
-  selectedMultiTabIds: number[];
-  onToggleMultiTab: (id: number) => void;
-  currentTabOwner: string | null;
-  activeSessionKey: string;
-  onTakeOverTab: (tabId: number) => void;
-  debuggerAttached: boolean;
-  shortcuts: ShortcutWorkflow[];
-  onSend: (opts: { steer?: boolean; followUp?: boolean }) => void;
-  onSendToHostDraft: () => void;
-  onStop: () => void;
-  onDequeueLast: () => void;
-  onModelChange: (provider: string, modelId: string) => void;
-  onThinkingChange: (level: string) => void;
-  onExecutionModeChange: (mode: string) => void;
-  onCompact: () => void;
-  onInspectPro: () => void;
-  onCaptureRegion: () => void;
-  onCollectMarkdown: () => void;
-  onToggleDebugger: () => void;
-  onSendDiagnostics: () => void;
-  onOpenTeach: () => void;
-  onRunShortcut: (sc: ShortcutWorkflow) => void;
-}
+export function Composer(p: {
+  draft: string; onDraft: (v: string) => void;
+  attachments: DraftImage[]; onAddImg: (img: DraftImage) => void; onDelImg: (id: string) => void;
+  busy: boolean; queuedTexts: string[];
+  model: string; models: { provider: string; id: string; label: string }[];
+  thinking: string; thinkingLevels: string[]; executionMode: string;
+  tabMode: TabAttachMode; onTabMode: (m: TabAttachMode) => void;
+  tabs: TabBrief[]; pinnedTabId: number | null; onPinTab: (id: number | null) => void;
+  multiTabIds: number[]; onToggleMulti: (id: number) => void;
+  tabOwner: string | null; sessionKey: string; onTakeOver: (tabId: number) => void;
+  debuggerOn: boolean; shortcuts: ShortcutWorkflow[];
+  onSend: (o: { steer?: boolean; followUp?: boolean }) => void; onSaveDraft: () => void;
+  onStop: () => void; onDequeue: () => void;
+  onModel: (prov: string, id: string) => void; onThinking: (l: string) => void; onMode: (m: string) => void;
+  onCompact: () => void; onInspect: () => void; onCapture: () => void; onCollectMd: () => void;
+  onToggleDbg: () => void; onSendDbg: () => void; onOpenTeach: () => void; onRunShortcut: (sc: ShortcutWorkflow) => void;
+}) {
+  const [showTabs, setShowTabs] = useState(false);
+  const [showSlash, setShowSlash] = useState(false);
+  const activeTab = p.tabs.find((t) => t.active);
 
-export function Composer(props: ComposerProps) {
-  const {
-    draft,
-    onDraftChange,
-    attachments,
-    onAddAttachment,
-    onRemoveAttachment,
-    busy,
-    queuedTexts,
-    model,
-    models,
-    thinking,
-    thinkingLevels,
-    executionMode,
-    tabMode,
-    onTabModeChange,
-    tabs,
-    pinnedTabId,
-    onPinTabChange,
-    selectedMultiTabIds,
-    onToggleMultiTab,
-    currentTabOwner,
-    activeSessionKey,
-    onTakeOverTab,
-    debuggerAttached,
-    shortcuts,
-    onSend,
-    onSendToHostDraft,
-    onStop,
-    onDequeueLast,
-    onModelChange,
-    onThinkingChange,
-    onExecutionModeChange,
-    onCompact,
-    onInspectPro,
-    onCaptureRegion,
-    onCollectMarkdown,
-    onToggleDebugger,
-    onSendDiagnostics,
-    onOpenTeach,
-    onRunShortcut
-  } = props;
-
-  const [showTabsPicker, setShowTabsPicker] = useState(false);
-  const [showSlashMenu, setShowSlashMenu] = useState(false);
-  const activeTab = tabs.find((t) => t.active);
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
-
-  const handleFiles = async (files: FileList | null) => {
+  const readFiles = (files: FileList | null) => {
     if (!files) return;
-    for (const file of Array.from(files)) {
-      if (!file.type.startsWith("image/")) continue;
-      const reader = new FileReader();
-      reader.onload = () => {
-        if (typeof reader.result === "string") {
-          onAddAttachment({
-            id: `img_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-            dataUrl: reader.result,
-            mimeType: file.type,
-            caption: file.name
-          });
-        }
-      };
-      reader.readAsDataURL(file);
+    for (const f of Array.from(files)) {
+      if (!f.type.startsWith("image/")) continue;
+      const r = new FileReader();
+      r.onload = () => typeof r.result === "string" && p.onAddImg({ id: `img_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`, dataUrl: r.result, mimeType: f.type, caption: f.name });
+      r.readAsDataURL(f);
     }
   };
 
-  const tabConflict = Boolean(
-    activeTab && currentTabOwner && currentTabOwner !== activeSessionKey
-  );
-
   return (
-    <div
-      className="composer"
-      onDragOver={(e) => {
-        e.preventDefault();
-      }}
-      onDrop={(e) => {
-        e.preventDefault();
-        void handleFiles(e.dataTransfer.files);
-      }}
-    >
-      {tabConflict && activeTab && (
-        <div className="banner-warn">
-          <span>该标签页当前归属另一会话 ({currentTabOwner})</span>
-          <button className="btn-ghost" onClick={() => onTakeOverTab(activeTab.tabId)}>
-            接管此标签页
-          </button>
-        </div>
+    <div className="composer" onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); readFiles(e.dataTransfer?.files ?? null); }}>
+      {activeTab && p.tabOwner && p.tabOwner !== p.sessionKey && (
+        <div className="banner-warn"><span>此标签页正被会话 ({p.tabOwner}) 占用</span><button className="btn-ghost" onClick={() => p.onTakeOver(activeTab.tabId)}>接管</button></div>
       )}
 
-      {/* Tab Context Bar */}
       <div className="chip-row" style={{ fontSize: 11.5 }}>
-        <select
-          className="select"
-          style={{ padding: "3px 6px", fontSize: 11.5 }}
-          value={tabMode}
-          onChange={(e) => {
-            const m = e.target.value as TabAttachMode;
-            onTabModeChange(m);
-            if (m === "add") setShowTabsPicker(true);
-            else setShowTabsPicker(false);
-          }}
-        >
-          <option value="follow">跟随当前页</option>
-          <option value="pin">固定标签页</option>
-          <option value="add">多标签 (@tabs)</option>
-          <option value="none">不附带标签</option>
+        <select className="select" style={{ padding: "3px 5px", fontSize: 11.5 }} value={p.tabMode} onChange={(e) => { const m = (e.target as HTMLSelectElement).value as TabAttachMode; p.onTabMode(m); setShowTabs(m === "add"); }}>
+          <option value="follow">跟随当前页</option><option value="pin">固定标签</option><option value="add">多标签 (@tabs)</option><option value="none">不附带</option>
         </select>
-
-        {tabMode === "pin" && (
-          <select
-            className="select"
-            style={{ flex: 1, minWidth: 0, padding: "3px 6px", fontSize: 11.5 }}
-            value={pinnedTabId ?? ""}
-            onChange={(e) => onPinTabChange(e.target.value ? Number(e.target.value) : null)}
-          >
-            <option value="">选择标签页…</option>
-            {tabs.map((t) => (
-              <option key={t.tabId} value={t.tabId}>
-                {t.title.slice(0, 42)}
-              </option>
-            ))}
+        {p.tabMode === "pin" && (
+          <select className="select" style={{ flex: 1, minWidth: 0, padding: "3px 5px", fontSize: 11.5 }} value={p.pinnedTabId ?? ""} onChange={(e) => p.onPinTab((e.target as HTMLSelectElement).value ? +(e.target as HTMLSelectElement).value : null)}>
+            <option value="">选择标签页…</option>{p.tabs.map((t) => <option key={t.tabId} value={t.tabId}>{t.title.slice(0, 42)}</option>)}
           </select>
         )}
-
-        {tabMode === "add" && (
-          <button className="btn-ghost" onClick={() => setShowTabsPicker((v) => !v)}>
-            已选 {selectedMultiTabIds.length} 个标签
-          </button>
-        )}
-
-        {tabMode === "follow" && activeTab && (
-          <span
-            style={{
-              flex: 1,
-              minWidth: 0,
-              whiteSpace: "nowrap",
-              overflow: "hidden",
-              textOverflow: "ellipsis",
-              color: "var(--muted)"
-            }}
-            title={activeTab.url}
-          >
-            {activeTab.title}
-          </span>
-        )}
+        {p.tabMode === "add" && <button className="btn-ghost" onClick={() => setShowTabs((v) => !v)}>已选 {p.multiTabIds.length} 页</button>}
+        {p.tabMode === "follow" && activeTab && <span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: "var(--muted)" }}>{activeTab.title}</span>}
       </div>
 
-      {showTabsPicker && (
-        <div
-          className="card-box"
-          style={{ maxHeight: 130, overflowY: "auto", display: "flex", flexDirection: "column", gap: 4 }}
-        >
-          {tabs.map((t) => (
-            <label key={t.tabId} style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, cursor: "pointer" }}>
-              <input
-                type="checkbox"
-                checked={selectedMultiTabIds.includes(t.tabId)}
-                onChange={() => onToggleMultiTab(t.tabId)}
-              />
-              <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{t.title}</span>
-            </label>
-          ))}
-        </div>
-      )}
+      {showTabs && <div className="card-box" style={{ maxHeight: 110, overflowY: "auto" }}>{p.tabs.map((t) => <label key={t.tabId} style={{ display: "flex", gap: 6, fontSize: 12 }}><input type="checkbox" checked={p.multiTabIds.includes(t.tabId)} onChange={() => p.onToggleMulti(t.tabId)} /><span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{t.title}</span></label>)}</div>}
 
-      {/* Browser Native Superpower Strip */}
       <div className="chip-row">
-        <button className="btn-ghost" onClick={onInspectPro} title="Inspect Pro 元素与组件拾取 (Ctrl+Shift+X)">
-          <Crosshair size={12} />
-          <span>拾取</span>
-        </button>
-        <button className="btn-ghost" onClick={onCaptureRegion} title="区域截图与画笔标注 (Ctrl+Shift+S)">
-          <Camera size={12} />
-          <span>截图</span>
-        </button>
-        <button className="btn-ghost" onClick={onCollectMarkdown} title="提纯整页正文 (Readability → Markdown)">
-          <FileCode2 size={12} />
-          <span>正文 MD</span>
-        </button>
-        <button
-          className={`btn-ghost ${debuggerAttached ? "active" : ""}`}
-          onClick={onToggleDebugger}
-          title="显式授权本标签页 Debugger Console/Network 抓错"
-        >
-          <Bug size={12} />
-          <span>{debuggerAttached ? "抓错中" : "抓错"}</span>
-        </button>
-        {debuggerAttached && (
-          <button className="btn-ghost" onClick={onSendDiagnostics}>
-            提取报错
-          </button>
-        )}
-        <button className="btn-ghost" onClick={onOpenTeach} title="录制交互 + 语音旁白生成 /shortcut">
-          <Mic size={12} />
-          <span>Teach</span>
-        </button>
-        <button
-          className={`btn-ghost ${showSlashMenu ? "active" : ""}`}
-          onClick={() => setShowSlashMenu((v) => !v)}
-          title="快捷指令 / 定时工作流"
-        >
-          <Zap size={12} />
-          <span>/{shortcuts.length}</span>
-        </button>
+        <button className="btn-ghost" onClick={p.onInspect}>⌖ 拾取</button>
+        <button className="btn-ghost" onClick={p.onCapture}>✂ 截图</button>
+        <button className="btn-ghost" onClick={p.onCollectMd}>正文 MD</button>
+        <button className={`btn-ghost ${p.debuggerOn ? "active" : ""}`} onClick={p.onToggleDbg}>{p.debuggerOn ? "抓错中" : "抓错"}</button>
+        {p.debuggerOn && <button className="btn-ghost" onClick={p.onSendDbg}>提取报错</button>}
+        <button className="btn-ghost" onClick={p.onOpenTeach}>● Teach</button>
+        <button className={`btn-ghost ${showSlash ? "active" : ""}`} onClick={() => setShowSlash((v) => !v)}>/{p.shortcuts.length}</button>
       </div>
 
-      {showSlashMenu && (
-        <div className="card-box" style={{ maxHeight: 140, overflowY: "auto", display: "flex", flexDirection: "column", gap: 4 }}>
-          {shortcuts.length === 0 ? (
-            <div style={{ fontSize: 12, color: "var(--muted)" }}>暂无快捷工作流，点击 Teach 录制生成。</div>
-          ) : (
-            shortcuts.map((sc) => (
-              <div
-                key={sc.id}
-                style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6, fontSize: 12 }}
-              >
-                <span>
-                  <code>/{sc.slash}</code> · {sc.title}
-                </span>
-                <button
-                  className="btn-ghost"
-                  onClick={() => {
-                    setShowSlashMenu(false);
-                    onRunShortcut(sc);
-                  }}
-                >
-                  运行
-                </button>
-              </div>
-            ))
-          )}
-        </div>
-      )}
+      {showSlash && <div className="card-box" style={{ maxHeight: 110, overflowY: "auto" }}>{p.shortcuts.length === 0 ? <span style={{ color: "var(--muted)" }}>暂无快捷指令</span> : p.shortcuts.map((s) => <div key={s.id} style={{ display: "flex", justifyContent: "space-between", marginBottom: 3 }}><span><code>/{s.slash}</code> {s.title}</span><button className="btn-ghost" onClick={() => { setShowSlash(false); p.onRunShortcut(s); }}>运行</button></div>)}</div>}
 
-      {/* Attachments preview */}
-      {attachments.length > 0 && (
+      {p.attachments.length > 0 && <div className="chip-row">{p.attachments.map((a) => <div key={a.id} style={{ position: "relative", width: 58, height: 42, border: "1px solid var(--border)", borderRadius: 6, overflow: "hidden" }}><img src={a.dataUrl} style={{ width: "100%", height: "100%", objectFit: "cover" }} /><button onClick={() => p.onDelImg(a.id)} style={{ position: "absolute", top: 1, right: 1, background: "#000a", color: "#fff", border: 0, cursor: "pointer", fontSize: 10 }}>✕</button></div>)}</div>}
+
+      {p.queuedTexts.length > 0 && <div className="banner-info" style={{ display: "flex", justifyContent: "space-between" }}><span>排队：{p.queuedTexts.length}</span><button className="btn-ghost" onClick={p.onDequeue}>撤回队尾</button></div>}
+
+      <textarea className="textarea" rows={3} placeholder="Enter 发送，Shift+Enter 换行，支持粘贴/拖入截图…" value={p.draft}
+        onInput={(e) => p.onDraft((e.target as HTMLTextAreaElement).value)}
+        onPaste={(e) => { const dt = new DataTransfer(); for (const it of Array.from(e.clipboardData?.items ?? [])) if (it.type.startsWith("image/")) { const f = it.getAsFile(); if (f) dt.items.add(f); } if (dt.files.length) readFiles(dt.files); }}
+        onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); if (p.draft.trim() || p.attachments.length) p.onSend(p.busy ? { steer: true } : {}); } }} />
+
+      <div style={{ display: "flex", justifyContent: "space-between", gap: 5, flexWrap: "wrap" }}>
         <div className="chip-row">
-          {attachments.map((att) => (
-            <div
-              key={att.id}
-              style={{
-                position: "relative",
-                border: "1px solid var(--border)",
-                borderRadius: 6,
-                overflow: "hidden",
-                width: 62,
-                height: 46
-              }}
-            >
-              <img src={att.dataUrl} alt={att.caption || "shot"} style={{ width: "100%", height: "100%", objectFit: "cover" }} />
-              <button
-                onClick={() => onRemoveAttachment(att.id)}
-                title="移除图片"
-                style={{
-                  position: "absolute",
-                  top: 2,
-                  right: 2,
-                  background: "rgba(0,0,0,.72)",
-                  color: "#fff",
-                  border: 0,
-                  borderRadius: 4,
-                  padding: 2,
-                  cursor: "pointer"
-                }}
-              >
-                <Trash2 size={10} />
-              </button>
-            </div>
-          ))}
-        </div>
-      )}
-
-      {/* Queue indicator */}
-      {queuedTexts.length > 0 && (
-        <div className="banner-info" style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-          <span>排队等待发送：{queuedTexts.length} 条</span>
-          <button className="btn-ghost" onClick={onDequeueLast}>
-            <Undo2 size={12} />
-            <span>撤回队尾</span>
-          </button>
-        </div>
-      )}
-
-      {/* Main Prompt Box */}
-      <textarea
-        ref={textareaRef}
-        className="textarea"
-        rows={3}
-        placeholder="输入指令（Enter 发送，Shift+Enter 换行，支持粘贴或拖入截图）…"
-        value={draft}
-        onChange={(e) => onDraftChange(e.target.value)}
-        onPaste={(e) => {
-          const items = e.clipboardData?.items;
-          if (!items) return;
-          for (const item of Array.from(items)) {
-            if (item.type.startsWith("image/")) {
-              const f = item.getAsFile();
-              if (f) {
-                const dt = new DataTransfer();
-                dt.items.add(f);
-                void handleFiles(dt.files);
-              }
-            }
-          }
-        }}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" && !e.shiftKey) {
-            e.preventDefault();
-            if (draft.trim() || attachments.length > 0) {
-              onSend(busy ? { steer: true } : {});
-            }
-          }
-        }}
-      />
-
-      {/* Footer Model / Thinking / Mode + Send Controls */}
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, flexWrap: "wrap" }}>
-        <div className="chip-row" style={{ fontSize: 11.5 }}>
-          <select
-            className="select"
-            style={{ maxWidth: 135, padding: "3px 5px", fontSize: 11.5 }}
-            value={model}
-            onChange={(e) => {
-              const found = models.find((m) => m.id === e.target.value);
-              onModelChange(found?.provider ?? "fumo", e.target.value);
-            }}
-          >
-            {models.length === 0 ? (
-              <option value={model || ""}>{model || "默认模型"}</option>
-            ) : (
-              models.map((m) => (
-                <option key={`${m.provider}/${m.id}`} value={m.id}>
-                  {m.label}
-                </option>
-              ))
-            )}
+          <select className="select" style={{ maxWidth: 128, padding: "3px 5px", fontSize: 11.5 }} value={p.model} onChange={(e) => { const id = (e.target as HTMLSelectElement).value; p.onModel(p.models.find((m) => m.id === id)?.provider ?? "fumo", id); }}>
+            {p.models.length ? p.models.map((m) => <option key={`${m.provider}/${m.id}`} value={m.id}>{m.label}</option>) : <option value={p.model}>{p.model || "默认模型"}</option>}
           </select>
-
-          <select
-            className="select"
-            style={{ padding: "3px 5px", fontSize: 11.5 }}
-            value={thinking}
-            onChange={(e) => onThinkingChange(e.target.value)}
-            title="思考深度"
-          >
-            {thinkingLevels.map((lvl) => (
-              <option key={lvl} value={lvl}>
-                T:{lvl}
-              </option>
-            ))}
-          </select>
-
-          <select
-            className="select"
-            style={{ padding: "3px 5px", fontSize: 11.5 }}
-            value={executionMode}
-            onChange={(e) => onExecutionModeChange(e.target.value)}
-            title="执行审批模式"
-          >
-            <option value="manual">manual</option>
-            <option value="auto">auto</option>
-            <option value="full">full</option>
-          </select>
-
-          <button className="btn-ghost" onClick={onCompact} title="压缩上下文">
-            压缩
-          </button>
+          <select className="select" style={{ padding: "3px 5px", fontSize: 11.5 }} value={p.thinking} onChange={(e) => p.onThinking((e.target as HTMLSelectElement).value)}>{p.thinkingLevels.map((l) => <option key={l} value={l}>T:{l}</option>)}</select>
+          <select className="select" style={{ padding: "3px 5px", fontSize: 11.5 }} value={p.executionMode} onChange={(e) => p.onMode((e.target as HTMLSelectElement).value)}><option value="manual">manual</option><option value="auto">auto</option><option value="full">full</option></select>
+          <button className="btn-ghost" onClick={p.onCompact}>压缩</button>
         </div>
-
         <div className="chip-row">
-          <button
-            className="btn-ghost"
-            onClick={onSendToHostDraft}
-            disabled={!draft.trim() && attachments.length === 0}
-            title="仅投递到宿主输入框（App/FUI 草稿），不立即触发回复"
-          >
-            存草稿
-          </button>
-
-          {busy ? (
+          <button className="btn-ghost" onClick={p.onSaveDraft} disabled={!p.draft.trim() && !p.attachments.length}>存草稿</button>
+          {p.busy ? (
             <>
-              <button className="btn-danger" onClick={onStop} title="停止当前输出">
-                <Square size={11} />
-                <span>停止</span>
-              </button>
-              <button
-                className="btn-ghost"
-                onClick={() => onSend({ followUp: true })}
-                disabled={!draft.trim() && attachments.length === 0}
-              >
-                排队
-              </button>
-              <button
-                className="btn-primary"
-                onClick={() => onSend({ steer: true })}
-                disabled={!draft.trim() && attachments.length === 0}
-              >
-                插话
-              </button>
+              <button className="btn-danger" onClick={p.onStop}>⏹</button>
+              <button className="btn-ghost" onClick={() => p.onSend({ followUp: true })} disabled={!p.draft.trim() && !p.attachments.length}>排队</button>
+              <button className="btn-primary" onClick={() => p.onSend({ steer: true })} disabled={!p.draft.trim() && !p.attachments.length}>插话</button>
             </>
           ) : (
-            <button
-              className="btn-primary"
-              onClick={() => onSend({})}
-              disabled={!draft.trim() && attachments.length === 0}
-            >
-              <Send size={12} />
-            </button>
+            <button className="btn-primary" onClick={() => p.onSend({})} disabled={!p.draft.trim() && !p.attachments.length}>↵</button>
           )}
         </div>
       </div>

@@ -1,6 +1,6 @@
 {
   "name": "fufucode-browser-extension",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -9,23 +9,11 @@
     "test": "bun test"
   },
   "dependencies": {
-    "@mozilla/readability": "^0.6.0",
-    "dompurify": "^3.2.5",
     "gifenc": "^1.0.3",
-    "highlight.js": "^11.11.1",
-    "katex": "^0.16.22",
-    "lucide-react": "^0.487.0",
-    "marked": "^15.0.8",
-    "react": "^19.1.0",
-    "react-dom": "^19.1.0",
-    "turndown": "^7.2.0"
+    "preact": "^10.26.4"
   },
   "devDependencies": {
     "@types/chrome": "^0.0.318",
-    "@types/dompurify": "^3.2.0",
-    "@types/react": "^19.1.0",
-    "@types/react-dom": "^19.1.0",
-    "@types/turndown": "^5.0.5",
     "esbuild": "^0.25.2",
     "typescript": "^5.8.3"
   }
