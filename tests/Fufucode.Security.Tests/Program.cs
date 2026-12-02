@@ -17,7 +17,7 @@ try
     Check(evaluator.Evaluate(Call("read_file", new { path = 123 })).Action == SecurityAction.Deny &&
         evaluator.Evaluate(Call("run_command", new { command = new[] { "bad" } })).Action == SecurityAction.Deny,
         "malformed tool arguments return denial instead of crashing the turn");
-    Check(store.Current.Enabled && store.Current.BackupEnabled && store.Current.SecretRules.Count >= 5, "enabled defaults");
+    Check(store.Current.Enabled && store.Current.SecretRules.Count >= 5, "enabled defaults");
     evaluator.IsApplicationTool = name => name == "graph_read";
     evaluator.IsExternalTool = _ => true;
     Check(evaluator.Evaluate(Call("graph_read", new { })).Action == SecurityAction.Allow, "registered application domain tool has native identity");
@@ -172,12 +172,7 @@ try
         Check(restoredChat.ExecutionMode == "full" && restoredChat.GetHistoryMessages().Any(m => m.Content == "existing history"), "real session manager resumes failed full-access session without history loss");
     }
     var path = Path.Combine(workspace, "restore.txt"); File.WriteAllText(path, "original");
-    var backups = new SecurityBackupStore(data); var manifest = backups.Capture(path, store.Current);
-    File.WriteAllText(path, "changed"); backups.Restore(manifest);
-    Check(File.ReadAllText(path) == "original" && Directory.GetFiles(backups.DirectoryPath, "*.json").Length == 2, "recoverable restore backs up replaced file");
-    var tampered = File.ReadAllText(manifest).Replace("restore.txt", "hijack.txt"); File.WriteAllText(manifest, tampered);
-    try { backups.Restore(manifest); Check(false, "tampered manifest"); } catch (InvalidDataException) { Check(true, "tampered manifest rejected"); }
-    var production = new ProductionToolDispatcher(workspace) { SecurityEvaluator = evaluator, SecurityBackups = backups };
+    var production = new ProductionToolDispatcher(workspace) { SecurityEvaluator = evaluator };
     var direct = new SecurityToolDispatcher(production, evaluator, audit);
     production.HostAuthorization = _ => false;
     foreach (var deniedCall in new[] {
@@ -209,18 +204,7 @@ try
     production.HostExecutionAudit = null;
     File.WriteAllText(path, "before");
     var write = Call("write_file", new { path = "restore.txt", content = "after" });
-    Check((await direct.ExecuteCheckedAsync(write, (_, _) => Task.FromResult(true), true, () => null, default)).Success && File.ReadAllText(path) == "after", "production write backs up and succeeds");
-    var big = Path.Combine(workspace, "big.txt"); File.WriteAllBytes(big, new byte[1024 * 1024 + 1]);
-    second.Update(s => s with { BackupFileMb = 1 });
-    var failed = await direct.ExecuteCheckedAsync(Call("write_file", new { path = "big.txt", content = "must not overwrite" }), (_, _) => Task.FromResult(true), true, () => null, default);
-    Check(!failed.Success && new FileInfo(big).Length > 1024 * 1024, "backup failure stops actual write");
-    var quotaData = Path.Combine(root, "quota-data"); var quotaStore = new SecurityPolicyStore(quotaData);
-    quotaStore.Update(s => s with { BackupTotalMb = 1, BackupFileMb = 1 });
-    var quotaBackups = new SecurityBackupStore(quotaData);
-    var medium = Path.Combine(workspace, "medium.txt"); File.WriteAllBytes(medium, new byte[600000]);
-    quotaBackups.Capture(medium, quotaStore.Current);
-    try { quotaBackups.Capture(medium, quotaStore.Current); Check(false, "quota"); }
-    catch (IOException) { Check(true, "total quota failure preserves prior backup"); }
+    Check((await direct.ExecuteCheckedAsync(write, (_, _) => Task.FromResult(true), true, () => null, default)).Success && File.ReadAllText(path) == "after", "production write succeeds");
     var sensitive = Path.Combine(workspace, "hidden"); Directory.CreateDirectory(sensitive); File.WriteAllText(Path.Combine(sensitive, "credentials.txt"), "NEVER_LEAK");
     second.Update(s => s with { FileRules = [new("**/hidden/**", SecurityAction.Deny)] });
     var grep = await direct.ExecuteCheckedAsync(Call("grep_search", new { path = ".", pattern = "NEVER_LEAK" }), null, false, () => null, default);

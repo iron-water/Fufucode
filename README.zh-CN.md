@@ -26,13 +26,15 @@
 
 ## 为什么选择 Fufucode
 
+**安全立场：** FUMO 默认以你当前系统账号的完整权限运行，审批不是沙箱。请只打开可信项目、启用可信插件；命令及其后果由你负责。本机会话历史可能含有明文凭据。
+
 主流 AI 编程工具往往捆绑沉重的 Node / Electron 运行时，或将体验绑定在单一界面与单一模型协议上。**Fufucode** 选择了一条更克制、可控的工程路线：
 
 - **零外部依赖的纯 C# 原生内核（`FUMO`）** — [`src/Fufucode.Fumo`](src/Fufucode.Fumo) **仅依赖 .NET 10 BCL**，无需预装 Node.js、Python 或任何第三方 CLI 即可运行完整编程会话。
 - **三套原生模型线协议** — 内置 **OpenAI Chat Completions**（`openai-completions`）、**OpenAI Responses**（`openai-responses`）与 **Anthropic Messages**（`anthropic-messages`）流式客户端，支持 6 档推理/思考强度（`off` / `low` / `medium` / `high` / `xhigh` / `max`）。
 - **三大同级宿主，共享同一运行时与会话** — 同时提供 **桌面客户端（Avalonia 12 Fluent 2 GUI）**、**独立全屏终端（`FUI`）** 以及 **脚本化无头 CLI（`fufucode`）**。打包产物共享唯一的 `.NET 10` 运行时（`cli/dotnet`），通过 SQLite WAL 与合作式会话租约实现跨端共享会话，并将跨端插件与浏览器 MV3 扩展统一收拢在 [`ext/`](ext)。
 - **宿主内建的多智能体 AutoDev** — 内建 Graph 与 Mail 协作式自动开发工作台（`src/Fufucode.AutoDev`），支持清晰的角色分工、可调监督分级、策略门控与可追溯的证据交接。
-- **统一安全中心与审批门禁** — 工作区路径边界守卫、按会话授权工作区外命令起始目录、内容扫描、自动文件备份与审计日志，在 App、FUI、CLI 与子代理间强制一致执行。
+- **统一安全中心与审批门禁** — 提供路径规则、按会话授权命令起始目录、内容扫描与审计日志。工作区历史独立于安全设置。
 - **小核心 + 统一 `ext/` 插件体系** — **Pi**、**OMP**、**Claude Code**、**Codex**、**DeepSeek Harness** 五大可选第三方后端、浏览器/桌面操控、微虚拟机/Docker 沙箱、工作区工具、5 套可选视觉皮肤以及 Chrome/Edge MV3 浏览器扩展统一归拢在独立于 `app`、`cli`、`fui` 的 `ext/` 目录中，支持 SHA-256 校验按需分发；缺失插件时如实报错，绝不静默回退到其他引擎。
 
 ---

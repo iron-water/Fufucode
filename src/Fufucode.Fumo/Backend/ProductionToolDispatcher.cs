@@ -49,7 +49,6 @@ public sealed class ProductionToolDispatcher : IPureToolDispatcher
     public Func<string, bool>? HostAuthorization { get; set; }
     public Action<PureToolCall, string, int?>? HostExecutionAudit { get; set; }
     public Security.SecurityPolicyEvaluator? SecurityEvaluator { get; set; }
-    public Security.SecurityBackupStore? SecurityBackups { get; set; }
     /// <summary>覆盖进程级 FUMO 高级设置（测试或独立宿主使用）；null 时读 <see cref="FumoRuntimeSettings"/>。</summary>
     public Func<FumoSettings?>? FumoSettingsProvider { get; set; }
     private bool SecurityReadable(string path) => SecurityEvaluator is null ||
@@ -684,17 +683,8 @@ public sealed class ProductionToolDispatcher : IPureToolDispatcher
     private async Task WriteAllTextAtomicAsync(string target, string content, Encoding encoding,
         CancellationToken ct)
     {
-        if (SecurityEvaluator is { } evaluator)
-        {
-            var policy = evaluator.Store.Current;
-            if (policy.Enabled)
-            {
-                if (evaluator.FileAction(target, "write") == Security.SecurityAction.Deny)
-                    throw new UnauthorizedAccessException("安全策略禁止写入。");
-                if (policy.BackupEnabled)
-                    (SecurityBackups ?? throw new IOException("安全备份服务不可用，已停止写入。")).Capture(target, policy);
-            }
-        }
+        if (SecurityEvaluator?.FileAction(target, "write") == Security.SecurityAction.Deny)
+            throw new UnauthorizedAccessException("安全策略禁止写入。");
         var temp = target + ".tmp-" + Guid.NewGuid().ToString("N")[..8];
         try
         {

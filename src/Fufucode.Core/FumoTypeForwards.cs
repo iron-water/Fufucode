@@ -105,8 +105,6 @@ using System.Runtime.CompilerServices;
 [assembly: TypeForwardedTo(typeof(global::Fufucode.Core.Security.SecurityAction))]
 [assembly: TypeForwardedTo(typeof(global::Fufucode.Core.Security.SecurityAuditEntry))]
 [assembly: TypeForwardedTo(typeof(global::Fufucode.Core.Security.SecurityAuditStore))]
-[assembly: TypeForwardedTo(typeof(global::Fufucode.Core.Security.SecurityBackupManifest))]
-[assembly: TypeForwardedTo(typeof(global::Fufucode.Core.Security.SecurityBackupStore))]
 [assembly: TypeForwardedTo(typeof(global::Fufucode.Core.Security.SecurityContentScanner))]
 [assembly: TypeForwardedTo(typeof(global::Fufucode.Core.Security.SecurityDecision))]
 [assembly: TypeForwardedTo(typeof(global::Fufucode.Core.Security.SecurityPolicyEvaluator))]

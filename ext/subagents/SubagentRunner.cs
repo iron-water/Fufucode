@@ -363,7 +363,6 @@ public sealed class SubagentRunner
             if (_capabilities is Security.SecurityToolDispatcher security)
             {
                 dispatcher.SecurityEvaluator = new Security.SecurityPolicyEvaluator(security.Evaluator.Store, path);
-                dispatcher.SecurityBackups = new Security.SecurityBackupStore(Path.GetDirectoryName(security.Evaluator.Store.FilePath)!);
             }
             var result = await RunCoreAsync(runJobId, agent, prompt, modelOverride, fork, dispatcher,
                 SubagentMode.Patch, grant, cancellationToken).ConfigureAwait(false);

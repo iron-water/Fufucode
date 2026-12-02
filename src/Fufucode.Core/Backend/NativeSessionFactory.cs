@@ -58,8 +58,7 @@ public static class NativeSessionFactory
         {
             SecurityEvaluator = securityEvaluator,
             HostAuthorization = hostToolAllowed,
-            HostExecutionAudit = hostExecutionAudit,
-            SecurityBackups = new Security.SecurityBackupStore(settings.DataRoot)
+            HostExecutionAudit = hostExecutionAudit
         };
         var baseDispatcher = toolRegistry
             ?? (pluginProviders is null ? builtin : new NativeToolComposite(builtin, pluginProviders));
@@ -77,7 +76,6 @@ public static class NativeSessionFactory
             resourceDispatcher.SecurityEvaluator = securityEvaluator;
             resourceDispatcher.HostAuthorization = hostToolAllowed;
             resourceDispatcher.HostExecutionAudit = hostExecutionAudit;
-            resourceDispatcher.SecurityBackups = builtin.SecurityBackups;
         }
         securityEvaluator.IsApplicationTool = name => baseDispatcher is Plugins.IApplicationToolCatalog application &&
             application.ApplicationToolNames.Contains(name, StringComparer.Ordinal);

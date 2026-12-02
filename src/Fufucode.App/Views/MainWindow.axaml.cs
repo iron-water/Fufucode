@@ -612,7 +612,7 @@ public partial class MainWindow : Window, Features.Plugins.IBrowserPageFactory,
     /// <summary>启动遮罩“选择项目”态：主按钮弹文件夹选择器，下方列最近项目（最多 5 个）。</summary>
     private void ShowProjectPicker(IReadOnlyList<string> recent)
     {
-        ShowStartup("选择一个项目文件夹开始", inProgress: false);
+        ShowStartup("选择一个可信项目开始。FUMO 默认以你的完整系统权限运行；命令及其后果由你负责。", inProgress: false);
         StartupArt.IsVisible = false;
         StartupPickProject.IsVisible = true;
         StartupRecentProjects.ItemsSource = recent;

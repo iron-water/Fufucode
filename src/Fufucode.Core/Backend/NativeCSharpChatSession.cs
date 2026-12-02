@@ -40,6 +40,8 @@ public sealed class NativeCSharpChatSession : IChatSession, IQueuedChatSession, 
     private CancellationTokenSource _backgroundToolsCts = new();
     private readonly List<BackgroundCommandInfo> _backgroundCommands = [];
     private readonly List<string> _pendingContextNotes = [];
+    private string? _stablePrompt;
+    private readonly Dictionary<string, string?> _contextSections = new(StringComparer.Ordinal);
     private string? _modelId;
     private CancellationTokenSource? _activeCts;
     private Task _activeTurn = Task.CompletedTask;
@@ -532,39 +534,34 @@ public sealed class NativeCSharpChatSession : IChatSession, IQueuedChatSession, 
     /// </summary>
     private IReadOnlyList<PureAgentMessage> BuildTurnMessages(string text, IReadOnlyList<PureImageAttachment>? images = null)
     {
-        var basePrompt = BuildBaseSystemPrompt();
-        var fragment = _systemPromptProvider?.Current;
-        var planSnippet = GetCurrentPlanSnippet();
-        var skillsSection = _skills?.BuildPromptSection();
-        var systemContent = string.IsNullOrWhiteSpace(fragment) ? basePrompt : $"{basePrompt}\n\n{fragment}";
-        // 项目约定（AGENTS.md / CLAUDE.md）是仓库级事实，五个参考后端都会自动带入；
-        // 让模型用工具先找一遍只是浪费轮次。
-        var projectInstructions = BuildProjectInstructionsSection();
-
-        void AppendSection(string? section)
+        // 前缀在本代只生成一次；可变信息以差量写入用户消息尾部，不回写过去。
+        var systemContent = _stablePrompt ??= string.Join("\n\n", new[]
         {
-            if (string.IsNullOrWhiteSpace(section)) return;
-            systemContent = string.IsNullOrWhiteSpace(systemContent) ? section : $"{systemContent}\n\n{section}";
+            BuildBaseSystemPrompt(), BuildProjectInstructionsSection(),
+            _workspaceRoot is null ? null : $"当前工作区根目录：{_workspaceRoot}"
+        }.Where(section => !string.IsNullOrWhiteSpace(section)));
+        void Observe(string name, string? value)
+        {
+            if (_contextSections.GetValueOrDefault(name) == value) return;
+            _contextSections[name] = value;
+            _pendingContextNotes.Add($"【{name}已更新】\n{value ?? "（已移除）"}");
         }
-
+        string? review = null;
         if (_engine is PureCSharpAgentEngine { ToolDispatcher: Security.SecurityToolDispatcher guarded })
         {
-            try
-            {
-                var security = guarded.Evaluator.Store.Current;
-                if (security.Enabled && security.ReviewInstructions.Count > 0)
-                    AppendSection("安全中心补充建议（用户提供的咨询性指令，不替代工具安全规则）：\n" +
-                        string.Join("\n", security.ReviewInstructions));
-            }
-            catch (Security.SecurityPolicyException) { }
+            var policy = guarded.Evaluator.Store.Current;
+            if (policy.Enabled && policy.ReviewInstructions.Count > 0)
+                review = string.Join("\n", policy.ReviewInstructions);
         }
-        // Immutable prefix first (Base -> Plugins -> Security -> Project AGENTS.md -> Skills -> MCP -> Subagents),
-        // volatile turn state (Plan snapshot) last, so prompt caches stay warm across turns and FUI/App handoffs.
-        AppendSection(projectInstructions);
-        AppendSection(skillsSection);
-        AppendSection(_mcp?.BuildPromptSection());
-        AppendSection(_subagents is { IsActive: true } ? _subagents.BuildPromptSection() : null);
-        AppendSection(planSnippet);
+        lock (_gate)
+        {
+            Observe("插件提示", _systemPromptProvider?.Current);
+            Observe("安全中心建议", review);
+            Observe("技能目录", _skills?.BuildPromptSection());
+            Observe("MCP 服务", _mcp?.BuildPromptSection());
+            Observe("子代理", _subagents is { IsActive: true } ? _subagents.BuildPromptSection() : null);
+            Observe("计划", GetCurrentPlanSnippet());
+        }
 
         // 用户显式 /skill:name：把技能正文注入本轮用户消息。
         var effectiveText = _skills?.ExpandUserInvocation(text) ?? text;
@@ -606,8 +603,6 @@ public sealed class NativeCSharpChatSession : IChatSession, IQueuedChatSession, 
         var sb = new StringBuilder();
         sb.AppendLine("你是运行在 Fufucode 原生内核（FUMO）中的自主编码 Agent。");
         sb.AppendLine($"当前运行环境：{osName}，命令行解释器为 {shellName}。");
-        if (!string.IsNullOrWhiteSpace(_workspaceRoot))
-            sb.AppendLine($"当前工作区根目录：{_workspaceRoot}");
 
         sb.AppendLine();
         sb.AppendLine("## 工具使用与工程原则");

@@ -186,7 +186,7 @@ internal static class Case10ShutdownTests
                 "session declares subagent tool while plugin is active");
             checks.Check(ToolDefinitions(session).Any(definition => definition.Name == NativeSubagentContract.ToolName),
                 "session declares subagent schema while plugin is active");
-            checks.Check(SystemPrompts(session).Any(text => text.Contains("# 可用子代理")),
+            checks.Check(TailNotes(session).Any(text => text.Contains("# 可用子代理")),
                 "session prompt contains subagent section while plugin is active");
 
             await scope.DisposeAsync();
@@ -194,7 +194,7 @@ internal static class Case10ShutdownTests
                 "old session stops declaring subagent tool after shutdown");
             checks.Check(!ToolDefinitions(session).Any(definition => definition.Name == NativeSubagentContract.ToolName),
                 "old session stops declaring subagent schema after shutdown");
-            checks.Check(!SystemPrompts(session).Any(text => text.Contains("# 可用子代理")),
+            checks.Check(TailNotes(session).Any(text => text.Contains("【子代理已更新】\n（已移除）")),
                 "old session prompt stops containing subagent section after shutdown");
             await session.DisposeAsync();
             await scope.DisposeAsync();
@@ -211,13 +211,13 @@ internal static class Case10ShutdownTests
             .GetMethod("BuildToolDefinitions", BindingFlags.Instance | BindingFlags.NonPublic)!
             .Invoke(session, null)!;
 
-    private static IEnumerable<string> SystemPrompts(NativeCSharpChatSession session)
+    private static IEnumerable<string> TailNotes(NativeCSharpChatSession session)
     {
         var method = typeof(NativeCSharpChatSession).GetMethod("BuildTurnMessages",
             BindingFlags.Instance | BindingFlags.NonPublic, null,
             new[] { typeof(string), typeof(IReadOnlyList<PureImageAttachment>) }, null)!;
         var messages = (IReadOnlyList<PureAgentMessage>)method.Invoke(session, new object?[] { "check", null })!;
-        return messages.Where(message => message.Role == PureAgentRole.System)
+        return messages.Where(message => message.Role == PureAgentRole.User)
             .Select(message => message.Content ?? string.Empty);
     }
 

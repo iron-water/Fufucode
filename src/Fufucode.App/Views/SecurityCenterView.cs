@@ -196,35 +196,11 @@ public sealed class SecurityCenterView : UserControl
         Group("数据保护",
             Toggle("敏感信息保护", "检查工具内容中的密钥、令牌和私钥，减少意外进入模型上下文。", s.SensitiveDataProtectionEnabled,
                 (x, v) => x with { SensitiveDataProtectionEnabled = v }, "security-sensitive"),
-            Link("敏感信息检测规则", $"{s.SecretRules.Count(r => r.Enabled)} 条已启用 · 支持自定义正则表达式。", "security.sensitive", "ShieldCheckmark"),
-            Toggle("修改前自动备份", "对原生文件写入和编辑保留恢复副本；Shell 与外部工具修改不在此范围。", s.BackupEnabled,
-                (x, v) => x with { BackupEnabled = v }, "security-backup"));
-        BackupLimits();
+            Link("敏感信息检测规则", $"{s.SecretRules.Count(r => r.Enabled)} 条已启用 · 支持自定义正则表达式。", "security.sensitive", "ShieldCheckmark"));
         Group("审计",
             Toggle("记录安全事件", "保存规则判定与审批摘要，敏感内容脱敏后写入。", s.AuditEnabled,
                 (x, v) => x with { AuditEnabled = v }, "security-audit-enabled"),
             Link("审计中心", "查看最近记录、导出日志或清空记录。", "security.audit", "History"));
-    }
-
-    private void BackupLimits()
-    {
-        var total = new NumericUpDown { Minimum = 1, Maximum = 100000, Value = _model!.Settings.BackupTotalMb, Width = 120 };
-        var file = new NumericUpDown { Minimum = 1, Maximum = 10000, Value = _model.Settings.BackupFileMb, Width = 120 };
-        AutomationProperties.SetName(total, "备份总上限 MB");
-        AutomationProperties.SetName(file, "单文件上限 MB");
-        Group("备份容量",
-            SettingsLayout.Row("备份总上限（MB）", "超出总配额时按备份策略处理。", total),
-            SettingsLayout.Row("单文件上限（MB）", "无法安全备份时会阻止本次直接文件修改。", file),
-            SettingsLayout.Row("保存备份容量", null, Button("保存容量", () =>
-                _model.Save(s => s with { BackupTotalMb = (int)(total.Value ?? 3000), BackupFileMb = (int)(file.Value ?? 100) }), "security-save-backup")),
-            SettingsLayout.Row("恢复备份", "每份备份含原始路径清单与文件副本。恢复前会再次确认覆盖目标。",
-                Actions(Button("打开备份目录", () =>
-                {
-                    if (_model.DataRoot is not { } root) return;
-                    var folder = Path.Combine(root, "security-backups");
-                    Directory.CreateDirectory(folder);
-                    _model.OpenFolder?.Invoke(folder);
-                }, "security-open-backups"), Button("选择备份恢复", SelectBackup, "security-restore-backup"))));
     }
 
     private static string ActionText(SecurityAction action) => ActionNames[(int)action];
@@ -403,37 +379,6 @@ public sealed class SecurityCenterView : UserControl
         var lines = _model!.AuditLines();
         if (lines.Count == 0) _body.Children.Add(SettingsLayout.Note("还没有安全事件。启用审计后，工具的规则判定与审批结果会出现在这里。"));
         foreach (var line in lines) _body.Children.Add(SettingsLayout.Row(line, null, null));
-    }
-
-    private async void SelectBackup()
-    {
-        try
-        {
-            var top = TopLevel.GetTopLevel(this);
-            if (top?.StorageProvider.CanOpen != true || _model?.DataRoot is not { } root) return;
-            var folder = Path.Combine(root, "security-backups");
-            Directory.CreateDirectory(folder);
-            var files = await top.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
-            {
-                Title = "选择安全备份清单", AllowMultiple = false,
-                SuggestedStartLocation = await top.StorageProvider.TryGetFolderFromPathAsync(folder),
-                FileTypeFilter = [new FilePickerFileType("备份清单") { Patterns = ["*.json"] }],
-            });
-            if (files.FirstOrDefault()?.TryGetLocalPath() is not { } manifest) return;
-            var metadata = System.Text.Json.JsonSerializer.Deserialize<SecurityBackupManifest>(File.ReadAllText(manifest));
-            if (metadata is null) { _model.Fail("备份清单为空。"); return; }
-            var confirm = Panel(SettingsLayout.Note("将恢复：" + metadata.OriginalPath +
-                (metadata.Existed ? "。当前内容会被覆盖，恢复前先备份当前文件。" : "。此文件在备份时不存在，恢复将移除当前文件并先备份。")),
-                Actions(Button("确认恢复", () =>
-                {
-                    try { new SecurityBackupStore(root).Restore(manifest); _model.Complete("备份已恢复。可在审计中心查看恢复记录。"); }
-                    catch (Exception error) { _model.Fail("恢复失败：" + error.Message); }
-                    Render();
-                }, "security-confirm-restore"), Button("取消", Render)));
-            _body.Children.Insert(1, confirm);
-            confirm.BringIntoView();
-        }
-        catch (Exception error) { _model?.Fail("无法选择备份：" + error.Message); }
     }
 
     private async void ExportAudit()

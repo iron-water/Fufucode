@@ -15,9 +15,6 @@ public sealed record SecuritySettings
     public bool BehaviorReviewEnabled { get; init; } = true;
     public bool InjectionProtectionEnabled { get; init; } = true;
     public bool SensitiveDataProtectionEnabled { get; init; } = true;
-    public bool BackupEnabled { get; init; } = true;
-    public int BackupTotalMb { get; init; } = 3000;
-    public int BackupFileMb { get; init; } = 100;
     public bool AuditEnabled { get; init; } = true;
     public SecurityAction RemoteHttpAction { get; init; } = SecurityAction.Ask;
     public SecurityAction LocalHttpAction { get; init; } = SecurityAction.Allow;
@@ -42,10 +39,8 @@ public sealed record SecuritySettings
 
     internal SecuritySettings Validate()
     {
-        if (!Enum.IsDefined(RemoteHttpAction) || !Enum.IsDefined(LocalHttpAction) ||
-            BackupTotalMb is < 1 or > 1_000_000 || BackupFileMb is < 1 or > 1_000_000 ||
-            BackupFileMb > BackupTotalMb)
-            throw new ArgumentException("Invalid security action or backup quota.");
+        if (!Enum.IsDefined(RemoteHttpAction) || !Enum.IsDefined(LocalHttpAction))
+            throw new ArgumentException("Invalid security action.");
         if (FileRules is null || CommandRules is null || NetworkRules is null || BlockedPrograms is null ||
             ReviewInstructions is null || SecretRules is null) throw new ArgumentException("Security lists cannot be null.");
         if (ReviewInstructions.Count > 5 || ReviewInstructions.Any(x => x is null || x.Length > 300))
