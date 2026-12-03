@@ -83,6 +83,7 @@ internal static class WorkspaceScenarios
             await Migration(layout, repo, ws);
             Configure("v1");new PersistentSessionManager("","",layout).SetProjectTrustDecision(repo,ProjectTrustDecision.Trust);
             await NativeGraph(layout, repo, commits[0]);File.Delete(cfg);await Repair(layout, repo, ws, commits[^1]);
+            await EightTickets(layout,repo,commits);
             if (args.Contains("--refs-bench")) await WorkspaceBench.Run(ws, repo, args);
         }
         finally { if (Directory.Exists(owned) && File.Exists(Path.Combine(owned, "store.json")) && JsonSerializer.Deserialize<string>(File.ReadAllText(Path.Combine(owned, "store.json"))) == layout.Root) Clean(new DirectoryInfo(owned)); Clean(new DirectoryInfo(home)); }
@@ -134,8 +135,27 @@ internal static class WorkspaceScenarios
         Check(graph.ReadSnapshot().Tickets.Single(t => t.Id == ticket.Id).Status == "Done" && !Directory.Exists(candidate.Manifest.WorktreePath) && snapshot.Entries.Count(e => e.Kind == "workspace-checkpoint") == 2, "每轮检查点、事件归属、交付后销毁");
         Check((await host.RecoverIntegrationsAsync()).Any(x => x.TicketDone), "视图回收后仍可重建交付事实");
     }
-    private sealed class OfflineModel : IPureModelClient
-    { private int count; public Task<PureModelResponse> GenerateAsync(PureModelRequest request, CancellationToken ct = default) => Task.FromResult(++count == 1 ? PureModelResponse.FromToolCalls([new("w", "write_file", """{"path":"from-graph.txt","content":"from graph"}""")]) : PureModelResponse.FromText("done")); }
+    private sealed class OfflineModel(string filename="from-graph.txt") : IPureModelClient
+    { private int count; public Task<PureModelResponse> GenerateAsync(PureModelRequest request, CancellationToken ct = default) => Task.FromResult(++count == 1 ? PureModelResponse.FromToolCalls([new("w", "write_file", JsonSerializer.Serialize(new {path=filename,content="from graph"}))]) : PureModelResponse.FromText("done")); }
+    private static async Task EightTickets(AppDataLayout layout,string repo,List<string> commits)
+    {
+        var source=new DesktopMetadataStore(layout).GetOrCreateProject(repo);
+        var native=new GraphNativeExecutor(layout,_=>null){ConfigureSession=chat=>chat.ReplaceModelClientAsync(new OfflineModel(chat.Host!.WorkspaceIdentity!.TaskId+".txt"),"offline-workspace",null,false)};
+        using var graph=new GraphProjectService(layout.Root,native);graph.SetProject(source.Id,repo);
+        await graph.SaveOptionsAsync(graph.ReadOptions() with{Concurrency=8});
+        var tickets=commits.Select((_,i)=>graph.CreateTicket("parallel "+i,"write a unique file",[],["verified"])).ToArray();
+        await Task.WhenAll(tickets.Select((t,i)=>graph.RunFromAsync(t.Id,commits[i])));await graph.WaitForIdleAsync(default);
+        var host=new GraphDevelopmentHost(layout,graph,_=>Task.FromResult(true),_=>Task.FromResult(true));var spec=new GraphValidationSpec(FindGit(),["--version"],TimeSpan.FromSeconds(15));
+        for(int i=0;i<tickets.Length;i++)
+        {
+            var ticket=tickets[i];var snap=graph.ReadSnapshot();var receipt=snap.Entries.Last(e=>e.TicketId==ticket.Id&&e.Kind=="run-result");using var doc=JsonDocument.Parse(receipt.Text);
+            if(doc.RootElement.GetProperty("status").GetString()!="Completed")throw new Exception(receipt.Text);
+            var file=doc.RootElement.GetProperty("candidateManifestPath").GetString()!;var candidate=await host.ValidateCandidateAsync(ticket.Id,file,spec);
+            Check(candidate.Manifest.BaseHead==commits[i] && host.VerifyCurrent(candidate),"并发 Graph 任务使用指定基线及独立候选 "+i);
+            await host.IntegrateCandidateAsync(candidate);var result=await host.ValidateIntegratedAsync(candidate,spec);await host.CompleteInternalWorkAsync(result,["verified"],"active_goal","parallel fixture",default);
+        }
+        var snapshot=graph.ReadSnapshot();Check(tickets.All(t=>snapshot.Tickets.Single(x=>x.Id==t.Id).Status=="Done") && await Git(repo,"rev-parse","HEAD")==commits[^1],"8 个真实 Graph 任务全部验证集成，用户分支未变");
+    }
     internal static async Task<string> Git(string root, params string[] args)
     { var p = new ProcessStartInfo("git") { WorkingDirectory = root, RedirectStandardError = true, RedirectStandardOutput = true, CreateNoWindow = true }; foreach (var arg in new[] { "-c", "user.name=Test", "-c", "user.email=test@localhost", "-c", "core.longpaths=true" }.Concat(args)) p.ArgumentList.Add(arg); using var g = Process.Start(p)!; var o = g.StandardOutput.ReadToEndAsync(); var e = g.StandardError.ReadToEndAsync(); await g.WaitForExitAsync(); if (g.ExitCode != 0) throw new Exception(await e); return (await o).TrimEnd(); }
     private static string FindGit() => Environment.GetEnvironmentVariable("PATH")!.Split(Path.PathSeparator).Select(p => Path.Combine(p, OperatingSystem.IsWindows() ? "git.exe" : "git")).First(File.Exists);

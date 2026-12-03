@@ -9,6 +9,7 @@ public sealed record KernelEvent(string Kind, PureAgentMessage? Message = null, 
     public long Sequence { get; init; }
     public long Generation { get; init; }
     public string? Checkpoint { get; init; }
+    public ToolEffect? Effects { get; init; }
     public string RulesVersion { get; init; } = "1";
     public string ToolsVersion { get; init; } = "1";
     public PureUsage? Usage { get; init; }

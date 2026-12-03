@@ -77,7 +77,7 @@ public sealed class GraphNativeExecutor(AppDataLayout layout, Func<GraphRunReque
             var output = events.LastOrDefault(e => e.Message?.Role == PureAgentRole.Assistant)?.Message?.Content ?? "";
             return new(done.Outcome.ToString(), output, done.Outcome == SessionOutcome.Completed ? null : done.Summary, session.Session.Id)
             {
-                NoSideEffectsDispatched = !events.Any(e => e.Kind == "dispatched" && (e.ExternalEffects || e.Call is { } c && ProductionToolDispatcher.Describe(c.Name).ChangesWorkspace)),
+                NoSideEffectsDispatched = !events.Any(e => e.Kind == "dispatched" && (e.ExternalEffects || ((e.Effects ?? ToolEffect.Unknown) & ~(ToolEffect.Read | ToolEffect.Session)) != 0)),
                 ModelUsage = new(events.LastOrDefault(e => e.Frame is not null)?.Frame?.Model, events.Sum(e => e.Usage?.InputTokens ?? 0), events.Sum(e => e.Usage?.OutputTokens ?? 0))
             };
         }

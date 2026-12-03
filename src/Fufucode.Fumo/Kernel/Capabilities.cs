@@ -54,7 +54,7 @@ public sealed class CapabilityBus(Func<IEnumerable<Capability>> routes, KernelHo
     {
         var capability = Available().FirstOrDefault(c => c.Descriptor.Name == call.Name);
         if (capability is null) return new(call.Id, false, $"工具未注册或不在当前角色授权内：{call.Name}");
-        Observe?.Invoke(new("dispatched", Call: call, ExternalEffects: capability.Descriptor.ExternalEffects));
+        Observe?.Invoke(new("dispatched", Call: call, ExternalEffects: capability.Descriptor.ExternalEffects) { Effects=capability.Descriptor.Effects });
         try
         {
             var result = await capability.Execute(call, cancellationToken).ConfigureAwait(false);
