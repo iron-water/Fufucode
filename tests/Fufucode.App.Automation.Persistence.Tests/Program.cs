@@ -8,7 +8,7 @@ using Fufucode.App.Features.Automation.Persistence;
 // 全部使用真实临时文件，不调用任何模型、不连接 Core 库。
 
 var repoRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../"));
-var work = Path.Combine(repoRoot, "tmp", "c5-persistence-tests", DateTime.Now.ToString("yyyyMMdd-HHmmss-fff"));
+var work = Path.Combine(Environment.GetEnvironmentVariable("FUFUCODE_TEST_ROOT") ?? Path.GetTempPath(), "c5-persistence-tests", Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(work);
 var passed = 0;
 var skipped = new List<string>();
@@ -158,7 +158,7 @@ try
         "草稿 context/evidenceToken/reason/evidence/response/候选ID/version 原样恢复");
 
     var record1 = GatedRecord(journalB1, scopeA, Request("cmd-1", payload));
-    Check(record1.IsSuccess && record1.ValueOrThrow().Generation == 2, "记录请求 generation=2");
+    Check(record1.IsSuccess && record1.ValueOrThrow().Generation == 2, "记录请求 generation=2：" + record1.Failure);
     var crossRead = journalB2.Load(scopeA);
     var crossRow = crossRead.ValueOrThrow().Single();
     Check(crossRow.PayloadJson == payload && crossRow.PayloadSha256 == Sha(payload)
@@ -630,7 +630,8 @@ try
     var staleName = Path.Combine(storeDirP, "stale-first-round.json");
     if (!File.Exists(staleName)) File.WriteAllText(staleName, "STALE-FIRST-ROUND-FILE");
     var staleBytes = Bytes(staleName);
-    Check(GatedSave(new AutomationDraftStore(rootP), scopeP3, Draft("d-p6", "todo-p6", "{}", "ev-p6")).IsSuccess, "P6 前置：新一轮写入成功");
+    var savedP6 = GatedSave(new AutomationDraftStore(rootP), scopeP3, Draft("d-p6", "todo-p6", "{}", "ev-p6"));
+    Check(savedP6.IsSuccess, "P6 前置：新一轮写入成功：" + savedP6.Failure);
     Check(SameBytes(staleName, staleBytes), "P6 旧命名文件原样保留（模块不删除、不覆盖、不迁移他人文件）");
     Check(draftsP.Load(scopeP3).ValueOrThrow().Any(row => row.DraftId == "d-p6"), "P6 新写入对自己 scope 可见");
 

@@ -41,6 +41,7 @@ public partial class MainWindow
         _pluginPageHost.ComposerContributionsChanged += _chatPage.RefreshComposerPluginMenu;
         // 浏览器页面由 workspace.browser 插件贡献；宿主只向插件暴露受控的页面工厂。
         var services = _pluginPageHost.Manager.Services;
+        Fufucode.App.Integration.NativeBackendWiring.ApplicationServices = services;
         services.Provide<IBrowserPageFactory>(this);
         services.Provide<ILibraryPageFactory>(this);
         services.Provide<ILocalReviewPageFactory>(this);

@@ -110,6 +110,7 @@ internal static class OmpInputTests
                 FileRules =
                 [
                     new FileSecurityRule("secret.png", SecurityAction.Deny, SecurityAction.Deny, SecurityAction.Deny),
+                    new FileSecurityRule(allowedExternal, SecurityAction.Allow),
                     .. s.FileRules
                 ]
             });
@@ -223,6 +224,7 @@ internal static class OmpInputTests
         try
         {
             var session = new InputTestSession(projectDir) { ExecutionMode = FuiPermissionModes.Plan };
+            new SecurityPolicyStore(dataDir).Update(s => s with { Enabled = true });
             var controller = new TuiController(session, CancellationToken.None, dataRoot: dataDir);
             Type(controller, "!echo blocked");
             controller.Key(new('\r', ConsoleKey.Enter, false, false, true), 10, 0);

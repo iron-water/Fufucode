@@ -6,7 +6,6 @@ using System.Runtime.CompilerServices;
 
 [assembly: TypeForwardedTo(typeof(global::Fufucode.Core.Backend.AnthropicMessagesModelClient))]
 [assembly: TypeForwardedTo(typeof(global::Fufucode.Core.Backend.ChatCompletionSseParser))]
-[assembly: TypeForwardedTo(typeof(global::Fufucode.Core.Backend.FileChangeJournal))]
 [assembly: TypeForwardedTo(typeof(global::Fufucode.Core.Backend.HostToolBoundary))]
 [assembly: TypeForwardedTo(typeof(global::Fufucode.Core.Backend.HttpMcpTransport))]
 [assembly: TypeForwardedTo(typeof(global::Fufucode.Core.Backend.IMcpTransport))]

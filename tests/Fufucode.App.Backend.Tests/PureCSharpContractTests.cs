@@ -263,7 +263,10 @@ internal static class PureCSharpContractTests
             var multiTurnHistory = multiTurnEngine.GetState().History!;
             var systemCount = multiTurnHistory.Count(m => m.Role == PureAgentRole.System);
             checks.Equal(1, systemCount, "多轮会话后历史中始终只保留一条 System 消息（不发生重复堆叠）");
-            checks.Equal("系统设定v2", multiTurnHistory[0].Content, "System 消息在上下文开头维持最新版本");
+            checks.Equal("系统设定v1", multiTurnHistory[0].Content, "代内不覆盖已经发送的系统前缀");
+            multiTurnEngine.ReloadGeneration();
+            await multiTurnEngine.RunTurnAsync(turn2Req);
+            checks.Equal("系统设定v2", multiTurnEngine.GetState().History![0].Content, "换代后读取新系统前缀");
 
             // ════════════════ 会话历史还原（RestoreHistory）测试 ════════════════
             var restoredEngine = new PureCSharpAgentEngine(dispatcher, new FixedTextClient("ok"));
@@ -1261,20 +1264,15 @@ internal static class PureCSharpContractTests
                 await persistSettled.Task.WaitAsync(TimeSpan.FromSeconds(10));
             }
             checks.Check(File.Exists(persistPath), "FUMO 会话文件已落盘: " + persistPath);
-            using var persistedDoc = System.Text.Json.JsonDocument.Parse(await File.ReadAllTextAsync(persistPath));
-            var persistedMessages = persistedDoc.RootElement.GetProperty("messages");
-            checks.Check(persistedMessages.ValueKind == System.Text.Json.JsonValueKind.Array &&
-                         persistedMessages.GetArrayLength() > 0,
-                "FUMO 会话以版本信封原子落盘");
-            checks.Check(persistedMessages.EnumerateArray().Any(m =>
-                    m.GetProperty("Content").GetString() == "持久化答复"),
+            var persistedRoot = Fufucode.Core.PersistentSessionManager.LoadNativeMessages(persistPath)!;
+            checks.Check(persistedRoot.Messages.Count > 0, "FUMO 会话按事件追加写盘");
+            checks.Check(persistedRoot.Messages.Any(m => m.Content == "持久化答复"),
                 "落盘历史包含本轮助手答复");
-            var persistedRoot = persistedDoc.RootElement;
-            checks.Equal("persisted-model", persistedRoot.GetProperty("modelId").GetString(),
+            checks.Equal("persisted-model", persistedRoot.ModelId,
                 "会话模型随历史持久化");
-            checks.Equal("high", persistedRoot.GetProperty("thinkingLevel").GetString(),
+            checks.Equal("high", persistedRoot.ThinkingLevel,
                 "思考等级随历史持久化");
-            checks.Equal("auto", persistedRoot.GetProperty("executionMode").GetString(),
+            checks.Equal("auto", persistedRoot.ExecutionMode,
                 "执行模式随历史持久化");
 
             // ════════════════ 图片附件外置：会话 JSON 不内联 base64 ════════════════
@@ -1297,7 +1295,8 @@ internal static class PureCSharpContractTests
             }
             var imageJson = await File.ReadAllTextAsync(imagePersist);
             checks.Check(!imageJson.Contains(pngBase64), "会话 JSON 不再内联图片 base64");
-            checks.Check(imageJson.Contains(".assets"), "会话 JSON 记录图片引用路径");
+            checks.Check(Fufucode.Core.PersistentSessionManager.LoadNativeMessages(imagePersist)!.Messages.SelectMany(m => m.Images ?? [])
+                .Any(i => File.Exists(i.FilePath) && Path.GetDirectoryName(i.FilePath) == imagePersist + ".assets"), "恢复后图片引用定位到当前会话的资产目录");
             var assetDirectory = imagePersist + ".assets";
             var assetFiles = Directory.Exists(assetDirectory)
                 ? Directory.GetFiles(assetDirectory) : Array.Empty<string>();

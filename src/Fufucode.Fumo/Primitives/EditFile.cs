@@ -125,7 +125,6 @@ public sealed partial class ProductionToolDispatcher
         if (ValidateStructuredText(target, replacedContent) is { } invalid)
             return new PureToolResult(call.Id, false, invalid);
 
-        FileChangeJournal.Capture(call.Id, target);
         await WriteAllTextAtomicAsync(target, replacedContent, fileEncoding, ct).ConfigureAwait(false);
 
         var preview = BuildEditPreview(rawContent, chosenOld, chosenNew!);
@@ -257,7 +256,6 @@ public sealed partial class ProductionToolDispatcher
         if (ValidateStructuredText(target, replacedContent) is { } invalid)
             return new PureToolResult(call.Id, false, invalid);
 
-        FileChangeJournal.Capture(call.Id, target);
         await WriteAllTextAtomicAsync(target, replacedContent, fileEncoding, ct).ConfigureAwait(false);
 
         var preview = new StringBuilder();

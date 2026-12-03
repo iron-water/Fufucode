@@ -61,7 +61,7 @@ public sealed class RealSessionHost : IAsyncDisposable
             claudeExecutablePath: RealSessionBootstrap.ResolveClaudeRuntime(options),
             codexExecutablePath: RealSessionBootstrap.ResolveCodexRuntime(options),
             dshExecutablePath: RealSessionBootstrap.ResolveDshRuntime(options));
-        manager.BindKernel = (project, session) => new(new("app", project.Path),
+        manager.BindKernel = (project, session) => new(new("app", project.Path) { ApplicationServices = NativeBackendWiring.ApplicationServices },
             () => (NativeBackendWiring.ToolProviders?.Invoke() ?? []).Concat(sessionToolProviders?.Invoke(project.Path, session.Id) ?? []).ToArray(),
             NativeBackendWiring.SystemPromptProvider);
         manager.ClientName = "app";

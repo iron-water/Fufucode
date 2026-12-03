@@ -310,7 +310,8 @@ internal static class CliTests
         }
         // 新会话可能尚未落盘；写入一个合法 JSON 历史后再验证删除确实移除 .json 文件。
         Directory.CreateDirectory(Path.GetDirectoryName(sessionFile)!);
-        File.WriteAllText(sessionFile, "[]");
+        var journal = new KernelEventLog(); journal.Bind(sessionFile);
+        journal.Append(new("selection") { Selection = new(null, "off", "full", ApprovalLevel.Full) });
         await CliSessionCommands.DeleteAsync(layout, project, sessionId, true, TextWriter.Null);
         var projectRecord = manager.Metadata.GetOrCreateProject(project);
         Check(!File.Exists(sessionFile) &&
@@ -328,17 +329,16 @@ internal static class CliTests
         var metadata = new DesktopMetadataStore(layout);
         var record = metadata.CreateSession(metadata.GetOrCreateProject(project), "offline",
             BackendId.NativeCSharp);
-        var file = Path.Combine(layout.ProjectSessionsDirectory(record.ProjectId), "fumo", record.Id + ".json");
+        var file = NativeSessionFactory.SessionFilePath(layout, record.ProjectId, record.Id);
         Directory.CreateDirectory(Path.GetDirectoryName(file)!);
         var messages = new List<PureAgentMessage>
         {
             new(PureAgentRole.User, "hello"),
             new(PureAgentRole.Assistant, "world", Usage: new PureUsage(10, 5, 15))
         };
-        File.WriteAllText(file, JsonSerializer.Serialize(new
-        {
-            version = 2, messages, modelId = "test-model", thinkingLevel = "high", executionMode = "plan"
-        }));
+        var journal = new KernelEventLog(); journal.Bind(file);
+        foreach (var message in messages) journal.Append(new("message", Message: message));
+        journal.Append(new("selection") { Selection = new("test-model", "high", "plan", ApprovalLevel.Human) });
         metadata.UpdateSessionFile(record.Id, file);
 
         var report = ReadOnlySessionReport.Load(layout, project, record.Id);

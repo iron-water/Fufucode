@@ -60,7 +60,6 @@ public sealed class OpenAiResponsesModelClient : SseModelClientBase
             .Where(message => message.Role == PureAgentRole.System && !string.IsNullOrWhiteSpace(message.Content))
             .Select(message => message.Content.Trim()));
         if (instructions.Length > 0) body["instructions"] = instructions;
-        body["input"] = BuildInput(request.Messages);
 
         var tools = ResolveTools(request);
         if (tools.Count > 0)
@@ -92,6 +91,7 @@ public sealed class OpenAiResponsesModelClient : SseModelClientBase
         if (!_noInclude && !_noStore) body["include"] = new JsonArray("reasoning.encrypted_content");
         if (request.Temperature is { } temperature) body["temperature"] = temperature;
         body["stream"] = streaming;
+        body["input"] = BuildInput(request.Messages);
         return JsonSerializer.SerializeToElement(body);
     }
 

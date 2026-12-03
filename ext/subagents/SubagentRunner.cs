@@ -62,7 +62,6 @@ public sealed class SubagentRunner
         "read_file", "write_file", "edit_file", "list_dir", "grep_search", "glob_files", "run_command"
     };
     // worktree 创建会争用 .git/worktrees 元数据；只串行创建，运行本身仍可并行。
-    private static readonly SemaphoreSlim WorktreeGate = new(1, 1);
 
     private readonly AgentRegistry _agents;
     private readonly IPureModelClient _modelClient;
@@ -239,7 +238,8 @@ public sealed class SubagentRunner
         if (allowed.Length == 0)
             return Failure(runJobId, agent.Name, mode, $"子代理 '{agent.Name}' 没有可用的工具。");
 
-        IPureToolDispatcher chain = baseDispatcher;
+        // 角色和缓存放在一次审批之内；不能把父审批再包到子审批里面，否则只读 Ask 会被重复驳回。
+        IPureToolDispatcher chain = baseDispatcher is Security.SecurityToolDispatcher guarded ? guarded.Inner : baseDispatcher;
         if (canNest || grant is not null)
             chain = new NestedSubagentDispatcher(chain, canNest ? CreateChildRunner(runJobId) : null, grant?.Items);
         // 同一次子代理运行内重复读取同一文件/同一检索是最常见的浪费：
@@ -347,16 +347,15 @@ public sealed class SubagentRunner
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         { return Failure(runJobId, agent.Name, SubagentMode.Patch, "不能复测此候选：" + ex.Message); }
         using var candidateLease = pinned;
-        var (path, error) = await CreateWorktreeAsync(_workspaceRoot!, grant?.Basis?.CandidateBase ?? "HEAD", cancellationToken).ConfigureAwait(false);
-        if (path is null)
+        var provider = new GitWorktreeProvider(_workspaceRoot!, Path.Combine(Path.GetTempPath(), "fumo-subagent-views"));
+        IWorkspaceView view;
+        try { view = await provider.ForkAsync(grant?.Basis?.CandidateBase ?? "HEAD", cancellationToken).ConfigureAwait(false); }
+        catch (Exception error) when (error is IOException or ArgumentException or System.ComponentModel.Win32Exception)
+        { return Failure(runJobId, agent.Name, SubagentMode.Patch, error.Message); }
+        await using (view)
         {
-            return Failure(runJobId, agent.Name, SubagentMode.Patch, error ?? "创建 worktree 失败。");
-        }
-
-        try
-        {
-            var (baseHead, baseError) = await RunGitAsync(path, ["rev-parse", "HEAD"], cancellationToken).ConfigureAwait(false);
-            if (baseError is not null) return Failure(runJobId, agent.Name, SubagentMode.Patch, "无法确定补丁基线：" + baseError);
+            var path = view.Root;
+            var baseHead = view.BaseCommit;
             var (dirty, _) = await RunGitAsync(_workspaceRoot!, ["status", "--porcelain"],
                 cancellationToken).ConfigureAwait(false);
             var dispatcher = new ProductionToolDispatcher(path);
@@ -367,13 +366,9 @@ public sealed class SubagentRunner
             var result = await RunCoreAsync(runJobId, agent, prompt, modelOverride, fork, dispatcher,
                 SubagentMode.Patch, grant, cancellationToken).ConfigureAwait(false);
             result = result with { BaseHead = baseHead, ParentWorkspaceDirty = !string.IsNullOrWhiteSpace(dirty) };
-            var (_, stageError) = await RunGitAsync(path, ["add", "-A"], cancellationToken).ConfigureAwait(false);
-            if (stageError is not null) return result with { Success = false, Error = "暂存候选改动失败：" + stageError };
-            var (bytes, diffError) = await RunGitBytesAsync(path, ["diff", "--cached", "--binary", "--no-ext-diff", "--no-textconv", "--no-color", baseHead, "--"], cancellationToken).ConfigureAwait(false);
-            if (diffError is not null) return result with { Success = false, Error = "读取补丁失败：" + diffError };
+            var candidate = await provider.PublishAsync(view, cancellationToken).ConfigureAwait(false);
+            var bytes = candidate.Patch;
             if (bytes.Length == 0) return result with { ChangedFiles = [] };
-            var (names, namesError) = await RunGitBytesAsync(path, ["diff", "--cached", "--name-only", "-z", baseHead, "--"], cancellationToken).ConfigureAwait(false);
-            if (namesError is not null) return result with { Success = false, Error = "读取改动清单失败：" + namesError };
 
             // 补丁始终落一份临时文件，避免父模型上下文截断导致补丁不可应用；
             // 小补丁同时内联返回，便于直接审阅。
@@ -389,12 +384,8 @@ public sealed class SubagentRunner
                 EvidencePatch = diff,
                 PatchPath = patchPath,
                 PatchSha256 = Convert.ToHexStringLower(SHA256.HashData(bytes)),
-                ChangedFiles = Encoding.UTF8.GetString(names).Split('\0', StringSplitOptions.RemoveEmptyEntries)
+                ChangedFiles = candidate.ChangedFiles
             };
-        }
-        finally
-        {
-            await RemoveWorktreeAsync(_workspaceRoot!, path, CancellationToken.None).ConfigureAwait(false);
         }
     }
 
@@ -548,33 +539,6 @@ public sealed class SubagentRunner
     }
 
     // ── git worktree helpers ──
-
-    private static async Task<(string? Path, string? Error)> CreateWorktreeAsync(string workspace, string startCommit,
-        CancellationToken cancellationToken)
-    {
-        var (root, rootError) = await RunGitAsync(workspace, ["rev-parse", "--show-toplevel"], cancellationToken)
-            .ConfigureAwait(false);
-        if (string.IsNullOrWhiteSpace(root))
-            return (null, "worktree 隔离要求工作区是 git 仓库。" + (rootError ?? string.Empty));
-
-        var path = Path.Combine(Path.GetTempPath(), "fufucode-subagent-wt-" + Guid.NewGuid().ToString("N")[..8]);
-        await WorktreeGate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
-        {
-            var (_, error) = await RunGitAsync(workspace,
-                ["worktree", "add", "--detach", path, startCommit], cancellationToken).ConfigureAwait(false);
-            return error is null ? (path, null) : (null, "创建 worktree 失败：" + error);
-        }
-        finally
-        {
-            WorktreeGate.Release();
-        }
-    }
-
-    private static async Task RemoveWorktreeAsync(string workspace, string path, CancellationToken cancellationToken)
-    {
-        await RunGitAsync(workspace, ["worktree", "remove", "--force", path], cancellationToken).ConfigureAwait(false);
-    }
 
     private static async Task<(string Output, string? Error)> RunGitAsync(string workingDirectory,
         IReadOnlyList<string> arguments, CancellationToken cancellationToken)

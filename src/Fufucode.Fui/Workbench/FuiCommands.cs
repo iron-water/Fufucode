@@ -25,6 +25,8 @@ internal static class FuiCommands
         new("rename", "重命名当前会话", "会话", CommandKind.Session, "[名称]"),
         new("title-model", "设置会话命名模型", "会话", Argument: "[模型 ID|default]", Picker: true),
         new("compact", "压缩会话上下文", "会话", CommandKind.Session, "[force]"),
+        new("reload", "切换内核代", "会话", CommandKind.Session),
+        new("kernel", "退回上一代内核", "会话", CommandKind.Session, "rollback"),
         new("export", "导出 Markdown", "会话", CommandKind.Session, "[文件]"), new("session", "当前会话", "会话"),
         new("info", "会话详情", "会话"),
         new("model", "切换模型", "模型", CommandKind.Session, "[模型 ID]", Picker: true),

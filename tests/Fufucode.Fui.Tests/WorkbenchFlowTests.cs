@@ -16,6 +16,8 @@ internal static partial class WorkbenchFlowTests
             var sub = Directory.CreateDirectory(Path.Combine(project, "src"));
             var path = Path.Combine(sub.FullName, "hello world.cs");
             await File.WriteAllTextAsync(path, "first fixture");
+            var permissions = new SecurityPolicyStore(data);
+            permissions.Update(s => s with { Enabled = true });
             var files = new ProjectFiles(project, data);
             Check(files.List(".", default).Items.Single().Value == "src/", "root browser is scoped to this project");
             Check(files.List("src/", default).Items.Any(c => c.Value == "src/hello world.cs"), "paths with spaces selectable");
@@ -31,7 +33,6 @@ internal static partial class WorkbenchFlowTests
             await Reject<InvalidDataException>(() => files.ReadAsync("binary.dat", default));
             await File.WriteAllBytesAsync(Path.Combine(project, "large.dat"), new byte[ProjectFiles.MaxFileBytes + 1]);
             await Reject<IOException>(() => files.ReadAsync("large.dat", default));
-            var permissions = new SecurityPolicyStore(data);
             var original = permissions.Current;
             var snapshot = await files.ReadAsync("src/hello world.cs", default);
             permissions.Update(s => s with { FileRules = [new("**/*.cs", SecurityAction.Deny), .. s.FileRules] });

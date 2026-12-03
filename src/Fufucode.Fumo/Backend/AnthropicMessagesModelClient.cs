@@ -98,7 +98,6 @@ public sealed class AnthropicMessagesModelClient : SseModelClientBase
             .Where(message => message.Role == PureAgentRole.System && !string.IsNullOrWhiteSpace(message.Content))
             .Select(message => message.Content.Trim()));
         if (system.Length > 0) body["system"] = system;
-        body["messages"] = BuildMessages(request.Messages);
 
         var tools = ResolveTools(request);
         if (tools.Count > 0)
@@ -122,6 +121,7 @@ public sealed class AnthropicMessagesModelClient : SseModelClientBase
         ApplyThinking(body, model, Effort(request.ReasoningEffort), maxTokens);
         if (!_noCacheControl) body["cache_control"] = new JsonObject { ["type"] = "ephemeral" };
         if (streaming) body["stream"] = true;
+        body["messages"] = BuildMessages(request.Messages);
         return JsonSerializer.SerializeToElement(body);
     }
 

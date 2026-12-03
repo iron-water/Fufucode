@@ -231,24 +231,11 @@ public static class ClaudeCodeSessionImport
     private static void WriteSessionFile(string filePath, ClaudeTranscript transcript, string projectPath,
         string transcriptPath)
     {
-        AtomicJsonFile.Write(filePath, writer =>
-        {
-            writer.WriteStartObject();
-            writer.WriteNumber("version", 2);
-            writer.WritePropertyName("messages");
-            JsonSerializer.Serialize(writer, transcript.Messages);
-            writer.WriteNull("modelId");
-            writer.WriteString("thinkingLevel", "off");
-            writer.WriteString("executionMode", "manual");
-            writer.WriteStartObject("importedFrom");
-            writer.WriteString("format", "claude-code-jsonl");
-            writer.WriteString("transcript", transcriptPath);
-            writer.WriteString("project", projectPath);
-            if (transcript.WorkingDirectory is { Length: > 0 } cwd) writer.WriteString("workingDirectory", cwd);
-            writer.WriteString("importedAtUtc", DateTimeOffset.UtcNow.ToString("O"));
-            writer.WriteEndObject();
-            writer.WriteEndObject();
-        });
+        var log = new KernelEventLog(); log.Bind(filePath);
+        if (log.Count != 0) throw new IOException("不能覆盖非空的事件日志。");
+        log.Append(new("import", Detail: JsonSerializer.Serialize(new { transcriptPath, projectPath, transcript.WorkingDirectory })));
+        foreach (var message in transcript.Messages) log.Append(new("message", Message: message));
+        log.Append(new("selection") { Selection = new(null, "off", "manual", ApprovalLevel.Human) });
     }
 
     private static string BuildName(ClaudeTranscript transcript)

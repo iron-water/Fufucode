@@ -294,7 +294,7 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
         }
         var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         var relocatedMatch = record.FilePath is { Length: > 0 } stored &&
-            string.Equals(Path.GetFileName(stored), record.Id + ".json", comparison) &&
+            string.Equals(Path.GetFileName(stored), record.Id + ".jsonl", comparison) &&
             string.Equals(Path.GetFileName(Path.GetDirectoryName(stored)), "fumo", comparison) &&
             File.Exists(path);
         if (record.FilePath is not null &&

@@ -58,7 +58,7 @@ public static class ReadOnlySessionReport
             throw new InvalidOperationException("Invalid registered project ID.");
         var directory = layout.ProjectSessionsDirectory(projectId);
         var extension = Path.GetExtension(filePath);
-        var expectedExtension = backend is BackendId.Pi or BackendId.Omp ? ".jsonl" : ".json";
+        var expectedExtension = backend is BackendId.Pi or BackendId.Omp or BackendId.NativeCSharp ? ".jsonl" : ".json";
         if (!Path.IsPathFullyQualified(filePath) || !AppDataLayout.IsUnderDirectory(filePath, directory) ||
             !string.Equals(extension, expectedExtension, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException(

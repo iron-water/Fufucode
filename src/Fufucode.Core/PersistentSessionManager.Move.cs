@@ -75,7 +75,6 @@ public sealed partial class PersistentSessionManager
         var originalSessionRow = _metadata.GetSession(sessionId);
         var previousOrgJson = _metadata.GetPreference(SessionOrganizationBridge.OrganizationKey);
         var previousArchive = ProjectArchive.IsArchived(_metadata, target.Id);
-        byte[]? originalJsonBytes = null;
         var movedAssets = false;
         var movedFile = false;
         var updatedDb = false;
@@ -94,10 +93,9 @@ public sealed partial class PersistentSessionManager
 
             if (File.Exists(sourceFile))
             {
-                originalJsonBytes = File.ReadAllBytes(sourceFile);
                 File.Move(sourceFile, targetFile, overwrite: false);
                 movedFile = true;
-                relocatedAssets = RewriteMovedSessionAssetPaths(targetFile, sourceAssetsDir, targetAssetsDir);
+                relocatedAssets = movedAssets ? Directory.EnumerateFiles(targetAssetsDir).Count() : 0;
             }
 
             _metadata.MoveSession(sessionId, target.Id, movedFile ? targetFile : null);
@@ -167,10 +165,7 @@ public sealed partial class PersistentSessionManager
             {
                 if (movedFile && File.Exists(targetFile) && !File.Exists(sourceFile))
                 {
-                    if (originalJsonBytes is not null)
-                        File.WriteAllBytes(sourceFile, originalJsonBytes);
-                    else
-                        File.Move(targetFile, sourceFile, overwrite: false);
+                    File.Move(targetFile, sourceFile, overwrite: false);
                     if (File.Exists(targetFile)) File.Delete(targetFile);
                 }
             }
@@ -302,55 +297,5 @@ public sealed partial class PersistentSessionManager
                 File.Copy(file, Path.Combine(destinationDir, Path.GetRelativePath(sourceDir, file)), overwrite: false);
             Directory.Delete(sourceDir, recursive: true);
         }
-    }
-
-    private static int RewriteMovedSessionAssetPaths(string targetJsonFile, string oldAssetsDir, string newAssetsDir)
-    {
-        var raw = File.ReadAllText(targetJsonFile);
-        if (string.IsNullOrWhiteSpace(raw)) return 0;
-
-        JsonNode? root;
-        try { root = JsonNode.Parse(raw); }
-        catch (JsonException) { return 0; }
-        if (root is not JsonObject obj) return 0;
-
-        var messages = (obj["messages"] ?? obj["Messages"]) as JsonArray;
-        if (messages is null) return 0;
-
-        var oldRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(oldAssetsDir));
-        var oldPrefix = oldRoot + Path.DirectorySeparatorChar;
-        var newRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(newAssetsDir));
-        var cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-
-        var rewritten = 0;
-        foreach (var msgNode in messages)
-        {
-            if (msgNode is not JsonObject msgObj) continue;
-            var images = (msgObj["Images"] ?? msgObj["images"]) as JsonArray;
-            if (images is null) continue;
-            foreach (var imgNode in images)
-            {
-                if (imgNode is not JsonObject imgObj) continue;
-                var propName = imgObj.ContainsKey("FilePath") ? "FilePath"
-                    : imgObj.ContainsKey("filePath") ? "filePath"
-                    : null;
-                if (propName is null) continue;
-                var existingPath = imgObj[propName]?.GetValue<string>();
-                if (string.IsNullOrWhiteSpace(existingPath)) continue;
-                string normalized;
-                try { normalized = Path.GetFullPath(existingPath); }
-                catch { continue; }
-                if (!normalized.StartsWith(oldPrefix, cmp)) continue;
-                var relative = normalized[oldPrefix.Length..];
-                imgObj[propName] = Path.Combine(newRoot, relative);
-                rewritten++;
-            }
-        }
-
-        if (rewritten > 0)
-        {
-            AtomicJsonFile.Write(targetJsonFile, writer => root.WriteTo(writer));
-        }
-        return rewritten;
     }
 }

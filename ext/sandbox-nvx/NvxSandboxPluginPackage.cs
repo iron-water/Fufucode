@@ -20,7 +20,6 @@ public sealed class NvxSandboxPluginPackage : IPluginPackage
     public Task ActivateAsync(IPluginScope scope, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(scope);
-        scope.AddTools(new NvxSandboxToolHandler(scope.Context.GetService<ISandboxExecutionService>()));
         scope.AddDataPanel(new PluginDataPanel(
             Id,
             "nvx-sandbox",
@@ -32,40 +31,16 @@ public sealed class NvxSandboxPluginPackage : IPluginPackage
     private static PluginDataPanelSnapshot BuildSnapshot(PluginPackageContext context)
     {
         var service = context.GetService<ISandboxExecutionService>();
-        var rows = service switch
-        {
-            null => new[] { "未接线 ISandboxExecutionService" },
-            { IsAvailable: false } => new[] { service.UnavailableReason ?? "沙箱运行环境不可用" },
-            _ => Array.Empty<string>(),
-        };
+        // 不用普通主机进程冒充 NVX 微虚拟机。此版本没有 NVX 启动器，也不向模型声明空工具。
+        string[] rows = ["NVX 微虚拟机执行器未实现"];
         return new PluginDataPanelSnapshot(
             "NVX 沙箱",
             [
                 new("宿主接线", service is not null ? "已接线" : "未接线"),
-                new("可用状态", service?.IsAvailable == true ? "可用" : "不可用"),
+                new("NVX 可用状态", "不可用"),
                 new("提供方", service?.ProviderId ?? "无"),
             ],
             rows,
             Array.Empty<PluginPanelAction>());
     }
-}
-
-/// <summary>NVX 工具适配器骨架；真实宿主接线前拒绝执行并给出明确原因。</summary>
-public sealed class NvxSandboxToolHandler : IPluginToolHandler
-{
-    private const string ExecuteTool = "sandbox_nvx_execute";
-    private static readonly PluginToolRegistration Registration = new(
-        ExecuteTool,
-        "在 NVX 硬件隔离微虚拟机中执行一次工作负载。",
-        "{\"type\":\"object\",\"properties\":{\"argv\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"cwd\":{\"type\":\"string\"},\"timeoutMs\":{\"type\":\"integer\"}},\"required\":[\"argv\"]}",
-        PluginCapability.SandboxExecution);
-    private readonly ISandboxExecutionService? _service;
-
-    public NvxSandboxToolHandler(ISandboxExecutionService? service) => _service = service;
-    public IReadOnlyList<PluginToolRegistration> Registrations => [Registration];
-    public PluginCapability? Capability => PluginCapability.SandboxExecution;
-
-    public Task<PureToolResult> ExecuteAsync(PureToolCall call, CancellationToken cancellationToken = default) =>
-        Task.FromResult(new PureToolResult(call.Id, false,
-            _service is null ? "NVX 沙箱宿主尚未接线。" : "NVX 沙箱执行适配器尚未完成请求解析接线。"));
 }

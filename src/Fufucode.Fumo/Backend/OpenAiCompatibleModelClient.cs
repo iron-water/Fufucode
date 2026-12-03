@@ -703,7 +703,6 @@ public class OpenAiCompatibleModelClient : IPureModelClient, IStreamingModelClie
         var requestBody = new Dictionary<string, object>
         {
             ["model"] = model,
-            ["messages"] = messagesList,
             ["stream"] = streaming
         };
 
@@ -733,6 +732,8 @@ public class OpenAiCompatibleModelClient : IPureModelClient, IStreamingModelClie
             requestBody["stream_options"] = new { include_usage = true };
         }
 
+        // 唯一增长的数组放在最后；历史之前的实际 HTTP 字节包含固定的工具及其属性顺序。
+        requestBody["messages"] = messagesList;
         return requestBody;
     }
 

@@ -29,7 +29,6 @@ internal static class Program
         SelfTestDataRoot = dataRoot;
         if (!string.IsNullOrWhiteSpace(dataRoot))
         {
-            Fufucode.Core.Backend.FileChangeJournal.Configure(dataRoot);
             Integration.ActivationInbox.Configure(dataRoot);
         }
     }
@@ -81,7 +80,6 @@ internal static class Program
         var startupOptions = AppOptions.Parse(args);
         // 显式 --data-root 不进环境变量；撤销备份与激活投递箱必须跟随本进程的实际数据根。
         var startupLayout = startupOptions.CreateAppDataLayout();
-        Fufucode.Core.Backend.FileChangeJournal.Configure(startupLayout.Root);
         Integration.ActivationInbox.Configure(startupLayout.Root);
         StartupActivationPayload = startupOptions.ActivationPayload;
         // 自测/无头预览有自己的隔离数据根，且会在启动后重建；不把测试启动污染进用户性能目录。
@@ -324,14 +322,6 @@ internal static class Program
             Console.WriteLine("待重启部署收尾失败：" + error.Message);
         }
 
-        // 撤销备份只服务最近几轮；启动时顺手清掉过期文件，避免无限增长。
-        try { Fufucode.Core.Backend.FileChangeJournal.PruneExpired(); }
-        catch (Exception error)
-        {
-            Console.WriteLine("撤销备份清理失败：" + error.Message);
-        }
-
-        Startup?.Mark("deploy.cleanup", "journal prune");
         Startup?.Mark("avalonia.setup", "Avalonia app builder configured");
         // 默认后端为 FUMO 原生内核；--mock 回到脚本化演示会话
         try

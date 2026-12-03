@@ -46,10 +46,14 @@ public static class NativeSessionFactory
         host ??= new("chat", Path.GetFullPath(workspaceRoot ?? Environment.CurrentDirectory));
         workspaceRoot = Path.GetFullPath(host.Workspace);
         var log = new KernelEventLog();
+        log.Bind(persistFilePath);
+        var timeline = new WorkspaceTimeline(new(workspaceRoot, settings.DataRoot), log);
+        var parameters = KernelParameters.Load(workspaceRoot);
         var evaluator = new Security.SecurityPolicyEvaluator(new(settings.DataRoot), workspaceRoot)
             { ManagedWorkspaceRoot = workspaceRoot };
+        log.RulesStamp = () => $"1:{host.Allowed}:{host.Permissions.Level}:{evaluator.Store.Revision}";
         var audit = new Security.SecurityAuditStore(settings.DataRoot);
-        var builtin = new ProductionToolDispatcher(workspaceRoot) { SecurityEvaluator = evaluator };
+        var builtin = new ProductionToolDispatcher(workspaceRoot) { SecurityEvaluator = evaluator, CommandServices = host.ApplicationServices };
         builtin.HostExecutionAudit = (call, state, pid) => log.Append(new(state, Call: call, ProcessId: pid,
             ExternalEffects: ProductionToolDispatcher.Describe(call.Name).ExternalEffects));
         var plugins = new NativeToolComposite(builtin, pluginProviders);
@@ -60,6 +64,7 @@ public static class NativeSessionFactory
         IEnumerable<Capability> BaseRoutes()
         {
             foreach (var c in builtin.Capabilities) yield return c;
+            foreach (var tool in timeline.Tools()) yield return tool;
             yield return ApprovalCapability.For(host.Permissions);
             foreach (var c in host.Tools()) yield return c with { Descriptor = c.Descriptor with { Trust = TrustTier.Host } };
             foreach (var c in catalog.ActiveRegistrations)
@@ -80,11 +85,11 @@ public static class NativeSessionFactory
             if (subagents is { IsActive: true } && subagentTool is not null)
                 yield return new(CapabilityDescriptor.External(subagents.ToolDefinition), subagentTool.DispatchAsync);
         }
-        var bus = new CapabilityBus(Routes, host) { Observe = entry => log.Append(entry) };
+        var bus = new CapabilityBus(() => Routes().Select(timeline.Track), host) { Observe = entry => log.Append(entry) };
         evaluator.Describe = name => bus.Find(name) ?? ProductionToolDispatcher.Describe(name);
         var dispatcher = new Security.SecurityToolDispatcher(bus, evaluator, audit);
         var engine = new PureCSharpAgentEngine(dispatcher, client, host.Budget.Rounds)
-            { Host = host, Bus = bus, Primitives = builtin, Events = log };
+            { Host = host, Bus = bus, Primitives = builtin, Events = log, Workspace = timeline, Parameters = parameters, CompactionThreshold = parameters.CompactionThreshold };
 
         // 上下文压缩阈值来自模型目录声明的真实窗口，而不是写死的字符数。
         // 目录不可用时返回 null，引擎退回物理内存保护。
@@ -125,5 +130,5 @@ public static class NativeSessionFactory
 
     /// <summary>FUMO 会话的持久化文件相对路径（按项目与会话 id 存放）。</summary>
     public static string SessionFilePath(AppDataLayout layout, string projectId, string sessionId) =>
-        Path.Combine(layout.ProjectSessionsDirectory(projectId), "fumo", sessionId + ".json");
+        Path.Combine(layout.ProjectSessionsDirectory(projectId), "fumo", sessionId + ".jsonl");
 }

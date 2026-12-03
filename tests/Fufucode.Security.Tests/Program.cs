@@ -13,6 +13,7 @@ try
 {
     var data = Path.Combine(root, "data"); var workspace = Path.Combine(root, "workspace"); Directory.CreateDirectory(workspace);
     var store = new SecurityPolicyStore(data); var second = new SecurityPolicyStore(data);
+    store.Update(s => s with { Enabled = true });
     var evaluator = new SecurityPolicyEvaluator(store, workspace);
     Check(evaluator.Evaluate(Call("read_file", new { path = 123 })).Action == SecurityAction.Deny &&
         evaluator.Evaluate(Call("run_command", new { command = new[] { "bad" } })).Action == SecurityAction.Deny,
@@ -34,6 +35,7 @@ try
         var nestedWorkspace = Path.Combine(root, "AppData", "Local", "Temp", "project");
         Directory.CreateDirectory(nestedWorkspace);
         var nested = new SecurityPolicyEvaluator(new SecurityPolicyStore(Path.Combine(root, "nested-data")), nestedWorkspace);
+        nested.Store.Update(s => s with { Enabled = true });
         Check(nested.FileAction(Path.Combine(nestedWorkspace, "src", "main.cs")) == SecurityAction.Allow,
             "ancestor folders of the workspace do not trigger relative patterns");
         Check(nested.FileAction(Path.Combine(nestedWorkspace, ".env")) == SecurityAction.Ask &&
@@ -45,7 +47,7 @@ try
     second.Update(s => s with { FileRules = [new("**/blocked.txt", SecurityAction.Deny)] });
     Check(evaluator.Evaluate(Call("read_file", new { path = "blocked.txt" })).Action == SecurityAction.Deny, "hot cross-instance deny");
     Check(evaluator.Evaluate(Call("read_file", new { path = store.FilePath })).Action == SecurityAction.Deny, "protect policy data root");
-    var network = new SecuritySettings { NetworkRules = [new("*.example.com", SecurityAction.Deny)] };
+    var network = new SecuritySettings { Enabled = true, NetworkRules = [new("*.example.com", SecurityAction.Deny)] };
     Check(SecurityPolicyEvaluator.NetworkAction(new Uri("https://api.example.com"), network) == SecurityAction.Deny &&
         SecurityPolicyEvaluator.NetworkAction(new Uri("https://example.com.evil.test"), network) == SecurityAction.Allow, "domain boundaries");
     Check(SecurityPolicyEvaluator.NetworkAction(new Uri("http://localhost.evil.test"), network) == SecurityAction.Ask &&
@@ -53,14 +55,14 @@ try
         SecurityPolicyEvaluator.NetworkAction(new Uri("http://[::1]"), network) == SecurityAction.Allow, "strict loopback");
     Check(SecurityPolicyEvaluator.NetworkAction(new Uri("https://public.test"), network) == SecurityAction.Allow &&
         SecurityPolicyEvaluator.NetworkAction(new Uri("http://public.test"), network) == SecurityAction.Ask, "HTTP policy excludes HTTPS");
-    var commands = new SecuritySettings { CommandRules = [new("git status", SecurityAction.Allow), new("rm", SecurityAction.Deny)] };
+    var commands = new SecuritySettings { Enabled = true, CommandRules = [new("git status", SecurityAction.Allow), new("rm", SecurityAction.Deny)] };
     Check(SecurityPolicyEvaluator.EvaluateCommand("git status", commands).Action == SecurityAction.Allow &&
         SecurityPolicyEvaluator.EvaluateCommand("git statusx", commands).Action == SecurityAction.Ask, "command token boundary");
     Check(SecurityPolicyEvaluator.EvaluateCommand("git status && rm -rf .", commands).Action == SecurityAction.Deny &&
         SecurityPolicyEvaluator.EvaluateCommand("git status; echo ok", commands).Action == SecurityAction.Ask, "compound command deny and review");
     Check(SecurityPolicyEvaluator.EvaluateCommand("\"rm\" -rf .", commands).Action == SecurityAction.Deny, "quoted command cannot bypass deny");
     Check(SecurityPolicyEvaluator.EvaluateCommand("/bin/rm -rf .", commands).Action == SecurityAction.Deny, "absolute executable cannot bypass deny");
-    Check(SecurityPolicyEvaluator.EvaluateCommand("echo ok && banned.exe", new SecuritySettings { BlockedPrograms = ["banned"] }).Action == SecurityAction.Deny, "blocked program in compound command");
+    Check(SecurityPolicyEvaluator.EvaluateCommand("echo ok && banned.exe", new SecuritySettings { Enabled = true, BlockedPrograms = ["banned"] }).Action == SecurityAction.Deny, "blocked program in compound command");
     {
         // An outside start directory joins the command approval as one Ask; a grant removes only the directory part.
         var outside = Path.Combine(root, "outside-repo"); Directory.CreateDirectory(outside);
@@ -138,7 +140,8 @@ try
         await persisted.SetExecutionModeAsync("full");
         var emptySaved = PersistentSessionManager.LoadNativeMessages(sessionFile)!;
         Check(emptySaved.ExecutionMode == "full" && emptySaved.Messages.Count == 0, "mode persists immediately before first prompt");
-        persisted.RestoreHistory([new(PureAgentRole.User, "preserved user prompt"), new(PureAgentRole.Assistant, "preserved response")]);
+        persisted.KernelEvents.Append(new("message", Message: new(PureAgentRole.User, "preserved user prompt")));
+        persisted.KernelEvents.Append(new("message", Message: new(PureAgentRole.Assistant, "preserved response")));
         await persisted.SetExecutionModeAsync("auto");
         await persisted.SetExecutionModeAsync("full");
         var savedMode = PersistentSessionManager.LoadNativeMessages(sessionFile)!;
@@ -146,9 +149,6 @@ try
     }
     using (var reopened = new NativeCSharpChatSession(new PureCSharpAgentEngine(), persistFilePath: sessionFile))
     {
-        var savedMode = PersistentSessionManager.LoadNativeMessages(sessionFile)!;
-        reopened.RestoreHistory(savedMode.Messages);
-        await reopened.SetExecutionModeAsync(savedMode.ExecutionMode!);
         Check(reopened.ExecutionMode == "full" && reopened.GetHistoryMessages().Count == 2, "reopen restores full access and history");
     }
     var managedRoot = Path.Combine(root, "managed-mode");
@@ -248,7 +248,7 @@ try
     Check(fake.Calls == childCalls, "wrapped read subagent without approval still denies ask");
     File.WriteAllText(store.FilePath, "{broken");
     Check(evaluator.Evaluate(Call("read_file", new { path = "safe.txt" })).Action == SecurityAction.Deny, "malformed policy fail closed");
-    second.Update(_ => new SecuritySettings());
+    second.Update(_ => new SecuritySettings { Enabled = true });
     Check(store.Current.Enabled, "explicit policy repair");
     try { store.Update(s => s with { ReviewInstructions = Enumerable.Repeat("x", 6).ToArray() }); Check(false, "validation"); }
     catch (ArgumentException) { Check(true, "review instruction bounds validated"); }

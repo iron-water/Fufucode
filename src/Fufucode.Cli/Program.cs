@@ -17,7 +17,6 @@ public static class Program
         {
             var dataRoot = ReadAppDataArgument(args);
             var startupLayout = new AppDataLayout(dataRoot);
-            Fufucode.Core.Backend.FileChangeJournal.Configure(startupLayout.Root);
             Fufucode.Core.Runtimes.ToolchainEnvironment.ApplyToProcess(startupLayout);
         }
         catch (Exception error)
@@ -632,7 +631,7 @@ public static class Program
             pluginManager.InitializeInstalledPlugins(projectPath);
             foreach (var (k, v) in pluginManager.LoadErrors)
                 Console.Error.WriteLine($"[Plugin load error: {k}] {v}");
-            manager.BindKernel = (project, _) => new(new("cli", project.Path), () => [toolRegistry], new PluginStateSystemPromptProvider(stateStore));
+            manager.BindKernel = (project, _) => new(new("cli", project.Path) { ApplicationServices = pluginManager.Services }, () => [toolRegistry], new PluginStateSystemPromptProvider(stateStore));
 
         }
         catch (Exception ex)

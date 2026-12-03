@@ -21,10 +21,9 @@ internal static class SessionAdoptionTests
     {
         var directory = Path.Combine(layout.ProjectSessionsDirectory(projectId), "fumo");
         Directory.CreateDirectory(directory);
-        var body = string.Join(",", messages.Select(m =>
-            "{\"Role\":" + m.Role + ",\"Content\":" + System.Text.Json.JsonSerializer.Serialize(m.Content) + "}"));
-        File.WriteAllText(Path.Combine(directory, sessionId + ".json"),
-            "{\"version\":2,\"messages\":[" + body + "],\"modelId\":\"m\",\"thinkingLevel\":\"off\",\"executionMode\":\"manual\"}");
+        var journal = new KernelEventLog(); journal.Bind(Path.Combine(directory, sessionId + ".jsonl"));
+        foreach (var m in messages) journal.Append(new("message", Message: new((PureAgentRole)m.Role, m.Content)));
+        journal.Append(new("selection") { Selection = new("m", "off", "manual", ApprovalLevel.Human) });
     }
 
     public static void Run(string root)
@@ -68,7 +67,7 @@ internal static class SessionAdoptionTests
         Check(resultTwo.ProjectsAdopted == 0 && resultTwo.Relocated == 1 && resultTwo.SessionsAdopted == 1,
             "路径已有另一 id 时：不新建项目，搬文件并登记到正确 id");
         Check(File.Exists(Path.Combine(layoutTwo.ProjectSessionsDirectory(registered.Id), "fumo",
-                "orphan-session.json")),
+                "orphan-session.jsonl")),
             "会话文件被搬到索引 id 目录下，读取路径可推导");
         Check(!Directory.Exists(layoutTwo.ProjectSessionsDirectory(orphanId)),
             "搬空后的孤儿目录被收掉，不再留第二次歧义");
@@ -106,11 +105,11 @@ internal static class SessionAdoptionTests
         const string projectIdFive = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
         var fumoFive = Path.Combine(layoutFive.ProjectSessionsDirectory(projectIdFive), "fumo");
         Directory.CreateDirectory(fumoFive);
-        File.WriteAllText(Path.Combine(fumoFive, "broken.json"), "{ this is not json");
+        File.WriteAllText(Path.Combine(fumoFive, "broken.jsonl"), "{ this is not json");
         SessionAdoption.WriteMarker(layoutFive, projectIdFive, projectPathFive);
         var metadataFive = new DesktopMetadataStore(layoutFive);
         SessionAdoption.Reconcile(layoutFive, metadataFive);
-        Check(File.Exists(Path.Combine(fumoFive, "broken.json")),
+        Check(File.Exists(Path.Combine(fumoFive, "broken.jsonl")),
             "损坏的会话文件留在原处（收养不得把用户唯一副本改名挪走）");
 
         // ── 6) 管理器构造时自动收养：应用重启即可在侧栏看到历史 ──
@@ -157,7 +156,7 @@ internal static class SessionAdoptionTests
         const string movedFromId = "iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii";
         WriteSession(layoutEight, movedFromId, movedSession, (1, "文件被搬走但仍可救回"));
         var staleFile = Path.Combine(layoutEight.ProjectSessionsDirectory(movedFromId), "fumo",
-            movedSession + ".json");
+            movedSession + ".jsonl");
         Check(metadataEight.AdoptSession(movedSession, canonical.Id, staleFile),
             "前置：索引行挂在规范项目下，但 file_path 指向另一目录里的真实文件");
         SessionAdoption.WriteMarker(layoutEight, movedFromId, canonicalPath);
@@ -182,7 +181,7 @@ internal static class SessionAdoptionTests
         var canonicalNine = metadataNine.GetOrCreateProject(projectPathNine);
         const string orphanIdNine = "jjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjj";
         var destinationNine = Path.Combine(layoutNine.ProjectSessionsDirectory(canonicalNine.Id),
-            "fumo", "s9.json");
+            "fumo", "s9.jsonl");
         Check(metadataNine.AdoptSession("occupied-session", canonicalNine.Id, destinationNine),
             "前置：目标路径已被另一条悬挂行占用");
         WriteSession(layoutNine, orphanIdNine, "s9", (1, "目标被占用时不能把文件搬走"));
@@ -192,7 +191,7 @@ internal static class SessionAdoptionTests
         Check(resultNine.Relocated == 0,
             "目标路径已有属主时不搬移文件（避免索引无法同时容纳两条行）");
         Check(File.Exists(Path.Combine(layoutNine.ProjectSessionsDirectory(orphanIdNine), "fumo",
-                "s9.json")),
+                "s9.jsonl")),
             "被跳过的会话文件保留在原目录，仍可由下一次人工处理");
         Check(metadataNine.ListSessions(canonicalNine.Id).All(s => s.Id != "s9"),
             "不会创建一条指向已搬走文件的 s9 行");

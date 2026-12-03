@@ -11,7 +11,7 @@ public sealed record SecretDetectionRule(string Name, string Pattern, bool Enabl
 /// <summary>Local native-tool guards. This policy does not provide OS process isolation.</summary>
 public sealed record SecuritySettings
 {
-    public bool Enabled { get; init; } = true;
+    public bool Enabled { get; init; }
     public bool BehaviorReviewEnabled { get; init; } = true;
     public bool InjectionProtectionEnabled { get; init; } = true;
     public bool SensitiveDataProtectionEnabled { get; init; } = true;

@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
 using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
 using Avalonia.Media;
 using CommunityToolkit.Mvvm.ComponentModel;
 using Fufucode.App.Infrastructure;
@@ -124,24 +126,7 @@ public sealed partial class TurnFileChangeViewModel : ViewModelBase
             DiffNote = HasDiff ? string.Empty : "内容无变化";
             return;
         }
-        // 同一文件可能被多次修改：用最早一次调用拿到"本轮之前"的原始内容。
-        var first = _toolCallIds.FirstOrDefault();
-        if (first is null)
-        {
-            DiffNote = "没有可用的改动前快照";
-            return;
-        }
-
-        if (!FileChangeJournal.TryReadDiffInputs(first, out var before, out var after))
-        {
-            DiffNote = "没有可用的改动前快照";
-            return;
-        }
-
-        var model = DiffViewModel.FromTexts(before, after, System.IO.Path.GetExtension(Path).TrimStart('.'), dark);
-        DiffModel = model;
-        HasDiff = model.Rows.Any(row => row.IsBody);
-        if (!HasDiff) DiffNote = "内容无变化";
+        DiffNote = "工具未提供文件预览；可用 workspace_diff 比较检查点。";
     }
 }
 
@@ -149,8 +134,7 @@ public sealed partial class TurnFileChangeViewModel : ViewModelBase
 /// 回合结束时的变更总结卡（对齐 Codex）：标题是"已编辑 N 个文件"，
 /// 列出每个文件的增减行数，默认只显示前三条，可展开。
 ///
-/// 撤销走 <see cref="FileChangeJournal"/>：写入前保存的上一版内容，
-/// 因此对 write_file 的整文件覆盖同样可以还原，而不是只能删掉新文件。
+/// 撤销使用当前会话的影子检查点，不使用全局的工具调用 ID 作为文件索引。
 /// </summary>
 public sealed partial class TurnChangeSummaryViewModel : ViewModelBase
 {
@@ -234,12 +218,23 @@ public sealed partial class TurnChangeSummaryViewModel : ViewModelBase
     }
 
     /// <summary>把本回合改过的文件恢复到各自在首次写入前的状态。</summary>
-    internal void Undo()
+    internal async Task UndoAsync(NativeCSharpChatSession? chat)
     {
         if (!CanUndo) return;
-        var restored = FileChangeJournal.Undo(_toolCallIds);
-        IsUndone = true;
-        UndoFeedback = restored > 0 ? "已撤销 " + restored + " 个文件" : "没有可恢复的备份";
+        if (chat?.WorkspaceTimeline is null) { UndoFeedback = "此会话没有工作区历史"; return; }
+        var matches = chat.KernelEvents.Read().Where(e => e.Kind == "before" && e.Call is not null && _toolCallIds.Contains(e.Call.Id)).ToArray();
+        if (matches.Length == 0 || matches.GroupBy(e => e.Call!.Id).Any(g => g.Count() > 1))
+        { UndoFeedback = "无法唯一定位本轮检查点"; return; }
+        try
+        {
+            var first = matches[0];
+            if (!await chat.ConfirmExternalActionAsync("还原工作区", "此检查点之后的文件改动都将被还原。" + ShadowGitHistory.RestoreNotice,
+                    "workspace_restore", first.Checkpoint!)) return;
+            await chat.ReplayAsync(first.Sequence, CancellationToken.None);
+            IsUndone = true;
+            UndoFeedback = "工作区文件已还原";
+        }
+        catch (Exception error) { UndoFeedback = error.Message; }
     }
 
     private void NotifyShapeChanged()

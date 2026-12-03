@@ -32,7 +32,6 @@ internal static class NativeTaskBench
             {
                 var root = Directory.CreateDirectory(Path.Combine(sandbox, "workspace")).FullName;
                 var data = Directory.CreateDirectory(Path.Combine(sandbox, "data")).FullName;
-                FileChangeJournal.Configure(data);
                 // The production system prompt sees the same actual working directory (.) on both arms.
                 Environment.CurrentDirectory = root;
                 var id = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{task}/{sample}")))[..12];

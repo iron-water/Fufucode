@@ -1,150 +1,120 @@
+using System.Diagnostics;
 using System.Text.Json;
+using Fufucode.App.Abstractions;
 using Fufucode.Core;
 using Fufucode.Core.Backend;
 
 namespace Fufucode.NativeCore.Tests;
 
-/// <summary>
-/// Case 05: stable message identities survive compaction/reorder/JSON round-trips;
-/// native positional cursors are rejected and forks bind to the current stable identity.
-/// Exercises the real Core objects; only the scratch data root is isolated.
-/// </summary>
+/// <summary>用真正的 Chat 宿主、影子 Git 和 shell 验证两份历史；模型只负责给出固定调用。</summary>
 internal static class Case05HistoryIdentityTests
 {
-    private static PureAgentMessage M(PureAgentRole role, string content, string entryId) =>
-        new(role, content) { EntryId = entryId };
-
-    private static void WriteNative(string file, IReadOnlyList<PureAgentMessage> messages)
+    public static async Task RunAsync(Checks check)
     {
-        AtomicJsonFile.Write(file, writer =>
-        {
-            writer.WriteStartObject();
-            writer.WriteNumber("version", 2);
-            writer.WritePropertyName("messages");
-            JsonSerializer.Serialize(writer, messages);
-            writer.WriteNull("modelId");
-            writer.WriteString("thinkingLevel", "off");
-            writer.WriteString("executionMode", "manual");
-            writer.WriteEndObject();
-        });
-    }
-
-    public static async Task RunAsync(Checks checks)
-    {
-        var scratch = TestTemp.Create("05");
-        Directory.CreateDirectory(scratch);
+        await WirePrefixTests.RunAsync(check);
+        var temp = TestTemp.Create("dual-log");
         try
         {
-            var e1 = M(PureAgentRole.User, "u1", "e1");
-            var e2 = M(PureAgentRole.Assistant, "a2", "e2");
-            var e3 = M(PureAgentRole.User, "u3", "e3");
-            var e4 = M(PureAgentRole.Assistant, "a4", "e4");
-            var e5 = M(PureAgentRole.User, "u5", "e5");
-            var all = new[] { e1, e2, e3, e4, e5 };
-
-            var built = InternalAccess.NativeEntriesBuild(all, stableIds: true);
-            var ids = built.Select(entry => entry.GetProperty("id").GetString()).ToArray();
-            checks.Check(ids.SequenceEqual(["native_e1", "native_e2", "native_e3", "native_e4", "native_e5"]),
-                "stable ids survive mapping and carry persisted EntryId");
-            checks.Equal(2, InternalAccess.NativeEntriesResolveIndex(all, "native_e3"), "stable id resolves to its message");
-            checks.Equal(-1, InternalAccess.NativeEntriesResolveIndex(all, "entry_3"),
-                "legacy positional id is rejected instead of selecting a message");
-            checks.Equal(-1, InternalAccess.NativeEntriesResolveIndex(all, "native_missing"), "unknown stable id is rejected");
-            checks.Equal(-1,
-                InternalAccess.NativeEntriesResolveIndex(new[] { M(PureAgentRole.User, "x", "dup"), M(PureAgentRole.User, "y", "dup") },
-                    "native_dup"),
-                "duplicate persisted identity is rejected");
-
-            var engine = new PureCSharpAgentEngine();
-            engine.RestoreHistory(all);
-            var chat = new NativeCSharpChatSession(engine, "entries", "test");
-            var coordinator = new NativeSessionCoordinator(chat);
-            var entriesResponse = await coordinator.QueryEntriesAsync("entry_2");
-            var entriesData = entriesResponse.Data!.Value;
-            checks.Check(entriesResponse.Success &&
-                         entriesData.GetProperty("entries").GetArrayLength() == 5,
-                "native get_entries ignores positional cursor and returns the full snapshot");
-            checks.Equal("native_e5", entriesData.GetProperty("leafId").GetString(),
-                "native leaf uses stable identity");
-            await coordinator.DisposeAsync();
-
-            var emptyEngine = new PureCSharpAgentEngine();
-            var emptyChat = new NativeCSharpChatSession(emptyEngine, "empty", "test");
-            var emptyCoordinator = new NativeSessionCoordinator(emptyChat);
-            var empty = await emptyCoordinator.QueryEntriesAsync();
-            checks.Check(empty.Success &&
-                         empty.Data!.Value.GetProperty("entries").GetArrayLength() == 0 &&
-                         empty.Data!.Value.GetProperty("leafId").ValueKind == JsonValueKind.Null,
-                "empty native history returns no entries and null leaf");
-            await emptyCoordinator.DisposeAsync();
-
-            var layout = new AppDataLayout(Path.Combine(scratch, "data"));
-            var manager = new PersistentSessionManager(string.Empty, string.Empty, layout, requireApprovalBridge: false);
-            var projectPath = Path.Combine(scratch, "project");
-            Directory.CreateDirectory(projectPath);
-            manager.SetProjectTrustDecision(projectPath, ProjectTrustDecision.Trust);
-            var project = manager.Metadata.GetOrCreateProject(projectPath);
-            var record = manager.Metadata.CreateSession(project, "fix15", BackendId.NativeCSharp);
-            var file = NativeSessionFactory.SessionFilePath(layout, project.Id, record.Id);
-            WriteNative(file, all);
-
+            var root = Directory.CreateDirectory(Path.Combine(temp, "work")).FullName;
+            var data = new AppDataLayout(Path.Combine(temp, "data"));
+            await ReversibleCompaction(check, root, data.Root);
+            await Git(root, "init", "-q");
+            await File.WriteAllTextAsync(Path.Combine(root, ".gitignore"), "ignored.txt\n");
+            await File.WriteAllTextAsync(Path.Combine(root, "source.txt"), "before\r\n");
+            await File.WriteAllTextAsync(Path.Combine(root, "removed.txt"), "restore me");
+            await File.WriteAllTextAsync(Path.Combine(root, "ignored.txt"), "keep");
+            await Git(root, "add", "--", "source.txt");
+            var index = await File.ReadAllBytesAsync(Path.Combine(root, ".git", "index"));
+            var manager = new PersistentSessionManager("", "", data, requireApprovalBridge: false);
+            manager.SetProjectTrustDecision(root, ProjectTrustDecision.Trust);
+            var record = manager.Metadata.CreateSession(manager.Metadata.GetOrCreateProject(root), "kernel", BackendId.NativeCSharp);
             await using var session = await manager.ResumeAsync(record.Id);
-            checks.Check(session.History.Entries.Count == 5 && session.History.Cursor == "native_e5",
-                "resume loads persisted history under stable identities");
-
-            var nativeChat = (NativeCSharpChatSession)session.Chat;
-            nativeChat.RestoreHistory([e4, e5]);
-            await session.RefreshHistoryAsync();
-            checks.Check(session.History.CurrentBranchMessages.Count == 2 &&
-                         session.History.Cursor == "native_e5",
-                "refresh after compaction replaces the cached history instead of appending a slice");
-
-            nativeChat.RestoreHistory([e4, e5, M(PureAgentRole.User, "u6", "e6"),
-                M(PureAgentRole.Assistant, "a7", "e7")]);
-            await session.RefreshHistoryAsync();
-            checks.Check(session.History.CurrentBranchMessages.Count == 4 &&
-                         session.History.Cursor == "native_e7",
-                "refresh after regrowth appends new entries once while retaining stable ids");
-            checks.Check(
-                session.History.CurrentBranchMessages[0].Content.OfType<PiTextBlock>().Single().Text == "a4" &&
-                session.History.CurrentBranchMessages[1].Content.OfType<PiTextBlock>().Single().Text == "u5",
-                "regrowth does not remap survivors to different messages");
-
-            nativeChat.RestoreHistory([e5, e4, e3]);
-            await session.RefreshHistoryAsync();
-            checks.Check(session.History.CurrentBranchMessages.Count == 3 &&
-                         session.History.Cursor == "native_e3" &&
-                         session.History.CurrentBranchMessages[0].Content.OfType<PiTextBlock>().Single().Text == "u5",
-                "refresh after reorder replaces order and never appends stale tails");
-            checks.Equal(0, InternalAccess.NativeEntriesResolveIndex([e5, e4, e3], "native_e5"),
-                "reorder keeps the original identity on the moved message");
-
-            await checks.ThrowsAsync<ArgumentOutOfRangeException>(
-                () => manager.ForkAsync(session, "native_e1"),
-                "fork rejects an id removed by compaction");
-            await checks.ThrowsAsync<ArgumentOutOfRangeException>(
-                () => manager.ForkAsync(session, "entry_1"),
-                "fork rejects a legacy positional id even when that index exists");
-
-            var fork = await manager.ForkAsync(session, "native_e3");
+            var chat = (NativeCSharpChatSession)session.Chat;
+            var model = new Script();
+            await chat.ReplaceModelClientAsync(model, "offline", null, false);
+            await chat.SetExecutionModeAsync("full");
+            await Turn(chat, "first");
+            var events = chat.KernelEvents.Read();
+            var before = events.Single(e => e.Kind == "before" && e.Call?.Id == "shell");
+            var after = events.Single(e => e.Kind == "checkpoint" && e.Call?.Id == "shell");
+            check.Check(File.Exists(Path.Combine(root, "created.txt")) && after.Checkpoint != before.Checkpoint &&
+                events.All(e => e.Call?.Id != "read" || e.Kind != "checkpoint"), "命令改动真实落盘，副作用后拍照，只读不拍照");
+            check.Check((await chat.WorkspaceTimeline!.History.DiffAsync(before.Checkpoint!, after.Checkpoint!, default)).Contains("created.txt") &&
+                chat.TerminalFacts.External.Contains("shell") && chat.TerminalFacts.ProcessesWithoutObservedExit.Count == 0, "检查点差异及真实进程终态");
+            var original = await File.ReadAllBytesAsync(session.Session.FilePath!);
+            var renderer = new ContextRenderer();
+            var rendered = JsonSerializer.SerializeToUtf8Bytes(renderer.Render(events));
+            await Turn(chat, "second");
+            var longer = await File.ReadAllBytesAsync(session.Session.FilePath!);
+            check.Check(longer.Length > original.Length && longer.AsSpan(0, original.Length).SequenceEqual(original), "追加回合不改动已有日志的任何字节");
+            var prior = renderer.Render(events);
+            check.Check(JsonSerializer.SerializeToUtf8Bytes(model.Last!.Messages.Take(prior.Count)).SequenceEqual(rendered) &&
+                JsonSerializer.SerializeToUtf8Bytes(new ContextRenderer().Render(KernelEventLog.Parse(new MemoryStream(original)))).SequenceEqual(rendered),
+                "同一代请求前缀与从磁盘重放的消息逐字节相同");
+            var fork = await manager.ForkAsync(session, "event:" + after.Sequence);
             await using var child = fork.Session;
-            checks.Check(child.History.CurrentBranchMessages.Count == 3 &&
-                         child.History.Cursor == "native_e3",
-                "fork at a current stable id copies exactly the branch up to that message");
-            checks.Check(child.Session.ParentSessionId == session.Session.Id &&
-                         child.Session.ForkEntryId == "native_e3",
-                "fork records parent and stable fork entry identity");
-
-            var history = new SessionHistory();
-            history.ApplyEntries(InternalAccess.NativeEntriesBuild(all, true), InternalAccess.NativeEntriesLeaf(all, true), replace: true);
-            history.ApplyEntries(InternalAccess.NativeEntriesBuild([e4, e5], true), InternalAccess.NativeEntriesLeaf([e4, e5], true),
-                replace: true);
-            checks.Check(history.Entries.Count == 2 && history.Cursor == "native_e5",
-                "replace path shrinks history to the compacted set");
+            check.Check(child.Project.Path != root && File.Exists(Path.Combine(child.Project.Path, "created.txt")), "从所选事件分叉独立工作区和对话");
+            await chat.ReplayAsync(before.Sequence, default);
+            check.Check(!File.Exists(Path.Combine(root, "created.txt")) && await File.ReadAllTextAsync(Path.Combine(root, "removed.txt")) == "restore me" && await File.ReadAllTextAsync(Path.Combine(root, "source.txt")) == "before\r\n" &&
+                await File.ReadAllTextAsync(Path.Combine(root, "ignored.txt")) == "keep" && File.Exists(Path.Combine(child.Project.Path, "created.txt")),
+                "先还原检查点再重放，保留忽略文件、原始换行及子工作区");
+            var finalIndex = await File.ReadAllBytesAsync(Path.Combine(root, ".git", "index"));
+            check.Check(index.AsSpan().SequenceEqual(finalIndex), "用户 Git 索引逐字节未变");
+            var oldGeneration = chat.KernelEvents.Read()[^1].Generation;
+            await Turn(chat, "/reload");
+            check.Check(chat.KernelEvents.Read()[^1].Generation > oldGeneration && model.Calls == 3, "手动换代不经过模型");
+            Directory.CreateDirectory(Path.Combine(root, "nested", ".git"));
+            await check.ThrowsAsync<NotSupportedException>(() => chat.WorkspaceTimeline.History.CheckpointAsync(default), "不读取嵌套仓库、拒绝不完整检查点");
         }
-        finally
+        finally { TestTemp.Delete(temp); }
+    }
+
+    private static async Task ReversibleCompaction(Checks check, string root, string data)
+    {
+        var engine = new PureCSharpAgentEngine(modelClient: new Summary());
+        var messages = Enumerable.Range(0, 24).Select(i => new PureAgentMessage(i % 2 == 0 ? PureAgentRole.User : PureAgentRole.Assistant,
+            "ORIGINAL_" + i + "_" + new string('x', 120))).ToArray();
+        engine.RestoreHistory(messages);
+        var original = engine.Events.Read().Single(e => e.Message?.EntryId == messages[1].EntryId);
+        var compact = await engine.CompactNowAsync("offline", aggressive: true);
+        check.Check(compact.Compacted && !engine.GetState().History!.Any(m => m.EntryId == messages[1].EntryId) &&
+            engine.GetState().History!.Any(m => m.Content.Contains("recall from=")), "摘要换代保留可寻址的原文区间");
+        var recall = new WorkspaceTimeline(new(root, data), engine.Events).Tools().Single(t => t.Descriptor.Name == "recall");
+        var fetched = await recall.Execute(new("fetch", "recall", JsonSerializer.Serialize(new { from = original.Sequence, to = original.Sequence })), default);
+        check.Check(fetched.Success && fetched.Content.Contains(messages[1].Content, StringComparison.Ordinal) &&
+            engine.Events.Read().Single(e => e.Sequence == original.Sequence) == original, "压缩不动事件；通过 recall 工具可取回相同原文");
+    }
+
+    private sealed class Summary : IPureModelClient
+    { public Task<PureModelResponse> GenerateAsync(PureModelRequest r, CancellationToken ct = default) => Task.FromResult(PureModelResponse.FromText("summary")); }
+
+    private static async Task Turn(NativeCSharpChatSession chat, string input)
+    {
+        var end = new TaskCompletionSource<SessionEvent.TurnSettled>(TaskCreationOptions.RunContinuationsAsynchronously);
+        void Observe(object? _, SessionEvent e) { if (e is SessionEvent.TurnSettled done) end.TrySetResult(done); }
+        chat.Event += Observe;
+        try { await chat.SendAsync(input); var result = await end.Task.WaitAsync(TimeSpan.FromSeconds(45));
+            if (result.Outcome != SessionOutcome.Completed) throw new InvalidOperationException(result.ToString()); }
+        finally { chat.Event -= Observe; }
+    }
+    private static async Task Git(string root, params string[] args)
+    {
+        var start = new ProcessStartInfo("git") { WorkingDirectory = root, UseShellExecute = false, CreateNoWindow = true };
+        foreach (var arg in args) start.ArgumentList.Add(arg);
+        using var git = Process.Start(start)!; await git.WaitForExitAsync();
+        if (git.ExitCode != 0) throw new IOException("git fixture failed");
+    }
+    private sealed class Script : IPureModelClient
+    {
+        internal int Calls;
+        internal PureModelRequest? Last;
+        public Task<PureModelResponse> GenerateAsync(PureModelRequest request, CancellationToken token = default)
         {
-            TestTemp.Delete(scratch);
+            Last = request;
+            return Task.FromResult(++Calls == 1 ? PureModelResponse.FromToolCalls([
+                new("read", "read_file", """{"path":"source.txt"}"""),
+                new("shell", "run_command", JsonSerializer.Serialize(new { shell = OperatingSystem.IsWindows() ? "cmd" : "sh",
+                    command = OperatingSystem.IsWindows() ? "echo changed>source.txt & echo new>created.txt & del removed.txt" : "echo changed > source.txt; echo new > created.txt; rm removed.txt" }))]) : PureModelResponse.FromText("done"));
         }
     }
 }

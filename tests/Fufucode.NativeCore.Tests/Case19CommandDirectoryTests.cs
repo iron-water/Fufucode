@@ -37,7 +37,7 @@ internal static class Case19CommandDirectoryTests
             var data = Path.Combine(root, "data");
             var store = new SecurityPolicyStore(data);
             // %TEMP% lives under AppData; clear the default path rules so only the directory scope is measured.
-            store.Update(s => s with { FileRules = [], CommandRules = [new(PrintDirectory, SecurityAction.Allow)] });
+            store.Update(s => s with { Enabled = true, FileRules = [], CommandRules = [new(PrintDirectory, SecurityAction.Allow)] });
             var audit = new SecurityAuditStore(data);
 
             ResolutionBoundaries(checks, workspace);
@@ -304,6 +304,7 @@ internal static class Case19CommandDirectoryTests
         {
             var chain = Chain.Create(workspace, store, audit);
             using var session = chain.Session(Command(sibling), Command(null));
+            await session.SetExecutionModeAsync("manual");
             var payloads = new List<JsonElement>();
             session.ExtensionUiRequestReceived += request =>
             {
@@ -332,6 +333,7 @@ internal static class Case19CommandDirectoryTests
             // FUI and the connection plugins answer through the shared gate.
             var chain = Chain.Create(workspace, store, audit);
             using var session = chain.Session(Command(sibling), Command(sibling));
+            await session.SetExecutionModeAsync("manual");
             using var gate = new SharedApprovalGate(session);
             var offered = new List<bool>();
             var decisions = new List<SharedApprovalResolution>();
@@ -359,6 +361,7 @@ internal static class Case19CommandDirectoryTests
         {
             var chain = Chain.Create(workspace, store, audit);
             using var session = chain.Session(Command(sibling));
+            await session.SetExecutionModeAsync("manual");
             await DriveAsync(session);
             checks.Check(chain.Launched.Count == 0 && ToolResults(session).Single().Contains("人工确认"),
                 "native session without an approval listener does not launch");

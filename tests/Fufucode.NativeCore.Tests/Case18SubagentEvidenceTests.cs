@@ -147,7 +147,7 @@ internal static class Case18SubagentEvidenceTests
             var parent = runtime.Wrap(security);
             var card = await Call(parent, new { prompt = "policy fixture" });
             var id = JobId(card);
-            policy.Update(s => s with { SecretRules = [new("sample", "Z{40}")] });
+            policy.Update(s => s with { Enabled = true, SecretRules = [new("sample", "Z{40}")] });
             var section = await Read(parent, id, "report");
             checks.Check(section.Contains("[REDACTED]") && !section.Contains("ZZ"),
                 "current policy filters the whole section, including a protected value spanning two pages");

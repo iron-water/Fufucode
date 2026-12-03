@@ -303,7 +303,7 @@ internal static class CliBrowserRelayCommands
         };
 
         plugins.Services.Provide<ExternalBrowserBridge>(server);
-        manager.BindKernel = (project, _) => new(new("cli", project.Path), () => [toolRegistry], new PluginStateSystemPromptProvider(pluginState));
+        manager.BindKernel = (project, _) => new(new("cli", project.Path) { ApplicationServices = plugins.Services }, () => [toolRegistry], new PluginStateSystemPromptProvider(pluginState));
 
         try { plugins.InitializeInstalledPlugins(options.ProjectPath); } catch { }
 

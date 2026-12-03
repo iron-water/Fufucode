@@ -15,6 +15,8 @@ public sealed class SecurityPolicyStore
     private readonly object _gate;
     private bool _observedFile;
     public string FilePath { get; }
+    private string _revision = "unread";
+    public string Revision => Volatile.Read(ref _revision);
     public SecurityPolicyStore(string dataRoot)
     {
         FilePath = Path.Combine(Path.GetFullPath(dataRoot), "security.json");
@@ -49,11 +51,14 @@ public sealed class SecurityPolicyStore
         {
             if (!File.Exists(FilePath) && _observedFile) throw new IOException("Policy removed.");
             if (new FileInfo(FilePath).Length > 1024 * 1024) throw new IOException("Policy too large.");
-            return (JsonSerializer.Deserialize<SecuritySettings>(File.ReadAllText(FilePath), Json)
-                ?? throw new JsonException()).Validate();
+            var bytes = File.ReadAllBytes(FilePath);
+            var settings = (JsonSerializer.Deserialize<SecuritySettings>(bytes, Json) ?? throw new JsonException()).Validate();
+            Volatile.Write(ref _revision, Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes))[..16]);
+            return settings;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or ArgumentException)
         {
+            Volatile.Write(ref _revision, "unreadable");
             throw new SecurityPolicyException("安全策略不可读或无效；原生工具已停止。请在安全中心重新保存策略。", ex);
         }
     }

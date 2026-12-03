@@ -51,7 +51,7 @@ internal static class Case15BatchEditTests
             var largeResult = await Grep(large);
             checks.Check(largeResult.Success && largeResult.Content.Contains("超过 5MB"), "large explicit file reports skipped-size guard");
             var policy = new Fufucode.Core.Security.SecurityPolicyStore(dataRoot);
-            policy.Update(s => s with { FileRules = [new("**/.env", Fufucode.Core.Security.SecurityAction.Deny)] });
+            policy.Update(s => s with { Enabled = true, FileRules = [new("**/.env", Fufucode.Core.Security.SecurityAction.Deny)] });
             dispatcher.SecurityEvaluator = new Fufucode.Core.Security.SecurityPolicyEvaluator(policy, workspace);
             var secret = Path.Combine(workspace, ".env"); await File.WriteAllTextAsync(secret, "needle");
             var denied = await Grep(secret);

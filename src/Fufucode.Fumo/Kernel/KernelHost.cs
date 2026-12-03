@@ -32,6 +32,7 @@ public sealed record KernelHost(string Identity, string Workspace, ToolEffect Al
 {
     public KernelBudget Budget { get; init; } = new();
     public KernelPermissions Permissions { get; init; } = new();
+    public Services.KernelServices? ApplicationServices { get; init; }
     public Func<IEnumerable<Capability>> Tools { get; init; } = () => [];
     public bool Allows(CapabilityDescriptor tool) => (tool.Effects & ~Allowed) == 0;
 }

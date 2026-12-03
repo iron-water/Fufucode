@@ -112,7 +112,12 @@ public sealed class NativeAgentLoop
 
             // 直接引用实时历史列表发送请求；所有变更都发生在 await 之后、请求序列化之前，
             // 因此模型客户端看到的是一致的前缀（回合闸门保证无并发写者）。
-            var request = new PureModelRequest(conversationHistory, toolNames, modelId, definitions, options.ReasoningEffort);
+            var frame = options.Frame?.Invoke();
+            var roundNames = frame?.Names ?? toolNames;
+            var roundDefinitions = frame?.Tools ?? definitions;
+            declaredToolNames = new(roundNames, StringComparer.Ordinal);
+            var request = new PureModelRequest(conversationHistory.ToArray(), roundNames, frame?.Model ?? modelId, roundDefinitions,
+                frame is null ? options.ReasoningEffort : frame.Reasoning);
             PerfContextEstimate.Record(request);
             PureModelResponse response;
             try
@@ -223,9 +228,9 @@ public sealed class NativeAgentLoop
                     result = result with { Id = call.Id };
                     completed.Add(call.Id);
                     allToolResults.Add(result);
-                    options.RecordEvent?.Invoke(new("result", Call: call, Result: result, ExternalEffects: Describe(call).ExternalEffects));
+                    var sequence = options.RecordEvent?.Invoke(new("result", Call: call, Result: result, ExternalEffects: Describe(call).ExternalEffects));
                     options.OnToolCompleted?.Invoke(call, result);
-                    var toolMsg = new PureAgentMessage(PureAgentRole.Tool, PruneToolResult(result.Content),
+                    var toolMsg = new PureAgentMessage(PureAgentRole.Tool, PruneToolResult(result.Content, options.Parameters, sequence),
                         ToolCallId: call.Id);
                     conversationHistory.Add(toolMsg);
                     options.OnMessageAppended?.Invoke(toolMsg);
@@ -233,7 +238,7 @@ public sealed class NativeAgentLoop
 
                 PureToolResult? Denied(PureToolCall call)
                 {
-                    if (!declaredToolNames.Contains(call.Name) || definitions is not null && !definitions.Any(d => d.Name == call.Name))
+                    if (!declaredToolNames.Contains(call.Name) || roundDefinitions is not null && !roundDefinitions.Any(d => d.Name == call.Name))
                         return new PureToolResult(call.Id, false,
                             $"<tool_use_error>本次请求未声明工具 '{call.Name}'。</tool_use_error>");
                     if (options.CurrentMode?.Invoke() == PermissionMode.Plan &&
@@ -434,11 +439,11 @@ public sealed class NativeAgentLoop
     /// <summary>测试可见的裁剪入口：验证工具层输出不会被循环层二次截断。</summary>
     public static string PruneForTest(string content) => PruneToolResult(content);
 
-    private static string PruneToolResult(string content)
+    private static string PruneToolResult(string content, KernelParameters? parameters = null, long? sequence = null)
     {
-        const int headBudget = 48 * 1024;
-        const int tailBudget = 16 * 1024;
-        const int maxChars = headBudget + tailBudget;
+        int headBudget = parameters?.ToolHeadChars ?? 48 * 1024;
+        int tailBudget = parameters?.ToolTailChars ?? 16 * 1024;
+        int maxChars = headBudget + tailBudget;
         if (string.IsNullOrEmpty(content) || content.Length <= maxChars) return content;
 
         // 按行边界裁剪：固定字符偏移会把一行/一个 token 切成两半，
@@ -456,7 +461,7 @@ public sealed class NativeAgentLoop
         var tail = content[tailStart..];
         var omitted = content.Length - head.Length - tail.Length;
         return $"{head}\n\n... [工具输出过长，已截断折叠 {omitted} 字符以节省上下文；" +
-               $"需要完整内容请用 offset/limit 分段读取] ...\n\n{tail}";
+               $"需要完整内容请用 recall from={sequence} to={sequence}、offset/limit 分段读取] ...\n\n{tail}";
     }
 
     /// <summary>

@@ -89,10 +89,21 @@ public sealed partial class ProductionToolDispatcher
         }
     }
 
-    private async Task<PureToolResult> RunShellProcessAsync(PureToolCall call, ProcessStartInfo psi, string cmd,
+    public Services.KernelServices? CommandServices { get; init; }
+
+    private Task<PureToolResult> RunShellProcessAsync(PureToolCall call, ProcessStartInfo psi, string cmd,
         ResolvedCommandShell shell, string workingDirectory, int timeoutSeconds, CancellationToken ct)
     {
-        using var process = new Process { StartInfo = psi };
+        if (CommandServices is { } registry && registry.Get<ISandboxExecutionService>() is not null)
+            return registry.Call<ISandboxExecutionService, PureToolResult>((provider, token) => new(
+                RunProcessAsync(provider.StartAsync, call, psi, cmd, shell, workingDirectory, timeoutSeconds, token)), ct).AsTask();
+        return RunProcessAsync(LocalCommandProcess.Start, call, psi, cmd, shell, workingDirectory, timeoutSeconds, ct);
+    }
+
+    private async Task<PureToolResult> RunProcessAsync(Func<ProcessStartInfo, CancellationToken, ValueTask<ICommandProcess>> launch,
+        PureToolCall call, ProcessStartInfo psi, string cmd,
+        ResolvedCommandShell shell, string workingDirectory, int timeoutSeconds, CancellationToken ct)
+    {
         using var timeoutCts = new CancellationTokenSource(TimeSpan.FromSeconds(timeoutSeconds));
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, timeoutCts.Token);
         using var span = PerfTracer.Step("tool.process", "tool", "run_command");
@@ -102,19 +113,22 @@ public sealed partial class ProductionToolDispatcher
         span.Tag("timeoutSeconds", timeoutSeconds);
 
         var startedAt = System.Diagnostics.Stopwatch.GetTimestamp();
+        ICommandProcess process;
         try
         {
-            process.Start();
+            process = await launch(psi, linkedCts.Token).ConfigureAwait(false);
         }
+        catch (OperationCanceledException) { throw; }
         catch (Exception ex)
         {
             span.Fail(ex.GetType().Name);
             return new PureToolResult(call.Id, false, $"进程启动失败：{ex.Message}");
         }
+        using var owned = process;
         try { HostExecutionAudit?.Invoke(call, "process-started", process.Id); }
         catch
         {
-            if (!process.HasExited) process.Kill(entireProcessTree: true);
+            if (!process.HasExited) process.Kill();
             await process.WaitForExitAsync(CancellationToken.None).ConfigureAwait(false);
             throw;
         }
@@ -135,7 +149,7 @@ public sealed partial class ProductionToolDispatcher
             {
                 try
                 {
-                    process.Kill(entireProcessTree: true);
+                    process.Kill();
                     await process.WaitForExitAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
                 }
                 catch (Exception terminationError)

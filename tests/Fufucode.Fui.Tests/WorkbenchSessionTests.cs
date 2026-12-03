@@ -17,7 +17,6 @@ internal static class WorkbenchSessionTests
             : Directory.CreateTempSubdirectory("fui-workbench-");
         var layout = new AppDataLayout(Path.Combine(root.FullName, "data"));
         var originalRoot = Environment.GetEnvironmentVariable(AppDataLayout.RootEnvironmentVariable);
-        var journal = FileChangeJournal.Root;
         var env = "FUI_BENCH_" + Guid.NewGuid().ToString("N");
         Environment.SetEnvironmentVariable(AppDataLayout.RootEnvironmentVariable, layout.Root);
         Environment.SetEnvironmentVariable(env, "loopback-fixture");
@@ -234,12 +233,11 @@ internal static class WorkbenchSessionTests
             Check(plugin.Stops == 1, "last session did not stop the plugin exactly once");
 
             // A persisted read-only parent is never promoted to manual by native fork.
-            var stored = JsonNode.Parse(File.ReadAllText(originalFile))!;
-            stored["executionMode"] = "plan";
-            File.WriteAllText(originalFile, stored.ToJsonString());
+            var parentLog = new KernelEventLog(); parentLog.Bind(originalFile);
+            parentLog.Append(new("selection") { Selection = parentLog.LastSelection! with { Mode = "plan", Approval = ApprovalLevel.Human } });
             var plan = await Open(parent.Id);
             var planBranch = await Replace(plan, "fork", entry.Value);
-            Check(JsonNode.Parse(File.ReadAllText(metadata.GetSession(planBranch.Id).FilePath!))!["executionMode"]!.ToString() == "plan" &&
+            Check(PersistentSessionManager.LoadNativeMessages(metadata.GetSession(planBranch.Id).FilePath!)!.ExecutionMode == "plan" &&
                 (await planBranch.ChoicesAsync("capabilities", ct)).All(c => c.Value != "write_file"), "read-only fork gained write authority");
 
             // Switching to a multi-tier model with temporary xhigh effort persists that model + its default tier (medium),
@@ -265,7 +263,7 @@ internal static class WorkbenchSessionTests
             var sectionedProj = metadata.GetOrCreateProject(sectionedDir);
             var scratchDir = SessionOrganizationBridge.ScratchWorkspacePath(layout);
             Directory.CreateDirectory(scratchDir);
-            _ = metadata.GetOrCreateProject(scratchDir);
+            var scratchProject = metadata.GetOrCreateProject(scratchDir);
 
             // Seed App's 3-tier organization: Section "核心研发" -> Project "核心引擎" (sectionedProj).
             var sectionId = "sec-core";
@@ -290,15 +288,9 @@ internal static class WorkbenchSessionTests
             Directory.CreateDirectory(origAssetsDir);
             var origAssetPath = Path.Combine(origAssetsDir, "TESTASSET01.png");
             File.WriteAllBytes(origAssetPath, [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
-            var branchJson = JsonNode.Parse(File.ReadAllText(origBranchFile))!.AsObject();
-            var firstMsg = branchJson["messages"]!.AsArray()[0]!.AsObject();
-            firstMsg["Images"] = new JsonArray(new JsonObject
-            {
-                ["Base64Data"] = "",
-                ["MimeType"] = "image/png",
-                ["FilePath"] = origAssetPath
-            });
-            File.WriteAllText(origBranchFile, branchJson.ToJsonString());
+            var branchJournal = new KernelEventLog(); branchJournal.Bind(origBranchFile);
+            branchJournal.Append(new("message", Message: new(PureAgentRole.User, "asset", Images: [new("", "image/png", origAssetPath)])));
+            var bytesBeforeMove = File.ReadAllBytes(origBranchFile);
 
             // 1) /move picker reflects App's 3-tier hierarchy (分区 -> 项目) and hides ScratchWorkspace.
             var moveChoices = await planBranch.ChoicesAsync("move", ct);
@@ -308,7 +300,7 @@ internal static class WorkbenchSessionTests
                                        c.Label.Contains("核心引擎", StringComparison.Ordinal) &&
                                        (c.Detail?.Contains("分区：核心研发", StringComparison.Ordinal) ?? false)),
                 "/move picker uses App custom project display name and section");
-            Check(moveChoices.All(c => !(c.Detail?.Contains(scratchDir, StringComparison.OrdinalIgnoreCase) ?? false)),
+            Check(moveChoices.All(c => c.Value != "project:" + scratchProject.Id),
                 "/move picker excludes App ScratchWorkspace");
 
             // 2) Turn lock held by another client refuses move without touching disk.
@@ -345,10 +337,9 @@ internal static class WorkbenchSessionTests
                   !File.Exists(origBranchFile) && !Directory.Exists(origAssetsDir) &&
                   File.Exists(movedRow.FilePath!) && File.Exists(Path.Combine(movedRow.FilePath! + ".assets", "TESTASSET01.png")),
                 "session JSON and .assets relocated cleanly to target project");
-            var movedJsonText = File.ReadAllText(movedRow.FilePath!);
-            Check(movedJsonText.Contains(sectionedProj.Id, StringComparison.Ordinal) &&
-                  !movedJsonText.Contains(origBranchFile, StringComparison.OrdinalIgnoreCase),
-                "relocated session JSON rewrote image asset FilePath to target .assets directory");
+            var image = PersistentSessionManager.LoadNativeMessages(movedRow.FilePath!)!.Messages.SelectMany(m => m.Images ?? []).Single();
+            Check(File.ReadAllBytes(movedRow.FilePath!).AsSpan().StartsWith(bytesBeforeMove) && image.FilePath == Path.Combine(movedRow.FilePath! + ".assets", "TESTASSET01.png"),
+                "移动不重写历史前缀，图片引用绑定到新资产目录");
             var orgAfterFirstMove = SessionOrganizationBridge.Load(metadata);
             Check(orgAfterFirstMove.Sessions.TryGetValue(planBranch.Id, out var firstPlacement) &&
                   firstPlacement.ProjectId == sectionedProj.Id && firstPlacement.SectionId is null,
@@ -391,8 +382,7 @@ internal static class WorkbenchSessionTests
             PluginPackageManager.UnregisterPackageFactory(plugin.Id);
             Environment.SetEnvironmentVariable(AppDataLayout.RootEnvironmentVariable, originalRoot);
             Environment.SetEnvironmentVariable(env, null);
-            FileChangeJournal.Configure(Path.GetDirectoryName(journal)!);
-            root.Delete(recursive: true);
+            ScratchDirectory.Release(root);
         }
     }
 

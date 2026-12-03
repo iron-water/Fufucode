@@ -125,8 +125,9 @@ internal static class LongHorizonTests
             new PureAgentMessage(PureAgentRole.Tool, "a", ToolCallId: "a"),
             new PureAgentMessage(PureAgentRole.Tool, "b", ToolCallId: "b"),
         };
-        engine.RestoreHistory(valid);
-        checks.Equal(4, engine.GetState().History!.Count, "配对完整的历史保持原样");
+        var other = new PureCSharpAgentEngine();
+        other.RestoreHistory(valid);
+        checks.Check(other.GetState().History!.SequenceEqual(valid), "恢复到新会话时，配对完整的历史保持原样");
     }
 
     private sealed class CompactionScriptClient : IPureModelClient

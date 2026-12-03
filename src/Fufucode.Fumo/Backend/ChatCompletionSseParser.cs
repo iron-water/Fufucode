@@ -120,7 +120,8 @@ public sealed class ChatCompletionSseParser
         cacheRead ??= TryReadLong(usage, "cache_read_input_tokens");
         cacheWrite = TryReadLong(usage, "cache_creation_input_tokens");
 
-        var result = new PureUsage(input, output, total, cacheRead, cacheWrite);
+        var result = new PureUsage(input, output, total, cacheRead, cacheWrite,
+            usage.TryGetProperty("cost", out var cost) && cost.ValueKind == JsonValueKind.Number && cost.TryGetDecimal(out var billed) ? billed : null);
         return result.IsEmpty ? null : result;
     }
 

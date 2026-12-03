@@ -105,8 +105,9 @@ internal sealed partial class FumoTuiSession
                 {
                     var id = Required(argument, "会话 ID");
                     if (id == Id) return new("已在当前会话。");
-                    var target = SelectSession(_project.Manager, Project, id, false, allowOtherProjects: false)!;
-                    return new(Replacement: await OpenSelectedAsync(_project, Project, target, ct));
+                    var target = SelectSession(_project.Manager, Project, id, false, allowOtherProjects: true)!;
+                    if (!SessionChoices(includeMissing: true).Any(s => s.Value == target.Id)) throw new InvalidOperationException("会话不属于当前分叉树。");
+                    return new(Replacement: await OpenSelectedAsync(_project, _project.Manager.Metadata.GetProject(target.ProjectId).Path, target, ct));
                 }
                 case "fork":
                     var entry = Required(argument, "分叉点 ID");
@@ -210,6 +211,11 @@ internal sealed partial class FumoTuiSession
                         throw new InvalidOperationException("FUMO 未确认思考等级变更。");
                     await SaveSettingsAsync(ct);
                     return new($"思考等级：{FuiThinkingLevels.Format(thinking)}");
+                case "reload":
+                case "kernel" when argument.Trim() == "rollback":
+                    if (_session.Chat is not NativeCSharpChatSession seed) throw new NotSupportedException("当前后端不是 FUMO。");
+                    await seed.SendAsync(action == "reload" ? "/reload" : "/kernel rollback", ct);
+                    return new("已提交内核指令");
                 case "compact":
                 {
                     if (_session.Chat is not NativeCSharpChatSession nativeCompact)
@@ -418,9 +424,15 @@ internal sealed partial class FumoTuiSession
         var org = SessionOrganizationBridge.Load(metadata);
         var projects = metadata.ListProjects().ToDictionary(p => p.Id, StringComparer.Ordinal);
         var archivedProjects = ProjectArchive.LoadSet(metadata);
-        var source = allProjects
-            ? metadata.ListAllSessions()
-            : metadata.ListSessions(_session.Project.Id);
+        var all = metadata.ListAllSessions();
+        var byId = all.ToDictionary(s => s.Id, StringComparer.Ordinal);
+        string Family(SessionRecord s)
+        {
+            HashSet<string> seen = [];
+            while (s.ParentSessionId is { } p && seen.Add(s.Id) && byId.TryGetValue(p, out var parent)) s = parent;
+            return s.ProjectId;
+        }
+        var source = allProjects ? all : all.Where(s => Family(s) == Family(_session.Session));
 
         var items = new List<(SessionRecord Record, ProjectRecord? Proj, ProjectDisplayInfo? ProjInfo, SessionPresentation Pres, bool SameProject,
             bool Exists, bool Readable, int Count, string? Preview, bool OtherBusy)>();

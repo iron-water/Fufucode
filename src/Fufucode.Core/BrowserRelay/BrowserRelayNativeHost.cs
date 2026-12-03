@@ -65,7 +65,7 @@ public sealed class BrowserRelayNativeHost : IAsyncDisposable
                 pluginState,
                 hostSupportsUi: false);
             plugins.Services.Provide<ExternalBrowserBridge>(_reverseBridge);
-            manager.BindKernel = (project, _) => new(new("cli", project.Path), () => [toolRegistry], new PluginStateSystemPromptProvider(pluginState));
+            manager.BindKernel = (project, _) => new(new("cli", project.Path) { ApplicationServices = plugins.Services }, () => [toolRegistry], new PluginStateSystemPromptProvider(pluginState));
 
             _pluginInitializer = ct =>
             {

@@ -74,9 +74,11 @@ public sealed class SessionLease : IDisposable
     /// Shared cooperative lease for native FUMO sessions: multiple clients (App + FUI) may keep the
     /// same session open while active writes are serialized by <see cref="SessionTurnLock"/>.
     /// </summary>
-    public static SessionLease Shared() => new(null);
+    public static SessionLease Shared(string directory, string id) => Open(directory, id, shared: true);
 
-    public static SessionLease Acquire(string sessionDirectory, string sessionId)
+    public static SessionLease Acquire(string sessionDirectory, string sessionId) => Open(sessionDirectory, sessionId, shared: false);
+
+    private static SessionLease Open(string sessionDirectory, string sessionId, bool shared)
     {
         if (sessionId.Length == 0 || sessionId.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not '.' and not '_' and not '-'))
             throw new ArgumentException("Invalid session ID.", nameof(sessionId));
@@ -87,7 +89,7 @@ public sealed class SessionLease : IDisposable
         try
         {
             return new SessionLease(new FileStream(Path.Combine(lockDirectory, name + ".lock"),
-                FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None));
+                FileMode.OpenOrCreate, shared ? FileAccess.Read : FileAccess.ReadWrite, shared ? FileShare.Read : FileShare.None));
         }
         catch (IOException error)
         {

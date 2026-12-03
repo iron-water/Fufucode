@@ -85,6 +85,7 @@ internal static class Case03PlanGuardTests
                 }));
             return Task.FromResult(PureModelResponse.FromText("done"));
         }, root);
+        await session.SetExecutionModeAsync("manual");
         session.ExtensionUiRequestReceived += request => approvalSeen.TrySetResult(request);
         using (session)
         {

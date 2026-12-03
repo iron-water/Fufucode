@@ -71,9 +71,10 @@ public sealed class KernelServices : IAsyncDisposable
     {
         if (node.Life is null) return;
         foreach (var child in _nodes.Values.Where(n => n.Life is not null && n.Inputs.Values.Any(inputs => inputs.Contains(node))).ToArray()) await Stop(child);
-        node.State = ModuleState.Releasing; Publish();
+        node.State = ModuleState.Releasing; Publish(); Events.Publish(new ServiceTransition(node.Module.Id, "releasing"), persist: true);
         await node.Life.DisposeAsync().ConfigureAwait(false);
         node.Life = null; node.Inputs.Clear(); node.State = ModuleState.Waiting; Publish();
+        Events.Publish(new ServiceTransition(node.Module.Id, "waiting"), persist: true);
     }
     private async ValueTask Reconcile()
     {
@@ -97,6 +98,7 @@ public sealed class KernelServices : IAsyncDisposable
                 }
                 catch (Exception e) { n.Error = e.Message; failed.Add(n); await life.DisposeAsync(); }
                 Publish();
+                Events.Publish(new ServiceTransition(n.Module.Id, n.State.ToString(), n.Error), persist: true);
             }
         } while (changed);
         Publish();

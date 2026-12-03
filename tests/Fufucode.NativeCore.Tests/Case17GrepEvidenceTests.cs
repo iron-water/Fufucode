@@ -125,6 +125,7 @@ internal static class Case17GrepEvidenceTests
         var data = Path.Combine(root, "AppData", "managed-data");
         var tree = Directory.CreateDirectory(Path.Combine(data, "workspaces", "candidate", "tree")).FullName;
         var policy = new SecurityPolicyStore(data);
+        policy.Update(settings => settings with { Enabled = true });
         var ordinary = new SecurityPolicyEvaluator(policy, tree);
         var managed = new SecurityPolicyEvaluator(policy, tree) { ManagedWorkspaceRoot = tree };
         PureToolCall Call(string tool, string path) => new("managed-boundary", tool, JsonSerializer.Serialize(new { path }));
@@ -138,6 +139,7 @@ internal static class Case17GrepEvidenceTests
             "the worktree cannot read sibling app data or Git metadata");
         policy.Update(settings => settings with
         {
+            Enabled = true,
             FileRules = [new FileSecurityRule(Path.Combine(tree, "source.cs"), Write: SecurityAction.Deny)]
         });
         checks.Check(managed.Evaluate(Call("edit_file", "source.cs")).Action == SecurityAction.Deny,
@@ -209,6 +211,7 @@ internal static class Case17GrepEvidenceTests
                 SecurityAction.Allow, SecurityAction.Allow, SecurityAction.Allow));
         policy.Update(settings => settings with
         {
+            Enabled = true,
             FileRules = rules
         });
         dispatcher.SecurityEvaluator = new SecurityPolicyEvaluator(policy, root);

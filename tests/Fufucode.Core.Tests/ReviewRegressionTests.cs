@@ -15,7 +15,6 @@ internal static class ReviewRegressionTests
     {
         LoadNativeHistory();
         StreamingToolCallWithoutIndex();
-        JournalFollowsConfiguredRoot(root);
         ModelClientDisposesOwnedHttpClient();
     }
 
@@ -45,14 +44,11 @@ internal static class ReviewRegressionTests
         {
             var corrupt = Path.Combine(directory, "bad.json");
             File.WriteAllText(corrupt, "{ this is not json");
-            var parsed = PersistentSessionManager.LoadNativeMessages(corrupt);
-            Check(parsed is null, "损坏的 FUMO 历史不会作为有效历史返回");
-            Check(!File.Exists(corrupt), "确实无法解析的文件被隔离移走");
-            Check(Directory.GetFiles(directory, "bad.json.corrupt-*").Length == 1,
-                "隔离文件保留唯一副本，不覆盖历史损坏副本");
+            try { PersistentSessionManager.LoadNativeMessages(corrupt); throw new Exception("损坏日志被错误接受"); }
+            catch (JsonException) { Check(File.ReadAllText(corrupt) == "{ this is not json", "损坏日志报告错误，原文件留在原处"); }
 
             var valid = Path.Combine(directory, "good.json");
-            File.WriteAllText(valid, """{"version":2,"messages":[{"Role":0,"Content":"hello"}]}""");
+            var log = new KernelEventLog(); log.Bind(valid); log.Append(new("message", Message: new(PureAgentRole.User, "hello")));
             Check(PersistentSessionManager.LoadNativeMessages(valid) is { Messages.Count: 1 },
                 "有效历史仍可正常读取，文件保持原位");
             Check(File.Exists(valid), "有效历史读取后原文件仍存在");
@@ -96,25 +92,5 @@ internal static class ReviewRegressionTests
             "省略 index 的参数分片按顺序完整拼接");
     }
 
-    private static void JournalFollowsConfiguredRoot(string root)
-    {
-        var previous = FileChangeJournal.Root;
-        var dataRoot = Path.Combine(root, "tmp", "journal-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(dataRoot);
-        try
-        {
-            FileChangeJournal.Configure(dataRoot);
-            var target = Path.Combine(dataRoot, "note.txt");
-            File.WriteAllText(target, "v1");
-            FileChangeJournal.Capture("review-fix-" + Guid.NewGuid().ToString("N"), target);
-            var backups = Path.Combine(dataRoot, "turn-backups");
-            Check(Directory.Exists(backups) && Directory.GetFiles(backups).Length > 0,
-                "撤销备份写入显式配置的数据根，而不是用户默认数据根");
-        }
-        finally
-        {
-            var parent = Path.GetDirectoryName(previous);
-            if (parent is not null) FileChangeJournal.Configure(parent);
-        }
-    }
 }
+

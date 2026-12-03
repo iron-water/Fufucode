@@ -58,7 +58,9 @@ internal static class LoadingUiRepairSelfTest
         }
         var file = NativeSessionFactory.SessionFilePath(layout, record.ProjectId, record.Id);
         Directory.CreateDirectory(Path.GetDirectoryName(file)!);
-        await File.WriteAllTextAsync(file, JsonSerializer.Serialize(new { version = 2, messages, thinkingLevel = "high", executionMode = "manual" }));
+        var journal = new KernelEventLog(); journal.Bind(file);
+        foreach (var message in messages) journal.Append(new("message", Message: message));
+        journal.Append(new("selection") { Selection = new(null, "high", "manual", ApprovalLevel.Human) });
         manager.Metadata.UpdateSessionFile(record.Id, file);
         SessionPresence.MarkEstablished(manager.Metadata, record.Id);
         var options = new AppOptions(AppSessionMode.Real, project, null, null, null, layout.Root, BackendId.NativeCSharp) { NewSession = true };

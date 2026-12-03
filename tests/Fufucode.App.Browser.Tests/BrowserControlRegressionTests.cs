@@ -112,7 +112,7 @@ internal static class BrowserControlRegressionTests
             check(ErrorMessage(Wait(server.ExecuteAsync(ExternalBrowserActions.GetDom, "{}"))).Contains("禁止访问"),
                 "外部审批之后重查站点 block");
             externalSettings = externalSettings with { DefaultBrowsePermission = "approval" };
-            var semaphore = (SemaphoreSlim)Field("_executeGate").GetValue(server)!;
+            var semaphore = (SemaphoreSlim)Field("_executeGate").GetValue(server.Relay)!;
             semaphore.Wait();
             var queued = server.ExecuteAsync(ExternalBrowserActions.State, "{}");
             externalSettings = externalSettings with { ExternalBrowserEnabled = false };
@@ -134,11 +134,11 @@ internal static class BrowserControlRegressionTests
     private static ExternalBrowserBridgeServer ConnectedExternal(Func<BrowserSettings> settings)
     {
         var server = new ExternalBrowserBridgeServer(settings, "test-token", "1234");
-        Field("_listener").SetValue(server, new TcpListener(IPAddress.Loopback, 0));
-        Field("_lastSeenUtc").SetValue(server, DateTimeOffset.UtcNow);
-        Field("_lastHandshakeUtc").SetValue(server, DateTimeOffset.UtcNow);
-        Field("_lastUrl").SetValue(server, "https://control.example/");
-        Field("_lastHost").SetValue(server, "control.example");
+        Field("_listener").SetValue(server.Relay, new TcpListener(IPAddress.Loopback, 0));
+        Field("_lastSeenUtc").SetValue(server.Relay, DateTimeOffset.UtcNow);
+        Field("_lastHandshakeUtc").SetValue(server.Relay, DateTimeOffset.UtcNow);
+        Field("_lastUrl").SetValue(server.Relay, "https://control.example/");
+        Field("_lastHost").SetValue(server.Relay, "control.example");
         return server;
     }
 
@@ -148,7 +148,7 @@ internal static class BrowserControlRegressionTests
         return document.RootElement.GetProperty("error").GetString() ?? "";
     }
 
-    private static FieldInfo Field(string name) => typeof(ExternalBrowserBridgeServer)
+    private static FieldInfo Field(string name) => typeof(Fufucode.Core.BrowserRelay.BrowserRelayServer)
         .GetField(name, BindingFlags.Instance | BindingFlags.NonPublic) ?? throw new MissingFieldException(name);
 
     private static bool IsCanceled(Task task)

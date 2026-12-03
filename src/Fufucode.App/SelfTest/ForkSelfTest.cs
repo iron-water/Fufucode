@@ -37,12 +37,10 @@ internal static class ForkSelfTest
             // 分叉点使用持久消息身份（native_<EntryId>），不是位置下标。
             var forkEntry = "native_" + seeded[2].EntryId;
             var assistantEntry = "native_" + seeded[1].EntryId;
-            File.WriteAllText(file, JsonSerializer.Serialize(new
-            {
-                version = 2,
-                messages = seeded,
-                thinkingLevel = "off",
-            }));
+            var journal = new KernelEventLog(); journal.Bind(file);
+            var id = await new ShadowGitHistory(projectPath, layout.Root).CheckpointAsync(default);
+            journal.Append(new("baseline") { Checkpoint = id });
+            foreach (var message in seeded) journal.Append(new("message", Message: message));
             store.UpdateSessionFile(session.Id, file);
 
             var manager = new PersistentSessionManager(string.Empty, string.Empty, layout,
@@ -54,7 +52,7 @@ internal static class ForkSelfTest
                 var child = result.Session.Session;
                 Check(child.ParentSessionId == session.Id && child.ForkEntryId == forkEntry && child.IsFork,
                     "fork row records parent and entry");
-                Check(child.Id != session.Id && child.ProjectId == project.Id, "fork gets its own session id in the same project");
+                Check(child.Id != session.Id && child.ProjectId != project.Id, "分叉有独立的会话和工作区");
                 Check(child.FilePath is { Length: > 0 } childFile && File.Exists(childFile) && childFile != file,
                     "fork writes its own history file");
                 var messages = PersistentSessionManager.LoadNativeMessages(child.FilePath!)!.Messages;
@@ -71,15 +69,9 @@ internal static class ForkSelfTest
             var reopened = await manager.ResumeAsync(session.Id);
             try
             {
-                try
-                {
-                    await manager.ForkAsync(reopened, assistantEntry);
-                    Check(false, "fork at an assistant message is rejected");
-                }
-                catch (InvalidOperationException)
-                {
-                    Check(true, "fork at an assistant message is rejected");
-                }
+                var assistantFork = await manager.ForkAsync(reopened, assistantEntry);
+                await using var assistantChild = assistantFork.Session;
+                Check(assistantChild.History.Entries.Count == 2, "也可以从助手事件分叉");
                 try
                 {
                     await manager.ForkAsync(reopened, "native_" + Guid.NewGuid().ToString("N"));

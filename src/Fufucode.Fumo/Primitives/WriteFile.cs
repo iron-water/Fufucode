@@ -177,7 +177,6 @@ public sealed partial class ProductionToolDispatcher
         if (ValidateStructuredText(target, content) is { } invalid)
             return new PureToolResult(call.Id, false, invalid);
 
-        FileChangeJournal.Capture(call.Id, target);
         await WriteAllTextAtomicAsync(target, content, encoding, ct).ConfigureAwait(false);
         return new PureToolResult(call.Id, true, $"已成功写入文件 '{relPath}'（{content.Length} 字符）。");
     }

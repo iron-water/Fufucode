@@ -7,13 +7,20 @@ public sealed record KernelEvent(string Kind, PureAgentMessage? Message = null, 
     PureToolResult? Result = null, string? Detail = null, int? ProcessId = null, bool ExternalEffects = false)
 {
     public long Sequence { get; init; }
-    public long Generation { get; init; } = 1;
+    public long Generation { get; init; }
     public string? Checkpoint { get; init; }
     public string RulesVersion { get; init; } = "1";
     public string ToolsVersion { get; init; } = "1";
     public PureUsage? Usage { get; init; }
     public decimal? Cost { get; init; }
+    public GenerationFrame? Frame { get; init; }
+    public SessionSelection? Selection { get; init; }
+    public IReadOnlyList<PureAgentMessage>? View { get; init; }
 }
+
+public sealed record GenerationFrame(string? Model, string? Reasoning, IReadOnlyList<string> Names,
+    IReadOnlyList<PureToolDefinition>? Tools);
+public sealed record SessionSelection(string? Model, string Thinking, string Mode, ApprovalLevel Approval);
 
 public interface IKernelEventLog
 {
@@ -29,13 +36,28 @@ public sealed partial class KernelEventLog : IKernelEventLog
     private readonly Lock _gate = new();
     private readonly List<KernelEvent> _events = [];
     private readonly HashSet<ChannelWriter<KernelEvent>> _listeners = [];
+    public Services.KernelEventBus Notifications { get; } = new();
+    public IDisposable Observe(Services.KernelServices services)
+    {
+        void Save(Type type, object value) => Append(new("notification", Detail: System.Text.Json.JsonSerializer.Serialize(new
+            { Contract = type.FullName, Value = System.Text.Json.JsonSerializer.SerializeToElement(value, type) })));
+        services.Events.PersistentEvent += Save;
+        return new Subscription(() => services.Events.PersistentEvent -= Save);
+    }
+    private sealed class Subscription(Action stop) : IDisposable
+    { private Action? _stop = stop; public void Dispose() => Interlocked.Exchange(ref _stop, null)?.Invoke(); }
     public KernelEvent Append(KernelEvent entry)
     {
         lock (_gate)
         {
-            entry = entry with { Sequence = _events.Count + 1L };
+            entry = entry with { Sequence = _events.Count + 1L, Generation = entry.Generation != 0 ? entry.Generation : CurrentGeneration,
+                Checkpoint = entry.Checkpoint ?? CurrentCheckpoint, RulesVersion = RulesStamp?.Invoke() ?? entry.RulesVersion,
+                ToolsVersion = ToolVersion(entry), Usage = entry.Usage ?? entry.Message?.Usage,
+                Cost = entry.Cost ?? entry.Usage?.Cost ?? entry.Message?.Usage?.Cost };
+            Persist(entry);
             _events.Add(entry);
             foreach (var listener in _listeners) listener.TryWrite(entry);
+            Notifications.Publish(entry);
             return entry;
         }
     }

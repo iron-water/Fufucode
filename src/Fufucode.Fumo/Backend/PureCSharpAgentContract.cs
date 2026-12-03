@@ -70,10 +70,10 @@ public sealed record PureAgentMessage(
 
 /// <summary>一次模型响应的用量（未知字段保持 null，不补零）。</summary>
 public sealed record PureUsage(long? InputTokens = null, long? OutputTokens = null, long? TotalTokens = null,
-    long? CacheReadTokens = null, long? CacheWriteTokens = null)
+    long? CacheReadTokens = null, long? CacheWriteTokens = null, decimal? Cost = null)
 {
     public bool IsEmpty => InputTokens is null && OutputTokens is null && TotalTokens is null
-        && CacheReadTokens is null && CacheWriteTokens is null;
+        && CacheReadTokens is null && CacheWriteTokens is null && Cost is null;
 }
 
 /// <summary>一次模型响应：要么是文本，要么是一个或多个工具调用。</summary>

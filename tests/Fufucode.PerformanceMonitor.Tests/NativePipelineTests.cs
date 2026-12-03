@@ -105,12 +105,9 @@ internal static class NativePipelineTests
             TestUtil.Check(process.ParentSpanId == spans.Single(s => s.Name == "tool" && s.Tag("tool") == "run_command").SpanId,
                 "process span hangs under the run_command tool span");
 
-            // 长回合会在工具轮之后节流落盘，终态再完整落盘；断言至少一次且都带消息数。
-            var persists = spans.Where(s => s.Name == "persist.history").ToArray();
-            // 空历史也会落盘（PersistHistory(persistEmpty: true) 用于清空/初始化），
-            // 所以"每一段 persist 都 >0 条"不是不变量；要守的是消息数确实被记录过。
-            TestUtil.Check(persists.Length >= 1 && persists.Any(s => s.LongTag("messages") > 0),
-                "persist span records message count");
+            var persists = spans.Where(s => s.Name == "persist.event").ToArray();
+            TestUtil.Check(persists.Length >= 1 && persists.Any(s => s.LongTag("sequence") > 0 && s.LongTag("bytes") > 0),
+                "persist span records actual appended events and bytes");
             TestUtil.Check(File.Exists(Path.Combine(root, "session.json")), "session persisted for real");
             // 落盘发生在回合收尾之后（引擎已空闲），它有自己的 trace，不属于"回合内 span"。
             // 原断言要求"除 turn 外全部同 trace"，把回合外合法产生的 span 也算进去，属过期判据。

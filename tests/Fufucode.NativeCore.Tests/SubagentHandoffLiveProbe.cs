@@ -23,7 +23,6 @@ internal static class SubagentHandoffLiveProbe
         {
             var repo = Directory.CreateDirectory(Path.Combine(sandbox, "fixture")).FullName;
             Environment.CurrentDirectory = repo;
-            FileChangeJournal.Configure(Path.Combine(sandbox, "data"));
             var expected = "sample-" + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(6));
             var nonce = "observation-" + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(6));
             Git(repo, "init", "-q"); Git(repo, "config", "core.autocrlf", "false");

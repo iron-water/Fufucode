@@ -213,10 +213,10 @@ public partial class ChatPage : UserControl
     }
 
     /// <summary>撤销本轮文件改动：回到每个文件在本回合首次写入前的状态。</summary>
-    private void OnUndoChanges(object? sender, RoutedEventArgs e)
+    private async void OnUndoChanges(object? sender, RoutedEventArgs e)
     {
         if (sender is Control { DataContext: AssistantMessageViewModel message })
-            message.ChangeCard.Undo();
+            await message.ChangeCard.UndoAsync((DataContext as MainViewModel)?.Session as Fufucode.Core.Backend.NativeCSharpChatSession);
     }
 
     /// <summary>展开/收起变更卡的文件列表。</summary>

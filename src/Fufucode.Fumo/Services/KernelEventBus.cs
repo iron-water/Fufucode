@@ -15,8 +15,11 @@ public sealed class KernelEventBus
         lock (_gate)
         {
             if (_subscriptions.TryGetValue(typeof(T), out var sinks)) foreach (var sink in sinks) sink(value);
-            if (persist) PersistentEvent?.Invoke(typeof(T), value);
         }
+        // 持久化可能重新发布内核事件，不能持有总线锁进入日志锁。
+        if (persist && PersistentEvent is { } listeners)
+            foreach (Action<Type, object> write in listeners.GetInvocationList())
+                try { write(typeof(T), value); } catch (Exception error) { Report(error); }
     }
 
     public IAsyncDisposable On<T>(Func<T, CancellationToken, ValueTask> handler) where T : notnull
@@ -36,7 +39,7 @@ public sealed class KernelEventBus
                 if (cancel.IsCancellationRequested) break;
                 try { await handler(value, cancel.Token).ConfigureAwait(false); }
                 catch (OperationCanceledException) when (cancel.IsCancellationRequested) { break; }
-                catch (Exception e) { Faulted?.Invoke(e); }
+                catch (Exception e) { Report(e); }
             }
         });
         return new AsyncCleanup(async () =>
@@ -50,6 +53,14 @@ public sealed class KernelEventBus
             try { await worker.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false); }
             finally { if (worker.IsCompleted) cancel.Dispose(); else _ = worker.ContinueWith(_ => cancel.Dispose(), TaskScheduler.Default); }
         });
+    }
+
+    private void Report(Exception error)
+    {
+        System.Diagnostics.Trace.TraceError("FUMO 事件订阅失败：{0}", error);
+        if (Faulted is not { } sinks) return;
+        foreach (Action<Exception> sink in sinks.GetInvocationList())
+            try { sink(error); } catch (Exception diagnostic) { System.Diagnostics.Trace.TraceError("事件诊断失败：{0}", diagnostic); }
     }
 }
 

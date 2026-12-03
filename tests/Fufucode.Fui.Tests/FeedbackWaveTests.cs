@@ -665,16 +665,9 @@ internal static class FeedbackWaveTests
                 new(PureAgentRole.Tool, "hello world", ToolCallId: "tc_1"),
                 new(PureAgentRole.Assistant, "已读取完成。")
             };
-            var payload = System.Text.Json.JsonSerializer.Serialize(new
-            {
-                version = 2,
-                messages = persistedMessages,
-                modelId = "test-model",
-                thinkingLevel = "off",
-                executionMode = "full",
-                updatedAtUtc = DateTimeOffset.UtcNow.ToString("O")
-            });
-            await File.WriteAllTextAsync(historyPath, payload);
+            var journal = new KernelEventLog(); journal.Bind(historyPath);
+            foreach (var message in persistedMessages) journal.Append(new("message", Message: message));
+            journal.Append(new("selection") { Selection = new("test-model", "off", "full", ApprovalLevel.Full) });
             File.SetLastWriteTimeUtc(historyPath, DateTime.UtcNow.AddSeconds(2));
 
             var changed = fuiSess.TryRefreshFromExternalDisk(out var histChanged, out _);

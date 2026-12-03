@@ -22,6 +22,8 @@ public sealed record LoopOptions
     public Func<string, CapabilityDescriptor> Describe { get; init; } = ProductionToolDispatcher.Describe;
     public string Workspace { get; init; } = Environment.CurrentDirectory;
     public IToolScheduler Scheduler { get; init; } = new ResourceScheduler();
+    public Func<GenerationFrame?>? Frame { get; init; }
+    public KernelParameters Parameters { get; init; } = new();
     public KernelBudget Budget { get; init; } = new();
-    public Action<KernelEvent>? RecordEvent { get; init; }
+    public Func<KernelEvent, long>? RecordEvent { get; init; }
 }

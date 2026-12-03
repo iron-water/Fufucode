@@ -372,52 +372,47 @@ public sealed partial class PersistentSessionManager
     }
 
     /// <summary>
-    /// FUMO 分叉：把父会话截至指定用户条目的历史复制成新会话文件。
-    /// 与 Pi 不同，FUMO 的上下文就是本地 JSON，因此分叉不需要重启进程：
-    /// 新建会话行 → 写入截断后的历史 → 按同一路径重新打开。
+    /// FUMO 分叉复制不可变的事件前缀，并以同一检查点创建隔离的工作区。
     /// </summary>
-    private async Task<SessionForkResult> ForkNativeAsync(PersistentSession session, string entryId,
-        CancellationToken cancellationToken)
+    private async Task<SessionForkResult> ForkNativeAsync(PersistentSession session, string entryId, CancellationToken ct,
+        ProjectRecord? destination = null)
     {
-        var parent = session.Session;
-        var project = session.Project;
-        var messages = session.Chat is Backend.NativeCSharpChatSession native
-            ? native.GetHistoryMessages()
-            : LoadNativeMessages(NativeSessionFactory.SessionFilePath(_layout, project.Id, parent.Id))?.Messages;
-        if (messages is not { Count: > 0 })
-            throw new InvalidOperationException("会话还没有可分支的消息。");
+        if (session.Chat is not NativeCSharpChatSession { WorkspaceTimeline: { } timeline } chat)
+            throw new NotSupportedException("此会话没有工作区历史。");
+        var events = chat.KernelEvents.Read();
+        var messages = ContextRenderer.Transcript(events);
         var index = NativeEntries.ResolveIndex(messages, entryId);
-        if (index < 0)
-            throw new ArgumentOutOfRangeException(nameof(entryId), "分叉点已失效；请刷新历史后重新选择。");
-        if (messages[index].Role != PureAgentRole.User)
-            throw new InvalidOperationException("只能在用户消息处分叉。");
-
-        // 截断到分叉点之前：用户消息本身作为新会话的第一条输入保留。
-        var branch = messages.Take(index + 1).ToList();
-        var child = _metadata.CreateForkSession(project, parent.Id, entryId);
-        var childFile = NativeSessionFactory.SessionFilePath(_layout, project.Id, child.Id);
+        var at = long.TryParse(entryId.AsSpan().StartsWith("event:") ? entryId.AsSpan(6) : default, out long sequence)
+            ? events.FirstOrDefault(e => e.Sequence == sequence)
+            : index < 0 ? null : events.FirstOrDefault(e => e.Message?.EntryId == messages[index].EntryId);
+        if (at is null) throw new ArgumentOutOfRangeException(nameof(entryId), "没有对应的分叉事件。");
+        if (at.Checkpoint is not { } checkpoint) throw new InvalidOperationException("此事件没有工作区检查点，不能只分叉对话。");
+        IWorkspaceView? view = null;
+        bool registered = false;
         try
         {
-            var modelId = session.Chat.CurrentModel;
-            AtomicJsonFile.Write(childFile, writer =>
+            if (destination is null)
             {
-                writer.WriteStartObject();
-                writer.WriteNumber("version", 2);
-                writer.WritePropertyName("messages");
-                JsonSerializer.Serialize(writer, branch);
-                if (modelId is null) writer.WriteNull("modelId");
-                else writer.WriteString("modelId", modelId);
-                writer.WriteEndObject();
-            });
-            _metadata.UpdateSessionFile(child.Id, childFile);
-            _metadata.SetSessionActive(parent.Id, false);
-            var opened = await ResumeAsync(child.Id, cancellationToken).ConfigureAwait(false);
-            return new SessionForkResult(opened, parent.Id, parent.FilePath, true, entryId);
+                view = await timeline.History.Forks.ForkAsync(checkpoint, ct).ConfigureAwait(false);
+                destination = _metadata.GetOrCreateProject(view.Root);
+            }
+            var childHistory = new ShadowGitHistory(destination.Path, _layout.Root);
+            await childHistory.SeedForkAsync(timeline.History, checkpoint, ct).ConfigureAwait(false);
+            var child = _metadata.CreateForkSession(destination, session.Session.Id, entryId);
+            registered = true;
+            var file = NativeSessionFactory.SessionFilePath(_layout, destination.Id, child.Id);
+            var log = new KernelEventLog(); log.Bind(file);
+            foreach (var e in events.TakeWhile(e => e.Sequence <= at.Sequence)) log.Append(e);
+            log.Append(new("fork", Detail: $"{session.Session.Id}:{at.Sequence}") { Checkpoint = checkpoint });
+            _metadata.UpdateSessionFile(child.Id, file);
+            var opened = await ResumeAsync(child.Id, ct).ConfigureAwait(false);
+            // 子会话拥有持久工作区，不随窗口关闭而移除。
+            return new(opened, session.Session.Id, session.Session.FilePath, true, entryId);
         }
         catch
         {
-            try { if (File.Exists(childFile)) File.Delete(childFile); } catch (IOException) { }
-            _metadata.DeleteSession(child);
+            // 创建了会话索引后应保留可恢复的工作区；从不移除用户指定的目标目录。
+            if (view is not null && !registered) await view.DisposeAsync();
             throw;
         }
     }
@@ -451,18 +446,9 @@ public sealed partial class PersistentSessionManager
         var trust = RequireTrustDecision(project, extensions);
         var digest = Sha256(source);
         var leaf = parent.History.Cursor ?? throw new InvalidOperationException("The source branch is empty.");
-        var child = _metadata.CreateForkSession(project, owned.Id, leaf, Guid.NewGuid().ToString("N"));
         if (parent.Session.Backend == BackendId.NativeCSharp)
-        {
-            // FUMO 没有外部进程可“--fork”：把源会话文件复制成子会话文件，再按普通会话打开。
-            var target = NativeSessionFactory.SessionFilePath(_layout, project.Id, child.Id);
-            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-            File.Copy(source, target, overwrite: false);
-            _metadata.UpdateSessionFile(child.Id, target);
-            child = child with { FilePath = target };
-            var openedNative = await OpenAsync(project, child, trust, extensions, false, cancellationToken);
-            return new(openedNative, owned.Id, source, true, leaf);
-        }
+            return await ForkNativeAsync(parent, leaf, cancellationToken, project).ConfigureAwait(false);
+        var child = _metadata.CreateForkSession(project, owned.Id, leaf, Guid.NewGuid().ToString("N"));
         // Keep a recoverable metadata row if startup fails. Never remove a created worktree or session file.
         var opened = await OpenAsync(project, child, trust, extensions, false, cancellationToken, source);
         if (Sha256(source) != digest)
@@ -491,9 +477,9 @@ public sealed partial class PersistentSessionManager
         if (session.FilePath is { } previous && !AppDataLayout.IsUnderDirectory(previous, sessionDirectory))
         {
             var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-            var relocatedCanonical = Path.Combine(sessionDirectory, session.Id + ".json");
+            var relocatedCanonical = Path.Combine(sessionDirectory, session.Id + ".jsonl");
             var sameLayoutLocation = session.Backend == BackendId.NativeCSharp &&
-                string.Equals(Path.GetFileName(previous), session.Id + ".json", comparison) &&
+                string.Equals(Path.GetFileName(previous), session.Id + ".jsonl", comparison) &&
                 string.Equals(Path.GetFileName(Path.GetDirectoryName(previous)), Path.GetFileName(sessionDirectory), comparison) &&
                 File.Exists(relocatedCanonical);
             if (!sameLayoutLocation)
@@ -501,7 +487,7 @@ public sealed partial class PersistentSessionManager
         }
         Diagnostics.StartupProbe.Mark("open.lease.begin", session.Id);
         var lease = session.Backend == BackendId.NativeCSharp && AllowSharedNativeSessions
-            ? SessionLease.Shared()
+            ? SessionLease.Shared(sessionDirectory, session.Id)
             : SessionLease.Acquire(sessionDirectory, session.Id);
         Diagnostics.StartupProbe.Mark("open.lease.end", "lease acquired");
         if (session.Backend == BackendId.NativeCSharp)
@@ -658,6 +644,8 @@ public sealed partial class PersistentSessionManager
         {
             Diagnostics.StartupProbe.Mark("native.open.begin", "OpenNativeAsync");
             var file = NativeSessionFactory.SessionFilePath(_layout, project.Id, session.Id);
+            if (!File.Exists(file) && session.FilePath is { } old && File.Exists(old) && old.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+                throw new NotSupportedException("此会话使用旧 FUMO 快照格式，不能作为事件日志恢复。原文件未修改。");
             // 目录自带项目路径标记：索引丢行时收养才有依据。
             SessionAdoption.WriteMarker(_layout, project.Id, project.Path);
             // 启动时 settings.json 可能被扫描器/备份短暂占用，当时读到的是默认值；
@@ -705,19 +693,12 @@ public sealed partial class PersistentSessionManager
                 var saved = LoadNativeMessages(file);
                 if (saved is not null)
                 {
-                    // 恢复会话级选择：模型、思考等级与执行模式。
-                    if (!string.IsNullOrWhiteSpace(saved.ModelId)) chat.SetModel(saved.ModelId);
-                    chat.SetThinkingLevel(saved.ThinkingLevel ?? "off");
                     if (saved.Messages.Count > 0)
                     {
-                        chat.RestoreHistory(saved.Messages);
                         history.ApplyEntries(NativeEntries.Build(saved.Messages, stableIds: true), leaf: NativeEntries.Leaf(saved.Messages, stableIds: true), replace: true);
                         interrupted |= saved.Messages[^1].Role == PureAgentRole.User;
                         if (interrupted) chat.MarkInterrupted();
                     }
-                    // 恢复已落盘的权限模式时只更新内存状态，绝不改写原会话文件。
-                    if (saved.ExecutionMode is "manual" or "auto" or "full" or "plan")
-                        chat.RestoreExecutionMode(saved.ExecutionMode);
                 }
                 chat.SyncDiskWatermark();
             }
@@ -808,82 +789,16 @@ public sealed partial class PersistentSessionManager
 
     public static NativeSessionFile? LoadNativeMessages(string file)
     {
-        NativeSessionFile? parsed;
-        try
-        {
-            // 允许其他进程/扫描器同时读取与删除：短暂的共享冲突不是内容损坏。
-            using var stream = new FileStream(file, FileMode.Open, FileAccess.Read,
-                FileShare.ReadWrite | FileShare.Delete);
-            parsed = ParseNativeMessages(stream);
-        }
-        catch (Exception ex) when (ex is System.Text.Json.JsonException or InvalidDataException
-                                       or NotSupportedException)
-        {
-            System.Diagnostics.Trace.TraceWarning("FUMO session history is invalid: {0}", ex);
-            QuarantineCorruptNativeFile(file);
-            return null;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            // 文件被占用/权限不足属于可重试的读取失败，绝不因此移动用户唯一的副本。
-            // 交给上层按“本次没有历史”处理，下一次打开会重新读取。
-            System.Diagnostics.Trace.TraceWarning("FUMO session history is temporarily unreadable; kept in place: {0}", ex);
-            return null;
-        }
-        return parsed;
+        if (!File.Exists(file)) return null;
+        using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        return ParseNativeMessages(stream);
     }
 
-    /// <summary>只隔离确实无法解析的文件；唯一命名避免覆盖先前已有的损坏副本。</summary>
-    private static void QuarantineCorruptNativeFile(string file)
-    {
-        try
-        {
-            var backup = file + ".corrupt-" +
-                         DateTimeOffset.UtcNow.ToString("yyyyMMddHHmmssfff") + "-" +
-                         Guid.NewGuid().ToString("N")[..8];
-            File.Move(file, backup);
-        }
-        catch
-        {
-            // 隔离失败不阻止会话继续打开；原文件仍然保留。
-        }
-    }
-
-    /// <summary>
-    /// 纯解析 FUMO 会话文件：不修复、不改名、不写盘。只读报告必须使用本入口，
-    /// 否则一次损坏读取就会把用户唯一的会话文件移走。
-    /// </summary>
     public static NativeSessionFile? ParseNativeMessages(Stream stream)
     {
-        ArgumentNullException.ThrowIfNull(stream);
-        using var document = JsonDocument.Parse(stream);
-        var root = document.RootElement;
-        JsonElement messages;
-        string? modelId = null, thinkingLevel = null, executionMode = null;
-
-        if (root.ValueKind == JsonValueKind.Array)
-        {
-            messages = root;
-        }
-        else if (root.ValueKind == JsonValueKind.Object &&
-                 root.TryGetProperty("messages", out var stored))
-        {
-            messages = stored;
-            if (root.TryGetProperty("modelId", out var model) && model.ValueKind == JsonValueKind.String)
-                modelId = model.GetString();
-            if (root.TryGetProperty("thinkingLevel", out var thinking) && thinking.ValueKind == JsonValueKind.String)
-                thinkingLevel = thinking.GetString();
-            if (root.TryGetProperty("executionMode", out var mode) && mode.ValueKind == JsonValueKind.String)
-                executionMode = mode.GetString();
-        }
-        else
-        {
-            throw new InvalidDataException("会话文件缺少 messages。");
-        }
-
-        // 直接复用已解析的 JsonElement，不再 GetRawText() 生成字符串并二次解析。
-        var list = messages.Deserialize<List<PureAgentMessage>>();
-        return list is null ? null : new NativeSessionFile(list, modelId, thinkingLevel, executionMode);
+        var events = KernelEventLog.Parse(stream);
+        var selection = events.LastOrDefault(e => e.Selection is not null)?.Selection;
+        return new(ContextRenderer.Transcript(events), selection?.Model, selection?.Thinking, selection?.Mode);
     }
 
     private void InstallEndpoint(CompatibleEndpoint? endpoint)

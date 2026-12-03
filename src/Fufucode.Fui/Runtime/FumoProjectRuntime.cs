@@ -32,7 +32,6 @@ internal sealed class FumoProjectRuntime
     public FumoProjectRuntime(AppDataLayout layout)
     {
         _layout = layout;
-        FileChangeJournal.Configure(layout.Root);
         Credentials = new FuiCredentialResolver(layout);
         // null asks Core to discover an external backend; explicit empty paths disable discovery.
         Manager = new("", "", layout, credentialResolver: Credentials,
@@ -66,7 +65,7 @@ internal sealed class FumoProjectRuntime
             interaction: Interaction,
             interactionResolver: () => Interaction);
         Plugins.Services.Provide<ExternalBrowserBridge>(_relay);
-        Manager.BindKernel = (project, _) => new(new("fui", project.Path), () => [Tools], new PluginStateSystemPromptProvider(state));
+        Manager.BindKernel = (project, _) => new(new("fui", project.Path) { ApplicationServices = Plugins.Services }, () => [Tools], new PluginStateSystemPromptProvider(state));
         // Keep the immutable system prompt 100% identical across Desktop App, FUI, and CLI
         // so shared sessions and prompt caches remain consistent across hosts.
 

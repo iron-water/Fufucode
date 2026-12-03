@@ -124,7 +124,7 @@ public static class SessionAdoption
 
                 if (Directory.Exists(fumoDirectory))
                 {
-                    foreach (var file in Directory.EnumerateFiles(fumoDirectory, "*.json"))
+                    foreach (var file in Directory.EnumerateFiles(fumoDirectory, "*.jsonl"))
                     {
                         var sessionId = Path.GetFileNameWithoutExtension(file);
                         var finalPath = file;
@@ -201,7 +201,7 @@ public static class SessionAdoption
         try
         {
             if (!Directory.Exists(fromFumo)) return;
-            if (Directory.GetFiles(fromFumo, "*.json").Length == 0) Directory.Delete(fromFumo, recursive: false);
+            if (Directory.GetFiles(fromFumo, "*.jsonl").Length == 0) Directory.Delete(fromFumo, recursive: false);
             var orphan = Path.GetDirectoryName(fromFumo);
             if (orphan is null || !Directory.Exists(orphan)) return;
             foreach (var entry in Directory.GetFileSystemEntries(orphan))

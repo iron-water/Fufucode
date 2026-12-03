@@ -4,6 +4,7 @@ public enum ServiceCardinality { Exclusive, Chain, Collection }
 public enum ModuleState { Waiting, Active, Releasing }
 public sealed record ServiceSlot(Type Contract, ServiceCardinality Cardinality = ServiceCardinality.Exclusive);
 public sealed record ModuleStatus(string Id, ModuleState State, string? Error);
+public sealed record ServiceTransition(string Module, string State, string? Error = null);
 public sealed record ServiceModule(string Id, IReadOnlyList<ServiceSlot> Provides, IReadOnlyList<Type> Requires,
     IReadOnlyList<Type> Optional, Func<ServiceLifetime, CancellationToken, ValueTask> Activate);
 

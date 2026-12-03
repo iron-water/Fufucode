@@ -58,7 +58,7 @@ internal static class ProviderRuntimeTests
             Environment.SetEnvironmentVariable(firstCredential, null);
             Environment.SetEnvironmentVariable(secondCredential, null);
             Environment.SetEnvironmentVariable(AppDataLayout.RootEnvironmentVariable, previousRoot);
-            if (Directory.Exists(root.FullName)) Directory.Delete(root.FullName, recursive: true);
+            if (root.Exists) ScratchDirectory.Release(root);
         }
     }
 

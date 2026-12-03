@@ -12,6 +12,7 @@ namespace Fufucode.App.Integration;
 /// </summary>
 public static class NativeBackendWiring
 {
+    public static Fufucode.Core.Services.KernelServices? ApplicationServices { get; set; }
     /// <summary>返回当前所有实际存在的插件工具注册表。</summary>
     public static Func<IReadOnlyList<IPureToolDispatcher>>? ToolProviders { get; set; }
 
