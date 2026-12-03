@@ -177,6 +177,10 @@ public sealed class SecurityCenterView : UserControl
     private void Overview()
     {
         var s = _model!.Settings;
+        Group("模型授权", Fufucode.Core.Backend.ModelAuthority.Labels.Select(p =>
+            (Control)Toggle(p.Value, "", s.ModelGrants.HasFlag(p.Key),
+                (x, enabled) => x with { ModelGrants = enabled ? x.ModelGrants | p.Key : x.ModelGrants & ~p.Key },
+                "security-grant-" + p.Key)).ToArray());
         Group("执行保护",
             Toggle("启用安全策略", "完全访问不弹询问；人工和自动模式按规则确认，显式拒绝规则始终生效。", s.Enabled,
                 (x, v) => x with { Enabled = v }, "security-enabled"),

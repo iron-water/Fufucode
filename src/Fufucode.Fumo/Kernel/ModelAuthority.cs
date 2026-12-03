@@ -1,0 +1,55 @@
+using System.Text.Json;
+
+namespace Fufucode.Core.Backend;
+
+[Flags]
+public enum ModelGrant
+{
+    None = 0, SessionScripts = 1, SessionCSharp = 2, SaveProject = 4, SaveGlobal = 8,
+    Parameters = 16, Scheduling = 32, Timeout = 64, Renderer = 128, Model = 256,
+    Defaults = SessionScripts | SessionCSharp, All = 511
+}
+
+/// <summary>只有组合根能构造授权来源。交给模型的能力仅检查权利，没有写权限表或修改沙箱的入口。</summary>
+public sealed class ModelAuthority(Func<ModelGrant> grantedByUser, ModelGrant hostCeiling)
+{
+    public ModelGrant Effective => grantedByUser() & hostCeiling & ModelGrant.All;
+    public void Demand(ModelGrant right)
+    {
+        if (right == ModelGrant.None || (Effective & right) != right)
+            throw new UnauthorizedAccessException("该操作需要用户授权：" + right);
+    }
+    public static readonly IReadOnlyDictionary<ModelGrant, string> Labels = new Dictionary<ModelGrant, string>
+    {
+        [ModelGrant.SessionScripts] = "会话脚本工具", [ModelGrant.SessionCSharp] = "会话 C# 工具",
+        [ModelGrant.SaveProject] = "保存到项目", [ModelGrant.SaveGlobal] = "保存到全局", [ModelGrant.Parameters] = "修改内核参数",
+        [ModelGrant.Scheduling] = "修改调度规则", [ModelGrant.Timeout] = "重设调用超时", [ModelGrant.Renderer] = "替换渲染策略", [ModelGrant.Model] = "调整模型与重试策略"
+    }.AsReadOnly();
+
+    public Capability Configure(Func<PureCSharpAgentEngine> engine) => new(new(new("kernel_configure", "在用户授权内修改调度、超时或压缩门槛。",
+        """{"type":"object","required":["action","value"],"properties":{"action":{"type":"string","enum":["timeout","skip_writes_after_failure","compaction_threshold"]},"id":{"type":"string"},"value":{}}}"""), ToolEffect.Session),
+        (call, ct) =>
+        {
+            ct.ThrowIfCancellationRequested();
+            using var doc = JsonDocument.Parse(call.ArgumentsJson); var args = doc.RootElement;
+            var value = args.GetProperty("value");
+            switch (args.GetProperty("action").GetString())
+            {
+                case "timeout":
+                    Demand(ModelGrant.Timeout); int seconds = value.GetInt32();
+                    if (seconds is < 1 or > 3600) throw new ArgumentOutOfRangeException("value");
+                    if (!engine().Scheduler.ResetTimeout(args.GetProperty("id").GetString()!, TimeSpan.FromSeconds(seconds)))
+                        return Task.FromResult(new PureToolResult(call.Id, false, "没有对应的在途调用。"));
+                    break;
+                case "skip_writes_after_failure":
+                    Demand(ModelGrant.Scheduling); var scheduler = engine().Scheduler;
+                    scheduler.Rules = scheduler.Rules with { SkipWritesAfterFailure = value.GetBoolean() }; break;
+                case "compaction_threshold":
+                    Demand(ModelGrant.Parameters); double fraction = value.GetDouble();
+                    if (!(fraction > 0 && fraction <= 1)) throw new ArgumentOutOfRangeException("value");
+                    engine().CompactionThreshold = fraction; break;
+                default: return Task.FromResult(new PureToolResult(call.Id, false, "不是可由模型修改的策略。"));
+            }
+            return Task.FromResult(new PureToolResult(call.Id, true, "已按授权更新。"));
+        });
+}

@@ -11,6 +11,9 @@ public sealed record SecretDetectionRule(string Name, string Pattern, bool Enabl
 /// <summary>Local native-tool guards. This policy does not provide OS process isolation.</summary>
 public sealed record SecuritySettings
 {
+    public Backend.ModelGrant ModelGrants { get; init; } = Backend.ModelGrant.Defaults;
+    public IReadOnlyDictionary<string, Backend.ModelGrant> ProjectModelGrants { get; init; } = new Dictionary<string, Backend.ModelGrant>();
+    public Backend.ModelGrant GrantsFor(string workspace) => ProjectModelGrants.GetValueOrDefault(Path.TrimEndingDirectorySeparator(Path.GetFullPath(workspace)), ModelGrants);
     public bool Enabled { get; init; }
     public bool BehaviorReviewEnabled { get; init; } = true;
     public bool InjectionProtectionEnabled { get; init; } = true;
@@ -39,6 +42,9 @@ public sealed record SecuritySettings
 
     internal SecuritySettings Validate()
     {
+        if ((ModelGrants & ~Backend.ModelGrant.All) != 0 || ProjectModelGrants is null ||
+            ProjectModelGrants.Any(p => !Path.IsPathFullyQualified(p.Key) || (p.Value & ~Backend.ModelGrant.All) != 0))
+            throw new ArgumentException("模型授权表无效。");
         if (!Enum.IsDefined(RemoteHttpAction) || !Enum.IsDefined(LocalHttpAction))
             throw new ArgumentException("Invalid security action.");
         if (FileRules is null || CommandRules is null || NetworkRules is null || BlockedPrograms is null ||

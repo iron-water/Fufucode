@@ -53,6 +53,9 @@ public static class NativeSessionFactory
             { ManagedWorkspaceRoot = workspaceRoot };
         log.RulesStamp = () => $"1:{host.Allowed}:{host.Permissions.Level}:{evaluator.Store.Revision}";
         var audit = new Security.SecurityAuditStore(settings.DataRoot);
+        var authority = new ModelAuthority(() => evaluator.Store.Current.GrantsFor(workspaceRoot), host.GrantCeiling);
+        PureCSharpAgentEngine? activeEngine = null;
+        var configure = authority.Configure(() => activeEngine ?? throw new InvalidOperationException("会话尚未启动。"));
         var builtin = new ProductionToolDispatcher(workspaceRoot) { SecurityEvaluator = evaluator, CommandServices = host.ApplicationServices };
         builtin.HostExecutionAudit = (call, state, pid) => log.Append(new(state, Call: call, ProcessId: pid,
             ExternalEffects: ProductionToolDispatcher.Describe(call.Name).ExternalEffects));
@@ -66,6 +69,7 @@ public static class NativeSessionFactory
             foreach (var c in builtin.Capabilities) yield return c;
             foreach (var tool in timeline.Tools()) yield return tool;
             yield return ApprovalCapability.For(host.Permissions);
+            yield return configure;
             foreach (var c in host.Tools()) yield return c with { Descriptor = c.Descriptor with { Trust = TrustTier.Host } };
             foreach (var c in catalog.ActiveRegistrations)
                 yield return new(CapabilityDescriptor.External(new(c.Name, c.Description, c.ParametersJsonSchema)),
@@ -88,7 +92,7 @@ public static class NativeSessionFactory
         var bus = new CapabilityBus(() => Routes().Select(timeline.Track), host) { Observe = entry => log.Append(entry) };
         evaluator.Describe = name => bus.Find(name) ?? ProductionToolDispatcher.Describe(name);
         var dispatcher = new Security.SecurityToolDispatcher(bus, evaluator, audit);
-        var engine = new PureCSharpAgentEngine(dispatcher, client, host.Budget.Rounds)
+        var engine = activeEngine = new PureCSharpAgentEngine(dispatcher, client, host.Budget.Rounds)
             { Host = host, Bus = bus, Primitives = builtin, Events = log, Workspace = timeline, Parameters = parameters, CompactionThreshold = parameters.CompactionThreshold };
 
         // 上下文压缩阈值来自模型目录声明的真实窗口，而不是写死的字符数。

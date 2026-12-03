@@ -15,6 +15,11 @@ internal static class KernelContractTests
         var gate = new KernelPermissions(ApprovalLevel.Automatic);
         check.Check(gate.Tighten(ApprovalLevel.Human) && !gate.Tighten(ApprovalLevel.Full) && gate.Level == ApprovalLevel.Human, "模型只能调严审批");
         check.Throws<UnauthorizedAccessException>(() => gate.SetByHost(ApprovalLevel.Full), "审批不能穿透宿主上限");
+        var authority = new ModelAuthority(() => ModelGrant.All, ModelGrant.Timeout);
+        check.Throws<UnauthorizedAccessException>(() => authority.Demand(ModelGrant.SessionCSharp), "用户授权仍不能穿透宿主上限");
+        var configuration = authority.Configure(() => throw new Exception("未授权请求不得进入实现"));
+        var denied = await configuration.Execute(new("x", "kernel_configure", """{"action":"permissions","value":"All"}"""), default);
+        check.Check(!denied.Success && authority.Effective == ModelGrant.Timeout, "模型不能修改权限表本身");
 
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var laterFinished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

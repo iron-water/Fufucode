@@ -28,6 +28,19 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
     }
     private SecurityDecision Evaluate(PureToolCall call, SecuritySettings s)
     {
+        // 无 OS 沙箱时只能拦截直接写入私有数据目录的明确路径；不把词法检查宣传为进程隔离。
+        if (Describe(call.Name).Effects.HasFlag(ToolEffect.Execute))
+        {
+            using var args = JsonDocument.Parse(call.ArgumentsJson);
+            if (args.RootElement.TryGetProperty("command", out var text) && text.ValueKind == JsonValueKind.String)
+            {
+                var normalized = text.GetString()!.Replace('\\', '/');
+                var data = Path.GetDirectoryName(store.FilePath)!.Replace('\\', '/').TrimEnd('/');
+                if (normalized.Contains(data + "/", OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal) ||
+                    normalized.Contains("FUFUCODE_DATA_ROOT", StringComparison.OrdinalIgnoreCase))
+                    return new(SecurityAction.Deny, "kernel-data", "命令直接引用内核私有数据目录。");
+            }
+        }
         // The start directory replaced a hard workspace wall, so it applies even with the security center off.
         var directory = Describe(call.Name).Effects.HasFlag(ToolEffect.Execute) ? EvaluateCommandDirectory(call.ArgumentsJson, s) : null;
         if (directory?.Action == SecurityAction.Deny) return directory;
