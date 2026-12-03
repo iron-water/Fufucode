@@ -54,6 +54,7 @@ public static class NativeSessionFactory
         log.RulesStamp = () => $"1:{host.Allowed}:{host.Permissions.Level}:{evaluator.Store.Revision}";
         var audit = new Security.SecurityAuditStore(settings.DataRoot);
         var authority = new ModelAuthority(() => evaluator.Store.Current.GrantsFor(workspaceRoot), host.GrantCeiling);
+        var scripts = new ScriptCatalog(workspaceRoot, settings.DataRoot, authority, log, () => host.Permissions);
         PureCSharpAgentEngine? activeEngine = null;
         var configure = authority.Configure(() => activeEngine ?? throw new InvalidOperationException("会话尚未启动。"));
         var builtin = new ProductionToolDispatcher(workspaceRoot) { SecurityEvaluator = evaluator, CommandServices = host.ApplicationServices };
@@ -61,11 +62,14 @@ public static class NativeSessionFactory
             ExternalEffects: ProductionToolDispatcher.Describe(call.Name).ExternalEffects));
         var plugins = new NativeToolComposite(builtin, pluginProviders);
         var catalog = toolRegistry as IPluginToolCatalog ?? plugins;
+        bool discoverSkills = skills is null, discoverMcp = mcp is null;
         skills ??= SkillRegistry.Discover(workspaceRoot);
         mcp ??= McpManager.Load(workspaceRoot);
         var gateway = new McpGatewayDispatcher(builtin, mcp);
         IEnumerable<Capability> BaseRoutes()
         {
+            foreach (var managed in scripts.ManagementTools()) yield return managed;
+            foreach (var script in scripts.Capabilities) yield return script;
             foreach (var c in builtin.Capabilities) yield return c;
             foreach (var tool in timeline.Tools()) yield return tool;
             yield return ApprovalCapability.For(host.Permissions);
@@ -124,7 +128,23 @@ public static class NativeSessionFactory
             mcp: mcp,
             subagents: subagents,
             workspaceRoot: workspaceRoot,
-            ownedResource: client as IDisposable);
+            ownedResource: client as IDisposable, scripts: scripts);
+
+        chat.RefreshSources = async token =>
+        {
+            token.ThrowIfCancellationRequested();
+            if (discoverSkills) skills = SkillRegistry.Discover(workspaceRoot);
+            if (discoverMcp)
+            {
+                var configs = McpConfigLoader.Load(workspaceRoot);
+                if (System.Text.Json.JsonSerializer.Serialize(configs) != System.Text.Json.JsonSerializer.Serialize(mcp.Servers))
+                {
+                    var previous = mcp; mcp = McpManager.Create(configs); gateway = new McpGatewayDispatcher(builtin, mcp);
+                    await previous.DisposeAsync().ConfigureAwait(false);
+                }
+            }
+            chat.UpdateSources(skills, mcp);
+        };
 
         if (!string.IsNullOrWhiteSpace(current.ThinkingLevel) && current.ThinkingLevel != "off")
             chat.SetThinkingLevel(current.ThinkingLevel);

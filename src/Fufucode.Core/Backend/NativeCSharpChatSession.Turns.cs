@@ -364,6 +364,7 @@ public sealed partial class NativeCSharpChatSession
             {
                 if (text.Trim() == "/reload")
                 {
+                    if (RefreshSources is not null) await RefreshSources(cts.Token).ConfigureAwait(false);
                     kernel.ReloadGeneration();
                     summary = $"已切换至第 {kernel.Events.CurrentGeneration} 代。";
                 }
@@ -372,6 +373,8 @@ public sealed partial class NativeCSharpChatSession
                 outcome = SessionOutcome.Completed;
                 return;
             }
+            if (_scripts is not null) await _scripts.RefreshAsync(cts.Token).ConfigureAwait(false);
+            if (RefreshSources is not null) await RefreshSources(cts.Token).ConfigureAwait(false);
             ReplayMessage(MessageRole.User, text);
             // 会话构建请求时动态读取当前启用插件的人格片段（停用插件后下一次请求立即不再携带）。
             PureModelRequest request;

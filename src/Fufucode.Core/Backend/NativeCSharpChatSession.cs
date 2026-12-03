@@ -21,8 +21,11 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
     private readonly IPureCSharpAgentEngine _engine;
     private readonly IPluginSystemPromptProvider? _systemPromptProvider;
     private readonly IPluginToolCatalog? _pluginTools;
-    private readonly SkillRegistry? _skills;
-    private readonly McpManager? _mcp;
+    private SkillRegistry? _skills;
+    private McpManager? _mcp;
+    internal Func<CancellationToken, Task>? RefreshSources { get; set; }
+    internal void UpdateSources(SkillRegistry skills, McpManager mcp) { _skills = skills; _mcp = mcp; }
+    private readonly ScriptCatalog? _scripts;
     private readonly INativeSubagentRuntime? _subagents;
     private readonly string? _workspaceRoot;
     private readonly object _gate = new();
@@ -395,10 +398,11 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
         McpManager? mcp = null,
         INativeSubagentRuntime? subagents = null,
         string? workspaceRoot = null,
-        IDisposable? ownedResource = null)
+        IDisposable? ownedResource = null, ScriptCatalog? scripts = null)
     {
         _engine = engine ?? throw new ArgumentNullException(nameof(engine));
         _ownedResource = ownedResource;
+        _scripts = scripts;
         _supportsImages = supportsImages;
         _skills = skills;
         _mcp = mcp;

@@ -6,7 +6,7 @@ public sealed record ServiceSlot(Type Contract, ServiceCardinality Cardinality =
 public sealed record ModuleStatus(string Id, ModuleState State, string? Error);
 public sealed record ServiceTransition(string Module, string State, string? Error = null);
 public sealed record ServiceModule(string Id, IReadOnlyList<ServiceSlot> Provides, IReadOnlyList<Type> Requires,
-    IReadOnlyList<Type> Optional, Func<ServiceLifetime, CancellationToken, ValueTask> Activate);
+    IReadOnlyList<Type> Optional, Func<ServiceLifetime, CancellationToken, ValueTask> Activate, int Priority = 0);
 
 /// <summary>依赖在激活边界冻结；本次发布的实现和订阅随作用域逆序撤回。</summary>
 public sealed class ServiceLifetime : IAsyncDisposable
@@ -40,6 +40,7 @@ public sealed class ServiceLifetime : IAsyncDisposable
         lock (_gate) { if (_closing) throw new ObjectDisposedException("服务正在释放"); _calls++; }
         return new CallLease(this);
     }
+    public IDisposable EnterCall() => Lease();
     private sealed class CallLease(ServiceLifetime owner) : IDisposable
     { public void Dispose() { lock (owner._gate) if (--owner._calls == 0 && owner._closing) owner._drained.TrySetResult(); } }
     public async ValueTask DisposeAsync()

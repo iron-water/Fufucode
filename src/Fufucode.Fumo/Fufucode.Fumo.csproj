@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <!--
     FUMO 原生内核：Agent 引擎与循环、模型协议客户端、内置工具调度、Shell、MCP、Skill、安全评估、性能埋点。
-    只依赖 BCL，不依赖 Core / App / 任何后端插件；桌面端、FUI、CLI 与未来的宿主进程都在其上组合。
+    不依赖 Core / App / 任何后端插件；动态工具使用进程内托管解释器，无 Node/Python 依赖。
   -->
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
@@ -9,4 +9,9 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>Fufucode.Core</RootNamespace>
   </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Jint" Version="4.18.2" />
+    <PackageReference Include="LuaCSharp" Version="0.5.8" />
+    <None Update="Scripting/skills/fumo-plugin-author/SKILL.md" Link="skills/fumo-plugin-author/SKILL.md" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>

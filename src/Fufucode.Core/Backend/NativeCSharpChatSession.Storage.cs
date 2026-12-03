@@ -182,6 +182,7 @@ public sealed partial class NativeCSharpChatSession
         Task turn;
         lock (_gate) turn = _activeTurn;
         await turn.ConfigureAwait(false);
+        if (_scripts is not null) await _scripts.DisposeAsync().ConfigureAwait(false);
         if (_mcp is not null)
             await _mcp.DisposeAsync().ConfigureAwait(false);
         // 回合已结束再释放模型客户端，避免关闭请求中途拆掉仍被使用的连接池。

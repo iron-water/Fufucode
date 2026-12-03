@@ -86,6 +86,11 @@ public sealed class SkillRegistry : IPureToolDispatcher
             }
         }
 
+        if (!skills.ContainsKey("fumo-plugin-author"))
+        {
+            var bundled = Path.Combine(AppContext.BaseDirectory, "skills", "fumo-plugin-author", "SKILL.md");
+            if (File.Exists(bundled) && TryLoad(Path.GetDirectoryName(bundled)!) is { } author) skills[author.Name] = author;
+        }
         return new SkillRegistry(skills);
     }
 

@@ -45,7 +45,7 @@ public sealed class KernelServices : IAsyncDisposable
         }
         finally { _change.Release(); }
     }
-    private Node[] Candidates(Type contract) => _nodes.Values.Where(n => n.Module.Provides.Any(s => s.Contract == contract)).OrderBy(n => n.Order).ToArray();
+    private Node[] Candidates(Type contract) => _nodes.Values.Where(n => n.Module.Provides.Any(s => s.Contract == contract)).OrderBy(n => n.Module.Priority).ThenBy(n => n.Order).ToArray();
     private static IEnumerable<Type> Depends(Node n) => n.Module.Requires.Concat(n.Module.Optional).Distinct();
     private void Validate()
     {
