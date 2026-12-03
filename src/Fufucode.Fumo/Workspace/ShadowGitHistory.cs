@@ -8,7 +8,7 @@ public sealed class ShadowGitHistory : IWorkspaceHistory
 {
     public string Root { get; }
     public string Repository { get; }
-    public GitWorktreeProvider Forks { get; }
+    public IWorkspaceHistory Forks { get; }
     public WorkspaceCaps Caps => WorkspaceCaps.Checkpoint | WorkspaceCaps.Restore;
     public const string RestoreNotice = "仅还原工作区文件；进程、数据库服务和外部服务状态不会还原。";
     public ShadowGitHistory(string root, string dataRoot)
@@ -21,7 +21,7 @@ public sealed class ShadowGitHistory : IWorkspaceHistory
         var relative = Path.GetRelativePath(Root, Repository);
         if (!Path.IsPathRooted(relative) && relative != ".." && !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal))
             throw new ArgumentException("影子历史数据根不能位于受跟踪的工作区内。");
-        Forks = new(Root, Path.Combine(Path.GetFullPath(dataRoot), "workspace-views"), Repository);
+        Forks = DevDriveHistory.Select(Root, Path.Combine(Path.GetFullPath(dataRoot), "workspace-views"), Repository);
     }
     private Task<string> Git(CancellationToken ct, params string[] args) => WorkspaceGit.Text(Repository, Root, args, ct);
 

@@ -347,7 +347,7 @@ public sealed class SubagentRunner
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         { return Failure(runJobId, agent.Name, SubagentMode.Patch, "不能复测此候选：" + ex.Message); }
         using var candidateLease = pinned;
-        var provider = new GitWorktreeProvider(_workspaceRoot!, Path.Combine(Path.GetTempPath(), "fumo-subagent-views"));
+        var provider = DevDriveHistory.Select(_workspaceRoot!, Path.Combine(Path.GetTempPath(), "fumo-subagent-views"));
         IWorkspaceView view;
         try { view = await provider.ForkAsync(grant?.Basis?.CandidateBase ?? "HEAD", cancellationToken).ConfigureAwait(false); }
         catch (Exception error) when (error is IOException or ArgumentException or System.ComponentModel.Win32Exception)

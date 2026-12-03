@@ -30,10 +30,10 @@ Powered by **FUMO** — a pure C#, zero-dependency native agent kernel — spann
 
 Most AI coding tools either bundle heavy Node/Electron stacks or lock you into a single interface and provider protocol. **Fufucode** takes a different approach:
 
-- **Zero-Runtime Native Kernel (`FUMO`)** — [`src/Fufucode.Fumo`](src/Fufucode.Fumo) is a standalone pure-C# agent engine that depends **only on the .NET 10 BCL**. No mandatory Node.js, Python, or external CLI wrapper is required to run full coding sessions.
+- **Managed .NET 10 kernel (`FUMO`)** — FUMO runs in-process. Jint, Lua-CSharp and Roslyn provide the dynamic tool runtimes; Node.js and Python are not required. Workspace checkpoints require a local `git` executable. On NTFS, forks use Git worktrees; block-clone forks require a ReFS Dev Drive.
 - **Three Native Wire Protocols** — Built-in streaming clients for **OpenAI Chat Completions** (`openai-completions`), **OpenAI Responses** (`openai-responses`), and **Anthropic Messages** (`anthropic-messages`), with 6 thinking/reasoning effort levels (`off`, `low`, `medium`, `high`, `xhigh`, `max`).
 - **Three Peer Surfaces, One Shared Core** — Use the **Desktop App** (Avalonia 12 Fluent 2 GUI), **FUI** (full-screen interactive terminal workbench), or **Headless CLI** (`fufucode`). Packaged builds share a single `.NET 10` runtime (`cli/dotnet`), sessions stay synchronized across surfaces via SQLite WAL and cooperative leases, and cross-host plugins plus the Chrome/Edge MV3 browser extension live together under [`ext/`](ext).
-- **Built-in Multi-Agent AutoDev** — Native Graph & Mail automated development orchestration (`src/Fufucode.AutoDev`) with structured roles, supervision tiers, configurable gates, and auditable handoffs.
+- **AutoDev transition** — The existing Graph/Mail domain is retained, but native Graph execution and independent verification are unavailable until Graph is rewritten against the new host contract.
 - **Security Center & Unified Approvals** — Path rules, per-session command directory grants, content scanning, and audit logging. Workspace history is independent of security settings.
 - **Small Core, Unified `ext/` Plugins** — Optional third-party backends (**Pi**, **OMP**, **Claude Code**, **Codex**, **DeepSeek Harness**), browser/desktop automation, micro-VM/Docker sandboxes, tools, skins, and the Chrome/Edge MV3 browser extension live under `ext/` outside `app`, `cli`, and `fui`, shipping as on-demand packages with SHA-256 verification. Missing plugins fail honestly instead of silently falling back to another engine.
 

@@ -19,6 +19,13 @@ internal static class Case05HistoryIdentityTests
             var root = Directory.CreateDirectory(Path.Combine(temp, "work")).FullName;
             var data = new AppDataLayout(Path.Combine(temp, "data"));
             await ReversibleCompaction(check, root, data.Root);
+            if (OperatingSystem.IsWindows() && new DriveInfo(Path.GetPathRoot(root)!).DriveFormat != "ReFS")
+            {
+                var support = DevDriveBlocks.Probe(root);
+                check.Check(!support.Supported && support.Reason.Contains("ReFS"), "Windows 卷探测：" + support.Reason);
+                var explicitProvider = new DevDriveHistory(root, Path.Combine(temp, "views"));
+                await check.ThrowsAsync<PlatformNotSupportedException>(() => explicitProvider.ForkAsync("HEAD", default), "显式 Dev Drive 分叉不在 NTFS 假装克隆成功");
+            }
             await Git(root, "init", "-q");
             await File.WriteAllTextAsync(Path.Combine(root, ".gitignore"), "ignored.txt\n");
             await File.WriteAllTextAsync(Path.Combine(root, "source.txt"), "before\r\n");
