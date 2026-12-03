@@ -138,6 +138,12 @@ $dstFxr = Join-Path $destFull ("host/fxr/$($srcFxr.Name)")
 $dstRt = Join-Path $destFull ("shared/Microsoft.NETCore.App/$($srcRt.Name)")
 New-Item -ItemType Directory -Force -Path $dstFxr, $dstRt | Out-Null
 
+# 分发共用框架时保留工具链随附的运行时许可证与第三方声明。
+foreach ($notice in @('LICENSE.txt', 'ThirdPartyNotices.txt')) {
+    $sourceNotice = Join-Path $dotnetRoot $notice
+    if (Test-Path -LiteralPath $sourceNotice -PathType Leaf) { Copy-Item -LiteralPath $sourceNotice -Destination $destFull -Force }
+}
+
 $fxrSrcFile = Get-Item -LiteralPath (Join-Path $srcFxr.FullName $fxrName)
 $fxrDstPath = Join-Path $dstFxr $fxrName
 $needFxrCopy = $true

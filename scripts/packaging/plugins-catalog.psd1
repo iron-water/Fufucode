@@ -3,6 +3,10 @@
     HostStripPatterns = @(
         'Fufucode.Core.*'
         'Fufucode.Fumo.*'
+        'Jint.*'
+        'Acornima.*'
+        'Lua.dll'
+        'Microsoft.CodeAnalysis.*'
         'Fufucode.App.*'
         'Fufucode.App.Abstractions.*'
         'Fufucode.App.PluginUi.*'

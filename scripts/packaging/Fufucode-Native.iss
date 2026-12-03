@@ -1,6 +1,6 @@
 ; PKG-1 原生安装包（零 Node / 零 Pi 运行时）。
 ; 与全量包 Fufucode.iss 并行、互不影响：独立 AppId、独立输出名、独立载荷目录 out\build-native。
-; 载荷只含 Fufucode.App + Fufucode.Cli 的 win-x64 self-contained 发布。
+; App、CLI 与 FUI 共用 cli\dotnet；默认插件位于安装根的 ext\。
 #define AppName "Fufucode"
 #ifndef AppVersion
 #define AppVersion "0.1.0"
@@ -94,36 +94,48 @@ begin
   until not More;
 end;
 
-procedure CurStepChanged(CurStep: TSetupStep);
+procedure AddOwnedPath(DirName, Marker: String);
 var
-  UserPath, CliPath, Ignored: String;
+  UserPath, EntryPath, Ignored: String;
   Exists: Boolean;
 begin
-  if CurStep <> ssPostInstall then Exit;
-  CliPath := ExpandConstant('{app}\cli');
+  EntryPath := ExpandConstant('{app}\') + DirName;
   RegQueryStringValue(HKCU, EnvironmentKey, 'Path', UserPath);
-  Ignored := RemovePathEntry(UserPath, CliPath, Exists);
+  Ignored := RemovePathEntry(UserPath, EntryPath, Exists);
   if Exists then Exit; { 不接管已存在的 PATH 项，避免与全量包互相删除。 }
   if UserPath <> '' then UserPath := UserPath + ';';
-  if RegWriteExpandStringValue(HKCU, EnvironmentKey, 'Path', UserPath + CliPath) then
-    RegWriteStringValue(HKCU, InstallerKey, 'CliPathAdded', CliPath)
+  if RegWriteExpandStringValue(HKCU, EnvironmentKey, 'Path', UserPath + EntryPath) then
+    RegWriteStringValue(HKCU, InstallerKey, Marker, EntryPath)
   else
-    Log('Could not add Fufucode CLI to the user PATH. Use the installed cli\fufucode.cmd directly.');
+    Log('Could not add to the user PATH: ' + EntryPath);
 end;
 
-procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+procedure RemoveOwnedPath(DirName, Marker: String);
 var
   UserPath, OwnedPath, UpdatedPath: String;
   Found: Boolean;
 begin
-  if CurUninstallStep <> usUninstall then Exit;
-  if not RegQueryStringValue(HKCU, InstallerKey, 'CliPathAdded', OwnedPath) then Exit;
-  if CanonicalPathEntry(OwnedPath) <> CanonicalPathEntry(ExpandConstant('{app}\cli')) then Exit;
+  if not RegQueryStringValue(HKCU, InstallerKey, Marker, OwnedPath) then Exit;
+  if CanonicalPathEntry(OwnedPath) <> CanonicalPathEntry(ExpandConstant('{app}\') + DirName) then Exit;
   RegQueryStringValue(HKCU, EnvironmentKey, 'Path', UserPath);
   UpdatedPath := RemovePathEntry(UserPath, OwnedPath, Found);
   if (not Found) or RegWriteExpandStringValue(HKCU, EnvironmentKey, 'Path', UpdatedPath) then begin
-    RegDeleteValue(HKCU, InstallerKey, 'CliPathAdded');
+    RegDeleteValue(HKCU, InstallerKey, Marker);
     RegDeleteKeyIfEmpty(HKCU, InstallerKey);
   end else
-    Log('Could not remove the installed Fufucode CLI entry from the user PATH.');
+    Log('Could not remove the owned PATH entry: ' + OwnedPath);
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep <> ssPostInstall then Exit;
+  AddOwnedPath('cli', 'CliPathAdded');
+  AddOwnedPath('fui', 'FuiPathAdded');
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep <> usUninstall then Exit;
+  RemoveOwnedPath('fui', 'FuiPathAdded');
+  RemoveOwnedPath('cli', 'CliPathAdded');
 end;

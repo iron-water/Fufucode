@@ -111,7 +111,7 @@
     宿主不引用任何授权组件，也没有条件编译分支；但 Avalonia 授权组件在运行期读取的是宿主可执行文件 runtimeconfig 里的许可票据，
     插件是类库，拿不到自己的票据。因此本机配置了许可证时，宿主只引用许可程序集来生成票据；公开构建没有许可证，不引用。
   -->
-  <ItemGroup Condition="'$(AvaloniaUILicenseKey)' != ''">
+  <ItemGroup Condition="'$(FUFUCODE_BUILD_CHANNEL)' != 'github' and '$(AvaloniaUILicenseKey)' != ''">
     <PackageReference Include="AvaloniaUI.Licensing" Version="3.1.3" />
   </ItemGroup>
 

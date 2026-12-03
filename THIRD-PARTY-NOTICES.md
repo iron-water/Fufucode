@@ -1,4 +1,10 @@
-# 许可合规清单（M7 发布包）
+# Third-party notices · 第三方许可
+
+Fufucode itself is licensed under the [MIT License](LICENSE). The 2.x native packages share the .NET runtime between App, CLI and FUI. They do not bundle Node.js or Pi. Bundled dependency notices are under `licenses/` in each package.
+
+The [FUMO runtime license texts](assets/licenses/FUMO-RUNTIMES.txt) cover Jint (BSD-2-Clause), Acornima (BSD-3-Clause), Lua-CSharp (MIT) and Roslyn (MIT). The [Fluent System Icons license](assets/licenses/FLUENT-SYSTEM-ICONS-LICENSE.txt) applies to the icon assets. Optional plugins and separately installed runtimes retain their own licenses.
+
+## 历史记录：M7 全量渠道（不是 2.x 原生包清单）
 
 > 生成方式：`scripts/packaging/package.ps1` —— `dotnet publish` self-contained win-x64（App + Cli 双发布）+ `npm ci --prefix runtime/pi --ignore-scripts`（`runtime/pi/package-lock.json` 固定）+ 开发机精确 Node 可执行文件按字节复制。本清单为**已分发**组件的范围；`reference/UniGetUI` 为内部参考克隆，未打包、未分发。
 > 更新日期：2026-10-08（1.4.0 生产收口；最终包是否已包含补充文本以本轮打包记录为准）

@@ -2,7 +2,7 @@
 PKG-1 原生安装包渠道（零 Node / 零 Pi 运行时的极简 Setup 构建）。
 
 范围与边界：
-  - 只发布 Fufucode.App 与 Fufucode.Cli（win-x64 self-contained）；
+  - 发布 App、CLI、FUI 与两款随包插件，共享一份 .NET 10 运行时；
   - 不打包 runtime/node、runtime/pi、extensions/fufucode-bridge、notices 与 Pi 启动脚本；
   - 产物：out/FufucodeNative.zip + out/Fufucode-Native-Setup.exe + integrity-native.sha256.json；
   - 全量渠道（scripts/packaging/package.ps1 + Fufucode.iss 的 Fufucode.zip / Fufucode-<版本>-setup.exe）
@@ -18,6 +18,7 @@ param(
     # 打包目标平台。默认 Windows x64；同一源码可用 win-x64 / linux-x64 / osx-arm64 等
     # 分别产出独立安装包，不把其他平台的载荷塞进单一发布。
     [string]$RuntimeIdentifier = 'win-x64',
+    [string]$ArtifactsPath,
     # 框架依赖瘦身版：不携带 .NET 运行时，要求目标机已安装 .NET 10 Runtime。
     # 用户已有运行时（开发者/已装 .NET）时优先发这个版本；否则用默认自包含版。
     [switch]$FrameworkDependent
@@ -25,6 +26,8 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
+if (!$ArtifactsPath) { $ArtifactsPath = Join-Path $root "tmp/artifacts-package-$RuntimeIdentifier" }
+$ArtifactsPath = [IO.Path]::GetFullPath($ArtifactsPath)
 $isWindowsTarget = $RuntimeIdentifier -like 'win-*'
 # 非 Windows 包以 tar.gz 分发（zip 不保留可执行位），顶层目录名就是解压后看到的目录名。
 $packageName = if ($isWindowsTarget) { if ($FrameworkDependent) { 'build-native-slim' } else { 'build-native' } }
@@ -53,7 +56,7 @@ New-Item -ItemType Directory -Force $appDir | Out-Null
 New-Item -ItemType Directory -Force $cliDir | Out-Null
 
 Write-Host "Publishing Fufucode.Cli $RuntimeIdentifier (shared-runtime, framework-dependent=$FrameworkDependent)..."
-dotnet publish (Join-Path $root 'src/Fufucode.Cli/Fufucode.Cli.csproj') -c Release -r $RuntimeIdentifier --self-contained false "-p:Version=$AppVersion" -o $cliDir
+dotnet publish (Join-Path $root 'src/Fufucode.Cli/Fufucode.Cli.csproj') -c Release -r $RuntimeIdentifier --artifacts-path $ArtifactsPath --self-contained false "-p:Version=$AppVersion" -o $cliDir
 if ($LASTEXITCODE -ne 0) { throw "Fufucode.Cli publish failed." }
 
 if (-not $FrameworkDependent) {
@@ -62,13 +65,13 @@ if (-not $FrameworkDependent) {
 }
 
 Write-Host "Publishing Fufucode.App $RuntimeIdentifier (shared-runtime, decoupled from CLI)..."
-dotnet publish (Join-Path $root 'src/Fufucode.App/Fufucode.App.csproj') -c Release -r $RuntimeIdentifier --self-contained false "-p:Version=$AppVersion" -o $appDir
+dotnet publish (Join-Path $root 'src/Fufucode.App/Fufucode.App.csproj') -c Release -r $RuntimeIdentifier --artifacts-path $ArtifactsPath --self-contained false "-p:Version=$AppVersion" -o $appDir
 if ($LASTEXITCODE -ne 0) { throw 'Fufucode.App publish failed.' }
 
 # 默认随包分发的对话增强插件（ext/chat.interactive-ui）与性能监控插件（ext/performance.monitor）
 # 统一经 stage-plugins.ps1 从 plugins-catalog.psd1 编译与裁剪。
-& (Join-Path $PSScriptRoot 'stage-plugins.ps1') -AppStageDir $appDir -BundledOnly `
-    -Configuration Release -RuntimeIdentifier $RuntimeIdentifier -AppVersion $AppVersion -DisableSourceLink:$false
+& (Join-Path $PSScriptRoot 'stage-plugins.ps1') -AppStageDir $packageRoot -BundledOnly `
+    -Configuration Release -RuntimeIdentifier $RuntimeIdentifier -ArtifactsPath $ArtifactsPath -AppVersion $AppVersion -DisableSourceLink:$false
 if ($LASTEXITCODE -ne 0) { throw 'Bundled plugin staging failed.' }
 
 # 平台守卫：非 Windows 的 Avalonia 平台后端按 RID 手工移除，Windows 包不带 X11 / Linux / macOS 后端。
@@ -138,11 +141,19 @@ try {
     if (Test-Path -LiteralPath $cliProbeData) { Remove-Item -LiteralPath $cliProbeData -Recurse -Force -ErrorAction SilentlyContinue }
 }
 
-# 非 Windows 包：同一份 tar.gz 带 CLI（含共享运行时）、App、FUI、sh 入口与用户级安装脚本。
-# Windows 的 FUI 由 fucode/publish-local.ps1 / deploy-install.ps1 独立安装。
+# 两个平台都带 FUI；Windows 的入口只读 current.txt，独立版本目录内没有第二份运行时。
+$fuiRoot = Join-Path $packageRoot 'fui'
+$fuiPayload = if ($isWindowsTarget) { Join-Path $fuiRoot "versions/$AppVersion" } else { $fuiRoot }
+& (Join-Path $PSScriptRoot 'publish-fui.ps1') -RuntimeIdentifier $RuntimeIdentifier -Configuration Release `
+    -OutputDirectory $fuiPayload -ArtifactsPath $ArtifactsPath -AppVersion $AppVersion -SharedRuntime
+if ($LASTEXITCODE -ne 0) { throw 'FUI publish failed.' }
+if ($isWindowsTarget) {
+    Move-Item -LiteralPath (Join-Path $fuiPayload 'fui.exe') -Destination (Join-Path $fuiRoot 'fui.exe')
+    Set-Content -LiteralPath (Join-Path $fuiRoot 'current.txt') -Value "versions/$AppVersion/fui.dll" -Encoding Ascii
+}
+
+# 非 Windows 包额外携带 sh 入口与用户级安装脚本。
 if (-not $isWindowsTarget) {
-    & (Join-Path $PSScriptRoot 'publish-fui.ps1') -RuntimeIdentifier $RuntimeIdentifier -Configuration Release `
-        -OutputDirectory (Join-Path $packageRoot 'fui') -AppVersion $AppVersion -SharedRuntime
     $linux = Join-Path $PSScriptRoot 'linux'
     $binDir = Join-Path $packageRoot 'bin'
     $shareDir = Join-Path $packageRoot 'share'
@@ -208,7 +219,7 @@ foreach ($name in $forbidden) {
 
 # 验证：默认核心 App 包中严禁静态包含未安装插件的实现程序集（真实物理剥离）。
 # performance.monitor 与 chat.interactive-ui 是唯一两个默认随包插件，不在此列：
-# 它们在 app/ext 下作为独立载荷存在，不是 App 的静态依赖。
+# 它们在顶层 ext 下作为独立载荷存在，不是 App 的静态依赖。
 $forbiddenPluginDlls = @(
     # 后端插件：宿主不再静态依赖，插件载荷由 ext 下发。
     'Fufucode.Plugins.Pi.dll',
@@ -238,8 +249,7 @@ foreach ($dll in $forbiddenPluginDlls) {
     }
 }
 # 默认插件必须有真实载荷，否则"默认安装"是假的。
-foreach ($required in @('app/ext/chat.interactive-ui/manifest.json',
-        'app/ext/performance.monitor/manifest.json')) {
+foreach ($required in @('ext/chat.interactive-ui/manifest.json', 'ext/performance.monitor/manifest.json')) {
     if (-not (Test-Path -LiteralPath (Join-Path $packageRoot $required))) {
         throw "Package is missing the bundled plugin payload '$required'."
     }
@@ -308,6 +318,7 @@ Layout:
   cli/              lowest layer: Fufucode.Cli$(if (-not $FrameworkDependent) { ' + shared .NET 10 runtime (cli/dotnet)' } else { ' (framework-dependent)' })
   app/              desktop GUI (Fufucode.App, decoupled from CLI, shares cli/dotnet)
   fui/              terminal UI (fui, shares cli/dotnet)
+  ext/              bundled plugin payloads shared by the hosts
   bin/              sh entries used by the links in ~/.local/bin
   share/            desktop icon
   integrity-native.sha256.json   SHA256 manifest of every shipped file
@@ -333,12 +344,14 @@ Run:
 
 Layout:
   cli/              lowest layer: Fufucode.Cli + fufucode.exe$(if (-not $FrameworkDependent) { ' + shared .NET 10 runtime (cli/dotnet)' } else { ' (framework-dependent slim)' })
-  app/              desktop GUI (Avalonia 12.1.3, decoupled from CLI, shares cli/dotnet)
+  app/              desktop GUI (shares cli/dotnet)
+  fui/fui.exe       full-screen terminal UI; run fui in a new terminal after installing
+  ext/              bundled plugin payloads shared by the hosts
   integrity-native.sha256.json   SHA256 manifest of every shipped file
 
-This package ships ONLY the native core (CLI + App). It contains no Node
-runtime, no Pi runtime and no bundled extensions, so the default FUMO native
-backend (pure C#) starts and runs with zero Node/Python/external-agent processes.
+FUMO runs in-process. No Node.js, Python or external agent is needed for the default backend.
+Install Git for workspace checkpoints. Configure a model endpoint before your first prompt.
+Commands run with your account's permissions by default. The local event log can contain secrets.
 
 Pi, OMP, DSH and Codex are optional backend plugins: install them from the marketplace,
 which provisions each plugin's own runtime (Node, Pi bundle, OMP/Codex binary). FUMO
@@ -357,6 +370,16 @@ Installer validation evidence is maintained separately in docs/records/.
 # --- Build marker: local channel discovery; release builds write the github channel ---
 $buildChannel = if ($env:FUFUCODE_BUILD_CHANNEL) { $env:FUFUCODE_BUILD_CHANNEL } else { 'local' }
 $githubRepo = $env:FUFUCODE_GITHUB_REPOSITORY
+if ($buildChannel -eq 'github') {
+    if ([string]::IsNullOrWhiteSpace($githubRepo)) { throw 'GitHub 包必须指定仓库坐标。' }
+    if (Test-Path -LiteralPath (Join-Path $appDir 'AvaloniaUI.Licensing.dll')) { throw '公开包包含仅供本机使用的许可组件。' }
+    foreach ($config in Get-ChildItem -LiteralPath $packageRoot -Recurse -File -Filter '*.runtimeconfig.json') {
+        $props = (Get-Content -Raw -LiteralPath $config.FullName | ConvertFrom-Json).runtimeOptions.configProperties
+        if ($props -and @($props.PSObject.Properties.Name -match '(?i)licen[cs]e').Count) {
+            throw "公开包包含许可配置：$($config.Name)；拒绝归档。"
+        }
+    }
+}
 $buildCommit = $null
 try { $buildCommit = (& git -C $root rev-parse --short=12 HEAD 2>$null); if ($LASTEXITCODE -ne 0) { $buildCommit = $null } } catch { }
 $buildInfo = [ordered]@{
@@ -368,7 +391,14 @@ if ($buildCommit) { $buildInfo.commit = $buildCommit.Trim() }
 if (-not [string]::IsNullOrWhiteSpace($githubRepo)) { $buildInfo.githubRepository = $githubRepo }
 $buildInfo | ConvertTo-Json -Depth 3 | Set-Content -Path (Join-Path $appDir 'build-info.json') -Encoding Utf8
 if (Test-Path -LiteralPath $cliDir) { $buildInfo | ConvertTo-Json -Depth 3 | Set-Content -Path (Join-Path $cliDir 'build-info.json') -Encoding Utf8 }
+$buildInfo | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $fuiPayload 'build-info.json') -Encoding Utf8
 Write-Host "Build marker: channel=$buildChannel version=$AppVersion"
+
+Copy-Item -LiteralPath (Join-Path $root 'LICENSE'), (Join-Path $root 'THIRD-PARTY-NOTICES.md') -Destination $packageRoot
+$noticeRoot = Join-Path $packageRoot 'licenses'
+$assetFiles = @('Fufucode.App','Fufucode.Cli','Fufucode.Fui') | ForEach-Object { Join-Path $ArtifactsPath "obj/$_/project.assets.json" }
+& (Join-Path $PSScriptRoot 'collect-notices.ps1') -Destination $noticeRoot -AssetsFiles $assetFiles -RuntimeIdentifier $RuntimeIdentifier
+Copy-Item -LiteralPath (Join-Path $root 'assets/licenses/FUMO-RUNTIMES.txt') -Destination $noticeRoot
 
 # --- 4. 发布文件完整性清单 ---
 & (Join-Path $PSScriptRoot 'integrity.ps1') -Mode Write -PackageRoot $packageRoot -ManifestName 'integrity-native.sha256.json'
@@ -412,23 +442,23 @@ $sharedDistPool = Join-Path $distRoot '.shared-packages'
 New-Item -ItemType Directory -Force $sharedDistPool | Out-Null
 
 & (Join-Path $PSScriptRoot 'stage-plugins.ps1') -DistRoot $distRoot -DistOnly `
-    -Configuration Release -RuntimeIdentifier $RuntimeIdentifier -AppVersion $AppVersion `
+    -Configuration Release -RuntimeIdentifier $RuntimeIdentifier -ArtifactsPath $ArtifactsPath -AppVersion $AppVersion `
     -NoRestore -CreateZips -DisableSourceLink:$false
 if ($LASTEXITCODE -ne 0) { throw 'Plugin dist staging failed.' }
 
 # --- 8. 生成官方主程序更新清单（仅默认自包含渠道） ---
 $setupPath = Join-Path $root "out/$OutName.exe"
-if (-not $FrameworkDependent -and (Test-Path -LiteralPath $setupPath)) {
+if ($isWindowsTarget -and -not $FrameworkDependent -and (Test-Path -LiteralPath $setupPath)) {
     $setupBytes = (Get-Item $setupPath).Length
     $setupSha256 = (Get-FileHash -Path $setupPath -Algorithm SHA256).Hash
     $updateManifest = [ordered]@{
         version = $AppVersion
         releaseDate = (Get-Date).ToUniversalTime().ToString("o")
-        releaseNotes = "Fufucode 原生生产包更新 (v$AppVersion)：FUMO 为默认内核（纯 C# 实现），Pi/OMP/DSH/Codex 为可选后端插件；包含物理插件市场、共享依赖池管理与完整自测链路。"
+        releaseNotes = "Fufucode v$AppVersion。升级前请备份数据目录；2.x 不读取旧 FUMO 会话快照。变更与平台限制详见此版本的 GitHub Release。"
         packageUrl = "$OutName.exe"
         sha256 = $setupSha256
         packageSizeBytes = $setupBytes
-        minCompatibleVersion = "1.0.0"
+        minCompatibleVersion = if ([version]($AppVersion.Split('-')[0]) -ge [version]'2.0.0') { '2.0.0' } else { '1.0.0' }
         signaturePolicy = "Unsigned"
     }
     $feedJson = ConvertTo-Json $updateManifest -Depth 5
