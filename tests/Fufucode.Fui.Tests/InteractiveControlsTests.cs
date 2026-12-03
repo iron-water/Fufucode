@@ -15,6 +15,7 @@ internal static class InteractiveControlsTests
         await DetachMultiSelectCheckboxDialogAsync();
         await ThinkingSliderAndChipsSyncDialogAsync();
         DraggableTranscriptScrollbarPickerScrollbarAndComposerResize();
+        InlineImageAndTextPreservesScrollbarThumbAndTrack();
     }
 
     private static void ConfigResetConfirmationDialog()
@@ -371,6 +372,136 @@ internal static class InteractiveControlsTests
             Require(ui.View().Overlay!.Selected > 20, "clicking bottom of picker scrollbar scrubs selection to end of list");
         }
         finally { root.Delete(true); }
+    }
+
+    private static void InlineImageAndTextPreservesScrollbarThumbAndTrack()
+    {
+        const string svg = "<svg xmlns='http://www.w3.org/2000/svg' width='480' height='160'>" +
+            "<defs><linearGradient id='g' x1='0' y1='0' x2='0' y2='1'>" +
+            "<stop offset='0%' stop-color='#2b6cf6'/><stop offset='100%' stop-color='#06b6d4'/>" +
+            "</linearGradient></defs>" +
+            "<rect width='480' height='160' rx='12' fill='url(#g)'/>" +
+            "<text x='24' y='92' fill='#ffffff' font-size='28'>Render Test</text></svg>";
+        var dataUri = "data:image/svg+xml;base64," + Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(svg));
+
+        var lines = new List<TuiLine>();
+        for (var i = 1; i <= 18; i++)
+            lines.Add(new("assistant", $"前置上下文第 {i} 段：确保视口存在可滚动内容。"));
+        lines.Add(new("assistant", $"行内图片与文字混排：这是文字 ![Render Test]({dataUri}) 后续文字。"));
+        lines.Add(new("assistant", $"> 引用图文混排 ![Render Test]({dataUri}) 后续引用文字。"));
+        lines.Add(new("assistant", @"行内公式混排：前文 $\frac{x^2+1}{y^2+1}$ 后文。"));
+        for (var i = 1; i <= 12; i++)
+            lines.Add(new("assistant", $"末尾上下文第 {i} 段：把图片顶入中部并撑满滚动条高度。"));
+
+        var rightSide = new FuiSidePanelView("info", false, false, 0.28, 0,
+            [new("info", "ⓘ", "信息", "信")],
+            [new("会话侧栏测试行", Ink.Plain)], "提示",
+            FuiSidePanelSide.Right, TimelineExpanded: true);
+
+        var cell = new ImageCells(10, 20, 0xE5E9F0, 0x1E222A);
+        var layout = new TerminalLayout();
+        var theme = TuiTheme.Resolve("dark", colorTerm: "truecolor");
+        var baseView = new TuiView("C:/demo", "S-img-sb", "m", "就绪", lines, "", 0, 0, null,
+            RightPanel: rightSide);
+
+        var initial = layout.Arrange(baseView, 110, 26, cell);
+        Require(initial.MaxScroll > 4, $"expected overflowing transcript with images (maxScroll={initial.MaxScroll})");
+
+        TerminalFrame? targetFrame = null;
+        TerminalFrame? prevFrame = null;
+        for (var sc = 1; sc <= initial.MaxScroll; sc++)
+        {
+            var probe = layout.Arrange(baseView with { Scroll = sc }, 110, 26, cell);
+            if (probe.Scrollbar is not { } sb) continue;
+            var hasThumbOnImg = false;
+            var hasTrackOnImg = false;
+            for (var r = sb.TopRow; r <= sb.BottomRow && r < probe.Rows.Length; r++)
+            {
+                if (probe.Rows[r].Images is not { Count: > 0 }) continue;
+                if (r >= sb.ThumbStart && r <= sb.ThumbEnd) hasThumbOnImg = true;
+                else hasTrackOnImg = true;
+            }
+            if (hasThumbOnImg && hasTrackOnImg)
+            {
+                targetFrame = probe;
+                prevFrame = layout.Arrange(baseView with { Scroll = sc - 1 }, 110, 26, cell);
+                break;
+            }
+        }
+        Require(targetFrame is not null && prevFrame is not null,
+            "found scroll position where scrollbar thumb and track share rows with inline images");
+
+        var sbFinal = targetFrame!.Scrollbar!;
+        var col1 = sbFinal.Column + 1;
+        var sixelDims = new System.Text.RegularExpressions.Regex(@"""1;1;(\d+);(\d+)");
+
+        static void AssertScrollbarAfterImages(string diff, TerminalFrame? oldFrame, TerminalFrame frame,
+            TranscriptScrollbarSnapshot sb, int col1, string phase)
+        {
+            var imgRowCount = 0;
+            for (var r = sb.TopRow; r <= sb.BottomRow && r < frame.Rows.Length; r++)
+            {
+                var row = frame.Rows[r];
+                if (row.Images is not { Count: > 0 }) continue;
+                var nowThumb = r >= sb.ThumbStart && r <= sb.ThumbEnd;
+                var oldSb = oldFrame?.Scrollbar;
+                var rowRepainted = oldFrame is null || r >= oldFrame.Rows.Length || row != oldFrame.Rows[r];
+                var thumbChanged = oldSb is null || oldSb.Column != sb.Column || oldSb.TopRow != sb.TopRow ||
+                    oldSb.BottomRow != sb.BottomRow || oldSb.Dragging != sb.Dragging ||
+                    (r >= oldSb.ThumbStart && r <= oldSb.ThumbEnd) != nowThumb;
+                if (!rowRepainted && !thumbChanged) continue;
+                imgRowCount++;
+
+                var glyph = nowThumb ? "┃" : "│";
+                var cursorJump = $"\x1b[{r + 1};{col1}H";
+                var jumpIdx = diff.LastIndexOf(cursorJump, StringComparison.Ordinal);
+                Require(jumpIdx >= 0, $"{phase}: image row {r} missing scrollbar cursor jump {cursorJump}");
+                var afterJump = diff.Substring(jumpIdx + cursorJump.Length, Math.Min(48, diff.Length - jumpIdx - cursorJump.Length));
+                Require(afterJump.Contains(glyph, StringComparison.Ordinal),
+                    $"{phase}: image row {r} missing scrollbar glyph '{glyph}' after cursor jump");
+
+                // Every SIXEL on row r must appear BEFORE the scrollbar cell paint so the glyph is never erased by SIXEL.
+                foreach (var img in row.Images!)
+                {
+                    var sixelIdx = diff.IndexOf(img.Sixel, StringComparison.Ordinal);
+                    Require(sixelIdx < 0 || jumpIdx >= sixelIdx + img.Sixel.Length,
+                        $"{phase}: scrollbar cell on row {r} must be painted after SIXEL strips");
+                }
+            }
+            Require(imgRowCount >= 2, $"{phase}: verified at least 2 SIXEL image rows overlapped with scrollbar");
+        }
+
+        var fullDiff = TerminalSurface.Diff(null, targetFrame, theme);
+        var scrollDiff = TerminalSurface.Diff(prevFrame, targetFrame, theme);
+        AssertScrollbarAfterImages(fullDiff, null, targetFrame, sbFinal, col1, "full paint");
+        AssertScrollbarAfterImages(scrollDiff, prevFrame, targetFrame, sbFinal, col1, "scroll diff");
+
+        // Verify no image on any row intrudes into Scrollbar.Column or the right sidebar divider.
+        for (var r = 0; r < targetFrame.Rows.Length; r++)
+        {
+            var row = targetFrame.Rows[r];
+            if (row.Images is not { Count: > 0 }) continue;
+            foreach (var strip in row.Images)
+            {
+                var m = sixelDims.Match(strip.Sixel);
+                Require(m.Success, "image strip contains SIXEL raster header");
+                var pxW = int.Parse(m.Groups[1].Value);
+                var imgCols = (pxW + cell.Width - 1) / cell.Width;
+                var endCol = row.ImageIndent + strip.Column + imgCols;
+                Require(endCol <= sbFinal.Column,
+                    $"image row {r} width {endCol} must stay strictly left of scrollbar column {sbFinal.Column}");
+            }
+        }
+
+        // Verify blockquote inline-image rows preserve both assistant outer rail and quote inner rail.
+        var fresh = new TerminalLayout().Arrange(
+            new TuiView("C:/demo", "S-q", "m", "就绪",
+                [new("assistant", $"> 引用图文混排 ![Render Test]({dataUri}) 后续引用文字。")],
+                "", 0, 0, null), 100, 26, cell);
+        var quoteImgRows = fresh.Rows.Where(r => r.Images is { Count: > 0 }).ToArray();
+        Require(quoteImgRows.Length >= 2, "blockquote inline image produces multiple SIXEL rows");
+        Require(quoteImgRows.All(r => r.Text.StartsWith("│ │ ", StringComparison.Ordinal) && r.ImageIndent >= 4),
+            "blockquote inline-image rows preserve outer assistant rail + inner quote rail");
     }
 
     private static void Click(TuiController ui, TerminalFrame frame, int chatCol, int row)

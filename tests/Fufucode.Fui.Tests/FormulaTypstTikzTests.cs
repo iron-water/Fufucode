@@ -17,6 +17,7 @@ internal static class FormulaTypstTikzTests
         TestExternalTexGraceful();
         TestLiveTypstDocumentAndMath();
         TestCompactFormulaSizingAndModifiers();
+        TestUltraSharpSsaaAndLinearSixel();
     }
 
     private static void TestHdColorAndBrightness()
@@ -474,6 +475,50 @@ internal static class FormulaTypstTikzTests
             Check(okYn && okYs && ysw < ynw && ysh <= ynh,
                 $"Typst math scales smoothly at 0.6x ({ynw}x{ynh} -> {ysw}x{ysh})");
         }
+    }
+
+    private static void TestUltraSharpSsaaAndLinearSixel()
+    {
+        // 1. Adaptive 4x/3x/2x SSAA factor selection
+        Check(FormulaRaster.GetSsaaFactor(240, 48) == 4 &&
+              FormulaRaster.GetSsaaFactor(1000, 600) == 3 &&
+              FormulaRaster.GetSsaaFactor(1600, 1000) == 2,
+            "FormulaRaster.GetSsaaFactor selects 4x for normal/compact formulas and steps down safely for huge canvases");
+
+        // 2. Non-clipping coverage curve preserves upper-edge anti-aliasing gradation (128..255)
+        var probe = new byte[] { 200, 200, 200, 128, 200, 200, 200, 200, 200, 200, 200, 230, 200, 200, 200, 255 };
+        FormulaRaster.ApplyAlphaCoverageLift(probe, 1.15f);
+        byte a128 = probe[3], a200 = probe[7], a230 = probe[11], a255 = probe[15];
+        Check(a128 > 180 && a128 < a200 && a200 < a230 && a230 < a255 && a255 == 255,
+            $"non-clipping coverage curve keeps smooth monotonic gradation ({a128} < {a200} < {a230} < {a255})");
+
+        // 3. Linear-light blending yields physically accurate brighter mid-alpha vs naive sRGB lerp (~131)
+        var blended = SixelImage.BlendChannelLinear(244, 18, 128);
+        Check(blended > 165, $"SixelImage.BlendChannelLinear preserves linear luminance on stroke edges (got {blended})");
+
+        // 4. Multi-color semantic formula (> 6 colors) + per-strip crisp SIXEL encoding without dithering
+        var semComplex = FormulaRaster.Create(
+            @"\sum_{k=1}^{n} \int_0^\infty \frac{\sin(\alpha_k x) + \cos(\beta_k y)}{e^{x^2 + y^2} + 42}\,dx",
+            display: true, 90, DarkCell, new FormulaRenderOptions(ColorMode: "semantic", IsDark: true));
+        Check(semComplex is not null && semComplex.Strips.Count >= 1 &&
+              ExtractSixelPaletteRgb(semComplex.Strips).Count >= 10,
+            "semantic multi-color formula renders cleanly at 4x SSAA via dither-free per-strip SIXEL");
+
+        // Verify per-strip crisp mode handles > 254 unique colors without throwing or corrupting strips
+        const int gradW = 300, gradH = 20;
+        var gradRgba = new byte[gradW * gradH * 4];
+        for (var y = 0; y < gradH; y++)
+            for (var x = 0; x < gradW; x++)
+            {
+                var idx = (y * gradW + x) * 4;
+                gradRgba[idx] = (byte)(x * 255 / gradW);
+                gradRgba[idx + 1] = (byte)(y * 255 / gradH);
+                gradRgba[idx + 2] = (byte)(((x + y) * 255) / (gradW + gradH));
+                gradRgba[idx + 3] = 255;
+            }
+        var crispGrad = SixelImage.EncodeColorStrips(gradRgba, gradW, gradH, DarkCell, alphaCutoff: 8, allowDither: false);
+        Check(crispGrad.Length == 1 && crispGrad[0].StartsWith("\x1bP0;1;0q\"1;1;300;20", StringComparison.Ordinal),
+            "per-strip dither-free SIXEL handles > 254 gradient colors cleanly");
     }
 
     private static bool TryGetSixelPixels(IReadOnlyList<string> strips, out int maxWidth, out int totalHeight)

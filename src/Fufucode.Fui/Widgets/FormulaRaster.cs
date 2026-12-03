@@ -31,10 +31,11 @@ internal sealed record FormulaRenderOptions(
     internal static readonly FormulaRenderOptions Default = new();
 }
 
-// High-definition 2x SSAA full-color formula & mixed-LaTeX rasterizer.
+// High-definition 4x SSAA full-color formula & mixed-LaTeX rasterizer.
 // Combines CSharpMath (math + TextPainter), LatexPreprocessor (xcolor, semantic color, AMS, mhchem),
 // a recursive Skia composite layer (\boxed, \cancel, \xrightarrow, \overbrace/\underbrace, \overset/\underset,
-// \fcolorbox, array rules), gamma-aware alpha coverage lift, full-color SIXEL and TrueColor half-block fallback.
+// \fcolorbox, array rules), linear-light area-integrated downsampling with clamped micro-sharpening,
+// non-clipping coverage curve, dither-free per-strip SIXEL and linear TrueColor half-block fallback.
 internal sealed class FormulaRaster
 {
     internal const int MaxSourceLength = 4096;
@@ -45,7 +46,12 @@ internal sealed class FormulaRaster
     internal const int DefaultLightForeground = 0x0F172A;
     internal const int DefaultDarkBackground = 0x12151C;
     internal const int DefaultLightBackground = 0xF8FAFC;
-    private const int SsaaFactor = 2;
+
+    internal static int GetSsaaFactor(int targetWidth, int targetHeight)
+    {
+        var area = (long)targetWidth * targetHeight;
+        return area <= 360_000 ? 4 : area <= 800_000 ? 3 : 2;
+    }
 
     private readonly string[] _strips;
     private readonly int _columns;
@@ -218,12 +224,13 @@ internal sealed class FormulaRaster
             }
             var targetW = Math.Clamp((int)MathF.Ceiling(bounds.Width * scale) + margin * 2, 1, MaxWidthPx);
             var targetH = Math.Clamp((int)MathF.Ceiling(bounds.Height * scale) + margin * 2, 1, MaxHeightPx);
+            var ssaaFactor = GetSsaaFactor(targetW, targetH);
 
-            using var ssaa = new SKBitmap(new SKImageInfo(targetW * SsaaFactor, targetH * SsaaFactor, SKColorType.Rgba8888, SKAlphaType.Premul));
+            using var ssaa = new SKBitmap(new SKImageInfo(targetW * ssaaFactor, targetH * ssaaFactor, SKColorType.Rgba8888, SKAlphaType.Premul));
             using (var canvas = new SKCanvas(ssaa))
             {
                 canvas.Clear(SKColors.Transparent);
-                canvas.Scale(SsaaFactor);
+                canvas.Scale(ssaaFactor);
                 canvas.Translate(margin, margin);
                 canvas.Scale(scale);
                 painter.Draw(canvas, new PointF(-bounds.Left, -bounds.Top), textCanvasW);
@@ -326,16 +333,21 @@ internal sealed class FormulaRaster
     internal static void ApplyAlphaCoverageLift(byte[] rgba, float brightness)
     {
         var gain = Math.Clamp(brightness, 0.5f, 2.0f);
-        var rgbBoost = gain > 1.0f ? 1.0f + (gain - 1.0f) * 0.25f : 1.0f;
+        var k = Math.Clamp(2.20f * gain, 0.70f, 4.50f);
+        var rgbBoost = gain >= 1.0f ? 1.0f + (gain - 1.0f) * 0.25f : 0.75f + 0.25f * gain;
+        var adjustRgb = MathF.Abs(rgbBoost - 1.0f) > 0.001f;
         for (var i = 0; i < rgba.Length; i += 4)
         {
             var a = rgba[i + 3];
             if (a == 0) continue;
-            var norm = a / 255f;
-            // Gamma-aware alpha coverage lift (0.62 exponent) eliminates washed-out thin strokes in SIXEL.
-            var lifted = MathF.Pow(norm, 0.62f) * gain;
-            rgba[i + 3] = (byte)Math.Clamp((int)MathF.Round(lifted * 255f), 0, 255);
-            if (rgbBoost > 1.001f)
+            if (a < 255)
+            {
+                var norm = a / 255f;
+                // Smooth monotonic rational coverage curve preserves 1..255 gradation with zero highlight clipping.
+                var lifted = (k * norm) / (1f + (k - 1f) * norm);
+                rgba[i + 3] = (byte)Math.Clamp((int)MathF.Round(lifted * 255f), 0, 255);
+            }
+            if (adjustRgb)
             {
                 rgba[i] = (byte)Math.Clamp((int)MathF.Round(rgba[i] * rgbBoost), 0, 255);
                 rgba[i + 1] = (byte)Math.Clamp((int)MathF.Round(rgba[i + 1] * rgbBoost), 0, 255);
@@ -353,17 +365,30 @@ internal sealed class FormulaRaster
         SKBitmap? downsampled = null;
         try
         {
-            SKBitmap source = ssaaBitmap;
+            byte[]? rgba = null;
             if (ssaaBitmap.Width != targetWidth || ssaaBitmap.Height != targetHeight)
             {
-                downsampled = ssaaBitmap.Resize(
-                    new SKImageInfo(targetWidth, targetHeight, SKColorType.Rgba8888, SKAlphaType.Premul),
-                    SKFilterQuality.High);
-                if (downsampled is null) return null;
-                source = downsampled;
+                var factor = ssaaBitmap.Width / targetWidth;
+                if (factor >= 2 &&
+                    ssaaBitmap.Width == targetWidth * factor &&
+                    ssaaBitmap.Height == targetHeight * factor)
+                {
+                    rgba = DownsampleSsaaCrisp(ssaaBitmap, targetWidth, targetHeight, factor);
+                }
+                if (rgba is null)
+                {
+                    downsampled = ssaaBitmap.Resize(
+                        new SKImageInfo(targetWidth, targetHeight, SKColorType.Rgba8888, SKAlphaType.Premul),
+                        SKFilterQuality.High);
+                    if (downsampled is null) return null;
+                    rgba = SixelImage.ExtractUnpremulRgba(downsampled);
+                }
+            }
+            else
+            {
+                rgba = SixelImage.ExtractUnpremulRgba(ssaaBitmap);
             }
 
-            var rgba = SixelImage.ExtractUnpremulRgba(source);
             if (rgba is null) return null;
 
             if (applyAlphaLift)
@@ -371,7 +396,7 @@ internal sealed class FormulaRaster
 
             if (cell is { } c)
             {
-                var strips = SixelImage.EncodeColorStrips(rgba, targetWidth, targetHeight, c, alphaCutoff: 12);
+                var strips = SixelImage.EncodeColorStrips(rgba, targetWidth, targetHeight, c, alphaCutoff: 8, allowDither: false);
                 if (strips.Length == 0 || strips.All(string.IsNullOrEmpty)) return null;
                 return new FormulaRaster(strips, Math.Max(1, (targetWidth + c.Width - 1) / c.Width), isHalfBlock: false);
             }
@@ -385,6 +410,100 @@ internal sealed class FormulaRaster
         {
             downsampled?.Dispose();
         }
+    }
+
+    private static unsafe byte[]? DownsampleSsaaCrisp(SKBitmap ssaa, int targetWidth, int targetHeight, int factor)
+    {
+        if (ssaa.ColorType != SKColorType.Rgba8888 || ssaa.AlphaType != SKAlphaType.Premul)
+            return null;
+        var basePtr = (byte*)ssaa.GetPixels();
+        if (basePtr is null) return null;
+        var stride = ssaa.RowBytes;
+        if (stride < ssaa.Width * 4) return null;
+
+        var pixelCount = checked(targetWidth * targetHeight);
+        var alphaBuf = new float[pixelCount];
+        var rgba = new byte[checked(pixelCount * 4)];
+        var invArea = 1f / (factor * factor);
+
+        for (var y = 0; y < targetHeight; y++)
+        {
+            var srcY0 = y * factor;
+            var dstRow = y * targetWidth;
+            for (var x = 0; x < targetWidth; x++)
+            {
+                var srcX0 = x * factor;
+                int sumA = 0;
+                float linR = 0f, linG = 0f, linB = 0f;
+                for (var sy = 0; sy < factor; sy++)
+                {
+                    var rowPtr = basePtr + (srcY0 + sy) * stride + srcX0 * 4;
+                    for (var sx = 0; sx < factor; sx++)
+                    {
+                        var p = rowPtr + sx * 4;
+                        var sa = p[3];
+                        if (sa == 0) continue;
+                        sumA += sa;
+                        int sr, sg, sb;
+                        if (sa == 255)
+                        {
+                            sr = p[0]; sg = p[1]; sb = p[2];
+                        }
+                        else
+                        {
+                            var half = sa >> 1;
+                            sr = Math.Min(255, (p[0] * 255 + half) / sa);
+                            sg = Math.Min(255, (p[1] * 255 + half) / sa);
+                            sb = Math.Min(255, (p[2] * 255 + half) / sa);
+                        }
+                        linR += SixelImage.SrgbToLinear(sr) * sa;
+                        linG += SixelImage.SrgbToLinear(sg) * sa;
+                        linB += SixelImage.SrgbToLinear(sb) * sa;
+                    }
+                }
+
+                var idx = dstRow + x;
+                if (sumA > 0)
+                {
+                    alphaBuf[idx] = sumA * invArea;
+                    var invSumA = 1f / sumA;
+                    var dst = idx * 4;
+                    rgba[dst] = SixelImage.LinearToSrgb(linR * invSumA);
+                    rgba[dst + 1] = SixelImage.LinearToSrgb(linG * invSumA);
+                    rgba[dst + 2] = SixelImage.LinearToSrgb(linB * invSumA);
+                }
+            }
+        }
+
+        // Clamped halo-free 3x3 Laplacian micro-contrast pass tightens thin horizontal/diagonal strokes.
+        const float sharpen = 0.18f;
+        for (var y = 0; y < targetHeight; y++)
+        {
+            var rowBase = y * targetWidth;
+            for (var x = 0; x < targetWidth; x++)
+            {
+                var idx = rowBase + x;
+                var a = alphaBuf[idx];
+                float aOut;
+                if (x > 0 && x < targetWidth - 1 && y > 0 && y < targetHeight - 1 && a > 0f && a < 254.5f)
+                {
+                    var up = alphaBuf[idx - targetWidth];
+                    var down = alphaBuf[idx + targetWidth];
+                    var left = alphaBuf[idx - 1];
+                    var right = alphaBuf[idx + 1];
+                    var nAvg = 0.25f * (up + down + left + right);
+                    var minB = MathF.Min(a, MathF.Min(MathF.Min(up, down), MathF.Min(left, right)));
+                    var maxB = MathF.Max(a, MathF.Max(MathF.Max(up, down), MathF.Max(left, right)));
+                    aOut = Math.Clamp(a + (a - nAvg) * sharpen, minB, maxB);
+                }
+                else
+                {
+                    aOut = a;
+                }
+                rgba[idx * 4 + 3] = (byte)Math.Clamp((int)MathF.Round(aOut), 0, 255);
+            }
+        }
+        return rgba;
     }
 
     internal static FormulaRaster? RasterizeSvg(ReadOnlySpan<byte> svgBytes, int availableColumns, ImageCells? cell,
@@ -420,12 +539,13 @@ internal sealed class FormulaRaster
             const int margin = 3;
             var targetW = Math.Clamp((int)MathF.Ceiling(rect.Width * finalScale) + margin * 2, 2, MaxWidthPx);
             var targetH = Math.Clamp((int)MathF.Ceiling(rect.Height * finalScale) + margin * 2, 2, MaxHeightPx);
+            var ssaaFactor = GetSsaaFactor(targetW, targetH);
 
-            using var ssaa = new SKBitmap(new SKImageInfo(targetW * SsaaFactor, targetH * SsaaFactor, SKColorType.Rgba8888, SKAlphaType.Premul));
+            using var ssaa = new SKBitmap(new SKImageInfo(targetW * ssaaFactor, targetH * ssaaFactor, SKColorType.Rgba8888, SKAlphaType.Premul));
             using (var canvas = new SKCanvas(ssaa))
             {
                 canvas.Clear(SKColors.Transparent);
-                canvas.Scale(SsaaFactor);
+                canvas.Scale(ssaaFactor);
                 canvas.Translate(margin, margin);
                 canvas.Scale(finalScale);
                 canvas.Translate(-rect.Left, -rect.Top);
@@ -483,17 +603,20 @@ internal sealed class FormulaRaster
             if (scale < minScale) return null;
         }
 
+        var snapBaseline = scale >= 0.999f;
+        var baselineY = snapBaseline ? MathF.Round(box.Ascent) : box.Ascent;
         var targetW = Math.Clamp((int)MathF.Ceiling(box.Width * scale) + marginX * 2, 2, MaxWidthPx);
-        var targetH = Math.Clamp((int)MathF.Ceiling(box.Height * scale) + marginY * 2, 2, MaxHeightPx);
+        var targetH = Math.Clamp((int)MathF.Ceiling((baselineY + box.Descent) * (snapBaseline ? 1f : scale)) + marginY * 2, 2, MaxHeightPx);
+        var ssaaFactor = GetSsaaFactor(targetW, targetH);
 
-        using var ssaa = new SKBitmap(new SKImageInfo(targetW * SsaaFactor, targetH * SsaaFactor, SKColorType.Rgba8888, SKAlphaType.Premul));
+        using var ssaa = new SKBitmap(new SKImageInfo(targetW * ssaaFactor, targetH * ssaaFactor, SKColorType.Rgba8888, SKAlphaType.Premul));
         using (var canvas = new SKCanvas(ssaa))
         {
             canvas.Clear(SKColors.Transparent);
-            canvas.Scale(SsaaFactor);
+            canvas.Scale(ssaaFactor);
             canvas.Translate(marginX, marginY);
             canvas.Scale(scale);
-            box.Draw(canvas, 0f, box.Ascent);
+            box.Draw(canvas, 0f, baselineY);
             canvas.Flush();
         }
 

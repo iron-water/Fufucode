@@ -1354,6 +1354,10 @@ internal sealed partial class RichRows
         var blocks = new List<ImageRaster>();
         var copied = 0;
 
+        var rawPrefixCols = Math.Max(SpanListWidth(firstPrefix), SpanListWidth(contPrefix));
+        var mediaPrefixCols = rawPrefixCols > 0 && rawPrefixCols < width - 2 ? rawPrefixCols : 0;
+        var mediaWidth = Math.Max(1, width - mediaPrefixCols);
+
         foreach (var item in refs)
         {
             if (item.Start < copied) continue;
@@ -1366,7 +1370,7 @@ internal sealed partial class RichRows
                 continue;
             }
 
-            var raster = GetEmbeddedMedia(item, width, cell, resolveImage, out var loading, out var pluginNotice);
+            var raster = GetEmbeddedMedia(item, mediaWidth, cell, resolveImage, out var loading, out var pluginNotice);
             if (item.KeepText)
             {
                 textBuilder.Append(line, item.Start, item.Length);
@@ -1413,12 +1417,36 @@ internal sealed partial class RichRows
             }
         }
 
+        var hasPrefixRows = hasProse;
         foreach (var card in audioCards)
-            EmitAudioCard(card, width, hasProse ? null : firstPrefix, hasProse ? null : contPrefix);
+        {
+            var cardFirst = mediaPrefixCols > 0
+                ? (hasPrefixRows ? contPrefix : firstPrefix ?? contPrefix)
+                : (hasProse ? null : firstPrefix);
+            var cardCont = mediaPrefixCols > 0
+                ? (contPrefix ?? firstPrefix)
+                : (hasProse ? null : contPrefix);
+            EmitAudioCard(card, width, cardFirst, cardCont);
+            hasPrefixRows = true;
+        }
         foreach (var (fallback, fbInk) in literalFallbacks)
-            Plain(fallback, fbInk, width);
+        {
+            if (mediaPrefixCols > 0)
+            {
+                EmitWrappedSpans([new StyledSpan(fallback, fbInk)], fbInk, width,
+                    hasPrefixRows ? contPrefix : (firstPrefix ?? contPrefix), contPrefix ?? firstPrefix);
+            }
+            else
+            {
+                Plain(fallback, fbInk, width);
+            }
+            hasPrefixRows = true;
+        }
         foreach (var raster in blocks)
-            AddImageRows(raster);
+        {
+            AddImageRows(raster, hasPrefixRows ? contPrefix : (firstPrefix ?? contPrefix), contPrefix ?? firstPrefix);
+            hasPrefixRows = true;
+        }
     }
 
     private void EmitAudioCard(AudioCardInfo card, int width,
@@ -1434,13 +1462,45 @@ internal sealed partial class RichRows
         EmitWrappedSpans(spans, Ink.Info, width, firstPrefix, contPrefix);
     }
 
-    private void AddImageRows(ImageRaster raster)
+    private void AddImageRows(
+        ImageRaster raster,
+        IReadOnlyList<StyledSpan>? firstRowPrefix = null,
+        IReadOnlyList<StyledSpan>? nextRowPrefix = null)
     {
-        foreach (var strip in raster.Strips)
+        var firstWidth = SpanListWidth(firstRowPrefix);
+        var nextWidth = SpanListWidth(nextRowPrefix);
+        if ((firstWidth == 0 && nextWidth == 0) || Math.Max(firstWidth, nextWidth) >= _width - 2)
         {
-            if (strip.Length == 0) _rows.Add(new("", Ink.Plain));
-            else _rows.Add(new("", Ink.Plain, [new ImageStrip(0, strip)]));
+            foreach (var strip in raster.Strips)
+            {
+                if (strip.Length == 0) _rows.Add(new("", Ink.Plain));
+                else _rows.Add(new("", Ink.Plain, [new ImageStrip(0, strip)]));
+            }
+            return;
         }
+
+        var firstSpanList = firstWidth > 0 ? StyledSpanList.From(firstRowPrefix!) : null;
+        var nextSpanList = nextWidth > 0 ? StyledSpanList.From(nextRowPrefix!) : null;
+        for (var i = 0; i < raster.Strips.Count; i++)
+        {
+            var strip = raster.Strips[i];
+            var spans = i == 0 ? (firstSpanList ?? nextSpanList) : (nextSpanList ?? firstSpanList);
+            var text = spans?.Text ?? "";
+            var indent = i == 0 ? (firstWidth > 0 ? firstWidth : nextWidth) : (nextWidth > 0 ? nextWidth : firstWidth);
+            if (strip.Length == 0)
+                _rows.Add(new(text, Ink.Plain, Spans: spans));
+            else
+                _rows.Add(new(text, Ink.Plain, [new ImageStrip(0, strip)], ImageIndent: indent, Spans: spans));
+        }
+    }
+
+    private static int SpanListWidth(IReadOnlyList<StyledSpan>? spans)
+    {
+        if (spans is not { Count: > 0 }) return 0;
+        var total = 0;
+        for (var i = 0; i < spans.Count; i++)
+            total += TerminalText.Width(spans[i].Text);
+        return total;
     }
 
     private ImageRaster? GetEmbeddedMedia(
@@ -1684,6 +1744,9 @@ internal sealed partial class RichRows
         var code = 0;
         var isTypstSyntax = string.Equals(_mathOptions.MathSyntax, "typst", StringComparison.OrdinalIgnoreCase);
         var monoNoGraphics = cell is null && string.Equals(_mathOptions.ColorMode, "mono", StringComparison.OrdinalIgnoreCase);
+        var rawPrefixCols = Math.Max(SpanListWidth(firstPrefix), SpanListWidth(contPrefix));
+        var mathPrefixCols = rawPrefixCols > 0 && rawPrefixCols < width - 2 ? rawPrefixCols : 0;
+        var mathWidth = Math.Max(1, width - mathPrefixCols);
 
         void AppendProseSlice(int from, int to)
         {
@@ -1737,7 +1800,7 @@ internal sealed partial class RichRows
             var expr = line[offset..end].Trim();
             if (expr.Length == 0) continue;
 
-            if (TryResolveInlineMath(expr, dollar && isTypstSyntax, ink, width, cell, monoNoGraphics,
+            if (TryResolveInlineMath(expr, dollar && isTypstSyntax, ink, mathWidth, cell, monoNoGraphics,
                 out var mathSpans, out var mathImage))
             {
                 AppendProseSlice(literal, i);
@@ -1942,6 +2005,11 @@ internal sealed partial class RichRows
             {
                 var height = rowImages.Max(p => p.Image.Strips.Count);
                 var mid = (height - 1) / 2;
+                var railPrefix = height > 1 ? contPrefix : null;
+                var railWidth = SpanListWidth(railPrefix);
+                if (railWidth >= width - 2) railPrefix = null;
+                var railSpans = railPrefix is { Count: > 0 } && railWidth > 0 ? StyledSpanList.From(railPrefix) : null;
+                var railText = railSpans?.Text ?? "";
                 for (var r = 0; r < height; r++)
                 {
                     var strips = new List<ImageStrip>(rowImages.Count);
@@ -1953,7 +2021,7 @@ internal sealed partial class RichRows
                     }
                     _rows.Add(r == mid
                         ? new(text, ink, strips, Spans: spanList)
-                        : new("", ink, strips));
+                        : new(railText, ink, strips, Spans: railSpans));
                 }
             }
             rowText.Clear();

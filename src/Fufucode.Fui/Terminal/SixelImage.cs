@@ -8,7 +8,48 @@ namespace Fufucode.Fui;
 internal static class SixelImage
 {
     private const int MaxPaletteColors = 240;
+    private const int CrispStripMaxColors = 254;
     private const byte AlphaCutoff = 16;
+
+    private static readonly float[] SrgbToLinearLut = BuildSrgbToLinearLut();
+    private static readonly byte[] LinearToSrgbLut = BuildLinearToSrgbLut();
+
+    private static float[] BuildSrgbToLinearLut()
+    {
+        var lut = new float[256];
+        for (var i = 0; i < 256; i++)
+        {
+            var c = i / 255f;
+            lut[i] = c <= 0.04045f ? c / 12.92f : MathF.Pow((c + 0.055f) / 1.055f, 2.4f);
+        }
+        return lut;
+    }
+
+    private static byte[] BuildLinearToSrgbLut()
+    {
+        var lut = new byte[4097];
+        for (var i = 0; i <= 4096; i++)
+        {
+            var lin = i / 4096f;
+            var srgb = lin <= 0.0031308f ? lin * 12.92f : 1.055f * MathF.Pow(lin, 1f / 2.4f) - 0.055f;
+            lut[i] = (byte)Math.Clamp((int)MathF.Round(srgb * 255f), 0, 255);
+        }
+        return lut;
+    }
+
+    internal static float SrgbToLinear(int channel) => SrgbToLinearLut[Math.Clamp(channel, 0, 255)];
+
+    internal static byte LinearToSrgb(float linear) =>
+        LinearToSrgbLut[Math.Clamp((int)(linear * 4096f + 0.5f), 0, 4096)];
+
+    internal static byte BlendChannelLinear(int fg, int bg, int alpha)
+    {
+        if (alpha >= 255) return (byte)Math.Clamp(fg, 0, 255);
+        if (alpha <= 0) return (byte)Math.Clamp(bg, 0, 255);
+        var a = alpha / 255f;
+        var lin = SrgbToLinearLut[Math.Clamp(fg, 0, 255)] * a + SrgbToLinearLut[Math.Clamp(bg, 0, 255)] * (1f - a);
+        return LinearToSrgb(lin);
+    }
 
     internal static string Encode(SKColor[] pixels, int width, int top, int height, ImageCells cell)
     {
@@ -62,11 +103,15 @@ internal static class SixelImage
     // terminal background to avoid halos on both dark and light themes. One shared palette covers all
     // cell-height strips so adjacent rows never show color seams.
     internal static string[] EncodeColorStrips(ReadOnlySpan<byte> rgba, int width, int height, ImageCells cell) =>
-        EncodeColorStrips(rgba, width, height, cell, AlphaCutoff);
+        EncodeColorStrips(rgba, width, height, cell, AlphaCutoff, allowDither: true);
 
-    internal static string[] EncodeColorStrips(ReadOnlySpan<byte> rgba, int width, int height, ImageCells cell, byte alphaCutoff)
+    internal static string[] EncodeColorStrips(ReadOnlySpan<byte> rgba, int width, int height, ImageCells cell,
+        byte alphaCutoff, bool allowDither = true)
     {
         if (width <= 0 || height <= 0 || cell.Height <= 0 || rgba.Length < width * height * 4) return [];
+        if (!allowDither)
+            return EncodeCrispColorStrips(rgba, width, height, cell, alphaCutoff);
+
         var pixelCount = width * height;
         var bgR = (cell.Background >> 16) & 255;
         var bgG = (cell.Background >> 8) & 255;
@@ -85,14 +130,9 @@ internal static class SixelImage
             if (a < alphaCutoff) continue;
             hasOpaque = true;
             opaque[i] = true;
-            int r = rgba[p], g = rgba[p + 1], b = rgba[p + 2];
-            if (a < 255)
-            {
-                var inv = 255 - a;
-                r = (r * a + bgR * inv + 127) / 255;
-                g = (g * a + bgG * inv + 127) / 255;
-                b = (b * a + bgB * inv + 127) / 255;
-            }
+            int r = BlendChannelLinear(rgba[p], bgR, a);
+            int g = BlendChannelLinear(rgba[p + 1], bgG, a);
+            int b = BlendChannelLinear(rgba[p + 2], bgB, a);
             var packed = (r << 16) | (g << 8) | b;
             rgb[i] = packed;
             if (!exactOverflow && !exact.ContainsKey(packed))
@@ -130,6 +170,97 @@ internal static class SixelImage
             var top = s * cell.Height;
             var stripHeight = Math.Min(cell.Height, height - top);
             strips[s] = EncodeColorStrip(indices, width, top, stripHeight, palette);
+        }
+        return strips;
+    }
+
+    private static string[] EncodeCrispColorStrips(ReadOnlySpan<byte> rgba, int width, int height, ImageCells cell, byte alphaCutoff)
+    {
+        var stripCount = (height + cell.Height - 1) / cell.Height;
+        var strips = new string[stripCount];
+        var bgR = (cell.Background >> 16) & 255;
+        var bgG = (cell.Background >> 8) & 255;
+        var bgB = cell.Background & 255;
+
+        var exact = new Dictionary<int, byte>(CrispStripMaxColors + 1);
+        for (var s = 0; s < stripCount; s++)
+        {
+            var top = s * cell.Height;
+            var stripHeight = Math.Min(cell.Height, height - top);
+            var stripPixels = width * stripHeight;
+            var opaque = new bool[stripPixels];
+            var rgb = new int[stripPixels];
+            exact.Clear();
+            var overflow = false;
+            var hasOpaque = false;
+
+            for (var y = 0; y < stripHeight; y++)
+            {
+                var srcRow = (top + y) * width;
+                var dstRow = y * width;
+                for (var x = 0; x < width; x++)
+                {
+                    var p = (srcRow + x) * 4;
+                    var a = rgba[p + 3];
+                    if (a < alphaCutoff) continue;
+                    hasOpaque = true;
+                    var dst = dstRow + x;
+                    opaque[dst] = true;
+
+                    int r = BlendChannelLinear(rgba[p], bgR, a);
+                    int g = BlendChannelLinear(rgba[p + 1], bgG, a);
+                    int b = BlendChannelLinear(rgba[p + 2], bgB, a);
+
+                    var r100 = (r * 100 + 127) / 255;
+                    var g100 = (g * 100 + 127) / 255;
+                    var b100 = (b * 100 + 127) / 255;
+                    var key100 = (r100 << 16) | (g100 << 8) | b100;
+                    var packed8 = (((r100 * 255 + 50) / 100) << 16) | (((g100 * 255 + 50) / 100) << 8) | ((b100 * 255 + 50) / 100);
+                    rgb[dst] = packed8;
+
+                    if (!overflow && !exact.ContainsKey(key100))
+                    {
+                        if (exact.Count < CrispStripMaxColors) exact[key100] = (byte)(exact.Count + 1);
+                        else overflow = true;
+                    }
+                }
+            }
+
+            if (!hasOpaque)
+            {
+                strips[s] = "";
+                continue;
+            }
+
+            int[] palette;
+            var indices = new byte[stripPixels];
+            if (!overflow)
+            {
+                palette = new int[exact.Count + 1];
+                foreach (var (key100, id) in exact)
+                {
+                    var r8 = (((key100 >> 16) & 255) * 255 + 50) / 100;
+                    var g8 = (((key100 >> 8) & 255) * 255 + 50) / 100;
+                    var b8 = ((key100 & 255) * 255 + 50) / 100;
+                    palette[id] = (r8 << 16) | (g8 << 8) | b8;
+                }
+                for (var i = 0; i < stripPixels; i++)
+                {
+                    if (!opaque[i]) continue;
+                    var c = rgb[i];
+                    var key100 = ((((c >> 16) & 255) * 100 + 127) / 255 << 16)
+                               | ((((c >> 8) & 255) * 100 + 127) / 255 << 8)
+                               | (((c & 255) * 100 + 127) / 255);
+                    indices[i] = exact[key100];
+                }
+            }
+            else
+            {
+                palette = BuildMedianCutPalette(rgb, opaque, CrispStripMaxColors);
+                MapNearestWithoutDither(rgb, opaque, palette, indices);
+            }
+
+            strips[s] = EncodeColorStrip(indices, width, 0, stripHeight, palette);
         }
         return strips;
     }
@@ -194,11 +325,10 @@ internal static class SixelImage
             var a = buf[idx + 3];
             if (a == 255) return (buf[idx], buf[idx + 1], buf[idx + 2]);
             if (a == 0) return ((byte)bgR, (byte)bgG, (byte)bgB);
-            var inv = 255 - a;
             return (
-                (byte)((buf[idx] * a + bgR * inv + 127) / 255),
-                (byte)((buf[idx + 1] * a + bgG * inv + 127) / 255),
-                (byte)((buf[idx + 2] * a + bgB * inv + 127) / 255));
+                BlendChannelLinear(buf[idx], bgR, a),
+                BlendChannelLinear(buf[idx + 1], bgG, a),
+                BlendChannelLinear(buf[idx + 2], bgB, a));
         }
 
         var rowCount = (dstH + 1) / 2;
@@ -282,7 +412,7 @@ internal static class SixelImage
         }
     }
 
-    private static int[] BuildMedianCutPalette(int[] rgb, bool[] opaque)
+    private static int[] BuildMedianCutPalette(int[] rgb, bool[] opaque, int maxColors = MaxPaletteColors)
     {
         const int bins = 32 * 32 * 32;
         var counts = new int[bins];
@@ -315,9 +445,9 @@ internal static class SixelImage
                 count));
         }
         var bucketArray = entries.ToArray();
-        var boxes = new List<ColorBox>(MaxPaletteColors) { CreateBox(bucketArray, 0, bucketArray.Length) };
+        var boxes = new List<ColorBox>(maxColors) { CreateBox(bucketArray, 0, bucketArray.Length) };
 
-        while (boxes.Count < MaxPaletteColors)
+        while (boxes.Count < maxColors)
         {
             var best = -1;
             long bestScore = 0;
@@ -366,19 +496,58 @@ internal static class SixelImage
         return palette;
     }
 
-    private static void MapWithDither(int[] rgb, bool[] opaque, int width, int height, int[] palette, byte[] indices)
+    private static (int[] Pr, int[] Pg, int[] Pb) UnpackPaletteChannels(int[] palette)
     {
-        var paletteCount = palette.Length - 1;
-        var pr = new int[paletteCount + 1];
-        var pg = new int[paletteCount + 1];
-        var pb = new int[paletteCount + 1];
-        for (var i = 1; i <= paletteCount; i++)
+        var n = palette.Length;
+        var pr = new int[n];
+        var pg = new int[n];
+        var pb = new int[n];
+        for (var i = 1; i < n; i++)
         {
             pr[i] = (palette[i] >> 16) & 255;
             pg[i] = (palette[i] >> 8) & 255;
             pb[i] = palette[i] & 255;
         }
+        return (pr, pg, pb);
+    }
 
+    private static byte LookupNearestPalette(int r, int g, int b, int[] pr, int[] pg, int[] pb, byte[] lut)
+    {
+        var key = ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3);
+        var best = lut[key];
+        if (best != 0) return best;
+
+        var bestDist = int.MaxValue;
+        var qr = ((r >> 3) << 3) | 4;
+        var qg = ((g >> 3) << 3) | 4;
+        var qb = ((b >> 3) << 3) | 4;
+        for (var p = 1; p < pr.Length; p++)
+        {
+            var dr = qr - pr[p];
+            var dg = qg - pg[p];
+            var db = qb - pb[p];
+            var dist = dr * dr * 2 + dg * dg * 4 + db * db;
+            if (dist < bestDist) { bestDist = dist; best = (byte)p; }
+        }
+        lut[key] = best;
+        return best;
+    }
+
+    private static void MapNearestWithoutDither(int[] rgb, bool[] opaque, int[] palette, byte[] indices)
+    {
+        var (pr, pg, pb) = UnpackPaletteChannels(palette);
+        var lut = new byte[32768];
+        for (var i = 0; i < rgb.Length; i++)
+        {
+            if (!opaque[i]) continue;
+            var c = rgb[i];
+            indices[i] = LookupNearestPalette((c >> 16) & 255, (c >> 8) & 255, c & 255, pr, pg, pb, lut);
+        }
+    }
+
+    private static void MapWithDither(int[] rgb, bool[] opaque, int width, int height, int[] palette, byte[] indices)
+    {
+        var (pr, pg, pb) = UnpackPaletteChannels(palette);
         var lut = new byte[32768];
         var curR = new int[width + 2];
         var curG = new int[width + 2];
@@ -399,25 +568,7 @@ internal static class SixelImage
                 var r = Math.Clamp(((c >> 16) & 255) + (curR[x + 1] >> 4), 0, 255);
                 var g = Math.Clamp(((c >> 8) & 255) + (curG[x + 1] >> 4), 0, 255);
                 var b = Math.Clamp((c & 255) + (curB[x + 1] >> 4), 0, 255);
-
-                var key = ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3);
-                var best = lut[key];
-                if (best == 0)
-                {
-                    var bestDist = int.MaxValue;
-                    var qr = ((r >> 3) << 3) | 4;
-                    var qg = ((g >> 3) << 3) | 4;
-                    var qb = ((b >> 3) << 3) | 4;
-                    for (var p = 1; p <= paletteCount; p++)
-                    {
-                        var dr = qr - pr[p];
-                        var dg = qg - pg[p];
-                        var db = qb - pb[p];
-                        var dist = dr * dr * 2 + dg * dg * 4 + db * db;
-                        if (dist < bestDist) { bestDist = dist; best = (byte)p; }
-                    }
-                    lut[key] = best;
-                }
+                var best = LookupNearestPalette(r, g, b, pr, pg, pb, lut);
                 indices[i] = best;
 
                 var er = r - pr[best];

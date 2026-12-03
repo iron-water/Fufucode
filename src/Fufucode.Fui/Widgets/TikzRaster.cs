@@ -10,7 +10,6 @@ namespace Fufucode.Fui;
 internal static partial class TikzRaster
 {
     private const float BasePixelsPerCm = 36f;
-    private const int SsaaFactor = 2;
 
     internal static bool IsTikzSource(string source) =>
         !string.IsNullOrWhiteSpace(source) &&
@@ -824,12 +823,13 @@ internal static partial class TikzRaster
 
             var targetW = Math.Clamp((int)MathF.Ceiling(rawW * fitScale), 8, FormulaRaster.MaxWidthPx);
             var targetH = Math.Clamp((int)MathF.Ceiling(rawH * fitScale), 8, FormulaRaster.MaxHeightPx);
+            var ssaaFactor = FormulaRaster.GetSsaaFactor(targetW, targetH);
 
-            using var ssaa = new SKBitmap(new SKImageInfo(targetW * SsaaFactor, targetH * SsaaFactor, SKColorType.Rgba8888, SKAlphaType.Premul));
+            using var ssaa = new SKBitmap(new SKImageInfo(targetW * ssaaFactor, targetH * ssaaFactor, SKColorType.Rgba8888, SKAlphaType.Premul));
             using (var canvas = new SKCanvas(ssaa))
             {
                 canvas.Clear(SKColors.Transparent);
-                canvas.Scale(SsaaFactor);
+                canvas.Scale(ssaaFactor);
                 canvas.Scale(fitScale);
                 canvas.Translate(margin - minX, margin - minY);
 

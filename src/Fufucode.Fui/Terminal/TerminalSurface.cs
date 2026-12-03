@@ -391,7 +391,6 @@ internal sealed class TerminalSurface : IDisposable
             var col1 = nextSb.Column + 1;
             for (var r = nextSb.TopRow; r <= nextSb.BottomRow && r < next.Rows.Length; r++)
             {
-                if (next.Rows[r].Images is { Count: > 0 }) continue;
                 var nowThumb = r >= nextSb.ThumbStart && r <= nextSb.ThumbEnd;
                 var wasThumb = prevSb is not null && r >= prevSb.ThumbStart && r <= prevSb.ThumbEnd;
                 var rowRepainted = !reset && old is not null && r < old.Rows.Length && next.Rows[r] != old.Rows[r];

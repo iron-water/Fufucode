@@ -1815,11 +1815,13 @@ internal sealed class TerminalLayout
             var card = cards && _kind == "error";
             var band = cards && _kind is "user" or "assistant";
             var rail = cards && _kind == "thinking";
+            // Reserve the rightmost column for the transcript overlay scrollbar whenever it can appear (columns >= 24).
+            var safeCols = columns >= 24 ? columns - 1 : columns;
             var compactLabel = CompactLabel(_kind);
-            var showCompactLabel = !card && !rail && TerminalText.Width(compactLabel) + 2 <= columns;
-            var contentWidth = card ? Math.Max(1, columns - 4) :
-                band ? Math.Max(1, columns - 2) :
-                rail ? Math.Max(1, columns - 2) : Math.Max(1, columns - (showCompactLabel ? TerminalText.Width(compactLabel) : 0));
+            var showCompactLabel = !card && !rail && TerminalText.Width(compactLabel) + 2 <= safeCols;
+            var contentWidth = card ? Math.Max(1, safeCols - 4) :
+                band ? Math.Max(1, safeCols - 2) :
+                rail ? Math.Max(1, safeCols - 2) : Math.Max(1, safeCols - (showCompactLabel ? TerminalText.Width(compactLabel) : 0));
 
             if (_kind == "assistant" &&
                 (RichRows.MayContainMath(line.Text) ||
@@ -1906,12 +1908,13 @@ internal sealed class TerminalLayout
         private void AddRows(IReadOnlyList<ScreenRow> rows, bool card, bool band, bool rail,
             bool compactLabel, string label)
         {
+            var safeCols = _columns >= 24 ? _columns - 1 : _columns;
             if (card)
             {
-                _rows.Add(new(CardTop(RoleTitle(_kind), _columns), _roleInk));
+                _rows.Add(new(CardTop(RoleTitle(_kind), safeCols), _roleInk));
                 foreach (var row in rows)
                 {
-                    var inner = Math.Max(1, _columns - 4);
+                    var inner = Math.Max(1, safeCols - 4);
                     var ink = row.Ink == Ink.Plain ? _roleInk : row.Ink;
                     _rows.Add(row with
                     {
@@ -1921,7 +1924,7 @@ internal sealed class TerminalLayout
                         Spans = FrameSpans(row, "│ ", " │", inner, ink)
                     });
                 }
-                _rows.Add(new(CardBottom(_columns), _roleInk));
+                _rows.Add(new(CardBottom(safeCols), _roleInk));
                 return;
             }
             if (band)
@@ -1932,12 +1935,12 @@ internal sealed class TerminalLayout
                     if (_showRoleHeader)
                     {
                         var bandLabel = _live ? "◆ FUMO · 生成中" : "◆ FUMO";
-                        _rows.Add(new(TerminalText.Clip(bandLabel, _columns), _roleInk));
+                        _rows.Add(new(TerminalText.Clip(bandLabel, safeCols), _roleInk));
                     }
                 }
                 else if (rows.Count == 0)
                 {
-                    _rows.Add(new(TerminalText.Clip(bandPrefix, _columns), _roleInk));
+                    _rows.Add(new(TerminalText.Clip(bandPrefix, safeCols), _roleInk));
                     return;
                 }
                 foreach (var row in rows)

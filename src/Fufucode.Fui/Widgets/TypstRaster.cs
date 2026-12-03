@@ -18,7 +18,6 @@ internal static class TypstRaster
     private const int MaxSvgCacheEntries = 128;
     private const int MaxRasterCacheEntries = 96;
     private const int MaxStitchedPages = 4;
-    private const int SsaaFactor = 2;
 
     private static readonly object CacheGate = new();
     private static readonly Dictionary<string, byte[][]?> SvgCache = new(StringComparer.Ordinal);
@@ -361,12 +360,13 @@ internal static class TypstRaster
             const int margin = 3;
             var targetW = Math.Clamp((int)MathF.Ceiling(maxPicW * scale) + margin * 2, 2, FormulaRaster.MaxWidthPx);
             var targetH = Math.Clamp((int)MathF.Ceiling(totalPicH * scale) + margin * 2, 2, FormulaRaster.MaxHeightPx);
+            var ssaaFactor = FormulaRaster.GetSsaaFactor(targetW, targetH);
 
-            using var ssaa = new SKBitmap(new SKImageInfo(targetW * SsaaFactor, targetH * SsaaFactor, SKColorType.Rgba8888, SKAlphaType.Premul));
+            using var ssaa = new SKBitmap(new SKImageInfo(targetW * ssaaFactor, targetH * ssaaFactor, SKColorType.Rgba8888, SKAlphaType.Premul));
             using (var canvas = new SKCanvas(ssaa))
             {
                 canvas.Clear(SKColors.Transparent);
-                canvas.Scale(SsaaFactor);
+                canvas.Scale(ssaaFactor);
                 canvas.Translate(margin, margin);
                 canvas.Scale(scale);
                 float y = 0f;
