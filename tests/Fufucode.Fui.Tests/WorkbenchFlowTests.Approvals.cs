@@ -32,7 +32,7 @@ internal static partial class WorkbenchFlowTests
         {
             // This reader deliberately finishes normally after cancellation, as a synchronous catalogue can.
             session.ReadChoices = token => { readStarted.SetResult(token); return choices.Task; };
-            Command("skills");
+            Command("capabilities skills");
             var readToken = await readStarted.Task.WaitAsync(timeout.Token);
             Type("keep draft");
             Arrive("read");

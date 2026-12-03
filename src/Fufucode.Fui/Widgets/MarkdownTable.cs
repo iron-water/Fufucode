@@ -3,38 +3,89 @@ using System.Text.RegularExpressions;
 
 namespace Fufucode.Fui;
 
-// GFM table renderer modeled on oh-my-pi (packages/tui/src/text/markdown/table.ts):
+// GFM + extended table renderer modeled on oh-my-pi (packages/tui/src/text/markdown/table.ts):
 // word-aware column sizing (MAX_WORD=30), multi-line cell wrapping (never truncating cells
-// to one line), per-span borders & inline link styling, and row separators between body rows.
+// to one line), per-span borders & inline link styling, inter-row separators, plus
+// multi-header rows, colspan (`||`), and rowspan (`^^`).
 internal static partial class MarkdownTable
 {
     private const string Gap = " │ ";
     private const int MaxColumns = 32;
+    private const int MaxHeaderRows = 4;
     private const int MaxWord = 30;
     private enum Alignment { Left, Center, Right }
+
+    private readonly record struct CellSpec(string RawText, int ColSpan);
+    private readonly record struct GridCell(
+        string Text,
+        int StartCol,
+        int ColSpan,
+        bool IsRowSpanContinuation);
+
+    private sealed class GridRow
+    {
+        internal required GridCell[] Cells { get; init; }
+        internal required int[] SlotOwner { get; init; } // maps col -> index in Cells
+    }
 
     [GeneratedRegex(@"<br\s*/?>", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex BrTagRegex();
 
     internal static bool TryFormat(IReadOnlyList<MarkdownLines.SourceLine> lines, int start, int width,
-        List<MarkdownLines.Row> rows, out int next)
+        List<MarkdownLines.Row> rows, out int next, MarkdownDocumentContext? context = null)
     {
         next = start;
         if (start + 1 >= lines.Count || !lines[start].Complete || !HasUnescapedPipe(lines[start].Text)) return false;
         if (StartsBlock(lines[start].Text)) return false;
-        var header = SplitCells(lines[start].Text).ToArray();
-        var delimiters = SplitCells(lines[start + 1].Text);
-        if (header.Length == 0 || header.Length != delimiters.Count || header.Length > MaxColumns) return false;
-        if (!TryAlignment(delimiters, out var alignment)) return false;
 
-        var count = header.Length;
+        // Locate alignment delimiter row (supports 1..MaxHeaderRows header rows).
+        var delimIdx = -1;
+        Alignment[] alignment = [];
+        var maxDelim = Math.Min(start + MaxHeaderRows, lines.Count - 1);
+        for (var cand = start + 1; cand <= maxDelim; cand++)
+        {
+            var delimCells = SplitRawCells(lines[cand].Text);
+            if (delimCells.Count is > 0 and <= MaxColumns && TryAlignment(delimCells, out var parsedAlign))
+            {
+                delimIdx = cand;
+                alignment = parsedAlign;
+                break;
+            }
+            // Any intermediate header candidate must itself be a complete table-like row.
+            if (!lines[cand].Complete || string.IsNullOrWhiteSpace(lines[cand].Text) ||
+                StartsBlock(lines[cand].Text) || !HasUnescapedPipe(lines[cand].Text))
+            {
+                return false;
+            }
+        }
+        if (delimIdx < 0) return false;
+
+        var count = alignment.Length;
+        var headerSpecs = new List<List<CellSpec>>(delimIdx - start);
+        for (var h = start; h < delimIdx; h++)
+        {
+            var specs = SplitCellsWithSpans(lines[h].Text);
+            var spanTotal = TotalSpan(specs);
+            if (specs.Count == 0 || spanTotal == 0) return false;
+            // For a single header row with no colspan markers, require exact column count match as in GFM.
+            if (delimIdx == start + 1 && specs.All(s => s.ColSpan == 1) && spanTotal != count) return false;
+            if (spanTotal > count) return false;
+            headerSpecs.Add(specs);
+        }
+
         var boxedOverhead = 3 * count + 1;
         var boxed = width >= 24 && width - boxedOverhead >= count;
 
-        for (var i = 0; i < count; i++) header[i] = FormatCell(header[i]);
-        var rowCells = new List<string[]>();
+        var headerRows = new List<GridRow>(headerSpecs.Count);
+        for (var h = 0; h < headerSpecs.Count; h++)
+        {
+            var prev = h > 0 ? headerRows[h - 1] : null;
+            headerRows.Add(BuildGridRow(headerSpecs[h], count, prev, context));
+        }
+
+        var bodyRows = new List<GridRow>();
         string? partial = null;
-        var end = start + 2;
+        var end = delimIdx + 1;
         while (end < lines.Count)
         {
             var line = lines[end];
@@ -47,7 +98,9 @@ internal static partial class MarkdownTable
                 end++;
                 break;
             }
-            rowCells.Add(ParseRow(line.Text, count));
+            var specs = SplitCellsWithSpans(line.Text);
+            var prev = bodyRows.Count > 0 ? bodyRows[^1] : null;
+            bodyRows.Add(BuildGridRow(specs, count, prev, context));
             end++;
         }
 
@@ -55,28 +108,34 @@ internal static partial class MarkdownTable
         var available = width - overhead;
         if (available < count) return false;
 
-        var widths = ComputeColumnWidths(header, rowCells, available);
+        var widths = ComputeColumnWidths(headerRows, bodyRows, count, available);
         if (boxed)
         {
-            var top = Rule('┌', '┬', '┐', widths);
-            var sep = Rule('├', '┼', '┤', widths);
-            var bottom = Rule('└', '┴', '┘', widths);
-            rows.Add(new(top, Ink.ToolBorder));
-            EmitWrappedRow(rows, header, widths, alignment, Ink.Heading, boxed: true);
-            rows.Add(new(sep, Ink.ToolBorder));
-            for (var r = 0; r < rowCells.Count; r++)
+            rows.Add(new(BoxRule(null, headerRows[0], widths), Ink.ToolBorder));
+            for (var h = 0; h < headerRows.Count; h++)
             {
-                EmitWrappedRow(rows, rowCells[r], widths, alignment, Ink.Plain, boxed: true);
-                if (r < rowCells.Count - 1) rows.Add(new(sep, Ink.ToolBorder));
+                EmitWrappedRow(rows, headerRows[h], widths, alignment, Ink.Heading, boxed: true);
+                if (h < headerRows.Count - 1)
+                    rows.Add(new(BoxRule(headerRows[h], headerRows[h + 1], widths), Ink.ToolBorder));
             }
-            rows.Add(new(bottom, Ink.ToolBorder));
+            var firstBody = bodyRows.Count > 0 ? bodyRows[0] : null;
+            rows.Add(new(BoxRule(headerRows[^1], firstBody, widths), Ink.ToolBorder));
+            for (var r = 0; r < bodyRows.Count; r++)
+            {
+                EmitWrappedRow(rows, bodyRows[r], widths, alignment, Ink.Plain, boxed: true);
+                if (r < bodyRows.Count - 1)
+                    rows.Add(new(BoxRule(bodyRows[r], bodyRows[r + 1], widths), Ink.ToolBorder));
+            }
+            if (bodyRows.Count > 0)
+                rows.Add(new(BoxRule(bodyRows[^1], null, widths), Ink.ToolBorder));
         }
         else
         {
-            EmitWrappedRow(rows, header, widths, alignment, Ink.Heading, boxed: false);
+            for (var h = 0; h < headerRows.Count; h++)
+                EmitWrappedRow(rows, headerRows[h], widths, alignment, Ink.Heading, boxed: false);
             rows.Add(new(string.Join("─┼─", widths.Select(value => new string('─', value))), Ink.Quiet));
-            foreach (var cells in rowCells)
-                EmitWrappedRow(rows, cells, widths, alignment, Ink.Plain, boxed: false);
+            foreach (var row in bodyRows)
+                EmitWrappedRow(rows, row, widths, alignment, Ink.Plain, boxed: false);
         }
 
         if (partial is not null)
@@ -90,32 +149,135 @@ internal static partial class MarkdownTable
 
     internal static string FormatInline(string text) => MarkdownInline.Plain(text);
 
-    private static string Rule(char left, char join, char right, int[] widths)
+    private static GridRow BuildGridRow(List<CellSpec> specs, int count, GridRow? above, MarkdownDocumentContext? context)
     {
-        var sb = new StringBuilder();
-        sb.Append(left);
-        for (var i = 0; i < widths.Length; i++)
+        var cells = new List<GridCell>(count);
+        var slotOwner = new int[count];
+        Array.Fill(slotOwner, -1);
+        var col = 0;
+        foreach (var spec in specs)
         {
-            if (i > 0) sb.Append(join);
-            sb.Append('─', widths[i] + 2);
+            if (col >= count) break;
+            var span = Math.Min(Math.Max(1, spec.ColSpan), count - col);
+            var rawTrimmed = spec.RawText.Trim();
+            var isRowSpanCont = above is not null &&
+                string.Equals(rawTrimmed, "^^", StringComparison.Ordinal) &&
+                MatchesAboveSpan(above, col, span);
+            var formatted = isRowSpanCont ? "" : FormatCell(spec.RawText, context);
+            var idx = cells.Count;
+            cells.Add(new(formatted, col, span, isRowSpanCont));
+            for (var k = 0; k < span; k++) slotOwner[col + k] = idx;
+            col += span;
         }
-        sb.Append(right);
+        while (col < count)
+        {
+            var idx = cells.Count;
+            cells.Add(new("", col, 1, false));
+            slotOwner[col] = idx;
+            col++;
+        }
+        return new GridRow { Cells = [.. cells], SlotOwner = slotOwner };
+    }
+
+    private static bool MatchesAboveSpan(GridRow above, int startCol, int colSpan)
+    {
+        if (startCol < 0 || startCol >= above.SlotOwner.Length) return false;
+        var ownerIdx = above.SlotOwner[startCol];
+        if (ownerIdx < 0) return false;
+        var aboveCell = above.Cells[ownerIdx];
+        return aboveCell.StartCol == startCol && aboveCell.ColSpan == colSpan;
+    }
+
+    private static bool HasVerticalDivider(GridRow? row, int boundary, int colCount)
+    {
+        if (row is null) return false;
+        if (boundary == 0 || boundary == colCount) return true;
+        return row.SlotOwner[boundary - 1] != row.SlotOwner[boundary];
+    }
+
+    private static bool HasHorizontalSegment(GridRow? below, int col) =>
+        below is null || !below.Cells[below.SlotOwner[col]].IsRowSpanContinuation;
+
+    private static string BoxRule(GridRow? above, GridRow? below, int[] widths)
+    {
+        var count = widths.Length;
+        var sb = new StringBuilder();
+        for (var b = 0; b <= count; b++)
+        {
+            var up = HasVerticalDivider(above, b, count);
+            var down = HasVerticalDivider(below, b, count);
+            var left = b > 0 && HasHorizontalSegment(below, b - 1);
+            var right = b < count && HasHorizontalSegment(below, b);
+            sb.Append(BoxJunction(up, down, left, right));
+            if (b < count)
+                sb.Append(right ? '─' : ' ', widths[b] + 2);
+        }
         return sb.ToString();
     }
 
-    private static int[] ComputeColumnWidths(string[] header, List<string[]> data, int available)
+    private static char BoxJunction(bool up, bool down, bool left, bool right) => (up, down, left, right) switch
     {
-        var count = header.Length;
+        (false, true, false, true) => '┌',
+        (false, true, true, false) => '┐',
+        (true, false, false, true) => '└',
+        (true, false, true, false) => '┘',
+        (true, true, false, true) => '├',
+        (true, true, true, false) => '┤',
+        (false, true, true, true) => '┬',
+        (true, false, true, true) => '┴',
+        (true, true, true, true) => '┼',
+        (true, true, false, false) => '│',
+        (false, false, true, true) => '─',
+        (true, false, false, false) => '╵',
+        (false, true, false, false) => '╷',
+        (false, false, true, false) => '╴',
+        (false, false, false, true) => '╶',
+        _ => ' '
+    };
+
+    private static int[] ComputeColumnWidths(List<GridRow> headers, List<GridRow> body, int count, int available)
+    {
         var natural = new int[count];
         var words = new int[count];
-        for (var c = 0; c < count; c++)
+        Array.Fill(natural, 1);
+        Array.Fill(words, 1);
+
+        var spanned = new List<GridCell>();
+
+        void ScanRow(GridRow row)
         {
-            natural[c] = Math.Max(1, MaxLineWidth(header[c]));
-            words[c] = Math.Max(1, LongestWord(header[c]));
-            foreach (var row in data)
+            foreach (var cell in row.Cells)
             {
-                natural[c] = Math.Max(natural[c], MaxLineWidth(row[c]));
-                words[c] = Math.Max(words[c], LongestWord(row[c]));
+                if (cell.IsRowSpanContinuation) continue;
+                if (cell.ColSpan == 1)
+                {
+                    var c = cell.StartCol;
+                    natural[c] = Math.Max(natural[c], MaxLineWidth(cell.Text));
+                    words[c] = Math.Max(words[c], LongestWord(cell.Text));
+                }
+                else
+                {
+                    spanned.Add(cell);
+                }
+            }
+        }
+
+        foreach (var h in headers) ScanRow(h);
+        foreach (var r in body) ScanRow(r);
+
+        // Expand columns cleanly when a col-spanned cell is naturally wider than its constituent columns + gaps.
+        foreach (var cell in spanned)
+        {
+            var needed = MaxLineWidth(cell.Text);
+            var existing = (cell.ColSpan - 1) * Gap.Length;
+            for (var k = 0; k < cell.ColSpan; k++) existing += natural[cell.StartCol + k];
+            if (needed > existing)
+            {
+                var deficit = needed - existing;
+                var each = deficit / cell.ColSpan;
+                var rem = deficit % cell.ColSpan;
+                for (var k = 0; k < cell.ColSpan; k++)
+                    natural[cell.StartCol + k] += each + (k < rem ? 1 : 0);
             }
         }
 
@@ -276,40 +438,53 @@ internal static partial class MarkdownTable
         return wrapped;
     }
 
-    private static void EmitWrappedRow(List<MarkdownLines.Row> rows, string[] cells, int[] widths,
+    private static int SpanWidth(int[] widths, int startCol, int colSpan)
+    {
+        var total = (colSpan - 1) * Gap.Length;
+        for (var k = 0; k < colSpan; k++) total += widths[startCol + k];
+        return total;
+    }
+
+    private static void EmitWrappedRow(List<MarkdownLines.Row> rows, GridRow gridRow, int[] widths,
         Alignment[] alignment, Ink cellInk, bool boxed)
     {
-        var wrapped = new List<string>[widths.Length];
+        var wrapped = new List<string>[gridRow.Cells.Length];
+        var cellWidths = new int[gridRow.Cells.Length];
         var height = 1;
-        for (var c = 0; c < widths.Length; c++)
+        for (var i = 0; i < gridRow.Cells.Length; i++)
         {
-            wrapped[c] = WrapCell(cells[c], widths[c]);
-            if (wrapped[c].Count > height) height = wrapped[c].Count;
+            var cell = gridRow.Cells[i];
+            cellWidths[i] = SpanWidth(widths, cell.StartCol, cell.ColSpan);
+            wrapped[i] = cell.IsRowSpanContinuation ? [""] : WrapCell(cell.Text, cellWidths[i]);
+            if (wrapped[i].Count > height) height = wrapped[i].Count;
         }
 
         var borderInk = boxed ? Ink.ToolBorder : Ink.Quiet;
         for (var lineIdx = 0; lineIdx < height; lineIdx++)
         {
-            var spans = new List<StyledSpan>(widths.Length * 3 + 2);
+            var spans = new List<StyledSpan>(gridRow.Cells.Length * 3 + 2);
             var raw = new StringBuilder();
             if (boxed)
             {
                 spans.Add(new("│ ", borderInk));
                 raw.Append("│ ");
             }
-            for (var c = 0; c < widths.Length; c++)
+            for (var i = 0; i < gridRow.Cells.Length; i++)
             {
-                if (c > 0)
+                var cell = gridRow.Cells[i];
+                if (i > 0)
                 {
                     spans.Add(new(Gap, borderInk));
                     raw.Append(Gap);
                 }
-                var cellLine = lineIdx < wrapped[c].Count ? wrapped[c][lineIdx] : "";
-                var shown = TerminalText.Width(cellLine) > widths[c]
-                    ? TerminalText.Clip(cellLine, widths[c])
+                var w = cellWidths[i];
+                var cellLine = lineIdx < wrapped[i].Count ? wrapped[i][lineIdx] : "";
+                var shown = TerminalText.Width(cellLine) > w
+                    ? TerminalText.Clip(cellLine, w)
                     : cellLine;
-                var padding = Math.Max(0, widths[c] - TerminalText.Width(shown));
-                var leftPad = alignment[c] switch
+                var padding = Math.Max(0, w - TerminalText.Width(shown));
+                var align = cell.ColSpan > 1 ? Alignment.Center : alignment[cell.StartCol];
+                var leftPad = align switch
                 {
                     Alignment.Right => padding,
                     Alignment.Center => padding / 2,
@@ -350,22 +525,15 @@ internal static partial class MarkdownTable
         }
     }
 
-    private static string[] ParseRow(string line, int count)
-    {
-        var parsed = SplitCells(line);
-        var cells = new string[count];
-        for (var i = 0; i < count; i++) cells[i] = i < parsed.Count ? FormatCell(parsed[i]) : "";
-        return cells;
-    }
-
-    private static string FormatCell(string text)
+    private static string FormatCell(string text, MarkdownDocumentContext? context)
     {
         var normalized = BrTagRegex().Replace(text, "\n");
         var parts = normalized.Split('\n');
         for (var i = 0; i < parts.Length; i++)
         {
             var clean = TerminalText.Clean(parts[i]).Replace('\n', ' ').Trim();
-            parts[i] = FormatInline(clean.Replace("\\|", "|", StringComparison.Ordinal));
+            var unescaped = clean.Replace("\\|", "|", StringComparison.Ordinal);
+            parts[i] = MarkdownInline.Format(unescaped, Ink.Plain, context).Text;
         }
         return string.Join('\n', parts);
     }
@@ -385,7 +553,14 @@ internal static partial class MarkdownTable
         return true;
     }
 
-    private static List<string> SplitCells(string line)
+    private static int TotalSpan(List<CellSpec> specs)
+    {
+        var total = 0;
+        foreach (var s in specs) total += s.ColSpan;
+        return total;
+    }
+
+    private static List<string> SplitRawCells(string line)
     {
         var cells = new List<string>();
         var start = 0;
@@ -402,6 +577,42 @@ internal static partial class MarkdownTable
         if (cells.Count > 0 && string.IsNullOrWhiteSpace(cells[0]) && StartsWithPipe(line)) cells.RemoveAt(0);
         if (cells.Count > 0 && string.IsNullOrWhiteSpace(cells[^1]) && EndsWithUnescapedPipe(line)) cells.RemoveAt(cells.Count - 1);
         return cells;
+    }
+
+    // Splits a table row into cells while collapsing adjacent `||` (zero characters between pipes)
+    // into ColSpan++ on the preceding cell. Space-separated empty cells like `| |` stay normal cells.
+    private static List<CellSpec> SplitCellsWithSpans(string line)
+    {
+        var segments = new List<string>();
+        var start = 0;
+        var pipe = false;
+        for (var i = 0; i < line.Length; i++)
+        {
+            if (line[i] != '|' || IsEscaped(line, i)) continue;
+            pipe = true;
+            segments.Add(line[start..i]);
+            start = i + 1;
+        }
+        if (!pipe) return [];
+        segments.Add(line[start..]);
+        if (segments.Count > 0 && string.IsNullOrWhiteSpace(segments[0]) && StartsWithPipe(line))
+            segments.RemoveAt(0);
+        if (segments.Count > 0 && string.IsNullOrWhiteSpace(segments[^1]) && EndsWithUnescapedPipe(line))
+            segments.RemoveAt(segments.Count - 1);
+
+        var result = new List<CellSpec>(segments.Count);
+        foreach (var seg in segments)
+        {
+            if (seg.Length == 0 && result.Count > 0)
+            {
+                result[^1] = result[^1] with { ColSpan = result[^1].ColSpan + 1 };
+            }
+            else
+            {
+                result.Add(new(seg, 1));
+            }
+        }
+        return result;
     }
 
     private static bool StartsWithPipe(string line)
@@ -451,20 +662,6 @@ internal static partial class MarkdownTable
         var digits = 0;
         while (digits < value.Length && digits < 9 && char.IsAsciiDigit(value[digits])) digits++;
         if (digits > 0 && digits + 1 < value.Length && value[digits] is '.' or ')' && value[digits + 1] == ' ') return true;
-        return IsRule(value);
-    }
-
-    private static bool IsRule(string line)
-    {
-        var value = line.Trim();
-        if (value.Length < 3 || value[0] is not ('-' or '_' or '*')) return false;
-        var marker = value[0];
-        var count = 0;
-        foreach (var ch in value)
-        {
-            if (ch == marker) count++;
-            else if (ch is not (' ' or '\t')) return false;
-        }
-        return count >= 3;
+        return MarkdownLines.IsRule(value);
     }
 }

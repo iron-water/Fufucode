@@ -473,9 +473,40 @@ internal static partial class FuiTranscriptWorkbench
     private static string TrimUrl(string value)
     {
         var end = value.Length;
-        while (end > 0 && value[end - 1] is '.' or ',' or ';' or ':' or '!' or '?' or ')' or ']' or '}' or '>' or '"' or '\'')
-            end--;
+        while (end > 0)
+        {
+            var ch = value[end - 1];
+            if (ch is '.' or ',' or ';' or ':' or '!' or '?' or '>' or '"' or '\'')
+            {
+                end--;
+                continue;
+            }
+            if (ch == ')' && CountChar(value, end, ')') > CountChar(value, end, '('))
+            {
+                end--;
+                continue;
+            }
+            if (ch == ']' && CountChar(value, end, ']') > CountChar(value, end, '['))
+            {
+                end--;
+                continue;
+            }
+            if (ch == '}' && CountChar(value, end, '}') > CountChar(value, end, '{'))
+            {
+                end--;
+                continue;
+            }
+            break;
+        }
         return value[..end];
+
+        static int CountChar(string text, int limit, char target)
+        {
+            var count = 0;
+            for (var i = 0; i < limit; i++)
+                if (text[i] == target) count++;
+            return count;
+        }
     }
 
     private sealed class FuiMessageCopy(FuiTranscriptKind kind, int lineIndex, string sourceId, string text)

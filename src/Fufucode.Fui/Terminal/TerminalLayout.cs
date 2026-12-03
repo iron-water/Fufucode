@@ -14,12 +14,21 @@ internal enum Ink
     SyntaxOperator, DiffAdded, DiffRemoved, DiffMeta, Link, MarkdownStrong, MarkdownEmphasis, MarkdownStrike,
     QuoteBar, Quote, ToolSuccess, ToolRunning,
     ToolBorder, ToolTitle, ToolTarget, ToolPath, ToolError,
-    AnimDim, AnimLow, AnimMid, AnimBright, AnimPeak, AnimNoteLow, AnimNotePeak
+    AnimDim, AnimLow, AnimMid, AnimBright, AnimPeak, AnimNoteLow, AnimNotePeak,
+    MarkdownStrongEmphasis, MarkdownUnderline, MarkdownHighlight, MarkdownKbd, MarkdownScript, MarkdownAbbr,
+    Heading1, Heading2, Heading3, Heading4, Heading5, Heading6,
+    AlertNote, AlertTip, AlertImportant, AlertWarning, AlertCaution,
+    CodeLineNumber, CodeHighlight
 }
 
 internal readonly record struct TranscriptScrollAnchor(int BlockIndex, int RowOffsetInBlock, int ViewportRowOffset);
 
-internal readonly record struct StyledSpan(string Text, Ink Ink = Ink.Plain, string? Link = null);
+internal readonly record struct StyledSpan(
+    string Text,
+    Ink Ink = Ink.Plain,
+    string? Link = null,
+    int? FgRgb = null,
+    int? BgRgb = null);
 internal readonly record struct ImageStrip(int Column, string Sixel);
 internal readonly record struct ScreenRow(string Text, Ink Ink = Ink.Plain, IReadOnlyList<ImageStrip>? Images = null,
     int ImageIndent = 0, StyledSpanList? Spans = null);
@@ -41,6 +50,8 @@ internal sealed class TerminalLayout
     private ImageCells? _cell;
     private bool _cards;
     private string? _project;
+    private MarkdownRenderOptions _markdownOptions = MarkdownRenderOptions.Default;
+    private FormulaRenderOptions _mathOptions = FormulaRenderOptions.Default;
     private int _total, _bodyRows, _transcriptTopRow, _viewportFirst;
     private AttachmentPreviewCache? _attachmentPreview;
     private readonly record struct AttachmentPreviewPlan(ProjectImagePreview Preview, int Column);
@@ -219,8 +230,22 @@ internal sealed class TerminalLayout
         // Cards need enough room for a header, content, and a closing rail. Narrow or tiny terminals
         // keep the same wrapped text with a compact role rail so a resize never makes rows disappear.
         var cardLayout = view.CompactCards && columns >= 24 && bodyRows >= 4;
+        var palette = TuiTheme.FromEnvironment(view.Theme).Palette;
+        var isDark = palette switch
+        {
+            TuiPalette.Light => false,
+            TuiPalette.Dark => true,
+            _ => cell is not null ? FormulaRaster.InferIsDark(cell) : true
+        };
+        var markdownOptions = view.MarkdownOptions ?? MarkdownRenderOptions.Default;
+        var baseMath = view.MathOptions ?? FormulaRenderOptions.Default;
+        var mathOptions = baseMath with
+        {
+            IsDark = isDark,
+            ColorMode = palette == TuiPalette.Mono ? "mono" : baseMath.ColorMode
+        };
         var total = UpdateTranscript(view.Lines, columns, view.ExpandTools, view.DetailedTools, view.ShowThinking, view.Busy, view.Approval,
-            view.Project, cell, cardLayout, view.ResolveImage, view.ImageGeneration, view.ToolOverrides);
+            view.Project, cell, cardLayout, view.ResolveImage, view.ImageGeneration, view.ToolOverrides, markdownOptions, mathOptions);
 
         var allowScrollChrome = !hasModal && view.Approval is null && bodyRows >= 6;
         var tentativeMaxScroll = Math.Max(0, total - bodyRows);
@@ -1520,15 +1545,23 @@ internal sealed class TerminalLayout
     private int UpdateTranscript(IReadOnlyList<TuiLine> lines, int columns, bool expandTools, bool detailedTools, bool showThinking,
         bool busy, string? approval, string project, ImageCells? cell, bool cards,
         Func<string, ResolvedImage?>? resolveImage, long imageGeneration = 0,
-        IReadOnlyDictionary<int, string>? toolOverrides = null)
+        IReadOnlyDictionary<int, string>? toolOverrides = null,
+        MarkdownRenderOptions? markdownOptions = null,
+        FormulaRenderOptions? mathOptions = null)
     {
-        if (columns != _columns || cell != _cell || cards != _cards || !string.Equals(project, _project, StringComparison.Ordinal))
+        var mdOpts = markdownOptions ?? MarkdownRenderOptions.Default;
+        var fmOpts = mathOptions ?? FormulaRenderOptions.Default;
+        if (columns != _columns || cell != _cell || cards != _cards ||
+            !string.Equals(project, _project, StringComparison.Ordinal) ||
+            mdOpts != _markdownOptions || fmOpts != _mathOptions)
         {
             _blocks.Clear();
             _columns = columns;
             _cell = cell;
             _cards = cards;
             _project = project;
+            _markdownOptions = mdOpts;
+            _mathOptions = fmOpts;
         }
         if (_blocks.Count > lines.Count) _blocks.RemoveRange(lines.Count, _blocks.Count - lines.Count);
         var row = 0;
@@ -1613,7 +1646,7 @@ internal sealed class TerminalLayout
             }
 
             block.Update(line, columns, blockExpand, blockDetailed, showThinking, cards, suppressed, spaced, live,
-                cell, resolveImage, imageGeneration, toolGroup, showRoleHeader);
+                cell, resolveImage, imageGeneration, toolGroup, showRoleHeader, mdOpts, fmOpts, project);
             block.First = row;
             row += block.RowCount;
             if (visible) previousVisibleKind = line.Kind;
@@ -1719,7 +1752,8 @@ internal sealed class TerminalLayout
 
         internal void Update(TuiLine line, int columns, bool expandTools, bool detailedTools, bool showThinking, bool cards, bool suppressed,
             bool spaced, bool live, ImageCells? cell, Func<string, ResolvedImage?>? resolveImage, long imageGeneration = 0,
-            ToolGroupContext toolGroup = default, bool showRoleHeader = true)
+            ToolGroupContext toolGroup = default, bool showRoleHeader = true,
+            MarkdownRenderOptions? markdownOptions = null, FormulaRenderOptions? mathOptions = null, string? projectRoot = null)
         {
             var hidden = suppressed || line.Kind == "thinking" && !showThinking;
             var collapsed = line.Kind == "tool" && !expandTools;
@@ -1774,7 +1808,7 @@ internal sealed class TerminalLayout
             if (_kind == "tool")
             {
                 Pieces.Clear();
-                BuildTool(line, columns, collapsed, detailed, cell, resolveImage, toolGroup);
+                BuildTool(line, columns, collapsed, detailed, cell, resolveImage, toolGroup, markdownOptions, mathOptions, projectRoot);
                 return;
             }
 
@@ -1788,16 +1822,18 @@ internal sealed class TerminalLayout
                 rail ? Math.Max(1, columns - 2) : Math.Max(1, columns - (showCompactLabel ? TerminalText.Width(compactLabel) : 0));
 
             if (_kind == "assistant" &&
-                ((cell is not null && RichRows.MayContainMath(line.Text)) ||
+                (RichRows.MayContainMath(line.Text) ||
                  RichRows.MayContainMermaid(line.Text) ||
                  MarkdownImages.MayContainImage(line.Text) ||
+                 RichRows.MayContainDiagramFile(line.Text) ||
                  line.Images is { Count: > 0 } ||
                  MarkdownImages.MayContainDataUri(line.Text)))
             {
                 Pieces.Clear();
                 _markdown = null;
                 _rich ??= new();
-                _rich.Project(line.Text, contentWidth, cell, allowMarkdown: true, allowMath: true, resolveImage, line.Images, Ink.Assistant);
+                _rich.Project(line.Text, contentWidth, cell, allowMarkdown: true, allowMath: true, resolveImage, line.Images,
+                    Ink.Assistant, markdownOptions, mathOptions, projectRoot);
                 _plain = false;
                 AddRows(_rich.Rows, card, band, rail, showCompactLabel, compactLabel);
                 return;
@@ -1808,7 +1844,7 @@ internal sealed class TerminalLayout
                 Pieces.Clear();
                 _rich = null;
                 _markdown ??= new();
-                _markdown.Project(line.Text, contentWidth);
+                _markdown.Project(line.Text, contentWidth, markdownOptions);
                 _plain = false;
                 _scratchRows.Clear();
                 if (_scratchRows.Capacity < _markdown.Count) _scratchRows.Capacity = _markdown.Count;
@@ -1822,13 +1858,14 @@ internal sealed class TerminalLayout
                 return;
             }
 
-            if (MarkdownImages.MayContainImage(line.Text) || line.Images is { Count: > 0 } ||
-                MarkdownImages.MayContainDataUri(line.Text))
+            if (MarkdownImages.MayContainImage(line.Text) || RichRows.MayContainDiagramFile(line.Text) ||
+                line.Images is { Count: > 0 } || MarkdownImages.MayContainDataUri(line.Text))
             {
                 Pieces.Clear();
                 _markdown = null;
                 _rich ??= new();
-                _rich.Project(line.Text, contentWidth, cell, allowMarkdown: false, allowMath: false, resolveImage, line.Images, _roleInk);
+                _rich.Project(line.Text, contentWidth, cell, allowMarkdown: false, allowMath: false, resolveImage, line.Images,
+                    _roleInk, markdownOptions, mathOptions, projectRoot);
                 _plain = false;
                 AddRows(_rich.Rows, card, band, rail, showCompactLabel, compactLabel);
                 return;
@@ -1948,24 +1985,26 @@ internal sealed class TerminalLayout
             if (row.Spans is null) return null;
             if (!string.Equals(row.Spans.Text, row.Text, StringComparison.Ordinal)) return null;
             var spans = new List<StyledSpan>(row.Spans.Count + 3);
-            Add(prefix, frameInk, null);
-            foreach (var span in row.Spans) Add(span.Text, span.Ink, span.Link);
+            Add(prefix, frameInk, null, null, null);
+            foreach (var span in row.Spans) Add(span.Text, span.Ink, span.Link, span.FgRgb, span.BgRgb);
             if (contentWidth >= 0)
-                Add(new string(' ', Math.Max(0, contentWidth - TerminalText.Width(row.Text))), frameInk, null);
-            Add(suffix, frameInk, null);
+                Add(new string(' ', Math.Max(0, contentWidth - TerminalText.Width(row.Text))), frameInk, null, null, null);
+            Add(suffix, frameInk, null, null, null);
             return StyledSpanList.From(spans);
 
-            void Add(string text, Ink ink, string? link)
+            void Add(string text, Ink ink, string? link, int? fgRgb, int? bgRgb)
             {
                 if (text.Length == 0) return;
-                if (spans.Count != 0 && spans[^1].Ink == ink && spans[^1].Link == link)
+                if (spans.Count != 0 && spans[^1].Ink == ink && spans[^1].Link == link &&
+                    spans[^1].FgRgb == fgRgb && spans[^1].BgRgb == bgRgb)
                     spans[^1] = spans[^1] with { Text = spans[^1].Text + text };
-                else spans.Add(new(text, ink, link));
+                else spans.Add(new(text, ink, link, fgRgb, bgRgb));
             }
         }
 
         private void BuildTool(TuiLine line, int columns, bool collapsed, bool detailed,
-            ImageCells? cell, Func<string, ResolvedImage?>? resolveImage, ToolGroupContext group)
+            ImageCells? cell, Func<string, ResolvedImage?>? resolveImage, ToolGroupContext group,
+            MarkdownRenderOptions? markdownOptions = null, FormulaRenderOptions? mathOptions = null, string? projectRoot = null)
         {
             var tool = line.Tool is { } snapshot
                 ? ToolCallProjection.Project(snapshot)
@@ -1985,7 +2024,7 @@ internal sealed class TerminalLayout
 
             if (detailed && safeCols >= 24)
             {
-                BuildDetailedFramedTool(tool, line.Images, safeCols, borderInk, cell, resolveImage, group);
+                BuildDetailedFramedTool(tool, line.Images, safeCols, borderInk, cell, resolveImage, group, markdownOptions, mathOptions, projectRoot);
                 return;
             }
 
@@ -1993,15 +2032,15 @@ internal sealed class TerminalLayout
             var innerWidth = Math.Max(1, safeCols - 3);
             if (detailed)
             {
-                AddToolSections(tool, safeCols, borderInk, framed: false, cell, resolveImage);
-                AddToolAttachments(line.Images, innerWidth, cell, framed: false);
+                AddToolSections(tool, safeCols, borderInk, framed: false, cell, resolveImage, markdownOptions, mathOptions, projectRoot);
+                AddToolAttachments(line.Images, innerWidth, cell, framed: false, markdownOptions, mathOptions, projectRoot);
                 if (safeCols >= 8)
                     _rows.Add(BuildRailFooterRow("点击折叠", safeCols, borderInk));
             }
             else
             {
                 var omitted = AddCompactToolPreview(tool, safeCols, borderInk);
-                AddToolAttachments(line.Images, innerWidth, cell, framed: false);
+                AddToolAttachments(line.Images, innerWidth, cell, framed: false, markdownOptions, mathOptions, projectRoot);
                 if (safeCols >= 10)
                 {
                     var footerText = omitted > 0
@@ -2036,7 +2075,8 @@ internal sealed class TerminalLayout
         }
 
         private void BuildDetailedFramedTool(ToolCardView tool, IReadOnlyList<TuiImage>? images, int width,
-            Ink borderInk, ImageCells? cell, Func<string, ResolvedImage?>? resolveImage, ToolGroupContext group)
+            Ink borderInk, ImageCells? cell, Func<string, ResolvedImage?>? resolveImage, ToolGroupContext group,
+            MarkdownRenderOptions? markdownOptions = null, FormulaRenderOptions? mathOptions = null, string? projectRoot = null)
         {
             var headSpans = BuildToolSummarySpans(tool, collapsed: false, detailed: true,
                 Math.Max(1, width - 8), group, inTree: false);
@@ -2054,7 +2094,7 @@ internal sealed class TerminalLayout
                 var labelSpans = new List<StyledSpan> { new(TerminalText.Clip(section.Title, Math.Max(1, width - 8)), Ink.ToolPath) };
                 _rows.Add(BuildFrameEdgeRow('├', '┤', labelSpans, width, borderInk, borderInk));
 
-                foreach (var row in ToolBodyRows(section, inner, cell, resolveImage))
+                foreach (var row in ToolBodyRows(section, inner, cell, resolveImage, markdownOptions, mathOptions, projectRoot))
                 {
                     if (_rows.Count >= maxRows)
                     {
@@ -2070,7 +2110,7 @@ internal sealed class TerminalLayout
             {
                 _rich ??= new();
                 _rich.Project("", inner, cell, allowMarkdown: false, allowMath: false, resolveImage: null,
-                    images, Ink.Assistant);
+                    images, Ink.Assistant, markdownOptions, mathOptions, projectRoot);
                 foreach (var imgRow in _rich.Rows)
                 {
                     var bodyInk = imgRow.Ink == Ink.Plain ? Ink.Assistant : imgRow.Ink;
@@ -2331,7 +2371,8 @@ internal sealed class TerminalLayout
         }
 
         private void AddToolSections(ToolCardView tool, int columns, Ink tone, bool framed,
-            ImageCells? cell, Func<string, ResolvedImage?>? resolveImage)
+            ImageCells? cell, Func<string, ResolvedImage?>? resolveImage,
+            MarkdownRenderOptions? markdownOptions = null, FormulaRenderOptions? mathOptions = null, string? projectRoot = null)
         {
             const int maxRows = 320;
             const string rail = "│  ";
@@ -2346,7 +2387,7 @@ internal sealed class TerminalLayout
                 var title = TerminalText.Clip(section.Title, width);
                 _rows.Add(new(rail + title, Ink.ToolPath, Spans: StyledSpanList.From([new(rail, tone), new(title, Ink.ToolPath)])));
 
-                foreach (var row in ToolBodyRows(section, width, cell, resolveImage))
+                foreach (var row in ToolBodyRows(section, width, cell, resolveImage, markdownOptions, mathOptions, projectRoot))
                 {
                     if (_rows.Count >= maxRows)
                     {
@@ -2359,12 +2400,13 @@ internal sealed class TerminalLayout
             }
         }
 
-        private void AddToolAttachments(IReadOnlyList<TuiImage>? images, int width, ImageCells? cell, bool framed)
+        private void AddToolAttachments(IReadOnlyList<TuiImage>? images, int width, ImageCells? cell, bool framed,
+            MarkdownRenderOptions? markdownOptions = null, FormulaRenderOptions? mathOptions = null, string? projectRoot = null)
         {
             if (images is not { Count: > 0 }) return;
             _rich ??= new();
             _rich.Project("", width, cell, allowMarkdown: false, allowMath: false, resolveImage: null,
-                images, Ink.Assistant);
+                images, Ink.Assistant, markdownOptions, mathOptions, projectRoot);
             const string rail = "│  ";
             foreach (var row in _rich.Rows)
             {
@@ -2417,16 +2459,17 @@ internal sealed class TerminalLayout
         }
 
         private IReadOnlyList<ScreenRow> ToolBodyRows(ToolCardSection section, int width,
-            ImageCells? cell, Func<string, ResolvedImage?>? resolveImage)
+            ImageCells? cell, Func<string, ResolvedImage?>? resolveImage,
+            MarkdownRenderOptions? markdownOptions = null, FormulaRenderOptions? mathOptions = null, string? projectRoot = null)
         {
             var imageSyntax = section.Lines.Any(line => line.Language is null &&
-                (MarkdownImages.MayContainImage(line.Text) || MarkdownImages.MayContainDataUri(line.Text)));
+                (MarkdownImages.MayContainImage(line.Text) || MarkdownImages.MayContainDataUri(line.Text) || RichRows.MayContainDiagramFile(line.Text)));
             if (section.Markdown || imageSyntax)
             {
                 _rich ??= new();
                 _rich.Project(string.Join('\n', section.Lines.Select(line => line.Text)), width, cell,
                     allowMarkdown: section.Markdown, allowMath: section.Markdown, resolveImage,
-                    attached: null, Ink.Tool);
+                    attached: null, Ink.Tool, markdownOptions, mathOptions, projectRoot);
                 var rows = new List<ScreenRow>(_rich.Rows.Count);
                 foreach (var item in _rich.Rows)
                     rows.Add(item with { Ink = item.Ink == Ink.Plain ? Ink.Tool : item.Ink });

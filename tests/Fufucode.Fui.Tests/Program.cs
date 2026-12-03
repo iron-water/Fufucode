@@ -45,6 +45,12 @@ await Sync("navigation & panel", NavigationPanelTests.Run);
 await Suite("session titles", SessionTitleTests.RunAsync);
 await Suite("feedback wave (18 items)", FeedbackWaveTests.RunAsync);
 await Suite("interactive GUI controls", InteractiveControlsTests.RunAsync);
+await Sync("markdown baseline", MarkdownTests.Run);
+await Sync("markdown upgrade", MarkdownUpgradeTests.Run);
+await Sync("formula, Typst & TikZ", FormulaTypstTikzTests.Run);
+await Sync("diagram render", DiagramRenderTests.Run);
+await Suite("diagram plugins", DiagramPluginTests.RunAsync);
+await Suite("integration render wave", IntegrationRenderWaveTests.RunAsync);
 if (failed.Count > 0)
 {
     Console.Error.WriteLine($"\nTOTAL FAILED: {failed.Count} ({string.Join(", ", failed)})");

@@ -30,6 +30,13 @@ internal static class ToolDisplayTests
         Command(cycle, "/tools");
         Eq("collapsed", cycleStore.Current.ToolDetail, "/tools cycles back to collapsed");
 
+        Command(cycle, "/tools detailed");
+        Eq("detailed", cycleStore.Current.ToolDetail, "/tools detailed switches directly to detailed");
+        Command(cycle, "/tools compact");
+        Eq("compact", cycleStore.Current.ToolDetail, "/tools compact switches directly to compact");
+        Command(cycle, "/tools collapsed");
+        Eq("collapsed", cycleStore.Current.ToolDetail, "/tools collapsed switches directly to collapsed");
+
         var detailedStore = FuiSettingsStore.CreateEphemeral();
         var detailed = new TuiController(new Session(), CancellationToken.None, settings: detailedStore);
         Key(detailed, ConsoleKey.O, ctrl: true);

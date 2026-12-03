@@ -66,14 +66,35 @@ internal static class FuiSettingCatalog
     internal static readonly string[] WheelLinesValues = ["0", "1", "2", "3", "4", "5", "6"];
     internal static readonly string[] SidePanelTabValues = FuiSidePanelCatalog.All.Select(t => t.Id).ToArray();
     internal static readonly string[] EnterSchemeValues = FuiEnterProfiles.Ids;
+    internal static readonly string[] MathSyntaxValues = ["latex", "typst"];
+    internal static readonly string[] InlineMathModeValues = ["auto", "sixel", "unicode"];
+    internal static readonly string[] MathColorModeValues = ["explicit", "semantic", "mono"];
+    internal static readonly string[] TikzRendererValues = ["builtin", "auto", "tex", "typst"];
 
     internal static readonly IReadOnlyList<FuiSettingDefinition> Definitions = Build();
 
     internal static readonly string[] Groups =
-        ["外观", "阅读", "编辑", "侧栏", "终端", "状态栏", "按键"];
+        ["外观", "阅读", "排版与公式", "编辑", "侧栏", "终端", "状态栏", "按键"];
 
-    internal static FuiSettingDefinition? Find(string key) =>
-        Definitions.FirstOrDefault(item => item.Key == key);
+    private static readonly IReadOnlyDictionary<string, string> KeyAliases =
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["mathSyntax"] = "math-syntax",
+            ["inlineMathMode"] = "inline-math-mode",
+            ["mathColorMode"] = "math-color-mode",
+            ["mathScale"] = "math-scale",
+            ["mathBrightness"] = "math-brightness",
+            ["tikzRenderer"] = "tikz-renderer",
+            ["markdownTypographer"] = "markdown-typographer",
+            ["markdownNumberedHeadings"] = "markdown-numbered-headings",
+            ["markdownCodeLineNumbers"] = "markdown-code-line-numbers"
+        };
+
+    internal static FuiSettingDefinition? Find(string key)
+    {
+        if (KeyAliases.TryGetValue(key, out var canonical)) key = canonical;
+        return Definitions.FirstOrDefault(item => string.Equals(item.Key, key, StringComparison.OrdinalIgnoreCase));
+    }
 
     internal static FuiSettings Cycle(FuiSettings settings, FuiSettingDefinition definition)
     {
@@ -138,9 +159,18 @@ internal static class FuiSettingCatalog
         "right-panel-tab" => "右侧栏默认显示的页签。",
         "right-panel-ratio" => "右侧栏宽度比例（0.15–0.55 或输入如 30%；支持直接输入或拖动分割线）。",
         "right-panel-timeline" => "右侧栏内贴近对话区的会话刻度条开关。",
+        "math-syntax" => "默认公式语法：latex（默认，含化学 \\ce）或 typst（使用 Typst 数学引擎解析 $...$ 与 $$...$$；也可用 /math-syntax 切换）。",
+        "inline-math-mode" => "行内公式渲染策略：auto（简单单行用清晰 Unicode，分式/矩阵/积分升级高清图形）、sixel（优先图形）或 unicode（纯字符）。",
+        "math-color-mode" => "公式配色：explicit（仅按 \\color/\\textcolor 着色）、semantic（运算符/函数/数字自动语义着色）或 mono（纯单色）。",
+        "math-scale" => "数学公式与 TikZ/Typst 图形字号缩放倍率（0.7–2.0，默认 1.0）。",
+        "math-brightness" => "公式笔画清晰度与亮度增益（0.8–1.6，默认 1.15）。",
+        "tikz-renderer" => "TikZ 绘图后端：builtin（默认 T1 纯 C# 引擎）、auto（T1 失败回退本机 TeX）、tex（T2 本机 TeX）或 typst（T3 Typst）。",
+        "markdown-typographer" => "开启后将正文直引号、--、---、... 等美化为印刷标点（代码与公式内保持原样）。",
+        "markdown-numbered-headings" => "开启后自动为 Markdown 各级标题添加 1. / 1.1 层级编号。",
+        "markdown-code-line-numbers" => "在围栏代码块左侧显示行号栏与 {1,3-5} 高亮标记。",
         "keys" => "全部可自定义安全快捷键；支持 Ctrl+Alt / Ctrl+Shift / Alt / F4–F12。",
         _ => key.StartsWith("key.", StringComparison.Ordinal)
-            ? "安全动作按键；支持直接按键录制或 /config set 修改，冲突与保留键会被拒绝。"
+            ? "安全动作按键；支持直接按键录制或 /settings set 修改，冲突与保留键会被拒绝。"
             : ""
     };
 
@@ -191,6 +221,44 @@ internal static class FuiSettingCatalog
                 settings => settings.TimelinePageSize.ToString(CultureInfo.InvariantCulture),
                 (settings, value) => settings with { TimelinePageSize = ParseIntRange(value, 6, 40, "刻度每页条数") },
                 InputHint: "输入整数 6–40（默认 16）"),
+            new("math-syntax", "排版与公式", "公式语法", FuiSettingKind.Choice,
+                Options(MathSyntaxValues, ("latex", "LaTeX"), ("typst", "Typst")),
+                false, settings => settings.MathSyntax,
+                (settings, value) => settings with { MathSyntax = NormalizeOption(value, MathSyntaxValues, "公式语法") }),
+            new("inline-math-mode", "排版与公式", "行内公式渲染", FuiSettingKind.Choice,
+                Options(InlineMathModeValues, ("auto", "智能自动"), ("sixel", "高清图形"), ("unicode", "纯字符")),
+                false, settings => settings.InlineMathMode,
+                (settings, value) => settings with { InlineMathMode = NormalizeOption(value, InlineMathModeValues, "行内公式渲染") }),
+            new("math-color-mode", "排版与公式", "公式配色模式", FuiSettingKind.Choice,
+                Options(MathColorModeValues, ("explicit", "显式颜色"), ("semantic", "语义着色"), ("mono", "单色")),
+                false, settings => settings.MathColorMode,
+                (settings, value) => settings with { MathColorMode = NormalizeOption(value, MathColorModeValues, "公式配色模式") }),
+            new("math-scale", "排版与公式", "公式缩放倍率", FuiSettingKind.Number,
+                [], false,
+                settings => Math.Round(settings.MathScale, 2).ToString("0.##", CultureInfo.InvariantCulture),
+                (settings, value) => settings with { MathScale = ParseFloatRange(value, 0.7, 2.0, "公式缩放倍率") },
+                InputHint: "输入小数 0.7–2.0（默认 1.0）"),
+            new("math-brightness", "排版与公式", "公式笔划亮度", FuiSettingKind.Number,
+                [], false,
+                settings => Math.Round(settings.MathBrightness, 2).ToString("0.##", CultureInfo.InvariantCulture),
+                (settings, value) => settings with { MathBrightness = ParseFloatRange(value, 0.8, 1.6, "公式笔划亮度") },
+                InputHint: "输入小数 0.8–1.6（默认 1.15）"),
+            new("tikz-renderer", "排版与公式", "TikZ 绘图引擎", FuiSettingKind.Choice,
+                Options(TikzRendererValues, ("builtin", "内置 T1"), ("auto", "智能回退"), ("tex", "本机 TeX T2"), ("typst", "Typst T3")),
+                false, settings => settings.TikzRenderer,
+                (settings, value) => settings with { TikzRenderer = NormalizeOption(value, TikzRendererValues, "TikZ 绘图引擎") }),
+            new("markdown-typographer", "排版与公式", "排版标点美化", FuiSettingKind.Toggle,
+                Options(["false", "true"], ("false", "关闭"), ("true", "开启")),
+                false, settings => settings.MarkdownTypographer ? "true" : "false",
+                (settings, value) => settings with { MarkdownTypographer = ParseBool(value, "markdown-typographer") }),
+            new("markdown-numbered-headings", "排版与公式", "标题自动编号", FuiSettingKind.Toggle,
+                Options(["false", "true"], ("false", "关闭"), ("true", "开启")),
+                false, settings => settings.MarkdownNumberedHeadings ? "true" : "false",
+                (settings, value) => settings with { MarkdownNumberedHeadings = ParseBool(value, "markdown-numbered-headings") }),
+            new("markdown-code-line-numbers", "排版与公式", "代码块行号", FuiSettingKind.Toggle,
+                Options(["true", "false"], ("true", "显示"), ("false", "隐藏")),
+                false, settings => settings.MarkdownCodeLineNumbers ? "true" : "false",
+                (settings, value) => settings with { MarkdownCodeLineNumbers = ParseBool(value, "markdown-code-line-numbers") }),
             new("copy-on-select", "编辑", "选中自动复制", FuiSettingKind.Toggle,
                 Options(["false", "true"], ("false", "关闭（手动复制）"), ("true", "开启（松手复制）")),
                 false, settings => settings.CopyOnSelect ? "true" : "false",
@@ -333,6 +401,23 @@ internal static class FuiSettingCatalog
         if (value < FuiSidePanelCatalog.MinRatio || value > FuiSidePanelCatalog.MaxRatio)
             throw new ArgumentException($"{label} 超出范围：请输入 {FuiSidePanelCatalog.MinRatio:0.##}–{FuiSidePanelCatalog.MaxRatio:0.##}（15%–55%）。");
         return Math.Round(value, 3);
+    }
+
+    private static double ParseFloatRange(string raw, double min, double max, string label)
+    {
+        var trimmed = raw.Trim().TrimEnd('×', 'x', 'X');
+        if (!double.TryParse(trimmed, NumberStyles.Float, CultureInfo.InvariantCulture, out var value) || !double.IsFinite(value))
+            throw new ArgumentException($"{label} 必须是数字（范围 {min:0.##}–{max:0.##}）。");
+        if (value < min - 1e-6 || value > max + 1e-6)
+            throw new ArgumentException($"{label} 超出范围：请输入 {min:0.##}–{max:0.##} 之间的数字。");
+        return Math.Round(Math.Clamp(value, min, max), 2);
+    }
+
+    private static string NormalizeOption(string raw, IReadOnlyList<string> allowed, string label)
+    {
+        var norm = raw.Trim().ToLowerInvariant();
+        if (allowed.Contains(norm, StringComparer.Ordinal)) return norm;
+        throw new ArgumentException($"{label} 无效值：{raw}（可选：{string.Join(" / ", allowed)}）。");
     }
 }
 

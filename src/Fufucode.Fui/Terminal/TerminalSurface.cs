@@ -505,7 +505,7 @@ internal sealed class TerminalSurface : IDisposable
                 var span = spans[i];
                 var part = TerminalText.Clip(span.Text, maxWidth - used);
                 if (part.Length == 0) continue;
-                PaintSpanCoalesced(paint, part, span.Ink, span.Link, theme, hyperlinks, ref activeStyle);
+                PaintSpanCoalesced(paint, part, span.Ink, span.Link, span.FgRgb, span.BgRgb, theme, hyperlinks, ref activeStyle);
                 used += TerminalText.Width(part);
             }
         }
@@ -514,7 +514,7 @@ internal sealed class TerminalSurface : IDisposable
             var part = TerminalText.Clip(row.Text, maxWidth);
             if (part.Length > 0)
             {
-                PaintSpanCoalesced(paint, part, row.Ink, null, theme, hyperlinks, ref activeStyle);
+                PaintSpanCoalesced(paint, part, row.Ink, null, null, null, theme, hyperlinks, ref activeStyle);
                 used += TerminalText.Width(part);
             }
         }
@@ -529,28 +529,31 @@ internal sealed class TerminalSurface : IDisposable
         if (row.Spans is not { Count: > 0 } spans ||
             !string.Equals(spans.Text, row.Text, StringComparison.Ordinal))
         {
-            PaintSpanCoalesced(paint, row.Text, row.Ink, null, theme, hyperlinks, ref activeStyle);
+            PaintSpanCoalesced(paint, row.Text, row.Ink, null, null, null, theme, hyperlinks, ref activeStyle);
         }
         else
         {
             for (var i = 0; i < spans.Count; i++)
             {
                 var span = spans[i];
-                PaintSpanCoalesced(paint, span.Text, span.Ink, span.Link, theme, hyperlinks, ref activeStyle);
+                PaintSpanCoalesced(paint, span.Text, span.Ink, span.Link, span.FgRgb, span.BgRgb, theme, hyperlinks, ref activeStyle);
             }
         }
         if (activeStyle.Length > 0) paint.Append(theme.Reset);
     }
 
-    private static void PaintSpanCoalesced(StringBuilder paint, string text, Ink ink, string? link, TuiTheme theme,
-        TuiHyperlinkPolicy hyperlinks, ref string activeStyle)
+    private static void PaintSpanCoalesced(StringBuilder paint, string text, Ink ink, string? link,
+        int? fgRgb, int? bgRgb, TuiTheme theme, TuiHyperlinkPolicy hyperlinks, ref string activeStyle)
     {
-        var nextStyle = theme.StylingEnabled && ink != Ink.Plain ? theme.Style(ink) : "";
+        var nextStyle = theme.StylingEnabled && (ink != Ink.Plain || fgRgb is not null || bgRgb is not null)
+            ? theme.Style(ink, fgRgb, bgRgb)
+            : "";
         if (!string.Equals(nextStyle, activeStyle, StringComparison.Ordinal))
         {
-            // Pure foreground SGR ("\x1b[38;...") cleanly overrides another pure foreground without needing Reset.
-            var pureForegroundTransition = nextStyle.Length > 0 &&
-                activeStyle.StartsWith("\x1b[38;", StringComparison.Ordinal);
+            // Pure foreground SGR ("\x1b[38;5;Nm" or "\x1b[38;2;R;G;Bm") cleanly overrides another
+            // pure foreground without needing Reset. Any bold/dim/italic/underline/background style
+            // requires Reset before transitioning so attributes and backgrounds never bleed.
+            var pureForegroundTransition = nextStyle.Length > 0 && IsPureForegroundSgr(activeStyle);
             if (activeStyle.Length > 0 && !pureForegroundTransition)
                 paint.Append(theme.Reset);
             if (nextStyle.Length > 0)
@@ -558,6 +561,17 @@ internal sealed class TerminalSurface : IDisposable
             activeStyle = nextStyle;
         }
         paint.Append(hyperlinks.Wrap(text, link));
+    }
+
+    private static bool IsPureForegroundSgr(string sgr)
+    {
+        if (!sgr.StartsWith("\x1b[38;", StringComparison.Ordinal) || !sgr.EndsWith('m')) return false;
+        var body = sgr.AsSpan(5, sgr.Length - 6);
+        var semicolons = 0;
+        for (var i = 0; i < body.Length; i++)
+            if (body[i] == ';') semicolons++;
+        return (body.StartsWith("2;", StringComparison.Ordinal) && semicolons == 3) ||
+               (body.StartsWith("5;", StringComparison.Ordinal) && semicolons == 1);
     }
 
     private static bool TryDetectScrollShift(TerminalFrame old, TerminalFrame next,

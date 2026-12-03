@@ -258,6 +258,24 @@
             Keep = @()
         }
         @{
+            Id = 'diagram.plantuml'
+            Project = 'ext/diagram-plantuml/Fufucode.Plugins.DiagramPlantUml.csproj'
+            Dll = 'Fufucode.Plugins.DiagramPlantUml.dll'
+            StageSubdir = 'ext/diagram.plantuml'
+            BundledInNativeSetup = $false
+            AlsoDistZip = $true
+            Keep = @()
+        }
+        @{
+            Id = 'diagram.drawio'
+            Project = 'ext/diagram-drawio/Fufucode.Plugins.DiagramDrawio.csproj'
+            Dll = 'Fufucode.Plugins.DiagramDrawio.dll'
+            StageSubdir = 'ext/diagram.drawio'
+            BundledInNativeSetup = $false
+            AlsoDistZip = $true
+            Keep = @()
+        }
+        @{
             Id = 'preview.enhanced'
             Project = 'ext/enhanced-preview.local/Fufucode.Plugins.EnhancedPreview.csproj'
             Dll = 'Fufucode.Plugins.EnhancedPreview.dll'

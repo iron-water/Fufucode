@@ -85,6 +85,39 @@ internal sealed class TuiTheme
 
     internal string Style(Ink ink) => (uint)ink < (uint)_styles.Length ? _styles[(int)ink] : "";
 
+    internal string Style(Ink ink, int? fgRgb, int? bgRgb)
+    {
+        if (fgRgb is null && bgRgb is null) return Style(ink);
+        if (!_stylingEnabled) return "";
+        if (!ColorsEnabled) return Style(ink);
+
+        var parameters = new StringBuilder(40);
+        AppendAttributes(parameters, ink);
+
+        if (fgRgb is { } fg)
+        {
+            var r = (byte)((fg >> 16) & 0xFF);
+            var g = (byte)((fg >> 8) & 0xFF);
+            var b = (byte)(fg & 0xFF);
+            AppendParameter(parameters, FormatRgbParameter(r, g, b, background: false));
+        }
+        else if (ink != Ink.Plain)
+        {
+            var color = ColorFor(SemanticFor(ink), Palette);
+            AppendParameter(parameters, FormatChoiceParameter(color));
+        }
+
+        if (bgRgb is { } bg)
+        {
+            var r = (byte)((bg >> 16) & 0xFF);
+            var g = (byte)((bg >> 8) & 0xFF);
+            var b = (byte)(bg & 0xFF);
+            AppendParameter(parameters, FormatRgbParameter(r, g, b, background: true));
+        }
+
+        return parameters.Length == 0 ? "" : "\x1b[" + parameters + "m";
+    }
+
     internal static bool TryParseBackgroundReply(string payload, out int rgb)
     {
         rgb = 0;
@@ -120,26 +153,92 @@ internal sealed class TuiTheme
         if (!_stylingEnabled || ink == Ink.Plain) return "";
 
         var parameters = new StringBuilder(24);
-        if (IsBold(ink)) AppendParameter(parameters, "1");
-        if (IsDim(ink)) AppendParameter(parameters, "2");
-        if (ink == Ink.MarkdownEmphasis) AppendParameter(parameters, "3");
-        if (ink == Ink.Link) AppendParameter(parameters, "4");
-        if (ink == Ink.Selection) AppendParameter(parameters, "7");
-        if (ink == Ink.MarkdownStrike) AppendParameter(parameters, "9");
+        AppendAttributes(parameters, ink);
 
         if (ColorsEnabled)
         {
             var color = ColorFor(SemanticFor(ink), Palette);
-            var colorParameter = ColorDepth switch
-            {
-                TuiColorDepth.TrueColor => $"38;2;{color.Red};{color.Green};{color.Blue}",
-                TuiColorDepth.Ansi256 => $"38;5;{color.Ansi256}",
-                _ => color.Ansi16.ToString(CultureInfo.InvariantCulture)
-            };
-            AppendParameter(parameters, colorParameter);
+            AppendParameter(parameters, FormatChoiceParameter(color));
         }
 
         return parameters.Length == 0 ? "" : "\x1b[" + parameters + "m";
+    }
+
+    private static void AppendAttributes(StringBuilder parameters, Ink ink)
+    {
+        if (IsBold(ink)) AppendParameter(parameters, "1");
+        if (IsDim(ink)) AppendParameter(parameters, "2");
+        if (IsItalic(ink)) AppendParameter(parameters, "3");
+        if (IsUnderline(ink)) AppendParameter(parameters, "4");
+        if (ink == Ink.Selection) AppendParameter(parameters, "7");
+        if (ink == Ink.MarkdownStrike) AppendParameter(parameters, "9");
+    }
+
+    private string FormatChoiceParameter(ColorChoice color) => ColorDepth switch
+    {
+        TuiColorDepth.TrueColor => $"38;2;{color.Red};{color.Green};{color.Blue}",
+        TuiColorDepth.Ansi256 => $"38;5;{color.Ansi256}",
+        _ => color.Ansi16.ToString(CultureInfo.InvariantCulture)
+    };
+
+    private string FormatRgbParameter(byte red, byte green, byte blue, bool background) => ColorDepth switch
+    {
+        TuiColorDepth.TrueColor => background
+            ? $"48;2;{red};{green};{blue}"
+            : $"38;2;{red};{green};{blue}",
+        TuiColorDepth.Ansi256 => background
+            ? $"48;5;{RgbToAnsi256(red, green, blue)}"
+            : $"38;5;{RgbToAnsi256(red, green, blue)}",
+        _ => RgbToAnsi16(red, green, blue, background).ToString(CultureInfo.InvariantCulture)
+    };
+
+    internal static byte RgbToAnsi256(byte red, byte green, byte blue)
+    {
+        static int CubeIndex(byte c) => c < 48 ? 0 : c < 115 ? 1 : (c - 35) / 40;
+        static int CubeLevel(int idx) => idx == 0 ? 0 : 55 + idx * 40;
+
+        var ri = CubeIndex(red);
+        var gi = CubeIndex(green);
+        var bi = CubeIndex(blue);
+        var cr = CubeLevel(ri);
+        var cg = CubeLevel(gi);
+        var cb = CubeLevel(bi);
+        var cubeDist = (red - cr) * (red - cr) + (green - cg) * (green - cg) + (blue - cb) * (blue - cb);
+        var cubeCode = (byte)(16 + 36 * ri + 6 * gi + bi);
+
+        var avg = (red + green + blue) / 3;
+        var grayIdx = Math.Clamp((avg - 8 + 5) / 10, 0, 23);
+        var grayLevel = 8 + grayIdx * 10;
+        var grayDist = (red - grayLevel) * (red - grayLevel) +
+            (green - grayLevel) * (green - grayLevel) +
+            (blue - grayLevel) * (blue - grayLevel);
+        return grayDist < cubeDist ? (byte)(232 + grayIdx) : cubeCode;
+    }
+
+    internal static byte RgbToAnsi16(byte red, byte green, byte blue, bool background)
+    {
+        ReadOnlySpan<(byte Code, byte R, byte G, byte B)> palette =
+        [
+            (30, 0, 0, 0), (31, 170, 0, 0), (32, 0, 170, 0), (33, 170, 85, 0),
+            (34, 0, 0, 170), (35, 170, 0, 170), (36, 0, 170, 170), (37, 170, 170, 170),
+            (90, 85, 85, 85), (91, 255, 85, 85), (92, 85, 255, 85), (93, 255, 255, 85),
+            (94, 85, 85, 255), (95, 255, 85, 255), (96, 85, 255, 255), (97, 255, 255, 255)
+        ];
+        var bestCode = (byte)37;
+        var bestDist = int.MaxValue;
+        foreach (var entry in palette)
+        {
+            var dr = red - entry.R;
+            var dg = green - entry.G;
+            var db = blue - entry.B;
+            var dist = dr * dr + dg * dg + db * db;
+            if (dist < bestDist)
+            {
+                bestDist = dist;
+                bestCode = entry.Code;
+            }
+        }
+        return background ? (byte)(bestCode + 10) : bestCode;
     }
 
     private static void AppendParameter(StringBuilder builder, string value)
@@ -150,10 +249,18 @@ internal sealed class TuiTheme
 
     private static bool IsBold(Ink ink) => ink is Ink.Header or Ink.User or Ink.Error or Ink.Approval or
         Ink.Composer or Ink.PanelTitle or Ink.Heading or Ink.SyntaxKeyword or Ink.SyntaxType or Ink.DiffAdded or
-        Ink.DiffRemoved or Ink.MarkdownStrong or Ink.ToolRunning or Ink.ToolTitle or
+        Ink.DiffRemoved or Ink.MarkdownStrong or Ink.MarkdownStrongEmphasis or Ink.MarkdownKbd or
+        Ink.Heading1 or Ink.Heading2 or Ink.Heading3 or Ink.Heading4 or Ink.Heading5 or
+        Ink.AlertNote or Ink.AlertTip or Ink.AlertImportant or Ink.AlertWarning or Ink.AlertCaution or
+        Ink.CodeHighlight or Ink.ToolRunning or Ink.ToolTitle or
         Ink.AnimBright or Ink.AnimPeak or Ink.AnimNotePeak;
 
-    private static bool IsDim(Ink ink) => ink is Ink.Quiet or Ink.Status or Ink.CodeFence or Ink.Thinking or Ink.Info;
+    private static bool IsDim(Ink ink) => ink is Ink.Quiet or Ink.Status or Ink.CodeFence or Ink.Thinking or
+        Ink.Info or Ink.Heading6 or Ink.CodeLineNumber;
+
+    private static bool IsItalic(Ink ink) => ink is Ink.MarkdownEmphasis or Ink.MarkdownStrongEmphasis or Ink.Heading6;
+
+    private static bool IsUnderline(Ink ink) => ink is Ink.Link or Ink.MarkdownUnderline or Ink.Heading1 or Ink.MarkdownAbbr;
 
     private static SemanticColor SemanticFor(Ink ink) => ink switch
     {
@@ -187,7 +294,26 @@ internal sealed class TuiTheme
         Ink.Link => SemanticColor.Link,
         Ink.MarkdownStrong => SemanticColor.Assistant,
         Ink.MarkdownEmphasis => SemanticColor.Assistant,
+        Ink.MarkdownStrongEmphasis => SemanticColor.Assistant,
         Ink.MarkdownStrike => SemanticColor.Quiet,
+        Ink.MarkdownUnderline => SemanticColor.MarkdownUnderline,
+        Ink.MarkdownHighlight => SemanticColor.MarkdownHighlight,
+        Ink.MarkdownKbd => SemanticColor.MarkdownKbd,
+        Ink.MarkdownScript => SemanticColor.MarkdownScript,
+        Ink.MarkdownAbbr => SemanticColor.Info,
+        Ink.Heading1 => SemanticColor.Heading1,
+        Ink.Heading2 => SemanticColor.Heading,
+        Ink.Heading3 => SemanticColor.Heading3,
+        Ink.Heading4 => SemanticColor.Heading4,
+        Ink.Heading5 => SemanticColor.Heading5,
+        Ink.Heading6 => SemanticColor.Heading6,
+        Ink.AlertNote => SemanticColor.AlertNote,
+        Ink.AlertTip => SemanticColor.AlertTip,
+        Ink.AlertImportant => SemanticColor.AlertImportant,
+        Ink.AlertWarning => SemanticColor.AlertWarning,
+        Ink.AlertCaution => SemanticColor.AlertCaution,
+        Ink.CodeLineNumber => SemanticColor.ToolBorder,
+        Ink.CodeHighlight => SemanticColor.Heading,
         Ink.QuoteBar => SemanticColor.QuoteBar,
         Ink.Quote => SemanticColor.Quote,
         Ink.ToolSuccess => SemanticColor.ToolSuccess,
@@ -252,6 +378,20 @@ internal sealed class TuiTheme
             SemanticColor.DiffRemoved => new(91, 224, 108, 117, 130),
             SemanticColor.DiffMeta => new(90, 140, 170, 190, 210),
             SemanticColor.Link => new(96, 81, 103, 232, 249),
+            SemanticColor.MarkdownUnderline => new(95, 183, 196, 181, 253),
+            SemanticColor.MarkdownHighlight => new(93, 227, 253, 224, 71),
+            SemanticColor.MarkdownKbd => new(96, 153, 186, 230, 253),
+            SemanticColor.MarkdownScript => new(94, 147, 165, 180, 252),
+            SemanticColor.Heading1 => new(96, 45, 56, 211, 238),
+            SemanticColor.Heading3 => new(96, 81, 103, 232, 249),
+            SemanticColor.Heading4 => new(95, 177, 192, 132, 252),
+            SemanticColor.Heading5 => new(97, 250, 186, 198, 214),
+            SemanticColor.Heading6 => new(90, 246, 148, 163, 184),
+            SemanticColor.AlertNote => new(94, 75, 96, 165, 250),
+            SemanticColor.AlertTip => new(92, 78, 74, 222, 128),
+            SemanticColor.AlertImportant => new(95, 177, 192, 132, 252),
+            SemanticColor.AlertWarning => new(93, 220, 251, 191, 36),
+            SemanticColor.AlertCaution => new(91, 203, 248, 113, 113),
             SemanticColor.QuoteBar => new(96, 45, 34, 211, 238),
             SemanticColor.Quote => new(97, 252, 204, 218, 232),
             _ => new(97, 255, 224, 230, 238)
@@ -299,6 +439,20 @@ internal sealed class TuiTheme
             SemanticColor.DiffRemoved => new(31, 160, 175, 40, 40),
             SemanticColor.DiffMeta => new(90, 90, 100, 110, 124),
             SemanticColor.Link => new(36, 31, 8, 145, 178),
+            SemanticColor.MarkdownUnderline => new(35, 92, 109, 40, 217),
+            SemanticColor.MarkdownHighlight => new(33, 136, 161, 98, 7),
+            SemanticColor.MarkdownKbd => new(34, 25, 30, 64, 175),
+            SemanticColor.MarkdownScript => new(34, 62, 67, 56, 202),
+            SemanticColor.Heading1 => new(36, 31, 8, 145, 178),
+            SemanticColor.Heading3 => new(36, 30, 14, 116, 144),
+            SemanticColor.Heading4 => new(35, 91, 126, 34, 206),
+            SemanticColor.Heading5 => new(90, 241, 71, 85, 105),
+            SemanticColor.Heading6 => new(90, 244, 100, 116, 139),
+            SemanticColor.AlertNote => new(34, 26, 29, 78, 216),
+            SemanticColor.AlertTip => new(32, 28, 21, 128, 61),
+            SemanticColor.AlertImportant => new(35, 91, 126, 34, 206),
+            SemanticColor.AlertWarning => new(33, 130, 180, 83, 9),
+            SemanticColor.AlertCaution => new(31, 124, 185, 28, 28),
             SemanticColor.QuoteBar => new(36, 31, 8, 145, 178),
             SemanticColor.Quote => new(30, 238, 52, 64, 78),
             _ => new(30, 235, 36, 41, 47)
@@ -432,6 +586,20 @@ internal sealed class TuiTheme
         DiffRemoved,
         DiffMeta,
         Link,
+        MarkdownUnderline,
+        MarkdownHighlight,
+        MarkdownKbd,
+        MarkdownScript,
+        Heading1,
+        Heading3,
+        Heading4,
+        Heading5,
+        Heading6,
+        AlertNote,
+        AlertTip,
+        AlertImportant,
+        AlertWarning,
+        AlertCaution,
         QuoteBar,
         Quote,
         ToolSuccess,

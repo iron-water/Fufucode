@@ -14,7 +14,7 @@ internal sealed partial class TuiController
         FuiEnterProfiles.Help(settings.EnterScheme) + " · Alt+Enter / Ctrl+J 换行 · ↑↓ 历史 · PgUp/PgDn 滚动\n" +
         "Esc 清选择 / 关闭候选 / 停止 · Ctrl+C 复制选区 / 停止 / 清空 / 退出 · Ctrl+D 退出\n" +
         "Ctrl+A 全选 · Shift+方向/Home/End/PgUp/PgDn 扩选 · Ctrl+X 剪切 · Ctrl+V/Shift+Insert 粘贴\n" +
-        "Ctrl+Space 本地词补全 · :smile: Emoji 短码 · /vim 切换 Insert/Normal\n" +
+        "Ctrl+Space 本地词补全 · :smile: Emoji 短码 · /settings vim 切换 Insert/Normal\n" +
         "Vim Normal：h/j/k/l · 0/$ · w/b · x · dd · yy/p · u · i/a/o · Esc\n" +
         "Ctrl+P 命令 · Tab 补全 /命令 或 @文件 · Alt+V 粘贴图片 · Ctrl+R 输入历史 · Ctrl+F 搜索\n" +
         "Shift+Tab 切换权限：请求编辑 → 自动批准 → 完全访问\n" +
@@ -196,7 +196,18 @@ internal sealed partial class TuiController
         _backgroundCommands.Count == 0 ? null : [.. _backgroundCommands],
         _queuedEntries.Count == 0 ? null : [.. _queuedEntries],
         _draggingTranscriptScrollbar ? 3 : _draggingDivider,
-        _settings.MaxDraftRows, _inlineEdit?.Hint, _approvals.FirstOrDefault()?.AllowSession == true, _dialog?.Snapshot());
+        _settings.MaxDraftRows, _inlineEdit?.Hint, _approvals.FirstOrDefault()?.AllowSession == true, _dialog?.Snapshot(),
+        MarkdownOptions: new MarkdownRenderOptions(
+            Typographer: _settings.MarkdownTypographer,
+            NumberedHeadings: _settings.MarkdownNumberedHeadings,
+            CodeLineNumbers: _settings.MarkdownCodeLineNumbers),
+        MathOptions: new FormulaRenderOptions(
+            Scale: (float)_settings.MathScale,
+            Brightness: (float)_settings.MathBrightness,
+            ColorMode: _settings.MathColorMode,
+            InlineMode: _settings.InlineMathMode,
+            MathSyntax: _settings.MathSyntax,
+            TikzMode: _settings.TikzRenderer));
     }
 
     private static (FuiInputHistoryStore? History, Composer Composer) CreateEditor(FuiSettings settings, string? dataRoot,
@@ -292,6 +303,8 @@ internal sealed partial class TuiController
                 case TuiEvent.BackgroundCommandsUpdated bg:
                     _backgroundCommands.Clear();
                     _backgroundCommands.AddRange(bg.Commands);
+                    if (_pickerAction == "jobs")
+                        _picker?.ReplaceChoices(FuiJobsWorkbench.Choices(_agentActivity, _backgroundCommands));
                     if (!string.IsNullOrWhiteSpace(bg.Notice))
                         AppendLine("info", bg.Notice);
                     break;
@@ -604,7 +617,7 @@ internal sealed partial class TuiController
             return;
         }
         if (key is { Key: ConsoleKey.Enter, Modifiers: 0 } && _pickerAction == "commands" &&
-            _picker?.Current is { Value: "paste-image" or "paste" } command &&
+            _picker?.Current is { Value: "paste" } command &&
             CanRun(FuiCommands.Get(command.Value)!))
         {
             ClosePicker();
@@ -620,7 +633,7 @@ internal sealed partial class TuiController
             return;
         }
         if (key.Key == ConsoleKey.Escape) { Stop(); return; }
-        if (key.Key == ConsoleKey.F1) { Info(FuiCommands.HelpFor(_settings)); return; }
+        if (key.Key == ConsoleKey.F1) { OpenHelpModal(); return; }
         if (HandleEnterKey(key)) return;
         var revision = _composer.Revision;
         var cursor = _composer.Cursor;
@@ -1137,10 +1150,7 @@ internal sealed partial class TuiController
         if (hit.Kind == MouseHitKind.AttachmentHeader)
         {
             if (_job is null)
-            {
-                var cmdName = _attachments.Count > 0 ? "detach" : "attach";
-                if (FuiCommands.Get(cmdName) is { } cmd && CanRun(cmd)) Run(cmd, "");
-            }
+                TriggerUiAction(_attachments.Count > 0 ? "detach" : "attach");
             return;
         }
         if (hit.Kind == MouseHitKind.WelcomeAction)
@@ -1248,14 +1258,13 @@ internal sealed partial class TuiController
         if (action == "status-pill")
         {
             if (_busy) Stop();
-            else if (_job is null && FuiCommands.Get("stats") is { } statsCmd && CanRun(statsCmd)) Run(statsCmd, "");
+            else TriggerUiAction("stats");
             return;
         }
         if (_job is not null) return;
         if (action is not ("model" or "thinking" or "mode" or "agents" or "usage" or "context" or "queue" or "doctor"))
             return;
-        if (FuiCommands.Get(action) is not { } command || !CanRun(command)) return;
-        Run(command, "");
+        TriggerUiAction(action);
     }
 
     private void ActivateHeaderAction(string? action)
@@ -1341,7 +1350,7 @@ internal sealed partial class TuiController
                 if (_job is { Id: "shell", Cancellable: true } shellJob) shellJob.Lifetime.Cancel();
                 return;
             case "bg":
-                if (_job is null && FuiCommands.Get("bg") is { } bgCmd && CanRun(bgCmd)) Run(bgCmd, "");
+                TriggerUiAction("bg");
                 return;
             case "dequeue":
                 if (_job is null && _busyPrompt is null) TryDequeueLastBusyPrompt();
@@ -1352,7 +1361,7 @@ internal sealed partial class TuiController
             case "working":
                 if (_job is not null) return;
                 var target = CurrentPlan.HasItems ? "plan" : _agentActivity.Jobs.Count > 0 ? "agents" : "stats";
-                if (FuiCommands.Get(target) is { } workCmd && CanRun(workCmd)) Run(workCmd, "");
+                TriggerUiAction(target);
                 return;
         }
     }
@@ -1364,7 +1373,7 @@ internal sealed partial class TuiController
         {
             case "commands": Commands(); return;
             case "attach":
-                if (FuiCommands.Get("attach") is { } cmd && CanRun(cmd)) Run(cmd, "");
+                TriggerUiAction("attach");
                 return;
             case "help": OpenHelpModal(); return;
         }
@@ -1387,12 +1396,9 @@ internal sealed partial class TuiController
             }
             return;
         }
-        if (FuiCommands.Get(action) is { } cmd && CanRun(cmd))
-        {
-            _sidePanelFocused = false;
-            _rightPanelFocused = false;
-            Run(cmd, "");
-        }
+        _sidePanelFocused = false;
+        _rightPanelFocused = false;
+        TriggerUiAction(action);
     }
 
     private void SelectPicker(int index)
@@ -1664,11 +1670,9 @@ internal sealed partial class TuiController
             else if (!rawDraft.StartsWith("/skill:", StringComparison.Ordinal))
             {
                 var command = text.TrimEnd();
-                if (command is "/paste-image" or "/paste" ||
-                    command.Equals("/paste-image", StringComparison.OrdinalIgnoreCase) ||
-                    command.Equals("/paste", StringComparison.OrdinalIgnoreCase))
+                if (command.Equals("/paste", StringComparison.OrdinalIgnoreCase))
                 {
-                    if (CanRun(FuiCommands.Get(command[1..])!))
+                    if (CanRun(FuiCommands.Get("paste")!))
                     {
                         TakeComposerText();
                         PasteClipboardImage();

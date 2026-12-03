@@ -67,12 +67,12 @@ internal static class SessionTitleTests
             Require(frame.Rows[0].Text.Contains("实现左侧栏", StringComparison.Ordinal),
                 "header row renders generated session title");
 
-            // Configure dedicated naming model via /title-model and verify persistence + invocation.
-            Type(ui, "/title-model fast-namer-v1");
+            // Configure dedicated naming model via /settings title-model and verify persistence + invocation.
+            Type(ui, "/settings title-model fast-namer-v1");
             ui.Key(new('\r', ConsoleKey.Enter, false, false, true), 20, 0);
             ui.Update();
             Eq("fast-namer-v1", FuiSettingsStore.Load(root.FullName).Current.TitleModel,
-                "/title-model persists custom naming model");
+                "/settings title-model persists custom naming model");
 
             var session2 = new TitleTestSession(id: "title-s2");
             var ui2 = new TuiController(session2, CancellationToken.None, dataRoot: root.FullName,
@@ -88,10 +88,10 @@ internal static class SessionTitleTests
             Eq("fast-namer-v1", session2.LastPreferredModel, "custom TitleModel is passed to generator");
 
             // Reset back to default main model.
-            Type(ui2, "/title-model default");
+            Type(ui2, "/settings title-model default");
             ui2.Key(new('\r', ConsoleKey.Enter, false, false, true), 20, 0);
             ui2.Update();
-            Eq("", FuiSettingsStore.Load(root.FullName).Current.TitleModel, "/title-model default restores main model");
+            Eq("", FuiSettingsStore.Load(root.FullName).Current.TitleModel, "/settings title-model default restores main model");
 
             // Disabled AutoTitle must not trigger generation.
             store.Update(s => s with { AutoTitle = false });

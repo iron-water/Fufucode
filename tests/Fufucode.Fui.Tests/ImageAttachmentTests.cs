@@ -148,7 +148,7 @@ internal static class ImageAttachmentTests
 
     private static void CheckClipboardImage(ProjectFiles files, byte[] png, CancellationToken ct)
     {
-        Check(FuiCommands.Get("paste-image") is { Kind: CommandKind.Files },
+        Check(FuiCommands.Get("paste") is { Kind: CommandKind.Files },
             "Windows clipboard image command is not registered");
         Check(ProjectImage.DecodeClipboardFormats(png, null, null, ProjectFiles.MaxAttachmentBytes)!.SequenceEqual(png),
             "PNG clipboard format changed bytes");
@@ -255,18 +255,18 @@ internal static class ImageAttachmentTests
                 await Until(view => view.Attachments is { Count: var count } && count == expected);
             }
             var maximumErrors = ui.View().Lines.Count(line => line.Kind == "error" && line.Text.Contains("最多附加 4"));
-            Type("/paste-image");
+            Type("/paste");
             ui.Key(new('\0', ConsoleKey.Enter, false, false, true), 12, 25);
             await Until(view => view.Lines.Count(line => line.Kind == "error" && line.Text.Contains("最多附加 4")) > maximumErrors);
-            Check(ui.View() is { Attachments.Count: 4 }, "typed /paste-image bypassed the attachment limit");
+            Check(ui.View() is { Attachments.Count: 4 }, "typed /paste bypassed the attachment limit");
 
             maximumErrors++;
             ui.Key(new('\0', ConsoleKey.P, false, false, true), 12, 25);
             await Until(view => view.Overlay?.Title == "命令");
-            Type("paste-image");
+            Type("paste");
             ui.Key(new('\0', ConsoleKey.Enter, false, false, false), 12, 25);
             await Until(view => view.Lines.Count(line => line.Kind == "error" && line.Text.Contains("最多附加 4")) > maximumErrors);
-            Check(ui.View() is { Attachments.Count: 4 }, "command-palette /paste-image bypassed the attachment limit");
+            Check(ui.View() is { Attachments.Count: 4 }, "command-palette /paste bypassed the attachment limit");
         }
         finally
         {

@@ -166,7 +166,7 @@ internal static class SettingsTests
         {
             var store = FuiSettingsStore.Load(root.FullName);
             var ui = new TuiController(new Session(), CancellationToken.None, root.FullName, store);
-            Type(ui, "/theme");
+            Type(ui, "/settings theme");
             Key(ui, ConsoleKey.Enter, ctrl: true);
             Eq("主题", ui.View().Overlay?.Title, "theme quick panel");
             Type(ui, "light");
@@ -254,7 +254,7 @@ internal static class SettingsTests
         {
             var store = FuiSettingsStore.Load(root.FullName);
             var ui = new TuiController(new Session(), CancellationToken.None, root.FullName, store);
-            Type(ui, "/keys");
+            Type(ui, "/settings keys");
             Key(ui, ConsoleKey.Enter, ctrl: true);
             Eq("按键", ui.View().Overlay?.Title, "keys panel");
             Eq(FuiKeyBindingCatalog.All.Length, ui.View().Overlay!.Items.Count, "all safe actions are exposed");
@@ -369,30 +369,30 @@ internal static class SettingsTests
             Eq(9, store.Current.MaxDraftRows, "maxDraftRows loaded");
             Eq("expanded", store.Current.PlanDockMode, "planDockMode loaded");
 
-            // 2. /config set, export, reload, reset confirm
+            // 2. /settings set, export, reload, reset confirm
             var ui = new TuiController(new Session(), CancellationToken.None, root.FullName, store);
             Eq("expanded", ui.PlanDockMode, "controller initializes PlanDockMode from persisted settings");
             Eq(9, ui.View().MaxDraftRows, "controller exposes MaxDraftRows to view");
 
-            Type(ui, "/config set copy-on-select true");
+            Type(ui, "/settings set copy-on-select true");
             Key(ui, ConsoleKey.Enter, ctrl: true);
-            Eq(true, store.Current.CopyOnSelect, "/config set updates copyOnSelect");
+            Eq(true, store.Current.CopyOnSelect, "/settings set updates copyOnSelect");
 
-            Type(ui, "/config set key.panel-left ctrl+alt+k");
+            Type(ui, "/settings set key.panel-left ctrl+alt+k");
             Key(ui, ConsoleKey.Enter, ctrl: true);
             Eq("ctrl+alt+k", store.Current.Keybindings[FuiKeyBindingCatalog.ToggleLeftPanel],
-                "/config set key.<action> updates keybinding");
+                "/settings set key.<action> updates keybinding");
 
-            Type(ui, "/config export");
+            Type(ui, "/settings export");
             Key(ui, ConsoleKey.Enter, ctrl: true);
             var examplePath = Path.Combine(root.FullName, "fui", "settings.example.jsonc");
-            Require(File.Exists(examplePath), "/config export creates annotated settings.example.jsonc");
+            Require(File.Exists(examplePath), "/settings export creates annotated settings.example.jsonc");
             var exampleText = File.ReadAllText(examplePath);
             Require(exampleText.Contains("copyOnSelect", StringComparison.Ordinal) &&
                     exampleText.Contains("ctrl+alt+r", StringComparison.Ordinal),
                 "annotated config template documents copyOnSelect and keybindings");
 
-            // External manual edit + /config reload hot-reloads live state.
+            // External manual edit + /settings reload hot-reloads live state.
             File.WriteAllText(cfgPath, """
                 {
                   // 手动改成 light 与 4 行滚轮
@@ -403,12 +403,12 @@ internal static class SettingsTests
                   "maxDraftRows": 11,
                 }
                 """);
-            Type(ui, "/config reload");
+            Type(ui, "/settings reload");
             Key(ui, ConsoleKey.Enter, ctrl: true);
-            Eq("light", ui.View().Theme, "/config reload updates live theme immediately");
-            Eq(false, store.Current.CopyOnSelect, "/config reload picks up copyOnSelect=false");
-            Eq(4, store.Current.WheelLines, "/config reload picks up wheelLines=4");
-            Eq(11, ui.View().MaxDraftRows, "/config reload picks up maxDraftRows=11");
+            Eq("light", ui.View().Theme, "/settings reload updates live theme immediately");
+            Eq(false, store.Current.CopyOnSelect, "/settings reload picks up copyOnSelect=false");
+            Eq(4, store.Current.WheelLines, "/settings reload picks up wheelLines=4");
+            Eq(11, ui.View().MaxDraftRows, "/settings reload picks up maxDraftRows=11");
 
             // 3. Inline editing of numeric settings in /settings (preserves & restores prior draft!).
             Type(ui, "keep-my-draft");
@@ -451,14 +451,14 @@ internal static class SettingsTests
             ui.Key(new('\0', ConsoleKey.L, false, true, true), 20, 0);
             Eq(false, ui.SidePanelOpen, "second Ctrl+Alt+L closes left sidebar");
 
-            // /config reset confirm restores all defaults.
+            // /settings reset confirm restores all defaults.
             ui.Key(new('\0', ConsoleKey.A, false, false, true), 20, 0);
             Key(ui, ConsoleKey.Backspace);
-            Type(ui, "/config reset confirm");
+            Type(ui, "/settings reset confirm");
             Key(ui, ConsoleKey.Enter, ctrl: true);
-            Eq("auto", store.Current.Theme, "/config reset confirm resets theme");
-            Eq(0, store.Current.WheelLines, "/config reset confirm resets wheelLines");
-            Eq(false, store.Current.CopyOnSelect, "/config reset confirm resets copyOnSelect to false");
+            Eq("auto", store.Current.Theme, "/settings reset confirm resets theme");
+            Eq(0, store.Current.WheelLines, "/settings reset confirm resets wheelLines");
+            Eq(false, store.Current.CopyOnSelect, "/settings reset confirm resets copyOnSelect to false");
         }
         finally { root.Delete(true); }
     }
@@ -576,9 +576,9 @@ internal static class SettingsTests
         Eq("已确认（DA1 声明 4）", confirmedSixel.State, "positive DA1 confirms Sixel");
 
         var ui = new TuiController(new Session(), CancellationToken.None, terminal: wt, terminalState: runtime);
-        Type(ui, "/terminal");
+        Type(ui, "/doctor terminal");
         Key(ui, ConsoleKey.Enter, ctrl: true);
-        Eq("终端", ui.View().Overlay?.Title, "terminal quick panel");
+        Eq("终端", ui.View().Overlay?.Title, "doctor terminal quick panel");
         Require(ui.View().Overlay!.Items.Any(item => item.Value == "links"), "terminal panel exposes links");
         Key(ui, ConsoleKey.Escape);
         Type(ui, "/doctor");

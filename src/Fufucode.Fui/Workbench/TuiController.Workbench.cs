@@ -47,7 +47,7 @@ internal sealed partial class TuiController
     }
     private int? _scrollTarget;
     private Task? _release;
-    private (FuiCommand Command, string Argument)? _deferred;
+    private (FuiCommand Command, string Argument, string? OverrideAction)? _deferred;
     private sealed record Result(FuiActionResult? Action = null, IReadOnlyList<FuiChoice>? Choices = null,
         string? Title = null, FileAttachment? File = null, FuiPrompt? Prompt = null,
         FuiCopyCatalog? Copy = null, FuiTranscriptCatalog? Transcript = null,
@@ -70,12 +70,28 @@ internal sealed partial class TuiController
     {
         get
         {
-            var status = (_job is null || _approvals.Count != 0 ? _status : FuiCommands.Get(_job.Id)?.Label ?? "读取上下文") +
+            var status = (_job is null || _approvals.Count != 0 ? _status : JobStatusLabel(_job.Id)) +
                 (_attachments.Count == 0 ? "" : $" · 附件 {_attachments.Count}");
             var agents = AgentStatusSummary;
             return agents.Length == 0 ? status : agents + " · " + status;
         }
     }
+
+    private static string JobStatusLabel(string jobId) =>
+        FuiCommands.Get(jobId)?.Label ?? jobId switch
+        {
+            "resume-all" => "恢复会话",
+            "tree" => "会话分支树",
+            "preview" => "预览项目文件",
+            "skills" => "选择本会话技能",
+            "mcp" => "MCP 只读目录",
+            "export" => "导出 Markdown",
+            "usage" => "查看用量",
+            "stats" => "会话统计",
+            "info" => "会话详情",
+            "title-model" => "会话命名模型",
+            _ => "读取上下文"
+        };
 
     private long _imageGeneration;
     private volatile bool _remoteImageDirty;
@@ -128,7 +144,10 @@ internal sealed partial class TuiController
         if (releasing && _release is null && _deferred is { } deferred && _job is null)
         {
             _deferred = null;
-            Run(deferred.Command, deferred.Argument);
+            if (deferred.OverrideAction == "tree")
+                RunTreeSwitch(deferred.Argument);
+            else if (CanRun(deferred.Command, deferred.Argument))
+                Run(deferred.Command, deferred.Argument);
         }
         if (_job is not { Task.IsCompleted: true } done) return;
         _job = null;
@@ -160,20 +179,18 @@ internal sealed partial class TuiController
             if (result.Copy is { } copy)
                 OpenCopyPicker(copy);
             else if (result.Transcript is { } transcript)
-                OpenTranscriptPicker(transcript);
-            else if (result.Choices is { } outlineChoices && done.Id == "outline")
-                OpenOutlinePicker(outlineChoices);
+                OpenTranscriptPicker(transcript, result.Query ?? "");
             else if (result.Choices is { Count: >= 2 } thinkingChoices && done.Id == "thinking")
                 OpenThinkingSliderDialog(thinkingChoices);
             else if (result.Choices is { } regularChoices)
             {
-                OpenPicker(done.Id, result.Title ?? FuiCommands.Get(done.Id)?.Label ?? done.Id, regularChoices,
+                OpenPicker(done.Id, result.Title ?? JobStatusLabel(done.Id), regularChoices,
                     query: result.Query ?? "",
                     options: new(
                         GroupHeader: FuiChoiceGroups.IsGroup,
                         PreserveOrder: true,
-                        Footer: result.Footer ?? (done.Id is "resume" or "resume-all"
-                            ? "Enter / Ctrl+Enter 切换会话 · 输入关键词按标题/项目/ID过滤 · /resume all 含空/归档"
+                        Footer: result.Footer ?? (done.Id is "resume" or "resume-all" or "tree"
+                            ? "Enter / Ctrl+Enter 切换会话 · 输入关键词按标题/项目/ID过滤 · /resume all 含空/归档 · /resume tree 分支树"
                             : done.Id == "move"
                                 ? "Enter 移入项目或目录 · 输入路径自动联想子目录 · Tab 进入目录 · 新目录自动建项"
                                 : null),
@@ -327,16 +344,19 @@ internal sealed partial class TuiController
         Run(command, argument);
     }
 
-    private bool DeferSessionCommand(FuiCommand command, string argument)
+    private bool DeferSessionCommand(FuiCommand command, string argument,
+        string? overrideAction = null, bool takeComposer = true)
     {
-        var browsing = command.Picker && argument.Length == 0 && command.Id != "fork";
+        var browsing = IsBrowsingSessionCommand(command, argument) && overrideAction != "tree";
         if (browsing || _release is null || _job is not null || _busy || _send is not null || _stop is not null || _reply is not null)
             return false;
-        if (command.Id is not ("new" or "resume" or "tree" or "fork" or "move" or "rename" or "export" or "model" or "thinking" or "compact"))
+        var deferredSessionSwitch = command.Id is ("new" or "resume" or "fork" or "move" or "rename" or "model" or "thinking" or "compact" or "kernel")
+            || (command.Id == "context" && IsContextExportArgument(argument));
+        if (!deferredSessionSwitch)
             return false;
-        _deferred = (command, argument);
+        _deferred = (command, argument, overrideAction);
         _status = "等待切换完成";
-        TakeComposerText();
+        if (takeComposer) TakeComposerText();
         Dirty = true;
         return true;
     }
@@ -345,10 +365,12 @@ internal sealed partial class TuiController
     {
         if (c.Id is "stop" or "quit") return true;
         if (_job is not null) { Error("上一项操作尚未结束。"); return false; }
-        if (c.Kind == CommandKind.Session && _active is not IFuiWorkbenchSession) { Error("当前会话未提供此操作。"); return false; }
+        var isSessionOp = c.Kind == CommandKind.Session || (c.Id == "context" && IsContextSessionSubcommand(argument));
+        if (isSessionOp && _active is not IFuiWorkbenchSession) { Error("当前会话未提供此操作。"); return false; }
         if (c.Id == "steer" && !_busy) { Error("仅能向运行中的回合插话。"); return false; }
-        var browsing = c.Picker && argument.Length == 0 && c.Id != "fork";
-        if (!browsing && c.Id is ("new" or "resume" or "tree" or "fork" or "move" or "rename" or "export" or "model" or "thinking" or "compact"))
+        var browsing = IsBrowsingSessionCommand(c, argument);
+        if (!browsing && (c.Id is ("new" or "resume" or "fork" or "move" or "rename" or "model" or "thinking" or "compact" or "kernel")
+            || (c.Id == "context" && IsContextExportArgument(argument))))
         {
             Observe(ref _release, () => { });
             if (_busy || _send is not null || _stop is not null || _reply is not null || _release is not null)
@@ -356,6 +378,24 @@ internal sealed partial class TuiController
         }
         return true;
     }
+
+    private static bool IsBrowsingSessionCommand(FuiCommand command, string argument) =>
+        command.Picker && command.Id != "fork" &&
+        (argument.Length == 0 ||
+         (command.Id == "resume" && (argument.Equals("all", StringComparison.OrdinalIgnoreCase) ||
+                                     argument.Equals("tree", StringComparison.OrdinalIgnoreCase))));
+
+    private static bool IsContextExportArgument(string argument)
+    {
+        var trimmed = argument.AsSpan().Trim();
+        return trimmed.Equals("export", StringComparison.OrdinalIgnoreCase) ||
+               trimmed.StartsWith("export ", StringComparison.OrdinalIgnoreCase) ||
+               trimmed.StartsWith("export\t", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsContextSessionSubcommand(string argument) =>
+        IsContextExportArgument(argument) ||
+        argument.Trim().Equals("usage", StringComparison.OrdinalIgnoreCase);
 
     private void Run(FuiCommand c, string argument)
     {
@@ -372,135 +412,289 @@ internal sealed partial class TuiController
                 return;
             }
             var backend = (IFuiWorkbenchSession)_active;
-            if (c.Id == "resume" && argument.Equals("all", StringComparison.OrdinalIgnoreCase))
+            if (c.Id == "resume")
             {
-                Begin("resume-all", async ct => new(Choices: await backend.ChoicesAsync("resume-all", ct),
-                    Title: "恢复会话（全部项目含空/归档）"), cancellable: true);
+                if (argument.Equals("all", StringComparison.OrdinalIgnoreCase))
+                {
+                    Begin("resume-all", async ct => new(Choices: await backend.ChoicesAsync("resume-all", ct),
+                        Title: "恢复会话（全部项目含空/归档）"), cancellable: true);
+                    return;
+                }
+                if (argument.Equals("tree", StringComparison.OrdinalIgnoreCase))
+                {
+                    Begin("tree", async ct => new(Choices: await backend.ChoicesAsync("tree", ct),
+                        Title: "会话分支树"), cancellable: true);
+                    return;
+                }
+            }
+            if (c.Id == "kernel")
+            {
+                var kernelArg = argument.Trim();
+                if (kernelArg.Length == 0 || kernelArg.Equals("reload", StringComparison.OrdinalIgnoreCase))
+                {
+                    Begin("kernel", async ct => new(Action: await backend.ExecuteAsync("reload", "", ct)));
+                    return;
+                }
+                if (kernelArg.Equals("rollback", StringComparison.OrdinalIgnoreCase))
+                {
+                    Begin("kernel", async ct => new(Action: await backend.ExecuteAsync("kernel", "rollback", ct)));
+                    return;
+                }
+                Error($"未知 /kernel 子命令：{kernelArg}。可选：reload、rollback。");
                 return;
             }
             if (c.Picker && argument.Length == 0)
                 Begin(c.Id, async ct => new(Choices: await backend.ChoicesAsync(c.Id, ct)), cancellable: true);
             else Begin(c.Id, async ct => new(Action: await backend.ExecuteAsync(c.Id, argument, ct)),
-                cancellable: c.Id == "usage" || (c.Id == "queue" && argument.Length == 0));
+                cancellable: c.Id == "queue" && argument.Length == 0);
             return;
         }
         if (c.Kind == CommandKind.Files)
         {
-            if (c.Id is "paste" or "paste-image")
+            if (c.Id == "paste")
             {
                 if (_attachments.Count >= ProjectFiles.MaxAttachments)
                 { Error($"每条消息最多附加 {ProjectFiles.MaxAttachments} 个文件。"); return; }
                 Begin(c.Id, async ct => new Result(File: await Files().ReadClipboardImageAsync(ct)), cancellable: true);
                 return;
             }
-            if (c.Id == "detach")
-            {
-                if (argument.Length == 0)
-                {
-                    if (_attachments.Count >= 2) OpenDetachMultiSelectDialog();
-                    else OpenPicker("detach", c.Label, _attachments.Select(a => new FuiChoice(a.Path, a.Path)).ToArray());
-                }
-                else if (_attachments.RemoveAll(a => SamePath(a.Path, argument)) != 0) Info($"已移除 {argument}");
-                else Error("该文件不在当前草稿中。");
-                return;
-            }
-            if (argument.Length == 0 || argument.EndsWith('/')) { Browse(c.Id, argument.Length == 0 ? "." : argument); return; }
-            var path = argument.Length >= 2 && argument[0] == '"' && argument[^1] == '"' ? argument[1..^1] : argument;
             if (c.Id == "attach")
             {
-                if (_attachments.Count >= ProjectFiles.MaxAttachments && !_attachments.Any(a => SamePath(a.Path, path)))
-                { Error($"每条消息最多附加 {ProjectFiles.MaxAttachments} 个文件。"); return; }
-                Begin(c.Id, async ct => new(File: await Files().ReadAttachmentAsync(path, ct)), cancellable: true);
+                RunAttachCommand(argument);
+                return;
             }
-            else if (c.Id == "diff") Begin(c.Id, async ct => new(Action: new(await Files().DiffAsync(path, ct))), cancellable: true);
-            else Begin(c.Id, async ct =>
+            if (c.Id == "diff")
             {
-                var file = await Files().ReadPreviewAsync(path, ct);
-                if (file.MimeType is not null && file.ImageBytes is not null)
-                {
-                    var header = $"{file.Path} · {file.ImageWidth}×{file.ImageHeight} · {file.FormatLabel ?? file.MimeType}";
-                    return new(Action: new(header), Images: [new TuiImage(file.Path, file.MimeType, file.ImageBytes, MaxRows: 18)]);
-                }
-                return new(Action: new($"{file.Path}\n{file.Text}"));
-            }, cancellable: true);
+                Diff(argument);
+                return;
+            }
             return;
         }
         switch (c.Id)
         {
             case "commands": Commands(); break;
-            case "help": Info(FuiCommands.HelpFor(_settings)); break;
+            case "help": OpenHelpModal(); break;
             case "panel": RunPanelCommand(argument); break;
-            case "settings": OpenSettings(argument); break;
+            case "settings": RunSettingsCommand(argument); break;
+            case "math-syntax": RunMathSyntaxCommand(argument); break;
             case "plugins": Plugins(argument); break;
-            case "layout": OpenLayoutStudioDialog(); break;
-            case "config": RunConfigCommand(argument); break;
-            case "theme":
-                if (argument.Length > 0 && FuiSettingCatalog.ThemeValues.Contains(argument.ToLowerInvariant(), StringComparer.Ordinal))
-                    SetSetting("theme", argument.ToLowerInvariant(), announce: true);
-                else if (argument.Length > 0)
-                    Error($"未知主题：{argument}。可选：auto、dark、light、mono。");
-                else
-                    OpenTheme();
-                break;
-            case "terminal": OpenTerminalPanel(); break;
-            case "doctor": Doctor(); break;
-            case "keys": OpenKeys(); break;
-            case "session": Info($"FUMO · {_active.Id}\n{_active.Project}\n{_active.Model ?? "未配置模型"}"); break;
-            case "title-model": OpenTitleModel(argument); break;
+            case "doctor": RunDoctorCommand(argument); break;
             case "connect": Connect(argument); break;
-            case "context": Context(); break;
-            case "capabilities": Capabilities(); break;
-            case "extensions": Extensions(); break;
-            case "mcp": Mcp(); break;
-            case "tools": ToggleSetting("expand-tools"); break;
-            case "expand":
-                _toolOverrides.Clear();
-                SetSetting("expand-tools", "detailed", announce: true, preserveScroll: true);
-                break;
-            case "collapse":
-                _toolOverrides.Clear();
-                SetSetting("expand-tools", "collapsed", announce: true, preserveScroll: true);
-                break;
-            case "thoughts": ToggleSetting("show-thinking"); break;
-            case "vim": ToggleSetting("vim-mode"); break;
-            case "agents": Agents(); break;
+            case "capabilities": Capabilities(argument); break;
             case "jobs": Jobs(); break;
-            case "bg":
-                if (_backgroundCommands.Count == 0) Info("当前没有后台运行中的命令。");
-                else Info("后台运行中的命令\n" + string.Join('\n', _backgroundCommands.Select(bg =>
-                    $"  ▸ $ {bg.Command} ({(DateTimeOffset.UtcNow - bg.StartedAt).TotalSeconds:0.0}s)")));
-                break;
-            case "plan": Plan(c.Id); break;
-            case "todo": HandleTodoCommand(argument); break;
-            case "stats": Stats(); break;
-            case "changes": Changes(argument); break;
-            case "review": Review(); break;
+            case "plan": HandlePlanCommand(argument); break;
+            case "context": RunContextCommand(argument); break;
+            case "transcript": OpenTranscript(argument); break;
+            case "copy": OpenCopy(); break;
+            case "tools": RunToolsCommand(argument); break;
             case "history": OpenPicker(c.Id, c.Label, BuildHistoryChoices(), argument,
                 new FuiPickerOptions(PreserveOrder: true, Detail: item => item.Detail)); break;
-            case "find": OpenPicker(c.Id, c.Label, _lines.Select((l, i) => new FuiChoice(i.ToString(), l.Text, l.Kind)).Reverse().ToArray(), argument); break;
-            case "links":
-                var links = MarkdownLinks.Choices(_lines);
-                if (links.Count == 0) Info("当前会话没有链接目标。");
-                else OpenPicker(c.Id, c.Label, links, argument,
-                    new FuiPickerOptions(Detail: choice => choice.Detail ?? choice.Value, PreserveOrder: true));
-                break;
-            case "outline": OpenOutline(); break;
-            case "copy": OpenCopy(); break;
-            case "transcript": OpenTranscript(); break;
             case "retry": Retry(); break;
-            case "info": OpenInfo(); break;
             case "stop": Stop(); break;
             case "quit": Exiting = true; break;
+        }
+    }
+
+    private void RunAttachCommand(string argument)
+    {
+        var trimmed = argument.Trim();
+        if (trimmed.Equals("preview", StringComparison.OrdinalIgnoreCase))
+        {
+            RunPreview("");
+            return;
+        }
+        if (trimmed.StartsWith("preview ", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.StartsWith("preview\t", StringComparison.OrdinalIgnoreCase))
+        {
+            RunPreview(trimmed[7..].TrimStart());
+            return;
+        }
+        if (trimmed.Equals("detach", StringComparison.OrdinalIgnoreCase))
+        {
+            RunDetach("");
+            return;
+        }
+        if (trimmed.StartsWith("detach ", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.StartsWith("detach\t", StringComparison.OrdinalIgnoreCase))
+        {
+            RunDetach(trimmed[6..].TrimStart());
+            return;
+        }
+        if (trimmed.Length == 0 || trimmed.EndsWith('/'))
+        {
+            Browse("attach", trimmed.Length == 0 ? "." : trimmed);
+            return;
+        }
+        var path = StripQuotes(trimmed);
+        if (_attachments.Count >= ProjectFiles.MaxAttachments && !_attachments.Any(a => SamePath(a.Path, path)))
+        {
+            Error($"每条消息最多附加 {ProjectFiles.MaxAttachments} 个文件。");
+            return;
+        }
+        Begin("attach", async ct => new Result(File: await Files().ReadAttachmentAsync(path, ct)), cancellable: true);
+    }
+
+    private void RunPreview(string argument)
+    {
+        var trimmed = argument.Trim();
+        if (trimmed.Length == 0 || trimmed.EndsWith('/'))
+        {
+            Browse("preview", trimmed.Length == 0 ? "." : trimmed);
+            return;
+        }
+        var path = StripQuotes(trimmed);
+        Begin("preview", async ct =>
+        {
+            var file = await Files().ReadPreviewAsync(path, ct);
+            if (file.MimeType is not null && file.ImageBytes is not null)
+            {
+                var header = $"{file.Path} · {file.ImageWidth}×{file.ImageHeight} · {file.FormatLabel ?? file.MimeType}";
+                return new Result(Action: new(header), Images: [new TuiImage(file.Path, file.MimeType, file.ImageBytes, MaxRows: 18)]);
+            }
+            return new Result(Action: new($"{file.Path}\n{file.Text}"));
+        }, cancellable: true);
+    }
+
+    private void RunDetach(string argument)
+    {
+        var path = StripQuotes(argument.Trim());
+        if (path.Length == 0)
+        {
+            if (_attachments.Count >= 2) OpenDetachMultiSelectDialog();
+            else OpenPicker("detach", "移除草稿附件", _attachments.Select(a => new FuiChoice(a.Path, a.Path)).ToArray());
+            return;
+        }
+        if (_attachments.RemoveAll(a => SamePath(a.Path, path)) != 0) Info($"已移除 {path}");
+        else Error("该文件不在当前草稿中。");
+    }
+
+    private static string StripQuotes(string value) =>
+        value.Length >= 2 && value[0] == '"' && value[^1] == '"' ? value[1..^1] : value;
+
+    private void RunContextCommand(string argument)
+    {
+        var trimmed = argument.Trim();
+        if (trimmed.Length == 0)
+        {
+            Context();
+            return;
+        }
+        var parts = trimmed.Split([' ', '\t'], 2, StringSplitOptions.RemoveEmptyEntries);
+        var verb = parts[0].ToLowerInvariant();
+        var rest = parts.Length > 1 ? parts[1].Trim() : "";
+        switch (verb)
+        {
+            case "export":
+                if (_active is not IFuiWorkbenchSession exportBackend)
+                { Error("当前会话未提供此操作。"); return; }
+                Begin("export", async ct => new Result(Action: await exportBackend.ExecuteAsync("export", rest, ct)));
+                return;
+            case "usage" when rest.Length == 0:
+                if (_active is not IFuiWorkbenchSession usageBackend)
+                { Error("当前会话未提供此操作。"); return; }
+                Begin("usage", async ct => new Result(Action: await usageBackend.ExecuteAsync("usage", "", ct)), cancellable: true);
+                return;
+            case "stats" when rest.Length == 0:
+                Stats();
+                return;
+            case "info" when rest.Length == 0:
+                OpenInfo();
+                return;
+            default:
+                Error($"未知 /context 参数：{trimmed}。可选：留空或 export [文件]、usage、stats、info。");
+                return;
+        }
+    }
+
+    private void RunToolsCommand(string argument)
+    {
+        var arg = argument.Trim().ToLowerInvariant();
+        switch (arg)
+        {
+            case "":
+                ToggleSetting("expand-tools");
+                return;
+            case "collapsed" or "collapse":
+                _toolOverrides.Clear();
+                SetSetting("expand-tools", "collapsed", announce: true, preserveScroll: true);
+                return;
+            case "compact":
+                _toolOverrides.Clear();
+                SetSetting("expand-tools", "compact", announce: true, preserveScroll: true);
+                return;
+            case "detailed" or "expand":
+                _toolOverrides.Clear();
+                SetSetting("expand-tools", "detailed", announce: true, preserveScroll: true);
+                return;
+            default:
+                Error($"未知 /tools 模式：{argument}。可选：collapsed、compact、detailed。");
+                return;
+        }
+    }
+
+    private void RunTreeSwitch(string sessionId)
+    {
+        if (FuiCommands.Get("resume") is not { } resumeCmd) return;
+        if (DeferSessionCommand(resumeCmd, sessionId, overrideAction: "tree", takeComposer: false)) return;
+        if (_active is not IFuiWorkbenchSession backend)
+        {
+            Error("当前会话未提供此操作。");
+            return;
+        }
+        if (!CanRun(resumeCmd, sessionId)) return;
+        Begin("tree", async ct => new Result(Action: await backend.ExecuteAsync("tree", sessionId, ct)));
+    }
+
+    private bool TriggerUiAction(string action, string argument = "")
+    {
+        if (_job is not null) return false;
+        switch (action)
+        {
+            case "stats":
+                Stats();
+                return true;
+            case "usage":
+                if (_active is not IFuiWorkbenchSession usageBackend)
+                {
+                    Error("当前会话未提供此操作。");
+                    return true;
+                }
+                Begin("usage", async ct => new Result(Action: await usageBackend.ExecuteAsync("usage", "", ct)), cancellable: true);
+                return true;
+            case "info":
+                if (_active is IFuiSessionInspector) OpenInfo();
+                else Context();
+                return true;
+            case "agents" or "bg" or "jobs":
+                Jobs();
+                return true;
+            case "changes":
+                Diff(argument);
+                return true;
+            case "detach":
+                RunDetach(argument);
+                return true;
+            case "preview":
+                RunPreview(argument);
+                return true;
+            default:
+                if (FuiCommands.Get(action) is { } cmd && CanRun(cmd, argument))
+                {
+                    Run(cmd, argument);
+                    return true;
+                }
+                return false;
         }
     }
 
     private void Browse(string action, string folder, string filter = "")
     {
         _browseFilter = filter;
+        var label = action == "preview" ? "预览项目文件" : FuiCommands.Get(action)?.Label ?? action;
         Begin(action, ct =>
         {
             var page = Files().List(folder, ct);
-            return Task.FromResult(new Result(Choices: page.Items, Title: $"{FuiCommands.Get(action)!.Label} · {page.Folder}"));
+            return Task.FromResult(new Result(Choices: page.Items, Title: $"{label} · {page.Folder}"));
         }, cancellable: true);
     }
     private IReadOnlyList<FuiChoice> BuildHistoryChoices()
@@ -678,12 +872,12 @@ internal sealed partial class TuiController
         }, cancellable: true);
     }
 
-    private void HandleTodoCommand(string argument)
+    private void HandlePlanCommand(string argument)
     {
         var arg = argument.Trim().ToLowerInvariant();
         if (arg.Length == 0)
         {
-            Plan("todo");
+            Plan("plan");
             return;
         }
         switch (arg)
@@ -704,7 +898,7 @@ internal sealed partial class TuiController
                 Dirty = true;
                 break;
             default:
-                Error($"未知 /todo 参数：{argument}。可选：expand、collapse、hide、show。");
+                Error($"未知 /plan 参数：{argument}。可选：expand、collapse、hide、show。");
                 break;
         }
     }

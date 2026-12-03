@@ -64,11 +64,11 @@ internal static class TranscriptWorkbenchTests
             new("error", "UNIQUE-ERROR")
         ]);
         var ui = new TuiController(session, CancellationToken.None, clipboard: new FakeClipboard());
-        Type(ui, "/outline");
+        Type(ui, "/transcript");
         Key(ui, ConsoleKey.Enter, ctrl: true);
-        await WaitAsync(ui, () => ui.View().Overlay?.Kind == FuiOverlayKind.Outline, "outline opens");
+        await WaitAsync(ui, () => ui.View().Overlay?.Kind == FuiOverlayKind.Transcript, "transcript opens asynchronously");
         Eq(true, ui.View().Overlay!.Items.Any(item => item.Label.Contains("错误 · UNIQUE-ERROR", StringComparison.Ordinal)),
-            "outline includes errors");
+            "transcript includes errors");
         Type(ui, "UNIQUE-OUTLINE");
         Key(ui, ConsoleKey.U, ctrl: true);
         Key(ui, ConsoleKey.DownArrow);
@@ -77,16 +77,16 @@ internal static class TranscriptWorkbenchTests
         session.Emit(new TuiEvent.Message("stream-1", "assistant", "# STREAM-HEADING\nnew body"));
         ui.Update();
         await WaitAsync(ui, () => ui.View().Overlay?.Items.Any(item => item.Label.Contains("STREAM-HEADING", StringComparison.Ordinal)) == true,
-            "streaming outline refreshes");
+            "streaming transcript refreshes");
         Eq(selected, ui.View().Overlay!.Items[ui.View().Overlay!.Selected].Value,
             "stream refresh keeps the selected stable value");
         Key(ui, ConsoleKey.Enter);
-        Eq(1, ui.TakeScrollTarget(), "outline jump uses original stable row after append");
-        Eq(true, ui.View().Lines[1].Text.Contains("UNIQUE-OUTLINE", StringComparison.Ordinal), "outline target text is correct");
+        Eq(1, ui.TakeScrollTarget(), "transcript jump uses original stable row after append");
+        Eq(true, ui.View().Lines[1].Text.Contains("UNIQUE-OUTLINE", StringComparison.Ordinal), "transcript target text is correct");
 
         Type(ui, "/transcript");
         Key(ui, ConsoleKey.Enter, ctrl: true);
-        await WaitAsync(ui, () => ui.View().Overlay?.Kind == FuiOverlayKind.Transcript, "transcript opens asynchronously");
+        await WaitAsync(ui, () => ui.View().Overlay?.Kind == FuiOverlayKind.Transcript, "transcript reopens asynchronously");
         Eq("对话 · 全部", ui.View().Overlay!.Title, "initial transcript filter");
         Key(ui, ConsoleKey.Tab);
         Eq("对话 · 用户", ui.View().Overlay!.Title, "Tab advances to user filter");
@@ -143,9 +143,9 @@ internal static class TranscriptWorkbenchTests
         Eq(true, ui.View().Lines.Any(line => line.Kind == "error" && line.Text.Contains("剪贴板被占用", StringComparison.Ordinal)),
             "copy failure explains the platform error");
 
-        Type(ui, "/info");
+        Type(ui, "/context info");
         Key(ui, ConsoleKey.Enter, ctrl: true);
-        await WaitAsync(ui, () => ui.View().Lines.Any(line => line.Text.Contains("session-copy", StringComparison.Ordinal)), "info reports real facts");
+        await WaitAsync(ui, () => ui.View().Lines.Any(line => line.Text.Contains("session-copy", StringComparison.Ordinal)), "context info reports real facts");
         var info = ui.View().Lines.Last(line => line.Text.Contains("session-copy", StringComparison.Ordinal)).Text;
         Eq(true, info.Contains("模型  model-copy", StringComparison.Ordinal) &&
             info.Contains("思考  high", StringComparison.Ordinal) &&

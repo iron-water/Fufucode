@@ -233,9 +233,10 @@ internal static class AgentActivityTests
 
         try
         {
-            Command("agents");
-            Check(ui.View() is { Overlay: null, Lines: var empty } &&
-                empty[^1] is { Kind: "info", Text: "尚无子代理活动" }, "empty agents state");
+            Command("jobs");
+            Check(ui.View() is { Overlay: { Kind: FuiOverlayKind.Jobs, Items.Count: 0, Message: var emptyMsg } } &&
+                emptyMsg!.Contains("尚无子代理", StringComparison.Ordinal), "empty jobs state");
+            Key(ConsoleKey.Escape);
 
             var clock = new ManualClock(DateTimeOffset.UnixEpoch);
             var tracker = new FuiAgentActivityTracker(clock);
@@ -247,10 +248,10 @@ internal static class AgentActivityTests
             Emit(new TuiEvent.AgentsChanged(running));
             Check(ui.View().Status.StartsWith("子代理 1 个运行中", StringComparison.Ordinal), "running activity visible in status");
 
-            Command("agents");
+            Command("jobs");
             var overlay = ui.View().Overlay;
-            Check(overlay is { Title: FuiAgentActivityRoster.HubTitle, Items.Count: 2, Selected: 1 },
-                "agent hub opens with a non-selectable group header and selected job");
+            Check(overlay is { Title: FuiJobsWorkbench.Title, Items.Count: 2, Selected: 1 },
+                "jobs hub opens with a non-selectable group header and selected job");
             Check(overlay!.Message!.Contains("最近事件 · 新 → 旧", StringComparison.Ordinal) &&
                 overlay.Message.Contains("tool_end", StringComparison.Ordinal) &&
                 overlay.Message.Contains("工具 开始 1 / 完成 1", StringComparison.Ordinal),
@@ -261,16 +262,16 @@ internal static class AgentActivityTests
                 filtered.Overlay.Items.Count == 1 && filtered.Overlay.Items[0].Value == "visible",
                 "picker search never edits the composer draft and excludes group headers");
             Key(ConsoleKey.Escape);
-            Check(ui.View().Overlay is null, "agent picker closes without changing the draft");
+            Check(ui.View().Overlay is null, "jobs picker closes without changing the draft");
 
-            Command("agents");
+            Command("jobs");
             clock.Advance(TimeSpan.FromSeconds(1));
             tracker.Apply(new("new-failure", "worker", "started", "inspect second job"));
             clock.Advance(TimeSpan.FromSeconds(1));
             var withFailure = tracker.Apply(new("new-failure", "worker", "failed", "second job failed"));
             Emit(new TuiEvent.AgentsChanged(withFailure));
             overlay = ui.View().Overlay;
-            Check(overlay!.Items.Count(item => !FuiAgentActivityRoster.IsGroupChoice(item)) == 2 &&
+            Check(overlay!.Items.Count(item => !FuiJobsWorkbench.IsGroupChoice(item)) == 2 &&
                 ui.View().Overlay is { Selected: var selected } &&
                 selected == overlay.Items.ToList().FindIndex(item => item.Value == "visible"),
                 "live update keeps the current job selected");
@@ -293,12 +294,12 @@ internal static class AgentActivityTests
             Emit(new TuiEvent.AgentsChanged(pending));
             Type("draft stays fixed");
             Key(ConsoleKey.P, true);
-            Type("agents");
+            Type("jobs");
             Key(ConsoleKey.Enter);
-            Check(ui.View() is { Overlay: not null, Draft: "draft stays fixed" }, "agent picker keeps the existing draft");
+            Check(ui.View() is { Overlay: not null, Draft: "draft stays fixed" }, "jobs picker keeps the existing draft");
             Emit(new TuiEvent.Approval("approval-1", "write_file\n{\"path\":\"fixture\"}"));
             Check(ui.View() is { Approval: not null, Overlay: null, Draft: "draft stays fixed" },
-                "approval preempts agent picker without changing the draft");
+                "approval preempts jobs picker without changing the draft");
             Paint();
             Key(ConsoleKey.F3);
             ui.Update();
@@ -306,10 +307,10 @@ internal static class AgentActivityTests
             Emit(new TuiEvent.ApprovalClosed("approval-1"));
             Paint();
             Key(ConsoleKey.P, true);
-            Type("agents");
+            Type("jobs");
             Key(ConsoleKey.Enter);
             Check(ui.View() is { Overlay: not null, Draft: "draft stays fixed" },
-                "agent picker reopens after approval with the draft fixed");
+                "jobs picker reopens after approval with the draft fixed");
             Key(ConsoleKey.Escape);
         }
         finally

@@ -212,10 +212,17 @@ internal sealed partial class FumoTuiSession
                     await SaveSettingsAsync(ct);
                     return new($"思考等级：{FuiThinkingLevels.Format(thinking)}");
                 case "reload":
-                case "kernel" when argument.Trim() == "rollback":
+                case "kernel":
+                {
+                    var kernelArg = argument.Trim();
+                    var sendReload = action == "reload" || kernelArg.Length == 0 ||
+                                     kernelArg.Equals("reload", StringComparison.OrdinalIgnoreCase);
+                    if (!sendReload && !kernelArg.Equals("rollback", StringComparison.OrdinalIgnoreCase))
+                        throw new ArgumentException($"未知 /kernel 子命令：{kernelArg}。可选：reload、rollback。");
                     if (_session.Chat is not NativeCSharpChatSession seed) throw new NotSupportedException("当前后端不是 FUMO。");
-                    await seed.SendAsync(action == "reload" ? "/reload" : "/kernel rollback", ct);
+                    await seed.SendAsync(sendReload ? "/reload" : "/kernel rollback", ct);
                     return new("已提交内核指令");
+                }
                 case "compact":
                 {
                     if (_session.Chat is not NativeCSharpChatSession nativeCompact)

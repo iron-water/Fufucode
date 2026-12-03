@@ -4,8 +4,8 @@ using System.Text;
 namespace Fufucode.Fui;
 
 /// <summary>
-/// FUI 人类可读配置参考生成器：用于 <c>/config</c> 查看、导出带中文注释的
-/// <c>settings.example.jsonc</c> 模板以及通过 <c>/config set &lt;key&gt; &lt;value&gt;</c> 手调。
+/// FUI 人类可读配置参考生成器：用于 <c>/settings show|export|set|reload|reset</c> 查看、导出带中文注释的
+/// <c>settings.example.jsonc</c> 模板与配置项总览。
 /// </summary>
 internal static class FuiConfigGuide
 {
@@ -13,7 +13,7 @@ internal static class FuiConfigGuide
     {
         var sb = new StringBuilder(4096);
         sb.AppendLine("// FUI 配置文件参考模板（实际生效文件：fui/settings.json）");
-        sb.AppendLine("// 支持 // 单行注释、/* */ 块注释与尾逗号；手动编辑保存后在 FUI 内执行 /config reload 即可热重载。");
+        sb.AppendLine("// 支持 // 单行注释、/* */ 块注释与尾逗号；手动编辑保存后在 FUI 内执行 /settings reload 即可热重载。");
         sb.AppendLine("{");
         sb.AppendLine($"  \"version\": {FuiSettings.CurrentVersion},");
         sb.AppendLine();
@@ -28,6 +28,17 @@ internal static class FuiConfigGuide
         sb.AppendLine($"  \"toolDetail\": \"{current.ToolDetail}\", // collapsed(折叠分组) | compact(紧凑预览) | detailed(圆角详细盒框)");
         sb.AppendLine($"  \"planDockMode\": \"{current.PlanDockMode}\", // compact(紧凑) | expanded(展开) | hide(隐藏)");
         sb.AppendLine($"  \"timelinePageSize\": {current.TimelinePageSize}, // 侧栏会话刻度每页条数：6..40（默认 16）");
+        sb.AppendLine();
+        sb.AppendLine("  // === Markdown 排版、公式与绘图 ===");
+        sb.AppendLine($"  \"mathSyntax\": \"{current.MathSyntax}\", // latex(默认，含 mhchem 化学) | typst(Typst 数学语法；也可通过 /math-syntax 切换)");
+        sb.AppendLine($"  \"inlineMathMode\": \"{current.InlineMathMode}\", // auto(单行清晰 Unicode + 复杂公式高清图形) | sixel | unicode");
+        sb.AppendLine($"  \"mathColorMode\": \"{current.MathColorMode}\", // explicit(按显式颜色命令) | semantic(运算符/函数语义着色) | mono(单色)");
+        sb.AppendLine($"  \"mathScale\": {Math.Round(current.MathScale, 2).ToString("0.##", CultureInfo.InvariantCulture)}, // 公式字号缩放倍率：0.7..2.0（默认 1.0）");
+        sb.AppendLine($"  \"mathBrightness\": {Math.Round(current.MathBrightness, 2).ToString("0.##", CultureInfo.InvariantCulture)}, // 公式笔画亮度增益：0.8..1.6（默认 1.15）");
+        sb.AppendLine($"  \"tikzRenderer\": \"{current.TikzRenderer}\", // builtin(默认 T1 纯 C#) | auto(T1->T2) | tex(T2 本机 TeX) | typst(T3 Typst)");
+        sb.AppendLine($"  \"markdownTypographer\": {Bool(current.MarkdownTypographer)}, // 标点印刷美化（引号、破折号、省略号）");
+        sb.AppendLine($"  \"markdownNumberedHeadings\": {Bool(current.MarkdownNumberedHeadings)}, // 自动为标题添加 1. / 1.1 编号");
+        sb.AppendLine($"  \"markdownCodeLineNumbers\": {Bool(current.MarkdownCodeLineNumbers)}, // 围栏代码块显示行号栏与行高亮");
         sb.AppendLine();
         sb.AppendLine("  // === 编辑与剪贴板 ===");
         sb.AppendLine($"  \"copyOnSelect\": {Bool(current.CopyOnSelect)}, // false(默认)=选中仅高亮，按 Ctrl+C / Ctrl+Shift+C / 右键复制；true=松手自动复制");
@@ -80,7 +91,7 @@ internal static class FuiConfigGuide
     {
         var sb = new StringBuilder(1024);
         sb.AppendLine($"配置文件：{configPath}");
-        sb.AppendLine("快捷用法：/config set <键> <值> · /config reload · /config export · /config reset confirm");
+        sb.AppendLine("快捷用法：/settings set <键> <值> · /settings reload · /settings export · /settings reset confirm");
         sb.AppendLine();
         foreach (var group in FuiSettingCatalog.Groups)
         {

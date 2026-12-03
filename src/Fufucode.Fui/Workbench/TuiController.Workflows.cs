@@ -76,14 +76,21 @@ internal sealed partial class TuiController
         }, cancellable: true);
     }
 
-    private void Changes(string argument)
+    private void Diff(string argument)
     {
-        if (argument.Length != 0)
+        var arg = argument.Trim();
+        if (arg.Equals("review", StringComparison.OrdinalIgnoreCase))
         {
-            Begin("changes", async ct => new Result(Action: new(await Files().DiffAsync(argument, ct))), cancellable: true);
+            Review();
             return;
         }
-        Begin("changes", async ct =>
+        var path = arg.Length >= 2 && arg[0] == '"' && arg[^1] == '"' ? arg[1..^1] : arg;
+        if (path.Length != 0)
+        {
+            Begin("diff", async ct => new Result(Action: new(await Files().DiffAsync(path, ct))), cancellable: true);
+            return;
+        }
+        Begin("diff", async ct =>
         {
             var report = await ChangeRangeQuery.WorkspaceAsync(_active.Project, ct);
             if (!report.Available) return new Result(Action: new(FuiChangeProjection.Overview(report)));

@@ -167,6 +167,51 @@ internal sealed partial class TuiController
         }
     }
 
+    private void RunSettingsCommand(string argument)
+    {
+        var trimmed = argument.Trim();
+        if (trimmed.Length == 0)
+        {
+            OpenSettings();
+            return;
+        }
+        var parts = trimmed.Split([' ', '\t'], 3, StringSplitOptions.RemoveEmptyEntries);
+        var verb = parts[0].ToLowerInvariant();
+        switch (verb)
+        {
+            case "config":
+                RunConfigCommand(parts.Length > 1 ? trimmed[parts[0].Length..].Trim() : "");
+                return;
+            case "show" or "list" or "path" or "reload" or "export" or "reset" or "set":
+                RunConfigCommand(trimmed);
+                return;
+            case "theme":
+                if (parts.Length == 1) OpenTheme();
+                else SetSetting("theme", parts[1].ToLowerInvariant(), announce: true, preserveScroll: true);
+                return;
+            case "keys":
+                OpenKeys();
+                return;
+            case "title-model":
+                OpenTitleModel(parts.Length > 1 ? trimmed[parts[0].Length..].Trim() : "");
+                return;
+            case "vim":
+                if (parts.Length == 1) ToggleSetting("vim-mode");
+                else SetSetting("vim-mode", parts[1], announce: true, preserveScroll: true);
+                return;
+            case "thoughts":
+                if (parts.Length == 1) ToggleSetting("show-thinking");
+                else SetSetting("show-thinking", parts[1], announce: true, preserveScroll: true);
+                return;
+            case "math-syntax" or "math":
+                RunMathSyntaxCommand(parts.Length > 1 ? trimmed[parts[0].Length..].Trim() : "");
+                return;
+            default:
+                OpenSettings(trimmed);
+                return;
+        }
+    }
+
     private void RunConfigCommand(string argument)
     {
         var trimmed = argument.Trim();
@@ -215,13 +260,13 @@ internal sealed partial class TuiController
             case "set":
                 if (parts.Length < 3)
                 {
-                    Error("用法：/config set <键> <值>（例如 /config set copy-on-select false 或 /config set key.panel-left ctrl+alt+l）");
+                    Error("用法：/settings set <键> <值>（例如 /settings set copy-on-select false 或 /settings set key.panel-left ctrl+alt+l）");
                     return;
                 }
                 ApplyConfigSet(parts[1], parts[2]);
                 return;
             default:
-                Error($"未知 /config 子命令：{verb}。可选：show、path、set、reload、export、reset。");
+                Error($"未知设置子命令：{verb}。可选：show、path、set、reload、export、reset。");
                 return;
         }
     }
@@ -275,15 +320,15 @@ internal sealed partial class TuiController
             ApplySettings(nextKeys, $"{actionLabel}：{chord.Format()}（已保存）");
             return;
         }
-        if (FuiSettingCatalog.Find(key) is not { } def)
+        if (FuiSettingCatalog.Find(key) is not { } definition)
         {
-            Error($"未知配置键：{key}。运行 /config show 查看全部键名。");
+            Error($"未知配置键：{key}。运行 /settings show 查看全部键名。");
             return;
         }
         try
         {
-            var next = FuiSettingCatalog.Set(_settings, def, value);
-            ApplySettings(next, $"{def.Label}：{FuiSettingCatalog.GroupValue(next, def)}");
+            var next = FuiSettingCatalog.Set(_settings, definition, value);
+            ApplySettings(next, $"{definition.Label}：{FuiSettingCatalog.GroupValue(next, definition)}");
         }
         catch (ArgumentException ex)
         {
@@ -361,6 +406,14 @@ internal sealed partial class TuiController
                     Min: 16, Max: 55, Step: 1, CoarseStep: 5,
                     ValueLabel: $"{Math.Round(settings.RightPanelRatio * 100):0}%",
                     SettingKey: definition.Key),
+                "math-scale" => new(FuiChoiceControlKind.Slider, NumericValue: settings.MathScale,
+                    Min: 0.7, Max: 2.0, Step: 0.05, CoarseStep: 0.25,
+                    ValueLabel: $"{settings.MathScale:0.##}×",
+                    SettingKey: definition.Key),
+                "math-brightness" => new(FuiChoiceControlKind.Slider, NumericValue: settings.MathBrightness,
+                    Min: 0.8, Max: 1.6, Step: 0.05, CoarseStep: 0.15,
+                    ValueLabel: $"{settings.MathBrightness:0.##}",
+                    SettingKey: definition.Key),
                 _ => null
             },
             _ => null
@@ -415,7 +468,9 @@ internal sealed partial class TuiController
                     slider.Min, slider.Max);
                 var formatted = definition.Key is "left-panel-ratio" or "right-panel-ratio"
                     ? $"{Math.Round(snapped):0}%"
-                    : Math.Round(snapped).ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    : slider.Step < 1.0
+                        ? Math.Round(snapped, 2).ToString("0.##", System.Globalization.CultureInfo.InvariantCulture)
+                        : Math.Round(snapped).ToString(System.Globalization.CultureInfo.InvariantCulture);
                 next = FuiSettingCatalog.Set(_settings, definition, formatted);
                 break;
 
@@ -493,6 +548,44 @@ internal sealed partial class TuiController
         OpenPicker("theme", "主题", choices);
     }
 
+    private void RunMathSyntaxCommand(string argument)
+    {
+        var norm = argument.Trim().ToLowerInvariant();
+        if (norm.Length == 0)
+        {
+            OpenMathSyntax();
+            return;
+        }
+        if (norm == "typ") norm = "typst";
+        else if (norm == "tex") norm = "latex";
+
+        if (!FuiSettingCatalog.MathSyntaxValues.Contains(norm, StringComparer.Ordinal))
+        {
+            Error($"未知公式语法：{argument}。可选：latex、typst。");
+            return;
+        }
+        SetSetting("math-syntax", norm, announce: true);
+    }
+
+    private void OpenMathSyntax()
+    {
+        var current = _settings.MathSyntax;
+        var choices = FuiSettingCatalog.OptionsFor(FuiSettingCatalog.Find("math-syntax")!)
+            .Select(option => new FuiChoice(
+                option.Value,
+                option.Value == current ? $"● {option.Label} ({option.Value}) · 当前" : $"○ {option.Label} ({option.Value})",
+                option.Value == "typst"
+                    ? "使用 Typst 数学语法解析 $...$ 与 $$...$$（本机 typst 编译高清 SVG，缺失时自动回退 Unicode）"
+                    : "使用标准 LaTeX 数学语法解析 $...$ 与 $$...$$（默认，内置 2x SSAA 彩色渲染与 \\ce 化学方程式）"))
+            .ToArray();
+        OpenPicker("math-syntax", "数学公式语法", choices,
+            options: new FuiPickerOptions(
+                Detail: choice => choice.Detail,
+                PreserveOrder: true,
+                Footer: "↑↓ 选择公式语法 · Enter 立即切换并保存 · Esc 取消"),
+            selectedValue: current);
+    }
+
     private FuiTerminalRuntimeState TerminalState()
     {
         if (_terminalState is not null) return _terminalState;
@@ -507,6 +600,22 @@ internal sealed partial class TuiController
         var state = TerminalState();
         OpenPicker("terminal", "终端", FuiDoctor.TerminalChoices(_settings, _terminal, state,
             FuiTerminalDetector.EnvironmentDictionary()));
+    }
+
+    private void RunDoctorCommand(string argument)
+    {
+        var arg = argument.Trim();
+        if (arg.Length == 0)
+        {
+            Doctor();
+            return;
+        }
+        if (arg.Equals("terminal", StringComparison.OrdinalIgnoreCase))
+        {
+            OpenTerminalPanel();
+            return;
+        }
+        Error($"未知 /doctor 参数：{arg}。可选：留空或 terminal。");
     }
 
     private void Doctor()

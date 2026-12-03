@@ -1,9 +1,17 @@
 using System.Buffers;
+using System.Globalization;
 using System.Text;
 
 namespace Fufucode.Fui;
 
-internal readonly record struct MarkdownImageRef(string Alt, string Target, int Start, int Length, bool KeepText = false);
+internal readonly record struct MarkdownImageRef(
+    string Alt,
+    string Target,
+    int Start,
+    int Length,
+    bool KeepText = false,
+    int? WidthPx = null,
+    int? HeightPx = null);
 
 // Extracts Markdown ![alt](target), single-line <img src="...">, image:/图片： shorthand,
 // and bare local/remote image paths & URLs outside inline code spans.
@@ -306,13 +314,15 @@ internal static class MarkdownImages
 
         string target;
         int closeParen;
+        int? destWidth = null;
+        int? destHeight = null;
         if (line[destStart] == '<')
         {
             var angleEnd = line.IndexOf('>', destStart + 1);
             if (angleEnd < 0) return false;
             target = line[(destStart + 1)..angleEnd].Trim();
-            closeParen = FindClosingParenAfterTitle(line, angleEnd + 1);
-            if (closeParen < 0) return false;
+            if (!TryParseParenTrailer(line, angleEnd + 1, out closeParen, out destWidth, out destHeight))
+                return false;
         }
         else
         {
@@ -336,16 +346,71 @@ internal static class MarkdownImages
             }
             if (targetEnd <= destStart) return false;
             target = line[destStart..targetEnd];
-            closeParen = targetEnd < line.Length && line[targetEnd] == ')'
-                ? targetEnd
-                : FindClosingParenAfterTitle(line, targetEnd);
-            if (closeParen < 0) return false;
+            if (targetEnd < line.Length && line[targetEnd] == ')')
+            {
+                closeParen = targetEnd;
+            }
+            else if (!TryParseParenTrailer(line, targetEnd, out closeParen, out destWidth, out destHeight))
+            {
+                return false;
+            }
         }
 
         if (target.Length == 0) return false;
-        var alt = line[(start + 2)..closeBracket];
-        result = new(alt, target, start, closeParen - start + 1);
+        var rawAlt = line[(start + 2)..closeBracket];
+        var alt = ExtractAltSizeDirective(rawAlt, out var altWidth, out var altHeight);
+        result = new(alt, target, start, closeParen - start + 1,
+            WidthPx: destWidth ?? altWidth, HeightPx: destHeight ?? altHeight);
         return true;
+    }
+
+    private static string ExtractAltSizeDirective(string rawAlt, out int? widthPx, out int? heightPx)
+    {
+        widthPx = null;
+        heightPx = null;
+        var trimmed = rawAlt.AsSpan().TrimEnd();
+        if (trimmed.Length < 3) return rawAlt;
+        // Scan backward to the start of the last whitespace-delimited token.
+        var tokenStart = trimmed.Length;
+        while (tokenStart > 0 && !char.IsWhiteSpace(trimmed[tokenStart - 1])) tokenStart--;
+        var token = trimmed[tokenStart..];
+        if (!TryParseSizeDirective(token, out widthPx, out heightPx)) return rawAlt;
+        return trimmed[..tokenStart].TrimEnd().ToString();
+    }
+
+    internal static bool TryParseSizeDirective(ReadOnlySpan<char> token, out int? widthPx, out int? heightPx)
+    {
+        widthPx = null;
+        heightPx = null;
+        if (token.Length < 3 || token[0] != '=') return false;
+        var spec = token[1..];
+        var sep = spec.IndexOfAny('x', 'X', '×');
+        if (sep < 0) return false;
+        var wSpan = spec[..sep];
+        var hSpan = spec[(sep + 1)..];
+        if (wSpan.IsEmpty && hSpan.IsEmpty) return false;
+        if (!wSpan.IsEmpty)
+        {
+            if (!TryParsePositivePx(wSpan, out var w)) return false;
+            widthPx = w;
+        }
+        if (!hSpan.IsEmpty)
+        {
+            if (!TryParsePositivePx(hSpan, out var h)) return false;
+            heightPx = h;
+        }
+        return widthPx is not null || heightPx is not null;
+    }
+
+    private static bool TryParsePositivePx(ReadOnlySpan<char> span, out int value)
+    {
+        value = 0;
+        if (span.EndsWith("px", StringComparison.OrdinalIgnoreCase))
+            span = span[..^2];
+        if (span.IsEmpty || span.Length > 5) return false;
+        foreach (var ch in span)
+            if (!char.IsAsciiDigit(ch)) return false;
+        return int.TryParse(span, NumberStyles.None, CultureInfo.InvariantCulture, out value) && value is > 0 and <= 16384;
     }
 
     private static int FindClosingBracket(string line, int open)
@@ -364,20 +429,45 @@ internal static class MarkdownImages
         return -1;
     }
 
-    private static int FindClosingParenAfterTitle(string line, int pos)
+    private static bool TryParseParenTrailer(string line, int pos, out int closeParen, out int? widthPx, out int? heightPx)
     {
-        while (pos < line.Length && char.IsWhiteSpace(line[pos])) pos++;
-        if (pos < line.Length && line[pos] == ')') return pos;
-        if (pos >= line.Length || line[pos] is not ('"' or '\'')) return -1;
-        var quote = line[pos++];
+        closeParen = -1;
+        widthPx = null;
+        heightPx = null;
+        var sawTitle = false;
+        var sawSize = false;
         while (pos < line.Length)
         {
-            if (line[pos] == '\\') { pos += 2; continue; }
-            if (line[pos] == quote) { pos++; break; }
-            pos++;
+            while (pos < line.Length && char.IsWhiteSpace(line[pos])) pos++;
+            if (pos >= line.Length) return false;
+            if (line[pos] == ')') { closeParen = pos; return true; }
+
+            if (!sawTitle && line[pos] is '"' or '\'')
+            {
+                sawTitle = true;
+                var quote = line[pos++];
+                while (pos < line.Length)
+                {
+                    if (line[pos] == '\\') { pos += 2; continue; }
+                    if (line[pos] == quote) { pos++; break; }
+                    pos++;
+                }
+                continue;
+            }
+
+            if (!sawSize && line[pos] == '=')
+            {
+                sawSize = true;
+                var start = pos;
+                while (pos < line.Length && !char.IsWhiteSpace(line[pos]) && line[pos] != ')') pos++;
+                if (!TryParseSizeDirective(line.AsSpan(start, pos - start), out widthPx, out heightPx))
+                    return false;
+                continue;
+            }
+
+            return false;
         }
-        while (pos < line.Length && char.IsWhiteSpace(line[pos])) pos++;
-        return pos < line.Length && line[pos] == ')' ? pos : -1;
+        return false;
     }
 
     private static bool TryParseHtmlImage(string line, int start, out MarkdownImageRef result)
@@ -402,6 +492,8 @@ internal static class MarkdownImages
         var body = line.AsSpan(start + 5, end - (start + 5));
         string? src = null;
         string alt = "";
+        int? widthPx = null;
+        int? heightPx = null;
         var pos = 0;
         while (pos < body.Length)
         {
@@ -432,9 +524,13 @@ internal static class MarkdownImages
             }
             if (name.Equals("src", StringComparison.OrdinalIgnoreCase)) src = value.ToString().Trim();
             else if (name.Equals("alt", StringComparison.OrdinalIgnoreCase)) alt = value.ToString();
+            else if (name.Equals("width", StringComparison.OrdinalIgnoreCase) &&
+                TryParsePositivePx(value.Trim(), out var parsedW)) widthPx = parsedW;
+            else if (name.Equals("height", StringComparison.OrdinalIgnoreCase) &&
+                TryParsePositivePx(value.Trim(), out var parsedH)) heightPx = parsedH;
         }
         if (string.IsNullOrEmpty(src)) return false;
-        result = new(alt, src, start, end - start + 1);
+        result = new(alt, src, start, end - start + 1, WidthPx: widthPx, HeightPx: heightPx);
         return true;
     }
 

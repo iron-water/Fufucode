@@ -154,7 +154,8 @@ internal static class MouseTests
         ui.Key(new('\0', ConsoleKey.Enter, false, false, true), 10, 30);
         var picker = ui.View().Overlay!;
         Eq(true, picker.Items.Count > 1, "command picker opened");
-        var target = 1;
+        var target = picker.Items.ToList().FindIndex(item => item.Value == "doctor");
+        Require(target > 0, "doctor appears as a non-first item in /commands");
         ui.Mouse(new MouseEvent(0, 1, 1, false, MouseWheel.None, false, true), 10, 30, picker.Items.Count,
             new MouseHit(MouseHitKind.PickerItem, target));
         var afterClick = ui.View().Overlay!;
@@ -164,7 +165,7 @@ internal static class MouseTests
         ui.Mouse(new MouseEvent(0, 1, 1, false, MouseWheel.None, false, true), 10, 30, picker.Items.Count,
             new MouseHit(MouseHitKind.PickerItem, target));
         Eq(null, ui.View().Overlay, "clicking the selected picker row accepts it");
-        Require(ui.View().Lines.Any(line => line.Kind == "info" && line.Text.Contains("Enter", StringComparison.Ordinal)),
+        Require(ui.View().Lines.Any(line => line.Kind == "info" && line.Text.Contains("FUI doctor", StringComparison.Ordinal)),
             "accepted command renders its result");
 
         Type(ui, "/commands");

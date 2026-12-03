@@ -1,0 +1,14 @@
+{
+  "id": "diagram.drawio",
+  "name": "Draw.io 图表渲染",
+  "version": "1.0.0",
+  "entryAssembly": "Fufucode.Plugins.DiagramDrawio.dll",
+  "packageType": "Fufucode.Plugins.DiagramDrawio.DrawioDiagramPluginPackage",
+  "category": "ToolExtension",
+  "capabilities": ["DiagramRenderer"],
+  "diagram": {
+    "rendererType": "Fufucode.Plugins.DiagramDrawio.DrawioDiagramPlugin",
+    "languages": ["drawio", "mxgraph", "diagrams.net"],
+    "extensions": [".drawio", ".drawio.xml", ".drawio.svg", ".drawio.png"]
+  }
+}

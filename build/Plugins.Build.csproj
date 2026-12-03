@@ -46,6 +46,8 @@
     <ProjectReference Include="..\ext\backend-claude\Fufucode.Plugins.Claude.csproj" ReferenceOutputAssembly="false" Private="false" />
     <ProjectReference Include="..\ext\backend-codex\Fufucode.Plugins.Codex.csproj" ReferenceOutputAssembly="false" Private="false" />
     <ProjectReference Include="..\ext\backend-dsh\Fufucode.Plugins.Dsh.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <ProjectReference Include="..\ext\diagram-plantuml\Fufucode.Plugins.DiagramPlantUml.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <ProjectReference Include="..\ext\diagram-drawio\Fufucode.Plugins.DiagramDrawio.csproj" ReferenceOutputAssembly="false" Private="false" />
   </ItemGroup>
 
   <Target Name="WritePluginOutputMap" AfterTargets="Build" Condition="'$(PluginOutputMapFile)' != ''">

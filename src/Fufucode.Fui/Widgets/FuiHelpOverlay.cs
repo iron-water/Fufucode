@@ -114,10 +114,24 @@ internal static class FuiHelpOverlay
             var hasCmd = i < visible && cmdIndex < overlay.Items.Count;
             var active = hasCmd && cmdIndex == selected;
             var cmdChoice = hasCmd ? overlay.Items[cmdIndex] : null;
-            var right = cmdChoice is null
-                ? ""
-                : (active ? "▸ " : "  ") + TerminalText.Clip(
-                    $"{cmdChoice.Label}  {cmdChoice.Detail?.Split(" · ")[0] ?? ""}", Math.Max(1, col3 - 2));
+            string right;
+            if (cmdChoice is null)
+            {
+                right = "";
+            }
+            else
+            {
+                var summary = cmdChoice.Detail?.Split(" · ")[0] ?? "";
+                var avail = Math.Max(1, col3 - 2);
+                var full = $"{cmdChoice.Label}  {summary}";
+                var textCol3 = TerminalText.Width(full) <= avail
+                    ? full
+                    : $"/{cmdChoice.Value}  {summary}" +
+                      (cmdChoice.Label.Length > cmdChoice.Value.Length + 2
+                          ? "  " + cmdChoice.Label[(cmdChoice.Value.Length + 2)..]
+                          : "");
+                right = (active ? "▸ " : "  ") + TerminalText.Clip(textCol3, avail);
+            }
 
             var spans = new List<StyledSpan>
             {

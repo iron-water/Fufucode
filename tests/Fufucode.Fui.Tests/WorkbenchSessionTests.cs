@@ -403,7 +403,7 @@ internal static class WorkbenchSessionTests
         }
         async Task OpenTree()
         {
-            Type("/tree"); Press(ConsoleKey.Enter, ctrl: true);
+            Type("/resume tree"); Press(ConsoleKey.Enter, ctrl: true);
             await WaitFor(v => v.Overlay?.Title == "会话分支树");
         }
         string Selected() { var panel = ui.View().Overlay!; return panel.Items[panel.Selected].Value; }

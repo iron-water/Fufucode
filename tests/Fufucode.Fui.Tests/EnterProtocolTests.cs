@@ -205,8 +205,8 @@ internal static class EnterProtocolTests
         Type(command, "/help");
         Press(command, ConsoleKey.Enter);
         Eq(0, commandSession.Steered.Count, "busy slash commands stay local instead of steering");
-        Require(command.View().Lines.Any(line => line.Kind == "info" &&
-            line.Text.Contains("Enter 方案", StringComparison.Ordinal)), "busy slash command executes");
+        Require(command.View().Overlay is { Kind: FuiOverlayKind.Help, Title: "快捷键与命令" },
+            "busy /help command executes locally and opens help modal");
 
         var (newlineSteerSession, newlineSteer) = BusyUi(FuiEnterProfiles.IdleNewlineId);
         Type(newlineSteer, "redirect");

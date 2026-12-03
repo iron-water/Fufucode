@@ -31,6 +31,7 @@ internal static class FeedbackWaveTests
         ToolCardGroupingAndDetailedBoxLayout();
         FumoHeaderOnlyOncePerTurn();
         MoveCommandAliasAndDirectorySuggestions();
+        await TierBConsolidationCoverageAsync();
     }
 
     private static void EffortTiersAndAliases()
@@ -417,26 +418,46 @@ internal static class FeedbackWaveTests
         Require(text.Contains("插队: 请顺便检查测试", StringComparison.Ordinal),
             "queued/steering pill bar renders above composer");
 
-        // /todo hide hides plan dock; /todo expand restores expanded mode.
-        Type(ui, "/todo hide");
+        // /plan hide hides plan dock; /plan expand restores expanded mode.
+        Type(ui, "/plan hide");
         Submit(ui);
-        Eq("hide", ui.PlanDockMode, "/todo hide hides plan dock");
-        Type(ui, "/todo expand");
+        Eq("hide", ui.PlanDockMode, "/plan hide hides plan dock");
+        Type(ui, "/plan expand");
         Submit(ui);
-        Eq("expanded", ui.PlanDockMode, "/todo expand expands plan dock");
+        Eq("expanded", ui.PlanDockMode, "/plan expand expands plan dock");
 
-        // OMP slash aliases resolve properly.
+        // Tier B consolidated 33 core commands & concise aliases.
+        string[] tierBCore =
+        [
+            "commands", "help", "panel", "quit",
+            "settings", "plugins", "doctor",
+            "new", "resume", "fork", "move", "rename", "compact", "kernel",
+            "model", "connect", "thinking", "capabilities",
+            "mode", "steer", "queue", "stop", "retry", "jobs",
+            "plan", "context", "attach", "paste", "diff", "transcript", "copy", "tools", "history"
+        ];
+        Require(tierBCore.All(id => FuiCommands.Get(id)?.Id == id), "all 33 Tier B core commands are registered");
         Require(FuiCommands.Get("clear")?.Id == "new", "/clear aliases /new");
         Require(FuiCommands.Get("effort")?.Id == "thinking", "/effort aliases /thinking");
-        Require(FuiCommands.Get("hotkeys")?.Id == "keys", "/hotkeys aliases /keys");
         Require(FuiCommands.Get("exit")?.Id == "quit", "/exit aliases /quit");
-        Require(FuiCommands.Get("compact")?.Id == "compact", "/compact is registered");
-        Require(FuiCommands.Get("bg")?.Id == "bg", "/bg is registered");
+        Require(FuiCommands.Get("q")?.Id == "quit", "/q aliases /quit");
+        Require(FuiCommands.Get("ext")?.Id == "plugins", "/ext aliases /plugins");
+        Require(FuiCommands.Get("plugin")?.Id == "plugins", "/plugin aliases /plugins");
+        string[] removedTierB =
+        [
+            "hotkeys", "bg", "paste-image", "todo", "theme", "keys", "layout", "terminal",
+            "extensions", "mcp", "skills", "agents", "outline", "links", "find",
+            "stats", "usage", "info", "session", "export", "changes", "review",
+            "preview", "detach", "expand", "collapse", "thoughts", "vim", "title-model",
+            "tree", "reload"
+        ];
+        Require(removedTierB.All(id => FuiCommands.Get(id) is null),
+            "all removed legacy Tier B command ids are absent");
 
-        // Direct /theme dark argument applies immediately.
-        Type(ui, "/theme light");
+        // Direct /settings theme argument applies immediately.
+        Type(ui, "/settings theme light");
         Submit(ui);
-        Eq("light", ui.View().Theme, "/theme light applies directly without picker");
+        Eq("light", ui.View().Theme, "/settings theme light applies directly without picker");
     }
 
     private static void HardwareScrollRegionDiffSafety()
@@ -1075,6 +1096,139 @@ internal static class FeedbackWaveTests
                 "missing folder with existing parent offers explicit mkdir + auto-project choice");
         }
         finally { root.Delete(true); }
+    }
+
+    private static async Task TierBConsolidationCoverageAsync()
+    {
+        var baseDir = Environment.GetEnvironmentVariable("FUFUCODE_TEST_ROOT") ?? Path.GetTempPath();
+        var root = Directory.CreateDirectory(Path.Combine(baseDir, "fui-tierb-" + Guid.NewGuid().ToString("N")));
+        var projectDir = root.CreateSubdirectory("proj").FullName;
+        var dataDir = root.CreateSubdirectory("data").FullName;
+        try
+        {
+            static void RunGit(string cwd, string args)
+            {
+                using var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("git", args)
+                {
+                    WorkingDirectory = cwd,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false
+                })!;
+                p.WaitForExit();
+                if (p.ExitCode != 0) throw new InvalidOperationException($"git {args} failed: {p.StandardError.ReadToEnd()}");
+            }
+            RunGit(projectDir, "init");
+            RunGit(projectDir, "config user.email test@example.com");
+            RunGit(projectDir, "config user.name Test");
+            var targetFile = Path.Combine(projectDir, "note.txt");
+            File.WriteAllText(targetFile, "hello\n");
+            RunGit(projectDir, "add note.txt");
+            RunGit(projectDir, "commit -m init");
+            File.WriteAllText(targetFile, "hello\nworld\n");
+
+            var session = new TierBStubSession(projectDir);
+            var ui = new TuiController(session, CancellationToken.None, dataDir, FuiSettingsStore.Load(dataDir));
+            async Task WaitFor(Func<bool> ok, string msg)
+            {
+                for (var i = 0; i < 400; i++)
+                {
+                    ui.Update();
+                    if (ok()) return;
+                    await Task.Delay(5);
+                }
+                throw new InvalidOperationException(msg + " / last=" + ui.View().Lines.LastOrDefault()?.Text);
+            }
+
+            try
+            {
+                // 1. F1 opens interactive help modal and toggles closed; /help also opens it.
+                ui.Key(new('\0', ConsoleKey.F1, false, false, false), 20, 40);
+                Eq(FuiOverlayKind.Help, ui.View().Overlay?.Kind, "F1 opens interactive help modal");
+                ui.Key(new('\0', ConsoleKey.F1, false, false, false), 20, 40);
+                Eq(null, ui.View().Overlay, "second F1 closes help modal");
+
+                // 2. /attach, /attach preview <file>, /attach detach <file>
+                Type(ui, "/attach preview note.txt");
+                Submit(ui);
+                await WaitFor(() => ui.View().Lines.Any(l => l.Kind == "info" && l.Text.Contains("world", StringComparison.Ordinal)),
+                    "/attach preview reads file content");
+                Type(ui, "/attach note.txt");
+                Submit(ui);
+                await WaitFor(() => ui.View().Attachments?.Count == 1, "/attach attaches file");
+                Type(ui, "/attach detach note.txt");
+                Submit(ui);
+                Eq(0, ui.View().Attachments?.Count ?? 0, "/attach detach removes named attachment");
+
+                // 3. /diff (workspace picker), /diff note.txt (direct file diff), /diff review (overview)
+                Type(ui, "/diff");
+                Submit(ui);
+                await WaitFor(() => ui.View().Overlay is { Items.Count: >= 1 } ov && ov.Items.Any(i => i.Value == "note.txt"),
+                    "bare /diff opens workspace change picker");
+                ui.Key(new('\x1b', ConsoleKey.Escape, false, false, false), 20, 40);
+
+                Type(ui, "/diff note.txt");
+                Submit(ui);
+                await WaitFor(() => ui.View().Lines.Any(l => l.Kind == "info" && l.Text.Contains("+world", StringComparison.Ordinal)),
+                    "/diff <path> shows direct unified diff");
+
+                Type(ui, "/diff review");
+                Submit(ui);
+                await WaitFor(() => ui.View().Lines.Any(l => l.Kind == "info" && l.Text.Contains("工作区变更", StringComparison.Ordinal)),
+                    "/diff review prints workspace summary");
+
+                // 4. /kernel reload / bare /kernel / rollback / invalid
+                Type(ui, "/kernel");
+                Submit(ui);
+                await WaitFor(() => session.Executed.Contains(("reload", "")), "bare /kernel executes reload");
+                Type(ui, "/kernel rollback");
+                Submit(ui);
+                await WaitFor(() => session.Executed.Contains(("kernel", "rollback")), "/kernel rollback executes rollback");
+                Type(ui, "/kernel badarg");
+                Submit(ui);
+                Require(ui.View().Lines.Any(l => l.Kind == "error" && l.Text.Contains("reload", StringComparison.Ordinal)),
+                    "invalid /kernel subcommand shows error");
+
+                // 5. /context export & /context stats
+                Type(ui, "/context export out.md");
+                Submit(ui);
+                await WaitFor(() => session.Executed.Contains(("export", "out.md")), "/context export passes target path");
+                Type(ui, "/context stats");
+                Submit(ui);
+                await WaitFor(() => session.Executed.Contains(("usage", "")), "/context stats queries usage + stats");
+            }
+            finally { await ui.FinishAsync(); }
+        }
+        finally
+        {
+            var objects = Path.Combine(projectDir, ".git", "objects");
+            if (OperatingSystem.IsWindows() && Directory.Exists(objects))
+                foreach (var obj in new DirectoryInfo(objects).EnumerateFiles("*", SearchOption.AllDirectories))
+                    obj.IsReadOnly = false;
+            root.Delete(true);
+        }
+    }
+
+    private sealed class TierBStubSession(string project) : ITuiSession, IFuiWorkbenchSession
+    {
+        private readonly Channel<TuiEvent> _events = Channel.CreateUnbounded<TuiEvent>();
+        public List<(string Action, string Arg)> Executed { get; } = [];
+        public string Project => project;
+        public string Id => "tierb-stub";
+        public string? Model => "stub-model";
+        public IReadOnlyList<TuiLine> History => [];
+        public ChannelReader<TuiEvent> Events => _events.Reader;
+        public Task SendAsync(string text, CancellationToken ct) => Task.CompletedTask;
+        public Task StopAsync(CancellationToken ct) => Task.CompletedTask;
+        public Task RespondAsync(string id, bool allow, CancellationToken ct) => Task.CompletedTask;
+        public Task<IReadOnlyList<FuiChoice>> ChoicesAsync(string action, CancellationToken ct) =>
+            Task.FromResult<IReadOnlyList<FuiChoice>>([]);
+        public Task<FuiActionResult> ExecuteAsync(string action, string argument, CancellationToken ct)
+        {
+            Executed.Add((action, argument));
+            return Task.FromResult(new FuiActionResult($"ok:{action}:{argument}"));
+        }
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
     private static void Type(TuiController ui, string text)

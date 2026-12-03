@@ -27,10 +27,10 @@ internal static class InteractiveControlsTests
             var ui = new TuiController(new DialogTestSession(), CancellationToken.None, root.FullName, store);
             var layout = new TerminalLayout();
 
-            Type(ui, "/config reset");
+            Type(ui, "/settings reset");
             Key(ui, ConsoleKey.Enter, ctrl: true);
             Require(ui.ActiveDialog is not null && ui.ActiveDialog.Title.Contains("确认恢复默认配置", StringComparison.Ordinal),
-                "bare /config reset opens GUI confirmation dialog");
+                "bare /settings reset opens GUI confirmation dialog");
 
             var frame = layout.Arrange(ui.View(), 100, 26);
             ui.UpdateLayoutMetrics(100, 0, 0, 0, 0, frame);
@@ -41,7 +41,7 @@ internal static class InteractiveControlsTests
             Eq(5, store.Current.WheelLines, "cancelled reset preserves user wheelLines");
 
             // Reopen and click primary destructive confirm button.
-            Type(ui, "/config reset");
+            Type(ui, "/settings reset");
             Key(ui, ConsoleKey.Enter, ctrl: true);
             var frame2 = layout.Arrange(ui.View(), 100, 26);
             ui.UpdateLayoutMetrics(100, 0, 0, 0, 0, frame2);
@@ -64,9 +64,9 @@ internal static class InteractiveControlsTests
             var ui = new TuiController(new DialogTestSession(), CancellationToken.None, root.FullName, store);
             var layout = new TerminalLayout();
 
-            Type(ui, "/layout");
+            Type(ui, "/panel layout");
             Key(ui, ConsoleKey.Enter, ctrl: true);
-            Require(ui.ActiveDialog is not null && ui.ActiveDialog.Id == "studio:layout", "/layout opens interactive studio dialog");
+            Require(ui.ActiveDialog is not null && ui.ActiveDialog.Id == "studio:layout", "/panel layout opens interactive studio dialog");
 
             var frame = layout.Arrange(ui.View(), 120, 32);
             ui.UpdateLayoutMetrics(120, 0, 0, 0, 0, frame);
@@ -104,7 +104,7 @@ internal static class InteractiveControlsTests
             Require(Math.Abs(ui.SidePanelRatio - FuiSidePanelCatalog.DefaultRatio) < 0.001, "cancelling studio restores default ratio");
 
             // 5. Reopen, adjust via keyboard (Space toggle, Tab -> Slider -> Shift+Right), and click Save!
-            Type(ui, "/layout");
+            Type(ui, "/panel layout");
             Key(ui, ConsoleKey.Enter, ctrl: true);
             Key(ui, ConsoleKey.Spacebar); // toggle left-open -> true
             Key(ui, ConsoleKey.Tab);      // focus left-ratio slider
@@ -255,10 +255,10 @@ internal static class InteractiveControlsTests
             }
             Eq(3, ui.View().Attachments!.Count, "3 files attached");
 
-            Type(ui, "/detach");
+            Type(ui, "/attach detach");
             Key(ui, ConsoleKey.Enter, ctrl: true);
             Require(ui.ActiveDialog is not null && ui.ActiveDialog.Id == "dialog:detach",
-                "bare /detach with >=2 attachments opens CheckboxList multi-select dialog");
+                "/attach detach with >=2 attachments opens CheckboxList multi-select dialog");
 
             var layout = new TerminalLayout();
             var frame = layout.Arrange(ui.View(), 100, 24);

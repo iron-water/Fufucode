@@ -127,7 +127,7 @@ internal sealed partial class TuiController
         if (_picker is null || _pickerAction != "help") return false;
         var ctrl = key.Modifiers.HasFlag(ConsoleModifiers.Control);
         var alt = key.Modifiers.HasFlag(ConsoleModifiers.Alt);
-        if (key.Key == ConsoleKey.Escape || (ctrl && key.Key == ConsoleKey.C) ||
+        if (key.Key == ConsoleKey.Escape || key.Key == ConsoleKey.F1 || (ctrl && key.Key == ConsoleKey.C) ||
             (!ctrl && !alt && key.KeyChar is '?' or '？'))
         {
             ClosePicker();
@@ -291,7 +291,7 @@ internal sealed partial class TuiController
             }
             choices.Add(new("l:timeline", $"[左栏] 会话刻度：{(_sidePanelTimeline ? "已展开" : "已收起")}", "切换左侧栏内会话刻度"));
             choices.Add(new("r:timeline", $"[右栏] 会话刻度：{(_rightPanelTimeline ? "已展开" : "已收起")}", "切换右侧栏内会话刻度"));
-            choices.Add(new("layout", "⚙ 界面与双侧栏交互调优（滑条 / 开关 / 实时预览）", "打开 GUI 调优弹窗 (/layout)"));
+            choices.Add(new("layout", "⚙ 界面与双侧栏交互调优（滑条 / 开关 / 实时预览）", "打开 GUI 调优弹窗 (/panel layout)"));
             OpenPicker("panel", "左右侧栏面板 (panel l / r)", choices, options: new(PreserveOrder: true));
             return;
         }
@@ -575,9 +575,7 @@ internal sealed partial class TuiController
         var minCols = otherOpen ? FuiSidePanelCatalog.MinDualTotalColumns : FuiSidePanelCatalog.MinTotalColumns;
         if (_lastTerminalWidth > 0 && _lastTerminalWidth < minCols)
         {
-            if (FuiCommands.Get(desc.FullscreenCommand) is { } fallback && CanRun(fallback))
-                Run(fallback, "");
-            else
+            if (!TriggerUiAction(desc.FullscreenCommand))
                 Error($"窗口宽度不足（需 ≥ {minCols} 列）以显示侧栏。");
             return;
         }
@@ -725,12 +723,11 @@ internal sealed partial class TuiController
                     return true;
                 }
                 var activeId = isLeft ? _sidePanelId : _rightPanelId;
-                if (FuiSidePanelCatalog.Find(activeId) is { } current &&
-                    FuiCommands.Get(current.FullscreenCommand) is { } cmd && CanRun(cmd))
+                if (FuiSidePanelCatalog.Find(activeId) is { } current)
                 {
                     _sidePanelFocused = false;
                     _rightPanelFocused = false;
-                    Run(cmd, "");
+                    TriggerUiAction(current.FullscreenCommand);
                 }
                 return true;
         }
@@ -1114,7 +1111,7 @@ internal sealed partial class TuiController
             return ([new("工作区不可用", Ink.Quiet), new(FuiChangeProjection.Overview(_sidebarChangesReport), Ink.Quiet)],
                 ["changes-refresh", null]);
         if (_sidebarChangesReport.Files.Count == 0)
-            return ([new("工作区干净（点击刷新）", Ink.ToolSuccess), new(""), new("按 r 刷新，Enter 打开 /changes。", Ink.Quiet)],
+            return ([new("工作区干净（点击刷新）", Ink.ToolSuccess), new(""), new("按 r 刷新，Enter 打开 /diff。", Ink.Quiet)],
                 ["changes-refresh", null, "changes"]);
         var entries = FuiChangeProjection.Entries(_sidebarChangesReport);
         var lines = new List<ScreenRow>();

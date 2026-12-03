@@ -184,10 +184,10 @@ internal static class MarkdownFeatureTests
             compact.Any(line => line.Contains("结束", StringComparison.Ordinal)),
             "compact --> edges without surrounding spaces render");
 
-        var unsupported = Render("```mermaid\nmindmap\n  root((demo))\n    child\n```", 80);
+        var unsupported = Render("```mermaid\nquadrantChart\n  title Reach\n```", 80);
         var unsupportedText = string.Join('\n', unsupported.Select(row => row.Text));
         Require(unsupportedText.Contains("此 Mermaid 子集不支持", StringComparison.Ordinal) &&
-            unsupportedText.Contains("mindmap", StringComparison.Ordinal),
+            unsupportedText.Contains("quadrantChart", StringComparison.Ordinal),
             "unsupported Mermaid states the limit and preserves source");
 
         var supported = Render("```mermaid\n" + source + "\n```", 80);
@@ -233,21 +233,21 @@ internal static class MarkdownFeatureTests
         var ui = new TuiController(session, CancellationToken.None, clipboard: clipboard);
         try
         {
-            Type(ui, "/links");
+            Type(ui, "/copy");
             Key(ui, ConsoleKey.Enter, ctrl: true);
-            var first = ui.View().Overlay;
-            Require(first is { Title: "链接目标" } && first.Items.Count == 2, "/links opens a searchable target picker");
-            Require(first!.Message?.Contains("https://example.com", StringComparison.Ordinal) == true,
-                "selected link detail shows its URL");
+            for (var i = 0; i < 400 && ui.View().Overlay is null; i++)
+            {
+                ui.Update();
+                await Task.Delay(5);
+            }
+            var overlay = ui.View().Overlay;
+            Require(overlay is { Kind: FuiOverlayKind.Copy } &&
+                overlay.Items.Any(c => c.Detail?.Contains("https://example.com/a_(b)", StringComparison.Ordinal) == true),
+                "/copy indexes URL targets from assistant responses");
+            Type(ui, "URL 1");
             Key(ui, ConsoleKey.Enter);
-            var action = ui.View().Overlay;
-            Require(action is not null, "copy action overlay is present");
-            Require(action!.Title == "链接目标" && action.Items.Count == 1 &&
-                action.Items[0].Label == "复制 URL" && action.Message == "https://example.com/a_(b)",
-                "selection opens an explicit copy action with the URL");
-            Key(ui, ConsoleKey.Enter);
-            Eq("https://example.com/a_(b)", clipboard.Text, "copy action writes the exact URL");
-            Require(ui.View().Overlay is null && ui.View().Lines.Any(line => line.Text.Contains("已复制链接", StringComparison.Ordinal)),
+            Eq("https://example.com/a_(b)", clipboard.Text, "/copy writes the exact URL");
+            Require(ui.View().Overlay is null && ui.View().Lines.Any(line => line.Text.Contains("已复制", StringComparison.Ordinal)),
                 "copy reports success without opening an external site");
             Eq(LinkSession.Original, session.History[0].Text, "link indexing never rewrites exported transcript text");
         }

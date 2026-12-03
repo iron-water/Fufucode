@@ -155,6 +155,16 @@ public static class PluginMarketplaceCatalog
             "1.0.0", "Fufucode Team", ["读写数据目录下的 memory/MEMORY.md", "向会话注入记忆内容"],
             DefaultInstalled: false, DefaultEnabled: false),
 
+        new("diagram.plantuml", "PlantUML 图表渲染", PluginCategory.ToolExtension,
+            "为 FUI 提供可选的 ```plantuml / ```puml 围栏与 .puml 文件矢量布局渲染（纯 C# 本地引擎 + 可选本机 plantuml CLI，零外网调用）。默认不安装。",
+            "1.0.0", "Fufucode Team", ["读取消息内 PlantUML 围栏或项目内 .puml 文件", "可选调用本机 plantuml/java CLI"],
+            DefaultInstalled: false, DefaultEnabled: false),
+
+        new("diagram.drawio", "Draw.io 图表渲染", PluginCategory.ToolExtension,
+            "为 FUI 提供可选的 ```drawio / ```mxgraph 围栏与 .drawio / .drawio.xml / .drawio.svg / .drawio.png 架构图渲染（支持压缩 mxfile 解码）。默认不安装。",
+            "1.0.0", "Fufucode Team", ["读取消息内 Draw.io XML 围栏或项目内 .drawio 文件"],
+            DefaultInstalled: false, DefaultEnabled: false),
+
         new("tool.seep-reverse-lab", "Seep 逆向工程工作台", PluginCategory.ToolExtension,
             "接入 Seep Reverse Lab 工作台：23 个 Radare2 / JADX / Apktool / Frida 逆向工具、"
             + "ReverseLab 知识库检索，以及 127.0.0.1:17890 合规转译中继。"

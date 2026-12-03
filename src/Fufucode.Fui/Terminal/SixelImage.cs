@@ -61,7 +61,10 @@ internal static class SixelImage
     // Full-color SIXEL with transparent background (P2=1). Semi-transparent edges blend against the
     // terminal background to avoid halos on both dark and light themes. One shared palette covers all
     // cell-height strips so adjacent rows never show color seams.
-    internal static string[] EncodeColorStrips(ReadOnlySpan<byte> rgba, int width, int height, ImageCells cell)
+    internal static string[] EncodeColorStrips(ReadOnlySpan<byte> rgba, int width, int height, ImageCells cell) =>
+        EncodeColorStrips(rgba, width, height, cell, AlphaCutoff);
+
+    internal static string[] EncodeColorStrips(ReadOnlySpan<byte> rgba, int width, int height, ImageCells cell, byte alphaCutoff)
     {
         if (width <= 0 || height <= 0 || cell.Height <= 0 || rgba.Length < width * height * 4) return [];
         var pixelCount = width * height;
@@ -79,7 +82,7 @@ internal static class SixelImage
         {
             var p = i * 4;
             var a = rgba[p + 3];
-            if (a < AlphaCutoff) continue;
+            if (a < alphaCutoff) continue;
             hasOpaque = true;
             opaque[i] = true;
             int r = rgba[p], g = rgba[p + 1], b = rgba[p + 2];
@@ -129,6 +132,154 @@ internal static class SixelImage
             strips[s] = EncodeColorStrip(indices, width, top, stripHeight, palette);
         }
         return strips;
+    }
+
+    internal static string[] EncodeColorStrips(SKBitmap bitmap, ImageCells cell, byte alphaCutoff = AlphaCutoff)
+    {
+        var rgba = ExtractUnpremulRgba(bitmap);
+        return rgba is null ? [] : EncodeColorStrips(rgba, bitmap.Width, bitmap.Height, cell, alphaCutoff);
+    }
+
+    internal static byte[]? ExtractUnpremulRgba(SKBitmap bitmap)
+    {
+        if (bitmap.Width <= 0 || bitmap.Height <= 0) return null;
+        var rgba = new byte[checked(bitmap.Width * bitmap.Height * 4)];
+        var dstInfo = new SKImageInfo(bitmap.Width, bitmap.Height, SKColorType.Rgba8888, SKAlphaType.Unpremul);
+        unsafe
+        {
+            fixed (byte* ptr = rgba)
+            {
+                if (!bitmap.PeekPixels().ReadPixels(dstInfo, (nint)ptr, bitmap.Width * 4, 0, 0))
+                    return null;
+            }
+        }
+        return rgba;
+    }
+
+    // TrueColor Unicode half-block ('▀') renderer for non-SIXEL terminals.
+    // Packs 2 vertical pixels per terminal row (foreground = upper pixel, background = lower pixel)
+    // while blending alpha cleanly against the terminal background color.
+    internal static (string[] Strips, int Columns) EncodeHalfBlockStrips(
+        ReadOnlySpan<byte> rgba, int width, int height, int availableColumns,
+        int maxRows = 24, int backgroundRgb = 0x12151C)
+    {
+        if (width <= 0 || height <= 0 || availableColumns < 2 || maxRows < 1 || rgba.Length < width * height * 4)
+            return ([], 0);
+
+        var maxCols = Math.Min(availableColumns, 120);
+        var maxPixH = Math.Max(2, maxRows * 2);
+        int dstW = width;
+        int dstH = height;
+        byte[]? resizedRgba = null;
+
+        if (dstW > maxCols || dstH > maxPixH)
+        {
+            var scale = Math.Min((double)maxCols / dstW, (double)maxPixH / dstH);
+            dstW = Math.Clamp((int)Math.Round(dstW * scale), 2, maxCols);
+            dstH = Math.Clamp((int)Math.Round(dstH * scale), 2, maxPixH);
+            if ((dstH & 1) == 1 && dstH < maxPixH) dstH++;
+            resizedRgba = ResizeRgbaPremul(rgba, width, height, dstW, dstH);
+            if (resizedRgba is null) return ([], 0);
+        }
+
+        var pixels = resizedRgba is not null ? resizedRgba.AsSpan() : rgba;
+        var bgR = (backgroundRgb >> 16) & 255;
+        var bgG = (backgroundRgb >> 8) & 255;
+        var bgB = backgroundRgb & 255;
+
+        (byte R, byte G, byte B) Sample(ReadOnlySpan<byte> buf, int x, int y)
+        {
+            if (y >= dstH) return ((byte)bgR, (byte)bgG, (byte)bgB);
+            var idx = (y * dstW + x) * 4;
+            var a = buf[idx + 3];
+            if (a == 255) return (buf[idx], buf[idx + 1], buf[idx + 2]);
+            if (a == 0) return ((byte)bgR, (byte)bgG, (byte)bgB);
+            var inv = 255 - a;
+            return (
+                (byte)((buf[idx] * a + bgR * inv + 127) / 255),
+                (byte)((buf[idx + 1] * a + bgG * inv + 127) / 255),
+                (byte)((buf[idx + 2] * a + bgB * inv + 127) / 255));
+        }
+
+        var rowCount = (dstH + 1) / 2;
+        var strips = new string[rowCount];
+        var sb = new StringBuilder(dstW * 24 + 16);
+        for (var r = 0; r < rowCount; r++)
+        {
+            sb.Clear();
+            int lastFg = -1, lastBg = -1;
+            var yTop = r * 2;
+            var yBot = yTop + 1;
+            for (var x = 0; x < dstW; x++)
+            {
+                var top = Sample(pixels, x, yTop);
+                var bot = Sample(pixels, x, yBot);
+                var fg = (top.R << 16) | (top.G << 8) | top.B;
+                var bg = (bot.R << 16) | (bot.G << 8) | bot.B;
+                if (fg != lastFg || bg != lastBg)
+                {
+                    sb.Append("\x1b[38;2;").Append(top.R).Append(';').Append(top.G).Append(';').Append(top.B)
+                      .Append(";48;2;").Append(bot.R).Append(';').Append(bot.G).Append(';').Append(bot.B).Append('m');
+                    lastFg = fg;
+                    lastBg = bg;
+                }
+                sb.Append('▀');
+            }
+            sb.Append("\x1b[0m");
+            strips[r] = sb.ToString();
+        }
+        return (strips, dstW);
+    }
+
+    internal static (string[] Strips, int Columns) EncodeHalfBlockStrips(
+        SKBitmap bitmap, int availableColumns, int maxRows = 24, int backgroundRgb = 0x12151C)
+    {
+        var rgba = ExtractUnpremulRgba(bitmap);
+        return rgba is null ? ([], 0) : EncodeHalfBlockStrips(rgba, bitmap.Width, bitmap.Height, availableColumns, maxRows, backgroundRgb);
+    }
+
+    private static byte[]? ResizeRgbaPremul(ReadOnlySpan<byte> srcRgba, int srcW, int srcH, int dstW, int dstH)
+    {
+        try
+        {
+            var byteCount = checked(srcW * srcH * 4);
+            var premulInfo = new SKImageInfo(srcW, srcH, SKColorType.Rgba8888, SKAlphaType.Premul);
+            using var premulSrc = new SKBitmap(premulInfo);
+            var dstPtr = premulSrc.GetPixels();
+            if (dstPtr == nint.Zero || premulSrc.ByteCount < byteCount) return null;
+            unsafe
+            {
+                var dstSpan = new Span<byte>((void*)dstPtr, byteCount);
+                for (var i = 0; i < byteCount; i += 4)
+                {
+                    var a = srcRgba[i + 3];
+                    if (a == 255)
+                    {
+                        dstSpan[i] = srcRgba[i];
+                        dstSpan[i + 1] = srcRgba[i + 1];
+                        dstSpan[i + 2] = srcRgba[i + 2];
+                        dstSpan[i + 3] = 255;
+                    }
+                    else if (a == 0)
+                    {
+                        dstSpan[i] = dstSpan[i + 1] = dstSpan[i + 2] = dstSpan[i + 3] = 0;
+                    }
+                    else
+                    {
+                        dstSpan[i] = (byte)((srcRgba[i] * a + 127) / 255);
+                        dstSpan[i + 1] = (byte)((srcRgba[i + 1] * a + 127) / 255);
+                        dstSpan[i + 2] = (byte)((srcRgba[i + 2] * a + 127) / 255);
+                        dstSpan[i + 3] = a;
+                    }
+                }
+            }
+            using var resized = premulSrc.Resize(new SKImageInfo(dstW, dstH, SKColorType.Rgba8888, SKAlphaType.Premul), SKFilterQuality.High);
+            return resized is null ? null : ExtractUnpremulRgba(resized);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return null;
+        }
     }
 
     private static int[] BuildMedianCutPalette(int[] rgb, bool[] opaque)

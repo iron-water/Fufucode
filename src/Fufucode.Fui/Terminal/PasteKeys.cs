@@ -2,9 +2,18 @@ using System.Text;
 
 namespace Fufucode.Fui;
 
+internal enum TerminalGraphicsProtocol
+{
+    None,
+    HalfBlock,
+    Sixel,
+    Kitty
+}
+
 // Decode win32-input-mode records and bracketed paste before converting VT function keys; native ConsoleKey events
 // retain host modifiers. A pasted CR, LF, escape sequence or function key is never handed to the command dispatcher.
-internal sealed class PasteKeys(Func<char, string, bool>? terminalReply = null, Action<string>? colorReply = null)
+internal sealed class PasteKeys(Func<char, string, bool>? terminalReply = null, Action<string>? colorReply = null,
+    Action<string>? apcReply = null)
 {
     private const string Begin = "\x1b[200~", End = "\x1b[201~";
     private const int VkBack = 8, VkTab = 9, VkReturn = 13, VkEscape = 27, VkSpace = 32, VkPacket = 231;
@@ -18,7 +27,9 @@ internal sealed class PasteKeys(Func<char, string, bool>? terminalReply = null, 
     private readonly Queue<MouseEvent> _mouse = new();
     private readonly StringBuilder _vt = new();
     private readonly StringBuilder _osc = new();
+    private readonly StringBuilder _apc = new();
     private bool _inOsc, _oscEscape, _oscTooLong;
+    private bool _inApc, _apcEscape, _apcTooLong;
     private long _vtSince;
     private int _matched;
     private long _since;
@@ -321,7 +332,7 @@ internal sealed class PasteKeys(Func<char, string, bool>? terminalReply = null, 
         var delay = int.MaxValue;
         if (_win32Raw.Count > 0) delay = Math.Min(delay, (int)Math.Max(1, 50 - (now - _win32Since)));
         if (_matched > 0 && _paste is null) delay = Math.Min(delay, (int)Math.Max(1, 50 - (now - _since)));
-        if (_inOsc) delay = Math.Min(delay, (int)Math.Max(1, 500 - (now - _vtSince)));
+        if (_inOsc || _inApc) delay = Math.Min(delay, (int)Math.Max(1, 500 - (now - _vtSince)));
         if (_vt.Length > 0) delay = Math.Min(delay, (int)Math.Max(1, 50 - (now - _vtSince)));
         return delay;
     }
@@ -331,7 +342,8 @@ internal sealed class PasteKeys(Func<char, string, bool>? terminalReply = null, 
         _preciseNowMs = null;
         if (_win32Raw.Count > 0 && now - _win32Since >= 50) FlushWin32Raw(_win32Since);
         if (_matched > 0 && _paste is null && now - _since >= 50) FlushCandidate(_since);
-        if (_inOsc && now - _vtSince >= 500) _inOsc = false;
+        if (_inOsc && now - _vtSince >= 500) { _inOsc = false; _oscEscape = false; }
+        if (_inApc && now - _vtSince >= 500) { _inApc = false; _apcEscape = false; }
         if (_vt.Length > 0 && now - _vtSince >= 50)
         {
             if (_vt.Length == 1) _ready.Enqueue((new('\x1b', ConsoleKey.Escape, false, false, false), null));
@@ -363,6 +375,23 @@ internal sealed class PasteKeys(Func<char, string, bool>? terminalReply = null, 
     private void DecodeKey(ConsoleKeyInfo key, long now)
     {
         var c = key.KeyChar;
+        if (_inApc)
+        {
+            var esc = c == '\x1b' || key.Key == ConsoleKey.Escape;
+            if (c is '\a' or '\u009c' || (_apcEscape && c == '\\'))
+            {
+                _inApc = false;
+                _apcEscape = false;
+                if (!_apcTooLong) apcReply?.Invoke(_apc.ToString());
+            }
+            else if (esc) _apcEscape = true;
+            else
+            {
+                _apcEscape = false;
+                if (_apc.Length < 512) _apc.Append(c); else _apcTooLong = true;
+            }
+            return;
+        }
         if (_inOsc)
         {
             if (c is '\a' or '\u009c' || (_oscEscape && c == '\\'))
@@ -370,7 +399,7 @@ internal sealed class PasteKeys(Func<char, string, bool>? terminalReply = null, 
                 _inOsc = false;
                 if (!_oscTooLong) colorReply?.Invoke(_osc.ToString());
             }
-            else if (c == '\x1b') _oscEscape = true;
+            else if (c == '\x1b' || key.Key == ConsoleKey.Escape) _oscEscape = true;
             else
             {
                 _oscEscape = false;
@@ -381,6 +410,10 @@ internal sealed class PasteKeys(Func<char, string, bool>? terminalReply = null, 
         if (c == ']' && (_vt.Length == 1 || key.Modifiers == ConsoleModifiers.Alt))
         {
             _vt.Clear(); _osc.Clear(); _oscEscape = false; _oscTooLong = false; _inOsc = true; return;
+        }
+        if (c == '_' && (_vt.Length == 1 || key.Modifiers == ConsoleModifiers.Alt))
+        {
+            _vt.Clear(); _apc.Clear(); _apcEscape = false; _apcTooLong = false; _inApc = true; return;
         }
         // Start a VT sequence before considering the key identity. ESC[ can
         // arrive as key records for Escape and '[' on some console hosts.

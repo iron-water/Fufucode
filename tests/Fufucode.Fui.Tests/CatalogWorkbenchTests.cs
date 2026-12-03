@@ -270,15 +270,18 @@ internal static class CatalogWorkbenchTests
             "controller did not render context facts and queue");
         ClosePanel(ui);
 
-        await Command(ui, "/extensions", view => view.Overlay is { Kind: FuiOverlayKind.Extensions });
-        Check(ui.View().Overlay!.Items.Any(choice => choice.Value == "extension:plugin:tool.memory"),
-            "controller did not render loaded extensions");
-        ClosePanel(ui);
-
-        await Command(ui, "/mcp", view => view.Overlay is { Kind: FuiOverlayKind.Mcp });
+        await Command(ui, "/capabilities mcp", view => view.Overlay is { Kind: FuiOverlayKind.Mcp });
         Check(ui.View().Overlay!.Items.Any(choice => choice.Value == "mcp:server:fixture-mcp"),
             "controller did not render MCP facts");
         ClosePanel(ui);
+
+        await Command(ui, "/capabilities skills", view => view.Overlay?.Title == "选择本会话技能");
+        Check(ui.View().Overlay!.Items.Any(choice => choice.Value == "skill:fixture-skill"),
+            "capabilities skills did not expose skill entries");
+        Press(ui, ConsoleKey.Enter);
+        Check(ui.View().Draft.StartsWith("/skill:fixture-skill ", StringComparison.Ordinal),
+            "selecting skill inside /capabilities skills did not insert /skill prefix");
+        Press(ui, ConsoleKey.U, ctrl: true);
 
         await Command(ui, "/capabilities", view => view.Overlay?.Kind == FuiOverlayKind.Capabilities);
         Check(ui.View().Overlay!.Items.Any(choice => choice.Value == "read_file"),
@@ -299,10 +302,14 @@ internal static class CatalogWorkbenchTests
                 DateTimeOffset.UtcNow.AddSeconds(-3), DateTimeOffset.UtcNow, null, 1, 0, 1,
                 [new(DateTimeOffset.UtcNow, "started", "work")])
         ], DateTimeOffset.UtcNow)));
+        session.Emit(new TuiEvent.BackgroundCommandsUpdated([
+            new("bg-1", "dotnet test", DateTimeOffset.UtcNow.AddSeconds(-2))
+        ], null));
         ui.Update();
         await Command(ui, "/jobs", view => view.Overlay is { Kind: FuiOverlayKind.Jobs });
-        Check(ui.View().Overlay!.Items.Any(choice => choice.Value == "job-1"),
-            "jobs command reuses the roster incorrectly");
+        Check(ui.View().Overlay!.Items.Any(choice => choice.Value == "job-1") &&
+            ui.View().Overlay!.Items.Any(choice => choice.Value == FuiJobsWorkbench.BackgroundPrefix + "bg-1"),
+            "jobs command must unify subagent jobs and background shell commands");
         ClosePanel(ui);
 
         var noSource = new PlainSession();
@@ -314,17 +321,11 @@ internal static class CatalogWorkbenchTests
             contextEmpty.Items.All(choice => !choice.Label.Contains("tokens", StringComparison.Ordinal)),
             "context without an inspector fabricated facts instead of showing limited unknowns");
         ClosePanel(empty);
-        await Command(empty, "/mcp", view => view.Overlay is { Kind: FuiOverlayKind.Mcp });
+        await Command(empty, "/capabilities mcp", view => view.Overlay is { Kind: FuiOverlayKind.Mcp });
         var mcpEmpty = empty.View().Overlay!;
         Check(mcpEmpty.Items.Count == 0 &&
             mcpEmpty.Message!.Contains("未提供 MCP 事实源", StringComparison.Ordinal),
             "MCP without a source did not degrade explicitly");
-        ClosePanel(empty);
-        await Command(empty, "/extensions", view => view.Overlay is { Kind: FuiOverlayKind.Extensions });
-        var extensionsEmpty = empty.View().Overlay!;
-        Check(extensionsEmpty.Items.Count == 0 &&
-            extensionsEmpty.Message!.Contains("未提供插件运行事实源", StringComparison.Ordinal),
-            "extensions without a source did not degrade explicitly");
         ClosePanel(empty);
         await Command(empty, "/capabilities", view => view.Overlay is { Kind: FuiOverlayKind.Capabilities });
         var capabilitiesEmpty = empty.View().Overlay!;
@@ -335,7 +336,7 @@ internal static class CatalogWorkbenchTests
         await Command(empty, "/jobs", view => view.Overlay is { Kind: FuiOverlayKind.Jobs });
         var jobsEmpty = empty.View().Overlay!;
         Check(jobsEmpty.Items.Count == 0 &&
-            jobsEmpty.Message!.Contains("尚无子代理作业", StringComparison.Ordinal),
+            jobsEmpty.Message!.Contains("尚无子代理", StringComparison.Ordinal),
             "jobs without events did not show an empty state");
     }
 

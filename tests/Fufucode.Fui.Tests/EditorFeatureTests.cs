@@ -343,11 +343,11 @@ internal static class EditorFeatureTests
             store.Update(settings => settings with { VimMode = false });
             var command = new TuiController(new Session(root), CancellationToken.None, Path.Combine(root, ".data"),
                 FuiSettingsStore.Load(Path.Combine(root, ".data")));
-            Type(command, "/vim");
+            Type(command, "/settings vim");
             Key(command, ConsoleKey.Enter, ctrl: true);
-            Eq("INSERT", command.View().EditorMode, "/vim persistently enables Vim mode");
+            Eq("INSERT", command.View().EditorMode, "/settings vim persistently enables Vim mode");
             Eq(true, FuiSettingsStore.Load(Path.Combine(root, ".data")).Current.VimMode,
-                "/vim writes the Vim mode setting to disk");
+                "/settings vim writes the Vim mode setting to disk");
 
             store.Update(settings => settings with { VimMode = false, EmojiAutocomplete = "off" });
             var offSession = new Session(root);

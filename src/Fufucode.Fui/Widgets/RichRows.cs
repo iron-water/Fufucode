@@ -1,20 +1,93 @@
 using System.Globalization;
 using System.Text;
+using System.Text.RegularExpressions;
+using SkiaSharp;
 
 namespace Fufucode.Fui;
 
-// Unified rich-content projector for terminal messages: combines Markdown tables/lists/quotes/links,
-// transparent LaTeX math (display + inline), embedded Markdown/HTML/data-URI images and attached TuiImages.
-// One instance belongs to one message at one terminal geometry so rendered SIXEL strips stay cached across frames.
-internal sealed class RichRows
+// Unified rich-content projector for terminal messages: combines full upgraded Markdown (tables with colspan/rowspan,
+// alerts, hanging lists, headings H1-H6, multi-style HRs, code metadata/line-numbers/highlights/URLs, deflists,
+// footnotes, TOC, alignment, semantic HTML subset, YAML front-matter, swatches, highlights, scripts, kbd, wiki, abbr),
+// HD 2x SSAA LaTeX & mhchem chemistry, crisp inline Unicode math, TikZ (T1/T2/T3), Typst documents & Typst math,
+// built-in Skia/Unicode diagrams, optional diagram plugins (PlantUML / Draw.io), and sized embedded/attached images.
+internal sealed partial class RichRows
 {
+    private enum ParagraphAlign { None, Left, Center, Right, Justify }
+
+    private sealed record HeadingEntry(int Depth, string Text, string? NumberPrefix);
+
+    private sealed class DocumentScan
+    {
+        internal MarkdownDocumentContext? Context { get; init; }
+        internal HashSet<int>? SuppressedLines { get; init; }
+        internal List<HeadingEntry>? Headings { get; init; }
+        internal List<(int Number, string Body)>? FootnoteEntries { get; init; }
+    }
+
+    private readonly record struct ListItemInfo(
+        int Indent,
+        bool Ordered,
+        int ExplicitNumber,
+        string? TaskGlyph,
+        string Body);
+
+    private readonly record struct PlacedFormula(int Column, FormulaRaster Image);
+
+    private readonly record struct FormulaCacheKey(
+        string Source,
+        bool Display,
+        string Hint,
+        FormulaRenderOptions Options,
+        bool HasCell);
+
+    private readonly record struct ImageCacheKey(string Target, int? WidthPx, int? HeightPx);
+
+    private const int MaxRuleWidth = 80;
+    private const int MaxCachedFormulas = 64;
+    private const int MaxCachedImages = 32;
+
+    private static readonly HashSet<string> BareMathEnvironments = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "align", "align*", "aligned",
+        "gather", "gather*", "gathered",
+        "equation", "equation*",
+        "multline", "multline*",
+        "eqnarray", "eqnarray*",
+        "split", "cases", "dcases", "rcases",
+        "matrix", "pmatrix", "bmatrix", "Bmatrix", "vmatrix", "Vmatrix", "smallmatrix",
+        "array"
+    };
+
+    [GeneratedRegex(@"^ {0,3}\[([^\^\]]+)\]:\s*(\S+)(?:\s+(?:""[^""]*""|'[^']*'|\([^)]*\)))?\s*$",
+        RegexOptions.CultureInvariant)]
+    private static partial Regex RefLinkDefRegex();
+
+    [GeneratedRegex(@"^ {0,3}\*\[([^\]]+)\]:\s*(.+?)\s*$", RegexOptions.CultureInvariant)]
+    private static partial Regex AbbrDefRegex();
+
+    [GeneratedRegex(@"^ {0,3}\[\^([^\s\]]+)\]:\s*(.*)$", RegexOptions.CultureInvariant)]
+    private static partial Regex FootnoteDefRegex();
+
+    [GeneratedRegex(@"\[\^([^\s\]]+)\](?!:)", RegexOptions.CultureInvariant)]
+    private static partial Regex FootnoteRefRegex();
+
+    [GeneratedRegex(@"<li\b[^>]*>([\s\S]*?)</li>", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex HtmlLiRegex();
+
+    [GeneratedRegex(@"<summary\b[^>]*>([\s\S]*?)</summary>", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex HtmlSummaryRegex();
+
+    [GeneratedRegex(@"\bstart\s*=\s*[""']?(\d+)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex HtmlOlStartRegex();
+
     private readonly List<ScreenRow> _rows = [];
     private readonly List<MarkdownLines.SourceLine> _lineScratch = [];
     private readonly List<int> _lineEndScratch = [];
     private readonly List<MarkdownLines.Row> _tableScratch = [];
-    private readonly Dictionary<(string Latex, bool Display), FormulaRaster?> _formulas = [];
-    private readonly Dictionary<string, ImageRaster?> _embeddedImages = new(StringComparer.Ordinal);
+    private readonly Dictionary<FormulaCacheKey, FormulaRaster?> _formulas = [];
+    private readonly Dictionary<ImageCacheKey, ImageRaster?> _embeddedImages = [];
     private readonly Dictionary<TuiImage, ImageRaster?> _attachedImages = new(ReferenceEqualityComparer.Instance);
+
     private string? _rawSource;
     private string _source = "";
     private int _width = -1;
@@ -22,47 +95,142 @@ internal sealed class RichRows
     private bool _allowMarkdown;
     private bool _allowMath;
     private Ink _baseInk;
+    private MarkdownRenderOptions _markdownOptions = MarkdownRenderOptions.Default;
+    private FormulaRenderOptions _mathOptions = FormulaRenderOptions.Default;
+    private string? _projectRoot;
+    private FuiDiagramPluginHost? _pluginHostOverride;
     private IReadOnlyList<TuiImage>? _attached;
     private int _safePrefixChars;
     private int _safeRowCount;
     private MarkdownLines.Fence _safeFence;
+    private int _safeFenceLine;
+    private MarkdownLines.AlertKind _safeAlert;
     private bool _hasLoadingImage;
     private bool _sawLoadingImageInPass;
-    private const int MaxCachedFormulas = 48;
-    private const int MaxCachedImages = 24;
 
     internal IReadOnlyList<ScreenRow> Rows => _rows;
 
-    internal static bool MayContainMath(string text) => text.Contains('$') || text.Contains(@"\(", StringComparison.Ordinal) ||
-        text.Contains(@"\[", StringComparison.Ordinal) || ((text.Contains("```", StringComparison.Ordinal) || text.Contains("~~~", StringComparison.Ordinal)) &&
-        (text.Contains("math", StringComparison.OrdinalIgnoreCase) || text.Contains("latex", StringComparison.OrdinalIgnoreCase)));
+    internal FuiDiagramPluginHost PluginHost
+    {
+        get => _pluginHostOverride ?? FuiDiagramPluginHost.Default;
+        set => _pluginHostOverride = value;
+    }
 
-    internal static bool MayContainMermaid(string text) =>
-        text.Contains("```mermaid", StringComparison.OrdinalIgnoreCase) ||
-        text.Contains("~~~mermaid", StringComparison.OrdinalIgnoreCase) ||
-        text.Contains("mermaid:", StringComparison.OrdinalIgnoreCase);
+    internal static bool MayContainMath(string text)
+    {
+        if (string.IsNullOrEmpty(text)) return false;
+        if (text.Contains('$') ||
+            text.Contains(@"\(", StringComparison.Ordinal) ||
+            text.Contains(@"\[", StringComparison.Ordinal) ||
+            text.Contains(@"\begin{", StringComparison.OrdinalIgnoreCase))
+            return true;
 
-    internal void Project(string rawText, int width, ImageCells? cell, bool allowMarkdown, bool allowMath,
-        Func<string, ResolvedImage?>? resolveImage, IReadOnlyList<TuiImage>? attached = null, Ink baseInk = Ink.Plain)
+        if (text.Contains("```", StringComparison.Ordinal) || text.Contains("~~~", StringComparison.Ordinal))
+        {
+            return text.Contains("math", StringComparison.OrdinalIgnoreCase) ||
+                   text.Contains("latex", StringComparison.OrdinalIgnoreCase) ||
+                   text.Contains("tikz", StringComparison.OrdinalIgnoreCase) ||
+                   text.Contains("typst", StringComparison.OrdinalIgnoreCase) ||
+                   text.Contains("```typ", StringComparison.OrdinalIgnoreCase) ||
+                   text.Contains("~~~typ", StringComparison.OrdinalIgnoreCase);
+        }
+        return false;
+    }
+
+    internal static bool MayContainMermaid(string text)
+    {
+        if (string.IsNullOrEmpty(text)) return false;
+        if (text.Contains("```mermaid", StringComparison.OrdinalIgnoreCase) ||
+            text.Contains("~~~mermaid", StringComparison.OrdinalIgnoreCase) ||
+            text.Contains("mermaid:", StringComparison.OrdinalIgnoreCase))
+            return true;
+        return MayContainRichDiagram(text);
+    }
+
+    internal static bool MayContainRichDiagram(string text)
+    {
+        if (string.IsNullOrEmpty(text)) return false;
+        if (!text.Contains("```", StringComparison.Ordinal) && !text.Contains("~~~", StringComparison.Ordinal))
+            return false;
+
+        // Fast substring check covering built-in dispatchers, known optional plugins, or any installed custom plugin.
+        return text.Contains("mindmap", StringComparison.OrdinalIgnoreCase) ||
+               text.Contains("markmap", StringComparison.OrdinalIgnoreCase) ||
+               text.Contains("plot", StringComparison.OrdinalIgnoreCase) ||
+               text.Contains("chart", StringComparison.OrdinalIgnoreCase) ||
+               text.Contains("flot", StringComparison.OrdinalIgnoreCase) ||
+               text.Contains("wavedrom", StringComparison.OrdinalIgnoreCase) ||
+               text.Contains("wave", StringComparison.OrdinalIgnoreCase) ||
+               text.Contains("relation", StringComparison.OrdinalIgnoreCase) ||
+               text.Contains("network", StringComparison.OrdinalIgnoreCase) ||
+               text.Contains("graph-net", StringComparison.OrdinalIgnoreCase) ||
+               text.Contains("decision", StringComparison.OrdinalIgnoreCase) ||
+               text.Contains("venn", StringComparison.OrdinalIgnoreCase) ||
+               text.Contains("upset", StringComparison.OrdinalIgnoreCase) ||
+               text.Contains("plantuml", StringComparison.OrdinalIgnoreCase) ||
+               text.Contains("puml", StringComparison.OrdinalIgnoreCase) ||
+               text.Contains("uml", StringComparison.OrdinalIgnoreCase) ||
+               text.Contains("drawio", StringComparison.OrdinalIgnoreCase) ||
+               text.Contains("mxgraph", StringComparison.OrdinalIgnoreCase) ||
+               text.Contains("diagrams.net", StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal static bool MayContainDiagramFile(string text) =>
+        !string.IsNullOrEmpty(text) &&
+        (text.Contains(".drawio", StringComparison.OrdinalIgnoreCase) ||
+         text.Contains(".puml", StringComparison.OrdinalIgnoreCase) ||
+         text.Contains(".plantuml", StringComparison.OrdinalIgnoreCase) ||
+         text.Contains(".pu", StringComparison.OrdinalIgnoreCase));
+
+    internal void Project(
+        string rawText,
+        int width,
+        ImageCells? cell,
+        bool allowMarkdown,
+        bool allowMath,
+        Func<string, ResolvedImage?>? resolveImage,
+        IReadOnlyList<TuiImage>? attached = null,
+        Ink baseInk = Ink.Plain,
+        MarkdownRenderOptions? markdownOptions = null,
+        FormulaRenderOptions? mathOptions = null,
+        string? projectRoot = null)
     {
         width = Math.Max(1, width);
-        var sameConfig = width == _width && cell == _cell && allowMarkdown == _allowMarkdown &&
-            allowMath == _allowMath && baseInk == _baseInk;
-        if (sameConfig && !_hasLoadingImage && ReferenceEquals(rawText, _rawSource) && ReferenceEquals(attached, _attached))
+        var mdOpts = markdownOptions ?? MarkdownRenderOptions.Default;
+        var resolvedMathOpts = FormulaRaster.ResolveOptions(cell, mathOptions);
+
+        var configChanged = width != _width || cell != _cell || allowMarkdown != _allowMarkdown ||
+            allowMath != _allowMath || baseInk != _baseInk || mdOpts != _markdownOptions ||
+            resolvedMathOpts != _mathOptions || !string.Equals(projectRoot, _projectRoot, StringComparison.Ordinal);
+
+        if (!configChanged && !_hasLoadingImage && ReferenceEquals(rawText, _rawSource) && ReferenceEquals(attached, _attached))
             return;
 
+        if (configChanged)
+        {
+            _formulas.Clear();
+            _embeddedImages.Clear();
+            _attachedImages.Clear();
+        }
+
         var text = TerminalText.Clean(rawText);
-        var incremental = sameConfig && !_hasLoadingImage && _safePrefixChars > 0 &&
+        var hasDocWide = allowMarkdown && HasDocumentWideFeatures(text, mdOpts);
+
+        var incremental = !configChanged && !hasDocWide && !_hasLoadingImage && _safePrefixChars > 0 &&
             text.Length >= _safePrefixChars &&
             text.AsSpan(0, _safePrefixChars).SequenceEqual(_source.AsSpan(0, _safePrefixChars));
 
         int parseOffset;
         MarkdownLines.Fence fence;
+        int fenceLine;
+        MarkdownLines.AlertKind activeAlert;
         if (incremental)
         {
             _rows.RemoveRange(_safeRowCount, _rows.Count - _safeRowCount);
             parseOffset = _safePrefixChars;
             fence = _safeFence;
+            fenceLine = _safeFenceLine;
+            activeAlert = _safeAlert;
         }
         else
         {
@@ -70,8 +238,12 @@ internal sealed class RichRows
             _safePrefixChars = 0;
             _safeRowCount = 0;
             _safeFence = default;
+            _safeFenceLine = 0;
+            _safeAlert = MarkdownLines.AlertKind.None;
             parseOffset = 0;
             fence = default;
+            fenceLine = 0;
+            activeAlert = MarkdownLines.AlertKind.None;
         }
 
         _rawSource = rawText;
@@ -81,6 +253,9 @@ internal sealed class RichRows
         _allowMarkdown = allowMarkdown;
         _allowMath = allowMath;
         _baseInk = baseInk;
+        _markdownOptions = mdOpts;
+        _mathOptions = resolvedMathOpts;
+        _projectRoot = projectRoot;
         _attached = attached;
         _sawLoadingImageInPass = false;
 
@@ -88,172 +263,834 @@ internal sealed class RichRows
         _lineEndScratch.Clear();
         MarkdownLines.SplitLinesFrom(text, parseOffset, _lineScratch, _lineEndScratch);
         var lines = _lineScratch;
-        var openMathBlock = false;
+
+        var scan = hasDocWide ? ScanDocument(lines, mdOpts) : null;
+        var docContext = !allowMarkdown
+            ? null
+            : scan?.Context ?? (mdOpts == MarkdownRenderOptions.Default
+                ? null
+                : new MarkdownDocumentContext { Options = mdOpts });
+        var headingCounters = allowMarkdown && mdOpts.NumberedHeadings ? new int[6] : null;
+        var orderedCounters = new Dictionary<int, int>();
+        var openMathOrDiagramBlock = false;
+        var monoNoGraphics = cell is null && string.Equals(resolvedMathOpts.ColorMode, "mono", StringComparison.OrdinalIgnoreCase);
 
         for (var i = 0; i < lines.Count;)
         {
             var startI = i;
+            if (scan?.SuppressedLines is { } suppressed && suppressed.Contains(i))
+            {
+                i++;
+                continue;
+            }
+
             var line = lines[i].Text;
             var prior = fence;
+
+            // B12: YAML Front-Matter at document start.
+            if (allowMarkdown && parseOffset == 0 && i == 0 && prior.Count == 0 &&
+                MarkdownLines.TryFrontMatter(lines, out var fmEnd))
+            {
+                activeAlert = MarkdownLines.AlertKind.None;
+                orderedCounters.Clear();
+                RenderFrontMatter(lines, 1, fmEnd - 1, width);
+                i = fmEnd + 1;
+                continue;
+            }
+
             var ink = allowMarkdown ? MarkdownLines.Classify(line, ref fence) : ClassifyFenceOnly(line, ref fence, baseInk);
 
+            if (prior.Count != 0 || ink != Ink.Plain || !IsQuoteLine(line))
+                activeAlert = MarkdownLines.AlertKind.None;
+
+            // Mermaid shorthand (mermaid: ...)
             if (prior.Count == 0 && allowMarkdown &&
                 MarkdownLines.TryMermaidShorthand(lines, i, out var mermaidSource, out var mermaidNext))
             {
+                orderedCounters.Clear();
                 RenderMermaidSource(mermaidSource, width);
                 fence = default;
+                fenceLine = 0;
                 i = mermaidNext;
             }
-            else if (prior.Count == 0 && allowMarkdown && MarkdownLines.TrySetext(lines, i, out var setext, out _))
+            // B9: [TOC]
+            else if (prior.Count == 0 && allowMarkdown && ink == Ink.Plain &&
+                     line.Trim().Equals("[TOC]", StringComparison.OrdinalIgnoreCase))
             {
-                var heading = MarkdownInline.Format(setext, Ink.Heading);
-                if (heading.Spans is null) Plain(heading.Text, Ink.Heading, width);
-                else AddStyledWrapped(heading.Spans, Ink.Heading, width);
-                i += 2;
-            }
-            else if (prior.Count == 0 && allowMath && cell is { } mathCell &&
-                TryDisplayMath(lines, i, ink, fence, out var latex, out var lastLine) &&
-                GetFormula(latex, true, width, mathCell) is { } formula)
-            {
-                AddFormulaLine("", [new(0, formula)], Ink.Plain);
-                i = lastLine + 1;
-                fence = default;
-            }
-            else if (prior.Count == 0 && allowMarkdown && ink == Ink.CodeFence &&
-                SyntaxHighlighter.NormalizeLanguage(fence.Language) == "mermaid" &&
-                MarkdownLines.TryClosingFence(lines, i + 1, fence, out var mermaidClose))
-            {
-                RenderMermaid(lines, i, mermaidClose, width);
-                fence = default;
-                i = mermaidClose + 1;
-            }
-            else if (prior.Count == 0 && allowMarkdown && ink == Ink.Plain && TryAppendTable(lines, i, width, baseInk, out var next))
-            {
-                fence = prior;
-                i = next;
-            }
-            else if (ink is Ink.Code or Ink.CodeFence)
-            {
-                if (ink == Ink.Code && prior.Count != 0 && prior.Language.Length != 0)
-                    AddStyledWrapped(SyntaxHighlighter.Highlight(line, prior.Language), ink, width);
-                else
-                    Plain(line, ink, width);
+                orderedCounters.Clear();
+                RenderToc(scan?.Headings, width);
                 i++;
             }
-            else if (allowMarkdown && MarkdownLines.IsRule(line))
+            // Setext heading (=== / ---)
+            else if (prior.Count == 0 && allowMarkdown && MarkdownLines.TrySetext(lines, i, out var setext, out var setextDepth))
             {
-                _rows.Add(new(new string('─', width), Ink.Quiet));
+                orderedCounters.Clear();
+                RenderHeading(setext, setextDepth, headingCounters, docContext, width, cell, allowMath, resolveImage);
+                i += 2;
+            }
+            // Bare \begin{tikzpicture}...\end{tikzpicture}
+            else if (prior.Count == 0 && allowMath && !monoNoGraphics &&
+                     TryBareEnvironment(lines, i, static env => env.Equals("tikzpicture", StringComparison.OrdinalIgnoreCase),
+                         out var bareTikz, out var tikzEnd, out var sawUnclosedTikz))
+            {
+                orderedCounters.Clear();
+                if (GetUnifiedFormula(bareTikz, display: true, width, cell, resolvedMathOpts, "tikz") is { } tikzRaster &&
+                    tikzRaster.Strips.Count > 0)
+                {
+                    AddFormulaRows(tikzRaster, baseInk);
+                    fence = default;
+                    fenceLine = 0;
+                    i = tikzEnd + 1;
+                }
+                else
+                {
+                    Plain(line, baseInk, width);
+                    i++;
+                }
+            }
+            // Closed fenced blocks for Mermaid, Rich Diagrams, Diagram Plugins, TikZ, Typst, and Math/LaTeX
+            else if (prior.Count == 0 && ink == Ink.CodeFence &&
+                     IsSpecialFence(fence.Language, allowMarkdown, allowMath) &&
+                     MarkdownLines.TryClosingFence(lines, i + 1, fence, out var specialClose))
+            {
+                orderedCounters.Clear();
+                RenderSpecialFence(lines, i, specialClose, fence, width, cell, allowMarkdown, allowMath,
+                    monoNoGraphics, mdOpts, resolvedMathOpts);
+                fence = default;
+                fenceLine = 0;
+                i = specialClose + 1;
+            }
+            // Display math: $$...$$, \[...\], and bare \begin{align|cases|matrix|equation|gather|...}
+            else if (prior.Count == 0 && allowMath && ink == Ink.Plain &&
+                     TryDisplayMathBlock(lines, i, out var dispMath, out var dispDelim, out var dispLast, out var unclosedMath))
+            {
+                orderedCounters.Clear();
+                if (TryRenderDisplayMath(dispMath, dispDelim, width, cell, monoNoGraphics, resolvedMathOpts, baseInk))
+                {
+                    fence = default;
+                    fenceLine = 0;
+                    i = dispLast + 1;
+                }
+                else
+                {
+                    // Invalid, oversized, or mono-text math falls back to readable literal lines.
+                    for (var k = i; k <= dispLast; k++)
+                        Plain(lines[k].Text, baseInk, width);
+                    i = dispLast + 1;
+                }
+            }
+            // B11: Semantic HTML blocks (<center>, <blockquote>, <details>, <ul>, <ol>)
+            else if (prior.Count == 0 && allowMarkdown && ink == Ink.Plain &&
+                     TryHtmlBlock(lines, i, out var htmlNext, docContext, width))
+            {
+                orderedCounters.Clear();
+                i = htmlNext;
+            }
+            // B5: Tables (including multi-header, colspan ||, rowspan ^^)
+            else if (prior.Count == 0 && allowMarkdown && ink == Ink.Plain &&
+                     TryAppendTable(lines, i, width, baseInk, docContext, out var tableNext))
+            {
+                orderedCounters.Clear();
+                fence = prior;
+                i = tableNext;
+            }
+            // B7: Definition lists
+            else if (prior.Count == 0 && allowMarkdown && ink == Ink.Plain &&
+                     TryDefinitionList(lines, i, scan?.SuppressedLines, docContext, width, out var defNext))
+            {
+                orderedCounters.Clear();
+                i = defNext;
+            }
+            // Code fences & code lines (B6: title=, line numbers, {1,3-5} highlights, OSC 8 URLs)
+            else if (ink == Ink.CodeFence)
+            {
+                orderedCounters.Clear();
+                fenceLine = 0;
+                if (allowMarkdown) RenderFenceLine(line, prior, fence, width);
+                else Plain(line, Ink.CodeFence, width);
+                i++;
+            }
+            else if (ink == Ink.Code)
+            {
+                orderedCounters.Clear();
+                if (prior.Count > 0) fenceLine++;
+                if (allowMarkdown)
+                    RenderCodeLine(line, prior, fenceLine, mdOpts, width);
+                else if (prior.Count != 0 && prior.Language.Length != 0)
+                    AddStyledWrapped(SyntaxHighlighter.Highlight(line, prior.Language), Ink.Code, width);
+                else
+                    Plain(line, Ink.Code, width);
+                i++;
+            }
+            // Multi-style Horizontal Rules
+            else if (allowMarkdown && MarkdownLines.TryRule(line, out var ruleChar))
+            {
+                orderedCounters.Clear();
+                _rows.Add(new(new string(ruleChar, Math.Max(1, Math.Min(width, MaxRuleWidth))), Ink.Quiet));
+                i++;
+            }
+            // B1: ATX Headings H1..H6 + optional auto-numbering
+            else if (allowMarkdown && ink == Ink.Heading && MarkdownLines.TryHeading(line, out var hDepth, out var hContent))
+            {
+                orderedCounters.Clear();
+                RenderHeading(hContent, hDepth, headingCounters, docContext, width, cell, allowMath, resolveImage);
+                i++;
+            }
+            // B4: Blockquotes & GitHub/Obsidian Alerts ([!NOTE/TIP/IMPORTANT/WARNING/CAUTION])
+            else if (allowMarkdown && TryQuoteParts(line, out var qIndent, out var qDepth, out var qBody))
+            {
+                orderedCounters.Clear();
+                RenderQuoteLine(qIndent, qDepth, qBody, ref activeAlert, docContext, width, cell, allowMath, resolveImage);
+                i++;
+            }
+            // B3: Lists with hanging indent, auto-increment ordered numbering, and task checkboxes
+            else if (allowMarkdown && TryParseListItem(line, out var listItem))
+            {
+                RenderListItem(listItem, orderedCounters, docContext, width, baseInk, cell, allowMath, resolveImage);
                 i++;
             }
             else
             {
+                if (!string.IsNullOrWhiteSpace(line)) orderedCounters.Clear();
                 if (allowMath && prior.Count == 0)
                 {
                     var trimmed = line.Trim();
-                    if (trimmed.StartsWith("$$", StringComparison.Ordinal) || trimmed.StartsWith(@"\[", StringComparison.Ordinal))
-                        openMathBlock = true;
+                    if (trimmed.StartsWith("$$", StringComparison.Ordinal) ||
+                        trimmed.StartsWith(@"\[", StringComparison.Ordinal) ||
+                        StartsWithUnclosedBeginEnvironment(trimmed))
+                    {
+                        openMathOrDiagramBlock = true;
+                    }
                 }
-                var effectiveLine = line;
+
                 var effectiveInk = ink == Ink.Plain ? baseInk : ink;
-                if (allowMarkdown)
+                if (allowMarkdown && TryParagraphAlignment(line, out var align, out var alignedBody))
                 {
-                    if (MarkdownLines.TryQuote(line, out var quote)) { effectiveLine = quote; effectiveInk = Ink.Quote; }
-                    else if (MarkdownLines.TryList(line, out var list)) { effectiveLine = list; effectiveInk = baseInk; }
+                    RenderAlignedParagraph(alignedBody, align, docContext, effectiveInk, width);
                 }
-                RenderProseLine(effectiveLine, effectiveInk, width, cell, allowMarkdown, allowMath, resolveImage);
+                else
+                {
+                    RenderProseLine(line, effectiveInk, width, cell, allowMarkdown, allowMath, resolveImage, docContext);
+                }
                 i++;
             }
 
-            if (!openMathBlock && !_sawLoadingImageInPass && i > startI && i < lines.Count && lines[i - 1].Complete)
+            if (!hasDocWide && !openMathOrDiagramBlock && !_sawLoadingImageInPass && orderedCounters.Count == 0 &&
+                i > startI && i < lines.Count && lines[i - 1].Complete)
             {
-                var fenceLang = fence.Count > 0 ? SyntaxHighlighter.NormalizeLanguage(fence.Language) : "";
-                var deferredFence = fence.Count > 0 && fenceLang is "mermaid" or "math" or "latex";
+                var deferredFence = fence.Count > 0 && IsSpecialFence(fence.Language, allowMarkdown, allowMath);
                 if (!deferredFence && (fence.Count > 0 || i < lines.Count - 1))
                 {
                     _safePrefixChars = _lineEndScratch[i - 1];
                     _safeRowCount = _rows.Count;
                     _safeFence = fence;
+                    _safeFenceLine = fenceLine;
+                    _safeAlert = activeAlert;
                 }
             }
         }
+
+        // B8: Footnotes block rendered at document bottom before trailing attachments.
+        if (allowMarkdown && scan?.FootnoteEntries is { Count: > 0 } footnotes)
+            RenderFootnotes(footnotes, docContext, width);
 
         _hasLoadingImage = _sawLoadingImageInPass;
         AppendAttached(attached, width, cell);
     }
 
-    private bool TryAppendTable(IReadOnlyList<MarkdownLines.SourceLine> lines, int start, int width, Ink baseInk, out int next)
+    // ─── Special Fence Dispatch (Mermaid, Rich Diagrams, Plugins, TikZ, Typst, Math) ───
+
+    private bool IsSpecialFence(string? fenceLanguage, bool allowMarkdown, bool allowMath)
     {
-        _tableScratch.Clear();
-        if (!MarkdownTable.TryFormat(lines, start, width, _tableScratch, out next)) return false;
-        for (var k = 0; k < _tableScratch.Count; k++)
+        if (string.IsNullOrWhiteSpace(fenceLanguage)) return false;
+        var raw = fenceLanguage.Trim();
+        var norm = SyntaxHighlighter.NormalizeLanguage(raw);
+        if (allowMarkdown)
         {
-            var row = _tableScratch[k];
-            _rows.Add(new(row.Text, row.Ink == Ink.Plain ? baseInk : row.Ink, Spans: row.Spans));
+            if (norm == "mermaid") return true;
+            if (FuiRichDiagramDispatcher.IsSupportedLanguage(raw)) return true;
+            if (PluginHost.CanHandleLanguage(raw)) return true;
         }
+        if (allowMath)
+        {
+            if (raw.Equals("math", StringComparison.OrdinalIgnoreCase) ||
+                raw.Equals("latex", StringComparison.OrdinalIgnoreCase) ||
+                raw.Equals("tikz", StringComparison.OrdinalIgnoreCase) ||
+                raw.Equals("typst", StringComparison.OrdinalIgnoreCase) ||
+                raw.Equals("typ", StringComparison.OrdinalIgnoreCase) ||
+                raw.Equals("typst-math", StringComparison.OrdinalIgnoreCase) ||
+                raw.Equals("typ-math", StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
+    private void RenderSpecialFence(
+        IReadOnlyList<MarkdownLines.SourceLine> lines,
+        int open,
+        int close,
+        MarkdownLines.Fence fence,
+        int width,
+        ImageCells? cell,
+        bool allowMarkdown,
+        bool allowMath,
+        bool monoNoGraphics,
+        MarkdownRenderOptions mdOpts,
+        FormulaRenderOptions mathOpts)
+    {
+        var rawLang = fence.Language.Trim();
+        var normLang = SyntaxHighlighter.NormalizeLanguage(rawLang);
+        var source = JoinFenceBody(lines, open, close);
+
+        // 1. Mermaid (including flowchart/sequence/state/class/er/xychart/pie + gantt/mindmap/timeline)
+        if (allowMarkdown && normLang == "mermaid")
+        {
+            RenderMermaidSource(source, width, lines[open].Text, lines[close].Text);
+            return;
+        }
+
+        // 2. Built-in rich diagrams (mindmap, plot/chart/flot, wavedrom, relation/network, decision, venn, upset)
+        if (allowMarkdown && FuiRichDiagramDispatcher.IsSupportedLanguage(rawLang))
+        {
+            if (monoNoGraphics && TryRenderRichDiagramTextOnly(rawLang, source, width))
+                return;
+
+            if (FuiRichDiagramDispatcher.TryRender(rawLang, source, width, cell, mathOpts.IsDark,
+                out var diagRaster, out var textFallback, out var diagError))
+            {
+                if (diagRaster is not null && !monoNoGraphics)
+                {
+                    AddImageRows(diagRaster);
+                    return;
+                }
+                if (textFallback is { Length: > 0 })
+                {
+                    foreach (var row in textFallback)
+                        _rows.Add(new(TerminalText.Clip(row, width), Ink.Assistant));
+                    return;
+                }
+            }
+            _rows.Add(new(TerminalText.Clip($"图表渲染失败 ({rawLang}) · {diagError ?? "语法不支持"}", width), Ink.Error));
+            RenderFallbackCodeBlock(lines, open, close, fence, mdOpts, width, allowMarkdown);
+            return;
+        }
+
+        // 3. Optional diagram plugins (PlantUML, Draw.io, or custom installed diagram plugins)
+        if (allowMarkdown && PluginHost.CanHandleLanguage(rawLang))
+        {
+            var res = PluginHost.RenderFence(rawLang, source, width, cell, isDark: mathOpts.IsDark);
+            if (res.Status == DiagramPluginStatus.Rendered && res.Raster is not null && !monoNoGraphics)
+            {
+                AddImageRows(res.Raster);
+                return;
+            }
+            if (!string.IsNullOrWhiteSpace(res.Notice))
+                _rows.Add(new(TerminalText.Clip(res.Notice, width), Ink.Info));
+            RenderFallbackCodeBlock(lines, open, close, fence, mdOpts, width, allowMarkdown);
+            return;
+        }
+
+        // 4. TikZ fence (T1 builtin default, or T2 tex / T3 typst / auto per TikzMode)
+        if (allowMath && rawLang.Equals("tikz", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!monoNoGraphics &&
+                GetUnifiedFormula(source, display: true, width, cell, mathOpts, "tikz") is { } tikzRaster &&
+                tikzRaster.Strips.Count > 0)
+            {
+                AddFormulaRows(tikzRaster, _baseInk);
+                return;
+            }
+            RenderFallbackCodeBlock(lines, open, close, fence, mdOpts, width, allowMarkdown);
+            return;
+        }
+
+        // 5. Typst full document fence (```typst / ```typ)
+        if (allowMath && (rawLang.Equals("typst", StringComparison.OrdinalIgnoreCase) ||
+                          rawLang.Equals("typ", StringComparison.OrdinalIgnoreCase)))
+        {
+            if (!monoNoGraphics)
+            {
+                var docRaster = GetTypstDocument(source, width, cell, mathOpts, out var diag);
+                if (docRaster is not null && docRaster.Strips.Count > 0)
+                {
+                    AddFormulaRows(docRaster, _baseInk);
+                    return;
+                }
+                if (!string.IsNullOrWhiteSpace(diag))
+                    _rows.Add(new(TerminalText.Clip(diag, width), Ink.Info));
+            }
+            RenderFallbackCodeBlock(lines, open, close, fence, mdOpts, width, allowMarkdown);
+            return;
+        }
+
+        // 6. Typst math fence (```typst-math / ```typ-math)
+        if (allowMath && (rawLang.Equals("typst-math", StringComparison.OrdinalIgnoreCase) ||
+                          rawLang.Equals("typ-math", StringComparison.OrdinalIgnoreCase)))
+        {
+            TypstRaster.TryRenderMath(source, display: true, width, cell, mathOpts, out var tmRaster, out var tmUni, out _);
+            if (!monoNoGraphics && tmRaster is not null && tmRaster.Strips.Count > 0)
+            {
+                AddFormulaRows(tmRaster, _baseInk);
+                return;
+            }
+            if (!string.IsNullOrWhiteSpace(tmUni))
+            {
+                Plain(tmUni, _baseInk, width);
+                return;
+            }
+            RenderFallbackCodeBlock(lines, open, close, fence, mdOpts, width, allowMarkdown);
+            return;
+        }
+
+        // 7. Math / LaTeX fence (```math / ```latex)
+        if (allowMath && (rawLang.Equals("math", StringComparison.OrdinalIgnoreCase) ||
+                          rawLang.Equals("latex", StringComparison.OrdinalIgnoreCase)))
+        {
+            if (!monoNoGraphics && source.Length <= FormulaRaster.MaxSourceLength)
+            {
+                var hint = rawLang.Equals("math", StringComparison.OrdinalIgnoreCase) &&
+                           string.Equals(mathOpts.MathSyntax, "typst", StringComparison.OrdinalIgnoreCase)
+                    ? "typst-math"
+                    : rawLang;
+                var mathRaster = GetUnifiedFormula(source, display: true, width, cell, mathOpts, hint);
+                if (mathRaster is not null && (mathRaster.Strips.Count > 0 || !string.IsNullOrEmpty(mathRaster.UnicodeFallback)))
+                {
+                    AddFormulaRows(mathRaster, _baseInk);
+                    return;
+                }
+            }
+            RenderFallbackCodeBlock(lines, open, close, fence, mdOpts, width, allowMarkdown);
+            return;
+        }
+
+        RenderFallbackCodeBlock(lines, open, close, fence, mdOpts, width, allowMarkdown);
+    }
+
+    private bool TryRenderRichDiagramTextOnly(string rawLang, string source, int width)
+    {
+        if (FuiRichDiagramDispatcher.TryRender(rawLang, source, width, null, isDark: true, out _, out var textOnly, out _) &&
+            textOnly is { Length: > 0 })
+        {
+            foreach (var row in textOnly)
+                _rows.Add(new(TerminalText.Clip(row, width), Ink.Assistant));
+            return true;
+        }
+        return false;
+    }
+
+    private void RenderFallbackCodeBlock(
+        IReadOnlyList<MarkdownLines.SourceLine> lines,
+        int open,
+        int close,
+        MarkdownLines.Fence fence,
+        MarkdownRenderOptions mdOpts,
+        int width,
+        bool allowMarkdown)
+    {
+        if (allowMarkdown) RenderFenceLine(lines[open].Text, default, fence, width);
+        else Plain(lines[open].Text, Ink.CodeFence, width);
+
+        var lineNo = 0;
+        for (var k = open + 1; k < close; k++)
+        {
+            lineNo++;
+            if (allowMarkdown) RenderCodeLine(lines[k].Text, fence, lineNo, mdOpts, width);
+            else Plain(lines[k].Text, Ink.Code, width);
+        }
+
+        if (allowMarkdown) RenderFenceLine(lines[close].Text, fence, default, width);
+        else Plain(lines[close].Text, Ink.CodeFence, width);
+    }
+
+    private static string JoinFenceBody(IReadOnlyList<MarkdownLines.SourceLine> lines, int open, int close)
+    {
+        if (close <= open + 1) return "";
+        var sb = new StringBuilder();
+        for (var k = open + 1; k < close; k++)
+        {
+            if (k > open + 1) sb.Append('\n');
+            sb.Append(lines[k].Text);
+        }
+        return sb.ToString();
+    }
+
+    // ─── Display Math & Bare Environment Parsing ──────────────────────────────
+
+    private bool TryRenderDisplayMath(
+        string source,
+        string delimiter,
+        int width,
+        ImageCells? cell,
+        bool monoNoGraphics,
+        FormulaRenderOptions mathOpts,
+        Ink baseInk)
+    {
+        if (string.IsNullOrWhiteSpace(source)) return false;
+
+        if (delimiter == "$$" && string.Equals(mathOpts.MathSyntax, "typst", StringComparison.OrdinalIgnoreCase))
+        {
+            TypstRaster.TryRenderMath(source, display: true, width, cell, mathOpts, out var typstRaster, out var typstUni, out _);
+            if (!monoNoGraphics && typstRaster is not null && typstRaster.Strips.Count > 0)
+            {
+                AddFormulaRows(typstRaster, baseInk);
+                return true;
+            }
+            if (!string.IsNullOrWhiteSpace(typstUni))
+            {
+                Plain(typstUni, baseInk, width);
+                return true;
+            }
+            return false;
+        }
+
+        if (monoNoGraphics) return false;
+
+        var formula = GetUnifiedFormula(source, display: true, width, cell, mathOpts, languageHint: "");
+        if (formula is null || formula.Strips.Count == 0) return false;
+        AddFormulaRows(formula, baseInk);
         return true;
     }
 
-    internal void AppendAttached(IReadOnlyList<TuiImage>? attached, int width, ImageCells? cell)
+    private static bool TryDisplayMathBlock(
+        IReadOnlyList<MarkdownLines.SourceLine> lines,
+        int startLine,
+        out string mathSource,
+        out string delimiter,
+        out int lastLine,
+        out bool sawUnclosed)
     {
-        if (attached is not { Count: > 0 }) return;
-        foreach (var item in attached)
+        mathSource = "";
+        delimiter = "";
+        lastLine = startLine;
+        sawUnclosed = false;
+
+        var body = lines[startLine].Text.Trim();
+        if (body.Length < 2) return false;
+
+        if (body.StartsWith(@"\begin{", StringComparison.OrdinalIgnoreCase))
         {
-            var raster = GetAttachedImage(item, width, cell);
-            if (raster is not null) AddImageRows(raster);
-            else _rows.Add(new(TerminalText.Clip($"[图片不可读：{item.Label}]", width), Ink.Quiet));
+            if (TryBareEnvironment(lines, startLine, BareMathEnvironments.Contains, out mathSource, out lastLine, out sawUnclosed))
+            {
+                delimiter = @"\begin";
+                return true;
+            }
+            return false;
+        }
+
+        string? openTok = body.StartsWith("$$", StringComparison.Ordinal) ? "$$"
+            : body.StartsWith(@"\[", StringComparison.Ordinal) ? @"\["
+            : null;
+        if (openTok is null) return false;
+        var closeTok = openTok == "$$" ? "$$" : @"\]";
+
+        var firstContent = body[2..];
+        var sameLineClose = firstContent.IndexOf(closeTok, StringComparison.Ordinal);
+        if (sameLineClose >= 0)
+        {
+            if (!firstContent.AsSpan(sameLineClose + 2).Trim().IsEmpty) return false;
+            mathSource = firstContent[..sameLineClose].Trim();
+            delimiter = openTok;
+            lastLine = startLine;
+            return mathSource.Length > 0;
+        }
+
+        var acc = new StringBuilder(firstContent);
+        for (var i = startLine + 1; i < lines.Count && acc.Length <= FormulaRaster.MaxSourceLength + 2; i++)
+        {
+            var cur = lines[i].Text;
+            var closePos = cur.IndexOf(closeTok, StringComparison.Ordinal);
+            if (closePos >= 0)
+            {
+                if (!cur.AsSpan(closePos + 2).Trim().IsEmpty) return false;
+                if (acc.Length > 0) acc.Append('\n');
+                acc.Append(cur, 0, closePos);
+                mathSource = acc.ToString().Trim();
+                delimiter = openTok;
+                lastLine = i;
+                return mathSource.Length > 0;
+            }
+            if (acc.Length > 0) acc.Append('\n');
+            acc.Append(cur);
+        }
+        sawUnclosed = true;
+        return false;
+    }
+
+    private static bool TryBareEnvironment(
+        IReadOnlyList<MarkdownLines.SourceLine> lines,
+        int startLine,
+        Func<string, bool> acceptEnv,
+        out string fullSource,
+        out int lastLine,
+        out bool sawUnclosed)
+    {
+        fullSource = "";
+        lastLine = startLine;
+        sawUnclosed = false;
+
+        var trimmed = lines[startLine].Text.TrimStart();
+        if (!trimmed.StartsWith(@"\begin{", StringComparison.OrdinalIgnoreCase)) return false;
+        var closeBrace = trimmed.IndexOf('}', 7);
+        if (closeBrace <= 7) return false;
+        var envName = trimmed[7..closeBrace].Trim();
+        if (!acceptEnv(envName)) return false;
+
+        var endTag = @"\end{" + envName + "}";
+        var openTag = @"\begin{" + envName + "}";
+        var maxChars = envName.Equals("tikzpicture", StringComparison.OrdinalIgnoreCase) ? 32768 : FormulaRaster.MaxSourceLength;
+
+        var sb = new StringBuilder();
+        var depth = 0;
+        for (var i = startLine; i < lines.Count && sb.Length <= maxChars + 64; i++)
+        {
+            var cur = lines[i].Text;
+            if (i > startLine) sb.Append('\n');
+            sb.Append(cur);
+
+            depth += CountOccurrences(cur, openTag) - CountOccurrences(cur, endTag);
+            if (depth <= 0 && cur.Contains(endTag, StringComparison.OrdinalIgnoreCase))
+            {
+                var endIdx = cur.LastIndexOf(endTag, StringComparison.OrdinalIgnoreCase);
+                if (endIdx >= 0 && cur.AsSpan(endIdx + endTag.Length).Trim().IsEmpty)
+                {
+                    fullSource = sb.ToString().Trim();
+                    lastLine = i;
+                    return true;
+                }
+                return false;
+            }
+        }
+        sawUnclosed = true;
+        return false;
+    }
+
+    private static bool StartsWithUnclosedBeginEnvironment(string trimmedLine)
+    {
+        if (!trimmedLine.StartsWith(@"\begin{", StringComparison.OrdinalIgnoreCase)) return false;
+        var close = trimmedLine.IndexOf('}', 7);
+        if (close <= 7) return false;
+        var env = trimmedLine[7..close].Trim();
+        return env.Equals("tikzpicture", StringComparison.OrdinalIgnoreCase) || BareMathEnvironments.Contains(env);
+    }
+
+    private static int CountOccurrences(string text, string token)
+    {
+        var count = 0;
+        var idx = 0;
+        while ((idx = text.IndexOf(token, idx, StringComparison.OrdinalIgnoreCase)) >= 0)
+        {
+            count++;
+            idx += token.Length;
+        }
+        return count;
+    }
+
+    private FormulaRaster? GetUnifiedFormula(
+        string source,
+        bool display,
+        int width,
+        ImageCells? cell,
+        FormulaRenderOptions options,
+        string languageHint)
+    {
+        var key = new FormulaCacheKey(source, display, languageHint, options, cell is not null);
+        if (_formulas.TryGetValue(key, out var cached)) return cached;
+        if (_formulas.Count >= MaxCachedFormulas) return null;
+        var rendered = string.IsNullOrEmpty(languageHint)
+            ? FormulaRaster.Create(source, display, width, cell, options)
+            : FormulaRaster.RenderUnified(source, display, width, cell, options, languageHint);
+        _formulas[key] = rendered;
+        return rendered;
+    }
+
+    private FormulaRaster? GetTypstDocument(
+        string source,
+        int width,
+        ImageCells? cell,
+        FormulaRenderOptions options,
+        out string diagnostic)
+    {
+        diagnostic = "";
+        var key = new FormulaCacheKey(source, true, "typst-doc", options, cell is not null);
+        if (_formulas.TryGetValue(key, out var cached) && cached is not null) return cached;
+        var rendered = TypstRaster.RenderDocument(source, width, cell, options, out diagnostic);
+        if (rendered is not null && _formulas.Count < MaxCachedFormulas)
+            _formulas[key] = rendered;
+        return rendered;
+    }
+
+    private void AddFormulaRows(FormulaRaster raster, Ink fallbackInk)
+    {
+        if (raster.Strips.Count == 0)
+        {
+            if (!string.IsNullOrEmpty(raster.UnicodeFallback))
+                Plain(raster.UnicodeFallback, fallbackInk, _width);
+            return;
+        }
+        foreach (var strip in raster.Strips)
+        {
+            if (strip.Length == 0) _rows.Add(new("", fallbackInk));
+            else _rows.Add(new("", fallbackInk, [new ImageStrip(0, strip)]));
         }
     }
 
-    private void RenderProseLine(string line, Ink ink, int width, ImageCells? cell, bool allowMarkdown,
-        bool allowMath, Func<string, ResolvedImage?>? resolveImage)
+    // ─── Prose, Inline Markdown + Inline Math, & Embedded Images/Diagrams ─────
+
+    private void RenderProseLine(
+        string line,
+        Ink ink,
+        int width,
+        ImageCells? cell,
+        bool allowMarkdown,
+        bool allowMath,
+        Func<string, ResolvedImage?>? resolveImage,
+        MarkdownDocumentContext? docContext,
+        IReadOnlyList<StyledSpan>? firstPrefix = null,
+        IReadOnlyList<StyledSpan>? contPrefix = null,
+        bool stripHardBreaks = true)
     {
-        var refs = MarkdownImages.MayContainImage(line) ? MarkdownImages.Extract(line) : null;
+        var refs = ExtractMediaRefs(line);
         if (refs is { Count: > 0 })
         {
-            RenderLineWithImages(line, refs, ink, width, cell, allowMarkdown, allowMath, resolveImage);
+            RenderLineWithMedia(line, refs, ink, width, cell, allowMarkdown, allowMath, resolveImage,
+                docContext, firstPrefix, contPrefix, stripHardBreaks);
             return;
         }
 
         line = MarkdownImages.CollapseIncompleteDataUri(line);
-        var inline = allowMarkdown ? MarkdownInline.Format(line, ink) : new MarkdownInlineResult(line, null);
-        if (allowMath && cell is { } pixels && MarkdownInline.HasMathOutsideCode(line))
-            InlineMath(line, ink, width, pixels);
-        else if (inline.Spans is { Count: > 0 })
-            AddStyledWrapped(ink == Ink.Quote ? MarkdownLines.HighlightQuoteRails(inline.Spans) : inline.Spans, ink, width);
-        else
-            AddInline(inline.Text, ink, width);
+        if (allowMath && MayContainInlineMath(line) && MarkdownInline.HasMathOutsideCode(line))
+        {
+            RenderInlineMathAndProse(line, ink, width, cell, allowMarkdown, docContext, firstPrefix, contPrefix, stripHardBreaks);
+            return;
+        }
+
+        if (!allowMarkdown)
+        {
+            Plain(line, ink, width);
+            return;
+        }
+
+        var spans = MarkdownInline.FormatSpans(line, ink, docContext, stripHardBreaks);
+        EmitWrappedSpans(spans, ink, width, firstPrefix, contPrefix);
     }
 
-    private void RenderLineWithImages(string line, List<MarkdownImageRef> refs, Ink ink, int width, ImageCells? cell,
-        bool allowMarkdown, bool allowMath, Func<string, ResolvedImage?>? resolveImage)
+    private static List<MarkdownImageRef>? ExtractMediaRefs(string line)
+    {
+        List<MarkdownImageRef>? refs = null;
+        if (MarkdownImages.MayContainImage(line))
+            refs = MarkdownImages.Extract(line);
+
+        // Also detect bare .drawio / .puml file paths not covered by raster image extensions.
+        if (MayContainDiagramFile(line))
+        {
+            refs ??= [];
+            ExtractBareDiagramFileRefs(line, refs);
+        }
+        return refs;
+    }
+
+    private static void ExtractBareDiagramFileRefs(string line, List<MarkdownImageRef> existing)
+    {
+        var code = 0;
+        for (var i = 0; i < line.Length; i++)
+        {
+            if (line[i] == '`')
+            {
+                var size = 1;
+                while (i + size < line.Length && line[i + size] == '`') size++;
+                if (code == 0) code = size;
+                else if (size == code) code = 0;
+                i += size - 1;
+                continue;
+            }
+            if (code != 0 || Escaped(line, i)) continue;
+            if (i > 0 && !char.IsWhiteSpace(line[i - 1]) && line[i - 1] is not ('(' or '[' or '"' or '\'' or '：' or ':'))
+                continue;
+
+            var quoted = line[i] is '"' or '\'';
+            var end = i;
+            if (quoted)
+            {
+                var q = line[i];
+                end = i + 1;
+                while (end < line.Length && line[end] != q && line[end] != '\n') end++;
+                if (end >= line.Length || line[end] != q) continue;
+                end++;
+            }
+            else
+            {
+                while (end < line.Length && !char.IsWhiteSpace(line[end]) && line[end] is not ('`' or '<' or '>'))
+                    end++;
+            }
+
+            var token = line[i..end];
+            var raw = quoted ? token[1..^1] : token.TrimEnd(',', ';', '。', '，', ')', ']', '!', '?');
+            if (raw.Length < 4 || raw.StartsWith("![", StringComparison.Ordinal) || raw.StartsWith("[", StringComparison.Ordinal))
+                continue;
+            if (!FuiDiagramPluginHost.IsKnownOptionalExtension(raw)) continue;
+
+            var len = quoted ? end - i : raw.Length;
+            var overlaps = false;
+            foreach (var ex in existing)
+            {
+                if (i < ex.Start + ex.Length && i + len > ex.Start) { overlaps = true; break; }
+            }
+            if (!overlaps)
+            {
+                existing.Add(new(Path.GetFileName(raw), raw, i, len, KeepText: true));
+                existing.Sort(static (a, b) => a.Start.CompareTo(b.Start));
+            }
+            i += Math.Max(0, len - 1);
+        }
+    }
+
+    private void RenderLineWithMedia(
+        string line,
+        List<MarkdownImageRef> refs,
+        Ink ink,
+        int width,
+        ImageCells? cell,
+        bool allowMarkdown,
+        bool allowMath,
+        Func<string, ResolvedImage?>? resolveImage,
+        MarkdownDocumentContext? docContext,
+        IReadOnlyList<StyledSpan>? firstPrefix,
+        IReadOnlyList<StyledSpan>? contPrefix,
+        bool stripHardBreaks)
     {
         var textBuilder = new StringBuilder(line.Length);
-        var literalFallbacks = new List<string>();
+        var literalFallbacks = new List<(string Text, Ink Ink)>();
         var blocks = new List<ImageRaster>();
         var copied = 0;
 
         foreach (var item in refs)
         {
+            if (item.Start < copied) continue;
             textBuilder.Append(line, copied, item.Start - copied);
-            var raster = GetEmbeddedImage(item.Target, width, cell, resolveImage, out var loading);
 
+            var raster = GetEmbeddedMedia(item, width, cell, resolveImage, out var loading, out var pluginNotice);
             if (item.KeepText)
             {
                 textBuilder.Append(line, item.Start, item.Length);
                 if (raster is not null) blocks.Add(raster);
-                else if (loading) literalFallbacks.Add($"[图片加载中：{item.Target}]");
+                else if (pluginNotice is { Length: > 0 }) literalFallbacks.Add((pluginNotice, Ink.Info));
+                else if (loading) literalFallbacks.Add(($"[图片加载中：{item.Target}]", Ink.Quiet));
             }
             else if (raster is not null)
             {
                 blocks.Add(raster);
             }
+            else if (pluginNotice is { Length: > 0 })
+            {
+                literalFallbacks.Add((pluginNotice, Ink.Info));
+            }
             else if (loading)
             {
-                literalFallbacks.Add($"[图片加载中：{item.Target}]");
+                literalFallbacks.Add(($"[图片加载中：{item.Target}]", Ink.Quiet));
             }
             else
             {
-                literalFallbacks.Add(MarkdownImages.FormatFallback(item));
+                literalFallbacks.Add((MarkdownImages.FormatFallback(item), Ink.Quiet));
             }
             copied = item.Start + item.Length;
         }
@@ -262,18 +1099,25 @@ internal sealed class RichRows
         var remaining = MarkdownImages.CollapseIncompleteDataUri(textBuilder.ToString());
         if (!string.IsNullOrWhiteSpace(remaining))
         {
-            var inline = allowMarkdown ? MarkdownInline.Format(remaining, ink) : new MarkdownInlineResult(remaining, null);
-            if (allowMath && cell is { } pixels && MarkdownInline.HasMathOutsideCode(remaining))
-                InlineMath(remaining, ink, width, pixels);
-            else if (inline.Spans is { Count: > 0 })
-                AddStyledWrapped(ink == Ink.Quote ? MarkdownLines.HighlightQuoteRails(inline.Spans) : inline.Spans, ink, width);
+            if (allowMath && MayContainInlineMath(remaining) && MarkdownInline.HasMathOutsideCode(remaining))
+            {
+                RenderInlineMathAndProse(remaining, ink, width, cell, allowMarkdown, docContext, firstPrefix, contPrefix, stripHardBreaks);
+            }
+            else if (allowMarkdown)
+            {
+                var spans = MarkdownInline.FormatSpans(remaining, ink, docContext, stripHardBreaks);
+                EmitWrappedSpans(spans, ink, width, firstPrefix, contPrefix);
+            }
             else
-                AddInline(inline.Text, ink, width);
+            {
+                Plain(remaining, ink, width);
+            }
         }
-        // Emit image fallbacks literally without Markdown emphasis parsing so underscores in file paths survive intact.
-        foreach (var fallback in literalFallbacks)
-            Plain(fallback, Ink.Quiet, width);
-        foreach (var raster in blocks) AddImageRows(raster);
+
+        foreach (var (fallback, fbInk) in literalFallbacks)
+            Plain(fallback, fbInk, width);
+        foreach (var raster in blocks)
+            AddImageRows(raster);
     }
 
     private void AddImageRows(ImageRaster raster)
@@ -285,29 +1129,67 @@ internal sealed class RichRows
         }
     }
 
-    private ImageRaster? GetEmbeddedImage(string target, int width, ImageCells? cell,
-        Func<string, ResolvedImage?>? resolveImage, out bool loading)
+    private ImageRaster? GetEmbeddedMedia(
+        MarkdownImageRef item,
+        int width,
+        ImageCells? cell,
+        Func<string, ResolvedImage?>? resolveImage,
+        out bool loading,
+        out string? pluginNotice)
     {
         loading = false;
-        if (_embeddedImages.TryGetValue(target, out var cached))
+        pluginNotice = null;
+        var target = item.Target;
+        var monoNoGraphics = cell is null && string.Equals(_mathOptions.ColorMode, "mono", StringComparison.OrdinalIgnoreCase);
+
+        // Route .drawio / .puml / .drawio.svg / .drawio.png through FuiDiagramPluginHost first!
+        var pathOnly = StripQueryAndFragment(target);
+        if (!MarkdownImages.IsDataUri(target) && !MarkdownImages.IsRemoteUrl(target) && PluginHost.CanHandleFile(pathOnly))
+        {
+            ComputeTargetCells(item.WidthPx, item.HeightPx, width, cell, defaultMaxRows: 18, out var plugCols, out var plugRows);
+            var localPath = TryResolveLocalFilePath(pathOnly);
+            var plugRes = localPath is not null && File.Exists(localPath)
+                ? PluginHost.RenderFile(localPath, plugCols, cell, isDark: _mathOptions.IsDark, maxRows: plugRows)
+                : resolveImage?.Invoke(target) is { } resolvedBytes
+                    ? PluginHost.RenderFileBytes(resolvedBytes.Bytes, pathOnly, plugCols, cell, isDark: _mathOptions.IsDark, maxRows: plugRows)
+                    : PluginHost.RenderFile(localPath ?? pathOnly, plugCols, cell, isDark: _mathOptions.IsDark, maxRows: plugRows);
+
+            if (plugRes.Status == DiagramPluginStatus.Rendered && plugRes.Raster is not null && !monoNoGraphics)
+                return plugRes.Raster;
+            if (plugRes.Status is DiagramPluginStatus.PluginMissing or DiagramPluginStatus.PluginDisabled or DiagramPluginStatus.RenderFailed)
+            {
+                pluginNotice = plugRes.Notice;
+                return null;
+            }
+        }
+
+        if (monoNoGraphics) return null;
+
+        var cacheKey = new ImageCacheKey(target, item.WidthPx, item.HeightPx);
+        if (_embeddedImages.TryGetValue(cacheKey, out var cached))
         {
             if (cached is not null) return cached;
             if (!MarkdownImages.IsRemoteUrl(target)) return null;
         }
         if (_embeddedImages.Count >= MaxCachedImages) return null;
 
+        ComputeTargetCells(item.WidthPx, item.HeightPx, width, cell, defaultMaxRows: 16, out var effCols, out var effMaxRows);
+
         ImageRaster? raster = null;
         if (MarkdownImages.IsDataUri(target))
         {
             if (MarkdownImages.TryDecodeDataUri(target, out var mime, out var bytes))
-                raster = RasterizeImage(bytes, mime, width, cell, maxRows: 16);
+                raster = RasterizeImage(bytes, mime, effCols, cell, effMaxRows, item.WidthPx, item.HeightPx, _mathOptions.IsDark);
         }
         else if (resolveImage is not null)
         {
             var resolved = resolveImage(target);
             if (resolved is not null)
-                raster = RasterizeImage(resolved.Bytes, resolved.MimeType, width, cell, maxRows: 16,
+            {
+                raster = RasterizeImage(resolved.Bytes, resolved.MimeType, effCols, cell, effMaxRows,
+                    item.WidthPx, item.HeightPx, _mathOptions.IsDark,
                     predecoded: resolved.MimeType == "image/svg+xml" ? null : resolved.Decoded);
+            }
             else if (MarkdownImages.IsRemoteUrl(target) && RemoteImageCache.IsLoading(target))
             {
                 loading = true;
@@ -315,8 +1197,73 @@ internal sealed class RichRows
                 return null;
             }
         }
-        _embeddedImages[target] = raster;
+        else if (TryResolveLocalFilePath(pathOnly) is { } directFile && File.Exists(directFile))
+        {
+            try
+            {
+                var bytes = File.ReadAllBytes(directFile);
+                raster = RasterizeImage(bytes, null, effCols, cell, effMaxRows, item.WidthPx, item.HeightPx, _mathOptions.IsDark);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
+
+        _embeddedImages[cacheKey] = raster;
         return raster;
+    }
+
+    private string? TryResolveLocalFilePath(string rawTarget)
+    {
+        if (string.IsNullOrWhiteSpace(rawTarget)) return null;
+        var cleaned = rawTarget.Trim();
+        if (cleaned.StartsWith("file://", StringComparison.OrdinalIgnoreCase) &&
+            Uri.TryCreate(cleaned, UriKind.Absolute, out var fileUri) && fileUri.IsFile)
+        {
+            cleaned = fileUri.LocalPath;
+        }
+        try
+        {
+            if (Path.IsPathRooted(cleaned)) return Path.GetFullPath(cleaned);
+            if (!string.IsNullOrWhiteSpace(_projectRoot))
+                return Path.GetFullPath(Path.Combine(_projectRoot, cleaned));
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { }
+        return null;
+    }
+
+    private static string StripQueryAndFragment(string target)
+    {
+        var idx = target.IndexOfAny(['?', '#']);
+        return idx >= 0 ? target[..idx] : target;
+    }
+
+    private static void ComputeTargetCells(
+        int? widthPx,
+        int? heightPx,
+        int availableColumns,
+        ImageCells? cell,
+        int defaultMaxRows,
+        out int effectiveColumns,
+        out int effectiveMaxRows)
+    {
+        var cellW = cell?.Width ?? 8;
+        var cellH = cell?.Height ?? 16;
+
+        effectiveColumns = widthPx is { } w && w > 0
+            ? Math.Clamp((w + cellW - 1) / cellW, cell is null ? Math.Min(2, availableColumns) : 1, availableColumns)
+            : availableColumns;
+
+        if (heightPx is { } h && h > 0)
+        {
+            effectiveMaxRows = Math.Clamp((h + cellH - 1) / cellH, 1, cell is null ? 28 : 48);
+        }
+        else if (widthPx is { } wOnly && wOnly > 0)
+        {
+            effectiveMaxRows = cell is null ? 24 : 32;
+        }
+        else
+        {
+            effectiveMaxRows = cell is null ? Math.Min(defaultMaxRows, 14) : defaultMaxRows;
+        }
     }
 
     private ImageRaster? GetAttachedImage(TuiImage item, int width, ImageCells? cell)
@@ -326,22 +1273,1406 @@ internal sealed class RichRows
 
         var bytes = item.Bytes ?? item.LoadBytes?.Invoke();
         var raster = bytes is { Length: > 0 }
-            ? RasterizeImage(bytes, item.MimeType, width, cell, item.MaxRows)
+            ? RasterizeImage(bytes, item.MimeType, width, cell, item.MaxRows, null, null, _mathOptions.IsDark)
             : null;
         _attachedImages[item] = raster;
         return raster;
     }
 
-    private static ImageRaster? RasterizeImage(ReadOnlySpan<byte> bytes, string? mime, int width, ImageCells? cell,
-        int maxRows, DecodedImage? predecoded = null) =>
-        cell is { } pixels
-            ? ImageRaster.Create(bytes, mime, width, pixels, maxRows, predecoded)
-            : ImageRaster.CreateHalfBlock(bytes, mime, width, Math.Min(maxRows, 14), predecoded: predecoded);
-
-    private void RenderMermaid(IReadOnlyList<MarkdownLines.SourceLine> lines, int open, int close, int width)
+    private static ImageRaster? RasterizeImage(
+        ReadOnlySpan<byte> bytes,
+        string? mime,
+        int width,
+        ImageCells? cell,
+        int maxRows,
+        int? explicitWidthPx = null,
+        int? explicitHeightPx = null,
+        bool isDark = true,
+        DecodedImage? predecoded = null)
     {
-        var source = string.Join('\n', lines.Skip(open + 1).Take(close - open - 1).Select(line => line.Text));
-        RenderMermaidSource(source, width, lines[open].Text, lines[close].Text);
+        if (explicitWidthPx is not null || explicitHeightPx is not null)
+        {
+            var cellW = cell?.Width ?? 8;
+            var cellH = cell?.Height ?? 16;
+            var maxW = Math.Min(ImageRaster.MaxDisplayWidth, width * cellW);
+            var maxH = Math.Min(ImageRaster.MaxDisplayHeight, maxRows * cellH);
+            var decoded = predecoded ?? ImageDecoder.TryDecode(bytes, mime, Math.Max(maxW, explicitWidthPx ?? maxW), Math.Max(maxH, explicitHeightPx ?? maxH));
+            if (decoded is not null && decoded.Width > 0 && decoded.Height > 0)
+            {
+                int targetW, targetH;
+                if (explicitWidthPx is { } ew && explicitHeightPx is { } eh)
+                {
+                    targetW = Math.Clamp(ew, 1, maxW);
+                    targetH = Math.Clamp(eh, 1, maxH);
+                }
+                else if (explicitWidthPx is { } wOnly)
+                {
+                    targetW = Math.Clamp(wOnly, 1, maxW);
+                    targetH = Math.Clamp((int)Math.Round(decoded.Height * ((double)targetW / decoded.Width)), 1, maxH);
+                }
+                else
+                {
+                    targetH = Math.Clamp(explicitHeightPx!.Value, 1, maxH);
+                    targetW = Math.Clamp((int)Math.Round(decoded.Width * ((double)targetH / decoded.Height)), 1, maxW);
+                }
+
+                if (targetW != decoded.Width || targetH != decoded.Height)
+                    predecoded = ResizeDecodedImage(decoded, targetW, targetH) ?? decoded;
+                else
+                    predecoded = decoded;
+            }
+        }
+
+        var bgRgb = isDark ? FormulaRaster.DefaultDarkBackground : FormulaRaster.DefaultLightBackground;
+        return cell is { } pixels
+            ? ImageRaster.Create(bytes, mime, width, pixels, maxRows, predecoded)
+            : ImageRaster.CreateHalfBlock(bytes, mime, width, Math.Min(maxRows, 28), backgroundRgb: bgRgb, predecoded: predecoded);
+    }
+
+    private static DecodedImage? ResizeDecodedImage(DecodedImage src, int dstW, int dstH)
+    {
+        try
+        {
+            using var bitmap = new SKBitmap(new SKImageInfo(src.Width, src.Height, SKColorType.Rgba8888, SKAlphaType.Unpremul));
+            var ptr = bitmap.GetPixels();
+            if (ptr == nint.Zero) return null;
+            System.Runtime.InteropServices.Marshal.Copy(src.Rgba, 0, ptr, src.Rgba.Length);
+            using var resized = bitmap.Resize(new SKImageInfo(dstW, dstH, SKColorType.Rgba8888, SKAlphaType.Unpremul), SKFilterQuality.High);
+            if (resized is null) return null;
+            var outBytes = new byte[dstW * dstH * 4];
+            System.Runtime.InteropServices.Marshal.Copy(resized.GetPixels(), outBytes, 0, outBytes.Length);
+            return new DecodedImage(outBytes, dstW, dstH, src.FormatLabel);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return null;
+        }
+    }
+
+    // ─── Inline Math + Rich Prose Composition (Preserves Bold/Code/Links/Highlights/Swatches) ───
+
+    private readonly record struct InlineSegment(IReadOnlyList<StyledSpan>? Spans, FormulaRaster? Image);
+
+    private void RenderInlineMathAndProse(
+        string line,
+        Ink ink,
+        int width,
+        ImageCells? cell,
+        bool allowMarkdown,
+        MarkdownDocumentContext? docContext,
+        IReadOnlyList<StyledSpan>? firstPrefix,
+        IReadOnlyList<StyledSpan>? contPrefix,
+        bool stripHardBreaks)
+    {
+        var segments = new List<InlineSegment>(8);
+        var hasAnyImage = false;
+        var literal = 0;
+        var code = 0;
+        var isTypstSyntax = string.Equals(_mathOptions.MathSyntax, "typst", StringComparison.OrdinalIgnoreCase);
+        var monoNoGraphics = cell is null && string.Equals(_mathOptions.ColorMode, "mono", StringComparison.OrdinalIgnoreCase);
+
+        void AppendProseSlice(int from, int to)
+        {
+            if (to <= from) return;
+            var slice = line[from..to];
+            IReadOnlyList<StyledSpan> spans = allowMarkdown
+                ? MarkdownInline.FormatSpans(slice, ink, docContext, stripHardBreaks)
+                : [new StyledSpan(slice, ink)];
+            if (spans.Count > 0)
+                segments.Add(new(spans, null));
+        }
+
+        for (var i = 0; i < line.Length; i++)
+        {
+            if (line[i] == '`')
+            {
+                var size = 1;
+                while (i + size < line.Length && line[i + size] == '`') size++;
+                if (code == 0) code = size;
+                else if (size == code) code = 0;
+                i += size - 1;
+                continue;
+            }
+            if (code != 0 || line[i] is not ('$' or '\\') || Escaped(line, i)) continue;
+            var dollar = line[i] == '$';
+            if (dollar)
+            {
+                if ((i > 0 && line[i - 1] == '$') || i + 1 >= line.Length || line[i + 1] == '$') continue;
+                // In LaTeX syntax, $5 is a price when followed by whitespace; in Typst syntax, `$ a + b $` uses spaces!
+                if (!isTypstSyntax && char.IsWhiteSpace(line[i + 1])) continue;
+                if (isTypstSyntax && char.IsAsciiDigit(line[i + 1]) && !HasClosingTypstDollar(line, i + 1)) continue;
+            }
+            else if (i + 1 >= line.Length || line[i + 1] != '(')
+            {
+                continue;
+            }
+
+            var offset = i + (dollar ? 1 : 2);
+            var close = dollar ? "$" : @"\)";
+            var limit = Math.Min(line.Length - offset, FormulaRaster.MaxSourceLength + close.Length);
+            var pos = line.AsSpan(offset, limit).IndexOf(close.AsSpan(), StringComparison.Ordinal);
+            if (pos < 1) continue;
+            var end = offset + pos;
+            if (Escaped(line, end)) continue;
+            if (dollar)
+            {
+                if (!isTypstSyntax && char.IsWhiteSpace(line[end - 1])) continue;
+                if (end + 1 < line.Length && (char.IsDigit(line[end + 1]) || line[end + 1] == '$')) continue;
+            }
+
+            var expr = line[offset..end].Trim();
+            if (expr.Length == 0) continue;
+
+            if (TryResolveInlineMath(expr, dollar && isTypstSyntax, ink, width, cell, monoNoGraphics,
+                out var mathSpans, out var mathImage))
+            {
+                AppendProseSlice(literal, i);
+                if (mathImage is not null)
+                {
+                    segments.Add(new(null, mathImage));
+                    hasAnyImage = true;
+                }
+                else if (mathSpans is { Count: > 0 })
+                {
+                    segments.Add(new(mathSpans, null));
+                }
+                literal = end + close.Length;
+                i = end + close.Length - 1;
+            }
+        }
+
+        AppendProseSlice(literal, line.Length);
+
+        if (!hasAnyImage)
+        {
+            var combined = new List<StyledSpan>(segments.Count * 2);
+            foreach (var seg in segments)
+            {
+                if (seg.Spans is { Count: > 0 } sp) combined.AddRange(sp);
+            }
+            EmitWrappedSpans(combined, ink, width, firstPrefix, contPrefix);
+            return;
+        }
+
+        EmitMixedSpansAndFormulas(segments, ink, width, firstPrefix, contPrefix);
+    }
+
+    private static bool HasClosingTypstDollar(string line, int afterOpen)
+    {
+        var close = line.IndexOf('$', afterOpen);
+        return close > afterOpen;
+    }
+
+    private bool TryResolveInlineMath(
+        string expr,
+        bool useTypstSyntax,
+        Ink ink,
+        int width,
+        ImageCells? cell,
+        bool monoNoGraphics,
+        out IReadOnlyList<StyledSpan>? spans,
+        out FormulaRaster? image)
+    {
+        spans = null;
+        image = null;
+
+        if (useTypstSyntax)
+        {
+            if (cell is not null && !monoNoGraphics)
+            {
+                TypstRaster.TryRenderMath(expr, display: false, width, cell, _mathOptions, out var typstImg, out var typstUni, out _);
+                if (typstImg is not null && typstImg.Strips.Count > 0)
+                {
+                    image = typstImg;
+                    return true;
+                }
+                if (!string.IsNullOrEmpty(typstUni))
+                {
+                    spans = [new StyledSpan(typstUni, ink)];
+                    return true;
+                }
+                return false;
+            }
+            else
+            {
+                // When cell == null or typst binary is unavailable, crisp inline Unicode fallback keeps single-line flow clean;
+                // still probe Typst binary when InlineMode == "sixel" if half-block was explicitly requested.
+                if (!monoNoGraphics && string.Equals(_mathOptions.InlineMode, "sixel", StringComparison.OrdinalIgnoreCase))
+                {
+                    TypstRaster.TryRenderMath(expr, display: false, width, null, _mathOptions, out var hbImg, out _, out _);
+                    if (hbImg is not null && hbImg.Strips.Count > 0)
+                    {
+                        image = hbImg;
+                        return true;
+                    }
+                }
+                var uni = UnicodeMath.FormatTypstFallback(expr);
+                if (!string.IsNullOrEmpty(uni))
+                {
+                    spans = [new StyledSpan(uni, ink)];
+                    return true;
+                }
+                return false;
+            }
+        }
+
+        // LaTeX inline math ($...$ or \(...\)): honor InlineMathMode ("auto" | "unicode" | "sixel")
+        var mode = (_mathOptions.InlineMode ?? "auto").Trim().ToLowerInvariant();
+        if (monoNoGraphics) return false;
+
+        if (mode == "unicode")
+        {
+            if (HasUnsupportedLatexCommand(expr)) return false;
+            var uniSpans = UnicodeMath.FormatSpans(expr, ink, _mathOptions.IsDark);
+            if (uniSpans.Count == 0) return false;
+            spans = uniSpans;
+            return true;
+        }
+
+        if (mode == "sixel")
+        {
+            if (cell is not null)
+            {
+                var sixelImg = GetUnifiedFormula(expr, display: false, width, cell, _mathOptions, "");
+                if (sixelImg is not null && sixelImg.Strips.Count > 0)
+                {
+                    image = sixelImg;
+                    return true;
+                }
+                return false;
+            }
+            if (HasUnsupportedLatexCommand(expr)) return false;
+            var fallbackSpans = UnicodeMath.FormatSpans(expr, ink, _mathOptions.IsDark);
+            if (fallbackSpans.Count == 0) return false;
+            spans = fallbackSpans;
+            return true;
+        }
+
+        // Default "auto": crisp Unicode when cell is null or expression renders crisply single-line; else HD SIXEL!
+        if (cell is null || UnicodeMath.CanRenderCrispInline(expr))
+        {
+            if (cell is null && HasUnsupportedLatexCommand(expr)) return false;
+            var crispSpans = UnicodeMath.FormatSpans(expr, ink, _mathOptions.IsDark);
+            if (crispSpans.Count > 0)
+            {
+                spans = crispSpans;
+                return true;
+            }
+        }
+
+        if (cell is not null)
+        {
+            var autoImg = GetUnifiedFormula(expr, display: false, width, cell, _mathOptions, "");
+            if (autoImg is not null && autoImg.Strips.Count > 0)
+            {
+                image = autoImg;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool HasUnsupportedLatexCommand(string latex)
+    {
+        if (latex.Length > FormulaRaster.MaxSourceLength) return true;
+        // If UnicodeMath.Format still leaves a raw '\command' token (unknown command), keep original $...$ intact.
+        var formatted = UnicodeMath.Format(latex);
+        for (var i = 0; i < formatted.Length - 1; i++)
+        {
+            if (formatted[i] == '\\' && char.IsAsciiLetter(formatted[i + 1]))
+                return true;
+        }
+        return false;
+    }
+
+    private void EmitMixedSpansAndFormulas(
+        List<InlineSegment> segments,
+        Ink ink,
+        int width,
+        IReadOnlyList<StyledSpan>? firstPrefix,
+        IReadOnlyList<StyledSpan>? contPrefix)
+    {
+        var rowText = new StringBuilder();
+        var rowSpans = new List<StyledSpan>();
+        var rowImages = new List<PlacedFormula>();
+        var column = 0;
+        var isFirstRow = true;
+
+        void StartRowIfNeeded()
+        {
+            if (column > 0 || rowText.Length > 0) return;
+            var pref = isFirstRow ? firstPrefix : contPrefix;
+            if (pref is { Count: > 0 })
+            {
+                foreach (var p in pref)
+                {
+                    if (p.Text.Length == 0) continue;
+                    rowText.Append(p.Text);
+                    AppendMergedSpan(rowSpans, p);
+                    column += TerminalText.Width(p.Text);
+                }
+            }
+        }
+
+        void Flush(bool forceEmpty = false)
+        {
+            if (!forceEmpty && rowText.Length == 0 && rowImages.Count == 0) return;
+            var text = rowText.ToString();
+            var spanList = rowSpans.Count > 0 ? StyledSpanList.From(rowSpans) : null;
+            if (rowImages.Count == 0)
+            {
+                _rows.Add(new(text, ink, Spans: spanList));
+            }
+            else
+            {
+                var height = rowImages.Max(p => p.Image.Strips.Count);
+                var mid = (height - 1) / 2;
+                for (var r = 0; r < height; r++)
+                {
+                    var strips = new List<ImageStrip>(rowImages.Count);
+                    foreach (var item in rowImages)
+                    {
+                        var idx = r - (height - item.Image.Strips.Count) / 2;
+                        if ((uint)idx < (uint)item.Image.Strips.Count && item.Image.Strips[idx].Length > 0)
+                            strips.Add(new(item.Column, item.Image.Strips[idx]));
+                    }
+                    _rows.Add(r == mid
+                        ? new(text, ink, strips, Spans: spanList)
+                        : new("", ink, strips));
+                }
+            }
+            rowText.Clear();
+            rowSpans.Clear();
+            rowImages.Clear();
+            column = 0;
+            isFirstRow = false;
+        }
+
+        foreach (var seg in segments)
+        {
+            if (seg.Image is { } img)
+            {
+                StartRowIfNeeded();
+                if (column > 0 && column + img.Columns > width)
+                {
+                    Flush();
+                    StartRowIfNeeded();
+                }
+                rowImages.Add(new(column, img));
+                var pad = new string(' ', img.Columns);
+                rowText.Append(pad);
+                AppendMergedSpan(rowSpans, new StyledSpan(pad, ink));
+                column += img.Columns;
+                continue;
+            }
+
+            if (seg.Spans is not { Count: > 0 } spans) continue;
+            foreach (var span in spans)
+            {
+                foreach (var glyph in span.Text.EnumerateRunes())
+                {
+                    if (glyph.Value == '\n')
+                    {
+                        StartRowIfNeeded();
+                        Flush(forceEmpty: true);
+                        continue;
+                    }
+                    StartRowIfNeeded();
+                    var gStr = glyph.ToString();
+                    var cells = TerminalText.GlyphWidth(gStr);
+                    if (column > 0 && column + cells > width)
+                    {
+                        Flush();
+                        StartRowIfNeeded();
+                    }
+                    if (cells > width)
+                    {
+                        rowText.Append('…');
+                        AppendMergedSpan(rowSpans, span with { Text = "…" });
+                        column++;
+                    }
+                    else
+                    {
+                        rowText.Append(gStr);
+                        AppendMergedSpan(rowSpans, span with { Text = gStr });
+                        column += cells;
+                    }
+                }
+            }
+        }
+
+        Flush(forceEmpty: isFirstRow);
+    }
+
+    private static void AppendMergedSpan(List<StyledSpan> list, StyledSpan next)
+    {
+        if (next.Text.Length == 0) return;
+        if (list.Count > 0 &&
+            list[^1].Ink == next.Ink &&
+            list[^1].Link == next.Link &&
+            list[^1].FgRgb == next.FgRgb &&
+            list[^1].BgRgb == next.BgRgb)
+        {
+            list[^1] = list[^1] with { Text = list[^1].Text + next.Text };
+        }
+        else
+        {
+            list.Add(next);
+        }
+    }
+
+    private void EmitWrappedSpans(
+        IReadOnlyList<StyledSpan> spans,
+        Ink baseInk,
+        int width,
+        IReadOnlyList<StyledSpan>? firstPrefix = null,
+        IReadOnlyList<StyledSpan>? contPrefix = null)
+    {
+        if (firstPrefix is { Count: > 0 } || contPrefix is { Count: > 0 })
+        {
+            foreach (var row in StyledText.WrapWithPrefix(spans, width, firstPrefix ?? [], contPrefix ?? firstPrefix ?? []))
+                _rows.Add(new(row.Text, baseInk, Spans: row.Spans));
+            return;
+        }
+        AddStyledWrapped(spans, baseInk, width);
+    }
+
+    // ─── Upgraded Markdown Block Renderers (Parity with MarkdownLines) ────────
+
+    private static bool HasDocumentWideFeatures(string clean, MarkdownRenderOptions options)
+    {
+        if (options.NumberedHeadings) return true;
+        if (clean.StartsWith("---\n", StringComparison.Ordinal)) return true;
+        if (clean.Contains("]:", StringComparison.Ordinal)) return true;
+        if (clean.Contains("[toc]", StringComparison.OrdinalIgnoreCase)) return true;
+        if (clean.Contains("<details", StringComparison.OrdinalIgnoreCase) ||
+            clean.Contains("<ul", StringComparison.OrdinalIgnoreCase) ||
+            clean.Contains("<ol", StringComparison.OrdinalIgnoreCase) ||
+            clean.Contains("<blockquote", StringComparison.OrdinalIgnoreCase) ||
+            clean.Contains("<center", StringComparison.OrdinalIgnoreCase))
+            return true;
+        return false;
+    }
+
+    private static DocumentScan ScanDocument(IReadOnlyList<MarkdownLines.SourceLine> lines, MarkdownRenderOptions options)
+    {
+        Dictionary<string, string>? linkDefs = null;
+        Dictionary<string, string>? abbrs = null;
+        Dictionary<string, string>? fnRawDefs = null;
+        List<string>? fnDefOrder = null;
+        HashSet<int>? suppressed = null;
+        List<HeadingEntry>? headings = null;
+        var headingCounters = options.NumberedHeadings ? new int[6] : null;
+        var refOrder = new List<string>();
+        var refSeen = new HashSet<string>(StringComparer.Ordinal);
+
+        var startLine = 0;
+        if (MarkdownLines.TryFrontMatter(lines, out var fmEnd)) startLine = fmEnd + 1;
+
+        var fence = default(MarkdownLines.Fence);
+        for (var i = startLine; i < lines.Count; i++)
+        {
+            var text = lines[i].Text;
+            var before = fence;
+            var ink = MarkdownLines.Classify(text, ref fence);
+            if (before.Count != 0 || ink is Ink.Code or Ink.CodeFence) continue;
+
+            var abbrMatch = AbbrDefRegex().Match(text);
+            if (abbrMatch.Success)
+            {
+                abbrs ??= new(StringComparer.Ordinal);
+                suppressed ??= [];
+                abbrs[abbrMatch.Groups[1].Value.Trim()] = abbrMatch.Groups[2].Value.Trim();
+                suppressed.Add(i);
+                continue;
+            }
+
+            var fnMatch = FootnoteDefRegex().Match(text);
+            if (fnMatch.Success)
+            {
+                fnRawDefs ??= new(StringComparer.Ordinal);
+                fnDefOrder ??= [];
+                suppressed ??= [];
+                var id = fnMatch.Groups[1].Value;
+                var body = new StringBuilder(fnMatch.Groups[2].Value.Trim());
+                suppressed.Add(i);
+                while (i + 1 < lines.Count && (lines[i + 1].Text.StartsWith("  ", StringComparison.Ordinal) ||
+                    lines[i + 1].Text.StartsWith('\t')))
+                {
+                    i++;
+                    suppressed.Add(i);
+                    var cont = lines[i].Text.Trim();
+                    if (cont.Length > 0)
+                    {
+                        if (body.Length > 0) body.Append(' ');
+                        body.Append(cont);
+                    }
+                }
+                if (!fnRawDefs.ContainsKey(id)) fnDefOrder.Add(id);
+                fnRawDefs[id] = body.ToString();
+                continue;
+            }
+
+            var refMatch = RefLinkDefRegex().Match(text);
+            if (refMatch.Success)
+            {
+                var key = MarkdownInline.NormalizeRefKey(refMatch.Groups[1].Value);
+                var url = refMatch.Groups[2].Value.Trim().Trim('<', '>');
+                if (key.Length > 0 && url.Length > 0)
+                {
+                    linkDefs ??= new(StringComparer.Ordinal);
+                    suppressed ??= [];
+                    linkDefs.TryAdd(key, url);
+                    suppressed.Add(i);
+                    continue;
+                }
+            }
+
+            if (ink == Ink.Heading && MarkdownLines.TryHeading(text, out var hDepth, out var hText))
+            {
+                headings ??= [];
+                var num = headingCounters is not null ? NextHeadingNumber(headingCounters, hDepth) : null;
+                headings.Add(new(hDepth, hText, num));
+            }
+            else if (MarkdownLines.TrySetext(lines, i, out var sText, out var sDepth))
+            {
+                headings ??= [];
+                var num = headingCounters is not null ? NextHeadingNumber(headingCounters, sDepth) : null;
+                headings.Add(new(sDepth, sText, num));
+                i++;
+                continue;
+            }
+
+            if (text.Contains("[^", StringComparison.Ordinal))
+            {
+                foreach (Match m in FootnoteRefRegex().Matches(text))
+                {
+                    var id = m.Groups[1].Value;
+                    if (refSeen.Add(id)) refOrder.Add(id);
+                }
+            }
+        }
+
+        Dictionary<string, int>? fnNumbers = null;
+        List<(int Number, string Body)>? fnEntries = null;
+        if (fnRawDefs is { Count: > 0 } && fnDefOrder is not null)
+        {
+            fnNumbers = new(StringComparer.Ordinal);
+            fnEntries = [];
+            var nextNum = 1;
+            foreach (var id in refOrder)
+            {
+                if (fnRawDefs.TryGetValue(id, out var body) && fnNumbers.TryAdd(id, nextNum))
+                    fnEntries.Add((nextNum++, body));
+            }
+            foreach (var id in fnDefOrder)
+            {
+                if (fnRawDefs.TryGetValue(id, out var body) && fnNumbers.TryAdd(id, nextNum))
+                    fnEntries.Add((nextNum++, body));
+            }
+        }
+
+        if (suppressed is { Count: > 0 })
+            SuppressAdjacentBlankLines(lines, suppressed);
+
+        var context = new MarkdownDocumentContext
+        {
+            Options = options,
+            LinkDefinitions = linkDefs,
+            Abbreviations = abbrs,
+            Footnotes = fnNumbers,
+            ExpandedAbbreviations = abbrs is { Count: > 0 } ? new HashSet<string>(StringComparer.Ordinal) : null
+        };
+
+        return new DocumentScan
+        {
+            Context = context,
+            SuppressedLines = suppressed,
+            Headings = headings,
+            FootnoteEntries = fnEntries
+        };
+    }
+
+    private static void SuppressAdjacentBlankLines(IReadOnlyList<MarkdownLines.SourceLine> lines, HashSet<int> suppressed)
+    {
+        var changed = true;
+        while (changed)
+        {
+            changed = false;
+            for (var i = 0; i < lines.Count; i++)
+            {
+                if (suppressed.Contains(i) || !string.IsNullOrWhiteSpace(lines[i].Text)) continue;
+                var prevSuppressed = i > 0 && suppressed.Contains(i - 1);
+                var nextSuppressed = i + 1 < lines.Count && suppressed.Contains(i + 1);
+                if (!prevSuppressed && !nextSuppressed) continue;
+
+                var restHidden = true;
+                for (var j = i + 1; j < lines.Count; j++)
+                {
+                    if (!suppressed.Contains(j) && !string.IsNullOrWhiteSpace(lines[j].Text))
+                    {
+                        restHidden = false;
+                        break;
+                    }
+                }
+                if (restHidden)
+                {
+                    suppressed.Add(i);
+                    changed = true;
+                    continue;
+                }
+
+                if (prevSuppressed)
+                {
+                    var k = i - 1;
+                    while (k >= 0 && suppressed.Contains(k)) k--;
+                    if (k < 0 || string.IsNullOrWhiteSpace(lines[k].Text))
+                    {
+                        suppressed.Add(i);
+                        changed = true;
+                    }
+                }
+            }
+        }
+    }
+
+    private void RenderFrontMatter(IReadOnlyList<MarkdownLines.SourceLine> lines, int first, int last, int width)
+    {
+        var boxWidth = Math.Min(width, 72);
+        var title = " Metadata ";
+        if (boxWidth >= 16)
+        {
+            var rightDashes = Math.Max(1, boxWidth - 4 - TerminalText.Width(title));
+            var top = "╭─" + title + new string('─', rightDashes) + "╮";
+            _rows.Add(new(TerminalText.Clip(top, width), Ink.ToolBorder,
+                Spans: StyledSpanList.From([
+                    new StyledSpan("╭─", Ink.ToolBorder),
+                    new StyledSpan(title, Ink.PanelTitle),
+                    new StyledSpan(new string('─', rightDashes) + "╮", Ink.ToolBorder)
+                ])));
+        }
+        else
+        {
+            _rows.Add(new(TerminalText.Clip("─ Metadata ─", width), Ink.ToolBorder));
+        }
+
+        var rail = new StyledSpan[] { new("│ ", Ink.ToolBorder) };
+        for (var i = first; i <= last; i++)
+        {
+            var raw = lines[i].Text;
+            var trimmed = raw.Trim();
+            if (trimmed.Length == 0 || trimmed[0] == '#') continue;
+            var colon = trimmed.IndexOf(':');
+            IReadOnlyList<StyledSpan> spans;
+            if (colon > 0 && IsYamlKey(trimmed.AsSpan(0, colon)) && !raw.StartsWith("  ", StringComparison.Ordinal))
+            {
+                var key = trimmed[..colon];
+                var val = trimmed[(colon + 1)..].Trim();
+                spans = val.Length > 0
+                    ? [new StyledSpan(key + ": ", Ink.SyntaxProperty), new StyledSpan(val, Ink.Assistant)]
+                    : [new StyledSpan(key + ":", Ink.SyntaxProperty)];
+            }
+            else
+            {
+                spans = [new StyledSpan(raw.TrimEnd(), Ink.Quiet)];
+            }
+            foreach (var row in StyledText.WrapWithPrefix(spans, width, rail, rail))
+                _rows.Add(new(row.Text, Ink.Assistant, Spans: row.Spans));
+        }
+
+        if (boxWidth >= 16)
+        {
+            var bottom = "╰" + new string('─', Math.Max(1, boxWidth - 2)) + "╯";
+            _rows.Add(new(TerminalText.Clip(bottom, width), Ink.ToolBorder));
+        }
+    }
+
+    private static bool IsYamlKey(ReadOnlySpan<char> key)
+    {
+        if (key.IsEmpty || !(char.IsAsciiLetter(key[0]) || key[0] == '_')) return false;
+        for (var i = 1; i < key.Length; i++)
+            if (!(char.IsAsciiLetterOrDigit(key[i]) || key[i] is '_' or '-' or '.')) return false;
+        return true;
+    }
+
+    private void RenderHeading(
+        string content,
+        int depth,
+        int[]? counters,
+        MarkdownDocumentContext? context,
+        int width,
+        ImageCells? cell,
+        bool allowMath,
+        Func<string, ResolvedImage?>? resolveImage)
+    {
+        var numPrefix = counters is not null ? NextHeadingNumber(counters, depth) : null;
+        var full = string.IsNullOrEmpty(numPrefix) ? content : numPrefix + content;
+        var hInk = MarkdownLines.HeadingInk(depth);
+        if (allowMath && MayContainInlineMath(full) && MarkdownInline.HasMathOutsideCode(full))
+        {
+            var beforeCount = _rows.Count;
+            RenderInlineMathAndProse(full, hInk, width, cell, allowMarkdown: true, context, null, null, stripHardBreaks: true);
+            for (var k = beforeCount; k < _rows.Count; k++)
+                _rows[k] = _rows[k] with { Ink = Ink.Heading };
+            return;
+        }
+        var spans = MarkdownLines.FormatHeadingSpans(content, depth, numPrefix, context);
+        AddStyledWrapped(spans, Ink.Heading, width);
+    }
+
+    private static string NextHeadingNumber(int[] counters, int depth)
+    {
+        var idx = Math.Clamp(depth, 1, 6) - 1;
+        counters[idx]++;
+        for (var k = idx + 1; k < counters.Length; k++) counters[k] = 0;
+        var firstNonZero = 0;
+        while (firstNonZero < idx && counters[firstNonZero] == 0) firstNonZero++;
+        var sb = new StringBuilder();
+        for (var k = firstNonZero; k <= idx; k++)
+        {
+            if (sb.Length > 0) sb.Append('.');
+            sb.Append(counters[k]);
+        }
+        if (firstNonZero == idx) sb.Append('.');
+        sb.Append(' ');
+        return sb.ToString();
+    }
+
+    private void RenderToc(List<HeadingEntry>? headings, int width)
+    {
+        if (headings is not { Count: > 0 })
+        {
+            _rows.Add(new(TerminalText.Clip("• (TOC)", width), Ink.Quiet));
+            return;
+        }
+        var minDepth = int.MaxValue;
+        foreach (var h in headings)
+            if (h.Depth < minDepth) minDepth = h.Depth;
+        foreach (var h in headings)
+        {
+            var indent = new string(' ', (h.Depth - minDepth) * 2);
+            var marker = !string.IsNullOrEmpty(h.NumberPrefix) ? h.NumberPrefix : "• ";
+            var firstPrefix = new StyledSpan[] { new(indent + marker, Ink.Quiet) };
+            var contPrefix = new StyledSpan[] { new(new string(' ', TerminalText.Width(indent + marker)), Ink.Quiet) };
+            var label = MarkdownInline.Plain(h.Text);
+            var body = new StyledSpan[] { new(label, h.Depth == minDepth ? Ink.Heading3 : Ink.Link) };
+            foreach (var row in StyledText.WrapWithPrefix(body, width, firstPrefix, contPrefix))
+                _rows.Add(new(row.Text, _baseInk, Spans: row.Spans));
+        }
+    }
+
+    private static string AlertIcon(MarkdownLines.AlertKind kind) => kind switch
+    {
+        MarkdownLines.AlertKind.Note => "ⓘ",
+        MarkdownLines.AlertKind.Tip => "💡",
+        MarkdownLines.AlertKind.Important => "❗",
+        MarkdownLines.AlertKind.Warning => "⚠",
+        MarkdownLines.AlertKind.Caution => "⛔",
+        _ => "│"
+    };
+
+    private void RenderQuoteLine(
+        string indent,
+        int depth,
+        string body,
+        ref MarkdownLines.AlertKind activeAlert,
+        MarkdownDocumentContext? context,
+        int width,
+        ImageCells? cell,
+        bool allowMath,
+        Func<string, ResolvedImage?>? resolveImage)
+    {
+        if (depth == 1 && MarkdownLines.TryParseAlertHeader(body, out var alertKind, out var alertTitle))
+        {
+            activeAlert = alertKind;
+            var aInk = MarkdownLines.AlertInk(alertKind);
+            var rail = new StyledSpan[] { new(indent + "┃ ", aInk) };
+            var header = new StyledSpan[] { new(AlertIcon(alertKind) + " " + alertTitle, aInk) };
+            foreach (var row in StyledText.WrapWithPrefix(header, width, rail, rail))
+                _rows.Add(new(row.Text, aInk, Spans: row.Spans));
+            return;
+        }
+
+        if (activeAlert != MarkdownLines.AlertKind.None && depth == 1)
+        {
+            var aInk = MarkdownLines.AlertInk(activeAlert);
+            var rail = new StyledSpan[] { new(indent + "┃ ", aInk) };
+            RenderProseLine(body, Ink.Quote, width, cell, allowMarkdown: true, allowMath, resolveImage,
+                context, firstPrefix: rail, contPrefix: rail, stripHardBreaks: true);
+            return;
+        }
+
+        var railBuilder = new StringBuilder(indent.Length + depth * 2);
+        railBuilder.Append(indent);
+        for (var d = 0; d < depth; d++) railBuilder.Append("│ ");
+        var railSpan = new StyledSpan[] { new(railBuilder.ToString(), Ink.QuoteBar) };
+        RenderProseLine(body, Ink.Quote, width, cell, allowMarkdown: true, allowMath, resolveImage,
+            context, firstPrefix: railSpan, contPrefix: railSpan, stripHardBreaks: true);
+    }
+
+    private static bool IsQuoteLine(string line)
+    {
+        var indent = 0;
+        while (indent < line.Length && indent < 3 && line[indent] == ' ') indent++;
+        return indent < line.Length && line[indent] == '>';
+    }
+
+    private static bool TryQuoteParts(string line, out string indentText, out int depth, out string body)
+    {
+        indentText = "";
+        depth = 0;
+        body = "";
+        var indent = 0;
+        while (indent < line.Length && indent < 3 && line[indent] == ' ') indent++;
+        if (indent >= line.Length || line[indent] != '>') return false;
+        indentText = line[..indent];
+        var pos = indent;
+        while (pos < line.Length)
+        {
+            var spaces = 0;
+            while (pos + spaces < line.Length && spaces < 3 && line[pos + spaces] == ' ') spaces++;
+            if (pos + spaces >= line.Length || line[pos + spaces] != '>')
+            {
+                pos += spaces;
+                break;
+            }
+            pos += spaces + 1;
+            depth++;
+            if (pos < line.Length && line[pos] == ' ') pos++;
+        }
+        body = line[pos..];
+        return depth > 0;
+    }
+
+    private static bool TryParseListItem(string line, out ListItemInfo item)
+    {
+        item = default;
+        var indent = 0;
+        while (indent < line.Length && line[indent] == ' ') indent++;
+        if (indent >= 4 || indent >= line.Length) return false;
+        var marker = line[indent];
+        if (marker is '-' or '+' or '*' && indent + 1 < line.Length && line[indent + 1] == ' ')
+        {
+            var body = line[(indent + 2)..];
+            string? task = null;
+            if (body.Length >= 3 && body[0] == '[' && body[2] == ']' && body[1] is ' ' or 'x' or 'X')
+            {
+                task = body[1] is 'x' or 'X' ? "☑ " : "☐ ";
+                body = body[3..].TrimStart();
+            }
+            item = new(indent, Ordered: false, ExplicitNumber: 0, task, body);
+            return true;
+        }
+        var digits = indent;
+        while (digits < line.Length && digits - indent < 9 && char.IsAsciiDigit(line[digits])) digits++;
+        if (digits == indent || digits + 1 >= line.Length || line[digits] is not ('.' or ')') ||
+            line[digits + 1] != ' ') return false;
+        if (!int.TryParse(line.AsSpan(indent, digits - indent), NumberStyles.None, CultureInfo.InvariantCulture, out var num))
+            num = 1;
+        var orderedBody = line[(digits + 1)..].TrimStart(' ');
+        string? orderedTask = null;
+        if (orderedBody.Length >= 3 && orderedBody[0] == '[' && orderedBody[2] == ']' && orderedBody[1] is ' ' or 'x' or 'X')
+        {
+            orderedTask = orderedBody[1] is 'x' or 'X' ? "☑ " : "☐ ";
+            orderedBody = orderedBody[3..].TrimStart();
+        }
+        item = new(indent, Ordered: true, ExplicitNumber: num, orderedTask, orderedBody);
+        return true;
+    }
+
+    private void RenderListItem(
+        ListItemInfo item,
+        Dictionary<int, int> orderedCounters,
+        MarkdownDocumentContext? context,
+        int width,
+        Ink baseInk,
+        ImageCells? cell,
+        bool allowMath,
+        Func<string, ResolvedImage?>? resolveImage)
+    {
+        if (orderedCounters.Count > 0)
+        {
+            List<int>? deeper = null;
+            foreach (var key in orderedCounters.Keys)
+                if (key > item.Indent) (deeper ??= []).Add(key);
+            if (deeper is not null)
+                foreach (var k in deeper) orderedCounters.Remove(k);
+        }
+
+        string lead;
+        if (item.Ordered)
+        {
+            if (orderedCounters.TryGetValue(item.Indent, out var next))
+            {
+                orderedCounters[item.Indent] = next + 1;
+                lead = new string(' ', item.Indent) + next.ToString(CultureInfo.InvariantCulture) + ". " + (item.TaskGlyph ?? "");
+            }
+            else
+            {
+                orderedCounters[item.Indent] = item.ExplicitNumber + 1;
+                lead = new string(' ', item.Indent) + item.ExplicitNumber.ToString(CultureInfo.InvariantCulture) + ". " + (item.TaskGlyph ?? "");
+            }
+        }
+        else
+        {
+            orderedCounters.Remove(item.Indent);
+            lead = new string(' ', item.Indent) + "• " + (item.TaskGlyph ?? "");
+        }
+
+        var leadWidth = TerminalText.Width(lead);
+        var hang = new string(' ', leadWidth);
+        var firstPrefix = new StyledSpan[] { new(lead, baseInk) };
+        var contPrefix = new StyledSpan[] { new(hang, baseInk) };
+
+        RenderProseLine(item.Body, baseInk, width, cell, allowMarkdown: true, allowMath, resolveImage,
+            context, firstPrefix, contPrefix);
+    }
+
+    private void RenderFenceLine(string line, MarkdownLines.Fence before, MarkdownLines.Fence after, int width)
+    {
+        if (before.Count == 0 && after.Count > 0 && after.Title.Length > 0)
+        {
+            var badge = after.Language.Length > 0
+                ? $" {after.Title} ({after.Language}) "
+                : $" {after.Title} ";
+            var barWidth = Math.Min(width, Math.Max(TerminalText.Width(badge) + 4, Math.Min(width, 60)));
+            var badgeWidth = TerminalText.Width(badge);
+            if (badgeWidth + 4 <= width)
+            {
+                var rightCount = Math.Max(1, barWidth - 2 - badgeWidth);
+                var right = new string('─', rightCount);
+                var spans = StyledSpanList.From([
+                    new StyledSpan("──", Ink.CodeFence),
+                    new StyledSpan(badge, Ink.ToolTitle),
+                    new StyledSpan(right, Ink.CodeFence)
+                ]);
+                _rows.Add(new(spans.Text, Ink.CodeFence, Spans: spans));
+                return;
+            }
+            _rows.Add(new(TerminalText.Clip(badge.Trim(), width), Ink.CodeFence));
+            return;
+        }
+        Plain(line, Ink.CodeFence, width);
+    }
+
+    private void RenderCodeLine(string line, MarkdownLines.Fence fence, int lineNumber, MarkdownRenderOptions options, int width)
+    {
+        IReadOnlyList<StyledSpan> codeSpans = fence.Count != 0 && fence.Language.Length != 0
+            ? SyntaxHighlighter.Highlight(line, fence.Language)
+            : line.Length > 0 ? [new StyledSpan(line, Ink.Code)] : [];
+
+        var hasCodeUrl = false;
+        if (fence.Count > 0 && codeSpans.Count > 0 && MarkdownLinks.MayContainUrl(line))
+        {
+            var linked = MarkdownLines.AttachCodeUrls(codeSpans);
+            if (!ReferenceEquals(linked, codeSpans))
+            {
+                codeSpans = linked;
+                hasCodeUrl = true;
+            }
+        }
+
+        var highlighted = fence.Count > 0 && IsLineHighlighted(fence.HighlightSpec, lineNumber);
+        var showLineNumbers = fence.Count > 0 && options.CodeLineNumbers && width >= 20;
+
+        if (showLineNumbers)
+        {
+            var numText = lineNumber < 100
+                ? lineNumber.ToString(CultureInfo.InvariantCulture).PadLeft(2)
+                : lineNumber.ToString(CultureInfo.InvariantCulture);
+            var blankText = new string(' ', numText.Length);
+            var gutterInk = highlighted ? Ink.CodeHighlight : Ink.CodeLineNumber;
+            var sep = highlighted ? " ▎ " : " ▏ ";
+            var firstPrefix = new StyledSpan[] { new(numText + sep, gutterInk) };
+            var contPrefix = new StyledSpan[] { new(blankText + sep, gutterInk) };
+            foreach (var row in StyledText.WrapWithPrefix(codeSpans, width, firstPrefix, contPrefix))
+                _rows.Add(new(row.Text, Ink.Code, Spans: row.Spans));
+            return;
+        }
+
+        if (highlighted)
+        {
+            var marker = new StyledSpan[] { new("▎ ", Ink.CodeHighlight) };
+            foreach (var row in StyledText.WrapWithPrefix(codeSpans, width, marker, marker))
+                _rows.Add(new(row.Text, Ink.Code, Spans: row.Spans));
+            return;
+        }
+
+        if ((fence.Count != 0 && fence.Language.Length != 0) || hasCodeUrl)
+            AddStyledWrapped(codeSpans, Ink.Code, width);
+        else
+            Plain(line, Ink.Code, width);
+    }
+
+    private static bool IsLineHighlighted(string highlightSpec, int lineNumber)
+    {
+        if (string.IsNullOrEmpty(highlightSpec) || lineNumber <= 0) return false;
+        var set = MarkdownLines.ParseLineHighlightSpec(highlightSpec);
+        return set is not null && set.Contains(lineNumber);
+    }
+
+    private bool TryAppendTable(
+        IReadOnlyList<MarkdownLines.SourceLine> lines,
+        int start,
+        int width,
+        Ink baseInk,
+        MarkdownDocumentContext? docContext,
+        out int next)
+    {
+        _tableScratch.Clear();
+        if (!MarkdownTable.TryFormat(lines, start, width, _tableScratch, out next, docContext)) return false;
+        for (var k = 0; k < _tableScratch.Count; k++)
+        {
+            var row = _tableScratch[k];
+            _rows.Add(new(row.Text, row.Ink == Ink.Plain ? baseInk : row.Ink, Spans: row.Spans));
+        }
+        return true;
+    }
+
+    private static bool IsDefinitionLine(string line, out string body)
+    {
+        body = "";
+        var indent = 0;
+        while (indent < line.Length && indent < 3 && line[indent] == ' ') indent++;
+        if (indent + 1 >= line.Length || line[indent] != ':') return false;
+        if (line[indent + 1] is not (' ' or '\t')) return false;
+        body = line[(indent + 1)..].TrimStart();
+        return body.Length > 0;
+    }
+
+    private bool TryDefinitionList(
+        IReadOnlyList<MarkdownLines.SourceLine> lines,
+        int start,
+        HashSet<int>? suppressed,
+        MarkdownDocumentContext? context,
+        int width,
+        out int next)
+    {
+        next = start;
+        if (start + 1 >= lines.Count || !lines[start].Complete) return false;
+        var term = lines[start].Text;
+        if (string.IsNullOrWhiteSpace(term)) return false;
+        if (IsQuoteLine(term) || MarkdownLines.IsRule(term) || MarkdownLines.TryHeading(term, out _, out _) ||
+            TryParseListItem(term, out _) || IsDefinitionLine(term, out _))
+            return false;
+        if (suppressed is not null && suppressed.Contains(start + 1)) return false;
+        if (!IsDefinitionLine(lines[start + 1].Text, out _)) return false;
+
+        var termSpans = MarkdownInline.FormatSpans(term.Trim(), Ink.MarkdownStrong, context, stripHardBreaks: true);
+        AddStyledWrapped(termSpans, Ink.MarkdownStrong, width);
+
+        var i = start + 1;
+        var firstPrefix = new StyledSpan[] { new("  ▸ ", Ink.Quiet) };
+        var contPrefix = new StyledSpan[] { new("    ", _baseInk) };
+        while (i < lines.Count && (suppressed is null || !suppressed.Contains(i)) &&
+               IsDefinitionLine(lines[i].Text, out var defBody))
+        {
+            var defSpans = MarkdownInline.FormatSpans(defBody, _baseInk, context, stripHardBreaks: true);
+            foreach (var row in StyledText.WrapWithPrefix(defSpans, width, firstPrefix, contPrefix))
+                _rows.Add(new(row.Text, _baseInk, Spans: row.Spans));
+            i++;
+        }
+        next = i;
+        return true;
+    }
+
+    private void RenderFootnotes(List<(int Number, string Body)> entries, MarkdownDocumentContext? context, int width)
+    {
+        _rows.Add(new(new string('─', Math.Max(1, Math.Min(width, 24))), Ink.Quiet));
+        foreach (var (number, body) in entries)
+        {
+            var badge = "[" + MarkdownInline.ToSuperscriptDigits(number) + "] ";
+            var firstPrefix = new StyledSpan[] { new(badge, Ink.MarkdownScript) };
+            var contPrefix = new StyledSpan[] { new(new string(' ', TerminalText.Width(badge)), Ink.Plain) };
+            var bodySpans = MarkdownInline.FormatSpans(body, Ink.Quiet, context, stripHardBreaks: true);
+            foreach (var row in StyledText.WrapWithPrefix(bodySpans, width, firstPrefix, contPrefix))
+                _rows.Add(new(row.Text, Ink.Quiet, Spans: row.Spans));
+        }
+    }
+
+    private static bool TryParagraphAlignment(string line, out ParagraphAlign align, out string body)
+    {
+        align = ParagraphAlign.None;
+        body = "";
+        var trimmed = line.Trim();
+        if (trimmed.Length < 5) return false;
+        if (trimmed.StartsWith("->", StringComparison.Ordinal) && trimmed.EndsWith("<-", StringComparison.Ordinal))
+        {
+            align = ParagraphAlign.Center;
+            body = trimmed[2..^2].Trim();
+            return body.Length > 0;
+        }
+        if (trimmed.StartsWith(":>", StringComparison.Ordinal) && trimmed.EndsWith("<-", StringComparison.Ordinal))
+        {
+            align = ParagraphAlign.Left;
+            body = trimmed[2..^2].Trim();
+            return body.Length > 0;
+        }
+        if (trimmed.StartsWith("->", StringComparison.Ordinal) && trimmed.EndsWith("<:", StringComparison.Ordinal))
+        {
+            align = ParagraphAlign.Right;
+            body = trimmed[2..^2].Trim();
+            return body.Length > 0;
+        }
+        if (trimmed.StartsWith(":>", StringComparison.Ordinal) && trimmed.EndsWith("<:", StringComparison.Ordinal))
+        {
+            align = ParagraphAlign.Justify;
+            body = trimmed[2..^2].Trim();
+            return body.Length > 0;
+        }
+        return false;
+    }
+
+    private void RenderAlignedParagraph(
+        string body,
+        ParagraphAlign align,
+        MarkdownDocumentContext? context,
+        Ink baseInk,
+        int width)
+    {
+        var spans = MarkdownInline.FormatSpans(body, baseInk, context, stripHardBreaks: true);
+        var wrapped = StyledText.Wrap(spans, width);
+        for (var idx = 0; idx < wrapped.Count; idx++)
+        {
+            var row = wrapped[idx];
+            var lineWidth = TerminalText.Width(row.Text);
+            if (align == ParagraphAlign.Center && lineWidth < width)
+                _rows.Add(PrependPadding(row, new string(' ', (width - lineWidth) / 2), baseInk));
+            else if (align == ParagraphAlign.Right && lineWidth < width)
+                _rows.Add(PrependPadding(row, new string(' ', width - lineWidth), baseInk));
+            else if (align == ParagraphAlign.Justify && lineWidth < width)
+                _rows.Add(JustifyRow(row, width, baseInk));
+            else
+                _rows.Add(new(row.Text, baseInk, Spans: row.Spans));
+        }
+    }
+
+    private static ScreenRow PrependPadding(StyledLine line, string pad, Ink baseInk)
+    {
+        if (pad.Length == 0) return new(line.Text, baseInk, Spans: line.Spans);
+        var spans = new List<StyledSpan>(line.Spans.Count + 1) { new(pad, baseInk) };
+        spans.AddRange(line.Spans);
+        return new(pad + line.Text, baseInk, Spans: StyledSpanList.From(spans));
+    }
+
+    private static ScreenRow JustifyRow(StyledLine line, int width, Ink baseInk)
+    {
+        var currentWidth = TerminalText.Width(line.Text);
+        var extra = width - currentWidth;
+        if (extra <= 0) return new(line.Text, baseInk, Spans: line.Spans);
+
+        var gaps = new List<(int SpanIndex, int CharIndex)>();
+        for (var s = 0; s < line.Spans.Count; s++)
+        {
+            var t = line.Spans[s].Text;
+            for (var c = 0; c < t.Length; c++)
+            {
+                if (t[c] == ' ' && (s > 0 || c > 0) && (s < line.Spans.Count - 1 || c < t.Length - 1))
+                    gaps.Add((s, c));
+            }
+        }
+        if (gaps.Count == 0) return new(line.Text, baseInk, Spans: line.Spans);
+
+        var perGap = extra / gaps.Count;
+        var remainder = extra % gaps.Count;
+        var extrasByPos = new Dictionary<(int, int), int>(gaps.Count);
+        for (var g = 0; g < gaps.Count; g++)
+            extrasByPos[gaps[g]] = perGap + (g < remainder ? 1 : 0);
+
+        var newSpans = new List<StyledSpan>(line.Spans.Count);
+        var full = new StringBuilder(line.Text.Length + extra);
+        for (var s = 0; s < line.Spans.Count; s++)
+        {
+            var span = line.Spans[s];
+            var sb = new StringBuilder(span.Text.Length + 4);
+            for (var c = 0; c < span.Text.Length; c++)
+            {
+                sb.Append(span.Text[c]);
+                if (extrasByPos.TryGetValue((s, c), out var add) && add > 0)
+                    sb.Append(' ', add);
+            }
+            var updated = sb.ToString();
+            newSpans.Add(span with { Text = updated });
+            full.Append(updated);
+        }
+        return new(full.ToString(), baseInk, Spans: StyledSpanList.From(newSpans));
+    }
+
+    private bool TryHtmlBlock(
+        IReadOnlyList<MarkdownLines.SourceLine> lines,
+        int start,
+        out int next,
+        MarkdownDocumentContext? context,
+        int width)
+    {
+        next = start;
+        var trimmed = lines[start].Text.Trim();
+        if (trimmed.Length < 4 || trimmed[0] != '<') return false;
+
+        if (TryExtractHtmlTagBlock(lines, start, "center", out var centerBody, out var centerNext, out _))
+        {
+            foreach (var part in centerBody.Split('\n'))
+            {
+                var lineText = part.Trim();
+                if (lineText.Length == 0) _rows.Add(new("", _baseInk));
+                else RenderAlignedParagraph(lineText, ParagraphAlign.Center, context, _baseInk, width);
+            }
+            next = centerNext;
+            return true;
+        }
+
+        if (TryExtractHtmlTagBlock(lines, start, "blockquote", out var quoteBody, out var quoteNext, out _))
+        {
+            var alert = MarkdownLines.AlertKind.None;
+            foreach (var part in quoteBody.Split('\n'))
+                RenderQuoteLine("", 1, part.Trim(), ref alert, context, width, _cell, _allowMath, null);
+            next = quoteNext;
+            return true;
+        }
+
+        if (TryExtractHtmlTagBlock(lines, start, "details", out var detailsBody, out var detailsNext, out _))
+        {
+            var summary = "Details";
+            var summaryMatch = HtmlSummaryRegex().Match(detailsBody);
+            string innerBody;
+            if (summaryMatch.Success)
+            {
+                summary = summaryMatch.Groups[1].Value.Trim();
+                innerBody = (detailsBody[..summaryMatch.Index] + detailsBody[(summaryMatch.Index + summaryMatch.Length)..]).Trim();
+            }
+            else
+            {
+                innerBody = detailsBody.Trim();
+            }
+
+            var headerPrefix = new StyledSpan[] { new("▾ ", Ink.Heading3) };
+            var headerCont = new StyledSpan[] { new("  ", _baseInk) };
+            var summarySpans = MarkdownInline.FormatSpans(summary, Ink.ToolTitle, context, stripHardBreaks: true);
+            foreach (var row in StyledText.WrapWithPrefix(summarySpans, width, headerPrefix, headerCont))
+                _rows.Add(new(row.Text, Ink.ToolTitle, Spans: row.Spans));
+
+            if (innerBody.Length > 0)
+            {
+                var bodyRail = new StyledSpan[] { new("  ", _baseInk) };
+                foreach (var bodyLine in innerBody.Split('\n'))
+                {
+                    var cleanLine = bodyLine.Trim();
+                    if (cleanLine.Length == 0) continue;
+                    var bodySpans = MarkdownInline.FormatSpans(cleanLine, _baseInk, context, stripHardBreaks: true);
+                    foreach (var row in StyledText.WrapWithPrefix(bodySpans, width, bodyRail, bodyRail))
+                        _rows.Add(new(row.Text, _baseInk, Spans: row.Spans));
+                }
+            }
+            next = detailsNext;
+            return true;
+        }
+
+        if (TryExtractHtmlTagBlock(lines, start, "ul", out var ulBody, out var ulNext, out _))
+        {
+            RenderHtmlList(ulBody, ordered: false, startNum: 1, context, width);
+            next = ulNext;
+            return true;
+        }
+
+        if (TryExtractHtmlTagBlock(lines, start, "ol", out var olBody, out var olNext, out var olOpenAttrs))
+        {
+            var startNum = 1;
+            var startMatch = HtmlOlStartRegex().Match(olOpenAttrs);
+            if (startMatch.Success && int.TryParse(startMatch.Groups[1].Value, NumberStyles.None,
+                CultureInfo.InvariantCulture, out var parsed))
+                startNum = parsed;
+            RenderHtmlList(olBody, ordered: true, startNum, context, width);
+            next = olNext;
+            return true;
+        }
+
+        return false;
+    }
+
+    private void RenderHtmlList(string body, bool ordered, int startNum, MarkdownDocumentContext? context, int width)
+    {
+        var matches = HtmlLiRegex().Matches(body);
+        var idx = startNum;
+        foreach (Match match in matches)
+        {
+            var content = match.Groups[1].Value.Trim();
+            var lead = ordered ? $"{idx++}. " : "• ";
+            var hang = new string(' ', TerminalText.Width(lead));
+            var spans = MarkdownInline.FormatSpans(content, _baseInk, context, stripHardBreaks: true);
+            foreach (var row in StyledText.WrapWithPrefix(spans, width,
+                [new StyledSpan(lead, _baseInk)], [new StyledSpan(hang, _baseInk)]))
+            {
+                _rows.Add(new(row.Text, _baseInk, Spans: row.Spans));
+            }
+        }
+    }
+
+    private static bool TryExtractHtmlTagBlock(
+        IReadOnlyList<MarkdownLines.SourceLine> lines,
+        int start,
+        string tag,
+        out string body,
+        out int next,
+        out string openAttrs)
+    {
+        body = "";
+        next = start;
+        openAttrs = "";
+        var first = lines[start].Text.Trim();
+        var openPrefix = "<" + tag;
+        if (!first.StartsWith(openPrefix, StringComparison.OrdinalIgnoreCase)) return false;
+        if (first.Length <= openPrefix.Length || first[openPrefix.Length] is not ('>' or ' ' or '\t'))
+            return false;
+        var openEnd = first.IndexOf('>');
+        if (openEnd < 0) return false;
+        openAttrs = first[openPrefix.Length..openEnd];
+        var closeToken = "</" + tag + ">";
+
+        var sameLineClose = first.IndexOf(closeToken, openEnd + 1, StringComparison.OrdinalIgnoreCase);
+        if (sameLineClose >= 0)
+        {
+            if (sameLineClose + closeToken.Length < first.Length &&
+                !first.AsSpan(sameLineClose + closeToken.Length).IsWhiteSpace())
+                return false;
+            body = first[(openEnd + 1)..sameLineClose];
+            next = start + 1;
+            return true;
+        }
+
+        var sb = new StringBuilder();
+        var firstRest = first[(openEnd + 1)..];
+        if (!string.IsNullOrWhiteSpace(firstRest)) sb.Append(firstRest);
+        var limit = Math.Min(lines.Count, start + 120);
+        for (var i = start + 1; i < limit; i++)
+        {
+            var cur = lines[i].Text;
+            var closeAt = cur.IndexOf(closeToken, StringComparison.OrdinalIgnoreCase);
+            if (closeAt >= 0)
+            {
+                var beforeClose = cur[..closeAt];
+                if (sb.Length > 0 && beforeClose.Length > 0) sb.Append('\n');
+                sb.Append(beforeClose);
+                body = sb.ToString();
+                next = i + 1;
+                return true;
+            }
+            if (sb.Length > 0) sb.Append('\n');
+            sb.Append(cur);
+        }
+        return false;
+    }
+
+    // ─── Attachments, Mermaid, & Low-Level Helpers ────────────────────────────
+
+    internal void AppendAttached(IReadOnlyList<TuiImage>? attached, int width, ImageCells? cell)
+    {
+        if (attached is not { Count: > 0 }) return;
+        foreach (var item in attached)
+        {
+            var raster = GetAttachedImage(item, width, cell);
+            if (raster is not null) AddImageRows(raster);
+            else _rows.Add(new(TerminalText.Clip($"[图片不可读：{item.Label}]", width), Ink.Quiet));
+        }
     }
 
     private void RenderMermaidSource(string source, int width, string? openFence = null, string? closeFence = null)
@@ -377,98 +2708,8 @@ internal sealed class RichRows
         return fence.Count > 0 ? Ink.Code : baseInk;
     }
 
-    private static bool TryDisplayMath(IReadOnlyList<MarkdownLines.SourceLine> lines, int startLine, Ink ink,
-        MarkdownLines.Fence fence, out string latex, out int lastLine)
-    {
-        latex = "";
-        lastLine = startLine;
-        if (ink == Ink.Code) return false;
-        var line = lines[startLine].Text;
-        var body = line.Trim();
-        if (ink == Ink.CodeFence)
-        {
-            if (fence.Count == 0) return false;
-            var language = body[fence.Count..].Trim();
-            if (!language.Equals("math", StringComparison.OrdinalIgnoreCase) &&
-                !language.Equals("latex", StringComparison.OrdinalIgnoreCase)) return false;
-            var sb = new StringBuilder();
-            for (var i = startLine + 1; i < lines.Count && sb.Length <= FormulaRaster.MaxSourceLength + 2; i++)
-            {
-                var after = fence;
-                if (MarkdownLines.Classify(lines[i].Text, ref after) == Ink.CodeFence && after.Count == 0)
-                {
-                    latex = sb.ToString().Trim();
-                    lastLine = i;
-                    return true;
-                }
-                if (sb.Length > 0) sb.Append('\n');
-                sb.Append(lines[i].Text);
-            }
-            return false;
-        }
-
-        var close = body.StartsWith("$$", StringComparison.Ordinal) ? "$$" :
-            body.StartsWith(@"\[", StringComparison.Ordinal) ? @"\]" : null;
-        if (close is null) return false;
-
-        var firstContent = body[2..];
-        var sameLineClose = firstContent.IndexOf(close, StringComparison.Ordinal);
-        if (sameLineClose >= 0)
-        {
-            if (!firstContent.AsSpan(sameLineClose + 2).Trim().IsEmpty) return false;
-            latex = firstContent[..sameLineClose].Trim();
-            lastLine = startLine;
-            return true;
-        }
-
-        var acc = new StringBuilder(firstContent);
-        for (var i = startLine + 1; i < lines.Count && acc.Length <= FormulaRaster.MaxSourceLength + 2; i++)
-        {
-            var cur = lines[i].Text;
-            var closePos = cur.IndexOf(close, StringComparison.Ordinal);
-            if (closePos >= 0)
-            {
-                if (!cur.AsSpan(closePos + 2).Trim().IsEmpty) return false;
-                if (acc.Length > 0) acc.Append('\n');
-                acc.Append(cur, 0, closePos);
-                latex = acc.ToString().Trim();
-                lastLine = i;
-                return true;
-            }
-            if (acc.Length > 0) acc.Append('\n');
-            acc.Append(cur);
-        }
-        return false;
-    }
-
     private static bool MayContainInlineMath(string text) =>
         text.Contains('$') || text.Contains(@"\(", StringComparison.Ordinal);
-
-    private FormulaRaster? GetFormula(string latex, bool display, int width, ImageCells cell)
-    {
-        var key = (latex, display);
-        if (_formulas.TryGetValue(key, out var image)) return image;
-        if (_formulas.Count >= MaxCachedFormulas) return null;
-        image = FormulaRaster.Create(latex, display, width, cell);
-        _formulas.Add(key, image);
-        return image;
-    }
-
-    private void AddInline(string text, Ink ink, int width)
-    {
-        var formatted = MarkdownInline.Format(text, ink);
-        if (ink == Ink.Quote)
-        {
-            IReadOnlyList<StyledSpan> inputSpans = formatted.Spans is { Count: > 0 } existing
-                ? existing
-                : [new StyledSpan(formatted.Text, Ink.Quote)];
-            var spans = MarkdownLines.HighlightQuoteRails(inputSpans);
-            AddStyledWrapped(spans, Ink.Quote, width);
-            return;
-        }
-        if (formatted.Spans is null) Plain(formatted.Text, ink, width);
-        else AddStyledWrapped(formatted.Spans, ink, width);
-    }
 
     private void AddStyledWrapped(IReadOnlyList<StyledSpan> spans, Ink baseInk, int width)
     {
@@ -483,87 +2724,10 @@ internal sealed class RichRows
         foreach (var piece in wrapped) _rows.Add(new(piece.Text, ink));
     }
 
-    private readonly record struct PlacedFormula(int Column, FormulaRaster Image);
-
-    private void InlineMath(string line, Ink ink, int width, ImageCells cell)
-    {
-        var buffer = new StringBuilder();
-        var images = new List<PlacedFormula>();
-        var column = 0;
-        void Flush() { AddFormulaLine(buffer.ToString(), images, ink); buffer.Clear(); images.Clear(); column = 0; }
-        void Text(ReadOnlySpan<char> part)
-        {
-            var formatted = MarkdownInline.Plain(part.ToString(), ink);
-            foreach (var glyph in formatted.EnumerateRunes())
-            {
-                var value = glyph.ToString();
-                var cells = TerminalText.GlyphWidth(value);
-                if (column > 0 && column + cells > width) Flush();
-                if (cells > width) { buffer.Append('…'); column++; }
-                else { buffer.Append(value); column += cells; }
-            }
-        }
-        var literal = 0;
-        var code = 0;
-        for (var i = 0; i < line.Length; i++)
-        {
-            if (line[i] == '`')
-            {
-                var size = 1;
-                while (i + size < line.Length && line[i + size] == '`') size++;
-                if (code == 0) code = size;
-                else if (size == code) code = 0;
-                i += size - 1;
-                continue;
-            }
-            if (code != 0 || line[i] is not ('$' or '\\') || Escaped(line, i)) continue;
-            var dollar = line[i] == '$';
-            if (dollar && ((i > 0 && line[i - 1] == '$') || i + 1 == line.Length || line[i + 1] == '$' || char.IsWhiteSpace(line[i + 1]))) continue;
-            if (!dollar && (i + 1 == line.Length || line[i + 1] != '(')) continue;
-            var offset = i + (dollar ? 1 : 2);
-            var close = dollar ? "$" : @"\)";
-            var limit = Math.Min(line.Length - offset, FormulaRaster.MaxSourceLength + close.Length);
-            var pos = line.AsSpan(offset, limit).IndexOf(close.AsSpan(), StringComparison.Ordinal);
-            if (pos < 1) continue;
-            var end = offset + pos;
-            if (Escaped(line, end) || (dollar && (char.IsWhiteSpace(line[end - 1]) ||
-                end + 1 < line.Length && (char.IsDigit(line[end + 1]) || line[end + 1] == '$')))) continue;
-            var image = GetFormula(line[offset..end], false, width, cell);
-            if (image is not null)
-            {
-                Text(line.AsSpan(literal, i - literal));
-                if (column > 0 && column + image.Columns > width) Flush();
-                images.Add(new(column, image));
-                buffer.Append(' ', image.Columns);
-                column += image.Columns;
-                literal = end + close.Length;
-            }
-            i = end + close.Length - 1;
-        }
-        Text(line.AsSpan(literal));
-        Flush();
-    }
-
     private static bool Escaped(string text, int index)
     {
         var count = 0;
         while (index > 0 && text[--index] == '\\') count++;
         return (count & 1) != 0;
-    }
-
-    private void AddFormulaLine(string text, List<PlacedFormula> images, Ink ink)
-    {
-        if (images.Count == 0) { _rows.Add(new(text, ink)); return; }
-        var height = images.Max(p => p.Image.Strips.Count);
-        for (var row = 0; row < height; row++)
-        {
-            var spans = new List<ImageStrip>();
-            foreach (var item in images)
-            {
-                var i = row - (height - item.Image.Strips.Count) / 2;
-                if ((uint)i < (uint)item.Image.Strips.Count) spans.Add(new(item.Column, item.Image.Strips[i]));
-            }
-            _rows.Add(new(row == (height - 1) / 2 ? text : "", ink, spans));
-        }
     }
 }

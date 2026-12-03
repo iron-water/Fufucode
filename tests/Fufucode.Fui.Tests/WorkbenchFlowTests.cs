@@ -77,8 +77,11 @@ internal static partial class WorkbenchFlowTests
                 Check(s.Created.Last().Sent.Last() == "/unknown", "literal slash escape");
                 Type("/bad-command"); Key(ConsoleKey.Enter, ctrl: true); Check(s.Created.Last().Sent.Count == 2, "unknown workbench command not sent");
                 Key(ConsoleKey.C, true); Type("/tools"); Key(ConsoleKey.Enter, ctrl: true); Check(ui.View().ExpandTools, "tool fold command reaches view");
-                Type("/thoughts"); Key(ConsoleKey.Enter, ctrl: true); Check(!ui.View().ShowThinking, "reasoning visibility toggles");
-                Type("/find model-effort=second"); Key(ConsoleKey.Enter, ctrl: true); Check(ui.View().Overlay is not null, "search opens picker"); Key(ConsoleKey.Escape);
+                Type("/settings thoughts"); Key(ConsoleKey.Enter, ctrl: true); Check(!ui.View().ShowThinking, "reasoning visibility toggles");
+                Type("/transcript model-effort=second"); Key(ConsoleKey.Enter, ctrl: true);
+                await Until(v => v.Overlay is { Kind: FuiOverlayKind.Transcript });
+                Check(ui.View().Overlay!.Query == "model-effort=second", "transcript query opens filtered browser");
+                Key(ConsoleKey.Escape);
             }
             finally { cts.Cancel(); await ui.FinishAsync(); }
             Check(s.Created.All(x => x.Disposals == 1), "all acquired sessions disposed exactly once");

@@ -45,26 +45,6 @@ internal sealed partial class TuiController
         }, cancellable: true);
     }
 
-    private void Extensions()
-    {
-        if (_active is not IFuiRuntimeCatalogSource source)
-        {
-            OpenEmptyPanel("extensions", "扩展 · 只读",
-                FuiRuntimeCatalogWorkbench.EmptyExtensions, FuiOverlayKind.Extensions,
-                FuiRuntimeCatalogWorkbench.ExtensionsFooter);
-            return;
-        }
-        Begin("extensions", async ct =>
-        {
-            var catalog = await source.ReadRuntimeCatalogAsync(ct);
-            return new Result(
-                Choices: catalog.ExtensionChoices(),
-                Title: "扩展 · 只读",
-                Footer: FuiRuntimeCatalogWorkbench.ExtensionsFooter,
-                PanelKind: FuiOverlayKind.Extensions);
-        }, cancellable: true);
-    }
-
     private void Mcp()
     {
         if (_active is not IFuiRuntimeCatalogSource source)
@@ -90,8 +70,43 @@ internal sealed partial class TuiController
         }, cancellable: true);
     }
 
-    private void Capabilities()
+    private void Skills()
     {
+        if (_active is IFuiWorkbenchSession backend)
+        {
+            Begin("skills", async ct => new Result(
+                Choices: await backend.ChoicesAsync("skills", ct),
+                Title: "选择本会话技能"), cancellable: true);
+            return;
+        }
+        if (_active is IFuiRuntimeCatalogSource source)
+        {
+            Begin("skills", async ct =>
+            {
+                var catalog = await source.ReadRuntimeCatalogAsync(ct);
+                return new Result(
+                    Choices: catalog.SkillChoices(),
+                    Title: "选择本会话技能",
+                    Message: catalog.Capabilities.Any(e => e.Kind == FuiCapabilityKind.Skill) ? null : "当前会话没有可用技能。");
+            }, cancellable: true);
+            return;
+        }
+        OpenEmptyPanel("skills", "选择本会话技能", "当前会话未提供技能目录。", FuiOverlayKind.Picker, "Esc 关闭");
+    }
+
+    private void Capabilities(string argument = "")
+    {
+        var arg = argument.Trim();
+        if (arg.Equals("skills", StringComparison.OrdinalIgnoreCase))
+        {
+            Skills();
+            return;
+        }
+        if (arg.Equals("mcp", StringComparison.OrdinalIgnoreCase))
+        {
+            Mcp();
+            return;
+        }
         if (_active is not IFuiRuntimeCatalogSource source)
         {
             OpenEmptyPanel("capabilities", "能力目录",
@@ -109,24 +124,23 @@ internal sealed partial class TuiController
                 Message: choices.Count == 0 ? FuiRuntimeCatalogWorkbench.EmptyCapabilities : null,
                 Footer: FuiRuntimeCatalogWorkbench.CapabilitiesFooter,
                 PanelKind: FuiOverlayKind.Capabilities,
-                Runtime: catalog);
+                Runtime: catalog,
+                Query: arg);
         }, cancellable: true);
     }
 
     private void Jobs()
     {
-        var choices = FuiJobsWorkbench.Choices(_agentActivity);
+        var choices = FuiJobsWorkbench.Choices(_agentActivity, _backgroundCommands);
         if (choices.Count == 0)
         {
             OpenEmptyPanel("jobs", FuiJobsWorkbench.Title,
-                "尚无子代理作业事实。", FuiOverlayKind.Jobs, FuiJobsWorkbench.Footer);
+                "尚无子代理或后台命令作业事实。", FuiOverlayKind.Jobs, FuiJobsWorkbench.Footer);
             return;
         }
         _pickerAction = "jobs";
         _picker = new(FuiJobsWorkbench.Title, choices, options: new(
-            Detail: choice => _agentActivity.Find(choice.Value) is { } job
-                ? FuiJobsWorkbench.Detail(_agentActivity, job)
-                : null,
+            Detail: choice => FuiJobsWorkbench.Detail(_agentActivity, choice.Value, _backgroundCommands),
             GroupHeader: FuiChoiceGroups.IsGroup,
             PreserveOrder: true,
             Footer: FuiJobsWorkbench.Footer,
@@ -187,12 +201,12 @@ internal sealed partial class TuiController
 
     private void ShowJobDetail(FuiChoice choice)
     {
-        if (_agentActivity.Find(choice.Value) is not { } job)
+        if (FuiJobsWorkbench.Detail(_agentActivity, choice.Value, _backgroundCommands) is not { } detail)
         {
             Error("该作业已不存在。");
             return;
         }
-        Info(FuiJobsWorkbench.Detail(_agentActivity, job));
+        Info(detail);
     }
 
     private void OpenEmptyPanel(string id, string title, string message, FuiOverlayKind kind, string footer)

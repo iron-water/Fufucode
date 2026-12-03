@@ -3,7 +3,7 @@ namespace Fufucode.Fui;
 internal sealed partial class TuiController
 {
     private const string OutlineFooter = "↑↓ 选择 · Enter 定位 · F5 刷新 · Esc 关闭";
-    private const string TranscriptFooter = "Tab 过滤 · ↑↓ 选择 · Enter 定位 · Esc 关闭";
+    private const string TranscriptFooter = "Tab 过滤 · ↑↓ 选择 · Enter 定位 · F5 刷新 · Esc 关闭";
     private const string CopyFooter = "↑↓ 选择 · Enter 复制 · Esc 关闭";
     private FuiTranscriptFilter _transcriptFilter;
     private FuiCopyCatalog _copyCatalog = FuiCopyCatalog.Empty;
@@ -22,14 +22,6 @@ internal sealed partial class TuiController
         Dirty = true;
     }
 
-    private void OpenOutline()
-    {
-        var lines = _lines.ToArray();
-        var sources = _lineSources.ToArray();
-        Begin("outline", ct => Task.Run(() => new Result(
-            Choices: FuiTranscriptWorkbench.OutlineChoices(FuiTranscriptWorkbench.Build(lines, sources))), ct), cancellable: true);
-    }
-
     private void OpenCopy()
     {
         var lines = _lines.ToArray();
@@ -39,14 +31,15 @@ internal sealed partial class TuiController
             Copy: FuiTranscriptWorkbench.BuildCopy(lines, sources, session)), ct), cancellable: true);
     }
 
-    private void OpenTranscript()
+    private void OpenTranscript(string query = "")
     {
         var lines = _lines.ToArray();
         var sources = _lineSources.ToArray();
+        var filterQuery = query.Trim();
         Begin("transcript", ct => Task.Run(() =>
         {
             var catalog = FuiTranscriptWorkbench.Build(lines, sources);
-            return new Result(Transcript: catalog);
+            return new Result(Transcript: catalog, Query: filterQuery);
         }, ct), cancellable: true);
     }
 
@@ -76,13 +69,6 @@ internal sealed partial class TuiController
         });
     }
 
-    private void OpenOutlinePicker(IReadOnlyList<FuiChoice> choices)
-    {
-        _outlineGeneration = -1;
-        OpenPicker("outline", "会话大纲", choices, options: new(
-            PreserveOrder: true, Footer: OutlineFooter, Kind: FuiOverlayKind.Outline));
-    }
-
     private void OpenCopyPicker(FuiCopyCatalog catalog)
     {
         _copyCatalog = catalog;
@@ -90,11 +76,13 @@ internal sealed partial class TuiController
             PreserveOrder: true, Footer: CopyFooter, Kind: FuiOverlayKind.Copy));
     }
 
-    private void OpenTranscriptPicker(FuiTranscriptCatalog catalog)
+    private void OpenTranscriptPicker(FuiTranscriptCatalog catalog, string query = "")
     {
         _transcriptCatalog = catalog;
+        _outlineGeneration = _transcriptGeneration;
+        _outlineRefreshedAt = 0;
         OpenPicker("transcript", "对话 · " + FuiTranscriptWorkbench.FilterLabel(_transcriptFilter),
-            catalog.Choices(_transcriptFilter), options: new(
+            catalog.Choices(_transcriptFilter), query: query, options: new(
                 PreserveOrder: true, Footer: TranscriptFooter, Kind: FuiOverlayKind.Transcript));
     }
 
@@ -109,14 +97,15 @@ internal sealed partial class TuiController
         Dirty = true;
     }
 
-    private void RefreshOutline(bool force)
+    private void RefreshTranscript(bool force)
     {
-        if (_pickerAction != "outline" || _picker is not { } picker) return;
+        if (_pickerAction != "transcript" || _picker is not { } picker) return;
         var now = Environment.TickCount64;
         if (!force && (_transcriptGeneration == _outlineGeneration || now - _outlineRefreshedAt < 350)) return;
         var lines = _lines.ToArray();
         var sources = _lineSources.ToArray();
-        picker.ReplaceChoices(FuiTranscriptWorkbench.OutlineChoices(FuiTranscriptWorkbench.Build(lines, sources)));
+        _transcriptCatalog = FuiTranscriptWorkbench.Build(lines, sources);
+        picker.ReplaceChoices(_transcriptCatalog.Choices(_transcriptFilter));
         _outlineGeneration = _transcriptGeneration;
         _outlineRefreshedAt = now;
         Dirty = true;
@@ -124,7 +113,7 @@ internal sealed partial class TuiController
 
     private void RefreshOpenTranscriptPanels()
     {
-        if (_pickerAction == "outline") RefreshOutline(force: false);
+        if (_pickerAction == "transcript") RefreshTranscript(force: false);
     }
 
     private void LocateTranscriptChoice(FuiChoice choice)

@@ -5,7 +5,7 @@ using System.Text.RegularExpressions;
 namespace Fufucode.Fui;
 
 // Pure-C# 2D Unicode box-drawing Mermaid renderer supporting flowchart/graph (TD/TB/LR/RL/BT),
-// sequenceDiagram, stateDiagram[-v2], classDiagram, erDiagram, xychart[-beta], and pie.
+// sequenceDiagram, stateDiagram[-v2], classDiagram, erDiagram, xychart[-beta], pie, gantt, mindmap, and timeline.
 // Uses display-cell-accurate placement so CJK labels keep crisp aligned borders and lifelines.
 internal static partial class MermaidDiagram
 {
@@ -32,6 +32,9 @@ internal static partial class MermaidDiagram
     [GeneratedRegex(@"^Note\s+(left of|right of|over)\s+([^:]+)\s*:\s*(.*)$", RegexOptions.IgnoreCase)]
     private static partial Regex SeqNoteRegex();
 
+    [GeneratedRegex(@"^(\d+(?:\.\d+)?)\s*(w|d|h|m|s)$", RegexOptions.IgnoreCase)]
+    private static partial Regex GanttDurationRegex();
+
     internal static bool TryRender(string source, int width, out string[] output, out string reason)
     {
         output = [];
@@ -49,11 +52,14 @@ internal static partial class MermaidDiagram
 
         var rawLines = source.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n').Split('\n');
         var lines = new List<string>();
+        var indentedLines = new List<string>();
         foreach (var raw in rawLines)
         {
-            var trimmed = StripComment(raw).Trim();
+            var uncommented = StripComment(raw);
+            var trimmed = uncommented.Trim();
             if (trimmed.Length == 0) continue;
             lines.Add(trimmed);
+            indentedLines.Add(uncommented.Replace("\t", "  ", StringComparison.Ordinal).TrimEnd());
             if (lines.Count > MaxLines)
             {
                 reason = "图表行数超出限制";
@@ -79,6 +85,12 @@ internal static partial class MermaidDiagram
             return TryRenderXyChart(lines, width, out output, out reason);
         if (header.StartsWith("pie", StringComparison.OrdinalIgnoreCase))
             return TryRenderPie(lines, width, out output, out reason);
+        if (header.Equals("gantt", StringComparison.OrdinalIgnoreCase))
+            return TryRenderGantt(lines, width, out output, out reason);
+        if (header.Equals("mindmap", StringComparison.OrdinalIgnoreCase))
+            return TryRenderMindmap(indentedLines, width, out output, out reason);
+        if (header.Equals("timeline", StringComparison.OrdinalIgnoreCase))
+            return TryRenderTimeline(lines, width, out output, out reason);
 
         if (!TryHeader(header, out var direction))
         {
@@ -1154,6 +1166,539 @@ internal static partial class MermaidDiagram
             var len = Math.Max(1, (int)Math.Round(val / sum * barBudget));
             rows.Add($"  {PadRight(TerminalText.Clip(label, labelW), labelW)} │ {new string('█', len)} {pct:0.0}%");
         }
+        output = rows.Select(l => TerminalText.Clip(l, width)).ToArray();
+        return true;
+    }
+
+    // ───────────────────────── Gantt Chart ─────────────────────────
+
+    private sealed class GanttTask
+    {
+        public string Section { get; init; } = "";
+        public string Label { get; init; } = "";
+        public string? Id { get; set; }
+        public bool IsDone { get; set; }
+        public bool IsActive { get; set; }
+        public bool IsCrit { get; set; }
+        public bool IsMilestone { get; set; }
+        public List<string> AfterIds { get; } = [];
+        public DateTime? StartDate { get; set; }
+        public DateTime? EndDate { get; set; }
+        public double? StartNum { get; set; }
+        public double? EndNum { get; set; }
+        public double? DurationDays { get; set; }
+        public double ResolvedStart { get; set; }
+        public double ResolvedEnd { get; set; }
+    }
+
+    private static bool TryRenderGantt(List<string> lines, int width, out string[] output, out string reason)
+    {
+        output = [];
+        reason = "";
+        string? title = null;
+        var currentSection = "";
+        var tasks = new List<GanttTask>();
+
+        for (var i = 1; i < lines.Count; i++)
+        {
+            var line = lines[i];
+            var first = FirstWord(line).ToLowerInvariant();
+            if (first == "title")
+            {
+                title = line.Length > 5 ? CleanLabel(line[5..]).Trim('"') : title;
+                continue;
+            }
+            if (first == "section")
+            {
+                currentSection = line.Length > 7 ? CleanLabel(line[7..]).Trim('"') : "";
+                continue;
+            }
+            if (first is "dateformat" or "axisformat" or "tickinterval" or "excludes" or "includes"
+                or "todaymarker" or "weekday" or "click" or "acctitle" or "accdescr")
+                continue;
+
+            var colon = line.IndexOf(':');
+            if (colon <= 0) continue;
+            var label = CleanLabel(line[..colon]);
+            if (label.Length == 0) continue;
+            var meta = line[(colon + 1)..];
+            var parts = meta.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            var task = new GanttTask { Section = currentSection, Label = label };
+
+            foreach (var rawToken in parts)
+            {
+                var token = rawToken.Trim();
+                if (token.Length == 0) continue;
+                var lower = token.ToLowerInvariant();
+                if (lower == "done") { task.IsDone = true; continue; }
+                if (lower == "active") { task.IsActive = true; continue; }
+                if (lower == "crit") { task.IsCrit = true; continue; }
+                if (lower is "milestone" or "vert") { task.IsMilestone = true; continue; }
+                if (lower.StartsWith("after ", StringComparison.Ordinal))
+                {
+                    foreach (var dep in token[6..].Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+                        task.AfterIds.Add(dep.Trim());
+                    continue;
+                }
+                if (lower.StartsWith("until ", StringComparison.Ordinal))
+                    continue;
+
+                var durMatch = GanttDurationRegex().Match(token);
+                if (durMatch.Success &&
+                    double.TryParse(durMatch.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var amount))
+                {
+                    task.DurationDays = durMatch.Groups[2].Value.ToLowerInvariant() switch
+                    {
+                        "w" => amount * 7.0,
+                        "d" => amount,
+                        "h" => amount / 24.0,
+                        "m" => amount / 1440.0,
+                        "s" => amount / 86400.0,
+                        _ => amount
+                    };
+                    continue;
+                }
+
+                if (TryParseGanttDate(token, out var dt))
+                {
+                    if (task.StartDate is null && task.AfterIds.Count == 0 && task.StartNum is null)
+                        task.StartDate = dt;
+                    else
+                        task.EndDate = dt;
+                    continue;
+                }
+
+                if (double.TryParse(token, NumberStyles.Float, CultureInfo.InvariantCulture, out var num) && num >= 0)
+                {
+                    if (task.StartNum is null && task.StartDate is null && task.AfterIds.Count == 0)
+                        task.StartNum = num;
+                    else
+                        task.EndNum = num;
+                    continue;
+                }
+
+                if (task.Id is null && !token.Contains(' '))
+                    task.Id = token;
+            }
+
+            tasks.Add(task);
+            if (tasks.Count > MaxNodes)
+            {
+                reason = "甘特图任务数超出上限";
+                return false;
+            }
+        }
+
+        if (tasks.Count == 0)
+        {
+            reason = "未识别到甘特图任务";
+            return false;
+        }
+
+        DateTime? baseDate = null;
+        foreach (var t in tasks)
+        {
+            if (t.StartDate is { } sd && (baseDate is null || sd < baseDate.Value)) baseDate = sd;
+            if (t.EndDate is { } ed && (baseDate is null || ed < baseDate.Value)) baseDate = ed;
+        }
+
+        var endById = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+        for (var pass = 0; pass < 2; pass++)
+        {
+            var cursor = 0.0;
+            foreach (var t in tasks)
+            {
+                double start;
+                if (t.StartDate is { } sd && baseDate is { } bd)
+                    start = (sd - bd).TotalDays;
+                else if (t.StartNum is { } sn)
+                    start = sn;
+                else if (t.AfterIds.Count > 0)
+                {
+                    var foundDep = false;
+                    var maxDep = 0.0;
+                    foreach (var dep in t.AfterIds)
+                    {
+                        if (endById.TryGetValue(dep, out var depEnd))
+                        {
+                            maxDep = foundDep ? Math.Max(maxDep, depEnd) : depEnd;
+                            foundDep = true;
+                        }
+                    }
+                    start = foundDep ? maxDep : cursor;
+                }
+                else
+                    start = cursor;
+
+                double end;
+                if (t.EndDate is { } ed && baseDate is { } bd2)
+                    end = (ed - bd2).TotalDays;
+                else if (t.EndNum is { } en)
+                    end = en;
+                else if (t.DurationDays is { } dur)
+                    end = start + dur;
+                else if (t.IsMilestone)
+                    end = start;
+                else
+                    end = start + 1.0;
+
+                if (end < start) end = start;
+                t.ResolvedStart = start;
+                t.ResolvedEnd = end;
+                if (!string.IsNullOrEmpty(t.Id))
+                    endById[t.Id] = end;
+                cursor = end;
+            }
+        }
+
+        var minT = tasks.Min(t => t.ResolvedStart);
+        var maxT = tasks.Max(t => t.ResolvedEnd);
+        var span = Math.Max(1.0, maxT - minT);
+
+        var maxLabel = tasks.Max(t => TerminalText.Width(t.Label));
+        var labelW = Math.Clamp(maxLabel, 6, Math.Max(6, Math.Min(24, width / 3)));
+        var leftInnerW = labelW + 4; // " " + badge(1) + " " + label + " "
+        var barW = Math.Max(8, width - leftInnerW - 5); // "  │" + left + "│" + bar + "│"
+        var totalInnerW = leftInnerW + 1 + barW;
+
+        var rows = new List<string>();
+        if (!string.IsNullOrWhiteSpace(title))
+            rows.Add("  ◆ " + title);
+
+        string FormatTick(double dayOffset)
+        {
+            if (baseDate is { } bd)
+            {
+                var dt = bd.AddDays(dayOffset);
+                return span > 365 ? dt.ToString("yyyy-MM", CultureInfo.InvariantCulture)
+                    : dt.ToString("MM-dd", CultureInfo.InvariantCulture);
+            }
+            return $"D{dayOffset:0.#}";
+        }
+
+        var t0 = FormatTick(minT);
+        var tMid = FormatTick(minT + span / 2.0);
+        var t1 = FormatTick(maxT);
+        var axisChars = new char[barW];
+        Array.Fill(axisChars, ' ');
+        PlaceAscii(axisChars, 0, t0);
+        var midPos = Math.Max(t0.Length + 1, (barW - tMid.Length) / 2);
+        if (midPos + tMid.Length < barW - t1.Length)
+            PlaceAscii(axisChars, midPos, tMid);
+        var endPos = Math.Max(0, barW - t1.Length);
+        if (endPos >= t0.Length + 1 || barW <= t0.Length + t1.Length)
+            PlaceAscii(axisChars, endPos, t1);
+
+        rows.Add("  " + new string(' ', leftInnerW + 2) + new string(axisChars));
+        rows.Add("  ┌" + new string('─', leftInnerW) + "┬" + new string('─', barW) + "┐");
+
+        var q1 = barW / 4;
+        var q2 = barW / 2;
+        var q3 = (barW * 3) / 4;
+        string? emittedSection = null;
+
+        foreach (var t in tasks)
+        {
+            if (t.Section.Length > 0 && !string.Equals(emittedSection, t.Section, StringComparison.Ordinal))
+            {
+                emittedSection = t.Section;
+                var secText = " ▸ " + TerminalText.Clip(t.Section, Math.Max(1, totalInnerW - 4)) + " ";
+                var secW = TerminalText.Width(secText);
+                var fill = Math.Max(0, totalInnerW - secW);
+                rows.Add("  ├" + secText + new string('─', fill) + "┤");
+            }
+
+            var badge = t.IsMilestone ? '◆' : t.IsCrit ? '!' : t.IsDone ? '✓' : t.IsActive ? '▶' : ' ';
+            var barChar = t.IsCrit ? '▓' : t.IsDone ? '▒' : t.IsActive ? '█' : '▇';
+            var grid = new char[barW];
+            Array.Fill(grid, ' ');
+            if (q1 > 0 && q1 < barW - 1) grid[q1] = '┆';
+            if (q2 > 0 && q2 < barW - 1) grid[q2] = '┆';
+            if (q3 > 0 && q3 < barW - 1) grid[q3] = '┆';
+
+            var cStart = Math.Clamp((int)Math.Floor((t.ResolvedStart - minT) / span * (barW - 1)), 0, barW - 1);
+            var cEnd = Math.Clamp((int)Math.Ceiling((t.ResolvedEnd - minT) / span * (barW - 1)), cStart, barW - 1);
+            if (t.IsMilestone)
+            {
+                grid[cStart] = '◆';
+            }
+            else
+            {
+                for (var c = cStart; c <= cEnd; c++) grid[c] = barChar;
+            }
+
+            var leftCell = $" {badge} {PadRight(TerminalText.Clip(t.Label, labelW), labelW)} ";
+            rows.Add("  │" + leftCell + "│" + new string(grid) + "│");
+        }
+
+        rows.Add("  └" + new string('─', leftInnerW) + "┴" + new string('─', barW) + "┘");
+        rows.Add("  ✓ 完成  ▶ 进行中  ! 关键  ◆ 里程碑");
+        output = rows.Select(l => TerminalText.Clip(l, width)).ToArray();
+        return true;
+    }
+
+    private static bool TryParseGanttDate(string token, out DateTime result)
+    {
+        result = default;
+        if (token.Length < 4 || (!token.Contains('-') && !token.Contains('/') && !token.Contains(':')))
+            return false;
+        string[] formats =
+        [
+            "yyyy-MM-dd", "yyyy/MM/dd", "yyyy-M-d", "yyyy/M/d",
+            "yyyy-MM-dd HH:mm", "yyyy-MM-dd HH:mm:ss", "MM-dd", "HH:mm"
+        ];
+        return DateTime.TryParseExact(token, formats, CultureInfo.InvariantCulture, DateTimeStyles.None, out result) ||
+               DateTime.TryParse(token, CultureInfo.InvariantCulture, DateTimeStyles.None, out result);
+    }
+
+    private static void PlaceAscii(char[] buffer, int start, string text)
+    {
+        for (var i = 0; i < text.Length && start + i < buffer.Length; i++)
+            buffer[start + i] = text[i];
+    }
+
+    // ───────────────────────── Mindmap ─────────────────────────
+
+    private sealed class MermaidMindNode(string label, string shape)
+    {
+        public string Label { get; } = label;
+        public string Shape { get; } = shape;
+        public List<MermaidMindNode> Children { get; } = [];
+    }
+
+    private static bool TryRenderMindmap(List<string> indentedLines, int width, out string[] output, out string reason)
+    {
+        output = [];
+        reason = "";
+        var roots = new List<MermaidMindNode>();
+        var stack = new Stack<(int Indent, MermaidMindNode Node)>();
+        var count = 0;
+
+        for (var i = 1; i < indentedLines.Count; i++)
+        {
+            var raw = indentedLines[i];
+            var trimmed = raw.TrimStart();
+            if (trimmed.Length == 0) continue;
+            if (trimmed.StartsWith("::icon(", StringComparison.OrdinalIgnoreCase) ||
+                trimmed.StartsWith(":::", StringComparison.Ordinal))
+                continue;
+
+            var indent = raw.Length - trimmed.Length;
+            var (label, shape) = ParseMindmapToken(trimmed);
+            if (label.Length == 0) continue;
+
+            var node = new MermaidMindNode(label, shape);
+            count++;
+            if (count > MaxNodes * 2)
+            {
+                reason = "思维导图节点数超出上限";
+                return false;
+            }
+
+            while (stack.Count > 0 && stack.Peek().Indent >= indent)
+                stack.Pop();
+
+            if (stack.Count == 0) roots.Add(node);
+            else stack.Peek().Node.Children.Add(node);
+
+            stack.Push((indent, node));
+        }
+
+        if (roots.Count == 0)
+        {
+            reason = "未识别到思维导图节点";
+            return false;
+        }
+
+        var rows = new List<string>();
+        for (var r = 0; r < roots.Count; r++)
+        {
+            if (r > 0) rows.Add("");
+            var root = roots[r];
+            var rootInner = Math.Clamp(TerminalText.Width(root.Label) + 2, 4, Math.Max(4, width - 4));
+            var clippedRoot = TerminalText.Clip(root.Label, rootInner - 2);
+            var padL = Math.Max(0, (rootInner - TerminalText.Width(clippedRoot)) / 2);
+            rows.Add("  ╭" + new string('─', rootInner) + "╮");
+            rows.Add("  │" + PadRight(new string(' ', padL) + clippedRoot, rootInner) + "│");
+            if (root.Children.Count > 0)
+                rows.Add("  ╰─┬" + new string('─', Math.Max(0, rootInner - 2)) + "╯");
+            else
+                rows.Add("  ╰" + new string('─', rootInner) + "╯");
+
+            void EmitChildren(List<MermaidMindNode> children, string prefix)
+            {
+                for (var c = 0; c < children.Count; c++)
+                {
+                    var child = children[c];
+                    var isLast = c == children.Count - 1;
+                    var branch = isLast ? "└── " : "├── ";
+                    var display = child.Shape switch
+                    {
+                        "circle" => "◎ " + child.Label,
+                        "hex" => "⬡ " + child.Label,
+                        "square" => "[" + child.Label + "]",
+                        "round" => "(" + child.Label + ")",
+                        _ => child.Label
+                    };
+                    rows.Add(TerminalText.Clip(prefix + branch + display, width));
+                    if (child.Children.Count > 0)
+                        EmitChildren(child.Children, prefix + (isLast ? "    " : "│   "));
+                }
+            }
+
+            EmitChildren(root.Children, "    ");
+        }
+
+        output = rows.Select(l => TerminalText.Clip(l, width)).ToArray();
+        return true;
+    }
+
+    private static (string Label, string Shape) ParseMindmapToken(string raw)
+    {
+        var s = raw.Trim();
+        (string Open, string Close, string Shape)[] pairs =
+        [
+            ("((", "))", "circle"),
+            ("))", "((", "circle"),
+            ("{{", "}}", "hex"),
+            ("([", "])", "round"),
+            ("(", ")", "round"),
+            ("[", "]", "square"),
+            (")", "(", "round")
+        ];
+        foreach (var (open, close, shape) in pairs)
+        {
+            var idx = s.IndexOf(open, StringComparison.Ordinal);
+            if (idx >= 0 && s.EndsWith(close, StringComparison.Ordinal) && s.Length > idx + open.Length + close.Length)
+            {
+                var prefix = s[..idx];
+                if (prefix.Length == 0 || prefix.All(ch => char.IsLetterOrDigit(ch) || ch is '_' or '-'))
+                {
+                    var inner = CleanLabel(s[(idx + open.Length)..^close.Length]).Trim('"');
+                    if (inner.Length > 0) return (inner, shape);
+                }
+            }
+        }
+        return (CleanLabel(s).Trim('"'), "plain");
+    }
+
+    // ───────────────────────── Timeline ─────────────────────────
+
+    private sealed class TimelineSection(string name)
+    {
+        public string Name { get; } = name;
+        public List<(string Period, List<string> Events)> Entries { get; } = [];
+    }
+
+    private static bool TryRenderTimeline(List<string> lines, int width, out string[] output, out string reason)
+    {
+        output = [];
+        reason = "";
+        string? title = null;
+        var sections = new List<TimelineSection>();
+        var current = new TimelineSection("");
+        sections.Add(current);
+
+        for (var i = 1; i < lines.Count; i++)
+        {
+            var line = lines[i];
+            var first = FirstWord(line).ToLowerInvariant();
+            if (first == "title")
+            {
+                title = line.Length > 5 ? CleanLabel(line[5..]).Trim('"') : title;
+                continue;
+            }
+            if (first == "section")
+            {
+                var secName = line.Length > 7 ? CleanLabel(line[7..]).Trim('"') : "";
+                current = new TimelineSection(secName);
+                sections.Add(current);
+                continue;
+            }
+            if (line.StartsWith(':'))
+            {
+                if (current.Entries.Count > 0)
+                {
+                    var extras = line[1..].Split(':', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                    foreach (var ev in extras)
+                    {
+                        var clean = CleanLabel(ev);
+                        if (clean.Length > 0) current.Entries[^1].Events.Add(clean);
+                    }
+                }
+                continue;
+            }
+
+            var parts = line.Split(':');
+            var period = CleanLabel(parts[0]);
+            if (period.Length == 0) continue;
+            var events = new List<string>();
+            for (var p = 1; p < parts.Length; p++)
+            {
+                var ev = CleanLabel(parts[p]);
+                if (ev.Length > 0) events.Add(ev);
+            }
+            current.Entries.Add((period, events));
+        }
+
+        var activeSections = sections.Where(s => s.Entries.Count > 0).ToList();
+        if (activeSections.Count == 0)
+        {
+            reason = "未识别到时间线事件";
+            return false;
+        }
+
+        var allPeriods = activeSections.SelectMany(s => s.Entries).Select(e => e.Period).ToList();
+        var periodW = Math.Clamp(allPeriods.Max(p => TerminalText.Width(p)), 4, Math.Max(4, Math.Min(18, width / 4)));
+        var railPad = new string(' ', periodW);
+        var eventBudget = Math.Max(8, width - periodW - 11);
+
+        var rows = new List<string>();
+        if (!string.IsNullOrWhiteSpace(title))
+        {
+            var tInner = Math.Clamp(TerminalText.Width(title) + 2, 6, Math.Max(6, width - 4));
+            var tClip = TerminalText.Clip(title, tInner - 2);
+            var tPad = Math.Max(0, (tInner - TerminalText.Width(tClip)) / 2);
+            rows.Add("  ╭" + new string('─', tInner) + "╮");
+            rows.Add("  │" + PadRight(new string(' ', tPad) + tClip, tInner) + "│");
+            rows.Add("  ╰" + new string('─', tInner) + "╯");
+        }
+
+        for (var sIdx = 0; sIdx < activeSections.Count; sIdx++)
+        {
+            var sec = activeSections[sIdx];
+            if (sec.Name.Length > 0)
+            {
+                var headerLabel = " " + TerminalText.Clip(sec.Name, Math.Max(4, width - 12)) + " ";
+                var tailLen = Math.Max(3, Math.Min(width - 8 - TerminalText.Width(headerLabel), 24));
+                rows.Add("  ═══" + headerLabel + new string('═', tailLen));
+            }
+
+            for (var eIdx = 0; eIdx < sec.Entries.Count; eIdx++)
+            {
+                var (period, events) = sec.Entries[eIdx];
+                var hasNext = eIdx < sec.Entries.Count - 1 || sIdx < activeSections.Count - 1;
+                var periodCell = PadRight(TerminalText.Clip(period, periodW), periodW);
+
+                if (events.Count == 0)
+                {
+                    rows.Add($"  {periodCell} ──●");
+                }
+                else
+                {
+                    rows.Add($"  {periodCell} ──●── {TerminalText.Clip(events[0], eventBudget)}");
+                    var railChar = hasNext ? '│' : ' ';
+                    for (var k = 1; k < events.Count; k++)
+                    {
+                        var branch = k == events.Count - 1 ? "└─ " : "├─ ";
+                        rows.Add($"  {railPad}   {railChar}  {branch}{TerminalText.Clip(events[k], Math.Max(4, eventBudget - 3))}");
+                    }
+                }
+                if (hasNext)
+                    rows.Add($"  {railPad}   │");
+            }
+        }
+
         output = rows.Select(l => TerminalText.Clip(l, width)).ToArray();
         return true;
     }

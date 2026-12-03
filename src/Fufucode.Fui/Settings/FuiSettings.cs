@@ -114,6 +114,15 @@ internal sealed record FuiSettings
     public bool RightPanelTimeline { get; init; } = true;
     public bool AutoTitle { get; init; } = true;
     public string TitleModel { get; init; } = "";
+    public string MathSyntax { get; init; } = "latex";
+    public string InlineMathMode { get; init; } = "auto";
+    public string MathColorMode { get; init; } = "explicit";
+    public double MathScale { get; init; } = 1.0;
+    public double MathBrightness { get; init; } = 1.15;
+    public string TikzRenderer { get; init; } = "builtin";
+    public bool MarkdownTypographer { get; init; }
+    public bool MarkdownNumberedHeadings { get; init; }
+    public bool MarkdownCodeLineNumbers { get; init; } = true;
     public IReadOnlyDictionary<string, string> Keybindings { get; init; } = FuiKeyBindingCatalog.DefaultBindings;
 
     internal static FuiSettings Default { get; } = new();
@@ -346,6 +355,14 @@ internal sealed class FuiSettingsStore
 
         var planDockMode = ReadString(root, "planDockMode", "compact");
         RequireOneOf(planDockMode, "planDockMode", FuiSettingCatalog.PlanDockValues);
+        var mathSyntax = ReadString(root, "mathSyntax", "latex");
+        RequireOneOf(mathSyntax, "mathSyntax", FuiSettingCatalog.MathSyntaxValues);
+        var inlineMathMode = ReadString(root, "inlineMathMode", "auto");
+        RequireOneOf(inlineMathMode, "inlineMathMode", FuiSettingCatalog.InlineMathModeValues);
+        var mathColorMode = ReadString(root, "mathColorMode", "explicit");
+        RequireOneOf(mathColorMode, "mathColorMode", FuiSettingCatalog.MathColorModeValues);
+        var tikzRenderer = ReadString(root, "tikzRenderer", "builtin");
+        RequireOneOf(tikzRenderer, "tikzRenderer", FuiSettingCatalog.TikzRendererValues);
 
         return Normalize(new FuiSettings
         {
@@ -379,6 +396,15 @@ internal sealed class FuiSettingsStore
             RightPanelTimeline = ReadBool(root, "rightPanelTimeline", true),
             AutoTitle = ReadBool(root, "autoTitle", true),
             TitleModel = ReadString(root, "titleModel", ""),
+            MathSyntax = mathSyntax,
+            InlineMathMode = inlineMathMode,
+            MathColorMode = mathColorMode,
+            MathScale = ReadDouble(root, "mathScale", 1.0),
+            MathBrightness = ReadDouble(root, "mathBrightness", 1.15),
+            TikzRenderer = tikzRenderer,
+            MarkdownTypographer = ReadBool(root, "markdownTypographer", false),
+            MarkdownNumberedHeadings = ReadBool(root, "markdownNumberedHeadings", false),
+            MarkdownCodeLineNumbers = ReadBool(root, "markdownCodeLineNumbers", true),
             Keybindings = normalizedKeys
         });
     }
@@ -403,6 +429,14 @@ internal sealed class FuiSettingsStore
             throw new ArgumentException($"无效待办底栏模式：{settings.PlanDockMode}。");
         if (!FuiEnterProfiles.Ids.Contains(settings.EnterScheme, StringComparer.Ordinal))
             throw new ArgumentException($"无效 Enter 方案：{settings.EnterScheme}。");
+        if (!FuiSettingCatalog.MathSyntaxValues.Contains(settings.MathSyntax, StringComparer.Ordinal))
+            throw new ArgumentException($"无效公式语法：{settings.MathSyntax}。");
+        if (!FuiSettingCatalog.InlineMathModeValues.Contains(settings.InlineMathMode, StringComparer.Ordinal))
+            throw new ArgumentException($"无效行内公式渲染模式：{settings.InlineMathMode}。");
+        if (!FuiSettingCatalog.MathColorModeValues.Contains(settings.MathColorMode, StringComparer.Ordinal))
+            throw new ArgumentException($"无效公式配色模式：{settings.MathColorMode}。");
+        if (!FuiSettingCatalog.TikzRendererValues.Contains(settings.TikzRenderer, StringComparer.Ordinal))
+            throw new ArgumentException($"无效 TikZ 渲染器：{settings.TikzRenderer}。");
 
         var segments = new List<string>();
         foreach (var id in settings.StatusSegments)
@@ -427,6 +461,8 @@ internal sealed class FuiSettingsStore
             RightPanelRatio = Math.Clamp(double.IsFinite(settings.RightPanelRatio) ? settings.RightPanelRatio : FuiSidePanelCatalog.DefaultRightRatio,
                 FuiSidePanelCatalog.MinRatio, FuiSidePanelCatalog.MaxRatio),
             TitleModel = (settings.TitleModel ?? "").Trim(),
+            MathScale = Math.Round(Math.Clamp(double.IsFinite(settings.MathScale) ? settings.MathScale : 1.0, 0.7, 2.0), 2),
+            MathBrightness = Math.Round(Math.Clamp(double.IsFinite(settings.MathBrightness) ? settings.MathBrightness : 1.15, 0.8, 1.6), 2),
             Keybindings = keys
         };
     }
@@ -471,6 +507,15 @@ internal sealed class FuiSettingsStore
             writer.WriteBoolean("autoTitle", settings.AutoTitle);
             if (!string.IsNullOrWhiteSpace(settings.TitleModel))
                 writer.WriteString("titleModel", settings.TitleModel);
+            writer.WriteString("mathSyntax", settings.MathSyntax);
+            writer.WriteString("inlineMathMode", settings.InlineMathMode);
+            writer.WriteString("mathColorMode", settings.MathColorMode);
+            writer.WriteNumber("mathScale", Math.Round(settings.MathScale, 2));
+            writer.WriteNumber("mathBrightness", Math.Round(settings.MathBrightness, 2));
+            writer.WriteString("tikzRenderer", settings.TikzRenderer);
+            writer.WriteBoolean("markdownTypographer", settings.MarkdownTypographer);
+            writer.WriteBoolean("markdownNumberedHeadings", settings.MarkdownNumberedHeadings);
+            writer.WriteBoolean("markdownCodeLineNumbers", settings.MarkdownCodeLineNumbers);
             writer.WriteStartObject("keybindings");
             foreach (var action in FuiKeyBindingCatalog.All)
             {

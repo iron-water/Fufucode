@@ -9,7 +9,7 @@ internal sealed partial class TuiController
     private void OpenPicker(string id, string title, IReadOnlyList<FuiChoice> choices, string query = "",
         FuiPickerOptions? options = null, string? selectedValue = null)
     {
-        if (id is "attach" or "preview" or "diff") { query = _browseFilter; _browseFilter = ""; }
+        if (id is "attach" or "preview") { query = _browseFilter; _browseFilter = ""; }
         CloseCompletion();
         _pickerAction = id;
         _moveBaseChoices = id == "move" ? choices : null;
@@ -70,9 +70,9 @@ internal sealed partial class TuiController
                 CycleCapabilityFilter(!key.Modifiers.HasFlag(ConsoleModifiers.Shift));
                 return true;
             }
-            if (_pickerAction == "outline" && key.Key == ConsoleKey.F5)
+            if (_pickerAction == "transcript" && key.Key == ConsoleKey.F5)
             {
-                RefreshOutline(force: true);
+                RefreshTranscript(force: true);
                 return true;
             }
             if (_pickerAction == "move" && key.Key == ConsoleKey.Tab && key.Modifiers == 0)
@@ -145,7 +145,7 @@ internal sealed partial class TuiController
         if (FuiKeyBindingCatalog.Matches(_settings, key, FuiKeyBindingCatalog.SearchTranscript))
         {
             if (_job is not null) return true;
-            Run(FuiCommands.Get("find")!, "");
+            Run(FuiCommands.Get("transcript")!, "");
             return true;
         }
         if (FuiKeyBindingCatalog.Matches(_settings, key, FuiKeyBindingCatalog.ToggleTools))
@@ -211,7 +211,7 @@ internal sealed partial class TuiController
         if (!ctrl && key.Modifiers.HasFlag(ConsoleModifiers.Alt) && key.Key == ConsoleKey.V)
         {
             if (_job is not null) return true;
-            Run(FuiCommands.Get("paste-image")!, "");
+            Run(FuiCommands.Get("paste")!, "");
             return true;
         }
         if (!ctrl && !key.Modifiers.HasFlag(ConsoleModifiers.Shift) &&
@@ -274,14 +274,6 @@ internal sealed partial class TuiController
                     _composer.Replace("/queue " + _composer.Text); // Offer follow-up editing; choosing the palette item never sends a draft.
                 else Run(c, "");
                 return;
-            case "find":
-                if (int.TryParse(choice.Value, out var index) && (uint)index < (uint)_lines.Count)
-                {
-                    _scrollTarget = index;
-                    if (_lines[index].Kind == "thinking" && !_showThinking) SetSetting("show-thinking", "true", announce: false);
-                    if (_lines[index].Kind == "tool") SetSetting("expand-tools", "detailed", announce: false);
-                }
-                return;
             case "settings": SettingSelected(choice.Value, query); return;
             case "config": ApplyConfigChoice(choice.Value); return;
             case "status-segments":
@@ -290,6 +282,9 @@ internal sealed partial class TuiController
                 return;
             case "theme":
                 SetSetting("theme", choice.Value, announce: true);
+                return;
+            case "math-syntax":
+                SetSetting("math-syntax", choice.Value, announce: true);
                 return;
             case "terminal":
                 Info(choice.Label + (choice.Detail is null ? "" : "\n" + choice.Detail));
@@ -320,7 +315,6 @@ internal sealed partial class TuiController
                 return;
             case "skills": _composer.Replace("/" + choice.Value.TrimStart('/') + " " + _composer.Text); return;
             case "capabilities":
-            case "extensions":
             case "mcp":
                 Info(choice.Detail ?? choice.Label);
                 return;
@@ -328,26 +322,19 @@ internal sealed partial class TuiController
             case "plugin-detail": AcceptPluginDetailChoice(choice); return;
             case "plugin-setting-choice": AcceptPluginSettingChoice(choice); return;
             case "plugin-panel": AcceptPluginPanelChoice(choice); return;
-            case "agents": ShowAgentDetail(choice); return;
             case "jobs": ShowJobDetail(choice); return;
             case "connect": ConnectChoice(choice); return;
             case "model": BeginModelEffort(choice); return;
             case "model-effort": ApplyModelEffort(choice); return;
             case "context": ContextChoice(choice); return;
-            case "plan" or "todo": JumpToPlan(choice); return;
-            case "links":
-                if (!TuiHyperlinkPolicy.IsSafeUrl(choice.Value)) { Error("该链接目标不是可复制的 HTTP(S) URL。"); return; }
-                OpenPicker("links-copy", "链接目标", [new(choice.Value, "复制 URL", choice.Value)],
-                    options: new FuiPickerOptions(Detail: item => item.Detail ?? item.Value, PreserveOrder: true));
-                return;
-            case "links-copy":
-                var copied = _clipboard.CopyText(choice.Value);
-                if (copied.Success) Info("已复制链接\n" + choice.Value);
-                else Error("复制链接失败：" + (copied.Error ?? "未知原因"));
-                return;
-            case "outline":
+            case "plan": JumpToPlan(choice); return;
             case "transcript": LocateTranscriptChoice(choice); return;
             case "copy": CopyChoice(choice); return;
+            case "detach": RunDetach(choice.Value); return;
+            case "preview": RunPreview(choice.Value); return;
+            case "tree":
+                RunTreeSwitch(choice.Value);
+                return;
             case "resume-all":
                 if (FuiCommands.Get("resume") is { } resumeCmd)
                 {

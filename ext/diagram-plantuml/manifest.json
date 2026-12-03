@@ -1,0 +1,14 @@
+{
+  "id": "diagram.plantuml",
+  "name": "PlantUML 图表渲染",
+  "version": "1.0.0",
+  "entryAssembly": "Fufucode.Plugins.DiagramPlantUml.dll",
+  "packageType": "Fufucode.Plugins.DiagramPlantUml.PlantUmlDiagramPluginPackage",
+  "category": "ToolExtension",
+  "capabilities": ["DiagramRenderer"],
+  "diagram": {
+    "rendererType": "Fufucode.Plugins.DiagramPlantUml.PlantUmlDiagramPlugin",
+    "languages": ["plantuml", "puml", "uml"],
+    "extensions": [".puml", ".plantuml", ".pu"]
+  }
+}

@@ -22,8 +22,11 @@ internal static class ControllerTests
             ui.Key(new('\0', key, shift, alt, ctrl), 10, 30);
         void Emit(TuiEvent ev) => s.Channel.Writer.TryWrite(ev);
 
-        Type("/session"); Key(ConsoleKey.Enter, ctrl: true);
-        Expect(s.Sent.Count == 0 && ui.View().Lines.Last().Text.Contains(s.Id), "session command remains local");
+        Type("/context"); Key(ConsoleKey.Enter, ctrl: true);
+        Expect(s.Sent.Count == 0 && ui.View().Overlay is { Kind: FuiOverlayKind.Context } &&
+            ui.View().Overlay!.Items.Any(c => c.Label.Contains(s.Id, StringComparison.Ordinal)),
+            "context command remains local");
+        Key(ConsoleKey.Escape);
         Type("first\nsecond");
         Expect(s.Sent.Count == 0 && ui.View().Draft == "first\nsecond", "literal paste did not submit");
         Key(ConsoleKey.Enter, ctrl: true); ui.Update();

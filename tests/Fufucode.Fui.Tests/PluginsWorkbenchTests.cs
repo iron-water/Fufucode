@@ -116,12 +116,13 @@ internal static class PluginsWorkbenchTests
                 Check(items.All(c => c.Value != "preview.enhanced"),
                     "unoffered LocalBuildOnly plugin preview.enhanced leaked into /plugins");
 
-                // /extensions read-only catalog must also honestly mark skin.aero as 仅桌面端
+                // /plugins also honestly marks host-view-only skin.aero as 仅桌面端
                 Press(ui, ConsoleKey.Escape);
-                await CommandAsync(ui, "/extensions", v => v.Overlay is { Kind: FuiOverlayKind.Extensions }, ct);
-                var extSkin = ui.View().Overlay!.Items.Single(c => c.Value == "extension:plugin:skin.aero");
-                Check(extSkin.Label.Contains("仅桌面端", StringComparison.Ordinal),
-                    "/extensions pretended host-view-only plugin is loaded in FUI");
+                await CommandAsync(ui, "/plugins", v => v.Overlay is { Kind: FuiOverlayKind.Plugins }, ct);
+                var extSkin = ui.View().Overlay!.Items.Single(c => c.Value == "skin.aero");
+                Check(extSkin.Label.Contains("仅桌面端", StringComparison.Ordinal) ||
+                      (extSkin.Detail?.Contains("仅桌面端", StringComparison.Ordinal) ?? false),
+                    "/plugins did not honestly mark host-view-only plugin in FUI");
 
                 // Layout arrangement check (wide split view + narrow view)
                 Press(ui, ConsoleKey.Escape);

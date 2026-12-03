@@ -8,25 +8,25 @@ fui --continue            # 当前项目，最近一次 FUMO 会话
 fui --project C:\work\demo --session <ID>
 ```
 
-Enter 有两套可在 `/settings` 选择的方案。默认“Enter 发送”：空闲时 Enter 发送、Shift+Enter 换行；运行中 Enter 直接插话、Ctrl+Enter 排队、Shift+Enter 换行。另一套“Enter 换行”：空闲时 Ctrl+Enter 发送；运行中 Shift+Enter 插话、Ctrl+Enter 排队。`Alt+Enter` 与 `Ctrl+J` 始终换行。`Shift+Tab` 在“请求编辑 → 自动批准 → 完全访问”三档权限间循环。终端支持 xterm modifyOtherKeys、kitty CSI-u、SS3 和带事件类型的 CSI 方向键时会启用增强键上报；完全不报告 Shift 的旧终端无法区分 Shift+Enter 与 Enter。`PgUp` / `PgDn` 翻看记录，`Esc` 先清选择或关闭候选，再停止当前回合，`Ctrl+D` 退出。`Alt+V` 粘贴剪贴板图片。`Ctrl+Z` 撤销，`Ctrl+Shift+Z` 或 `Alt+Z` 重做，`Ctrl+Y` 粘贴最近删除的文本，`Alt+Y` 轮换删除历史。工具确认使用 `F2` 允许、`F3` 或 `Esc` 拒绝。按 `F1` 看完整按键与本地命令；安全动作可在 `/keys` 中重绑。长审批参数可在对话区翻阅。
+Enter 有两套可在 `/settings` 选择的方案。默认“Enter 换行”：空闲时 Enter 换行、`Ctrl+Enter` 发送；运行中 `Ctrl+Enter` 插话、`Shift+Enter` 排队、Enter 换行。另一套“Enter 发送”：空闲时 Enter 发送、`Shift+Enter` 换行；运行中 Enter 直接插话、`Ctrl+Enter` 排队、`Shift+Enter` 换行。`Alt+Enter` 与 `Ctrl+J` 始终换行。`Shift+Tab` 在“请求编辑 → 自动批准 → 完全访问”三档权限间循环。终端支持 xterm modifyOtherKeys、kitty CSI-u、SS3 和带事件类型的 CSI 方向键时会启用增强键上报；完全不报告 Shift 的旧终端无法区分 Shift+Enter 与 Enter。`PgUp` / `PgDn` 翻看记录，`Esc` 先清选择或关闭候选，再停止当前回合，`Ctrl+D` 退出。`Alt+V` 粘贴剪贴板图片。`Ctrl+Z` 撤销，`Ctrl+Shift+Z` 或 `Alt+Z` 重做，`Ctrl+Y` 粘贴最近删除的文本，`Alt+Y` 轮换删除历史。工具确认使用 `F2` 允许、`F3` 或 `Esc` 拒绝。按 `F1` 或空草稿按 `?` 打开三栏交互帮助弹窗；安全动作可在 `/settings keys`（或 `/settings` 按键分组）中重绑。长审批参数可在对话区翻阅。
 
 输入区支持 `Ctrl+A` 全选，`Shift+方向/Home/End/PgUp/PgDn` 按字素扩选；选中区域使用终端反色。输入或粘贴会替换选区，`Ctrl+C` / `Ctrl+X` / `Ctrl+V` 与 `Shift+Insert` 分别复制、剪切、粘贴。`Esc` 先清选择。鼠标滚轮每次滚动一行，`PgUp` / `PgDn` 按页翻看；鼠标点击草稿可定位字符；点击已选中的选择器行执行该项，点击其他行只移动选择；点击工具卡片切换折叠/紧凑/详细；点击已绘制的模型、effort、执行模式、队列、子代理、用量或上下文状态分段会打开对应入口。`Ctrl+Space` 只用当前 transcript、输入历史和项目相对路径生成词候选，不读取文件正文、不调用模型；输入 `:smile:` 等已知短码会显示 Emoji 候选，可在设置关闭并保留原始冒号文本。
 
-Vim 模式可通过 `/vim` 或 `/settings` 的 `vim-mode` 持久开关启用，提示符显示 `INSERT` / `NORMAL`。实现的是明确子集：Insert 模式保持普通编辑；Normal 模式支持 `h/j/k/l`、`0/$`、`w/b`、`x`、`dd`、`yy/p`、`u`、`i/a/o`、`Esc`。Normal 中未列出的普通键会被吞掉，不会误提交；`Ctrl+C` 仍用于停止/清空/退出。
+Vim 模式可通过 `/settings vim` 或 `/settings` 的 `vim-mode` 持久开关启用，提示符显示 `INSERT` / `NORMAL`。实现的是明确子集：Insert 模式保持普通编辑；Normal 模式支持 `h/j/k/l`、`0/$`、`w/b`、`x`、`dd`、`yy/p`、`u`、`i/a/o`、`Esc`。Normal 中未列出的普通键会被吞掉，不会误提交；`Ctrl+C` 仍用于停止/清空/退出。
 
 ## 在工作台里操作
 
-`Ctrl+P` 打开可搜索的命令面板（可在 `/keys` 改键）；方向键选项、`Enter` 确认、`Esc` 返回草稿。输入 `/` 可看到命令，`Tab` 补全。`//` 发送字面斜杠；`/skill:name` 仍由 FUMO 处理。宽度至少 80 列时，选择器显示左右双栏：左侧搜索和选择，右侧查看当前项的详情；窄窗口自动回到单栏。
+`Ctrl+P` 打开可搜索的命令面板（可在 `/settings keys` 改键）；方向键选项、`Enter` 确认、`Esc` 返回草稿。输入 `/` 可看到命令，`Tab` 补全。`//` 发送字面斜杠；`/skill:name` 仍由 FUMO 处理。宽度至少 80 列时，选择器显示左右双栏：左侧搜索和选择，右侧查看当前项的详情；窄窗口自动回到单栏。
 
 | 要做什么 | 操作 |
 |---|---|
 | 连接模型提供商 | `/connect` 选择 Magpie、OpenAI Chat Completions、OpenAI Responses、Anthropic Messages 或自定义端点。Magpie 是普通网关入口，直接读取实时 `/v1/models`；Magpie 侧另有 `agent-fui` 插件，可让 Magpie 的 Agent 模型选择写入 FUI 设置。手填端点可粘贴 `/v1` 或完整 `/chat/completions`、`/responses`、`/messages` 地址，有歧义时选择协议；模型目录不可用时仍可手填模型 ID。API Key 可直接存入 Windows Credential Manager，或输入 `env:NAME` 只引用环境变量。 |
-| 管理会话 | `/new` 新建；`/resume` 搜索同项目 FUMO 会话；`/tree` 按父子分支树展开、折叠与搜索后恢复；`/rename 名称` 改名；`/fork` 从选中的用户消息分叉；`/export [路径]` 导出 Markdown，不覆盖已有文件。切换后可找回本次打开期间原会话的未发草稿与附件。 |
-| 切模型、effort、查看用量 | `/model` 从实际端点目录搜索选择；右侧详情列出该模型可用的 effort，选择模型后立即进入 effort 选择，再一次性应用模型与等级。`/thinking` 也可单独修改当前模型等级；`/usage` 显示历史中报告的数量，未知不按字数估算。`/skills` 填入技能调用；`/capabilities` 用 `Tab` 按来源、`Shift+Tab` 按类型筛选当前 Plan 模式真实可调用的能力；`/extensions` 查看已加载插件、加载失败和工具来源，`/mcp` 只读列出 FUMO 已加载的 MCP 服务器。后两者不提供安装/卸载按钮，MCP 视图不扫描配置、不启动服务器也不联网。 |
-| 在运行中补充输入 | 默认方案下直接 Enter 插话、Ctrl+Enter 排队；“Enter 换行”方案下 Shift+Enter 插话、Ctrl+Enter 排队。也可显式使用 `/steer 文本`、`/queue 文本`；草稿在服务端 ack 前保留，失败时显示真实错误。 |
-| 查看子代理活动 | 状态栏显示运行中的子代理数量；`/agents` 按代理分组列出 FUMO 实际上报的作业和事件，`/jobs` 用同一运行快照提供独立的运行/完成/失败、工具计数、最近活动和耗时视图。FUMO 没有父作业 ID 或取消/恢复事实源时明确标为不可用，不绘制假控制。插件未启用或没有事件时显示空态，不伪造实时转录。 |
-| 浏览项目和带入上下文 | `/preview` 在本机直接预览 UTF-8 文本或图片（支持 SIXEL 直接渲染）；`/diff` 查看 Git 文本差异。`/attach [相对路径]` 或在草稿内输入 `@路径前缀` 再按 `Tab`，选择 UTF-8 文本或图片附到下一条消息（允许纯图发送）；`/paste-image`（`/paste` 为别名）或 `Alt+V` 直接粘贴 Windows 剪贴板图片；`/detach` 移除。`/context` 是完整只读查看器：模型、会话、项目、可证明的上下文窗口、已报告 token、消息/思考/工具/错误计数、队列、计划和待发送附件（名称、类型、字节/字符、图片）；可搜索并跳转工具、图片或附件相关消息，未知值保持未知，绝不按字符估算 token。每回合最多 4 个附件、合计 10 MiB，单个文本文件最多 64 KiB；发送前复核内容、安全规则和当前模型的图片输入能力，文件已改或模型不支持图片时会拒绝发送并保留草稿。 |
-| 阅读和找回输入 | `/outline` 按用户、助手标题或摘要、工具、错误和审批生成大纲，搜索后跳到原文；`/transcript` 用 `Tab` 切换全部/用户/助手/工具/错误/审批，宽屏双栏、窄屏单栏，`Enter` 定位；`/copy` 选择最近或任意助手回复、任意用户消息、当前或指定代码块、工具结果、URL 和会话 ID，并通过统一 `IFuiClipboard.CopyText` 写入 Windows 文本剪贴板。`/links` 搜索回复中的链接目标并明确复制。`/info` 显示可证明的会话与用量事实，`/retry` 通过 FUMO 发送上一条用户文本并创建真实新回合。`Ctrl+F`（可改键）或 `/find` 快速搜索；`Ctrl+R` 或 `/history` 找回输入但不会自动发送。工具默认折叠；`Alt+H` 紧凑展开、`Ctrl+O` 详细展开，`/tools` 循环三态。`Ctrl+T` 或 `/thoughts` 切换思考。`Ctrl+U` / `Ctrl+K` / `Ctrl+W` 删除至行首/尾/前一词并写入 kill ring。 |
+| 管理会话与内核 | `/new`（别名 `/clear`）新建；`/resume [ID\|all\|tree]` 搜索同项目或全部 FUMO 会话，传 `tree` 按父子分支树展开/折叠切换；`/rename [名称]` 改名（无参进入行内编辑）；`/fork [节点]` 从选中的用户消息分叉；`/move [路径]`（别名 `/mv`）移动到项目或文件夹；`/compact [force]` 压缩上下文；`/kernel [reload\|rollback]` 热重载新代前缀缓存或种子层回退上一代；`/context export [路径]` 导出 Markdown。切换后可找回本次打开期间原会话的未发草稿与附件。 |
+| 切模型、effort、能力与插件 | `/model` 从实际端点目录搜索选择并联动选择 effort。`/thinking`（别名 `/effort`，`Alt+T`）打开 6 档滑条+芯片弹窗修改推理等级；`/capabilities [skills\|mcp\|关键词]` 查看统一只读能力目录（`Tab` 按来源、`Shift+Tab` 按类型过滤，`skills` 视图插入 `/skill:<名称>`，`mcp` 只读列出已加载 MCP 服务器）；`/plugins`（别名 `/ext`、`/plugin`）管理与桌面端共享 `ext/` 的插件生命周期、声明式设置与数据面板。 |
+| 在运行中补充输入 | 默认方案下 `Ctrl+Enter` 插话、`Shift+Enter` 排队；“Enter 发送”方案下直接 Enter 插话、`Ctrl+Enter` 排队。也可显式使用 `/steer [文本]`（无参行内编辑）、`/queue [文本]`；`Alt+↑` 撤回排队消息；草稿在服务端 ack 前保留，失败时显示真实错误。 |
+| 查看子代理与后台作业 | 状态栏显示运行中的子代理数量；`/jobs` 在同一面板分「后台 Shell」、「子代理运行中」与「子代理已完成/取消/未知」展示 `FuiAgentActivitySnapshot` 作业事件与后台 `run_command` 命令，支持关键词检索与新事件实时刷新。FUMO 没有父作业 ID 或取消/恢复事实源时明确标为不可用，不绘制假控制。 |
+| 浏览项目、Diff 与附件 | `/diff [路径\|review]` 无参列出工作区 Git 变更列表，传 `review` 输出概览，传 `<路径>` 查看着色 unified diff。`/attach [路径\|preview [路径]\|detach [路径]]`（或 `@路径` + `Tab`）浏览并附加项目文本/图片、本机预览文本或图片（含 SIXEL/半块），≥2 附件时 `/attach detach` 打开批量复选框移除弹窗；`/paste` 或 `Alt+V` 直接粘贴 Windows 剪贴板图片。`/context` 统一展示模型、窗口、已报告 Token（`usage`）、统计（`stats`）、详情（`info`）、附件、队列、计划与工具索引，未知值保持未知，绝不按字符估算 token。每回合最多 4 个附件、合计 10 MiB，单个文本文件最多 64 KiB。 |
+| 阅读、复制与外观调节 | `/transcript [关键词]`（`Ctrl+F`）统一搜索与全量浏览：支持 `Tab`/`Shift+Tab` 按角色过滤、流式 350ms 自动刷新与 `F5` 手动刷新、`Enter` 定位正文。`/copy` 选择最近或任意助手/用户消息、代码块、工具结果、提取出的所有 HTTP(S) URL 与会话 ID 写入剪贴板；`/retry` 重发上一条用户消息；`/history [关键词]`（`Ctrl+R`）找回输入历史；`/tools [collapsed\|compact\|detailed]`（`Ctrl+O`/`Alt+H`）切换工具卡片；`/settings thoughts`（`Ctrl+T`）切换思考块；`/panel [l\|r] [toggle\|focus\|zoom\|timeline\|layout\|名称]` 开关左右侧栏与 GUI 调优台；`/math-syntax [latex\|typst]`（别名 `/math`）切换公式语法。`Ctrl+U` / `Ctrl+K` / `Ctrl+W` 删除并写入 kill ring。 |
 
 Magpie 默认网关是 `http://127.0.0.1:3425/v1`。Magpie Agents 页面选中 FUI 后，直接正常启动 `fui` 即可；本机回环网关使用 Magpie 的本地 key，不需要特殊环境变量或 shell wrapper。远端网关仍要求 Windows Credential Manager 或 `MAGPIE_API_KEY`。FUI 只调用标准 `/v1` 接口，不修改 Magpie 的第三方插件、路由或账户配置；Magpie 侧集成源码在 `integrations/magpie/agent-fui/`。
 
@@ -38,7 +38,7 @@ FUI 把终端 Markdown 作为只读呈现层：GFM 风格表格按显示宽度�
 
 终端渲染契约单独维护在 [`RENDERER.md`](RENDERER.md)，构建时作为嵌入资源写入 `fui.exe`，并在每一轮 FUMO System Prompt 中注入。模型会明确知道 FUI 支持的 GFM 表格、代码围栏、LaTeX、Mermaid 子集、本地图片路径、SIXEL 能力和禁止输出 ANSI/OSC 控制序列的边界；插件人格仍追加在同一 System Prompt 之后。
 
-`/links` 索引回复中的 Markdown 链接、标题链接、`www.` 与裸 HTTP(S) URL；选择后显示完整目标，再选择“复制 URL”写入 Windows 文本剪贴板，不自动打开外部站点。`/settings` 的 hyperlinks 策略为 `auto/on/off`；`auto` 只在终端能力已知时发射 OSC 8，`on` 强制尝试，`off` 或 `NO_COLOR` 只显示可读文字。链接和显示文本会过滤控制字符，非 HTTP(S) 目标不会获得 OSC 8。
+正文中的超链接支持点击直接复制 URL，也可通过 `/copy` 搜索回复中的所有 Markdown 链接、标题链接、`www.` 与裸 HTTP(S) URL 一步写入 Windows 文本剪贴板，不自动打开外部站点。`/settings` 的 hyperlinks 策略为 `auto/on/off`；`auto` 只在终端能力已知时发射 OSC 8，`on` 强制尝试，`off` 或 `NO_COLOR` 只显示可读文字。链接和显示文本会过滤控制字符，非 HTTP(S) 目标不会获得 OSC 8。
 
 Mermaid 围栏支持 `flowchart` / `graph` 的 `TD`、`TB`、`LR` 节点、`-->` 连线与条件标签，以及常用的 `sequenceDiagram`、`stateDiagram[-v2]`、`classDiagram`、`erDiagram`、`xychart[-beta]`。超出该子集时明确显示“此 Mermaid 子集不支持”并保留围栏源码；不会把未渲染的图伪装成图片。
 
@@ -46,9 +46,9 @@ Mermaid 围栏支持 `flowchart` / `graph` 的 `TD`、`TB`、`LR` 节点、`-->`
 
 FUI 使用独立设置文件 `<data root>/fui/settings.json`，不读写 GUI 与底层 CLI 的 `settings.json`。文件损坏时回退默认值，在对话区和 `/doctor` 显示真实原因；下一次成功修改会保留 `.before-repair-*.bak`。写入使用同目录临时文件后替换。
 
-`/settings` 提供分组、搜索、当前值与即时切换；`/theme`、`/terminal` 是快捷面板。可配置主题（auto/dark/light/mono）、Enter 方案、思考与工具三态、状态栏分段、紧凑卡片、滚轮、超链接、桌面通知、Emoji 短码与 Vim 模式，以及命令面板/搜索/详细工具/紧凑工具/思考按键。冲突、输入编辑键和审批键会被拒绝，坏按键配置不会阻止启动。
+`/settings`（别名 `/config`）统一提供交互式设置中心（`Ctrl+Alt+S`）、`/settings theme [值]` 快捷切主题、`/settings keys` 安全按键录制、`/settings title-model [值]`、`vim`/`thoughts`/`math-syntax` 开关，以及配置文件运维（`show`/`path`/`set`/`reload`/`export`/`reset`）。可配置主题（auto/dark/light/mono）、Enter 方案、排版与公式（`math-syntax` / `inline-math-mode` / `math-color-mode` / `math-scale` / `math-brightness` / `tikz-renderer` / Markdown 排版选项）、思考与工具三态、状态栏分段、紧凑卡片、滚轮、超链接、桌面通知、Emoji 短码与 Vim 模式，以及全部 16 项安全快捷键。冲突、输入编辑键和审批键会被拒绝，坏按键配置不会阻止启动。
 
-`/keys` 展示并修改当前安全按键。`/doctor` 输出终端家族、尺寸、UTF-8/code page、bracketed paste、mouse、Sixel、颜色、hyperlinks、notifications、multiplexer、data root、FUMO shell 与 FUI build/version；未探测项明确写未知。tmux、Zellij、screen、Windows Terminal、kitty 等能力按实际宿主降级说明，不把 BEL 或复用器吞掉的 OSC 当成成功 toast。
+`/settings keys` 展示并修改当前安全按键。`/doctor` 输出终端家族、尺寸、UTF-8/code page、bracketed paste、mouse、Sixel、颜色、hyperlinks、notifications、multiplexer、data root、FUMO shell 与 FUI build/version；未探测项明确写未知；`/doctor terminal` 打开可逐项浏览的终端详情面板。tmux、Zellij、screen、Windows Terminal、kitty 等能力按实际宿主降级说明，不把 BEL 或复用器吞掉的 OSC 当成成功 toast。
 
 回合完成或失败时，FUI 优先使用 Windows Terminal 的 OSC 777，或其他终端的 OSC 9（tmux 走 passthrough）；不支持文本通知时只发 BEL。可用 `FUI_NOTIFICATIONS=off`、`FUI_NO_NOTIFY=1` 或设置 `desktop-notifications=off` 关闭。通知失败不会改变回合结果。
 
@@ -56,7 +56,7 @@ FUI 使用独立设置文件 `<data root>/fui/settings.json`，不读写 GUI 与
 
 在支持 SIXEL 的终端（含 Windows Terminal 1.22+、xterm.js SIXEL 等）中，FUI 直接以透明背景、240 色中位切分 + Floyd-Steinberg 抖动的方式渲染位图与矢量图，无需离开终端：
 
-- **输入与历史**：`/attach`、`@`、`/paste-image`（`/paste` 为别名）、`Alt+V`、`/preview` 与 `/context` 会立即显示缩略图或大图；已发送的用户消息及 `--continue` / `/resume` 恢复的会话历史（含原生 `.assets`）都会直接渲染对应图片。模型原生支持 `PNG` / `JPEG` / `WebP` / `GIF` 时按原样发送，其余已解码格式会在发送前自动无损转码为 `PNG`。
+- **输入与历史**：`/attach`、`@`、`/paste`、`Alt+V`、`/attach preview` 与 `/context` 会立即显示缩略图或大图；已发送的用户消息及 `--continue` / `/resume` 恢复的会话历史（含原生 `.assets`）都会直接渲染对应图片。模型原生支持 `PNG` / `JPEG` / `WebP` / `GIF` 时按原样发送，其余已解码格式会在发送前自动无损转码为 `PNG`。
 - **AI 回复与工具输出**：自动识别并渲染 Markdown `![alt](路径)`、HTML `<img src="...">` 以及内联 `data:image/...`（Base64 与 URL 编码 SVG）；流式输出未闭合的 `data:image/...` 会折叠为 `[图片加载中：…]`，不刷屏泄露原始 Base64。仅读取项目内且安全中心放行的路径；绝不发起远程 HTTP 拉取（`http://`/`https://` 显示 `[外链图片：…]`），越界路径、`.git`、符号链接和代码块内的图片语法保持原文。
 - **支持格式**：
   - **内置光栅 / 矢量**：`PNG` / `APNG`、`JPEG`（含 EXIF 方向校正）、`WebP`、`GIF`、`BMP` / 无头 `DIB`、`ICO`、`CUR`、`WBMP`、`SVG` / `SVGZ`（加载前做 XML 安全审计：拒绝 `<!ENTITY`、`<script>`、`<foreignObject>`、`on*` 及外部 `href`/`src`/`url(...)`）。
@@ -85,7 +85,7 @@ x = \frac{-b \pm \sqrt{b^2-4ac}}{2a}
 
 带附件按 `Enter` 后先在本机复核文件。复核期间按 `Esc`、编辑草稿或遇到工具审批，都会取消这次发送。再次按 `Enter` 才会重新提交。
 
-`--app-data <目录>` 可隔离 FUI 设置和会话，也可设 `FUFUCODE_DATA_ROOT`。会话 ID 可在 `/session` 查看，或用同一项目、同一数据根的 `fufucode sessions list --json` 查询。管道、批处理和 JSON 输出仍使用底层 CLI `fufucode`。
+`--app-data <目录>` 可隔离 FUI 设置和会话，也可设 `FUFUCODE_DATA_ROOT`。会话 ID 可在 `/context info`（或顶栏 `#会话ID`）查看，或用同一项目、同一数据根的 `fufucode sessions list --json` 查询。管道、批处理和 JSON 输出仍使用底层 CLI `fufucode`。
 
 从仓库根开发运行：
 

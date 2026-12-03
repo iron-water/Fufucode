@@ -37,14 +37,22 @@ internal static class FormulaTests
             bad $\unknown{a}$ and open $x^
             """;
         TuiView View(string text) => new("", "fixture", "fixture", "就绪", [new("assistant", text)], "draft", 5, 0, null);
-        var plain = layout.Arrange(View(source), 100, 32);
-        Require(plain.Rows.Any(row => row.Text.Contains(@"\frac{")) && plain.Rows.All(row => row.Images is null), "literal source in a text terminal");
+        var plain = layout.Arrange(View(source) with { Theme = "mono" }, 100, 32);
+        Require(plain.Rows.Any(row => row.Text.Contains(@"\frac{")) && plain.Rows.All(row => row.Images is null), "literal source in a mono text terminal");
+        var nonSixel = layout.Arrange(View(source) with { Theme = "dark" }, 100, 48);
+        Require(nonSixel.Rows.Any(row => row.Images?.Count > 0) &&
+            nonSixel.Rows.Any(row => row.Text.Contains("text E=mc² end")),
+            "non-SIXEL terminal renders half-block display formulas and crisp Unicode inline math");
         var picture = layout.Arrange(View(source), 100, 32, support.Cell);
         var lines = picture.Rows;
-        Require(lines.Count(row => row.Images?.Count > 0) >= 5 &&
+        Require(lines.Count(row => row.Images?.Count > 0) >= 4 &&
             lines.All(row => !row.Text.Contains(@"\frac") && !row.Text.Contains("pmatrix") && !row.Text.Contains("mc^")),
-            "inline, display fraction and fenced matrix become raster images");
-        Require(lines.Any(row => row.Text.Contains("text ") && row.Text.Contains(" end") && row.Images?.Count == 1), "inline prose and image share a row");
+            "display fraction and fenced matrix become raster images while crisp inline avoids raw TeX");
+        Require(lines.Any(row => row.Text.Contains("text E=mc² end") && row.Images is null),
+            "auto inline mode uses crisp Unicode for simple single-line expressions");
+        var sixelInline = new TerminalLayout().Arrange(View(source) with { MathOptions = new FormulaRenderOptions(InlineMode: "sixel") }, 100, 32, support.Cell);
+        Require(sixelInline.Rows.Any(row => row.Text.Contains("text ") && row.Text.Contains(" end") && row.Images?.Count == 1),
+            "inline prose and SIXEL image share a row");
         Require(lines.Any(row => row.Text.Contains("$\\alpha$, cost $5 and $10")) &&
             lines.Any(row => row.Ink == Ink.Code && row.Text.Contains("$not_math$")) &&
             lines.Any(row => row.Text.Contains(@"\unknown{a}") && row.Text.Contains("$x^")),
