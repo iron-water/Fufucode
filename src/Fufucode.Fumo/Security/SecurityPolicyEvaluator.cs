@@ -45,6 +45,12 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
         var directory = Describe(call.Name).Effects.HasFlag(ToolEffect.Execute) ? EvaluateCommandDirectory(call.ArgumentsJson, s) : null;
         if (directory?.Action == SecurityAction.Deny) return directory;
         var decision = EvaluateTool(call, s);
+        if (Describe(call.Name).Effects.HasFlag(ToolEffect.Execute) && decision.Action != SecurityAction.Deny && s.WriteIsolation)
+        {
+            using var request = JsonDocument.Parse(call.ArgumentsJson);
+            if (request.RootElement.TryGetProperty("escalate", out var elevate) && elevate.ValueKind == JsonValueKind.True)
+                decision = new(SecurityAction.Ask, "sandbox", "请求在写入隔离之外执行此命令。");
+        }
         if (directory is null || decision.Action == SecurityAction.Deny) return decision;
         return decision.Action == SecurityAction.Ask ? decision with { DirectoryApproval = directory.DirectoryApproval } : directory;
     }

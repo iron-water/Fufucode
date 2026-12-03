@@ -15,6 +15,9 @@ public sealed record SecuritySettings
     public IReadOnlyDictionary<string, Backend.ModelGrant> ProjectModelGrants { get; init; } = new Dictionary<string, Backend.ModelGrant>();
     public Backend.ModelGrant GrantsFor(string workspace) => ProjectModelGrants.GetValueOrDefault(Path.TrimEndingDirectorySeparator(Path.GetFullPath(workspace)), ModelGrants);
     public bool Enabled { get; init; }
+    public bool WriteIsolation { get; init; }
+    public bool DisableIsolationInFullMode { get; init; }
+    public IReadOnlyList<string> WritableRoots { get; init; } = [];
     public bool BehaviorReviewEnabled { get; init; } = true;
     public bool InjectionProtectionEnabled { get; init; } = true;
     public bool SensitiveDataProtectionEnabled { get; init; } = true;
@@ -42,6 +45,8 @@ public sealed record SecuritySettings
 
     internal SecuritySettings Validate()
     {
+        if (WritableRoots is null || WritableRoots.Count > 32 || WritableRoots.Any(p => !Path.IsPathFullyQualified(p)))
+            throw new ArgumentException("可写目录必须为完整路径，最多 32 项。");
         if ((ModelGrants & ~Backend.ModelGrant.All) != 0 || ProjectModelGrants is null ||
             ProjectModelGrants.Any(p => !Path.IsPathFullyQualified(p.Key) || (p.Value & ~Backend.ModelGrant.All) != 0))
             throw new ArgumentException("模型授权表无效。");

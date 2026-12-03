@@ -7,7 +7,8 @@ using Microsoft.Win32.SafeHandles;
 namespace Fufucode.Core.Backend;
 
 /// <summary>CREATE_SUSPENDED → 加入关闭即杀的 Job → ResumeThread。子进程没有先启动后逃出 Job 的窗口。</summary>
-internal sealed class WindowsJobProcess : ICommandProcess
+internal interface IJobProcess : ICommandProcess;
+internal sealed class WindowsJobProcess : IJobProcess
 {
     private readonly Process _process;
     private readonly SafeFileHandle _job;
@@ -23,7 +24,7 @@ internal sealed class WindowsJobProcess : ICommandProcess
     private WindowsJobProcess(Process process, SafeFileHandle job, StreamReader output, StreamReader error)
     { _process = process; _job = job; StandardOutput = output; StandardError = error; }
 
-    public static ICommandProcess Start(ProcessStartInfo info)
+    public static ICommandProcess Start(ProcessStartInfo info, SafeAccessTokenHandle? restricted = null, string? desktop = null)
     {
         var sa = new SecurityAttributes { Size = Marshal.SizeOf<SecurityAttributes>(), Inherit = 1 };
         Check(CreatePipe(out var stdout, out var outputWrite, ref sa, 0));
@@ -40,7 +41,7 @@ internal sealed class WindowsJobProcess : ICommandProcess
                     job = CreateJobObjectW(0, null); Check(!job.IsInvalid);
                     var limits = new ExtendedLimits(); limits.Basic.Flags = 0x2000;
                     Check(SetInformationJobObject(job, 9, ref limits, (uint)Marshal.SizeOf<ExtendedLimits>()));
-                    var pi = CreateSuspended(info, input, outputWrite, errorWrite);
+                    var pi = CreateSuspended(info, input, outputWrite, errorWrite, restricted, desktop);
                     using var processHandle = new SafeFileHandle(pi.Process, true);
                     using var thread = new SafeFileHandle(pi.Thread, true);
                     Process? child = null;
@@ -59,30 +60,33 @@ internal sealed class WindowsJobProcess : ICommandProcess
         catch { stdout.Dispose(); stderr?.Dispose(); job?.Dispose(); throw; }
     }
     private static StreamReader Reader(SafeFileHandle h, Encoding? enc) => new(new FileStream(h, FileAccess.Read), enc ?? Encoding.UTF8);
-    private static ProcessInfo CreateSuspended(ProcessStartInfo info, SafeFileHandle input, SafeFileHandle output, SafeFileHandle error)
+    private static ProcessInfo CreateSuspended(ProcessStartInfo info, SafeFileHandle input, SafeFileHandle output, SafeFileHandle error, SafeAccessTokenHandle? restricted, string? desktop)
     {
         nuint size = 0; InitializeProcThreadAttributeList(0, 1, 0, ref size);
         var list = Marshal.AllocHGlobal(checked((int)size));
         var handles = Marshal.AllocHGlobal(IntPtr.Size * 3); bool initialized = false;
         var environment = string.Join('\0', info.Environment.OrderBy(k => k.Key, StringComparer.OrdinalIgnoreCase).Select(k => k.Key + "=" + k.Value)) + "\0\0";
         nint env = Marshal.StringToHGlobalUni(environment);
+        nint desktopName = desktop is null ? 0 : Marshal.StringToHGlobalUni(desktop);
         try
         {
             Check(InitializeProcThreadAttributeList(list, 1, 0, ref size)); initialized = true;
             nint[] inherited = [input.DangerousGetHandle(), output.DangerousGetHandle(), error.DangerousGetHandle()];
             Marshal.Copy(inherited, 0, handles, 3);
             Check(UpdateProcThreadAttribute(list, 0, 0x20002, handles, (nuint)(IntPtr.Size * 3), 0, 0));
-            var startup = new StartupEx { Info = new() { Size = Marshal.SizeOf<StartupEx>(), Flags = 0x100,
+            var startup = new StartupEx { Info = new() { Size = Marshal.SizeOf<StartupEx>(), Flags = 0x100, Desktop = desktopName,
                 Input = inherited[0], Output = inherited[1], Error = inherited[2] }, Attributes = list };
             string arguments = info.ArgumentList.Count == 0 ? info.Arguments : string.Join(' ', info.ArgumentList.Select(Quote));
             var command = new StringBuilder(Quote(info.FileName) + " " + arguments);
-            Check(CreateProcessW(info.FileName, command, 0, 0, true, 0x08080404, env, info.WorkingDirectory, ref startup, out var pi));
+            ProcessInfo pi;
+            Check(restricted is null ? CreateProcessW(info.FileName, command, 0, 0, true, 0x08080404, env, info.WorkingDirectory, ref startup, out pi) :
+                CreateProcessAsUserW(restricted, info.FileName, command, 0, 0, true, 0x08080404, env, info.WorkingDirectory, ref startup, out pi));
             return pi;
         }
         finally
         {
             if (initialized) DeleteProcThreadAttributeList(list);
-            Marshal.FreeHGlobal(list); Marshal.FreeHGlobal(handles); Marshal.FreeHGlobal(env);
+            Marshal.FreeHGlobal(list); Marshal.FreeHGlobal(handles); Marshal.FreeHGlobal(env); Marshal.FreeHGlobal(desktopName);
             GC.KeepAlive(input); GC.KeepAlive(output); GC.KeepAlive(error);
         }
     }
@@ -113,6 +117,7 @@ internal sealed class WindowsJobProcess : ICommandProcess
     [DllImport("kernel32", SetLastError = true)] private static extern bool TerminateProcess(SafeFileHandle process, uint exit);
     [DllImport("kernel32", SetLastError = true)] private static extern uint ResumeThread(SafeFileHandle thread);
     [DllImport("kernel32", SetLastError = true, CharSet = CharSet.Unicode)] private static extern bool CreateProcessW(string app, StringBuilder cmd, nint processAttr, nint threadAttr, bool inherit, uint flags, nint env, string cwd, ref StartupEx startup, out ProcessInfo info);
+    [DllImport("advapi32", SetLastError = true, CharSet = CharSet.Unicode)] private static extern bool CreateProcessAsUserW(SafeAccessTokenHandle token, string app, StringBuilder cmd, nint processAttr, nint threadAttr, bool inherit, uint flags, nint env, string cwd, ref StartupEx startup, out ProcessInfo info);
     [DllImport("kernel32", SetLastError = true)] private static extern bool InitializeProcThreadAttributeList(nint list, int count, uint flags, ref nuint size);
     [DllImport("kernel32", SetLastError = true)] private static extern bool UpdateProcThreadAttribute(nint list, uint flags, nuint key, nint value, nuint length, nint old, nint returned);
     [DllImport("kernel32")] private static extern void DeleteProcThreadAttributeList(nint list);

@@ -57,7 +57,16 @@ public static class NativeSessionFactory
         var scripts = new ScriptCatalog(workspaceRoot, settings.DataRoot, authority, log, () => host.Permissions);
         PureCSharpAgentEngine? activeEngine = null;
         var configure = authority.Configure(() => activeEngine ?? throw new InvalidOperationException("会话尚未启动。"));
-        var builtin = new ProductionToolDispatcher(workspaceRoot) { SecurityEvaluator = evaluator, CommandServices = host.ApplicationServices };
+        var builtin = new ProductionToolDispatcher(workspaceRoot) { SecurityEvaluator = evaluator, CommandServices = host.ApplicationServices,
+            WriteIsolation = call =>
+            {
+                var policy = evaluator.Store.Current;
+                if (!policy.WriteIsolation || policy.DisableIsolationInFullMode && host.Permissions.Level == ApprovalLevel.Full) return null;
+                using var args = JsonDocument.Parse(call.ArgumentsJson);
+                if (args.RootElement.TryGetProperty("escalate", out var value) && value.ValueKind == JsonValueKind.True) return null;
+                if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("当前平台不支持 Windows 写入隔离。");
+                return new WindowsWriteSandbox(workspaceRoot, settings.DataRoot, policy.WritableRoots);
+            } };
         builtin.HostExecutionAudit = (call, state, pid) => log.Append(new(state, Call: call, ProcessId: pid,
             ExternalEffects: ProductionToolDispatcher.Describe(call.Name).ExternalEffects));
         var plugins = new NativeToolComposite(builtin, pluginProviders);

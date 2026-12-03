@@ -177,6 +177,9 @@ public sealed class SecurityCenterView : UserControl
     private void Overview()
     {
         var s = _model!.Settings;
+        Group("写入隔离",
+            Toggle("Windows 写入隔离", "", s.WriteIsolation, (x, v) => x with { WriteIsolation = v }, "security-isolate-writes"),
+            Toggle("完全权限时关闭隔离", "", s.DisableIsolationInFullMode, (x, v) => x with { DisableIsolationInFullMode = v }, "security-isolate-bypass-full"));
         Group("模型授权", Fufucode.Core.Backend.ModelAuthority.Labels.Select(p =>
             (Control)Toggle(p.Value, "", s.ModelGrants.HasFlag(p.Key),
                 (x, enabled) => x with { ModelGrants = enabled ? x.ModelGrants | p.Key : x.ModelGrants & ~p.Key },

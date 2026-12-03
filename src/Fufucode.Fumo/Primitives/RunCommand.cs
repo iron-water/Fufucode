@@ -21,6 +21,7 @@ public sealed partial class ProductionToolDispatcher
             {
                 "type": "object",
                 "properties": {
+                    "escalate": { "type": "boolean", "description": "明确请求在写入隔离之外执行，须经当前审批服务。" },
                     "command": { "type": "string" },
                     "cwd": { "type": "string", "description": "起始目录，相对路径按工作区解析；工作区外的目录需用户授权" },
                     "shell": { "type": "string", "enum": ["pwsh", "powershell", "cmd", "git-bash", "sh", "bash"], "description": "省略时用系统提示中的默认 shell；只在需要其他语法时指定" },
@@ -90,14 +91,23 @@ public sealed partial class ProductionToolDispatcher
     }
 
     public Services.KernelServices? CommandServices { get; init; }
+    public Func<PureToolCall, ISandboxExecutionService?>? WriteIsolation { get; init; }
 
     private Task<PureToolResult> RunShellProcessAsync(PureToolCall call, ProcessStartInfo psi, string cmd,
         ResolvedCommandShell shell, string workingDirectory, int timeoutSeconds, CancellationToken ct)
     {
+        if (WriteIsolation?.Invoke(call) is { } isolated)
+            return Isolated();
         if (CommandServices is { } registry && registry.Get<ISandboxExecutionService>() is not null)
             return registry.Call<ISandboxExecutionService, PureToolResult>((provider, token) => new(
                 RunProcessAsync(provider.StartAsync, call, psi, cmd, shell, workingDirectory, timeoutSeconds, token)), ct).AsTask();
         return RunProcessAsync(LocalCommandProcess.Start, call, psi, cmd, shell, workingDirectory, timeoutSeconds, ct);
+
+        async Task<PureToolResult> Isolated()
+        {
+            var result = await RunProcessAsync(isolated.StartAsync, call, psi, cmd, shell, workingDirectory, timeoutSeconds, ct).ConfigureAwait(false);
+            return result with { Content = "[此命令在写入隔离下执行]\n" + result.Content };
+        }
     }
 
     private async Task<PureToolResult> RunProcessAsync(Func<ProcessStartInfo, CancellationToken, ValueTask<ICommandProcess>> launch,
@@ -163,7 +173,7 @@ public sealed partial class ProductionToolDispatcher
         }
 
         // 根进程退出后不能让仍持有 stdout 的后代把排空管道卡住；先终止 Job 中剩余进程。
-        if (process.HasExited && process is WindowsJobProcess) process.Kill();
+        if (process.HasExited && process is IJobProcess) process.Kill();
         if (process.HasExited) HostExecutionAudit?.Invoke(call, "process-exited", process.Id);
         if (ct.IsCancellationRequested) { span.Cancel(); throw new OperationCanceledException(ct); }
 
