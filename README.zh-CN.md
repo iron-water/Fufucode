@@ -1,289 +1,91 @@
-<div align="center">
-
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/icon/icon-dark.svg" />
-  <source media="(prefers-color-scheme: light)" srcset="assets/icon/icon-light.svg" />
-  <img src="assets/icon/icon-128.png" alt="Fufucode" width="88" height="88" />
+  <img src="assets/icon/icon-light.svg" width="72" height="72" alt="Fufucode" />
 </picture>
 
 # Fufucode
 
-**基于 .NET 10 与 C# 构建的本地优先 AI 编程与多智能体工作台**
+**用你选的模型，在自己的代码仓库里工作。** Fufucode 可以沿调用链读源码、改文件、在本机跑测试。你可以在终端里开聊，再到桌面窗口打开同一个 FUMO 会话看差异。换个窗口，不用把项目重新介绍一遍。
 
-以零外部运行时依赖的纯 C# 原生内核 **FUMO** 为核心，一套底座支撑 **桌面 GUI**、**全屏交互终端（`FUI`）** 与 **无头 CLI** 三大同级宿主，并通过独立的 **`ext/`** 统一承载跨端共享插件与浏览器扩展。
+[English](README.md) · **简体中文** · [下载 v2.0.0](https://github.com/iron-water/Fufucode/releases/tag/v2.0.0) · [离线测试](https://github.com/iron-water/Fufucode/actions/workflows/offline-tests.yml)
 
-[![Offline Tests](https://github.com/iron-water/Fufucode/actions/workflows/offline-tests.yml/badge.svg)](https://github.com/iron-water/Fufucode/actions/workflows/offline-tests.yml)
-[![.NET 10](https://img.shields.io/badge/.NET-10.0-512BD4?logo=dotnet&logoColor=white)](https://dotnet.microsoft.com/)
-[![Avalonia 12](https://img.shields.io/badge/Avalonia-12-8B44AC)](https://avaloniaui.net/)
-[![Platforms](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-0078D4)](#快速开始)
-[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+| 想怎么用 | 从哪里进 | 适合做什么 |
+| --- | --- | --- |
+| 桌面 App | 从应用菜单打开 Fufucode | 一边看流式回复，一边查看文件差异、处理工具审批。 |
+| 全屏终端 FUI | 在项目目录运行 `fui` | 不离开终端就能附上文件、在运行中插话，或用 `/resume` 接着上次聊。[FUI 操作指南](src/Fufucode.Fui/README.md) |
+| 命令行 CLI | `fufucode` 加命令或提示词 | 把 Git diff 送去审查、做一次性问答，或让脚本以 JSON 读取会话。 |
 
-[English](README.md) · **简体中文**
+## 安装
 
-</div>
+[**Windows x64 安装包**](https://github.com/iron-water/Fufucode/releases/download/v2.0.0/Fufucode-Native-Setup.exe)：运行 `Fufucode-Native-Setup.exe`。安装后**新开一个终端**，即可使用 `fui` 和 `fufucode`。不想安装，也可以从[发布页](https://github.com/iron-water/Fufucode/releases/tag/v2.0.0)下载 `FufucodeNative.zip`，解压后直接运行 `Fufucode.exe`、`fui\fui.exe` 或 `cli\fufucode.exe`。安装包未签名，可用发布页的 `SHA256SUMS.txt` 核对下载文件。
 
----
+[**Linux x64 压缩包**](https://github.com/iron-water/Fufucode/releases/download/v2.0.0/Fufucode-2.0.0-linux-x64.tar.gz)：解压后运行用户级安装脚本，不需要 `sudo`：
 
-## 为什么选择 Fufucode
-
-**安全立场：** FUMO 默认以你当前系统账号的完整权限运行，审批不是沙箱。请只打开可信项目、启用可信插件；命令及其后果由你负责。本机会话历史可能含有明文凭据。
-
-主流 AI 编程工具往往捆绑沉重的 Node / Electron 运行时，或将体验绑定在单一界面与单一模型协议上。**Fufucode** 选择了一条更克制、可控的工程路线：
-
-- **托管 .NET 10 内核（`FUMO`）** — 进程内使用 Jint、Lua-CSharp 和 Roslyn 运行动态工具，无需 Node.js 或 Python。工作区检查点依赖本机 `git`。NTFS 分叉使用 Git worktree，区块克隆分叉需要 ReFS Dev Drive。
-- **三套原生模型线协议** — 内置 **OpenAI Chat Completions**（`openai-completions`）、**OpenAI Responses**（`openai-responses`）与 **Anthropic Messages**（`anthropic-messages`）流式客户端，支持 6 档推理/思考强度（`off` / `low` / `medium` / `high` / `xhigh` / `max`）。
-- **三大同级宿主，共享同一运行时与会话** — 同时提供 **桌面客户端（Avalonia 12 Fluent 2 GUI）**、**独立全屏终端（`FUI`）** 以及 **脚本化无头 CLI（`fufucode`）**。打包产物共享唯一的 `.NET 10` 运行时（`cli/dotnet`），通过 SQLite WAL 与合作式会话租约实现跨端共享会话，并将跨端插件与浏览器 MV3 扩展统一收拢在 [`ext/`](ext)。
-- **AutoDev 过渡状态** — 保留既有 Graph / Mail 领域模型。原生 Graph 执行与独立验证暂不可用，等待 Graph 按新宿主契约重写。
-- **统一安全中心与审批门禁** — 提供路径规则、按会话授权命令起始目录、内容扫描与审计日志。工作区历史独立于安全设置。
-- **小核心 + 统一 `ext/` 插件体系** — **Pi**、**OMP**、**Claude Code**、**Codex**、**DeepSeek Harness** 五大可选第三方后端、浏览器/桌面操控、微虚拟机/Docker 沙箱、工作区工具、5 套可选视觉皮肤以及 Chrome/Edge MV3 浏览器扩展统一归拢在独立于 `app`、`cli`、`fui` 的 `ext/` 目录中，支持 SHA-256 校验按需分发；缺失插件时如实报错，绝不静默回退到其他引擎。
-
----
-
-## 整体架构
-
-```mermaid
-flowchart TB
-    subgraph Surfaces["三大同级产品宿主"]
-        APP["桌面端 App<br/>(Avalonia 12 · Fluent 2 GUI)"]
-        FUI["独立终端 FUI (fui)<br/>(全屏交互式 TUI 工作台)"]
-        CLI["无头 CLI (fufucode)<br/>(单次执行 · REPL · --json · 共享 cli/dotnet)"]
-    end
-
-    subgraph Platform["共享应用平台"]
-        CORE["Fufucode.Core<br/>会话存储 (SQLite WAL) · 审批门禁 · 插件宿主 · 工具链 · 更新"]
-        AUTO["Fufucode.AutoDev<br/>Graph 动态编排 · Mail 协商 · 门控与验证"]
-    end
-
-    subgraph Engines["智能体内核与统一扩展层 (ext/)"]
-        FUMO["FUMO（默认 · 内置）<br/>纯 C#（仅依赖 .NET 10 BCL）<br/>OpenAI Completions / Responses · Anthropic Messages<br/>内置工具 · 跨平台 Shell · MCP · Skills · 安全中心 · 实时异步插话"]
-        EXT["统一扩展层 (ext/)<br/>跨 App/FUI 共享 .NET 插件 · 可选后端 (Pi / OMP / Claude / Codex / DSH)<br/>browser-extension-mv3 · magpie-agent-fui · 沙箱与皮肤包"]
-    end
-
-    APP & FUI & CLI --> CORE
-    APP & CLI --> AUTO
-    CORE --> FUMO
-    CORE -.->|按需加载| EXT
+```sh
+tar -xzf Fufucode-2.0.0-linux-x64.tar.gz
+./fufucode-linux-x64/install.sh
 ```
 
----
+Linux 启动命令放在 `~/.local/bin`，找不到时把它加入 `PATH`。桌面 App 需要图形会话，CLI 和 FUI 不需要。两个平台的发布包都自带 .NET 10 运行时。**工作区检查点和分叉需要本机安装 Git**；默认内核 FUMO 不要求安装 Node.js 或 Python。
 
-## 三大产品形态与统一扩展层（`ext/`）
+**从 1.x 升级？** 请先备份数据目录，或设置另一个 `FUFUCODE_DATA_ROOT` 试用 2.x。新内核用 JSONL 逐条记录事件，**不会迁移或恢复旧 FUMO 的 `.json` 会话快照**。要回看旧对话，请保留原数据和旧版程序。
 
-| 层级 | 入口 | 核心定位 |
-| --- | --- | --- |
-| **桌面端 App** | `Fufucode.App` | 主力 GUI 工作台：流式时间线、回合结束自动收起的思考块与工具卡片、审批门禁、Graph / Mail 自动开发、文件预览、Git 差异审查、插件市场、多套皮肤以及性能与内存开关。 |
-| **独立终端 FUI** | `fui` | 独立全屏终端工作台，具备 GUI 级交互控件、60 个 Slash 命令、富文本 Markdown / Mermaid / LaTeX / 图片直接渲染、双侧栏以及与桌面端互通的共享会话。详见 [FUI 文档](src/Fufucode.Fui/README.md)。 |
-| **无头 CLI** | `fufucode` | 面向自动化与脚本的单次执行、stdin 管道输入、逐行 REPL、`--json` 结构化输出、确定性退出码（`0`/`2`/`3`/`130`）、会话导出/导入以及运行时与插件包管理。 |
-| **统一扩展层** | `ext/` | 独立于 `app`、`cli`、`fui` 之外的插件聚拢层：集中承载对 App 与 FUI 平级复用的 `.NET` 插件、可选后端适配器、[Chrome/Edge MV3 浏览器扩展](ext/browser-extension-mv3/README.md) 以及外部宿主集成。 |
+## 跑通第一次对话
 
-### 默认内核 FUMO 核心特性
+1. 在一个**可信的项目目录**运行 `fui`。输入 `/connect`，选择提供商支持的协议，填写端点 URL 和模型 ID。可选协议有 **OpenAI Chat Completions**、**OpenAI Responses** 和 **Anthropic Messages**。兼容的本地模型服务也可以；Fufucode 本身不附带模型。
+2. 填写密钥时，可以输入 `env:MY_MODEL_KEY`，引用启动 FUI 前设置的环境变量。Windows 也可以把密钥保存在凭据管理器中。使用桌面端时，对应入口是**设置 → 网络与端点**。
+3. 输入 `/mode plan` 进入只读规划模式，然后试试：**“挑一个请求，从入口追到处理函数，告诉我经过了哪些文件。先别改代码。”** 想看改动用 `/diff`，想看端点实际报告的用量用 `/usage`，想带走对话用 `/export`。
 
-- **内置工作区工具集**：`read_file`、`write_file`、`edit_file`、`list_dir`、`grep_search`（支持分页与遵循 `.gitignore` 的会话级文件索引）、`glob_files`、`run_command`、`update_plan`。
-- **多解释器跨平台 Shell**：Windows 默认 **PowerShell 7（`pwsh`）**（自动顺延 Windows PowerShell 5.1 → `cmd.exe`，同时支持 Git Bash）；Linux 支持 `sh` / `bash` / `pwsh`。
-- **实时异步插话与上下文压缩**：长耗时命令运行中插话可直接将命令转入后台并立即进入下一轮对话；支持手动与自动上下文压缩。
-- **MCP 与 Markdown Skills**：原生内置 Model Context Protocol（`McpClient` / `McpGateway` / `McpOAuth`）与 Markdown 技能发现。
+**只用 CLI 也可以。** 下面以本地 OpenAI 兼容服务为例，把 URL 和模型 ID 换成实际值。在 Bash 或 PowerShell 7 中执行；JSON 里填的是环境变量名，不是密钥本身。
 
-### 独立终端 FUI（`fui`）亮点
+```sh
+fufucode settings set endpoint '{"providerName":"local","baseUrl":"http://127.0.0.1:8000/v1","api":"openai-completions","modelId":"your-model-id","apiKeyEnvironmentVariable":"MY_MODEL_KEY"}'
+fufucode status --json
+```
 
-- **GUI 级终端控件**：完整交互弹窗（`select` / `input` / `editor` / `confirm`）、行内开关胶囊、可拖动滑条、分段芯片、复选批量移除、可拖动对话/选择器滚动条以及可拖动输入框高度分割线。
-- **现代终端富媒体渲染**：CJK 与 Emoji 显示宽度精准对齐的 GFM 表格、多语言代码高亮、2D Unicode Mermaid 图表（`flowchart`、`sequenceDiagram`、`stateDiagram`、`classDiagram`、`erDiagram`、`xychart`）、SIXEL 内联图片渲染（无 SIXEL 时自动降级 TrueColor 半块渲染，覆盖 PNG / JPEG / WebP / GIF / SVG / QOI / TGA / HDR 及 Windows WIC 格式），以及透明背景的 LaTeX 数学公式排版。
-- **高效交互与桌面协同**：60 个 Slash 命令 + 16 项可自定义安全快捷键、可调宽左右双侧栏与 1:1 会话刻度预览、Vim 模式、`@path` 与剪贴板贴图、`!<cmd>` / `!!<cmd>` 内联命令、遵循桌面端「分区 → 项目 → 会话」三级归属的 `/move` 跨项目会话迁移，以及支持热重载的 JSONC 配置。
-- **Magpie 集成**：内置独立的 Magpie Agent 插件，位于 [`ext/magpie-agent-fui/`](ext/magpie-agent-fui/README.md)。
+`status` 只查看本地配置，不会向模型提问。如果安装后找不到 `fui`，Windows 可先用上面的完整启动路径，Linux 则检查 `~/.local/bin`。
 
----
+## 几条值得记住的命令
 
-## 快速开始
+```sh
+git diff | fufucode --new --plan "审查这份差异，指出可能的回归。"
+fufucode --continue "刚才讨论的情况由哪个测试覆盖？"
+fufucode sessions list --json
+fufucode sessions export SESSION_ID --format md -o review.md
+fufucode backends list
+```
 
-### 方式一：下载预编译安装包（Windows x64）
+将 `SESSION_ID` 换成 `sessions list` 返回的 ID。用 `--project PATH` 指定其他项目目录。CLI 的完整帮助是 `fufucode --help`；在 FUI 里按 **F1**。
 
-前往 [GitHub Releases](https://github.com/iron-water/Fufucode/releases) 获取对应渠道的安装包：
+## FUMO 记得什么？
 
-| 安装包 | 下载体积 | 安装后占用 | 运行环境要求 | 渠道 |
-| --- | ---: | ---: | --- | --- |
-| `Fufucode-Native-Setup.exe` | ~50 MB | ~154 MB | 无（自包含） | 正式版 |
-| `Fufucode-Native-Slim-Setup.exe` | ~12 MB | ~38 MB | [.NET 10 Runtime](https://dotnet.microsoft.com/download/dotnet/10.0) | 正式版（瘦身） |
-| `Fufucode-Test-Setup.exe` | ~50 MB | ~154 MB | 无（自包含） | 实验性测试渠道 |
+FUMO 是内置的 C# Agent 内核。它维护**两份互相关联的历史**：
 
-> **与正式版并存的测试渠道**：`Fufucode-Test-Setup.exe` 拥有独立的 AppId、安装目录（`%LocalAppData%\Programs\Fufucode Test`）、数据根目录（`%LocalAppData%\FufucodeTest`）、协议（`fufucode-test:`）与单实例锁，可与正式版同时安装运行、互不干扰。安装包默认**不进行 IL 裁剪**，以确保按需安装的 `.NET` 插件稳定加载。
+- **说过什么、做过什么。** 消息、工具调用和结果写入只追加的事件日志。`/compact` 改变模型下一轮看到的内容，不删除原文；`recall` 工具能按事件取回原文。同一代内，新上下文追加在末尾，不重写提示前缀；`/reload` 则明确开始新一代。
+- **文件当时是什么样。** 数据目录里有一个独立的影子 Git 仓库，能捕捉文件工具和 shell 命令造成的改动。它不改项目自己的 `.git`，也遵守 `.gitignore`。`workspace_diff` 比较检查点，`workspace_restore` 恢复文件，**不会倒转运行中的进程、数据库或远端服务**。分叉时，对话和对应的工作区状态一起分出去。
 
-### 方式二：从源码构建与运行（Windows / Linux）
+默认数据目录：Windows 为 `%LOCALAPPDATA%\Fufucode`，Linux 为 `~/.local/share/Fufucode`（设置了 `XDG_DATA_HOME` 时为 `$XDG_DATA_HOME/Fufucode`）。**本地优先不等于不联网**：进入模型请求的提示和工具结果会发给你配置的端点。本地事件日志可能包含源码、命令输出和明文凭据，分享记录前请先检查。
 
-#### 环境要求
+## 工具、扩展和边界
 
-- **系统**：Windows 10+（x64）或 Linux（x64）
-- **[.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)** 与 **Git**
-- **可选**：PowerShell 7（`pwsh`，用于运行离线回归测试与打包脚本）；仅当启用对应可选后端或工具插件时，才需要 Node.js、Bun、Python、Git Bash 或第三方后端 CLI。
+- **开箱即用：**读写和编辑文件、列目录、按通配符或正则搜索、运行命令、维护计划。FUMO 默认以当前系统账号的权限运行，**审批不是沙箱**。只想看代码可先用 Plan 模式；Windows 写入隔离需要单独开启，开启后依赖 HTTPS 的工具可能无法工作。
+- **给当前会话加工具：**可以加载 Markdown 技能、调用 MCP，或挂载 JSON、JavaScript、Lua 和受限 C# 工具。Jint、Lua-CSharp 和 Roslyn 都运行在进程内。[工具编写指南](src/Fufucode.Fumo/Scripting/skills/fumo-plugin-author/SKILL.md)说明了如何先验证再挂载，不必为了试一个工具就重写本代提示。
+- **安装插件：**[`ext/`](ext/) 集中放置可选后端（Pi、OMP、Claude Code、Codex、DeepSeek Harness）、工作区工具和宿主集成。外部后端需要对应插件、运行时和凭据。[浏览器扩展](ext/browser-extension-mv3/README.md)按需使用；桌面 WebView2 功能仅适用于 Windows。
+- **现阶段的限制：**原生 Graph/AutoDev 执行器等待重写，目前不可用。普通分叉使用 Git worktree；ReFS 区块克隆需要 Dev Drive，不是 NTFS 的能力。检查点可以救场，但请别让它兼职当备份。
 
-#### 构建
+## 从源码构建与测试
 
-```bash
+需要 [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) 和 Git；离线测试脚本还需要 PowerShell 7。首次还原会下载 NuGet 依赖。
+
+```sh
 git clone https://github.com/iron-water/Fufucode.git
 cd Fufucode
-
-# 仅构建桌面端（日常快速迭代）
-dotnet build src/Fufucode.App/Fufucode.App.csproj -c Debug
-
-# 或构建完整解决方案
-dotnet build Fufucode.sln -c Release
+dotnet build Fufucode.sln
+dotnet run --project src/Fufucode.Cli -- status --json
 ```
 
-#### 启动任意产品宿主
+运行全屏终端用 `dotnet run --project src/Fufucode.Fui -- --project .`；启动桌面端用 `dotnet run --project src/Fufucode.App`。运行离线回归用 `pwsh -NoProfile -File scripts/test-offline.ps1`。大部分套件是可执行程序，而不是 `dotnet test` 项目；它们使用本地夹具，不会消费模型额度。
 
-```bash
-# 1. 桌面端 App（Avalonia GUI）
-dotnet run --project src/Fufucode.App
+**源码导航：**[内核](src/Fufucode.Fumo/) · [会话与插件宿主](src/Fufucode.Core/) · [桌面 App](src/Fufucode.App/) · [FUI](src/Fufucode.Fui/) · [CLI](src/Fufucode.Cli/) · [打包脚本](scripts/packaging/)
 
-# 2. 独立全屏终端 FUI
-dotnet run --project src/Fufucode.Fui -- --project /path/to/repo
-
-# 3. 无头 CLI
-dotnet run --project src/Fufucode.Cli -- "概述当前仓库的架构分层"
-```
-
-### 方式三：Linux 用户级打包与安装
-
-在 Linux（或 WSL2）下，可直接打包包含 `cli/`（托管共享 .NET 10 运行时）、`app/`、`fui/` 与无 root 安装脚本的 `.tar.gz` 压缩包：
-
-```bash
-pwsh scripts/packaging/package-native.ps1 -AppVersion 1.4.3 -RuntimeIdentifier linux-x64
-
-tar -xzf out/Fufucode-1.4.3-linux-x64.tar.gz
-cd fufucode-linux-x64
-./install.sh                  # 安装至 ~/.local/lib/fufucode，并在 ~/.local/bin 链接 fufucode 与 fui
-# ./install.sh --uninstall    # 卸载程序文件，绝不触碰用户数据（~/.local/share/Fufucode）
-```
-
----
-
-## CLI 速查
-
-`fufucode` 面向脚本与流水线设计：传入 `--json` 时结构化数据严格输出至 `stdout`，提示与诊断信息写往 `stderr`；退出码固定为 `0`（成功）、`2`（参数错误）、`3`（运行错误）、`130`（中断）。
-
-```bash
-# 对话与逐行 REPL
-fufucode "解释会话持久化与租约机制"
-fufucode -c                                      # 继续当前目录最近一次会话
-fufucode --backend claude --new "审查当前改动"     # 显式指定可选后端插件
-git diff | fufucode "审查这份差异"                # 从 stdin 管道传入上下文
-
-# 会话、模型与设置
-fufucode sessions list --json
-fufucode sessions show <id>                      # 默认离线读取，避免抢占活动租约（--live 读实时状态）
-fufucode sessions export <id> --format md -o session.md
-fufucode sessions import-claude --all            # 导入本机 Claude Code 历史会话
-fufucode models list
-fufucode settings get --json
-
-# 后端、运行时、插件与诊断
-fufucode backends list
-fufucode runtime status                          # 查看 node / bun / python / git-bash / nvx / 各后端状态
-fufucode plugins status                          # 查看已安装插件载荷
-fufucode changes list --scope workspace
-fufucode diag export                             # 导出脱敏诊断包
-
-# 带 SHA-256 校验的运行时与插件安装
-fufucode runtime install pi --from Fufucode-Pi-Runtime.zip --sha256 <hex>
-fufucode plugins install backend.claude --from backend.claude-1.0.0.zip --sha256 <hex>
-```
-
----
-
-## 后端与插件生态（`ext/`）
-
-Fufucode 坚持“小核心 + 真实插件包”，全部可选插件与扩展集中归拢于 [`ext/`](ext)（分发目录见 [`scripts/packaging/plugins-catalog.psd1`](scripts/packaging/plugins-catalog.psd1)）：
-
-| 分类 | 插件 ID | 默认随包 | 能力说明 |
-| --- | --- | --- | --- |
-| **核心内建** | `core.csharp`（FUMO）、`AutoDev` | 内建 | 纯 C# 原生智能体内核 + 宿主内建 Graph / Mail 多智能体自动开发 |
-| **随包默认启用** | `chat.interactive-ui`、`performance.monitor` | 是 | 将 ` ```ui ` 渲染为原生交互组件（[说明](ext/Fufucode.Plugins.InteractiveUI/README.md)）与逐回合性能瀑布图监控 |
-| **可选第三方后端** | `backend.pi`、`backend.omp`、`backend.claude`、`backend.codex`、`backend.dsh` | 按需安装 | 分别对接 Pi RPC、Oh My Pi、Claude Code（`stream-json`）、Codex（`exec --json`）与 DeepSeek Harness |
-| **智能体能力与沙箱** | `workspace.subagents`、`agent.browser-use`、`agent.computer-use`、`sandbox.nvx`、`workspace.layerfs` | 按需安装 | 子代理工作树证据交接、WebView2 CDP 网页操控、Windows 桌面操控、WHP/OpenVMM 微虚拟机（`nvx`）及 WSL2+Docker 沙箱副本（[LayerFS 说明](ext/Fufucode.Plugins.LayerFs/README.md)） |
-| **工作区与工具扩展** | `workspace.browser`、`workspace.terminal`、`workspace.library`、`workspace.local-review`、`tool.memory`、`tool.sketch`、`tool.seep-reverse-lab` | 按需安装 | 内置 WebView2 浏览器、ConPTY 终端、资料库、只读 Git 审查、跨会话 Markdown 记忆、输入栏草图与 Seep 逆向工作台 |
-| **浏览器扩展** | `browser-extension-mv3` | 扩展目录 | Chrome / Edge Manifest V3 协同插件（[说明](ext/browser-extension-mv3/README.md)），提供网页正文引用、DOM 元素拾取与真实登录态操控 |
-| **后台服务与定时** | `automation.cron`、`service.speech-synthesis` | 按需安装 | 用户定时任务（Heartbeat / Cron）与系统 TTS 语音朗读 |
-| **可选视觉皮肤** | `skin.aero`、`skin.metro`、`skin.material3`、`skin.luna`、`skin.liquidglass` | 按需安装 | 内置默认为 **Fluent 2**；市场提供 Vista/7 Aero、Metro、Material 3、XP Luna 与 Skia SKSL 液态玻璃皮肤 |
-
----
-
-## 性能、内存与后台驻留
-
-### 性能与内存开关
-
-默认配置以高流畅度为优先。可在 **设置 → 性能与内存**（`performance`）按需开启低内存选项：
-
-| 开关 | 效果 | 生效时机 |
-| --- | --- | --- |
-| **软件渲染** | 跳过 ANGLE / D3D 与 GPU 驱动栈（Windows 实测空闲工作集可降低约 130–140 MB） | 重启后生效 |
-| **关闭视觉特效** | 停用毛玻璃/模糊亮度采样与重型过渡动效 | 立即生效 |
-| **减少终端回滚** | ConPTY 终端历史缓冲由 1500 行降至 500 行 | 新建终端生效 |
-| **浏览器后台降内存** | 后台标签页延迟创建 WebView2 并启用 `MemoryUsageTargetLevel.Low` | 下次切换标签生效 |
-
-长会话时间线默认仅渲染**最近 20 条记录**，历史内容保留在内存中并通过 **加载更早** 按需展开；折叠状态的工具分组不会实例化内部卡片，折叠工具输出在展开前仅排版首 20 行与末 10 行。
-
-### 后台运行与系统托盘
-
-默认关闭窗口即退出程序。开启 **设置 → 其他 → 后台运行与托盘** 后，关闭窗口会保留主进程、活动会话与后端子进程在系统托盘持续运行。同一数据根目录仅运行单个实例；再次启动时会自动唤起已有窗口（含托盘隐藏状态）。
-
----
-
-## 测试与打包
-
-### 离线回归测试
-
-`tests/` 下的测试项目大多为独立可执行测试套件（非 `dotnet test`）。在 Windows 与 Linux 下均可运行：
-
-```bash
-pwsh scripts/test-offline.ps1                                         # 运行全部离线回归套件
-pwsh scripts/test-offline.ps1 -NoBuild -Suite Fufucode.Security.Tests # 定向运行单个套件
-```
-
-在线模型与真实项目探测会自动排除；假子进程、临时 Git 仓库与本机回环 HTTP 夹具均完全离线运行。GitHub Actions 通过 [`.github/workflows/offline-tests.yml`](.github/workflows/offline-tests.yml) 在 Ubuntu 上持续验证跨平台离线回归。
-
-### 打包与冒烟验证
-
-```bash
-# Windows 正式渠道安装包（需安装 Inno Setup 6 与 MinGW 以编译原生启动器）
-pwsh scripts/packaging/package-native.ps1 -AppVersion 1.4.3
-pwsh scripts/packaging/package-native.ps1 -AppVersion 1.4.3 -FrameworkDependent
-
-# 并存测试渠道安装包（推送匹配 v*-test.* 的标签也会自动触发 GitHub Actions 发布 prerelease）
-pwsh scripts/packaging/package-test.ps1 -AppVersion 1.4.3-test.1
-
-# 独立便携单文件 FUI
-pwsh scripts/packaging/publish-fui.ps1 -RuntimeIdentifier win-x64
-
-# 打包可选外部工具链（pi / node / bun / python / git-bash）
-pwsh scripts/packaging/package-toolchain.ps1 -Id pi
-
-# 打包产物冒烟与自检
-out/build-native/app/Fufucode.App.exe --selftest
-pwsh scripts/packaging/native-start-smoke.ps1 -PackageRoot out/build-native
-pwsh scripts/packaging/test-native-channel.ps1
-```
-
----
-
-## 仓库目录结构
-
-| 路径 | 说明 |
-| --- | --- |
-| `src/Fufucode.Fumo` | 纯 C# 原生智能体内核（仅依赖 BCL）：模型客户端、内置工具、Shell、MCP、Skills、安全中心 |
-| `src/Fufucode.Core` | 会话（SQLite WAL）、审批、差异、插件宿主与市场目录、工具链目录、更新服务 |
-| `src/Fufucode.App` | Avalonia 12 桌面端 GUI 壳（默认 Fluent 2 主题、视图、ViewModel 与自测） |
-| `src/Fufucode.Fui` | 独立全屏终端工作台（[`src/Fufucode.Fui/README.md`](src/Fufucode.Fui/README.md)） |
-| `src/Fufucode.Cli` | 脚本化无头 CLI 与共享 `.NET 10` 运行时托管层 |
-| `src/Fufucode.AutoDev` | 宿主内建多智能体自动开发领域与 Graph / Mail 编排服务 |
-| `ext/` | 独立于 `app`/`cli`/`fui` 的统一插件与扩展目录：跨 App / FUI 共享 `.NET` 插件、[Chrome / Edge MV3 浏览器扩展](ext/browser-extension-mv3/README.md)、[Magpie FUI Agent 插件](ext/magpie-agent-fui/README.md) 及脚本扩展 |
-| `tools/` | 原生 C 启动器、CLI 转发器、进程内 `hostfxr` 宿主与 Harness Host |
-| `scripts/` | 离线回归运行器（`test-offline.ps1`）与 Windows / Linux 打包脚本（`scripts/packaging/`） |
-| `tests/` | 可执行离线回归套件与协议 / 安全 / UI 验证夹具 |
-| `assets/` | 品牌图标、标题栏/操作图标与安装器素材 |
-| `build/` | 单一事实源版本配置（`Version.props`） |
-
----
-
-## 项目状态、社区与开源许可
-
-- **开发状态**：持续活跃迭代中。FUMO 为默认内核，可选后端与跨端扩展统一收纳在 `ext/` 并通过插件体系按需交付；以 Windows x64 为主力平台，同源支持 Linux x64 并在 CI 持续回归验证。
-- **社区与链接**：[GitHub Issues](https://github.com/iron-water/Fufucode/issues) · [GitHub Releases](https://github.com/iron-water/Fufucode/releases) · [LINUX DO](https://linux.do)
-- **开源许可**：本项目采用 [MIT License](LICENSE) 开源；第三方组件许可声明见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。
+**项目入口：**[问题反馈](https://github.com/iron-water/Fufucode/issues) · [版本发布](https://github.com/iron-water/Fufucode/releases) · [MIT 许可证](LICENSE) · [第三方许可](THIRD-PARTY-NOTICES.md)
