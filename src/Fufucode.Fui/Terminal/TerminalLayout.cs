@@ -785,7 +785,7 @@ internal sealed class TerminalLayout
             return new(TerminalText.Clip(brand, columns), Ink.Header);
         }
 
-        var project = ProjectLabel(view.Project);
+        var project = TerminalText.ProjectLabel(view.Project);
         var model = TerminalText.SingleLine(view.Model);
         var title = string.IsNullOrWhiteSpace(view.SessionTitle) ? "" : TerminalText.SingleLine(view.SessionTitle);
         var session = SessionLabel(view.Session);
@@ -1031,14 +1031,6 @@ internal sealed class TerminalLayout
             if (end > start) zones.Add(new(start, end, "jump-latest"));
         }
         return zones.ToArray();
-    }
-
-    private static string ProjectLabel(string value)
-    {
-        var project = TerminalText.SingleLine(value).TrimEnd('/', '\\');
-        if (project.Length == 0) return TerminalText.SingleLine(value);
-        var name = Path.GetFileName(project);
-        return name.Length == 0 ? project : name;
     }
 
     private static string SessionLabel(string value)
@@ -1543,7 +1535,7 @@ internal sealed class TerminalLayout
         string? previousVisibleKind = null;
         var assistantHeaderShownInTurn = false;
         var approvalText = approval is null ? "" : TerminalText.Clean(approval).Trim();
-        var projectPrefix = ProjectLabel(project);
+        var projectPrefix = TerminalText.ProjectLabel(project);
         bool IsCollapsedToolAt(int index)
         {
             if (index < 0 || index >= lines.Count) return false;

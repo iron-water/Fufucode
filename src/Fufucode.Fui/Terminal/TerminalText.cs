@@ -9,6 +9,17 @@ internal static class TerminalText
 {
     internal readonly record struct Slice(int Start, string Text);
 
+    internal static string ProjectLabel(string value, string? fallback = null)
+    {
+        var text = SingleLine(value);
+        // 显示盘符或 UNC 路径时识别两种分隔符；普通 Unix 文件名中的反斜杠应保留。
+        var windowsPath = text.StartsWith(@"\\", StringComparison.Ordinal) ||
+            (text is [var drive, ':', '\\' or '/', ..] && char.IsAsciiLetter(drive));
+        var path = windowsPath ? text.Replace('\\', '/') : text;
+        var name = Path.GetFileName(path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+        return string.IsNullOrWhiteSpace(name) ? fallback ?? text : name;
+    }
+
     internal static string Clean(string text) => Clean(text, 0, out _);
 
     internal static string Clean(string text, int cursor, out int cleanCursor, bool expandTabs = true) =>

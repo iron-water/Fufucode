@@ -11,7 +11,7 @@ async Task Suite(string name, Func<Task> run)
     catch (Exception e)
     {
         failed.Add(name);
-        Console.Error.WriteLine($"FAIL {name}: {e.GetType().Name}: {e.Message}\n{e.StackTrace?.Split('\n').FirstOrDefault()}");
+        Console.Error.WriteLine($"FAIL {name}: {e}");
     }
 }
 Task Sync(string name, Action run) => Suite(name, () => { run(); return Task.CompletedTask; });

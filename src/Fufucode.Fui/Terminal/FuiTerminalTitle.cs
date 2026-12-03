@@ -49,8 +49,7 @@ internal static class FuiTerminalTitle
         var glyph = view.Approval is not null ? "!"
             : view.Busy ? "◐"
             : "✦";
-        var project = Path.GetFileName(TerminalText.SingleLine(view.Project).TrimEnd('/', '\\'));
-        if (string.IsNullOrWhiteSpace(project)) project = "FUI";
+        var project = TerminalText.ProjectLabel(view.Project, "FUI");
         var sessionTitle = NormalizeSessionTitle(view.SessionTitle);
         var raw = sessionTitle is { Length: > 0 }
             ? $"{glyph} {sessionTitle} · {project}"

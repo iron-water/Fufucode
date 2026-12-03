@@ -29,6 +29,10 @@ internal static class SessionTitleTests
         var baseView = new TuiView(@"C:\Projects\Fufucode", "sess-1", "m", "就绪", [], "", 0, 0, null,
             SessionTitle: "左侧栏实现");
         Eq("✦ 左侧栏实现 · Fufucode", FuiTerminalTitle.FormatWindowTitle(baseView), "idle window title includes session title");
+        foreach (var path in new[] { "/projects/Fufucode/", @"\\server\share\Fufucode\" })
+            Eq("✦ 左侧栏实现 · Fufucode", FuiTerminalTitle.FormatWindowTitle(baseView with { Project = path }), "window title uses only the project directory name");
+        if (!OperatingSystem.IsWindows())
+            Eq(@"✦ 左侧栏实现 · Fu\fu", FuiTerminalTitle.FormatWindowTitle(baseView with { Project = @"/projects/Fu\fu" }), "a backslash in a Unix name is preserved");
         Eq("◐ 左侧栏实现 · Fufucode", FuiTerminalTitle.FormatWindowTitle(baseView with { Busy = true }), "busy window title shows spinner glyph");
         Eq("! 左侧栏实现 · Fufucode", FuiTerminalTitle.FormatWindowTitle(baseView with { Approval = "allow?" }), "approval window title shows alert glyph");
 

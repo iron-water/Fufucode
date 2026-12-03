@@ -108,7 +108,8 @@ public sealed class SessionLease : IDisposable
 public sealed class SessionTurnLock : IDisposable
 {
     private readonly FileStream _stream;
-    private SessionTurnLock(FileStream stream) => _stream = stream;
+    private readonly FileStream _owner;
+    private SessionTurnLock(FileStream stream, FileStream owner) => (_stream, _owner) = (stream, owner);
 
     private static string LockPath(string sessionDirectory, string sessionId)
     {
@@ -126,24 +127,33 @@ public sealed class SessionTurnLock : IDisposable
         if (string.IsNullOrWhiteSpace(sessionDirectory) || string.IsNullOrWhiteSpace(sessionId))
             return false;
         var path = LockPath(sessionDirectory, sessionId);
+        FileStream stream;
         try
         {
-            var stream = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read);
-            try
-            {
-                var payload = Encoding.UTF8.GetBytes($"{clientName}|pid={Environment.ProcessId}|{DateTimeOffset.UtcNow:O}");
-                stream.SetLength(0);
-                stream.Write(payload, 0, payload.Length);
-                stream.Flush(flushToDisk: false);
-            }
-            catch (IOException) { }
-            turnLock = new SessionTurnLock(stream);
-            return true;
+            // Unix 上 FileShare.Read 只取得共享锁，阻止不了第二个写者。锁文件只作互斥，不在释放时删除。
+            stream = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
         }
         catch (IOException)
         {
             holderInfo = TryReadHolder(path);
             return false;
+        }
+
+        FileStream? owner = null;
+        try
+        {
+            // 诊断信息独立可读；写完才交出锁，释放时先撤掉信息，再放行下一位写者。
+            owner = new FileStream(path + ".owner", FileMode.Create, FileAccess.Write, FileShare.Read | FileShare.Delete,
+                4096, FileOptions.DeleteOnClose);
+            owner.Write(Encoding.UTF8.GetBytes($"{clientName}|pid={Environment.ProcessId}|{DateTimeOffset.UtcNow:O}"));
+            owner.Flush();
+            turnLock = new SessionTurnLock(stream, owner);
+            return true;
+        }
+        catch
+        {
+            try { owner?.Dispose(); } finally { stream.Dispose(); }
+            throw;
         }
     }
 
@@ -156,7 +166,8 @@ public sealed class SessionTurnLock : IDisposable
         if (!File.Exists(path)) return false;
         try
         {
-            using var probe = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.Read);
+            // 探针与其他探针兼容，但遇到真正的独占写者仍会失败。
+            using var probe = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite);
             return false;
         }
         catch (IOException)
@@ -174,16 +185,19 @@ public sealed class SessionTurnLock : IDisposable
     {
         try
         {
-            using var reader = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var reader = new FileStream(path + ".owner", FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             using var sr = new StreamReader(reader, Encoding.UTF8);
             var text = sr.ReadToEnd().Trim();
             return text.Length == 0 ? null : text;
         }
-        catch
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
             return null;
         }
     }
 
-    public void Dispose() => _stream.Dispose();
+    public void Dispose()
+    {
+        try { _owner.Dispose(); } finally { _stream.Dispose(); }
+    }
 }
