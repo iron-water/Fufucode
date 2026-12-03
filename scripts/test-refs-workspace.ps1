@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$DevDrive,[switch]$Benchmark,[switch]$Quick)
+param([Parameter(Mandatory)][string]$DevDrive,[switch]$Benchmark,[switch]$Quick,[switch]$Quota)
 $ErrorActionPreference='Stop'
 $repo=(Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $artifacts=Join-Path $repo ('tmp/artifacts-refs-'+[Guid]::NewGuid().ToString('N').Substring(0,10))
@@ -8,4 +8,5 @@ $entry=Join-Path $artifacts 'bin/Fufucode.GraphDevelopmentHost.Git.Tests/debug/F
 $arguments=@('--workspace','--dev-drive',(Resolve-Path -LiteralPath $DevDrive).Path)
 if($Benchmark){$arguments+='--refs-bench'};if($Quick){$arguments+='--quick'}
 dotnet $entry @arguments
+if(!$LASTEXITCODE -and $Quota){dotnet $entry --clone-quota (Resolve-Path -LiteralPath $DevDrive).Path}
 exit $LASTEXITCODE
