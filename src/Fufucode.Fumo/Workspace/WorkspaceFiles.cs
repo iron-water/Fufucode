@@ -61,7 +61,7 @@ internal static class WorkspaceFiles
     internal static bool Clone(string source, string target, string sourceRoot, string finalRoot, uint cluster, int smallFileBytes, CancellationToken ct)
     {
         int saturated = 0;
-        void Copy(FileSystemInfo e, string dest)
+        void CopyLeaf(FileSystemInfo e, string dest)
         {
             ct.ThrowIfCancellationRequested();
             if (e.Attributes.HasFlag(FileAttributes.ReparsePoint))
@@ -74,31 +74,52 @@ internal static class WorkspaceFiles
                 else try { if (e is DirectoryInfo) Directory.CreateSymbolicLink(dest, link); else File.CreateSymbolicLink(dest, link); }
                     catch (IOException ex) when (OperatingSystem.IsWindows() && (ex.HResult & 65535) == 1314) { throw new IOException("无法重建符号链接，请启用 Windows 开发者模式或授予创建符号链接权限：" + e.FullName, ex); }
             }
-            else if (e is DirectoryInfo d) { Directory.CreateDirectory(dest); foreach (var child in d.EnumerateFileSystemInfos()) Copy(child, Path.Combine(dest, child.Name)); }
             else
             {
                 bool physical = cluster == 0 || ((FileInfo)e).Length < Math.Max(cluster, smallFileBytes);
-                if (!physical) try { DevDriveBlocks.Copy(e.FullName, dest, cluster, ct); }
+                if (!physical) try { DevDriveBlocks.Copy(e.FullName, dest, cluster, e.LastWriteTimeUtc, ct); }
                     catch (Win32Exception ex) when (ex.NativeErrorCode == 347) { File.Delete(dest); Interlocked.Exchange(ref saturated, 1); physical = true; }
-                if (physical) { using var input = File.OpenRead(e.FullName); using var output = new FileStream(dest, FileMode.CreateNew, FileAccess.Write, FileShare.None); input.CopyTo(output); }
-                File.SetLastWriteTimeUtc(dest, e.LastWriteTimeUtc);
+                if (physical)
+                {
+                    using var input = File.OpenRead(e.FullName);
+                    using var output = new FileStream(dest, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                    input.CopyTo(output);
+                    // SafeFileHandle flushes the managed buffer. Set the timestamp on that same handle,
+                    // rather than reopening every file in a tree made up mostly of sub-cluster files.
+                    File.SetLastWriteTimeUtc(output.SafeFileHandle, e.LastWriteTimeUtc);
+                }
                 if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(dest, File.GetUnixFileMode(e.FullName));
             }
         }
         var root = new DirectoryInfo(source);
-        if (root.Attributes.HasFlag(FileAttributes.ReparsePoint)) Copy(root, target);
+        if (root.Attributes.HasFlag(FileAttributes.ReparsePoint)) CopyLeaf(root, target);
         else
         {
             Directory.CreateDirectory(target);
-            // A monorepo often has only one expensive top-level directory (src or node_modules).
-            // Fan through its first real subdirectories too; one bounded worker pool, no nested Parallel.For.
-            IEnumerable<(FileSystemInfo Entry, string Dest)> Shards()
-            { foreach (var e in root.EnumerateFileSystemInfos()) { var dest = Path.Combine(target, e.Name); if (e is DirectoryInfo d && !e.Attributes.HasFlag(FileAttributes.ReparsePoint)) { Directory.CreateDirectory(dest); foreach (var child in d.EnumerateFileSystemInfos()) yield return (child, Path.Combine(dest, child.Name)); } else yield return (e, dest); } }
-            Parallel.ForEach(Shards(), new ParallelOptions
+            // Schedule leaves rather than top-level shards: src/app/... must not pin a whole tree
+            // to one worker. Only the enumerator creates directories; links never enter the stack.
+            IEnumerable<(FileSystemInfo Entry, string Dest)> Leaves()
+            {
+                var pending = new Stack<(DirectoryInfo Dir, string Dest)>();
+                pending.Push((root, target));
+                while (pending.TryPop(out var dir))
+                    foreach (var entry in dir.Dir.EnumerateFileSystemInfos())
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        var dest = Path.Combine(dir.Dest, entry.Name);
+                        if (entry is DirectoryInfo child && !entry.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                        {
+                            Directory.CreateDirectory(dest);
+                            pending.Push((child, dest));
+                        }
+                        else yield return (entry, dest);
+                    }
+            }
+            Parallel.ForEach(Leaves(), new ParallelOptions
             {
                 CancellationToken = ct,
                 MaxDegreeOfParallelism = Math.Min(Environment.ProcessorCount, 8)
-            }, job => Copy(job.Entry, job.Dest));
+            }, job => CopyLeaf(job.Entry, job.Dest));
         }
         return saturated != 0;
     }

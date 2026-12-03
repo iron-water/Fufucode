@@ -13,11 +13,24 @@ public sealed class DevDriveHistory : IWorkspaceForkProvider
     public async Task<WorkspaceMaterialization> CreateAsync(WorkspaceBuild b, CancellationToken ct)
     {
         if (!b.Pool.Support.Supported) throw new PlatformNotSupportedException(b.Pool.Support.Reason);
-        var common = WorkspaceFiles.Full(await WorkspaceGit.Text(b.GitDirectory, b.Request.Repository, ["rev-parse", "--path-format=absolute", "--git-common-dir"], ct));
-        var objects = WorkspaceFiles.Full(await WorkspaceGit.Text(b.GitDirectory, b.Request.Repository, ["rev-parse", "--path-format=absolute", "--git-path", "objects"], ct));
+        // ReFS only runs on Windows, where a path cannot contain a newline. Ask Git once for both
+        // paths; linked worktrees must still resolve to the common object store.
+        var paths = (await WorkspaceGit.Text(b.GitDirectory, b.Request.Repository,
+            ["rev-parse", "--path-format=absolute", "--git-common-dir", "--git-path", "objects"], ct)).Split('\n');
+        if (paths.Length != 2) throw new InvalidDataException("Git 未返回来源仓库与对象目录。");
+        var common = WorkspaceFiles.Full(paths[0].TrimEnd('\r'));
+        var objects = WorkspaceFiles.Full(paths[1]);
         if (!Directory.Exists(objects)) throw new IOException("找不到来源对象库：" + objects);
-        async Task<string> Config(string name) => Encoding.UTF8.GetString(await WorkspaceGit.Run(b.GitDirectory, b.Request.Repository, ["config", "--get", name], ct, userConfig: true, missingOk: true)).TrimEnd('\n', '\r');
-        var crlf = await Config("core.autocrlf"); var eol = await Config("core.eol");
+        string crlf = "", eol = "";
+        var config = await WorkspaceGit.Run(b.GitDirectory, b.Request.Repository,
+            ["config", "-z", "--get-regexp", @"^core\.(autocrlf|eol)$"], ct, userConfig: true, missingOk: true);
+        foreach (var kv in Encoding.UTF8.GetString(config).Split('\0', StringSplitOptions.RemoveEmptyEntries))
+        {
+            // --get-regexp returns config in precedence order, with LF between the key and its value.
+            int sep = kv.IndexOf('\n');
+            var keyName = sep < 0 ? kv : kv[..sep]; var value = sep < 0 ? "" : kv[(sep + 1)..];
+            if (keyName == "core.autocrlf") crlf = value; else if (keyName == "core.eol") eol = value;
+        }
         var hashes = b.Dependencies.Select(d => d.Hash).ToArray();
         var key = WorkspaceFiles.Hash(JsonSerializer.Serialize(new { git = WorkspaceFiles.Key(common), b.Commit, crlf, eol, hashes }));
         var item = Path.Combine(b.Pool.Bases, key[..10]); var meta = Path.Combine(item, "entry.json"); var tree = Path.Combine(item, "tree");

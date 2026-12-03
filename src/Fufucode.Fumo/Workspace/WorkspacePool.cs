@@ -5,7 +5,7 @@ namespace Fufucode.Core.Backend;
 public sealed record WorkspaceOptions(string? Root = null, long? BudgetBytes = null, int WarmCount = 0, int RotationLimit = 4000,
     int SmallFileBytes = 0, bool DeclinedDevDrive = false);
 
-public sealed class WorkspacePool
+public sealed partial class WorkspacePool
 {
     public string Root { get; }
     public string DataRoot { get; }
@@ -89,7 +89,7 @@ public sealed class WorkspacePool
             var owner = Path.Combine(Root, "store.json"); if (!File.Exists(owner)) { if (Directory.EnumerateFileSystemEntries(Root).Any(f => Path.GetFileName(f) != "workspace.lock")) throw new IOException("不能接管非空目录作为工作区根。"); WorkspaceFiles.Save(owner, DataRoot); }
             if (!WorkspaceFiles.Comparer.Equals(WorkspaceFiles.Read<string>(owner), DataRoot)) throw new IOException("工作区根已绑定其他数据根。");
             foreach (var path in new[] { Bases, Dependencies, Views, Trash, Staging, Warm }) { WorkspaceFiles.NoLinks(path); Directory.CreateDirectory(path); }
-            if (Interlocked.Exchange(ref swept, 1) == 0) { _ = SymbolicLinkIssue; SweepTrash(); var dir = Path.Combine(DataRoot, "workspace-history-trash"); if (Directory.Exists(dir)) { WorkspaceFiles.NoLinks(dir); foreach (var d in Directory.EnumerateDirectories(dir).Where(x => WorkspaceFiles.ShortId(Path.GetFileName(x)))) ScheduleDelete(d, dir); } }
+            if (Interlocked.Exchange(ref swept, 1) == 0) { _ = SymbolicLinkIssue; SweepTrash(); SweepShadowTrash(); }
             // Only the pool lease holder can have an active staging directory.
             foreach (var path in Directory.EnumerateDirectories(Staging).Where(p => WorkspaceFiles.ShortId(Path.GetFileName(p))))
             {
@@ -115,12 +115,6 @@ public sealed class WorkspacePool
     {
         WorkspaceFiles.Direct(path, parent); if (!Directory.Exists(path)) return;
         var tomb = Path.Combine(Trash, WorkspaceFiles.Id()); Directory.Move(path, tomb); ScheduleDelete(tomb);
-    }
-    internal void RetireShadow(string path)
-    {
-        var parent = Path.Combine(DataRoot, "workspace-history"); if (!WorkspaceFiles.Comparer.Equals(Path.GetDirectoryName(path), parent) || Path.GetFileName(path).Length != 64 || !Path.GetFileName(path).All(char.IsAsciiHexDigit)) throw new IOException("非托管影子仓库");
-        WorkspaceFiles.NoLinks(path); var trash = Path.Combine(DataRoot, "workspace-history-trash"); WorkspaceFiles.NoLinks(trash); Directory.CreateDirectory(trash);
-        var tomb = Path.Combine(trash, WorkspaceFiles.Id()); Directory.Move(path, tomb); ScheduleDelete(tomb, trash);
     }
     private void ScheduleDelete(string path, string? parent = null) => _ = Task.Run(() => { try { WorkspaceFiles.Direct(path, parent ?? Trash); WorkspaceFiles.DeleteTree(path); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { System.Diagnostics.Trace.TraceWarning("工作区回收延后：" + e.Message); } });
     private void SweepTrash() { WorkspaceFiles.NoLinks(Trash); foreach (var path in Directory.EnumerateDirectories(Trash).Where(p => WorkspaceFiles.ShortId(Path.GetFileName(p)))) ScheduleDelete(path); }

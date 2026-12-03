@@ -42,7 +42,10 @@ internal static class Case05HistoryIdentityTests
             await chat.SetExecutionModeAsync("full");
             await Turn(chat, "first");
             var events = chat.KernelEvents.Read();
-            var before = events.Single(e => e.Kind == "before" && e.Call?.Id == "shell");
+            var before = events.SingleOrDefault(e => e.Kind == "before" && e.Call?.Id == "shell") ??
+                throw new InvalidOperationException("shell 未建立前置检查点：" + string.Join("; ", events
+                    .Where(e => e.Kind == "history-unavailable" || e.Result is { Success: false } || e.Message?.Role == PureAgentRole.Tool)
+                    .Select(e => e.Detail ?? e.Result?.Content ?? e.Message?.Content)));
             var after = events.Single(e => e.Kind == "checkpoint" && e.Call?.Id == "shell");
             check.Check(File.Exists(Path.Combine(root, "created.txt")) && after.Checkpoint != before.Checkpoint &&
                 events.All(e => e.Call?.Id != "read" || e.Kind != "checkpoint"), "命令改动真实落盘，副作用后拍照，只读不拍照");

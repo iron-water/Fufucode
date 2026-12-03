@@ -39,13 +39,15 @@ internal static class WorkspaceScenarios
         var ws = new WorkspaceService(layout.Root); owned ??= ws.Pool.Root;
         try
         {
+            await ShadowLayoutChecks.Run(home);
             await Git(repo, "init", "-q"); await Git(repo, "config", "core.autocrlf", "true"); await Git(repo, "config", "core.longpaths", "true");
             var deep = Directory.CreateDirectory(Path.Combine(repo, string.Join(Path.DirectorySeparatorChar, Enumerable.Repeat(new string('x', 41), 6)))).FullName;
             File.WriteAllText(Path.Combine(deep, "long.txt"), "long\r\n"); File.WriteAllText(Path.Combine(repo, "lock"), "one\r\n");
-            File.WriteAllBytes(Path.Combine(repo, "large.bin"), new byte[2 << 20]);
+            var large = new byte[2 << 20]; large[0] = 27; large[^1] = 83;
+            File.WriteAllBytes(Path.Combine(repo, "large.bin"), large);
             var commits = new List<string>(); for (int i = 0; i < 8; i++) { File.WriteAllText(Path.Combine(repo, "base.txt"), i + "\r\n"); await Git(repo, "add", "-A"); await Git(repo, "commit", "-qm", "base " + i); commits.Add(await Git(repo, "rev-parse", "HEAD")); }
             Directory.CreateDirectory(Path.Combine(repo, ".fumo")); var cfg = Path.Combine(repo, ".fumo", "workspace.json");
-            var counter = Path.Combine(home, "installs"); var shell = OperatingSystem.IsWindows() ? $"mkdir deps\\.pnpm && echo pkg>deps\\.pnpm\\pkg && mklink /J deps\\pkg deps\\.pnpm && echo install>>\"{counter}\"" : $"mkdir -p deps/.pnpm && echo pkg >deps/.pnpm/pkg && ln -s \"$PWD/deps/.pnpm\" deps/pkg && echo install >>'{counter}'";
+            var counter = Path.Combine(home, "installs"); var shell = OperatingSystem.IsWindows() ? $"mkdir deps\\.pnpm && echo pkg>deps\\.pnpm\\pkg && copy /b large.bin deps\\.pnpm\\native.bin >nul && mklink /J deps\\pkg deps\\.pnpm && echo install>>\"{counter}\"" : $"mkdir -p deps/.pnpm && echo pkg >deps/.pnpm/pkg && cp large.bin deps/.pnpm/native.bin && ln -s \"$PWD/deps/.pnpm\" deps/pkg && echo install >>'{counter}'";
             void Configure(string version, string? provider = null) => File.WriteAllText(cfg, JsonSerializer.Serialize(new { provider, dependencies = new[] { new { lockfiles = new[] { "lock" }, install = shell, share = new[] { "deps" }, versionCmd = "echo " + version } } }));
             Configure("v1"); var request = new WorkspaceRequest(repo, repo, "P", "ticket", "graph", Trusted: () => true);
             try { await ws.ForkAsync(request with { Trusted = () => false }, commits[0]); throw new Exception("untrusted install accepted"); } catch (UnauthorizedAccessException) { }
@@ -53,7 +55,17 @@ internal static class WorkspaceScenarios
             var index = File.ReadAllBytes(Path.Combine(repo, ".git", "index")); var views = await Task.WhenAll(commits.Select((sha, i) => ws.ForkAsync(request with { TaskId = "t" + i }, sha)));
             Check(views.Select(v => v.Root).Distinct().Count() == 8 && views.Select(v => v.BaseCommit).SequenceEqual(commits), "8 个并发请求按指定 commit 隔离");
             Check(File.ReadAllLines(counter).Length == 1 && Directory.GetDirectories(ws.Pool.Dependencies).Length == 1, "8 个基线仅安装一次依赖");
-            if (drive >= 0) Check(views.All(v => v.Record.Provider == "refs"), "真实 ReFS provider（不允许回退）");
+            if (drive >= 0)
+            {
+                Check(views.All(v => v.Record.Provider == "refs"), "真实 ReFS provider（不允许回退）");
+                var tree = Path.Combine(ws.Pool.Bases, views[0].Record.Materialization.BaseKey![..10], "tree");
+                Check(new[] {"base.txt", "large.bin"}.All(name => File.GetLastWriteTimeUtc(Path.Combine(tree, name)) == File.GetLastWriteTimeUtc(Path.Combine(views[0].Root, name))),
+                    "小文件实写和区块克隆都保留基线修改时间");
+                using (var changed = File.OpenWrite(Path.Combine(views[0].Root,"large.bin"))) changed.WriteByte(52);
+                Check(File.ReadAllBytes(Path.Combine(tree,"large.bin"))[0] == 27 && File.ReadAllBytes(Path.Combine(views[1].Root,"large.bin"))[0] == 27,
+                    "在视图中原地写入同一簇不修改基线或兄弟视图");
+                using (var restored = File.OpenWrite(Path.Combine(views[0].Root,"large.bin"))) restored.WriteByte(27);
+            }
             for (int i = 0; i < views.Length; i++)
             {
                 var v = views[i]; Check(File.ReadAllBytes(Path.Combine(v.Root, "base.txt")).SequenceEqual(Encoding.ASCII.GetBytes(i + "\r\n")) && File.Exists(Path.Combine(v.Root, Path.GetRelativePath(repo, deep), "long.txt")), "CRLF 与长路径 " + i);
@@ -71,10 +83,37 @@ internal static class WorkspaceScenarios
             if (OperatingSystem.IsWindows()) await Sandbox(views[0].Root, layout.Root);
             var destroyMs = new List<double>(); foreach (var v in views) { var t = Stopwatch.StartNew(); await v.DisposeAsync(); destroyMs.Add(t.Elapsed.TotalMilliseconds); }
             Check(!Directory.EnumerateDirectories(Path.Combine(layout.Root, "workspace-history")).Any(), "任务销毁连同影子仓库回收；最慢销毁 " + destroyMs.Max().ToString("F1") + " ms");
+            if (OperatingSystem.IsWindows())
+            {
+                var transient = await ws.ForkAsync(request with { TaskId="transient-reader" }, commits[0]);
+                var shadow = new ShadowGitHistory(transient.Root, layout.Root); await shadow.CheckpointAsync(default);
+                using (File.Open(Path.Combine(shadow.Repository,"HEAD"),FileMode.Open,FileAccess.Read,FileShare.Read))
+                {
+                    var launch = new ProcessStartInfo("dotnet") { UseShellExecute=false, CreateNoWindow=true };
+                    foreach (var arg in new[]{typeof(WorkspaceScenarios).Assembly.Location,"--retire-child",layout.Root,transient.Root}) launch.ArgumentList.Add(arg);
+                    using var child = Process.Start(launch)!;
+                    await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+                    Check(child.ExitCode == 0 && !Directory.Exists(transient.Root) && File.Exists(Path.Combine(shadow.Repository,"fumo-retiring")), "影子仓库读者仍持有句柄时，视图可释放且宿主可退出");
+                }
+                WorkspacePool.Configure(layout.Root, ws.Pool.Options);
+                var restarted = new WorkspaceService(layout.Root);
+                await restarted.ReconcileGraphAsync("recovery-probe", new HashSet<string>(), default);
+                using var wait = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                while(Directory.Exists(shadow.Repository)) await Task.Delay(25, wait.Token);
+                Check(!Directory.Exists(shadow.Repository), "新宿主根据持久凭证回收原进程未能改名的影子仓库");
+            }
             Configure("v2", "git"); await using (var git = await ws.ForkAsync(request, "HEAD")) { Check(git.Record.Provider == "git" && File.ReadAllLines(counter).Length == 2, "强制 worktree 回退、工具版本变化重新安装"); }
             File.Delete(cfg);
             if (drive >= 0)
             {
+                await Git(repo, "config", "--add", "core.autocrlf", "false"); await Git(repo, "config", "core.eol", "lf");
+                try
+                {
+                    await using var lf = await ws.ForkAsync(request, commits[0]);
+                    Check(File.ReadAllBytes(Path.Combine(lf.Root, "base.txt")).SequenceEqual("0\n"u8.ToArray()) &&
+                        await Git(lf.Root, "config", "--local", "--get", "core.eol") == "lf", "同一 commit 换行配置改变时重建，重复键取最后生效值");
+                }
+                finally { await Git(repo, "config", "--replace-all", "core.autocrlf", "true"); await Git(repo, "config", "--unset", "core.eol"); }
                 var same = await Task.WhenAll(Enumerable.Range(0, 6).Select(i => ws.ForkAsync(request with { TaskId = "same" + i }, commits[0]))); var meta = Path.Combine(ws.Pool.Bases, same[0].Record.Materialization.BaseKey![..10], "entry.json");
                 foreach (var v in same) await v.DisposeAsync(); var wait = Stopwatch.StartNew(); while (JsonDocument.Parse(File.ReadAllBytes(meta)).RootElement.GetProperty("rotations").GetInt32() == 0 && wait.Elapsed.TotalSeconds < 20) await Task.Delay(100);
                 Check(JsonDocument.Parse(File.ReadAllBytes(meta)).RootElement.GetProperty("rotations").GetInt32() > 0, "同 commit 并发分叉、降低阈值触发实体换源");
@@ -129,7 +168,7 @@ internal static class WorkspaceScenarios
         if (snapshot.Runs.Last().Status != "Completed") throw new Exception(receipt.Text);
         Check(doc.RootElement.TryGetProperty("candidateManifestPath", out var cp) && cp.ValueKind == JsonValueKind.String, "Graph 原生宿主真实产生候选");
         var file = doc.RootElement.GetProperty("candidateManifestPath").GetString()!; var host = new GraphDevelopmentHost(layout, graph, _ => Task.FromResult(true), _ => Task.FromResult(true));
-        var spec = OperatingSystem.IsWindows() ? new GraphValidationSpec(Path.Combine(Environment.SystemDirectory,"cmd.exe"),["/d","/c","if not exist deps\\pkg\\pkg exit /b 1"],TimeSpan.FromSeconds(15)) : new GraphValidationSpec("/bin/sh",["-c","test -f deps/pkg/pkg"],TimeSpan.FromSeconds(15));
+        var spec = OperatingSystem.IsWindows() ? new GraphValidationSpec(Path.Combine(Environment.SystemDirectory,"cmd.exe"),["/d","/c","fc /b large.bin deps\\pkg\\native.bin"],TimeSpan.FromSeconds(15)) : new GraphValidationSpec("/bin/sh",["-c","cmp large.bin deps/pkg/native.bin"],TimeSpan.FromSeconds(15));
         var candidate = await host.ValidateCandidateAsync(ticket.Id, file, spec);
         Check(host.VerifyCurrent(candidate), "任务视图内验证"); await host.IntegrateCandidateAsync(candidate); var result = await host.ValidateIntegratedAsync(candidate, spec); await host.CompleteInternalWorkAsync(result, ["verified"], "active_goal", "test", default);
         Check(graph.ReadSnapshot().Tickets.Single(t => t.Id == ticket.Id).Status == "Done" && !Directory.Exists(candidate.Manifest.WorktreePath) && snapshot.Entries.Count(e => e.Kind == "workspace-checkpoint") == 2, "每轮检查点、事件归属、交付后销毁");
@@ -178,5 +217,5 @@ internal static class WorkspaceScenarios
         Check(ws.FindGraph("P", "crash") is null && !Directory.EnumerateDirectories(Path.Combine(ws.Pool.Root, "s")).Any(), "杀进程后实际重开：中断视图和暂存已回收");
     }
     internal static void Check(bool ok, string label) { if (!ok) throw new Exception(label); Console.WriteLine("PASS " + label); }
-    private static void Clean(DirectoryInfo d) { if (!d.Exists && d.LinkTarget is null) return; if (d.LinkTarget is null) foreach (var e in d.EnumerateFileSystemInfos()) { if (e is DirectoryInfo sub) Clean(sub); else { if (e.LinkTarget is null && e.Attributes.HasFlag(FileAttributes.ReadOnly)) e.Attributes &= ~FileAttributes.ReadOnly; e.Delete(); } } d.Delete(); }
+    internal static void Clean(DirectoryInfo d) { if (!d.Exists && d.LinkTarget is null) return; if (d.LinkTarget is null) foreach (var e in d.EnumerateFileSystemInfos()) { if (e is DirectoryInfo sub) Clean(sub); else { if (e.LinkTarget is null && e.Attributes.HasFlag(FileAttributes.ReadOnly)) e.Attributes &= ~FileAttributes.ReadOnly; e.Delete(); } } d.Delete(); }
 }

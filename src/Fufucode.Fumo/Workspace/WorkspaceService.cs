@@ -92,7 +92,7 @@ public sealed partial class WorkspaceService
         var deps = await WorkspaceDependencies.Resolve(cfg, request, git, commit, ct);
         using var lease = await Pool.Enter(ct);
         var view = Path.Combine(Pool.Views, WorkspaceFiles.Id());
-        if (File.Exists(Metadata(view)) || Directory.Exists(view)) throw new IOException("视图 ID 冲突。");
+        if (File.Exists(Metadata(view)) || Directory.Exists(view) || Directory.Exists(ShadowGitHistory.RepositoryPath(view, Pool.DataRoot))) throw new IOException("视图 ID 冲突。");
         var identity = new WorkspaceIdentity(WorkspaceFiles.Full(request.ProjectPath), request.ProjectId, commit, request.TaskId, view);
         var record = new WorkspaceRecord(identity, request.Host, p.Name, WorkspaceFiles.Full(request.Repository), git, new(Path.Combine(view, ".git")), deps, false);
         WorkspaceFiles.Save(Metadata(view), record);

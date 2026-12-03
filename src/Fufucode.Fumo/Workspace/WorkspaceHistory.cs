@@ -20,8 +20,8 @@ internal static class WorkspaceGit
     internal static string Oid(string value) => value.Length is 40 or 64 && value.All(char.IsAsciiHexDigit)
         ? value : throw new ArgumentException("检查点必须是完整的 Git 对象 ID。");
 
-    internal static async Task<byte[]> Run(string? gitDirectory, string worktree, IEnumerable<string> arguments, CancellationToken ct,
-        string? index = null, byte[]? input = null, bool userConfig = false, bool missingOk = false)
+    internal static ProcessStartInfo StartInfo(string? gitDirectory, string worktree, IEnumerable<string> arguments,
+        bool redirectInput, string? index = null, bool userConfig = false)
     {
         var start = new ProcessStartInfo("git")
         {
@@ -29,7 +29,7 @@ internal static class WorkspaceGit
             UseShellExecute = false,
             CreateNoWindow = true,
             RedirectStandardOutput = true,
-            RedirectStandardInput = input is not null,
+            RedirectStandardInput = redirectInput,
             RedirectStandardError = true,
             StandardErrorEncoding = Encoding.UTF8
         };
@@ -45,12 +45,33 @@ internal static class WorkspaceGit
         start.Environment["GIT_TERMINAL_PROMPT"] = "0";
         if (gitDirectory is not null)
         {
-            start.ArgumentList.Add("--git-dir=" + Path.GetFullPath(gitDirectory));
-            start.ArgumentList.Add("--work-tree=" + Path.GetFullPath(worktree));
+            var tree = Path.GetFullPath(worktree);
+            var git = Path.GetFullPath(gitDirectory);
+            if (OperatingSystem.IsWindows())
+            {
+                // Git for Windows caps the spelling of $GIT_DIR during setup, even with core.longpaths.
+                // All pathspecs here are worktree-rooted. An external (including cross-volume) shadow
+                // repository can be addressed by its basename from its parent without moving either tree.
+                if (WorkspaceFiles.Within(git, tree)) git = Path.GetRelativePath(tree, git);
+                else if (Path.GetDirectoryName(git) is { } parent)
+                {
+                    start.WorkingDirectory = parent;
+                    git = Path.GetFileName(git);
+                }
+            }
+            start.ArgumentList.Add("--git-dir=" + git);
+            start.ArgumentList.Add("--work-tree=" + tree);
         }
         foreach (var arg in new[] { "-c", "core.hooksPath=" + (OperatingSystem.IsWindows() ? "NUL" : "/dev/null"),
             "-c", "core.longpaths=true", "-c", "user.name=FUMO", "-c", "user.email=fumo@localhost", "-c", "commit.gpgSign=false", "-c", "gc.auto=0" }.Concat(arguments))
             start.ArgumentList.Add(arg);
+        return start;
+    }
+
+    internal static async Task<byte[]> Run(string? gitDirectory, string worktree, IEnumerable<string> arguments, CancellationToken ct,
+        string? index = null, byte[]? input = null, bool userConfig = false, bool missingOk = false)
+    {
+        var start = StartInfo(gitDirectory, worktree, arguments, input is not null, index, userConfig);
         using var process = Process.Start(start) ?? throw new IOException("无法启动本机 git。");
         using var output = new MemoryStream();
         var stdout = process.StandardOutput.BaseStream.CopyToAsync(output);

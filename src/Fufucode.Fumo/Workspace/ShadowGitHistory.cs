@@ -9,7 +9,7 @@ public sealed class ShadowGitHistory : IWorkspaceHistory
     public string Root { get; }
     public string Repository { get; }
     public WorkspaceService Workspaces { get; }
-    private readonly string[] shared;
+    private readonly HashSet<string> shared;
     private readonly string[] addPaths;
     public WorkspaceCaps Caps => WorkspaceCaps.Checkpoint | WorkspaceCaps.Restore;
     public const string RestoreNotice = "仅还原工作区文件；进程、数据库服务和外部服务状态不会还原。";
@@ -24,7 +24,7 @@ public sealed class ShadowGitHistory : IWorkspaceHistory
         if (!Path.IsPathRooted(relative) && relative != ".." && !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal))
             throw new ArgumentException("影子历史数据根不能位于受跟踪的工作区内。");
         Workspaces = workspaces ?? new(dataRoot);
-        shared = Workspaces.Lookup(Root)?.Dependencies.SelectMany(d => d.Share).ToArray() ?? WorkspaceConfiguration.Load(Root).Dependencies?.SelectMany(d => d.Share).ToArray() ?? [];
+        shared = new(Workspaces.Lookup(Root)?.Dependencies.SelectMany(d => d.Share) ?? WorkspaceConfiguration.Load(Root).Dependencies?.SelectMany(d => d.Share) ?? [], WorkspaceFiles.Comparer);
         addPaths = WorkspaceDependencies.Pathspec(shared);
     }
     private Task<string> Git(CancellationToken ct, params string[] args) => WorkspaceGit.Text(Repository, Root, args, ct);
@@ -54,41 +54,20 @@ public sealed class ShadowGitHistory : IWorkspaceHistory
     private async Task<string> Capture(CancellationToken ct)
     {
         await Initialize(ct);
-        await CheckLayout(ct);
+        await ShadowLayout.Check(Repository, Root, shared, ct);
         try { await Git(ct, ["add", "--all", "--", .. addPaths]); }
         catch (IOException error) when (error.Message.Contains("does not have a commit checked out", StringComparison.OrdinalIgnoreCase))
         { throw new NotSupportedException("工作区含未提交的嵌套 Git 仓库，无法建立完整检查点。", error); }
-        var staged = await Git(ct, "ls-files", "--stage", "-z");
-        if (staged.Split('\0').Any(line => line.StartsWith("160000 ", StringComparison.Ordinal)))
-            throw new NotSupportedException("工作区含嵌套 Git 仓库；不能建立或还原不完整的检查点。");
-        var tree = await Git(ct, "write-tree");
-        var head = await Git(ct, "for-each-ref", "--format=%(objectname)", "refs/heads/history");
-        var before = head.Length == 0 ? null : head;
-        string[] args = before is null ? [] : ["-p", before];
-        var id = await Git(ct, ["commit-tree", tree, .. args, "-m", "FUMO checkpoint"]);
-        await Git(ct, "update-ref", "refs/heads/history", id, before ?? new string('0', id.Length));
-        return id;
-    }
-    // 在 git add 识别 gitlink 之前停下：只看目录项，不读取根或嵌套仓库的 .git 内容。
-    private async Task CheckLayout(CancellationToken ct)
-    {
-        var excluded = shared.ToHashSet(WorkspaceFiles.Comparer);
-        List<string> dirs = [Root];
-        while (dirs.Count != 0)
-        {
-            ct.ThrowIfCancellationRequested();
-            List<DirectoryInfo> next = [];
-            foreach (var directory in dirs)
-                foreach (var entry in new DirectoryInfo(directory).EnumerateDirectories())
-                {
-                    if (entry.Name.Equals(".git", StringComparison.OrdinalIgnoreCase) || excluded.Contains(Path.GetRelativePath(Root, entry.FullName).Replace('\\', '/'))) continue;
-                    next.Add(entry);
-                }
-            if (next.Count == 0) break;
-            var names = next.Select(e => Path.GetRelativePath(Root, e.FullName).Replace('\\', '/')).ToArray();
-            var ignored = Encoding.UTF8.GetString(await WorkspaceGit.Run(Repository, Root, ["check-ignore", "--no-index", "-z", "--stdin"], ct, input: Encoding.UTF8.GetBytes(string.Join('\0', names) + "\0"), missingOk: true)).Split('\0').ToHashSet(WorkspaceFiles.Comparer);
-            dirs = []; for (int i = 0; i < next.Count; i++) { if (ignored.Contains(names[i])) continue; if (next[i].Attributes.HasFlag(FileAttributes.ReparsePoint)) throw new NotSupportedException("工作区含目录链接：" + next[i].FullName); dirs.Add(next[i].FullName); }
-        }
+        // Only modes are needed to reject gitlinks. Don't copy and split every filename and OID in the index.
+        var modes = await WorkspaceGit.Run(Repository, Root, ["ls-files", "--format=%(objectmode)"], ct);
+        if (modes.AsSpan().IndexOf("160000"u8) >= 0) throw new NotSupportedException("工作区含嵌套 Git 仓库；不能建立或还原不完整的检查点。");
+
+        // Our private HEAD is never detached. Have Git write the tree, parent and atomic ref update
+        // in one process. Even two identical trees still produce distinct checkpoints in the event log.
+        if ((await File.ReadAllTextAsync(Path.Combine(Repository, "HEAD"), ct)).TrimEnd('\r', '\n') != "ref: refs/heads/history")
+            throw new IOException("影子仓库 HEAD 未指向历史分支。");
+        await Git(ct, "commit", "--quiet", "--allow-empty", "--no-status", "--no-gpg-sign", "-m", "FUMO checkpoint");
+        return WorkspaceGit.Oid(await Git(ct, "rev-parse", "--verify", "refs/heads/history^{commit}"));
     }
     public async Task<string> CheckpointAsync(CancellationToken ct)
     { using var lease = await LockAsync(ct); return await Capture(ct); }
@@ -99,8 +78,10 @@ public sealed class ShadowGitHistory : IWorkspaceHistory
         WorkspaceGit.Oid(checkpoint);
         using var lease = await LockAsync(ct);
         await Initialize(ct);
-        await CheckLayout(ct);
-        await Git(ct, "fetch", "--no-tags", "--no-write-fetch-head", source.Repository, checkpoint);
+        await ShadowLayout.Check(Repository, Root, shared, ct);
+        // Even a local fetch starts upload-pack with a separate configuration. Its object paths
+        // include the absolute private data root, not just the short view path on the Dev Drive.
+        await Git(ct, "fetch", "--upload-pack=git -c core.longpaths=true upload-pack", "--no-tags", "--no-write-fetch-head", source.Repository, checkpoint);
         await Git(ct, ["add", "--all", "--", .. addPaths]);
         if (await Git(ct, "write-tree") != await Git(ct, "rev-parse", checkpoint + "^{tree}"))
             throw new IOException("目标工作区与分叉检查点不一致；没有覆盖目标文件。");

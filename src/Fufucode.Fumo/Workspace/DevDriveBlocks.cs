@@ -34,7 +34,7 @@ public static class DevDriveBlocks
     }
 
     // 整簇区间用 ReFS 原语；最后不足一簇的尾段按原始字节写入，绝不把普通整文件复制报成克隆。
-    internal static void Copy(string source, string dest, uint clusterBytes, CancellationToken ct)
+    internal static void Copy(string source, string dest, uint clusterBytes, DateTime lastWriteUtc, CancellationToken ct)
     {
         using var input = File.OpenHandle(source, FileMode.Open, FileAccess.Read, FileShare.Read);
         using var target = File.OpenHandle(dest, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
@@ -54,6 +54,7 @@ public static class DevDriveBlocks
             RandomAccess.Write(target, tail, offset);
         }
         GC.KeepAlive(input);
+        File.SetLastWriteTimeUtc(target, lastWriteUtc);
     }
     private static void Check(bool success) { if (!success) throw new Win32Exception(Marshal.GetLastWin32Error()); }
     [StructLayout(LayoutKind.Sequential)] private struct VolumeInformation { public uint Flags, Mask, Version, Reserved; }

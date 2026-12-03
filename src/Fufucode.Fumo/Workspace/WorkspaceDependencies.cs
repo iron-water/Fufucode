@@ -102,6 +102,14 @@ internal static class WorkspaceDependencies
         if (!Directory.Exists(src) || new DirectoryInfo(src).LinkTarget is not null) throw new IOException("共享根必须是安装产生的实体目录：" + rel);
         if (Directory.Exists(dest) || File.Exists(dest)) throw new IOException("共享目录与受版本控制的内容冲突：" + rel);
         Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
-        WorkspaceFiles.Clone(src, dest, source, finalTree, pool.Support.ClusterBytes, pool.Options.SmallFileBytes, ct);
+        var cluster = pool.Support.ClusterBytes;
+        // An integration worktree can be on NTFS (or another Dev Drive). Its shared packages
+        // still need independent bytes; ReFS cannot duplicate extents across volume boundaries.
+        if (cluster != 0 && !WorkspaceFiles.Within(destination, pool.Root))
+        {
+            var volume = DevDriveBlocks.Probe(destination);
+            if (!volume.Supported || !StringComparer.OrdinalIgnoreCase.Equals(volume.Volume, pool.Support.Volume)) cluster = 0;
+        }
+        WorkspaceFiles.Clone(src, dest, source, finalTree, cluster, pool.Options.SmallFileBytes, ct);
     }
 }

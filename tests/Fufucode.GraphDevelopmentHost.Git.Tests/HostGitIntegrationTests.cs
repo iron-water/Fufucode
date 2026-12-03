@@ -7,7 +7,10 @@ using Fufucode.Core.Automation;
 using Fufucode.Plugins.AutoDev.Graph;
 
 if(args is ["--fork-child", var dataRoot,var project]) {await new Fufucode.Core.Backend.WorkspaceService(dataRoot).ForkAsync(new(project,project,"P","crash","graph",Trusted:()=>true),"HEAD");return;}
+if(args is ["--retire-child",var retireData,var retireView]) {await new Fufucode.Core.Backend.WorkspaceService(retireData).Open(retireView).DisposeAsync();return;}
 if(args is ["--clone-quota",var quotaDrive]) {await WorkspaceScenarios.CloneQuota(quotaDrive);return;}
+if(args is ["--workspace-hotpaths",var drive,var count,var runs, .. var shape] && shape.Length <= 1)
+{ await WorkspaceHotPaths.Run(drive, int.Parse(count), int.Parse(runs), shape.FirstOrDefault() ?? "deep"); return; }
 if(args.Contains("--workspace") || args.Contains("--refs-bench")) { await WorkspaceScenarios.Run(args);return; }
 
 var root = Path.Combine(Environment.GetEnvironmentVariable("FUFUCODE_GIT_TEST_ROOT") ?? Path.Combine(AppContext.BaseDirectory, "evidence"), "host-" + Guid.NewGuid().ToString("N"));
