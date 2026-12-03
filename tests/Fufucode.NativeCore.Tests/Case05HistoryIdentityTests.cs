@@ -12,6 +12,7 @@ internal static class Case05HistoryIdentityTests
     public static async Task RunAsync(Checks check)
     {
         await WirePrefixTests.RunAsync(check);
+        await GenerationPolicy(check);
         var temp = TestTemp.Create("dual-log");
         try
         {
@@ -83,6 +84,28 @@ internal static class Case05HistoryIdentityTests
         var fetched = await recall.Execute(new("fetch", "recall", JsonSerializer.Serialize(new { from = original.Sequence, to = original.Sequence })), default);
         check.Check(fetched.Success && fetched.Content.Contains(messages[1].Content, StringComparison.Ordinal) &&
             engine.Events.Read().Single(e => e.Sequence == original.Sequence) == original, "压缩不动事件；通过 recall 工具可取回相同原文");
+    }
+
+    private static async Task GenerationPolicy(Checks check)
+    {
+        var engine = new PureCSharpAgentEngine(modelClient: new Summary());
+        var request = new PureModelRequest([new(PureAgentRole.System, "seed"), new(PureAgentRole.User, "turn")], [], "offline");
+        await engine.RunTurnAsync(request);
+        var authority = new ModelAuthority(() => ModelGrant.Renderer, ModelGrant.All);
+        engine.StageRenderer(new Candidate(), authority);
+        await engine.RunTurnAsync(request);
+        check.Check(engine.GetState().History![0].Content == "seed", "候选渲染不能提前改写本代前缀");
+        engine.ReloadGeneration();
+        check.Check(engine.GetState().History![0].Content == "candidate" && new ContextRenderer().Render(engine.Events.Read())[0].Content == "candidate", "换代保存实际候选投影，重放不执行插件");
+        engine.RollbackGeneration();
+        check.Check(engine.GetState().History![0].Content == "seed", "回退恢复默认投影，消息原文仍在");
+        engine.StageRenderer(new Candidate(true), authority); engine.ReloadGeneration();
+        check.Check(engine.GetState().History![0].Content == "seed" && engine.Events.Read().Any(e => e.Kind == "renderer-rejected"), "抛错策略不能损坏下一代历史");
+    }
+    private sealed class Candidate(bool fail = false) : IContextRenderer
+    {
+        public IReadOnlyList<PureAgentMessage> Render(IReadOnlyList<KernelEvent> events) => fail ? throw new InvalidOperationException("fixture") :
+            new ContextRenderer().Render(events).Select(m => m.Role == PureAgentRole.System ? m with { Content = "candidate" } : m).ToArray();
     }
 
     private sealed class Summary : IPureModelClient

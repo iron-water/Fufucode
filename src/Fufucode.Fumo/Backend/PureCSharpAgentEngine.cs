@@ -62,6 +62,8 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
     // 当前代的可丢弃视图；持久真源只有 Events。回合闸门只允许一个渲染写者。
     private readonly List<PureAgentMessage> _history = [];
     private readonly ContextRenderer _renderer = new();
+    public RenderPolicySlot Rendering { get; } = new();
+    public void StageRenderer(IContextRenderer candidate, ModelAuthority authority) { authority.Demand(ModelGrant.Renderer); Rendering.Stage(candidate); }
     public KernelParameters Parameters { get; init; } = new();
     public WorkspaceTimeline? Workspace { get; init; }
     private GenerationFrame? _requestedFrame;
@@ -85,8 +87,13 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
             _history.AddRange(_renderer.Render(Events.Read()));
         }
     }
-    private KernelEvent NewGeneration(string reason, IReadOnlyList<PureAgentMessage> view, GenerationFrame? frame = null) =>
-        Events.Append(new("generation", Detail: reason) { Generation = Events.CurrentGeneration + 1, View = view.ToArray(), Frame = frame });
+    private KernelEvent NewGeneration(string reason, IReadOnlyList<PureAgentMessage> view, GenerationFrame? frame = null)
+    {
+        var chosen = reason is "compact" or "reload" ? Rendering.AtBoundary(Events, view, Host?.ApplicationServices?.Get<IContextRenderer>()) : view;
+        var entry = Events.Append(new("generation", Detail: reason) { Generation = Events.CurrentGeneration + 1, View = chosen.ToArray(), Frame = frame });
+        if (!ReferenceEquals(chosen, view)) { _history.Clear(); _history.AddRange(chosen); }
+        return entry;
+    }
 
     public void ReloadGeneration()
     {
@@ -279,6 +286,11 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
         lock (_gate)
         {
             if (_isRunning) throw new InvalidOperationException("运行中不能退代。");
+            if (Rendering.Rollback(Events, "用户发起种子退回指令。") is { } restored)
+            {
+                NewGeneration("rollback", restored, Events.Frame); _history.Clear(); _history.AddRange(restored);
+                return "已恢复默认渲染，事件与工作区未改动。";
+            }
             var all = Events.Read();
             var index = Array.FindLastIndex(all.ToArray(), e => e.Kind == "generation");
             if (index < 0) return "当前为种子代，没有可退回的上一代。";
@@ -369,7 +381,8 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
             cancellationToken.ThrowIfCancellationRequested();
 
             var effectiveModel = request.ModelId ?? _modelId;
-            return await _loop.ExecuteLoopAsync(_history, request.ToolNames, request.ModelId, new LoopOptions
+            int preceding = Events.Count; int callsBefore = _loop.CompletedModelCalls;
+            var result = await _loop.ExecuteLoopAsync(_history, request.ToolNames, request.ModelId, new LoopOptions
             {
                 OnMessageAppended = message => { Events.Append(new("message", Message: message)); callbacks?.OnMessageAppended?.Invoke(message); },
                 Frame = () => Events.Frame,
@@ -396,6 +409,12 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
                 RecordEvent = e => Events.Append(e).Sequence
             }, cancellationToken: cancellationToken)
                 .ConfigureAwait(false);
+            if (result.Status == PureAgentTurnStatus.Completed && Rendering.ObserveTurn(Events, _loop.CompletedModelCalls - callsBefore,
+                Events.Read(preceding).Where(e => e.Kind == "message" && e.Usage is not null).Select(e => e.Usage!).ToArray()) is { } fallback)
+            {
+                NewGeneration("automatic-rollback", fallback, Events.Frame); _history.Clear(); _history.AddRange(fallback);
+            }
+            return result;
         }
         finally
         {

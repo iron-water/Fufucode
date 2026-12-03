@@ -26,8 +26,8 @@ public sealed class ModelAuthority(Func<ModelGrant> grantedByUser, ModelGrant ho
         [ModelGrant.Scheduling] = "修改调度规则", [ModelGrant.Timeout] = "重设调用超时", [ModelGrant.Renderer] = "替换渲染策略", [ModelGrant.Model] = "调整模型与重试策略"
     }.AsReadOnly();
 
-    public Capability Configure(Func<PureCSharpAgentEngine> engine) => new(new(new("kernel_configure", "在用户授权内修改调度、超时或压缩门槛。",
-        """{"type":"object","required":["action","value"],"properties":{"action":{"type":"string","enum":["timeout","skip_writes_after_failure","compaction_threshold"]},"id":{"type":"string"},"value":{}}}"""), ToolEffect.Session),
+    public Capability Configure(Func<PureCSharpAgentEngine> engine) => new(new(new("kernel_configure", "在用户授权内修改调度、超时、压缩门槛或下代渲染策略。",
+        """{"type":"object","required":["action","value"],"properties":{"action":{"type":"string","enum":["timeout","skip_writes_after_failure","compaction_threshold","renderer"]},"id":{"type":"string"},"value":{}}}"""), ToolEffect.Session),
         (call, ct) =>
         {
             ct.ThrowIfCancellationRequested();
@@ -48,6 +48,16 @@ public sealed class ModelAuthority(Func<ModelGrant> grantedByUser, ModelGrant ho
                     Demand(ModelGrant.Parameters); double fraction = value.GetDouble();
                     if (!(fraction > 0 && fraction <= 1)) throw new ArgumentOutOfRangeException("value");
                     engine().CompactionThreshold = fraction; break;
+                case "renderer":
+                    Demand(ModelGrant.Renderer);
+                    var e = engine();
+                    e.Rendering.Stage(value.GetString() switch
+                    {
+                        "default" => null,
+                        "provided" => e.Host?.ApplicationServices?.Get<IContextRenderer>() ?? throw new InvalidOperationException("没有已注册的候选渲染器。"),
+                        _ => throw new ArgumentException("渲染策略须为 default 或 provided。")
+                    });
+                    break;
                 default: return Task.FromResult(new PureToolResult(call.Id, false, "不是可由模型修改的策略。"));
             }
             return Task.FromResult(new PureToolResult(call.Id, true, "已按授权更新。"));
