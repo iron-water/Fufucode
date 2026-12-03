@@ -23,8 +23,7 @@ internal static class Case05HistoryIdentityTests
             {
                 var support = DevDriveBlocks.Probe(root);
                 check.Check(!support.Supported && support.Reason.Contains("ReFS"), "Windows 卷探测：" + support.Reason);
-                var explicitProvider = new DevDriveHistory(root, Path.Combine(temp, "views"));
-                await check.ThrowsAsync<PlatformNotSupportedException>(() => explicitProvider.ForkAsync("HEAD", default), "显式 Dev Drive 分叉不在 NTFS 假装克隆成功");
+                await check.ThrowsAsync<ArgumentException>(() => Task.Run(() => WorkspacePool.Configure(data.Root,new(Root:Path.Combine(temp,"views")))), "显式 Dev Drive 根拒绝 NTFS");
             }
             await Git(root, "init", "-q");
             await File.WriteAllTextAsync(Path.Combine(root, ".gitignore"), "ignored.txt\n");
@@ -71,7 +70,7 @@ internal static class Case05HistoryIdentityTests
             var oldGeneration = chat.KernelEvents.Read()[^1].Generation;
             await Turn(chat, "/reload");
             check.Check(chat.KernelEvents.Read()[^1].Generation > oldGeneration && model.Calls == 3, "手动换代不经过模型");
-            Directory.CreateDirectory(Path.Combine(root, "nested", ".git"));
+            var nested=Directory.CreateDirectory(Path.Combine(root,"nested")); await Git(nested.FullName,"init","-q");
             await check.ThrowsAsync<NotSupportedException>(() => chat.WorkspaceTimeline.History.CheckpointAsync(default), "不读取嵌套仓库、拒绝不完整检查点");
         }
         finally { TestTemp.Delete(temp); }

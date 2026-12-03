@@ -20,7 +20,8 @@ public static class DevDriveBlocks
             Check(GetVolumeInformationW(mount.ToString(), null, 0, out _, out _, out _, fs, fs.Capacity));
             if (fs.ToString() != "ReFS") return new(false, $"不支持：当前卷为 {fs}，需要 ReFS Dev Drive。");
             Check(GetVolumeNameForVolumeMountPointW(mount.ToString(), name, name.Capacity));
-            using var device = CreateFileW(name.ToString().TrimEnd('\\'), 0, 7, 0, 3, 0, 0);
+            // ReFS supports this FSCTL on a directory handle (also for non-admin users), not on a raw volume device.
+            using var device = CreateFileW(mount.ToString(), 0x80, 7, 0, 3, 0x02000000, 0);
             Check(!device.IsInvalid);
             var query = new VolumeInformation { Mask = 0x2000, Version = 1 };
             Check(Query(device, 0x0009023c, ref query, 16, out var actual, 16, out _, 0));

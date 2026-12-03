@@ -121,6 +121,7 @@ public sealed class SubagentRunner
     public Func<PermissionMode>? ParentMode { get; set; }
 
     public IReadOnlyList<AgentDefinition> Agents => _agents.All;
+    internal WorkspaceService? Workspaces { get; init; }
     public string BuildPromptSection() => _agents.BuildPromptSection();
 
     private void Report(string jobId, string agent, string kind, string? detail = null) =>
@@ -133,6 +134,7 @@ public sealed class SubagentRunner
             _depth + 1, _maxDepth, HistoryProvider, parentJobId ?? JobId)
         {
             Lifetime = Lifetime,
+            Workspaces = Workspaces,
             ApprovalGate = ApprovalGate,
             ParentMode = ParentMode,
             Progress = Progress,
@@ -347,9 +349,13 @@ public sealed class SubagentRunner
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         { return Failure(runJobId, agent.Name, SubagentMode.Patch, "不能复测此候选：" + ex.Message); }
         using var candidateLease = pinned;
-        var provider = DevDriveHistory.Select(_workspaceRoot!, Path.Combine(Path.GetTempPath(), "fumo-subagent-views"));
-        IWorkspaceView view;
-        try { view = await provider.ForkAsync(grant?.Basis?.CandidateBase ?? "HEAD", cancellationToken).ConfigureAwait(false); }
+        var data = _capabilities is Security.SecurityToolDispatcher sd ? Path.GetDirectoryName(sd.Evaluator.Store.FilePath)! : FumoDataRoot.Default();
+        var provider = Workspaces ?? new WorkspaceService(data);
+        var project = provider.Lookup(_workspaceRoot)?.Identity.ProjectPath ?? _workspaceRoot;
+        var metadata = new DesktopMetadataStore(new AppDataLayout(provider.Pool.DataRoot));
+        var sourceId = metadata.TryGetProject(project)?.Id;
+        WorkspaceView view;
+        try { view = await provider.ForkAsync(new(_workspaceRoot,project,sourceId,runJobId,"subagent",Trusted:()=>sourceId is not null && metadata.GetPreference("project-trust:"+sourceId)=="trust"), grant?.Basis?.CandidateBase ?? "HEAD",cancellationToken).ConfigureAwait(false); }
         catch (Exception error) when (error is IOException or ArgumentException or System.ComponentModel.Win32Exception)
         { return Failure(runJobId, agent.Name, SubagentMode.Patch, error.Message); }
         await using (view)
@@ -358,15 +364,17 @@ public sealed class SubagentRunner
             var baseHead = view.BaseCommit;
             var (dirty, _) = await RunGitAsync(_workspaceRoot!, ["status", "--porcelain"],
                 cancellationToken).ConfigureAwait(false);
-            var dispatcher = new ProductionToolDispatcher(path);
-            if (_capabilities is Security.SecurityToolDispatcher security)
+            var security=_capabilities as Security.SecurityToolDispatcher;
+            var dispatcher = new ProductionToolDispatcher(path)
             {
-                dispatcher.SecurityEvaluator = new Security.SecurityPolicyEvaluator(security.Evaluator.Store, path);
-            }
+                SecurityEvaluator=security is null?null:new Security.SecurityPolicyEvaluator(security.Evaluator.Store,path){ManagedWorkspaceRoot=path},
+                WriteIsolation = _ => { var policy=security?.Evaluator.Store.Current; if(policy is null || !policy.WriteIsolation || policy.DisableIsolationInFullMode && ParentMode?.Invoke()==PermissionMode.BypassPermissions) return null;
+                    if(!OperatingSystem.IsWindows())throw new PlatformNotSupportedException("写入隔离需要 Windows。");return new WindowsWriteSandbox(path,provider.Pool.DataRoot,policy.WritableRoots); }
+            };
             var result = await RunCoreAsync(runJobId, agent, prompt, modelOverride, fork, dispatcher,
                 SubagentMode.Patch, grant, cancellationToken).ConfigureAwait(false);
             result = result with { BaseHead = baseHead, ParentWorkspaceDirty = !string.IsNullOrWhiteSpace(dirty) };
-            var candidate = await provider.PublishAsync(view, cancellationToken).ConfigureAwait(false);
+            var candidate = await view.PublishAsync(cancellationToken).ConfigureAwait(false);
             var bytes = candidate.Patch;
             if (bytes.Length == 0) return result with { ChangedFiles = [] };
 

@@ -82,6 +82,9 @@ public sealed record GraphRunRequest(string RunId, string TicketId, string Proje
     public GraphResponsibilitySettings? ResponsibilitySettings { get; init; }
     public long OrganizationVersion { get; init; }
     public bool HandoffRequired { get; init; }
+    public string? BaseCommit { get; init; }
+    public string? RetryCheckpoint { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore] public Action<string,string,string>? ObserveWorkspace { get; init; }
 }
 public sealed record GraphRunResult(string Status, string Output, string? Error = null,
     string? SessionId = null)

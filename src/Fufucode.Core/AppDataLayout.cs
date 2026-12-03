@@ -22,6 +22,7 @@ public sealed class AppDataLayout
     public static string DefaultRoot() => FumoDataRoot.Default();
 
     public string Root { get; }
+    public string WorkspaceRoot => Backend.WorkspacePool.For(Root).Root;
     public string RuntimeDirectory => Path.Combine(Root, "runtime");
     /// <summary>后端无关的代理配置目录（FUMO 与后端插件共用）。</summary>
     public string AgentDirectory => Path.Combine(Root, "agent");

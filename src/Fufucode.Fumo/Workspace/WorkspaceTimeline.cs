@@ -3,7 +3,7 @@ using System.Text.Json;
 namespace Fufucode.Core.Backend;
 
 /// <summary>在真正派发与返回之间拍照，包括命令写盘后失败或被取消的情况。</summary>
-public sealed class WorkspaceTimeline(ShadowGitHistory history, KernelEventLog log)
+public sealed class WorkspaceTimeline(ShadowGitHistory history, KernelEventLog log, bool perRound = false, Action<string>? onRound = null)
 {
     private readonly SemaphoreSlim _writes = new(1);
     public ShadowGitHistory History => history;
@@ -13,7 +13,8 @@ public sealed class WorkspaceTimeline(ShadowGitHistory history, KernelEventLog l
         var id = await history.CheckpointAsync(ct).ConfigureAwait(false);
         log.Append(new("baseline") { Checkpoint = id });
     }
-    public Capability Track(Capability tool) => !tool.Descriptor.ChangesWorkspace ? tool : tool with
+    public async Task EndRound(CancellationToken ct) { if (perRound) { var id = await history.CheckpointAsync(ct); log.Append(new("round-checkpoint") { Checkpoint = id }); onRound?.Invoke(id); } }
+    public Capability Track(Capability tool) => perRound || !tool.Descriptor.ChangesWorkspace ? tool : tool with
     {
         Execute = async (call, ct) =>
         {
@@ -37,12 +38,18 @@ public sealed class WorkspaceTimeline(ShadowGitHistory history, KernelEventLog l
     {
         yield return new(new(new("workspace_diff", "比较本会话的两个工作区检查点。",
             """{"type":"object","properties":{"from":{"type":"string"},"to":{"type":"string"}},"required":["from","to"]}"""), ToolEffect.Read),
-            async (call, ct) => { using var doc = JsonDocument.Parse(call.ArgumentsJson); return new(call.Id, true,
-                await history.DiffAsync(Id(doc, "from"), Id(doc, "to"), ct)); });
+            async (call, ct) =>
+            {
+                using var doc = JsonDocument.Parse(call.ArgumentsJson); return new(call.Id, true,
+                await history.DiffAsync(Id(doc, "from"), Id(doc, "to"), ct));
+            });
         yield return new(new(new("workspace_restore", ShadowGitHistory.RestoreNotice,
             """{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"""), ToolEffect.Write),
-            async (call, ct) => { using var doc = JsonDocument.Parse(call.ArgumentsJson); await history.RestoreAsync(Id(doc, "id"), ct);
-                return new(call.Id, true, ShadowGitHistory.RestoreNotice); });
+            async (call, ct) =>
+            {
+                using var doc = JsonDocument.Parse(call.ArgumentsJson); await history.RestoreAsync(Id(doc, "id"), ct);
+                return new(call.Id, true, ShadowGitHistory.RestoreNotice);
+            });
         yield return new(new(new("recall", "按事件序号闭区间取回原文；长结果用 offset、limit 分页。",
             """{"type":"object","properties":{"from":{"type":"integer"},"to":{"type":"integer"},"offset":{"type":"integer"},"limit":{"type":"integer"}},"required":["from","to"]}"""), ToolEffect.Read),
             (call, ct) =>

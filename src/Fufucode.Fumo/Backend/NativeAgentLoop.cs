@@ -178,6 +178,7 @@ public sealed class NativeAgentLoop
                     Usage: response.Usage) { ReasoningContent = response.ReasoningContent, ProviderState = response.ProviderState };
                 conversationHistory.Add(finalMsg);
                 options.OnMessageAppended?.Invoke(finalMsg);
+                if(options.EndRound is not null) await options.EndRound(cancellationToken);
                 // 纯文本流期间也允许插话：模型本轮结束不代表在途用户输入已处理。
                 // 先将它入历史，再继续请求，避免留到用户下一次发送才生效。
                 if (NextSteering(options.TakeSteeringMessage, options.TakeSteering) is { } userMessage)
@@ -298,6 +299,7 @@ public sealed class NativeAgentLoop
                 var results = await (options.Execution ?? new KernelScheduler()).RunAsync(callList, Describe,
                     options.Workspace, ExecuteOneAsync, options, cancellationToken).ConfigureAwait(false);
                 for (int i = 0; i < results.Length; i++) Record(callList[i], results[i]);
+                if(options.EndRound is not null) await options.EndRound(CancellationToken.None);
                 cancellationToken.ThrowIfCancellationRequested();
             }
 

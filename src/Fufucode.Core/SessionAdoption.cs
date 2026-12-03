@@ -25,7 +25,7 @@ public static class SessionAdoption
         Path.Combine(layout.ProjectSessionsDirectory(projectId), MarkerFileName);
 
     /// <summary>写入目录标记；内容一致时不写盘（这条在打开会话的热路径上）。</summary>
-    public static void WriteMarker(AppDataLayout layout, string projectId, string projectPath)
+    public static void WriteMarker(AppDataLayout layout, string projectId, string projectPath,bool required=false)
     {
         try
         {
@@ -42,7 +42,7 @@ public static class SessionAdoption
                 writer.WriteEndObject();
             });
         }
-        catch
+        catch when(!required)
         {
             // 标记只是救援线索，写不进去不能影响会话打开。
         }
@@ -111,6 +111,9 @@ public static class SessionAdoption
                         continue;
                     }
                     targetId = directoryId;
+                    var identity=new Backend.WorkspaceService(layout.Root).Lookup(projectPath!)?.Identity;
+                    if(identity?.ProjectId is not null && Directory.Exists(identity.ProjectPath))
+                    { metadata.TryInsertProjectWithId(identity.ProjectId,identity.ProjectPath);metadata.BindChatView(targetId,projectPath!,metadata.GetOrCreateProject(identity.ProjectPath).Id); }
                     projects++;
                 }
 

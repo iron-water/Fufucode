@@ -16,22 +16,27 @@ public partial class MainWindow
     {
         if (IdleReal() is { } reason) throw new InvalidOperationException(reason);
         var host = _host!;
-        var destination = Path.Combine(Fufucode.Core.AppDataLayout.DefaultRoot(),
-            "worktrees", Guid.NewGuid().ToString("N"));
         _switching = true;
         _actions.RefreshCapabilities();
         try
         {
-            var worktree = await GitWorktreeService.CreateAsync(host.ProjectPath, destination);
-            host.Manager.SetProjectTrustDecision(worktree.Path, ProjectTrustDecision.DoNotTrust);
-            var result = await host.Manager.ForkIntoProjectAsync(host.Current, worktree.Path);
+            await host.Current.RefreshHistoryAsync();
+            SessionForkResult result;
+            if(host.Current.Session.Backend == BackendId.NativeCSharp) result = await host.Manager.ForkAsync(host.Current,host.Current.History.Cursor ?? throw new InvalidOperationException("会话尚无分叉点。"));
+            else
+            {
+                var source=host.Manager.Metadata.GetOrCreateProject(host.ProjectPath);
+                var view=await new Core.Backend.WorkspaceService(host.Manager.Layout.Root).ForkAsync(new(source.Path,source.Path,source.Id,Trusted:()=>host.Manager.GetProjectTrustStatus(source.Path).Decision==ProjectTrustDecision.Trust),"HEAD");
+                result=await host.Manager.ForkIntoProjectAsync(host.Current,view.Root);
+            }
+            var destination=result.Session.Project.Path;
             var id = result.Session.Session.Id;
             await result.Session.DisposeAsync();
-            new MainWindow(_options with { ProjectPath = worktree.Path, SessionId = id }).Show();
+            new MainWindow(_options with { ProjectPath = destination, SessionId = id }).Show();
         }
         catch (Exception error)
         {
-            throw new InvalidOperationException($"工作树分支失败：{error.Message}\n若工作树已经创建，将保留在 {destination}，不会自动删除。", error);
+            throw new InvalidOperationException($"工作区分叉失败：{error.Message}", error);
         }
         finally { _switching = false; _actions.RefreshCapabilities(); }
     }

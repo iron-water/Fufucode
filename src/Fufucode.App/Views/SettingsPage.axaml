@@ -860,6 +860,11 @@
                   </Border>
                   <Border Classes="settingsRow">
                     <StackPanel Spacing="6" x:Name="AboutPaths">
+                      <Grid Classes="settingsPathRow" ColumnDefinitions="120,*,Auto">
+                        <TextBlock Classes="meta" Text="工作区"/>
+                        <TextBlock Grid.Column="1" Classes="meta" Text="{Binding WorkspaceStatus}" TextWrapping="Wrap"/>
+                        <Button Grid.Column="2" Classes="subtle" Content="设置" Click="WorkspaceSettingsClick"/>
+                      </Grid>
                       <Grid Classes="settingsPathRow" ColumnDefinitions="120,*,Auto" ColumnSpacing="8">
                         <TextBlock Grid.Column="0" Classes="meta" Text="数据目录" VerticalAlignment="Center"/>
                         <TextBlock Grid.Column="1" Classes="caption mono" Text="{Binding DataRootText}" AutomationProperties.HelpText="{Binding DataRootText}"

@@ -671,6 +671,8 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
         RebuildFilteredModels();
     }
     public string? DataRoot => _context?.DataRoot ?? Program.SelfTestDataRoot;
+    public string WorkspaceStatus => DataRoot is { } data ? Fufucode.Core.Backend.WorkspacePool.For(data).Status : "不可用";
+    internal void RefreshWorkspaceStatus()=>OnPropertyChanged(nameof(WorkspaceStatus));
 
     public ObservableCollection<string> ModelRows { get; } = new();
     public ObservableCollection<ModelChoice> ModelChoices { get; } = new();
@@ -1994,6 +1996,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
         PiVersion = context.IsMock ? "mock 模式不可用" : context.PiVersion();
         NodeVersion = context.IsMock ? "mock 模式不可用" : context.NodeVersion();
         DataRootText = context.DataRoot ?? "mock 模式不可用";
+        RefreshWorkspaceStatus();
         AgentDirectoryText = context.AgentDirectory ?? "mock 模式不可用";
         LogsDirectoryText = context.LogsDirectory ?? "mock 模式不可用";
         VersionRows.Clear();

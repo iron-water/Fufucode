@@ -306,6 +306,7 @@ public sealed class ManagedDevelopmentWorkspace
         info.Environment["GIT_LITERAL_PATHSPECS"] = "1";
         if (index is not null) info.Environment["GIT_INDEX_FILE"] = index;
         info.ArgumentList.Add("--no-optional-locks");
+          info.ArgumentList.Add("-c");info.ArgumentList.Add("core.longpaths=true");
         foreach (var argument in arguments) info.ArgumentList.Add(argument);
         using var process = Process.Start(info) ?? throw new IOException("Could not start Git.");
         using var output = new MemoryStream();

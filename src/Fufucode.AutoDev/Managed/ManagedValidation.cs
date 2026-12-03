@@ -21,16 +21,19 @@ public sealed class ManagedValidationPolicy
     public IReadOnlyList<string> GeneratedFiles { get; }
     public IReadOnlyList<string> ProtectedFiles { get; }
     public string Digest { get; }
+    internal IReadOnlyDictionary<string,string> Shared { get; }
 
     public ManagedValidationPolicy(IEnumerable<string>? generatedDirectories = null,
-        IEnumerable<string>? generatedFiles = null, IEnumerable<string>? protectedFiles = null)
+        IEnumerable<string>? generatedFiles = null, IEnumerable<string>? protectedFiles = null, IEnumerable<Backend.WorkspaceDependencyKey>? dependencies = null)
     {
         GeneratedDirectories = Copy(generatedDirectories);
         GeneratedFiles = Copy(generatedFiles);
         ProtectedFiles = Copy(protectedFiles);
+        Shared = (dependencies??[]).SelectMany(d=>d.Share.Select(p=>new KeyValuePair<string,string>(Normalize(p),d.Hash))).OrderBy(p=>p.Key,StringComparer.Ordinal).ToDictionary();
+        if(Shared.Any(p=>p.Value.Length!=64 || !p.Value.All(char.IsAsciiHexDigit) || ProtectedFiles.Any(f=>f==p.Key || f.StartsWith(p.Key+"/",StringComparison.Ordinal)))) throw new ArgumentException("无效或遮蔽受保护文件的依赖声明。");
         Digest = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
         {
-            SchemaVersion = 1, GeneratedDirectories, GeneratedFiles, ProtectedFiles
+            SchemaVersion = 2, GeneratedDirectories, GeneratedFiles, ProtectedFiles, Shared
         })));
     }
 
@@ -109,8 +112,9 @@ public sealed class ManagedValidation
         {
             foreach (var path in Directory.EnumerateFileSystemEntries(directory).Order(StringComparer.Ordinal))
             {
-                RejectLinks(path);
                 var relative = Path.GetRelativePath(root, path).Replace('\\', '/');
+                if(policy.Shared.ContainsKey(OperatingSystem.IsWindows()?relative.ToUpperInvariant():relative)) continue;
+                RejectLinks(path);
                 var dir = Directory.Exists(path);
                 var excluded = policy.Excludes(relative, dir);
                 if (!excluded)

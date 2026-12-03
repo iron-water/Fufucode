@@ -21,6 +21,10 @@ internal static class GraphRecoveryInspector
         var snapshot = graph.ReadSnapshot();
         var runs = snapshot.Runs.Where(r => r.TicketId == ticketId).ToArray();
         var workspaces = new List<object>();
+        var service=new Fufucode.Core.Backend.WorkspaceService(layout.Root);
+        var retainedView=service.FindGraph(snapshot.ProjectId,ticketId);
+        if(retainedView is not null)workspaces.Add(new {view=retainedView.Root, retainedView.BaseCommit, task=ticketId,
+            lastCheckpoint=snapshot.Entries.LastOrDefault(e=>e.TicketId==ticketId && e.Kind=="workspace-checkpoint" && e.Actor=="host")?.Text });
         foreach (var entry in snapshot.Entries.Where(e => e.TicketId == ticketId && e.Kind == "run-result" && e.Actor == "executor"))
         {
             using var data = JsonDocument.Parse(entry.Text);
@@ -30,7 +34,7 @@ internal static class GraphRecoveryInspector
             if (!path.StartsWith(root, StringComparison.OrdinalIgnoreCase)) throw new IOException("Recovery manifest is outside the managed sandbox.");
             try
             {
-                var retained = await ManagedDevelopmentWorkspace.LoadAsync(path, ct).ConfigureAwait(false);
+                var retained = await GraphWorkspaceCandidate.Load(layout,path,snapshot.ProjectPath,ticketId, ct,delivered:snapshot.Tickets.Single(t=>t.Id==ticketId).Status=="Done").ConfigureAwait(false);
                 workspaces.Add(new { manifest = retained.Manifest, integrity = "verified retained Git identity and candidate hash" });
             }
             catch (Exception error) when (error is IOException or InvalidOperationException or ArgumentException)

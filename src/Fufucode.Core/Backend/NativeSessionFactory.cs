@@ -45,16 +45,20 @@ public static class NativeSessionFactory
 
         host ??= new("chat", Path.GetFullPath(workspaceRoot ?? Environment.CurrentDirectory));
         workspaceRoot = Path.GetFullPath(host.Workspace);
+        var workspaces = new WorkspaceService(settings.DataRoot, host.ApplicationServices);
+        var identity = host.WorkspaceIdentity ?? workspaces.Lookup(workspaceRoot)?.Identity ?? new(workspaceRoot,null,null,null,workspaceRoot);
+        var projectRoot = identity.ProjectPath;
+        host = host with { WorkspaceIdentity = identity };
         var log = new KernelEventLog();
         log.Bind(persistFilePath);
-        var timeline = new WorkspaceTimeline(new(workspaceRoot, settings.DataRoot), log);
-        var parameters = KernelParameters.Load(workspaceRoot);
+        var timeline = new WorkspaceTimeline(new(workspaceRoot, settings.DataRoot, workspaces), log, host.CheckpointPerRound,host.RoundCheckpoint);
+        var parameters = KernelParameters.Load(projectRoot);
         var evaluator = new Security.SecurityPolicyEvaluator(new(settings.DataRoot), workspaceRoot)
             { ManagedWorkspaceRoot = workspaceRoot };
         log.RulesStamp = () => $"1:{host.Allowed}:{host.Permissions.Level}:{evaluator.Store.Revision}";
         var audit = new Security.SecurityAuditStore(settings.DataRoot);
-        var authority = new ModelAuthority(() => evaluator.Store.Current.GrantsFor(workspaceRoot), host.GrantCeiling);
-        var scripts = new ScriptCatalog(workspaceRoot, settings.DataRoot, authority, log, () => host.Permissions);
+        var authority = new ModelAuthority(() => evaluator.Store.Current.GrantsFor(projectRoot), host.GrantCeiling);
+        var scripts = new ScriptCatalog(projectRoot, settings.DataRoot, authority, log, () => host.Permissions);
         PureCSharpAgentEngine? activeEngine = null;
         var configure = authority.Configure(() => activeEngine ?? throw new InvalidOperationException("会话尚未启动。"));
         var builtin = new ProductionToolDispatcher(workspaceRoot) { SecurityEvaluator = evaluator, CommandServices = host.ApplicationServices,
@@ -72,8 +76,8 @@ public static class NativeSessionFactory
         var plugins = new NativeToolComposite(builtin, pluginProviders);
         var catalog = toolRegistry as IPluginToolCatalog ?? plugins;
         bool discoverSkills = skills is null, discoverMcp = mcp is null;
-        skills ??= SkillRegistry.Discover(workspaceRoot);
-        mcp ??= McpManager.Load(workspaceRoot);
+        skills ??= SkillRegistry.Discover(projectRoot);
+        mcp ??= McpManager.Create(McpConfigLoader.Load(projectRoot,executionRoot:workspaceRoot));
         var gateway = new McpGatewayDispatcher(builtin, mcp);
         IEnumerable<Capability> BaseRoutes()
         {
@@ -142,10 +146,10 @@ public static class NativeSessionFactory
         chat.RefreshSources = async token =>
         {
             token.ThrowIfCancellationRequested();
-            if (discoverSkills) skills = SkillRegistry.Discover(workspaceRoot);
+            if (discoverSkills) skills = SkillRegistry.Discover(projectRoot);
             if (discoverMcp)
             {
-                var configs = McpConfigLoader.Load(workspaceRoot);
+                var configs = McpConfigLoader.Load(projectRoot,executionRoot:workspaceRoot);
                 if (System.Text.Json.JsonSerializer.Serialize(configs) != System.Text.Json.JsonSerializer.Serialize(mcp.Servers))
                 {
                     var previous = mcp; mcp = McpManager.Create(configs); gateway = new McpGatewayDispatcher(builtin, mcp);

@@ -87,6 +87,7 @@ public sealed partial class PersistentSessionManager
         }
         _requireApprovalBridge = requireApprovalBridge;
         _metadata = new DesktopMetadataStore(_layout);
+        MigrateChatViews();
         _settings = new AppSettingsStore(_layout);
         _credentials = credentialResolver ?? (OperatingSystem.IsWindows() ?
             new WindowsPasswordVaultCredentialResolver() : new EnvironmentCredentialResolver());
@@ -232,19 +233,22 @@ public sealed partial class PersistentSessionManager
 
     /// <summary>Inspect before starting Pi so an RPC session never silently decides trust for the user.</summary>
     public ProjectTrustStatus GetProjectTrustStatus(string projectPath) =>
-        InspectTrust(_metadata.GetOrCreateProject(projectPath), ExtensionSnapshot());
+        InspectTrust(SourceProject(projectPath), ExtensionSnapshot());
+
+    private ProjectRecord SourceProject(string path) => _metadata.GetOrCreateProject(new WorkspaceService(_layout.Root).Lookup(path)?.Identity.ProjectPath ?? path);
 
     /// <summary>Save an explicit application decision. It takes effect when the next Pi process starts.</summary>
     public ProjectTrustStatus SetProjectTrustDecision(string projectPath, ProjectTrustDecision decision)
     {
         if (!Enum.IsDefined(decision)) throw new ArgumentOutOfRangeException(nameof(decision));
-        var project = _metadata.GetOrCreateProject(projectPath);
+        var project = SourceProject(projectPath);
         _metadata.SetPreference(TrustPreferenceKey(project), decision == ProjectTrustDecision.Trust ? "trust" : "deny");
         return InspectTrust(project, ExtensionSnapshot());
     }
 
     private ProjectTrustStatus InspectTrust(ProjectRecord project, IReadOnlyList<string> userExtensions)
     {
+        project = SourceProject(project.Path);
         var saved = _metadata.GetPreference(TrustPreferenceKey(project));
         var decision = saved switch
         {
@@ -393,9 +397,13 @@ public sealed partial class PersistentSessionManager
         {
             if (destination is null)
             {
-                view = await timeline.History.Forks.ForkAsync(checkpoint, ct).ConfigureAwait(false);
+                var source = SourceProject(session.Project.Path);
+                view = await timeline.History.Workspaces.ForkAsync(new(session.Project.Path,source.Path,source.Id,GitDirectory:timeline.History.Repository,
+                    Trusted:()=>GetProjectTrustStatus(source.Path).Decision == ProjectTrustDecision.Trust),checkpoint,ct).ConfigureAwait(false);
                 destination = _metadata.GetOrCreateProject(view.Root);
+                _metadata.BindChatView(destination.Id,view.Root,source.Id);
             }
+            else if(timeline.History.Workspaces.Lookup(destination.Path)?.Identity.ProjectId is { } originId) _metadata.BindChatView(destination.Id,destination.Path,originId);
             var childHistory = new ShadowGitHistory(destination.Path, _layout.Root);
             await childHistory.SeedForkAsync(timeline.History, checkpoint, ct).ConfigureAwait(false);
             var child = _metadata.CreateForkSession(destination, session.Session.Id, entryId);
@@ -442,6 +450,7 @@ public sealed partial class PersistentSessionManager
         var project = _metadata.GetOrCreateProject(projectPath);
         if (project.Id == owned.ProjectId)
             throw new InvalidOperationException("An independent project fork requires a different working directory.");
+        if(new WorkspaceService(_layout.Root).Lookup(projectPath)?.Identity.ProjectId is {} sourceId) _metadata.BindChatView(project.Id,project.Path,sourceId);
         var extensions = ValidateUserExtensions();
         var trust = RequireTrustDecision(project, extensions);
         var digest = Sha256(source);

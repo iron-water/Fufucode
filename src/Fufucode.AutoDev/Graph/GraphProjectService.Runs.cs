@@ -7,7 +7,8 @@ namespace Fufucode.Plugins.AutoDev.Graph;
 
 public sealed partial class GraphProjectService
 {
-    public Task RunTicketAsync(string ticketId, CancellationToken cancellationToken = default)
+    public Task RunTicketAsync(string ticketId, CancellationToken cancellationToken = default) => RunFromAsync(ticketId,null,null,cancellationToken);
+    public Task RunFromAsync(string ticketId,string? baseCommit,string? checkpoint=null,CancellationToken cancellationToken=default)
     {
         lock (_gate)
         {
@@ -23,11 +24,11 @@ public sealed partial class GraphProjectService
                 ApplyOrganization(CommandId(), organization.Version, "Human explicitly selected this work for execution",
                     [..organization.Responsibilities, responsibility], [responsibility.Id]);
             }
-            return StartManagedRun(context, ticketId, cancellationToken, false).Task;
+            return StartManagedRun(context, ticketId, cancellationToken, false,baseCommit,checkpoint).Task;
         }
     }
 
-    private ManagedRun StartManagedRun(ProjectContext context, string ticketId, CancellationToken cancellationToken, bool automatic)
+    private ManagedRun StartManagedRun(ProjectContext context, string ticketId, CancellationToken cancellationToken, bool automatic,string? baseCommit=null,string? checkpoint=null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (context.Runs.ContainsKey(ticketId)) throw new InvalidOperationException("This ticket already has a managed run.");
@@ -148,6 +149,8 @@ public sealed partial class GraphProjectService
                     runOptions, answerBatch.Length > 0 || handoffs.Length > 0 ? null : sessionId)
                 {
                     ResponsibilitySettings = settings,
+                    BaseCommit=baseCommit, RetryCheckpoint=checkpoint,
+                    ObserveWorkspace=(kind,path,version)=> { lock(_gate) context.Kernel.Atomic((connection,transaction)=> { Entry(context,connection,transaction,ticketId,null,"workspace-"+kind,Serialize(new { path, version }),runId,"host"); return true; }); },
                     OrganizationVersion = organization.Version,
                     HandoffRequired = handoffs.Length > 0,
                     Identity = new GraphExecutionIdentity(responsibility.Id, responsibility.Role,

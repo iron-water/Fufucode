@@ -39,6 +39,7 @@ internal static class ProjectTrustResources
     public static IReadOnlyList<string> Find(string projectPath)
     {
         var result = new List<string>();
+        if (File.Exists(Path.Combine(projectPath,".fumo","workspace.json"))) result.Add(Path.Combine(projectPath,".fumo","workspace.json"));
         var piDirectory = Path.Combine(projectPath, ".pi");
         foreach (var entry in PiEntries)
         {

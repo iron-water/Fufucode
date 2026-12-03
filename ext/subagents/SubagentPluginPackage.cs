@@ -24,7 +24,7 @@ public sealed class SubagentPluginPackage : IPluginPackage
     {
         ArgumentNullException.ThrowIfNull(scope);
         var generation = new SubagentGeneration();
-        var factory = new SubagentFactory(generation);
+        var factory = new SubagentFactory(generation, new WorkspaceService(scope.Context.DataRoot ?? Fufucode.Core.FumoDataRoot.Default(),scope.Context.Services));
         NativeSubagentRegistry.Register(factory);
         scope.OnDisposeAsync(async () =>
         {
@@ -66,12 +66,12 @@ public sealed class SubagentPluginPackage : IPluginPackage
             ]);
     }
 
-    private sealed class SubagentFactory(SubagentGeneration generation) : INativeSubagentFactory
+    private sealed class SubagentFactory(SubagentGeneration generation,WorkspaceService workspaces) : INativeSubagentFactory
     {
         public INativeSubagentRuntime Create(IPureModelClient modelClient, IPureToolDispatcher capabilities,
             string? defaultModelId, string? workspaceRoot,
             IReadOnlyList<PureToolDefinition> capabilityDefinitions) =>
-            new SubagentRuntime(generation, modelClient, capabilities, defaultModelId, workspaceRoot,
+            new SubagentRuntime(generation, workspaces, modelClient, capabilities, defaultModelId, workspaceRoot,
                 capabilityDefinitions);
     }
 
@@ -85,11 +85,12 @@ public sealed class SubagentPluginPackage : IPluginPackage
         private readonly IReadOnlyList<PureToolDefinition> _capabilityDefinitions;
         private SubagentRunner _runner;
 
-        public SubagentRuntime(SubagentGeneration generation, IPureModelClient modelClient,
+        private readonly WorkspaceService _workspaces;
+        public SubagentRuntime(SubagentGeneration generation, WorkspaceService workspaces, IPureModelClient modelClient,
             IPureToolDispatcher capabilities, string? defaultModelId, string? workspaceRoot,
             IReadOnlyList<PureToolDefinition> capabilityDefinitions)
         {
-            _generation = generation;
+            _generation = generation; _workspaces=workspaces;
             _modelClient = modelClient;
             _capabilities = capabilities;
             _defaultModelId = defaultModelId;
@@ -151,10 +152,10 @@ public sealed class SubagentPluginPackage : IPluginPackage
 
         private SubagentRunner CreateRunner()
         {
-            var runner = new SubagentRunner(AgentRegistry.Discover(_workspaceRoot), _modelClient,
+            var runner = new SubagentRunner(AgentRegistry.Discover(_workspaceRoot is null ? null : _workspaces.Lookup(_workspaceRoot)?.Identity.ProjectPath ?? _workspaceRoot), _modelClient,
                 _capabilities, _defaultModelId, _workspaceRoot, _capabilityDefinitions)
             {
-                Lifetime = _generation
+                Lifetime = _generation, Workspaces=_workspaces
             };
             runner.Progress = progress => _progress?.Invoke(new NativeSubagentProgress(
                 progress.JobId, progress.Agent, progress.Kind, progress.Detail));

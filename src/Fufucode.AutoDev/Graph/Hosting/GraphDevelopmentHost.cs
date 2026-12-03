@@ -98,11 +98,13 @@ public sealed class GraphDevelopmentHost
         try
         {
             var binding = Bind(ticketId, manifestPath);
-            var workspace = await ManagedDevelopmentWorkspace.LoadAsync(binding.Path, ct);
+            var workspace = await GraphWorkspaceCandidate.Load(layout,binding.Path,binding.ProjectPath,ticketId,ct);
             CheckManifest(workspace.Manifest, binding.ProjectPath);
-            await VerifyPatchTree(workspace.Manifest, ct);
+            if(workspace.View is { } view) { var fresh=await view.PublishAsync(ct); if(Convert.ToHexString(SHA256.HashData(fresh.Patch))!=workspace.Manifest.PatchHash) throw new IOException("视图内容与候选补丁不一致。"); }
+            else await VerifyPatchTree(workspace.Manifest, ct);
             // Never capture here: capture would overwrite the executor's fixed candidate.
-            var fingerprint = ManagedValidation.Fingerprint(workspace.Manifest.WorktreePath, policy);
+            var candidatePolicy = PolicyFor(workspace.View);
+            var fingerprint = ManagedValidation.Fingerprint(workspace.Manifest.WorktreePath, candidatePolicy);
             var environment = "graph-host/" + Environment.ProcessId;
             var runner = new ManagedValidation(Path.Combine(layout.Root, "auto-dev", "validation", Guid.NewGuid().ToString("N")),
                 environment, new(ticketId, binding.RunId, binding.Digest),
@@ -114,10 +116,10 @@ public sealed class GraphDevelopmentHost
                     var current = Bind(ticketId, binding.Path);
                     if (current != binding) throw new InvalidOperationException("Graph candidate changed during approval.");
                     return approved;
-                }, policy: policy);
+                }, policy: candidatePolicy);
             var contract = new ManagedValidationContract(Guid.NewGuid().ToString("N"), ticketId, binding.RunId,
                 binding.Digest, workspace.Manifest.WorktreePath, fingerprint, Path.GetFullPath(spec.Executable), spec.Arguments,
-                spec.Timeout, environment, policy.Digest);
+                spec.Timeout, environment, candidatePolicy.Digest);
             var receipt = await runner.RunAsync(contract, ct);
             var result = new GraphCandidateValidation(ticketId, binding.RunId, binding.Path, workspace.Manifest, contract, receipt);
             lock (live) live.Add(result, runner);
@@ -164,7 +166,7 @@ public sealed class GraphDevelopmentHost
             ct.ThrowIfCancellationRequested();
             if (!VerifyCurrent(result)) throw new InvalidOperationException("Candidate changed during integration approval.");
             graph.RequireDeliveryAuthorization(result.TicketId);
-            var workspace = await ManagedDevelopmentWorkspace.LoadAsync(result.ManifestPath, ct);
+            var workspace = await GraphWorkspaceCandidate.Load(layout,result.ManifestPath,m.RepositoryPath,result.TicketId,ct);
             if (workspace.Manifest != m && JsonSerializer.Serialize(workspace.Manifest) != JsonSerializer.Serialize(m))
                 throw new InvalidOperationException("Manifest changed after validation.");
             var integrationRoot = Path.Combine(layout.Root, "auto-dev", "integration");
@@ -177,13 +179,14 @@ public sealed class GraphDevelopmentHost
                 result.Contract.AcceptanceDigest, Path.Combine(directory, "journal.json"),
                 workspace.Manifest.CandidateCommit ?? throw new InvalidOperationException("Versioned candidate required."), null, "Preparing");
             await SaveState(intent);
-            var transaction = await ManagedGitIntegration.PrepareAsync(workspace, integrationRoot, ct, transactionId);
+            var transaction = workspace.View is not null ? await ManagedGitIntegration.PrepareAsync(m.RepositoryPath,m.BaseHead,m.CandidateCommit!,m.CandidateRef!,await File.ReadAllBytesAsync(m.PatchPath,ct),integrationRoot,ct,transactionId) : await ManagedGitIntegration.PrepareAsync(await ManagedDevelopmentWorkspace.LoadAsync(result.ManifestPath,ct), integrationRoot, ct, transactionId);
             await SaveState(intent with { PreparedCommit = transaction.PreparedCommit, Status = transaction.Status.ToString() });
             lock (live) transactions[result] = transaction;
             if (transaction.PreparedCommit is null)
                 throw new InvalidOperationException("Integration requires repair; retained journal: " + transaction.JournalPath + ": " + transaction.Error);
             var integrated = workspace.Manifest;
-            var targetFingerprint = ManagedValidation.Fingerprint(transaction.WorktreePath, policy);
+            await HydrateTarget(workspace.View,transaction.WorktreePath,ct);
+            var targetFingerprint = ManagedValidation.Fingerprint(transaction.WorktreePath, PolicyFor(workspace.View));
             lock (live)
             {
                 transactions[result] = transaction;
@@ -219,14 +222,15 @@ public sealed class GraphDevelopmentHost
             graph.RequireDeliveryAuthorization(original.TicketId);
             if (binding.RunId != original.RunId || binding.Digest != original.Contract.AcceptanceDigest)
                 throw new InvalidOperationException("Ticket/run acceptance changed.");
-            var current = await ManagedDevelopmentWorkspace.LoadAsync(original.ManifestPath, ct);
+            var current = await GraphWorkspaceCandidate.Load(layout,original.ManifestPath,binding.ProjectPath,original.TicketId,ct);
             if (JsonSerializer.Serialize(current.Manifest) != JsonSerializer.Serialize(manifest))
                 throw new InvalidOperationException("Integrated manifest changed.");
             var transaction = transactions[original];
             await RequireHead(transaction.WorktreePath, transaction.PreparedCommit!, ct);
             string fingerprint;
             lock (live) fingerprint = integratedFingerprints[original];
-            if (ManagedValidation.Fingerprint(transaction.WorktreePath, policy) != fingerprint)
+            var targetPolicy=PolicyFor(current.View);
+            if (ManagedValidation.Fingerprint(transaction.WorktreePath, targetPolicy) != fingerprint)
                 throw new InvalidOperationException("Applied target content changed before validation.");
             var environment = "graph-target/" + Environment.ProcessId + "/" + transaction.PreparedCommit;
             // Starting a replacement validation invalidates earlier capabilities for this integration.
@@ -245,10 +249,10 @@ public sealed class GraphDevelopmentHost
                     graph.RequireDeliveryAuthorization(original.TicketId);
                     await RequireHead(transaction.WorktreePath, transaction.PreparedCommit!, token);
                     return approved;
-                }, policy: policy);
+                }, policy: targetPolicy);
             var contract = new ManagedValidationContract(Guid.NewGuid().ToString("N"), original.TicketId, original.RunId,
                 binding.Digest, transaction.WorktreePath, fingerprint, original.Contract.Executable,
-                original.Contract.Arguments.ToArray(), original.Contract.Timeout, environment, policy.Digest);
+                original.Contract.Arguments.ToArray(), original.Contract.Timeout, environment, targetPolicy.Digest);
             var receipt = await runner.RunAsync(contract, ct);
             var result = new GraphIntegratedValidation(original, manifest, contract, receipt);
             lock (live) integratedLive.Add(result, runner);
@@ -405,6 +409,8 @@ public sealed class GraphDevelopmentHost
                     StillAuthorized, true, continuation, continuationReason, review?.Id);
             graph.CompleteLinkedRepairs(result.Original.TicketId, transaction.PreparedCommit!, output);
             await SaveState(state with { Status = "Completed" });
+            if(GraphWorkspaceCandidate.IsProvider(result.Original.ManifestPath)) await new Fufucode.Core.Backend.WorkspaceService(layout.Root).Open(result.Manifest.WorktreePath).DisposeAsync();
+            if(state.RepairTicketId is {} repairId && new Fufucode.Core.Backend.WorkspaceService(layout.Root).FindGraph(graph.ReadSnapshot().ProjectId,repairId) is {} repairView) await repairView.DisposeAsync();
         }
         finally { serial.Release(); }
     }
@@ -472,7 +478,9 @@ public sealed class GraphDevelopmentHost
             await RequireCleanTree(tx.WorktreePath, ct);
             transactions[original] = tx;
             integrated[original] = original.Manifest;
-            integratedFingerprints[original] = ManagedValidation.Fingerprint(tx.WorktreePath, policy);
+            var targetView=(await GraphWorkspaceCandidate.Load(layout,original.ManifestPath,original.Manifest.RepositoryPath,original.TicketId,ct)).View;
+            await HydrateTarget(targetView,tx.WorktreePath,ct);
+            integratedFingerprints[original] = ManagedValidation.Fingerprint(tx.WorktreePath, PolicyFor(targetView));
             await SaveState(state with { PreparedCommit = tx.PreparedCommit });
             return new(original.Manifest, true) { Transaction = tx };
         }
@@ -489,7 +497,7 @@ public sealed class GraphDevelopmentHost
             var binding = Bind(state.TicketId, state.ManifestPath);
             if (binding.RunId != state.RunId || binding.Digest != state.AcceptanceDigest)
                 throw new InvalidOperationException("Recovery belongs to an obsolete Graph run/acceptance contract.");
-            var workspace = await ManagedDevelopmentWorkspace.LoadAsync(state.ManifestPath, ct);
+            var workspace = await GraphWorkspaceCandidate.Load(layout,state.ManifestPath,binding.ProjectPath,state.TicketId,ct,delivered:graph.ReadSnapshot().Tickets.Single(t=>t.Id==state.TicketId).Status=="Done");
             var checkedJournal = CheckedJournal(journalPath);
             var directory = Path.GetDirectoryName(checkedJournal)!;
             ManagedIntegrationTransaction tx;
@@ -733,8 +741,7 @@ public sealed class GraphDevelopmentHost
 
     private static async Task RequireCleanTree(string tree, CancellationToken ct)
     {
-        var result = await ReadGitAsync(tree, ["status", "--porcelain=v1", "-z", "--untracked-files=all"], ct);
-        if (result.Code != 0 || result.Output.Length != 0) throw new InvalidOperationException("Retained integration tree is not clean.");
+        await ManagedGitIntegration.RequireClean(tree, ct, integrationTree:true);
     }
     private static async Task<(int Code, string Output)> ReadGitAsync(string tree, string[] arguments, CancellationToken ct)
     {
@@ -788,6 +795,8 @@ public sealed class GraphDevelopmentHost
         if (!Same(m.RepositoryPath, project) || m.Status != ManagedWorkspaceStatus.CandidateReady || string.IsNullOrEmpty(m.PatchHash))
             throw new InvalidOperationException("Candidate repository/status mismatch.");
     }
+    private ManagedValidationPolicy PolicyFor(Fufucode.Core.Backend.WorkspaceView? view) => view is null || view.Record.Dependencies.Length==0 ? policy : new(policy.GeneratedDirectories,policy.GeneratedFiles,policy.ProtectedFiles,view.Record.Dependencies);
+    private Task HydrateTarget(Fufucode.Core.Backend.WorkspaceView? view,string work,CancellationToken ct) => view is null ? Task.CompletedTask : new Fufucode.Core.Backend.WorkspaceService(layout.Root).PrepareValidationAsync(view,work,()=>new DesktopMetadataStore(layout).GetPreference("project-trust:"+view.Record.Identity.ProjectId)=="trust",ct);
     private static string FileHash(string path) { RejectLinks(path); using var file = File.OpenRead(path); return Convert.ToHexString(SHA256.HashData(file)); }
     private static bool Same(string a, string b) => string.Equals(Path.GetFullPath(a).TrimEnd(Path.DirectorySeparatorChar),
         Path.GetFullPath(b).TrimEnd(Path.DirectorySeparatorChar), OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);

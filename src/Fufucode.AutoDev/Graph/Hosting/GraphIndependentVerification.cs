@@ -46,7 +46,7 @@ internal static class GraphIndependentVerification
                     validation = new { verification.Status, verification.ExitCode, verification.ContractHash }, diff = diff.Text,
                     deliveryEvidence });
             result = await graph.ExecuteIndependentReviewAsync(new(ticketId, reviewId, policy.Model!, prompt,
-                graph.ReadOptions().BudgetMinutes), token).ConfigureAwait(false);
+                graph.ReadOptions().BudgetMinutes,repository), token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
             if (!result.Status.Equals("Completed", StringComparison.OrdinalIgnoreCase) || result.Error is not null)
                 throw new GraphIndependentReviewException(result.Error ?? "The independent model turn did not complete.");

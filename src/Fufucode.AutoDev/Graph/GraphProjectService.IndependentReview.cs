@@ -5,7 +5,7 @@ using static Fufucode.Plugins.AutoDev.Graph.GraphStorage;
 
 namespace Fufucode.Plugins.AutoDev.Graph;
 
-internal sealed record GraphIndependentReviewRun(string TicketId, string ReviewId, string Model, string Prompt, int BudgetMinutes);
+internal sealed record GraphIndependentReviewRun(string TicketId, string ReviewId, string Model, string Prompt, int BudgetMinutes,string? Repository=null);
 internal interface IGraphIndependentReviewer
 {
     Task<GraphRunResult> ReviewAsync(GraphIndependentReviewRun request, CancellationToken token);

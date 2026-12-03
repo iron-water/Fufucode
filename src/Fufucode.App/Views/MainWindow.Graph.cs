@@ -423,6 +423,8 @@ public partial class MainWindow
         if (!Directory.Exists(full)) throw new DirectoryNotFoundException(full);
         if (_vm?.Input.IsTurnActive == true) throw new InvalidOperationException("请先停止当前聊天。");
         if (!await ConfirmLeaveSettingsAsync()) return;
+        var workspacePool=Fufucode.Core.Backend.WorkspacePool.For(GraphLayout.Root);
+        if(!Program.SelfTestMode && OperatingSystem.IsWindows() && !workspacePool.Support.Supported && !workspacePool.Options.DeclinedDevDrive) await Views.WorkspaceSetupDialog.Show(this,GraphLayout);
         SaveWorkModeLayout();
         var manager = new PersistentSessionManager(string.Empty, string.Empty, GraphLayout);
         manager.Metadata.GetOrCreateProject(full);

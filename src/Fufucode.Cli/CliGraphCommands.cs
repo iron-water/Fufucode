@@ -21,7 +21,7 @@ internal static class CliGraphCommands
           reviews [change-id]                    Read pending and settled reorganization measurements
           ticket <file.json>                     Create work (title, goal, moduleIds, acceptance)
           trust <trusted|untrusted>              Record the project trust decision
-          run <ticket-id> [--validation FILE]     Execute one ticket
+          run <ticket-id> [base-commit [checkpoint]] [--validation FILE]     Execute or retry one ticket
           advance [--validation FILE]            Run the authorized queue until idle
           deliver --validation FILE              Process pending candidates using approved checks
           goal-evidence <ticket-id>               Inspect delegated child evidence and verified versions
@@ -181,7 +181,7 @@ internal static class CliGraphCommands
                 ArgumentNullException.ThrowIfNull(request.Acceptance);
                 await WriteAsync(output, graph.CreateTicket(request.Title, request.Goal, request.ModuleIds, request.Acceptance));
                 return 0;
-            case ["run", _] or ["advance"] or ["deliver"] when command != "deliver" || checks is not null:
+            case ["run", _] or ["run", _, _] or ["run", _, _, _] or ["advance"] or ["deliver"] when command != "deliver" || checks is not null:
                 if (cli.Backend is not (null or BackendId.NativeCSharp))
                     throw new ArgumentException("Graph currently requires the FUMO backend.");
                 if (cli.ModelOverride is { } model && command != "deliver")
@@ -200,7 +200,7 @@ internal static class CliGraphCommands
                 {
                     var before = graph.ReadSnapshot();
                     if (command == "advance") await graph.SetAutonomyAsync(true, token);
-                    if (command == "run") await graph.RunTicketAsync(args[1], token);
+                    if (command == "run") await graph.RunFromAsync(args[1],args.Count>2?args[2]:null,args.Count>3?args[3]:null,token);
                     GraphSnapshot snapshot;
                     long observedRevision;
                     do

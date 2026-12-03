@@ -16,6 +16,12 @@ using Fufucode.App.ViewModels;
 
 namespace Fufucode.App.Views;
 
+public partial class SettingsPage
+{
+    private async void WorkspaceSettingsClick(object? sender,RoutedEventArgs e)
+    { if(DataContext is SettingsPageViewModel {DataRoot: { } root} vm && TopLevel.GetTopLevel(this) is Window window) { await WorkspaceSetupDialog.Show(window,new(root));vm.RefreshWorkspaceStatus(); } }
+}
+
 public partial class SettingsPage : UserControl
 {
     private readonly Dictionary<Grid, RowLayout> _rowLayouts = new();

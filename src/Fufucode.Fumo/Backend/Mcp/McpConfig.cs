@@ -53,7 +53,7 @@ public static class McpConfigLoader
         Path.Combine(workspaceRoot, ".fumo", "mcp.json");
 
     /// <summary>加载并合并配置；同名服务器项目级覆盖用户级。</summary>
-    public static IReadOnlyList<McpServerConfig> Load(string? workspaceRoot, string? userHome = null)
+    public static IReadOnlyList<McpServerConfig> Load(string? workspaceRoot, string? userHome = null,string? executionRoot=null)
     {
         userHome ??= Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         var merged = new Dictionary<string, McpServerConfig>(StringComparer.OrdinalIgnoreCase);
@@ -73,7 +73,7 @@ public static class McpConfigLoader
             if (File.Exists(projectPath))
             {
                 var (servers, _, _) = Parse(projectPath);
-                foreach (var server in servers) merged[server.Name] = server;
+                foreach (var server in servers) merged[server.Name] = executionRoot is null ? server : server with {WorkingDirectory=string.IsNullOrEmpty(server.WorkingDirectory)?executionRoot:Path.GetFullPath(server.WorkingDirectory,executionRoot)};
             }
         }
 

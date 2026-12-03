@@ -8,20 +8,24 @@ public sealed class ShadowGitHistory : IWorkspaceHistory
 {
     public string Root { get; }
     public string Repository { get; }
-    public IWorkspaceHistory Forks { get; }
+    public WorkspaceService Workspaces { get; }
+    private readonly string[] shared;
+    private readonly string[] addPaths;
     public WorkspaceCaps Caps => WorkspaceCaps.Checkpoint | WorkspaceCaps.Restore;
     public const string RestoreNotice = "仅还原工作区文件；进程、数据库服务和外部服务状态不会还原。";
-    public ShadowGitHistory(string root, string dataRoot)
+    public static string RepositoryPath(string root, string dataRoot) => Path.Combine(Path.GetFullPath(dataRoot), "workspace-history", Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(WorkspaceFiles.Key(root)))));
+    public ShadowGitHistory(string root, string dataRoot, WorkspaceService? workspaces = null)
     {
         Root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
         if (Root.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).Contains(".git", StringComparer.OrdinalIgnoreCase))
             throw new ArgumentException("不能将用户 Git 元数据目录绑定为工作区。");
-        var key = OperatingSystem.IsWindows() ? Root.ToUpperInvariant() : Root;
-        Repository = Path.Combine(Path.GetFullPath(dataRoot), "workspace-history", Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key))));
+        Repository = RepositoryPath(Root, dataRoot);
         var relative = Path.GetRelativePath(Root, Repository);
         if (!Path.IsPathRooted(relative) && relative != ".." && !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal))
             throw new ArgumentException("影子历史数据根不能位于受跟踪的工作区内。");
-        Forks = DevDriveHistory.Select(Root, Path.Combine(Path.GetFullPath(dataRoot), "workspace-views"), Repository);
+        Workspaces = workspaces ?? new(dataRoot);
+        shared = Workspaces.Lookup(Root)?.Dependencies.SelectMany(d => d.Share).ToArray() ?? WorkspaceConfiguration.Load(Root).Dependencies?.SelectMany(d => d.Share).ToArray() ?? [];
+        addPaths = WorkspaceDependencies.Pathspec(shared);
     }
     private Task<string> Git(CancellationToken ct, params string[] args) => WorkspaceGit.Text(Repository, Root, args, ct);
 
@@ -49,9 +53,9 @@ public sealed class ShadowGitHistory : IWorkspaceHistory
     }
     private async Task<string> Capture(CancellationToken ct)
     {
-        CheckLayout(ct);
         await Initialize(ct);
-        try { await Git(ct, "add", "--all", "--", "."); }
+        await CheckLayout(ct);
+        try { await Git(ct, ["add", "--all", "--", .. addPaths]); }
         catch (IOException error) when (error.Message.Contains("does not have a commit checked out", StringComparison.OrdinalIgnoreCase))
         { throw new NotSupportedException("工作区含未提交的嵌套 Git 仓库，无法建立完整检查点。", error); }
         var staged = await Git(ct, "ls-files", "--stage", "-z");
@@ -66,24 +70,24 @@ public sealed class ShadowGitHistory : IWorkspaceHistory
         return id;
     }
     // 在 git add 识别 gitlink 之前停下：只看目录项，不读取根或嵌套仓库的 .git 内容。
-    private void CheckLayout(CancellationToken ct)
+    private async Task CheckLayout(CancellationToken ct)
     {
-        var todo = new Stack<string>(); todo.Push(Root);
-        while (todo.TryPop(out var directory))
+        var excluded = shared.ToHashSet(WorkspaceFiles.Comparer);
+        List<string> dirs = [Root];
+        while (dirs.Count != 0)
         {
             ct.ThrowIfCancellationRequested();
-            foreach (var entry in new DirectoryInfo(directory).EnumerateFileSystemInfos())
-            {
-                if (entry.Name.Equals(".git", StringComparison.OrdinalIgnoreCase))
+            List<DirectoryInfo> next = [];
+            foreach (var directory in dirs)
+                foreach (var entry in new DirectoryInfo(directory).EnumerateDirectories())
                 {
-                    if (directory != Root) throw new NotSupportedException("工作区含嵌套 Git 仓库，无法建立完整检查点：" + directory);
-                    continue;
+                    if (entry.Name.Equals(".git", StringComparison.OrdinalIgnoreCase) || excluded.Contains(Path.GetRelativePath(Root, entry.FullName).Replace('\\', '/'))) continue;
+                    next.Add(entry);
                 }
-                if (entry is not DirectoryInfo) continue;
-                if ((entry.Attributes & FileAttributes.ReparsePoint) != 0)
-                    throw new NotSupportedException("工作区含目录链接，不能保证只快照本工作区：" + entry.FullName);
-                todo.Push(entry.FullName);
-            }
+            if (next.Count == 0) break;
+            var names = next.Select(e => Path.GetRelativePath(Root, e.FullName).Replace('\\', '/')).ToArray();
+            var ignored = Encoding.UTF8.GetString(await WorkspaceGit.Run(Repository, Root, ["check-ignore", "--no-index", "-z", "--stdin"], ct, input: Encoding.UTF8.GetBytes(string.Join('\0', names) + "\0"), missingOk: true)).Split('\0').ToHashSet(WorkspaceFiles.Comparer);
+            dirs = []; for (int i = 0; i < next.Count; i++) { if (ignored.Contains(names[i])) continue; if (next[i].Attributes.HasFlag(FileAttributes.ReparsePoint)) throw new NotSupportedException("工作区含目录链接：" + next[i].FullName); dirs.Add(next[i].FullName); }
         }
     }
     public async Task<string> CheckpointAsync(CancellationToken ct)
@@ -95,9 +99,9 @@ public sealed class ShadowGitHistory : IWorkspaceHistory
         WorkspaceGit.Oid(checkpoint);
         using var lease = await LockAsync(ct);
         await Initialize(ct);
-        CheckLayout(ct);
+        await CheckLayout(ct);
         await Git(ct, "fetch", "--no-tags", "--no-write-fetch-head", source.Repository, checkpoint);
-        await Git(ct, "add", "--all", "--", ".");
+        await Git(ct, ["add", "--all", "--", .. addPaths]);
         if (await Git(ct, "write-tree") != await Git(ct, "rev-parse", checkpoint + "^{tree}"))
             throw new IOException("目标工作区与分叉检查点不一致；没有覆盖目标文件。");
         var current = await Git(ct, "for-each-ref", "--format=%(objectname)", "refs/heads/history");
@@ -119,6 +123,4 @@ public sealed class ShadowGitHistory : IWorkspaceHistory
     }
     public Task<string> DiffAsync(string from, string to, CancellationToken ct) =>
         Git(ct, "diff", "--no-ext-diff", "--no-textconv", WorkspaceGit.Oid(from), WorkspaceGit.Oid(to), "--");
-    public Task<IWorkspaceView> ForkAsync(string from, CancellationToken ct) => throw new NotSupportedException("请使用 worktree 分叉提供者。");
-    public Task<GitCandidate> PublishAsync(IWorkspaceView view, CancellationToken ct) => throw new NotSupportedException();
 }

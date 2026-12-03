@@ -31,11 +31,15 @@ public sealed class KernelPermissions(ApprovalLevel minimum = ApprovalLevel.Full
 public sealed record KernelHost(string Identity, string Workspace, ToolEffect Allowed = ToolEffect.All)
 {
     public KernelBudget Budget { get; init; } = new();
+    public WorkspaceIdentity? WorkspaceIdentity { get; init; }
+    public bool CheckpointPerRound { get; init; }
+    public Action<string>? RoundCheckpoint { get; init; }
     public KernelPermissions Permissions { get; init; } = new();
     public ModelGrant GrantCeiling { get; init; } = ModelGrant.All;
     public Services.KernelServices? ApplicationServices { get; init; }
     public Func<IEnumerable<Capability>> Tools { get; init; } = () => [];
-    public bool Allows(CapabilityDescriptor tool) => (tool.Effects & ~Allowed) == 0;
+    public Func<CapabilityDescriptor,bool>? Authorize { get; init; }
+    public bool Allows(CapabilityDescriptor tool) => (tool.Effects & ~Allowed) == 0 && (Authorize?.Invoke(tool) ?? true);
 }
 
 public interface IApprover { Task<bool> ApproveAsync(PureToolCall call, CancellationToken token); }

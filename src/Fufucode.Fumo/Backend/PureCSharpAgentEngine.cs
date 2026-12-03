@@ -397,6 +397,7 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
                 ReasoningEffort = request.ReasoningEffort,
                 PrepareRequest = ct => PrepareRequestAsync(effectiveModel, ct),
                 OnModelUsage = OnModelUsage,
+                EndRound = Workspace is { } timeline ? timeline.EndRound : null,
                 RecoverFromContextOverflow = ct => RecoverFromContextOverflowAsync(effectiveModel, ct),
                 CurrentMode = () => Mode,
                 TakeSteeringMessage = TakeSteeringMessage,

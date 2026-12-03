@@ -23,7 +23,7 @@ public enum SessionRepointOutcome
 /// <summary>Only desktop metadata lives here. Pi JSONL remains the sole conversation history.</summary>
 public sealed class DesktopMetadataStore
 {
-    public const int SchemaVersion = 4;
+    public const int SchemaVersion = 5;
     /// <summary>Read-only reports tolerate every schema that still has the session/project tables.</summary>
     public const int MinimumReadOnlySchemaVersion = 2;
     private readonly string _path;
@@ -107,6 +107,7 @@ public sealed class DesktopMetadataStore
             AddColumn(connection, tx, "sessions", "backend_id", "ALTER TABLE sessions ADD COLUMN backend_id TEXT NOT NULL DEFAULT 'pi';");
             AddColumn(connection, tx, "sessions", "backend_session_id", "ALTER TABLE sessions ADD COLUMN backend_session_id TEXT;");
         }
+        if(version < 5) AddColumn(connection,tx,"projects","source_id","ALTER TABLE projects ADD COLUMN source_id TEXT REFERENCES projects(id)");
         Execute(connection, tx, $"PRAGMA user_version={SchemaVersion}");
         tx.Commit();
     }
@@ -337,7 +338,7 @@ public sealed class DesktopMetadataStore
     {
         using var connection = Open();
         using var command = connection.CreateCommand();
-        command.CommandText = "SELECT id,path FROM projects ORDER BY path COLLATE NOCASE";
+        command.CommandText = "SELECT id,path FROM projects WHERE source_id IS NULL ORDER BY path COLLATE NOCASE";
         using var reader = command.ExecuteReader();
         var projects = new List<ProjectRecord>();
         while (reader.Read()) projects.Add(new(reader.GetString(0), reader.GetString(1)));
@@ -363,7 +364,7 @@ public sealed class DesktopMetadataStore
     {
         using var connection = Open();
         using var command = connection.CreateCommand();
-        command.CommandText = SelectSessions + " WHERE project_id=$project ORDER BY last_opened_utc DESC";
+        command.CommandText = SelectSessions + " WHERE project_id=$project OR project_id IN (SELECT id FROM projects WHERE source_id=$project) ORDER BY last_opened_utc DESC";
         command.Parameters.AddWithValue("$project", projectId);
         using var reader = command.ExecuteReader();
         var sessions = new List<SessionRecord>();
@@ -395,6 +396,14 @@ public sealed class DesktopMetadataStore
 
     private const string SelectSessions =
         "SELECT id,project_id,file_path,name,was_active,last_opened_utc,parent_session_id,fork_entry_id,forked_at_utc,backend_id,backend_session_id FROM sessions";
+
+    internal void BindChatView(string id,string path,string sourceId)
+    {
+        using var db=Open(); using var cmd=db.CreateCommand();
+        cmd.CommandText="UPDATE projects SET path=$p,path_key=$k,source_id=$s WHERE id=$id AND id<>$s";
+        cmd.Parameters.AddWithValue("$id",id);cmd.Parameters.AddWithValue("$p",path);cmd.Parameters.AddWithValue("$k",AppDataLayout.PathKey(path));cmd.Parameters.AddWithValue("$s",sourceId);
+        if(cmd.ExecuteNonQuery()!=1)throw new IOException("无法绑定 Chat 分叉身份。");
+    }
 
     private static SessionRecord ReadSession(SqliteDataReader reader) => new(
         reader.GetString(0), reader.GetString(1), reader.IsDBNull(2) ? null : reader.GetString(2),

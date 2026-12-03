@@ -3,6 +3,7 @@ namespace Fufucode.Core.Backend;
 /// <summary>每回合的输入和观测点；不允许在回调里扩张已声明的工具集合。</summary>
 public sealed record LoopOptions
 {
+    public Func<CancellationToken,Task>? EndRound { get; init; }
     public Action<PureAgentMessage>? OnMessageAppended { get; init; }
     public ModelStreamCallbacks? StreamCallbacks { get; init; }
     public Action<PureToolCall>? OnToolStarting { get; init; }

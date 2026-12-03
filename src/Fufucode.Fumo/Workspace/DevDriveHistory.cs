@@ -1,84 +1,84 @@
+using System.Diagnostics;
 using System.Text;
+using System.Text.Json;
 
 namespace Fufucode.Core.Backend;
 
-/// <summary>不可变 Git 基线只签出一次，同一检查点的后续分叉在同卷复制区块；发布始终产生标准 Git 二进制补丁。</summary>
-public sealed class DevDriveHistory(string repository, string viewsDirectory, string? gitDirectory = null) : IWorkspaceHistory
-{
-    private readonly string _git = gitDirectory ?? Path.Combine(repository, ".git");
-    public WorkspaceCaps Caps => DevDriveBlocks.Probe(viewsDirectory).Supported ? WorkspaceCaps.Fork | WorkspaceCaps.Publish : 0;
-    public static IWorkspaceHistory Select(string repo, string views, string? git = null) =>
-        DevDriveBlocks.Probe(Path.GetDirectoryName(Path.GetFullPath(views))!).Supported ? new DevDriveHistory(repo, views, git) : new GitWorktreeProvider(repo, views, git);
+internal sealed record WorkspaceBase(string Key, string Commit, string Git, string Repository, string Objects, string? DerivedFrom,
+    string AutoCrlf, string Eol, string[] Dependencies, DateTimeOffset CreatedUtc, DateTimeOffset UsedUtc, long Bytes, int Clones = 0, double CloneSeconds = 0, int Rotations = 0);
 
-    public async Task<IWorkspaceView> ForkAsync(string from, CancellationToken ct)
+public sealed class DevDriveHistory : IWorkspaceForkProvider
+{
+    public string Name => "refs";
+    public async Task<WorkspaceMaterialization> CreateAsync(WorkspaceBuild b, CancellationToken ct)
     {
-        var support = DevDriveBlocks.Probe(Path.GetDirectoryName(Path.GetFullPath(viewsDirectory))!);
-        if (!support.Supported) throw new PlatformNotSupportedException(support.Reason);
-        var id = await WorkspaceGit.Text(_git, repository, ["rev-parse", "--verify", "--end-of-options", (from == "HEAD" ? from : WorkspaceGit.Oid(from)) + "^{commit}"], ct);
-        WorkspaceGit.Oid(id);
-        var pool = Directory.CreateDirectory(Path.GetFullPath(viewsDirectory)).FullName;
-        var cache = Directory.CreateDirectory(Path.Combine(pool, "bases")).FullName;
-        string basis = Path.Combine(cache, id);
-        if (!Directory.Exists(basis))
+        if (!b.Pool.Support.Supported) throw new PlatformNotSupportedException(b.Pool.Support.Reason);
+        var common = WorkspaceFiles.Full(await WorkspaceGit.Text(b.GitDirectory, b.Request.Repository, ["rev-parse", "--path-format=absolute", "--git-common-dir"], ct));
+        var objects = WorkspaceFiles.Full(await WorkspaceGit.Text(b.GitDirectory, b.Request.Repository, ["rev-parse", "--path-format=absolute", "--git-path", "objects"], ct));
+        if (!Directory.Exists(objects)) throw new IOException("找不到来源对象库：" + objects);
+        async Task<string> Config(string name) => Encoding.UTF8.GetString(await WorkspaceGit.Run(b.GitDirectory, b.Request.Repository, ["config", "--get", name], ct, userConfig: true, missingOk: true)).TrimEnd('\n', '\r');
+        var crlf = await Config("core.autocrlf"); var eol = await Config("core.eol");
+        var hashes = b.Dependencies.Select(d => d.Hash).ToArray();
+        var key = WorkspaceFiles.Hash(JsonSerializer.Serialize(new { git = WorkspaceFiles.Key(common), b.Commit, crlf, eol, hashes }));
+        var item = Path.Combine(b.Pool.Bases, key[..10]); var meta = Path.Combine(item, "entry.json"); var tree = Path.Combine(item, "tree");
+        WorkspaceBase entry;
+        if (File.Exists(meta)) { entry = WorkspaceFiles.Read<WorkspaceBase>(meta); if (entry.Key != key) throw new IOException("基线短 ID 冲突。"); }
+        else
         {
-            var temp = Path.Combine(cache, Guid.NewGuid().ToString("N"));
+            var scratch = b.Pool.Stage(); var work = Path.Combine(scratch, "tree");
+            WorkspaceFiles.Save(Path.Combine(scratch, "pin.json"), new PendingPin(common, b.Request.Repository, b.Commit));
+            await WorkspaceCache.PinAsync(b.Pool, common, b.Request.Repository, b.Commit, ct);
             try
             {
-                await Materialize(temp, id, ct);
-                try { Directory.Move(temp, basis); } catch (IOException) when (Directory.Exists(basis)) { /* 同一检查点已由另一进程发布。 */ }
+                var relatives = WorkspaceCache.Bases(b.Pool).Where(e => WorkspaceFiles.Comparer.Equals(e.Git, common) && e.AutoCrlf == crlf && e.Eol == eol && e.Dependencies.SequenceEqual(hashes)).OrderByDescending(e => e.UsedUtc).ToArray();
+                WorkspaceBase? parent = null;
+                foreach (var e in relatives)
+                {
+                    if (!Directory.Exists(e.Objects)) continue; parent ??= e;
+                    try { await WorkspaceGit.Run(b.GitDirectory, b.Request.Repository, ["merge-base", "--is-ancestor", e.Commit, b.Commit], ct); parent = e; break; }
+                    catch (WorkspaceGitException error) when (error.Code == 1) { /* Not an ancestor; keep the most recent reachable fallback. */ }
+                }
+                if (parent is null) { await Checkout(b, work, ct, objects, crlf, eol); await WorkspaceDependencies.Inject(b, work, tree, ct); }
+                else
+                {
+                    var basis = WorkspaceCache.Tree(b.Pool, parent);
+                    bool saturated = WorkspaceFiles.Clone(basis, work, basis, tree, b.Pool.Support.ClusterBytes, b.Pool.Options.SmallFileBytes, ct);
+                    await WorkspaceGit.Run(Path.Combine(work, ".git"), work, ["checkout", "--detach", b.Commit], ct);
+                    WorkspaceCache.CountClone(b.Pool, parent, saturated);
+                }
+                entry = new(key, b.Commit, common, b.Request.Repository, objects, parent?.Commit, crlf, eol, hashes, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, WorkspaceCache.Size(work));
+                WorkspaceFiles.Save(Path.Combine(scratch, "entry.json"), entry); Directory.Move(scratch, item);
             }
-            finally { Release(cache, temp); }
+            catch { await WorkspaceCache.UnpinIfUnused(b.Pool, common, b.Request.Repository, b.Commit); throw; }
+            finally { b.Pool.Retire(scratch, b.Pool.Staging); }
         }
-        var target = Path.Combine(pool, Guid.NewGuid().ToString("N"));
-        try
-        {
-            Clone(basis, target, support.ClusterBytes, ct);
-            return new View(this, target, id);
-        }
-        catch { Release(pool, target); throw; }
+        var alt = Path.Combine(tree, ".git", "objects", "info", "alternates");
+        if (!WorkspaceFiles.Comparer.Equals(WorkspaceFiles.Full(File.ReadAllText(alt).TrimEnd('\n', '\r')), objects))
+            File.WriteAllText(alt, objects.Replace('\\', '/') + "\n");
+        var start = Stopwatch.GetTimestamp();
+        var warm = Directory.EnumerateDirectories(b.Pool.Warm, key[..10] + "-*").FirstOrDefault();
+        bool overflow = false;
+        if (warm is null) overflow = WorkspaceFiles.Clone(tree, b.ViewRoot, tree, b.ViewRoot, b.Pool.Support.ClusterBytes, b.Pool.Options.SmallFileBytes, ct);
+        else { Directory.Move(warm, b.ViewRoot); WorkspaceCache.RebaseLinks(b.ViewRoot, warm, b.ViewRoot); }
+        entry = entry with { UsedUtc = DateTimeOffset.UtcNow, CloneSeconds = warm is null ? Stopwatch.GetElapsedTime(start).TotalSeconds : entry.CloneSeconds };
+        WorkspaceCache.CountClone(b.Pool, entry, overflow);
+        int k = Math.Min(b.Pool.Options.WarmCount, b.Request.Concurrency);
+        if (k > 0 && entry.Clones > 0 && entry.CloneSeconds > 3) WorkspaceCache.Refill(b.Pool, key, k);
+        return new(Path.Combine(b.ViewRoot, ".git"), key);
     }
-    private async Task Materialize(string temp, string id, CancellationToken ct)
+    internal static async Task Checkout(WorkspaceBuild b, string work, CancellationToken ct, string? objects = null, string? crlf = null, string? eol = null)
     {
-        Directory.CreateDirectory(temp); var local = Path.Combine(temp, ".git");
-        await WorkspaceGit.Run(local, temp, ["init", "--template="], ct);
-        await WorkspaceGit.Run(local, temp, ["config", "core.autocrlf", "false"], ct);
-        await WorkspaceGit.Run(local, temp, ["fetch", "--no-tags", "--no-write-fetch-head", _git, id], ct);
-        await WorkspaceGit.Run(local, temp, ["checkout", "--detach", id], ct);
+        Directory.CreateDirectory(work); var git = Path.Combine(work, ".git");
+        await WorkspaceGit.Run(git, work, ["init", "--template=", "--object-format=" + (b.Commit.Length == 64 ? "sha256" : "sha1")], ct);
+        objects ??= await WorkspaceGit.Text(b.GitDirectory, b.Request.Repository, ["rev-parse", "--path-format=absolute", "--git-path", "objects"], ct);
+        await File.WriteAllTextAsync(Path.Combine(git, "objects", "info", "alternates"), WorkspaceFiles.Full(objects).Replace('\\', '/') + "\n", ct);
+        foreach (var (name, value) in new[] { ("core.autocrlf", crlf), ("core.eol", eol) })
+        { var v = value ?? Encoding.UTF8.GetString(await WorkspaceGit.Run(b.GitDirectory, b.Request.Repository, ["config", "--get", name], ct, userConfig: true, missingOk: true)).Trim(); if (v.Length != 0) await WorkspaceGit.Run(git, work, ["config", name, v], ct); }
+        await WorkspaceGit.Run(git, work, ["config", "core.longpaths", "true"], ct);
+        var attrs = await WorkspaceGit.Text(b.GitDirectory, b.Request.Repository, ["rev-parse", "--path-format=absolute", "--git-path", "info/attributes"], ct);
+        if (File.Exists(attrs)) { Directory.CreateDirectory(Path.Combine(git, "info")); File.Copy(attrs, Path.Combine(git, "info", "attributes")); }
+        await WorkspaceGit.Run(git, work, ["checkout", "--detach", b.Commit], ct);
     }
-    private static void Clone(string source, string target, uint cluster, CancellationToken ct)
-    {
-        Directory.CreateDirectory(target);
-        foreach (var entry in new DirectoryInfo(source).EnumerateFileSystemInfos())
-        {
-            ct.ThrowIfCancellationRequested();
-            if (entry.Attributes.HasFlag(FileAttributes.ReparsePoint)) throw new NotSupportedException("不克隆链接或重解析点：" + entry.FullName);
-            var dest = Path.Combine(target, entry.Name);
-            if (entry is DirectoryInfo) Clone(entry.FullName, dest, cluster, ct); else DevDriveBlocks.Copy(entry.FullName, dest, cluster, ct);
-        }
-    }
-    public async Task<GitCandidate> PublishAsync(IWorkspaceView view, CancellationToken ct)
-    {
-        if (view is not View v || v.Provider != this) throw new ArgumentException("视图归属不匹配。");
-        var local = Path.Combine(v.Root, ".git"); if (!Directory.Exists(local) || new DirectoryInfo(local).Attributes.HasFlag(FileAttributes.ReparsePoint)) throw new IOException("候选仓库结构已变化。");
-        await WorkspaceGit.Run(local, v.Root, ["add", "--all", "--", "."], ct);
-        var patch = await WorkspaceGit.Run(local, v.Root, ["diff", "--cached", "--binary", "--no-ext-diff", "--no-textconv", v.BaseCommit, "--"], ct);
-        var names = await WorkspaceGit.Run(local, v.Root, ["diff", "--cached", "--name-only", "-z", v.BaseCommit, "--"], ct);
-        return new(v.BaseCommit, patch, Encoding.UTF8.GetString(names).Split('\0', StringSplitOptions.RemoveEmptyEntries));
-    }
-    private sealed class View(DevDriveHistory provider, string path, string id) : IWorkspaceView
-    { internal DevDriveHistory Provider => provider; public string Root => path; public string BaseCommit => id;
-        public ValueTask DisposeAsync() { provider.Close(path); return ValueTask.CompletedTask; } }
-    private void Close(string path) => Release(Path.GetFullPath(viewsDirectory), path);
-    private static void Release(string parent, string path)
-    {
-        if (!Directory.Exists(path)) return;
-        if (!Guid.TryParseExact(Path.GetFileName(path), "N", out _) || Path.GetDirectoryName(Path.GetFullPath(path)) != parent ||
-            new DirectoryInfo(path).Attributes.HasFlag(FileAttributes.ReparsePoint)) throw new IOException("拒绝清理非托管视图。");
-        foreach (var f in new DirectoryInfo(path).EnumerateFiles("*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint }))
-            if (f.Attributes.HasFlag(FileAttributes.ReadOnly)) f.Attributes &= ~FileAttributes.ReadOnly;
-        Directory.Delete(path, true);
-    }
-    public Task<string> CheckpointAsync(CancellationToken ct) => throw new NotSupportedException();
-    public Task RestoreAsync(string id, CancellationToken ct) => throw new NotSupportedException();
-    public Task<string> DiffAsync(string from, string to, CancellationToken ct) => throw new NotSupportedException();
+    public Task RemoveAsync(WorkspacePool pool, WorkspaceRecord r, CancellationToken ct) { pool.Retire(r.Identity.ViewRoot, pool.Views); return Task.CompletedTask; }
 }
+internal sealed record PendingPin(string Git, string Repository, string Commit);

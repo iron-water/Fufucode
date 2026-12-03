@@ -127,6 +127,7 @@ public sealed partial class GraphProjectService : IGraphProjectService, IGraphOr
                     return true;
                 });
                 _projects.Add(key, context); _current = context;
+                if(_executor is Fufucode.App.Integration.GraphNativeExecutor native) try { native.Reconcile(ReadSnapshot()); } catch { _projects.Remove(key);_current=null;throw; }
             }
             catch { kernel?.Dispose(); ownerLock.Dispose(); throw; }
             Notify();

@@ -50,20 +50,28 @@ public static class ManagedGitIntegration
         var manifest = (await ManagedDevelopmentWorkspace.LoadAsync(workspace.ManifestPath, cancellationToken)).Manifest;
         if (manifest.CandidateCommit is null || manifest.CandidateRef is null)
             throw new InvalidOperationException("Capture a versioned candidate before integration.");
-        if (await Head(manifest.RepositoryPath, manifest.CandidateRef, cancellationToken) != manifest.CandidateCommit)
+        return await PrepareCore(manifest.RepositoryPath,manifest.BaseHead,manifest.CandidateCommit,manifest.CandidateRef,await File.ReadAllBytesAsync(manifest.PatchPath,cancellationToken),applicationSandboxRoot,cancellationToken,transactionId,false);
+    }
+    public static Task<ManagedIntegrationTransaction> PrepareAsync(string repository,string baseCommit,string candidateCommit,string candidateRef,byte[] patch,
+        string applicationSandboxRoot,CancellationToken cancellationToken=default,string? transactionId=null) => PrepareCore(repository,baseCommit,candidateCommit,candidateRef,patch,applicationSandboxRoot,cancellationToken,transactionId,true);
+
+    private static async Task<ManagedIntegrationTransaction> PrepareCore(string repository,string baseCommit,string candidateCommit,string candidateRef,byte[] recordedPatch,
+        string applicationSandboxRoot,CancellationToken cancellationToken,string? transactionId,bool provider)
+    {
+        if (provider && (!candidateRef.StartsWith("refs/fumo/candidates/",StringComparison.Ordinal) || !Guid.TryParseExact(candidateRef["refs/fumo/candidates/".Length..],"N",out _) || new[]{baseCommit,candidateCommit}.Any(s=>s.Length is not (40 or 64)||!s.All(char.IsAsciiHexDigit)))) throw new InvalidDataException("无效的候选版本身份。");
+        if (await Head(repository, candidateRef, cancellationToken) != candidateCommit)
             throw new InvalidOperationException("Candidate reference changed.");
-        var candidatePatch = await Git(manifest.RepositoryPath,
-            ["diff", "--binary", "--full-index", "--src-prefix=a/", "--dst-prefix=b/", "--no-ext-diff", "--no-textconv", manifest.BaseHead, manifest.CandidateCommit, "--"], cancellationToken);
-        var recordedPatch = await File.ReadAllBytesAsync(manifest.PatchPath, cancellationToken);
+        var candidatePatch = await Git(repository,
+            ["diff", ..(provider ? new[]{"--no-renames"}:Array.Empty<string>()), "--binary", "--full-index", "--src-prefix=a/", "--dst-prefix=b/", "--no-ext-diff", "--no-textconv", baseCommit, candidateCommit, "--"], cancellationToken);
         if (!candidatePatch.Bytes.SequenceEqual(recordedPatch))
             throw new InvalidOperationException("Candidate commit and recorded patch differ.");
-        using var lease = await RepositoryLease(manifest.RepositoryPath, cancellationToken);
-        var previous = await GetIntegratedCommitAsync(manifest.RepositoryPath, cancellationToken);
-        var baseline = previous ?? manifest.BaseHead;
+        using var lease = await RepositoryLease(repository, cancellationToken);
+        var previous = await GetIntegratedCommitAsync(repository, cancellationToken);
+        var baseline = previous ?? baseCommit;
         // Reject unrelated histories before allocating a merge tree.
-        await Git(manifest.RepositoryPath, ["merge-base", baseline, manifest.CandidateCommit], cancellationToken);
+        await Git(repository, ["merge-base", baseline, candidateCommit], cancellationToken);
         var root = Path.GetFullPath(applicationSandboxRoot);
-        var repo = Path.GetFullPath(manifest.RepositoryPath);
+        var repo = Path.GetFullPath(repository);
         if (root.StartsWith(repo.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) || root == repo)
             throw new ArgumentException("Integration sandbox must be outside the user repository.");
         var id = transactionId ?? Guid.NewGuid().ToString("N");
@@ -73,13 +81,13 @@ public static class ManagedGitIntegration
         if (File.Exists(Path.Combine(directory, "journal.json")) || Directory.Exists(Path.Combine(directory, "tree")))
             throw new InvalidOperationException("Transaction already has retained Git state; recover it instead of overwriting it.");
         var tx = new ManagedIntegrationTransaction(id, repo, Path.Combine(directory, "tree"),
-            Path.Combine(directory, "journal.json"), manifest.CandidateCommit, baseline, previous, null, ManagedIntegrationStatus.Preparing);
+            Path.Combine(directory, "journal.json"), candidateCommit, baseline, previous, null, ManagedIntegrationStatus.Preparing);
         await Save(tx);
         try
         {
             await Git(repo, ["worktree", "add", "--detach", "--", tx.WorktreePath, baseline], cancellationToken);
             var merged = await Git(tx.WorktreePath, ["-c", "user.name=AutoDev", "-c", "user.email=autodev@localhost",
-                "-c", "core.hooksPath=", "merge", "--no-ff", "--no-edit", manifest.CandidateCommit], cancellationToken, true);
+                "-c", "core.hooksPath=", "merge", "--no-ff", "--no-edit", candidateCommit], cancellationToken, true);
             if (merged.Code != 0)
             {
                 tx = tx with { Status = ManagedIntegrationStatus.Conflict, Error = merged.Text + " Merge failed; inspect retained index and conflict tree." };
@@ -103,7 +111,7 @@ public static class ManagedGitIntegration
     public static async Task<ManagedIntegrationTransaction> RefreshPreparedAsync(ManagedIntegrationTransaction transaction,
         CancellationToken cancellationToken = default)
     {
-        await RequireClean(transaction.WorktreePath, cancellationToken);
+        await RequireClean(transaction.WorktreePath, cancellationToken, integrationTree:true);
         var commit = await Head(transaction.WorktreePath, "HEAD", cancellationToken);
         await Git(transaction.RepositoryPath, ["merge-base", "--is-ancestor", transaction.BaseCommit, commit], cancellationToken);
         await Git(transaction.RepositoryPath, ["merge-base", "--is-ancestor", transaction.CandidateCommit, commit], cancellationToken);
@@ -124,7 +132,7 @@ public static class ManagedGitIntegration
             throw new InvalidOperationException("Validation does not identify this prepared version.");
         if (await Head(tx.WorktreePath, "HEAD", cancellationToken) != expectedPreparedCommit)
             throw new InvalidOperationException("Integration HEAD drifted after validation.");
-        await RequireClean(tx.WorktreePath, cancellationToken);
+        await RequireClean(tx.WorktreePath, cancellationToken, integrationTree:true);
         var current = await GetIntegratedCommitAsync(tx.RepositoryPath, cancellationToken);
         if (current is not null && tx.Status is (ManagedIntegrationStatus.Integrated or ManagedIntegrationStatus.Publishing or ManagedIntegrationStatus.Published) &&
             (await Git(tx.RepositoryPath, ["merge-base", "--is-ancestor", expectedPreparedCommit, current], cancellationToken, true)).Code == 0)
@@ -242,9 +250,15 @@ public static class ManagedGitIntegration
         return tx;
     }
 
-    private static async Task RequireClean(string tree, CancellationToken ct)
+    internal static async Task RequireClean(string tree, CancellationToken ct,bool integrationTree=false)
     {
-        if ((await Git(tree, ["status", "--porcelain=v1", "-z", "--untracked-files=all"], ct)).Bytes.Length != 0)
+        var options=integrationTree?await ValidationGitOptions(tree,ct):[];
+        if ((await Git(tree, [..options,"status", "--porcelain=v1", "-z", "--untracked-files=all"], ct)).Bytes.Length != 0)
             throw new InvalidOperationException("Index/worktree contains changes or untracked files; retained without mutation.");
+    }
+    internal static async Task<string[]> ValidationGitOptions(string integrationTree,CancellationToken ct)
+    {
+        var git=(await Git(integrationTree,["rev-parse","--absolute-git-dir"],ct)).Text.Trim();var exclude=Path.Combine(git,"fumo-shared-excludes");
+        return File.Exists(exclude)?["-c","core.excludesFile="+exclude]:[];
     }
 }
