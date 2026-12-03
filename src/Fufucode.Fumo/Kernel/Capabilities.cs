@@ -16,6 +16,9 @@ public sealed record CapabilityDescriptor(PureToolDefinition Definition, ToolEff
     public bool PlanSafe => (Effects & ~(ToolEffect.Read | ToolEffect.Session)) == 0;
     public bool ChangesWorkspace => (Effects & (ToolEffect.Write | ToolEffect.Execute | ToolEffect.Unknown)) != 0;
     public bool ExternalEffects => (Effects & (ToolEffect.Execute | ToolEffect.Network | ToolEffect.Device | ToolEffect.Unknown)) != 0;
+    public IReadOnlyList<ResourceClaim> Resources { get; init; } = [];
+    public IReadOnlyList<CapacityClaim> Pools { get; init; } = [];
+    public IReadOnlyList<ResourceClaim> Claims(PureToolCall call, string root) => Effects.HasFlag(ToolEffect.Unknown) || Resources.Count == 0 ? [Claim(call, root)] : Resources;
     public static CapabilityDescriptor External(PureToolDefinition definition) => new(definition, ToolEffect.Unknown, TrustTier.External);
 
     public ResourceClaim Claim(PureToolCall call, string root)

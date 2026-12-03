@@ -17,6 +17,7 @@ namespace Fufucode.Core.Backend;
 public sealed partial class NativeCSharpChatSession
 {
     public IKernelEventLog KernelEvents => ((PureCSharpAgentEngine)_engine).Events;
+    public bool ResetInvocationTimeout(string id, TimeSpan remaining) => (_engine as PureCSharpAgentEngine)?.Scheduler.ResetTimeout(id, remaining) == true;
     public TerminalFacts TerminalFacts => TerminalFacts.From(KernelEvents.Read());
     public KernelHost? Host => (_engine as PureCSharpAgentEngine)?.Host;
     public IReadOnlyList<PureToolDefinition> DeclaredTools => BuildToolDefinitions();

@@ -58,6 +58,7 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
 
     private IPureModelClient _modelClient;
     private readonly NativeAgentLoop _loop;
+    public KernelScheduler Scheduler { get; } = new();
     // 当前代的可丢弃视图；持久真源只有 Events。回合闸门只允许一个渲染写者。
     private readonly List<PureAgentMessage> _history = [];
     private readonly ContextRenderer _renderer = new();
@@ -372,6 +373,7 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
             {
                 OnMessageAppended = message => { Events.Append(new("message", Message: message)); callbacks?.OnMessageAppended?.Invoke(message); },
                 Frame = () => Events.Frame,
+                Execution = Scheduler,
                 Parameters = Parameters,
                 StreamCallbacks = callbacks?.Stream,
                 OnToolStarting = callbacks?.OnToolStarting,

@@ -85,7 +85,7 @@ public sealed partial class NativeCSharpChatSession
 
     private CancellationToken GetToolCancellationToken(PureToolCall call)
     {
-        if (string.Equals(call.Name, "run_command", StringComparison.Ordinal))
+        if ((_engine as PureCSharpAgentEngine)?.Describe(call.Name).Detachable == true)
         {
             lock (_gate) return _backgroundToolsCts.Token;
         }

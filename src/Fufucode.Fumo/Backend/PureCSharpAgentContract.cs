@@ -96,7 +96,11 @@ public sealed record PureModelResponse(string? Text, IReadOnlyList<PureToolCall>
 public sealed record PureToolCall(string Id, string Name, string ArgumentsJson);
 
 /// <summary>工具调度结果。</summary>
-public sealed record PureToolResult(string Id, bool Success, string Content);
+public sealed record PureToolResult(string Id, bool Success, string Content)
+{
+    public bool Detached { get; init; }
+    public bool Cancelled { get; init; }
+}
 
 /// <summary>工具调度契约。</summary>
 public interface IPureToolDispatcher

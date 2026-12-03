@@ -25,6 +25,7 @@ internal sealed class LocalCommandProcess(Process child) : ICommandProcess
     internal static ValueTask<ICommandProcess> Start(ProcessStartInfo start, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
+        if (OperatingSystem.IsWindows()) return ValueTask.FromResult(WindowsJobProcess.Start(start));
         return ValueTask.FromResult<ICommandProcess>(new LocalCommandProcess(Process.Start(start) ?? throw new IOException("系统未返回进程句柄。")));
     }
     public int Id => child.Id;

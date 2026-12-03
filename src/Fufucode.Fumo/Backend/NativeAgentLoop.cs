@@ -73,7 +73,6 @@ public sealed class NativeAgentLoop
         var definitions = options.ToolDefinitions is { } defs ? Array.AsReadOnly(defs.ToArray()) : null;
 
         CapabilityDescriptor Describe(PureToolCall call) => options.Describe(call.Name);
-        ResourceClaim Claim(PureToolCall call) => Describe(call).Claim(call, options.Workspace);
         var allToolResults = new List<PureToolResult>();
         PureUsage? lastUsage = null;
         var iterations = 0;
@@ -130,6 +129,7 @@ public sealed class NativeAgentLoop
                     modelSpan.PublishProgress();
                     try
                     {
+                        using var slot = await ProcessCapacity.EnterAsync(new("model:" + (request.ModelId ?? "default"), 8), cancellationToken).ConfigureAwait(false);
                         response = await RequestModelAsync(request, options.StreamCallbacks, cancellationToken).ConfigureAwait(false);
                     }
                     catch (OperationCanceledException) { modelSpan.Cancel(); throw; }
@@ -221,15 +221,14 @@ public sealed class NativeAgentLoop
             else
             {
                 var callList = response.ToolCalls;
-                var completed = new HashSet<string>(StringComparer.Ordinal);
 
                 void Record(PureToolCall call, PureToolResult result)
                 {
                     result = result with { Id = call.Id };
-                    completed.Add(call.Id);
                     allToolResults.Add(result);
                     var sequence = options.RecordEvent?.Invoke(new("result", Call: call, Result: result, ExternalEffects: Describe(call).ExternalEffects));
-                    options.OnToolCompleted?.Invoke(call, result);
+                    // 合成结果只补协议配对；UI 在回合终态发 Cancelled，不伪造工具已执行结束。
+                    if (!result.Cancelled) options.OnToolCompleted?.Invoke(call, result);
                     var toolMsg = new PureAgentMessage(PureAgentRole.Tool, PruneToolResult(result.Content, options.Parameters, sequence),
                         ToolCallId: call.Id);
                     conversationHistory.Add(toolMsg);
@@ -296,105 +295,10 @@ public sealed class NativeAgentLoop
                     }
                 }
 
-                try
-                {
-                    var i = 0;
-                    while (i < callList.Count)
-                    {
-                        cancellationToken.ThrowIfCancellationRequested();
-                        var call = callList[i];
-                        if (Claim(call).Access != ResourceAccess.Barrier)
-                        {
-                            var batch = new List<PureToolCall> { call };
-                            while (i + 1 < callList.Count &&
-                                   !batch.Any(prior => options.Scheduler.Conflicts(Claim(prior), Claim(callList[i + 1]))))
-                            {
-                                i++;
-                                batch.Add(callList[i]);
-                            }
-
-                            if (batch.Count == 1)
-                            {
-                                options.OnToolStarting?.Invoke(call);
-                                Record(call, await ExecuteOneAsync(call, cancellationToken).ConfigureAwait(false));
-                            }
-                            else
-                            {
-                                using var batchSpan = PerfTracer.Step("tool.batch", "count", PerfTracer.Invariant(batch.Count));
-                                foreach (var b in batch) options.OnToolStarting?.Invoke(b);
-                                var tasks = batch.Select(c => ExecuteOneAsync(c, cancellationToken)).ToArray();
-                                try { await Task.WhenAll(tasks).ConfigureAwait(false); }
-                                finally
-                                {
-                                    for (var j = 0; j < batch.Count; j++)
-                                        Record(batch[j], tasks[j].IsCompletedSuccessfully ? tasks[j].Result :
-                                            new(batch[j].Id, false, "<tool_use_error>canceled before completion</tool_use_error>"));
-                                }
-                            }
-                        }
-                        else if (Describe(call).Detachable &&
-                                 options.WaitForSteering is not null &&
-                                 options.OnToolDetachedToBackground is not null)
-                        {
-                            options.OnToolStarting?.Invoke(call);
-                            var toolToken = options.ToolCancellationProvider?.Invoke(call) ?? cancellationToken;
-                            var toolTask = ExecuteOneAsync(call, toolToken);
-                            using var steerWaitCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                            Task steerTask;
-                            try { steerTask = options.WaitForSteering(steerWaitCts.Token); }
-                            catch (OperationCanceledException) { throw; }
-                            var winner = await Task.WhenAny(toolTask, steerTask).ConfigureAwait(false);
-                            if (winner == toolTask || toolTask.IsCompleted)
-                            {
-                                steerWaitCts.Cancel();
-                                try { await steerTask.ConfigureAwait(false); } catch (OperationCanceledException) { }
-                                Record(call, await toolTask.ConfigureAwait(false));
-                            }
-                            else
-                            {
-                                cancellationToken.ThrowIfCancellationRequested();
-                                options.OnToolDetachedToBackground(call, toolTask);
-                                Record(call, new PureToolResult(call.Id, true,
-                                    "[命令已转入后台继续运行（未中断），用户已发起实时插话；命令完成后结果会自动注入上下文。请立即回应用户的插话。]"));
-                                for (var k = i + 1; k < callList.Count; k++)
-                                {
-                                    var deferred = callList[k];
-                                    Record(deferred, new PureToolResult(deferred.Id, false,
-                                        "<tool_use_error>deferred due to user steer</tool_use_error>"));
-                                }
-                                break;
-                            }
-                        }
-                        else
-                        {
-                            options.OnToolStarting?.Invoke(call);
-                            Record(call, await ExecuteOneAsync(call, cancellationToken).ConfigureAwait(false));
-                        }
-
-                        i++;
-                    }
-                }
-                catch (OperationCanceledException)
-                {
-                    // 中断时仍未完成的调用必须补一条合成 tool_result，
-                    // 否则 assistant(tool_calls) 后面缺少配对的 tool 消息，下一次请求会被 API 拒绝。
-                    // 同一消息也必须经 options.OnMessageAppended 通知会话：RoundRecorder 借此关闭
-                    // 等待中的工具消息，否则取消后会话无法开始新的助手消息。
-                    foreach (var pending in callList)
-                    {
-                        if (completed.Contains(pending.Id)) continue;
-                        var cancelled = new PureToolResult(pending.Id, false,
-                            "<tool_use_error>canceled before completion</tool_use_error>");
-                        allToolResults.Add(cancelled);
-                        // 不调用 options.OnToolCompleted：UI 状态由会话终态标记为 Cancelled，
-                        // 这里只补上协议所需的 tool_result 配对。
-                        var cancelledMsg = new PureAgentMessage(PureAgentRole.Tool, cancelled.Content,
-                            ToolCallId: pending.Id);
-                        conversationHistory.Add(cancelledMsg);
-                        options.OnMessageAppended?.Invoke(cancelledMsg);
-                    }
-                    throw;
-                }
+                var results = await (options.Execution ?? new KernelScheduler()).RunAsync(callList, Describe,
+                    options.Workspace, ExecuteOneAsync, options, cancellationToken).ConfigureAwait(false);
+                for (int i = 0; i < results.Length; i++) Record(callList[i], results[i]);
+                cancellationToken.ThrowIfCancellationRequested();
             }
 
             // 4. 结果已全部按序回填，继续进入下一轮循环，再次请求模型！

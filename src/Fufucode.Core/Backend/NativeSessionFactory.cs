@@ -71,7 +71,7 @@ public static class NativeSessionFactory
                 yield return new(CapabilityDescriptor.External(new(c.Name, c.Description, c.ParametersJsonSchema)),
                     (toolRegistry ?? plugins).DispatchAsync);
             if (skills.HasModelInvocableSkills) yield return new(CapabilityDescriptor.External(SkillRegistry.Definition), skills.DispatchAsync);
-            if (mcp.HasServers) yield return new(CapabilityDescriptor.External(McpGatewayDispatcher.Definition), gateway.DispatchAsync);
+            if (mcp.HasServers) yield return new(CapabilityDescriptor.External(McpGatewayDispatcher.Definition) with { Pools = [new("mcp", 4)] }, gateway.DispatchAsync);
         }
         var childBus = new CapabilityBus(BaseRoutes, host) { Observe = entry => log.Append(entry) };
         var childTools = new Security.SecurityToolDispatcher(childBus, evaluator, audit);
@@ -83,7 +83,7 @@ public static class NativeSessionFactory
         {
             foreach (var c in BaseRoutes()) yield return c;
             if (subagents is { IsActive: true } && subagentTool is not null)
-                yield return new(CapabilityDescriptor.External(subagents.ToolDefinition), subagentTool.DispatchAsync);
+                yield return new(CapabilityDescriptor.External(subagents.ToolDefinition) with { Pools = [new("subagents", 4)] }, subagentTool.DispatchAsync);
         }
         var bus = new CapabilityBus(() => Routes().Select(timeline.Track), host) { Observe = entry => log.Append(entry) };
         evaluator.Describe = name => bus.Find(name) ?? ProductionToolDispatcher.Describe(name);

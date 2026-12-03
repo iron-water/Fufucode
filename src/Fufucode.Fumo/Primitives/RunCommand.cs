@@ -104,7 +104,9 @@ public sealed partial class ProductionToolDispatcher
         PureToolCall call, ProcessStartInfo psi, string cmd,
         ResolvedCommandShell shell, string workingDirectory, int timeoutSeconds, CancellationToken ct)
     {
-        using var timeoutCts = new CancellationTokenSource(TimeSpan.FromSeconds(timeoutSeconds));
+        var scheduledDeadline = InvocationDeadline.Current.Value;
+        scheduledDeadline?.SetDefault(TimeSpan.FromSeconds(timeoutSeconds));
+        using var timeoutCts = scheduledDeadline is null ? new CancellationTokenSource(TimeSpan.FromSeconds(timeoutSeconds)) : new CancellationTokenSource();
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, timeoutCts.Token);
         using var span = PerfTracer.Step("tool.process", "tool", "run_command");
         span.Tag("command", cmd);
@@ -160,6 +162,8 @@ public sealed partial class ProductionToolDispatcher
             }
         }
 
+        // 根进程退出后不能让仍持有 stdout 的后代把排空管道卡住；先终止 Job 中剩余进程。
+        if (process.HasExited && process is WindowsJobProcess) process.Kill();
         if (process.HasExited) HostExecutionAudit?.Invoke(call, "process-exited", process.Id);
         if (ct.IsCancellationRequested) { span.Cancel(); throw new OperationCanceledException(ct); }
 

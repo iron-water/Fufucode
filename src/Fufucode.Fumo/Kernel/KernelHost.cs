@@ -42,12 +42,19 @@ public interface IApprover { Task<bool> ApproveAsync(PureToolCall call, Cancella
 public sealed class SessionApprover(KernelPermissions permissions, Func<PureToolCall, CapabilityDescriptor> describe,
     Func<PureToolCall, CancellationToken, Task<bool>> ask) : IApprover
 {
+    private static readonly SemaphoreSlim HumanDialog = new(1, 1);
     public Task<bool> ApproveAsync(PureToolCall call, CancellationToken token) => permissions.Level switch
     {
         ApprovalLevel.Full => Task.FromResult(true),
         ApprovalLevel.Automatic when !Security.SecurityToolDispatcher.SecurityApprovalRequired &&
             !describe(call).ExternalEffects => Task.FromResult(true),
         ApprovalLevel.Rules when !Security.SecurityToolDispatcher.SecurityApprovalRequired && describe(call).PlanSafe => Task.FromResult(true),
-        _ => ask(call, token)
+        _ => AskOne(call, token)
     };
+    private async Task<bool> AskOne(PureToolCall call, CancellationToken token)
+    {
+        await HumanDialog.WaitAsync(token).ConfigureAwait(false);
+        try { return await ask(call, token).ConfigureAwait(false); }
+        finally { HumanDialog.Release(); }
+    }
 }
