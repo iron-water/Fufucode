@@ -52,7 +52,7 @@ public sealed class SkillRegistry : IPureToolDispatcher
     public bool TryGet(string name, out SkillDefinition skill) => _skills.TryGetValue(name, out skill!);
 
     /// <summary>
-    /// 按优先级发现技能：项目 → 跨内核 `.agents` → Claude 兼容 → 用户级。
+    /// 按优先级发现技能：项目 → 跨内核 `.agents` → Claude 兼容 → 用户级 → 内建。
     /// 同名技能由先出现的目录覆盖。
     /// </summary>
     public static SkillRegistry Discover(string? workspaceRoot, string? userHome = null)
@@ -64,12 +64,14 @@ public sealed class SkillRegistry : IPureToolDispatcher
             roots.Add(Path.Combine(project, ".fumo", "skills"));
             roots.Add(Path.Combine(project, ".agents", "skills"));
             roots.Add(Path.Combine(project, ".claude", "skills"));
+            for(var parent=Directory.GetParent(project); parent is not null; parent=parent.Parent) roots.Add(Path.Combine(parent.FullName,".agents","skills"));
         }
 
         userHome ??= Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         roots.Add(Path.Combine(userHome, ".fumo", "skills"));
         roots.Add(Path.Combine(userHome, ".agents", "skills"));
         roots.Add(Path.Combine(userHome, ".claude", "skills"));
+        roots.Add(Path.Combine(AppContext.BaseDirectory, "skills"));
 
         var skills = new Dictionary<string, SkillDefinition>(StringComparer.OrdinalIgnoreCase);
         foreach (var root in roots)
@@ -86,11 +88,6 @@ public sealed class SkillRegistry : IPureToolDispatcher
             }
         }
 
-        if (!skills.ContainsKey("fumo-plugin-author"))
-        {
-            var bundled = Path.Combine(AppContext.BaseDirectory, "skills", "fumo-plugin-author", "SKILL.md");
-            if (File.Exists(bundled) && TryLoad(Path.GetDirectoryName(bundled)!) is { } author) skills[author.Name] = author;
-        }
         return new SkillRegistry(skills);
     }
 

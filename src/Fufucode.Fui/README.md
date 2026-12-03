@@ -36,11 +36,11 @@ Magpie 默认网关是 `http://127.0.0.1:3425/v1`。Magpie Agents 页面选中 F
 
 FUI 把终端 Markdown 作为只读呈现层：GFM 风格表格按显示宽度对齐，支持左/中/右列，中文与 emoji 不按字符数计算；`[文字](URL)` 显示为 `文字 (URL)`，引用和列表有可读前缀。粗体、斜体、删除线、行内代码、任务列表、嵌套列表和 setext 标题由 FUI 消费标记并生成终端样式。代码围栏支持 C#、PowerShell、JSON、JavaScript/TypeScript、Python、Bash、Rust、Go、SQL 和 diff，并按真彩色、256 色、16 色和 `NO_COLOR` 降级。未闭合围栏保持已出现的代码行稳定，原始消息和历史文件不被改写。
 
-终端渲染契约单独维护在 [`RENDERER.md`](RENDERER.md)，构建时作为嵌入资源写入 `fui.exe`，并在每一轮 FUMO System Prompt 中注入。模型会明确知道 FUI 支持的 GFM 表格、代码围栏、LaTeX、Mermaid 子集、本地图片路径、SIXEL 能力和禁止输出 ANSI/OSC 控制序列的边界；插件人格仍追加在同一 System Prompt 之后。
+终端渲染能力参考维护在本地 [`RENDERER.md`](RENDERER.md)（作为嵌入资源保留在 `fui.exe` 中，不直接注入 System Prompt 固定前缀，以保证 FUI、桌面端与 CLI 的系统提示词及前缀缓存字节级一致）；同时 FUMO 通过内置可按需拉取的 `rich-rendering` 技能（经 `skill` 工具按需加载）向模型提供紧凑的渲染语法速查，可选插件人格仍追加在 System Prompt 尾部。
 
 正文中的超链接支持点击直接复制 URL，也可通过 `/copy` 搜索回复中的所有 Markdown 链接、标题链接、`www.` 与裸 HTTP(S) URL 一步写入 Windows 文本剪贴板，不自动打开外部站点。`/settings` 的 hyperlinks 策略为 `auto/on/off`；`auto` 只在终端能力已知时发射 OSC 8，`on` 强制尝试，`off` 或 `NO_COLOR` 只显示可读文字。链接和显示文本会过滤控制字符，非 HTTP(S) 目标不会获得 OSC 8。
 
-Mermaid 围栏支持 `flowchart` / `graph` 的 `TD`、`TB`、`LR` 节点、`-->` 连线与条件标签，以及常用的 `sequenceDiagram`、`stateDiagram[-v2]`、`classDiagram`、`erDiagram`、`xychart[-beta]`。超出该子集时明确显示“此 Mermaid 子集不支持”并保留围栏源码；不会把未渲染的图伪装成图片。
+Mermaid 围栏支持 15 种图型：`flowchart`/`graph`（含 `TD`/`TB`/`LR`/`RL`/`BT` 与 `subgraph`）、`sequenceDiagram`、`stateDiagram[-v2]`、`classDiagram`、`erDiagram`、`xychart[-beta]`、`pie`、`gantt`、`mindmap`、`timeline`、`gitGraph`、`journey`、`quadrantChart`、`sankey-beta` 与 `block-beta`；另内置 `dot`/`graphviz`、`vega-lite`/`vegalite`、`plot`/`chart`、`mindmap`/`markmap`、`wavedrom`、`relation`、`decision`、`venn`、`upset` 矢量图表，以及 `<audio>` / `.wav` 音频元数据卡片。超出支持范围时明确显示提示并保留围栏源码，不会伪装输出。
 
 ## 设置与诊断
 

@@ -9,7 +9,7 @@ namespace Fufucode.Fui;
 // Also orchestrates the T1 (builtin) / T2 (ExternalTexRaster) / T3 (TypstRaster) fallback pipeline.
 internal static partial class TikzRaster
 {
-    private const float BasePixelsPerCm = 48f;
+    private const float BasePixelsPerCm = 36f;
     private const int SsaaFactor = 2;
 
     internal static bool IsTikzSource(string source) =>
@@ -86,7 +86,7 @@ internal static partial class TikzRaster
             if (string.IsNullOrWhiteSpace(body)) return null;
 
             var fg = FormulaRaster.ResolveForeground(cell, opt.IsDark);
-            var ctx = new TikzScene(opt.IsDark, fg, Math.Clamp(opt.Scale, 0.5f, 3.0f));
+            var ctx = new TikzScene(opt.IsDark, fg, Math.Clamp(opt.Scale, 0.35f, 2.5f));
             if (!string.IsNullOrWhiteSpace(globalOptText))
                 ctx.ApplyGlobalOptions(globalOptText);
 
@@ -812,9 +812,15 @@ internal static partial class TikzRaster
             var rawH = (maxY - minY) + margin * 2;
             var cellW = cell?.Width ?? 10;
             var maxW = Math.Min(FormulaRaster.MaxWidthPx, availableColumns * cellW);
-            var maxH = FormulaRaster.MaxHeightPx;
-            var fitScale = MathF.Min(1f, MathF.Min((maxW - 4f) / rawW, (maxH - 4f) / rawH));
-            if (fitScale < 0.20f) fitScale = 0.20f;
+            if (opt.MaxWidthPxOverride > 0)
+                maxW = Math.Clamp(opt.MaxWidthPxOverride, 16, maxW);
+            var maxH = opt.MaxHeightPxOverride > 0
+                ? Math.Clamp(opt.MaxHeightPxOverride, 12, FormulaRaster.MaxHeightPx)
+                : FormulaRaster.MaxHeightPx;
+            var explicitBounds = opt.MaxWidthPxOverride > 0 || opt.MaxHeightPxOverride > 0;
+            var fitScale = MathF.Min(1f, MathF.Min(Math.Max(8f, maxW - 4f) / rawW, Math.Max(6f, maxH - 4f) / rawH));
+            var minFitScale = explicitBounds ? 0.12f : 0.20f;
+            if (fitScale < minFitScale) fitScale = minFitScale;
 
             var targetW = Math.Clamp((int)MathF.Ceiling(rawW * fitScale), 8, FormulaRaster.MaxWidthPx);
             var targetH = Math.Clamp((int)MathF.Ceiling(rawH * fitScale), 8, FormulaRaster.MaxHeightPx);

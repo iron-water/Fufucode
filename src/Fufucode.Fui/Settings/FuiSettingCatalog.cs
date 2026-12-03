@@ -83,6 +83,8 @@ internal static class FuiSettingCatalog
             ["inlineMathMode"] = "inline-math-mode",
             ["mathColorMode"] = "math-color-mode",
             ["mathScale"] = "math-scale",
+            ["math-size"] = "math-scale",
+            ["mathSize"] = "math-scale",
             ["mathBrightness"] = "math-brightness",
             ["tikzRenderer"] = "tikz-renderer",
             ["markdownTypographer"] = "markdown-typographer",
@@ -162,7 +164,7 @@ internal static class FuiSettingCatalog
         "math-syntax" => "默认公式语法：latex（默认，含化学 \\ce）或 typst（使用 Typst 数学引擎解析 $...$ 与 $$...$$；也可用 /math-syntax 切换）。",
         "inline-math-mode" => "行内公式渲染策略：auto（简单单行用清晰 Unicode，分式/矩阵/积分升级高清图形）、sixel（优先图形）或 unicode（纯字符）。",
         "math-color-mode" => "公式配色：explicit（仅按 \\color/\\textcolor 着色）、semantic（运算符/函数/数字自动语义着色）或 mono（纯单色）。",
-        "math-scale" => "数学公式与 TikZ/Typst 图形字号缩放倍率（0.7–2.0，默认 1.0）。",
+        "math-scale" => "数学公式与 TikZ/Typst 图形字号缩放倍率（0.4–2.5 或 40%–250%，默认 1.0；也可用 /math-size 快速调节）。",
         "math-brightness" => "公式笔画清晰度与亮度增益（0.8–1.6，默认 1.15）。",
         "tikz-renderer" => "TikZ 绘图后端：builtin（默认 T1 纯 C# 引擎）、auto（T1 失败回退本机 TeX）、tex（T2 本机 TeX）或 typst（T3 Typst）。",
         "markdown-typographer" => "开启后将正文直引号、--、---、... 等美化为印刷标点（代码与公式内保持原样）。",
@@ -236,8 +238,8 @@ internal static class FuiSettingCatalog
             new("math-scale", "排版与公式", "公式缩放倍率", FuiSettingKind.Number,
                 [], false,
                 settings => Math.Round(settings.MathScale, 2).ToString("0.##", CultureInfo.InvariantCulture),
-                (settings, value) => settings with { MathScale = ParseFloatRange(value, 0.7, 2.0, "公式缩放倍率") },
-                InputHint: "输入小数 0.7–2.0（默认 1.0）"),
+                (settings, value) => settings with { MathScale = ParseMathScale(value) },
+                InputHint: "输入 0.4–2.5、40%–250% 或 xs/sm/md/lg/xl（默认 1.0）"),
             new("math-brightness", "排版与公式", "公式笔划亮度", FuiSettingKind.Number,
                 [], false,
                 settings => Math.Round(settings.MathBrightness, 2).ToString("0.##", CultureInfo.InvariantCulture),
@@ -401,6 +403,40 @@ internal static class FuiSettingCatalog
         if (value < FuiSidePanelCatalog.MinRatio || value > FuiSidePanelCatalog.MaxRatio)
             throw new ArgumentException($"{label} 超出范围：请输入 {FuiSidePanelCatalog.MinRatio:0.##}–{FuiSidePanelCatalog.MaxRatio:0.##}（15%–55%）。");
         return Math.Round(value, 3);
+    }
+
+    internal static double ParseMathScale(string raw)
+    {
+        var trimmed = raw.Trim();
+        if (trimmed.Length == 0)
+            throw new ArgumentException("公式缩放倍率不能为空（请输入 0.4–2.5、40%–250% 或 xs/sm/md/lg/xl）。");
+
+        switch (trimmed.ToLowerInvariant())
+        {
+            case "xs" or "tiny" or "极小": return 0.6;
+            case "sm" or "small" or "compact" or "小" or "紧凑": return 0.8;
+            case "md" or "normal" or "default" or "reset" or "标准" or "默认": return 1.0;
+            case "lg" or "large" or "大": return 1.25;
+            case "xl" or "huge" or "超大": return 1.5;
+        }
+
+        if (trimmed.EndsWith('%'))
+        {
+            var pctText = trimmed[..^1].Trim();
+            if (!double.TryParse(pctText, NumberStyles.Float, CultureInfo.InvariantCulture, out var pct) || !double.IsFinite(pct))
+                throw new ArgumentException($"公式缩放倍率百分比格式无效：{raw}（范围 40%–250%）。");
+            var mult = pct / 100.0;
+            if (mult < 0.4 - 1e-6 || mult > 2.5 + 1e-6)
+                throw new ArgumentException($"公式缩放倍率超出范围：请输入 40%–250%（当前：{raw}）。");
+            return Math.Round(Math.Clamp(mult, 0.4, 2.5), 2);
+        }
+
+        var numText = trimmed.TrimEnd('×', 'x', 'X').Trim();
+        if (!double.TryParse(numText, NumberStyles.Float, CultureInfo.InvariantCulture, out var val) || !double.IsFinite(val))
+            throw new ArgumentException($"公式缩放倍率格式无效：{raw}（请输入 0.4–2.5、40%–250% 或 xs/sm/md/lg/xl）。");
+        if (val < 0.4 - 1e-6 || val > 2.5 + 1e-6)
+            throw new ArgumentException($"公式缩放倍率超出范围：请输入 0.4–2.5（当前：{raw}）。");
+        return Math.Round(Math.Clamp(val, 0.4, 2.5), 2);
     }
 
     private static double ParseFloatRange(string raw, double min, double max, string label)

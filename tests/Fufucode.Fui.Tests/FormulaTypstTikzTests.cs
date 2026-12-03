@@ -16,6 +16,7 @@ internal static class FormulaTypstTikzTests
         TestTikzT1AndPipeline();
         TestExternalTexGraceful();
         TestLiveTypstDocumentAndMath();
+        TestCompactFormulaSizingAndModifiers();
     }
 
     private static void TestHdColorAndBrightness()
@@ -407,6 +408,88 @@ internal static class FormulaTypstTikzTests
         {
             TypstRaster.BinaryOverrideForTests = null;
         }
+    }
+
+    private static void TestCompactFormulaSizingAndModifiers()
+    {
+        // 1. HiDPI compact default: $$E = mc^2$$ should fit comfortably in <= 2 terminal rows at 1.0x
+        var hidpiCell = new ImageCells(14, 30, Foreground: 0xF2F1EE, Background: 0x10141A);
+        var defaultEq = FormulaRaster.Create(@"E = mc^2", display: true, 80, hidpiCell, new FormulaRenderOptions(Scale: 1.0f));
+        var shrunkEq = FormulaRaster.Create(@"E = mc^2", display: true, 80, hidpiCell, new FormulaRenderOptions(Scale: 0.5f));
+        Check(defaultEq is not null && !defaultEq.IsHalfBlock && defaultEq.Strips.Count is >= 1 and <= 2,
+            $"HiDPI E=mc^2 renders compactly in <= 2 rows at 1.0x (got {defaultEq?.Strips.Count})");
+        Check(shrunkEq is not null, "HiDPI E=mc^2 renders at Scale=0.5f");
+        var okDefPx = TryGetSixelPixels(defaultEq!.Strips, out var defW, out var defH);
+        var okSmallPx = TryGetSixelPixels(shrunkEq!.Strips, out var smallW, out var smallH);
+        Check(okDefPx && okSmallPx &&
+              (shrunkEq.Columns < defaultEq.Columns || smallW < defW) &&
+              smallH <= defH,
+            $"Scale=0.5f shrinks HiDPI formula below 1.0x ({defW}x{defH} -> {smallW}x{smallH}, cols {defaultEq.Columns}->{shrunkEq.Columns})");
+
+        // 2. ExtractLeadingSizeScale + CSharpMath compatibility for \tiny..\Huge & \scalebox
+        Check(MathF.Abs(LatexPreprocessor.ExtractLeadingSizeScale(@"\tiny x^2", out var tinyBody) - 0.60f) < 0.01f && tinyBody == "x^2",
+            "ExtractLeadingSizeScale peels \\tiny");
+        Check(MathF.Abs(LatexPreprocessor.ExtractLeadingSizeScale(@"{\small x^2}", out var smallBody) - 0.88f) < 0.01f && smallBody == "x^2",
+            "ExtractLeadingSizeScale unwraps outer brace group around \\small");
+        Check(MathF.Abs(LatexPreprocessor.ExtractLeadingSizeScale(@"\scalebox{0.6}{x^2 + 1}", out var sbBody) - 0.60f) < 0.01f && sbBody == "x^2 + 1",
+            "ExtractLeadingSizeScale peels outer \\scalebox");
+        Check(MathF.Abs(LatexPreprocessor.ExtractLeadingSizeScale(@"{a + b}^2", out var unchangedBody) - 1.0f) < 0.01f && unchangedBody == "{a + b}^2",
+            "ExtractLeadingSizeScale leaves non-directive braces untouched");
+
+        const string sampleExpr = @"\frac{a^2 + b^2}{c + d}";
+        var rBase = FormulaRaster.Create(sampleExpr, true, 90, DarkCell, new FormulaRenderOptions(Scale: 1.0f));
+        var rTiny = FormulaRaster.Create(@"\tiny " + sampleExpr, true, 90, DarkCell, new FormulaRenderOptions(Scale: 1.0f));
+        var rSmall = FormulaRaster.Create(@"\small " + sampleExpr, true, 90, DarkCell, new FormulaRenderOptions(Scale: 1.0f));
+        var rLarge = FormulaRaster.Create(@"\Large " + sampleExpr, true, 90, DarkCell, new FormulaRenderOptions(Scale: 1.0f));
+        var rScalebox = FormulaRaster.Create(@"\scalebox{0.6}{" + sampleExpr + "}", true, 90, DarkCell, new FormulaRenderOptions(Scale: 1.0f));
+        Check(rBase is not null && rTiny is not null && rSmall is not null && rLarge is not null && rScalebox is not null,
+            "all LaTeX size commands and \\scalebox render cleanly without CSharpMath errors");
+        var okBase = TryGetSixelPixels(rBase!.Strips, out var bw, out var bh);
+        var okTiny = TryGetSixelPixels(rTiny!.Strips, out var tw, out var th);
+        var okSmall = TryGetSixelPixels(rSmall!.Strips, out var sw, out var sh);
+        var okLarge = TryGetSixelPixels(rLarge!.Strips, out var lw, out var lh);
+        var okSb = TryGetSixelPixels(rScalebox!.Strips, out var sbw, out var sbh);
+        Check(okBase && okTiny && okSmall && okLarge && okSb &&
+              tw < sw && sw < bw && bw < lw &&
+              th <= sh && sh <= bh && bh <= lh &&
+              sbw < bw && sbh < bh,
+            $"size commands order pixels monotonically (tiny={tw}x{th}, small={sw}x{sh}, base={bw}x{bh}, Large={lw}x{lh}, scalebox={sbw}x{sbh})");
+
+        // 3. Typst & TikZ scale down cleanly without double scaling
+        var tikzNorm = TikzRaster.RenderBuiltin(@"\draw[thick, cyan] (0,0) rectangle (4,2);", 80, DarkCell, new FormulaRenderOptions(Scale: 1.0f));
+        var tikzSmall = TikzRaster.RenderBuiltin(@"\draw[thick, cyan] (0,0) rectangle (4,2);", 80, DarkCell, new FormulaRenderOptions(Scale: 0.6f));
+        Check(tikzNorm is not null && tikzSmall is not null, "TikZ renders at 1.0x and 0.6x");
+        var okTn = TryGetSixelPixels(tikzNorm!.Strips, out var tnw, out var tnh);
+        var okTs = TryGetSixelPixels(tikzSmall!.Strips, out var tsw, out var tsh);
+        Check(okTn && okTs && tsw < tnw && tsh < tnh,
+            $"TikZ scales proportionally at 0.6x ({tnw}x{tnh} -> {tsw}x{tsh})");
+
+        if (TypstRaster.IsAvailable)
+        {
+            var typNorm = TypstRaster.RenderMath(@"sum_(i=1)^n i^2 = (n(n+1)(2n+1)) / 6", true, 80, DarkCell, new FormulaRenderOptions(Scale: 1.0f));
+            var typSmall = TypstRaster.RenderMath(@"sum_(i=1)^n i^2 = (n(n+1)(2n+1)) / 6", true, 80, DarkCell, new FormulaRenderOptions(Scale: 0.6f));
+            Check(typNorm is not null && typSmall is not null, "Typst math renders at 1.0x and 0.6x");
+            var okYn = TryGetSixelPixels(typNorm!.Strips, out var ynw, out var ynh);
+            var okYs = TryGetSixelPixels(typSmall!.Strips, out var ysw, out var ysh);
+            Check(okYn && okYs && ysw < ynw && ysh <= ynh,
+                $"Typst math scales smoothly at 0.6x ({ynw}x{ynh} -> {ysw}x{ysh})");
+        }
+    }
+
+    private static bool TryGetSixelPixels(IReadOnlyList<string> strips, out int maxWidth, out int totalHeight)
+    {
+        maxWidth = 0;
+        totalHeight = 0;
+        var rx = new Regex(@"""1;1;(\d+);(\d+)");
+        foreach (var s in strips)
+        {
+            if (string.IsNullOrEmpty(s)) continue;
+            var m = rx.Match(s);
+            if (!m.Success) return false;
+            maxWidth = Math.Max(maxWidth, int.Parse(m.Groups[1].Value));
+            totalHeight += int.Parse(m.Groups[2].Value);
+        }
+        return maxWidth > 0 && totalHeight > 0;
     }
 
     private static List<(int R, int G, int B)> ExtractSixelPaletteRgb(IReadOnlyList<string> strips)

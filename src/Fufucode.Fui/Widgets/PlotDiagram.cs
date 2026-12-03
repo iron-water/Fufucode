@@ -148,6 +148,9 @@ internal static class PlotDiagram
                 return false;
             }
 
+            if (IsVegaLiteRoot(root))
+                return TryParseVegaLite(root, out spec, out error);
+
             var kind = ChartKind.Line;
             if (TryGetProp(root, "type", out var typeEl) && typeEl.ValueKind == JsonValueKind.String)
                 kind = ParseChartKind(typeEl.GetString());
@@ -231,6 +234,265 @@ internal static class PlotDiagram
             error = "JSON 图表语法错误：" + ex.Message;
             return false;
         }
+    }
+
+    // ───────────────────────── Vega-Lite JSON Support ─────────────────────────
+
+    private sealed record VegaChannel(string? Field, string? Type, string? Title, string? Aggregate, SKColor? ValueColor);
+
+    private static bool IsVegaLiteRoot(JsonElement root)
+    {
+        var schema = TryGetString(root, "$schema");
+        if (!string.IsNullOrEmpty(schema) && schema.Contains("vega-lite", StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (TryGetProp(root, "encoding", out var enc) && enc.ValueKind == JsonValueKind.Object)
+            return true;
+        return TryGetProp(root, "mark", out _) &&
+               TryGetProp(root, "data", out var dataEl) &&
+               dataEl.ValueKind == JsonValueKind.Object &&
+               TryGetProp(dataEl, "values", out _);
+    }
+
+    private static bool TryParseVegaLite(JsonElement root, out PlotSpec? spec, out string error)
+    {
+        spec = null;
+        error = "";
+
+        string? title = null;
+        if (TryGetProp(root, "title", out var titleEl))
+        {
+            title = titleEl.ValueKind == JsonValueKind.String
+                ? titleEl.GetString()
+                : titleEl.ValueKind == JsonValueKind.Object
+                    ? TryGetString(titleEl, "text")
+                    : null;
+        }
+
+        var markStr = "line";
+        SKColor? markColor = null;
+        if (TryGetProp(root, "mark", out var markEl))
+        {
+            if (markEl.ValueKind == JsonValueKind.String)
+                markStr = markEl.GetString() ?? "line";
+            else if (markEl.ValueKind == JsonValueKind.Object)
+            {
+                markStr = TryGetString(markEl, "type") ?? "line";
+                if (DiagramPalette.TryParseColor(TryGetString(markEl, "color"), out var mc))
+                    markColor = mc;
+            }
+        }
+        var kind = ParseVegaMark(markStr);
+
+        List<JsonElement>? rows = null;
+        if (TryGetProp(root, "data", out var dataEl))
+        {
+            if (dataEl.ValueKind == JsonValueKind.Array)
+            {
+                rows = dataEl.EnumerateArray().Where(e => e.ValueKind == JsonValueKind.Object).ToList();
+            }
+            else if (dataEl.ValueKind == JsonValueKind.Object)
+            {
+                if (TryGetProp(dataEl, "values", out var valsEl) && valsEl.ValueKind == JsonValueKind.Array)
+                    rows = valsEl.EnumerateArray().Where(e => e.ValueKind == JsonValueKind.Object).ToList();
+                else if (TryGetString(dataEl, "name") is { Length: > 0 } dsName &&
+                         TryGetProp(root, "datasets", out var dsObj) && dsObj.ValueKind == JsonValueKind.Object &&
+                         TryGetProp(dsObj, dsName, out var dsArr) && dsArr.ValueKind == JsonValueKind.Array)
+                    rows = dsArr.EnumerateArray().Where(e => e.ValueKind == JsonValueKind.Object).ToList();
+            }
+        }
+
+        if (rows is not { Count: > 0 })
+        {
+            error = "Vega-Lite 缺少有效的 data.values 数据集";
+            return false;
+        }
+
+        JsonElement encEl = default;
+        var hasEncoding = TryGetProp(root, "encoding", out encEl) && encEl.ValueKind == JsonValueKind.Object;
+        var xCh = hasEncoding ? ReadVegaChannel(encEl, "x") : new VegaChannel(null, null, null, null, null);
+        var yCh = hasEncoding ? ReadVegaChannel(encEl, "y") : new VegaChannel(null, null, null, null, null);
+        var thetaCh = hasEncoding ? ReadVegaChannel(encEl, "theta") : new VegaChannel(null, null, null, null, null);
+        var colorCh = hasEncoding ? ReadVegaChannel(encEl, "color") : new VegaChannel(null, null, null, null, null);
+
+        var staticColor = colorCh.ValueColor ?? markColor;
+        var labels = new List<string>();
+        var series = new List<PlotSeries>();
+
+        if (kind == ChartKind.Pie)
+        {
+            var valField = thetaCh.Field ?? yCh.Field;
+            var lblField = colorCh.Field ?? xCh.Field;
+            var pts = new List<DataPoint>();
+            for (var i = 0; i < rows.Count && pts.Count < MaxPointsPerSeries; i++)
+            {
+                var row = rows[i];
+                var lbl = lblField is not null ? GetVegaFieldText(row, lblField) ?? $"Item {i + 1}" : $"Item {i + 1}";
+                var val = valField is not null && TryGetVegaFieldDouble(row, valField, out var dv) ? Math.Max(0, dv) : 1.0;
+                labels.Add(lbl);
+                pts.Add(new DataPoint(i, val, lbl));
+            }
+            if (pts.Count > 0)
+                series.Add(new PlotSeries(title ?? "Arc", pts, staticColor, false));
+        }
+        else
+        {
+            // Detect horizontal bar / swapped axes (x quantitative, y nominal/ordinal)
+            var swappedAxes = xCh.Type == "quantitative" && yCh.Type is "nominal" or "ordinal";
+            var catCh = swappedAxes ? yCh : xCh;
+            var valCh = swappedAxes ? xCh : yCh;
+
+            var xIsNumeric = !swappedAxes &&
+                (kind == ChartKind.Scatter || catCh.Type == "quantitative") &&
+                catCh.Field is not null &&
+                rows.All(r => TryGetVegaFieldDouble(r, catCh.Field, out _));
+
+            var xLabel = catCh.Title ?? catCh.Field;
+            var yLabel = valCh.Title ?? valCh.Field;
+
+            if (!string.IsNullOrWhiteSpace(colorCh.Field))
+            {
+                var groupNames = new List<string>();
+                foreach (var row in rows)
+                {
+                    var g = GetVegaFieldText(row, colorCh.Field) ?? "Series";
+                    if (!groupNames.Contains(g, StringComparer.Ordinal))
+                        groupNames.Add(g);
+                }
+
+                if (xIsNumeric && catCh.Field is not null)
+                {
+                    foreach (var gName in groupNames.Take(MaxSeries))
+                    {
+                        var pts = new List<DataPoint>();
+                        foreach (var row in rows)
+                        {
+                            if (pts.Count >= MaxPointsPerSeries) break;
+                            var rg = GetVegaFieldText(row, colorCh.Field) ?? "Series";
+                            if (!string.Equals(rg, gName, StringComparison.Ordinal)) continue;
+                            if (!TryGetVegaFieldDouble(row, catCh.Field, out var px)) continue;
+                            var py = valCh.Aggregate == "count" || valCh.Field is null ? 1.0
+                                : TryGetVegaFieldDouble(row, valCh.Field, out var yv) ? yv : 0.0;
+                            pts.Add(new DataPoint(px, py));
+                        }
+                        if (pts.Count > 0) series.Add(new PlotSeries(gName, pts, null, true));
+                    }
+                }
+                else
+                {
+                    foreach (var row in rows)
+                    {
+                        var cat = catCh.Field is not null ? GetVegaFieldText(row, catCh.Field) ?? "" : "";
+                        if (cat.Length > 0 && !labels.Contains(cat, StringComparer.Ordinal))
+                            labels.Add(cat);
+                    }
+                    if (labels.Count == 0)
+                        for (var i = 0; i < rows.Count; i++) labels.Add((i + 1).ToString(CultureInfo.InvariantCulture));
+
+                    foreach (var gName in groupNames.Take(MaxSeries))
+                    {
+                        var valsByCat = new double[labels.Count];
+                        foreach (var row in rows)
+                        {
+                            var rg = GetVegaFieldText(row, colorCh.Field) ?? "Series";
+                            if (!string.Equals(rg, gName, StringComparison.Ordinal)) continue;
+                            var cat = catCh.Field is not null ? GetVegaFieldText(row, catCh.Field) ?? "" : "";
+                            var catIdx = labels.IndexOf(cat);
+                            if (catIdx < 0) continue;
+                            var py = valCh.Aggregate == "count" || valCh.Field is null ? 1.0
+                                : TryGetVegaFieldDouble(row, valCh.Field, out var yv) ? yv : 0.0;
+                            valsByCat[catIdx] += py;
+                        }
+                        var pts = valsByCat.Select((v, idx) => new DataPoint(idx, v, labels[idx])).ToList();
+                        series.Add(new PlotSeries(gName, pts, null, false));
+                    }
+                }
+            }
+            else
+            {
+                var pts = new List<DataPoint>();
+                for (var i = 0; i < rows.Count && pts.Count < MaxPointsPerSeries; i++)
+                {
+                    var row = rows[i];
+                    var py = valCh.Aggregate == "count" || valCh.Field is null ? 1.0
+                        : TryGetVegaFieldDouble(row, valCh.Field, out var yv) ? yv : double.NaN;
+                    if (double.IsNaN(py)) continue;
+
+                    if (xIsNumeric && catCh.Field is not null && TryGetVegaFieldDouble(row, catCh.Field, out var px))
+                    {
+                        pts.Add(new DataPoint(px, py));
+                    }
+                    else
+                    {
+                        var cat = catCh.Field is not null
+                            ? GetVegaFieldText(row, catCh.Field) ?? (i + 1).ToString(CultureInfo.InvariantCulture)
+                            : (i + 1).ToString(CultureInfo.InvariantCulture);
+                        labels.Add(cat);
+                        pts.Add(new DataPoint(labels.Count - 1, py, cat));
+                    }
+                }
+                if (pts.Count > 0)
+                {
+                    var sName = valCh.Title ?? valCh.Field ?? title ?? "Series 1";
+                    series.Add(new PlotSeries(sName, pts, staticColor, xIsNumeric));
+                }
+            }
+
+            if (series.Count == 0)
+            {
+                error = "未从 Vega-Lite 编码中解析到有效数据点";
+                return false;
+            }
+            spec = new PlotSpec(kind, title, xLabel, yLabel, labels, series);
+            return true;
+        }
+
+        if (series.Count == 0)
+        {
+            error = "未从 Vega-Lite 编码中解析到有效数据点";
+            return false;
+        }
+        spec = new PlotSpec(kind, title, xCh.Title ?? xCh.Field, yCh.Title ?? yCh.Field, labels, series);
+        return true;
+    }
+
+    private static ChartKind ParseVegaMark(string? mark) => (mark ?? "").Trim().ToLowerInvariant() switch
+    {
+        "bar" => ChartKind.Bar,
+        "area" => ChartKind.Area,
+        "point" or "circle" or "square" or "tick" => ChartKind.Scatter,
+        "arc" => ChartKind.Pie,
+        _ => ChartKind.Line
+    };
+
+    private static VegaChannel ReadVegaChannel(JsonElement enc, string name)
+    {
+        if (!TryGetProp(enc, name, out var ch) || ch.ValueKind != JsonValueKind.Object)
+            return new VegaChannel(null, null, null, null, null);
+        var field = TryGetString(ch, "field");
+        var type = TryGetString(ch, "type")?.ToLowerInvariant();
+        var title = TryGetString(ch, "title");
+        if (title is null && TryGetProp(ch, "axis", out var ax) && ax.ValueKind == JsonValueKind.Object)
+            title = TryGetString(ax, "title");
+        var agg = TryGetString(ch, "aggregate")?.ToLowerInvariant();
+        SKColor? valCol = DiagramPalette.TryParseColor(TryGetString(ch, "value"), out var c) ? c : null;
+        return new VegaChannel(field, type, title, agg, valCol);
+    }
+
+    private static string? GetVegaFieldText(JsonElement row, string field)
+    {
+        if (!TryGetProp(row, field, out var el)) return null;
+        return el.ValueKind switch
+        {
+            JsonValueKind.String => el.GetString(),
+            JsonValueKind.Number or JsonValueKind.True or JsonValueKind.False => el.ToString(),
+            _ => null
+        };
+    }
+
+    private static bool TryGetVegaFieldDouble(JsonElement row, string field, out double val)
+    {
+        val = 0;
+        return TryGetProp(row, field, out var el) && TryGetDouble(el, out val);
     }
 
     private static bool TryParseFlotArray(JsonElement arr, out PlotSpec? spec, out string error)

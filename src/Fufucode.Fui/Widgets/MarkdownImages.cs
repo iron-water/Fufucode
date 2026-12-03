@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Buffers.Binary;
 using System.Globalization;
 using System.Text;
 
@@ -11,10 +12,13 @@ internal readonly record struct MarkdownImageRef(
     int Length,
     bool KeepText = false,
     int? WidthPx = null,
-    int? HeightPx = null);
+    int? HeightPx = null,
+    bool IsAudio = false);
 
-// Extracts Markdown ![alt](target), single-line <img src="...">, image:/图片： shorthand,
-// and bare local/remote image paths & URLs outside inline code spans.
+internal readonly record struct AudioCardInfo(string FileName, string FormatLabel, string Details);
+
+// Extracts Markdown ![alt](target), single-line <img src="...">, <audio ... src="...">,
+// image:/图片： shorthand, and bare local/remote image paths & URLs outside inline code spans.
 internal static class MarkdownImages
 {
     private static readonly string[] ImageExtensions =
@@ -23,13 +27,31 @@ internal static class MarkdownImages
         ".tif", ".tiff", ".qoi", ".tga", ".avif", ".heic", ".jxl"
     ];
 
+    private static readonly string[] AudioExtensions =
+    [
+        ".wav", ".mp3", ".ogg", ".flac", ".m4a", ".aac", ".opus"
+    ];
+
     private static readonly SearchValues<string> ImageMarkers = SearchValues.Create(
         [
-            "![", "<img", "image:", "图片：", "data:image/",
+            "![", "<img", "<audio", "image:", "图片：", "data:image/",
             ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".ico", ".svg",
             ".tif", ".tiff", ".qoi", ".tga", ".avif", ".heic", ".jxl"
         ],
         StringComparison.OrdinalIgnoreCase);
+
+    internal static bool IsAudioExtension(string target)
+    {
+        if (string.IsNullOrWhiteSpace(target)) return false;
+        var q = target.IndexOfAny(['?', '#']);
+        var path = q >= 0 ? target[..q] : target;
+        foreach (var ext in AudioExtensions)
+            if (path.EndsWith(ext, StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
+    }
+
+    internal static bool IsAudioRef(MarkdownImageRef item) =>
+        item.IsAudio || IsAudioExtension(item.Target);
 
     internal static bool MayContainImage(string text) =>
         !string.IsNullOrEmpty(text) && text.AsSpan().ContainsAny(ImageMarkers);
@@ -78,6 +100,12 @@ internal static class MarkdownImages
             {
                 refs.Add(html);
                 i = html.Start + html.Length - 1;
+                continue;
+            }
+            if (line[i] == '<' && TryParseHtmlAudio(line, i, out var audio))
+            {
+                refs.Add(audio);
+                i = audio.Start + audio.Length - 1;
                 continue;
             }
             if ((i == 0 || char.IsWhiteSpace(line[i - 1]) || line[i - 1] is '(' or '[' or '"' or '\'' or '：' or ':') &&
@@ -227,6 +255,11 @@ internal static class MarkdownImages
 
     internal static string FormatFallback(MarkdownImageRef item)
     {
+        if (IsAudioRef(item))
+        {
+            var info = InspectAudio(item, projectRoot: null);
+            return $"♪ 音频 · {info.FileName} ({info.FormatLabel} · {info.Details})";
+        }
         var alt = item.Alt.Trim();
         if (IsDataUri(item.Target))
         {
@@ -236,6 +269,164 @@ internal static class MarkdownImages
         if (IsRemoteUrl(item.Target))
             return alt.Length > 0 ? $"[外链图片：{alt} ({item.Target})]" : $"[外链图片：{item.Target}]";
         return alt.Length > 0 ? $"[图片：{alt} ({item.Target})]" : $"[图片：{item.Target}]";
+    }
+
+    internal static AudioCardInfo InspectAudio(MarkdownImageRef item, string? projectRoot)
+    {
+        var q = item.Target.IndexOfAny(['?', '#']);
+        var pathOnly = (q >= 0 ? item.Target[..q] : item.Target).Trim();
+        var ext = Path.GetExtension(pathOnly).TrimStart('.').ToUpperInvariant();
+        var format = ext.Length > 0 ? ext : "AUDIO";
+        var fileName = SafeFileName(pathOnly, item.Target);
+
+        if (IsRemoteUrl(item.Target))
+            return new(fileName, format, "外链音频");
+        if (IsDataUri(item.Target) || item.Target.StartsWith("data:audio/", StringComparison.OrdinalIgnoreCase))
+            return new(fileName, format, "内联音频");
+
+        if (string.IsNullOrWhiteSpace(projectRoot))
+            return new(fileName, format, string.IsNullOrWhiteSpace(item.Alt) ? item.Target : item.Alt.Trim());
+
+        if (!TryResolveAudioInsideProject(pathOnly, projectRoot, out var fullPath))
+            return new(fileName, format, "项目外路径");
+
+        if (!File.Exists(fullPath))
+            return new(fileName, format, "文件未找到");
+
+        try
+        {
+            if ((File.GetAttributes(fullPath) & FileAttributes.ReparsePoint) != 0)
+                return new(fileName, format, "符号链接已跳过");
+
+            if (format == "WAV" && TryReadWavHeader(fullPath, out var wavDetails))
+                return new(fileName, "WAV", wavDetails);
+
+            var len = new FileInfo(fullPath).Length;
+            return new(fileName, format, FormatByteSize(len));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+        {
+            return new(fileName, format, "本地音频");
+        }
+    }
+
+    private static string SafeFileName(string pathOnly, string fallback)
+    {
+        try
+        {
+            var name = Path.GetFileName(pathOnly);
+            if (!string.IsNullOrWhiteSpace(name)) return name;
+        }
+        catch (ArgumentException) { }
+        return fallback;
+    }
+
+    private static bool TryResolveAudioInsideProject(string pathOnly, string projectRoot, out string fullPath)
+    {
+        fullPath = "";
+        if (string.IsNullOrWhiteSpace(pathOnly) || string.IsNullOrWhiteSpace(projectRoot)) return false;
+        var cleaned = pathOnly.Trim();
+        if (cleaned.StartsWith("file://", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!Uri.TryCreate(cleaned, UriKind.Absolute, out var fileUri) || !fileUri.IsFile) return false;
+            cleaned = fileUri.LocalPath;
+        }
+        try
+        {
+            var rootFull = Path.GetFullPath(projectRoot).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            var candidate = Path.GetFullPath(Path.IsPathRooted(cleaned) ? cleaned : Path.Combine(rootFull, cleaned));
+            var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            if (!candidate.StartsWith(rootFull + Path.DirectorySeparatorChar, comparison))
+                return false;
+            fullPath = candidate;
+            return true;
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
+        }
+    }
+
+    private static bool TryReadWavHeader(string fullPath, out string details)
+    {
+        details = "";
+        using var fs = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        var fileLen = fs.Length;
+        if (fileLen < 44) return false;
+
+        Span<byte> header = stackalloc byte[64];
+        var totalRead = 0;
+        while (totalRead < header.Length)
+        {
+            var n = fs.Read(header[totalRead..]);
+            if (n <= 0) break;
+            totalRead += n;
+        }
+        if (totalRead < 44) return false;
+
+        if (!header[..4].SequenceEqual("RIFF"u8) || !header.Slice(8, 4).SequenceEqual("WAVE"u8))
+            return false;
+
+        var hasFmt = false;
+        var hasData = false;
+        ushort channels = 0;
+        uint sampleRate = 0;
+        uint byteRate = 0;
+        ushort bitsPerSample = 0;
+        uint dataSize = 0;
+
+        var pos = 12;
+        while (pos + 8 <= totalRead)
+        {
+            var chunkId = header.Slice(pos, 4);
+            var chunkSize = BinaryPrimitives.ReadUInt32LittleEndian(header.Slice(pos + 4, 4));
+            if (chunkId.SequenceEqual("fmt "u8) && pos + 8 + 16 <= totalRead)
+            {
+                channels = BinaryPrimitives.ReadUInt16LittleEndian(header.Slice(pos + 10, 2));
+                sampleRate = BinaryPrimitives.ReadUInt32LittleEndian(header.Slice(pos + 12, 4));
+                byteRate = BinaryPrimitives.ReadUInt32LittleEndian(header.Slice(pos + 16, 4));
+                bitsPerSample = BinaryPrimitives.ReadUInt16LittleEndian(header.Slice(pos + 22, 2));
+                hasFmt = true;
+            }
+            else if (chunkId.SequenceEqual("data"u8))
+            {
+                dataSize = chunkSize;
+                hasData = true;
+                break;
+            }
+
+            var step = 8UL + chunkSize + (chunkSize & 1u);
+            if (step > (ulong)(totalRead - pos)) break;
+            pos += (int)step;
+        }
+
+        if (!hasFmt || sampleRate == 0 || channels == 0) return false;
+
+        var bytesPerSec = byteRate > 0
+            ? (double)byteRate
+            : (double)sampleRate * channels * Math.Max(1, bitsPerSample / 8);
+        var effectiveDataBytes = hasData ? (double)dataSize : Math.Max(0, fileLen - 44);
+        var durationSec = bytesPerSec > 0 ? effectiveDataBytes / bytesPerSec : 0.0;
+
+        var rateText = sampleRate % 1000 == 0
+            ? $"{sampleRate / 1000} kHz"
+            : $"{sampleRate / 1000.0:0.#} kHz";
+        var chText = $"{channels}ch";
+        var durText = durationSec >= 60.0
+            ? $"{(int)(durationSec / 60)}:{durationSec % 60:04.1f}"
+            : $"{durationSec:0.0}s";
+
+        details = bitsPerSample > 0
+            ? $"{rateText} · {bitsPerSample}-bit · {chText} · {durText}"
+            : $"{rateText} · {chText} · {durText}";
+        return true;
+    }
+
+    private static string FormatByteSize(long bytes)
+    {
+        if (bytes < 1024) return $"{bytes} B";
+        if (bytes < 1024 * 1024) return $"{bytes / 1024.0:0.0} KB";
+        return $"{bytes / (1024.0 * 1024.0):0.0} MB";
     }
 
     internal static bool TryDecodeDataUri(string target, out string mimeType, out byte[] bytes)
@@ -360,7 +551,8 @@ internal static class MarkdownImages
         var rawAlt = line[(start + 2)..closeBracket];
         var alt = ExtractAltSizeDirective(rawAlt, out var altWidth, out var altHeight);
         result = new(alt, target, start, closeParen - start + 1,
-            WidthPx: destWidth ?? altWidth, HeightPx: destHeight ?? altHeight);
+            WidthPx: destWidth ?? altWidth, HeightPx: destHeight ?? altHeight,
+            IsAudio: IsAudioExtension(target));
         return true;
     }
 
@@ -477,21 +669,78 @@ internal static class MarkdownImages
             return false;
         if (line[start + 4] is not (' ' or '\t')) return false;
 
-        // Find closing '>' outside quoted attribute values.
+        var end = FindHtmlOpenTagEnd(line, start + 5);
+        if (end < 0) return false;
+
+        var attrs = ParseHtmlTagAttributes(line.AsSpan(start + 5, end - (start + 5)));
+        if (string.IsNullOrEmpty(attrs.Src)) return false;
+        result = new(attrs.Alt, attrs.Src, start, end - start + 1,
+            WidthPx: attrs.WidthPx, HeightPx: attrs.HeightPx,
+            IsAudio: IsAudioExtension(attrs.Src));
+        return true;
+    }
+
+    private static bool TryParseHtmlAudio(string line, int start, out MarkdownImageRef result)
+    {
+        result = default;
+        if (start + 7 > line.Length || !line.AsSpan(start, 6).Equals("<audio", StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (line[start + 6] is not (' ' or '\t' or '>')) return false;
+
+        var openEnd = FindHtmlOpenTagEnd(line, start + 6);
+        if (openEnd < 0) return false;
+
+        var attrs = ParseHtmlTagAttributes(line.AsSpan(start + 6, openEnd - (start + 6)));
+        var src = attrs.Src;
+        var label = !string.IsNullOrWhiteSpace(attrs.Title) ? attrs.Title : attrs.Alt;
+
+        var totalEnd = openEnd + 1;
+        var closeAudio = line.IndexOf("</audio>", openEnd + 1, StringComparison.OrdinalIgnoreCase);
+        if (closeAudio >= 0)
+        {
+            if (string.IsNullOrEmpty(src))
+            {
+                var inner = line.AsSpan(openEnd + 1, closeAudio - (openEnd + 1));
+                var srcTagIdx = inner.IndexOf("<source", StringComparison.OrdinalIgnoreCase);
+                if (srcTagIdx >= 0)
+                {
+                    var absSourceStart = openEnd + 1 + srcTagIdx + 7;
+                    var sourceEnd = FindHtmlOpenTagEnd(line, absSourceStart);
+                    if (sourceEnd >= 0 && sourceEnd < closeAudio)
+                    {
+                        var sourceAttrs = ParseHtmlTagAttributes(line.AsSpan(absSourceStart, sourceEnd - absSourceStart));
+                        if (!string.IsNullOrEmpty(sourceAttrs.Src)) src = sourceAttrs.Src;
+                    }
+                }
+            }
+            totalEnd = closeAudio + "</audio>".Length;
+        }
+
+        if (string.IsNullOrEmpty(src)) return false;
+        result = new(label, src, start, totalEnd - start, IsAudio: true);
+        return true;
+    }
+
+    private static int FindHtmlOpenTagEnd(string line, int scanFrom)
+    {
         char quote = '\0';
-        var end = -1;
-        for (var i = start + 5; i < line.Length; i++)
+        for (var i = scanFrom; i < line.Length; i++)
         {
             var ch = line[i];
             if (quote != '\0') { if (ch == quote) quote = '\0'; continue; }
             if (ch is '"' or '\'') { quote = ch; continue; }
-            if (ch == '>') { end = i; break; }
+            if (ch == '>') return i;
         }
-        if (end < 0) return false;
+        return -1;
+    }
 
-        var body = line.AsSpan(start + 5, end - (start + 5));
+    private readonly record struct HtmlMediaAttrs(string? Src, string Alt, string Title, int? WidthPx, int? HeightPx);
+
+    private static HtmlMediaAttrs ParseHtmlTagAttributes(ReadOnlySpan<char> body)
+    {
         string? src = null;
-        string alt = "";
+        var alt = "";
+        var title = "";
         int? widthPx = null;
         int? heightPx = null;
         var pos = 0;
@@ -524,14 +773,14 @@ internal static class MarkdownImages
             }
             if (name.Equals("src", StringComparison.OrdinalIgnoreCase)) src = value.ToString().Trim();
             else if (name.Equals("alt", StringComparison.OrdinalIgnoreCase)) alt = value.ToString();
+            else if (name.Equals("title", StringComparison.OrdinalIgnoreCase) ||
+                     name.Equals("aria-label", StringComparison.OrdinalIgnoreCase)) title = value.ToString();
             else if (name.Equals("width", StringComparison.OrdinalIgnoreCase) &&
                 TryParsePositivePx(value.Trim(), out var parsedW)) widthPx = parsedW;
             else if (name.Equals("height", StringComparison.OrdinalIgnoreCase) &&
                 TryParsePositivePx(value.Trim(), out var parsedH)) heightPx = parsedH;
         }
-        if (string.IsNullOrEmpty(src)) return false;
-        result = new(alt, src, start, end - start + 1, WidthPx: widthPx, HeightPx: heightPx);
-        return true;
+        return new(src, alt, title, widthPx, heightPx);
     }
 
     private static bool Escaped(string text, int index)

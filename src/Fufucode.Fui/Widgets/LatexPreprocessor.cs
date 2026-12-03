@@ -135,6 +135,12 @@ internal static partial class LatexPreprocessor
         if (string.IsNullOrWhiteSpace(latex)) return "";
         var s = latex.Trim();
 
+        // 0. Expand user macro definitions (\def, \gdef, \newcommand, \renewcommand, \DeclareMathOperator).
+        s = ExpandMacros(s);
+
+        // 0.5. Strip any remaining LaTeX font-size declarations & \scalebox wrappers so CSharpMath never chokes.
+        s = StripFontSizeDeclarations(s);
+
         // 1. Expand C2 chemistry \ce{...} first so generated LaTeX passes through macro & color passes.
         if (s.Contains(@"\ce", StringComparison.Ordinal))
             s = ExpandChemistry(s);
@@ -184,6 +190,7 @@ internal static partial class LatexPreprocessor
     internal static bool IsMixedLatexDocument(string source)
     {
         if (string.IsNullOrWhiteSpace(source)) return false;
+        source = ExpandMacros(source);
         if (source.Contains(@"\begin{tikzpicture}", StringComparison.Ordinal)) return false;
         // Explicit text-mode commands or paragraph breaks
         if (ContainsCommand(source, "textbf") || ContainsCommand(source, "textit") ||
@@ -207,7 +214,7 @@ internal static partial class LatexPreprocessor
 
     internal static string PrepareForTextPainter(string source, bool isDark)
     {
-        var s = source.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n').Trim();
+        var s = ExpandMacros(source.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n').Trim());
 
         // Normalize theorem-like environments into styled paragraphs for TextPainter.
         s = RewriteTextEnvironment(s, "theorem", "Theorem.");
@@ -533,6 +540,529 @@ internal static partial class LatexPreprocessor
             sb.Append(src[i++]);
         }
         return sb.ToString();
+    }
+
+    // ─── Bounded Cycle-Safe Macro Expansion (\def / \newcommand / \DeclareMathOperator) ─
+
+    private const int MaxMacroDefinitions = 16;
+    private const int MaxMacroPasses = 8;
+    private const int MaxMacroOutputLength = 8192;
+
+    private sealed record LatexMacro(int ArgCount, string? DefaultOptional, string Body);
+
+    internal static string ExpandMacros(string src)
+    {
+        if (string.IsNullOrEmpty(src) || !src.Contains('\\')) return src;
+        if (!src.Contains(@"\def", StringComparison.Ordinal) &&
+            !src.Contains(@"\gdef", StringComparison.Ordinal) &&
+            !src.Contains(@"\newcommand", StringComparison.Ordinal) &&
+            !src.Contains(@"\renewcommand", StringComparison.Ordinal) &&
+            !src.Contains(@"\providecommand", StringComparison.Ordinal) &&
+            !src.Contains(@"\DeclareMathOperator", StringComparison.Ordinal))
+        {
+            return src;
+        }
+
+        var (macros, current) = ExtractMacroDefinitions(src);
+        if (macros.Count == 0) return current;
+
+        for (var pass = 0; pass < MaxMacroPasses; pass++)
+        {
+            var sb = new StringBuilder(Math.Min(MaxMacroOutputLength, current.Length + 64));
+            var changed = false;
+            var aborted = false;
+            var i = 0;
+
+            while (i < current.Length)
+            {
+                if (current[i] == '\\')
+                {
+                    if (i + 1 < current.Length && current[i + 1] == '\\')
+                    {
+                        if (sb.Length + 2 > MaxMacroOutputLength) { aborted = true; break; }
+                        sb.Append(@"\\");
+                        i += 2;
+                        continue;
+                    }
+
+                    var cmdStart = i;
+                    var pos = i;
+                    var cmd = ReadAlphaCommand(current, ref pos);
+                    if (cmd.Length > 0 && macros.TryGetValue(cmd, out var macro) &&
+                        TrySubstituteMacro(current, ref pos, macro, out var expanded))
+                    {
+                        if (sb.Length + expanded.Length > MaxMacroOutputLength) { aborted = true; break; }
+                        sb.Append(expanded);
+                        changed = true;
+                        i = pos;
+                        continue;
+                    }
+
+                    var tokenLen = pos - cmdStart;
+                    if (sb.Length + tokenLen > MaxMacroOutputLength) { aborted = true; break; }
+                    sb.Append(current, cmdStart, tokenLen);
+                    i = pos;
+                    continue;
+                }
+
+                if (sb.Length + 1 > MaxMacroOutputLength) { aborted = true; break; }
+                sb.Append(current[i++]);
+            }
+
+            if (aborted || !changed) break;
+            current = sb.ToString();
+        }
+
+        return current;
+    }
+
+    private static readonly (string Command, float Factor)[] FontSizeCommands =
+    [
+        ("tiny", 0.60f),
+        ("scriptsize", 0.70f),
+        ("footnotesize", 0.80f),
+        ("small", 0.88f),
+        ("normalsize", 1.00f),
+        ("large", 1.15f),
+        ("Large", 1.30f),
+        ("LARGE", 1.50f),
+        ("huge", 1.75f),
+        ("Huge", 2.00f)
+    ];
+
+    internal static float ExtractLeadingSizeScale(string latex, out string stripped)
+    {
+        if (string.IsNullOrWhiteSpace(latex))
+        {
+            stripped = "";
+            return 1.0f;
+        }
+
+        var s = latex.Trim();
+        var scale = 1.0f;
+        for (var iter = 0; iter < 16; iter++)
+        {
+            s = s.Trim();
+            if (s.Length >= 2 && s[0] == '{' && UnicodeMath.FindMatchingBrace(s, 0) == s.Length - 1)
+            {
+                var inner = s[1..^1].Trim();
+                if (StartsWithLeadingSizeDirective(inner))
+                {
+                    s = inner;
+                    continue;
+                }
+            }
+
+            if (TryPeelScalebox(s, out var sbFactor, out var sbBody))
+            {
+                scale *= sbFactor;
+                s = sbBody;
+                continue;
+            }
+
+            if (s.StartsWith('\\'))
+            {
+                var pos = 0;
+                var cmd = ReadAlphaCommand(s, ref pos);
+                var matched = false;
+                foreach (var (name, factor) in FontSizeCommands)
+                {
+                    if (string.Equals(cmd, name, StringComparison.Ordinal))
+                    {
+                        scale *= factor;
+                        s = s[pos..];
+                        matched = true;
+                        break;
+                    }
+                }
+                if (matched) continue;
+            }
+
+            break;
+        }
+
+        stripped = s.Trim();
+        if (stripped.Length == 0) stripped = latex.Trim();
+        return Math.Clamp(scale, 0.35f, 2.5f);
+    }
+
+    private static bool StartsWithLeadingSizeDirective(string s)
+    {
+        var probe = s.TrimStart();
+        while (probe.Length >= 2 && probe[0] == '{' && UnicodeMath.FindMatchingBrace(probe, 0) == probe.Length - 1)
+            probe = probe[1..^1].TrimStart();
+        if (!probe.StartsWith('\\')) return false;
+        var pos = 0;
+        var cmd = ReadAlphaCommand(probe, ref pos);
+        if (string.Equals(cmd, "scalebox", StringComparison.Ordinal)) return true;
+        foreach (var (name, _) in FontSizeCommands)
+        {
+            if (string.Equals(cmd, name, StringComparison.Ordinal))
+                return true;
+        }
+        return false;
+    }
+
+    private static bool TryPeelScalebox(string s, out float factor, out string body)
+    {
+        factor = 1.0f;
+        body = s;
+        if (!s.StartsWith('\\')) return false;
+        var pos = 0;
+        var cmd = ReadAlphaCommand(s, ref pos);
+        if (!string.Equals(cmd, "scalebox", StringComparison.Ordinal)) return false;
+
+        if (!TryReadBraceArg(s, ref pos, out var factorText)) return false;
+        while (pos < s.Length && char.IsWhiteSpace(s[pos])) pos++;
+        if (pos < s.Length && s[pos] == '[')
+        {
+            var closeBracket = s.IndexOf(']', pos + 1);
+            if (closeBracket > pos) pos = closeBracket + 1;
+        }
+        if (!TryReadBraceArg(s, ref pos, out var innerBody)) return false;
+        if (pos < s.Length && !string.IsNullOrWhiteSpace(s[pos..])) return false;
+
+        if (!float.TryParse(factorText.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed) ||
+            !float.IsFinite(parsed) || parsed <= 0f)
+            return false;
+
+        factor = parsed;
+        body = innerBody;
+        return true;
+    }
+
+    private static string StripFontSizeDeclarations(string src)
+    {
+        var s = src;
+        foreach (var (name, _) in FontSizeCommands)
+            s = ReplaceCommandToken(s, name, "");
+
+        // Also unwrap any remaining inline \scalebox{factor}{body} so CSharpMath never rejects it.
+        const string needle = @"\scalebox";
+        if (!s.Contains(needle, StringComparison.Ordinal)) return s;
+        var sb = new StringBuilder(s.Length);
+        var i = 0;
+        while (i < s.Length)
+        {
+            var found = s.IndexOf(needle, i, StringComparison.Ordinal);
+            if (found < 0) { sb.Append(s, i, s.Length - i); break; }
+            var after = found + needle.Length;
+            if (after < s.Length && char.IsAsciiLetter(s[after]))
+            {
+                sb.Append(s, i, after - i);
+                i = after;
+                continue;
+            }
+            var parsePos = after;
+            if (TryReadBraceArg(s, ref parsePos, out _))
+            {
+                while (parsePos < s.Length && char.IsWhiteSpace(s[parsePos])) parsePos++;
+                if (parsePos < s.Length && s[parsePos] == '[')
+                {
+                    var closeBracket = s.IndexOf(']', parsePos + 1);
+                    if (closeBracket > parsePos) parsePos = closeBracket + 1;
+                }
+                if (TryReadBraceArg(s, ref parsePos, out var body))
+                {
+                    sb.Append(s, i, found - i);
+                    sb.Append('{').Append(body).Append('}');
+                    i = parsePos;
+                    continue;
+                }
+            }
+            sb.Append(s, i, after - i);
+            i = after;
+        }
+        return sb.ToString();
+    }
+
+    private static (Dictionary<string, LatexMacro> Macros, string Stripped) ExtractMacroDefinitions(string src)
+    {
+        var macros = new Dictionary<string, LatexMacro>(StringComparer.Ordinal);
+        var sb = new StringBuilder(src.Length);
+        var i = 0;
+
+        while (i < src.Length)
+        {
+            if (src[i] == '\\')
+            {
+                if (i + 1 < src.Length && src[i + 1] == '\\')
+                {
+                    sb.Append(@"\\");
+                    i += 2;
+                    continue;
+                }
+
+                var cmdStart = i;
+                var pos = i;
+                var cmd = ReadAlphaCommand(src, ref pos);
+                if (cmd is "def" or "gdef")
+                {
+                    if (TryParseDefDirective(src, ref pos, out var name, out var def))
+                    {
+                        RegisterMacro(macros, name, def, overwrite: true);
+                        i = ConsumeRemovedDirectiveTrailer(src, pos, sb);
+                        continue;
+                    }
+                }
+                else if (cmd is "newcommand" or "renewcommand" or "providecommand")
+                {
+                    if (TryParseNewCommandDirective(src, ref pos, out var name, out var def))
+                    {
+                        RegisterMacro(macros, name, def, overwrite: cmd == "renewcommand");
+                        i = ConsumeRemovedDirectiveTrailer(src, pos, sb);
+                        continue;
+                    }
+                }
+                else if (cmd == "DeclareMathOperator")
+                {
+                    if (TryParseDeclareMathOperatorDirective(src, ref pos, out var name, out var def))
+                    {
+                        RegisterMacro(macros, name, def, overwrite: true);
+                        i = ConsumeRemovedDirectiveTrailer(src, pos, sb);
+                        continue;
+                    }
+                }
+
+                sb.Append(src, cmdStart, pos - cmdStart);
+                i = pos;
+                continue;
+            }
+
+            sb.Append(src[i++]);
+        }
+
+        return (macros, sb.ToString());
+    }
+
+    private static void RegisterMacro(Dictionary<string, LatexMacro> macros, string name, LatexMacro def, bool overwrite)
+    {
+        if (string.IsNullOrEmpty(name)) return;
+        if (macros.ContainsKey(name))
+        {
+            if (overwrite) macros[name] = def;
+            return;
+        }
+        if (macros.Count < MaxMacroDefinitions)
+            macros[name] = def;
+    }
+
+    private static bool TryParseDefDirective(string src, ref int pos, out string name, out LatexMacro def)
+    {
+        name = "";
+        def = default!;
+        var p = pos;
+        SkipMacroWhitespace(src, ref p);
+        if (!TryReadMacroNameToken(src, ref p, out name)) return false;
+
+        var argCount = 0;
+        SkipSpaces(src, ref p);
+        while (p < src.Length && src[p] == '#')
+        {
+            if (p + 1 >= src.Length || src[p + 1] < '1' || src[p + 1] > '9') return false;
+            var expected = '1' + argCount;
+            if (src[p + 1] != expected) return false;
+            argCount++;
+            p += 2;
+            SkipSpaces(src, ref p);
+        }
+
+        if (!TryReadBraceArgAllowNewlines(src, ref p, out var body)) return false;
+        def = new LatexMacro(argCount, null, body);
+        pos = p;
+        return true;
+    }
+
+    private static bool TryParseNewCommandDirective(string src, ref int pos, out string name, out LatexMacro def)
+    {
+        name = "";
+        def = default!;
+        var p = pos;
+        if (p < src.Length && src[p] == '*') p++;
+        SkipMacroWhitespace(src, ref p);
+
+        if (p < src.Length && src[p] == '{')
+        {
+            if (!TryReadBraceArgAllowNewlines(src, ref p, out var rawName)) return false;
+            var trimmed = rawName.Trim();
+            var np = 0;
+            if (!TryReadMacroNameToken(trimmed, ref np, out name) || np != trimmed.Length) return false;
+        }
+        else if (!TryReadMacroNameToken(src, ref p, out name))
+        {
+            return false;
+        }
+
+        SkipMacroWhitespace(src, ref p);
+        var argCount = 0;
+        if (TryReadBracketArg(src, ref p) is { } countText)
+        {
+            if (!int.TryParse(countText.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out argCount) ||
+                argCount is < 0 or > 9)
+                return false;
+        }
+
+        string? defaultOpt = null;
+        if (argCount >= 1)
+        {
+            SkipMacroWhitespace(src, ref p);
+            defaultOpt = TryReadBracketArg(src, ref p);
+        }
+
+        SkipMacroWhitespace(src, ref p);
+        if (!TryReadBraceArgAllowNewlines(src, ref p, out var body)) return false;
+        def = new LatexMacro(argCount, defaultOpt, body);
+        pos = p;
+        return true;
+    }
+
+    private static bool TryParseDeclareMathOperatorDirective(string src, ref int pos, out string name, out LatexMacro def)
+    {
+        name = "";
+        def = default!;
+        var p = pos;
+        var starred = false;
+        if (p < src.Length && src[p] == '*')
+        {
+            starred = true;
+            p++;
+        }
+        SkipMacroWhitespace(src, ref p);
+
+        if (p < src.Length && src[p] == '{')
+        {
+            if (!TryReadBraceArgAllowNewlines(src, ref p, out var rawName)) return false;
+            var trimmed = rawName.Trim();
+            var np = 0;
+            if (!TryReadMacroNameToken(trimmed, ref np, out name) || np != trimmed.Length) return false;
+        }
+        else if (!TryReadMacroNameToken(src, ref p, out name))
+        {
+            return false;
+        }
+
+        SkipMacroWhitespace(src, ref p);
+        if (!TryReadBraceArgAllowNewlines(src, ref p, out var op)) return false;
+        var body = starred ? @"\operatorname*{" + op + "}" : @"\operatorname{" + op + "}";
+        def = new LatexMacro(0, null, body);
+        pos = p;
+        return true;
+    }
+
+    private static bool TrySubstituteMacro(string src, ref int pos, LatexMacro macro, out string expanded)
+    {
+        expanded = "";
+        if (macro.ArgCount == 0)
+        {
+            expanded = macro.Body;
+            return true;
+        }
+
+        var args = new string[macro.ArgCount];
+        var idx = 0;
+        var p = pos;
+        if (macro.DefaultOptional is not null)
+        {
+            var opt = TryReadBracketArg(src, ref p);
+            args[0] = opt ?? macro.DefaultOptional;
+            idx = 1;
+        }
+
+        for (; idx < macro.ArgCount; idx++)
+        {
+            if (!TryReadMacroCallArg(src, ref p, out args[idx]))
+                return false;
+        }
+
+        var body = macro.Body;
+        var sb = new StringBuilder(body.Length + 16);
+        for (var i = 0; i < body.Length; i++)
+        {
+            if (body[i] == '#' && i + 1 < body.Length && body[i + 1] >= '1' && body[i + 1] <= '9')
+            {
+                var argIdx = body[i + 1] - '1';
+                if ((uint)argIdx < (uint)args.Length)
+                {
+                    sb.Append(args[argIdx]);
+                    i++;
+                    continue;
+                }
+            }
+            sb.Append(body[i]);
+        }
+
+        expanded = sb.ToString();
+        pos = p;
+        return true;
+    }
+
+    private static bool TryReadMacroCallArg(string src, ref int pos, out string arg)
+    {
+        arg = "";
+        var p = pos;
+        SkipMacroWhitespace(src, ref p);
+        if (p >= src.Length) return false;
+        if (src[p] == '{')
+        {
+            if (!TryReadBraceArg(src, ref p, out arg)) return false;
+            pos = p;
+            return true;
+        }
+        if (src[p] == '\\')
+        {
+            var start = p;
+            ReadAlphaCommand(src, ref p);
+            arg = src[start..p];
+            pos = p;
+            return true;
+        }
+        arg = src[p++].ToString();
+        pos = p;
+        return true;
+    }
+
+    private static bool TryReadMacroNameToken(string src, ref int pos, out string name)
+    {
+        name = "";
+        if (pos >= src.Length || src[pos] != '\\') return false;
+        var p = pos + 1;
+        if (p >= src.Length || !char.IsAsciiLetter(src[p])) return false;
+        var start = p;
+        while (p < src.Length && char.IsAsciiLetter(src[p])) p++;
+        name = src[start..p];
+        pos = p;
+        return true;
+    }
+
+    private static bool TryReadBraceArgAllowNewlines(string src, ref int pos, out string content)
+    {
+        content = "";
+        var save = pos;
+        SkipMacroWhitespace(src, ref pos);
+        if (pos >= src.Length || src[pos] != '{') { pos = save; return false; }
+        var end = UnicodeMath.FindMatchingBrace(src, pos);
+        if (end < 0) { pos = save; return false; }
+        content = src[(pos + 1)..end];
+        pos = end + 1;
+        return true;
+    }
+
+    private static int ConsumeRemovedDirectiveTrailer(string src, int pos, StringBuilder alreadyEmitted)
+    {
+        var p = pos;
+        while (p < src.Length && src[p] is ' ' or '\t') p++;
+        if (p < src.Length && src[p] == '\r') p++;
+        if (p < src.Length && src[p] == '\n' &&
+            (alreadyEmitted.Length == 0 || alreadyEmitted[^1] == '\n'))
+        {
+            p++;
+        }
+        return p;
+    }
+
+    private static void SkipMacroWhitespace(string src, ref int pos)
+    {
+        while (pos < src.Length && src[pos] is ' ' or '\t' or '\r' or '\n') pos++;
     }
 
     // ─── AMS Environment & Macro Rewriting ───────────────────────────────────

@@ -45,6 +45,14 @@ internal sealed partial class RichRows
     private const int MaxRuleWidth = 80;
     private const int MaxCachedFormulas = 64;
     private const int MaxCachedImages = 32;
+    private const int MaxDetailsRecursionDepth = 3;
+    private const int MaxNestedListIndent = 24;
+
+    private readonly int _recursionDepth;
+
+    internal RichRows() : this(0) { }
+
+    private RichRows(int recursionDepth) => _recursionDepth = recursionDepth;
 
     private static readonly HashSet<string> BareMathEnvironments = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -98,6 +106,7 @@ internal sealed partial class RichRows
     private MarkdownRenderOptions _markdownOptions = MarkdownRenderOptions.Default;
     private FormulaRenderOptions _mathOptions = FormulaRenderOptions.Default;
     private string? _projectRoot;
+    private Func<string, ResolvedImage?>? _resolveImage;
     private FuiDiagramPluginHost? _pluginHostOverride;
     private IReadOnlyList<TuiImage>? _attached;
     private int _safePrefixChars;
@@ -105,6 +114,7 @@ internal sealed partial class RichRows
     private MarkdownLines.Fence _safeFence;
     private int _safeFenceLine;
     private MarkdownLines.AlertKind _safeAlert;
+    private bool _safeInList;
     private bool _hasLoadingImage;
     private bool _sawLoadingImageInPass;
 
@@ -129,10 +139,11 @@ internal sealed partial class RichRows
         {
             return text.Contains("math", StringComparison.OrdinalIgnoreCase) ||
                    text.Contains("latex", StringComparison.OrdinalIgnoreCase) ||
+                   text.Contains("katex", StringComparison.OrdinalIgnoreCase) ||
                    text.Contains("tikz", StringComparison.OrdinalIgnoreCase) ||
                    text.Contains("typst", StringComparison.OrdinalIgnoreCase) ||
-                   text.Contains("```typ", StringComparison.OrdinalIgnoreCase) ||
-                   text.Contains("~~~typ", StringComparison.OrdinalIgnoreCase);
+                   ContainsFencePrefix(text, "typ") ||
+                   ContainsFencePrefix(text, "tex");
         }
         return false;
     }
@@ -167,12 +178,37 @@ internal sealed partial class RichRows
                text.Contains("decision", StringComparison.OrdinalIgnoreCase) ||
                text.Contains("venn", StringComparison.OrdinalIgnoreCase) ||
                text.Contains("upset", StringComparison.OrdinalIgnoreCase) ||
+               text.Contains("graphviz", StringComparison.OrdinalIgnoreCase) ||
+               text.Contains("vega-lite", StringComparison.OrdinalIgnoreCase) ||
+               text.Contains("vegalite", StringComparison.OrdinalIgnoreCase) ||
+               ContainsFencePrefix(text, "dot") ||
                text.Contains("plantuml", StringComparison.OrdinalIgnoreCase) ||
                text.Contains("puml", StringComparison.OrdinalIgnoreCase) ||
                text.Contains("uml", StringComparison.OrdinalIgnoreCase) ||
                text.Contains("drawio", StringComparison.OrdinalIgnoreCase) ||
                text.Contains("mxgraph", StringComparison.OrdinalIgnoreCase) ||
                text.Contains("diagrams.net", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool ContainsFencePrefix(string text, string lang)
+    {
+        foreach (var marker in new[] { "```", "~~~" })
+        {
+            var pos = 0;
+            while ((pos = text.IndexOf(marker, pos, StringComparison.Ordinal)) >= 0)
+            {
+                pos += marker.Length;
+                while (pos < text.Length && text[pos] == ' ') pos++;
+                if (pos + lang.Length <= text.Length &&
+                    text.AsSpan(pos, lang.Length).Equals(lang, StringComparison.OrdinalIgnoreCase))
+                {
+                    var after = pos + lang.Length;
+                    if (after == text.Length || text[after] is ' ' or '\t' or '\r' or '\n' or '{' or '=')
+                        return true;
+                }
+            }
+        }
+        return false;
     }
 
     internal static bool MayContainDiagramFile(string text) =>
@@ -224,6 +260,7 @@ internal sealed partial class RichRows
         MarkdownLines.Fence fence;
         int fenceLine;
         MarkdownLines.AlertKind activeAlert;
+        bool inList;
         if (incremental)
         {
             _rows.RemoveRange(_safeRowCount, _rows.Count - _safeRowCount);
@@ -231,6 +268,7 @@ internal sealed partial class RichRows
             fence = _safeFence;
             fenceLine = _safeFenceLine;
             activeAlert = _safeAlert;
+            inList = _safeInList;
         }
         else
         {
@@ -240,10 +278,12 @@ internal sealed partial class RichRows
             _safeFence = default;
             _safeFenceLine = 0;
             _safeAlert = MarkdownLines.AlertKind.None;
+            _safeInList = false;
             parseOffset = 0;
             fence = default;
             fenceLine = 0;
             activeAlert = MarkdownLines.AlertKind.None;
+            inList = false;
         }
 
         _rawSource = rawText;
@@ -256,6 +296,7 @@ internal sealed partial class RichRows
         _markdownOptions = mdOpts;
         _mathOptions = resolvedMathOpts;
         _projectRoot = projectRoot;
+        _resolveImage = resolveImage;
         _attached = attached;
         _sawLoadingImageInPass = false;
 
@@ -292,6 +333,7 @@ internal sealed partial class RichRows
                 MarkdownLines.TryFrontMatter(lines, out var fmEnd))
             {
                 activeAlert = MarkdownLines.AlertKind.None;
+                inList = false;
                 orderedCounters.Clear();
                 RenderFrontMatter(lines, 1, fmEnd - 1, width);
                 i = fmEnd + 1;
@@ -307,6 +349,7 @@ internal sealed partial class RichRows
             if (prior.Count == 0 && allowMarkdown &&
                 MarkdownLines.TryMermaidShorthand(lines, i, out var mermaidSource, out var mermaidNext))
             {
+                inList = false;
                 orderedCounters.Clear();
                 RenderMermaidSource(mermaidSource, width);
                 fence = default;
@@ -317,6 +360,7 @@ internal sealed partial class RichRows
             else if (prior.Count == 0 && allowMarkdown && ink == Ink.Plain &&
                      line.Trim().Equals("[TOC]", StringComparison.OrdinalIgnoreCase))
             {
+                inList = false;
                 orderedCounters.Clear();
                 RenderToc(scan?.Headings, width);
                 i++;
@@ -324,6 +368,7 @@ internal sealed partial class RichRows
             // Setext heading (=== / ---)
             else if (prior.Count == 0 && allowMarkdown && MarkdownLines.TrySetext(lines, i, out var setext, out var setextDepth))
             {
+                inList = false;
                 orderedCounters.Clear();
                 RenderHeading(setext, setextDepth, headingCounters, docContext, width, cell, allowMath, resolveImage);
                 i += 2;
@@ -333,6 +378,7 @@ internal sealed partial class RichRows
                      TryBareEnvironment(lines, i, static env => env.Equals("tikzpicture", StringComparison.OrdinalIgnoreCase),
                          out var bareTikz, out var tikzEnd, out var sawUnclosedTikz))
             {
+                inList = false;
                 orderedCounters.Clear();
                 if (GetUnifiedFormula(bareTikz, display: true, width, cell, resolvedMathOpts, "tikz") is { } tikzRaster &&
                     tikzRaster.Strips.Count > 0)
@@ -353,6 +399,7 @@ internal sealed partial class RichRows
                      IsSpecialFence(fence.Language, allowMarkdown, allowMath) &&
                      MarkdownLines.TryClosingFence(lines, i + 1, fence, out var specialClose))
             {
+                inList = false;
                 orderedCounters.Clear();
                 RenderSpecialFence(lines, i, specialClose, fence, width, cell, allowMarkdown, allowMath,
                     monoNoGraphics, mdOpts, resolvedMathOpts);
@@ -364,6 +411,7 @@ internal sealed partial class RichRows
             else if (prior.Count == 0 && allowMath && ink == Ink.Plain &&
                      TryDisplayMathBlock(lines, i, out var dispMath, out var dispDelim, out var dispLast, out var unclosedMath))
             {
+                inList = false;
                 orderedCounters.Clear();
                 if (TryRenderDisplayMath(dispMath, dispDelim, width, cell, monoNoGraphics, resolvedMathOpts, baseInk))
                 {
@@ -383,6 +431,7 @@ internal sealed partial class RichRows
             else if (prior.Count == 0 && allowMarkdown && ink == Ink.Plain &&
                      TryHtmlBlock(lines, i, out var htmlNext, docContext, width))
             {
+                inList = false;
                 orderedCounters.Clear();
                 i = htmlNext;
             }
@@ -390,6 +439,7 @@ internal sealed partial class RichRows
             else if (prior.Count == 0 && allowMarkdown && ink == Ink.Plain &&
                      TryAppendTable(lines, i, width, baseInk, docContext, out var tableNext))
             {
+                inList = false;
                 orderedCounters.Clear();
                 fence = prior;
                 i = tableNext;
@@ -398,20 +448,31 @@ internal sealed partial class RichRows
             else if (prior.Count == 0 && allowMarkdown && ink == Ink.Plain &&
                      TryDefinitionList(lines, i, scan?.SuppressedLines, docContext, width, out var defNext))
             {
+                inList = false;
                 orderedCounters.Clear();
                 i = defNext;
             }
             // Code fences & code lines (B6: title=, line numbers, {1,3-5} highlights, OSC 8 URLs)
             else if (ink == Ink.CodeFence)
             {
+                inList = false;
                 orderedCounters.Clear();
                 fenceLine = 0;
                 if (allowMarkdown) RenderFenceLine(line, prior, fence, width);
                 else Plain(line, Ink.CodeFence, width);
                 i++;
             }
+            // B3: Lists with hanging indent, auto-increment ordered numbering, and task checkboxes (including 3+ level indent >= 4)
+            else if (prior.Count == 0 && allowMarkdown &&
+                     TryParseListItem(line, out var listItem, maxIndent: inList ? MaxNestedListIndent : 3))
+            {
+                inList = true;
+                RenderListItem(listItem, orderedCounters, docContext, width, baseInk, cell, allowMath, resolveImage);
+                i++;
+            }
             else if (ink == Ink.Code)
             {
+                inList = false;
                 orderedCounters.Clear();
                 if (prior.Count > 0) fenceLine++;
                 if (allowMarkdown)
@@ -425,6 +486,7 @@ internal sealed partial class RichRows
             // Multi-style Horizontal Rules
             else if (allowMarkdown && MarkdownLines.TryRule(line, out var ruleChar))
             {
+                inList = false;
                 orderedCounters.Clear();
                 _rows.Add(new(new string(ruleChar, Math.Max(1, Math.Min(width, MaxRuleWidth))), Ink.Quiet));
                 i++;
@@ -432,6 +494,7 @@ internal sealed partial class RichRows
             // B1: ATX Headings H1..H6 + optional auto-numbering
             else if (allowMarkdown && ink == Ink.Heading && MarkdownLines.TryHeading(line, out var hDepth, out var hContent))
             {
+                inList = false;
                 orderedCounters.Clear();
                 RenderHeading(hContent, hDepth, headingCounters, docContext, width, cell, allowMath, resolveImage);
                 i++;
@@ -439,19 +502,19 @@ internal sealed partial class RichRows
             // B4: Blockquotes & GitHub/Obsidian Alerts ([!NOTE/TIP/IMPORTANT/WARNING/CAUTION])
             else if (allowMarkdown && TryQuoteParts(line, out var qIndent, out var qDepth, out var qBody))
             {
+                inList = false;
                 orderedCounters.Clear();
                 RenderQuoteLine(qIndent, qDepth, qBody, ref activeAlert, docContext, width, cell, allowMath, resolveImage);
                 i++;
             }
-            // B3: Lists with hanging indent, auto-increment ordered numbering, and task checkboxes
-            else if (allowMarkdown && TryParseListItem(line, out var listItem))
-            {
-                RenderListItem(listItem, orderedCounters, docContext, width, baseInk, cell, allowMath, resolveImage);
-                i++;
-            }
             else
             {
-                if (!string.IsNullOrWhiteSpace(line)) orderedCounters.Clear();
+                if (!string.IsNullOrWhiteSpace(line))
+                {
+                    orderedCounters.Clear();
+                    if (!(inList && line.StartsWith("  ", StringComparison.Ordinal)))
+                        inList = false;
+                }
                 if (allowMath && prior.Count == 0)
                 {
                     var trimmed = line.Trim();
@@ -486,6 +549,7 @@ internal sealed partial class RichRows
                     _safeFence = fence;
                     _safeFenceLine = fenceLine;
                     _safeAlert = activeAlert;
+                    _safeInList = inList;
                 }
             }
         }
@@ -509,12 +573,19 @@ internal sealed partial class RichRows
         {
             if (norm == "mermaid") return true;
             if (FuiRichDiagramDispatcher.IsSupportedLanguage(raw)) return true;
+            if (raw.Equals("dot", StringComparison.OrdinalIgnoreCase) ||
+                raw.Equals("graphviz", StringComparison.OrdinalIgnoreCase) ||
+                raw.Equals("vega-lite", StringComparison.OrdinalIgnoreCase) ||
+                raw.Equals("vegalite", StringComparison.OrdinalIgnoreCase))
+                return true;
             if (PluginHost.CanHandleLanguage(raw)) return true;
         }
         if (allowMath)
         {
             if (raw.Equals("math", StringComparison.OrdinalIgnoreCase) ||
                 raw.Equals("latex", StringComparison.OrdinalIgnoreCase) ||
+                raw.Equals("katex", StringComparison.OrdinalIgnoreCase) ||
+                raw.Equals("tex", StringComparison.OrdinalIgnoreCase) ||
                 raw.Equals("tikz", StringComparison.OrdinalIgnoreCase) ||
                 raw.Equals("typst", StringComparison.OrdinalIgnoreCase) ||
                 raw.Equals("typ", StringComparison.OrdinalIgnoreCase) ||
@@ -590,11 +661,13 @@ internal sealed partial class RichRows
             return;
         }
 
+        var fenceMathOpts = ResolveFenceMathOptions(fence, width, cell, mathOpts);
+
         // 4. TikZ fence (T1 builtin default, or T2 tex / T3 typst / auto per TikzMode)
         if (allowMath && rawLang.Equals("tikz", StringComparison.OrdinalIgnoreCase))
         {
             if (!monoNoGraphics &&
-                GetUnifiedFormula(source, display: true, width, cell, mathOpts, "tikz") is { } tikzRaster &&
+                GetUnifiedFormula(source, display: true, width, cell, fenceMathOpts, "tikz") is { } tikzRaster &&
                 tikzRaster.Strips.Count > 0)
             {
                 AddFormulaRows(tikzRaster, _baseInk);
@@ -610,7 +683,7 @@ internal sealed partial class RichRows
         {
             if (!monoNoGraphics)
             {
-                var docRaster = GetTypstDocument(source, width, cell, mathOpts, out var diag);
+                var docRaster = GetTypstDocument(source, width, cell, fenceMathOpts, out var diag);
                 if (docRaster is not null && docRaster.Strips.Count > 0)
                 {
                     AddFormulaRows(docRaster, _baseInk);
@@ -627,7 +700,7 @@ internal sealed partial class RichRows
         if (allowMath && (rawLang.Equals("typst-math", StringComparison.OrdinalIgnoreCase) ||
                           rawLang.Equals("typ-math", StringComparison.OrdinalIgnoreCase)))
         {
-            TypstRaster.TryRenderMath(source, display: true, width, cell, mathOpts, out var tmRaster, out var tmUni, out _);
+            TypstRaster.TryRenderMath(source, display: true, width, cell, fenceMathOpts, out var tmRaster, out var tmUni, out _);
             if (!monoNoGraphics && tmRaster is not null && tmRaster.Strips.Count > 0)
             {
                 AddFormulaRows(tmRaster, _baseInk);
@@ -642,17 +715,19 @@ internal sealed partial class RichRows
             return;
         }
 
-        // 7. Math / LaTeX fence (```math / ```latex)
+        // 7. Math / LaTeX fence (```math / ```latex / ```katex / ```tex)
         if (allowMath && (rawLang.Equals("math", StringComparison.OrdinalIgnoreCase) ||
-                          rawLang.Equals("latex", StringComparison.OrdinalIgnoreCase)))
+                          rawLang.Equals("latex", StringComparison.OrdinalIgnoreCase) ||
+                          rawLang.Equals("katex", StringComparison.OrdinalIgnoreCase) ||
+                          rawLang.Equals("tex", StringComparison.OrdinalIgnoreCase)))
         {
             if (!monoNoGraphics && source.Length <= FormulaRaster.MaxSourceLength)
             {
                 var hint = rawLang.Equals("math", StringComparison.OrdinalIgnoreCase) &&
-                           string.Equals(mathOpts.MathSyntax, "typst", StringComparison.OrdinalIgnoreCase)
+                           string.Equals(fenceMathOpts.MathSyntax, "typst", StringComparison.OrdinalIgnoreCase)
                     ? "typst-math"
                     : rawLang;
-                var mathRaster = GetUnifiedFormula(source, display: true, width, cell, mathOpts, hint);
+                var mathRaster = GetUnifiedFormula(source, display: true, width, cell, fenceMathOpts, hint);
                 if (mathRaster is not null && (mathRaster.Strips.Count > 0 || !string.IsNullOrEmpty(mathRaster.UnicodeFallback)))
                 {
                     AddFormulaRows(mathRaster, _baseInk);
@@ -664,6 +739,221 @@ internal sealed partial class RichRows
         }
 
         RenderFallbackCodeBlock(lines, open, close, fence, mdOpts, width, allowMarkdown);
+    }
+
+    internal static FormulaRenderOptions ResolveFenceMathOptions(
+        MarkdownLines.Fence fence, int width, ImageCells? cell, FormulaRenderOptions baseOpts)
+    {
+        var rawInfo = fence.RawInfo.Trim();
+        if (rawInfo.Length == 0) return baseOpts;
+
+        var scaleFactor = 1.0f;
+        var maxW = baseOpts.MaxWidthPxOverride;
+        var maxH = baseOpts.MaxHeightPxOverride;
+        var changed = false;
+
+        var tokens = SplitFenceInfoTokens(rawInfo);
+        foreach (var rawToken in tokens)
+        {
+            var tok = rawToken.Trim('{', '}', ',');
+            if (tok.Length == 0) continue;
+
+            if (!string.IsNullOrEmpty(fence.Language) &&
+                tok.StartsWith(fence.Language + "=", StringComparison.OrdinalIgnoreCase))
+            {
+                tok = tok[fence.Language.Length..];
+            }
+
+            if (tok.StartsWith('=') && tok.Length > 1)
+            {
+                var rhs = tok[1..].Trim().Trim('"', '\'');
+                if (rhs.EndsWith('%') &&
+                    float.TryParse(rhs[..^1].Trim(), System.Globalization.NumberStyles.Float,
+                        System.Globalization.CultureInfo.InvariantCulture, out var pctScale) &&
+                    float.IsFinite(pctScale) && pctScale > 0f)
+                {
+                    scaleFactor *= pctScale / 100f;
+                    changed = true;
+                    continue;
+                }
+
+                if (TryParseFencePixelDimensions(rhs, out var dimW, out var dimH))
+                {
+                    if (dimW is { } pw)
+                        maxW = Math.Clamp(pw, 16, FormulaRaster.MaxWidthPx);
+                    if (dimH is { } ph)
+                        maxH = Math.Clamp(ph, 12, FormulaRaster.MaxHeightPx);
+                    changed = true;
+                }
+                continue;
+            }
+
+            var eqIdx = tok.IndexOf('=');
+            if (eqIdx <= 0 || eqIdx + 1 >= tok.Length) continue;
+
+            var key = tok[..eqIdx].Trim().ToLowerInvariant();
+            var val = tok[(eqIdx + 1)..].Trim().Trim('"', '\'');
+            if (val.Length == 0) continue;
+
+            switch (key)
+            {
+                case "scale" or "size":
+                    if (TryParseFenceScaleValue(val, out var parsedScale))
+                    {
+                        scaleFactor *= parsedScale;
+                        changed = true;
+                    }
+                    break;
+
+                case "width":
+                    if (val.EndsWith('%'))
+                    {
+                        if (float.TryParse(val[..^1].Trim(), System.Globalization.NumberStyles.Float,
+                                System.Globalization.CultureInfo.InvariantCulture, out var wPct) &&
+                            float.IsFinite(wPct) && wPct > 0f)
+                        {
+                            var cellW = cell?.Width ?? 10;
+                            var availPx = Math.Max(16, Math.Min(FormulaRaster.MaxWidthPx, width * cellW));
+                            maxW = Math.Clamp((int)MathF.Round(availPx * (wPct / 100f)), 16, FormulaRaster.MaxWidthPx);
+                            changed = true;
+                        }
+                    }
+                    else if (TryParsePixelScalar(val, out var widthPx))
+                    {
+                        maxW = Math.Clamp(widthPx, 16, FormulaRaster.MaxWidthPx);
+                        changed = true;
+                    }
+                    break;
+
+                case "height":
+                    if (TryParsePixelScalar(val, out var heightPx))
+                    {
+                        maxH = Math.Clamp(heightPx, 12, FormulaRaster.MaxHeightPx);
+                        changed = true;
+                    }
+                    break;
+
+                case "rows":
+                    if (float.TryParse(val, System.Globalization.NumberStyles.Float,
+                            System.Globalization.CultureInfo.InvariantCulture, out var rowCount) &&
+                        float.IsFinite(rowCount) && rowCount > 0f)
+                    {
+                        var cellH = cell?.Height ?? 20;
+                        maxH = Math.Clamp((int)MathF.Round(rowCount * cellH), 12, FormulaRaster.MaxHeightPx);
+                        changed = true;
+                    }
+                    break;
+            }
+        }
+
+        if (!changed) return baseOpts;
+        return baseOpts with
+        {
+            Scale = Math.Clamp(baseOpts.Scale * scaleFactor, 0.25f, 3.0f),
+            MaxWidthPxOverride = maxW,
+            MaxHeightPxOverride = maxH
+        };
+    }
+
+    private static List<string> SplitFenceInfoTokens(string rawInfo)
+    {
+        var tokens = new List<string>();
+        var i = 0;
+        while (i < rawInfo.Length)
+        {
+            while (i < rawInfo.Length && char.IsWhiteSpace(rawInfo[i])) i++;
+            if (i >= rawInfo.Length) break;
+
+            var start = i;
+            var quote = '\0';
+            while (i < rawInfo.Length)
+            {
+                var ch = rawInfo[i];
+                if (quote != '\0')
+                {
+                    if (ch == quote) quote = '\0';
+                }
+                else
+                {
+                    if (ch is '"' or '\'') quote = ch;
+                    else if (char.IsWhiteSpace(ch)) break;
+                }
+                i++;
+            }
+            tokens.Add(rawInfo[start..i]);
+        }
+        return tokens;
+    }
+
+    private static bool TryParseFenceScaleValue(string raw, out float factor)
+    {
+        factor = 1.0f;
+        var norm = raw.Trim().ToLowerInvariant();
+        switch (norm)
+        {
+            case "xs" or "tiny" or "极小": factor = 0.60f; return true;
+            case "sm" or "small" or "compact" or "小" or "紧凑": factor = 0.80f; return true;
+            case "md" or "normal" or "default" or "标准" or "默认": factor = 1.00f; return true;
+            case "lg" or "large" or "大": factor = 1.25f; return true;
+            case "xl" or "huge" or "超大": factor = 1.50f; return true;
+        }
+        if (norm.EndsWith('%'))
+        {
+            if (float.TryParse(norm[..^1].Trim(), System.Globalization.NumberStyles.Float,
+                    System.Globalization.CultureInfo.InvariantCulture, out var pct) &&
+                float.IsFinite(pct) && pct > 0f)
+            {
+                factor = Math.Clamp(pct / 100f, 0.20f, 4.0f);
+                return true;
+            }
+            return false;
+        }
+        var num = raw.Trim().TrimEnd('×', 'x', 'X').Trim();
+        if (float.TryParse(num, System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out var mult) &&
+            float.IsFinite(mult) && mult > 0f)
+        {
+            factor = Math.Clamp(mult, 0.20f, 4.0f);
+            return true;
+        }
+        return false;
+    }
+
+    private static bool TryParseFencePixelDimensions(string rhs, out int? widthPx, out int? heightPx)
+    {
+        widthPx = null;
+        heightPx = null;
+        var sep = rhs.IndexOfAny(['x', 'X', '×']);
+        if (sep < 0) return false;
+        var wText = rhs[..sep].Trim();
+        var hText = rhs[(sep + 1)..].Trim();
+        if (wText.Length == 0 && hText.Length == 0) return false;
+
+        if (wText.Length > 0)
+        {
+            if (!TryParsePixelScalar(wText, out var pw)) return false;
+            widthPx = pw;
+        }
+        if (hText.Length > 0)
+        {
+            if (!TryParsePixelScalar(hText, out var ph)) return false;
+            heightPx = ph;
+        }
+        return widthPx is not null || heightPx is not null;
+    }
+
+    private static bool TryParsePixelScalar(string raw, out int pixels)
+    {
+        pixels = 0;
+        var trimmed = raw.Trim();
+        if (trimmed.EndsWith("px", StringComparison.OrdinalIgnoreCase))
+            trimmed = trimmed[..^2].Trim();
+        if (!float.TryParse(trimmed, System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out var val) ||
+            !float.IsFinite(val) || val < 1f)
+            return false;
+        pixels = (int)MathF.Round(val);
+        return true;
     }
 
     private bool TryRenderRichDiagramTextOnly(string rawLang, string source, int width)
@@ -1060,6 +1350,7 @@ internal sealed partial class RichRows
     {
         var textBuilder = new StringBuilder(line.Length);
         var literalFallbacks = new List<(string Text, Ink Ink)>();
+        var audioCards = new List<AudioCardInfo>();
         var blocks = new List<ImageRaster>();
         var copied = 0;
 
@@ -1067,6 +1358,13 @@ internal sealed partial class RichRows
         {
             if (item.Start < copied) continue;
             textBuilder.Append(line, copied, item.Start - copied);
+
+            if (MarkdownImages.IsAudioRef(item))
+            {
+                audioCards.Add(MarkdownImages.InspectAudio(item, _projectRoot));
+                copied = item.Start + item.Length;
+                continue;
+            }
 
             var raster = GetEmbeddedMedia(item, width, cell, resolveImage, out var loading, out var pluginNotice);
             if (item.KeepText)
@@ -1097,7 +1395,8 @@ internal sealed partial class RichRows
         textBuilder.Append(line, copied, line.Length - copied);
 
         var remaining = MarkdownImages.CollapseIncompleteDataUri(textBuilder.ToString());
-        if (!string.IsNullOrWhiteSpace(remaining))
+        var hasProse = !string.IsNullOrWhiteSpace(remaining);
+        if (hasProse)
         {
             if (allowMath && MayContainInlineMath(remaining) && MarkdownInline.HasMathOutsideCode(remaining))
             {
@@ -1114,10 +1413,25 @@ internal sealed partial class RichRows
             }
         }
 
+        foreach (var card in audioCards)
+            EmitAudioCard(card, width, hasProse ? null : firstPrefix, hasProse ? null : contPrefix);
         foreach (var (fallback, fbInk) in literalFallbacks)
             Plain(fallback, fbInk, width);
         foreach (var raster in blocks)
             AddImageRows(raster);
+    }
+
+    private void EmitAudioCard(AudioCardInfo card, int width,
+        IReadOnlyList<StyledSpan>? firstPrefix = null, IReadOnlyList<StyledSpan>? contPrefix = null)
+    {
+        var spans = new StyledSpan[]
+        {
+            new("♪ 音频", Ink.Info),
+            new(" · ", Ink.ToolBorder),
+            new(card.FileName, Ink.Assistant),
+            new($" ({card.FormatLabel} · {card.Details})", Ink.Quiet)
+        };
+        EmitWrappedSpans(spans, Ink.Info, width, firstPrefix, contPrefix);
     }
 
     private void AddImageRows(ImageRaster raster)
@@ -1517,6 +1831,7 @@ internal sealed partial class RichRows
         }
 
         // LaTeX inline math ($...$ or \(...\)): honor InlineMathMode ("auto" | "unicode" | "sixel")
+        expr = LatexPreprocessor.ExpandMacros(expr);
         var mode = (_mathOptions.InlineMode ?? "auto").Trim().ToLowerInvariant();
         if (monoNoGraphics) return false;
 
@@ -1770,12 +2085,30 @@ internal sealed partial class RichRows
         if (MarkdownLines.TryFrontMatter(lines, out var fmEnd)) startLine = fmEnd + 1;
 
         var fence = default(MarkdownLines.Fence);
+        var scanInList = false;
         for (var i = startLine; i < lines.Count; i++)
         {
             var text = lines[i].Text;
             var before = fence;
             var ink = MarkdownLines.Classify(text, ref fence);
-            if (before.Count != 0 || ink is Ink.Code or Ink.CodeFence) continue;
+            if (before.Count != 0 || ink == Ink.CodeFence)
+            {
+                scanInList = false;
+                continue;
+            }
+            if (TryParseListItem(text, out _, maxIndent: scanInList ? MaxNestedListIndent : 3))
+            {
+                scanInList = true;
+            }
+            else if (ink == Ink.Code)
+            {
+                scanInList = false;
+                continue;
+            }
+            else if (!string.IsNullOrWhiteSpace(text) && !(scanInList && text.StartsWith("  ", StringComparison.Ordinal)))
+            {
+                scanInList = false;
+            }
 
             var abbrMatch = AbbrDefRegex().Match(text);
             if (abbrMatch.Success)
@@ -2144,12 +2477,12 @@ internal sealed partial class RichRows
         return depth > 0;
     }
 
-    private static bool TryParseListItem(string line, out ListItemInfo item)
+    private static bool TryParseListItem(string line, out ListItemInfo item, int maxIndent = 3)
     {
         item = default;
         var indent = 0;
         while (indent < line.Length && line[indent] == ' ') indent++;
-        if (indent >= 4 || indent >= line.Length) return false;
+        if (indent > maxIndent || indent >= line.Length) return false;
         var marker = line[indent];
         if (marker is '-' or '+' or '*' && indent + 1 < line.Length && line[indent + 1] == ' ')
         {
@@ -2320,7 +2653,8 @@ internal sealed partial class RichRows
         out int next)
     {
         _tableScratch.Clear();
-        if (!MarkdownTable.TryFormat(lines, start, width, _tableScratch, out next, docContext)) return false;
+        if (!MarkdownTable.TryFormat(lines, start, width, _tableScratch, out next, docContext, _allowMath, _mathOptions, baseInk))
+            return false;
         for (var k = 0; k < _tableScratch.Count; k++)
         {
             var row = _tableScratch[k];
@@ -2509,7 +2843,7 @@ internal sealed partial class RichRows
         var trimmed = lines[start].Text.Trim();
         if (trimmed.Length < 4 || trimmed[0] != '<') return false;
 
-        if (TryExtractHtmlTagBlock(lines, start, "center", out var centerBody, out var centerNext, out _))
+        if (MarkdownLines.TryExtractHtmlTagBlock(lines, start, "center", out var centerBody, out var centerNext, out _))
         {
             foreach (var part in centerBody.Split('\n'))
             {
@@ -2521,7 +2855,7 @@ internal sealed partial class RichRows
             return true;
         }
 
-        if (TryExtractHtmlTagBlock(lines, start, "blockquote", out var quoteBody, out var quoteNext, out _))
+        if (MarkdownLines.TryExtractHtmlTagBlock(lines, start, "blockquote", out var quoteBody, out var quoteNext, out _))
         {
             var alert = MarkdownLines.AlertKind.None;
             foreach (var part in quoteBody.Split('\n'))
@@ -2530,20 +2864,9 @@ internal sealed partial class RichRows
             return true;
         }
 
-        if (TryExtractHtmlTagBlock(lines, start, "details", out var detailsBody, out var detailsNext, out _))
+        if (MarkdownLines.TryExtractHtmlTagBlock(lines, start, "details", out var detailsBody, out var detailsNext, out _))
         {
-            var summary = "Details";
-            var summaryMatch = HtmlSummaryRegex().Match(detailsBody);
-            string innerBody;
-            if (summaryMatch.Success)
-            {
-                summary = summaryMatch.Groups[1].Value.Trim();
-                innerBody = (detailsBody[..summaryMatch.Index] + detailsBody[(summaryMatch.Index + summaryMatch.Length)..]).Trim();
-            }
-            else
-            {
-                innerBody = detailsBody.Trim();
-            }
+            var (summary, innerBody) = MarkdownLines.ParseDetailsContent(detailsBody);
 
             var headerPrefix = new StyledSpan[] { new("▾ ", Ink.Heading3) };
             var headerCont = new StyledSpan[] { new("  ", _baseInk) };
@@ -2553,28 +2876,40 @@ internal sealed partial class RichRows
 
             if (innerBody.Length > 0)
             {
-                var bodyRail = new StyledSpan[] { new("  ", _baseInk) };
-                foreach (var bodyLine in innerBody.Split('\n'))
+                if (_recursionDepth < MaxDetailsRecursionDepth)
                 {
-                    var cleanLine = bodyLine.Trim();
-                    if (cleanLine.Length == 0) continue;
-                    var bodySpans = MarkdownInline.FormatSpans(cleanLine, _baseInk, context, stripHardBreaks: true);
-                    foreach (var row in StyledText.WrapWithPrefix(bodySpans, width, bodyRail, bodyRail))
-                        _rows.Add(new(row.Text, _baseInk, Spans: row.Spans));
+                    var innerWidth = Math.Max(8, width - 2);
+                    var nested = new RichRows(_recursionDepth + 1) { PluginHost = PluginHost };
+                    nested.Project(innerBody, innerWidth, _cell, _allowMarkdown, _allowMath, _resolveImage,
+                        attached: null, _baseInk, _markdownOptions, _mathOptions, _projectRoot);
+                    foreach (var row in nested.Rows)
+                        _rows.Add(PrefixDetailsRow(row, _baseInk));
+                }
+                else
+                {
+                    var bodyRail = new StyledSpan[] { new("│ ", Ink.ToolBorder) };
+                    foreach (var bodyLine in innerBody.Split('\n'))
+                    {
+                        var cleanLine = bodyLine.Trim();
+                        if (cleanLine.Length == 0) continue;
+                        var bodySpans = MarkdownInline.FormatSpans(cleanLine, _baseInk, context, stripHardBreaks: true);
+                        foreach (var row in StyledText.WrapWithPrefix(bodySpans, width, bodyRail, bodyRail))
+                            _rows.Add(new(row.Text, _baseInk, Spans: row.Spans));
+                    }
                 }
             }
             next = detailsNext;
             return true;
         }
 
-        if (TryExtractHtmlTagBlock(lines, start, "ul", out var ulBody, out var ulNext, out _))
+        if (MarkdownLines.TryExtractHtmlTagBlock(lines, start, "ul", out var ulBody, out var ulNext, out _))
         {
             RenderHtmlList(ulBody, ordered: false, startNum: 1, context, width);
             next = ulNext;
             return true;
         }
 
-        if (TryExtractHtmlTagBlock(lines, start, "ol", out var olBody, out var olNext, out var olOpenAttrs))
+        if (MarkdownLines.TryExtractHtmlTagBlock(lines, start, "ol", out var olBody, out var olNext, out var olOpenAttrs))
         {
             var startNum = 1;
             var startMatch = HtmlOlStartRegex().Match(olOpenAttrs);
@@ -2587,6 +2922,34 @@ internal sealed partial class RichRows
         }
 
         return false;
+    }
+
+    private static ScreenRow PrefixDetailsRow(ScreenRow row, Ink baseInk)
+    {
+        var effInk = row.Ink == Ink.Plain ? baseInk : row.Ink;
+        StyledSpanList spans;
+        if (row.Spans is { Count: > 0 } existing && string.Equals(existing.Text, row.Text, StringComparison.Ordinal))
+        {
+            var prefixed = new List<StyledSpan>(existing.Count + 1) { new("│ ", Ink.ToolBorder) };
+            prefixed.AddRange(existing);
+            spans = StyledSpanList.From(prefixed);
+        }
+        else if (row.Text.Length > 0)
+        {
+            spans = StyledSpanList.From([new StyledSpan("│ ", Ink.ToolBorder), new StyledSpan(row.Text, effInk)]);
+        }
+        else
+        {
+            spans = StyledSpanList.From([new StyledSpan("│ ", Ink.ToolBorder)]);
+        }
+
+        return row with
+        {
+            Text = spans.Text,
+            Ink = effInk,
+            ImageIndent = row.ImageIndent + 2,
+            Spans = spans
+        };
     }
 
     private void RenderHtmlList(string body, bool ordered, int startNum, MarkdownDocumentContext? context, int width)
@@ -2605,61 +2968,6 @@ internal sealed partial class RichRows
                 _rows.Add(new(row.Text, _baseInk, Spans: row.Spans));
             }
         }
-    }
-
-    private static bool TryExtractHtmlTagBlock(
-        IReadOnlyList<MarkdownLines.SourceLine> lines,
-        int start,
-        string tag,
-        out string body,
-        out int next,
-        out string openAttrs)
-    {
-        body = "";
-        next = start;
-        openAttrs = "";
-        var first = lines[start].Text.Trim();
-        var openPrefix = "<" + tag;
-        if (!first.StartsWith(openPrefix, StringComparison.OrdinalIgnoreCase)) return false;
-        if (first.Length <= openPrefix.Length || first[openPrefix.Length] is not ('>' or ' ' or '\t'))
-            return false;
-        var openEnd = first.IndexOf('>');
-        if (openEnd < 0) return false;
-        openAttrs = first[openPrefix.Length..openEnd];
-        var closeToken = "</" + tag + ">";
-
-        var sameLineClose = first.IndexOf(closeToken, openEnd + 1, StringComparison.OrdinalIgnoreCase);
-        if (sameLineClose >= 0)
-        {
-            if (sameLineClose + closeToken.Length < first.Length &&
-                !first.AsSpan(sameLineClose + closeToken.Length).IsWhiteSpace())
-                return false;
-            body = first[(openEnd + 1)..sameLineClose];
-            next = start + 1;
-            return true;
-        }
-
-        var sb = new StringBuilder();
-        var firstRest = first[(openEnd + 1)..];
-        if (!string.IsNullOrWhiteSpace(firstRest)) sb.Append(firstRest);
-        var limit = Math.Min(lines.Count, start + 120);
-        for (var i = start + 1; i < limit; i++)
-        {
-            var cur = lines[i].Text;
-            var closeAt = cur.IndexOf(closeToken, StringComparison.OrdinalIgnoreCase);
-            if (closeAt >= 0)
-            {
-                var beforeClose = cur[..closeAt];
-                if (sb.Length > 0 && beforeClose.Length > 0) sb.Append('\n');
-                sb.Append(beforeClose);
-                body = sb.ToString();
-                next = i + 1;
-                return true;
-            }
-            if (sb.Length > 0) sb.Append('\n');
-            sb.Append(cur);
-        }
-        return false;
     }
 
     // ─── Attachments, Mermaid, & Low-Level Helpers ────────────────────────────

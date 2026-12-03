@@ -33,7 +33,7 @@ internal static class FuiConfigGuide
         sb.AppendLine($"  \"mathSyntax\": \"{current.MathSyntax}\", // latex(默认，含 mhchem 化学) | typst(Typst 数学语法；也可通过 /math-syntax 切换)");
         sb.AppendLine($"  \"inlineMathMode\": \"{current.InlineMathMode}\", // auto(单行清晰 Unicode + 复杂公式高清图形) | sixel | unicode");
         sb.AppendLine($"  \"mathColorMode\": \"{current.MathColorMode}\", // explicit(按显式颜色命令) | semantic(运算符/函数语义着色) | mono(单色)");
-        sb.AppendLine($"  \"mathScale\": {Math.Round(current.MathScale, 2).ToString("0.##", CultureInfo.InvariantCulture)}, // 公式字号缩放倍率：0.7..2.0（默认 1.0）");
+        sb.AppendLine($"  \"mathScale\": {Math.Round(current.MathScale, 2).ToString("0.##", CultureInfo.InvariantCulture)}, // 公式字号缩放倍率：0.4..2.5（默认 1.0，可通过 /math-size 或 /settings 调节）");
         sb.AppendLine($"  \"mathBrightness\": {Math.Round(current.MathBrightness, 2).ToString("0.##", CultureInfo.InvariantCulture)}, // 公式笔画亮度增益：0.8..1.6（默认 1.15）");
         sb.AppendLine($"  \"tikzRenderer\": \"{current.TikzRenderer}\", // builtin(默认 T1 纯 C#) | auto(T1->T2) | tex(T2 本机 TeX) | typst(T3 Typst)");
         sb.AppendLine($"  \"markdownTypographer\": {Bool(current.MarkdownTypographer)}, // 标点印刷美化（引号、破折号、省略号）");

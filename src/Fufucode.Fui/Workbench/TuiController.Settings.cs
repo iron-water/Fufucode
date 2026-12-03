@@ -206,6 +206,9 @@ internal sealed partial class TuiController
             case "math-syntax" or "math":
                 RunMathSyntaxCommand(parts.Length > 1 ? trimmed[parts[0].Length..].Trim() : "");
                 return;
+            case "math-size" or "math-scale":
+                RunMathSizeCommand(parts.Length > 1 ? trimmed[parts[0].Length..].Trim() : "");
+                return;
             default:
                 OpenSettings(trimmed);
                 return;
@@ -407,7 +410,7 @@ internal sealed partial class TuiController
                     ValueLabel: $"{Math.Round(settings.RightPanelRatio * 100):0}%",
                     SettingKey: definition.Key),
                 "math-scale" => new(FuiChoiceControlKind.Slider, NumericValue: settings.MathScale,
-                    Min: 0.7, Max: 2.0, Step: 0.05, CoarseStep: 0.25,
+                    Min: 0.4, Max: 2.5, Step: 0.05, CoarseStep: 0.2,
                     ValueLabel: $"{settings.MathScale:0.##}×",
                     SettingKey: definition.Key),
                 "math-brightness" => new(FuiChoiceControlKind.Slider, NumericValue: settings.MathBrightness,
@@ -584,6 +587,77 @@ internal sealed partial class TuiController
                 PreserveOrder: true,
                 Footer: "↑↓ 选择公式语法 · Enter 立即切换并保存 · Esc 取消"),
             selectedValue: current);
+    }
+
+    private void RunMathSizeCommand(string argument)
+    {
+        var trimmed = argument.Trim();
+        if (trimmed.Length == 0)
+        {
+            OpenMathSize();
+            return;
+        }
+
+        double target;
+        switch (trimmed.ToLowerInvariant())
+        {
+            case "+" or "up" or "larger" or "放大":
+                target = Math.Round(Math.Clamp(_settings.MathScale + 0.10, 0.4, 2.5), 2);
+                break;
+            case "-" or "down" or "smaller" or "缩小":
+                target = Math.Round(Math.Clamp(_settings.MathScale - 0.10, 0.4, 2.5), 2);
+                break;
+            default:
+                try
+                {
+                    target = FuiSettingCatalog.ParseMathScale(trimmed);
+                }
+                catch (ArgumentException ex)
+                {
+                    Error(ex.Message);
+                    return;
+                }
+                break;
+        }
+
+        SetSetting("math-scale", target.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture),
+            announce: true, preserveScroll: true);
+    }
+
+    private void OpenMathSize()
+    {
+        var current = Math.Round(_settings.MathScale, 2);
+        var presets = new (string Value, string Label, string Detail)[]
+        {
+            ("0.6", "0.6× 极小", "紧凑行高占比，适合密排行内公式与多图总览"),
+            ("0.75", "0.75× 紧凑", "偏小清晰排版，降低公式视觉突兀感"),
+            ("0.85", "0.85× 偏小", "略小于标准默认值，仍保持高可读性"),
+            ("1", "1.0× 标准默认", "校准后的正文协调默认字号（100%）"),
+            ("1.2", "1.2× 偏大", "适度放大复杂上下标与分式细节"),
+            ("1.5", "1.5× 大号", "演示/高分屏放大视图（或用 /math-size <0.4..2.5>）")
+        };
+
+        string? selected = null;
+        var choices = new List<FuiChoice>(presets.Length + 1);
+        foreach (var (value, label, detail) in presets)
+        {
+            var presetNum = double.Parse(value, System.Globalization.CultureInfo.InvariantCulture);
+            var isCur = Math.Abs(current - presetNum) < 0.015;
+            if (isCur && selected is null) selected = value;
+            choices.Add(new(value, isCur ? $"● {label} · 当前" : $"○ {label}", detail));
+        }
+
+        var customLabel = selected is null
+            ? $"✎ 自定义输入倍率 (0.4–2.5 / 40%–250%)…（当前 {current:0.##}×）"
+            : "✎ 自定义输入倍率 (0.4–2.5 / 40%–250%)…";
+        choices.Add(new("custom", customLabel, "打开公式缩放倍率直接输入框，支持小数倍率、百分比或预设词"));
+
+        OpenPicker("math-size", "数学公式渲染大小", choices,
+            options: new FuiPickerOptions(
+                Detail: choice => choice.Detail,
+                PreserveOrder: true,
+                Footer: "↑↓ 选择公式大小 · Enter 立即生效并保存 · Esc 取消"),
+            selectedValue: selected ?? "custom");
     }
 
     private FuiTerminalRuntimeState TerminalState()

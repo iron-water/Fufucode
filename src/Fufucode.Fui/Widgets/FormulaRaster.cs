@@ -24,7 +24,9 @@ internal sealed record FormulaRenderOptions(
     string InlineMode = "auto",
     string MathSyntax = "latex",
     string TikzMode = "builtin",
-    bool IsDark = true)
+    bool IsDark = true,
+    int MaxWidthPxOverride = 0,
+    int MaxHeightPxOverride = 0)
 {
     internal static readonly FormulaRenderOptions Default = new();
 }
@@ -98,17 +100,23 @@ internal sealed class FormulaRaster
 
         try
         {
-            var processed = LatexPreprocessor.PreprocessMath(latex, opt);
+            var localScale = LatexPreprocessor.ExtractLeadingSizeScale(latex, out var bodyLatex);
+            var processed = LatexPreprocessor.PreprocessMath(bodyLatex, opt);
             if (processed.Length == 0) return null;
 
             var effCell = cell.Value;
             var fg = ResolveForeground(effCell, opt.IsDark);
-            var mathScale = Math.Clamp(opt.Scale, 0.5f, 3.0f);
-            var fontSize = effCell.Height * (display ? 1.50f : 1.08f) * mathScale;
+            var effScale = Math.Clamp(Math.Clamp(opt.Scale, 0.35f, 2.5f) * localScale, 0.25f, 3.0f);
+            var fontSize = MathF.Max(display ? 12.5f : 10.5f, effCell.Height * (display ? 0.82f : 0.66f)) * effScale;
             var maxWidth = (int)Math.Min(MaxWidthPx, availableColumns * (long)effCell.Width);
+            if (opt.MaxWidthPxOverride > 0)
+                maxWidth = Math.Clamp(opt.MaxWidthPxOverride, 16, maxWidth);
             if (maxWidth < 8) return null;
+            var maxHeight = opt.MaxHeightPxOverride > 0
+                ? Math.Clamp(opt.MaxHeightPxOverride, 12, MaxHeightPx)
+                : MaxHeightPx;
 
-            return RasterizeMathCore(processed, display, fontSize, maxWidth, availableColumns, effCell, opt, fg, halfBlockBg: null, maxHalfBlockRows: 16);
+            return RasterizeMathCore(processed, display, fontSize, maxWidth, maxHeight, availableColumns, effCell, opt, fg, halfBlockBg: null, maxHalfBlockRows: 16);
         }
         catch (Exception error) when (error is not (OutOfMemoryException or OperationCanceledException))
         {
@@ -127,15 +135,21 @@ internal sealed class FormulaRaster
         var bg = backgroundRgb ?? ResolveBackgroundRgb(null, opt.IsDark);
         try
         {
-            var processed = LatexPreprocessor.PreprocessMath(latex, opt);
+            var localScale = LatexPreprocessor.ExtractLeadingSizeScale(latex, out var bodyLatex);
+            var processed = LatexPreprocessor.PreprocessMath(bodyLatex, opt);
             if (processed.Length == 0) return null;
 
             var fg = ResolveForeground(null, opt.IsDark);
-            var mathScale = Math.Clamp(opt.Scale, 0.5f, 3.0f);
+            var effScale = Math.Clamp(Math.Clamp(opt.Scale, 0.35f, 2.5f) * localScale, 0.25f, 3.0f);
             // Render at crisp virtual cell height (20px) before packing to TrueColor half-blocks.
-            var fontSize = 20f * (display ? 1.50f : 1.08f) * mathScale;
+            var fontSize = 20f * (display ? 0.85f : 0.68f) * effScale;
             var maxWidth = Math.Min(MaxWidthPx, availableColumns * 10);
-            return RasterizeMathCore(processed, display, fontSize, maxWidth, availableColumns, cell: null, opt, fg, bg, maxRows);
+            if (opt.MaxWidthPxOverride > 0)
+                maxWidth = Math.Clamp(opt.MaxWidthPxOverride, 16, maxWidth);
+            var maxHeight = opt.MaxHeightPxOverride > 0
+                ? Math.Clamp(opt.MaxHeightPxOverride, 12, MaxHeightPx)
+                : MaxHeightPx;
+            return RasterizeMathCore(processed, display, fontSize, maxWidth, maxHeight, availableColumns, cell: null, opt, fg, bg, maxRows);
         }
         catch (Exception error) when (error is not (OutOfMemoryException or OperationCanceledException))
         {
@@ -168,10 +182,15 @@ internal sealed class FormulaRaster
 
             var cellW = cell?.Width ?? 10;
             var cellH = cell?.Height ?? 20;
-            var mathScale = Math.Clamp(opt.Scale, 0.5f, 3.0f);
-            var fontSize = cellH * 1.18f * mathScale;
-            var margin = 4;
+            var mathScale = Math.Clamp(opt.Scale, 0.35f, 2.5f);
+            var fontSize = MathF.Max(11.5f, cellH * 0.78f) * mathScale;
+            const int margin = 3;
             var maxWidth = (int)Math.Min(MaxWidthPx, availableColumns * (long)cellW);
+            if (opt.MaxWidthPxOverride > 0)
+                maxWidth = Math.Clamp(opt.MaxWidthPxOverride, 16, maxWidth);
+            var maxHeight = opt.MaxHeightPxOverride > 0
+                ? Math.Clamp(opt.MaxHeightPxOverride, 12, MaxHeightPx)
+                : MaxHeightPx;
             var textCanvasW = Math.Max(48f, maxWidth - margin * 2);
 
             var painter = new TextPainter
@@ -187,8 +206,16 @@ internal sealed class FormulaRaster
             if (!(bounds.Width > 0 && bounds.Height > 0 && float.IsFinite(bounds.Width) && float.IsFinite(bounds.Height)))
                 return null;
 
+            var explicitBounds = opt.MaxWidthPxOverride > 0 || opt.MaxHeightPxOverride > 0;
+            var minFit = explicitBounds ? 0.20f : 0.45f;
             var scale = Math.Min(1f, (maxWidth - margin * 2) / Math.Max(1f, bounds.Width));
-            if (scale < 0.45f) scale = 0.45f;
+            if (scale < minFit) scale = minFit;
+            var scaledH = bounds.Height * scale;
+            if (scaledH > maxHeight - margin * 2)
+            {
+                scale *= (maxHeight - margin * 2) / Math.Max(1f, scaledH);
+                if (scale < 0.15f) return null;
+            }
             var targetW = Math.Clamp((int)MathF.Ceiling(bounds.Width * scale) + margin * 2, 1, MaxWidthPx);
             var targetH = Math.Clamp((int)MathF.Ceiling(bounds.Height * scale) + margin * 2, 1, MaxHeightPx);
 
@@ -229,7 +256,7 @@ internal sealed class FormulaRaster
             (lang.Length == 0 && string.Equals(opt.MathSyntax, "typst", StringComparison.OrdinalIgnoreCase)))
             return TypstRaster.RenderMath(source, display, availableColumns, cell, opt);
 
-        if (display && (lang is "latex" or "tex" or "text") && LatexPreprocessor.IsMixedLatexDocument(source))
+        if (display && (lang is "latex" or "tex" or "katex" or "text") && LatexPreprocessor.IsMixedLatexDocument(source))
         {
             var textBlock = RenderTextBlock(source, availableColumns, cell, opt);
             if (textBlock is not null) return textBlock;
@@ -380,9 +407,13 @@ internal sealed class FormulaRaster
 
             var cellW = cell?.Width ?? 10;
             var maxW = Math.Min(MaxWidthPx, availableColumns * cellW);
-            var maxH = MaxHeightPx;
-            var desiredScale = Math.Clamp(contentScale * Math.Clamp(options.Scale, 0.5f, 3.0f), 0.25f, 4.0f);
-            var fitScale = Math.Min((float)(maxW - 8) / rect.Width, (float)(maxH - 8) / rect.Height);
+            if (options.MaxWidthPxOverride > 0)
+                maxW = Math.Clamp(options.MaxWidthPxOverride, 16, maxW);
+            var maxH = options.MaxHeightPxOverride > 0
+                ? Math.Clamp(options.MaxHeightPxOverride, 12, MaxHeightPx)
+                : MaxHeightPx;
+            var desiredScale = Math.Clamp(contentScale * Math.Clamp(options.Scale, 0.35f, 2.5f), 0.20f, 4.0f);
+            var fitScale = Math.Min(Math.Max(8f, maxW - 8) / rect.Width, Math.Max(6f, maxH - 8) / rect.Height);
             var finalScale = Math.Min(desiredScale, fitScale);
             if (!(finalScale > 0 && float.IsFinite(finalScale))) return null;
 
@@ -432,21 +463,24 @@ internal sealed class FormulaRaster
     // ─── Core Math + Composite Rasterization ─────────────────────────────────
 
     private static FormulaRaster? RasterizeMathCore(string processedLatex, bool display, float fontSize, int maxWidth,
-        int availableColumns, ImageCells? cell, FormulaRenderOptions opt, SKColor fg, int? halfBlockBg, int maxHalfBlockRows)
+        int maxHeight, int availableColumns, ImageCells? cell, FormulaRenderOptions opt, SKColor fg, int? halfBlockBg, int maxHalfBlockRows)
     {
         var box = BuildMathBox(processedLatex, fontSize, display, fg, opt.IsDark);
         if (box is null || !(box.Width > 0 && box.Height > 0 && float.IsFinite(box.Width) && float.IsFinite(box.Height)))
             return null;
 
-        const int marginX = 3;
-        var marginY = display ? 3 : 2;
-        var scale = Math.Min(1f, (maxWidth - marginX * 2) / box.Width);
-        if (scale < 0.40f) scale = 0.40f;
+        const int marginX = 2;
+        var marginY = display ? 2 : 1;
+        var explicitBounds = opt.MaxWidthPxOverride > 0 || opt.MaxHeightPxOverride > 0;
+        var minScale = explicitBounds ? 0.15f : 0.30f;
+        var scale = Math.Min(1f, Math.Max(4f, maxWidth - marginX * 2) / box.Width);
+        if (!explicitBounds && scale < 0.40f) scale = 0.40f;
+        else if (explicitBounds && scale < minScale) scale = minScale;
         var scaledH = box.Height * scale;
-        if (scaledH > MaxHeightPx - marginY * 2)
+        if (scaledH > maxHeight - marginY * 2)
         {
-            scale *= (MaxHeightPx - marginY * 2) / scaledH;
-            if (scale < 0.30f) return null;
+            scale *= Math.Max(4f, maxHeight - marginY * 2) / scaledH;
+            if (scale < minScale) return null;
         }
 
         var targetW = Math.Clamp((int)MathF.Ceiling(box.Width * scale) + marginX * 2, 2, MaxWidthPx);

@@ -15,7 +15,8 @@ internal sealed partial class MarkdownLines
         int Count,
         string Language = "",
         string Title = "",
-        string HighlightSpec = "");
+        string HighlightSpec = "",
+        string RawInfo = "");
 
     internal readonly record struct SourceLine(string Text, bool Complete);
     internal readonly record struct Row(string Text, Ink Ink, StyledSpanList? Spans = null);
@@ -34,6 +35,14 @@ internal sealed partial class MarkdownLines
     }
 
     private const int MaxRuleWidth = 80;
+    private const int MaxDetailsRecursionDepth = 3;
+    private const int MaxNestedListIndent = 24;
+
+    private readonly int _recursionDepth;
+
+    internal MarkdownLines() : this(0) { }
+
+    private MarkdownLines(int recursionDepth) => _recursionDepth = recursionDepth;
 
     [GeneratedRegex(@"^ {0,3}\[([^\^\]]+)\]:\s*(\S+)(?:\s+(?:""[^""]*""|'[^']*'|\([^)]*\)))?\s*$",
         RegexOptions.CultureInvariant)]
@@ -77,6 +86,7 @@ internal sealed partial class MarkdownLines
     private Fence _safeFence;
     private int _safeFenceLine;
     private AlertKind _safeAlert;
+    private bool _safeInList;
 
     internal int Count => _rows.Count;
     internal Row this[int index] => _rows[index];
@@ -111,6 +121,7 @@ internal sealed partial class MarkdownLines
         Fence fence;
         int fenceLine;
         AlertKind activeAlert;
+        bool inList;
         if (incremental)
         {
             _rows.RemoveRange(_safeRowCount, _rows.Count - _safeRowCount);
@@ -118,6 +129,7 @@ internal sealed partial class MarkdownLines
             fence = _safeFence;
             fenceLine = _safeFenceLine;
             activeAlert = _safeAlert;
+            inList = _safeInList;
         }
         else
         {
@@ -127,10 +139,12 @@ internal sealed partial class MarkdownLines
             _safeFence = default;
             _safeFenceLine = 0;
             _safeAlert = AlertKind.None;
+            _safeInList = false;
             parseOffset = 0;
             fence = default;
             fenceLine = 0;
             activeAlert = AlertKind.None;
+            inList = false;
         }
 
         _rawSource = source;
@@ -167,6 +181,7 @@ internal sealed partial class MarkdownLines
                 TryFrontMatter(lines, out var fmEnd))
             {
                 activeAlert = AlertKind.None;
+                inList = false;
                 orderedCounters.Clear();
                 RenderFrontMatter(lines, 1, fmEnd - 1, width);
                 i = fmEnd + 1;
@@ -181,6 +196,7 @@ internal sealed partial class MarkdownLines
 
             if (before.Count == 0 && TryMermaidShorthand(lines, i, out var mermaidSource, out var mermaidNext))
             {
+                inList = false;
                 orderedCounters.Clear();
                 RenderMermaidSource(mermaidSource, width);
                 fence = default;
@@ -190,12 +206,14 @@ internal sealed partial class MarkdownLines
             else if (before.Count == 0 && ink == Ink.Plain &&
                      line.Trim().Equals("[TOC]", StringComparison.OrdinalIgnoreCase))
             {
+                inList = false;
                 orderedCounters.Clear();
                 RenderToc(scan?.Headings, width);
                 i++;
             }
             else if (before.Count == 0 && TrySetext(lines, i, out var setext, out var depth))
             {
+                inList = false;
                 orderedCounters.Clear();
                 RenderHeading(setext, depth, headingCounters, docContext, width);
                 i += 2;
@@ -204,6 +222,7 @@ internal sealed partial class MarkdownLines
                      SyntaxHighlighter.NormalizeLanguage(fence.Language) == "mermaid" &&
                      TryClosingFence(lines, i + 1, fence, out var close))
             {
+                inList = false;
                 orderedCounters.Clear();
                 RenderMermaid(lines, i, close, fence, width);
                 fence = default;
@@ -213,12 +232,14 @@ internal sealed partial class MarkdownLines
             else if (before.Count == 0 && ink == Ink.Plain &&
                      TryHtmlBlock(lines, i, out var htmlNext, docContext, width))
             {
+                inList = false;
                 orderedCounters.Clear();
                 i = htmlNext;
             }
             else if (before.Count == 0 && ink == Ink.Plain &&
                      MarkdownTable.TryFormat(lines, i, width, _rows, out var next, docContext))
             {
+                inList = false;
                 orderedCounters.Clear();
                 fence = before;
                 i = next;
@@ -226,6 +247,7 @@ internal sealed partial class MarkdownLines
             else if (before.Count == 0 && ink == Ink.Plain &&
                      TryDefinitionList(lines, i, scan?.SuppressedLines, docContext, width, out var defNext))
             {
+                inList = false;
                 orderedCounters.Clear();
                 i = defNext;
             }
@@ -233,38 +255,50 @@ internal sealed partial class MarkdownLines
             {
                 if (ink == Ink.CodeFence)
                 {
+                    inList = false;
                     orderedCounters.Clear();
                     fenceLine = 0;
                     RenderFenceLine(line, before, fence, width);
                 }
+                else if (before.Count == 0 &&
+                         TryParseListItem(line, out var listItem, maxIndent: inList ? MaxNestedListIndent : 3))
+                {
+                    inList = true;
+                    RenderListItem(listItem, orderedCounters, docContext, width);
+                }
                 else if (ink == Ink.Code)
                 {
+                    inList = false;
                     orderedCounters.Clear();
                     if (before.Count > 0) fenceLine++;
                     RenderCodeLine(line, before, fenceLine, opts, width);
                 }
                 else if (TryRule(line, out var ruleChar))
                 {
+                    inList = false;
                     orderedCounters.Clear();
                     _rows.Add(new(new string(ruleChar, Math.Max(1, Math.Min(width, MaxRuleWidth))), Ink.Quiet));
                 }
                 else if (ink == Ink.Heading && TryHeading(line, out var hDepth, out var hContent))
                 {
+                    inList = false;
                     orderedCounters.Clear();
                     RenderHeading(hContent, hDepth, headingCounters, docContext, width);
                 }
                 else if (TryQuoteParts(line, out var quoteIndent, out var quoteDepth, out var quoteBody))
                 {
+                    inList = false;
                     orderedCounters.Clear();
                     RenderQuoteLine(quoteIndent, quoteDepth, quoteBody, ref activeAlert, docContext, width);
                 }
-                else if (TryParseListItem(line, out var listItem))
-                {
-                    RenderListItem(listItem, orderedCounters, docContext, width);
-                }
                 else
                 {
-                    if (!string.IsNullOrWhiteSpace(line)) orderedCounters.Clear();
+                    if (!string.IsNullOrWhiteSpace(line))
+                    {
+                        orderedCounters.Clear();
+                        if (!(inList && line.StartsWith("  ", StringComparison.Ordinal)))
+                            inList = false;
+                    }
                     if (TryParagraphAlignment(line, out var align, out var alignedBody))
                         RenderAlignedParagraph(alignedBody, align, docContext, width);
                     else
@@ -286,6 +320,7 @@ internal sealed partial class MarkdownLines
                     _safeFence = fence;
                     _safeFenceLine = fenceLine;
                     _safeAlert = activeAlert;
+                    _safeInList = inList;
                 }
             }
         }
@@ -326,12 +361,30 @@ internal sealed partial class MarkdownLines
         if (TryFrontMatter(lines, out var fmEnd)) startLine = fmEnd + 1;
 
         var fence = default(Fence);
+        var scanInList = false;
         for (var i = startLine; i < lines.Count; i++)
         {
             var text = lines[i].Text;
             var before = fence;
             var ink = Classify(text, ref fence);
-            if (before.Count != 0 || ink is Ink.Code or Ink.CodeFence) continue;
+            if (before.Count != 0 || ink == Ink.CodeFence)
+            {
+                scanInList = false;
+                continue;
+            }
+            if (TryParseListItem(text, out _, maxIndent: scanInList ? MaxNestedListIndent : 3))
+            {
+                scanInList = true;
+            }
+            else if (ink == Ink.Code)
+            {
+                scanInList = false;
+                continue;
+            }
+            else if (!string.IsNullOrWhiteSpace(text) && !(scanInList && text.StartsWith("  ", StringComparison.Ordinal)))
+            {
+                scanInList = false;
+            }
 
             var abbrMatch = AbbrDefRegex().Match(text);
             if (abbrMatch.Success)
@@ -886,12 +939,12 @@ internal sealed partial class MarkdownLines
         string? TaskGlyph,
         string Body);
 
-    private static bool TryParseListItem(string line, out ListItemInfo item)
+    private static bool TryParseListItem(string line, out ListItemInfo item, int maxIndent = 3)
     {
         item = default;
         var indent = 0;
         while (indent < line.Length && line[indent] == ' ') indent++;
-        if (indent >= 4 || indent >= line.Length) return false;
+        if (indent > maxIndent || indent >= line.Length) return false;
         var marker = line[indent];
         if (marker is '-' or '+' or '*' && indent + 1 < line.Length && line[indent + 1] == ' ')
         {
@@ -1045,6 +1098,8 @@ internal sealed partial class MarkdownLines
         {
             var langEnd = trimmed.IndexOfAny(' ', '\t', '{');
             var rawLang = (langEnd < 0 ? trimmed : trimmed[..langEnd]).ToString().Trim('{', '}');
+            var eq = rawLang.IndexOf('=');
+            if (eq > 0) rawLang = rawLang[..eq];
             var colon = rawLang.IndexOf(':');
             if (colon > 0 && title.Length == 0 && colon + 1 < rawLang.Length)
             {
@@ -1446,18 +1501,7 @@ internal sealed partial class MarkdownLines
 
         if (TryExtractHtmlTagBlock(lines, start, "details", out var detailsBody, out var detailsNext))
         {
-            var summary = "Details";
-            var summaryMatch = HtmlSummaryRegex().Match(detailsBody);
-            string innerBody;
-            if (summaryMatch.Success)
-            {
-                summary = summaryMatch.Groups[1].Value.Trim();
-                innerBody = (detailsBody[..summaryMatch.Index] + detailsBody[(summaryMatch.Index + summaryMatch.Length)..]).Trim();
-            }
-            else
-            {
-                innerBody = detailsBody.Trim();
-            }
+            var (summary, innerBody) = ParseDetailsContent(detailsBody);
 
             var headerPrefix = new StyledSpan[] { new("▾ ", Ink.Heading3) };
             var headerCont = new StyledSpan[] { new("  ", Ink.Plain) };
@@ -1467,14 +1511,25 @@ internal sealed partial class MarkdownLines
 
             if (innerBody.Length > 0)
             {
-                var bodyRail = new StyledSpan[] { new("  ", Ink.Plain) };
-                foreach (var bodyLine in innerBody.Split('\n'))
+                if (_recursionDepth < MaxDetailsRecursionDepth)
                 {
-                    var cleanLine = bodyLine.Trim();
-                    if (cleanLine.Length == 0) continue;
-                    var bodySpans = MarkdownInline.FormatSpans(cleanLine, Ink.Plain, context, stripHardBreaks: true);
-                    foreach (var row in StyledText.WrapWithPrefix(bodySpans, width, bodyRail, bodyRail))
-                        _rows.Add(new(row.Text, Ink.Plain, row.Spans));
+                    var innerWidth = Math.Max(8, width - 2);
+                    var nested = new MarkdownLines(_recursionDepth + 1);
+                    nested.Project(innerBody, innerWidth, context?.Options);
+                    for (var r = 0; r < nested.Count; r++)
+                        _rows.Add(PrefixRow(nested[r], "  ", Ink.Plain));
+                }
+                else
+                {
+                    var bodyRail = new StyledSpan[] { new("  ", Ink.Plain) };
+                    foreach (var bodyLine in innerBody.Split('\n'))
+                    {
+                        var cleanLine = bodyLine.Trim();
+                        if (cleanLine.Length == 0) continue;
+                        var bodySpans = MarkdownInline.FormatSpans(cleanLine, Ink.Plain, context, stripHardBreaks: true);
+                        foreach (var row in StyledText.WrapWithPrefix(bodySpans, width, bodyRail, bodyRail))
+                            _rows.Add(new(row.Text, Ink.Plain, row.Spans));
+                    }
                 }
             }
             next = detailsNext;
@@ -1521,11 +1576,70 @@ internal sealed partial class MarkdownLines
         }
     }
 
-    private static bool TryExtractHtmlTagBlock(IReadOnlyList<SourceLine> lines, int start, string tag,
+    internal static (string Summary, string InnerBody) ParseDetailsContent(string detailsBody)
+    {
+        var summary = "Details";
+        string rawInner;
+        var summaryMatch = HtmlSummaryRegex().Match(detailsBody);
+        if (summaryMatch.Success)
+        {
+            summary = summaryMatch.Groups[1].Value.Trim();
+            if (summary.Length == 0) summary = "Details";
+            rawInner = detailsBody[..summaryMatch.Index] + detailsBody[(summaryMatch.Index + summaryMatch.Length)..];
+        }
+        else
+        {
+            rawInner = detailsBody;
+        }
+
+        var rawLines = rawInner.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n').Split('\n');
+        var firstNonBlank = 0;
+        while (firstNonBlank < rawLines.Length && string.IsNullOrWhiteSpace(rawLines[firstNonBlank])) firstNonBlank++;
+        var lastNonBlank = rawLines.Length - 1;
+        while (lastNonBlank >= firstNonBlank && string.IsNullOrWhiteSpace(rawLines[lastNonBlank])) lastNonBlank--;
+        if (firstNonBlank > lastNonBlank) return (summary, "");
+
+        var minIndent = int.MaxValue;
+        for (var i = firstNonBlank; i <= lastNonBlank; i++)
+        {
+            if (string.IsNullOrWhiteSpace(rawLines[i])) continue;
+            var spaces = 0;
+            while (spaces < rawLines[i].Length && rawLines[i][spaces] == ' ') spaces++;
+            if (spaces < minIndent) minIndent = spaces;
+        }
+        var strip = minIndent is > 0 and <= 3 ? minIndent : 0;
+
+        var sb = new StringBuilder();
+        for (var i = firstNonBlank; i <= lastNonBlank; i++)
+        {
+            if (i > firstNonBlank) sb.Append('\n');
+            var line = rawLines[i];
+            if (string.IsNullOrWhiteSpace(line)) continue;
+            sb.Append(strip > 0 && line.Length >= strip ? line[strip..] : line);
+        }
+        return (summary, sb.ToString());
+    }
+
+    private static Row PrefixRow(Row row, string prefix, Ink prefixInk)
+    {
+        if (row.Spans is { Count: > 0 } spans && string.Equals(spans.Text, row.Text, StringComparison.Ordinal))
+        {
+            var prefixed = new List<StyledSpan>(spans.Count + 1) { new(prefix, prefixInk) };
+            prefixed.AddRange(spans);
+            var spanList = StyledSpanList.From(prefixed);
+            return new(spanList.Text, row.Ink, spanList);
+        }
+        var text = prefix + row.Text;
+        if (row.Text.Length == 0)
+            return new(text, row.Ink, StyledSpanList.From([new StyledSpan(prefix, prefixInk)]));
+        return new(text, row.Ink, StyledSpanList.From([new StyledSpan(prefix, prefixInk), new StyledSpan(row.Text, row.Ink)]));
+    }
+
+    internal static bool TryExtractHtmlTagBlock(IReadOnlyList<SourceLine> lines, int start, string tag,
         out string body, out int next) =>
         TryExtractHtmlTagBlock(lines, start, tag, out body, out next, out _);
 
-    private static bool TryExtractHtmlTagBlock(IReadOnlyList<SourceLine> lines, int start, string tag,
+    internal static bool TryExtractHtmlTagBlock(IReadOnlyList<SourceLine> lines, int start, string tag,
         out string body, out int next, out string openAttrs)
     {
         body = "";
@@ -1540,41 +1654,111 @@ internal sealed partial class MarkdownLines
         if (openEnd < 0) return false;
         openAttrs = first[openPrefix.Length..openEnd];
         var closeToken = "</" + tag + ">";
+        var trackNesting = tag.Equals("details", StringComparison.OrdinalIgnoreCase);
 
-        // Single-line block <tag>...</tag>
-        var sameLineClose = first.IndexOf(closeToken, openEnd + 1, StringComparison.OrdinalIgnoreCase);
-        if (sameLineClose >= 0)
+        var depth = 1;
+        var firstRest = first[(openEnd + 1)..];
+        if (trackNesting)
         {
-            if (sameLineClose + closeToken.Length < first.Length &&
-                !first.AsSpan(sameLineClose + closeToken.Length).IsWhiteSpace())
-                return false;
-            body = first[(openEnd + 1)..sameLineClose];
-            next = start + 1;
-            return true;
+            var closePos = ScanTagBalance(firstRest, tag, ref depth);
+            if (closePos >= 0)
+            {
+                if (closePos + closeToken.Length < firstRest.Length &&
+                    !firstRest.AsSpan(closePos + closeToken.Length).IsWhiteSpace())
+                    return false;
+                body = firstRest[..closePos];
+                next = start + 1;
+                return true;
+            }
+        }
+        else
+        {
+            var sameLineClose = first.IndexOf(closeToken, openEnd + 1, StringComparison.OrdinalIgnoreCase);
+            if (sameLineClose >= 0)
+            {
+                if (sameLineClose + closeToken.Length < first.Length &&
+                    !first.AsSpan(sameLineClose + closeToken.Length).IsWhiteSpace())
+                    return false;
+                body = first[(openEnd + 1)..sameLineClose];
+                next = start + 1;
+                return true;
+            }
         }
 
         // Multi-line block
         var sb = new StringBuilder();
-        var firstRest = first[(openEnd + 1)..];
         if (!string.IsNullOrWhiteSpace(firstRest)) sb.Append(firstRest);
-        var limit = Math.Min(lines.Count, start + 120);
+        var limit = Math.Min(lines.Count, start + 240);
+        var innerFence = default(Fence);
         for (var i = start + 1; i < limit; i++)
         {
             var cur = lines[i].Text;
-            var closeAt = cur.IndexOf(closeToken, StringComparison.OrdinalIgnoreCase);
-            if (closeAt >= 0)
+            var priorFence = innerFence;
+            var curInk = trackNesting ? Classify(cur, ref innerFence) : Ink.Plain;
+            var inCodeFence = trackNesting && (priorFence.Count > 0 || curInk == Ink.CodeFence);
+            if (!inCodeFence)
             {
-                var beforeClose = cur[..closeAt];
-                if (sb.Length > 0 && beforeClose.Length > 0) sb.Append('\n');
-                sb.Append(beforeClose);
-                body = sb.ToString();
-                next = i + 1;
-                return true;
+                if (trackNesting)
+                {
+                    var closeAt = ScanTagBalance(cur, tag, ref depth);
+                    if (closeAt >= 0)
+                    {
+                        var beforeClose = cur[..closeAt];
+                        if (sb.Length > 0 && beforeClose.Length > 0) sb.Append('\n');
+                        sb.Append(beforeClose);
+                        body = sb.ToString();
+                        next = i + 1;
+                        return true;
+                    }
+                }
+                else
+                {
+                    var closeAt = cur.IndexOf(closeToken, StringComparison.OrdinalIgnoreCase);
+                    if (closeAt >= 0)
+                    {
+                        var beforeClose = cur[..closeAt];
+                        if (sb.Length > 0 && beforeClose.Length > 0) sb.Append('\n');
+                        sb.Append(beforeClose);
+                        body = sb.ToString();
+                        next = i + 1;
+                        return true;
+                    }
+                }
             }
             if (sb.Length > 0) sb.Append('\n');
             sb.Append(cur);
         }
         return false;
+    }
+
+    private static int ScanTagBalance(string line, string tag, ref int depth)
+    {
+        var openPrefix = "<" + tag;
+        var closeToken = "</" + tag + ">";
+        var i = 0;
+        while (i < line.Length)
+        {
+            var lt = line.IndexOf('<', i);
+            if (lt < 0) break;
+            if (lt + closeToken.Length <= line.Length &&
+                line.AsSpan(lt, closeToken.Length).Equals(closeToken, StringComparison.OrdinalIgnoreCase))
+            {
+                depth--;
+                if (depth == 0) return lt;
+                i = lt + closeToken.Length;
+                continue;
+            }
+            if (lt + openPrefix.Length < line.Length &&
+                line.AsSpan(lt, openPrefix.Length).Equals(openPrefix, StringComparison.OrdinalIgnoreCase) &&
+                line[lt + openPrefix.Length] is '>' or ' ' or '\t')
+            {
+                depth++;
+                i = lt + openPrefix.Length;
+                continue;
+            }
+            i = lt + 1;
+        }
+        return -1;
     }
 
     // --- Helpers: Wrapping, Rules, Setext, Fence Classify, Mermaid ---
@@ -1673,7 +1857,7 @@ internal sealed partial class MarkdownLines
             {
                 var info = body[size..].Trim();
                 TryParseCodeFenceMetadata(info, out var language, out var title, out var highlightSpec);
-                fence = new(ch, size, language, title, highlightSpec);
+                fence = new(ch, size, language, title, highlightSpec, info.ToString());
                 return Ink.CodeFence;
             }
             if (fence.Marker == ch && size >= fence.Count && body[size..].Trim().IsEmpty)

@@ -5,12 +5,12 @@ using SkiaSharp;
 
 namespace Fufucode.Fui;
 
-// Unified dispatcher for all rich FUI diagram fences: mindmap, plot/chart, wavedrom,
-// relation/network, decision/decision-tree, venn, and upset.
+// Unified dispatcher for all rich FUI diagram fences: mindmap, plot/chart/vega-lite, wavedrom,
+// relation/network, decision/decision-tree, venn, upset, and dot/graphviz.
 internal static class FuiRichDiagramDispatcher
 {
     internal static bool IsSupportedLanguage(string? lang) => Normalize(lang) is
-        "mindmap" or "plot" or "wavedrom" or "relation" or "decision" or "venn" or "upset";
+        "mindmap" or "plot" or "vega-lite" or "wavedrom" or "relation" or "decision" or "venn" or "upset" or "dot";
 
     internal static bool TryRender(string lang, string source, int width, ImageCells? cell, bool isDark,
         out ImageRaster? raster, out string[]? textFallback, out string? error)
@@ -40,6 +40,7 @@ internal static class FuiRichDiagramDispatcher
                 return false;
 
             case "plot":
+            case "vega-lite":
                 if (PlotDiagram.TryRender(source, width, cell, isDark, out raster, out err)) return true;
                 if (raster is null && PlotDiagram.TryRenderText(source, width, out var plText, out _))
                 {
@@ -99,21 +100,70 @@ internal static class FuiRichDiagramDispatcher
                 error = err;
                 return false;
 
+            case "dot":
+                if (DotDiagram.TryRender(source, width, cell, isDark, out raster, out err)) return true;
+                if (raster is null && DotDiagram.TryRenderText(source, width, out var dotText, out _))
+                {
+                    textFallback = dotText;
+                    return true;
+                }
+                error = err;
+                return false;
+
             default:
                 error = "不支持的富图表类型：" + lang;
                 return false;
         }
     }
 
+    internal static bool TryRenderTextOnly(string lang, string source, int width, out string[]? textFallback, out string? error)
+    {
+        textFallback = null;
+        error = null;
+        var normalized = Normalize(lang);
+        if (normalized.Length == 0)
+        {
+            error = "不支持的富图表类型：" + lang;
+            return false;
+        }
+
+        string err;
+        string[] rows;
+        var ok = normalized switch
+        {
+            "mindmap" => MindmapDiagram.TryRenderText(source, width, out rows, out err),
+            "plot" or "vega-lite" => PlotDiagram.TryRenderText(source, width, out rows, out err),
+            "wavedrom" => WavedromDiagram.TryRenderText(source, width, out rows, out err),
+            "relation" => AdvancedCharts.TryRenderRelationText(source, width, out rows, out err),
+            "decision" => AdvancedCharts.TryRenderDecisionText(source, width, out rows, out err),
+            "venn" => AdvancedCharts.TryRenderVennText(source, width, out rows, out err),
+            "upset" => AdvancedCharts.TryRenderUpSetText(source, width, out rows, out err),
+            "dot" => DotDiagram.TryRenderText(source, width, out rows, out err),
+            _ => Fail(out rows, out err, "不支持的富图表类型：" + lang)
+        };
+
+        if (ok && rows.Length > 0)
+        {
+            textFallback = rows;
+            return true;
+        }
+        error = err;
+        return false;
+
+        static bool Fail(out string[] r, out string e, string msg) { r = []; e = msg; return false; }
+    }
+
     private static string Normalize(string? lang) => (lang ?? "").Trim().ToLowerInvariant() switch
     {
         "mindmap" or "markmap" => "mindmap",
         "plot" or "chart" or "flot" => "plot",
+        "vega-lite" or "vegalite" => "vega-lite",
         "wavedrom" or "wave" => "wavedrom",
         "relation" or "network" or "graph-net" => "relation",
         "decision" or "decision-tree" or "decision-map" => "decision",
         "venn" => "venn",
         "upset" or "upset-plot" => "upset",
+        "dot" or "graphviz" => "dot",
         _ => ""
     };
 }

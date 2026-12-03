@@ -286,6 +286,12 @@ internal sealed partial class TuiController
             case "math-syntax":
                 SetSetting("math-syntax", choice.Value, announce: true);
                 return;
+            case "math-size":
+                if (choice.Value == "custom")
+                    BeginSettingEdit(FuiSettingCatalog.Find("math-scale")!, "math-scale");
+                else
+                    SetSetting("math-scale", choice.Value, announce: true, preserveScroll: true);
+                return;
             case "terminal":
                 Info(choice.Label + (choice.Detail is null ? "" : "\n" + choice.Detail));
                 return;

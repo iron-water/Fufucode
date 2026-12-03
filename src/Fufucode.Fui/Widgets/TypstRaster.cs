@@ -99,8 +99,8 @@ internal static class TypstRaster
         if (pages is null || pages.Length == 0) return null;
 
         var raster = pages.Length == 1
-            ? FormulaRaster.RasterizeSvg(pages[0], availableColumns, cell, opt, contentScale: 1.45f, applyAlphaLift: true, maxHalfBlockRows: 28)
-            : RasterizeMultiPageSvg(pages, availableColumns, cell, opt, contentScale: 1.45f, maxHalfBlockRows: 28);
+            ? FormulaRaster.RasterizeSvg(pages[0], availableColumns, cell, opt, contentScale: 1.05f, applyAlphaLift: true, maxHalfBlockRows: 28)
+            : RasterizeMultiPageSvg(pages, availableColumns, cell, opt, contentScale: 1.05f, maxHalfBlockRows: 28);
 
         if (raster is null)
         {
@@ -147,7 +147,7 @@ internal static class TypstRaster
         }
 
         var cellH = cell?.Height ?? 20;
-        var ptSize = Math.Clamp(cellH * (display ? 0.92f : 0.72f) * Math.Clamp(opt.Scale, 0.5f, 3.0f), 9f, 44f);
+        var ptSize = Math.Clamp(cellH * (display ? 0.62f : 0.50f), 8.5f, 32f);
         var fullSource = BuildMathSource(typstMath, display, opt.IsDark, ptSize);
         var rasterKey = MakeRasterCacheKey(display ? "math-d" : "math-i", fullSource, columns, cell, opt);
         if (TryGetCachedRaster(rasterKey, out var cachedRaster))
@@ -167,7 +167,7 @@ internal static class TypstRaster
             return false;
         }
 
-        var compiled = FormulaRaster.RasterizeSvg(pages[0], columns, cell, opt, contentScale: 1.55f, applyAlphaLift: true, maxHalfBlockRows: 16);
+        var compiled = FormulaRaster.RasterizeSvg(pages[0], columns, cell, opt, contentScale: 1.05f, applyAlphaLift: true, maxHalfBlockRows: 16);
         if (compiled is null)
         {
             diagnostic = "Typst 数学 SVG 栅格化失败";
@@ -348,9 +348,13 @@ internal static class TypstRaster
 
             var cellW = cell?.Width ?? 10;
             var maxW = Math.Min(FormulaRaster.MaxWidthPx, availableColumns * cellW);
-            var maxH = FormulaRaster.MaxHeightPx;
-            var desiredScale = Math.Clamp(contentScale * Math.Clamp(opt.Scale, 0.5f, 3.0f), 0.25f, 4.0f);
-            var fitScale = Math.Min((maxW - 8f) / maxPicW, (maxH - 8f) / totalPicH);
+            if (opt.MaxWidthPxOverride > 0)
+                maxW = Math.Clamp(opt.MaxWidthPxOverride, 16, maxW);
+            var maxH = opt.MaxHeightPxOverride > 0
+                ? Math.Clamp(opt.MaxHeightPxOverride, 12, FormulaRaster.MaxHeightPx)
+                : FormulaRaster.MaxHeightPx;
+            var desiredScale = Math.Clamp(contentScale * Math.Clamp(opt.Scale, 0.35f, 2.5f), 0.20f, 4.0f);
+            var fitScale = Math.Min(Math.Max(8f, maxW - 8f) / maxPicW, Math.Max(6f, maxH - 8f) / totalPicH);
             var scale = MathF.Min(desiredScale, fitScale);
             if (!(scale > 0 && float.IsFinite(scale))) return null;
 
@@ -387,7 +391,7 @@ internal static class TypstRaster
     }
 
     private static string MakeRasterCacheKey(string kind, string fullSource, int cols, ImageCells? cell, FormulaRenderOptions opt) =>
-        $"{kind}|{cols}|{cell?.Width ?? 0}x{cell?.Height ?? 0}:{cell?.Background ?? -1}|{opt.Scale:F2}|{opt.Brightness:F2}|{opt.IsDark}|{fullSource}";
+        $"{kind}|{cols}|{cell?.Width ?? 0}x{cell?.Height ?? 0}:{cell?.Background ?? -1}|{opt.Scale:F2}|{opt.Brightness:F2}|{opt.IsDark}|{opt.MaxWidthPxOverride}x{opt.MaxHeightPxOverride}|{fullSource}";
 
     private static bool TryGetCachedRaster(string key, out FormulaRaster raster)
     {

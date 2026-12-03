@@ -14,5 +14,6 @@
     <PackageReference Include="LuaCSharp" Version="0.5.8" />
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.12.0" />
     <None Update="Scripting/skills/fumo-plugin-author/SKILL.md" Link="skills/fumo-plugin-author/SKILL.md" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Update="Scripting/skills/rich-rendering/SKILL.md" Link="skills/rich-rendering/SKILL.md" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

@@ -477,6 +477,7 @@ internal sealed partial class TuiController
             case "panel": RunPanelCommand(argument); break;
             case "settings": RunSettingsCommand(argument); break;
             case "math-syntax": RunMathSyntaxCommand(argument); break;
+            case "math-size": RunMathSizeCommand(argument); break;
             case "plugins": Plugins(argument); break;
             case "doctor": RunDoctorCommand(argument); break;
             case "connect": Connect(argument); break;

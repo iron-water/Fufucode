@@ -107,7 +107,7 @@ internal static class ExternalTexRaster
                     diagnostic = "TeX 编译失败（已缓存）";
                     return null;
                 }
-                return FormulaRaster.RasterizeSvg(svgBytes, availableColumns, cell, opt, contentScale: 1.35f, applyAlphaLift: true, maxHalfBlockRows: 24);
+                return FormulaRaster.RasterizeSvg(svgBytes, availableColumns, cell, opt, contentScale: 0.95f, applyAlphaLift: true, maxHalfBlockRows: 24);
             }
         }
 
@@ -124,7 +124,7 @@ internal static class ExternalTexRaster
         }
 
         if (svgBytes is null) return null;
-        var raster = FormulaRaster.RasterizeSvg(svgBytes, availableColumns, cell, opt, contentScale: 1.35f, applyAlphaLift: true, maxHalfBlockRows: 24);
+        var raster = FormulaRaster.RasterizeSvg(svgBytes, availableColumns, cell, opt, contentScale: 0.95f, applyAlphaLift: true, maxHalfBlockRows: 24);
         if (raster is null) diagnostic = "SVG 栅格化失败";
         return raster;
     }

@@ -14,9 +14,10 @@ internal static class FuiCommands
         new("help", "按键与命令", "核心与界面"),
         new("panel", "左右侧栏与布局", "核心与界面", Argument: "[l|r] [toggle|focus|zoom|timeline|layout|名称]"),
         new("quit", "退出 FUI", "核心与界面"),
-        // 系统与设置（4）
-        new("settings", "设置与配置", "系统与设置", Argument: "[关键词|show|path|set <键> <值>|reload|export|reset [confirm]|theme [值]|keys|title-model [值]|vim|thoughts|math-syntax [值]]"),
+        // 系统与设置（5）
+        new("settings", "设置与配置", "系统与设置", Argument: "[关键词|show|path|set <键> <值>|reload|export|reset [confirm]|theme [值]|keys|title-model [值]|vim|thoughts|math-syntax [值]|math-size [值]]"),
         new("math-syntax", "切换公式语法 (LaTeX / Typst)", "系统与设置", Argument: "[latex|typst]", Picker: true),
+        new("math-size", "调节公式渲染大小", "系统与设置", Argument: "[0.4..2.5|40%..250%|xs|sm|md|lg|xl|+|-|reset]", Picker: true),
         new("plugins", "插件管理", "系统与设置", Argument: "[关键词|install|enable|disable|uninstall|update|info] [id]", Picker: true),
         new("doctor", "终端与系统诊断", "系统与设置", Argument: "[terminal]"),
         // 会话与内核（7）
@@ -60,6 +61,7 @@ internal static class FuiCommands
         ["plugin"] = "plugins",
         ["config"] = "settings",
         ["math"] = "math-syntax",
+        ["math-scale"] = "math-size",
         ["exit"] = "quit",
         ["q"] = "quit"
     };

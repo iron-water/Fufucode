@@ -461,7 +461,7 @@ internal sealed class FuiSettingsStore
             RightPanelRatio = Math.Clamp(double.IsFinite(settings.RightPanelRatio) ? settings.RightPanelRatio : FuiSidePanelCatalog.DefaultRightRatio,
                 FuiSidePanelCatalog.MinRatio, FuiSidePanelCatalog.MaxRatio),
             TitleModel = (settings.TitleModel ?? "").Trim(),
-            MathScale = Math.Round(Math.Clamp(double.IsFinite(settings.MathScale) ? settings.MathScale : 1.0, 0.7, 2.0), 2),
+            MathScale = Math.Round(Math.Clamp(double.IsFinite(settings.MathScale) ? settings.MathScale : 1.0, 0.4, 2.5), 2),
             MathBrightness = Math.Round(Math.Clamp(double.IsFinite(settings.MathBrightness) ? settings.MathBrightness : 1.15, 0.8, 1.6), 2),
             Keybindings = keys
         };

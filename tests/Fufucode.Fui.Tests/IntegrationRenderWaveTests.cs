@@ -1,4 +1,6 @@
+using System.Buffers.Binary;
 using System.Threading.Channels;
+using Fufucode.Core.Backend;
 using Fufucode.Core.Plugins;
 using SkiaSharp;
 
@@ -9,7 +11,7 @@ internal static class IntegrationRenderWaveTests
     private static readonly ImageCells DarkCell = new(10, 20, Foreground: 0xF4F8FF, Background: 0x12151C);
     private static readonly ImageCells LightCell = new(10, 20, Foreground: 0x0F172A, Background: 0xF8FAFC);
 
-    internal static Task RunAsync()
+    internal static async Task RunAsync()
     {
         TestPasteKeysKittyApcAndGraphicsProtocolHook();
         TestRichRowsMarkdownParitySwatchesAndInlineMathPreservation();
@@ -19,7 +21,9 @@ internal static class IntegrationRenderWaveTests
         TestOptionalDiagramPluginsAndMarketplaceThroughRichRows();
         TestSettingsGuiControlsConfigAndMathSyntaxCommand();
         TestRendererContractDocumentation();
-        return Task.CompletedTask;
+        await TestBuiltinRichRenderingSkillDiscoveryAndPrefixParityAsync();
+        TestRound2MarkdownListsTableMathDetailsKatexAndAudio();
+        TestPerFenceFormulaSizingThroughRichRows();
     }
 
     private static void TestPasteKeysKittyApcAndGraphicsProtocolHook()
@@ -541,6 +545,64 @@ internal static class IntegrationRenderWaveTests
             Eq(1.35, reloaded.Current.MathScale, "MathScale round-trips through settings.json");
             Eq(1.3, reloaded.Current.MathBrightness, "MathBrightness round-trips through settings.json");
             Eq("auto", reloaded.Current.TikzRenderer, "TikzRenderer round-trips through settings.json");
+
+            // 6. /math-size commands, presets, +/- stepping, alias /math-scale, picker (including custom), and 0.4-2.5 slider!
+            SubmitCmd(ui, "/math-size sm");
+            Eq(0.8, store.Current.MathScale, "/math-size sm sets 0.8");
+            Eq(0.8f, ui.View().MathOptions?.Scale, "TuiView.MathOptions.Scale reflects 0.8");
+
+            SubmitCmd(ui, "/math-size 75%");
+            Eq(0.75, store.Current.MathScale, "/math-size 75% sets 0.75");
+            Eq(0.75f, ui.View().MathOptions?.Scale, "TuiView.MathOptions.Scale reflects 0.75");
+
+            SubmitCmd(ui, "/math-size -");
+            Eq(0.65, store.Current.MathScale, "/math-size - steps down by 0.10 to 0.65");
+            SubmitCmd(ui, "/math-size +");
+            Eq(0.75, store.Current.MathScale, "/math-size + steps back up by 0.10 to 0.75");
+
+            SubmitCmd(ui, "/math-scale 0.55x");
+            Eq(0.55, store.Current.MathScale, "/math-scale alias sets 0.55");
+            Eq(0.55f, ui.View().MathOptions?.Scale, "TuiView.MathOptions.Scale reflects 0.55");
+
+            SubmitCmd(ui, "/math-size reset");
+            Eq(1.0, store.Current.MathScale, "/math-size reset restores 1.0");
+
+            // Bare /math-size opens picker with presets + custom
+            SubmitCmd(ui, "/math-size");
+            Eq("数学公式渲染大小", ui.View().Overlay?.Title, "bare /math-size opens size picker");
+            ui.Key(new('\0', ConsoleKey.DownArrow, false, false, false), 24, 0); // 1 -> 1.2
+            ui.Key(new('\r', ConsoleKey.Enter, false, false, false), 24, 0);
+            Eq(1.2, store.Current.MathScale, "math-size picker preset applies 1.2");
+            Eq(1.2f, ui.View().MathOptions?.Scale, "TuiView.MathOptions.Scale reflects 1.2 from picker");
+
+            // Choosing "custom" in /math-size picker opens inline editor -> typing 0.6x updates scale
+            SubmitCmd(ui, "/math-size");
+            for (var step = 0; step < 3; step++) // move from 1.2 -> 1.5 -> custom (and DownArrow clamps at custom if needed)
+                ui.Key(new('\0', ConsoleKey.DownArrow, false, false, false), 24, 0);
+            ui.Key(new('\r', ConsoleKey.Enter, false, false, false), 24, 0);
+            ui.Key(new('\0', ConsoleKey.Backspace, false, false, false), 24, 0); // clear? Let's select all or backspace existing "1.2"
+            ui.Key(new('\0', ConsoleKey.Backspace, false, false, false), 24, 0);
+            ui.Key(new('\0', ConsoleKey.Backspace, false, false, false), 24, 0);
+            ui.Key(new('\0', ConsoleKey.Backspace, false, false, false), 24, 0);
+            foreach (var ch in "0.65x")
+                ui.Key(new(ch, 0, false, false, false), 24, 0);
+            ui.Key(new('\r', ConsoleKey.Enter, false, false, false), 24, 0);
+            Eq(0.65, store.Current.MathScale, "custom option in math-size picker applies 0.65x");
+            ui.Key(new('\x1b', ConsoleKey.Escape, false, false, false), 24, 0);
+
+            // /settings 0.4-2.5 slider can step all the way down to 0.4 and up to 2.5
+            SubmitCmd(ui, "/settings");
+            foreach (var ch in "公式缩放倍率")
+                ui.Key(new(ch, 0, false, false, false), 24, 0);
+            ui.Key(new('\0', ConsoleKey.LeftArrow, true, false, false), 24, 0); // Shift+Left -> 0.65 - 0.2 = 0.45
+            Eq(0.45, store.Current.MathScale, "settings slider coarse step reaches 0.45");
+            ui.Key(new('\0', ConsoleKey.LeftArrow, true, false, false), 24, 0); // Shift+Left -> clamped to 0.40
+            Eq(0.4, store.Current.MathScale, "settings slider reaches minimum 0.4");
+            Eq(0.4f, ui.View().MathOptions?.Scale, "TuiView reflects minimum 0.4 immediately");
+            ui.Key(new('\x1b', ConsoleKey.Escape, false, false, false), 24, 0);
+            SubmitCmd(ui, "/settings set math-scale 2.5");
+            Eq(2.5, store.Current.MathScale, "/settings set accepts maximum 2.5");
+            Eq(2.5f, ui.View().MathOptions?.Scale, "TuiView reflects maximum 2.5 immediately");
         }
         finally
         {
@@ -554,12 +616,350 @@ internal static class IntegrationRenderWaveTests
         foreach (var token in new[]
         {
             "***粗斜体***", "[!IMPORTANT]", "[TOC]", "\\ce{", "tikzpicture", "typst",
-            "wavedrom", "venn", "upset", "diagram.plantuml", "diagram.drawio", "=200x100"
+            "wavedrom", "venn", "upset", "diagram.plantuml", "diagram.drawio", "=200x100",
+            "gitGraph", "journey", "quadrantChart", "sankey-beta", "block-beta",
+            "vega-lite", "dot", "katex", "<audio", "/math-size", @"\scalebox"
         })
         {
             Require(contract.Contains(token, StringComparison.Ordinal),
                 $"RENDERER.md should document '{token}'");
         }
+    }
+
+    private static async Task TestBuiltinRichRenderingSkillDiscoveryAndPrefixParityAsync()
+    {
+        var root = NewTempDir("int-skill");
+        try
+        {
+            var proj = root.CreateSubdirectory("proj").FullName;
+            var home = root.CreateSubdirectory("home").FullName;
+
+            var discovered = SkillRegistry.Discover(proj, home);
+            Require(discovered.TryGet("fumo-plugin-author", out _),
+                "SkillRegistry discovers built-in fumo-plugin-author");
+            Require(discovered.TryGet("rich-rendering", out var richSkill),
+                "SkillRegistry discovers built-in rich-rendering skill");
+            Require(!richSkill.DisableModelInvocation &&
+                    richSkill.Description.Length > 0 &&
+                    !richSkill.Description.Contains('\n'),
+                "rich-rendering skill has single-line model-invocable description");
+            Require(richSkill.Instructions.Contains("gitGraph", StringComparison.Ordinal) &&
+                    richSkill.Instructions.Contains("vega-lite", StringComparison.Ordinal) &&
+                    richSkill.Instructions.Contains("katex", StringComparison.Ordinal) &&
+                    richSkill.Instructions.Contains("<audio", StringComparison.Ordinal),
+                "rich-rendering SKILL.md documents Mermaid 15 types, Vega-Lite, KaTeX, and audio");
+            Require(discovered.BuildPromptSection().Contains("rich-rendering", StringComparison.Ordinal),
+                "BuildPromptSection exposes rich-rendering in pullable skill catalog");
+
+            var pulled = await discovered.DispatchAsync(
+                new PureToolCall("skill-rich", SkillRegistry.ToolName, "{\"name\":\"rich-rendering\"}"));
+            Require(pulled.Success && pulled.Content.Contains("Mermaid", StringComparison.Ordinal),
+                "skill tool loads rich-rendering instructions on demand");
+
+            // Workspace override wins over bundled rich-rendering
+            var overrideDir = Directory.CreateDirectory(Path.Combine(proj, ".fumo", "skills", "rich-rendering")).FullName;
+            await File.WriteAllTextAsync(Path.Combine(overrideDir, "SKILL.md"),
+                "---\nname: rich-rendering\ndescription: workspace override\n---\nCUSTOM_OVERRIDE_BODY");
+            var overridden = SkillRegistry.Discover(proj, home);
+            Require(overridden.TryGet("rich-rendering", out var custom) &&
+                    custom.Instructions.Contains("CUSTOM_OVERRIDE_BODY", StringComparison.Ordinal),
+                "workspace .fumo/skills override takes precedence over bundled rich-rendering");
+
+            // System prompt prefix remains byte-for-byte unchanged (pull-on-demand only)
+            var provider = new FuiSystemPromptProvider(null);
+            Require(provider.Current is null, "FuiSystemPromptProvider keeps zero terminal-only prompt divergence");
+        }
+        finally
+        {
+            try { root.Delete(recursive: true); } catch { }
+        }
+    }
+
+    private static void TestRound2MarkdownListsTableMathDetailsKatexAndAudio()
+    {
+        // 1. 3+ level nested lists (indent >= 4) must NOT turn into Ink.Code, while standalone 4-space code still does
+        const string listAndCodeMd = """
+            - 一级项 A
+              - 二级项 A.1
+                - 三级项 A.1.a
+                  - 四级项 A.1.a.i
+                1. 有序三级 1
+                1. 有序三级 2
+
+            - 含空行续接：
+
+                - 四空格子项
+
+            独立段落：
+
+                var standalone = 42;
+            """;
+
+        var mdLists = new MarkdownLines();
+        mdLists.Project(listAndCodeMd, 80);
+        var mdRows = Enumerable.Range(0, mdLists.Count).Select(i => mdLists[i]).ToArray();
+        VerifyNestedListRows(mdRows.Select(r => (r.Text, r.Ink)).ToArray(), "MarkdownLines");
+
+        var richLists = new RichRows();
+        richLists.Project(listAndCodeMd, 80, DarkCell, allowMarkdown: true, allowMath: true, resolveImage: null);
+        VerifyNestedListRows(richLists.Rows.Select(r => (r.Text, r.Ink)).ToArray(), "RichRows");
+
+        // 2. Table cell inline math ($...$, \(...\), \ce) + inline bold/code/link/swatch spans
+        const string tableMd = """
+            | 公式 | 样式与说明 |
+            | :--- | :--- |
+            | $a^2+b^2=c^2$ | **粗体** 与 `code` 与 [链接](https://tbl.example) 与 #38bdf8 |
+            | $\sum_{i=1}^{n} i=\frac{n(n+1)}{2}$ | 化学 $\ce{H2O}$ 与 $5 and $10 |
+            """;
+
+        var mdTbl = new MarkdownLines();
+        mdTbl.Project(tableMd, 100);
+        var mdTblRows = Enumerable.Range(0, mdTbl.Count).Select(i => mdTbl[i]).ToArray();
+        VerifyTableMathAndSpans(mdTblRows.Select(r => (r.Text, r.Spans)).ToArray(), "MarkdownLines");
+
+        var richTbl = new RichRows();
+        richTbl.Project(tableMd, 100, DarkCell, allowMarkdown: true, allowMath: true, resolveImage: null);
+        VerifyTableMathAndSpans(richTbl.Rows.Select(r => (r.Text, r.Spans)).ToArray(), "RichRows");
+
+        // 3. Recursive <details> containing Markdown + GFM table + fenced JS code + nested <details>
+        const string detailsMd = """
+            <details>
+            <summary>折叠块：点击展开</summary>
+
+            内部是 **Markdown** 内容，含表格与代码：
+
+            | 键 | 值 |
+            |---|---|
+            | 展开状态 | true |
+
+            ```js
+            const ok = true;
+            console.log("inside details");
+            ```
+
+            <details>
+            <summary>内层折叠</summary>
+            内层正文
+            </details>
+
+            </details>
+            """;
+
+        var richDetails = new RichRows();
+        richDetails.Project(detailsMd, 80, DarkCell, allowMarkdown: true, allowMath: true, resolveImage: null);
+        var detailsText = string.Join('\n', richDetails.Rows.Select(r => r.Text));
+        var detailsSpans = richDetails.Rows.Where(r => r.Spans is not null).SelectMany(r => r.Spans!).ToList();
+        Require(detailsText.Contains("▾ 折叠块：点击展开", StringComparison.Ordinal) &&
+                detailsText.Contains("│ ▾ 内层折叠", StringComparison.Ordinal) &&
+                detailsText.Contains("│ ┌", StringComparison.Ordinal) &&
+                detailsText.Contains("│ │ 展开状态", StringComparison.Ordinal) &&
+                detailsText.Contains("│ └", StringComparison.Ordinal) &&
+                detailsText.Contains("│ │ 内层正文", StringComparison.Ordinal),
+            "RichRows <details> recursively renders nested box-drawn table and nested <details> inside rail");
+        Require(detailsSpans.Any(s => s.Ink == Ink.MarkdownStrong && s.Text == "Markdown") &&
+                detailsSpans.Any(s => s.Ink == Ink.SyntaxKeyword && s.Text == "const") &&
+                detailsSpans.Any(s => s.Ink == Ink.ToolBorder && s.Text == "│ "),
+            "RichRows <details> preserves inner bold, JS syntax highlighting, and rail spans");
+        foreach (var row in richDetails.Rows)
+        {
+            if (row.Spans is not null)
+                Eq(row.Text, row.Spans.Text, "RichRows <details> span invariant");
+        }
+
+        // 4. ```katex / ```tex fences + bounded macro expansion (\def / \newcommand / \DeclareMathOperator)
+        const string katexMd = """
+            ```katex
+            \def\RR{\mathbb{R}}
+            \RR^{n}
+            ```
+
+            ```tex
+            \newcommand{\vecb}[1]{\mathbf{#1}}
+            \DeclareMathOperator*{\argmax}{arg\,max}
+            \argmax_{\vecb{x}} f(\vecb{x})
+            ```
+            """;
+        Require(RichRows.MayContainMath("```katex\n\\RR\n```") && RichRows.MayContainMath("```tex\nx\n```"),
+            "RichRows.MayContainMath recognizes katex and tex fences");
+
+        var katexRows = new RichRows();
+        katexRows.Project(katexMd, 80, DarkCell, allowMarkdown: true, allowMath: true, resolveImage: null);
+        var katexText = string.Join('\n', katexRows.Rows.Select(r => r.Text));
+        Require(katexRows.Rows.Count(r => r.Images?.Count > 0) >= 2 &&
+                !katexText.Contains(@"\def", StringComparison.Ordinal) &&
+                !katexText.Contains(@"\newcommand", StringComparison.Ordinal) &&
+                !katexText.Contains(@"\DeclareMathOperator", StringComparison.Ordinal),
+            "katex and tex fences expand macros and render formula strips cleanly");
+
+        // Cycle-safe recursive macro guard
+        var cyclic = LatexPreprocessor.PreprocessMath(@"\def\loop{\loop}\loop + x", FormulaRenderOptions.Default);
+        Require(cyclic.Length > 0 && cyclic.Length <= 8192, "cyclic macro expansion stays bounded");
+
+        // Streaming guard holds unclosed ```katex fence cleanly until closed
+        var streamingKatex = new RichRows();
+        streamingKatex.Project("```katex\n\\def\\RR{\\mathbb{R}}\n\\RR^{n}", 80, DarkCell, allowMarkdown: true, allowMath: true, resolveImage: null);
+        Require(streamingKatex.Rows.All(r => r.Images is null), "unclosed ```katex fence waits cleanly");
+
+        // 5. Audio metadata cards (Markdown ![音频](*.wav) + HTML <audio controls src="..."> + link untouched)
+        var audioRoot = NewTempDir("int-audio");
+        try
+        {
+            var assets = audioRoot.CreateSubdirectory("assets").FullName;
+            var wavPath = Path.Combine(assets, "render-test.wav");
+            WritePcmWav(wavPath, sampleRate: 44100, channels: 1, bitsPerSample: 16, durationSeconds: 1.0);
+
+            var audioMd = """
+                ![音频](assets/render-test.wav)
+
+                <audio controls src="assets/render-test.wav"></audio>
+
+                ![越界](../outside.wav)
+
+                [▶ 播放 render-test.wav](assets/render-test.wav)
+                """;
+            var audioRows = new RichRows();
+            audioRows.Project(audioMd, 96, DarkCell, allowMarkdown: true, allowMath: true, resolveImage: null, projectRoot: audioRoot.FullName);
+            var audioText = string.Join('\n', audioRows.Rows.Select(r => r.Text));
+
+            Require(!audioText.Contains("[图片：", StringComparison.Ordinal),
+                ".wav must NEVER be misclassified as broken [图片：...]");
+            Require(audioRows.Rows.Count(r => r.Text.Contains("♪ 音频 · render-test.wav", StringComparison.Ordinal) &&
+                                             r.Text.Contains("WAV", StringComparison.Ordinal) &&
+                                             r.Text.Contains("44.1 kHz", StringComparison.Ordinal) &&
+                                             r.Text.Contains("16-bit", StringComparison.Ordinal) &&
+                                             r.Text.Contains("1.0s", StringComparison.Ordinal)) == 2,
+                "both ![音频](...) and <audio> render real WAV header metadata card");
+            Require(audioText.Contains("项目外路径", StringComparison.Ordinal),
+                "audio path traversal outside projectRoot is rejected honestly");
+            Require(audioRows.Rows.Any(r => r.Text.Contains("▶ 播放 render-test.wav", StringComparison.Ordinal) &&
+                                            r.Spans is { Count: > 0 } sp && sp.Any(s => s.Ink == Ink.Link)),
+                "Markdown link to .wav stays a normal styled link");
+
+            // Standalone <audio> routes through TerminalLayout -> RichRows automatically
+            var audioLayout = new TerminalLayout().Arrange(
+                new TuiView(audioRoot.FullName, "s-audio", "m", "就绪",
+                    [new("assistant", "<audio controls src=\"assets/render-test.wav\"></audio>")],
+                    "", 0, 0, null),
+                96, 20, DarkCell);
+            Require(audioLayout.Rows.Any(r => r.Text.Contains("♪ 音频 · render-test.wav", StringComparison.Ordinal) &&
+                                              r.Text.Contains("44.1 kHz", StringComparison.Ordinal)),
+                "standalone <audio> message routes through TerminalLayout to RichRows audio card");
+        }
+        finally
+        {
+            try { audioRoot.Delete(recursive: true); } catch { }
+        }
+    }
+
+    private static void TestPerFenceFormulaSizingThroughRichRows()
+    {
+        const string bigFormula = @"\sum_{i=1}^{n} \frac{a_i + b_i}{c_i + d_i} + \int_0^\infty e^{-x^2}\,dx = \sqrt{\pi}";
+
+        (int MaxW, int TotalH, int Rows) ProjectFencePixels(string fenceHeader, string body = bigFormula)
+        {
+            var rr = new RichRows();
+            rr.Project($"```{fenceHeader}\n{body}\n```", 90, DarkCell, allowMarkdown: true, allowMath: true, resolveImage: null);
+            var maxW = 0;
+            var totalH = 0;
+            var imgRows = 0;
+            var rx = new System.Text.RegularExpressions.Regex(@"""1;1;(\d+);(\d+)");
+            foreach (var row in rr.Rows)
+            {
+                if (row.Images is not { Count: > 0 }) continue;
+                imgRows++;
+                foreach (var strip in row.Images)
+                {
+                    var m = rx.Match(strip.Sixel);
+                    if (m.Success)
+                    {
+                        maxW = Math.Max(maxW, int.Parse(m.Groups[1].Value));
+                        totalH += int.Parse(m.Groups[2].Value);
+                    }
+                }
+            }
+            return (maxW, totalH, imgRows);
+        }
+
+        var baseline = ProjectFencePixels("latex");
+        var scaled = ProjectFencePixels("latex scale=0.6");
+        var pctSpaced = ProjectFencePixels("math =70%");
+        var compactInlineEq = ProjectFencePixels("latex=75%");
+        var boxed = ProjectFencePixels("latex =120x40");
+        var widthRows = ProjectFencePixels("latex width=50% rows=1");
+
+        Require(baseline.Rows >= 1 && baseline.MaxW > 120,
+            $"baseline latex fence renders SIXEL ({baseline.MaxW}x{baseline.TotalH}, rows={baseline.Rows})");
+        Require(scaled.Rows >= 1 && scaled.MaxW < baseline.MaxW && scaled.TotalH <= baseline.TotalH,
+            $"```latex scale=0.6 shrinks dimensions ({baseline.MaxW}x{baseline.TotalH} -> {scaled.MaxW}x{scaled.TotalH})");
+        Require(pctSpaced.Rows >= 1 && pctSpaced.MaxW < baseline.MaxW && pctSpaced.TotalH <= baseline.TotalH,
+            $"```math =70% shrinks dimensions ({baseline.MaxW}x{baseline.TotalH} -> {pctSpaced.MaxW}x{pctSpaced.TotalH})");
+        Require(compactInlineEq.Rows >= 1 && compactInlineEq.MaxW < baseline.MaxW,
+            $"```latex=75% splits language and shrinks width ({baseline.MaxW} -> {compactInlineEq.MaxW})");
+        Require(boxed.Rows >= 1 && boxed.MaxW <= 122 && boxed.TotalH <= 42,
+            $"```latex =120x40 obeys explicit pixel bounds (got {boxed.MaxW}x{boxed.TotalH})");
+        Require(widthRows.Rows >= 1 && widthRows.TotalH <= 22 && widthRows.MaxW <= 450,
+            $"```latex width=50% rows=1 obeys height/row cap (got {widthRows.MaxW}x{widthRows.TotalH})");
+
+        // Ensure ```tex=75% routes properly through RichRows.MayContainMath and TerminalLayout
+        Require(RichRows.MayContainMath("```tex=75%\nx^2\n```"), "MayContainMath recognizes ```tex=75%");
+        var tikzNorm = ProjectFencePixels("tikz", @"\draw[thick, cyan] (0,0) rectangle (4,2);");
+        var tikzShrunk = ProjectFencePixels("tikz =120x40", @"\draw[thick, cyan] (0,0) rectangle (4,2);");
+        Require(tikzNorm.Rows >= 1 && tikzShrunk.Rows >= 1 && tikzShrunk.MaxW < tikzNorm.MaxW && tikzShrunk.TotalH <= 42,
+            $"```tikz =120x40 shrinks TikZ bounds ({tikzNorm.MaxW}x{tikzNorm.TotalH} -> {tikzShrunk.MaxW}x{tikzShrunk.TotalH})");
+    }
+
+    private static void VerifyNestedListRows((string Text, Ink Ink)[] rows, string label)
+    {
+        Require(rows.Any(r => r.Text == "    • 三级项 A.1.a" && r.Ink != Ink.Code), $"{label}: 3-level bullet");
+        Require(rows.Any(r => r.Text == "      • 四级项 A.1.a.i" && r.Ink != Ink.Code), $"{label}: 4-level bullet");
+        Require(rows.Any(r => r.Text == "    1. 有序三级 1" && r.Ink != Ink.Code), $"{label}: 3-level ordered 1");
+        Require(rows.Any(r => r.Text == "    2. 有序三级 2" && r.Ink != Ink.Code), $"{label}: 3-level ordered 2");
+        Require(rows.Any(r => r.Text == "    • 四空格子项" && r.Ink != Ink.Code), $"{label}: 3-level bullet after blank line");
+        Require(rows.Any(r => r.Text.Contains("var standalone = 42;", StringComparison.Ordinal) && r.Ink == Ink.Code),
+            $"{label}: standalone 4-space indented code remains Ink.Code");
+    }
+
+    private static void VerifyTableMathAndSpans((string Text, StyledSpanList? Spans)[] rows, string label)
+    {
+        var joined = string.Join('\n', rows.Select(r => r.Text));
+        Require(joined.Contains("a²+b²=c²", StringComparison.Ordinal), $"{label}: $a^2+b^2=c^2$ formatted cleanly");
+        Require(!joined.Contains("2+b", StringComparison.Ordinal) || joined.Contains("a²+b²=c²", StringComparison.Ordinal),
+            $"{label}: no superscript corruption in table math");
+        Require(joined.Contains('∑') && joined.Contains("H₂O", StringComparison.Ordinal) &&
+                joined.Contains("$5 and $10", StringComparison.Ordinal),
+            $"{label}: sum/ce rendered and currency preserved");
+
+        var allSpans = rows.Where(r => r.Spans is not null).SelectMany(r => r.Spans!).ToList();
+        Require(allSpans.Any(s => s.Ink == Ink.MarkdownStrong && s.Text == "粗体") &&
+                allSpans.Any(s => s.Ink == Ink.Code && s.Text == "code") &&
+                allSpans.Any(s => s.Ink == Ink.Link && s.Link == "https://tbl.example") &&
+                allSpans.Any(s => s.FgRgb == 0x38BDF8),
+            $"{label}: table cell preserves bold, code, link, and swatch spans");
+        foreach (var row in rows)
+        {
+            if (row.Spans is not null)
+                Eq(row.Text, row.Spans.Text, $"{label}: table row span invariant");
+        }
+    }
+
+    private static void WritePcmWav(string path, int sampleRate, short channels, short bitsPerSample, double durationSeconds)
+    {
+        var dataBytes = (int)(sampleRate * channels * (bitsPerSample / 8) * durationSeconds);
+        var buf = new byte[44 + dataBytes];
+        "RIFF"u8.CopyTo(buf);
+        BinaryPrimitives.WriteInt32LittleEndian(buf.AsSpan(4, 4), 36 + dataBytes);
+        "WAVE"u8.CopyTo(buf.AsSpan(8, 4));
+        "fmt "u8.CopyTo(buf.AsSpan(12, 4));
+        BinaryPrimitives.WriteInt32LittleEndian(buf.AsSpan(16, 4), 16);
+        BinaryPrimitives.WriteInt16LittleEndian(buf.AsSpan(20, 2), 1);
+        BinaryPrimitives.WriteInt16LittleEndian(buf.AsSpan(22, 2), channels);
+        BinaryPrimitives.WriteInt32LittleEndian(buf.AsSpan(24, 4), sampleRate);
+        BinaryPrimitives.WriteInt32LittleEndian(buf.AsSpan(28, 4), sampleRate * channels * (bitsPerSample / 8));
+        BinaryPrimitives.WriteInt16LittleEndian(buf.AsSpan(32, 2), (short)(channels * (bitsPerSample / 8)));
+        BinaryPrimitives.WriteInt16LittleEndian(buf.AsSpan(34, 2), bitsPerSample);
+        "data"u8.CopyTo(buf.AsSpan(36, 4));
+        BinaryPrimitives.WriteInt32LittleEndian(buf.AsSpan(40, 4), dataBytes);
+        File.WriteAllBytes(path, buf);
     }
 
     // ─── Test Helpers ─────────────────────────────────────────────────────────

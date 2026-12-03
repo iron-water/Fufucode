@@ -18,6 +18,7 @@ internal static partial class MarkdownTable
     private readonly record struct CellSpec(string RawText, int ColSpan);
     private readonly record struct GridCell(
         string Text,
+        IReadOnlyList<IReadOnlyList<StyledSpan>> LogicalLines,
         int StartCol,
         int ColSpan,
         bool IsRowSpanContinuation);
@@ -32,7 +33,8 @@ internal static partial class MarkdownTable
     private static partial Regex BrTagRegex();
 
     internal static bool TryFormat(IReadOnlyList<MarkdownLines.SourceLine> lines, int start, int width,
-        List<MarkdownLines.Row> rows, out int next, MarkdownDocumentContext? context = null)
+        List<MarkdownLines.Row> rows, out int next, MarkdownDocumentContext? context = null,
+        bool allowMath = true, FormulaRenderOptions? mathOptions = null, Ink bodyInk = Ink.Plain)
     {
         next = start;
         if (start + 1 >= lines.Count || !lines[start].Complete || !HasUnescapedPipe(lines[start].Text)) return false;
@@ -80,7 +82,7 @@ internal static partial class MarkdownTable
         for (var h = 0; h < headerSpecs.Count; h++)
         {
             var prev = h > 0 ? headerRows[h - 1] : null;
-            headerRows.Add(BuildGridRow(headerSpecs[h], count, prev, context));
+            headerRows.Add(BuildGridRow(headerSpecs[h], count, prev, context, Ink.Heading, allowMath, mathOptions));
         }
 
         var bodyRows = new List<GridRow>();
@@ -100,7 +102,7 @@ internal static partial class MarkdownTable
             }
             var specs = SplitCellsWithSpans(line.Text);
             var prev = bodyRows.Count > 0 ? bodyRows[^1] : null;
-            bodyRows.Add(BuildGridRow(specs, count, prev, context));
+            bodyRows.Add(BuildGridRow(specs, count, prev, context, bodyInk, allowMath, mathOptions));
             end++;
         }
 
@@ -122,7 +124,7 @@ internal static partial class MarkdownTable
             rows.Add(new(BoxRule(headerRows[^1], firstBody, widths), Ink.ToolBorder));
             for (var r = 0; r < bodyRows.Count; r++)
             {
-                EmitWrappedRow(rows, bodyRows[r], widths, alignment, Ink.Plain, boxed: true);
+                EmitWrappedRow(rows, bodyRows[r], widths, alignment, bodyInk, boxed: true);
                 if (r < bodyRows.Count - 1)
                     rows.Add(new(BoxRule(bodyRows[r], bodyRows[r + 1], widths), Ink.ToolBorder));
             }
@@ -135,7 +137,7 @@ internal static partial class MarkdownTable
                 EmitWrappedRow(rows, headerRows[h], widths, alignment, Ink.Heading, boxed: false);
             rows.Add(new(string.Join("─┼─", widths.Select(value => new string('─', value))), Ink.Quiet));
             foreach (var row in bodyRows)
-                EmitWrappedRow(rows, row, widths, alignment, Ink.Plain, boxed: false);
+                EmitWrappedRow(rows, row, widths, alignment, bodyInk, boxed: false);
         }
 
         if (partial is not null)
@@ -149,7 +151,8 @@ internal static partial class MarkdownTable
 
     internal static string FormatInline(string text) => MarkdownInline.Plain(text);
 
-    private static GridRow BuildGridRow(List<CellSpec> specs, int count, GridRow? above, MarkdownDocumentContext? context)
+    private static GridRow BuildGridRow(List<CellSpec> specs, int count, GridRow? above, MarkdownDocumentContext? context,
+        Ink cellInk, bool allowMath, FormulaRenderOptions? mathOptions)
     {
         var cells = new List<GridCell>(count);
         var slotOwner = new int[count];
@@ -163,16 +166,26 @@ internal static partial class MarkdownTable
             var isRowSpanCont = above is not null &&
                 string.Equals(rawTrimmed, "^^", StringComparison.Ordinal) &&
                 MatchesAboveSpan(above, col, span);
-            var formatted = isRowSpanCont ? "" : FormatCell(spec.RawText, context);
+            string formatted;
+            IReadOnlyList<IReadOnlyList<StyledSpan>> logicalLines;
+            if (isRowSpanCont)
+            {
+                formatted = "";
+                logicalLines = [];
+            }
+            else
+            {
+                formatted = FormatCell(spec.RawText, cellInk, context, allowMath, mathOptions, out logicalLines);
+            }
             var idx = cells.Count;
-            cells.Add(new(formatted, col, span, isRowSpanCont));
+            cells.Add(new(formatted, logicalLines, col, span, isRowSpanCont));
             for (var k = 0; k < span; k++) slotOwner[col + k] = idx;
             col += span;
         }
         while (col < count)
         {
             var idx = cells.Count;
-            cells.Add(new("", col, 1, false));
+            cells.Add(new("", [], col, 1, false));
             slotOwner[col] = idx;
             col++;
         }
@@ -408,34 +421,49 @@ internal static partial class MarkdownTable
         return Math.Min(longest, MaxWord);
     }
 
-    private static List<string> WrapCell(string text, int colWidth)
+    private static List<StyledLine> WrapCell(GridCell cell, int colWidth)
     {
         colWidth = Math.Max(1, colWidth);
-        var wrapped = new List<string>();
-        var slices = new List<TerminalText.Slice>();
-        var start = 0;
-        for (var i = 0; i <= text.Length; i++)
+        var wrapped = new List<StyledLine>();
+        foreach (var logical in cell.LogicalLines)
         {
-            if (i < text.Length && text[i] != '\n') continue;
-            var segment = text[start..i].Trim();
-            start = i + 1;
-            if (segment.Length == 0)
+            var trimmed = TrimOuterSpaceSpans(logical);
+            if (trimmed.Count == 0)
             {
-                wrapped.Add("");
+                wrapped.Add(new("", StyledSpanList.From([])));
                 continue;
             }
-            slices.Clear();
-            TerminalText.Wrap(segment, colWidth, 0, slices);
-            if (slices.Count == 0) wrapped.Add("");
-            else
-            {
-                foreach (var slice in slices)
-                    wrapped.Add(slice.Text);
-            }
+            var lines = StyledText.Wrap(trimmed, colWidth);
+            if (lines.Count == 0) wrapped.Add(new("", StyledSpanList.From([])));
+            else wrapped.AddRange(lines);
         }
-        while (wrapped.Count > 1 && wrapped[^1].Length == 0) wrapped.RemoveAt(wrapped.Count - 1);
-        if (wrapped.Count == 0) wrapped.Add("");
+        while (wrapped.Count > 1 && wrapped[^1].Text.Length == 0)
+            wrapped.RemoveAt(wrapped.Count - 1);
+        if (wrapped.Count == 0)
+            wrapped.Add(new("", StyledSpanList.From([])));
         return wrapped;
+    }
+
+    private static List<StyledSpan> TrimOuterSpaceSpans(IReadOnlyList<StyledSpan> spans)
+    {
+        if (spans.Count == 0) return [];
+        var list = new List<StyledSpan>(spans);
+        while (list.Count > 0)
+        {
+            var trimmed = list[0].Text.TrimStart(' ');
+            if (trimmed.Length == 0) { list.RemoveAt(0); continue; }
+            if (trimmed.Length != list[0].Text.Length) list[0] = list[0] with { Text = trimmed };
+            break;
+        }
+        while (list.Count > 0)
+        {
+            var last = list.Count - 1;
+            var trimmed = list[last].Text.TrimEnd(' ');
+            if (trimmed.Length == 0) { list.RemoveAt(last); continue; }
+            if (trimmed.Length != list[last].Text.Length) list[last] = list[last] with { Text = trimmed };
+            break;
+        }
+        return list;
     }
 
     private static int SpanWidth(int[] widths, int startCol, int colSpan)
@@ -448,41 +476,38 @@ internal static partial class MarkdownTable
     private static void EmitWrappedRow(List<MarkdownLines.Row> rows, GridRow gridRow, int[] widths,
         Alignment[] alignment, Ink cellInk, bool boxed)
     {
-        var wrapped = new List<string>[gridRow.Cells.Length];
+        var wrapped = new List<StyledLine>[gridRow.Cells.Length];
         var cellWidths = new int[gridRow.Cells.Length];
         var height = 1;
         for (var i = 0; i < gridRow.Cells.Length; i++)
         {
             var cell = gridRow.Cells[i];
             cellWidths[i] = SpanWidth(widths, cell.StartCol, cell.ColSpan);
-            wrapped[i] = cell.IsRowSpanContinuation ? [""] : WrapCell(cell.Text, cellWidths[i]);
+            wrapped[i] = cell.IsRowSpanContinuation ? [new("", StyledSpanList.From([]))] : WrapCell(cell, cellWidths[i]);
             if (wrapped[i].Count > height) height = wrapped[i].Count;
         }
 
         var borderInk = boxed ? Ink.ToolBorder : Ink.Quiet;
         for (var lineIdx = 0; lineIdx < height; lineIdx++)
         {
-            var spans = new List<StyledSpan>(gridRow.Cells.Length * 3 + 2);
+            var spans = new List<StyledSpan>(gridRow.Cells.Length * 4 + 2);
             var raw = new StringBuilder();
             if (boxed)
             {
-                spans.Add(new("│ ", borderInk));
-                raw.Append("│ ");
+                AppendSpan(spans, raw, new("│ ", borderInk));
             }
             for (var i = 0; i < gridRow.Cells.Length; i++)
             {
                 var cell = gridRow.Cells[i];
                 if (i > 0)
-                {
-                    spans.Add(new(Gap, borderInk));
-                    raw.Append(Gap);
-                }
+                    AppendSpan(spans, raw, new(Gap, borderInk));
+
                 var w = cellWidths[i];
-                var cellLine = lineIdx < wrapped[i].Count ? wrapped[i][lineIdx] : "";
-                var shown = TerminalText.Width(cellLine) > w
-                    ? TerminalText.Clip(cellLine, w)
-                    : cellLine;
-                var padding = Math.Max(0, w - TerminalText.Width(shown));
+                var cellLine = lineIdx < wrapped[i].Count ? wrapped[i][lineIdx] : new("", StyledSpanList.From([]));
+                var shownSpans = TerminalText.Width(cellLine.Text) > w
+                    ? ClipSpans(cellLine.Spans, w, out var shownWidth)
+                    : MeasureSpans(cellLine.Spans, out shownWidth);
+                var padding = Math.Max(0, w - shownWidth);
                 var align = cell.ColSpan > 1 ? Alignment.Center : alignment[cell.StartCol];
                 var leftPad = align switch
                 {
@@ -492,50 +517,215 @@ internal static partial class MarkdownTable
                 };
                 var rightPad = padding - leftPad;
                 if (leftPad > 0)
-                {
-                    var pad = new string(' ', leftPad);
-                    spans.Add(new(pad, cellInk));
-                    raw.Append(pad);
-                }
-                if (shown.Length > 0)
-                {
-                    if (MarkdownLinks.Annotate(shown, cellInk) is { } linked)
-                    {
-                        foreach (var s in linked) spans.Add(s);
-                    }
-                    else
-                    {
-                        spans.Add(new(shown, cellInk));
-                    }
-                    raw.Append(shown);
-                }
+                    AppendSpan(spans, raw, new(new string(' ', leftPad), cellInk));
+                foreach (var s in shownSpans)
+                    AppendSpan(spans, raw, s);
                 if (rightPad > 0)
-                {
-                    var pad = new string(' ', rightPad);
-                    spans.Add(new(pad, cellInk));
-                    raw.Append(pad);
-                }
+                    AppendSpan(spans, raw, new(new string(' ', rightPad), cellInk));
             }
             if (boxed)
-            {
-                spans.Add(new(" │", borderInk));
-                raw.Append(" │");
-            }
+                AppendSpan(spans, raw, new(" │", borderInk));
             rows.Add(new(raw.ToString(), cellInk, StyledSpanList.From(spans)));
         }
     }
 
-    private static string FormatCell(string text, MarkdownDocumentContext? context)
+    private static IReadOnlyList<StyledSpan> MeasureSpans(IReadOnlyList<StyledSpan> spans, out int totalWidth)
+    {
+        totalWidth = 0;
+        foreach (var s in spans)
+            totalWidth += TerminalText.Width(s.Text);
+        return spans;
+    }
+
+    private static IReadOnlyList<StyledSpan> ClipSpans(IReadOnlyList<StyledSpan> spans, int maxWidth, out int usedWidth)
+    {
+        usedWidth = 0;
+        if (maxWidth <= 0 || spans.Count == 0) return [];
+        var clipped = new List<StyledSpan>(spans.Count);
+        foreach (var span in spans)
+        {
+            if (usedWidth >= maxWidth) break;
+            if (span.Text.Length == 0) continue;
+            var w = TerminalText.Width(span.Text);
+            if (usedWidth + w <= maxWidth)
+            {
+                clipped.Add(span);
+                usedWidth += w;
+            }
+            else
+            {
+                var part = TerminalText.Clip(span.Text, maxWidth - usedWidth);
+                if (part.Length > 0)
+                {
+                    clipped.Add(span with { Text = part });
+                    usedWidth += TerminalText.Width(part);
+                }
+                break;
+            }
+        }
+        return clipped;
+    }
+
+    private static void AppendSpan(List<StyledSpan> spans, StringBuilder raw, StyledSpan next)
+    {
+        if (next.Text.Length == 0) return;
+        raw.Append(next.Text);
+        if (spans.Count > 0 &&
+            spans[^1].Ink == next.Ink &&
+            spans[^1].Link == next.Link &&
+            spans[^1].FgRgb == next.FgRgb &&
+            spans[^1].BgRgb == next.BgRgb)
+        {
+            spans[^1] = spans[^1] with { Text = spans[^1].Text + next.Text };
+        }
+        else
+        {
+            spans.Add(next);
+        }
+    }
+
+    private static string FormatCell(string text, Ink cellInk, MarkdownDocumentContext? context,
+        bool allowMath, FormulaRenderOptions? mathOptions, out IReadOnlyList<IReadOnlyList<StyledSpan>> logicalLines)
     {
         var normalized = BrTagRegex().Replace(text, "\n");
         var parts = normalized.Split('\n');
+        var lines = new List<IReadOnlyList<StyledSpan>>(parts.Length);
+        var full = new StringBuilder();
+        var isDark = mathOptions?.IsDark ?? true;
+        var isTypstSyntax = string.Equals(mathOptions?.MathSyntax, "typst", StringComparison.OrdinalIgnoreCase);
+
         for (var i = 0; i < parts.Length; i++)
         {
             var clean = TerminalText.Clean(parts[i]).Replace('\n', ' ').Trim();
             var unescaped = clean.Replace("\\|", "|", StringComparison.Ordinal);
-            parts[i] = MarkdownInline.Format(unescaped, Ink.Plain, context).Text;
+            var lineSpans = FormatCellLineSpans(unescaped, cellInk, context, allowMath, isDark, isTypstSyntax);
+            lines.Add(lineSpans);
+            if (i > 0) full.Append('\n');
+            foreach (var s in lineSpans) full.Append(s.Text);
         }
-        return string.Join('\n', parts);
+        logicalLines = lines;
+        return full.ToString();
+    }
+
+    private static IReadOnlyList<StyledSpan> FormatCellLineSpans(string line, Ink cellInk,
+        MarkdownDocumentContext? context, bool allowMath, bool isDark, bool isTypstSyntax)
+    {
+        if (line.Length == 0) return [];
+        if (!allowMath || (!line.Contains('$') && !line.Contains(@"\(", StringComparison.Ordinal)) ||
+            !MarkdownInline.HasMathOutsideCode(line))
+        {
+            return MarkdownInline.FormatSpans(line, cellInk, context, stripHardBreaks: true);
+        }
+
+        var result = new List<StyledSpan>(8);
+        var literal = 0;
+        var code = 0;
+
+        void AppendProse(int from, int to)
+        {
+            if (to <= from) return;
+            foreach (var s in MarkdownInline.FormatSpans(line[from..to], cellInk, context, stripHardBreaks: true))
+                MergeSpan(result, s);
+        }
+
+        for (var i = 0; i < line.Length; i++)
+        {
+            if (line[i] == '`')
+            {
+                var size = 1;
+                while (i + size < line.Length && line[i + size] == '`') size++;
+                if (code == 0) code = size;
+                else if (size == code) code = 0;
+                i += size - 1;
+                continue;
+            }
+            if (code != 0 || line[i] is not ('$' or '\\') || IsEscaped(line, i)) continue;
+
+            var dollar = line[i] == '$';
+            if (dollar)
+            {
+                if ((i > 0 && line[i - 1] == '$') || i + 1 >= line.Length || line[i + 1] == '$') continue;
+                if (!isTypstSyntax && char.IsWhiteSpace(line[i + 1])) continue;
+                if (isTypstSyntax && char.IsAsciiDigit(line[i + 1]) && line.IndexOf('$', i + 1) <= i + 1) continue;
+            }
+            else if (i + 1 >= line.Length || line[i + 1] != '(')
+            {
+                continue;
+            }
+
+            var offset = i + (dollar ? 1 : 2);
+            var close = dollar ? "$" : @"\)";
+            var limit = Math.Min(line.Length - offset, FormulaRaster.MaxSourceLength + close.Length);
+            var pos = line.AsSpan(offset, limit).IndexOf(close.AsSpan(), StringComparison.Ordinal);
+            if (pos < 1) continue;
+            var end = offset + pos;
+            if (IsEscaped(line, end)) continue;
+            if (dollar)
+            {
+                if (!isTypstSyntax && char.IsWhiteSpace(line[end - 1])) continue;
+                if (end + 1 < line.Length && (char.IsDigit(line[end + 1]) || line[end + 1] == '$')) continue;
+            }
+
+            var expr = line[offset..end].Trim();
+            if (expr.Length == 0) continue;
+
+            AppendProse(literal, i);
+            if (dollar && isTypstSyntax)
+            {
+                var typst = UnicodeMath.FormatTypstFallback(expr);
+                var shown = string.IsNullOrEmpty(typst) ? line[i..(end + close.Length)] : typst;
+                MergeSpan(result, new(shown, cellInk));
+            }
+            else
+            {
+                var expanded = LatexPreprocessor.ExpandMacros(expr);
+                var uniSpans = UnicodeMath.FormatSpans(expanded, cellInk, isDark);
+                if (uniSpans.Count > 0 && !HasUnconvertedCommand(uniSpans))
+                {
+                    foreach (var s in uniSpans) MergeSpan(result, s);
+                }
+                else
+                {
+                    // Protect unrendered $...$ / \(...\) from MarkdownInline superscripts (^...^).
+                    MergeSpan(result, new(line[i..(end + close.Length)], cellInk));
+                }
+            }
+            literal = end + close.Length;
+            i = literal - 1;
+        }
+
+        AppendProse(literal, line.Length);
+        return result;
+    }
+
+    private static bool HasUnconvertedCommand(IReadOnlyList<StyledSpan> spans)
+    {
+        foreach (var s in spans)
+        {
+            var t = s.Text;
+            for (var i = 0; i < t.Length - 1; i++)
+            {
+                if (t[i] == '\\' && char.IsAsciiLetter(t[i + 1])) return true;
+            }
+        }
+        return false;
+    }
+
+    private static void MergeSpan(List<StyledSpan> list, StyledSpan next)
+    {
+        if (next.Text.Length == 0) return;
+        if (list.Count > 0 &&
+            list[^1].Ink == next.Ink &&
+            list[^1].Link == next.Link &&
+            list[^1].FgRgb == next.FgRgb &&
+            list[^1].BgRgb == next.BgRgb)
+        {
+            list[^1] = list[^1] with { Text = list[^1].Text + next.Text };
+        }
+        else
+        {
+            list.Add(next);
+        }
     }
 
     private static bool TryAlignment(List<string> cells, out Alignment[] alignment)

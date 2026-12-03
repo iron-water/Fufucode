@@ -13,10 +13,14 @@ internal static class DiagramRenderTests
         TestMermaidGantt();
         TestMermaidMindmap();
         TestMermaidTimeline();
+        TestMermaidBugFixesEv60AndEv80();
+        TestMermaidNewFiveTypes();
         TestMermaidErrors();
         TestSkiaRasterThemesAndCjk();
         TestMindmapDiagram();
         TestPlotDiagram();
+        TestVegaLiteDiagram();
+        TestDotDiagram();
         TestWavedromDiagram();
         TestRelationGraph();
         TestDecisionTree();
@@ -137,14 +141,342 @@ internal static class DiagramRenderTests
         CheckTerminalSafe(lines, 80, "mermaid timeline");
     }
 
+    private static void TestMermaidBugFixesEv60AndEv80()
+    {
+        // 1a. Sequence diagram ghost participant fix (ev60 & ev80)
+        const string seq60 = """
+            sequenceDiagram
+                participant U as 用户
+                participant K as FUMO 内核
+                participant T as 工具执行器
+                U->>K: 测试渲染
+                K->>T: read_file / run_command
+                T-->>K: 结果文本
+                K-->>U: Markdown + 图表
+                Note over K,U: 全流程单代内完成
+            """;
+        Check(MermaidDiagram.TryRender(seq60, 88, out var sq60, out var rSeq60), "ev60 sequence renders: " + rSeq60);
+        var sq60Join = string.Join('\n', sq60);
+        Check(!sq60Join.Contains("K-", StringComparison.Ordinal) &&
+              !sq60Join.Contains("T-", StringComparison.Ordinal) &&
+              !sq60Join.Contains("C-", StringComparison.Ordinal),
+            "ev60 sequence has zero ghost K-/T-/C- participants");
+        Check(sq60Join.Contains("用户", StringComparison.Ordinal) &&
+              sq60Join.Contains("FUMO 内核", StringComparison.Ordinal) &&
+              sq60Join.Contains("工具执行器", StringComparison.Ordinal) &&
+              sq60Join.Contains("全流程单代内完成", StringComparison.Ordinal),
+            "ev60 sequence keeps aliases and note intact");
+        CheckTerminalSafe(sq60, 88, "ev60 sequence");
+
+        const string seq80 = """
+            sequenceDiagram
+                autonumber
+                participant U as 用户
+                participant C as 客户端渲染器
+                participant K as FUMO 内核
+                U->>C: 提交消息
+                C->>K: 发起推理
+                K->>K: 选择工具
+                K-->>C: 流式 token
+                C-->>U: 实时排版
+                Note over C,K: 渲染层能力独立于工具层
+                alt 围栏类型已知
+                    C->>C: 直接渲染
+                else 未知类型
+                    C->>C: 回退代码块
+                end
+            """;
+        Check(MermaidDiagram.TryRender(seq80, 96, out var sq80, out var rSeq80), "ev80 sequence renders: " + rSeq80);
+        var sq80Join = string.Join('\n', sq80);
+        Check(!sq80Join.Contains("K-", StringComparison.Ordinal) &&
+              !sq80Join.Contains("C-", StringComparison.Ordinal),
+            "ev80 sequence has zero ghost K-/C- columns");
+        Check(sq80Join.Contains("1. 提交消息", StringComparison.Ordinal) &&
+              sq80Join.Contains("4. 流式 token", StringComparison.Ordinal) &&
+              sq80Join.Contains("[alt]", StringComparison.Ordinal) &&
+              sq80Join.Contains("未知类型", StringComparison.Ordinal),
+            "ev80 sequence supports autonumber, self-calls, and alt/else frames");
+        CheckTerminalSafe(sq80, 96, "ev80 sequence");
+
+        // 1b. Flowchart skip-layer / back-edge collision fix (ev60) & subgraph frames (ev80)
+        const string flow60 = """
+            flowchart TD
+                A[用户请求] --> B{需要工具?}
+                B -->|是| C[调用 run_command]
+                B -->|否| D[直接回复]
+                C --> E{退出码 = 0?}
+                E -->|是| F[读取输出并总结]
+                E -->|否| G[分析 STDERR 并修正]
+                G --> C
+                F --> D
+            """;
+        Check(MermaidDiagram.TryRender(flow60, 88, out var fl60, out var rFl60), "ev60 flowchart renders: " + rFl60);
+        var fl60Join = string.Join('\n', fl60);
+        Check(fl60Join.Contains("调用 run_command", StringComparison.Ordinal) &&
+              fl60Join.Contains("退出码 = 0?", StringComparison.Ordinal) &&
+              fl60Join.Contains("读取输出并总结", StringComparison.Ordinal) &&
+              fl60Join.Contains("分析 STDERR 并修正", StringComparison.Ordinal) &&
+              fl60Join.Contains("直接回复", StringComparison.Ordinal),
+            "ev60 flowchart renders every box label intact without edge slicing");
+        CheckTerminalSafe(fl60, 88, "ev60 flowchart");
+
+        const string flow80 = """
+            flowchart LR
+                subgraph Client[客户端]
+                    A[用户输入] --> B{是否渲染?}
+                end
+                subgraph Kernel[FUMO 内核]
+                    B -->|是| C[解析围栏]
+                    C --> D[分发渲染器]
+                    D --> E{支持?}
+                    E -->|是| F([输出图形])
+                    E -->|否| G([降级为文本])
+                end
+                F --> H[(会话历史)]
+                G --> H
+                style A fill:#4f46e5,color:#fff
+                style F fill:#16a34a,color:#fff
+                classDef warn fill:#f59e0b,color:#000
+                class G warn
+            """;
+        Check(MermaidDiagram.TryRender(flow80, 88, out var fl80, out var rFl80), "ev80 flowchart renders: " + rFl80);
+        var fl80Join = string.Join('\n', fl80);
+        Check(fl80Join.Contains("客户端", StringComparison.Ordinal) &&
+              fl80Join.Contains("FUMO 内核", StringComparison.Ordinal) &&
+              fl80Join.Contains("会话历史", StringComparison.Ordinal) &&
+              fl80Join.Contains("降级为文本", StringComparison.Ordinal) &&
+              fl80Join.Contains('╭'),
+            "ev80 flowchart renders subgraph titles/frames and all nodes");
+        Check(!fl80Join.Contains("classDef", StringComparison.Ordinal) &&
+              !fl80Join.Contains("#4f46e5", StringComparison.Ordinal),
+            "ev80 flowchart strips style/classDef directives cleanly");
+        CheckTerminalSafe(fl80, 88, "ev80 flowchart");
+
+        // Also test wide horizontal LR subgraph rendering
+        Check(MermaidDiagram.TryRender(flow80, 160, out var fl80Wide, out _), "ev80 flowchart wide LR renders");
+        Check(string.Join('\n', fl80Wide).Contains("客户端", StringComparison.Ordinal), "ev80 wide LR includes subgraph label");
+        CheckTerminalSafe(fl80Wide, 160, "ev80 flowchart wide LR");
+
+        // State diagram back-edge & self-loop collision fix (ev80)
+        const string state80 = """
+            stateDiagram-v2
+                [*] --> Idle
+                Idle --> Planning: 收到请求
+                Planning --> Executing: 计划就绪
+                Executing --> Executing: 工具返回
+                Executing --> Done: 全部完成
+                Executing --> Failed: 连续失败
+                Failed --> Planning: 修订计划
+                Done --> [*]
+            """;
+        Check(MermaidDiagram.TryRender(state80, 88, out var st80, out var rSt80), "ev80 stateDiagram renders: " + rSt80);
+        var st80Join = string.Join('\n', st80);
+        Check(st80Join.Contains("Idle", StringComparison.Ordinal) &&
+              st80Join.Contains("Planning", StringComparison.Ordinal) &&
+              st80Join.Contains("Executing", StringComparison.Ordinal) &&
+              st80Join.Contains("Failed", StringComparison.Ordinal) &&
+              st80Join.Contains("Done", StringComparison.Ordinal) &&
+              st80Join.Contains("修订计划", StringComparison.Ordinal) &&
+              st80Join.Contains("工具返回", StringComparison.Ordinal),
+            "ev80 stateDiagram preserves all state box labels and back-edge/self-loop labels intact");
+        CheckTerminalSafe(st80, 88, "ev80 stateDiagram");
+
+        // 1c. Class & ER diagrams with expressive Unicode arrows
+        const string class80 = """
+            classDiagram
+                class Tool {
+                    <<interface>>
+                    +String Name
+                    +Object Arguments
+                    +invoke() Result
+                }
+                class CommandTool {
+                    +String Shell
+                    +Int TimeoutSeconds
+                    +invoke() Result
+                }
+                class FileTool {
+                    +String Path
+                    +invoke() Result
+                }
+                Tool <|.. CommandTool
+                Tool <|.. FileTool
+                CommandTool --> Result : produces
+            """;
+        Check(MermaidDiagram.TryRender(class80, 88, out var cl80, out var rCl80), "ev80 classDiagram renders: " + rCl80);
+        var cl80Join = string.Join('\n', cl80);
+        Check(cl80Join.Contains("<<interface>>", StringComparison.Ordinal) &&
+              cl80Join.Contains("◁┄┄", StringComparison.Ordinal) &&
+              cl80Join.Contains("──▶", StringComparison.Ordinal) &&
+              cl80Join.Contains("produces", StringComparison.Ordinal),
+            "ev80 classDiagram renders stereotype and Unicode UML arrows");
+        CheckTerminalSafe(cl80, 88, "ev80 classDiagram");
+
+        const string er80 = """
+            erDiagram
+                SESSION ||--o{ GENERATION : contains
+                GENERATION ||--o{ TOOL_CALL : records
+                GENERATION ||--o{ MESSAGE : appends
+                ORDER }o..|| CUSTOMER : belongs_to
+                SESSION {
+                    string id PK
+                    datetime created_at
+                }
+                GENERATION {
+                    int number PK
+                    string approval
+                }
+                TOOL_CALL {
+                    string name
+                    int exit_code
+                }
+            """;
+        Check(MermaidDiagram.TryRender(er80, 88, out var er80Out, out var rEr80), "ev80 erDiagram renders: " + rEr80);
+        var er80Join = string.Join('\n', er80Out);
+        Check(er80Join.Contains("╟──o{", StringComparison.Ordinal) &&
+              er80Join.Contains("}o┄┄╢", StringComparison.Ordinal) &&
+              er80Join.Contains("contains", StringComparison.Ordinal),
+            "ev80 erDiagram renders Unicode crow-foot cardinality arrows");
+        CheckTerminalSafe(er80Out, 88, "ev80 erDiagram");
+    }
+
+    private static void TestMermaidNewFiveTypes()
+    {
+        // 1. gitGraph (ev80)
+        const string git80 = """
+            gitGraph
+                commit id: "init"
+                branch feature/render
+                checkout feature/render
+                commit id: "md-ext"
+                commit id: "mermaid"
+                checkout main
+                merge feature/render tag: "v1.1"
+                commit id: "release"
+            """;
+        Check(MermaidDiagram.TryRender(git80, 80, out var gg, out var rGg), "gitGraph renders: " + rGg);
+        var ggJoin = string.Join('\n', gg);
+        Check(ggJoin.Contains("init", StringComparison.Ordinal) &&
+              ggJoin.Contains("feature/render", StringComparison.Ordinal) &&
+              ggJoin.Contains("v1.1", StringComparison.Ordinal) &&
+              ggJoin.Contains("release", StringComparison.Ordinal) &&
+              ggJoin.Contains('●') && ggJoin.Contains('◎'),
+            "gitGraph renders commit rail, branches, merges, and tags");
+        CheckTerminalSafe(gg, 80, "gitGraph");
+
+        // 2. journey (ev80)
+        const string journey80 = """
+            journey
+                title 用户验证渲染的体验
+                section 提交
+                  写消息: 5: 用户
+                  等待: 4: 用户
+                section 观察
+                  看图表: 5: 用户
+                  看公式: 4: 用户
+                  看图片: 5: 用户
+            """;
+        Check(MermaidDiagram.TryRender(journey80, 80, out var jn, out var rJn), "journey renders: " + rJn);
+        var jnJoin = string.Join('\n', jn);
+        Check(jnJoin.Contains("用户验证渲染的体验", StringComparison.Ordinal) &&
+              jnJoin.Contains("★★★★★", StringComparison.Ordinal) &&
+              jnJoin.Contains("★★★★☆", StringComparison.Ordinal) &&
+              jnJoin.Contains("[用户]", StringComparison.Ordinal) &&
+              jnJoin.Contains("均值 4.5 / 5", StringComparison.Ordinal) &&
+              jnJoin.Contains("4.6 / 5", StringComparison.Ordinal),
+            "journey renders sectioned star scores, actors, and section summary");
+        CheckTerminalSafe(jn, 80, "journey");
+
+        // 3. quadrantChart (ev80)
+        const string quad80 = """
+            quadrantChart
+                title 渲染优先级
+                x-axis 实现成本低 --> 实现成本高
+                y-axis 视觉收益低 --> 视觉收益高
+                quadrant-1 优先投入
+                quadrant-2 立即支持
+                quadrant-3 可忽略
+                quadrant-4 谨慎评估
+                Mermaid: [0.3, 0.9]
+                LaTeX: [0.45, 0.85]
+                图片: [0.15, 0.8]
+                音频视频: [0.85, 0.55]
+                3D 模型: [0.9, 0.3]
+            """;
+        Check(MermaidDiagram.TryRender(quad80, 80, out var qc, out var rQc), "quadrantChart renders: " + rQc);
+        var qcJoin = string.Join('\n', qc);
+        Check(qcJoin.Contains("渲染优先级", StringComparison.Ordinal) &&
+              qcJoin.Contains("优先投入", StringComparison.Ordinal) &&
+              qcJoin.Contains("立即支持", StringComparison.Ordinal) &&
+              qcJoin.Contains("可忽略", StringComparison.Ordinal) &&
+              qcJoin.Contains("谨慎评估", StringComparison.Ordinal) &&
+              qcJoin.Contains("Mermaid", StringComparison.Ordinal) &&
+              qcJoin.Contains("LaTeX", StringComparison.Ordinal) &&
+              qcJoin.Contains("3D 模型", StringComparison.Ordinal) &&
+              qcJoin.Contains('●'),
+            "quadrantChart renders 2x2 grid, quadrant titles, axes, and collision-safe points");
+        CheckTerminalSafe(qc, 80, "quadrantChart");
+
+        // 4. sankey-beta (ev80)
+        const string sankey80 = """
+            sankey-beta
+
+            请求,Markdown渲染,60
+            请求,Mermaid渲染,25
+            请求,LaTeX渲染,10
+            请求,降级文本,5
+            """;
+        Check(MermaidDiagram.TryRender(sankey80, 80, out var sk, out var rSk), "sankey-beta renders: " + rSk);
+        var skJoin = string.Join('\n', sk);
+        Check(skJoin.Contains("Markdown渲染", StringComparison.Ordinal) &&
+              skJoin.Contains("60.0%", StringComparison.Ordinal) &&
+              skJoin.Contains("25.0%", StringComparison.Ordinal) &&
+              skJoin.Contains('█') && skJoin.Contains('▓'),
+            "sankey-beta renders weighted flow bars and share percentages");
+        CheckTerminalSafe(sk, 80, "sankey-beta");
+
+        // 5. block-beta (ev80 + column spans + space)
+        const string block80 = """
+            block-beta
+                columns 3
+                a["用户消息"] b["渲染器"] c["会话历史"]
+                a --> b
+                b --> c
+            """;
+        Check(MermaidDiagram.TryRender(block80, 80, out var bk, out var rBk), "block-beta renders: " + rBk);
+        var bkJoin = string.Join('\n', bk);
+        Check(bkJoin.Contains("用户消息", StringComparison.Ordinal) &&
+              bkJoin.Contains("渲染器", StringComparison.Ordinal) &&
+              bkJoin.Contains("会话历史", StringComparison.Ordinal) &&
+              bkJoin.Contains('▶'),
+            "block-beta renders multi-column blocks and connecting arrows");
+        CheckTerminalSafe(bk, 80, "block-beta");
+
+        const string blockSpan = """
+            block-beta
+                columns 3
+                hdr["Header"]:2 space
+                x["Left"] y["Mid"] z["Right"]
+                x --> y
+            """;
+        Check(MermaidDiagram.TryRender(blockSpan, 76, out var bks, out _), "block-beta with spans and space renders");
+        Check(string.Join('\n', bks).Contains("Header", StringComparison.Ordinal), "block-beta span keeps header");
+        CheckTerminalSafe(bks, 76, "block-beta span");
+    }
+
     private static void TestMermaidErrors()
     {
         Check(!MermaidDiagram.TryRender("", 80, out _, out var r1) && r1.Length > 0, "empty mermaid fails cleanly");
         Check(!MermaidDiagram.TryRender("flowchart TD\nA-->B", 8, out _, out var r2) && r2.Length > 0, "narrow width fails cleanly");
-        Check(!MermaidDiagram.TryRender("quadrantChart\n title Q", 80, out _, out var r3) && r3.Contains("不支持", StringComparison.Ordinal),
+        Check(!MermaidDiagram.TryRender("C4Context\n title Sys", 80, out _, out var r3) && r3.Contains("不支持", StringComparison.Ordinal),
             "unsupported mermaid type reports honest reason");
+        Check(!MermaidDiagram.TryRender("quadrantChart\n title Q", 80, out _, out var rQ) && rQ.Length > 0, "empty quadrantChart fails cleanly");
         Check(!MermaidDiagram.TryRender("gantt\n title EmptyOnly", 80, out _, out var r4) && r4.Length > 0, "empty gantt fails cleanly");
         Check(!MermaidDiagram.TryRender("timeline\n title EmptyOnly", 80, out _, out var r5) && r5.Length > 0, "empty timeline fails cleanly");
+        Check(!MermaidDiagram.TryRender("gitGraph\n title Empty", 80, out _, out var r6) && r6.Length > 0, "empty gitGraph fails cleanly");
+        Check(!MermaidDiagram.TryRender("journey\n title Empty", 80, out _, out var r7) && r7.Length > 0, "empty journey fails cleanly");
+        Check(!MermaidDiagram.TryRender("sankey-beta\n", 80, out _, out var r8) && r8.Length > 0, "empty sankey fails cleanly");
+        Check(!MermaidDiagram.TryRender("block-beta\n columns 3", 80, out _, out var r9) && r9.Length > 0, "empty block-beta fails cleanly");
     }
 
     // ───────────────────────── Skia Shared Raster ─────────────────────────
@@ -282,6 +614,112 @@ internal static class DiagramRenderTests
         Check(!FuiRichDiagramDispatcher.TryRender("plot", "{ invalid json", 80, DarkCell, true, out var rBad, out var tBad, out var eBad) &&
               rBad is null && tBad is null && !string.IsNullOrWhiteSpace(eBad),
             "invalid plot JSON fails cleanly with error");
+    }
+
+    // ───────────────────────── D3b: Vega-Lite JSON ─────────────────────────
+
+    private static void TestVegaLiteDiagram()
+    {
+        const string vlEv80 = """
+            { "data": { "values": [{"a":"A","b":28},{"a":"B","b":55}] },
+              "mark": "bar",
+              "encoding": { "x": {"field":"a","type":"nominal"}, "y": {"field":"b","type":"quantitative"} } }
+            """;
+        AssertDispatcherSixelAndHalfBlock("vega-lite", vlEv80, "PLOT");
+        AssertDispatcherSixelAndHalfBlock("vegalite", vlEv80, "PLOT");
+        AssertDispatcherSixelAndHalfBlock("plot", vlEv80, "PLOT");
+
+        Check(FuiRichDiagramDispatcher.TryRenderTextOnly("vega-lite", vlEv80, 64, out var vlText, out _) &&
+              vlText is not null &&
+              string.Join('\n', vlText).Contains("28", StringComparison.Ordinal) &&
+              string.Join('\n', vlText).Contains("55", StringComparison.Ordinal) &&
+              string.Join('\n', vlText).Contains('█'),
+            "vega-lite text fallback renders categories and bars");
+
+        const string vlMultiSeries = """
+            {
+              "$schema": "https://vega.github.io/schema/vega-lite/v5.json",
+              "title": "Render Latency",
+              "data": {
+                "values": [
+                  { "step": "Parse", "ms": 4.2, "engine": "Skia" },
+                  { "step": "Layout", "ms": 7.8, "engine": "Skia" },
+                  { "step": "Parse", "ms": 3.1, "engine": "Text" },
+                  { "step": "Layout", "ms": 2.4, "engine": "Text" }
+                ]
+              },
+              "mark": { "type": "line" },
+              "encoding": {
+                "x": { "field": "step", "type": "ordinal", "title": "Stage" },
+                "y": { "field": "ms", "type": "quantitative", "title": "Milliseconds" },
+                "color": { "field": "engine", "type": "nominal" }
+              }
+            }
+            """;
+        AssertDispatcherSixelAndHalfBlock("vega-lite", vlMultiSeries, "PLOT");
+
+        const string vlPie = """
+            {
+              "title": "Format Share",
+              "data": { "values": [ {"fmt": "PNG", "cnt": 45}, {"fmt": "SVG", "cnt": 35}, {"fmt": "WAV", "cnt": 20} ] },
+              "mark": "arc",
+              "encoding": {
+                "theta": { "field": "cnt", "type": "quantitative" },
+                "color": { "field": "fmt", "type": "nominal" }
+              }
+            }
+            """;
+        AssertDispatcherSixelAndHalfBlock("vega-lite", vlPie, "PLOT");
+    }
+
+    // ───────────────────────── D3c: Graphviz DOT ─────────────────────────
+
+    private static void TestDotDiagram()
+    {
+        const string dotEv80 = """
+            digraph G {
+                rankdir=LR;
+                node [shape=box, style=rounded];
+                Request -> Renderer -> Output;
+                Renderer -> Fallback [style=dashed, label="未知语法"];
+            }
+            """;
+        AssertDispatcherSixelAndHalfBlock("dot", dotEv80, "DOT");
+        AssertDispatcherSixelAndHalfBlock("graphviz", dotEv80, "DOT");
+
+        Check(DotDiagram.TryRenderText(dotEv80, 80, out var dotText, out var dotErr), "dot text fallback renders: " + dotErr);
+        var dotJoin = string.Join('\n', dotText);
+        Check(dotJoin.Contains("Request", StringComparison.Ordinal) &&
+              dotJoin.Contains("Renderer", StringComparison.Ordinal) &&
+              dotJoin.Contains("Output", StringComparison.Ordinal) &&
+              dotJoin.Contains("Fallback", StringComparison.Ordinal) &&
+              dotJoin.Contains("未知语法", StringComparison.Ordinal) &&
+              dotJoin.Contains('┄') && dotJoin.Contains('▶'),
+            "dot text fallback renders nodes, dashed edge, and CJK label");
+        CheckTerminalSafe(dotText, 80, "dot text fallback");
+
+        const string dotComplex = """
+            digraph Pipeline {
+                rankdir=TB;
+                label="渲染管线";
+                subgraph cluster_front {
+                    label="Frontend";
+                    A [shape=diamond, label="Valid?"];
+                    B [shape=box, style="rounded,filled", fillcolor="#4f46e5", label="Render"];
+                }
+                C [shape=record, label="{Cache|Hit}"];
+                D [shape=doublecircle, label="Done"];
+                A -> B [label="yes"];
+                A -> C [style=dotted, label="miss"];
+                B -> D;
+                C -> A [label="retry"];
+            }
+            """;
+        AssertDispatcherSixelAndHalfBlock("dot", dotComplex, "DOT");
+        var darkPng = DotDiagram.TryRenderPng(dotComplex, isDark: true, out _);
+        var lightPng = DotDiagram.TryRenderPng(dotComplex, isDark: false, out _);
+        Check(darkPng is { Length: > 200 } && lightPng is { Length: > 200 } && !darkPng.SequenceEqual(lightPng),
+            "dot PNG renders distinct dark and light rasters");
     }
 
     // ───────────────────────── D4: WavedromDiagram ─────────────────────────
@@ -496,9 +934,22 @@ internal static class DiagramRenderTests
 
     private static void TestDispatcherLanguagesAndErrors()
     {
-        string[] supported = ["mindmap", "markmap", "plot", "chart", "wavedrom", "relation", "network", "decision", "decision-tree", "venn", "upset"];
+        string[] supported =
+        [
+            "mindmap", "markmap", "plot", "chart", "vega-lite", "vegalite",
+            "dot", "graphviz", "wavedrom", "relation", "network",
+            "decision", "decision-tree", "venn", "upset"
+        ];
         foreach (var lang in supported)
             Check(FuiRichDiagramDispatcher.IsSupportedLanguage(lang), $"dispatcher supports '{lang}'");
+
+        Check(FuiRichDiagramDispatcher.TryRenderTextOnly("dot", "digraph G { A -> B; }", 60, out var dotTxt, out _) &&
+              dotTxt is { Length: > 0 },
+            "TryRenderTextOnly supports dot");
+        Check(FuiRichDiagramDispatcher.TryRenderTextOnly("vega-lite",
+                """{"data":{"values":[{"a":"X","b":10}]},"mark":"bar","encoding":{"x":{"field":"a"},"y":{"field":"b"}}}""",
+                60, out var vlTxt, out _) && vlTxt is { Length: > 0 },
+            "TryRenderTextOnly supports vega-lite");
 
         Check(!FuiRichDiagramDispatcher.IsSupportedLanguage("csharp"), "dispatcher ignores regular code languages");
         Check(!FuiRichDiagramDispatcher.IsSupportedLanguage("unknown-viz"), "dispatcher rejects unknown language");
