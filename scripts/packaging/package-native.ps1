@@ -325,6 +325,8 @@ Layout:
 
 Data is written to ~/.local/share/Fufucode (or `$XDG_DATA_HOME/Fufucode); set FUFUCODE_DATA_ROOT to use
 another folder. The desktop app needs an X11 or Wayland (XWayland) session.
+Upgrading from 1.x? Back up the data directory first. FUMO 2.x starts a new event log;
+it does not migrate old FUMO .json session snapshots. Install Git for workspace checkpoints.
 Windows-only features are reported as unavailable: LayerFS, Win32 screen capture and input,
 and the embedded WebView2 browser.
 "@
@@ -353,17 +355,16 @@ FUMO runs in-process. No Node.js, Python or external agent is needed for the def
 Install Git for workspace checkpoints. Configure a model endpoint before your first prompt.
 Commands run with your account's permissions by default. The local event log can contain secrets.
 
-Pi, OMP, DSH and Codex are optional backend plugins: install them from the marketplace,
-which provisions each plugin's own runtime (Node, Pi bundle, OMP/Codex binary). FUMO
-remains the default kernel. Never copy runtime/node or runtime/pi into this layout by hand.
+Pi, OMP, Claude Code, Codex and DSH are optional backends. Their adapters are separate
+plugins; each needs its own runtime or executable and credentials. FUMO is the default.
 
-Data is written to %LocalAppData%\Fufucode (agent, sessions, desktop.db, logs, exports;
-the legacy pi-agent directory is still read for backward compatibility).
+Data is written to %LocalAppData%\Fufucode unless FUFUCODE_DATA_ROOT is set. Upgrading
+from 1.x? Back up this directory first. FUMO 2.x does not migrate old .json session
+snapshots. Keep the old version and a copy of the data if you need to read them.
 
-Unverified: code signing and automatic plugin upgrade.
+The installer is unsigned. Compare your download with SHA256SUMS.txt on the release page.
 The embedded browser requires Microsoft Edge WebView2 Runtime on the target machine.
 If unavailable, the app reports the missing runtime and offers an external-browser fallback.
-Installer validation evidence is maintained separately in docs/records/.
 "@
 }
 

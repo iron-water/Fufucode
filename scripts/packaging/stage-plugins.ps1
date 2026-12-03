@@ -255,10 +255,15 @@ if ($standardEntries.Count -gt 0) {
                 $distTarget = Join-Path $DistRoot $entry.Id
                 Copy-LeanPluginPayload -Entry $entry -OutputByDll $outputByDll -BuildOutputDir $buildDir -DestinationDir $distTarget -StripAllPdbs:$StripAllPdbs
                 if ($CreateZips) {
-                    $pluginZip = Join-Path $DistRoot "$($entry.Id)-1.0.0.zip"
+                    # 插件独立版本取自实际随包的清单，不跟随宿主版本。
+                    $manifest = Get-Content -Raw -Encoding utf8 -LiteralPath (Join-Path $distTarget 'manifest.json') | ConvertFrom-Json
+                    $version = $manifest.version -as [semver]
+                    if ($manifest.id -cne $entry.Id -or !$version) { throw "插件 $($entry.Id) 的清单标识或版本无效。" }
+                    $zipName = "$($entry.Id)-$version.zip"
+                    $pluginZip = Join-Path $DistRoot $zipName
                     Compress-Archive -Path (Join-Path $distTarget '*') -DestinationPath $pluginZip -Force
                     $zipLen = (Get-Item -LiteralPath $pluginZip).Length
-                    Write-Host ("  -> Slimmed package $($entry.Id)-1.0.0.zip: {0:N0} bytes ({1:N2} KB)" -f $zipLen, ($zipLen / 1KB))
+                    Write-Host ("  -> Slimmed package ${zipName}: {0:N0} bytes ({1:N2} KB)" -f $zipLen, ($zipLen / 1KB))
                 }
             }
         }
