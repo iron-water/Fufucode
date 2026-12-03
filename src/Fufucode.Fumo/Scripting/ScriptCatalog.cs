@@ -69,7 +69,7 @@ public sealed partial class ScriptCatalog(string project, string data, ModelAuth
         return tool;
     }
     private ModelGrant Grant(ScriptTool tool) => tool.Language switch
-    { "js" or "lua" or "json" => ModelGrant.SessionScripts, _ => throw new NotSupportedException("未知脚本语言：" + tool.Language) };
+    { "js" or "lua" or "json" => ModelGrant.SessionScripts, "csharp" => ModelGrant.SessionCSharp, _ => throw new NotSupportedException("未知脚本语言：" + tool.Language) };
     private async ValueTask Register(string scope, ScriptTool tool, string hash, CancellationToken ct)
     {
         BindServices();
@@ -80,12 +80,16 @@ public sealed partial class ScriptCatalog(string project, string data, ModelAuth
         var lease = await _services.RegisterAsync(new($"{scope}:{tool.Name}:{Guid.NewGuid():N}", [new(typeof(Capability), ServiceCardinality.Collection)], required.Select(Contract).ToArray(), optional.Select(Contract).ToArray(), (life, activationToken) =>
         {
             var bindings = new Bindings(tool, life.Get<IScriptSnapshot>(), life.Get<IScriptNotifications>());
+            var faulty = new System.Collections.Concurrent.ConcurrentDictionary<long, int>();
             async Task<string> Run(string json, CancellationToken token)
             {
                 using var lease = life.EnterCall();
                 authority.Demand(Grant(tool));
                 using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, life.Token);
-                return await _runtime.RunAsync(tool, json, bindings, linked.Token).ConfigureAwait(false);
+                var generation = log.CurrentGeneration;
+                if (faulty.GetValueOrDefault(generation) >= 3) throw new InvalidOperationException("本代工具已连续故障三次，需重新挂载或换代。");
+                try { var result = await _runtime.RunAsync(tool, json, bindings, linked.Token, generation).ConfigureAwait(false); faulty.TryRemove(generation, out _); return result; }
+                catch (Exception e) when (!linked.IsCancellationRequested) { faulty.AddOrUpdate(generation, 1, (_, n) => n + 1); log.Append(new("plugin-fault", Detail: tool.Name + ": " + e.Message)); throw; }
             }
             life.Provide(new Capability(CapabilityDescriptor.External(new(tool.Name, tool.Description, tool.Parameters.GetRawText())),
                 async (call, token) => new(call.Id, true, await Run(call.ArgumentsJson, token))));

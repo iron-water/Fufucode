@@ -21,20 +21,21 @@ public sealed partial class ScriptCatalog
     private async Task<string> Inspect(JsonElement args, CancellationToken ct)
     {
         await _change.WaitAsync(ct); try { return JsonSerializer.Serialize(new { generation = log.CurrentGeneration, approval = permissions().Level.ToString(),
-            grants = authority.Effective.ToString(), tools = Capabilities.Select(c => c.Descriptor.Definition), modules = _services.Status, errors = _errors }); }
+            grants = authority.Effective.ToString(), tools = Capabilities.Select(c => c.Descriptor.Definition), modules = _services.Status, errors = _errors,
+            loadedCSharpVersions = DynamicCSharp.LoadedVersions, restartSuggested = DynamicCSharp.LoadedVersions >= 64 }); }
         finally { _change.Release(); }
     }
     private static Task<string> Scaffold(JsonElement args, CancellationToken ct)
     {
         var language = args.GetProperty("language").GetString();
-        string code = language switch { "lua" => "return input", "js" => "return input;", "json" => "{\"constant\":true}", _ => throw new NotSupportedException(language) };
+        string code = language switch { "lua" => "return input", "js" or "csharp" => "return input;", "json" => "{\"constant\":true}", _ => throw new NotSupportedException(language) };
         return Task.FromResult(JsonSerializer.Serialize(new { tool = new { name = "echo_json", description = "返回输入", parameters = new { type = "object" }, language, source = code },
             typescript = ScriptTypes.Generate(lua: false), lua = ScriptTypes.Generate(lua: true) }));
     }
     private static ScriptTool From(JsonElement args) => Validate(args.GetProperty("tool").Deserialize<ScriptTool>(Json) ?? throw new InvalidDataException("缺少工具描述符"));
     private static string Sample(JsonElement args) => args.TryGetProperty("sample", out var s) ? s.GetRawText() : "{}";
     private async Task<string> Test(JsonElement args, CancellationToken ct)
-    { var tool = From(args); authority.Demand(Grant(tool)); return await _runtime.RunAsync(tool, Sample(args), new Bindings(tool, new Snapshot(log, permissions()), new Notifications(new())), ct); }
+    { var tool = From(args); authority.Demand(Grant(tool)); return await _runtime.RunAsync(tool, Sample(args), new Bindings(tool, new Snapshot(log, permissions()), new Notifications(new())), ct, log.CurrentGeneration); }
     private async Task<string> Mount(JsonElement args, CancellationToken ct)
     {
         var tool = From(args); var scope = Scope(args); await Test(args, ct);

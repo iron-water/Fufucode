@@ -16,15 +16,19 @@ public interface IScriptServices { string? Read(string name); void Emit(string t
 public sealed class ScriptRuntime(ScriptLimits? limits = null)
 {
     private readonly ScriptLimits _limits = limits ?? new();
-    public async Task<string> RunAsync(ScriptTool tool, string json, IScriptServices services, CancellationToken ct)
+    private readonly DynamicCSharp _csharp = new();
+    public async Task<string> RunAsync(ScriptTool tool, string json, IScriptServices services, CancellationToken ct, long generation = 1)
     {
         if (tool.Source.Length > 32_768 || json.Length > 262_144) throw new InvalidDataException("脚本或输入过大。");
+        // 冷编译与工具执行分别计时，不能让 Roslyn 第一次初始化消耗脚本自己的运行预算。
+        if (tool.Language == "csharp") _csharp.Compile(tool, generation);
         using var time = CancellationTokenSource.CreateLinkedTokenSource(ct); time.CancelAfter(_limits.Milliseconds);
         var result = await Task.Run(async () => tool.Language switch
         {
             "js" => JavaScript(tool, json, services, time.Token),
             "lua" => await LuaScript(tool, json, services, time.Token).ConfigureAwait(false),
             "json" => Declarative(tool, json),
+            "csharp" => _csharp.Run(tool, generation, json, services, _limits, time.Token),
             _ => throw new NotSupportedException("不支持的脚本语言：" + tool.Language)
         }, time.Token).ConfigureAwait(false);
         if (result.Length > 262_144) throw new InvalidDataException("脚本返回值过大。");
