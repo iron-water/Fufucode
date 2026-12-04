@@ -41,7 +41,7 @@ public sealed class DynamicCSharp
     private static CompiledTool Build(ScriptTool tool, long generation)
     {
         var source = "using System; using System.Text.Json; using Fufucode.Core.Backend;\npublic sealed class Tool : ICSharpTool { public string Run(string input, IScriptServices services) {\n" + tool.Source + "\n} }";
-        var tree = CSharpSyntaxTree.ParseText(source, new CSharpParseOptions(LanguageVersion.CSharp14));
+        var tree = CSharpSyntaxTree.ParseText(source, new CSharpParseOptions(LanguageVersion.CSharp15));
         var root = tree.GetCompilationUnitRoot();
         if (root.ContainsDirectives || root.Usings.Count != 3 || root.Members.Count != 1 || root.Members[0] is not ClassDeclarationSyntax { Members.Count: 1 } cls ||
             cls.Members[0] is not MethodDeclarationSyntax { Identifier.ValueText: "Run", Body: { } body }) throw new InvalidDataException("只允许工具方法体，不能声明跨插件类型、字段或 using 别名。");

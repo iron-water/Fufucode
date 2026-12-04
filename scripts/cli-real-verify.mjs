@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { startStubModel } from './bridge-verify/lib/stub-model.mjs';
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
-const cli = resolve(process.argv[2] ?? join(root, 'src/Fufucode.Cli/bin/Debug/net10.0/Fufucode.Cli.exe'));
+const cli = resolve(process.argv[2] ?? join(root, 'src/Fufucode.Cli/bin/Debug/net11.0/Fufucode.Cli.exe'));
 const runRoot = join(root, 'tmp', `cli-real-${Date.now()}`);
 const project = join(runRoot, 'project');
 const data = join(runRoot, 'data');

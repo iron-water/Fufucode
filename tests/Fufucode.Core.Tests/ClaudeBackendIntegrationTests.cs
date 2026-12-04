@@ -32,7 +32,7 @@ internal static class ClaudeBackendIntegrationTests
         Directory.CreateDirectory(scratch);
         var layout = new AppDataLayout(Path.Combine(scratch, "data"));
 
-        var fakeClaude = Path.Combine(root, "tests/Fufucode.FakeClaude/bin/Debug/net10.0/Fufucode.FakeClaude.dll");
+        var fakeClaude = Path.Combine(AppContext.BaseDirectory, "Fufucode.FakeClaude.dll");
         Check(File.Exists(fakeClaude), "FakeClaude 夹具存在");
 
         // 1. 可用性与守卫测试

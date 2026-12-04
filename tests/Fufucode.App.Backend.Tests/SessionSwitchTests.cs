@@ -15,7 +15,7 @@ internal static class SessionSwitchTests
             .Set(EngineId.Omp, true, "omp-cli", "18.8.5")
             .Set(EngineId.Codex, false)
             .Set(EngineId.Dsh, false)
-            .Set(EngineId.NativeCSharp, true, "dotnet", "10.0.401");
+            .Set(EngineId.NativeCSharp, true, "dotnet", "11.0.100");
         var registry = BackendRegistry.CreateDefault(probe);
         var switcher = new SessionBackendSwitcher(registry, new BackendPreferenceStore(TempLayout()));
 

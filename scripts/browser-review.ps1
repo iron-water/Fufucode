@@ -22,7 +22,7 @@ if (-not $sdkVersion) { throw 'Read the actual WebView2 SDK version before runni
 $escapedVersion=[Security.SecurityElement]::Escape($sdkVersion)
 $project=@"
 <Project Sdk="Microsoft.NET.Sdk">
- <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><AssemblyName>Fufucode.App.Browser.Tests</AssemblyName><WebView2Version>$escapedVersion</WebView2Version></PropertyGroup>
+ <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net11.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><AssemblyName>Fufucode.App.Browser.Tests</AssemblyName><WebView2Version>$escapedVersion</WebView2Version></PropertyGroup>
  <ItemGroup><ProjectReference Include="$escapedProject" /><Compile Include="$escapedSource" Link="Program.cs" /></ItemGroup>
  <Target Name="StripUnusedWebView2ManagedRefs" BeforeTargets="ResolveAssemblyReferences"><ItemGroup>
  <Reference Remove="`$(NuGetPackageRoot)microsoft.web.webview2\`$(WebView2Version)\buildTransitive\..\\lib_manual\net5.0-windows10.0.17763.0\Microsoft.Web.WebView2.Wpf.dll" />
@@ -36,7 +36,7 @@ $projectPath=Join-Path $EvidenceDirectory 'Review.csproj'
 $buildExit=$LASTEXITCODE
 Get-Content -LiteralPath (Join-Path $EvidenceDirectory 'build.log') -Tail 8
 if ($buildExit -ne 0) { exit $buildExit }
-$binary=Join-Path $EvidenceDirectory 'bin/Debug/net10.0/Fufucode.App.Browser.Tests.dll'
+$binary=Join-Path $EvidenceDirectory 'bin/Debug/net11.0/Fufucode.App.Browser.Tests.dll'
 $failed=$false
 foreach ($testMode in @('Headless','Native')) {
  if ($Mode -ne 'All' -and $Mode -ne $testMode) { continue }

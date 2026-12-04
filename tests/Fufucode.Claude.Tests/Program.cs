@@ -1,6 +1,5 @@
 using Fufucode.Claude.Tests;
 
-var root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../"));
 var checks = new Checks();
 try
 {
@@ -25,7 +24,7 @@ try
     }
     ClaudeFrameTests.Run(checks);
     ClaudeEnvironmentTests.Run(checks);
-    await ClaudeSessionTests.RunAsync(checks, root);
+    await ClaudeSessionTests.RunAsync(checks);
     Console.WriteLine($"\n全部通过：{checks.Passed} 项断言");
     return 0;
 }

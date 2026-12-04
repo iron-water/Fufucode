@@ -1,7 +1,7 @@
 <#
 Publish the standalone terminal host (FUI) only. No GUI, CLI, installer or optional backend is built or updated.
 By default publishes a portable single-file executable; pass -SharedRuntime to publish a lean
-framework-dependent FUI that shares the CLI layer's .NET 10 runtime (<InstallRoot>\cli\dotnet).
+framework-dependent FUI that shares the CLI layer's .NET 11 runtime (<InstallRoot>\cli\dotnet).
 #>
 [CmdletBinding()]
 param(

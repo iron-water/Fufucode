@@ -16,7 +16,7 @@ export async function runSelfTest({ output = join(repo, 'tmp/pi-probe-self-test'
     try { await fn(); cases.push({ id, name, status: 'PASS' }); }
     catch (error) { cases.push({ id, name, status: 'FAIL', error: error.message }); }
   };
-  const dll = resolve(fakePi || join(repo, 'tests/Fufucode.FakePi/bin/Debug/net10.0/Fufucode.FakePi.dll'));
+  const dll = resolve(fakePi || join(repo, 'tests/Fufucode.FakePi/bin/Debug/net11.0/Fufucode.FakePi.dll'));
   await check('F0', 'actual FakePi transport startup', async () => {
     assert.ok(existsSync(dll), `Build FakePi first: ${dll}`);
     const session = join(output, 'fake-session.jsonl'); copyFileSync(join(here, 'fixtures/pi-0.87.1.jsonl'), session);

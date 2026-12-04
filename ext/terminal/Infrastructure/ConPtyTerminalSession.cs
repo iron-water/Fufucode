@@ -254,7 +254,7 @@ public sealed class TerminalMockSession : ITerminalSession
     public void Start(string workingDirectory, int columns, int rows)
     {
         IsRunning = true;
-        Output?.Invoke("\u001b[36m布局演示终端 · mock 输出\u001b[0m\r\n" + workingDirectory + "> dotnet build --no-restore\r\n  Fufucode.App -> bin/Debug/net10.0/Fufucode.App.dll\r\n\u001b[32m演示：构建成功，0 警告，0 错误\u001b[0m\r\n" + workingDirectory + "> ");
+        Output?.Invoke("\u001b[36m布局演示终端 · mock 输出\u001b[0m\r\n" + workingDirectory + "> dotnet build --no-restore\r\n  Fufucode.App -> bin/Debug/net11.0/Fufucode.App.dll\r\n\u001b[32m演示：构建成功，0 警告，0 错误\u001b[0m\r\n" + workingDirectory + "> ");
     }
     public void Write(string text) { if (IsRunning) Output?.Invoke(text + "\r\n\u001b[33m这是演示输入，未执行命令。\u001b[0m\r\n> "); }
     public void Resize(int columns, int rows) { }

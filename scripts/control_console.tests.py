@@ -15,7 +15,7 @@ from unittest.mock import patch
 from control_console import Client, ControlError, make_server
 
 REPO = Path(__file__).resolve().parents[1]
-CLI = REPO / 'src/Fufucode.Cli/bin/Debug/net10.0/Fufucode.Cli.dll'
+CLI = REPO / 'src/Fufucode.Cli/bin/Debug/net11.0/Fufucode.Cli.dll'
 
 
 class Checks(unittest.TestCase):

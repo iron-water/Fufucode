@@ -100,7 +100,7 @@ public static class RealSessionBootstrap
 
 
 
-    // 开发布局：从 bin/<配置>/net10.0 向上找到含 runtime/node/node.exe 的仓库根。
+    // 开发布局：从 bin/<配置>/net11.0 向上找到含 runtime/node/node.exe 的仓库根。
     // 打包布局（M7）由轨道 F 决定入口约定后再接入，不提前猜测。
     private static string? FindRuntimeRoot()
     {

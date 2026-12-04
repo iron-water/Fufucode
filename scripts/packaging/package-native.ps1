@@ -2,7 +2,7 @@
 PKG-1 原生安装包渠道（零 Node / 零 Pi 运行时的极简 Setup 构建）。
 
 范围与边界：
-  - 发布 App、CLI、FUI 与两款随包插件，共享一份 .NET 10 运行时；
+  - 发布 App、CLI、FUI 与两款随包插件，共享一份 .NET 11 运行时；
   - 不打包 runtime/node、runtime/pi、extensions/fufucode-bridge、notices 与 Pi 启动脚本；
   - 产物：out/FufucodeNative.zip + out/Fufucode-Native-Setup.exe + integrity-native.sha256.json；
   - 全量渠道（scripts/packaging/package.ps1 + Fufucode.iss 的 Fufucode.zip / Fufucode-<版本>-setup.exe）
@@ -19,7 +19,7 @@ param(
     # 分别产出独立安装包，不把其他平台的载荷塞进单一发布。
     [string]$RuntimeIdentifier = 'win-x64',
     [string]$ArtifactsPath,
-    # 框架依赖瘦身版：不携带 .NET 运行时，要求目标机已安装 .NET 10 Runtime。
+    # 框架依赖瘦身版：不携带 .NET 运行时，要求目标机已安装 .NET 11 Runtime。
     # 用户已有运行时（开发者/已装 .NET）时优先发这个版本；否则用默认自包含版。
     [switch]$FrameworkDependent
 )
@@ -49,7 +49,7 @@ if (-not [IO.Path]::GetFullPath($packageRoot).StartsWith($root + [IO.Path]::Dire
 if (Test-Path -LiteralPath $packageRoot) { Remove-Item -LiteralPath $packageRoot -Recurse -Force }
 New-Item -ItemType Directory -Force $packageRoot | Out-Null
 
-# --- 1. 分层发布：CLI 为最底层并托管唯一共享 .NET 10 运行时（cli/dotnet），App 与 FUI 独立且不再混入 CLI ---
+# --- 1. 分层发布：CLI 为最底层并托管唯一共享 .NET 11 运行时（cli/dotnet），App 与 FUI 独立且不再混入 CLI ---
 $appDir = Join-Path $packageRoot 'app'
 $cliDir = Join-Path $packageRoot 'cli'
 New-Item -ItemType Directory -Force $appDir | Out-Null
@@ -60,7 +60,7 @@ dotnet publish (Join-Path $root 'src/Fufucode.Cli/Fufucode.Cli.csproj') -c Relea
 if ($LASTEXITCODE -ne 0) { throw "Fufucode.Cli publish failed." }
 
 if (-not $FrameworkDependent) {
-    & (Join-Path $PSScriptRoot 'copy-shared-runtime.ps1') -Destination (Join-Path $cliDir 'dotnet') -RuntimeIdentifier $RuntimeIdentifier -MajorVersion 10 | Out-Null
+    & (Join-Path $PSScriptRoot 'copy-shared-runtime.ps1') -Destination (Join-Path $cliDir 'dotnet') -RuntimeIdentifier $RuntimeIdentifier | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Failed to assemble shared .NET runtime under cli/dotnet.' }
 }
 
@@ -315,7 +315,7 @@ Run:
   fui                       terminal UI
 
 Layout:
-  cli/              lowest layer: Fufucode.Cli$(if (-not $FrameworkDependent) { ' + shared .NET 10 runtime (cli/dotnet)' } else { ' (framework-dependent)' })
+  cli/              lowest layer: Fufucode.Cli$(if (-not $FrameworkDependent) { ' + shared .NET 11 runtime (cli/dotnet)' } else { ' (framework-dependent)' })
   app/              desktop GUI (Fufucode.App, decoupled from CLI, shares cli/dotnet)
   fui/              terminal UI (fui, shares cli/dotnet)
   ext/              bundled plugin payloads shared by the hosts
@@ -345,7 +345,7 @@ Run:
   fufucode <command>        installed CLI (open a new terminal after installation)
 
 Layout:
-  cli/              lowest layer: Fufucode.Cli + fufucode.exe$(if (-not $FrameworkDependent) { ' + shared .NET 10 runtime (cli/dotnet)' } else { ' (framework-dependent slim)' })
+  cli/              lowest layer: Fufucode.Cli + fufucode.exe$(if (-not $FrameworkDependent) { ' + shared .NET 11 runtime (cli/dotnet)' } else { ' (framework-dependent slim)' })
   app/              desktop GUI (shares cli/dotnet)
   fui/fui.exe       full-screen terminal UI; run fui in a new terminal after installing
   ext/              bundled plugin payloads shared by the hosts

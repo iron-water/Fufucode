@@ -6,7 +6,7 @@ Assembles or verifies the single shared .NET runtime directory hosted at the CLI
 param(
     [Parameter(Mandatory = $true)][string]$Destination,
     [string]$RuntimeIdentifier = 'win-x64',
-    [int]$MajorVersion = 10,
+    [int]$MajorVersion = 11,
     [switch]$IncludeAspNetCore,
     [switch]$VerifyOnly
 )
@@ -108,25 +108,12 @@ if ($VerifyOnly) {
     }
 }
 
-$dotnetCmd = Get-Command dotnet -ErrorAction Stop
-$dotnetSource = $dotnetCmd.Source
-# Resolve symlinks on Linux/macOS to locate the real dotnet root containing host/ and shared/.
-try {
-    $item = Get-Item -LiteralPath $dotnetSource -ErrorAction SilentlyContinue
-    if ($item -and $item.LinkType -and $item.Target) {
-        $resolvedTarget = if ([IO.Path]::IsPathRooted($item.Target)) { $item.Target } else {
-            Join-Path (Split-Path -Parent $dotnetSource) $item.Target
-        }
-        $dotnetSource = [IO.Path]::GetFullPath($resolvedTarget)
-    }
-} catch { }
-$dotnetRoot = Split-Path -Parent $dotnetSource
-if (!(Test-Path -LiteralPath (Join-Path $dotnetRoot 'shared/Microsoft.NETCore.App') -PathType Container)) {
-    # Fallback: query `dotnet --list-runtimes` to find the shared framework root.
-    $runtimeLine = & dotnet --list-runtimes | Where-Object { $_ -match "^Microsoft\.NETCore\.App $MajorVersion\." } | Select-Object -Last 1
-    if ($runtimeLine -match '\[(.+)\]') {
-        $dotnetRoot = Split-Path -Parent (Split-Path -Parent $Matches[1])
-    }
+# global.json can select a repo-local SDK even when dotnet on PATH is an older system host.
+# Ask the same SDK that publishes the CLI; this also resolves symlinks on Unix.
+$cliProject = Join-Path $PSScriptRoot '../../src/Fufucode.Cli/Fufucode.Cli.csproj'
+$dotnetRoot = & dotnet msbuild $cliProject -nologo -getProperty:NetCoreRoot
+if ($LASTEXITCODE -ne 0 -or !$dotnetRoot -or !(Test-Path -LiteralPath $dotnetRoot -PathType Container)) {
+    throw "无法定位发布 CLI 的 .NET SDK 运行时目录：$dotnetRoot"
 }
 
 $srcFxr = Get-HighestVersionDirectory -Root (Join-Path $dotnetRoot 'host/fxr') -Major $MajorVersion -RequiredFile $fxrName

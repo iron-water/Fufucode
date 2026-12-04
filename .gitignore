@@ -10,6 +10,7 @@ ext/backend-pi/runtime/node.exe
 *.user
 /logs/
 /tmp/
+/.dotnet/
 .vs/
 
 # 第三方参考仓库（独立克隆，不入库）

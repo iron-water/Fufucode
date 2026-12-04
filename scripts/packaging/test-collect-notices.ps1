@@ -7,7 +7,7 @@ New-Item -ItemType Directory -Force -Path (Join-Path $cache 'runtime/1.0'), $npm
 Set-Content -LiteralPath (Join-Path $cache 'runtime/1.0/LICENSE.txt') -Value 'fixture license, not product licensing' -Encoding UTF8
 Set-Content -LiteralPath (Join-Path $npm 'package.json') -Value '{"name":"sample","version":"1.0","license":"MIT"}' -Encoding UTF8
 $assets = @{
-    targets=@{'net10.0/win-x64'=@{
+    targets=@{'net11.0/win-x64'=@{
         'Runtime/1.0'=@{type='package';runtime=@{'lib/runtime.dll'=@{}}}
         'Missing/1.0'=@{type='package';runtime=@{'lib/missing.dll'=@{}}}
         'BuildOnly/1.0'=@{type='package';build=@{'build/only.targets'=@{}}}

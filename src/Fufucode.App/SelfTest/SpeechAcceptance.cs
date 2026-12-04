@@ -99,7 +99,7 @@ internal static class SpeechAcceptance
         candidates.Add(Path.Combine(AppContext.BaseDirectory, "ext", "service.speech-synthesis"));
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
         {
-            candidates.Add(Path.Combine(dir.FullName, "ext", "speech", "bin", "Debug", "net10.0"));
+            candidates.Add(Path.Combine(dir.FullName, "ext", "speech", "bin", "Debug", "net11.0"));
         }
         return [.. candidates];
     }

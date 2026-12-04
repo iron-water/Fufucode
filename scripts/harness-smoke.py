@@ -11,7 +11,7 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-HOST = ROOT / 'tools/Fufucode.HarnessHost/bin/Debug/net10.0/Fufucode.HarnessHost.exe'
+HOST = ROOT / 'tools/Fufucode.HarnessHost/bin/Debug/net11.0/Fufucode.HarnessHost.exe'
 profiles = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8-sig'))
 evidence = pathlib.Path(tempfile.mkdtemp(prefix='fufucode-harness-smoke-'))
 print(f'Evidence: {evidence}', flush=True)

@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>$(FufucodeTargetFramework)</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
   </PropertyGroup>
@@ -13,5 +13,6 @@
     -->
     <ProjectReference Include="../../src/Fufucode.Core/Fufucode.Core.csproj" />
     <ProjectReference Include="../../ext/backend-pi/Fufucode.Plugins.Pi.csproj" />
+    <ProjectReference Include="../Fufucode.FakePi/Fufucode.FakePi.csproj" />
   </ItemGroup>
 </Project>

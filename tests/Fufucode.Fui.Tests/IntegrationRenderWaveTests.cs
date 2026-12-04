@@ -1008,10 +1008,10 @@ internal static class IntegrationRenderWaveTests
             {
                 candidates.Add(Path.Combine(sib, "release"));
                 candidates.Add(Path.Combine(sib, "Release"));
-                candidates.Add(Path.Combine(sib, "Release", "net10.0"));
+                candidates.Add(Path.Combine(sib, "Release", "net11.0"));
                 candidates.Add(Path.Combine(sib, "debug"));
                 candidates.Add(Path.Combine(sib, "Debug"));
-                candidates.Add(Path.Combine(sib, "Debug", "net10.0"));
+                candidates.Add(Path.Combine(sib, "Debug", "net11.0"));
             }
         }
 
@@ -1023,8 +1023,8 @@ internal static class IntegrationRenderWaveTests
                 if (Directory.Exists(Path.Combine(d.FullName, "ext")) &&
                     Directory.Exists(Path.Combine(d.FullName, "src", "Fufucode.Fui")))
                 {
-                    candidates.Add(Path.Combine(d.FullName, "ext", slug, "bin", "Release", "net10.0"));
-                    candidates.Add(Path.Combine(d.FullName, "ext", slug, "bin", "Debug", "net10.0"));
+                    candidates.Add(Path.Combine(d.FullName, "ext", slug, "bin", "Release", "net11.0"));
+                    candidates.Add(Path.Combine(d.FullName, "ext", slug, "bin", "Debug", "net11.0"));
                     candidates.Add(Path.Combine(d.FullName, "out", "ext", pluginId));
                     break;
                 }

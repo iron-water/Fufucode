@@ -23,7 +23,7 @@ internal static class BackendContractTests
             .Set(EngineId.Codex, false)
             .Set(EngineId.Dsh, false)
             .Set(EngineId.Claude, true, "claude-cli", "2.1.296")
-            .Set(EngineId.NativeCSharp, true, "dotnet", "10.0.401");
+            .Set(EngineId.NativeCSharp, true, "dotnet", "11.0.100");
         var registry = BackendRegistry.CreateDefault(probe);
 
         checks.Equal(6, registry.Engines.Count, "默认注册表包含六个后端引擎");

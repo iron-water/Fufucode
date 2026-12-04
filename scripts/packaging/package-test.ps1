@@ -22,7 +22,7 @@ param(
     [string]$OutName,
     # 打包目标平台。默认 Windows x64。
     [string]$RuntimeIdentifier = 'win-x64',
-    # 框架依赖瘦身版：不携带 .NET 运行时，要求目标机已安装 .NET 10 Runtime。
+    # 框架依赖瘦身版：不携带 .NET 运行时，要求目标机已安装 .NET 11 Runtime。
     [switch]$FrameworkDependent
 )
 $ErrorActionPreference = 'Stop'
@@ -50,7 +50,7 @@ if (-not [IO.Path]::GetFullPath($packageRoot).StartsWith($root + [IO.Path]::Dire
 if (Test-Path -LiteralPath $packageRoot) { Remove-Item -LiteralPath $packageRoot -Recurse -Force }
 New-Item -ItemType Directory -Force $packageRoot | Out-Null
 
-# --- 1. 分层发布：CLI 为最底层并托管唯一共享 .NET 10 运行时（cli/dotnet），App 与 CLI 解耦 ---
+# --- 1. 分层发布：CLI 为最底层并托管唯一共享 .NET 11 运行时（cli/dotnet），App 与 CLI 解耦 ---
 $appDir = Join-Path $packageRoot 'app'
 $cliDir = Join-Path $packageRoot 'cli'
 New-Item -ItemType Directory -Force $appDir | Out-Null
@@ -66,7 +66,7 @@ dotnet publish (Join-Path $root 'src/Fufucode.Cli/Fufucode.Cli.csproj') -c Relea
 if ($LASTEXITCODE -ne 0) { throw 'Fufucode.Cli publish failed.' }
 
 if (-not $FrameworkDependent) {
-    & (Join-Path $PSScriptRoot 'copy-shared-runtime.ps1') -Destination (Join-Path $cliDir 'dotnet') -RuntimeIdentifier $RuntimeIdentifier -MajorVersion 10 | Out-Null
+    & (Join-Path $PSScriptRoot 'copy-shared-runtime.ps1') -Destination (Join-Path $cliDir 'dotnet') -RuntimeIdentifier $RuntimeIdentifier | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Failed to assemble shared .NET runtime under cli/dotnet.' }
 }
 
@@ -296,9 +296,9 @@ $githubRepo. The release build never sees them, and this build never offers
 the release build as an update.
 
 Layout:
-  app/              self-contained .NET 10.0 $RuntimeIdentifier publish (Avalonia 12.1.3)
+  app/              framework-dependent .NET 11 desktop host ($RuntimeIdentifier, Avalonia 12.1.3)
   app/ext/          bundled plugins seeded into the data root on first start
-  cli/              CLI entry
+  cli/              CLI entry$(if ($FrameworkDependent) { ' (requires the system .NET 11 runtime)' } else { ' + shared .NET 11 runtime in cli/dotnet' })
   data-root.txt     data root name the launcher injects as FUFUCODE_DATA_ROOT
   $manifestName    SHA256 manifest of every shipped file
 

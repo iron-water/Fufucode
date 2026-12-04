@@ -4,7 +4,7 @@ import { startStubModel } from './bridge-verify/lib/stub-model.mjs';
 
 const server = await startStubModel({ port: 0, script: Array.from({ length: 4 }, () => ({ type: 'text', text: 'WORKBENCH_REAL_PI_OK' })) });
 try {
-  const child = spawn('dotnet', [resolve(process.argv[2] ?? 'src/Fufucode.App/bin/Debug/net10.0/Fufucode.App.dll'), '--selftest', '--workbench-only'], {
+  const child = spawn('dotnet', [resolve(process.argv[2] ?? 'src/Fufucode.App/bin/Debug/net11.0/Fufucode.App.dll'), '--selftest', '--workbench-only'], {
     windowsHide: true, stdio: 'inherit', env: { ...process.env,
       FUFUCODE_WORKBENCH_TEST_URL: `http://127.0.0.1:${server.port}/v1`, FUFUCODE_WORKBENCH_TEST_KEY: 'local-fixture-only' }
   });

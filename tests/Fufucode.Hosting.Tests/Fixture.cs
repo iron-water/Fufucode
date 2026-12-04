@@ -303,8 +303,16 @@ internal static class Fixture
     {
         var line = "started " + pid;
         var deadline = Environment.TickCount64 + timeoutMs;
-        while (!(File.Exists(counter) && File.ReadAllLines(counter).Contains(line)))
+        while (true)
         {
+            if (File.Exists(counter))
+            {
+                // The child can still hold its append handle after writing the start marker.
+                using var stream = new FileStream(counter, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                using var reader = new StreamReader(stream);
+                while (reader.ReadLine() is { } entry)
+                    if (entry == line) return;
+            }
             if (Environment.TickCount64 > deadline) throw new TimeoutException("Child " + pid + " never recorded its start.");
             await Task.Delay(20);
         }

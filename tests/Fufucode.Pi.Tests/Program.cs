@@ -1,10 +1,8 @@
-using System.Reflection;
 using Fufucode.Core;
 using Fufucode.Pi;
 
 var root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../"));
-var config = typeof(Program).Assembly.GetCustomAttribute<AssemblyConfigurationAttribute>()?.Configuration ?? "Debug";
-var fake = Path.Combine(root, "tests/Fufucode.FakePi/bin", config, "net10.0/Fufucode.FakePi.dll");
+var fake = Path.Combine(AppContext.BaseDirectory, "Fufucode.FakePi.dll");
 // The host that runs this test: <dotnet root>/shared/Microsoft.NETCore.App/<version>/ is the runtime directory.
 var dotnet = Path.Combine(Path.GetFullPath(Path.Combine(Path.GetDirectoryName(typeof(object).Assembly.Location)!, "..", "..", "..")), OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet");
 var isOffline = args.Contains("--offline") || Environment.GetEnvironmentVariable("FUFUCODE_OFFLINE_TEST") == "1";

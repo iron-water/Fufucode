@@ -3,8 +3,8 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $stage = Join-Path $root ('tmp/cli-gui-lock-' + [Guid]::NewGuid().ToString('N'))
 $project = Join-Path $stage 'project'
 $null = New-Item -ItemType Directory -Path $project -Force
-$app = Join-Path $root 'src/Fufucode.App/bin/Debug/net10.0/Fufucode.App.exe'
-$cli = Join-Path $root 'src/Fufucode.Cli/bin/Debug/net10.0/Fufucode.Cli.exe'
+$app = Join-Path $root 'src/Fufucode.App/bin/Debug/net11.0/Fufucode.App.exe'
+$cli = Join-Path $root 'src/Fufucode.Cli/bin/Debug/net11.0/Fufucode.Cli.exe'
 $stdout = Join-Path $stage 'gui.stdout.txt'
 $stderr = Join-Path $stage 'gui.stderr.txt'
 # Product GUI does not expose an app-data override. Use an isolated project in

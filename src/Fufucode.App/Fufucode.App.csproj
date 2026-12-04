@@ -6,9 +6,8 @@
 
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>$(FufucodeTargetFramework)</TargetFramework>
     <Nullable>enable</Nullable>
-    <LangVersion>latest</LangVersion>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <AssemblyName>Fufucode.App</AssemblyName>
     <RootNamespace>Fufucode.App</RootNamespace>
@@ -102,7 +101,7 @@
     <PackageReference Include="LiveMarkdown.Avalonia.Svg.Skia" Version="2.4.3" />
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
     <!-- E1 内置浏览器：只用 Microsoft.Web.WebView2 的 Core（CoreWebView2Controller + 父窗口 HWND 宿主），
-         不引用 WPF/WinForms 宿主控件，因此目标框架仍是 net10.0，无需切到 net10.0-windows。 -->
+         不引用 WPF/WinForms 宿主控件，因此目标框架仍是 net11.0，无需切到 net11.0-windows。 -->
     <PackageReference Include="Microsoft.Web.WebView2" Version="$(WebView2Version)" PrivateAssets="build;buildTransitive;analyzers" />
   </ItemGroup>
 

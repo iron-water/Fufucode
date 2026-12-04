@@ -10,7 +10,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $taskRepoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
 $taskDotnet = (Get-Command dotnet -ErrorAction Stop).Source
-$taskDll = Join-Path $PSScriptRoot 'bin/Debug/net10.0/Fufucode.App.Backend.Tests.dll'
+$taskDll = Join-Path $PSScriptRoot 'bin/Debug/net11.0/Fufucode.App.Backend.Tests.dll'
 if (-not (Test-Path -LiteralPath $taskDll)) {
     throw 'Build Fufucode.App.Backend.Tests before running this probe.'
 }

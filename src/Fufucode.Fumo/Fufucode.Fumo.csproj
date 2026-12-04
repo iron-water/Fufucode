@@ -4,7 +4,7 @@
     不依赖 Core / App / 任何后端插件；动态工具使用进程内托管解释器，无 Node/Python 依赖。
   -->
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>$(FufucodeTargetFramework)</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>Fufucode.Core</RootNamespace>

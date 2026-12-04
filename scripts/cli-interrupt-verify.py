@@ -10,7 +10,7 @@ root = Path(__file__).resolve().parent.parent
 stage = root / 'tmp' / f'cli-interrupt-{int(time.time() * 1000)}'
 project = stage / 'project'
 project.mkdir(parents=True)
-cli = root / 'src/Fufucode.Cli/bin/Debug/net10.0/Fufucode.Cli.exe'
+cli = root / 'src/Fufucode.Cli/bin/Debug/net11.0/Fufucode.Cli.exe'
 base = [str(cli), '--project', str(project), '--app-data', str(stage / 'data'), '--json']
 fixture = root / 'tests/fixtures/approval-ui-fixture.ts'
 setup = subprocess.run(base + ['extensions', 'enable', str(fixture)], capture_output=True, text=True,

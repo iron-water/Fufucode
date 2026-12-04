@@ -21,7 +21,7 @@ const server = createServer((req, res) => {
 });
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 writeFileSync(join(data, 'settings.json'), JSON.stringify({ version: 1, selectedModel: 'd1/d1-fixture', endpoint: { providerName: 'd1', baseUrl: 'http://127.0.0.1:' + server.address().port, modelId: 'd1-fixture', apiKeyEnvironmentVariable: 'D1_FIXTURE_KEY' } }));
-const app = spawn(resolve('src/Fufucode.App/bin/Debug/net10.0/Fufucode.App.exe'), ['--project', project, '--data-root', data,
+const app = spawn(resolve('src/Fufucode.App/bin/Debug/net11.0/Fufucode.App.exe'), ['--project', project, '--data-root', data,
   '--pi-node', process.env.D1_PI_NODE ?? resolve('runtime/node/node.exe'),
   '--pi-cli', process.env.D1_PI_CLI ?? resolve('runtime/pi/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js'),
   '--omp-exe', process.env.D1_OMP_EXE ?? resolve('runtime/omp/omp.exe')], { windowsHide: true, env: { ...process.env, D1_FIXTURE_KEY: 'local-fixture-only' } });

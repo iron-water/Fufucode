@@ -1,6 +1,6 @@
 <#
 Runs the solution's executable regression suites without live model probes.
-Runs on Windows and Linux; requires .NET 10 and Git. Logs include explicit skipped probe projects.
+Runs on Windows and Linux; requires .NET 11 and Git. Logs include explicit skipped probe projects.
 Examples: pwsh scripts/test-offline.ps1
           pwsh scripts/test-offline.ps1 -NoBuild -Suite Fufucode.Security.Tests
 #>
@@ -40,6 +40,10 @@ if (!$NoBuild) {
     if ($LASTEXITCODE -ne 0) { throw "Build failed; see $output/build.log" }
 }
 
+# A global.json SDK path is not used by a standalone apphost or by fixtures built outside the repo.
+$dotnetRoot = & dotnet msbuild (Join-Path $root 'src/Fufucode.Cli/Fufucode.Cli.csproj') -nologo -getProperty:NetCoreRoot
+if ($LASTEXITCODE -ne 0 -or !$dotnetRoot -or !(Test-Path -LiteralPath $dotnetRoot -PathType Container)) { throw 'Cannot locate the selected .NET SDK.' }
+$arch = [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString().ToUpperInvariant()
 $results = [System.Collections.Generic.List[object]]::new()
 foreach ($project in $projects) {
     $name = [IO.Path]::GetFileNameWithoutExtension($project)
@@ -51,7 +55,7 @@ foreach ($project in $projects) {
     [xml]$definition = Get-Content -LiteralPath $project -Raw
     $assembly = @($definition.Project.PropertyGroup.AssemblyName | Where-Object { $_ }) | Select-Object -First 1
     if (!$assembly) { $assembly = $name }
-    $exe = Join-Path (Split-Path $project) "bin/$Configuration/net10.0/$assembly$(if ($IsWindows) { '.exe' })"
+    $exe = Join-Path (Split-Path $project) "bin/$Configuration/net11.0/$assembly$(if ($IsWindows) { '.exe' })"
     if ($ArtifactsPath) {
         $exe = Join-Path ([IO.Path]::GetFullPath($ArtifactsPath)) "bin/$name/$($Configuration.ToLowerInvariant())/$assembly$(if ($IsWindows) { '.exe' })"
     }
@@ -68,6 +72,14 @@ foreach ($project in $projects) {
         $start.CreateNoWindow = $true
         $start.RedirectStandardOutput = $true
         $start.RedirectStandardError = $true
+        $start.Environment['DOTNET_ROOT'] = $dotnetRoot
+        $start.Environment["DOTNET_ROOT_$arch"] = $dotnetRoot
+        $start.Environment['PATH'] = $dotnetRoot + [IO.Path]::PathSeparator + $env:PATH
+        if ($name -eq 'Fufucode.Fui.Tests') {
+            # These rendering fixtures exercise color terminals even when the CI runner is a dumb pipe.
+            $start.Environment.Remove('NO_COLOR') | Out-Null
+            $start.Environment['TERM'] = 'xterm-256color'
+        }
         $start.Environment['FUFUCODE_DATA_ROOT'] = Join-Path $output "data/$name"
         $start.Environment['FUFUCODE_TEST_ROOT'] = $fixtures
         $start.Environment['FUFUCODE_GIT_TEST_ROOT'] = $fixtures

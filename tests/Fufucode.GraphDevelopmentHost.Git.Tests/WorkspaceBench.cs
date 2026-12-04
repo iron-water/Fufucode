@@ -9,7 +9,7 @@ internal static class WorkspaceBench
         bool quick = args.Contains("--quick"); int repetitions = quick ? 2 : 20; var ct = CancellationToken.None;
         var output = new List<object>(); var data = service.Pool.DataRoot; var drive = new DriveInfo(Path.GetPathRoot(service.Pool.Root)!);
         var files = Directory.CreateDirectory(Path.Combine(repo, "files")).FullName;
-        var build = Path.Combine(repo, "Fixture.csproj"); File.WriteAllText(build, "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>"); File.WriteAllText(Path.Combine(repo, "Fixture.cs"), "class Fixture { }");
+        var build = Path.Combine(repo, "Fixture.csproj"); File.WriteAllText(build, "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup></Project>"); File.WriteAllText(Path.Combine(repo, "Fixture.cs"), "class Fixture { }");
         File.WriteAllText(Path.Combine(repo, ".gitignore"), "bin/\nobj/\n"); int previous = 0;
         foreach (int n in quick ? new[] { 100 } : new[] { 10_000, 100_000, 300_000 })
         {

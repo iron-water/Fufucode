@@ -26,7 +26,7 @@ tar -xzf Fufucode-2.0.0-linux-x64.tar.gz
 ./fufucode-linux-x64/install.sh
 ```
 
-The Linux installer puts the launchers in `~/.local/bin` (add it to `PATH` if needed). The desktop app needs a graphical session; the CLI and FUI do not. Both platform packages include the .NET 10 runtime. **Install Git** for workspace checkpoints and forks. FUMO itself does not require Node.js or Python.
+The Linux installer puts the launchers in `~/.local/bin` (add it to `PATH` if needed). The desktop app needs a graphical session; the CLI and FUI do not. The linked v2.0.0 packages include .NET 10. Packages built from this branch bundle .NET 11 and require an x86-64-v2 or newer CPU on x64. **Install Git** for workspace checkpoints and forks. FUMO itself does not require Node.js or Python.
 
 **Coming from 1.x?** Back up your data directory before upgrading, or use a separate `FUFUCODE_DATA_ROOT` to try 2.x. The new kernel records events in JSONL; it does **not** migrate or resume old FUMO `.json` snapshots. Keep the old data and version if you need to revisit those conversations.
 
@@ -75,7 +75,7 @@ Default data directories: `%LOCALAPPDATA%\Fufucode` on Windows and `~/.local/sha
 
 ## Build and test from source
 
-You need [the .NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) and Git. The test runner also needs PowerShell 7. The first restore downloads NuGet dependencies.
+You need [the .NET 11 SDK](https://dotnet.microsoft.com/download/dotnet/11.0) and Git. The test runner also needs PowerShell 7. The first restore downloads NuGet dependencies.
 
 ```sh
 git clone https://github.com/iron-water/Fufucode.git

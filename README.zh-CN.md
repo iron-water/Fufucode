@@ -26,7 +26,7 @@ tar -xzf Fufucode-2.0.0-linux-x64.tar.gz
 ./fufucode-linux-x64/install.sh
 ```
 
-Linux 启动命令放在 `~/.local/bin`，找不到时把它加入 `PATH`。桌面 App 需要图形会话，CLI 和 FUI 不需要。两个平台的发布包都自带 .NET 10 运行时。**工作区检查点和分叉需要本机安装 Git**；默认内核 FUMO 不要求安装 Node.js 或 Python。
+Linux 启动命令放在 `~/.local/bin`，找不到时把它加入 `PATH`。桌面 App 需要图形会话，CLI 和 FUI 不需要。上方链接的 v2.0.0 包自带 .NET 10；从当前分支构建的标准包自带 .NET 11，x64 机器至少需要支持 x86-64-v2。**工作区检查点和分叉需要本机安装 Git**；默认内核 FUMO 不要求安装 Node.js 或 Python。
 
 **从 1.x 升级？** 请先备份数据目录，或设置另一个 `FUFUCODE_DATA_ROOT` 试用 2.x。新内核用 JSONL 逐条记录事件，**不会迁移或恢复旧 FUMO 的 `.json` 会话快照**。要回看旧对话，请保留原数据和旧版程序。
 
@@ -75,7 +75,7 @@ FUMO 是内置的 C# Agent 内核。它维护**两份互相关联的历史**：
 
 ## 从源码构建与测试
 
-需要 [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) 和 Git；离线测试脚本还需要 PowerShell 7。首次还原会下载 NuGet 依赖。
+需要 [.NET 11 SDK](https://dotnet.microsoft.com/download/dotnet/11.0) 和 Git；离线测试脚本还需要 PowerShell 7。首次还原会下载 NuGet 依赖。
 
 ```sh
 git clone https://github.com/iron-water/Fufucode.git

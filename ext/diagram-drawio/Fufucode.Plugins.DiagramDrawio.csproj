@@ -1,9 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>$(FufucodeTargetFramework)</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <LangVersion>latest</LangVersion>
     <AssemblyName>Fufucode.Plugins.DiagramDrawio</AssemblyName>
     <RootNamespace>Fufucode.Plugins.DiagramDrawio</RootNamespace>
     <IsPackable>false</IsPackable>

@@ -38,7 +38,7 @@ async Task<Fixture> NewFixture(string name)
     var directory = Path.Combine(root, name); var repo = Path.Combine(directory, "repo"); Directory.CreateDirectory(repo);
     await Git(repo, "init", "-b", "main"); await Git(repo, "config", "user.name", "Fixture"); await Git(repo, "config", "user.email", "fixture@localhost");
     await File.WriteAllTextAsync(Path.Combine(repo, ".gitignore"), "bin/\nobj/\n");
-    await File.WriteAllTextAsync(Path.Combine(repo, "Fixture.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>");
+    await File.WriteAllTextAsync(Path.Combine(repo, "Fixture.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net11.0</TargetFramework></PropertyGroup></Project>");
     await File.WriteAllTextAsync(Path.Combine(repo, "Api.cs"), "public static class Api { public static int Value() => 1; }\n");
     await File.WriteAllTextAsync(Path.Combine(repo, "Other.cs"), "public static class Other { public static int Value() => 0; }\n");
     await File.WriteAllTextAsync(Path.Combine(repo, "Main.cs"), "class Entry { static void Main() { System.Console.WriteLine(Api.Value()); } }\n");

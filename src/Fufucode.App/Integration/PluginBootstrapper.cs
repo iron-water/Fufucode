@@ -80,7 +80,7 @@ public static class PluginBootstrapper
         {
             foreach (var configuration in new[] { "Debug", "Release" })
             {
-                var built = Path.Combine(directory.FullName, "ext", slug, "Core", "bin", configuration, "net10.0");
+                var built = Path.Combine(directory.FullName, "ext", slug, "Core", "bin", configuration, "net11.0");
                 if (File.Exists(Path.Combine(built, "manifest.json"))) return built;
             }
         }

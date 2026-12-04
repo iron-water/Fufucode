@@ -102,8 +102,8 @@ Run:
   Fufucode.ps1              PowerShell launcher, same arguments as Fufucode.cmd
 
 Layout:
-  app/              self-contained .NET 10.0 win-x64 publish (Avalonia 12.1.3)
-  cli/              self-contained .NET 10.0 win-x64 CLI publish + PATH launchers
+  app/              self-contained .NET 11.0 win-x64 publish (Avalonia 12.1.3)
+  cli/              self-contained .NET 11.0 win-x64 CLI publish + PATH launchers
   Fufucode.cmd/.ps1 set FUFUCODE_DATA to %LocalAppData%\Fufucode
 
 This package ships ONLY the native core (Fufucode.App + Fufucode.Cli). It contains no

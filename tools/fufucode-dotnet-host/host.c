@@ -307,7 +307,7 @@ static int run_host(int argc, const wchar_t **argv) {
     wchar_t hostfxrPath[4096];
     if (!resolve_dotnet_runtime(exeDir, dotnetRoot, sizeof(dotnetRoot) / sizeof(dotnetRoot[0]),
                                 hostfxrPath, sizeof(hostfxrPath) / sizeof(hostfxrPath[0]))) {
-        show_error(L"Unable to locate the shared .NET 10 runtime (expected cli\\dotnet or a system .NET 10 install).");
+        show_error(L"Unable to locate the shared .NET 11 runtime (expected cli\\dotnet or a system .NET 11 install).");
         return 1;
     }
 

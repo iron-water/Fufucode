@@ -46,7 +46,7 @@ internal static class SelfTestOptionalPlugins
         var directory = new DirectoryInfo(AppContext.BaseDirectory);
         while (directory is not null)
         {
-            var dev = Path.Combine(directory.FullName, "ext", slug, "bin", "Debug", "net10.0", dllName);
+            var dev = Path.Combine(directory.FullName, "ext", slug, "bin", "Debug", "net11.0", dllName);
             if (File.Exists(dev)) return dev;
             directory = directory.Parent;
         }

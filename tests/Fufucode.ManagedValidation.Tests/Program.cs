@@ -80,7 +80,7 @@ Check((await gateMutation.RunAsync(Contract())).Status == ManagedValidationStatu
 // Host-owned policy supports a real .NET build without treating generated bin/obj as source changes.
 var buildTree = Path.Combine(root, "build-tree");
 Directory.CreateDirectory(buildTree);
-File.WriteAllText(Path.Combine(buildTree, "Fixture.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>");
+File.WriteAllText(Path.Combine(buildTree, "Fixture.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net11.0</TargetFramework></PropertyGroup></Project>");
 File.WriteAllText(Path.Combine(buildTree, "Program.cs"), "System.Console.WriteLine(\"fixture\");");
 File.WriteAllText(Path.Combine(buildTree, ".git"), "gitdir: ../host-owned-pointer");
 var directoryRules = new[] { "bin", "obj" };

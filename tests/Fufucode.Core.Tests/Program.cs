@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Reflection;
 using Fufucode.App.Abstractions;
 using Fufucode.Core;
 using Fufucode.Pi;
@@ -7,8 +6,7 @@ using Fufucode.Pi;
 var root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../"));
 // 本测试直接构造 PersistentSessionManager，不经过插件管理；按生产同一条约定显式登记后端工厂。
 BackendPluginLoader.RegisterRpcClientFactory(BackendId.Pi, spec => new PiRpcClientFactory(spec));
-var config = typeof(Program).Assembly.GetCustomAttribute<AssemblyConfigurationAttribute>()?.Configuration ?? "Debug";
-var fake = Path.Combine(root, "tests/Fufucode.FakePi/bin", config, "net10.0/Fufucode.FakePi.dll");
+var fake = Path.Combine(AppContext.BaseDirectory, "Fufucode.FakePi.dll");
 // The host that runs this test: <dotnet root>/shared/Microsoft.NETCore.App/<version>/ is the runtime directory.
 var dotnet = Path.Combine(Path.GetFullPath(Path.Combine(Path.GetDirectoryName(typeof(object).Assembly.Location)!, "..", "..", "..")),
     OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet");

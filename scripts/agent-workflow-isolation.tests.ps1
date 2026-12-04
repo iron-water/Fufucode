@@ -13,7 +13,7 @@ Set-Content "$root/seed.txt" fixture
 & git.exe -C $root commit -m fixture|Out-Null
 if($LASTEXITCODE){throw 'Fixture Git failed'}
 $head=(& git.exe -C $root rev-parse HEAD).Trim()
-Set-Content "$client/LocalClient.csproj" '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>'
+Set-Content "$client/LocalClient.csproj" '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net11.0</TargetFramework></PropertyGroup></Project>'
 Set-Content "$client/Program.cs" @'
 System.Console.In.ReadToEnd();
 System.Console.WriteLine("{\"type\":\"thread.started\",\"thread_id\":\"00000000-0000-4000-8000-000000000001\"}");
@@ -26,7 +26,7 @@ if($LASTEXITCODE){throw 'Local stub build failed'}
 Set-Content "$box/prompt.md" 'Local stub only';Set-Content "$box/integrate.md" 'Never integrate a failed local stub';Set-Content "$box/verify.ps1" 'exit 0'
 $tasks=@()
 foreach($id in @('A','B')){$tasks+=@{id=$id;model='devin/swe-2';harness='codex';worktree="$root/worktrees/$id";allowedPaths=@('module.txt');dependsOn=@();integrationDependsOn=@();integrationPaths=@();gates=@('G0');promptFile="$box/prompt.md";integrationPromptFile="$box/integrate.md";verificationFile="$box/verify.ps1";timeoutSeconds=60}}
-Save-AgentJson "$box/plan.json" @{schemaVersion=1;id='isolation';repository=$root;mechanismTest=$true;managerModel='devin/swe-2';codexExecutable="$client/bin/Release/net10.0/LocalClient.exe";gates=@{G0='passed'};tasks=$tasks}
+Save-AgentJson "$box/plan.json" @{schemaVersion=1;id='isolation';repository=$root;mechanismTest=$true;managerModel='devin/swe-2';codexExecutable="$client/bin/Release/net11.0/LocalClient.exe";gates=@{G0='passed'};tasks=$tasks}
 $manifest=@{runId=[guid]::NewGuid().ToString('N');workflowId='isolation';task='A';worktree=$root;model='devin/swe-2';harness='codex';attempt=1}
 Save-AgentJson "$job/manifest.json" $manifest
 Save-AgentJson "$job/state.json" @{status='failed_or_missing_card';exitCode=2;finished=[DateTime]::UtcNow.ToString('o');head=$head;workerPid=0;agentPid=0}

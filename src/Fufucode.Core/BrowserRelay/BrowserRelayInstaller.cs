@@ -171,8 +171,8 @@ public static class BrowserRelayInstaller
             {
                 foreach (var name in exeNames)
                 {
-                    candidates.Add(Path.Combine(cliBin, "Release", "net10.0", name));
-                    candidates.Add(Path.Combine(cliBin, "Debug", "net10.0", name));
+                    candidates.Add(Path.Combine(cliBin, "Release", "net11.0", name));
+                    candidates.Add(Path.Combine(cliBin, "Debug", "net11.0", name));
                 }
             }
         }

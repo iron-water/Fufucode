@@ -4,6 +4,7 @@
     不能被这里的 Version 覆盖。
   -->
   <PropertyGroup>
+    <FufucodeTargetFramework>net11.0</FufucodeTargetFramework>
     <_FufucodeReferencePrefix>$(MSBuildThisFileDirectory)reference/</_FufucodeReferencePrefix>
   </PropertyGroup>
   <Import Project="$(MSBuildThisFileDirectory)build/Version.props"

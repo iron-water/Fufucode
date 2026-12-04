@@ -509,7 +509,7 @@ internal static class DiagramPluginTests
         var dllName = assemblyName + ".dll";
         var candidates = new List<string>();
 
-        // 1. Sibling artifacts layout: <artifacts>/bin/<AssemblyName>/<config>[/net10.0]
+        // 1. Sibling artifacts layout: <artifacts>/bin/<AssemblyName>/<config>[/net11.0]
         var baseDir = Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory);
         var current = baseDir;
         for (var i = 0; i < 4; i++)
@@ -524,17 +524,17 @@ internal static class DiagramPluginTests
                 candidates.Add(Path.Combine(sibling, "Release"));
                 candidates.Add(Path.Combine(sibling, "debug"));
                 candidates.Add(Path.Combine(sibling, "Debug"));
-                candidates.Add(Path.Combine(sibling, "Release", "net10.0"));
-                candidates.Add(Path.Combine(sibling, "Debug", "net10.0"));
+                candidates.Add(Path.Combine(sibling, "Release", "net11.0"));
+                candidates.Add(Path.Combine(sibling, "Debug", "net11.0"));
             }
         }
 
-        // 2. Repo tree layout: <repo>/ext/<slug>/bin/{Release,Debug}/net10.0 and <repo>/out/ext/<id>
+        // 2. Repo tree layout: <repo>/ext/<slug>/bin/{Release,Debug}/net11.0 and <repo>/out/ext/<id>
         var repoRoot = FindRepoRoot();
         if (repoRoot is not null)
         {
-            candidates.Add(Path.Combine(repoRoot, "ext", projectSlug, "bin", "Release", "net10.0"));
-            candidates.Add(Path.Combine(repoRoot, "ext", projectSlug, "bin", "Debug", "net10.0"));
+            candidates.Add(Path.Combine(repoRoot, "ext", projectSlug, "bin", "Release", "net11.0"));
+            candidates.Add(Path.Combine(repoRoot, "ext", projectSlug, "bin", "Debug", "net11.0"));
             candidates.Add(Path.Combine(repoRoot, "out", "ext", pluginId));
         }
 

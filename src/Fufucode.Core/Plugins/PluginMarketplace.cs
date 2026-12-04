@@ -96,7 +96,7 @@ public static class PluginMarketplaceCatalog
     [
         // ── 核心内置 ──
         new("core.csharp", "C# Native 原生内核", PluginCategory.BackendEngine,
-            "Fufucode 原生内置 Agent 运行时，基于 .NET 10.0 全托管构建，零外部进程与环境依赖。",
+            "Fufucode 原生内置 Agent 运行时，基于 .NET 11.0 全托管构建，零外部进程与环境依赖。",
             "1.0.0", "Fufucode Core", [],
             DefaultInstalled: true, DefaultEnabled: true, IsCoreBuiltin: true),
 
