@@ -254,7 +254,17 @@ try
     catch (ArgumentException) { Check(true, "review instruction bounds validated"); }
     Console.WriteLine($"SECURITY TESTS PASSED: {cases}");
 }
-finally { Directory.Delete(root, true); }
+finally
+{
+    // The fixture owns its shadow Git store. Windows will not delete read-only Git objects.
+    if (OperatingSystem.IsWindows())
+    {
+        foreach (var file in new DirectoryInfo(root).EnumerateFiles("*", new EnumerationOptions
+                 { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint, IgnoreInaccessible = false }))
+            if ((file.Attributes & FileAttributes.ReadOnly) != 0) file.Attributes &= ~FileAttributes.ReadOnly;
+    }
+    Directory.Delete(root, true);
+}
 
 sealed class TestModel(PureToolCall call) : IPureModelClient
 {
