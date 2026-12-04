@@ -296,6 +296,7 @@ internal sealed partial class TuiController
         _status = "连接 · 模型";
         _composer.Clear();
         Info($"读取 {FuiProviderSetup.ApiLabel(setup.Api)} 模型目录：{setup.BaseUrl}");
+        var providerName = setup.ProviderName;
         var baseUrl = setup.BaseUrl;
         var api = setup.Api;
         var environmentVariable = setup.EnvironmentVariable;
@@ -304,9 +305,8 @@ internal sealed partial class TuiController
             string? key;
             try
             {
-                key = OperatingSystem.IsWindows()
-                    ? await new WindowsPasswordVaultCredentialResolver().ResolveAsync(environmentVariable, ct)
-                    : await new EnvironmentCredentialResolver().ResolveAsync(environmentVariable, ct);
+                key = await LocalMagpieCredentialResolver.ResolveForEndpointAsync(
+                    providerName, baseUrl, environmentVariable, cancellationToken: ct);
             }
             catch (Exception error) when (error is not OperationCanceledException)
             {

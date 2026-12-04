@@ -89,8 +89,7 @@ public sealed partial class PersistentSessionManager
         _metadata = new DesktopMetadataStore(_layout);
         MigrateChatViews();
         _settings = new AppSettingsStore(_layout);
-        _credentials = credentialResolver ?? (OperatingSystem.IsWindows() ?
-            new WindowsPasswordVaultCredentialResolver() : new EnvironmentCredentialResolver());
+        _credentials = credentialResolver ?? new LocalMagpieCredentialResolver(_layout);
         _clientFactoryFactory = clientFactoryFactory;
         // 索引与磁盘不一致时先收养再对外提供服务：否则侧栏里那些历史会话永远点不开，
         // 而文件其实完好。幂等、只扫描几个目录，构造期成本可忽略。
@@ -103,6 +102,7 @@ public sealed partial class PersistentSessionManager
     public AppDataLayout Layout => _layout;
     public DesktopMetadataStore Metadata => _metadata;
     public AppSettingsStore Settings => _settings;
+    public ICredentialResolver Credentials => _credentials;
 
     /// <summary>
     /// 组合根提供的插件工具注册表（Browser Use / Seep 等）。FUMO 会话打开时读取，

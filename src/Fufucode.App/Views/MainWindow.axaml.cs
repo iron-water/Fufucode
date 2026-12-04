@@ -330,10 +330,12 @@ public partial class MainWindow : Window, Features.Plugins.IBrowserPageFactory,
             },
             SaveCredential: (envName, key) =>
                 new Fufucode.Core.WindowsPasswordVaultCredentialResolver().Save(envName, key),
-            // 与 Core 启动 Pi 时的解析完全一致：凭据管理器 → 进程环境变量（不含用户级回退，
-            // 否则仅用户级存在的变量会通过校验却在重启时抛 credential unavailable）。
+            // 与 Core 统一凭据解析：凭据管理器 → 进程环境变量 → 本机回环 Magpie 本地 key（远端绝不回退）。
             ResolveCredential: envName =>
-                new Fufucode.Core.WindowsPasswordVaultCredentialResolver().ResolveAsync(envName),
+                (projectManager?.Credentials ?? new Fufucode.Core.LocalMagpieCredentialResolver(
+                    layout ?? (Program.SelfTestMode && Program.SelfTestDataRoot is { } stRoot
+                        ? new Fufucode.Core.AppDataLayout(stRoot)
+                        : _options.CreateAppDataLayout()))).ResolveAsync(envName),
             ModelApplied: model => vm.StatusBar.SetModelOverride(model),
             AgentDirectory: layout?.AgentDirectory,
             DataRoot: layout?.Root ?? (Program.SelfTestMode ? Program.SelfTestDataRoot : null),

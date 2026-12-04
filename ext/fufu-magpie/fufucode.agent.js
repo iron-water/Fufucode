@@ -1,13 +1,36 @@
-// FUI keeps its active model and compatible endpoint in the root settings file
-// used by FUMO. fui/settings.json is only FUI's presentation settings.
+// Fufucode Desktop App, FUI, and CLI share one root FUMO settings file:
+// $LOCALAPPDATA/Fufucode/settings.json. (fui/settings.json only holds FUI presentation settings.)
 export const agent = {
-  id: "fui",
-  name: "FUI",
-  bin: "fui",
+  id: "fufucode",
+  name: "Fufucode",
+  aliases: ["fui", "fufu", "fumo", "fufucode-app"],
+  bin: "fufucode",
+  dir: "$LOCALAPPDATA/Fufucode",
   config: "$LOCALAPPDATA/Fufucode/settings.json",
   format: "json",
   model: "selectedModel",
-  notice: "Start fui normally. It reads this file and uses the local Magpie gateway.",
+  ua: ["fufucode", "fui", "fumo"],
+  notice: "Fufucode App and FUI share this settings file. Restart running instances to pick up the new model.",
+  settings: [
+    {
+      key: "thinking",
+      label: "Thinking level",
+      labels: { zh: "思考等级", "zh-TW": "思考等級" },
+      hint: "Default reasoning effort written to Fufucode's thinkingLevel",
+      hints: { zh: "写入 Fufucode 共享 settings.json 的默认推理强度" },
+      type: "choice",
+      default: "off",
+      path: "thinkingLevel",
+      options: [
+        { value: "off", label: "Off", labels: { zh: "关闭" } },
+        { value: "low", label: "Low", labels: { zh: "低" } },
+        { value: "medium", label: "Medium", labels: { zh: "中" } },
+        { value: "high", label: "High", labels: { zh: "高" } },
+        { value: "xhigh", label: "Extra High", labels: { zh: "很高" } },
+        { value: "max", label: "Max", labels: { zh: "最高" } }
+      ]
+    }
+  ]
 }
 
 const MAGPIE_PROVIDER = "Magpie"
@@ -72,6 +95,18 @@ const uniqueStrings = (values) => {
   return out
 }
 
+const normalizeEndpointModel = (model, providerName, knownIds) => {
+  if (typeof model !== "string") return ""
+  const trimmed = model.trim()
+  if (!trimmed || !providerName) return trimmed
+  const prefix = `${providerName}/`
+  if (trimmed.toLowerCase().startsWith(prefix.toLowerCase())) {
+    const stripped = trimmed.slice(prefix.length)
+    if (stripped && knownIds.includes(stripped)) return stripped
+  }
+  return trimmed
+}
+
 export function own({ config, model }) {
   const endpoint = config?.endpoint
   if (!endpoint || typeof endpoint !== "object") return []
@@ -82,11 +117,12 @@ export function own({ config, model }) {
   const direct = directForProtocol(endpoint.api)
   if (!direct) return []
 
-  const ids = uniqueStrings([
+  const endpointIds = uniqueStrings([
     ...(Array.isArray(endpoint.models) ? endpoint.models : []),
-    endpoint.modelId,
-    model
+    endpoint.modelId
   ])
+  const normalizedCurrent = normalizeEndpointModel(model, providerName, endpointIds)
+  const ids = uniqueStrings([...endpointIds, normalizedCurrent])
 
   return ids
     .map((id) => ({ value: id, model: id, direct }))
@@ -97,6 +133,7 @@ export function own({ config, model }) {
 // test runner without registering another Magpie plugin or agent.
 export const _internal = {
   directForProtocol,
+  normalizeEndpointModel,
   uniqueModelIds,
   uniqueStrings
 }

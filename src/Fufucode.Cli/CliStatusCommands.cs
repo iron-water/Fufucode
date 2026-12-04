@@ -35,9 +35,7 @@ internal static class CliStatusCommands
         var credentialConfigured = false;
         if (endpointConfigured && !string.IsNullOrWhiteSpace(endpoint!.ApiKeyEnvironmentVariable))
         {
-            ICredentialResolver resolver = OperatingSystem.IsWindows()
-                ? new WindowsPasswordVaultCredentialResolver()
-                : new EnvironmentCredentialResolver();
+            ICredentialResolver resolver = new LocalMagpieCredentialResolver(layout);
             var secret = await resolver.ResolveAsync(endpoint.ApiKeyEnvironmentVariable, cancellationToken);
             credentialConfigured = !string.IsNullOrWhiteSpace(secret);
         }

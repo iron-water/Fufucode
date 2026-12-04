@@ -1335,9 +1335,15 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
         try
         {
             using var catalog = new Fufucode.Core.Backend.ModelCatalogClient();
-            var apiKey = string.IsNullOrWhiteSpace(provider.ApiKeyEnvironmentVariable)
-                ? null
-                : Environment.GetEnvironmentVariable(provider.ApiKeyEnvironmentVariable);
+            string? apiKey = null;
+            if (!string.IsNullOrWhiteSpace(provider.ApiKeyEnvironmentVariable))
+            {
+                if (_context?.ResolveCredential is { } resolve)
+                    apiKey = await resolve(provider.ApiKeyEnvironmentVariable);
+                if (string.IsNullOrWhiteSpace(apiKey))
+                    apiKey = await LocalMagpieCredentialResolver.ResolveForEndpointAsync(
+                        provider.Name, baseUrl, provider.ApiKeyEnvironmentVariable);
+            }
             var models = await catalog.ListAsync(baseUrl, apiKey, default, SelectedEndpointApi);
 
             // 保留已有勾选；首次拉取默认全选。
@@ -1605,13 +1611,15 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
 
         // 保存当前提供商勾选的模型清单；会话的模型下拉直接来自它。
         var selectedModels = SelectedEndpointProvider?.SelectedModelIds() ?? [];
+        var primaryModel = selectedModels.FirstOrDefault() ?? modelId;
         var endpoint = new CompatibleEndpoint(provider, baseUrl,
-            selectedModels.FirstOrDefault() ?? modelId, envName,
+            primaryModel, envName,
             selectedModels.Length > 0 ? selectedModels : null, SelectedEndpointApi);
+        var selectedModel = ctx.UsesEndpointModelIds ? primaryModel : $"{provider}/{primaryModel}";
         if (!TryUpdateStore(s => s with
             {
                 Endpoint = endpoint,
-                SelectedModel = $"{provider}/{modelId}",
+                SelectedModel = selectedModel,
             }, out var saveError))
         {
             EndpointError = saveError;
@@ -1619,7 +1627,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
             return;
         }
 
-        EndpointSummary = $"{provider}/{modelId}";
+        EndpointSummary = $"{provider}/{primaryModel}";
         HasEndpoint = true;
         EndpointInfo = $"提供商「{provider}」已保存（{selectedModels.Length} 个模型；密钥不写入配置文件）";
         RestartNoticeText = "提供商已保存，重启会话后生效";

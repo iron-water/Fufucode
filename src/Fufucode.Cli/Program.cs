@@ -158,7 +158,7 @@ public static class Program
             case "sessions" when args.Count >= 1 && args[0] == "import-claude":
                 return await ImportClaudeAsync(layout, options, args);
             case "settings":
-                await CliSettingsCommands.RunAsync(args, new AppSettingsStore(layout), Credentials(), options.Json, Console.Out, cancellationToken);
+                await CliSettingsCommands.RunAsync(args, new AppSettingsStore(layout), Credentials(layout), options.Json, Console.Out, cancellationToken);
                 return 0;
             case "models" when args.SequenceEqual(["list"]) || args.SequenceEqual(["thinking"]) ||
                 (args.Count == 2 && args[0] == "set") || (args.Count == 2 && args[0] == "thinking"):
@@ -194,8 +194,8 @@ public static class Program
         }
     }
 
-    private static ICredentialResolver Credentials() => OperatingSystem.IsWindows()
-        ? new WindowsPasswordVaultCredentialResolver() : new EnvironmentCredentialResolver();
+    private static ICredentialResolver Credentials(AppDataLayout layout) =>
+        new LocalMagpieCredentialResolver(layout);
 
     private static int ListSessions(CliOptions options)
     {

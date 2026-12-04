@@ -1,0 +1,39 @@
+{
+  "name": "fufu-magpie",
+  "version": "0.2.0",
+  "description": "Magpie agent plugin for Fufucode (Desktop App & FUI): manage Fufucode's shared model and Magpie gateway endpoint in one place",
+  "author": "iron-water",
+  "type": "module",
+  "files": [
+    "fufucode.agent.js",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "magpie",
+    "magpie-plugin",
+    "magpie-agent",
+    "fufu-magpie",
+    "fufucode",
+    "fui",
+    "fumo",
+    "fumocode",
+    "llm-gateway",
+    "windows"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/iron-water/fufu-magpie.git"
+  },
+  "homepage": "https://github.com/iron-water/fufu-magpie#readme",
+  "bugs": {
+    "url": "https://github.com/iron-water/fufu-magpie/issues"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "magpie": {
+    "agent": "./fufucode.agent.js"
+  }
+}

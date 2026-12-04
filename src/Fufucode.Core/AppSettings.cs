@@ -100,6 +100,7 @@ public sealed class AppSettingsStore
     private readonly object _gate = new();
     private AppSettings _current;
     private bool _newerVersion;
+    private (long Length, long LastWriteUtcTicks)? _diskStamp;
 
     public AppSettingsStore(AppDataLayout layout)
     {
@@ -121,10 +122,16 @@ public sealed class AppSettingsStore
     {
         LastLoadError = null;
         UsedLastGood = false;
-        if (!File.Exists(_path)) return new AppSettings();
+        if (!File.Exists(_path))
+        {
+            _diskStamp = null;
+            return new AppSettings();
+        }
         try
         {
+            var stamp = ReadDiskStamp();
             var settings = Parse(ReadJson(), trackNewerVersion: true);
+            _diskStamp = stamp;
             WriteLastGood(settings);
             return settings;
         }
@@ -228,6 +235,68 @@ public sealed class AppSettingsStore
         return true;
     }
 
+    /// <summary>
+    /// 磁盘文件已被外部进程（如 Magpie 或另一端 App/FUI）修改时重读最新配置。
+    /// 解析失败或文件未变化时保留内存快照，返回是否更新。
+    /// </summary>
+    public bool ReloadIfChanged()
+    {
+        AppSettings next;
+        lock (_gate)
+        {
+            if (!SyncFromDiskIfChangedLocked()) return false;
+            next = _current;
+        }
+        Changed?.Invoke(next);
+        return true;
+    }
+
+    private (long Length, long LastWriteUtcTicks)? ReadDiskStamp()
+    {
+        try
+        {
+            var info = new FileInfo(_path);
+            return info.Exists ? (info.Length, info.LastWriteTimeUtc.Ticks) : null;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    private bool SyncFromDiskIfChangedLocked()
+    {
+        var stamp = ReadDiskStamp();
+        if (stamp is null || stamp == _diskStamp) return false;
+        try
+        {
+            var json = ReadJson();
+            using var document = JsonDocument.Parse(json);
+            if (document.RootElement.ValueKind != JsonValueKind.Object) return false;
+            var version = document.RootElement.TryGetProperty("version", out var value) && value.TryGetInt32(out var v) ? v : 0;
+            if (version > 1)
+            {
+                _newerVersion = true;
+                return false;
+            }
+            // 仅同步显式 v1 的外部写入（如 Magpie 或另一端 App/FUI）；不让旧版 v0 覆盖当前 v1 内存态。
+            if (version != 1) return false;
+            var disk = Validate(JsonSerializer.Deserialize(json, AppSettingsJsonContext.Default.AppSettings)
+                ?? throw new JsonException("Settings are empty."));
+            _diskStamp = ReadDiskStamp() ?? stamp;
+            LastLoadError = null;
+            UsedLastGood = false;
+            if (disk == _current) return false;
+            _current = disk;
+            WriteLastGood(disk);
+            return true;
+        }
+        catch (Exception error) when (error is JsonException or IOException or InvalidOperationException or ArgumentException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
     private static string? ReadString(JsonElement root, string name) =>
         root.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 
@@ -237,6 +306,7 @@ public sealed class AppSettingsStore
         AppSettings next;
         lock (_gate)
         {
+            SyncFromDiskIfChangedLocked();
             if (_newerVersion) throw new InvalidOperationException("A newer settings file cannot be overwritten.");
             next = Validate(change(_current) with { Version = 1 });
             if (next == _current) return _current;
@@ -250,6 +320,7 @@ public sealed class AppSettingsStore
             }
             finally { if (File.Exists(temp)) File.Delete(temp); }
             _current = next;
+            _diskStamp = ReadDiskStamp();
             LastLoadError = null;
             UsedLastGood = false;
             // 每次成功落盘都刷新兜底快照，下一次读取失败时才能拿回真实配置。

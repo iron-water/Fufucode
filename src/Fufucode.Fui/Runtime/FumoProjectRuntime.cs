@@ -32,7 +32,7 @@ internal sealed class FumoProjectRuntime
     public FumoProjectRuntime(AppDataLayout layout)
     {
         _layout = layout;
-        Credentials = new FuiCredentialResolver(layout);
+        Credentials = new LocalMagpieCredentialResolver(layout);
         // null asks Core to discover an external backend; explicit empty paths disable discovery.
         Manager = new("", "", layout, credentialResolver: Credentials,
             ompExecutablePath: "", claudeExecutablePath: "", codexExecutablePath: "", dshExecutablePath: "");
