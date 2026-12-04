@@ -1763,6 +1763,11 @@ public partial class MainWindow : Window, Features.Plugins.IBrowserPageFactory,
             catch (Exception error) when (error is System.IO.IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
             { LayoutStateText.Text = "模块状态保存失败：" + error.Message; }
             _pluginPageHost?.Dispose();
+            if (_pluginPackageManager is { } pluginManager)
+            {
+                _pluginPackageManager = null;
+                await pluginManager.DisposeAsync();
+            }
             DisposePerformance();
             foreach (var page in _workbenchPages.Values)
                 foreach (var browser in page.Content.GetVisualDescendants().OfType<Views.BrowserViewHost>()) browser.Dispose();

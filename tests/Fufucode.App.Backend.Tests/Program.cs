@@ -115,7 +115,6 @@ internal static class Program
             await NativeProtocolClientTests.RunAsync(checks);
             PluginMarketplaceTests.Run(checks);
             await PluginCapabilityTests.RunAsync(checks);
-            PluginToolHostScopeTests.Run(checks);
             PluginDistributionInstallTests.Run(checks);
             await PluginDependencyTests.RunAsync(checks);
             await AppUpdateServiceTests.RunAsync(checks);

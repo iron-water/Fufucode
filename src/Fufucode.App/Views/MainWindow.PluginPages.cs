@@ -35,8 +35,8 @@ public partial class MainWindow
             SelfTest.SelfTestOptionalPlugins.EnsureInstalled(root);
         }
 
-        _pluginPageHost = new PluginWorkspacePageHost(root, _workbenchPages,
-            () => _options.Mode == AppSessionMode.Mock);
+        _pluginPageHost = new PluginWorkspacePageHost(_workbenchPages,
+            () => _options.Mode == AppSessionMode.Mock, _pluginPackageManager!);
         _chatPage.ComposerPluginHost = new Features.Plugins.PluginComposerHost(this);
         _pluginPageHost.ComposerContributionsChanged += _chatPage.RefreshComposerPluginMenu;
         // 浏览器页面由 workspace.browser 插件贡献；宿主只向插件暴露受控的页面工厂。
@@ -62,6 +62,8 @@ public partial class MainWindow
         // AutoDev is now built in. Its retired package is absent from the activation catalog;
         // legacy payload and state remain on disk for history without starting a second owner.
         _pluginPageHost.Start(_host?.ProjectPath ?? _options.ProjectPath ?? Environment.CurrentDirectory);
+        // 浏览器桥按插件激活状态决定是否监听；激活在 Start 才发生，这里补一次同步。
+        OnBrowserPluginStateChanged();
         // 语音服务没有页面贡献，页面事件不会通知宿主；改用全局插件状态广播，
         // 安装/启用/停用/卸载后立即刷新朗读按钮、菜单与设置面板。
         PluginStateNotifier.Changed += OnPluginStateChanged;

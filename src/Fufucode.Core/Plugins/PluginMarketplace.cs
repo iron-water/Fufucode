@@ -279,9 +279,15 @@ public static class PluginStateNotifier
     /// <summary>任一 PluginStateStore 发生真实状态写入时触发；订阅方需自行重新读取状态。</summary>
     public static event Action? Changed;
 
+    private static long s_version;
+
+    /// <summary>每次广播递增；按需读取方比对版本即可，不必长期订阅静态事件。</summary>
+    public static long Version => Interlocked.Read(ref s_version);
+
     /// <summary>广播一次状态变更；订阅方异常不得影响写入方。</summary>
     public static void Notify()
     {
+        Interlocked.Increment(ref s_version);
         if (Changed is not { } handlers) return;
         foreach (Action handler in handlers.GetInvocationList())
         {

@@ -625,7 +625,7 @@ public static class Program
         var stateStore = new PluginStateStore(layout);
         var gateway = new PluginCapabilityGateway(stateStore);
         var toolRegistry = new PluginToolRegistry(gateway);
-        var pluginManager = new PluginPackageManager(layout, toolRegistry, stateStore);
+        var pluginManager = new PluginPackageManager(layout, toolRegistry, stateStore, hostSupportsUi: false);
         try
         {
             pluginManager.InitializeInstalledPlugins(projectPath);

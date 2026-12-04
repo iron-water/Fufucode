@@ -151,14 +151,6 @@ public sealed partial class PluginPackageManager
         string? projectPath = null)
     {
         var hasFactory = _registeredFactories.ContainsKey(id);
-        if (!hasFactory && _toolHostOnly && manifest.IsAdapterOnly)
-        {
-            loadContext?.Unload();
-            _hostViewOnlyPlugins.Remove(id);
-            _loadErrors.Remove(id);
-            return;
-        }
-
         if (!hasFactory && manifest.IsAdapterOnly && (_hostAdapter is null || !manifest.TryGetAdapter(_hostAdapter, out _)))
         {
             loadContext?.Unload();
@@ -315,7 +307,7 @@ public sealed partial class PluginPackageManager
         }
 
         var adapterDll = string.Empty;
-        var needsAdapter = !_toolHostOnly && _hostAdapter is not null && manifest.TryGetAdapter(_hostAdapter, out adapterDll);
+        var needsAdapter = _hostAdapter is not null && manifest.TryGetAdapter(_hostAdapter, out adapterDll);
         if (!manifest.HasHeadlessEntry && !needsAdapter)
         {
             return (manifest, null, null, null, false);

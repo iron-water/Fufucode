@@ -1,0 +1,5 @@
+# 新增测试基线：当前走不通的挂载点（每行一个）。只减不增，收紧用 --shrink。
+DataPanel
+PromptSection
+SettingsSection
+Tools

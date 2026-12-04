@@ -47,10 +47,13 @@ public sealed class ServiceLifetime : IAsyncDisposable
     {
         lock (_gate) { _closing = true; if (_calls == 0) _drained.TrySetResult(); }
         await _cancel.CancelAsync();
-        await _drained.Task.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
         List<Exception> errors = [];
+        var drained = true;
+        // 在途调用超时不阻止撤回：清理栈照常执行，超时作为错误一并上报。
+        try { await _drained.Task.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false); }
+        catch (TimeoutException e) { drained = false; errors.Add(e); }
         while (_cleanup.TryPop(out var cleanup)) try { await cleanup().ConfigureAwait(false); } catch (Exception e) { errors.Add(e); }
-        _cancel.Dispose();
+        if (drained) _cancel.Dispose();
         if (errors.Count != 0) throw new AggregateException(errors);
     }
 }

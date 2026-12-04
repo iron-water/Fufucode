@@ -179,6 +179,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Fufucode.App.PluginUi", "sr
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Fufucode.LocalReview", "src\Fufucode.LocalReview\Fufucode.LocalReview.csproj", "{A0EB2A6F-364F-43FC-B238-E0BBD863A798}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Fufucode.Architecture.Tests", "tests\Fufucode.Architecture.Tests\Fufucode.Architecture.Tests.csproj", "{3560B45E-A1DD-44F0-B2B3-47664C816CDD}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -1184,6 +1186,18 @@ Global
 		{E2A45981-61B5-4972-9D6E-37A1E8A704B2}.Release|x64.Build.0 = Release|Any CPU
 		{E2A45981-61B5-4972-9D6E-37A1E8A704B2}.Release|x86.ActiveCfg = Release|Any CPU
 		{E2A45981-61B5-4972-9D6E-37A1E8A704B2}.Release|x86.Build.0 = Release|Any CPU
+		{3560B45E-A1DD-44F0-B2B3-47664C816CDD}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{3560B45E-A1DD-44F0-B2B3-47664C816CDD}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{3560B45E-A1DD-44F0-B2B3-47664C816CDD}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{3560B45E-A1DD-44F0-B2B3-47664C816CDD}.Debug|x64.Build.0 = Debug|Any CPU
+		{3560B45E-A1DD-44F0-B2B3-47664C816CDD}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{3560B45E-A1DD-44F0-B2B3-47664C816CDD}.Debug|x86.Build.0 = Debug|Any CPU
+		{3560B45E-A1DD-44F0-B2B3-47664C816CDD}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{3560B45E-A1DD-44F0-B2B3-47664C816CDD}.Release|Any CPU.Build.0 = Release|Any CPU
+		{3560B45E-A1DD-44F0-B2B3-47664C816CDD}.Release|x64.ActiveCfg = Release|Any CPU
+		{3560B45E-A1DD-44F0-B2B3-47664C816CDD}.Release|x64.Build.0 = Release|Any CPU
+		{3560B45E-A1DD-44F0-B2B3-47664C816CDD}.Release|x86.ActiveCfg = Release|Any CPU
+		{3560B45E-A1DD-44F0-B2B3-47664C816CDD}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

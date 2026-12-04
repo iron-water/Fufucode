@@ -23,17 +23,26 @@ public sealed class PluginStateSystemPromptProvider : IPluginSystemPromptProvide
 {
     private readonly PluginStateStore _store;
     private readonly IReadOnlyList<PluginDefinition> _catalog;
+    private long _seenVersion;
 
     public PluginStateSystemPromptProvider(
         PluginStateStore store, IReadOnlyList<PluginDefinition>? catalog = null)
     {
         _store = store ?? throw new ArgumentNullException(nameof(store));
         _catalog = catalog ?? PluginMarketplaceCatalog.All;
-        // 设置页等其他实例写入 plugins.json 后刷新本地快照，启停在下一轮请求即生效。
-        PluginStateNotifier.Changed += () => _store.Reload();
+        _seenVersion = PluginStateNotifier.Version;
     }
 
-    public string? Current => PluginSystemPromptComposer.Compose(_store, _catalog);
+    public string? Current
+    {
+        get
+        {
+            // 设置页等其他实例写入 plugins.json 后，下一轮请求读取前刷新本地快照；不订阅静态事件，会话结束即可回收。
+            var version = PluginStateNotifier.Version;
+            if (Interlocked.Exchange(ref _seenVersion, version) != version) _store.Reload();
+            return PluginSystemPromptComposer.Compose(_store, _catalog);
+        }
+    }
 }
 
 /// <summary>

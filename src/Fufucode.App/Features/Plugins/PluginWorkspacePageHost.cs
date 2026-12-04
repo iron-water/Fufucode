@@ -13,6 +13,7 @@ namespace Fufucode.App.Features.Plugins;
 /// 把插件市场里"已安装且已启用"的插件工作区页面接入停靠区。
 /// 宿主不静态引用任何页面插件；页面由插件适配器（<see cref="IPluginViewAdapter"/> / <see cref="IPluginScope"/>）提供，
 /// 未安装/未启用/加载失败时页面不存在，而不是显示一个空壳。
+/// 管理器归窗口所有并由窗口异步释放；本宿主只登记与撤回页面。
 /// </summary>
 internal sealed class PluginWorkspacePageHost : IDisposable
 {
@@ -28,22 +29,11 @@ internal sealed class PluginWorkspacePageHost : IDisposable
     /// <summary>性能监控插件 id：页面由宿主包装（持久化 sink、设置页内容、导出动作）。</summary>
     public const string PerformancePluginId = "performance.monitor";
 
-    public PluginWorkspacePageHost(string dataRoot, WorkbenchPageRegistry pages, Func<bool> useMock,
-        PluginPackageManager? manager = null)
+    public PluginWorkspacePageHost(WorkbenchPageRegistry pages, Func<bool> useMock, PluginPackageManager manager)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(dataRoot);
         _pages = pages ?? throw new ArgumentNullException(nameof(pages));
         _useMock = useMock ?? throw new ArgumentNullException(nameof(useMock));
-        if (manager is not null)
-        {
-            _manager = manager;
-        }
-        else
-        {
-            var layout = new AppDataLayout(dataRoot);
-            var gateway = new PluginCapabilityGateway(new PluginStateStore(layout));
-            _manager = new PluginPackageManager(layout, new PluginToolRegistry(gateway));
-        }
+        _manager = manager ?? throw new ArgumentNullException(nameof(manager));
         _manager.PageContributionsChanged += OnContributionsChanged;
         _manager.ComposerContributionsChanged += OnComposerContributionsChanged;
     }
@@ -56,7 +46,7 @@ internal sealed class PluginWorkspacePageHost : IDisposable
 
     public IReadOnlyDictionary<string, IPluginWorkspacePage> ActivePages => _active;
 
-    /// <summary>底层插件管理器（宿主组合根据此注入服务解析器）。</summary>
+    /// <summary>底层插件管理器（由窗口创建、持有并释放）。</summary>
     public PluginPackageManager Manager => _manager;
 
     /// <summary>插件加载失败原因（按插件 ID）；成功时不存在。</summary>
@@ -188,6 +178,5 @@ internal sealed class PluginWorkspacePageHost : IDisposable
         _manager.PageContributionsChanged -= OnContributionsChanged;
         _manager.ComposerContributionsChanged -= OnComposerContributionsChanged;
         foreach (var pluginId in _active.Keys.ToArray()) Remove(pluginId);
-        _manager.DisposeAsync().AsTask().GetAwaiter().GetResult();
     }
 }

@@ -57,9 +57,11 @@ public partial class MainWindow
         ApplyBrowserSettings(_browserSettings.ViewModel.CurrentSettings);
     }
 
+    /// <summary>
+    /// 建立本窗口唯一的插件管理器：会话工具、页面、设置与浏览器桥共用它；激活由页面宿主 Start 统一触发。
+    /// </summary>
     private void WireBrowserUseRegistry(BrowserSettingsHost host)
     {
-        if (_browserSettings.Store is null) return;
         var layout = new AppDataLayout(_browserSettingsRoot());
         _browserPluginState = new PluginStateStore(layout);
         _browserToolRegistry = new PluginToolRegistry(new PluginCapabilityGateway(_browserPluginState),
@@ -70,10 +72,8 @@ public partial class MainWindow
             var settings = _browserSettings.Store?.Current ?? BrowserSettings.Default;
             return new BrowserSettingsGate(IsBrowserUsePluginEnabled && settings.BrowserUseEnabled, settings.EnableFullCdpAccess);
         }) { ApprovalHandler = ApproveBrowserAgentActionAsync };
-        _pluginPackageManager = new PluginPackageManager(layout, _browserToolRegistry, _browserPluginState,
-            toolHostOnly: true);
+        _pluginPackageManager = new PluginPackageManager(layout, _browserToolRegistry, _browserPluginState);
         _pluginPackageManager.Services.Provide<BrowserUseBridge>(_wiredBridge);
-        _pluginPackageManager.InitializeInstalledPlugins(_host?.ProjectPath);
     }
 
     private BrowserView? ResolveBrowserControlView()
@@ -237,7 +237,7 @@ public partial class MainWindow
         else Avalonia.Threading.Dispatcher.UIThread.Post(Apply);
     }
 
-    /// <summary>由 MainWindow 关闭入口 await；解除事件、停止监听并释放插件宿主。</summary>
+    /// <summary>由 MainWindow 关闭入口 await；解除事件并停止监听。插件管理器由关闭流程在撤回页面后释放。</summary>
     internal async Task DisposeBrowserControlAsync()
     {
         if (_browserControlDisposed) return;
@@ -260,11 +260,6 @@ public partial class MainWindow
             {
                 await _browserRelaySessions.DisposeAsync();
                 _browserRelaySessions = null;
-            }
-            if (_pluginPackageManager is not null)
-            {
-                await _pluginPackageManager.DisposeAsync();
-                _pluginPackageManager = null;
             }
         }
         finally { _externalBrowserLifecycle.Release(); }

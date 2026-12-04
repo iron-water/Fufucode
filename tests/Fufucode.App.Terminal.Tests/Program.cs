@@ -704,7 +704,7 @@ internal static partial class Program
             page.Dispose();
 
             using var registry = new Fufucode.App.Views.WorkbenchPageRegistry();
-            using var host = new Fufucode.App.Features.Plugins.PluginWorkspacePageHost(root, registry, () => true, manager);
+            using var host = new Fufucode.App.Features.Plugins.PluginWorkspacePageHost(registry, () => true, manager);
             host.Start(Environment.CurrentDirectory);
             Check(host.TryGet("terminal", out var hosted) && hosted.HasTabs == false, "terminal-plugin-host-registers-page");
             Check(registry.ContainsKey("terminal"), "terminal-plugin-page-is-in-workbench-registry");

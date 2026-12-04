@@ -45,7 +45,6 @@ public sealed partial class PluginPackageManager : IAsyncDisposable
     private readonly PluginStateStore _stateStore;
     private readonly PluginDependencyStore _dependencyStore;
     private readonly string? _hostAdapter;
-    private readonly bool _toolHostOnly;
     private readonly Dictionary<string, IAsyncDisposable> _modules = new(StringComparer.OrdinalIgnoreCase);
     public KernelServices Services { get; } = new();
     private volatile IPluginInteraction? _interaction;
@@ -97,7 +96,6 @@ public sealed partial class PluginPackageManager : IAsyncDisposable
         PluginToolRegistry toolRegistry,
         PluginStateStore? stateStore = null,
         bool hostSupportsUi = true,
-        bool toolHostOnly = false,
         string? hostAdapter = null,
         IPluginInteraction? interaction = null,
         Func<IPluginInteraction?>? interactionResolver = null)
@@ -106,7 +104,6 @@ public sealed partial class PluginPackageManager : IAsyncDisposable
         _toolRegistry = toolRegistry ?? throw new ArgumentNullException(nameof(toolRegistry));
         _stateStore = stateStore ?? new(layout);
         _dependencyStore = new(layout.PluginsDirectory);
-        _toolHostOnly = toolHostOnly;
         _hostAdapter = hostAdapter is not null
             ? (string.IsNullOrWhiteSpace(hostAdapter) ? null : hostAdapter.Trim())
             : (hostSupportsUi ? "avalonia" : null);
