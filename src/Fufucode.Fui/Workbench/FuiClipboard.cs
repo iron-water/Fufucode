@@ -10,6 +10,8 @@ internal sealed record FuiClipboardResult(bool Success, int Characters, int Byte
         new(false, text.EnumerateRunes().Count(), Encoding.UTF8.GetByteCount(text), error);
 }
 
+internal sealed record FuiClipboardHtml(string Html, string? SourceUrl = null);
+
 internal interface IFuiClipboard
 {
     FuiClipboardResult CopyText(string text);
@@ -19,18 +21,32 @@ internal interface IFuiClipboard
         error = "当前剪贴板适配器不支持文本读取。";
         return false;
     }
+
+    bool TryReadHtml(out FuiClipboardHtml html)
+    {
+        html = new("");
+        return false;
+    }
+
+    bool HasImage() => false;
+
+    string[]? ReadDropEntries(int maxEntries = ProjectFiles.MaxAttachments) => null;
 }
 
 /// <summary>
-/// Writes CF_UNICODETEXT through the Windows clipboard API. OSC 52 is deliberately not emitted:
-/// the terminal protocol has no reliable acknowledgement, so it cannot provide the success receipt
-/// FUI promises here.
+/// Writes CF_UNICODETEXT through the Windows clipboard API and reads CF_HDROP, PNG/DIB image presence,
+/// HTML Format (CF_HTML), and CF_UNICODETEXT. OSC 52 is deliberately not emitted: the terminal protocol
+/// has no reliable acknowledgement, so it cannot provide the success receipt FUI promises here.
 /// </summary>
 internal sealed class WindowsTextClipboard : IFuiClipboard
 {
     internal static WindowsTextClipboard Instance { get; } = new();
     private const uint CfUnicodeText = 13;
     private const uint GMemMoveable = 0x0002;
+    private const int MaxHtmlClipboardBytes = 8 * 1024 * 1024;
+    private static readonly uint CfHtmlFormat = OperatingSystem.IsWindows()
+        ? RegisterClipboardFormatW("HTML Format")
+        : 0;
 
     public FuiClipboardResult CopyText(string text)
     {
@@ -135,6 +151,60 @@ internal sealed class WindowsTextClipboard : IFuiClipboard
             if (opened) CloseClipboard();
         }
     }
+
+    public bool TryReadHtml(out FuiClipboardHtml html)
+    {
+        html = new("");
+        if (!OperatingSystem.IsWindows() || CfHtmlFormat == 0) return false;
+        if (!IsClipboardFormatAvailable(CfHtmlFormat)) return false;
+
+        nint memory = 0;
+        var opened = false;
+        var locked = false;
+        try
+        {
+            for (var attempt = 0; attempt < 4 && !opened; attempt++)
+            {
+                opened = OpenClipboard(0);
+                if (!opened) Thread.Sleep(10);
+            }
+            if (!opened) return false;
+            memory = GetClipboardData(CfHtmlFormat);
+            if (memory == 0) return false;
+            var size = GlobalSize(memory);
+            if (size == 0 || size > (nuint)MaxHtmlClipboardBytes) return false;
+            var target = GlobalLock(memory);
+            if (target == 0) return false;
+            locked = true;
+            var raw = new byte[(int)size];
+            Marshal.Copy(target, raw, 0, raw.Length);
+            var nul = Array.IndexOf(raw, (byte)0);
+            if (nul >= 0) raw = raw[..nul];
+            if (SmartPasteRouter.ParseCfHtmlBytes(raw) is { Html.Length: > 0 } parsed)
+            {
+                html = parsed;
+                return true;
+            }
+            return false;
+        }
+        catch (Exception ex) when (ex is Win32Exception or OverflowException or OutOfMemoryException)
+        {
+            return false;
+        }
+        finally
+        {
+            if (locked) GlobalUnlock(memory);
+            if (opened) CloseClipboard();
+        }
+    }
+
+    public bool HasImage() => OperatingSystem.IsWindows() && ProjectImage.HasWindowsClipboardImage();
+
+    public string[]? ReadDropEntries(int maxEntries = ProjectFiles.MaxAttachments) =>
+        OperatingSystem.IsWindows() ? ProjectImage.ReadWindowsClipboardEntries(maxEntries) : null;
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern uint RegisterClipboardFormatW(string format);
 
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

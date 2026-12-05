@@ -9,7 +9,7 @@ using Fufucode.Core.Backend;
 namespace Fufucode.Fui;
 
 /// <summary>Owns one actual FUMO lease. No subprocess or external-backend selection path.</summary>
-internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession, IChatAttachments,
+internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession, IChatAttachments, IFuiStructuredPromptSession,
     IFuiPlanSession, IFuiSessionInspector, IFuiStatusProvider, IFuiRuntimeCatalogSource, IFuiProviderSession,
     IFuiBusyPromptSession, IFuiBusyAttachmentSession, IFuiQueueControlSession, IFuiContextNoteSession,
     IFuiSessionSyncSession, IFuiDialogSession, IFuiPluginSession
@@ -59,7 +59,10 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
         _ui.ExtensionUiRequestClosed += OnNativeRequestClosed;
         session.Chat.Event += OnSessionEvent;
         if (session.Chat is NativeCSharpChatSession nativeChat)
+        {
             nativeChat.BackgroundCommandsChanged += OnBackgroundCommandsChanged;
+            AttachReadImageHooks();
+        }
         foreach (var (id, reason) in project.Plugins.LoadErrors)
             _events.Writer.TryWrite(new TuiEvent.Message("plugin:" + id, "info", $"插件 {id}：{reason}"));
         if (session.Coordinator.Snapshot.LastResult == TaskResult.Interrupted)

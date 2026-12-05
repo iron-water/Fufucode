@@ -41,6 +41,7 @@ await Suite("transcript workbench", TranscriptWorkbenchTests.RunAsync);
 await Suite("catalog workbench", CatalogWorkbenchTests.RunAsync);
 await Suite("plugins workbench", PluginsWorkbenchTests.RunAsync);
 await Suite("OMP input", OmpInputTests.RunAsync);
+await Suite("structured input & read_image", StructuredInputAndReadImageTests.RunAsync);
 await Sync("navigation & panel", NavigationPanelTests.Run);
 await Suite("session titles", SessionTitleTests.RunAsync);
 await Suite("feedback wave (18 items)", FeedbackWaveTests.RunAsync);

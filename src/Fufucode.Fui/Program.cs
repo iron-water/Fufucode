@@ -61,6 +61,7 @@ internal static class Program
                     lifetime.Token.ThrowIfCancellationRequested();
                     controller.Update();
                     if (surface.SizeChanged) controller.InvalidateApprovalFrame();
+                    if (surface.ConsumeFocusGained()) controller.NotifyTerminalFocusGained();
                     for (var n = 0; n < 128 && !controller.Exiting; n++)
                     {
                         var key = surface.PollKey(out var pasted);

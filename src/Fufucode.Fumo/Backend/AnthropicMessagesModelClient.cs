@@ -188,12 +188,7 @@ public sealed class AnthropicMessagesModelClient : SseModelClientBase
                 case PureAgentRole.System:
                     continue;
                 case PureAgentRole.Tool:
-                    Append("user", new JsonArray(new JsonObject
-                    {
-                        ["type"] = "tool_result",
-                        ["tool_use_id"] = message.ToolCallId ?? "call_0",
-                        ["content"] = string.IsNullOrEmpty(message.Content) ? "(无输出)" : message.Content,
-                    }));
+                    Append("user", new JsonArray(BuildToolResultBlock(message)));
                     break;
                 case PureAgentRole.Assistant:
                     Append("assistant", AssistantContent(message));
@@ -212,6 +207,46 @@ public sealed class AnthropicMessagesModelClient : SseModelClientBase
         foreach (var (role, content) in turns)
             result.Add(new JsonObject { ["role"] = role, ["content"] = content });
         return result;
+    }
+
+    private static JsonObject BuildToolResultBlock(PureAgentMessage message)
+    {
+        var toolUseId = message.ToolCallId ?? "call_0";
+        var text = string.IsNullOrEmpty(message.Content) ? "(无输出)" : message.Content;
+        if (message.Images is not { Count: > 0 } images)
+        {
+            return new JsonObject
+            {
+                ["type"] = "tool_result",
+                ["tool_use_id"] = toolUseId,
+                ["content"] = text,
+            };
+        }
+        var content = new JsonArray { new JsonObject { ["type"] = "text", ["text"] = text } };
+        var missing = 0;
+        foreach (var image in images)
+        {
+            var data = SessionImageStore.Resolve(image);
+            if (string.IsNullOrEmpty(data)) { missing++; continue; }
+            content.Add(new JsonObject
+            {
+                ["type"] = "image",
+                ["source"] = new JsonObject
+                {
+                    ["type"] = "base64",
+                    ["media_type"] = image.MimeType,
+                    ["data"] = data,
+                },
+            });
+        }
+        if (missing > 0)
+            content.Add(new JsonObject { ["type"] = "text", ["text"] = $"[有 {missing} 张历史工具图片附件已不可读，未随本次请求发送]" });
+        return new JsonObject
+        {
+            ["type"] = "tool_result",
+            ["tool_use_id"] = toolUseId,
+            ["content"] = content,
+        };
     }
 
     private static JsonArray UserContent(PureAgentMessage message)

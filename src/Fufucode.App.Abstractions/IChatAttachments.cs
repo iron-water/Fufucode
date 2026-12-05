@@ -5,10 +5,53 @@ using System.Threading.Tasks;
 namespace Fufucode.App.Abstractions;
 
 public sealed record ChatImage(string Data, string MimeType);
+
+public enum ChatInputPartKind
+{
+    Text,
+    PastedContent,
+    File,
+    Document,
+    Directory,
+    Archive,
+    Image,
+    BinaryMetadata
+}
+
+/// <summary>
+/// 结构化用户输入片段：把用户指令、隔离粘贴块、文件/文档切片、目录树、图片和二进制元信息
+/// 作为显式强类型 Part 传给后端，避免提交时被迫压扁成单一无结构字符串。
+/// </summary>
+public sealed record ChatInputPart(
+    ChatInputPartKind Kind,
+    string Text = "",
+    ChatImage? Image = null,
+    string? Label = null,
+    string? Path = null,
+    string? MimeType = null,
+    string? Selector = null,
+    string? ContentHash = null,
+    int? RefId = null,
+    bool IsTruncated = false);
+
+/// <summary>
+/// 完整的结构化提交载荷。保留 <see cref="Text"/> 与 <see cref="Images"/> 投影以兼容既有后端，
+/// 同时携带 <see cref="Parts"/> 供支持结构化输入的内核按块处理与展示。
+/// </summary>
+public sealed record ChatPromptPayload(
+    string Text,
+    IReadOnlyList<ChatImage> Images,
+    IReadOnlyList<ChatInputPart> Parts,
+    string? DisplayText = null);
+
 public interface IChatAttachments
 {
     bool CanSendImages { get; }
     Task SendWithImagesAsync(string text, IReadOnlyList<ChatImage> images, CancellationToken cancellationToken = default);
+
+    /// <summary>发送结构化多模态输入；默认回退到 <see cref="SendWithImagesAsync"/> 保持零破坏兼容。</summary>
+    Task SendStructuredAsync(ChatPromptPayload payload, CancellationToken cancellationToken = default) =>
+        SendWithImagesAsync(payload.Text, payload.Images, cancellationToken);
 }
 
 /// <summary>

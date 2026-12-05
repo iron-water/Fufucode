@@ -63,6 +63,78 @@ internal sealed partial class FumoTuiSession
         await submitted;
     }
 
+    public async Task SendStructuredAsync(ChatPromptPayload payload, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(payload);
+        if (payload.Images.Count == 0)
+        {
+            Task submittedText;
+            lock (_lifecycle)
+            {
+                EnsureIdleForPrompt(cancellationToken);
+                submittedText = _session.Chat is IChatAttachments media
+                    ? SubmitPrompt(() => media.SendStructuredAsync(payload, cancellationToken), null)
+                    : SubmitPrompt(() => _session.Chat.SendAsync(payload.Text, cancellationToken), null);
+            }
+            await submittedText;
+            return;
+        }
+
+        string model;
+        long revision;
+        Task<bool?> probe;
+        lock (_lifecycle)
+        {
+            EnsureIdleForPrompt(cancellationToken);
+            if (_imageEndpoint is null || Model is not { Length: > 0 } selected)
+                throw new InvalidOperationException("未配置图片输入所需的模型端点或模型。");
+            model = selected;
+            revision = _turnRevision;
+            probe = GetImageProbe(model);
+        }
+        var declared = await probe.WaitAsync(cancellationToken);
+        Task submitted;
+        lock (_lifecycle)
+        {
+            EnsureIdleForPrompt(cancellationToken);
+            if (Model != model || revision != _turnRevision) throw new InvalidOperationException("模型或回合已切换；请重新发送。");
+            if (_session.Chat is not IChatAttachments media) throw new InvalidOperationException("此 FUMO 会话未提供图片发送接口。");
+            if (!AllowsImages(model, media, declared))
+                throw new InvalidOperationException(declared == false
+                    ? $"模型 {model} 不支持图片输入。"
+                    : $"无法确认模型 {model} 的图片输入能力。");
+            var displayImages = ToDisplayImages(payload.Images);
+            submitted = SubmitPrompt(() => media.SendStructuredAsync(payload, cancellationToken), displayImages);
+        }
+        await submitted;
+    }
+
+    internal void AttachReadImageHooks()
+    {
+        if (_session.Chat is not NativeCSharpChatSession native) return;
+        native.ConfigureImageCapabilityGate(() =>
+        {
+            lock (_lifecycle)
+            {
+                if (_closing || _imageEndpoint is null || Model is not { Length: > 0 } model)
+                    return null;
+                var probe = GetImageProbe(model);
+                if (!probe.IsCompletedSuccessfully) return null;
+                return AllowsImages(model, native, probe.Result);
+            }
+        });
+        native.ConfigureImageNormalizer((sourceBytes, sourceMime) =>
+        {
+            ProjectImage.TryInspect(sourceBytes, sourceMime, out var origW, out var origH, out _, out var decoded);
+            var (wireBytes, wireMime) = ProjectImage.PrepareModelImage(
+                "read_image", sourceBytes, sourceMime, decoded, ProjectFiles.MaxAttachmentBytes);
+            ProjectImage.TryInspect(wireBytes, wireMime, out var newW, out var newH, out _, out _);
+            var resized = origW > 0 && origH > 0 && newW > 0 && newH > 0 && (origW != newW || origH != newH);
+            return (wireBytes, wireMime, newW > 0 ? newW : origW, newH > 0 ? newH : origH,
+                resized ? origW : null, resized ? origH : null);
+        });
+    }
+
     public Task SteerWithImagesAsync(string text, IReadOnlyList<ChatImage> images, CancellationToken ct) =>
         SubmitBusyWithImagesAsync(steer: true, text, images, ct);
 

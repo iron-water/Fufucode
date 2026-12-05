@@ -48,6 +48,35 @@ internal static class ProjectImage
     public static bool IsNativeModelMime(string mimeType) => mimeType is
         "image/png" or "image/jpeg" or "image/webp" or "image/gif";
 
+    /// <summary>
+    /// Sniffs image MIME type purely from magic bytes (used for extensionless files or raw buffers).
+    /// Callers handling files WITH a known image extension still enforce <see cref="TryInspect"/>
+    /// so mismatched/spoofed files (e.g. text renamed to <c>.jpg</c>) are rejected.
+    /// </summary>
+    public static string? SniffMimeType(ReadOnlySpan<byte> data)
+    {
+        ReadOnlySpan<byte> pngSig = [137, 80, 78, 71, 13, 10, 26, 10];
+        if (data.Length >= 8 && data[..8].SequenceEqual(pngSig))
+            return "image/png";
+        if (data.Length >= 3 && data[0] == 0xff && data[1] == 0xd8 && data[2] == 0xff)
+            return "image/jpeg";
+        if (data.Length >= 12 && data[..4].SequenceEqual("RIFF"u8) && data[8..12].SequenceEqual("WEBP"u8))
+            return "image/webp";
+        if (data.Length >= 6 && (data[..6].SequenceEqual("GIF87a"u8) || data[..6].SequenceEqual("GIF89a"u8)))
+            return "image/gif";
+        if (data.Length >= 18 && data[0] == (byte)'B' && data[1] == (byte)'M')
+            return "image/bmp";
+        if (IsTiffHeader(data))
+            return "image/tiff";
+        if (data.Length >= 22 && data[0] == 0 && data[1] == 0 && data[2] == 1 && data[3] == 0)
+            return "image/x-icon";
+        if (HasIsoBrand(data, "avif", "avis"))
+            return "image/avif";
+        if (HasIsoBrand(data, "heic", "heix", "hevc", "hevx"))
+            return "image/heic";
+        return null;
+    }
+
     internal const int MaxModelImageDimension = 2048;
     internal const int MaxModelImageBytes = 4 * 1024 * 1024;
 
@@ -280,7 +309,13 @@ internal static class ProjectImage
     }
 
     internal static string[]? ReadWindowsClipboardFiles() =>
-        OperatingSystem.IsWindows() ? WindowsClipboard.ReadDropFiles() : null;
+        OperatingSystem.IsWindows() ? WindowsClipboard.ReadDropFiles(includeDirectories: false, ProjectFiles.MaxAttachments) : null;
+
+    internal static string[]? ReadWindowsClipboardEntries(int maxEntries = ProjectFiles.MaxAttachments) =>
+        OperatingSystem.IsWindows() ? WindowsClipboard.ReadDropFiles(includeDirectories: true, maxEntries) : null;
+
+    internal static bool HasWindowsClipboardImage() =>
+        OperatingSystem.IsWindows() && WindowsClipboard.HasImageFormat();
 
     // Clipboard images are converted to the same PNG path used by project attachments. Only PNG,
     // CF_DIBV5 and CF_DIB are accepted; the system clipboard is opened read-only and never cleared.
@@ -437,10 +472,24 @@ internal static class ProjectImage
     private static class WindowsClipboard
     {
         private const uint CfDib = 8, CfDibV5 = 17, CfHDrop = 15;
+        private static readonly uint CfPng = OperatingSystem.IsWindows() ? RegisterClipboardFormatW("PNG") : 0;
 
-        internal static string[]? ReadDropFiles()
+        internal static bool HasImageFormat()
         {
-            if (!OperatingSystem.IsWindows()) return null;
+            if (!OperatingSystem.IsWindows()) return false;
+            try
+            {
+                return (CfPng != 0 && IsClipboardFormatAvailable(CfPng))
+                    || IsClipboardFormatAvailable(CfDibV5)
+                    || IsClipboardFormatAvailable(CfDib);
+            }
+            catch { return false; }
+        }
+
+        internal static string[]? ReadDropFiles(bool includeDirectories = false, int maxEntries = ProjectFiles.MaxAttachments)
+        {
+            if (!OperatingSystem.IsWindows() || maxEntries <= 0) return null;
+            if (!IsClipboardFormatAvailable(CfHDrop)) return null;
             for (var attempt = 0; attempt < 4; attempt++)
             {
                 if (!OpenClipboard(0))
@@ -454,29 +503,31 @@ internal static class ProjectImage
                     var offset = BitConverter.ToInt32(raw, 0);
                     var wide = BitConverter.ToInt32(raw, 16) != 0;
                     if (offset < 20 || offset >= raw.Length) return null;
-                    var paths = new List<string>(ProjectFiles.MaxAttachments);
+                    var paths = new List<string>(Math.Min(maxEntries, 16));
                     var pos = offset;
                     if (wide)
                     {
-                        while (pos + 2 <= raw.Length && paths.Count < ProjectFiles.MaxAttachments)
+                        while (pos + 2 <= raw.Length && paths.Count < maxEntries)
                         {
                             var end = pos;
                             while (end + 2 <= raw.Length && (raw[end] != 0 || raw[end + 1] != 0)) end += 2;
                             if (end == pos) break;
                             var p = System.Text.Encoding.Unicode.GetString(raw, pos, end - pos);
-                            if (p.Length > 0 && File.Exists(p)) paths.Add(p);
+                            if (p.Length > 0 && (File.Exists(p) || (includeDirectories && Directory.Exists(p))))
+                                paths.Add(p);
                             pos = end + 2;
                         }
                     }
                     else
                     {
-                        while (pos < raw.Length && paths.Count < ProjectFiles.MaxAttachments)
+                        while (pos < raw.Length && paths.Count < maxEntries)
                         {
                             var end = pos;
                             while (end < raw.Length && raw[end] != 0) end++;
                             if (end == pos) break;
                             var p = System.Text.Encoding.Default.GetString(raw, pos, end - pos);
-                            if (p.Length > 0 && File.Exists(p)) paths.Add(p);
+                            if (p.Length > 0 && (File.Exists(p) || (includeDirectories && Directory.Exists(p))))
+                                paths.Add(p);
                             pos = end + 1;
                         }
                     }
@@ -548,6 +599,7 @@ internal static class ProjectImage
 
         [DllImport("user32.dll", SetLastError = true)] private static extern bool OpenClipboard(nint owner);
         [DllImport("user32.dll", SetLastError = true)] private static extern bool CloseClipboard();
+        [DllImport("user32.dll", SetLastError = true)] private static extern bool IsClipboardFormatAvailable(uint format);
         [DllImport("user32.dll", SetLastError = true)] private static extern nint GetClipboardData(uint format);
         [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern uint RegisterClipboardFormatW(string format);

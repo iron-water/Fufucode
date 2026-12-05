@@ -42,7 +42,12 @@ public sealed record PureModelRequest(
 /// 图片附件。Base64 数据只在内存与模型请求里存在；落盘时改写成 <see cref="FilePath"/>，
 /// 避免几十 MB 的历史每轮重发、会话文件无限膨胀。
 /// </summary>
-public sealed record PureImageAttachment(string Base64Data, string MimeType, string? FilePath = null);
+public sealed record PureImageAttachment(string Base64Data, string MimeType, string? FilePath = null)
+{
+    /// <summary>内容寻址附件标识（如 <c>sha256:...</c>），用于跨轮引用与去重。</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? AttachmentId { get; init; }
+}
 
 /// <summary>模型请求/工具调度共用的一条消息。支持工具调用与结果的精确关联。</summary>
 public sealed record PureAgentMessage(
@@ -100,6 +105,10 @@ public sealed record PureToolResult(string Id, bool Success, string Content)
 {
     public bool Detached { get; init; }
     public bool Cancelled { get; init; }
+
+    /// <summary>工具返回的多模态图片块（如 <c>read_image</c>）；落盘时由事件存储自动外置到 <c>.assets/</c>。</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<PureImageAttachment>? Images { get; init; }
 }
 
 /// <summary>工具调度契约。</summary>

@@ -6,7 +6,13 @@ internal enum ComposerAtomKind
 {
     Paste,
     Image,
-    File
+    File,
+    Document,
+    Directory,
+    Archive,
+    Diff,
+    Binary,
+    Url
 }
 
 internal sealed record ComposerAtom(
@@ -16,7 +22,12 @@ internal sealed record ComposerAtom(
     string Expansion,
     int LineCount,
     string? AttachmentPath = null,
-    string? DetailLabel = null);
+    string? DetailLabel = null,
+    string? ContentHash = null,
+    string? FormatBadge = null,
+    string? Selector = null,
+    bool WrapAsPastedContent = false,
+    bool IsUnavailable = false);
 
 internal sealed record ComposerDraftState(
     string Text,
@@ -35,6 +46,50 @@ internal sealed partial class Composer
 
     internal IReadOnlyDictionary<string, ComposerAtom> Atoms => _atoms;
     internal bool HasAtoms => _atoms.Count != 0;
+    internal int NextAtomIdFloor => _nextAtomId;
+
+    /// <summary>
+    /// Advances the session-global monotonic reference counter floor (modeled on OMP's session-refs
+    /// tracker) so chip numbers (<c>#1</c>, <c>#2</c>, …) remain unique across turns in a session.
+    /// </summary>
+    internal void SyncSessionRefFloor(int maxSeenId)
+    {
+        if (maxSeenId > _nextAtomId) _nextAtomId = maxSeenId;
+    }
+
+    internal static int ScanMaxSessionRefId(IEnumerable<TuiLine> history)
+    {
+        var max = 0;
+        foreach (var line in history)
+        {
+            if (string.IsNullOrEmpty(line.Text)) continue;
+            var text = line.Text;
+            for (var i = 0; i < text.Length - 1; i++)
+            {
+                if (text[i] == '#' && char.IsAsciiDigit(text[i + 1]) &&
+                    (i == 0 || text[i - 1] == ' ' || text[i - 1] == '['))
+                {
+                    var end = i + 1;
+                    while (end < text.Length && char.IsAsciiDigit(text[end]) && end - i <= 7) end++;
+                    if (int.TryParse(text.AsSpan(i + 1, end - i - 1), out var n) && n > max && n < 100_000)
+                        max = n;
+                    i = end - 1;
+                }
+                else if (text[i] == '$' && i + 6 < text.Length && text[i + 1] == '$' &&
+                         (text.AsSpan(i + 2).StartsWith("IMG", StringComparison.Ordinal) ||
+                          text.AsSpan(i + 2).StartsWith("ATT", StringComparison.Ordinal)))
+                {
+                    var start = i + 5;
+                    var end = start;
+                    while (end < text.Length && char.IsAsciiDigit(text[end]) && end - start <= 6) end++;
+                    if (end > start && end + 1 < text.Length && text[end] == '$' && text[end + 1] == '$' &&
+                        int.TryParse(text.AsSpan(start, end - start), out var n) && n > max && n < 100_000)
+                        max = n;
+                }
+            }
+        }
+        return max;
+    }
 
     internal void LoadInitialHistory(IEnumerable<string> items)
     {
@@ -53,6 +108,34 @@ internal sealed partial class Composer
         }
         _historyIndex = _history.Count;
     }
+
+    internal void LoadInitialStructuredHistory(IEnumerable<(string ExpandedText, ComposerDraftState? Draft)> items)
+    {
+        foreach (var (raw, draft) in items)
+        {
+            var clean = TerminalText.Clean(raw, 0, out _, expandTabs: false);
+            if (string.IsNullOrWhiteSpace(clean)) continue;
+            if (_history.Count != 0 && _history[^1] == clean) continue;
+            if (_history.Count == 100)
+            {
+                _history.RemoveAt(0);
+                if (_historyEntries.Count > 0) _historyEntries.RemoveAt(0);
+            }
+            _history.Add(clean);
+            _historyEntries.Add(draft is not null
+                ? new(draft.Text, Math.Clamp(draft.Cursor, 0, draft.Text.Length), CloneAtoms(draft.Atoms))
+                : new(clean, clean.Length, null));
+            if (draft?.Atoms is { Count: > 0 } loadedAtoms)
+            {
+                foreach (var atom in loadedAtoms.Values)
+                    if (atom.Id > _nextAtomId) _nextAtomId = atom.Id;
+            }
+        }
+        _historyIndex = _history.Count;
+    }
+
+    internal PromptDocument BuildPromptDocument(int largePasteLines = LargePasteMenuLines) =>
+        PromptDocument.FromDraft(Text, _atoms, largePasteLines);
 
     internal ComposerDraftState ExportDraft() =>
         new(Text, Cursor, CloneAtoms(_atoms));
@@ -82,7 +165,8 @@ internal sealed partial class Composer
         return null;
     }
 
-    internal void InsertPastedText(string text, out ComposerAtom? foldedAtom)
+    internal void InsertPastedText(string text, out ComposerAtom? foldedAtom,
+        PasteCacheStore? pasteCache = null, string? formatBadge = null)
     {
         foldedAtom = null;
         if (text.Length == 0) return;
@@ -92,10 +176,18 @@ internal sealed partial class Composer
         {
             BeginCommand();
             var id = ++_nextAtomId;
+            var badge = string.IsNullOrWhiteSpace(formatBadge) ? SmartPasteRouter.DetectPasteFormat(normalized) : formatBadge;
+            var badgeSuffix = badge is not ("文本" or "URL") ? $" · {badge}" : "";
             var token = lines > PasteCollapseLines
-                ? $"[📄 #{id} · {lines}行]"
-                : $"[📄 #{id} · {normalized.Length}字]";
-            foldedAtom = new(id, ComposerAtomKind.Paste, token, normalized, lines);
+                ? $"[📄 #{id} · {lines}行{badgeSuffix}]"
+                : $"[📄 #{id} · {normalized.Length}字{badgeSuffix}]";
+            var contentHash = pasteCache is not null
+                ? pasteCache.Store(normalized)
+                : PasteCacheStore.ComputeHash(normalized);
+            foldedAtom = new(id, ComposerAtomKind.Paste, token, normalized, lines,
+                DetailLabel: $"{lines} 行 · {normalized.Length} 字",
+                ContentHash: contentHash,
+                FormatBadge: badge);
             _atoms[token] = foldedAtom;
             InsertValue(token);
             return;
@@ -105,26 +197,58 @@ internal sealed partial class Composer
     }
 
     internal ComposerAtom InsertAttachmentAtom(ComposerAtomKind kind, string fileName, string attachmentPath,
-        string expansion, string? detailLabel = null)
+        string expansion, string? detailLabel = null, string? selector = null, string? formatBadge = null,
+        string? contentHash = null, bool appendTrailingSpace = true)
     {
         BeginCommand();
         var id = ++_nextAtomId;
         var cleanName = TerminalText.SingleLine(fileName);
-        if (cleanName.Length == 0) cleanName = "文件";
+        if (cleanName.Length == 0) cleanName = kind == ComposerAtomKind.Directory ? "目录" : "文件";
         var shortName = TerminalText.Clip(cleanName, 16, tail: true);
-        var token = kind == ComposerAtomKind.Image
-            ? $"[📷 #{id}]"
-            : $"[📄 #{id} · {shortName}]";
-        var atom = new ComposerAtom(id, kind, token, expansion, 1, attachmentPath, detailLabel);
+        var selSuffix = string.IsNullOrWhiteSpace(selector) ? "" : TerminalText.Clip(selector, 12);
+        var token = kind switch
+        {
+            ComposerAtomKind.Image => $"[📷 #{id}]",
+            ComposerAtomKind.Document => $"[📑 #{id} · {shortName}{selSuffix}]",
+            ComposerAtomKind.Directory => $"[📁 #{id} · {shortName.TrimEnd('/', '\\')}/]",
+            ComposerAtomKind.Archive => $"[📦 #{id} · {shortName}]",
+            ComposerAtomKind.Binary => $"[⚙ #{id} · {shortName}]",
+            ComposerAtomKind.Diff => $"[± #{id} · {shortName}]",
+            ComposerAtomKind.Url => $"[🔗 #{id} · {shortName}]",
+            _ => $"[📄 #{id} · {shortName}{selSuffix}]"
+        };
+        var atom = new ComposerAtom(id, kind, token, expansion, 1, attachmentPath, detailLabel,
+            ContentHash: contentHash, FormatBadge: formatBadge, Selector: selector);
         _atoms[token] = atom;
         var insertText = token;
-        if (Cursor < _buffer.Length && !char.IsWhiteSpace(_buffer[Cursor]))
-            insertText += " ";
-        else if (Cursor == _buffer.Length)
-            insertText += " ";
+        if (appendTrailingSpace)
+        {
+            if (Cursor < _buffer.Length && !char.IsWhiteSpace(_buffer[Cursor]))
+                insertText += " ";
+            else if (Cursor == _buffer.Length)
+                insertText += " ";
+        }
         InsertValue(insertText);
         return atom;
     }
+
+    internal bool InsertLiteralText(string text)
+    {
+        if (string.IsNullOrEmpty(text)) return false;
+        BeginCommand();
+        InsertValue(NormalizeNewlines(text));
+        return true;
+    }
+
+    internal static ComposerAtomKind AtomKindFor(FileAttachment file) => file.Kind switch
+    {
+        FileAttachmentKind.Image => ComposerAtomKind.Image,
+        FileAttachmentKind.Document => ComposerAtomKind.Document,
+        FileAttachmentKind.Directory => ComposerAtomKind.Directory,
+        FileAttachmentKind.Archive => ComposerAtomKind.Archive,
+        FileAttachmentKind.Binary => ComposerAtomKind.Binary,
+        _ => file.MimeType is not null ? ComposerAtomKind.Image : ComposerAtomKind.File
+    };
 
     internal bool RemoveAtomToken(string? token)
     {

@@ -82,6 +82,11 @@ internal sealed partial class TuiController
         public string[] RemainingSegments = [];
     }
     private Submission? _send;
+    private ComposerDraftState? _pendingSendDraft;
+    private ComposerDraftState? _busyPromptDraft;
+    private readonly PasteCacheStore _pasteCache;
+    private string? _lastFoldedPasteToken;
+    private long _lastClipboardHintMs;
     private Task? _stop, _reply, _busyPrompt;
     private BusyPromptProgress? _busyPromptProgress;
     private CancellationTokenSource? _busyPromptCts;
@@ -102,9 +107,10 @@ internal sealed partial class TuiController
         ArgumentNullException.ThrowIfNull(session);
         this.token = token;
         _dataRoot = dataRoot;
+        _pasteCache = new PasteCacheStore(dataRoot);
         _settingsStore = settings ?? FuiSettingsStore.CreateEphemeral();
         _settings = _settingsStore.Current;
-        _editor = CreateEditor(_settings, dataRoot, session);
+        _editor = CreateEditor(_settings, dataRoot, _pasteCache, session);
         _terminal = terminal ?? FuiTerminalDetector.DetectCurrent();
         _terminalState = terminalState;
         _notification = notification;
@@ -212,16 +218,32 @@ internal sealed partial class TuiController
     }
 
     private static (FuiInputHistoryStore? History, Composer Composer) CreateEditor(FuiSettings settings, string? dataRoot,
-        ITuiSession session)
+        PasteCacheStore pasteCache, ITuiSession session)
     {
         var history = FuiInputHistoryStore.OpenOrNull(dataRoot);
         var composer = new Composer();
         composer.SetVimEnabled(settings.VimMode);
         if (history is not null)
-            composer.LoadInitialHistory(history.Recent());
+            composer.LoadInitialStructuredHistory(history.RecentStructured(pasteCache));
+        composer.SyncSessionRefFloor(Composer.ScanMaxSessionRefId(session.History));
         if (session is IFuiSessionSyncSession sync && sync.LoadPersistedDraft() is { Length: > 0 } draft)
             composer.Replace(draft, draft.Length);
         return (history, composer);
+    }
+
+    /// <summary>
+    /// Debounced focus-regain hook (Claude Code <c>clipboard-image-hint</c> pattern): surfaces a subtle
+    /// status hint when returning to the terminal with an image sitting in the clipboard.
+    /// </summary>
+    internal void NotifyTerminalFocusGained()
+    {
+        if (_busy || _picker is not null || _dialog is not null || _approvals.Count != 0) return;
+        var now = Environment.TickCount64;
+        if (now - _lastClipboardHintMs < 30_000) return;
+        if (!_clipboard.HasImage()) return;
+        _lastClipboardHintMs = now;
+        _status = "剪贴板有图片 · Ctrl+V 粘贴";
+        Dirty = true;
     }
 
     private static List<TuiLine> InitialLines(ITuiSession session, FuiSettingsStore? store)
@@ -603,13 +625,7 @@ internal sealed partial class TuiController
         }
         if (((ctrl && key.Key == ConsoleKey.V) || (shift && key.Key == ConsoleKey.Insert)) && _picker is null)
         {
-            if (PasteClipboardText()) return;
-            if (ProjectImage.ReadWindowsClipboardFiles() is { Length: > 0 } clipFiles)
-            {
-                AttachPastedFilePaths(clipFiles);
-                return;
-            }
-            PasteClipboardImage(insertChip: true);
+            HandleSmartClipboardPaste();
             return;
         }
         if (ctrl && key.Key == ConsoleKey.X && _composer.HasSelection && _picker is null)
@@ -689,6 +705,48 @@ internal sealed partial class TuiController
         return PasteText(text);
     }
 
+    private void HandleSmartClipboardPaste()
+    {
+        // Priority 1: Explorer/Finder CF_HDROP entries (supports BOTH files and folders!).
+        if (_job is null && _providerSetup is null && _inlineEdit is null && _dialog is null &&
+            _clipboard.ReadDropEntries(Math.Max(1, ProjectFiles.MaxAttachments - _attachments.Count)) is { Length: > 0 } dropEntries)
+        {
+            AttachPastedFilePaths(dropEntries);
+            return;
+        }
+
+        // Priority 2: Rich HTML clipboard (CF_HTML) with inline data:image/* or semantic tables/headings/lists/links.
+        // Plain IDE syntax-highlighted code snippets have ShouldPreferOverPlainText == false so CF_UNICODETEXT wins.
+        if (_dialog is null && _providerSetup is null && _inlineEdit is null &&
+            _clipboard.TryReadHtml(out var clipHtml))
+        {
+            var converted = SmartPasteRouter.ConvertHtmlClipboard(clipHtml);
+            if (converted.ShouldPreferOverPlainText && PasteText(converted.Markdown))
+            {
+                if (converted.InlineImageCount > 0)
+                    _status = $"已从富文本剪贴板转换 Markdown（含 {converted.InlineImageCount} 张内嵌图片）";
+                return;
+            }
+        }
+
+        var hasText = _clipboard.TryReadText(out var clipText, out _);
+
+        // Priority 3: Native clipboard bitmap (PNG / DIBV5 / DIB) when there is no text or only a trivial
+        // image URL/filename companion (so copying an image from a browser/chat app isn't shadowed by text).
+        if (_dialog is null && _providerSetup is null && _inlineEdit is null &&
+            _clipboard.HasImage() && (!hasText || SmartPasteRouter.IsTrivialImageTextCompanion(clipText)))
+        {
+            PasteClipboardImage(insertChip: true);
+            return;
+        }
+
+        // Priority 4: Plain text routed through SmartPasteRouter (in-place path/dir/slice/data-URI extraction).
+        if (hasText && PasteText(clipText)) return;
+
+        // Fallback: check clipboard image directly (covers ClipboardImage.OverrideForTests in unit tests).
+        PasteClipboardImage(insertChip: true);
+    }
+
     internal bool PasteText(string rawText)
     {
         var clean = TerminalText.Clean(rawText, 0, out _, expandTabs: false);
@@ -696,44 +754,69 @@ internal sealed partial class TuiController
         if (_approvals.Count != 0 || _keyCaptureAction is not null) return false;
         if (_dialog is { } activeDialog)
         {
-            var pasted = activeDialog.PasteText(clean);
+            var sanitizedDialog = SmartPasteRouter.StripInvisibleSpoofing(clean, out _);
+            var pasted = activeDialog.PasteText(sanitizedDialog);
             if (pasted) Dirty = true;
             return pasted;
         }
         if (_picker is { } picker)
         {
-            foreach (var ch in clean) picker.Edit(new(ch, (ConsoleKey)0, false, false, false), 5);
+            var sanitizedPicker = SmartPasteRouter.StripInvisibleSpoofing(clean, out _);
+            foreach (var ch in sanitizedPicker) picker.Edit(new(ch, (ConsoleKey)0, false, false, false), 5);
             Dirty = true;
             return true;
         }
-        if (_job is null && _providerSetup is null && _inlineEdit is null &&
-            TryExtractPastedFilePaths(clean, _active.Project, out var pastedPaths))
+
+        var remainingSlots = Math.Max(0, ProjectFiles.MaxAttachments - _attachments.Count);
+        var analysis = SmartPasteRouter.AnalyzePaste(clean, _active.Project,
+            remainingSlots > 0 ? remainingSlots : ProjectFiles.MaxAttachments);
+        if (_job is null && _providerSetup is null && _inlineEdit is null && analysis.HasEntities)
         {
-            AttachPastedFilePaths(pastedPaths);
+            _lastFoldedPasteToken = null;
+            AttachSmartPasteSegments(analysis);
             return true;
         }
+
+        var sanitized = analysis.SanitizedText;
+        if (sanitized.Length == 0) return false;
+
+        // Repeat-paste toggle (Claude Code pattern): pasting the exact same folded block again
+        // expands the chip in place for direct editing instead of duplicating or popping up a modal.
+        if (_lastFoldedPasteToken is { Length: > 0 } lastToken &&
+            _composer.Atoms.TryGetValue(lastToken, out var prevAtom) &&
+            prevAtom.Kind == ComposerAtomKind.Paste &&
+            string.Equals(prevAtom.Expansion, sanitized, StringComparison.Ordinal))
+        {
+            PrepareComposerMutation();
+            _composer.ExpandAtomInDraft(lastToken);
+            _lastFoldedPasteToken = null;
+            _pendingLargePasteToken = null;
+            SyncComposerAtomsWithAttachments();
+            CloseCompletion();
+            _status = $"已展开粘贴 ({prevAtom.LineCount} 行) · Ctrl+Z 可重新折叠";
+            Dirty = true;
+            return true;
+        }
+
         PrepareComposerMutation();
-        _composer.InsertPastedText(clean, out var foldedAtom);
+        _composer.InsertPastedText(sanitized, out var foldedAtom, _pasteCache, analysis.FormatBadge);
         SyncComposerAtomsWithAttachments();
         CloseCompletion();
+        var stripNotice = analysis.StrippedInvisibleCount > 0 ? $" · 已清洗 {analysis.StrippedInvisibleCount} 个隐形字符" : "";
         if (foldedAtom is not null)
         {
-            if (foldedAtom.LineCount >= _settings.LargePasteLines && _job is null && _providerSetup is null && _inlineEdit is null)
-            {
-                _pendingLargePasteToken = foldedAtom.Token;
-                OpenPicker("large-paste", $"大粘贴处理 ({foldedAtom.LineCount} 行)",
-                [
-                    new("wrap", "作为 <attachment> 包裹块发送", $"保留 {foldedAtom.Token}，提交时包裹在 <attachment> 中"),
-                    new("artifact", "保存为粘贴文件并附加", "保存到会话隔离目录并作为上下文附件随消息发送"),
-                    new("inline", "保留行内折叠片段", $"保留 {foldedAtom.Token}，提交时直接展开为原文"),
-                    new("expand", "立即在输入框中展开正文", "将折叠片段还原为完整多行文本")
-                ], options: new(PreserveOrder: true, Detail: choice => choice.Detail));
-                _status = $"检测到 {foldedAtom.LineCount} 行大粘贴";
-                return true;
-            }
-            _status = $"已折叠粘贴 ({foldedAtom.LineCount} 行 · {foldedAtom.Expansion.Length} 字)";
+            _lastFoldedPasteToken = foldedAtom.Token;
+            _pendingLargePasteToken = foldedAtom.Token;
+            var fmt = foldedAtom.FormatBadge is { Length: > 0 } b && b != "文本" ? $" · {b}" : "";
+            _status = $"已折叠粘贴 ({foldedAtom.LineCount} 行{fmt}) · 再次 Ctrl+V 展开{stripNotice}";
         }
-        else RefreshCompletionAfterEdit();
+        else
+        {
+            _lastFoldedPasteToken = null;
+            if (analysis.StrippedInvisibleCount > 0)
+                _status = $"已清洗 {analysis.StrippedInvisibleCount} 个隐形字符";
+            RefreshCompletionAfterEdit();
+        }
         Dirty = true;
         return true;
     }
@@ -1541,6 +1624,7 @@ internal sealed partial class TuiController
         _busyPromptRevision = revision;
         _busyPromptFiles = attached;
         _busyPromptHistoryText = rawExpanded;
+        _busyPromptDraft = _composer.HasAtoms ? _composer.ExportDraft() : null;
         _status = effectiveAction == FuiEnterAction.Steer ? "正在提交插话" : "正在排队";
         if (!needsExtraction && segments.Count == 1)
         {
@@ -1615,8 +1699,10 @@ internal sealed partial class TuiController
         cts?.Dispose();
         var files = _busyPromptFiles;
         var historyText = _busyPromptHistoryText;
+        var historyDraft = _busyPromptDraft;
         _busyPromptFiles = [];
         _busyPromptHistoryText = null;
+        _busyPromptDraft = null;
         Dirty = true;
         try
         {
@@ -1624,7 +1710,7 @@ internal sealed partial class TuiController
             if (_composer.Revision == _busyPromptRevision)
             {
                 var taken = _composer.Take();
-                RecordInputHistory(historyText ?? taken);
+                RecordInputHistory(historyText ?? taken, historyDraft);
             }
             foreach (var file in files) _attachments.Remove(file);
             _status = _busyPromptAction == FuiEnterAction.Steer ? "插话已提交" : "已排队";
@@ -1672,14 +1758,17 @@ internal sealed partial class TuiController
     private void Submit()
     {
         var rawDraft = _composer.Text;
-        var text = _composer.HasAtoms ? _composer.ExpandText() : rawDraft;
+        var draftSnapshot = _composer.HasAtoms ? _composer.ExportDraft() : null;
+        var document = _composer.HasAtoms
+            ? _composer.BuildPromptDocument(_settings.LargePasteLines)
+            : PromptDocument.FromDraft(rawDraft, null, _settings.LargePasteLines);
+        var text = document.ToVerbatimText();
         if (_providerSetup is not null)
         {
             SubmitProviderSetup(text);
             return;
         }
-        if (string.IsNullOrWhiteSpace(text) &&
-            !_attachments.Any(file => file.MimeType is not null || file.Source == FileAttachmentSource.External))
+        if (string.IsNullOrWhiteSpace(text) && !HasStandaloneAttachment(_attachments))
             return;
         // Only treat leading '/' or '!' as local command/shell syntax when typed directly in raw draft text,
         // never when produced by expanding a folded paste atom.
@@ -1713,14 +1802,25 @@ internal sealed partial class TuiController
             }
         }
         if (_busy || _send is not null || _stop is not null || _job is not null) return; // Keep the next draft editable.
-        if (_settings.EmojiAutocomplete == "auto") text = EmojiShortcodes.ExpandCompletedShortcodes(text);
-        if (_attachments.Count != 0 || ComposerInputExtractor.HasPotentialReference(text))
+        var modelText = document.ToModelText();
+        if (rawDraft.StartsWith("//", StringComparison.Ordinal) && modelText.StartsWith("//", StringComparison.Ordinal))
+            modelText = modelText[1..];
+        if (_settings.EmojiAutocomplete == "auto") modelText = EmojiShortcodes.ExpandCompletedShortcodes(modelText);
+        var inputParts = document.ToInputParts();
+        var displayText = _composer.HasAtoms ? rawDraft : null;
+        if (_attachments.Count != 0 || ComposerInputExtractor.HasPotentialReference(modelText))
         {
-            SendWithContext(text);
+            SendWithContext(modelText, text, inputParts, displayText, draftSnapshot);
             return;
         }
-        Send(new FuiPrompt(text, []));
+        Send(new FuiPrompt(modelText, [], inputParts, displayText), historyText: text, draftSnapshot: draftSnapshot);
     }
+
+    private static bool HasStandaloneAttachment(IReadOnlyList<FileAttachment> files) =>
+        files.Any(file => file.MimeType is not null ||
+                          file.Source == FileAttachmentSource.External ||
+                          file.Kind is FileAttachmentKind.Document or FileAttachmentKind.Directory
+                              or FileAttachmentKind.Archive or FileAttachmentKind.Binary);
 
     private void PasteClipboardImage(bool insertChip = false)
     {
@@ -1736,7 +1836,8 @@ internal sealed partial class TuiController
         }, cancellable: true);
     }
 
-    private void Send(FuiPrompt prompt, string? historyText = null, IReadOnlyList<string>? autoAttachedPaths = null)
+    private void Send(FuiPrompt prompt, string? historyText = null, IReadOnlyList<string>? autoAttachedPaths = null,
+        ComposerDraftState? draftSnapshot = null)
     {
         _scroll = 0;
         ResetWheelGestures();
@@ -1745,10 +1846,18 @@ internal sealed partial class TuiController
         _status = autoAttachedPaths is { Count: > 0 }
             ? $"发送中 · 自动附加 {autoAttachedPaths.Count} 项"
             : "发送中";
-        var acknowledged = Invoke(() => prompt.Images.Count == 0
-            ? _active.SendAsync(prompt.Text, token)
-            : _active is IChatAttachments images ? images.SendWithImagesAsync(prompt.Text, prompt.Images, token)
-            : throw new InvalidOperationException("当前会话没有图片发送入口。"));
+        var hasStructuredParts = prompt.Parts is { Count: > 0 } p &&
+                                 (p.Count > 1 || p.Any(x => x.Kind != ChatInputPartKind.Text));
+        var acknowledged = Invoke(() =>
+        {
+            if (_active is IFuiStructuredPromptSession structured && (prompt.Images.Count > 0 || hasStructuredParts))
+                return structured.SendStructuredAsync(prompt.ToChatPayload(), token);
+            return prompt.Images.Count == 0
+                ? _active.SendAsync(prompt.Text, token)
+                : _active is IChatAttachments images ? images.SendWithImagesAsync(prompt.Text, prompt.Images, token)
+                : throw new InvalidOperationException("当前会话没有图片发送入口。");
+        });
+        _pendingSendDraft = draftSnapshot;
         _send = new(acknowledged, _composer.Revision, [.. _attachments], historyText);
         ObserveSend();
     }
@@ -1757,6 +1866,8 @@ internal sealed partial class TuiController
     {
         if (_send is not { Acknowledged.IsCompleted: true } sent) return;
         _send = null;
+        var draftSnapshot = _pendingSendDraft;
+        _pendingSendDraft = null;
         Dirty = true;
         try
         {
@@ -1764,7 +1875,8 @@ internal sealed partial class TuiController
             if (_composer.Revision == sent.DraftRevision)
             {
                 var taken = _composer.Take();
-                RecordInputHistory(sent.HistoryText ?? taken);
+                _lastFoldedPasteToken = null;
+                RecordInputHistory(sent.HistoryText ?? taken, draftSnapshot);
             }
             foreach (var file in sent.Files) _attachments.Remove(file);
         }

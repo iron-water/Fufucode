@@ -108,29 +108,65 @@ internal static partial class ComposerInputExtractor
         {
             ct.ThrowIfCancellationRequested();
             if (attachments.Count >= ProjectFiles.MaxAttachments) break;
+            if (token.IsDataImage)
+            {
+                var comma = token.Value.IndexOf(";base64,", StringComparison.OrdinalIgnoreCase);
+                if (comma > 5)
+                {
+                    var mime = token.Value[5..comma];
+                    var b64 = token.Value[(comma + 8)..];
+                    FileAttachment? inlineImg = null;
+                    try { inlineImg = ProjectFiles.CreateDataUriImageAttachment(mime, b64); }
+                    catch (Exception ex) when (ex is IOException or InvalidDataException or FormatException) { }
+                    if (inlineImg is not null)
+                    {
+                        if (!attachments.Any(a => a.MimeType is not null && a.Digest.SequenceEqual(inlineImg.Digest)))
+                        {
+                            attachments.Add(inlineImg);
+                            addedPaths.Add(inlineImg.Path);
+                        }
+                        rangesToRemove.Add((token.Start, token.End));
+                    }
+                }
+                continue;
+            }
             if (token.IsAtMention)
             {
                 var rawMention = Unquote(token.Value[1..]);
                 if (rawMention.Length == 0) continue;
                 var isExternalImage = false;
+                string? lineSel = null;
+                string? pageSel = null;
+                var resolvedPath = rawMention;
+                if (SmartPasteRouter.TryResolveLocalReference(rawMention, projectRoot, out var fullResolved,
+                        out _, out var lSel, out var pSel))
+                {
+                    resolvedPath = fullResolved;
+                    lineSel = lSel;
+                    pageSel = pSel;
+                }
                 FileAttachment? read;
-                if (files.TryGetProjectRelativePath(rawMention, out var relPath))
+                if (files.TryGetProjectRelativePath(resolvedPath, out var relPath))
                 {
                     // Project-scoped paths (relative or rooted inside projectRoot) MUST go through
-                    // ProjectFiles and never fall back to external image reads on security denial.
-                    read = await TryReadProjectAttachmentAsync(files, relPath, ct);
+                    // ProjectFiles and never fall back to external reads on security denial.
+                    read = await TryReadProjectAttachmentAsync(files, relPath, ct, lineSel, pageSel);
                 }
-                else if (LooksLikeExternalImagePath(rawMention))
+                else if (LooksLikeExternalImagePath(resolvedPath))
                 {
-                    read = await TryReadUserImageFileAsync(rawMention, files, ct);
+                    read = await TryReadUserImageFileAsync(resolvedPath, files, ct);
                     isExternalImage = read is not null;
+                }
+                else if (Path.IsPathRooted(resolvedPath) && (File.Exists(resolvedPath) || Directory.Exists(resolvedPath)))
+                {
+                    read = await TryReadExternalAttachmentAsync(files, resolvedPath, ct, lineSel, pageSel);
                 }
                 else
                 {
                     read = null;
                 }
                 if (read is null) continue;
-                if (!attachments.Any(a => a.Path.Equals(read.Path, comparison) ||
+                if (!attachments.Any(a => (a.Path.Equals(read.Path, comparison) && string.Equals(a.Selector, read.Selector, StringComparison.Ordinal)) ||
                                           (a.MimeType is not null && a.Digest.SequenceEqual(read.Digest))))
                 {
                     attachments.Add(read);
@@ -145,6 +181,8 @@ internal static partial class ComposerInputExtractor
                 if (candidate.StartsWith("file://", StringComparison.OrdinalIgnoreCase) &&
                     Uri.TryCreate(candidate, UriKind.Absolute, out var fileUri) && fileUri.IsFile)
                     candidate = fileUri.LocalPath;
+                else if (OperatingSystem.IsWindows())
+                    candidate = SmartPasteRouter.ConvertWindowsForeignPath(candidate);
                 FileAttachment? img = files.TryGetProjectRelativePath(candidate, out var relImagePath)
                     ? await TryReadProjectImageAsync(files, relImagePath, ct)
                     : await TryReadUserImageFileAsync(candidate, files, ct);
@@ -168,7 +206,7 @@ internal static partial class ComposerInputExtractor
         if (string.IsNullOrWhiteSpace(text)) return false;
         foreach (var token in ScanTokensOutsideCodeFences(text))
         {
-            if (token.IsAtMention || LooksLikeExternalImagePath(token.Value)) return true;
+            if (token.IsAtMention || token.IsDataImage || LooksLikeExternalImagePath(token.Value)) return true;
         }
         return false;
     }
@@ -273,9 +311,20 @@ internal static partial class ComposerInputExtractor
         return ("/bin/sh", ["-lc", command]);
     }
 
-    private static async Task<FileAttachment?> TryReadProjectAttachmentAsync(ProjectFiles files, string relPath, CancellationToken ct)
+    private static async Task<FileAttachment?> TryReadProjectAttachmentAsync(ProjectFiles files, string relPath,
+        CancellationToken ct, string? lineSelector = null, string? pageSelector = null)
     {
-        try { return await files.ReadAttachmentAsync(relPath, ct); }
+        try { return await files.ReadAttachmentAsync(relPath, ct, lineSelector, pageSelector); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or InvalidDataException)
+        {
+            return null;
+        }
+    }
+
+    private static async Task<FileAttachment?> TryReadExternalAttachmentAsync(ProjectFiles files, string fullPath,
+        CancellationToken ct, string? lineSelector = null, string? pageSelector = null)
+    {
+        try { return await files.ReadExternalAttachmentAsync(fullPath, ct, lineSelector, pageSelector); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or InvalidDataException)
         {
             return null;
@@ -309,7 +358,8 @@ internal static partial class ComposerInputExtractor
                 : ProjectImage.CreatePreview(bytes, mime);
             return new(Path.GetFileName(full), "", SHA256.HashData(bytes), mime, bytes,
                 width, height, format, Preview: preview, Payload: bytes,
-                Source: FileAttachmentSource.External, ByteCount: bytes.Length);
+                Source: FileAttachmentSource.External, ByteCount: bytes.Length,
+                Kind: FileAttachmentKind.Image);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or InvalidDataException)
         {
@@ -354,72 +404,144 @@ internal static partial class ComposerInputExtractor
         return sb.ToString().Trim();
     }
 
-    private readonly record struct InputToken(int Start, int End, string Value, bool IsAtMention);
+    private readonly record struct InputToken(int Start, int End, string Value, bool IsAtMention, bool IsDataImage = false);
 
     private static IEnumerable<InputToken> ScanTokensOutsideCodeFences(string text)
     {
+        var codeRanges = SmartPasteRouter.FindCodeRanges(text);
+        var rangeIdx = 0;
         var i = 0;
-        var inFence = false;
-        var lineStart = true;
         while (i < text.Length)
         {
-            if (lineStart && i + 2 < text.Length && text[i] == '`' && text[i + 1] == '`' && text[i + 2] == '`')
+            while (rangeIdx < codeRanges.Count && codeRanges[rangeIdx].End <= i) rangeIdx++;
+            if (rangeIdx < codeRanges.Count && i >= codeRanges[rangeIdx].Start)
             {
-                inFence = !inFence;
-                while (i < text.Length && text[i] != '\n') i++;
-                lineStart = true;
+                i = codeRanges[rangeIdx].End;
                 continue;
             }
             var c = text[i];
-            if (c == '\n') { i++; lineStart = true; continue; }
-            lineStart = false;
-            if (inFence || char.IsWhiteSpace(c)) { i++; continue; }
+            if (char.IsWhiteSpace(c)) { i++; continue; }
 
-            var prevIsWs = i == 0 || char.IsWhiteSpace(text[i - 1]);
-            var start = i;
+            // Skip isolated <pasted_content id="...">...</pasted_content> blocks so untrusted pasted text
+            // does not auto-attach files via @mentions inside pasted logs.
+            if (c == '<' && text.AsSpan(i).StartsWith("<pasted_content ", StringComparison.Ordinal))
+            {
+                var closeTag = text.IndexOf("</pasted_content", i + 16, StringComparison.Ordinal);
+                if (closeTag > i)
+                {
+                    var closeGt = text.IndexOf('>', closeTag);
+                    i = closeGt >= 0 ? closeGt + 1 : text.Length;
+                    continue;
+                }
+            }
+
             if (c is '"' or '\'')
             {
+                var start = i;
                 var quote = c;
                 i++;
                 while (i < text.Length && text[i] != quote && text[i] != '\n') i++;
                 if (i < text.Length && text[i] == quote) i++;
-                var tok = text[start..i];
-                yield return new(start, i, tok, IsAtMention: false);
+                yield return new(start, i, text[start..i], IsAtMention: false);
                 continue;
             }
-            if (c == '@' && prevIsWs && i + 1 < text.Length && !char.IsWhiteSpace(text[i + 1]))
+
+            // Support inline data:image/...;base64,... directly in draft text
+            if ((c is 'd' or 'D') && text.AsSpan(i).StartsWith("data:image/", StringComparison.OrdinalIgnoreCase))
             {
-                i++;
+                var start = i;
+                while (i < text.Length && !char.IsWhiteSpace(text[i]) && text[i] is not ('"' or '\'' or ')' or '>' or '）'))
+                    i++;
+                var tok = text[start..i];
+                if (tok.Contains(";base64,", StringComparison.OrdinalIgnoreCase))
+                {
+                    yield return new(start, i, tok, IsAtMention: false, IsDataImage: true);
+                    continue;
+                }
+            }
+
+            // Support @mention after whitespace, start, CJK characters, or opening/CJK punctuation (excluding emails!)
+            if (c == '@' && SmartPasteRouter.CanPrecededAtMention(text, i) &&
+                i + 1 < text.Length && !char.IsWhiteSpace(text[i + 1]))
+            {
+                var start = i++;
                 if (i < text.Length && text[i] is '"' or '\'')
                 {
                     var q = text[i++];
                     while (i < text.Length && text[i] != q && text[i] != '\n') i++;
                     if (i < text.Length && text[i] == q) i++;
+                    yield return new(start, i, text[start..i], IsAtMention: true);
+                    continue;
                 }
-                else
+                while (i < text.Length && !char.IsWhiteSpace(text[i]) &&
+                       text[i] is not ('`' or '(' or ')' or '[' or ']' or '（' or '）' or '【' or '】' or '《' or '》' or '」' or '，' or '。' or '、' or '；' or '！' or '？'))
                 {
-                    while (i < text.Length && !char.IsWhiteSpace(text[i])) i++;
+                    // Stop right before trailing CJK prose glued onto an ASCII file path if current slice already has an extension.
+                    if (SmartPasteRouter.IsCjkOrFullWidth(text[i]) && i > start + 2 &&
+                        HasPathExtension(text[(start + 1)..i]))
+                        break;
+                    i++;
                 }
                 var trimmedEnd = TrimTrailingPunctuation(text, start + 1, i);
-                yield return new(start, trimmedEnd, text[start..trimmedEnd], IsAtMention: true);
+                if (trimmedEnd > start + 1)
+                    yield return new(start, trimmedEnd, text[start..trimmedEnd], IsAtMention: true);
                 continue;
             }
-            while (i < text.Length && !char.IsWhiteSpace(text[i])) i++;
-            if (prevIsWs)
+
+            // Support unquoted Windows rooted paths (C:\... or C:/...) immediately after CJK/punctuation too!
+            if (char.IsAsciiLetter(c) && i + 2 < text.Length && text[i + 1] == ':' && text[i + 2] is '\\' or '/' &&
+                (i == 0 || char.IsWhiteSpace(text[i - 1]) || SmartPasteRouter.IsCjkOrFullWidth(text[i - 1]) ||
+                 text[i - 1] is '(' or '[' or '<' or '（' or '【' or '《' or '「' or '：' or '，' or ',' or ';'))
             {
+                var start = i;
+                while (i < text.Length && !char.IsWhiteSpace(text[i]) &&
+                       text[i] is not ('"' or '\'' or '`' or ')' or ']' or '>' or '）' or '】' or '》' or '」' or '，' or '。' or '；'))
+                {
+                    if (SmartPasteRouter.IsCjkOrFullWidth(text[i]) && ProjectImage.MimeType(text[start..i]) is not null)
+                        break;
+                    i++;
+                }
                 var trimmedEnd = TrimTrailingPunctuation(text, start, i);
                 yield return new(start, trimmedEnd, text[start..trimmedEnd], IsAtMention: false);
+                continue;
+            }
+
+            var prevBoundary = i == 0 || char.IsWhiteSpace(text[i - 1]) ||
+                               SmartPasteRouter.IsCjkOrFullWidth(text[i - 1]) ||
+                               text[i - 1] is '(' or '[' or '<' or '（' or '【' or '《' or '「';
+            var tokStart = i;
+            if (SmartPasteRouter.IsCjkOrFullWidth(c))
+            {
+                // Advance across CJK one char at a time so adjacent '@path' or 'C:\path' is caught cleanly.
+                i++;
+                continue;
+            }
+            while (i < text.Length && !char.IsWhiteSpace(text[i]) && !SmartPasteRouter.IsCjkOrFullWidth(text[i]) &&
+                   text[i] is not ('`' or '"' or '\'' or '@'))
+                i++;
+            if (i == tokStart) { i++; continue; }
+            if (prevBoundary)
+            {
+                var trimmedEnd = TrimTrailingPunctuation(text, tokStart, i);
+                if (trimmedEnd > tokStart)
+                    yield return new(tokStart, trimmedEnd, text[tokStart..trimmedEnd], IsAtMention: false);
             }
         }
     }
 
-    private static int TrimTrailingPunctuation(string text, int start, int end)
+    private static bool HasPathExtension(string candidate)
     {
-        while (end > start && text[end - 1] is ',' or ';' or '。' or '，' or ')' or ']' &&
-               ProjectImage.MimeType(text[start..end]) is null)
-            end--;
-        return end;
+        var basePart = candidate;
+        var q = basePart.IndexOfAny(['?', '#']);
+        if (q >= 0) basePart = basePart[..q];
+        var lastColon = basePart.LastIndexOf(':');
+        if (lastColon > 1) basePart = basePart[..lastColon];
+        var ext = Path.GetExtension(basePart);
+        return ext.Length is >= 2 and <= 10 && ext.Skip(1).All(char.IsAsciiLetterOrDigit);
     }
+
+    private static int TrimTrailingPunctuation(string text, int start, int end) =>
+        SmartPasteRouter.TrimTrailingPathPunctuation(text, start, end);
 
     private sealed record EnumeratedItem(int Line, string Indent, string Marker, string Punctuation, string Content);
 

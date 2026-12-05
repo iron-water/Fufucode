@@ -79,7 +79,13 @@ public sealed partial class KernelEventLog
         // 写入前先序列化；磁盘写入失败直接报错，不能假装内存里的事件已经持久化。
         var stored = MapImages(entry, image =>
         {
-            if (image.FilePath is not { } path) return image;
+            if (image.FilePath is not { Length: > 0 } path)
+            {
+                if (string.IsNullOrEmpty(image.Base64Data)) return image;
+                var saved = SessionImageStore.Save(_file, image.Base64Data, image.MimeType);
+                if (string.IsNullOrEmpty(saved)) return image;
+                return image with { Base64Data = "", FilePath = Path.GetFileName(saved) };
+            }
             var folder = _file + ".assets"; var leaf = Path.GetFileName(path);
             var target = Path.Combine(folder, leaf);
             if (!File.Exists(target)) { Directory.CreateDirectory(folder); File.Copy(path, target); }
@@ -96,7 +102,13 @@ public sealed partial class KernelEventLog
     private static KernelEvent MapImages(KernelEvent e, Func<PureImageAttachment, PureImageAttachment> map)
     {
         PureAgentMessage Message(PureAgentMessage m) => m.Images is { Count: > 0 } images ? m with { Images = images.Select(map).ToArray() } : m;
-        return e with { Message = e.Message is { } message ? Message(message) : null, View = e.View?.Select(Message).ToArray() };
+        PureToolResult Result(PureToolResult r) => r.Images is { Count: > 0 } images ? r with { Images = images.Select(map).ToArray() } : r;
+        return e with
+        {
+            Message = e.Message is { } message ? Message(message) : null,
+            View = e.View?.Select(Message).ToArray(),
+            Result = e.Result is { } result ? Result(result) : null
+        };
     }
 }
 

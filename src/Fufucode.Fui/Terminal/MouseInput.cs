@@ -196,7 +196,8 @@ internal readonly record struct AttachmentCardHit(
     int CloseStart,
     int CloseEnd,
     int CloseRow,
-    int Index);
+    int Index,
+    string? PasteToken = null);
 
 internal static class MouseInput
 {
@@ -460,8 +461,10 @@ internal static class MouseInput
                 {
                     var isClose = mouse.Row == card.CloseRow &&
                         chatColumn >= card.CloseStart && chatColumn < card.CloseEnd;
-                    return new(MouseHitKind.AttachmentHeader, Index: card.Index,
-                        Action: isClose ? $"detach:{card.Index}" : $"preview:{card.Index}");
+                    var cardAction = card.PasteToken is { Length: > 0 } pt
+                        ? (isClose ? $"paste-detach:{pt}" : $"paste-preview:{pt}")
+                        : (isClose ? $"detach:{card.Index}" : $"preview:{card.Index}");
+                    return new(MouseHitKind.AttachmentHeader, Index: card.Index, Action: cardAction);
                 }
             }
         }

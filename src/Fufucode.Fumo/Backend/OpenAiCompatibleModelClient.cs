@@ -591,10 +591,36 @@ public class OpenAiCompatibleModelClient : IPureModelClient, IStreamingModelClie
         bool includeStreamUsage = true)
     {
         var messagesList = new List<object>();
+        List<(string CallId, PureImageAttachment Image)>? pendingToolImages = null;
+        void FlushPendingToolImages()
+        {
+            if (pendingToolImages is not { Count: > 0 }) return;
+            var parts = new List<object>(pendingToolImages.Count + 2);
+            var callIds = string.Join(", ", pendingToolImages.Select(x => x.CallId).Distinct(StringComparer.Ordinal));
+            parts.Add(new { type = "text", text = $"[工具返回的图片附件 · call_id: {callIds}]" });
+            var missing = 0;
+            foreach (var (_, img) in pendingToolImages)
+            {
+                var data = SessionImageStore.Resolve(img);
+                if (string.IsNullOrEmpty(data)) { missing++; continue; }
+                parts.Add(new
+                {
+                    type = "image_url",
+                    image_url = new { url = $"data:{img.MimeType};base64,{data}" }
+                });
+            }
+            if (missing > 0)
+                parts.Add(new { type = "text", text = $"[有 {missing} 张历史工具图片附件已不可读，未随本次请求发送]" });
+            messagesList.Add(new { role = "user", content = parts });
+            pendingToolImages.Clear();
+        }
         var requiresReasoningContent = model.Contains("deepseek", StringComparison.OrdinalIgnoreCase) &&
                                        request.ToolNames.Count > 0;
         foreach (var msg in request.Messages)
         {
+            if (msg.Role != PureAgentRole.Tool)
+                FlushPendingToolImages();
+
             var roleStr = msg.Role switch
             {
                 PureAgentRole.System => "system",
@@ -607,12 +633,19 @@ public class OpenAiCompatibleModelClient : IPureModelClient, IStreamingModelClie
 
             if (msg.Role == PureAgentRole.Tool)
             {
+                var callId = msg.ToolCallId ?? "call_0";
                 messagesList.Add(new
                 {
                     role = "tool",
                     content = text,
-                    tool_call_id = msg.ToolCallId ?? "call_0"
+                    tool_call_id = callId
                 });
+                if (msg.Images is { Count: > 0 } toolImgs)
+                {
+                    pendingToolImages ??= [];
+                    foreach (var img in toolImgs)
+                        pendingToolImages.Add((callId, img));
+                }
             }
             else if (msg.Role == PureAgentRole.Assistant)
             {
@@ -682,6 +715,7 @@ public class OpenAiCompatibleModelClient : IPureModelClient, IStreamingModelClie
                 });
             }
         }
+        FlushPendingToolImages();
 
         // 同名定义只保留第一条，避免插件与内置工具重名时 ToDictionary 直接抛异常。
         var definitionsMap = (request.ToolDefinitions ?? Array.Empty<PureToolDefinition>())

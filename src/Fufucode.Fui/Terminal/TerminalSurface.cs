@@ -41,6 +41,9 @@ internal sealed class TerminalSurface : IDisposable
     private bool? _paintedHyperlinks;
     private bool _alt, _changedCtrlC;
     private volatile bool _disposed;
+    private int _focusGained;
+
+    internal bool ConsumeFocusGained() => Interlocked.Exchange(ref _focusGained, 0) != 0;
     private bool _oldCursorVisible = true;
     private bool _mouseWheel = true;
     private TerminalKeyboardProtocols _keyboardProtocols;
@@ -63,7 +66,7 @@ internal sealed class TerminalSurface : IDisposable
         _onInput = onInput;
         _keyboardProtocols = KeyboardReportingProtocols(_terminal);
         _theme = TuiTheme.FromEnvironment(theme);
-        _keys = new(_graphics.Reply, ColorReply);
+        _keys = new(_graphics.Reply, ColorReply, onFocusGained: () => Interlocked.Exchange(ref _focusGained, 1));
         if (!IsSupported) throw new InvalidOperationException("FUI 需要交互式终端。");
         try
         {

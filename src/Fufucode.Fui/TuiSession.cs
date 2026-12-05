@@ -103,6 +103,9 @@ internal interface IFuiBusyAttachmentSession
     Task QueueWithImagesAsync(string text, IReadOnlyList<ChatImage> images, CancellationToken ct);
 }
 
+/// <summary>标记支持接收完整 <see cref="ChatPromptPayload"/> 结构化输入块的会话（不干扰仅实现旧接口的测试替身）。</summary>
+internal interface IFuiStructuredPromptSession : IChatAttachments;
+
 internal interface IFuiQueueControlSession
 {
     Task<FuiDequeuedPrompt?> DequeueLastAsync(CancellationToken ct);

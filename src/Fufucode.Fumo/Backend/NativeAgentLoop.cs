@@ -230,8 +230,9 @@ public sealed class NativeAgentLoop
                     var sequence = options.RecordEvent?.Invoke(new("result", Call: call, Result: result, ExternalEffects: Describe(call).ExternalEffects));
                     // 合成结果只补协议配对；UI 在回合终态发 Cancelled，不伪造工具已执行结束。
                     if (!result.Cancelled) options.OnToolCompleted?.Invoke(call, result);
+                    var toolImages = result.Images is { Count: > 0 } imgs ? imgs : null;
                     var toolMsg = new PureAgentMessage(PureAgentRole.Tool, PruneToolResult(result.Content, options.Parameters, sequence),
-                        ToolCallId: call.Id);
+                        ToolCallId: call.Id, Images: toolImages);
                     conversationHistory.Add(toolMsg);
                     options.OnMessageAppended?.Invoke(toolMsg);
                 }

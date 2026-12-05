@@ -54,7 +54,12 @@ public sealed partial class ProductionToolDispatcher
         if (await LooksBinaryAsync(target, ct).ConfigureAwait(false))
         {
             if (Path.GetExtension(target).ToLowerInvariant() is ".png" or ".jpg" or ".jpeg" or ".webp" or ".gif" or ".bmp" or ".ico" or ".tiff" or ".tif" or ".avif" or ".heic")
-                return new PureToolResult(call.Id, false, $"'{relPath}' 是图片文件，read_file 仅支持文本。请提示用户在输入框中使用 @'{relPath}' 或 Ctrl+V 粘贴图片以便模型直接查看。");
+            {
+                var visionHint = ImageInputCapabilityProvider?.Invoke() == false
+                    ? $"当前模型不支持图片输入；请切换视觉模型后调用 read_image，或提示用户在输入框中使用 @'{relPath}' 或 Ctrl+V 粘贴图片。"
+                    : $"请改用 read_image 工具直接读取（PNG/JPEG/WebP/GIF），或提示用户在输入框中使用 @'{relPath}' 或 Ctrl+V 粘贴图片以便模型直接查看。";
+                return new PureToolResult(call.Id, false, $"'{relPath}' 是图片文件，read_file 仅支持文本。{visionHint}");
+            }
             return new PureToolResult(call.Id, false, $"'{relPath}' 看起来是二进制文件，read_file 只读取文本。");
         }
 

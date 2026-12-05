@@ -105,12 +105,41 @@ public sealed class OpenAiResponsesModelClient : SseModelClientBase
                 case PureAgentRole.System:
                     continue;
                 case PureAgentRole.Tool:
-                    input.Add(new JsonObject
+                    if (message.Images is { Count: > 0 } toolImages)
                     {
-                        ["type"] = "function_call_output",
-                        ["call_id"] = message.ToolCallId ?? "call_0",
-                        ["output"] = message.Content ?? "",
-                    });
+                        var toolOut = new JsonArray();
+                        var toolText = message.Content ?? "";
+                        var toolMissing = 0;
+                        foreach (var img in toolImages)
+                        {
+                            var data = SessionImageStore.Resolve(img);
+                            if (string.IsNullOrEmpty(data)) { toolMissing++; continue; }
+                            toolOut.Add(new JsonObject
+                            {
+                                ["type"] = "input_image",
+                                ["image_url"] = $"data:{img.MimeType};base64,{data}",
+                            });
+                        }
+                        if (toolMissing > 0)
+                            toolText += (toolText.Length > 0 ? "\n" : "") + $"[有 {toolMissing} 张历史工具图片附件已不可读，未随本次请求发送]";
+                        if (toolText.Length > 0 || toolOut.Count == 0)
+                            toolOut.Insert(0, new JsonObject { ["type"] = "input_text", ["text"] = toolText });
+                        input.Add(new JsonObject
+                        {
+                            ["type"] = "function_call_output",
+                            ["call_id"] = message.ToolCallId ?? "call_0",
+                            ["output"] = toolOut,
+                        });
+                    }
+                    else
+                    {
+                        input.Add(new JsonObject
+                        {
+                            ["type"] = "function_call_output",
+                            ["call_id"] = message.ToolCallId ?? "call_0",
+                            ["output"] = message.Content ?? "",
+                        });
+                    }
                     break;
                 case PureAgentRole.Assistant:
                     // 推理项先于正文与函数调用（与响应中的输出顺序一致）。

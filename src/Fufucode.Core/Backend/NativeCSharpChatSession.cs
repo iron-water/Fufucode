@@ -278,6 +278,48 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
     }
 
     /// <summary>
+    /// 接收结构化多模态提交载荷（<see cref="ChatPromptPayload"/>）：提取图片并按内容寻址外置，
+    /// 保留来自 <see cref="ChatInputPart"/> 的结构化哈希元数据。
+    /// </summary>
+    public Task SendStructuredAsync(ChatPromptPayload payload, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(payload);
+        var images = payload.Images;
+        PureImageAttachment[]? attachments = null;
+        if (images is { Count: > 0 })
+        {
+            var imageParts = payload.Parts?.Where(p => p.Kind == ChatInputPartKind.Image).ToArray();
+            attachments = new PureImageAttachment[images.Count];
+            for (var i = 0; i < images.Count; i++)
+            {
+                var img = images[i];
+                var partHash = imageParts is not null && i < imageParts.Length ? imageParts[i].ContentHash : null;
+                var att = new PureImageAttachment(img.Data, img.MimeType)
+                {
+                    AttachmentId = string.IsNullOrEmpty(partHash) ? null : $"sha256:{partHash}"
+                };
+                attachments[i] = att.Externalize(_persistFilePath);
+            }
+        }
+        return SendCoreAsync(payload.Text, attachments, cancellationToken);
+    }
+
+    /// <summary>允许宿主（如 FUI / App）为内置 <c>read_image</c> 原语注入图片缩放与格式规范化器。</summary>
+    public void ConfigureImageNormalizer(
+        Func<byte[], string, (byte[] Bytes, string MimeType, int Width, int Height, int? OriginalWidth, int? OriginalHeight)>? normalizer)
+    {
+        if (_engine is PureCSharpAgentEngine { Primitives: { } primitives })
+            primitives.ImageNormalizer = normalizer;
+    }
+
+    /// <summary>允许宿主为内置 <c>read_image</c> 原语注入更精确的视觉能力门禁（如按切换后模型实时探测）。</summary>
+    public void ConfigureImageCapabilityGate(Func<bool?>? gate)
+    {
+        if (_engine is PureCSharpAgentEngine { Primitives: { } primitives })
+            primitives.ImageInputCapabilityProvider = gate ?? (() => _supportsImages);
+    }
+
+    /// <summary>
     /// restart 入口用：最后一条真实用户消息。
     /// 从引擎历史倒着找，所以应用重启、回合被中断后依然可重发；
     /// 内核自己注入的预算提示也是 User 角色，必须按前缀排除，否则 restart 会重发提示词。
@@ -428,6 +470,8 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
         if (engine is PureCSharpAgentEngine pureEngine)
         {
             pureEngine.ApprovalGate = RequestApprovalAsync;
+            if (pureEngine.Primitives is { } primitives)
+                primitives.ImageInputCapabilityProvider = () => _supportsImages;
             pureEngine.TakeSteering = TakeSteeringMessage;
             pureEngine.TakeSteeringMessage = TakeSteeringAgentMessage;
             pureEngine.WaitForSteeringAsync = WaitForSteeringSignalAsync;

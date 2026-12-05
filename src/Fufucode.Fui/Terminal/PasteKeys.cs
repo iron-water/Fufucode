@@ -13,7 +13,7 @@ internal enum TerminalGraphicsProtocol
 // Decode win32-input-mode records and bracketed paste before converting VT function keys; native ConsoleKey events
 // retain host modifiers. A pasted CR, LF, escape sequence or function key is never handed to the command dispatcher.
 internal sealed class PasteKeys(Func<char, string, bool>? terminalReply = null, Action<string>? colorReply = null,
-    Action<string>? apcReply = null)
+    Action<string>? apcReply = null, Action? onFocusGained = null)
 {
     private const string Begin = "\x1b[200~", End = "\x1b[201~";
     private const int VkBack = 8, VkTab = 9, VkReturn = 13, VkEscape = 27, VkSpace = 32, VkPacket = 231;
@@ -442,6 +442,11 @@ internal sealed class PasteKeys(Func<char, string, bool>? terminalReply = null, 
         if (MouseInput.TryParse(sequence, out var mouse))
         {
             _mouse.Enqueue(_preciseNowMs is { } ts ? mouse with { TimestampMs = ts } : mouse);
+            return;
+        }
+        if (parameters.Length == 0 && c is 'I' or 'O')
+        {
+            if (c == 'I') onFocusGained?.Invoke();
             return;
         }
         if (terminalReply?.Invoke(c, parameters) == true) return;
