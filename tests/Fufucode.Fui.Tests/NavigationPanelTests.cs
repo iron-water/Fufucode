@@ -8,6 +8,7 @@ internal static class NavigationPanelTests
     internal static void Run()
     {
         PinnedPromptAndJumpLatest();
+        TimelineOnlyCountsRealUserInput();
         HelpModalKeyboardAndClick();
         LeftSidebarCtrlLAndCommands();
         LeftSidebarMouseAndWheelIsolation();
@@ -71,6 +72,50 @@ internal static class NavigationPanelTests
         ui.ScrollTo(8);
         ui.Key(new('\0', ConsoleKey.End, false, false, false), 14, bottomFrame.MaxScroll);
         Eq(0, ui.View().Scroll, "End on empty draft jumps to latest");
+    }
+
+    private static void TimelineOnlyCountsRealUserInput()
+    {
+        var layout = new TerminalLayout();
+        var nonUserOnly = new TuiLine[]
+        {
+            new("info", "插件 chat.interactive-ui：Method ActivateAsync does not have an implementation."),
+            new("info", "插件 preview.enhanced：Method ActivateAsync does not have an implementation."),
+            new("error", "请求失败：网络超时"),
+            new("thinking", "内部推理"),
+            new("tool", "read_file [完成] {}"),
+            new("assistant", "自动恢复的系统播报")
+        };
+        var uiEmpty = new TuiController(new NavSession(nonUserOnly), CancellationToken.None);
+        uiEmpty.Key(new('\u000c', ConsoleKey.L, false, false, true), 20, 0);
+        var frameEmpty = layout.Arrange(uiEmpty.View(), 120, 24);
+        Require(frameEmpty.Mouse!.LeftTimelineTicks is null or { Count: 0 },
+            "plugin notices, errors, tools, and assistant-only rows must not create timeline ticks");
+
+        var mixed = new TuiLine[]
+        {
+            new("info", "插件 workspace.browser：加载失败"),
+            new("user", "<shell_output command=\"git status\" exit_code=\"0\">\nclean\n</shell_output>"),
+            new("user", "<system-reminder>internal context note</system-reminder>"),
+            new("user", "[上下文摘要：早先 10 条消息已压缩]\n摘要"),
+            new("user", "真正的用户问题 1"),
+            new("assistant", string.Join("\n", Enumerable.Range(1, 20).Select(i => $"回复第 {i} 行"))),
+            new("user", "", Images: [new TuiImage("pic.png", "image/png", [1, 2, 3])]),
+            new("assistant", "收到图片")
+        };
+        var uiMixed = new TuiController(new NavSession(mixed), CancellationToken.None);
+        uiMixed.Key(new('\u000c', ConsoleKey.L, false, false, true), 20, 0);
+        var frameMixed = layout.Arrange(uiMixed.View(), 120, 24);
+        Eq(2, frameMixed.Mouse!.LeftTimelineTicks?.Count ?? 0,
+            "only real user prompt and image-only user prompt occupy timeline ticks");
+        var previews = frameMixed.Mouse.LeftTimelineTicks!.Values.Select(t => t.Preview).ToArray();
+        Require(previews.Contains("真正的用户问题 1", StringComparer.Ordinal) &&
+                previews.Contains("[图片附件]", StringComparer.Ordinal),
+            "timeline tick previews reflect real user inputs only");
+        Require(!previews.Any(p => p.Contains("shell_output", StringComparison.Ordinal) ||
+                                   p.Contains("插件", StringComparison.Ordinal) ||
+                                   p.Contains("system-reminder", StringComparison.Ordinal)),
+            "synthetic system/plugin/shell_output wrappers never appear in timeline ticks");
     }
 
     private static void HelpModalKeyboardAndClick()
