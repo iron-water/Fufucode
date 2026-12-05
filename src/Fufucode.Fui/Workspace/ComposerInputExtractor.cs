@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
+using Fufucode.Core.Reading;
 
 namespace Fufucode.Fui;
 
@@ -333,7 +334,7 @@ internal static partial class ComposerInputExtractor
 
     private static async Task<FileAttachment?> TryReadProjectImageAsync(ProjectFiles files, string relPath, CancellationToken ct)
     {
-        if (ProjectImage.MimeType(relPath) is null) return null;
+        if (ImageFormats.MimeForPath(relPath) is null) return null;
         return await TryReadProjectAttachmentAsync(files, relPath, ct);
     }
 
@@ -342,7 +343,7 @@ internal static partial class ComposerInputExtractor
         try
         {
             var full = Path.GetFullPath(path);
-            var mime = ProjectImage.MimeType(full);
+            var mime = ImageFormats.MimeForPath(full);
             if (mime is null || !File.Exists(full)) return null;
             if (files is not null && !files.CanReadExternalFile(full)) return null;
             var info = new FileInfo(full);
@@ -373,7 +374,7 @@ internal static partial class ComposerInputExtractor
         if (unquoted.Length < 5 || unquoted.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
             unquoted.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
             return false;
-        return ProjectImage.MimeType(unquoted) is not null;
+        return ImageFormats.MimeForPath(unquoted) is not null;
     }
 
     private static string Unquote(string value)
@@ -497,7 +498,7 @@ internal static partial class ComposerInputExtractor
                 while (i < text.Length && !char.IsWhiteSpace(text[i]) &&
                        text[i] is not ('"' or '\'' or '`' or ')' or ']' or '>' or '）' or '】' or '》' or '」' or '，' or '。' or '；'))
                 {
-                    if (SmartPasteRouter.IsCjkOrFullWidth(text[i]) && ProjectImage.MimeType(text[start..i]) is not null)
+                    if (SmartPasteRouter.IsCjkOrFullWidth(text[i]) && ImageFormats.MimeForPath(text[start..i]) is not null)
                         break;
                     i++;
                 }

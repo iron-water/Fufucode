@@ -115,7 +115,11 @@ public sealed class NativeAgentLoop
             var roundNames = frame?.Names ?? toolNames;
             var roundDefinitions = frame?.Tools ?? definitions;
             declaredToolNames = new(roundNames, StringComparer.Ordinal);
-            var request = new PureModelRequest(conversationHistory.ToArray(), roundNames, frame?.Model ?? modelId, roundDefinitions,
+            var requestModel = frame?.Model ?? modelId;
+            var requestMessages = options.ImageInput?.Invoke(requestModel) == false
+                ? WithoutImages(conversationHistory)
+                : conversationHistory.ToArray();
+            var request = new PureModelRequest(requestMessages, roundNames, requestModel, roundDefinitions,
                 frame is null ? options.ReasoningEffort : frame.Reasoning);
             RequestContext? context = null;
             PureModelResponse response;
@@ -433,6 +437,28 @@ public sealed class NativeAgentLoop
     /// 单次模型请求：客户端支持流式且未显式关闭时走 SSE 流式路径并透传回调，
     /// 否则退回一次性请求（回调静默跳过，不伪造增量）。
     /// </summary>
+    /// <summary>
+    /// 模型不收图片时的发送投影：图片换成一行文字说明，历史本身（事件日志、压缩、recall）不变。
+    /// 同一模型下投影是确定性的，不破坏前缀缓存。
+    /// </summary>
+    public static PureAgentMessage[] WithoutImages(IReadOnlyList<PureAgentMessage> history)
+    {
+        var result = new PureAgentMessage[history.Count];
+        for (var i = 0; i < history.Count; i++)
+        {
+            var message = history[i];
+            result[i] = message.Images is { Count: > 0 } images
+                ? message with
+                {
+                    Images = null,
+                    Content = message.Content + (message.Content.Length > 0 ? "\n" : "") +
+                              $"[{images.Count} 张图片未发送：当前模型不支持图片输入]"
+                }
+                : message;
+        }
+        return result;
+    }
+
     private Task<PureModelResponse> RequestModelAsync(
         PureModelRequest request,
         ModelStreamCallbacks? callbacks,

@@ -61,7 +61,7 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
         if (session.Chat is NativeCSharpChatSession nativeChat)
         {
             nativeChat.BackgroundCommandsChanged += OnBackgroundCommandsChanged;
-            AttachReadImageHooks();
+            AttachImageHooks();
         }
         foreach (var (id, reason) in project.Plugins.LoadErrors)
             _events.Writer.TryWrite(new TuiEvent.Message("plugin:" + id, "info", $"插件 {id}：{reason}"));

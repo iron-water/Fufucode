@@ -109,14 +109,14 @@ internal sealed partial class FumoTuiSession
         await submitted;
     }
 
-    internal void AttachReadImageHooks()
+    internal void AttachImageHooks()
     {
         if (_session.Chat is not NativeCSharpChatSession native) return;
-        native.ConfigureImageCapabilityGate(() =>
+        native.ConfigureImageCapabilityGate(requested =>
         {
             lock (_lifecycle)
             {
-                if (_closing || _imageEndpoint is null || Model is not { Length: > 0 } model)
+                if (_closing || _imageEndpoint is null || (requested ?? Model) is not { Length: > 0 } model)
                     return null;
                 var probe = GetImageProbe(model);
                 if (!probe.IsCompletedSuccessfully) return null;
@@ -127,7 +127,7 @@ internal sealed partial class FumoTuiSession
         {
             ProjectImage.TryInspect(sourceBytes, sourceMime, out var origW, out var origH, out _, out var decoded);
             var (wireBytes, wireMime) = ProjectImage.PrepareModelImage(
-                "read_image", sourceBytes, sourceMime, decoded, ProjectFiles.MaxAttachmentBytes);
+                "read_file", sourceBytes, sourceMime, decoded, ProjectFiles.MaxAttachmentBytes);
             ProjectImage.TryInspect(wireBytes, wireMime, out var newW, out var newH, out _, out _);
             var resized = origW > 0 && origH > 0 && newW > 0 && newH > 0 && (origW != newW || origH != newH);
             return (wireBytes, wireMime, newW > 0 ? newW : origW, newH > 0 ? newH : origH,

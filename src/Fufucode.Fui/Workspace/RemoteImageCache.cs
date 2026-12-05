@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Net;
+using Fufucode.Core.Reading;
 
 namespace Fufucode.Fui;
 
@@ -124,7 +125,7 @@ internal static class RemoteImageCache
         if (!string.IsNullOrWhiteSpace(contentType) &&
             contentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase))
             return contentType.ToLowerInvariant();
-        if (ProjectImage.MimeType(path) is { } byExt) return byExt;
+        if (ImageFormats.MimeForPath(path) is { } byExt) return byExt;
         if (bytes.Length >= 8 && bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47) return "image/png";
         if (bytes.Length >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF) return "image/jpeg";
         if (bytes.Length >= 6 && bytes[0] == 'G' && bytes[1] == 'I' && bytes[2] == 'F') return "image/gif";

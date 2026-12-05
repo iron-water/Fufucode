@@ -4,6 +4,7 @@ using Fufucode.App.Abstractions;
 using Fufucode.Core;
 using Fufucode.Core.Security;
 using SkiaSharp;
+using Fufucode.Core.Reading;
 
 namespace Fufucode.Fui;
 
@@ -279,7 +280,7 @@ internal sealed class ProjectFiles
 
         using var stream = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.Read, 8192, FileOptions.Asynchronous);
         var length = stream.Length;
-        var extMime = ProjectImage.MimeType(full);
+        var extMime = ImageFormats.MimeForPath(full);
         if (length > MaxAttachmentBytes)
         {
             if (extMime is not null)
@@ -326,7 +327,7 @@ internal sealed class ProjectFiles
         }
 
         // Magic-byte image sniffing for extensionless / unknown-extension external files.
-        if (ProjectImage.SniffMimeType(bytes) is { } sniffed &&
+        if (ImageFormats.Sniff(bytes) is { } sniffed &&
             ProjectImage.TryInspect(bytes, sniffed, out var sw, out var sh, out var sfmt, out var sdec))
         {
             var preview = sdec is not null ? ProjectImage.CreatePreview(sdec) : ProjectImage.CreatePreview(bytes, sniffed);
@@ -391,7 +392,7 @@ internal sealed class ProjectFiles
             var rel = NormalizeImageReference(reference);
             if (rel is null) return null;
             var full = Resolve(rel);
-            var mime = ProjectImage.MimeType(full);
+            var mime = ImageFormats.MimeForPath(full);
             if (mime is null) return null;
             using var stream = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.Read, 8192);
             var length = stream.Length;
@@ -424,7 +425,7 @@ internal sealed class ProjectFiles
         {
             var full = ResolveDisplayPath(reference);
             if (full is null || !File.Exists(full)) return null;
-            var mime = ProjectImage.MimeType(full);
+            var mime = ImageFormats.MimeForPath(full);
             if (mime is null) return null;
             const int maxDisplayFileBytes = 16 * 1024 * 1024;
             using var stream = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 8192);
@@ -560,7 +561,7 @@ internal sealed class ProjectFiles
     {
         ct.ThrowIfCancellationRequested();
         var full = Resolve(path);
-        var mime = allowImages ? ProjectImage.MimeType(full) : null;
+        var mime = allowImages ? ImageFormats.MimeForPath(full) : null;
         using var stream = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.Read, 8192, FileOptions.Asynchronous);
         var length = stream.Length;
         if (strictTextOnly && length > MaxFileBytes) throw new IOException($"文本文件超过 {MaxFileBytes / 1024} KiB。");
@@ -595,7 +596,7 @@ internal sealed class ProjectFiles
         }
 
         // Magic-byte image sniffing for extensionless / unknown-extension project files.
-        if (allowImages && ProjectImage.SniffMimeType(bytes) is { } sniffed &&
+        if (allowImages && ImageFormats.Sniff(bytes) is { } sniffed &&
             ProjectImage.TryInspect(bytes, sniffed, out var sw, out var sh, out var sfmt, out var sdec))
         {
             var preview = sdec is not null ? ProjectImage.CreatePreview(sdec) : ProjectImage.CreatePreview(bytes, sniffed);

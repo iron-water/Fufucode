@@ -16,14 +16,15 @@ namespace Fufucode.Core.Backend;
 public sealed partial class ProductionToolDispatcher
 {
     private static readonly Primitive ReadFile = new(new(new("read_file",
-            "已知路径直接读文本，改前先读。独立文件可同轮并行读取。按行分页（带行号）或在路径后选行（:N、:A-B、:A+C、:-N、:1-3,8），二选一。",
+            "读取任意已知路径，改前先读，独立文件可同轮并行。文本按行分页（带行号）或在路径后选行（:N、:A-B、:A+C、:-N、:1-3,8），二选一；图片直接以图片返回；PDF/Word/Excel/PPT/Notebook/压缩包返回抽取文本；目录返回文件树；其它二进制返回元信息。",
             """
             {
                 "type": "object",
                 "properties": {
                     "path": { "type": "string", "description": "相对或绝对文件路径" },
                     "offset": { "type": "integer", "description": "起始行，1 起" },
-                    "limit": { "type": "integer", "description": "分页行数，默认 2000，上限 5000" }
+                    "limit": { "type": "integer", "description": "分页行数，默认 2000，上限 5000" },
+                    "pages": { "type": "string", "description": "仅 PDF：页码，如 3、1-5、2,7-9" }
                 },
                 "required": ["path"]
             }
@@ -33,7 +34,8 @@ public sealed partial class ProductionToolDispatcher
     private async Task<PureToolResult> ExecuteReadFileAsync(PureToolCall call, CancellationToken ct)
     {
         using var doc = JsonDocument.Parse(call.ArgumentsJson);
-        if (!doc.RootElement.TryGetProperty("path", out var pathElem) || pathElem.GetString() is not { } rawPath)
+        if (!doc.RootElement.TryGetProperty("path", out var pathElem) || pathElem.ValueKind != JsonValueKind.String ||
+            pathElem.GetString() is not { Length: > 0 } rawPath)
             return new PureToolResult(call.Id, false, "缺少必需参数 'path'。");
 
         // OMP 风格行选区：file:10-20、file:10+5（第 10 行再带 5 行）、file:-50、
@@ -44,23 +46,41 @@ public sealed partial class ProductionToolDispatcher
         if (selector is not null && (hasOffset || hasLimit))
             return new PureToolResult(call.Id, false, "行选区（path:N 或 path:A-B）不能与 offset/limit 同时使用。");
 
+        string? pages = null;
+        if (doc.RootElement.TryGetProperty("pages", out var pagesElem) && pagesElem.ValueKind != JsonValueKind.Null)
+        {
+            if (pagesElem.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(pagesElem.GetString()))
+                return new PureToolResult(call.Id, false, "参数 'pages' 必须是页码字符串，如 \"1-5\"。");
+            pages = pagesElem.GetString()!.Trim();
+        }
+        var paged = selector is not null || hasOffset || hasLimit;
+
         var target = ResolveReadablePath(relPath, _workspaceRoot, out var error);
         if (target is null) return new PureToolResult(call.Id, false, error);
 
+        if (Directory.Exists(target))
+            return paged || pages is not null
+                ? new PureToolResult(call.Id, false, $"'{relPath}' 是目录；目录不支持行选区与分页。")
+                : ReadDirectory(call, target, ct);
         if (!File.Exists(target))
             return new PureToolResult(call.Id, false, $"文件不存在：'{relPath}'。");
 
-        // 二进制文件不读入上下文：检测前缀中的 NUL 字节。
-        if (await LooksBinaryAsync(target, ct).ConfigureAwait(false))
+        var kind = ClassifyRead(target, await ReadHeadAsync(target, ct).ConfigureAwait(false));
+        if (pages is not null && !(kind == ReadKind.Document && Path.GetExtension(target).Equals(".pdf", StringComparison.OrdinalIgnoreCase)))
+            return new PureToolResult(call.Id, false, "参数 'pages' 只用于 PDF。");
+        switch (kind)
         {
-            if (Path.GetExtension(target).ToLowerInvariant() is ".png" or ".jpg" or ".jpeg" or ".webp" or ".gif" or ".bmp" or ".ico" or ".tiff" or ".tif" or ".avif" or ".heic")
-            {
-                var visionHint = ImageInputCapabilityProvider?.Invoke() == false
-                    ? $"当前模型不支持图片输入；请切换视觉模型后调用 read_image，或提示用户在输入框中使用 @'{relPath}' 或 Ctrl+V 粘贴图片。"
-                    : $"请改用 read_image 工具直接读取（PNG/JPEG/WebP/GIF），或提示用户在输入框中使用 @'{relPath}' 或 Ctrl+V 粘贴图片以便模型直接查看。";
-                return new PureToolResult(call.Id, false, $"'{relPath}' 是图片文件，read_file 仅支持文本。{visionHint}");
-            }
-            return new PureToolResult(call.Id, false, $"'{relPath}' 看起来是二进制文件，read_file 只读取文本。");
+            case ReadKind.Image when paged:
+                return new PureToolResult(call.Id, false, $"'{relPath}' 是图片，不支持行选区与分页。");
+            case ReadKind.Image:
+                return await ReadImageAsync(call, target, relPath, ct).ConfigureAwait(false);
+            // 文档抽取的是整体内容；带行选区时按原始文本读（如 .ipynb 的 JSON 源码）。
+            case ReadKind.Document when !paged:
+                return await ReadDocumentAsync(call, target, relPath, pages, ct).ConfigureAwait(false);
+            case ReadKind.Binary:
+                return paged
+                    ? new PureToolResult(call.Id, false, $"'{relPath}' 是二进制文件，不支持行选区与分页。")
+                    : await ReadBinaryAsync(call, target, relPath, ct).ConfigureAwait(false);
         }
 
         var offset = 1;
@@ -226,28 +246,6 @@ public sealed partial class ProductionToolDispatcher
     // 否则工具层刚排好的行边界又会被循环层二次截断，续读提示也会被切掉。
     private const int FullReadCharLimit = 48 * 1024;
 
-    private static async Task<bool> LooksBinaryAsync(string path, CancellationToken ct)
-    {
-        var buffer = new byte[8192];
-        await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite,
-            bufferSize: 4096, useAsync: true);
-        var read = await stream.ReadAsync(buffer, ct).ConfigureAwait(false);
-        if (read == 0) return false;
-
-        // UTF-16/UTF-32 文本天然含 NUL 字节：先按 BOM 判定为文本，否则大量合法的
-        // Windows 文本文件会被当成二进制拒绝，而 write_file/edit_file 却明确支持它们。
-        if (read >= 2 && ((buffer[0] == 0xFF && buffer[1] == 0xFE) || (buffer[0] == 0xFE && buffer[1] == 0xFF)))
-            return false;
-        if (read >= 3 && buffer[0] == 0xEF && buffer[1] == 0xBB && buffer[2] == 0xBF)
-            return false;
-
-        return buffer.AsSpan(0, read).Contains((byte)0);
-    }
-
-    /// <summary>
-    /// 按 BOM 严格识别可编辑文本的编码；无法识别的非 UTF-8 文本返回 null，
-    /// 由调用方拒绝编辑，避免把 GBK/ANSI 文件静默写坏。
-    /// </summary>
     private static readonly Regex ReadSelectorPattern = new(
         @"^(?<path>.+):(?<sel>-?\d+(?:[-+]\d+)?(?:,-?\d+(?:[-+]\d+)?)*)$",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);

@@ -67,7 +67,7 @@ internal static class WorkbenchCustomizationSelfTest
         using (var destination = File.Create(png))
             source.CopyTo(destination);
         var textFile = await AttachedFile.LoadAsync(path); var pdfFile = await AttachedFile.LoadAsync(pdf); var image = await AttachedFile.LoadAsync(png);
-        Check(textFile.Context.Contains("# attached marker") && pdfFile.Context.Contains("未提取内容") && !pdfFile.Context.Contains('\0') && image.Image?.MimeType == "image/png", "text, PDF references and image bytes remain distinct");
+        Check(textFile.Context.Contains("# attached marker") && pdfFile.Image is null && pdfFile.Context.Contains("元信息") && !pdfFile.Context.Contains('\0') && image.Image?.MimeType == "image/png", "text, extracted documents and image bytes remain distinct");
         var session = new RecordingMediaSession();
         var input = new InputViewModel(session) { DraftText = "look", ReferenceContext = "reference", IdentityContext = "user: test" };
         input.AddAttachment(image); input.AddAttachment(image); input.AddAttachment(pdfFile);

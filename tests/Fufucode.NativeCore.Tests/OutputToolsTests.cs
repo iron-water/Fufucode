@@ -17,7 +17,7 @@ namespace Fufucode.NativeCore.Tests;
 /// - FileObservationGuard（未读拒绝、read_file 后放行、同长度外部修改 stale 拒绝、workspace_restore 清空）
 /// - run_command（动态 40K stdout/stderr 池化、尾部优先、超长单行非空切片、InvocationDeadline 超时保留部分输出、TryReadExitCode 横幅兼容）
 /// - escalate + justification + prefix_rule（CommandPrefixGrants 词元/大小写/复合命令/解释器防护、会话复用、审批载荷透出）
-/// - read_image / update_plan / recall / workspace_diff / context_remaining / kernel_inspect / approval_tighten / kernel_configure / mcp / skill
+/// - read_file 图片 / update_plan / recall / workspace_diff / context_remaining / kernel_inspect / approval_tighten / kernel_configure / mcp / skill
 /// </summary>
 internal static class OutputToolsTests
 {
@@ -46,7 +46,6 @@ internal static class OutputToolsTests
         checks.Equal(32 * 1024, ProductionToolDispatcher.Describe("edit_file").MaxResultChars, "edit_file declares MaxResultChars");
         checks.Equal(48 * 1024, ProductionToolDispatcher.Describe("run_command").MaxResultChars, "run_command declares MaxResultChars");
         checks.Equal(8 * 1024, ProductionToolDispatcher.Describe("update_plan").MaxResultChars, "update_plan declares MaxResultChars");
-        checks.Equal(8 * 1024, ProductionToolDispatcher.Describe("read_image").MaxResultChars, "read_image declares MaxResultChars");
 
         var text = string.Join('\n', Enumerable.Range(1, 200).Select(i => $"row-{i:D3}-" + new string('x', 20)));
         var withSeq = NativeAgentLoop.PruneForTest(text, maxChars: 800, sequence: 42);
@@ -496,20 +495,20 @@ internal static class OutputToolsTests
         var data = Directory.CreateDirectory(Path.Combine(root, "other-data")).FullName;
         var d = new ProductionToolDispatcher(ws);
 
-        // read_image: shared read while held open with FileShare.ReadWrite + non-string path + oversized normalizer
+        // read_file 图片: shared read while held open with FileShare.ReadWrite + non-string path + oversized normalizer
         var pngPath = Path.Combine(ws, "px.png");
         // Minimal valid 1x1 PNG header + IHDR
         byte[] png = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, (byte)'I', (byte)'H', (byte)'D', (byte)'R', 0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0];
         await File.WriteAllBytesAsync(pngPath, png);
         using (var writerLock = new FileStream(pngPath, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete))
         {
-            var sharedRead = await Call(d, "read_image", new { path = "px.png" });
-            checks.Check(sharedRead.Success && sharedRead.Images?.Count == 1, "read_image reads image held open by another writer");
+            var sharedRead = await Call(d, "read_file", new { path = "px.png" });
+            checks.Check(sharedRead.Success && sharedRead.Images?.Count == 1, "read_file reads an image held open by another writer");
         }
-        checks.Check(!(await Call(d, "read_image", new { path = 123 })).Success, "read_image rejects non-string path");
-        d.ImageNormalizer = (_, mime) => (new byte[10 * 1024 * 1024 + 1], mime, 1, 1, 1, 1);
-        var tooBigNorm = await Call(d, "read_image", new { path = "px.png" });
-        checks.Check(!tooBigNorm.Success && tooBigNorm.Content.Contains("超过上限"), "read_image rejects oversized normalized bytes");
+        checks.Check(!(await Call(d, "read_file", new { path = 123 })).Success, "read_file rejects non-string path");
+        d.ImageNormalizer = (_, mime) => (new byte[ProductionToolDispatcher.MaxReadImageBytes + 1], mime, 1, 1, 1, 1);
+        var tooBigNorm = await Call(d, "read_file", new { path = "px.png" });
+        checks.Check(!tooBigNorm.Success && tooBigNorm.Content.Contains("仍超过"), "read_file rejects oversized normalized images");
         d.ImageNormalizer = null;
 
         // update_plan: null notes, whitespace title, non-object step, overly long notes

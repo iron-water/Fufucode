@@ -8,9 +8,9 @@ using System.Text.RegularExpressions;
 using System.Xml;
 using System.Xml.Linq;
 
-namespace Fufucode.Fui;
+namespace Fufucode.Core.Reading;
 
-internal enum FileAttachmentKind
+public enum FileAttachmentKind
 {
     Text,
     Image,
@@ -20,7 +20,7 @@ internal enum FileAttachmentKind
     Binary
 }
 
-internal sealed record ExtractedDocumentResult(
+public sealed record ExtractedDocumentResult(
     FileAttachmentKind Kind,
     string Text,
     string FormatLabel,
@@ -36,9 +36,11 @@ internal sealed record ExtractedDocumentResult(
 /// PDF text + page slicing, archives (<c>.zip</c>/<c>.tar</c>/<c>.tgz</c>/<c>.epub</c>/etc.),
 /// directory trees, and magic-byte metadata cards for true binary files.
 /// </summary>
-internal static partial class DocumentExtractors
+public static partial class DocumentExtractors
 {
-    internal const int MaxExtractedChars = 56_000;
+    public const int MaxExtractedChars = 56_000;
+    /// <summary>不超过该字节数、无选区的 UTF-8 文本原样返回（保留 CRLF 与原始字节）。</summary>
+    public const int VerbatimTextBytes = 64 * 1024;
     private const long MaxZipEntryReadBytes = 4 * 1024 * 1024;
     private const int MaxZipEntriesListed = 200;
     private const int MaxDirectoryDepth = 4;
@@ -72,7 +74,7 @@ internal static partial class DocumentExtractors
     /// Small (&lt;= 64 KiB) plain UTF-8 files without a line selector return their exact verbatim content
     /// so existing text attachment wire contracts remain byte-for-byte intact.
     /// </summary>
-    internal static ExtractedDocumentResult ExtractFile(
+    public static ExtractedDocumentResult ExtractFile(
         string displayPath,
         byte[] bytes,
         long actualFileSize,
@@ -122,7 +124,7 @@ internal static partial class DocumentExtractors
             var totalLines = CountLines(normalized);
 
             // Exact verbatim fast path for <= 64 KiB plain UTF-8 without selector (preserves CRLF/exact bytes in tests).
-            if (string.IsNullOrWhiteSpace(lineSelector) && actualFileSize <= ProjectFiles.MaxFileBytes && bytes.Length == actualFileSize)
+            if (string.IsNullOrWhiteSpace(lineSelector) && actualFileSize <= VerbatimTextBytes && bytes.Length == actualFileSize)
             {
                 var badge = ext is ".csv" or ".tsv" ? BuildCsvBadge(normalized, ext == ".tsv" ? '\t' : ',', totalLines) : $"{totalLines} 行";
                 return new(FileAttachmentKind.Text, decodedText, FormatLabelForTextExt(ext), badge,
@@ -158,7 +160,20 @@ internal static partial class DocumentExtractors
         return new(FileAttachmentKind.Binary, metaText, binFormat, "仅元信息", DetectedMime: binMime, IsTruncated: false);
     }
 
-    internal static ExtractedDocumentResult ExtractDirectory(
+    /// <summary>
+    /// 是否该走文档/归档抽取而不是按文本行读：Office、PDF（扩展名或文件头）、Notebook、ZIP 系与 TAR 系归档。
+    /// </summary>
+    public static bool IsExtractableDocument(string path, ReadOnlySpan<byte> head)
+    {
+        var ext = Path.GetExtension(path).ToLowerInvariant();
+        if (ext is ".pdf" or ".ipynb" or ".tar" or ".tgz" || path.EndsWith(".tar.gz", StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (head.Length >= 5 && head[..5].SequenceEqual("%PDF-"u8)) return true;
+        var zip = head.Length >= 4 && head[0] == (byte)'P' && head[1] == (byte)'K' && head[2] == 3 && head[3] == 4;
+        return zip && ext is ".docx" or ".xlsx" or ".pptx" or ".zip" or ".nupkg" or ".jar" or ".whl" or ".epub" or ".apk" or ".vsix";
+    }
+
+    public static ExtractedDocumentResult ExtractDirectory(
         string displayPath,
         string fullDirPath,
         Func<string, bool> isReadable,
@@ -1302,7 +1317,7 @@ internal static partial class DocumentExtractors
     private static bool LooksLikePdf(byte[] bytes) =>
         bytes.Length >= 5 && bytes.AsSpan(0, 5).SequenceEqual("%PDF-"u8);
 
-    internal static (string Label, string Mime) IdentifyBinarySignature(ReadOnlySpan<byte> data, string ext)
+    public static (string Label, string Mime) IdentifyBinarySignature(ReadOnlySpan<byte> data, string ext)
     {
         if (data.Length >= 16 && data[..16].SequenceEqual("SQLite format 3\0"u8))
             return ("SQLite", "application/vnd.sqlite3");
@@ -1370,7 +1385,7 @@ internal static partial class DocumentExtractors
         return count;
     }
 
-    internal static string FormatBytes(long bytes) => bytes switch
+    public static string FormatBytes(long bytes) => bytes switch
     {
         < 1024 => $"{bytes} B",
         < 1024 * 1024 => $"{bytes / 1024.0:0.#} KB",

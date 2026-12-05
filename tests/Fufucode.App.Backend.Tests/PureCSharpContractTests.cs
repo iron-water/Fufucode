@@ -555,7 +555,7 @@ internal static class PureCSharpContractTests
             var binPath = Path.Combine(tempDir, "blob.bin");
             await File.WriteAllBytesAsync(binPath, new byte[] { 0, 1, 2, 3, 65 });
             var binRes = await dispatcher.DispatchAsync(new PureToolCall("b1", "read_file", "{\"path\":\"blob.bin\"}"));
-            checks.Check(!binRes.Success && binRes.Content.Contains("二进制"), "二进制文件被 read_file 拒绝");
+            checks.Check(binRes.Success && binRes.Content.Contains("二进制文件元信息") && !binRes.Content.Contains(""), "二进制文件由 read_file 返回元信息卡，不把原始字节塞进上下文");
 
             var pastEndRes = await dispatcher.DispatchAsync(new PureToolCall(
                 "r_end", "read_file", "{\"path\":\"code.cs\",\"offset\":9999}"));

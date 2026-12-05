@@ -106,7 +106,7 @@ public sealed record PureToolResult(string Id, bool Success, string Content)
     public bool Detached { get; init; }
     public bool Cancelled { get; init; }
 
-    /// <summary>工具返回的多模态图片块（如 <c>read_image</c>）；落盘时由事件存储自动外置到 <c>.assets/</c>。</summary>
+    /// <summary>工具返回的多模态图片块（如 <c>read_file</c> 读图片）；落盘时由事件存储自动外置到 <c>.assets/</c>。</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<PureImageAttachment>? Images { get; init; }
 }

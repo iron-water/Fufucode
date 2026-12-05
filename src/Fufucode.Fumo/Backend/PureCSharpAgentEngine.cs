@@ -56,6 +56,12 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
     /// <summary>长命令因用户实时插话被转入后台时的宿主回调。</summary>
     public Action<PureToolCall, Task<PureToolResult>>? OnToolDetachedToBackground { get; set; }
 
+    /// <summary>
+    /// 按模型判断能否接收图片：false 时发送层把历史里的图片换成文字说明（工具照常读取、事件日志照常保存原图），
+    /// null 表示未知，照常发送。
+    /// </summary>
+    public Func<string?, bool?>? ImageInput { get; set; }
+
     private IPureModelClient _modelClient;
     private readonly NativeAgentLoop _loop;
     public KernelScheduler Scheduler { get; } = new();
@@ -406,6 +412,7 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
                 WaitForSteering = WaitForSteeringAsync,
                 ToolCancellationProvider = ToolCancellationProvider,
                 OnToolDetachedToBackground = OnToolDetachedToBackground,
+                ImageInput = ImageInput,
                 Describe = Describe,
                 Workspace = Host?.Workspace ?? Primitives?.WorkspaceRoot ?? Environment.CurrentDirectory,
                 Budget = Host?.Budget ?? new(),

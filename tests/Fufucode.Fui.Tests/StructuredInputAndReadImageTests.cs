@@ -9,6 +9,7 @@ using Fufucode.Core;
 using Fufucode.Core.Backend;
 using Fufucode.Core.Security;
 using SkiaSharp;
+using Fufucode.Core.Reading;
 
 namespace Fufucode.Fui.Tests;
 
@@ -464,52 +465,74 @@ internal static class StructuredInputAndReadImageTests
 
             var dispatcher = new ProductionToolDispatcher(root.FullName);
 
-            // 1. Registered in builtin tool definitions & PlanSafe
-            Require(ProductionToolDispatcher.GetBuiltinToolDefinitions().Any(d => d.Name == "read_image"),
-                "read_image registered in builtin tool definitions");
-            Require(ProductionToolDispatcher.Describe("read_image").PlanSafe, "read_image is PlanSafe");
+            // 1. 只有一个读取工具：read_image 已并入 read_file
+            Require(ProductionToolDispatcher.GetBuiltinToolDefinitions().All(d => d.Name != "read_image"),
+                "read_image is gone; read_file reads images");
 
-            // 2. Capability gate refuses text-only models
-            dispatcher.ImageInputCapabilityProvider = () => false;
-            var gated = await dispatcher.DispatchAsync(new("c1", "read_image", """{"path":"shot.png"}"""));
-            Require(!gated.Success && gated.Content.Contains("MODEL_DOES_NOT_SUPPORT_IMAGES", StringComparison.Ordinal),
-                "read_image blocks text-only model route");
-
-            // 3. Vision-capable model reads PNG & extensionless PNG cleanly
-            dispatcher.ImageInputCapabilityProvider = () => true;
-            var ok = await dispatcher.DispatchAsync(new("c2", "read_image", """{"path":"shot.png"}"""));
+            // 2. 能否收图不在工具里判断：工具总是返回图片，由发送层按模型投影
+            var ok = await dispatcher.DispatchAsync(new("c2", "read_file", """{"path":"shot.png"}"""));
             Require(ok.Success && ok.Images is { Count: 1 } &&
                     ok.Images[0].MimeType == "image/png" &&
                     ok.Images[0].AttachmentId is not null &&
                     ok.Images[0].AttachmentId!.StartsWith("sha256:", StringComparison.Ordinal) &&
                     ok.Content.Contains("4x2 px", StringComparison.Ordinal),
-                "read_image returns multimodal PureImageAttachment with dimensions and sha256 id");
+                "read_file returns an image block with dimensions and sha256 id");
+            var stripped = NativeAgentLoop.WithoutImages([new PureAgentMessage(PureAgentRole.Tool, ok.Content, ToolCallId: "c2", Images: ok.Images)]);
+            Require(stripped[0].Images is null && stripped[0].Content.Contains("1 张图片未发送", StringComparison.Ordinal) &&
+                    stripped[0].Content.StartsWith(ok.Content, StringComparison.Ordinal),
+                "text-only models get the image replaced by a note at send time");
 
-            var okNoExt = await dispatcher.DispatchAsync(new("c3", "read_image", """{"path":"rawblob"}"""));
+            var okNoExt = await dispatcher.DispatchAsync(new("c3", "read_file", """{"path":"rawblob"}"""));
             Require(okNoExt.Success && okNoExt.Images is { Count: 1 } && okNoExt.Images[0].MimeType == "image/png",
-                "read_image sniffs extensionless PNG via magic bytes");
+                "read_file sniffs an extensionless PNG via magic bytes");
 
-            // 4. Rejects extension/magic mismatch
-            var bad = await dispatcher.DispatchAsync(new("c4", "read_image", """{"path":"fake.jpg"}"""));
-            Require(!bad.Success && bad.Images is null, "read_image rejects .jpg containing PNG magic bytes");
+            // 3. Rejects extension/magic mismatch and line selectors on images
+            var bad = await dispatcher.DispatchAsync(new("c4", "read_file", """{"path":"fake.jpg"}"""));
+            Require(!bad.Success && bad.Images is null, "read_file rejects .jpg containing PNG magic bytes");
+            var sliced = await dispatcher.DispatchAsync(new("c4b", "read_file", """{"path":"shot.png:1-2"}"""));
+            Require(!sliced.Success && sliced.Content.Contains("图片", StringComparison.Ordinal), "line selectors are rejected on images");
 
-            // 5. ImageNormalizer downscale coordinate multiplier advice (DSH style)
+            // 4. Non-native formats need the host transcoder
+            var bmpPath = Path.Combine(root.FullName, "pic.bmp");
+            await File.WriteAllBytesAsync(bmpPath, [(byte)'B', (byte)'M', .. new byte[64]]);
+            var bmp = await dispatcher.DispatchAsync(new("c4c", "read_file", """{"path":"pic.bmp"}"""));
+            Require(!bmp.Success && bmp.Content.Contains("转码器", StringComparison.Ordinal), "BMP without a transcoder is refused clearly");
+
+            // 5. ImageNormalizer downscale coordinate multiplier advice; non-native transcoding
             var scaledPng = CreateSolidPng(2, 1, SKColors.DeepSkyBlue);
             dispatcher.ImageNormalizer = (_, _) => (scaledPng, "image/png", 2, 1, 4, 2);
-            var scaled = await dispatcher.DispatchAsync(new("c5", "read_image", """{"path":"shot.png"}"""));
-            Require(scaled.Success && scaled.Content.Contains("downscaled from 4x2 px; multiply coordinates by 2.00", StringComparison.Ordinal),
+            var scaled = await dispatcher.DispatchAsync(new("c5", "read_file", """{"path":"shot.png"}"""));
+            Require(scaled.Success && scaled.Content.Contains("2x1 px", StringComparison.Ordinal) &&
+                    scaled.Content.Contains("已从 4x2 缩放；在原图中定位时坐标乘以 2", StringComparison.Ordinal),
                 $"expected coordinate scaling advice, got [{scaled.Content}]");
+            var transcoded = await dispatcher.DispatchAsync(new("c6", "read_file", """{"path":"pic.bmp"}"""));
+            Require(transcoded.Success && transcoded.Images is { Count: 1 } && transcoded.Images[0].MimeType == "image/png",
+                "non-native formats are transcoded by the host and returned as images");
+            dispatcher.ImageNormalizer = null;
 
-            // 6. read_file hint points to read_image
-            var rf = await dispatcher.DispatchAsync(new("c6", "read_file", """{"path":"shot.png"}"""));
-            Require(!rf.Success && rf.Content.Contains("read_image", StringComparison.Ordinal),
-                "read_file points model to read_image on image files");
+            // 6. Documents, directories and binaries all go through the same tool
+            Directory.CreateDirectory(Path.Combine(root.FullName, "sub"));
+            await File.WriteAllTextAsync(Path.Combine(root.FullName, "sub", "a.txt"), "x");
+            var dir = await dispatcher.DispatchAsync(new("c7", "read_file", """{"path":"sub"}"""));
+            Require(dir.Success && dir.Content.Contains("a.txt", StringComparison.Ordinal), "read_file of a directory returns its tree");
+            await File.WriteAllBytesAsync(Path.Combine(root.FullName, "data.bin"), [1, 0, 2, 0, 3]);
+            var blob = await dispatcher.DispatchAsync(new("c8", "read_file", """{"path":"data.bin"}"""));
+            Require(blob.Success && blob.Content.Contains("二进制文件元信息", StringComparison.Ordinal), "binary files return a metadata card");
+            await File.WriteAllTextAsync(Path.Combine(root.FullName, "n.ipynb"),
+                """{"cells":[{"cell_type":"code","source":["print('NB_HIT')"],"outputs":[]}],"metadata":{},"nbformat":4,"nbformat_minor":5}""");
+            var notebook = await dispatcher.DispatchAsync(new("c9", "read_file", """{"path":"n.ipynb"}"""));
+            Require(notebook.Success && notebook.Content.Contains("NB_HIT", StringComparison.Ordinal) &&
+                    notebook.Content.StartsWith("[IPYNB", StringComparison.Ordinal), $"notebooks are extracted as cells, got [{notebook.Content}]");
+            var nbRaw = await dispatcher.DispatchAsync(new("c10", "read_file", """{"path":"n.ipynb:1"}"""));
+            Require(nbRaw.Success && nbRaw.Content.StartsWith("1\t{", StringComparison.Ordinal), "a line selector reads a notebook as raw JSON");
+            var pagesOnText = await dispatcher.DispatchAsync(new("c11", "read_file", """{"path":"sub/a.txt","pages":"1"}"""));
+            Require(!pagesOnText.Success && pagesOnText.Content.Contains("PDF", StringComparison.Ordinal), "pages is PDF-only");
 
             // 7. KernelEventLog auto-externalizes inline tool image attachments to .assets/
             var logPath = Path.Combine(root.FullName, "session.jsonl");
             var log = new KernelEventLog();
             log.Bind(logPath);
-            var call = new PureToolCall("c2", "read_image", """{"path":"shot.png"}""");
+            var call = new PureToolCall("c2", "read_file", """{"path":"shot.png"}""");
             log.Append(new KernelEvent("result", Call: call, Result: ok));
             log.Append(new KernelEvent("message", Message: new PureAgentMessage(
                 PureAgentRole.Tool, ok.Content, ToolCallId: "c2", Images: ok.Images)));
@@ -546,14 +569,14 @@ internal static class StructuredInputAndReadImageTests
                 new(PureAgentRole.User, "看图并读文件"),
                 new(PureAgentRole.Assistant, "", ToolCalls:
                 [
-                    new("call_1", "read_image", """{"path":"a.png"}"""),
+                    new("call_1", "read_file", """{"path":"a.png"}"""),
                     new("call_2", "read_file", """{"path":"b.txt"}""")
                 ]),
                 new(PureAgentRole.Tool, "img meta", ToolCallId: "call_1",
                     Images: [new PureImageAttachment(b64, "image/png")]),
                 new(PureAgentRole.Tool, "file text", ToolCallId: "call_2")
             ],
-            ToolNames: ["read_image", "read_file"]);
+            ToolNames: ["read_file"]);
 
         // 1. OpenAI Chat Completions: preserves contiguous role=tool run, injects companion user image after.
         var body = OpenAiCompatibleModelClient.BuildRequestBody(req, "gpt-4o", streaming: false);

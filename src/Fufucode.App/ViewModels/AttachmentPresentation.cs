@@ -8,7 +8,7 @@ namespace Fufucode.App.ViewModels;
 /// <summary>Read-only presentation of the attachment envelope; the submitted text stays intact.</summary>
 public sealed record AttachmentPresentation(string Body, IReadOnlyList<AttachedFile> Files)
 {
-    private static readonly Regex Header = new(@"^(?:图片|文件|文件引用（未提取内容，请使用工具读取）|二进制文件引用（未提取内容）)：(.+)$", RegexOptions.Multiline);
+    private static readonly Regex Header = new(@"^(?:图片|文件)：(.+)$", RegexOptions.Multiline);
     private static readonly Regex Item = new("\\G<attachment index=\"([0-9]+)\" path=\"([^\"]+)\" chars=\"([0-9]+)\">\\n");
     public static AttachmentPresentation Parse(string text)
     {

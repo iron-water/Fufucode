@@ -61,7 +61,6 @@ internal static class ToolCardRegistry
         {
             ["read"] = ToolCardKind.Read,
             ["read_file"] = ToolCardKind.Read,
-            ["read_image"] = ToolCardKind.Read,
             ["readfile"] = ToolCardKind.Read,
             ["read_text_file"] = ToolCardKind.Read,
             ["open_file"] = ToolCardKind.Read,

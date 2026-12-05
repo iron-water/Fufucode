@@ -3,6 +3,7 @@ using System.Net;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Fufucode.Core.Reading;
 
 namespace Fufucode.Fui;
 
@@ -216,13 +217,13 @@ internal static partial class SmartPasteRouter
         {
             var q = trimmed.IndexOfAny(['?', '#']);
             var pathPart = q >= 0 ? trimmed[..q] : trimmed;
-            return ProjectImage.MimeType(pathPart) is not null;
+            return ImageFormats.MimeForPath(pathPart) is not null;
         }
         if (trimmed.StartsWith("file://", StringComparison.OrdinalIgnoreCase) &&
             Uri.TryCreate(trimmed, UriKind.Absolute, out var uri) && uri.IsFile)
-            return ProjectImage.MimeType(uri.LocalPath) is not null;
+            return ImageFormats.MimeForPath(uri.LocalPath) is not null;
         var unquoted = trimmed.Trim('"', '\'', '<', '>');
-        return ProjectImage.MimeType(unquoted) is not null && !File.Exists(unquoted);
+        return ImageFormats.MimeForPath(unquoted) is not null && !File.Exists(unquoted);
     }
 
     /// <summary>
@@ -910,7 +911,7 @@ internal static partial class SmartPasteRouter
     internal static int TrimTrailingPathPunctuation(string text, int start, int end)
     {
         while (end > start && IsTrailingPunctuation(text[end - 1]) &&
-               ProjectImage.MimeType(text[start..end]) is null)
+               ImageFormats.MimeForPath(text[start..end]) is null)
             end--;
         return end;
     }

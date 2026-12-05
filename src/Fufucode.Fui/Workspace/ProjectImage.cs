@@ -3,6 +3,7 @@ using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Text;
 using SkiaSharp;
+using Fufucode.Core.Reading;
 
 namespace Fufucode.Fui;
 
@@ -12,70 +13,6 @@ internal static class ProjectImage
     internal const int PreviewWidth = 96, PreviewHeight = 64;
     private const int MaxSourceDimension = 32768;
     private const long MaxSourcePixels = 64_000_000;
-
-    public static string? MimeType(string path) => Path.GetExtension(path).ToLowerInvariant() switch
-    {
-        ".png" or ".apng" => "image/png",
-        ".jpg" or ".jpeg" or ".jpe" or ".jfif" => "image/jpeg",
-        ".webp" => "image/webp",
-        ".gif" => "image/gif",
-        ".bmp" or ".dib" => "image/bmp",
-        ".tif" or ".tiff" => "image/tiff",
-        ".ico" => "image/x-icon",
-        ".cur" => "image/x-win-bitmap",
-        ".svg" or ".svgz" => "image/svg+xml",
-        ".tga" => "image/x-tga",
-        ".qoi" => "image/qoi",
-        ".ppm" => "image/x-portable-pixmap",
-        ".pgm" => "image/x-portable-graymap",
-        ".pbm" => "image/x-portable-bitmap",
-        ".pnm" => "image/x-portable-anymap",
-        ".pam" => "image/x-portable-arbitrarymap",
-        ".ff" => "image/x-farbfeld",
-        ".hdr" => "image/vnd.radiance",
-        ".wbmp" => "image/vnd.wap.wbmp",
-        ".heic" => "image/heic",
-        ".heif" or ".hif" => "image/heif",
-        ".avif" => "image/avif",
-        ".jxl" => "image/jxl",
-        ".jxr" or ".wdp" or ".hdp" => "image/vnd.ms-photo",
-        ".dds" => "image/vnd.ms-dds",
-        ".dng" => "image/x-adobe-dng",
-        ".cr2" or ".cr3" or ".nef" or ".arw" or ".orf" or ".rw2" or ".raf" or ".pef" or ".srw" => "image/x-raw",
-        _ => null
-    };
-
-    public static bool IsNativeModelMime(string mimeType) => mimeType is
-        "image/png" or "image/jpeg" or "image/webp" or "image/gif";
-
-    /// <summary>
-    /// Sniffs image MIME type purely from magic bytes (used for extensionless files or raw buffers).
-    /// Callers handling files WITH a known image extension still enforce <see cref="TryInspect"/>
-    /// so mismatched/spoofed files (e.g. text renamed to <c>.jpg</c>) are rejected.
-    /// </summary>
-    public static string? SniffMimeType(ReadOnlySpan<byte> data)
-    {
-        ReadOnlySpan<byte> pngSig = [137, 80, 78, 71, 13, 10, 26, 10];
-        if (data.Length >= 8 && data[..8].SequenceEqual(pngSig))
-            return "image/png";
-        if (data.Length >= 3 && data[0] == 0xff && data[1] == 0xd8 && data[2] == 0xff)
-            return "image/jpeg";
-        if (data.Length >= 12 && data[..4].SequenceEqual("RIFF"u8) && data[8..12].SequenceEqual("WEBP"u8))
-            return "image/webp";
-        if (data.Length >= 6 && (data[..6].SequenceEqual("GIF87a"u8) || data[..6].SequenceEqual("GIF89a"u8)))
-            return "image/gif";
-        if (data.Length >= 18 && data[0] == (byte)'B' && data[1] == (byte)'M')
-            return "image/bmp";
-        if (IsTiffHeader(data))
-            return "image/tiff";
-        if (data.Length >= 22 && data[0] == 0 && data[1] == 0 && data[2] == 1 && data[3] == 0)
-            return "image/x-icon";
-        if (HasIsoBrand(data, "avif", "avis"))
-            return "image/avif";
-        if (HasIsoBrand(data, "heic", "heix", "hevc", "hevx"))
-            return "image/heic";
-        return null;
-    }
 
     internal const int MaxModelImageDimension = 2048;
     internal const int MaxModelImageBytes = 4 * 1024 * 1024;
@@ -89,7 +26,7 @@ internal static class ProjectImage
     {
         var wireBytes = sourceBytes;
         var wireMime = sourceMime;
-        if (!IsNativeModelMime(wireMime))
+        if (!ImageFormats.IsNativeModelMime(wireMime))
         {
             decoded ??= ImageDecoder.TryDecode(wireBytes, wireMime)
                 ?? throw new InvalidDataException($"{path} 无法解码为模型图片。");
@@ -224,7 +161,7 @@ internal static class ProjectImage
         "image/webp" => data.Length >= 12 && data[..4].SequenceEqual("RIFF"u8) && data[8..12].SequenceEqual("WEBP"u8),
         "image/gif" => data.Length >= 6 && (data[..6].SequenceEqual("GIF87a"u8) || data[..6].SequenceEqual("GIF89a"u8)),
         "image/bmp" => (data.Length >= 18 && data[0] == (byte)'B' && data[1] == (byte)'M') || ImageDecoder.LooksLikeDib(data),
-        "image/tiff" => IsTiffHeader(data),
+        "image/tiff" => ImageFormats.IsTiffHeader(data),
         "image/x-icon" => data.Length >= 22 && data[0] == 0 && data[1] == 0 && data[2] == 1 && data[3] == 0,
         "image/x-win-bitmap" => ImageDecoder.IsCur(data),
         "image/svg+xml" => ImageDecoder.LooksLikeSvg(data) || (data.Length >= 10 && data[0] == 0x1f && data[1] == 0x8b),
@@ -238,13 +175,13 @@ internal static class ProjectImage
         "image/x-farbfeld" => ImageDecoder.IsFarbfeld(data),
         "image/vnd.radiance" => ImageDecoder.IsHdr(data),
         "image/vnd.wap.wbmp" => data.Length >= 4 && data[0] == 0 && data[1] == 0,
-        "image/heic" or "image/heif" => HasIsoBrand(data, "heic", "heix", "hevc", "hevx", "mif1", "msf1", "heim", "heis"),
-        "image/avif" => HasIsoBrand(data, "avif", "avis", "mif1", "msf1"),
+        "image/heic" or "image/heif" => ImageFormats.HasIsoBrand(data, "heic", "heix", "hevc", "hevx", "mif1", "msf1", "heim", "heis"),
+        "image/avif" => ImageFormats.HasIsoBrand(data, "avif", "avis", "mif1", "msf1"),
         "image/jxl" => (data.Length >= 2 && data[0] == 0xff && data[1] == 0x0a) ||
             (data.Length >= 12 && data[..12].SequenceEqual(ImageDecoder.JxlContainerSignature)),
         "image/vnd.ms-photo" => data.Length >= 4 && data[0] == 0x49 && data[1] == 0x49 && data[2] == 0xbc,
         "image/vnd.ms-dds" => data.Length >= 128 && data[..4].SequenceEqual("DDS "u8),
-        "image/x-adobe-dng" => IsTiffHeader(data),
+        "image/x-adobe-dng" => ImageFormats.IsTiffHeader(data),
         "image/x-raw" => data.Length >= 16,
         _ => false
     };
@@ -379,27 +316,6 @@ internal static class ProjectImage
         var png = encoded.ToArray();
         if (png.Length > maxBytes) throw new IOException($"剪贴板图片超过 {maxBytes / 1024 / 1024} MiB。");
         return png;
-    }
-
-    private static bool IsTiffHeader(ReadOnlySpan<byte> data) => data.Length >= 8 && (
-        (data[0] == 0x49 && data[1] == 0x49 && data[2] == 0x2a && data[3] == 0x00) ||
-        (data[0] == 0x4d && data[1] == 0x4d && data[2] == 0x00 && data[3] == 0x2a) ||
-        (data[0] == 0x49 && data[1] == 0x49 && data[2] == 0x2b && data[3] == 0x00) ||
-        (data[0] == 0x4d && data[1] == 0x4d && data[2] == 0x00 && data[3] == 0x2b));
-
-    private static bool HasIsoBrand(ReadOnlySpan<byte> data, params string[] brands)
-    {
-        if (data.Length < 16 || !data[4..8].SequenceEqual("ftyp"u8)) return false;
-        var boxSize = (int)Math.Min(data.Length, BinaryPrimitives.ReadUInt32BigEndian(data));
-        if (boxSize < 12) return false;
-        var major = Encoding.ASCII.GetString(data[8..12]);
-        if (brands.Contains(major, StringComparer.OrdinalIgnoreCase)) return true;
-        for (var pos = 16; pos + 4 <= boxSize; pos += 4)
-        {
-            var compat = Encoding.ASCII.GetString(data.Slice(pos, 4));
-            if (brands.Contains(compat, StringComparer.OrdinalIgnoreCase)) return true;
-        }
-        return false;
     }
 
     private static bool IsPng(ReadOnlySpan<byte> data)

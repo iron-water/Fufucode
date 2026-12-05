@@ -378,7 +378,7 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
         return SendCoreAsync(payload.Text, attachments, cancellationToken);
     }
 
-    /// <summary>允许宿主（如 FUI / App）为内置 <c>read_image</c> 原语注入图片缩放与格式规范化器。</summary>
+    /// <summary>宿主（FUI / App）为 <c>read_file</c> 读图片注入转码与缩放器。</summary>
     public void ConfigureImageNormalizer(
         Func<byte[], string, (byte[] Bytes, string MimeType, int Width, int Height, int? OriginalWidth, int? OriginalHeight)>? normalizer)
     {
@@ -386,11 +386,14 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
             primitives.ImageNormalizer = normalizer;
     }
 
-    /// <summary>允许宿主为内置 <c>read_image</c> 原语注入更精确的视觉能力门禁（如按切换后模型实时探测）。</summary>
-    public void ConfigureImageCapabilityGate(Func<bool?>? gate)
+    /// <summary>
+    /// 宿主按模型实时判断能否收图（如切换模型后探测）；false 时发送层把图片换成文字说明。
+    /// null 恢复为会话声明的能力。
+    /// </summary>
+    public void ConfigureImageCapabilityGate(Func<string?, bool?>? gate)
     {
-        if (_engine is PureCSharpAgentEngine { Primitives: { } primitives })
-            primitives.ImageInputCapabilityProvider = gate ?? (() => _supportsImages);
+        if (_engine is PureCSharpAgentEngine engine)
+            engine.ImageInput = gate ?? (_ => _supportsImages);
     }
 
     /// <summary>
@@ -544,8 +547,7 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
         if (engine is PureCSharpAgentEngine pureEngine)
         {
             pureEngine.ApprovalGate = RequestApprovalAsync;
-            if (pureEngine.Primitives is { } primitives)
-                primitives.ImageInputCapabilityProvider = () => _supportsImages;
+            pureEngine.ImageInput = _ => _supportsImages;
             pureEngine.TakeSteering = TakeSteeringMessage;
             pureEngine.TakeSteeringMessage = TakeSteeringAgentMessage;
             pureEngine.WaitForSteeringAsync = WaitForSteeringSignalAsync;

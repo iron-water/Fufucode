@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Text;
 using Fufucode.App.Abstractions;
 using SkiaSharp;
+using Fufucode.Core.Reading;
 
 namespace Fufucode.Fui;
 
