@@ -520,8 +520,19 @@ internal static class PureCSharpContractTests
                 $"{{\"path\":\"Long.cs\",\"offset\":{nextOffset},\"limit\":5000}}"));
             checks.Check(longContinue.Success && longContinue.Content.Contains($"{nextOffset}\t// line {nextOffset} "),
                 "按截断提示的 offset 可以继续读到后续内容");
-            checks.Check(longContinue.Content.Contains($"{nextOffset + 4999}\t// line {nextOffset + 4999} "),
-                "续读窗口覆盖 offset 之后 5000 行，文件深处可继续分页读取");
+            // 一页受字符预算约束（不让循环层折叠中段）；沿续读提示可以一直读到文件深处。
+            var deepTarget = nextOffset + 4999;
+            var deepPage = longContinue;
+            for (var hop = 0; hop < 20 && !deepPage.Content.Contains($"{deepTarget}\t// line {deepTarget} "); hop++)
+            {
+                var hopHint = System.Text.RegularExpressions.Regex.Match(deepPage.Content, @"使用 offset: (\d+)");
+                if (!hopHint.Success) break;
+                deepPage = await dispatcher.DispatchAsync(new PureToolCall("r_long_hop", "read_file",
+                    $"{{\"path\":\"Long.cs\",\"offset\":{hopHint.Groups[1].Value},\"limit\":5000}}"));
+            }
+            checks.Check(longContinue.Content == NativeAgentLoop.PruneForTest(longContinue.Content) &&
+                         deepPage.Content.Contains($"{deepTarget}\t// line {deepTarget} "),
+                "续读页不被循环层折叠，沿续读提示可继续分页读到文件深处");
 
             // UTF-16 文本天然含 NUL 字节，不能被当成二进制拒绝——write_file/edit_file 都支持它。
             var utf16Path = Path.Combine(tempDir, "utf16.txt");

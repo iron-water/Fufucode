@@ -25,9 +25,9 @@ public sealed partial class ProductionToolDispatcher
                 }
             }
             """), ToolEffect.Read, PathArgument: "path"),
-        static (d, c, t) => Task.Run(() => d.ExecuteListDir(c), t));
+        static (d, c, t) => Task.Run(() => d.ExecuteListDir(c, t), t));
 
-    private PureToolResult ExecuteListDir(PureToolCall call)
+    private PureToolResult ExecuteListDir(PureToolCall call, CancellationToken ct)
     {
         var relPath = ".";
         try
@@ -48,20 +48,29 @@ public sealed partial class ProductionToolDispatcher
             return new PureToolResult(call.Id, false, $"目录不存在：'{relPath}'。");
 
         const int limit = 500;
-        var entries = Directory.GetFileSystemEntries(target)
-            .OrderBy(entry => Path.GetFileName(entry), StringComparer.OrdinalIgnoreCase)
-            .Take(limit + 1)
-            .ToArray();
-
-        var lines = new List<string>(Math.Min(entries.Length, limit));
-        foreach (var entry in entries.Take(limit))
+        FileSystemInfo[] entries;
+        try
         {
-            if (!SecurityReadable(entry)) continue;
-            var isDir = Directory.Exists(entry);
-            lines.Add((isDir ? "[DIR]  " : "[FILE] ") + Path.GetFileName(entry));
+            // 一次枚举拿到类型属性，不再逐项 stat。
+            entries = new DirectoryInfo(target).GetFileSystemInfos()
+                .OrderBy(entry => entry.Name, StringComparer.OrdinalIgnoreCase)
+                .ToArray();
         }
-        if (entries.Length > limit)
-            lines.Add($"[列表已截断，仅显示前 {limit} 项]");
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            return new PureToolResult(call.Id, false, $"无法读取目录 '{relPath}'：{ex.Message}");
+        }
+
+        // 先过安全策略再计数，截断提示只在确有未显示的可读条目时出现。
+        var lines = new List<string>(Math.Min(entries.Length, limit + 1));
+        foreach (var entry in entries)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (!SecurityReadable(entry.FullName)) continue;
+            if (lines.Count == limit) { lines.Add($"[列表已截断，仅显示前 {limit} 项]"); break; }
+            lines.Add((entry is DirectoryInfo ? "[DIR]  " : "[FILE] ") + entry.Name);
+        }
+        if (lines.Count == 0) return new PureToolResult(call.Id, true, "（空目录）");
 
         return new PureToolResult(call.Id, true, string.Join("\n", lines));
     }

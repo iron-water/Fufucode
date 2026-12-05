@@ -89,19 +89,15 @@ public sealed partial class ProductionToolDispatcher
                 // 直接读原文即可，既保留原始换行字节，也避免扫描两遍。
                 if (fileInfo.Length <= FullReadCharLimit)
                 {
-                    await using var stream = new FileStream(target, FileMode.Open, FileAccess.Read,
-                        FileShare.ReadWrite, bufferSize: 8192, useAsync: true);
-                    using var strictReader = new StreamReader(stream, new UTF8Encoding(false, true),
-                        detectEncodingFromByteOrderMarks: true);
-                    return new PureToolResult(call.Id, true,
-                        await strictReader.ReadToEndAsync(ct).ConfigureAwait(false));
+                    using var strictReader = OpenStrictText(target);
+                    var whole = await strictReader.ReadToEndAsync(ct).ConfigureAwait(false);
+                    return new PureToolResult(call.Id, true, whole.Length == 0 ? "（文件为空）" : whole);
                 }
 
                 var full = new StringBuilder();
                 var readLines = 0;
                 var truncated = false;
-                using (var reader = new StreamReader(target, new UTF8Encoding(false, true),
-                           detectEncodingFromByteOrderMarks: true))
+                using (var reader = OpenStrictText(target))
                 {
                     while (await reader.ReadLineAsync(ct).ConfigureAwait(false) is { } line)
                     {
@@ -116,7 +112,7 @@ public sealed partial class ProductionToolDispatcher
                             truncated = true;
                             break;
                         }
-                        full.AppendLine(line);
+                        full.Append(line).Append('\n');
                         readLines++;
                     }
                 }
@@ -129,8 +125,7 @@ public sealed partial class ProductionToolDispatcher
             }
             catch (DecoderFallbackException)
             {
-                return new PureToolResult(call.Id, false,
-                    $"'{relPath}' 不是 UTF-8/UTF-16 文本（可能是 GBK/ANSI 编码），请改用 run_command 处理。");
+                return NotUtf8(call, relPath);
             }
         }
 
@@ -138,27 +133,42 @@ public sealed partial class ProductionToolDispatcher
         var lineNo = 0;
         var emitted = 0;
         var hasMore = false;
-        using (var reader = new StreamReader(target, new UTF8Encoding(false, true),
-                   detectEncodingFromByteOrderMarks: true))
+        var budgetHit = false;
+        // 越界回退用：跳过 offset 之前的行时顺带保留最后 TailLines 行，不必再读第二遍。
+        var tail = new Queue<(int Number, string Text)>();
+        try
         {
+            using var reader = OpenStrictText(target);
             while (await reader.ReadLineAsync(ct).ConfigureAwait(false) is { } line)
             {
                 lineNo++;
-                if (lineNo < offset) continue;
+                if (lineNo < offset)
+                {
+                    if (tail.Count == TailLines) tail.Dequeue();
+                    tail.Enqueue((lineNo, CapLine(line)));
+                    continue;
+                }
                 if (emitted >= limit)
                 {
                     hasMore = true;
                     break;
                 }
-                emitted++;
                 // 分页同样必须截断超长单行：整读分支会指引模型"改用 offset/limit 分页"，
                 // 若分页原样吐出 60K 字符的单行，等于把整读要防的上下文爆炸换了条路放行。
-                // 截断口径与行选区分支一致（MaxPagedLineChars + 明确标注），行号游标照常前进。
-                var text = line.Length > MaxPagedLineChars
-                    ? line[..MaxPagedLineChars] + $" …[本行共 {line.Length} 字符，已截断]"
-                    : line;
-                sb.Append(lineNo).Append('\t').AppendLine(text);
+                var row = CapLine(line);
+                // 页字符预算：超出就在行边界停下给续读 offset，而不是让循环层把中段折叠掉。
+                if (emitted > 0 && sb.Length + row.Length + 8 > FullReadCharLimit)
+                {
+                    hasMore = budgetHit = true;
+                    break;
+                }
+                emitted++;
+                sb.Append(lineNo).Append('\t').Append(row).Append('\n');
             }
+        }
+        catch (DecoderFallbackException)
+        {
+            return NotUtf8(call, relPath);
         }
 
         if (lineNo == 0)
@@ -166,33 +176,47 @@ public sealed partial class ProductionToolDispatcher
         if (emitted == 0)
         {
             // 越界不再简单报错：模型多半是照着截断提示猜的行号。钳回文件末尾并给出
-            // 有效区间，让它当轮就能读到最后几行确认边界，省掉一次往返。
-            var from = Math.Max(1, Math.Min(lineNo, 200));
+            // 有效区间，让它当轮就能读到最后几行确认边界，省掉一次往返。同样受页预算约束。
+            var rows = tail.ToArray();
+            var first = rows.Length;
+            var chars = 0;
+            while (first > 0 && (chars + rows[first - 1].Text.Length + 8 <= FullReadCharLimit || first == rows.Length))
+                chars += rows[--first].Text.Length + 8;
             var tailSb = new StringBuilder();
-            var tailFrom = lineNo - from + 1;
-            var skipped = 0;
-            using (var reader = new StreamReader(target, new UTF8Encoding(false, true),
-                       detectEncodingFromByteOrderMarks: true))
-            {
-                while (await reader.ReadLineAsync(ct).ConfigureAwait(false) is { } line)
-                {
-                    skipped++;
-                    if (skipped < tailFrom) continue;
-                    tailSb.Append(skipped).Append('\t').AppendLine(line);
-                }
-            }
+            for (var i = first; i < rows.Length; i++)
+                tailSb.Append(rows[i].Number).Append('\t').Append(rows[i].Text).Append('\n');
             return new PureToolResult(call.Id, true,
-                $"[offset {offset} 超出文件总行数（共 {lineNo} 行），已自动返回最后 {from} 行：]\n" +
-                tailSb.ToString().TrimEnd('\r', '\n'));
+                $"[offset {offset} 超出文件总行数（共 {lineNo} 行），已自动返回最后 {rows.Length - first} 行：]\n" +
+                tailSb.ToString().TrimEnd('\n'));
         }
 
         var lastRead = offset + emitted - 1;
         if (hasMore)
-            sb.Append($"\n[已读取至第 {lastRead} 行。使用 offset: {lastRead + 1} 继续查看]");
+            sb.Append(budgetHit
+                ? $"\n[本页已达输出上限，读取至第 {lastRead} 行。使用 offset: {lastRead + 1} 继续查看]"
+                : $"\n[已读取至第 {lastRead} 行。使用 offset: {lastRead + 1} 继续查看]");
 
-        // 只去掉 AppendLine 引入的末尾换行，保留每一行原有的尾部空白。
-        return new PureToolResult(call.Id, true, sb.ToString().TrimEnd('\r', '\n'));
+        // 只去掉追加的末尾换行，保留每一行原有的尾部空白。
+        return new PureToolResult(call.Id, true, sb.ToString().TrimEnd('\n'));
     }
+
+    // 越界 offset 时回退返回的末尾行数。
+    private const int TailLines = 200;
+
+    private static string CapLine(string line) => line.Length > MaxPagedLineChars
+        ? line[..MaxPagedLineChars] + $" …[本行共 {line.Length} 字符，已截断]"
+        : line;
+
+    /// <summary>
+    /// 严格 UTF-8（非法字节抛 <see cref="DecoderFallbackException"/>）+ BOM 识别；共享读写/删除，
+    /// 正被其它进程写入的日志也能读。
+    /// </summary>
+    private static StreamReader OpenStrictText(string path) => new(
+        new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 64 * 1024),
+        new UTF8Encoding(false, true), detectEncodingFromByteOrderMarks: true);
+
+    private static PureToolResult NotUtf8(PureToolCall call, string relPath) => new(call.Id, false,
+        $"'{relPath}' 不是 UTF-8/UTF-16 文本（可能是 GBK/ANSI 编码），请改用 run_command 处理。");
 
     // 分页读取时单行最多返回的字符数；超出部分标注截断，保证行号游标仍能前进。
     private const int MaxPagedLineChars = 8 * 1024;
@@ -247,15 +271,13 @@ public sealed partial class ProductionToolDispatcher
         var lines = new List<string>();
         try
         {
-            using var reader = new StreamReader(target, new UTF8Encoding(false, true),
-                detectEncodingFromByteOrderMarks: true);
+            using var reader = OpenStrictText(target);
             while (await reader.ReadLineAsync(ct).ConfigureAwait(false) is { } line)
                 lines.Add(line);
         }
         catch (DecoderFallbackException)
         {
-            return new PureToolResult(call.Id, false,
-                $"'{relPath}' 不是 UTF-8/UTF-16 文本（可能是 GBK/ANSI 编码），请改用 run_command 处理。");
+            return NotUtf8(call, relPath);
         }
 
         if (lines.Count == 0) return new PureToolResult(call.Id, true, "（文件为空）");
@@ -263,21 +285,27 @@ public sealed partial class ProductionToolDispatcher
             return new PureToolResult(call.Id, false, rangeError);
 
         var sb = new StringBuilder();
+        string? stopNote = null;
         foreach (var (start, end) in ranges)
         {
-            if (ranges.Count > 1) sb.AppendLine($"--- 第 {start}-{end} 行 ---");
+            if (ranges.Count > 1) sb.Append($"--- 第 {start}-{end} 行 ---\n");
             for (var lineNo = start; lineNo <= end; lineNo++)
             {
-                var line = lines[lineNo - 1];
-                var text = line.Length > MaxPagedLineChars
-                    ? line[..MaxPagedLineChars] + $" …[本行共 {line.Length} 字符，已截断]"
-                    : line;
-                sb.Append(lineNo).Append('\t').AppendLine(text);
+                var row = CapLine(lines[lineNo - 1]);
+                // 选区同样受页预算约束：在行边界停下并给出剩余选区，避免循环层折叠中段。
+                if (sb.Length > 0 && sb.Length + row.Length + 8 > FullReadCharLimit)
+                {
+                    stopNote = $"[选区输出已达上限，读取至第 {lineNo - 1} 行。继续请读 {relPath}:{lineNo}-{end}]\n";
+                    break;
+                }
+                sb.Append(lineNo).Append('\t').Append(row).Append('\n');
             }
+            if (stopNote is not null) break;
         }
+        if (stopNote is not null) sb.Append(stopNote);
         var totalChars = lines.Sum(line => (long)line.Length + 1);
         sb.Append($"[文件共 {lines.Count} 行，{totalChars} 字符]");
-        return new PureToolResult(call.Id, true, sb.ToString().TrimEnd('\r', '\n'));
+        return new PureToolResult(call.Id, true, sb.ToString());
     }
 
     private static bool TryParseReadRanges(string selector, int totalLines,
@@ -320,7 +348,8 @@ public sealed partial class ProductionToolDispatcher
                 return false;
             }
 
-            if (start > totalLines || end > totalLines)
+            // 起点越界是真错误；终点越界（模型按估计行数写的 A-B / A+C）钳到末行。
+            if (start > totalLines)
             {
                 error = $"选区 {start}-{end} 超出文件总行数（共 {totalLines} 行）。";
                 return false;
