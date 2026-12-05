@@ -111,6 +111,7 @@ internal static class Case17GrepEvidenceTests
             await CheckOutputModesAsync(checks, root, dispatcher);
             await CheckParallelPrefilterAsync(checks, root, dispatcher, CollectMatchesAsync);
             await CheckWildcardsAsync(checks, root, dispatcher);
+            await GrepUpgradeTests.RunAsync(checks);
             CheckManagedWorkspaceBoundary(checks, root);
         }
         finally { TestTemp.Delete(root); }
@@ -172,7 +173,8 @@ internal static class Case17GrepEvidenceTests
 
         var files = await dispatcher.DispatchAsync(new("parallel-files", "grep_search",
             JsonSerializer.Serialize(new { path = "parallel", pattern = "PAR_HIT", output_mode = "files_with_matches" })));
-        checks.Check(files.Success && files.Content.Split('\n').Length == hits.Length + 1,
+        checks.Check(files.Success && files.Content.Split('\n').Count(line => line.EndsWith(".txt")) == hits.Length + 1 &&
+                     files.Content.EndsWith($"[共 {hits.Length + 1} 个文件]"),
             "files_with_matches over many batches lists exactly the matching files");
 
         var regex = await dispatcher.DispatchAsync(new("parallel-regex", "grep_search",
@@ -225,7 +227,7 @@ internal static class Case17GrepEvidenceTests
             "a truncated subtree listing keeps the first entries in sorted traversal order");
     }
 
-    private static string? ReadCursor(string page)
+    internal static string? ReadCursor(string page)
     {
         const string prefix = "next_cursor: ";
         var line = page[(page.LastIndexOf('\n') + 1)..];

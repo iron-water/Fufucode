@@ -90,6 +90,9 @@ internal static class ToolCardTests
             "## a.cs (2 处命中)\n1: TODO\n2: TODO\n## b.cs (1 处命中)\n9: TODO", null);
         Check(grep.Stats.Contains("3 处 · 2 文件"), "grep grouped counts");
         Eq("TODO", grep.Target, "grep pattern target");
+        var grepCount = Project("grep_search", """{"pattern":"TODO","output_mode":"count"}""", ToolCallStatus.Completed,
+            "a.cs: 2\nb.cs: 1\n\n[共 2 个文件，3 行命中]", null);
+        Check(grepCount.Stats.Contains("3 处 · 2 文件"), "grep aggregate totals");
 
         var glob = Project("glob_files", """{"pattern":"**/*.cs","path":"."}""", ToolCallStatus.Completed,
             "a.cs\nsrc/中.cs\n[已达到最大数量（100 条），列表被截断。]", null);

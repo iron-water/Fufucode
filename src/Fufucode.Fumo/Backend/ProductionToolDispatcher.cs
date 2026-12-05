@@ -53,10 +53,6 @@ public sealed partial class ProductionToolDispatcher : IPureToolDispatcher, ICap
     private bool SecurityReadable(string path) => SecurityEvaluator is null ||
         SecurityEvaluator.FileAction(path) == Security.SecurityAction.Allow;
 
-    private GitIgnoreMatcher? _ignoreMatcher;
-    private DateTime _ignoreStamp;
-    private readonly object _ignoreGate = new();
-
     // 会话级工作区文件索引（对 fff 的可移植借鉴）：避免每次 grep 都重新递归目录。
     // 文件写/编辑/命令执行后失效；另有 30 秒 TTL 兜底外部改动。
     // TTL 内再用根目录 mtime 复核：外部进程在根目录新建/删除文件或子目录会改变它，
@@ -65,34 +61,6 @@ public sealed partial class ProductionToolDispatcher : IPureToolDispatcher, ICap
     private DateTime _workspaceFilesAt;
     private DateTime _workspaceRootStamp;
     private readonly object _workspaceFilesGate = new();
-
-    /// <summary>读取根 .gitignore 与 .git/info/exclude（按修改时间缓存）；无文件时为空匹配器。</summary>
-    private GitIgnoreMatcher IgnoreMatcher()
-    {
-        lock (_ignoreGate)
-        {
-            var gitignore = Path.Combine(_workspaceRoot, ".gitignore");
-            var exclude = Path.Combine(_workspaceRoot, ".git", "info", "exclude");
-            var stamp = new[]
-                {
-                    File.Exists(gitignore) ? File.GetLastWriteTimeUtc(gitignore) : DateTime.MinValue,
-                    File.Exists(exclude) ? File.GetLastWriteTimeUtc(exclude) : DateTime.MinValue,
-                }
-                .Max();
-            if (_ignoreMatcher is not null && stamp == _ignoreStamp) return _ignoreMatcher;
-
-            var patterns = new List<string>();
-            foreach (var path in new[] { gitignore, exclude })
-            {
-                if (!File.Exists(path)) continue;
-                try { patterns.AddRange(File.ReadLines(path)); }
-                catch { }
-            }
-            _ignoreMatcher = GitIgnoreMatcher.Build(patterns);
-            _ignoreStamp = stamp;
-            return _ignoreMatcher;
-        }
-    }
 
     private string Relative(string fullPath) =>
         Path.GetRelativePath(_workspaceRoot, fullPath).Replace('\\', '/');
@@ -121,38 +89,11 @@ public sealed partial class ProductionToolDispatcher : IPureToolDispatcher, ICap
                 WorkspaceRootStamp() == _workspaceRootStamp)
                 return _workspaceFiles;
 
-            var ignore = IgnoreMatcher();
             var files = new List<string>();
-            var pending = new Stack<string>();
-            pending.Push(_workspaceRoot);
-            while (pending.Count > 0)
-            {
-                ct.ThrowIfCancellationRequested();
-                var dir = pending.Pop();
-                try
-                {
-                    foreach (var file in Directory.EnumerateFiles(dir))
-                    {
-                        var relative = Relative(file);
-                        if (!ignore.IsIgnored(relative) && SecurityReadable(file)) files.Add(relative);
-                    }
-                    foreach (var subDir in Directory.EnumerateDirectories(dir))
-                    {
-                        var name = Path.GetFileName(subDir);
-                        if (ExcludedDirectories.Contains(name) || !SecurityReadable(subDir)) continue;
-                        if (new DirectoryInfo(subDir).Attributes.HasFlag(FileAttributes.ReparsePoint)) continue;
-                        if (ignore.IsIgnored(Relative(subDir) + "/")) continue;
-                        pending.Push(subDir);
-                    }
-                }
-                catch (OperationCanceledException) { throw; }
-                catch
-                {
-                    // 权限/占用/目录被删除：跳过该目录，不中止整个索引。
-                }
-            }
+            foreach (var (_, relative) in EnumerateDirectoryCandidates(_workspaceRoot, null, includeIgnored: false, ct))
+                files.Add(relative);
 
-            files.Sort(StringComparer.Ordinal);
+            // 保持磁盘遍历顺序（每层先文件后子目录），与索引为空时的回退枚举、子目录检索一致，cursor 才不随路径漂移。
             _workspaceFiles = files;
             _workspaceFilesAt = DateTime.UtcNow;
             // 索引建立时记录根目录时间戳：扫描期间发生的新建会被下一次 stat 发现并触发重建。
@@ -166,55 +107,6 @@ public sealed partial class ProductionToolDispatcher : IPureToolDispatcher, ICap
     {
         try { return Directory.GetLastWriteTimeUtc(_workspaceRoot); }
         catch { return DateTime.MinValue; }
-    }
-
-    /// <summary>轻量 .gitignore 匹配：支持注释、取反、目录规则、前导 /、*、**、?。</summary>
-    private sealed class GitIgnoreMatcher
-    {
-        private readonly List<(Regex Regex, bool Negate)> _rules;
-
-        private GitIgnoreMatcher(List<(Regex, bool)> rules) => _rules = rules;
-
-        public static GitIgnoreMatcher Build(IEnumerable<string> lines)
-        {
-            var rules = new List<(Regex, bool)>();
-            foreach (var raw in lines)
-            {
-                var line = raw.Trim();
-                if (line.Length == 0 || line.StartsWith('#')) continue;
-                var negate = line.StartsWith('!');
-                if (negate) line = line[1..];
-                var anchored = line.StartsWith('/');
-                if (anchored) line = line[1..];
-                if (line.EndsWith('/')) line = line[..^1];
-                if (line.Length == 0) continue;
-
-                var body = Regex.Escape(line)
-                    .Replace(@"\*\*/", @"(?:.*/)?")
-                    .Replace(@"\*\*", @".*")
-                    .Replace(@"\*", @"[^/]*")
-                    .Replace(@"\?", @"[^/]");
-                var prefix = !anchored && !line.Contains('/') ? "(?:.*/)?" : string.Empty;
-                try
-                {
-                    rules.Add((new Regex("^" + prefix + body + "(?:/.*)?$", RegexOptions.NonBacktracking,
-                        TimeSpan.FromSeconds(1)), negate));
-                }
-                catch { }
-            }
-            return new GitIgnoreMatcher(rules);
-        }
-
-        public bool IsIgnored(string relativePath)
-        {
-            var ignored = false;
-            foreach (var (regex, negate) in _rules)
-            {
-                if (!regex.IsMatch(relativePath)) continue;
-                ignored = !negate;
-            }
-            return ignored;
-        }
     }
 
     private volatile PermissionMode _mode = PermissionMode.Default;

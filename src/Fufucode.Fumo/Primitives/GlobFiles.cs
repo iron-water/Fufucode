@@ -23,7 +23,8 @@ public sealed partial class ProductionToolDispatcher
                 "properties": {
                     "pattern": { "type": "string", "description": "如 **/*.cs、*.{ts,tsx}；可相对 path 书写" },
                     "path": { "type": "string", "description": "起始目录，默认工作区根" },
-                    "max_results": { "type": "integer", "description": "默认 100" }
+                    "max_results": { "type": "integer", "description": "默认 100" },
+                    "include_ignored": { "type": "boolean", "description": "也找 .gitignore 忽略的文件与 bin/obj/node_modules 等默认排除目录，默认 false" }
                 },
                 "required": ["pattern"]
             }
@@ -36,6 +37,7 @@ public sealed partial class ProductionToolDispatcher
         var relPath = ".";
         var pattern = "*";
         var maxResults = 100;
+        var includeIgnored = false;
 
         try
         {
@@ -46,6 +48,7 @@ public sealed partial class ProductionToolDispatcher
                 relPath = path;
             if (doc.RootElement.TryGetProperty("max_results", out var mrElem) && mrElem.TryGetInt32(out var mr) && mr > 0)
                 maxResults = Math.Min(mr, 1000);
+            includeIgnored = doc.RootElement.TryGetProperty("include_ignored", out var iiElem) && iiElem.ValueKind == JsonValueKind.True;
         }
         catch (JsonException ex)
         {
@@ -69,7 +72,7 @@ public sealed partial class ProductionToolDispatcher
         var truncated = false;
         {
             using var scanSpan = PerfTracer.Step("tool.glob.scan");
-            foreach (var (_, relative) in FileCandidates(targetDir, globRegex, ct))
+            foreach (var (_, relative) in FileCandidates(targetDir, globRegex, includeIgnored, ct))
             {
                 // 多看一条再截断：恰好 max_results 条时不误报"已截断"。
                 if (matched.Count == maxResults) { truncated = true; break; }

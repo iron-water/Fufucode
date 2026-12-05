@@ -587,6 +587,17 @@ internal static class ToolCallProjection
         var matches = 0;
         foreach (var line in output.Split('\n'))
         {
+            // files_with_matches / count 的总计行：[共 N 个文件，M 行命中] 或 [本页 N 个文件…]。
+            if (line.StartsWith("[共 ", StringComparison.Ordinal) || line.StartsWith("[本页 ", StringComparison.Ordinal))
+            {
+                var numbers = Regex.Matches(line, "[0-9]+");
+                if (numbers.Count > 0 && line.Contains(" 个文件", StringComparison.Ordinal))
+                {
+                    files += int.Parse(numbers[0].Value, CultureInfo.InvariantCulture);
+                    if (numbers.Count > 1) matches += int.Parse(numbers[1].Value, CultureInfo.InvariantCulture);
+                }
+                continue;
+            }
             if (!line.StartsWith("## ", StringComparison.Ordinal)) continue;
             files++;
             var open = line.LastIndexOf(" (", StringComparison.Ordinal);
