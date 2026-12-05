@@ -361,7 +361,9 @@ internal static class MouseTests
         var statusSession = new TestSession();
         var statusUi = new TuiController(statusSession, CancellationToken.None);
         Type(statusUi, "keep draft");
-        var statusFrame = new TerminalLayout().Arrange(statusUi.View(), 80, 20);
+        var statusView = statusUi.View();
+        var statusFrame = new TerminalLayout().Arrange(
+            statusView with { StatusSegments = ["◫ 1M"] }, 80, 20);
         var context = statusFrame.Mouse?.StatusZones?.FirstOrDefault(zone => zone.Action == "context");
         Require(context is { End: > 0 }, "context status zone is painted");
         var statusEvent = new MouseEvent(0, context!.Value.Start, statusFrame.Mouse!.StatusRow,

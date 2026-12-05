@@ -19,6 +19,7 @@ internal static class FuiConfigGuide
         sb.AppendLine();
         sb.AppendLine("  // === 外观 ===");
         sb.AppendLine($"  \"theme\": \"{current.Theme}\", // auto | dark | light | mono");
+        sb.AppendLine($"  \"borderColor\": \"{current.BorderColor}\", // 结构线/边框主题色：windows(默认，跟随 Windows 主题色) | gray | cyan | yellow | blue | green | purple | rose | #RRGGBB");
         sb.AppendLine($"  \"composerShape\": \"{current.ComposerShape}\", // box(圆角框) | band(状态带) | rail(强调轨) | borderless(无框)");
         sb.AppendLine($"  \"showWelcome\": {Bool(current.ShowWelcome)}, // 空会话显示欢迎界面与快捷入口");
         sb.AppendLine();

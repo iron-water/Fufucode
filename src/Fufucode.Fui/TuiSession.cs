@@ -37,7 +37,8 @@ internal sealed record TuiView(string Project, string Session, string Model, str
     IReadOnlyList<FuiQueueEntry>? QueuedEntries = null, int DraggingDivider = 0,
     int MaxDraftRows = 6, string? InlineEditHint = null, bool ApprovalAllowsSession = false, FuiDialogView? Dialog = null,
     MarkdownRenderOptions? MarkdownOptions = null, FormulaRenderOptions? MathOptions = null,
-    IReadOnlyDictionary<string, ComposerAtom>? ComposerAtoms = null);
+    IReadOnlyDictionary<string, ComposerAtom>? ComposerAtoms = null,
+    string BorderColor = "windows");
 
 internal abstract record TuiEvent
 {

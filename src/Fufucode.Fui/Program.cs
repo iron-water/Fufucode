@@ -36,7 +36,8 @@ internal static class Program
             Environment.SetEnvironmentVariable(AppDataLayout.RootEnvironmentVariable, layout.Root);
             var settings = FuiSettingsStore.Load(layout.Root);
             var terminal = FuiTerminalDetector.DetectCurrent();
-            using var surface = new TerminalSurface(settings.Current.Theme, terminal, onInput: SignalWake);
+            using var surface = new TerminalSurface(settings.Current.Theme, terminal, onInput: SignalWake,
+                borderColor: settings.Current.BorderColor);
             var session = await FumoTuiSession.OpenAsync(options.Project, layout.Root, options.SessionId, options.Continue, lifetime.Token);
             var controller = new TuiController(session, lifetime.Token, layout.Root, settings: settings,
                 terminal: terminal, terminalState: surface.DiagnosticsState(layout.Root),

@@ -134,7 +134,7 @@ internal static class FuiDialogPanel
 
         var spans = new List<StyledSpan>(6)
         {
-            new("╭─", Ink.Header),
+            new("╭─", Ink.ToolBorder),
             new(clippedTitle, Ink.PanelTitle),
             new(new string('─', fill), Ink.ToolBorder)
         };
@@ -144,7 +144,7 @@ internal static class FuiDialogPanel
             hits.Add(new(FuiDialogHitKind.Close, screenRow, closeStart, closeStart + closeW, Action: "close"));
             spans.Add(new(closeText, Ink.Info));
         }
-        spans.Add(new("╮", Ink.Header));
+        spans.Add(new("╮", Ink.ToolBorder));
         var list = StyledSpanList.From(spans);
         return new(TerminalText.Clip(list.Text, columns), Ink.PanelTitle, Spans: list);
     }
@@ -433,7 +433,7 @@ internal static class FuiDialogPanel
         var isPlaceholder = field.TextValue.Length == 0;
         var shown = TerminalText.Clip(shownRaw, boxWidth - 2);
         var padded = PadWidth(shown, boxWidth - 2);
-        var borderInk = focused ? Ink.Header : Ink.ToolBorder;
+        var borderInk = focused ? Ink.BorderActive : Ink.ToolBorder;
         var textInk = isPlaceholder ? Ink.Quiet : (focused ? Ink.Composer : Ink.Plain);
 
         var spans = new List<StyledSpan>(5)
@@ -482,7 +482,7 @@ internal static class FuiDialogPanel
         var list = new List<StyledSpan>(spans.Count + 1);
         for (var i = 0; i < spans.Count - 1; i++) list.Add(spans[i]);
         // Replace trailing " │" with scrollbar indicator + border.
-        list.Add(new(isThumb ? "┃" : "│", isThumb ? Ink.Header : Ink.ToolBorder));
+        list.Add(new(isThumb ? "┃" : "│", isThumb ? Ink.BorderActive : Ink.ToolBorder));
         list.Add(new("│", Ink.ToolBorder));
         var built = StyledSpanList.From(list);
         return new(TerminalText.Clip(built.Text, columns), row.Ink, Spans: built);

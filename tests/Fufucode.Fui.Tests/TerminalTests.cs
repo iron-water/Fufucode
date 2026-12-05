@@ -565,7 +565,7 @@ internal static class TerminalTests
             Draft = "",
             Cursor = 0
         }, 80, 18);
-        Eq(true, longHeader.Rows[0].Text.StartsWith("FUI  ◆  ▸ project-name", StringComparison.Ordinal) &&
+        Eq(true, longHeader.Rows[0].Text.StartsWith("FUI  ▸ project-name", StringComparison.Ordinal) &&
                 longHeader.Rows[0].Text.EndsWith("model-right", StringComparison.Ordinal),
             "header keeps a readable project identity and pins the model right");
         Eq(false, longHeader.Rows[0].Text.Contains("C:/very/long/source/layout", StringComparison.Ordinal),

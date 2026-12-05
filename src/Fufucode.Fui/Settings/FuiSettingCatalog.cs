@@ -57,6 +57,7 @@ internal static class FuiStatusSegmentCatalog
 internal static class FuiSettingCatalog
 {
     internal static readonly string[] ThemeValues = ["auto", "dark", "light", "mono"];
+    internal static readonly string[] BorderColorValues = FuiBorderColors.PresetIds;
     internal static readonly string[] HyperlinkValues = ["auto", "on", "off"];
     internal static readonly string[] NotificationValues = ["auto", "off", "on"];
     internal static readonly string[] EmojiValues = ["auto", "off"];
@@ -79,6 +80,12 @@ internal static class FuiSettingCatalog
     private static readonly IReadOnlyDictionary<string, string> KeyAliases =
         new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
+            ["borderColor"] = "border-color",
+            ["border"] = "border-color",
+            ["line-color"] = "border-color",
+            ["lineColor"] = "border-color",
+            ["frame-color"] = "border-color",
+            ["frameColor"] = "border-color",
             ["mathSyntax"] = "math-syntax",
             ["inlineMathMode"] = "inline-math-mode",
             ["mathColorMode"] = "math-color-mode",
@@ -119,6 +126,7 @@ internal static class FuiSettingCatalog
             FuiSettingKind.MultiSelect => string.Join(" · ",
                 FuiStatusSegmentCatalog.All.Where(item => settings.StatusSegments.Contains(item.Id, StringComparer.Ordinal))
                     .Select(item => item.Label)),
+            _ when definition.Key == "border-color" => FuiBorderColors.FormatLabel(settings.BorderColor),
             _ => definition.Options.FirstOrDefault(option => option.Value == definition.Read(settings)) is { } option
                 ? $"{option.Label} ({option.Value})"
                 : definition.Read(settings)
@@ -133,6 +141,7 @@ internal static class FuiSettingCatalog
     internal static string Detail(string key) => key switch
     {
         "theme" => "跟随终端、深色、浅色或单色。当前帧立即重绘。",
+        "border-color" => "结构线/边框配色（文字仍保持青/黄主题）。默认跟随 Windows 主题色，可选预设或任意 #RRGGBB；当前帧立即重绘。",
         "show-thinking" => "显示或隐藏正文中的思考块。",
         "expand-tools" => "工具卡片默认折叠；可切换紧凑预览或详细正文。Ctrl+O 详细，Alt+H 紧凑。",
         "plan-dock" => "输入框上方待办/计划底栏显示方式：紧凑、展开或隐藏。",
@@ -202,6 +211,11 @@ internal static class FuiSettingCatalog
             new("theme", "外观", "主题", FuiSettingKind.Choice,
                 Options(ThemeValues, ("auto", "自动"), ("dark", "深色"), ("light", "浅色"), ("mono", "单色")),
                 false, settings => settings.Theme, (settings, value) => settings with { Theme = value }),
+            new("border-color", "外观", "框线配色", FuiSettingKind.Choice,
+                FuiBorderColors.Presets.Select(p => new FuiSettingOption(p.Id, p.Label)).ToArray(),
+                false, settings => settings.BorderColor,
+                (settings, value) => settings with { BorderColor = ParseBorderColor(value) },
+                InputHint: "输入预设（windows/gray/cyan/yellow/blue/green/purple/rose）或 #RRGGBB"),
             new("show-thinking", "阅读", "显示思考", FuiSettingKind.Toggle,
                 Options(["true", "false"], ("true", "显示"), ("false", "隐藏")),
                 false, settings => settings.ShowThinking ? "true" : "false",
@@ -449,6 +463,13 @@ internal static class FuiSettingCatalog
         return Math.Round(Math.Clamp(value, min, max), 2);
     }
 
+    private static string ParseBorderColor(string raw)
+    {
+        if (FuiBorderColors.TryNormalize(raw, out var normalized))
+            return normalized;
+        throw new ArgumentException($"框线配色无效：{raw}（可选：{string.Join(" / ", FuiBorderColors.PresetIds)} 或 #RRGGBB）。");
+    }
+
     private static string NormalizeOption(string raw, IReadOnlyList<string> allowed, string label)
     {
         var norm = raw.Trim().ToLowerInvariant();
@@ -484,7 +505,7 @@ internal static class FuiStatusLine
             if (value.Length != 0) values.Add(value);
         }
         if (!string.IsNullOrWhiteSpace(snapshot.ThinkingLevel))
-            values.Insert(Math.Min(1, values.Count), "◒ " + FuiThinkingLevels.Format(snapshot.ThinkingLevel));
+            values.Insert(Math.Min(1, values.Count), "◒ 思考:" + FuiThinkingLevels.ChineseLabel(snapshot.ThinkingLevel));
         if (!string.IsNullOrWhiteSpace(snapshot.ExecutionMode))
             values.Insert(Math.Min(2, values.Count), "▣ " + FuiPermissionModes.Label(snapshot.ExecutionMode));
         if (snapshot.ContextWindow is > 0)

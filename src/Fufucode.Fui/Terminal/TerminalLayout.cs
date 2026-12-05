@@ -19,7 +19,7 @@ internal enum Ink
     MarkdownStrongEmphasis, MarkdownUnderline, MarkdownHighlight, MarkdownKbd, MarkdownScript, MarkdownAbbr,
     Heading1, Heading2, Heading3, Heading4, Heading5, Heading6,
     AlertNote, AlertTip, AlertImportant, AlertWarning, AlertCaution,
-    CodeLineNumber, CodeHighlight
+    CodeLineNumber, CodeHighlight, BorderActive
 }
 
 internal readonly record struct TranscriptScrollAnchor(int BlockIndex, int RowOffsetInBlock, int ViewportRowOffset);
@@ -404,7 +404,10 @@ internal sealed class TerminalLayout
             var rightHint = selectionHint.Length > 0
                 ? selectionHint
                 : composerShape == "box" && composerBottomRows == 0 ? composerHint : "";
-            rows[row++] = StatusRow(view, segments, scroll, columns, composerShape, rightHint);
+            var headerHasModel = headerRows > 0 && columns >= 28 && !string.IsNullOrWhiteSpace(view.Model);
+            var headerHasProject = headerRows > 0 && columns > 3;
+            rows[row++] = StatusRow(view, segments, scroll, columns, composerShape, rightHint,
+                headerHasModel, headerHasProject);
             statusZones = StatusZones(rows[statusRow].Text);
         }
         var approvalRow = -1;
@@ -534,9 +537,9 @@ internal sealed class TerminalLayout
         if (composerBottomRows != 0 && row < rows.Length)
         {
             composerBottomRow = row;
-            var bottomText = ComposerBottom(columns, composerHint);
-            rows[row++] = new(bottomText, Ink.Status);
-            composerBottomZones = ComposerBottomZones(bottomText, !string.IsNullOrWhiteSpace(view.InlineEditHint));
+            var bottomRow = ComposerBottomRow(columns, composerHint);
+            rows[row++] = bottomRow;
+            composerBottomZones = ComposerBottomZones(bottomRow.Text, !string.IsNullOrWhiteSpace(view.InlineEditHint));
         }
 
         MouseZone[]? sidebarTabZones = null;
@@ -784,7 +787,7 @@ internal sealed class TerminalLayout
     {
         zones = [];
         if (columns <= 0) return new("");
-        var brand = columns >= 7 ? "FUI  ◆" : "FUI";
+        const string brand = "FUI";
         var brandWidth = TerminalText.Width(brand);
         if (columns <= brandWidth)
         {
@@ -854,7 +857,7 @@ internal sealed class TerminalLayout
         var preview = TerminalText.SingleLine(promptText).Trim();
         if (preview.Length == 0) preview = "(上一条提问)";
         const string prefix = "❯ ";
-        var hint = columns >= 46 ? "  ↑ 点击跳转" : "";
+        var hint = columns >= 46 ? "  ↑ 跳转" : "";
         var budget = Math.Max(1, columns - TerminalText.Width(prefix) - TerminalText.Width(hint));
         var shown = TerminalText.Clip(preview, budget);
         var fill = Math.Max(0, columns - TerminalText.Width(prefix) - TerminalText.Width(shown) - TerminalText.Width(hint));
@@ -892,7 +895,7 @@ internal sealed class TerminalLayout
     }
 
     private static ScreenRow StatusRow(TuiView view, string segments, int scroll, int columns, string shape,
-        string hint)
+        string hint, bool headerHasModel = false, bool headerHasProject = false)
     {
         if (columns <= 0) return new("");
         var status = TerminalText.SingleLine(view.Status);
@@ -903,7 +906,7 @@ internal sealed class TerminalLayout
                 : ((status.Contains("失败", StringComparison.Ordinal) ? "× " :
                     status.Contains("中断", StringComparison.Ordinal) ? "■ " : "● ") + status +
                     (view.LastTurnDuration is { TotalMilliseconds: > 0 } duration ? " " + FormatDuration(duration) : ""));
-        var line = TerminalText.SingleLine(segments);
+        var line = DedupeStatusSegments(TerminalText.SingleLine(segments), headerHasModel, headerHasProject);
         var leftText = line.Length == 0 ? state : state + "  " + line;
         var rightText = hint;
         if (scroll > 0) rightText = rightText.Length == 0 ? $"↑ {scroll}" : $"↑ {scroll}  {rightText}";
@@ -937,6 +940,21 @@ internal sealed class TerminalLayout
         if (rightBorder.Length != 0) spans.Add(new(rightBorder, Ink.CodeFence));
         return new(TerminalText.Clip(string.Concat(spans.Select(span => span.Text)), columns), Ink.Status,
             Spans: FitSpans(spans, columns));
+    }
+
+    private static string DedupeStatusSegments(string segments, bool headerHasModel, bool headerHasProject)
+    {
+        if (string.IsNullOrWhiteSpace(segments)) return "";
+        var parts = segments.Split(" · ", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var kept = new List<string>(parts.Length);
+        foreach (var part in parts)
+        {
+            if (headerHasModel && part.StartsWith("⬢ ", StringComparison.Ordinal)) continue;
+            if (headerHasProject && part.StartsWith("▸ ", StringComparison.Ordinal)) continue;
+            if (part is "⇥ 0" or "◇ 0" or "∑ ?") continue;
+            kept.Add(part);
+        }
+        return string.Join(" · ", kept);
     }
 
     private static string FitStatus(string state, string segments, int width)
@@ -1128,15 +1146,33 @@ internal sealed class TerminalLayout
         return new(string.Concat(spans.Select(span => span.Text)), Ink.Header, Spans: StyledSpanList.From(spans));
     }
 
-    private static string ComposerBottom(int columns, string hint)
+    private static ScreenRow ComposerBottomRow(int columns, string hint)
     {
-        if (columns <= 0) return "";
-        if (columns == 1) return "╰";
+        if (columns <= 0) return new("", Ink.Status);
+        if (columns == 1) return new("╰", Ink.Status, Spans: StyledSpanList.From([new("╰", Ink.CodeFence)]));
         var inner = Math.Max(0, columns - 2);
-        if (inner < 4 || hint.Length == 0) return "╰" + new string('─', inner) + "╯";
-        var shown = TerminalText.Clip("─ " + TerminalText.SingleLine(hint) + " ", Math.Max(0, inner - 2));
-        return TerminalText.Clip("╰" + shown + new string('─', Math.Max(0, inner - TerminalText.Width(shown))) + "╯",
-            columns);
+        if (inner < 4 || hint.Length == 0)
+        {
+            var plainRule = "╰" + new string('─', inner) + "╯";
+            return new(plainRule, Ink.Status, Spans: StyledSpanList.From([new(plainRule, Ink.CodeFence)]));
+        }
+        var cleanHint = TerminalText.SingleLine(hint);
+        var maxHint = Math.Max(0, inner - 5);
+        var shownHint = TerminalText.Clip(cleanHint, maxHint);
+        if (shownHint.Length == 0)
+        {
+            var plainRule = "╰" + new string('─', inner) + "╯";
+            return new(plainRule, Ink.Status, Spans: StyledSpanList.From([new(plainRule, Ink.CodeFence)]));
+        }
+        var lead = "╰─ ";
+        var hintW = TerminalText.Width(shownHint);
+        var trailDashes = Math.Max(0, columns - TerminalText.Width(lead) - hintW - 2);
+        var spans = StyledSpanList.From([
+            new(lead, Ink.CodeFence),
+            new(shownHint, Ink.Status),
+            new(" " + new string('─', trailDashes) + "╯", Ink.CodeFence)
+        ]);
+        return new(TerminalText.Clip(spans.Text, columns), Ink.Status, Spans: FitSpans(spans, columns));
     }
 
     private static string ComposerHint(TuiView view, FuiOverlay? overlay, int columns)
@@ -1154,16 +1190,12 @@ internal sealed class TerminalLayout
         if (view.Busy)
             return sendMode
                 ? "Esc 停止 · Enter 插话 · Ctrl+Enter 排队"
-                : "Esc 停止 · Enter 换行 · Ctrl+Enter 插队 · Shift+Enter 排队";
-        var baseHint = view.Draft.Length == 0
-            ? sendMode
-                ? "Enter 发送 · Shift+Enter 换行 · Shift+Tab 权限 · @ 文件"
-                : "Enter 换行 · Ctrl+Enter 提交 · Shift+Tab 权限 · @ 文件"
-            : sendMode
-                ? "Enter 发送 · Shift+Enter 换行 · Shift+Tab 权限"
-                : "Enter 换行 · Ctrl+Enter 提交 · Shift+Tab 权限";
+                : "Esc 停止 · Ctrl+Enter 插队 · Shift+Enter 排队";
+        var baseHint = sendMode
+            ? "Enter 发送 · Shift+Enter 换行"
+            : "Enter 换行 · Ctrl+Enter 提交";
         const string settingsTail = " · ⚙ 设置";
-        return columns >= TerminalText.Width(baseHint) + TerminalText.Width(settingsTail) + 6
+        return columns >= TerminalText.Width(baseHint) + TerminalText.Width(settingsTail) + 8
             ? baseHint + settingsTail
             : baseHint;
     }
@@ -1203,11 +1235,24 @@ internal sealed class TerminalLayout
         return zones.ToArray();
     }
 
+    private static void AddComposerPrefixSpans(List<StyledSpan> spans, string prefix)
+    {
+        if (prefix.Length == 0) return;
+        if (prefix[0] is '│' or '▌' or '▎')
+        {
+            spans.Add(new(prefix[..1], Ink.CodeFence));
+            if (prefix.Length > 1) spans.Add(new(prefix[1..], Ink.Composer));
+            return;
+        }
+        spans.Add(new(prefix, Ink.Composer));
+    }
+
     private static ScreenRow ComposerEmptyRow(string prefix, string hint, int columns)
     {
         var available = Math.Max(0, columns - TerminalText.Width(prefix) - 2);
         var shown = TerminalText.Clip(hint, available);
-        var spans = new List<StyledSpan> { new(prefix, Ink.Composer) };
+        var spans = new List<StyledSpan>(4);
+        AddComposerPrefixSpans(spans, prefix);
         if (shown.Length != 0)
         {
             spans.Add(new("  ", Ink.Quiet));
@@ -1882,10 +1927,19 @@ internal sealed class TerminalLayout
         var overlapsSelection = selectionStart >= 0 && selectionStart < sourceEnd && selectionEnd > line.Start;
         var lineAtoms = atoms is { Count: > 0 } ? Composer.FindAtomSpans(line.Text, atoms) : null;
         if (!overlapsSelection && lineAtoms is not { Count: > 0 })
+        {
+            if (prefix.Length > 0 && prefix[0] is '│' or '▌' or '▎')
+            {
+                var railSpans = new List<StyledSpan>(3);
+                AddComposerPrefixSpans(railSpans, prefix);
+                if (line.Text.Length > 0) railSpans.Add(new(line.Text, Ink.Composer));
+                return new(prefix + line.Text, Ink.Composer, Spans: StyledSpanList.From(railSpans));
+            }
             return new(prefix + line.Text, Ink.Composer);
+        }
 
         var spans = new List<StyledSpan>(8);
-        if (prefix.Length != 0) spans.Add(new(prefix, Ink.Composer));
+        AddComposerPrefixSpans(spans, prefix);
         if (overlapsSelection && !string.Equals(source, line.Text, StringComparison.Ordinal))
         {
             spans.Add(new(line.Text, Ink.Selection));
@@ -2573,7 +2627,23 @@ internal sealed class TerminalLayout
             var safeCols = _columns >= 24 ? _columns - 1 : _columns;
             if (card)
             {
-                _rows.Add(new(CardTop(RoleTitle(_kind), safeCols), _roleInk));
+                var title = RoleTitle(_kind);
+                if (safeCols <= 1)
+                {
+                    _rows.Add(new(CardTop(title, safeCols), _roleInk,
+                        Spans: safeCols == 1 ? StyledSpanList.From([new("╭", Ink.ToolBorder)]) : null));
+                }
+                else
+                {
+                    var shown = TerminalText.Clip(title, Math.Max(0, safeCols - 4));
+                    var fill = Math.Max(0, safeCols - TerminalText.Width("╭─ " + shown + " ") - 1);
+                    var topSpans = StyledSpanList.From([
+                        new("╭─ ", Ink.ToolBorder),
+                        new(shown, _roleInk),
+                        new(" " + new string('─', fill) + "╮", Ink.ToolBorder)
+                    ]);
+                    _rows.Add(new(TerminalText.Clip(topSpans.Text, safeCols), _roleInk, Spans: topSpans));
+                }
                 foreach (var row in rows)
                 {
                     var inner = Math.Max(1, safeCols - 4);
@@ -2583,15 +2653,18 @@ internal sealed class TerminalLayout
                         Text = "│ " + Pad(row.Text, inner) + " │",
                         Ink = ink,
                         ImageIndent = row.ImageIndent + 2,
-                        Spans = FrameSpans(row, "│ ", " │", inner, ink)
+                        Spans = FrameSpans(row, "│ ", " │", inner, Ink.ToolBorder, ink)
                     });
                 }
-                _rows.Add(new(CardBottom(safeCols), _roleInk));
+                var bottomText = CardBottom(safeCols);
+                _rows.Add(new(bottomText, _roleInk,
+                    Spans: bottomText.Length > 0 ? StyledSpanList.From([new(bottomText, Ink.ToolBorder)]) : null));
                 return;
             }
             if (band)
             {
                 var bandPrefix = _kind == "user" ? "▌ " : "│ ";
+                var railInk = _kind == "user" ? Ink.BorderActive : Ink.ToolBorder;
                 if (_kind != "user")
                 {
                     if (_showRoleHeader)
@@ -2602,17 +2675,20 @@ internal sealed class TerminalLayout
                 }
                 else if (rows.Count == 0)
                 {
-                    _rows.Add(new(TerminalText.Clip(bandPrefix, safeCols), _roleInk));
+                    var clipped = TerminalText.Clip(bandPrefix, safeCols);
+                    _rows.Add(new(clipped, _roleInk,
+                        Spans: clipped.Length > 0 ? StyledSpanList.From([new(clipped, railInk)]) : null));
                     return;
                 }
                 foreach (var row in rows)
                 {
+                    var bodyInk = row.Ink == Ink.Plain ? _roleInk : row.Ink;
                     _rows.Add(row with
                     {
                         Text = bandPrefix + row.Text,
-                        Ink = row.Ink == Ink.Plain ? _roleInk : row.Ink,
+                        Ink = bodyInk,
                         ImageIndent = row.ImageIndent + TerminalText.Width(bandPrefix),
-                        Spans = FrameSpans(row, bandPrefix, "", -1, _roleInk)
+                        Spans = FrameSpans(row, bandPrefix, "", -1, railInk, bodyInk)
                     });
                 }
                 return;
@@ -2645,10 +2721,23 @@ internal sealed class TerminalLayout
         }
 
         private static StyledSpanList? FrameSpans(ScreenRow row, string prefix, string suffix,
-            int contentWidth, Ink frameInk)
+            int contentWidth, Ink frameInk, Ink? fallbackBodyInk = null)
         {
-            if (row.Spans is null) return null;
-            if (!string.Equals(row.Spans.Text, row.Text, StringComparison.Ordinal)) return null;
+            if (row.Spans is null || !string.Equals(row.Spans.Text, row.Text, StringComparison.Ordinal))
+            {
+                if (fallbackBodyInk is not { } bodyInk || bodyInk == frameInk)
+                    return null;
+                var plain = new List<StyledSpan>(4);
+                if (prefix.Length != 0) plain.Add(new(prefix, frameInk));
+                if (row.Text.Length != 0) plain.Add(new(row.Text, bodyInk));
+                if (contentWidth >= 0)
+                {
+                    var pad = Math.Max(0, contentWidth - TerminalText.Width(row.Text));
+                    if (pad > 0) plain.Add(new(new string(' ', pad), frameInk));
+                }
+                if (suffix.Length != 0) plain.Add(new(suffix, frameInk));
+                return plain.Count == 0 ? null : StyledSpanList.From(plain);
+            }
             var spans = new List<StyledSpan>(row.Spans.Count + 3);
             Add(prefix, frameInk, null, null, null);
             foreach (var span in row.Spans) Add(span.Text, span.Ink, span.Link, span.FgRgb, span.BgRgb);

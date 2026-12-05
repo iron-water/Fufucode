@@ -76,34 +76,64 @@ internal static class FuiComposerDocks
     {
         if (budget <= 0) return;
         var expanded = string.Equals(mode, "expanded", StringComparison.OrdinalIgnoreCase);
-        var active = plan.Items.FirstOrDefault(item => item.State == FuiPlanItemState.InProgress);
-        var headerSummary = active is not null
-            ? $" · {TerminalText.SingleLine(active.Title)}"
-            : plan.Completed == plan.Items.Count ? " · 全部完成" : "";
-        var headerLead = "╭── ≡ TODO ";
         var countText = $"{plan.Completed}/{plan.Items.Count}";
+        var maxItems = budget > 1
+            ? (expanded ? Math.Min(plan.Items.Count, budget - 1) : Math.Min(3, budget - 1))
+            : 0;
+        var allCompleted = plan.Completed == plan.Items.Count;
+
+        // Compact mode prioritizes in-progress + pending items; collapse single remaining step or
+        // completed summary directly into the header row so the active step is never printed twice.
+        var shown = !expanded && allCompleted
+            ? []
+            : maxItems <= 0
+                ? []
+                : expanded
+                    ? plan.Items.Take(maxItems).ToList()
+                    : plan.Items.Where(i => i.State != FuiPlanItemState.Completed).Take(maxItems).ToList();
+
+        var inlineItem = !expanded && shown.Count == 1 ? shown[0] : null;
+        if (inlineItem is not null)
+        {
+            var glyphInk = inlineItem.State == FuiPlanItemState.InProgress ? Ink.ToolRunning : Ink.ToolPath;
+            var textInk = inlineItem.State == FuiPlanItemState.InProgress ? Ink.ToolTitle : Ink.ToolTarget;
+            var lead = $"╭── TODO {countText} · {inlineItem.Glyph} ";
+            var title = TerminalText.Clip(TerminalText.SingleLine(inlineItem.Title),
+                Math.Max(0, columns - TerminalText.Width(lead)));
+            var singleSpans = new List<StyledSpan>
+            {
+                new("╭── ", Ink.ToolBorder),
+                new("TODO ", Ink.ToolTitle),
+                new(countText, Ink.ToolWarn),
+                new(" · ", Ink.Quiet),
+                new(inlineItem.Glyph + " ", glyphInk),
+                new(title, textInk)
+            };
+            target.Add(ToRow(singleSpans, Ink.ToolTitle, columns));
+            actions.Add("plan-dock-toggle");
+            return;
+        }
+
+        var active = plan.Items.FirstOrDefault(item => item.State == FuiPlanItemState.InProgress);
+        var headerSummary = allCompleted
+            ? " · 全部完成"
+            : shown.Count == 0 && active is not null
+                ? $" · {TerminalText.SingleLine(active.Title)}"
+                : "";
+        var headerLead = "╭── TODO ";
         var usedHead = TerminalText.Width(headerLead) + TerminalText.Width(countText);
         var headerSpans = new List<StyledSpan>
         {
             new("╭── ", Ink.ToolBorder),
-            new("≡ TODO ", Ink.ToolTitle),
-            new(countText, Ink.ToolWarn),
-            new(TerminalText.Clip(headerSummary, Math.Max(0, columns - usedHead)), Ink.ToolPath)
+            new("TODO ", Ink.ToolTitle),
+            new(countText, Ink.ToolWarn)
         };
+        if (headerSummary.Length > 0)
+            headerSpans.Add(new(TerminalText.Clip(headerSummary, Math.Max(0, columns - usedHead)), Ink.ToolPath));
         target.Add(ToRow(headerSpans, Ink.ToolTitle, columns));
         actions.Add("plan-dock-toggle");
         budget--;
-        if (budget <= 0) return;
-
-        var maxItems = expanded ? Math.Min(plan.Items.Count, budget) : Math.Min(3, budget);
-        if (maxItems <= 0) return;
-
-        // Compact mode prioritizes in-progress + pending items so the user sees what is happening now.
-        var shown = expanded
-            ? plan.Items.Take(maxItems).ToList()
-            : plan.Items.Where(i => i.State != FuiPlanItemState.Completed).Take(maxItems).ToList();
-        if (shown.Count == 0 && !expanded)
-            shown = plan.Items.TakeLast(Math.Min(2, maxItems)).ToList();
+        if (budget <= 0 || shown.Count == 0) return;
 
         for (var i = 0; i < shown.Count && budget > 0; i++)
         {
@@ -263,7 +293,7 @@ internal static class FuiComposerDocks
             var prefixWidth = 1 + TerminalText.Width(leftNote) + TerminalText.Width(rightNote) + 1 + thinkWord.Length + 3;
             var snippet = TerminalText.Clip(TerminalText.SingleLine(view.LiveThinkingLine),
                 Math.Max(4, columns - prefixWidth));
-            spans.Add(new(" · ", Ink.ToolBorder));
+            spans.Add(new(" · ", Ink.Quiet));
             spans.Add(new(snippet, Ink.Thinking));
             target.Add(ToRow(spans, Ink.Thinking, columns));
             actions.Add("thoughts");
@@ -337,13 +367,13 @@ internal static class FuiComposerDocks
             var labelBudget = Math.Max(0, columns - usedWidth - 3 - tailWidth);
             if (labelBudget >= 4)
             {
-                workingSpans.Add(new(" · ", Ink.ToolBorder));
+                workingSpans.Add(new(" · ", Ink.Quiet));
                 workingSpans.Add(new(TerminalText.Clip(label, labelBudget), Ink.ToolTarget));
             }
         }
         if (elapsed.Length > 0)
         {
-            workingSpans.Add(new(" · ", Ink.ToolBorder));
+            workingSpans.Add(new(" · ", Ink.Quiet));
             workingSpans.Add(new(elapsed, Ink.ToolPath));
         }
         target.Add(ToRow(workingSpans, Ink.ToolRunning, columns));

@@ -16,6 +16,7 @@ internal static class ThemeTests
         ColorDepthSelection();
         MonoAndNoColor();
         SemanticInkStyles();
+        BorderColorAndVisualSimplification();
         BackgroundReplies();
         RenderingSafety();
     }
@@ -126,6 +127,109 @@ internal static class ThemeTests
                 !dark.Style(Ink.Status).Contains("[2m", StringComparison.Ordinal),
             "truecolor theme drops SGR 2 dim washout on borders and status");
         Require(dark.Style(Ink.ToolWarn) != dark.Style(Ink.Tool), "amber warn accent stays distinct from cyan tool accent");
+    }
+
+    private static void BorderColorAndVisualSimplification()
+    {
+        // Softened light-cyan inline code keeps text calmer than bright cyan headings/accents.
+        var darkWin = TuiTheme.Resolve("dark", colorTerm: "truecolor", borderColor: "windows", windowsAccentOverride: 0x00CC6A);
+        var lightWin = TuiTheme.Resolve("light", colorTerm: "truecolor", borderColor: "windows", windowsAccentOverride: 0x00CC6A);
+        Require(darkWin.Style(Ink.Code).Contains("38;2;114;158;168", StringComparison.Ordinal),
+            "dark inline code uses softened light-cyan #729EA8");
+        Require(lightWin.Style(Ink.Code).Contains("38;2;46;106;118", StringComparison.Ordinal),
+            "light inline code uses softened cyan #2E6A76");
+
+        // Windows accent drives structural borders while text-bearing accents stay cyan & line numbers stay quiet grey.
+        Require(darkWin.Style(Ink.BorderActive).Contains("38;2;0;204;106", StringComparison.Ordinal),
+            "active structural border uses exact Windows accent #00CC6A");
+        Require(!darkWin.Style(Ink.ToolBorder).Contains("38;2;86;134;154", StringComparison.Ordinal) &&
+                darkWin.Style(Ink.ToolBorder) == darkWin.Style(Ink.CodeFence),
+            "resting structural borders share softened Windows accent");
+        Require(darkWin.Style(Ink.Header).Contains("38;2;34;211;238", StringComparison.Ordinal) &&
+                darkWin.Style(Ink.ToolTitle).Contains("38;2;126;206;224", StringComparison.Ordinal),
+            "text-bearing headers and tool titles retain core cyan theme");
+        Require(darkWin.Style(Ink.CodeLineNumber).Contains("38;2;139;148;158", StringComparison.Ordinal),
+            "code line numbers stay quiet grey instead of inheriting border accent");
+
+        // Explicit custom #RRGGBB is WYSIWYG on resting borders and mono/NO_COLOR emits zero color SGR.
+        var custom = TuiTheme.Resolve("dark", colorTerm: "truecolor", borderColor: "#3b82f6");
+        Require(custom.Style(Ink.ToolBorder).Contains("38;2;59;130;246", StringComparison.Ordinal),
+            "custom #RRGGBB border color applies directly to resting structural lines");
+        Require(FuiBorderColors.TryNormalize("#0c6", out var expanded) && expanded == "#00CC66",
+            "3-digit #RGB shorthand expands cleanly to #RRGGBB");
+        Require(!FuiBorderColors.TryNormalize("not-a-color", out _), "invalid border color is rejected");
+        var monoCustom = TuiTheme.Resolve("mono", colorTerm: "truecolor", borderColor: "#00CC6A");
+        Require(!ColorSgr.IsMatch(monoCustom.Style(Ink.ToolBorder)) && !ColorSgr.IsMatch(monoCustom.Style(Ink.BorderActive)),
+            "mono mode strips color SGR even with custom borderColor");
+
+        // Border color persists cleanly in FuiSettingsStore.
+        var tempRoot = Path.Combine(
+            Environment.GetEnvironmentVariable("FUFUCODE_TEST_ROOT") ?? Path.GetTempPath(),
+            $"fui-border-color-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            var store = FuiSettingsStore.Load(tempRoot);
+            Eq("windows", store.Current.BorderColor, "borderColor defaults to windows");
+            Require(store.Update(s => s with { BorderColor = "#00cc6a" }).Ok, "custom hex saves");
+            Eq("#00CC6A", FuiSettingsStore.Load(tempRoot).Current.BorderColor, "borderColor persists normalized uppercase hex");
+            Require(!store.Update(s => s with { BorderColor = "bad-value" }).Ok, "invalid borderColor update rejected");
+        }
+        finally { Directory.Delete(tempRoot, true); }
+
+        // Single sidebar divider (no inner '│' before timeline ticks) + non-chopping segmented footer hint.
+        var sideView = new FuiSidePanelView(
+            "context", true, false, 0.28, 0,
+            [new("info", "ⓘ", "信息", "信"), new("context", "◈", "上下文", "上")],
+            [new("窗口：0/1,000,000", Ink.Plain)],
+            "←→切页 · Esc返回 · t刻度 · +/-宽",
+            FuiSidePanelSide.Left,
+            TimelineExpanded: true,
+            TimelineTicks: [new(0, 0, 0.0, true, 1, "first")]);
+        var painted = FuiSidePanelCatalog.PaintDetailed(sideView, 26, 8);
+        Require(!painted.Rows[2].Text.Contains('│'), "sidebar timeline drops redundant inner vertical border");
+        Require(!painted.Rows[1].Text.Contains('┼'), "sidebar title rule runs cleanly without inner cross");
+        Require(!painted.Rows[^1].Text.Contains("…", StringComparison.Ordinal) &&
+                painted.Rows[^1].Text.Contains("←→切页 · Esc返回", StringComparison.Ordinal),
+            "sidebar footer drops trailing segments cleanly instead of clipping mid-word");
+
+        // StatusRow deduplicates model/project already in HeaderRow and suppresses zero-value noise; TODO dock never duplicates active step.
+        var layout = new TerminalLayout();
+        var planOneLeft = new FuiPlanSnapshot(
+        [
+            new(1, "步骤 1", FuiPlanItemState.Completed),
+            new(2, "步骤 2: 唯一剩余项", FuiPlanItemState.InProgress)
+        ], null);
+        var planTwoLeft = new FuiPlanSnapshot(
+        [
+            new(1, "步骤 1", FuiPlanItemState.Completed),
+            new(2, "步骤 2: 进行中项", FuiPlanItemState.InProgress),
+            new(3, "步骤 3: 待办项", FuiPlanItemState.Pending)
+        ], null);
+        var baseView = new TuiView("C:/Projects/Fucode", "abcdef123456", "group/deepseek-flash", "就绪",
+            [], "", 0, 0, null,
+            StatusSegments: ["⬢ group/deepseek-flash · ◒ 思考:最高 · ▣ 完全访问 · ▸ Fucode · FUMO · ⇥ 0 · ◇ 0 · ∑ ?"],
+            PlanDock: planOneLeft, PlanDockMode: "compact");
+        var frame1 = layout.Arrange(baseView, 110, 20);
+        var statusRow = frame1.Rows.First(r => r.Ink == Ink.Status && r.Text.StartsWith("╭─", StringComparison.Ordinal));
+        Require(!statusRow.Text.Contains("group/deepseek-flash", StringComparison.Ordinal),
+            "status bar suppresses model already shown in header");
+        Require(!statusRow.Text.Contains("▸ Fucode", StringComparison.Ordinal),
+            "status bar suppresses project already shown in header");
+        Require(!statusRow.Text.Contains("⇥ 0", StringComparison.Ordinal) &&
+                !statusRow.Text.Contains("◇ 0", StringComparison.Ordinal) &&
+                !statusRow.Text.Contains("∑ ?", StringComparison.Ordinal),
+            "status bar suppresses zero-value queue/subagent and unknown usage placeholders");
+        Require(statusRow.Text.Contains("思考:最高", StringComparison.Ordinal) &&
+                statusRow.Text.Contains("完全访问", StringComparison.Ordinal) &&
+                statusRow.Text.Contains("FUMO", StringComparison.Ordinal),
+            "status bar keeps actionable thinking/mode/runtime segments");
+        Eq(1, frame1.Rows.Count(r => r.Text.Contains("唯一剩余项", StringComparison.Ordinal)),
+            "single remaining TODO item collapses to 1 line without duplication");
+
+        var frame2 = layout.Arrange(baseView with { PlanDock = planTwoLeft }, 110, 20);
+        Eq(1, frame2.Rows.Count(r => r.Text.Contains("进行中项", StringComparison.Ordinal)),
+            "multi-item TODO dock omits active step from header so it renders only once");
     }
 
     private static void BackgroundReplies()

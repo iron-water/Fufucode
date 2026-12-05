@@ -327,25 +327,37 @@ internal static class PickerPanel
         query = TerminalText.SingleLine(query);
         progress = TerminalText.SingleLine(progress);
         var queryLabel = query.Length == 0 ? "⌕ 输入搜索" : "⌕ " + query;
-        var leftLabel = "─ " + title + "  " + queryLabel + " ";
+        var leftText = " " + title + "  " + queryLabel + " ";
         if (splitWidth is not { } leftWidth)
         {
-            var right = " " + progress + " ─";
-            var available = Math.Max(0, columns - 2 - TerminalText.Width(right));
-            leftLabel = TerminalText.Clip(leftLabel, available);
-            var fill = Math.Max(0, columns - 2 - TerminalText.Width(leftLabel) - TerminalText.Width(right));
-            return new(TerminalText.Clip("╭" + leftLabel + new string('─', fill) + right + "╮", columns),
-                Ink.PanelTitle);
+            var rightText = " " + progress + " ";
+            var available = Math.Max(0, columns - 4 - TerminalText.Width(rightText));
+            var clippedLeft = TerminalText.Clip(leftText, available);
+            var fill = Math.Max(0, columns - 4 - TerminalText.Width(clippedLeft) - TerminalText.Width(rightText));
+            var spans = StyledSpanList.From([
+                new("╭─", Ink.CodeFence),
+                new(clippedLeft, Ink.PanelTitle),
+                new(new string('─', fill), Ink.CodeFence),
+                new(rightText, Ink.Info),
+                new("─╮", Ink.CodeFence)
+            ]);
+            return new(TerminalText.Clip(spans.Text, columns), Ink.PanelTitle, Spans: spans);
         }
 
         var leftLength = Math.Max(0, leftWidth + 2);
         var rightLength = Math.Max(0, columns - leftWidth - 5);
-        var left = TerminalText.Clip(leftLabel, leftLength);
-        left += new string('─', Math.Max(0, leftLength - TerminalText.Width(left)));
-        var rightLabel = " " + progress + " ";
-        rightLabel = TerminalText.Clip(rightLabel, rightLength);
-        rightLabel = new string('─', Math.Max(0, rightLength - TerminalText.Width(rightLabel))) + rightLabel;
-        return new(TerminalText.Clip("╭" + left + "┬" + rightLabel + "╮", columns), Ink.PanelTitle);
+        var clippedTitle = TerminalText.Clip(leftText, Math.Max(0, leftLength - 1));
+        var leftFill = Math.Max(0, leftLength - 1 - TerminalText.Width(clippedTitle));
+        var rightLabel = TerminalText.Clip(" " + progress + " ", rightLength);
+        var rightFill = Math.Max(0, rightLength - TerminalText.Width(rightLabel));
+        var splitSpans = StyledSpanList.From([
+            new("╭─", Ink.CodeFence),
+            new(clippedTitle, Ink.PanelTitle),
+            new(new string('─', leftFill) + "┬" + new string('─', rightFill), Ink.CodeFence),
+            new(rightLabel, Ink.Info),
+            new("╮", Ink.CodeFence)
+        ]);
+        return new(TerminalText.Clip(splitSpans.Text, columns), Ink.PanelTitle, Spans: splitSpans);
     }
 
     private static ScreenRow Framed(string content, int columns, Ink ink, bool selected = false)
@@ -368,7 +380,7 @@ internal static class PickerPanel
         spans.AddRange(innerSpans);
         if (showScrollbar)
         {
-            spans.Add(new(isThumb ? "┃" : "│", isThumb ? Ink.Header : Ink.ToolBorder));
+            spans.Add(new(isThumb ? "┃" : "│", isThumb ? Ink.BorderActive : Ink.ToolBorder));
             spans.Add(new("│", Ink.CodeFence));
         }
         else
@@ -408,7 +420,7 @@ internal static class PickerPanel
         spans.AddRange(leftSpans);
         if (showScrollbar)
         {
-            spans.Add(new(isThumb ? "┃" : "│", isThumb ? Ink.Header : Ink.ToolBorder));
+            spans.Add(new(isThumb ? "┃" : "│", isThumb ? Ink.BorderActive : Ink.ToolBorder));
             spans.Add(new("│ ", Ink.CodeFence));
         }
         else

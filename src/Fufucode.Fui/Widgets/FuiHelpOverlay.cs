@@ -93,9 +93,15 @@ internal static class FuiHelpOverlay
         var (start, visible) = Window(overlay, rows.Length, columns);
         var selected = Math.Clamp(overlay.Selected, 0, Math.Max(0, overlay.Items.Count - 1));
 
-        rows[0] = new(TerminalText.Clip(
-            "╭─ 快捷键与命令 (? / Esc 关闭 · ↑↓ 选择命令 · Enter 填入) " +
-            new string('─', Math.Max(0, columns - 52)) + "╮", columns), Ink.PanelTitle);
+        const string helpTitle = " 快捷键与命令 (? / Esc 关闭 · ↑↓ 选择 · Enter 填入) ";
+        var clippedTitle = TerminalText.Clip(helpTitle, Math.Max(0, columns - 3));
+        var topFill = Math.Max(0, columns - 3 - TerminalText.Width(clippedTitle));
+        var topSpans = StyledSpanList.From([
+            new("╭─", Ink.CodeFence),
+            new(clippedTitle, Ink.PanelTitle),
+            new(new string('─', topFill) + "╮", Ink.CodeFence)
+        ]);
+        rows[0] = new(TerminalText.Clip(topSpans.Text, columns), Ink.PanelTitle, Spans: topSpans);
 
         for (var i = 0; i < bodyRows; i++)
         {
@@ -151,7 +157,13 @@ internal static class FuiHelpOverlay
         var footerText = overlay.Items.Count > 0
             ? $"命令 {selected + 1}/{overlay.Items.Count} · {overlay.Items[selected].Detail} · 任意打字即退出帮助"
             : "Esc / ? 关闭 · 任意打字即退出帮助";
-        rows[^2] = new(TerminalText.Clip("│ " + Pad(footerText, Math.Max(1, columns - 4)) + " │", columns), Ink.Quiet);
+        var paddedFooter = Pad(footerText, Math.Max(1, columns - 4));
+        var footSpans = StyledSpanList.From([
+            new("│ ", Ink.CodeFence),
+            new(paddedFooter, Ink.Quiet),
+            new(" │", Ink.CodeFence)
+        ]);
+        rows[^2] = new(TerminalText.Clip(footSpans.Text, columns), Ink.Quiet, Spans: footSpans);
         rows[^1] = new(TerminalText.Clip("╰" + new string('─', Math.Max(0, columns - 2)) + "╯", columns), Ink.CodeFence);
         return visible;
     }

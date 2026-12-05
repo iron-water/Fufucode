@@ -79,6 +79,7 @@ internal sealed record FuiSettings
     public int Version { get; init; } = CurrentVersion;
     private string _toolDetail = "collapsed";
     public string Theme { get; init; } = "auto";
+    public string BorderColor { get; init; } = FuiBorderColors.DefaultId;
     public bool ShowThinking { get; init; } = true;
     public string ToolDetail { get => _toolDetail; init => _toolDetail = value; }
     // Legacy source/JSON compatibility. Reading is true for compact or detailed;
@@ -290,6 +291,9 @@ internal sealed class FuiSettingsStore
 
         var theme = ReadString(root, "theme", "auto");
         RequireOneOf(theme, "theme", FuiSettingCatalog.ThemeValues);
+        var rawBorderColor = ReadString(root, "borderColor", FuiBorderColors.DefaultId);
+        if (!FuiBorderColors.TryNormalize(rawBorderColor, out var borderColor))
+            throw new InvalidDataException($"borderColor 的值无效：{rawBorderColor}（可选：{string.Join(" / ", FuiBorderColors.PresetIds)} 或 #RRGGBB）。");
         var hyperlinks = ReadString(root, "hyperlinks", "auto");
         RequireOneOf(hyperlinks, "hyperlinks", FuiSettingCatalog.HyperlinkValues);
         var notifications = ReadString(root, "desktopNotifications", "auto");
@@ -368,6 +372,7 @@ internal sealed class FuiSettingsStore
         {
             Version = version,
             Theme = theme,
+            BorderColor = borderColor,
             ShowThinking = ReadBool(root, "showThinking", true),
             ToolDetail = toolDetail,
             Hyperlinks = hyperlinks,
@@ -415,6 +420,8 @@ internal sealed class FuiSettingsStore
             throw new InvalidDataException($"不支持的 FUI 设置版本：{settings.Version}。");
         if (!FuiSettingCatalog.ThemeValues.Contains(settings.Theme, StringComparer.Ordinal))
             throw new ArgumentException($"无效主题：{settings.Theme}。");
+        if (!FuiBorderColors.TryNormalize(settings.BorderColor, out var normalizedBorderColor))
+            throw new ArgumentException($"无效框线配色：{settings.BorderColor}（可选：{string.Join(" / ", FuiBorderColors.PresetIds)} 或 #RRGGBB）。");
         if (!FuiSettingCatalog.HyperlinkValues.Contains(settings.Hyperlinks, StringComparer.Ordinal))
             throw new ArgumentException($"无效链接设置：{settings.Hyperlinks}。");
         if (!FuiSettingCatalog.NotificationValues.Contains(settings.DesktopNotifications, StringComparer.Ordinal))
@@ -449,6 +456,7 @@ internal sealed class FuiSettingsStore
         return settings with
         {
             Version = FuiSettings.CurrentVersion,
+            BorderColor = normalizedBorderColor,
             WheelLines = Math.Clamp(settings.WheelLines, 0, 20),
             TimelinePageSize = Math.Clamp(settings.TimelinePageSize, 6, 40),
             LargePasteLines = Math.Clamp(settings.LargePasteLines, 20, 2000),
@@ -475,6 +483,7 @@ internal sealed class FuiSettingsStore
             writer.WriteStartObject();
             writer.WriteNumber("version", settings.Version);
             writer.WriteString("theme", settings.Theme);
+            writer.WriteString("borderColor", settings.BorderColor);
             writer.WriteBoolean("showThinking", settings.ShowThinking);
             writer.WriteString("toolDetail", settings.ToolDetail);
             writer.WriteBoolean("expandTools", settings.ExpandTools);

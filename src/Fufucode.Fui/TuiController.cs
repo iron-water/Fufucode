@@ -215,7 +215,8 @@ internal sealed partial class TuiController
             InlineMode: _settings.InlineMathMode,
             MathSyntax: _settings.MathSyntax,
             TikzMode: _settings.TikzRenderer),
-        ComposerAtoms: _composer.HasAtoms ? _composer.ExportDraft().Atoms : null);
+        ComposerAtoms: _composer.HasAtoms ? _composer.ExportDraft().Atoms : null,
+        BorderColor: _settings.BorderColor);
     }
 
     private static (FuiInputHistoryStore? History, Composer Composer) CreateEditor(FuiSettings settings, string? dataRoot,

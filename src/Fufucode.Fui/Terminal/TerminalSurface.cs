@@ -42,6 +42,7 @@ internal sealed class TerminalSurface : IDisposable
     private bool _alt, _changedCtrlC;
     private volatile bool _disposed;
     private int _focusGained;
+    private int _refreshWindowsAccent;
 
     internal bool ConsumeFocusGained() => Interlocked.Exchange(ref _focusGained, 0) != 0;
     private bool _oldCursorVisible = true;
@@ -60,13 +61,18 @@ internal sealed class TerminalSurface : IDisposable
         OperatingSystem.IsWindows() && WindowsModes.Attached, OperatingSystem.IsWindows(),
         Environment.GetEnvironmentVariable("TERM"));
 
-    public TerminalSurface(string theme = "auto", FuiTerminalDetection? terminal = null, Action? onInput = null)
+    public TerminalSurface(string theme = "auto", FuiTerminalDetection? terminal = null, Action? onInput = null,
+        string borderColor = FuiBorderColors.DefaultId)
     {
         _terminal = terminal ?? FuiTerminalDetector.DetectCurrent();
         _onInput = onInput;
         _keyboardProtocols = KeyboardReportingProtocols(_terminal);
-        _theme = TuiTheme.FromEnvironment(theme);
-        _keys = new(_graphics.Reply, ColorReply, onFocusGained: () => Interlocked.Exchange(ref _focusGained, 1));
+        _theme = TuiTheme.FromEnvironment(theme, requestedBorderColor: borderColor);
+        _keys = new(_graphics.Reply, ColorReply, onFocusGained: () =>
+        {
+            Interlocked.Exchange(ref _focusGained, 1);
+            Interlocked.Exchange(ref _refreshWindowsAccent, 1);
+        });
         if (!IsSupported) throw new InvalidOperationException("FUI 需要交互式终端。");
         try
         {
@@ -200,8 +206,15 @@ internal sealed class TerminalSurface : IDisposable
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             var themeChanged = !string.Equals(_theme.RequestedTheme, view.Theme, StringComparison.Ordinal);
-            if (themeChanged)
-                _theme = TuiTheme.FromEnvironment(view.Theme, _reportedBackground);
+            var normalizedBorder = FuiBorderColors.NormalizeOrDefault(view.BorderColor);
+            var borderChanged = !string.Equals(_theme.RequestedBorderColor, normalizedBorder, StringComparison.Ordinal);
+            if (!borderChanged && normalizedBorder == FuiBorderColors.WindowsId &&
+                Interlocked.Exchange(ref _refreshWindowsAccent, 0) != 0)
+            {
+                borderChanged = FuiBorderColors.ReadWindowsAccentRgb() != _theme.ResolvedWindowsAccent;
+            }
+            if (themeChanged || borderChanged)
+                _theme = TuiTheme.FromEnvironment(view.Theme, _reportedBackground, normalizedBorder);
             _hyperlinks = TuiHyperlinkPolicy.FromEnabled(view.Hyperlinks);
             _mouseWheel = view.MouseWheel;
             var width = Console.WindowWidth;
@@ -400,7 +413,7 @@ internal sealed class TerminalSurface : IDisposable
                 if (!fullRepaint && !rowRepainted && nowThumb == wasThumb) continue;
                 BeginSyncPaint();
                 var glyph = nowThumb ? (nextSb.Dragging ? "█" : "┃") : "│";
-                var ink = nowThumb ? (nextSb.Dragging ? Ink.Selection : Ink.Header) : Ink.ToolBorder;
+                var ink = nowThumb ? (nextSb.Dragging ? Ink.Selection : Ink.BorderActive) : Ink.ToolBorder;
                 var style = theme.StylingEnabled ? theme.Style(ink) : "";
                 paint.Append("\x1b[").Append(r + 1).Append(';').Append(col1).Append('H')
                     .Append(style).Append(glyph);

@@ -189,6 +189,10 @@ internal sealed partial class TuiController
                 if (parts.Length == 1) OpenTheme();
                 else SetSetting("theme", parts[1].ToLowerInvariant(), announce: true, preserveScroll: true);
                 return;
+            case "border-color" or "border" or "line-color":
+                if (parts.Length == 1) OpenBorderColor();
+                else ApplyConfigSet("border-color", parts[1]);
+                return;
             case "keys":
                 OpenKeys();
                 return;
@@ -551,6 +555,35 @@ internal sealed partial class TuiController
         OpenPicker("theme", "主题", choices);
     }
 
+    private void OpenBorderColor()
+    {
+        var current = _settings.BorderColor;
+        var winRgb = FuiBorderColors.ReadWindowsAccentRgb();
+        var choices = new List<FuiChoice>(FuiBorderColors.Presets.Length + 1);
+        foreach (var preset in FuiBorderColors.Presets)
+        {
+            var isCur = string.Equals(current, preset.Id, StringComparison.OrdinalIgnoreCase);
+            var hex = preset.Id == FuiBorderColors.WindowsId
+                ? (winRgb is { } w ? FuiBorderColors.FormatHex(w) : "回退默认青")
+                : FuiBorderColors.FormatHex(preset.DarkActive);
+            var label = $"{(isCur ? "● " : "○ ")}{preset.Label} ({hex}){(isCur ? " · 当前" : "")}";
+            var detail = preset.Id == FuiBorderColors.WindowsId
+                ? $"动态读取本机 Windows DWM 主题色（当前 {hex}）；文字仍保持青/黄主题"
+                : $"结构线/边框使用 {preset.Label}（暗色基准 {FuiBorderColors.FormatHex(preset.DarkResting)} / 聚焦 {FuiBorderColors.FormatHex(preset.DarkActive)}）";
+            choices.Add(new(preset.Id, label, detail));
+        }
+        var isCustom = !FuiBorderColors.PresetIds.Contains(current, StringComparer.OrdinalIgnoreCase);
+        choices.Add(new("custom",
+            isCustom ? $"● 自定义 HEX ({current}) · 当前" : "✎ 自定义 HEX 颜色…",
+            "输入任意 #RGB 或 #RRGGBB（例如 #00CC6A、#68737E、#3B82F6）"));
+        OpenPicker("border-color", "框线配色", choices,
+            options: new FuiPickerOptions(
+                Detail: choice => choice.Detail,
+                PreserveOrder: true,
+                Footer: "↑↓ 选择 · Enter 立即应用 · Esc 返回"),
+            selectedValue: isCustom ? "custom" : current);
+    }
+
     private void RunMathSyntaxCommand(string argument)
     {
         var norm = argument.Trim().ToLowerInvariant();
@@ -665,7 +698,7 @@ internal sealed partial class TuiController
         if (_terminalState is not null) return _terminalState;
         var codePage = Console.OutputEncoding.CodePage;
         return new(0, 0, codePage, codePage, Console.OutputEncoding.WebName,
-            false, false, "未知（未连接 TerminalSurface）", TuiTheme.FromEnvironment(_settings.Theme),
+            false, false, "未知（未连接 TerminalSurface）", TuiTheme.FromEnvironment(_settings.Theme, requestedBorderColor: _settings.BorderColor),
             _dataRoot ?? "未知");
     }
 
@@ -723,6 +756,11 @@ internal sealed partial class TuiController
         if (key == "title-model")
         {
             OpenTitleModel("");
+            return;
+        }
+        if (key == "border-color")
+        {
+            OpenBorderColor();
             return;
         }
         switch (definition.Kind)

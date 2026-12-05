@@ -182,14 +182,14 @@ internal sealed partial class TuiController
             _sidePanelScroll = 0;
             PersistSidePanelSettings();
             EnsureSidebarPanelData();
-            _status = $"已打开左侧栏 · {FuiSidePanelCatalog.Find(_sidePanelId)?.Title ?? _sidePanelId}";
+            _status = $"左侧栏 · {FuiSidePanelCatalog.Find(_sidePanelId)?.Title ?? _sidePanelId}";
         }
         else if (!_sidePanelFocused)
         {
             _sidePanelFocused = true;
             _rightPanelFocused = false;
             EnsureSidebarPanelData();
-            _status = $"左侧栏已聚焦 · {FuiSidePanelCatalog.Find(_sidePanelId)?.Title ?? _sidePanelId}";
+            _status = $"左侧栏 · {FuiSidePanelCatalog.Find(_sidePanelId)?.Title ?? _sidePanelId}";
         }
         else
         {
@@ -242,7 +242,7 @@ internal sealed partial class TuiController
         _sidePanelScroll = 0;
         PersistSidePanelSettings();
         EnsureSidebarPanelData();
-        _status = $"已打开左侧栏 · {FuiSidePanelCatalog.Find(_sidePanelId)?.Title ?? _sidePanelId}";
+        _status = $"左侧栏 · {FuiSidePanelCatalog.Find(_sidePanelId)?.Title ?? _sidePanelId}";
         Dirty = true;
     }
 
@@ -266,7 +266,7 @@ internal sealed partial class TuiController
         _rightPanelScroll = 0;
         PersistSidePanelSettings();
         EnsureSidebarPanelData();
-        _status = $"已打开右侧栏 · {FuiSidePanelCatalog.Find(_rightPanelId)?.Title ?? _rightPanelId}";
+        _status = $"右侧栏 · {FuiSidePanelCatalog.Find(_rightPanelId)?.Title ?? _rightPanelId}";
         Dirty = true;
     }
 
@@ -881,8 +881,8 @@ internal sealed partial class TuiController
             : BuildSidePanelLines(_sidePanelId);
         var leftKey = FuiKeyBindingCatalog.Format(_settings, FuiKeyBindingCatalog.ToggleLeftPanel);
         var hint = _sidePanelFocused
-            ? "←→切页 ↑↓滚动 +/-宽 t刻度 x关 Esc回聊"
-            : $"{leftKey} 开关 · × 关闭 · 拖动边界调宽";
+            ? "←→切页 · Esc返回 · t刻度 · +/-宽"
+            : $"{leftKey} 开关 · 拖边调宽";
         var scroll = _sidePanelTimelinePreview ? _sidePanelPreviewScroll : _sidePanelScroll;
         return new(_sidePanelId, _sidePanelFocused, _sidePanelZoomed, _sidePanelRatio, scroll, tabs, lines, hint,
             FuiSidePanelSide.Left, _sidePanelTimeline,
@@ -902,8 +902,8 @@ internal sealed partial class TuiController
             : BuildSidePanelLines(_rightPanelId);
         var rightKey = FuiKeyBindingCatalog.Format(_settings, FuiKeyBindingCatalog.ToggleRightPanel);
         var hint = _rightPanelFocused
-            ? "←→切页 ↑↓滚动 +/-宽 t刻度 x关 Esc回聊"
-            : $"{rightKey} 开关 · × 关闭 · 拖动边界调宽";
+            ? "←→切页 · Esc返回 · t刻度 · +/-宽"
+            : $"{rightKey} 开关 · 拖边调宽";
         var scroll = _rightPanelTimelinePreview ? _rightPanelPreviewScroll : _rightPanelScroll;
         return new(_rightPanelId, _rightPanelFocused, _rightPanelZoomed, _rightPanelRatio, scroll, tabs, lines, hint,
             FuiSidePanelSide.Right, _rightPanelTimeline,
@@ -962,13 +962,13 @@ internal sealed partial class TuiController
         Add(new(""));
         Add(new("模型与权限", Ink.Header));
         Add(new($"模型：{_active.Model ?? "未配置"}", Ink.Assistant), "model");
-        Add(new($"思考：{(string.IsNullOrWhiteSpace(status?.ThinkingLevel) ? "默认" : FuiThinkingLevels.Format(status.ThinkingLevel))}", Ink.Plain), "thinking");
+        Add(new($"思考：{(string.IsNullOrWhiteSpace(status?.ThinkingLevel) ? "默认" : FuiThinkingLevels.ChineseLabel(status.ThinkingLevel))}", Ink.Plain), "thinking");
         Add(new($"权限：{FuiPermissionModes.Label(mode)}", Ink.User), "mode");
         Add(new(""));
         Add(new("状态", Ink.Header));
         Add(new($"运行：{(_busy ? "运行中" : _status)}", _busy ? Ink.User : Ink.Status), _busy ? "stop" : "stats");
-        Add(new($"消息：{_lines.Count} 条 · 附件：{_attachments.Count}", Ink.Plain), "context");
-        Add(new($"队列：{status?.QueuedCount ?? 0} · 子代理：{_agentActivity.RunningCount} 运行/{_agentActivity.Jobs.Count} 总", Ink.Plain), "agents");
+        Add(new($"消息：{_lines.Count} · 附件：{_attachments.Count}", Ink.Plain), "context");
+        Add(new($"队列：{status?.QueuedCount ?? 0} · 子代理：{_agentActivity.RunningCount}/{_agentActivity.Jobs.Count}", Ink.Plain), "agents");
         if (_backgroundCommands.Count > 0)
             Add(new($"后台命令：{_backgroundCommands.Count} 个运行中", Ink.ToolRunning), "bg");
         if (status?.UsageSummary is { Length: > 0 } usage)
@@ -991,8 +991,6 @@ internal sealed partial class TuiController
         var actions = new List<string?>();
         void Add(ScreenRow row, string? action = null) { lines.Add(row); actions.Add(action); }
 
-        Add(new($"进度：{plan.Completed}/{plan.Items.Count}", Ink.Header), "plan");
-        Add(new(""));
         foreach (var item in plan.Items)
         {
             var ink = item.State switch
@@ -1020,7 +1018,7 @@ internal sealed partial class TuiController
         var actions = new List<string?>();
         void Add(ScreenRow row, string? action = null) { lines.Add(row); actions.Add(action); }
 
-        Add(new($"运行中 {_agentActivity.RunningCount} · 总计 {_agentActivity.Jobs.Count}", Ink.Header), "agents");
+        Add(new($"运行 {_agentActivity.RunningCount} · 共 {_agentActivity.Jobs.Count}", Ink.Header), "agents");
         Add(new(""));
         foreach (var job in _agentActivity.Jobs.Take(20))
         {
@@ -1076,16 +1074,15 @@ internal sealed partial class TuiController
         var actions = new List<string?>();
         void Add(ScreenRow row, string? action = null) { lines.Add(row); actions.Add(action); }
 
-        Add(new("上下文概览", Ink.Header), "context");
-        Add(new($"模型：{_active.Model ?? "未配置"}", Ink.Assistant), "model");
         Add(new($"窗口：{(status?.ContextWindow is { } w && w > 0 ? $"{status.ContextTokens ?? 0:N0}/{w:N0}" : "未知")}", Ink.Plain), "context");
         Add(new($"消息：{stats.User + stats.Assistant} · 工具：{stats.Tools} · 错误：{stats.Errors}", Ink.Plain), "context");
-        Add(new($"待发队列：{status?.QueuedCount ?? 0}", Ink.Plain), "context");
+        if (status?.QueuedCount is > 0)
+            Add(new($"待发队列：{status.QueuedCount}", Ink.Plain), "context");
         Add(new(""));
         Add(new($"待发附件 ({_attachments.Count})", Ink.Header), _attachments.Count > 0 ? "detach" : "attach");
         if (_attachments.Count == 0)
         {
-            Add(new("无待发附件（点击添加）", Ink.Quiet), "attach");
+            Add(new("暂无（点击添加）", Ink.Quiet), "attach");
         }
         else
         {
@@ -1118,8 +1115,6 @@ internal sealed partial class TuiController
         var actions = new List<string?>();
         void Add(ScreenRow row, string? action = null) { lines.Add(row); actions.Add(action); }
 
-        Add(new($"Git 变更 ({entries.Count})", Ink.Header), "changes");
-        Add(new(""));
         foreach (var entry in entries.Take(30))
             Add(new($"{entry.Glyph} {entry.File.Path}", Ink.Plain), "diff:" + entry.File.Path);
         return (lines, actions);

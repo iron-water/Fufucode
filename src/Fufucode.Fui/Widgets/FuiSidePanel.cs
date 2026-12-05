@@ -179,7 +179,7 @@ internal static class FuiSidePanelCatalog
         var contentOffsetX = isRight ? timelineCols : 0;
         var timelineStartX = isRight ? 0 : contentWidth;
 
-        var accent = panel.Focused ? Ink.Header : Ink.CodeFence;
+        var accent = panel.Focused ? Ink.BorderActive : Ink.CodeFence;
         var tabRow = PaintTabBar(panel, contentWidth, showTimeline, isRight, contentOffsetX,
             out var tabZones, out var collapsedToggleZone);
         var activeTab = panel.Tabs.FirstOrDefault(t => t.Id.Equals(panel.ActiveId, StringComparison.OrdinalIgnoreCase))
@@ -211,8 +211,8 @@ internal static class FuiSidePanelCatalog
             toggleZone = new MouseZone(timelineStartX, timelineStartX + timelineCols,
                 isRight ? "timeline-r" : "timeline-l");
             var pinSpans = isRight
-                ? new StyledSpan[] { new("◧ ", Ink.Header), new("│", accent) }
-                : new StyledSpan[] { new("│", accent), new(" ◨", Ink.Header) };
+                ? new StyledSpan[] { new("◧ ", Ink.Header), new(" ", Ink.Plain) }
+                : new StyledSpan[] { new(" ", Ink.Plain), new(" ◨", Ink.Header) };
             rows[0] = CombineInnerColumn(tabRow, contentWidth, pinSpans, isRight, width);
         }
         else
@@ -254,9 +254,7 @@ internal static class FuiSidePanelCatalog
             Spans: StyledSpanList.From(ruleSpans));
         if (showTimeline)
         {
-            var tickRule = isRight
-                ? new StyledSpan[] { new("──", accent), new("┼", accent) }
-                : new StyledSpan[] { new("┼", accent), new("──", accent) };
+            var tickRule = new StyledSpan[] { new("───", accent) };
             rows[1] = CombineInnerColumn(row1Content, contentWidth, tickRule, isRight, width);
         }
         else
@@ -372,15 +370,20 @@ internal static class FuiSidePanelCatalog
             }
         }
 
-        ScreenRow AttachTick(ScreenRow contentRow, int screenRow, string? stripGlyph = null, Ink stripInk = Ink.Quiet)
+        ScreenRow AttachTick(ScreenRow contentRow, int screenRow, string? stripGlyph = null, Ink stripInk = Ink.Quiet,
+            bool continuousRule = false)
         {
             if (!showTimeline) return contentRow;
             StyledSpan[] tickSpans;
             if (stripGlyph is not null)
             {
                 tickSpans = isRight
-                    ? [new(stripGlyph, stripInk), new("│", accent)]
-                    : [new("│", accent), new(stripGlyph, stripInk)];
+                    ? [new(stripGlyph, stripInk), new(" ", Ink.Plain)]
+                    : [new(" ", Ink.Plain), new(stripGlyph, stripInk)];
+            }
+            else if (continuousRule)
+            {
+                tickSpans = [new("───", accent)];
             }
             else if (tickByRow is not null && tickByRow.TryGetValue(screenRow, out var tick))
             {
@@ -389,17 +392,15 @@ internal static class FuiSidePanelCatalog
                     : tick.Active;
                 var glyph = highlighted
                     ? "━━"
-                    : tick.Weight >= 2 ? "──" : (isRight ? " ─" : "─ ");
+                    : tick.Weight >= 2 ? "──" : (isRight ? "─ " : " ─");
                 var tickInk = highlighted ? Ink.Header : Ink.Info;
                 tickSpans = isRight
-                    ? [new(glyph, tickInk), new("│", accent)]
-                    : [new("│", accent), new(glyph, tickInk)];
+                    ? [new(glyph, tickInk), new(" ", Ink.Plain)]
+                    : [new(" ", Ink.Plain), new(glyph, tickInk)];
             }
             else
             {
-                tickSpans = isRight
-                    ? [new("  ", Ink.Quiet), new("│", accent)]
-                    : [new("│", accent), new("  ", Ink.Quiet)];
+                tickSpans = [new("   ", Ink.Plain)];
             }
             return CombineInnerColumn(contentRow, contentWidth, tickSpans, isRight, width);
         }
@@ -419,10 +420,11 @@ internal static class FuiSidePanelCatalog
                 return PaintTimelinePaginationBar(contentWidth, contentOffsetX, page, totalPages, isRight,
                     out prevPageZone, out nextPageZone);
             }
-            var hintText = previewOpen
-                ? "再点跳转 · ↑↓滚动 · Esc返回"
+            var rawHint = previewOpen
+                ? "再点跳转 · Esc返回"
                 : TerminalText.SingleLine(panel.FooterHint);
-            return new ScreenRow(" " + TerminalText.Clip(hintText, Math.Max(1, contentWidth - 2)),
+            var hintText = FitSegmentedHint(rawHint, Math.Max(1, contentWidth - 2));
+            return new ScreenRow(" " + hintText,
                 panel.Focused || previewOpen ? Ink.Status : Ink.Quiet);
         }
 
@@ -437,7 +439,7 @@ internal static class FuiSidePanelCatalog
             }
             else
             {
-                rows[height - 2] = AttachTick(divRow, height - 2);
+                rows[height - 2] = AttachTick(divRow, height - 2, continuousRule: true);
             }
             var hintRow = BuildFooterHintRow(height - 1);
             if (hasPaging)
@@ -509,6 +511,23 @@ internal static class FuiSidePanelCatalog
         nextZone = next;
         var spanList = StyledSpanList.From(spans);
         return new(TerminalText.Clip(spanList.Text, width), Ink.Status, Spans: spanList);
+    }
+
+    private static string FitSegmentedHint(string text, int maxWidth)
+    {
+        if (maxWidth <= 0 || text.Length == 0) return "";
+        if (TerminalText.Width(text) <= maxWidth) return text;
+        var parts = text.Split(" · ", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (parts.Length <= 1) return TerminalText.Clip(text, maxWidth);
+        var fitted = parts[0];
+        if (TerminalText.Width(fitted) > maxWidth) return TerminalText.Clip(fitted, maxWidth);
+        for (var i = 1; i < parts.Length; i++)
+        {
+            var candidate = fitted + " · " + parts[i];
+            if (TerminalText.Width(candidate) > maxWidth) break;
+            fitted = candidate;
+        }
+        return fitted;
     }
 
     private static string ConcatSpans(List<StyledSpan> spans)
@@ -709,8 +728,8 @@ internal static class FuiSidePanelCatalog
         if (leftRows is not null) height = Math.Min(height, leftRows.Length);
         if (rightRows is not null) height = Math.Min(height, rightRows.Length);
         var composed = new ScreenRow[height];
-        var leftDivInk = leftDragging ? Ink.Selection : leftFocused ? Ink.Header : Ink.CodeFence;
-        var rightDivInk = rightDragging ? Ink.Selection : rightFocused ? Ink.Header : Ink.CodeFence;
+        var leftDivInk = leftDragging ? Ink.Selection : leftFocused ? Ink.BorderActive : Ink.CodeFence;
+        var rightDivInk = rightDragging ? Ink.Selection : rightFocused ? Ink.BorderActive : Ink.CodeFence;
         var leftGlyph = leftDragging ? "┃" : "│";
         var rightGlyph = rightDragging ? "┃" : "│";
         var chatOffset = leftWidth > 0 ? leftWidth + DividerColumns : 0;

@@ -22,6 +22,8 @@ internal enum TuiPalette
 internal sealed class TuiTheme
 {
     private readonly string _requestedTheme;
+    private readonly string _requestedBorderColor;
+    private readonly int? _resolvedWindowsAccent;
     private readonly bool _noColor;
     private readonly string? _term;
     private readonly string? _colorTerm;
@@ -32,9 +34,14 @@ internal sealed class TuiTheme
     private readonly string[] _styles;
 
     private TuiTheme(string? requestedTheme, bool noColor, string? term, string? colorTerm, string? termProgram,
-        bool windowsTerminal, string? colorFgBg, int? reportedBackground, bool stylingEnabled)
+        bool windowsTerminal, string? colorFgBg, int? reportedBackground, bool stylingEnabled,
+        string? requestedBorderColor, int? windowsAccentOverride)
     {
         _requestedTheme = NormalizeTheme(requestedTheme);
+        _requestedBorderColor = FuiBorderColors.NormalizeOrDefault(requestedBorderColor);
+        _resolvedWindowsAccent = _requestedBorderColor == FuiBorderColors.WindowsId
+            ? (windowsAccentOverride ?? FuiBorderColors.ReadWindowsAccentRgb())
+            : windowsAccentOverride;
         _noColor = noColor;
         _term = term;
         _colorTerm = colorTerm;
@@ -58,10 +65,13 @@ internal sealed class TuiTheme
     internal bool StylingEnabled => _stylingEnabled;
     internal bool NeedsBackgroundProbe => _stylingEnabled && Palette != TuiPalette.Mono && _requestedTheme == "auto";
     internal string RequestedTheme => _requestedTheme;
+    internal string RequestedBorderColor => _requestedBorderColor;
+    internal int? ResolvedWindowsAccent => _resolvedWindowsAccent;
     internal string Reset { get; }
     internal const string BackgroundQuery = "\x1b]11;?\x1b\\";
 
-    internal static TuiTheme FromEnvironment(string? requestedTheme = null, int? reportedBackground = null) => Resolve(
+    internal static TuiTheme FromEnvironment(string? requestedTheme = null, int? reportedBackground = null,
+        string? requestedBorderColor = null) => Resolve(
         requestedTheme ?? Environment.GetEnvironmentVariable("FUI_THEME"),
         Environment.GetEnvironmentVariable("NO_COLOR") is not null,
         Environment.GetEnvironmentVariable("TERM"),
@@ -69,19 +79,22 @@ internal sealed class TuiTheme
         Environment.GetEnvironmentVariable("TERM_PROGRAM"),
         Environment.GetEnvironmentVariable("WT_SESSION") is not null,
         Environment.GetEnvironmentVariable("COLORFGBG"),
-        reportedBackground);
+        reportedBackground,
+        stylingEnabled: true,
+        borderColor: requestedBorderColor ?? Environment.GetEnvironmentVariable("FUI_BORDER_COLOR"));
 
     internal static TuiTheme Resolve(string? requestedTheme = null, bool noColor = false, string? term = null,
         string? colorTerm = null, string? termProgram = null, bool windowsTerminal = false, string? colorFgBg = null,
-        int? reportedBackground = null, bool stylingEnabled = true) =>
+        int? reportedBackground = null, bool stylingEnabled = true, string? borderColor = null,
+        int? windowsAccentOverride = null) =>
         new(requestedTheme, noColor, term, colorTerm, termProgram, windowsTerminal, colorFgBg, reportedBackground,
-            stylingEnabled);
+            stylingEnabled, borderColor, windowsAccentOverride);
 
     internal static TuiTheme Unstyled { get; } = Resolve(stylingEnabled: false);
 
     internal TuiTheme WithReportedBackground(int rgb) => Resolve(
         _requestedTheme, _noColor, _term, _colorTerm, _termProgram, _windowsTerminal, _colorFgBg, rgb & 0xFFFFFF,
-        _stylingEnabled);
+        _stylingEnabled, _requestedBorderColor, _resolvedWindowsAccent);
 
     internal string Style(Ink ink) => (uint)ink < (uint)_styles.Length ? _styles[(int)ink] : "";
 
@@ -103,7 +116,7 @@ internal sealed class TuiTheme
         }
         else if (ink != Ink.Plain)
         {
-            var color = ColorFor(SemanticFor(ink), Palette);
+            var color = ResolveColor(SemanticFor(ink));
             AppendParameter(parameters, FormatChoiceParameter(color));
         }
 
@@ -157,7 +170,7 @@ internal sealed class TuiTheme
 
         if (ColorsEnabled)
         {
-            var color = ColorFor(SemanticFor(ink), Palette);
+            var color = ResolveColor(SemanticFor(ink));
             AppendParameter(parameters, FormatChoiceParameter(color));
         }
 
@@ -314,13 +327,14 @@ internal sealed class TuiTheme
         Ink.AlertImportant => SemanticColor.AlertImportant,
         Ink.AlertWarning => SemanticColor.AlertWarning,
         Ink.AlertCaution => SemanticColor.AlertCaution,
-        Ink.CodeLineNumber => SemanticColor.ToolBorder,
+        Ink.CodeLineNumber => SemanticColor.Quiet,
         Ink.CodeHighlight => SemanticColor.Heading,
         Ink.QuoteBar => SemanticColor.QuoteBar,
         Ink.Quote => SemanticColor.Quote,
         Ink.ToolSuccess => SemanticColor.ToolSuccess,
         Ink.ToolRunning => SemanticColor.Accent,
         Ink.ToolBorder => SemanticColor.ToolBorder,
+        Ink.BorderActive => SemanticColor.BorderActive,
         Ink.ToolTitle => SemanticColor.ToolTitle,
         Ink.ToolTarget => SemanticColor.ToolTarget,
         Ink.ToolPath => SemanticColor.ToolPath,
@@ -346,6 +360,7 @@ internal sealed class TuiTheme
             SemanticColor.Tool => new(96, 44, 38, 198, 218),
             SemanticColor.ToolSuccess => new(92, 78, 95, 184, 138),
             SemanticColor.ToolBorder => new(96, 66, 86, 134, 154),
+            SemanticColor.BorderActive => new(96, 45, 34, 211, 238),
             SemanticColor.ToolTitle => new(96, 80, 126, 206, 224),
             SemanticColor.ToolTarget => new(37, 250, 184, 198, 214),
             SemanticColor.ToolPath => new(90, 103, 134, 152, 172),
@@ -366,7 +381,7 @@ internal sealed class TuiTheme
             SemanticColor.PanelTitle => new(96, 51, 56, 232, 255),
             SemanticColor.Selection => new(97, 255, 240, 246, 252),
             SemanticColor.Heading => new(93, 221, 227, 179, 65),
-            SemanticColor.Code => new(96, 45, 86, 182, 194),
+            SemanticColor.Code => new(36, 109, 114, 158, 168),
             SemanticColor.CodeFence => new(96, 66, 92, 128, 144),
             SemanticColor.Thinking => new(95, 139, 180, 142, 173),
             SemanticColor.Info => new(94, 110, 168, 188, 208),
@@ -408,6 +423,7 @@ internal sealed class TuiTheme
             SemanticColor.Tool => new(36, 31, 8, 145, 178),
             SemanticColor.ToolSuccess => new(32, 28, 31, 136, 61),
             SemanticColor.ToolBorder => new(90, 66, 108, 140, 156),
+            SemanticColor.BorderActive => new(36, 31, 8, 145, 178),
             SemanticColor.ToolTitle => new(36, 30, 18, 124, 148),
             SemanticColor.ToolTarget => new(30, 238, 52, 66, 84),
             SemanticColor.ToolPath => new(90, 242, 92, 106, 122),
@@ -428,7 +444,7 @@ internal sealed class TuiTheme
             SemanticColor.PanelTitle => new(36, 30, 8, 145, 178),
             SemanticColor.Selection => new(30, 235, 31, 35, 40),
             SemanticColor.Heading => new(33, 130, 154, 103, 0),
-            SemanticColor.Code => new(36, 30, 15, 107, 116),
+            SemanticColor.Code => new(36, 66, 46, 106, 118),
             SemanticColor.CodeFence => new(90, 66, 102, 126, 138),
             SemanticColor.Thinking => new(35, 90, 130, 80, 223),
             SemanticColor.Info => new(34, 67, 52, 94, 128),
@@ -464,6 +480,22 @@ internal sealed class TuiTheme
         },
         _ => new(39, 255, 255, 255, 255)
     };
+
+    private ColorChoice ResolveColor(SemanticColor semantic)
+    {
+        if (semantic is SemanticColor.ToolBorder or SemanticColor.CodeFence or SemanticColor.BorderActive or SemanticColor.QuoteBar &&
+            Palette is TuiPalette.Dark or TuiPalette.Light &&
+            FuiBorderColors.TryResolvePair(_requestedBorderColor, Palette == TuiPalette.Dark, _resolvedWindowsAccent,
+                out var restingRgb, out var activeRgb))
+        {
+            var rgb = semantic is SemanticColor.BorderActive or SemanticColor.QuoteBar ? activeRgb : restingRgb;
+            var r = (byte)((rgb >> 16) & 0xFF);
+            var g = (byte)((rgb >> 8) & 0xFF);
+            var b = (byte)(rgb & 0xFF);
+            return new(RgbToAnsi16(r, g, b, background: false), RgbToAnsi256(r, g, b), r, g, b);
+        }
+        return ColorFor(semantic, Palette);
+    }
 
     private static TuiPalette ResolvePalette(string requestedTheme, bool noColor, string? colorFgBg,
         int? reportedBackground)
@@ -609,6 +641,7 @@ internal sealed class TuiTheme
         Quote,
         ToolSuccess,
         ToolBorder,
+        BorderActive,
         ToolTitle,
         ToolTarget,
         ToolPath,
@@ -624,4 +657,241 @@ internal sealed class TuiTheme
     }
 
     private readonly record struct ColorChoice(byte Ansi16, byte Ansi256, byte Red, byte Green, byte Blue);
+}
+
+/// <summary>
+/// Structural border / divider / frame theme color resolver. Text-bearing elements retain the
+/// core cyan/yellow theme while box-drawing lines follow <c>borderColor</c> (defaulting to the
+/// live Windows accent color, e.g. <c>#00CC6A</c>, with named presets and custom <c>#RRGGBB</c>).
+/// </summary>
+internal static class FuiBorderColors
+{
+    internal const string WindowsId = "windows";
+    internal const string DefaultId = WindowsId;
+
+    internal sealed record Preset(string Id, string Label, int DarkResting, int DarkActive, int LightResting, int LightActive);
+
+    internal static readonly Preset[] Presets =
+    [
+        new(WindowsId, "跟随 Windows", 0x0B8E4F, 0x00CC6A, 0x008A47, 0x007635),
+        new("gray", "暗灰", 0x68737E, 0x94A3B8, 0x8B949E, 0x57606A),
+        new("cyan", "默认青", 0x56869A, 0x22D3EE, 0x6C8C9C, 0x0891B2),
+        new("yellow", "暖黄", 0x9E7E32, 0xE3B341, 0x9E7614, 0x8A6200),
+        new("blue", "海蓝", 0x3F6FA6, 0x60A5FA, 0x3B6EA5, 0x1D4ED8),
+        new("green", "翠绿", 0x268259, 0x34D399, 0x1F7A52, 0x059669),
+        new("purple", "柔紫", 0x735BA6, 0xA78BFA, 0x6B4FA2, 0x5B21B6),
+        new("rose", "玫红", 0x9E5568, 0xFB7185, 0x9E4A5E, 0xBE123C)
+    ];
+
+    internal static readonly string[] PresetIds = Presets.Select(p => p.Id).ToArray();
+
+    internal static string NormalizeOrDefault(string? raw) =>
+        TryNormalize(raw, out var normalized) ? normalized : DefaultId;
+
+    internal static bool TryNormalize(string? raw, out string normalized)
+    {
+        normalized = DefaultId;
+        if (string.IsNullOrWhiteSpace(raw)) return false;
+        var trimmed = raw.Trim();
+        var lower = trimmed.ToLowerInvariant();
+        switch (lower)
+        {
+            case "windows" or "win" or "system" or "sys" or "accent" or "默认" or "跟随系统" or "跟随windows":
+                normalized = WindowsId;
+                return true;
+            case "gray" or "grey" or "slate" or "dim" or "暗灰" or "灰" or "灰色":
+                normalized = "gray";
+                return true;
+            case "cyan" or "teal" or "default" or "青" or "青色" or "默认青":
+                normalized = "cyan";
+                return true;
+            case "yellow" or "amber" or "gold" or "黄" or "暖黄":
+                normalized = "yellow";
+                return true;
+            case "blue" or "sky" or "蓝" or "海蓝":
+                normalized = "blue";
+                return true;
+            case "green" or "emerald" or "mint" or "绿" or "翠绿":
+                normalized = "green";
+                return true;
+            case "purple" or "violet" or "紫" or "柔紫":
+                normalized = "purple";
+                return true;
+            case "rose" or "pink" or "red" or "玫红" or "粉":
+                normalized = "rose";
+                return true;
+        }
+        if (TryParseHex(trimmed, out var rgb))
+        {
+            normalized = FormatHex(rgb);
+            return true;
+        }
+        return false;
+    }
+
+    internal static string FormatLabel(string value)
+    {
+        var norm = NormalizeOrDefault(value);
+        if (norm == WindowsId)
+        {
+            var win = ReadWindowsAccentRgb();
+            return win is { } rgb ? $"跟随 Windows ({FormatHex(rgb)})" : "跟随 Windows";
+        }
+        var preset = Presets.FirstOrDefault(p => p.Id == norm);
+        return preset is not null ? preset.Label : norm;
+    }
+
+    internal static bool TryParseHex(string raw, out int rgb)
+    {
+        rgb = 0;
+        var span = raw.AsSpan().Trim();
+        if (span.StartsWith("#", StringComparison.Ordinal)) span = span[1..];
+        else if (span.StartsWith("0x", StringComparison.OrdinalIgnoreCase)) span = span[2..];
+        else return false;
+
+        if (span.Length == 3)
+        {
+            if (!int.TryParse(span, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var shortHex))
+                return false;
+            var r = ((shortHex >> 8) & 0xF) * 17;
+            var g = ((shortHex >> 4) & 0xF) * 17;
+            var b = (shortHex & 0xF) * 17;
+            rgb = (r << 16) | (g << 8) | b;
+            return true;
+        }
+        if (span.Length == 6 &&
+            int.TryParse(span, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var fullHex))
+        {
+            rgb = fullHex & 0xFFFFFF;
+            return true;
+        }
+        return false;
+    }
+
+    internal static string FormatHex(int rgb) => $"#{rgb & 0xFFFFFF:X6}";
+
+    internal static bool TryResolvePair(string normalized, bool isDark, int? windowsAccentRgb,
+        out int restingRgb, out int activeRgb)
+    {
+        if (normalized == "cyan")
+        {
+            var p = Presets[2];
+            restingRgb = isDark ? p.DarkResting : p.LightResting;
+            activeRgb = isDark ? p.DarkActive : p.LightActive;
+            return true;
+        }
+        if (normalized == WindowsId)
+        {
+            if (windowsAccentRgb is { } winRgb)
+            {
+                if (isDark)
+                {
+                    activeRgb = winRgb;
+                    restingRgb = Blend(winRgb, 0x161B22, 0.32);
+                }
+                else
+                {
+                    var luma = Luma(winRgb);
+                    activeRgb = luma > 145 ? Blend(winRgb, 0x000000, 0.35) : winRgb;
+                    restingRgb = Blend(activeRgb, 0xFFFFFF, 0.18);
+                }
+                return true;
+            }
+            // Fallback outside Windows / when DWM key is unavailable: use calm muted slate-cyan.
+            var fallback = Presets[2];
+            restingRgb = isDark ? fallback.DarkResting : fallback.LightResting;
+            activeRgb = isDark ? fallback.DarkActive : fallback.LightActive;
+            return true;
+        }
+        var match = Presets.FirstOrDefault(p => p.Id == normalized);
+        if (match is not null)
+        {
+            restingRgb = isDark ? match.DarkResting : match.LightResting;
+            activeRgb = isDark ? match.DarkActive : match.LightActive;
+            return true;
+        }
+        if (TryParseHex(normalized, out var custom))
+        {
+            // Explicit #RRGGBB stays WYSIWYG for resting structural lines; active/focused lifts slightly.
+            restingRgb = custom;
+            activeRgb = isDark ? Blend(custom, 0xFFFFFF, 0.24) : Blend(custom, 0x000000, 0.24);
+            return true;
+        }
+        restingRgb = 0;
+        activeRgb = 0;
+        return false;
+    }
+
+    internal static int? ReadWindowsAccentRgb()
+    {
+        if (!OperatingSystem.IsWindows()) return null;
+        try
+        {
+            // DWM AccentColor & Explorer AccentColorMenu store DWORD in 0xAABBGGRR (ABGR) order.
+            var raw = Microsoft.Win32.Registry.GetValue(
+                @"HKEY_CURRENT_USER\Software\Microsoft\Windows\DWM", "AccentColor", null)
+                ?? Microsoft.Win32.Registry.GetValue(
+                    @"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\Accent", "AccentColorMenu", null);
+            if (TryToUInt32(raw, out var abgr))
+            {
+                var r = (int)(abgr & 0xFF);
+                var g = (int)((abgr >> 8) & 0xFF);
+                var b = (int)((abgr >> 16) & 0xFF);
+                return (r << 16) | (g << 8) | b;
+            }
+
+            // DWM ColorizationColor stores DWORD in 0xAARRGGBB (ARGB) order.
+            var colorization = Microsoft.Win32.Registry.GetValue(
+                @"HKEY_CURRENT_USER\Software\Microsoft\Windows\DWM", "ColorizationColor", null);
+            if (TryToUInt32(colorization, out var argb))
+                return (int)(argb & 0xFFFFFF);
+        }
+        catch
+        {
+            // Ignore registry permission/sandbox errors and fall back safely.
+        }
+        return null;
+    }
+
+    private static bool TryToUInt32(object? value, out uint result)
+    {
+        switch (value)
+        {
+            case int i:
+                result = unchecked((uint)i);
+                return true;
+            case uint u:
+                result = u;
+                return true;
+            case long l:
+                result = unchecked((uint)l);
+                return true;
+            default:
+                result = 0;
+                return false;
+        }
+    }
+
+    private static int Luma(int rgb)
+    {
+        var r = (rgb >> 16) & 0xFF;
+        var g = (rgb >> 8) & 0xFF;
+        var b = rgb & 0xFF;
+        return (299 * r + 587 * g + 114 * b) / 1000;
+    }
+
+    private static int Blend(int a, int b, double t)
+    {
+        t = Math.Clamp(t, 0.0, 1.0);
+        var ar = (a >> 16) & 0xFF;
+        var ag = (a >> 8) & 0xFF;
+        var ab = a & 0xFF;
+        var br = (b >> 16) & 0xFF;
+        var bg = (b >> 8) & 0xFF;
+        var bb = b & 0xFF;
+        var r = (int)Math.Round(ar + (br - ar) * t);
+        var g = (int)Math.Round(ag + (bg - ag) * t);
+        var bl = (int)Math.Round(ab + (bb - ab) * t);
+        return (Math.Clamp(r, 0, 255) << 16) | (Math.Clamp(g, 0, 255) << 8) | Math.Clamp(bl, 0, 255);
+    }
 }

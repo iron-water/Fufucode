@@ -283,6 +283,12 @@ internal sealed partial class TuiController
             case "theme":
                 SetSetting("theme", choice.Value, announce: true);
                 return;
+            case "border-color":
+                if (choice.Value == "custom")
+                    BeginSettingEdit(FuiSettingCatalog.Find("border-color")!, "border-color");
+                else
+                    SetSetting("border-color", choice.Value, announce: true, preserveScroll: true);
+                return;
             case "math-syntax":
                 SetSetting("math-syntax", choice.Value, announce: true);
                 return;
