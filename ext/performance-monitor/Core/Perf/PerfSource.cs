@@ -12,10 +12,12 @@ internal sealed class PerfSource
     private readonly PerfRecorder? _local;
     private readonly IPerfDataSource? _remote;
 
-    public PerfSource(PerfRecorder local, IPerfDataSource? remote)
+    private readonly IPerfContextSource? _contextSource;
+    public PerfSource(PerfRecorder local, IPerfDataSource? remote, IPerfContextSource? contextSource = null)
     {
         _local = local;
         _remote = remote;
+        _contextSource = contextSource;
     }
 
     private IPerfDataSource Data => _remote ?? _local!;
@@ -24,7 +26,7 @@ internal sealed class PerfSource
 
     public int ActiveSpanCount => Data.ActiveSpanCount;
 
-    public PerfSessionContext? SessionContext => Data.SessionContext;
+    public PerfSessionContext? SessionContext => _contextSource?.ReadSessionContext() ?? Data.SessionContext;
 
     public List<SpanRecord> SnapshotSpans() => Convert(Data.SnapshotSpans());
 

@@ -111,6 +111,7 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
 
     private string? _modelId;
     private volatile bool _isRunning;
+    public ContextSnapshot InspectContext() => Events.InspectContext(_isRunning);
 
     /// <summary>
     /// 模型声明的上下文窗口（tokens）。由宿主按模型目录注入；返回 null 表示未知。
@@ -386,6 +387,7 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
             {
                 OnMessageAppended = message => { Events.Append(new("message", Message: message)); callbacks?.OnMessageAppended?.Invoke(message); },
                 Frame = () => Events.Frame,
+                ContextCapacity = model => model == _resolvedContextModel ? _resolvedContextTokens : null,
                 Execution = Scheduler,
                 Parameters = Parameters,
                 StreamCallbacks = callbacks?.Stream,

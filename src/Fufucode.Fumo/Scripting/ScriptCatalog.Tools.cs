@@ -8,7 +8,7 @@ public sealed partial class ScriptCatalog
 {
     public IEnumerable<Capability> ManagementTools()
     {
-        yield return Meta("kernel_inspect", "查看代、审批、脚本及挂载错误；代内新工具可用 plugin_call 调用。", "{}", Inspect, ToolEffect.Read);
+        yield return Meta("kernel_inspect", "查看代、前缀、缓存用量、审批、脚本及挂载错误。", "{}", Inspect, ToolEffect.Read);
         yield return Meta("plugin_scaffold", "生成脚本模板和宿主契约类型注解。", """{"language":{"type":"string"}}""", Scaffold, ToolEffect.Read);
         yield return Meta("plugin_test", "在一次性解释器中用样本验证工具。", """{"tool":{"type":"object"},"sample":{"type":"object"}}""", Test);
         yield return Meta("plugin_mount", "验证并挂载工具，默认仅当前会话；持久化需要授权。", """{"tool":{"type":"object"},"scope":{"enum":["session","project","global"]},"sample":{"type":"object"}}""", Mount);
@@ -20,7 +20,10 @@ public sealed partial class ScriptCatalog
         async (call, ct) => { using var args = JsonDocument.Parse(call.ArgumentsJson); return new(call.Id, true, await execute(args.RootElement, ct)); });
     private async Task<string> Inspect(JsonElement args, CancellationToken ct)
     {
-        await _change.WaitAsync(ct); try { return JsonSerializer.Serialize(new { generation = log.CurrentGeneration, approval = permissions().Level.ToString(),
+        await _change.WaitAsync(ct); try { var sample = log.InspectContext(); return JsonSerializer.Serialize(new { generation = log.CurrentGeneration, approval = permissions().Level.ToString(),
+            prefix = sample.Request?.Prefix, cache = new { state = sample.State.ToString(), generation = sample.Generation,
+                sampleSequence = sample.SampleSequence, promptTokens = sample.PromptTokens, cachedTokens = sample.CachedTokens,
+                hitRate = sample.HitRate, reason = sample.CacheUnknownReason },
             grants = authority.Effective.ToString(), tools = Capabilities.Select(c => c.Descriptor.Definition), modules = _services.Status, errors = _errors,
             loadedCSharpVersions = DynamicCSharp.LoadedVersions, restartSuggested = DynamicCSharp.LoadedVersions >= 64 }); }
         finally { _change.Release(); }

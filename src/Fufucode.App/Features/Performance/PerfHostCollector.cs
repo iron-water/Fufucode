@@ -10,6 +10,7 @@ using System.Threading.Tasks;
 using Avalonia.Threading;
 using Fufucode.App.Abstractions;
 using Fufucode.Core.Diagnostics;
+using Fufucode.Core.Backend;
 using Fufucode.Core.Diagnostics.Perf;
 
 namespace Fufucode.App.Features.Performance;
@@ -21,7 +22,7 @@ namespace Fufucode.App.Features.Performance;
 /// 2. 接收端（插件）启用时额外上报宿主指标：UI 批处理耗时、会话事件速率、托管分配、进程 CPU/内存/线程、GC；
 /// 3. 提供 UI 响应探针（Background 优先级排队延迟 &gt; 100 ms 记为卡顿）与未处理异常上报。
 /// </summary>
-public sealed class PerfHostCollector : IDisposable
+public sealed class PerfHostCollector : IDisposable, IPerfContextSource
 {
     /// <summary>宿主指标上报间隔；同时是回合聚合落盘的节拍。</summary>
     private static readonly TimeSpan TickInterval = TimeSpan.FromSeconds(2);
@@ -41,8 +42,8 @@ public sealed class PerfHostCollector : IDisposable
     private string? _backend;
     private bool _isFumo;
     private IPerfSink? _publishedSink;
-    private readonly Dictionary<string, MessageEstimate> _messageEstimates = new(StringComparer.Ordinal);
     private UsageInfo? _latestUsage;
+    private ContextSnapshot _externalRound = ContextSnapshot.Empty;
     private bool _contextDirty;
 
     // 外部后端只有会话事件可观察，耗时边界明确标为 host-events。
@@ -102,7 +103,7 @@ public sealed class PerfHostCollector : IDisposable
                 foreach (var turn in _openTurns.Values.ToArray()) CompleteLocked(turn, "abandoned", null);
                 FinishExternalTurnLocked(SessionOutcome.Interrupted, "会话已切换");
                 _openTurns.Clear();
-                _messageEstimates.Clear();
+                _externalRound = ContextSnapshot.Empty;
                 _toolNames.Clear();
                 _latestUsage = null;
                 _sessionId = sessionId ?? (session is null ? null : Guid.NewGuid().ToString("N"));
@@ -141,13 +142,18 @@ public sealed class PerfHostCollector : IDisposable
 
     private void RememberMessageLocked(ChatMessage message)
     {
-        var estimate = new MessageEstimate();
-        foreach (var (block, index) in message.Blocks.Select((block, index) => (block, index)))
-            estimate.SetBlock(index, block);
-        _messageEstimates[message.Id] = estimate;
-        if (message.Role == MessageRole.Assistant && message.CumulativeUsage is { IsUnknown: false } usage)
-            _latestUsage = usage;
+        if (message.Role != MessageRole.Assistant) return;
+        _latestUsage = message.CumulativeUsage;
+        if (!_isFumo) _externalRound = _latestUsage is { IsUnknown: false } u
+            ? new(null, null, new(u.PromptTokens, u.OutputTokens, CacheReadTokens: u.CacheReadTokens), ContextUsageState.Measured, 0)
+            : ContextSnapshot.Empty with { Reason = "本次响应未回报用量" };
         _contextDirty = true;
+    }
+
+    public PerfSessionContext ReadSessionContext()
+    {
+        lock (_gate) return new(_sessionId, _sessionName, _session?.CurrentModel ?? _currentModel, _backend,
+            _session is NativeCSharpChatSession native ? native.InspectContext() : _externalRound);
     }
 
     private void PublishContextLocked(bool force = false)
@@ -156,16 +162,7 @@ public sealed class PerfHostCollector : IDisposable
         if (sink is not IPerfSessionSink sessionSink) return;
         if (!force && !_contextDirty && ReferenceEquals(sink, _publishedSink)) return;
         _publishedSink = sink;
-        long chat = 0, results = 0;
-        foreach (var message in _messageEstimates.Values)
-        {
-            chat += message.ChatTokens;
-            results += message.ResultTokens;
-        }
-        sessionSink.OnSessionContext(new PerfSessionContext(_sessionId, _sessionName,
-            _session?.CurrentModel ?? _currentModel, _backend, System.Diagnostics.Stopwatch.GetTimestamp(),
-            [new("chat", "会话文本", chat), new("results", "工具结果", results)],
-            _latestUsage?.PromptTokens, _latestUsage?.OutputTokens, _latestUsage?.CacheReadTokens));
+        sessionSink.OnSessionContext(ReadSessionContext());
         _contextDirty = false;
     }
 
@@ -213,7 +210,7 @@ public sealed class PerfHostCollector : IDisposable
             switch (e)
             {
                 case SessionEvent.MessageStarted started:
-                    _messageEstimates.TryAdd(started.MessageId, new MessageEstimate());
+                    if (!_isFumo) _externalRound = ContextSnapshot.Empty with { State = ContextUsageState.AwaitingUsage, Reason = "等待本次请求用量" };
                     _currentModel = started.Model ?? _session?.CurrentModel ?? _currentModel;
                     if (started.Role == MessageRole.User)
                     {
@@ -231,15 +228,6 @@ public sealed class PerfHostCollector : IDisposable
                         StartLiveSpan("model.request", _openModel.SpanId, _currentTurnSpanId, now);
                     }
                     break;
-                case SessionEvent.TextAppended text:
-                    AppendEstimateLocked(text.MessageId, text.ContentIndex, text.Delta);
-                    break;
-                case SessionEvent.ThinkingAppended thinking:
-                    AppendEstimateLocked(thinking.MessageId, thinking.ContentIndex, thinking.Delta);
-                    break;
-                case SessionEvent.ToolCallAppended call:
-                    AppendEstimateLocked(call.MessageId, call.ContentIndex, call.JsonFragment);
-                    break;
                 case SessionEvent.BlockStarted block when block.Kind == MessageBlockKind.ToolCall:
                     // 工具名只在 BlockStarted/ToolCallBlock 上可靠；按调用 id 记住，供 Running/Completed 使用。
                     if (!string.IsNullOrEmpty(block.ToolCallId))
@@ -248,19 +236,13 @@ public sealed class PerfHostCollector : IDisposable
                 case SessionEvent.BlockFinished block:
                     if (block.FinalBlock is ToolCallBlock startedTool && !string.IsNullOrEmpty(startedTool.ToolCallId))
                         _toolNames[startedTool.ToolCallId] = startedTool.ToolName;
-                    if (_messageEstimates.TryGetValue(block.MessageId, out var estimate))
-                    {
-                        estimate.SetBlock(block.ContentIndex, block.FinalBlock);
-                        _contextDirty = true;
-                    }
                     if (!_isFumo && block.FinalBlock is ToolCallBlock tool)
                         ObserveToolLocked(block.MessageId, tool, now);
                     break;
                 case SessionEvent.ToolCallStatusChanged status:
                     if (status.Status == ToolCallStatus.Running && !_isFumo)
                     {
-                        var name = _toolNames.GetValueOrDefault(status.ToolCallId)
-                                   ?? _messageEstimates.GetValueOrDefault(status.MessageId)?.ToolName(status.ContentIndex);
+                        var name = _toolNames.GetValueOrDefault(status.ToolCallId);
                         StartToolLocked(status.MessageId, status.ToolCallId, name, now);
                     }
                     else if (status.Status is ToolCallStatus.Completed or ToolCallStatus.Failed or ToolCallStatus.Cancelled)
@@ -297,6 +279,8 @@ public sealed class PerfHostCollector : IDisposable
                     PublishContextLocked(force: true);
                     break;
                 case SessionEvent.TurnSettled settled:
+                    if (_externalRound.State == ContextUsageState.AwaitingUsage)
+                        _externalRound = ContextSnapshot.Empty with { Reason = "本次请求已结束，未回报用量" };
                     foreach (var turn in _openTurns.Values.ToArray()) CompleteLocked(turn, settled.Outcome.ToString(), settled.Summary);
                     _openTurns.Clear();
                     if (!_isFumo) FinishExternalTurnLocked(settled.Outcome, settled.Summary);
@@ -310,13 +294,6 @@ public sealed class PerfHostCollector : IDisposable
             if (_openTurns.Values.LastOrDefault() is { } current) current.Events++;
         }
         Interlocked.Increment(ref _events);
-    }
-
-    private void AppendEstimateLocked(string messageId, int index, string delta)
-    {
-        if (!_messageEstimates.TryGetValue(messageId, out var estimate)) return;
-        estimate.Append(index, delta);
-        _contextDirty = true;
     }
 
     private void EnsureExternalTurnLocked(long now)
@@ -619,51 +596,6 @@ public sealed class PerfHostCollector : IDisposable
 
     private sealed record OpenTool(long SpanId, string? Name, long StartTicks);
     private sealed record OpenModel(long SpanId, long StartTicks, string MessageId);
-
-    private sealed class MessageEstimate
-    {
-        private readonly Dictionary<int, TextEstimate> _blocks = [];
-        public long ChatTokens => _blocks.Values.Sum(block => block.Tokens);
-        public long ResultTokens => _blocks.Values.Sum(block => block.ResultTokens);
-
-        public void Append(int index, string text)
-        {
-            if (!_blocks.TryGetValue(index, out var block)) _blocks[index] = block = new TextEstimate();
-            block.Append(text);
-        }
-
-        public void SetBlock(int index, MessageBlock value)
-        {
-            var block = new TextEstimate();
-            switch (value)
-            {
-                case TextBlock text: block.Append(text.Text); break;
-                case ThinkingBlock thinking: block.Append(thinking.Text); break;
-                case ToolCallBlock tool:
-                    block.Append(tool.InputJson);
-                    block.ToolName = tool.ToolName;
-                    block.ResultTokens = PerfTracer.TokensOf(tool.Output);
-                    break;
-            }
-            _blocks[index] = block;
-        }
-
-        public string? ToolName(int index) => _blocks.GetValueOrDefault(index)?.ToolName;
-    }
-
-    private sealed class TextEstimate
-    {
-        private long _ascii;
-        private long _other;
-        public long Tokens => (_ascii + 3) / 4 + _other;
-        public long ResultTokens { get; set; }
-        public string? ToolName { get; set; }
-        public void Append(string text)
-        {
-            foreach (var character in text)
-                if (character < 128) _ascii++; else _other++;
-        }
-    }
 
     private sealed class OpenTurn(string userMessageId)
     {

@@ -29,7 +29,6 @@ internal sealed class PerfTreemapControl : Control
     private IReadOnlyList<PerfContextCategory> _categories = [];
     private long _totalTokens;
     // 窗口容量只在模型目录给出真实值时才存在；未知时不再假造 200k。
-    private long? _windowCapacity;
     private string _dataSignature = string.Empty;
 
     // 视图模式：map（树图）或 grid（400格网格）
@@ -91,13 +90,12 @@ internal sealed class PerfTreemapControl : Control
         InvalidateVisual();
     }
 
-    public void SetData(IReadOnlyList<PerfContextCategory> categories, long totalTokens, long? windowCapacity = null)
+    public void SetData(IReadOnlyList<PerfContextCategory> categories, long totalTokens)
     {
         _categories = categories;
         _totalTokens = totalTokens;
-        _windowCapacity = windowCapacity is > 0 ? windowCapacity : null;
         // 周期刷新会重复送入同一份数据：只有构成真正变化时才重放开场动画。
-        var signature = totalTokens + "|" + _windowCapacity + "|" +
+        var signature = totalTokens + "|" +
                         string.Join('|', categories.Select(category =>
                             $"{category.Key}:{category.TotalTokens}:" +
                             string.Join(',', category.Items.Select(item => $"{item.Name}={item.Tokens}"))));
@@ -155,7 +153,7 @@ internal sealed class PerfTreemapControl : Control
             // 空状态：虚线框 + 提示
             var borderPen = new Pen(MutedBrush ?? Brushes.Gray, 1, new DashStyle([4, 4], 0));
             context.DrawRectangle(CardBackgroundBrush, borderPen, fullRect, 6, 6);
-            var emptyText = new FormattedText("暂无上下文数据 · 开始会话后生成上下文窗口构成分布",
+            var emptyText = new FormattedText("无可展示的请求文本构成",
                 CultureInfo.CurrentCulture, FlowDirection.LeftToRight, RegularFace, 11,
                 MutedBrush ?? Brushes.Gray);
             context.DrawText(emptyText, new Point(
@@ -179,20 +177,7 @@ internal sealed class PerfTreemapControl : Control
 
     private void RenderTreemapMap(DrawingContext context, double width, double height)
     {
-        var capacity = _windowCapacity;
-        var scale = capacity is { } known ? Math.Max(known, _totalTokens) : _totalTokens;
-        var across = width >= height;
-        var longSide = across ? width : height;
-
-        // 对齐 yetone/magpie: share^0.35 温和幂律曲线，使 8% 的占用在画面上仍占 ~41% 面积以供清晰阅读
-        double usedLen = longSide;
-        if (capacity is not null && _totalTokens < scale)
-        {
-            var ratio = (double)_totalTokens / scale;
-            usedLen = Math.Min(longSide, Math.Max(longSide * Math.Pow(ratio, 0.35), Math.Min(longSide, 48)));
-        }
-
-        var usedRect = across ? new Rect(0, 0, usedLen, height) : new Rect(0, 0, width, usedLen);
+        var usedRect = new Rect(0, 0, width, height);
 
         // 递归切分已有 Token 的类别
         var catItems = _categories.Where(c => c.TotalTokens > 0)
@@ -205,32 +190,6 @@ internal sealed class PerfTreemapControl : Control
             DrawCategoryTiles(context, cat, catRect);
         });
 
-        // 剩余未用空间只在窗口容量已知时存在；未知容量时整块面积就是全部已用内容。
-        if (capacity is { } cap && _totalTokens < scale)
-        {
-            var freeRect = across
-                ? new Rect(usedLen, 0, width - usedLen, height)
-                : new Rect(0, usedLen, width, height - usedLen);
-            DrawFreeTile(context, freeRect.Deflate(2), cap - _totalTokens);
-        }
-    }
-
-    private void DrawFreeTile(DrawingContext context, Rect rect, long freeTokens)
-    {
-        if (rect.Width <= 4 || rect.Height <= 4) return;
-        var brush = new SolidColorBrush(Color.FromArgb(14, 255, 255, 255));
-        var pen = new Pen(new SolidColorBrush(Color.FromArgb(35, 148, 163, 184)), 1, new DashStyle([4, 4], 0));
-
-        context.DrawRectangle(brush, pen, rect, 4, 4);
-        _hits.Add((rect, null, "free"));
-
-        if (rect.Width >= 50 && rect.Height >= 28)
-        {
-            var title = new FormattedText("剩余空间", CultureInfo.CurrentCulture, FlowDirection.LeftToRight, RegularFace, 11, MutedBrush ?? Brushes.Gray);
-            var sub = new FormattedText(PerfPalette.FormatTokens(freeTokens), CultureInfo.CurrentCulture, FlowDirection.LeftToRight, RegularFace, 10, MutedBrush ?? Brushes.Gray);
-            context.DrawText(title, new Point(rect.X + 8, rect.Y + 6));
-            context.DrawText(sub, new Point(rect.X + 8, rect.Y + 20));
-        }
     }
 
     private void DrawCategoryTiles(DrawingContext context, PerfContextCategory category, Rect rect)
@@ -408,11 +367,7 @@ internal sealed class PerfTreemapControl : Control
 
     private List<(string? Kind, PerfContextItem? Item)> ComputeWaffleCells()
     {
-        var scale = _windowCapacity is { } capacity ? Math.Max(capacity, _totalTokens) : _totalTokens;
-        // 容量未知时无法区分“未用空间”，整张网格只表达已用内容的相对构成。
-        var usedCells = _windowCapacity is null
-            ? GridCells
-            : Math.Min(GridCells, (int)Math.Round((double)_totalTokens / scale * GridCells));
+        const int usedCells = GridCells;
 
         var parts = _categories.Where(c => c.TotalTokens > 0).ToList();
         var sum = parts.Sum(c => c.TotalTokens);

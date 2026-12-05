@@ -30,6 +30,7 @@ internal sealed class PerfCenterView : UserControl, IDisposable
     private readonly DispatcherTimer _timer;
     private PerfSnapshot? _snapshot;
     private long _lastTotal = -1;
+    private Fufucode.Core.Diagnostics.PerfSessionContext? _lastContext;
     private int _refreshing;
     private int _activeViewIndex; // 0 = 概览, 1 = 分析, 2 = 协同通路
     private bool _disposed;
@@ -209,7 +210,8 @@ internal sealed class PerfCenterView : UserControl, IDisposable
             var total = _source.TotalWritten;
             // 回合进行中还没有 span 结束：只要仍有活动 span，就必须继续刷新并显示实时耗时。
             var activeCount = _source.ActiveSpanCount;
-            if (!force && total == _lastTotal && activeCount == 0) return;
+            var context = _source.SessionContext;
+            if (!force && total == _lastTotal && activeCount == 0 && context == _lastContext) return;
             var spans = _source.SnapshotSpans();
             if (activeCount > 0)
             {
@@ -218,7 +220,6 @@ internal sealed class PerfCenterView : UserControl, IDisposable
             }
             var events = _source.RecentEvents(4_000);
             var samples = _source.HostSamples(1_200);
-            var context = _source.SessionContext;
             var snapshot = await Task.Run(() => PerfSnapshot.Build(spans, events, samples, context)).ConfigureAwait(false);
             if (_disposed) return;
             await Dispatcher.UIThread.InvokeAsync(() =>
@@ -226,6 +227,7 @@ internal sealed class PerfCenterView : UserControl, IDisposable
                 if (_disposed) return;
                 _snapshot = snapshot;
                 _lastTotal = total;
+                _lastContext = context;
                 Apply(snapshot);
             });
         }

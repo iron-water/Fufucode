@@ -96,7 +96,8 @@ internal sealed partial class FumoTuiSession
             ContextWindowUnknownReason: contextWindowUnknown,
             ExecutionMode: ExecutionMode,
             QueueEntries: queued,
-            RecoverableQueue: recoverable);
+            RecoverableQueue: recoverable,
+            Round: native?.InspectContext());
     }
 
     public Task<string> RetryLastUserAsync(CancellationToken ct)

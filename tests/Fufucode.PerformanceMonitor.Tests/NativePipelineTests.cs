@@ -44,6 +44,16 @@ internal static class NativePipelineTests
                 session.SendAsync("把 hello 写入 out.txt").GetAwaiter().GetResult();
                 var outcome = settled.Task.Wait(TimeSpan.FromSeconds(30)) ? settled.Task.Result : SessionOutcome.Unknown;
                 TestUtil.Check(outcome == SessionOutcome.Completed, "session turn completed");
+                var round = session.InspectContext();
+                var captures = session.KernelEvents.Read().Where(e => e.Request != null).Select(e => e.Request!).ToArray();
+                TestUtil.Check(captures.Length == 2 && captures[0].Prefix == captures[1].Prefix && captures[0].ResponseId != captures[1].ResponseId,
+                    "tool continuation keeps stable prefix and has a distinct response identity");
+                TestUtil.Check(round.Request?.Parts.Count == 5 && round.Request.Parts.Single(p => p.Key == "results").Tokens > 0 &&
+                    round.State == ContextUsageState.Unavailable && round.PromptTokens == null,
+                    "tool continuation with no reported usage keeps its own composition, not prior usage");
+                var reopened = new KernelEventLog(); reopened.Bind(persistPath);
+                TestUtil.Check(reopened.InspectContext().SampleSequence == round.SampleSequence && reopened.InspectContext().Request?.Prefix == round.Request?.Prefix,
+                    "persisted request and usage replay without performance records");
                 var completedTools = toolStatuses.Where(s => s.Status == ToolCallStatus.Completed).ToArray();
                 TestUtil.Check(completedTools.Length == 2, "both tools report completion");
                 TestUtil.Check(completedTools.All(s => s.DurationMs is not null),

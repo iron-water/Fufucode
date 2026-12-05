@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using Fufucode.Core.Backend;
+using Fufucode.Core.Diagnostics;
 using Fufucode.Core.Diagnostics.Perf;
 using Fufucode.Plugins.PerformanceMonitor;
 using static Fufucode.PerformanceMonitor.Tests.TestUtil;
@@ -58,30 +60,31 @@ internal static class SnapshotTests
         Check(Math.Abs(snapshot.TotalToolMs - 1_200) < 1, "tool duration");
         Check(snapshot.ModelCalls == 1 && snapshot.ToolCalls == 1, "model/tool counts");
         Check(snapshot.TotalTokens == 1_200, "prompt + completion tokens");
-        Check(snapshot.CachedTokens == 700, "cached tokens");
-        Check(Math.Abs(snapshot.CacheHitRate - 0.7) < 0.001, "cache hit rate");
         Check(snapshot.StallCount == 1, "stall count");
         Check(snapshot.Tools.Count == 1 && snapshot.Tools[0].Name == "Bash", "tool display name");
         Check(snapshot.Tools[0].SampleCommand == "npm test", "tool sample command");
-        Check(snapshot.Context.PromptTokens == 1000 && snapshot.Context.CachedTokens == 700, "context uses latest usage");
+        Check(snapshot.Context.State == ContextUsageState.Unavailable, "performance spans cannot supply current request usage");
 
         // 上下文分解（Treemap / 内容列表）
-        var bd = snapshot.ContextBreakdown;
-        Check(bd.TotalTokens == 1000, "context breakdown total tokens matches prompt");
-        Check(bd.CachedTokens == 700, "context breakdown cached tokens");
-        Check(bd.Categories.Count == 1 && bd.Categories[0].Key == "unknown",
-            "usage without category evidence remains unclassified");
-        Check(bd.AllItems.Sum(i => i.Tokens) == 1000, "unclassified amount preserves reported usage");
-
         var empty = PerfSnapshot.Build([], [], []);
-        Check(empty.ContextBreakdown.TotalTokens == 0 && empty.ContextBreakdown.AllItems.Count == 0,
+        Check(empty.Context.PromptTokens == null && empty.ContextBreakdown.AllItems.Count == 0,
             "empty monitor invents no categories or token amounts");
-        Check(empty.ContextBreakdown.ModelName == "模型未知", "unknown model has neutral label");
+        var log = new KernelEventLog();
+        RequestContext request = new("response", "prefix", 4000, [new("system", "系统提示词", 1800)]);
+        log.Append(new("model-request") { Request = request });
+        var pending = log.InspectContext(live: true);
+        Check(pending.State == ContextUsageState.AwaitingUsage && pending.PromptTokens == null && pending.HitRate == null, "pending has no numbers");
+        Check(log.InspectContext().State == ContextUsageState.Unavailable, "reopened interrupted request is not running");
+        log.Append(new("message", Message: new PureAgentMessage(PureAgentRole.Assistant, "ok", Usage: new(1000, 200, CacheReadTokens: 700)) { EntryId = "response" }));
+        var round = log.InspectContext();
+        Check(round.HitRate == 0.7 && round.WindowShare == 0.25 && round.UncachedTokens == 300 && round.SampleSequence == 2, "measured from matching response");
+        Check(ContextSnapshot.CacheHitRate(10, 0) == 0 && ContextSnapshot.CacheHitRate(10, null) == null && ContextSnapshot.CacheHitRate(10, 11) == null && ContextSnapshot.CacheHitRate(0, 0) == null, "missing, zero, contradictory and undefined rates stay distinct");
+        PerfSessionContext session = new("id", "name", "model", "fumo", round);
         var build = Span("context.snapshot", 50, 10, parent: turn.SpanId,
             tags: [("estimatedPromptTokens", "1800"), ("systemTokens", "500"), ("chatTokens", "1000"), ("toolTokens", "300")]);
-        var estimated = PerfSnapshot.Build([turn, build, model, stream], [], []);
+        var estimated = PerfSnapshot.Build([turn, build, model, stream], [], [], session);
         Check(estimated.TotalTokens == 1200, "context estimate does not inflate reported token usage");
-        Check(estimated.ContextBreakdown.TotalTokens == 1000 && estimated.ContextBreakdown.EstimatedTokens == 1800,
+        Check(estimated.Context.PromptTokens == 1000 && estimated.ContextBreakdown.EstimatedTokens == 1800,
             "measured prompt and category estimates stay distinct");
         Check(estimated.ContextBreakdown.AllItems.Sum(item => item.Tokens) == 1800,
             "classification is not rescaled to fabricate precise values");
@@ -92,10 +95,12 @@ internal static class SnapshotTests
         var repeated = PerfSnapshot.Build([turn, duplicate, duplicateChild, build], [], []);
         Check(repeated.TotalTokens == 1200, "ancestor usage cannot double count its child");
         var active = Span("turn", 0, 5000, status: "Running");
-        var running = PerfSnapshot.Build([active, Span("context.snapshot", 10, 1, parent: active.SpanId,
-            tags: [("systemTokens", "8"), ("chatTokens", "12")])], [], []);
-        Check(running.LatestTurn?.Outcome == "running" && running.ContextBreakdown.TotalTokens == 20,
-            "running turn uses actual request text estimate before first response");
+        log.Append(new("model-request") { Request = request with { ResponseId = "next" } });
+        var running = PerfSnapshot.Build([active, stream], [], [], session with { Round = log.InspectContext(true) });
+        Check(running.Context.PromptTokens == null && running.ContextBreakdown.EstimatedTokens == 1800, "prior usage hidden while estimates remain visible");
+        log.Append(new("request-failed", Detail: "已取消"));
+        Check(log.InspectContext(true).State == ContextUsageState.Unavailable && log.InspectContext().Reason == "已取消", "failure ends pending state");
+        Check(PerfSnapshot.Build([], [], [], session).Context.HitRate == 0.7, "disabled tracing does not erase context");
 
         var turnInfo = snapshot.Turns[0];
         Check(turnInfo.EventSpans.Count == 1 && turnInfo.EventSpans[0].Name == "ui.stall", "stall becomes a tree node");

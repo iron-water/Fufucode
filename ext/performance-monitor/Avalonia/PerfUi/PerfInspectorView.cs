@@ -320,7 +320,7 @@ internal sealed class PerfInspectorView : UserControl
 
         var prompt = span.LongTag("promptTokens") ?? 0;
         var completion = span.LongTag("completionTokens") ?? 0;
-        var cached = span.LongTag("cachedTokens") ?? 0;
+        var hitRate = Fufucode.Core.Backend.ContextSnapshot.CacheHitRate(span.LongTag("promptTokens"), span.LongTag("cachedTokens"));
         var total = prompt + completion;
 
         // 生成速率
@@ -334,7 +334,7 @@ internal sealed class PerfInspectorView : UserControl
         grid.Children.Add(MetricCard("缓存命中 Token", span.LongTag("cachedTokens") is { } hit ? PerfPalette.FormatTokens(hit) : "—", 2, 0));
 
         grid.Children.Add(MetricCard("首字延迟 TTFT", ttft > 0 ? $"{ttft} ms" : "—", 0, 1));
-        grid.Children.Add(MetricCard("缓存命中率", prompt > 0 ? PerfPalette.FormatPercent(cached / (double)prompt) : "—", 1, 1));
+        grid.Children.Add(MetricCard("缓存命中率", hitRate is { } rate ? PerfPalette.FormatPercent(rate) : "—", 1, 1));
         grid.Children.Add(MetricCard("流式最大帧间隔", span.Tag("maxGapMs") is { } gap ? $"{gap} ms" : "—", 2, 1));
 
         panel.Children.Add(grid);

@@ -22,9 +22,4 @@ public sealed record PerfSessionContext(
     string? SessionName,
     string? Model,
     string? Backend,
-    long TimestampTicks,
-    IReadOnlyList<PerfContextPart> Parts,
-    long? PromptTokens = null,
-    long? CompletionTokens = null,
-    long? CachedTokens = null,
-    bool IsPartial = true);
+    Backend.ContextSnapshot Round);

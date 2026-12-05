@@ -137,7 +137,8 @@ internal sealed record FuiSessionInfo(
     string? ContextWindowUnknownReason = null,
     string? ExecutionMode = null,
     IReadOnlyList<FuiQueueEntry>? QueueEntries = null,
-    IReadOnlyList<string>? RecoverableQueue = null);
+    IReadOnlyList<string>? RecoverableQueue = null,
+    Fufucode.Core.Backend.ContextSnapshot? Round = null);
 
 // Optional facts are implemented only where the session can prove them. Commands must fail
 // explicitly rather than infer a retry target or synthesize usage in the controller.

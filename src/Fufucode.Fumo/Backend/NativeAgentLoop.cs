@@ -117,7 +117,7 @@ public sealed class NativeAgentLoop
             declaredToolNames = new(roundNames, StringComparer.Ordinal);
             var request = new PureModelRequest(conversationHistory.ToArray(), roundNames, frame?.Model ?? modelId, roundDefinitions,
                 frame is null ? options.ReasoningEffort : frame.Reasoning);
-            PerfContextEstimate.Record(request);
+            RequestContext? context = null;
             PureModelResponse response;
             try
             {
@@ -130,6 +130,8 @@ public sealed class NativeAgentLoop
                     try
                     {
                         using var slot = await ProcessCapacity.EnterAsync(new("model:" + (request.ModelId ?? "default"), 8), cancellationToken).ConfigureAwait(false);
+                        context = RequestContextCapture.Capture(request, options.ContextCapacity?.Invoke(request.ModelId));
+                        options.RecordEvent?.Invoke(new("model-request") { Request = context });
                         response = await RequestModelAsync(request, options.StreamCallbacks, cancellationToken).ConfigureAwait(false);
                     }
                     catch (OperationCanceledException) { modelSpan.Cancel(); throw; }
@@ -143,6 +145,7 @@ public sealed class NativeAgentLoop
             }
             catch (OperationCanceledException)
             {
+                if (context != null) options.RecordEvent?.Invoke(new("request-failed", Detail: "本次请求已取消"));
                 iterationSpan.Cancel();
                 throw;
             }
@@ -151,6 +154,7 @@ public sealed class NativeAgentLoop
             {
                 // 上下文超限是可恢复错误：压缩一次后重试本轮，而不是把长任务判死。
                 iterationSpan.Tag("contextOverflow", true);
+                options.RecordEvent?.Invoke(new("request-failed", Detail: "本次请求超出上下文窗口"));
                 if (await options.RecoverFromContextOverflow(cancellationToken).ConfigureAwait(false))
                     continue;
                 return new PureAgentTurnResult(
@@ -161,6 +165,7 @@ public sealed class NativeAgentLoop
             }
             catch (Exception ex)
             {
+                if (context != null) options.RecordEvent?.Invoke(new("request-failed", Detail: "本次请求失败"));
                 return new PureAgentTurnResult(
                     PureAgentTurnStatus.Failed,
                     new PureModelResponse(null, Array.Empty<PureToolCall>()),
@@ -175,7 +180,7 @@ public sealed class NativeAgentLoop
             {
                 var finalText = response.Text ?? "";
                 var finalMsg = new PureAgentMessage(PureAgentRole.Assistant, finalText,
-                    Usage: response.Usage) { ReasoningContent = response.ReasoningContent, ProviderState = response.ProviderState };
+                    Usage: response.Usage) { EntryId = context.ResponseId, ReasoningContent = response.ReasoningContent, ProviderState = response.ProviderState };
                 conversationHistory.Add(finalMsg);
                 options.OnMessageAppended?.Invoke(finalMsg);
                 if(options.EndRound is not null) await options.EndRound(cancellationToken);
@@ -196,12 +201,15 @@ public sealed class NativeAgentLoop
             // 2. 模型请求调用工具：先将带有 ToolCalls 的 Assistant 消息入库
             if (response.ToolCalls.Any(c => string.IsNullOrWhiteSpace(c.Id)) ||
                 response.ToolCalls.Select(c => c.Id).Distinct(StringComparer.Ordinal).Count() != response.ToolCalls.Count)
+            {
+                options.RecordEvent?.Invoke(new("request-failed", Detail: "模型返回无效的工具调用") { Usage = response.Usage });
                 return new(PureAgentTurnStatus.Failed, response, allToolResults, "模型返回了空或重复的工具调用 ID。");
+            }
             var assistantToolMsg = new PureAgentMessage(
                 PureAgentRole.Assistant,
                 response.Text ?? "",
                 ToolCalls: response.ToolCalls,
-                Usage: response.Usage) { ReasoningContent = response.ReasoningContent, ProviderState = response.ProviderState };
+                Usage: response.Usage) { EntryId = context.ResponseId, ReasoningContent = response.ReasoningContent, ProviderState = response.ProviderState };
             conversationHistory.Add(assistantToolMsg);
             options.OnMessageAppended?.Invoke(assistantToolMsg);
 

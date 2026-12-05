@@ -13,6 +13,7 @@ public sealed record KernelEvent(string Kind, PureAgentMessage? Message = null, 
     public string RulesVersion { get; init; } = "1";
     public string ToolsVersion { get; init; } = "1";
     public PureUsage? Usage { get; init; }
+    public RequestContext? Request { get; init; }
     public decimal? Cost { get; init; }
     public GenerationFrame? Frame { get; init; }
     public SessionSelection? Selection { get; init; }

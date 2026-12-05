@@ -10,7 +10,7 @@ namespace Fufucode.Plugins.PerformanceMonitor;
 /// </summary>
 public sealed class PerformanceMonitorAvaloniaAdapter : IPluginViewAdapter
 {
-    public System.Collections.Generic.IReadOnlyList<System.Type> Optional => [typeof(IPerfHostServices)];
+    public System.Collections.Generic.IReadOnlyList<System.Type> Optional => [typeof(IPerfHostServices), typeof(IPerfContextSource)];
     public string PluginId => PerformanceMonitorPluginPackage.PluginId;
     public string HostAdapter => "avalonia";
 
@@ -23,6 +23,7 @@ public sealed class PerformanceMonitorAvaloniaAdapter : IPluginViewAdapter
             return Task.CompletedTask;
 
         var bridge = ResolveBridge(scope.Context);
+        var contextSource = scope.Context.GetService<IPerfContextSource>();
         if (bridge is null)
             return Task.CompletedTask;
 
@@ -35,7 +36,7 @@ public sealed class PerformanceMonitorAvaloniaAdapter : IPluginViewAdapter
                 Title: "性能",
                 IconKey: "Speedometer",
                 ModuleId: PerformanceMonitorPluginPackage.PluginId,
-                CreateView: () => (fallback ??= new PerfDockPage(state.Recorder, state.DataRoot, remote)).Content,
+                CreateView: () => (fallback ??= new PerfDockPage(state.Recorder, state.DataRoot, remote, contextSource)).Content,
                 DetachView: _ =>
                 {
                     fallback?.Dispose();
@@ -52,7 +53,7 @@ public sealed class PerformanceMonitorAvaloniaAdapter : IPluginViewAdapter
         PerfDockPage? page = null;
         Control CreateContent()
         {
-            page ??= new PerfDockPage(state.Recorder, state.DataRoot);
+            page ??= new PerfDockPage(state.Recorder, state.DataRoot, contextSource: contextSource);
             return page.Content;
         }
 

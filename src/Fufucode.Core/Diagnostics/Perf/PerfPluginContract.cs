@@ -74,6 +74,11 @@ public interface IPerfHostServices
     IPerfHostBridge Bridge { get; }
 }
 
+public interface IPerfContextSource
+{
+    PerfSessionContext ReadSessionContext();
+}
+
 /// <summary>进程内唯一实例（同一程序集身份，插件与宿主共享）。</summary>
 public static class PluginHostServices
 {

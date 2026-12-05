@@ -27,6 +27,7 @@ internal sealed class PerfOverviewView : UserControl
     private readonly TextBlock _usedTokensSub = new() { FontSize = 11 };
     private readonly TextBlock _cacheHitText = new() { FontSize = 28, FontWeight = FontWeight.SemiBold };
     private readonly TextBlock _cacheHitSub = new() { FontSize = 11 };
+    private readonly TextBlock _compositionTitle = Text("构成（请求文本估算）", 14, "AppTextPrimary", FontWeight.SemiBold);
 
     // 矩形树图与图例
     private readonly PerfTreemapControl _treemap = new();
@@ -119,7 +120,7 @@ internal sealed class PerfOverviewView : UserControl
         };
 
         var treemapHeader = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
-        treemapHeader.Children.Add(Text("构成分布", 14, "AppTextPrimary", FontWeight.SemiBold));
+        treemapHeader.Children.Add(_compositionTitle);
         Grid.SetColumn(lookToggle, 1);
         treemapHeader.Children.Add(lookToggle);
 
@@ -223,40 +224,17 @@ internal sealed class PerfOverviewView : UserControl
         _snapshot = snapshot;
         var breakdown = snapshot.ContextBreakdown;
 
-        if (breakdown.TotalTokens > 0)
-        {
-            _usedTokensText.Text = $"{PerfPalette.FormatTokens(breakdown.TotalTokens)} token";
-            var capacity = breakdown.CapacityTokens;
-            _usedTokensSub.Text = capacity is { } cap && cap > 0
-                ? $"窗口 {PerfPalette.FormatTokens(cap)} · 占用 {PerfPalette.FormatPercent((double)breakdown.TotalTokens / cap)}" +
-                  (breakdown.IsEstimated ? " · 估算" : string.Empty)
-                : breakdown.IsEstimated
-                    ? breakdown.IsPartial
-                        ? "按可见会话文本估算 · 不含系统与工具定义"
-                        : "按本次请求文本估算 · 窗口大小未知"
-                    : breakdown.CategoriesAreEstimated
-                        ? "窗口大小未知 · 构成按请求文本估算"
-                        : "模型的窗口大小未知";
-
-            _cacheHitText.Text = breakdown.CachedTokens > 0
-                ? PerfPalette.FormatPercent(breakdown.CacheHitRate)
-                : "—";
-            _cacheHitSub.Text = breakdown.AwaitingUsage
-                ? "本次请求尚在生成"
-                : breakdown.CachedTokens > 0
-                    ? $"{PerfPalette.FormatTokens(breakdown.CachedTokens)} 缓存输入 · {PerfPalette.FormatTokens(breakdown.UncachedTokens)} 未命中"
-                    : "供应商未回报缓存用量";
-        }
-        else
-        {
-            _usedTokensText.Text = "0 token";
-            _usedTokensSub.Text = "运行一个回合后自动采集";
-            _cacheHitText.Text = "—";
-            _cacheHitSub.Text = "供应商未回报缓存用量";
-        }
-
-        // 渲染树图（传窗口容量以准确绘制网格与剩余空间）
-        _treemap.SetData(breakdown.Categories, breakdown.TotalTokens, breakdown.CapacityTokens);
+        var round = snapshot.Context;
+        _usedTokensText.Text = round.PromptTokens is { } prompt ? $"{PerfPalette.FormatTokens(prompt)} token" : "—";
+        _usedTokensSub.Text = round.Reason ?? (round.WindowShare is { } share
+            ? $"窗口 {PerfPalette.FormatTokens(round.Request!.CapacityTokens!.Value)} · 占用 {PerfPalette.FormatPercent(share)}"
+            : round.PromptTokens.HasValue ? "窗口大小未知" : "未回报输入用量");
+        if (round.RemainingTokens is { } remaining) _usedTokensSub.Text += $" · 剩余 {PerfPalette.FormatTokens(remaining)}";
+        if (round.Usage?.OutputTokens is { } output) _usedTokensSub.Text += $" · 输出 {PerfPalette.FormatTokens(output)}";
+        _cacheHitText.Text = round.HitRate is { } rate ? PerfPalette.FormatPercent(rate) : "—";
+        _cacheHitSub.Text = round.CacheUnknownReason ?? $"{PerfPalette.FormatTokens(round.CachedTokens!.Value)} 命中 · {PerfPalette.FormatTokens(round.UncachedTokens!.Value)} 未命中";
+        _compositionTitle.Text = round.Request is null ? "构成（无请求文本样本）" : $"构成（文本估算） · {PerfPalette.FormatTokens(breakdown.EstimatedTokens)}";
+        _treemap.SetData(breakdown.Categories, breakdown.EstimatedTokens);
 
         // 渲染图例
         RenderLegend(breakdown);
@@ -307,22 +285,14 @@ internal sealed class PerfOverviewView : UserControl
 
     private void RenderPills()
     {
-        var categories = _snapshot?.ContextBreakdown.Categories;
+        var parts = _snapshot?.Context.Request?.Parts ?? [];
+        if (!parts.Any(part => part.Key == _activeCategoryFilter)) _activeCategoryFilter = "all";
         var signature = _activeCategoryFilter + "|" +
-                        string.Join('|', categories?.Select(cat => cat.Key) ?? []);
+                        string.Join('|', parts.Select(part => part.Key));
         if (signature == _pillsSignature) return;
         _pillsSignature = signature;
         _contentPills.Children.Clear();
-        // key 必须与 PerfSnapshot.BuildBreakdown 生成的类别 key 完全一致。
-        var filterOptions = new (string Key, string Label)[]
-        {
-            ("all", "全部"),
-            ("system", "系统提示词"),
-            ("tools", "工具定义"),
-            ("chat", "会话文本"),
-            ("results", "工具结果"),
-            ("unknown", "未分类"),
-        };
+        var filterOptions = parts.Select(part => (part.Key, part.Name)).Prepend(("all", "全部"));
 
         foreach (var (key, label) in filterOptions)
         {
@@ -513,6 +483,7 @@ internal sealed class PerfOverviewView : UserControl
             ? $"Fufucode > {sessionName}"
             : $"Fufucode > {sessionName} > #{traceId:x}";
         _roundsCountText.Text = $"{snapshot.TurnCount} 轮";
+        if (snapshot.Context.Request is { } request) _breadcrumbText.Text += $" · 第 {snapshot.Context.Generation} 代 · 前缀 {request.Prefix}";
         _requestsCountText.Text = $"{snapshot.ModelCalls} 个请求";
 
         // 更新历史折线图

@@ -55,6 +55,7 @@ internal sealed class PerfHostWiring : IDisposable
         _manager = manager;
         Bridge.MarkWired();
         manager.Services.Provide<IPerfHostServices>(Bridge);
+        manager.Services.Provide<IPerfContextSource>(Collector);
         // 管理器在构造时读过状态快照（插件可能在之后才登记安装）：重读磁盘并补一次激活扫描。
         manager.StateStore.Reload();
         manager.InitializeInstalledPlugins(_pluginProjectPath);

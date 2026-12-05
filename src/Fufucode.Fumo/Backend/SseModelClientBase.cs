@@ -380,14 +380,12 @@ public abstract class SseModelClientBase : IPureModelClient, IStreamingModelClie
         OpenAiCompatibleModelClient.ParseToolSchema(definition.Name, definition.ParametersJsonSchema);
 
     /// <summary>本轮声明的工具：按名称去重排序（稳定顺序有利于提示缓存），未提供定义时用内置定义。</summary>
-    protected static IReadOnlyList<PureToolDefinition> ResolveTools(PureModelRequest request)
+    protected internal static IReadOnlyList<PureToolDefinition> ResolveTools(PureModelRequest request)
     {
         var provided = new Dictionary<string, PureToolDefinition>(StringComparer.Ordinal);
         foreach (var definition in request.ToolDefinitions ?? Array.Empty<PureToolDefinition>())
             provided.TryAdd(definition.Name, definition);
-        var builtins = new Dictionary<string, PureToolDefinition>(StringComparer.Ordinal);
-        foreach (var definition in ProductionToolDispatcher.GetBuiltinToolDefinitions())
-            builtins.TryAdd(definition.Name, definition);
+        var builtins = OpenAiCompatibleModelClient.BuiltinDefinitionMap;
         var result = new List<PureToolDefinition>();
         foreach (var name in new SortedSet<string>(request.ToolNames, StringComparer.Ordinal))
         {

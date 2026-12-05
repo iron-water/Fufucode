@@ -103,7 +103,9 @@ internal static class CatalogWorkbenchTests
     {
         var info = new FuiSessionInfo("/work", "session-1", "model-1", "medium", 4, 1, 0, 0, 0,
             new FuiUsageInfo(10, 5, 15, null, null), false, Thinking: 1,
-            ContextWindow: 32_000, ContextWindowSource: "Core", ExecutionMode: "plan");
+            ContextWindow: 32_000, ContextWindowSource: "Core", ExecutionMode: "plan",
+            Round: new(3, new("response", "deadbeef", 32_000, [new("tools", "工具定义", 9)]),
+                new(100, 3, CacheReadTokens: 0), ContextUsageState.Measured, 10));
         var choices = FuiContextWorkbench.Build(info, [], FuiPlanSnapshot.Empty,
         [
             new("user", "inspect"), new("tool", "grep_search [完成] {}")
@@ -114,18 +116,21 @@ internal static class CatalogWorkbenchTests
             Footer: FuiContextWorkbench.Footer,
             Kind: FuiOverlayKind.Context));
         var model = Model([new("info", "transcript")]) with { Overlay = picker.View };
+        Check(choices.Any(c => c.Value == "context:round-cache" && c.Label.Contains("0 命中 / 100 未命中")) &&
+            choices.Any(c => c.Value == "context:part-tools" && c.Label.Contains("文本估算")) &&
+            choices.Any(c => c.Value == "context-group:usage" && c.Label == "会话累计用量"), "round and cumulative facts remain separate");
         var layout = new TerminalLayout();
         var wide = layout.Arrange(model, 100, 35);
         Check(wide.Rows.Any(row => row.Text.Contains("┬", StringComparison.Ordinal) &&
                 row.Text.Contains("上下文 · 详情", StringComparison.Ordinal)),
             "wide context viewer did not expose a detail column");
-        Check(wide.Rows.Any(row => row.Ink == Ink.Selection && row.Text.Contains("模型 · model-1", StringComparison.Ordinal)),
+        Check(wide.Rows.Any(row => row.Ink == Ink.Selection && row.Text.Contains("占窗口", StringComparison.Ordinal)),
             "wide context viewer lost the selected fact");
 
         var narrow = layout.Arrange(model, 60, 22);
         Check(!narrow.Rows.Any(row => row.Text.Contains("上下文 · 详情", StringComparison.Ordinal)),
             "narrow context viewer did not collapse to one column");
-        Check(narrow.Rows.Any(row => row.Text.Contains("模型 · model-1", StringComparison.Ordinal)),
+        Check(narrow.Rows.Any(row => row.Text.Contains("占窗口", StringComparison.Ordinal)),
             "narrow context viewer lost the selected fact");
         Check(narrow.Rows.All(row => TerminalText.Width(row.Text) < 60 && !row.Text.Any(char.IsControl)),
             "context viewport overflowed or leaked terminal controls");

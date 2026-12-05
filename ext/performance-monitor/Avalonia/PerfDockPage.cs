@@ -10,11 +10,12 @@ public sealed class PerfDockPage : IDisposable
 {
     private readonly PerfCenterView _view;
 
-    public PerfDockPage(PerfRecorder recorder, string dataRoot, Fufucode.Core.Diagnostics.IPerfDataSource? remote = null)
+    public PerfDockPage(PerfRecorder recorder, string dataRoot, Fufucode.Core.Diagnostics.IPerfDataSource? remote = null,
+        Fufucode.Core.Diagnostics.Perf.IPerfContextSource? contextSource = null)
     {
         DataRoot = dataRoot;
         // 非接收端实例通过 remote 读取真正采集数据；两者都没有时才退回本地空记录器。
-        _view = new PerfCenterView(new PerfSource(recorder, remote));
+        _view = new PerfCenterView(new PerfSource(recorder, remote, contextSource));
     }
 
     public Control Content => _view;

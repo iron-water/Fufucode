@@ -636,8 +636,8 @@ public sealed class AnthropicMessagesModelClient : SseModelClientBase
             _choice.SetFinishReason(finish);
             if (_input is not null || _output is not null)
             {
-                var input = (_input ?? 0) + (_cacheRead ?? 0) + (_cacheWrite ?? 0);
-                Completion.Usage = new PureUsage(input, _output, input + (_output ?? 0), _cacheRead, _cacheWrite);
+                var input = _input + (_cacheRead ?? 0) + (_cacheWrite ?? 0);
+                Completion.Usage = new PureUsage(input, _output, input + _output, _cacheRead, _cacheWrite);
             }
         }
 

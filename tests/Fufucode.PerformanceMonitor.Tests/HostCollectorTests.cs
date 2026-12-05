@@ -30,8 +30,8 @@ internal static class HostCollectorTests
             {
                 collector.SetSinkActive(true);
                 Check(recorder.SessionContext?.SessionId == "session-one", "late enable publishes stable session identity");
-                Check(recorder.SessionContext?.PromptTokens == 600, "late enable recovers usage from actual transcript");
-                Check(recorder.SessionContext!.Parts.Sum(part => part.Tokens) > 0, "transcript text estimate available");
+                Check(recorder.SessionContext?.Round.PromptTokens == 600, "late enable recovers usage from actual transcript");
+                Check(recorder.SessionContext!.Round.Request == null, "visible transcript does not masquerade as sent request text");
                 Check(recorder.Ring.Count == 0, "history does not invent model/tool timings");
 
                 // 未命名会话的调用方会把会话 id 当标题传入：页面必须换成可读标签而不是 GUID。
@@ -66,7 +66,7 @@ internal static class HostCollectorTests
 
                 collector.AttachSession(new TestSession(), "相同标题", sessionId: "session-two");
                 var second = PerfSnapshot.Build(spans, [], [], recorder.SessionContext);
-                Check(second.TurnCount == 0 && second.ContextBreakdown.TotalTokens == 0,
+                Check(second.TurnCount == 0 && second.Context.PromptTokens == null,
                     "same session title cannot leak previous session data");
             }
             finally { PerfTracer.Detach(recorder); }

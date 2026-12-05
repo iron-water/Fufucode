@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using Avalonia.Media;
+using Fufucode.Core.Backend;
 using Fufucode.Core.Diagnostics;
 using Fufucode.Core.Diagnostics.Perf;
 
@@ -14,7 +15,7 @@ internal sealed class PerfSnapshot
     public IReadOnlyList<PerfTurnInfo> Turns { get; init; } = [];
     public PerfTurnInfo? Startup { get; init; }
     public IReadOnlyList<PerfToolUsage> Tools { get; init; } = [];
-    public PerfContextInfo Context { get; init; } = new();
+    public ContextSnapshot Context { get; init; } = ContextSnapshot.Empty;
     public PerfContextBreakdown ContextBreakdown { get; init; } = new();
     public string SessionLabel { get; init; } = "当前会话";
 
@@ -28,8 +29,6 @@ internal sealed class PerfSnapshot
     public int TurnCount { get; init; }
     public TimeSpan WallDuration { get; init; }
     public long TotalTokens { get; init; }
-    public long CachedTokens { get; init; }
-    public double CacheHitRate { get; init; }
     public double AverageTurnMs { get; init; }
 
     public PerfTurnInfo? LatestTurn => Turns.Count > 0 ? Turns[^1] : null;
@@ -199,23 +198,7 @@ internal sealed class PerfSnapshot
         }
 
         var allSpans = spans;
-        var latestUsage = usageSpans
-            .Where(span => span.LongTag("promptTokens") is >= 0)
-            .OrderBy(span => span.EndTicks)
-            .LastOrDefault();
-        var context = latestUsage is null
-            ? new PerfContextInfo
-            {
-                PromptTokens = session?.PromptTokens ?? 0,
-                CompletionTokens = session?.CompletionTokens ?? 0,
-                CachedTokens = session?.CachedTokens ?? 0,
-            }
-            : new PerfContextInfo
-            {
-                PromptTokens = latestUsage.LongTag("promptTokens") ?? 0,
-                CachedTokens = latestUsage.LongTag("cachedTokens") ?? 0,
-                CompletionTokens = latestUsage.LongTag("completionTokens") ?? 0,
-            };
+        var context = session?.Round ?? ContextSnapshot.Empty;
 
         var tools = spans.Where(span => span.Name == "tool")
             .GroupBy(span => span.Tag("tool") ?? "unknown")
@@ -242,12 +225,10 @@ internal sealed class PerfSnapshot
 
         var promptTotal = 0L;
         var completionTotal = 0L;
-        var cachedTotal = 0L;
         foreach (var span in usageSpans)
         {
             promptTotal += span.LongTag("promptTokens") ?? 0;
             completionTotal += span.LongTag("completionTokens") ?? 0;
-            cachedTotal += span.LongTag("cachedTokens") ?? 0;
         }
 
         var start = turns.Count > 0 ? turns.Min(turn => turn.StartUtc) : DateTimeOffset.MinValue;
@@ -255,7 +236,7 @@ internal sealed class PerfSnapshot
         var end = spans.Count > 0 ? spans.Max(span => span.EndUtc) : start;
         if (start == DateTimeOffset.MinValue) start = end;
 
-        var breakdown = BuildBreakdown(spans, turns, context, session, latestUsage);
+        var breakdown = BuildBreakdown(context);
 
         return new PerfSnapshot
         {
@@ -278,8 +259,6 @@ internal sealed class PerfSnapshot
             TurnCount = turns.Count,
             WallDuration = end > start ? end - start : TimeSpan.Zero,
             TotalTokens = promptTotal + completionTotal,
-            CachedTokens = cachedTotal,
-            CacheHitRate = promptTotal > 0 ? Math.Clamp(cachedTotal / (double)promptTotal, 0, 1) : 0,
             AverageTurnMs = turns.Count > 0 ? turns.Average(turn => turn.DurationMs) : 0,
         };
     }
@@ -304,32 +283,10 @@ internal sealed class PerfSnapshot
         return candidates.Where(span => !covered.Contains(span.SpanId)).ToArray();
     }
 
-    private static PerfContextBreakdown BuildBreakdown(
-        IReadOnlyList<SpanRecord> spans,
-        IReadOnlyList<PerfTurnInfo> turns,
-        PerfContextInfo context,
-        PerfSessionContext? session,
-        SpanRecord? latestUsage)
+    private static PerfContextBreakdown BuildBreakdown(ContextSnapshot context)
     {
-        var modelName = session?.Model
-            ?? turns.LastOrDefault()?.Root?.Tag("model")
-            ?? spans.LastOrDefault(span => !string.IsNullOrWhiteSpace(span.Tag("model")))?.Tag("model")
-            ?? "模型未知";
-        var estimate = spans.Where(span => span.Name == "context.snapshot").MaxBy(span => span.StartTicks);
-        var parts = estimate is null ? session?.Parts ?? [] : new PerfContextPart[]
-        {
-            new("system", "系统提示词", estimate.LongTag("systemTokens") ?? 0),
-            new("tools", "工具定义", estimate.LongTag("toolTokens") ?? 0),
-            new("chat", "会话文本", estimate.LongTag("chatTokens") ?? 0),
-            new("results", "工具结果", estimate.LongTag("resultTokens") ?? 0),
-        };
-        var capacity = spans.Where(span => span.Name == "context.window")
-            .MaxBy(span => span.StartTicks)?.LongTag("tokens");
+        var parts = context.Request?.Parts ?? [];
         var estimatedTotal = parts.Sum(part => part.Tokens);
-        var awaitingUsage = estimate is not null && (latestUsage is null || estimate.StartTicks > latestUsage.StartTicks);
-        var measured = !awaitingUsage && context.PromptTokens > 0 ? context.PromptTokens : 0;
-        var total = measured > 0 ? measured : estimatedTotal;
-        // 分类只有文本估算依据。缺少类别数据的精确 usage 保持“未分类”，不按比例捏造。
         var items = new List<PerfContextItem>();
         if (estimatedTotal > 0)
         {
@@ -350,14 +307,6 @@ internal sealed class PerfSnapshot
                 });
             }
         }
-        else if (total > 0)
-        {
-            items.Add(new PerfContextItem
-            {
-                Name = "未分类上下文", CategoryKey = "unknown", CategoryName = "未分类",
-                Tokens = total, Percent = 1, Tag = "模型用量", Color = PerfPalette.CtxSkills,
-            });
-        }
         items.Sort((a, b) => b.Tokens.CompareTo(a.Tokens));
         var categories = items.GroupBy(item => item.CategoryKey).Select(group => new PerfContextCategory
         {
@@ -365,21 +314,9 @@ internal sealed class PerfSnapshot
             Items = group.ToArray(), TotalTokens = group.Sum(item => item.Tokens),
             Percent = group.Sum(item => item.Percent),
         }).ToArray();
-        var cached = awaitingUsage ? 0 : Math.Min(context.CachedTokens, total);
         return new PerfContextBreakdown
         {
-            TotalTokens = total,
-            CapacityTokens = capacity,
             EstimatedTokens = estimatedTotal,
-            CategoriesAreEstimated = estimatedTotal > 0,
-            IsEstimated = measured == 0,
-            // 已有新请求的文本估算、但该请求的 usage 还没回来：缓存/实测数字暂时不可用。
-            AwaitingUsage = awaitingUsage,
-            IsPartial = estimate is null && session?.IsPartial == true,
-            CachedTokens = cached,
-            UncachedTokens = Math.Max(0, total - cached),
-            CacheHitRate = total > 0 ? cached / (double)total : 0,
-            ModelName = modelName,
             Categories = categories,
             AllItems = items,
         };
@@ -409,17 +346,7 @@ internal sealed class PerfContextCategory
 
 internal sealed class PerfContextBreakdown
 {
-    public long TotalTokens { get; init; }
-    public long? CapacityTokens { get; init; }
     public long EstimatedTokens { get; init; }
-    public bool IsEstimated { get; init; }
-    public bool AwaitingUsage { get; init; }
-    public bool CategoriesAreEstimated { get; init; }
-    public bool IsPartial { get; init; }
-    public long CachedTokens { get; init; }
-    public long UncachedTokens { get; init; }
-    public double CacheHitRate { get; init; }
-    public string ModelName { get; init; } = string.Empty;
     public IReadOnlyList<PerfContextCategory> Categories { get; init; } = [];
     public IReadOnlyList<PerfContextItem> AllItems { get; init; } = [];
 }
@@ -467,13 +394,4 @@ internal sealed class PerfToolUsage
     public int Errors { get; init; }
     public string? SampleCommand { get; init; }
     public double AverageMs => Count > 0 ? TotalMs / Count : 0;
-}
-
-internal sealed class PerfContextInfo
-{
-    public long PromptTokens { get; init; }
-    public long CachedTokens { get; init; }
-    public long CompletionTokens { get; init; }
-    public long UncachedTokens => Math.Max(0, PromptTokens - CachedTokens);
-    public bool HasData => PromptTokens > 0 || CachedTokens > 0 || CompletionTokens > 0;
 }

@@ -25,6 +25,7 @@ public sealed record LoopOptions
     public IToolScheduler Scheduler { get; init; } = new ResourceScheduler();
     public KernelScheduler? Execution { get; init; }
     public Func<GenerationFrame?>? Frame { get; init; }
+    public Func<string?, long?>? ContextCapacity { get; init; }
     public KernelParameters Parameters { get; init; } = new();
     public KernelBudget Budget { get; init; } = new();
     public Func<KernelEvent, long>? RecordEvent { get; init; }

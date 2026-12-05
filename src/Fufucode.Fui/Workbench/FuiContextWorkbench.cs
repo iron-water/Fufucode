@@ -23,22 +23,30 @@ internal static class FuiContextWorkbench
         if (sources is not null && sources.Count != lines.Count)
             throw new ArgumentException("Context line sources do not align.", nameof(sources));
         var choices = new List<FuiChoice>();
-        AddGroup("facts", "会话事实");
-        Add("model", "模型", info.Model ?? "未知", info.Model is null ? "FUMO 未提供当前模型。" : "来源 FUMO 会话");
-        Add("session", "会话", info.Id, "FUMO 会话 ID");
-        Add("project", "项目", info.Project, "当前工作目录");
-        Add("window", "上下文窗口",
-            factsAvailable && info.ContextWindow is > 0 ? FormatCount(info.ContextWindow.Value) + " tokens" : "未知",
-            factsAvailable && info.ContextWindow is > 0
-                ? "来源 " + (info.ContextWindowSource ?? "Core")
-                : factsAvailable
-                    ? info.ContextWindowUnknownReason ?? "FUMO 未提供可证明的上下文窗口。"
-                    : "当前会话没有可证明的上下文事实接口。");
-        Add("mode", "执行模式", factsAvailable ? info.ExecutionMode ?? "未知" : "未知",
-            !factsAvailable ? "当前会话没有可证明的执行模式事实。"
-                : info.ExecutionMode is null ? "FUMO 未提供执行模式。" : "当前会话的实际执行模式");
-
-        AddGroup("usage", "已报告 Token 用量");
+        var round = info.Round;
+        AddGroup("round", "本轮上下文");
+        if (round?.PromptTokens is { } prompt)
+        {
+            var window = round.WindowShare is { } share ? $"{share:P1} · {Counter(prompt)} / {Counter(round.Request?.CapacityTokens)}" : $"{Counter(prompt)} tokens · 容量未知";
+            Add("round-window", "占窗口", window, "本轮实测输入");
+            if (round.RemainingTokens is { } remaining) Add("round-remaining", "窗口剩余", Counter(remaining), "容量 − 本轮输入");
+        }
+        if (round?.State == Fufucode.Core.Backend.ContextUsageState.Measured)
+        {
+            Add("round-cache", "缓存命中", round.HitRate is { } rate ? $"{rate:P1} · {Counter(round.CachedTokens)} 命中 / {Counter(round.UncachedTokens)} 未命中" : round.CacheUnknownReason!, "缓存读取 / 含缓存的输入总量");
+            Add("round-output", "输出", Counter(round.Usage?.OutputTokens), "本轮实测输出");
+        }
+        Add("round-state", "状态", round?.Reason ?? (round is not null ? "实测" : factsAvailable ? "运行一个回合后自动采集" : "未提供本轮上下文"),
+            round?.SampleSequence is > 0 ? $"事件 #{round.SampleSequence}" : "无本轮样本");
+        if (round?.Request is { } request)
+        {
+            Add("round-prefix", $"第 {round.Generation} 代", request.Prefix, "前缀指纹");
+            AddGroup("composition", "构成（请求文本估算）");
+            foreach (var part in request.Parts)
+                Add("part-" + part.Key, part.Name, Counter(part.Tokens) + " · 文本估算", "按本轮请求文本估算");
+            Add("part-total", "估算合计", Counter(request.Parts.Sum(p => p.Tokens)), "不按实测输入缩放");
+        }
+        AddGroup("usage", "会话累计用量");
         if (!factsAvailable)
         {
             Add("usage-unavailable", "用量", "未知", "当前会话没有可证明的 token 用量事实；未按字符估算。");
@@ -58,6 +66,21 @@ internal static class FuiContextWorkbench
             Add("usage-cache-read", "缓存读取", Counter(usage.CacheRead), "端点或历史报告的缓存读取 token");
             Add("usage-cache-write", "缓存写入", Counter(usage.CacheWrite), "端点或历史报告的缓存写入 token");
         }
+
+        AddGroup("facts", "会话事实");
+        Add("model", "模型", info.Model ?? "未知", info.Model is null ? "FUMO 未提供当前模型。" : "来源 FUMO 会话");
+        Add("session", "会话", info.Id, "FUMO 会话 ID");
+        Add("project", "项目", info.Project, "当前工作目录");
+        Add("window", "上下文窗口",
+            factsAvailable && info.ContextWindow is > 0 ? FormatCount(info.ContextWindow.Value) + " tokens" : "未知",
+            factsAvailable && info.ContextWindow is > 0
+                ? "来源 " + (info.ContextWindowSource ?? "Core")
+                : factsAvailable
+                    ? info.ContextWindowUnknownReason ?? "FUMO 未提供可证明的上下文窗口。"
+                    : "当前会话没有可证明的上下文事实接口。");
+        Add("mode", "执行模式", factsAvailable ? info.ExecutionMode ?? "未知" : "未知",
+            !factsAvailable ? "当前会话没有可证明的执行模式事实。"
+                : info.ExecutionMode is null ? "FUMO 未提供执行模式。" : "当前会话的实际执行模式");
 
         AddGroup("counts", "会话计数");
         if (!factsAvailable)

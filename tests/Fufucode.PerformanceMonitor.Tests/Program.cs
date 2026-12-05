@@ -14,8 +14,10 @@ var tests = new (string Id, Action Run)[]
     ("recorder", RecorderTests.Run),
     ("plugin", PluginTests.Run),
     ("snapshot", SnapshotTests.Run),
+    ("round-context", () => RoundContextTests.RunAsync().GetAwaiter().GetResult()),
     ("host", HostCollectorTests.Run),
     ("native", NativePipelineTests.Run),
+    ("overview", OverviewRenderTests.Run),
 };
 
 var failures = 0;

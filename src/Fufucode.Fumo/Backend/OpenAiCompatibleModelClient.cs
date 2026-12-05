@@ -799,7 +799,7 @@ public class OpenAiCompatibleModelClient : IPureModelClient, IStreamingModelClie
             .GroupBy(d => d.Name, StringComparer.Ordinal)
             .ToDictionary(group => group.Key, group => group.First(), StringComparer.Ordinal);
 
-    private static readonly IReadOnlyDictionary<string, PureToolDefinition> BuiltinDefinitionMap =
+    internal static readonly IReadOnlyDictionary<string, PureToolDefinition> BuiltinDefinitionMap =
         CreateBuiltinDefinitionMap();
 
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, JsonElement> SchemaCache =
