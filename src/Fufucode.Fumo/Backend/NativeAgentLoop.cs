@@ -235,11 +235,13 @@ public sealed class NativeAgentLoop
                 {
                     result = result with { Id = call.Id };
                     allToolResults.Add(result);
-                    var sequence = options.RecordEvent?.Invoke(new("result", Call: call, Result: result, ExternalEffects: Describe(call).ExternalEffects));
+                    var descriptor = Describe(call);
+                    var sequence = options.RecordEvent?.Invoke(new("result", Call: call, Result: result, ExternalEffects: descriptor.ExternalEffects));
                     // 合成结果只补协议配对；UI 在回合终态发 Cancelled，不伪造工具已执行结束。
                     if (!result.Cancelled) options.OnToolCompleted?.Invoke(call, result);
                     var toolImages = result.Images is { Count: > 0 } imgs ? imgs : null;
-                    var toolMsg = new PureAgentMessage(PureAgentRole.Tool, PruneToolResult(result.Content, options.Parameters, sequence),
+                    var toolMsg = new PureAgentMessage(PureAgentRole.Tool,
+                        PruneToolResult(result.Content, options.Parameters, sequence, descriptor.MaxResultChars),
                         ToolCallId: call.Id, Images: toolImages);
                     conversationHistory.Add(toolMsg);
                     options.OnMessageAppended?.Invoke(toolMsg);
@@ -354,29 +356,77 @@ public sealed class NativeAgentLoop
     /// <summary>测试可见的裁剪入口：验证工具层输出不会被循环层二次截断。</summary>
     public static string PruneForTest(string content) => PruneToolResult(content);
 
-    private static string PruneToolResult(string content, KernelParameters? parameters = null, long? sequence = null)
+    /// <summary>测试可见的参数化裁剪入口：验证工具级 <see cref="CapabilityDescriptor.MaxResultChars"/> 与 recall 指针。</summary>
+    public static string PruneForTest(string content, int? maxChars, long? sequence = null) =>
+        PruneToolResult(content, parameters: null, sequence: sequence, toolMaxChars: maxChars);
+
+    private static string PruneToolResult(string content, KernelParameters? parameters = null, long? sequence = null, int? toolMaxChars = null)
     {
-        int headBudget = parameters?.ToolHeadChars ?? 48 * 1024;
-        int tailBudget = parameters?.ToolTailChars ?? 16 * 1024;
-        int maxChars = headBudget + tailBudget;
+        int globalHead = parameters?.ToolHeadChars ?? 48 * 1024;
+        int globalTail = parameters?.ToolTailChars ?? 16 * 1024;
+        int globalMax = globalHead + globalTail;
+        int maxChars = toolMaxChars is > 0 ? Math.Min(toolMaxChars.Value, globalMax) : globalMax;
         if (string.IsNullOrEmpty(content) || content.Length <= maxChars) return content;
+
+        int headBudget;
+        int tailBudget;
+        if (maxChars == globalMax)
+        {
+            headBudget = globalHead;
+            tailBudget = globalTail;
+        }
+        else
+        {
+            headBudget = Math.Max(1, (int)((long)maxChars * globalHead / globalMax));
+            tailBudget = Math.Max(0, maxChars - headBudget);
+        }
 
         // 按行边界裁剪：固定字符偏移会把一行/一个 token 切成两半，
         // 模型看到的是无法解析的残片。只有在没有换行（超长单行）时才退回硬切。
-        var headEnd = content.LastIndexOf('\n', headBudget - 1);
+        var headEnd = headBudget > 0 ? content.LastIndexOf('\n', Math.Min(headBudget - 1, content.Length - 1)) : 0;
         if (headEnd < headBudget / 2) headEnd = headBudget;
+        headEnd = SafeHeadLength(content, headEnd);
 
-        var tailSearchFrom = content.Length - tailBudget;
+        var hint = sequence is { } seq
+            ? $"需要完整内容请用 recall from={seq} to={seq}、offset/limit 分段读取"
+            : "需要完整内容请用 offset/limit 分段读取或缩小查询范围";
+
+        if (tailBudget == 0)
+        {
+            var dropped = content.Length - headEnd;
+            return $"{content[..headEnd]}\n\n... [工具输出过长，已截断省略末尾 {dropped} 字符以节省上下文；{hint}] ...";
+        }
+
+        var tailSearchFrom = Math.Max(0, content.Length - tailBudget);
         var tailStart = content.IndexOf('\n', tailSearchFrom);
         tailStart = tailStart < 0 ? tailSearchFrom : tailStart + 1;
+        tailStart = SafeTailStart(content, tailStart);
 
-        if (tailStart <= headEnd) return content[..maxChars];
+        if (tailStart <= headEnd)
+        {
+            var sliceLen = SafeHeadLength(content, maxChars);
+            var dropped = content.Length - sliceLen;
+            return $"{content[..sliceLen]}\n\n... [工具输出过长，已截断省略末尾 {dropped} 字符以节省上下文；{hint}] ...";
+        }
 
         var head = content[..headEnd];
         var tail = content[tailStart..];
         var omitted = content.Length - head.Length - tail.Length;
-        return $"{head}\n\n... [工具输出过长，已截断折叠 {omitted} 字符以节省上下文；" +
-               $"需要完整内容请用 recall from={sequence} to={sequence}、offset/limit 分段读取] ...\n\n{tail}";
+        return $"{head}\n\n... [工具输出过长，已截断折叠 {omitted} 字符以节省上下文；{hint}] ...\n\n{tail}";
+    }
+
+    private static int SafeHeadLength(string text, int length)
+    {
+        if (length <= 0) return 0;
+        if (length >= text.Length) return text.Length;
+        return char.IsHighSurrogate(text[length - 1]) ? length - 1 : length;
+    }
+
+    private static int SafeTailStart(string text, int start)
+    {
+        if (start <= 0) return 0;
+        if (start >= text.Length) return text.Length;
+        return char.IsLowSurrogate(text[start]) ? start + 1 : start;
     }
 
     /// <summary>

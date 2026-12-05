@@ -5,7 +5,6 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -15,13 +14,26 @@ namespace Fufucode.Core.Backend;
 
 public sealed partial class ProductionToolDispatcher
 {
+    private const int RunCommandMaxResultChars = 48 * 1024;
+    private const int CommandOutputTotalChars = 40 * 1024;
+    private const int CommandStdoutBaseChars = 30 * 1024;
+    private const int CommandStderrBaseChars = 10 * 1024;
+    private const int CommandHeadMaxLines = 40;
+    private const int CommandTailMaxLines = 120;
+
     private static readonly Primitive RunCommand = new(new(new("run_command",
-            "执行构建、测试等 shell 命令，返回退出码和输出头尾。超时终止进程树。读写优先用文件工具。用 description 说明命令意图供人类审批与审计。",
+            "执行构建、测试等 shell 命令，返回退出码和输出头尾（优先保留尾部错误与摘要）。超时终止进程树并保留已捕获的部分输出。读写优先用文件工具。用 description 说明命令意图供人类审批与审计。",
             """
             {
                 "type": "object",
                 "properties": {
                     "escalate": { "type": "boolean", "description": "明确请求在写入隔离之外执行，须经当前审批服务。" },
+                    "justification": { "type": "string", "description": "配合 escalate 使用：说明为何必须在写入隔离之外执行" },
+                    "prefix_rule": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "配合 escalate 使用：建议人类按本会话复用的简单命令词元前缀（如 [\"git\", \"pull\"]）；须与 command 开头一致，复合命令与嵌套解释器不会复用"
+                    },
                     "command": { "type": "string" },
                     "description": { "type": "string", "description": "用自然语言说明这条命令做什么（例如“运行离线回归测试”），人类审批与审计时展示；不要重复命令原文" },
                     "cwd": { "type": "string", "description": "起始目录，相对路径按工作区解析；工作区外的目录需用户授权" },
@@ -30,19 +42,29 @@ public sealed partial class ProductionToolDispatcher
                 },
                 "required": ["command"]
             }
-            """), ToolEffect.Execute, Detachable: true),
+            """), ToolEffect.Execute, Detachable: true) { MaxResultChars = RunCommandMaxResultChars },
         static (d, c, t) => d.ExecuteRunCommandAsync(c, t));
 
     private async Task<PureToolResult> ExecuteRunCommandAsync(PureToolCall call, CancellationToken ct)
     {
         using var doc = JsonDocument.Parse(call.ArgumentsJson);
-        if (!doc.RootElement.TryGetProperty("command", out var cmdElem) || cmdElem.GetString() is not { } cmd)
+        if (doc.RootElement.ValueKind != JsonValueKind.Object)
+            return new PureToolResult(call.Id, false, "工具参数必须是 JSON 对象。");
+        if (!doc.RootElement.TryGetProperty("command", out var cmdElem) ||
+            cmdElem.ValueKind != JsonValueKind.String ||
+            cmdElem.GetString() is not { } cmd ||
+            string.IsNullOrWhiteSpace(cmd))
             return new PureToolResult(call.Id, false, "缺少必需参数 'command'。");
 
         // 面向人类的意图描述：审批弹窗与审计展示它，而不是原始命令。缺席不影响执行。
         string? description = null;
         if (doc.RootElement.TryGetProperty("description", out var descElem) && descElem.ValueKind == JsonValueKind.String)
             description = descElem.GetString();
+
+        var escalate = Security.CommandPrefixGrants.IsEscalateRequested(doc.RootElement);
+        string? justification = null;
+        if (doc.RootElement.TryGetProperty("justification", out var justElem) && justElem.ValueKind == JsonValueKind.String)
+            justification = justElem.GetString();
 
         var workingDirectory = _workspaceRoot;
         if (doc.RootElement.TryGetProperty("cwd", out var cwdElem) && cwdElem.ValueKind == JsonValueKind.String &&
@@ -59,9 +81,16 @@ public sealed partial class ProductionToolDispatcher
         // 构建/测试命令经常超过 2 分钟；默认值来自 设置 → 高级（默认 300 秒）。
         var timeoutSeconds = Math.Clamp(fumo.CommandTimeoutSeconds, 1, FumoSettings.MaxCommandTimeoutSeconds);
         if (doc.RootElement.TryGetProperty("timeout_seconds", out var timeoutElem) &&
-            timeoutElem.TryGetInt32(out var requestedTimeout) && requestedTimeout > 0)
+            timeoutElem.ValueKind != JsonValueKind.Null)
+        {
+            if (timeoutElem.ValueKind != JsonValueKind.Number ||
+                !timeoutElem.TryGetInt32(out var requestedTimeout) ||
+                requestedTimeout < 1)
+                return new PureToolResult(call.Id, false,
+                    $"参数 'timeout_seconds' 必须是 1–{FumoSettings.MaxCommandTimeoutSeconds} 的整数。");
             // 上限 3600 秒：完整构建/测试套件可能远超 10 分钟，600 秒的硬顶会误杀正常任务。
             timeoutSeconds = Math.Clamp(requestedTimeout, 1, FumoSettings.MaxCommandTimeoutSeconds);
+        }
 
         // 模型可按次指定 shell；否则用设置中的默认解释器（未设置时 pwsh 7 → Windows PowerShell → cmd）。
         string? requestedShell = null;
@@ -84,7 +113,8 @@ public sealed partial class ProductionToolDispatcher
         }
         try
         {
-            return await RunShellProcessAsync(call, psi, cmd, shell, workingDirectory, timeoutSeconds, description, ct).ConfigureAwait(false);
+            return await RunShellProcessAsync(call, psi, cmd, shell, workingDirectory, timeoutSeconds,
+                description, escalate, justification, ct).ConfigureAwait(false);
         }
         finally
         {
@@ -100,25 +130,30 @@ public sealed partial class ProductionToolDispatcher
     public Func<PureToolCall, ISandboxExecutionService?>? WriteIsolation { get; init; }
 
     private Task<PureToolResult> RunShellProcessAsync(PureToolCall call, ProcessStartInfo psi, string cmd,
-        ResolvedCommandShell shell, string workingDirectory, int timeoutSeconds, string? description, CancellationToken ct)
+        ResolvedCommandShell shell, string workingDirectory, int timeoutSeconds,
+        string? description, bool escalate, string? justification, CancellationToken ct)
     {
         if (WriteIsolation?.Invoke(call) is { } isolated)
             return Isolated();
         if (CommandServices is { } registry && registry.Get<ISandboxExecutionService>() is not null)
             return registry.Call<ISandboxExecutionService, PureToolResult>((provider, token) => new(
-                RunProcessAsync(provider.StartAsync, call, psi, cmd, shell, workingDirectory, timeoutSeconds, description, token)), ct).AsTask();
-        return RunProcessAsync(LocalCommandProcess.Start, call, psi, cmd, shell, workingDirectory, timeoutSeconds, description, ct);
+                RunProcessAsync(provider.StartAsync, call, psi, cmd, shell, workingDirectory, timeoutSeconds,
+                    description, escalate, justification, token)), ct).AsTask();
+        return RunProcessAsync(LocalCommandProcess.Start, call, psi, cmd, shell, workingDirectory, timeoutSeconds,
+            description, escalate, justification, ct);
 
         async Task<PureToolResult> Isolated()
         {
-            var result = await RunProcessAsync(isolated.StartAsync, call, psi, cmd, shell, workingDirectory, timeoutSeconds, description, ct).ConfigureAwait(false);
+            var result = await RunProcessAsync(isolated.StartAsync, call, psi, cmd, shell, workingDirectory, timeoutSeconds,
+                description, escalate, justification, ct).ConfigureAwait(false);
             return result with { Content = "[此命令在写入隔离下执行]\n" + result.Content };
         }
     }
 
     private async Task<PureToolResult> RunProcessAsync(Func<ProcessStartInfo, CancellationToken, ValueTask<ICommandProcess>> launch,
         PureToolCall call, ProcessStartInfo psi, string cmd,
-        ResolvedCommandShell shell, string workingDirectory, int timeoutSeconds, string? description, CancellationToken ct)
+        ResolvedCommandShell shell, string workingDirectory, int timeoutSeconds,
+        string? description, bool escalate, string? justification, CancellationToken ct)
     {
         var scheduledDeadline = InvocationDeadline.Current.Value;
         scheduledDeadline?.SetDefault(TimeSpan.FromSeconds(timeoutSeconds));
@@ -127,17 +162,30 @@ public sealed partial class ProductionToolDispatcher
         using var span = PerfTracer.Step("tool.process", "tool", "run_command");
         span.Tag("command", cmd);
         if (Head(description ?? string.Empty, 120) is { Length: > 0 } intent) span.Tag("description", intent);
+        if (escalate) span.Tag("escalate", true);
+        if (Head(justification ?? string.Empty, 120) is { Length: > 0 } why) span.Tag("justification", why);
         span.Tag("shell", shell.Kind.Id);
         span.Tag("cwd", workingDirectory);
         span.Tag("timeoutSeconds", timeoutSeconds);
 
-        var startedAt = System.Diagnostics.Stopwatch.GetTimestamp();
+        var startedAt = Stopwatch.GetTimestamp();
         ICommandProcess process;
         try
         {
             process = await launch(psi, linkedCts.Token).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) { throw; }
+        catch (OperationCanceledException) when (scheduledDeadline?.IsTimedOut == true || timeoutCts.IsCancellationRequested)
+        {
+            span.Tag("exitCode", -1);
+            span.Tag("timedOut", true);
+            span.Fail("timeout");
+            InvalidateWorkspaceIndex();
+            var reason = scheduledDeadline?.WasOverridden == true
+                ? "命令在启动阶段超时，已中止。"
+                : $"命令在启动阶段超时（超过 {timeoutSeconds} 秒），已中止。";
+            return new PureToolResult(call.Id, false, reason + "\nExitCode: aborted\nSTDOUT:\n\nSTDERR:");
+        }
+        catch (OperationCanceledException) { span.Cancel(); throw; }
         catch (Exception ex)
         {
             span.Fail(ex.GetType().Name);
@@ -151,7 +199,7 @@ public sealed partial class ProductionToolDispatcher
             await process.WaitForExitAsync(CancellationToken.None).ConfigureAwait(false);
             throw;
         }
-        span.Tag("startMs", (long)System.Diagnostics.Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds);
+        span.Tag("startMs", (long)Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds);
 
         // 有界读取：只保留头部 32KB 与尾部 32KB，中间内容边读边丢弃（仍需排空管道，防止子进程因管道写满而卡死）。
         var stdoutTask = ReadHeadTailAsync(process.StandardOutput, CommandOutputHeadChars, CommandOutputTailChars, linkedCts.Token);
@@ -182,7 +230,13 @@ public sealed partial class ProductionToolDispatcher
         // 根进程退出后不能让仍持有 stdout 的后代把排空管道卡住；先终止 Job 中剩余进程。
         if (process.HasExited && process is IJobProcess) process.Kill();
         if (process.HasExited) HostExecutionAudit?.Invoke(call, "process-exited", process.Id);
-        if (ct.IsCancellationRequested) { span.Cancel(); throw new OperationCanceledException(ct); }
+
+        // 区分"调度器 InvocationDeadline 超时"与"父回合/用户取消"：
+        // 在 KernelScheduler 下 ct 链接了 deadline.Token，若直接看 ct.IsCancellationRequested
+        // 会抛出 OperationCanceledException 并丢弃已捕获的部分输出与索引失效。
+        var deadlineTimedOut = scheduledDeadline?.IsTimedOut == true;
+        if (ct.IsCancellationRequested && !deadlineTimedOut) { span.Cancel(); throw new OperationCanceledException(ct); }
+        if (deadlineTimedOut || timeoutCts.IsCancellationRequested) timedOut = true;
 
         var stdout = await SafeReadAsync(stdoutTask).ConfigureAwait(false);
         var stderr = await SafeReadAsync(stderrTask).ConfigureAwait(false);
@@ -203,8 +257,10 @@ public sealed partial class ProductionToolDispatcher
         if (timedOut)
         {
             var partial = BuildCommandOutput(-1, stdout, stderr);
-            return new PureToolResult(call.Id, false,
-                $"命令执行超时（超过 {timeoutSeconds} 秒）已被强行终止。\n" + partial);
+            var headline = scheduledDeadline?.WasOverridden == true
+                ? "命令执行超时已被强行终止。"
+                : $"命令执行超时（超过 {timeoutSeconds} 秒）已被强行终止。";
+            return new PureToolResult(call.Id, false, headline + "\n" + partial);
         }
 
         var output = BuildCommandOutput(process.ExitCode, stdout, stderr);
@@ -214,9 +270,10 @@ public sealed partial class ProductionToolDispatcher
     private const int CommandOutputHeadChars = 32 * 1024;
     private const int CommandOutputTailChars = 32 * 1024;
 
-    private static string Head(string value, int limit) => value.Length <= limit ? value : value[..limit];
+    private static string Head(string value, int limit) =>
+        value.Length <= limit ? value : value[..SafeSliceLength(value, limit)];
 
-    private readonly record struct CapturedOutput(string Head, string Tail, bool Dropped, long TotalChars);
+    internal readonly record struct CapturedOutput(string Head, string Tail, bool Dropped, long TotalChars);
 
     /// <summary>
     /// 读取命令输出：头部累积到 headLimit；其后内容进入尾部环形缓冲（tailLimit），溢出时丢弃最旧的尾部字符。
@@ -252,57 +309,104 @@ public sealed partial class ProductionToolDispatcher
         catch { return new CapturedOutput(string.Empty, string.Empty, false, 0); }
     }
 
-    private static string BuildCommandOutput(int exitCode, CapturedOutput stdout, CapturedOutput stderr)
+    internal static string BuildCommandOutput(int exitCode, CapturedOutput stdout, CapturedOutput stderr)
     {
-        var outText = FormatCapturedOutput(stdout, 30 * 1024);
-        var errText = FormatCapturedOutput(stderr, 10 * 1024);
+        // 动态共享 40KB 输出池：另一条流为空或很短时，把富余预算让给真正有输出的流（如 stderr 编译报错）。
+        var stdOutNeed = (int)Math.Min(stdout.TotalChars, CommandOutputTotalChars);
+        var stdErrNeed = (int)Math.Min(stderr.TotalChars, CommandOutputTotalChars);
+        int outBudget;
+        int errBudget;
+        if (stdOutNeed + stdErrNeed <= CommandOutputTotalChars)
+        {
+            outBudget = CommandOutputTotalChars;
+            errBudget = CommandOutputTotalChars;
+        }
+        else if (stdErrNeed <= CommandStderrBaseChars)
+        {
+            errBudget = stdErrNeed;
+            outBudget = CommandOutputTotalChars - errBudget;
+        }
+        else if (stdOutNeed <= CommandStdoutBaseChars)
+        {
+            outBudget = stdOutNeed;
+            errBudget = CommandOutputTotalChars - outBudget;
+        }
+        else
+        {
+            outBudget = CommandStdoutBaseChars;
+            errBudget = CommandStderrBaseChars;
+        }
+
+        var outText = FormatCapturedOutput(stdout, outBudget);
+        var errText = FormatCapturedOutput(stderr, errBudget);
         if (stdout.Dropped) outText += "\n[标准输出超过 64KB，中间内容已丢弃]";
         if (stderr.Dropped) errText += "\n[标准错误超过 64KB，中间内容已丢弃]";
         var code = exitCode < 0 ? "aborted" : exitCode.ToString();
         return $"ExitCode: {code}\nSTDOUT:\n{outText}\nSTDERR:\n{errText}".Trim();
     }
 
-    /// <summary>把“头部 + 尾部”的有界快照格式化成与 <see cref="TruncateOutput"/> 相同形状的显示文本。</summary>
-    private static string FormatCapturedOutput(CapturedOutput captured, int maxChars)
+    /// <summary>把“头部 + 尾部”的有界快照格式化成与 <see cref="TruncateOutput"/> 相同形状的显示文本（头 1/3、尾 2/3）。</summary>
+    internal static string FormatCapturedOutput(CapturedOutput captured, int maxChars)
     {
         // 未超出 head+tail 容量时，两段拼起来就是完整输出。
         if (captured.TotalChars <= captured.Head.Length + captured.Tail.Length)
             return TruncateOutput(captured.Head + captured.Tail, maxChars);
 
+        var headBudget = Math.Max(1, maxChars / 3);
+        var tailBudget = Math.Max(1, maxChars - headBudget);
+
         var head = new StringBuilder();
         var used = 0;
-        foreach (var line in captured.Head.Split('\n').Take(50))
+        foreach (var line in captured.Head.Split('\n').Take(CommandHeadMaxLines))
         {
-            if (used + line.Length + 1 > maxChars * 2 / 3) break;
+            if (used + line.Length + 1 > headBudget) break;
             head.Append(line).Append('\n');
             used += line.Length + 1;
         }
+        // 单行超长导致 0 行入选时退回安全字符切片，避免返回空白头。
+        if (head.Length == 0 && captured.Head.Length > 0)
+            head.Append(captured.Head, 0, SafeSliceLength(captured.Head, headBudget)).Append('\n');
 
-        var tail = new StringBuilder();
+        var tailLines = new List<string>();
         used = 0;
-        foreach (var line in captured.Tail.Split('\n').TakeLast(100).Reverse())
+        foreach (var line in captured.Tail.Split('\n').TakeLast(CommandTailMaxLines).Reverse())
         {
-            if (used + line.Length + 1 > maxChars / 3) break;
-            tail.Insert(0, line + "\n");
+            if (used + line.Length + 1 > tailBudget) break;
+            tailLines.Add(line);
             used += line.Length + 1;
         }
+        var tail = new StringBuilder(used);
+        if (tailLines.Count > 0)
+        {
+            for (var i = tailLines.Count - 1; i >= 0; i--)
+                tail.Append(tailLines[i]).Append('\n');
+        }
+        else if (captured.Tail.Length > 0)
+        {
+            var start = SafeTailSliceStart(captured.Tail, Math.Max(0, captured.Tail.Length - tailBudget));
+            tail.Append(captured.Tail, start, captured.Tail.Length - start).Append('\n');
+        }
 
-        // 中部是否还删过环形缓冲之外的字符，无法得知行数；用字符数给出折叠量。
-        var omitted = captured.TotalChars - captured.Head.Length - captured.Tail.Length;
+        // 统计实际未展示的全部字符数（含环形缓冲丢弃与头尾二次裁剪部分）。
+        var shownChars = (long)head.Length + tail.Length;
+        var omitted = Math.Max(0, captured.TotalChars - shownChars);
         return head + $"\n... [中间内容已折叠截断（总输出 {captured.TotalChars} 字符，折叠 {omitted} 字符）] ...\n\n" + tail;
     }
 
-    private static string TruncateOutput(string text, int maxChars)
+    internal static string TruncateOutput(string text, int maxChars)
     {
         if (string.IsNullOrEmpty(text) || text.Length <= maxChars) return text;
 
-        // 不切分整串：逐行扫描，先收集头部，再从末尾反向收集尾部。
+        var headBudget = Math.Max(1, maxChars / 3);
+        var tailBudget = Math.Max(1, maxChars - headBudget);
+
+        // 不切分整串：逐行扫描，先收集头部，再从末尾反向收集尾部（头 1/3、尾 2/3，优先保留尾部错误与摘要）。
         var head = new StringBuilder();
         var used = 0;
         var lineCount = 0;
+        var headKept = 0;
         var headDone = false;
         var pos = 0;
-        // 与旧实现一致：只考虑前 50 行（含空行），超出字符预算即停止。
         while (pos <= text.Length)
         {
             var newline = text.IndexOf('\n', pos);
@@ -311,24 +415,32 @@ public sealed partial class ProductionToolDispatcher
             var lineLength = end - pos;
             if (!headDone)
             {
-                if (lineCount > 50 || used + lineLength + 1 > maxChars * 2 / 3) headDone = true;
+                if (headKept >= CommandHeadMaxLines || used + lineLength + 1 > headBudget) headDone = true;
                 else
                 {
                     head.Append(text, pos, lineLength).Append('\n');
                     used += lineLength + 1;
+                    headKept++;
                 }
             }
             if (newline < 0) break;
             pos = newline + 1;
         }
 
-        if (lineCount <= 150)
-            return text[..SafeSliceLength(text, maxChars)] + $"\n... [已截断，总长度 {text.Length} 字符] ...";
+        if (lineCount <= CommandHeadMaxLines + CommandTailMaxLines)
+        {
+            var headSlice = SafeSliceLength(text, headBudget);
+            var tailStart = SafeTailSliceStart(text, Math.Max(headSlice, text.Length - tailBudget));
+            if (tailStart <= headSlice)
+                return text[..SafeSliceLength(text, maxChars)] + $"\n... [已截断，总长度 {text.Length} 字符] ...";
+            var omittedChars = text.Length - headSlice - (text.Length - tailStart);
+            return text[..headSlice] +
+                   $"\n... [中间 {omittedChars} 字符已折叠截断（总长度 {text.Length} 字符）] ...\n" +
+                   text[tailStart..];
+        }
 
-        var tail = new StringBuilder();
+        var tailSegments = new List<(int Start, int Length)>();
         used = 0;
-        // 与旧实现（Split('\n') 后 TakeLast(100)）一致：以换行结尾时末尾空行也算一行。
-        // 从最后一行向前逐行扫描（不切分整串），先限定最后至多 100 行，再按字符预算保留。
         var lineStart = text.Length;
         if (lineStart > 0 && text[^1] != '\n')
         {
@@ -336,12 +448,12 @@ public sealed partial class ProductionToolDispatcher
             lineStart = lastNewline < 0 ? 0 : lastNewline + 1;
         }
         var lineEnd = text.Length;
-        for (var examined = 0; examined < 100; examined++)
+        var maxTailLines = Math.Min(CommandTailMaxLines, lineCount - headKept);
+        for (var examined = 0; examined < maxTailLines; examined++)
         {
             var lineLength = lineEnd - lineStart;
-            if (used + lineLength + 1 > maxChars / 3) break;
-            tail.Insert(0, '\n');
-            tail.Insert(0, text.AsSpan(lineStart, lineLength));
+            if (used + lineLength + 1 > tailBudget) break;
+            tailSegments.Add((lineStart, lineLength));
             used += lineLength + 1;
             if (lineStart == 0) break;
             var newline = lineStart - 1;
@@ -349,7 +461,27 @@ public sealed partial class ProductionToolDispatcher
             lineStart = newline == 0 ? 0 : text.LastIndexOf('\n', newline - 1) + 1;
         }
 
-        var omitted = lineCount - 150;
+        if (head.Length == 0)
+        {
+            head.Append(text, 0, SafeSliceLength(text, headBudget)).Append('\n');
+            headKept = 1;
+        }
+
+        var tail = new StringBuilder(used);
+        var tailKept = tailSegments.Count;
+        if (tailSegments.Count > 0)
+        {
+            for (var i = tailSegments.Count - 1; i >= 0; i--)
+                tail.Append(text, tailSegments[i].Start, tailSegments[i].Length).Append('\n');
+        }
+        else
+        {
+            var start = SafeTailSliceStart(text, Math.Max(0, text.Length - tailBudget));
+            tail.Append(text, start, text.Length - start).Append('\n');
+            tailKept = 1;
+        }
+
+        var omitted = Math.Max(0, lineCount - headKept - tailKept);
         return head + $"\n... [中间 {omitted} 行已折叠截断（总输出 {text.Length} 字符）] ...\n\n" + tail;
     }
 
@@ -396,5 +528,12 @@ public sealed partial class ProductionToolDispatcher
         if (length >= text.Length) return text.Length;
         // 不要劈开代理对。
         return char.IsHighSurrogate(text[length - 1]) ? length - 1 : length;
+    }
+
+    private static int SafeTailSliceStart(string text, int start)
+    {
+        if (start <= 0) return 0;
+        if (start >= text.Length) return text.Length;
+        return char.IsLowSurrogate(text[start]) ? start + 1 : start;
     }
 }

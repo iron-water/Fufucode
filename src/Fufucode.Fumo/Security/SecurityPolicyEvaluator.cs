@@ -10,6 +10,8 @@ public sealed record SecurityDecision(SecurityAction Action, string Category, st
 {
     /// <summary>这次确认同时要授权的工作区外命令起始目录；与命令确认合并为一次审批。</summary>
     public CommandDirectoryApproval? DirectoryApproval { get; init; }
+    /// <summary>这次确认同时要授权的写入隔离外执行（可附带 <c>prefix_rule</c> 会话复用前缀）。</summary>
+    public CommandEscalationApproval? EscalationApproval { get; init; }
 }
 
 public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string workspaceRoot)
@@ -18,6 +20,8 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
     public string? ManagedWorkspaceRoot { get; init; }
     /// <summary>本会话授权过的命令起始目录。为 null 时工作区外的起始目录一律拒绝（受管工作树、子代理工作树）。</summary>
     public CommandDirectoryGrants? CommandDirectories { get; init; }
+    /// <summary>本会话授权过的写入隔离外执行简单命令前缀；为 null 时仅允许逐次人工审批。</summary>
+    public CommandPrefixGrants? CommandPrefixes { get; init; }
     public Func<string, bool>? IsExternalTool { get; set; }
     public Func<string, bool>? IsApplicationTool { get; set; }
     public SecurityDecision Evaluate(PureToolCall call)
@@ -48,11 +52,29 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
         if (Describe(call.Name).Effects.HasFlag(ToolEffect.Execute) && decision.Action != SecurityAction.Deny && s.WriteIsolation)
         {
             using var request = JsonDocument.Parse(call.ArgumentsJson);
-            if (request.RootElement.TryGetProperty("escalate", out var elevate) && elevate.ValueKind == JsonValueKind.True)
-                decision = new(SecurityAction.Ask, "sandbox", "请求在写入隔离之外执行此命令。");
+            if (CommandPrefixGrants.IsEscalateRequested(request.RootElement))
+            {
+                var command = request.RootElement.TryGetProperty("command", out var cmdElem) && cmdElem.ValueKind == JsonValueKind.String
+                    ? cmdElem.GetString() ?? string.Empty
+                    : string.Empty;
+                if (CommandPrefixes?.Covers(command) != true)
+                {
+                    CommandPrefixGrants.TryParseProposal(request.RootElement, command,
+                        out var prefixRule, out var justification, out var description);
+                    var summary = justification is { Length: > 0 }
+                        ? $"请求在写入隔离之外执行：{justification}"
+                        : "请求在写入隔离之外执行此命令。";
+                    decision = new(SecurityAction.Ask, "sandbox", summary)
+                    {
+                        EscalationApproval = new(command, justification, description, CommandPrefixes is not null ? prefixRule : null)
+                    };
+                }
+            }
         }
         if (directory is null || decision.Action == SecurityAction.Deny) return decision;
-        return decision.Action == SecurityAction.Ask ? decision with { DirectoryApproval = directory.DirectoryApproval } : directory;
+        return decision.Action == SecurityAction.Ask
+            ? decision with { DirectoryApproval = directory.DirectoryApproval }
+            : directory with { EscalationApproval = decision.EscalationApproval };
     }
     /// <summary>
     /// run_command 显式 cwd：命中禁止规则或离开受管工作树时拒绝；工作区外且未授权到本会话时要求确认。

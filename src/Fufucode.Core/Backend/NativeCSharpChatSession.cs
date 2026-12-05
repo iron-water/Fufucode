@@ -130,31 +130,69 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
         var securityRequired = Security.SecurityToolDispatcher.SecurityApprovalRequired;
 
         var directory = Security.SecurityToolDispatcher.PendingDirectoryApproval;
+        var escalation = Security.SecurityToolDispatcher.PendingEscalationApproval;
         var arguments = Security.SecurityContentScanner.Redact(call.ArgumentsJson);
-        var payload = directory is null
-            ? JsonSerializer.SerializeToElement(new
-            {
-                securityRequired,
-                title = securityRequired ? "安全中心确认" : "工具执行确认",
-                message = $"是否允许执行工具 {call.Name}？\n{arguments}",
-                toolName = call.Name,
-                arguments
-            })
-            : JsonSerializer.SerializeToElement(new
+        var description = ReadCallDescription(call.ArgumentsJson);
+        var redactedDescription = description is null ? null : Security.SecurityContentScanner.Redact(description);
+        var redactedJustification = escalation?.Justification is null ? null : Security.SecurityContentScanner.Redact(escalation.Justification);
+        var prefixRule = escalation?.FormattedPrefix;
+        JsonElement payload;
+        if (directory is not null)
+        {
+            payload = JsonSerializer.SerializeToElement(new
             {
                 securityRequired,
                 title = "在工作区外启动命令",
-                message = DirectoryApprovalMessage(directory),
+                message = DirectoryApprovalMessage(directory, redactedDescription, redactedJustification, prefixRule),
                 toolName = call.Name,
                 arguments,
+                description = redactedDescription,
+                justification = redactedJustification,
+                prefixRule,
                 directory = directory.Directory,
                 shell = directory.Shell,
                 command = Security.SecurityContentScanner.Redact(directory.Command),
-                // 应答值 "session"：批准这次调用，并允许本会话之后在该目录树内启动命令。
+                // 应答值 "session"：批准这次调用，并允许本会话之后在该目录树内（及提权前缀，若有）启动命令。
                 allowSession = true
             });
+        }
+        else if (escalation is not null)
+        {
+            payload = JsonSerializer.SerializeToElement(new
+            {
+                securityRequired,
+                title = "写入隔离外执行确认",
+                message = EscalationApprovalMessage(escalation, redactedDescription, redactedJustification),
+                toolName = call.Name,
+                arguments,
+                description = redactedDescription,
+                justification = redactedJustification,
+                prefixRule,
+                command = Security.SecurityContentScanner.Redact(escalation.Command),
+                allowSession = escalation.AllowsSession
+            });
+        }
+        else
+        {
+            var body = redactedDescription is { Length: > 0 }
+                ? $"是否允许执行工具 {call.Name}？\n意图：{redactedDescription}\n{arguments}"
+                : $"是否允许执行工具 {call.Name}？\n{arguments}";
+            payload = JsonSerializer.SerializeToElement(new
+            {
+                securityRequired,
+                title = securityRequired ? "安全中心确认" : "工具执行确认",
+                message = body,
+                toolName = call.Name,
+                arguments,
+                description = redactedDescription
+            });
+        }
         var answer = await DispatchConfirmAsync(payload, defaultIfNoSubscriber: false, cancellationToken).ConfigureAwait(false);
-        if (answer is { Approved: true, ForSession: true }) directory?.RequestSessionGrant();
+        if (answer is { Approved: true, ForSession: true })
+        {
+            directory?.RequestSessionGrant();
+            escalation?.RequestSessionGrant();
+        }
         return answer.Approved;
     }
 
@@ -224,15 +262,51 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
         }
     }
 
-    /// <summary>首行是实际目录（链接解析后），其后是 shell 与原始命令（已脱敏）。</summary>
-    private static string DirectoryApprovalMessage(Security.CommandDirectoryApproval directory)
+    /// <summary>首行是实际目录（链接解析后），其后是 shell、可选意图/提权信息与原始命令（已脱敏）。</summary>
+    private static string DirectoryApprovalMessage(Security.CommandDirectoryApproval directory,
+        string? description = null, string? justification = null, string? prefixRule = null)
     {
         var message = new StringBuilder().Append("工作区外目录：").Append(directory.Directory);
         if (!string.Equals(directory.RequestedDirectory, directory.Directory,
                 OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
             message.Append("\n请求路径：").Append(directory.RequestedDirectory);
-        return message.Append("\nShell：").Append(directory.Shell)
-            .Append("\n命令：").Append(Security.SecurityContentScanner.Redact(directory.Command)).ToString();
+        message.Append("\nShell：").Append(directory.Shell);
+        if (!string.IsNullOrEmpty(description)) message.Append("\n意图：").Append(description);
+        if (!string.IsNullOrEmpty(justification)) message.Append("\n提权理由：").Append(justification);
+        if (!string.IsNullOrEmpty(prefixRule)) message.Append("\n可复用前缀：").Append(prefixRule);
+        return message.Append("\n命令：").Append(Security.SecurityContentScanner.Redact(directory.Command)).ToString();
+    }
+
+    private static string EscalationApprovalMessage(Security.CommandEscalationApproval escalation,
+        string? description, string? justification)
+    {
+        var message = new StringBuilder().Append("请求在写入隔离之外执行命令。");
+        if (!string.IsNullOrEmpty(description)) message.Append("\n意图：").Append(description);
+        if (!string.IsNullOrEmpty(justification)) message.Append("\n理由：").Append(justification);
+        if (!string.IsNullOrEmpty(escalation.FormattedPrefix)) message.Append("\n可复用前缀：").Append(escalation.FormattedPrefix);
+        return message.Append("\n命令：").Append(Security.SecurityContentScanner.Redact(escalation.Command)).ToString();
+    }
+
+    private static string? ReadCallDescription(string argumentsJson)
+    {
+        if (string.IsNullOrWhiteSpace(argumentsJson)) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(argumentsJson);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object ||
+                !doc.RootElement.TryGetProperty("description", out var elem) ||
+                elem.ValueKind != JsonValueKind.String)
+                return null;
+            var text = elem.GetString()?.Trim();
+            if (string.IsNullOrEmpty(text)) return null;
+            if (text.Length <= 300) return text;
+            var end = char.IsHighSurrogate(text[299]) ? 299 : 300;
+            return text[..end];
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
     }
 
     public Task SetExecutionModeAsync(string mode, CancellationToken cancellationToken = default)

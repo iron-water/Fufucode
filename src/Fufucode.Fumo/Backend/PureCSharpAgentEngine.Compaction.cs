@@ -415,15 +415,29 @@ public sealed partial class PureCSharpAgentEngine
         }
     }
 
-    /// <summary>从 run_command 的结果首行读取退出码（格式固定为 `ExitCode: N`）。</summary>
+    /// <summary>从 run_command 结果头部读取退出码（跳过写入隔离/超时横幅行后匹配 `ExitCode: N`）。</summary>
     private static string? TryReadExitCode(string content)
     {
         const string prefix = "ExitCode:";
-        if (!content.StartsWith(prefix, StringComparison.Ordinal)) return null;
-        var newline = content.IndexOf('\n');
-        var line = newline < 0 ? content : content[..newline];
-        var value = line[prefix.Length..].Trim();
-        return value.Length == 0 ? null : value;
+        var pos = 0;
+        for (var lineIndex = 0; lineIndex < 3 && pos < content.Length; lineIndex++)
+        {
+            var newline = content.IndexOf('\n', pos);
+            var end = newline < 0 ? content.Length : newline;
+            var line = content.AsSpan(pos, end - pos).TrimEnd('\r');
+            if (line.StartsWith(prefix, StringComparison.Ordinal))
+            {
+                var value = line[prefix.Length..].Trim();
+                return value.Length == 0 ? null : value.ToString();
+            }
+            if (!line.StartsWith("[此命令在写入隔离下执行]", StringComparison.Ordinal) &&
+                !line.StartsWith("命令执行超时", StringComparison.Ordinal) &&
+                !line.StartsWith("命令在启动阶段超时", StringComparison.Ordinal))
+                return null;
+            if (newline < 0) break;
+            pos = newline + 1;
+        }
+        return null;
     }
 
     private static void CollectTouchedFile(PureToolCall call, List<string> files)

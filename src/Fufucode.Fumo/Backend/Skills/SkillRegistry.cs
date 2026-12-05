@@ -176,9 +176,11 @@ public sealed class SkillRegistry : IPureToolDispatcher
         try
         {
             using var document = System.Text.Json.JsonDocument.Parse(call.ArgumentsJson);
+            if (document.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object)
+                return Task.FromResult(new PureToolResult(call.Id, false, "工具参数必须是 JSON 对象。"));
             var name = document.RootElement.TryGetProperty("name", out var nameElement) &&
                        nameElement.ValueKind == System.Text.Json.JsonValueKind.String
-                ? nameElement.GetString()
+                ? nameElement.GetString()?.Trim()
                 : null;
 
             if (string.IsNullOrWhiteSpace(name))
@@ -189,8 +191,13 @@ public sealed class SkillRegistry : IPureToolDispatcher
             }
 
             if (!TryGet(name, out var skill))
-                return Task.FromResult(new PureToolResult(call.Id, false,
-                    $"未找到技能 '{name}'。可用：{string.Join(", ", ModelInvocable.Select(s => s.Name))}。"));
+            {
+                var available = ModelInvocable;
+                var hint = available.Count == 0
+                    ? $"未找到技能 '{name}'；当前没有可加载的技能。"
+                    : $"未找到技能 '{name}'。可用：{string.Join(", ", available.Select(s => s.Name))}。";
+                return Task.FromResult(new PureToolResult(call.Id, false, hint));
+            }
             if (skill.DisableModelInvocation)
                 return Task.FromResult(new PureToolResult(call.Id, false,
                     $"技能 '{skill.Name}' 禁止模型自动加载；请由用户使用 /skill:{skill.Name} 调用。"));
@@ -234,23 +241,24 @@ public sealed class SkillRegistry : IPureToolDispatcher
         builder.AppendLine();
         builder.AppendLine(skill.Instructions);
 
-        var files = ListEntries(skill.Directory);
+        var (files, totalFiles) = ListEntries(skill.Directory);
         if (files.Count > 0)
         {
             builder.AppendLine();
             builder.AppendLine("技能目录内的文件：");
             foreach (var file in files) builder.AppendLine("- " + file);
+            if (totalFiles > files.Count)
+                builder.AppendLine($"- ...（其余 {totalFiles - files.Count} 项已省略，共 {totalFiles} 项）");
         }
         return builder.ToString().TrimEnd();
     }
 
-    private static IReadOnlyList<string> ListEntries(string directory)
+    private static (IReadOnlyList<string> Items, int Total) ListEntries(string directory)
     {
         try
         {
-            return Directory.GetFileSystemEntries(directory)
+            var all = Directory.GetFileSystemEntries(directory)
                 .OrderBy(path => path, StringComparer.Ordinal)
-                .Take(50)
                 .Select(path =>
                 {
                     var name = Path.GetFileName(path);
@@ -258,10 +266,11 @@ public sealed class SkillRegistry : IPureToolDispatcher
                 })
                 .Where(name => !string.Equals(name, "SKILL.md", StringComparison.OrdinalIgnoreCase))
                 .ToArray();
+            return (all.Length <= 50 ? all : all[..50], all.Length);
         }
         catch
         {
-            return [];
+            return ([], 0);
         }
     }
 }

@@ -8,22 +8,30 @@ public sealed partial class ScriptCatalog
 {
     public IEnumerable<Capability> ManagementTools()
     {
-        yield return Meta("kernel_inspect", "查看代、前缀、缓存用量、审批、脚本及挂载错误。", "{}", Inspect, ToolEffect.Read);
-        yield return Meta("plugin_scaffold", "生成脚本模板和宿主契约类型注解。", """{"language":{"type":"string"}}""", Scaffold, ToolEffect.Read);
-        yield return Meta("plugin_test", "在一次性解释器中用样本验证工具。", """{"tool":{"type":"object"},"sample":{"type":"object"}}""", Test);
-        yield return Meta("plugin_mount", "验证并挂载工具，默认仅当前会话；持久化需要授权。", """{"tool":{"type":"object"},"scope":{"enum":["session","project","global"]},"sample":{"type":"object"}}""", Mount);
-        yield return Meta("plugin_unmount", "移除指定作用域的覆盖。", """{"name":{"type":"string"},"scope":{"enum":["session","project","global"]}}""", Unmount);
-        yield return Meta("plugin_call", "按名字执行已发现的脚本，无须修改本代工具前缀。", """{"name":{"type":"string"},"arguments":{"type":"object"}}""", Call, ToolEffect.Unknown);
+        yield return Meta("kernel_inspect", "查看代、前缀、缓存用量、上下文预算、审批、脚本及挂载错误。", "{}", Inspect, ToolEffect.Read, 32 * 1024);
+        yield return Meta("plugin_scaffold", "生成脚本模板和宿主契约类型注解。", """{"language":{"type":"string"}}""", Scaffold, ToolEffect.Read, 32 * 1024);
+        yield return Meta("plugin_test", "在一次性解释器中用样本验证工具。", """{"tool":{"type":"object"},"sample":{"type":"object"}}""", Test, ToolEffect.Session, 32 * 1024);
+        yield return Meta("plugin_mount", "验证并挂载工具，默认仅当前会话；持久化需要授权。", """{"tool":{"type":"object"},"scope":{"enum":["session","project","global"]},"sample":{"type":"object"}}""", Mount, ToolEffect.Session, 8 * 1024);
+        yield return Meta("plugin_unmount", "移除指定作用域的覆盖。", """{"name":{"type":"string"},"scope":{"enum":["session","project","global"]}}""", Unmount, ToolEffect.Session, 4 * 1024);
+        yield return Meta("plugin_call", "按名字执行已发现的脚本，无须修改本代工具前缀。", """{"name":{"type":"string"},"arguments":{"type":"object"}}""", Call, ToolEffect.Unknown, 48 * 1024);
     }
     private static Capability Meta(string name, string description, string properties, Func<JsonElement, CancellationToken, Task<string>> execute,
-        ToolEffect effect = ToolEffect.Session) => new(new(new(name, description, "{\"type\":\"object\",\"properties\":" + properties + "}"), effect),
-        async (call, ct) => { using var args = JsonDocument.Parse(call.ArgumentsJson); return new(call.Id, true, await execute(args.RootElement, ct)); });
+        ToolEffect effect = ToolEffect.Session, int? maxResultChars = null) => new(new(new(name, description, "{\"type\":\"object\",\"properties\":" + properties + "}"), effect) { MaxResultChars = maxResultChars },
+        async (call, ct) =>
+        {
+            using var args = JsonDocument.Parse(call.ArgumentsJson);
+            if (args.RootElement.ValueKind != JsonValueKind.Object)
+                return new(call.Id, false, "工具参数必须是 JSON 对象。");
+            return new(call.Id, true, await execute(args.RootElement, ct).ConfigureAwait(false));
+        });
     private async Task<string> Inspect(JsonElement args, CancellationToken ct)
     {
         await _change.WaitAsync(ct); try { var sample = log.InspectContext(); return JsonSerializer.Serialize(new { generation = log.CurrentGeneration, approval = permissions().Level.ToString(),
             prefix = sample.Request?.Prefix, cache = new { state = sample.State.ToString(), generation = sample.Generation,
                 sampleSequence = sample.SampleSequence, promptTokens = sample.PromptTokens, cachedTokens = sample.CachedTokens,
                 hitRate = sample.HitRate, reason = sample.CacheUnknownReason },
+            context = new { capacityTokens = sample.Request?.CapacityTokens, remainingTokens = sample.RemainingTokens,
+                windowShare = sample.WindowShare, eventCount = log.Count },
             grants = authority.Effective.ToString(), tools = Capabilities.Select(c => c.Descriptor.Definition), modules = _services.Status, errors = _errors,
             loadedCSharpVersions = DynamicCSharp.LoadedVersions, restartSuggested = DynamicCSharp.LoadedVersions >= 64 }); }
         finally { _change.Release(); }
@@ -76,9 +84,13 @@ public sealed partial class ScriptCatalog
     }
     private async Task<string> Call(JsonElement args, CancellationToken ct)
     {
-        var name = args.GetProperty("name").GetString();
+        if (!args.TryGetProperty("name", out var nameElem) || nameElem.ValueKind != JsonValueKind.String || nameElem.GetString() is not { Length: > 0 } name)
+            throw new ArgumentException("缺少必需参数 'name'。");
         var c = Capabilities.FirstOrDefault(c => c.Descriptor.Name == name) ?? throw new KeyNotFoundException(name);
-        var r = await c.Execute(new(Guid.NewGuid().ToString("N"), name!, args.GetProperty("arguments").GetRawText()), ct);
+        var argumentsJson = args.TryGetProperty("arguments", out var argElem) && argElem.ValueKind != JsonValueKind.Null
+            ? (argElem.ValueKind == JsonValueKind.Object ? argElem.GetRawText() : throw new ArgumentException("参数 'arguments' 必须是 JSON 对象。"))
+            : "{}";
+        var r = await c.Execute(new(Guid.NewGuid().ToString("N"), name, argumentsJson), ct).ConfigureAwait(false);
         return r.Success ? r.Content : throw new InvalidOperationException(r.Content);
     }
     private static string Scope(JsonElement args) => !args.TryGetProperty("scope", out var s) ? "session" : s.GetString() switch

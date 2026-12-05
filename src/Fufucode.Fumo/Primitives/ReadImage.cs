@@ -42,13 +42,16 @@ public sealed partial class ProductionToolDispatcher
                 },
                 "required": ["path"]
             }
-            """), ToolEffect.Read, PathArgument: "path"),
+            """), ToolEffect.Read, PathArgument: "path") { MaxResultChars = 8 * 1024 },
         static (d, c, t) => d.ExecuteReadImageAsync(c, t));
 
     private async Task<PureToolResult> ExecuteReadImageAsync(PureToolCall call, CancellationToken ct)
     {
         using var doc = JsonDocument.Parse(call.ArgumentsJson);
+        if (doc.RootElement.ValueKind != JsonValueKind.Object)
+            return new PureToolResult(call.Id, false, "工具参数必须是 JSON 对象。");
         if (!doc.RootElement.TryGetProperty("path", out var pathElem) ||
+            pathElem.ValueKind != JsonValueKind.String ||
             pathElem.GetString() is not { Length: > 0 } rawPath ||
             string.IsNullOrWhiteSpace(rawPath))
         {
@@ -69,14 +72,22 @@ public sealed partial class ProductionToolDispatcher
         if (!File.Exists(target))
             return new PureToolResult(call.Id, false, $"图片文件不存在：'{rawPath}'。");
 
-        var info = new FileInfo(target);
-        if (info.Length <= 0)
-            return new PureToolResult(call.Id, false, $"图片文件为空：'{rawPath}'。");
-        if (info.Length > MaxReadImageBytes)
-            return new PureToolResult(call.Id, false,
-                $"图片 '{rawPath}' 大小为 {info.Length} 字节，超过 read_image 上限（{MaxReadImageBytes / 1024 / 1024} MiB）；请先缩小后再读取。");
-
-        var bytes = await File.ReadAllBytesAsync(target, ct).ConfigureAwait(false);
+        byte[] bytes;
+        try
+        {
+            // 共享读写/删除且有界读取：避免截图工具占用失败，也消除 FileInfo.Length 与读取之间的 TOCTOU 竞态。
+            var (readBytes, tooLarge) = await ReadFileBytesBoundedAsync(target, MaxReadImageBytes, ct).ConfigureAwait(false);
+            if (tooLarge || readBytes is null)
+                return new PureToolResult(call.Id, false,
+                    $"图片 '{rawPath}' 大小超过 read_image 上限（{MaxReadImageBytes / 1024 / 1024} MiB）；请先缩小后再读取。");
+            if (readBytes.Length == 0)
+                return new PureToolResult(call.Id, false, $"图片文件为空：'{rawPath}'。");
+            bytes = readBytes;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return new PureToolResult(call.Id, false, $"无法读取图片 '{rawPath}'：{ex.Message}");
+        }
         var declaredMime = DeclaredImageMimeForExtension(Path.GetExtension(target));
         var sniffedMime = SniffNativeImageMediaType(bytes);
         if (sniffedMime is null)
@@ -116,6 +127,9 @@ public sealed partial class ProductionToolDispatcher
                 var normalized = normalize(bytes, sniffedMime);
                 if (normalized.Bytes is { Length: > 0 } && !string.IsNullOrWhiteSpace(normalized.MimeType))
                 {
+                    if (normalized.Bytes.Length > MaxReadImageBytes)
+                        return new PureToolResult(call.Id, false,
+                            $"规范化后的图片 '{rawPath}' 大小为 {normalized.Bytes.Length} 字节，超过上限（{MaxReadImageBytes / 1024 / 1024} MiB）。");
                     wireBytes = normalized.Bytes;
                     wireMime = normalized.MimeType;
                     width = normalized.Width > 0 ? normalized.Width : width;

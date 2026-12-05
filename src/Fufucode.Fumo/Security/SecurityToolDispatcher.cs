@@ -8,9 +8,12 @@ public sealed class SecurityToolDispatcher : IPureToolDispatcher
 {
     private static readonly AsyncLocal<bool> RequiredSlot = new();
     private static readonly AsyncLocal<CommandDirectoryApproval?> DirectorySlot = new();
+    private static readonly AsyncLocal<CommandEscalationApproval?> EscalationSlot = new();
     public static bool SecurityApprovalRequired => RequiredSlot.Value;
     /// <summary>当前审批还要授权的工作区外命令起始目录；审批入口据此展示目录、shell 与命令。</summary>
     public static CommandDirectoryApproval? PendingDirectoryApproval => DirectorySlot.Value;
+    /// <summary>当前审批还要授权的写入隔离外执行请求（含理由与可选复用前缀）。</summary>
+    public static CommandEscalationApproval? PendingEscalationApproval => EscalationSlot.Value;
     public IPureToolDispatcher Inner { get; }
     public SecurityPolicyEvaluator Evaluator { get; }
     private readonly SecurityAuditStore _audit;
@@ -38,8 +41,10 @@ public sealed class SecurityToolDispatcher : IPureToolDispatcher
             {
                 var priorRequired = RequiredSlot.Value;
                 var priorDirectory = DirectorySlot.Value;
+                var priorEscalation = EscalationSlot.Value;
                 RequiredSlot.Value = decision.Action == SecurityAction.Ask;
                 DirectorySlot.Value = decision.DirectoryApproval;
+                EscalationSlot.Value = decision.EscalationApproval;
                 try
                 {
                     using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -50,7 +55,12 @@ public sealed class SecurityToolDispatcher : IPureToolDispatcher
                     if (!approved)
                         return Reject(call, new(SecurityAction.Deny, "approval", "人工确认被拒绝、超时或取消。"));
                 }
-                finally { RequiredSlot.Value = priorRequired; DirectorySlot.Value = priorDirectory; }
+                finally
+                {
+                    RequiredSlot.Value = priorRequired;
+                    DirectorySlot.Value = priorDirectory;
+                    EscalationSlot.Value = priorEscalation;
+                }
             }
         }
         ct.ThrowIfCancellationRequested();
@@ -62,6 +72,7 @@ public sealed class SecurityToolDispatcher : IPureToolDispatcher
         }
         catch (SecurityPolicyException) { return Reject(call, new(SecurityAction.Deny, "policy", "安全策略不可读。")); }
         using var directory = decision.DirectoryApproval is { } approval ? ApproveDirectory(call, approval) : null;
+        using var escalation = decision.EscalationApproval is { } esc ? ApproveEscalation(call, esc) : null;
         return await DispatchApprovedAsync(call, decision, ct).ConfigureAwait(false);
     }
 
@@ -107,6 +118,13 @@ public sealed class SecurityToolDispatcher : IPureToolDispatcher
         var grants = Evaluator.CommandDirectories!;
         if (approval.SessionGrantRequested) grants.Grant(approval.Directory);
         return grants.ApproveOnce(call, approval.Directory);
+    }
+    private IDisposable? ApproveEscalation(PureToolCall call, CommandEscalationApproval approval)
+    {
+        if (Evaluator.CommandPrefixes is not { } grants) return null;
+        if (approval.SessionGrantRequested && approval.PrefixRule is { Count: > 0 } prefix)
+            grants.Grant(prefix);
+        return grants.ApproveOnce(call, approval.Command);
     }
     private string Snapshot() => JsonSerializer.Serialize(Evaluator.Store.Current, SecurityPolicyStore.Json);
     private PureToolResult Reject(PureToolCall call, SecurityDecision decision)

@@ -37,40 +37,102 @@ public sealed class WorkspaceTimeline(ShadowGitHistory history, KernelEventLog l
     public IEnumerable<Capability> Tools()
     {
         yield return new(new(new("workspace_diff", "比较本会话的两个工作区检查点。",
-            """{"type":"object","properties":{"from":{"type":"string"},"to":{"type":"string"}},"required":["from","to"]}"""), ToolEffect.Read),
+            """{"type":"object","properties":{"from":{"type":"string"},"to":{"type":"string"}},"required":["from","to"]}"""), ToolEffect.Read) { MaxResultChars = 48 * 1024 },
             async (call, ct) =>
             {
-                using var doc = JsonDocument.Parse(call.ArgumentsJson); return new(call.Id, true,
-                await history.DiffAsync(Id(doc, "from"), Id(doc, "to"), ct));
+                using var doc = JsonDocument.Parse(call.ArgumentsJson);
+                if (doc.RootElement.ValueKind != JsonValueKind.Object)
+                    return new(call.Id, false, "工具参数必须是 JSON 对象。");
+                if (!TryReadCheckpointId(doc, "from", out var fromId, out var fromErr))
+                    return new(call.Id, false, fromErr!);
+                if (!TryReadCheckpointId(doc, "to", out var toId, out var toErr))
+                    return new(call.Id, false, toErr!);
+                var diff = await history.DiffAsync(fromId!, toId!, ct).ConfigureAwait(false);
+                return new(call.Id, true, string.IsNullOrEmpty(diff) ? "（两个检查点之间无差异）" : diff);
             });
         yield return new(new(new("workspace_restore", ShadowGitHistory.RestoreNotice,
-            """{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"""), ToolEffect.Write),
+            """{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"""), ToolEffect.Write) { MaxResultChars = 4 * 1024 },
             async (call, ct) =>
             {
-                using var doc = JsonDocument.Parse(call.ArgumentsJson); await history.RestoreAsync(Id(doc, "id"), ct);
+                using var doc = JsonDocument.Parse(call.ArgumentsJson);
+                if (doc.RootElement.ValueKind != JsonValueKind.Object)
+                    return new(call.Id, false, "工具参数必须是 JSON 对象。");
+                if (!TryReadCheckpointId(doc, "id", out var id, out var err))
+                    return new(call.Id, false, err!);
+                await history.RestoreAsync(id!, ct).ConfigureAwait(false);
                 return new(call.Id, true, ShadowGitHistory.RestoreNotice);
             });
         yield return new(new(new("recall", "按事件序号闭区间取回原文；长结果用 offset、limit 分页。",
-            """{"type":"object","properties":{"from":{"type":"integer"},"to":{"type":"integer"},"offset":{"type":"integer"},"limit":{"type":"integer"}},"required":["from","to"]}"""), ToolEffect.Read),
+            """{"type":"object","properties":{"from":{"type":"integer"},"to":{"type":"integer"},"offset":{"type":"integer"},"limit":{"type":"integer"}},"required":["from","to"]}"""), ToolEffect.Read) { MaxResultChars = 48 * 1024 },
             (call, ct) =>
             {
-                using var doc = JsonDocument.Parse(call.ArgumentsJson); var args = doc.RootElement;
-                int first = args.GetProperty("from").GetInt32(), last = args.GetProperty("to").GetInt32();
-                if (first < 1 || last < first || last > log.Count) throw new ArgumentOutOfRangeException("事件范围无效");
+                ct.ThrowIfCancellationRequested();
+                using var doc = JsonDocument.Parse(call.ArgumentsJson);
+                var args = doc.RootElement;
+                if (args.ValueKind != JsonValueKind.Object)
+                    return Task.FromResult(new PureToolResult(call.Id, false, "工具参数必须是 JSON 对象。"));
+                if (!args.TryGetProperty("from", out var fromElem) || fromElem.ValueKind != JsonValueKind.Number || !fromElem.TryGetInt32(out var first) ||
+                    !args.TryGetProperty("to", out var toElem) || toElem.ValueKind != JsonValueKind.Number || !toElem.TryGetInt32(out var last))
+                    return Task.FromResult(new PureToolResult(call.Id, false, "缺少必需整数参数 'from' 或 'to'。"));
+                var totalEvents = log.Count;
+                if (totalEvents == 0)
+                    return Task.FromResult(new PureToolResult(call.Id, false, "当前会话尚无事件记录。"));
+                if (first < 1 || last < first || last > totalEvents)
+                    return Task.FromResult(new PureToolResult(call.Id, false,
+                        $"事件范围 {first}..{last} 无效；当前可用范围为 1..{totalEvents}。"));
                 var events = log.Read(first - 1).Take(last - first + 1);
                 var text = string.Join('\n', events.Select(e => $"[{e.Sequence} {e.Kind}] " +
                     (e.Result?.Content ?? (e.Message is { } m ? JsonSerializer.Serialize(m) : JsonSerializer.Serialize(e)))));
-                int offset = args.TryGetProperty("offset", out var o) ? o.GetInt32() : 0;
-                int limit = args.TryGetProperty("limit", out var l) ? Math.Clamp(l.GetInt32(), 1, 32_000) : 16_000;
-                if ((uint)offset > text.Length) throw new ArgumentOutOfRangeException("offset");
-                int count = Math.Min(limit, text.Length - offset);
+                var offset = 0;
+                if (args.TryGetProperty("offset", out var o) && o.ValueKind != JsonValueKind.Null)
+                {
+                    if (o.ValueKind != JsonValueKind.Number || !o.TryGetInt32(out offset) || offset < 0)
+                        return Task.FromResult(new PureToolResult(call.Id, false, "参数 'offset' 必须是非负整数。"));
+                }
+                var limit = 16_000;
+                if (args.TryGetProperty("limit", out var l) && l.ValueKind != JsonValueKind.Null)
+                {
+                    if (l.ValueKind != JsonValueKind.Number || !l.TryGetInt32(out var requestedLimit) || requestedLimit < 1)
+                        return Task.FromResult(new PureToolResult(call.Id, false, "参数 'limit' 必须是大于 0 的整数。"));
+                    limit = Math.Clamp(requestedLimit, 1, 32_000);
+                }
+                if (offset > text.Length)
+                    return Task.FromResult(new PureToolResult(call.Id, false,
+                        $"offset {offset} 超出区间文本长度（共 {text.Length} 字符）。"));
+                if (offset < text.Length && char.IsLowSurrogate(text[offset]))
+                    offset++;
+                var count = Math.Min(limit, text.Length - offset);
+                if (count > 0 && offset + count < text.Length && char.IsHighSurrogate(text[offset + count - 1]))
+                    count--;
                 return Task.FromResult(new PureToolResult(call.Id, true, text.Substring(offset, count) +
-                    (offset + count < text.Length ? $"\n[recall {first}..{last}，next offset={offset + count}]" : "")));
+                    (offset + count < text.Length ? $"\n[recall {first}..{last}，共 {text.Length} 字符，next offset={offset + count}]" : "")));
             });
     }
-    private string Id(JsonDocument doc, string key)
+    private bool TryReadCheckpointId(JsonDocument doc, string key, out string? id, out string? error)
     {
-        var id = WorkspaceGit.Oid(doc.RootElement.GetProperty(key).GetString() ?? "");
-        return log.Read().Any(e => e.Checkpoint == id) ? id : throw new ArgumentException("此检查点不属于本会话。");
+        id = null;
+        if (!doc.RootElement.TryGetProperty(key, out var elem) || elem.ValueKind != JsonValueKind.String ||
+            elem.GetString() is not { Length: > 0 } raw)
+        {
+            error = $"缺少必需参数 '{key}'。";
+            return false;
+        }
+        try
+        {
+            var oid = WorkspaceGit.Oid(raw);
+            if (!log.Read().Any(e => e.Checkpoint == oid))
+            {
+                error = $"此检查点不属于本会话：'{raw}'。";
+                return false;
+            }
+            id = oid;
+            error = null;
+            return true;
+        }
+        catch (ArgumentException ex)
+        {
+            error = $"检查点 ID '{raw}' 无效：{ex.Message}";
+            return false;
+        }
     }
 }

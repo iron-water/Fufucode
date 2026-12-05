@@ -51,10 +51,18 @@ public partial class ExtensionUiDialogWindow : Window
                 // “始终允许”与系统通知上的同名按钮同义：落一条按项目 + 工具的记忆规则。
                 if (_alwaysAllow is not null)
                     AddButton("始终允许", () => { _alwaysAllow(); Answer(PiExtensionUiResponse.Confirm(true)); });
-                // FUMO 工作区外的命令起始目录：只批准这一次，或允许本会话之后在该目录树启动命令。
+                // FUMO 工作区外命令起始目录 / 写入隔离外复用前缀：只批准这一次，或授权到本会话。
                 if (SharedApprovalGate.AllowsSession(request))
                 {
-                    AddButton("本会话允许在此启动命令",
+                    var hasDirectory = !string.IsNullOrEmpty(Field("directory"));
+                    var hasPrefix = !string.IsNullOrEmpty(Field("prefixRule"));
+                    var sessionLabel = (hasDirectory, hasPrefix) switch
+                    {
+                        (true, true) => "本会话允许此目录与前缀",
+                        (false, true) => "本会话允许此前缀",
+                        _ => "本会话允许在此启动命令"
+                    };
+                    AddButton(sessionLabel,
                         () => Answer(PiExtensionUiResponse.WithValue(CommandDirectoryApproval.SessionResponse)));
                     AddButton("仅本次允许", () => Answer(PiExtensionUiResponse.Confirm(true)), accent: true);
                 }

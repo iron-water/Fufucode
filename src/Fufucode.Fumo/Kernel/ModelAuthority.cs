@@ -27,29 +27,43 @@ public sealed class ModelAuthority(Func<ModelGrant> grantedByUser, ModelGrant ho
     }.AsReadOnly();
 
     public Capability Configure(Func<PureCSharpAgentEngine> engine) => new(new(new("kernel_configure", "在用户授权内修改调度、超时、压缩门槛或下代渲染策略。",
-        """{"type":"object","required":["action","value"],"properties":{"action":{"type":"string","enum":["timeout","skip_writes_after_failure","compaction_threshold","renderer"]},"id":{"type":"string"},"value":{}}}"""), ToolEffect.Session),
+        """{"type":"object","required":["action","value"],"properties":{"action":{"type":"string","enum":["timeout","skip_writes_after_failure","compaction_threshold","renderer"]},"id":{"type":"string"},"value":{}}}"""), ToolEffect.Session) { MaxResultChars = 2 * 1024 },
         (call, ct) =>
         {
             ct.ThrowIfCancellationRequested();
             using var doc = JsonDocument.Parse(call.ArgumentsJson); var args = doc.RootElement;
-            var value = args.GetProperty("value");
-            switch (args.GetProperty("action").GetString())
+            if (args.ValueKind != JsonValueKind.Object)
+                return Task.FromResult(new PureToolResult(call.Id, false, "工具参数必须是 JSON 对象。"));
+            if (!args.TryGetProperty("action", out var actionElem) || actionElem.ValueKind != JsonValueKind.String)
+                return Task.FromResult(new PureToolResult(call.Id, false, "缺少必需字符串参数 'action'。"));
+            if (!args.TryGetProperty("value", out var value))
+                return Task.FromResult(new PureToolResult(call.Id, false, "缺少必需参数 'value'。"));
+            switch (actionElem.GetString())
             {
                 case "timeout":
-                    Demand(ModelGrant.Timeout); int seconds = value.GetInt32();
-                    if (seconds is < 1 or > 3600) throw new ArgumentOutOfRangeException("value");
-                    if (!engine().Scheduler.ResetTimeout(args.GetProperty("id").GetString()!, TimeSpan.FromSeconds(seconds)))
+                    Demand(ModelGrant.Timeout);
+                    if (value.ValueKind != JsonValueKind.Number || !value.TryGetInt32(out var seconds) || seconds is < 1 or > 3600)
+                        return Task.FromResult(new PureToolResult(call.Id, false, "timeout 的 value 必须是 1–3600 的整数秒。"));
+                    if (!args.TryGetProperty("id", out var idElem) || idElem.ValueKind != JsonValueKind.String || idElem.GetString() is not { Length: > 0 } callId)
+                        return Task.FromResult(new PureToolResult(call.Id, false, "timeout 需要非空字符串参数 'id'。"));
+                    if (!engine().Scheduler.ResetTimeout(callId, TimeSpan.FromSeconds(seconds)))
                         return Task.FromResult(new PureToolResult(call.Id, false, "没有对应的在途调用。"));
                     break;
                 case "skip_writes_after_failure":
-                    Demand(ModelGrant.Scheduling); var scheduler = engine().Scheduler;
+                    Demand(ModelGrant.Scheduling);
+                    if (value.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                        return Task.FromResult(new PureToolResult(call.Id, false, "skip_writes_after_failure 的 value 必须是布尔值。"));
+                    var scheduler = engine().Scheduler;
                     scheduler.Rules = scheduler.Rules with { SkipWritesAfterFailure = value.GetBoolean() }; break;
                 case "compaction_threshold":
-                    Demand(ModelGrant.Parameters); double fraction = value.GetDouble();
-                    if (!(fraction > 0 && fraction <= 1)) throw new ArgumentOutOfRangeException("value");
+                    Demand(ModelGrant.Parameters);
+                    if (value.ValueKind != JsonValueKind.Number || !value.TryGetDouble(out var fraction) || !(fraction > 0 && fraction <= 1))
+                        return Task.FromResult(new PureToolResult(call.Id, false, "compaction_threshold 的 value 必须在 (0, 1] 范围内。"));
                     engine().CompactionThreshold = fraction; break;
                 case "renderer":
                     Demand(ModelGrant.Renderer);
+                    if (value.ValueKind != JsonValueKind.String)
+                        return Task.FromResult(new PureToolResult(call.Id, false, "renderer 的 value 必须是 default 或 provided。"));
                     var e = engine();
                     e.Rendering.Stage(value.GetString() switch
                     {

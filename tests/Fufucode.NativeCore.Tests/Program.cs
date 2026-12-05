@@ -22,6 +22,7 @@ for (var i = 0; i < args.Length; i++)
         requested.Add("csharp");
         requested.Add("sandbox");
         requested.Add("read");
+        requested.Add("output");
         continue;
     }
     if (args[i] == "--case" && i + 1 < args.Length)
@@ -43,6 +44,7 @@ var implemented = new HashSet<string>(StringComparer.Ordinal)
     "csharp",
     "sandbox",
     "read",
+    "output",
 };
 var failures = 0;
 var passed = new HashSet<string>(StringComparer.Ordinal);
@@ -109,6 +111,7 @@ static Task RunCaseAsync(string name, Checks checks) => name switch
     "csharp" => DynamicCSharpTests.RunAsync(checks),
     "sandbox" => WindowsSandboxTests.RunAsync(checks),
     "read" => ReadToolTests.RunAsync(checks),
+    "output" => OutputToolsTests.RunAsync(checks),
     _ => throw new InvalidOperationException("unknown case " + name),
 };
 

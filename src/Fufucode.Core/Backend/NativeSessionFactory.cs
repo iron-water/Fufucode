@@ -53,21 +53,30 @@ public static class NativeSessionFactory
         log.Bind(persistFilePath);
         var timeline = new WorkspaceTimeline(new(workspaceRoot, settings.DataRoot, workspaces), log, host.CheckpointPerRound,host.RoundCheckpoint);
         var parameters = KernelParameters.Load(projectRoot);
+        var prefixGrants = new Security.CommandPrefixGrants();
         var evaluator = new Security.SecurityPolicyEvaluator(new(settings.DataRoot), workspaceRoot)
-            { ManagedWorkspaceRoot = workspaceRoot };
+            { ManagedWorkspaceRoot = workspaceRoot, CommandPrefixes = prefixGrants };
         log.RulesStamp = () => $"1:{host.Allowed}:{host.Permissions.Level}:{evaluator.Store.Revision}";
         var audit = new Security.SecurityAuditStore(settings.DataRoot);
         var authority = new ModelAuthority(() => evaluator.Store.Current.GrantsFor(projectRoot), host.GrantCeiling);
         var scripts = new ScriptCatalog(projectRoot, settings.DataRoot, authority, log, () => host.Permissions);
         PureCSharpAgentEngine? activeEngine = null;
         var configure = authority.Configure(() => activeEngine ?? throw new InvalidOperationException("会话尚未启动。"));
+        var contextRemaining = ContextBudgetCapability.For(log, () => activeEngine?.CompactionThreshold ?? parameters.CompactionThreshold);
         var builtin = new ProductionToolDispatcher(workspaceRoot) { SecurityEvaluator = evaluator, CommandServices = host.ApplicationServices,
+            EnforceReadBeforeEdit = true,
             WriteIsolation = call =>
             {
                 var policy = evaluator.Store.Current;
                 if (!policy.WriteIsolation || policy.DisableIsolationInFullMode && host.Permissions.Level == ApprovalLevel.Full) return null;
                 using var args = JsonDocument.Parse(call.ArgumentsJson);
-                if (args.RootElement.TryGetProperty("escalate", out var value) && value.ValueKind == JsonValueKind.True) return null;
+                if (Security.CommandPrefixGrants.IsEscalateRequested(args.RootElement))
+                {
+                    var cmd = args.RootElement.TryGetProperty("command", out var cmdElem) && cmdElem.ValueKind == JsonValueKind.String
+                        ? cmdElem.GetString() ?? string.Empty
+                        : string.Empty;
+                    if (prefixGrants.Permits(call, cmd)) return null;
+                }
                 if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("当前平台不支持 Windows 写入隔离。");
                 return new WindowsWriteSandbox(workspaceRoot, settings.DataRoot, policy.WritableRoots);
             } };
@@ -87,12 +96,13 @@ public static class NativeSessionFactory
             foreach (var tool in timeline.Tools()) yield return tool;
             yield return ApprovalCapability.For(host.Permissions);
             yield return configure;
+            yield return contextRemaining;
             foreach (var c in host.Tools()) yield return c with { Descriptor = c.Descriptor with { Trust = TrustTier.Host } };
             foreach (var c in catalog.ActiveRegistrations)
                 yield return new(CapabilityDescriptor.External(new(c.Name, c.Description, c.ParametersJsonSchema)),
                     (toolRegistry ?? plugins).DispatchAsync);
-            if (skills.HasModelInvocableSkills) yield return new(CapabilityDescriptor.External(SkillRegistry.Definition), skills.DispatchAsync);
-            if (mcp.HasServers) yield return new(CapabilityDescriptor.External(McpGatewayDispatcher.Definition) with { Pools = [new("mcp", 4)] }, gateway.DispatchAsync);
+            if (skills.HasModelInvocableSkills) yield return new(CapabilityDescriptor.External(SkillRegistry.Definition) with { MaxResultChars = 48 * 1024 }, skills.DispatchAsync);
+            if (mcp.HasServers) yield return new(CapabilityDescriptor.External(McpGatewayDispatcher.Definition) with { Pools = [new("mcp", 4)], MaxResultChars = 48 * 1024 }, gateway.DispatchAsync);
         }
         var childBus = new CapabilityBus(BaseRoutes, host) { Observe = entry => log.Append(entry) };
         var childTools = new Security.SecurityToolDispatcher(childBus, evaluator, audit);
@@ -104,9 +114,16 @@ public static class NativeSessionFactory
         {
             foreach (var c in BaseRoutes()) yield return c;
             if (subagents is { IsActive: true } && subagentTool is not null)
-                yield return new(CapabilityDescriptor.External(subagents.ToolDefinition) with { Pools = [new("subagents", 4)] }, subagentTool.DispatchAsync);
+                yield return new(CapabilityDescriptor.External(subagents.ToolDefinition) with { Pools = [new("subagents", 4)], MaxResultChars = 48 * 1024 }, subagentTool.DispatchAsync);
         }
-        var bus = new CapabilityBus(() => Routes().Select(timeline.Track), host) { Observe = entry => log.Append(entry) };
+        var bus = new CapabilityBus(() => Routes().Select(timeline.Track), host)
+        {
+            Observe = entry =>
+            {
+                log.Append(entry);
+                if (entry.Kind == "executed") builtin.ObserveToolResult(entry.Call, entry.Result);
+            }
+        };
         evaluator.Describe = name => bus.Find(name) ?? ProductionToolDispatcher.Describe(name);
         var dispatcher = new Security.SecurityToolDispatcher(bus, evaluator, audit);
         var engine = activeEngine = new PureCSharpAgentEngine(dispatcher, client, host.Budget.Rounds)

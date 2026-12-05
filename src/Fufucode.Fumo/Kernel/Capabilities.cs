@@ -18,6 +18,8 @@ public sealed record CapabilityDescriptor(PureToolDefinition Definition, ToolEff
     public bool ExternalEffects => (Effects & (ToolEffect.Execute | ToolEffect.Network | ToolEffect.Device | ToolEffect.Unknown)) != 0;
     public IReadOnlyList<ResourceClaim> Resources { get; init; } = [];
     public IReadOnlyList<CapacityClaim> Pools { get; init; } = [];
+    /// <summary>工具级结果字符上限；null 表示沿用内核全局 ToolHeadChars + ToolTailChars。</summary>
+    public int? MaxResultChars { get; init; }
     public IReadOnlyList<ResourceClaim> Claims(PureToolCall call, string root) => Effects.HasFlag(ToolEffect.Unknown) || Resources.Count == 0 ? [Claim(call, root)] : Resources;
     public static CapabilityDescriptor External(PureToolDefinition definition) => new(definition, ToolEffect.Unknown, TrustTier.External);
 

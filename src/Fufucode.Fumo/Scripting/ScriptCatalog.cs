@@ -18,7 +18,7 @@ public sealed partial class ScriptCatalog(string project, string data, ModelAuth
     private IAsyncDisposable[]? _bindings;
     public IEnumerable<Capability> Capabilities => _services.All<Capability>().Reverse().DistinctBy(c => c.Descriptor.Name, StringComparer.Ordinal);
     private static readonly HashSet<string> Reserved = new(StringComparer.Ordinal)
-        { "kernel_inspect", "kernel_configure", "approval_tighten", "workspace_restore", "workspace_diff", "recall", "plugin_scaffold", "plugin_test", "plugin_mount", "plugin_unmount", "plugin_call", "kernel_rollback", SkillRegistry.ToolName, McpGatewayDispatcher.ToolName, NativeSubagentContract.ToolName };
+        { "kernel_inspect", "kernel_configure", "approval_tighten", "context_remaining", "workspace_restore", "workspace_diff", "recall", "plugin_scaffold", "plugin_test", "plugin_mount", "plugin_unmount", "plugin_call", "kernel_rollback", SkillRegistry.ToolName, McpGatewayDispatcher.ToolName, NativeSubagentContract.ToolName };
 
     public async Task RefreshAsync(CancellationToken ct)
     {

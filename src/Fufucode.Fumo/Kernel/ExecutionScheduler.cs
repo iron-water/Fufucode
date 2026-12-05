@@ -28,9 +28,17 @@ public sealed class InvocationDeadline : IDisposable
 {
     private readonly Lock _gate = new();
     private readonly CancellationTokenSource _timer = new();
+    private readonly CancellationToken _parent;
     private bool _overridden, _disposed;
-    internal InvocationDeadline(TimeSpan? initial) { if (initial is { } time) _timer.CancelAfter(time); }
+    internal InvocationDeadline(TimeSpan? initial, CancellationToken parent = default)
+    {
+        _parent = parent;
+        if (initial is { } time) _timer.CancelAfter(time);
+    }
     public CancellationToken Token => _timer.Token;
+    /// <summary>仅当本次调用自身超时到期且父取消令牌未触发时为 true。</summary>
+    internal bool IsTimedOut => _timer.IsCancellationRequested && !_parent.IsCancellationRequested;
+    internal bool WasOverridden { get { lock (_gate) return _overridden; } }
     internal static readonly AsyncLocal<InvocationDeadline?> Current = new();
     internal void SetDefault(TimeSpan value) { lock (_gate) if (!_disposed && !_overridden) _timer.CancelAfter(value); }
     public bool Reset(TimeSpan value)
@@ -112,7 +120,7 @@ public sealed class KernelScheduler
 
             async Task<PureToolResult> Invoke()
             {
-                using var timer = new InvocationDeadline(rules.DefaultTimeout);
+                using var timer = new InvocationDeadline(rules.DefaultTimeout, cancellation.Token);
                 if (!_active.TryAdd(call.Id, timer)) return Error(call, "当前会话有同 ID 的在途调用。");
                 using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellation.Token, timer.Token);
                 List<IDisposable> leases = []; var previous = InvocationDeadline.Current.Value;
