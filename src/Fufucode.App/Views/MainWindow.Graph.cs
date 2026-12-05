@@ -18,7 +18,7 @@ using Fufucode.App.Integration;
 using Fufucode.App.ViewModels;
 using Fufucode.Core;
 using Fufucode.Core.Plugins;
-using Fufucode.Plugins.AutoDev.Graph;
+using Fufucode.AutoDev.Graph;
 
 namespace Fufucode.App;
 

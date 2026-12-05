@@ -38,7 +38,7 @@ internal static class TestUtil
         end.Tags?.FirstOrDefault(pair => pair.Key == key).Value;
 
     /// <summary>把记录还原成结束快照（测试里喂给接收端）。</summary>
-    public static PerfSpanEnd ToEnd(Fufucode.Plugins.PerformanceMonitor.SpanRecord record) =>
+    public static PerfSpanEnd ToEnd(Fufucode.Extensions.PerformanceMonitor.SpanRecord record) =>
         new(new PerfSpanStart(record.TraceId, record.SpanId, record.ParentSpanId, record.Name, record.StartTicks),
             record.Status switch
             {

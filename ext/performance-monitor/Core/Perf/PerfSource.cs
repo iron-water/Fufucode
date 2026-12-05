@@ -1,32 +1,18 @@
 using Fufucode.Core.Diagnostics;
 using Fufucode.Core.Diagnostics.Perf;
 
-namespace Fufucode.Plugins.PerformanceMonitor;
+namespace Fufucode.Extensions.PerformanceMonitor;
 
-/// <summary>
-/// 页面统一的数据来源：本实例持有接收端时直接读本地记录器；否则经 Core 契约读另一个
-/// 加载上下文里的接收端。两条路径产出同一种 <see cref="SpanRecord"/>，上层无需区分。
-/// </summary>
-internal sealed class PerfSource
+/// <summary>页面统一的数据来源：把记录器快照转成 <see cref="SpanRecord"/>。</summary>
+internal sealed class PerfSource(PerfRecorder recorder, IPerfContextSource? contextSource = null)
 {
-    private readonly PerfRecorder? _local;
-    private readonly IPerfDataSource? _remote;
-
-    private readonly IPerfContextSource? _contextSource;
-    public PerfSource(PerfRecorder local, IPerfDataSource? remote, IPerfContextSource? contextSource = null)
-    {
-        _local = local;
-        _remote = remote;
-        _contextSource = contextSource;
-    }
-
-    private IPerfDataSource Data => _remote ?? _local!;
+    private IPerfDataSource Data => recorder;
 
     public long TotalWritten => Data.TotalSpansWritten;
 
     public int ActiveSpanCount => Data.ActiveSpanCount;
 
-    public PerfSessionContext? SessionContext => _contextSource?.ReadSessionContext() ?? Data.SessionContext;
+    public PerfSessionContext? SessionContext => contextSource?.ReadSessionContext() ?? Data.SessionContext;
 
     public List<SpanRecord> SnapshotSpans() => Convert(Data.SnapshotSpans());
 

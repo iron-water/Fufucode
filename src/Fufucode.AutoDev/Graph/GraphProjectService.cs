@@ -1,9 +1,9 @@
 using Fufucode.App.Abstractions.Graph;
 using Fufucode.Core.Automation.Rebirth;
 using Microsoft.Data.Sqlite;
-using static Fufucode.Plugins.AutoDev.Graph.GraphStorage;
+using static Fufucode.AutoDev.Graph.GraphStorage;
 
-namespace Fufucode.Plugins.AutoDev.Graph;
+namespace Fufucode.AutoDev.Graph;
 
 /// <summary>Durable Graph projection and managed execution over the single Rebirth project authority.</summary>
 public sealed partial class GraphProjectService : IGraphProjectService, IGraphOrganizationService

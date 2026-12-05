@@ -4,7 +4,7 @@ using Fufucode.Core.Automation;
 using Fufucode.Core.Automation.Harnesses;
 using Fufucode.Core.Automation.Hosting;
 using Fufucode.Hosting.Tests;
-using Fufucode.Plugins.AutoDev.Engine.Harnesses;
+using Fufucode.AutoDev.Engine.Harnesses;
 using static Fufucode.Hosting.Tests.Fixture;
 using static Fufucode.Hosting.Tests.Verify;
 

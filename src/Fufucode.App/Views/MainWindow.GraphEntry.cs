@@ -10,7 +10,7 @@ using Fufucode.App.Infrastructure;
 using Fufucode.App.Integration;
 using Fufucode.App.ViewModels;
 using Fufucode.Core;
-using Fufucode.Plugins.AutoDev;
+using Fufucode.AutoDev;
 
 namespace Fufucode.App;
 

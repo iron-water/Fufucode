@@ -7,8 +7,8 @@ using System.Threading.Tasks;
 using Fufucode.Core;
 using Fufucode.Core.Backend;
 using Fufucode.Core.Plugins;
-using Fufucode.Plugins.BrowserUse;
-using Fufucode.Plugins.ComputerUse;
+using Fufucode.Extensions.BrowserUse;
+using Fufucode.Extensions.ComputerUse;
 
 namespace Fufucode.App.Backend.Tests;
 
@@ -165,7 +165,7 @@ internal static class PluginCapabilityTests
         // 8. AeroSkin 适配器包物理生命周期与皮肤贡献验证
         var aeroSource = Path.Combine(layout.Root, "aero-source");
         Directory.CreateDirectory(aeroSource);
-        var aeroAsmPath = typeof(Fufucode.Plugins.AeroSkin.AeroSkinAvaloniaAdapter).Assembly.Location;
+        var aeroAsmPath = typeof(Fufucode.Extensions.AeroSkin.AeroSkinAvaloniaAdapter).Assembly.Location;
         var aeroDllName = Path.GetFileName(aeroAsmPath);
         File.Copy(aeroAsmPath, Path.Combine(aeroSource, aeroDllName), overwrite: true);
         File.WriteAllText(Path.Combine(aeroSource, "manifest.json"),

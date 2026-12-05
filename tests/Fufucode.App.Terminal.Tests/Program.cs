@@ -14,10 +14,10 @@ using Avalonia.VisualTree;
 using Fufucode.App.Infrastructure;
 using Fufucode.App.ViewModels;
 using Fufucode.App.Views;
-using Fufucode.Plugins.Terminal.Features.TerminalExperience;
-using Fufucode.Plugins.Terminal.Infrastructure;
-using Fufucode.Plugins.Terminal.ViewModels;
-using Fufucode.Plugins.Terminal.Views;
+using Fufucode.Extensions.Terminal.Features.TerminalExperience;
+using Fufucode.Extensions.Terminal.Infrastructure;
+using Fufucode.Extensions.Terminal.ViewModels;
+using Fufucode.Extensions.Terminal.Views;
 
 namespace Fufucode.App.Terminal.Tests;
 
@@ -50,20 +50,20 @@ internal static partial class Program
             if (args.Contains("--conpty-dock") || args.Contains("--native-dock")) { RunLiveDockChecks(); return 0; }
             if (args.Contains("--conpty-shell"))
             {
-                Console.WriteLine(Task.Run(() => Fufucode.Plugins.Terminal.SelfTest.TerminalSelfTest
+                Console.WriteLine(Task.Run(() => Fufucode.Extensions.Terminal.SelfTest.TerminalSelfTest
                     .RunConPtyShellProfileSmokeAsync(Environment.CurrentDirectory)).GetAwaiter().GetResult());
                 return 0;
             }
             if (args.Contains("--conpty-p0"))
             {
                 // Run off the headless dispatcher thread: blocking it would deadlock the async smoke.
-                Console.WriteLine(Task.Run(() => Fufucode.Plugins.Terminal.SelfTest.TerminalSelfTest
+                Console.WriteLine(Task.Run(() => Fufucode.Extensions.Terminal.SelfTest.TerminalSelfTest
                     .RunConPtyP0SmokeAsync(Environment.CurrentDirectory)).GetAwaiter().GetResult());
                 return 0;
             }
             if (args.Contains("--conpty"))
             {
-                Console.WriteLine(Task.Run(() => Fufucode.Plugins.Terminal.SelfTest.TerminalSelfTest
+                Console.WriteLine(Task.Run(() => Fufucode.Extensions.Terminal.SelfTest.TerminalSelfTest
                     .RunConPtySmokeAsync(Environment.CurrentDirectory)).GetAwaiter().GetResult());
                 return 0;
             }
@@ -606,7 +606,7 @@ internal static partial class Program
         var pageRoot = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "fufucode-terminal-page-" + Guid.NewGuid().ToString("N"));
         try
         {
-            using var page = new Fufucode.Plugins.Terminal.TerminalDockPage(pageRoot);
+            using var page = new Fufucode.Extensions.Terminal.TerminalDockPage(pageRoot);
             page.SetProject(Environment.CurrentDirectory, useMock: true);
             page.Show();
             var dock = (TerminalDockViewModel)page.View.DataContext!;
@@ -642,7 +642,7 @@ internal static partial class Program
     // ---------- 6. 插件页面契约：视图适配器 → 宿主页面 → 项目级状态 ----------
     private static void RunPluginPageChecks()
     {
-        var adapter = new Fufucode.Plugins.Terminal.TerminalAvaloniaAdapter();
+        var adapter = new Fufucode.Extensions.Terminal.TerminalAvaloniaAdapter();
         Check(adapter.PluginId == "workspace.terminal" && adapter.HostAdapter == "avalonia",
             "terminal-adapter-identity");
         var standaloneScope = Fufucode.Core.Plugins.PluginScope.CreateStandalone(
@@ -652,7 +652,7 @@ internal static partial class Program
         standaloneScope.DisposeAsync().AsTask().GetAwaiter().GetResult();
 
         // Direct TerminalDockPage contract checks in default load context.
-        using (var directPage = new Fufucode.Plugins.Terminal.TerminalDockPage(Environment.CurrentDirectory))
+        using (var directPage = new Fufucode.Extensions.Terminal.TerminalDockPage(Environment.CurrentDirectory))
         {
             directPage.SetProject(Environment.CurrentDirectory, useMock: true);
             Check(!directPage.HasTabs && directPage.CommandInput is not null, "terminal-page-starts-empty-with-command-input");
@@ -672,10 +672,10 @@ internal static partial class Program
         {
             var payloadSource = System.IO.Path.Combine(root, "payload");
             System.IO.Directory.CreateDirectory(payloadSource);
-            var pluginSource = System.IO.Path.GetDirectoryName(typeof(Fufucode.Plugins.Terminal.TerminalAvaloniaAdapter).Assembly.Location)!;
+            var pluginSource = System.IO.Path.GetDirectoryName(typeof(Fufucode.Extensions.Terminal.TerminalAvaloniaAdapter).Assembly.Location)!;
             System.IO.File.Copy(
-                System.IO.Path.Combine(pluginSource, "Fufucode.Plugins.Terminal.dll"),
-                System.IO.Path.Combine(payloadSource, "Fufucode.Plugins.Terminal.dll"),
+                System.IO.Path.Combine(pluginSource, "Fufucode.Extensions.Terminal.dll"),
+                System.IO.Path.Combine(payloadSource, "Fufucode.Extensions.Terminal.dll"),
                 overwrite: true);
             var manifestPath = System.IO.Path.Combine(pluginSource, "manifest.json");
             if (System.IO.File.Exists(manifestPath))
@@ -683,7 +683,7 @@ internal static partial class Program
             else
                 System.IO.File.WriteAllText(
                     System.IO.Path.Combine(payloadSource, "manifest.json"),
-                    """{"id":"workspace.terminal","version":"2.0.1","adapters":{"avalonia":"Fufucode.Plugins.Terminal.dll"}}""");
+                    """{"id":"workspace.terminal","version":"2.0.1","adapters":{"avalonia":"Fufucode.Extensions.Terminal.dll"}}""");
 
             var layout = new Fufucode.Core.AppDataLayout(root);
             var store = new Fufucode.Core.Plugins.PluginStateStore(layout);
@@ -767,10 +767,10 @@ internal static partial class Program
             }
             else
             {
-                var pluginSource = System.IO.Path.GetDirectoryName(typeof(Fufucode.Plugins.Terminal.TerminalAvaloniaAdapter).Assembly.Location)!;
+                var pluginSource = System.IO.Path.GetDirectoryName(typeof(Fufucode.Extensions.Terminal.TerminalAvaloniaAdapter).Assembly.Location)!;
                 System.IO.File.Copy(
-                    System.IO.Path.Combine(pluginSource, "Fufucode.Plugins.Terminal.dll"),
-                    System.IO.Path.Combine(target, "Fufucode.Plugins.Terminal.dll"),
+                    System.IO.Path.Combine(pluginSource, "Fufucode.Extensions.Terminal.dll"),
+                    System.IO.Path.Combine(target, "Fufucode.Extensions.Terminal.dll"),
                     true);
                 var manifestFile = System.IO.Path.Combine(pluginSource, "manifest.json");
                 if (System.IO.File.Exists(manifestFile))
@@ -778,7 +778,7 @@ internal static partial class Program
                 else
                     System.IO.File.WriteAllText(
                         System.IO.Path.Combine(target, "manifest.json"),
-                        """{"id":"workspace.terminal","version":"2.0.1","adapters":{"avalonia":"Fufucode.Plugins.Terminal.dll"}}""");
+                        """{"id":"workspace.terminal","version":"2.0.1","adapters":{"avalonia":"Fufucode.Extensions.Terminal.dll"}}""");
             }
             var layout = new Fufucode.Core.AppDataLayout(root);
             new Fufucode.Core.Plugins.PluginStateStore(layout).Install("workspace.terminal");

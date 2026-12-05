@@ -1,7 +1,7 @@
 using Fufucode.Claude;
 using Fufucode.Core;
 
-namespace Fufucode.Plugins.Claude;
+namespace Fufucode.Extensions.Claude;
 
 /// <summary>
 /// Claude 适配器的诊断接口 → Core 的统一诊断日志。

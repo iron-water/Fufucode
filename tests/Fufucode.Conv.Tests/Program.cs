@@ -1,5 +1,5 @@
 using Fufucode.Conv.Tests;
-using Fufucode.Plugins.AutoDev.Engine.Harnesses;
+using Fufucode.AutoDev.Engine.Harnesses;
 
 BatchHarnessAdapters.Register();
 

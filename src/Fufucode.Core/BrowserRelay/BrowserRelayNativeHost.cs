@@ -5,7 +5,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading.Channels;
 using Fufucode.App.Abstractions;
-using Fufucode.Core.Plugins;
+using Fufucode.Core.Extensions;
 
 namespace Fufucode.Core.BrowserRelay;
 
@@ -31,11 +31,10 @@ public sealed class BrowserRelayNativeHost : IAsyncDisposable
     private readonly ConcurrentDictionary<string, SessionPump> _sessionPumps = new(StringComparer.Ordinal);
 
     private readonly PersistentSessionManager? _ownedManager;
-    private readonly PluginPackageManager? _ownedPlugins;
+    private readonly ExtensionRuntime? _ownedExtensions;
     private readonly BrowserRelaySessionService _sessions;
     private readonly NativeRelayBrowserBridge _reverseBridge;
-    private readonly Func<CancellationToken, Task>? _pluginInitializer;
-    private int _pluginsInitialized;
+    private Task? _extensionsStarted;
     private bool _closed;
 
     public BrowserRelayNativeHost(
@@ -57,24 +56,11 @@ public sealed class BrowserRelayNativeHost : IAsyncDisposable
         {
             var manager = new PersistentSessionManager(string.Empty, string.Empty, _layout);
             manager.ClientName = "browser-relay";
-            var pluginState = new PluginStateStore(_layout);
-            var toolRegistry = new PluginToolRegistry(new PluginCapabilityGateway(pluginState));
-            var plugins = new PluginPackageManager(
-                _layout,
-                toolRegistry,
-                pluginState,
-                hostSupportsUi: false);
-            plugins.Services.Provide<ExternalBrowserBridge>(_reverseBridge);
-            manager.BindKernel = (project, _) => new(new("cli", project.Path) { ApplicationServices = plugins.Services }, () => [toolRegistry], new PluginStateSystemPromptProvider(pluginState));
-
-            _pluginInitializer = ct =>
-            {
-                ct.ThrowIfCancellationRequested();
-                plugins.InitializeInstalledPlugins();
-                return Task.CompletedTask;
-            };
+            var extensions = new ExtensionRuntime(new() { DataRoot = _layout.Root });
+            manager.Backends = extensions.Backends;
+            manager.BindKernel = (project, _) => extensions.Bind(new("cli", project.Path));
+            _ownedExtensions = extensions;
             _ownedManager = manager;
-            _ownedPlugins = plugins;
             _sessions = new BrowserRelaySessionService(_layout, manager);
         }
     }
@@ -255,7 +241,7 @@ public sealed class BrowserRelayNativeHost : IAsyncDisposable
 
             case "createSession":
             {
-                EnsurePluginsInitialized(ct);
+                await EnsureExtensionsStartedAsync().ConfigureAwait(false);
                 var project = ReadString(p, "project") ?? ReadString(p, "projectId") ?? ReadString(p, "path") ?? string.Empty;
                 var backend = ReadString(p, "backend");
                 var name = ReadString(p, "name");
@@ -269,7 +255,7 @@ public sealed class BrowserRelayNativeHost : IAsyncDisposable
 
             case "openSession" or "getSnapshot":
             {
-                EnsurePluginsInitialized(ct);
+                await EnsureExtensionsStartedAsync().ConfigureAwait(false);
                 var sid = RequireSessionId(p);
                 var snapJson = await _sessions.GetSnapshotJsonAsync(sid, ct).ConfigureAwait(false);
                 await EnsureSubscribedAsync(sid, ct).ConfigureAwait(false);
@@ -304,7 +290,7 @@ public sealed class BrowserRelayNativeHost : IAsyncDisposable
 
             case "forkSession":
             {
-                EnsurePluginsInitialized(ct);
+                await EnsureExtensionsStartedAsync().ConfigureAwait(false);
                 var sid = RequireSessionId(p);
                 var entryId = ReadString(p, "entryId");
                 var snapJson = await _sessions.ForkSessionJsonAsync(sid, entryId, ct).ConfigureAwait(false);
@@ -326,7 +312,7 @@ public sealed class BrowserRelayNativeHost : IAsyncDisposable
 
             case "prompt" or "steer":
             {
-                EnsurePluginsInitialized(ct);
+                await EnsureExtensionsStartedAsync().ConfigureAwait(false);
                 var sid = RequireSessionId(p);
                 await EnsureSubscribedAsync(sid, ct).ConfigureAwait(false);
                 var text = ReadString(p, "text") ?? string.Empty;
@@ -413,14 +399,15 @@ public sealed class BrowserRelayNativeHost : IAsyncDisposable
         }
     }
 
-    private void EnsurePluginsInitialized(CancellationToken ct)
+    /// <summary>首次需要会话时启动扩展；激活失败记在扩展状态里，不阻断基本会话。</summary>
+    private Task EnsureExtensionsStartedAsync()
     {
-        if (_pluginInitializer is null) return;
-        if (Interlocked.Exchange(ref _pluginsInitialized, 1) == 0)
+        if (_ownedExtensions is not { } extensions) return Task.CompletedTask;
+        return LazyInitializer.EnsureInitialized(ref _extensionsStarted, async () =>
         {
-            try { _pluginInitializer(ct).GetAwaiter().GetResult(); }
-            catch { /* 插件初始化失败不阻断基本会话 */ }
-        }
+            await extensions.ProvideAsync<ExternalBrowserBridge>(_reverseBridge).ConfigureAwait(false);
+            await extensions.StartAsync(null).ConfigureAwait(false);
+        });
     }
 
     private async Task EnsureSubscribedAsync(string sessionId, CancellationToken ct)
@@ -677,8 +664,8 @@ public sealed class BrowserRelayNativeHost : IAsyncDisposable
             await pump.DisposeAsync().ConfigureAwait(false);
         _sessionPumps.Clear();
         await _sessions.DisposeAsync().ConfigureAwait(false);
-        if (_ownedPlugins is not null)
-            await _ownedPlugins.DisposeAsync().ConfigureAwait(false);
+        if (_ownedExtensions is not null)
+            await _ownedExtensions.DisposeAsync().ConfigureAwait(false);
         _writeLock.Dispose();
         _reverseGate.Dispose();
     }

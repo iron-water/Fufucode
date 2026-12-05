@@ -17,7 +17,7 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/Fufucode.Core/Fufucode.Core.csproj" />
-    <ProjectReference Include="../../ext/performance-monitor/Core/Fufucode.Plugins.PerformanceMonitor.csproj" />
-    <ProjectReference Include="../../ext/performance-monitor/Avalonia/Fufucode.Plugins.PerformanceMonitor.Avalonia.csproj" />
+    <ProjectReference Include="../../ext/performance-monitor/Core/Fufucode.Extensions.PerformanceMonitor.csproj" />
+    <ProjectReference Include="../../ext/performance-monitor/Avalonia/Fufucode.Extensions.PerformanceMonitor.Avalonia.csproj" />
   </ItemGroup>
 </Project>

@@ -10,7 +10,6 @@ using System.Threading.Tasks;
 using Fufucode.App.Abstractions;
 using Fufucode.Core;
 using Fufucode.Core.Diagnostics;
-using Fufucode.Core.Plugins;
 
 namespace Fufucode.Core.Backend;
 
@@ -49,13 +48,8 @@ public sealed partial class NativeCSharpChatSession
             if (_skills?.HasModelInvocableSkills == true) list.Add(SkillRegistry.Definition);
         }
 
-        if (!planOnly && _pluginTools is { } pt)
-        {
-            foreach (var reg in pt.ActiveRegistrations)
-            {
-                list.Add(new PureToolDefinition(reg.Name, reg.Description, reg.ParametersJsonSchema));
-            }
-        }
+        if (!planOnly && _extensionTools is { } extensions)
+            list.AddRange(extensions().Select(c => c.Descriptor.Definition));
         return list;
     }
 
@@ -99,7 +93,7 @@ public sealed partial class NativeCSharpChatSession
 
     private IEnumerable<(string Name, string? Value)> PromptSections()
     {
-        yield return ("插件提示", _systemPromptProvider?.Current);
+        yield return ("扩展提示", _extensionPrompt?.Invoke());
         var policy = (_engine as PureCSharpAgentEngine)?.Primitives?.SecurityEvaluator?.Store.Current;
         yield return ("安全中心建议", policy is { Enabled: true, ReviewInstructions.Count: > 0 } ? string.Join("\n", policy.ReviewInstructions) : null);
         yield return ("技能目录", _skills?.BuildPromptSection());

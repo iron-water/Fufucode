@@ -2,7 +2,7 @@ using System.Text.Json;
 using Fufucode.Core.Automation;
 using Fufucode.Core.Automation.Hosting;
 
-namespace Fufucode.Plugins.AutoDev.Cli;
+namespace Fufucode.AutoDev.Cli;
 
 /// <summary>Explicit local entry point for the existing single execution host.</summary>
 public static class CliHostCommands

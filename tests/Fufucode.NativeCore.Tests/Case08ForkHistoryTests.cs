@@ -1,5 +1,5 @@
 using Fufucode.Core.Backend;
-using Fufucode.Plugins.Subagents;
+using Fufucode.Extensions.Subagents;
 
 namespace Fufucode.NativeCore.Tests;
 

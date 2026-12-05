@@ -2,7 +2,6 @@ using System.Text.Json;
 using Fufucode.Core;
 using Fufucode.Core.Backend;
 using Fufucode.Core.Imports;
-using Fufucode.Core.Plugins;
 
 namespace Fufucode.Cli;
 
@@ -74,7 +73,11 @@ public static class Program
             await Console.Error.WriteLineAsync(error.GetBaseException().Message);
             return RuntimeError;
         }
-        finally { Console.CancelKeyPress -= cancel; }
+        finally
+        {
+            Console.CancelKeyPress -= cancel;
+            await CliExtensionHost.DisposeAsync();
+        }
     }
 
     private static async Task<int> ExecuteCommandAsync(CliOptions options, PersistentSession? active,
@@ -169,13 +172,13 @@ public static class Program
                 if (active is not null) return await ModelCommandAsync(active, options, cancellationToken);
                 await using (var session = await OpenSessionAsync(options, cancellationToken, allowNew: true))
                     return await ModelCommandAsync(session, options, cancellationToken);
-            case "extensions":
+            case "pi-extensions":
                 // list is metadata-only; reject bad arity before runtime discovery.
                 if (args.SequenceEqual(["list"]))
                     return await CliMaintenanceCommands.RunExtensionsAsync(layout, options.ProjectPath, args, options.Json,
                         Console.Out, cancellationToken: cancellationToken);
                 if (args.Count != 2 || args[0] is not ("enable" or "disable"))
-                    throw new ArgumentException("Usage: extensions list | enable <path> | disable <path>.");
+                    throw new ArgumentException("Usage: pi-extensions list | enable <path> | disable <path>.");
                 var manager = CreateManager(options);
                 return await CliMaintenanceCommands.RunExtensionsAsync(layout, options.ProjectPath, args, options.Json,
                     Console.Out, manager, options.SessionId, cancellationToken);
@@ -183,8 +186,8 @@ public static class Program
                 return await CliMaintenanceCommands.RunDiagnosticsAsync(layout, args, options.Json, Console.Out, cancellationToken);
             case "runtime":
                 return await CliRuntimeCommands.RunAsync(options, Console.Out, cancellationToken);
-            case "plugins":
-                return await CliPluginCommands.RunAsync(options, Console.Out, cancellationToken);
+            case "extensions" or "ext":
+                return await CliExtensionCommands.RunAsync(options, Console.Out, cancellationToken);
             case "approve":
                 if (active?.Chat is not IExtensionUiSession ui)
                     throw new ArgumentException("approve requires the current chat/REPL process; an independent invocation cannot reply to another process.");
@@ -432,7 +435,7 @@ public static class Program
                 if (line is null || line is "/exit" or "/quit") break;
                 if (string.IsNullOrWhiteSpace(line)) continue;
                 var first = line.TrimStart().Split((char[]?)null, 2, StringSplitOptions.RemoveEmptyEntries)[0].TrimStart('/');
-                if (first is "sessions" or "models" or "settings" or "extensions" or "diag" or "approve"
+                if (first is "sessions" or "models" or "settings" or "pi-extensions" or "extensions" or "ext" or "diag" or "approve"
                     or "changes" or "usage" or "help" or "open" or "status" or "commands" or "backends" or "ui")
                 {
                     if (first == "help") { await Console.Error.WriteLineAsync(CliOptions.Usage); continue; }
@@ -455,7 +458,7 @@ public static class Program
                     var tokens = CliCommandLine.Split(line.TrimStart().TrimStart('/'));
                     var command = options with { Command = tokens[0], Arguments = tokens.Skip(1).ToArray(), SessionId = session?.Session.Id ?? options.SessionId };
                     // A change verifies a fresh Pi process; release this process's session lease first.
-                    var reopen = first == "extensions" && tokens.Length == 3 && tokens[1] is "enable" or "disable";
+                    var reopen = first == "pi-extensions" && tokens.Length == 3 && tokens[1] is "enable" or "disable";
                     var deletingCurrent = first == "sessions" && tokens.Length == 3 && tokens[1] == "delete" && tokens[2] == session?.Session.Id;
                     if (reopen || deletingCurrent)
                     {
@@ -616,28 +619,10 @@ public static class Program
     private static async Task<PersistentSession> OpenSessionAsync(CliOptions options,
         CancellationToken cancellationToken, bool allowNew = false)
     {
-        var layout = new AppDataLayout(options.AppDataRoot);
         var manager = CreateManager(options);
         var projectPath = AppDataLayout.NormalizeProjectPath(options.ProjectPath);
         ProjectExtensionService.ApplyToManager(manager, projectPath);
-
-        // 初始化已安装插件（如性能监控与子代理）并把插件工具注册表接入 FUMO
-        var stateStore = new PluginStateStore(layout);
-        var gateway = new PluginCapabilityGateway(stateStore);
-        var toolRegistry = new PluginToolRegistry(gateway);
-        var pluginManager = new PluginPackageManager(layout, toolRegistry, stateStore, hostSupportsUi: false);
-        try
-        {
-            pluginManager.InitializeInstalledPlugins(projectPath);
-            foreach (var (k, v) in pluginManager.LoadErrors)
-                Console.Error.WriteLine($"[Plugin load error: {k}] {v}");
-            manager.BindKernel = (project, _) => new(new("cli", project.Path) { ApplicationServices = pluginManager.Services }, () => [toolRegistry], new PluginStateSystemPromptProvider(stateStore));
-
-        }
-        catch (Exception ex)
-        {
-            Console.Error.WriteLine($"[Plugin initialization error] {ex.Message}");
-        }
+        await CliExtensionHost.BindAsync(manager, projectPath, cancellationToken);
 
         PersistentSession session;
         if (allowNew && (options.NewSession || options.Backend is not null))
@@ -662,7 +647,6 @@ public static class Program
                     cancellationToken: cancellationToken)
                 : await manager.ResumeAsync(availableSession.Id, cancellationToken);
         }
-        session.Disposables.Add(pluginManager);
         return session;
     }
 
@@ -744,8 +728,8 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
 {
     private static readonly HashSet<string> KnownCommands = new(StringComparer.OrdinalIgnoreCase)
     {
-        "chat", "sessions", "models", "settings", "extensions", "diag", "approve",
-        "changes", "usage", "control", "host", "ui", "open", "runtime", "plugins",
+        "chat", "sessions", "models", "settings", "pi-extensions", "extensions", "ext", "diag", "approve",
+        "changes", "usage", "control", "host", "ui", "open", "runtime",
         "status", "commands", "backends", "graph", "browser-relay"
     };
 
@@ -763,10 +747,10 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
           fufucode sessions import-claude [--from <dir>]... [--all] [--dry-run] [--include-subagents] [--force] [options]
           fufucode models list | set <provider/modelId> | thinking [level] [options]
           fufucode settings get [key] | set <key> <value> [options]
-          fufucode extensions list | enable <path> | disable <path> [options]
+          fufucode pi-extensions list | enable <path> | disable <path> [options]
           fufucode diag export [path] [options]
           fufucode runtime status [id] | install <id> --from <zip|url> [--sha256 HEX] | remove <id>
-          fufucode plugins status | install <id> --from <zip|url> [--sha256 HEX] | remove <id> | enable <id> | disable <id>
+          fufucode extensions [status] | enable <id> | disable <id> | reset <id>   (alias: ext)
           fufucode changes list [--scope workspace|session] [options]
           fufucode changes diff <path> [--context N] [options]
           fufucode usage show [options]

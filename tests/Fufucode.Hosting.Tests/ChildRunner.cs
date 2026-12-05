@@ -2,7 +2,7 @@ using System.Text.Json;
 using Fufucode.Core.Automation;
 using Fufucode.Core.Automation.Harnesses;
 using Fufucode.Core.Automation.Hosting;
-using Fufucode.Plugins.AutoDev.Engine.Harnesses;
+using Fufucode.AutoDev.Engine.Harnesses;
 
 namespace Fufucode.Hosting.Tests;
 

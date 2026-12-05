@@ -1,10 +1,10 @@
 using Fufucode.Core.Diagnostics;
 using Fufucode.Core.Diagnostics.Perf;
 
-namespace Fufucode.Plugins.PerformanceMonitor;
+namespace Fufucode.Extensions.PerformanceMonitor;
 
 /// <summary>
-/// 性能监控插件的数据接收端：脱敏、存入环形缓冲、写入 JSONL、聚合、跑异常规则。
+/// 性能监控扩展的数据接收端：脱敏、存入环形缓冲、写入 JSONL、聚合、跑异常规则。
 /// 所有方法都从调用线程（模型流、工具、UI）同步调用，因此只做 O(1)/O(tags) 的工作，
 /// 落盘交给 <see cref="PerfJsonlWriter"/> 的后台任务。
 /// </summary>
@@ -66,7 +66,7 @@ public sealed class PerfRecorder : IPerfSink, IPerfModeProvider, IPerfLiveSink, 
 
     public PerfSessionContext? SessionContext => Volatile.Read(ref _sessionContext);
 
-    // ── IPerfDataSource（跨加载上下文的只读视图） ──
+    // ── IPerfDataSource（页面只读视图） ──
     long IPerfDataSource.TotalSpansWritten => _ring.TotalWritten;
 
     IReadOnlyList<PerfSpanData> IPerfDataSource.SnapshotSpans() => ToData(_ring.Snapshot());

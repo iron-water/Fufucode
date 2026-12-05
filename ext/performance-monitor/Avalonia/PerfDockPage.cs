@@ -1,24 +1,22 @@
+using Fufucode.Core.Diagnostics.Perf;
 using Avalonia.Controls;
 
-namespace Fufucode.Plugins.PerformanceMonitor;
+namespace Fufucode.Extensions.PerformanceMonitor;
 
 /// <summary>
-/// 性能页宿主适配器。实际界面在 <see cref="PerfCenterView"/>：
+/// 性能停靠页。实际界面在 <see cref="PerfCenterView"/>：
 /// 左侧“概览 / 分析”两视图，概览只讲用户指标，分析覆盖启动、span 树、时间线与检查器。
 /// </summary>
-public sealed class PerfDockPage : IDisposable
+public sealed class PerfDockPage : ContentControl, IDisposable
 {
     private readonly PerfCenterView _view;
 
-    public PerfDockPage(PerfRecorder recorder, string dataRoot, Fufucode.Core.Diagnostics.IPerfDataSource? remote = null,
-        Fufucode.Core.Diagnostics.Perf.IPerfContextSource? contextSource = null)
+    public PerfDockPage(PerfRecorder recorder, string dataRoot, IPerfContextSource? contextSource = null)
     {
         DataRoot = dataRoot;
-        // 非接收端实例通过 remote 读取真正采集数据；两者都没有时才退回本地空记录器。
-        _view = new PerfCenterView(new PerfSource(recorder, remote, contextSource));
+        _view = new PerfCenterView(new PerfSource(recorder, contextSource));
+        Content = _view;
     }
-
-    public Control Content => _view;
 
     public string DataRoot { get; }
 

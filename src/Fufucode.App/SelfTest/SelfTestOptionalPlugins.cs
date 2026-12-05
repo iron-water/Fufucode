@@ -10,9 +10,9 @@ internal static class SelfTestOptionalPlugins
 {
     private static readonly (string Id, string Dll, string Slug)[] Plugins =
     [
-        ("workspace.browser", "Fufucode.Plugins.Browser.dll", "browser"),
-        ("workspace.library", "Fufucode.Plugins.Library.dll", "library"),
-        ("workspace.local-review", "Fufucode.Plugins.LocalReview.dll", "local-review"),
+        ("workspace.browser", "Fufucode.Extensions.Browser.dll", "browser"),
+        ("workspace.library", "Fufucode.Extensions.Library.dll", "library"),
+        ("workspace.local-review", "Fufucode.Extensions.LocalReview.dll", "local-review"),
     ];
 
     public static void EnsureInstalled(string dataRoot)

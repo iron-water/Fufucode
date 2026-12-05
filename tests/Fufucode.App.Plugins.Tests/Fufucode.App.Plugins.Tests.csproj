@@ -11,6 +11,6 @@
     <ProjectReference Include="../../src/Fufucode.Core/Fufucode.Core.csproj" />
     <!-- 无头页面绑定测试需要真实 Avalonia 控件与编译绑定；沿用 App.Library.Tests 的做法引用 App。 -->
     <ProjectReference Include="../../src/Fufucode.App/Fufucode.App.csproj" />
-    <ProjectReference Include="../../ext/backend-pi/Fufucode.Plugins.Pi.csproj" />
+    <ProjectReference Include="../../ext/backend-pi/Fufucode.Extensions.Pi.csproj" />
   </ItemGroup>
 </Project>

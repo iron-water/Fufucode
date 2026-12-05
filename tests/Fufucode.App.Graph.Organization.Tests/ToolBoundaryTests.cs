@@ -1,6 +1,6 @@
 using System.Text.Json;
 using Fufucode.App.Abstractions.Graph;
-using Fufucode.Plugins.AutoDev.Graph;
+using Fufucode.AutoDev.Graph;
 
 internal static class ToolBoundaryTests
 {

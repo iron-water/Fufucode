@@ -2,7 +2,7 @@ using Fufucode.Core;
 using System.Text.Json;
 using Fufucode.Cli;
 using Fufucode.Core.Automation.Hosting;
-using Fufucode.Plugins.AutoDev;
+using Fufucode.AutoDev;
 
 internal static class CliHostTests
 {

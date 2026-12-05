@@ -3,7 +3,7 @@ using Fufucode.App.Abstractions.Graph;
 using Fufucode.App.Integration;
 using Fufucode.Core;
 using Fufucode.Core.Automation;
-using Fufucode.Plugins.AutoDev.Graph;
+using Fufucode.AutoDev.Graph;
 
 var root = Path.Combine(Environment.GetEnvironmentVariable("FUFUCODE_TEST_ROOT") ?? Path.GetTempPath(), "fufucode-legacy-host-tests-" + Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(root);

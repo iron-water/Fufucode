@@ -3,12 +3,11 @@ using Fufucode.App.Abstractions.Graph;
 using Fufucode.Core;
 using Fufucode.Core.Automation;
 using Fufucode.Core.Backend;
-using Fufucode.Core.Plugins;
-using Fufucode.Plugins.AutoDev.Graph;
+using Fufucode.AutoDev.Graph;
 
 namespace Fufucode.App.Integration;
 
-public sealed class GraphNativeExecutor(AppDataLayout layout, Func<GraphRunRequest, IPluginToolHandler?> tools,
+public sealed class GraphNativeExecutor(AppDataLayout layout, Func<GraphRunRequest, GraphToolHandler?> tools,
     Func<PersistentSession, Task<IDisposable?>>? attachApproval = null, Func<string, bool>? sessionInUse = null,
     Func<GraphRunRequest, bool>? authorize = null, Func<GraphRunRequest, Task<GraphIntegrationRepairBinding?>>? resolveRepair = null,
     Func<string, bool>? toolAllowed = null, string? thinkingLevel = null, int? maxIterations = null) : IGraphRunExecutor, IGraphIndependentReviewer
@@ -33,15 +32,14 @@ public sealed class GraphNativeExecutor(AppDataLayout layout, Func<GraphRunReque
         if (request.BaseCommit is not null && view.BaseCommit != request.BaseCommit) throw new InvalidOperationException("已有任务视图使用不同基线。");
         var cwd = view.Root; var wi = view.Record.Identity;
         request.ObserveWorkspace?.Invoke("opened", cwd, wi.BaseCommit!);
-        var handler = tools(request); bool Writer() => identity.CanWrite && identity.RequestBatch is not { Length: > 0 } && (!request.HandoffRequired || handler is GraphToolHandler g && g.AllowsHandoffEffects());
-        IEnumerable<Capability> Routes() => handler?.Registrations.Select(t => new Capability(new(new(t.Name, t.Description, t.ParametersJsonSchema), ToolEffect.Session, TrustTier.Host), handler.ExecuteAsync)) ?? [];
+        var handler = tools(request); bool Writer() => identity.CanWrite && identity.RequestBatch is not { Length: > 0 } && (!request.HandoffRequired || handler?.AllowsHandoffEffects() == true);
         manager.BindKernel = (_, _) => new(new("graph", cwd, identity.CanWrite ? ToolEffect.All : ToolEffect.Read | ToolEffect.Session)
         {
             WorkspaceIdentity = wi,
             CheckpointPerRound = true,
             GrantCeiling = identity.CanWrite ? ModelGrant.All : ModelGrant.None,
             Budget = new(maxIterations, TimeSpan.FromMinutes(request.Options.BudgetMinutes)),
-            Tools = Routes,
+            Tools = () => handler?.Capabilities ?? [],
             RoundCheckpoint = id => request.ObserveWorkspace?.Invoke("checkpoint", cwd, id),
             Authorize = d => Authorized() && (toolAllowed?.Invoke(d.Name) ?? true) && (d.Trust == TrustTier.Host || d.PlanSafe || Writer())
         });

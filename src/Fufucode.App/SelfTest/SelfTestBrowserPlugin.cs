@@ -15,7 +15,7 @@ internal static class SelfTestBrowserPlugin
     {
         var target = Path.Combine(dataRoot, "plugins", "workspace.browser");
         if (File.Exists(Path.Combine(target, "manifest.json")) &&
-            File.Exists(Path.Combine(target, "Fufucode.Plugins.Browser.dll"))) return;
+            File.Exists(Path.Combine(target, "Fufucode.Extensions.Browser.dll"))) return;
         var dll = LocatePayload(dataRoot);
         if (dll is null) return;
         Directory.CreateDirectory(target);
@@ -32,14 +32,14 @@ internal static class SelfTestBrowserPlugin
         var located = PluginPayloadLocator.FindPayload("workspace.browser", dataRoot);
         if (located is not null)
         {
-            var candidate = Path.Combine(located, "Fufucode.Plugins.Browser.dll");
+            var candidate = Path.Combine(located, "Fufucode.Extensions.Browser.dll");
             if (File.Exists(candidate)) return candidate;
         }
         var directory = new DirectoryInfo(AppContext.BaseDirectory);
         while (directory is not null)
         {
             var dev = Path.Combine(directory.FullName, "ext", "browser", "bin", "Debug", "net11.0",
-                "Fufucode.Plugins.Browser.dll");
+                "Fufucode.Extensions.Browser.dll");
             if (File.Exists(dev)) return dev;
             directory = directory.Parent;
         }

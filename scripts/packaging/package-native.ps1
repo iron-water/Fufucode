@@ -222,26 +222,26 @@ foreach ($name in $forbidden) {
 # 它们在顶层 ext 下作为独立载荷存在，不是 App 的静态依赖。
 $forbiddenPluginDlls = @(
     # 后端插件：宿主不再静态依赖，插件载荷由 ext 下发。
-    'Fufucode.Plugins.Pi.dll',
+    'Fufucode.Extensions.Pi.dll',
     # 可选功能插件。
-    'Fufucode.Plugins.BrowserUse.dll',
-    'Fufucode.Plugins.Subagents.dll',
-    'Fufucode.Plugins.ComputerUse.dll',
-    'Fufucode.Plugins.Speech.dll',
-    'Fufucode.Plugins.CronSchedules.dll',
-    'Fufucode.Plugins.AeroSkin.dll',
-    'Fufucode.Plugins.SkinMetro.dll',
-    'Fufucode.Plugins.SkinMaterial3.dll',
-    'Fufucode.Plugins.SkinLuna.dll',
-    'Fufucode.Plugins.SkinLiquidGlass.dll',
-    'Fufucode.Plugins.AutoDev.dll',
-    'Fufucode.Plugins.Terminal.dll',
-    'Fufucode.Plugins.LayerFs.dll',
-    'Fufucode.Plugins.LayerFs.Avalonia.dll',
-    'Fufucode.Plugins.Nvx.dll',
-    'Fufucode.Plugins.Browser.dll',
-    'Fufucode.Plugins.Library.dll',
-    'Fufucode.Plugins.LocalReview.dll'
+    'Fufucode.Extensions.BrowserUse.dll',
+    'Fufucode.Extensions.Subagents.dll',
+    'Fufucode.Extensions.ComputerUse.dll',
+    'Fufucode.Extensions.Speech.dll',
+    'Fufucode.Extensions.CronSchedules.dll',
+    'Fufucode.Extensions.AeroSkin.dll',
+    'Fufucode.Extensions.SkinMetro.dll',
+    'Fufucode.Extensions.SkinMaterial3.dll',
+    'Fufucode.Extensions.SkinLuna.dll',
+    'Fufucode.Extensions.SkinLiquidGlass.dll',
+    'Fufucode.AutoDev.dll',
+    'Fufucode.Extensions.Terminal.dll',
+    'Fufucode.Extensions.LayerFs.dll',
+    'Fufucode.Extensions.LayerFs.Avalonia.dll',
+    'Fufucode.Extensions.Nvx.dll',
+    'Fufucode.Extensions.Browser.dll',
+    'Fufucode.Extensions.Library.dll',
+    'Fufucode.Extensions.LocalReview.dll'
 )
 foreach ($dll in $forbiddenPluginDlls) {
     if (Test-Path -LiteralPath (Join-Path $packageRoot "app/$dll")) {

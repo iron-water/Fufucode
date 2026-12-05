@@ -2,7 +2,7 @@ using System.Xml;
 using System.Xml.Linq;
 using Fufucode.App.Abstractions.Graph;
 
-namespace Fufucode.Plugins.AutoDev.Graph;
+namespace Fufucode.AutoDev.Graph;
 
 internal sealed record GraphSource(string EntityId, string Path, string Kind, string Hash, string Detail);
 internal sealed record GraphScanResult(IReadOnlyList<GraphModule> Modules, IReadOnlyList<GraphRelation> Relations,

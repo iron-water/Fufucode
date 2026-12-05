@@ -1,7 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 
-namespace Fufucode.Plugins.AutoDev;
+namespace Fufucode.AutoDev;
 
 /// <summary>Shared, stable identity and location for the AutoDev rebirth kernel.</summary>
 internal static class RebirthPaths

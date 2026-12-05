@@ -1,5 +1,5 @@
 using Fufucode.App.Features.Automation;
-using Fufucode.Plugins.AutoDev.Engine.Harnesses;
+using Fufucode.AutoDev.Engine.Harnesses;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -16,7 +16,7 @@ using Fufucode.App.Infrastructure;
 using Fufucode.App.SelfTest;
 using Fufucode.Core;
 using Fufucode.Core.Plugins;
-using Fufucode.Plugins.AutoDev;
+using Fufucode.AutoDev;
 using Avalonia.Markup.Xaml.Styling;
 using Avalonia.Themes.Fluent;
 

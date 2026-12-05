@@ -11,7 +11,7 @@ using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Markup.Xaml.MarkupExtensions;
 
-namespace Fufucode.Plugins.Sketch;
+namespace Fufucode.Extensions.Sketch;
 
 public sealed class SketchEditorWindow : Window
 {

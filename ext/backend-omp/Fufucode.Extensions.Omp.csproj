@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>$(FufucodeTargetFramework)</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <!--
+    OMP 是外部 CLI 进程契约，RPC 线路与 Pi 相同。插件携带 Fufucode.Extensions.Pi.dll 作为
+    RPC 客户端载荷；omp.exe 本身由用户安装或由运行时分发包提供。
+  -->
+  <ItemGroup>
+    <ProjectReference Include="../../src/Fufucode.Core/Fufucode.Core.csproj" Private="false" ExcludeAssets="runtime" />
+    <ProjectReference Include="../backend-pi/Fufucode.Extensions.Pi.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Update="manifest.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

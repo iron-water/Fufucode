@@ -10,7 +10,7 @@ using Avalonia.Threading;
 using Fufucode.App.Features.Graph;
 using Fufucode.App.Integration;
 using Fufucode.Core.Automation;
-using Fufucode.Plugins.AutoDev.Graph;
+using Fufucode.AutoDev.Graph;
 
 namespace Fufucode.App;
 

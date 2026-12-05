@@ -1,10 +1,10 @@
 using System.Text.Json;
 using Fufucode.Core.Backend;
-using Fufucode.Core.Plugins;
+using Fufucode.Core.Extensions;
 
-namespace Fufucode.Plugins.ComputerUse;
+namespace Fufucode.Extensions.ComputerUse;
 
-public sealed partial class ComputerUsePlugin
+public sealed partial class ComputerUseTools
 {
     public const string WaitTool = "computer_wait";
     private const string WaitSchema = """

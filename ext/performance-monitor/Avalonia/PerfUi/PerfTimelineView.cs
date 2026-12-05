@@ -6,7 +6,7 @@ using Avalonia.Markup.Xaml.MarkupExtensions;
 using Avalonia.Media;
 using Fufucode.Core.Diagnostics.Perf;
 
-namespace Fufucode.Plugins.PerformanceMonitor;
+namespace Fufucode.Extensions.PerformanceMonitor;
 
 /// <summary>
 /// 共享时间轴的轨道视图：每个 span 按真实起止时间落到轨道上，点击条选中并交给检查器。

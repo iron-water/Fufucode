@@ -1,8 +1,14 @@
 {
+  "sdk": 2,
   "id": "workspace.subagents",
-  "name": "Subagent 子代理",
   "version": "1.1.0",
-  "entryAssembly": "Fufucode.Plugins.Subagents.dll",
-  "packageType": "Fufucode.Plugins.Subagents.SubagentPluginPackage",
-  "capabilities": ["Subagents"]
+  "name": "Subagent 子代理",
+  "description": "只读或在隔离工作树中生成候选补丁；可把原始证据交给下一位子代理复核。",
+  "category": "agent",
+  "author": "Fufucode Team",
+  "permissions": [
+    "模型调用",
+    "独立 Agent 上下文"
+  ],
+  "fumo": "Fufucode.Extensions.Subagents.dll"
 }

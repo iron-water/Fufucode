@@ -2,7 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading.Channels;
 using Fufucode.Core.Backend;
-using Fufucode.Core.Plugins;
+using Fufucode.Core.Extensions;
 
 namespace Fufucode.Core;
 
@@ -64,9 +64,8 @@ public sealed partial class PersistentSessionManager
                 foreach (var raw in new string?[]
                          {
                              Path.Combine(nodeDir, "..", "bridge"),
-                             Path.Combine(_layout.PluginsDirectory, "backend.pi", "bridge"),
-                             PluginPayloadLocator.FindPayload("backend.pi", _layout.Root) is { } stagedPi
-                                 ? Path.Combine(stagedPi, "bridge")
+                             ExtensionCatalog.ScanDefault().Find("backend.pi") is { } piExtension
+                                 ? Path.Combine(piExtension.Directory, "bridge")
                                  : null,
                              Path.Combine(nodeDir, "..", "..", "ext", "backend.pi", "bridge"),
                              Path.Combine(nodeDir, "..", "..", "ext", "backend-pi", "bridge"),
@@ -104,10 +103,10 @@ public sealed partial class PersistentSessionManager
     public AppSettingsStore Settings => _settings;
     public ICredentialResolver Credentials => _credentials;
 
-    /// <summary>
-    /// 组合根提供的插件工具注册表（Browser Use / Seep 等）。FUMO 会话打开时读取，
-    /// 安装/卸载插件后下一次请求立即反映；未接线时只暴露内置工具。
-    /// </summary>
+    /// <summary>外部后端挂载点；宿主把扩展运行时的 <see cref="ExtensionRuntime.Backends"/> 交给它，未接线时外部后端一律不可用。</summary>
+    public ExternalBackends Backends { get; set; } = new();
+
+    /// <summary>组合根在打开 FUMO 会话时提供宿主与扩展绑定；扩展启停后下一次请求立即反映。</summary>
     public Func<ProjectRecord, SessionRecord, ChatKernelBinding> BindKernel { get; set; } =
         (project, _) => new(new("chat", project.Path));
 
@@ -503,7 +502,7 @@ public sealed partial class PersistentSessionManager
             return await OpenNativeAsync(project, session, sessionDirectory, lease, cancellationToken)
                 .ConfigureAwait(false);
         if (session.Backend is BackendId.Claude or BackendId.Codex or BackendId.Dsh)
-            return await OpenProtocolPluginAsync(project, session, sessionDirectory, lease, createNew, cancellationToken)
+            return await OpenProtocolBackendAsync(project, session, sessionDirectory, lease, createNew, cancellationToken)
                 .ConfigureAwait(false);
         // 走到这里的只可能是 Pi / OMP；新后端若未登记启动路径，显式失败而不是落到默认分支。
         if (!RpcLaunchProfile.IsBuiltInRpcBackend(session.Backend))
@@ -560,10 +559,9 @@ public sealed partial class PersistentSessionManager
             }
             var rpcOptions = new RpcSessionOptions(RequireApprovalBridge: _requireApprovalBridge, DiagnosticSink: diagnosticLog);
             var spec = new BackendProcessSpec(profile.Executable, args, project.Path, environment, session.Backend);
-            var factory = (_clientFactoryFactory ?? BackendPluginLoader.CreateRpcFactory)(spec)
+            var factory = (_clientFactoryFactory ?? Backends.CreateRpcFactory)(spec)
                 ?? throw new InvalidOperationException(
-                    $"后端 '{session.Backend}' 的插件未安装、未启用或未登记工厂；" +
-                    "请从插件市场安装对应后端插件，或改用默认的 FUMO 原生内核。");
+                    $"后端 '{session.Backend}' 的扩展未安装或未启用；请在扩展页启用对应后端，或改用默认的 FUMO 原生内核。");
             coordinator = new ChatSessionCoordinator(factory, session.Backend, rpcOptions);
             try { await coordinator.StartAsync(cancellationToken); }
             catch (Exception error)
@@ -677,7 +675,7 @@ public sealed partial class PersistentSessionManager
             var binding = BindKernel(project, session);
             var chat = (NativeCSharpChatSession)NativeSessionFactory.Create(
                 _settings, session.Id, binding.Host.Workspace, persistFilePath: file, apiKey: apiKey,
-                systemPromptProvider: binding.Prompt, pluginProviders: binding.Plugins, host: binding.Host);
+                extensionPrompt: binding.Prompt, extensionTools: binding.Tools, host: binding.Host);
             if (AllowSharedNativeSessions)
                 chat.ConfigureSharedTurnLock(sessionDirectory, ClientName);
             if (endpoint is not null && !string.IsNullOrWhiteSpace(resolvedModel))
@@ -731,16 +729,16 @@ public sealed partial class PersistentSessionManager
     /// Claude/Codex/DSH 等协议适配插件的统一打开路径。插件通过 IBackendSessionFactory 提供会话；
     /// 未安装或协议未实现时由插件返回明确诊断，不落回 Pi/OMP 的 RPC 路径。
     /// </summary>
-    private async Task<PersistentSession> OpenProtocolPluginAsync(ProjectRecord project, SessionRecord session,
+    private async Task<PersistentSession> OpenProtocolBackendAsync(ProjectRecord project, SessionRecord session,
         string sessionDirectory, SessionLease lease, bool createNew, CancellationToken cancellationToken)
     {
         var diagnosticLog = new DiagnosticLog(_layout);
         try
         {
             Directory.CreateDirectory(sessionDirectory);
-            var factory = BackendPluginLoader.GetSessionFactory(session.Backend)
+            var factory = Backends.GetSessionFactory(session.Backend)
                 ?? throw new InvalidOperationException(
-                    $"后端插件 '{session.Backend}' 未安装或未启用。请先从插件市场安装，或改用 FUMO 原生内核。");
+                    $"后端扩展 '{session.Backend}' 未安装或未启用。请在扩展页启用，或改用 FUMO 原生内核。");
             var file = Path.Combine(sessionDirectory, session.Id + ".json");
 
             PersistentSession? opened = null;
@@ -888,10 +886,6 @@ public sealed partial class PersistentSessionManager
         if (backend == BackendId.Omp && (_ompExecutablePath is null || !File.Exists(_ompExecutablePath)))
             throw new FileNotFoundException("OMP runtime missing. Configure --omp-exe with the verified OMP 18.14.1 executable.", _ompExecutablePath);
     }
-
-    private static bool PiPluginAvailable() =>
-        BackendPluginLoader.CreateRpcFactory(new BackendProcessSpec(string.Empty, [], string.Empty,
-            new Dictionary<string, string>(), BackendId.Pi)) is not null;
 
     private void InstallOmpEndpoint(CompatibleEndpoint? endpoint)
     {

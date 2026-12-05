@@ -10,7 +10,7 @@ using Avalonia.VisualTree;
 using Fufucode.App.Features.Plugins;
 using Fufucode.Core;
 using Fufucode.Core.Plugins;
-using Fufucode.Plugins.LayerFs;
+using Fufucode.Extensions.LayerFs;
 
 internal static class Program
 {

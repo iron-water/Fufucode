@@ -4,11 +4,11 @@ using System.IO;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
-using Fufucode.Plugins.Terminal.Features.TerminalExperience;
+using Fufucode.Extensions.Terminal.Features.TerminalExperience;
 using Fufucode.App.ViewModels;
-using Fufucode.Plugins.Terminal.Infrastructure;
+using Fufucode.Extensions.Terminal.Infrastructure;
 
-namespace Fufucode.Plugins.Terminal.ViewModels;
+namespace Fufucode.Extensions.Terminal.ViewModels;
 
 /// <summary>Static project-owned terminal container for H-S09; agent tool jobs have no ownership claim here.</summary>
 public sealed partial class TerminalDockViewModel : ViewModelBase, IDisposable

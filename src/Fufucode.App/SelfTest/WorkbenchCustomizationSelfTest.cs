@@ -382,7 +382,7 @@ internal static class WorkbenchCustomizationSelfTest
                 // 皮肤实现在市场插件里；原生包未安装时这两条断言不成立，记 SKIP。
                 static bool PluginLoaded(string name) =>
                     AppDomain.CurrentDomain.GetAssemblies().Any(a => a.GetName().Name == name);
-                if (!PluginLoaded("Fufucode.Plugins.SkinMetro"))
+                if (!PluginLoaded("Fufucode.Extensions.SkinMetro"))
                 {
                     Console.WriteLine("  SKIP: Metro 皮肤插件未安装，跳过方形控件断言");
                 }
@@ -392,7 +392,7 @@ internal static class WorkbenchCustomizationSelfTest
                     Check(window.FindControl<StackPanel>("CustomTopRight")!.Children.OfType<Button>().All(b => b.CornerRadius.TopLeft == 0),
                         "Metro skin applies square native controls");
                 }
-                if (!PluginLoaded("Fufucode.Plugins.SkinLiquidGlass"))
+                if (!PluginLoaded("Fufucode.Extensions.SkinLiquidGlass"))
                 {
                     Console.WriteLine("  SKIP: LiquidGlass 皮肤插件未安装，跳过合成材质断言");
                 }

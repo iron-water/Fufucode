@@ -91,7 +91,7 @@ New-Item -ItemType Directory -Force -Path $staging | Out-Null
 try {
     $hostPatterns = @(
         'Fufucode.Core.*', 'Fufucode.Fumo.*', 'Fufucode.App.*', 'Fufucode.App.Abstractions.*',
-        'Fufucode.App.PluginUi.*', 'Fufucode.Cli.*', 'Avalonia.*', 'CommunityToolkit.Mvvm.*',
+        'Fufucode.App.ExtensionUi.*', 'Fufucode.Cli.*', 'Avalonia.*', 'CommunityToolkit.Mvvm.*',
         'Microsoft.*', 'SQLitePCLRaw.*'
     )
     $channel = if ([string]::IsNullOrWhiteSpace($env:FUFUCODE_BUILD_CHANNEL)) { 'local' } else { $env:FUFUCODE_BUILD_CHANNEL }

@@ -43,34 +43,6 @@ public interface INativeSubagentFactory
         IReadOnlyList<PureToolDefinition> capabilityDefinitions);
 }
 
-/// <summary>由 Subagent 插件在激活时注册；核心未安装插件时保持 null。</summary>
-public static class NativeSubagentRegistry
-{
-    private static readonly object Gate = new();
-    private static INativeSubagentFactory? _factory;
-
-    public static INativeSubagentFactory? Factory
-    {
-        get { lock (Gate) return _factory; }
-    }
-
-    public static void Register(INativeSubagentFactory factory)
-    {
-        ArgumentNullException.ThrowIfNull(factory);
-        lock (Gate)
-        {
-            _factory = factory;
-        }
-    }
-
-    public static void Unregister(INativeSubagentFactory factory)
-    {
-        lock (Gate)
-        {
-            if (ReferenceEquals(_factory, factory)) _factory = null;
-        }
-    }
-}
 
 public static class NativeSubagentContract
 {

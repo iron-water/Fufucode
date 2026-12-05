@@ -10,7 +10,7 @@ using Fufucode.Claude;
 using Fufucode.Core;
 using Fufucode.Core.Backend;
 
-namespace Fufucode.Plugins.Claude;
+namespace Fufucode.Extensions.Claude;
 
 /// <summary>
 /// Claude 会话门面：包装 ClaudeChatSessionAdapter，实现统一聊天契约 IChatSession、

@@ -447,8 +447,8 @@ internal static class IntegrationRenderWaveTests
 
             // 2. Install built plugin payloads into isolated dataRoot and verify end-to-end RichRows fence + file rendering!
             var activeData = root.CreateSubdirectory("active-data").FullName;
-            CopyBuiltPlugin(activeData, "diagram.plantuml", "diagram-plantuml", "Fufucode.Plugins.DiagramPlantUml");
-            CopyBuiltPlugin(activeData, "diagram.drawio", "diagram-drawio", "Fufucode.Plugins.DiagramDrawio");
+            CopyBuiltPlugin(activeData, "diagram.plantuml", "diagram-plantuml", "Fufucode.Extensions.DiagramPlantUml");
+            CopyBuiltPlugin(activeData, "diagram.drawio", "diagram-drawio", "Fufucode.Extensions.DiagramDrawio");
 
             using var activeHost = new FuiDiagramPluginHost(activeData, readEnvironmentOverride: false);
             var activeRows = new RichRows { PluginHost = activeHost };

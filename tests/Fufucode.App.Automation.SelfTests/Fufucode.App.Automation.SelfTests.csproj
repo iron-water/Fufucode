@@ -11,7 +11,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/Fufucode.App/Fufucode.App.csproj" />
-    <ProjectReference Include="../../src/Fufucode.Automation.Legacy.Ui/Fufucode.Plugins.AutoDev.csproj" />
+    <ProjectReference Include="../../src/Fufucode.Automation.Legacy.Ui/Fufucode.Automation.Legacy.Ui.csproj" />
     <PackageReference Include="Avalonia.Headless" Version="12.1.3" />
   </ItemGroup>
 </Project>

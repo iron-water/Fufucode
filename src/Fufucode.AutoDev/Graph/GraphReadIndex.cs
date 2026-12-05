@@ -1,7 +1,7 @@
 using Fufucode.App.Abstractions.Graph;
-using static Fufucode.Plugins.AutoDev.Graph.GraphStorage;
+using static Fufucode.AutoDev.Graph.GraphStorage;
 
-namespace Fufucode.Plugins.AutoDev.Graph;
+namespace Fufucode.AutoDev.Graph;
 
 /// <summary>Bounded, explicit pages of real graph records. UI snapshots remain complete.</summary>
 internal static class GraphReadIndex

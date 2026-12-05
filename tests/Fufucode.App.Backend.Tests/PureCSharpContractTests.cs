@@ -7,7 +7,7 @@ using System.Threading.Tasks;
 using Fufucode.App.Abstractions;
 using Fufucode.Core;
 using Fufucode.Core.Backend;
-using Fufucode.Plugins.Subagents;
+using Fufucode.Extensions.Subagents;
 
 namespace Fufucode.App.Backend.Tests;
 

@@ -1,9 +1,4 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <ItemGroup>
-    <Compile Include="../../ext/browser/DesktopBrowser/**/*.cs" Link="DesktopBrowser/%(RecursiveDir)%(Filename)%(Extension)" />
-    <AvaloniaXaml Include="../../ext/browser/DesktopBrowser/Views/BrowserView.axaml" Link="Views/BrowserView.axaml" />
-  </ItemGroup>
-
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <TargetFramework>$(FufucodeTargetFramework)</TargetFramework>
@@ -129,7 +124,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Fufucode.App.Abstractions\Fufucode.App.Abstractions.csproj" />
-    <ProjectReference Include="..\Fufucode.App.PluginUi\Fufucode.App.PluginUi.csproj" />
+    <ProjectReference Include="..\Fufucode.App.ExtensionUi\Fufucode.App.ExtensionUi.csproj" />
     <!-- M2 集成：组合根经 PersistentSessionManager 构建真实会话（decisions.md：集成时由 App 引用 Core） -->
     <ProjectReference Include="..\Fufucode.Core\Fufucode.Core.csproj" />
     <ProjectReference Include="..\Fufucode.AutoDev\Fufucode.AutoDev.csproj" />

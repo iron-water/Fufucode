@@ -6,7 +6,7 @@ using System.Text.RegularExpressions;
 using Fufucode.Core.Backend;
 using Fufucode.Core.Plugins;
 using Fufucode.Core.Security;
-using Fufucode.Plugins.Subagents;
+using Fufucode.Extensions.Subagents;
 
 namespace Fufucode.NativeCore.Tests;
 

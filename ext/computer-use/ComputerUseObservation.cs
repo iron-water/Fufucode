@@ -2,11 +2,11 @@ using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Unicode;
 using Fufucode.Core.Backend;
-using Fufucode.Core.Plugins;
+using Fufucode.Core.Extensions;
 
-namespace Fufucode.Plugins.ComputerUse;
+namespace Fufucode.Extensions.ComputerUse;
 
-public sealed partial class ComputerUsePlugin
+public sealed partial class ComputerUseTools
 {
     public const string ObserveTool = "computer_observe";
     private const string ObserveSchema = """

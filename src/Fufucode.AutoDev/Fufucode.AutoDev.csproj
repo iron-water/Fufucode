@@ -10,7 +10,7 @@
     <PackageReference Include="Microsoft.Data.Sqlite" Version="11.0.0" />
   </ItemGroup>
   <ItemGroup>
-    <InternalsVisibleTo Include="Fufucode.Plugins.AutoDev" />
+    <InternalsVisibleTo Include="Fufucode.Automation.Legacy.Ui" />
     <InternalsVisibleTo Include="Fufucode.GraphDevelopmentHost.Tests" />
     <InternalsVisibleTo Include="Fufucode.GraphDevelopmentHost.Git.Tests" />
     <InternalsVisibleTo Include="Fufucode.App" />

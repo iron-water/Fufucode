@@ -10,7 +10,6 @@ using System.Threading.Tasks;
 using Fufucode.App.Abstractions;
 using Fufucode.Core;
 using Fufucode.Core.Diagnostics;
-using Fufucode.Core.Plugins;
 
 namespace Fufucode.Core.Backend;
 

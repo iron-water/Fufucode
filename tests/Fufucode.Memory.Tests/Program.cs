@@ -2,7 +2,7 @@ using Fufucode.Core;
 using Fufucode.Core.Backend;
 using Fufucode.Core.Memory;
 using Fufucode.Core.Plugins;
-using Fufucode.Plugins.Memory;
+using Fufucode.Extensions.Memory;
 
 // 记忆插件定向测试：dotnet run --project tests/Fufucode.Memory.Tests
 var failures = 0;

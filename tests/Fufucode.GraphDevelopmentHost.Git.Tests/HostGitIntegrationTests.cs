@@ -4,7 +4,7 @@ using Fufucode.App.Abstractions.Graph;
 using Fufucode.App.Integration;
 using Fufucode.Core;
 using Fufucode.Core.Automation;
-using Fufucode.Plugins.AutoDev.Graph;
+using Fufucode.AutoDev.Graph;
 
 if(args is ["--fork-child", var dataRoot,var project]) {await new Fufucode.Core.Backend.WorkspaceService(dataRoot).ForkAsync(new(project,project,"P","crash","graph",Trusted:()=>true),"HEAD");return;}
 if(args is ["--retire-child",var retireData,var retireView]) {await new Fufucode.Core.Backend.WorkspaceService(retireData).Open(retireView).DisposeAsync();return;}

@@ -1,7 +1,6 @@
 using System.Text.Json;
 using Fufucode.App.Abstractions;
 using Fufucode.Core.Backend;
-using Fufucode.Core.Plugins;
 
 namespace Fufucode.Core;
 
@@ -17,9 +16,8 @@ public static class NativeSessionFactory
     /// 由 UI 的设置页引导用户配置；此处不伪造成功。
     /// </summary>
     public static IChatSession Create(AppSettingsStore settings, string? sessionId, string? workspaceRoot,
-        IPureToolDispatcher? toolRegistry = null, IPluginSystemPromptProvider? systemPromptProvider = null,
+        Func<IEnumerable<Capability>>? extensionTools = null, Func<string?>? extensionPrompt = null,
         string? persistFilePath = null, string? apiKey = null,
-        Func<IReadOnlyList<IPureToolDispatcher>>? pluginProviders = null,
         bool supportsImages = true, SkillRegistry? skills = null, McpManager? mcp = null,
         INativeSubagentRuntime? subagents = null,
         KernelHost? host = null)
@@ -82,8 +80,6 @@ public static class NativeSessionFactory
             } };
         builtin.HostExecutionAudit = (call, state, pid) => log.Append(new(state, Call: call, ProcessId: pid,
             ExternalEffects: ProductionToolDispatcher.Describe(call.Name).ExternalEffects));
-        var plugins = new NativeToolComposite(builtin, pluginProviders);
-        var catalog = toolRegistry as IPluginToolCatalog ?? plugins;
         bool discoverSkills = skills is null, discoverMcp = mcp is null;
         skills ??= SkillRegistry.Discover(projectRoot);
         mcp ??= McpManager.Create(McpConfigLoader.Load(projectRoot,executionRoot:workspaceRoot));
@@ -98,15 +94,14 @@ public static class NativeSessionFactory
             yield return configure;
             yield return contextRemaining;
             foreach (var c in host.Tools()) yield return c with { Descriptor = c.Descriptor with { Trust = TrustTier.Host } };
-            foreach (var c in catalog.ActiveRegistrations)
-                yield return new(CapabilityDescriptor.External(new(c.Name, c.Description, c.ParametersJsonSchema)),
-                    (toolRegistry ?? plugins).DispatchAsync);
+            // 扩展自报效应不可信：一律按外部能力登记。
+            foreach (var c in extensionTools?.Invoke() ?? []) yield return c with { Descriptor = c.Descriptor with { Effects = ToolEffect.Unknown, Trust = TrustTier.External } };
             if (skills.HasModelInvocableSkills) yield return new(CapabilityDescriptor.External(SkillRegistry.Definition) with { MaxResultChars = 48 * 1024 }, skills.DispatchAsync);
             if (mcp.HasServers) yield return new(CapabilityDescriptor.External(McpGatewayDispatcher.Definition) with { Pools = [new("mcp", 4)], MaxResultChars = 48 * 1024 }, gateway.DispatchAsync);
         }
         var childBus = new CapabilityBus(BaseRoutes, host) { Observe = entry => log.Append(entry) };
         var childTools = new Security.SecurityToolDispatcher(childBus, evaluator, audit);
-        if (subagents is null && client is not null && NativeSubagentRegistry.Factory is { } factory)
+        if (subagents is null && client is not null && host.ApplicationServices?.Get<INativeSubagentFactory>() is { } factory)
             subagents = factory.Create(client, childTools, modelId, workspaceRoot,
                 childBus.Catalog().Select(c => c.Definition).ToArray());
         var subagentTool = subagents?.Wrap(childBus);
@@ -150,8 +145,8 @@ public static class NativeSessionFactory
         }
         var chat = new NativeCSharpChatSession(
             engine, sessionId, modelId,
-            systemPromptProvider: systemPromptProvider,
-            pluginTools: catalog,
+            extensionPrompt: extensionPrompt,
+            extensionTools: extensionTools,
             persistFilePath: persistFilePath,
             supportsImages: supportsImages,
             skills: skills,

@@ -4,8 +4,8 @@ using Fufucode.App.Abstractions.Graph;
 using Fufucode.Core.Automation.Rebirth;
 using Fufucode.Core.Backend;
 using Fufucode.Core.Plugins;
-using Fufucode.Plugins.AutoDev;
-using Fufucode.Plugins.AutoDev.Graph;
+using Fufucode.AutoDev;
+using Fufucode.AutoDev.Graph;
 using Microsoft.Data.Sqlite;
 
 // All executors in this program are TEST-ONLY fakes. No provider, model, CLI backend or network is invoked.

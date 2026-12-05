@@ -1,7 +1,7 @@
 using System.Text;
 using System.Text.RegularExpressions;
 
-namespace Fufucode.Plugins.PerformanceMonitor;
+namespace Fufucode.Extensions.PerformanceMonitor;
 
 /// <summary>
 /// 把命令、URL、错误消息中的凭据脱敏后再落盘。规则是保守的：宁可多遮一段，也不把密钥写进日志。

@@ -9,7 +9,7 @@ using System.Text.Json;
 using Fufucode.App.Abstractions.Graph;
 using Fufucode.Core;
 using Fufucode.Core.Automation;
-using Fufucode.Plugins.AutoDev.Graph;
+using Fufucode.AutoDev.Graph;
 
 namespace Fufucode.App.Integration;
 

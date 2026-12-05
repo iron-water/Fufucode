@@ -15,7 +15,7 @@ internal static class SelfTestTerminalPlugin
     {
         var target = Path.Combine(dataRoot, "plugins", "workspace.terminal");
         if (File.Exists(Path.Combine(target, "manifest.json")) &&
-            File.Exists(Path.Combine(target, "Fufucode.Plugins.Terminal.dll"))) return;
+            File.Exists(Path.Combine(target, "Fufucode.Extensions.Terminal.dll"))) return;
         var dll = LocatePayload(dataRoot);
         if (dll is null) return;
         Directory.CreateDirectory(target);
@@ -32,14 +32,14 @@ internal static class SelfTestTerminalPlugin
         var located = PluginPayloadLocator.FindPayload("workspace.terminal", dataRoot);
         if (located is not null)
         {
-            var packaged = Path.Combine(located, "Fufucode.Plugins.Terminal.dll");
+            var packaged = Path.Combine(located, "Fufucode.Extensions.Terminal.dll");
             if (File.Exists(packaged)) return packaged;
         }
         var directory = new DirectoryInfo(AppContext.BaseDirectory);
         while (directory is not null)
         {
             var dev = Path.Combine(directory.FullName, "ext", "terminal", "bin", "Debug", "net11.0",
-                "Fufucode.Plugins.Terminal.dll");
+                "Fufucode.Extensions.Terminal.dll");
             if (File.Exists(dev)) return dev;
             directory = directory.Parent;
         }

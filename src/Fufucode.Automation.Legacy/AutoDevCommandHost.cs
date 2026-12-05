@@ -1,6 +1,6 @@
 using Fufucode.App.Abstractions.Automation;
 
-namespace Fufucode.Plugins.AutoDev;
+namespace Fufucode.AutoDev;
 
 /// <summary>
 /// Explicit-database control/host entry point, not part of the Graph execution authority.

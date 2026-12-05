@@ -1,0 +1,16 @@
+{
+  "sdk": 2,
+  "id": "tool.seep-reverse-lab",
+  "version": "1.0.0",
+  "name": "Seep 逆向工程工作台",
+  "description": "接入 Seep Reverse Lab 工作台：Radare2 / JADX / Apktool / Frida 逆向工具、ReverseLab 知识库检索，以及 127.0.0.1:17890 合规转译中继。启用后才启动本地 Python MCP 子进程并登记工具；停用即终止子进程、撤回工具。",
+  "category": "tool",
+  "author": "Seep Reverse Lab",
+  "permissions": [
+    "本地 Python 运行时",
+    "启动本地 MCP 子进程（radare2 / JADX / Apktool / Frida）",
+    "本机回环端口 17890（合规转译中继）",
+    "读取/写入工作台内任务沙箱目录"
+  ],
+  "fumo": "Fufucode.Extensions.ReverseLab.dll"
+}

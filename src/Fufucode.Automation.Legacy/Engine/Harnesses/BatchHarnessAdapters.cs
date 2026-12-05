@@ -1,7 +1,7 @@
 using Fufucode.App.Abstractions.Automation.Harnesses;
 using Fufucode.Core.Automation.Harnesses;
 
-namespace Fufucode.Plugins.AutoDev.Engine.Harnesses;
+namespace Fufucode.AutoDev.Engine.Harnesses;
 
 /// <summary>
 /// 把内建自动开发领域的批量 harness 适配器登记到宿主契约 <see cref="HarnessAdapters"/>。

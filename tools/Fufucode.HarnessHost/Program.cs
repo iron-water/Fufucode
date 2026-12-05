@@ -1,7 +1,7 @@
 using System.Text.Json;
 using Fufucode.Core.Automation;
 using Fufucode.Core.Automation.Harnesses;
-using Fufucode.Plugins.AutoDev.Engine.Harnesses;
+using Fufucode.AutoDev.Engine.Harnesses;
 
 BatchHarnessAdapters.Register();
 

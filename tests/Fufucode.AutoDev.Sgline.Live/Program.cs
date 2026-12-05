@@ -4,7 +4,7 @@ using Fufucode.App.Abstractions;
 using Fufucode.App.Abstractions.Graph;
 using Fufucode.App.Integration;
 using Fufucode.Core;
-using Fufucode.Plugins.AutoDev.Graph;
+using Fufucode.AutoDev.Graph;
 
 // This is a test driver of the product authority, not a second scheduler or implementation.
 return await Driver.RunAsync(args);

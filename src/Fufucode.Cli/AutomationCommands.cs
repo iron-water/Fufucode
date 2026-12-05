@@ -1,5 +1,5 @@
 using Fufucode.App.Abstractions.Automation;
-using Fufucode.Plugins.AutoDev;
+using Fufucode.AutoDev;
 
 namespace Fufucode.Cli;
 

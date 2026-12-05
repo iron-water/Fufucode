@@ -1,7 +1,7 @@
 using Fufucode.Core;
 using Fufucode.Core.Automation;
 using Fufucode.Core.Automation.Rebirth;
-using Fufucode.Plugins.AutoDev.Graph;
+using Fufucode.AutoDev.Graph;
 
 namespace Fufucode.App.Integration;
 

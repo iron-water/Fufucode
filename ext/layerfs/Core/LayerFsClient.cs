@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using System.Text.Json;
 
-namespace Fufucode.Plugins.LayerFs;
+namespace Fufucode.Extensions.LayerFs;
 
 public sealed record LayerFsSettings
 {
@@ -9,6 +9,8 @@ public sealed record LayerFsSettings
     public string User { get; init; } = "root";
     public string Node { get; init; } = "/opt/fufucode-layerfs/node/bin/node";
     public string Config { get; init; } = "/var/lib/fufucode-layerfs/config.json";
+
+    public static string FileIn(string dataDirectory) => Path.Combine(dataDirectory, "settings.json");
 }
 
 public sealed class LayerFsClient(string bridgePath, LayerFsSettings settings) : IDisposable

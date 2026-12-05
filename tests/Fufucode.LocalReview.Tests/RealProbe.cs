@@ -6,8 +6,8 @@ using Fufucode.Core;
 using Fufucode.Core.Automation;
 using Fufucode.Core.Automation.Harnesses;
 using Fufucode.Core.Features.LocalReview;
-using Fufucode.Plugins.AutoDev;
-using Fufucode.Plugins.AutoDev.Engine.Harnesses;
+using Fufucode.AutoDev;
+using Fufucode.AutoDev.Engine.Harnesses;
 
 namespace Fufucode.LocalReview.Tests;
 

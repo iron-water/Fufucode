@@ -4,7 +4,7 @@ using Fufucode.Core.Backend;
 using Fufucode.Core.Diagnostics;
 using Fufucode.Core.Diagnostics.Perf;
 
-namespace Fufucode.Plugins.PerformanceMonitor;
+namespace Fufucode.Extensions.PerformanceMonitor;
 
 /// <summary>一次刷新用到的只读数据快照。构建在后台线程，UI 只读取不可变列表。</summary>
 internal sealed class PerfSnapshot

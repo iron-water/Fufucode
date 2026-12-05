@@ -6,7 +6,7 @@ using Fufucode.App.Integration;
 using Fufucode.Core;
 using Fufucode.Core.Automation;
 using Fufucode.Core.Backend;
-using Fufucode.Plugins.AutoDev.Graph;
+using Fufucode.AutoDev.Graph;
 
 internal static class WorkspaceScenarios
 {

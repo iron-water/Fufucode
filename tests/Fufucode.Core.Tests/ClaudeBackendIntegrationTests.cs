@@ -27,7 +27,7 @@ internal static class ClaudeBackendIntegrationTests
     public static async Task RunAsync(string root)
     {
         // 后端适配已迁出 Core；等价于插件市场安装/启用 backend.claude。
-        BackendPluginLoader.RegisterSessionFactory(new Fufucode.Plugins.Claude.ClaudeSessionFactory());
+        BackendPluginLoader.RegisterSessionFactory(new Fufucode.Extensions.Claude.ClaudeSessionFactory());
         var scratch = Path.Combine(root, "tmp", "claude-tests", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(scratch);
         var layout = new AppDataLayout(Path.Combine(scratch, "data"));

@@ -1,5 +1,5 @@
 using Fufucode.Core.Automation;
-using Fufucode.Plugins.AutoDev.Engine.Harnesses;
+using Fufucode.AutoDev.Engine.Harnesses;
 using Microsoft.Data.Sqlite;
 
 // 控制链路按 harness id 校验协议适配器；适配器由内建自动开发领域程序集提供。

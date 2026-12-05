@@ -8,8 +8,8 @@ using Fufucode.Core.Automation;
 using Fufucode.Core.Automation.Harnesses;
 using Fufucode.Core.Features.LocalReview;
 using Fufucode.LocalReview.Tests;
-using Fufucode.Plugins.AutoDev;
-using Fufucode.Plugins.AutoDev.Engine.Harnesses;
+using Fufucode.AutoDev;
+using Fufucode.AutoDev.Engine.Harnesses;
 
 // 执行所有者（插件）在测试内注册；夹具 runtime 由本进程提供。
 BatchHarnessAdapters.Register();

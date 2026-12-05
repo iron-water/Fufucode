@@ -33,8 +33,8 @@ internal static class PluginDistributionInstallTests
             // 模拟 CLI 安装：只在 distribution/<id> 放载荷
             var distribution = Path.Combine(layout.Root, "distribution", PluginId);
             Directory.CreateDirectory(distribution);
-            File.Copy(Path.Combine(AppContext.BaseDirectory, "Fufucode.Plugins.Subagents.dll"),
-                Path.Combine(distribution, "Fufucode.Plugins.Subagents.dll"), true);
+            File.Copy(Path.Combine(AppContext.BaseDirectory, "Fufucode.Extensions.Subagents.dll"),
+                Path.Combine(distribution, "Fufucode.Extensions.Subagents.dll"), true);
             var manifest = Path.Combine(distribution, "manifest.json");
             File.Copy(Path.Combine(AppContext.BaseDirectory, "Fixtures", "subagent-manifest.json"), manifest);
             using var metadata = JsonDocument.Parse(File.ReadAllText(manifest));

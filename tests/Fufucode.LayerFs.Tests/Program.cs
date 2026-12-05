@@ -1,4 +1,4 @@
-using Fufucode.Plugins.LayerFs;
+using Fufucode.Extensions.LayerFs;
 using System.Text.Json;
 
 var failures = 0;

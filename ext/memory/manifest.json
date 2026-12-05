@@ -1,9 +1,14 @@
 {
+  "sdk": 2,
   "id": "tool.memory",
-  "name": "记忆",
   "version": "1.0.0",
-  "entryAssembly": "Fufucode.Plugins.Memory.dll",
-  "packageType": "Fufucode.Plugins.Memory.MemoryPluginPackage",
-  "category": "ToolExtension",
-  "capabilities": ["Memory"]
+  "name": "记忆",
+  "description": "跨会话记住用户要求、偏好与更正：一份可直接编辑的 Markdown 文件，每轮注入 FUMO 会话，并提供 memory_save / memory_forget 工具。",
+  "category": "tool",
+  "author": "Fufucode Team",
+  "permissions": [
+    "读写数据目录下的记忆文件",
+    "向会话注入记忆内容"
+  ],
+  "fumo": "Fufucode.Extensions.Memory.dll"
 }

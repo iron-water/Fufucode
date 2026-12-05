@@ -80,7 +80,7 @@ internal static class DiagramPluginTests
         try
         {
             var dataRoot = root.CreateSubdirectory("data").FullName;
-            InstallPluginPayload(dataRoot, "diagram.plantuml", "diagram-plantuml", "Fufucode.Plugins.DiagramPlantUml");
+            InstallPluginPayload(dataRoot, "diagram.plantuml", "diagram-plantuml", "Fufucode.Extensions.DiagramPlantUml");
             var pluginsJson = Path.Combine(dataRoot, "plugins.json");
             var cell = new ImageCells(10, 20, 0xF2F1EE, 0x10141A);
 
@@ -145,18 +145,18 @@ internal static class DiagramPluginTests
             var emptyData = root.CreateSubdirectory("empty-data").FullName;
             var overrideRoot = root.CreateSubdirectory("override-plugins").FullName;
 
-            var pumlDir = CopyBuiltPluginTo(overrideRoot, "diagram.plantuml", "diagram-plantuml", "Fufucode.Plugins.DiagramPlantUml");
-            var drawioDir = CopyBuiltPluginTo(overrideRoot, "diagram.drawio", "diagram-drawio", "Fufucode.Plugins.DiagramDrawio");
+            var pumlDir = CopyBuiltPluginTo(overrideRoot, "diagram.plantuml", "diagram-plantuml", "Fufucode.Extensions.DiagramPlantUml");
+            var drawioDir = CopyBuiltPluginTo(overrideRoot, "diagram.drawio", "diagram-drawio", "Fufucode.Extensions.DiagramDrawio");
 
             // Validate Core PluginManifest compatibility for both plugins
             var pumlManifest = PluginManifest.Load(Path.Combine(pumlDir, "manifest.json"));
             Check(pumlManifest.Id == "diagram.plantuml" && pumlManifest.HasHeadlessEntry &&
-                  pumlManifest.EntryAssembly == "Fufucode.Plugins.DiagramPlantUml.dll",
+                  pumlManifest.EntryAssembly == "Fufucode.Extensions.DiagramPlantUml.dll",
                 "diagram.plantuml manifest must parse via Core PluginManifest");
 
             var drawioManifest = PluginManifest.Load(Path.Combine(drawioDir, "manifest.json"));
             Check(drawioManifest.Id == "diagram.drawio" && drawioManifest.HasHeadlessEntry &&
-                  drawioManifest.EntryAssembly == "Fufucode.Plugins.DiagramDrawio.dll",
+                  drawioManifest.EntryAssembly == "Fufucode.Extensions.DiagramDrawio.dll",
                 "diagram.drawio manifest must parse via Core PluginManifest");
 
             // Discover via FUFUCODE_PLUGIN_DIRS environment variable
@@ -189,7 +189,7 @@ internal static class DiagramPluginTests
         try
         {
             var dataRoot = root.CreateSubdirectory("data").FullName;
-            InstallPluginPayload(dataRoot, "diagram.plantuml", "diagram-plantuml", "Fufucode.Plugins.DiagramPlantUml");
+            InstallPluginPayload(dataRoot, "diagram.plantuml", "diagram-plantuml", "Fufucode.Extensions.DiagramPlantUml");
 
             using var host = new FuiDiagramPluginHost(dataRoot, readEnvironmentOverride: false);
             var darkCell = new ImageCells(10, 20, Foreground: 0xF2F1EE, Background: 0x10141A);
@@ -309,7 +309,7 @@ internal static class DiagramPluginTests
         try
         {
             var dataRoot = root.CreateSubdirectory("data").FullName;
-            InstallPluginPayload(dataRoot, "diagram.drawio", "diagram-drawio", "Fufucode.Plugins.DiagramDrawio");
+            InstallPluginPayload(dataRoot, "diagram.drawio", "diagram-drawio", "Fufucode.Extensions.DiagramDrawio");
 
             using var host = new FuiDiagramPluginHost(dataRoot, readEnvironmentOverride: false);
             var darkCell = new ImageCells(10, 20, Foreground: 0xF2F1EE, Background: 0x10141A);

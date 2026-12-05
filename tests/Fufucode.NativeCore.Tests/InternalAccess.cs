@@ -2,7 +2,7 @@ using System.Reflection;
 using System.Text.Json;
 using Fufucode.Core;
 using Fufucode.Core.Backend;
-using Fufucode.Plugins.Subagents;
+using Fufucode.Extensions.Subagents;
 
 namespace Fufucode.NativeCore.Tests;
 

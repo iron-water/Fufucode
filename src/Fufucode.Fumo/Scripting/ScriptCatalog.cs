@@ -26,7 +26,7 @@ public sealed partial class ScriptCatalog(string project, string data, ModelAuth
         try
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            BindServices();
+            await BindServicesAsync(ct).ConfigureAwait(false);
             foreach (var (scope, dir) in new[] { ("global", Folder("global")), ("project", Folder("project")) })
             {
                 var seen = new HashSet<string>();
@@ -72,7 +72,7 @@ public sealed partial class ScriptCatalog(string project, string data, ModelAuth
     { "js" or "lua" or "json" => ModelGrant.SessionScripts, "csharp" => ModelGrant.SessionCSharp, _ => throw new NotSupportedException("未知脚本语言：" + tool.Language) };
     private async ValueTask Register(string scope, ScriptTool tool, string hash, CancellationToken ct)
     {
-        BindServices();
+        await BindServicesAsync(ct).ConfigureAwait(false);
         Validate(tool); authority.Demand(Grant(tool));
         var required = tool.Requires ?? []; var optional = tool.Optional ?? [];
         if (required.Concat(optional).Any(s => s is not ("kernel" or "events"))) throw new InvalidDataException("未知的 JSON 服务契约。");
@@ -110,10 +110,11 @@ public sealed partial class ScriptCatalog(string project, string data, ModelAuth
     { public string Inspect() => JsonSerializer.Serialize(new { generation = Log.CurrentGeneration, approval = Permissions.Level.ToString() }); }
     private sealed record Notifications(KernelEventBus Events) : IScriptNotifications
     { public void Publish(ScriptNotice notice) => Events.Publish(notice); }
-    private void BindServices()
+    private async ValueTask BindServicesAsync(CancellationToken ct)
     {
         if (_bindings is not null) return;
-        _bindings = [_services.Provide<IScriptSnapshot>(new Snapshot(log, permissions())), _services.Provide<IScriptNotifications>(new Notifications(_services.Events))];
+        _bindings = [await _services.ProvideAsync<IScriptSnapshot>(new Snapshot(log, permissions()), ct).ConfigureAwait(false),
+            await _services.ProvideAsync<IScriptNotifications>(new Notifications(_services.Events), ct).ConfigureAwait(false)];
     }
     private sealed class Bindings(ScriptTool tool, IScriptSnapshot? snapshot, IScriptNotifications? bus) : IScriptServices
     {

@@ -7,7 +7,7 @@ using Fufucode.App.Abstractions.Automation;
 using Fufucode.Core.Automation;
 using Fufucode.Core.Automation.Harnesses;
 
-namespace Fufucode.Plugins.AutoDev;
+namespace Fufucode.AutoDev;
 
 /// <summary>
 /// 插件对宿主的执行所有者实现：宿主请求一次 harness 运行，插件在审查专用 scratch 工作树里

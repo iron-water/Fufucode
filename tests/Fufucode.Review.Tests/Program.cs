@@ -116,13 +116,13 @@ static async Task ServiceManifest()
     using var f = new Fixture();
     await using var pm = f.Manager();
     var source = f.Source("speech");
-    var assembly = typeof(Fufucode.Plugins.Speech.SpeechPluginPackage).Assembly;
+    var assembly = typeof(Fufucode.Extensions.Speech.SpeechPluginPackage).Assembly;
     File.Copy(assembly.Location, Path.Combine(source, Path.GetFileName(assembly.Location)));
     File.WriteAllText(Path.Combine(source, "manifest.json"), JsonSerializer.Serialize(new
     {
         id = "service.speech-synthesis", version = "1.0.0",
         entryAssembly = Path.GetFileName(assembly.Location),
-        packageType = typeof(Fufucode.Plugins.Speech.SpeechPluginPackage).FullName
+        packageType = typeof(Fufucode.Extensions.Speech.SpeechPluginPackage).FullName
     }));
     pm.InstallPackage("service.speech-synthesis", source);
     var active = (System.Collections.IDictionary)typeof(PluginPackageManager)

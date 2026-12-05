@@ -260,11 +260,8 @@ public sealed class NativeSessionCoordinator : ISessionCoordinator
             .Select(t => new { name = t.Name, description = t.Description, source = "native" })
             .ToList();
 
-        if (_session.PluginTools is { } plugins)
-        {
-            commands.AddRange(plugins.ActiveRegistrations
-                .Select(r => new { name = r.Name, description = r.Description, source = "plugin" }));
-        }
+        if (_session.ExtensionTools is { } extensions)
+            commands.AddRange(extensions().Select(c => new { name = c.Descriptor.Definition.Name, description = c.Descriptor.Definition.Description, source = "extension" }));
         if (_session.Mcp is { HasServers: true })
         {
             commands.Add(new

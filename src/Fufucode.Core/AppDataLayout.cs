@@ -33,9 +33,8 @@ public sealed class AppDataLayout
     public string DatabasePath => Path.Combine(Root, "desktop.db");
     public string LogsDirectory => Path.Combine(Root, "logs");
     public string ExportsDirectory => Path.Combine(Root, "exports");
-    public string PluginsDirectory => Path.Combine(Root, "plugins");
-    public string PluginDirectory(string pluginId) => Path.Combine(PluginsDirectory, pluginId);
-    public string PluginStagingDirectory(string pluginId) => Path.Combine(PluginsDirectory, ".staging", pluginId);
+    /// <summary>扩展自己的数据目录（载荷原地加载，不复制到数据根）。</summary>
+    public string ExtensionDataDirectory(string extensionId) => Path.Combine(Root, "extensions", extensionId);
     public string ProjectSessionsDirectory(string projectId) => Path.Combine(SessionsDirectory, projectId);
     public string UpdatesDirectory => Path.Combine(Root, "updates");
     public string UpdateStagingDirectory(string version) => Path.Combine(UpdatesDirectory, ".staging", version);
@@ -44,7 +43,7 @@ public sealed class AppDataLayout
     public void EnsureCreated()
     {
         foreach (var path in new[] { Root, RuntimeDirectory, AgentDirectory,
-            SessionsDirectory, LogsDirectory, ExportsDirectory, PluginsDirectory, UpdatesDirectory }) Directory.CreateDirectory(path);
+            SessionsDirectory, LogsDirectory, ExportsDirectory, UpdatesDirectory }) Directory.CreateDirectory(path);
     }
 
     public static string NormalizeProjectPath(string path)

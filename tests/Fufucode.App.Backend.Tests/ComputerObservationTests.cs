@@ -1,7 +1,7 @@
 using System.Text.Json;
 using Fufucode.Core.Backend;
 using Fufucode.Core.Plugins;
-using Fufucode.Plugins.ComputerUse;
+using Fufucode.Extensions.ComputerUse;
 
 namespace Fufucode.App.Backend.Tests;
 

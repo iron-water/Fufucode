@@ -10,7 +10,6 @@ using System.Threading.Tasks;
 using Fufucode.App.Abstractions;
 using Fufucode.Core;
 using Fufucode.Core.Diagnostics;
-using Fufucode.Core.Plugins;
 
 namespace Fufucode.Core.Backend;
 
@@ -19,8 +18,8 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
     IChatAttachments, IResumableChatSession, IPromptHandledSession, IExtensionUiSession, IPresentationProfiled, IAsyncDisposable, IDisposable
 {
     private readonly IPureCSharpAgentEngine _engine;
-    private readonly IPluginSystemPromptProvider? _systemPromptProvider;
-    private readonly IPluginToolCatalog? _pluginTools;
+    private readonly Func<string?>? _extensionPrompt;
+    private readonly Func<IEnumerable<Capability>>? _extensionTools;
     private SkillRegistry? _skills;
     private McpManager? _mcp;
     internal Func<CancellationToken, Task>? RefreshSources { get; set; }
@@ -509,8 +508,8 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
         IPureCSharpAgentEngine engine,
         string? sessionId = null,
         string? modelId = null,
-        IPluginSystemPromptProvider? systemPromptProvider = null,
-        IPluginToolCatalog? pluginTools = null,
+        Func<string?>? extensionPrompt = null,
+        Func<IEnumerable<Capability>>? extensionTools = null,
         string? persistFilePath = null,
         bool supportsImages = true,
         SkillRegistry? skills = null,
@@ -527,8 +526,8 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
         _mcp = mcp;
         _subagents = subagents;
         _workspaceRoot = workspaceRoot;
-        _systemPromptProvider = systemPromptProvider;
-        _pluginTools = pluginTools;
+        _extensionPrompt = extensionPrompt;
+        _extensionTools = extensionTools;
         _persistFilePath = persistFilePath;
         SessionId = sessionId ?? Guid.NewGuid().ToString("N");
         _modelId = modelId ?? engine.GetState().ModelId;
@@ -571,8 +570,8 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
         int? maxIterations = null,
         string? sessionId = null,
         string? modelId = null,
-        IPluginSystemPromptProvider? systemPromptProvider = null,
-        IPluginToolCatalog? pluginTools = null,
+        Func<string?>? extensionPrompt = null,
+        Func<IEnumerable<Capability>>? extensionTools = null,
         string? persistFilePath = null,
         bool supportsImages = true,
         SkillRegistry? skills = null,
@@ -580,16 +579,16 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
         INativeSubagentRuntime? subagents = null,
         string? workspaceRoot = null)
         : this(new PureCSharpAgentEngine(toolDispatcher, modelClient, maxIterations), sessionId, modelId,
-            systemPromptProvider, pluginTools, persistFilePath, supportsImages, skills, mcp, subagents, workspaceRoot)
+            extensionPrompt, extensionTools, persistFilePath, supportsImages, skills, mcp, subagents, workspaceRoot)
     {
         ArgumentNullException.ThrowIfNull(modelClient);
     }
 
-    /// <summary>当前会话使用的插件人格提供方；未接线时为 null（不注入任何插件人格）。</summary>
-    public IPluginSystemPromptProvider? SystemPromptProvider => _systemPromptProvider;
+    /// <summary>扩展 System 段；未接线时为 null。</summary>
+    public Func<string?>? ExtensionPrompt => _extensionPrompt;
 
-    /// <summary>插件工具注册表；未接线时为 null（只声明内置文件/目录/命令工具）。</summary>
-    public IPluginToolCatalog? PluginTools => _pluginTools;
+    /// <summary>扩展工具（外部能力）；未接线时为 null。</summary>
+    public Func<IEnumerable<Capability>>? ExtensionTools => _extensionTools;
 
     /// <summary>技能注册表；未接线时为 null（不声明 skill 工具）。</summary>
     public SkillRegistry? Skills => _skills;

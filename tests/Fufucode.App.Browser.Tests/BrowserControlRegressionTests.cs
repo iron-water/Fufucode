@@ -9,7 +9,7 @@ using Fufucode.App.Infrastructure;
 using Fufucode.App.Views;
 using Fufucode.Core.Backend;
 using Fufucode.Core.Plugins;
-using Fufucode.Plugins.BrowserUse;
+using Fufucode.Extensions.BrowserUse;
 
 namespace Fufucode.App.Browser.Tests;
 

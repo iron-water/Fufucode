@@ -102,13 +102,13 @@ public partial class MainWindow
     {
         var layout = new AppDataLayout(root);
         var dir = layout.PluginDirectory(Features.Plugins.PluginAccess.CronPluginId);
-        var dll = System.IO.Path.Combine(dir, "Fufucode.Plugins.CronSchedules.dll");
+        var dll = System.IO.Path.Combine(dir, "Fufucode.Extensions.CronSchedules.dll");
         if (System.IO.File.Exists(dll))
         {
             try
             {
                 var asm = System.Runtime.Loader.AssemblyLoadContext.Default.LoadFromAssemblyPath(dll);
-                var type = asm.GetType("Fufucode.Plugins.CronSchedules.WorkbenchScheduleStore");
+                var type = asm.GetType("Fufucode.Extensions.CronSchedules.WorkbenchScheduleStore");
                 if (type is not null && Activator.CreateInstance(type, root) is IScheduleStore store)
                     return store;
             }

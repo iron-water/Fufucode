@@ -1,5 +1,5 @@
 using Fufucode.App.Abstractions.Graph;
-using Fufucode.Plugins.AutoDev.Graph;
+using Fufucode.AutoDev.Graph;
 using Microsoft.Data.Sqlite;
 using System.Text.Json;
 

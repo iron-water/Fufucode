@@ -7,8 +7,8 @@ internal static class CodexDshIntegrationTests
 {
     public static async Task RunAsync(string root)
     {
-        BackendPluginLoader.RegisterSessionFactory(new Fufucode.Plugins.Codex.CodexSessionFactory());
-        BackendPluginLoader.RegisterSessionFactory(new Fufucode.Plugins.Dsh.DshSessionFactory());
+        BackendPluginLoader.RegisterSessionFactory(new Fufucode.Extensions.Codex.CodexSessionFactory());
+        BackendPluginLoader.RegisterSessionFactory(new Fufucode.Extensions.Dsh.DshSessionFactory());
         var scratch = Environment.GetEnvironmentVariable("FUFUCODE_TEST_ROOT") ?? Path.Combine(root, "tmp");
         foreach (var backend in new[] { BackendId.Codex, BackendId.Dsh })
             await VerifyBackendAsync(Path.Combine(scratch, "cli-protocol-" + Guid.NewGuid().ToString("N")), backend);

@@ -4,7 +4,7 @@ using Fufucode.App.Features.Automation;
 using Fufucode.Core.Automation.Rebirth;
 using Fufucode.Core.Backend;
 using Fufucode.Core.Plugins;
-using Fufucode.Plugins.AutoDev;
+using Fufucode.AutoDev;
 
 // AutoDev rebirth kernel acceptance harness. It uses a fresh temporary SQLite database,
 // never starts a model or an executor, and exercises every public command/read surface.

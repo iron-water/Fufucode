@@ -5,7 +5,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/Fufucode.App/Fufucode.App.csproj" />
-    <ProjectReference Include="../../ext/layerfs/Core/Fufucode.Plugins.LayerFs.csproj" />
-    <ProjectReference Include="../../ext/layerfs/Avalonia/Fufucode.Plugins.LayerFs.Avalonia.csproj" />
+    <ProjectReference Include="../../ext/layerfs/Core/Fufucode.Extensions.LayerFs.csproj" />
+    <ProjectReference Include="../../ext/layerfs/Avalonia/Fufucode.Extensions.LayerFs.Avalonia.csproj" />
   </ItemGroup>
 </Project>

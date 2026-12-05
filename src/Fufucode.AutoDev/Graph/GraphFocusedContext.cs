@@ -1,8 +1,8 @@
 using System.Text.Json;
 using Fufucode.App.Abstractions.Graph;
-using static Fufucode.Plugins.AutoDev.Graph.GraphStorage;
+using static Fufucode.AutoDev.Graph.GraphStorage;
 
-namespace Fufucode.Plugins.AutoDev.Graph;
+namespace Fufucode.AutoDev.Graph;
 
 /// <summary>Deterministic excerpts of stored facts. This never generates a semantic summary or pretends to be a full snapshot.</summary>
 internal static class GraphFocusedContext

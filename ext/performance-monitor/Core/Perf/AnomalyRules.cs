@@ -1,4 +1,4 @@
-namespace Fufucode.Plugins.PerformanceMonitor;
+namespace Fufucode.Extensions.PerformanceMonitor;
 
 public enum AnomalyKind
 {

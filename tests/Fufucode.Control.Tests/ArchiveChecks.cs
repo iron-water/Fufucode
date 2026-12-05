@@ -109,7 +109,7 @@ internal static class ArchiveChecks
         var legacyDirectory = new AppDataLayout(CliDataRoot).PluginDirectory("automation.auto-dev");
         Directory.CreateDirectory(legacyDirectory);
         File.WriteAllText(Path.Combine(legacyDirectory, "manifest.json"), "invalid retired manifest must never load");
-        File.WriteAllText(Path.Combine(legacyDirectory, "Fufucode.Plugins.AutoDev.dll"), "not an assembly");
+        File.WriteAllText(Path.Combine(legacyDirectory, "Fufucode.AutoDev.dll"), "not an assembly");
         var cliArchive = command with { SourceId = "cli-origin" };
         var file = Path.Combine(root, "archive command 资料.json");
         File.WriteAllText(file, JsonSerializer.Serialize(cliArchive));

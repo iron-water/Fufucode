@@ -10,10 +10,10 @@ using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
 using Avalonia.Media;
-using Fufucode.Core.Plugins;
-using Fufucode.App.Features.Plugins;
+using Fufucode.Core.Extensions;
+using Fufucode.App.Features.Extensions;
 
-namespace Fufucode.Plugins.InteractiveUI;
+namespace Fufucode.Extensions.InteractiveUI;
 
 /// <summary>
 /// 交互组件渲染器。
@@ -24,14 +24,14 @@ namespace Fufucode.Plugins.InteractiveUI;
 /// </summary>
 public sealed partial class WidgetsView : Border
 {
-    private readonly PluginContentContext _context;
+    private readonly ExtensionContentContext _context;
     private readonly UiExtensionRegistry? _extensions;
     private readonly StackPanel _rows = new() { Spacing = 10 };
     private readonly List<(string Label, Func<string> Read)> _readers = new();
     private readonly List<Control> _actionButtons = new();
     private readonly TextBlock _feedback = new() { FontSize = 12, IsVisible = false, TextWrapping = TextWrapping.Wrap };
 
-    public WidgetsView(PluginContentContext context, UiExtensionRegistry? extensions = null)
+    public WidgetsView(ExtensionContentContext context, UiExtensionRegistry? extensions = null)
     {
         _context = context;
         _extensions = extensions;

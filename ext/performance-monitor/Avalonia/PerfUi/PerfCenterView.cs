@@ -8,7 +8,7 @@ using Avalonia.Markup.Xaml.MarkupExtensions;
 using Avalonia.Media;
 using Avalonia.Threading;
 
-namespace Fufucode.Plugins.PerformanceMonitor;
+namespace Fufucode.Extensions.PerformanceMonitor;
 
 /// <summary>
 /// 性能中心主控件：顶部仅保留 [ 概览 | 分析 | 协同通路 ] 分段按钮；
@@ -19,20 +19,18 @@ internal sealed class PerfCenterView : UserControl, IDisposable
     private readonly PerfSource _source;
     private readonly PerfOverviewView _overview = new();
     private readonly PerfAnalysisView _analysis = new();
-    private readonly PerfCompanionNetworkView _companionView = new();
     private readonly ContentControl _content = new();
 
     // 顶部超紧凑切换按钮
     private readonly Button _btnOverview = new();
     private readonly Button _btnAnalysis = new();
-    private readonly Button _btnCompanion = new();
 
     private readonly DispatcherTimer _timer;
     private PerfSnapshot? _snapshot;
     private long _lastTotal = -1;
     private Fufucode.Core.Diagnostics.PerfSessionContext? _lastContext;
     private int _refreshing;
-    private int _activeViewIndex; // 0 = 概览, 1 = 分析, 2 = 协同通路
+    private int _activeViewIndex; // 0 = 概览, 1 = 分析
     private bool _disposed;
 
     /// <summary>无头/自测诊断：数据链路各段的实际计数，不参与产品界面。</summary>
@@ -44,7 +42,7 @@ internal sealed class PerfCenterView : UserControl, IDisposable
         $"sameType={Fufucode.Core.Diagnostics.PerfTracer.Sink is PerfRecorder}; " +
         $"timer={_timer.IsEnabled}; disposed={_disposed}";
 
-    /// <summary>无头验证用：切换到指定视图（0 概览 / 1 分析 / 2 协同通路）。</summary>
+    /// <summary>无头验证用：切换到指定视图（0 概览 / 1 分析）。</summary>
     public void ShowViewForTesting(int index) => SwitchView(index);
 
     public PerfCenterView(PerfSource source)
@@ -60,7 +58,6 @@ internal sealed class PerfCenterView : UserControl, IDisposable
         // 分段按钮
         SetupSegmentButton(_btnOverview, "概览", 0);
         SetupSegmentButton(_btnAnalysis, "分析", 1);
-        SetupSegmentButton(_btnCompanion, "协同通路", 2);
 
         var switcherPill = new Border
         {
@@ -71,7 +68,7 @@ internal sealed class PerfCenterView : UserControl, IDisposable
             {
                 Orientation = Orientation.Horizontal,
                 Spacing = 2,
-                Children = { _btnOverview, _btnAnalysis, _btnCompanion },
+                Children = { _btnOverview, _btnAnalysis },
             },
         };
         switcherPill.Bind(Border.BackgroundProperty, new DynamicResourceExtension("AppSubtleBackground"));
@@ -115,7 +112,6 @@ internal sealed class PerfCenterView : UserControl, IDisposable
             var active = _source.ActiveSpanCount > 0;
             var visible = IsEffectivelyVisible;
             var changed = completed || (active && visible);
-            if (_activeViewIndex == 2 && (changed || visible)) _companionView.UpdateData();
             if (changed) await RefreshAsync(force: false);
         };
         _timer.Start();
@@ -138,16 +134,13 @@ internal sealed class PerfCenterView : UserControl, IDisposable
         Control targetView = index switch
         {
             1 => _analysis,
-            2 => _companionView,
             _ => _overview,
         };
         _content.Content = targetView;
-        if (index == 2) _companionView.UpdateData();
         if (index == 1 && _snapshot is { } snapshot) _analysis.SetSnapshot(snapshot);
 
         UpdateSegmentButtonStyle(_btnOverview, index == 0);
         UpdateSegmentButtonStyle(_btnAnalysis, index == 1);
-        UpdateSegmentButtonStyle(_btnCompanion, index == 2);
 
         AnimateViewTransition(targetView);
     }

@@ -4,7 +4,7 @@ using System.Threading.Tasks;
 using Fufucode.App.Abstractions.Automation;
 using Fufucode.Core.Automation.Rebirth;
 
-namespace Fufucode.Plugins.AutoDev;
+namespace Fufucode.AutoDev;
 
 /// <summary>
 /// Bridges a rebirth Run to the registered execution owner. The owner may be a real harness

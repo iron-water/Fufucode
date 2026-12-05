@@ -1,7 +1,7 @@
 using System.Reflection;
 using Fufucode.Core.Backend;
 using Fufucode.Core.Plugins;
-using Fufucode.Plugins.Subagents;
+using Fufucode.Extensions.Subagents;
 
 namespace Fufucode.NativeCore.Tests;
 

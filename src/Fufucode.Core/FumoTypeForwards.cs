@@ -43,7 +43,6 @@ using System.Runtime.CompilerServices;
 [assembly: TypeForwardedTo(typeof(global::Fufucode.Core.Backend.NativeSubagentContract))]
 [assembly: TypeForwardedTo(typeof(global::Fufucode.Core.Backend.NativeSubagentDescriptor))]
 [assembly: TypeForwardedTo(typeof(global::Fufucode.Core.Backend.NativeSubagentProgress))]
-[assembly: TypeForwardedTo(typeof(global::Fufucode.Core.Backend.NativeSubagentRegistry))]
 [assembly: TypeForwardedTo(typeof(global::Fufucode.Core.Backend.OAuthTokenProvider))]
 [assembly: TypeForwardedTo(typeof(global::Fufucode.Core.Backend.OpenAiCompatibleModelClient))]
 [assembly: TypeForwardedTo(typeof(global::Fufucode.Core.Backend.OpenAiResponsesModelClient))]

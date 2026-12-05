@@ -2,7 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Fufucode.Core.Automation;
 
-namespace Fufucode.Plugins.AutoDev.Cli;
+namespace Fufucode.AutoDev.Cli;
 
 /// <summary>Local OS-authorized control client. Does not discover or launch an agent runtime.</summary>
 public static class CliControlCommands

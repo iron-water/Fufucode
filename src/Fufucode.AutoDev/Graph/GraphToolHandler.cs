@@ -1,12 +1,11 @@
 using System.Text.Json;
 using Fufucode.App.Abstractions.Graph;
 using Fufucode.Core.Backend;
-using Fufucode.Core.Plugins;
 
-namespace Fufucode.Plugins.AutoDev.Graph;
+namespace Fufucode.AutoDev.Graph;
 
 /// <summary>Model tool surface. Actor, acceptance, human decisions, purpose and budget are not model parameters.</summary>
-public sealed class GraphToolHandler : IPluginToolHandler
+public sealed class GraphToolHandler : ICapabilityProvider
 {
     private readonly IGraphProjectService _service;
     private readonly string? _projectPath;
@@ -19,17 +18,15 @@ public sealed class GraphToolHandler : IPluginToolHandler
         _projectPath = GraphStorage.Canonical(projectPath);
         _identity = identity;
     }
-    public PluginCapability? Capability => PluginCapability.AutoDevelopment;
-
-    private static PluginToolRegistration Tool(string name, string description, string properties, string required = "") =>
-        new(name, description, "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{" + properties + "},\"required\":[" + required + "]}", PluginCapability.AutoDevelopment);
+    private static PureToolDefinition Tool(string name, string description, string properties, string required = "") =>
+        new(name, description, "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{" + properties + "},\"required\":[" + required + "]}");
     private const string S = "{\"type\":\"string\"}";
     private const string A = "{\"type\":\"array\",\"items\":{\"type\":\"string\"}}";
     private const string ReferenceKind = "{\"type\":\"string\",\"enum\":[\"Entry\",\"Run\",\"Patch\",\"VerificationReceipt\"]}";
     private const string References = "\"references\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"kind\":" +
         ReferenceKind + ",\"id\":" + S + "},\"required\":[\"kind\",\"id\"]}}";
     private const string V = "\"expectedRevision\":{\"type\":\"integer\"}";
-    public IReadOnlyList<PluginToolRegistration> Registrations { get; } =
+    public IReadOnlyList<PureToolDefinition> Definitions { get; } =
     [
         Tool("graph_propose_validation", "Propose exact verification commands and criterion coverage for this run. This records a proposal only; the host permission workflow must approve actual execution.", "\"executable\":" + S + ",\"arguments\":" + A + ",\"timeoutSeconds\":{\"type\":\"integer\"},\"coveredCriteria\":" + A + ",\"reason\":" + S, "\"executable\",\"arguments\",\"timeoutSeconds\",\"coveredCriteria\",\"reason\""),
         Tool("graph_organization", "Read project responsibilities, work dependencies, adaptation limits and organization version.", ""),
@@ -118,6 +115,10 @@ public sealed class GraphToolHandler : IPluginToolHandler
         Tool("graph_evidence", "Record an agent evidence claim for an exact criterion and real reference. In-flight claims mature only after that run settles. Human acceptance is separate.", "\"ticketId\":" + S + ",\"runId\":" + S + ",\"kind\":{\"type\":\"string\",\"enum\":[\"artifact\",\"test\",\"review\",\"note\"]},\"criterion\":" + S + ",\"reference\":" + S + ",\"passed\":{\"type\":\"boolean\"}", "\"ticketId\",\"runId\",\"kind\",\"criterion\",\"reference\",\"passed\"")
     ];
 
+    /// <summary>宿主信任的会话工具：Graph 状态只经这些带作用域校验的调用修改。</summary>
+    public IEnumerable<Capability> Capabilities =>
+        Definitions.Select(d => new Capability(new CapabilityDescriptor(d, ToolEffect.Session, TrustTier.Host), ExecuteAsync));
+
     public Task<PureToolResult> ExecuteAsync(PureToolCall call, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(call);
@@ -140,7 +141,7 @@ public sealed class GraphToolHandler : IPluginToolHandler
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (!_service.ReadOptions().Enabled) throw new InvalidOperationException("Graph is disabled.");
-            var registration = Registrations.SingleOrDefault(r => r.Name == call.Name)
+            var registration = Definitions.SingleOrDefault(r => r.Name == call.Name)
                 ?? throw new ArgumentException("Unknown Graph tool: " + call.Name);
             using var document = JsonDocument.Parse(string.IsNullOrWhiteSpace(call.ArgumentsJson) ? "{}" : call.ArgumentsJson);
             var data = document.RootElement;

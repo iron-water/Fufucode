@@ -1,9 +1,9 @@
 using Fufucode.App.Abstractions.Graph;
 using Fufucode.Core.Automation.Rebirth;
 using Microsoft.Data.Sqlite;
-using static Fufucode.Plugins.AutoDev.Graph.GraphStorage;
+using static Fufucode.AutoDev.Graph.GraphStorage;
 
-namespace Fufucode.Plugins.AutoDev.Graph;
+namespace Fufucode.AutoDev.Graph;
 
 internal sealed record GraphIndependentReviewRun(string TicketId, string ReviewId, string Model, string Prompt, int BudgetMinutes,string? Repository=null);
 internal interface IGraphIndependentReviewer
