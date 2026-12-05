@@ -210,6 +210,19 @@ internal static class Case17GrepEvidenceTests
         checks.Check(question.Success && !question.Content.Contains("a.cs"), "? never crosses a directory separator");
         checks.Check(!(await Glob("*.{cs")).Success && !(await Glob("[abc")).Success,
             "unbalanced braces and brackets are rejected instead of silently matching nothing");
+
+        // 模式可以相对 path 书写，与相对工作区根等价。
+        var scoped = await Glob("sub/*.cs");
+        checks.Check(scoped.Success && scoped.Content.Trim() == "wild/sub/a.cs", "glob_files pattern may be relative to path");
+        checks.Check((await Grep("sub/*.{cs,md}")).Contains("wild/sub/c.md"), "grep glob may be relative to path");
+
+        var exact = await dispatcher.DispatchAsync(new("wild-exact", "glob_files",
+            JsonSerializer.Serialize(new { path = "wild", pattern = "*.txt", max_results = 2 })));
+        checks.Check(exact.Success && !exact.Content.Contains("截断"), "exactly max_results files is not reported as truncated");
+        var cut = await dispatcher.DispatchAsync(new("wild-cut", "glob_files",
+            JsonSerializer.Serialize(new { path = "wild", pattern = "*", max_results = 2 })));
+        checks.Check(cut.Success && cut.Content.StartsWith("wild/sub/a.cs\nwild/sub/b.xaml\n") && cut.Content.Contains("截断"),
+            "a truncated subtree listing keeps the first entries in sorted traversal order");
     }
 
     private static string? ReadCursor(string page)

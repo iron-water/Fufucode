@@ -21,7 +21,7 @@ public sealed partial class ProductionToolDispatcher
             {
                 "type": "object",
                 "properties": {
-                    "pattern": { "type": "string", "description": "如 **/*.cs" },
+                    "pattern": { "type": "string", "description": "如 **/*.cs、*.{ts,tsx}；可相对 path 书写" },
                     "path": { "type": "string", "description": "起始目录，默认工作区根" },
                     "max_results": { "type": "integer", "description": "默认 100" }
                 },
@@ -66,136 +66,29 @@ public sealed partial class ProductionToolDispatcher
             return new PureToolResult(call.Id, false, $"无效的通配符模式：'{pattern}'。");
 
         var matched = new List<string>();
+        var truncated = false;
         {
             using var scanSpan = PerfTracer.Step("tool.glob.scan");
-            if (IsWorkspaceRoot(targetDir))
+            foreach (var (_, relative) in FileCandidates(targetDir, globRegex, ct))
             {
-                foreach (var relative in WorkspaceFiles(ct))
-                {
-                    ct.ThrowIfCancellationRequested();
-                    if (matched.Count >= maxResults) break;
-                    if (!SecurityReadable(Path.Combine(_workspaceRoot, relative))) continue;
-                    var fileName = Path.GetFileName(relative);
-                    if (WildcardMatches(globRegex, fileName) || WildcardMatches(globRegex, relative))
-                        matched.Add(relative);
-                }
-            }
-            else
-            {
-                // 指定子目录时只枚举该子树；不先构建工作区根索引。
-                EnumerateGlobRecursive(targetDir, globRegex, maxResults, matched, IgnoreMatcher(), ct);
+                // 多看一条再截断：恰好 max_results 条时不误报"已截断"。
+                if (matched.Count == maxResults) { truncated = true; break; }
+                matched.Add(relative);
             }
             matched.Sort(StringComparer.Ordinal);
             scanSpan.Tag("matched", matched.Count);
-            scanSpan.Tag("truncated", matched.Count >= maxResults);
+            scanSpan.Tag("truncated", truncated);
         }
 
         if (matched.Count == 0)
             return new PureToolResult(call.Id, true, "未找到匹配文件。");
 
         var output = string.Join("\n", matched);
-        if (matched.Count >= maxResults)
+        if (truncated)
             output +=
                 $"\n[已达到最大数量（{maxResults} 条），列表被截断。收窄方式：让 pattern 更具体（如 src/**/*.cs）、" +
                 "指定更小的 path，或提高 max_results 后重试]";
 
         return new PureToolResult(call.Id, true, output);
     }
-
-    private void EnumerateGlobRecursive(string currentDir, Regex? regex, int maxResults, List<string> results, GitIgnoreMatcher ignore, CancellationToken ct)
-    {
-        ct.ThrowIfCancellationRequested();
-        if (results.Count >= maxResults) return;
-
-        try
-        {
-            foreach (var file in Directory.EnumerateFiles(currentDir))
-            {
-                ct.ThrowIfCancellationRequested();
-                if (results.Count >= maxResults) return;
-
-                var fileName = Path.GetFileName(file);
-                var rel = Path.GetRelativePath(_workspaceRoot, file).Replace('\\', '/');
-                if (!SecurityReadable(file)) continue;
-                if (ignore.IsIgnored(rel)) continue;
-                if (WildcardMatches(regex, fileName) || WildcardMatches(regex, rel))
-                {
-                    results.Add(rel);
-                }
-            }
-
-            foreach (var subDir in Directory.EnumerateDirectories(currentDir))
-            {
-                ct.ThrowIfCancellationRequested();
-                if (results.Count >= maxResults) return;
-
-                var dirName = Path.GetFileName(subDir);
-                if (ExcludedDirectories.Contains(dirName) || !SecurityReadable(subDir)) continue;
-                if (new DirectoryInfo(subDir).Attributes.HasFlag(FileAttributes.ReparsePoint)) continue;
-                if (ignore.IsIgnored(Relative(subDir) + "/")) continue;
-
-                EnumerateGlobRecursive(subDir, regex, maxResults, results, ignore, ct);
-            }
-        }
-        catch (OperationCanceledException) { throw; }
-        catch { }
-    }
-
-    private static readonly Regex NeverMatch = new("[^\\s\\S]", RegexOptions.None, TimeSpan.FromSeconds(1));
-
-    /// <summary>
-    /// 预编译通配符正则；null 表示匹配任意路径，NeverMatch 表示模式非法。
-    /// 支持 <c>**/</c>、<c>**</c>、<c>*</c>、<c>?</c>（不跨目录）、<c>{a,b}</c>（可嵌套）、<c>[abc]</c>/<c>[!abc]</c>；
-    /// <c>\</c> 视为路径分隔符（相对路径统一用 <c>/</c>）。
-    /// </summary>
-    private static Regex? BuildWildcardRegex(string pattern)
-    {
-        if (pattern is "*" or "**/*" or "**") return null;
-        if (TranslateWildcard(pattern.Replace('\\', '/')) is not { } body) return NeverMatch;
-        var options = RegexOptions.NonBacktracking;
-        if (OperatingSystem.IsWindows()) options |= RegexOptions.IgnoreCase;
-        try { return new Regex("^" + body + "$", options, TimeSpan.FromSeconds(1)); }
-        catch { return NeverMatch; }
-    }
-
-    /// <summary>通配符到正则体的逐字符翻译；括号不配对返回 null。</summary>
-    private static string? TranslateWildcard(string pattern)
-    {
-        var regex = new StringBuilder(pattern.Length * 2);
-        var depth = 0;
-        for (var i = 0; i < pattern.Length; i++)
-        {
-            var c = pattern[i];
-            switch (c)
-            {
-                case '*' when i + 1 < pattern.Length && pattern[i + 1] == '*':
-                    i++;
-                    if (i + 1 < pattern.Length && pattern[i + 1] == '/') { i++; regex.Append("(?:.*/)?"); }
-                    else regex.Append(".*");
-                    break;
-                case '*': regex.Append("[^/]*"); break;
-                case '?': regex.Append("[^/]"); break;
-                case '{': depth++; regex.Append("(?:"); break;
-                case '}' when depth > 0: depth--; regex.Append(')'); break;
-                case ',' when depth > 0: regex.Append('|'); break;
-                case '[':
-                {
-                    var close = pattern.IndexOf(']', i + 2 < pattern.Length ? i + 2 : pattern.Length - 1);
-                    if (close < 0) return null;
-                    var set = pattern[(i + 1)..close];
-                    var negate = set.StartsWith('!') || set.StartsWith('^');
-                    if (negate) set = set[1..];
-                    if (set.Length == 0) return null;
-                    regex.Append('[').Append(negate ? "^/" : "")
-                        .Append(set.Replace(@"\", @"\\").Replace("[", @"\[")).Append(']');
-                    i = close;
-                    break;
-                }
-                default: regex.Append(Regex.Escape(c.ToString())); break;
-            }
-        }
-        return depth == 0 ? regex.ToString() : null;
-    }
-
-    private static bool WildcardMatches(Regex? regex, string input) => regex is null || regex.IsMatch(input);
 }
