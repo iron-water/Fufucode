@@ -16,7 +16,7 @@ public sealed partial class ScriptCatalog
         yield return Meta("plugin_call", "按名字执行已发现的脚本，无须修改本代工具前缀。", """{"name":{"type":"string"},"arguments":{"type":"object"}}""", Call, ToolEffect.Unknown, 48 * 1024);
     }
     private static Capability Meta(string name, string description, string properties, Func<JsonElement, CancellationToken, Task<string>> execute,
-        ToolEffect effect = ToolEffect.Session, int? maxResultChars = null) => new(new(new(name, description, "{\"type\":\"object\",\"properties\":" + properties + "}"), effect) { MaxResultChars = maxResultChars },
+        ToolEffect effect = ToolEffect.Session, int? maxResultChars = null) => new(CapabilityDescriptor.Meta(new(name, description, "{\"type\":\"object\",\"properties\":" + properties + "}"), effect) with { MaxResultChars = maxResultChars },
         async (call, ct) =>
         {
             using var args = JsonDocument.Parse(call.ArgumentsJson);

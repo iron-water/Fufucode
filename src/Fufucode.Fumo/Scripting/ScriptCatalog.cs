@@ -17,8 +17,6 @@ public sealed partial class ScriptCatalog(string project, string data, ModelAuth
     private bool _disposed;
     private IAsyncDisposable[]? _bindings;
     public IEnumerable<Capability> Capabilities => _services.All<Capability>().Reverse().DistinctBy(c => c.Descriptor.Name, StringComparer.Ordinal);
-    private static readonly HashSet<string> Reserved = new(StringComparer.Ordinal)
-        { "kernel_inspect", "kernel_configure", "approval_tighten", "context_remaining", "workspace_restore", "workspace_diff", "recall", "plugin_scaffold", "plugin_test", "plugin_mount", "plugin_unmount", "plugin_call", "kernel_rollback", SkillRegistry.ToolName, McpGatewayDispatcher.ToolName, NativeSubagentContract.ToolName };
 
     public async Task RefreshAsync(CancellationToken ct)
     {
@@ -62,7 +60,7 @@ public sealed partial class ScriptCatalog(string project, string data, ModelAuth
     }
     private static ScriptTool Validate(ScriptTool tool)
     {
-        if (tool.Name is null || !Regex.IsMatch(tool.Name, "^[a-z][a-z0-9_]{0,63}$") || Reserved.Contains(tool.Name) ||
+        if (tool.Name is null || !Regex.IsMatch(tool.Name, "^[a-z][a-z0-9_]{0,63}$") || CapabilityNames.IsMeta(tool.Name) ||
             tool.Parameters.ValueKind != JsonValueKind.Object || !tool.Parameters.TryGetProperty("type", out var type) || type.GetString() != "object" ||
             string.IsNullOrWhiteSpace(tool.Description) || string.IsNullOrWhiteSpace(tool.Source) || tool.Source.Length > 32_768)
             throw new InvalidDataException("无效的脚本描述符或受保护工具名。");
@@ -91,7 +89,7 @@ public sealed partial class ScriptCatalog(string project, string data, ModelAuth
                 try { var result = await _runtime.RunAsync(tool, json, bindings, linked.Token, generation).ConfigureAwait(false); faulty.TryRemove(generation, out _); return result; }
                 catch (Exception e) when (!linked.IsCancellationRequested) { faulty.AddOrUpdate(generation, 1, (_, n) => n + 1); log.Append(new("plugin-fault", Detail: tool.Name + ": " + e.Message)); throw; }
             }
-            life.Provide(new Capability(CapabilityDescriptor.External(new(tool.Name, tool.Description, tool.Parameters.GetRawText())),
+            life.Provide(new Capability(CapabilityDescriptor.External(new(tool.Name, tool.Description, tool.Parameters.GetRawText()), ToolSource.Script, $"script:{scope}"),
                 async (call, token) => new(call.Id, true, await Run(call.ArgumentsJson, token))));
             if (tool.Topic is { Length: > 0 } topic)
                 life.On<ScriptNotice>(async (notice, token) => { if (notice.Topic == topic && notice.Publisher != tool.Name) _ = await Run(notice.Json, token); });

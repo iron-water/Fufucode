@@ -26,8 +26,8 @@ public sealed class ModelAuthority(Func<ModelGrant> grantedByUser, ModelGrant ho
         [ModelGrant.Scheduling] = "修改调度规则", [ModelGrant.Timeout] = "重设调用超时", [ModelGrant.Renderer] = "替换渲染策略", [ModelGrant.Model] = "调整模型与重试策略"
     }.AsReadOnly();
 
-    public Capability Configure(Func<PureCSharpAgentEngine> engine) => new(new(new("kernel_configure", "在用户授权内修改调度、超时、压缩门槛或下代渲染策略。",
-        """{"type":"object","required":["action","value"],"properties":{"action":{"type":"string","enum":["timeout","skip_writes_after_failure","compaction_threshold","renderer"]},"id":{"type":"string"},"value":{}}}"""), ToolEffect.Session) { MaxResultChars = 2 * 1024 },
+    public Capability Configure(Func<PureCSharpAgentEngine> engine) => new(CapabilityDescriptor.Meta(new("kernel_configure", "在用户授权内修改调度、超时、压缩门槛或下代渲染策略。",
+        """{"type":"object","required":["action","value"],"properties":{"action":{"type":"string","enum":["timeout","skip_writes_after_failure","compaction_threshold","renderer"]},"id":{"type":"string"},"value":{}}}"""), ToolEffect.Session) with { MaxResultChars = 2 * 1024 },
         (call, ct) =>
         {
             ct.ThrowIfCancellationRequested();

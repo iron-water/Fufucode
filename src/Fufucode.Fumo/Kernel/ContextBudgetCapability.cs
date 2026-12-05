@@ -14,11 +14,11 @@ public static class ContextBudgetCapability
     public static Capability For(KernelEventLog log, Func<double>? compactionThreshold = null)
     {
         ArgumentNullException.ThrowIfNull(log);
-        return new(new(new(
+        return new(CapabilityDescriptor.Meta(new(
                 ToolName,
                 "查看当前代的上下文窗口容量、已用与剩余 token、缓存命中率、自动压缩门槛及各段 token 构成。",
                 """{"type":"object","properties":{}}"""),
-                ToolEffect.Read) { MaxResultChars = MaxResultChars },
+                ToolEffect.Read) with { MaxResultChars = MaxResultChars },
             (call, ct) =>
             {
                 ct.ThrowIfCancellationRequested();

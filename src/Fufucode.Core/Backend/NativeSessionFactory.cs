@@ -85,9 +85,16 @@ public static class NativeSessionFactory
         var plugins = new NativeToolComposite(builtin, pluginProviders);
         var catalog = toolRegistry as IPluginToolCatalog ?? plugins;
         bool discoverSkills = skills is null, discoverMcp = mcp is null;
-        skills ??= SkillRegistry.Discover(projectRoot);
-        mcp ??= McpManager.Create(McpConfigLoader.Load(projectRoot,executionRoot:workspaceRoot));
-        var gateway = new McpGatewayDispatcher(builtin, mcp);
+        skills ??= SkillRegistry.DiscoverLive(projectRoot, authority: authority,
+            onChanged: (action, name, scope, hash) => log.Append(new("skill-changed", Detail: $"{action}:{scope}:{name}:{hash}")));
+        skills.Authority ??= authority;
+        skills.OnChanged ??= (action, name, scope, hash) => log.Append(new("skill-changed", Detail: $"{action}:{scope}:{name}:{hash}"));
+        mcp ??= McpManager.LoadLive(projectRoot, executionRoot: workspaceRoot);
+        var gateway = new McpGatewayDispatcher(builtin, mcp)
+        {
+            Authority = authority,
+            OnChanged = (action, name, scope) => log.Append(new("mcp-changed", Detail: $"{action}:{scope}:{name}"))
+        };
         IEnumerable<Capability> BaseRoutes()
         {
             foreach (var managed in scripts.ManagementTools()) yield return managed;
@@ -97,12 +104,20 @@ public static class NativeSessionFactory
             yield return ApprovalCapability.For(host.Permissions);
             yield return configure;
             yield return contextRemaining;
-            foreach (var c in host.Tools()) yield return c with { Descriptor = c.Descriptor with { Trust = TrustTier.Host } };
             foreach (var c in catalog.ActiveRegistrations)
-                yield return new(CapabilityDescriptor.External(new(c.Name, c.Description, c.ParametersJsonSchema)),
+                yield return new(CapabilityDescriptor.External(new(c.Name, c.Description, c.ParametersJsonSchema), ToolSource.Extension, $"plugin:{c.Capability}"),
                     (toolRegistry ?? plugins).DispatchAsync);
-            if (skills.HasModelInvocableSkills) yield return new(CapabilityDescriptor.External(SkillRegistry.Definition) with { MaxResultChars = 48 * 1024 }, skills.DispatchAsync);
-            if (mcp.HasServers) yield return new(CapabilityDescriptor.External(McpGatewayDispatcher.Definition) with { Pools = [new("mcp", 4)], MaxResultChars = 48 * 1024 }, gateway.DispatchAsync);
+            yield return new(CapabilityDescriptor.External(SkillRegistry.Definition, ToolSource.Meta, "gateway:skill") with
+            {
+                MaxResultChars = 48 * 1024,
+                IsReadOnlyCall = SkillRegistry.IsReadOnlyCall
+            }, skills.DispatchAsync);
+            yield return new(CapabilityDescriptor.External(McpGatewayDispatcher.Definition, ToolSource.Meta, "gateway:mcp") with
+            {
+                Pools = [new("mcp", 4)],
+                MaxResultChars = 48 * 1024,
+                IsReadOnlyCall = McpGatewayDispatcher.IsReadOnlyCall
+            }, gateway.DispatchAsync);
         }
         var childBus = new CapabilityBus(BaseRoutes, host) { Observe = entry => log.Append(entry) };
         var childTools = new Security.SecurityToolDispatcher(childBus, evaluator, audit);
@@ -114,7 +129,7 @@ public static class NativeSessionFactory
         {
             foreach (var c in BaseRoutes()) yield return c;
             if (subagents is { IsActive: true } && subagentTool is not null)
-                yield return new(CapabilityDescriptor.External(subagents.ToolDefinition) with { Pools = [new("subagents", 4)], MaxResultChars = 48 * 1024 }, subagentTool.DispatchAsync);
+                yield return new(CapabilityDescriptor.External(subagents.ToolDefinition, ToolSource.Meta, "gateway:subagent") with { Pools = [new("subagents", 4)], MaxResultChars = 48 * 1024 }, subagentTool.DispatchAsync);
         }
         var bus = new CapabilityBus(() => Routes().Select(timeline.Track), host)
         {
@@ -163,16 +178,8 @@ public static class NativeSessionFactory
         chat.RefreshSources = async token =>
         {
             token.ThrowIfCancellationRequested();
-            if (discoverSkills) skills = SkillRegistry.Discover(projectRoot);
-            if (discoverMcp)
-            {
-                var configs = McpConfigLoader.Load(projectRoot,executionRoot:workspaceRoot);
-                if (System.Text.Json.JsonSerializer.Serialize(configs) != System.Text.Json.JsonSerializer.Serialize(mcp.Servers))
-                {
-                    var previous = mcp; mcp = McpManager.Create(configs); gateway = new McpGatewayDispatcher(builtin, mcp);
-                    await previous.DisposeAsync().ConfigureAwait(false);
-                }
-            }
+            if (discoverSkills) skills.SyncIfChanged();
+            if (discoverMcp) await mcp.SyncFromDiskIfChangedAsync(token).ConfigureAwait(false);
             chat.UpdateSources(skills, mcp);
         };
 

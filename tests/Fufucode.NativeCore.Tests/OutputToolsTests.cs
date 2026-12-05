@@ -600,8 +600,7 @@ internal static class OutputToolsTests
         var missingSkill = await discoveredSkills.DispatchAsync(new("sk1", "skill", """{"name":"  nope  "}"""));
         checks.Check(!missingSkill.Success && missingSkill.Content.Contains("'nope'", StringComparison.Ordinal),
             "SkillRegistry trims requested skill name: " + missingSkill.Content);
-        var ctor = typeof(SkillRegistry).GetConstructor(BindingFlags.Instance | BindingFlags.NonPublic, [typeof(Dictionary<string, SkillDefinition>)])!;
-        var trulyEmptySkills = (SkillRegistry)ctor.Invoke([new Dictionary<string, SkillDefinition>(StringComparer.OrdinalIgnoreCase)]);
+        var trulyEmptySkills = SkillRegistry.Empty();
         var emptyMissing = await trulyEmptySkills.DispatchAsync(new("sk2", "skill", """{"name":"nope"}"""));
         checks.Check(!emptyMissing.Success && emptyMissing.Content.Contains("当前没有可加载的技能", StringComparison.Ordinal) &&
                      !emptyMissing.Content.Contains("可用：。", StringComparison.Ordinal),

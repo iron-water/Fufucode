@@ -27,7 +27,7 @@ public sealed class KernelPermissions(ApprovalLevel minimum = ApprovalLevel.Full
     }
 }
 
-/// <summary>Chat、CLI 或其他宿主为一场会话提供的契约。外部插件没有授予自己宿主信任的入口。</summary>
+/// <summary>Chat、CLI 或其他宿主为一场会话提供的契约。</summary>
 public sealed record KernelHost(string Identity, string Workspace, ToolEffect Allowed = ToolEffect.All)
 {
     public KernelBudget Budget { get; init; } = new();
@@ -37,7 +37,6 @@ public sealed record KernelHost(string Identity, string Workspace, ToolEffect Al
     public KernelPermissions Permissions { get; init; } = new();
     public ModelGrant GrantCeiling { get; init; } = ModelGrant.All;
     public Services.KernelServices? ApplicationServices { get; init; }
-    public Func<IEnumerable<Capability>> Tools { get; init; } = () => [];
     public Func<CapabilityDescriptor,bool>? Authorize { get; init; }
     public bool Allows(CapabilityDescriptor tool) => (tool.Effects & ~Allowed) == 0 && (Authorize?.Invoke(tool) ?? true);
 }
@@ -53,7 +52,7 @@ public sealed class SessionApprover(KernelPermissions permissions, Func<PureTool
         ApprovalLevel.Full => Task.FromResult(true),
         ApprovalLevel.Automatic when !Security.SecurityToolDispatcher.SecurityApprovalRequired &&
             !describe(call).ExternalEffects => Task.FromResult(true),
-        ApprovalLevel.Rules when !Security.SecurityToolDispatcher.SecurityApprovalRequired && describe(call).PlanSafe => Task.FromResult(true),
+        ApprovalLevel.Rules when !Security.SecurityToolDispatcher.SecurityApprovalRequired && describe(call).PlanSafeFor(call) => Task.FromResult(true),
         _ => AskOne(call, token)
     };
     private async Task<bool> AskOne(PureToolCall call, CancellationToken token)

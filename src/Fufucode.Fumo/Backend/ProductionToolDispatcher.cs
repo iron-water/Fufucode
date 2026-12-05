@@ -130,6 +130,7 @@ public sealed partial class ProductionToolDispatcher : IPureToolDispatcher, ICap
     private static readonly Lazy<IReadOnlyDictionary<string, Primitive>> Registry = new(BuildRegistry);
     private static IReadOnlyDictionary<string, Primitive> BuildRegistry() =>
         new[] { ReadFile, WriteFile, EditFile, ListDir, GrepSearch, GlobFiles, RunCommand, UpdatePlan }
+            .Select(item => item with { Descriptor = item.Descriptor with { Source = ToolSource.Primitive, Origin = "kernel" } })
             .ToDictionary(item => item.Descriptor.Name, StringComparer.Ordinal);
     public static CapabilityDescriptor Describe(string name) => Registry.Value.TryGetValue(name, out var item)
         ? item.Descriptor : CapabilityDescriptor.External(new(name, "", "{}"));
@@ -137,12 +138,10 @@ public sealed partial class ProductionToolDispatcher : IPureToolDispatcher, ICap
         Registry.Value.Values.Select(p => p.Descriptor.Definition).ToArray();
     public IEnumerable<Capability> Capabilities => Registry.Value.Values.Select(p => new Capability(p.Descriptor, DispatchAsync));
 
-    /// <summary>是否为原生内置工具名（插件不得同名覆盖）。`skill` 也属于保留名。</summary>
+    /// <summary>是否为内核元工具、保留入口或原生原语名（插件不得同名覆盖）。</summary>
     public static bool IsBuiltinToolName(string toolName) =>
-        string.Equals(toolName, SkillRegistry.ToolName, StringComparison.Ordinal) ||
-        string.Equals(toolName, McpGatewayDispatcher.ToolName, StringComparison.Ordinal) ||
-        string.Equals(toolName, NativeSubagentContract.ToolName, StringComparison.Ordinal) ||
-        GetBuiltinToolDefinitions().Any(d => string.Equals(d.Name, toolName, StringComparison.Ordinal));
+        CapabilityNames.IsMeta(toolName) ||
+        Registry.Value.ContainsKey(toolName);
 
     public async Task<PureToolResult> DispatchAsync(PureToolCall call, CancellationToken cancellationToken = default)
     {

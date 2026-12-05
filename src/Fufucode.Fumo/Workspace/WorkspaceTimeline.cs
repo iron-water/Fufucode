@@ -18,6 +18,8 @@ public sealed class WorkspaceTimeline(ShadowGitHistory history, KernelEventLog l
     {
         Execute = async (call, ct) =>
         {
+            if (tool.Descriptor.IsReadOnlyCall?.Invoke(call) == true)
+                return await tool.Execute(call, ct).ConfigureAwait(false);
             await _writes.WaitAsync(ct).ConfigureAwait(false);
             try
             {
@@ -36,8 +38,8 @@ public sealed class WorkspaceTimeline(ShadowGitHistory history, KernelEventLog l
 
     public IEnumerable<Capability> Tools()
     {
-        yield return new(new(new("workspace_diff", "比较本会话的两个工作区检查点。",
-            """{"type":"object","properties":{"from":{"type":"string"},"to":{"type":"string"}},"required":["from","to"]}"""), ToolEffect.Read) { MaxResultChars = 48 * 1024 },
+        yield return new(CapabilityDescriptor.Meta(new("workspace_diff", "比较本会话的两个工作区检查点。",
+            """{"type":"object","properties":{"from":{"type":"string"},"to":{"type":"string"}},"required":["from","to"]}"""), ToolEffect.Read) with { MaxResultChars = 48 * 1024 },
             async (call, ct) =>
             {
                 using var doc = JsonDocument.Parse(call.ArgumentsJson);
@@ -50,8 +52,8 @@ public sealed class WorkspaceTimeline(ShadowGitHistory history, KernelEventLog l
                 var diff = await history.DiffAsync(fromId!, toId!, ct).ConfigureAwait(false);
                 return new(call.Id, true, string.IsNullOrEmpty(diff) ? "（两个检查点之间无差异）" : diff);
             });
-        yield return new(new(new("workspace_restore", ShadowGitHistory.RestoreNotice,
-            """{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"""), ToolEffect.Write) { MaxResultChars = 4 * 1024 },
+        yield return new(CapabilityDescriptor.Meta(new("workspace_restore", ShadowGitHistory.RestoreNotice,
+            """{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"""), ToolEffect.Write) with { MaxResultChars = 4 * 1024 },
             async (call, ct) =>
             {
                 using var doc = JsonDocument.Parse(call.ArgumentsJson);
@@ -62,8 +64,8 @@ public sealed class WorkspaceTimeline(ShadowGitHistory history, KernelEventLog l
                 await history.RestoreAsync(id!, ct).ConfigureAwait(false);
                 return new(call.Id, true, ShadowGitHistory.RestoreNotice);
             });
-        yield return new(new(new("recall", "按事件序号闭区间取回原文；长结果用 offset、limit 分页。",
-            """{"type":"object","properties":{"from":{"type":"integer"},"to":{"type":"integer"},"offset":{"type":"integer"},"limit":{"type":"integer"}},"required":["from","to"]}"""), ToolEffect.Read) { MaxResultChars = 48 * 1024 },
+        yield return new(CapabilityDescriptor.Meta(new("recall", "按事件序号闭区间取回原文；长结果用 offset、limit 分页。",
+            """{"type":"object","properties":{"from":{"type":"integer"},"to":{"type":"integer"},"offset":{"type":"integer"},"limit":{"type":"integer"}},"required":["from","to"]}"""), ToolEffect.Read) with { MaxResultChars = 48 * 1024 },
             (call, ct) =>
             {
                 ct.ThrowIfCancellationRequested();

@@ -77,7 +77,7 @@ public partial class MainWindow
         catch (JsonException) { return []; }
         if (link is null || !_graphProjects.TryGetValue(link.ProjectId, out var workspace) || !workspace.Service.ReadOptions().Enabled) return [];
         if (!RealSessionHost.PathEquals(workspace.Service.ReadSnapshot().ProjectPath, path)) return [];
-        return [new GraphApplicationToolDispatcher(new GraphToolHandler(workspace.Service, path))];
+        return [new PluginToolHandlerDispatcher(new GraphToolHandler(workspace.Service, path))];
     }
 
     private void DetachGraphConversation(string sessionId)

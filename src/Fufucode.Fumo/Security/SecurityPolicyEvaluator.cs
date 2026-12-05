@@ -22,8 +22,6 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
     public CommandDirectoryGrants? CommandDirectories { get; init; }
     /// <summary>本会话授权过的写入隔离外执行简单命令前缀；为 null 时仅允许逐次人工审批。</summary>
     public CommandPrefixGrants? CommandPrefixes { get; init; }
-    public Func<string, bool>? IsExternalTool { get; set; }
-    public Func<string, bool>? IsApplicationTool { get; set; }
     public SecurityDecision Evaluate(PureToolCall call)
     {
         try { return Evaluate(call, store.Current); }
@@ -120,9 +118,6 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
         var decisions = new List<SecurityDecision>();
         var descriptor = Describe(call.Name);
         bool builtin = descriptor.Trust != TrustTier.External;
-        var applicationTool = IsApplicationTool?.Invoke(call.Name) == true;
-        if (applicationTool) builtin = true;
-        else if (IsExternalTool?.Invoke(call.Name) == true) builtin = false;
         if (descriptor.PathArgument is { } pathKey)
         {
             var path = args.TryGetProperty(pathKey, out var p) ? p.GetString() ?? "." : ".";
@@ -138,7 +133,20 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
             var command = args.TryGetProperty("command", out var c) ? c.GetString() ?? "" : "";
             decisions.Add(EvaluateCommand(command, s));
         }
-        if (!builtin) decisions.Add(new(SecurityAction.Ask, "external-tool", "插件、MCP、技能或子代理能力需要确认；同进程工具不受操作系统沙箱隔离。"));
+        if (!builtin)
+        {
+            var action = args.TryGetProperty("action", out var actionElem) && actionElem.ValueKind == JsonValueKind.String
+                ? actionElem.GetString()
+                : null;
+            if (string.Equals(call.Name, McpGatewayDispatcher.ToolName, StringComparison.Ordinal) &&
+                action is "upsert_server" or "remove_server" or "toggle_server")
+                decisions.Add(new(SecurityAction.Ask, "mcp-config", $"修改 MCP 服务器配置（{action}）需要人工确认。"));
+            else if (string.Equals(call.Name, SkillRegistry.ToolName, StringComparison.Ordinal) &&
+                     action is "upsert" or "delete")
+                decisions.Add(new(SecurityAction.Ask, "skill-config", $"修改技能定义（{action}）需要人工确认。"));
+            else
+                decisions.Add(new(SecurityAction.Ask, "external-tool", "插件、MCP、技能或子代理能力需要确认；同进程工具不受操作系统沙箱隔离。"));
+        }
         foreach (var value in StringValues(args))
         {
             foreach (Match m in Regex.Matches(value, @"https?://[^\s\""'<>]+", RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(100)))

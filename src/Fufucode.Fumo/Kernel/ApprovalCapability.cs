@@ -4,8 +4,8 @@ namespace Fufucode.Core.Backend;
 
 public static class ApprovalCapability
 {
-    public static Capability For(IKernelPermissions permissions) => new(new(new("approval_tighten", "收紧本会话的审批；不能放宽。",
-        """{"type":"object","required":["level"],"properties":{"level":{"type":"string","enum":["Automatic","Rules","Human"]}}}"""), ToolEffect.Session) { MaxResultChars = 2 * 1024 },
+    public static Capability For(IKernelPermissions permissions) => new(CapabilityDescriptor.Meta(new("approval_tighten", "收紧本会话的审批；不能放宽。",
+        """{"type":"object","required":["level"],"properties":{"level":{"type":"string","enum":["Automatic","Rules","Human"]}}}"""), ToolEffect.Session) with { MaxResultChars = 2 * 1024 },
         (call, token) =>
         {
             token.ThrowIfCancellationRequested();

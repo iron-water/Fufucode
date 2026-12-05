@@ -256,37 +256,70 @@ public sealed class NativeSessionCoordinator : ISessionCoordinator
 
     public Task<RpcResponse> QueryCommandsAsync(CancellationToken cancellationToken = default)
     {
-        var commands = ProductionToolDispatcher.GetBuiltinToolDefinitions()
-            .Select(t => new { name = t.Name, description = t.Description, source = "native" })
-            .ToList();
+        var commands = new List<object>();
 
-        if (_session.PluginTools is { } plugins)
+        if (_session.CapabilityBus is { } bus)
         {
-            commands.AddRange(plugins.ActiveRegistrations
-                .Select(r => new { name = r.Name, description = r.Description, source = "plugin" }));
-        }
-        if (_session.Mcp is { HasServers: true })
-        {
-            commands.Add(new
+            commands.AddRange(bus.Catalog().Select(d => (object)new
             {
-                name = McpGatewayDispatcher.ToolName,
-                description = "MCP 服务器：list_servers / list_tools / call",
-                source = "mcp"
-            });
+                name = d.Name,
+                description = d.Definition.Description,
+                source = d.Source.ToString().ToLowerInvariant(),
+                origin = d.Origin
+            }));
         }
+        else
+        {
+            commands.AddRange(ProductionToolDispatcher.GetBuiltinToolDefinitions()
+                .Select(t => (object)new { name = t.Name, description = t.Description, source = "primitive", origin = (string?)"kernel" }));
+
+            if (_session.PluginTools is { } plugins)
+            {
+                commands.AddRange(plugins.ActiveRegistrations
+                    .Select(r => (object)new { name = r.Name, description = r.Description, source = "extension", origin = (string?)$"plugin:{r.Capability}" }));
+            }
+            if (_session.Skills is not null)
+            {
+                commands.Add(new
+                {
+                    name = SkillRegistry.ToolName,
+                    description = SkillRegistry.Definition.Description,
+                    source = "meta",
+                    origin = (string?)"gateway:skill"
+                });
+            }
+            if (_session.Mcp is not null)
+            {
+                commands.Add(new
+                {
+                    name = McpGatewayDispatcher.ToolName,
+                    description = McpGatewayDispatcher.Definition.Description,
+                    source = "meta",
+                    origin = (string?)"gateway:mcp"
+                });
+            }
+        }
+
         if (_session.Subagents is { } subagents)
         {
-            commands.AddRange(subagents.Agents.Select(agent => new
+            commands.AddRange(subagents.Agents.Select(agent => (object)new
             {
                 name = "subagent:" + agent.Name,
                 description = "[" + agent.Mode + "] " + agent.Description,
-                source = "subagent"
+                source = "subagent",
+                origin = (string?)"gateway:subagent"
             }));
         }
         if (_session.Skills is { } skills)
         {
             commands.AddRange(skills.All
-                .Select(skill => new { name = "skill:" + skill.Name, description = skill.Description, source = "skill" }));
+                .Select(skill => (object)new
+                {
+                    name = "skill:" + skill.Name,
+                    description = skill.Description,
+                    source = "skill",
+                    origin = (string?)$"skill:{skill.Scope}"
+                }));
         }
 
         return Task.FromResult(new RpcResponse("fumo", "get_commands", true,

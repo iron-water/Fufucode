@@ -96,8 +96,12 @@ public interface IDelegatingToolDispatcher
     IPureToolDispatcher? InnerDispatcher { get; }
 }
 
-/// <summary>Tools owned by the application composition root, with domain authority enforced by their service.</summary>
-public interface IApplicationToolCatalog
+/// <summary>将单个 <see cref="IPluginToolHandler"/> 暴露为普通外部插件调度器与目录。</summary>
+public sealed class PluginToolHandlerDispatcher(IPluginToolHandler handler)
+    : IPureToolDispatcher, IPluginToolCatalog
 {
-    IReadOnlyList<string> ApplicationToolNames { get; }
+    public IReadOnlyList<string> ActiveToolNames => handler.Registrations.Select(item => item.Name).ToArray();
+    public IReadOnlyList<PluginToolRegistration> ActiveRegistrations => handler.Registrations;
+    public Task<PureToolResult> DispatchAsync(PureToolCall call, CancellationToken cancellationToken = default) =>
+        handler.ExecuteAsync(call, cancellationToken);
 }
