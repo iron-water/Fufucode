@@ -16,13 +16,14 @@ namespace Fufucode.Core.Backend;
 public sealed partial class ProductionToolDispatcher
 {
     private static readonly Primitive RunCommand = new(new(new("run_command",
-            "执行构建、测试等 shell 命令，返回退出码和输出头尾。超时终止进程树。读写优先用文件工具。",
+            "执行构建、测试等 shell 命令，返回退出码和输出头尾。超时终止进程树。读写优先用文件工具。用 description 说明命令意图供人类审批与审计。",
             """
             {
                 "type": "object",
                 "properties": {
                     "escalate": { "type": "boolean", "description": "明确请求在写入隔离之外执行，须经当前审批服务。" },
                     "command": { "type": "string" },
+                    "description": { "type": "string", "description": "用自然语言说明这条命令做什么（例如“运行离线回归测试”），人类审批与审计时展示；不要重复命令原文" },
                     "cwd": { "type": "string", "description": "起始目录，相对路径按工作区解析；工作区外的目录需用户授权" },
                     "shell": { "type": "string", "enum": ["pwsh", "powershell", "cmd", "git-bash", "sh", "bash"], "description": "省略时用系统提示中的默认 shell；只在需要其他语法时指定" },
                     "timeout_seconds": { "type": "integer", "description": "1–3600，省略时用设置中的默认值" }
@@ -37,6 +38,11 @@ public sealed partial class ProductionToolDispatcher
         using var doc = JsonDocument.Parse(call.ArgumentsJson);
         if (!doc.RootElement.TryGetProperty("command", out var cmdElem) || cmdElem.GetString() is not { } cmd)
             return new PureToolResult(call.Id, false, "缺少必需参数 'command'。");
+
+        // 面向人类的意图描述：审批弹窗与审计展示它，而不是原始命令。缺席不影响执行。
+        string? description = null;
+        if (doc.RootElement.TryGetProperty("description", out var descElem) && descElem.ValueKind == JsonValueKind.String)
+            description = descElem.GetString();
 
         var workingDirectory = _workspaceRoot;
         if (doc.RootElement.TryGetProperty("cwd", out var cwdElem) && cwdElem.ValueKind == JsonValueKind.String &&
@@ -78,7 +84,7 @@ public sealed partial class ProductionToolDispatcher
         }
         try
         {
-            return await RunShellProcessAsync(call, psi, cmd, shell, workingDirectory, timeoutSeconds, ct).ConfigureAwait(false);
+            return await RunShellProcessAsync(call, psi, cmd, shell, workingDirectory, timeoutSeconds, description, ct).ConfigureAwait(false);
         }
         finally
         {
@@ -94,25 +100,25 @@ public sealed partial class ProductionToolDispatcher
     public Func<PureToolCall, ISandboxExecutionService?>? WriteIsolation { get; init; }
 
     private Task<PureToolResult> RunShellProcessAsync(PureToolCall call, ProcessStartInfo psi, string cmd,
-        ResolvedCommandShell shell, string workingDirectory, int timeoutSeconds, CancellationToken ct)
+        ResolvedCommandShell shell, string workingDirectory, int timeoutSeconds, string? description, CancellationToken ct)
     {
         if (WriteIsolation?.Invoke(call) is { } isolated)
             return Isolated();
         if (CommandServices is { } registry && registry.Get<ISandboxExecutionService>() is not null)
             return registry.Call<ISandboxExecutionService, PureToolResult>((provider, token) => new(
-                RunProcessAsync(provider.StartAsync, call, psi, cmd, shell, workingDirectory, timeoutSeconds, token)), ct).AsTask();
-        return RunProcessAsync(LocalCommandProcess.Start, call, psi, cmd, shell, workingDirectory, timeoutSeconds, ct);
+                RunProcessAsync(provider.StartAsync, call, psi, cmd, shell, workingDirectory, timeoutSeconds, description, token)), ct).AsTask();
+        return RunProcessAsync(LocalCommandProcess.Start, call, psi, cmd, shell, workingDirectory, timeoutSeconds, description, ct);
 
         async Task<PureToolResult> Isolated()
         {
-            var result = await RunProcessAsync(isolated.StartAsync, call, psi, cmd, shell, workingDirectory, timeoutSeconds, ct).ConfigureAwait(false);
+            var result = await RunProcessAsync(isolated.StartAsync, call, psi, cmd, shell, workingDirectory, timeoutSeconds, description, ct).ConfigureAwait(false);
             return result with { Content = "[此命令在写入隔离下执行]\n" + result.Content };
         }
     }
 
     private async Task<PureToolResult> RunProcessAsync(Func<ProcessStartInfo, CancellationToken, ValueTask<ICommandProcess>> launch,
         PureToolCall call, ProcessStartInfo psi, string cmd,
-        ResolvedCommandShell shell, string workingDirectory, int timeoutSeconds, CancellationToken ct)
+        ResolvedCommandShell shell, string workingDirectory, int timeoutSeconds, string? description, CancellationToken ct)
     {
         var scheduledDeadline = InvocationDeadline.Current.Value;
         scheduledDeadline?.SetDefault(TimeSpan.FromSeconds(timeoutSeconds));
@@ -120,6 +126,7 @@ public sealed partial class ProductionToolDispatcher
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, timeoutCts.Token);
         using var span = PerfTracer.Step("tool.process", "tool", "run_command");
         span.Tag("command", cmd);
+        if (Head(description ?? string.Empty, 120) is { Length: > 0 } intent) span.Tag("description", intent);
         span.Tag("shell", shell.Kind.Id);
         span.Tag("cwd", workingDirectory);
         span.Tag("timeoutSeconds", timeoutSeconds);

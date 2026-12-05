@@ -108,9 +108,45 @@ internal static class Case17GrepEvidenceTests
                 "no match is lost to model-output pruning, even with long lines and context");
 
             await CheckScopedTraversalAsync(checks, root, dispatcher);
+            await CheckOutputModesAsync(checks, root, dispatcher);
             CheckManagedWorkspaceBoundary(checks, root);
         }
         finally { TestTemp.Delete(root); }
+    }
+
+    /// <summary>output_mode 三态与二进制跳过：聚合模式只列文件/计数，二进制不参与文本检索。</summary>
+    private static async Task CheckOutputModesAsync(Checks checks, string root, ProductionToolDispatcher dispatcher)
+    {
+        var modes = Directory.CreateDirectory(Path.Combine(root, "modes")).FullName;
+        await File.WriteAllLinesAsync(Path.Combine(modes, "a.txt"), ["MODE_HIT 1", "MODE_HIT 2", "no"]);
+        await File.WriteAllLinesAsync(Path.Combine(modes, "b.txt"), ["MODE_HIT 3"]);
+        await File.WriteAllLinesAsync(Path.Combine(modes, "c.txt"), ["no match"]);
+
+        var files = await dispatcher.DispatchAsync(new("mode-files", "grep_search",
+            JsonSerializer.Serialize(new { path = "modes", pattern = "MODE_HIT", output_mode = "files_with_matches" })));
+        checks.Check(files.Success && files.Content.Contains("modes/a.txt") && files.Content.Contains("modes/b.txt")
+                     && !files.Content.Contains("MODE_HIT") && !files.Content.Contains("c.txt"),
+            "files_with_matches lists only matching files without hit lines");
+
+        var counts = await dispatcher.DispatchAsync(new("mode-count", "grep_search",
+            JsonSerializer.Serialize(new { path = "modes", pattern = "MODE_HIT", output_mode = "count" })));
+        checks.Check(counts.Success && counts.Content.Contains("modes/a.txt: 2") && counts.Content.Contains("modes/b.txt: 1"),
+            "count reports per-file hit totals");
+
+        checks.Check(!(await dispatcher.DispatchAsync(new("mode-bad", "grep_search",
+                    JsonSerializer.Serialize(new { path = "modes", pattern = "MODE_HIT", output_mode = "files" })))).Success,
+            "an unknown output_mode is rejected");
+        checks.Check(!(await dispatcher.DispatchAsync(new("mode-cursor", "grep_search",
+                    JsonSerializer.Serialize(new { path = "modes", pattern = "MODE_HIT", output_mode = "count", cursor = "1:modes/a.txt" })))).Success,
+            "aggregate output modes reject cursor and offset");
+
+        // 前 8 KiB 含 NUL 就是二进制：不能作为文本参与匹配。
+        byte[] binaryBytes = [0x00, 0x01, 0x02, 0x00, (byte)'M', (byte)'O', (byte)'D', (byte)'E', (byte)'_', (byte)'H', (byte)'I', (byte)'T'];
+        await File.WriteAllBytesAsync(Path.Combine(modes, "bin.dat"), binaryBytes);
+        var skipped = await dispatcher.DispatchAsync(new("mode-binary", "grep_search",
+            JsonSerializer.Serialize(new { path = "modes", pattern = "MODE_HIT", output_mode = "files_with_matches" })));
+        checks.Check(skipped.Success && !skipped.Content.Contains("bin.dat") && skipped.Content.Contains("二进制文件"),
+            "binary files are skipped and reported instead of matching as text");
     }
 
     private static string? ReadCursor(string page)

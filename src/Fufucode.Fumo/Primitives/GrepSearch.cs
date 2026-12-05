@@ -16,7 +16,7 @@ namespace Fufucode.Core.Backend;
 public sealed partial class ProductionToolDispatcher
 {
     private static readonly Primitive GrepSearch = new(new(new("grep_search",
-            "按正则搜索单文件或目录（遵守 .gitignore），返回文件、行号和上下文，页内按命中数排序。若有 next_cursor，用原查询参数及 cursor 续页（可续查同一文件），直到成功结果不再返回 next_cursor。",
+            "按正则搜索单文件或目录（遵守 .gitignore）。output_mode 默认 content：返回文件、行号和上下文，页内按命中数排序，用 next_cursor 续页；files_with_matches 只列出命中文件路径、count 列出每个文件的命中数，两者最省 token，适合先扫范围再读具体位置。",
             """
             {
                 "type": "object",
@@ -25,6 +25,7 @@ public sealed partial class ProductionToolDispatcher
                     "path": { "type": "string", "description": "文件或目录，默认工作区根" },
                     "glob": { "type": "string", "description": "如 *.cs" },
                     "case_sensitive": { "type": "boolean", "description": "默认 false" },
+                    "output_mode": { "type": "string", "enum": ["content", "files_with_matches", "count"], "description": "content 返回命中行与上下文（默认）；files_with_matches 只列命中文件路径；count 列出每个文件的命中数。后两者不支持 cursor/offset" },
                     "context_lines": { "type": "integer", "description": "前后各 0–20 行，默认 0" },
                     "max_matches": { "type": "integer", "description": "每页命中行数上限，默认 100；也可能因输出预算提前分页" },
                     "cursor": { "type": "string", "description": "上页返回的 next_cursor；保持搜索参数和文件不变" },
@@ -60,6 +61,26 @@ public sealed partial class ProductionToolDispatcher
         if (doc.RootElement.TryGetProperty("max_matches", out var mmElem) && mmElem.TryGetInt32(out var mm) && mm > 0)
             maxMatches = Math.Min(mm, 1000);
 
+        var outputMode = GrepOutputMode.Content;
+        if (doc.RootElement.TryGetProperty("output_mode", out var modeElem) && modeElem.ValueKind == JsonValueKind.String)
+        {
+            outputMode = modeElem.GetString() switch
+            {
+                "content" => GrepOutputMode.Content,
+                "files_with_matches" => GrepOutputMode.FilesWithMatches,
+                "count" => GrepOutputMode.Count,
+                _ => GrepOutputMode.Content
+            };
+            if (modeElem.GetString() is not ("content" or "files_with_matches" or "count"))
+                return new PureToolResult(call.Id, false, "output_mode 只能是 content、files_with_matches 或 count。");
+        }
+
+        // 聚合模式没有逐行游标语义：不接受 cursor/offset，避免模型把两种分页方式混用。
+        if (outputMode != GrepOutputMode.Content &&
+            (doc.RootElement.TryGetProperty("cursor", out _) || doc.RootElement.TryGetProperty("offset", out _)))
+            return new PureToolResult(call.Id, false,
+                "files_with_matches / count 模式不支持 cursor 与 offset；需要分页请改用 output_mode: content。");
+
         // 保留旧的文件偏移；常规续页用游标，不跳过文件内的剩余命中。
         var offset = 0;
         if (doc.RootElement.TryGetProperty("offset", out var offElem) && offElem.TryGetInt32(out var off) && off > 0)
@@ -85,7 +106,7 @@ public sealed partial class ProductionToolDispatcher
         GrepSearchPage page;
         try
         {
-            page = new GrepSearchPage(pattern, caseSensitive, maxMatches, contextLines, offset, cursor);
+            page = new GrepSearchPage(pattern, caseSensitive, maxMatches, contextLines, offset, cursor, outputMode);
         }
         catch (ArgumentException ex)
         {
