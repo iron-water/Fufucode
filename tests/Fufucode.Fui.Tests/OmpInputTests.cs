@@ -32,6 +32,7 @@ internal static class OmpInputTests
         await PartialQueueFailureDoesNotDuplicateAsync();
         await DequeuePreservesDraftAtomsAndImagesAsync();
         await ShellPermissionAndCancelAsync();
+        await DroppedPathAndImageChipsAsync();
         WheelScrollStepIsOneLine();
     }
 
@@ -330,6 +331,97 @@ internal static class OmpInputTests
     {
         if (!EqualityComparer<T>.Default.Equals(expected, actual))
             throw new Exception($"{message}: expected [{expected}], got [{actual}]");
+    }
+
+    private static async Task DroppedPathAndImageChipsAsync()
+    {
+        var root = NewTempDir("dropchips");
+        var projectDir = Path.Combine(root.FullName, "project");
+        var dataDir = Path.Combine(root.FullName, "data");
+        var externalDir = Path.Combine(root.FullName, "external");
+        Directory.CreateDirectory(projectDir);
+        Directory.CreateDirectory(dataDir);
+        Directory.CreateDirectory(externalDir);
+        try
+        {
+            var notePath = Path.Combine(projectDir, "notes.txt");
+            var imgPath = Path.Combine(externalDir, "shot.png");
+            await File.WriteAllTextAsync(notePath, "line 1\nline 2");
+            await File.WriteAllBytesAsync(imgPath, TinyPng);
+
+            new SecurityPolicyStore(dataDir).Update(s => s with
+            {
+                Enabled = true,
+                FileRules = [new FileSecurityRule(imgPath, SecurityAction.Allow), .. s.FileRules]
+            });
+
+            var session = new InputTestSession(projectDir);
+            var controller = new TuiController(session, CancellationToken.None, dataRoot: dataDir);
+
+            // 1. Pasting an external image path creates inline [📷 #1] atom + card attachment without showing raw path.
+            Require(controller.PasteText($"\"{imgPath}\""), "pasting image path intercepts raw text");
+            await WaitUntilAsync(() =>
+            {
+                controller.Update();
+                return controller.View().Attachments is { Count: 1 };
+            });
+            var v1 = controller.View();
+            Require(v1.Draft.Contains("[📷 #1]", StringComparison.Ordinal) &&
+                    !v1.Draft.Contains(imgPath, StringComparison.Ordinal),
+                "pasted image path becomes [📷 #1] chip instead of raw path string");
+
+            // 2. Pasting a text file path creates inline [📄 #2 · notes.txt] atom + file card.
+            Require(controller.PasteText("notes.txt"), "pasting relative text file intercepts raw text");
+            await WaitUntilAsync(() =>
+            {
+                controller.Update();
+                return controller.View().Attachments is { Count: 2 };
+            });
+            var v2 = controller.View();
+            Require(v2.Draft.Contains("[📄 #2 · notes.txt]", StringComparison.Ordinal),
+                "pasted text file becomes [📄 #2 · notes.txt] chip");
+
+            // 3. Layout renders side-by-side attachment cards AND accented chips inside composer rows.
+            var layout = new TerminalLayout();
+            var frame = layout.Arrange(v2, 90, 24);
+            var frameText = string.Join('\n', frame.Rows.Select(r => r.Text));
+            Require(frameText.Contains("╭─ 📷 #1", StringComparison.Ordinal) &&
+                    frameText.Contains("╭─ 📄 #2", StringComparison.Ordinal) &&
+                    frameText.Contains("2×2", StringComparison.Ordinal) &&
+                    frameText.Contains("2 行", StringComparison.Ordinal),
+                "layout renders side-by-side image and file attachment cards above composer");
+            Require(frame.Rows.Any(r => r.Spans is not null &&
+                    r.Spans.Any(s => s.Ink == Ink.ToolWarn && s.Text.Contains("📷 #1", StringComparison.Ordinal))),
+                "composer row highlights inline image chip with amber ToolWarn ink");
+
+            // 4. Clicking × on Card #1 removes both attachment and inline chip.
+            var cardHit = frame.Mouse!.AttachmentCards!.First(c => c.Index == 0);
+            var closeClick = new MouseEvent(0, frame.Mouse.ChatOffsetX + cardHit.CloseStart, cardHit.CloseRow, false, MouseWheel.None, false, true);
+            controller.Mouse(closeClick, frame.ViewportRows, frame.MaxScroll, frame.PickerRows, MouseInput.HitTest(frame.Mouse, closeClick));
+            controller.Update();
+            Require(controller.View().Attachments is { Count: 1 } &&
+                    !controller.View().Draft.Contains("[📷 #1]", StringComparison.Ordinal),
+                "clicking card close × removes both attachment card and inline chip");
+
+            // 5. Backspace deletes trailing space then atomically deletes entire chip and card; Ctrl+Z undo restores both.
+            if (controller.View().Draft.EndsWith(' '))
+                controller.Key(new('\b', ConsoleKey.Backspace, false, false, false), 24, 24);
+            controller.Key(new('\b', ConsoleKey.Backspace, false, false, false), 24, 24);
+            controller.Update();
+            Require(controller.View().Attachments is null or { Count: 0 } &&
+                    !controller.View().Draft.Contains("[📄 #2", StringComparison.Ordinal),
+                "backspace atomically removes remaining chip and card");
+
+            controller.Key(new('z', ConsoleKey.Z, false, false, true), 24, 24);
+            controller.Update();
+            Require(controller.View().Attachments is { Count: 1 } &&
+                    controller.View().Draft.Contains("[📄 #2 · notes.txt]", StringComparison.Ordinal),
+                "Ctrl+Z undo restores both inline chip and attached card");
+        }
+        finally
+        {
+            root.Delete(true);
+        }
     }
 
     private sealed class InputTestSession(string? project = null) : ITuiSession, IChatAttachments,

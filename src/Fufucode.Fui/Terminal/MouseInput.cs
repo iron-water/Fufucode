@@ -183,9 +183,20 @@ internal sealed record MouseRegions(
     int TranscriptScrollbarCol = -1,
     int TranscriptScrollbarTop = -1,
     int TranscriptScrollbarBottom = -1,
-    int TranscriptMaxScroll = 0);
+    int TranscriptMaxScroll = 0,
+    AttachmentCardHit[]? AttachmentCards = null);
 
 internal readonly record struct MouseZone(int Start, int End, string Action);
+
+internal readonly record struct AttachmentCardHit(
+    int RowStart,
+    int RowEnd,
+    int ColStart,
+    int ColEnd,
+    int CloseStart,
+    int CloseEnd,
+    int CloseRow,
+    int Index);
 
 internal static class MouseInput
 {
@@ -439,6 +450,21 @@ internal static class MouseInput
 
         if (regions.DockRowActions is not null && regions.DockRowActions.TryGetValue(mouse.Row, out var dockAction))
             return new(MouseHitKind.DockAction, Action: dockAction);
+
+        if (regions.AttachmentCards is { Length: > 0 } cards)
+        {
+            foreach (var card in cards)
+            {
+                if (mouse.Row >= card.RowStart && mouse.Row <= card.RowEnd &&
+                    chatColumn >= card.ColStart && chatColumn < card.ColEnd)
+                {
+                    var isClose = mouse.Row == card.CloseRow &&
+                        chatColumn >= card.CloseStart && chatColumn < card.CloseEnd;
+                    return new(MouseHitKind.AttachmentHeader, Index: card.Index,
+                        Action: isClose ? $"detach:{card.Index}" : $"preview:{card.Index}");
+                }
+            }
+        }
 
         if (mouse.Row == regions.AttachmentHeaderRow && regions.AttachmentHeaderRow >= 0)
             return new(MouseHitKind.AttachmentHeader);

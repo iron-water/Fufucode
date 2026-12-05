@@ -13,7 +13,8 @@ internal sealed record FileAttachment(string Path, string Text, byte[] Digest, s
     byte[]? ImageBytes = null, int ImageWidth = 0, int ImageHeight = 0, string? FormatLabel = null,
     bool IsClipboard = false,
     ProjectImagePreview? Preview = null, byte[]? Payload = null,
-    FileAttachmentSource Source = FileAttachmentSource.Project, long? ByteCount = null)
+    FileAttachmentSource Source = FileAttachmentSource.Project, long? ByteCount = null,
+    string? AtomToken = null)
 {
     public bool IsClipboardAttachment => IsClipboard || Source == FileAttachmentSource.Clipboard;
     public byte[]? EncodedBytes => ImageBytes ?? Payload;
@@ -174,6 +175,32 @@ internal sealed class ProjectFiles
 
     public async Task<FileAttachment> ReadPreviewAsync(string path, CancellationToken ct) =>
         (await ReadFileAsync(path, allowImages: true, MaxAttachmentBytes, ct)).File;
+
+    internal async Task<FileAttachment> ReadExternalTextAttachmentAsync(string fullPath, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var full = Path.GetFullPath(fullPath);
+        if (!CanReadExternalFile(full))
+            throw new UnauthorizedAccessException($"安全中心阻止读取外部文件：{full}");
+        using var stream = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.Read, 8192, FileOptions.Asynchronous);
+        var length = stream.Length;
+        if (length > MaxFileBytes) throw new IOException($"文本文件超过 {MaxFileBytes / 1024} KiB。");
+        var bytes = new byte[(int)length];
+        await stream.ReadExactlyAsync(bytes, ct);
+        if (!CanReadExternalFile(full))
+            throw new UnauthorizedAccessException($"安全中心阻止读取外部文件：{full}");
+        ct.ThrowIfCancellationRequested();
+        string text;
+        try { text = Utf8.GetString(bytes).TrimStart('\uFEFF'); }
+        catch (DecoderFallbackException) { throw new InvalidDataException("只能附加 UTF-8 文本文件或常见图片格式。"); }
+        if (text.Any(c => char.IsControl(c) && c is not ('\t' or '\r' or '\n')))
+            throw new InvalidDataException("含二进制或控制数据；只能读取文本文件。");
+        var settings = _policy.Store.Current;
+        if (settings.SensitiveDataProtectionEnabled && SecurityContentScanner.ContainsSecret(text, settings))
+            throw new UnauthorizedAccessException("安全中心检测到敏感内容；文件未加入上下文。");
+        return new(Path.GetFileName(full), text, SHA256.HashData(bytes),
+            Source: FileAttachmentSource.External, ByteCount: bytes.Length);
+    }
 
     public ResolvedImage? TryReadAllowedImage(string reference)
     {

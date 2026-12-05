@@ -279,6 +279,9 @@ internal static class ProjectImage
         return new(PreviewWidth, PreviewHeight, thumbnail.Pixels, sourceWidth, sourceHeight);
     }
 
+    internal static string[]? ReadWindowsClipboardFiles() =>
+        OperatingSystem.IsWindows() ? WindowsClipboard.ReadDropFiles() : null;
+
     // Clipboard images are converted to the same PNG path used by project attachments. Only PNG,
     // CF_DIBV5 and CF_DIB are accepted; the system clipboard is opened read-only and never cleared.
     internal static byte[]? ReadWindowsClipboardPng(int maxBytes)
@@ -433,7 +436,57 @@ internal static class ProjectImage
 
     private static class WindowsClipboard
     {
-        private const uint CfDib = 8, CfDibV5 = 17;
+        private const uint CfDib = 8, CfDibV5 = 17, CfHDrop = 15;
+
+        internal static string[]? ReadDropFiles()
+        {
+            if (!OperatingSystem.IsWindows()) return null;
+            for (var attempt = 0; attempt < 4; attempt++)
+            {
+                if (!OpenClipboard(0))
+                {
+                    if (attempt < 3) { Thread.Sleep(15); continue; }
+                    return null;
+                }
+                try
+                {
+                    if (!TryRead(CfHDrop, 512 * 1024, out var raw) || raw.Length < 24) return null;
+                    var offset = BitConverter.ToInt32(raw, 0);
+                    var wide = BitConverter.ToInt32(raw, 16) != 0;
+                    if (offset < 20 || offset >= raw.Length) return null;
+                    var paths = new List<string>(ProjectFiles.MaxAttachments);
+                    var pos = offset;
+                    if (wide)
+                    {
+                        while (pos + 2 <= raw.Length && paths.Count < ProjectFiles.MaxAttachments)
+                        {
+                            var end = pos;
+                            while (end + 2 <= raw.Length && (raw[end] != 0 || raw[end + 1] != 0)) end += 2;
+                            if (end == pos) break;
+                            var p = System.Text.Encoding.Unicode.GetString(raw, pos, end - pos);
+                            if (p.Length > 0 && File.Exists(p)) paths.Add(p);
+                            pos = end + 2;
+                        }
+                    }
+                    else
+                    {
+                        while (pos < raw.Length && paths.Count < ProjectFiles.MaxAttachments)
+                        {
+                            var end = pos;
+                            while (end < raw.Length && raw[end] != 0) end++;
+                            if (end == pos) break;
+                            var p = System.Text.Encoding.Default.GetString(raw, pos, end - pos);
+                            if (p.Length > 0 && File.Exists(p)) paths.Add(p);
+                            pos = end + 1;
+                        }
+                    }
+                    return paths.Count == 0 ? null : [.. paths];
+                }
+                catch { return null; }
+                finally { CloseClipboard(); }
+            }
+            return null;
+        }
 
         internal static byte[]? ReadPng(int maxBytes)
         {

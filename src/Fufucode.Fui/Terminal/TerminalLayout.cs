@@ -53,9 +53,13 @@ internal sealed class TerminalLayout
     private MarkdownRenderOptions _markdownOptions = MarkdownRenderOptions.Default;
     private FormulaRenderOptions _mathOptions = FormulaRenderOptions.Default;
     private int _total, _bodyRows, _transcriptTopRow, _viewportFirst;
-    private AttachmentPreviewCache? _attachmentPreview;
-    private readonly record struct AttachmentPreviewPlan(ProjectImagePreview Preview, int Column);
-    private sealed record AttachmentPreviewCache(string Key, ScreenRow[] Rows);
+    private readonly Dictionary<string, (string Row0, string Row1)> _cardThumbCache = new(StringComparer.Ordinal);
+    private sealed record AttachmentTrayPlan(
+        bool UseCardGrid,
+        int RowCount,
+        int CardsPerRow,
+        int CardWidth,
+        int VisibleCount);
 
     internal int ScrollToLine(int transcriptIndex)
     {
@@ -177,36 +181,11 @@ internal sealed class TerminalLayout
         var composerHint = ComposerHint(view, overlay, columns);
 
         var attachments = view.Attachments ?? [];
-        var attachmentHeaderRows = attachments.Count != 0 && columns >= 8 && height >= 4 ? 1 : 0;
-        var previewPlans = new List<AttachmentPreviewPlan>();
-        var attachmentPreviewRows = 0;
-        string? previewReason = null;
-        var imageCount = attachments.Count(file => file.MimeType is not null);
-        if (imageCount != 0)
-        {
-            if (cell is null) previewReason = "无 Sixel 预览";
-            else if (overlay is not null || view.Approval is not null) previewReason = "预览暂不可用";
-            else if (height < 12) previewReason = "预览：窗口过矮";
-            else
-            {
-                PlanAttachmentPreviews(attachments, columns - promptWidth, cell.Value, previewPlans, out attachmentPreviewRows);
-                if (previewPlans.Count == 0)
-                {
-                    attachmentPreviewRows = 0;
-                    previewReason = "预览：窗口过窄";
-                }
-                else if (attachmentPreviewRows > height - headerRows - statusRows - approvalRows -
-                    composerBottomRows - attachmentHeaderRows - keepTranscript - 1)
-                {
-                    previewPlans.Clear();
-                    attachmentPreviewRows = 0;
-                    previewReason = "预览：窗口过矮";
-                }
-            }
-        }
+        var maxTrayRoom = Math.Max(0, height - headerRows - statusRows - approvalRows - composerBottomRows - keepTranscript - 2);
+        var attachmentTray = PlanAttachmentTray(attachments, columns, maxTrayRoom, cell);
+        var attachmentTrayRows = attachmentTray.RowCount;
 
-        var remaining = height - headerRows - statusRows - composerBottomRows - approvalRows -
-            attachmentHeaderRows - attachmentPreviewRows;
+        var remaining = height - headerRows - statusRows - composerBottomRows - approvalRows - attachmentTrayRows;
         var maxDraftRows = Math.Clamp(view.MaxDraftRows, 2, 16);
         var draftRows = Math.Min(draftLines.Count, Math.Min(Math.Clamp(height / 3, 1, maxDraftRows), Math.Max(0, remaining - keepTranscript)));
         var panelRoom = Math.Max(0, remaining - draftRows - (height >= 4 ? 1 : 0));
@@ -507,15 +486,14 @@ internal sealed class TerminalLayout
         }
 
         var attachmentHeaderRow = -1;
-        if (attachmentHeaderRows != 0)
+        AttachmentCardHit[]? attachmentCards = null;
+        if (attachmentTrayRows != 0)
         {
+            var trayRowsBuilt = BuildAttachmentTray(attachments, attachmentTray, columns, cell, row, view.ComposerAtoms,
+                out attachmentCards);
             attachmentHeaderRow = row;
-            rows[row++] = new(AttachmentHeader(attachments, columns, previewReason), Ink.Composer);
-        }
-        if (attachmentPreviewRows != 0)
-        {
-            var previews = AttachmentPreviewRows(attachments, previewPlans, promptWidth, columns, cell!.Value, attachmentPreviewRows);
-            foreach (var preview in previews) rows[row++] = preview;
+            foreach (var trayRow in trayRowsBuilt)
+                rows[row++] = trayRow;
         }
 
         var start = Math.Clamp(caretLine - draftRows + 1, 0, Math.Max(0, draftLines.Count - draftRows));
@@ -539,7 +517,7 @@ internal sealed class TerminalLayout
                 ? ComposerEmptyRow(prefix, composerHint, columns)
                 : columns == 0
                     ? new("", Ink.Composer)
-                    : ComposerRow(prefix, line, lineIndex, draft, draftLines, selectionStart, selectionEnd);
+                    : ComposerRow(prefix, line, lineIndex, draft, draftLines, selectionStart, selectionEnd, view.ComposerAtoms);
             if (composerLines is not null && composerStarts is not null)
             {
                 var rawStart = inverse[Math.Clamp(line.Start, 0, inverse.Length - 1)];
@@ -698,7 +676,8 @@ internal sealed class TerminalLayout
                 sessionStart, sessionEnd,
                 dialogTop, dialogBottom, dialogHits, dialogScrollbarCol, dialogScrollbarTop, dialogScrollbarBottom, dialogMaxScroll,
                 pickerControlHits, pickerScrollbarCol, pickerScrollbarTop, pickerScrollbarBottom, pickerTotalItems,
-                transcriptScrollbarCol, transcriptScrollbarTop, transcriptScrollbarBottom, maxScroll),
+                transcriptScrollbarCol, transcriptScrollbarTop, transcriptScrollbarBottom, maxScroll,
+                attachmentCards),
             panes, scrollbarSnapshot);
     }
 
@@ -1265,71 +1244,345 @@ internal sealed class TerminalLayout
         ? $"{(int)duration.TotalMinutes}:{duration.Seconds:00}"
         : $"{Math.Max(0, duration.TotalSeconds):0.0}s";
 
-    private static string AttachmentHeader(IReadOnlyList<FileAttachment> attachments, int columns, string? reason)
+    private static AttachmentTrayPlan PlanAttachmentTray(IReadOnlyList<FileAttachment> attachments, int columns,
+        int maxTrayRoom, ImageCells? cell)
     {
-        if (columns <= 0) return "";
-        var images = attachments.Count(file => file.MimeType is not null);
-        var text = attachments.Count - images;
-        var builder = new StringBuilder("│ 附件 ").Append(attachments.Count);
-        if (images != 0) builder.Append(" · 图片 ").Append(images);
-        if (text != 0) builder.Append(" · 文本 ").Append(text);
-        if (reason is not null) builder.Append(" · ").Append(reason);
-        var available = Math.Max(0, columns - TerminalText.Width(builder.ToString()));
-        var nameLimit = Math.Max(1, (available - attachments.Count * 5) / Math.Max(1, attachments.Count));
-        foreach (var file in attachments)
-        {
-            var icon = file.MimeType is null ? "▤" : "▣";
-            var name = TerminalText.SingleLine(Path.GetFileName(file.Path));
-            if (name.Length == 0) name = TerminalText.SingleLine(file.Path);
-            builder.Append(" · ").Append(icon).Append(' ').Append(TerminalText.Clip(name, Math.Min(24, nameLimit), tail: true));
-        }
-        return TerminalText.Clip(builder.ToString(), columns);
-    }
+        if (attachments.Count == 0 || columns < 8 || maxTrayRoom <= 0)
+            return new(false, 0, 0, 0, 0);
 
-    private static void PlanAttachmentPreviews(IReadOnlyList<FileAttachment> attachments, int available,
-        ImageCells cell, List<AttachmentPreviewPlan> plans, out int rows)
-    {
-        rows = 0;
-        var x = 0;
-        foreach (var file in attachments)
+        if (columns >= 22 && maxTrayRoom >= 4)
         {
-            if (file.Preview is not { } preview || preview.Width <= 0 || preview.Height <= 0 ||
-                preview.Pixels.Length != preview.Width * preview.Height) continue;
-            var width = Math.Max(1, (preview.Width + cell.Width - 1) / cell.Width);
-            rows = Math.Max(rows, Math.Max(1, (preview.Height + cell.Height - 1) / cell.Height));
-            if (x != 0) x++;
-            if (x + width > available) continue;
-            plans.Add(new(preview, x));
-            x += width;
-        }
-    }
-
-    private ScreenRow[] AttachmentPreviewRows(IReadOnlyList<FileAttachment> attachments,
-        IReadOnlyList<AttachmentPreviewPlan> plans, int promptIndent, int columns, ImageCells cell, int rowCount)
-    {
-        var key = string.Join('|', attachments.Select(file => $"{file.Path}:{Convert.ToHexString(file.Digest)}")) +
-            $"\n{plans.Count}:{promptIndent}:{columns}:{cell.Width}:{cell.Height}:{cell.Foreground}:{cell.Background}";
-        if (_attachmentPreview is { } cached && cached.Key == key && cached.Rows.Length == rowCount) return cached.Rows;
-
-        var rows = new ScreenRow[rowCount];
-        Array.Fill(rows, new(""));
-        var strips = new List<ImageStrip>[rowCount];
-        for (var i = 0; i < strips.Length; i++) strips[i] = [];
-        foreach (var plan in plans)
-        {
-            var preview = plan.Preview;
-            for (var row = 0; row < rowCount; row++)
+            var hasImages = attachments.Any(a => a.MimeType is not null && a.Preview is not null);
+            var minCardW = cell is not null && hasImages ? 22 : 18;
+            var maxCardsPerRow = Math.Max(1, (columns - 1) / (minCardW + 1));
+            var cardsPerRow = attachments.Count == 1 ? 1 : Math.Min(attachments.Count, maxCardsPerRow);
+            var neededGroups = (attachments.Count + cardsPerRow - 1) / cardsPerRow;
+            if (neededGroups * 4 <= maxTrayRoom)
             {
-                var top = row * cell.Height;
-                if (top >= preview.Height) break;
-                var height = Math.Min(cell.Height, preview.Height - top);
-                strips[row].Add(new(plan.Column, EncodePreview(preview.Pixels, preview.Width, top, height, cell)));
+                var cardW = cardsPerRow == 1
+                    ? Math.Clamp(columns - 2, minCardW, 34)
+                    : Math.Clamp((columns - 2 - (cardsPerRow - 1)) / cardsPerRow, minCardW, 28);
+                return new(true, neededGroups * 4, cardsPerRow, cardW, attachments.Count);
             }
         }
-        for (var row = 0; row < rowCount; row++)
-            if (strips[row].Count != 0) rows[row] = new("", Ink.Composer, strips[row], promptIndent);
-        _attachmentPreview = new(key, rows);
+        return new(false, 1, 0, 0, attachments.Count);
+    }
+
+    private ScreenRow[] BuildAttachmentTray(IReadOnlyList<FileAttachment> attachments, AttachmentTrayPlan plan,
+        int columns, ImageCells? cell, int startRow, IReadOnlyDictionary<string, ComposerAtom>? atoms,
+        out AttachmentCardHit[] hits)
+    {
+        if (!plan.UseCardGrid)
+            return BuildCompactAttachmentStrip(attachments, columns, startRow, atoms, out hits);
+
+        var hitList = new List<AttachmentCardHit>(attachments.Count);
+        var rows = new ScreenRow[plan.RowCount];
+        var cardW = plan.CardWidth;
+        var innerW = Math.Max(4, cardW - 2);
+        var rowGroups = (attachments.Count + plan.CardsPerRow - 1) / plan.CardsPerRow;
+
+        for (var g = 0; g < rowGroups; g++)
+        {
+            var rowBase = g * 4;
+            var groupFirstIdx = g * plan.CardsPerRow;
+            var groupCount = Math.Min(plan.CardsPerRow, attachments.Count - groupFirstIdx);
+            var cardStarts = new int[groupCount];
+            var curCol = 1;
+            for (var c = 0; c < groupCount; c++)
+            {
+                cardStarts[c] = curCol;
+                curCol += cardW + 1;
+            }
+
+            var s0Spans = new List<StyledSpan>(groupCount * 5 + 2);
+            var s1Spans = new List<StyledSpan>(groupCount * 5 + 2);
+            var s2Spans = new List<StyledSpan>(groupCount * 5 + 2);
+            var s3Spans = new List<StyledSpan>(groupCount * 6 + 2);
+            var strips1 = cell is not null ? new List<ImageStrip>(groupCount) : null;
+            var strips2 = cell is not null ? new List<ImageStrip>(groupCount) : null;
+
+            for (var c = 0; c < groupCount; c++)
+            {
+                if (c == 0)
+                {
+                    s0Spans.Add(new(" ", Ink.Plain));
+                    s1Spans.Add(new(" ", Ink.Plain));
+                    s2Spans.Add(new(" ", Ink.Plain));
+                    s3Spans.Add(new(" ", Ink.Plain));
+                }
+                else
+                {
+                    s0Spans.Add(new(" ", Ink.Plain));
+                    s1Spans.Add(new(" ", Ink.Plain));
+                    s2Spans.Add(new(" ", Ink.Plain));
+                    s3Spans.Add(new(" ", Ink.Plain));
+                }
+
+                var idx = groupFirstIdx + c;
+                var file = attachments[idx];
+                var badgeNo = ResolveBadgeNumber(file, idx, atoms);
+                var cardX = cardStarts[c];
+                var isImage = file.MimeType is not null;
+                var icon = isImage ? "📷" : "📄";
+                var name = TerminalText.SingleLine(Path.GetFileName(file.Path));
+                if (name.Length == 0) name = TerminalText.SingleLine(file.Path);
+
+                // Row 0: ╭─ 📷 #1 ──────╮ (total display width == cardW)
+                var badgePrefix = " ";
+                var badgeIcon = icon + " ";
+                var badgeTag = $"#{badgeNo}";
+                var usedHead = 2 + TerminalText.Width(badgePrefix) + TerminalText.Width(badgeIcon) + TerminalText.Width(badgeTag) + 2;
+                var badgeFill = Math.Max(0, cardW - usedHead);
+                s0Spans.Add(new("╭─", Ink.ToolBorder));
+                s0Spans.Add(new(badgePrefix, Ink.ToolBorder));
+                s0Spans.Add(new(badgeIcon, isImage ? Ink.ToolWarn : Ink.ToolTitle));
+                s0Spans.Add(new(badgeTag, Ink.ToolWarn));
+                s0Spans.Add(new(" " + new string('─', badgeFill) + "╮", Ink.ToolBorder));
+
+                // Row 1 & Row 2: Body with miniature Sixel (left slot) or icon + filename + metadata
+                var formatLabel = isImage
+                    ? (file.FormatLabel ?? ShortMimeLabel(file.MimeType!))
+                    : DetectFileTypeLabel(file.Path, file);
+                var byteCount = file.ByteCount ?? (isImage ? (long)(file.EncodedBytes?.Length ?? 0) : Encoding.UTF8.GetByteCount(file.Text));
+                var infoText = byteCount > 0 ? $"{formatLabel} · {FormatByteSize(byteCount)}" : formatLabel;
+
+                if (isImage && cell is { } cInfo && file.Preview is { Width: > 0, Height: > 0 } preview && innerW >= 16)
+                {
+                    var thumbCols = Math.Min(5, Math.Max(3, innerW / 4));
+                    var textW = Math.Max(4, innerW - thumbCols - 3);
+                    var thumbKey = $"{Convert.ToHexString(file.Digest)}:{thumbCols}:{cInfo.Width}x{cInfo.Height}:{cInfo.Background:x6}";
+                    if (!_cardThumbCache.TryGetValue(thumbKey, out var cachedThumb))
+                    {
+                        cachedThumb = EncodeCardThumbnail(preview, thumbCols * cInfo.Width, 2 * cInfo.Height, cInfo);
+                        if (_cardThumbCache.Count >= 24) _cardThumbCache.Clear();
+                        _cardThumbCache[thumbKey] = cachedThumb;
+                    }
+                    strips1!.Add(new(cardX + 2, cachedThumb.Row0));
+                    strips2!.Add(new(cardX + 2, cachedThumb.Row1));
+
+                    var slotPad = " " + new string(' ', thumbCols) + " ";
+                    var nameShown = Pad(ClipMiddle(name, textW), textW);
+                    var infoShown = Pad(TerminalText.Clip(infoText, textW), textW);
+
+                    s1Spans.Add(new("│", Ink.ToolBorder));
+                    s1Spans.Add(new(slotPad, Ink.Plain));
+                    s1Spans.Add(new(nameShown, Ink.ToolTarget));
+                    s1Spans.Add(new(" │", Ink.ToolBorder));
+
+                    s2Spans.Add(new("│", Ink.ToolBorder));
+                    s2Spans.Add(new(slotPad, Ink.Plain));
+                    s2Spans.Add(new(infoShown, Ink.ToolPath));
+                    s2Spans.Add(new(" │", Ink.ToolBorder));
+                }
+                else
+                {
+                    var nameBudget = Math.Max(4, innerW - 5);
+                    var infoBudget = Math.Max(4, innerW - 5);
+                    var nameShown = Pad(ClipMiddle(name, nameBudget), nameBudget);
+                    var infoShown = Pad(TerminalText.Clip(infoText, infoBudget), infoBudget);
+
+                    s1Spans.Add(new("│ ", Ink.ToolBorder));
+                    s1Spans.Add(new(icon + " ", isImage ? Ink.ToolWarn : Ink.ToolTitle));
+                    s1Spans.Add(new(nameShown, Ink.ToolTarget));
+                    s1Spans.Add(new(" │", Ink.ToolBorder));
+
+                    s2Spans.Add(new("│    ", Ink.ToolBorder));
+                    s2Spans.Add(new(infoShown, Ink.ToolPath));
+                    s2Spans.Add(new(" │", Ink.ToolBorder));
+                }
+
+                // Row 3: ╰─ 1246×1476 ─── × ─╯
+                var bottomMeta = isImage
+                    ? (file.ImageWidth > 0 && file.ImageHeight > 0 ? $"{file.ImageWidth}×{file.ImageHeight}" : "图片")
+                    : FormatLineBadge(file);
+                var maxMetaW = Math.Max(2, cardW - 9);
+                bottomMeta = TerminalText.Clip(bottomMeta, maxMetaW);
+                var metaW = TerminalText.Width(bottomMeta);
+                var dashCount = Math.Max(1, cardW - 8 - metaW);
+                var closeColStart = cardX + 3 + metaW + 1 + dashCount;
+                var closeColEnd = closeColStart + 1;
+
+                s3Spans.Add(new("╰─ ", Ink.ToolBorder));
+                s3Spans.Add(new(bottomMeta, isImage ? Ink.ToolWarn : Ink.ToolTitle));
+                s3Spans.Add(new(" " + new string('─', dashCount), Ink.ToolBorder));
+                s3Spans.Add(new("×", Ink.ToolPath));
+                s3Spans.Add(new(" ─╯", Ink.ToolBorder));
+
+                var absRowStart = startRow + rowBase;
+                hitList.Add(new(absRowStart, absRowStart + 3, cardX, cardX + cardW,
+                    closeColStart, closeColEnd, absRowStart + 3, idx));
+            }
+
+            rows[rowBase] = MakeCardLine(s0Spans, columns);
+            rows[rowBase + 1] = MakeCardLine(s1Spans, columns, strips1);
+            rows[rowBase + 2] = MakeCardLine(s2Spans, columns, strips2);
+            rows[rowBase + 3] = MakeCardLine(s3Spans, columns);
+        }
+
+        hits = hitList.ToArray();
         return rows;
+
+        static ScreenRow MakeCardLine(List<StyledSpan> spans, int cols, List<ImageStrip>? strips = null)
+        {
+            var fitted = FitSpans(spans, cols);
+            var text = fitted?.Text ?? TerminalText.Clip(string.Concat(spans.Select(s => s.Text)), cols);
+            return new(text, Ink.ToolBorder, strips is { Count: > 0 } ? strips : null, 0, fitted);
+        }
+    }
+
+    private static ScreenRow[] BuildCompactAttachmentStrip(IReadOnlyList<FileAttachment> attachments,
+        int columns, int startRow, IReadOnlyDictionary<string, ComposerAtom>? atoms, out AttachmentCardHit[] hits)
+    {
+        var spans = new List<StyledSpan>(attachments.Count * 6 + 2) { new(" ", Ink.Plain) };
+        var hitList = new List<AttachmentCardHit>(attachments.Count);
+        var col = 1;
+        for (var i = 0; i < attachments.Count; i++)
+        {
+            if (col >= columns - 4) break;
+            if (i > 0)
+            {
+                spans.Add(new(" ", Ink.Plain));
+                col++;
+            }
+            var file = attachments[i];
+            var badge = ResolveBadgeNumber(file, i, atoms);
+            var isImage = file.MimeType is not null;
+            var icon = isImage ? "📷" : "📄";
+            var name = TerminalText.SingleLine(Path.GetFileName(file.Path));
+            if (name.Length == 0) name = TerminalText.SingleLine(file.Path);
+            var maxChipName = Math.Max(4, (columns - col - 12) / Math.Max(1, attachments.Count - i));
+            var shortName = ClipMiddle(name, Math.Min(16, maxChipName));
+            var meta = isImage && file.ImageWidth > 0 && file.ImageHeight > 0
+                ? $" {file.ImageWidth}×{file.ImageHeight}"
+                : !isImage ? $" {FormatLineBadge(file)}" : "";
+
+            var startCol = col;
+            void AddPart(string t, Ink ink)
+            {
+                var clipped = TerminalText.Clip(t, Math.Max(0, columns - col));
+                if (clipped.Length == 0) return;
+                spans.Add(new(clipped, ink));
+                col += TerminalText.Width(clipped);
+            }
+            AddPart("[", Ink.ToolBorder);
+            AddPart($"{icon} #{badge}", isImage ? Ink.ToolWarn : Ink.ToolTitle);
+            AddPart(" " + shortName + meta, Ink.ToolTarget);
+            var closeStart = col + 1;
+            AddPart(" ×", Ink.ToolPath);
+            var closeEnd = Math.Max(closeStart + 1, col);
+            AddPart("]", Ink.ToolBorder);
+
+            hitList.Add(new(startRow, startRow, startCol, col, closeStart, closeEnd, startRow, i));
+        }
+
+        hits = hitList.ToArray();
+        var fitted = FitSpans(spans, columns);
+        return [new(fitted?.Text ?? TerminalText.Clip(string.Concat(spans.Select(s => s.Text)), columns), Ink.Composer, Spans: fitted)];
+    }
+
+    private static int ResolveBadgeNumber(FileAttachment file, int index, IReadOnlyDictionary<string, ComposerAtom>? atoms)
+    {
+        if (file.AtomToken is { Length: > 0 } token)
+        {
+            if (atoms is not null && atoms.TryGetValue(token, out var atom)) return atom.Id;
+            var hash = token.IndexOf('#');
+            if (hash >= 0)
+            {
+                var end = hash + 1;
+                while (end < token.Length && char.IsDigit(token[end])) end++;
+                if (end > hash + 1 && int.TryParse(token.AsSpan(hash + 1, end - hash - 1), out var parsed))
+                    return parsed;
+            }
+        }
+        return index + 1;
+    }
+
+    private static string ClipMiddle(string text, int maxWidth)
+    {
+        if (maxWidth <= 0 || text.Length == 0) return "";
+        if (TerminalText.Width(text) <= maxWidth) return text;
+        if (maxWidth <= 4) return TerminalText.Clip(text, maxWidth);
+        var ext = Path.GetExtension(text);
+        var extW = TerminalText.Width(ext);
+        if (extW > 0 && extW + 3 < maxWidth)
+        {
+            var headBudget = maxWidth - extW - 1;
+            return TerminalText.Clip(text, headBudget + 1) + ext;
+        }
+        return TerminalText.Clip(text, maxWidth, tail: true);
+    }
+
+    private static string FormatByteSize(long bytes) => bytes switch
+    {
+        < 1024 => $"{bytes} B",
+        < 1024 * 1024 => $"{bytes / 1024.0:0.#} KB",
+        _ => $"{bytes / (1024.0 * 1024.0):0.#} MB"
+    };
+
+    private static string ShortMimeLabel(string mime) => mime switch
+    {
+        "image/png" => "PNG",
+        "image/jpeg" => "JPEG",
+        "image/webp" => "WebP",
+        "image/gif" => "GIF",
+        "image/bmp" => "BMP",
+        "image/svg+xml" => "SVG",
+        _ => "IMG"
+    };
+
+    private static string DetectFileTypeLabel(string path, FileAttachment file)
+    {
+        if (file.IsClipboardAttachment) return "剪贴板";
+        var ext = Path.GetExtension(path).ToLowerInvariant();
+        return ext switch
+        {
+            ".cs" or ".csx" => "C#",
+            ".ts" or ".tsx" => "TS",
+            ".js" or ".jsx" => "JS",
+            ".py" => "Python",
+            ".json" or ".jsonc" => "JSON",
+            ".md" or ".markdown" => "Markdown",
+            ".ps1" => "PowerShell",
+            ".sh" => "Shell",
+            ".rs" => "Rust",
+            ".go" => "Go",
+            ".xml" or ".axaml" or ".csproj" => "XML",
+            ".yaml" or ".yml" => "YAML",
+            ".txt" => "文本",
+            _ => ext.Length > 1 ? ext[1..].ToUpperInvariant() : "文本"
+        };
+    }
+
+    private static string FormatLineBadge(FileAttachment file)
+    {
+        if (file.Text.Length == 0) return "空文件";
+        var lines = 1;
+        foreach (var ch in file.Text) if (ch == '\n') lines++;
+        return $"{lines} 行";
+    }
+
+    private static (string Row0, string Row1) EncodeCardThumbnail(ProjectImagePreview preview,
+        int targetW, int targetH, ImageCells cell)
+    {
+        using var src = new SKBitmap(new SKImageInfo(preview.Width, preview.Height, SKColorType.Bgra8888, SKAlphaType.Unpremul));
+        src.Pixels = preview.Pixels;
+        using var dst = new SKBitmap(new SKImageInfo(targetW, targetH, SKColorType.Bgra8888, SKAlphaType.Premul));
+        using (var canvas = new SKCanvas(dst))
+        {
+            canvas.Clear(SKColors.Transparent);
+            var fit = MathF.Min(targetW / (float)preview.Width, targetH / (float)preview.Height);
+            var w = Math.Max(1, (int)MathF.Round(preview.Width * fit));
+            var h = Math.Max(1, (int)MathF.Round(preview.Height * fit));
+            var rect = new SKRect((targetW - w) / 2f, (targetH - h) / 2f, (targetW + w) / 2f, (targetH + h) / 2f);
+            using var paint = new SKPaint { IsAntialias = true, FilterQuality = SKFilterQuality.High };
+            canvas.DrawBitmap(src, rect, paint);
+            canvas.Flush();
+        }
+        var pixels = dst.Pixels;
+        var row0 = EncodePreview(pixels, targetW, 0, Math.Min(cell.Height, targetH), cell);
+        var row1H = Math.Max(0, targetH - cell.Height);
+        var row1 = row1H > 0 ? EncodePreview(pixels, targetW, cell.Height, row1H, cell) : "";
+        return (row0, row1);
     }
 
     // Real-color previews use a compact 6x6x6 palette. Transparent pixels stay unset so the
@@ -1543,28 +1796,90 @@ internal sealed class TerminalLayout
     }
 
     private static ScreenRow ComposerRow(string prefix, TerminalText.Slice line, int lineIndex, string draft,
-        IReadOnlyList<TerminalText.Slice> lines, int selectionStart, int selectionEnd)
+        IReadOnlyList<TerminalText.Slice> lines, int selectionStart, int selectionEnd,
+        IReadOnlyDictionary<string, ComposerAtom>? atoms = null)
     {
         var sourceEnd = lineIndex + 1 < lines.Count ? lines[lineIndex + 1].Start : draft.Length;
         if (sourceEnd > line.Start && draft[sourceEnd - 1] == '\n') sourceEnd--;
         var source = draft[line.Start..sourceEnd];
-        var overlaps = selectionStart >= 0 && selectionStart < sourceEnd && selectionEnd > line.Start;
-        if (!overlaps) return new(prefix + line.Text, Ink.Composer);
+        var overlapsSelection = selectionStart >= 0 && selectionStart < sourceEnd && selectionEnd > line.Start;
+        var lineAtoms = atoms is { Count: > 0 } ? Composer.FindAtomSpans(line.Text, atoms) : null;
+        if (!overlapsSelection && lineAtoms is not { Count: > 0 })
+            return new(prefix + line.Text, Ink.Composer);
 
-        var spans = new List<StyledSpan>(4);
+        var spans = new List<StyledSpan>(8);
         if (prefix.Length != 0) spans.Add(new(prefix, Ink.Composer));
-        if (!string.Equals(source, line.Text, StringComparison.Ordinal))
+        if (overlapsSelection && !string.Equals(source, line.Text, StringComparison.Ordinal))
         {
             spans.Add(new(line.Text, Ink.Selection));
             return new(prefix + line.Text, Ink.Composer, Spans: StyledSpanList.From(spans));
         }
 
-        var selectedStart = Math.Clamp(selectionStart - line.Start, 0, line.Text.Length);
-        var selectedEnd = Math.Clamp(selectionEnd - line.Start, selectedStart, line.Text.Length);
-        if (selectedStart != 0) spans.Add(new(line.Text[..selectedStart], Ink.Composer));
-        if (selectedEnd > selectedStart) spans.Add(new(line.Text[selectedStart..selectedEnd], Ink.Selection));
-        if (selectedEnd < line.Text.Length) spans.Add(new(line.Text[selectedEnd..], Ink.Composer));
+        var selectedStart = overlapsSelection ? Math.Clamp(selectionStart - line.Start, 0, line.Text.Length) : 0;
+        var selectedEnd = overlapsSelection ? Math.Clamp(selectionEnd - line.Start, selectedStart, line.Text.Length) : 0;
+        var pos = 0;
+        var atomIdx = 0;
+
+        while (pos < line.Text.Length)
+        {
+            if (overlapsSelection && pos >= selectedStart && pos < selectedEnd)
+            {
+                spans.Add(new(line.Text[pos..selectedEnd], Ink.Selection));
+                pos = selectedEnd;
+                continue;
+            }
+            while (lineAtoms is not null && atomIdx < lineAtoms.Count && lineAtoms[atomIdx].End <= pos)
+                atomIdx++;
+            if (lineAtoms is not null && atomIdx < lineAtoms.Count && pos >= lineAtoms[atomIdx].Start && pos < lineAtoms[atomIdx].End)
+            {
+                var (_, atomEnd, atom) = lineAtoms[atomIdx];
+                var segEnd = overlapsSelection && selectedStart > pos && selectedStart < atomEnd ? selectedStart : atomEnd;
+                var seg = line.Text[pos..segEnd];
+                AddStyledAtomSegment(spans, seg, atom.Kind);
+                pos = segEnd;
+                continue;
+            }
+
+            var nextStop = line.Text.Length;
+            if (overlapsSelection && selectedStart > pos && selectedStart < nextStop) nextStop = selectedStart;
+            if (lineAtoms is not null && atomIdx < lineAtoms.Count && lineAtoms[atomIdx].Start > pos && lineAtoms[atomIdx].Start < nextStop)
+                nextStop = lineAtoms[atomIdx].Start;
+            spans.Add(new(line.Text[pos..nextStop], Ink.Composer));
+            pos = nextStop;
+        }
         return new(prefix + line.Text, Ink.Composer, Spans: StyledSpanList.From(spans));
+
+        static void AddStyledAtomSegment(List<StyledSpan> spans, string segment, ComposerAtomKind kind)
+        {
+            if (segment.Length >= 2 && segment[0] == '[' && segment[^1] == ']')
+            {
+                spans.Add(new("[", Ink.ToolBorder));
+                var inner = segment[1..^1];
+                var bodyInk = kind == ComposerAtomKind.Image ? Ink.ToolWarn : Ink.ToolTitle;
+                if (kind != ComposerAtomKind.Image)
+                {
+                    var dot = inner.IndexOf(" · ", StringComparison.Ordinal);
+                    if (dot > 0)
+                    {
+                        spans.Add(new(inner[..dot], Ink.ToolWarn));
+                        spans.Add(new(inner[dot..], Ink.ToolTitle));
+                    }
+                    else
+                    {
+                        spans.Add(new(inner, bodyInk));
+                    }
+                }
+                else
+                {
+                    spans.Add(new(inner, Ink.ToolWarn));
+                }
+                spans.Add(new("]", Ink.ToolBorder));
+            }
+            else
+            {
+                spans.Add(new(segment, kind == ComposerAtomKind.Image ? Ink.ToolWarn : Ink.ToolTitle));
+            }
+        }
     }
 
     private static int CeilingGrapheme(string text, int position)

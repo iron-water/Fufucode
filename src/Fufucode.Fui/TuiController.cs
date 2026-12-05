@@ -207,7 +207,8 @@ internal sealed partial class TuiController
             ColorMode: _settings.MathColorMode,
             InlineMode: _settings.InlineMathMode,
             MathSyntax: _settings.MathSyntax,
-            TikzMode: _settings.TikzRenderer));
+            TikzMode: _settings.TikzRenderer),
+        ComposerAtoms: _composer.HasAtoms ? _composer.ExportDraft().Atoms : null);
     }
 
     private static (FuiInputHistoryStore? History, Composer Composer) CreateEditor(FuiSettings settings, string? dataRoot,
@@ -603,7 +604,12 @@ internal sealed partial class TuiController
         if (((ctrl && key.Key == ConsoleKey.V) || (shift && key.Key == ConsoleKey.Insert)) && _picker is null)
         {
             if (PasteClipboardText()) return;
-            PasteClipboardImage();
+            if (ProjectImage.ReadWindowsClipboardFiles() is { Length: > 0 } clipFiles)
+            {
+                AttachPastedFilePaths(clipFiles);
+                return;
+            }
+            PasteClipboardImage(insertChip: true);
             return;
         }
         if (ctrl && key.Key == ConsoleKey.X && _composer.HasSelection && _picker is null)
@@ -629,7 +635,11 @@ internal sealed partial class TuiController
         if (ctrl && key.Key == ConsoleKey.C)
         {
             if (_busy) Stop();
-            else if (_composer.Text.Length != 0) _composer.Clear();
+            else if (_composer.Text.Length != 0)
+            {
+                _composer.Clear();
+                SyncComposerAtomsWithAttachments();
+            }
             else Exiting = true;
             return;
         }
@@ -640,6 +650,7 @@ internal sealed partial class TuiController
         var cursor = _composer.Cursor;
         _composer.Edit(key, Math.Max(1, viewportRows - 1));
         if (_composer.Revision == revision && _composer.Cursor == cursor) return;
+        SyncComposerAtomsWithAttachments();
         _pendingCompletionRefresh = 0;
         if (key.Key != 0 || _completion is not null || _composer.Text.StartsWith('/'))
             RefreshCompletionAfterEdit();
@@ -666,6 +677,7 @@ internal sealed partial class TuiController
         }
         PrepareComposerMutation();
         _composer.CutSelection();
+        SyncComposerAtomsWithAttachments();
         CloseCompletion();
         _status = $"已剪切 {selected.EnumerateRunes().Count()} 字符";
         Dirty = true;
@@ -694,8 +706,15 @@ internal sealed partial class TuiController
             Dirty = true;
             return true;
         }
+        if (_job is null && _providerSetup is null && _inlineEdit is null &&
+            TryExtractPastedFilePaths(clean, _active.Project, out var pastedPaths))
+        {
+            AttachPastedFilePaths(pastedPaths);
+            return true;
+        }
         PrepareComposerMutation();
         _composer.InsertPastedText(clean, out var foldedAtom);
+        SyncComposerAtomsWithAttachments();
         CloseCompletion();
         if (foldedAtom is not null)
         {
@@ -1150,8 +1169,7 @@ internal sealed partial class TuiController
         }
         if (hit.Kind == MouseHitKind.AttachmentHeader)
         {
-            if (_job is null)
-                TriggerUiAction(_attachments.Count > 0 ? "detach" : "attach");
+            HandleAttachmentMouseAction(hit.Action);
             return;
         }
         if (hit.Kind == MouseHitKind.WelcomeAction)
@@ -1704,14 +1722,18 @@ internal sealed partial class TuiController
         Send(new FuiPrompt(text, []));
     }
 
-    private void PasteClipboardImage()
+    private void PasteClipboardImage(bool insertChip = false)
     {
         if (_attachments.Count >= ProjectFiles.MaxAttachments)
         {
             Error($"每条消息最多附加 {ProjectFiles.MaxAttachments} 个文件。");
             return;
         }
-        Begin("paste-image", async ct => new(File: await Files().ReadClipboardImageAsync(ct)), cancellable: true);
+        Begin("paste-image", async ct =>
+        {
+            var clip = await Files().ReadClipboardImageAsync(ct);
+            return insertChip ? new Result(Files: [clip]) : new Result(File: clip);
+        }, cancellable: true);
     }
 
     private void Send(FuiPrompt prompt, string? historyText = null, IReadOnlyList<string>? autoAttachedPaths = null)

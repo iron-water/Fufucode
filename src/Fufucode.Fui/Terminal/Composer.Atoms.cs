@@ -4,7 +4,9 @@ namespace Fufucode.Fui;
 
 internal enum ComposerAtomKind
 {
-    Paste
+    Paste,
+    Image,
+    File
 }
 
 internal sealed record ComposerAtom(
@@ -12,7 +14,9 @@ internal sealed record ComposerAtom(
     ComposerAtomKind Kind,
     string Token,
     string Expansion,
-    int LineCount);
+    int LineCount,
+    string? AttachmentPath = null,
+    string? DetailLabel = null);
 
 internal sealed record ComposerDraftState(
     string Text,
@@ -98,6 +102,53 @@ internal sealed partial class Composer
         }
         BeginTyped(literal: true);
         InsertValue(normalized);
+    }
+
+    internal ComposerAtom InsertAttachmentAtom(ComposerAtomKind kind, string fileName, string attachmentPath,
+        string expansion, string? detailLabel = null)
+    {
+        BeginCommand();
+        var id = ++_nextAtomId;
+        var cleanName = TerminalText.SingleLine(fileName);
+        if (cleanName.Length == 0) cleanName = "文件";
+        var shortName = TerminalText.Clip(cleanName, 16, tail: true);
+        var token = kind == ComposerAtomKind.Image
+            ? $"[📷 #{id}]"
+            : $"[📄 #{id} · {shortName}]";
+        var atom = new ComposerAtom(id, kind, token, expansion, 1, attachmentPath, detailLabel);
+        _atoms[token] = atom;
+        var insertText = token;
+        if (Cursor < _buffer.Length && !char.IsWhiteSpace(_buffer[Cursor]))
+            insertText += " ";
+        else if (Cursor == _buffer.Length)
+            insertText += " ";
+        InsertValue(insertText);
+        return atom;
+    }
+
+    internal bool RemoveAtomToken(string? token)
+    {
+        if (string.IsNullOrEmpty(token)) return false;
+        var index = Text.IndexOf(token, StringComparison.Ordinal);
+        if (index < 0)
+        {
+            _atoms.Remove(token);
+            return false;
+        }
+        var end = index + token.Length;
+        if (end < _buffer.Length && _buffer[end] == ' ' &&
+            (index == 0 || char.IsWhiteSpace(_buffer[index - 1])))
+            end++;
+        var oldCursor = Cursor;
+        var removedLen = end - index;
+        BeginCommand();
+        _atoms.Remove(token);
+        RemoveCore(index, end);
+        Changed();
+        var nextCursor = oldCursor >= end ? oldCursor - removedLen : oldCursor > index ? index : oldCursor;
+        Cursor = SnapAtomCursor(Ceiling(Math.Clamp(nextCursor, 0, _buffer.Length)));
+        _selectionAnchor = Cursor;
+        return true;
     }
 
     internal bool SetAtomExpansion(string token, string expansion)
@@ -203,7 +254,7 @@ internal sealed partial class Composer
         return (start, end);
     }
 
-    private static List<(int Start, int End, ComposerAtom Atom)> FindAtomSpans(
+    internal static List<(int Start, int End, ComposerAtom Atom)> FindAtomSpans(
         string text, IReadOnlyDictionary<string, ComposerAtom> atoms)
     {
         var spans = new List<(int Start, int End, ComposerAtom Atom)>();

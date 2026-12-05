@@ -14,6 +14,7 @@ internal sealed partial class TuiController
     private ProjectFiles Files() => LazyInitializer.EnsureInitialized(ref _files,
         () => new ProjectFiles(_active.Project, _dataRoot ?? AppDataLayout.DefaultRoot()));
     private readonly List<FileAttachment> _attachments = [];
+    private readonly Dictionary<string, FileAttachment> _detachedAtomFiles = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (ComposerDraftState Draft, FileAttachment[] Files)> _drafts = new();
     private FuiPicker? _picker;
     private string? _pickerAction;
@@ -63,7 +64,8 @@ internal sealed partial class TuiController
         string? Query = null,
         string? SelectedValue = null,
         string? Error = null,
-        ToolCallSnapshot? Tool = null);
+        ToolCallSnapshot? Tool = null,
+        IReadOnlyList<FileAttachment>? Files = null);
     private sealed record Job(string Id, Task<Result> Task, CancellationTokenSource Lifetime, bool Cancellable)
     {
         public bool PreemptedByApproval { get; set; }
@@ -93,6 +95,7 @@ internal sealed partial class TuiController
             "stats" => "会话统计",
             "info" => "会话详情",
             "title-model" => "会话命名模型",
+            "attach-paste" => "读取粘贴附件",
             _ => "读取上下文"
         };
 
@@ -221,20 +224,68 @@ internal sealed partial class TuiController
             {
                 if (_attachments.Count >= ProjectFiles.MaxAttachments && !_attachments.Any(x => SamePath(x.Path, file.Path)))
                     throw new InvalidOperationException($"每条消息最多附加 {ProjectFiles.MaxAttachments} 个文件。");
-                _attachments.RemoveAll(x => SamePath(x.Path, file.Path));
-                _attachments.Add(file);
-                if (_mentionStart >= 0)
+                var fromMention = _mentionStart >= 0;
+                if (fromMention)
                 {
-                    var s = _composer.Text;
-                    _composer.Replace(s.Remove(_mentionStart, _composer.Cursor - _mentionStart), _mentionStart);
+                    var start = Math.Clamp(_mentionStart, 0, _composer.Text.Length);
+                    var end = Math.Clamp(_composer.Cursor, start, _composer.Text.Length);
+                    _composer.ReplaceRange(start, end, "");
                 }
                 _mentionStart = -1;
-                if (file.MimeType is not null && file.ImageBytes is not null)
+
+                var existingIdx = _attachments.FindIndex(x => SamePath(x.Path, file.Path));
+                var existingToken = existingIdx >= 0 ? _attachments[existingIdx].AtomToken : null;
+                if (fromMention)
                 {
-                    var desc = file.ImageWidth > 0 ? $" ({file.ImageWidth}×{file.ImageHeight} · {file.FormatLabel ?? file.MimeType})" : "";
-                    Info($"已附加 {file.Path}{desc}", [new TuiImage(file.Path, file.MimeType, file.ImageBytes, MaxRows: 8)]);
+                    if (!string.IsNullOrEmpty(existingToken)) _composer.RemoveAtomToken(existingToken);
+                    var kind = file.MimeType is not null ? ComposerAtomKind.Image : ComposerAtomKind.File;
+                    var name = Path.GetFileName(file.Path);
+                    if (name.Length == 0) name = file.Path;
+                    var expansion = kind == ComposerAtomKind.Image ? "" : name;
+                    var atom = _composer.InsertAttachmentAtom(kind, name, file.Path, expansion);
+                    file = file with { AtomToken = atom.Token };
+                    if (existingIdx >= 0) _attachments[existingIdx] = file;
+                    else _attachments.Add(file);
+                    _status = $"已附加 {name}";
                 }
-                else Info($"已附加 {file.Path}");
+                else
+                {
+                    if (existingIdx >= 0) _attachments[existingIdx] = file with { AtomToken = existingToken };
+                    else _attachments.Add(file);
+                    if (file.MimeType is not null && file.ImageBytes is not null)
+                    {
+                        var desc = file.ImageWidth > 0 ? $" ({file.ImageWidth}×{file.ImageHeight} · {file.FormatLabel ?? file.MimeType})" : "";
+                        Info($"已附加 {file.Path}{desc}", [new TuiImage(file.Path, file.MimeType, file.ImageBytes, MaxRows: 8)]);
+                    }
+                    else Info($"已附加 {file.Path}");
+                }
+            }
+            if (result.Files is { Count: > 0 } pastedFiles)
+            {
+                var attachedNames = new List<string>(pastedFiles.Count);
+                foreach (var rawFile in pastedFiles)
+                {
+                    var existingIdx = _attachments.FindIndex(x => SamePath(x.Path, rawFile.Path));
+                    if (existingIdx < 0 && _attachments.Count >= ProjectFiles.MaxAttachments)
+                    {
+                        Error($"每条消息最多附加 {ProjectFiles.MaxAttachments} 个文件。");
+                        break;
+                    }
+                    if (existingIdx >= 0 && !string.IsNullOrEmpty(_attachments[existingIdx].AtomToken))
+                        _composer.RemoveAtomToken(_attachments[existingIdx].AtomToken);
+                    var kind = rawFile.MimeType is not null ? ComposerAtomKind.Image : ComposerAtomKind.File;
+                    var name = Path.GetFileName(rawFile.Path);
+                    if (name.Length == 0) name = rawFile.Path;
+                    var expansion = kind == ComposerAtomKind.Image ? "" : name;
+                    var atom = _composer.InsertAttachmentAtom(kind, name, rawFile.Path, expansion);
+                    var stored = rawFile with { AtomToken = atom.Token };
+                    if (existingIdx >= 0) _attachments[existingIdx] = stored;
+                    else _attachments.Add(stored);
+                    attachedNames.Add(name);
+                }
+                CloseCompletion();
+                if (attachedNames.Count > 0)
+                    _status = attachedNames.Count == 1 ? $"已附加 {attachedNames[0]}" : $"已附加 {attachedNames.Count} 个文件";
             }
             if (result.Tool is { } toolResult)
             {
@@ -282,7 +333,7 @@ internal sealed partial class TuiController
         DetachPluginInteraction(prior);
         _active = next;
         AttachPluginInteraction(next);
-        ClosePicker(); CloseDialog(); _pendingExtensionDialogs.Clear(); _composer.Clear(); _attachments.Clear(); _lines.Clear(); _indices.Clear(); _deltas.Clear();
+        ClosePicker(); CloseDialog(); _pendingExtensionDialogs.Clear(); _composer.Clear(); _attachments.Clear(); _detachedAtomFiles.Clear(); _lines.Clear(); _indices.Clear(); _deltas.Clear();
         _lineSources.Clear(); _toolOverrides.Clear();
         ResetAgentActivity();
         var sameProject = SamePath(prior.Project, next.Project);
@@ -312,6 +363,7 @@ internal sealed partial class TuiController
     private string TakeComposerText(bool recordHistory = true)
     {
         var text = _composer.Take();
+        _detachedAtomFiles.Clear();
         if (recordHistory) RecordInputHistory(text);
         return text;
     }
@@ -575,8 +627,205 @@ internal sealed partial class TuiController
             else OpenPicker("detach", "移除草稿附件", _attachments.Select(a => new FuiChoice(a.Path, a.Path)).ToArray());
             return;
         }
-        if (_attachments.RemoveAll(a => SamePath(a.Path, path)) != 0) Info($"已移除 {path}");
+        var match = _attachments.FirstOrDefault(a => SamePath(a.Path, path));
+        if (match is not null)
+        {
+            DetachAttachment(match);
+            Info($"已移除 {path}");
+        }
         else Error("该文件不在当前草稿中。");
+    }
+
+    private void SyncComposerAtomsWithAttachments()
+    {
+        if (_composer.Atoms.Count == 0 && _detachedAtomFiles.Count == 0 && !_attachments.Any(a => a.AtomToken is not null))
+            return;
+        for (var i = _attachments.Count - 1; i >= 0; i--)
+        {
+            var att = _attachments[i];
+            if (att.AtomToken is { Length: > 0 } token && !_composer.Atoms.ContainsKey(token))
+            {
+                _detachedAtomFiles[token] = att;
+                _attachments.RemoveAt(i);
+            }
+        }
+        foreach (var atom in _composer.Atoms.Values)
+        {
+            if (_detachedAtomFiles.Remove(atom.Token, out var restored) &&
+                !_attachments.Any(a => SamePath(a.Path, restored.Path)) &&
+                _attachments.Count < ProjectFiles.MaxAttachments)
+            {
+                _attachments.Add(restored);
+            }
+        }
+    }
+
+    private void DetachAttachment(FileAttachment file)
+    {
+        _attachments.Remove(file);
+        if (file.AtomToken is { Length: > 0 } token)
+        {
+            _detachedAtomFiles.Remove(token);
+            _composer.RemoveAtomToken(token);
+        }
+    }
+
+    private void ClearAllAttachments()
+    {
+        for (var i = _attachments.Count - 1; i >= 0; i--)
+            DetachAttachment(_attachments[i]);
+        _detachedAtomFiles.Clear();
+    }
+
+    private void HandleAttachmentMouseAction(string? action)
+    {
+        if (action is { Length: > 0 })
+        {
+            if (action.StartsWith("detach:", StringComparison.Ordinal) &&
+                int.TryParse(action.AsSpan(7), out var removeIdx) &&
+                removeIdx >= 0 && removeIdx < _attachments.Count)
+            {
+                var target = _attachments[removeIdx];
+                DetachAttachment(target);
+                _status = $"已移除 {Path.GetFileName(target.Path)}";
+                Dirty = true;
+                return;
+            }
+            if (action.StartsWith("preview:", StringComparison.Ordinal) &&
+                int.TryParse(action.AsSpan(8), out var previewIdx) &&
+                previewIdx >= 0 && previewIdx < _attachments.Count)
+            {
+                var file = _attachments[previewIdx];
+                if (file.MimeType is not null && file.ImageBytes is not null)
+                {
+                    var desc = file.ImageWidth > 0 ? $" · {file.ImageWidth}×{file.ImageHeight} · {file.FormatLabel ?? file.MimeType}" : "";
+                    Info($"{file.Path}{desc}", [new TuiImage(file.Path, file.MimeType, file.ImageBytes, MaxRows: 14)]);
+                }
+                else
+                {
+                    Info($"{file.Path}\n{file.Text}");
+                }
+                return;
+            }
+        }
+        if (_job is null)
+            TriggerUiAction(_attachments.Count > 0 ? "detach" : "attach");
+    }
+
+    private static bool TryExtractPastedFilePaths(string text, string projectRoot, out List<string> resolvedPaths)
+    {
+        resolvedPaths = [];
+        var trimmed = text.Trim();
+        if (trimmed.Length == 0) return false;
+        if (trimmed.StartsWith('/') || trimmed.StartsWith('!')) return false;
+
+        var tokens = new List<string>(4);
+        var i = 0;
+        while (i < trimmed.Length)
+        {
+            while (i < trimmed.Length && char.IsWhiteSpace(trimmed[i])) i++;
+            if (i >= trimmed.Length) break;
+            if (tokens.Count >= ProjectFiles.MaxAttachments) return false;
+            var quote = trimmed[i] is '"' or '\'' ? trimmed[i] : '\0';
+            if (quote != '\0')
+            {
+                i++;
+                var start = i;
+                while (i < trimmed.Length && trimmed[i] != quote) i++;
+                if (i >= trimmed.Length) return false;
+                var value = trimmed[start..i].Trim();
+                i++;
+                if (value.Length > 0) tokens.Add(value);
+            }
+            else
+            {
+                var start = i;
+                while (i < trimmed.Length && trimmed[i] is not ('\r' or '\n'))
+                {
+                    // On Windows unquoted paths may contain spaces when whole pasted line is one file path.
+                    if (char.IsWhiteSpace(trimmed[i]) && tokens.Count > 0) break;
+                    i++;
+                }
+                var segment = trimmed[start..i].Trim();
+                if (segment.Length > 0)
+                {
+                    if (File.Exists(NormalizeCandidatePath(segment, projectRoot)))
+                    {
+                        tokens.Add(segment);
+                    }
+                    else
+                    {
+                        foreach (var piece in segment.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries))
+                        {
+                            if (tokens.Count >= ProjectFiles.MaxAttachments) return false;
+                            tokens.Add(piece);
+                        }
+                    }
+                }
+            }
+        }
+        if (tokens.Count == 0 || tokens.Count > ProjectFiles.MaxAttachments) return false;
+
+        foreach (var raw in tokens)
+        {
+            var candidate = NormalizeCandidatePath(raw, projectRoot);
+            if (candidate.Length == 0 ||
+                candidate.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+                candidate.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
+                !File.Exists(candidate))
+            {
+                resolvedPaths.Clear();
+                return false;
+            }
+            resolvedPaths.Add(candidate);
+        }
+        return resolvedPaths.Count > 0;
+
+        static string NormalizeCandidatePath(string raw, string root)
+        {
+            var val = raw.Trim().Trim('<', '>');
+            if (val.StartsWith("file://", StringComparison.OrdinalIgnoreCase) &&
+                Uri.TryCreate(val, UriKind.Absolute, out var uri) && uri.IsFile)
+                val = uri.LocalPath;
+            else if (val.StartsWith("~/", StringComparison.Ordinal) || val.StartsWith("~\\", StringComparison.Ordinal))
+            {
+                var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                if (!string.IsNullOrEmpty(home)) val = Path.Combine(home, val[2..]);
+            }
+            try { return Path.IsPathRooted(val) ? Path.GetFullPath(val) : Path.GetFullPath(val, root); }
+            catch { return ""; }
+        }
+    }
+
+    private void AttachPastedFilePaths(IReadOnlyList<string> paths)
+    {
+        var files = Files();
+        Begin("attach-paste", async ct =>
+        {
+            var loaded = new List<FileAttachment>(paths.Count);
+            foreach (var full in paths)
+            {
+                ct.ThrowIfCancellationRequested();
+                FileAttachment item;
+                if (files.TryGetProjectRelativePath(full, out var relPath))
+                {
+                    item = await files.ReadAttachmentAsync(relPath, ct);
+                }
+                else if (ProjectImage.MimeType(full) is not null)
+                {
+                    if (!files.CanReadExternalFile(full))
+                        throw new UnauthorizedAccessException($"安全中心阻止读取外部图片：{full}");
+                    item = await ComposerInputExtractor.TryReadUserImageFileAsync(full, files, ct)
+                        ?? throw new InvalidDataException($"无法读取图片附件：{full}");
+                }
+                else
+                {
+                    item = await files.ReadExternalTextAttachmentAsync(full, ct);
+                }
+                loaded.Add(item);
+            }
+            return new Result(Files: loaded);
+        }, cancellable: true);
     }
 
     private static string StripQuotes(string value) =>

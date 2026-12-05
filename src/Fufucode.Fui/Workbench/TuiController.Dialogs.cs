@@ -388,7 +388,7 @@ internal sealed partial class TuiController
                 if (btn == "remove-all")
                 {
                     var n = _attachments.Count;
-                    _attachments.Clear();
+                    ClearAllAttachments();
                     Info($"已清空全部 {n} 个草稿附件。");
                     return;
                 }
@@ -399,7 +399,9 @@ internal sealed partial class TuiController
                     return;
                 }
                 var set = new HashSet<string>(selected, OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
-                var removed = _attachments.RemoveAll(a => set.Contains(a.Path));
+                var toRemove = _attachments.Where(a => set.Contains(a.Path)).ToArray();
+                foreach (var rem in toRemove) DetachAttachment(rem);
+                var removed = toRemove.Length;
                 Info($"已移除 {removed} 个附件，剩余 {_attachments.Count} 个。");
             },
             onCancel: _ => _status = "已取消附件管理"));

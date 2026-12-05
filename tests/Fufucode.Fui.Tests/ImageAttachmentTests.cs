@@ -123,27 +123,36 @@ internal static class ImageAttachmentTests
         var view = new TuiView("C:/project", "S", "vision", "就绪", [], "", 0, 0, null,
             Attachments: [longImage, text]);
         var plain = new TerminalLayout().Arrange(view, 64, 24);
-        var header = plain.Rows.Single(row => row.Text.Contains("附件 2", StringComparison.Ordinal));
-        Check(header.Text.Contains("图片 1") && header.Text.Contains("文本 1") &&
-            header.Text.Contains("▣", StringComparison.Ordinal) && header.Text.Contains("▤", StringComparison.Ordinal),
-            "attachment chips did not distinguish image and text files");
-        Check(header.Text.Contains("无 Sixel 预览") && plain.Rows.All(row => row.Images is null),
-            "unsupported image protocol did not degrade to a truthful label");
+        var plainAll = string.Join('\n', plain.Rows.Select(r => r.Text));
+        Check(plainAll.Contains("╭─ 📷 #1", StringComparison.Ordinal) &&
+              plainAll.Contains("╭─ 📄 #2", StringComparison.Ordinal) &&
+              plainAll.Contains("1×1", StringComparison.Ordinal) &&
+              plainAll.Contains("1 行", StringComparison.Ordinal) &&
+              plainAll.Contains("…", StringComparison.Ordinal) &&
+              plainAll.Contains(".PNG", StringComparison.Ordinal),
+            "attachment cards distinguish image and file cards side-by-side with badge, dims, and middle-clipped filename");
+        Check(plain.Rows.All(row => row.Images is null),
+            "unsupported image protocol renders pure Unicode attachment cards without SIXEL strips");
 
         var narrow = new TerminalLayout().Arrange(view, 30, 24);
-        var clipped = narrow.Rows.Single(row => row.Text.Contains("附件 2", StringComparison.Ordinal));
-        Check(TerminalText.Width(clipped.Text) < 30 && clipped.Text.Contains('…'),
-            "long attachment names were not clipped to the terminal width");
+        Check(narrow.Rows.All(row => TerminalText.Width(row.Text) < 30) &&
+              narrow.Rows.Any(row => row.Text.Contains('…')),
+            "narrow viewports clip card filenames inside terminal bounds");
+
+        var shortView = new TerminalLayout().Arrange(view, 60, 8);
+        Check(shortView.Rows.Any(row => row.Text.Contains("[📷 #1", StringComparison.Ordinal) &&
+              row.Text.Contains("[📄 #2", StringComparison.Ordinal)),
+            "short viewports degrade gracefully to compact multi-pill bar");
 
         var pixels = new ImageCells(8, 16);
         var preview = new TerminalLayout().Arrange(view, 80, 24, pixels);
         var strips = preview.Rows.SelectMany(row => row.Images ?? []).ToArray();
-        Check(strips.Length >= 4 && strips.All(strip => strip.Sixel.StartsWith("\x1bP", StringComparison.Ordinal)),
-            "Sixel-capable terminal did not receive real image strips");
+        Check(strips.Length >= 2 && strips.All(strip => strip.Sixel.StartsWith("\x1bP", StringComparison.Ordinal)),
+            "Sixel-capable terminal embeds miniature thumbnail strips inside image card");
         Check(TerminalSurface.Diff(null, preview, true).Contains("\x1bP", StringComparison.Ordinal),
             "Sixel strips were not painted into the terminal diff");
-        Check(preview.Rows.Any(row => row.Text.Contains("▣", StringComparison.Ordinal)) &&
-            preview.Rows.All(row => TerminalText.Width(row.Text) < 80), "image chip overflowed its terminal row");
+        Check(preview.Rows.Any(row => row.Text.Contains("╭─ 📷 #1", StringComparison.Ordinal)) &&
+            preview.Rows.All(row => TerminalText.Width(row.Text) < 80), "Sixel card stays cleanly within terminal width");
     }
 
     private static void CheckClipboardImage(ProjectFiles files, byte[] png, CancellationToken ct)
