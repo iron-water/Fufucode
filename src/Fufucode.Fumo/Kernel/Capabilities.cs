@@ -14,19 +14,11 @@ public static class CapabilityNames
 {
     public static IReadOnlySet<string> Meta { get; } = new HashSet<string>(StringComparer.Ordinal)
     {
-        "kernel_inspect",
-        "kernel_configure",
+        KernelCapability.ToolName,
+        ScriptCatalog.ToolName,
+        WorkspaceTimeline.ToolName,
+        WorkspaceTimeline.RecallToolName,
         "kernel_rollback",
-        "approval_tighten",
-        ContextBudgetCapability.ToolName,
-        "workspace_restore",
-        "workspace_diff",
-        "recall",
-        "plugin_scaffold",
-        "plugin_test",
-        "plugin_mount",
-        "plugin_unmount",
-        "plugin_call",
         SkillRegistry.ToolName,
         McpGatewayDispatcher.ToolName,
         NativeSubagentContract.ToolName,

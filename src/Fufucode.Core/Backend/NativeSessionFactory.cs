@@ -61,8 +61,13 @@ public static class NativeSessionFactory
         var authority = new ModelAuthority(() => evaluator.Store.Current.GrantsFor(projectRoot), host.GrantCeiling);
         var scripts = new ScriptCatalog(projectRoot, settings.DataRoot, authority, log, () => host.Permissions);
         PureCSharpAgentEngine? activeEngine = null;
-        var configure = authority.Configure(() => activeEngine ?? throw new InvalidOperationException("会话尚未启动。"));
-        var contextRemaining = ContextBudgetCapability.For(log, () => activeEngine?.CompactionThreshold ?? parameters.CompactionThreshold);
+        var kernelTool = KernelCapability.For(
+            log,
+            permissions: host.Permissions,
+            authority: authority,
+            engine: () => activeEngine ?? throw new InvalidOperationException("会话尚未启动。"),
+            scripts: scripts,
+            compactionThreshold: () => activeEngine?.CompactionThreshold ?? parameters.CompactionThreshold);
         var builtin = new ProductionToolDispatcher(workspaceRoot) { SecurityEvaluator = evaluator, CommandServices = host.ApplicationServices,
             EnforceReadBeforeEdit = true,
             WriteIsolation = call =>
@@ -97,13 +102,11 @@ public static class NativeSessionFactory
         };
         IEnumerable<Capability> BaseRoutes()
         {
-            foreach (var managed in scripts.ManagementTools()) yield return managed;
+            yield return kernelTool;
+            yield return scripts.Tool();
             foreach (var script in scripts.Capabilities) yield return script;
             foreach (var c in builtin.Capabilities) yield return c;
             foreach (var tool in timeline.Tools()) yield return tool;
-            yield return ApprovalCapability.For(host.Permissions);
-            yield return configure;
-            yield return contextRemaining;
             foreach (var c in catalog.ActiveRegistrations)
                 yield return new(CapabilityDescriptor.External(new(c.Name, c.Description, c.ParametersJsonSchema), ToolSource.Extension, $"plugin:{c.Capability}"),
                     (toolRegistry ?? plugins).DispatchAsync);

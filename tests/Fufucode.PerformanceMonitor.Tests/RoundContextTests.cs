@@ -24,13 +24,15 @@ internal static class RoundContextTests
         await turn;
         var sample = engine.InspectContext();
         Check(sample.HitRate == .75 && sample.WindowShare == .2 && sample.RemainingTokens == 800, "measured round without a performance sink");
-        await using var catalog = new ScriptCatalog(Path.GetTempPath(), Path.GetTempPath(), new(() => ModelGrant.None, ModelGrant.None), engine.Events, () => new());
-        var inspect = catalog.ManagementTools().Single(tool => tool.Descriptor.Name == "kernel_inspect");
-        var result = await inspect.Execute(new("inspect", "kernel_inspect", "{}"), timeout.Token);
+        var authority = new ModelAuthority(() => ModelGrant.None, ModelGrant.None);
+        var perms = new KernelPermissions();
+        await using var catalog = new ScriptCatalog(Path.GetTempPath(), Path.GetTempPath(), authority, engine.Events, () => perms);
+        var kernelTool = KernelCapability.For(engine.Events, perms, authority, scripts: catalog);
+        var result = await kernelTool.Execute(new("inspect", "kernel", """{"action":"inspect"}"""), timeout.Token);
         using var json = JsonDocument.Parse(result.Content);
         var cache = json.RootElement.GetProperty("cache");
         Check(json.RootElement.GetProperty("prefix").GetString() == sample.Request?.Prefix && cache.GetProperty("hitRate").GetDouble() == .75 &&
-            cache.GetProperty("sampleSequence").GetInt64() == sample.SampleSequence, "kernel_inspect pulls the same sample");
+            cache.GetProperty("sampleSequence").GetInt64() == sample.SampleSequence, "kernel(inspect) pulls the same sample");
     }
 
     private sealed class PausedModel : IPureModelClient

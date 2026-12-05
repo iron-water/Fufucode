@@ -20,13 +20,13 @@ try
         "malformed tool arguments return denial instead of crashing the turn");
     Check(store.Current.Enabled && store.Current.SecretRules.Count >= 5, "enabled defaults");
     Check(Enum.GetNames<TrustTier>().SequenceEqual(["Kernel", "External"]), "host trust tier removed; only Kernel and External remain");
-    evaluator.Describe = name => name == "kernel_inspect"
-        ? CapabilityDescriptor.Meta(new(name, "", "{}"), ToolEffect.Read)
+    evaluator.Describe = name => name == "kernel"
+        ? CapabilityDescriptor.Meta(new(name, "", "{}"), ToolEffect.Session)
         : ProductionToolDispatcher.Describe(name);
-    Check(evaluator.Evaluate(Call("kernel_inspect", new { })).Action == SecurityAction.Allow, "kernel capability retains kernel trust");
+    Check(evaluator.Evaluate(Call("kernel", new { action = "inspect" })).Action == SecurityAction.Allow, "kernel capability retains kernel trust");
     Check(evaluator.Evaluate(Call("graph_read", new { })).Action == SecurityAction.Ask, "injected domain plugin tools are ordinary external tools");
     Check(evaluator.Evaluate(Call("mcp_tool", new { })).Action == SecurityAction.Ask, "MCP and ordinary plugins retain approval");
-    Check(evaluator.Evaluate(Call("kernel_inspect", new { reference = "http://untrusted.example" })).Action == SecurityAction.Ask, "kernel capabilities retain network rules");
+    Check(evaluator.Evaluate(Call("kernel", new { action = "inspect", reference = "http://untrusted.example" })).Action == SecurityAction.Ask, "kernel capabilities retain network rules");
     Check(evaluator.Evaluate(Call("mcp", new { action = "upsert_server", server = "x" })) is { Action: SecurityAction.Ask, Category: "mcp-config" }, "mcp config mutation asks with mcp-config category");
     Check(evaluator.Evaluate(Call("skill", new { action = "upsert", name = "x" })) is { Action: SecurityAction.Ask, Category: "skill-config" }, "skill config mutation asks with skill-config category");
     evaluator.Describe = ProductionToolDispatcher.Describe;

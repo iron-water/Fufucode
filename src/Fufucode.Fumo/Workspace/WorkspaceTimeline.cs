@@ -5,6 +5,42 @@ namespace Fufucode.Core.Backend;
 /// <summary>在真正派发与返回之间拍照，包括命令写盘后失败或被取消的情况。</summary>
 public sealed class WorkspaceTimeline(ShadowGitHistory history, KernelEventLog log, bool perRound = false, Action<string>? onRound = null)
 {
+    public const string ToolName = "workspace";
+    public const string RecallToolName = "recall";
+
+    public static PureToolDefinition WorkspaceDefinition { get; } = new(
+        ToolName,
+        "查看或还原工作区检查点：diff 比较 from/to 两个检查点；restore 按 id 还原。" + ShadowGitHistory.RestoreNotice,
+        """{"type":"object","required":["action"],"properties":{"action":{"type":"string","enum":["diff","restore"]},"from":{"type":"string"},"to":{"type":"string"},"id":{"type":"string"}}}""");
+
+    public static PureToolDefinition RecallDefinition { get; } = new(
+        RecallToolName,
+        "按事件序号闭区间取回原文；长结果用 offset、limit 分页。",
+        """{"type":"object","required":["from","to"],"properties":{"from":{"type":"integer"},"to":{"type":"integer"},"offset":{"type":"integer"},"limit":{"type":"integer"}}}""");
+
+    /// <summary>仅 <c>workspace(action="diff")</c> 只读；<c>restore</c> 或无效参数均视为变更。</summary>
+    public static bool IsReadOnlyWorkspaceCall(PureToolCall call) => HasWorkspaceAction(call, "diff");
+
+    /// <summary>是否为工作区还原动作（供观察守卫清空已读摘要）。</summary>
+    public static bool IsRestoreCall(PureToolCall call) => HasWorkspaceAction(call, "restore");
+
+    private static bool HasWorkspaceAction(PureToolCall call, string expected)
+    {
+        if (!string.Equals(call.Name, ToolName, StringComparison.Ordinal)) return false;
+        try
+        {
+            using var doc = JsonDocument.Parse(call.ArgumentsJson);
+            return doc.RootElement.ValueKind == JsonValueKind.Object &&
+                   doc.RootElement.TryGetProperty("action", out var action) &&
+                   action.ValueKind == JsonValueKind.String &&
+                   string.Equals(action.GetString(), expected, StringComparison.Ordinal);
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
     private readonly SemaphoreSlim _writes = new(1);
     public ShadowGitHistory History => history;
     public async Task EnsureBaseline(CancellationToken ct)
@@ -38,34 +74,44 @@ public sealed class WorkspaceTimeline(ShadowGitHistory history, KernelEventLog l
 
     public IEnumerable<Capability> Tools()
     {
-        yield return new(CapabilityDescriptor.Meta(new("workspace_diff", "比较本会话的两个工作区检查点。",
-            """{"type":"object","properties":{"from":{"type":"string"},"to":{"type":"string"}},"required":["from","to"]}"""), ToolEffect.Read) with { MaxResultChars = 48 * 1024 },
+        yield return new(CapabilityDescriptor.Meta(WorkspaceDefinition, ToolEffect.Write) with
+        {
+            MaxResultChars = 48 * 1024,
+            IsReadOnlyCall = IsReadOnlyWorkspaceCall
+        },
             async (call, ct) =>
             {
                 using var doc = JsonDocument.Parse(call.ArgumentsJson);
-                if (doc.RootElement.ValueKind != JsonValueKind.Object)
-                    return new(call.Id, false, "工具参数必须是 JSON 对象。");
-                if (!TryReadCheckpointId(doc, "from", out var fromId, out var fromErr))
-                    return new(call.Id, false, fromErr!);
-                if (!TryReadCheckpointId(doc, "to", out var toId, out var toErr))
-                    return new(call.Id, false, toErr!);
-                var diff = await history.DiffAsync(fromId!, toId!, ct).ConfigureAwait(false);
-                return new(call.Id, true, string.IsNullOrEmpty(diff) ? "（两个检查点之间无差异）" : diff);
+                var args = doc.RootElement;
+                if (args.ValueKind != JsonValueKind.Object)
+                    return new PureToolResult(call.Id, false, "工具参数必须是 JSON 对象。");
+                if (!args.TryGetProperty("action", out var actionElem) || actionElem.ValueKind != JsonValueKind.String)
+                    return new PureToolResult(call.Id, false, "缺少必需字符串参数 'action'（diff / restore）。");
+
+                switch (actionElem.GetString())
+                {
+                    case "diff":
+                    {
+                        if (!TryReadCheckpointId(doc, "from", out var fromId, out var fromErr))
+                            return new PureToolResult(call.Id, false, fromErr!);
+                        if (!TryReadCheckpointId(doc, "to", out var toId, out var toErr))
+                            return new PureToolResult(call.Id, false, toErr!);
+                        var diff = await history.DiffAsync(fromId!, toId!, ct).ConfigureAwait(false);
+                        return new PureToolResult(call.Id, true, string.IsNullOrEmpty(diff) ? "（两个检查点之间无差异）" : diff);
+                    }
+                    case "restore":
+                    {
+                        if (!TryReadCheckpointId(doc, "id", out var id, out var err))
+                            return new PureToolResult(call.Id, false, err!);
+                        await history.RestoreAsync(id!, ct).ConfigureAwait(false);
+                        return new PureToolResult(call.Id, true, ShadowGitHistory.RestoreNotice);
+                    }
+                    default:
+                        return new PureToolResult(call.Id, false,
+                            $"未知 action '{actionElem.GetString()}'；支持 diff / restore。");
+                }
             });
-        yield return new(CapabilityDescriptor.Meta(new("workspace_restore", ShadowGitHistory.RestoreNotice,
-            """{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"""), ToolEffect.Write) with { MaxResultChars = 4 * 1024 },
-            async (call, ct) =>
-            {
-                using var doc = JsonDocument.Parse(call.ArgumentsJson);
-                if (doc.RootElement.ValueKind != JsonValueKind.Object)
-                    return new(call.Id, false, "工具参数必须是 JSON 对象。");
-                if (!TryReadCheckpointId(doc, "id", out var id, out var err))
-                    return new(call.Id, false, err!);
-                await history.RestoreAsync(id!, ct).ConfigureAwait(false);
-                return new(call.Id, true, ShadowGitHistory.RestoreNotice);
-            });
-        yield return new(CapabilityDescriptor.Meta(new("recall", "按事件序号闭区间取回原文；长结果用 offset、limit 分页。",
-            """{"type":"object","properties":{"from":{"type":"integer"},"to":{"type":"integer"},"offset":{"type":"integer"},"limit":{"type":"integer"}},"required":["from","to"]}"""), ToolEffect.Read) with { MaxResultChars = 48 * 1024 },
+        yield return new(CapabilityDescriptor.Meta(RecallDefinition, ToolEffect.Read) with { MaxResultChars = 48 * 1024 },
             (call, ct) =>
             {
                 ct.ThrowIfCancellationRequested();

@@ -126,7 +126,7 @@ public sealed partial class TurnFileChangeViewModel : ViewModelBase
             DiffNote = HasDiff ? string.Empty : "内容无变化";
             return;
         }
-        DiffNote = "工具未提供文件预览；可用 workspace_diff 比较检查点。";
+        DiffNote = "工具未提供文件预览；可用 workspace(action=\"diff\") 比较检查点。";
     }
 }
 
@@ -229,7 +229,7 @@ public sealed partial class TurnChangeSummaryViewModel : ViewModelBase
         {
             var first = matches[0];
             if (!await chat.ConfirmExternalActionAsync("还原工作区", "此检查点之后的文件改动都将被还原。" + ShadowGitHistory.RestoreNotice,
-                    "workspace_restore", first.Checkpoint!)) return;
+                    WorkspaceTimeline.ToolName, first.Checkpoint!)) return;
             await chat.ReplayAsync(first.Sequence, CancellationToken.None);
             IsUndone = true;
             UndoFeedback = "工作区文件已还原";
