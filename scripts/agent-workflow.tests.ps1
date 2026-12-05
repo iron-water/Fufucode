@@ -35,6 +35,6 @@ $baseTask.allowedPaths=@('*');Approve $false;$baseTask.allowedPaths=@('modules/a
 $baseTask.dependsOn=@('A');Approve $false;$baseTask.dependsOn=@()
 $baseTask.dependsOn=@('UNKNOWN');Approve $false;$baseTask.dependsOn=@()
 $plan.tasks=@($baseTask,$baseTask);Approve $false;$plan.tasks=@($baseTask)
-$plan.repository='C:/Projects/Fucode/Fufucode';Approve $false
+$plan.repository='C:/Projects/not-this-repository';Approve $false
 Save-AgentJson "$Root/validation.json" @{passed=$true;reads=$reads;atomicWrites=3000;guards=@('explicit cheap test model','bounded ownership paths','self dependency','unknown dependency','duplicate identity','repository mismatch');modelCalls=0}
 Write-Output "PASS: $reads concurrent reads / 3000 atomic writes, no missing/partial JSON; plan guards; zero models. Evidence: $Root"

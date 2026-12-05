@@ -58,7 +58,7 @@ def prepare(repository):
         test_project = test_dir + '/Fufucode.' + (test_name or task_id) + '.Tests.csproj'
         description = descriptions.get(task_id, sections.get(task_id, 'Read the authoritative task specification.'))
         prefix = (f'任务：{task_id}｜难度：L4（跨状态项）/原任务等级见session-difficulty｜推荐主模型：group/auto-hy4-preview-f｜实际执行：devin/swe-2（免费，明确成本选择）\n'
-                  '先读AGENTS、AI_DEVELOPMENT_PLAN、execution-contract、session-handoff-protocol、agent-event-protocol和本任务书。真实主区在C:/Projects/Fucode/Fufucode，但只在已分配独立worktree实施。\n')
+                  '先读AGENTS、AI_DEVELOPMENT_PLAN、execution-contract、session-handoff-protocol、agent-event-protocol和本任务书。真实主区在C:/Projects/Fucode，但只在已分配独立worktree实施。\n')
         schema = {'schemaVersion':1,'type':'delivery.card','taskId':task_id,'status':'module_ready','summary':'事实',
                   'commits':[],'changedFiles':[],'verification':{'passed':[],'failed':[],'notRun':[]},
                   'evidence':[],'integrationNeeds':[],'blockers':[],'writerStopped':True}
