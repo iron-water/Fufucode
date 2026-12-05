@@ -20,6 +20,15 @@ if (!$OutputDirectory) {
 }
 $output = [IO.Directory]::CreateDirectory([IO.Path]::GetFullPath($OutputDirectory)).FullName
 $fixtures = [IO.Directory]::CreateDirectory((Join-Path ([IO.Path]::GetTempPath()) ('fufu-' + [guid]::NewGuid().ToString('N').Substring(0, 8)))).FullName
+
+# docs/ 只在本机存在（.git/info/exclude），CI 上没有；有就强制守卫，与离线回归同一道门。
+$docsDir = Join-Path $root 'docs'
+if ((Test-Path -LiteralPath $docsDir) -and (Test-Path -LiteralPath (Join-Path $docsDir '.docs-check-baseline.json'))) {
+    & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'check-docs.ps1')
+    if ($LASTEXITCODE -ne 0) { throw 'docs 守卫失败：先修 docs 违规（scripts/check-docs.ps1），不要放宽基线。' }
+    & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'generate-records-index.ps1') -Check
+    if ($LASTEXITCODE -ne 0) { throw '记录索引过期：运行 pwsh scripts/generate-records-index.ps1' }
+}
 $projects = [regex]::Matches((Get-Content (Join-Path $root 'Fufucode.sln') -Raw),
     '"(tests\\[^"\r\n]+\.csproj)"') | ForEach-Object { Join-Path $root $_.Groups[1].Value }
 $excluded = @{

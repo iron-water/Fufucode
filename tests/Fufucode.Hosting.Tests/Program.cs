@@ -566,7 +566,7 @@ var git = GitCliEvidence.Shared;
         "identity: the gate still receives a delivery whose run really belongs to the card's task");
     // The reverse direction (task A's part presenting the HEAD that task B's run produced in the same
     // shared worktree) is closed by the settle-time provenance journal and is asserted as its own
-    // scenario below, against real runs that each left a different commit. See docs/records/B1-host.md.
+    // scenario below, against real runs that each left a different commit. See docs/records/2026-10/B1-host.md.
 
     // A legacy row (written before task identity was journaled) fails closed with a diagnosis, and
     // the identity is never guessed from the request hash or the streamed output text.

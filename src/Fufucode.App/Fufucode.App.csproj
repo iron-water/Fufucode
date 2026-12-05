@@ -15,7 +15,7 @@
     <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
     <!-- G 品牌资产：exe 图标直接引用 assets/（只链接，不复制进 src） -->
     <ApplicationIcon>..\..\assets\icon\fufucode.ico</ApplicationIcon>
-    <!-- E1 内置浏览器：WebView2 SDK 版本。许可证 BSD-3-Clause，解压体积 58 MB，三项详见 docs/progress-e.md。 -->
+    <!-- E1 内置浏览器：WebView2 SDK 版本。许可证 BSD-3-Clause，解压体积 58 MB，三项详见 docs/archive/progress/progress-e.md。 -->
     <WebView2Version>1.0.4258.31</WebView2Version>
   </PropertyGroup>
 
