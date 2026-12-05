@@ -1,10 +1,9 @@
+using System.Collections.Concurrent;
 using Fufucode.Core.Backend;
-using Fufucode.Core.Plugins;
-using Fufucode.Plugins.Subagents;
 
 namespace Fufucode.NativeCore.Tests;
 
-/// <summary>Case 07: the real plugin factory chain must keep delivery, Plan mode and plan snippet.</summary>
+/// <summary>Case 07: kernel subagent true same-turn parallelism, batch tasks[], nesting without deadlock, and Plan mode.</summary>
 internal static class Case07FactoryChainTests
 {
     public static async Task RunAsync(Checks checks)
@@ -12,51 +11,105 @@ internal static class Case07FactoryChainTests
         var root = TestTemp.Create("07");
         try
         {
-            var package = new SubagentPluginPackage();
-            var scope = PluginScope.CreateStandalone(new PluginPackageContext(SubagentPluginPackage.PluginId, root, null));
-            await package.ActivateAsync(scope);
-            try
-            {
-                var builtin = new ProductionToolDispatcher(root);
-                await using var mcp = McpManager.Create([]);
-                IPureToolDispatcher capabilities = new McpGatewayDispatcher(
-                    new SkillAwareDispatcher(builtin, SkillRegistry.Discover(root, root)), mcp);
-                var runtime = NativeSubagentRegistry.Factory!.Create(new NoNetwork(), capabilities, null, root, []);
-                var wrapped = runtime.Wrap(capabilities);
-                var engine = new PureCSharpAgentEngine(wrapped, new NoNetwork()) { Primitives = builtin };
-                engine.Mode = PermissionMode.Plan;
-                checks.Check(((INativeSubagentDispatcher)wrapped).IsActive, "factory wrapper activity");
-                checks.Check(builtin.Mode == PermissionMode.Plan, "factory MCP Skill mode propagation");
-                var plan = await wrapped.DispatchAsync(new PureToolCall("plan", "update_plan",
-                    "{\"steps\":[{\"title\":\"factory-chain-proof\",\"status\":\"in_progress\"}]}"));
-                checks.Check(plan.Success, "plan update through factory wrapper");
-                checks.Check(engine.CurrentPlanSnippet?.Contains("factory-chain-proof") == true,
-                    "factory plan snippet propagation");
-                var blocked = await wrapped.DispatchAsync(new PureToolCall("write", "write_file", "{}"));
-                checks.Check(!blocked.Success && blocked.Content.Contains("Plan"),
-                    "Plan blocks mutation before argument validation");
-                var runner = new SubagentRunner(AgentRegistry.Discover(root), new NoNetwork(), capabilities, null, root, []);
-                var active = true;
-                var dynamicWrapper = new SubagentDispatcher(capabilities, runner) { ActiveProvider = () => active };
-                var dynamicEngine = new PureCSharpAgentEngine(dynamicWrapper, new NoNetwork());
-                checks.Check(((INativeSubagentDispatcher)dynamicWrapper).IsActive, "dynamic active provider");
-                active = false;
-                checks.Check(!((INativeSubagentDispatcher)dynamicWrapper).IsActive, "provider revocation");
-                checks.Check(dynamicEngine.CurrentPlanSnippet is null, "revoked wrapper retains existing engine contract");
-                var bare = new SubagentDispatcher(capabilities, runner);
-                checks.Check(!((INativeSubagentDispatcher)bare).IsActive, "bare wrapper remains inactive");
+            var builtin = new ProductionToolDispatcher(root);
+            await using var mcp = McpManager.Create([]);
+            IPureToolDispatcher capabilities = new McpGatewayDispatcher(
+                new SkillAwareDispatcher(builtin, SkillRegistry.Discover(root, root)), mcp);
 
-                await TestSubagentConcurrencyIdentityAsync(checks, root);
-            }
-            finally
-            {
-                await scope.DisposeAsync();
-            }
+            await using var runtime = new SubagentRuntime(
+                new NoNetwork(), capabilities, null, root, root,
+                hooks: new SubagentHostHooks { LiveCapabilities = () => builtin.Capabilities.ToArray() });
+            var engine = new PureCSharpAgentEngine(capabilities, new NoNetwork()) { Primitives = builtin };
+            engine.Mode = PermissionMode.Plan;
+            runtime.ParentMode = () => engine.Mode;
+
+            checks.Check(runtime.IsActive, "kernel subagent runtime is active by default");
+            checks.Check(builtin.Mode == PermissionMode.Plan, "Plan mode propagates to builtin dispatcher");
+            var descriptor = runtime.BuildDescriptor();
+            checks.Check(descriptor is { Source: ToolSource.Meta, Origin: "kernel", Trust: TrustTier.Kernel, Detachable: true, TracksOwnCheckpoints: true } &&
+                         descriptor.PlanSafeFor(new PureToolCall("sa_ro", "subagent", "{\"agent\":\"explore\",\"prompt\":\"读\"}")) &&
+                         !descriptor.PlanSafeFor(new PureToolCall("sa_rw_check", "subagent", "{\"workspace\":\"shared_rw\",\"prompt\":\"写\"}")),
+                "subagent registers as Kernel Meta, Detachable, TracksOwnCheckpoints, and PlanSafeFor distinguishes read vs write");
+
+            var plan = await capabilities.DispatchAsync(new PureToolCall("plan", "update_plan",
+                "{\"steps\":[{\"title\":\"factory-chain-proof\",\"status\":\"in_progress\"}]}"));
+            checks.Check(plan.Success, "plan update through dispatcher");
+            checks.Check(engine.CurrentPlanSnippet?.Contains("factory-chain-proof") == true, "plan snippet propagation");
+            var blocked = await capabilities.DispatchAsync(new PureToolCall("write", "write_file", "{}"));
+            checks.Check(!blocked.Success && blocked.Content.Contains("Plan"), "Plan blocks mutation before argument validation");
+
+            var planRw = await runtime.DispatchAsync(new PureToolCall("sa_rw", "subagent",
+                "{\"workspace\":\"shared_rw\",\"prompt\":\"写文件\"}"));
+            checks.Check(!planRw.Success && planRw.Content.Contains("Plan"),
+                "Plan mode rejects shared_rw subagent while keeping subagent visible for read-only work");
+
+            await TestSameTurnParallelismAndDeadlockFreedomAsync(checks, root);
+            await TestSubagentConcurrencyIdentityAsync(checks, root);
         }
         finally
         {
             TestTemp.Delete(root);
         }
+    }
+
+    private static async Task TestSameTurnParallelismAndDeadlockFreedomAsync(Checks checks, string root)
+    {
+        // 1) 同回合两个 subagent 在 KernelScheduler 中真正并发启动（同步栅栏证明无 Barrier 串行化）。
+        var barrier = new BarrierClient(expected: 2);
+        await using var parallelRuntime = new SubagentRuntime(
+            barrier, new ProductionToolDispatcher(root), "m", root, root,
+            policyProvider: () => SubagentPolicy.Default with { MaxConcurrency = 4 });
+
+        var scheduler = new KernelScheduler();
+        var desc = parallelRuntime.BuildDescriptor();
+        var calls = new[]
+        {
+            new PureToolCall("c1", "subagent", "{\"agent\":\"explore\",\"prompt\":\"alpha\"}"),
+            new PureToolCall("c2", "subagent", "{\"agent\":\"explore\",\"prompt\":\"beta\"}"),
+        };
+        var results = await scheduler.RunAsync(calls, _ => desc, root, parallelRuntime.DispatchAsync,
+            new LoopOptions(), CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+        checks.Check(results.Length == 2 && results.All(r => r.Success) && barrier.OverlapObserved,
+            "same-turn subagent calls execute truly in parallel inside KernelScheduler (no Unknown Barrier)");
+
+        // 2) CustomClaim 区分只读/隔离 vs shared_rw/worktree+apply。
+        var roClaim = desc.Claim(new PureToolCall("r1", "subagent", "{\"workspace\":\"shared_ro\",\"prompt\":\"x\"}"), root);
+        var wtClaim = desc.Claim(new PureToolCall("r2", "subagent", "{\"workspace\":\"worktree\",\"prompt\":\"x\"}"), root);
+        var rwClaim = desc.Claim(new PureToolCall("r3", "subagent", "{\"workspace\":\"shared_rw\",\"prompt\":\"x\"}"), root);
+        var applyClaim = desc.Claim(new PureToolCall("r4", "subagent", "{\"workspace\":\"worktree\",\"apply\":true,\"prompt\":\"x\"}"), root);
+        checks.Check(roClaim.Access == ResourceAccess.Read && wtClaim.Access == ResourceAccess.Read &&
+                     rwClaim.Access == ResourceAccess.Barrier && applyClaim.Access == ResourceAccess.Barrier,
+            "CustomClaim keeps read/isolated parallel and puts Barrier only on shared_rw or worktree+apply");
+
+        // 3) OMP 风格 tasks[] 批量并行 + 顶层共享 context。
+        var batchBarrier = new BarrierClient(expected: 2);
+        await using var batchRuntime = new SubagentRuntime(
+            batchBarrier, new ProductionToolDispatcher(root), "m", root, root);
+        var batchRes = await batchRuntime.DispatchAsync(new PureToolCall("b1", "subagent",
+            """
+            {
+              "context": "共享背景：接口位于 src/Api.cs",
+              "tasks": [
+                { "description": "查入口", "prompt": "任务 A" },
+                { "description": "查调用方", "prompt": "任务 B" }
+              ]
+            }
+            """)).WaitAsync(TimeSpan.FromSeconds(5));
+        checks.Check(batchRes.Success && batchBarrier.OverlapObserved &&
+                     batchRes.Content.Contains("2/2 成功") &&
+                     batchBarrier.SeenPrompts.All(p => p.Contains("src/Api.cs")),
+            "batch tasks[] executes concurrently and shares top-level context without duplication");
+
+        // 4) MaxConcurrency=1 且嵌套派发：父子代理让出槽位，不死锁。
+        var nestedClient = new ScriptedConcurrencyClient();
+        await using var tightRuntime = new SubagentRuntime(
+            nestedClient, new ProductionToolDispatcher(root), "m", root, root,
+            policyProvider: () => SubagentPolicy.Default with { MaxConcurrency = 1, MaxDepth = 2 });
+        var tightRes = await tightRuntime.DispatchAsync(new PureToolCall("n1", "subagent",
+            """{"name":"lead","tools":["read_file","subagent"],"prompt":"nest-test"}"""))
+            .WaitAsync(TimeSpan.FromSeconds(5));
+        checks.Check(tightRes.Success && tightRes.Content.Contains("lead finished"),
+            "nested subagent yields parent concurrency slot and never deadlocks even with MaxConcurrency=1");
     }
 
     private static async Task TestSubagentConcurrencyIdentityAsync(Checks checks, string root)
@@ -66,53 +119,49 @@ internal static class Case07FactoryChainTests
         var agentDir = Path.Combine(testDir, ".fumo", "agents");
         Directory.CreateDirectory(agentDir);
         await File.WriteAllTextAsync(Path.Combine(agentDir, "explore.md"),
-            "---\nname: explore\ndescription: 探索\ntools: read_file\nmode: read\n---\n只读。");
+            "---\nname: explore\ndescription: 探索\ntools: read_file\nworkspace: shared_ro\n---\n只读。");
         await File.WriteAllTextAsync(Path.Combine(agentDir, "writer.md"),
-            "---\nname: writer\ndescription: 写入\ntools: write_file, read_file\nmode: patch\n---\n写入。");
+            "---\nname: writer\ndescription: 写入\ntools:\n  - write_file\n  - read_file\nworkspace: worktree\n---\n写入。");
         await File.WriteAllTextAsync(Path.Combine(agentDir, "lead.md"),
-            "---\nname: lead\ndescription: 嵌套领导\ntools: subagent\nmode: read\n---\n组织。");
+            "---\nname: lead\ndescription: 嵌套领导\ntools: subagent\nworkspace: shared_ro\n---\n组织。");
 
-        var agents = AgentRegistry.Discover(testDir);
+        var agents = AgentRegistry.Discover(testDir, testDir);
         var client = new ScriptedConcurrencyClient();
         var dispatcher = new ProductionToolDispatcher(testDir);
-        var runner = new SubagentRunner(agents, client, dispatcher, "m", testDir);
+        using var runner = new SubagentRunner(agents, client, dispatcher, "m", testDir, projectRoot: testDir, userHome: testDir);
 
-        // 1) 并发 read 子代理：同一 runner 实例上的并发任务获得独立唯一的 JobId，其进度事件也必须按各自 JobId 隔离
-        var progressEvents = new System.Collections.Concurrent.ConcurrentBag<SubagentProgress>();
+        var progressEvents = new ConcurrentBag<SubagentProgress>();
         runner.Progress = progressEvents.Add;
 
-        var t1 = runner.RunAsync("explore", "任务 alpha", null, CancellationToken.None);
-        var t2 = runner.RunAsync("explore", "任务 beta", null, CancellationToken.None);
-        var t3 = runner.RunAsync("explore", "任务 gamma", null, CancellationToken.None);
-        var results = await Task.WhenAll(t1, t2, t3);
+        var results = await Task.WhenAll(
+            runner.RunAsync(new SubagentTaskSpec("任务 alpha", Agent: "explore"), CancellationToken.None),
+            runner.RunAsync(new SubagentTaskSpec("任务 beta", Agent: "explore"), CancellationToken.None),
+            runner.RunAsync(new SubagentTaskSpec("任务 gamma", Agent: "explore"), CancellationToken.None));
 
         checks.Check(results.All(r => r.Success), "并发 read 子代理全部执行成功");
         var jobIds = results.Select(r => r.JobId).Where(id => !string.IsNullOrEmpty(id)).Distinct().ToArray();
-        checks.Check(jobIds.Length == 3, "同一 runner 上的并发子代理任务各自获得唯一独立的 JobId");
-
+        checks.Check(jobIds.Length == 3, "并发子代理各自获得唯一独立的 JobId");
         for (var i = 0; i < results.Length; i++)
         {
             var id = results[i].JobId!;
             var runEvents = progressEvents.Where(e => e.JobId == id).ToList();
-            checks.Check(runEvents.Any(e => e.Kind == "started"), $"并发任务 {i} 上报 started 且携带自身独立 JobId");
-            checks.Check(runEvents.Any(e => e.Kind == "completed"), $"并发任务 {i} 上报 completed 且携带自身独立 JobId");
+            checks.Check(runEvents.Any(e => e.Kind == "started") && runEvents.Any(e => e.Kind == "completed"),
+                $"并发任务 {i} 上报 started 与 completed 且携带独立 JobId");
         }
 
-        // 2) 顺序执行也各自拥有独立的 JobId，不复用 runner 构造期的单一值
-        var s1 = await runner.RunAsync("explore", "顺序任务 1", null, CancellationToken.None);
-        var s2 = await runner.RunAsync("explore", "顺序任务 2", null, CancellationToken.None);
-        checks.Check(!string.IsNullOrEmpty(s1.JobId) && !string.IsNullOrEmpty(s2.JobId) && s1.JobId != s2.JobId,
-            "同一 runner 上的先后子代理任务获得不同 JobId");
-
-        // 3) 嵌套子代理：子任务获得独立 JobId，且 ParentJobId 记录父级 JobId
-        var leadResult = await runner.RunAsync("lead", "nest-test", null, CancellationToken.None);
+        // 嵌套子代理：ParentJobId 透传到 SubagentProgress；shared_ro 嵌套不能提权为 shared_rw。
+        var leadResult = await runner.RunAsync(new SubagentTaskSpec("nest-test", Agent: "lead"), CancellationToken.None);
         checks.Check(leadResult.Success, "嵌套 lead 代理执行成功");
-        var leadEvents = progressEvents.Where(e => e.Agent == "lead").ToList();
-        var exploreEvents = progressEvents.Where(e => e.Agent == "explore" && e.JobId != leadResult.JobId).ToList();
-        checks.Check(leadEvents.Count > 0 && exploreEvents.Count > 0, "嵌套子代理事件正常上报");
-        checks.Check(leadEvents[0].JobId != exploreEvents[0].JobId, "嵌套子代理任务拥有独立的 JobId，不侵占父任务 ID");
+        var childEvents = progressEvents.Where(e => e.ParentJobId == leadResult.JobId).ToList();
+        checks.Check(childEvents.Count > 0 && childEvents.All(e => e.JobId != leadResult.JobId),
+            "嵌套子代理进度事件携带真实 ParentJobId 且拥有独立 JobId");
+        var escalateResult = await runner.RunAsync(new SubagentTaskSpec("escalate-test", Agent: "lead"), CancellationToken.None);
+        checks.Check(escalateResult.Success &&
+                     escalateResult.ToolTrace?.Any(t => t.Tool == "subagent" && !t.Success) == true &&
+                     escalateResult.Content.Contains("denied"),
+            "shared_ro 子代理嵌套调用不能提权到 shared_rw");
 
-        // 4) 并发 patch 子代理补丁文件隔离：不同任务生成独立的补丁路径，互不覆盖
+        // 并发 worktree 子代理补丁文件隔离，且 Dispose 后会话临时目录自动清理。
         var gitRepo = Path.Combine(testDir, "git-repo");
         Directory.CreateDirectory(gitRepo);
         if (RunGit(gitRepo, "init") && RunGit(gitRepo, "config user.email test@example.com") &&
@@ -121,27 +170,28 @@ internal static class Case07FactoryChainTests
             await File.WriteAllTextAsync(Path.Combine(gitRepo, "base.txt"), "base");
             if (RunGit(gitRepo, "add .") && RunGit(gitRepo, "commit -m init"))
             {
-                var patchRunner = new SubagentRunner(agents, client,
-                    new ProductionToolDispatcher(gitRepo), "m", gitRepo);
-                var p1 = patchRunner.RunAsync("writer", "patch-alpha", null, CancellationToken.None, mode: SubagentMode.Patch);
-                var p2 = patchRunner.RunAsync("writer", "patch-beta", null, CancellationToken.None, mode: SubagentMode.Patch);
-                var patchResults = await Task.WhenAll(p1, p2);
+                var artifactDir = Path.Combine(testDir, "session-patches");
+                string patch1, patch2;
+                using (var patchRunner = new SubagentRunner(agents, client, new ProductionToolDispatcher(gitRepo),
+                           "m", gitRepo, artifactDirectory: artifactDir))
+                {
+                    var patchResults = await Task.WhenAll(
+                        patchRunner.RunAsync(new SubagentTaskSpec("patch-alpha", Agent: "writer", Workspace: SubagentWorkspace.Worktree), CancellationToken.None),
+                        patchRunner.RunAsync(new SubagentTaskSpec("patch-beta", Agent: "writer", Workspace: SubagentWorkspace.Worktree), CancellationToken.None));
 
-                checks.Check(patchResults.All(r => r.Success && r.Mode == SubagentMode.Patch), "并发 patch 子代理均成功");
-                checks.Check(patchResults[0].JobId != patchResults[1].JobId, "并发 patch 子代理 JobId 独立");
-                checks.Check(patchResults[0].PatchPath is { Length: > 0 } &&
-                             patchResults[1].PatchPath is { Length: > 0 } &&
-                             patchResults[0].PatchPath != patchResults[1].PatchPath,
-                    "并发 patch 子代理各自使用独立的补丁文件路径，不发生同名覆盖");
-                checks.Check(File.Exists(patchResults[0].PatchPath) && File.Exists(patchResults[1].PatchPath),
-                    "两份并发补丁文件均独立存在于磁盘");
-                var diff1 = await File.ReadAllTextAsync(patchResults[0].PatchPath!);
-                var diff2 = await File.ReadAllTextAsync(patchResults[1].PatchPath!);
-                checks.Check(diff1.Contains("alpha.txt") && diff2.Contains("beta.txt"),
-                    "并发 patch 补丁文件各自包含独立修改，内容互不覆盖");
-
-                try { File.Delete(patchResults[0].PatchPath!); } catch { }
-                try { File.Delete(patchResults[1].PatchPath!); } catch { }
+                    checks.Check(patchResults.All(r => r.Success && r.Workspace == SubagentWorkspace.Worktree), "并发 worktree 子代理均成功");
+                    checks.Check(patchResults[0].JobId != patchResults[1].JobId, "并发 worktree JobId 独立");
+                    patch1 = patchResults[0].PatchPath!;
+                    patch2 = patchResults[1].PatchPath!;
+                    checks.Check(patch1 != patch2 && File.Exists(patch1) && File.Exists(patch2),
+                        "并发补丁文件各自独立存在于会话私有目录");
+                    var diff1 = await File.ReadAllTextAsync(patch1);
+                    var diff2 = await File.ReadAllTextAsync(patch2);
+                    checks.Check(diff1.Contains("alpha.txt") && diff2.Contains("beta.txt"),
+                        "并发 worktree 补丁内容互不覆盖");
+                }
+                checks.Check(!Directory.Exists(artifactDir) && !File.Exists(patch1) && !File.Exists(patch2),
+                    "runner Dispose 自动清理会话私有补丁目录，无 %TEMP% 泄漏");
             }
         }
     }
@@ -158,63 +208,71 @@ internal static class Case07FactoryChainTests
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 UseShellExecute = false,
-                CreateNoWindow = true
+                CreateNoWindow = true,
             };
             using var process = System.Diagnostics.Process.Start(psi)!;
             process.WaitForExit();
             return process.ExitCode == 0;
         }
-        catch
+        catch { return false; }
+    }
+
+    private sealed class BarrierClient(int expected) : IPureModelClient
+    {
+        private int _entered;
+        private readonly TaskCompletionSource _allEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public bool OverlapObserved { get; private set; }
+        public ConcurrentBag<string> SeenPrompts { get; } = [];
+
+        public async Task<PureModelResponse> GenerateAsync(PureModelRequest request, CancellationToken cancellationToken = default)
         {
-            return false;
+            var user = request.Messages.Last(m => m.Role == PureAgentRole.User).Content;
+            SeenPrompts.Add(user);
+            if (Interlocked.Increment(ref _entered) >= expected)
+            {
+                OverlapObserved = true;
+                _allEntered.TrySetResult();
+            }
+            await _allEntered.Task.WaitAsync(TimeSpan.FromSeconds(3), cancellationToken).ConfigureAwait(false);
+            return PureModelResponse.FromText("ok:" + user);
         }
     }
 
     private sealed class ScriptedConcurrencyClient : IPureModelClient
     {
-        public Task<PureModelResponse> GenerateAsync(PureModelRequest request,
-            CancellationToken cancellationToken = default)
+        public Task<PureModelResponse> GenerateAsync(PureModelRequest request, CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var last = request.Messages[^1];
             var firstUser = request.Messages.FirstOrDefault(m => m.Role == PureAgentRole.User)?.Content ?? "";
-
             if (firstUser.Contains("patch-alpha"))
             {
-                if (last.Role == PureAgentRole.Tool)
-                    return Task.FromResult(PureModelResponse.FromText("alpha patched"));
-                return Task.FromResult(PureModelResponse.FromToolCalls(new[]
-                {
-                    new PureToolCall("p1", "write_file", "{\"path\":\"alpha.txt\",\"content\":\"content alpha\"}")
-                }));
+                if (last.Role == PureAgentRole.Tool) return Task.FromResult(PureModelResponse.FromText("alpha patched"));
+                return Task.FromResult(PureModelResponse.FromToolCalls([new PureToolCall("p1", "write_file", "{\"path\":\"alpha.txt\",\"content\":\"content alpha\"}")]));
             }
             if (firstUser.Contains("patch-beta"))
             {
-                if (last.Role == PureAgentRole.Tool)
-                    return Task.FromResult(PureModelResponse.FromText("beta patched"));
-                return Task.FromResult(PureModelResponse.FromToolCalls(new[]
-                {
-                    new PureToolCall("p2", "write_file", "{\"path\":\"beta.txt\",\"content\":\"content beta\"}")
-                }));
+                if (last.Role == PureAgentRole.Tool) return Task.FromResult(PureModelResponse.FromText("beta patched"));
+                return Task.FromResult(PureModelResponse.FromToolCalls([new PureToolCall("p2", "write_file", "{\"path\":\"beta.txt\",\"content\":\"content beta\"}")]));
             }
             if (firstUser.Contains("nest-test"))
             {
-                if (last.Role == PureAgentRole.Tool)
-                    return Task.FromResult(PureModelResponse.FromText("lead finished"));
-                return Task.FromResult(PureModelResponse.FromToolCalls(new[]
-                {
-                    new PureToolCall("n1", "subagent", "{\"agent\":\"explore\",\"prompt\":\"nested-read\"}")
-                }));
+                if (last.Role == PureAgentRole.Tool) return Task.FromResult(PureModelResponse.FromText("lead finished"));
+                return Task.FromResult(PureModelResponse.FromToolCalls([new PureToolCall("n1", "subagent", "{\"agent\":\"explore\",\"prompt\":\"nested-read\"}")]));
             }
-
+            if (firstUser.Contains("escalate-test"))
+            {
+                if (last.Role == PureAgentRole.Tool)
+                    return Task.FromResult(PureModelResponse.FromText(last.Content.Contains("不允许") ? "denied" : "unexpected-allow:" + last.Content));
+                return Task.FromResult(PureModelResponse.FromToolCalls([new PureToolCall("e1", "subagent", "{\"workspace\":\"shared_rw\",\"prompt\":\"try-write\"}")]));
+            }
             return Task.FromResult(PureModelResponse.FromText("完成：" + (last.Content ?? "ok")));
         }
     }
 
     private sealed class NoNetwork : IPureModelClient
     {
-        public Task<PureModelResponse> GenerateAsync(PureModelRequest request,
-            CancellationToken cancellationToken = default) =>
+        public Task<PureModelResponse> GenerateAsync(PureModelRequest request, CancellationToken cancellationToken = default) =>
             throw new InvalidOperationException("Model/API access prohibited");
     }
 }

@@ -583,8 +583,15 @@ internal static class DynamicSourcesTests
 
         var bus = session.CapabilityBus!;
         var kernelMetaNames = bus.Catalog().Where(d => d.Source == ToolSource.Meta && d.Origin == "kernel").Select(d => d.Name).Order().ToArray();
-        checks.Check(kernelMetaNames.SequenceEqual(["kernel", "recall", "script", "workspace"]),
-            "内核元工具已精确合并为 4 个（kernel / recall / script / workspace），无旧拆分名残留");
+        checks.Check(kernelMetaNames.SequenceEqual(["kernel", "recall", "script", "subagent", "workspace"]),
+            "内核元工具为 5 个（kernel / recall / script / subagent / workspace），无旧拆分名残留");
+        var subagentDesc = bus.Find("subagent");
+        checks.Check(subagentDesc is { Source: ToolSource.Meta, Origin: "kernel", Trust: TrustTier.Kernel, Detachable: true, TracksOwnCheckpoints: true } &&
+                     subagentDesc.PlanSafeFor(new("sa1", "subagent", """{"action":"list"}""")) &&
+                     subagentDesc.PlanSafeFor(new("sa2", "subagent", """{"agent":"explore","prompt":"read"}""")) &&
+                     !subagentDesc.PlanSafeFor(new("sa3", "subagent", """{"workspace":"shared_rw","prompt":"edit"}""")) &&
+                     !subagentDesc.PlanSafeFor(new("sa4", "subagent", """{"workspace":"worktree","prompt":"patch"}""")),
+            "subagent 作为内核元工具注册，PlanSafeFor 精确区分只读与写入工作区");
         var skillDesc = bus.Find("skill");
         var mcpDesc = bus.Find("mcp");
         checks.Check(skillDesc is { Source: ToolSource.Meta, Origin: "gateway:skill", Trust: TrustTier.External, MaxResultChars: 48 * 1024 } &&
@@ -621,8 +628,9 @@ internal static class DynamicSourcesTests
         // 回合 2：Plan 模式按动作放行只读、拦截变更
         await session.SetExecutionModeAsync("plan");
         checks.Check(session.DeclaredTools.Any(d => d.Name == "skill") &&
-                     session.DeclaredTools.Any(d => d.Name == "mcp"),
-            "Plan 模式保留支持只读动作的 skill 与 mcp 入口声明");
+                     session.DeclaredTools.Any(d => d.Name == "mcp") &&
+                     session.DeclaredTools.Any(d => d.Name == "subagent"),
+            "Plan 模式保留支持只读动作的 skill、mcp 与 subagent 入口声明");
         await RunTurnAsync(session, "plan check");
         var events2 = session.KernelEvents.Read();
         var p1 = events2.Last(e => e.Kind == "result" && e.Call?.Id == "p1").Result!;
@@ -635,15 +643,19 @@ internal static class DynamicSourcesTests
                      !p4.Success && p4.Content.Contains("Plan"),
             "Plan 模式放行 skill(get)/mcp(list_servers)，拦截 skill(upsert)/mcp(upsert_server)");
 
-        // ToolEffect.Read 受限宿主仍隐藏 skill/mcp
+        // ToolEffect.Read 受限宿主仍隐藏 skill/mcp，并将 subagent 自动收窄为纯只读
         await using var readOnlySession = (NativeCSharpChatSession)NativeSessionFactory.Create(
             settings, "ro-session", proj,
             skills: emptySkills,
             mcp: emptyMcp,
             host: new("verifier", proj, ToolEffect.Read));
-        checks.Check(readOnlySession.CapabilityBus!.Find("skill") is null &&
-                     readOnlySession.CapabilityBus.Find("mcp") is null,
-            "ToolEffect.Read 受限宿主自动排除 ToolEffect.Unknown 的 skill 与 mcp");
+        var roSubagent = readOnlySession.CapabilityBus!.Find("subagent");
+        checks.Check(readOnlySession.CapabilityBus.Find("skill") is null &&
+                     readOnlySession.CapabilityBus.Find("mcp") is null &&
+                     roSubagent is { Effects: ToolEffect.Read, PlanSafe: true } &&
+                     !roSubagent.Definition.ParametersJsonSchema.Contains("\"shared_rw\"") &&
+                     !roSubagent.Definition.ParametersJsonSchema.Contains("\"worktree\""),
+            "ToolEffect.Read 受限宿主自动排除 ToolEffect.Unknown 的 skill/mcp，并将 subagent 收缩为只读");
     }
 
     private static async Task RunTurnAsync(NativeCSharpChatSession session, string text)

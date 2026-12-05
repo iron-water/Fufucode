@@ -239,16 +239,22 @@ try
     var childGuard = new SecurityToolDispatcher(fake, evaluator, audit);
     var childApprovals = 0;
     var childCalls = fake.Calls;
-    var runner = new SubagentRunner(AgentRegistry.Discover(workspace, Path.Combine(root, "empty-home")),
+    using (var runner = new SubagentRunner(AgentRegistry.Discover(workspace, Path.Combine(root, "empty-home")),
         new TestModel(readAsk), childGuard, null, workspace)
-    { ApprovalGate = (_, _) => { childApprovals++; return Task.FromResult(true); } };
-    await runner.RunAsync("explore", "read a protected file", null, default);
+    { ApprovalGate = (_, _) => { childApprovals++; return Task.FromResult(true); } })
+    {
+        await runner.RunAsync(new SubagentTaskSpec("read a protected file", Agent: "explore"), default);
+    }
     Check(childApprovals == 1 && fake.Calls == childCalls + 1, "wrapped read subagent obtains its own security approval");
     childCalls = fake.Calls;
-    runner = new SubagentRunner(AgentRegistry.Discover(workspace, Path.Combine(root, "empty-home")),
-        new TestModel(readAsk), childGuard, null, workspace);
-    await runner.RunAsync("explore", "read a protected file", null, default);
+    using (var runner = new SubagentRunner(AgentRegistry.Discover(workspace, Path.Combine(root, "empty-home")),
+        new TestModel(readAsk), childGuard, null, workspace))
+    {
+        await runner.RunAsync(new SubagentTaskSpec("read a protected file", Agent: "explore"), default);
+    }
     Check(fake.Calls == childCalls, "wrapped read subagent without approval still denies ask");
+    try { store.Update(s => s with { Subagents = s.Subagents with { MaxConcurrency = 0 } }); Check(false, "subagent policy validation"); }
+    catch (ArgumentException) { Check(true, "subagent policy bounds validated"); }
     File.WriteAllText(store.FilePath, "{broken");
     Check(evaluator.Evaluate(Call("read_file", new { path = "safe.txt" })).Action == SecurityAction.Deny, "malformed policy fail closed");
     second.Update(_ => new SecuritySettings { Enabled = true });

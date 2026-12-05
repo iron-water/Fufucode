@@ -128,12 +128,7 @@ public static class PluginMarketplaceCatalog
             "1.0.0", "Anthropic", ["官方 CLI 进程", "网络访问"],
             DefaultInstalled: false, DefaultEnabled: false),
 
-        // ── 智能体高级能力（默认未安装，按需从市场安装） ──
-        new("workspace.subagents", "Subagent 子代理", PluginCategory.AgentCapability,
-            "只读或在隔离工作树中生成候选补丁；可把原始证据交给下一位子代理复核。",
-            "1.1.0", "Fufucode Team", ["模型调用", "独立 Agent 上下文"],
-            DefaultInstalled: false, DefaultEnabled: false),
-
+        // ── 智能体高级能力（默认未安装，按需从市场安装；subagent 已收入 FUMO 内核元工具） ──
         new("agent.browser-use", "Browser Use 浏览器控制", PluginCategory.AgentCapability,
             "赋予智能体自动化网页操作、CDP 协议调用、DOM 元素提取与页面状态交互能力。",
             "1.0.0", "Fufucode Team", ["WebView2 CDP 控制", "页面 DOM 读取", "网络导航"],

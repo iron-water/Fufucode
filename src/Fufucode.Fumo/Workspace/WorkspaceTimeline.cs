@@ -50,27 +50,35 @@ public sealed class WorkspaceTimeline(ShadowGitHistory history, KernelEventLog l
         log.Append(new("baseline") { Checkpoint = id });
     }
     public async Task EndRound(CancellationToken ct) { if (perRound) { var id = await history.CheckpointAsync(ct); log.Append(new("round-checkpoint") { Checkpoint = id }); onRound?.Invoke(id); } }
-    public Capability Track(Capability tool) => perRound || !tool.Descriptor.ChangesWorkspace ? tool : tool with
-    {
-        Execute = async (call, ct) =>
-        {
-            if (tool.Descriptor.IsReadOnlyCall?.Invoke(call) == true)
-                return await tool.Execute(call, ct).ConfigureAwait(false);
-            await _writes.WaitAsync(ct).ConfigureAwait(false);
-            try
+    public Capability Track(Capability tool) =>
+        perRound || !tool.Descriptor.ChangesWorkspace || tool.Descriptor.TracksOwnCheckpoints
+            ? tool
+            : tool with
             {
-                var before = await history.CheckpointAsync(ct).ConfigureAwait(false);
-                log.Append(new("before", Call: call) { Checkpoint = before });
-                try { return await tool.Execute(call, ct).ConfigureAwait(false); }
-                finally
-                {
-                    var after = await history.CheckpointAsync(CancellationToken.None).ConfigureAwait(false);
-                    log.Append(new("checkpoint", Call: call, ExternalEffects: tool.Descriptor.ExternalEffects) { Checkpoint = after });
-                }
+                Execute = (call, ct) => tool.Descriptor.IsReadOnlyCall?.Invoke(call) == true
+                    ? tool.Execute(call, ct)
+                    : RunTrackedAsync(call, token => tool.Execute(call, token), tool.Descriptor.ExternalEffects, ct)
+            };
+
+    /// <summary>围绕一次父工作区写入动作前后各拍一次影子 Git 检查点（受 _writes 串行保护）。</summary>
+    public async Task<PureToolResult> RunTrackedAsync(PureToolCall call, Func<CancellationToken, Task<PureToolResult>> action,
+        bool externalEffects = false, CancellationToken ct = default)
+    {
+        if (perRound) return await action(ct).ConfigureAwait(false);
+        await _writes.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var before = await history.CheckpointAsync(ct).ConfigureAwait(false);
+            log.Append(new("before", Call: call) { Checkpoint = before });
+            try { return await action(ct).ConfigureAwait(false); }
+            finally
+            {
+                var after = await history.CheckpointAsync(CancellationToken.None).ConfigureAwait(false);
+                log.Append(new("checkpoint", Call: call, ExternalEffects: externalEffects) { Checkpoint = after });
             }
-            finally { _writes.Release(); }
         }
-    };
+        finally { _writes.Release(); }
+    }
 
     public IEnumerable<Capability> Tools()
     {

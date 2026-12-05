@@ -16,7 +16,7 @@ namespace Fufucode.App.Backend.Tests;
 /// </summary>
 internal static class PluginDistributionInstallTests
 {
-    private const string PluginId = "workspace.subagents";
+    private const string PluginId = "tool.memory";
 
     public static void Run(Checks checks)
     {
@@ -33,13 +33,13 @@ internal static class PluginDistributionInstallTests
             // 模拟 CLI 安装：只在 distribution/<id> 放载荷
             var distribution = Path.Combine(layout.Root, "distribution", PluginId);
             Directory.CreateDirectory(distribution);
-            File.Copy(Path.Combine(AppContext.BaseDirectory, "Fufucode.Plugins.Subagents.dll"),
-                Path.Combine(distribution, "Fufucode.Plugins.Subagents.dll"), true);
+            File.Copy(Path.Combine(AppContext.BaseDirectory, "Fufucode.Plugins.Memory.dll"),
+                Path.Combine(distribution, "Fufucode.Plugins.Memory.dll"), true);
             var manifest = Path.Combine(distribution, "manifest.json");
-            File.Copy(Path.Combine(AppContext.BaseDirectory, "Fixtures", "subagent-manifest.json"), manifest);
+            File.Copy(Path.Combine(AppContext.BaseDirectory, "Fixtures", "memory-manifest.json"), manifest);
             using var metadata = JsonDocument.Parse(File.ReadAllText(manifest));
             checks.Check(PluginMarketplaceCatalog.Find(PluginId)?.Version == metadata.RootElement.GetProperty("version").GetString(),
-                "市场版本与真实 Subagent 分发清单一致");
+                "市场版本与真实可选插件分发清单一致");
 
             checks.Check(!File.Exists(Path.Combine(layout.PluginDirectory(PluginId), "manifest.json")),
                 "前提：plugins 目录里还没有该插件载荷（只有 distribution 有）");
@@ -49,8 +49,8 @@ internal static class PluginDistributionInstallTests
 
             checks.Check(manager.HasPhysicalPayload(PluginId),
                 "distribution-only 的安装被部署成可激活形态（不再停在'已启用但永不加载'）");
-            checks.Check(NativeSubagentRegistry.Factory is not null,
-                "自愈部署后插件真正初始化（子代理工厂已注册）");
+            checks.Check(registry.ActiveRegistrations.Any(r => r.Name == "memory_save"),
+                "自愈部署后插件真正初始化（工具已注册）");
 
             // 幂等：再次同步不重复部署、不报错
             manager.SetPackageEnabled(PluginId, false);

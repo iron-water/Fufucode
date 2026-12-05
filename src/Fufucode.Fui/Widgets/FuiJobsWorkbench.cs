@@ -63,7 +63,7 @@ internal static class FuiJobsWorkbench
 
     internal static string Detail(FuiAgentActivitySnapshot snapshot, FuiAgentJob job) =>
         FuiAgentActivityRoster.Detail(snapshot, job) + "\n" +
-        "父作业 ID · 未提供\n" +
+        $"父作业 ID · {(string.IsNullOrWhiteSpace(job.ParentJobId) ? "未提供" : job.ParentJobId)}\n" +
         "取消/恢复 · 不可用（FUMO SubagentUpdated 没有控制事实源）";
 
     internal static string? Detail(

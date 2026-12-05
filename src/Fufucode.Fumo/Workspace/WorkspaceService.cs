@@ -17,7 +17,7 @@ public interface IWorkspaceForkProvider
 }
 public sealed record WorkspaceRecord(WorkspaceIdentity Identity, string Host, string Provider, string Repository, string SourceGit,
     WorkspaceMaterialization Materialization, WorkspaceDependencyKey[] Dependencies, bool Ready);
-public sealed record WorkspaceOwner(string TaskId, DateTimeOffset CreatedUtc);
+public sealed record WorkspaceOwner(string TaskId, DateTimeOffset CreatedUtc, int? ProcessId = null);
 
 public sealed partial class WorkspaceService
 {
@@ -96,7 +96,7 @@ public sealed partial class WorkspaceService
         var identity = new WorkspaceIdentity(WorkspaceFiles.Full(request.ProjectPath), request.ProjectId, commit, request.TaskId, view);
         var record = new WorkspaceRecord(identity, request.Host, p.Name, WorkspaceFiles.Full(request.Repository), git, new(Path.Combine(view, ".git")), deps, false);
         WorkspaceFiles.Save(Metadata(view), record);
-        if (request.TaskId is not null) WorkspaceFiles.Save(OwnerFile(view), new WorkspaceOwner(request.TaskId, DateTimeOffset.UtcNow));
+        if (request.TaskId is not null) WorkspaceFiles.Save(OwnerFile(view), new WorkspaceOwner(request.TaskId, DateTimeOffset.UtcNow, Environment.ProcessId));
         bool created = false;
         try
         {
@@ -148,6 +148,47 @@ public sealed partial class WorkspaceService
             if (r.Identity.TaskId == owner.TaskId && (!r.Ready || !liveTickets.Contains(owner.TaskId))) await RemoveLocked(r);
         }
     }
+    /// <summary>回收因进程异常退出遗留的 subagent 临时隔离视图（仅清理记录了已死亡 PID 的视图）。</summary>
+    public async Task<int> SweepOrphanSubagentsAsync(CancellationToken ct = default)
+    {
+        if (!Directory.Exists(Pool.Views)) return 0;
+        var removed = 0;
+        using var lease = await Pool.Enter(ct).ConfigureAwait(false);
+        foreach (var metadata in Directory.GetFiles(Pool.Views, "*.json").Where(f => WorkspaceFiles.ShortId(Path.GetFileNameWithoutExtension(f))))
+        {
+            var view = metadata[..^5];
+            WorkspaceRecord r;
+            try { r = WorkspaceFiles.Read<WorkspaceRecord>(metadata); }
+            catch { continue; }
+            if (r.Host != "subagent" || !WorkspaceFiles.Comparer.Equals(view, r.Identity.ViewRoot)) continue;
+            var marker = OwnerFile(view);
+            if (!File.Exists(marker))
+            {
+                if (!r.Ready && !Directory.Exists(view)) { try { File.Delete(metadata); removed++; } catch { } }
+                continue;
+            }
+            WorkspaceOwner owner;
+            try { owner = WorkspaceFiles.Read<WorkspaceOwner>(marker); }
+            catch { continue; }
+            if (owner.ProcessId is not { } pid || pid == Environment.ProcessId || IsProcessAlive(pid)) continue;
+            try { await RemoveLocked(r).ConfigureAwait(false); removed++; }
+            catch { /* 视图可能被外部句柄占用，留待下次清理。 */ }
+        }
+        return removed;
+    }
+
+    private static bool IsProcessAlive(int pid)
+    {
+        try
+        {
+            using var proc = System.Diagnostics.Process.GetProcessById(pid);
+            return !proc.HasExited;
+        }
+        catch (ArgumentException) { return false; }
+        catch (InvalidOperationException) { return false; }
+        catch { return true; }
+    }
+
     public WorkspaceView? FindGraph(string projectId, string ticket)
     {
         if (!Directory.Exists(Pool.Views)) return null;

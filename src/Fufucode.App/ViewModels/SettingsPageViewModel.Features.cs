@@ -68,7 +68,6 @@ public sealed partial class PluginItemViewModel : ObservableObject
     public string StatusBadgeText => !IsInstalled ? "未安装" : IsEnabled ? "已启用" : "已停用";
     public string ActionButtonText => !IsInstalled ? "安装" : IsCoreBuiltin ? "核心内置" : "卸载";
     public bool CanUninstall => !IsCoreBuiltin && IsInstalled;
-    public bool IsSubagent => string.Equals(Id, "workspace.subagents", StringComparison.OrdinalIgnoreCase);
     public PluginItemViewModel(PluginDefinition definition, bool isInstalled, bool isEnabled)
     {
         Definition = definition;

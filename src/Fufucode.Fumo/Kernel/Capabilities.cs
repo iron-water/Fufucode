@@ -44,6 +44,10 @@ public sealed record CapabilityDescriptor(PureToolDefinition Definition, ToolEff
     public IReadOnlyList<CapacityClaim> Pools { get; init; } = [];
     /// <summary>工具级结果字符上限；null 表示沿用内核全局 ToolHeadChars + ToolTailChars。</summary>
     public int? MaxResultChars { get; init; }
+    /// <summary>按单次调用参数动态声明资源锁（如 subagent 仅对 shared_rw/apply 设屏障）。</summary>
+    public Func<PureToolCall, string, ResourceClaim>? CustomClaim { get; init; }
+    /// <summary>为 true 时表示能力内部自行编排父工作区检查点，外层 WorkspaceTimeline.Track 不重复套锁拍照。</summary>
+    public bool TracksOwnCheckpoints { get; init; }
     public IReadOnlyList<ResourceClaim> Claims(PureToolCall call, string root) => Effects.HasFlag(ToolEffect.Unknown) || Resources.Count == 0 ? [Claim(call, root)] : Resources;
     public static CapabilityDescriptor External(PureToolDefinition definition, ToolSource source = ToolSource.Extension, string? origin = null) =>
         new(definition, ToolEffect.Unknown, TrustTier.External) { Source = source, Origin = origin };
@@ -52,6 +56,7 @@ public sealed record CapabilityDescriptor(PureToolDefinition Definition, ToolEff
 
     public ResourceClaim Claim(PureToolCall call, string root)
     {
+        if (CustomClaim is { } custom && !Effects.HasFlag(ToolEffect.Unknown)) return custom(call, root);
         if (Effects == ToolEffect.Session) return new("session", ResourceAccess.Exclusive);
         if (ExternalEffects || (ChangesWorkspace && PathArgument is null)) return new("*", ResourceAccess.Barrier);
         if (PathArgument is null) return new(Name, ResourceAccess.Read);

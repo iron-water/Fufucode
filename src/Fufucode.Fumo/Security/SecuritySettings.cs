@@ -14,6 +14,7 @@ public sealed record SecuritySettings
     public Backend.ModelGrant ModelGrants { get; init; } = Backend.ModelGrant.Defaults;
     public IReadOnlyDictionary<string, Backend.ModelGrant> ProjectModelGrants { get; init; } = new Dictionary<string, Backend.ModelGrant>();
     public Backend.ModelGrant GrantsFor(string workspace) => ProjectModelGrants.GetValueOrDefault(Path.TrimEndingDirectorySeparator(Path.GetFullPath(workspace)), ModelGrants);
+    public Backend.SubagentPolicy Subagents { get; init; } = new();
     public bool Enabled { get; init; }
     public bool WriteIsolation { get; init; }
     public bool DisableIsolationInFullMode { get; init; }
@@ -68,8 +69,11 @@ public sealed record SecuritySettings
             if (r is null || !ValidPattern(r.Name) || !ValidPattern(r.Pattern)) throw new ArgumentException("Invalid secret rule.");
             _ = new Regex(r.Pattern, RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
         }
+        if (Subagents is null) throw new ArgumentException("子代理策略不能为 null。");
+        var validatedSubagents = Subagents.Validate();
         return this with
         {
+            Subagents = validatedSubagents,
             FileRules = Array.AsReadOnly(FileRules.ToArray()), CommandRules = Array.AsReadOnly(CommandRules.ToArray()),
             NetworkRules = Array.AsReadOnly(NetworkRules.ToArray()), BlockedPrograms = Array.AsReadOnly(BlockedPrograms.ToArray()),
             ReviewInstructions = Array.AsReadOnly(ReviewInstructions.ToArray()), SecretRules = Array.AsReadOnly(SecretRules.ToArray())

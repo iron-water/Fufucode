@@ -225,7 +225,6 @@ $forbiddenPluginDlls = @(
     'Fufucode.Plugins.Pi.dll',
     # 可选功能插件。
     'Fufucode.Plugins.BrowserUse.dll',
-    'Fufucode.Plugins.Subagents.dll',
     'Fufucode.Plugins.ComputerUse.dll',
     'Fufucode.Plugins.Speech.dll',
     'Fufucode.Plugins.CronSchedules.dll',
