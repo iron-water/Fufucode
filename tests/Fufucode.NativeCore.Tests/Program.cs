@@ -2,6 +2,7 @@ using Fufucode.NativeCore.Tests;
 
 // Explicit opt-in; the normal suite never contacts a model or times a benchmark.
 if (args is ["--bench-grep"]) return await NativeTaskBench.MeasureGrepAsync();
+if (args is ["--bench-grep-tree", var benchRoot, var benchArgs]) return await NativeTaskBench.MeasureGrepTreeAsync(benchRoot, benchArgs);
 if (args is ["--live-subagent-handoff", var routerModel]) return await SubagentHandoffLiveProbe.RunAsync(routerModel);
 if (args is ["--live-task-bench", var model, var sample] && int.TryParse(sample, out var seed) && seed >= 0)
     return await NativeTaskBench.RunLiveAsync(model, seed);

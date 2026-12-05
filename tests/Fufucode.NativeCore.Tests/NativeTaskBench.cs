@@ -126,6 +126,28 @@ internal static class NativeTaskBench
         }
     }
 
+    /// <summary>对真实目录树测 grep_search 的中位耗时（只读，不写入被测目录）。</summary>
+    public static async Task<int> MeasureGrepTreeAsync(string root, string arguments)
+    {
+        var dispatcher = new ProductionToolDispatcher(root);
+        var call = new PureToolCall("bench", "grep_search", arguments);
+        var times = new List<double>();
+        string content = "";
+        for (var i = 0; i < 9; i++)
+        {
+            var start = Stopwatch.GetTimestamp();
+            var result = await dispatcher.DispatchAsync(call);
+            var ms = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+            if (!result.Success) { Console.Error.WriteLine(result.Content); return 1; }
+            content = result.Content;
+            if (i >= 2) times.Add(ms);
+        }
+        Console.WriteLine(JsonSerializer.Serialize(new { arguments, samples = times.Count,
+            medianMs = times.Order().ElementAt(times.Count / 2), chars = content.Length,
+            sha = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(content)))[..12] }));
+        return 0;
+    }
+
     public static async Task<int> MeasureGrepAsync()
     {
         var root = TestTemp.Create("grep-bench");

@@ -143,19 +143,58 @@ public sealed partial class ProductionToolDispatcher
 
     private static readonly Regex NeverMatch = new("[^\\s\\S]", RegexOptions.None, TimeSpan.FromSeconds(1));
 
-    /// <summary>预编译通配符正则；null 表示匹配任意路径，NeverMatch 表示模式非法。</summary>
+    /// <summary>
+    /// 预编译通配符正则；null 表示匹配任意路径，NeverMatch 表示模式非法。
+    /// 支持 <c>**/</c>、<c>**</c>、<c>*</c>、<c>?</c>（不跨目录）、<c>{a,b}</c>（可嵌套）、<c>[abc]</c>/<c>[!abc]</c>；
+    /// <c>\</c> 视为路径分隔符（相对路径统一用 <c>/</c>）。
+    /// </summary>
     private static Regex? BuildWildcardRegex(string pattern)
     {
         if (pattern is "*" or "**/*" or "**") return null;
-        var regexPattern = "^" + Regex.Escape(pattern)
-            .Replace(@"\*\*/", @"(?:.*/)?")
-            .Replace(@"\*\*", @".*")
-            .Replace(@"\*", @"[^/\\]*")
-            .Replace(@"\?", ".") + "$";
+        if (TranslateWildcard(pattern.Replace('\\', '/')) is not { } body) return NeverMatch;
         var options = RegexOptions.NonBacktracking;
         if (OperatingSystem.IsWindows()) options |= RegexOptions.IgnoreCase;
-        try { return new Regex(regexPattern, options, TimeSpan.FromSeconds(1)); }
+        try { return new Regex("^" + body + "$", options, TimeSpan.FromSeconds(1)); }
         catch { return NeverMatch; }
+    }
+
+    /// <summary>通配符到正则体的逐字符翻译；括号不配对返回 null。</summary>
+    private static string? TranslateWildcard(string pattern)
+    {
+        var regex = new StringBuilder(pattern.Length * 2);
+        var depth = 0;
+        for (var i = 0; i < pattern.Length; i++)
+        {
+            var c = pattern[i];
+            switch (c)
+            {
+                case '*' when i + 1 < pattern.Length && pattern[i + 1] == '*':
+                    i++;
+                    if (i + 1 < pattern.Length && pattern[i + 1] == '/') { i++; regex.Append("(?:.*/)?"); }
+                    else regex.Append(".*");
+                    break;
+                case '*': regex.Append("[^/]*"); break;
+                case '?': regex.Append("[^/]"); break;
+                case '{': depth++; regex.Append("(?:"); break;
+                case '}' when depth > 0: depth--; regex.Append(')'); break;
+                case ',' when depth > 0: regex.Append('|'); break;
+                case '[':
+                {
+                    var close = pattern.IndexOf(']', i + 2 < pattern.Length ? i + 2 : pattern.Length - 1);
+                    if (close < 0) return null;
+                    var set = pattern[(i + 1)..close];
+                    var negate = set.StartsWith('!') || set.StartsWith('^');
+                    if (negate) set = set[1..];
+                    if (set.Length == 0) return null;
+                    regex.Append('[').Append(negate ? "^/" : "")
+                        .Append(set.Replace(@"\", @"\\").Replace("[", @"\[")).Append(']');
+                    i = close;
+                    break;
+                }
+                default: regex.Append(Regex.Escape(c.ToString())); break;
+            }
+        }
+        return depth == 0 ? regex.ToString() : null;
     }
 
     private static bool WildcardMatches(Regex? regex, string input) => regex is null || regex.IsMatch(input);

@@ -109,6 +109,8 @@ internal static class Case17GrepEvidenceTests
 
             await CheckScopedTraversalAsync(checks, root, dispatcher);
             await CheckOutputModesAsync(checks, root, dispatcher);
+            await CheckParallelPrefilterAsync(checks, root, dispatcher, CollectMatchesAsync);
+            await CheckWildcardsAsync(checks, root, dispatcher);
             CheckManagedWorkspaceBoundary(checks, root);
         }
         finally { TestTemp.Delete(root); }
@@ -147,6 +149,67 @@ internal static class Case17GrepEvidenceTests
             JsonSerializer.Serialize(new { path = "modes", pattern = "MODE_HIT", output_mode = "files_with_matches" })));
         checks.Check(skipped.Success && !skipped.Content.Contains("bin.dat") && skipped.Content.Contains("二进制文件"),
             "binary files are skipped and reported instead of matching as text");
+    }
+
+    /// <summary>并行预筛：跨多批、块边界与大小写都不能丢命中，且顺序与串行遍历一致。</summary>
+    private static async Task CheckParallelPrefilterAsync(Checks checks, string root, ProductionToolDispatcher dispatcher,
+        Func<string, string, int, int, Task<string[]>> collect)
+    {
+        var dir = Directory.CreateDirectory(Path.Combine(root, "parallel")).FullName;
+        int[] hits = [3, 40, 41, 130, 299];
+        for (var i = 0; i < 300; i++)
+            await File.WriteAllTextAsync(Path.Combine(dir, $"f{i:D3}.txt"),
+                hits.Contains(i) ? $"noise\nPAR_HIT {i}\n" : "noise only\n");
+        // 字面量正好跨越 64K 字符分块边界，且大小写不同（默认不区分大小写）。
+        await File.WriteAllTextAsync(Path.Combine(dir, "z-boundary.txt"),
+            new string('a', 64 * 1024 - 3) + "par_hit boundary\n");
+
+        var expected = hits.Select(i => $"2: PAR_HIT {i}").Append("1: " + new string('a', 64 * 1024 - 3)).ToArray();
+        var paged = await collect("parallel", "PAR_HIT", 1, 0);
+        checks.Check(paged.Length == expected.Length && paged.Take(hits.Length).SequenceEqual(expected.Take(hits.Length)) &&
+                     paged[^1].Contains("par_hit boundary"),
+            "parallel prefilter keeps every hit in traversal order across batches and chunk boundaries");
+
+        var files = await dispatcher.DispatchAsync(new("parallel-files", "grep_search",
+            JsonSerializer.Serialize(new { path = "parallel", pattern = "PAR_HIT", output_mode = "files_with_matches" })));
+        checks.Check(files.Success && files.Content.Split('\n').Length == hits.Length + 1,
+            "files_with_matches over many batches lists exactly the matching files");
+
+        var regex = await dispatcher.DispatchAsync(new("parallel-regex", "grep_search",
+            JsonSerializer.Serialize(new { path = "parallel", pattern = @"PAR_HIT \d{3}", case_sensitive = true, output_mode = "count" })));
+        checks.Check(regex.Success && regex.Content.Contains("parallel/f130.txt: 1") && regex.Content.Contains("parallel/f299.txt: 1") &&
+                     !regex.Content.Contains("f040.txt") && !regex.Content.Contains("z-boundary.txt"),
+            "regex prefilter matches per line with the requested case sensitivity");
+    }
+
+    /// <summary>grep 的 glob 与 glob_files 共用通配符翻译：花括号、字符集、? 不跨目录、反斜杠分隔符。</summary>
+    private static async Task CheckWildcardsAsync(Checks checks, string root, ProductionToolDispatcher dispatcher)
+    {
+        var dir = Directory.CreateDirectory(Path.Combine(root, "wild", "sub")).FullName;
+        foreach (var name in new[] { "a.cs", "b.xaml", "c.md", "d1.txt", "dx.txt" })
+            await File.WriteAllTextAsync(Path.Combine(dir, name), "WILD_HIT\n");
+
+        async Task<string> Grep(string glob) => (await dispatcher.DispatchAsync(new("wild-grep", "grep_search",
+            JsonSerializer.Serialize(new { path = "wild", pattern = "WILD_HIT", glob, output_mode = "files_with_matches" })))).Content;
+        async Task<PureToolResult> Glob(string pattern) => await dispatcher.DispatchAsync(new("wild-glob", "glob_files",
+            JsonSerializer.Serialize(new { path = "wild", pattern })));
+
+        var braces = await Grep("*.{cs,xaml}");
+        checks.Check(braces.Contains("sub/a.cs") && braces.Contains("sub/b.xaml") && !braces.Contains("c.md"),
+            "grep glob expands {a,b} alternatives instead of matching them literally");
+        var classes = await Grep("d[0-9].txt");
+        checks.Check(classes.Contains("d1.txt") && !classes.Contains("dx.txt"), "grep glob supports character classes");
+        var negated = await Grep("d[!0-9].txt");
+        checks.Check(negated.Contains("dx.txt") && !negated.Contains("d1.txt"), "grep glob supports negated character classes");
+
+        var nested = await Glob(@"**\sub\*.{md,txt}");
+        checks.Check(nested.Success && nested.Content.Contains("sub/c.md") && nested.Content.Contains("sub/d1.txt") &&
+                     !nested.Content.Contains("a.cs"),
+            "glob_files accepts backslash separators and nested braces");
+        var question = await Glob("wild?sub/*.cs");
+        checks.Check(question.Success && !question.Content.Contains("a.cs"), "? never crosses a directory separator");
+        checks.Check(!(await Glob("*.{cs")).Success && !(await Glob("[abc")).Success,
+            "unbalanced braces and brackets are rejected instead of silently matching nothing");
     }
 
     private static string? ReadCursor(string page)

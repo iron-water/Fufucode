@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -201,6 +202,53 @@ internal sealed class GrepSearchPage
         }
         catch (IOException) { } // file removed/locked during enumeration
         catch (UnauthorizedAccessException) { }
+    }
+
+    /// <summary>
+    /// 并行预筛：线程安全、无状态地判断文件是否值得交给 <see cref="Scan"/>。
+    /// 只允许假阳性（返回 true 而逐行扫描无命中），不允许假阴性；超大、二进制与读取失败一律交回
+    /// <see cref="Scan"/>，由它按原口径计数或吞掉异常，保证预筛不改变任何输出。
+    /// </summary>
+    public bool MayMatch(string path, CancellationToken ct)
+    {
+        try
+        {
+            if (new FileInfo(path).Length > FileLimit || IsBinaryFile(path)) return true;
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 64 * 1024);
+            using var reader = new StreamReader(stream, detectEncodingFromByteOrderMarks: true);
+            if (_regex is null) return ContainsLiteral(reader, ct);
+            while (reader.ReadLine() is { } line)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (_regex.IsMatch(line)) return true;
+            }
+            return false;
+        }
+        catch (IOException) { return true; }
+        catch (UnauthorizedAccessException) { return true; }
+    }
+
+    /// <summary>分块字面检索：块间保留 pattern.Length-1 个字符的重叠，跨行命中只会是假阳性。</summary>
+    private bool ContainsLiteral(StreamReader reader, CancellationToken ct)
+    {
+        var keep = _pattern.Length - 1;
+        var buffer = ArrayPool<char>.Shared.Rent(Math.Max(64 * 1024, _pattern.Length * 2));
+        try
+        {
+            var filled = 0;
+            while (true)
+            {
+                ct.ThrowIfCancellationRequested();
+                var read = reader.Read(buffer, filled, buffer.Length - filled);
+                if (read == 0) return false;
+                filled += read;
+                if (new ReadOnlySpan<char>(buffer, 0, filled).IndexOf(_pattern, _comparison) >= 0) return true;
+                var tail = Math.Min(keep, filled);
+                Array.Copy(buffer, filled - tail, buffer, 0, tail);
+                filled = tail;
+            }
+        }
+        finally { ArrayPool<char>.Shared.Return(buffer); }
     }
 
     private Group Register(string relative)
