@@ -90,8 +90,6 @@ public static class Program
             case "backends": return await CliBackendCommands.RunAsync(options, Console.Out, cancellationToken);
             case "changes": return await CliReportCommands.ChangesAsync(options, Console.Out, cancellationToken);
             case "usage": return await CliReportCommands.UsageAsync(options, Console.Out);
-            case "control": return await AutomationCommands.RunControlAsync(options, Console.Out, cancellationToken);
-            case "host": return await AutomationCommands.RunHostAsync(options, Console.Out, cancellationToken);
             case "graph": return await CliGraphCommands.RunAsync(options, Console.Out, cancellationToken);
             case "browser-relay": return await CliBrowserRelayCommands.RunAsync(options, Console.Out, cancellationToken);
             case "ui":
@@ -745,7 +743,7 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
     private static readonly HashSet<string> KnownCommands = new(StringComparer.OrdinalIgnoreCase)
     {
         "chat", "sessions", "models", "settings", "extensions", "diag", "approve",
-        "changes", "usage", "control", "host", "ui", "open", "runtime", "plugins",
+        "changes", "usage", "ui", "open", "runtime", "plugins",
         "status", "commands", "backends", "graph", "browser-relay"
     };
 
@@ -770,11 +768,8 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
           fufucode changes list [--scope workspace|session] [options]
           fufucode changes diff <path> [--context N] [options]
           fufucode usage show [options]
-          fufucode control init|snapshot|state|groups|inbox|export <absolute.db>
-          fufucode host serve|status|stop <absolute-host-options.json>
           fufucode graph help
           fufucode browser-relay install|sync|status|pair|devices|serve|native-host
-          fufucode control apply|relation|knowledge|restructure|integration|review|reconsider|repair|consume-repair|archive <absolute.db> <command.json>
           fufucode ui snapshot | screenshot <new.png> | invoke <action> [--allow-action]
           fufucode ui click|focus|toggle <automation-id> | set <automation-id> <value> --allow-action
                      [--page chat|extensions|settings] [--skin NAME] [--theme NAME]

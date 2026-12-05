@@ -38,7 +38,6 @@ performance.monitor	src/Fufucode.App/Features/Performance/PerfHostBridge.cs	1
 performance.monitor	src/Fufucode.App/Features/Plugins/PluginWorkspacePageHost.cs	1
 performance.monitor	src/Fufucode.App/Integration/PluginBootstrapper.cs	3
 performance.monitor	src/Fufucode.Core/Plugins/PluginMarketplace.cs	1
-preview.enhanced	src/Fufucode.Core/Plugins/PluginMarketplace.cs	1
 sandbox.nvx	src/Fufucode.Core/Plugins/PluginCapability.cs	1
 sandbox.nvx	src/Fufucode.Core/Plugins/PluginMarketplace.cs	1
 service.speech-synthesis	src/Fufucode.App/Features/Plugins/PluginAccess.cs	1

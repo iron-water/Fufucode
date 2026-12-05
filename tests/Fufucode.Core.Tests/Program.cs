@@ -20,7 +20,6 @@ if (args.Contains("--d1-regression-only")) { await PersistentTests.RunAsync(root
 if (args.Contains("--bridge-only")) { await BridgeIntegrationTests.RunAsync(root, node, cli); return; }
 if (args.Contains("--cli-ui-only")) { await CliTests.RunUiAsync(root); return; }
 if (args.Contains("--cli-contract-only")) { await CliTests.RunContractsAsync(root); return; }
-if (args.Contains("--cli-host-only")) { await CliHostTests.RunAsync(); return; }
 if (args.Contains("--cli-only")) { await CliTests.RunAsync(root, fake, dotnet); return; }
 if (args.Contains("--idle-maintenance-only")) { await IdleMaintenanceTests.RunAsync(root, fake, dotnet); return; }
 if (args.Contains("--process-exit-only")) { await ProcessExitTests.RunAsync(root, fake, dotnet); return; }
