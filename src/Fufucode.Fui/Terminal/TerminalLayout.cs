@@ -195,7 +195,7 @@ internal sealed class TerminalLayout
             ? Math.Min(Math.Max(6, (height * 3) / 4), panelRoom)
             : overlay is { Kind: FuiOverlayKind.Outline or FuiOverlayKind.Transcript or FuiOverlayKind.Copy
             or FuiOverlayKind.Context or FuiOverlayKind.Capabilities or FuiOverlayKind.Extensions
-            or FuiOverlayKind.Mcp or FuiOverlayKind.Jobs or FuiOverlayKind.Help or FuiOverlayKind.Plugins }
+            or FuiOverlayKind.Mcp or FuiOverlayKind.Jobs or FuiOverlayKind.Help }
             ? panelRoom
             : Math.Min(Math.Max(1, height / 2), panelRoom);
         var panelRows = dialog is not null

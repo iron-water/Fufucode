@@ -18,7 +18,7 @@ internal static class FuiCommands
         new("settings", "设置与配置", "系统与设置", Argument: "[关键词|show|path|set <键> <值>|reload|export|reset [confirm]|theme [值]|border-color [值]|keys|title-model [值]|vim|thoughts|math-syntax [值]|math-size [值]]"),
         new("math-syntax", "切换公式语法 (LaTeX / Typst)", "系统与设置", Argument: "[latex|typst]", Picker: true),
         new("math-size", "调节公式渲染大小", "系统与设置", Argument: "[0.4..2.5|40%..250%|xs|sm|md|lg|xl|+|-|reset]", Picker: true),
-        new("plugins", "插件管理", "系统与设置", Argument: "[关键词|install|enable|disable|uninstall|update|info] [id]", Picker: true),
+        new("extensions", "扩展管理", "系统与设置", Argument: "[关键词|enable|disable|reset|retry|rescan|info] [id]", Picker: true),
         new("doctor", "终端与系统诊断", "系统与设置", Argument: "[terminal]"),
         // 会话与内核（7）
         new("new", "新建会话", "会话与内核", CommandKind.Session),
@@ -57,8 +57,7 @@ internal static class FuiCommands
         ["clear"] = "new",
         ["mv"] = "move",
         ["effort"] = "thinking",
-        ["ext"] = "plugins",
-        ["plugin"] = "plugins",
+        ["ext"] = "extensions",
         ["config"] = "settings",
         ["math"] = "math-syntax",
         ["math-scale"] = "math-size",

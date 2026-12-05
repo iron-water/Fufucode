@@ -221,27 +221,19 @@ foreach ($name in $forbidden) {
 # performance.monitor 与 chat.interactive-ui 是唯一两个默认随包插件，不在此列：
 # 它们在顶层 ext 下作为独立载荷存在，不是 App 的静态依赖。
 $forbiddenPluginDlls = @(
-    # 后端插件：宿主不再静态依赖，插件载荷由 ext 下发。
+    # 后端扩展：宿主不再静态依赖，扩展载荷由 ext 下发。
     'Fufucode.Extensions.Pi.dll',
-    # 可选功能插件。
+    # 可选功能扩展。
     'Fufucode.Extensions.BrowserUse.dll',
     'Fufucode.Extensions.Subagents.dll',
     'Fufucode.Extensions.ComputerUse.dll',
     'Fufucode.Extensions.Speech.dll',
     'Fufucode.Extensions.CronSchedules.dll',
-    'Fufucode.Extensions.AeroSkin.dll',
-    'Fufucode.Extensions.SkinMetro.dll',
-    'Fufucode.Extensions.SkinMaterial3.dll',
-    'Fufucode.Extensions.SkinLuna.dll',
-    'Fufucode.Extensions.SkinLiquidGlass.dll',
-    'Fufucode.AutoDev.dll',
     'Fufucode.Extensions.Terminal.dll',
     'Fufucode.Extensions.LayerFs.dll',
     'Fufucode.Extensions.LayerFs.Avalonia.dll',
     'Fufucode.Extensions.Nvx.dll',
-    'Fufucode.Extensions.Browser.dll',
-    'Fufucode.Extensions.Library.dll',
-    'Fufucode.Extensions.LocalReview.dll'
+    'Fufucode.Extensions.ReverseLab.dll'
 )
 foreach ($dll in $forbiddenPluginDlls) {
     if (Test-Path -LiteralPath (Join-Path $packageRoot "app/$dll")) {

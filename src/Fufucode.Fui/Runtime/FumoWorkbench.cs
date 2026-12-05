@@ -98,7 +98,7 @@ internal sealed partial class FumoTuiSession
                     if (trust.RequiresDecision)
                         throw new InvalidOperationException($"目标项目尚未确认信任，请先以该项目启动或信任：{targetProject}");
                     if (!string.Equals(targetProject, Project, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
-                        _project.Plugins.InitializeInstalledPlugins(targetProject, seedDefaults: false);
+                        await _project.Extensions.SetProjectAsync(targetProject);
                     return new(Replacement: await OpenSelectedAsync(_project, targetProject, target, ct));
                 }
                 case "tree":
@@ -411,7 +411,7 @@ internal sealed partial class FumoTuiSession
             throw new InvalidOperationException($"目标项目尚未确认信任，请先以该项目启动或信任：{trustError.Status.ProjectPath}", trustError);
         }
 
-        _project.Plugins.InitializeInstalledPlugins(moved.TargetProject.Path, seedDefaults: false);
+        await _project.Extensions.SetProjectAsync(moved.TargetProject.Path);
         var hadMessages = CheckPersistedHistory(_project.Manager.Layout, moved.Session.Session);
         var replacement = await AttachAsync(_project, moved.Session, isNew: false, hadMessages, ct);
 

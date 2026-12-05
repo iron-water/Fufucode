@@ -3,70 +3,55 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using Avalonia.Threading;
+using Fufucode.App.Features.Extensions;
 using Fufucode.App.Features.Plugins;
 using Fufucode.App.Infrastructure;
 using Fufucode.App.Integration;
 using Fufucode.App.ViewModels;
 using Fufucode.Core;
-using Fufucode.Core.Plugins;
+using Fufucode.Core.Extensions;
 using Fufucode.App.Views;
 
 namespace Fufucode.App;
 
 public partial class MainWindow
 {
-    /// <summary>由插件页自动注册的动作：pageId → actionId。纯代码贡献的页面也能进入统一动作面。</summary>
+    /// <summary>由扩展页自动注册的动作：pageId → actionId。纯代码贡献的页面也能进入统一动作面。</summary>
     private readonly Dictionary<string, string> _pluginPageActions = new(StringComparer.Ordinal);
+    private AppExtensionHost? _extensionHost;
 
-    internal PluginPackageManager? PluginManager => _pluginPageHost?.Manager;
+    internal AppExtensionHost? ExtensionHost => _extensionHost;
+    internal ExtensionRuntime? ExtensionRuntime => _extensionHost?.Runtime;
     internal ChatPage ChatPageForPlugins => _chatPage;
+
     /// <summary>
-    /// 在共享外壳就绪后挂接可选插件页面。终端等页面不再由 App 静态创建：
-    /// 插件未安装/未启用时页面不存在，动作会给出真实原因。
+    /// 在共享外壳就绪后挂接进程级扩展运行时与当前窗口的扩展页面宿主。
+    /// 终端、性能监控等页面由已启用扩展贡献；浏览器、资料库、本地审查已归 App 内建。
     /// </summary>
     private void InitializePluginPages()
     {
-        var root = Program.SelfTestMode
-            ? Program.SelfTestDataRoot ?? System.IO.Path.Combine(System.IO.Path.GetTempPath(), "fufucode-selftest-appdata")
-            : _options.CreateAppDataLayout().Root;
+        var root = _browserSettingsRoot();
         if (Program.SelfTestMode)
         {
             SelfTest.SelfTestTerminalPlugin.EnsureInstalled(root);
-            SelfTest.SelfTestOptionalPlugins.EnsureInstalled(root);
         }
 
+        _extensionHost ??= AppExtensionHost.Acquire(root);
         _pluginPageHost = new PluginWorkspacePageHost(_workbenchPages,
-            () => _options.Mode == AppSessionMode.Mock, _pluginPackageManager!);
+            () => _options.Mode == AppSessionMode.Mock, _extensionHost);
         _chatPage.ComposerPluginHost = new Features.Plugins.PluginComposerHost(this);
         _pluginPageHost.ComposerContributionsChanged += _chatPage.RefreshComposerPluginMenu;
-        // 浏览器页面由 workspace.browser 插件贡献；宿主只向插件暴露受控的页面工厂。
-        var services = _pluginPageHost.Manager.Services;
-        Fufucode.App.Integration.NativeBackendWiring.ApplicationServices = services;
-        services.Provide<IBrowserPageFactory>(this);
-        services.Provide<ILibraryPageFactory>(this);
-        services.Provide<ILocalReviewPageFactory>(this);
-        services.Provide<Fufucode.Core.Plugins.IComputerUseCursorRegistry>(_computerCursors);
-        services.Provide(HostUiExtensions.Registry);
-        // 插件登记或撤回导出格式后，菜单与命令面板按当前登记重建（例如“导出为 Word”出现或消失）。
-        HostUiExtensions.Registry.Changed += OnUiExtensionsChanged;
+        _extensionHost.Ui.Changed += OnUiExtensionsChanged;
+        _extensionHost.Runtime.Changed += OnExtensionRuntimeChanged;
         _pluginPageHost.PagesChanged += OnPluginPagesChanged;
-        // 性能监控插件页需要宿主服务（页面工厂、设置注册），必须在 InitializeInstalledPlugins 之前接好。
+
         InitializePerformance(root);
-        if (_perfWiring is { } wiring)
-        {
-            wiring.Attach(_pluginPageHost.Manager);
-            // 插件可能在服务就位前已激活（没有页面贡献）：让管理器重新构造贡献后再由 Start 统一同步。
-            wiring.PrepareForResync();
-            _pluginPageHost.Manager.RequestPageResync();
-        }
-        // AutoDev is now built in. Its retired package is absent from the activation catalog;
-        // legacy payload and state remain on disk for history without starting a second owner.
+        _perfWiring?.Attach(_extensionHost);
+        AttachBrowserBridgeToExtensionHost();
+        AttachComputerCursorOverlay();
+
         _pluginPageHost.Start(_host?.ProjectPath ?? _options.ProjectPath ?? Environment.CurrentDirectory);
-        // 浏览器桥按插件激活状态决定是否监听；激活在 Start 才发生，这里补一次同步。
         OnBrowserPluginStateChanged();
-        // 语音服务没有页面贡献，页面事件不会通知宿主；改用全局插件状态广播，
-        // 安装/启用/停用/卸载后立即刷新朗读按钮、菜单与设置面板。
-        PluginStateNotifier.Changed += OnPluginStateChanged;
         SyncSpeechService();
         SyncTerminalPageReference();
         SyncPerformanceSettings();
@@ -75,11 +60,11 @@ public partial class MainWindow
         SyncPluginPageActions();
         _customization.SetActions(_actions.Actions);
         _customization.NotifyPagesChanged();
-        _perfWiring?.OnPluginsSynced();
+        _perfWiring?.OnExtensionsSynced();
     }
 
     /// <summary>
-    /// 为没有专用动作的插件页自动生成“打开 X”动作，并移除已消失插件的动作。
+    /// 为没有专用动作的扩展页自动生成“打开 X”动作，并移除已消失扩展的动作。
     /// 已有专用动作（terminal/perf 等）不被覆盖，保证动作语义仍由公共目录定义。
     /// </summary>
     private void SyncPluginPageActions()
@@ -103,27 +88,32 @@ public partial class MainWindow
             if (_pluginPageActions.Values.Contains(actionId, StringComparer.Ordinal)) continue;
             var title = _workbenchPages.ContainsKey(page.PageId) ? _workbenchPages[page.PageId].Title : page.PageId;
             _actions.Register(new AppActionDefinition(actionId, "打开" + title, "工作台", "",
-                "打开插件贡献的工作区页面",
+                "打开扩展贡献的工作区页面",
                 () => { OpenDockPage(page.PageId, DockZone.Right); return Task.CompletedTask; },
-                () => _workbenchPages.ContainsKey(page.PageId) ? null : "插件页面当前不可用。",
+                () => _workbenchPages.ContainsKey(page.PageId) ? null : "扩展页面当前不可用。",
                 HideWhenUnavailable: true));
             _pluginPageActions[page.PageId] = actionId;
         }
     }
 
-    /// <summary>插件状态广播可能来自非 UI 线程（设置页安装、命令行部署），投影前统一切回 UI 线程。</summary>
+    /// <summary>扩展登记变更可能来自非 UI 线程，投影前统一切回 UI 线程。</summary>
     private void OnUiExtensionsChanged(object? sender, EventArgs e)
     {
         if (!Dispatcher.UIThread.CheckAccess()) { Dispatcher.UIThread.Post(() => OnUiExtensionsChanged(sender, e)); return; }
         if (!_closed && _customization is not null) BuildActionSurfaces(_customization.Current);
     }
 
-    private void OnPluginStateChanged()
+    private void OnExtensionRuntimeChanged()
     {
         if (_closed) return;
-        // 插件的激活/停用由管理器在同一广播里同步执行；排队到下一拍再投影，
-        // 保证读到的是本次变更后的真实服务，而不是变更前的快照。
-        Dispatcher.UIThread.Post(() => { if (!_closed) SyncSpeechService(); });
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (_closed) return;
+            OnBrowserPluginStateChanged();
+            SyncSpeechService();
+            SyncPerformanceSettings();
+            _perfWiring?.OnExtensionsSynced();
+        });
     }
 
     private void OnPluginPagesChanged()
@@ -138,10 +128,10 @@ public partial class MainWindow
         _chatPage.RefreshComposerPluginMenu();
         _customization.SetActions(_actions.Actions);
         _customization.NotifyPagesChanged();
-        _perfWiring?.OnPluginsSynced();
+        _perfWiring?.OnExtensionsSynced();
     }
 
-    /// <summary>解析当前终端页面并接线快捷键匹配；插件启停时由页面变化事件重新调用。</summary>
+    /// <summary>解析当前终端页面并接线快捷键匹配；扩展启停时由页面变化事件重新调用。</summary>
     private void SyncTerminalPageReference()
     {
         var next = _pluginPageHost?.TryGet("terminal", out var page) == true ? page : null;
@@ -158,14 +148,13 @@ public partial class MainWindow
                     _shortcuts.EffectiveGestures(action).Any(gesture => gesture.Key == e.Key && gesture.Modifiers == e.KeyModifiers);
             }
         }
-        // 默认不预置终端页签；插件安装/启用后才把它放进底部停靠区。
-        // 只在“从无到有”时打开一次，用户之后手动关闭不再强行弹回。
+        // 默认不预置终端页签；扩展启用后才把它放进底部停靠区。
         if (gained && _dockLayout.Find("terminal") is null && _dockLayout.FindFloating("terminal") is null) OpenDockPage("terminal", DockZone.Bottom);
         if (_shortcuts is not null) UpdateShortcutLabels();
         _actions.RefreshCapabilities();
     }
 
-    /// <summary>移除布局里已不存在的页面（插件未安装/被停用），避免留下死页签或空停靠区。</summary>
+    /// <summary>移除布局里已不存在的页面（扩展被停用），避免留下死页签或空停靠区。</summary>
     private void PruneDockLayout()
     {
         foreach (var zone in new[] { DockZone.Left, DockZone.Right, DockZone.Bottom })

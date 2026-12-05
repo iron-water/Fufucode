@@ -360,10 +360,10 @@ internal sealed partial class TuiController
         if (_composer.Text.Length != 0 || _attachments.Count != 0)
             _drafts[prior.Id] = (_composer.ExportDraft(), [.. _attachments]);
         (prior as IFuiSessionSyncSession)?.SavePersistedDraft(_composer.Text);
-        FailClosedPendingPluginDialogs();
-        DetachPluginInteraction(prior);
+        FailClosedPendingInteractionDialogs();
+        DetachExtensionInteraction(prior);
         _active = next;
-        AttachPluginInteraction(next);
+        AttachExtensionInteraction(next);
         ClosePicker(); CloseDialog(); _pendingExtensionDialogs.Clear(); _composer.Clear(); _attachments.Clear(); _detachedAtomFiles.Clear(); _lines.Clear(); _indices.Clear(); _deltas.Clear();
         _lineSources.Clear(); _toolOverrides.Clear();
         ResetAgentActivity();
@@ -608,7 +608,7 @@ internal sealed partial class TuiController
             case "settings": RunSettingsCommand(argument); break;
             case "math-syntax": RunMathSyntaxCommand(argument); break;
             case "math-size": RunMathSizeCommand(argument); break;
-            case "plugins": Plugins(argument); break;
+            case "extensions": Extensions(argument); break;
             case "doctor": RunDoctorCommand(argument); break;
             case "connect": Connect(argument); break;
             case "capabilities": Capabilities(argument); break;

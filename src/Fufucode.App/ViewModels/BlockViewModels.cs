@@ -66,8 +66,9 @@ public sealed class TextBlockViewModel : BlockViewModel
         {
             if (segment.IsCode)
             {
-                // 插件声明过的围栏语言交给插件渲染；未安装插件时退回代码块，内容不丢。
-                next.Add(Fufucode.Core.Plugins.PluginContentRegistry.IsContentLanguage(segment.Language)
+                // 扩展声明过的围栏语言交给扩展渲染；未启用扩展时退回代码块，内容不丢。
+                next.Add(Integration.AppExtensionHost.CurrentContents.Items.Any(c =>
+                        string.Equals(c.FenceLanguage, segment.Language, StringComparison.OrdinalIgnoreCase))
                     ? new PluginContentSegmentViewModel(segment.Language, segment.Text)
                     : new CodeSegmentViewModel(_clipboard, segment.Text, segment.Language));
                 continue;

@@ -13,7 +13,7 @@ using Fufucode.App.ViewModels;
 using Fufucode.App.Views;
 using Fufucode.Core.Backend;
 using Fufucode.Core.BrowserRelay;
-using Fufucode.Core.Plugins;
+using Fufucode.Core.Extensions;
 using Fufucode.Core;
 
 namespace Fufucode.App;
@@ -24,10 +24,9 @@ public partial class MainWindow
     private BrowserBookmarkStore? _browserBookmarks;
     private BrowserHistoryStore? _browserHistory;
     private BrowserDownloadHistory? _browserDownloads;
-    private PluginToolRegistry? _browserToolRegistry;
-    private PluginPackageManager? _pluginPackageManager;
-    private PluginStateStore? _browserPluginState;
     private WebView2BrowserUseBridge? _wiredBridge;
+    private IDisposable? _browserBridgeAttachment;
+    private IDisposable? _externalBrowserBridgeAttachment;
     private ExternalBrowserBridgeServer? _externalBrowserBridge;
     private BrowserRelaySessionService? _browserRelaySessions;
     private string? _externalBrowserEndpointPath;
@@ -38,11 +37,9 @@ public partial class MainWindow
     private BrowserSettings _lastBrowserSettings = BrowserSettings.Default;
     internal ExternalBrowserBridgeServer? ExternalBrowserBridgeForTesting => _externalBrowserBridge;
     internal BrowserSettingsViewModel BrowserSettingsForTesting => _browserSettings.ViewModel;
-    internal PluginToolRegistry? BrowserToolRegistryForTesting => _browserToolRegistry;
 
     private bool IsBrowserUsePluginEnabled => !_browserControlDisposed &&
-        _browserPluginState?.GetState("agent.browser-use") is { IsInstalled: true, IsEnabled: true } &&
-        _pluginPackageManager?.GetActivePluginIds().Contains("agent.browser-use") == true;
+        _extensionHost?.Runtime.IsActive("agent.browser-use") == true;
 
     private void InitializeBrowserSettings()
     {
@@ -52,28 +49,25 @@ public partial class MainWindow
         MigrateLegacyBrowserSettings();
         _browserSettings.ViewModel.Changed += ApplyBrowserSettings;
         _settingsPage.AttachBrowserSettings(_browserSettings.ViewModel);
-        WireBrowserUseRegistry(_browserSettings);
-        PluginStateNotifier.Changed += OnBrowserPluginStateChanged;
+        WireBrowserUseBridge();
         ApplyBrowserSettings(_browserSettings.ViewModel.CurrentSettings);
     }
 
-    /// <summary>
-    /// 建立本窗口唯一的插件管理器：会话工具、页面、设置与浏览器桥共用它；激活由页面宿主 Start 统一触发。
-    /// </summary>
-    private void WireBrowserUseRegistry(BrowserSettingsHost host)
+    private void WireBrowserUseBridge()
     {
-        var layout = new AppDataLayout(_browserSettingsRoot());
-        _browserPluginState = new PluginStateStore(layout);
-        _browserToolRegistry = new PluginToolRegistry(new PluginCapabilityGateway(_browserPluginState),
-            new ProductionToolDispatcher(_host?.ProjectPath));
         // 桥本身不保留 BrowserView；每次工具调用重新寻找仍挂载的可见页面。
         _wiredBridge = new WebView2BrowserUseBridge(ResolveBrowserControlView, () =>
         {
             var settings = _browserSettings.Store?.Current ?? BrowserSettings.Default;
             return new BrowserSettingsGate(IsBrowserUsePluginEnabled && settings.BrowserUseEnabled, settings.EnableFullCdpAccess);
         }) { ApprovalHandler = ApproveBrowserAgentActionAsync };
-        _pluginPackageManager = new PluginPackageManager(layout, _browserToolRegistry, _browserPluginState);
-        _pluginPackageManager.Services.Provide<BrowserUseBridge>(_wiredBridge);
+    }
+
+    private void AttachBrowserBridgeToExtensionHost()
+    {
+        if (_extensionHost is null || _wiredBridge is null) return;
+        _browserBridgeAttachment?.Dispose();
+        _browserBridgeAttachment = _extensionHost.AttachBrowserBridge(_wiredBridge);
     }
 
     private BrowserView? ResolveBrowserControlView()
@@ -86,8 +80,6 @@ public partial class MainWindow
     private void OnBrowserPluginStateChanged()
     {
         if (_browserControlDisposed) return;
-        // PackageManager 也会刷新同一 state store；这里主动读取确保订阅顺序不影响门禁。
-        _browserPluginState?.Reload();
         void Apply() { if (!_browserControlDisposed) ApplyBrowserSettings(_browserSettings.ViewModel.CurrentSettings); }
         if (Avalonia.Threading.Dispatcher.UIThread.CheckAccess()) Apply();
         else Avalonia.Threading.Dispatcher.UIThread.Post(Apply);
@@ -171,7 +163,8 @@ public partial class MainWindow
                     CollectHandler = AcceptExternalBrowserCollectAsync,
                     ApprovalHandler = ApproveBrowserAgentActionAsync,
                 };
-                _pluginPackageManager?.Services.Provide<ExternalBrowserBridge>(_externalBrowserBridge);
+                _externalBrowserBridgeAttachment?.Dispose();
+                _externalBrowserBridgeAttachment = _extensionHost?.AttachExternalBrowserBridge(_externalBrowserBridge);
                 _externalBrowserBridge.StatusChanged += UpdateExternalBrowserStatus;
             }
             var bridge = _externalBrowserBridge;
@@ -243,7 +236,10 @@ public partial class MainWindow
         if (_browserControlDisposed) return;
         _browserControlDisposed = true;
         _browserControlLifetime.Cancel();
-        PluginStateNotifier.Changed -= OnBrowserPluginStateChanged;
+        _browserBridgeAttachment?.Dispose();
+        _browserBridgeAttachment = null;
+        _externalBrowserBridgeAttachment?.Dispose();
+        _externalBrowserBridgeAttachment = null;
         if (_browserSettings is not null) _browserSettings.ViewModel.Changed -= ApplyBrowserSettings;
         _wiredBridge = null;
         await _externalBrowserLifecycle.WaitAsync();

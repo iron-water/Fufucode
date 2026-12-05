@@ -43,15 +43,6 @@
             )
         }
         @{
-            Id = 'workspace.browser'
-            Project = 'ext/browser/Fufucode.Extensions.Browser.csproj'
-            Dll = 'Fufucode.Extensions.Browser.dll'
-            StageSubdir = 'ext/workspace.browser'
-            BundledInNativeSetup = $false
-            AlsoDistZip = $true
-            Keep = @()
-        }
-        @{
             Id = 'agent.browser-use'
             Project = 'ext/browser-use/Fufucode.Extensions.BrowserUse.csproj'
             Dll = 'Fufucode.Extensions.BrowserUse.dll'
@@ -92,69 +83,6 @@
             Project = 'ext/cron/Fufucode.Extensions.CronSchedules.csproj'
             Dll = 'Fufucode.Extensions.CronSchedules.dll'
             StageSubdir = 'ext/automation.cron'
-            BundledInNativeSetup = $false
-            AlsoDistZip = $true
-            Keep = @()
-        }
-        @{
-            Id = 'skin.aero'
-            Project = 'ext/skin-aero/Fufucode.Extensions.AeroSkin.csproj'
-            Dll = 'Fufucode.Extensions.AeroSkin.dll'
-            StageSubdir = 'ext/skin.aero'
-            BundledInNativeSetup = $false
-            AlsoDistZip = $true
-            Keep = @()
-        }
-        @{
-            Id = 'skin.metro'
-            Project = 'ext/skin-metro/Fufucode.Extensions.SkinMetro.csproj'
-            Dll = 'Fufucode.Extensions.SkinMetro.dll'
-            StageSubdir = 'ext/skin.metro'
-            BundledInNativeSetup = $false
-            AlsoDistZip = $true
-            Keep = @()
-        }
-        @{
-            Id = 'skin.material3'
-            Project = 'ext/skin-material3/Fufucode.Extensions.SkinMaterial3.csproj'
-            Dll = 'Fufucode.Extensions.SkinMaterial3.dll'
-            StageSubdir = 'ext/skin.material3'
-            BundledInNativeSetup = $false
-            AlsoDistZip = $true
-            Keep = @()
-        }
-        @{
-            Id = 'skin.luna'
-            Project = 'ext/skin-luna/Fufucode.Extensions.SkinLuna.csproj'
-            Dll = 'Fufucode.Extensions.SkinLuna.dll'
-            StageSubdir = 'ext/skin.luna'
-            BundledInNativeSetup = $false
-            AlsoDistZip = $true
-            Keep = @()
-        }
-        @{
-            Id = 'skin.liquidglass'
-            Project = 'ext/skin-liquid-glass/Fufucode.Extensions.SkinLiquidGlass.csproj'
-            Dll = 'Fufucode.Extensions.SkinLiquidGlass.dll'
-            StageSubdir = 'ext/skin.liquidglass'
-            BundledInNativeSetup = $false
-            AlsoDistZip = $true
-            Keep = @()
-        }
-        @{
-            Id = 'workspace.library'
-            Project = 'ext/library/Fufucode.Extensions.Library.csproj'
-            Dll = 'Fufucode.Extensions.Library.dll'
-            StageSubdir = 'ext/workspace.library'
-            BundledInNativeSetup = $false
-            AlsoDistZip = $true
-            Keep = @()
-        }
-        @{
-            Id = 'workspace.local-review'
-            Project = 'ext/local-review/Fufucode.Extensions.LocalReview.csproj'
-            Dll = 'Fufucode.Extensions.LocalReview.dll'
-            StageSubdir = 'ext/workspace.local-review'
             BundledInNativeSetup = $false
             AlsoDistZip = $true
             Keep = @()
@@ -271,6 +199,15 @@
             Project = 'ext/diagram-drawio/Fufucode.Extensions.DiagramDrawio.csproj'
             Dll = 'Fufucode.Extensions.DiagramDrawio.dll'
             StageSubdir = 'ext/diagram.drawio'
+            BundledInNativeSetup = $false
+            AlsoDistZip = $true
+            Keep = @()
+        }
+        @{
+            Id = 'tool.seep-reverse-lab'
+            Project = 'ext/reverse-lab/Fufucode.Extensions.ReverseLab.csproj'
+            Dll = 'Fufucode.Extensions.ReverseLab.dll'
+            StageSubdir = 'ext/tool.seep-reverse-lab'
             BundledInNativeSetup = $false
             AlsoDistZip = $true
             Keep = @()

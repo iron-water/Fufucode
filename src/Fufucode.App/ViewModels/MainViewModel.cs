@@ -9,7 +9,7 @@ using Fufucode.App.Mock;
 using Fufucode.App.Features.Backend;
 using Fufucode.Core;
 using Fufucode.Core.Backend;
-using Fufucode.Core.Plugins;
+using Fufucode.Core.Extensions;
 
 namespace Fufucode.App.ViewModels;
 

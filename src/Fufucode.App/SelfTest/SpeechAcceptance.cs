@@ -2,30 +2,37 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
-using Fufucode.Core;
-using Fufucode.Core.Plugins;
+using Fufucode.App.Features.Plugins;
+using Fufucode.Core.Extensions;
 
 namespace Fufucode.App.SelfTest;
 
 /// <summary>
-/// 语音朗读验收探针（--speech-probe）：走插件真实载荷，而不是宿主内的替身。
-/// 插件未部署时必须明确报告“未找到载荷”，不能用替身的空返回值伪造通过。
+/// 语音朗读验收探针（--speech-probe）：经 <see cref="ExtensionRuntime"/> 加载真实语音扩展，而不是宿主内的替身。
+/// 扩展载荷缺失时明确报告错误，不能用替身的空返回值伪造通过。
 /// </summary>
 internal static class SpeechAcceptance
 {
     internal static async Task<int> RunAsync()
     {
-        IPluginPackage? package = null;
-        PluginScope? scope = null;
+        var tempRoot = Path.Combine(Path.GetTempPath(), "fufucode-speech-probe-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempRoot);
+        await using var runtime = new ExtensionRuntime(new()
+        {
+            DataRoot = tempRoot,
+            Face = ExtensionFaces.App,
+            WatchState = false,
+        });
         try
         {
-            package = LoadPackage();
-            if (package is null) throw new FileNotFoundException(
-                "未找到 service.speech-synthesis 插件载荷；先执行 fucode/publish-local.ps1 或安装插件。");
-            scope = PluginScope.CreateStandalone(new PluginPackageContext("service.speech-synthesis", PayloadDirectory!, null));
-            await package.ActivateAsync(scope);
-            var service = PluginPackageManager.ActiveSpeechService
-                ?? throw new InvalidOperationException("插件已初始化但没有登记朗读服务。");
+            var id = PluginAccess.SpeechPluginId;
+            if (runtime.Catalog.Find(id) is null)
+                throw new FileNotFoundException($"未找到 {id} 扩展载荷；先构建 ext/speech 或安装扩展。");
+
+            await runtime.StartAsync(Environment.CurrentDirectory);
+            await runtime.SetEnabledAsync(id, true);
+            var service = runtime.Services.Get<ISpeechService>()
+                ?? throw new InvalidOperationException("扩展已激活但没有登记朗读服务。");
 
             async Task Wait(string status)
             {
@@ -54,53 +61,7 @@ internal static class SpeechAcceptance
         catch (Exception error) { Console.WriteLine("FAIL SAPI " + error.GetBaseException().Message); return 1; }
         finally
         {
-            if (scope is not null) { try { await scope.DisposeAsync(); } catch { } }
+            try { Directory.Delete(tempRoot, recursive: true); } catch { }
         }
-    }
-
-    private static string? PayloadDirectory;
-
-    /// <summary>按 manifest 的 packageType 从真实载荷目录创建插件包；目录缺失返回 null。</summary>
-    private static IPluginPackage? LoadPackage()
-    {
-        foreach (var directory in CandidateDirectories())
-        {
-            var manifestPath = Path.Combine(directory, "manifest.json");
-            if (!File.Exists(manifestPath)) continue;
-            try
-            {
-                using var manifest = System.Text.Json.JsonDocument.Parse(File.ReadAllText(manifestPath));
-                var root = manifest.RootElement;
-                if (!root.TryGetProperty("id", out var id) || id.GetString() != "service.speech-synthesis") continue;
-                var assemblyPath = Path.Combine(directory, root.GetProperty("entryAssembly").GetString()!);
-                if (!File.Exists(assemblyPath)) continue;
-                var assembly = System.Runtime.Loader.AssemblyLoadContext.Default.LoadFromAssemblyPath(assemblyPath);
-                var type = root.TryGetProperty("packageType", out var typeName)
-                    ? assembly.GetType(typeName.GetString()!, throwOnError: false)
-                    : null;
-                if (type is null || Activator.CreateInstance(type) is not IPluginPackage package) continue;
-                PayloadDirectory = directory;
-                return package;
-            }
-            catch { }
-        }
-        return null;
-    }
-
-    private static string[] CandidateDirectories()
-    {
-        var layout = new AppDataLayout();
-        var candidates = new System.Collections.Generic.List<string>
-        {
-            layout.PluginDirectory("service.speech-synthesis"),
-        };
-        var located = PluginPayloadLocator.FindPayload("service.speech-synthesis", layout.Root);
-        if (located is not null) candidates.Add(located);
-        candidates.Add(Path.Combine(AppContext.BaseDirectory, "ext", "service.speech-synthesis"));
-        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
-        {
-            candidates.Add(Path.Combine(dir.FullName, "ext", "speech", "bin", "Debug", "net11.0"));
-        }
-        return [.. candidates];
     }
 }

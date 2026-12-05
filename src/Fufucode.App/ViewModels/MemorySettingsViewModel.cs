@@ -7,14 +7,13 @@ using Fufucode.Core.Memory;
 namespace Fufucode.App.ViewModels;
 
 /// <summary>
-/// 设置 → 其他 → 记忆：记忆插件的安装/启用，以及 MEMORY.md 条目的查看、添加与删除。
-/// 文件是唯一真源，每次显示都重新读取（Agent 可能刚写入）。插件未启用时条目仍可编辑，只是不注入会话。
+/// 设置 → 其他 → 记忆：记忆扩展的启停，以及 MEMORY.md 条目的查看、添加与删除。
+/// 文件是唯一真源，每次显示都重新读取（Agent 可能刚写入）。扩展未启用时条目仍可编辑，只是不注入会话。
 /// </summary>
 public sealed partial class MemorySettingsViewModel : ObservableObject
 {
     private MemoryNotebook? _notebook;
     private Func<PluginItemViewModel?> _plugin = () => null;
-    private Action<PluginItemViewModel> _install = _ => { };
     private Action<PluginItemViewModel> _toggle = _ => { };
     private Action<string> _openFolder = _ => { };
 
@@ -26,10 +25,10 @@ public sealed partial class MemorySettingsViewModel : ObservableObject
     public string? FilePath => _notebook?.FilePath;
 
     public void Attach(string? dataRoot, Func<PluginItemViewModel?> plugin,
-        Action<PluginItemViewModel> install, Action<PluginItemViewModel> toggle, Action<string> openFolder)
+        Action<PluginItemViewModel> toggle, Action<string> openFolder)
     {
         _notebook = string.IsNullOrWhiteSpace(dataRoot) ? null : new MemoryNotebook(dataRoot);
-        (_plugin, _install, _toggle, _openFolder) = (plugin, install, toggle, openFolder);
+        (_plugin, _toggle, _openFolder) = (plugin, toggle, openFolder);
         IsAvailable = _notebook is not null;
         Refresh();
     }
@@ -42,15 +41,9 @@ public sealed partial class MemorySettingsViewModel : ObservableObject
         OnPropertyChanged(nameof(Plugin));
     }
 
-    public void InstallPlugin()
-    {
-        if (Plugin is { IsInstalled: false } item) _install(item);
-        Refresh();
-    }
-
     public void SetPluginEnabled(bool enabled)
     {
-        if (Plugin is { IsInstalled: true } item && item.IsEnabled != enabled) _toggle(item);
+        if (Plugin is { CanToggle: true } item && item.IsEnabled != enabled) _toggle(item);
         Refresh();
     }
 

@@ -22,8 +22,7 @@ using Avalonia.VisualTree;
 
 namespace Fufucode.App;
 
-public partial class MainWindow : Window, Features.Plugins.IBrowserPageFactory,
-    Features.Plugins.ILibraryPageFactory, Features.Plugins.ILocalReviewPageFactory
+public partial class MainWindow : Window
 {
     // M3.1：启动时可由最近项目解析或“选择项目”态补全；运行中切换项目整体替换。
     private AppOptions _options;
@@ -124,29 +123,17 @@ public partial class MainWindow : Window, Features.Plugins.IBrowserPageFactory,
         Core.Diagnostics.StartupProbe.Mark("window.global", "caption and global workspace ready");
         InitializeCustomization();
         Core.Diagnostics.StartupProbe.Mark("window.customization", "customization/skin initialized");
-        // 在任何插件管理器激活前同步随包载荷，避免工具宿主先加载升级前的旧 DLL。
-        PluginBootstrapper.EnsureBundled(new AppDataLayout(_browserSettingsRoot()));
         // BRW-1：在 _customization 就绪后创建浏览器设置，便于一次性迁移旧偏好。
         InitializeBrowserSettings();
         Core.Diagnostics.StartupProbe.Mark("window.browser-settings", "browser settings initialized");
         InitializeShortcuts();
         Program.Startup?.Mark("window.shell", "workspace shell, caption and global workspace ready");
         InitializePluginPages();
-        Core.Diagnostics.StartupProbe.Mark("window.plugin-pages", "plugin pages synchronized");
+        Core.Diagnostics.StartupProbe.Mark("window.plugin-pages", "extension pages synchronized");
         InitializeStorage();
         Core.Diagnostics.StartupProbe.Mark("window.storage", "storage page initialized");
         InitializeLocalPlugins();
-        // SEEP-1：Seep 逆向工作台插件的组合根接线（未安装时不启动任何子进程）。
-        Program.Startup?.Mark("window.plugins", "plugin pages and reverse lab wired");
-        InitializeReverseLabPlugin();
-
-        // 把已安装插件的工具与人格接入 FUMO 原生会话。延迟读取，安装/卸载后立即生效。
-        NativeBackendWiring.ToolProviders = () => new IPureToolDispatcher?[]
-        {
-            _browserToolRegistry,
-            _reverseLabToolRegistry
-        }.OfType<IPureToolDispatcher>().ToArray();
-        NativeBackendWiring.SystemPromptProvider = _reverseLabPromptProvider;
+        Program.Startup?.Mark("window.plugins", "extension runtime wired");
         AddHandler(GotFocusEvent, (_, e) => { if (e.Source is TextBox text) _lastTextFocus = text; }, Avalonia.Interactivity.RoutingStrategies.Bubble);
 
         // Mica：仅当系统实际启用了 Mica 才把页面/侧栏背景换为透明层，其余（含无头）保持实色。
@@ -352,7 +339,7 @@ public partial class MainWindow : Window, Features.Plugins.IBrowserPageFactory,
             PiVersion: () => DiagnosticsSummary.ResolvePiVersion(cliHint),
             NodeVersion: () => DiagnosticsSummary.ResolveNodeVersion(nodeHint),
             UsesEndpointModelIds: host?.Chat is Fufucode.Core.Backend.NativeCSharpChatSession);
-        vm.Settings.PackageManagerAccessor = () => _pluginPageHost?.Manager;
+        vm.Settings.ExtensionRuntimeAccessor = () => _extensionHost?.Runtime;
         vm.Settings.Attach(context);
         // 后台常驻跟随真实设置存储（host.Manager.Settings）；设置页保存后立即生效。
         AttachBackgroundMode(context.Store);
@@ -1745,11 +1732,11 @@ public partial class MainWindow : Window, Features.Plugins.IBrowserPageFactory,
         _closed = true;
         try
         {
-            // 语音服务归插件所有：窗口只解除状态广播订阅，进程由插件管理器在停用时释放。
-            Fufucode.Core.Plugins.PluginStateNotifier.Changed -= OnPluginStateChanged;
-            Features.Plugins.HostUiExtensions.Registry.Changed -= OnUiExtensionsChanged;
-            // SEEP-1：终止本插件启动的 MCP / 中继子进程，避免退出后残留。
-            await ShutdownReverseLabAsync();
+            if (_extensionHost is { } extHostForUnhook)
+            {
+                extHostForUnhook.Runtime.Changed -= OnExtensionRuntimeChanged;
+                extHostForUnhook.Ui.Changed -= OnUiExtensionsChanged;
+            }
             await DisposeBrowserControlAsync();
             await CloseSideChatAsync();
             _bootstrapCts.Cancel();
@@ -1763,12 +1750,12 @@ public partial class MainWindow : Window, Features.Plugins.IBrowserPageFactory,
             catch (Exception error) when (error is System.IO.IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
             { LayoutStateText.Text = "模块状态保存失败：" + error.Message; }
             _pluginPageHost?.Dispose();
-            if (_pluginPackageManager is { } pluginManager)
-            {
-                _pluginPackageManager = null;
-                await pluginManager.DisposeAsync();
-            }
             DisposePerformance();
+            if (_extensionHost is { } extHostToRelease)
+            {
+                _extensionHost = null;
+                await extHostToRelease.ReleaseAsync();
+            }
             foreach (var page in _workbenchPages.Values)
                 foreach (var browser in page.Content.GetVisualDescendants().OfType<Views.BrowserViewHost>()) browser.Dispose();
             foreach (var subscription in _graphChatSubscriptions.Values) subscription.Session.Event -= subscription.Handler;

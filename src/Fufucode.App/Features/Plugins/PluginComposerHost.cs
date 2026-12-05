@@ -1,13 +1,13 @@
 using System;
 using System.Threading.Tasks;
 using Avalonia.Controls;
+using Fufucode.App.Features.Extensions;
 using Fufucode.App.ViewModels;
 using Fufucode.App.Views;
-using Fufucode.Core.Plugins;
 
 namespace Fufucode.App.Features.Plugins;
 
-/// <summary>宿主给可选插件提供输入栏工具的受控接缝。</summary>
+/// <summary>宿主给可选扩展提供输入栏工具的受控接缝。</summary>
 public sealed class PluginComposerHost
 {
     private readonly MainWindow _window;
@@ -16,15 +16,14 @@ public sealed class PluginComposerHost
 
     public void Populate(MenuFlyout menu, MainViewModel vm)
     {
-        var manager = _window.PluginManager;
-        if (manager is null) return;
-        foreach (var pluginId in manager.GetActivePluginIds())
+        var host = _window.ExtensionHost;
+        if (host is null) return;
+        foreach (var contribution in host.Composers.Items)
         {
-            if (!manager.TryGetComposerContribution(pluginId, out var contribution)) continue;
             var item = new MenuItem { Header = contribution.MenuText };
             item.Click += async (_, _) =>
             {
-                var context = new PluginComposerContext(
+                var context = new ExtensionComposerContext(
                     _window,
                     vm.Input.SupportsImages,
                     path => _window.ChatPageForPlugins.AttachFilesAsync([path]),

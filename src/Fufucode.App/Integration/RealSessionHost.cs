@@ -41,7 +41,7 @@ public sealed class RealSessionHost : IAsyncDisposable
     /// <summary>首次打开：--session 指定 id；否则恢复该项目最近会话（失败如实诊断并新建）；无会话则新建。</summary>
     public static async Task<RealSessionHost> OpenAsync(AppOptions options, CancellationToken cancellationToken,
         AppDataLayout? layout = null,
-        Func<string, string, IReadOnlyList<Fufucode.Core.Backend.IPureToolDispatcher>>? sessionToolProviders = null)
+        Func<string, string, IReadOnlyList<Fufucode.Core.Backend.ICapabilityProvider>>? sessionToolProviders = null)
     {
         var projectPath = AppDataLayout.NormalizeProjectPath(options.ProjectPath ?? Environment.CurrentDirectory);
         var appDataLayout = layout ?? new AppDataLayout(options.AppDataRootOverride);
@@ -55,16 +55,29 @@ public sealed class RealSessionHost : IAsyncDisposable
 
         // 产品路径默认要求审批桥接 Verified 才能提交 prompt（decisions.md [轨道A] 桥接探针）。
         // 数据根：显式 layout 优先；否则尊重 AppDataRootOverride（自测隔离），产品参数为默认根。
+        var extHost = AppExtensionHost.TryGet(appDataLayout.Root);
         var manager = new PersistentSessionManager(node, cli, appDataLayout,
             ompExecutablePath: RealSessionBootstrap.ResolveOmpRuntime(options),
-            clientFactoryFactory: BackendPluginLoader.CreateRpcFactory,
             claudeExecutablePath: RealSessionBootstrap.ResolveClaudeRuntime(options),
             codexExecutablePath: RealSessionBootstrap.ResolveCodexRuntime(options),
-            dshExecutablePath: RealSessionBootstrap.ResolveDshRuntime(options));
-        manager.BindKernel = (project, session) => new(new("app", project.Path) { ApplicationServices = NativeBackendWiring.ApplicationServices },
-            () => (NativeBackendWiring.ToolProviders?.Invoke() ?? []).Concat(sessionToolProviders?.Invoke(project.Path, session.Id) ?? []).ToArray(),
-            NativeBackendWiring.SystemPromptProvider);
-        manager.ClientName = "app";
+            dshExecutablePath: RealSessionBootstrap.ResolveDshRuntime(options))
+        {
+            ClientName = "app",
+        };
+        if (extHost is not null) manager.Backends = extHost.Runtime.Backends;
+        manager.BindKernel = (project, session) =>
+        {
+            var binding = extHost is not null
+                ? extHost.Runtime.Bind(new Fufucode.Core.Backend.KernelHost("app", project.Path))
+                : new ChatKernelBinding(new("app", project.Path));
+            var extra = sessionToolProviders?.Invoke(project.Path, session.Id);
+            if (extra is not { Count: > 0 }) return binding;
+            var baseTools = binding.Tools;
+            return binding with
+            {
+                Tools = () => (baseTools?.Invoke() ?? []).Concat(extra.SelectMany(p => p.Capabilities)).ToArray()
+            };
+        };
         Fufucode.Core.Diagnostics.StartupProbe.Mark("host.manager", "PersistentSessionManager constructed");
         var project = manager.Metadata.GetOrCreateProject(projectPath);
         Fufucode.Core.Diagnostics.StartupProbe.Mark("host.project-metadata", project.Id);

@@ -15,10 +15,11 @@ using Avalonia.Platform;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Fufucode.App.Abstractions;
+using Fufucode.App.Features.Plugins;
 using Fufucode.App.Infrastructure;
 using Fufucode.App.ViewModels;
 using Fufucode.App.Views;
-using Fufucode.Core.Plugins;
+using Fufucode.Core.Extensions;
 
 namespace Fufucode.App.SelfTest;
 
@@ -79,12 +80,24 @@ internal static class WorkbenchCustomizationSelfTest
         Check(input.DraftText == "retry" && input.ReferenceContext == "retain reference" && input.Attachments.Single() == image, "failed submission restores original draft, reference and attachment");
         session.Reject = false; await input.SetExecutionModeAsync("plan");
         Check(session.Mode == "plan" && input.ExecutionMode == "plan", "mode selection awaits the actual session command");
-        var scheduleStore = MainWindow.ResolveScheduleStoreForTesting(root); var rival = MainWindow.ResolveScheduleStoreForTesting(root);
-        var task = new ScheduledTaskItem("test", "session", DateTimeOffset.UtcNow.AddMinutes(-1), "task", true);
-        scheduleStore.Save([task]);
-        Check(scheduleStore.TryClaim("test", "dispatching") && !rival.TryClaim("test", "dispatching"), "two schedule readers cannot dispatch the same pending task twice");
-        rival.Update("test", t => t with { State = "accepted" }); scheduleStore.Reload();
-        Check(scheduleStore.Tasks.Single().State == "accepted" && !scheduleStore.TryClaim("test", "dispatching"), "accepted or crash-boundary tasks are never blindly repeated");
+        await using (var schedRt1 = new ExtensionRuntime(new() { DataRoot = root, Face = ExtensionFaces.App, WatchState = false }))
+        await using (var schedRt2 = new ExtensionRuntime(new() { DataRoot = root, Face = ExtensionFaces.App, WatchState = false }))
+        {
+            if (schedRt1.Catalog.Find(PluginAccess.CronPluginId) is not null)
+            {
+                await schedRt1.StartAsync(project);
+                await schedRt1.SetEnabledAsync(PluginAccess.CronPluginId, true);
+                await schedRt2.StartAsync(project);
+                await schedRt2.SetEnabledAsync(PluginAccess.CronPluginId, true);
+                var scheduleStore = schedRt1.Services.Get<IScheduleStore>()!;
+                var rival = schedRt2.Services.Get<IScheduleStore>()!;
+                var task = new ScheduledTaskItem("test", "session", DateTimeOffset.UtcNow.AddMinutes(-1), "task", true);
+                scheduleStore.Save([task]);
+                Check(scheduleStore.TryClaim("test", "dispatching") && !rival.TryClaim("test", "dispatching"), "two schedule readers cannot dispatch the same pending task twice");
+                rival.Update("test", t => t with { State = "accepted" }); scheduleStore.Reload();
+                Check(scheduleStore.Tasks.Single().State == "accepted" && !scheduleStore.TryClaim("test", "dispatching"), "accepted or crash-boundary tasks are never blindly repeated");
+            }
+        }
 
         var priorRoot = Program.SelfTestDataRoot;
         Program.SelfTestDataRoot = Path.Combine(root, "app");
@@ -379,29 +392,12 @@ internal static class WorkbenchCustomizationSelfTest
                 c.Change(s => s with { Theme = "system", Accent = "system" });
                 Check(c.Current.EffectiveAccent == (Application.Current?.PlatformSettings?.GetColorValues().AccentColor1 ?? Avalonia.Media.Color.Parse("#0078D4")),
                     "default appearance follows the system accent instead of forcing the Demo green");
-                // 皮肤实现在市场插件里；原生包未安装时这两条断言不成立，记 SKIP。
-                static bool PluginLoaded(string name) =>
-                    AppDomain.CurrentDomain.GetAssemblies().Any(a => a.GetName().Name == name);
-                if (!PluginLoaded("Fufucode.Extensions.SkinMetro"))
-                {
-                    Console.WriteLine("  SKIP: Metro 皮肤插件未安装，跳过方形控件断言");
-                }
-                else
-                {
-                    c.Change(s => s with { Skin = "metro" }); await Ready();
-                    Check(window.FindControl<StackPanel>("CustomTopRight")!.Children.OfType<Button>().All(b => b.CornerRadius.TopLeft == 0),
-                        "Metro skin applies square native controls");
-                }
-                if (!PluginLoaded("Fufucode.Extensions.SkinLiquidGlass"))
-                {
-                    Console.WriteLine("  SKIP: LiquidGlass 皮肤插件未安装，跳过合成材质断言");
-                }
-                else
-                {
-                    c.Change(s => s with { Skin = "liquidglass" }); await Ready();
-                    Check(window.TransparencyLevelHint.Contains(Avalonia.Controls.WindowTransparencyLevel.AcrylicBlur),
-                        "LiquidGlass skin requests the actual compositor material with a solid fallback");
-                }
+                c.Change(s => s with { Skin = "metro" }); await Ready();
+                Check(window.FindControl<StackPanel>("CustomTopRight")!.Children.OfType<Button>().All(b => b.CornerRadius.TopLeft == 0),
+                    "Metro skin applies square native controls");
+                c.Change(s => s with { Skin = "liquidglass" }); await Ready();
+                Check(window.TransparencyLevelHint.Contains(Avalonia.Controls.WindowTransparencyLevel.AcrylicBlur),
+                    "LiquidGlass skin requests the actual compositor material with a solid fallback");
                 c.Change(s => s with { Skin = "fluent" }); await Ready();
             }
             finally { settingsWindow.Close(); }

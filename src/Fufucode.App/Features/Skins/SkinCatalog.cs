@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using Fufucode.Core.Plugins;
 
 namespace Fufucode.App.Features.Skins;
 
@@ -18,7 +17,7 @@ public enum SkinId
     WorkBuddy = 5,
     LiquidGlass = 6,
 
-    /// <summary>插件提供的第三方皮肤（不内置于默认包）。</summary>
+    /// <summary>扩展提供的第三方皮肤（不内置于默认包）。</summary>
     External = 7,
 }
 
@@ -53,6 +52,7 @@ public readonly record struct SkinResolution(
 
 /// <summary>
 /// 皮肤目录：唯一真源的皮肤清单与解析规则（含解释性回退），不读取/写入 ui.json。
+/// 全部桌面端皮肤均归 App 内建（D3），不再由空壳扩展门控。
 /// </summary>
 public static class SkinCatalog
 {
@@ -103,60 +103,23 @@ public static class SkinCatalog
         LiquidGlass.LiquidGlassSkin.TokenDictionaryUri,
         LiquidGlass.LiquidGlassSkin.ScopedStylesUri);
 
-    /// <summary>默认包内置的皮肤：按用户要求只保留 Fluent。</summary>
-    /// <remarks>WorkBuddy 皮肤已归档；其余皮肤改为插件市场提供，安装并启用后经
-    /// <see cref="PluginSkinRegistry"/> 动态出现在这里。</remarks>
-    public static IReadOnlyList<SkinDefinition> BuiltIn { get; } = new[] { FluentDefinition };
+    /// <summary>App 内建皮肤（WorkBuddy 已归档）。</summary>
+    public static IReadOnlyList<SkinDefinition> BuiltIn { get; } =
+    [
+        FluentDefinition,
+        MetroDefinition,
+        Material3Definition,
+        AeroDefinition,
+        LunaDefinition,
+        LiquidGlassDefinition,
+    ];
 
-    /// <summary>
-    /// 当前可用皮肤 = 内置 Fluent + 已安装且启用的插件皮肤，顺序即设置页展示顺序。
-    /// 每次读取都反映插件注册表的最新状态（安装/停用/卸载即时生效）。
-    /// </summary>
-    public static IReadOnlyList<SkinDefinition> All
-    {
-        get
-        {
-            var result = new List<SkinDefinition>(BuiltIn);
-            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { FluentDefinition.StorageKey };
-            foreach (var contribution in PluginSkinRegistry.Contributions)
-            {
-                if (!seen.Add(contribution.StorageKey)) continue;
-                result.Add(DefinitionFor(contribution));
-            }
-            return result;
-        }
-    }
-
-    /// <summary>把插件皮肤贡献转换为目录定义；已知皮肤沿用内置枚举以便行为接线。</summary>
-    private static SkinDefinition DefinitionFor(Core.Plugins.PluginSkinContribution contribution)
-    {
-        var id = IdForStorageKey(contribution.StorageKey);
-        if (id == SkinId.External)
-        {
-            return new SkinDefinition(
-                SkinId.External,
-                contribution.StorageKey,
-                contribution.DisplayName,
-                contribution.Summary,
-                contribution.Description,
-                false,
-                contribution.TokenDictionaryUri,
-                contribution.ScopedStylesUri);
-        }
-
-        var built = Get(id);
-        return built with
-        {
-            DisplayName = contribution.DisplayName,
-            Summary = contribution.Summary,
-            Description = contribution.Description,
-            TokenDictionaryUri = contribution.TokenDictionaryUri ?? built.TokenDictionaryUri,
-            ScopedStylesUri = contribution.ScopedStylesUri ?? built.ScopedStylesUri,
-        };
-    }
+    /// <summary>当前可用皮肤，顺序即设置页展示顺序。</summary>
+    public static IReadOnlyList<SkinDefinition> All => BuiltIn;
 
     private static SkinId IdForStorageKey(string storageKey) => storageKey.Trim().ToLowerInvariant() switch
     {
+        "fluent" => SkinId.Fluent,
         "metro" => SkinId.Metro,
         "material3" or "material-3" or "m3" => SkinId.Material3,
         "aero" => SkinId.Aero,
@@ -165,13 +128,9 @@ public static class SkinCatalog
         _ => SkinId.External,
     };
 
-    /// <summary>某皮肤当前是否可用（Fluent 恒可用；其余必须是已启用插件皮肤）。</summary>
-    public static bool IsAvailable(SkinId id)
-    {
-        if (id == SkinId.Fluent) return true;
-        if (id == SkinId.External) return PluginSkinRegistry.Contributions.Count > 0;
-        return PluginSkinRegistry.Find(Get(id).StorageKey) is not null;
-    }
+    /// <summary>某皮肤当前是否可用。</summary>
+    public static bool IsAvailable(SkinId id) =>
+        id is SkinId.Fluent or SkinId.Metro or SkinId.Material3 or SkinId.Aero or SkinId.Luna or SkinId.LiquidGlass;
 
     public static SkinDefinition Get(SkinId id) => id switch
     {
@@ -203,16 +162,9 @@ public static class SkinCatalog
         }
 
         var resolved = IdForStorageKey(normalized);
-        // 非 Fluent 皮肤只有在插件已安装且启用时才可解析；否则按未知键回退 Fluent。
-        if (resolved != SkinId.External && PluginSkinRegistry.Find(Get(resolved).StorageKey) is not null)
+        if (resolved != SkinId.External)
         {
             id = resolved;
-            return true;
-        }
-
-        if (resolved == SkinId.External && PluginSkinRegistry.Find(normalized) is not null)
-        {
-            id = SkinId.External;
             return true;
         }
 
@@ -227,18 +179,9 @@ public static class SkinCatalog
         if (string.IsNullOrWhiteSpace(requested))
             return new SkinResolution(SkinId.Fluent, requested, true, "皮肤键为空，按默认回退 fluent。");
         if (TryParse(requested, out var id))
-        {
-            var definition = id == SkinId.External
-                ? DefinitionFor(PluginSkinRegistry.Find(requested)!)
-                : (SkinCatalog.All.FirstOrDefault(d => d.Id == id) ?? Get(id));
-            return new SkinResolution(id, requested, false, string.Empty, definition);
-        }
-
-        var installed = PluginSkinRegistry.Find(requested);
-        if (installed is not null)
-            return new SkinResolution(SkinId.External, requested, false, string.Empty, DefinitionFor(installed));
+            return new SkinResolution(id, requested, false, string.Empty, Get(id));
 
         return new SkinResolution(SkinId.Fluent, requested, true,
-            $"皮肤 \"{requested}\" 未安装或未知：回退 fluent；请先在插件市场安装对应皮肤插件。请求值未被改写。");
+            $"皮肤 \"{requested}\" 未知或已归档：回退 fluent。请求值未被改写。");
     }
 }

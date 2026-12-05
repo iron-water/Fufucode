@@ -1,20 +1,20 @@
 using Fufucode.Core.Backend;
-using Fufucode.Core.Plugins;
+using Fufucode.Core.Extensions;
 
 namespace Fufucode.Fui;
 
 internal sealed record FuiRuntimeCatalogInput(
     bool PlanMode,
     IReadOnlyList<PureToolDefinition> NativeTools,
-    IReadOnlyList<PluginToolRegistration> PluginTools,
+    IReadOnlyList<(string ExtensionId, Capability Capability)> ExtensionTools,
     IReadOnlyList<SkillDefinition> Skills,
     bool HasMcpFactSource,
     bool McpAvailable,
     IReadOnlyList<McpServerConfig> McpServers,
     bool SubagentsActive,
     IReadOnlyList<NativeSubagentDescriptor> Subagents,
-    IReadOnlyList<PluginRuntimeSnapshot> LoadedPlugins,
-    IReadOnlyDictionary<string, string> PluginLoadErrors,
+    IReadOnlyList<ExtensionStatus> Extensions,
+    IReadOnlyList<ExtensionScanError>? ScanErrors = null,
     Func<string, bool>? HostToolAllowed = null);
 
 internal static class FuiRuntimeCatalogBuilder
@@ -31,10 +31,11 @@ internal static class FuiRuntimeCatalogBuilder
 
         if (!input.PlanMode)
         {
-            foreach (var tool in input.PluginTools)
+            foreach (var (extensionId, capability) in input.ExtensionTools)
             {
+                var tool = capability.Descriptor.Definition;
                 if (input.HostToolAllowed?.Invoke(tool.Name) == false) continue;
-                capabilities.Add(new(tool.Name, tool.Description, FuiCapabilitySource.Plugin, FuiCapabilityKind.Tool));
+                capabilities.Add(new(tool.Name, tool.Description, FuiCapabilitySource.Extension, FuiCapabilityKind.Tool, extensionId));
             }
 
             if (input.HostToolAllowed?.Invoke(SkillRegistry.ToolName) != false)
@@ -53,26 +54,52 @@ internal static class FuiRuntimeCatalogBuilder
                         FuiCapabilityKind.Agent));
         }
 
-        var loaded = input.LoadedPlugins.Select(snapshot =>
-        {
-            var definition = PluginMarketplaceCatalog.Find(snapshot.Id);
-            return new FuiPluginRuntime(
-                snapshot.Id,
-                definition?.Name ?? snapshot.Id,
-                definition?.Version ?? "未知",
-                definition?.Category.ToString() ?? "未知",
-                snapshot.ToolCount,
-                snapshot.HasPageContribution,
-                snapshot.HasComposerContribution,
-                definition?.Description ?? "插件目录没有此条目的说明。",
-                snapshot.IsHostViewOnly);
-        }).ToArray();
+        var toolCounts = input.ExtensionTools
+            .GroupBy(item => item.ExtensionId, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(group => group.Key, group => group.Count(), StringComparer.OrdinalIgnoreCase);
 
-        var failures = input.PluginLoadErrors.Select(pair =>
+        var loaded = new List<FuiExtensionRuntime>();
+        var failures = new List<FuiExtensionLoadFailure>();
+        foreach (var status in input.Extensions)
         {
-            var definition = PluginMarketplaceCatalog.Find(pair.Key);
-            return new FuiPluginLoadFailure(pair.Key, definition?.Name ?? pair.Key, pair.Value);
-        }).OrderBy(item => item.Id, StringComparer.OrdinalIgnoreCase).ToArray();
+            var manifest = status.Manifest;
+            if (status.Phase == ExtensionPhase.Failed)
+            {
+                failures.Add(new(status.Id, manifest.Name, status.Error ?? "未知错误"));
+                continue;
+            }
+            if (status.Phase == ExtensionPhase.Active)
+            {
+                loaded.Add(new(
+                    status.Id,
+                    manifest.Name,
+                    manifest.Version,
+                    manifest.Category,
+                    toolCounts.GetValueOrDefault(status.Id),
+                    manifest.Description,
+                    IsDesktopOnly: false));
+            }
+            else if (!status.Offered && status.Enabled)
+            {
+                loaded.Add(new(
+                    status.Id,
+                    manifest.Name,
+                    manifest.Version,
+                    manifest.Category,
+                    0,
+                    manifest.Description,
+                    IsDesktopOnly: true));
+            }
+        }
+        if (input.ScanErrors is { Count: > 0 })
+        {
+            foreach (var scanError in input.ScanErrors)
+            {
+                var name = Path.GetFileName(scanError.Directory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+                failures.Add(new(name, name, scanError.Error));
+            }
+        }
+        failures.Sort((a, b) => StringComparer.OrdinalIgnoreCase.Compare(a.Id, b.Id));
 
         var servers = input.McpServers.Select(server => new FuiMcpServerFact(
             server.Name,

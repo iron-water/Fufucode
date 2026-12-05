@@ -6,7 +6,7 @@ using System.Threading.Tasks;
 using Avalonia.Threading;
 using Fufucode.App.Infrastructure.Browser;
 using Fufucode.App.Views;
-using Fufucode.Core.Plugins;
+using Fufucode.Core.Extensions;
 
 namespace Fufucode.App.Features.BrowserExperience;
 

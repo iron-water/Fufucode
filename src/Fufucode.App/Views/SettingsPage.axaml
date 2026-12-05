@@ -153,10 +153,10 @@
                                       DataContext="{Binding Memory}"/>
 
             <!-- ═══ 模型与思考 ═══ -->
-                        <!-- ═══ 插件市场（Plugin Marketplace） ═══ -->
+                        <!-- ═══ 扩展管理（Extensions） ═══ -->
             <StackPanel IsVisible="{Binding ShowMarketplace}" Spacing="0">
-              <TextBlock Classes="settingsGroupHeader first" Text="插件市场"/>
-              <!-- 能力门禁真实状态：未安装时如实显示安装入口，不渲染假开关。 -->
+              <TextBlock Classes="settingsGroupHeader first" Text="扩展管理"/>
+              <!-- 能力门禁真实状态：未启用时如实显示，不渲染假开关。 -->
               <Border Classes="settingsPanel">
                 <StackPanel Spacing="6">
                   <TextBlock Classes="bodyStrong" Text="能力解锁状态"/>
@@ -164,8 +164,6 @@
                              AutomationProperties.AutomationId="marketplace-browser-use-status"/>
                   <TextBlock Classes="caption" Text="{Binding ComputerUseStatusText}" TextWrapping="Wrap"
                              AutomationProperties.AutomationId="marketplace-computer-use-status"/>
-                  <TextBlock Classes="caption" Text="{Binding ReverseLabStatusText}" TextWrapping="Wrap"
-                             AutomationProperties.AutomationId="marketplace-reverse-lab-status"/>
                 </StackPanel>
               </Border>
 
@@ -229,13 +227,12 @@
                           <ToggleSwitch IsChecked="{Binding IsEnabled}"
                                         Command="{Binding $parent[UserControl].((vm:SettingsPageViewModel)DataContext).TogglePluginEnabledCommand}"
                                         CommandParameter="{Binding}"
-                                        IsEnabled="{Binding IsInstalled}"
-                                        IsVisible="{Binding !IsCoreBuiltin}"/>
+                                        IsEnabled="{Binding CanToggle}"/>
                           <Button Classes="subtle" Padding="12,4"
                                   Content="{Binding ActionButtonText}"
-                                  Command="{Binding $parent[UserControl].((vm:SettingsPageViewModel)DataContext).InstallOrUninstallPluginCommand}"
+                                  Command="{Binding $parent[UserControl].((vm:SettingsPageViewModel)DataContext).ResetOrRetryPluginCommand}"
                                   CommandParameter="{Binding}"
-                                  IsEnabled="{Binding !IsCoreBuiltin}"/>
+                                  IsVisible="{Binding CanAction}"/>
                         </StackPanel>
                       </Grid>
                     </Border>

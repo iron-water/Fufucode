@@ -140,7 +140,6 @@ internal static class PickerPanel
             FuiOverlayKind.Context => "上下文 · 详情",
             FuiOverlayKind.Capabilities => "能力 · 详情",
             FuiOverlayKind.Extensions => "扩展 · 详情",
-            FuiOverlayKind.Plugins => "插件 · 详情",
             FuiOverlayKind.Mcp => "MCP · 详情",
             FuiOverlayKind.Jobs => "作业 · 详情",
             _ => "详情"

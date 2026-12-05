@@ -21,7 +21,7 @@ internal sealed record FuiChoice(string Value, string Label, string? Detail = nu
     public FuiChoiceControl? Control { get; init; }
 }
 internal readonly record struct FuiTreePosition(int Depth, bool? Expanded);
-internal enum FuiOverlayKind { Picker, Outline, Transcript, Copy, Context, Capabilities, Extensions, Mcp, Jobs, Help, Plugins }
+internal enum FuiOverlayKind { Picker, Outline, Transcript, Copy, Context, Capabilities, Extensions, Mcp, Jobs, Help }
 internal sealed record FuiOverlay(string Title, string Query, IReadOnlyList<FuiChoice> Items, int Selected,
     string? Message = null, string? Footer = null, FuiOverlayKind Kind = FuiOverlayKind.Picker);
 internal sealed record FuiActionResult(string? Notice = null, ITuiSession? Replacement = null);
@@ -47,10 +47,9 @@ internal interface IFuiWorkbenchSession
     Task<FuiActionResult> ExecuteAsync(string action, string argument, CancellationToken ct);
 }
 
-internal interface IFuiPluginSession
+internal interface IFuiExtensionSession
 {
-    Fufucode.Core.Plugins.PluginPackageManager PluginManager { get; }
-    void RefreshPluginTools();
-    void AttachPluginInteraction(FuiPluginInteraction.ISink sink);
-    void DetachPluginInteraction(FuiPluginInteraction.ISink sink);
+    Fufucode.Core.Extensions.ExtensionRuntime Extensions { get; }
+    void AttachExtensionInteraction(FuiExtensionInteraction.ISink sink);
+    void DetachExtensionInteraction(FuiExtensionInteraction.ISink sink);
 }

@@ -1,13 +1,13 @@
-using Fufucode.Core.Plugins;
+using Fufucode.Core.Extensions;
 
 namespace Fufucode.Fui;
 
 /// <summary>
-/// 面向 FUI 宿主的插件运行时交互原语代理：
+/// 面向 FUI 宿主的扩展运行时交互原语代理：
 /// 已附着 <see cref="TuiController"/> 时转发到终端弹窗、提示与状态栏；
 /// 无头或未附着时 fail-closed 返回 <c>null</c> / <c>false</c>。
 /// </summary>
-internal sealed class FuiPluginInteraction : IPluginInteraction
+internal sealed class FuiExtensionInteraction : IExtensionInteraction
 {
     internal interface ISink
     {
@@ -15,7 +15,7 @@ internal sealed class FuiPluginInteraction : IPluginInteraction
         Task<bool> ConfirmAsync(string title, string message, CancellationToken ct);
         Task<string?> InputAsync(string title, string? placeholder, string? initialValue, CancellationToken ct);
         Task<string?> EditAsync(string title, string? prefill, CancellationToken ct);
-        void Notify(string message, PluginNoticeLevel level);
+        void Notify(string message, NoticeLevel level);
         void SetStatus(string key, string? text);
     }
 
@@ -96,7 +96,7 @@ internal sealed class FuiPluginInteraction : IPluginInteraction
         return sink.EditAsync(title, prefill, ct);
     }
 
-    public void Notify(string message, PluginNoticeLevel level = PluginNoticeLevel.Info)
+    public void Notify(string message, NoticeLevel level = NoticeLevel.Info)
     {
         if (string.IsNullOrWhiteSpace(message)) return;
         CurrentSink()?.Notify(message, level);

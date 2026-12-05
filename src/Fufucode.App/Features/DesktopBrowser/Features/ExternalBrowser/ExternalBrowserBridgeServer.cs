@@ -10,7 +10,7 @@ using Fufucode.App.Infrastructure;
 using Fufucode.App.Infrastructure.Browser;
 using Fufucode.Core;
 using Fufucode.Core.BrowserRelay;
-using Fufucode.Core.Plugins;
+using Fufucode.Core.Extensions;
 
 namespace Fufucode.App.Features.ExternalBrowser;
 

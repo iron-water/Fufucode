@@ -1,5 +1,4 @@
 using System.Reflection;
-using Fufucode.Core.Plugins;
 
 namespace Fufucode.Fui;
 
@@ -9,7 +8,7 @@ namespace Fufucode.Fui;
 /// the immutable system prompt so shared sessions and LLM prompt caches remain
 /// byte-for-byte identical across App and FUI.
 /// </summary>
-internal sealed class FuiSystemPromptProvider(IPluginSystemPromptProvider? plugins) : IPluginSystemPromptProvider
+internal sealed class FuiSystemPromptProvider(Func<string?>? extensionPrompt)
 {
     private const string ResourceName = "Fufucode.Fui.RENDERER.md";
     private static readonly Lazy<string> Guide = new(LoadGuide);
@@ -17,7 +16,7 @@ internal sealed class FuiSystemPromptProvider(IPluginSystemPromptProvider? plugi
     /// <summary>Local documentation reference only; never injected into model prompts.</summary>
     internal static string RenderContract => Guide.Value;
 
-    public string? Current => plugins?.Current;
+    public string? Current => extensionPrompt?.Invoke();
 
     private static string LoadGuide()
     {
