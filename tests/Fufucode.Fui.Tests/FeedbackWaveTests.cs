@@ -999,27 +999,28 @@ internal static class FeedbackWaveTests
         var collapsed = layout.Arrange(view, 100, 30);
         var collapsedRows = collapsed.Rows.Select(r => r.Text).ToArray();
         var collapsedAll = string.Join('\n', collapsedRows);
-        Require(collapsedAll.Contains("╭─ ● 工具调用 (3)", StringComparison.Ordinal) &&
+        Require(collapsedAll.Contains("╭── ● 工具调用 (3)", StringComparison.Ordinal) &&
                 collapsedAll.Contains("1 失败", StringComparison.Ordinal),
             "consecutive collapsed tools render a cohesive group header with summary and failure count");
         var readRow = collapsedRows.First(r => r.Contains("TimelineEntryViewModels.cs", StringComparison.Ordinal));
-        Require(readRow.Contains("├─ ", StringComparison.Ordinal) &&
+        Require(readRow.Contains("├── ", StringComparison.Ordinal) &&
                 !readRow.Contains('✓') &&
                 !readRow.Contains("Fufucode/src/", StringComparison.Ordinal) &&
                 readRow.Contains("736 行", StringComparison.Ordinal) &&
                 readRow.Contains("72ms", StringComparison.Ordinal),
             "grouped succeeded tool omits noisy checkmark, strips redundant project prefix, and formats compact stats");
         var failRow = collapsedRows.First(r => r.Contains("dotnet build", StringComparison.Ordinal));
-        Require(failRow.Contains("╰─ ", StringComparison.Ordinal) && failRow.Contains('✕'),
-            "last failed tool closes the tree with ╰─ and keeps error glyph ✕");
+        Require(failRow.Contains("╰── ", StringComparison.Ordinal) && failRow.Contains('✕'),
+            "last failed tool closes the tree with ╰── and keeps error glyph ✕");
 
-        // Detailed view renders OMP-style rounded box card with header, section divider, and footer.
+        // Detailed view renders open left-rail card with header, section divider, and clean copyable body rows.
         var detailed = layout.Arrange(view with { ExpandTools = true, DetailedTools = true }, 90, 60);
         var detailedText = string.Join('\n', detailed.Rows.Select(r => r.Text));
         Require(detailedText.Contains("╭── ", StringComparison.Ordinal) &&
                 detailedText.Contains("├── ", StringComparison.Ordinal) &&
-                detailedText.Contains("╰── 点击折叠", StringComparison.Ordinal),
-            "detailed expanded tool renders rounded OMP-style framed box");
+                detailedText.Contains("╰── 点击折叠", StringComparison.Ordinal) &&
+                !detailed.Rows.Any(r => r.Text.TrimEnd().EndsWith(" │", StringComparison.Ordinal)),
+            "detailed expanded tool renders open left-rail card without closing right borders");
     }
 
     private static void FumoHeaderOnlyOncePerTurn()

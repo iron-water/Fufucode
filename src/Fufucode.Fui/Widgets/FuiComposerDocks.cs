@@ -47,13 +47,13 @@ internal static class FuiComposerDocks
         // 2. Live !cmd Shell dock (matches OMP ui/dock/pending-shell.tsx).
         if (view.ShellDock is { } shell && result.Count < maxRows)
         {
-            AppendShellDock(result, rowActions, shell, columns, maxRows - result.Count);
+            AppendShellDock(result, rowActions, shell, view.Project, columns, maxRows - result.Count);
         }
 
         // 3. Detached background run_command jobs (S2 async steer).
         if (view.BackgroundCommands is { Count: > 0 } bgCommands && result.Count < maxRows)
         {
-            AppendBackgroundCommands(result, rowActions, bgCommands, columns, maxRows - result.Count);
+            AppendBackgroundCommands(result, rowActions, bgCommands, view.Project, columns, maxRows - result.Count);
         }
 
         // 4. Queued / Steering pills right above composer.
@@ -80,13 +80,17 @@ internal static class FuiComposerDocks
         var headerSummary = active is not null
             ? $" · {TerminalText.SingleLine(active.Title)}"
             : plan.Completed == plan.Items.Count ? " · 全部完成" : "";
-        var headerPrefix = $" ≡ TODO {plan.Completed}/{plan.Items.Count}";
+        var headerLead = "╭── ≡ TODO ";
+        var countText = $"{plan.Completed}/{plan.Items.Count}";
+        var usedHead = TerminalText.Width(headerLead) + TerminalText.Width(countText);
         var headerSpans = new List<StyledSpan>
         {
-            new(headerPrefix, Ink.Header),
-            new(TerminalText.Clip(headerSummary, Math.Max(0, columns - TerminalText.Width(headerPrefix))), Ink.Info)
+            new("╭── ", Ink.ToolBorder),
+            new("≡ TODO ", Ink.ToolTitle),
+            new(countText, Ink.ToolWarn),
+            new(TerminalText.Clip(headerSummary, Math.Max(0, columns - usedHead)), Ink.ToolPath)
         };
-        target.Add(ToRow(headerSpans, Ink.Header, columns));
+        target.Add(ToRow(headerSpans, Ink.ToolTitle, columns));
         actions.Add("plan-dock-toggle");
         budget--;
         if (budget <= 0) return;
@@ -104,24 +108,24 @@ internal static class FuiComposerDocks
         for (var i = 0; i < shown.Count && budget > 0; i++)
         {
             var item = shown[i];
-            var branch = i == shown.Count - 1 ? " └─ " : " ├─ ";
+            var branch = i == shown.Count - 1 ? "╰── " : "├── ";
             var glyphInk = item.State switch
             {
                 FuiPlanItemState.Completed => Ink.ToolSuccess,
                 FuiPlanItemState.InProgress => Ink.ToolRunning,
-                _ => Ink.Quiet
+                _ => Ink.ToolPath
             };
             var textInk = item.State switch
             {
-                FuiPlanItemState.Completed => Ink.Quiet,
-                FuiPlanItemState.InProgress => Ink.Plain,
-                _ => Ink.Info
+                FuiPlanItemState.Completed => Ink.ToolPath,
+                FuiPlanItemState.InProgress => Ink.ToolTitle,
+                _ => Ink.ToolTarget
             };
             var prefix = branch + item.Glyph + " ";
             var title = TerminalText.Clip(TerminalText.SingleLine(item.Title), Math.Max(1, columns - TerminalText.Width(prefix)));
             var spans = new List<StyledSpan>
             {
-                new(branch, Ink.CodeFence),
+                new(branch, Ink.ToolBorder),
                 new(item.Glyph + " ", glyphInk),
                 new(title, textInk)
             };
@@ -131,22 +135,25 @@ internal static class FuiComposerDocks
         }
     }
 
-    private static void AppendShellDock(List<ScreenRow> target, List<string?> actions, FuiShellDock shell, int columns, int budget)
+    private static void AppendShellDock(List<ScreenRow> target, List<string?> actions, FuiShellDock shell, string? project,
+        int columns, int budget)
     {
         if (budget <= 0) return;
         var spin = BrailleSpinner[(int)(Environment.TickCount64 / 80 % BrailleSpinner.Length)];
         var elapsed = FormatElapsed(DateTimeOffset.UtcNow - shell.StartedAt);
         var modeTag = shell.IncludeInContext ? "!" : "!!";
-        var prefix = $" {spin} {modeTag}$ ";
+        var prefix = $"╭── {spin} {modeTag}$ ";
         var suffix = $"  {elapsed}  Esc 取消";
         var cmdBudget = Math.Max(6, columns - TerminalText.Width(prefix) - TerminalText.Width(suffix));
-        var cmd = TerminalText.Clip(TerminalText.SingleLine(shell.Command), cmdBudget);
+        var rawCmd = ToolCallProjection.SummarizeCommandTarget(shell.Command) ?? TerminalText.SingleLine(shell.Command);
+        var cmd = TerminalText.Clip(TerminalLayout.ShortenPathsInText(TerminalText.SingleLine(rawCmd), project), cmdBudget);
         var spans = new List<StyledSpan>
         {
-            new($" {spin} ", Ink.ToolRunning),
-            new($"{modeTag}$ ", Ink.Header),
-            new(cmd, Ink.Plain),
-            new(suffix, Ink.Quiet)
+            new("╭── ", Ink.ToolBorder),
+            new($"{spin} ", Ink.ToolRunning),
+            new($"{modeTag}$ ", Ink.ToolWarn),
+            new(cmd, Ink.ToolTarget),
+            new(suffix, Ink.ToolPath)
         };
         target.Add(ToRow(spans, Ink.ToolRunning, columns));
         actions.Add("shell-cancel");
@@ -156,38 +163,41 @@ internal static class FuiComposerDocks
         var start = Math.Max(0, shell.OutputLines.Count - maxOut);
         for (var i = start; i < shell.OutputLines.Count && budget > 0; i++)
         {
-            var line = TerminalText.Clip(TerminalText.SingleLine(shell.OutputLines[i]), Math.Max(1, columns - 4));
+            var line = TerminalText.Clip(TerminalText.SingleLine(shell.OutputLines[i]), Math.Max(1, columns - 3));
             var outSpans = new List<StyledSpan>
             {
-                new(" │ ", Ink.CodeFence),
-                new(line, Ink.Quiet)
+                new("│  ", Ink.ToolBorder),
+                new(line, Ink.ToolTarget)
             };
-            target.Add(ToRow(outSpans, Ink.Quiet, columns));
+            target.Add(ToRow(outSpans, Ink.ToolTarget, columns));
             actions.Add("shell-cancel");
             budget--;
         }
     }
 
-    private static void AppendBackgroundCommands(List<ScreenRow> target, List<string?> actions, IReadOnlyList<FuiBackgroundCommand> commands,
-        int columns, int budget)
+    private static void AppendBackgroundCommands(List<ScreenRow> target, List<string?> actions,
+        IReadOnlyList<FuiBackgroundCommand> commands, string? project, int columns, int budget)
     {
         var spin = BrailleSpinner[(int)(Environment.TickCount64 / 100 % BrailleSpinner.Length)];
         for (var i = 0; i < commands.Count && i < 2 && budget > 0; i++)
         {
             var bg = commands[i];
             var elapsed = FormatElapsed(DateTimeOffset.UtcNow - bg.StartedAt);
-            var prefix = $" {spin} 后台 $ ";
+            var prefix = $"╭── {spin} 后台 $ ";
             var suffix = $" · {elapsed}";
-            var cmd = TerminalText.Clip(TerminalText.SingleLine(bg.Command),
+            var summary = ToolCallProjection.SummarizeCommandTarget(bg.Command) ?? TerminalText.SingleLine(bg.Command);
+            var cmd = TerminalText.Clip(TerminalLayout.ShortenPathsInText(TerminalText.SingleLine(summary), project),
                 Math.Max(6, columns - TerminalText.Width(prefix) - TerminalText.Width(suffix)));
             var spans = new List<StyledSpan>
             {
-                new($" {spin} ", Ink.ToolRunning),
-                new("后台 $ ", Ink.Header),
-                new(cmd, Ink.Info),
-                new(suffix, Ink.Quiet)
+                new("╭── ", Ink.ToolBorder),
+                new($"{spin} ", Ink.ToolRunning),
+                new("后台 ", Ink.ToolTitle),
+                new("$ ", Ink.ToolWarn),
+                new(cmd, Ink.ToolTarget),
+                new(suffix, Ink.ToolPath)
             };
-            target.Add(ToRow(spans, Ink.Info, columns));
+            target.Add(ToRow(spans, Ink.ToolTarget, columns));
             actions.Add("bg");
             budget--;
         }
@@ -313,7 +323,7 @@ internal static class FuiComposerDocks
         }
 
         var label = !string.IsNullOrWhiteSpace(view.LiveWorkingLabel)
-            ? TerminalText.SingleLine(view.LiveWorkingLabel)
+            ? TerminalLayout.ShortenPathsInText(TerminalText.SingleLine(view.LiveWorkingLabel), view.Project)
             : !string.IsNullOrWhiteSpace(view.LiveThinkingLine)
                 ? "思考中"
                 : "";

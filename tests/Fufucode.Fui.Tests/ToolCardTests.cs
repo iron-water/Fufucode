@@ -18,6 +18,7 @@ internal static class ToolCardTests
         BoundedOutput();
         Layout();
         EventProjection();
+        CommandRenderingOverhaul();
     }
 
     private static void Registry()
@@ -287,6 +288,82 @@ internal static class ToolCardTests
         Eq(ToolCallStatus.Completed, finished.Tool!.Status, "BlockFinished supplies terminal status");
         Eq("alpha", finished.Tool.Output, "BlockFinished supplies exact output");
         Eq<long?>(12L, finished.Tool.DurationMs, "BlockFinished supplies reported duration");
+    }
+
+    private static void CommandRenderingOverhaul()
+    {
+        // 1. FUMO RunCommand.Trim() strips trailing newline after empty STDERR:; must still structure ExitCode & STDOUT.
+        var trimmedCmd = Project("run_command", """{"command":"dotnet --version"}""",
+            ToolCallStatus.Completed, "ExitCode: 0\nSTDOUT:\n9.0.100\nSTDERR:", false, 320);
+        Check(trimmedCmd.Sections.Any(s => s.Title == "ExitCode") &&
+              trimmedCmd.Sections.Any(s => s.Title == "STDOUT") &&
+              !trimmedCmd.Sections.Any(s => s.Title == "STDERR"),
+            "structured command output with empty trimmed STDERR keeps ExitCode+STDOUT and omits empty STDERR");
+
+        // 2. Smart summarization for PowerShell here-strings and preambles.
+        var hereArgs = """{"command":"@'\nimport sys\nprint('ok')\n'@ | python - | Select-Object -First 20"}""";
+        var hereCard = Project("run_command", hereArgs, ToolCallStatus.Completed, "ExitCode: 0\nSTDOUT:\nok\nSTDERR:", false, 1500);
+        Check(hereCard.Target is { Length: > 0 } && !hereCard.Target.StartsWith("@'", StringComparison.Ordinal) &&
+              hereCard.Target.Contains("python", StringComparison.Ordinal),
+            $"here-string summarizes meaningful pipeline instead of '$ @'' (got [{hereCard.Target}])");
+
+        var varArgs = """{"command":"Set-StrictMode -Version Latest\n$f=\"C:\\Projects\\Fucode\\Fufucode\\src\\edit.ts\"\nGet-Content $f | Select-Object -First 30"}""";
+        var varCard = Project("run_command", varArgs, ToolCallStatus.Completed, "ExitCode: 0\nSTDOUT:\nline1\nSTDERR:", false, 240);
+        Check(varCard.Target is { Length: > 0 } && !varCard.Target.StartsWith("$f=", StringComparison.Ordinal) &&
+              varCard.Target.Contains("edit.ts", StringComparison.Ordinal),
+            $"variable preamble expands short filename in summary (got [{varCard.Target}])");
+
+        // 3. Hidden thinking block does not split consecutive collapsed tool calls.
+        var mixedLines = new TuiLine[]
+        {
+            new("tool", "read_file", new ToolCallSnapshot("read_file", """{"path":"C:\\Projects\\Fufucode\\src\\a.cs"}""",
+                ToolCallStatus.Completed, null, "line1", false, 18)),
+            new("thinking", "hidden reasoning"),
+            new("tool", "run_command", new ToolCallSnapshot("run_command", """{"command":"dotnet test"}""",
+                ToolCallStatus.Completed, null, "ExitCode: 0\nSTDOUT:\npassed\nSTDERR:", false, 3500))
+        };
+        var layout = new TerminalLayout();
+        var groupedFrame = layout.Arrange(new TuiView(@"C:\Projects\Fufucode", "S", "M", "就绪", mixedLines, "", 0, 0, null,
+            ShowThinking: false), 100, 24);
+        var groupedText = string.Join('\n', groupedFrame.Rows.Select(r => r.Text));
+        Check(groupedText.Contains("╭── ● 工具调用 (2)", StringComparison.Ordinal) &&
+              !groupedText.Contains("C:\\Projects\\Fufucode\\src\\", StringComparison.Ordinal) &&
+              groupedText.Contains("a.cs", StringComparison.Ordinal),
+            "hidden thinking skips grouping split and full project root is stripped");
+        var slowRow = groupedFrame.Rows.First(r => r.Text.Contains("3.5s", StringComparison.Ordinal));
+        Check(slowRow.Spans is not null && slowRow.Spans.Any(s => s.Ink == Ink.ToolWarn && s.Text == "3.5s"),
+            "slow command duration uses amber ToolWarn accent");
+
+        // 4. Structured info cards: /doctor display-width alignment, /diff red/green, file preview highlighting.
+        var docText = FuiDoctor.Format(FuiSettings.Default,
+            FuiTerminalDetector.Detect(new Dictionary<string, string?> { ["WT_SESSION"] = "1" }, windows: true, false),
+            new FuiTerminalRuntimeState(120, 40, 65001, 65001, "UTF-8", true, true, "支持", TuiTheme.Resolve("dark"), "data"),
+            new Dictionary<string, string?>());
+        var docLines = docText.Split('\n');
+        var termLine = docLines.First(l => l.StartsWith("终端  ", StringComparison.Ordinal));
+        var shellLine = docLines.First(l => l.StartsWith("shell  ", StringComparison.Ordinal));
+        var termGap = termLine.IndexOf("  ", StringComparison.Ordinal);
+        var shellGap = shellLine.IndexOf("  ", StringComparison.Ordinal);
+        var termPrefixLen = termLine.Length - termLine.Substring(termGap).TrimStart().Length;
+        var shellPrefixLen = shellLine.Length - shellLine.Substring(shellGap).TrimStart().Length;
+        Eq(TerminalText.Width(termLine.Substring(0, termPrefixLen)),
+           TerminalText.Width(shellLine.Substring(0, shellPrefixLen)),
+           "FuiDoctor aligns CJK and ASCII labels to the exact same display column");
+
+        var diffInfo = new TuiLine("info", "src/a.cs · +1 -1\n@@ -1,2 +1,2 @@\n-old\n+new\n unchanged");
+        var diffFrame = layout.Arrange(new TuiView(@"C:\Projects\Fufucode", "S", "M", "就绪", [diffInfo], "", 0, 0, null), 80, 20);
+        Check(diffFrame.Rows.Any(r => r.Spans is not null && r.Spans.Any(s => s.Ink == Ink.DiffAdded && s.Text.Contains("+new"))) &&
+              diffFrame.Rows.Any(r => r.Spans is not null && r.Spans.Any(s => s.Ink == Ink.DiffRemoved && s.Text.Contains("-old"))),
+            "/diff structured info renders colored DiffAdded/DiffRemoved spans");
+
+        // 5. Sidebar wrap avoids orphan closing paren on its own line.
+        var panel = new FuiSidePanelView("plan", false, false, 0.25, 0,
+            [new FuiSidePanelTab("plan", "", "计划")],
+            [new ScreenRow("· 6. 步骤 6: 提取 DeepSeek Harness 工具定义 (node_modules 源码)", Ink.ToolTarget)],
+            "", FuiSidePanelSide.Right, TimelineExpanded: false);
+        var panelFrame = layout.Arrange(new TuiView(@"C:\Projects\Fufucode", "S", "M", "就绪", [], "", 0, 0, null, RightPanel: panel), 110, 20);
+        Check(!panelFrame.Rows.Any(r => r.Text.Trim() is ")" or "）"),
+            "sidebar wrap prevents lonely closing paren orphan line");
     }
 
     private static ToolCardView Project(string name, string arguments, ToolCallStatus? status,

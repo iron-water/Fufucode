@@ -92,7 +92,7 @@ internal sealed class TuiTheme
         if (!ColorsEnabled) return Style(ink);
 
         var parameters = new StringBuilder(40);
-        AppendAttributes(parameters, ink);
+        AppendAttributes(parameters, ink, ColorsEnabled);
 
         if (fgRgb is { } fg)
         {
@@ -153,7 +153,7 @@ internal sealed class TuiTheme
         if (!_stylingEnabled || ink == Ink.Plain) return "";
 
         var parameters = new StringBuilder(24);
-        AppendAttributes(parameters, ink);
+        AppendAttributes(parameters, ink, ColorsEnabled);
 
         if (ColorsEnabled)
         {
@@ -164,10 +164,10 @@ internal sealed class TuiTheme
         return parameters.Length == 0 ? "" : "\x1b[" + parameters + "m";
     }
 
-    private static void AppendAttributes(StringBuilder parameters, Ink ink)
+    private static void AppendAttributes(StringBuilder parameters, Ink ink, bool colorsEnabled)
     {
         if (IsBold(ink)) AppendParameter(parameters, "1");
-        if (IsDim(ink)) AppendParameter(parameters, "2");
+        if (IsDim(ink, colorsEnabled)) AppendParameter(parameters, "2");
         if (IsItalic(ink)) AppendParameter(parameters, "3");
         if (IsUnderline(ink)) AppendParameter(parameters, "4");
         if (ink == Ink.Selection) AppendParameter(parameters, "7");
@@ -252,11 +252,13 @@ internal sealed class TuiTheme
         Ink.DiffRemoved or Ink.MarkdownStrong or Ink.MarkdownStrongEmphasis or Ink.MarkdownKbd or
         Ink.Heading1 or Ink.Heading2 or Ink.Heading3 or Ink.Heading4 or Ink.Heading5 or
         Ink.AlertNote or Ink.AlertTip or Ink.AlertImportant or Ink.AlertWarning or Ink.AlertCaution or
-        Ink.CodeHighlight or Ink.ToolRunning or Ink.ToolTitle or
+        Ink.CodeHighlight or Ink.ToolRunning or
         Ink.AnimBright or Ink.AnimPeak or Ink.AnimNotePeak;
 
-    private static bool IsDim(Ink ink) => ink is Ink.Quiet or Ink.Status or Ink.CodeFence or Ink.Thinking or
-        Ink.Info or Ink.Heading6 or Ink.CodeLineNumber;
+    private static bool IsDim(Ink ink, bool colorsEnabled) => colorsEnabled
+        ? ink is Ink.Quiet or Ink.Thinking or Ink.Heading6 or Ink.CodeLineNumber
+        : ink is Ink.Quiet or Ink.Status or Ink.CodeFence or Ink.Thinking or
+            Ink.Info or Ink.Heading6 or Ink.CodeLineNumber;
 
     private static bool IsItalic(Ink ink) => ink is Ink.MarkdownEmphasis or Ink.MarkdownStrongEmphasis or Ink.Heading6;
 
@@ -322,6 +324,7 @@ internal sealed class TuiTheme
         Ink.ToolTitle => SemanticColor.ToolTitle,
         Ink.ToolTarget => SemanticColor.ToolTarget,
         Ink.ToolPath => SemanticColor.ToolPath,
+        Ink.ToolWarn => SemanticColor.ToolWarn,
         Ink.ToolError => SemanticColor.ToolError,
         Ink.AnimDim => SemanticColor.AnimDim,
         Ink.AnimLow => SemanticColor.AnimLow,
@@ -342,10 +345,11 @@ internal sealed class TuiTheme
             SemanticColor.Assistant => new(97, 255, 224, 230, 238),
             SemanticColor.Tool => new(96, 44, 38, 198, 218),
             SemanticColor.ToolSuccess => new(92, 78, 95, 184, 138),
-            SemanticColor.ToolBorder => new(90, 240, 79, 95, 112),
-            SemanticColor.ToolTitle => new(97, 253, 216, 226, 236),
-            SemanticColor.ToolTarget => new(97, 255, 236, 244, 252),
-            SemanticColor.ToolPath => new(90, 247, 146, 164, 184),
+            SemanticColor.ToolBorder => new(96, 66, 86, 134, 154),
+            SemanticColor.ToolTitle => new(96, 80, 126, 206, 224),
+            SemanticColor.ToolTarget => new(37, 250, 184, 198, 214),
+            SemanticColor.ToolPath => new(90, 103, 134, 152, 172),
+            SemanticColor.ToolWarn => new(33, 179, 227, 179, 65),
             SemanticColor.ToolError => new(91, 167, 229, 115, 115),
             SemanticColor.AnimDim => new(90, 240, 84, 102, 118),
             SemanticColor.AnimLow => new(36, 67, 94, 146, 168),
@@ -356,16 +360,16 @@ internal sealed class TuiTheme
             SemanticColor.AnimNotePeak => new(96, 183, 196, 181, 253),
             SemanticColor.Quiet => new(90, 245, 139, 148, 158),
             SemanticColor.Error => new(91, 203, 255, 107, 107),
-            SemanticColor.Status => new(90, 244, 125, 133, 144),
+            SemanticColor.Status => new(90, 246, 144, 158, 174),
             SemanticColor.Approval => new(93, 221, 227, 179, 65),
             SemanticColor.Composer => new(97, 255, 230, 237, 243),
             SemanticColor.PanelTitle => new(96, 51, 56, 232, 255),
             SemanticColor.Selection => new(97, 255, 240, 246, 252),
             SemanticColor.Heading => new(93, 221, 227, 179, 65),
             SemanticColor.Code => new(96, 45, 86, 182, 194),
-            SemanticColor.CodeFence => new(90, 66, 106, 143, 150),
+            SemanticColor.CodeFence => new(96, 66, 92, 128, 144),
             SemanticColor.Thinking => new(95, 139, 180, 142, 173),
-            SemanticColor.Info => new(94, 110, 127, 156, 179),
+            SemanticColor.Info => new(94, 110, 168, 188, 208),
             SemanticColor.SyntaxKeyword => new(95, 177, 199, 121, 255),
             SemanticColor.SyntaxType => new(96, 80, 121, 192, 255),
             SemanticColor.SyntaxString => new(92, 114, 185, 115, 120),
@@ -403,10 +407,11 @@ internal sealed class TuiTheme
             SemanticColor.Assistant => new(30, 235, 36, 41, 47),
             SemanticColor.Tool => new(36, 31, 8, 145, 178),
             SemanticColor.ToolSuccess => new(32, 28, 31, 136, 61),
-            SemanticColor.ToolBorder => new(90, 250, 180, 192, 204),
-            SemanticColor.ToolTitle => new(30, 236, 31, 41, 55),
-            SemanticColor.ToolTarget => new(30, 233, 15, 23, 42),
-            SemanticColor.ToolPath => new(90, 242, 87, 96, 106),
+            SemanticColor.ToolBorder => new(90, 66, 108, 140, 156),
+            SemanticColor.ToolTitle => new(36, 30, 18, 124, 148),
+            SemanticColor.ToolTarget => new(30, 238, 52, 66, 84),
+            SemanticColor.ToolPath => new(90, 242, 92, 106, 122),
+            SemanticColor.ToolWarn => new(33, 136, 172, 118, 12),
             SemanticColor.ToolError => new(31, 160, 207, 34, 46),
             SemanticColor.AnimDim => new(90, 249, 148, 163, 184),
             SemanticColor.AnimLow => new(36, 67, 71, 119, 145),
@@ -417,16 +422,16 @@ internal sealed class TuiTheme
             SemanticColor.AnimNotePeak => new(35, 55, 91, 33, 182),
             SemanticColor.Quiet => new(90, 243, 110, 119, 129),
             SemanticColor.Error => new(31, 124, 207, 34, 46),
-            SemanticColor.Status => new(90, 240, 87, 96, 106),
+            SemanticColor.Status => new(90, 241, 90, 100, 112),
             SemanticColor.Approval => new(33, 130, 154, 103, 0),
             SemanticColor.Composer => new(30, 235, 36, 41, 47),
             SemanticColor.PanelTitle => new(36, 30, 8, 145, 178),
             SemanticColor.Selection => new(30, 235, 31, 35, 40),
             SemanticColor.Heading => new(33, 130, 154, 103, 0),
             SemanticColor.Code => new(36, 30, 15, 107, 116),
-            SemanticColor.CodeFence => new(90, 66, 87, 96, 106),
+            SemanticColor.CodeFence => new(90, 66, 102, 126, 138),
             SemanticColor.Thinking => new(35, 90, 130, 80, 223),
-            SemanticColor.Info => new(34, 67, 49, 91, 125),
+            SemanticColor.Info => new(34, 67, 52, 94, 128),
             SemanticColor.SyntaxKeyword => new(35, 128, 44, 112, 180),
             SemanticColor.SyntaxType => new(36, 74, 9, 105, 218),
             SemanticColor.SyntaxString => new(32, 107, 31, 122, 79),
@@ -607,6 +612,7 @@ internal sealed class TuiTheme
         ToolTitle,
         ToolTarget,
         ToolPath,
+        ToolWarn,
         ToolError,
         AnimDim,
         AnimLow,

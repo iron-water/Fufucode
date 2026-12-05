@@ -297,9 +297,12 @@ internal static class ToolCallProjection
             case ToolCardKind.Command:
             {
                 var parameters = new List<ToolCardText>();
+                AddFact(parameters, "mode", StringArg(value, "mode"));
                 AddFact(parameters, "cwd", StringArg(value, "cwd", "working_directory", "workdir"));
                 AddFact(parameters, "shell", StringArg(value, "shell"));
-                AddNumberFact(parameters, "timeout_seconds", value, "timeout_seconds");
+                if (value.TryGetProperty("timeout_seconds", out var to) && to.ValueKind == JsonValueKind.Number &&
+                    to.TryGetInt64(out var secs))
+                    AddFact(parameters, "timeout", $"{secs.ToString(CultureInfo.InvariantCulture)}s");
                 AddTextSection(sections, "参数", parameters);
                 var command = StringArg(value, "command", "cmd", "script");
                 if (!string.IsNullOrEmpty(command))
@@ -342,9 +345,11 @@ internal static class ToolCallProjection
                 sections.Add(Bound("状态", command.Prefix, maxLines: 16, maxChars: 3 * 1024));
             if (command.ExitLabel is not null)
                 sections.Add(TextSection("ExitCode", [new(command.ExitLabel,
-                    command.ExitCode == 0 ? Ink.DiffAdded : Ink.Error)]));
-            AddCommandStream(sections, "STDOUT", command.Stdout);
-            AddCommandStream(sections, "STDERR", command.Stderr, stderr: true);
+                    command.ExitCode == 0 ? Ink.ToolSuccess : Ink.Error)]));
+            if (!string.IsNullOrEmpty(command.Stdout))
+                AddCommandStream(sections, "STDOUT", command.Stdout);
+            if (!string.IsNullOrEmpty(command.Stderr))
+                AddCommandStream(sections, "STDERR", command.Stderr, stderr: true);
             return;
         }
 
@@ -386,13 +391,11 @@ internal static class ToolCallProjection
 
     private static void AddCommandStream(List<ToolCardSection> sections, string title, string? text, bool stderr = false)
     {
-        if (text is null) return;
-        if (text.Length == 0)
-        {
-            sections.Add(TextSection(title, [new("无输出", Ink.Quiet)]));
-            return;
-        }
-        sections.Add(Bound(title, text, LooksLikeDiff(text) ? "diff" : null,
+        if (string.IsNullOrEmpty(text)) return;
+        var lang = !stderr && LooksLikeDiff(text) ? "diff"
+            : !stderr && LooksLikeJson(text) ? "json"
+            : null;
+        sections.Add(Bound(title, text, lang,
             maxLines: OutputLineLimit, maxChars: OutputCharLimit,
             lineInk: stderr ? StderrInk : LogInk));
     }
@@ -411,11 +414,9 @@ internal static class ToolCallProjection
                 root is { } r ? PathArg(r) : null,
             ToolCardKind.Grep => root is { } r ? StringArg(r, "pattern", "query") : null,
             ToolCardKind.Glob => root is { } r ? StringArg(r, "pattern", "glob") : null,
-            ToolCardKind.Command => command.Structured && !string.IsNullOrWhiteSpace(command.Prefix)
-                ? null
-                : root is { } r
-                    ? FirstLine(StringArg(r, "command", "cmd", "script"))
-                    : null,
+            ToolCardKind.Command => root is { } r
+                ? SummarizeCommandTarget(StringArg(r, "command", "cmd", "script"))
+                : null,
             ToolCardKind.Plan => plan.Active?.Title,
             ToolCardKind.Task => root is { } r
                 ? FirstLine(StringArg(r, "agent", "subagent", "name", "description", "task", "job_id", "jobId"))
@@ -475,8 +476,8 @@ internal static class ToolCallProjection
             case ToolCardKind.Command:
                 if (command.ExitCode is { } exit) stats.Add($"退出码 {exit}");
                 else if (command.ExitLabel is not null) stats.Add("退出 " + command.ExitLabel);
-                if (command.Stdout is not null) stats.Add($"stdout {LineCount(command.Stdout)} 行");
-                if (command.Stderr is not null) stats.Add($"stderr {LineCount(command.Stderr)} 行");
+                if (!string.IsNullOrEmpty(command.Stdout)) stats.Add($"stdout {LineCount(command.Stdout)} 行");
+                if (!string.IsNullOrEmpty(command.Stderr)) stats.Add($"stderr {LineCount(command.Stderr)} 行");
                 break;
             case ToolCardKind.Plan:
                 if (plan.HasItems) stats.Add($"计划 {plan.Completed}/{plan.Items.Count}");
@@ -534,13 +535,32 @@ internal static class ToolCallProjection
         if (codeEnd < 0) return CommandFacts.Empty;
         var codeText = output[codeStart..codeEnd].Trim();
         const string stdoutHeader = "\nSTDOUT:\n";
-        if (!output.AsSpan(codeEnd).StartsWith(stdoutHeader, StringComparison.Ordinal)) return CommandFacts.Empty;
-        var stdoutStart = codeEnd + stdoutHeader.Length;
-        var stderrHead = output.IndexOf("\nSTDERR:\n", stdoutStart, StringComparison.Ordinal);
+        int stdoutStart;
+        int stderrHead;
+        if (output.AsSpan(codeEnd).StartsWith(stdoutHeader, StringComparison.Ordinal))
+        {
+            stdoutStart = codeEnd + stdoutHeader.Length;
+            stderrHead = output.IndexOf("\nSTDERR:", stdoutStart, StringComparison.Ordinal);
+            if (stderrHead < 0 && output.AsSpan(codeEnd + stdoutHeader.Length - 1).StartsWith("\nSTDERR:", StringComparison.Ordinal))
+            {
+                stdoutStart = codeEnd + stdoutHeader.Length - 1;
+                stderrHead = stdoutStart;
+            }
+        }
+        else
+        {
+            return CommandFacts.Empty;
+        }
         if (stderrHead < 0) return CommandFacts.Empty;
-        var stderrStart = stderrHead + "\nSTDERR:\n".Length;
+        var afterStderr = stderrHead + "\nSTDERR:".Length;
+        string stderr;
+        if (afterStderr == output.Length)
+            stderr = "";
+        else if (output[afterStderr] == '\n')
+            stderr = output[(afterStderr + 1)..];
+        else
+            return CommandFacts.Empty;
         var stdout = output[stdoutStart..stderrHead];
-        var stderr = output[stderrStart..];
         int? exit = int.TryParse(codeText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var code)
             ? code
             : null;
@@ -694,7 +714,7 @@ internal static class ToolCallProjection
 
         var lines = new List<ToolCardText>(headLines.Count + tailLines.Count + 1);
         lines.AddRange(headLines.Select(line => Line(line, language, lineInk)));
-        lines.Add(new($"… [已截断：共 {source.Length} 行 / {totalChars} 字符，仅显示头尾摘录]", Ink.DiffMeta));
+        lines.Add(new($"… [已截断：共 {source.Length} 行 / {totalChars} 字符，仅显示头尾摘录]", Ink.ToolWarn));
         lines.AddRange(tailLines.Select(line => Line(line, language, lineInk)));
         return new(title, lines, markdown, true);
     }
@@ -792,15 +812,15 @@ internal static class ToolCallProjection
         ToolCardKind.Read => "读取",
         ToolCardKind.Write => "写入",
         ToolCardKind.Edit => "编辑",
-        ToolCardKind.List => "浏览目录",
+        ToolCardKind.List => "目录",
         ToolCardKind.Grep => "搜索",
-        ToolCardKind.Glob => "查找文件",
-        ToolCardKind.Command => "执行命令",
-        ToolCardKind.Plan => "更新计划",
-        ToolCardKind.Task => "子代理",
+        ToolCardKind.Glob => "查找",
+        ToolCardKind.Command => "命令",
+        ToolCardKind.Plan => "计划",
+        ToolCardKind.Task => "代理",
         ToolCardKind.Plugin => "插件工具",
-        ToolCardKind.WebSearch => "网页搜索",
-        ToolCardKind.Fetch => "抓取网页",
+        ToolCardKind.WebSearch => "搜网",
+        ToolCardKind.Fetch => "抓取",
         _ => name
     };
 
@@ -837,19 +857,274 @@ internal static class ToolCallProjection
 
     private static Ink GlobInk(string line) => line.StartsWith('[') ? Ink.Quiet : Ink.Code;
 
-    private static Ink LogInk(string line) => ContainsWord(line, "error", "fail", "fatal", "panic")
-        ? Ink.Error
-        : ContainsWord(line, "warn") ? Ink.SyntaxKeyword : Ink.Tool;
+    private static Ink LogInk(string line)
+    {
+        var trimmed = line.TrimStart();
+        if (trimmed.Length == 0) return Ink.ToolTarget;
+        if (IsZeroCountSummary(trimmed)) return Ink.ToolTarget;
+        if (trimmed.StartsWith("error:", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.StartsWith("fatal:", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.StartsWith("panic:", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.StartsWith("FAIL ", StringComparison.Ordinal) ||
+            trimmed.StartsWith("Traceback ", StringComparison.Ordinal) ||
+            trimmed.Contains(": error CS", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.Contains(": error TS", StringComparison.OrdinalIgnoreCase))
+            return Ink.Error;
+        if (trimmed.StartsWith("warning:", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.StartsWith("warn:", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.Contains(": warning ", StringComparison.OrdinalIgnoreCase))
+            return Ink.ToolWarn;
+        return Ink.ToolTarget;
+    }
 
-    private static Ink StderrInk(string line) => ContainsWord(line, "warn") ? Ink.SyntaxKeyword : Ink.Error;
+    private static Ink StderrInk(string line)
+    {
+        var trimmed = line.TrimStart();
+        if (trimmed.Contains("warn", StringComparison.OrdinalIgnoreCase) &&
+            !trimmed.StartsWith("error", StringComparison.OrdinalIgnoreCase))
+            return Ink.ToolWarn;
+        return Ink.Error;
+    }
 
-    private static bool ContainsWord(string line, params string[] words) =>
-        words.Any(word => line.Contains(word, StringComparison.OrdinalIgnoreCase));
+    private static bool IsZeroCountSummary(string line) =>
+        line.Contains("0 error", StringComparison.OrdinalIgnoreCase) ||
+        line.Contains("0 个错误", StringComparison.Ordinal) ||
+        line.Contains("0 failed", StringComparison.OrdinalIgnoreCase);
 
     private static string SafeSingle(string? value, string fallback)
     {
         var clean = TerminalText.SingleLine(value ?? "").Trim();
         return clean.Length == 0 ? fallback : clean;
+    }
+
+    internal static string? SummarizeCommandTarget(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return null;
+        var clean = TerminalText.Clean(value).Replace("\r\n", "\n", StringComparison.Ordinal).Trim();
+        if (clean.Length == 0) return null;
+
+        var rawLines = clean.Split('\n');
+        var assignedVars = new Dictionary<string, string>(StringComparer.Ordinal);
+        var statements = new List<string>(rawLines.Length);
+        var inHereString = false;
+        char hereQuote = '\0';
+        var hereBodyLines = 0;
+        string? herePipe = null;
+        string? hereFirstLine = null;
+        string? hereVarName = null;
+
+        foreach (var raw in rawLines)
+        {
+            var trimmed = raw.Trim();
+            if (inHereString)
+            {
+                if (StartsWithHereClose(trimmed, hereQuote, out var tail))
+                {
+                    inHereString = false;
+                    var cleanTail = tail.TrimStart('|', ' ');
+                    if (cleanTail.Length > 0) herePipe = CollapseSpaces(cleanTail);
+                    if (hereVarName is not null)
+                        assignedVars[hereVarName] = $"(脚本 {hereBodyLines} 行)";
+                }
+                else
+                {
+                    hereBodyLines++;
+                    if (hereFirstLine is null && !IsBoilerplateCommandLine(trimmed))
+                        hereFirstLine = trimmed;
+                }
+                continue;
+            }
+
+            if (TryStartHereString(trimmed, out hereQuote, out hereVarName))
+            {
+                inHereString = true;
+                hereBodyLines = 0;
+                herePipe = null;
+                hereFirstLine = null;
+                continue;
+            }
+
+            foreach (var part in SplitTopLevelStatements(trimmed))
+            {
+                var stmt = CollapseSpaces(part);
+                if (stmt.Length == 0 || IsBoilerplateCommandLine(stmt)) continue;
+                if (TryParseSimpleAssignment(stmt, out var varName, out var varVal))
+                {
+                    assignedVars[varName] = FormatAssignedHint(varVal);
+                    continue;
+                }
+                statements.Add(SubstituteVarHints(stmt, assignedVars));
+            }
+        }
+
+        if (statements.Count > 0)
+        {
+            var primary = statements[0];
+            if (hereBodyLines > 0 && statements.Count == 1 && hereVarName is null)
+                return TerminalText.SingleLine($"{primary} (脚本 {hereBodyLines} 行)").Trim();
+            return TerminalText.SingleLine(primary).Trim();
+        }
+
+        if (herePipe is { Length: > 0 })
+            return TerminalText.SingleLine(hereBodyLines > 0 ? $"{herePipe}  (脚本 {hereBodyLines} 行)" : herePipe).Trim();
+
+        if (hereFirstLine is { Length: > 0 })
+            return TerminalText.SingleLine(hereBodyLines > 1 ? $"{hereFirstLine}  (+{hereBodyLines - 1} 行)" : hereFirstLine).Trim();
+
+        if (inHereString || hereBodyLines > 0)
+            return $"内联脚本 ({hereBodyLines} 行)";
+
+        return FirstLine(value);
+    }
+
+    private static bool TryStartHereString(string trimmed, out char quote, out string? varName)
+    {
+        quote = '\0';
+        varName = null;
+        if (trimmed is "@'" or "@\"")
+        {
+            quote = trimmed[1];
+            return true;
+        }
+        var eq = trimmed.IndexOf('=');
+        if (eq > 1 && trimmed[0] == '$')
+        {
+            var lhs = trimmed[..eq].Trim();
+            var rhs = trimmed[(eq + 1)..].Trim();
+            if (IsIdentifier(lhs.AsSpan(1)) && rhs is "@'" or "@\"")
+            {
+                varName = lhs;
+                quote = rhs[1];
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool StartsWithHereClose(string trimmed, char quote, out string tail)
+    {
+        tail = "";
+        if (trimmed.Length >= 2 && trimmed[0] == quote && trimmed[1] == '@')
+        {
+            tail = trimmed[2..].Trim();
+            return true;
+        }
+        return false;
+    }
+
+    private static bool IsBoilerplateCommandLine(string stmt) =>
+        stmt.Length == 0 ||
+        stmt.StartsWith('#') ||
+        stmt.StartsWith("Set-StrictMode", StringComparison.OrdinalIgnoreCase) ||
+        stmt.StartsWith("$ErrorActionPreference", StringComparison.OrdinalIgnoreCase) ||
+        stmt.StartsWith("[Console]::OutputEncoding", StringComparison.OrdinalIgnoreCase) ||
+        stmt.StartsWith("@echo off", StringComparison.OrdinalIgnoreCase) ||
+        stmt.StartsWith("chcp ", StringComparison.OrdinalIgnoreCase);
+
+    private static List<string> SplitTopLevelStatements(string line)
+    {
+        var result = new List<string>();
+        var start = 0;
+        char quote = '\0';
+        for (var i = 0; i < line.Length; i++)
+        {
+            var ch = line[i];
+            if (quote != '\0')
+            {
+                if (ch == quote && (quote == '\'' || i == 0 || line[i - 1] != '`')) quote = '\0';
+                continue;
+            }
+            if (ch is '\'' or '"') { quote = ch; continue; }
+            if (ch == ';')
+            {
+                if (i > start) result.Add(line[start..i]);
+                start = i + 1;
+            }
+        }
+        if (start < line.Length) result.Add(line[start..]);
+        return result;
+    }
+
+    private static bool TryParseSimpleAssignment(string stmt, out string varName, out string value)
+    {
+        varName = "";
+        value = "";
+        if (!stmt.StartsWith('$')) return false;
+        var eq = stmt.IndexOf('=');
+        if (eq <= 1 || eq + 1 >= stmt.Length) return false;
+        // Skip $env:FOO = ... environment overrides vs path vars
+        var lhs = stmt[..eq].Trim();
+        if (!IsIdentifier(lhs.AsSpan(1))) return false;
+        var rhs = stmt[(eq + 1)..].Trim();
+        if (rhs.Length >= 2 && ((rhs[0] == '"' && rhs[^1] == '"') || (rhs[0] == '\'' && rhs[^1] == '\'')))
+            rhs = rhs[1..^1];
+        if (rhs.Length == 0) return false;
+        varName = lhs;
+        value = rhs;
+        return true;
+    }
+
+    private static string FormatAssignedHint(string val)
+    {
+        if (val.IndexOfAny(['/', '\\']) >= 0)
+        {
+            var leaf = Path.GetFileName(val.TrimEnd('/', '\\'));
+            if (leaf.Length > 0) return leaf;
+        }
+        return val.Length <= 24 ? val : val[..24] + "…";
+    }
+
+    private static string SubstituteVarHints(string stmt, Dictionary<string, string> vars)
+    {
+        if (vars.Count == 0 || !stmt.Contains('$')) return stmt;
+        foreach (var (k, v) in vars)
+        {
+            var idx = stmt.IndexOf(k, StringComparison.Ordinal);
+            while (idx >= 0)
+            {
+                var after = idx + k.Length;
+                if (after >= stmt.Length || !(char.IsAsciiLetterOrDigit(stmt[after]) || stmt[after] == '_'))
+                    stmt = string.Concat(stmt.AsSpan(0, idx), v, stmt.AsSpan(after));
+                idx = stmt.IndexOf(k, Math.Min(stmt.Length, idx + v.Length), StringComparison.Ordinal);
+            }
+        }
+        return stmt;
+    }
+
+    private static bool IsIdentifier(ReadOnlySpan<char> span)
+    {
+        if (span.IsEmpty || !(char.IsAsciiLetter(span[0]) || span[0] == '_')) return false;
+        for (var i = 1; i < span.Length; i++)
+            if (!(char.IsAsciiLetterOrDigit(span[i]) || span[i] == '_')) return false;
+        return true;
+    }
+
+    private static string CollapseSpaces(string text)
+    {
+        var trimmed = text.Trim();
+        if (!trimmed.Contains("  ", StringComparison.Ordinal) && !trimmed.Contains('\t')) return trimmed;
+        var sb = new StringBuilder(trimmed.Length);
+        var prevWs = false;
+        foreach (var ch in trimmed)
+        {
+            if (ch is ' ' or '\t')
+            {
+                if (!prevWs) sb.Append(' ');
+                prevWs = true;
+            }
+            else
+            {
+                sb.Append(ch);
+                prevWs = false;
+            }
+        }
+        return sb.ToString();
+    }
+
+    private static bool LooksLikeJson(string text)
+    {
+        var t = text.AsSpan().Trim();
+        return t.Length >= 2 && ((t[0] == '{' && t[^1] == '}') || (t[0] == '[' && t[^1] == ']'));
     }
 
     private static string? FirstLine(string? value)

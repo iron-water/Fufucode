@@ -16,7 +16,10 @@ internal sealed record ShellRunResult(
     int ExitCode,
     string Output,
     bool IncludeInContext,
-    bool TimedOut);
+    bool TimedOut,
+    string Stdout = "",
+    string Stderr = "",
+    long DurationMs = 0);
 
 internal static partial class ComposerInputExtractor
 {
@@ -194,6 +197,7 @@ internal static partial class ComposerInputExtractor
         psi.Environment["NO_COLOR"] = "1";
         psi.Environment["TERM"] = "dumb";
 
+        var sw = Stopwatch.StartNew();
         using var process = new Process { StartInfo = psi };
         process.Start();
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -239,12 +243,20 @@ internal static partial class ComposerInputExtractor
         var stderr = "";
         try { stdout = await stdoutTask.ConfigureAwait(false); } catch { }
         try { stderr = await stderrTask.ConfigureAwait(false); } catch { }
+        sw.Stop();
+        var cleanStdout = stdout.TrimEnd('\r', '\n');
+        var cleanStderr = stderr.TrimEnd('\r', '\n');
+        if (cleanStdout.Length > 16384)
+            cleanStdout = cleanStdout[..16384] + "\n… [输出已截断]";
+        if (cleanStderr.Length > 16384)
+            cleanStderr = cleanStderr[..16384] + "\n… [输出已截断]";
         var combined = string.IsNullOrEmpty(stderr) ? stdout
             : string.IsNullOrEmpty(stdout) ? stderr
             : stdout.TrimEnd('\r', '\n') + "\n" + stderr;
         if (combined.Length > 16384)
             combined = combined[..16384] + "\n… [输出已截断]";
-        return new(command, timedOut ? -1 : process.ExitCode, combined.TrimEnd('\r', '\n'), includeInContext, timedOut);
+        return new(command, timedOut ? -1 : process.ExitCode, combined.TrimEnd('\r', '\n'),
+            includeInContext, timedOut, cleanStdout, cleanStderr, sw.ElapsedMilliseconds);
     }
 
     private static (string Exe, string[] Args) ResolveShell(string command)

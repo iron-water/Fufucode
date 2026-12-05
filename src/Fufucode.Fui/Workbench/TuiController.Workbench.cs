@@ -1,5 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
+using Fufucode.App.Abstractions;
 using Fufucode.Core;
 using Fufucode.Core.Security;
 
@@ -60,7 +62,8 @@ internal sealed partial class TuiController
         FuiDequeuedPrompt? Dequeued = null,
         string? Query = null,
         string? SelectedValue = null,
-        string? Error = null);
+        string? Error = null,
+        ToolCallSnapshot? Tool = null);
     private sealed record Job(string Id, Task<Result> Task, CancellationTokenSource Lifetime, bool Cancellable)
     {
         public bool PreemptedByApproval { get; set; }
@@ -232,6 +235,13 @@ internal sealed partial class TuiController
                     Info($"已附加 {file.Path}{desc}", [new TuiImage(file.Path, file.MimeType, file.ImageBytes, MaxRows: 8)]);
                 }
                 else Info($"已附加 {file.Path}");
+            }
+            if (result.Tool is { } toolResult)
+            {
+                var toolIndex = _lines.Count;
+                AppendLine("tool", toolResult.Output ?? "", tool: toolResult, images: result.Images);
+                _toolOverrides[toolIndex] = "compact";
+                if (!done.PreemptedByApproval) _scroll = 0;
             }
             if (result.Action?.Notice is { Length: > 0 } notice)
             {
@@ -853,12 +863,23 @@ internal sealed partial class TuiController
                     contextSession.AddContextNote(note.ToString());
                     injected = true;
                 }
-                var mode = !shell.IncludeInContext ? "仅本地输出"
-                    : injected ? "已加入模型上下文"
-                    : "仅本地输出（当前会话不支持上下文注入）";
-                var state = shell.TimedOut ? "超时" : $"退出码 {shell.ExitCode}";
-                var body = string.IsNullOrEmpty(shell.Output) ? "(无输出)" : shell.Output;
-                return new Result(Action: new(Notice: $"$ {shell.Command} [{state} · {mode}]\n{body}"));
+                var mode = !shell.IncludeInContext ? "!! · 仅本地输出"
+                    : injected ? "! · 已加入模型上下文"
+                    : "! · 仅本地输出（当前会话不支持上下文注入）";
+                var argsJson = JsonSerializer.Serialize(new { command = shell.Command, mode });
+                var exitCode = shell.TimedOut ? -1 : shell.ExitCode;
+                var structured = $"ExitCode: {exitCode}\nSTDOUT:\n{shell.Stdout}\nSTDERR:\n{shell.Stderr}";
+                var status = shell.TimedOut || shell.ExitCode != 0 ? ToolCallStatus.Failed : ToolCallStatus.Completed;
+                var statusText = shell.TimedOut ? "超时" : shell.ExitCode != 0 ? $"退出码 {shell.ExitCode}" : null;
+                var tool = new ToolCallSnapshot(
+                    Name: "run_command",
+                    ArgumentsJson: argsJson,
+                    Status: status,
+                    StatusText: statusText,
+                    Output: structured,
+                    IsErrorOutput: status == ToolCallStatus.Failed,
+                    DurationMs: shell.DurationMs);
+                return new Result(Tool: tool);
             }
             finally
             {

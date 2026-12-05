@@ -254,7 +254,8 @@ internal static class OmpInputTests
             await WaitUntilAsync(() =>
             {
                 controller.Update();
-                return controller.View().Lines.Any(l => l.Kind == "info" && l.Text.Contains("local_only", StringComparison.Ordinal));
+                return controller.View().Lines.Any(l => l.Kind == "tool" && l.Tool is not null &&
+                    l.Text.Contains("local_only", StringComparison.Ordinal));
             });
             Eq(1, session.ContextNotes.Count, "!! command does not inject output into model context");
 

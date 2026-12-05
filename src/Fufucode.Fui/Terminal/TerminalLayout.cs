@@ -13,7 +13,7 @@ internal enum Ink
     SyntaxKeyword, SyntaxType, SyntaxString, SyntaxNumber, SyntaxComment, SyntaxFunction, SyntaxProperty,
     SyntaxOperator, DiffAdded, DiffRemoved, DiffMeta, Link, MarkdownStrong, MarkdownEmphasis, MarkdownStrike,
     QuoteBar, Quote, ToolSuccess, ToolRunning,
-    ToolBorder, ToolTitle, ToolTarget, ToolPath, ToolError,
+    ToolBorder, ToolTitle, ToolTarget, ToolPath, ToolWarn, ToolError,
     AnimDim, AnimLow, AnimMid, AnimBright, AnimPeak, AnimNoteLow, AnimNotePeak,
     MarkdownStrongEmphasis, MarkdownUnderline, MarkdownHighlight, MarkdownKbd, MarkdownScript, MarkdownAbbr,
     Heading1, Heading2, Heading3, Heading4, Heading5, Heading6,
@@ -160,7 +160,7 @@ internal sealed class TerminalLayout
         var approvalTitleFits = TerminalText.Width(approvalTitle) + 16 <= columns;
         var approvalContent = approvalTitleFits ? approvalDetail : request;
         var approval = new List<TerminalText.Slice>();
-        var approvalWidth = Math.Max(1, columns - (columns >= 24 ? 4 : 2));
+        var approvalWidth = Math.Max(1, columns - (columns >= 8 ? 3 : 2));
         if (approvalContent.Length != 0) TerminalText.Wrap(approvalContent, approvalWidth, 0, approval);
         var approvalRoom = Math.Max(1, height - headerRows - statusRows - composerBottomRows -
             keepTranscript - 1);
@@ -430,16 +430,17 @@ internal sealed class TerminalLayout
         var approvalAction = "";
         if (approvalRows > 0)
         {
-            rows[row++] = new(ApprovalTop(approvalTitleFits ? approvalTitle : "", columns), Ink.Approval);
+            rows[row++] = ApprovalTopRow(approvalTitleFits ? approvalTitle : "", columns);
             if (approvalRows == 2)
-                rows[row++] = new(ApprovalDivider(columns), Ink.Approval);
+                rows[row++] = ApprovalDividerRow(columns);
             else if (approvalRows >= 3)
             {
                 for (var i = 0; i < approvalRows - 2; i++)
-                    rows[row++] = new(ApprovalContent(approval[i].Text, columns), Ink.Approval);
+                    rows[row++] = ApprovalContentRow(approval[i].Text, columns);
                 approvalRow = row;
-                approvalAction = ApprovalAction(canApprove, view.ApprovalAllowsSession, columns);
-                rows[row++] = new(approvalAction, Ink.Approval);
+                var actionRow = ApprovalActionRow(canApprove, view.ApprovalAllowsSession, columns);
+                approvalAction = actionRow.Text;
+                rows[row++] = actionRow;
             }
         }
 
@@ -1418,23 +1419,39 @@ internal sealed class TerminalLayout
     private static int Blend(int foreground, int background, int alpha) =>
         (foreground * alpha + background * (255 - alpha) + 127) / 255;
 
-    private static string ApprovalTop(string title, int columns)
+    private static ScreenRow ApprovalTopRow(string title, int columns)
     {
-        if (columns <= 0) return "";
-        if (columns == 1) return "╭";
+        if (columns <= 0) return new("", Ink.Approval);
+        if (columns == 1) return new("╭", Ink.Approval);
         title = TerminalText.SingleLine(title);
-        var label = title.Length == 0 ? " ! 需要许可 " : " ! 需要许可 · " + title + " ";
-        label = TerminalText.Clip(label, Math.Max(0, columns - 4));
-        var line = "╭─" + label;
-        return TerminalText.Clip(line + new string('─', Math.Max(0, columns - TerminalText.Width(line) - 1)) + "╮",
-            columns);
+        var spans = new List<StyledSpan>(4);
+        var remaining = columns;
+        void Push(string text, Ink ink, bool clip = false)
+        {
+            if (remaining <= 0 || text.Length == 0) return;
+            var shown = clip ? TerminalText.Clip(text, remaining) : text;
+            var w = TerminalText.Width(shown);
+            if (w == 0 || w > remaining) return;
+            spans.Add(new(shown, ink));
+            remaining -= w;
+        }
+        Push("╭── ", Ink.ToolBorder);
+        Push("! 需要许可", Ink.ToolWarn, clip: true);
+        if (title.Length > 0 && remaining > 4)
+        {
+            Push(" · ", Ink.ToolBorder);
+            Push(title, Ink.ToolTitle, clip: true);
+        }
+        var list = StyledSpanList.From(spans);
+        return new(TerminalText.Clip(list.Text, columns), Ink.Approval, Spans: list);
     }
 
-    private static string ApprovalDivider(int columns)
+    private static ScreenRow ApprovalDividerRow(int columns)
     {
-        if (columns <= 0) return "";
-        if (columns == 1) return "╰";
-        return "╰" + new string('─', Math.Max(0, columns - 2)) + "╯";
+        if (columns <= 0) return new("", Ink.Approval);
+        if (columns == 1) return new("╰", Ink.Approval);
+        var text = TerminalText.Clip("╰──", columns);
+        return new(text, Ink.Approval, Spans: StyledSpanList.From([new(text, Ink.ToolBorder)]));
     }
 
     private const string ApprovalOnceKey = "F2 仅本次允许";
@@ -1445,29 +1462,84 @@ internal sealed class TerminalLayout
     private static string ApprovalKeys(bool allowSession) =>
         allowSession ? $"! {ApprovalOnceKey} · F3 拒绝" : "! F2 允许 · F3 拒绝";
 
-    private static string ApprovalAction(bool canApprove, bool allowSession, int columns)
+    private static ScreenRow ApprovalActionRow(bool canApprove, bool allowSession, int columns)
     {
         var text = !canApprove ? "! F3 拒绝 · 放大窗口查看请求"
             : allowSession ? $"{ApprovalKeys(true)} · {ApprovalSessionKey}" : ApprovalKeys(false);
-        if (columns <= 0) return "";
-        if (columns < 8) return TerminalText.Clip(text, columns);
-        const string left = "╰─ ";
-        const string right = "─╯";
-        var available = Math.Max(0, columns - TerminalText.Width(left) - TerminalText.Width(right));
-        var shown = TerminalText.Clip(text + " ", available);
-        var fill = Math.Max(0, available - TerminalText.Width(shown));
-        return TerminalText.Clip(left + shown + new string('─', fill) + right, columns);
+        if (columns <= 0) return new("", Ink.Approval);
+        if (columns < 8)
+        {
+            var clipped = TerminalText.Clip(text, columns);
+            return new(clipped, Ink.Approval, Spans: StyledSpanList.From([new(clipped, Ink.ToolWarn)]));
+        }
+
+        var spans = new List<StyledSpan>(6);
+        var remaining = columns;
+        void Push(string part, Ink ink, bool clip = false)
+        {
+            if (remaining <= 0 || part.Length == 0) return;
+            var shown = clip ? TerminalText.Clip(part, remaining) : part;
+            var w = TerminalText.Width(shown);
+            if (w == 0 || w > remaining) return;
+            spans.Add(new(shown, ink));
+            remaining -= w;
+        }
+
+        Push("╰── ", Ink.ToolBorder);
+        if (!canApprove)
+        {
+            Push("! F3 拒绝", Ink.ToolWarn, clip: true);
+            if (remaining >= 4)
+            {
+                Push(" · ", Ink.ToolBorder);
+                Push("放大窗口查看请求", Ink.ToolPath, clip: true);
+            }
+        }
+        else
+        {
+            Push("! " + (allowSession ? ApprovalOnceKey : "F2 允许"), Ink.ToolWarn, clip: true);
+            if (remaining >= 6)
+            {
+                Push(" · ", Ink.ToolBorder);
+                Push("F3 拒绝", Ink.ToolTarget, clip: true);
+            }
+            if (allowSession && remaining >= 6)
+            {
+                Push(" · ", Ink.ToolBorder);
+                Push(ApprovalSessionKey, Ink.ToolPath, clip: true);
+            }
+        }
+
+        var list = StyledSpanList.From(spans);
+        return new(TerminalText.Clip(list.Text, columns), Ink.Approval, Spans: list);
     }
 
-    private static string ApprovalContent(string text, int columns)
+    private static ScreenRow ApprovalContentRow(string text, int columns)
     {
-        if (columns <= 0) return "";
-        var rail = columns >= 8 ? "│ " : "  ";
-        var right = columns >= 8 ? " │" : "";
-        var inner = Math.Max(1, columns - TerminalText.Width(rail) - TerminalText.Width(right));
-        var shown = TerminalText.Clip(TerminalText.Clean(text), inner);
-        shown = Pad(shown, inner);
-        return TerminalText.Clip(rail + shown + right, columns);
+        if (columns <= 0) return new("", Ink.Approval);
+        var rail = columns >= 8 ? "│  " : "  ";
+        var railW = TerminalText.Width(rail);
+        var inner = Math.Max(1, columns - railW);
+        var clean = TerminalText.Clean(text);
+        var shown = TerminalText.Clip(clean, inner);
+        if (columns < 8)
+            return new(TerminalText.Clip(rail + shown, columns), Ink.Approval);
+
+        var spans = new List<StyledSpan>(4) { new(rail, Ink.ToolBorder) };
+        var sep = shown.IndexOfAny([':', '：']);
+        if (sep > 0 && sep < 12 && sep + 1 < shown.Length)
+        {
+            var head = shown[..(sep + 1)];
+            var tail = shown[(sep + 1)..];
+            spans.Add(new(head, Ink.ToolPath));
+            if (tail.Length > 0) spans.Add(new(tail, Ink.ToolTarget));
+        }
+        else if (shown.Length > 0)
+        {
+            spans.Add(new(shown, Ink.ToolTarget));
+        }
+        var list = StyledSpanList.From(spans);
+        return new(TerminalText.Clip(list.Text, columns), Ink.Approval, Spans: list);
     }
 
     private static ScreenRow ComposerRow(string prefix, TerminalText.Slice line, int lineIndex, string draft,
@@ -1568,7 +1640,17 @@ internal sealed class TerminalLayout
         string? previousVisibleKind = null;
         var assistantHeaderShownInTurn = false;
         var approvalText = approval is null ? "" : TerminalText.Clean(approval).Trim();
-        var projectPrefix = TerminalText.ProjectLabel(project);
+        var projectPrefix = string.IsNullOrWhiteSpace(project) ? "" : project.Trim().TrimEnd('/', '\\');
+        bool IsSkippableBetweenTools(int index)
+        {
+            if (index < 0 || index >= lines.Count) return false;
+            var candidate = lines[index];
+            if (candidate.Kind == "thinking" && !showThinking) return true;
+            if (approvalText.Length != 0 && candidate.Kind is "approval" or "info" &&
+                string.Equals(TerminalText.Clean(candidate.Text).Trim(), approvalText, StringComparison.Ordinal))
+                return true;
+            return false;
+        }
         bool IsCollapsedToolAt(int index)
         {
             if (index < 0 || index >= lines.Count) return false;
@@ -1578,6 +1660,15 @@ internal sealed class TerminalLayout
             if (toolOverrides is not null && toolOverrides.TryGetValue(index, out var ov))
                 exp = ov != "collapsed";
             return !exp;
+        }
+        bool HasAdjacentCollapsedTool(int startIndex, int step)
+        {
+            for (var idx = startIndex + step; idx >= 0 && idx < lines.Count; idx += step)
+            {
+                if (IsSkippableBetweenTools(idx)) continue;
+                return IsCollapsedToolAt(idx);
+            }
+            return false;
         }
         for (var i = 0; i < lines.Count; i++)
         {
@@ -1612,8 +1703,8 @@ internal sealed class TerminalLayout
             var toolGroup = default(ToolGroupContext);
             if (line.Kind == "tool" && !blockExpand)
             {
-                var prevTool = IsCollapsedToolAt(i - 1);
-                var nextTool = IsCollapsedToolAt(i + 1);
+                var prevTool = HasAdjacentCollapsedTool(i, -1);
+                var nextTool = HasAdjacentCollapsedTool(i, +1);
                 if (prevTool || nextTool)
                 {
                     var runCount = 0;
@@ -1623,9 +1714,15 @@ internal sealed class TerminalLayout
                     if (!prevTool)
                     {
                         var endIdx = i;
-                        while (endIdx < lines.Count && IsCollapsedToolAt(endIdx)) endIdx++;
-                        runCount = endIdx - i;
-                        runSummary = SummarizeToolRun(lines, i, endIdx, out runHasError, out runHasRunning);
+                        var groupIndices = new List<int>();
+                        while (endIdx < lines.Count)
+                        {
+                            if (IsCollapsedToolAt(endIdx)) groupIndices.Add(endIdx);
+                            else if (!IsSkippableBetweenTools(endIdx)) break;
+                            endIdx++;
+                        }
+                        runCount = groupIndices.Count;
+                        runSummary = SummarizeToolRun(lines, groupIndices, out runHasError, out runHasRunning);
                     }
                     toolGroup = new(InRun: true, IsFirst: !prevTool, IsLast: !nextTool,
                         RunCount: runCount, RunSummary: runSummary, RunHasError: runHasError,
@@ -1654,7 +1751,7 @@ internal sealed class TerminalLayout
         return row;
     }
 
-    private static string SummarizeToolRun(IReadOnlyList<TuiLine> lines, int start, int end,
+    private static string SummarizeToolRun(IReadOnlyList<TuiLine> lines, IReadOnlyList<int> indices,
         out bool hasError, out bool hasRunning)
     {
         hasError = false;
@@ -1662,7 +1759,7 @@ internal sealed class TerminalLayout
         var counts = new Dictionary<string, int>(StringComparer.Ordinal);
         var order = new List<string>(6);
         var failed = 0;
-        for (var i = start; i < end; i++)
+        foreach (var i in indices)
         {
             var line = lines[i];
             var tool = line.Tool is { } snap ? ToolCallProjection.Project(snap) : ToolCallProjection.ProjectLegacy(line.Text);
@@ -1702,6 +1799,41 @@ internal sealed class TerminalLayout
         string? ProjectPrefix);
 
     private static bool CompactKind(string kind) => kind is "thinking" or "tool";
+
+    internal static string ShortenPathsInText(string text, string? projectPrefix)
+    {
+        if (string.IsNullOrEmpty(text)) return text;
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        if (!string.IsNullOrWhiteSpace(projectPrefix))
+        {
+            var proj = projectPrefix.Trim().TrimEnd('/', '\\');
+            if (proj.Length > 0)
+            {
+                text = StripPrefixTokens(text, proj, "", comparison);
+                var label = TerminalText.ProjectLabel(proj);
+                if (label.Length > 0 && text.Length > label.Length + 1 &&
+                    text.StartsWith(label, comparison) && text[label.Length] is '/' or '\\')
+                {
+                    text = text[(label.Length + 1)..];
+                }
+            }
+        }
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile).TrimEnd('/', '\\');
+        if (home.Length > 0)
+        {
+            text = text.Replace(home + "\\", "~\\", comparison)
+                       .Replace(home + "/", "~/", comparison);
+            if (string.Equals(text, home, comparison)) text = "~";
+        }
+        return text;
+
+        static string StripPrefixTokens(string value, string root, string replacement, StringComparison cmp)
+        {
+            value = value.Replace(root + "\\", replacement, cmp)
+                         .Replace(root + "/", replacement, cmp);
+            return value;
+        }
+    }
 
     private static string Pad(string text, int width)
     {
@@ -1875,6 +2007,8 @@ internal sealed class TerminalLayout
 
             _rich = null;
             _markdown = null;
+            if (_kind == "info" && TryBuildStructuredInfoRows(line.Text, safeCols, projectRoot))
+                return;
             // A token may complete the previous grapheme. Reflow the final two rows, not the whole answer.
             // A control sequence split across chunks instead needs the full sanitizer state; never emit its suffix raw.
             if (_plain && old is not null && old.Kind == line.Kind && line.Text.StartsWith(old.Text, StringComparison.Ordinal))
@@ -2025,25 +2159,19 @@ internal sealed class TerminalLayout
                 return;
             }
 
-            if (detailed && safeCols >= 24)
-            {
-                BuildDetailedFramedTool(tool, line.Images, safeCols, borderInk, cell, resolveImage, group, markdownOptions, mathOptions, projectRoot);
-                return;
-            }
-
             _rows.Add(BuildToolHeadRow(tool, collapsed: false, detailed, safeCols, group));
             var innerWidth = Math.Max(1, safeCols - 3);
             if (detailed)
             {
-                AddToolSections(tool, safeCols, borderInk, framed: false, cell, resolveImage, markdownOptions, mathOptions, projectRoot);
-                AddToolAttachments(line.Images, innerWidth, cell, framed: false, markdownOptions, mathOptions, projectRoot);
+                AddToolSections(tool, safeCols, borderInk, cell, resolveImage, markdownOptions, mathOptions, projectRoot);
+                AddToolAttachments(line.Images, innerWidth, cell, markdownOptions, mathOptions, projectRoot);
                 if (safeCols >= 8)
                     _rows.Add(BuildRailFooterRow("点击折叠", safeCols, borderInk));
             }
             else
             {
                 var omitted = AddCompactToolPreview(tool, safeCols, borderInk);
-                AddToolAttachments(line.Images, innerWidth, cell, framed: false, markdownOptions, mathOptions, projectRoot);
+                AddToolAttachments(line.Images, innerWidth, cell, markdownOptions, mathOptions, projectRoot);
                 if (safeCols >= 10)
                 {
                     var footerText = omitted > 0
@@ -2056,7 +2184,7 @@ internal sealed class TerminalLayout
 
         private static ScreenRow BuildToolGroupHeaderRow(ToolGroupContext group, int columns)
         {
-            var spans = new List<StyledSpan>(6);
+            var spans = new List<StyledSpan>(8);
             var remaining = Math.Max(0, columns);
             void Push(string text, Ink ink, bool clip = false)
             {
@@ -2068,100 +2196,30 @@ internal sealed class TerminalLayout
                 remaining -= w;
             }
             var dotInk = group.RunHasRunning ? Ink.ToolRunning : group.RunHasError ? Ink.ToolError : Ink.Tool;
-            Push("╭─ ", Ink.ToolBorder);
+            Push("╭── ", Ink.ToolBorder);
             Push("● ", dotInk);
-            Push($"工具调用 ({group.RunCount})", Ink.ToolTitle, clip: true);
+            Push("工具调用 ", Ink.ToolTitle, clip: true);
+            Push($"({group.RunCount})", Ink.ToolWarn, clip: true);
             if (!string.IsNullOrWhiteSpace(group.RunSummary) && remaining >= 6)
-                Push("  " + group.RunSummary, Ink.ToolPath, clip: true);
+            {
+                Push("  ", Ink.Plain);
+                var parts = group.RunSummary.Split(" · ");
+                for (var i = 0; i < parts.Length && remaining > 0; i++)
+                {
+                    if (i > 0) Push(" · ", Ink.ToolBorder);
+                    var part = parts[i];
+                    var ink = part.EndsWith("失败", StringComparison.Ordinal) ? Ink.ToolError : Ink.ToolPath;
+                    Push(part, ink, clip: true);
+                }
+            }
             var list = StyledSpanList.From(spans);
             return new(TerminalText.Clip(list.Text, columns), Ink.ToolBorder, Spans: list);
         }
 
-        private void BuildDetailedFramedTool(ToolCardView tool, IReadOnlyList<TuiImage>? images, int width,
-            Ink borderInk, ImageCells? cell, Func<string, ResolvedImage?>? resolveImage, ToolGroupContext group,
-            MarkdownRenderOptions? markdownOptions = null, FormulaRenderOptions? mathOptions = null, string? projectRoot = null)
-        {
-            var headSpans = BuildToolSummarySpans(tool, collapsed: false, detailed: true,
-                Math.Max(1, width - 8), group, inTree: false);
-            _rows.Add(BuildFrameEdgeRow('╭', '╮', headSpans, width, borderInk, tool.IsError ? Ink.Error : Ink.Tool));
-
-            const int maxRows = 320;
-            var inner = Math.Max(1, width - 4);
-            foreach (var section in tool.Sections)
-            {
-                if (_rows.Count >= maxRows)
-                {
-                    AddFramedToolRow(new ScreenRow("… [显示内容已截断]", Ink.DiffMeta), width, borderInk, Ink.DiffMeta);
-                    break;
-                }
-                var labelSpans = new List<StyledSpan> { new(TerminalText.Clip(section.Title, Math.Max(1, width - 8)), Ink.ToolPath) };
-                _rows.Add(BuildFrameEdgeRow('├', '┤', labelSpans, width, borderInk, borderInk));
-
-                foreach (var row in ToolBodyRows(section, inner, cell, resolveImage, markdownOptions, mathOptions, projectRoot))
-                {
-                    if (_rows.Count >= maxRows)
-                    {
-                        AddFramedToolRow(new ScreenRow("… [显示内容已截断]", Ink.DiffMeta), width, borderInk, Ink.DiffMeta);
-                        break;
-                    }
-                    var bodyInk = row.Ink is Ink.Plain or Ink.Tool ? Ink.Assistant : row.Ink;
-                    AddFramedToolRow(row with { Ink = bodyInk }, width, borderInk, bodyInk);
-                }
-            }
-
-            if (images is { Count: > 0 })
-            {
-                _rich ??= new();
-                _rich.Project("", inner, cell, allowMarkdown: false, allowMath: false, resolveImage: null,
-                    images, Ink.Assistant, markdownOptions, mathOptions, projectRoot);
-                foreach (var imgRow in _rich.Rows)
-                {
-                    var bodyInk = imgRow.Ink == Ink.Plain ? Ink.Assistant : imgRow.Ink;
-                    AddFramedToolRow(imgRow with { Ink = bodyInk }, width, borderInk, bodyInk);
-                }
-            }
-
-            var footSpans = new List<StyledSpan> { new("点击折叠", Ink.ToolPath) };
-            _rows.Add(BuildFrameEdgeRow('╰', '╯', footSpans, width, borderInk, borderInk));
-        }
-
-        private static ScreenRow BuildFrameEdgeRow(char left, char right, List<StyledSpan> labelSpans,
-            int width, Ink borderInk, Ink rowInk)
-        {
-            var spans = new List<StyledSpan>(labelSpans.Count + 4);
-            var lead = $"{left}── ";
-            var leadW = TerminalText.Width(lead);
-            var maxLabel = Math.Max(0, width - leadW - 3);
-            if (maxLabel <= 0 || labelSpans.Count == 0)
-            {
-                var plain = $"{left}{new string('─', Math.Max(0, width - 2))}{right}";
-                return new(TerminalText.Clip(plain, width), rowInk, Spans: StyledSpanList.From([new(plain, borderInk)]));
-            }
-
-            spans.Add(new(lead, borderInk));
-            var used = leadW;
-            var rem = maxLabel;
-            foreach (var s in labelSpans)
-            {
-                if (rem <= 0) break;
-                var clipped = TerminalText.Clip(s.Text, rem);
-                var w = TerminalText.Width(clipped);
-                if (w == 0) continue;
-                spans.Add(s with { Text = clipped });
-                used += w;
-                rem -= w;
-            }
-            var tailLen = Math.Max(0, width - used - 2);
-            var tail = " " + new string('─', tailLen) + right;
-            spans.Add(new(tail, borderInk));
-            var list = StyledSpanList.From(spans);
-            return new(TerminalText.Clip(list.Text, width), rowInk, Spans: list);
-        }
-
         private static ScreenRow BuildRailFooterRow(string hint, int columns, Ink borderInk)
         {
-            var shown = TerminalText.Clip(hint, Math.Max(0, columns - 3));
-            var spans = new List<StyledSpan>(2) { new("╰─ ", borderInk) };
+            var shown = TerminalText.Clip(hint, Math.Max(0, columns - 4));
+            var spans = new List<StyledSpan>(2) { new("╰── ", borderInk) };
             if (shown.Length > 0) spans.Add(new(shown, Ink.ToolPath));
             var list = StyledSpanList.From(spans);
             return new(TerminalText.Clip(list.Text, columns), borderInk, Spans: list);
@@ -2171,7 +2229,7 @@ internal sealed class TerminalLayout
             ToolGroupContext group)
         {
             var inTree = collapsed && group.InRun;
-            var spans = new List<StyledSpan>(12);
+            var spans = new List<StyledSpan>(14);
             var remaining = Math.Max(0, columns);
 
             void Push(string text, Ink ink)
@@ -2186,14 +2244,14 @@ internal sealed class TerminalLayout
 
             if (inTree)
             {
-                Push(group.IsLast ? "╰─ " : "├─ ", Ink.ToolBorder);
+                Push(group.IsLast ? "╰── " : "├── ", Ink.ToolBorder);
             }
             else if (!collapsed)
             {
                 var railInk = tool.IsError ? Ink.ToolError
                     : tool.Status is ToolCallStatus.Running or ToolCallStatus.Pending ? Ink.ToolRunning
                     : Ink.ToolBorder;
-                Push("╭─ ", railInk);
+                Push("╭── ", railInk);
             }
 
             var summary = BuildToolSummarySpans(tool, collapsed, detailed, remaining, group, inTree);
@@ -2206,7 +2264,7 @@ internal sealed class TerminalLayout
         private static List<StyledSpan> BuildToolSummarySpans(ToolCardView tool, bool collapsed, bool detailed,
             int budget, ToolGroupContext group, bool inTree)
         {
-            var spans = new List<StyledSpan>(10);
+            var spans = new List<StyledSpan>(12);
             var remaining = Math.Max(0, budget);
 
             void Push(string text, Ink ink, bool clip = false)
@@ -2226,7 +2284,7 @@ internal sealed class TerminalLayout
                 Push(chevron, collapsed ? Ink.ToolBorder : Ink.Tool);
             }
 
-            // Status glyph: OMP-style restraint — omit redundant ✓ inside multi-tool trees so only running/failed pop.
+            // Status glyph: omit redundant ✓ inside multi-tool trees so only running/failed pop.
             if (tool.IsError)
             {
                 Push("✕ ", Ink.ToolError);
@@ -2244,22 +2302,31 @@ internal sealed class TerminalLayout
                 Push("✓ ", Ink.ToolSuccess);
             }
 
-            var verb = inTree && tool.Kind == ToolCardKind.Command ? "命令" : tool.Verb;
-            Push(verb, tool.IsError ? Ink.ToolError : Ink.ToolTitle, clip: true);
+            Push(tool.Verb, tool.IsError ? Ink.ToolError : Ink.ToolTitle, clip: true);
 
             if (tool.Status is ToolCallStatus.Running or ToolCallStatus.Pending or ToolCallStatus.Failed or ToolCallStatus.Cancelled)
                 Push(" " + tool.StatusLabel, tool.IsError ? Ink.ToolError
                     : tool.Status == ToolCallStatus.Cancelled ? Ink.ToolPath : Ink.ToolRunning);
 
             var compactStats = FormatCompactToolStats(tool.Stats);
-            var metaWidth = compactStats.Length > 0 ? TerminalText.Width(compactStats) + 2 : 0;
+            var statsWidth = compactStats.Length > 0 ? TerminalText.Width(compactStats) : 0;
+            var metaWidth = statsWidth > 0 ? statsWidth + 2 : 0;
 
             if (tool.Target is { Length: > 0 } rawTarget && remaining >= 4)
             {
-                var target = StripProjectPrefix(TerminalText.SingleLine(rawTarget), group.ProjectPrefix);
+                var target = TerminalLayout.ShortenPathsInText(TerminalText.SingleLine(rawTarget), group.ProjectPrefix);
                 Push("  ", Ink.Plain);
                 if (tool.Kind == ToolCardKind.Command)
-                    Push("$ ", Ink.ToolBorder);
+                {
+                    var argsSection = tool.Sections.FirstOrDefault(s => s.Title == "参数");
+                    var modeLine = argsSection?.Lines.FirstOrDefault(l => l.Text.StartsWith("模式  ", StringComparison.Ordinal))?.Text;
+                    var isLocalShell = modeLine is { Length: > 4 } && modeLine[4] == '!';
+                    var prompt = isLocalShell
+                        ? (modeLine![4..].StartsWith("!!", StringComparison.Ordinal) ? "!!$ " : "!$ ")
+                        : "$ ";
+                    var promptInk = tool.IsError || isLocalShell ? Ink.ToolWarn : Ink.Tool;
+                    Push(prompt, promptInk);
+                }
 
                 var sep = target.LastIndexOfAny(['/', '\\']);
                 if (sep > 0 && sep + 1 < target.Length && !target.Contains(' ') && tool.Kind != ToolCardKind.Command)
@@ -2270,7 +2337,6 @@ internal sealed class TerminalLayout
                     var targetBudget = metaWidth > 0 && remaining > metaWidth + 14 ? remaining - metaWidth : remaining;
                     if (inTree)
                     {
-                        // Inside grouped trees: filename hero FIRST, then legible muted directory path!
                         Push(name, Ink.ToolTarget, clip: true);
                         var dirRoom = Math.Min(remaining, targetBudget - nameW - 2);
                         if (dirRoom >= 6)
@@ -2302,23 +2368,37 @@ internal sealed class TerminalLayout
                 }
             }
 
-            if (compactStats.Length > 0 && remaining >= 4)
+            if (compactStats.Length > 0 && remaining >= statsWidth + 2)
+            {
+                var gap = Math.Max(2, remaining - statsWidth);
+                Push(new string(' ', gap), Ink.Plain);
+                var statParts = compactStats.Split(" · ");
+                for (var i = 0; i < statParts.Length && remaining > 0; i++)
+                {
+                    if (i > 0) Push(" · ", Ink.ToolBorder);
+                    var part = statParts[i];
+                    Push(part, StatPartInk(part), clip: true);
+                }
+            }
+            else if (compactStats.Length > 0 && remaining >= 4)
+            {
                 Push("  " + compactStats, Ink.ToolPath, clip: true);
+            }
 
             return spans;
         }
 
-        private static string StripProjectPrefix(string target, string? projectPrefix)
+        private static Ink StatPartInk(string part)
         {
-            if (string.IsNullOrWhiteSpace(projectPrefix)) return target;
-            var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-            if (target.Length > projectPrefix.Length + 1 &&
-                target.StartsWith(projectPrefix, comparison) &&
-                target[projectPrefix.Length] is '/' or '\\')
-            {
-                return target[(projectPrefix.Length + 1)..];
-            }
-            return target;
+            if (part.StartsWith("退出码 ", StringComparison.Ordinal) || part == "超时")
+                return Ink.ToolError;
+            if (part.StartsWith("stderr ", StringComparison.Ordinal))
+                return Ink.ToolWarn;
+            if (part.EndsWith('s') && !part.EndsWith("ms", StringComparison.Ordinal) &&
+                double.TryParse(part[..^1], System.Globalization.NumberStyles.Float,
+                    System.Globalization.CultureInfo.InvariantCulture, out var secs) && secs >= 3.0)
+                return Ink.ToolWarn;
+            return Ink.ToolPath;
         }
 
         private static string FormatCompactToolStats(IReadOnlyList<string> stats)
@@ -2342,6 +2422,7 @@ internal sealed class TerminalLayout
         private int AddCompactToolPreview(ToolCardView tool, int columns, Ink tone)
         {
             var emitted = 0;
+            var shownSections = 0;
             const string rail = "│  ";
             var contentW = Math.Max(1, columns - TerminalText.Width(rail));
             foreach (var section in tool.Sections)
@@ -2349,19 +2430,29 @@ internal sealed class TerminalLayout
                 if (emitted >= 3) break;
                 var first = section.Lines.FirstOrDefault(line => !string.IsNullOrWhiteSpace(line.Text));
                 if (first is null) continue;
+                var firstClean = TerminalText.SingleLine(first.Text);
+                if (tool.Kind == ToolCardKind.Command && section.Title == "命令" && section.Lines.Count == 1 &&
+                    !string.IsNullOrWhiteSpace(tool.Target) &&
+                    string.Equals(firstClean, TerminalText.SingleLine(tool.Target), StringComparison.Ordinal))
+                {
+                    shownSections++;
+                    continue;
+                }
+                shownSections++;
                 var remaining = Math.Max(0, section.Lines.Count - 1);
                 var title = TerminalText.SingleLine(section.Title);
-                var body = TerminalText.SingleLine(first.Text);
+                var titleInk = SectionTitleInk(title, tool.IsError);
+                var bodyInk = first.Ink is Ink.Plain or Ink.Tool ? Ink.ToolTarget : first.Ink;
                 var tail = remaining == 0 ? "" : $"  +{remaining} 行";
                 var spans = new List<StyledSpan>
                 {
                     new(rail, tone),
-                    new(title + "  ", Ink.ToolPath),
-                    new(body, Ink.ToolTarget)
+                    new(title + "  ", titleInk),
+                    new(firstClean, bodyInk)
                 };
                 if (tail.Length > 0) spans.Add(new(tail, Ink.ToolPath));
                 var fitted = FitSpans(spans, columns);
-                _rows.Add(new(fitted?.Text ?? TerminalText.Clip(rail + title + "  " + body + tail, columns), Ink.Assistant, Spans: fitted));
+                _rows.Add(new(fitted?.Text ?? TerminalText.Clip(rail + title + "  " + firstClean + tail, columns), Ink.Assistant, Spans: fitted));
                 emitted++;
             }
             if (emitted == 0 && !string.IsNullOrWhiteSpace(tool.StatusText))
@@ -2370,10 +2461,18 @@ internal sealed class TerminalLayout
                 _rows.Add(new(rail + text, Ink.ToolPath, Spans: StyledSpanList.From([new(rail, tone), new(text, Ink.ToolPath)])));
                 emitted++;
             }
-            return Math.Max(0, tool.Sections.Count - emitted);
+            return Math.Max(0, tool.Sections.Count - shownSections);
         }
 
-        private void AddToolSections(ToolCardView tool, int columns, Ink tone, bool framed,
+        private static Ink SectionTitleInk(string title, bool isError) => title switch
+        {
+            "STDERR" or "警告" => Ink.ToolWarn,
+            "错误" or "失败" => Ink.ToolError,
+            "ExitCode" => isError ? Ink.ToolError : Ink.ToolPath,
+            _ => Ink.ToolTitle
+        };
+
+        private void AddToolSections(ToolCardView tool, int columns, Ink tone,
             ImageCells? cell, Func<string, ResolvedImage?>? resolveImage,
             MarkdownRenderOptions? markdownOptions = null, FormulaRenderOptions? mathOptions = null, string? projectRoot = null)
         {
@@ -2384,81 +2483,351 @@ internal sealed class TerminalLayout
             {
                 if (_rows.Count >= maxRows)
                 {
-                    AddToolDisplayLimit(columns, tone, framed: false);
+                    AddToolDisplayLimit(columns, tone);
                     return;
                 }
-                var title = TerminalText.Clip(section.Title, width);
-                _rows.Add(new(rail + title, Ink.ToolPath, Spans: StyledSpanList.From([new(rail, tone), new(title, Ink.ToolPath)])));
+                var title = TerminalText.Clip(section.Title, Math.Max(1, columns - 4));
+                var titleInk = SectionTitleInk(section.Title, tool.IsError);
+                _rows.Add(new("├── " + title, titleInk,
+                    Spans: StyledSpanList.From([new("├── ", tone), new(title, titleInk)])));
 
                 foreach (var row in ToolBodyRows(section, width, cell, resolveImage, markdownOptions, mathOptions, projectRoot))
                 {
                     if (_rows.Count >= maxRows)
                     {
-                        AddToolDisplayLimit(columns, tone, framed: false);
+                        AddToolDisplayLimit(columns, tone);
                         return;
                     }
-                    _rows.Add(ToolIndented(row with { Ink = row.Ink is Ink.Plain or Ink.Tool ? Ink.Assistant : row.Ink },
-                        rail, tone));
+                    var bodyInk = row.Ink is Ink.Plain or Ink.Tool ? Ink.ToolTarget : row.Ink;
+                    _rows.Add(ToolIndented(row with { Ink = bodyInk }, rail, tone));
                 }
             }
         }
 
-        private void AddToolAttachments(IReadOnlyList<TuiImage>? images, int width, ImageCells? cell, bool framed,
+        private void AddToolAttachments(IReadOnlyList<TuiImage>? images, int width, ImageCells? cell,
             MarkdownRenderOptions? markdownOptions = null, FormulaRenderOptions? mathOptions = null, string? projectRoot = null)
         {
             if (images is not { Count: > 0 }) return;
             _rich ??= new();
             _rich.Project("", width, cell, allowMarkdown: false, allowMath: false, resolveImage: null,
-                images, Ink.Assistant, markdownOptions, mathOptions, projectRoot);
+                images, Ink.ToolTarget, markdownOptions, mathOptions, projectRoot);
             const string rail = "│  ";
             foreach (var row in _rich.Rows)
             {
-                var ink = row.Ink == Ink.Plain ? Ink.Assistant : row.Ink;
+                var ink = row.Ink == Ink.Plain ? Ink.ToolTarget : row.Ink;
                 _rows.Add(ToolIndented(row with { Ink = ink }, rail, Ink.ToolBorder));
             }
         }
 
-        private void AddToolDisplayLimit(int columns, Ink tone, bool framed)
+        private void AddToolDisplayLimit(int columns, Ink tone)
         {
-            var marker = new ScreenRow("… [显示内容已截断]", Ink.DiffMeta);
+            var marker = new ScreenRow("… [显示内容已截断]", Ink.ToolWarn);
             _rows.Add(ToolIndented(marker, "│  ", tone));
         }
 
-        private void AddFramedToolRow(ScreenRow row, int columns, Ink borderInk, Ink fallback)
+        private bool TryBuildStructuredInfoRows(string text, int safeCols, string? projectRoot)
         {
-            var inner = Math.Max(1, columns - 4);
-            var ink = row.Ink == Ink.Plain ? fallback : row.Ink;
-            var clipped = TerminalText.Clip(row.Text, inner);
-            var pad = new string(' ', Math.Max(0, inner - TerminalText.Width(clipped)));
-            var spans = new List<StyledSpan>((row.Spans?.Count ?? 1) + 3) { new("│ ", borderInk) };
-            if (row.Spans is { Count: > 0 } src && string.Equals(src.Text, row.Text, StringComparison.Ordinal))
+            if (safeCols < 12 || !text.Contains('\n')) return false;
+            var rawLines = text.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n').Split('\n');
+            if (rawLines.Length < 2) return false;
+            var first = TerminalText.Clean(rawLines[0]).Trim();
+            if (first.Length == 0) return false;
+
+            if (first.StartsWith("FUI doctor", StringComparison.Ordinal))
             {
-                var rem = inner;
-                foreach (var s in src)
+                BuildDoctorRows(rawLines, safeCols);
+                return true;
+            }
+
+            if (LooksLikeDiffBlock(first, rawLines))
+            {
+                BuildDiffInfoRows(first, rawLines, safeCols, projectRoot);
+                return true;
+            }
+
+            if (LooksLikeFilePreview(first, rawLines, out var filePath))
+            {
+                BuildFilePreviewRows(first, filePath, rawLines, safeCols, projectRoot);
+                return true;
+            }
+
+            if (LooksLikeKeyValueDashboard(first, rawLines))
+            {
+                BuildDashboardInfoRows(first, rawLines, safeCols);
+                return true;
+            }
+
+            return false;
+        }
+
+        private void BuildDoctorRows(string[] rawLines, int columns)
+        {
+            const string rail = "│  ";
+            var inner = Math.Max(1, columns - 3);
+            _rows.Add(new(TerminalText.Clip("╭── ⓘ FUI doctor", columns), Ink.ToolTitle,
+                Spans: StyledSpanList.From([new("╭── ", Ink.ToolBorder), new("ⓘ ", Ink.Tool), new("FUI doctor", Ink.ToolTitle)])));
+
+            for (var i = 1; i < rawLines.Length; i++)
+            {
+                var line = TerminalText.Clean(rawLines[i]).TrimEnd();
+                if (line.Length == 0) continue;
+                var trimmedStart = line.TrimStart();
+                if (line.StartsWith("  ", StringComparison.Ordinal))
                 {
-                    if (rem <= 0) break;
-                    var part = TerminalText.Clip(s.Text, rem);
-                    var w = TerminalText.Width(part);
-                    if (w == 0) continue;
-                    spans.Add(s with { Text = part });
-                    rem -= w;
+                    AddWrappedRailText(trimmedStart, DoctorValueInk(trimmedStart), columns, inner);
+                    continue;
                 }
-                if (rem > 0) spans.Add(new(new string(' ', rem), ink));
+                var split = IndexOfDoubleSpace(line);
+                if (split > 0)
+                {
+                    var gap = split;
+                    while (gap < line.Length && line[gap] == ' ') gap++;
+                    var labelCol = line[..gap];
+                    var value = line[gap..];
+                    var valInk = DoctorValueInk(value);
+                    var labelW = TerminalText.Width(labelCol);
+                    if (labelW < inner - 4)
+                    {
+                        var valBudget = inner - labelW;
+                        var wrapped = new List<TerminalText.Slice>();
+                        TerminalText.Wrap(value, valBudget, 0, wrapped);
+                        var padLabel = new string(' ', labelW);
+                        for (var k = 0; k < wrapped.Count; k++)
+                        {
+                            var prefixLabel = k == 0 ? labelCol : padLabel;
+                            var rowText = TerminalText.Clip(rail + prefixLabel + wrapped[k].Text, columns);
+                            _rows.Add(new(rowText, valInk, Spans: StyledSpanList.From([
+                                new(rail, Ink.ToolBorder),
+                                new(prefixLabel, Ink.ToolPath),
+                                new(wrapped[k].Text, valInk)
+                            ])));
+                        }
+                        continue;
+                    }
+                }
+                AddWrappedRailText(line, DoctorValueInk(line), columns, inner);
             }
-            else
+            if (columns >= 4)
+                _rows.Add(new("╰──", Ink.ToolBorder, Spans: StyledSpanList.From([new("╰──", Ink.ToolBorder)])));
+        }
+
+        private void BuildDiffInfoRows(string first, string[] rawLines, int columns, string? projectRoot)
+        {
+            var inner = Math.Max(1, columns - 3);
+            var shortFirst = TerminalLayout.ShortenPathsInText(first, projectRoot);
+            var spans = new List<StyledSpan>
             {
-                if (clipped.Length > 0) spans.Add(new(clipped, ink));
-                if (pad.Length > 0) spans.Add(new(pad, ink));
+                new("╭── ", Ink.ToolBorder),
+                new("≡ 差异  ", Ink.ToolTitle),
+                new(TerminalText.Clip(shortFirst, Math.Max(1, columns - 10)), Ink.ToolTarget)
+            };
+            var head = StyledSpanList.From(spans);
+            _rows.Add(new(TerminalText.Clip(head.Text, columns), Ink.ToolTitle, Spans: head));
+
+            const int maxRows = 240;
+            for (var i = 1; i < rawLines.Length; i++)
+            {
+                if (_rows.Count >= maxRows)
+                {
+                    AddWrappedRailText("… [差异显示已截断]", Ink.ToolWarn, columns, inner);
+                    break;
+                }
+                var clean = TerminalText.Clean(rawLines[i]).TrimEnd();
+                var ink = clean.StartsWith("@@ ", StringComparison.Ordinal) ? Ink.Tool
+                    : clean.StartsWith("diff --git ", StringComparison.Ordinal) ||
+                      clean.StartsWith("index ", StringComparison.Ordinal) ||
+                      clean.StartsWith("--- ", StringComparison.Ordinal) ||
+                      clean.StartsWith("+++ ", StringComparison.Ordinal) ? Ink.DiffMeta
+                    : clean.StartsWith('+') ? Ink.DiffAdded
+                    : clean.StartsWith('-') ? Ink.DiffRemoved
+                    : clean.StartsWith("… ", StringComparison.Ordinal) ? Ink.ToolWarn
+                    : Ink.ToolTarget;
+                AddWrappedRailText(clean, ink, columns, inner);
             }
-            spans.Add(new(" │", borderInk));
-            var list = StyledSpanList.From(spans);
-            _rows.Add(row with
+            if (columns >= 4)
+                _rows.Add(new("╰──", Ink.ToolBorder, Spans: StyledSpanList.From([new("╰──", Ink.ToolBorder)])));
+        }
+
+        private void BuildFilePreviewRows(string first, string filePath, string[] rawLines, int columns, string? projectRoot)
+        {
+            const string rail = "│  ";
+            var inner = Math.Max(1, columns - 3);
+            var shortHead = TerminalLayout.ShortenPathsInText(first, projectRoot);
+            var headSpans = new List<StyledSpan>
             {
-                Text = "│ " + clipped + pad + " │",
-                Ink = ink,
-                ImageIndent = row.ImageIndent + 2,
-                Spans = list
-            });
+                new("╭── ", Ink.ToolBorder),
+                new("≡ 预览  ", Ink.ToolTitle),
+                new(TerminalText.Clip(shortHead, Math.Max(1, columns - 10)), Ink.ToolTarget)
+            };
+            var head = StyledSpanList.From(headSpans);
+            _rows.Add(new(TerminalText.Clip(head.Text, columns), Ink.ToolTitle, Spans: head));
+
+            var lang = DetectSyntaxLanguage(filePath);
+            const int maxRows = 240;
+            for (var i = 1; i < rawLines.Length; i++)
+            {
+                if (_rows.Count >= maxRows)
+                {
+                    AddWrappedRailText("… [预览显示已截断]", Ink.ToolWarn, columns, inner);
+                    break;
+                }
+                var clean = TerminalText.Clean(rawLines[i]);
+                if (lang is not null)
+                {
+                    var hi = SyntaxHighlighter.Highlight(clean, lang);
+                    foreach (var wrapped in StyledText.Wrap(hi, inner))
+                    {
+                        if (_rows.Count >= maxRows) break;
+                        _rows.Add(ToolIndented(new ScreenRow(wrapped.Text, Ink.Code, Spans: wrapped.Spans), rail, Ink.ToolBorder));
+                    }
+                }
+                else
+                {
+                    AddWrappedRailText(clean, Ink.ToolTarget, columns, inner);
+                }
+            }
+            if (columns >= 4)
+                _rows.Add(new("╰──", Ink.ToolBorder, Spans: StyledSpanList.From([new("╰──", Ink.ToolBorder)])));
+        }
+
+        private void BuildDashboardInfoRows(string first, string[] rawLines, int columns)
+        {
+            const string rail = "│  ";
+            var inner = Math.Max(1, columns - 3);
+            var hasStandaloneTitle = IndexOfDoubleSpace(first) < 0 && !first.Contains('：') && !first.StartsWith("会话", StringComparison.Ordinal);
+            var title = hasStandaloneTitle ? first : "会话与状态";
+            _rows.Add(new(TerminalText.Clip("╭── ⓘ " + title, columns), Ink.ToolTitle,
+                Spans: StyledSpanList.From([new("╭── ", Ink.ToolBorder), new("ⓘ ", Ink.Tool), new(TerminalText.Clip(title, Math.Max(1, columns - 6)), Ink.ToolTitle)])));
+
+            var start = hasStandaloneTitle ? 1 : 0;
+            for (var i = start; i < rawLines.Length; i++)
+            {
+                var clean = TerminalText.Clean(rawLines[i]).TrimEnd();
+                if (clean.Length == 0) continue;
+                var sep = IndexOfDoubleSpace(clean);
+                if (sep > 0)
+                {
+                    var gap = sep;
+                    while (gap < clean.Length && clean[gap] == ' ') gap++;
+                    var key = clean[..gap];
+                    var val = clean[gap..];
+                    var labelW = TerminalText.Width(key);
+                    if (labelW < inner - 4)
+                    {
+                        var valBudget = inner - labelW;
+                        var wrapped = new List<TerminalText.Slice>();
+                        TerminalText.Wrap(val, valBudget, 0, wrapped);
+                        var padKey = new string(' ', labelW);
+                        var valInk = DoctorValueInk(val);
+                        for (var k = 0; k < wrapped.Count; k++)
+                        {
+                            var prefixKey = k == 0 ? key : padKey;
+                            _rows.Add(new(TerminalText.Clip(rail + prefixKey + wrapped[k].Text, columns), valInk,
+                                Spans: StyledSpanList.From([new(rail, Ink.ToolBorder), new(prefixKey, Ink.ToolPath), new(wrapped[k].Text, valInk)])));
+                        }
+                        continue;
+                    }
+                }
+                AddWrappedRailText(clean, DoctorValueInk(clean), columns, inner);
+            }
+            if (columns >= 4)
+                _rows.Add(new("╰──", Ink.ToolBorder, Spans: StyledSpanList.From([new("╰──", Ink.ToolBorder)])));
+        }
+
+        private void AddWrappedRailText(string text, Ink ink, int columns, int inner)
+        {
+            const string rail = "│  ";
+            if (text.Length == 0)
+            {
+                _rows.Add(new(rail, ink, Spans: StyledSpanList.From([new(rail, Ink.ToolBorder)])));
+                return;
+            }
+            var pieces = new List<TerminalText.Slice>();
+            TerminalText.Wrap(text, inner, 0, pieces);
+            foreach (var p in pieces)
+            {
+                _rows.Add(new(TerminalText.Clip(rail + p.Text, columns), ink,
+                    Spans: StyledSpanList.From([new(rail, Ink.ToolBorder), new(p.Text, ink)])));
+            }
+        }
+
+        private static int IndexOfDoubleSpace(string line) => line.IndexOf("  ", StringComparison.Ordinal);
+
+        private static Ink DoctorValueInk(string text)
+        {
+            if (text.Contains('✗') || text.Contains("失败") || text.Contains("错误") || text.Contains("不可用"))
+                return Ink.ToolError;
+            if (text.Contains('⚠') || text.Contains("未安装") || text.Contains("降级") || text.Contains("缺失") ||
+                text.Contains("未配置") || text.Contains("过旧"))
+                return Ink.ToolWarn;
+            if (text.Contains('✓') || text.Contains("可用") || text.Contains("正常") || text.Contains("已连接"))
+                return Ink.ToolSuccess;
+            return Ink.ToolTarget;
+        }
+
+        private static bool LooksLikeDiffBlock(string first, string[] rawLines)
+        {
+            if (first.StartsWith("diff --git ", StringComparison.Ordinal) ||
+                first.StartsWith("差异", StringComparison.Ordinal) ||
+                (first.Contains(" · +", StringComparison.Ordinal) && first.Contains(" -", StringComparison.Ordinal)))
+                return true;
+            for (var i = 1; i < Math.Min(rawLines.Length, 16); i++)
+            {
+                var t = rawLines[i];
+                if (t.StartsWith("@@ ", StringComparison.Ordinal) || t.StartsWith("diff --git ", StringComparison.Ordinal))
+                    return true;
+            }
+            return false;
+        }
+
+        private static bool LooksLikeFilePreview(string first, string[] rawLines, out string path)
+        {
+            path = "";
+            if (rawLines.Length < 2) return false;
+            if (first.StartsWith('-') || first.StartsWith('*') || first.StartsWith('#') || first.StartsWith('['))
+                return false;
+            var metaSep = first.IndexOf(" · ", StringComparison.Ordinal);
+            var candidate = (metaSep > 0 ? first[..metaSep] : first).Trim();
+            if (candidate.Length == 0 || candidate.Contains(' ')) return false;
+            if (!(candidate.Contains('/') || candidate.Contains('\\') || Path.GetExtension(candidate).Length is >= 2 and <= 8))
+                return false;
+            path = candidate;
+            return true;
+        }
+
+        private static bool LooksLikeKeyValueDashboard(string first, string[] rawLines)
+        {
+            if (first.StartsWith("会话  ", StringComparison.Ordinal) ||
+                first.StartsWith("运行中 · ", StringComparison.Ordinal))
+                return true;
+            var kvCount = 0;
+            for (var i = 0; i < Math.Min(rawLines.Length, 8); i++)
+            {
+                var line = rawLines[i].TrimEnd();
+                if (IndexOfDoubleSpace(line) > 0 && !line.StartsWith("  ", StringComparison.Ordinal))
+                    kvCount++;
+            }
+            return kvCount >= 3;
+        }
+
+        private static string? DetectSyntaxLanguage(string path)
+        {
+            var ext = Path.GetExtension(path).ToLowerInvariant();
+            return ext switch
+            {
+                ".cs" or ".csx" => "csharp",
+                ".ts" or ".tsx" => "typescript",
+                ".js" or ".jsx" or ".mjs" or ".cjs" => "javascript",
+                ".json" or ".jsonc" => "json",
+                ".py" or ".pyi" => "python",
+                ".sh" or ".bash" or ".zsh" => "bash",
+                ".ps1" or ".psm1" => "powershell",
+                ".rs" => "rust",
+                ".go" => "go",
+                ".sql" => "sql",
+                ".diff" or ".patch" => "diff",
+                _ => null
+            };
         }
 
         private IReadOnlyList<ScreenRow> ToolBodyRows(ToolCardSection section, int width,

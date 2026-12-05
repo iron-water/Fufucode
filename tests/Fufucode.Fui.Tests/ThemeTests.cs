@@ -121,6 +121,11 @@ internal static class ThemeTests
         }
         Require(dark.Style(Ink.Error) != light.Style(Ink.Error), "light and dark error colors differ");
         Require(dark.Style(Ink.Approval) != light.Style(Ink.Approval), "light and dark approval colors differ");
+        Require(!dark.Style(Ink.ToolTitle).Contains("[1m", StringComparison.Ordinal), "tool title avoids heavy bold washout");
+        Require(!dark.Style(Ink.ToolBorder).Contains("[2m", StringComparison.Ordinal) &&
+                !dark.Style(Ink.Status).Contains("[2m", StringComparison.Ordinal),
+            "truecolor theme drops SGR 2 dim washout on borders and status");
+        Require(dark.Style(Ink.ToolWarn) != dark.Style(Ink.Tool), "amber warn accent stays distinct from cyan tool accent");
     }
 
     private static void BackgroundReplies()

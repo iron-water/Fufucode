@@ -415,9 +415,10 @@ internal sealed partial class TuiController
                     if (tool.Status is ToolCallStatus.Pending or ToolCallStatus.Running)
                     {
                         var card = ToolCallProjection.Project(tool);
-                        _liveWorkingLabel = string.IsNullOrWhiteSpace(card.Target)
+                        var rawLabel = string.IsNullOrWhiteSpace(card.Target)
                             ? $"{card.Verb} {tool.Name}"
-                            : $"{card.Verb} {card.Target}";
+                            : $"{card.Verb} {TerminalLayout.ShortenPathsInText(card.Target, _active.Project)}";
+                        _liveWorkingLabel = TerminalText.Clip(TerminalText.SingleLine(rawLabel), 38);
                     }
                     else
                     {

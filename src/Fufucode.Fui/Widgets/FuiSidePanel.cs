@@ -625,6 +625,7 @@ internal static class FuiSidePanelCatalog
     {
         var result = new List<(ScreenRow, string?)>(lines.Count);
         var slices = new List<TerminalText.Slice>();
+        var wrappedStrings = new List<string>();
         for (var i = 0; i < lines.Count; i++)
         {
             var line = lines[i];
@@ -635,12 +636,62 @@ internal static class FuiSidePanelCatalog
                 result.Add((new("", line.Ink), action));
                 continue;
             }
+            if (line.Spans is { Count: > 0 } && string.Equals(line.Spans.Text, line.Text, StringComparison.Ordinal))
+            {
+                var spanWrapped = StyledText.Wrap(line.Spans, width);
+                foreach (var w in spanWrapped)
+                    result.Add((new(w.Text, line.Ink, Spans: w.Spans), action));
+                continue;
+            }
             slices.Clear();
             TerminalText.Wrap(clean, width, 0, slices);
-            foreach (var slice in slices)
-                result.Add((new(slice.Text, line.Ink), action));
+            wrappedStrings.Clear();
+            foreach (var slice in slices) wrappedStrings.Add(slice.Text);
+            FixClosingPunctuationOrphans(wrappedStrings, width);
+            foreach (var rowText in wrappedStrings)
+                result.Add((new(rowText, line.Ink), action));
         }
         return result;
+    }
+
+    private static void FixClosingPunctuationOrphans(List<string> lines, int width)
+    {
+        if (lines.Count < 2 || width < 6) return;
+        for (var i = 1; i < lines.Count; i++)
+        {
+            var cur = lines[i];
+            if (cur.Length == 0 || !StartsWithClosingPunctuation(cur)) continue;
+            var prev = lines[i - 1];
+            if (prev.Length < 2) continue;
+            var lastStart = LastGraphemeStart(prev);
+            if (lastStart <= 0) continue;
+            var moved = prev[lastStart..];
+            var candidateCur = moved + cur;
+            if (TerminalText.Width(candidateCur) > width) continue;
+            lines[i - 1] = prev[..lastStart];
+            lines[i] = candidateCur;
+        }
+    }
+
+    private static bool StartsWithClosingPunctuation(string text)
+    {
+        var ch = text[0];
+        return ch is ')' or '）' or ']' or '】' or '}' or '。' or '，' or '；' or '：' or '、' or '！' or '？' or '.' or ',' or ';';
+    }
+
+    private static int LastGraphemeStart(string text)
+    {
+        var prev = 0;
+        var pos = 0;
+        var span = text.AsSpan();
+        while (pos < text.Length)
+        {
+            var len = TerminalText.NextGlyph(span[pos..], out _);
+            if (pos + len >= text.Length) break;
+            pos += len;
+            prev = pos;
+        }
+        return prev;
     }
 
     internal static ScreenRow[] ComposeLeftSidebar(ScreenRow[] sidebarRows, ScreenRow[] chatRows,

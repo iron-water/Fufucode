@@ -57,12 +57,20 @@ internal static class FuiDoctor
             rows.AddRange(FuiTerminalDetector.MultiplexerDegradations(detection).Select(item => ("", item)));
         }
 
-        var width = rows.Where(row => row.Label.Length != 0).Max(row => row.Label.Length);
+        var width = Math.Max(rows.Where(row => row.Label.Length != 0).Max(row => TerminalText.Width(row.Label)),
+            TerminalText.Width("终端标识"));
         var text = new StringBuilder("FUI doctor\n");
         foreach (var (label, value) in rows)
-            text.Append(label.Length == 0 ? "  " : label.PadRight(width) + "  ").Append(value).Append('\n');
-        text.Append("终端标识  ").Append(detection.Profile.Evidence).Append('\n');
-        text.Append("说明      未探测的项目不推断为支持；Sixel/bracketed paste 以实际握手为准。");
+        {
+            var prefix = label.Length == 0
+                ? "  "
+                : label + new string(' ', Math.Max(0, width - TerminalText.Width(label)) + 2);
+            text.Append(prefix).Append(value).Append('\n');
+        }
+        text.Append("终端标识" + new string(' ', Math.Max(0, width - TerminalText.Width("终端标识")) + 2))
+            .Append(detection.Profile.Evidence).Append('\n');
+        text.Append("说明" + new string(' ', Math.Max(0, width - TerminalText.Width("说明")) + 2))
+            .Append("未探测的项目不推断为支持；Sixel/bracketed paste 以实际握手为准。");
         return TerminalText.Clean(text.ToString()).TrimEnd();
     }
 
