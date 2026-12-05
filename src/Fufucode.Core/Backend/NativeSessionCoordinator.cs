@@ -93,8 +93,10 @@ public sealed class NativeSessionCoordinator : ISessionCoordinator
         lock (_gate)
         {
             UsageCounter Counter(long total) => new(total, total, _usageMessages, 0);
+            // input 只记未命中缓存的部分；合计必须把缓存读/写加回来，否则会话总量少算缓存。
             var totals = new UsageTotals(_usageMessages, Counter(_usageInput), Counter(_usageOutput),
-                Counter(_usageCacheRead), Counter(_usageCacheWrite), Counter(_usageInput + _usageOutput));
+                Counter(_usageCacheRead), Counter(_usageCacheWrite),
+                Counter(_usageInput + _usageCacheRead + _usageCacheWrite + _usageOutput));
             return new SessionUsageReport(totals, [], 0);
         }
     }

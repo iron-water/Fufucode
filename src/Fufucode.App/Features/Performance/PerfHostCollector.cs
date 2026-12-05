@@ -165,7 +165,7 @@ public sealed class PerfHostCollector : IDisposable
         sessionSink.OnSessionContext(new PerfSessionContext(_sessionId, _sessionName,
             _session?.CurrentModel ?? _currentModel, _backend, System.Diagnostics.Stopwatch.GetTimestamp(),
             [new("chat", "会话文本", chat), new("results", "工具结果", results)],
-            _latestUsage?.InputTokens, _latestUsage?.OutputTokens, _latestUsage?.CacheReadTokens));
+            _latestUsage?.PromptTokens, _latestUsage?.OutputTokens, _latestUsage?.CacheReadTokens));
         _contextDirty = false;
     }
 
@@ -284,7 +284,7 @@ public sealed class PerfHostCollector : IDisposable
                         if (_openTurns.Values.LastOrDefault() is { } turn)
                         {
                             turn.AssistantMessages++;
-                            turn.InputTokens = _latestUsage?.InputTokens;
+                            turn.InputTokens = _latestUsage?.PromptTokens;
                             turn.OutputTokens = _latestUsage?.OutputTokens;
                         }
                         if (!_isFumo && PerfTracer.Enabled)
@@ -355,7 +355,8 @@ public sealed class PerfHostCollector : IDisposable
         EnsureExternalTurnLocked(now);
         if (_currentTurnTraceId == 0) return;
         var tags = SessionTags();
-        if (usage.InputTokens is { } input) tags.Add(new("promptTokens", PerfTracer.Invariant(input)));
+        // promptTokens 是含缓存的总 prompt：缓存命中率的分母，不能写成未命中部分。
+        if (usage.PromptTokens is { } prompt) tags.Add(new("promptTokens", PerfTracer.Invariant(prompt)));
         if (usage.OutputTokens is { } output) tags.Add(new("completionTokens", PerfTracer.Invariant(output)));
         if (usage.CacheReadTokens is { } cached) tags.Add(new("cachedTokens", PerfTracer.Invariant(cached)));
         tags.Add(new("usageSource", "message"));

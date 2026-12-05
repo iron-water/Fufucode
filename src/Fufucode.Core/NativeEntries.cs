@@ -67,7 +67,10 @@ internal static class NativeEntries
                 if (message.Usage is { } known)
                 {
                     writer.WriteStartObject("usage");
-                    WriteNullableNumber(writer, "input", known.InputTokens);
+                    // Pi 的 usage.input 是「未命中缓存的输入」，与 cacheRead/cacheWrite 并列相加；
+                    // FUMO 的 PureUsage.InputTokens 是含缓存的总量，写盘前必须减回去，
+                    // 否则下游按 input+read+write 算占比会把缓存重复计入。
+                    WriteNullableNumber(writer, "input", UncachedInput(known));
                     WriteNullableNumber(writer, "output", known.OutputTokens);
                     WriteNullableNumber(writer, "totalTokens", known.TotalTokens);
                     WriteNullableNumber(writer, "cacheRead", known.CacheReadTokens);
@@ -87,6 +90,15 @@ internal static class NativeEntries
         }
         return entries;
     }
+
+    /// <summary>
+    /// Pi 的 usage.input 是未命中缓存的输入。FUMO 的 PureUsage.InputTokens 是含缓存的总量
+    /// （OpenAI 的 prompt_tokens 本身包含 cached_tokens；Anthropic 驱动已把三类合并），
+    /// 两者不能直接互相赋值。缓存字段异常时按 0 处理并保持非负，不产出负数输入。
+    /// </summary>
+    internal static long? UncachedInput(PureUsage usage) => usage.InputTokens is { } input
+        ? Math.Max(0, input - (usage.CacheReadTokens ?? 0) - (usage.CacheWriteTokens ?? 0))
+        : null;
 
     /// <summary>最后一条消息的条目 id（空历史时为 null）。</summary>
     public static JsonElement Leaf(IReadOnlyList<PureAgentMessage> messages, bool stableIds = false) => messages.Count == 0

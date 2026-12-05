@@ -13,6 +13,14 @@ public sealed record UsageInfo
     public int? CacheReadTokens { get; init; }
     public int? CacheWriteTokens { get; init; }
 
+    /// <summary>
+    /// 含缓存的 prompt 总量：<see cref="InputTokens"/> 只记未命中缓存的输入，与缓存读/写并列存放。
+    /// 需要命中率分母或 prompt 总量时用这里，不要在调用点各自相加，否则会出现两套口径。
+    /// </summary>
+    public long? PromptTokens => InputTokens is { } input
+        ? (long)input + (CacheReadTokens ?? 0) + (CacheWriteTokens ?? 0)
+        : null;
+
     /// <summary>费用，单位由实现约定；无法获知时为 null。</summary>
     public decimal? TotalCost { get; init; }
 

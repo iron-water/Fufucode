@@ -117,8 +117,10 @@ internal static class Case14RoundRecorderTests
                      },
             "real session preserves thinking text final tool ID arguments output and order");
         checks.Check(messages[0].CumulativeUsage is
-            { InputTokens: 11, OutputTokens: 12, CacheReadTokens: 3, CacheWriteTokens: 4 },
-            "real session tool round usage");
+            { InputTokens: 4, OutputTokens: 12, CacheReadTokens: 3, CacheWriteTokens: 4 },
+            "real session tool round usage keeps uncached input separate");
+        checks.Check(messages[0].CumulativeUsage!.PromptTokens == 11,
+            "real session usage preserves the reported prompt total");
         checks.Check(messages[1].FinalMessage.Blocks.Single() is TextBlock { Text: "all done" },
             "real session full final text");
         capture.VerifyBoundaries(checks);

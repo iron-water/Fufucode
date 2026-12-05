@@ -30,7 +30,7 @@ internal static class HostCollectorTests
             {
                 collector.SetSinkActive(true);
                 Check(recorder.SessionContext?.SessionId == "session-one", "late enable publishes stable session identity");
-                Check(recorder.SessionContext?.PromptTokens == 500, "late enable recovers usage from actual transcript");
+                Check(recorder.SessionContext?.PromptTokens == 600, "late enable recovers usage from actual transcript");
                 Check(recorder.SessionContext!.Parts.Sum(part => part.Tokens) > 0, "transcript text estimate available");
                 Check(recorder.Ring.Count == 0, "history does not invent model/tool timings");
 
@@ -61,7 +61,7 @@ internal static class HostCollectorTests
                 Check(spans.All(span => span.Name != "tool.process"), "generic tools do not fabricate process exit codes");
                 Check(spans.All(span => span.Tag("ttftMs") is null), "external events do not fabricate TTFT");
                 var snapshot = PerfSnapshot.Build(spans, [], [], recorder.SessionContext);
-                Check(snapshot.TotalTokens == 120, "external usage counted once");
+                Check(snapshot.TotalTokens == 160, "external usage counted once with cached prompt total");
                 Check(recorder.ActiveSpans().Count == 0, "settled external turn releases active spans");
 
                 collector.AttachSession(new TestSession(), "相同标题", sessionId: "session-two");

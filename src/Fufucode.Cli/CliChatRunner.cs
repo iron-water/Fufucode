@@ -130,7 +130,9 @@ public static class CliChatRunner
                     {
                         inputTokens = lastUsage.InputTokens,
                         outputTokens = lastUsage.OutputTokens,
-                        totalTokens = (lastUsage.InputTokens ?? 0) + (lastUsage.OutputTokens ?? 0),
+                        totalTokens = lastUsage.PromptTokens is { } reportedPrompt
+                            ? reportedPrompt + (lastUsage.OutputTokens ?? 0)
+                            : (lastUsage.OutputTokens ?? 0),
                         cachedTokens = lastUsage.CacheReadTokens
                     };
                     output.WriteLine(JsonSerializer.Serialize(new
@@ -148,7 +150,7 @@ public static class CliChatRunner
                             outputTokens = totalOutput,
                             cachedTokens = totalCacheRead,
                             cacheWriteTokens = totalCacheWrite,
-                            totalTokens = totalInput + totalOutput
+                            totalTokens = totalInput + totalCacheRead + totalCacheWrite + totalOutput
                         }
                     }));
                 }

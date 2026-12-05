@@ -40,11 +40,15 @@ public sealed partial class NativeCSharpChatSession
 
         public void OnUsage(PureUsage usage) => _usage = new UsageInfo
         {
-            InputTokens = (int?)usage.InputTokens,
-            OutputTokens = (int?)usage.OutputTokens,
-            CacheReadTokens = (int?)usage.CacheReadTokens,
-            CacheWriteTokens = (int?)usage.CacheWriteTokens,
+            // 与磁盘记录同一口径：UsageInfo 是 Pi 语义，input 为未命中缓存的输入。
+            InputTokens = Bounded(NativeEntries.UncachedInput(usage)),
+            OutputTokens = Bounded(usage.OutputTokens),
+            CacheReadTokens = Bounded(usage.CacheReadTokens),
+            CacheWriteTokens = Bounded(usage.CacheWriteTokens),
         };
+
+        private static int? Bounded(long? value) =>
+            value is >= int.MinValue and <= int.MaxValue ? (int)value.Value : null;
 
         public void OnThinkingDelta(string delta)
         {
