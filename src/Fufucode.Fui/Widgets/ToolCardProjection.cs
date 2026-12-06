@@ -477,8 +477,14 @@ internal static class ToolCallProjection
                 if (glob.Truncated) stats.Add("含截断标记");
                 break;
             case ToolCardKind.Command:
-                if (command.ExitCode is { } exit) stats.Add($"退出码 {exit}");
-                else if (command.ExitLabel is not null) stats.Add("退出 " + command.ExitLabel);
+                if (command.ExitCode is { } exit)
+                {
+                    if (exit != 0) stats.Add($"退出码 {exit}");
+                }
+                else if (command.ExitLabel is not null)
+                {
+                    stats.Add("退出 " + command.ExitLabel);
+                }
                 if (!string.IsNullOrEmpty(command.Stdout)) stats.Add($"stdout {LineCount(command.Stdout)} 行");
                 if (!string.IsNullOrEmpty(command.Stderr)) stats.Add($"stderr {LineCount(command.Stderr)} 行");
                 break;

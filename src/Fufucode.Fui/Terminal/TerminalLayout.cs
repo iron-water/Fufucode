@@ -3155,7 +3155,11 @@ internal sealed class TerminalLayout
 
         private static Ink StatPartInk(string part)
         {
-            if (part.StartsWith("退出码 ", StringComparison.Ordinal) || part == "超时")
+            if (part == "退出码 0")
+                return Ink.ToolSuccess;
+            if (part.StartsWith("退出码 ", StringComparison.Ordinal) ||
+                part.StartsWith("退出 ", StringComparison.Ordinal) ||
+                part == "超时")
                 return Ink.ToolError;
             if (part.StartsWith("stderr ", StringComparison.Ordinal))
                 return Ink.ToolWarn;

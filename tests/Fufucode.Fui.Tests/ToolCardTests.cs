@@ -125,6 +125,16 @@ internal static class ToolCardTests
         Check(failure.Sections.Single(section => section.Title == "命令")
             .Lines.All(line => line.Language == "powershell"), "command syntax highlighting");
 
+        var success = Project("run_command", args, ToolCallStatus.Completed,
+            "ExitCode: 0\nSTDOUT:\nline1\nline2\nSTDERR:\n", null);
+        Eq("完成", success.StatusLabel, "command success state");
+        Check(!success.Stats.Any(stat => stat.StartsWith("退出码", StringComparison.Ordinal)),
+            "succeeded command omits noisy exit code 0 from collapsed stats");
+        Check(success.Stats.Contains("stdout 2 行"), "succeeded command keeps stdout line count");
+        Check(success.Sections.Any(section => section.Title == "ExitCode" &&
+            section.Lines.Any(line => line.Text == "0" && line.Ink == Ink.ToolSuccess)),
+            "detailed command view still exposes green ExitCode 0");
+
         var plain = Project("run_command", args, ToolCallStatus.Completed,
             "ordinary text mentions ExitCode: 7 but is not FUMO's structured body", null);
         Check(!plain.Sections.Any(section => section.Title is "STDOUT" or "STDERR" or "ExitCode"),
