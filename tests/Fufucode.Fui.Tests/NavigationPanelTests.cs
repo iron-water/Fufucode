@@ -186,8 +186,15 @@ internal static class NavigationPanelTests
         Eq(-1, frame.CursorRow, "composer cursor hides while sidebar has focus");
         Require(frame.Rows[0].Text.Contains("信息", StringComparison.Ordinal), "default sidebar tab is info");
         Require(frame.Rows[0].Text.Contains("FUI", StringComparison.Ordinal), "chat header renders to the right of sidebar");
-        Require(frame.Rows.Any(r => r.Text.Contains("工作区：", StringComparison.Ordinal)),
-            "info sidebar renders workspace status line");
+        Require(frame.Rows.Any(r => r.Text.Contains("环境与健康", StringComparison.Ordinal)) &&
+                frame.Rows.Any(r => r.Text.Contains("终端：", StringComparison.Ordinal)) &&
+                frame.Rows.Any(r => r.Text.Contains("Shell：", StringComparison.Ordinal)) &&
+                frame.Rows.Any(r => r.Text.Contains("工作区：", StringComparison.Ordinal)) &&
+                frame.Rows.Any(r => r.Text.Contains("完整实时诊断", StringComparison.Ordinal)),
+            "info sidebar merges session summary with condensed environment & health block and /doctor link");
+        Require(!frame.Rows.Any(r => r.Text.Contains("窗口：", StringComparison.Ordinal)) &&
+                !frame.Rows.Any(r => r.Text.Contains("队列：", StringComparison.Ordinal)),
+            "info sidebar avoids duplicating context/agents rows that live in dedicated tabs");
 
         // Switch tabs via keyboard right arrow -> plan tab renders real update_plan items.
         ui.Key(new('\0', ConsoleKey.RightArrow, false, false, false), 20, 0);

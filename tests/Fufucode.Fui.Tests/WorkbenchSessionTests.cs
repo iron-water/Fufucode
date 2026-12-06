@@ -81,6 +81,23 @@ internal static class WorkbenchSessionTests
             Check(initialContext.ContextWindow == 128000 && initialContext.ContextWindowSource == "端点模型目录" &&
                 initialContext.Usage is null or { Input: null, Output: null, Total: null },
                 "context inspection invented usage or lost the endpoint-proved window");
+            var doctorSnap = await parent.CollectDoctorSnapshotAsync(ct);
+            Check(doctorSnap.ProviderName == "fixture", $"doctor provider mismatch: {doctorSnap.ProviderName}");
+            Check(doctorSnap.EndpointProbeStatus.Contains("可达", StringComparison.Ordinal) &&
+                  doctorSnap.EndpointProbeStatus.Contains("3 个模型", StringComparison.Ordinal) &&
+                  doctorSnap.EndpointProbeStatus.Contains("当前模型已命中", StringComparison.Ordinal),
+                $"doctor endpoint probe mismatch: {doctorSnap.EndpointProbeStatus}");
+            Check(doctorSnap.CredentialStatus.Contains(env, StringComparison.Ordinal) &&
+                  doctorSnap.CredentialStatus.Contains("明文已隐藏", StringComparison.Ordinal) &&
+                  !doctorSnap.CredentialStatus.Contains("loopback-fixture", StringComparison.Ordinal),
+                $"doctor credential status mismatch: {doctorSnap.CredentialStatus}");
+            Check(doctorSnap.DatabaseStats.Contains("desktop.db", StringComparison.Ordinal),
+                $"doctor db stats mismatch: {doctorSnap.DatabaseStats}");
+            Check(doctorSnap.SkillsSummary.StartsWith("已加载 ", StringComparison.Ordinal) &&
+                  !doctorSnap.SkillsSummary.Contains("已加载 0 个", StringComparison.Ordinal),
+                $"doctor skills summary mismatch: {doctorSnap.SkillsSummary}");
+            Check(doctorSnap.ExtensionSummary.Contains("已启用 1", StringComparison.Ordinal),
+                $"doctor extension summary mismatch: {doctorSnap.ExtensionSummary}");
             await parent.ExecuteAsync("rename", "我的本地讨论", ct);
             Check(metadata.GetSession(parent.Id).Name == "我的本地讨论", "rename not persisted");
             var list = await parent.ChoicesAsync("resume", ct);

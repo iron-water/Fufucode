@@ -426,9 +426,9 @@ internal static class MouseTests
         Require(toolbarZones.Any(z => z.Action == "model") &&
                 toolbarZones.Any(z => z.Action == "mode") &&
                 toolbarZones.Any(z => z.Action == "tools-hub") &&
-                toolbarZones.Any(z => z.Action == "doctor") &&
+                !toolbarZones.Any(z => z.Action == "doctor") &&
                 toolbarZones.Any(z => z.Action == "settings"),
-            "bottom toolbar publishes clickable zones for model, mode, tools-hub, doctor, and settings");
+            "bottom toolbar publishes clickable zones for 4 clean buttons (model, mode, tools-hub, settings) without doctor");
 
         var leftToggle = headerZones.First(z => z.Action == "panel-left");
         var leftClick = new MouseEvent(0, leftToggle.Start, 0, false, MouseWheel.None, false, true);
@@ -438,7 +438,7 @@ internal static class MouseTests
         ui.Mouse(leftClick, frame.ViewportRows, frame.MaxScroll, frame.PickerRows, leftHit);
         Eq(true, ui.SidePanelOpen, "clicking header left-panel pill opens left sidebar");
 
-        // Click bottom toolbar `⊞ 工具` to open tools hub exposing sidebar views without a sidebar.
+        // Click bottom toolbar `⊞ 工具` to open tools hub exposing sidebar views + /doctor without a sidebar.
         var toolsZone = toolbarZones.First(z => z.Action == "tools-hub");
         var toolsClick = new MouseEvent(0, toolsZone.Start, frame.Mouse.ComposerToolbarRow, false, MouseWheel.None, false, true);
         var toolsHit = MouseInput.HitTest(frame.Mouse, toolsClick);
@@ -448,8 +448,9 @@ internal static class MouseTests
         Require(ui.View().Overlay!.Items.Any(i => i.Value == "info") &&
                 ui.View().Overlay!.Items.Any(i => i.Value == "plan") &&
                 ui.View().Overlay!.Items.Any(i => i.Value == "context") &&
-                ui.View().Overlay!.Items.Any(i => i.Value == "changes"),
-            "tools hub lists sidebar views as standalone entries");
+                ui.View().Overlay!.Items.Any(i => i.Value == "changes") &&
+                ui.View().Overlay!.Items.Any(i => i.Value == "doctor"),
+            "tools hub lists sidebar views and real-time /doctor as standalone entries");
         ui.Key(new('\x1b', ConsoleKey.Escape, false, false, false), 20, 0);
 
         // Click bottom toolbar `⚙ 设置` to open /settings, then click outside picker to close!

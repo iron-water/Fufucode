@@ -599,6 +599,74 @@ internal static class SettingsTests
         Key(ui, ConsoleKey.Enter, ctrl: true);
         Require(ui.View().Lines.Any(line => line.Kind == "info" && line.Text.Contains("FUI doctor", StringComparison.Ordinal) &&
             line.Text.Contains("hyperlinks", StringComparison.Ordinal)), "doctor command prints the diagnostic matrix");
+
+        // Full real-time live snapshot formatting + proxy credential sanitization + cross-section column alignment.
+        var liveSnap = new FuiDoctorLiveSnapshot(
+            CollectedAt: new DateTimeOffset(2026, 12, 7, 3, 55, 0, TimeSpan.FromHours(8)),
+            ProbeElapsedMs: 142,
+            ProviderName: "FixtureProvider",
+            ApiProtocol: "openai-completions",
+            EndpointUrl: FuiDoctor.SanitizeUrl("https://user:secretpass@api.example.com/v1"),
+            EndpointProbeStatus: "可达 · 128ms · 目录返回 15 个模型 · 当前模型已命中",
+            CredentialStatus: "OPENAI_API_KEY · 已解析（长度 42，明文已隐藏）",
+            ModelSummary: "gpt-test · 思考 最高 (max) · 权限 完全访问 (full)",
+            ContextSummary: "12,000 / 128,000 (9.4%)",
+            VisionCapability: "支持（目录声明支持 · 会话已启用）",
+            SessionIdentity: "测试会话 · #sess123",
+            SessionActivity: "空闲 · 排队 0 · 上次结果 Succeeded",
+            MessageStats: "当前分支 10 条（用户 5 · 助手 5 · 工具调用 3 · 思考块 2）· 树节点 10",
+            UsageStats: "回合 5 · 助手 5 · 输入 4,000 · 输出 1,200 · 缓存读 800 · 缓存写 0 · 总计 6,000",
+            SessionFileStats: "24.5 KB · 更新于 2026-12-07 03:54:00",
+            TurnLockStatus: "空闲",
+            DiagnosticLogStats: "4.2 KB",
+            DatabaseStats: "desktop.db 1.2 MB · 3 个项目 · 12 个会话（活跃 2 / 归档 10）",
+            ProjectTrust: "已信任（无项目级可扩展资源）",
+            DiskFreeSpace: "数据卷 C: 剩余 80.0 GB / 500.0 GB (NTFS)",
+            ToolSummary: "内置 18 · 扩展 2 · 当前声明 20",
+            ExtensionSummary: "已启用 2 / 共 3 · 失败 1",
+            ExtensionIssues: ["bad.ext：manifest missing"],
+            McpSummary: "共 1 个 · 已连 1 · 在途 0 · 项目信任 关（magpie[stdio:已连]）",
+            McpIssues: [],
+            SkillsSummary: "已加载 4 个",
+            SubagentSummary: "运行时 激活 · 定义 3 个 · 作业 运行 0 / 完成 1 / 失败 0 / 中断 0",
+            BrowserRelayStatus: "运行中 · 127.0.0.1:54321 · 扩展未连 · 外部浏览器 关",
+            DiagramAndMathStatus: "图表 1 个扩展渲染器（mermaid）· 外部 TeX：available",
+            GitStatus: "main @ 3986898e · 工作区干净",
+            AppProxyUrl: "http://alice:topsecret@127.0.0.1:2081");
+        var localCtx = new FuiDoctorLocalContext(
+            SettingsPath: @"C:\tmp\fui-data\fui\settings.json",
+            SettingsLoadIssue: null,
+            ClipboardStatus: "文本 有（12 字符）· 图片 无",
+            TranscriptLineCount: 10,
+            AttachmentCount: 1,
+            ActiveAgentJobs: 0,
+            BackgroundCommandCount: 0);
+        var fullReport = FuiDoctor.Format(FuiSettings.Default, wt, runtime, wtEnv, @"C:\Projects\Fucode", liveSnap, localCtx);
+        Require(fullReport.Contains("实时快照", StringComparison.Ordinal) &&
+                fullReport.Contains("── 模型与连接 ──", StringComparison.Ordinal) &&
+                fullReport.Contains("── 会话与存储 ──", StringComparison.Ordinal) &&
+                fullReport.Contains("── 能力与扩展 ──", StringComparison.Ordinal) &&
+                fullReport.Contains("── 进程与环境 ──", StringComparison.Ordinal) &&
+                fullReport.Contains("── 终端与图形 ──", StringComparison.Ordinal) &&
+                fullReport.Contains("可达 · 128ms", StringComparison.Ordinal) &&
+                fullReport.Contains("desktop.db 1.2 MB", StringComparison.Ordinal) &&
+                fullReport.Contains("bad.ext：manifest missing", StringComparison.Ordinal) &&
+                fullReport.Contains("magpie[stdio:已连]", StringComparison.Ordinal) &&
+                fullReport.Contains("main @ 3986898e", StringComparison.Ordinal) &&
+                !fullReport.Contains("secretpass", StringComparison.Ordinal) &&
+                !fullReport.Contains("topsecret", StringComparison.Ordinal),
+            "full real-time doctor report includes all live sections and strips credentials from URLs");
+
+        var fullLines = fullReport.Split('\n');
+        var modelRow = fullLines.First(l => l.StartsWith("模型  ", StringComparison.Ordinal));
+        var termRow = fullLines.First(l => l.StartsWith("终端  ", StringComparison.Ordinal));
+        var bpRow = fullLines.First(l => l.StartsWith("bracketed paste  ", StringComparison.Ordinal));
+        Eq(TerminalText.Width(modelRow.AsSpan(0, modelRow.IndexOf("gpt-test", StringComparison.Ordinal))),
+            TerminalText.Width(termRow.AsSpan(0, termRow.IndexOf("Windows Terminal", StringComparison.Ordinal))),
+            "live doctor aligns CJK labels across all sections");
+        Eq(TerminalText.Width(bpRow.AsSpan(0, bpRow.IndexOf("已发送启用", StringComparison.Ordinal))),
+            TerminalText.Width(termRow.AsSpan(0, termRow.IndexOf("Windows Terminal", StringComparison.Ordinal))),
+            "live doctor aligns ASCII and CJK labels to identical column");
     }
 
     private static void HyperlinkRendering()

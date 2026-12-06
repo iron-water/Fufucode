@@ -44,8 +44,19 @@ internal sealed partial class TuiController
     private int _rightPanelTimelinePage = -1;
     private string? _cachedWorkspaceKey;
     private FuiWorkspaceStatus _cachedWorkspace = new("未知", "未知", false);
+    private string? _cachedShellLabel;
+    private string? _cachedBuildLabel;
 
-    private void InvalidateWorkspaceStatusCache() => _cachedWorkspaceKey = null;
+    private void InvalidateWorkspaceStatusCache()
+    {
+        _cachedWorkspaceKey = null;
+        _cachedShellLabel = null;
+        _cachedBuildLabel = null;
+    }
+
+    private string CurrentShellLabel() => _cachedShellLabel ??= FuiDoctor.ShortShellLabel();
+
+    private string CurrentBuildLabel() => _cachedBuildLabel ??= FuiDoctor.ShortBuildLabel();
 
     private FuiWorkspaceStatus CurrentWorkspaceStatus()
     {
@@ -1057,27 +1068,39 @@ internal sealed partial class TuiController
         Add(new($"标题：{(string.IsNullOrWhiteSpace(CurrentSessionTitle) ? "(未命名)" : CurrentSessionTitle)}", Ink.Plain), "rename");
         Add(new($"ID：{shortId}", Ink.Quiet), "resume");
         Add(new($"目录：{Path.GetFileName(_active.Project.TrimEnd('\\', '/'))}", Ink.Info), "move");
-        var workspace = CurrentWorkspaceStatus();
-        Add(new($"工作区：{workspace.SidebarLabel}", workspace.IsReFS ? Ink.ToolSuccess : Ink.Quiet), "doctor");
-        Add(new(""));
-        Add(new("模型与权限", Ink.Header));
-        Add(new($"模型：{_active.Model ?? "未配置"}", Ink.Assistant), "model");
-        Add(new($"思考：{(string.IsNullOrWhiteSpace(status?.ThinkingLevel) ? "默认" : FuiThinkingLevels.ChineseLabel(status.ThinkingLevel))}", Ink.Plain), "thinking");
+        var modelLabel = string.IsNullOrWhiteSpace(_active.Model) ? "未配置" : _active.Model;
+        var effortLabel = string.IsNullOrWhiteSpace(status?.ThinkingLevel)
+            ? ""
+            : " · " + FuiThinkingLevels.ChineseLabel(status.ThinkingLevel);
+        Add(new($"模型：{modelLabel}{effortLabel}", Ink.Assistant), "model");
         Add(new($"权限：{FuiPermissionModes.Label(mode)}", Ink.User), "mode");
-        Add(new(""));
-        Add(new("状态", Ink.Header));
         Add(new($"运行：{(_busy ? "运行中" : _status)}", _busy ? Ink.User : Ink.Status), _busy ? "stop" : "stats");
-        Add(new($"消息：{_lines.Count} · 附件：{_attachments.Count}", Ink.Plain), "context");
-        Add(new($"队列：{status?.QueuedCount ?? 0} · 子代理：{_agentActivity.RunningCount}/{_agentActivity.Jobs.Count}", Ink.Plain), "agents");
-        if (_backgroundCommands.Count > 0)
-            Add(new($"后台命令：{_backgroundCommands.Count} 个运行中", Ink.ToolRunning), "bg");
         if (status?.UsageSummary is { Length: > 0 } usage)
             Add(new($"用量：{usage}", Ink.Quiet), "usage");
-        if (status?.ContextWindow is { } win && win > 0)
+        if (_backgroundCommands.Count > 0)
+            Add(new($"后台命令：{_backgroundCommands.Count} 个运行中", Ink.ToolRunning), "bg");
+
+        Add(new(""));
+        Add(new("环境与健康", Ink.Header), "doctor");
+        Add(new($"终端：{FuiDoctor.ShortTerminalLabel(_terminal, TerminalState())}", Ink.Plain), "doctor");
+        Add(new($"Shell：{CurrentShellLabel()}", Ink.Plain), "doctor");
+        var workspace = CurrentWorkspaceStatus();
+        Add(new($"工作区：{workspace.SidebarLabel}", workspace.IsReFS ? Ink.ToolSuccess : Ink.Quiet), "doctor");
+        if (_active is IFuiExtensionSession extSession)
         {
-            var tok = status.ContextTokens ?? 0;
-            Add(new($"窗口：{tok:N0} / {win:N0}", Ink.Quiet), "context");
+            var extList = extSession.Extensions.List();
+            var activeExt = extList.Count(e => e.Phase == Fufucode.Core.Extensions.ExtensionPhase.Active);
+            var failedExt = extList.Count(e => e.Phase == Fufucode.Core.Extensions.ExtensionPhase.Failed) +
+                extSession.Extensions.Catalog.Errors.Count;
+            var extText = failedExt > 0
+                ? $"扩展：{activeExt}/{extList.Count} · {failedExt} 异常"
+                : $"扩展：{activeExt}/{extList.Count} 已启用";
+            Add(new(extText, failedExt > 0 ? Ink.Error : Ink.ToolSuccess), "doctor");
         }
+        Add(new($"版本：{CurrentBuildLabel()}", Ink.Quiet), "doctor");
+        if (_settingsStore.LoadIssue is { Length: > 0 })
+            Add(new("配置告警：设置文件异常", Ink.Error), "doctor");
+        Add(new("✚ 完整实时诊断 (/doctor)", Ink.Info), "doctor");
         return (lines, actions);
     }
 

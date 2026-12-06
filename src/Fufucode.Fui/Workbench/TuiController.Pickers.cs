@@ -411,12 +411,12 @@ internal sealed partial class TuiController
 
     private void OpenToolsHub()
     {
-        var choices = new List<FuiChoice>(FuiSidePanelCatalog.All.Length + 3);
+        var choices = new List<FuiChoice>(FuiSidePanelCatalog.All.Length + 4);
         foreach (var desc in FuiSidePanelCatalog.All)
         {
             var detail = desc.Id switch
             {
-                "info" => "查看当前会话 ID、目录、模型、权限、统计与快捷键摘要",
+                "info" => "查看当前会话摘要、环境健康与快捷入口",
                 "plan" => "查看当前会话的计划与待办步骤列表",
                 "agents" => "查看运行中与历史子代理任务列表与详情",
                 "jobs" => "查看并管理后台作业与异步命令",
@@ -426,6 +426,8 @@ internal sealed partial class TuiController
             };
             choices.Add(new(desc.Id, $"{desc.Icon} {desc.Title}", detail));
         }
+        choices.Add(new("doctor", "✚ 实时诊断 (/doctor)",
+            "实时探测模型端点连通与延迟、凭据、会话存储与磁盘、扩展/MCP、Git 工作区、进程资源与终端能力"));
         choices.Add(FuiChoiceGroups.Header("侧边栏"));
         choices.Add(new("panel-left",
             _sidePanelOpen ? "◧ 收起左侧栏" : "◧ 展开左侧栏",
@@ -444,6 +446,9 @@ internal sealed partial class TuiController
     {
         switch (id)
         {
+            case "doctor":
+                RunDoctorCommand("");
+                return;
             case "panel-left":
                 HandleAltL();
                 return;

@@ -1016,11 +1016,6 @@ internal sealed class TerminalLayout
         zones = [];
         if (columns <= 0) return new("");
 
-        var modelName = TerminalText.SingleLine(view.Model);
-        if (modelName.Length == 0) modelName = "未配置模型";
-        var effortLabel = string.IsNullOrWhiteSpace(view.ThinkingLevel)
-            ? ""
-            : FuiThinkingLevels.ChineseLabel(view.ThinkingLevel);
         var modeLabel = string.IsNullOrWhiteSpace(view.ExecutionMode)
             ? "权限"
             : FuiPermissionModes.Label(view.ExecutionMode);
@@ -1053,24 +1048,16 @@ internal sealed class TerminalLayout
 
         const string sep = "  ";
         var sepW = TerminalText.Width(sep);
-        var fixedLeftItems = new (string Text, string Action, Ink Ink)[]
+        var leftItems = new (string Text, string Action, Ink Ink)[]
         {
+            ("⬢ 模型", "model", Ink.Assistant),
             ("▣ " + modeLabel, "mode", Ink.Info),
             ("⊞ 工具", "tools-hub", Ink.Info),
-            ("✚ 诊断", "doctor", Ink.Info),
             ("⚙ 设置", "settings", Ink.Info)
         };
-        var fixedLeftWidth = 0;
-        for (var i = 0; i < fixedLeftItems.Length; i++)
-            fixedLeftWidth += sepW + TerminalText.Width(fixedLeftItems[i].Text);
 
         var leadPad = " ";
-        var maxModelBudget = Math.Max(10, Math.Min(32, columns - TerminalText.Width(leadPad) - fixedLeftWidth));
-        var effortSuffix = effortLabel.Length > 0 && maxModelBudget >= 16 ? " · " + effortLabel : "";
-        var modelLimit = Math.Max(6, maxModelBudget - 2 - TerminalText.Width(effortSuffix));
-        var shownModel = TerminalText.Clip(modelName, modelLimit, tail: true);
-
-        var spans = new List<StyledSpan>(18);
+        var spans = new List<StyledSpan>(16);
         var zoneList = new List<MouseZone>(10);
         var col = 0;
 
@@ -1086,17 +1073,12 @@ internal sealed class TerminalLayout
         }
 
         Append(leadPad, Ink.Quiet);
-        var modelZoneStart = col;
-        Append("⬢ " + shownModel, Ink.Assistant);
-        if (effortSuffix.Length > 0 && col + TerminalText.Width(effortSuffix) <= columns)
-            Append(effortSuffix, Ink.Quiet);
-        if (col > modelZoneStart) zoneList.Add(new(modelZoneStart, col, "model"));
-
-        foreach (var item in fixedLeftItems)
+        for (var i = 0; i < leftItems.Length; i++)
         {
-            var needed = sepW + TerminalText.Width(item.Text);
-            if (col + needed > columns) break;
-            Append(sep, Ink.Quiet);
+            var item = leftItems[i];
+            var needed = (i > 0 ? sepW : 0) + TerminalText.Width(item.Text);
+            if (i > 0 && col + needed > columns) break;
+            if (i > 0) Append(sep, Ink.Quiet);
             Append(item.Text, item.Ink, item.Action);
         }
 

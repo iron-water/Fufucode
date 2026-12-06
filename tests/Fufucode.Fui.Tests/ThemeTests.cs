@@ -263,13 +263,13 @@ internal static class ThemeTests
                 !toolbarRow.Text.Contains("◇ 0", StringComparison.Ordinal) &&
                 !toolbarRow.Text.Contains("∑ ?", StringComparison.Ordinal),
             "bottom toolbar suppresses zero-value queue/subagent and unknown usage placeholders");
-        Require(toolbarRow.Text.Contains("deepseek-flash", StringComparison.Ordinal) &&
-                toolbarRow.Text.Contains("最高", StringComparison.Ordinal) &&
+        Require(toolbarRow.Text.Contains("⬢ 模型", StringComparison.Ordinal) &&
+                !toolbarRow.Text.Contains("deepseek-flash", StringComparison.Ordinal) &&
                 toolbarRow.Text.Contains("完全访问", StringComparison.Ordinal) &&
                 toolbarRow.Text.Contains("⊞ 工具", StringComparison.Ordinal) &&
-                toolbarRow.Text.Contains("✚ 诊断", StringComparison.Ordinal) &&
+                !toolbarRow.Text.Contains("✚ 诊断", StringComparison.Ordinal) &&
                 toolbarRow.Text.Contains("⚙ 设置", StringComparison.Ordinal),
-            "bottom toolbar displays model+effort, permission mode, tools hub, doctor, and settings");
+            "bottom toolbar displays compact model button, permission mode, tools hub, and settings without doctor duplication");
         Eq(1, frame1.Rows.Count(r => r.Text.Contains("唯一剩余项", StringComparison.Ordinal)),
             "single remaining TODO item collapses to 1 line without duplication");
 

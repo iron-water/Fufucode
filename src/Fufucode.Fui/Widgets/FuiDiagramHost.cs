@@ -80,6 +80,21 @@ internal sealed class FuiDiagramHost : IDisposable
 
     internal bool HasActiveRenderers => ActiveRenderers().Count > 0;
 
+    internal string GetActiveRendererSummary()
+    {
+        var entries = ActiveRenderers();
+        if (entries.Count == 0) return "0 个（未加载图表渲染扩展）";
+        var langs = entries
+            .SelectMany(e => e.Renderer.Fences)
+            .Where(l => !string.IsNullOrWhiteSpace(l))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Take(8)
+            .ToArray();
+        return langs.Length == 0
+            ? $"{entries.Count} 个扩展渲染器"
+            : $"{entries.Count} 个扩展渲染器（{string.Join(", ", langs)}）";
+    }
+
     internal bool CanHandleLanguage(string? language) =>
         FindForLanguage(NormalizeLanguage(language)) is not null;
 

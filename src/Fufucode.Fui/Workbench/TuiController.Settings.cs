@@ -703,10 +703,33 @@ internal sealed partial class TuiController
     private void Doctor()
     {
         InvalidateWorkspaceStatusCache();
+        var settings = _settings;
+        var terminal = _terminal;
+        var runtimeState = TerminalState();
         var environment = FuiTerminalDetector.EnvironmentDictionary();
-        var report = FuiDoctor.Format(_settings, _terminal, TerminalState(), environment, _active.Project);
-        if (_settingsStore.LoadIssue is { Length: > 0 } issue) report = issue + "\n\n" + report;
-        Info(report);
+        var projectPath = _active.Project;
+        var local = new FuiDoctorLocalContext(
+            SettingsPath: _settingsStore.Path,
+            SettingsLoadIssue: _settingsStore.LoadIssue,
+            ClipboardStatus: FuiDoctor.ProbeClipboardSummary(_clipboard),
+            TranscriptLineCount: _lines.Count,
+            AttachmentCount: _attachments.Count,
+            ActiveAgentJobs: _agentActivity.RunningCount,
+            BackgroundCommandCount: _backgroundCommands.Count);
+
+        if (_active is IFuiDoctorSession doctorSession)
+        {
+            Begin("doctor", async ct =>
+            {
+                var live = await doctorSession.CollectDoctorSnapshotAsync(ct).ConfigureAwait(false);
+                var report = FuiDoctor.Format(settings, terminal, runtimeState, environment, projectPath, live, local);
+                return new Result(Action: new(report));
+            }, cancellable: true);
+            return;
+        }
+
+        var syncReport = FuiDoctor.Format(settings, terminal, runtimeState, environment, projectPath, live: null, local);
+        Info(syncReport);
     }
 
     private void OpenKeys()

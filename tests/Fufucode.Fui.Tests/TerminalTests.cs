@@ -365,7 +365,7 @@ internal static class TerminalTests
         Eq(true, frame.Rows.Skip(1).Any(row => row.Text.EndsWith("message-12")), "follow newest");
         Eq(true, frame.Rows[4].Text.EndsWith("message-13"), "last visible message");
         Eq(true, frame.Rows[0].Text.Contains("示例") && frame.Rows[0].Text.Contains("session-abc") &&
-                 frame.Rows[^1].Text.Contains("model-a"), "header metadata + model on bottom toolbar");
+                 frame.Rows[^1].Text.Contains("⬢ 模型"), "header metadata + compact model action on bottom toolbar");
         Eq(true, frame.Rows[0].Text.StartsWith("FUI ", StringComparison.Ordinal), "terminal client brand");
         Eq(7, frame.CursorColumn, "caret cell counts CJK and composer rail, not UTF-16");
         Eq("", TerminalSurface.Diff(frame, layout.Arrange(view, 80, 9), true), "idle frame writes nothing");
@@ -611,11 +611,13 @@ internal static class TerminalTests
         Eq(true, longHeader.Rows[0].Text.StartsWith("FUI  ▸ project-name", StringComparison.Ordinal) &&
                 !longHeader.Rows[0].Text.Contains("model-right", StringComparison.Ordinal),
             "header keeps a readable project identity without duplicating the model on top-right");
-        Eq(true, longHeader.Rows[^1].Text.Contains("⬢ model-right", StringComparison.Ordinal) &&
+        Eq(true, longHeader.Rows[^1].Text.Contains("⬢ 模型", StringComparison.Ordinal) &&
+                !longHeader.Rows[^1].Text.Contains("model-right", StringComparison.Ordinal) &&
+                longHeader.Rows[^1].Text.Contains("▣ 权限", StringComparison.Ordinal) &&
                 longHeader.Rows[^1].Text.Contains("⊞ 工具", StringComparison.Ordinal) &&
-                longHeader.Rows[^1].Text.Contains("✚ 诊断", StringComparison.Ordinal) &&
+                !longHeader.Rows[^1].Text.Contains("✚ 诊断", StringComparison.Ordinal) &&
                 longHeader.Rows[^1].Text.Contains("⚙ 设置", StringComparison.Ordinal),
-            "bottom toolbar below composer exposes model, tools, doctor, and settings");
+            "bottom toolbar below composer exposes 4 clean buttons (model, permission, tools, settings) without doctor duplication");
         var topBorder = longHeader.Rows.First(r => r.Ink == Ink.Status && r.Text.StartsWith("╭─", StringComparison.Ordinal));
         Eq(true, topBorder.Text.EndsWith("● 运行中 ─╮", StringComparison.Ordinal),
             "status pill is pinned to the top-right corner of the composer border");
