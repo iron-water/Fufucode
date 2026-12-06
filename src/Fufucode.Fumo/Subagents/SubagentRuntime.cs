@@ -234,8 +234,7 @@ public sealed class SubagentRuntime : INativeSubagentRuntime
             var items = tasksElem.EnumerateArray().ToArray();
             if (items.Length == 0)
                 return new(call.Id, false, "tasks 不能为空数组。");
-            var maxBatch = runner.CurrentPolicy.MaxBatchSize;
-            if (items.Length > maxBatch)
+            if (runner.CurrentPolicy.MaxBatchSize is { } maxBatch && items.Length > maxBatch)
                 return new(call.Id, false, $"tasks 数量 ({items.Length}) 超过当前策略上限 ({maxBatch})。");
 
             var parsed = new (SubagentTaskSpec Spec, SubagentGrant? Grant)[items.Length];

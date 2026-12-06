@@ -73,14 +73,15 @@ public static class NativeSubagentContract
         var topProps = new StringBuilder();
         topProps.AppendLine("""    "action": { "type": "string", "enum": ["run", "list", "read_result"], "description": "默认 run；list 列出预设；read_result 分页续读超长结果/补丁/命令实录" },""");
         topProps.AppendLine("""    "context": { "type": "string", "description": "已知线索/契约/文件路径；使用 tasks[] 批跑时在顶层写一次即可全员共享，不要在每项重复" },""");
-        if (policy.MaxBatchSize > 1)
+        var batchEnabled = policy.MaxBatchSize is null or > 1;
+        if (batchEnabled)
         {
+            var maxItemsLine = policy.MaxBatchSize is { } maxBatch ? $"      \"maxItems\": {maxBatch},\n" : "";
             topProps.AppendLine($$"""
                 "tasks": {
                   "type": "array",
                   "minItems": 1,
-                  "maxItems": {{policy.MaxBatchSize}},
-                  "description": "同回合一次并行派发多个独立子任务（共享顶层 context），全部完成后保序汇总返回",
+            {{maxItemsLine}}      "description": "同回合一次并行派发多个独立子任务（共享顶层 context），全部完成后保序汇总返回",
                   "items": {
                     "type": "object",
                     "required": ["prompt"],
@@ -106,7 +107,7 @@ public static class NativeSubagentContract
 
         return new PureToolDefinition(
             ToolName,
-            $"派发轻量隔离上下文子代理（内核元工具，支持同回合真并行{(policy.MaxBatchSize > 1 ? "及 tasks[] 批量共享 context" : "")}）。" +
+            $"派发轻量隔离上下文子代理（内核元工具，支持同回合真并行{(batchEnabled ? "及 tasks[] 批量共享 context" : "")}）。" +
             $"工作区可选 {workspacesDesc}；省略 prompt 与 tasks 时列出预设；正常结果全文直出，超长时用 read_result 分页续读。",
             schema);
     }
@@ -149,7 +150,7 @@ public static class NativeSubagentContract
         }
         lines.Add(""" "maxTurns": { "type": "integer", "minimum": 1, "description": "可选最大模型轮次预算（受用户策略封顶）" }""");
         lines.Add(""" "timeoutSeconds": { "type": "integer", "minimum": 1, "maximum": 3600, "description": "可选超时秒数（受用户策略封顶）" }""");
-        if (policy.MaxDepth > 0)
+        if (policy.MaxDepth is null or > 0)
             lines.Add(""" "maxDepth": { "type": "integer", "minimum": 0, "description": "可选剩余嵌套深度上限（只能低于或等于当前剩余深度）" }""");
         lines.Add(""" "approvalLevel": { "type": "string", "enum": ["Automatic", "Rules", "Human"], "description": "可选审批收紧档（只能比父会话更严，不能放宽）" }""");
         lines.Add(""" "outputSchema": { "description": "可选 JSON Schema（对象或 JSON 字符串）；用于校验最终输出" }""");

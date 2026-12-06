@@ -23,7 +23,7 @@ internal static class SubagentConcurrency
 
         public Task AcquireAsync(int limit, CancellationToken ct)
         {
-            limit = Math.Clamp(limit, 1, 32);
+            limit = Math.Max(1, limit);
             ct.ThrowIfCancellationRequested();
             Waiter waiter;
             lock (_gate)
@@ -89,15 +89,25 @@ internal static class SubagentConcurrency
 
     private static readonly DynamicGate ProcessGate = new();
 
-    internal sealed class Slot(int limit) : IAsyncDisposable
+    internal sealed class Slot : IAsyncDisposable
     {
-        private readonly int _limit = Math.Clamp(limit, 1, 32);
-        private int _held = 1;
+        public static Slot Unlimited { get; } = new(null);
+
+        private readonly int? _limit;
+        private int _held;
         private int _disposed;
 
-        /// <summary>在嵌套派发子代理等待期间让出当前槽位，返回后再重新领回。</summary>
+        internal Slot(int? limit)
+        {
+            _limit = limit is { } cap ? Math.Max(1, cap) : null;
+            _held = _limit is not null ? 1 : 0;
+        }
+
+        /// <summary>在嵌套派发子代理等待期间让出当前槽位，返回后再重新领回（无上限时直接透传）。</summary>
         public async Task<T> YieldWhileWaitingAsync<T>(Func<Task<T>> work, CancellationToken ct)
         {
+            if (_limit is not { } cap)
+                return await work().ConfigureAwait(false);
             var yielded = Interlocked.Exchange(ref _held, 0) == 1;
             if (yielded) ProcessGate.Release();
             try
@@ -110,7 +120,7 @@ internal static class SubagentConcurrency
                 {
                     try
                     {
-                        await ProcessGate.AcquireAsync(_limit, ct).ConfigureAwait(false);
+                        await ProcessGate.AcquireAsync(cap, ct).ConfigureAwait(false);
                         if (Volatile.Read(ref _disposed) != 0)
                             ProcessGate.Release();
                         else
@@ -123,6 +133,7 @@ internal static class SubagentConcurrency
 
         public ValueTask DisposeAsync()
         {
+            if (_limit is null) return ValueTask.CompletedTask;
             if (Interlocked.Exchange(ref _disposed, 1) != 0) return ValueTask.CompletedTask;
             if (Interlocked.Exchange(ref _held, 0) == 1)
                 ProcessGate.Release();
@@ -130,11 +141,13 @@ internal static class SubagentConcurrency
         }
     }
 
-    public static async Task<Slot> EnterAsync(int limit, CancellationToken ct)
+    public static async Task<Slot> EnterAsync(int? limit, CancellationToken ct)
     {
-        limit = Math.Clamp(limit, 1, 32);
-        await ProcessGate.AcquireAsync(limit, ct).ConfigureAwait(false);
-        return new Slot(limit);
+        ct.ThrowIfCancellationRequested();
+        if (limit is not { } cap) return Slot.Unlimited;
+        cap = Math.Max(1, cap);
+        await ProcessGate.AcquireAsync(cap, ct).ConfigureAwait(false);
+        return new Slot(cap);
     }
 }
 

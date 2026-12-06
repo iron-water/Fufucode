@@ -253,8 +253,13 @@ try
         await runner.RunAsync(new SubagentTaskSpec("read a protected file", Agent: "explore"), default);
     }
     Check(fake.Calls == childCalls, "wrapped read subagent without approval still denies ask");
+    Check(store.Current.Subagents is { MaxConcurrency: null, MaxDepth: null, MaxBatchSize: null }, "subagent policy defaults to unlimited");
     try { store.Update(s => s with { Subagents = s.Subagents with { MaxConcurrency = 0 } }); Check(false, "subagent policy validation"); }
-    catch (ArgumentException) { Check(true, "subagent policy bounds validated"); }
+    catch (ArgumentException) { Check(true, "subagent concurrency lower bound validated"); }
+    try { store.Update(s => s with { Subagents = s.Subagents with { MaxDepth = -1 } }); Check(false, "subagent depth validation"); }
+    catch (ArgumentException) { Check(true, "subagent depth lower bound validated"); }
+    try { store.Update(s => s with { Subagents = s.Subagents with { MaxBatchSize = 0 } }); Check(false, "subagent batch validation"); }
+    catch (ArgumentException) { Check(true, "subagent batch lower bound validated"); }
     File.WriteAllText(store.FilePath, "{broken");
     Check(evaluator.Evaluate(Call("read_file", new { path = "safe.txt" })).Action == SecurityAction.Deny, "malformed policy fail closed");
     second.Update(_ => new SecuritySettings { Enabled = true });

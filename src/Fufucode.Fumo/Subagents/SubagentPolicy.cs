@@ -81,22 +81,21 @@ public static class SubagentWorkspaceExtensions
 
 /// <summary>
 /// 用户与宿主可单向收紧的子代理策略上限；模型永远只能在其内使用或进一步收紧，不能放宽。
-/// 默认贴合 FUMO 极客定位：开放轻量并行与高自由度定制。
+/// 默认贴合 FUMO 极客定位：并发、嵌套深度与批跑任务数均无限制（null = 无上限），按需由用户或宿主收紧。
 /// </summary>
 public sealed record SubagentPolicy
 {
-    public const int DefaultMaxConcurrency = 4;
-    public const int DefaultMaxDepth = 2;
-    public const int DefaultMaxBatchSize = 8;
-
     public static SubagentPolicy Default { get; } = new();
 
     public bool Enabled { get; init; } = true;
     public SubagentWorkspaceFlags AllowedWorkspaces { get; init; } = SubagentWorkspaceFlags.All;
     public ToolEffect AllowedEffects { get; init; } = ToolEffect.All;
-    public int MaxConcurrency { get; init; } = DefaultMaxConcurrency;
-    public int MaxDepth { get; init; } = DefaultMaxDepth;
-    public int MaxBatchSize { get; init; } = DefaultMaxBatchSize;
+    /// <summary>最大并发数；null 表示无限制。</summary>
+    public int? MaxConcurrency { get; init; }
+    /// <summary>最大嵌套深度；null 表示无限制，0 表示禁止嵌套。</summary>
+    public int? MaxDepth { get; init; }
+    /// <summary>单次 tasks[] 批跑最大任务数；null 表示无限制。</summary>
+    public int? MaxBatchSize { get; init; }
     public bool AllowAdHoc { get; init; } = true;
     public bool AllowFork { get; init; } = true;
     public bool AllowModelOverride { get; init; } = true;
@@ -117,12 +116,12 @@ public sealed record SubagentPolicy
             throw new ArgumentException("子代理允许的工作区形态无效。");
         if ((AllowedEffects & ~ToolEffect.All) != 0)
             throw new ArgumentException("子代理允许的工具效应上限无效。");
-        if (MaxConcurrency is < 1 or > 32)
-            throw new ArgumentException("子代理最大并发数必须在 1–32 之间。");
-        if (MaxDepth is < 0 or > 8)
-            throw new ArgumentException("子代理最大嵌套深度必须在 0–8 之间。");
-        if (MaxBatchSize is < 1 or > 16)
-            throw new ArgumentException("子代理单批最大任务数必须在 1–16 之间。");
+        if (MaxConcurrency is <= 0)
+            throw new ArgumentException("子代理最大并发数必须大于 0。");
+        if (MaxDepth is < 0)
+            throw new ArgumentException("子代理最大嵌套深度不能小于 0。");
+        if (MaxBatchSize is <= 0)
+            throw new ArgumentException("子代理单批最大任务数必须大于 0。");
         if (MaxTurnsCeiling is <= 0)
             throw new ArgumentException("子代理轮次上限必须大于 0。");
         if (TimeoutCeilingSeconds is < 1 or > 3600)
@@ -154,9 +153,9 @@ public sealed record SubagentPolicy
             Enabled = Enabled && ceiling.Enabled && (AllowedWorkspaces & ceiling.AllowedWorkspaces) != SubagentWorkspaceFlags.Empty,
             AllowedWorkspaces = AllowedWorkspaces & ceiling.AllowedWorkspaces,
             AllowedEffects = AllowedEffects & ceiling.AllowedEffects,
-            MaxConcurrency = Math.Min(MaxConcurrency, ceiling.MaxConcurrency),
-            MaxDepth = Math.Min(MaxDepth, ceiling.MaxDepth),
-            MaxBatchSize = Math.Min(MaxBatchSize, ceiling.MaxBatchSize),
+            MaxConcurrency = MinNullable(MaxConcurrency, ceiling.MaxConcurrency),
+            MaxDepth = MinNullable(MaxDepth, ceiling.MaxDepth),
+            MaxBatchSize = MinNullable(MaxBatchSize, ceiling.MaxBatchSize),
             AllowAdHoc = AllowAdHoc && ceiling.AllowAdHoc,
             AllowFork = AllowFork && ceiling.AllowFork,
             AllowModelOverride = AllowModelOverride && ceiling.AllowModelOverride,
@@ -182,7 +181,7 @@ public sealed record SubagentPolicy
     }
 
     public string SchemaStamp() =>
-        $"{Enabled}:{(int)AllowedWorkspaces}:{(int)AllowedEffects}:{MaxBatchSize}:{AllowAdHoc}:{AllowFork}:{AllowModelOverride}:{DefaultModel}:{string.Join(',', AllowedModels)}";
+        $"{Enabled}:{(int)AllowedWorkspaces}:{(int)AllowedEffects}:{MaxDepth}:{MaxBatchSize}:{AllowAdHoc}:{AllowFork}:{AllowModelOverride}:{DefaultModel}:{string.Join(',', AllowedModels)}";
 
     private static int? MinNullable(int? a, int? b) => (a, b) switch
     {

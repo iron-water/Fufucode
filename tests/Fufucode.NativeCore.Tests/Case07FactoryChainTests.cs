@@ -25,6 +25,9 @@ internal static class Case07FactoryChainTests
 
             checks.Check(runtime.IsActive, "kernel subagent runtime is active by default");
             checks.Check(builtin.Mode == PermissionMode.Plan, "Plan mode propagates to builtin dispatcher");
+            checks.Check(SubagentPolicy.Default is { MaxConcurrency: null, MaxDepth: null, MaxBatchSize: null } &&
+                         !runtime.ToolDefinition.ParametersJsonSchema.Contains("\"maxItems\""),
+                "default SubagentPolicy imposes no concurrency, depth, or batch size limits");
             var descriptor = runtime.BuildDescriptor();
             checks.Check(descriptor is { Source: ToolSource.Meta, Origin: "kernel", Trust: TrustTier.Kernel, Detachable: true, TracksOwnCheckpoints: true } &&
                          descriptor.PlanSafeFor(new PureToolCall("sa_ro", "subagent", "{\"agent\":\"explore\",\"prompt\":\"读\"}")) &&
@@ -81,24 +84,43 @@ internal static class Case07FactoryChainTests
                      rwClaim.Access == ResourceAccess.Barrier && applyClaim.Access == ResourceAccess.Barrier,
             "CustomClaim keeps read/isolated parallel and puts Barrier only on shared_rw or worktree+apply");
 
-        // 3) OMP 风格 tasks[] 批量并行 + 顶层共享 context。
-        var batchBarrier = new BarrierClient(expected: 2);
+        // 3) OMP 风格 tasks[] 批量并行 + 顶层共享 context（默认无批跑数量与并发上限，直接一次并发 10 项；
+        // 分 m1/m2 两个模型 id 避开 NativeAgentLoop 进程级单模型容量池 model:<id>=8，精准验证 subagent 层无 4/8 限制）。
+        var batchBarrier = new BarrierClient(expected: 10);
         await using var batchRuntime = new SubagentRuntime(
-            batchBarrier, new ProductionToolDispatcher(root), "m", root, root);
+            batchBarrier, new ProductionToolDispatcher(root), "m1", root, root);
+        var tenTasks = string.Join(",", Enumerable.Range(1, 10).Select(i =>
+            $$"""{ "description": "项{{i}}", "model": "{{(i % 2 == 0 ? "m2" : "m1")}}", "prompt": "任务 {{i}}" }"""));
         var batchRes = await batchRuntime.DispatchAsync(new PureToolCall("b1", "subagent",
-            """
+            $$"""
             {
               "context": "共享背景：接口位于 src/Api.cs",
-              "tasks": [
-                { "description": "查入口", "prompt": "任务 A" },
-                { "description": "查调用方", "prompt": "任务 B" }
-              ]
+              "tasks": [{{tenTasks}}]
             }
             """)).WaitAsync(TimeSpan.FromSeconds(5));
         checks.Check(batchRes.Success && batchBarrier.OverlapObserved &&
-                     batchRes.Content.Contains("2/2 成功") &&
+                     batchRes.Content.Contains("10/10 成功") &&
                      batchBarrier.SeenPrompts.All(p => p.Contains("src/Api.cs")),
-            "batch tasks[] executes concurrently and shares top-level context without duplication");
+            "batch tasks[] runs 10+ tasks concurrently by default (no 4/8 cap) and shares top-level context");
+
+        // 3c) 默认无嵌套深度上限：depth 0 -> 1 -> 2 -> 3（3 层嵌套，超过原 MaxDepth=2）顺利通过。
+        await using var deepRuntime = new SubagentRuntime(
+            new ScriptedConcurrencyClient(), new ProductionToolDispatcher(root), "m", root, root);
+        var deepRes = await deepRuntime.DispatchAsync(new PureToolCall("d0", "subagent",
+            """{"tools":["read_file","subagent"],"prompt":"deep-nest:3"}"""))
+            .WaitAsync(TimeSpan.FromSeconds(5));
+        checks.Check(deepRes.Success && deepRes.Content.Contains("depth-done:0"),
+            "default policy allows nesting beyond old MaxDepth=2 limit");
+
+        // 3b) 用户策略收紧 MaxBatchSize 时依然精确拦截并在 Schema 体现 maxItems。
+        await using var cappedBatchRuntime = new SubagentRuntime(
+            new NoNetwork(), new ProductionToolDispatcher(root), "m", root, root,
+            policyProvider: () => SubagentPolicy.Default with { MaxBatchSize = 2 });
+        var overBatch = await cappedBatchRuntime.DispatchAsync(new PureToolCall("b2", "subagent",
+            """{"tasks":[{"prompt":"1"},{"prompt":"2"},{"prompt":"3"}]}"""));
+        checks.Check(!overBatch.Success && overBatch.Content.Contains("超过当前策略上限") &&
+                     cappedBatchRuntime.ToolDefinition.ParametersJsonSchema.Contains("\"maxItems\": 2"),
+            "user-tightened MaxBatchSize enforces cap and emits maxItems in schema");
 
         // 4) MaxConcurrency=1 且嵌套派发：父子代理让出槽位，不死锁。
         var nestedClient = new ScriptedConcurrencyClient();
@@ -254,6 +276,15 @@ internal static class Case07FactoryChainTests
             {
                 if (last.Role == PureAgentRole.Tool) return Task.FromResult(PureModelResponse.FromText("beta patched"));
                 return Task.FromResult(PureModelResponse.FromToolCalls([new PureToolCall("p2", "write_file", "{\"path\":\"beta.txt\",\"content\":\"content beta\"}")]));
+            }
+            if (firstUser.Contains("deep-nest:"))
+            {
+                var idx = firstUser.IndexOf("deep-nest:", StringComparison.Ordinal) + "deep-nest:".Length;
+                var rem = int.Parse(new string(firstUser[idx..].TakeWhile(char.IsDigit).ToArray()));
+                if (rem <= 0) return Task.FromResult(PureModelResponse.FromText("depth-done:0"));
+                if (last.Role == PureAgentRole.Tool) return Task.FromResult(PureModelResponse.FromText(last.Content));
+                return Task.FromResult(PureModelResponse.FromToolCalls([new PureToolCall($"dn{rem}", "subagent",
+                    $$"""{"tools":["read_file","subagent"],"prompt":"deep-nest:{{rem - 1}}"}""")]));
             }
             if (firstUser.Contains("nest-test"))
             {

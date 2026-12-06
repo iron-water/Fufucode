@@ -188,7 +188,13 @@ public sealed class SubagentRunner : IDisposable
     public SubagentPolicy CurrentPolicy => _policyProvider();
     public AgentRegistry Registry => Volatile.Read(ref _agents);
     public IReadOnlyList<AgentDefinition> Agents => Registry.All;
-    public int EffectiveMaxDepth => _depthLimitOverride is { } cap ? Math.Min(cap, CurrentPolicy.MaxDepth) : CurrentPolicy.MaxDepth;
+    public int? EffectiveMaxDepth => (_depthLimitOverride, CurrentPolicy.MaxDepth) switch
+    {
+        (null, null) => null,
+        ({ } a, null) => a,
+        (null, { } b) => b,
+        ({ } a, { } b) => Math.Min(a, b),
+    };
 
     public void UpdateModelClient(IPureModelClient? modelClient, string? defaultModelId)
     {
@@ -395,14 +401,18 @@ public sealed class SubagentRunner : IDisposable
             effectiveApproval = requestedApproval;
         }
 
-        // 剩余嵌套深度只能等于或低于当前上限。
-        var remainingDepth = Math.Max(0, EffectiveMaxDepth - _depth);
-        var childMaxDepth = EffectiveMaxDepth;
+        // 剩余嵌套深度只能等于或低于当前上限（默认无上限）。
+        var effectiveMaxDepth = EffectiveMaxDepth;
+        int? remainingDepth = effectiveMaxDepth is { } cap ? Math.Max(0, cap - _depth) : null;
+        int? childMaxDepth = effectiveMaxDepth;
         if (spec.MaxDepth is { } requestedRemaining)
         {
-            if (requestedRemaining < 0 || requestedRemaining > remainingDepth)
+            if (requestedRemaining < 0)
                 return Failure(runJobId, preset?.Name ?? label, workspace,
-                    $"maxDepth ({requestedRemaining}) 超出当前允许的剩余嵌套深度上限 ({remainingDepth})。", spec.Description);
+                    "maxDepth 不能小于 0。", spec.Description);
+            if (remainingDepth is { } rem && requestedRemaining > rem)
+                return Failure(runJobId, preset?.Name ?? label, workspace,
+                    $"maxDepth ({requestedRemaining}) 超出当前允许的剩余嵌套深度上限 ({rem})。", spec.Description);
             childMaxDepth = _depth + requestedRemaining;
         }
 
@@ -492,7 +502,7 @@ public sealed class SubagentRunner : IDisposable
         string? resolvedEffort,
         int? maxTurns,
         int? timeoutSeconds,
-        int childMaxDepth,
+        int? childMaxDepth,
         ApprovalLevel effectiveApproval,
         string? outputSchema,
         SubagentSchemaMode schemaMode,
@@ -635,7 +645,7 @@ public sealed class SubagentRunner : IDisposable
         string? resolvedEffort,
         int? maxTurns,
         int? timeoutSeconds,
-        int childMaxDepth,
+        int? childMaxDepth,
         ApprovalLevel effectiveApproval,
         string? outputSchema,
         SubagentSchemaMode schemaMode,
@@ -816,7 +826,7 @@ public sealed class SubagentRunner : IDisposable
         SubagentWorkspace workspace,
         SubagentTaskSpec spec,
         AgentDefinition? preset,
-        int childMaxDepth,
+        int? childMaxDepth,
         SubagentPolicy policy,
         SubagentGrant? grant,
         ProductionToolDispatcher? worktreeDispatcher)
@@ -834,10 +844,11 @@ public sealed class SubagentRunner : IDisposable
             .GroupBy(c => c.Descriptor.Name, StringComparer.Ordinal)
             .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
 
-        // 仅显式请求 subagent 且未到深度上限且非 worktree 隔离边界时允许嵌套。
+        // 仅显式请求 subagent 且未到深度上限（默认无上限）且非 worktree 隔离边界时允许嵌套。
         var explicitNest = requestedSet?.Contains(NativeSubagentContract.ToolName) == true;
+        var withinDepth = childMaxDepth is null || _depth < childMaxDepth.Value;
         var canNest = workspace != SubagentWorkspace.Worktree &&
-                      _depth < childMaxDepth &&
+                      withinDepth &&
                       explicitNest &&
                       !excluded.Contains(NativeSubagentContract.ToolName);
 
@@ -999,7 +1010,7 @@ public sealed class SubagentRunner : IDisposable
         ProductionToolDispatcher.GetBuiltinToolDefinitions().Any(d => d.Name == name) &&
         ProductionToolDispatcher.Describe(name).ChangesWorkspace;
 
-    private SubagentRunner CreateChildRunner(string parentJobId, int childMaxDepth, SubagentWorkspace parentWorkspace, ApprovalLevel parentEffectiveApproval) =>
+    private SubagentRunner CreateChildRunner(string parentJobId, int? childMaxDepth, SubagentWorkspace parentWorkspace, ApprovalLevel parentEffectiveApproval) =>
         new(Registry, Volatile.Read(ref _modelClient), _capabilities, Volatile.Read(ref _defaultModelId), _workspaceRoot,
             () => ClampNestedPolicy(_policyProvider(), parentWorkspace),
             _hooks, _projectRoot, _userHome, Results, ownsStore: false,
