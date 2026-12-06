@@ -98,9 +98,12 @@ internal sealed class SubagentRecord
             .Append("[子代理 ").Append(label).Append(" · ").Append(result.Workspace.ToWireName());
         if (!string.IsNullOrWhiteSpace(result.Description))
             header.Append(" · ").Append(result.Description);
+        var statusLabel = result.Stopped ? "stopped" : !result.Success ? "failed" : result.Truncated ? "incomplete" : "completed";
         header.AppendLine("]")
             .Append("jobId: ").AppendLine(Id)
-            .Append("status: ").AppendLine(!result.Success ? "failed" : result.Truncated ? "incomplete" : "completed");
+            .Append("status: ").AppendLine(statusLabel);
+        if (result.Turn > 1)
+            header.Append("turn: ").AppendLine(result.Turn.ToString());
         if (!string.IsNullOrWhiteSpace(result.ResolvedModel))
             header.Append("model: ").AppendLine(result.ResolvedModel);
         if (result.Truncated)
@@ -312,7 +315,8 @@ internal sealed class SubagentResultStore : IDisposable
     internal const string Unavailable = "结果引用不存在、已过期或未授权给当前代理。";
 
     private readonly Dictionary<string, SubagentRecord> _recent = new(StringComparer.Ordinal);
-    private readonly Queue<string> _order = new();
+    private readonly LinkedList<string> _order = new();
+    private readonly Dictionary<string, LinkedListNode<string>> _nodes = new(StringComparer.Ordinal);
     private long _chars;
     private bool _disposed;
 
@@ -325,10 +329,11 @@ internal sealed class SubagentResultStore : IDisposable
             : artifactDirectory;
     }
 
-    public string AllocatePatchPath(string jobId)
+    public string AllocatePatchPath(string jobId, int turn = 1)
     {
         Directory.CreateDirectory(ArtifactDirectory);
-        return Path.Combine(ArtifactDirectory, $"patch-{jobId}.patch");
+        var suffix = turn <= 1 ? jobId : $"{jobId}-t{turn}";
+        return Path.Combine(ArtifactDirectory, $"patch-{suffix}.patch");
     }
 
     public void Publish(SubagentRecord item)
@@ -341,16 +346,27 @@ internal sealed class SubagentResultStore : IDisposable
                 item.MarkEvicted();
                 return;
             }
-            while (_order.Count > 0 && (_order.Count >= MaxRecent || _chars + item.Size > HistoryChars))
+            // 同一 jobId 多轮追问（send）更新最新结果时，替换旧记录并回收未钉住的旧补丁，避免队列重复项。
+            if (_recent.Remove(item.Id, out var previous))
             {
-                if (_recent.Remove(_order.Dequeue(), out var old))
+                _chars -= previous.Size;
+                if (_nodes.Remove(item.Id, out var existingNode))
+                    _order.Remove(existingNode);
+                (evicted ??= []).Add(previous);
+            }
+            while (_order.First is { } oldest && (_order.Count >= MaxRecent || _chars + item.Size > HistoryChars))
+            {
+                var oldestId = oldest.Value;
+                _order.RemoveFirst();
+                _nodes.Remove(oldestId);
+                if (_recent.Remove(oldestId, out var old))
                 {
                     _chars -= old.Size;
                     (evicted ??= []).Add(old);
                 }
             }
             _recent[item.Id] = item;
-            _order.Enqueue(item.Id);
+            _nodes[item.Id] = _order.AddLast(item.Id);
             _chars += item.Size;
         }
         if (evicted is not null)
@@ -401,6 +417,7 @@ internal sealed class SubagentResultStore : IDisposable
             all = _recent.Values.ToArray();
             _recent.Clear();
             _order.Clear();
+            _nodes.Clear();
             _chars = 0;
         }
         foreach (var item in all) item.MarkEvicted();

@@ -165,6 +165,60 @@ public sealed partial class NativeCSharpChatSession
         NotifyBackgroundCommandsChanged(snapshot, notice);
     }
 
+    private void HandleSubagentBackgroundStateChanged(string jobId, string label, bool isRunning)
+    {
+        var key = "subagent:" + jobId;
+        BackgroundCommandInfo[] snapshot;
+        lock (_gate)
+        {
+            if (_disposed) return;
+            _backgroundCommands.RemoveAll(item => string.Equals(item.Id, key, StringComparison.Ordinal));
+            if (isRunning)
+                _backgroundCommands.Add(new BackgroundCommandInfo(key, label, DateTimeOffset.UtcNow));
+            snapshot = _backgroundCommands.ToArray();
+        }
+        NotifyBackgroundCommandsChanged(snapshot, isRunning ? $"▸ 后台子代理已启动：{label}" : null);
+    }
+
+    private void HandleSubagentBackgroundCompleted(NativeSubagentNotification notification)
+    {
+        var body = notification.CardContent ?? string.Empty;
+        if (body.Length > 16_000)
+            body = body[..16_000] + $"\n… [通知输出已截断，用 action=\"read_result\" jobId=\"{notification.JobId}\" 续读]";
+        var status = notification.Stopped ? "stopped" : notification.Success ? "completed" : "failed";
+        var note = $"<subagent_notification jobId=\"{EscapeXmlAttr(notification.JobId)}\" agent=\"{EscapeXmlAttr(notification.Agent)}\" workspace=\"{EscapeXmlAttr(notification.Workspace)}\" turn=\"{notification.Turn}\" status=\"{status}\">\n{body}\n</subagent_notification>";
+
+        BackgroundCommandInfo[] snapshot;
+        lock (_gate)
+        {
+            snapshot = _backgroundCommands.ToArray();
+            if (!_disposed && !_stopRequested && !notification.Stopped)
+            {
+                if (_activity == SessionActivity.Idle)
+                {
+                    StartTurnLocked(note, images: null, CancellationToken.None);
+                }
+                else
+                {
+                    // 不触发 _steerSignal，避免把正在执行的前台命令误剥离到后台；
+                    // 会在父代理下一次模型请求前（TakeSteeringAgentMessage）或本回合结束时合并唤醒注入。
+                    _subagentNotifications.Add(note);
+                }
+            }
+        }
+        var label = string.IsNullOrWhiteSpace(notification.Description)
+            ? notification.Agent
+            : $"{notification.Agent} · {notification.Description}";
+        var stateText = notification.Stopped ? "停止" : notification.Success ? "完成" : "失败";
+        NotifyBackgroundCommandsChanged(snapshot, $"▸ {label} [后台已{stateText}]");
+    }
+
+    private static string EscapeXmlAttr(string value) =>
+        value.Replace("&", "&amp;", StringComparison.Ordinal)
+             .Replace("\"", "&quot;", StringComparison.Ordinal)
+             .Replace("<", "&lt;", StringComparison.Ordinal)
+             .Replace(">", "&gt;", StringComparison.Ordinal);
+
     private void NotifyBackgroundCommandsChanged(IReadOnlyList<BackgroundCommandInfo> snapshot, string? notice)
     {
         var handlers = BackgroundCommandsChanged;
@@ -257,17 +311,35 @@ public sealed partial class NativeCSharpChatSession
 
     internal PureAgentMessage? TakeSteeringAgentMessage()
     {
-        (string Text, IReadOnlyList<PureImageAttachment>? Images) pending;
+        string? steerText = null;
+        IReadOnlyList<PureImageAttachment>? steerImages = null;
+        string? coalescedNotice = null;
         lock (_gate)
         {
-            if (_steerQueue.Count == 0 || _stopRequested) return null;
-            pending = _steerQueue[0];
-            _steerQueue.RemoveAt(0);
-            if (_steerQueue.Count == 0 && _steerSignal.Task.IsCompleted)
-                _steerSignal = CreateSteerSignal();
+            if (_stopRequested) return null;
+            if (_steerQueue.Count > 0)
+            {
+                var pending = _steerQueue[0];
+                _steerQueue.RemoveAt(0);
+                steerText = pending.Text;
+                steerImages = pending.Images;
+                if (_steerQueue.Count == 0 && _steerSignal.Task.IsCompleted)
+                    _steerSignal = CreateSteerSignal();
+            }
+            else if (_subagentNotifications.Count > 0)
+            {
+                coalescedNotice = string.Join("\n\n", _subagentNotifications);
+                _subagentNotifications.Clear();
+            }
+            else
+            {
+                return null;
+            }
         }
+        if (coalescedNotice is not null)
+            return new PureAgentMessage(PureAgentRole.User, coalescedNotice);
         EmitQueueChanged();
-        return new PureAgentMessage(PureAgentRole.User, pending.Text, Images: pending.Images);
+        return new PureAgentMessage(PureAgentRole.User, steerText!, Images: steerImages);
     }
 
     /// <summary>将一条待发送排队/插话条目弹出回编辑器（优先最近插话，再最近排队）。</summary>
@@ -521,6 +593,12 @@ public sealed partial class NativeCSharpChatSession
                         _queue.RemoveAt(0);
                         queueAdvanced = true;
                         StartTurnLocked(pending.Text, pending.Images, CancellationToken.None);
+                    }
+                    else if (!_disposed && !_stopRequested && _subagentNotifications.Count > 0)
+                    {
+                        var combined = string.Join("\n\n", _subagentNotifications);
+                        _subagentNotifications.Clear();
+                        StartTurnLocked(combined, images: null, CancellationToken.None);
                     }
                 }
                 cts.Dispose();

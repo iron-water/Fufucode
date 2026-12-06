@@ -13,6 +13,17 @@ public sealed record NativeSubagentProgress(
     string? ParentJobId = null,
     string? Description = null);
 
+/// <summary>后台异步子代理完成通知（用于推式唤醒父会话或在下轮模型请求前尾部注入）。</summary>
+public sealed record NativeSubagentNotification(
+    string JobId,
+    string Agent,
+    string Workspace,
+    bool Success,
+    bool Stopped,
+    int Turn,
+    string CardContent,
+    string? Description = null);
+
 /// <summary>原生会话与内置 Subagent 内核元工具之间的运行时契约。</summary>
 public interface INativeSubagentRuntime : IAsyncDisposable
 {
@@ -20,7 +31,7 @@ public interface INativeSubagentRuntime : IAsyncDisposable
     PureToolDefinition ToolDefinition { get; }
     CapabilityDescriptor BuildDescriptor();
     Task<PureToolResult> DispatchAsync(PureToolCall call, CancellationToken cancellationToken = default);
-    /// <summary>检测项目/用户目录内 *.md 预设是否变更并原子刷新，不丢弃已有结果句柄。</summary>
+    /// <summary>检测项目/用户目录内 *.md 预设是否变更并原子刷新，不丢弃已有结果句柄与对话线程。</summary>
     bool RefreshIfChanged();
     IReadOnlyList<NativeSubagentDescriptor> Agents { get; }
     string BuildPromptSection();
@@ -29,6 +40,8 @@ public interface INativeSubagentRuntime : IAsyncDisposable
     /// <summary>会话热切换模型客户端或默认模型时同步更新，避免仍指向旧客户端/旧模型。</summary>
     void UpdateModelClient(IPureModelClient? modelClient, string? defaultModelId);
     void UpdateDefaultModel(string? defaultModelId);
+    /// <summary>取消全部运行中的后台子代理（父会话 Stop/Dispose 时调用），保留已完成历史。</summary>
+    void CancelAllBackground();
     Func<PureToolCall, CancellationToken, Task<bool>>? ApprovalGate { get; set; }
     Func<IReadOnlyList<PureAgentMessage>>? HistoryProvider { get; set; }
     Func<GenerationFrame?>? ParentFrameProvider { get; set; }
@@ -38,6 +51,10 @@ public interface INativeSubagentRuntime : IAsyncDisposable
     Func<string?, bool?>? ImageInput { get; set; }
     Action<NativeSubagentProgress>? Progress { get; set; }
     Action<PureUsage>? OnUsage { get; set; }
+    /// <summary>后台子代理（无人正在 wait 时）完成或失败后的自动推式通知回调。</summary>
+    Action<NativeSubagentNotification>? OnBackgroundCompleted { get; set; }
+    /// <summary>后台子代理启停状态回调：(jobId, label, isRunning)。</summary>
+    Action<string, string, bool>? OnBackgroundStateChanged { get; set; }
 }
 
 /// <summary>单一 `subagent` 内核元工具的动态 Schema 构建器（按用户策略裁剪不可用字段）。</summary>
@@ -46,7 +63,7 @@ public static class NativeSubagentContract
     public const string ToolName = "subagent";
 
     private const string ResultReaderProperties = """
-            "jobId": { "type": "string", "description": "交付卡中的任务 ID，不是文件路径" },
+            "jobId": { "type": "string", "description": "交付卡或后台启动返回的任务 ID（用于 send/status/wait/stop/read_result），不是文件路径" },
             "section": { "type": "string", "enum": ["report", "patch", "commands", "files", "trace"], "description": "默认 report；commands 为实际捕获的命令输出，不代表验收" },
             "offset": { "type": "integer", "minimum": 0, "description": "续读上一页给出的 nextOffset；默认 0" },
             "limit": { "type": "integer", "minimum": 1, "maximum": 32000, "description": "单页字符数，默认 16000，上限 32000" }
@@ -55,7 +72,7 @@ public static class NativeSubagentContract
     /// <summary>仅授权只读转交结果的最小 Schema（给携带 contextRefs 但未开嵌套的子代理）。</summary>
     public static PureToolDefinition ResultReader { get; } = new(
         ToolName,
-        "只读父代理明确转交的子代理结果；不能派发新子代理。",
+        "只读父代理明确转交的子代理结果；不能派发或追问子代理。",
         $$"""
         { "type": "object", "required": ["action", "jobId"], "properties": {
             "action": { "type": "string", "enum": ["read_result"] },
@@ -71,8 +88,20 @@ public static class NativeSubagentContract
         ArgumentNullException.ThrowIfNull(policy);
         var taskProps = BuildTaskProperties(policy, includeSharedContext: false);
         var topProps = new StringBuilder();
-        topProps.AppendLine("""    "action": { "type": "string", "enum": ["run", "list", "read_result"], "description": "默认 run；list 列出预设；read_result 分页续读超长结果/补丁/命令实录" },""");
+        var actionEnum = policy.AllowBackground
+            ? "\"run\", \"send\", \"status\", \"wait\", \"stop\", \"list\", \"read_result\""
+            : "\"run\", \"send\", \"list\", \"read_result\"";
+        var actionDesc = policy.AllowBackground
+            ? "默认 run；send 按 jobId 多轮追问（空闲续聊，运行中插队纠偏）；status 查状态；wait 等待完成；stop 停止后台任务；list 列出预设；read_result 分页续读"
+            : "默认 run；send 按 jobId 对已完成子代理多轮追问；list 列出预设；read_result 分页续读超长结果/补丁/命令实录";
+        topProps.AppendLine($$"""    "action": { "type": "string", "enum": [{{actionEnum}}], "description": "{{actionDesc}}" },""");
         topProps.AppendLine("""    "context": { "type": "string", "description": "已知线索/契约/文件路径；使用 tasks[] 批跑时在顶层写一次即可全员共享，不要在每项重复" },""");
+        if (policy.AllowBackground)
+        {
+            topProps.AppendLine("""    "background": { "type": "boolean", "description": "true 后台异步启动并立即返回 jobId，完成后自动推送 <subagent_notification>（无需轮询或 sleep）；支持 run / tasks[] / send" },""");
+            topProps.AppendLine("""    "jobIds": { "type": "array", "items": { "type": "string" }, "description": "可选：status / wait / stop 指定多个 jobId；省略 jobId 与 jobIds 时作用于全部运行中/近期任务" },""");
+            topProps.AppendLine("""    "waitAny": { "type": "boolean", "description": "仅 wait：true 表示任一目标完成即返回；默认 false 等全部完成" },""");
+        }
         var batchEnabled = policy.MaxBatchSize is null or > 1;
         if (batchEnabled)
         {
@@ -81,7 +110,7 @@ public static class NativeSubagentContract
                 "tasks": {
                   "type": "array",
                   "minItems": 1,
-            {{maxItemsLine}}      "description": "同回合一次并行派发多个独立子任务（共享顶层 context），全部完成后保序汇总返回",
+            {{maxItemsLine}}      "description": "同回合一次并行派发多个独立子任务（共享顶层 context）；background=true 时全部异步启动并立即返回 jobIds，否则完成后保序汇总返回",
                   "items": {
                     "type": "object",
                     "required": ["prompt"],
@@ -107,7 +136,8 @@ public static class NativeSubagentContract
 
         return new PureToolDefinition(
             ToolName,
-            $"派发轻量隔离上下文子代理（内核元工具，支持同回合真并行{(batchEnabled ? "及 tasks[] 批量共享 context" : "")}）。" +
+            $"派发轻量隔离上下文子代理（内核元工具，支持同回合真并行{(batchEnabled ? "、tasks[] 批跑共享 context" : "")}" +
+            $"{(policy.AllowBackground ? "、background=true 异步推送唤醒" : "")}及 send 多轮追问）。" +
             $"工作区可选 {workspacesDesc}；省略 prompt 与 tasks 时列出预设；正常结果全文直出，超长时用 read_result 分页续读。",
             schema);
     }
@@ -119,7 +149,7 @@ public static class NativeSubagentContract
             """ "description": { "type": "string", "description": "3–8 词简短任务标题（用于进度与状态栏展示）" }""",
             """ "name": { "type": "string", "description": "可选可读标识（小写字母/数字/-/_，≤32）" }""",
             """ "agent": { "type": "string", "description": "可选预设名（如 explore/general 或 .fumo/agents/*.md）；省略时按 workspace 选默认或匿名执行" }""",
-            """ "prompt": { "type": "string", "description": "自包含任务说明（目标文件、改动/问题、期望输出）" }""",
+            """ "prompt": { "type": "string", "description": "自包含任务说明（或 send 追问/纠偏消息）" }""",
         };
         if (includeSharedContext)
             lines.Add(""" "context": { "type": "string", "description": "可选任务私有补充线索" }""");
@@ -128,7 +158,7 @@ public static class NativeSubagentContract
         if (wsNames.Count > 0)
         {
             var enumJson = string.Join(", ", wsNames.Select(n => $"\"{n}\""));
-            lines.Add($$""" "workspace": { "type": "string", "enum": [{{enumJson}}], "description": "none=纯推理零文件工具；shared_ro=共享只读；shared_rw=共享直写（须分配不重叠文件）；worktree=临时隔离副本产出补丁（用完即弃）" }""");
+            lines.Add($$""" "workspace": { "type": "string", "enum": [{{enumJson}}], "description": "none=纯推理零文件工具；shared_ro=共享只读；shared_rw=共享直写（须分配不重叠文件）；worktree=临时隔离副本产出补丁（用完即弃，send 续聊自动还原累计补丁）" }""");
         }
         if (policy.AllowedWorkspaces.HasFlag(SubagentWorkspaceFlags.Worktree))
         {
@@ -149,7 +179,7 @@ public static class NativeSubagentContract
             lines.Add(""" "effort": { "type": "string", "enum": ["off", "low", "medium", "high", "xhigh", "max"], "description": "可选推理强度（fork 时忽略）" }""");
         }
         lines.Add(""" "maxTurns": { "type": "integer", "minimum": 1, "description": "可选最大模型轮次预算（受用户策略封顶）" }""");
-        lines.Add(""" "timeoutSeconds": { "type": "integer", "minimum": 1, "maximum": 3600, "description": "可选超时秒数（受用户策略封顶）" }""");
+        lines.Add(""" "timeoutSeconds": { "type": "integer", "minimum": 1, "maximum": 3600, "description": "可选超时秒数（wait 时为等待超时，不取消运行中任务）" }""");
         if (policy.MaxDepth is null or > 0)
             lines.Add(""" "maxDepth": { "type": "integer", "minimum": 0, "description": "可选剩余嵌套深度上限（只能低于或等于当前剩余深度）" }""");
         lines.Add(""" "approvalLevel": { "type": "string", "enum": ["Automatic", "Rules", "Human"], "description": "可选审批收紧档（只能比父会话更严，不能放宽）" }""");
@@ -165,8 +195,11 @@ public static class NativeSubagentContract
         return string.Join("\n", text.Split('\n').Select(line => pad + line));
     }
 
-    /// <summary>判断一次 subagent 调用是否严格只读（供 Plan 模式与 Rules 审批放行 list/read_result/none/shared_ro）。</summary>
-    public static bool IsReadOnlyCall(PureToolCall call, AgentRegistry registry)
+    /// <summary>判断一次 subagent 调用是否严格只读（供 Plan 模式与 Rules 审批放行）。</summary>
+    public static bool IsReadOnlyCall(
+        PureToolCall call,
+        AgentRegistry registry,
+        Func<string, SubagentWorkspace?>? resolveThreadWorkspace = null)
     {
         if (!string.Equals(call.Name, ToolName, StringComparison.Ordinal)) return false;
         try
@@ -175,7 +208,15 @@ public static class NativeSubagentContract
             var root = doc.RootElement;
             if (root.ValueKind != JsonValueKind.Object) return false;
             var action = root.TryGetProperty("action", out var a) && a.ValueKind == JsonValueKind.String ? a.GetString() : "run";
-            if (action is "list" or "read_result") return true;
+            if (action is "list" or "read_result" or "status" or "wait" or "stop") return true;
+            if (action is "send")
+            {
+                if (!root.TryGetProperty("jobId", out var j) || j.ValueKind != JsonValueKind.String ||
+                    string.IsNullOrWhiteSpace(j.GetString()))
+                    return false;
+                var ws = resolveThreadWorkspace?.Invoke(j.GetString()!.Trim());
+                return ws is SubagentWorkspace.None or SubagentWorkspace.SharedRo;
+            }
             if (action is not "run") return false;
             if (root.TryGetProperty("tasks", out var tasks) && tasks.ValueKind != JsonValueKind.Null)
             {
@@ -199,8 +240,11 @@ public static class NativeSubagentContract
         }
     }
 
-    /// <summary>判断一次 subagent 调用是否会修改父工作区（仅 shared_rw 或 worktree+apply=true 需调度屏障）。</summary>
-    public static bool MutatesParentWorkspace(PureToolCall call, AgentRegistry registry)
+    /// <summary>判断一次 subagent 调用是否会同步修改父工作区（仅同步 shared_rw 或 worktree+apply=true 需调度屏障）。</summary>
+    public static bool MutatesParentWorkspace(
+        PureToolCall call,
+        AgentRegistry registry,
+        Func<string, SubagentWorkspace?>? resolveThreadWorkspace = null)
     {
         try
         {
@@ -208,7 +252,21 @@ public static class NativeSubagentContract
             var root = doc.RootElement;
             if (root.ValueKind != JsonValueKind.Object) return false;
             var action = root.TryGetProperty("action", out var a) && a.ValueKind == JsonValueKind.String ? a.GetString() : "run";
-            if (action is "list" or "read_result") return false;
+            if (action is "list" or "read_result" or "status" or "wait" or "stop") return false;
+            // background=true 立即返回句柄，不阻塞同回合其它工具启动（内部写入仍经 WorkspaceTimeline._writes 串行拍照）。
+            if (root.TryGetProperty("background", out var bg) && bg.ValueKind == JsonValueKind.True)
+                return false;
+            if (action is "send")
+            {
+                if (!root.TryGetProperty("jobId", out var j) || j.ValueKind != JsonValueKind.String ||
+                    string.IsNullOrWhiteSpace(j.GetString()))
+                    return false;
+                var ws = resolveThreadWorkspace?.Invoke(j.GetString()!.Trim());
+                if (ws == SubagentWorkspace.SharedRw) return true;
+                return ws == SubagentWorkspace.Worktree &&
+                       root.TryGetProperty("apply", out var apply) &&
+                       apply.ValueKind == JsonValueKind.True;
+            }
             if (root.TryGetProperty("tasks", out var tasks) && tasks.ValueKind == JsonValueKind.Array)
             {
                 foreach (var item in tasks.EnumerateArray())

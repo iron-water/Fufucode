@@ -133,7 +133,6 @@ public sealed class NativeAgentLoop
                     modelSpan.PublishProgress();
                     try
                     {
-                        using var slot = await ProcessCapacity.EnterAsync(new("model:" + (request.ModelId ?? "default"), 8), cancellationToken).ConfigureAwait(false);
                         context = RequestContextCapture.Capture(request, options.ContextCapacity?.Invoke(request.ModelId));
                         options.RecordEvent?.Invoke(new("model-request") { Request = context });
                         response = await RequestModelAsync(request, options.StreamCallbacks, cancellationToken).ConfigureAwait(false);

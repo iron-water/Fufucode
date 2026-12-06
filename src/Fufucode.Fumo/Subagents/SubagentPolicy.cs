@@ -98,6 +98,8 @@ public sealed record SubagentPolicy
     public int? MaxBatchSize { get; init; }
     public bool AllowAdHoc { get; init; } = true;
     public bool AllowFork { get; init; } = true;
+    /// <summary>是否允许 background=true 后台异步子代理及 status/wait/stop 控制；默认 true。</summary>
+    public bool AllowBackground { get; init; } = true;
     public bool AllowModelOverride { get; init; } = true;
     /// <summary>可选默认子代理模型（如快模型）；调用与预设未指定时生效，fork 模式忽略以保前缀缓存。</summary>
     public string? DefaultModel { get; init; }
@@ -158,6 +160,7 @@ public sealed record SubagentPolicy
             MaxBatchSize = MinNullable(MaxBatchSize, ceiling.MaxBatchSize),
             AllowAdHoc = AllowAdHoc && ceiling.AllowAdHoc,
             AllowFork = AllowFork && ceiling.AllowFork,
+            AllowBackground = AllowBackground && ceiling.AllowBackground,
             AllowModelOverride = AllowModelOverride && ceiling.AllowModelOverride,
             DefaultModel = DefaultModel ?? ceiling.DefaultModel,
             AllowedModels = models,
@@ -181,7 +184,7 @@ public sealed record SubagentPolicy
     }
 
     public string SchemaStamp() =>
-        $"{Enabled}:{(int)AllowedWorkspaces}:{(int)AllowedEffects}:{MaxDepth}:{MaxBatchSize}:{AllowAdHoc}:{AllowFork}:{AllowModelOverride}:{DefaultModel}:{string.Join(',', AllowedModels)}";
+        $"{Enabled}:{(int)AllowedWorkspaces}:{(int)AllowedEffects}:{MaxDepth}:{MaxBatchSize}:{AllowAdHoc}:{AllowFork}:{AllowBackground}:{AllowModelOverride}:{DefaultModel}:{string.Join(',', AllowedModels)}";
 
     private static int? MinNullable(int? a, int? b) => (a, b) switch
     {

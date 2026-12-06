@@ -141,6 +141,7 @@ public sealed partial class NativeCSharpChatSession
             cleared = _steerQueue.Concat(_queue).Select(entry => entry.Text).ToArray();
             _queue.Clear();
             _steerQueue.Clear();
+            _subagentNotifications.Clear();
             cts = _activeCts;
             if (cts is not null && _activity != SessionActivity.Cancelling)
                 _activity = SessionActivity.Cancelling;
@@ -148,6 +149,7 @@ public sealed partial class NativeCSharpChatSession
             _backgroundToolsCts = new CancellationTokenSource();
             try { oldBg.Cancel(); oldBg.Dispose(); } catch (ObjectDisposedException) { }
         }
+        _subagents?.CancelAllBackground();
         if (cleared.Length > 0)
         {
             Emit(new SessionEvent.QueueCleared(cleared));

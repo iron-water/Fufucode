@@ -71,9 +71,25 @@ public sealed record SubagentResult(
     public string? PatchSha256 { get; init; }
     public bool Applied { get; init; }
     public string? ApplyError { get; init; }
+    public int Turn { get; init; } = 1;
+    public bool Stopped { get; init; }
     internal string? EvidencePatch { get; init; }
     internal bool ParentWorkspaceDirty { get; init; }
+    internal IReadOnlyList<PureAgentMessage>? History { get; init; }
+    internal SubagentThreadConfig? ThreadConfig { get; init; }
 }
+
+/// <summary>单次子代理运行上下文（用于固定 jobId、多轮续聊历史与运行中插队纠偏）。</summary>
+internal sealed record SubagentTurnContext(
+    string? FixedJobId = null,
+    int Turn = 1,
+    SubagentThread? Thread = null,
+    IReadOnlyList<PureAgentMessage>? ResumeHistory = null,
+    IReadOnlyList<string>? ResumeToolNames = null,
+    IReadOnlyList<PureToolDefinition>? ResumeToolDefinitions = null,
+    string? ResumeWorktreeBaseHead = null,
+    string? ResumeWorktreePatchPath = null,
+    string? ResumeWorktreePatchSha256 = null);
 
 /// <summary>宿主注入给内核子代理运行器的可选回调（保持 Fufucode.Fumo 严格下三角）。</summary>
 public sealed record SubagentHostHooks
@@ -133,7 +149,8 @@ public sealed class SubagentRunner : IDisposable
         int? depthLimitOverride = null,
         string? parentJobId = null)
         : this(agents, modelClient, capabilities, defaultModelId, workspaceRoot, policyProvider, hooks,
-            projectRoot, userHome, new SubagentResultStore(artifactDirectory), ownsStore: true, depth, depthLimitOverride, parentJobId)
+            projectRoot, userHome, new SubagentResultStore(artifactDirectory), new SubagentThreadStore(),
+            ownsStore: true, depth, depthLimitOverride, parentJobId)
     {
     }
 
@@ -148,6 +165,7 @@ public sealed class SubagentRunner : IDisposable
         string? projectRoot,
         string? userHome,
         SubagentResultStore store,
+        SubagentThreadStore threads,
         bool ownsStore,
         int depth,
         int? depthLimitOverride,
@@ -163,6 +181,7 @@ public sealed class SubagentRunner : IDisposable
         _policyProvider = policyProvider ?? (static () => SubagentPolicy.Default);
         _hooks = hooks ?? new SubagentHostHooks();
         Results = store;
+        Threads = threads;
         _ownsStore = ownsStore;
         _depth = depth;
         _depthLimitOverride = depthLimitOverride;
@@ -171,9 +190,12 @@ public sealed class SubagentRunner : IDisposable
 
     public string? ParentJobId { get; }
     internal SubagentResultStore Results { get; }
+    internal SubagentThreadStore Threads { get; }
     internal SecurityToolDispatcher? Security => _capabilities as SecurityToolDispatcher;
     internal SubagentGeneration? Lifetime { get; init; }
     internal WorkspaceService? Workspaces { get; init; }
+    internal Action<NativeSubagentNotification>? OnBackgroundCompleted { get; set; }
+    internal Action<string, string, bool>? OnBackgroundStateChanged { get; set; }
 
     public Func<PureToolCall, CancellationToken, Task<bool>>? ApprovalGate { get; set; }
     public Func<IReadOnlyList<PureAgentMessage>>? HistoryProvider { get; set; }
@@ -257,36 +279,156 @@ public sealed class SubagentRunner : IDisposable
     internal async Task<SubagentResult> RunWithGrantAsync(
         SubagentTaskSpec spec,
         SubagentGrant? grant,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        SubagentTurnContext? turnContext = null)
     {
-        var runJobId = Guid.NewGuid().ToString("N")[..16];
+        var runJobId = string.IsNullOrWhiteSpace(turnContext?.FixedJobId)
+            ? Guid.NewGuid().ToString("N")[..16]
+            : turnContext!.FixedJobId!;
         var label = NormalizeSlug(spec.Name) ?? (string.IsNullOrWhiteSpace(spec.Agent) ? "adhoc" : spec.Agent.Trim());
         var fallbackWs = spec.Workspace ?? SubagentWorkspace.SharedRo;
 
         if (Lifetime is { } generation)
         {
             if (!generation.TryEnter(out var generationToken))
-                return Failure(runJobId, label, fallbackWs, "子代理运行时已关闭，调用被拒绝。", spec.Description);
+                return Failure(runJobId, label, fallbackWs, "子代理运行时已关闭，调用被拒绝。", spec.Description) with { Turn = turnContext?.Turn ?? 1 };
             try
             {
                 using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, generationToken);
-                return await RunObservedAsync(runJobId, spec, grant, linked.Token).ConfigureAwait(false);
+                return await RunObservedAsync(runJobId, spec, grant, turnContext, linked.Token).ConfigureAwait(false);
             }
             finally
             {
                 generation.Exit();
             }
         }
-        return await RunObservedAsync(runJobId, spec, grant, cancellationToken).ConfigureAwait(false);
+        return await RunObservedAsync(runJobId, spec, grant, turnContext, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>在已有子代理线程的完整对话历史（及 worktree 累计补丁）上执行多轮追问。</summary>
+    internal async Task<SubagentResult> RunFollowUpAsync(
+        SubagentThread thread,
+        SubagentThreadConfig config,
+        IReadOnlyList<PureAgentMessage> priorHistory,
+        (string? BaseHead, string? PatchPath, string? PatchSha256) worktreeState,
+        int turn,
+        string prompt,
+        string? context,
+        int? maxTurnsOverride,
+        int? timeoutOverride,
+        bool apply,
+        CancellationToken cancellationToken)
+    {
+        var runJobId = thread.JobId;
+        var policy = CurrentPolicy;
+        if (!policy.Enabled)
+            return Failure(runJobId, config.DisplayName, config.Workspace, "子代理能力已被当前策略禁用。", thread.Description) with { Turn = turn };
+        if (Volatile.Read(ref _modelClient) is null)
+            return Failure(runJobId, config.DisplayName, config.Workspace, "当前会话尚未配置模型客户端。", thread.Description) with { Turn = turn };
+        if (ParentMode?.Invoke() == PermissionMode.Plan && config.Workspace is SubagentWorkspace.SharedRw or SubagentWorkspace.Worktree)
+            return Failure(runJobId, config.DisplayName, config.Workspace, "Plan 模式不能向写入型子代理发送追问。", thread.Description) with { Turn = turn };
+        if (apply && config.Workspace != SubagentWorkspace.Worktree)
+            return Failure(runJobId, config.DisplayName, config.Workspace, "apply=true 仅支持 workspace='worktree'。", thread.Description) with { Turn = turn };
+
+        var maxTurns = maxTurnsOverride ?? config.MaxTurns;
+        if (maxTurns is <= 0)
+            return Failure(runJobId, config.DisplayName, config.Workspace, "maxTurns 必须是大于 0 的整数。", thread.Description) with { Turn = turn };
+        if (policy.MaxTurnsCeiling is { } turnsCap)
+            maxTurns = maxTurns is { } mt ? Math.Min(mt, turnsCap) : turnsCap;
+
+        var timeoutSeconds = timeoutOverride ?? config.TimeoutSeconds;
+        if (timeoutSeconds is { } ts) timeoutSeconds = Math.Clamp(ts, 1, 3600);
+        if (policy.TimeoutCeilingSeconds is { } timeCap)
+            timeoutSeconds = timeoutSeconds is { } cur ? Math.Min(cur, timeCap) : timeCap;
+
+        var parentLevel = ParentApprovalLevel?.Invoke() ?? ApprovalLevel.Full;
+        var effectiveApproval = parentLevel > config.EffectiveApproval ? parentLevel : config.EffectiveApproval;
+
+        var followUpSpec = config.OriginalSpec with
+        {
+            Prompt = prompt,
+            Context = context,
+            Apply = apply,
+        };
+        var turnCtx = new SubagentTurnContext(
+            FixedJobId: runJobId,
+            Turn: turn,
+            Thread: thread,
+            ResumeHistory: priorHistory,
+            ResumeToolNames: config.RequestToolNames,
+            ResumeToolDefinitions: config.RequestToolDefinitions,
+            ResumeWorktreeBaseHead: worktreeState.BaseHead,
+            ResumeWorktreePatchPath: worktreeState.PatchPath,
+            ResumeWorktreePatchSha256: worktreeState.PatchSha256);
+
+        async Task<SubagentResult> ExecuteAsync(CancellationToken ct)
+        {
+            using var span = PerfTracer.Step("subagent.followup", "agent", config.DisplayName);
+            span.Tag("jobId", runJobId);
+            span.Tag("turn", turn);
+            var started = Stopwatch.GetTimestamp();
+            try
+            {
+                var detail = $"第 {turn} 轮追问：" + (prompt.Length > 80 ? prompt[..80] + "…" : prompt);
+                Report(runJobId, config.DisplayName, "started", detail, thread.Description);
+                await using var slot = await SubagentConcurrency.EnterAsync(policy.MaxConcurrency, ct).ConfigureAwait(false);
+                var result = config.Workspace == SubagentWorkspace.Worktree
+                    ? await RunWorktreeAsync(runJobId, config.BaseAgentName, config.DisplayName, followUpSpec, config.Preset,
+                        config.RolePrompt, config.UseFork, parentFrame: null, config.ResolvedModel, config.ResolvedEffort,
+                        maxTurns, timeoutSeconds, config.ChildMaxDepth, effectiveApproval, config.OutputSchema,
+                        config.SchemaMode, policy, config.Grant, slot, turnCtx, ct).ConfigureAwait(false)
+                    : await RunInPlaceAsync(runJobId, config.BaseAgentName, config.DisplayName, config.Workspace,
+                        followUpSpec, config.Preset, config.RolePrompt, config.UseFork, parentFrame: null,
+                        config.ResolvedModel, config.ResolvedEffort, maxTurns, timeoutSeconds, config.ChildMaxDepth,
+                        effectiveApproval, config.OutputSchema, config.SchemaMode, policy, config.Grant, slot,
+                        worktreeDispatcher: null, turnCtx, worktreeBaseHead: null, ct).ConfigureAwait(false);
+                ct.ThrowIfCancellationRequested();
+                Report(runJobId, result.DisplayName ?? result.AgentName,
+                    !result.Success ? "failed" : result.Truncated ? "truncated" : "completed",
+                    result.Error ?? thread.Description, thread.Description);
+                span.Tag("ok", result.Success);
+                return result with { Turn = turn, DurationMs = (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds };
+            }
+            catch (OperationCanceledException)
+            {
+                span.Cancel();
+                Report(runJobId, config.DisplayName, "cancelled", thread.Description, thread.Description);
+                throw;
+            }
+            catch (Exception error)
+            {
+                span.Fail(error.GetType().Name);
+                Report(runJobId, config.DisplayName, "failed", error.Message, thread.Description);
+                throw;
+            }
+        }
+
+        if (Lifetime is { } generation)
+        {
+            if (!generation.TryEnter(out var generationToken))
+                return Failure(runJobId, config.DisplayName, config.Workspace, "子代理运行时已关闭，调用被拒绝。", thread.Description) with { Turn = turn };
+            try
+            {
+                using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, generationToken);
+                return await ExecuteAsync(linked.Token).ConfigureAwait(false);
+            }
+            finally
+            {
+                generation.Exit();
+            }
+        }
+        return await ExecuteAsync(cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<SubagentResult> RunObservedAsync(
         string runJobId,
         SubagentTaskSpec spec,
         SubagentGrant? grant,
+        SubagentTurnContext? turnContext,
         CancellationToken cancellationToken)
     {
         var agentLabel = NormalizeSlug(spec.Name) ?? (string.IsNullOrWhiteSpace(spec.Agent) ? "adhoc" : spec.Agent.Trim());
+        var turn = turnContext?.Turn ?? 1;
         using var span = PerfTracer.Step("subagent", "agent", agentLabel);
         span.Tag("jobId", runJobId);
         if (!string.IsNullOrWhiteSpace(ParentJobId)) span.Tag("parentJobId", ParentJobId);
@@ -294,7 +436,7 @@ public sealed class SubagentRunner : IDisposable
         var started = Stopwatch.GetTimestamp();
         try
         {
-            var result = await RunValidatedAsync(runJobId, spec, grant, cancellationToken).ConfigureAwait(false);
+            var result = await RunValidatedAsync(runJobId, spec, grant, turnContext, cancellationToken).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
             Report(runJobId, result.DisplayName ?? result.AgentName,
                 !result.Success ? "failed" : result.Truncated ? "truncated" : "completed",
@@ -304,7 +446,7 @@ public sealed class SubagentRunner : IDisposable
             span.Tag("toolCalls", result.ToolCalls);
             if (result.Usage?.TotalTokens is { } totalTokens) span.Tag("tokens", totalTokens);
             if (!result.Success) span.Fail(result.Error ?? "failed");
-            return result with { DurationMs = (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds };
+            return result with { Turn = turn, DurationMs = (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds };
         }
         catch (OperationCanceledException)
         {
@@ -324,6 +466,7 @@ public sealed class SubagentRunner : IDisposable
         string runJobId,
         SubagentTaskSpec spec,
         SubagentGrant? grant,
+        SubagentTurnContext? turnContext,
         CancellationToken cancellationToken)
     {
         var policy = CurrentPolicy;
@@ -480,13 +623,13 @@ public sealed class SubagentRunner : IDisposable
         {
             return await RunWorktreeAsync(runJobId, baseAgentName, displayName, spec, preset, rolePrompt,
                 useFork, parentFrame, resolvedModel, resolvedEffort, maxTurns, timeoutSeconds, childMaxDepth,
-                effectiveApproval, outputSchema, schemaMode, policy, grant, slot, cancellationToken).ConfigureAwait(false);
+                effectiveApproval, outputSchema, schemaMode, policy, grant, slot, turnContext, cancellationToken).ConfigureAwait(false);
         }
 
         return await RunInPlaceAsync(runJobId, baseAgentName, displayName, workspace, spec, preset, rolePrompt,
             useFork, parentFrame, resolvedModel, resolvedEffort, maxTurns, timeoutSeconds, childMaxDepth,
             effectiveApproval, outputSchema, schemaMode, policy, grant, slot,
-            worktreeDispatcher: null, cancellationToken).ConfigureAwait(false);
+            worktreeDispatcher: null, turnContext, worktreeBaseHead: null, cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<SubagentResult> RunWorktreeAsync(
@@ -509,6 +652,7 @@ public sealed class SubagentRunner : IDisposable
         SubagentPolicy policy,
         SubagentGrant? grant,
         SubagentConcurrency.Slot activeSlot,
+        SubagentTurnContext? turnContext,
         CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(_workspaceRoot))
@@ -537,12 +681,17 @@ public sealed class SubagentRunner : IDisposable
 
         var project = provider.Lookup(_workspaceRoot)?.Identity.ProjectPath ?? _projectRoot ?? _workspaceRoot;
         var (sourceId, trusted) = _hooks.ProjectTrust?.Invoke(project) ?? (null, false);
+        var turn = turnContext?.Turn ?? 1;
+        var viewOwnerId = turn <= 1 ? runJobId : $"{runJobId}-t{turn}";
+        var baseCommitRef = !string.IsNullOrWhiteSpace(turnContext?.ResumeWorktreeBaseHead)
+            ? turnContext!.ResumeWorktreeBaseHead!
+            : grant?.Basis?.CandidateBase ?? "HEAD";
         WorkspaceView view;
         try
         {
             view = await provider.ForkAsync(
-                new(_workspaceRoot, project, sourceId, runJobId, "subagent", Trusted: () => trusted),
-                grant?.Basis?.CandidateBase ?? "HEAD",
+                new(_workspaceRoot, project, sourceId, viewOwnerId, "subagent", Trusted: () => trusted),
+                baseCommitRef,
                 cancellationToken).ConfigureAwait(false);
         }
         catch (Exception error) when (error is IOException or ArgumentException or System.ComponentModel.Win32Exception)
@@ -554,6 +703,23 @@ public sealed class SubagentRunner : IDisposable
         {
             var path = view.Root;
             var baseHead = view.BaseCommit;
+            if (!string.IsNullOrWhiteSpace(turnContext?.ResumeWorktreePatchPath))
+            {
+                var priorPatch = turnContext!.ResumeWorktreePatchPath!;
+                if (!File.Exists(priorPatch))
+                    return Failure(runJobId, displayName, SubagentWorkspace.Worktree,
+                        "无法续聊该 worktree 子代理：上一轮补丁文件已被淘汰或移除。", spec.Description) with { Turn = turn };
+                var priorBytes = await File.ReadAllBytesAsync(priorPatch, cancellationToken).ConfigureAwait(false);
+                var actualSha = Convert.ToHexStringLower(SHA256.HashData(priorBytes));
+                if (!string.IsNullOrWhiteSpace(turnContext.ResumeWorktreePatchSha256) &&
+                    !string.Equals(actualSha, turnContext.ResumeWorktreePatchSha256, StringComparison.OrdinalIgnoreCase))
+                    return Failure(runJobId, displayName, SubagentWorkspace.Worktree,
+                        "无法续聊该 worktree 子代理：上一轮补丁 SHA-256 校验不匹配。", spec.Description) with { Turn = turn };
+                var (_, applyPriorErr) = await RunGitAsync(path, ["apply", priorPatch], cancellationToken).ConfigureAwait(false);
+                if (!string.IsNullOrWhiteSpace(applyPriorErr))
+                    return Failure(runJobId, displayName, SubagentWorkspace.Worktree,
+                        "无法在续聊 worktree 中还原上一轮补丁：" + applyPriorErr, spec.Description) with { Turn = turn };
+            }
             var (dirty, _) = await RunGitAsync(_workspaceRoot, ["status", "--porcelain"], cancellationToken).ConfigureAwait(false);
             var security = Security;
             var wtDispatcher = new ProductionToolDispatcher(path)
@@ -580,7 +746,7 @@ public sealed class SubagentRunner : IDisposable
             var result = await RunInPlaceAsync(runJobId, baseAgentName, displayName, SubagentWorkspace.Worktree,
                 spec, preset, rolePrompt, useFork, parentFrame, resolvedModel, resolvedEffort,
                 maxTurns, timeoutSeconds, childMaxDepth, effectiveApproval, outputSchema, schemaMode,
-                policy, grant, activeSlot, wtDispatcher, cancellationToken).ConfigureAwait(false);
+                policy, grant, activeSlot, wtDispatcher, turnContext, baseHead, cancellationToken).ConfigureAwait(false);
             result = result with { BaseHead = baseHead, ParentWorkspaceDirty = !string.IsNullOrWhiteSpace(dirty) };
 
             var candidate = await view.PublishAsync(cancellationToken).ConfigureAwait(false);
@@ -589,7 +755,7 @@ public sealed class SubagentRunner : IDisposable
                 return result with { ChangedFiles = [] };
 
             // 补丁落入会话私有目录，随 LRU 淘汰或会话释放自动删除（不再泄漏到 %TEMP%）。
-            var patchPath = Results.AllocatePatchPath(runJobId);
+            var patchPath = Results.AllocatePatchPath(runJobId, turn);
             await File.WriteAllBytesAsync(patchPath, bytes, CancellationToken.None).ConfigureAwait(false);
             string? diff;
             try { diff = new UTF8Encoding(false, true).GetString(bytes); }
@@ -653,6 +819,8 @@ public sealed class SubagentRunner : IDisposable
         SubagentGrant? grant,
         SubagentConcurrency.Slot activeSlot,
         ProductionToolDispatcher? worktreeDispatcher,
+        SubagentTurnContext? turnContext,
+        string? worktreeBaseHead,
         CancellationToken cancellationToken)
     {
         var effectiveRoot = worktreeDispatcher?.WorkspaceRoot ?? _workspaceRoot;
@@ -678,34 +846,56 @@ public sealed class SubagentRunner : IDisposable
             ? security.Wrap(chain, worktreeDispatcher?.WorkspaceRoot)
             : chain;
 
-        // 构造消息与工具定义：fork=true 字节级复用父前缀 + 父工具帧；fork=false 轻量空白启动。
+        // 构造消息与工具定义：多轮追问恢复既有完整历史（保子代理前缀缓存）；fork=true 复用父前缀；否则轻量空白启动。
         var childDefinitions = allowedNames.Select(n => routes[n].Descriptor.Definition).ToArray();
         var requestToolNames = (IReadOnlyList<string>)allowedNames;
         var requestToolDefinitions = (IReadOnlyList<PureToolDefinition>)childDefinitions;
         var messages = new List<PureAgentMessage>();
+        var isResume = turnContext?.ResumeHistory is { Count: > 0 };
 
-        var userPrompt = BuildUserPrompt(spec, grant, useFork ? rolePrompt : null, useFork ? outputSchema : null, useFork ? workspace : null);
-        if (useFork)
+        if (isResume)
         {
-            messages.AddRange(BuildFullPrefixForkHistory());
-            if (parentFrame is { Names.Count: > 0, Tools: not null })
+            if (turnContext!.ResumeToolNames is { Count: > 0 } savedNames &&
+                turnContext.ResumeToolDefinitions is not null)
             {
-                requestToolNames = parentFrame.Names;
-                requestToolDefinitions = parentFrame.Tools;
+                requestToolNames = savedNames;
+                requestToolDefinitions = turnContext.ResumeToolDefinitions;
             }
-            messages.Add(new PureAgentMessage(PureAgentRole.User, userPrompt));
+            var followUpText = string.IsNullOrWhiteSpace(spec.Context)
+                ? spec.Prompt.Trim()
+                : $"{spec.Prompt.Trim()}\n\n## 补充线索（不是运行时验证）\n{spec.Context.Trim()}";
+            messages.Add(new PureAgentMessage(PureAgentRole.User, followUpText));
         }
         else
         {
-            var hasShell = allowedSet.Contains("run_command");
-            var systemPrompt = BuildSystemPrompt(rolePrompt, workspace, effectiveRoot, hasShell, outputSchema);
-            messages.Add(new PureAgentMessage(PureAgentRole.System, systemPrompt));
-            messages.Add(new PureAgentMessage(PureAgentRole.User, userPrompt));
+            var userPrompt = BuildUserPrompt(spec, grant, useFork ? rolePrompt : null, useFork ? outputSchema : null, useFork ? workspace : null);
+            if (useFork)
+            {
+                messages.AddRange(BuildFullPrefixForkHistory());
+                if (parentFrame is { Names.Count: > 0, Tools: not null })
+                {
+                    requestToolNames = parentFrame.Names;
+                    requestToolDefinitions = parentFrame.Tools;
+                }
+                messages.Add(new PureAgentMessage(PureAgentRole.User, userPrompt));
+            }
+            else
+            {
+                var hasShell = allowedSet.Contains("run_command");
+                var systemPrompt = BuildSystemPrompt(rolePrompt, workspace, effectiveRoot, hasShell, outputSchema);
+                messages.Add(new PureAgentMessage(PureAgentRole.System, systemPrompt));
+                messages.Add(new PureAgentMessage(PureAgentRole.User, userPrompt));
+            }
         }
+
+        var threadConfig = new SubagentThreadConfig(
+            baseAgentName, displayName, workspace, spec, preset, rolePrompt, useFork,
+            requestToolNames, requestToolDefinitions, resolvedModel, resolvedEffort,
+            maxTurns, timeoutSeconds, childMaxDepth, effectiveApproval, outputSchema, schemaMode, grant);
 
         var modelClient = Volatile.Read(ref _modelClient);
         if (modelClient is null)
-            return Failure(runJobId, displayName, workspace, "当前会话尚未配置模型客户端。", spec.Description);
+            return Failure(runJobId, displayName, workspace, "当前会话尚未配置模型客户端。", spec.Description) with { Turn = turnContext?.Turn ?? 1 };
 
         var engine = new PureCSharpAgentEngine(executionDispatcher, modelClient, maxTurns)
         {
@@ -713,7 +903,10 @@ public sealed class SubagentRunner : IDisposable
             ApprovalGate = ApprovalGate,
             ContextLengthResolver = ContextLengthResolver,
             ImageInput = ImageInput,
+            TakeSteeringMessage = turnContext?.Thread is { } activeThread ? activeThread.TryDequeueSteering : null,
         };
+        if (isResume)
+            engine.RestoreHistory(turnContext!.ResumeHistory!);
         var request = new PureModelRequest(messages, requestToolNames, resolvedModel, requestToolDefinitions, resolvedEffort);
 
         var trace = new List<SubagentToolTrace>();
@@ -747,6 +940,9 @@ public sealed class SubagentRunner : IDisposable
             if (cumulativeUsage is { IsEmpty: false }) OnUsage?.Invoke(cumulativeUsage);
             var stats = SubagentToolStats.Classify(trace);
 
+            var savedHistory = CaptureHistory(engine, repair: false);
+            var turnNumber = turnContext?.Turn ?? 1;
+
             if (result.Status == PureAgentTurnStatus.Failed)
             {
                 return Failure(runJobId, baseAgentName, workspace, result.Error ?? "子代理执行失败。", spec.Description) with
@@ -757,6 +953,9 @@ public sealed class SubagentRunner : IDisposable
                     ToolTrace = trace,
                     ToolStats = stats,
                     Usage = cumulativeUsage,
+                    Turn = turnNumber,
+                    History = savedHistory,
+                    ThreadConfig = threadConfig,
                 };
             }
 
@@ -777,6 +976,9 @@ public sealed class SubagentRunner : IDisposable
                             Description = spec.Description,
                             ResolvedModel = resolvedModel,
                             ToolStats = stats,
+                            Turn = turnNumber,
+                            History = savedHistory,
+                            ThreadConfig = threadConfig,
                         };
                     }
                     // OMP permissive 原则：校验失败不丢弃整次运行，保留原始输出并附 warning。
@@ -803,6 +1005,9 @@ public sealed class SubagentRunner : IDisposable
                 ResolvedModel = resolvedModel,
                 ToolStats = stats,
                 SchemaWarning = schemaWarning,
+                Turn = turnNumber,
+                History = savedHistory,
+                ThreadConfig = threadConfig,
             };
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && timeoutSpan is not null)
@@ -818,8 +1023,25 @@ public sealed class SubagentRunner : IDisposable
                 ToolTrace = trace,
                 ToolStats = SubagentToolStats.Classify(trace),
                 Usage = partialUsage,
+                Turn = turnContext?.Turn ?? 1,
+                History = CaptureHistory(engine, repair: true),
+                ThreadConfig = threadConfig,
             };
         }
+        catch (OperationCanceledException)
+        {
+            turnContext?.Thread?.CaptureInterruptedHistory(CaptureHistory(engine, repair: true), threadConfig, worktreeBaseHead);
+            throw;
+        }
+    }
+
+    private static IReadOnlyList<PureAgentMessage> CaptureHistory(PureCSharpAgentEngine engine, bool repair)
+    {
+        var snapshot = engine.GetState().History;
+        if (snapshot is not { Count: > 0 }) return [];
+        var copy = new List<PureAgentMessage>(snapshot);
+        if (repair) PureCSharpAgentEngine.RepairToolCallPairing(copy);
+        return copy.ToArray();
     }
 
     private (Dictionary<string, Capability> Routes, bool CanNest) ResolveChildCapabilities(
@@ -933,8 +1155,8 @@ public sealed class SubagentRunner : IDisposable
                 {
                     TracksOwnCheckpoints = true,
                     MaxResultChars = 48 * 1024,
-                    IsReadOnlyCall = call => NativeSubagentContract.IsReadOnlyCall(call, Registry),
-                    CustomClaim = (call, _) => NativeSubagentContract.MutatesParentWorkspace(call, Registry)
+                    IsReadOnlyCall = call => NativeSubagentContract.IsReadOnlyCall(call, Registry, Threads.ResolveWorkspace),
+                    CustomClaim = (call, _) => NativeSubagentContract.MutatesParentWorkspace(call, Registry, Threads.ResolveWorkspace)
                         ? new ResourceClaim("*", ResourceAccess.Barrier)
                         : new ResourceClaim(NativeSubagentContract.ToolName, ResourceAccess.Read),
                 },
@@ -1013,7 +1235,7 @@ public sealed class SubagentRunner : IDisposable
     private SubagentRunner CreateChildRunner(string parentJobId, int? childMaxDepth, SubagentWorkspace parentWorkspace, ApprovalLevel parentEffectiveApproval) =>
         new(Registry, Volatile.Read(ref _modelClient), _capabilities, Volatile.Read(ref _defaultModelId), _workspaceRoot,
             () => ClampNestedPolicy(_policyProvider(), parentWorkspace),
-            _hooks, _projectRoot, _userHome, Results, ownsStore: false,
+            _hooks, _projectRoot, _userHome, Results, Threads, ownsStore: false,
             _depth + 1, childMaxDepth, parentJobId)
         {
             Lifetime = Lifetime,
@@ -1289,7 +1511,7 @@ public sealed class SubagentRunner : IDisposable
             var mustAsk = level switch
             {
                 ApprovalLevel.Human => true,
-                ApprovalLevel.Rules => !desc.PlanSafe,
+                ApprovalLevel.Rules => !desc.PlanSafeFor(call),
                 ApprovalLevel.Automatic => desc.ExternalEffects,
                 _ => false,
             };

@@ -296,6 +296,9 @@ public sealed class AgentRegistry
         var builder = new StringBuilder();
         builder.AppendLine("# 可用子代理（subagent 内核元工具）");
         builder.AppendLine("用于轻量并行减负：多路独立探索/审查或互不重叠的切片任务用 `tasks[]` 搭配顶层共享 `context` 一次并行派发，避免重复输出背景。");
+        if (policy.AllowBackground)
+            builder.AppendLine("需要边做其他事边跑长任务时传 `background: true`（立即返回 `jobId`，完成后自动推送 `<subagent_notification>` 唤醒，不要轮询或 sleep；按需用 `status`/`wait`/`stop` 管理）。");
+        builder.AppendLine("对已完成或运行中的子代理可用 `action: \"send\"` + `jobId` 多轮追问（空闲时复用完整历史续聊，运行中则插队纠偏）。");
         builder.AppendLine("不要把阻塞你下一步的紧耦合/单文件小任务甩给子代理干等；并行修改须分配互不重叠的文件归属；子任务不做全仓构建/全量测试，由主代理汇合后统一跑一次。");
         if (policy.AllowModelOverride && (!string.IsNullOrWhiteSpace(policy.DefaultModel) || policy.AllowedModels.Count > 0))
         {
