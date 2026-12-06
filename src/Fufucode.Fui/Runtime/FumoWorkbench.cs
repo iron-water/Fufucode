@@ -112,18 +112,8 @@ internal sealed partial class FumoTuiSession
                 case "fork":
                     var entry = Required(argument, "分叉点 ID");
                     var fork = await _project.Manager.ForkAsync(_session, entry, ct);
-                    // Core copies history/model into a new native session but not thinking or permission mode.
-                    // Never silently upgrade a read-only parent, nor carry its elevated execution mode into a new session.
-                    var child = await AttachAsync(_project, fork.Session, false, true, ct, async () =>
-                    {
-                        var parentThinking = await _session.Coordinator.QueryThinkingLevelsAsync(ct);
-                        if (parentThinking.CurrentLevel is { } level)
-                            RequireSuccess(await fork.Session.Coordinator.SetThinkingLevelAsync(level, ct));
-                        if (fork.Session.Chat is not IExecutionModeSession childModes)
-                            throw new InvalidOperationException("分叉无法确认原生权限模式。");
-                        var mode = (_session.Chat as IExecutionModeSession)?.ExecutionMode == "plan" ? "plan" : childModes.ExecutionMode;
-                        await childModes.SetExecutionModeAsync(mode, ct);
-                    });
+                    var child = await AttachAsync(_project, fork.Session, false, true, ct,
+                        () => SessionForks.CarryOverAsync(_session, fork.Session, ct));
                     return new(Replacement: child);
                 case "move":
                     return await ExecuteMoveAsync(argument, ct);
@@ -583,10 +573,7 @@ internal sealed partial class FumoTuiSession
     private async Task<IReadOnlyList<FuiChoice>> ForkChoicesAsync(CancellationToken ct)
     {
         using var idle = ReserveIdle();
-        var history = await SnapshotAsync(ct);
-        return history.Entries.Where(e => e.OnCurrentBranch && e.Message?.Role == "user")
-            .Select(e => new FuiChoice(e.Id, string.Join(" ", e.Message!.Content.OfType<PiTextBlock>().Select(t => t.Text)) is { Length: > 0 } text
-                    ? text : e.Id, e.Id)).Reverse().ToArray();
+        return (await SessionForks.PointsAsync(_session, ct)).Select(p => new FuiChoice(p.EntryId, p.Text, p.EntryId)).ToArray();
     }
 
     private async Task<SessionHistory> SnapshotAsync(CancellationToken ct)

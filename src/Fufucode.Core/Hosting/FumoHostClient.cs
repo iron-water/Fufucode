@@ -1,0 +1,224 @@
+using System.Buffers;
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Net.WebSockets;
+using System.Text.Json;
+using System.Threading.Channels;
+
+namespace Fufucode.Core.Hosting;
+
+public sealed class HostUnavailableException(string message, Exception? inner = null) : Exception(message, inner);
+
+public sealed class HostRequestException(string op, string error) : Exception($"{op}：{error}")
+{
+    public string Op { get; } = op;
+
+    /// <summary>宿主给出的原始错误文本。</summary>
+    public string Error { get; } = error;
+}
+
+/// <summary>
+/// 连到本数据根宿主的一条连接。帧按到达顺序进入 <see cref="Frames"/>；
+/// 订阅应答总是先于它带出的帧完成。断线后由调用方带上最后的 epoch / seq 重新订阅。
+/// </summary>
+public sealed class FumoHostClient : IAsyncDisposable
+{
+    private const int MaxMessageBytes = 256 * 1024 * 1024;
+
+    private readonly ClientWebSocket _socket = new();
+    private sealed record Pending(string Op, TaskCompletionSource<JsonElement> Reply);
+
+    private readonly ConcurrentDictionary<long, Pending> _pending = new();
+    private readonly Channel<HostFrame> _frames = Channel.CreateUnbounded<HostFrame>(new() { SingleWriter = true });
+    private readonly SemaphoreSlim _sendGate = new(1, 1);
+    private readonly CancellationTokenSource _closing = new();
+    private Task _reader = Task.CompletedTask;
+    private long _nextId;
+    private bool _closed;
+    private int _disposed;
+
+    private FumoHostClient(HostEndpointInfo endpoint) => Endpoint = endpoint;
+
+    public HostEndpointInfo Endpoint { get; }
+
+    public HostWelcome Welcome { get; private set; } = null!;
+
+    public ChannelReader<HostFrame> Frames => _frames.Reader;
+
+    /// <summary>连接结束（宿主退出、断网或本端释放）时完成。</summary>
+    public Task Completion => _reader;
+
+    public static async Task<FumoHostClient> ConnectAsync(AppDataLayout layout, string clientName,
+        CancellationToken cancellationToken = default)
+    {
+        var endpoint = HostEndpointFile.Read(layout) ?? throw new HostUnavailableException("宿主未运行。");
+        var client = new FumoHostClient(endpoint);
+        try
+        {
+            await client.OpenAsync(clientName, cancellationToken).ConfigureAwait(false);
+            return client;
+        }
+        catch
+        {
+            await client.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    private async Task OpenAsync(string clientName, CancellationToken cancellationToken)
+    {
+        _socket.Options.SetRequestHeader("Authorization", "Bearer " + Endpoint.Token);
+        _socket.Options.KeepAliveInterval = TimeSpan.FromSeconds(30);
+        try
+        {
+            await _socket.ConnectAsync(new Uri($"ws://127.0.0.1:{Endpoint.Port}{HostProtocol.Path}"), cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (Exception e) when (e is WebSocketException or HttpRequestException)
+        {
+            throw new HostUnavailableException("连接宿主失败：" + e.Message, e);
+        }
+        _reader = Task.Run(ReadLoopAsync);
+        Welcome = await RequestAsync<HostWelcome>(HostProtocol.Ops.Hello, new HostHello(HostProtocol.Version, clientName),
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<T> RequestAsync<T>(string op, object? args, CancellationToken cancellationToken = default) =>
+        HostProtocol.Read<T>(await RequestAsync(op, args, cancellationToken).ConfigureAwait(false));
+
+    public async Task<JsonElement> RequestAsync(string op, object? args, CancellationToken cancellationToken = default)
+    {
+        var id = Interlocked.Increment(ref _nextId);
+        var reply = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _pending[id] = new(op, reply);
+        try
+        {
+            // 先登记再查关闭标记：读循环先置标记再清点挂起请求，两者之间不会漏掉。
+            if (Volatile.Read(ref _closed)) throw new HostUnavailableException("与宿主的连接已断开。");
+            var request = new HostRequest(id, op, HostProtocol.ToElement(args ?? new { }));
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(request, HostProtocol.Json);
+            await _sendGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try { await _socket.SendAsync(bytes, WebSocketMessageType.Text, true, cancellationToken).ConfigureAwait(false); }
+            catch (Exception e) when (e is WebSocketException or ObjectDisposedException)
+            {
+                throw new HostUnavailableException("与宿主的连接已断开。", e);
+            }
+            finally { _sendGate.Release(); }
+            await using var registration = cancellationToken.Register(() => reply.TrySetCanceled(cancellationToken));
+            return await reply.Task.ConfigureAwait(false);
+        }
+        finally { _pending.TryRemove(id, out _); }
+    }
+
+    private async Task ReadLoopAsync()
+    {
+        Exception? failure = null;
+        var buffer = new ArrayBufferWriter<byte>(64 * 1024);
+        try
+        {
+            while (!_closing.IsCancellationRequested)
+            {
+                buffer.ResetWrittenCount();
+                ValueWebSocketReceiveResult result;
+                do
+                {
+                    result = await _socket.ReceiveAsync(buffer.GetMemory(64 * 1024), _closing.Token).ConfigureAwait(false);
+                    if (result.MessageType == WebSocketMessageType.Close) return;
+                    buffer.Advance(result.Count);
+                    if (buffer.WrittenCount > MaxMessageBytes) throw new InvalidDataException("宿主消息超过上限。");
+                } while (!result.EndOfMessage);
+                Dispatch(JsonSerializer.Deserialize<HostMessage>(buffer.WrittenSpan, HostProtocol.Json)
+                         ?? throw new InvalidDataException("空的宿主消息。"));
+            }
+        }
+        catch (OperationCanceledException) when (_closing.IsCancellationRequested) { }
+        catch (Exception e) { failure = e; }
+        finally
+        {
+            Volatile.Write(ref _closed, true);
+            var closed = new HostUnavailableException("与宿主的连接已断开。", failure);
+            foreach (var pending in _pending.Values) pending.Reply.TrySetException(closed);
+            _frames.Writer.TryComplete(failure is null ? null : closed);
+        }
+    }
+
+    private void Dispatch(HostMessage message)
+    {
+        if (message.T == HostMessage.FrameKind && message.Frame is { } frame)
+        {
+            _frames.Writer.TryWrite(frame);
+            return;
+        }
+        if (message.T != HostMessage.Response || message.Id is not { } id || !_pending.TryGetValue(id, out var pending)) return;
+        if (message.Ok == true) pending.Reply.TrySetResult(message.Result ?? default);
+        else pending.Reply.TrySetException(new HostRequestException(pending.Op, message.Error ?? "宿主拒绝了请求。"));
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        try
+        {
+            if (_socket.State == WebSocketState.Open)
+            {
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                await _socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, null, timeout.Token).ConfigureAwait(false);
+            }
+        }
+        catch (Exception e) when (e is WebSocketException or OperationCanceledException or ObjectDisposedException) { }
+        _closing.Cancel();
+        try { await _reader.ConfigureAwait(false); } catch { }
+        _socket.Dispose();
+        _closing.Dispose();
+        _sendGate.Dispose();
+    }
+}
+
+/// <summary>客户端按需拉起宿主：连不上就启动 <see cref="HostProtocol.ExecutableName"/>，等它写出端点。</summary>
+public static class HostLauncher
+{
+    public const string ExecutableEnvironmentVariable = "FUFUCODE_HOST_EXE";
+
+    /// <summary>环境变量指定的路径优先，其次是与当前程序同目录的宿主。</summary>
+    public static string? FindExecutable()
+    {
+        var configured = Environment.GetEnvironmentVariable(ExecutableEnvironmentVariable);
+        if (!string.IsNullOrWhiteSpace(configured) && File.Exists(configured)) return Path.GetFullPath(configured);
+        var local = Path.Combine(AppContext.BaseDirectory,
+            HostProtocol.ExecutableName + (OperatingSystem.IsWindows() ? ".exe" : string.Empty));
+        return File.Exists(local) ? local : null;
+    }
+
+    public static async Task<FumoHostClient> ConnectOrStartAsync(AppDataLayout layout, string clientName,
+        string? executable = null, TimeSpan? timeout = null, CancellationToken cancellationToken = default)
+    {
+        try { return await FumoHostClient.ConnectAsync(layout, clientName, cancellationToken).ConfigureAwait(false); }
+        catch (HostUnavailableException) { }
+
+        var path = executable ?? FindExecutable() ?? throw new HostUnavailableException("找不到 FumoHost 可执行文件。");
+        using var process = Start(path, layout);
+        var limit = timeout ?? TimeSpan.FromSeconds(30);
+        var clock = Stopwatch.StartNew();
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try { return await FumoHostClient.ConnectAsync(layout, clientName, cancellationToken).ConfigureAwait(false); }
+            catch (HostUnavailableException) when (clock.Elapsed < limit)
+            {
+                // 另一个客户端抢先启动时，本进程拿不到单实例锁会退出；只要端点出现就能连上。
+                if (process.HasExited && HostEndpointFile.Read(layout) is null && clock.Elapsed > TimeSpan.FromSeconds(2))
+                    throw new HostUnavailableException($"FumoHost 启动后退出（退出码 {process.ExitCode}）。");
+                await Task.Delay(100, cancellationToken).ConfigureAwait(false);
+            }
+        }
+    }
+
+    /// <summary>启动宿主进程：不重定向输出、不建窗口，环境变量随本进程继承。</summary>
+    public static Process Start(string executable, AppDataLayout layout)
+    {
+        var info = new ProcessStartInfo(executable) { UseShellExecute = false, CreateNoWindow = true };
+        info.ArgumentList.Add("--app-data");
+        info.ArgumentList.Add(layout.Root);
+        return Process.Start(info) ?? throw new HostUnavailableException("无法启动 FumoHost。");
+    }
+}

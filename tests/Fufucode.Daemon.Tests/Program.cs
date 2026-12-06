@@ -1,0 +1,508 @@
+using System.Diagnostics;
+using System.Net.WebSockets;
+using System.Reflection;
+using System.Text;
+using System.Text.Json;
+using Fufucode.App.Abstractions;
+using Fufucode.App.Streaming;
+using Fufucode.Core;
+using Fufucode.Core.Backend;
+using Fufucode.Core.Hosting;
+using Fufucode.Daemon;
+using Fufucode.Daemon.Tests;
+
+var passed = 0;
+var failed = 0;
+var filter = args.FirstOrDefault();
+var timeout = TimeSpan.FromSeconds(60);
+
+async Task Case(string name, Func<Task> body)
+{
+    if (filter is not null && !name.Contains(filter, StringComparison.OrdinalIgnoreCase)) return;
+    var clock = Stopwatch.StartNew();
+    try
+    {
+        await body().WaitAsync(timeout);
+        passed++;
+        Console.WriteLine($"[PASS] {name} ({clock.ElapsedMilliseconds} ms)");
+    }
+    catch (Exception e)
+    {
+        failed++;
+        Console.Error.WriteLine($"[FAIL] {name}: {e}");
+    }
+}
+
+static void Assert(bool condition, string message)
+{
+    if (!condition) throw new InvalidOperationException("断言失败：" + message);
+}
+
+await Case("protocol: every SessionEvent and MessageBlock round-trips", () =>
+{
+    var tool = new ToolCallBlock("t1", "read_file", """{"path":"a.txt"}""", ToolCallStatus.Completed, "ok", "content", false, 12);
+    var message = new ChatMessage("m1", MessageRole.Assistant, "model-x",
+        [new TextBlock("answer"), new ThinkingBlock("reasoning"), tool],
+        new UsageInfo { InputTokens = 3, OutputTokens = 4, CacheReadTokens = 5, TotalCost = 0.25m }, true);
+    SessionEvent[] samples =
+    [
+        new SessionEvent.MessageStarted("m1", MessageRole.Assistant, "model-x", 3),
+        new SessionEvent.BlockStarted("m1", 2, MessageBlockKind.ToolCall, "t1", "read_file"),
+        new SessionEvent.TextAppended("m1", 0, "ans"),
+        new SessionEvent.ThinkingAppended("m1", 1, "rea"),
+        new SessionEvent.ToolCallAppended("m1", 2, "t1", """{"pa"""),
+        new SessionEvent.BlockFinished("m1", 2, tool),
+        new SessionEvent.ToolCallStatusChanged("m1", 2, "t1", ToolCallStatus.Running, "reading", 7),
+        new SessionEvent.MessageFinished("m1", message, message.CumulativeUsage),
+        new SessionEvent.TurnSettled(SessionOutcome.Completed, "done"),
+        new SessionEvent.SessionError(SessionErrorKind.ModelFailed, "boom", "req-1"),
+        new SessionEvent.ActivityChanged(SessionActivity.Running),
+        new SessionEvent.ConnectionChanged(SessionConnection.Connected),
+        new SessionEvent.QueueChanged(2, ["a", "b"]) { Steering = [true, false] },
+        new SessionEvent.QueueCleared(["a"]),
+        new SessionEvent.SubagentUpdated("job-1", "explore", "progress", "half", "job-0"),
+    ];
+    var declared = typeof(SessionEvent).GetNestedTypes(BindingFlags.Public).Count(t => t.IsSubclassOf(typeof(SessionEvent)));
+    Assert(samples.Select(s => s.GetType()).Distinct().Count() == declared, $"样例覆盖全部 {declared} 种事件");
+    foreach (var sample in samples)
+    {
+        var first = JsonSerializer.Serialize<SessionEvent>(sample, HostProtocol.Json);
+        var back = JsonSerializer.Deserialize<SessionEvent>(first, HostProtocol.Json)!;
+        Assert(back.GetType() == sample.GetType(), $"{sample.GetType().Name} 类型保持");
+        Assert(JsonSerializer.Serialize(back, HostProtocol.Json) == first, $"{sample.GetType().Name} 往返一致");
+    }
+    var entry = new TimelineEntry { Id = "m1", Kind = TimelineEntryKind.AssistantMessage, Message = message };
+    var entryJson = JsonSerializer.Serialize(entry, HostProtocol.Json);
+    var entryBack = JsonSerializer.Deserialize<TimelineEntry>(entryJson, HostProtocol.Json)!;
+    Assert(entryBack.Message!.Blocks[2] is ToolCallBlock { DurationMs: 12 }, "时间线条目里的工具块保持类型与字段");
+    return Task.CompletedTask;
+});
+
+await Case("endpoint: one host per data root, endpoint removed on exit", async () =>
+{
+    await using var fixture = await Fixture.CreateAsync();
+    var endpoint = HostEndpointFile.Read(fixture.Layout);
+    Assert(endpoint is not null && endpoint.Pid == Environment.ProcessId && endpoint.Port == fixture.Runtime.Port, "端点指向本宿主");
+    var second = false;
+    try { await HostRuntime.StartAsync(new(fixture.Layout) { ExtensionRoots = [] }); }
+    catch (HostAlreadyRunningException) { second = true; }
+    Assert(second, "同一数据根第二个宿主被拒绝");
+    await fixture.StopAsync();
+    Assert(HostEndpointFile.Read(fixture.Layout) is null, "退出后端点文件消失");
+    using var relock = HostInstanceLock.TryAcquire(fixture.Layout);
+    Assert(relock is not null, "退出后锁可重新获取");
+});
+
+await Case("handshake: wrong token, browser origin and protocol mismatch are refused", async () =>
+{
+    await using var fixture = await Fixture.CreateAsync();
+    var endpoint = HostEndpointFile.Read(fixture.Layout)!;
+    var uri = new Uri($"ws://127.0.0.1:{endpoint.Port}{HostProtocol.Path}");
+
+    async Task<bool> RefusedAsync(Action<ClientWebSocketOptions> configure)
+    {
+        using var socket = new ClientWebSocket();
+        configure(socket.Options);
+        try { await socket.ConnectAsync(uri, CancellationToken.None); return false; }
+        catch (WebSocketException) { return true; }
+    }
+
+    Assert(await RefusedAsync(o => o.SetRequestHeader("Authorization", "Bearer wrong")), "错误令牌被拒");
+    Assert(await RefusedAsync(o =>
+    {
+        o.SetRequestHeader("Authorization", "Bearer " + endpoint.Token);
+        o.SetRequestHeader("Origin", "https://example.invalid");
+    }), "带 Origin 的浏览器页面被拒");
+
+    using var raw = new ClientWebSocket();
+    raw.Options.SetRequestHeader("Authorization", "Bearer " + endpoint.Token);
+    await raw.ConnectAsync(uri, CancellationToken.None);
+    var hello = JsonSerializer.SerializeToUtf8Bytes(new HostRequest(1, HostProtocol.Ops.Hello,
+        HostProtocol.ToElement(new HostHello(HostProtocol.Version + 1, "old"))), HostProtocol.Json);
+    await raw.SendAsync(hello, WebSocketMessageType.Text, true, CancellationToken.None);
+    var buffer = new byte[64 * 1024];
+    var received = await raw.ReceiveAsync(buffer, CancellationToken.None);
+    var reply = JsonSerializer.Deserialize<HostMessage>(buffer.AsSpan(0, received.Count), HostProtocol.Json)!;
+    Assert(reply.Ok == false && reply.Error!.Contains("协议版本", StringComparison.Ordinal), "协议不一致的 hello 被拒");
+    var closing = await raw.ReceiveAsync(buffer, CancellationToken.None);
+    Assert(closing.MessageType == WebSocketMessageType.Close, "随后连接被关闭");
+});
+
+await Case("two clients see the same frame sequence for one turn", async () =>
+{
+    await using var fixture = await Fixture.CreateAsync();
+    await using var a = await fixture.ConnectAsync("window-a");
+    await using var b = await fixture.ConnectAsync("window-b");
+    var info = await fixture.CreateSessionAsync(a);
+    var subA = await Subscribe(a, info.Id);
+    var subB = await Subscribe(b, info.Id);
+    Assert(subA.Snapshot is not null && subB.Snapshot is not null && subA.Epoch == subB.Epoch, "首次订阅给快照");
+
+    await a.RequestAsync(HostProtocol.Ops.Send, new HostSendArgs(info.Id, "hi"));
+    var framesA = await ReadUntilSettledAsync(a, info.Id);
+    var framesB = await ReadUntilSettledAsync(b, info.Id);
+    await WaitIdleAsync(a, info.Id);
+    await Task.Delay(200);
+    framesA.AddRange(Drain(a, info.Id));
+    framesB.AddRange(Drain(b, info.Id));
+
+    AssertContiguous(framesA, subA.Seq + 1, "A");
+    AssertContiguous(framesB, subB.Seq + 1, "B");
+    Assert(framesA.Count == framesB.Count, $"两端帧数一致（{framesA.Count} / {framesB.Count}）");
+    for (var i = 0; i < framesA.Count; i++)
+        Assert(framesA[i].Seq == framesB[i].Seq && framesA[i].Payload.GetRawText() == framesB[i].Payload.GetRawText(),
+            $"第 {i} 帧两端相同");
+    Assert(framesA.Count(f => Kind(f) == nameof(SessionEvent.TextAppended)) >= 3, "流式增量逐段到达");
+    Assert(AssistantText(framesA) == "Hello world", "最终助手消息完整");
+    var sent = framesA.Single(f => f.Type == HostProtocol.Frames.Sent);
+    Assert(HostProtocol.Read<HostSent>(sent.Payload) is { Client: "window-a", Text: "hi" }, "sent 帧标出发送端");
+});
+
+await Case("session keeps running after every client leaves; reconnect replays the gap", async () =>
+{
+    await using var fixture = await Fixture.CreateAsync();
+    var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    fixture.Model.Hold = hold.Task;
+    string sessionId;
+    string epoch;
+    long lastSeen;
+    await using (var a = await fixture.ConnectAsync("terminal-1"))
+    {
+        var info = await fixture.CreateSessionAsync(a);
+        sessionId = info.Id;
+        var sub = await Subscribe(a, info.Id);
+        epoch = sub.Epoch;
+        await a.RequestAsync(HostProtocol.Ops.Send, new HostSendArgs(info.Id, "long job"));
+        var seen = await ReadUntilAsync(a, info.Id, f => Kind(f) == nameof(SessionEvent.TextAppended));
+        lastSeen = seen[^1].Seq;
+    }
+    // 回合仍卡在模型流中途，此时没有任何客户端。
+    hold.SetResult();
+    await using var observer = await fixture.ConnectAsync("observer");
+    await WaitIdleAsync(observer, sessionId);
+    var live = (await observer.RequestAsync<HostStatus>(HostProtocol.Ops.Status, null)).Sessions;
+    Assert(live.Any(s => s.Id == sessionId), "无人订阅时宿主仍持有会话");
+
+    await using var again = await fixture.ConnectAsync("terminal-1");
+    var resumed = await Subscribe(again, sessionId, epoch, lastSeen);
+    Assert(resumed.Snapshot is null && resumed.Replayed == resumed.Seq - lastSeen, "同一装载按序号补发而不是给快照");
+    var replay = new List<HostFrame>();
+    for (var i = 0; i < resumed.Replayed; i++) replay.Add(await again.Frames.ReadAsync());
+    AssertContiguous(replay, lastSeen + 1, "补发");
+    Assert(replay[^1].Seq == resumed.Seq, "补发到订阅时的最新序号");
+    var settled = replay.Where(f => Kind(f) == nameof(SessionEvent.TurnSettled))
+        .Select(f => HostProtocol.Read<SessionEvent>(f.Payload)).OfType<SessionEvent.TurnSettled>().SingleOrDefault();
+    Assert(settled is { Outcome: SessionOutcome.Completed }, $"断开期间回合正常完成而不是被发送端断开打断（{settled?.Outcome}）");
+    Assert(AssistantText(replay) == "Hello world",
+        $"断开期间完成的助手消息完整（实为「{AssistantText(replay)}」；帧：{string.Join(",", replay.Select(f => Kind(f) ?? f.Type))}）");
+});
+
+await Case("stale epoch gets a snapshot with the full timeline", async () =>
+{
+    await using var fixture = await Fixture.CreateAsync();
+    await using var a = await fixture.ConnectAsync("a");
+    var info = await fixture.CreateSessionAsync(a);
+    await Subscribe(a, info.Id);
+    await a.RequestAsync(HostProtocol.Ops.Send, new HostSendArgs(info.Id, "first question"));
+    await ReadUntilSettledAsync(a, info.Id);
+    await WaitIdleAsync(a, info.Id);
+
+    await using var b = await fixture.ConnectAsync("b");
+    var sub = await Subscribe(b, info.Id, "not-this-epoch", 3);
+    Assert(sub.Snapshot is not null, "epoch 不符给快照");
+    AssertTimeline(sub.Snapshot!, "first question", "Hello world");
+    Assert(sub.Snapshot!.Status.Activity == SessionActivity.Idle, "快照状态与序号一致");
+});
+
+await Case("host restart restores the session from disk", async () =>
+{
+    await using var fixture = await Fixture.CreateAsync();
+    string sessionId;
+    string oldEpoch;
+    long oldSeq;
+    await using (var a = await fixture.ConnectAsync("a"))
+    {
+        var info = await fixture.CreateSessionAsync(a);
+        sessionId = info.Id;
+        var sub = await Subscribe(a, info.Id);
+        oldEpoch = sub.Epoch;
+        await a.RequestAsync(HostProtocol.Ops.Send, new HostSendArgs(info.Id, "remember me"));
+        oldSeq = (await ReadUntilSettledAsync(a, info.Id))[^1].Seq;
+        await WaitIdleAsync(a, info.Id);
+    }
+    await fixture.RestartAsync();
+    await using var b = await fixture.ConnectAsync("b");
+    var restored = await Subscribe(b, sessionId, oldEpoch, oldSeq);
+    Assert(restored.Snapshot is not null && restored.Epoch != oldEpoch, "新宿主换了装载标识并给快照");
+    AssertTimeline(restored.Snapshot!, "remember me", "Hello world");
+
+    await b.RequestAsync(HostProtocol.Ops.Send, new HostSendArgs(sessionId, "still there?"));
+    var frames = await ReadUntilSettledAsync(b, sessionId);
+    AssertContiguous(frames, restored.Seq + 1, "重启后");
+    Assert(AssistantText(frames) == "Hello world", "重启后的会话可以继续对话");
+});
+
+await Case("fork: points are user messages; the child is live and the native parent stays usable", async () =>
+{
+    await using var fixture = await Fixture.CreateAsync();
+    await using var a = await fixture.ConnectAsync("a");
+    var info = await fixture.CreateSessionAsync(a);
+    await Subscribe(a, info.Id);
+    foreach (var text in new[] { "first question", "second question" })
+    {
+        await a.RequestAsync(HostProtocol.Ops.Send, new HostSendArgs(info.Id, text));
+        await ReadUntilSettledAsync(a, info.Id);
+        await WaitIdleAsync(a, info.Id);
+    }
+    var points = await a.RequestAsync<SessionForkPoint[]>(HostProtocol.Ops.ForkPoints, new HostSessionArgs(info.Id));
+    Assert(points.Select(p => p.Text).SequenceEqual(["second question", "first question"]),
+        $"分叉点是当前分支的用户消息、新的在前（{string.Join(" | ", points.Select(p => p.Text))}）");
+
+    var fork = await a.RequestAsync<HostForkResult>(HostProtocol.Ops.Fork, new HostForkArgs(info.Id, points[0].EntryId));
+    Assert(fork.ParentSessionId == info.Id && fork.Session.Id != info.Id && fork.ForkEntryId == points[0].EntryId, "分叉结果指向新会话");
+    var live = (await a.RequestAsync<HostStatus>(HostProtocol.Ops.Status, null)).Sessions;
+    Assert(live.Any(s => s.Id == fork.Session.Id) && live.Any(s => s.Id == info.Id), "子会话由宿主持有，原生父会话仍在");
+    var listed = await a.RequestAsync<HostSessionInfo[]>(HostProtocol.Ops.List, new HostListArgs());
+    Assert(listed.Any(s => s.Id == fork.Session.Id), "会话列表含分叉出的会话");
+
+    var child = await Subscribe(a, fork.Session.Id);
+    AssertTimeline(child.Snapshot!, "first question", "Hello world");
+    await a.RequestAsync(HostProtocol.Ops.Send, new HostSendArgs(fork.Session.Id, "child turn"));
+    Assert(AssistantText(await ReadUntilSettledAsync(a, fork.Session.Id)) == "Hello world", "子会话可以继续对话");
+    await WaitIdleAsync(a, fork.Session.Id);
+    await a.RequestAsync(HostProtocol.Ops.Send, new HostSendArgs(info.Id, "parent turn"));
+    Assert(AssistantText(await ReadUntilSettledAsync(a, info.Id)) == "Hello world", "父会话可以继续对话");
+
+    var missing = false;
+    try { await a.RequestAsync(HostProtocol.Ops.Fork, new HostForkArgs(info.Id, "native_" + Guid.NewGuid().ToString("N"))); }
+    catch (HostRequestException) { missing = true; }
+    Assert(missing, "不存在的分叉点被拒绝");
+});
+
+await Case("idle sessions unload after the grace period and load again on demand", async () =>
+{
+    await using var fixture = await Fixture.CreateAsync(TimeSpan.FromMilliseconds(150));
+    await using var a = await fixture.ConnectAsync("a");
+    var info = await fixture.CreateSessionAsync(a);
+    var first = await Subscribe(a, info.Id);
+    await a.RequestAsync(HostProtocol.Ops.Unsubscribe, new HostSessionArgs(info.Id));
+    var unloaded = false;
+    for (var i = 0; i < 100 && !unloaded; i++)
+    {
+        await Task.Delay(50);
+        unloaded = (await a.RequestAsync<HostStatus>(HostProtocol.Ops.Status, null)).Sessions.All(s => s.Id != info.Id);
+    }
+    Assert(unloaded, "闲置会话被卸载");
+    var sawClosed = await ReadUntilAsync(a, info.Id, f => f.Type == HostProtocol.Frames.Closed, TimeSpan.FromMilliseconds(300))
+        .ContinueWith(t => t.IsCompletedSuccessfully);
+    Assert(!sawClosed, "已退订的连接收不到卸载帧");
+    var second = await Subscribe(a, info.Id, first.Epoch, first.Seq);
+    Assert(second.Snapshot is not null && second.Epoch != first.Epoch, "重新装载换了 epoch 并给快照");
+});
+
+await Case("shutdown waits for running work unless forced", async () =>
+{
+    await using var fixture = await Fixture.CreateAsync();
+    var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    fixture.Model.Hold = hold.Task;
+    await using var a = await fixture.ConnectAsync("a");
+    var info = await fixture.CreateSessionAsync(a);
+    await Subscribe(a, info.Id);
+    await a.RequestAsync(HostProtocol.Ops.Send, new HostSendArgs(info.Id, "busy"));
+    await fixture.Model.FirstChunkSent.Task;
+    var refused = false;
+    try { await a.RequestAsync(HostProtocol.Ops.Shutdown, new HostShutdownArgs()); }
+    catch (HostRequestException e) when (e.Error == "busy") { refused = true; }
+    Assert(refused && !fixture.Runtime.StopRequested.IsCompleted, "有回合在跑时普通退出被拒");
+    await a.RequestAsync(HostProtocol.Ops.Shutdown, new HostShutdownArgs(Force: true));
+    await fixture.Runtime.StopRequested.WaitAsync(TimeSpan.FromSeconds(5));
+    hold.SetResult();
+});
+
+await Case("process: client starts FumoHost on demand and stops it", async () =>
+{
+    var executable = Path.Combine(AppContext.BaseDirectory,
+        HostProtocol.ExecutableName + (OperatingSystem.IsWindows() ? ".exe" : ""));
+    Assert(File.Exists(executable), "测试输出里有 FumoHost 可执行文件");
+    var root = Fixture.NewRoot("process");
+    var previous = Environment.GetEnvironmentVariable(Fufucode.Core.Extensions.ExtensionCatalog.RootVariable);
+    Environment.SetEnvironmentVariable(Fufucode.Core.Extensions.ExtensionCatalog.RootVariable, Path.Combine(root, "no-extensions"));
+    try
+    {
+        var layout = new AppDataLayout(Path.Combine(root, "data"));
+        await using (var client = await HostLauncher.ConnectOrStartAsync(layout, "launcher-test", executable, TimeSpan.FromSeconds(45)))
+        {
+            Assert(client.Welcome.Pid != Environment.ProcessId && client.Welcome.DataRoot == layout.Root, "连上的是新启动的宿主进程");
+            using var process = Process.GetProcessById(client.Welcome.Pid);
+            await client.RequestAsync(HostProtocol.Ops.Shutdown, new HostShutdownArgs());
+            await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(20));
+            Assert(process.ExitCode == 0, "宿主正常退出");
+        }
+        Assert(HostEndpointFile.Read(layout) is null, "宿主退出后端点文件消失");
+    }
+    finally
+    {
+        Environment.SetEnvironmentVariable(Fufucode.Core.Extensions.ExtensionCatalog.RootVariable, previous);
+        Fixture.TryDelete(root);
+    }
+});
+
+Console.WriteLine($"Daemon tests: {passed} passed, {failed} failed");
+return failed == 0 ? 0 : 1;
+
+static Task<HostSubscribeResult> Subscribe(FumoHostClient client, string sessionId, string? epoch = null, long since = 0) =>
+    client.RequestAsync<HostSubscribeResult>(HostProtocol.Ops.Subscribe, new HostSubscribeArgs(sessionId, epoch, since));
+
+static string? Kind(HostFrame frame) =>
+    frame.Type == HostProtocol.Frames.Event && frame.Payload.TryGetProperty("$kind", out var kind) ? kind.GetString() : null;
+
+static async Task<List<HostFrame>> ReadUntilAsync(FumoHostClient client, string sessionId, Func<HostFrame, bool> done,
+    TimeSpan? limit = null)
+{
+    var frames = new List<HostFrame>();
+    using var timeout = new CancellationTokenSource(limit ?? TimeSpan.FromSeconds(30));
+    while (true)
+    {
+        var frame = await client.Frames.ReadAsync(timeout.Token);
+        if (frame.Session != sessionId) continue;
+        frames.Add(frame);
+        if (done(frame)) return frames;
+    }
+}
+
+static Task<List<HostFrame>> ReadUntilSettledAsync(FumoHostClient client, string sessionId) =>
+    ReadUntilAsync(client, sessionId, f => Kind(f) == nameof(SessionEvent.TurnSettled));
+
+static List<HostFrame> Drain(FumoHostClient client, string sessionId)
+{
+    var frames = new List<HostFrame>();
+    while (client.Frames.TryRead(out var frame))
+        if (frame.Session == sessionId) frames.Add(frame);
+    return frames;
+}
+
+static async Task WaitIdleAsync(FumoHostClient client, string sessionId)
+{
+    HostLiveSession? last = null;
+    for (var i = 0; i < 300; i++)
+    {
+        var status = await client.RequestAsync<HostStatus>(HostProtocol.Ops.Status, null);
+        last = status.Sessions.FirstOrDefault(s => s.Id == sessionId);
+        if (last is { Busy: false, Activity: SessionActivity.Idle }) return;
+        await Task.Delay(50);
+    }
+    throw new TimeoutException($"会话没有回到空闲：{last}");
+}
+
+static void AssertContiguous(IReadOnlyList<HostFrame> frames, long first, string label)
+{
+    Assert(frames.Count > 0, label + " 收到帧");
+    for (var i = 0; i < frames.Count; i++)
+        Assert(frames[i].Seq == first + i, $"{label} 第 {i} 帧序号应为 {first + i}，实为 {frames[i].Seq}");
+    Assert(frames.Select(f => f.Epoch).Distinct().Count() == 1, label + " 帧属于同一装载");
+}
+
+static string AssistantText(IEnumerable<HostFrame> frames) => frames
+    .Where(f => Kind(f) == nameof(SessionEvent.MessageFinished))
+    .Select(f => HostProtocol.Read<SessionEvent>(f.Payload))
+    .OfType<SessionEvent.MessageFinished>()
+    .Where(m => m.FinalMessage.Role == MessageRole.Assistant)
+    .Select(m => string.Concat(m.FinalMessage.Blocks.OfType<TextBlock>().Select(b => b.Text)))
+    .LastOrDefault() ?? "";
+
+static void AssertTimeline(HostSnapshot snapshot, string user, string assistant)
+{
+    var messages = snapshot.Timeline.Where(e => e.Message is not null).Select(e => e.Message!).ToArray();
+    Assert(messages.Any(m => m.Role == MessageRole.User && m.Blocks.OfType<TextBlock>().Any(b => b.Text.Contains(user))),
+        $"快照含用户消息「{user}」");
+    Assert(messages.Any(m => m.Role == MessageRole.Assistant &&
+                             string.Concat(m.Blocks.OfType<TextBlock>().Select(b => b.Text)) == assistant),
+        $"快照含助手消息「{assistant}」");
+}
+
+namespace Fufucode.Daemon.Tests
+{
+    /// <summary>每个用例独立的数据根、项目目录、假模型与进程内宿主。</summary>
+    internal sealed class Fixture : IAsyncDisposable
+    {
+        private readonly string _credential;
+        private readonly TimeSpan _idle;
+
+        private Fixture(string root, TimeSpan idle)
+        {
+            Root = root;
+            _idle = idle;
+            ProjectDirectory = Directory.CreateDirectory(Path.Combine(root, "project")).FullName;
+            Layout = new AppDataLayout(Path.Combine(root, "data"));
+            Model = new FakeModelServer();
+            _credential = "FUMOHOST_TEST_" + Guid.NewGuid().ToString("N");
+            Environment.SetEnvironmentVariable(_credential, "loopback-fixture");
+            new AppSettingsStore(Layout).Update(s => s with
+            {
+                Endpoint = new CompatibleEndpoint("loopback", Model.BaseUrl, "main-chat-model", _credential,
+                    Api: ModelApi.OpenAiCompletions),
+            });
+        }
+
+        public string Root { get; }
+        public string ProjectDirectory { get; }
+        public AppDataLayout Layout { get; }
+        public FakeModelServer Model { get; }
+        public HostRuntime Runtime { get; private set; } = null!;
+
+        public static async Task<Fixture> CreateAsync(TimeSpan? idle = null)
+        {
+            var fixture = new Fixture(NewRoot("host"), idle ?? TimeSpan.FromMinutes(5));
+            await fixture.StartAsync();
+            return fixture;
+        }
+
+        public static string NewRoot(string label)
+        {
+            var parent = Environment.GetEnvironmentVariable("FUFUCODE_TEST_ROOT") is { Length: > 0 } configured
+                ? configured
+                : Path.GetTempPath();
+            return Directory.CreateDirectory(Path.Combine(parent, $"fumohost-{label}-{Guid.NewGuid():N}"[..28])).FullName;
+        }
+
+        private async Task StartAsync() =>
+            Runtime = await HostRuntime.StartAsync(new(Layout) { IdleGrace = _idle, ExtensionRoots = [] });
+
+        public Task StopAsync() => Runtime.DisposeAsync().AsTask();
+
+        public async Task RestartAsync()
+        {
+            await StopAsync();
+            await StartAsync();
+        }
+
+        public Task<FumoHostClient> ConnectAsync(string client) => FumoHostClient.ConnectAsync(Layout, client);
+
+        public Task<HostSessionInfo> CreateSessionAsync(FumoHostClient client) =>
+            client.RequestAsync<HostSessionInfo>(HostProtocol.Ops.Create, new HostCreateArgs(ProjectDirectory, Trust: true));
+
+        public async ValueTask DisposeAsync()
+        {
+            await Runtime.DisposeAsync();
+            await Model.DisposeAsync();
+            Environment.SetEnvironmentVariable(_credential, null);
+            TryDelete(Root);
+        }
+
+        public static void TryDelete(string root)
+        {
+            for (var attempt = 0; attempt < 5; attempt++)
+            {
+                try
+                {
+                    if (!Directory.Exists(root)) return;
+                    foreach (var file in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories))
+                        File.SetAttributes(file, FileAttributes.Normal);
+                    Directory.Delete(root, true);
+                    return;
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Thread.Sleep(200); }
+            }
+        }
+    }
+}
