@@ -57,6 +57,8 @@ public sealed partial class PersistentSessionManager
         var targetFile = NativeSessionFactory.SessionFilePath(_layout, target.Id, sessionId);
         var sourceAssetsDir = sourceFile + ".assets";
         var targetAssetsDir = targetFile + ".assets";
+        var sourceSubagentsFile = sourceFile + ".subagents.json";
+        var targetSubagentsFile = targetFile + ".subagents.json";
 
         if (_metadata.IsSessionFileRegisteredToAnother(targetFile, sessionId))
             throw new IOException("目标项目中已存在同 ID 的另一条会话记录，已拒绝移动以避免覆盖。");
@@ -77,6 +79,7 @@ public sealed partial class PersistentSessionManager
         var previousArchive = ProjectArchive.IsArchived(_metadata, target.Id);
         var movedAssets = false;
         var movedFile = false;
+        var movedSubagents = false;
         var updatedDb = false;
         var relocatedAssets = 0;
 
@@ -96,6 +99,12 @@ public sealed partial class PersistentSessionManager
                 File.Move(sourceFile, targetFile, overwrite: false);
                 movedFile = true;
                 relocatedAssets = movedAssets ? Directory.EnumerateFiles(targetAssetsDir).Count() : 0;
+            }
+
+            if (File.Exists(sourceSubagentsFile) && !File.Exists(targetSubagentsFile))
+            {
+                File.Move(sourceSubagentsFile, targetSubagentsFile, overwrite: false);
+                movedSubagents = true;
             }
 
             _metadata.MoveSession(sessionId, target.Id, movedFile ? targetFile : null);
@@ -168,6 +177,13 @@ public sealed partial class PersistentSessionManager
                     File.Move(targetFile, sourceFile, overwrite: false);
                     if (File.Exists(targetFile)) File.Delete(targetFile);
                 }
+            }
+            catch { }
+
+            try
+            {
+                if (movedSubagents && File.Exists(targetSubagentsFile) && !File.Exists(sourceSubagentsFile))
+                    File.Move(targetSubagentsFile, sourceSubagentsFile, overwrite: false);
             }
             catch { }
 

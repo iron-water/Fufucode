@@ -39,7 +39,7 @@ internal static class FuiCommands
         new("queue", "查看或追加跟进消息", "回合与作业", CommandKind.Session, "[文本]"),
         new("stop", "停止回合", "回合与作业"),
         new("retry", "重发上一条用户消息", "回合与作业"),
-        new("jobs", "子代理与后台作业", "回合与作业"),
+        new("jobs", "子代理与后台作业", "回合与作业", Argument: "[resume <jobId> [说明]|stop <jobId>]"),
         // 工作流、项目与阅读（9）
         new("plan", "计划与待办清单", "工作流、项目与阅读", Argument: "[expand|collapse|hide|show]"),
         new("context", "上下文、统计与导出", "工作流、项目与阅读", Argument: "[export [文件]|usage|stats|info]"),

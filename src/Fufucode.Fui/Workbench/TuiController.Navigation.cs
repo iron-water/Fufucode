@@ -1114,9 +1114,10 @@ internal sealed partial class TuiController
             };
             var ink = job.State == FuiAgentState.Running ? Ink.ToolRunning
                 : job.State == FuiAgentState.Failed ? Ink.Error : Ink.Plain;
-            Add(new($"◆ {job.Agent} [{statusLabel}]", ink), "agents");
+            var jobAction = "job:" + job.JobId;
+            Add(new($"◆ {job.Agent} [{statusLabel}]", ink), jobAction);
             if (!string.IsNullOrWhiteSpace(job.LastDetail))
-                Add(new("  " + TerminalText.SingleLine(job.LastDetail), Ink.Quiet), "agents");
+                Add(new("  " + TerminalText.SingleLine(job.LastDetail), Ink.Quiet), jobAction);
         }
         return (lines, actions);
     }
@@ -1141,8 +1142,9 @@ internal sealed partial class TuiController
         {
             var ink = job.State == FuiAgentState.Running ? Ink.ToolRunning
                 : job.State == FuiAgentState.Failed ? Ink.Error : Ink.ToolSuccess;
-            Add(new($"▸ {job.JobId} ({job.Agent})", ink), "jobs");
-            Add(new($"  工具 {job.ToolCompleted}/{job.ToolStarted} · 事件 {job.EventCount}", Ink.Quiet), "jobs");
+            var jobAction = "job:" + job.JobId;
+            Add(new($"▸ {job.JobId} ({job.Agent})", ink), jobAction);
+            Add(new($"  工具 {job.ToolCompleted}/{job.ToolStarted} · 事件 {job.EventCount}", Ink.Quiet), jobAction);
         }
         return (lines, actions);
     }

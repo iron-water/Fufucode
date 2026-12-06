@@ -188,3 +188,11 @@ internal interface IFuiSessionSyncSession
     bool CanAutoTitle();
     void MarkAutoTitleAttempted();
 }
+
+/// <summary>提供子代理线程真实控制事实源（列表查询、单作业取消、单作业后台恢复续跑）的会话。</summary>
+internal interface IFuiSubagentControlSession
+{
+    IReadOnlyList<Fufucode.Core.Backend.NativeSubagentJobSnapshot> ListSubagentJobs();
+    Task<Fufucode.Core.Backend.NativeSubagentControlResult> StopSubagentAsync(string jobId, CancellationToken ct);
+    Task<Fufucode.Core.Backend.NativeSubagentControlResult> ResumeSubagentAsync(string jobId, string? prompt, CancellationToken ct);
+}

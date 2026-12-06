@@ -92,7 +92,15 @@ public sealed class KernelScheduler
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
-            foreach (var (i, task) in running) { try { results[i] = await task.ConfigureAwait(false); } catch (OperationCanceledException) { results[i] = null; } }
+            foreach (var (i, task) in running)
+            {
+                try { results[i] = await task.ConfigureAwait(false); }
+                catch (ToolCanceledWithReceiptException withReceipt)
+                {
+                    results[i] = new PureToolResult(calls[i].Id, false, withReceipt.Receipt) { Cancelled = true };
+                }
+                catch (OperationCanceledException) { results[i] = null; }
+            }
         }
         return calls.Select((c, i) => results[i] ?? (Error(c, "canceled before completion") with { Cancelled = true })).ToArray();
 

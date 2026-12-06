@@ -45,6 +45,14 @@ internal sealed class FumoEventProjection(ChannelWriter<TuiEvent> writer, int in
         lock (_gate) _nextUserImages = images is { Count: > 0 } ? images : null;
     }
 
+    public void SeedAgents(IReadOnlyList<NativeSubagentJobSnapshot> snapshots)
+    {
+        if (snapshots.Count == 0) return;
+        FuiAgentActivitySnapshot seeded;
+        lock (_gate) seeded = _agents.Seed(snapshots);
+        writer.TryWrite(new TuiEvent.AgentsChanged(seeded));
+    }
+
     public static IReadOnlyList<TuiLine> ReadHistory(PersistentSession session, SessionHistory? history = null) =>
         ReadHistoryWithSources(session, history).Lines;
 

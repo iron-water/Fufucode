@@ -52,6 +52,16 @@ public static class SessionDeletion
         }
         // If final unlink fails, report failure. The unique quarantine retains recoverable data.
         if (quarantine is not null) File.Delete(quarantine);
+        if (session.FilePath is { } deletedFile)
+        {
+            var subagentsSidecar = deletedFile + ".subagents.json";
+            try
+            {
+                if (File.Exists(subagentsSidecar) && (File.GetAttributes(subagentsSidecar) & FileAttributes.ReparsePoint) == 0)
+                    File.Delete(subagentsSidecar);
+            }
+            catch { }
+        }
     }
 
     private static void CheckNoLinks(string path, string root)

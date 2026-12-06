@@ -182,7 +182,8 @@ public static class NativeSessionFactory
                 workspaces,
                 policyProvider: () => evaluator.Store.Current.Subagents.Intersect(hostSubagentCeiling),
                 hooks: hooks,
-                artifactDirectory: artifactDir);
+                artifactDirectory: artifactDir,
+                threadsFilePath: string.IsNullOrWhiteSpace(persistFilePath) ? null : persistFilePath + ".subagents.json");
         }
         IEnumerable<Capability> Routes()
         {

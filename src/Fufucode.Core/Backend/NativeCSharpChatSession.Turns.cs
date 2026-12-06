@@ -212,6 +212,34 @@ public sealed partial class NativeCSharpChatSession
         NotifyBackgroundCommandsChanged(snapshot, $"▸ {label} [后台已{stateText}]");
     }
 
+    public IReadOnlyList<NativeSubagentJobSnapshot> ListSubagentJobs() =>
+        _subagents?.ListJobs() ?? [];
+
+    public Task<NativeSubagentControlResult> StopSubagentAsync(string jobId, CancellationToken cancellationToken = default)
+    {
+        if (_subagents is null)
+            return Task.FromResult(new NativeSubagentControlResult(false, "当前会话未启用子代理运行时。", jobId));
+        return _subagents.StopJobAsync(jobId, cancellationToken);
+    }
+
+    public Task<NativeSubagentControlResult> ResumeSubagentAsync(
+        string jobId,
+        string? prompt = null,
+        bool background = true,
+        CancellationToken cancellationToken = default)
+    {
+        if (_subagents is null)
+            return Task.FromResult(new NativeSubagentControlResult(false, "当前会话未启用子代理运行时。", jobId));
+        lock (_gate)
+        {
+            if (_disposed)
+                return Task.FromResult(new NativeSubagentControlResult(false, "当前会话已关闭。", jobId));
+            // 用户显式恢复子代理时清除上一次 Esc 留下的停止标志，确保后台恢复完成后可正常自动唤醒主会话。
+            _stopRequested = false;
+        }
+        return _subagents.ResumeJobAsync(jobId, prompt, background, cancellationToken);
+    }
+
     private static string EscapeXmlAttr(string value) =>
         value.Replace("&", "&amp;", StringComparison.Ordinal)
              .Replace("\"", "&quot;", StringComparison.Ordinal)

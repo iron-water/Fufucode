@@ -24,6 +24,26 @@ public sealed record NativeSubagentNotification(
     string CardContent,
     string? Description = null);
 
+/// <summary>宿主用于展示与单作业控制（取消 / 恢复续跑）的子代理线程快照。</summary>
+public sealed record NativeSubagentJobSnapshot(
+    string JobId,
+    string Agent,
+    string Workspace,
+    string State,
+    int TurnCount,
+    long ElapsedMs,
+    int ToolCalls,
+    bool Resumable,
+    bool CanStop,
+    string? Description = null,
+    string? ParentJobId = null,
+    string? LastDetail = null,
+    DateTimeOffset? FirstAt = null,
+    DateTimeOffset? LastAt = null);
+
+/// <summary>宿主单作业控制操作结果（取消 / 恢复续跑）。</summary>
+public sealed record NativeSubagentControlResult(bool Accepted, string Message, string? JobId = null);
+
 /// <summary>原生会话与内置 Subagent 内核元工具之间的运行时契约。</summary>
 public interface INativeSubagentRuntime : IAsyncDisposable
 {
@@ -42,6 +62,12 @@ public interface INativeSubagentRuntime : IAsyncDisposable
     void UpdateDefaultModel(string? defaultModelId);
     /// <summary>取消全部运行中的后台子代理（父会话 Stop/Dispose 时调用），保留已完成历史。</summary>
     void CancelAllBackground();
+    /// <summary>列出本会话中所有可观察的子代理线程快照（含已中断、已完成与重启后从磁盘恢复的线程）。</summary>
+    IReadOnlyList<NativeSubagentJobSnapshot> ListJobs();
+    /// <summary>取消单个运行中的子代理（支持后台任务与同步批跑中的单个任务），保留上下文供恢复。</summary>
+    Task<NativeSubagentControlResult> StopJobAsync(string jobId, CancellationToken cancellationToken = default);
+    /// <summary>恢复或续聊指定子代理（默认后台异步执行，完成后推送 &lt;subagent_notification&gt; 唤醒父会话）。</summary>
+    Task<NativeSubagentControlResult> ResumeJobAsync(string jobId, string? prompt = null, bool background = true, CancellationToken cancellationToken = default);
     Func<PureToolCall, CancellationToken, Task<bool>>? ApprovalGate { get; set; }
     Func<IReadOnlyList<PureAgentMessage>>? HistoryProvider { get; set; }
     Func<GenerationFrame?>? ParentFrameProvider { get; set; }

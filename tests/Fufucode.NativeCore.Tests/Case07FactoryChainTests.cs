@@ -52,6 +52,7 @@ internal static class Case07FactoryChainTests
             await TestSameTurnParallelismAndDeadlockFreedomAsync(checks, root);
             await TestSubagentConcurrencyIdentityAsync(checks, root);
             await TestBackgroundAsyncAndMultiTurnFollowUpAsync(checks, root);
+            await TestInterruptRecoveryAndPersistenceAsync(checks, root);
         }
         finally
         {
@@ -413,6 +414,307 @@ internal static class Case07FactoryChainTests
                              r2.Content.Contains("first.txt") && r2.Content.Contains("second.txt"),
                     "worktree send follow-up restores prior patch and emits cumulative diff");
             }
+        }
+    }
+
+    private static async Task TestInterruptRecoveryAndPersistenceAsync(Checks checks, string root)
+    {
+        var workDir = Path.Combine(root, "interrupt-recovery");
+        Directory.CreateDirectory(workDir);
+        await File.WriteAllTextAsync(Path.Combine(workDir, "clue.txt"), "CLUE_VALUE_9001");
+
+        // 1) 同步 run 执行工具后被父取消：抛出 ToolCanceledWithReceiptException（仍是 OperationCanceledException），
+        //    保留已执行的工具历史与上下文，后续 send 能衔接完整上下文完成任务。
+        {
+            var toolDoneAndWaiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseWait = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var model = new ToolThenGateClient(toolDoneAndWaiting, releaseWait);
+            await using var rt = new SubagentRuntime(
+                model, new ProductionToolDispatcher(workDir), "m", workDir, workDir);
+
+            using var cts = new CancellationTokenSource();
+            var runTask = rt.DispatchAsync(
+                new PureToolCall("sync-int-1", "subagent",
+                    """{"agent":"explore","name":"backlog","description":"查 clue.txt","prompt":"先读 clue.txt 再总结"}"""),
+                cts.Token);
+            await toolDoneAndWaiting.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            cts.Cancel();
+
+            ToolCanceledWithReceiptException? receiptEx = null;
+            try { await runTask; }
+            catch (ToolCanceledWithReceiptException ex) { receiptEx = ex; }
+
+            checks.Check(receiptEx is not null &&
+                         receiptEx.Receipt.Contains("action=\"send\"") &&
+                         receiptEx.Receipt.Contains("tools=1") &&
+                         receiptEx.Receipt.Contains("backlog"),
+                "cancelled sync run throws ToolCanceledWithReceiptException with jobId, tool count, and send hint");
+
+            var jobs = rt.ListJobs();
+            checks.Check(jobs.Count == 1 &&
+                         jobs[0].State == "stopped" &&
+                         jobs[0].Resumable &&
+                         !jobs[0].CanStop &&
+                         jobs[0].ToolCalls == 1,
+                "cancelled sync run pre-registered thread is marked stopped and resumable with preserved tool count");
+
+            var jobId = jobs[0].JobId;
+            checks.Check(receiptEx!.Receipt.Contains(jobId, StringComparison.Ordinal),
+                "cancellation receipt contains exact pre-registered jobId");
+
+            var resumed = await rt.DispatchAsync(new PureToolCall("sync-resume-1", "subagent",
+                $$"""{"action":"send","jobId":"{{jobId}}","prompt":"继续完成总结"}"""));
+            checks.Check(resumed.Success &&
+                         resumed.Content.Contains("CLUE_VALUE_9001") &&
+                         model.ResumeSawToolResult,
+                "action=send resumes cancelled sync run with full prior read_file tool result intact");
+        }
+
+        // 2) 同步 tasks[] 批跑中断：保住已完成兄弟任务结果 + 抢救被中断任务；单任务 StopJobAsync 不中断兄弟。
+        {
+            var slowEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var slowRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var batchModel = new MixedBatchGateClient(slowEntered, slowRelease);
+            await using var rt = new SubagentRuntime(
+                batchModel, new ProductionToolDispatcher(workDir), "m", workDir, workDir);
+
+            using var batchCts = new CancellationTokenSource();
+            var batchTask = rt.DispatchAsync(new PureToolCall("sync-batch-int", "subagent",
+                """
+                {
+                  "tasks": [
+                    { "name": "fast-sib", "description": "快速任务", "prompt": "fast-sibling" },
+                    { "name": "slow-sib", "description": "长任务", "prompt": "slow-sibling" }
+                  ]
+                }
+                """), batchCts.Token);
+            await slowEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await batchModel.FastDone.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            batchCts.Cancel();
+
+            ToolCanceledWithReceiptException? batchEx = null;
+            try { await batchTask; }
+            catch (ToolCanceledWithReceiptException ex) { batchEx = ex; }
+
+            var allJobs = rt.ListJobs();
+            var fastJob = allJobs.FirstOrDefault(j => j.Agent == "fast-sib");
+            var slowJob = allJobs.FirstOrDefault(j => j.Agent == "slow-sib");
+            checks.Check(batchEx is not null &&
+                         fastJob is { State: "completed" } &&
+                         slowJob is { State: "stopped", Resumable: true } &&
+                         batchEx.Receipt.Contains(fastJob.JobId) &&
+                         batchEx.Receipt.Contains(slowJob.JobId) &&
+                         batchEx.Receipt.Contains("FAST_SIBLING_RESULT"),
+                "cancelled sync tasks[] receipt preserves already-completed sibling output and exposes resumable slow jobId");
+
+            // 2b) 单任务 StopJobAsync 只停 slow-sib，不中断 fast-sib。
+            var slowEntered2 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var slowRelease2 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var singleStopModel = new MixedBatchGateClient(slowEntered2, slowRelease2);
+            await using var rt2 = new SubagentRuntime(
+                singleStopModel, new ProductionToolDispatcher(workDir), "m", workDir, workDir);
+            var singleStopTask = rt2.DispatchAsync(new PureToolCall("sync-batch-stop-one", "subagent",
+                """
+                {
+                  "tasks": [
+                    { "name": "fast-sib", "prompt": "fast-sibling" },
+                    { "name": "slow-sib", "prompt": "slow-sibling" }
+                  ]
+                }
+                """));
+            await slowEntered2.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var slowId = rt2.ListJobs().First(j => j.Agent == "slow-sib").JobId;
+            var stopCtrl = await rt2.StopJobAsync(slowId);
+            var batchRes = await singleStopTask.WaitAsync(TimeSpan.FromSeconds(5));
+            checks.Check(stopCtrl.Accepted &&
+                         batchRes.Success &&
+                         batchRes.Content.Contains("FAST_SIBLING_RESULT") &&
+                         batchRes.Content.Contains("status: stopped") &&
+                         rt2.ListJobs().First(j => j.JobId == slowId).Resumable,
+                "StopJobAsync stops one running task in a sync batch without aborting its sibling and keeps it resumable");
+        }
+
+        // 3) 端到端 NativeCSharpChatSession：Esc (StopAsync) 把结构化中断回执写入父历史 + 落盘 .subagents.json +
+        //    StopAsync 后立即 ResumeSubagentAsync 能自动唤醒父会话 + 重启新会话后仍可恢复。
+        {
+            var dataRoot = Path.Combine(root, "persist-resume-data");
+            var projDir = Path.Combine(root, "persist-resume-proj");
+            Directory.CreateDirectory(projDir);
+            var layout = new AppDataLayout(dataRoot);
+            var settings = new AppSettingsStore(layout);
+            var persistFile = NativeSessionFactory.SessionFilePath(layout, "proj1", "sess1");
+            Directory.CreateDirectory(Path.GetDirectoryName(persistFile)!);
+
+            var subEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var wakeupObserved = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var turn1Settled = new TaskCompletionSource<SessionOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var turn2Settled = new TaskCompletionSource<SessionOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var e2eModel = new InterruptAndWakeupSessionModel(subEntered, wakeupObserved);
+
+            string interruptedJobId;
+            await using (var session1 = (NativeCSharpChatSession)NativeSessionFactory.Create(
+                settings, "sess1", projDir,
+                persistFilePath: persistFile,
+                skills: SkillRegistry.DiscoverLive(projDir, dataRoot),
+                mcp: McpManager.Create([]),
+                host: new("chat", projDir)))
+            {
+                await session1.ReplaceModelClientAsync(e2eModel, "m", null, false);
+                var settles = 0;
+                session1.Event += (_, ev) =>
+                {
+                    if (ev is SessionEvent.TurnSettled s)
+                    {
+                        var n = Interlocked.Increment(ref settles);
+                        if (n == 1) turn1Settled.TrySetResult(s.Outcome);
+                        if (n == 2) turn2Settled.TrySetResult(s.Outcome);
+                    }
+                };
+
+                await session1.SendAsync("请派子代理检查项目");
+                await subEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                await session1.StopAsync();
+                var outcome1 = await turn1Settled.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                checks.Check(outcome1 == SessionOutcome.Interrupted, "StopAsync settles parent turn as Interrupted");
+
+                var jobs = session1.ListSubagentJobs();
+                checks.Check(jobs.Count == 1 && jobs[0].State == "stopped" && jobs[0].Resumable,
+                    "NativeCSharpChatSession exposes stopped resumable subagent after StopAsync");
+                interruptedJobId = jobs[0].JobId;
+
+                var toolMsg = session1.GetHistoryMessages().LastOrDefault(m => m.Role == PureAgentRole.Tool);
+                checks.Check(toolMsg is not null &&
+                             toolMsg.Content.Contains(interruptedJobId, StringComparison.Ordinal) &&
+                             toolMsg.Content.Contains("action=\"send\"", StringComparison.Ordinal),
+                    "parent history records structured cancellation receipt with jobId instead of bare canceled error");
+
+                var sidecarPath = persistFile + ".subagents.json";
+                checks.Check(File.Exists(sidecarPath), "subagent thread snapshot persisted alongside session jsonl");
+
+                // StopAsync 之后立即从宿主恢复，验证 _stopRequested 被重置且后台完成后自动唤醒空闲父会话。
+                var resumeCtrl = await session1.ResumeSubagentAsync(interruptedJobId);
+                checks.Check(resumeCtrl.Accepted, "ResumeSubagentAsync succeeds right after StopAsync");
+                var wakePayload = await wakeupObserved.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                var outcome2 = await turn2Settled.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                checks.Check(outcome2 == SessionOutcome.Completed &&
+                             wakePayload.Contains("<subagent_notification", StringComparison.Ordinal) &&
+                             wakePayload.Contains("RESUMED_OK_777", StringComparison.Ordinal),
+                    "resumed background subagent auto-wakes idle parent session even after prior StopAsync");
+            }
+
+            // 模拟进程重启：用同一 persistFilePath 重建全新 NativeCSharpChatSession，验证持久化线程仍可恢复续聊。
+            var postRestartModel = new PostRestartResumeModel();
+            await using (var session2 = (NativeCSharpChatSession)NativeSessionFactory.Create(
+                settings, "sess1", projDir,
+                persistFilePath: persistFile,
+                skills: SkillRegistry.DiscoverLive(projDir, dataRoot),
+                mcp: McpManager.Create([]),
+                host: new("chat", projDir)))
+            {
+                await session2.ReplaceModelClientAsync(postRestartModel, "m", null, false);
+                var reloaded = session2.ListSubagentJobs();
+                checks.Check(reloaded.Count == 1 &&
+                             reloaded[0].JobId == interruptedJobId &&
+                             reloaded[0].Resumable,
+                    "reopened NativeCSharpChatSession reloads persisted subagent threads from .subagents.json");
+
+                var followUp = await session2.ResumeSubagentAsync(interruptedJobId, "重启后追问验证", background: false);
+                checks.Check(followUp.Accepted &&
+                             postRestartModel.SawPriorContext &&
+                             followUp.Message.Contains("POST_RESTART_OK", StringComparison.Ordinal),
+                    "reloaded subagent thread resumes cleanly with prior persisted history after restart");
+            }
+
+            // 4) SessionDeletion.Delete 清理会话 .jsonl 时同步清理 .subagents.json 旁路文件。
+            var delLayout = new AppDataLayout(Path.Combine(root, "delete-sidecar-data"));
+            var delProj = Path.Combine(root, "delete-sidecar-proj");
+            Directory.CreateDirectory(delProj);
+            var delMeta = new DesktopMetadataStore(delLayout);
+            var projRec = delMeta.GetOrCreateProject(delProj);
+            var sessRec = delMeta.CreateSession(projRec, backend: BackendId.NativeCSharp);
+            var delFile = NativeSessionFactory.SessionFilePath(delLayout, projRec.Id, sessRec.Id);
+            Directory.CreateDirectory(Path.GetDirectoryName(delFile)!);
+            await File.WriteAllTextAsync(delFile, "{}\n");
+            await File.WriteAllTextAsync(delFile + ".subagents.json", "{\"Version\":1,\"Threads\":[]}");
+            delMeta.MoveSession(sessRec.Id, projRec.Id, delFile);
+            SessionDeletion.Delete(delLayout, delMeta, delProj, sessRec.Id);
+            checks.Check(!File.Exists(delFile) && !File.Exists(delFile + ".subagents.json"),
+                "SessionDeletion.Delete removes .subagents.json sidecar alongside session jsonl");
+        }
+    }
+
+    private sealed class ToolThenGateClient(TaskCompletionSource afterToolGate, TaskCompletionSource release) : IPureModelClient
+    {
+        public bool ResumeSawToolResult { get; private set; }
+        public async Task<PureModelResponse> GenerateAsync(PureModelRequest request, CancellationToken cancellationToken = default)
+        {
+            var last = request.Messages[^1];
+            if (last.Role == PureAgentRole.User && last.Content.Contains("继续完成总结"))
+            {
+                ResumeSawToolResult = request.Messages.Any(m => m.Role == PureAgentRole.Tool && m.Content.Contains("CLUE_VALUE_9001"));
+                return PureModelResponse.FromText(ResumeSawToolResult ? "总结：已保留 CLUE_VALUE_9001" : "丢失上下文");
+            }
+            if (last.Role == PureAgentRole.Tool)
+            {
+                afterToolGate.TrySetResult();
+                await release.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+                return PureModelResponse.FromText("unreachable");
+            }
+            return PureModelResponse.FromToolCalls([new PureToolCall("rf1", "read_file", "{\"path\":\"clue.txt\"}")]);
+        }
+    }
+
+    private sealed class MixedBatchGateClient(TaskCompletionSource slowEntered, TaskCompletionSource slowRelease) : IPureModelClient
+    {
+        public TaskCompletionSource FastDone { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public async Task<PureModelResponse> GenerateAsync(PureModelRequest request, CancellationToken cancellationToken = default)
+        {
+            var firstUser = request.Messages.FirstOrDefault(m => m.Role == PureAgentRole.User)?.Content ?? "";
+            if (firstUser.Contains("fast-sibling"))
+            {
+                FastDone.TrySetResult();
+                return PureModelResponse.FromText("FAST_SIBLING_RESULT");
+            }
+            slowEntered.TrySetResult();
+            await slowRelease.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+            return PureModelResponse.FromText("SLOW_DONE");
+        }
+    }
+
+    private sealed class InterruptAndWakeupSessionModel(TaskCompletionSource subEntered, TaskCompletionSource<string> wakeupSeen) : IPureModelClient
+    {
+        private int _parentCalls;
+        public async Task<PureModelResponse> GenerateAsync(PureModelRequest request, CancellationToken cancellationToken = default)
+        {
+            var sys = request.Messages.FirstOrDefault(m => m.Role == PureAgentRole.System)?.Content ?? "";
+            if (sys.Contains("只读探索子代理"))
+            {
+                var lastUser = request.Messages.Last(m => m.Role == PureAgentRole.User).Content;
+                if (lastUser.Contains("继续你之前未完成的任务"))
+                    return PureModelResponse.FromText("RESUMED_OK_777");
+                subEntered.TrySetResult();
+                await Task.Delay(Timeout.Infinite, cancellationToken).ConfigureAwait(false);
+                return PureModelResponse.FromText("never");
+            }
+            var n = Interlocked.Increment(ref _parentCalls);
+            if (n == 1)
+            {
+                return PureModelResponse.FromToolCalls([new PureToolCall("sub1", "subagent",
+                    """{"agent":"explore","name":"probe","description":"核实项目","prompt":"开始探索"}""")]);
+            }
+            var userMsg = request.Messages.Last(m => m.Role == PureAgentRole.User).Content;
+            wakeupSeen.TrySetResult(userMsg);
+            return PureModelResponse.FromText("已整合恢复后的子代理结果。");
+        }
+    }
+
+    private sealed class PostRestartResumeModel : IPureModelClient
+    {
+        public bool SawPriorContext { get; private set; }
+        public Task<PureModelResponse> GenerateAsync(PureModelRequest request, CancellationToken cancellationToken = default)
+        {
+            SawPriorContext = request.Messages.Any(m => m.Content.Contains("RESUMED_OK_777", StringComparison.Ordinal));
+            return Task.FromResult(PureModelResponse.FromText(SawPriorContext ? "POST_RESTART_OK" : "MISSING_PRIOR"));
         }
     }
 

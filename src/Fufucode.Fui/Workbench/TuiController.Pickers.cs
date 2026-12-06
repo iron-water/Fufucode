@@ -96,6 +96,21 @@ internal sealed partial class TuiController
                 RefreshTranscript(force: true);
                 return true;
             }
+            if (_pickerAction == "jobs" && _active is IFuiSubagentControlSession)
+            {
+                if ((key.Key == ConsoleKey.F2 && key.Modifiers == 0) ||
+                    (ctrl && key.Key == ConsoleKey.R))
+                {
+                    TriggerSelectedJobResume();
+                    return true;
+                }
+                if ((key.Key == ConsoleKey.F3 && key.Modifiers == 0) ||
+                    (ctrl && key.Key == ConsoleKey.X))
+                {
+                    TriggerSelectedJobStop();
+                    return true;
+                }
+            }
             if (_pickerAction == "move" && key.Key == ConsoleKey.Tab && key.Modifiers == 0)
             {
                 if (_picker.Current is { } current && FuiMoveDirectorySource.TryExtractDrillPath(current) is { Length: > 0 } dir)

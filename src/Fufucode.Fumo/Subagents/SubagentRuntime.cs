@@ -28,7 +28,8 @@ public sealed class SubagentRuntime : INativeSubagentRuntime
         Func<SubagentPolicy>? policyProvider = null,
         SubagentHostHooks? hooks = null,
         string? artifactDirectory = null,
-        string? userHome = null)
+        string? userHome = null,
+        string? threadsFilePath = null)
     {
         var effectiveProject = projectRoot ?? workspaceRoot;
         var initialAgents = AgentRegistry.Discover(effectiveProject, userHome);
@@ -42,7 +43,8 @@ public sealed class SubagentRuntime : INativeSubagentRuntime
             hooks,
             effectiveProject,
             userHome,
-            artifactDirectory)
+            artifactDirectory,
+            threadsFilePath: threadsFilePath)
         {
             Lifetime = _generation,
             Workspaces = workspaces,
@@ -180,6 +182,114 @@ public sealed class SubagentRuntime : INativeSubagentRuntime
 
     public void CancelAllBackground() => _runner.Threads.CancelAll();
 
+    public IReadOnlyList<NativeSubagentJobSnapshot> ListJobs() =>
+        _runner.Threads.ListJobSnapshots(callerParentJobId: null);
+
+    public async Task<NativeSubagentControlResult> StopJobAsync(string jobId, CancellationToken cancellationToken = default)
+    {
+        if (!_generation.IsActive)
+            return new(false, "子代理运行时已关闭。", jobId);
+        var id = jobId?.Trim();
+        if (string.IsNullOrWhiteSpace(id))
+            return new(false, "缺少有效的 jobId。");
+
+        var thread = _runner.Threads.FindAccessible(id, callerParentJobId: null);
+        if (thread is null)
+            return new(false, $"未找到子代理任务 '{id}'。", id);
+
+        var activeTask = thread.ActiveTask;
+        if (!thread.RequestStop())
+        {
+            var snap = thread.Snapshot();
+            return new(false, $"子代理 {snap.DisplayName}（{id}）当前未在运行（状态：{snap.WireState}）。", id);
+        }
+
+        if (activeTask is not null)
+        {
+            try
+            {
+                using var settle = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                settle.CancelAfter(TimeSpan.FromSeconds(5));
+                await activeTask.WaitAsync(settle.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { }
+            catch { }
+        }
+
+        _runner.Threads.Save();
+        return new(true, $"已停止子代理 {thread.DisplayName}（{id}），上下文已保留，可恢复续跑。", id);
+    }
+
+    public async Task<NativeSubagentControlResult> ResumeJobAsync(
+        string jobId,
+        string? prompt = null,
+        bool background = true,
+        CancellationToken cancellationToken = default)
+    {
+        if (!_generation.IsActive)
+            return new(false, "子代理运行时已关闭。", jobId);
+        if (!_runner.CurrentPolicy.Enabled)
+            return new(false, "子代理能力已被当前策略禁用。", jobId);
+        if (background && !_runner.CurrentPolicy.AllowBackground)
+            return new(false, "当前策略禁止后台异步子代理（background=true）。", jobId);
+
+        var id = jobId?.Trim();
+        if (string.IsNullOrWhiteSpace(id))
+            return new(false, "缺少有效的 jobId。");
+
+        var thread = _runner.Threads.FindAccessible(id, callerParentJobId: null);
+        if (thread is null)
+            return new(false, $"未找到子代理任务 '{id}'。", id);
+
+        var effectivePrompt = string.IsNullOrWhiteSpace(prompt)
+            ? DefaultResumePrompt
+            : prompt.Trim();
+
+        var mode = thread.TryBeginFollowUpOrSteer(
+            effectivePrompt,
+            out var nextTurn,
+            out var config,
+            out var history,
+            out var worktreeState);
+
+        if (mode == SendDispatchMode.Steered)
+            return new(true, $"子代理 {thread.DisplayName}（{id}）正在运行，已投递纠偏消息。", id);
+        if (mode == SendDispatchMode.NotResumable || config is null)
+            return new(false, $"子代理 {thread.DisplayName}（{id}）没有可恢复的上下文历史。", id);
+
+        if (background)
+        {
+            LaunchBackgroundFollowUp(
+                _runner, thread, config, history, worktreeState, nextTurn,
+                effectivePrompt, extraContext: null, maxTurns: null, timeoutSeconds: null, apply: false);
+            return new(true, $"已在后台恢复子代理 {config.DisplayName}（{id}，第 {nextTurn} 轮），完成后将自动唤醒主会话。", id);
+        }
+
+        using var syncCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var syncCompletion = new TaskCompletionSource<SubagentResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        thread.TryAttachRunningTurn(nextTurn, syncCts, syncCompletion.Task);
+        try
+        {
+            var result = await ExecuteSyncFollowUpAsync(
+                _runner, thread, config, history, worktreeState, nextTurn,
+                effectivePrompt, extraContext: null, maxTurns: null, timeoutSeconds: null, apply: false, syncCts.Token).ConfigureAwait(false);
+            syncCompletion.TrySetResult(result);
+            var record = new SubagentRecord(result, _runner.Security);
+            var card = record.Card(id, result);
+            _runner.Results.Publish(record);
+            _runner.Threads.Touch(id);
+            _runner.Threads.Save();
+            return new(result.Success, card.Content, id);
+        }
+        catch (OperationCanceledException)
+        {
+            thread.MarkInterrupted("恢复已取消");
+            syncCompletion.TrySetCanceled();
+            _runner.Threads.Save();
+            return new(false, $"子代理 {config.DisplayName}（{id}）恢复已取消。", id);
+        }
+    }
+
     public Task<PureToolResult> DispatchAsync(PureToolCall call, CancellationToken cancellationToken = default)
     {
         if (!_generation.IsActive)
@@ -194,7 +304,20 @@ public sealed class SubagentRuntime : INativeSubagentRuntime
         _runner.Threads.CancelAll();
         _generation.Revoke();
         await _generation.DrainAsync(CancellationToken.None).ConfigureAwait(false);
+        _runner.Threads.Save();
         _runner.Dispose();
+    }
+
+    private const string DefaultResumePrompt =
+        "继续你之前未完成的任务，基于已有上下文与已完成工具结果直接衔接，不要重复已经完成的工作。";
+
+    private sealed record SyncBatchItemResult(
+        SubagentThread Thread,
+        PureToolResult? Card,
+        bool CancelledByParent,
+        bool StoppedIndividually)
+    {
+        public bool CompletedSuccessfully => Card is { Success: true };
     }
 
     private static PureToolResult Closed(PureToolCall call) =>
@@ -305,17 +428,61 @@ public sealed class SubagentRuntime : INativeSubagentRuntime
             var perTaskPatchBudget = Math.Max(4_096, 24_000 / items.Length);
             var runTasks = parsed.Select(async entry =>
             {
-                var result = await runner.RunWithGrantAsync(entry.Spec, entry.Grant, cancellationToken).ConfigureAwait(false);
-                cancellationToken.ThrowIfCancellationRequested();
-                if (runner.Lifetime is { IsActive: false }) return Closed(call);
-                var record = new SubagentRecord(result, runner.Security);
-                var card = record.Card(call.Id, result, perTaskReportBudget, perTaskPatchBudget);
-                runner.Results.Publish(record);
-                runner.Threads.GetOrCreateSync(result, card.Content);
-                return card;
+                var thread = PreRegisterSyncThread(runner, entry.Spec);
+                using var itemCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                var completion = new TaskCompletionSource<SubagentResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+                thread.TryAttachRunningTurn(1, itemCts, completion.Task);
+                var turnCtx = new SubagentTurnContext(FixedJobId: thread.JobId, Turn: 1, Thread: thread);
+                try
+                {
+                    var result = await runner.RunWithGrantAsync(entry.Spec, entry.Grant, itemCts.Token, turnCtx).ConfigureAwait(false);
+                    completion.TrySetResult(result);
+                    if (runner.Lifetime is { IsActive: false })
+                        return new SyncBatchItemResult(thread, Closed(call), CancelledByParent: false, StoppedIndividually: false);
+                    var record = new SubagentRecord(result, runner.Security);
+                    var card = record.Card(call.Id, result, perTaskReportBudget, perTaskPatchBudget);
+                    runner.Results.Publish(record);
+                    runner.Threads.GetOrCreateSync(result, card.Content);
+                    return new SyncBatchItemResult(thread, card, CancelledByParent: false, StoppedIndividually: false);
+                }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                {
+                    var card = FinalizeIndividuallyStopped(call.Id, runner, thread, completion, perTaskReportBudget, perTaskPatchBudget);
+                    return new SyncBatchItemResult(thread, card, CancelledByParent: false, StoppedIndividually: true);
+                }
+                catch (OperationCanceledException)
+                {
+                    thread.MarkInterrupted("父回合已取消");
+                    completion.TrySetCanceled();
+                    return new SyncBatchItemResult(thread, Card: null, CancelledByParent: true, StoppedIndividually: false);
+                }
+                catch (Exception ex)
+                {
+                    var snap = thread.Snapshot();
+                    var failed = new SubagentResult(false, snap.DisplayName, snap.Workspace,
+                        string.Empty, snap.ToolCalls, "子代理调用失败：" + ex.Message, thread.JobId, ParentJobId: runner.ParentJobId)
+                    {
+                        DisplayName = snap.DisplayName,
+                        Description = thread.Description,
+                        Turn = Math.Max(1, snap.TurnCount),
+                    };
+                    var rec = new SubagentRecord(failed, runner.Security);
+                    var card = rec.Card(call.Id, failed, perTaskReportBudget, perTaskPatchBudget);
+                    runner.Results.Publish(rec);
+                    runner.Threads.GetOrCreateSync(failed, card.Content);
+                    completion.TrySetResult(failed);
+                    return new SyncBatchItemResult(thread, card, CancelledByParent: false, StoppedIndividually: false);
+                }
             }).ToArray();
 
-            var cards = await Task.WhenAll(runTasks).ConfigureAwait(false);
+            var outcomes = await Task.WhenAll(runTasks).ConfigureAwait(false);
+            if (cancellationToken.IsCancellationRequested || outcomes.Any(o => o.CancelledByParent))
+            {
+                runner.Threads.Save();
+                throw new ToolCanceledWithReceiptException(BuildCancellationReceipt(outcomes), cancellationToken);
+            }
+
+            var cards = outcomes.Select(o => o.Card ?? Closed(call)).ToArray();
             var okCount = cards.Count(c => c.Success);
             var sb = new StringBuilder();
             sb.AppendLine($"[批量子代理完成：{okCount}/{cards.Length} 成功]");
@@ -358,9 +525,16 @@ public sealed class SubagentRuntime : INativeSubagentRuntime
             return new(call.Id, true, summary.ToString());
         }
 
+        var singleThread = PreRegisterSyncThread(runner, singleSpec!);
+        using var singleCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var singleCompletion = new TaskCompletionSource<SubagentResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        singleThread.TryAttachRunningTurn(1, singleCts, singleCompletion.Task);
+        var singleTurnCtx = new SubagentTurnContext(FixedJobId: singleThread.JobId, Turn: 1, Thread: singleThread);
+
         try
         {
-            var result = await runner.RunWithGrantAsync(singleSpec!, singleGrant, cancellationToken).ConfigureAwait(false);
+            var result = await runner.RunWithGrantAsync(singleSpec!, singleGrant, singleCts.Token, singleTurnCtx).ConfigureAwait(false);
+            singleCompletion.TrySetResult(result);
             cancellationToken.ThrowIfCancellationRequested();
             if (runner.Lifetime is { IsActive: false }) return Closed(call);
             var record = new SubagentRecord(result, runner.Security);
@@ -369,11 +543,106 @@ public sealed class SubagentRuntime : INativeSubagentRuntime
             runner.Threads.GetOrCreateSync(result, card.Content);
             return card;
         }
-        catch (OperationCanceledException) { throw; }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return FinalizeIndividuallyStopped(call.Id, runner, singleThread, singleCompletion);
+        }
+        catch (OperationCanceledException)
+        {
+            singleThread.MarkInterrupted("父回合已取消");
+            singleCompletion.TrySetCanceled();
+            runner.Threads.Save();
+            throw new ToolCanceledWithReceiptException(
+                BuildCancellationReceipt([new SyncBatchItemResult(singleThread, Card: null, CancelledByParent: true, StoppedIndividually: false)]),
+                cancellationToken);
+        }
         catch (Exception error)
         {
+            singleThread.MarkInterrupted("子代理调用失败：" + error.Message);
+            singleCompletion.TrySetException(error);
+            runner.Threads.Save();
             return new(call.Id, false, "子代理调用失败：" + error.Message);
         }
+    }
+
+    private static SubagentThread PreRegisterSyncThread(SubagentRunner runner, SubagentTaskSpec spec)
+    {
+        var jobId = Guid.NewGuid().ToString("N")[..16];
+        var label = !string.IsNullOrWhiteSpace(spec.Name)
+            ? spec.Name.Trim()
+            : !string.IsNullOrWhiteSpace(spec.Agent)
+                ? spec.Agent.Trim()
+                : "adhoc";
+        var ws = spec.Workspace
+                 ?? (!string.IsNullOrWhiteSpace(spec.Agent) && runner.Registry.TryGet(spec.Agent.Trim(), out var preset)
+                     ? preset.Workspace
+                     : SubagentWorkspace.SharedRo);
+        var thread = new SubagentThread(jobId, label, ws, spec.Description, runner.ParentJobId, startsRunning: true);
+        runner.Threads.Register(thread);
+        return thread;
+    }
+
+    private static PureToolResult FinalizeIndividuallyStopped(
+        string callId,
+        SubagentRunner runner,
+        SubagentThread thread,
+        TaskCompletionSource<SubagentResult> completion,
+        int? inlineReportLimit = null,
+        int? inlinePatchLimit = null)
+    {
+        var snap = thread.Snapshot();
+        var trace = thread.ReadInterruptedTrace();
+        var stopped = new SubagentResult(false, snap.DisplayName, snap.Workspace,
+            string.Empty, trace?.Count ?? snap.ToolCalls,
+            "子代理已被停止（上下文已保留，可用 action=\"send\" 按 jobId 恢复续跑）。",
+            thread.JobId, ToolTrace: trace, ParentJobId: runner.ParentJobId)
+        {
+            DisplayName = snap.DisplayName,
+            Description = thread.Description,
+            Turn = Math.Max(1, snap.TurnCount),
+            Stopped = true,
+        };
+        var rec = new SubagentRecord(stopped, runner.Security);
+        var card = rec.Card(callId, stopped, inlineReportLimit, inlinePatchLimit);
+        runner.Results.Publish(rec);
+        runner.Threads.GetOrCreateSync(stopped, card.Content);
+        completion.TrySetResult(stopped);
+        return card;
+    }
+
+    private static string BuildCancellationReceipt(IReadOnlyList<SyncBatchItemResult> items)
+    {
+        var sb = new StringBuilder();
+        var resumableCount = items.Count(i => !i.CompletedSuccessfully && i.Thread.Snapshot().Resumable);
+        sb.AppendLine(resumableCount > 0
+            ? "<tool_use_error>subagent 调用已中断（已保留中断上下文，可用 action=\"send\" 按 jobId 恢复续跑）</tool_use_error>"
+            : "<tool_use_error>subagent 调用已中断</tool_use_error>");
+        foreach (var item in items)
+        {
+            var snap = item.Thread.Snapshot();
+            var resumeHint = item.CompletedSuccessfully
+                ? "已完成（结果见下方）"
+                : snap.Resumable
+                    ? "已中断 · 可用 action=\"send\" 恢复"
+                    : "已中断 · 无可恢复上下文";
+            sb.Append("- jobId: ").Append(snap.JobId)
+              .Append(" | ").Append(snap.DisplayName)
+              .Append(" [").Append(snap.Workspace.ToWireName()).Append("] | ")
+              .Append(snap.WireState)
+              .Append(" | tools=").Append(snap.ToolCalls)
+              .Append(" | ").Append(resumeHint);
+            if (!string.IsNullOrWhiteSpace(snap.Description))
+                sb.Append(" | ").Append(snap.Description);
+            sb.AppendLine();
+        }
+        var completedCards = items.Where(i => i.CompletedSuccessfully).ToArray();
+        if (completedCards.Length > 0)
+        {
+            sb.AppendLine().AppendLine("--- 中断前已完成的子任务结果 ---");
+            foreach (var done in completedCards)
+                sb.AppendLine().AppendLine(done.Card!.Content);
+        }
+        return sb.ToString().TrimEnd();
     }
 
     private static SubagentThread LaunchBackgroundInitial(
@@ -488,40 +757,9 @@ public sealed class SubagentRuntime : INativeSubagentRuntime
 
         if (background == true)
         {
-            var cts = new CancellationTokenSource();
-            var bgLabel = FormatBackgroundLabel(config.DisplayName, thread.Description, prompt);
-            var completion = new TaskCompletionSource<SubagentResult>(TaskCreationOptions.RunContinuationsAsynchronously);
-            thread.TryAttachRunningTurn(nextTurn, cts, completion.Task);
-
-            _ = Task.Run(async () =>
-            {
-                if (runner.ParentJobId is null)
-                    runner.OnBackgroundStateChanged?.Invoke(jobId, bgLabel, true);
-                try
-                {
-                    var finalResult = await ExecuteBackgroundLoopAsync(
-                        runner,
-                        thread,
-                        initialRun: token => runner.RunFollowUpAsync(
-                            thread, config, history, worktreeState, nextTurn, prompt, extraContext,
-                            maxTurns, timeoutSeconds, apply == true, token),
-                        maxTurnsOverride: maxTurns,
-                        timeoutOverride: timeoutSeconds,
-                        applyOverride: apply == true,
-                        cts).ConfigureAwait(false);
-                    completion.TrySetResult(finalResult);
-                }
-                catch (Exception ex)
-                {
-                    completion.TrySetException(ex);
-                }
-                finally
-                {
-                    cts.Dispose();
-                    if (runner.ParentJobId is null)
-                        runner.OnBackgroundStateChanged?.Invoke(jobId, bgLabel, false);
-                }
-            }, CancellationToken.None);
+            LaunchBackgroundFollowUp(
+                runner, thread, config, history, worktreeState, nextTurn,
+                prompt, extraContext, maxTurns, timeoutSeconds, apply == true);
 
             return new(call.Id, true,
                 $"[子代理第 {nextTurn} 轮追问已转入后台 · {config.DisplayName} · {config.Workspace.ToWireName()}]\n" +
@@ -548,23 +786,80 @@ public sealed class SubagentRuntime : INativeSubagentRuntime
             var card = record.Card(call.Id, result);
             runner.Results.Publish(record);
             runner.Threads.Touch(jobId);
+            runner.Threads.Save();
             return card;
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
             syncCompletion.TrySetCanceled();
-            return new(call.Id, false, $"子代理 '{jobId}' 第 {nextTurn} 轮追问已被停止。");
+            runner.Threads.Save();
+            return new(call.Id, false, $"子代理 '{jobId}' 第 {nextTurn} 轮追问已被停止（上下文已保留，可继续 action=\"send\" 续聊）。");
         }
         catch (OperationCanceledException)
         {
+            thread.MarkInterrupted("父回合已取消");
             syncCompletion.TrySetCanceled();
-            throw;
+            runner.Threads.Save();
+            throw new ToolCanceledWithReceiptException(
+                BuildCancellationReceipt([new SyncBatchItemResult(thread, Card: null, CancelledByParent: true, StoppedIndividually: false)]),
+                cancellationToken);
         }
         catch (Exception ex)
         {
             syncCompletion.TrySetException(ex);
+            runner.Threads.Save();
             throw;
         }
+    }
+
+    private static void LaunchBackgroundFollowUp(
+        SubagentRunner runner,
+        SubagentThread thread,
+        SubagentThreadConfig config,
+        IReadOnlyList<PureAgentMessage> history,
+        (string? BaseHead, string? PatchPath, string? PatchSha256) worktreeState,
+        int nextTurn,
+        string prompt,
+        string? extraContext,
+        int? maxTurns,
+        int? timeoutSeconds,
+        bool apply)
+    {
+        var jobId = thread.JobId;
+        var cts = new CancellationTokenSource();
+        var bgLabel = FormatBackgroundLabel(config.DisplayName, thread.Description, prompt);
+        var completion = new TaskCompletionSource<SubagentResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        thread.TryAttachRunningTurn(nextTurn, cts, completion.Task);
+
+        _ = Task.Run(async () =>
+        {
+            if (runner.ParentJobId is null)
+                runner.OnBackgroundStateChanged?.Invoke(jobId, bgLabel, true);
+            try
+            {
+                var finalResult = await ExecuteBackgroundLoopAsync(
+                    runner,
+                    thread,
+                    initialRun: token => runner.RunFollowUpAsync(
+                        thread, config, history, worktreeState, nextTurn, prompt, extraContext,
+                        maxTurns, timeoutSeconds, apply, token),
+                    maxTurnsOverride: maxTurns,
+                    timeoutOverride: timeoutSeconds,
+                    applyOverride: apply,
+                    cts).ConfigureAwait(false);
+                completion.TrySetResult(finalResult);
+            }
+            catch (Exception ex)
+            {
+                completion.TrySetException(ex);
+            }
+            finally
+            {
+                cts.Dispose();
+                if (runner.ParentJobId is null)
+                    runner.OnBackgroundStateChanged?.Invoke(jobId, bgLabel, false);
+            }
+        }, CancellationToken.None);
     }
 
     private static async Task<SubagentResult> ExecuteSyncFollowUpAsync(
@@ -593,8 +888,11 @@ public sealed class SubagentRuntime : INativeSubagentRuntime
         }
         catch (OperationCanceledException)
         {
+            var snap = thread.Snapshot();
+            var trace = thread.ReadInterruptedTrace();
             var stopped = new SubagentResult(false, config.BaseAgentName, config.Workspace,
-                string.Empty, 0, "子代理已被停止。", thread.JobId, ParentJobId: runner.ParentJobId)
+                string.Empty, trace?.Count ?? snap.ToolCalls, "子代理已被停止。", thread.JobId,
+                ToolTrace: trace, ParentJobId: runner.ParentJobId)
             {
                 DisplayName = config.DisplayName,
                 Description = thread.Description,
@@ -646,8 +944,10 @@ public sealed class SubagentRuntime : INativeSubagentRuntime
             {
                 cancelled = true;
                 var snap = thread.Snapshot();
+                var trace = thread.ReadInterruptedTrace();
                 result = new SubagentResult(false, snap.DisplayName, snap.Workspace,
-                    string.Empty, 0, "后台子代理已被停止。", thread.JobId, ParentJobId: runner.ParentJobId)
+                    string.Empty, trace?.Count ?? snap.ToolCalls, "后台子代理已被停止。", thread.JobId,
+                    ToolTrace: trace, ParentJobId: runner.ParentJobId)
                 {
                     DisplayName = snap.DisplayName,
                     Description = thread.Description,
@@ -687,6 +987,7 @@ public sealed class SubagentRuntime : INativeSubagentRuntime
             }
 
             runner.Threads.Touch(thread.JobId);
+            runner.Threads.Save();
             if (shouldNotify && runner.ParentJobId is null && runner.Lifetime is not { IsActive: false })
             {
                 var agentName = string.IsNullOrWhiteSpace(result.DisplayName) ? result.AgentName : result.DisplayName;
@@ -902,6 +1203,7 @@ public sealed class SubagentRuntime : INativeSubagentRuntime
             catch { }
         }
 
+        runner.Threads.Save();
         var parts = new List<string>();
         if (stoppedIds.Count > 0)
             parts.Add($"已停止 {stoppedIds.Count} 个子代理：{string.Join(", ", stoppedIds)}（已完成历史已保留，可用 send 续聊）。");

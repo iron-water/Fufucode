@@ -176,6 +176,16 @@ public sealed record PureToolResult(string Id, bool Success, string Content)
     public IReadOnlyList<PureImageAttachment>? Images { get; init; }
 }
 
+/// <summary>
+/// 工具在父回合取消时已完成中断善后，并附带结构化中断回执（例如子代理 jobId 与恢复指引）；
+/// 本身仍为 <see cref="OperationCanceledException"/>，既保持取消语义向上传播，又让调度器把回执写入父对话历史。
+/// </summary>
+public sealed class ToolCanceledWithReceiptException(string receipt, CancellationToken token)
+    : OperationCanceledException("canceled before completion", token)
+{
+    public string Receipt { get; } = receipt;
+}
+
 /// <summary>工具调度契约。</summary>
 public interface IPureToolDispatcher
 {

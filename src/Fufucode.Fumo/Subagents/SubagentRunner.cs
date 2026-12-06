@@ -147,9 +147,10 @@ public sealed class SubagentRunner : IDisposable
         string? artifactDirectory = null,
         int depth = 0,
         int? depthLimitOverride = null,
-        string? parentJobId = null)
+        string? parentJobId = null,
+        string? threadsFilePath = null)
         : this(agents, modelClient, capabilities, defaultModelId, workspaceRoot, policyProvider, hooks,
-            projectRoot, userHome, new SubagentResultStore(artifactDirectory), new SubagentThreadStore(),
+            projectRoot, userHome, new SubagentResultStore(artifactDirectory), new SubagentThreadStore(threadsFilePath),
             ownsStore: true, depth, depthLimitOverride, parentJobId)
     {
     }
@@ -743,10 +744,35 @@ public sealed class SubagentRunner : IDisposable
                 },
             };
 
-            var result = await RunInPlaceAsync(runJobId, baseAgentName, displayName, SubagentWorkspace.Worktree,
-                spec, preset, rolePrompt, useFork, parentFrame, resolvedModel, resolvedEffort,
-                maxTurns, timeoutSeconds, childMaxDepth, effectiveApproval, outputSchema, schemaMode,
-                policy, grant, activeSlot, wtDispatcher, turnContext, baseHead, cancellationToken).ConfigureAwait(false);
+            SubagentResult result;
+            try
+            {
+                result = await RunInPlaceAsync(runJobId, baseAgentName, displayName, SubagentWorkspace.Worktree,
+                    spec, preset, rolePrompt, useFork, parentFrame, resolvedModel, resolvedEffort,
+                    maxTurns, timeoutSeconds, childMaxDepth, effectiveApproval, outputSchema, schemaMode,
+                    policy, grant, activeSlot, wtDispatcher, turnContext, baseHead, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                // 中断前若 worktree 已有部分改动，尽量落盘补丁供后续 send/恢复续接。
+                if (turnContext?.Thread is { } interruptedThread)
+                {
+                    try
+                    {
+                        using var rescueCts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                        var partialCandidate = await view.PublishAsync(rescueCts.Token).ConfigureAwait(false);
+                        if (partialCandidate.Patch.Length > 0)
+                        {
+                            var rescuePath = Results.AllocatePatchPath(runJobId, turn);
+                            await File.WriteAllBytesAsync(rescuePath, partialCandidate.Patch, CancellationToken.None).ConfigureAwait(false);
+                            interruptedThread.CaptureInterruptedWorktreePatch(
+                                baseHead, rescuePath, Convert.ToHexStringLower(SHA256.HashData(partialCandidate.Patch)));
+                        }
+                    }
+                    catch { /* 抢救部分补丁失败不应阻断取消传播。 */ }
+                }
+                throw;
+            }
             result = result with { BaseHead = baseHead, ParentWorkspaceDirty = !string.IsNullOrWhiteSpace(dirty) };
 
             var candidate = await view.PublishAsync(cancellationToken).ConfigureAwait(false);
@@ -892,6 +918,7 @@ public sealed class SubagentRunner : IDisposable
             baseAgentName, displayName, workspace, spec, preset, rolePrompt, useFork,
             requestToolNames, requestToolDefinitions, resolvedModel, resolvedEffort,
             maxTurns, timeoutSeconds, childMaxDepth, effectiveApproval, outputSchema, schemaMode, grant);
+        turnContext?.Thread?.CaptureThreadSetup(threadConfig, worktreeBaseHead, isResume ? null : messages.ToArray());
 
         var modelClient = Volatile.Read(ref _modelClient);
         if (modelClient is null)
@@ -934,6 +961,7 @@ public sealed class SubagentRunner : IDisposable
                     var keepFull = call.Name is "run_command" or "read_file" or "list_dir" or "grep_search" or "glob_files";
                     trace.Add(new SubagentToolTrace(call.Name, call.ArgumentsJson, toolResult.Success,
                         keepFull ? toolResult.Content : Truncate(toolResult.Content ?? string.Empty, 200)));
+                    turnContext?.Thread?.NoteToolCompleted(call.Name);
                     Report(runJobId, displayName, "tool_end", call.Name + (toolResult.Success ? "" : " (失败)"), spec.Description);
                 },
             }, timeout.Token).ConfigureAwait(false);
@@ -1032,7 +1060,9 @@ public sealed class SubagentRunner : IDisposable
         }
         catch (OperationCanceledException)
         {
-            turnContext?.Thread?.CaptureInterruptedHistory(CaptureHistory(engine, repair: true), threadConfig, worktreeBaseHead);
+            var rescued = CaptureHistory(engine, repair: true);
+            if (rescued.Count == 0 && !isResume) rescued = messages.ToArray();
+            turnContext?.Thread?.CaptureInterruptedHistory(rescued, threadConfig, worktreeBaseHead, trace.ToArray());
             throw;
         }
     }

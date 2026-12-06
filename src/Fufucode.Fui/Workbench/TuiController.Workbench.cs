@@ -376,6 +376,7 @@ internal sealed partial class TuiController
         ClosePicker(); CloseDialog(); _pendingExtensionDialogs.Clear(); _composer.Clear(); _attachments.Clear(); _detachedAtomFiles.Clear(); _lines.Clear(); _indices.Clear(); _deltas.Clear();
         _lineSources.Clear(); _toolOverrides.Clear();
         ResetAgentActivity();
+        SeedAgentActivityFromSession(next);
         var sameProject = SamePath(prior.Project, next.Project);
         if (_drafts.Remove(next.Id, out var saved))
         {
@@ -621,7 +622,7 @@ internal sealed partial class TuiController
             case "doctor": RunDoctorCommand(argument); break;
             case "connect": Connect(argument); break;
             case "capabilities": Capabilities(argument); break;
-            case "jobs": Jobs(); break;
+            case "jobs": JobsCommand(argument); break;
             case "plan": HandlePlanCommand(argument); break;
             case "context": RunContextCommand(argument); break;
             case "transcript": OpenTranscript(argument); break;
@@ -984,6 +985,9 @@ internal sealed partial class TuiController
                 return true;
             case "agents" or "bg" or "jobs":
                 Jobs();
+                return true;
+            case var jobAction when jobAction.StartsWith("job:", StringComparison.Ordinal):
+                Jobs(jobAction[4..]);
                 return true;
             case "changes":
                 Diff(argument);

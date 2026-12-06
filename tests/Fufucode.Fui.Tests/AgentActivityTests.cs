@@ -1,5 +1,6 @@
 using System.Threading.Channels;
 using Fufucode.App.Abstractions;
+using Fufucode.Core.Backend;
 
 namespace Fufucode.Fui.Tests;
 
@@ -15,6 +16,7 @@ internal static class AgentActivityTests
         Cleaning();
         Projection();
         Controller();
+        ControllableJobsAndHydration();
     }
 
     private static void Empty()
@@ -319,6 +321,81 @@ internal static class AgentActivityTests
         }
     }
 
+    private static void ControllableJobsAndHydration()
+    {
+        var now = new DateTimeOffset(2026, 12, 7, 0, 30, 0, TimeSpan.Zero);
+        var session = new ControllableSession(
+        [
+            new("job-run", "host-kernel", "shared_ro", "running", 1, 5000, 12,
+                Resumable: true, CanStop: true, Description: "内核拆分现状", LastDetail: "grep_search",
+                FirstAt: now.AddSeconds(-5), LastAt: now),
+            new("job-stopped", "backlog", "shared_ro", "stopped", 1, 340000, 87,
+                Resumable: true, CanStop: false, Description: "product-backlog现状", LastDetail: "父回合已取消",
+                FirstAt: now.AddMinutes(-5), LastAt: now.AddSeconds(-2)),
+        ]);
+        var ui = new TuiController(session, CancellationToken.None);
+        void Type(string text)
+        {
+            foreach (var ch in text) ui.Key(new(ch, (ConsoleKey)0, false, false, false), 12, 25);
+        }
+        void Key(ConsoleKey key, bool ctrl = false) => ui.Key(new('\0', key, false, false, ctrl), 12, 25);
+        void Command(string command) { Type("/" + command); Key(ConsoleKey.Enter, ctrl: true); }
+
+        try
+        {
+            // 启动即从 IFuiSubagentControlSession 水合持久化子代理，无需等待新事件。
+            Command("jobs");
+            var overlay = ui.View().Overlay;
+            Check(overlay is { Title: FuiJobsWorkbench.ControllableTitle, Kind: FuiOverlayKind.Jobs } &&
+                  overlay.Footer == FuiJobsWorkbench.ControllableFooter &&
+                  overlay.Items.Any(i => i.Value == "job-run") &&
+                  overlay.Items.Any(i => i.Value == "job-stopped"),
+                "controllable session hydrates persisted jobs and opens controllable /jobs panel");
+
+            Check(overlay!.Items[overlay.Selected].Value == "job-run" &&
+                  overlay.Message!.Contains("操作 · F3 / Ctrl+X 取消", StringComparison.Ordinal) &&
+                  !overlay.Message.Contains("取消/恢复 · 不可用", StringComparison.Ordinal),
+                "running controllable job exposes F3/Ctrl+X cancel instead of unavailable placeholder");
+
+            // F3 停止运行中的子代理。
+            Key(ConsoleKey.F3);
+            ui.Update();
+            Check(session.StoppedIds.SequenceEqual(["job-run"]),
+                "F3 in /jobs invokes StopSubagentAsync on selected running job");
+
+            // 下移选中已取消的可恢复作业，验证 F2 提示并触发后台恢复。
+            Key(ConsoleKey.DownArrow);
+            overlay = ui.View().Overlay;
+            Check(overlay is not null &&
+                  overlay.Items[overlay.Selected].Value == "job-stopped" &&
+                  overlay.Message!.Contains("操作 · F2 / Ctrl+R 后台恢复续跑", StringComparison.Ordinal),
+                "stopped resumable job exposes F2/Ctrl+R resume control");
+
+            Key(ConsoleKey.F2);
+            ui.Update();
+            Check(session.ResumedCalls.Count == 1 &&
+                  session.ResumedCalls[0] == ("job-stopped", null) &&
+                  ui.View().Overlay is null,
+                "F2 in /jobs invokes ResumeSubagentAsync and closes panel on acceptance");
+
+            // 支持 /jobs resume <jobId> [说明] 与 /jobs stop <jobId> 直达命令。
+            Command("jobs resume job-stopped 请补充剩余结论");
+            ui.Update();
+            Check(session.ResumedCalls.Count == 2 &&
+                  session.ResumedCalls[1] == ("job-stopped", "请补充剩余结论"),
+                "/jobs resume passes custom prompt to ResumeSubagentAsync");
+
+            Command("jobs stop job-run");
+            ui.Update();
+            Check(session.StoppedIds.Count == 2 && session.StoppedIds[1] == "job-run",
+                "/jobs stop invokes StopSubagentAsync");
+        }
+        finally
+        {
+            ui.FinishAsync().GetAwaiter().GetResult();
+        }
+    }
+
     private static bool NoControl(string text) => !text.Any(char.IsControl);
 
     private static bool NoUnsafeControl(string text) =>
@@ -353,5 +430,32 @@ internal static class AgentActivityTests
             return Task.CompletedTask;
         }
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    private sealed class ControllableSession(IReadOnlyList<NativeSubagentJobSnapshot> jobs) : ITuiSession, IFuiSubagentControlSession
+    {
+        public string Project => "project";
+        public string Id => "session-ctrl";
+        public string? Model => "fixture";
+        public IReadOnlyList<TuiLine> History => [];
+        public Channel<TuiEvent> Channel { get; } = System.Threading.Channels.Channel.CreateUnbounded<TuiEvent>();
+        public ChannelReader<TuiEvent> Events => Channel.Reader;
+        public List<string> StoppedIds { get; } = [];
+        public List<(string JobId, string? Prompt)> ResumedCalls { get; } = [];
+        public Task SendAsync(string text, CancellationToken ct) => Task.CompletedTask;
+        public Task StopAsync(CancellationToken ct) => Task.CompletedTask;
+        public Task RespondAsync(string id, bool allow, CancellationToken ct) => Task.CompletedTask;
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        public IReadOnlyList<NativeSubagentJobSnapshot> ListSubagentJobs() => jobs;
+        public Task<NativeSubagentControlResult> StopSubagentAsync(string jobId, CancellationToken ct)
+        {
+            StoppedIds.Add(jobId);
+            return Task.FromResult(new NativeSubagentControlResult(true, $"已停止 {jobId}", jobId));
+        }
+        public Task<NativeSubagentControlResult> ResumeSubagentAsync(string jobId, string? prompt, CancellationToken ct)
+        {
+            ResumedCalls.Add((jobId, prompt));
+            return Task.FromResult(new NativeSubagentControlResult(true, $"已在后台恢复 {jobId}", jobId));
+        }
     }
 }

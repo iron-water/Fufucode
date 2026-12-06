@@ -1,14 +1,19 @@
+using Fufucode.Core.Backend;
+
 namespace Fufucode.Fui;
 
 internal static class FuiJobsWorkbench
 {
     internal const string Title = "作业 · 只读";
+    internal const string ControllableTitle = "作业";
     internal const string Footer = "只读 · ↑↓ 选择 · Enter 查看 · Esc 关闭";
+    internal const string ControllableFooter = "↑↓ 选择 · Enter 查看 · F2/Ctrl+R 恢复 · F3/Ctrl+X 取消 · Esc 关闭";
     internal const string GroupPrefix = "job-group:";
     internal const string BackgroundPrefix = "job-bg:";
 
     internal static bool IsTitle(string title) =>
-        string.Equals(title, Title, StringComparison.Ordinal);
+        string.Equals(title, Title, StringComparison.Ordinal) ||
+        string.Equals(title, ControllableTitle, StringComparison.Ordinal);
 
     internal static bool IsGroupChoice(FuiChoice choice) =>
         choice.Value.StartsWith(GroupPrefix, StringComparison.Ordinal);
@@ -61,15 +66,32 @@ internal static class FuiJobsWorkbench
         }
     }
 
-    internal static string Detail(FuiAgentActivitySnapshot snapshot, FuiAgentJob job) =>
-        FuiAgentActivityRoster.Detail(snapshot, job) + "\n" +
-        $"父作业 ID · {(string.IsNullOrWhiteSpace(job.ParentJobId) ? "未提供" : job.ParentJobId)}\n" +
-        "取消/恢复 · 不可用（FUMO SubagentUpdated 没有控制事实源）";
+    internal static string Detail(
+        FuiAgentActivitySnapshot snapshot,
+        FuiAgentJob job,
+        NativeSubagentJobSnapshot? control = null,
+        bool hasControlSource = false)
+    {
+        var baseText = FuiAgentActivityRoster.Detail(snapshot, job) + "\n" +
+            $"父作业 ID · {(string.IsNullOrWhiteSpace(job.ParentJobId) ? "未提供" : job.ParentJobId)}\n";
+        if (!hasControlSource)
+            return baseText + "取消/恢复 · 不可用（当前会话未提供控制事实源）";
+        if (control is null)
+            return baseText + "取消/恢复 · 该作业线程不在当前会话缓存中";
+        var threadMeta = $"线程 · {control.Workspace} · 第 {Math.Max(1, control.TurnCount)} 轮\n";
+        if (control.CanStop)
+            return baseText + threadMeta + "操作 · F3 / Ctrl+X 取消（保留上下文）";
+        if (control.Resumable)
+            return baseText + threadMeta + "操作 · F2 / Ctrl+R 后台恢复续跑";
+        return baseText + threadMeta + "取消/恢复 · 无可恢复上下文";
+    }
 
     internal static string? Detail(
         FuiAgentActivitySnapshot snapshot,
         string choiceValue,
-        IReadOnlyList<FuiBackgroundCommand>? backgroundCommands = null)
+        IReadOnlyList<FuiBackgroundCommand>? backgroundCommands = null,
+        Func<string, NativeSubagentJobSnapshot?>? resolveControl = null,
+        bool hasControlSource = false)
     {
         if (choiceValue.StartsWith(BackgroundPrefix, StringComparison.Ordinal))
         {
@@ -79,6 +101,8 @@ internal static class FuiJobsWorkbench
             var elapsed = Math.Max(0, (DateTimeOffset.UtcNow - bg.StartedAt).TotalSeconds);
             return $"后台 Shell 命令\nID · {bg.Id}\n命令 · $ {bg.Command}\n已运行 · {elapsed:0.0}s";
         }
-        return snapshot.Find(choiceValue) is { } job ? Detail(snapshot, job) : null;
+        return snapshot.Find(choiceValue) is { } job
+            ? Detail(snapshot, job, hasControlSource ? resolveControl?.Invoke(job.JobId) : null, hasControlSource)
+            : null;
     }
 }

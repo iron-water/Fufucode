@@ -129,22 +129,67 @@ internal sealed partial class TuiController
         }, cancellable: true);
     }
 
-    private void Jobs()
+    private void JobsCommand(string argument)
     {
+        var trimmed = argument.Trim();
+        if (trimmed.Length == 0)
+        {
+            Jobs();
+            return;
+        }
+        var space = trimmed.IndexOfAny([' ', '\t']);
+        var verb = space < 0 ? trimmed : trimmed[..space];
+        var rest = space < 0 ? "" : trimmed[(space + 1)..].Trim();
+        if (verb.Equals("resume", StringComparison.OrdinalIgnoreCase))
+        {
+            if (rest.Length == 0) { Error("用法：/jobs resume <jobId> [补充说明]"); return; }
+            var idEnd = rest.IndexOfAny([' ', '\t']);
+            var jobId = idEnd < 0 ? rest : rest[..idEnd];
+            var prompt = idEnd < 0 ? null : rest[(idEnd + 1)..].Trim();
+            StartSubagentResume(jobId, prompt, closePickerOnSuccess: true);
+            return;
+        }
+        if (verb.Equals("stop", StringComparison.OrdinalIgnoreCase))
+        {
+            if (rest.Length == 0) { Error("用法：/jobs stop <jobId>"); return; }
+            var idEnd = rest.IndexOfAny([' ', '\t']);
+            var jobId = idEnd < 0 ? rest : rest[..idEnd];
+            StartSubagentStop(jobId, closePickerOnSuccess: false);
+            return;
+        }
+        Jobs(selectedJobId: trimmed);
+    }
+
+    private void Jobs(string? selectedJobId = null)
+    {
+        var hasControl = _active is IFuiSubagentControlSession;
+        var title = hasControl ? FuiJobsWorkbench.ControllableTitle : FuiJobsWorkbench.Title;
+        var footer = hasControl ? FuiJobsWorkbench.ControllableFooter : FuiJobsWorkbench.Footer;
         var choices = FuiJobsWorkbench.Choices(_agentActivity, _backgroundCommands);
         if (choices.Count == 0)
         {
-            OpenEmptyPanel("jobs", FuiJobsWorkbench.Title,
-                "尚无子代理或后台命令作业事实。", FuiOverlayKind.Jobs, FuiJobsWorkbench.Footer);
+            OpenEmptyPanel("jobs", title,
+                "尚无子代理或后台命令作业事实。", FuiOverlayKind.Jobs, footer);
             return;
         }
         _pickerAction = "jobs";
-        _picker = new(FuiJobsWorkbench.Title, choices, options: new(
-            Detail: choice => FuiJobsWorkbench.Detail(_agentActivity, choice.Value, _backgroundCommands),
+        _picker = new(title, choices, options: new(
+            Detail: choice => FuiJobsWorkbench.Detail(_agentActivity, choice.Value, _backgroundCommands, ResolveSubagentControl, hasControl),
             GroupHeader: FuiChoiceGroups.IsGroup,
             PreserveOrder: true,
-            Footer: FuiJobsWorkbench.Footer,
+            Footer: footer,
             Kind: FuiOverlayKind.Jobs));
+        if (!string.IsNullOrWhiteSpace(selectedJobId))
+        {
+            for (var i = 0; i < choices.Count; i++)
+            {
+                if (string.Equals(choices[i].Value, selectedJobId, StringComparison.Ordinal))
+                {
+                    _picker.SelectIndex(i);
+                    break;
+                }
+            }
+        }
         Dirty = true;
     }
 
@@ -201,7 +246,8 @@ internal sealed partial class TuiController
 
     private void ShowJobDetail(FuiChoice choice)
     {
-        if (FuiJobsWorkbench.Detail(_agentActivity, choice.Value, _backgroundCommands) is not { } detail)
+        var hasControl = _active is IFuiSubagentControlSession;
+        if (FuiJobsWorkbench.Detail(_agentActivity, choice.Value, _backgroundCommands, ResolveSubagentControl, hasControl) is not { } detail)
         {
             Error("该作业已不存在。");
             return;

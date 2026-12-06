@@ -128,6 +128,7 @@ internal sealed partial class TuiController
         _showThinking = _settings.ShowThinking;
         InitNavigationSettings(_settings);
         _active = session;
+        SeedAgentActivityFromSession(session);
         AttachExtensionInteraction(session);
     }
 
@@ -137,8 +138,8 @@ internal sealed partial class TuiController
     internal ChannelReader<TuiEvent> ActiveEvents => _active.Events;
     internal bool HasPendingBackgroundWork =>
         _job is not null || _send is not null || _stop is not null || _reply is not null ||
-        _busyPrompt is not null || _sidebarChangesTask is not null || _autoTitleTask is not null ||
-        _remoteImageDirty || _shellDockDirty;
+        _busyPrompt is not null || _subagentControlTask is not null || _sidebarChangesTask is not null ||
+        _autoTitleTask is not null || _remoteImageDirty || _shellDockDirty;
     internal FuiTranscriptSelection? TranscriptSelection => _transcriptSelection;
     internal string PlanDockMode => _planDockMode;
 
@@ -373,6 +374,7 @@ internal sealed partial class TuiController
         _deltas.Clear();
         ObserveSend();
         ObserveBusyPrompt();
+        ObserveSubagentControl();
         Observe(ref _stop, () => { _stopping = false; _status = "停止失败"; });
         Observe(ref _reply, () => _answeredApproval = null);
         DrainExtensionUiEvents();
@@ -1941,7 +1943,7 @@ internal sealed partial class TuiController
             CancelPendingBusyPrompt();
             CancelAutoTitle();
             var finishJob = _job is { } job ? FinishJobAsync(job) : Task.CompletedTask;
-            await Task.WhenAll(new[] { finishJob, _reply, _send?.Acknowledged, _busyPrompt, _stop, _release }.OfType<Task>());
+            await Task.WhenAll(new[] { finishJob, _reply, _send?.Acknowledged, _busyPrompt, _stop, _release, (Task?)_subagentControlTask }.OfType<Task>());
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         finally

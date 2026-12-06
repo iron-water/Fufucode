@@ -12,7 +12,7 @@ namespace Fufucode.Fui;
 internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession, IChatAttachments, IFuiStructuredPromptSession,
     IFuiPlanSession, IFuiSessionInspector, IFuiStatusProvider, IFuiRuntimeCatalogSource, IFuiProviderSession,
     IFuiBusyPromptSession, IFuiBusyAttachmentSession, IFuiQueueControlSession, IFuiContextNoteSession,
-    IFuiSessionSyncSession, IFuiDialogSession, IFuiExtensionSession
+    IFuiSessionSyncSession, IFuiDialogSession, IFuiExtensionSession, IFuiSubagentControlSession
 {
     private readonly PersistentSession _session;
     private readonly FumoProjectRuntime _project;
@@ -62,6 +62,9 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
         {
             nativeChat.BackgroundCommandsChanged += OnBackgroundCommandsChanged;
             AttachImageHooks();
+            var persistedJobs = nativeChat.ListSubagentJobs();
+            if (persistedJobs.Count > 0)
+                _projection.SeedAgents(persistedJobs);
         }
         foreach (var status in project.Extensions.List())
             if (status.Phase == Fufucode.Core.Extensions.ExtensionPhase.Failed)
@@ -353,6 +356,37 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
         {
             ObjectDisposedException.ThrowIf(_closing, this);
             if (_session.Chat is NativeCSharpChatSession native) native.AddUserContextNote(note);
+        }
+    }
+
+    public IReadOnlyList<NativeSubagentJobSnapshot> ListSubagentJobs()
+    {
+        lock (_lifecycle)
+        {
+            if (_closing) return [];
+            return (_session.Chat as NativeCSharpChatSession)?.ListSubagentJobs() ?? [];
+        }
+    }
+
+    public Task<NativeSubagentControlResult> StopSubagentAsync(string jobId, CancellationToken ct)
+    {
+        lock (_lifecycle)
+        {
+            ObjectDisposedException.ThrowIf(_closing, this);
+            if (_session.Chat is not NativeCSharpChatSession native)
+                return Task.FromResult(new NativeSubagentControlResult(false, "当前会话不支持子代理控制。", jobId));
+            return native.StopSubagentAsync(jobId, ct);
+        }
+    }
+
+    public Task<NativeSubagentControlResult> ResumeSubagentAsync(string jobId, string? prompt, CancellationToken ct)
+    {
+        lock (_lifecycle)
+        {
+            ObjectDisposedException.ThrowIf(_closing, this);
+            if (_session.Chat is not NativeCSharpChatSession native)
+                return Task.FromResult(new NativeSubagentControlResult(false, "当前会话不支持子代理控制。", jobId));
+            return native.ResumeSubagentAsync(jobId, prompt, background: true, ct);
         }
     }
 

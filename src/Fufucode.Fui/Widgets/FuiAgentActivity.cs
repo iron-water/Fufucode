@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using Fufucode.App.Abstractions;
+using Fufucode.Core.Backend;
 
 namespace Fufucode.Fui;
 
@@ -58,6 +59,56 @@ internal sealed class FuiAgentActivityTracker
             lock (_gate) return Snapshot(_clock.GetUtcNow());
         }
     }
+
+    internal FuiAgentActivitySnapshot Seed(IReadOnlyList<NativeSubagentJobSnapshot> snapshots)
+    {
+        var now = _clock.GetUtcNow();
+        lock (_gate)
+        {
+            foreach (var item in snapshots)
+            {
+                var jobId = TerminalText.SingleLine(item.JobId);
+                if (jobId.Length == 0 || _jobs.ContainsKey(jobId)) continue;
+                var agent = TerminalText.SingleLine(item.Agent);
+                var firstAt = item.FirstAt ?? now;
+                var lastAt = item.LastAt ?? firstAt;
+                if (lastAt < firstAt) lastAt = firstAt;
+                var job = new MutableJob(jobId, agent, firstAt)
+                {
+                    ParentJobId = string.IsNullOrWhiteSpace(item.ParentJobId) ? null : TerminalText.SingleLine(item.ParentJobId),
+                    LastAt = lastAt,
+                    LastDetail = TerminalText.SingleLine(item.LastDetail ?? item.Description ?? ""),
+                    ToolStarted = Math.Max(0, item.ToolCalls),
+                    ToolCompleted = Math.Max(0, item.ToolCalls),
+                    State = MapWireState(item.State),
+                };
+                if (job.State != FuiAgentState.Running)
+                    job.EndedAt = lastAt;
+                var eventKind = item.State switch
+                {
+                    "stopped" => "cancelled",
+                    "incomplete" => "truncated",
+                    "running" => "started",
+                    _ => item.State,
+                };
+                var detail = job.LastDetail.Length > 0 ? job.LastDetail : (item.Resumable ? "可恢复续跑" : "");
+                job.Events.Add(new(lastAt, eventKind, detail));
+                job.EventCount = 1;
+                _jobs.Add(jobId, job);
+            }
+            return Snapshot(now);
+        }
+    }
+
+    private static FuiAgentState MapWireState(string state) => state switch
+    {
+        "running" => FuiAgentState.Running,
+        "completed" => FuiAgentState.Completed,
+        "failed" => FuiAgentState.Failed,
+        "incomplete" => FuiAgentState.Truncated,
+        "stopped" => FuiAgentState.Cancelled,
+        _ => FuiAgentState.Unknown,
+    };
 
     internal FuiAgentActivitySnapshot Apply(SessionEvent.SubagentUpdated update)
     {
