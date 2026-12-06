@@ -546,6 +546,27 @@ internal static class TerminalTests
         Eq(true, inlineEdit.Rows[^2].Text.Contains("✎ 重命名会话", StringComparison.Ordinal),
             "explicit inline-edit mode still displays its active prompt on the composer bottom border");
 
+        // Multi-line boxed composer keeps intact left and right vertical borders on EVERY draft line.
+        var multiLineBox = layout.Arrange(view with
+        {
+            Draft = "line1\nline2\nline3\nline4",
+            Cursor = 23,
+            ComposerShape = "box"
+        }, 80, 20);
+        var boxTop = multiLineBox.Rows.First(r => r.Ink == Ink.Status && r.Text.StartsWith("╭─", StringComparison.Ordinal));
+        var boxBottom = multiLineBox.Rows[^2];
+        var boxDraftRows = multiLineBox.Rows.Where(r => r.Ink == Ink.Composer).ToArray();
+        Eq(4, boxDraftRows.Length, "multi-line draft renders 4 composer rows");
+        Eq(TerminalText.Width(boxTop.Text), TerminalText.Width(boxBottom.Text),
+            "boxed composer top and bottom borders share identical display width");
+        foreach (var draftRow in boxDraftRows)
+        {
+            Eq(true, draftRow.Text.StartsWith("│ ", StringComparison.Ordinal) &&
+                     draftRow.Text.EndsWith(" │", StringComparison.Ordinal) &&
+                     TerminalText.Width(draftRow.Text) == TerminalText.Width(boxTop.Text),
+                $"boxed composer row preserves closed left and right borders: [{draftRow.Text}]");
+        }
+
         var streaming = layout.Arrange(view with
         {
             Lines = [new("assistant", "LIVE")],

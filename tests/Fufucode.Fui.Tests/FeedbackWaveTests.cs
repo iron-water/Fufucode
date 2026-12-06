@@ -1023,7 +1023,7 @@ internal static class FeedbackWaveTests
         Require(detailedText.Contains("╭── ", StringComparison.Ordinal) &&
                 detailedText.Contains("├── ", StringComparison.Ordinal) &&
                 detailedText.Contains("╰── 点击折叠", StringComparison.Ordinal) &&
-                !detailed.Rows.Any(r => r.Text.TrimEnd().EndsWith(" │", StringComparison.Ordinal)),
+                !detailed.Rows.Where(r => r.Ink != Ink.Composer).Any(r => r.Text.TrimEnd().EndsWith(" │", StringComparison.Ordinal)),
             "detailed expanded tool renders open left-rail card without closing right borders");
     }
 

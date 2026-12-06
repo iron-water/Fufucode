@@ -144,7 +144,8 @@ internal sealed class TerminalLayout
                 draftOffsetMap[Math.Clamp(view.SelectionEnd, 0, view.Draft.Length)]);
         }
         var promptWidth = TerminalText.Width(prompt);
-        var draftWidth = Math.Max(1, columns - promptWidth);
+        var boxedComposer = composerShape == "box" && columns >= 8 && prompt.Length > 0 && prompt[0] == '│';
+        var draftWidth = Math.Max(1, columns - promptWidth - (boxedComposer ? 2 : 0));
         var draftLines = new List<TerminalText.Slice>();
         TerminalText.Wrap(draft, draftWidth, 0, draftLines);
         var caretLine = draftLines.FindLastIndex(line => line.Start <= cursor);
@@ -511,16 +512,20 @@ internal sealed class TerminalLayout
         string[]? composerLines = draftRows == 0 ? null : new string[draftRows];
         int[]? composerStarts = draftRows == 0 ? null : new int[draftRows];
         var inverse = InverseMap(draftOffsetMap, view.Draft.Length);
+        var continuationPrefix = promptWidth > 0 && prompt.Length > 0 && prompt[0] is '│' or '▌' or '▎'
+            ? prompt[0] + new string(' ', Math.Max(0, promptWidth - 1))
+            : new string(' ', promptWidth);
         for (var i = 0; i < draftRows; i++)
         {
             var lineIndex = start + i;
             var line = draftLines[lineIndex];
-            var prefix = lineIndex == 0 ? prompt : new string(' ', promptWidth);
+            var prefix = lineIndex == 0 ? prompt : continuationPrefix;
             rows[row++] = composerShape != "box" && i == 0 && view.Draft.Length == 0
                 ? ComposerEmptyRow(prefix, composerHint, columns)
                 : columns == 0
                     ? new("", Ink.Composer)
-                    : ComposerRow(prefix, line, lineIndex, draft, draftLines, selectionStart, selectionEnd, view.ComposerAtoms);
+                    : ComposerRow(prefix, line, lineIndex, draft, draftLines, selectionStart, selectionEnd,
+                        view.ComposerAtoms, boxedComposer ? columns : 0);
             if (composerLines is not null && composerStarts is not null)
             {
                 var rawStart = inverse[Math.Clamp(line.Start, 0, inverse.Length - 1)];
@@ -1996,7 +2001,7 @@ internal sealed class TerminalLayout
 
     private static ScreenRow ComposerRow(string prefix, TerminalText.Slice line, int lineIndex, string draft,
         IReadOnlyList<TerminalText.Slice> lines, int selectionStart, int selectionEnd,
-        IReadOnlyDictionary<string, ComposerAtom>? atoms = null)
+        IReadOnlyDictionary<string, ComposerAtom>? atoms = null, int boxColumns = 0)
     {
         var sourceEnd = lineIndex + 1 < lines.Count ? lines[lineIndex + 1].Start : draft.Length;
         if (sourceEnd > line.Start && draft[sourceEnd - 1] == '\n') sourceEnd--;
@@ -2005,22 +2010,22 @@ internal sealed class TerminalLayout
         var lineAtoms = atoms is { Count: > 0 } ? Composer.FindAtomSpans(line.Text, atoms) : null;
         if (!overlapsSelection && lineAtoms is not { Count: > 0 })
         {
-            if (prefix.Length > 0 && prefix[0] is '│' or '▌' or '▎')
+            if (boxColumns >= 8 || (prefix.Length > 0 && prefix[0] is '│' or '▌' or '▎'))
             {
-                var railSpans = new List<StyledSpan>(3);
+                var railSpans = new List<StyledSpan>(5);
                 AddComposerPrefixSpans(railSpans, prefix);
                 if (line.Text.Length > 0) railSpans.Add(new(line.Text, Ink.Composer));
-                return new(prefix + line.Text, Ink.Composer, Spans: StyledSpanList.From(railSpans));
+                return FinalizeComposerRow(railSpans, prefix + line.Text, boxColumns);
             }
             return new(prefix + line.Text, Ink.Composer);
         }
 
-        var spans = new List<StyledSpan>(8);
+        var spans = new List<StyledSpan>(10);
         AddComposerPrefixSpans(spans, prefix);
         if (overlapsSelection && !string.Equals(source, line.Text, StringComparison.Ordinal))
         {
             spans.Add(new(line.Text, Ink.Selection));
-            return new(prefix + line.Text, Ink.Composer, Spans: StyledSpanList.From(spans));
+            return FinalizeComposerRow(spans, prefix + line.Text, boxColumns);
         }
 
         var selectedStart = overlapsSelection ? Math.Clamp(selectionStart - line.Start, 0, line.Text.Length) : 0;
@@ -2055,7 +2060,30 @@ internal sealed class TerminalLayout
             spans.Add(new(line.Text[pos..nextStop], Ink.Composer));
             pos = nextStop;
         }
-        return new(prefix + line.Text, Ink.Composer, Spans: StyledSpanList.From(spans));
+        return FinalizeComposerRow(spans, prefix + line.Text, boxColumns);
+
+        static ScreenRow FinalizeComposerRow(List<StyledSpan> spans, string plainText, int boxCols)
+        {
+            if (boxCols < 8)
+                return new(plainText, Ink.Composer, Spans: StyledSpanList.From(spans));
+            var innerLimit = boxCols - 1;
+            var fitted = FitSpans(spans, innerLimit);
+            var outSpans = new List<StyledSpan>((fitted?.Count ?? 0) + 2);
+            var usedWidth = 0;
+            if (fitted is not null)
+            {
+                foreach (var s in fitted)
+                {
+                    outSpans.Add(s);
+                    usedWidth += TerminalText.Width(s.Text);
+                }
+            }
+            var pad = Math.Max(0, innerLimit - usedWidth);
+            if (pad > 0) outSpans.Add(new(new string(' ', pad), Ink.Composer));
+            outSpans.Add(new("│", Ink.CodeFence));
+            var result = StyledSpanList.From(outSpans);
+            return new(result.Text, Ink.Composer, Spans: result);
+        }
 
         static void AddStyledAtomSegment(List<StyledSpan> spans, string segment, ComposerAtomKind kind)
         {

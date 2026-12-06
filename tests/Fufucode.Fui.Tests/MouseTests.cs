@@ -438,7 +438,7 @@ internal static class MouseTests
         ui.Mouse(leftClick, frame.ViewportRows, frame.MaxScroll, frame.PickerRows, leftHit);
         Eq(true, ui.SidePanelOpen, "clicking header left-panel pill opens left sidebar");
 
-        // Click bottom toolbar `⊞ 工具` to open tools hub exposing sidebar views + /doctor without a sidebar.
+        // Click bottom toolbar `⊞ 工具` once to open, click again to close (toggle).
         var toolsZone = toolbarZones.First(z => z.Action == "tools-hub");
         var toolsClick = new MouseEvent(0, toolsZone.Start, frame.Mouse.ComposerToolbarRow, false, MouseWheel.None, false, true);
         var toolsHit = MouseInput.HitTest(frame.Mouse, toolsClick);
@@ -451,15 +451,32 @@ internal static class MouseTests
                 ui.View().Overlay!.Items.Any(i => i.Value == "changes") &&
                 ui.View().Overlay!.Items.Any(i => i.Value == "doctor"),
             "tools hub lists sidebar views and real-time /doctor as standalone entries");
-        ui.Key(new('\x1b', ConsoleKey.Escape, false, false, false), 20, 0);
+        var toolsOpenFrame = layout.Arrange(ui.View(), 120, 26);
+        var toolsToggleZone = toolsOpenFrame.Mouse!.ComposerToolbarZones!.First(z => z.Action == "tools-hub");
+        var toolsToggleClick = new MouseEvent(0, toolsOpenFrame.Mouse.ChatOffsetX + toolsToggleZone.Start, toolsOpenFrame.Mouse.ComposerToolbarRow, false, MouseWheel.None, false, true);
+        var toolsToggleHit = MouseInput.HitTest(toolsOpenFrame.Mouse, toolsToggleClick);
+        Eq(MouseHitKind.StatusAction, toolsToggleHit.Kind, "second click on tools button hits StatusAction");
+        ui.Mouse(toolsToggleClick, toolsOpenFrame.ViewportRows, toolsOpenFrame.MaxScroll, toolsOpenFrame.PickerRows, toolsToggleHit);
+        Eq(null, ui.View().Overlay, "clicking bottom toolbar tools a second time collapses its view");
 
-        // Click bottom toolbar `⚙ 设置` to open /settings, then click outside picker to close!
+        // Click bottom toolbar `⚙ 设置` to open /settings, click again to collapse; also test border-color dialog toggle.
         var settingsZone = toolbarZones.First(z => z.Action == "settings");
         var settingsClick = new MouseEvent(0, settingsZone.Start, frame.Mouse.ComposerToolbarRow, false, MouseWheel.None, false, true);
         var settingsHit = MouseInput.HitTest(frame.Mouse, settingsClick);
         Eq(MouseHitKind.StatusAction, settingsHit.Kind, "bottom toolbar settings button hits StatusAction");
         ui.Mouse(settingsClick, frame.ViewportRows, frame.MaxScroll, frame.PickerRows, settingsHit);
         Eq("设置", ui.View().Overlay?.Title, "clicking bottom toolbar settings opens /settings");
+        var settingsOpenFrame = layout.Arrange(ui.View(), 120, 26);
+        var settingsToggleZone = settingsOpenFrame.Mouse!.ComposerToolbarZones!.First(z => z.Action == "settings");
+        var settingsToggleClick = new MouseEvent(0, settingsOpenFrame.Mouse.ChatOffsetX + settingsToggleZone.Start, settingsOpenFrame.Mouse.ComposerToolbarRow, false, MouseWheel.None, false, true);
+        var settingsToggleHit = MouseInput.HitTest(settingsOpenFrame.Mouse, settingsToggleClick);
+        Eq(MouseHitKind.StatusAction, settingsToggleHit.Kind, "second click on settings button hits StatusAction");
+        ui.Mouse(settingsToggleClick, settingsOpenFrame.ViewportRows, settingsOpenFrame.MaxScroll, settingsOpenFrame.PickerRows, settingsToggleHit);
+        Eq(null, ui.View().Overlay, "clicking bottom toolbar settings a second time collapses /settings");
+
+        // Re-open /settings and test clicking outside picker still closes it.
+        ui.Mouse(settingsClick, frame.ViewportRows, frame.MaxScroll, frame.PickerRows, settingsHit);
+        Eq("设置", ui.View().Overlay?.Title, "re-clicking bottom toolbar settings opens /settings again");
 
         var pickerFrame = layout.Arrange(ui.View(), 120, 26);
         var outsideClick = new MouseEvent(0, pickerFrame.Mouse!.ChatOffsetX + 2, 1, false, MouseWheel.None, false, true);
@@ -467,6 +484,18 @@ internal static class MouseTests
         Eq(MouseHitKind.PickerOutside, outsideHit.Kind, "clicking transcript above picker hits PickerOutside");
         ui.Mouse(outsideClick, pickerFrame.ViewportRows, pickerFrame.MaxScroll, pickerFrame.PickerRows, outsideHit);
         Eq(null, ui.View().Overlay, "clicking outside picker closes it cleanly");
+
+        // Clicking `⚙ 设置` while border-color palette dialog is open collapses the dialog cleanly.
+        Type(ui, "/settings border-color");
+        ui.Key(new('\r', ConsoleKey.Enter, false, false, true), 20, 0);
+        Require(ui.View().Dialog is { Id: "dialog:border-color" }, "/settings border-color opens color palette dialog");
+        var dlgFrame = layout.Arrange(ui.View(), 120, 26);
+        var dlgSettingsZone = dlgFrame.Mouse!.ComposerToolbarZones!.First(z => z.Action == "settings");
+        var dlgSettingsClick = new MouseEvent(0, dlgFrame.Mouse.ChatOffsetX + dlgSettingsZone.Start, dlgFrame.Mouse.ComposerToolbarRow, false, MouseWheel.None, false, true);
+        var dlgSettingsHit = MouseInput.HitTest(dlgFrame.Mouse, dlgSettingsClick);
+        Eq(MouseHitKind.StatusAction, dlgSettingsHit.Kind, "bottom toolbar settings remains clickable when non-extension dialog is open");
+        ui.Mouse(dlgSettingsClick, dlgFrame.ViewportRows, dlgFrame.MaxScroll, dlgFrame.PickerRows, dlgSettingsHit);
+        Eq(null, ui.View().Dialog, "clicking bottom toolbar settings collapses open settings palette dialog");
 
         // Click Welcome `F1 帮助` to open interactive help overlay.
         var welcomeFrame = layout.Arrange(ui.View() with { SidePanel = null }, 100, 24);
@@ -532,6 +561,33 @@ internal static class MouseTests
         modelUi.Key(new('\r', ConsoleKey.Enter, false, false, false), 20, 0);
         for (var i = 0; i < 40 && modelSession.LastModelEffort is null; i++) { Thread.Sleep(5); modelUi.Update(); }
         Eq("vendor/alpha\nmax", modelSession.LastModelEffort, "Enter after effort preview confirms model + previewed effort directly");
+        // Bottom toolbar toggle for async `⬢ 模型` and `▣ 权限` pickers: click opens, second click collapses.
+        var modelIdleFrame = layout.Arrange(modelUi.View(), 110, 26);
+        var modelBtn = modelIdleFrame.Mouse!.ComposerToolbarZones!.First(z => z.Action == "model");
+        var modelBtnClick = new MouseEvent(0, modelBtn.Start, modelIdleFrame.Mouse.ComposerToolbarRow, false, MouseWheel.None, false, true);
+        modelUi.Mouse(modelBtnClick, modelIdleFrame.ViewportRows, modelIdleFrame.MaxScroll, modelIdleFrame.PickerRows,
+            MouseInput.HitTest(modelIdleFrame.Mouse, modelBtnClick));
+        for (var i = 0; i < 40 && modelUi.View().Overlay is null; i++) { Thread.Sleep(5); modelUi.Update(); }
+        Eq("切换模型", modelUi.View().Overlay?.Title, "first click on bottom toolbar model opens model picker");
+        var modelOpenFrame = layout.Arrange(modelUi.View(), 110, 26);
+        var modelBtn2 = modelOpenFrame.Mouse!.ComposerToolbarZones!.First(z => z.Action == "model");
+        var modelBtn2Click = new MouseEvent(0, modelBtn2.Start, modelOpenFrame.Mouse.ComposerToolbarRow, false, MouseWheel.None, false, true);
+        modelUi.Mouse(modelBtn2Click, modelOpenFrame.ViewportRows, modelOpenFrame.MaxScroll, modelOpenFrame.PickerRows,
+            MouseInput.HitTest(modelOpenFrame.Mouse, modelBtn2Click));
+        Eq(null, modelUi.View().Overlay, "second click on bottom toolbar model collapses model picker");
+
+        var modeBtn = modelIdleFrame.Mouse!.ComposerToolbarZones!.First(z => z.Action == "mode");
+        var modeBtnClick = new MouseEvent(0, modeBtn.Start, modelIdleFrame.Mouse.ComposerToolbarRow, false, MouseWheel.None, false, true);
+        modelUi.Mouse(modeBtnClick, modelIdleFrame.ViewportRows, modelIdleFrame.MaxScroll, modelIdleFrame.PickerRows,
+            MouseInput.HitTest(modelIdleFrame.Mouse, modeBtnClick));
+        for (var i = 0; i < 40 && modelUi.View().Overlay is null; i++) { Thread.Sleep(5); modelUi.Update(); }
+        Eq("执行模式", modelUi.View().Overlay?.Title, "first click on bottom toolbar mode opens mode picker");
+        var modeOpenFrame = layout.Arrange(modelUi.View(), 110, 26);
+        var modeBtn2 = modeOpenFrame.Mouse!.ComposerToolbarZones!.First(z => z.Action == "mode");
+        var modeBtn2Click = new MouseEvent(0, modeBtn2.Start, modeOpenFrame.Mouse.ComposerToolbarRow, false, MouseWheel.None, false, true);
+        modelUi.Mouse(modeBtn2Click, modeOpenFrame.ViewportRows, modeOpenFrame.MaxScroll, modeOpenFrame.PickerRows,
+            MouseInput.HitTest(modeOpenFrame.Mouse, modeBtn2Click));
+        Eq(null, modelUi.View().Overlay, "second click on bottom toolbar mode collapses mode picker");
     }
 
     private sealed class EffortWorkbenchSession : TestSession, IFuiWorkbenchSession
@@ -549,6 +605,16 @@ internal static class MouseTests
                         Efforts: ["low", "high", "max"], CurrentEffort: "high")
                 ];
                 return Task.FromResult(models);
+            }
+            if (action == "mode")
+            {
+                IReadOnlyList<FuiChoice> modes =
+                [
+                    new("full", "完全访问"),
+                    new("auto", "自动批准"),
+                    new("manual", "请求编辑")
+                ];
+                return Task.FromResult(modes);
             }
             return Task.FromResult<IReadOnlyList<FuiChoice>>([]);
         }

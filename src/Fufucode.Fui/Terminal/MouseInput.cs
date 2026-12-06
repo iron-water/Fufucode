@@ -375,6 +375,13 @@ internal static class MouseInput
                         return new(MouseHitKind.DialogControl, Index: i, Action: dh.Action);
                 }
             }
+            if (mouse.Row == regions.ComposerToolbarRow && regions.ComposerToolbarRow >= 0 &&
+                regions.ComposerToolbarZones is { Length: > 0 } dialogToolbarZones)
+            {
+                foreach (var zone in dialogToolbarZones)
+                    if (chatColumn >= zone.Start && chatColumn < zone.End)
+                        return new(MouseHitKind.StatusAction, Action: zone.Action);
+            }
             return MouseHit.None;
         }
 

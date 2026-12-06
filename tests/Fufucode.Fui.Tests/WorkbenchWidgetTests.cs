@@ -183,7 +183,8 @@ internal static class WorkbenchWidgetTests
         Eq(true, wide.Rows.Any(r => r.Text.StartsWith("╰", StringComparison.Ordinal) &&
             r.Text.EndsWith("╯", StringComparison.Ordinal)), "picker has a closing rule");
         Eq(true, wide.PickerRows > 1 && wide.PickerRows < options.Length, "bounded item viewport");
-        Eq(true, wide.Rows.Any(r => r.Text.Contains("对话内容")) && wide.Rows.Any(r => r.Text.EndsWith("/ses")),
+        Eq(true, wide.Rows.Any(r => r.Text.Contains("对话内容")) &&
+                 wide.Rows.Any(r => r.Ink == Ink.Composer && r.Text.Contains("/ses", StringComparison.Ordinal)),
             "transcript and input retained");
         var split = layout.Arrange(model, 100, 17);
         Eq(true, split.Rows.Any(r => r.Ink == Ink.PanelTitle && r.Text.Contains("┬") && r.Text.Contains("详情")), "wide picker exposes a detail pane");

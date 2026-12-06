@@ -1368,7 +1368,26 @@ internal sealed partial class TuiController
             else TriggerUiAction("stats");
             return;
         }
-        if (_job is not null) return;
+        if (_dialog is { IsExtensionDialog: true }) return;
+        if (_job is not null)
+        {
+            if (_job.Cancellable && string.Equals(_job.Id, action, StringComparison.Ordinal))
+                _job.Lifetime.Cancel();
+            return;
+        }
+        if (action is "model" or "mode" or "tools-hub" or "settings")
+        {
+            var sameToolbarViewOpen = IsToolbarViewOpen(action);
+            if (_picker is not null) ClosePicker();
+            if (_dialog is { IsExtensionDialog: false }) CloseDialog(invokeCancel: true);
+            if (_keyCaptureAction is not null) _keyCaptureAction = null;
+            if (_inlineEdit is { Kind: "setting" }) CancelInlineEdit();
+            if (sameToolbarViewOpen)
+            {
+                Dirty = true;
+                return;
+            }
+        }
         if (action == "tools-hub")
         {
             OpenToolsHub();
@@ -1383,6 +1402,21 @@ internal sealed partial class TuiController
             return;
         TriggerUiAction(action);
     }
+
+    private bool IsToolbarViewOpen(string action) => action switch
+    {
+        "model" => _picker is not null && _pickerAction is "model" or "model-effort",
+        "mode" => _picker is not null && _pickerAction == "mode",
+        "tools-hub" => _picker is not null && _pickerAction == "tools-hub",
+        "settings" =>
+            (_picker is not null && _pickerAction is "settings" or "theme" or "border-color" or
+                "status-segments" or "math-syntax" or "math-size" or "keys" or "title-model") ||
+            (_dialog is { IsExtensionDialog: false } dlg &&
+                dlg.Id is "dialog:border-color" or "studio:layout" or "confirm:config-reset") ||
+            _keyCaptureAction is not null ||
+            _inlineEdit is { Kind: "setting" },
+        _ => false
+    };
 
     private void ActivateHeaderAction(string? action)
     {
