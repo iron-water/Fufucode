@@ -79,15 +79,6 @@
             Keep = @()
         }
         @{
-            Id = 'workspace.subagents'
-            Project = 'ext/subagents/Fufucode.Plugins.Subagents.csproj'
-            Dll = 'Fufucode.Plugins.Subagents.dll'
-            StageSubdir = 'ext/workspace.subagents'
-            BundledInNativeSetup = $false
-            AlsoDistZip = $true
-            Keep = @()
-        }
-        @{
             Id = 'automation.cron'
             Project = 'ext/cron/Fufucode.Plugins.CronSchedules.csproj'
             Dll = 'Fufucode.Plugins.CronSchedules.dll'

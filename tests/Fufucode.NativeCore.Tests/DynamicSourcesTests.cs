@@ -40,11 +40,12 @@ internal static class DynamicSourcesTests
 
         string[] expectedMeta =
         [
-            "kernel_inspect", "kernel_configure", "kernel_rollback", "approval_tighten",
-            "context_remaining", "workspace_restore", "workspace_diff", "recall",
-            "plugin_scaffold", "plugin_test", "plugin_mount", "plugin_unmount", "plugin_call",
+            "kernel", "script", "workspace", "recall",
+            "kernel_rollback",
             "skill", "mcp", "subagent"
         ];
+        checks.Equal(expectedMeta.Length, CapabilityNames.Meta.Count,
+            "CapabilityNames.Meta 精确包含合并后的 8 个保留名（4 内核元工具 + kernel_rollback + 3 集合入口）");
         foreach (var name in expectedMeta)
         {
             checks.Check(CapabilityNames.IsMeta(name) && ProductionToolDispatcher.IsBuiltinToolName(name),
@@ -66,8 +67,14 @@ internal static class DynamicSourcesTests
         var gateway = new PluginCapabilityGateway(stateStore);
         var registry = new PluginToolRegistry(gateway);
         checks.Throws<InvalidOperationException>(
-            () => registry.Register(new SingleToolHandler("kernel_inspect")),
-            "PluginToolRegistry 拒绝插件覆盖 kernel_inspect");
+            () => registry.Register(new SingleToolHandler("kernel")),
+            "PluginToolRegistry 拒绝插件覆盖 kernel");
+        checks.Throws<InvalidOperationException>(
+            () => registry.Register(new SingleToolHandler("script")),
+            "PluginToolRegistry 拒绝插件覆盖 script");
+        checks.Throws<InvalidOperationException>(
+            () => registry.Register(new SingleToolHandler("workspace")),
+            "PluginToolRegistry 拒绝插件覆盖 workspace");
         checks.Throws<InvalidOperationException>(
             () => registry.Register(new SingleToolHandler("recall")),
             "PluginToolRegistry 拒绝插件覆盖 recall");
@@ -80,29 +87,33 @@ internal static class DynamicSourcesTests
         var perms = new KernelPermissions();
         var authority = new ModelAuthority(() => ModelGrant.All, ModelGrant.All);
         await using var scripts = new ScriptCatalog(root, Path.Combine(root, "script-data"), authority, log, () => perms);
-        var mount = scripts.ManagementTools().Single(c => c.Descriptor.Name == "plugin_mount");
-        checks.Check(scripts.ManagementTools().All(c => c.Descriptor.Source == ToolSource.Meta && c.Descriptor.Origin == "kernel"),
-            "ScriptCatalog 管理元工具均标记为 Source=Meta, Origin=kernel");
+        var scriptTool = scripts.Tool();
+        checks.Check(scriptTool.Descriptor.Source == ToolSource.Meta && scriptTool.Descriptor.Origin == "kernel" &&
+                     scriptTool.Descriptor.PlanSafeFor(new("sc", "script", """{"action":"scaffold","language":"json"}""")) &&
+                     !scriptTool.Descriptor.PlanSafeFor(new("mc", "script", """{"action":"mount"}""")),
+            "script 集合入口标记为 Source=Meta, Origin=kernel 且仅 scaffold 为只读");
 
-        foreach (var protectedName in new[] { "kernel_inspect", "skill", "mcp", "subagent" })
+        foreach (var protectedName in new[] { "kernel", "script", "workspace", "recall", "skill", "mcp", "subagent" })
         {
             await checks.ThrowsAsync<InvalidDataException>(async () =>
-                await mount.Execute(new("m", "plugin_mount", JsonSerializer.Serialize(new
+                await scriptTool.Execute(new("m", "script", JsonSerializer.Serialize(new
                 {
+                    action = "mount",
                     tool = new
                     {
                         name = protectedName,
                         description = "collide",
                         parameters = new { type = "object" },
                         language = "json",
-                        source = "{\"ok\":true}"
+                        source = "{\"constant\":true}"
                     }
                 })), default),
                 $"ScriptCatalog 拒绝脚本覆盖保留名 '{protectedName}'");
         }
 
-        var mounted = await mount.Execute(new("ok", "plugin_mount", JsonSerializer.Serialize(new
+        var mounted = await scriptTool.Execute(new("ok", "script", JsonSerializer.Serialize(new
         {
+            action = "mount",
             tool = new
             {
                 name = "custom_echo",
@@ -112,12 +123,17 @@ internal static class DynamicSourcesTests
                 source = "{\"constant\":true}"
             }
         })), default);
-        checks.Check(mounted.Success, "ScriptCatalog 允许挂载普通脚本工具");
+        checks.Check(mounted.Success, "script(mount) 允许挂载普通脚本工具");
+        var called = await scriptTool.Execute(new("call1", "script", """{"action":"call","name":"custom_echo","arguments":{}}"""), default);
+        checks.Check(called.Success && called.Content == "true", "script(call) 在本代直接执行已挂载脚本");
         var scriptCap = scripts.Capabilities.Single(c => c.Descriptor.Name == "custom_echo");
         checks.Check(scriptCap.Descriptor.Source == ToolSource.Script &&
                      scriptCap.Descriptor.Origin == "script:session" &&
                      scriptCap.Descriptor.Trust == TrustTier.External,
             "动态脚本工具标记为 Source=Script, Origin=script:session, Trust=External");
+        var unmounted = await scriptTool.Execute(new("unmount1", "script", """{"action":"unmount","name":"custom_echo","scope":"session"}"""), default);
+        checks.Check(unmounted.Success && !scripts.Capabilities.Any(c => c.Descriptor.Name == "custom_echo"),
+            "script(unmount) 立即撤回已挂载脚本");
     }
 
     private static async Task TestSkillHotReloadAsync(Checks checks, string root)
@@ -566,6 +582,16 @@ internal static class DynamicSourcesTests
         await session.ReplaceModelClientAsync(model, "offline-test", null, false);
 
         var bus = session.CapabilityBus!;
+        var kernelMetaNames = bus.Catalog().Where(d => d.Source == ToolSource.Meta && d.Origin == "kernel").Select(d => d.Name).Order().ToArray();
+        checks.Check(kernelMetaNames.SequenceEqual(["kernel", "recall", "script", "subagent", "workspace"]),
+            "内核元工具为 5 个（kernel / recall / script / subagent / workspace），无旧拆分名残留");
+        var subagentDesc = bus.Find("subagent");
+        checks.Check(subagentDesc is { Source: ToolSource.Meta, Origin: "kernel", Trust: TrustTier.Kernel, Detachable: true, TracksOwnCheckpoints: true } &&
+                     subagentDesc.PlanSafeFor(new("sa1", "subagent", """{"action":"list"}""")) &&
+                     subagentDesc.PlanSafeFor(new("sa2", "subagent", """{"agent":"explore","prompt":"read"}""")) &&
+                     !subagentDesc.PlanSafeFor(new("sa3", "subagent", """{"workspace":"shared_rw","prompt":"edit"}""")) &&
+                     !subagentDesc.PlanSafeFor(new("sa4", "subagent", """{"workspace":"worktree","prompt":"patch"}""")),
+            "subagent 作为内核元工具注册，PlanSafeFor 精确区分只读与写入工作区");
         var skillDesc = bus.Find("skill");
         var mcpDesc = bus.Find("mcp");
         checks.Check(skillDesc is { Source: ToolSource.Meta, Origin: "gateway:skill", Trust: TrustTier.External, MaxResultChars: 48 * 1024 } &&
@@ -581,8 +607,9 @@ internal static class DynamicSourcesTests
                          e.GetProperty("source").GetString() == "primitive" &&
                          e.GetProperty("origin").GetString() == "kernel") &&
                      cmdData.GetProperty("commands").EnumerateArray().Any(e =>
-                         e.GetProperty("name").GetString() == "kernel_inspect" &&
-                         e.GetProperty("source").GetString() == "meta") &&
+                         e.GetProperty("name").GetString() == "kernel" &&
+                         e.GetProperty("source").GetString() == "meta" &&
+                         e.GetProperty("origin").GetString() == "kernel") &&
                      cmdData.GetProperty("commands").EnumerateArray().Any(e =>
                          e.GetProperty("name").GetString() == "mcp" &&
                          e.GetProperty("source").GetString() == "meta" &&
@@ -601,8 +628,9 @@ internal static class DynamicSourcesTests
         // 回合 2：Plan 模式按动作放行只读、拦截变更
         await session.SetExecutionModeAsync("plan");
         checks.Check(session.DeclaredTools.Any(d => d.Name == "skill") &&
-                     session.DeclaredTools.Any(d => d.Name == "mcp"),
-            "Plan 模式保留支持只读动作的 skill 与 mcp 入口声明");
+                     session.DeclaredTools.Any(d => d.Name == "mcp") &&
+                     session.DeclaredTools.Any(d => d.Name == "subagent"),
+            "Plan 模式保留支持只读动作的 skill、mcp 与 subagent 入口声明");
         await RunTurnAsync(session, "plan check");
         var events2 = session.KernelEvents.Read();
         var p1 = events2.Last(e => e.Kind == "result" && e.Call?.Id == "p1").Result!;
@@ -615,15 +643,19 @@ internal static class DynamicSourcesTests
                      !p4.Success && p4.Content.Contains("Plan"),
             "Plan 模式放行 skill(get)/mcp(list_servers)，拦截 skill(upsert)/mcp(upsert_server)");
 
-        // ToolEffect.Read 受限宿主仍隐藏 skill/mcp
+        // ToolEffect.Read 受限宿主仍隐藏 skill/mcp，并将 subagent 自动收窄为纯只读
         await using var readOnlySession = (NativeCSharpChatSession)NativeSessionFactory.Create(
             settings, "ro-session", proj,
             skills: emptySkills,
             mcp: emptyMcp,
             host: new("verifier", proj, ToolEffect.Read));
-        checks.Check(readOnlySession.CapabilityBus!.Find("skill") is null &&
-                     readOnlySession.CapabilityBus.Find("mcp") is null,
-            "ToolEffect.Read 受限宿主自动排除 ToolEffect.Unknown 的 skill 与 mcp");
+        var roSubagent = readOnlySession.CapabilityBus!.Find("subagent");
+        checks.Check(readOnlySession.CapabilityBus.Find("skill") is null &&
+                     readOnlySession.CapabilityBus.Find("mcp") is null &&
+                     roSubagent is { Effects: ToolEffect.Read, PlanSafe: true } &&
+                     !roSubagent.Definition.ParametersJsonSchema.Contains("\"shared_rw\"") &&
+                     !roSubagent.Definition.ParametersJsonSchema.Contains("\"worktree\""),
+            "ToolEffect.Read 受限宿主自动排除 ToolEffect.Unknown 的 skill/mcp，并将 subagent 收缩为只读");
     }
 
     private static async Task RunTurnAsync(NativeCSharpChatSession session, string text)

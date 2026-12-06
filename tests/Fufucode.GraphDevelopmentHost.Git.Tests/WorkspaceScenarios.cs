@@ -89,7 +89,7 @@ internal static class WorkspaceScenarios
                 var shadow = new ShadowGitHistory(transient.Root, layout.Root); await shadow.CheckpointAsync(default);
                 using (File.Open(Path.Combine(shadow.Repository,"HEAD"),FileMode.Open,FileAccess.Read,FileShare.Read))
                 {
-                    var launch = new ProcessStartInfo("dotnet") { UseShellExecute=false, CreateNoWindow=true };
+                    var launch = new ProcessStartInfo(FindDotnet()) { UseShellExecute=false, CreateNoWindow=true };
                     foreach (var arg in new[]{typeof(WorkspaceScenarios).Assembly.Location,"--retire-child",layout.Root,transient.Root}) launch.ArgumentList.Add(arg);
                     using var child = Process.Start(launch)!;
                     await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
@@ -197,7 +197,8 @@ internal static class WorkspaceScenarios
     }
     internal static async Task<string> Git(string root, params string[] args)
     { var p = new ProcessStartInfo("git") { WorkingDirectory = root, RedirectStandardError = true, RedirectStandardOutput = true, CreateNoWindow = true }; foreach (var arg in new[] { "-c", "user.name=Test", "-c", "user.email=test@localhost", "-c", "core.longpaths=true" }.Concat(args)) p.ArgumentList.Add(arg); using var g = Process.Start(p)!; var o = g.StandardOutput.ReadToEndAsync(); var e = g.StandardError.ReadToEndAsync(); await g.WaitForExitAsync(); if (g.ExitCode != 0) throw new Exception(await e); return (await o).TrimEnd(); }
-    private static string FindGit() => Environment.GetEnvironmentVariable("PATH")!.Split(Path.PathSeparator).Select(p => Path.Combine(p, OperatingSystem.IsWindows() ? "git.exe" : "git")).First(File.Exists);
+    internal static string FindGit() => Environment.GetEnvironmentVariable("PATH")!.Split(Path.PathSeparator).Select(p => Path.Combine(p, OperatingSystem.IsWindows() ? "git.exe" : "git")).First(File.Exists);
+    private static string FindDotnet() => Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? Path.Combine(Path.GetFullPath(Path.Combine(Path.GetDirectoryName(typeof(object).Assembly.Location)!, "..", "..", "..")), OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet");
     private static async Task Sandbox(string path, string data)
     {
         if (!OperatingSystem.IsWindows()) return;
@@ -210,7 +211,7 @@ internal static class WorkspaceScenarios
         var marker = Path.Combine(layout.Root, "install-started"); var cfg = Path.Combine(repo, ".fumo", "workspace.json");
         var cmd = OperatingSystem.IsWindows() ? $"echo start>\"{marker}\" && ping -n 50 127.0.0.1 >nul" : $"touch '{marker}' && sleep 60";
         File.WriteAllText(cfg, JsonSerializer.Serialize(new { dependencies = new[] { new { lockfiles = new[] { "lock" }, install = cmd, share = new[] { "deps" } } } }));
-        var start = new ProcessStartInfo("dotnet") { UseShellExecute = false, CreateNoWindow = true }; foreach (var a in new[] { typeof(WorkspaceScenarios).Assembly.Location, "--fork-child", layout.Root, repo }) start.ArgumentList.Add(a);
+        var start = new ProcessStartInfo(FindDotnet()) { UseShellExecute = false, CreateNoWindow = true }; foreach (var a in new[] { typeof(WorkspaceScenarios).Assembly.Location, "--fork-child", layout.Root, repo }) start.ArgumentList.Add(a);
         using var child = Process.Start(start)!; try { var watch = Stopwatch.StartNew(); while (!File.Exists(marker) && watch.Elapsed.TotalSeconds < 30 && !child.HasExited) await Task.Delay(50); Check(File.Exists(marker), "在物化进行中定位子进程"); }
         finally { if (!child.HasExited) child.Kill(true); await child.WaitForExitAsync(); File.Delete(cfg); }
         await ws.ReconcileGraphAsync("P", new HashSet<string> { "crash" }, default);

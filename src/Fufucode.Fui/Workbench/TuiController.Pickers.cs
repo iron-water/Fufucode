@@ -37,13 +37,26 @@ internal sealed partial class TuiController
         _moveBaseChoices = null;
         _outlineGeneration = -1;
         _pendingLargePasteToken = null;
+        ClearModelEffortPreview();
         CloseCompletion();
     }
 
     private FuiOverlay? Overlay()
     {
         if (_approvals.Count != 0) return null;
-        if (_picker is not null) return _picker.View;
+        if (_picker is not null)
+        {
+            var view = _picker.View;
+            if (_pickerAction == "model" &&
+                _previewedEffortLevel is { Length: > 0 } previewLevel &&
+                view.Items.Count > 0 &&
+                view.Selected >= 0 && view.Selected < view.Items.Count &&
+                string.Equals(view.Items[view.Selected].Value, _previewedEffortModel, StringComparison.Ordinal))
+            {
+                return view with { DetailSelectedOption = previewLevel };
+            }
+            return view;
+        }
         if (CompletionOverlay() is { } completion) return completion;
         return null;
     }
@@ -89,6 +102,12 @@ internal sealed partial class TuiController
             if (key.Key == ConsoleKey.Enter && (key.Modifiers == 0 || key.Modifiers == ConsoleModifiers.Control))
             {
                 AcceptPickerCurrent();
+            }
+            else if (_pickerAction == "model" &&
+                     key.Key is ConsoleKey.LeftArrow or ConsoleKey.RightArrow &&
+                     (_picker.View.Query.Length == 0 || key.Modifiers.HasFlag(ConsoleModifiers.Shift)))
+            {
+                CycleModelEffortPreview(key.Key == ConsoleKey.LeftArrow ? -1 : 1);
             }
             else if (_pickerAction is "settings" or "status-segments" or "plugin-detail" &&
                      _picker.Current is { Control: not null } controlled &&
@@ -310,6 +329,9 @@ internal sealed partial class TuiController
             case "panel":
                 ApplyPanelPickerChoice(choice.Value);
                 return;
+            case "tools-hub":
+                AcceptToolsHubChoice(choice.Value);
+                return;
             case "title-model":
                 ApplyTitleModel(choice.Value);
                 return;
@@ -364,6 +386,55 @@ internal sealed partial class TuiController
         }
     }
 
+    private void OpenToolsHub()
+    {
+        var choices = new List<FuiChoice>(FuiSidePanelCatalog.All.Length + 3);
+        foreach (var desc in FuiSidePanelCatalog.All)
+        {
+            var detail = desc.Id switch
+            {
+                "info" => "查看当前会话 ID、目录、模型、权限、统计与快捷键摘要",
+                "plan" => "查看当前会话的计划与待办步骤列表",
+                "agents" => "查看运行中与历史子代理任务列表与详情",
+                "jobs" => "查看并管理后台作业与异步命令",
+                "context" => "查看上下文窗口用量、附件与压缩/清理选项",
+                "changes" => "查看当前工作区 Git diff 与修改文件",
+                _ => $"打开 {desc.Title} 视图"
+            };
+            choices.Add(new(desc.Id, $"{desc.Icon} {desc.Title}", detail));
+        }
+        choices.Add(FuiChoiceGroups.Header("侧边栏"));
+        choices.Add(new("panel-left",
+            _sidePanelOpen ? "◧ 收起左侧栏" : "◧ 展开左侧栏",
+            "快捷键 Alt+L · 固定在左侧持续查看会话信息、计划、上下文与变更"));
+        choices.Add(new("panel-right",
+            _rightPanelOpen ? "◨ 收起右侧栏" : "◨ 展开右侧栏",
+            "快捷键 Alt+R · 固定在右侧同时对照第二个工作区面板"));
+        OpenPicker("tools-hub", "工具", choices,
+            options: new FuiPickerOptions(
+                Detail: c => c.Detail,
+                PreserveOrder: true,
+                Footer: "↑↓ 选择 · Enter 打开视图（无需展开侧边栏）· Esc 返回"));
+    }
+
+    private void AcceptToolsHubChoice(string id)
+    {
+        switch (id)
+        {
+            case "panel-left":
+                HandleAltL();
+                return;
+            case "panel-right":
+                HandleAltR();
+                return;
+            default:
+                var desc = FuiSidePanelCatalog.Find(id);
+                if (desc is not null)
+                    TriggerUiAction(desc.FullscreenCommand);
+                return;
+        }
+    }
+
     private void RefreshMovePickerChoices()
     {
         if (_picker is null || _pickerAction != "move" || _moveBaseChoices is null) return;
@@ -392,9 +463,18 @@ internal sealed partial class TuiController
         var mention = _mentionStart;
         var pasteToken = _pendingLargePasteToken;
         var query = id == "settings" ? _picker.View.Query : "";
+        var previewedEffort = id == "model" &&
+            string.Equals(_previewedEffortModel, current.Value, StringComparison.Ordinal)
+            ? _previewedEffortLevel
+            : null;
         ClosePicker();
         if (id == "attach") _mentionStart = mention;
         if (id == "large-paste") _pendingLargePasteToken = pasteToken;
+        if (id == "model" && !string.IsNullOrWhiteSpace(previewedEffort))
+        {
+            ApplyModelAndEffortDirect(current, previewedEffort);
+            return true;
+        }
         Accept(id, current, query);
         return true;
     }

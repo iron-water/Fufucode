@@ -1,7 +1,7 @@
 using Fufucode.App.Abstractions.Graph;
 using Fufucode.Plugins.AutoDev.Graph;
 
-var root = Path.Combine((Environment.GetEnvironmentVariable("FUFUCODE_TEST_ROOT") is { Length: > 0 } testRoot ? testRoot : OperatingSystem.IsWindows() ? "C:/tmp/work/2026-11-08-autodev-core" : Path.GetTempPath()), "communication-tests", Guid.NewGuid().ToString("N"));
+var root = Path.Combine(Environment.GetEnvironmentVariable("FUFUCODE_TEST_ROOT") is { Length: > 0 } testRoot ? testRoot : Path.GetTempPath(), "communication-tests", Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(Path.Combine(root, "project"));
 var data = Path.Combine(root, "data"); var project = Path.Combine(root, "project");
 void Check(bool ok, string name) { if (!ok) throw new Exception(name); Console.WriteLine("PASS " + name); }

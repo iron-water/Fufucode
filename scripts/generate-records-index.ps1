@@ -1,11 +1,11 @@
 ﻿<#
 .SYNOPSIS
-    生成 docs/records/INDEX.md 的完整自动索引段。
+    生成 docs/archive/records/INDEX.md 的完整自动索引段。
 
 .DESCRIPTION
     人工维护的是 INDEX.md 上半部分（策展条目）；本脚本只重写
     `<!-- BEGIN AUTO-INDEX -->` 与 `<!-- END AUTO-INDEX -->` 之间的段落，
-    把 docs/records 下每一份记录都列进去，保证入口可达性不再随人工索引衰减。
+    把 docs/archive/records 下每一份记录都列进去，保证入口可达性不再随人工索引衰减。
 
     标题取自文件首个 `# ` 标题（去掉前缀），过长截断。
 
@@ -27,7 +27,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 if (-not $Root) { $Root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path }
-$recordsDir = Join-Path $Root 'docs/records'
+$recordsDir = Join-Path $Root 'docs/archive/records'
 $indexPath = Join-Path $recordsDir 'INDEX.md'
 $beginMarker = '<!-- BEGIN AUTO-INDEX -->'
 $endMarker = '<!-- END AUTO-INDEX -->'
@@ -90,4 +90,4 @@ if ($Check) {
 }
 
 [IO.File]::WriteAllText($indexPath, $expected, (New-Object Text.UTF8Encoding $false))
-Write-Host "已刷新 docs/records/INDEX.md：$($files.Count) 份记录，$($byMonth.Count) 个分组" -ForegroundColor Green
+Write-Host "已刷新 docs/archive/records/INDEX.md：$($files.Count) 份记录，$($byMonth.Count) 个分组" -ForegroundColor Green

@@ -79,6 +79,7 @@ foreach ($project in $projects) {
         $start.WorkingDirectory = $root
         $start.UseShellExecute = $false
         $start.CreateNoWindow = $true
+        $start.RedirectStandardInput = $true
         $start.RedirectStandardOutput = $true
         $start.RedirectStandardError = $true
         $start.Environment['DOTNET_ROOT'] = $dotnetRoot
@@ -99,6 +100,7 @@ foreach ($project in $projects) {
         if ($name -in @('Fufucode.Core.Tests', 'Fufucode.Pi.Tests')) { $start.ArgumentList.Add('--offline') }
         if ($name -eq 'Fufucode.NativeCore.Tests') { $start.ArgumentList.Add('--all') }
         $process = [Diagnostics.Process]::Start($start)
+        $process.StandardInput.Close()
         $stdout = $process.StandardOutput.ReadToEndAsync()
         $stderr = $process.StandardError.ReadToEndAsync()
         $finished = $process.WaitForExit($TimeoutSeconds * 1000)
@@ -118,6 +120,97 @@ foreach ($project in $projects) {
     })
     Write-Host "$name : $status (exit $exitCode)"
     ConvertTo-Json -InputObject @($results.ToArray()) -Depth 5 | Set-Content (Join-Path $output 'results.json')
+}
+if ($Suite.Count -eq 0) {
+    if ($IsWindows) {
+        $wsExe = if ($ArtifactsPath) {
+            Join-Path ([IO.Path]::GetFullPath($ArtifactsPath)) "bin/Fufucode.GraphDevelopmentHost.Git.Tests/$($Configuration.ToLowerInvariant())/Fufucode.GraphDevelopmentHost.Git.Tests.exe"
+        } else {
+            Join-Path $root "tests/Fufucode.GraphDevelopmentHost.Git.Tests/bin/$Configuration/net11.0/Fufucode.GraphDevelopmentHost.Git.Tests.exe"
+        }
+        $wsLog = Join-Path $output 'Fufucode.GraphDevelopmentHost.Git.Tests.Workspace.log'
+        $wsTimer = [Diagnostics.Stopwatch]::StartNew()
+        $wsStatus = 'Failed'; $wsExit = $null; $wsProc = $null
+        try {
+            if (!(Test-Path -LiteralPath $wsExe)) { throw "Missing apphost: $wsExe" }
+            $wsStart = [Diagnostics.ProcessStartInfo]::new($wsExe)
+            $wsStart.WorkingDirectory = $root
+            $wsStart.UseShellExecute = $false
+            $wsStart.CreateNoWindow = $true
+            $wsStart.RedirectStandardInput = $true
+            $wsStart.RedirectStandardOutput = $true
+            $wsStart.RedirectStandardError = $true
+            $wsStart.Environment['DOTNET_ROOT'] = $dotnetRoot
+            $wsStart.Environment["DOTNET_ROOT_$arch"] = $dotnetRoot
+            $wsStart.Environment['PATH'] = $dotnetRoot + [IO.Path]::PathSeparator + $env:PATH
+            $wsStart.Environment['FUFUCODE_DATA_ROOT'] = Join-Path $output 'data/Fufucode.Workspace.Offline'
+            $wsStart.Environment['FUFUCODE_TEST_ROOT'] = $fixtures
+            $wsStart.Environment['FUFUCODE_GIT_TEST_ROOT'] = $fixtures
+            $wsStart.ArgumentList.Add('--workspace')
+            $wsProc = [Diagnostics.Process]::Start($wsStart)
+            $wsProc.StandardInput.Close()
+            $wsOut = $wsProc.StandardOutput.ReadToEndAsync()
+            $wsErr = $wsProc.StandardError.ReadToEndAsync()
+            $wsDone = $wsProc.WaitForExit($TimeoutSeconds * 1000)
+            if (!$wsDone) { $wsProc.Kill($true); $wsProc.WaitForExit(); $wsStatus = 'TimedOut' }
+            $wsExit = $wsProc.ExitCode
+            [IO.File]::WriteAllText($wsLog, $wsOut.GetAwaiter().GetResult() + $wsErr.GetAwaiter().GetResult())
+            if ($wsDone -and $wsExit -eq 0) { $wsStatus = 'Passed' }
+        } catch {
+            $_ | Out-String | Add-Content -LiteralPath $wsLog
+        } finally {
+            if ($wsProc) { $wsProc.Dispose() }
+        }
+        $results.Add([pscustomobject]@{
+            Suite = 'Fufucode.GraphDevelopmentHost.Git.Tests (--workspace)'; Status = $wsStatus; ExitCode = $wsExit
+            Seconds = [math]::Round($wsTimer.Elapsed.TotalSeconds, 2); Log = $wsLog; FixtureRoot = $fixtures
+        })
+        Write-Host "Fufucode.GraphDevelopmentHost.Git.Tests (--workspace) : $wsStatus (exit $wsExit)"
+    }
+    $jsSuites = @(
+        @{ Name = 'ext.fufu-magpie'; Tool = 'node'; Args = @('--test', 'ext/fufu-magpie/tests/fufucode.agent.test.js'); WorkDir = $root; Probe = (Join-Path $root 'ext/fufu-magpie/tests/fufucode.agent.test.js') },
+        @{ Name = 'ext.browser-extension-src'; Tool = 'bun'; Args = @('test'); WorkDir = (Join-Path $root 'ext/browser-extension-src'); Probe = (Join-Path $root 'ext/browser-extension-src/package.json') }
+    )
+    foreach ($js in $jsSuites) {
+        if (!(Test-Path -LiteralPath $js.Probe)) { continue }
+        $cmd = Get-Command $js.Tool -ErrorAction SilentlyContinue
+        if (!$cmd) {
+            $results.Add([pscustomobject]@{ Suite = $js.Name; Status = 'Skipped'; Reason = "$($js.Tool) not installed on PATH." })
+            Write-Host "$($js.Name) : Skipped ($($js.Tool) not installed)"
+            continue
+        }
+        $log = Join-Path $output "$($js.Name).log"
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        $status = 'Failed'
+        $exitCode = $null
+        $process = $null
+        try {
+            $start = [Diagnostics.ProcessStartInfo]::new($cmd.Source)
+            $start.WorkingDirectory = $js.WorkDir
+            $start.UseShellExecute = $false
+            $start.CreateNoWindow = $true
+            $start.RedirectStandardOutput = $true
+            $start.RedirectStandardError = $true
+            foreach ($a in $js.Args) { $start.ArgumentList.Add($a) }
+            $process = [Diagnostics.Process]::Start($start)
+            $stdout = $process.StandardOutput.ReadToEndAsync()
+            $stderr = $process.StandardError.ReadToEndAsync()
+            $finished = $process.WaitForExit($TimeoutSeconds * 1000)
+            if (!$finished) { $process.Kill($true); $process.WaitForExit(); $status = 'TimedOut' }
+            $exitCode = $process.ExitCode
+            [IO.File]::WriteAllText($log, $stdout.GetAwaiter().GetResult() + $stderr.GetAwaiter().GetResult())
+            if ($finished -and $exitCode -eq 0) { $status = 'Passed' }
+        } catch {
+            $_ | Out-String | Add-Content -LiteralPath $log
+        } finally {
+            if ($process) { $process.Dispose() }
+        }
+        $results.Add([pscustomobject]@{
+            Suite = $js.Name; Status = $status; ExitCode = $exitCode
+            Seconds = [math]::Round($timer.Elapsed.TotalSeconds, 2); Log = $log
+        })
+        Write-Host "$($js.Name) : $status (exit $exitCode)"
+    }
 }
 ConvertTo-Json -InputObject @($results.ToArray()) -Depth 5 | Set-Content (Join-Path $output 'results.json')
 $results | Group-Object Status | Format-Table Name, Count

@@ -54,11 +54,21 @@ try
     finally { File.Delete(outside); }
 
     var link = Path.Combine(root, "outside-link.txt");
-    File.CreateSymbolicLink(link, outside);
-    Check(true, "符号链接测试夹具已创建");
-    var linked = await reader.ReadAsync(new(root, link));
-    Check(!linked.Success && linked.Error?.Contains("范围") == true, "符号链接越界拒绝读取");
-    File.Delete(link);
+    try
+    {
+        File.CreateSymbolicLink(link, outside);
+        Check(true, "符号链接测试夹具已创建");
+        var linked = await reader.ReadAsync(new(root, link));
+        Check(!linked.Success && linked.Error?.Contains("范围") == true, "符号链接越界拒绝读取");
+    }
+    catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+    {
+        Console.WriteLine("SKIP 符号链接越界测试（当前环境缺少创建符号链接权限：" + ex.Message + "）");
+    }
+    finally
+    {
+        if (File.Exists(link)) File.Delete(link);
+    }
 
     var jsonPath = Path.Combine(root, "data.json");
     await File.WriteAllTextAsync(jsonPath, "{\"name\":\"demo\",\"items\":[1,2]}");

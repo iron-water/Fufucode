@@ -61,8 +61,13 @@ public static class NativeSessionFactory
         var authority = new ModelAuthority(() => evaluator.Store.Current.GrantsFor(projectRoot), host.GrantCeiling);
         var scripts = new ScriptCatalog(projectRoot, settings.DataRoot, authority, log, () => host.Permissions);
         PureCSharpAgentEngine? activeEngine = null;
-        var configure = authority.Configure(() => activeEngine ?? throw new InvalidOperationException("会话尚未启动。"));
-        var contextRemaining = ContextBudgetCapability.For(log, () => activeEngine?.CompactionThreshold ?? parameters.CompactionThreshold);
+        var kernelTool = KernelCapability.For(
+            log,
+            permissions: host.Permissions,
+            authority: authority,
+            engine: () => activeEngine ?? throw new InvalidOperationException("会话尚未启动。"),
+            scripts: scripts,
+            compactionThreshold: () => activeEngine?.CompactionThreshold ?? parameters.CompactionThreshold);
         var builtin = new ProductionToolDispatcher(workspaceRoot) { SecurityEvaluator = evaluator, CommandServices = host.ApplicationServices,
             EnforceReadBeforeEdit = true,
             WriteIsolation = call =>
@@ -97,13 +102,11 @@ public static class NativeSessionFactory
         };
         IEnumerable<Capability> BaseRoutes()
         {
-            foreach (var managed in scripts.ManagementTools()) yield return managed;
+            yield return kernelTool;
+            yield return scripts.Tool();
             foreach (var script in scripts.Capabilities) yield return script;
             foreach (var c in builtin.Capabilities) yield return c;
             foreach (var tool in timeline.Tools()) yield return tool;
-            yield return ApprovalCapability.For(host.Permissions);
-            yield return configure;
-            yield return contextRemaining;
             foreach (var c in catalog.ActiveRegistrations)
                 yield return new(CapabilityDescriptor.External(new(c.Name, c.Description, c.ParametersJsonSchema), ToolSource.Extension, $"plugin:{c.Capability}"),
                     (toolRegistry ?? plugins).DispatchAsync);
@@ -121,15 +124,52 @@ public static class NativeSessionFactory
         }
         var childBus = new CapabilityBus(BaseRoutes, host) { Observe = entry => log.Append(entry) };
         var childTools = new Security.SecurityToolDispatcher(childBus, evaluator, audit);
-        if (subagents is null && client is not null && NativeSubagentRegistry.Factory is { } factory)
-            subagents = factory.Create(client, childTools, modelId, workspaceRoot,
-                childBus.Catalog().Select(c => c.Definition).ToArray());
-        var subagentTool = subagents?.Wrap(childBus);
+        if (subagents is null)
+        {
+            var artifactDir = Path.Combine(settings.DataRoot, "subagent-artifacts",
+                string.IsNullOrWhiteSpace(sessionId) ? Guid.NewGuid().ToString("N")[..12] : sessionId);
+            var hostSubagentCeiling = !host.Allowed.HasFlag(ToolEffect.Write)
+                ? (host.Subagents ?? SubagentPolicy.Default) with
+                {
+                    AllowedWorkspaces = (host.Subagents ?? SubagentPolicy.Default).AllowedWorkspaces &
+                                        ~(SubagentWorkspaceFlags.SharedRw | SubagentWorkspaceFlags.Worktree),
+                    AllowedEffects = (host.Subagents ?? SubagentPolicy.Default).AllowedEffects & host.Allowed,
+                }
+                : host.Subagents is { } hs
+                    ? hs with { AllowedEffects = hs.AllowedEffects & host.Allowed }
+                    : new SubagentPolicy { AllowedEffects = host.Allowed };
+            var hooks = new SubagentHostHooks
+            {
+                LiveCapabilities = () => BaseRoutes().Where(c => host.Allows(c.Descriptor)).ToArray(),
+                TrackParentWrite = timeline.Track,
+                RunParentWriteTracked = (call, action, ct) => timeline.RunTrackedAsync(call, action, externalEffects: false, ct),
+                ProjectTrust = project =>
+                {
+                    var metadata = new DesktopMetadataStore(new AppDataLayout(workspaces.Pool.DataRoot));
+                    var sourceId = metadata.TryGetProject(project)?.Id;
+                    var trusted = sourceId is not null && metadata.GetPreference("project-trust:" + sourceId) == "trust";
+                    return (sourceId, trusted);
+                },
+                GetImageNormalizer = () => builtin.ImageNormalizer,
+                CommandServices = host.ApplicationServices,
+                HostExecutionAudit = builtin.HostExecutionAudit,
+            };
+            subagents = new SubagentRuntime(
+                client,
+                childTools,
+                modelId,
+                workspaceRoot,
+                projectRoot,
+                workspaces,
+                policyProvider: () => evaluator.Store.Current.Subagents.Intersect(hostSubagentCeiling),
+                hooks: hooks,
+                artifactDirectory: artifactDir);
+        }
         IEnumerable<Capability> Routes()
         {
             foreach (var c in BaseRoutes()) yield return c;
-            if (subagents is { IsActive: true } && subagentTool is not null)
-                yield return new(CapabilityDescriptor.External(subagents.ToolDefinition, ToolSource.Meta, "gateway:subagent") with { Pools = [new("subagents", 4)], MaxResultChars = 48 * 1024 }, subagentTool.DispatchAsync);
+            if (subagents is { IsActive: true })
+                yield return new(subagents.BuildDescriptor(), subagents.DispatchAsync);
         }
         var bus = new CapabilityBus(() => Routes().Select(timeline.Track), host)
         {
@@ -181,6 +221,7 @@ public static class NativeSessionFactory
             if (discoverSkills) skills.SyncIfChanged();
             if (discoverMcp) await mcp.SyncFromDiskIfChangedAsync(token).ConfigureAwait(false);
             chat.UpdateSources(skills, mcp);
+            subagents?.RefreshIfChanged();
         };
 
         if (!string.IsNullOrWhiteSpace(current.ThinkingLevel) && current.ThinkingLevel != "off")

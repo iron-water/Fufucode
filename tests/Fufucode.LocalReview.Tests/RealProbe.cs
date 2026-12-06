@@ -9,7 +9,7 @@ namespace Fufucode.LocalReview.Tests;
 
 /// <summary>
 /// Opt-in real model probe for the local review path, explicitly pinned to the free
-/// <c>devin/swe-2</c> model on the runtime already verified in docs/records/2026-10/harness-backend-2026-10-11.md.
+/// <c>devin/swe-2</c> model on the runtime already verified in docs/archive/records/2026-10/harness-backend-2026-10-11.md.
 /// It answers one question only: does the review module's transport, terminal-state check and strict
 /// parser actually work against a real harness? A model answer is never treated as proof of review
 /// quality, and "no findings" is never reported as "code is correct".

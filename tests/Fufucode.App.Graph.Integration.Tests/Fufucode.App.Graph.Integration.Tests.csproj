@@ -6,7 +6,6 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../../src/Fufucode.App/Fufucode.App.csproj" />
     <ProjectReference Include="../../src/Fufucode.AutoDev/Fufucode.AutoDev.csproj" />
     <ProjectReference Include="../../src/Fufucode.Core/Fufucode.Core.csproj" />
   </ItemGroup>

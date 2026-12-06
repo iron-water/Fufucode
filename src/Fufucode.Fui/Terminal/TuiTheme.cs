@@ -381,7 +381,7 @@ internal sealed class TuiTheme
             SemanticColor.PanelTitle => new(96, 51, 56, 232, 255),
             SemanticColor.Selection => new(97, 255, 240, 246, 252),
             SemanticColor.Heading => new(93, 221, 227, 179, 65),
-            SemanticColor.Code => new(36, 109, 114, 158, 168),
+            SemanticColor.Code => new(96, 80, 86, 212, 224),
             SemanticColor.CodeFence => new(96, 66, 92, 128, 144),
             SemanticColor.Thinking => new(95, 139, 180, 142, 173),
             SemanticColor.Info => new(94, 110, 168, 188, 208),
@@ -444,7 +444,7 @@ internal sealed class TuiTheme
             SemanticColor.PanelTitle => new(36, 30, 8, 145, 178),
             SemanticColor.Selection => new(30, 235, 31, 35, 40),
             SemanticColor.Heading => new(33, 130, 154, 103, 0),
-            SemanticColor.Code => new(36, 66, 46, 106, 118),
+            SemanticColor.Code => new(36, 30, 14, 124, 134),
             SemanticColor.CodeFence => new(90, 66, 102, 126, 138),
             SemanticColor.Thinking => new(35, 90, 130, 80, 223),
             SemanticColor.Info => new(34, 67, 52, 94, 128),
@@ -661,23 +661,24 @@ internal sealed class TuiTheme
 
 /// <summary>
 /// Structural border / divider / frame theme color resolver. Text-bearing elements retain the
-/// core cyan/yellow theme while box-drawing lines follow <c>borderColor</c> (defaulting to the
-/// live Windows accent color, e.g. <c>#00CC6A</c>, with named presets and custom <c>#RRGGBB</c>).
+/// core cyan/yellow theme while box-drawing lines follow <c>borderColor</c> (defaulting to deep
+/// blue <c>"blue"</c>, with Windows accent, named presets, and arbitrary TrueColor <c>#RRGGBB</c>).
 /// </summary>
 internal static class FuiBorderColors
 {
+    internal const string BlueId = "blue";
     internal const string WindowsId = "windows";
-    internal const string DefaultId = WindowsId;
+    internal const string DefaultId = BlueId;
 
     internal sealed record Preset(string Id, string Label, int DarkResting, int DarkActive, int LightResting, int LightActive);
 
     internal static readonly Preset[] Presets =
     [
+        new(BlueId, "深蓝", 0x2F5A8F, 0x5494E8, 0x2B5B94, 0x1D4ED8),
         new(WindowsId, "跟随 Windows", 0x0B8E4F, 0x00CC6A, 0x008A47, 0x007635),
         new("gray", "暗灰", 0x68737E, 0x94A3B8, 0x8B949E, 0x57606A),
-        new("cyan", "默认青", 0x56869A, 0x22D3EE, 0x6C8C9C, 0x0891B2),
+        new("cyan", "青色", 0x56869A, 0x22D3EE, 0x6C8C9C, 0x0891B2),
         new("yellow", "暖黄", 0x9E7E32, 0xE3B341, 0x9E7614, 0x8A6200),
-        new("blue", "海蓝", 0x3F6FA6, 0x60A5FA, 0x3B6EA5, 0x1D4ED8),
         new("green", "翠绿", 0x268259, 0x34D399, 0x1F7A52, 0x059669),
         new("purple", "柔紫", 0x735BA6, 0xA78BFA, 0x6B4FA2, 0x5B21B6),
         new("rose", "玫红", 0x9E5568, 0xFB7185, 0x9E4A5E, 0xBE123C)
@@ -696,20 +697,20 @@ internal static class FuiBorderColors
         var lower = trimmed.ToLowerInvariant();
         switch (lower)
         {
-            case "windows" or "win" or "system" or "sys" or "accent" or "默认" or "跟随系统" or "跟随windows":
+            case "blue" or "navy" or "deep-blue" or "deepblue" or "sky" or "default" or "默认" or "蓝" or "深蓝" or "海蓝":
+                normalized = BlueId;
+                return true;
+            case "windows" or "win" or "system" or "sys" or "accent" or "跟随系统" or "跟随windows":
                 normalized = WindowsId;
                 return true;
             case "gray" or "grey" or "slate" or "dim" or "暗灰" or "灰" or "灰色":
                 normalized = "gray";
                 return true;
-            case "cyan" or "teal" or "default" or "青" or "青色" or "默认青":
+            case "cyan" or "teal" or "青" or "青色" or "默认青":
                 normalized = "cyan";
                 return true;
             case "yellow" or "amber" or "gold" or "黄" or "暖黄":
                 normalized = "yellow";
-                return true;
-            case "blue" or "sky" or "蓝" or "海蓝":
-                normalized = "blue";
                 return true;
             case "green" or "emerald" or "mint" or "绿" or "翠绿":
                 normalized = "green";
@@ -773,13 +774,6 @@ internal static class FuiBorderColors
     internal static bool TryResolvePair(string normalized, bool isDark, int? windowsAccentRgb,
         out int restingRgb, out int activeRgb)
     {
-        if (normalized == "cyan")
-        {
-            var p = Presets[2];
-            restingRgb = isDark ? p.DarkResting : p.LightResting;
-            activeRgb = isDark ? p.DarkActive : p.LightActive;
-            return true;
-        }
         if (normalized == WindowsId)
         {
             if (windowsAccentRgb is { } winRgb)
@@ -797,8 +791,8 @@ internal static class FuiBorderColors
                 }
                 return true;
             }
-            // Fallback outside Windows / when DWM key is unavailable: use calm muted slate-cyan.
-            var fallback = Presets[2];
+            // Fallback outside Windows / when DWM key is unavailable: use default deep blue.
+            var fallback = Presets[0];
             restingRgb = isDark ? fallback.DarkResting : fallback.LightResting;
             activeRgb = isDark ? fallback.DarkActive : fallback.LightActive;
             return true;
@@ -820,6 +814,67 @@ internal static class FuiBorderColors
         restingRgb = 0;
         activeRgb = 0;
         return false;
+    }
+
+    internal static int ResolvePreviewRgb(string raw, bool isDark = true)
+    {
+        var norm = NormalizeOrDefault(raw);
+        if (TryResolvePair(norm, isDark, ReadWindowsAccentRgb(), out var resting, out var active))
+            return norm == WindowsId ? active : resting;
+        return Presets[0].DarkResting;
+    }
+
+    internal const int PaletteColumns = 12;
+
+    internal static int[] BuildPaletteSwatches()
+    {
+        ReadOnlySpan<double> hues = [0, 26, 48, 88, 140, 168, 192, 210, 224, 248, 278, 334];
+        ReadOnlySpan<(double S, double L)> bands =
+        [
+            (0.80, 0.68), // bright / pastel
+            (0.86, 0.54), // vivid
+            (0.68, 0.43), // rich / balanced (resting borders)
+            (0.54, 0.33), // deep / navy
+            (0.28, 0.44)  // muted / slate
+        ];
+        var swatches = new int[(bands.Length + 1) * PaletteColumns];
+        for (var r = 0; r < bands.Length; r++)
+        {
+            for (var c = 0; c < PaletteColumns; c++)
+                swatches[r * PaletteColumns + c] = HslToRgb(hues[c], bands[r].S, bands[r].L);
+        }
+        // Anchor signature deep blue default and Windows emerald directly on the grid for one-click access.
+        swatches[2 * PaletteColumns + 8] = 0x2F5A8F;
+        swatches[1 * PaletteColumns + 4] = 0x00CC6A;
+
+        // Bottom row: 12 grayscale steps from charcoal to silver-white.
+        for (var c = 0; c < PaletteColumns; c++)
+        {
+            var v = (int)Math.Round(42 + c * (186.0 / (PaletteColumns - 1)));
+            swatches[bands.Length * PaletteColumns + c] = (v << 16) | (v << 8) | v;
+        }
+        return swatches;
+    }
+
+    private static int HslToRgb(double hDeg, double s, double l)
+    {
+        var h = ((hDeg % 360) + 360) % 360 / 60.0;
+        var c = (1.0 - Math.Abs(2.0 * l - 1.0)) * s;
+        var x = c * (1.0 - Math.Abs(h % 2.0 - 1.0));
+        var (r1, g1, b1) = h switch
+        {
+            < 1 => (c, x, 0.0),
+            < 2 => (x, c, 0.0),
+            < 3 => (0.0, c, x),
+            < 4 => (0.0, x, c),
+            < 5 => (x, 0.0, c),
+            _ => (c, 0.0, x)
+        };
+        var m = l - c / 2.0;
+        var r = Math.Clamp((int)Math.Round((r1 + m) * 255), 0, 255);
+        var g = Math.Clamp((int)Math.Round((g1 + m) * 255), 0, 255);
+        var b = Math.Clamp((int)Math.Round((b1 + m) * 255), 0, 255);
+        return (r << 16) | (g << 8) | b;
     }
 
     internal static int? ReadWindowsAccentRgb()

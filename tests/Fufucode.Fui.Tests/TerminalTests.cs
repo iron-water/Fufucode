@@ -324,11 +324,12 @@ internal static class TerminalTests
         var lines = Enumerable.Range(0, 14).Select(i => new TuiLine("info", $"message-{i:D2}")).ToList();
         var view = new TuiView("C:/projects/示例", "session-abc", "model-a", "生成中", lines, "中e\u0301", 3, 0, null);
         var frame = layout.Arrange(view, 80, 9);
-        Eq(5, frame.ViewportRows, "rows reserved for header/status/boxed composer");
-        Eq(22, frame.MaxScroll, "scroll extent includes stable block breathing room");
-        Eq(true, frame.Rows.Skip(1).Any(row => row.Text.EndsWith("message-11")), "follow newest");
-        Eq(true, frame.Rows[5].Text.EndsWith("message-13"), "last visible message");
-        Eq(true, frame.Rows[0].Text.Contains("示例") && frame.Rows[0].Text.Contains("model-a") && frame.Rows[0].Text.Contains("session-abc"), "header metadata");
+        Eq(4, frame.ViewportRows, "rows reserved for header/status/boxed composer/bottom toolbar");
+        Eq(23, frame.MaxScroll, "scroll extent includes stable block breathing room");
+        Eq(true, frame.Rows.Skip(1).Any(row => row.Text.EndsWith("message-12")), "follow newest");
+        Eq(true, frame.Rows[4].Text.EndsWith("message-13"), "last visible message");
+        Eq(true, frame.Rows[0].Text.Contains("示例") && frame.Rows[0].Text.Contains("session-abc") &&
+                 frame.Rows[^1].Text.Contains("model-a"), "header metadata + model on bottom toolbar");
         Eq(true, frame.Rows[0].Text.StartsWith("FUI ", StringComparison.Ordinal), "terminal client brand");
         Eq(7, frame.CursorColumn, "caret cell counts CJK and composer rail, not UTF-16");
         Eq("", TerminalSurface.Diff(frame, layout.Arrange(view, 80, 9), true), "idle frame writes nothing");
@@ -435,8 +436,9 @@ internal static class TerminalTests
         Eq(frame.Rows[^1], scrolled.Rows[^1], "composer remains fixed while scrolling cards");
         Eq(true, scrolled.Rows.Any(r => r.Ink == Ink.Status && r.Text.StartsWith("╭─", StringComparison.Ordinal)),
             "status is embedded in the boxed composer top rail");
-        Eq(true, scrolled.Rows[^2].Text.Contains("│ › ", StringComparison.Ordinal), "composer uses the boxed input rail");
-        Eq(true, scrolled.Rows[^1].Text.StartsWith("╰", StringComparison.Ordinal), "composer has a closing border");
+        Eq(true, scrolled.Rows[^3].Text.Contains("│ › ", StringComparison.Ordinal), "composer uses the boxed input rail");
+        Eq(true, scrolled.Rows[^2].Text.StartsWith("╰", StringComparison.Ordinal), "composer has a closing border");
+        Eq(true, scrolled.Rows[^1].Text.Contains("⊞ 工具", StringComparison.Ordinal), "bottom toolbar anchors beneath closing border");
 
         var rhythm = layout.Arrange(view with
         {
@@ -464,16 +466,21 @@ internal static class TerminalTests
                 $"{item.Shape} status rail");
             Eq(true, shaped.Rows.Any(row => row.Ink == Ink.Composer && row.Text.Contains(item.Prompt, StringComparison.Ordinal)),
                 $"{item.Shape} composer rail");
-            Eq(item.Bottom, shaped.Rows[^1].Text.StartsWith("╰", StringComparison.Ordinal),
-                $"{item.Shape} closing rule only when the composer is boxed");
-            Eq(true, shaped.Rows.Any(row => row.Text.Contains("Ctrl+Enter 提交", StringComparison.Ordinal)),
-                $"{item.Shape} exposes an actionable submit hint");
+            Eq(item.Bottom, shaped.Rows[^2].Text.StartsWith("╰", StringComparison.Ordinal),
+                $"{item.Shape} closing rule sits above the bottom toolbar only when boxed");
+            Eq(true, shaped.Rows[^1].Text.Contains("工具", StringComparison.Ordinal) &&
+                     shaped.Rows[^1].Text.Contains("设置", StringComparison.Ordinal),
+                $"{item.Shape} renders dedicated bottom action toolbar below composer");
+            Eq(false, shaped.Rows.Any(row => row.Text.Contains("Ctrl+Enter 提交", StringComparison.Ordinal) ||
+                                             row.Text.Contains("Enter 换行", StringComparison.Ordinal)),
+                $"{item.Shape} omits idle Enter/Ctrl+Enter hint noise");
             Eq("", TerminalSurface.Diff(shaped, layout.Arrange(empty with { ComposerShape = item.Shape }, 72, 16), true),
                 $"{item.Shape} idle frame is stable");
         }
         var enterNewline = layout.Arrange(empty with { EnterScheme = FuiEnterProfiles.IdleNewlineId }, 72, 16);
-        Eq(true, enterNewline.Rows.Any(row => row.Text.Contains("Enter 换行 · Ctrl+Enter 提交", StringComparison.Ordinal)),
-            "Enter-newline profile exposes its submit chord");
+        Eq(true, enterNewline.Rows[^2].Text.StartsWith("╰───", StringComparison.Ordinal) &&
+                 enterNewline.Rows[^2].Text.EndsWith("───╯", StringComparison.Ordinal),
+            "idle boxed composer renders a clean bottom border without Enter hints");
         var busyNewline = layout.Arrange(view with
         {
             Draft = "",
@@ -566,8 +573,16 @@ internal static class TerminalTests
             Cursor = 0
         }, 80, 18);
         Eq(true, longHeader.Rows[0].Text.StartsWith("FUI  ▸ project-name", StringComparison.Ordinal) &&
-                longHeader.Rows[0].Text.EndsWith("model-right", StringComparison.Ordinal),
-            "header keeps a readable project identity and pins the model right");
+                !longHeader.Rows[0].Text.Contains("model-right", StringComparison.Ordinal),
+            "header keeps a readable project identity without duplicating the model on top-right");
+        Eq(true, longHeader.Rows[^1].Text.Contains("⬢ model-right", StringComparison.Ordinal) &&
+                longHeader.Rows[^1].Text.Contains("⊞ 工具", StringComparison.Ordinal) &&
+                longHeader.Rows[^1].Text.Contains("✚ 诊断", StringComparison.Ordinal) &&
+                longHeader.Rows[^1].Text.Contains("⚙ 设置", StringComparison.Ordinal),
+            "bottom toolbar below composer exposes model, tools, doctor, and settings");
+        var topBorder = longHeader.Rows.First(r => r.Ink == Ink.Status && r.Text.StartsWith("╭─", StringComparison.Ordinal));
+        Eq(true, topBorder.Text.EndsWith("● 运行中 ─╮", StringComparison.Ordinal),
+            "status pill is pinned to the top-right corner of the composer border");
         Eq(false, longHeader.Rows[0].Text.Contains("C:/very/long/source/layout", StringComparison.Ordinal),
             "header does not spend the row on an unusable clipped absolute path");
     }

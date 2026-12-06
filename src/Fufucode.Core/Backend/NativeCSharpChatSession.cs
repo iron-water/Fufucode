@@ -35,6 +35,7 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
     private static readonly TimeSpan ApprovalTimeout = TimeSpan.FromMinutes(5);
     private readonly List<(string Text, IReadOnlyList<PureImageAttachment>? Images)> _queue = [];
     private readonly List<(string Text, IReadOnlyList<PureImageAttachment>? Images)> _steerQueue = [];
+    private readonly List<string> _subagentNotifications = [];
     private TaskCompletionSource<bool> _steerSignal = CreateSteerSignal();
     private CancellationTokenSource _backgroundToolsCts = new();
     private readonly List<BackgroundCommandInfo> _backgroundCommands = [];
@@ -413,6 +414,7 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
                 if (message.Role != PureAgentRole.User) continue;
                 if (string.IsNullOrWhiteSpace(message.Content)) continue;
                 if (message.Content.StartsWith("[预算提示]", StringComparison.Ordinal)) continue;
+                if (message.Content.StartsWith("<subagent_notification", StringComparison.Ordinal)) continue;
                 return message.Content;
             }
             return null;
@@ -425,6 +427,7 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
         {
             _modelId = modelId;
         }
+        _subagents?.UpdateDefaultModel(modelId);
     }
 
     /// <summary>
@@ -458,6 +461,11 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
             _supportsImages = supportsImages;
         }
         engine.ContextLengthResolver = contextLengthResolver;
+        if (_subagents is not null)
+        {
+            _subagents.UpdateModelClient(modelClient, modelId);
+            _subagents.ContextLengthResolver = contextLengthResolver;
+        }
         var retired = Interlocked.Exchange(ref _ownedResource, modelClient as IDisposable);
         if (retired is not null) lock (_gate) _retiredResources.Add(retired);
         PersistHistory();
@@ -557,9 +565,15 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
             {
                 _subagents.ApprovalGate = pureEngine.ApprovalGate;
                 _subagents.ParentMode = () => pureEngine.Mode;
+                _subagents.ParentApprovalLevel = () => Permissions.Level;
                 _subagents.HistoryProvider = () => pureEngine.GetState().History ?? [];
+                _subagents.ParentFrameProvider = () => pureEngine.Events.Frame;
+                _subagents.ContextLengthResolver = pureEngine.ContextLengthResolver;
+                _subagents.ImageInput = pureEngine.ImageInput;
                 _subagents.Progress = progress => Emit(new SessionEvent.SubagentUpdated(
-                    progress.JobId, progress.Agent, progress.Kind, progress.Detail));
+                    progress.JobId, progress.Agent, progress.Kind, progress.Detail, progress.ParentJobId));
+                _subagents.OnBackgroundStateChanged = HandleSubagentBackgroundStateChanged;
+                _subagents.OnBackgroundCompleted = HandleSubagentBackgroundCompleted;
             }
         }
     }

@@ -12,7 +12,6 @@
   <ItemGroup>
     <InternalsVisibleTo Include="Fufucode.App.Graph.Domain.Tests" />
     <InternalsVisibleTo Include="Fufucode.App.Graph.Organization.Tests" />
-    <InternalsVisibleTo Include="Fufucode.GraphDevelopmentHost.Tests" />
     <InternalsVisibleTo Include="Fufucode.GraphDevelopmentHost.Git.Tests" />
     <InternalsVisibleTo Include="Fufucode.App" />
     <InternalsVisibleTo Include="Fufucode.Cli" />

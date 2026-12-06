@@ -33,8 +33,13 @@ internal static class Program
     internal static async Task RunAsync(Window? window)
     {
         var rootIndex = Array.IndexOf(Arguments, "--data-root");
-        var root = rootIndex >= 0 ? Arguments[rootIndex + 1] : Path.Combine(Path.GetTempPath(), "fufucode-layerfs-ui-" + Guid.NewGuid().ToString("N"));
+        var ownedTemp = rootIndex < 0;
+        var root = rootIndex >= 0 ? Arguments[rootIndex + 1] : Path.Combine(
+            Environment.GetEnvironmentVariable("FUFUCODE_TEST_ROOT") is { Length: > 0 } testRoot ? testRoot : Path.GetTempPath(),
+            "fufucode-layerfs-ui-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
+        try
+        {
         var sourceIndex = Array.IndexOf(Arguments, "--payload");
         var payload = sourceIndex >= 0 ? Arguments[sourceIndex + 1] : Path.GetDirectoryName(typeof(LayerFsPluginPackage).Assembly.Location)!;
         var layout = new AppDataLayout(root);
@@ -128,6 +133,14 @@ internal static class Program
         Check(!File.Exists(Path.Combine(root, "plugins", "workspace.layerfs", "manifest.json")), "Uninstall removes payload");
         Check(File.Exists(retained), "Uninstall retains plugin data");
         Console.WriteLine("PASS plugin lifecycle and page verification");
+        }
+        finally
+        {
+            if (ownedTemp && window is null)
+            {
+                try { Directory.Delete(root, recursive: true); } catch { }
+            }
+        }
     }
     private static void Check(bool value, string name) { if (!value) throw new Exception("FAIL " + name); Console.WriteLine("PASS " + name); }
 }

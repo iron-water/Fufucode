@@ -430,7 +430,20 @@ try
             "模块扩展无 remove/force/clean/reset/push 入口：生产工作树不可被误删");
     }
 
-    Console.WriteLine($"ALL PASS ({passed})");
+    // 默认离线入口一并执行反例与无头 UI 绑定套件，避免 CI 漏跑。
+    // --ui 需要干净主线程初始化 Avalonia Headless（await 后已切线程池），以独立子进程启动避免线程亲和死锁。
+    await Fufucode.LocalReview.Tests.Counterexamples.RunAsync(Check);
+    var selfExe = Environment.ProcessPath!;
+    var uiStart = new ProcessStartInfo(selfExe) { UseShellExecute = false, CreateNoWindow = true };
+    if (Path.GetFileNameWithoutExtension(selfExe).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
+        uiStart.ArgumentList.Add(typeof(Fufucode.LocalReview.Tests.UiTests).Assembly.Location);
+    uiStart.ArgumentList.Add("--ui");
+    using (var uiProc = Process.Start(uiStart) ?? throw new InvalidOperationException("failed to start --ui child"))
+    {
+        await uiProc.WaitForExitAsync();
+        Check(uiProc.ExitCode == 0, "headless UI binding suite (--ui)");
+    }
+    Console.WriteLine($"ALL PASS ({passed} total)");
     return 0;
 }
 finally

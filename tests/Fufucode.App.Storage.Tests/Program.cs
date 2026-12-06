@@ -8,8 +8,9 @@ using Fufucode.Core;
 // 覆盖任务书 M2 验收点：真实占用与计量口径、清理预览与实际变化、
 // 活跃文件失败不损坏其余数据、取消有效、保护范围（会话/配置/认证/资料/源码）保持不变。
 
-var repoRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../"));
-var work = Path.Combine(repoRoot, "tmp", "o2-storage-tests", DateTime.Now.ToString("yyyyMMdd-HHmmss-fff"));
+var work = Path.Combine(
+    Environment.GetEnvironmentVariable("FUFUCODE_TEST_ROOT") is { Length: > 0 } testRoot ? testRoot : Path.GetTempPath(),
+    "fufucode-o2-storage-tests-" + Guid.NewGuid().ToString("N"));
 var passed = 0;
 var skipped = new List<string>();
 
@@ -740,6 +741,10 @@ catch (Exception error)
     Console.Error.WriteLine(error.Message);
     Console.Error.WriteLine(error);
     return 1;
+}
+finally
+{
+    try { if (Directory.Exists(work)) Directory.Delete(work, recursive: true); } catch { }
 }
 
 /// <summary>同步内联进度回调：测试需要确定性触发点，不能用会切线程的 Progress&lt;T&gt;。</summary>

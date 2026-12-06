@@ -22,7 +22,7 @@ public sealed class SecurityToolDispatcher : IPureToolDispatcher
 
     public SecurityToolDispatcher Wrap(IPureToolDispatcher dispatcher, string? workspaceRoot = null) =>
         new(dispatcher, workspaceRoot is null ? Evaluator : new SecurityPolicyEvaluator(Evaluator.Store, workspaceRoot)
-            { ManagedWorkspaceRoot = Evaluator.ManagedWorkspaceRoot }, _audit);
+            { ManagedWorkspaceRoot = Evaluator.ManagedWorkspaceRoot is null ? null : workspaceRoot }, _audit);
 
     public async Task<PureToolResult> ExecuteCheckedAsync(PureToolCall call,
         Func<PureToolCall, CancellationToken, Task<bool>>? approvalGate, bool ordinaryApproval,

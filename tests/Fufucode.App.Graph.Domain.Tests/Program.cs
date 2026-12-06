@@ -10,7 +10,7 @@ using Microsoft.Data.Sqlite;
 // All executors in this program are TEST-ONLY fakes. No provider, model, CLI backend or network is invoked.
 internal static class Program
 {
-    private static readonly string Sandbox = Path.Combine((Environment.GetEnvironmentVariable("FUFUCODE_TEST_ROOT") is { Length: > 0 } testRoot ? testRoot : OperatingSystem.IsWindows() ? "C:/tmp/work/2026-11-08-autodev-core" : Path.GetTempPath()), "domain-data", Guid.NewGuid().ToString("N"));
+    private static readonly string Sandbox = Path.Combine(Environment.GetEnvironmentVariable("FUFUCODE_TEST_ROOT") is { Length: > 0 } testRoot ? testRoot : Path.GetTempPath(), "domain-data", Guid.NewGuid().ToString("N"));
     private static int _passed;
     public static async Task<int> Main(string[] args)
     {
@@ -39,7 +39,6 @@ internal static class Program
             await Test("exit zero and transport failures never fake ticket completion", UnknownReceipts);
             await Test("human recovery preserves veto scope and never launches", HumanRecovery);
             await Test("large graph prompts and paged reads stay explicitly bounded", BoundedContext);
-            if (args.Contains("--sgline", StringComparer.Ordinal)) await Test("SGline read-only real-project scan", Sgline);
             Console.WriteLine($"PASS {_passed} groups; TEST-ONLY fake executors, zero model calls. Evidence sandbox: {Sandbox}");
             return 0;
         }
@@ -828,20 +827,6 @@ internal static class Program
         Check(finalSnap.Decisions.Any(d => d.Kind == GraphDecisionKind.Veto && d.Status == "Lifted") && finalSnap.Inputs.Count == 1,
             "decision and input history preserved");
         return Task.CompletedTask;
-    }
-
-    private static async Task Sgline()
-    {
-        const string project = "C:/Projects/SGline";
-        Check(Directory.Exists(project), "acceptance project exists");
-        var data = Path.Combine(Sandbox, "sgline-data");
-        using var s = new GraphProjectService(data, new NeverExecutor()); s.SetProject("acceptance-sgline", project);
-        await s.ScanAsync(); var snap = s.ReadSnapshot();
-        Check(snap.Modules.Count > 0 && snap.Entries.Any(e => e.Kind == "source"), "actual SGline sources discovered");
-        Check(snap.Tickets.Count == 0 && snap.Runs.Count == 0, "scan creates no sample work or model calls");
-        Check(snap.Relations.Any(r => r.Kind.StartsWith("dart:", StringComparison.Ordinal)), "SGline Dart literal import relations have real sources");
-        Check(snap.Modules.All(m => !m.SourcePaths.Any(p => p.Split('/').Any(part => part is "bin" or "obj" or "node_modules" or "build" or "out" or ".git" or ".claude" or ".fufucode" or ".playwright-mcp" or ".dart_tool"))), "SGline generated output and tool metadata excluded");
-        Console.WriteLine($"SGline actual scan: {snap.Modules.Count} modules, {snap.Relations.Count} literal relations, {snap.Entries.Count(e => e.Kind == "source")} source records, revision {snap.Revision}; project files read only.");
     }
     private static async Task WaitUntil(Func<bool> predicate)
     { var until = DateTime.UtcNow.AddSeconds(10); while (!predicate()) { if (DateTime.UtcNow > until) throw new TimeoutException("Local fake-executor condition did not settle."); await Task.Delay(15); } }

@@ -10,10 +10,4 @@
   <ItemGroup>
     <ProjectReference Include="../../src/Fufucode.App/Fufucode.App.csproj" />
   </ItemGroup>
-  <!-- RealCaptionProbe 是独立可执行探针（自己的 csproj/入口），不属于本工程的编译树。 -->
-  <ItemGroup>
-    <Compile Remove="RealCaptionProbe/**/*.cs" />
-    <None Remove="RealCaptionProbe/**" />
-    <AvaloniaXaml Remove="RealCaptionProbe/**" />
-  </ItemGroup>
 </Project>

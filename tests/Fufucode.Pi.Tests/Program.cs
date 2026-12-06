@@ -1,7 +1,16 @@
 using Fufucode.Core;
 using Fufucode.Pi;
 
-var root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../"));
+static string FindRepoRoot()
+{
+    foreach (var start in new[] { Environment.CurrentDirectory, AppContext.BaseDirectory })
+    {
+        for (var dir = new DirectoryInfo(start); dir is not null; dir = dir.Parent)
+            if (File.Exists(Path.Combine(dir.FullName, "Fufucode.sln"))) return dir.FullName;
+    }
+    throw new InvalidOperationException("Cannot locate repository root (Fufucode.sln).");
+}
+var root = FindRepoRoot();
 var fake = Path.Combine(AppContext.BaseDirectory, "Fufucode.FakePi.dll");
 // The host that runs this test: <dotnet root>/shared/Microsoft.NETCore.App/<version>/ is the runtime directory.
 var dotnet = Path.Combine(Path.GetFullPath(Path.Combine(Path.GetDirectoryName(typeof(object).Assembly.Location)!, "..", "..", "..")), OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet");

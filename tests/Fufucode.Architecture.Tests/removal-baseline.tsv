@@ -41,7 +41,6 @@ performance.monitor	src/Fufucode.Core/Plugins/PluginMarketplace.cs	1
 sandbox.nvx	src/Fufucode.Core/Plugins/PluginCapability.cs	1
 sandbox.nvx	src/Fufucode.Core/Plugins/PluginMarketplace.cs	1
 service.speech-synthesis	src/Fufucode.App/Features/Plugins/PluginAccess.cs	1
-service.speech-synthesis	src/Fufucode.App/SelfTest/SpeechAcceptance.cs	5
 service.speech-synthesis	src/Fufucode.Core/Plugins/PluginMarketplace.cs	1
 skin.aero	src/Fufucode.App/Features/Plugins/PluginAccess.cs	1
 skin.aero	src/Fufucode.Core/Plugins/PluginMarketplace.cs	1
@@ -57,7 +56,6 @@ tool.memory	src/Fufucode.Core/Plugins/PluginMarketplace.cs	1
 tool.sketch	src/Fufucode.Core/Plugins/PluginMarketplace.cs	1
 workspace.browser	src/Fufucode.App/Fufucode.App.csproj	2
 workspace.browser	src/Fufucode.App/SelfTest/NativeBrowserModuleSelfTest.cs	1
-workspace.browser	src/Fufucode.App/SelfTest/SelfTestBrowserPlugin.cs	3
 workspace.browser	src/Fufucode.App/SelfTest/SelfTestOptionalPlugins.cs	1
 workspace.browser	src/Fufucode.App/Views/MainWindow.Workspace.cs	1
 workspace.browser	src/Fufucode.Core/Plugins/PluginMarketplace.cs	1
@@ -68,8 +66,6 @@ workspace.library	src/Fufucode.Core/Plugins/PluginMarketplace.cs	1
 workspace.local-review	src/Fufucode.App/SelfTest/SelfTestOptionalPlugins.cs	1
 workspace.local-review	src/Fufucode.App/Views/MainWindow.LocalReview.cs	1
 workspace.local-review	src/Fufucode.Core/Plugins/PluginMarketplace.cs	1
-workspace.subagents	src/Fufucode.App/ViewModels/SettingsPageViewModel.Features.cs	1
-workspace.subagents	src/Fufucode.Core/Plugins/PluginMarketplace.cs	1
 workspace.terminal	src/Fufucode.App/PluginInternals.cs	1
 workspace.terminal	src/Fufucode.App/SelfTest/SelfTestTerminalPlugin.cs	3
 workspace.terminal	src/Fufucode.Core/Plugins/PluginMarketplace.cs	1

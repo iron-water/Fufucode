@@ -133,7 +133,7 @@ var published = await publisher.PublishIntegratedAsync(ready.Transaction.Journal
 Check(published.Status == ManagedIntegrationStatus.Published && await Git(basic.Repo, "rev-parse", "HEAD") == integratedHead && await Git(basic.Repo, "status", "--porcelain") == "", "authorized native ff publishes synchronized clean main");
 Check((await Host(basic).RecoverIntegrationAsync(ready.Transaction.JournalPath)).TicketDone, "restart reconciles durable Done and publication without restoring live receipt");
 await Reject(() => Host(basic).PublishIntegratedAsync(ready.Transaction.JournalPath, baseline), "historical publication receipt cannot authorize retry");
-var quickGit = new GraphValidationSpec(OperatingSystem.IsWindows() ? "C:/Program Files/Git/cmd/git.exe" : "/usr/bin/git", ["--version"], TimeSpan.FromSeconds(10));
+var quickGit = new GraphValidationSpec(WorkspaceScenarios.FindGit(), ["--version"], TimeSpan.FromSeconds(10));
 var stalePrepared = await ManagedGitIntegration.PrepareAsync(basic.Repo, first.Manifest.BaseHead, first.Manifest.CandidateCommit!, first.Manifest.CandidateRef!, await File.ReadAllBytesAsync(first.Manifest.PatchPath), Path.Combine(basic.Layout.Root, "auto-dev", "integration"));
 var next = await Candidate(basic, "downstream delivery", integratedHead, "Other.cs", "public static class Other { public static int Value() => 3; }\n");
 var nextHost = Host(basic); var nextReady = await Prepare(basic, nextHost, next, quickGit);
@@ -202,7 +202,7 @@ using (var reopenedGraph = new GraphProjectService(Path.Combine(basic.Root, "gra
         "pre-Git durable intent without journal is retained and never replayed as safe");
 }
 
-var gitExecutable = OperatingSystem.IsWindows() ? "C:/Program Files/Git/cmd/git.exe" : "/usr/bin/git";
+var gitExecutable = WorkspaceScenarios.FindGit();
 var quick = new GraphValidationSpec(gitExecutable, ["--version"], TimeSpan.FromSeconds(10));
 using var control = await NewFixture("control");
 var controlBase = await Git(control.Repo, "rev-parse", "HEAD");
@@ -384,8 +384,32 @@ using (var parallel = await NewFixture("parallel-validation"))
         results[1].Receipt.Status == ManagedValidationStatus.Passed && concurrentHost.VerifyCurrent(results[1]),
         "isolated candidate validations for distinct tickets execute concurrently without global host lock serialization");
 }
+using (var boundary = await NewFixture("authority-boundary"))
+{
+    var baseCommit = await Git(boundary.Repo, "rev-parse", "HEAD");
+    var candidate = await Candidate(boundary, "authority boundary", baseCommit, "Other.cs", "public static class Other { public static int Value() => 9; }\n");
+    var approvals = 0;
+    var boundaryHost = new GraphDevelopmentHost(boundary.Layout, boundary.Graph, _ => { approvals++; return Task.FromResult(true); }, _ => Task.FromResult(true));
+    var verified = await boundaryHost.ValidateCandidateAsync(candidate.Ticket, candidate.ManifestPath, quick);
+    Check(verified.Receipt.Status == ManagedValidationStatus.Passed && boundaryHost.VerifyCurrent(verified), "live candidate approval and receipt verify");
+    Check(!boundaryHost.VerifyCurrent(verified with { }), "copied candidate result not trusted");
+    var originalArg = verified.Contract.Arguments[0];
+    verified.Contract.Arguments[0] = "status";
+    Check(!boundaryHost.VerifyCurrent(verified), "contract argument mutation revokes authority");
+    verified.Contract.Arguments[0] = originalArg;
+    await Reject(() => boundaryHost.ValidateCandidateAsync(candidate.Ticket, Path.Combine(boundary.Root, "outside-manifest.json"), quick), "outside manifest rejected before approval");
+    Check(approvals == 1, "outside manifest rejection never prompts approval gate");
+    await boundaryHost.IntegrateCandidateAsync(verified);
+    var target = await boundaryHost.ValidateIntegratedAsync(verified, quick);
+    Check(!boundaryHost.VerifyIntegratedCurrent(target with { }), "copied integrated result has no authority");
+    await boundaryHost.CompleteInternalWorkAsync(target, ["verified"], "active_goal", "authority boundary check");
+    boundary.Graph.SendOrganizationMessage("late-interface-change", new GraphMessageDraft("project-lead", false, "interface",
+        "Fixture interface changed after completion", candidate.Ticket, null, boundary.Graph.ReadSnapshot().Revision));
+    Check(boundary.Graph.ReadSnapshot().Tickets.Single(t => t.Id == candidate.Ticket).Status == "Done",
+        "verified completion persists and late notifications cannot revoke it");
+}
 Console.WriteLine($"PASS {assertions} Host/Git assertions; evidence {root}");
-if(!OperatingSystem.IsWindows()) await WorkspaceScenarios.Run([]);
+if (!OperatingSystem.IsWindows()) await WorkspaceScenarios.Run([]);
 
 sealed class Executor : IGraphRunExecutor, IGraphIndependentReviewer
 {

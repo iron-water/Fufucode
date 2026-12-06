@@ -141,7 +141,7 @@ internal static class FuiSettingCatalog
     internal static string Detail(string key) => key switch
     {
         "theme" => "跟随终端、深色、浅色或单色。当前帧立即重绘。",
-        "border-color" => "结构线/边框配色（文字仍保持青/黄主题）。默认跟随 Windows 主题色，可选预设或任意 #RRGGBB；当前帧立即重绘。",
+        "border-color" => "结构线/边框配色（文字保持青/黄配色）。默认深蓝，支持交互式 TrueColor 调色板、RGB 滑条与任意 #RRGGBB；实时预览生效。",
         "show-thinking" => "显示或隐藏正文中的思考块。",
         "expand-tools" => "工具卡片默认折叠；可切换紧凑预览或详细正文。Ctrl+O 详细，Alt+H 紧凑。",
         "plan-dock" => "输入框上方待办/计划底栏显示方式：紧凑、展开或隐藏。",

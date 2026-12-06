@@ -5,8 +5,9 @@ using Fufucode.App.Features.Library;
 //   dotnet run --project tests/Fufucode.App.Library.Tests
 // 覆盖任务书验收点：中文路径/同名文件、重复导入、源移动/删除、内容变化、
 // 索引重建、批量导出/再导入、删除不删源、引用可回溯、编码与不支持的格式。
-var root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../"));
-var work = Path.Combine(root, "tmp", "o3-library-tests", DateTime.Now.ToString("yyyyMMdd-HHmmss-fff"));
+var work = Path.Combine(
+    Environment.GetEnvironmentVariable("FUFUCODE_TEST_ROOT") is { Length: > 0 } testRoot ? testRoot : Path.GetTempPath(),
+    "fufucode-o3-library-tests-" + Guid.NewGuid().ToString("N"));
 var source = Path.Combine(work, "源资料");
 var libraryRoot = Path.Combine(work, "library");
 var exportRoot = Path.Combine(work, "导出包");
@@ -299,4 +300,8 @@ catch (Exception error)
     Console.Error.WriteLine(error.Message);
     Console.Error.WriteLine(error);
     return 1;
+}
+finally
+{
+    try { if (Directory.Exists(work)) Directory.Delete(work, recursive: true); } catch { }
 }
