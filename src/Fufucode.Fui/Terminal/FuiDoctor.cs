@@ -1,9 +1,12 @@
 using System.Reflection;
 using System.Text;
+using Fufucode.Core.Backend;
 using Fufucode.Core.Shell;
 using Fufucode.Core.Updates;
 
 namespace Fufucode.Fui;
+
+internal sealed record FuiWorkspaceStatus(string DoctorValue, string SidebarLabel, bool IsReFS);
 
 internal sealed record FuiTerminalRuntimeState(
     int Columns,
@@ -20,9 +23,11 @@ internal sealed record FuiTerminalRuntimeState(
 internal static class FuiDoctor
 {
     internal static string Format(FuiSettings settings, FuiTerminalDetection detection,
-        FuiTerminalRuntimeState runtime, IReadOnlyDictionary<string, string?> environment)
+        FuiTerminalRuntimeState runtime, IReadOnlyDictionary<string, string?> environment,
+        string? projectPath = null)
     {
         var shell = ResolveShell();
+        var workspace = ResolveWorkspace(runtime.DataRoot, projectPath);
         var build = BuildInfo.ResolveCurrent();
         var assembly = Assembly.GetEntryAssembly() ?? typeof(FuiDoctor).Assembly;
         var version = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ??
@@ -46,6 +51,7 @@ internal static class FuiDoctor
             ("multiplexer", detection.Multiplexers.Count == 0 ? "无" :
                 string.Join(" → ", detection.Multiplexers.Select(item => item.Name))),
             ("data root", runtime.DataRoot),
+            ("工作区", workspace.DoctorValue),
             ("shell", shell),
             ("FUI build", $"{version} · {build.Commit ?? "无提交标记"} · {build.BuiltAtUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss}"),
             ("settings", settings.Theme + " · " + string.Join(',', settings.StatusSegments) +
@@ -96,6 +102,50 @@ internal static class FuiDoctor
             "degrade:" + item.Id, item.Name + " 降级",
             $"通知：{item.NotificationBehavior}；图形：{item.GraphicsBehavior}；链接：{item.HyperlinkBehavior}")));
         return choices;
+    }
+
+    internal static FuiWorkspaceStatus ResolveWorkspace(string? dataRoot, string? projectPath = null)
+    {
+        if (string.IsNullOrWhiteSpace(dataRoot) || dataRoot == "未知" || !Path.IsPathRooted(dataRoot))
+            return new("未知", "未知", false);
+        try
+        {
+            var pool = WorkspacePool.For(dataRoot);
+            var configured = TryLoadProjectProvider(projectPath);
+            var drive = Path.GetPathRoot(pool.Root)?.TrimEnd('\\', '/');
+            var refsShort = string.IsNullOrEmpty(drive) ? "ReFS Dev Drive" : $"ReFS ({drive})";
+            return FormatWorkspaceStatus(pool, configured, refsShort);
+        }
+        catch (Exception exception)
+        {
+            var msg = TerminalText.SingleLine(exception.GetBaseException().Message);
+            return new("不可用（" + msg + "）", "不可用", false);
+        }
+    }
+
+    internal static FuiWorkspaceStatus FormatWorkspaceStatus(WorkspacePool pool, string? projectProvider, string refsShort) =>
+        FormatWorkspaceStatus(pool.Support.Supported, pool.Support.Reason, pool.Status, pool.Root, projectProvider, refsShort);
+
+    internal static FuiWorkspaceStatus FormatWorkspaceStatus(bool supported, string reason, string poolStatus,
+        string poolRoot, string? projectProvider, string refsShort)
+    {
+        if (string.Equals(projectProvider, "git", StringComparison.Ordinal))
+            return new($"git worktree（项目指定） · {poolRoot}", "git worktree（项目指定）", false);
+        if (string.Equals(projectProvider, "refs", StringComparison.Ordinal) && !supported)
+            return new($"ReFS 不可用（项目指定） · {reason}", "ReFS 不可用", false);
+        if (!string.IsNullOrWhiteSpace(projectProvider) &&
+            !string.Equals(projectProvider, "refs", StringComparison.Ordinal))
+            return new($"{projectProvider} · {poolRoot}", projectProvider, false);
+        if (supported)
+            return new($"ReFS Dev Drive · {poolRoot}", refsShort, true);
+        return new($"{poolStatus} · {poolRoot}", "git worktree", false);
+    }
+
+    private static string? TryLoadProjectProvider(string? projectPath)
+    {
+        if (string.IsNullOrWhiteSpace(projectPath) || !Path.IsPathRooted(projectPath))
+            return null;
+        return WorkspaceConfiguration.Load(projectPath).Provider;
     }
 
     private static string ResolveShell()

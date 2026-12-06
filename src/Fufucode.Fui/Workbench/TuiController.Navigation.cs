@@ -42,6 +42,23 @@ internal sealed partial class TuiController
     private int _rightPanelPreviewTurn = -1;
     private int _rightPanelPreviewScroll;
     private int _rightPanelTimelinePage = -1;
+    private string? _cachedWorkspaceKey;
+    private FuiWorkspaceStatus _cachedWorkspace = new("未知", "未知", false);
+
+    private void InvalidateWorkspaceStatusCache() => _cachedWorkspaceKey = null;
+
+    private FuiWorkspaceStatus CurrentWorkspaceStatus()
+    {
+        var dataRoot = _dataRoot ?? _terminalState?.DataRoot;
+        var project = _active.Project;
+        var key = $"{dataRoot}\0{project}";
+        if (!string.Equals(_cachedWorkspaceKey, key, StringComparison.Ordinal))
+        {
+            _cachedWorkspace = FuiDoctor.ResolveWorkspace(dataRoot, project);
+            _cachedWorkspaceKey = key;
+        }
+        return _cachedWorkspace;
+    }
 
     // Divider drag state: 0 = none, 1 = left divider, 2 = right divider
     private int _draggingDivider;
@@ -1040,6 +1057,8 @@ internal sealed partial class TuiController
         Add(new($"标题：{(string.IsNullOrWhiteSpace(CurrentSessionTitle) ? "(未命名)" : CurrentSessionTitle)}", Ink.Plain), "rename");
         Add(new($"ID：{shortId}", Ink.Quiet), "resume");
         Add(new($"目录：{Path.GetFileName(_active.Project.TrimEnd('\\', '/'))}", Ink.Info), "move");
+        var workspace = CurrentWorkspaceStatus();
+        Add(new($"工作区：{workspace.SidebarLabel}", workspace.IsReFS ? Ink.ToolSuccess : Ink.Quiet), "doctor");
         Add(new(""));
         Add(new("模型与权限", Ink.Header));
         Add(new($"模型：{_active.Model ?? "未配置"}", Ink.Assistant), "model");

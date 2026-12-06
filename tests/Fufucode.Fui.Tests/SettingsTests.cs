@@ -558,8 +558,22 @@ internal static class SettingsTests
                 report.Contains("code page 65001", StringComparison.Ordinal) &&
                 report.Contains("未知（尚未收到 DA1 应答）", StringComparison.Ordinal) &&
                 report.Contains(@"C:\tmp\fui-data", StringComparison.Ordinal) &&
+                report.Contains("工作区", StringComparison.Ordinal) &&
                 report.Contains("FUI build", StringComparison.Ordinal),
-            "doctor includes runtime capability matrix and unknown values");
+            "doctor includes runtime capability matrix, workspace status, and unknown values");
+
+        var refsStatus = FuiDoctor.FormatWorkspaceStatus(true, "ReFS Dev Drive", "Dev Drive 已启用", @"R:\Fumo\abc", null, "ReFS (R:)");
+        Eq("ReFS Dev Drive · R:\\Fumo\\abc", refsStatus.DoctorValue, "ReFS doctor value");
+        Eq("ReFS (R:)", refsStatus.SidebarLabel, "ReFS sidebar label");
+        Require(refsStatus.IsReFS, "ReFS status sets IsReFS");
+        var gitFallback = FuiDoctor.FormatWorkspaceStatus(false, "不支持：当前卷为 NTFS", "退回 git worktree：不支持：当前卷为 NTFS", @"C:\Public\Fumo\abc", null, "ReFS (C:)");
+        Require(gitFallback.DoctorValue.Contains("退回 git worktree", StringComparison.Ordinal) && !gitFallback.IsReFS, "fallback doctor value");
+        Eq("git worktree", gitFallback.SidebarLabel, "fallback sidebar label");
+        var projectGit = FuiDoctor.FormatWorkspaceStatus(true, "ReFS Dev Drive", "Dev Drive 已启用", @"R:\Fumo\abc", "git", "ReFS (R:)");
+        Require(projectGit.DoctorValue.Contains("项目指定", StringComparison.Ordinal) && !projectGit.IsReFS, "project git override");
+        var projectRefsMissing = FuiDoctor.FormatWorkspaceStatus(false, "无 Dev Drive", "退回 git worktree：无 Dev Drive", @"C:\Public\Fumo\abc", "refs", "ReFS (C:)");
+        Require(projectRefsMissing.DoctorValue.Contains("ReFS 不可用", StringComparison.Ordinal) && !projectRefsMissing.IsReFS, "project refs missing");
+        Eq("未知", FuiDoctor.ResolveWorkspace("未知").DoctorValue, "unknown dataRoot yields unknown workspace status");
         var unknown = FuiDoctor.Format(FuiSettings.Default,
             FuiTerminalDetector.Detect(Env(), false, false),
             runtime with { Columns = 0, Rows = 0 }, Env());

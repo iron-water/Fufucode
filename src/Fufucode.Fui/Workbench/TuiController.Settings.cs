@@ -702,8 +702,9 @@ internal sealed partial class TuiController
 
     private void Doctor()
     {
+        InvalidateWorkspaceStatusCache();
         var environment = FuiTerminalDetector.EnvironmentDictionary();
-        var report = FuiDoctor.Format(_settings, _terminal, TerminalState(), environment);
+        var report = FuiDoctor.Format(_settings, _terminal, TerminalState(), environment, _active.Project);
         if (_settingsStore.LoadIssue is { Length: > 0 } issue) report = issue + "\n\n" + report;
         Info(report);
     }
