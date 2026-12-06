@@ -71,7 +71,14 @@ internal static partial class MarkdownTable
             if (specs.Count == 0 || spanTotal == 0) return false;
             // For a single header row with no colspan markers, require exact column count match as in GFM.
             if (delimIdx == start + 1 && specs.All(s => s.ColSpan == 1) && spanTotal != count) return false;
-            if (spanTotal > count) return false;
+            if (spanTotal > count)
+            {
+                // When raw cell count still fits within the delimiter column count, an author or LLM
+                // wrote `||` that over-counted colspan (e.g. `| 区域 || 指标 | Q1 | Q2 |` over 4 columns).
+                // Clamp excess ColSpan values so every column renders instead of rejecting the table.
+                if (specs.Count > count) return false;
+                ClampColSpans(specs, count);
+            }
             headerSpecs.Add(specs);
         }
 
@@ -101,6 +108,8 @@ internal static partial class MarkdownTable
                 break;
             }
             var specs = SplitCellsWithSpans(line.Text);
+            if (TotalSpan(specs) > count && specs.Count <= count)
+                ClampColSpans(specs, count);
             var prev = bodyRows.Count > 0 ? bodyRows[^1] : null;
             bodyRows.Add(BuildGridRow(specs, count, prev, context, bodyInk, allowMath, mathOptions));
             end++;
@@ -748,6 +757,19 @@ internal static partial class MarkdownTable
         var total = 0;
         foreach (var s in specs) total += s.ColSpan;
         return total;
+    }
+
+    private static void ClampColSpans(List<CellSpec> specs, int count)
+    {
+        var excess = TotalSpan(specs) - count;
+        if (excess <= 0) return;
+        for (var i = specs.Count - 1; i >= 0 && excess > 0; i--)
+        {
+            if (specs[i].ColSpan <= 1) continue;
+            var drop = Math.Min(excess, specs[i].ColSpan - 1);
+            specs[i] = specs[i] with { ColSpan = specs[i].ColSpan - drop };
+            excess -= drop;
+        }
     }
 
     private static List<string> SplitRawCells(string line)

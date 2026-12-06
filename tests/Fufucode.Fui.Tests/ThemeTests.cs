@@ -153,8 +153,8 @@ internal static class ThemeTests
         Require(darkWin.Style(Ink.Header).Contains("38;2;34;211;238", StringComparison.Ordinal) &&
                 darkWin.Style(Ink.ToolTitle).Contains("38;2;126;206;224", StringComparison.Ordinal),
             "text-bearing headers and tool titles retain core cyan theme");
-        Require(darkWin.Style(Ink.CodeLineNumber).Contains("38;2;139;148;158", StringComparison.Ordinal),
-            "code line numbers stay quiet grey instead of inheriting border accent");
+        Require(darkWin.Style(Ink.CodeLineNumber).Contains("38;2;166;176;188", StringComparison.Ordinal),
+            "code line numbers stay legible cool grey instead of inheriting border accent");
 
         // Explicit custom #RRGGBB is WYSIWYG on resting borders and mono/NO_COLOR emits zero color SGR.
         var custom = TuiTheme.Resolve("dark", colorTerm: "truecolor", borderColor: "#3b82f6");

@@ -57,8 +57,10 @@ internal static class DynamicSourcesTests
             "IsBuiltinToolName 保护原生原语且放行普通插件名");
 
         var builtins = new ProductionToolDispatcher(root).Capabilities.ToArray();
-        checks.Check(builtins.Length == 8 && builtins.All(c => c.Descriptor.Source == ToolSource.Primitive && c.Descriptor.Origin == "kernel"),
-            "8 个原生原语均标记为 Source=Primitive, Origin=kernel");
+        checks.Check(builtins.Length == 9 &&
+                     builtins.Any(c => c.Descriptor.Name == "ask_user" && c.Descriptor.PlanSafe) &&
+                     builtins.All(c => c.Descriptor.Source == ToolSource.Primitive && c.Descriptor.Origin == "kernel"),
+            "9 个原生原语（含 update_plan 与 ask_user）均标记为 Source=Primitive, Origin=kernel");
 
         // ExtensionTools 拒绝扩展与内核元工具同名碰撞
         var extTools = new ExtensionTools();

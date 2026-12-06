@@ -32,6 +32,8 @@ internal sealed partial class TuiController
     private readonly FuiTerminalDetection _terminal;
     private readonly FuiTerminalRuntimeState? _terminalState;
     private readonly Action<FuiSettings, string, string>? _notification;
+    private readonly Action<string, bool>? _soundPlayer;
+    private readonly Dictionary<FuiNotificationEventKind, long> _lastSoundTickByKind = [];
     private readonly Action<string>? _osc52Copy;
     private readonly Action? _wake;
     private readonly Func<double> _clock;
@@ -104,7 +106,8 @@ internal sealed partial class TuiController
         Action<FuiSettings, string, string>? notification = null,
         Action<string>? osc52Copy = null,
         Action? wake = null,
-        Func<double>? clock = null)
+        Func<double>? clock = null,
+        Action<string, bool>? soundPlayer = null)
     {
         ArgumentNullException.ThrowIfNull(session);
         this.token = token;
@@ -116,6 +119,7 @@ internal sealed partial class TuiController
         _terminal = terminal ?? FuiTerminalDetector.DetectCurrent();
         _terminalState = terminalState;
         _notification = notification;
+        _soundPlayer = soundPlayer;
         _osc52Copy = osc52Copy;
         _wake = wake;
         _clock = clock ?? TranscriptWheel.NowMs;
@@ -134,7 +138,9 @@ internal sealed partial class TuiController
 
     public bool Dirty { get; private set; } = true;
     public bool Exiting { get; private set; }
-    public bool NeedsAnimation => _busy || _shellDockCommand is not null || _backgroundCommands.Count > 0;
+    public bool NeedsAnimation =>
+        _busy || _shellDockCommand is not null || _backgroundCommands.Count > 0 ||
+        _approvals.Count > 0 || _dialog is { IsExtensionDialog: true };
     internal ChannelReader<TuiEvent> ActiveEvents => _active.Events;
     internal bool HasPendingBackgroundWork =>
         _job is not null || _send is not null || _stop is not null || _reply is not null ||
@@ -334,7 +340,11 @@ internal sealed partial class TuiController
                     if (_pickerAction == "jobs")
                         _picker?.ReplaceChoices(FuiJobsWorkbench.Choices(_agentActivity, _backgroundCommands));
                     if (!string.IsNullOrWhiteSpace(bg.Notice))
+                    {
                         AppendLine("info", bg.Notice);
+                        NotifyEvent(FuiNotificationEventKind.Background,
+                            $"{ProjectShortName()} · {TerminalText.SingleLine(bg.Notice)}");
+                    }
                     break;
                 case TuiEvent.Approval a when !_approvals.Exists(x => x.Id == a.Id):
                     PreemptWorkbench();
@@ -342,6 +352,8 @@ internal sealed partial class TuiController
                     _approvals.Add(a);
                     AppendLine("approval", a.Text, "approval:" + a.Id); // Full arguments stay available via scrollback.
                     _scroll = 0;
+                    NotifyEvent(FuiNotificationEventKind.Attention,
+                        $"{ProjectShortName()} · 需要人工审批确认");
                     break;
                 case TuiEvent.ApprovalClosed a:
                     if (_approvals.FirstOrDefault()?.Id == a.Id) _approvalFocusChanged = true;
@@ -351,12 +363,25 @@ internal sealed partial class TuiController
                     break;
                 case TuiEvent.DialogRequest d:
                     EnqueueExtensionDialog(d);
+                    NotifyEvent(FuiNotificationEventKind.Attention,
+                        $"{ProjectShortName()} · {(d.Method == "ask_user" ? "模型提问等待回答" : d.Title)}");
                     break;
                 case TuiEvent.DialogClosed dc:
                     DismissExtensionDialog(dc.Id);
                     break;
                 case TuiEvent.AgentsChanged a:
+                    var prevRunning = _agentActivity.RunningCount;
                     UpdateAgentActivity(a.Snapshot);
+                    if (prevRunning > 0 && a.Snapshot.RunningCount < prevRunning)
+                    {
+                        var finished = a.Snapshot.Jobs.FirstOrDefault(j =>
+                            j.State is FuiAgentState.Completed or FuiAgentState.Failed);
+                        var kind = finished?.State == FuiAgentState.Failed
+                            ? FuiNotificationEventKind.Error
+                            : FuiNotificationEventKind.Background;
+                        var label = finished is not null ? $"子代理 {finished.Agent} 已结束" : "子代理任务已结束";
+                        NotifyEvent(kind, $"{ProjectShortName()} · {label}");
+                    }
                     break;
                 case TuiEvent.TurnFinished turn:
                     NotifyTurn(turn);
@@ -408,6 +433,8 @@ internal sealed partial class TuiController
         {
             _indices.Add(m.Id, _lines.Count);
             AppendLine(m.Kind, m.Text, m.Id, tool: m.Tool, images: m.Images);
+            if (m.Kind == "error" && _busy)
+                PlayNotificationSound(FuiNotificationEventKind.Error);
         }
         else if (m.Append)
         {
@@ -1287,7 +1314,11 @@ internal sealed partial class TuiController
                 return;
             }
             if (hit.Index == _picker.View.Selected) AcceptPickerCurrent();
-            else SelectPicker(hit.Index);
+            else
+            {
+                SelectPicker(hit.Index);
+                MaybePreviewSelectedSound();
+            }
         }
         else if (hit.Kind == MouseHitKind.StatusAction)
             ActivateStatusAction(hit.Action, priorTranscriptSelection);
@@ -1935,6 +1966,8 @@ internal sealed partial class TuiController
             _busy = false;
             _status = "发送失败";
             Error(error.GetBaseException().Message);
+            NotifyEvent(FuiNotificationEventKind.Error,
+                $"{ProjectShortName()} · 发送失败 · {TerminalText.SingleLine(error.GetBaseException().Message)}");
         }
     }
 

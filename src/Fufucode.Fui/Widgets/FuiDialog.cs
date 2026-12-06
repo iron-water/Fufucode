@@ -28,7 +28,8 @@ internal enum FuiDialogHitKind
     TextInput,
     Button,
     Scrollbar,
-    ColorSwatch
+    ColorSwatch,
+    Tab
 }
 
 internal readonly record struct FuiDialogHit(
@@ -40,7 +41,9 @@ internal readonly record struct FuiDialogHit(
     int SubIndex = -1,
     string? Action = null);
 
-internal sealed record FuiDialogOption(string Value, string Label, string? Hint = null);
+internal sealed record FuiDialogOption(string Value, string Label, string? Hint = null, string? Description = null, bool Recommended = false);
+
+internal sealed record FuiDialogTab(string Id, string Label, bool Completed = false);
 
 internal sealed record FuiDialogButton(string Id, string Label, bool Primary = false, bool Destructive = false);
 
@@ -252,26 +255,34 @@ internal sealed record FuiDialogView(
     int FocusedControlIndex,
     int FocusedSubIndex,
     int Scroll,
-    string FooterHint);
+    string FooterHint,
+    IReadOnlyList<FuiDialogTab>? Tabs = null,
+    int ActiveTabIndex = 0);
 
 internal sealed class FuiDialog
 {
     private readonly List<FuiDialogField> _fields;
     private readonly List<FuiDialogButton> _buttons;
     private readonly List<int> _focusableFieldIndices;
+    private List<FuiDialogTab>? _tabs;
+    private int _activeTabIndex;
     private int _focusSlot; // 0.._focusableFieldIndices.Count-1 => field; >= => button
     private int _focusedSubIndex;
     private int _scroll;
 
     public string Id { get; }
-    public string Title { get; }
-    public string? Subtitle { get; }
-    public string FooterHint { get; }
+    public string Title { get; private set; }
+    public string? Subtitle { get; private set; }
+    public string FooterHint { get; private set; }
     public bool IsExtensionDialog { get; }
     public Action<string, FuiDialog>? OnSubmit { get; }
+    public Func<string, FuiDialog, bool>? OnBeforeSubmit { get; set; }
+    public Action<int, FuiDialog>? OnTabSelected { get; set; }
     public Action<FuiDialog>? OnCancel { get; }
     public IReadOnlyList<FuiDialogField> Fields => _fields;
     public IReadOnlyList<FuiDialogButton> Buttons => _buttons;
+    public IReadOnlyList<FuiDialogTab>? Tabs => _tabs;
+    public int ActiveTabIndex => _activeTabIndex;
     public int Scroll { get => _scroll; set => _scroll = Math.Max(0, value); }
 
     internal FuiDialog(
@@ -283,7 +294,11 @@ internal sealed class FuiDialog
         string? footerHint = null,
         bool isExtensionDialog = false,
         Action<string, FuiDialog>? onSubmit = null,
-        Action<FuiDialog>? onCancel = null)
+        Action<FuiDialog>? onCancel = null,
+        IReadOnlyList<FuiDialogTab>? tabs = null,
+        int activeTabIndex = 0,
+        Action<int, FuiDialog>? onTabSelected = null,
+        Func<string, FuiDialog, bool>? onBeforeSubmit = null)
     {
         Id = id;
         Title = title;
@@ -294,15 +309,47 @@ internal sealed class FuiDialog
         IsExtensionDialog = isExtensionDialog;
         OnSubmit = onSubmit;
         OnCancel = onCancel;
+        OnTabSelected = onTabSelected;
+        OnBeforeSubmit = onBeforeSubmit;
+        _tabs = tabs is { Count: > 0 } ? [.. tabs] : null;
+        _activeTabIndex = _tabs is { Count: > 0 } ? Math.Clamp(activeTabIndex, 0, _tabs.Count - 1) : 0;
         _focusableFieldIndices = [];
+        RebuildFocusableIndices();
+    }
+
+    internal void ReplacePage(
+        string title,
+        string? subtitle,
+        IReadOnlyList<FuiDialogField> fields,
+        IReadOnlyList<FuiDialogButton> buttons,
+        IReadOnlyList<FuiDialogTab>? tabs,
+        int activeTabIndex,
+        string? footerHint = null)
+    {
+        Title = title;
+        Subtitle = subtitle;
+        if (footerHint is not null) FooterHint = footerHint;
+        _fields.Clear();
+        _fields.AddRange(fields);
+        _buttons.Clear();
+        _buttons.AddRange(buttons.Count > 0 ? buttons : [new("ok", "确定", Primary: true), new("cancel", "取消")]);
+        _tabs = tabs is { Count: > 0 } ? [.. tabs] : null;
+        _activeTabIndex = _tabs is { Count: > 0 } ? Math.Clamp(activeTabIndex, 0, _tabs.Count - 1) : 0;
+        _scroll = 0;
+        RebuildFocusableIndices();
+    }
+
+    private void RebuildFocusableIndices()
+    {
+        _focusableFieldIndices.Clear();
         for (var i = 0; i < _fields.Count; i++)
             if (_fields[i].IsInteractive) _focusableFieldIndices.Add(i);
 
-        // If dialog has only Note fields (confirm dialog), focus primary button immediately!
         if (_focusableFieldIndices.Count == 0)
         {
             var primary = _buttons.FindIndex(b => b.Primary);
             _focusSlot = primary >= 0 ? primary : 0;
+            _focusedSubIndex = 0;
         }
         else
         {
@@ -335,7 +382,7 @@ internal sealed class FuiDialog
         _fields.FirstOrDefault(f => string.Equals(f.Id, id, StringComparison.Ordinal));
 
     internal FuiDialogView Snapshot() =>
-        new(Id, Title, Subtitle, _fields, _buttons, FocusedControlIndex, _focusedSubIndex, _scroll, FooterHint);
+        new(Id, Title, Subtitle, _fields, _buttons, FocusedControlIndex, _focusedSubIndex, _scroll, FooterHint, _tabs, _activeTabIndex);
 
     internal void FocusField(int fieldIndex, int subIndex = -1)
     {
@@ -373,6 +420,19 @@ internal sealed class FuiDialog
 
         if (key.Key == ConsoleKey.Escape || (ctrl && key.Key == ConsoleKey.C))
             return (true, true, null, true);
+
+        // Multi-tab shortcut navigation (Ctrl+Tab / Alt+Left / Alt+Right).
+        if (_tabs is { Count: > 1 } && OnTabSelected is not null)
+        {
+            if ((ctrl && key.Key == ConsoleKey.Tab) ||
+                (alt && key.Key is ConsoleKey.LeftArrow or ConsoleKey.RightArrow))
+            {
+                var step = (key.Key == ConsoleKey.LeftArrow || (key.Key == ConsoleKey.Tab && shift)) ? -1 : 1;
+                var nextTab = (_activeTabIndex + step + _tabs.Count) % _tabs.Count;
+                OnTabSelected(nextTab, this);
+                return (true, false, null, false);
+            }
+        }
 
         if (key.Key == ConsoleKey.Tab && !ctrl && !alt)
         {
@@ -480,6 +540,14 @@ internal sealed class FuiDialog
                     break;
 
                 case FuiDialogControlKind.Radio:
+                    if (_tabs is { Count: > 1 } && OnTabSelected is not null &&
+                        key.Key is ConsoleKey.LeftArrow or ConsoleKey.RightArrow)
+                    {
+                        var step = key.Key == ConsoleKey.LeftArrow ? -1 : 1;
+                        var nextTab = (_activeTabIndex + step + _tabs.Count) % _tabs.Count;
+                        OnTabSelected(nextTab, this);
+                        return (true, false, null, false);
+                    }
                     if (key.Key == ConsoleKey.UpArrow)
                     {
                         if (field.SelectedIndex > 0)
@@ -516,6 +584,14 @@ internal sealed class FuiDialog
                     break;
 
                 case FuiDialogControlKind.Checkbox:
+                    if (_tabs is { Count: > 1 } && OnTabSelected is not null &&
+                        key.Key is ConsoleKey.LeftArrow or ConsoleKey.RightArrow)
+                    {
+                        var step = key.Key == ConsoleKey.LeftArrow ? -1 : 1;
+                        var nextTab = (_activeTabIndex + step + _tabs.Count) % _tabs.Count;
+                        OnTabSelected(nextTab, this);
+                        return (true, false, null, false);
+                    }
                     if (key.Key == ConsoleKey.UpArrow)
                     {
                         if (_focusedSubIndex > 0) _focusedSubIndex--;
@@ -611,6 +687,11 @@ internal sealed class FuiDialog
         {
             case FuiDialogHitKind.Close:
                 return (true, null, true, false);
+
+            case FuiDialogHitKind.Tab:
+                if (_tabs is { Count: > 0 } && hit.SubIndex >= 0 && hit.SubIndex < _tabs.Count)
+                    OnTabSelected?.Invoke(hit.SubIndex, this);
+                return (false, null, false, false);
 
             case FuiDialogHitKind.Button:
                 var btnIdx = _buttons.FindIndex(b => string.Equals(b.Id, hit.Action, StringComparison.Ordinal));

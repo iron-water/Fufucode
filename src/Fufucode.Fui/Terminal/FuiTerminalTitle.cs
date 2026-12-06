@@ -44,17 +44,51 @@ internal static class FuiTerminalTitle
         return TerminalText.Clip(line, 48);
     }
 
-    internal static string FormatWindowTitle(TuiView view)
+    private static readonly string[] WorkingGlyphs = ["◐", "◓", "◑", "◒"];
+    private static readonly string[] ThinkingGlyphs = ["◆", "◈", "◇", "⊹", "◇", "◈"];
+    private static readonly string[] ApprovalGlyphs = ["!", "‼"];
+    private static readonly string[] AskUserGlyphs = ["?", "◈"];
+    private static readonly string[] BackgroundGlyphs = ["◌", "◎"];
+
+    internal static string FormatWindowTitle(TuiView view) => FormatWindowTitle(view, 0);
+
+    internal static string FormatWindowTitle(TuiView view, long tickMs)
     {
-        var glyph = view.Approval is not null ? "!"
-            : view.Busy ? "◐"
-            : "✦";
+        var glyph = SelectStatusGlyph(view, tickMs);
         var project = TerminalText.ProjectLabel(view.Project, "FUI");
         var sessionTitle = NormalizeSessionTitle(view.SessionTitle);
         var raw = sessionTitle is { Length: > 0 }
             ? $"{glyph} {sessionTitle} · {project}"
             : $"{glyph} FUI · {project}";
         return TerminalText.Clip(SanitizeOscPayload(raw), 72);
+    }
+
+    internal static string SelectStatusGlyph(TuiView view, long tickMs)
+    {
+        var step = tickMs <= 0 ? 0 : (int)(tickMs / 320);
+        if (view.Approval is not null)
+            return ApprovalGlyphs[step % ApprovalGlyphs.Length];
+        if (view.Dialog is { Id: { Length: > 0 } dialogId } &&
+            (dialogId.StartsWith("ask_user:", StringComparison.Ordinal) ||
+             dialogId.Contains(':', StringComparison.Ordinal)))
+            return AskUserGlyphs[step % AskUserGlyphs.Length];
+        if (view.Busy)
+        {
+            if (!string.IsNullOrWhiteSpace(view.LiveThinkingLine))
+                return ThinkingGlyphs[step % ThinkingGlyphs.Length];
+            return WorkingGlyphs[step % WorkingGlyphs.Length];
+        }
+        if (view.ShellDock is not null || view.BackgroundCommands is { Count: > 0 })
+            return BackgroundGlyphs[step % BackgroundGlyphs.Length];
+        if (!string.IsNullOrWhiteSpace(view.Status))
+        {
+            if (view.Status.Contains("失败", StringComparison.Ordinal) ||
+                view.Status.Contains("错误", StringComparison.Ordinal))
+                return "×";
+            if (view.Status.Contains("中断", StringComparison.Ordinal))
+                return "■";
+        }
+        return "✦";
     }
 
     internal static string Osc0Sequence(string title) =>

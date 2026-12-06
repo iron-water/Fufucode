@@ -32,6 +32,7 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
     // 人工确认的超时。60 秒对"看一眼大 diff 再决定"太短，超时即拒绝会让用户
     // 在思考时被静默驳回；放宽到 5 分钟，仍保留超时拒绝的安全语义。
     private static readonly TimeSpan ApprovalTimeout = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan InteractiveQuestionTimeout = TimeSpan.FromMinutes(10);
     private readonly List<(string Text, IReadOnlyList<PureImageAttachment>? Images)> _queue = [];
     private readonly List<(string Text, IReadOnlyList<PureImageAttachment>? Images)> _steerQueue = [];
     private readonly List<string> _subagentNotifications = [];
@@ -68,8 +69,10 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
     internal void SetSupportsImages(bool value) => _supportsImages = value;
     public event Action? PromptHandled;
 
-    // ── 会话内工具审批（复用扩展 UI 请求通道，无外部审批桥） ──
+    // ── 会话内工具审批与交互问答（复用扩展 UI 请求通道，无外部审批桥） ──
     private readonly Dictionary<string, TaskCompletionSource<(bool Approved, bool ForSession)>> _pendingApprovals =
+        new(StringComparer.Ordinal);
+    private readonly Dictionary<string, TaskCompletionSource<PiExtensionUiResponse>> _pendingInteractiveUi =
         new(StringComparer.Ordinal);
     private readonly List<ExtensionUiRequest> _pendingUi = [];
 
@@ -88,8 +91,18 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
     public Task RespondToExtensionUiAsync(ExtensionUiRequest request, PiExtensionUiResponse response,
         CancellationToken cancellationToken = default)
     {
+        TaskCompletionSource<PiExtensionUiResponse>? interactiveWaiter;
         TaskCompletionSource<(bool Approved, bool ForSession)>? waiter;
-        lock (_gate) _pendingApprovals.TryGetValue(request.Id, out waiter);
+        lock (_gate)
+        {
+            _pendingInteractiveUi.TryGetValue(request.Id, out interactiveWaiter);
+            _pendingApprovals.TryGetValue(request.Id, out waiter);
+        }
+        if (interactiveWaiter is not null)
+        {
+            interactiveWaiter.TrySetResult(response);
+            return Task.CompletedTask;
+        }
         if (waiter is null) throw new InvalidOperationException("审批请求已失效。");
 
         var approved = response.Kind switch
@@ -254,7 +267,132 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
             {
                 _pendingApprovals.Remove(request.Id);
                 _pendingUi.Remove(request);
-                if (_pendingApprovals.Count == 0 && _steerQueue.Count > 0 && !_stopRequested)
+                if (_pendingApprovals.Count == 0 && _pendingInteractiveUi.Count == 0 && _steerQueue.Count > 0 && !_stopRequested)
+                    pendingSteer = _steerSignal;
+            }
+            pendingSteer?.TrySetResult(true);
+            ExtensionUiRequestClosed?.Invoke(request);
+        }
+    }
+
+    private async Task<UserQuestionResponse> DispatchAskUserAsync(UserQuestionRequest questionRequest, CancellationToken cancellationToken)
+    {
+        var payload = JsonSerializer.SerializeToElement(new
+        {
+            title = questionRequest.Title,
+            questions = questionRequest.Questions.Select(q => new
+            {
+                id = q.Id,
+                header = q.Header,
+                question = q.Question,
+                multiSelect = q.MultiSelect,
+                allowCustom = q.AllowCustom,
+                options = q.Options.Select(o => new
+                {
+                    label = o.Label,
+                    description = o.Description,
+                    recommended = o.Recommended
+                }).ToArray()
+            }).ToArray()
+        });
+
+        var uiResponse = await DispatchInteractiveUiAsync(
+            ProductionToolDispatcher.AskUserToolName,
+            payload,
+            InteractiveQuestionTimeout,
+            cancellationToken).ConfigureAwait(false);
+
+        if (uiResponse is null)
+            throw new InvalidOperationException("当前运行环境没有交互式界面，无法弹出问答组件。");
+
+        if (uiResponse.Kind == PiExtensionUiResponseKind.Cancelled)
+            return new UserQuestionResponse(Cancelled: true, Answers: []);
+
+        var rawJson = uiResponse.Value;
+        if (string.IsNullOrWhiteSpace(rawJson))
+            return new UserQuestionResponse(Cancelled: true, Answers: []);
+
+        try
+        {
+            using var doc = JsonDocument.Parse(rawJson);
+            var root = doc.RootElement;
+            var cancelled = root.TryGetProperty("cancelled", out var cProp) && cProp.ValueKind == JsonValueKind.True;
+            var note = root.TryGetProperty("note", out var nProp) && nProp.ValueKind == JsonValueKind.String ? nProp.GetString() : null;
+            var answers = new List<UserQuestionAnswer>();
+            if (root.TryGetProperty("answers", out var arr) && arr.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in arr.EnumerateArray())
+                {
+                    if (item.ValueKind != JsonValueKind.Object) continue;
+                    var qId = item.TryGetProperty("questionId", out var idProp) && idProp.ValueKind == JsonValueKind.String
+                        ? idProp.GetString()
+                        : item.TryGetProperty("id", out var idAlt) && idAlt.ValueKind == JsonValueKind.String
+                            ? idAlt.GetString()
+                            : null;
+                    if (string.IsNullOrWhiteSpace(qId)) continue;
+                    var selected = new List<string>();
+                    if (item.TryGetProperty("selected", out var selProp) && selProp.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var s in selProp.EnumerateArray())
+                            if (s.ValueKind == JsonValueKind.String && s.GetString() is { Length: > 0 } str)
+                                selected.Add(str);
+                    }
+                    var customText = item.TryGetProperty("customText", out var ctProp) && ctProp.ValueKind == JsonValueKind.String
+                        ? ctProp.GetString()
+                        : null;
+                    answers.Add(new UserQuestionAnswer(qId, selected, customText));
+                }
+            }
+            return new UserQuestionResponse(cancelled, answers, note);
+        }
+        catch (JsonException)
+        {
+            var firstId = questionRequest.Questions.FirstOrDefault()?.Id ?? "q1";
+            return new UserQuestionResponse(false, [new UserQuestionAnswer(firstId, [], rawJson)]);
+        }
+    }
+
+    private async Task<PiExtensionUiResponse?> DispatchInteractiveUiAsync(
+        string method,
+        JsonElement payload,
+        TimeSpan timeoutDuration,
+        CancellationToken cancellationToken)
+    {
+        Action<ExtensionUiRequest>? notify;
+        ExtensionUiRequest request;
+        TaskCompletionSource<PiExtensionUiResponse> waiter;
+        lock (_gate)
+        {
+            notify = ExtensionUiRequestReceived;
+            if (notify is null) return null;
+
+            var id = Guid.NewGuid().ToString("N");
+            request = new ExtensionUiRequest(Guid.NewGuid(), id, method, payload,
+                DateTimeOffset.UtcNow, timeoutDuration);
+            waiter = new TaskCompletionSource<PiExtensionUiResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _pendingInteractiveUi[id] = waiter;
+            _pendingUi.Add(request);
+        }
+
+        notify(request);
+        using var timeout = new CancellationTokenSource(timeoutDuration);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
+        try
+        {
+            return await waiter.Task.WaitAsync(linked.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return PiExtensionUiResponse.Cancel();
+        }
+        finally
+        {
+            TaskCompletionSource<bool>? pendingSteer = null;
+            lock (_gate)
+            {
+                _pendingInteractiveUi.Remove(request.Id);
+                _pendingUi.Remove(request);
+                if (_pendingApprovals.Count == 0 && _pendingInteractiveUi.Count == 0 && _steerQueue.Count > 0 && !_stopRequested)
                     pendingSteer = _steerSignal;
             }
             pendingSteer?.TrySetResult(true);
@@ -553,6 +691,8 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
 
         if (engine is PureCSharpAgentEngine pureEngine)
         {
+            if (pureEngine.Primitives is ProductionToolDispatcher primitives)
+                primitives.AskUserHandler = DispatchAskUserAsync;
             pureEngine.ApprovalGate = RequestApprovalAsync;
             pureEngine.ImageInput = _ => _supportsImages;
             pureEngine.TakeSteering = TakeSteeringMessage;

@@ -104,6 +104,7 @@ internal sealed partial class TuiController
             "stats" => "会话统计",
             "info" => "会话详情",
             "title-model" => "会话命名模型",
+            "rename-ai" => "AI 总结重命名",
             "attach-paste" => "读取粘贴附件",
             "settings-render-ext" => "更新图表渲染扩展",
             _ => "读取上下文"
@@ -338,8 +339,12 @@ internal sealed partial class TuiController
             if (result.Action?.Notice is { Length: > 0 } notice)
             {
                 if (done.Id == "rename") _autoTitleAttemptedSessionId = _active.Id;
-                if (done.Id == "settings-render-ext" && _picker is not null && _pickerAction == "settings")
-                    _picker.ReplaceChoices(CurrentSettingsChoices());
+                if (done.Id == "settings-render-ext")
+                {
+                    Interlocked.Increment(ref _imageGeneration);
+                    if (_picker is not null && _pickerAction == "settings")
+                        _picker.ReplaceChoices(CurrentSettingsChoices());
+                }
                 if (done.PreemptedByApproval) AppendLine("info", notice, images: result.Images);
                 else Info(notice, result.Images);
             }
@@ -544,10 +549,21 @@ internal sealed partial class TuiController
     {
         if (c.Kind == CommandKind.Session)
         {
-            if (c.Id == "rename" && argument.Length == 0)
+            if (c.Id == "rename")
             {
-                BeginRenameEdit();
-                return;
+                var renameArg = argument.Trim();
+                if (renameArg.Length == 0)
+                {
+                    OpenRenameMenu();
+                    return;
+                }
+                if (renameArg.Equals("auto", StringComparison.OrdinalIgnoreCase) ||
+                    renameArg.Equals("ai", StringComparison.OrdinalIgnoreCase) ||
+                    renameArg.Equals("总结", StringComparison.Ordinal))
+                {
+                    TriggerManualAiRename();
+                    return;
+                }
             }
             if (c.Id == "steer" && argument.Length == 0)
             {

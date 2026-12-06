@@ -1,5 +1,7 @@
+using Fufucode.Fui;
 using Fufucode.Fui.Tests;
 
+FuiAudioPlayer.SuppressPlaybackForTests = true;
 var failed = new List<string>();
 async Task Suite(string name, Func<Task> run)
 {
@@ -52,6 +54,7 @@ await Sync("formula, Typst & TikZ", FormulaTypstTikzTests.Run);
 await Sync("diagram render", DiagramRenderTests.Run);
 await Suite("diagram plugins", DiagramPluginTests.RunAsync);
 await Suite("integration render wave", IntegrationRenderWaveTests.RunAsync);
+await Suite("ask_user, audio notifications & title wave", InteractiveAskAudioAndTitleTests.RunAsync);
 if (failed.Count > 0)
 {
     Console.Error.WriteLine($"\nTOTAL FAILED: {failed.Count} ({string.Join(", ", failed)})");

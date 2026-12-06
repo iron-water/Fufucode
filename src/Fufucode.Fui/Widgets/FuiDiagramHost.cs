@@ -38,6 +38,9 @@ internal sealed class FuiDiagramHost : IDisposable
     private readonly object _gate = new();
     private ExtensionRuntime? _attached;
     private readonly bool _ownsRuntime;
+    private long _generation;
+
+    internal long Generation => Volatile.Read(ref _generation);
 
     internal FuiDiagramHost() { }
 
@@ -45,12 +48,27 @@ internal sealed class FuiDiagramHost : IDisposable
     {
         _attached = runtime ?? throw new ArgumentNullException(nameof(runtime));
         _ownsRuntime = ownsRuntime;
+        _attached.Changed += OnRuntimeChanged;
+        Interlocked.Increment(ref _generation);
     }
+
+    private void OnRuntimeChanged() => Interlocked.Increment(ref _generation);
 
     internal void Attach(ExtensionRuntime runtime)
     {
         ArgumentNullException.ThrowIfNull(runtime);
-        lock (_gate) _attached = runtime;
+        lock (_gate)
+        {
+            if (ReferenceEquals(_attached, runtime))
+            {
+                Interlocked.Increment(ref _generation);
+                return;
+            }
+            if (_attached is not null) _attached.Changed -= OnRuntimeChanged;
+            _attached = runtime;
+            _attached.Changed += OnRuntimeChanged;
+            Interlocked.Increment(ref _generation);
+        }
     }
 
     internal void Detach(ExtensionRuntime runtime)
@@ -59,7 +77,11 @@ internal sealed class FuiDiagramHost : IDisposable
         lock (_gate)
         {
             if (ReferenceEquals(_attached, runtime))
+            {
+                _attached.Changed -= OnRuntimeChanged;
                 _attached = null;
+                Interlocked.Increment(ref _generation);
+            }
         }
     }
 
@@ -355,9 +377,12 @@ internal sealed class FuiDiagramHost : IDisposable
         ExtensionRuntime? toDispose = null;
         lock (_gate)
         {
+            if (_attached is not null)
+                _attached.Changed -= OnRuntimeChanged;
             if (_ownsRuntime)
                 toDispose = _attached;
             _attached = null;
+            Interlocked.Increment(ref _generation);
         }
         toDispose?.DisposeAsync().AsTask().GetAwaiter().GetResult();
     }

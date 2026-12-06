@@ -244,7 +244,7 @@ internal sealed class TerminalSurface : IDisposable
             var repaint = !ReferenceEquals(_paintedTheme, _theme) || _paintedHyperlinks != _hyperlinks.Enabled ||
                 previousCell != _paintedCell;
             _diffBuffer.Clear();
-            var nextTitle = FuiTerminalTitle.FormatWindowTitle(view);
+            var nextTitle = FuiTerminalTitle.FormatWindowTitle(view, Environment.TickCount64);
             var titleChanged = !string.Equals(_lastWindowTitle, nextTitle, StringComparison.Ordinal);
             if (titleChanged)
             {

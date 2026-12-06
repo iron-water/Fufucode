@@ -27,6 +27,7 @@ internal static class Program
             }
         }
 
+        FuiSettingsStore? loadedSettings = null;
         ConsoleCancelEventHandler cancel = (_, e) => { e.Cancel = true; lifetime.Cancel(); };
         Console.CancelKeyPress += cancel;
         try
@@ -35,6 +36,7 @@ internal static class Program
             // Also isolate tools which consult the process environment rather than the session's layout.
             Environment.SetEnvironmentVariable(AppDataLayout.RootEnvironmentVariable, layout.Root);
             var settings = FuiSettingsStore.Load(layout.Root);
+            loadedSettings = settings;
             var terminal = FuiTerminalDetector.DetectCurrent();
             using var surface = new TerminalSurface(settings.Current.Theme, terminal, onInput: SignalWake,
                 borderColor: settings.Current.BorderColor);
@@ -43,7 +45,8 @@ internal static class Program
                 terminal: terminal, terminalState: surface.DiagnosticsState(layout.Root),
                 notification: (current, title, body) => surface.Notify(current, title, body),
                 osc52Copy: surface.WriteOsc52Copy,
-                wake: SignalWake);
+                wake: SignalWake,
+                soundPlayer: (timbre, sync) => FuiAudioPlayer.Play(timbre, synchronous: sync));
             try
             {
                 var lastAnimBucket = -1L;
@@ -119,8 +122,28 @@ internal static class Program
             }
         }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { return 130; }
-        catch (Exception error) { return Fail(error.GetBaseException().Message, 3); }
+        catch (Exception error)
+        {
+            TryPlayCrashSound(loadedSettings?.Current);
+            return Fail(error.GetBaseException().Message, 3);
+        }
         finally { Console.CancelKeyPress -= cancel; }
+    }
+
+    private static void TryPlayCrashSound(FuiSettings? settings)
+    {
+        try
+        {
+            if (settings is not null && !settings.NotificationSound) return;
+            var env = FuiTerminalDetector.EnvironmentDictionary();
+            if (FuiTerminalDetector.NotificationsDisabled(env)) return;
+            var sound = settings?.SoundOnError ?? FuiAudioPlayer.DefaultErrorId;
+            FuiAudioPlayer.Play(sound, synchronous: true);
+        }
+        catch
+        {
+            // Crash sound must never mask the actual exception or exit code.
+        }
     }
 
     private static async Task WatchChannelAsync(ChannelReader<TuiEvent> reader, Action signal, CancellationToken ct)

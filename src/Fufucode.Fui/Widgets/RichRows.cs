@@ -108,6 +108,7 @@ internal sealed partial class RichRows
     private string? _projectRoot;
     private Func<string, ResolvedImage?>? _resolveImage;
     private FuiDiagramHost? _diagramHostOverride;
+    private long _diagramGeneration = -1;
     private IReadOnlyList<TuiImage>? _attached;
     private int _safePrefixChars;
     private int _safeRowCount;
@@ -235,9 +236,11 @@ internal sealed partial class RichRows
         var mdOpts = markdownOptions ?? MarkdownRenderOptions.Default;
         var resolvedMathOpts = FormulaRaster.ResolveOptions(cell, mathOptions);
 
+        var diagramGen = DiagramHost.Generation;
         var configChanged = width != _width || cell != _cell || allowMarkdown != _allowMarkdown ||
             allowMath != _allowMath || baseInk != _baseInk || mdOpts != _markdownOptions ||
-            resolvedMathOpts != _mathOptions || !string.Equals(projectRoot, _projectRoot, StringComparison.Ordinal);
+            resolvedMathOpts != _mathOptions || !string.Equals(projectRoot, _projectRoot, StringComparison.Ordinal) ||
+            diagramGen != _diagramGeneration;
 
         if (!configChanged && !_hasLoadingImage && ReferenceEquals(rawText, _rawSource) && ReferenceEquals(attached, _attached))
             return;
@@ -296,6 +299,7 @@ internal sealed partial class RichRows
         _markdownOptions = mdOpts;
         _mathOptions = resolvedMathOpts;
         _projectRoot = projectRoot;
+        _diagramGeneration = diagramGen;
         _resolveImage = resolveImage;
         _attached = attached;
         _sawLoadingImageInPass = false;

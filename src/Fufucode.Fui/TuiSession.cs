@@ -50,7 +50,8 @@ internal abstract record TuiEvent
     public sealed record Approval(string Id, string Text, bool AllowSession = false) : TuiEvent;
     public sealed record ApprovalClosed(string Id) : TuiEvent;
     public sealed record DialogRequest(string Id, string Method, string Title, string? Body = null,
-        IReadOnlyList<string>? Options = null, string? Placeholder = null, string? Prefill = null) : TuiEvent;
+        IReadOnlyList<string>? Options = null, string? Placeholder = null, string? Prefill = null,
+        string? PayloadJson = null) : TuiEvent;
     public sealed record DialogClosed(string Id) : TuiEvent;
     public sealed record AgentsChanged(FuiAgentActivitySnapshot Snapshot) : TuiEvent;
     public sealed record TurnFinished(FuiTurnOutcome Outcome, string? Summary) : TuiEvent;
@@ -187,6 +188,7 @@ internal interface IFuiSessionSyncSession
     string? LoadPersistedDraft();
     void SavePersistedDraft(string text);
     bool CanAutoTitle();
+    bool IsNameUserSet => false;
     void MarkAutoTitleAttempted();
 }
 

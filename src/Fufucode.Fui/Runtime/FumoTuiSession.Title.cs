@@ -49,16 +49,16 @@ internal sealed partial class FumoTuiSession : IFuiSessionTitleSession
         var client = ModelApi.CreateClient(endpoint.Api, endpoint.BaseUrl, apiKey, targetModel);
         try
         {
-            var promptSnippet = ClipForTitle(userPrompt, 500);
-            var replySnippet = ClipForTitle(assistantReply, 500);
+            var promptSnippet = ClipForTitle(userPrompt, 1200);
+            var replySnippet = ClipForTitle(assistantReply, 900);
             var systemMsg = new PureAgentMessage(
                 PureAgentRole.System,
-                "为以下技术对话生成一个简洁的会话标题。要求：使用与用户相同的语言，4到16个汉字（或2到6个英文词），只输出标题本身，不要引号、标点、编号或解释。");
+                "为以下技术对话总结一个简洁准确的会话标题（概括当前核心主题）。要求：使用与用户相同的语言，4到16个汉字（或2到6个英文词），只输出标题本身，不要引号、标点、编号或解释。");
             var userMsg = new PureAgentMessage(
                 PureAgentRole.User,
                 string.IsNullOrWhiteSpace(replySnippet)
-                    ? $"用户：{promptSnippet}"
-                    : $"用户：{promptSnippet}\n\n助手：{replySnippet}");
+                    ? $"对话内容：\n{promptSnippet}"
+                    : $"用户内容：\n{promptSnippet}\n\n最新助手回复：\n{replySnippet}");
             var request = new PureModelRequest([systemMsg, userMsg], Array.Empty<string>(), ModelId: targetModel);
             var response = await client.GenerateAsync(request, timeoutCts.Token).ConfigureAwait(false);
             return FuiTerminalTitle.NormalizeSessionTitle(response.Text);

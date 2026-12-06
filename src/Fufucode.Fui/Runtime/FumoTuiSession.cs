@@ -477,6 +477,15 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
         catch { return true; }
     }
 
+    public bool IsNameUserSet
+    {
+        get
+        {
+            try { return SessionPresentation.Load(_project.Manager.Metadata, Id).NameUserSet; }
+            catch { return false; }
+        }
+    }
+
     public void MarkAutoTitleAttempted()
     {
         try
@@ -650,7 +659,7 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
     private void OnNativeRequest(ExtensionUiRequest request)
     {
         if (request.Method == "confirm") return;
-        if (request.Method is "select" or "input" or "editor")
+        if (request.Method is "ask_user" or "select" or "input" or "editor")
         {
             var id = $"{request.Generation:N}:{request.Id}";
             var payload = request.Payload;
@@ -666,6 +675,7 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
 
             var title = Field("title") ?? request.Method switch
             {
+                "ask_user" => "模型提问",
                 "select" => "请选择一项",
                 "input" => "请输入内容",
                 "editor" => "编辑内容",
@@ -675,12 +685,13 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
             var options = Options();
             var placeholder = Field("placeholder");
             var prefill = Field("prefill");
+            var payloadJson = request.Method == "ask_user" ? payload.GetRawText() : null;
             lock (_lifecycle)
             {
                 if (_closing) return;
                 _visibleDialogs[id] = request;
             }
-            _events.Writer.TryWrite(new TuiEvent.DialogRequest(id, request.Method, title, message, options, placeholder, prefill));
+            _events.Writer.TryWrite(new TuiEvent.DialogRequest(id, request.Method, title, message, options, placeholder, prefill, payloadJson));
             return;
         }
         _ = DeclineUnsupportedAsync(request);

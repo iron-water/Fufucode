@@ -154,7 +154,7 @@ public sealed partial class ProductionToolDispatcher : IPureToolDispatcher, ICap
     // 描述符和执行函数由每个原语一起声明；管线没有第二张工具名白名单。
     private static readonly Lazy<IReadOnlyDictionary<string, Primitive>> Registry = new(BuildRegistry);
     private static IReadOnlyDictionary<string, Primitive> BuildRegistry() =>
-        new[] { ReadFile, WriteFile, EditFile, ListDir, GrepSearch, GlobFiles, RunCommand, UpdatePlan }
+        new[] { ReadFile, WriteFile, EditFile, ListDir, GrepSearch, GlobFiles, RunCommand, UpdatePlan, AskUser }
             .Select(item => item with { Descriptor = item.Descriptor with { Source = ToolSource.Primitive, Origin = "kernel" } })
             .ToDictionary(item => item.Descriptor.Name, StringComparer.Ordinal);
     public static CapabilityDescriptor Describe(string name) => Registry.Value.TryGetValue(name, out var item)
@@ -173,7 +173,7 @@ public sealed partial class ProductionToolDispatcher : IPureToolDispatcher, ICap
         ArgumentNullException.ThrowIfNull(call);
         cancellationToken.ThrowIfCancellationRequested();
 
-        // Plan 模式权限守卫：只允许明确只读的原生工具与 update_plan。
+        // Plan 模式权限守卫：只允许明确只读的原生工具与 update_plan / ask_user。
         // 第三方插件/MCP/子代理无法证明只读，统一按变更性拦截。
         if (Mode == PermissionMode.Plan && !Describe(call.Name).PlanSafe)
         {

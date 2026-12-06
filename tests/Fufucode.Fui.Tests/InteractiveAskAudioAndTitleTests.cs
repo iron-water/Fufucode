@@ -1,0 +1,399 @@
+using System.Text;
+using System.Text.Json;
+using System.Threading.Channels;
+using Fufucode.App.Abstractions;
+using Fufucode.Core;
+using Fufucode.Core.Backend;
+using Fufucode.Fui;
+
+namespace Fufucode.Fui.Tests;
+
+internal static class InteractiveAskAudioAndTitleTests
+{
+    internal static async Task RunAsync()
+    {
+        AudioSynthesizerProducesValidWavForAllPresets();
+        await MultiEventNotificationsAndSoundAuditionAsync();
+        DynamicTitleBarAndRenameModes();
+        await EveryTurnAutoTitleAndManualAiRenameAsync();
+        await AskUserPrimitiveAndTuiWidgetEndToEndAsync();
+        AskUserToolCardProjection();
+        MutedGrayContrastAndNoDoubleDimming();
+    }
+
+    private static void AudioSynthesizerProducesValidWavForAllPresets()
+    {
+        foreach (var preset in FuiAudioPlayer.Presets)
+        {
+            if (preset.Id == FuiAudioPlayer.OffId) continue;
+            var wav = FuiAudioPlayer.SynthesizeWav(preset.Id);
+            Require(wav.Length > 44, $"preset {preset.Id} generates non-empty WAV");
+            Require(Encoding.ASCII.GetString(wav, 0, 4) == "RIFF" &&
+                    Encoding.ASCII.GetString(wav, 8, 4) == "WAVE" &&
+                    Encoding.ASCII.GetString(wav, 12, 4) == "fmt " &&
+                    Encoding.ASCII.GetString(wav, 36, 4) == "data",
+                $"preset {preset.Id} emits valid RIFF/WAVE PCM header");
+        }
+        Eq("chime", FuiAudioPlayer.SoundIdFor(FuiSettings.Default, FuiNotificationEventKind.Complete), "default complete chime");
+        Eq("pulse", FuiAudioPlayer.SoundIdFor(FuiSettings.Default, FuiNotificationEventKind.Attention), "default attention chime");
+        Eq("alert", FuiAudioPlayer.SoundIdFor(FuiSettings.Default, FuiNotificationEventKind.Error), "default error chime");
+        Eq("off", FuiAudioPlayer.SoundIdFor(FuiSettings.Default with { NotificationSound = false }, FuiNotificationEventKind.Complete),
+            "master sound switch mutes all chimes");
+    }
+
+    private static async Task MultiEventNotificationsAndSoundAuditionAsync()
+    {
+        var root = Directory.CreateTempSubdirectory("fui-notify-audio-");
+        try
+        {
+            var store = FuiSettingsStore.Load(root.FullName);
+            var played = new List<(string Timbre, bool Sync)>();
+            var desktopNotices = new List<string>();
+            var session = new WaveDialogSession();
+            var ui = new TuiController(
+                session,
+                CancellationToken.None,
+                dataRoot: root.FullName,
+                settings: store,
+                notification: (_, _, body) => desktopNotices.Add(body),
+                soundPlayer: (timbre, sync) => played.Add((timbre, sync)));
+
+            // 1. Completed turn plays complete chime.
+            session.Emit(new TuiEvent.TurnFinished(FuiTurnOutcome.Completed, "ok"));
+            ui.Update();
+            Require(played.Any(p => p.Timbre == "chime"), "completed turn triggers default complete chime");
+            Require(desktopNotices.Any(n => n.Contains("回合已完成", StringComparison.Ordinal)), "completed turn emits desktop notification");
+
+            // 2. Approval / Q&A plays distinct attention chime.
+            played.Clear();
+            session.Emit(new TuiEvent.Approval("ap-1", "allow run_command?"));
+            ui.Update();
+            Require(played.Any(p => p.Timbre == "pulse"), "approval request triggers distinct attention chime");
+            session.Emit(new TuiEvent.ApprovalClosed("ap-1"));
+            ui.Update();
+            ui.Painted(0, true);
+
+            // 3. Failed turn plays distinct error chime.
+            played.Clear();
+            session.Emit(new TuiEvent.TurnFinished(FuiTurnOutcome.Failed, "HTTP 500"));
+            ui.Update();
+            Require(played.Any(p => p.Timbre == "alert"), "failed turn triggers distinct error chime");
+
+            // 4. Settings sound audition: open /settings notifications, press Enter on sound-complete, move down => immediate preview!
+            played.Clear();
+            Type(ui, "/settings notifications");
+            Submit(ui);
+            var view = ui.View();
+            Require(view.Overlay is { Title: var title } && title.Contains("通知与提示音", StringComparison.Ordinal),
+                $"/settings notifications opens dedicated notification & audio submenu (got overlay={view.Overlay?.Title ?? "<null>"}, draft={view.Draft})");
+
+            // Select "sound-complete" and press Enter to open 1-click audition picker.
+            var items = view.Overlay!.Items;
+            var completeIdx = -1;
+            for (var i = 0; i < items.Count; i++)
+                if (items[i].Value == "sound-complete") { completeIdx = i; break; }
+            Require(completeIdx >= 0, "sound-complete setting listed in notifications submenu");
+            for (var step = 0; step < items.Count && ui.View().Overlay!.Selected != completeIdx; step++)
+                ui.Key(new('\0', ConsoleKey.DownArrow, false, false, false), 20, 0);
+            ui.Key(new('\r', ConsoleKey.Enter, false, false, false), 20, 0);
+            ui.Update();
+            Require(ui.View().Overlay is { Title: var pickTitle } && pickTitle.Contains("试听", StringComparison.Ordinal),
+                "Enter on sound setting opens live audition picker");
+
+            // Moving down to "marimba" plays live preview immediately.
+            ui.Key(new('\0', ConsoleKey.DownArrow, false, false, false), 20, 0);
+            ui.Update();
+            Require(played.Any(p => p.Timbre == "marimba"), "moving cursor in sound picker immediately auditions timbre");
+
+            // Pressing Enter saves "marimba" to disk!
+            ui.Key(new('\r', ConsoleKey.Enter, false, false, false), 20, 0);
+            ui.Update();
+            Eq("marimba", FuiSettingsStore.Load(root.FullName).Current.SoundOnComplete,
+                "chosen timbre persists cleanly to settings.json");
+            await Task.CompletedTask;
+        }
+        finally
+        {
+            root.Delete(true);
+        }
+    }
+
+    private static void DynamicTitleBarAndRenameModes()
+    {
+        var baseView = new TuiView(@"C:\Projects\Fufucode", "s1", "m", "就绪", [], "", 0, 0, null, SessionTitle: "测试标题");
+        var busy0 = FuiTerminalTitle.FormatWindowTitle(baseView with { Busy = true }, 0);
+        var busy1 = FuiTerminalTitle.FormatWindowTitle(baseView with { Busy = true }, 350);
+        Require(busy0.StartsWith("◐ ", StringComparison.Ordinal) && busy1.StartsWith("◓ ", StringComparison.Ordinal),
+            "working terminal title bar rotates live spinner glyph across ticks");
+
+        var think0 = FuiTerminalTitle.FormatWindowTitle(baseView with { Busy = true, LiveThinkingLine = "正在分析" }, 0);
+        var think1 = FuiTerminalTitle.FormatWindowTitle(baseView with { Busy = true, LiveThinkingLine = "正在分析" }, 350);
+        Require(think0.StartsWith("◆ ", StringComparison.Ordinal) && think1.StartsWith("◈ ", StringComparison.Ordinal),
+            "thinking terminal title bar animates crystal glyph dynamically");
+
+        var errTitle = FuiTerminalTitle.FormatWindowTitle(baseView with { Status = "回合失败" }, 1000);
+        Require(errTitle.StartsWith("× ", StringComparison.Ordinal), "failed idle state reflects × glyph in title bar");
+
+        var intTitle = FuiTerminalTitle.FormatWindowTitle(baseView with { Status = "已中断" }, 1000);
+        Require(intTitle.StartsWith("■ ", StringComparison.Ordinal), "interrupted idle state reflects ■ glyph in title bar");
+    }
+
+    private static async Task EveryTurnAutoTitleAndManualAiRenameAsync()
+    {
+        var root = Directory.CreateTempSubdirectory("fui-title-modes-");
+        try
+        {
+            var store = FuiSettingsStore.Load(root.FullName);
+            store.Update(s => s with { AutoTitleMode = "every" });
+            var session = new WaveDialogSession();
+            var ui = new TuiController(session, CancellationToken.None, dataRoot: root.FullName, settings: store);
+
+            // Turn 1
+            session.Emit(new TuiEvent.Message("u1", "user", "第一步：修表格"));
+            session.Emit(new TuiEvent.Message("a1", "assistant", "已修复表格渲染"));
+            session.Emit(new TuiEvent.TurnFinished(FuiTurnOutcome.Completed, "done"));
+            await WaitUntilAsync(() => { ui.Update(); return session.GenerateCalls == 1; });
+            Eq("AI标题-1", session.SessionTitle, "every-turn mode names turn 1");
+
+            // Turn 2 updates title again because NameUserSet == false!
+            session.Emit(new TuiEvent.Message("u2", "user", "第二步：加音频通知"));
+            session.Emit(new TuiEvent.Message("a2", "assistant", "已实现提示音系统"));
+            session.Emit(new TuiEvent.TurnFinished(FuiTurnOutcome.Completed, "done"));
+            await WaitUntilAsync(() => { ui.Update(); return session.GenerateCalls == 2; });
+            Eq("AI标题-2", session.SessionTitle, "every-turn mode updates title after turn 2");
+
+            // Manual user lock prevents automatic overwrite on turn 3
+            session.UserLockedName = true;
+            session.Emit(new TuiEvent.Message("u3", "user", "第三步：别改我的名字"));
+            session.Emit(new TuiEvent.Message("a3", "assistant", "好的"));
+            session.Emit(new TuiEvent.TurnFinished(FuiTurnOutcome.Completed, "done"));
+            ui.Update();
+            await Task.Delay(80);
+            ui.Update();
+            Eq(2, session.GenerateCalls, "every-turn mode respects manually renamed title");
+
+            // Human-triggered /rename auto overrides even when previously named!
+            Type(ui, "/rename auto");
+            Submit(ui);
+            await WaitUntilAsync(() => { ui.Update(); return session.GenerateCalls == 3; });
+            Eq("AI标题-3", session.SessionTitle, "/rename auto triggers manual AI summarize & rename");
+
+            // Bare /rename opens 2-option rename mode menu (manual vs AI).
+            Type(ui, "/rename");
+            Submit(ui);
+            Require(ui.View().Overlay is { Items.Count: 2 } menu &&
+                    menu.Items.Any(c => c.Value == "manual") &&
+                    menu.Items.Any(c => c.Value == "ai"),
+                "bare /rename offers both manual input and AI summarize rename");
+        }
+        finally
+        {
+            root.Delete(true);
+        }
+    }
+
+    private static async Task AskUserPrimitiveAndTuiWidgetEndToEndAsync()
+    {
+        // 1. Primitive descriptor & PlanSafe verification + headless fallback + handler round-trip.
+        var desc = ProductionToolDispatcher.Describe("ask_user");
+        Require(desc.PlanSafe && !desc.ChangesWorkspace && desc.Source == ToolSource.Primitive,
+            "ask_user is a PlanSafe FUMO kernel primitive alongside update_plan");
+        Require(ProductionToolDispatcher.GetBuiltinToolDefinitions().Any(d => d.Name == "ask_user"),
+            "ask_user is registered in builtin tool definitions");
+
+        var tempDir = Directory.CreateTempSubdirectory("fui-ask-prim-");
+        try
+        {
+            var dispatcher = new ProductionToolDispatcher(tempDir.FullName) { Mode = PermissionMode.Plan };
+            const string askArgs = """
+                {
+                  "title": "确认实现细节",
+                  "questions": [
+                    {
+                      "id": "arch",
+                      "header": "存储方案",
+                      "question": "希望使用哪种本地存储？",
+                      "options": [
+                        { "label": "SQLite", "description": "单文件事务安全", "recommended": true },
+                        { "label": "JSONL", "description": "纯文本易查看" }
+                      ]
+                    },
+                    {
+                      "id": "features",
+                      "header": "附加能力",
+                      "question": "需要哪些辅助能力？",
+                      "multi_select": true,
+                      "options": [
+                        { "label": "提示音" },
+                        { "label": "桌面通知" }
+                      ]
+                    }
+                  ]
+                }
+                """;
+
+            // Headless without handler returns clean error without hanging.
+            var noUiRes = await dispatcher.DispatchAsync(new PureToolCall("c0", "ask_user", askArgs));
+            Require(!noUiRes.Success && noUiRes.Content.Contains("交互式问答界面", StringComparison.Ordinal),
+                "ask_user fails cleanly in headless mode without blocking");
+
+            // With handler in Plan mode succeeds cleanly!
+            dispatcher.AskUserHandler = (req, _) => Task.FromResult(new UserQuestionResponse(
+                Cancelled: false,
+                Answers:
+                [
+                    new UserQuestionAnswer("arch", ["SQLite"]),
+                    new UserQuestionAnswer("features", ["提示音", "桌面通知"], "音量适中")
+                ]));
+            var okRes = await dispatcher.DispatchAsync(new PureToolCall("c1", "ask_user", askArgs));
+            Require(okRes.Success &&
+                    okRes.Content.Contains("\"status\":\"answered\"", StringComparison.Ordinal) &&
+                    okRes.Content.Contains("SQLite", StringComparison.Ordinal) &&
+                    okRes.Content.Contains("音量适中", StringComparison.Ordinal),
+                "ask_user executes in Plan mode and returns structured answers JSON");
+
+            // 2. Interactive TUI multi-question widget keyboard flow + attention chime!
+            var played = new List<string>();
+            var session = new WaveDialogSession();
+            var ui = new TuiController(session, CancellationToken.None, soundPlayer: (t, _) => played.Add(t));
+            session.Emit(new TuiEvent.DialogRequest("req-1", "ask_user", "确认实现细节", PayloadJson: askArgs));
+            ui.Update();
+
+            Require(played.Contains("pulse"), "opening ask_user Q&A dialog plays attention chime");
+            Require(ui.ActiveDialog is not null && ui.ActiveDialog.Tabs is { Count: 2 },
+                "multi-question ask_user opens tabbed interactive FuiDialog");
+
+            var frame = new TerminalLayout().Arrange(ui.View(), 100, 28);
+            var text = string.Join('\n', frame.Rows.Select(r => r.Text));
+            Require(text.Contains("存储方案", StringComparison.Ordinal) &&
+                    text.Contains("附加能力", StringComparison.Ordinal) &&
+                    text.Contains("★ 推荐", StringComparison.Ordinal) &&
+                    text.Contains("单文件事务安全", StringComparison.Ordinal),
+                "FuiDialogPanel renders question tabs, recommended badge, and option descriptions");
+
+            // Question 1: press Down to choose "JSONL", then Enter advances to Question 2!
+            ui.Key(new('\0', ConsoleKey.DownArrow, false, false, false), 28, 0);
+            ui.Key(new('\r', ConsoleKey.Enter, false, false, false), 28, 0);
+            ui.Update();
+            Require(ui.ActiveDialog is not null && ui.ActiveDialog.ActiveTabIndex == 1,
+                "Enter on question 1 advances smoothly to question 2 without closing");
+
+            // Question 2 (multi-select): Space checks option 1 ("提示音"), Down + Space checks option 2 ("桌面通知"), Enter submits!
+            ui.Key(new(' ', ConsoleKey.Spacebar, false, false, false), 28, 0);
+            ui.Key(new('\0', ConsoleKey.DownArrow, false, false, false), 28, 0);
+            ui.Key(new(' ', ConsoleKey.Spacebar, false, false, false), 28, 0);
+            ui.Key(new('\r', ConsoleKey.Enter, false, false, false), 28, 0);
+            ui.Update();
+
+            Require(ui.ActiveDialog is null, "Enter on final question submits and closes Q&A dialog");
+            Require(session.LastDialogResponse is { Kind: PiExtensionUiResponseKind.Value, Value: { Length: > 0 } json } &&
+                    json.Contains("JSONL", StringComparison.Ordinal) &&
+                    json.Contains("提示音", StringComparison.Ordinal) &&
+                    json.Contains("桌面通知", StringComparison.Ordinal),
+                "submitted Q&A response carries all multi-question selections back to FUMO");
+        }
+        finally
+        {
+            tempDir.Delete(true);
+        }
+    }
+
+    private static void AskUserToolCardProjection()
+    {
+        var card = ToolCallProjection.Project(new ToolCallSnapshot(
+            "ask_user",
+            """{"title":"架构确认","questions":[{"id":"q1","header":"方案","question":"选哪套方案？"}]}""",
+            ToolCallStatus.Completed,
+            Output: """{"status":"answered","answers":[{"id":"q1","header":"方案","selected":["SQLite"]}]}"""));
+        Eq(ToolCardKind.AskUser, card.Kind, "ask_user classifies as ToolCardKind.AskUser");
+        Eq("问答", card.Verb, "ask_user verb is 问答");
+        Require(card.Sections.Any(s => s.Title == "回答" && s.Lines.Any(l => l.Text.Contains("SQLite", StringComparison.Ordinal))),
+            "ask_user tool card projects structured answers cleanly");
+    }
+
+    private static void MutedGrayContrastAndNoDoubleDimming()
+    {
+        var dark = TuiTheme.Resolve("dark", colorTerm: "truecolor");
+        var quietStyle = dark.Style(Ink.Quiet);
+        Require(!quietStyle.StartsWith("\x1b[2;", StringComparison.Ordinal) &&
+                !quietStyle.StartsWith("\x1b[2m", StringComparison.Ordinal) &&
+                quietStyle == "\x1b[38;2;166;176;188m",
+            $"TrueColor Quiet ink avoids ANSI SGR 2 double-dimming and uses crisp #A6B0BC (got {quietStyle.Replace("\x1b", "\\x1b")})");
+    }
+
+    private static void Type(TuiController ui, string text)
+    {
+        foreach (var ch in text)
+            ui.Key(new(ch, (ConsoleKey)0, false, false, false), 20, 0);
+    }
+
+    private static void Submit(TuiController ui) =>
+        ui.Key(new('\r', ConsoleKey.Enter, false, false, true), 20, 0);
+
+    private static async Task WaitUntilAsync(Func<bool> predicate, int timeoutMs = 3000)
+    {
+        var deadline = Environment.TickCount64 + timeoutMs;
+        while (Environment.TickCount64 < deadline)
+        {
+            if (predicate()) return;
+            await Task.Delay(15);
+        }
+        throw new InvalidOperationException("Timed out waiting for async condition.");
+    }
+
+    private static void Require(bool condition, string message)
+    {
+        if (!condition) throw new InvalidOperationException(message);
+    }
+
+    private static void Eq<T>(T expected, T actual, string message)
+    {
+        if (!EqualityComparer<T>.Default.Equals(expected, actual))
+            throw new InvalidOperationException($"{message}: expected <{expected}>, got <{actual}>");
+    }
+
+    private sealed class WaveDialogSession : ITuiSession, IFuiDialogSession, IFuiSessionTitleSession, IFuiSessionSyncSession, IFuiWorkbenchSession
+    {
+        private readonly Channel<TuiEvent> _events = Channel.CreateUnbounded<TuiEvent>();
+        public string Project => @"C:\Projects\Fufucode";
+        public string Id => "wave-ask-1";
+        public string? Model => "test/model";
+        public IReadOnlyList<TuiLine> History => [];
+        public ChannelReader<TuiEvent> Events => _events.Reader;
+        public string? SessionTitle { get; private set; }
+        public int GenerateCalls { get; private set; }
+        public bool UserLockedName { get; set; }
+        public PiExtensionUiResponse? LastDialogResponse { get; private set; }
+
+        public void Emit(TuiEvent ev) => _events.Writer.TryWrite(ev);
+        public Task SendAsync(string text, CancellationToken ct) => Task.CompletedTask;
+        public Task StopAsync(CancellationToken ct) => Task.CompletedTask;
+        public Task RespondAsync(string id, bool allow, CancellationToken ct) => Task.CompletedTask;
+        public Task RespondDialogAsync(string id, PiExtensionUiResponse response, CancellationToken ct)
+        {
+            LastDialogResponse = response;
+            return Task.CompletedTask;
+        }
+        public Task<string?> GenerateAutoTitleAsync(string userPrompt, string assistantReply, string? preferredModel, CancellationToken ct)
+        {
+            GenerateCalls++;
+            return Task.FromResult<string?>($"AI标题-{GenerateCalls}");
+        }
+        public Task RenameSessionAsync(string title, CancellationToken ct)
+        {
+            SessionTitle = title;
+            return Task.CompletedTask;
+        }
+        public void PollExternalChanges() { }
+        public string? LoadPersistedDraft() => null;
+        public void SavePersistedDraft(string text) { }
+        public bool CanAutoTitle() => !UserLockedName && GenerateCalls == 0;
+        public bool IsNameUserSet => UserLockedName;
+        public void MarkAutoTitleAttempted() { }
+        public Task<IReadOnlyList<FuiChoice>> ChoicesAsync(string command, CancellationToken ct) =>
+            Task.FromResult<IReadOnlyList<FuiChoice>>([]);
+        public Task<FuiActionResult> ExecuteAsync(string command, string argument, CancellationToken ct) =>
+            Task.FromResult(new FuiActionResult("ok"));
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+}

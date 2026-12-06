@@ -404,12 +404,25 @@ internal static class FeedbackWaveTests
         var text = string.Join('\n', frame.Rows.Select(r => r.Text));
         Require(text.Contains("TODO 1/3", StringComparison.Ordinal) && text.Contains("实现功能", StringComparison.Ordinal),
             "above-composer Plan/Todo dock renders live plan items");
-        var thinkingRow = frame.Rows.FirstOrDefault(r => r.Text.Contains("Thinking", StringComparison.Ordinal));
+        var thinkingRow = frame.Rows.LastOrDefault(r =>
+            r.Text.Contains("正在分析并发调度路径", StringComparison.Ordinal) &&
+            r.Text.IndexOfAny(['◆', '◈', '◇', '⊹']) >= 0);
         Require(!string.IsNullOrEmpty(thinkingRow.Text) &&
-                thinkingRow.Text.Contains("正在分析并发调度路径", StringComparison.Ordinal) &&
-                thinkingRow.Text.IndexOfAny(['♩', '♪', '♫', '♬']) >= 0 &&
-                thinkingRow.Spans is { Count: > 3 },
-            "Fufucode Thinking dock renders bouncing musical notes and animated letters");
+                thinkingRow.Spans is { Count: > 3 } &&
+                thinkingRow.Spans.Any(s => s.FgRgb is not null),
+            "Fufucode Thinking dock renders purple fracture animation");
+        var holdSpans = FuiComposerDocks.BuildFractureThinkingSpans(2400, isLightTheme: false);
+        Require(string.Concat(holdSpans.Select(s => s.Text)).Contains("Thinking", StringComparison.Ordinal),
+            "Thinking fracture animation reassembles cleanly to intact 'Thinking' during hold phase");
+        var crackedSpans = FuiComposerDocks.BuildFractureThinkingSpans(600, isLightTheme: false);
+        var crackedText = string.Concat(crackedSpans.Select(s => s.Text));
+        Require(!crackedText.Contains("Thinking", StringComparison.Ordinal),
+            "Thinking fracture animation cracks/fragments letters mid-wave");
+        var intactRgb = FuiComposerDocks.InterpolateFracturePurple(0.0, isLightTheme: false);
+        var fracturedRgb = FuiComposerDocks.InterpolateFracturePurple(1.0, isLightTheme: false);
+        Require(((fracturedRgb >> 8) & 0xFF) > ((intactRgb >> 8) & 0xFF) &&
+                ((fracturedRgb >> 16) & 0xFF) > ((intactRgb >> 16) & 0xFF),
+            "more fractured characters fade to lighter purple");
         var workingRow = frame.Rows.FirstOrDefault(r => r.Text.Contains("Working…", StringComparison.Ordinal));
         Require(!string.IsNullOrEmpty(workingRow.Text) &&
                 workingRow.Text.IndexOfAny(['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█']) >= 0 &&

@@ -510,12 +510,26 @@ internal sealed partial class TuiController
 
     private IReadOnlyList<FuiChoice> BuildRenderPresetChoices()
     {
-        var maxOn = FuiSettingCatalog.IsRenderMaxEnabled(_settings);
+        var inactiveDiagrams = 0;
+        if (_active is IFuiExtensionSession extSession)
+        {
+            inactiveDiagrams = extSession.Extensions.List()
+                .Count(e => e.Id.StartsWith("diagram.", StringComparison.OrdinalIgnoreCase) &&
+                            (!e.Enabled || e.Phase != Fufucode.Core.Extensions.ExtensionPhase.Active));
+        }
+        var maxOn = FuiSettingCatalog.IsRenderMaxEnabled(_settings) && inactiveDiagrams == 0;
+        var maxLabel = _job?.Id == "settings-render-ext"
+            ? "◐ 一键解锁全部渲染能力  正在启用图表扩展…"
+            : maxOn
+                ? "● 一键解锁全部渲染能力  已全开"
+                : inactiveDiagrams > 0
+                    ? $"✦ 一键解锁全部渲染能力（将同步启用 {inactiveDiagrams} 项图表扩展）"
+                    : "✦ 一键解锁全部渲染能力";
         return
         [
             new(RenderPresetPrefix + "max",
-                maxOn ? "● 一键解锁全部渲染能力  已全开" : "✦ 一键解锁全部渲染能力",
-                "同步开启：Sixel/自动图形 + 行内高清公式 + 语义彩色公式 + TikZ 自动回退本机 TeX + 印刷标点 + 标题自动编号 + 代码行号 + OSC 8 超链接，并自动启用已安装的 Draw.io / PlantUML 图表扩展。",
+                maxLabel,
+                "同步开启：Sixel/自动图形 + 行内高清公式 + 语义彩色公式 + TikZ 自动回退本机 TeX + 印刷标点 + 标题自动编号 + 代码行号 + OSC 8 超链接，并自动启用/重加载 Draw.io 与 PlantUML 图表扩展。",
                 SearchText: "render max 解锁全部 渲染能力 sixel tikz typst drawio plantuml"),
             new(RenderPresetPrefix + "balanced",
                 "◐ 平衡推荐模式",
@@ -531,6 +545,7 @@ internal sealed partial class TuiController
     private IReadOnlyList<FuiChoice> BuildRenderExtensionAndProbeChoices()
     {
         var items = new List<FuiChoice>(4);
+        var updatingDiagrams = _job?.Id == "settings-render-ext";
         if (_active is IFuiExtensionSession extSession)
         {
             var diagramExts = extSession.Extensions.List()
@@ -539,9 +554,16 @@ internal sealed partial class TuiController
                 .ToArray();
             foreach (var ext in diagramExts)
             {
-                var statusNote = ext.Phase == Fufucode.Core.Extensions.ExtensionPhase.Failed
-                    ? $"加载失败：{ext.Error}"
-                    : ext.Enabled ? "已启用（Space/Enter/点击开关可停用）" : "未启用（Space/Enter/点击开关可启用）";
+                var isActive = ext.Enabled && ext.Phase == Fufucode.Core.Extensions.ExtensionPhase.Active;
+                var statusNote = updatingDiagrams
+                    ? "正在启用并加载扩展…"
+                    : ext.Phase == Fufucode.Core.Extensions.ExtensionPhase.Failed
+                        ? $"加载失败：{ext.Error}"
+                        : isActive
+                            ? "已安装并激活（Space/Enter/点击开关可停用）"
+                            : ext.Enabled
+                                ? $"已勾选启用，状态：{ext.Phase}"
+                                : "已内置安装但未启用（Space/Enter/点击开关可立即启用）";
                 items.Add(new(
                     RenderExtPrefix + ext.Id,
                     $"{ext.Manifest.Name} ({ext.Id})",
@@ -552,6 +574,14 @@ internal sealed partial class TuiController
                         BoolValue: ext.Enabled && ext.Phase != Fufucode.Core.Extensions.ExtensionPhase.Failed,
                         SettingKey: RenderExtPrefix + ext.Id)
                 });
+            }
+            if (diagramExts.Length == 0)
+            {
+                items.Add(new(
+                    RenderPresetPrefix + "max",
+                    "Draw.io / PlantUML 扩展（点击重新扫描并启用）",
+                    "未在扩展目录中发现 diagram.* 扩展；请确认 ext/diagram.drawio 与 ext/diagram.plantuml 已部署，或点此触发重新扫描。",
+                    SearchText: "diagram drawio plantuml 扩展 扫描"));
             }
         }
         var termShort = FuiDoctor.ShortTerminalLabel(_terminal, TerminalState());
@@ -680,6 +710,8 @@ internal sealed partial class TuiController
 
         ApplySettings(next, null);
         _status = $"{definition.Label}：{FuiSettingCatalog.GroupValue(_settings, definition)}";
+        if (IsSoundSettingKey(definition.Key))
+            PreviewSound(definition.Read(_settings));
         if (_picker is not null && _pickerAction == "settings")
             _picker.ReplaceChoices(CurrentSettingsChoices());
         Dirty = true;
@@ -985,6 +1017,11 @@ internal sealed partial class TuiController
             OpenBorderColor();
             return;
         }
+        if (IsSoundSettingKey(key))
+        {
+            OpenSoundPicker(definition, categoryId ?? "notifications");
+            return;
+        }
         switch (definition.Kind)
         {
             case FuiSettingKind.MultiSelect:
@@ -1030,22 +1067,45 @@ internal sealed partial class TuiController
         var isMax = preset.Trim().ToLowerInvariant() is "max" or "full" or "all";
         if (isMax && _active is IFuiExtensionSession extSession)
         {
-            var disabledDiagrams = extSession.Extensions.List()
-                .Where(e => e.Id.StartsWith("diagram.", StringComparison.OrdinalIgnoreCase) &&
-                            (!e.Enabled || e.Phase == Fufucode.Core.Extensions.ExtensionPhase.Failed))
-                .Select(e => e.Id)
+            var listedDiagrams = extSession.Extensions.List()
+                .Where(e => e.Id.StartsWith("diagram.", StringComparison.OrdinalIgnoreCase))
                 .ToArray();
-            if (disabledDiagrams.Length > 0 && _job is null)
+            var needsExtensionWork = listedDiagrams.Length == 0 ||
+                listedDiagrams.Any(e => !e.Enabled || e.Phase != Fufucode.Core.Extensions.ExtensionPhase.Active);
+            if (needsExtensionWork && _job is null)
             {
                 Begin("settings-render-ext", async ct =>
                 {
-                    var enabledNames = new List<string>(disabledDiagrams.Length);
-                    foreach (var extId in disabledDiagrams)
+                    if (listedDiagrams.Length == 0)
+                        await extSession.Extensions.RescanAsync(ct).ConfigureAwait(false);
+                    var targets = extSession.Extensions.List()
+                        .Where(e => e.Id.StartsWith("diagram.", StringComparison.OrdinalIgnoreCase) &&
+                                    (!e.Enabled || e.Phase != Fufucode.Core.Extensions.ExtensionPhase.Active))
+                        .ToArray();
+                    if (targets.Length == 0)
                     {
-                        await extSession.Extensions.SetEnabledAsync(extId, true, ct).ConfigureAwait(false);
-                        enabledNames.Add(extId);
+                        return new Result(Action: new("未在扩展根目录找到可启用的 diagram.* 插件（请确认 ext/diagram.drawio 与 ext/diagram.plantuml 已部署）。"));
                     }
-                    return new Result(Action: new($"已同步启用图表扩展：{string.Join("、", enabledNames)}"));
+                    var activeNames = new List<string>(targets.Length);
+                    var failedNotes = new List<string>();
+                    foreach (var ext in targets)
+                    {
+                        await extSession.Extensions.SetEnabledAsync(ext.Id, true, ct).ConfigureAwait(false);
+                        var after = extSession.Extensions.Status(ext.Id);
+                        if (after?.Phase == Fufucode.Core.Extensions.ExtensionPhase.Failed)
+                        {
+                            await extSession.Extensions.RetryAsync(ext.Id, ct).ConfigureAwait(false);
+                            after = extSession.Extensions.Status(ext.Id);
+                        }
+                        if (after?.Phase == Fufucode.Core.Extensions.ExtensionPhase.Active)
+                            activeNames.Add(ext.Id);
+                        else
+                            failedNotes.Add($"{ext.Id}({after?.Error ?? after?.Phase.ToString() ?? "未知状态"})");
+                    }
+                    var parts = new List<string>(2);
+                    if (activeNames.Count > 0) parts.Add($"已同步启用图表扩展：{string.Join("、", activeNames)}");
+                    if (failedNotes.Count > 0) parts.Add($"启用异常：{string.Join("；", failedNotes)}");
+                    return new Result(Action: new(string.Join(" · ", parts)));
                 }, cancellable: true);
             }
         }
@@ -1217,18 +1277,96 @@ internal sealed partial class TuiController
         Dirty = true;
     }
 
-    private void NotifyTurn(TuiEvent.TurnFinished turn)
+    private static bool IsSoundSettingKey(string key) =>
+        key is "sound-complete" or "sound-attention" or "sound-error" or "sound-background";
+
+    private void OpenSoundPicker(FuiSettingDefinition definition, string? returnCategory)
     {
-        if (turn.Outcome is not (FuiTurnOutcome.Completed or FuiTurnOutcome.Failed)) return;
-        var body = turn.Outcome == FuiTurnOutcome.Completed
-            ? $"{Path.GetFileName(_active.Project)} · 回合已完成"
-            : $"{Path.GetFileName(_active.Project)} · 回合失败" +
-              (string.IsNullOrWhiteSpace(turn.Summary) ? "" : " · " + TerminalText.SingleLine(turn.Summary));
+        var current = definition.Read(_settings);
+        var choices = FuiAudioPlayer.Presets.Select(preset =>
+        {
+            var isCur = string.Equals(preset.Id, current, StringComparison.OrdinalIgnoreCase);
+            var label = isCur ? $"● {preset.Label} ({preset.Id}) · 当前" : $"○ {preset.Label} ({preset.Id})";
+            return new FuiChoice(preset.Id, label, preset.Description, SearchText: $"{preset.Id} {preset.Label} {preset.Description}");
+        }).ToArray();
+        _settingsCategory = returnCategory;
+        OpenPicker("sound-pick:" + definition.Key, $"{definition.Label}（点击或移动即可试听）", choices,
+            options: new FuiPickerOptions(
+                Detail: c => c.Detail,
+                PreserveOrder: true,
+                Footer: "↑↓ 移动试听 · 点击/Space 试听 · Enter 保存并返回 · Esc 取消"),
+            selectedValue: current);
+    }
+
+    private void ApplySoundPickerChoice(string settingKey, string presetId)
+    {
+        if (FuiSettingCatalog.Find(settingKey) is not { } definition) return;
+        var next = FuiSettingCatalog.Set(_settings, definition, presetId);
+        ApplySettings(next, null);
+        PreviewSound(presetId);
+        _status = $"{definition.Label}：{FuiAudioPlayer.LabelFor(presetId)}";
+        OpenSettings(categoryId: "notifications", selectedValue: settingKey);
+    }
+
+    private void MaybePreviewSelectedSound()
+    {
+        if (_picker is not null && _pickerAction is { Length: > 0 } act &&
+            act.StartsWith("sound-pick:", StringComparison.Ordinal) &&
+            _picker.Current is { } current)
+        {
+            PreviewSound(current.Value);
+        }
+    }
+
+    private void PreviewSound(string? timbreId)
+    {
+        if (string.IsNullOrWhiteSpace(timbreId) || string.Equals(timbreId, FuiAudioPlayer.OffId, StringComparison.OrdinalIgnoreCase))
+            return;
+        try { _soundPlayer?.Invoke(timbreId, false); }
+        catch (Exception) { }
+    }
+
+    private string ProjectShortName()
+    {
+        var name = Path.GetFileName(Path.TrimEndingDirectorySeparator(_active.Project));
+        return string.IsNullOrWhiteSpace(name) ? _active.Project : name;
+    }
+
+    private void PlayNotificationSound(FuiNotificationEventKind kind, bool synchronous = false)
+    {
+        var timbre = FuiAudioPlayer.SoundIdFor(_settings, kind);
+        if (timbre == FuiAudioPlayer.OffId) return;
+        if (FuiTerminalDetector.NotificationsDisabled(FuiTerminalDetector.EnvironmentDictionary())) return;
+        var now = Environment.TickCount64;
+        if (_lastSoundTickByKind.TryGetValue(kind, out var last) && now - last < 1200)
+            return;
+        _lastSoundTickByKind[kind] = now;
+        try { _soundPlayer?.Invoke(timbre, synchronous); }
+        catch (Exception) { }
+    }
+
+    private void NotifyEvent(FuiNotificationEventKind kind, string body)
+    {
+        PlayNotificationSound(kind);
         try { _notification?.Invoke(_settings, "FUI", body); }
         catch (Exception)
         {
             // Notification delivery never changes the turn outcome or interrupts the UI loop.
         }
+    }
+
+    private void NotifyTurn(TuiEvent.TurnFinished turn)
+    {
+        if (turn.Outcome is not (FuiTurnOutcome.Completed or FuiTurnOutcome.Failed)) return;
+        var project = ProjectShortName();
+        var body = turn.Outcome == FuiTurnOutcome.Completed
+            ? $"{project} · 回合已完成"
+            : $"{project} · 回合失败" +
+              (string.IsNullOrWhiteSpace(turn.Summary) ? "" : " · " + TerminalText.SingleLine(turn.Summary));
+        var kind = turn.Outcome == FuiTurnOutcome.Completed
+            ? FuiNotificationEventKind.Complete
+            : FuiNotificationEventKind.Error;
+        NotifyEvent(kind, body);
     }
 
     private IReadOnlyList<string> StatusSegments()

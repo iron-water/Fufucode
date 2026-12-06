@@ -91,6 +91,11 @@ internal sealed record FuiSettings
     }
     public string Hyperlinks { get; init; } = "auto";
     public string DesktopNotifications { get; init; } = "auto";
+    public bool NotificationSound { get; init; } = true;
+    public string SoundOnComplete { get; init; } = FuiAudioPlayer.DefaultCompleteId;
+    public string SoundOnAttention { get; init; } = FuiAudioPlayer.DefaultAttentionId;
+    public string SoundOnError { get; init; } = FuiAudioPlayer.DefaultErrorId;
+    public string SoundOnBackground { get; init; } = FuiAudioPlayer.DefaultBackgroundId;
     public IReadOnlyList<string> StatusSegments { get; init; } = FuiStatusSegmentCatalog.DefaultEnabled;
     public bool CompactCards { get; init; } = true;
     public bool CopyOnSelect { get; init; }
@@ -113,7 +118,14 @@ internal sealed record FuiSettings
     public string RightPanelId { get; init; } = "plan";
     public double RightPanelRatio { get; init; } = FuiSidePanelCatalog.DefaultRightRatio;
     public bool RightPanelTimeline { get; init; } = true;
-    public bool AutoTitle { get; init; } = true;
+    private string _autoTitleMode = "first";
+    public string AutoTitleMode { get => _autoTitleMode; init => _autoTitleMode = value; }
+    // Legacy bool compatibility: true => "first", false => "off".
+    public bool AutoTitle
+    {
+        get => _autoTitleMode != "off";
+        init => _autoTitleMode = value ? "first" : "off";
+    }
     public string TitleModel { get; init; } = "";
     public string MathSyntax { get; init; } = "latex";
     public string InlineMathMode { get; init; } = "auto";
@@ -372,6 +384,14 @@ internal sealed class FuiSettingsStore
         RequireOneOf(tikzRenderer, "tikzRenderer", FuiSettingCatalog.TikzRendererValues);
         var graphicsMode = ReadString(root, "graphicsMode", "auto");
         RequireOneOf(graphicsMode, "graphicsMode", FuiSettingCatalog.GraphicsModeValues);
+        var autoTitleMode = root.TryGetProperty("autoTitleMode", out _)
+            ? ReadString(root, "autoTitleMode", "first")
+            : ReadBool(root, "autoTitle", true) ? "first" : "off";
+        RequireOneOf(autoTitleMode, "autoTitleMode", FuiSettingCatalog.AutoTitleModeValues);
+        var soundComplete = FuiAudioPlayer.NormalizeId(ReadString(root, "soundOnComplete", FuiAudioPlayer.DefaultCompleteId), FuiAudioPlayer.DefaultCompleteId);
+        var soundAttention = FuiAudioPlayer.NormalizeId(ReadString(root, "soundOnAttention", FuiAudioPlayer.DefaultAttentionId), FuiAudioPlayer.DefaultAttentionId);
+        var soundError = FuiAudioPlayer.NormalizeId(ReadString(root, "soundOnError", FuiAudioPlayer.DefaultErrorId), FuiAudioPlayer.DefaultErrorId);
+        var soundBackground = FuiAudioPlayer.NormalizeId(ReadString(root, "soundOnBackground", FuiAudioPlayer.DefaultBackgroundId), FuiAudioPlayer.DefaultBackgroundId);
 
         Dictionary<string, string>? extraJson = null;
         foreach (var property in root.EnumerateObject())
@@ -390,6 +410,11 @@ internal sealed class FuiSettingsStore
             ToolDetail = toolDetail,
             Hyperlinks = hyperlinks,
             DesktopNotifications = notifications,
+            NotificationSound = ReadBool(root, "notificationSound", true),
+            SoundOnComplete = soundComplete,
+            SoundOnAttention = soundAttention,
+            SoundOnError = soundError,
+            SoundOnBackground = soundBackground,
             StatusSegments = segments,
             CompactCards = ReadBool(root, "compactCards", true),
             CopyOnSelect = ReadBool(root, "copyOnSelect", false),
@@ -412,7 +437,7 @@ internal sealed class FuiSettingsStore
             RightPanelId = FuiSidePanelCatalog.NormalizeId(ReadString(root, "rightPanelId", "plan")),
             RightPanelRatio = ReadDouble(root, "rightPanelRatio", FuiSidePanelCatalog.DefaultRightRatio),
             RightPanelTimeline = ReadBool(root, "rightPanelTimeline", true),
-            AutoTitle = ReadBool(root, "autoTitle", true),
+            AutoTitleMode = autoTitleMode,
             TitleModel = ReadString(root, "titleModel", ""),
             MathSyntax = mathSyntax,
             InlineMathMode = inlineMathMode,
@@ -433,11 +458,12 @@ internal sealed class FuiSettingsStore
     {
         "version", "theme", "borderColor", "showThinking", "toolDetail", "expandTools",
         "planDockMode", "timelinePageSize", "hyperlinks", "desktopNotifications",
+        "notificationSound", "soundOnComplete", "soundOnAttention", "soundOnError", "soundOnBackground",
         "statusSegments", "compactCards", "copyOnSelect", "mouseWheel", "wheelLines",
         "largePasteLines", "maxDraftRows", "emojiAutocomplete", "vimMode", "composerShape",
         "showWelcome", "enterScheme", "sidePanelOpen", "sidePanelId", "sidePanelRatio",
         "sidePanelTimeline", "rightPanelOpen", "rightPanelId", "rightPanelRatio",
-        "rightPanelTimeline", "autoTitle", "titleModel", "mathSyntax", "inlineMathMode",
+        "rightPanelTimeline", "autoTitle", "autoTitleMode", "titleModel", "mathSyntax", "inlineMathMode",
         "mathColorMode", "mathScale", "mathBrightness", "tikzRenderer", "graphicsMode",
         "markdownTypographer", "markdownNumberedHeadings", "markdownCodeLineNumbers", "keybindings"
     };
@@ -474,6 +500,16 @@ internal sealed class FuiSettingsStore
             throw new ArgumentException($"无效 TikZ 渲染器：{settings.TikzRenderer}。");
         if (!FuiSettingCatalog.GraphicsModeValues.Contains(settings.GraphicsMode, StringComparer.Ordinal))
             throw new ArgumentException($"无效终端图形协议：{settings.GraphicsMode}。");
+        if (!FuiSettingCatalog.AutoTitleModeValues.Contains(settings.AutoTitleMode, StringComparer.Ordinal))
+            throw new ArgumentException($"无效自动命名模式：{settings.AutoTitleMode}。");
+        if (!FuiAudioPlayer.TryNormalizeId(settings.SoundOnComplete, out var normComplete))
+            throw new ArgumentException($"无效完成提示音：{settings.SoundOnComplete}。");
+        if (!FuiAudioPlayer.TryNormalizeId(settings.SoundOnAttention, out var normAttention))
+            throw new ArgumentException($"无效确认提示音：{settings.SoundOnAttention}。");
+        if (!FuiAudioPlayer.TryNormalizeId(settings.SoundOnError, out var normError))
+            throw new ArgumentException($"无效错误提示音：{settings.SoundOnError}。");
+        if (!FuiAudioPlayer.TryNormalizeId(settings.SoundOnBackground, out var normBackground))
+            throw new ArgumentException($"无效后台任务提示音：{settings.SoundOnBackground}。");
 
         var segments = new List<string>();
         foreach (var id in settings.StatusSegments)
@@ -499,6 +535,10 @@ internal sealed class FuiSettingsStore
             RightPanelRatio = Math.Clamp(double.IsFinite(settings.RightPanelRatio) ? settings.RightPanelRatio : FuiSidePanelCatalog.DefaultRightRatio,
                 FuiSidePanelCatalog.MinRatio, FuiSidePanelCatalog.MaxRatio),
             TitleModel = (settings.TitleModel ?? "").Trim(),
+            SoundOnComplete = normComplete,
+            SoundOnAttention = normAttention,
+            SoundOnError = normError,
+            SoundOnBackground = normBackground,
             MathScale = Math.Round(Math.Clamp(double.IsFinite(settings.MathScale) ? settings.MathScale : 1.0, 0.4, 2.5), 2),
             MathBrightness = Math.Round(Math.Clamp(double.IsFinite(settings.MathBrightness) ? settings.MathBrightness : 1.15, 0.8, 1.6), 2),
             Keybindings = keys
@@ -521,6 +561,11 @@ internal sealed class FuiSettingsStore
             writer.WriteNumber("timelinePageSize", settings.TimelinePageSize);
             writer.WriteString("hyperlinks", settings.Hyperlinks);
             writer.WriteString("desktopNotifications", settings.DesktopNotifications);
+            writer.WriteBoolean("notificationSound", settings.NotificationSound);
+            writer.WriteString("soundOnComplete", settings.SoundOnComplete);
+            writer.WriteString("soundOnAttention", settings.SoundOnAttention);
+            writer.WriteString("soundOnError", settings.SoundOnError);
+            writer.WriteString("soundOnBackground", settings.SoundOnBackground);
             writer.WriteStartArray("statusSegments");
             foreach (var segment in settings.StatusSegments) writer.WriteStringValue(segment);
             writer.WriteEndArray();
@@ -544,6 +589,7 @@ internal sealed class FuiSettingsStore
             writer.WriteNumber("rightPanelRatio", Math.Round(settings.RightPanelRatio, 3));
             writer.WriteBoolean("rightPanelTimeline", settings.RightPanelTimeline);
             writer.WriteBoolean("autoTitle", settings.AutoTitle);
+            writer.WriteString("autoTitleMode", settings.AutoTitleMode);
             if (!string.IsNullOrWhiteSpace(settings.TitleModel))
                 writer.WriteString("titleModel", settings.TitleModel);
             writer.WriteString("mathSyntax", settings.MathSyntax);

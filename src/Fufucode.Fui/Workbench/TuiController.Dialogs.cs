@@ -50,7 +50,9 @@ internal sealed partial class TuiController
 
     private void DismissExtensionDialog(string id)
     {
-        if (_dialog is { IsExtensionDialog: true } current && string.Equals(current.Id, id, StringComparison.Ordinal))
+        if (_dialog is { IsExtensionDialog: true } current &&
+            (string.Equals(current.Id, id, StringComparison.Ordinal) ||
+             string.Equals(current.Id, "ask_user:" + id, StringComparison.Ordinal)))
         {
             _dialog = null;
             _draggingDialogSlider = null;
@@ -78,6 +80,18 @@ internal sealed partial class TuiController
 
     private void OpenExtensionDialog(TuiEvent.DialogRequest request)
     {
+        if (request.Method == "ask_user")
+        {
+            var askDialog = FuiAskUserDialog.TryCreate(request, response => SendDialogResponse(request.Id, response));
+            if (askDialog is null)
+            {
+                SendDialogResponse(request.Id, PiExtensionUiResponse.Cancel());
+                return;
+            }
+            OpenDialog(askDialog);
+            return;
+        }
+
         var fields = new List<FuiDialogField>();
         if (!string.IsNullOrWhiteSpace(request.Body))
             fields.Add(FuiDialogField.Note("msg", request.Body));
@@ -172,11 +186,17 @@ internal sealed partial class TuiController
         var (_, closed, buttonId, cancelled) = dialog.HandleKey(key);
         if (closed)
         {
+            var resolvedButton = buttonId ?? dialog.PrimaryButtonId;
+            if (!cancelled && dialog.OnBeforeSubmit is { } beforeSubmit && !beforeSubmit(resolvedButton, dialog))
+            {
+                Dirty = true;
+                return true;
+            }
             _dialog = null;
             _draggingDialogSlider = null;
             _draggingDialogScrollbar = false;
             if (cancelled) dialog.OnCancel?.Invoke(dialog);
-            else dialog.OnSubmit?.Invoke(buttonId ?? dialog.PrimaryButtonId, dialog);
+            else dialog.OnSubmit?.Invoke(resolvedButton, dialog);
             TryPumpPendingExtensionDialog();
         }
         Dirty = true;
@@ -193,11 +213,17 @@ internal sealed partial class TuiController
             _draggingDialogSlider = hit;
         if (closed)
         {
+            var resolvedButton = buttonId ?? dialog.PrimaryButtonId;
+            if (!cancelled && dialog.OnBeforeSubmit is { } beforeSubmit && !beforeSubmit(resolvedButton, dialog))
+            {
+                Dirty = true;
+                return true;
+            }
             _dialog = null;
             _draggingDialogSlider = null;
             _draggingDialogScrollbar = false;
             if (cancelled) dialog.OnCancel?.Invoke(dialog);
-            else dialog.OnSubmit?.Invoke(buttonId ?? dialog.PrimaryButtonId, dialog);
+            else dialog.OnSubmit?.Invoke(resolvedButton, dialog);
             TryPumpPendingExtensionDialog();
         }
         Dirty = true;

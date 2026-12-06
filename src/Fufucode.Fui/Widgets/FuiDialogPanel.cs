@@ -27,9 +27,10 @@ internal static class FuiDialogPanel
     {
         var inner = Math.Max(10, columns - 4);
         var bodyLines = BuildBodyLines(dialog, inner);
+        var tabRows = dialog.Tabs is { Count: > 1 } ? 2 : 0;
         var subtitleRows = string.IsNullOrWhiteSpace(dialog.Subtitle) ? 0 : 1;
-        // Top border + subtitle + body + button divider + buttons + bottom border.
-        return Math.Clamp(1 + subtitleRows + Math.Max(1, bodyLines.Count) + 3, 6, 20);
+        // Top border + tabs + subtitle + body + button divider + buttons + bottom border.
+        return Math.Clamp(1 + tabRows + subtitleRows + Math.Max(1, bodyLines.Count) + 3, 6, 22);
     }
 
     internal static FuiDialogPaintResult Paint(FuiDialogView dialog, Span<ScreenRow> rows, int startRow, int columns)
@@ -45,7 +46,13 @@ internal static class FuiDialogPanel
         if (rows.Length == 1) return new(1, hits.ToArray(), 0);
 
         var nextRow = 1;
-        if (!string.IsNullOrWhiteSpace(dialog.Subtitle) && rows.Length >= 5)
+        if (dialog.Tabs is { Count: > 1 } tabs && rows.Length >= 7)
+        {
+            rows[nextRow] = PaintTabsRow(tabs, dialog.ActiveTabIndex, innerWidth, columns, startRow + nextRow, hits);
+            nextRow++;
+            rows[nextRow++] = new("├" + new string('─', Math.Max(0, columns - 2)) + "┤", Ink.ToolBorder);
+        }
+        if (!string.IsNullOrWhiteSpace(dialog.Subtitle) && rows.Length >= 5 + (dialog.Tabs is { Count: > 1 } ? 2 : 0))
         {
             rows[nextRow++] = FrameLine(
                 [new(TerminalText.Clip(TerminalText.SingleLine(dialog.Subtitle), innerWidth), Ink.Quiet)],
@@ -165,6 +172,34 @@ internal static class FuiDialogPanel
         spans.Add(new("╯", Ink.ToolBorder));
         var list = StyledSpanList.From(spans);
         return new(TerminalText.Clip(list.Text, columns), Ink.ToolBorder, Spans: list);
+    }
+
+    private static ScreenRow PaintTabsRow(IReadOnlyList<FuiDialogTab> tabs, int activeIndex, int innerWidth, int columns,
+        int screenRow, List<FuiDialogHit> hits)
+    {
+        var spans = new List<StyledSpan>(tabs.Count * 2 + 2);
+        var col = 2;
+        var remaining = innerWidth;
+        for (var i = 0; i < tabs.Count && remaining > 3; i++)
+        {
+            if (i > 0)
+            {
+                spans.Add(new("  ", Ink.Plain));
+                col += 2;
+                remaining -= 2;
+            }
+            var tab = tabs[i];
+            var active = i == activeIndex;
+            var marker = active ? "●" : tab.Completed ? "✓" : "○";
+            var pill = TerminalText.Clip($"[{marker} {i + 1} {TerminalText.SingleLine(tab.Label)}]", remaining);
+            var w = TerminalText.Width(pill);
+            var ink = active ? Ink.Selection : tab.Completed ? Ink.ToolSuccess : Ink.Info;
+            spans.Add(new(pill, ink));
+            hits.Add(new(FuiDialogHitKind.Tab, screenRow, col, col + w, SubIndex: i, Action: tab.Id));
+            col += w;
+            remaining -= w;
+        }
+        return FrameLine(spans, innerWidth, columns, Ink.Info);
     }
 
     private static ScreenRow PaintButtonsRow(FuiDialogView dialog, int innerWidth, int columns, int screenRow,
@@ -407,16 +442,34 @@ internal static class FuiDialogPanel
             var glyphInk = isRowFocused ? Ink.Selection : (isSelected ? Ink.ToolSuccess : Ink.Quiet);
             var textInk = isRowFocused ? Ink.Selection : (isSelected ? Ink.Plain : Ink.Info);
             var hintText = string.IsNullOrWhiteSpace(opt.Hint) ? "" : "  " + TerminalText.SingleLine(opt.Hint);
-            var body = TerminalText.Clip(opt.Label + hintText, Math.Max(4, innerWidth - 8));
-            var spans = new List<StyledSpan>(4)
+            var recBadge = opt.Recommended ? " ★ 推荐" : "";
+            var labelBudget = Math.Max(4, innerWidth - 8 - TerminalText.Width(recBadge));
+            var body = TerminalText.Clip(opt.Label + hintText, labelBudget);
+            var spans = new List<StyledSpan>(5)
             {
                 new(isRowFocused ? "  ▸ " : "    ", isRowFocused ? Ink.Header : Ink.Plain),
                 new(glyph, glyphInk),
                 new(body, textInk)
             };
+            if (opt.Recommended)
+                spans.Add(new(recBadge, isRowFocused ? Ink.Selection : Ink.Heading));
             var hitKind = isCheckbox ? FuiDialogHitKind.CheckboxOption : FuiDialogHitKind.RadioOption;
+            var rowHit = new FuiDialogHit(hitKind, 0, 2, innerWidth + 2, fieldIndex, i, opt.Value);
             var row = FrameLine(spans, innerWidth, innerWidth + 4, textInk);
-            target.Add(new(row, [new(hitKind, 0, 2, innerWidth + 2, fieldIndex, i, opt.Value)], fieldIndex));
+            target.Add(new(row, [rowHit], fieldIndex));
+
+            if (!string.IsNullOrWhiteSpace(opt.Description))
+            {
+                var descSlices = new List<TerminalText.Slice>();
+                TerminalText.Wrap(TerminalText.Clean(opt.Description), Math.Max(6, innerWidth - 8), 0, descSlices);
+                for (var s = 0; s < Math.Min(2, descSlices.Count); s++)
+                {
+                    var descRow = FrameLine(
+                        [new("        ", Ink.Plain), new(descSlices[s].Text, Ink.Quiet)],
+                        innerWidth, innerWidth + 4, Ink.Quiet);
+                    target.Add(new(descRow, [rowHit], fieldIndex));
+                }
+            }
         }
     }
 

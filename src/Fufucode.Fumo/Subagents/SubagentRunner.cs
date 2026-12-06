@@ -1089,6 +1089,8 @@ public sealed class SubagentRunner : IDisposable
         var requestedTools = spec.Tools ?? preset?.Tools;
         var requestedSet = requestedTools is not null ? requestedTools.ToHashSet(StringComparer.Ordinal) : null;
         var excluded = new HashSet<string>(StringComparer.Ordinal);
+        // 交互式人工问答原语仅归主会话所有，子代理不得越权弹出终端问答组件。
+        excluded.Add(ProductionToolDispatcher.AskUserToolName);
         if (preset?.ExcludeTools is { Count: > 0 } pe) excluded.UnionWith(pe);
         if (spec.ExcludeTools is { Count: > 0 } se) excluded.UnionWith(se);
 

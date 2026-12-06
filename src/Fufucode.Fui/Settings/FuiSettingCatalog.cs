@@ -72,6 +72,8 @@ internal static class FuiSettingCatalog
     internal static readonly string[] MathColorModeValues = ["explicit", "semantic", "mono"];
     internal static readonly string[] TikzRendererValues = ["builtin", "auto", "tex", "typst"];
     internal static readonly string[] GraphicsModeValues = ["auto", "sixel", "off"];
+    internal static readonly string[] AutoTitleModeValues = ["first", "every", "off"];
+    internal static readonly string[] SoundPresetValues = FuiAudioPlayer.PresetIds;
 
     internal sealed record FuiSettingCategory(
         string Id,
@@ -83,7 +85,7 @@ internal static class FuiSettingCatalog
     internal static readonly IReadOnlyList<FuiSettingDefinition> Definitions = Build();
 
     internal static readonly string[] Groups =
-        ["外观", "阅读", "排版与公式", "编辑", "侧栏", "终端", "状态栏", "按键"];
+        ["外观", "阅读", "排版与公式", "编辑", "侧栏", "通知与提示音", "终端", "状态栏", "按键"];
 
     private static readonly IReadOnlyList<FuiSettingCategory> BuiltInCategories =
     [
@@ -103,9 +105,12 @@ internal static class FuiSettingCatalog
         new("editing", "✎", "编辑与输入",
             "Enter 发送/换行方案、Vim 模式、选中自动复制、Emoji 短码、大粘贴与输入框高度",
             ["enter-scheme", "vim-mode", "copy-on-select", "emoji-autocomplete", "large-paste-lines", "max-draft-rows"]),
+        new("notifications", "♪", "通知与提示音",
+            "桌面通知开关、完成/问答审批/报错崩溃/后台任务的独立提示音与一键试听选色",
+            ["desktop-notifications", "notification-sound", "sound-complete", "sound-attention", "sound-error", "sound-background"]),
         new("terminal", "▣", "终端与状态栏",
-            "状态栏分段、桌面通知、鼠标滚轮速度、自动命名会话与命名模型",
-            ["status-segments", "desktop-notifications", "mouse-wheel", "wheel-lines", "auto-title", "title-model"]),
+            "状态栏分段、鼠标滚轮速度、会话自动命名模式与命名模型",
+            ["status-segments", "mouse-wheel", "wheel-lines", "auto-title", "title-model"]),
         new("keys", "⌨", "快捷键",
             "全部可自定义安全快捷键（支持直接按键录制与冲突校验）",
             FuiKeyBindingCatalog.All.Select(a => "key." + a.Id).ToArray())
@@ -148,6 +153,7 @@ internal static class FuiSettingCatalog
             "rendering" or "render" or "渲染" or "渲染与能力" or "排版" or "排版与公式" => "rendering",
             "reading" or "阅读" or "阅读与侧栏" or "侧栏" or "panel" or "sidebar" => "reading",
             "editing" or "edit" or "编辑" or "编辑与输入" or "输入" => "editing",
+            "notifications" or "notify" or "sound" or "audio" or "通知" or "提示音" or "通知与提示音" or "声音" => "notifications",
             "terminal" or "终端" or "终端与状态栏" or "状态栏" => "terminal",
             "keys" or "key" or "keymap" or "快捷键" or "按键" => "keys",
             _ => norm
@@ -214,7 +220,8 @@ internal static class FuiSettingCatalog
             $" · TikZ {s.TikzRenderer}",
         "reading" => $"思考 {(s.ShowThinking ? "开" : "关")} · 工具 {s.ToolDetail} · 侧栏 {(s.SidePanelOpen || s.RightPanelOpen ? "默认开" : "默认关")}",
         "editing" => $"{(s.EnterScheme == FuiEnterProfiles.IdleSendId ? "Enter发送" : "Enter换行")} · Vim {(s.VimMode ? "开" : "关")} · {s.MaxDraftRows}行",
-        "terminal" => $"滚轮 {(s.MouseWheel ? (s.WheelLines == 0 ? "自动" : $"{s.WheelLines}行") : "关")} · 自动命名 {(s.AutoTitle ? "开" : "关")}",
+        "notifications" => $"声音 {(s.NotificationSound ? "开" : "关")} · 完成 {FuiAudioPlayer.LabelFor(s.SoundOnComplete)} · 确认 {FuiAudioPlayer.LabelFor(s.SoundOnAttention)}",
+        "terminal" => $"滚轮 {(s.MouseWheel ? (s.WheelLines == 0 ? "自动" : $"{s.WheelLines}行") : "关")} · 命名 {AutoTitleModeLabel(s.AutoTitleMode)}",
         "keys" => $"{category.SettingKeys.Count} 项快捷键",
         _ => $"{category.SettingKeys.Count} 项配置"
     };
@@ -241,8 +248,23 @@ internal static class FuiSettingCatalog
             ["sixel"] = "graphics-mode",
             ["markdownTypographer"] = "markdown-typographer",
             ["markdownNumberedHeadings"] = "markdown-numbered-headings",
-            ["markdownCodeLineNumbers"] = "markdown-code-line-numbers"
+            ["markdownCodeLineNumbers"] = "markdown-code-line-numbers",
+            ["notificationSound"] = "notification-sound",
+            ["sound"] = "notification-sound",
+            ["soundOnComplete"] = "sound-complete",
+            ["soundOnAttention"] = "sound-attention",
+            ["soundOnError"] = "sound-error",
+            ["soundOnBackground"] = "sound-background",
+            ["autoTitleMode"] = "auto-title",
+            ["auto-title-mode"] = "auto-title"
         };
+
+    internal static string AutoTitleModeLabel(string mode) => mode switch
+    {
+        "every" => "每轮更新",
+        "off" => "关闭",
+        _ => "首轮命名"
+    };
 
     internal static FuiSettingDefinition? Find(string key)
     {
@@ -292,7 +314,12 @@ internal static class FuiSettingCatalog
         "plan-dock" => "输入框上方待办/计划底栏显示方式：紧凑、展开或隐藏。",
         "timeline-page-size" => "侧栏会话刻度每页显示条数（6–40，默认 16；支持直接输入修改）。",
         "hyperlinks" => "自动按终端/复用器能力处理，或强制开启/关闭 OSC 8 链接。",
-        "desktop-notifications" => "回合完成或失败后的终端协议通知。环境变量可强制关闭。",
+        "desktop-notifications" => "回合完成、需要人工确认或报错后的终端协议桌面通知。环境变量可强制关闭。",
+        "notification-sound" => "总提示音开关（默认开启）：使用本机 Windows 音频合成播放独立音色，零外部依赖；可按事件分别选择音色或关闭。",
+        "sound-complete" => "模型完成本轮回复时播放的提示音；按 Enter 打开音色试听列表，或按 ←→ 切换并立即试听。",
+        "sound-attention" => "模型调用问答工具（ask_user）或请求审批/人工确认时播放的独立提示音；按 Enter 或 ←→ 即可试听并切换。",
+        "sound-error" => "回合中途报错或 FUI 发生未捕获崩溃时播放的告警提示音；按 Enter 或 ←→ 即可试听并切换。",
+        "sound-background" => "后台命令或子代理任务完成时播放的轻提示音；按 Enter 或 ←→ 即可试听并切换。",
         "status-segments" => "选择底部状态栏显示的分段；搜索时会显示全部候选。",
         "compact-cards" => "使用卡片角色边框；关闭后改用紧凑行。",
         "copy-on-select" => "默认关闭：选中对话文字仅高亮，按 Ctrl+C / Ctrl+Shift+C / 右键复制；开启后松手自动复制。",
@@ -300,7 +327,7 @@ internal static class FuiSettingCatalog
         "wheel-lines" => "每次滚轮事件移动行数（0–20，支持直接输入；0 为 OMP 速度曲线自动加速 1→6 行，Alt+滚轮 ×5）。",
         "large-paste-lines" => "触发大粘贴处理菜单的最小行数（20–2000，默认 100；支持直接输入）。",
         "max-draft-rows" => "输入框自动增高的最大可见行数（2–16，默认 6；支持直接输入）。",
-        "auto-title" => "首轮回复完成后自动为未命名会话生成标题并写入数据库与终端页签。",
+        "auto-title" => "AI 自动命名模式：first（首轮回复后自动命名）、every（每轮结束后按对话演进刷新标题，尊重人工改名）或 off（关闭）；也可随时用 /rename auto 手动触发 AI 总结重命名。",
         "title-model" => "自动命名使用的模型 ID；留空或 default 表示跟随当前会话主模型（支持直接输入或从列表选择）。",
         "emoji-autocomplete" => "输入已知短码时显示本地 Emoji 候选；关闭后保留原始冒号文本。",
         "vim-mode" => "启用 Insert/Normal 模式；Normal 只支持文档列出的基础动作。",
@@ -476,10 +503,30 @@ internal static class FuiSettingCatalog
             new("hyperlinks", "终端", "超链接", FuiSettingKind.Choice,
                 Options(HyperlinkValues, ("auto", "自动"), ("on", "开启"), ("off", "关闭")),
                 false, settings => settings.Hyperlinks, (settings, value) => settings with { Hyperlinks = value }),
-            new("desktop-notifications", "终端", "桌面通知", FuiSettingKind.Choice,
+            new("desktop-notifications", "通知与提示音", "桌面通知", FuiSettingKind.Choice,
                 Options(NotificationValues, ("auto", "自动"), ("off", "关闭"), ("on", "开启")),
                 false, settings => settings.DesktopNotifications,
                 (settings, value) => settings with { DesktopNotifications = value }),
+            new("notification-sound", "通知与提示音", "通知提示音", FuiSettingKind.Toggle,
+                Options(["true", "false"], ("true", "开启"), ("false", "关闭")),
+                false, settings => settings.NotificationSound ? "true" : "false",
+                (settings, value) => settings with { NotificationSound = ParseBool(value, "notification-sound") }),
+            new("sound-complete", "通知与提示音", "完成提示音", FuiSettingKind.Choice,
+                SoundOptions(),
+                false, settings => settings.SoundOnComplete,
+                (settings, value) => settings with { SoundOnComplete = ParseSoundPreset(value, "完成提示音") }),
+            new("sound-attention", "通知与提示音", "问答与审批提示音", FuiSettingKind.Choice,
+                SoundOptions(),
+                false, settings => settings.SoundOnAttention,
+                (settings, value) => settings with { SoundOnAttention = ParseSoundPreset(value, "问答与审批提示音") }),
+            new("sound-error", "通知与提示音", "报错与崩溃提示音", FuiSettingKind.Choice,
+                SoundOptions(),
+                false, settings => settings.SoundOnError,
+                (settings, value) => settings with { SoundOnError = ParseSoundPreset(value, "报错与崩溃提示音") }),
+            new("sound-background", "通知与提示音", "后台任务提示音", FuiSettingKind.Choice,
+                SoundOptions(),
+                false, settings => settings.SoundOnBackground,
+                (settings, value) => settings with { SoundOnBackground = ParseSoundPreset(value, "后台任务提示音") }),
             new("mouse-wheel", "终端", "鼠标滚轮", FuiSettingKind.Toggle,
                 Options(["true", "false"], ("true", "开启"), ("false", "关闭")),
                 false, settings => settings.MouseWheel ? "true" : "false",
@@ -490,10 +537,10 @@ internal static class FuiSettingCatalog
                 false, settings => settings.WheelLines.ToString(CultureInfo.InvariantCulture),
                 (settings, value) => settings with { WheelLines = ParseIntRange(value, 0, 20, "滚轮行数") },
                 InputHint: "输入整数 0–20（0 = OMP 自动加速）"),
-            new("auto-title", "终端", "自动命名会话", FuiSettingKind.Toggle,
-                Options(["true", "false"], ("true", "开启"), ("false", "关闭")),
-                false, settings => settings.AutoTitle ? "true" : "false",
-                (settings, value) => settings with { AutoTitle = ParseBool(value, "auto-title") }),
+            new("auto-title", "终端", "自动命名会话", FuiSettingKind.Choice,
+                Options(AutoTitleModeValues, ("first", "首轮自动"), ("every", "每轮更新"), ("off", "关闭")),
+                false, settings => settings.AutoTitleMode,
+                (settings, value) => settings with { AutoTitleMode = ParseAutoTitleMode(value) }),
             new("title-model", "终端", "会话命名模型", FuiSettingKind.Text,
                 [], false,
                 settings => string.IsNullOrWhiteSpace(settings.TitleModel) ? "跟随主对话模型" : settings.TitleModel,
@@ -539,6 +586,24 @@ internal static class FuiSettingCatalog
         params (string Value, string Label)[] labels) =>
         values.Select(value => new FuiSettingOption(value,
             labels.FirstOrDefault(item => item.Value == value).Label ?? value)).ToArray();
+
+    private static FuiSettingOption[] SoundOptions() =>
+        FuiAudioPlayer.Presets.Select(p => new FuiSettingOption(p.Id, p.Label)).ToArray();
+
+    private static string ParseSoundPreset(string raw, string label)
+    {
+        if (FuiAudioPlayer.TryNormalizeId(raw, out var normalized))
+            return normalized;
+        throw new ArgumentException($"{label} 无效音色：{raw}（可选：{string.Join(" / ", FuiAudioPlayer.PresetIds)}）。");
+    }
+
+    private static string ParseAutoTitleMode(string raw) => raw.Trim().ToLowerInvariant() switch
+    {
+        "first" or "true" or "1" or "on" or "yes" or "开启" or "首轮" or "首轮自动" => "first",
+        "every" or "always" or "each" or "turn" or "每轮" or "每轮更新" => "every",
+        "false" or "0" or "off" or "no" or "关闭" => "off",
+        _ => throw new ArgumentException($"自动命名模式无效：{raw}（可选：first / every / off）。")
+    };
 
     private static bool ParseBool(string raw, string key) => raw.Trim().ToLowerInvariant() switch
     {

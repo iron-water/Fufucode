@@ -2455,6 +2455,7 @@ internal sealed class TerminalLayout
         private bool _plain, _hidden, _collapsed, _detailed, _cards, _suppressed, _spaced, _live, _hasRemoteImage,
             _showRoleHeader = true, _showAssistantRail;
         private long _imageGeneration;
+        private long _diagramGeneration = -1;
         private int _spinnerFrame = -1;
         private ToolGroupContext _toolGroup;
         private string _kind = "";
@@ -2481,12 +2482,14 @@ internal sealed class TerminalLayout
             var detailed = line.Kind == "tool" && detailedTools;
             var toolRunning = line.Kind == "tool" && line.Tool?.Status is ToolCallStatus.Running or ToolCallStatus.Pending;
             var spinnerFrame = toolRunning ? (int)(Environment.TickCount64 / 80 % 8) : -1;
+            var diagramGen = FuiDiagramHost.Default.Generation;
             var sameLine = _line is not null &&
                 (ReferenceEquals(line, _line) ||
                  (_line.Kind == line.Kind && ReferenceEquals(_line.Text, line.Text) &&
                   ReferenceEquals(_line.Tool, line.Tool) && ReferenceEquals(_line.Images, line.Images)));
             if (sameLine &&
                 !(_hasRemoteImage && _imageGeneration != imageGeneration) &&
+                _diagramGeneration == diagramGen &&
                 _spinnerFrame == spinnerFrame &&
                 _toolGroup == toolGroup &&
                 _showRoleHeader == showRoleHeader &&
@@ -2512,6 +2515,7 @@ internal sealed class TerminalLayout
             _showAssistantRail = showAssistantRail;
             _columns = columns;
             _imageGeneration = imageGeneration;
+            _diagramGeneration = diagramGen;
             _spinnerFrame = spinnerFrame;
             _toolGroup = toolGroup;
             if (_hidden != hidden || _collapsed != collapsed || _detailed != detailed) _plain = false;

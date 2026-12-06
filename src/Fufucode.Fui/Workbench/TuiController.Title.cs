@@ -19,16 +19,25 @@ internal sealed partial class TuiController
     private void MaybeStartAutoTitle(TuiEvent.TurnFinished turn)
     {
         if (turn.Outcome != FuiTurnOutcome.Completed) return;
-        if (!_settings.AutoTitle) return;
-        if (!string.IsNullOrWhiteSpace(CurrentSessionTitle)) return;
-        if (_autoTitleAttemptedSessionId == _active.Id) return;
-        if (_active is IFuiSessionSyncSession syncCheck && !syncCheck.CanAutoTitle()) return;
+        var mode = _settings.AutoTitleMode;
+        if (mode == "off") return;
         if (_autoTitleTask is { IsCompleted: false }) return;
         if (_active is not IFuiSessionTitleSession titleSession) return;
 
-        var firstUser = _lines.FirstOrDefault(line => line.Kind == "user" && !string.IsNullOrWhiteSpace(line.Text));
-        var firstAssistant = _lines.FirstOrDefault(line => line.Kind == "assistant" && !string.IsNullOrWhiteSpace(line.Text));
-        if (firstUser is null || firstAssistant is null) return;
+        var isEveryTurn = string.Equals(mode, "every", StringComparison.OrdinalIgnoreCase);
+        if (isEveryTurn)
+        {
+            if (_active is IFuiSessionSyncSession syncCheck && syncCheck.IsNameUserSet) return;
+        }
+        else
+        {
+            if (!string.IsNullOrWhiteSpace(CurrentSessionTitle)) return;
+            if (_autoTitleAttemptedSessionId == _active.Id) return;
+            if (_active is IFuiSessionSyncSession syncCheck && !syncCheck.CanAutoTitle()) return;
+        }
+
+        if (!TryBuildTitleContext(includeRecentTurns: isEveryTurn, out var userText, out var assistantText))
+            return;
 
         var sessionId = _active.Id;
         var preferredModel = string.IsNullOrWhiteSpace(_settings.TitleModel) ? null : _settings.TitleModel;
@@ -38,8 +47,6 @@ internal sealed partial class TuiController
         var cts = CancellationTokenSource.CreateLinkedTokenSource(token);
         _autoTitleCts = cts;
         var ct = cts.Token;
-        var userText = firstUser.Text;
-        var assistantText = firstAssistant.Text;
 
         _autoTitleTask = Task.Run(async () =>
         {
@@ -58,6 +65,109 @@ internal sealed partial class TuiController
                 return (sessionId, (string?)null);
             }
         }, CancellationToken.None);
+    }
+
+    private void OpenRenameMenu()
+    {
+        if (_active is not IFuiWorkbenchSession && _active is not IFuiSessionTitleSession)
+        {
+            Error("当前会话不支持重命名。");
+            return;
+        }
+        if (_busy || _job is not null)
+        {
+            Error("请在回合结束后再重命名会话。");
+            return;
+        }
+        var current = string.IsNullOrWhiteSpace(CurrentSessionTitle) ? "（未命名）" : CurrentSessionTitle;
+        var modeLabel = FuiSettingCatalog.AutoTitleModeLabel(_settings.AutoTitleMode);
+        FuiChoice[] choices =
+        [
+            new("manual", "✎ 手动输入会话标题", $"当前标题：{current}\n手动重命名后会锁定标题，不会被自动命名覆盖。"),
+            new("ai", "✦ 让 AI 总结当前对话并重命名", $"当前自动命名模式：{modeLabel}\n根据当前对话最新上下文由 AI 总结简洁标题并更新标签栏（快捷命令：/rename auto）。")
+        ];
+        OpenPicker("rename-mode", "重命名会话", choices,
+            options: new FuiPickerOptions(
+                Detail: c => c.Detail,
+                PreserveOrder: true,
+                Footer: "↑↓ 选择方式 · Enter 执行 · 也可直接 /rename <标题> 或 /rename auto · Esc 取消"));
+    }
+
+    private void TriggerManualAiRename()
+    {
+        if (_active is not IFuiSessionTitleSession titleSession)
+        {
+            Error("当前会话不支持 AI 总结重命名。");
+            return;
+        }
+        if (_busy || _job is not null)
+        {
+            Error("请在回合结束后再执行 AI 总结重命名。");
+            return;
+        }
+        if (!TryBuildTitleContext(includeRecentTurns: true, out var userText, out var assistantText))
+        {
+            Error("当前会话暂无可总结的对话内容。");
+            return;
+        }
+        CancelAutoTitle();
+        var preferredModel = string.IsNullOrWhiteSpace(_settings.TitleModel) ? null : _settings.TitleModel;
+        Begin("rename-ai", async ct =>
+        {
+            var generated = await titleSession.GenerateAutoTitleAsync(userText, assistantText, preferredModel, ct)
+                .ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(generated))
+                return new Result(Error: "AI 未能生成有效标题，请稍后重试或使用 /rename <标题> 手动命名。");
+            await titleSession.RenameSessionAsync(generated, ct).ConfigureAwait(false);
+            return new Result(Action: new($"✦ AI 已总结并重命名会话：{generated}"));
+        }, cancellable: true);
+    }
+
+    private bool TryBuildTitleContext(bool includeRecentTurns, out string userContext, out string assistantContext)
+    {
+        if (!includeRecentTurns)
+        {
+            var firstUser = _lines.FirstOrDefault(line => line.Kind == "user" && !string.IsNullOrWhiteSpace(line.Text));
+            var firstAssistant = _lines.FirstOrDefault(line => line.Kind == "assistant" && !string.IsNullOrWhiteSpace(line.Text));
+            if (firstUser is null || firstAssistant is null)
+            {
+                userContext = "";
+                assistantContext = "";
+                return false;
+            }
+            userContext = firstUser.Text;
+            assistantContext = firstAssistant.Text;
+            return true;
+        }
+
+        var users = _lines.Where(line => line.Kind == "user" && !string.IsNullOrWhiteSpace(line.Text))
+            .Select(line => line.Text.Trim())
+            .ToList();
+        var assistants = _lines.Where(line => line.Kind == "assistant" && !string.IsNullOrWhiteSpace(line.Text))
+            .Select(line => line.Text.Trim())
+            .ToList();
+        if (users.Count == 0)
+        {
+            userContext = "";
+            assistantContext = "";
+            return false;
+        }
+
+        // Combine opening intent + up to 3 most recent user prompts so multi-turn drift is captured cleanly.
+        var selectedUsers = new List<string>(4);
+        selectedUsers.Add(ClipSnippet(users[0], 300));
+        var tailStart = Math.Max(1, users.Count - 3);
+        for (var i = tailStart; i < users.Count; i++)
+            selectedUsers.Add(ClipSnippet(users[i], 300));
+        userContext = string.Join("\n---\n", selectedUsers);
+        assistantContext = assistants.Count > 0 ? ClipSnippet(assistants[^1], 600) : "";
+        return true;
+    }
+
+    private static string ClipSnippet(string text, int maxChars)
+    {
+        var trimmed = text.Trim();
+        return trimmed.Length <= maxChars ? trimmed : trimmed[..maxChars];
     }
 
     private void ObserveAutoTitle()

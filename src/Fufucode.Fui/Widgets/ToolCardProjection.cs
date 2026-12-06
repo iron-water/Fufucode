@@ -16,6 +16,7 @@ internal enum ToolCardKind
     Glob,
     Command,
     Plan,
+    AskUser,
     Task,
     Extension,
     WebSearch,
@@ -107,6 +108,10 @@ internal static class ToolCardRegistry
             ["todo_write"] = ToolCardKind.Plan,
             ["todo"] = ToolCardKind.Plan,
             ["plan"] = ToolCardKind.Plan,
+
+            ["ask_user"] = ToolCardKind.AskUser,
+            ["ask_user_question"] = ToolCardKind.AskUser,
+            ["request_user_input"] = ToolCardKind.AskUser,
 
             ["task"] = ToolCardKind.Task,
             ["subagent"] = ToolCardKind.Task,
@@ -241,6 +246,30 @@ internal static class ToolCallProjection
     private static void AddArgumentSections(List<ToolCardSection> sections, ToolCardKind kind,
         JsonElement? root, string args, PlanFacts plan)
     {
+        if (kind == ToolCardKind.AskUser)
+        {
+            if (root is { } r && r.TryGetProperty("questions", out var qs) && qs.ValueKind == JsonValueKind.Array)
+            {
+                var qLines = new List<ToolCardText>();
+                var idx = 1;
+                foreach (var q in qs.EnumerateArray())
+                {
+                    if (q.ValueKind != JsonValueKind.Object) continue;
+                    var qText = StringArg(q, "question");
+                    var header = StringArg(q, "header");
+                    if (string.IsNullOrWhiteSpace(qText)) continue;
+                    var prefix = string.IsNullOrWhiteSpace(header) ? $"Q{idx}. " : $"Q{idx} [{header}] ";
+                    qLines.Add(new ToolCardText(prefix + TerminalText.SingleLine(qText), Ink.ToolTarget));
+                    idx++;
+                }
+                if (qLines.Count > 0)
+                    sections.Add(new("提问", qLines));
+                return;
+            }
+            AddRawArguments(sections, args, root);
+            return;
+        }
+
         if (kind == ToolCardKind.Plan)
         {
             if (plan.HasItems)
@@ -353,6 +382,12 @@ internal static class ToolCallProjection
             return;
         }
 
+        if (kind == ToolCardKind.AskUser)
+        {
+            if (TryAddAskUserResultSection(sections, output))
+                return;
+        }
+
         var language = kind switch
         {
             ToolCardKind.Read => LanguageForPath(PathArg(root)),
@@ -418,6 +453,7 @@ internal static class ToolCallProjection
                 ? SummarizeCommandTarget(StringArg(r, "command", "cmd", "script"))
                 : null,
             ToolCardKind.Plan => plan.Active?.Title,
+            ToolCardKind.AskUser => ReadAskUserTarget(root),
             ToolCardKind.Task => root is { } r
                 ? FirstLine(StringArg(r, "agent", "subagent", "name", "description", "task", "job_id", "jobId"))
                   ?? (r.TryGetProperty("tasks", out var ts) && ts.ValueKind == JsonValueKind.Array
@@ -490,6 +526,12 @@ internal static class ToolCallProjection
                 break;
             case ToolCardKind.Plan:
                 if (plan.HasItems) stats.Add($"计划 {plan.Completed}/{plan.Items.Count}");
+                break;
+            case ToolCardKind.AskUser:
+                if (root is { } ar && ar.TryGetProperty("questions", out var aqs) && aqs.ValueKind == JsonValueKind.Array)
+                    stats.Add($"{aqs.GetArrayLength()} 问");
+                if (output is not null && output.Contains("\"cancelled\"", StringComparison.OrdinalIgnoreCase))
+                    stats.Add("已取消");
                 break;
             case ToolCardKind.Task:
             case ToolCardKind.WebSearch:
@@ -837,12 +879,74 @@ internal static class ToolCallProjection
         ToolCardKind.Glob => "查找",
         ToolCardKind.Command => "命令",
         ToolCardKind.Plan => "计划",
+        ToolCardKind.AskUser => "问答",
         ToolCardKind.Task => "代理",
         ToolCardKind.Extension => "扩展工具",
         ToolCardKind.WebSearch => "搜网",
         ToolCardKind.Fetch => "抓取",
         _ => name
     };
+
+    private static string? ReadAskUserTarget(JsonElement? root)
+    {
+        if (root is not { } r) return null;
+        var title = FirstLine(StringArg(r, "title"));
+        if (r.TryGetProperty("questions", out var qs) && qs.ValueKind == JsonValueKind.Array)
+        {
+            var count = qs.GetArrayLength();
+            if (count > 0)
+            {
+                var first = qs[0];
+                var qText = first.ValueKind == JsonValueKind.Object ? FirstLine(StringArg(first, "question")) : null;
+                var head = !string.IsNullOrWhiteSpace(title) ? title : qText;
+                if (!string.IsNullOrWhiteSpace(head))
+                    return count > 1 ? $"{head} (+{count - 1})" : head;
+            }
+        }
+        return title;
+    }
+
+    private static bool TryAddAskUserResultSection(List<ToolCardSection> sections, string output)
+    {
+        using var doc = ParseJson(output);
+        if (doc is null || doc.RootElement.ValueKind != JsonValueKind.Object) return false;
+        var root = doc.RootElement;
+        var status = StringArg(root, "status");
+        if (string.Equals(status, "cancelled", StringComparison.OrdinalIgnoreCase))
+        {
+            sections.Add(TextSection("回答", [new("用户取消了本次问答", Ink.Quiet)]));
+            return true;
+        }
+        if (root.TryGetProperty("answers", out var arr) && arr.ValueKind == JsonValueKind.Array)
+        {
+            var lines = new List<ToolCardText>();
+            var idx = 1;
+            foreach (var item in arr.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.Object) continue;
+                var header = StringArg(item, "header");
+                var selected = new List<string>();
+                if (item.TryGetProperty("selected", out var sel) && sel.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var s in sel.EnumerateArray())
+                        if (s.ValueKind == JsonValueKind.String && s.GetString() is { Length: > 0 } str)
+                            selected.Add(str);
+                }
+                var custom = StringArg(item, "customText");
+                if (!string.IsNullOrWhiteSpace(custom)) selected.Add(custom.Trim());
+                var label = string.IsNullOrWhiteSpace(header) ? $"A{idx}" : header;
+                var answerText = selected.Count > 0 ? string.Join("、", selected) : "（未填写）";
+                lines.Add(new ToolCardText($"{label}: {TerminalText.SingleLine(answerText)}", Ink.ToolSuccess));
+                idx++;
+            }
+            if (lines.Count > 0)
+            {
+                sections.Add(new("回答", lines));
+                return true;
+            }
+        }
+        return false;
+    }
 
     private static string StatusLabel(ToolCallStatus? status) => status switch
     {

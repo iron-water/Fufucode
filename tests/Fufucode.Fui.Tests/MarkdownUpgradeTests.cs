@@ -335,6 +335,24 @@ internal static class MarkdownUpgradeTests
             "rowspan marker ^^ is hidden");
         Require(rows.Any(r => r.Text.StartsWith("│ ", StringComparison.Ordinal) && r.Text.Contains("├", StringComparison.Ordinal)),
             "rowspan separator opens merged vertical cell");
+
+        // Regression: header containing `||` over 4-column delimiter (`| 区域 || 指标 | Q1 | Q2 |`)
+        // must clamp excess colspan instead of rejecting the whole table.
+        const string overSpanTable = """
+            | 区域 || 指标 | Q1 | Q2 |
+            | :- | :- | -: | -: |
+            | 华东 | **销量** | 120 | 150 |
+            | ^^ | 收入 | $1200$ | $1320$ |
+            | 华南 | 销量 | `#22c55e` 98 | 105 |
+            | ^^ | 收入 | `980` | `1010` |
+            """;
+        var fixedRows = Render(overSpanTable, 80);
+        Require(fixedRows.Any(r => r.Text.StartsWith("┌", StringComparison.Ordinal) && r.Text.EndsWith("┐", StringComparison.Ordinal)),
+            "over-spanned || header renders as full boxed table instead of falling back to raw pipes");
+        Require(fixedRows.Any(r => r.Text.Contains("区域", StringComparison.Ordinal) && r.Text.Contains("指标", StringComparison.Ordinal) && r.Text.Contains("Q2", StringComparison.Ordinal)),
+            "all four columns survive excess colspan clamping");
+        Require(!fixedRows.Any(r => r.Text.Contains("^^", StringComparison.Ordinal)),
+            "rowspan ^^ merges cleanly inside clamped table");
     }
 
     private static void CodeMetadataHighlightAndLineNumbers()

@@ -75,6 +75,12 @@ internal sealed partial class TuiController
             if (ctrl && key.Key == ConsoleKey.C) { ClosePicker(); return true; }
             if (key.Key == ConsoleKey.Escape)
             {
+                if (_pickerAction is { Length: > 0 } soundAct && soundAct.StartsWith("sound-pick:", StringComparison.Ordinal))
+                {
+                    var keyName = soundAct["sound-pick:".Length..];
+                    OpenSettings(categoryId: "notifications", selectedValue: keyName);
+                    return true;
+                }
                 if (_pickerAction == "settings" && _settingsCategory is not null)
                 {
                     var prev = _settingsCategory;
@@ -161,15 +167,26 @@ internal sealed partial class TuiController
                 AdjustSettingInline(controlled.Control.SettingKey ?? controlled.Value, dir,
                     coarse: key.Modifiers.HasFlag(ConsoleModifiers.Shift));
             }
+            else if (_pickerAction is { Length: > 0 } soundPickAct &&
+                     soundPickAct.StartsWith("sound-pick:", StringComparison.Ordinal) &&
+                     key.Key == ConsoleKey.Spacebar && _picker.View.Query.Length == 0)
+            {
+                MaybePreviewSelectedSound();
+            }
             else
             {
                 var beforeQuery = _pickerAction is "move" or "settings" ? _picker.View.Query : null;
+                var beforeSelected = _picker.View.Selected;
                 _picker.Edit(key, Math.Max(1, pageSize));
                 if (_pickerAction == "move" && _picker.View.Query != beforeQuery)
                     RefreshMovePickerChoices();
                 else if (_pickerAction == "settings" && _settingsCategory is null && beforeQuery is not null &&
                          (beforeQuery.Length == 0) != (_picker.View.Query.Length == 0))
                     RefreshSettingsRootChoices();
+                else if (_pickerAction is { Length: > 0 } soundAct2 &&
+                         soundAct2.StartsWith("sound-pick:", StringComparison.Ordinal) &&
+                         _picker.View.Selected != beforeSelected)
+                    MaybePreviewSelectedSound();
             }
             return true;
         }
@@ -378,6 +395,13 @@ internal sealed partial class TuiController
                 return;
             case "title-model":
                 ApplyTitleModel(choice.Value);
+                return;
+            case "rename-mode":
+                if (choice.Value == "ai") TriggerManualAiRename();
+                else BeginRenameEdit();
+                return;
+            case var soundPick when soundPick.StartsWith("sound-pick:", StringComparison.Ordinal):
+                ApplySoundPickerChoice(soundPick["sound-pick:".Length..], choice.Value);
                 return;
             case "help":
                 if (FuiCommands.Get(choice.Value) is { } helpCmd)

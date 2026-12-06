@@ -6,18 +6,12 @@ namespace Fufucode.Fui;
 // pending Steer/Queue pills, and animated Working... + 1-line streaming Thinking bar.
 internal static class FuiComposerDocks
 {
-    // Fufucode signature Thinking notes: bouncing musical rhythm pairs (left note, right note, accent slot).
-    private static readonly (string Left, string Right, int Accent)[] ThinkingNotes =
-    [
-        ("♩", "♪", 1),
-        ("♪", "♫", 1),
-        ("♫", "♬", 0),
-        ("♬", "♪", 0),
-        ("·", "♫", 1),
-        ("♪", "♬", 1),
-        ("♫", "♪", 0),
-        ("♩", "·", 0)
-    ];
+    // Purple character-fracture & reassembly glyphs for the Thinking animation:
+    // As fracture deepens (0.0 -> 1.0), characters crack -> split -> disperse into shards and turn progressively paler purple.
+    private static readonly char[] FractureCrackedChars = ['┬', 'ħ', 'ı', 'ŋ', 'ķ', 'ı', 'ŋ', 'ǥ'];
+    private static readonly char[] FractureSplitGlyphs = ['▞', '▚', '╱', '╲', '▙', '▜', '▛', '▟'];
+    private static readonly char[] FractureShardGlyphs = ['░', '⁖', '⁘', '⊹', '⠁', '⠈', '⠐', '⠠'];
+    private static readonly string[] FractureCrystalGlyphs = ["◆", "◈", "◇", "⊹", "◇", "◈"];
 
     // Fufucode signature Working EDM audio spectrum equalizer bars (8 vertical heights).
     private static readonly char[] EqualizerBlocks = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
@@ -259,38 +253,13 @@ internal static class FuiComposerDocks
     private static void AppendActivityDock(List<ScreenRow> target, List<string?> actions, TuiView view, int columns, int budget)
     {
         var tick = Environment.TickCount64;
-        // Row 1: Fufucode Thinking — bouncing musical notes + letters bouncing in rhythm.
+        // Row 1: Fufucode Thinking — purple character fracture & reassembly animation
+        // (intact rich purple -> hairline crack -> split blocks -> pale lilac shards -> reassembled).
         if (budget >= 2 && !string.IsNullOrWhiteSpace(view.LiveThinkingLine))
         {
-            const string thinkWord = "Thinking";
-            var noteIdx = (int)(tick / 140 % ThinkingNotes.Length);
-            var (leftNote, rightNote, accentSlot) = ThinkingNotes[noteIdx];
-            var spans = new List<StyledSpan>(16)
-            {
-                new(" ", Ink.Plain),
-                new(leftNote, accentSlot == 0 ? Ink.AnimNotePeak : Ink.AnimNoteLow),
-                new(rightNote, accentSlot == 1 ? Ink.AnimNotePeak : Ink.AnimNoteLow),
-                new(" ", Ink.Plain)
-            };
-
-            // Ping-pong rhythmic bounce across every letter of "Thinking" in sync with the notes.
-            var bounceSpan = thinkWord.Length - 1;
-            var bounceCycle = (tick / 95.0) % (bounceSpan * 2.0);
-            var bounceCenter = bounceCycle <= bounceSpan ? bounceCycle : (bounceSpan * 2.0) - bounceCycle;
-            for (var i = 0; i < thinkWord.Length; i++)
-            {
-                var dist = Math.Abs(i - bounceCenter);
-                // Parabolic bounce lift + subtle beat pulse across neighboring letters.
-                var lift = dist < 2.6 ? Math.Cos((dist / 2.6) * (Math.PI / 2.0)) : 0.0;
-                var ink = lift >= 0.86 ? Ink.AnimPeak
-                    : lift >= 0.62 ? Ink.AnimNotePeak
-                    : lift >= 0.36 ? Ink.AnimNoteLow
-                    : lift >= 0.14 ? Ink.AnimLow
-                    : Ink.AnimDim;
-                spans.Add(new(thinkWord[i].ToString(), ink));
-            }
-
-            var prefixWidth = 1 + TerminalText.Width(leftNote) + TerminalText.Width(rightNote) + 1 + thinkWord.Length + 3;
+            var isLight = string.Equals(view.Theme, "light", StringComparison.OrdinalIgnoreCase);
+            var spans = BuildFractureThinkingSpans(tick, isLight);
+            var prefixWidth = 1 + 2 + 8 + 3; // " " + "◈ " + "Thinking" + " · "
             var snippet = TerminalText.Clip(TerminalText.SingleLine(view.LiveThinkingLine),
                 Math.Max(4, columns - prefixWidth));
             spans.Add(new(" · ", Ink.Quiet));
@@ -378,6 +347,67 @@ internal static class FuiComposerDocks
         }
         target.Add(ToRow(workingSpans, Ink.ToolRunning, columns));
         actions.Add("working");
+    }
+
+    internal static List<StyledSpan> BuildFractureThinkingSpans(long tickMs, bool isLightTheme)
+    {
+        const string thinkWord = "Thinking";
+        // 2800ms cycle: 2150ms rolling fracture-and-reassembly wave + 650ms crisp intact hold.
+        const double cycleMs = 2800.0;
+        const double waveDurationMs = 2150.0;
+        var phaseMs = ((tickMs % (long)cycleMs) + (long)cycleMs) % (long)cycleMs;
+        var inHold = phaseMs >= waveDurationMs;
+        // Wave center travels from -2.2 across 0..7 to 9.4 so every character cracks, shatters, and heals cleanly.
+        var waveCenter = inHold ? -10.0 : -2.2 + (phaseMs / waveDurationMs) * 11.6;
+        var subPhase = (int)(tickMs / 110);
+
+        var crystalIdx = inHold ? 0 : (int)(tickMs / 160 % FractureCrystalGlyphs.Length);
+        var crystalFracture = crystalIdx switch { 0 => 0.0, 1 or 5 => 0.35, 2 or 4 => 0.68, _ => 0.95 };
+        var crystalRgb = InterpolateFracturePurple(crystalFracture, isLightTheme);
+
+        var spans = new List<StyledSpan>(14)
+        {
+            new(" ", Ink.Plain),
+            new(FractureCrystalGlyphs[crystalIdx], Ink.Thinking, FgRgb: crystalRgb),
+            new(" ", Ink.Plain)
+        };
+
+        for (var i = 0; i < thinkWord.Length; i++)
+        {
+            var dist = Math.Abs(i - waveCenter);
+            var fracture = dist < 2.35
+                ? 0.5 * (1.0 + Math.Cos((dist / 2.35) * Math.PI))
+                : 0.0;
+            var glyph = fracture < 0.18
+                ? thinkWord[i]
+                : fracture < 0.44
+                    ? FractureCrackedChars[i % FractureCrackedChars.Length]
+                    : fracture < 0.72
+                        ? FractureSplitGlyphs[(i + subPhase) % FractureSplitGlyphs.Length]
+                        : FractureShardGlyphs[(i * 3 + subPhase) % FractureShardGlyphs.Length];
+            var rgb = InterpolateFracturePurple(fracture, isLightTheme);
+            spans.Add(new(glyph.ToString(), Ink.Thinking, FgRgb: rgb));
+        }
+
+        return spans;
+    }
+
+    /// <summary>
+    /// Interpolates purple luminance strictly upward with fracture depth:
+    /// intact (0.0) = vivid rich purple; deep fracture (1.0) = luminous pale lavender.
+    /// </summary>
+    internal static int InterpolateFracturePurple(double fracture, bool isLightTheme)
+    {
+        var t = Math.Clamp(fracture, 0.0, 1.0);
+        // Dark theme: #9333EA (147, 51, 234) -> #F3E8FF (243, 232, 255)
+        // Light theme: #6B21A8 (107, 33, 168) -> #E9D5FF (233, 213, 255)
+        var (r0, g0, b0, r1, g1, b1) = isLightTheme
+            ? (107, 33, 168, 233, 213, 255)
+            : (147, 51, 234, 243, 232, 255);
+        var r = (int)Math.Round(r0 + (r1 - r0) * t);
+        var g = (int)Math.Round(g0 + (g1 - g0) * t);
+        var b = (int)Math.Round(b0 + (b1 - b0) * t);
+        return (r << 16) | (g << 8) | b;
     }
 
     private static string FormatElapsed(TimeSpan duration) => duration.TotalMinutes >= 1
