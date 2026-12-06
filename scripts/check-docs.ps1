@@ -6,9 +6,10 @@
     六项检查（error 即失败，warn 只列出并受基线约束）：
 
       links     相对 Markdown 链接必须解析到真实文件或目录。
-                现行面（docs 顶层、design/、operations/、tasks/、guides/、FOR-HUMANS/、
-                HUMAN-FEEDBACK/ 与根指令文件）为 error；
-                records/、research/、archive/ 是带日期的证据快照，降级为 warn 并受基线约束。
+                现行面（docs 顶层、design/、operations/、FOR-HUMANS/、
+                HUMAN-FEEDBACK/ 与根指令文件）及归档导航入口（archive/README.md、
+                archive/records/{README,INDEX}.md）为 error；
+                archive/ 内其余已冻结历史快照不改写原文、跳过相对深度链接校验。
       header    现行面文档头部 6 行内必须有日期与状态词（规则：docs/README.md 写作规则第 2 条）。
       orphan    现行面文档必须能从入口文件走到（BFS 沿相对链接）。
       dup-name  非 archive 目录不得出现同名 .md（同一事实源两份副本）。
@@ -50,19 +51,18 @@ $baselinePath = Join-Path $Root 'docs/.docs-check-baseline.json'
 # 现行面：读者会当作「现在就是这样」的文档
 $currentSurface = @(
     'AGENTS.md', 'CLAUDE.md', 'GEMINI.md', 'README.md', 'README.zh-CN.md',
-    'docs/*.md', 'docs/design/*.md', 'docs/operations/*.md', 'docs/tasks/*.md',
-    'docs/guides/*.md', 'docs/FOR-HUMANS/*.md', 'docs/HUMAN-FEEDBACK/*.md'
+    'docs/*.md', 'docs/design/*.md', 'docs/operations/*.md',
+    'docs/FOR-HUMANS/*.md', 'docs/HUMAN-FEEDBACK/*.md'
 )
 # 证据面：带日期的快照，不改写历史，链接失效只 warn
-$evidenceSurface = @('docs/records', 'docs/research', 'docs/archive')
+$evidenceSurface = @('docs/archive')
 
 # 入口文件：orphan 检查的起点
 $entryFiles = @(
     'AGENTS.md', 'CLAUDE.md', 'GEMINI.md', 'README.md',
-    'docs/README.md', 'docs/records/INDEX.md', 'docs/records/README.md',
-    'docs/operations/README.md', 'docs/tasks/README.md', 'docs/research/README.md',
+    'docs/README.md', 'docs/design/README.md', 'docs/operations/README.md',
     'docs/FOR-HUMANS/README.md', 'docs/HUMAN-FEEDBACK/README.md',
-    'docs/archive/README.md', 'docs/guides/README.md'
+    'docs/archive/README.md', 'docs/archive/records/INDEX.md', 'docs/archive/records/README.md'
 )
 
 # 描述历史时允许出现的已撤销结构名
@@ -128,7 +128,7 @@ function Resolve-DocLink {
 # ---------------------------------------------------------------- 收集
 
 $allMd = @(Get-ChildItem -LiteralPath $Root -Recurse -File -Filter *.md -ErrorAction SilentlyContinue |
-    Where-Object { $_.FullName -notmatch $skipDirs -and $_.FullName -notmatch "($sep)docs($sep)archive($sep)ext-remnants($sep)" } |
+    Where-Object { $_.FullName -notmatch $skipDirs -and $_.FullName -notmatch "($sep)docs($sep)archive($sep)design($sep)ext-remnants($sep)" } |
     Where-Object { (Get-RelRelative $_.FullName) -match '^[^/]+\.md$' -or (Get-RelRelative $_.FullName) -match '^docs/' })
 
 $docsMd = @($allMd | Where-Object { $_.FullName -match "($sep)docs($sep)" })
@@ -137,9 +137,17 @@ $warns = New-Object System.Collections.ArrayList
 
 # ---------------------------------------------------------------- 1. links
 
+# 归档导航入口：虽然位于 docs/archive/ 下，仍严格校验链接
+$archiveEntryLinks = @(
+    'docs/archive/README.md',
+    'docs/archive/records/README.md',
+    'docs/archive/records/INDEX.md'
+)
+
 foreach ($f in $allMd) {
     $rel = Get-RelRelative $f.FullName
     $isEvidence = @($evidenceSurface | Where-Object { $rel.StartsWith($_ + '/') }).Count -gt 0
+    if ($isEvidence -and ($archiveEntryLinks -notcontains $rel)) { continue }
     $lineNo = 0
     foreach ($line in ([IO.File]::ReadAllText($f.FullName) -split "`r?`n")) {
         $lineNo++
@@ -152,8 +160,7 @@ foreach ($f in $allMd) {
                 continue
             }
             if (Test-PathCached $resolved) { continue }
-            $hit = [pscustomobject]@{ Check='links'; File=$rel; Line=$lineNo; Detail="失效链接 $link" }
-            if ($isEvidence) { [void]$warns.Add($hit) } else { [void]$errors.Add($hit) }
+            [void]$errors.Add([pscustomobject]@{ Check='links'; File=$rel; Line=$lineNo; Detail="失效链接 $link" })
         }
     }
 }
@@ -161,7 +168,7 @@ foreach ($f in $allMd) {
 # ---------------------------------------------------------------- 2. header
 
 $dateRe = '20\d\d[-/年]\d\d'
-$statusRe = '(?i)(status|狀態|状态|superseded|historical|evidence|current|草案|意见稿|討論|讨论|参考|历史|歷史|冻結|冻结|派工)'
+$statusRe = '(?i)(status|狀態|状态|superseded|historical|evidence|current|paused|草案|意见稿|討論|讨论|参考|历史|歷史|冻結|冻结|派工)'
 
 foreach ($f in $allMd) {
     $rel = Get-RelRelative $f.FullName
@@ -209,16 +216,9 @@ foreach ($f in $docsMd) {
 
 # ---------------------------------------------------------------- 4. dup-name
 
-# 同名例外：docs/decisions.md 是项目决策台账；fumo-upgrade/DECISIONS.md 是该升级战役的独立取舍记录，
-# 名字碰撞但内容不同，且后者被 user-directives 与归档报告直接引用，不改名。
-$dupNameAllow = @('decisions.md')
-
 $groups = $docsMd |
     Where-Object { (Get-RelRelative $_.FullName) -notmatch '^docs/archive/' } |
-    Where-Object { (Get-RelRelative $_.FullName) -notmatch '^docs/research/results/' } |
-    Where-Object { (Get-RelRelative $_.FullName) -notmatch '^docs/records/evidence/' } |
     Where-Object { $_.Name -ne 'README.md' } |
-    Where-Object { $dupNameAllow -notcontains $_.Name } |
     Group-Object Name | Where-Object Count -gt 1
 foreach ($g in $groups) {
     $files = ($g.Group | ForEach-Object { Get-RelRelative $_.FullName }) -join ' , '

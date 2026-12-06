@@ -12,7 +12,7 @@ using Fufucode.Plugins.AutoDev.Engine.Harnesses;
 namespace Fufucode.LocalReview.Tests;
 
 /// <summary>
-/// M 独立复核（docs/records/2026-10/M-E1-review-2026-10-12.md，decision=rework，reviewedHead=2b695cc）
+/// M 独立复核（docs/archive/records/2026-10/M-E1-review-2026-10-12.md，decision=rework，reviewedHead=2b695cc）
 /// 的七项反例，忠实移植自主区 <c>tmp/e1-audit/Program.cs</c> + <c>tmp/m-e1-counterexamples-final.log</c>：
 /// 只调用模块公开 API、真实临时 Git 仓库与 Codex 协议夹具子进程，不用模型、不改主区。
 /// 断言保持 M 的原语义，不放宽：

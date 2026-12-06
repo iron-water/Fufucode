@@ -1,6 +1,6 @@
 <!-- E7-AERO：Aero（Vista）语义令牌。
-     真源：docs/design/skin-teacher-reference.md §3.2/§3.4 与教师 CSS
-     docs/frontend-prototype/skins/teacher/css/teacher-tokens.css（Aero 亮/暗段）。
+     真源：docs/archive/design/skin-teacher-reference.md §3.2/§3.4 与教师 CSS
+     docs/archive/design/frontend-prototype/skins/teacher/css/teacher-tokens.css（Aero 亮/暗段）。
      规则（同教师样板）：全部给具体值（SolidColorBrush / LinearGradientBrush / Color），
      不用 StaticResource 别名——FufucodeTheme 现有 App* 是 StaticResource 别名，运行时换字典不会刷新；
      模板/限定样式一律 DynamicResource 引用本字典。
