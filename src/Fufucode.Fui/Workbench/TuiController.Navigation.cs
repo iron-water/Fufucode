@@ -691,10 +691,14 @@ internal sealed partial class TuiController
                 else CycleSidePanel(1, side);
                 return true;
             case ConsoleKey.UpArrow:
+                if (inPreview && StepTimelinePreviewSelection(side, -1, ref panelScroll, maxPanelScroll))
+                    return true;
                 panelScroll = Math.Max(0, panelScroll - 1);
                 Dirty = true;
                 return true;
             case ConsoleKey.DownArrow:
+                if (inPreview && StepTimelinePreviewSelection(side, 1, ref panelScroll, maxPanelScroll))
+                    return true;
                 panelScroll = Math.Min(maxPanelScroll, panelScroll + 1);
                 Dirty = true;
                 return true;
@@ -708,16 +712,31 @@ internal sealed partial class TuiController
                 return true;
             case ConsoleKey.Home:
                 panelScroll = 0;
+                if (inPreview) StepTimelinePreviewSelection(side, int.MinValue, ref panelScroll, maxPanelScroll);
                 Dirty = true;
                 return true;
             case ConsoleKey.End:
                 panelScroll = maxPanelScroll;
+                if (inPreview) StepTimelinePreviewSelection(side, int.MaxValue, ref panelScroll, maxPanelScroll);
                 Dirty = true;
                 return true;
             case ConsoleKey.Enter:
                 if (inPreview)
                 {
                     var selectedTurn = isLeft ? _sidePanelPreviewTurn : _rightPanelPreviewTurn;
+                    var tickMap = isLeft ? _lastFrame?.Mouse?.LeftTimelineTicks : _lastFrame?.Mouse?.RightTimelineTicks;
+                    if (selectedTurn >= 0 && tickMap is not null)
+                    {
+                        foreach (var target in tickMap.Values)
+                        {
+                            if (target.TurnIndex == selectedTurn)
+                            {
+                                HandleTimelineClick(side, target.TurnIndex, target.ScrollOffset,
+                                    _lastFrame?.MaxScroll ?? 0);
+                                return true;
+                            }
+                        }
+                    }
                     if (selectedTurn >= 0)
                         HandleTimelineClick(side, selectedTurn, -1, _lastFrame?.MaxScroll ?? 0);
                     return true;
@@ -789,6 +808,68 @@ internal sealed partial class TuiController
                     SelectSidePanelTab(FuiSidePanelCatalog.All[idx].Id, side);
                 return true;
         }
+        return true;
+    }
+
+    private bool StepTimelinePreviewSelection(FuiSidePanelSide side, int delta, ref int panelScroll, int maxPanelScroll)
+    {
+        var isLeft = side == FuiSidePanelSide.Left;
+        var tickMap = isLeft ? _lastFrame?.Mouse?.LeftTimelineTicks : _lastFrame?.Mouse?.RightTimelineTicks;
+        if (tickMap is null || tickMap.Count == 0) return false;
+        var ordered = tickMap.Values
+            .GroupBy(t => t.TurnIndex)
+            .Select(g => g.First())
+            .OrderBy(t => t.TurnIndex)
+            .ToArray();
+        if (ordered.Length == 0) return false;
+
+        ref var previewTurn = ref (isLeft ? ref _sidePanelPreviewTurn : ref _rightPanelPreviewTurn);
+        int nextIdx;
+        if (delta == int.MinValue)
+        {
+            nextIdx = 0;
+        }
+        else if (delta == int.MaxValue)
+        {
+            nextIdx = ordered.Length - 1;
+        }
+        else
+        {
+            var currentTurn = previewTurn;
+            var curIdx = Array.FindIndex(ordered, t => t.TurnIndex == currentTurn);
+            if (curIdx < 0)
+            {
+                nextIdx = delta > 0 ? 0 : ordered.Length - 1;
+            }
+            else if (curIdx + delta < 0)
+            {
+                if (panelScroll > 0)
+                {
+                    panelScroll = Math.Max(0, panelScroll - 1);
+                    Dirty = true;
+                }
+                return true;
+            }
+            else if (curIdx + delta >= ordered.Length)
+            {
+                if (panelScroll < maxPanelScroll)
+                {
+                    panelScroll = Math.Min(maxPanelScroll, panelScroll + 1);
+                    Dirty = true;
+                }
+                return true;
+            }
+            else
+            {
+                nextIdx = curIdx + delta;
+            }
+        }
+
+        var chosen = ordered[nextIdx];
+        previewTurn = chosen.TurnIndex;
+        var snippet = string.IsNullOrWhiteSpace(chosen.Preview) ? "" : " · " + TerminalText.Clip(chosen.Preview, 36);
+        _status = $"预览 #{chosen.TurnIndex + 1}{snippet} · Enter 跳转";
+        Dirty = true;
         return true;
     }
 

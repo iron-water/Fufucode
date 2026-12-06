@@ -9,7 +9,7 @@ internal sealed partial class TuiController
 
     private bool CompletionKey(ConsoleKeyInfo key)
     {
-        if (_completion is null) return false;
+        if (_completion is null || _picker is not null) return false;
         if (key.Key == ConsoleKey.Escape)
         {
             CloseCompletion();

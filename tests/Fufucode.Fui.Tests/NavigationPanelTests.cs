@@ -12,6 +12,7 @@ internal static class NavigationPanelTests
         HelpModalKeyboardAndClick();
         LeftSidebarCtrlLAndCommands();
         LeftSidebarMouseAndWheelIsolation();
+        TimelinePreviewKeyboardAndToolsHubGroupSkip();
         SidePanelSettingsPersistence();
     }
 
@@ -259,6 +260,51 @@ internal static class NavigationPanelTests
         Eq(MouseHitKind.ChatArea, hitChat.Kind, "clicking chat area hits ChatArea");
         ui.Mouse(clickChat, frame.ViewportRows, frame.MaxScroll, frame.PickerRows, hitChat);
         Require(!ui.SidePanelFocused && ui.SidePanelOpen, "clicking chat returns focus while keeping sidebar open");
+    }
+
+    private static void TimelinePreviewKeyboardAndToolsHubGroupSkip()
+    {
+        // 1. Timeline Preview: Down/Up arrows move selected turn and Enter actually jumps transcript!
+        var history = new List<TuiLine>
+        {
+            new("user", "第一轮问题"),
+            new("assistant", string.Join("\n", Enumerable.Range(1, 20).Select(i => $"第一轮第 {i} 行"))),
+            new("user", "第二轮问题"),
+            new("assistant", string.Join("\n", Enumerable.Range(1, 20).Select(i => $"第二轮第 {i} 行")))
+        };
+        var ui = new TuiController(new NavSession(history), CancellationToken.None);
+        var layout = new TerminalLayout();
+        ui.Key(new('\u000c', ConsoleKey.L, false, false, true), 20, 0); // open & focus left sidebar
+        var frame = layout.Arrange(ui.View(), 120, 22);
+        ui.UpdateLayoutMetrics(120, frame.Mouse!.SidebarWidth, frame.Mouse.SidebarMaxScroll, 0, 0, frame);
+        // Open timeline preview via Ctrl+Alt+T (ToggleTimelinePreview).
+        ui.Key(new('t', ConsoleKey.T, false, true, true), 20, 0);
+        Require(ui.SidePanelTimelinePreview && ui.SidePanelFocused, "Ctrl+Alt+T opens focused timeline preview");
+        frame = layout.Arrange(ui.View(), 120, 22);
+        ui.UpdateLayoutMetrics(120, frame.Mouse!.SidebarWidth, frame.Mouse.SidebarMaxScroll, 0, 0, frame);
+        // Press DownArrow -> selects turn #1 (index 0), then Enter -> scrolls transcript up to turn #1!
+        ui.Key(new('\0', ConsoleKey.DownArrow, false, false, false), 20, 0);
+        Eq(0, ui.SidePanelPreviewTurn, "DownArrow in timeline preview selects first turn");
+        ui.Key(new('\0', ConsoleKey.DownArrow, false, false, false), 20, 0);
+        Eq(1, ui.SidePanelPreviewTurn, "second DownArrow advances to turn #2");
+        ui.Key(new('\0', ConsoleKey.UpArrow, false, false, false), 20, 0);
+        Eq(0, ui.SidePanelPreviewTurn, "UpArrow moves back to turn #1");
+        ui.Key(new('\r', ConsoleKey.Enter, false, false, false), 20, 0);
+        Require(ui.View().Scroll > 0 && !ui.SidePanelTimelinePreview,
+            "Enter in timeline preview scrolls transcript to selected turn and exits preview");
+
+        // 2. FuiPicker automatically skips FuiChoiceGroups.Header even when caller omits GroupHeader (e.g. 工具 hub).
+        var picker = new FuiPicker("工具",
+        [
+            new("info", "ⓘ 信息"),
+            FuiChoiceGroups.Header("侧边栏"),
+            new("panel-left", "◧ 展开左侧栏")
+        ], options: new FuiPickerOptions(PreserveOrder: true));
+        Eq("info", picker.Current?.Value, "initial selection starts on first item");
+        picker.Edit(new('\0', ConsoleKey.DownArrow, false, false, false), 5);
+        Eq("panel-left", picker.Current?.Value, "DownArrow skips FuiChoiceGroups.Header automatically");
+        picker.Edit(new('\0', ConsoleKey.UpArrow, false, false, false), 5);
+        Eq("info", picker.Current?.Value, "UpArrow skips FuiChoiceGroups.Header automatically");
     }
 
     private static void SidePanelSettingsPersistence()

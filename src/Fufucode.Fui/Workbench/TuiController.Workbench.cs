@@ -205,7 +205,7 @@ internal sealed partial class TuiController
                         GroupHeader: FuiChoiceGroups.IsGroup,
                         PreserveOrder: true,
                         Footer: result.Footer ?? (done.Id is "resume" or "resume-all" or "tree"
-                            ? "Enter / Ctrl+Enter 切换会话 · 输入关键词按标题/项目/ID过滤 · /resume all 含空/归档 · /resume tree 分支树"
+                            ? "↑↓ 选择 · Enter 切换会话 · Tab 切换含归档 · 输入关键词按标题/项目/ID过滤 · /resume tree 分支树"
                             : done.Id == "move"
                                 ? "Enter 移入项目或目录 · 输入路径自动联想子目录 · Tab 进入目录 · 新目录自动建项"
                                 : null),
@@ -214,7 +214,16 @@ internal sealed partial class TuiController
                     selectedValue: result.SelectedValue);
                 if (done.Id is "resume" or "resume-all" && regularChoices.Count > 1 &&
                     string.Equals(regularChoices[0].Value, _active.Id, StringComparison.Ordinal))
-                    SelectPicker(1);
+                {
+                    for (var idx = 1; idx < regularChoices.Count; idx++)
+                    {
+                        if (!FuiChoiceGroups.IsGroup(regularChoices[idx]))
+                        {
+                            SelectPicker(idx);
+                            break;
+                        }
+                    }
+                }
             }
             if (result.Prompt is { } prompt)
             {

@@ -443,7 +443,9 @@ internal sealed partial class FumoTuiSession
         var source = allProjects ? all : all.Where(s => Family(s) == Family(_session.Session));
 
         var items = new List<(SessionRecord Record, ProjectRecord? Proj, ProjectDisplayInfo? ProjInfo, SessionPresentation Pres, bool SameProject,
-            bool Exists, bool Readable, int Count, string? Preview, bool OtherBusy)>();
+            bool Exists, bool Readable, int Count, string? Preview, bool OtherBusy, bool IsArchived, bool IsLegacyJson)>();
+        var archivedFallback = new List<(SessionRecord Record, ProjectRecord? Proj, ProjectDisplayInfo? ProjInfo, SessionPresentation Pres, bool SameProject,
+            bool Exists, bool Readable, int Count, string? Preview, bool OtherBusy, bool IsArchived, bool IsLegacyJson)>();
 
         foreach (var record in source)
         {
@@ -455,33 +457,47 @@ internal sealed partial class FumoTuiSession
 
             var pres = SessionPresentation.Load(metadata, record.Id);
             var isArchived = pres.Archived || archivedProjects.Contains(record.ProjectId);
-            if (!includeMissing && record.Id != Id && isArchived) continue;
-
             var (exists, readable, count, preview) = InspectSessionSummary(record);
-            if (!includeMissing && record.Id != Id)
-            {
-                if (!exists || !readable) continue;
-                // Keep /resume crisp and aligned with Desktop App: hide other unestablished empty ghost sessions.
-                var established = count > 0 || pres.HasUserMessage || !string.IsNullOrWhiteSpace(record.Name);
-                if (!established) continue;
-            }
+            var isLegacyJson = !exists && !string.IsNullOrWhiteSpace(record.FilePath) &&
+                record.FilePath.EndsWith(".json", StringComparison.OrdinalIgnoreCase) &&
+                File.Exists(record.FilePath);
+            var established = count > 0 || pres.HasUserMessage || !string.IsNullOrWhiteSpace(record.Name);
 
             var fumoDir = Path.Combine(_project.Manager.Layout.ProjectSessionsDirectory(record.ProjectId), "fumo");
             var otherBusy = record.Id != Id && SessionTurnLock.IsBusy(fumoDir, record.Id, out _);
-            items.Add((record, proj, projInfo, pres, sameProject, exists, readable, count, preview, otherBusy));
+            var entry = (record, proj, projInfo, pres, sameProject, exists, readable, count, preview, otherBusy, isArchived, isLegacyJson);
+
+            if (!includeMissing && record.Id != Id)
+            {
+                if (!exists || !readable || !established) continue;
+                if (isArchived)
+                {
+                    archivedFallback.Add(entry);
+                    continue;
+                }
+            }
+
+            items.Add(entry);
         }
 
-        // Order: current project first -> pinned first -> most recently opened first.
-        var ordered = allProjects
-            ? items
-                .OrderByDescending(x => x.SameProject)
-                .ThenByDescending(x => x.Pres.Pinned)
-                .ThenByDescending(x => x.Record.LastOpened)
-                .ToList()
-            : items;
+        // Order: resumable readable sessions ahead of missing/legacy -> active before archived -> current project -> pinned -> most recent.
+        List<(SessionRecord Record, ProjectRecord? Proj, ProjectDisplayInfo? ProjInfo, SessionPresentation Pres, bool SameProject,
+            bool Exists, bool Readable, int Count, string? Preview, bool OtherBusy, bool IsArchived, bool IsLegacyJson)> SortEntries(
+                IEnumerable<(SessionRecord Record, ProjectRecord? Proj, ProjectDisplayInfo? ProjInfo, SessionPresentation Pres, bool SameProject,
+                    bool Exists, bool Readable, int Count, string? Preview, bool OtherBusy, bool IsArchived, bool IsLegacyJson)> list) =>
+            allProjects
+                ? list
+                    .OrderByDescending(x => x.Record.Id == Id)
+                    .ThenByDescending(x => x.Exists && x.Readable)
+                    .ThenBy(x => x.IsArchived)
+                    .ThenByDescending(x => x.SameProject)
+                    .ThenByDescending(x => x.Pres.Pinned)
+                    .ThenByDescending(x => x.Record.LastOpened)
+                    .ToList()
+                : list.ToList();
 
-        var choices = new List<FuiChoice>(ordered.Count);
-        foreach (var item in ordered)
+        FuiChoice BuildChoice((SessionRecord Record, ProjectRecord? Proj, ProjectDisplayInfo? ProjInfo, SessionPresentation Pres, bool SameProject,
+            bool Exists, bool Readable, int Count, string? Preview, bool OtherBusy, bool IsArchived, bool IsLegacyJson) item)
         {
             var record = item.Record;
             var shortId = record.Id.Length <= 8 ? record.Id : record.Id[..8];
@@ -498,11 +514,13 @@ internal sealed partial class FumoTuiSession
             var state = record.Id == Id
                 ? (_workerPending ? "当前 · 运行中" : "当前")
                 : item.OtherBusy ? "其他端运行中"
+                : item.IsLegacyJson ? "旧快照(不可恢复)"
                 : !item.Exists ? "空会话"
                 : !item.Readable ? "历史不可读"
                 : $"{item.Count} 条消息";
             var detail = string.Join(" · ", new[]
             {
+                item.IsArchived && record.Id != Id ? "已归档" : null,
                 state,
                 !item.SameProject ? projTag : null,
                 record.LastOpened.ToLocalTime().ToString("g"),
@@ -511,9 +529,26 @@ internal sealed partial class FumoTuiSession
             }.Where(value => !string.IsNullOrWhiteSpace(value)));
             var search = string.Join(" ", new[]
             {
-                record.Name, item.Preview, projName, item.ProjInfo?.SectionName, item.Proj?.Path, record.Id
+                record.Name, item.Preview, projName, item.ProjInfo?.SectionName, item.Proj?.Path, record.Id,
+                item.IsArchived ? "已归档 archived" : null
             }.Where(value => !string.IsNullOrWhiteSpace(value)));
-            choices.Add(new FuiChoice(record.Id, label, detail, record.ParentSessionId, SearchText: search));
+            return new FuiChoice(record.Id, label, detail, record.ParentSessionId, SearchText: search);
+        }
+
+        var ordered = SortEntries(items);
+        var choices = new List<FuiChoice>(ordered.Count + archivedFallback.Count + 1);
+        foreach (var item in ordered)
+            choices.Add(BuildChoice(item));
+
+        // If no other active sessions exist, surface readable archived sessions directly inside /resume
+        // instead of leaving the user stuck on a single-item 1/1 list.
+        var hasOtherActive = ordered.Any(x => x.Record.Id != Id);
+        if (!includeMissing && !hasOtherActive && archivedFallback.Count > 0)
+        {
+            var sortedArchived = SortEntries(archivedFallback);
+            choices.Add(FuiChoiceGroups.Header($"已归档会话 ({sortedArchived.Count})"));
+            foreach (var item in sortedArchived)
+                choices.Add(BuildChoice(item));
         }
         return choices;
     }

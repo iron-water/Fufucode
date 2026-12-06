@@ -273,7 +273,8 @@ internal sealed class FuiPicker
 
     private bool IsSelectable(FuiChoice choice) => !IsGroupHeader(choice);
 
-    private bool IsGroupHeader(FuiChoice choice) => _options.GroupHeader?.Invoke(choice) == true;
+    private bool IsGroupHeader(FuiChoice choice) =>
+        FuiChoiceGroups.IsGroup(choice) || _options.GroupHeader?.Invoke(choice) == true;
 
     private static SearchItem[] Index(IReadOnlyList<FuiChoice> choices)
     {

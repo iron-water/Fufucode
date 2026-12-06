@@ -83,6 +83,14 @@ internal sealed partial class TuiController
                 CycleCapabilityFilter(!key.Modifiers.HasFlag(ConsoleModifiers.Shift));
                 return true;
             }
+            if (_pickerAction is "resume" or "resume-all" && key.Key == ConsoleKey.Tab && key.Modifiers == 0)
+            {
+                var showAll = _pickerAction == "resume";
+                ClosePicker();
+                if (FuiCommands.Get("resume") is { } resumeCmd && CanRun(resumeCmd, showAll ? "all" : ""))
+                    Run(resumeCmd, showAll ? "all" : "");
+                return true;
+            }
             if (_pickerAction == "transcript" && key.Key == ConsoleKey.F5)
             {
                 RefreshTranscript(force: true);

@@ -443,6 +443,46 @@ internal static class WorkbenchSessionTests
             await WaitFor(v => v.Session == sibling);
             Check(ui.View().Lines.Contains(new TuiLine("user", "first")) && ui.View().Lines.All(l => l.Text != "child only"),
                 "Enter resumed the wrong same-name branch or transcript");
+
+            // Archive all other sessions in this store -> /resume automatically surfaces readable archived sessions
+            // under a group header and skips the group header with Up/Down arrows + supports Tab toggle to /resume all.
+            var metadata = new DesktopMetadataStore(new AppDataLayout(dataRoot));
+            var archivedIds = new List<string>();
+            foreach (var rec in metadata.ListAllSessions())
+            {
+                if (rec.Id == ui.View().Session) continue;
+                archivedIds.Add(rec.Id);
+                SessionPresentation.Save(metadata, rec.Id,
+                    SessionPresentation.Load(metadata, rec.Id) with { Archived = true });
+            }
+            try
+            {
+                Type("/resume"); Press(ConsoleKey.Enter, ctrl: true);
+                await WaitFor(v => v.Overlay?.Title == "恢复会话与分支树");
+                var resumePanel = ui.View().Overlay!;
+                Check(resumePanel.Items.Any(i => FuiChoiceGroups.IsGroup(i) && i.Label.Contains("已归档会话", StringComparison.Ordinal)),
+                    "/resume surfaces archived sessions automatically when no other active session exists");
+                Check(Selected() != ui.View().Session && !FuiChoiceGroups.IsGroup(resumePanel.Items[resumePanel.Selected]),
+                    "/resume auto-selects the first selectable archived session instead of getting stuck on current or header");
+                var beforeUp = Selected();
+                Press(ConsoleKey.UpArrow);
+                Check(Selected() == ui.View().Session && Selected() != beforeUp,
+                    "UpArrow in /resume moves cleanly past the archived group header to current session");
+                Press(ConsoleKey.DownArrow);
+                Check(Selected() == beforeUp,
+                    "DownArrow in /resume skips the archived group header back to the archived session");
+                Press(ConsoleKey.Tab);
+                await WaitFor(v => v.Overlay?.Title == "恢复会话（全部项目含空/归档）");
+                Press(ConsoleKey.Tab);
+                await WaitFor(v => v.Overlay?.Title == "恢复会话与分支树");
+                Press(ConsoleKey.Escape);
+            }
+            finally
+            {
+                foreach (var recId in archivedIds)
+                    SessionPresentation.Save(metadata, recId,
+                        SessionPresentation.Load(metadata, recId) with { Archived = false });
+            }
         }
         finally { await ui.FinishAsync(); }
     }
