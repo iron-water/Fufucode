@@ -1,7 +1,6 @@
 using System.Text.Json;
 using Fufucode.App.Abstractions.Graph;
 using Fufucode.Core.Automation;
-using Fufucode.Core.Automation.Rebirth;
 using Microsoft.Data.Sqlite;
 using static Fufucode.Plugins.AutoDev.Graph.GraphStorage;
 
@@ -26,7 +25,7 @@ public sealed partial class GraphProjectService
         {
             HumanOnly();
             var context = Current;
-            return context.Kernel.Atomic((c, tx) => BuildGoalEvidence(context, c, tx, ticketId));
+            return context.Authority.Atomic((c, tx) => BuildGoalEvidence(context, c, tx, ticketId));
         }
     }
 
@@ -43,9 +42,9 @@ public sealed partial class GraphProjectService
 
     private GoalEvidence BuildGoalEvidence(ProjectContext context, SqliteConnection c, SqliteTransaction tx, string ticketId)
     {
-        var graph = ReadSnapshot();
-        var authority = context.Kernel.ReadSnapshot(context.AuthorityId);
-        var target = Ticket(context, ticketId);
+        var graph = BuildLiveSnapshot(context, c, tx, includeNavigation: false);
+        var authority = GraphAuthority.ReadSnapshot(c, tx, context.AuthorityId);
+        var target = GraphAuthority.GetProjectTicket(c, tx, context.AuthorityId, ticketId);
         var tickets = authority.Tickets.ToDictionary(t => t.Id, StringComparer.Ordinal);
         var runs = authority.Runs.GroupBy(r => r.TicketId).ToDictionary(g => g.Key, g => g.OrderByDescending(r => r.StartedUtc).ThenByDescending(r => r.EndedUtc).ToArray());
         var delegations = graph.Entries.Where(e => e.Kind == "work-delegated").ToLookup(e => e.TicketId);
@@ -62,10 +61,9 @@ public sealed partial class GraphProjectService
             (Scalar(c, tx, """
                 SELECT version FROM graph_entries WHERE project_id=$p AND ticket_id=$id AND kind='ticket-created'
                 """, ("$p", context.AuthorityId), ("$id", id)) is long created && created < purposeVersion);
-        bool Revoked(RebirthTicket t) => authority.Decisions.Any(d => d.Kind == RebirthDecisionKind.Veto && d.Status == "Active" &&
-            (d.TicketId == t.Id || d.Target == "ticket:" + t.Id || d.Target == "route:" + t.Route || d.Target == "project:" + context.AuthorityId));
-        RebirthRun? LastRun(string id) => runs.GetValueOrDefault(id)?.FirstOrDefault();
-        bool DelegatedRun(string id, RebirthRun? run) => run?.Status == RebirthRunStatus.Completed &&
+        bool Revoked(GraphTicketRecord t) => GraphAuthority.IsVetoed(c, tx, context.AuthorityId, t.Id, t.Route);
+        GraphRunRecord? LastRun(string id) => runs.GetValueOrDefault(id)?.FirstOrDefault();
+        bool DelegatedRun(string id, GraphRunRecord? run) => run?.Status == GraphRunState.Completed &&
             entries[id].Any(e => e.Kind == "run-result" && e.Actor == "executor" && e.Reference == run.Id && IsDelegatedResult(e));
 
         var integrated = Task.Run(() => ManagedGitIntegration.GetIntegratedCommitAsync(context.Path)).GetAwaiter().GetResult();
@@ -98,15 +96,15 @@ public sealed partial class GraphProjectService
                 var verification = entries[child.Id].Where(e => e.Kind == "host-verification" && e.Actor == "host-verifier")
                     .Select(e => Deserialize<HostCheck>(e.Text)).LastOrDefault(v => v.RunId == run?.Id && v.AcceptanceDigest == child.AcceptanceDigest);
                 var basis = authority.Evidence.Where(e => e.TicketId == child.Id && e.RunId == run?.Id && e.Valid && e.Passed &&
-                    e.Kind == RebirthEvidenceKind.Test && e.AcceptanceDigest == child.AcceptanceDigest &&
+                    e.Kind == GraphEvidenceKind.Test && e.AcceptanceDigest == child.AcceptanceDigest &&
                     verification is not null && e.Reference == verification.Reference && e.Verifier == verification.Producer).ToArray();
                 var criteria = child.Acceptance.Where(criterion => basis.Any(e => e.Criterion == criterion)).ToArray();
                 var branch = DelegatedRun(child.Id, run) && delegations[child.Id].Any() &&
-                    child.Status is RebirthTicketStatus.Review or RebirthTicketStatus.Done;
+                    child.Status is GraphTicketState.Review or GraphTicketState.Done;
                 var state = Stale(child.Id) || Revoked(child) ? "StaleMandate" :
-                    !runs.GetValueOrDefault(parentId, []).Any(r => r.Id == work.RunId && r.Status == RebirthRunStatus.Completed) ? "UnsettledDelegation" :
+                    !runs.GetValueOrDefault(parentId, []).Any(r => r.Id == work.RunId && r.Status == GraphRunState.Completed) ? "UnsettledDelegation" :
                     branch ? "Delegated" :
-                    child.Status != RebirthTicketStatus.Done || run?.Status != RebirthRunStatus.Completed ? "Unfinished" :
+                    child.Status != GraphTicketState.Done || run?.Status != GraphRunState.Completed ? "Unfinished" :
                     version is null || verification is null || criteria.Length != child.Acceptance.Length ||
                         !File.Exists(version.JournalPath) || !File.Exists(verification.Reference) ||
                         basis.Any(e => !EvidenceSourceMatches(c, tx, e.Id)) ? "MissingHostEvidence" :
@@ -119,7 +117,7 @@ public sealed partial class GraphProjectService
         }
 
         var rootRun = LastRun(ticketId);
-        if (!DelegatedRun(ticketId, rootRun) || target.Status is not (RebirthTicketStatus.Review or RebirthTicketStatus.Done) || Stale(ticketId) || Revoked(target))
+        if (!DelegatedRun(ticketId, rootRun) || target.Status is not (GraphTicketState.Review or GraphTicketState.Done) || Stale(ticketId) || Revoked(target))
             pending.Add("The parent has no current delegated delivery in Review or Done.");
         if (integrated is null) pending.Add("The repository has no managed integrated version.");
         Visit(ticketId);
@@ -137,7 +135,7 @@ public sealed partial class GraphProjectService
 
     private static bool EvidenceSourceMatches(SqliteConnection c, SqliteTransaction tx, string evidenceId)
     {
-        var source = Query(c, tx, "SELECT file_path,content_hash,content_size FROM graph_evidence_sources WHERE evidence_id=$id",
+        var source = Query(c, tx, "SELECT file_path,content_hash,content_size FROM graph_evidence WHERE evidence_id=$id AND file_path IS NOT NULL",
             r => (Path: r.GetString(0), Hash: r.GetString(1), Size: r.GetInt64(2)), ("$id", evidenceId)).SingleOrDefault();
         if (source.Path is null) return false;
         try
@@ -160,16 +158,16 @@ public sealed partial class GraphProjectService
             Change(context, "Recorded parent goal verification", (c, tx) =>
             {
                 var current = BuildGoalEvidence(context, c, tx, reviewed.TicketId);
-                var ticket = Ticket(context, current.TicketId);
+                var ticket = GraphAuthority.GetProjectTicket(c, tx, context.AuthorityId, current.TicketId);
                 var output = receipt.StandardOutput?.Path;
-                if (ticket.Status != RebirthTicketStatus.Review || current.Basis is null || current.Basis != reviewed.Basis ||
+                if (ticket.Status != GraphTicketState.Review || current.Basis is null || current.Basis != reviewed.Basis ||
                     receipt.Status != ManagedValidationStatus.Passed || receipt.TicketId != ticket.Id || receipt.RunId != current.RunId ||
                     output is null || !runner.VerifyCurrent(receipt))
                     throw new InvalidOperationException("Goal or child verification changed before the host could record the check.");
                 EnsureIndependentReview(ticket.Id, current.RunId!, current.IntegratedCommit!, receipt.ContractHash, independentReview);
                 foreach (var criterion in ticket.Acceptance)
                 {
-                    var evidence = context.Kernel.AddEvidence(CommandId(), ticket.Id, current.RunId, RebirthEvidenceKind.Test,
+                    var evidence = context.Authority.AddEvidence(CommandId(), ticket.Id, current.RunId, GraphEvidenceKind.Test,
                         criterion, output, true, receipt.Producer, Now());
                     FingerprintEvidence(context, c, tx, evidence, "host-verifier");
                 }

@@ -1,5 +1,4 @@
 using Fufucode.App.Abstractions.Graph;
-using Fufucode.Core.Automation.Rebirth;
 using static Fufucode.Plugins.AutoDev.Graph.GraphStorage;
 
 namespace Fufucode.Plugins.AutoDev.Graph;
@@ -29,10 +28,11 @@ public sealed partial class GraphProjectService
         bool planned = false;
         Change(context, "Reconciled scoped blocking events", (c, tx) =>
         {
-            var authority = context.Kernel.ReadSnapshot(context.AuthorityId);
-            var graph = ReadSnapshot(); var organization = Organization(context, c, tx);
-            var options = Options(context, c, tx);
-            foreach (var run in authority.Runs.Where(r => r.Status is RebirthRunStatus.Failed or RebirthRunStatus.Interrupted or RebirthRunStatus.Unknown))
+            var authority = GraphAuthority.ReadSnapshot(c, tx, context.AuthorityId);
+            var graph = BuildLiveSnapshot(context, c, tx, includeNavigation: false);
+            var organization = Organization(context, c, tx);
+            var options = authority.Project.Options;
+            foreach (var run in authority.Runs.Where(r => r.Status is GraphRunState.Failed or GraphRunState.Interrupted or GraphRunState.Unknown))
             {
                 if (run.TerminalCode == "owner-restarted") continue;
                 var ticket = authority.Tickets.Single(t => t.Id == run.TicketId);
@@ -57,7 +57,7 @@ public sealed partial class GraphProjectService
                 Execute(c, tx, "INSERT OR IGNORE INTO graph_scope_cycle_events VALUES($p,$recipient,$key,$ticket,$payload,NULL)",
                     ("$p", context.AuthorityId), ("$recipient", item.Value.Recipient), ("$key", item.Key), ("$ticket", item.Value.TicketId),
                     ("$payload", Serialize(new { item.Value.MessageId, item.Value.TicketId, Source = "graph_inbox" })));
-            if (!options.Enabled || !options.AutoAdvance || authority.Brief.Brief.Autonomy != RebirthAutonomy.WithinMandate ||
+            if (!options.Enabled || !options.AutoAdvance || authority.Project.AutonomyMode != GraphAutonomyMode.WithinMandate ||
                 RemainingExecutionBudget() <= TimeSpan.Zero || !HasWakeBudget(context, c, tx, options.Gates)) return true;
             var pending = Query(c, tx, "SELECT recipient_id,event_key,source_ticket,payload FROM graph_scope_cycle_events WHERE project_id=$p AND coordination_ticket IS NULL",
                 r => (Recipient: r.GetString(0), Key: r.GetString(1), Ticket: r.GetString(2), Payload: r.GetString(3)), ("$p", context.AuthorityId));
@@ -66,13 +66,13 @@ public sealed partial class GraphProjectService
             {
                 if (!HasWakeBudget(context, c, tx, options.Gates, lane.Key)) continue;
                 var lead = organization.Responsibilities.SingleOrDefault(r => r.Id == lane.Key && r.Role == GraphExecutionRole.ScopeLead);
-                if (lead is null || authority.Tickets.Any(t => t.Route == "scope-planning" && t.Owner == lead.Id && t.Status is RebirthTicketStatus.Active or RebirthTicketStatus.Authorized or RebirthTicketStatus.Proposed)) continue;
+                if (lead is null || authority.Tickets.Any(t => t.Route == "scope-planning" && t.Owner == lead.Id && t.Status is GraphTicketState.Active or GraphTicketState.Authorized or GraphTicketState.Proposed)) continue;
                 var actionable = lane.Where(e => attention.TryGetValue(e.Key, out var message)
                     ? message.Recipient == lead.Id && (options.Gates.ScopeWakeEvents & GraphWakeEvent.Attention) != 0
                     : ResolveScopeEventLead(graph, organization, e.Ticket)?.Id == lead.Id &&
                         (options.Gates.ScopeWakeEvents & signals.GetValueOrDefault(e.Key)) != 0).ToArray();
                 if (actionable.Length < options.Gates.ScopeWakeThreshold) continue;
-                var plan = context.Kernel.CreateTicket(CommandId(), context.AuthorityId, "Review local blocking work",
+                var plan = context.Authority.CreateTicket(CommandId(), context.AuthorityId, "Review local blocking work",
                     "Review these scoped, persisted events. Read addressed questions with graph_inbox, or decide the necessary repair or replan from the failure records. Preserve the original acceptance and unknown effects. Events: " +
                         Serialize(actionable.Select(e => new { key = e.Key, sourceTicket = e.Ticket, payload = System.Text.Json.Nodes.JsonNode.Parse(e.Payload) })),
                     ["Record a scoped response to the exact blocking event batch without replaying unknown effects."], "scope-planning", lead.Id, Now());

@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Fufucode.App.Abstractions.Graph;
 using Microsoft.Data.Sqlite;
 
 namespace Fufucode.Plugins.AutoDev.Graph;
@@ -18,6 +19,7 @@ internal static class GraphStorage
     internal static T Deserialize<T>(string value) => JsonSerializer.Deserialize<T>(value, Json)
         ?? throw new InvalidDataException("Unreadable Graph data: " + typeof(T).Name);
     internal static string Hash(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value))).ToLowerInvariant();
+    internal static string HashUpper(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
     internal static string Id(string kind) => kind + "-" + Guid.NewGuid().ToString("N");
     internal static long Now() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
     internal static string Canonical(string path) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
@@ -67,65 +69,239 @@ internal static class GraphStorage
         return result;
     }
 
-    internal static void Migrate(SqliteConnection c, SqliteTransaction tx)
+    internal static string PutBlob(SqliteConnection c, SqliteTransaction tx, string body)
     {
-        GraphOrganizationStorage.Ensure(c, tx);
-        Execute(c, tx, """
-        CREATE TABLE IF NOT EXISTS graph_state (
-          project_id TEXT PRIMARY KEY REFERENCES rb_projects(project_id), project_path TEXT NOT NULL,
-          revision INTEGER NOT NULL DEFAULT 0, kernel_revision INTEGER NOT NULL DEFAULT 0,
-          options_json TEXT NOT NULL, autonomy INTEGER NOT NULL DEFAULT 0, budget_started_utc INTEGER);
-        CREATE TABLE IF NOT EXISTS graph_modules (
-          project_id TEXT NOT NULL REFERENCES rb_projects(project_id), module_id TEXT NOT NULL,
-          parent_id TEXT, module_json TEXT NOT NULL, origin TEXT NOT NULL, actor TEXT NOT NULL,
-          version INTEGER NOT NULL, PRIMARY KEY(project_id,module_id));
-        CREATE TABLE IF NOT EXISTS graph_relations (
-          project_id TEXT NOT NULL REFERENCES rb_projects(project_id), relation_id TEXT NOT NULL,
-          relation_json TEXT NOT NULL, origin TEXT NOT NULL, actor TEXT NOT NULL,
-          version INTEGER NOT NULL, PRIMARY KEY(project_id,relation_id));
-        CREATE TABLE IF NOT EXISTS graph_sources (
-          project_id TEXT NOT NULL, entity_id TEXT NOT NULL, source_path TEXT NOT NULL,
-          source_kind TEXT NOT NULL, content_hash TEXT NOT NULL, detail TEXT NOT NULL,
-          observed_utc INTEGER NOT NULL, version INTEGER NOT NULL,
-          PRIMARY KEY(project_id,entity_id,source_path,source_kind));
+        var hash = Hash(body);
+        Execute(c, tx, "INSERT OR IGNORE INTO graph_blobs(hash,body) VALUES($h,$b)", ("$h", hash), ("$b", body));
+        return hash;
+    }
+
+    internal static string GetBlob(SqliteConnection c, SqliteTransaction tx, string hash) =>
+        Scalar(c, tx, "SELECT body FROM graph_blobs WHERE hash=$h", ("$h", hash)) as string
+            ?? throw new InvalidDataException("Missing Graph revision blob: " + hash);
+
+    internal static string OrganizationMetadata(GraphOrganizationSnapshot state) => Serialize(state with { Messages = [] });
+
+    internal static GraphOrganizationSnapshot ReadStoredOrganization(SqliteConnection c, SqliteTransaction tx, string json) =>
+        WithMail(c, tx, Deserialize<GraphOrganizationSnapshot>(json));
+
+    internal static void StoreMail(SqliteConnection c, SqliteTransaction tx, GraphOrganizationSnapshot state, IEnumerable<GraphOrganizationMessage> changed)
+    {
+        foreach (var m in changed)
+            Execute(c, tx, "INSERT OR REPLACE INTO graph_mail_versions VALUES($p,$id,$v,$body)",
+                ("$p", state.ProjectId), ("$id", m.Id), ("$v", state.Version), ("$body", Serialize(m)));
+    }
+
+    internal static GraphOrganizationSnapshot WithMail(SqliteConnection c, SqliteTransaction tx, GraphOrganizationSnapshot state) => state with
+    {
+        Messages = Query(c, tx, """
+            SELECT body FROM (SELECT body, ROW_NUMBER() OVER(PARTITION BY message_id ORDER BY version DESC) AS n
+              FROM graph_mail_versions WHERE project_id=$p AND version<=$v) WHERE n=1
+            """, r => Deserialize<GraphOrganizationMessage>(r.GetString(0)), ("$p", state.ProjectId), ("$v", state.Version))
+            .OrderBy(m => m.Sequence).ToArray()
+    };
+
+    internal static void Migrate(SqliteConnection c, SqliteTransaction tx) => Execute(c, tx, """
+        CREATE TABLE IF NOT EXISTS graph_projects (
+          project_id TEXT PRIMARY KEY,
+          project_path TEXT NOT NULL DEFAULT '',
+          title TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'Active',
+          purpose TEXT NOT NULL DEFAULT '',
+          acceptance_json TEXT NOT NULL DEFAULT '[]',
+          allowed_paths_json TEXT NOT NULL DEFAULT '[]',
+          autonomy_mode TEXT NOT NULL DEFAULT 'Propose',
+          brief_version INTEGER NOT NULL DEFAULT 1,
+          authority_revision INTEGER NOT NULL DEFAULT 1,
+          revision INTEGER NOT NULL DEFAULT 0,
+          synced_authority_revision INTEGER NOT NULL DEFAULT 0,
+          options_json TEXT NOT NULL DEFAULT '{}',
+          autonomy INTEGER NOT NULL DEFAULT 0,
+          budget_started_utc INTEGER,
+          created_utc INTEGER NOT NULL,
+          updated_utc INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS graph_tickets (
+          ticket_id TEXT PRIMARY KEY,
+          project_id TEXT NOT NULL REFERENCES graph_projects(project_id),
+          title TEXT NOT NULL,
+          goal TEXT NOT NULL,
+          acceptance_json TEXT NOT NULL,
+          acceptance_digest TEXT NOT NULL,
+          route TEXT NOT NULL,
+          status TEXT NOT NULL,
+          owner TEXT NOT NULL,
+          plan_version INTEGER NOT NULL,
+          mandate_json TEXT,
+          priority TEXT NOT NULL DEFAULT 'P1',
+          session_id TEXT,
+          created_utc INTEGER NOT NULL,
+          updated_utc INTEGER NOT NULL);
+        CREATE INDEX IF NOT EXISTS graph_tickets_project ON graph_tickets(project_id,status);
         CREATE TABLE IF NOT EXISTS graph_ticket_modules (
-          ticket_id TEXT NOT NULL REFERENCES rb_tickets(ticket_id), module_id TEXT NOT NULL,
+          ticket_id TEXT NOT NULL REFERENCES graph_tickets(ticket_id),
+          module_id TEXT NOT NULL,
           PRIMARY KEY(ticket_id,module_id));
-        CREATE TABLE IF NOT EXISTS graph_ticket_links (
-          ticket_id TEXT PRIMARY KEY REFERENCES rb_tickets(ticket_id), session_id TEXT);
-        CREATE TABLE IF NOT EXISTS graph_session_links (
-          project_id TEXT NOT NULL REFERENCES rb_projects(project_id), session_id TEXT NOT NULL,
-          ticket_id TEXT NOT NULL DEFAULT '', PRIMARY KEY(project_id,session_id,ticket_id));
-        INSERT OR IGNORE INTO graph_session_links(project_id,session_id,ticket_id)
-          SELECT t.project_id,l.session_id,l.ticket_id FROM graph_ticket_links l
-          JOIN rb_tickets t ON t.ticket_id=l.ticket_id WHERE l.session_id IS NOT NULL;
-        CREATE TABLE IF NOT EXISTS graph_run_links (
-          run_id TEXT PRIMARY KEY REFERENCES rb_runs(run_id), session_id TEXT,
+        CREATE TABLE IF NOT EXISTS graph_runs (
+          run_id TEXT PRIMARY KEY,
+          ticket_id TEXT NOT NULL REFERENCES graph_tickets(ticket_id),
+          executor TEXT NOT NULL,
+          model TEXT NOT NULL,
+          workspace TEXT NOT NULL,
+          status TEXT NOT NULL,
+          started_utc INTEGER NOT NULL,
+          ended_utc INTEGER,
+          terminal_code TEXT,
+          detail TEXT,
+          settled INTEGER NOT NULL DEFAULT 0,
+          session_id TEXT,
           stop_requested INTEGER NOT NULL DEFAULT 0);
+        CREATE INDEX IF NOT EXISTS graph_runs_ticket ON graph_runs(ticket_id,status);
+        CREATE TABLE IF NOT EXISTS graph_evidence (
+          evidence_id TEXT PRIMARY KEY,
+          ticket_id TEXT NOT NULL REFERENCES graph_tickets(ticket_id),
+          run_id TEXT,
+          kind TEXT NOT NULL,
+          criterion TEXT NOT NULL,
+          reference TEXT NOT NULL,
+          passed INTEGER NOT NULL,
+          verifier TEXT NOT NULL,
+          created_utc INTEGER NOT NULL,
+          valid INTEGER NOT NULL DEFAULT 1,
+          acceptance_digest TEXT NOT NULL,
+          file_path TEXT,
+          content_hash TEXT,
+          content_size INTEGER,
+          observed_utc INTEGER);
+        CREATE INDEX IF NOT EXISTS graph_evidence_ticket ON graph_evidence(ticket_id,criterion);
+        CREATE TABLE IF NOT EXISTS graph_decisions (
+          decision_id TEXT PRIMARY KEY,
+          project_id TEXT NOT NULL REFERENCES graph_projects(project_id),
+          ticket_id TEXT,
+          kind TEXT NOT NULL,
+          actor TEXT NOT NULL,
+          target TEXT NOT NULL,
+          scope TEXT NOT NULL,
+          text TEXT NOT NULL,
+          created_utc INTEGER NOT NULL,
+          status TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS graph_decisions_project ON graph_decisions(project_id,status);
+        CREATE TABLE IF NOT EXISTS graph_inputs (
+          input_id TEXT PRIMARY KEY,
+          project_id TEXT NOT NULL REFERENCES graph_projects(project_id),
+          ticket_id TEXT,
+          actor TEXT NOT NULL,
+          kind TEXT NOT NULL,
+          text TEXT NOT NULL,
+          state TEXT NOT NULL,
+          created_utc INTEGER NOT NULL);
+        CREATE INDEX IF NOT EXISTS graph_inputs_project ON graph_inputs(project_id,state);
+        CREATE TABLE IF NOT EXISTS graph_events (
+          cursor INTEGER PRIMARY KEY AUTOINCREMENT,
+          event_id TEXT NOT NULL UNIQUE,
+          type TEXT NOT NULL,
+          project_id TEXT NOT NULL,
+          ticket_id TEXT,
+          payload_json TEXT NOT NULL,
+          occurred_utc INTEGER NOT NULL);
+        CREATE INDEX IF NOT EXISTS graph_events_project ON graph_events(project_id,type,cursor);
+        CREATE TABLE IF NOT EXISTS graph_commands (
+          project_id TEXT NOT NULL,
+          scope TEXT NOT NULL,
+          command_id TEXT NOT NULL,
+          payload_hash TEXT NOT NULL,
+          result_json TEXT NOT NULL,
+          PRIMARY KEY(project_id,scope,command_id));
+        CREATE TABLE IF NOT EXISTS graph_modules (
+          project_id TEXT NOT NULL REFERENCES graph_projects(project_id),
+          module_id TEXT NOT NULL,
+          parent_id TEXT,
+          module_json TEXT NOT NULL,
+          origin TEXT NOT NULL,
+          actor TEXT NOT NULL,
+          version INTEGER NOT NULL,
+          PRIMARY KEY(project_id,module_id));
+        CREATE TABLE IF NOT EXISTS graph_relations (
+          project_id TEXT NOT NULL REFERENCES graph_projects(project_id),
+          relation_id TEXT NOT NULL,
+          relation_json TEXT NOT NULL,
+          origin TEXT NOT NULL,
+          actor TEXT NOT NULL,
+          version INTEGER NOT NULL,
+          PRIMARY KEY(project_id,relation_id));
+        CREATE TABLE IF NOT EXISTS graph_sources (
+          project_id TEXT NOT NULL,
+          entity_id TEXT NOT NULL,
+          source_path TEXT NOT NULL,
+          source_kind TEXT NOT NULL,
+          content_hash TEXT NOT NULL,
+          detail TEXT NOT NULL,
+          observed_utc INTEGER NOT NULL,
+          version INTEGER NOT NULL,
+          PRIMARY KEY(project_id,entity_id,source_path,source_kind));
+        CREATE TABLE IF NOT EXISTS graph_session_links (
+          project_id TEXT NOT NULL REFERENCES graph_projects(project_id),
+          session_id TEXT NOT NULL,
+          ticket_id TEXT NOT NULL DEFAULT '',
+          PRIMARY KEY(project_id,session_id,ticket_id));
         CREATE TABLE IF NOT EXISTS graph_entries (
-          entry_id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES rb_projects(project_id),
-          ticket_id TEXT REFERENCES rb_tickets(ticket_id), module_id TEXT, kind TEXT NOT NULL,
-          actor TEXT NOT NULL, text TEXT NOT NULL, reference TEXT, created_utc INTEGER NOT NULL, version INTEGER NOT NULL);
+          entry_id TEXT PRIMARY KEY,
+          project_id TEXT NOT NULL REFERENCES graph_projects(project_id),
+          ticket_id TEXT REFERENCES graph_tickets(ticket_id),
+          module_id TEXT,
+          kind TEXT NOT NULL,
+          actor TEXT NOT NULL,
+          text TEXT NOT NULL,
+          reference TEXT,
+          created_utc INTEGER NOT NULL,
+          version INTEGER NOT NULL);
         CREATE INDEX IF NOT EXISTS graph_entries_project ON graph_entries(project_id,created_utc);
+        CREATE INDEX IF NOT EXISTS graph_entries_version ON graph_entries(project_id,version);
         CREATE INDEX IF NOT EXISTS graph_review_plans ON graph_entries(project_id,version,reference)
           WHERE kind='organization-review-plan' AND actor='host';
         CREATE INDEX IF NOT EXISTS graph_review_results ON graph_entries(project_id,reference)
           WHERE kind='organization-review-result' AND actor='host';
+        CREATE TABLE IF NOT EXISTS graph_blobs (
+          hash TEXT PRIMARY KEY,
+          body TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS graph_revisions (
-          project_id TEXT NOT NULL REFERENCES rb_projects(project_id), version INTEGER NOT NULL,
-          summary TEXT NOT NULL, created_utc INTEGER NOT NULL, snapshot_json TEXT NOT NULL,
+          project_id TEXT NOT NULL REFERENCES graph_projects(project_id),
+          version INTEGER NOT NULL,
+          summary TEXT NOT NULL,
+          created_utc INTEGER NOT NULL,
+          title TEXT NOT NULL,
+          purpose TEXT NOT NULL,
+          status TEXT NOT NULL,
+          org_version INTEGER NOT NULL,
+          modules_hash TEXT NOT NULL REFERENCES graph_blobs(hash),
+          relations_hash TEXT NOT NULL REFERENCES graph_blobs(hash),
+          sources_hash TEXT NOT NULL REFERENCES graph_blobs(hash),
+          tickets_hash TEXT NOT NULL REFERENCES graph_blobs(hash),
+          runs_hash TEXT NOT NULL REFERENCES graph_blobs(hash),
+          evidence_hash TEXT NOT NULL REFERENCES graph_blobs(hash),
+          decisions_hash TEXT NOT NULL REFERENCES graph_blobs(hash),
+          inputs_hash TEXT NOT NULL REFERENCES graph_blobs(hash),
+          org_hash TEXT NOT NULL REFERENCES graph_blobs(hash),
           PRIMARY KEY(project_id,version));
-        CREATE TABLE IF NOT EXISTS graph_evidence_sources (
-          evidence_id TEXT PRIMARY KEY REFERENCES rb_evidence(evidence_id), file_path TEXT NOT NULL,
-          content_hash TEXT NOT NULL, content_size INTEGER NOT NULL, observed_utc INTEGER NOT NULL);
-        CREATE TABLE IF NOT EXISTS graph_receipts (
-          project_id TEXT NOT NULL, command_id TEXT NOT NULL, payload_hash TEXT NOT NULL,
-          result_json TEXT NOT NULL, PRIMARY KEY(project_id,command_id));
+        CREATE TABLE IF NOT EXISTS graph_organization (
+          project_id TEXT PRIMARY KEY REFERENCES graph_projects(project_id),
+          version INTEGER NOT NULL,
+          state_json TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS graph_mail_versions (
+          project_id TEXT NOT NULL,
+          message_id TEXT NOT NULL,
+          version INTEGER NOT NULL,
+          body TEXT NOT NULL,
+          PRIMARY KEY(project_id,message_id,version));
+        CREATE TABLE IF NOT EXISTS graph_mail_cursors (
+          project_id TEXT NOT NULL,
+          recipient_id TEXT NOT NULL,
+          delivered_through INTEGER NOT NULL DEFAULT 0,
+          read_through INTEGER NOT NULL DEFAULT 0,
+          PRIMARY KEY(project_id,recipient_id));
         """);
-    }
 }
 
-/// <summary>Host identity aliases the existing kernel instead of cloning its tickets under a new id.</summary>
+/// <summary>Host identity aliases the existing project authority instead of cloning its tickets under a new id.</summary>
 internal static class GraphProjectIdentity
 {
     internal sealed record Binding(string Database, string AuthorityId, string ProjectPath);

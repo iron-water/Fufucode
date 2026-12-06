@@ -1,5 +1,4 @@
 using Fufucode.App.Abstractions.Graph;
-using Fufucode.Core.Automation.Rebirth;
 using static Fufucode.Plugins.AutoDev.Graph.GraphStorage;
 
 namespace Fufucode.Plugins.AutoDev.Graph;
@@ -52,11 +51,11 @@ public sealed partial class GraphProjectService
                     throw new ArgumentException("A reorganization can replace only the named sources and cannot change the ProjectLead.");
                 ValidateReorganizationShape(plan.Operation, sources, replacements);
 
-                var graph = ReadSnapshot();
-                var authority = context.Kernel.ReadSnapshot(context.AuthorityId);
+                var graph = BuildLiveSnapshot(context, _connection!, _transaction!, includeNavigation: false);
+                var authority = GraphAuthority.ReadSnapshot(_connection!, _transaction!, context.AuthorityId);
                 var sourceTickets = sources.SelectMany(member => member.OwnedTickets).ToHashSet(StringComparer.Ordinal);
                 var unfinished = sourceTickets.Where(id => authority.Tickets.Any(ticket => ticket.Id == id &&
-                    ticket.Status is not (RebirthTicketStatus.Done or RebirthTicketStatus.Cancelled))).ToArray();
+                    ticket.Status is not (GraphTicketState.Done or GraphTicketState.Cancelled))).ToArray();
                 if (state.Handoffs.Any(h => h.AcceptedRunId is null && affected.Contains(h.ResponsibilityId)))
                     throw new InvalidOperationException("A prior handoff for an affected responsibility is still pending.");
                 var nextMembers = state.Responsibilities.Where(member => !plan.Sources.Contains(member.Id)).Concat(replacements).ToArray();
@@ -131,7 +130,7 @@ public sealed partial class GraphProjectService
         if (!valid) throw new ArgumentException("The source and replacement responsibilities do not match the operation.");
     }
 
-    private void AssessReorganization(GraphReorganizationPlan plan, GraphSnapshot graph, RebirthSnapshot authority,
+    private void AssessReorganization(GraphReorganizationPlan plan, GraphSnapshot graph, GraphAuthoritySnapshot authority,
         GraphOptions options, HashSet<string> affected, string[] modules, GraphExecutionIdentity? identity)
     {
         var policy = options.Reorganization;
@@ -152,7 +151,7 @@ public sealed partial class GraphProjectService
         if (estimate.EvidenceRunId is { } id)
         {
             var run = authority.Runs.SingleOrDefault(run => run.Id == id);
-            if (run is null || run.Status is RebirthRunStatus.Queued or RebirthRunStatus.Running)
+            if (run is null || run.Status is GraphRunState.Queued or GraphRunState.Running)
                 throw new ArgumentException("A reorganization must cite a settled run when supplying run evidence.");
             OrganizationScope(identity, run.TicketId, null);
         }
@@ -179,7 +178,7 @@ public sealed partial class GraphProjectService
                 priorModules.EnumerateArray().Any(item => item.GetString() is { } module &&
                     (IsModuleInScope(modules, module) || modules.Any(current => IsModuleInScope([module], current))));
         });
-        if (last is not null && authority.Tickets.Count(ticket => ticket.Status == RebirthTicketStatus.Done && ticket.UpdatedUtc > last.CreatedUtc) <
+        if (last is not null && authority.Tickets.Count(ticket => ticket.Status == GraphTicketState.Done && ticket.UpdatedUtc > last.CreatedUtc) <
                 policy.MinimumCompletedTicketsBetweenChanges)
             throw new InvalidOperationException("The affected responsibilities have not reached the required topology dwell time.");
     }

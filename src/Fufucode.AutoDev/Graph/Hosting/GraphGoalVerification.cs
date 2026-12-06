@@ -1,6 +1,5 @@
 using Fufucode.Core;
 using Fufucode.Core.Automation;
-using Fufucode.Core.Automation.Rebirth;
 using Fufucode.Core.Backend;
 using Fufucode.Plugins.AutoDev.Graph;
 
@@ -29,7 +28,7 @@ internal static class GraphGoalVerification
             policy = new ManagedValidationPolicy(policy.GeneratedDirectories, policy.GeneratedFiles, policy.ProtectedFiles, view.Record.Dependencies);
         var tree = view.Root;
         var environment = "graph-goal/" + evidence.IntegratedCommit;
-        var digest = RebirthKernel.AcceptanceDigest(evidence.Acceptance);
+        var digest = GraphAuthority.AcceptanceDigest(evidence.Acceptance);
         var runner = new ManagedValidation(Path.Combine(layout.Root, "auto-dev", "validation", Guid.NewGuid().ToString("N")),
             environment, new(ticketId, evidence.RunId!, digest), (_, checkToken) =>
             {

@@ -1,5 +1,4 @@
 using Fufucode.App.Abstractions.Graph;
-using Fufucode.Core.Automation.Rebirth;
 using static Fufucode.Plugins.AutoDev.Graph.GraphStorage;
 
 namespace Fufucode.Plugins.AutoDev.Graph;
@@ -107,8 +106,8 @@ public sealed partial class GraphProjectService
             }
             if (evidenceRunId is not null)
             {
-                var run = context.Kernel.ReadSnapshot(context.AuthorityId).Runs.SingleOrDefault(r => r.Id == evidenceRunId);
-                if (run is null || run.Status is RebirthRunStatus.Queued or RebirthRunStatus.Running)
+                var run = GraphAuthority.TryGetProjectRun(_connection!, _transaction!, context.AuthorityId, evidenceRunId);
+                if (run is null || run.Status is GraphRunState.Queued or GraphRunState.Running)
                     throw new ArgumentException("A decision basis must reference a settled project run.");
                 OrganizationScope(identity, run.TicketId, null);
             }

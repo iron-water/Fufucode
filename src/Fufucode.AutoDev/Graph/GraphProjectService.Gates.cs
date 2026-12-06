@@ -1,7 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Fufucode.App.Abstractions.Graph;
-using Fufucode.Core.Automation.Rebirth;
 using Microsoft.Data.Sqlite;
 using static Fufucode.Plugins.AutoDev.Graph.GraphStorage;
 
@@ -22,7 +21,7 @@ public sealed partial class GraphProjectService
         lock (_gate)
         {
             var context = Current;
-            return context.Kernel.Atomic((c, tx) =>
+            return context.Authority.Atomic((c, tx) =>
             {
                 var options = Options(context, c, tx);
                 var failure = EffectiveFailureGate(options);
@@ -57,8 +56,7 @@ public sealed partial class GraphProjectService
                         if (!IsRunAuthorized(context.Path, identity.TicketId, identity.RunId))
                             throw new InvalidOperationException("The lead run is no longer authorized.");
                     }
-                    if (evidenceRunId is not null && !context.Kernel.ReadSnapshot(context.AuthorityId).Runs.Any(run =>
-                            run.Id == evidenceRunId && run.Status is not (RebirthRunStatus.Queued or RebirthRunStatus.Running)))
+                    if (evidenceRunId is not null && GraphAuthority.TryGetProjectRun(c, tx, context.AuthorityId, evidenceRunId) is not { Status: not (GraphRunState.Queued or GraphRunState.Running) })
                         throw new ArgumentException("A decision basis must reference a settled project run.");
                     reason = Required(reason, nameof(reason));
                     var gates = identity?.Role == GraphExecutionRole.ScopeLead
@@ -71,7 +69,7 @@ public sealed partial class GraphProjectService
                     applied = Serialize(gates) != Serialize(options.Gates);
                     if (!applied) throw new InvalidOperationException("These gate requirements are already effective.");
                     ReturnUnstartedWakeBatches(context, options.Gates, gates);
-                    Execute(c, tx, "UPDATE graph_state SET options_json=$json WHERE project_id=$p",
+                    Execute(c, tx, "UPDATE graph_projects SET options_json=$json WHERE project_id=$p",
                         ("$json", Serialize(after)), ("$p", context.AuthorityId));
                     RecordGateChange(context, c, tx, options, after, reason, commandId, actor, identity, evidenceRunId);
                     return gates.RouteUnassignedRequests && !options.Gates.RouteUnassignedRequests ? AddRequestFallbacks(state) : state;
@@ -175,13 +173,13 @@ public sealed partial class GraphProjectService
         if (!project && !scope && !requests) return;
         var c = _connection!;
         var tx = _transaction!;
-        var authority = context.Kernel.ReadSnapshot(context.AuthorityId);
-        foreach (var ticket in authority.Tickets.Where(ticket => (ticket.Route == "project-planning" && project ||
+        var tickets = GraphAuthority.ReadTickets(c, tx, context.AuthorityId);
+        foreach (var ticket in tickets.Where(ticket => (ticket.Route == "project-planning" && project ||
                      ticket.Route == "scope-planning" && scope || ticket.Route == RequestAnswerRoute && requests) &&
-                     ticket.Status is RebirthTicketStatus.Proposed or RebirthTicketStatus.Authorized &&
-                     authority.Runs.All(run => run.TicketId != ticket.Id)))
+                     ticket.Status is GraphTicketState.Proposed or GraphTicketState.Authorized &&
+                     Scalar(c, tx, "SELECT 1 FROM graph_runs WHERE ticket_id=$t LIMIT 1", ("$t", ticket.Id)) is null))
         {
-            context.Kernel.StopTicket(CommandId(), ticket.Id, "The wake requirements changed before dispatch.", "host", Now());
+            context.Authority.StopTicket(CommandId(), ticket.Id, "The wake requirements changed before dispatch.", "host", Now());
             if (ticket.Route == "project-planning")
                 Execute(c, tx, """
                     UPDATE graph_lead_cycle_preferences
@@ -208,18 +206,18 @@ public sealed partial class GraphProjectService
         return (level, action, threshold);
     }
 
-    private static GraphWakeEvent WakeEvent(RebirthRunStatus status) => status switch
+    private static GraphWakeEvent WakeEvent(GraphRunState status) => status switch
     {
-        RebirthRunStatus.Failed => GraphWakeEvent.Failed,
-        RebirthRunStatus.Interrupted => GraphWakeEvent.Interrupted,
-        RebirthRunStatus.Unknown => GraphWakeEvent.Unknown,
+        GraphRunState.Failed => GraphWakeEvent.Failed,
+        GraphRunState.Interrupted => GraphWakeEvent.Interrupted,
+        GraphRunState.Unknown => GraphWakeEvent.Unknown,
         _ => GraphWakeEvent.None
     };
 
     private static long CoordinationRunsUsed(ProjectContext context, SqliteConnection c, SqliteTransaction tx) =>
         Convert.ToInt64(Scalar(c, tx, """
-            SELECT COUNT(*) FROM rb_runs r JOIN rb_tickets t ON t.ticket_id=r.ticket_id
-            JOIN graph_state s ON s.project_id=t.project_id
+            SELECT COUNT(*) FROM graph_runs r JOIN graph_tickets t ON t.ticket_id=r.ticket_id
+            JOIN graph_projects s ON s.project_id=t.project_id
             WHERE t.project_id=$p AND t.route IN ('project-planning','scope-planning',$answer)
               AND r.started_utc>=s.budget_started_utc
             """, ("$p", context.AuthorityId), ("$answer", RequestAnswerRoute)));
@@ -230,7 +228,7 @@ public sealed partial class GraphProjectService
         if (policy.WakeLimit is { } limit && CoordinationRunsUsed(context, c, tx) >= limit) return false;
         if (responsibilityId is null || !policy.WakeByResponsibility.TryGetValue(responsibilityId, out var allowance)) return true;
         return Convert.ToInt64(Scalar(c, tx, """
-            SELECT COUNT(*) FROM rb_runs r JOIN rb_tickets t ON t.ticket_id=r.ticket_id
+            SELECT COUNT(*) FROM graph_runs r JOIN graph_tickets t ON t.ticket_id=r.ticket_id
             WHERE t.project_id=$p AND t.owner=$owner AND t.route IN ('project-planning','scope-planning',$answer)
               AND r.started_utc>$since
             """, ("$p", context.AuthorityId), ("$owner", responsibilityId), ("$answer", RequestAnswerRoute),
@@ -252,23 +250,21 @@ public sealed partial class GraphProjectService
         var risks = GraphVerificationRisk.None;
         if (Convert.ToInt64(Scalar(c, tx, "SELECT COUNT(*) FROM graph_ticket_modules WHERE ticket_id=$t", ("$t", ticketId))) > 1)
             risks |= GraphVerificationRisk.MultipleModules;
-        var runs = context.Kernel.ReadSnapshot(context.AuthorityId).Runs.Where(run => run.TicketId == ticketId);
-        if (runs.Any(run => run.Status == RebirthRunStatus.Failed)) risks |= GraphVerificationRisk.PriorFailedRun;
-        if (runs.Any(run => run.Status == RebirthRunStatus.Unknown)) risks |= GraphVerificationRisk.PriorUnknownRun;
+        if (GraphAuthority.HasRunStatus(c, tx, ticketId, GraphRunState.Failed)) risks |= GraphVerificationRisk.PriorFailedRun;
+        if (GraphAuthority.HasRunStatus(c, tx, ticketId, GraphRunState.Unknown)) risks |= GraphVerificationRisk.PriorUnknownRun;
         return risks;
     }
 
     private static void RequireConfiguredVerification(ProjectContext context, SqliteConnection c, SqliteTransaction tx,
-        RebirthTicket ticket, string reference, GraphGatePolicy policy)
+        GraphTicketRecord ticket, string reference, GraphGatePolicy policy)
     {
         var requirement = policy.Verification;
         if (policy.HostVerificationOn != GraphVerificationRisk.None &&
             (VerificationRisk(context, c, tx, ticket.Id) & policy.HostVerificationOn) != 0)
             requirement = GraphVerificationRequirement.HostVerified;
         if (requirement == GraphVerificationRequirement.Evidence) return;
-        var run = context.Kernel.ReadSnapshot(context.AuthorityId).Runs.Where(r => r.TicketId == ticket.Id)
-            .OrderByDescending(r => r.StartedUtc).FirstOrDefault();
-        if (run?.Status != RebirthRunStatus.Completed)
+        var run = GraphAuthority.GetLatestTicketRun(c, tx, ticket.Id);
+        if (run?.Status != GraphRunState.Completed)
             throw new InvalidOperationException("Current gate policy requires evidence from the latest completed run.");
         var verified = requirement == GraphVerificationRequirement.HostVerified;
         if (verified && Scalar(c, tx, """
@@ -279,9 +275,9 @@ public sealed partial class GraphProjectService
             """, ("$p", context.AuthorityId), ("$t", ticket.Id), ("$ref", reference), ("$run", run.Id)) is null)
             throw new InvalidOperationException("Current gate policy requires a host-verified reference from the latest run.");
         var sources = Query(c, tx, """
-            SELECT e.criterion,e.reference FROM rb_evidence e JOIN graph_evidence_sources s ON s.evidence_id=e.evidence_id
-            WHERE e.ticket_id=$t AND e.run_id=$run AND e.acceptance_digest=$digest AND e.valid=1 AND e.passed=1 AND e.kind<>'Note'
-              AND ($verified=0 OR (e.kind='Test' AND e.reference=$ref))
+            SELECT criterion,reference FROM graph_evidence
+            WHERE ticket_id=$t AND run_id=$run AND acceptance_digest=$digest AND valid=1 AND passed=1 AND kind<>'Note'
+              AND file_path IS NOT NULL AND ($verified=0 OR (kind='Test' AND reference=$ref))
             """, row => (Criterion: row.GetString(0), Reference: row.GetString(1)),
             ("$t", ticket.Id), ("$run", run.Id), ("$digest", ticket.AcceptanceDigest),
             ("$verified", verified ? 1 : 0), ("$ref", reference));

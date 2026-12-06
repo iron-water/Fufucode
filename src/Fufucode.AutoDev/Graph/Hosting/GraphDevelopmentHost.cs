@@ -737,7 +737,7 @@ public sealed class GraphDevelopmentHost
         var run = snapshot.Runs.Single(r => r.Id == runId && r.TicketId == ticketId);
         if (entry.Reference != runId || run.EndedUtc is null || run.Status != "Completed")
             throw new InvalidOperationException("A matched completed ticket/run is required.");
-        var digest = Fufucode.Core.Automation.Rebirth.RebirthKernel.AcceptanceDigest(ticket.Acceptance);
+        var digest = GraphAuthority.AcceptanceDigest(ticket.Acceptance);
         return new(path, Path.GetFullPath(snapshot.ProjectPath), runId, digest);
     }
     private static bool Matches(GraphEntry entry, string path)

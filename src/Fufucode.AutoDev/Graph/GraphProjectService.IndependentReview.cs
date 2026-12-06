@@ -1,5 +1,4 @@
 using Fufucode.App.Abstractions.Graph;
-using Fufucode.Core.Automation.Rebirth;
 using Microsoft.Data.Sqlite;
 using static Fufucode.Plugins.AutoDev.Graph.GraphStorage;
 
@@ -27,24 +26,26 @@ public sealed partial class GraphProjectService
         lock (_gate)
         {
             var context = Current;
-            return context.Kernel.Atomic((c, tx) =>
+            return context.Authority.Atomic((c, tx) =>
             {
                 var policy = RequiredIndependentReview(context, c, tx, ticketId);
                 if (policy is null) return null;
-                var ticket = Ticket(context, ticketId);
-                var snapshot = ReadSnapshot();
-                var run = snapshot.Runs.LastOrDefault(run => run.TicketId == ticket.Id);
-                if (run?.Id != runId || run.Status != "Completed")
+                var ticket = GraphAuthority.GetProjectTicket(c, tx, context.AuthorityId, ticketId);
+                var run = GraphAuthority.GetLatestTicketRun(c, tx, ticket.Id);
+                if (run?.Id != runId || run.Status != GraphRunState.Completed)
                     throw new InvalidOperationException("Independent review requires the latest completed author run.");
-                var source = snapshot.Entries.LastOrDefault(entry => entry.Kind == "run-result" && entry.Reference == run.Id && entry.Actor == "executor");
+                var sourceText = Scalar(c, tx, """
+                    SELECT text FROM graph_entries WHERE project_id=$p AND kind='run-result' AND reference=$run AND actor='executor'
+                    ORDER BY created_utc DESC,entry_id DESC LIMIT 1
+                    """, ("$p", context.AuthorityId), ("$run", run.Id)) as string;
                 string? author = null;
-                if (source is not null)
+                if (sourceText is not null)
                 {
-                    using var json = System.Text.Json.JsonDocument.Parse(source.Text);
+                    using var json = System.Text.Json.JsonDocument.Parse(sourceText);
                     if (json.RootElement.TryGetProperty("modelUsage", out var usage) && usage.ValueKind == System.Text.Json.JsonValueKind.Object)
                         author = Deserialize<GraphModelUsage>(usage.GetRawText()).Model;
                 }
-                return new ReviewBinding(policy, ticket.AcceptanceDigest, ticket.Acceptance, ticket.Goal, run, author);
+                return new ReviewBinding(policy, ticket.AcceptanceDigest, ticket.Acceptance, ticket.Goal, ToGraphRun(run), author);
             });
         }
     }
@@ -99,11 +100,11 @@ public sealed partial class GraphProjectService
     }
 
     private static void RequireIndependentAcceptance(ProjectContext context, SqliteConnection c, SqliteTransaction tx,
-        RebirthTicket ticket, string evidenceReference)
+        GraphTicketRecord ticket, string evidenceReference)
     {
         var policy = RequiredIndependentReview(context, c, tx, ticket.Id);
         if (policy is null) return;
-        var run = context.Kernel.ReadSnapshot(context.AuthorityId).Runs.LastOrDefault(run => run.TicketId == ticket.Id);
+        var run = GraphAuthority.GetLatestTicketRun(c, tx, ticket.Id);
         var basis = Query(c, tx, """
             SELECT text FROM graph_entries WHERE project_id=$p AND ticket_id=$t AND actor='host-verifier'
               AND kind IN ('host-verification','goal-verification') AND reference=$ref AND json_extract(text,'$.runId')=$run
@@ -118,7 +119,7 @@ public sealed partial class GraphProjectService
               AND kind='independent-review' AND reference=$run
             """, row => Deserialize<GraphIndependentReviewReceipt>(row.GetString(0)),
             ("$p", context.AuthorityId), ("$t", ticket.Id), ("$run", run?.Id));
-        if (run?.Status != RebirthRunStatus.Completed || !reviews.Any(r => basis.Contains(r.Id) && r.Status == "Passed" &&
+        if (run?.Status != GraphRunState.Completed || !reviews.Any(r => basis.Contains(r.Id) && r.Status == "Passed" &&
             r.Policy == policy && r.AcceptanceDigest == ticket.AcceptanceDigest))
             throw new InvalidOperationException("Current gate requires the host verification to include an independent model review.");
     }

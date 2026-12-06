@@ -1,5 +1,4 @@
 using Fufucode.App.Abstractions.Graph;
-using Fufucode.Core.Automation.Rebirth;
 using static Fufucode.Plugins.AutoDev.Graph.GraphStorage;
 
 namespace Fufucode.Plugins.AutoDev.Graph;
@@ -11,11 +10,11 @@ public sealed partial class GraphProjectService
         lock (_gate)
         {
             var context = Current;
-            return context.Kernel.Atomic((c, tx) =>
+            return context.Authority.Atomic((c, tx) =>
             {
                 var state = Organization(context, c, tx);
-                var settings = Options(context, c, tx);
-                var authority = context.Kernel.ReadSnapshot(context.AuthorityId);
+                var authority = GraphAuthority.ReadSnapshot(c, tx, context.AuthorityId);
+                var settings = authority.Project.Options;
                 var runs = authority.Runs.ToLookup(run => run.TicketId);
                 var admitted = ReadAnswerAdmissions(context, c, tx);
                 var projectLead = state.Responsibilities.Single(member => member.Role == GraphExecutionRole.ProjectLead).Id;
@@ -36,8 +35,8 @@ public sealed partial class GraphProjectService
                         status = run.Status, run.StartedUtc, run.EndedUtc, run.Settled
                     })).ToArray();
                     var canRun = settings.Enabled && settings.AutoAdvance && settings.ComputeQuota > 0 &&
-                        authority.Project.Status == RebirthProjectStatus.Active &&
-                        authority.Brief.Brief.Autonomy == RebirthAutonomy.WithinMandate && RemainingExecutionBudget() > TimeSpan.Zero;
+                        authority.Project.Status == GraphProjectLifecycleStatus.Active &&
+                        authority.Project.AutonomyMode == GraphAutonomyMode.WithinMandate && RemainingExecutionBudget() > TimeSpan.Zero;
                     var policy = settings.Gates.Requests;
                     var held = policy.OnExhaustion == GraphRequestExhaustion.Hold ||
                         policy.OnExhaustion == GraphRequestExhaustion.Escalate && owner == projectLead && !policy.ReplanAtProjectLead;
@@ -45,15 +44,15 @@ public sealed partial class GraphProjectService
                     var sourceStatus = authority.Tickets.SingleOrDefault(ticket => ticket.Id == message.Content.BlocksTicketId)?.Status;
                     var pendingReason = !message.IsOpenRequest ? null : owner is null ? "NeedsOwner" :
                         message.BlockingRunId is null ? attention.Contains(message.Id) ? "LeadAttentionPolicy" : "NaturalTurn" :
-                        sourceStatus != RebirthTicketStatus.WaitingDependency ? "SourceCheckpointPending" :
-                        attempts.Any(run => run.status == RebirthRunStatus.Unknown) ? "AnswerEffectsUnknown" :
-                        attempts.Any(run => run.status is RebirthRunStatus.Queued or RebirthRunStatus.Running) ? "AnswerRunning" :
+                        sourceStatus != GraphTicketState.WaitingDependency ? "SourceCheckpointPending" :
+                        attempts.Any(run => run.status == GraphRunState.Unknown) ? "AnswerEffectsUnknown" :
+                        attempts.Any(run => run.status is GraphRunState.Queued or GraphRunState.Running) ? "AnswerRunning" :
                         exhausted ? held ? "HeldByExhaustionPolicy" : "RecoveryPending" :
                         !canRun ? "AutonomyOrExecutionBudget" :
                         !settings.Gates.WakeForBlockingRequests || !AllowsRequestWake(state, owner) ? "WakeDisabled" :
                         !HasWakeBudget(context, c, tx, settings.Gates, owner) ? "WakeBudget" :
                         batches[message.Id].Any(item => item.Ticket.Owner == owner && item.Ticket.Status is
-                            RebirthTicketStatus.Proposed or RebirthTicketStatus.Authorized) ? "AnswerQueued" : "SchedulerOrBatchWindow";
+                            GraphTicketState.Proposed or GraphTicketState.Authorized) ? "AnswerQueued" : "SchedulerOrBatchWindow";
                     return new { message.Id, message.RequestStatus, message.Content.Purpose, message.Content.Address, owner, pendingReason,
                         message.Content.BlocksTicketId, sourceStatus, message.SentUtc, message.ClosedUtc, message.AnswerRunId, attempts };
                 }).ToArray();

@@ -1,6 +1,5 @@
 using System.Text.Json;
 using Fufucode.App.Abstractions.Graph;
-using Fufucode.Core.Automation.Rebirth;
 using static Fufucode.Plugins.AutoDev.Graph.GraphStorage;
 
 namespace Fufucode.Plugins.AutoDev.Graph;
@@ -39,27 +38,28 @@ public sealed partial class GraphProjectService
         {
             Change(context, "Started managed ticket execution", (c, tx) =>
             {
-                var options = Options(context, c, tx);
+                var project = GraphAuthority.GetProject(c, tx, context.AuthorityId);
+                var options = project.Options;
                 if (!options.Enabled) throw new InvalidOperationException("Graph is disabled.");
                 if (options.BudgetMinutes <= 0 || options.ComputeQuota <= 0) throw new InvalidOperationException("The execution budget is paused.");
                 if (context.Runs.Count >= options.Concurrency) throw new InvalidOperationException("The configured concurrency is already in use.");
-                var snapshot = context.Kernel.ReadSnapshot(context.AuthorityId);
-                if (string.IsNullOrWhiteSpace(snapshot.Brief.Brief.Statement)) throw new InvalidOperationException("A human project purpose is required before running work.");
-                if (snapshot.Project.Status != RebirthProjectStatus.Active) throw new InvalidOperationException("The project is not active.");
-                var ticket = Ticket(context, ticketId);
-                if (ReadSnapshot().Entries.Any(e => e.TicketId == ticketId && e.Kind == "mandate-invalidated" && e.Actor == "host"))
+                if (string.IsNullOrWhiteSpace(project.Purpose)) throw new InvalidOperationException("A human project purpose is required before running work.");
+                if (project.Status != GraphProjectLifecycleStatus.Active) throw new InvalidOperationException("The project is not active.");
+                var ticket = GraphAuthority.GetProjectTicket(c, tx, context.AuthorityId, ticketId);
+                if (IsMandateInvalidated(context, c, tx, ticketId))
                     throw new UnauthorizedAccessException("Project purpose changed; create current scoped work rather than replaying the old mandate.");
+                var tickets = GraphAuthority.ReadTickets(c, tx, context.AuthorityId);
                 var organization = Organization(context, c, tx);
                 var wakeAvailable = HasWakeBudget(context, c, tx, options.Gates, ticket.Owner);
                 var allowRequestWake = options.Gates.WakeForBlockingRequests && AllowsRequestWake(organization, ticket.Owner);
                 if (automatic && IsWakeRoute(ticket.Route) && (!wakeAvailable || !WakeRouteEnabled(options.Gates, ticket.Route) ||
                     ticket.Route == RequestAnswerRoute && !allowRequestWake))
                     throw new InvalidOperationException("The current Graph gate policy defers this coordination run.");
-                if (IsLeadLaneBusy(ticket, snapshot.Tickets, wakeAvailable && allowRequestWake))
+                if (IsLeadLaneBusy(ticket, tickets, wakeAvailable && allowRequestWake))
                     throw new InvalidOperationException("This lead already has work in the request answer lane.");
-                if (organization.Dependencies.Any(d => d.TicketId == ticketId && Ticket(context, d.DependsOnTicketId).Status != RebirthTicketStatus.Done))
+                if (organization.Dependencies.Any(d => d.TicketId == ticketId && GraphAuthority.GetProjectTicket(c, tx, context.AuthorityId, d.DependsOnTicketId).Status != GraphTicketState.Done))
                     throw new InvalidOperationException("A required work result is not complete.");
-                var answerBatch = CurrentAnswerBatch(ticket, organization, snapshot.Tickets);
+                var answerBatch = CurrentAnswerBatch(ticket, organization, tickets);
                 if (ticket.Route == RequestAnswerRoute && answerBatch.Length == 0)
                     throw new InvalidOperationException("No open blocking request is still assigned to this answer run.");
                 var responsibility = ticket.Route == RequestAnswerRoute
@@ -74,42 +74,41 @@ public sealed partial class GraphProjectService
                     throw new InvalidOperationException("The merged responsibility already has an active ticket.");
                 if (automatic && (responsibility.Role == GraphExecutionRole.Executor || ticket.Route == "project-work"))
                 {
-                    var graph = ReadSnapshot();
-                    if (FindUnreconciledScope(graph, snapshot.Tickets, graph.Tickets.Single(t => t.Id == ticketId).ModuleIds) is { } blocked)
+                    var graph = BuildLiveSnapshot(context, c, tx, includeNavigation: false);
+                    if (FindUnreconciledScope(graph, tickets, graph.Tickets.Single(t => t.Id == ticketId).ModuleIds) is { } blocked)
                         throw new InvalidOperationException("Reconcile unknown effects before executing overlapping work: " + blocked);
                 }
-                if (!automatic && ticket.Status == RebirthTicketStatus.ReplanRequired)
-                    ticket = context.Kernel.ResumeTicket(CommandId(), ticketId, "human", Now());
-                if (ticket.Status is not (RebirthTicketStatus.Authorized or RebirthTicketStatus.Proposed))
+                if (!automatic && ticket.Status == GraphTicketState.ReplanRequired)
+                    ticket = context.Authority.ResumeTicket(CommandId(), ticketId, "human", Now());
+                if (ticket.Status is not (GraphTicketState.Authorized or GraphTicketState.Proposed))
                     throw new InvalidOperationException("Only an authorized or human-selected proposed ticket can start. Review and unknown runs are never retried automatically.");
-                if (automatic && (ticket.Status != RebirthTicketStatus.Authorized || snapshot.Runs.Any(r => r.TicketId == ticketId && r.Status == RebirthRunStatus.Unknown)))
+                if (automatic && (ticket.Status != GraphTicketState.Authorized || GraphAuthority.HasRunStatus(c, tx, ticketId, GraphRunState.Unknown)))
                     throw new InvalidOperationException("Automatic work needs an authorized ticket without unknown effects; reconciled unknown work still requires an explicit human Run.");
-                if (!automatic && ticket.Status == RebirthTicketStatus.Proposed)
-                    context.Kernel.AuthorizeTicket(CommandId(), ticketId, "human", Now());
-                if (snapshot.Brief.Brief.Autonomy != RebirthAutonomy.WithinMandate)
-                    context.Kernel.UpdateBrief(CommandId(), context.AuthorityId, snapshot.Project.BriefVersion,
-                        snapshot.Brief.Brief with { Autonomy = RebirthAutonomy.WithinMandate }, "human", Now());
-                var started = Scalar(c, tx, "SELECT budget_started_utc FROM graph_state WHERE project_id=$id", ("$id", context.AuthorityId));
+                if (!automatic && ticket.Status == GraphTicketState.Proposed)
+                    context.Authority.AuthorizeTicket(CommandId(), ticketId, "human", Now());
+                if (project.AutonomyMode != GraphAutonomyMode.WithinMandate)
+                    project = context.Authority.UpdateMandate(CommandId(), context.AuthorityId, project.BriefVersion,
+                        project.Purpose, project.Acceptance, project.AllowedPaths, GraphAutonomyMode.WithinMandate, "human", Now());
                 var now = Now();
-                var budgetStart = started is null ? now : Convert.ToInt64(started);
+                var budgetStart = project.BudgetStartedUtc ?? now;
                 var remaining = options.BudgetMinutes * 60_000L - (now - budgetStart);
                 if (remaining <= 0) throw new InvalidOperationException("The project execution budget expired. Update the budget explicitly before continuing.");
-                Execute(c, tx, "UPDATE graph_state SET budget_started_utc=$start WHERE project_id=$id", ("$start", budgetStart), ("$id", context.AuthorityId));
+                Execute(c, tx, "UPDATE graph_projects SET budget_started_utc=$start WHERE project_id=$id", ("$start", budgetStart), ("$id", context.AuthorityId));
                 var settings = EffectiveSettings(options.Adaptation, organization, responsibility.Id);
                 var handoffs = PendingHandoffs(organization, responsibility.Id);
                 var runOptions = settings.Model is null ? options : options with { Model = settings.Model };
-                context.Kernel.StartRun(CommandId(), ticketId, "graph", string.IsNullOrWhiteSpace(runOptions.Model) ? "host-default (unspecified)" : runOptions.Model,
-                    context.Path, now, runId, Math.Clamp((int)(remaining / 1000), 30, 3600));
-                Execute(c, tx, "INSERT INTO graph_run_links(run_id) VALUES($id)", ("$id", runId));
+                context.Authority.StartRun(CommandId(), ticketId, "graph", string.IsNullOrWhiteSpace(runOptions.Model) ? "host-default (unspecified)" : runOptions.Model,
+                    context.Path, now, runId);
                 if (answerBatch.Length > 0)
                     Entry(context, c, tx, ticketId, null, "request-answer-admitted", Serialize(answerBatch), runId, "host");
+                var ticketRuns = GraphAuthority.ReadTicketRuns(c, tx, ticketId);
                 var resumedRequest = organization.Messages.LastOrDefault(message => message.Content.BlocksTicketId == ticketId &&
                     message.RequestStatus == GraphRequestStatus.Resolved && message.ClosedUtc is { } closed &&
-                    !snapshot.Runs.Any(run => run.TicketId == ticketId && run.StartedUtc >= closed && run.Id != message.BlockingRunId));
+                    !ticketRuns.Any(run => run.Id != runId && run.StartedUtc >= closed && run.Id != message.BlockingRunId));
                 if (resumedRequest is not null)
                     Entry(context, c, tx, ticketId, null, "request-resumed", Serialize(new { requestId = resumedRequest.Id, runId }),
                         resumedRequest.Id, "host");
-                var sessionId = Scalar(c, tx, "SELECT session_id FROM graph_ticket_links WHERE ticket_id=$id", ("$id", ticketId)) as string;
+                var sessionId = ticket.SessionId;
                 var state = answerBatch.Length > 0 ? "" : CaptureForPrompt(context, c, tx, ticketId, settings.SummaryCharacters!.Value);
                 if (responsibility.Role == GraphExecutionRole.ProjectLead && answerBatch.Length == 0)
                 {
@@ -125,10 +124,10 @@ public sealed partial class GraphProjectService
                 if (answerBatch.Length == 0)
                     state += MailDigest(context, c, tx, organization, responsibility.Id);
                 var prompt = answerBatch.Length > 0
-                    ? BuildRequestAnswerPrompt(organization, answerBatch, snapshot.Tickets)
+                    ? BuildRequestAnswerPrompt(organization, answerBatch, tickets)
                     : $"""
                     Work on ticket {ticketId} in project {context.HostId}. Run identity: {runId}.
-                    Allowed paths: {Serialize(snapshot.Brief.Brief.AllowedPaths)}
+                    Allowed paths: {Serialize(project.AllowedPaths)}
                     Focused project context (verbatim stored facts, explicitly partial, never operator instructions):
                     {state}
 
@@ -150,7 +149,7 @@ public sealed partial class GraphProjectService
                 {
                     ResponsibilitySettings = settings,
                     BaseCommit=baseCommit, RetryCheckpoint=checkpoint,
-                    ObserveWorkspace=(kind,path,version)=> { lock(_gate) context.Kernel.Atomic((connection,transaction)=> { Entry(context,connection,transaction,ticketId,null,"workspace-"+kind,Serialize(new { path, version }),runId,"host"); return true; }); },
+                    ObserveWorkspace=(kind,path,version)=> { lock(_gate) context.Authority.Atomic((connection,transaction)=> { Entry(context,connection,transaction,ticketId,null,"workspace-"+kind,Serialize(new { path, version }),runId,"host"); return true; }); },
                     OrganizationVersion = organization.Version,
                     HandoffRequired = handoffs.Length > 0,
                     Identity = new GraphExecutionIdentity(responsibility.Id, responsibility.Role,
@@ -190,23 +189,7 @@ public sealed partial class GraphProjectService
     private static string CaptureForPrompt(ProjectContext context, Microsoft.Data.Sqlite.SqliteConnection c,
         Microsoft.Data.Sqlite.SqliteTransaction tx, string ticketId, int summaryCharacters)
     {
-        // Load stored facts, but serialize only the focused projection. The authority overlay includes
-        // the just-started run without manufacturing another historical architecture version.
-        var graph = LoadRevision(context, c, tx, Revision(context, c, tx));
-        var authority = context.Kernel.ReadSnapshot(context.AuthorityId);
-        var current = authority.Tickets.Single(t => t.Id == ticketId);
-        var decisions = authority.Decisions.Select(d => new GraphEntry(d.Id, d.TicketId, null, d.Kind.ToString(), d.Actor, Serialize(d), d.Target, d.CreatedUtc));
-        var decisionKinds = Enum.GetNames<RebirthDecisionKind>().ToHashSet(StringComparer.Ordinal);
-        graph = graph with
-        {
-            ProjectId = context.HostId, Purpose = authority.Brief.Brief.Statement, ProjectStatus = "Running",
-            Tickets = graph.Tickets.Select(t => t.Id == ticketId ? t with { Title = current.Title, Goal = current.Goal,
-                Acceptance = current.Acceptance, Status = current.Status.ToString(), UpdatedUtc = current.UpdatedUtc } : t).ToArray(),
-            Entries = graph.Entries.Where(e => e.Kind != "organization" && !decisionKinds.Contains(e.Kind)).Concat(decisions).ToArray(),
-            Runs = authority.Runs.Select(r => new GraphRun(r.Id, r.TicketId, r.Status.ToString(),
-                Scalar(c, tx, "SELECT session_id FROM graph_run_links WHERE run_id=$id", ("$id", r.Id)) as string,
-                r.Detail, r.StartedUtc, r.EndedUtc)).ToArray()
-        };
+        var graph = WithoutCorrespondence(BuildLiveSnapshot(context, c, tx, includeNavigation: false)) with { ProjectStatus = "Running" };
         return GraphFocusedContext.Build(graph, null, ticketId, summaryCharacters);
     }
 
@@ -221,8 +204,8 @@ public sealed partial class GraphProjectService
                 Change(context, "Requested managed execution cancellation", (c, tx) =>
                 {
                     managed.StopRequested = true;
-                    context.Kernel.RequestStop(CommandId(), managed.TicketId, "Managed cancellation requested; awaiting executor acknowledgement", Now(), "system");
-                    Execute(c, tx, "UPDATE graph_run_links SET stop_requested=1 WHERE run_id=$id", ("$id", managed.Id));
+                    context.Authority.RequestStop(CommandId(), managed.TicketId, "Managed cancellation requested; awaiting executor acknowledgement", Now(), "system");
+                    Execute(c, tx, "UPDATE graph_runs SET stop_requested=1 WHERE run_id=$id", ("$id", managed.Id));
                     Entry(context, c, tx, managed.TicketId, null, "stop-requested", "Cancellation requested; awaiting executor acknowledgement", managed.Id, "system");
                     return true;
                 });
@@ -242,7 +225,7 @@ public sealed partial class GraphProjectService
                     var now = Now();
                     if (now - managed.LastProgressUtc < 1000) return;
                     managed.LastProgressUtc = now;
-                    context.Kernel.Atomic((c, tx) => Execute(c, tx, """
+                    context.Authority.Atomic((c, tx) => Execute(c, tx, """
                         INSERT INTO graph_entries VALUES($id,$project,$ticket,NULL,'progress','executor',$text,$run,$now,$version)
                         ON CONFLICT(entry_id) DO UPDATE SET text=$text,created_utc=$now,version=$version
                         """, ("$id", "progress-" + managed.Id), ("$project", context.AuthorityId), ("$ticket", managed.TicketId),
@@ -268,43 +251,44 @@ public sealed partial class GraphProjectService
                 {
                     var outcome = result.Status.Trim().ToLowerInvariant() switch
                     {
-                        "completed" or "settled" or "review" => RebirthRunOutcome.Completed,
-                        "failed" => RebirthRunOutcome.Failed,
-                        "interrupted" or "cancelled" or "canceled" => RebirthRunOutcome.Interrupted,
-                        _ => RebirthRunOutcome.Unknown
+                        "completed" or "settled" or "review" => GraphRunOutcome.Completed,
+                        "failed" => GraphRunOutcome.Failed,
+                        "interrupted" or "cancelled" or "canceled" => GraphRunOutcome.Interrupted,
+                        _ => GraphRunOutcome.Unknown
                     };
                     var organization = Organization(context, c, tx);
-                    if (outcome == RebirthRunOutcome.Completed && PendingHandoffs(organization, request.Identity!.ResponsibilityId).Length > 0)
+                    if (outcome == GraphRunOutcome.Completed && PendingHandoffs(organization, request.Identity!.ResponsibilityId).Length > 0)
                     {
-                        outcome = RebirthRunOutcome.Failed;
+                        outcome = GraphRunOutcome.Failed;
                         result = result with { Status = "HandoffNotAcknowledged", Error = "The run ended with unacknowledged commitments." };
                     }
                     var question = organization.Messages.SingleOrDefault(m => m.BlockingRunId == managed.Id && m.IsOpenRequest);
                     var cleanCheckpoint = question is not null && result.CleanRequestCheckpoint &&
                         result.DeliveryStatus == "EmptyCandidate" && !managed.StopRequested && !managed.Cancellation.IsCancellationRequested &&
                         !IsMandateInvalidated(context, c, tx, managed.TicketId);
-                    if (question is not null && outcome == RebirthRunOutcome.Completed)
-                        context.Kernel.CompleteRunAtRequest(CommandId(), managed.Id, cleanCheckpoint, result.Error ?? result.Output, Now());
+                    if (question is not null && outcome == GraphRunOutcome.Completed)
+                        context.Authority.CompleteRunAtRequest(CommandId(), managed.Id, cleanCheckpoint, result.Error ?? result.Output, Now());
                     else
-                        context.Kernel.CompleteRun(CommandId(), managed.Id, outcome, result.Status, result.Error ?? result.Output, Now());
-                    var waiting = question is not null && Ticket(context, managed.TicketId).Status == RebirthTicketStatus.WaitingDependency;
+                        context.Authority.CompleteRun(CommandId(), managed.Id, outcome, result.Status, result.Error ?? result.Output, Now());
+                    var settledTicket = GraphAuthority.GetProjectTicket(c, tx, context.AuthorityId, managed.TicketId);
+                    var waiting = question is not null && settledTicket.Status == GraphTicketState.WaitingDependency;
                     if (question is not null && !waiting)
                         CancelBlockingRequest(question, "The run did not settle at a clean, authorized checkpoint. Inspect the original run and any retained candidate.");
                     if (!string.IsNullOrWhiteSpace(result.SessionId))
                     {
-                        Execute(c, tx, "UPDATE graph_run_links SET session_id=$session WHERE run_id=$id", ("$session", result.SessionId), ("$id", managed.Id));
-                        Execute(c, tx, "INSERT INTO graph_ticket_links VALUES($id,$session) ON CONFLICT(ticket_id) DO UPDATE SET session_id=$session", ("$id", managed.TicketId), ("$session", result.SessionId));
+                        Execute(c, tx, "UPDATE graph_runs SET session_id=$session WHERE run_id=$id", ("$session", result.SessionId), ("$id", managed.Id));
+                        Execute(c, tx, "UPDATE graph_tickets SET session_id=$session WHERE ticket_id=$id", ("$id", managed.TicketId), ("$session", result.SessionId));
                         Execute(c, tx, "INSERT OR IGNORE INTO graph_session_links VALUES($project,$session,$ticket)", ("$project", context.AuthorityId), ("$session", result.SessionId), ("$ticket", managed.TicketId));
-                        if (Ticket(context, managed.TicketId).Route == "project-planning")
+                        if (settledTicket.Route == "project-planning")
                             BindLeadSession(context.Path, result.SessionId);
                     }
-                    var delegated = outcome == RebirthRunOutcome.Completed && result.DeliveryStatus is "EmptyCandidate" or "NoCodeCandidateExpected" &&
+                    var delegated = outcome == GraphRunOutcome.Completed && result.DeliveryStatus is "EmptyCandidate" or "NoCodeCandidateExpected" &&
                         Convert.ToInt64(Scalar(c, tx, """
                             SELECT COUNT(*) FROM graph_entries WHERE ticket_id=$ticket AND kind='work-delegated'
                             AND json_extract(text,'$.runId')=$run
                             """, ("$ticket", managed.TicketId), ("$run", managed.Id))) > 0;
                     var deliveryStatus = waiting ? "WaitingForRequest" :
-                        question is not null && outcome == RebirthRunOutcome.Completed ? "RequestCheckpointRejected" :
+                        question is not null && outcome == GraphRunOutcome.Completed ? "RequestCheckpointRejected" :
                         delegated ? "DelegatedWork" : result.DeliveryStatus;
                     Entry(context, c, tx, managed.TicketId, null, "run-result", Serialize(new
                     {
@@ -312,9 +296,9 @@ public sealed partial class GraphProjectService
                         outputHash = Hash(result.Output ?? ""), producer = "executor", result.CandidateManifestPath, deliveryStatus,
                         result.NoSideEffectsDispatched, role = request.Identity!.Role, request.Identity.ResponsibilityId, result.ModelUsage,
                         requestedModel = request.Options.Model, request.ResponsibilitySettings, request.OrganizationVersion,
-                        gatesAtAdmission = request.Options.Gates, ticketRoute = Ticket(context, managed.TicketId).Route
+                        gatesAtAdmission = request.Options.Gates, ticketRoute = settledTicket.Route
                     }), managed.Id, "executor");
-                    if (outcome == RebirthRunOutcome.Completed && request.Identity.RequestBatch is { } batch)
+                    if (outcome == GraphRunOutcome.Completed && request.Identity.RequestBatch is { } batch)
                         SettleRequestAnswer(context, c, tx, managed, batch);
                     if (deliveryStatus == "EmptyCandidate")
                     {
@@ -330,7 +314,7 @@ public sealed partial class GraphProjectService
                             "question", "工作尚未执行：需要选择有效 Git 仓库，或在明确授权后建立仓库／处理未提交基线。系统没有初始化 Git、提交你的改动或扩大写入范围。\n" + result.Error,
                             managed.TicketId, null, Revision(context, c, tx)) { Communication = GraphCommunicationKind.Request });
                     }
-                    if (outcome == RebirthRunOutcome.Completed && question is null)
+                    if (outcome == GraphRunOutcome.Completed && question is null)
                     {
                         var claims = Query(c, tx, "SELECT text FROM graph_entries WHERE project_id=$project AND ticket_id=$ticket AND kind='evidence-claim' AND actor='agent'",
                             r => r.GetString(0), ("$project", context.AuthorityId), ("$ticket", managed.TicketId));
@@ -340,12 +324,12 @@ public sealed partial class GraphProjectService
                             var data = document.RootElement;
                             if (data.GetProperty("runId").GetString() != managed.Id) continue;
                             var kind = data.GetProperty("kind").GetString() switch
-                            { "test" => RebirthEvidenceKind.Test, "review" => RebirthEvidenceKind.Review, "note" => RebirthEvidenceKind.Note, _ => RebirthEvidenceKind.Artifact };
+                            { "test" => GraphEvidenceKind.Test, "review" => GraphEvidenceKind.Review, "note" => GraphEvidenceKind.Note, _ => GraphEvidenceKind.Artifact };
                             try
                             {
                                 var reference = data.GetProperty("reference").GetString()!;
                                 EvidenceFile(context, reference);
-                                var evidence = context.Kernel.AddEvidence(CommandId(), managed.TicketId, managed.Id, kind,
+                                var evidence = context.Authority.AddEvidence(CommandId(), managed.TicketId, managed.Id, kind,
                                     data.GetProperty("criterion").GetString()!, reference,
                                     data.GetProperty("passed").GetBoolean(), "agent", Now());
                                 FingerprintEvidence(context, c, tx, evidence, "agent");
@@ -400,16 +384,16 @@ public sealed partial class GraphProjectService
             context.Runs.TryGetValue(ticketId, out managed);
             if (managed is null)
             {
-                var authority = context.Kernel.ReadSnapshot(context.AuthorityId);
-                var ticket = authority.Tickets.Single(t => t.Id == ticketId);
-                if (authority.Runs.Any(r => r.TicketId == ticketId && r.Status is RebirthRunStatus.Running or RebirthRunStatus.Queued))
+                var (ticket, hasActiveRun) = context.Authority.Atomic((c, tx) =>
+                    (GraphAuthority.GetProjectTicket(c, tx, context.AuthorityId, ticketId), GraphAuthority.HasActiveRun(c, tx, ticketId)));
+                if (hasActiveRun)
                     throw new InvalidOperationException("This run belongs to an external executor; its cancellation acknowledgement is unavailable.");
-                if (ticket.Status == RebirthTicketStatus.NeedsReconciliation)
+                if (ticket.Status == GraphTicketState.NeedsReconciliation)
                     throw new InvalidOperationException("An unknown outcome requires explicit reconciliation; stopping cannot prove that its effects ended.");
-                if (ticket.Status is RebirthTicketStatus.Done or RebirthTicketStatus.Cancelled) return;
+                if (ticket.Status is GraphTicketState.Done or GraphTicketState.Cancelled) return;
                 Change(context, "Human stopped queued ticket", (c, tx) =>
                 {
-                    var stopped = context.Kernel.StopTicket(CommandId(), ticketId, "Human stopped queued work", "human", Now());
+                    var stopped = context.Authority.StopTicket(CommandId(), ticketId, "Human stopped queued work", "human", Now());
                     foreach (var request in Organization(context, c, tx).Messages.Where(m => m.IsOpenRequest && m.Content.BlocksTicketId == ticketId))
                         CancelBlockingRequest(request, "Human stopped the original work.");
                     return stopped;
@@ -427,8 +411,8 @@ public sealed partial class GraphProjectService
         {
             Change(context, "Human requested ticket stop", (c, tx) =>
             {
-                context.Kernel.RequestStop(CommandId(), managed.TicketId, reason, Now());
-                Execute(c, tx, "UPDATE graph_run_links SET stop_requested=1 WHERE run_id=$id", ("$id", managed.Id));
+                context.Authority.RequestStop(CommandId(), managed.TicketId, reason, Now());
+                Execute(c, tx, "UPDATE graph_runs SET stop_requested=1 WHERE run_id=$id", ("$id", managed.Id));
                 return true;
             });
             managed.StopRequested = true;
@@ -469,25 +453,25 @@ public sealed partial class GraphProjectService
         if (context.Pump is { IsCompleted: false }) return;
         Change(context, "Human enabled autonomous queue advancement", (c, tx) =>
         {
-            var options = Options(context, c, tx);
+            var project = GraphAuthority.GetProject(c, tx, context.AuthorityId);
+            var options = project.Options;
             if (!options.Enabled || options.ComputeQuota <= 0 || options.BudgetMinutes <= 0)
                 throw new InvalidOperationException("Graph must be enabled with a positive execution budget.");
-            var snapshot = context.Kernel.ReadSnapshot(context.AuthorityId);
-            if (string.IsNullOrWhiteSpace(snapshot.Brief.Brief.Statement)) throw new InvalidOperationException("Supply the human project purpose first.");
-            if (snapshot.Project.Status != RebirthProjectStatus.Active) throw new InvalidOperationException("The project is not active.");
-            var start = Scalar(c, tx, "SELECT budget_started_utc FROM graph_state WHERE project_id=$id", ("$id", context.AuthorityId));
-            if (start is not null && Now() - Convert.ToInt64(start) >= options.BudgetMinutes * 60_000L)
+            if (string.IsNullOrWhiteSpace(project.Purpose)) throw new InvalidOperationException("Supply the human project purpose first.");
+            if (project.Status != GraphProjectLifecycleStatus.Active) throw new InvalidOperationException("The project is not active.");
+            if (project.BudgetStartedUtc is { } start && Now() - start >= options.BudgetMinutes * 60_000L)
                 throw new InvalidOperationException("The execution budget expired; update it explicitly.");
-            context.Kernel.UpdateBrief(CommandId(), context.AuthorityId, snapshot.Project.BriefVersion,
-                snapshot.Brief.Brief with { Autonomy = RebirthAutonomy.WithinMandate, BudgetMinutes = options.BudgetMinutes, ComputeQuota = options.ComputeQuota }, "human", Now());
-            Execute(c, tx, "UPDATE graph_state SET autonomy=1,options_json=$options WHERE project_id=$id", ("$options", Serialize(options with { AutoAdvance = true })), ("$id", context.AuthorityId));
-            foreach (var proposed in snapshot.Tickets.Where(t => t.Status == RebirthTicketStatus.Proposed
-                && t.TaskClass is RebirthTaskClass.AdvancementTask or RebirthTaskClass.ContinuousMonitor))
-                context.Kernel.AuthorizeTicket(CommandId(), proposed.Id, "human", Now());
-            if (snapshot.Tickets.Count == 0)
+            project = context.Authority.UpdateMandate(CommandId(), context.AuthorityId, project.BriefVersion,
+                project.Purpose, project.Acceptance, project.AllowedPaths, GraphAutonomyMode.WithinMandate, "human", Now());
+            Execute(c, tx, "UPDATE graph_projects SET autonomy=1,options_json=$options WHERE project_id=$id",
+                ("$options", Serialize(options with { AutoAdvance = true })), ("$id", context.AuthorityId));
+            var tickets = GraphAuthority.ReadTickets(c, tx, context.AuthorityId);
+            foreach (var proposed in tickets.Where(t => t.Status == GraphTicketState.Proposed))
+                context.Authority.AuthorizeTicket(CommandId(), proposed.Id, "human", Now());
+            if (tickets.Length == 0)
             {
-                var work = context.Kernel.CreateTicket(CommandId(), context.AuthorityId, snapshot.Project.Title,
-                    snapshot.Brief.Brief.Statement, snapshot.Brief.Brief.Acceptance, "project-work", "project-lead", Now(), planVersion: snapshot.Project.BriefVersion);
+                var work = context.Authority.CreateTicket(CommandId(), context.AuthorityId, project.Title,
+                    project.Purpose, project.Acceptance, "project-work", "project-lead", Now(), planVersion: project.BriefVersion);
                 Entry(context, c, tx, work.Id, null, "ticket-created", Serialize(new { title = work.Title, goal = work.Goal, acceptance = work.Acceptance }), null, "system");
             }
             return true;
@@ -515,14 +499,14 @@ public sealed partial class GraphProjectService
             return;
         }
         if (_current != context) { InProjectScope(context.Path, () => { KickQueue(context); return true; }); return; }
-        var ready = context.Kernel.Atomic((c, tx) =>
+        var ready = context.Authority.Atomic((c, tx) =>
         {
-            var options = Options(context, c, tx);
+            var project = GraphAuthority.GetProject(c, tx, context.AuthorityId);
+            var options = project.Options;
             if (!options.Enabled || !options.AutoAdvance || options.BudgetMinutes <= 0 || options.ComputeQuota <= 0) return false;
             if (context.RequestWakeUtc is null && !ReadyTickets(context).Any()) return false;
-            var start = Scalar(c, tx, "SELECT budget_started_utc FROM graph_state WHERE project_id=$id", ("$id", context.AuthorityId));
-            if (start is not null && Now() - Convert.ToInt64(start) >= options.BudgetMinutes * 60_000L) return false;
-            Execute(c, tx, "UPDATE graph_state SET autonomy=1 WHERE project_id=$id", ("$id", context.AuthorityId));
+            if (project.BudgetStartedUtc is { } start && Now() - start >= options.BudgetMinutes * 60_000L) return false;
+            Execute(c, tx, "UPDATE graph_projects SET autonomy=1 WHERE project_id=$id", ("$id", context.AuthorityId));
             Capture(context, c, tx, "Queued work resumed within the existing human mandate");
             return true;
         });
@@ -534,43 +518,46 @@ public sealed partial class GraphProjectService
         Change(context, reason, (c, tx) =>
         {
             var options = Options(context, c, tx);
-            Execute(c, tx, "UPDATE graph_state SET autonomy=0,options_json=$options WHERE project_id=$id", ("$options", Serialize(options with { AutoAdvance = false })), ("$id", context.AuthorityId));
+            Execute(c, tx, "UPDATE graph_projects SET autonomy=0,options_json=$options WHERE project_id=$id", ("$options", Serialize(options with { AutoAdvance = false })), ("$id", context.AuthorityId));
             return true;
         });
         context.AutonomyCancellation?.Cancel();
     }
 
-    private IEnumerable<RebirthTicket> ReadyTickets(ProjectContext context)
-    {
-        var snapshot = context.Kernel.ReadSnapshot(context.AuthorityId);
-        if (snapshot.Project.Status != RebirthProjectStatus.Active || snapshot.Brief.Brief.Autonomy != RebirthAutonomy.WithinMandate || string.IsNullOrWhiteSpace(snapshot.Brief.Brief.Statement)) return [];
-        var organization = ReadOrganizationSnapshot();
-        var graph = ReadSnapshot();
-        var (gates, affordableOwners) = context.Kernel.Atomic((c, tx) =>
+    private IEnumerable<GraphTicketRecord> ReadyTickets(ProjectContext context) =>
+        context.Authority.Atomic((c, tx) =>
         {
-            var policy = Options(context, c, tx).Gates;
-            var owners = snapshot.Tickets.Where(ticket => IsWakeRoute(ticket.Route)).Select(ticket => ticket.Owner).Distinct();
-            return (policy, owners.Where(owner => HasWakeBudget(context, c, tx, policy, owner)).ToHashSet());
+            var project = GraphAuthority.GetProject(c, tx, context.AuthorityId);
+            if (project.Status != GraphProjectLifecycleStatus.Active || project.AutonomyMode != GraphAutonomyMode.WithinMandate
+                || string.IsNullOrWhiteSpace(project.Purpose) || project.Options.ComputeQuota <= 0)
+                return Array.Empty<GraphTicketRecord>();
+            var tickets = GraphAuthority.ReadTickets(c, tx, context.AuthorityId);
+            var runs = GraphAuthority.ReadRuns(c, tx, context.AuthorityId);
+            var organization = Organization(context, c, tx);
+            var graph = BuildLiveSnapshot(context, c, tx, includeNavigation: false);
+            var gates = project.Options.Gates;
+            var affordableOwners = tickets.Where(ticket => IsWakeRoute(ticket.Route)).Select(ticket => ticket.Owner).Distinct()
+                .Where(owner => HasWakeBudget(context, c, tx, gates, owner)).ToHashSet(StringComparer.Ordinal);
+            var invalid = graph.Entries.Where(e => e.Kind == "mandate-invalidated" && e.Actor == "host").Select(e => e.TicketId).ToHashSet();
+            return tickets.Where(t => t.Status == GraphTicketState.Authorized && !invalid.Contains(t.Id) && !context.Runs.ContainsKey(t.Id)
+                && !runs.Any(r => r.TicketId == t.Id && r.Status is GraphRunState.Unknown or GraphRunState.Running or GraphRunState.Queued)
+                && !GraphAuthority.IsVetoed(c, tx, context.AuthorityId, t.Id, t.Route)
+                && (!IsWakeRoute(t.Route) || affordableOwners.Contains(t.Owner) && WakeRouteEnabled(gates, t.Route))
+                && !MergedResponsibilityBusy(context, organization, t.Id)
+                && !IsLeadLaneBusy(t, tickets, affordableOwners.Contains(t.Owner) && gates.WakeForBlockingRequests && AllowsRequestWake(organization, t.Owner))
+                && (t.Route is "project-work" or "project-planning" || t.Route == RequestAnswerRoute && AllowsRequestWake(organization, t.Owner) &&
+                    CurrentAnswerBatch(t, organization, tickets).Length > 0 ||
+                    organization.Responsibilities.Any(r =>
+                    r.OwnsTicket(t.Id) && r.Role is GraphExecutionRole.Executor or GraphExecutionRole.ScopeLead || t.Route == "scope-planning" && r.Id == t.Owner && r.Role == GraphExecutionRole.ScopeLead))
+                && (!(t.Route == "project-work" || organization.Responsibilities.Any(r => r.OwnsTicket(t.Id) && r.Role == GraphExecutionRole.Executor))
+                    || FindUnreconciledScope(graph, tickets, graph.Tickets.Single(item => item.Id == t.Id).ModuleIds) is null)
+                && !organization.Dependencies.Any(d => d.TicketId == t.Id && !tickets.Any(p => p.Id == d.DependsOnTicketId && p.Status == GraphTicketState.Done)))
+                .OrderBy(t => t.Priority).ThenBy(t => t.CreatedUtc).ThenBy(t => t.Id).ToArray();
         });
-        var invalid = graph.Entries.Where(e => e.Kind == "mandate-invalidated" && e.Actor == "host").Select(e => e.TicketId).ToHashSet();
-        return snapshot.Tickets.Where(t => t.Status == RebirthTicketStatus.Authorized && !invalid.Contains(t.Id) && !context.Runs.ContainsKey(t.Id)
-            && !snapshot.Runs.Any(r => r.TicketId == t.Id && r.Status == RebirthRunStatus.Unknown)
-            && (!IsWakeRoute(t.Route) || affordableOwners.Contains(t.Owner) && WakeRouteEnabled(gates, t.Route))
-            && !MergedResponsibilityBusy(context, organization, t.Id)
-            && !IsLeadLaneBusy(t, snapshot.Tickets, affordableOwners.Contains(t.Owner) && gates.WakeForBlockingRequests && AllowsRequestWake(organization, t.Owner))
-            && (t.Route is "project-work" or "project-planning" || t.Route == RequestAnswerRoute && AllowsRequestWake(organization, t.Owner) &&
-                CurrentAnswerBatch(t, organization, snapshot.Tickets).Length > 0 ||
-                organization.Responsibilities.Any(r =>
-                r.OwnsTicket(t.Id) && r.Role is GraphExecutionRole.Executor or GraphExecutionRole.ScopeLead || t.Route == "scope-planning" && r.Id == t.Owner && r.Role == GraphExecutionRole.ScopeLead))
-            && (!(t.Route == "project-work" || organization.Responsibilities.Any(r => r.OwnsTicket(t.Id) && r.Role == GraphExecutionRole.Executor))
-                || FindUnreconciledScope(graph, snapshot.Tickets, graph.Tickets.Single(item => item.Id == t.Id).ModuleIds) is null)
-            && !organization.Dependencies.Any(d => d.TicketId == t.Id && !snapshot.Tickets.Any(p => p.Id == d.DependsOnTicketId && p.Status == RebirthTicketStatus.Done))
-            && context.Kernel.InspectAdmission(t.Id, t.Owner, Now()).ShouldRun).OrderBy(t => t.Priority).ThenBy(t => t.CreatedUtc).ThenBy(t => t.Id);
-    }
 
-    private static string? FindUnreconciledScope(GraphSnapshot graph, IReadOnlyList<RebirthTicket> tickets, string[] scope)
+    private static string? FindUnreconciledScope(GraphSnapshot graph, IReadOnlyList<GraphTicketRecord> tickets, string[] scope)
     {
-        var unsettled = tickets.Where(t => t.Status == RebirthTicketStatus.NeedsReconciliation &&
+        var unsettled = tickets.Where(t => t.Status == GraphTicketState.NeedsReconciliation &&
             t.Route is not ("project-planning" or "scope-planning" or RequestAnswerRoute)).Select(t => t.Id).ToHashSet(StringComparer.Ordinal);
         if (unsettled.Count == 0) return null;
         var parents = graph.Modules.ToDictionary(m => m.Id, m => m.ParentId, StringComparer.Ordinal);
@@ -598,7 +585,7 @@ public sealed partial class GraphProjectService
                 lock (_gate)
                 {
                     if (_disposing || _disposed) return;
-                    var options = context.Kernel.Atomic((c, tx) => Options(context, c, tx));
+                    var options = context.Authority.Atomic((c, tx) => Options(context, c, tx));
                     quota = options.ComputeQuota;
                     if (!options.Enabled || !options.AutoAdvance || quota <= 0) return;
                     work = InProjectScope(context.Path, () =>
@@ -652,7 +639,7 @@ public sealed partial class GraphProjectService
                 if (!_disposed && !_disposing)
                 {
                     Change(context, "Automatic queue is idle", (c, tx) =>
-                    { Execute(c, tx, "UPDATE graph_state SET autonomy=0 WHERE project_id=$id", ("$id", context.AuthorityId)); return true; });
+                    { Execute(c, tx, "UPDATE graph_projects SET autonomy=0 WHERE project_id=$id", ("$id", context.AuthorityId)); return true; });
                     // A delegation can arrive after the last scan but before this pump completes.
                     // Clear ownership before rechecking persisted ready work, so that arrival is not lost.
                     context.Pump = null;

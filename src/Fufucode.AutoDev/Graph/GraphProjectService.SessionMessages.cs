@@ -1,5 +1,4 @@
 using Fufucode.App.Abstractions.Graph;
-using Fufucode.Core.Automation.Rebirth;
 using static Fufucode.Plugins.AutoDev.Graph.GraphStorage;
 
 namespace Fufucode.Plugins.AutoDev.Graph;
@@ -13,8 +12,8 @@ public sealed partial class GraphProjectService
             HumanOnly();
             var context = Current;
             var input = Change(context, "Recorded project lead input", (_, _) =>
-                context.Kernel.RecordHumanInput(CommandId(), context.AuthorityId, null, "human",
-                    RebirthInputKind.Query, Required(text, nameof(text)), Now()));
+                context.Authority.RecordHumanInput(CommandId(), context.AuthorityId, null, "human",
+                    GraphInputKind.Query, Required(text, nameof(text)), Now()));
             SignalProjectLead(context.Path, "human-message", input.Id);
             return input.Id;
         }
@@ -37,17 +36,17 @@ public sealed partial class GraphProjectService
             ProjectContext context;
             if (ticketId is not null)
             {
-                var matches = _projects.Values.Where(p => p.Kernel.ReadSnapshot(p.AuthorityId).Tickets.Any(t => t.Id == ticketId)).ToArray();
+                var matches = _projects.Values.Where(p => p.Authority.Atomic((c, tx) => GraphAuthority.TicketExists(c, tx, p.AuthorityId, ticketId))).ToArray();
                 if (matches.Length != 1) throw new InvalidOperationException("The session message ticket must belong to one open project.");
                 context = matches[0];
-                var linked = context.Kernel.Atomic((c, tx) => Convert.ToInt64(Scalar(c, tx,
+                var linked = context.Authority.Atomic((c, tx) => Convert.ToInt64(Scalar(c, tx,
                     "SELECT COUNT(*) FROM graph_session_links WHERE project_id=$project AND session_id=$session AND ticket_id=$ticket",
                     ("$project", context.AuthorityId), ("$session", sessionId), ("$ticket", ticketId))) > 0);
                 if (!linked) throw new InvalidOperationException("Link the actual session to this ticket before ingesting messages.");
             }
             else
             {
-                var matches = _projects.Values.Where(p => p.Kernel.Atomic((c, tx) => Convert.ToInt64(Scalar(c, tx,
+                var matches = _projects.Values.Where(p => p.Authority.Atomic((c, tx) => Convert.ToInt64(Scalar(c, tx,
                     "SELECT COUNT(*) FROM graph_session_links WHERE project_id=$project AND session_id=$session",
                     ("$project", p.AuthorityId), ("$session", sessionId))) > 0)).ToArray();
                 if (matches.Length > 1) throw new InvalidOperationException("Session belongs to multiple open projects; provide its ticket scope.");
@@ -56,10 +55,10 @@ public sealed partial class GraphProjectService
             var payload = Serialize(new { ticketId, moduleId, sessionId, messageId, role, text });
             var command = "session-message-" + Hash(sessionId + "\0" + messageId);
             var conflict = false;
-            var changed = context.Kernel.Atomic((c, tx) =>
+            var changed = context.Authority.Atomic((c, tx) =>
             {
                 if (moduleId is not null) Module(context, c, tx, moduleId);
-                var prior = Scalar(c, tx, "SELECT payload_hash FROM graph_receipts WHERE project_id=$project AND command_id=$command",
+                var prior = Scalar(c, tx, "SELECT payload_hash FROM graph_commands WHERE project_id=$project AND scope='agent' AND command_id=$command",
                     ("$project", context.AuthorityId), ("$command", command)) as string;
                 if (prior is not null)
                 {
@@ -73,7 +72,7 @@ public sealed partial class GraphProjectService
                 var source = "session:" + sessionId + "/message:" + messageId;
                 if (role == "user")
                 {
-                    context.Kernel.RecordHumanInput(command + ":input", context.AuthorityId, ticketId, "human", RebirthInputKind.Query, text, Now(),
+                    context.Authority.RecordHumanInput(command + ":input", context.AuthorityId, ticketId, "human", GraphInputKind.Query, text, Now(),
                         inputId: "input-" + Hash(command)[..24]);
                     var recipient = ticketId is null ? "project-lead" : "";
                     SendOrganizationMessage(command + ":addressed", new GraphMessageDraft(recipient, false, "query", text,
@@ -85,7 +84,7 @@ public sealed partial class GraphProjectService
                 }
                 Entry(context, c, tx, ticketId, moduleId, role == "assistant" ? "claim" : "session-message", text, source,
                     role == "assistant" ? "agent" : "human");
-                Execute(c, tx, "INSERT INTO graph_receipts VALUES($project,$command,$hash,$result)",
+                Execute(c, tx, "INSERT INTO graph_commands VALUES($project,'agent',$command,$hash,$result)",
                     ("$project", context.AuthorityId), ("$command", command), ("$hash", Hash(payload)),
                     ("$result", Serialize(new { status = "recorded", source, role })));
                 Capture(context, c, tx, "Recorded actual " + role + " session message");

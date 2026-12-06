@@ -13,7 +13,7 @@ public sealed partial class GraphProjectService
     private const int DigestLimit = 5, DigestTextLimit = 160, InboxDefaultLimit = 20, InboxMaxLimit = 100;
 
     private T MailCursor<T>(ProjectContext context, Func<SqliteConnection, SqliteTransaction, T> action) =>
-        _mutationContext == context ? action(_connection!, _transaction!) : context.Kernel.Atomic(action);
+        _mutationContext == context ? action(_connection!, _transaction!) : context.Authority.Atomic(action);
 
     private static long ReadThrough(ProjectContext context, SqliteConnection c, SqliteTransaction tx, string recipientId) =>
         Convert.ToInt64(Scalar(c, tx, "SELECT read_through FROM graph_mail_cursors WHERE project_id=$p AND recipient_id=$r",

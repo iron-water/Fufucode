@@ -1,5 +1,4 @@
 using Fufucode.App.Abstractions.Graph;
-using Fufucode.Core.Automation.Rebirth;
 using Microsoft.Data.Sqlite;
 using static Fufucode.Plugins.AutoDev.Graph.GraphStorage;
 
@@ -61,21 +60,23 @@ public sealed partial class GraphProjectService
         var result = Change(context, "Reconciled project lead event cycle", (c, tx) =>
         {
             Execute(c, tx, "INSERT OR IGNORE INTO graph_lead_cycle_preferences(project_id) VALUES($p)", ("$p", context.AuthorityId));
-            var authority = context.Kernel.ReadSnapshot(context.AuthorityId);
+            var authority = GraphAuthority.ReadSnapshot(c, tx, context.AuthorityId);
             var organization = Organization(context, c, tx);
-            var options = Options(context, c, tx);
+            var options = authority.Project.Options;
             var lead = organization.Responsibilities.Single(r => r.Role == GraphExecutionRole.ProjectLead);
+            GraphSnapshot? graphCache = null;
+            GraphSnapshot LiveGraph() => graphCache ??= BuildLiveSnapshot(context, c, tx, includeNavigation: false);
             void Observe(string key, object payload) => Execute(c, tx,
                 "INSERT OR IGNORE INTO graph_lead_cycle_events(project_id,event_key,payload) VALUES($p,$key,$payload)",
                 ("$p", context.AuthorityId), ("$key", key), ("$payload", Serialize(payload)));
             // Include Unknown only as a reconciliation fact, never as permission to replay it.
-            foreach (var run in authority.Runs.Where(r => r.Status is RebirthRunStatus.Failed or RebirthRunStatus.Interrupted or RebirthRunStatus.Unknown))
+            foreach (var run in authority.Runs.Where(r => r.Status is GraphRunState.Failed or GraphRunState.Interrupted or GraphRunState.Unknown))
             {
                 var ticket = authority.Tickets.Single(t => t.Id == run.TicketId);
                 if (ticket.Route is "project-planning" or "scope-planning" or RequestAnswerRoute) continue; // no coordinator feedback loop
                 if (run.TerminalCode == "owner-restarted" && !humanRecovery) continue;
                 if ((options.Gates.ScopeWakeEvents & WakeEvent(run.Status)) != 0 &&
-                    ResolveScopeEventLead(ReadSnapshot(), organization, ticket.Id) is not null) continue;
+                    ResolveScopeEventLead(LiveGraph(), organization, ticket.Id) is not null) continue;
                 if (Scalar(c, tx, "SELECT 1 FROM graph_scope_cycle_events WHERE project_id=$p AND event_key=$key AND coordination_ticket IS NOT NULL",
                     ("$p", context.AuthorityId), ("$key", "run:" + run.Id)) is not null) continue;
                 Observe("run:" + run.Id, new { run.Id, run.TicketId, run.Status, run.Detail });
@@ -97,9 +98,9 @@ public sealed partial class GraphProjectService
             foreach (var batch in batches.Where(b => b.State == "dispatched"))
             {
                 var runs = authority.Runs.Where(r => r.TicketId == batch.Ticket).ToArray();
-                var failed = runs.Any(r => r.Status is RebirthRunStatus.Failed or RebirthRunStatus.Interrupted or RebirthRunStatus.Unknown);
-                var cancelled = authority.Tickets.Any(t => t.Id == batch.Ticket && t.Status is RebirthTicketStatus.Cancelled or RebirthTicketStatus.ReplanRequired);
-                var state = failed || cancelled ? "attention" : runs.Any(r => r.Status == RebirthRunStatus.Completed) ? "consumed" : "dispatched";
+                var failed = runs.Any(r => r.Status is GraphRunState.Failed or GraphRunState.Interrupted or GraphRunState.Unknown);
+                var cancelled = authority.Tickets.Any(t => t.Id == batch.Ticket && t.Status is GraphTicketState.Cancelled or GraphTicketState.ReplanRequired);
+                var state = failed || cancelled ? "attention" : runs.Any(r => r.Status == GraphRunState.Completed) ? "consumed" : "dispatched";
                 if (state == "dispatched") continue;
                 changed = true;
                 Execute(c, tx, "UPDATE graph_lead_cycle_batches SET state=$state WHERE ticket_id=$ticket", ("$state", state), ("$ticket", batch.Ticket));
@@ -113,11 +114,10 @@ public sealed partial class GraphProjectService
             var fromWatermark = pending.Count > 0 ? Math.Min(planned, pending.Min(b => b.From)) : planned;
             if (observed <= planned && pending.Count == 0) return Result("idle");
             if (!options.Enabled || !options.AutoAdvance || options.ComputeQuota <= 0 || options.BudgetMinutes <= 0
-                || authority.Project.Status != RebirthProjectStatus.Active
-                || authority.Brief.Brief.Autonomy != RebirthAutonomy.WithinMandate
-                || string.IsNullOrWhiteSpace(authority.Brief.Brief.Statement)) return Result("paused");
-            var started = Scalar(c, tx, "SELECT budget_started_utc FROM graph_state WHERE project_id=$p", ("$p", context.AuthorityId));
-            if (started is not null && Now() - Convert.ToInt64(started) >= options.BudgetMinutes * 60_000L)
+                || authority.Project.Status != GraphProjectLifecycleStatus.Active
+                || authority.Project.AutonomyMode != GraphAutonomyMode.WithinMandate
+                || string.IsNullOrWhiteSpace(authority.Project.Purpose)) return Result("paused");
+            if (authority.Project.BudgetStartedUtc is { } started && Now() - started >= options.BudgetMinutes * 60_000L)
                 return Result("budget-exhausted");
             var events = Query(c, tx,
                 "SELECT sequence,event_key FROM graph_lead_cycle_events WHERE project_id=$p AND sequence>$from AND sequence<=$to ORDER BY sequence",
@@ -126,9 +126,9 @@ public sealed partial class GraphProjectService
             if (!humanRecovery)
             {
                 var wake = options.Gates.ProjectWakeEvents;
-                var unresolved = authority.Tickets.Where(ticket => ticket.Status == RebirthTicketStatus.NeedsReconciliation)
+                var unresolved = authority.Tickets.Where(ticket => ticket.Status == GraphTicketState.NeedsReconciliation)
                     .Select(ticket => ticket.Id).ToHashSet();
-                var sources = authority.Runs.Where(run => run.Status != RebirthRunStatus.Unknown || unresolved.Contains(run.TicketId))
+                var sources = authority.Runs.Where(run => run.Status != GraphRunState.Unknown || unresolved.Contains(run.TicketId))
                     .ToDictionary(run => "run:" + run.Id, run => WakeEvent(run.Status));
                 var matching = events.Count(e => (wake & (e.Key.StartsWith("human-input:", StringComparison.Ordinal)
                     ? GraphWakeEvent.HumanInput : attention.ContainsKey(e.Key) ? GraphWakeEvent.Attention : sources.GetValueOrDefault(e.Key))) != 0);
@@ -137,18 +137,18 @@ public sealed partial class GraphProjectService
             }
             var planning = authority.Tickets.Where(t => t.Route == "project-planning").ToArray();
             if (authority.Tickets.Where(t => t.Route is "project-planning" or "project-work").Any(t => context.Runs.ContainsKey(t.Id)
-                || authority.Runs.Any(r => r.TicketId == t.Id && r.Status is RebirthRunStatus.Queued or RebirthRunStatus.Running)))
+                || authority.Runs.Any(r => r.TicketId == t.Id && r.Status is GraphRunState.Queued or GraphRunState.Running)))
                 return Result("pending-active-lead");
             // Only reuse an unstarted, already-authorized plan. Never ResumeTicket, retry an
             // Unknown run, or revive ReplanRequired work (including executor side effects).
-            var next = planning.OrderBy(t => t.CreatedUtc).FirstOrDefault(t => t.Status == RebirthTicketStatus.Authorized
+            var next = planning.OrderBy(t => t.CreatedUtc).FirstOrDefault(t => t.Status == GraphTicketState.Authorized
                 && !authority.Runs.Any(r => r.TicketId == t.Id));
             if (next is null)
-                next = context.Kernel.CreateTicket(CommandId(), context.AuthorityId, "Plan project follow-up",
+                next = context.Authority.CreateTicket(CommandId(), context.AuthorityId, "Plan project follow-up",
                     "Review the lead-cycle event batch and current project facts against the human purpose. " +
                     "Create only necessary scoped delegated work, or record why none is needed. " +
                     "Unknown and ReplanRequired outcomes require reconciliation; do not replay executor side effects. " +
-                    "Purpose: " + authority.Brief.Brief.Statement,
+                    "Purpose: " + authority.Project.Purpose,
                     ["Record a source-grounded follow-up plan covering the event batch; preserve unknown effects and explicit human gates."],
                     "project-planning", lead.Id, Now(), planVersion: authority.Project.BriefVersion,
                     mandateJson: Serialize(new { leadCycleThrough = observed, purposeVersion = authority.Project.BriefVersion }));
@@ -189,7 +189,7 @@ public sealed partial class GraphProjectService
     public (string? SessionId, string EventsJson) ReadLeadCyclePrompt(string projectPath, string ticketId) => InProjectScope(projectPath, () =>
     {
         var context = Current;
-        return context.Kernel.Atomic((c, tx) =>
+        return context.Authority.Atomic((c, tx) =>
         {
             if (Ticket(context, ticketId).Route != "project-planning")
                 throw new InvalidOperationException("Lead context is only available to project planning work.");

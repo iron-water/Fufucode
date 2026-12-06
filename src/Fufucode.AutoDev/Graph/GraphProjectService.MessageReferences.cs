@@ -1,6 +1,5 @@
 using System.Text.Json;
 using Fufucode.App.Abstractions.Graph;
-using Fufucode.Core.Automation.Rebirth;
 using static Fufucode.Plugins.AutoDev.Graph.GraphStorage;
 
 namespace Fufucode.Plugins.AutoDev.Graph;
@@ -59,14 +58,11 @@ public sealed partial class GraphProjectService
         var context = Current;
         var c = _connection!;
         var tx = _transaction!;
-        var authority = context.Kernel.ReadSnapshot(context.AuthorityId);
-        var ticket = Ticket(context, completionTicketId);
-        var run = authority.Runs.LastOrDefault(r => r.TicketId == ticket.Id);
-        if (ticket.Status != RebirthTicketStatus.Done || run?.Status != RebirthRunStatus.Completed ||
+        var ticket = GraphAuthority.GetProjectTicket(c, tx, context.AuthorityId, completionTicketId);
+        var run = GraphAuthority.GetLatestTicketRun(c, tx, ticket.Id);
+        if (ticket.Status != GraphTicketState.Done || run?.Status != GraphRunState.Completed ||
             IsMandateInvalidated(context, c, tx, ticket.Id) ||
-            authority.Decisions.Any(decision => decision.Kind == RebirthDecisionKind.Veto && decision.Status == "Active" &&
-                (decision.TicketId == ticket.Id || decision.Target == "ticket:" + ticket.Id ||
-                    decision.Target == "route:" + ticket.Route || decision.Target == "project:" + context.AuthorityId)))
+            GraphAuthority.IsVetoed(c, tx, context.AuthorityId, ticket.Id, ticket.Route))
             throw new InvalidOperationException("Completion requires a current Done ticket with a completed run: " + ticket.Id);
 
         var receipts = targets.Where(target => target.Reference.Kind == GraphReferenceKind.VerificationReceipt &&
@@ -77,6 +73,7 @@ public sealed partial class GraphProjectService
                 using var payload = JsonDocument.Parse(entry.Text);
                 return payload.RootElement.GetProperty("id").GetString();
             }).ToHashSet(StringComparer.Ordinal);
+        var ticketEvidence = GraphAuthority.ReadEvidence(c, tx, context.AuthorityId);
         var coverage = new HashSet<string>(StringComparer.Ordinal);
         foreach (var receipt in receipts)
         {
@@ -84,8 +81,8 @@ public sealed partial class GraphProjectService
                 ? HostReceiptSource(Deserialize<HostCheck>(receipt.Text), ticket.AcceptanceDigest)
                 : GoalReceiptSource(Deserialize<GoalCheck>(receipt.Text));
             if (receiptRun != run.Id || source is null || !File.Exists(source)) continue;
-            foreach (var evidence in authority.Evidence.Where(e => e.RunId == run.Id && e.TicketId == ticket.Id && e.Passed && e.Valid &&
-                e.Kind == RebirthEvidenceKind.Test && e.AcceptanceDigest == ticket.AcceptanceDigest && e.Reference == source))
+            foreach (var evidence in ticketEvidence.Where(e => e.RunId == run.Id && e.TicketId == ticket.Id && e.Passed && e.Valid &&
+                e.Kind == GraphEvidenceKind.Test && e.AcceptanceDigest == ticket.AcceptanceDigest && e.Reference == source))
                 if (verifiedEvidenceIds.Contains(evidence.Id) && EvidenceSourceMatches(c, tx, evidence.Id)) coverage.Add(evidence.Criterion);
         }
 

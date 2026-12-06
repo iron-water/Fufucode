@@ -1,11 +1,10 @@
 using Fufucode.App.Abstractions.Graph;
-using Fufucode.Core.Automation.Rebirth;
 using Microsoft.Data.Sqlite;
 using static Fufucode.Plugins.AutoDev.Graph.GraphStorage;
 
 namespace Fufucode.Plugins.AutoDev.Graph;
 
-/// <summary>Durable Graph projection and managed execution over the single Rebirth project authority.</summary>
+/// <summary>Durable Graph authority, projection and managed execution service.</summary>
 public sealed partial class GraphProjectService : IGraphProjectService, IGraphOrganizationService
 {
     private sealed class ProjectContext : IDisposable
@@ -13,7 +12,7 @@ public sealed partial class GraphProjectService : IGraphProjectService, IGraphOr
         internal required string HostId;
         internal required string Path;
         internal required string AuthorityId;
-        internal required RebirthKernel Kernel;
+        internal required GraphAuthority Authority;
         internal required FileStream OwnerLock;
         internal readonly CancellationTokenSource Lifetime = new();
         internal readonly Dictionary<string, ManagedRun> Runs = new(StringComparer.Ordinal);
@@ -26,7 +25,7 @@ public sealed partial class GraphProjectService : IGraphProjectService, IGraphOr
         internal CancellationTokenSource? ScanCancellation;
         public void Dispose()
         {
-            Lifetime.Dispose(); ScanGate.Dispose(); AutonomyCancellation?.Dispose(); Kernel.Dispose(); OwnerLock.Dispose();
+            Lifetime.Dispose(); ScanGate.Dispose(); AutonomyCancellation?.Dispose(); Authority.Dispose(); OwnerLock.Dispose();
         }
     }
 
@@ -101,35 +100,37 @@ public sealed partial class GraphProjectService : IGraphProjectService, IGraphOr
             Directory.CreateDirectory(System.IO.Path.GetDirectoryName(binding.Database)!);
             // A second Graph execution owner must not mistake a live run for a crashed run.
             var ownerLock = new FileStream(binding.Database + ".graph-owner.lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-            RebirthKernel? kernel = null;
+            GraphAuthority? authority = null;
             try
             {
-                kernel = new RebirthKernel(binding.Database);
+                authority = new GraphAuthority(binding.Database);
                 var context = new ProjectContext { HostId = projectId, Path = binding.ProjectPath,
-                    AuthorityId = binding.AuthorityId, Kernel = kernel, OwnerLock = ownerLock };
-                kernel.Atomic((c, tx) =>
+                    AuthorityId = binding.AuthorityId, Authority = authority, OwnerLock = ownerLock };
+                authority.Atomic((c, tx) =>
                 {
-                    Migrate(c, tx);
                     MigrateCoordinator(c, tx);
-                    if (Scalar(c, tx, "SELECT project_id FROM rb_projects WHERE project_id=$id", ("$id", context.AuthorityId)) is null)
-                        kernel.EnsureProjectShell(Id("register"), context.AuthorityId, System.IO.Path.GetFileName(context.Path), Now());
-                    Execute(c, tx, """
-                        INSERT OR IGNORE INTO graph_state(project_id,project_path,options_json)
-                        VALUES($id,$path,$options)
-                        """, ("$id", context.AuthorityId), ("$path", context.Path), ("$options", Serialize(new GraphOptions())));
-                    foreach (var run in kernel.ReadSnapshot(context.AuthorityId).Runs.Where(r => r.Executor == "graph" && r.Status is RebirthRunStatus.Running or RebirthRunStatus.Queued))
-                        kernel.CompleteRun(Id("recovery"), run.Id, RebirthRunOutcome.Unknown, "owner-restarted",
+                    if (GraphAuthority.TryGetProject(c, tx, context.AuthorityId) is null)
+                        authority.EnsureProjectShell(Id("register"), context.AuthorityId, context.Path, System.IO.Path.GetFileName(context.Path), Now());
+                    else
+                        Execute(c, tx, "UPDATE graph_projects SET project_path=$path WHERE project_id=$id",
+                            ("$path", context.Path), ("$id", context.AuthorityId));
+                    var orphaned = Query(c, tx, """
+                        SELECT r.run_id FROM graph_runs r JOIN graph_tickets t ON t.ticket_id=r.ticket_id
+                        WHERE t.project_id=$id AND r.executor='graph' AND r.status IN ('Running','Queued')
+                        """, r => r.GetString(0), ("$id", context.AuthorityId));
+                    foreach (var runId in orphaned)
+                        authority.CompleteRun(Id("recovery"), runId, GraphRunOutcome.Unknown, "owner-restarted",
                             "The execution owner restarted before receiving a terminal receipt. Reconcile side effects before retrying.", Now());
                     var recoveredOptions = Options(context, c, tx);
-                    Execute(c, tx, "UPDATE graph_state SET autonomy=0,options_json=$options WHERE project_id=$id",
+                    Execute(c, tx, "UPDATE graph_projects SET autonomy=0,options_json=$options WHERE project_id=$id",
                         ("$options", Serialize(recoveredOptions with { AutoAdvance = false })), ("$id", context.AuthorityId));
                     Capture(context, c, tx, "Project opened; automatic execution requires explicit resume");
                     return true;
                 });
                 _projects.Add(key, context); _current = context;
-                if(_executor is Fufucode.App.Integration.GraphNativeExecutor native) try { native.Reconcile(ReadSnapshot()); } catch { _projects.Remove(key);_current=null;throw; }
+                if (_executor is Fufucode.App.Integration.GraphNativeExecutor native) try { native.Reconcile(ReadSnapshot()); } catch { _projects.Remove(key); _current = null; throw; }
             }
-            catch { kernel?.Dispose(); ownerLock.Dispose(); throw; }
+            catch { authority?.Dispose(); ownerLock.Dispose(); throw; }
             Notify();
         }
     }
@@ -156,7 +157,7 @@ public sealed partial class GraphProjectService : IGraphProjectService, IGraphOr
     {
         if (_current != context) return WithContext(context, () => Change(context, summary, action, changed));
         if (_mutationContext == context) return action(_connection!, _transaction!);
-        var result = context.Kernel.Atomic((c, tx) =>
+        var result = context.Authority.Atomic((c, tx) =>
         {
             _mutationContext = context; _connection = c; _transaction = tx;
             try
@@ -172,14 +173,17 @@ public sealed partial class GraphProjectService : IGraphProjectService, IGraphOr
     }
 
     private static long Revision(ProjectContext context, SqliteConnection c, SqliteTransaction tx) =>
-        Convert.ToInt64(Scalar(c, tx, "SELECT revision FROM graph_state WHERE project_id=$id", ("$id", context.AuthorityId)));
+        Convert.ToInt64(Scalar(c, tx, "SELECT revision FROM graph_projects WHERE project_id=$id", ("$id", context.AuthorityId)));
 
-    private static GraphOptions Options(ProjectContext context, SqliteConnection c, SqliteTransaction tx) =>
-        Deserialize<GraphOptions>((string)Scalar(c, tx, "SELECT options_json FROM graph_state WHERE project_id=$id", ("$id", context.AuthorityId))!);
+    private static GraphOptions Options(ProjectContext context, SqliteConnection c, SqliteTransaction tx)
+    {
+        var json = (string)Scalar(c, tx, "SELECT options_json FROM graph_projects WHERE project_id=$id", ("$id", context.AuthorityId))!;
+        return string.IsNullOrWhiteSpace(json) || json == "{}" ? new GraphOptions() : Deserialize<GraphOptions>(json);
+    }
 
     public GraphOptions ReadOptions()
     {
-        lock (_gate) { var context = Current; return context.Kernel.Atomic((c, tx) => Options(context, c, tx)); }
+        lock (_gate) { var context = Current; return context.Authority.Atomic((c, tx) => Options(context, c, tx)); }
     }
 
     public GraphSnapshot ReadSnapshot(long? revision = null)
@@ -187,54 +191,141 @@ public sealed partial class GraphProjectService : IGraphProjectService, IGraphOr
         lock (_gate)
         {
             var context = Current;
-            return context.Kernel.Atomic((c, tx) =>
+            return context.Authority.Atomic((c, tx) =>
             {
-                var authority = context.Kernel.ReadSnapshot(context.AuthorityId);
-                if (!revision.HasValue && authority.Project.Revision != Convert.ToInt64(Scalar(c, tx,
-                    "SELECT kernel_revision FROM graph_state WHERE project_id=$id", ("$id", context.AuthorityId))))
-                    Capture(context, c, tx, "Rebirth authority changed");
-                var version = revision ?? Revision(context, c, tx);
-                var snapshot = LoadRevision(context, c, tx, version);
                 if (!revision.HasValue)
                 {
-                    // Live progress is an explicitly sampled preview, not an architecture revision.
-                    // Structural/history snapshots remain immutable and the terminal receipt holds full output.
-                    var progress = Query(c, tx, """
-                        SELECT entry_id,ticket_id,text,reference,created_utc FROM graph_entries
-                        WHERE project_id=$id AND kind='progress'
-                        """, r => new GraphEntry(r.GetString(0), r.GetString(1), null, "progress", "executor", r.GetString(2),
-                            r.IsDBNull(3) ? null : r.GetString(3), r.GetInt64(4)), ("$id", context.AuthorityId));
-                    var entries = snapshot.Entries.ToDictionary(e => e.Id, StringComparer.Ordinal);
-                    foreach (var entry in progress) entries[entry.Id] = entry;
-                    snapshot = snapshot with
-                    {
-                        Entries = entries.Values.OrderBy(e => e.CreatedUtc).ThenBy(e => e.Id).ToArray(),
-                        Runs = snapshot.Runs.Select(run => run.Status is "Running" or "StopRequested"
-                            ? run with { Detail = progress.SingleOrDefault(e => e.Reference == run.Id)?.Text ?? run.Detail } : run).ToArray()
-                    };
+                    var project = GraphAuthority.GetProject(c, tx, context.AuthorityId);
+                    if (project.AuthorityRevision != project.SyncedAuthorityRevision)
+                        Capture(context, c, tx, "Authority changed");
+                    return BuildLiveSnapshot(context, c, tx, includeNavigation: true);
                 }
-                var navigation = Query(c, tx, "SELECT version,summary,created_utc FROM graph_revisions WHERE project_id=$id ORDER BY version DESC",
-                    r => new GraphRevision(r.GetInt64(0), r.GetString(1), r.GetInt64(2)), ("$id", context.AuthorityId));
-                return snapshot with { ProjectId = context.HostId, IsHistorical = revision.HasValue, Revisions = navigation };
+                return LoadRevision(context, c, tx, revision.Value);
             });
         }
     }
 
+    private static GraphEntry ToEvidenceEntry(GraphEvidenceRecord e) =>
+        new(e.Id, e.TicketId, null, "evidence", e.Verifier, Serialize(e), e.Reference, e.CreatedUtc);
+
+    private static GraphEntry ToDecisionEntry(GraphDecisionRecord d) =>
+        new(d.Id, d.TicketId, null, d.Kind.ToString(), d.Actor, Serialize(d), d.Target, d.CreatedUtc);
+
+    private static GraphEntry ToInputEntry(GraphInputRecord i) =>
+        new(i.Id, i.TicketId, null, "input:" + i.Kind, i.Actor, i.Text, i.State.ToString(), i.CreatedUtc);
+
+    private static GraphRun ToGraphRun(GraphRunRecord run) =>
+        new(run.Id, run.TicketId, run.StopRequested && run.Status is GraphRunState.Running or GraphRunState.Queued
+            ? "StopRequested" : run.Status.ToString(), run.SessionId, run.Detail, run.StartedUtc, run.EndedUtc);
+
+    private static string ComputeProjectStatus(GraphProjectRecord project) =>
+        !project.Options.Enabled ? "Disabled"
+        : string.IsNullOrWhiteSpace(project.Purpose) ? "NeedsPurpose"
+        : project.Autonomy ? "Running"
+        : project.Status == GraphProjectLifecycleStatus.Active ? "Paused"
+        : project.Status.ToString();
+
+    private static GraphTicket[] ReadProjectedTickets(SqliteConnection c, SqliteTransaction tx, string projectId, IReadOnlyList<GraphTicketRecord> authorityTickets)
+    {
+        var modulesByTicket = Query(c, tx, """
+            SELECT tm.ticket_id,tm.module_id FROM graph_ticket_modules tm
+            JOIN graph_tickets t ON t.ticket_id=tm.ticket_id
+            WHERE t.project_id=$id ORDER BY tm.ticket_id,tm.module_id
+            """, r => (Ticket: r.GetString(0), Module: r.GetString(1)), ("$id", projectId))
+            .ToLookup(item => item.Ticket, item => item.Module, StringComparer.Ordinal);
+        return authorityTickets.Select(t => new GraphTicket(t.Id, t.Title, t.Goal, t.Status.ToString(),
+            modulesByTicket[t.Id].ToArray(), t.Acceptance, t.SessionId, t.CreatedUtc, t.UpdatedUtc)).ToArray();
+    }
+
+    private static GraphEntry[] ReadSourceEntries(SqliteConnection c, SqliteTransaction tx, string projectId, HashSet<string> moduleIds) =>
+        Query(c, tx, """
+            SELECT entity_id,source_path,source_kind,content_hash,detail,observed_utc,version FROM graph_sources WHERE project_id=$id
+            """, r => new GraphEntry("source-" + Hash(r.GetString(0) + ":" + r.GetString(1) + ":" + r.GetString(2))[..24], null,
+                moduleIds.Contains(r.GetString(0)) ? r.GetString(0) : null, "source", "scanner",
+                Serialize(new { entityId = r.GetString(0), kind = r.GetString(2), hash = r.GetString(3), detail = r.GetString(4), version = r.GetInt64(6) }),
+                r.GetString(1), r.GetInt64(5)), ("$id", projectId)).ToArray();
+
+    private static GraphRevision[] ReadNavigation(SqliteConnection c, SqliteTransaction tx, string projectId) =>
+        Query(c, tx, "SELECT version,summary,created_utc FROM graph_revisions WHERE project_id=$id ORDER BY version DESC",
+            r => new GraphRevision(r.GetInt64(0), r.GetString(1), r.GetInt64(2)), ("$id", projectId)).ToArray();
+
+    private static GraphSnapshot BuildLiveSnapshot(ProjectContext context, SqliteConnection c, SqliteTransaction tx, bool includeNavigation)
+    {
+        var project = GraphAuthority.GetProject(c, tx, context.AuthorityId);
+        var modules = Query(c, tx, "SELECT module_json FROM graph_modules WHERE project_id=$id ORDER BY module_id",
+            r => Deserialize<GraphModule>(r.GetString(0)), ("$id", context.AuthorityId));
+        var moduleIds = modules.Select(m => m.Id).ToHashSet(StringComparer.Ordinal);
+        var relations = Query(c, tx, "SELECT relation_json FROM graph_relations WHERE project_id=$id ORDER BY relation_id",
+            r => Deserialize<GraphRelation>(r.GetString(0)), ("$id", context.AuthorityId));
+        var tickets = ReadProjectedTickets(c, tx, context.AuthorityId, GraphAuthority.ReadTickets(c, tx, context.AuthorityId));
+        var rawEntries = Query(c, tx, """
+            SELECT entry_id,ticket_id,module_id,kind,actor,text,reference,created_utc FROM graph_entries
+            WHERE project_id=$id ORDER BY created_utc,entry_id
+            """, r => new GraphEntry(r.GetString(0), r.IsDBNull(1) ? null : r.GetString(1), r.IsDBNull(2) ? null : r.GetString(2),
+                r.GetString(3), r.GetString(4), r.GetString(5), r.IsDBNull(6) ? null : r.GetString(6), r.GetInt64(7)), ("$id", context.AuthorityId));
+        var progressByRun = rawEntries.Where(e => e.Kind == "progress" && e.Reference is not null)
+            .ToDictionary(e => e.Reference!, e => e.Text, StringComparer.Ordinal);
+        var entries = new List<GraphEntry>(rawEntries.Count + 32);
+        entries.AddRange(rawEntries);
+        entries.AddRange(ReadSourceEntries(c, tx, context.AuthorityId, moduleIds));
+        entries.AddRange(GraphAuthority.ReadEvidence(c, tx, context.AuthorityId).Select(ToEvidenceEntry));
+        entries.AddRange(GraphAuthority.ReadDecisions(c, tx, context.AuthorityId).Select(ToDecisionEntry));
+        entries.AddRange(GraphAuthority.ReadInputs(c, tx, context.AuthorityId).Select(ToInputEntry));
+        var runs = GraphAuthority.ReadRuns(c, tx, context.AuthorityId).Select(run =>
+        {
+            var projected = ToGraphRun(run);
+            return projected.Status is "Running" or "StopRequested" && progressByRun.TryGetValue(projected.Id, out var detail)
+                ? projected with { Detail = detail } : projected;
+        }).ToArray();
+        var org = ReadStoredOrganization(context, c, tx);
+        var navigation = includeNavigation ? ReadNavigation(c, tx, context.AuthorityId) : [];
+        return new GraphSnapshot(context.HostId, context.Path, project.Title, project.Purpose, ComputeProjectStatus(project),
+            project.Revision, false, modules, relations, tickets,
+            entries.OrderBy(e => e.CreatedUtc).ThenBy(e => e.Id).ToArray(), navigation, runs)
+        { Organization = org };
+    }
+
     private static GraphSnapshot LoadRevision(ProjectContext context, SqliteConnection c, SqliteTransaction tx, long version)
     {
-        var json = Scalar(c, tx, "SELECT snapshot_json FROM graph_revisions WHERE project_id=$p AND version=$v", ("$p", context.AuthorityId), ("$v", version)) as string
-            ?? throw new KeyNotFoundException("Unknown Graph revision: " + version);
-        var snapshot = Deserialize<GraphSnapshot>(json);
-        if (snapshot.Organization is not {} org || Scalar(c, tx, "SELECT org_version FROM graph_org_revision WHERE project_id=$p AND revision=$v", ("$p", context.AuthorityId), ("$v", version)) is null) return snapshot;
-        var events = Query(c, tx, "SELECT entry_id,ticket_id,module_id,actor,text,reference,created_utc FROM graph_entries WHERE project_id=$p AND kind='organization' AND version<=$v",
-            r => new GraphEntry(r.GetString(0), r.IsDBNull(1) ? null : r.GetString(1), r.IsDBNull(2) ? null : r.GetString(2), "organization", r.GetString(3), r.GetString(4), r.IsDBNull(5) ? null : r.GetString(5), r.GetInt64(6)), ("$p", context.AuthorityId), ("$v", version));
-        return snapshot with { Organization = GraphOrganizationStorage.WithMail(c, tx, org), Entries = snapshot.Entries.Concat(events).OrderBy(e => e.CreatedUtc).ThenBy(e => e.Id).ToArray() };
+        var row = Query(c, tx, """
+            SELECT title,purpose,status,org_version,modules_hash,relations_hash,sources_hash,tickets_hash,
+                   runs_hash,evidence_hash,decisions_hash,inputs_hash,org_hash
+            FROM graph_revisions WHERE project_id=$p AND version=$v
+            """, r => (
+                Title: r.GetString(0), Purpose: r.GetString(1), Status: r.GetString(2), OrgVersion: r.GetInt64(3),
+                Modules: r.GetString(4), Relations: r.GetString(5), Sources: r.GetString(6), Tickets: r.GetString(7),
+                Runs: r.GetString(8), Evidence: r.GetString(9), Decisions: r.GetString(10), Inputs: r.GetString(11),
+                Org: r.GetString(12)),
+            ("$p", context.AuthorityId), ("$v", version)).SingleOrDefault();
+        if (row.Modules is null) throw new KeyNotFoundException("Unknown Graph revision: " + version);
+        var modules = Deserialize<GraphModule[]>(GetBlob(c, tx, row.Modules));
+        var relations = Deserialize<GraphRelation[]>(GetBlob(c, tx, row.Relations));
+        var sources = Deserialize<GraphEntry[]>(GetBlob(c, tx, row.Sources));
+        var tickets = Deserialize<GraphTicket[]>(GetBlob(c, tx, row.Tickets));
+        var runs = Deserialize<GraphRun[]>(GetBlob(c, tx, row.Runs));
+        var evidence = Deserialize<GraphEntry[]>(GetBlob(c, tx, row.Evidence));
+        var decisions = Deserialize<GraphEntry[]>(GetBlob(c, tx, row.Decisions));
+        var inputs = Deserialize<GraphEntry[]>(GetBlob(c, tx, row.Inputs));
+        var org = WithMail(c, tx, Deserialize<GraphOrganizationSnapshot>(GetBlob(c, tx, row.Org)) with { Version = row.OrgVersion });
+        var recorded = Query(c, tx, """
+            SELECT entry_id,ticket_id,module_id,kind,actor,text,reference,created_utc FROM graph_entries
+            WHERE project_id=$p AND kind<>'progress' AND version<=$v
+            """, r => new GraphEntry(r.GetString(0), r.IsDBNull(1) ? null : r.GetString(1), r.IsDBNull(2) ? null : r.GetString(2),
+                r.GetString(3), r.GetString(4), r.GetString(5), r.IsDBNull(6) ? null : r.GetString(6), r.GetInt64(7)),
+            ("$p", context.AuthorityId), ("$v", version));
+        var entries = recorded.Concat(sources).Concat(evidence).Concat(decisions).Concat(inputs)
+            .OrderBy(e => e.CreatedUtc).ThenBy(e => e.Id).ToArray();
+        return new GraphSnapshot(context.HostId, context.Path, row.Title, row.Purpose, row.Status, version, true,
+            modules, relations, tickets, entries, ReadNavigation(c, tx, context.AuthorityId), runs)
+        { Organization = org };
     }
 
     private static GraphOrganizationSnapshot ReadStoredOrganization(ProjectContext context, SqliteConnection c, SqliteTransaction tx)
     {
         var json = Scalar(c, tx, "SELECT state_json FROM graph_organization WHERE project_id=$p", ("$p", context.AuthorityId)) as string;
-        return json is null ? new(context.AuthorityId, 0, [new("project-lead", GraphExecutionRole.ProjectLead, [])], [], []) : GraphOrganizationStorage.ReadStored(c, tx, json);
+        return json is null
+            ? new(context.AuthorityId, 0, [new("project-lead", GraphExecutionRole.ProjectLead, [])], [], [])
+            : GraphStorage.ReadStoredOrganization(c, tx, json);
     }
 
     internal void WakeOrganizationQueue()
@@ -244,59 +335,42 @@ public sealed partial class GraphProjectService : IGraphProjectService, IGraphOr
 
     private static void Capture(ProjectContext context, SqliteConnection c, SqliteTransaction tx, string summary)
     {
-        var authority = context.Kernel.ReadSnapshot(context.AuthorityId);
         SettleOrganizationReviews(context, c, tx);
-        var version = checked(Revision(context, c, tx) + 1);
+        var project = GraphAuthority.GetProject(c, tx, context.AuthorityId);
+        var version = checked(project.Revision + 1);
         var now = Now();
-        Execute(c, tx, """
-            UPDATE graph_state SET revision=$version,kernel_revision=$kernel WHERE project_id=$id
-            """, ("$version", version), ("$kernel", authority.Project.Revision), ("$id", context.AuthorityId));
-        Execute(c, tx, "INSERT INTO graph_revisions VALUES($id,$version,$summary,$now,'')",
-            ("$id", context.AuthorityId), ("$version", version), ("$summary", summary), ("$now", now));
+        Execute(c, tx, "UPDATE graph_projects SET revision=$version,synced_authority_revision=$auth WHERE project_id=$id",
+            ("$version", version), ("$auth", project.AuthorityRevision), ("$id", context.AuthorityId));
         var modules = Query(c, tx, "SELECT module_json FROM graph_modules WHERE project_id=$id ORDER BY module_id",
-            r => Deserialize<GraphModule>(r.GetString(0)), ("$id", context.AuthorityId));
+            r => Deserialize<GraphModule>(r.GetString(0)), ("$id", context.AuthorityId)).ToArray();
+        var moduleIds = modules.Select(m => m.Id).ToHashSet(StringComparer.Ordinal);
         var relations = Query(c, tx, "SELECT relation_json FROM graph_relations WHERE project_id=$id ORDER BY relation_id",
-            r => Deserialize<GraphRelation>(r.GetString(0)), ("$id", context.AuthorityId));
-        var tickets = authority.Tickets.Select(ticket => new GraphTicket(ticket.Id, ticket.Title, ticket.Goal, ticket.Status.ToString(),
-            Query(c, tx, "SELECT module_id FROM graph_ticket_modules WHERE ticket_id=$id ORDER BY module_id", r => r.GetString(0), ("$id", ticket.Id)).ToArray(),
-            ticket.Acceptance, Scalar(c, tx, "SELECT session_id FROM graph_ticket_links WHERE ticket_id=$id", ("$id", ticket.Id)) as string,
-            ticket.CreatedUtc, ticket.UpdatedUtc)).ToArray();
-        var entries = Query(c, tx, """
-            SELECT entry_id,ticket_id,module_id,kind,actor,text,reference,created_utc FROM graph_entries
-            WHERE project_id=$id AND kind<>'organization' ORDER BY created_utc,entry_id
-            """, r => new GraphEntry(r.GetString(0), r.IsDBNull(1) ? null : r.GetString(1), r.IsDBNull(2) ? null : r.GetString(2),
-                r.GetString(3), r.GetString(4), r.GetString(5), r.IsDBNull(6) ? null : r.GetString(6), r.GetInt64(7)), ("$id", context.AuthorityId));
-        entries.AddRange(Query(c, tx, """
-            SELECT entity_id,source_path,source_kind,content_hash,detail,observed_utc,version FROM graph_sources WHERE project_id=$id
-            """, r => new GraphEntry("source-" + Hash(r.GetString(0) + ":" + r.GetString(1) + ":" + r.GetString(2))[..24], null,
-                modules.Any(m => m.Id == r.GetString(0)) ? r.GetString(0) : null, "source", "scanner",
-                Serialize(new { entityId = r.GetString(0), kind = r.GetString(2), hash = r.GetString(3), detail = r.GetString(4), version = r.GetInt64(6) }),
-                r.GetString(1), r.GetInt64(5)), ("$id", context.AuthorityId)));
-        entries.AddRange(authority.Evidence.Select(e => new GraphEntry(e.Id, e.TicketId, null, "evidence", e.Verifier, Serialize(e), e.Reference, e.CreatedUtc)));
-        entries.AddRange(authority.Decisions.Select(d => new GraphEntry(d.Id, d.TicketId, null, d.Kind.ToString(), d.Actor, Serialize(d), d.Target, d.CreatedUtc)));
-        entries.AddRange(authority.Inputs.Select(i => new GraphEntry(i.Id, i.TicketId, null, "input:" + i.Kind, i.Actor, i.Text, i.State.ToString(), i.CreatedUtc)));
-        entries.AddRange(authority.Attention.Select(a => new GraphEntry(a.Id, a.TicketId, null, "attention", "system", Serialize(a), null, a.CreatedUtc)));
-        var runs = authority.Runs.Select(run =>
-        {
-            var link = Query(c, tx, "SELECT session_id,stop_requested FROM graph_run_links WHERE run_id=$id",
-                r => (Session: r.IsDBNull(0) ? null : r.GetString(0), Stop: r.GetInt32(1) != 0), ("$id", run.Id)).SingleOrDefault();
-            return new GraphRun(run.Id, run.TicketId, link.Stop && run.Status is RebirthRunStatus.Running or RebirthRunStatus.Queued
-                ? "StopRequested" : run.Status.ToString(), link.Session, run.Detail, run.StartedUtc, run.EndedUtc);
-        }).ToArray();
-        var options = Options(context, c, tx);
-        var autonomy = Convert.ToInt64(Scalar(c, tx, "SELECT autonomy FROM graph_state WHERE project_id=$id", ("$id", context.AuthorityId))) != 0;
-        var status = !options.Enabled ? "Disabled" : string.IsNullOrWhiteSpace(authority.Brief.Brief.Statement) ? "NeedsPurpose"
-            : autonomy ? "Running" : authority.Project.Status == RebirthProjectStatus.Active ? "Paused" : authority.Project.Status.ToString();
+            r => Deserialize<GraphRelation>(r.GetString(0)), ("$id", context.AuthorityId)).ToArray();
+        var sources = ReadSourceEntries(c, tx, context.AuthorityId, moduleIds);
+        var tickets = ReadProjectedTickets(c, tx, context.AuthorityId, GraphAuthority.ReadTickets(c, tx, context.AuthorityId));
+        var runs = GraphAuthority.ReadRuns(c, tx, context.AuthorityId).Select(ToGraphRun).ToArray();
+        var evidence = GraphAuthority.ReadEvidence(c, tx, context.AuthorityId).Select(ToEvidenceEntry).ToArray();
+        var decisions = GraphAuthority.ReadDecisions(c, tx, context.AuthorityId).Select(ToDecisionEntry).ToArray();
+        var inputs = GraphAuthority.ReadInputs(c, tx, context.AuthorityId).Select(ToInputEntry).ToArray();
         var org = ReadStoredOrganization(context, c, tx);
-        // Bootstrap an old database once; older snapshots/receipts stay self-contained and untouched.
-        if (Scalar(c, tx, "SELECT 1 FROM graph_org_revision WHERE project_id=$p LIMIT 1", ("$p", context.AuthorityId)) is null)
-            GraphOrganizationStorage.StoreMail(c, tx, org, org.Messages);
-        Execute(c, tx, "INSERT INTO graph_org_revision VALUES($p,$v,$org)", ("$p", context.AuthorityId), ("$v", version), ("$org", org.Version));
-        var snapshot = new GraphSnapshot(context.HostId, context.Path, authority.Project.Title, authority.Brief.Brief.Statement,
-            status, version, false, modules, relations, tickets, entries.OrderBy(e => e.CreatedUtc).ThenBy(e => e.Id).ToArray(), [], runs)
-        { Organization = org with { Messages = [] } };
-        Execute(c, tx, "UPDATE graph_revisions SET snapshot_json=$json WHERE project_id=$id AND version=$version",
-            ("$json", Serialize(snapshot)), ("$id", context.AuthorityId), ("$version", version));
+        Execute(c, tx, """
+            INSERT INTO graph_revisions(project_id,version,summary,created_utc,title,purpose,status,org_version,
+              modules_hash,relations_hash,sources_hash,tickets_hash,runs_hash,evidence_hash,decisions_hash,inputs_hash,org_hash)
+            VALUES($id,$version,$summary,$now,$title,$purpose,$status,$orgVersion,
+              $modules,$relations,$sources,$tickets,$runs,$evidence,$decisions,$inputs,$org)
+            """,
+            ("$id", context.AuthorityId), ("$version", version), ("$summary", summary), ("$now", now),
+            ("$title", project.Title), ("$purpose", project.Purpose), ("$status", ComputeProjectStatus(project)),
+            ("$orgVersion", org.Version),
+            ("$modules", PutBlob(c, tx, Serialize(modules))),
+            ("$relations", PutBlob(c, tx, Serialize(relations))),
+            ("$sources", PutBlob(c, tx, Serialize(sources))),
+            ("$tickets", PutBlob(c, tx, Serialize(tickets))),
+            ("$runs", PutBlob(c, tx, Serialize(runs))),
+            ("$evidence", PutBlob(c, tx, Serialize(evidence))),
+            ("$decisions", PutBlob(c, tx, Serialize(decisions))),
+            ("$inputs", PutBlob(c, tx, Serialize(inputs))),
+            ("$org", PutBlob(c, tx, OrganizationMetadata(org))));
     }
 
     private void Entry(ProjectContext context, SqliteConnection c, SqliteTransaction tx, string? ticketId, string? moduleId,
@@ -304,14 +378,12 @@ public sealed partial class GraphProjectService : IGraphProjectService, IGraphOr
         StoreEntry(context, c, tx, ticketId, moduleId, kind, text, reference, actor ?? _actor);
 
     private static void StoreEntry(ProjectContext context, SqliteConnection c, SqliteTransaction tx, string? ticketId,
-        string? moduleId, string kind, string text, string? reference, string actor)
-    {
+        string? moduleId, string kind, string text, string? reference, string actor) =>
         Execute(c, tx, """
             INSERT INTO graph_entries VALUES($id,$project,$ticket,$module,$kind,$actor,$text,$reference,$now,$version)
             """, ("$id", Id("entry")), ("$project", context.AuthorityId), ("$ticket", ticketId), ("$module", moduleId),
             ("$kind", kind), ("$actor", actor), ("$text", text), ("$reference", reference), ("$now", Now()),
             ("$version", Revision(context, c, tx) + 1));
-    }
 
     internal string ExecuteAgentCommand(string commandId, string payload, long? expectedRevision, Func<object?> action)
     {
@@ -320,13 +392,14 @@ public sealed partial class GraphProjectService : IGraphProjectService, IGraphOr
             var context = Current;
             if (_agentCommand is not null) throw new InvalidOperationException("Nested model commands are not supported.");
             var mismatch = false;
-            var json = context.Kernel.Atomic((c, tx) =>
+            var json = context.Authority.Atomic((c, tx) =>
             {
                 EnsureAgentMandate(context, c, tx);
-                var authorityRevision = context.Kernel.ReadSnapshot(context.AuthorityId).Project.Revision;
-                if (authorityRevision != Convert.ToInt64(Scalar(c, tx, "SELECT kernel_revision FROM graph_state WHERE project_id=$id", ("$id", context.AuthorityId))))
-                    Capture(context, c, tx, "Rebirth authority changed");
-                var receipt = Query(c, tx, "SELECT payload_hash,result_json FROM graph_receipts WHERE project_id=$project AND command_id=$command",
+                var project = GraphAuthority.GetProject(c, tx, context.AuthorityId);
+                if (project.AuthorityRevision != project.SyncedAuthorityRevision)
+                    Capture(context, c, tx, "Authority changed");
+                var receipt = Query(c, tx,
+                    "SELECT payload_hash,result_json FROM graph_commands WHERE project_id=$project AND scope='agent' AND command_id=$command",
                     r => (Hash: r.GetString(0), Json: r.GetString(1)), ("$project", context.AuthorityId), ("$command", commandId)).SingleOrDefault();
                 if (receipt.Json is not null)
                 {
@@ -348,7 +421,7 @@ public sealed partial class GraphProjectService : IGraphProjectService, IGraphOr
                 {
                     var value = Serialize(action());
                     Capture(context, c, tx, "Agent command: " + commandId);
-                    Execute(c, tx, "INSERT INTO graph_receipts VALUES($project,$command,$hash,$json)",
+                    Execute(c, tx, "INSERT INTO graph_commands VALUES($project,'agent',$command,$hash,$json)",
                         ("$project", context.AuthorityId), ("$command", commandId), ("$hash", Hash(payload)), ("$json", value));
                     return value;
                 }
@@ -363,14 +436,13 @@ public sealed partial class GraphProjectService : IGraphProjectService, IGraphOr
 
     private static void EnsureAgentMandate(ProjectContext context, SqliteConnection c, SqliteTransaction tx)
     {
-        var options = Options(context, c, tx);
-        var brief = context.Kernel.ReadSnapshot(context.AuthorityId).Brief.Brief;
+        var project = GraphAuthority.GetProject(c, tx, context.AuthorityId);
+        var options = project.Options;
         if (!options.Enabled) throw new InvalidOperationException("Graph is disabled.");
-        if (string.IsNullOrWhiteSpace(brief.Statement) || options.BudgetMinutes <= 0 || options.ComputeQuota <= 0
-            || brief.Autonomy != RebirthAutonomy.WithinMandate)
+        if (string.IsNullOrWhiteSpace(project.Purpose) || options.BudgetMinutes <= 0 || options.ComputeQuota <= 0
+            || project.AutonomyMode != GraphAutonomyMode.WithinMandate)
             throw new InvalidOperationException("No active project mandate for model mutations.");
-        var started = Scalar(c, tx, "SELECT budget_started_utc FROM graph_state WHERE project_id=$id", ("$id", context.AuthorityId));
-        if (started is not null && Now() - Convert.ToInt64(started) >= options.BudgetMinutes * 60_000L)
+        if (project.BudgetStartedUtc is { } started && Now() - started >= options.BudgetMinutes * 60_000L)
             throw new InvalidOperationException("The project execution budget expired.");
     }
 }
