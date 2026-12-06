@@ -70,6 +70,42 @@ internal static class TerminalTests
         c.Edit(Key(ConsoleKey.End));
         c.Edit(new('\n', ConsoleKey.J, false, false, true));
         Eq("bar\n", c.Take(), "Ctrl+J is not a submission");
+
+        // Boundary Up/Down jump-to-start / jump-to-end when cursor is in the middle of first/last line (even with history).
+        Type(c, "hello world");
+        c.SetCursor(5); // middle of single line: "hello| world"
+        c.Edit(Key(ConsoleKey.DownArrow));
+        Eq(11, c.Cursor, "DownArrow from middle of single line jumps to line end");
+        c.SetCursor(5); // back to middle
+        c.Edit(Key(ConsoleKey.UpArrow));
+        Eq(0, c.Cursor, "UpArrow from middle of single line jumps to line start");
+        Eq("hello world", c.Text, "UpArrow from middle jumps to start before recalling history");
+        c.Edit(Key(ConsoleKey.UpArrow));
+        Eq("bar\n", c.Text, "second UpArrow from start recalls older history");
+        c.Edit(Key(ConsoleKey.DownArrow));
+        Eq("hello world", c.Text, "DownArrow restores unfinished draft");
+
+        // Multiline: last-line middle Down -> end; first-line middle Up -> start; Shift extends selection.
+        c.Replace("第一行内容\n第二行中间", 9); // "第二行|中间" (middle of last line)
+        c.Edit(Key(ConsoleKey.DownArrow));
+        Eq(c.Text.Length, c.Cursor, "DownArrow from middle of last multiline row jumps to end");
+        c.SetCursor(2); // "第一|行内容" (middle of first line)
+        c.Edit(Key(ConsoleKey.UpArrow));
+        Eq(0, c.Cursor, "UpArrow from middle of first multiline row jumps to start");
+        c.SetCursor(9);
+        c.Edit(Key(ConsoleKey.DownArrow, shift: true));
+        Eq("中间", c.SelectedText, "Shift+Down from middle of last line selects to end");
+        c.SetCursor(2);
+        c.Edit(Key(ConsoleKey.UpArrow, shift: true));
+        Eq("第一", c.SelectedText, "Shift+Up from middle of first line selects to start");
+
+        // No history at all: UpArrow even from end of single line jumps cleanly to start.
+        var fresh = new Composer();
+        Type(fresh, "abc");
+        fresh.Edit(Key(ConsoleKey.UpArrow));
+        Eq(0, fresh.Cursor, "UpArrow with no history jumps from end to start");
+        fresh.Edit(Key(ConsoleKey.DownArrow));
+        Eq(3, fresh.Cursor, "DownArrow from start jumps to end");
     }
 
     private static void LiteralPaste()

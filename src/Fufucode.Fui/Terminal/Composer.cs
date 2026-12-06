@@ -548,6 +548,16 @@ internal sealed partial class Composer
             else _selectionAnchor = Cursor;
             return;
         }
+        if (direction > 0 && Cursor < _buffer.Length)
+        {
+            MoveTo(_buffer.Length, extend);
+            return;
+        }
+        if (direction < 0 && Cursor > 0 && (extend || Cursor < end || _historyIndex == 0))
+        {
+            MoveTo(0, extend);
+            return;
+        }
         if (extend) return;
 
         var index = Math.Clamp(_historyIndex + direction, 0, _history.Count);
