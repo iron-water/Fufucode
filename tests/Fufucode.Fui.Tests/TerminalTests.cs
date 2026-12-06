@@ -525,8 +525,11 @@ internal static class TerminalTests
             Busy = true,
             EnterScheme = FuiEnterProfiles.IdleNewlineId
         }, 80, 18);
-        Eq(true, busyNewline.Rows.Any(row => row.Text.Contains("Ctrl+Enter 插队 · Shift+Enter 排队", StringComparison.Ordinal)),
-            "Enter-newline busy hint exposes steering and queue chords");
+        Eq(true, busyNewline.Rows[^2].Text.StartsWith("╰───", StringComparison.Ordinal) &&
+                 busyNewline.Rows[^2].Text.EndsWith("───╯", StringComparison.Ordinal) &&
+                 !busyNewline.Rows[^2].Text.Contains("插队", StringComparison.Ordinal) &&
+                 !busyNewline.Rows[^2].Text.Contains("Esc 停止", StringComparison.Ordinal),
+            "busy boxed composer renders a clean bottom border without residual keyboard hints");
         var busySend = layout.Arrange(view with
         {
             Draft = "",
@@ -535,9 +538,13 @@ internal static class TerminalTests
             Busy = true,
             EnterScheme = FuiEnterProfiles.IdleSendId
         }, 80, 18);
-        Eq(true, busySend.Rows.Any(row => row.Text.Contains("Enter 插话 · Ctrl+Enter 排队", StringComparison.Ordinal) &&
-                                           !row.Text.Contains("/steer", StringComparison.Ordinal)),
-            "Enter-sends busy hint uses the direct steering and queue chords");
+        Eq(true, busySend.Rows[^2].Text.StartsWith("╰───", StringComparison.Ordinal) &&
+                 busySend.Rows[^2].Text.EndsWith("───╯", StringComparison.Ordinal) &&
+                 !busySend.Rows[^2].Text.Contains("插话", StringComparison.Ordinal),
+            "Enter-sends busy boxed composer renders a clean bottom border without residual hints");
+        var inlineEdit = layout.Arrange(view with { InlineEditHint = "重命名会话" }, 80, 18);
+        Eq(true, inlineEdit.Rows[^2].Text.Contains("✎ 重命名会话", StringComparison.Ordinal),
+            "explicit inline-edit mode still displays its active prompt on the composer bottom border");
 
         var streaming = layout.Arrange(view with
         {

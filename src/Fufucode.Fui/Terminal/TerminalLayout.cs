@@ -1274,15 +1274,6 @@ internal sealed class TerminalLayout
                 ? $"✎ {editHint}"
                 : $"✎ {editHint} · Enter 保存 · Esc 取消";
         }
-        if (view.Approval is not null) return "Esc 停止";
-        if (overlay is not null) return "↑↓ 选择 · Enter 确认 · Esc 返回";
-        if (view.Busy)
-        {
-            var sendMode = string.Equals(view.EnterScheme, FuiEnterProfiles.IdleSendId, StringComparison.Ordinal);
-            return sendMode
-                ? "Esc 停止 · Enter 插话 · Ctrl+Enter 排队"
-                : "Esc 停止 · Ctrl+Enter 插队 · Shift+Enter 排队";
-        }
         return "";
     }
 
