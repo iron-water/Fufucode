@@ -28,7 +28,8 @@ internal enum PickerControlHitKind
     SliderPlus,
     ChoicePrev,
     ChoiceNext,
-    Checkbox
+    Checkbox,
+    DetailOption
 }
 
 internal readonly record struct PickerControlHit(
@@ -184,7 +185,9 @@ internal sealed record MouseRegions(
     int TranscriptScrollbarTop = -1,
     int TranscriptScrollbarBottom = -1,
     int TranscriptMaxScroll = 0,
-    AttachmentCardHit[]? AttachmentCards = null);
+    AttachmentCardHit[]? AttachmentCards = null,
+    int ComposerToolbarRow = -1,
+    MouseZone[]? ComposerToolbarZones = null);
 
 internal readonly record struct MouseZone(int Start, int End, string Action);
 
@@ -388,6 +391,14 @@ internal static class MouseInput
             foreach (var zone in bottomZones)
                 if (chatColumn >= zone.Start && chatColumn < zone.End)
                     return new(MouseHitKind.ComposerHintAction, Action: zone.Action);
+        }
+
+        if (mouse.Row == regions.ComposerToolbarRow && regions.ComposerToolbarRow >= 0 &&
+            regions.ComposerToolbarZones is { Length: > 0 } toolbarZones)
+        {
+            foreach (var zone in toolbarZones)
+                if (chatColumn >= zone.Start && chatColumn < zone.End)
+                    return new(MouseHitKind.StatusAction, Action: zone.Action);
         }
 
         if (regions.PickerTop >= 0)

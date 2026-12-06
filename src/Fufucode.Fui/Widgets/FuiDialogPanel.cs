@@ -229,6 +229,9 @@ internal static class FuiDialogPanel
                 case FuiDialogControlKind.TextInput:
                     AppendTextInputLines(result, field, innerWidth, f, focused);
                     break;
+                case FuiDialogControlKind.ColorPalette:
+                    AppendColorPaletteLines(result, field, innerWidth, f, focused);
+                    break;
             }
         }
         return result;
@@ -452,6 +455,76 @@ internal static class FuiDialogPanel
             fieldIndex,
             HasCursor: focused,
             CursorCol: inputStartCol + caretOffset));
+    }
+
+    private static void AppendColorPaletteLines(List<PaintedBodyLine> target, FuiDialogField field, int innerWidth,
+        int fieldIndex, bool focused)
+    {
+        var rgb = field.ColorRgb & 0xFFFFFF;
+        var r = (rgb >> 16) & 0xFF;
+        var g = (rgb >> 8) & 0xFF;
+        var b = rgb & 0xFF;
+        var hex = FuiBorderColors.FormatHex(rgb);
+        var headerSpans = new List<StyledSpan>(6)
+        {
+            new(focused ? "▸ " : "  ", focused ? Ink.Header : Ink.Quiet),
+            new(field.Label, focused ? Ink.Header : Ink.Info),
+            new("  ", Ink.Plain),
+            new("████████", Ink.Plain, FgRgb: rgb),
+            new($"  {hex}", focused ? Ink.Assistant : Ink.Plain),
+            new($"  (R:{r} G:{g} B:{b})", Ink.Quiet)
+        };
+        target.Add(new(FrameLine(headerSpans, innerWidth, innerWidth + 4, Ink.Plain), [], fieldIndex));
+
+        var swatches = field.SwatchColors;
+        var cols = Math.Max(1, field.SwatchCols);
+        if (swatches.Length == 0) return;
+
+        var wideCells = innerWidth >= cols * 4 + 2;
+        var cellWidth = wideCells ? 4 : 3;
+        var gridRows = (swatches.Length + cols - 1) / cols;
+        for (var rowIdx = 0; rowIdx < gridRows; rowIdx++)
+        {
+            var spans = new List<StyledSpan>(cols * 3 + 2);
+            var hits = new List<FuiDialogHit>(cols);
+            var col = 2; // after "│ "
+            spans.Add(new("  ", Ink.Plain));
+            col += 2;
+            for (var c = 0; c < cols; c++)
+            {
+                var idx = rowIdx * cols + c;
+                if (idx >= swatches.Length) break;
+                if (col + cellWidth > innerWidth + 2) break;
+                var swatchRgb = swatches[idx];
+                var selected = idx == field.SelectedIndex;
+                var cellStart = col;
+                if (wideCells)
+                {
+                    if (selected)
+                    {
+                        var markerInk = focused ? Ink.Header : Ink.Info;
+                        spans.Add(new("[", markerInk));
+                        spans.Add(new("██", Ink.Plain, FgRgb: swatchRgb));
+                        spans.Add(new("]", markerInk));
+                    }
+                    else
+                    {
+                        spans.Add(new(" ", Ink.Plain));
+                        spans.Add(new("██", Ink.Plain, FgRgb: swatchRgb));
+                        spans.Add(new(" ", Ink.Plain));
+                    }
+                }
+                else
+                {
+                    spans.Add(new(selected ? "▸" : " ", selected ? (focused ? Ink.Header : Ink.Info) : Ink.Plain));
+                    spans.Add(new("██", Ink.Plain, FgRgb: swatchRgb));
+                }
+                hits.Add(new(FuiDialogHitKind.ColorSwatch, 0, cellStart, cellStart + cellWidth, fieldIndex, idx,
+                    FuiBorderColors.FormatHex(swatchRgb)));
+                col += cellWidth;
+            }
+            target.Add(new(FrameLine(spans, innerWidth, innerWidth + 4, Ink.Plain), hits, fieldIndex));
+        }
     }
 
     private static ScreenRow FrameLine(List<StyledSpan> innerSpans, int innerWidth, int columns, Ink fallbackInk)

@@ -28,6 +28,7 @@ internal sealed partial class TuiController
     private Composer _composer => _editor.Composer;
     private readonly FuiSettingsStore _settingsStore;
     private FuiSettings _settings;
+    private string? _previewBorderColor;
     private readonly FuiTerminalDetection _terminal;
     private readonly FuiTerminalRuntimeState? _terminalState;
     private readonly Action<FuiSettings, string, string>? _notification;
@@ -216,7 +217,7 @@ internal sealed partial class TuiController
             MathSyntax: _settings.MathSyntax,
             TikzMode: _settings.TikzRenderer),
         ComposerAtoms: _composer.HasAtoms ? _composer.ExportDraft().Atoms : null,
-        BorderColor: _settings.BorderColor);
+        BorderColor: _previewBorderColor ?? _settings.BorderColor);
     }
 
     private static (FuiInputHistoryStore? History, Composer Composer) CreateEditor(FuiSettings settings, string? dataRoot,
@@ -1208,7 +1209,7 @@ internal sealed partial class TuiController
         {
             var ctrlHit = ctrlHits[hit.Index];
             var chatCol = mouse.Column - (_lastFrame?.Mouse?.ChatOffsetX ?? 0);
-            if (HandlePickerControlClick(ctrlHit, chatCol, out var startDrag) && startDrag)
+            if (HandlePickerControlClick(ctrlHit, chatCol, out var startDrag, mouse.TimestampMs) && startDrag)
                 _draggingPickerSlider = ctrlHit;
             return;
         }
@@ -1366,6 +1367,16 @@ internal sealed partial class TuiController
             return;
         }
         if (_job is not null) return;
+        if (action == "tools-hub")
+        {
+            OpenToolsHub();
+            return;
+        }
+        if (action == "settings")
+        {
+            OpenSettings();
+            return;
+        }
         if (action is not ("model" or "thinking" or "mode" or "agents" or "usage" or "context" or "queue" or "doctor"))
             return;
         TriggerUiAction(action);

@@ -363,17 +363,21 @@ internal static class MouseTests
         Type(statusUi, "keep draft");
         var statusView = statusUi.View();
         var statusFrame = new TerminalLayout().Arrange(
-            statusView with { StatusSegments = ["◫ 1M"] }, 80, 20);
-        var context = statusFrame.Mouse?.StatusZones?.FirstOrDefault(zone => zone.Action == "context");
-        Require(context is { End: > 0 }, "context status zone is painted");
-        var statusEvent = new MouseEvent(0, context!.Value.Start, statusFrame.Mouse!.StatusRow,
+            statusView with { StatusSegments = ["◫ 1M"] }, 100, 20);
+        var context = statusFrame.Mouse?.ComposerToolbarZones?.FirstOrDefault(zone => zone.Action == "context");
+        Require(context is { End: > 0 }, "context badge zone is painted on bottom toolbar");
+        var statusEvent = new MouseEvent(0, context!.Value.Start, statusFrame.Mouse!.ComposerToolbarRow,
             false, MouseWheel.None, false, true);
         var statusHit = MouseInput.HitTest(statusFrame.Mouse, statusEvent);
-        Eq(MouseHitKind.StatusAction, statusHit.Kind, "status click routes through the painted zone");
-        Eq("context", statusHit.Action, "status click names the painted action");
+        Eq(MouseHitKind.StatusAction, statusHit.Kind, "toolbar click routes through the painted zone");
+        Eq("context", statusHit.Action, "toolbar click names the painted action");
         statusUi.Mouse(statusEvent, 10, 30, 5, statusHit);
-        Eq(FuiContextWorkbench.Title, statusUi.View().Overlay?.Title, "status action runs its existing command");
-        Eq("keep draft", statusUi.View().Draft, "status action leaves composer draft untouched");
+        Eq(FuiContextWorkbench.Title, statusUi.View().Overlay?.Title, "toolbar action runs its existing command");
+        Eq("keep draft", statusUi.View().Draft, "toolbar action leaves composer draft untouched");
+
+        var statusPill = statusFrame.Mouse?.StatusZones?.FirstOrDefault(zone => zone.Action == "status-pill");
+        Require(statusPill is { End: > 0 } && statusPill.Value.Start > 50,
+            "top-right status pill remains clickable on composer top border");
 
         var noOp = new TuiController(new TestSession(), CancellationToken.None);
         noOp.Mouse(new MouseEvent(0, 0, 0, false, MouseWheel.None, false, true), 10, 30, 5,
@@ -415,8 +419,16 @@ internal static class MouseTests
                 headerZones.Any(z => z.Action == "move") &&
                 headerZones.Any(z => z.Action == "panel-left") &&
                 headerZones.Any(z => z.Action == "panel-right") &&
-                headerZones.Any(z => z.Action == "model"),
-            "header publishes clickable zones for brand, project/move, panel toggles, and model");
+                !headerZones.Any(z => z.Action == "model"),
+            "header publishes clickable zones for brand, project/move, panel toggles, and removes top-right model");
+
+        var toolbarZones = frame.Mouse.ComposerToolbarZones!;
+        Require(toolbarZones.Any(z => z.Action == "model") &&
+                toolbarZones.Any(z => z.Action == "mode") &&
+                toolbarZones.Any(z => z.Action == "tools-hub") &&
+                toolbarZones.Any(z => z.Action == "doctor") &&
+                toolbarZones.Any(z => z.Action == "settings"),
+            "bottom toolbar publishes clickable zones for model, mode, tools-hub, doctor, and settings");
 
         var leftToggle = headerZones.First(z => z.Action == "panel-left");
         var leftClick = new MouseEvent(0, leftToggle.Start, 0, false, MouseWheel.None, false, true);
@@ -426,14 +438,27 @@ internal static class MouseTests
         ui.Mouse(leftClick, frame.ViewportRows, frame.MaxScroll, frame.PickerRows, leftHit);
         Eq(true, ui.SidePanelOpen, "clicking header left-panel pill opens left sidebar");
 
-        // Click ComposerBottom `⚙ 设置` to open /settings, then click outside picker to close!
-        var bottomZones = frame.Mouse.ComposerBottomZones!;
-        var settingsZone = bottomZones.First(z => z.Action == "settings");
-        var settingsClick = new MouseEvent(0, settingsZone.Start, frame.Mouse.ComposerBottomRow, false, MouseWheel.None, false, true);
+        // Click bottom toolbar `⊞ 工具` to open tools hub exposing sidebar views without a sidebar.
+        var toolsZone = toolbarZones.First(z => z.Action == "tools-hub");
+        var toolsClick = new MouseEvent(0, toolsZone.Start, frame.Mouse.ComposerToolbarRow, false, MouseWheel.None, false, true);
+        var toolsHit = MouseInput.HitTest(frame.Mouse, toolsClick);
+        Eq(MouseHitKind.StatusAction, toolsHit.Kind, "bottom toolbar tools button hits StatusAction");
+        ui.Mouse(toolsClick, frame.ViewportRows, frame.MaxScroll, frame.PickerRows, toolsHit);
+        Eq("工具", ui.View().Overlay?.Title, "clicking bottom toolbar tools opens tools hub picker");
+        Require(ui.View().Overlay!.Items.Any(i => i.Value == "info") &&
+                ui.View().Overlay!.Items.Any(i => i.Value == "plan") &&
+                ui.View().Overlay!.Items.Any(i => i.Value == "context") &&
+                ui.View().Overlay!.Items.Any(i => i.Value == "changes"),
+            "tools hub lists sidebar views as standalone entries");
+        ui.Key(new('\x1b', ConsoleKey.Escape, false, false, false), 20, 0);
+
+        // Click bottom toolbar `⚙ 设置` to open /settings, then click outside picker to close!
+        var settingsZone = toolbarZones.First(z => z.Action == "settings");
+        var settingsClick = new MouseEvent(0, settingsZone.Start, frame.Mouse.ComposerToolbarRow, false, MouseWheel.None, false, true);
         var settingsHit = MouseInput.HitTest(frame.Mouse, settingsClick);
-        Eq(MouseHitKind.ComposerHintAction, settingsHit.Kind, "composer bottom settings hint hits ComposerHintAction");
+        Eq(MouseHitKind.StatusAction, settingsHit.Kind, "bottom toolbar settings button hits StatusAction");
         ui.Mouse(settingsClick, frame.ViewportRows, frame.MaxScroll, frame.PickerRows, settingsHit);
-        Eq("设置", ui.View().Overlay?.Title, "clicking composer bottom settings opens /settings");
+        Eq("设置", ui.View().Overlay?.Title, "clicking bottom toolbar settings opens /settings");
 
         var pickerFrame = layout.Arrange(ui.View(), 120, 26);
         var outsideClick = new MouseEvent(0, pickerFrame.Mouse!.ChatOffsetX + 2, 1, false, MouseWheel.None, false, true);
@@ -471,6 +496,70 @@ internal static class MouseTests
         Eq("stats", sbHit.Action, "sidebar body row carries its mapped action");
         ui.Mouse(sbClick, sidebarFrame.ViewportRows, sidebarFrame.MaxScroll, sidebarFrame.PickerRows, sbHit);
         Require(ui.View().Lines.Any(l => l.Kind == "info"), "clicking sidebar stats row runs /stats");
+
+        // Right-pane interactive effort selection in /model picker: single-click previews, double-click confirms!
+        var modelSession = new EffortWorkbenchSession();
+        var modelUi = new TuiController(modelSession, CancellationToken.None);
+        Type(modelUi, "/model");
+        modelUi.Key(new('\r', ConsoleKey.Enter, false, false, true), 20, 0);
+        for (var i = 0; i < 40 && modelUi.View().Overlay is null; i++) { Thread.Sleep(5); modelUi.Update(); }
+        Eq("切换模型", modelUi.View().Overlay?.Title, "/model opens split model picker");
+        var modelFrame = layout.Arrange(modelUi.View(), 110, 26);
+        modelUi.UpdateLayoutMetrics(110, 0, 0, 0, 0, modelFrame);
+        var highHitDef = modelFrame.Mouse!.PickerControlHits!
+            .First(h => h.Kind == PickerControlHitKind.DetailOption && h.SettingKey == "effort:high");
+        var firstClick = new MouseEvent(0, highHitDef.StartCol + 2, highHitDef.Row, false, MouseWheel.None, false, true, TimestampMs: 1000);
+        var firstHit = MouseInput.HitTest(modelFrame.Mouse, firstClick);
+        Eq(MouseHitKind.PickerControl, firstHit.Kind, "clicking right-pane effort hits PickerControl");
+        modelUi.Mouse(firstClick, modelFrame.ViewportRows, modelFrame.MaxScroll, modelFrame.PickerRows, firstHit);
+        Eq("high", modelUi.View().Overlay?.DetailSelectedOption, "single-click previews effort on right pane");
+        Eq(null, modelSession.LastModelEffort, "single-click does not submit before double-click");
+
+        var previewFrame = layout.Arrange(modelUi.View(), 110, 26);
+        Require(previewFrame.Rows.Any(r => r.Text.Contains("▸ ● high (高)", StringComparison.Ordinal)),
+            "previewed effort highlights with active marker in right detail pane");
+        var secondClick = new MouseEvent(0, highHitDef.StartCol + 2, highHitDef.Row, false, MouseWheel.None, false, true, TimestampMs: 1250);
+        modelUi.Mouse(secondClick, modelFrame.ViewportRows, modelFrame.MaxScroll, modelFrame.PickerRows, firstHit);
+        for (var i = 0; i < 40 && modelSession.LastModelEffort is null; i++) { Thread.Sleep(5); modelUi.Update(); }
+        Eq("vendor/alpha\nhigh", modelSession.LastModelEffort, "double-clicking right-pane effort immediately confirms model + effort");
+        Eq(null, modelUi.View().Overlay, "double-click closes model picker after confirming");
+
+        // Keyboard RightArrow previews effort and Enter submits directly without secondary picker.
+        modelSession.LastModelEffort = null;
+        Type(modelUi, "/model");
+        modelUi.Key(new('\r', ConsoleKey.Enter, false, false, true), 20, 0);
+        for (var i = 0; i < 40 && modelUi.View().Overlay is null; i++) { Thread.Sleep(5); modelUi.Update(); }
+        modelUi.Key(new('\0', ConsoleKey.RightArrow, false, false, false), 20, 0);
+        Eq("max", modelUi.View().Overlay?.DetailSelectedOption, "RightArrow cycles previewed effort in right pane");
+        modelUi.Key(new('\r', ConsoleKey.Enter, false, false, false), 20, 0);
+        for (var i = 0; i < 40 && modelSession.LastModelEffort is null; i++) { Thread.Sleep(5); modelUi.Update(); }
+        Eq("vendor/alpha\nmax", modelSession.LastModelEffort, "Enter after effort preview confirms model + previewed effort directly");
+    }
+
+    private sealed class EffortWorkbenchSession : TestSession, IFuiWorkbenchSession
+    {
+        public string? LastModelEffort { get; set; }
+
+        public Task<IReadOnlyList<FuiChoice>> ChoicesAsync(string action, CancellationToken ct)
+        {
+            if (action == "model")
+            {
+                IReadOnlyList<FuiChoice> models =
+                [
+                    new("vendor/alpha", "Alpha",
+                        "EFFORT\n○ off (关)\n○ low (低)\n● high (高)\n○ max (最高)\n\nvendor/alpha",
+                        Efforts: ["low", "high", "max"], CurrentEffort: "high")
+                ];
+                return Task.FromResult(models);
+            }
+            return Task.FromResult<IReadOnlyList<FuiChoice>>([]);
+        }
+
+        public Task<FuiActionResult> ExecuteAsync(string action, string argument, CancellationToken ct)
+        {
+            if (action == "model-effort") LastModelEffort = argument;
+            return Task.FromResult(new FuiActionResult($"ok:{action}={argument}"));
+        }
     }
 
     private static void LifecycleAndBounds()
@@ -524,7 +613,7 @@ internal static class MouseTests
             throw new InvalidOperationException($"{context}: expected [{expected}], got [{actual}]");
     }
 
-    private sealed class TestSession : ITuiSession
+    private class TestSession : ITuiSession
     {
         public string Project => "project";
         public string Id => "session-id";

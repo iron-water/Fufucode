@@ -10,7 +10,8 @@ internal enum FuiDialogControlKind
     Segmented,
     Radio,
     Checkbox,
-    TextInput
+    TextInput,
+    ColorPalette
 }
 
 internal enum FuiDialogHitKind
@@ -26,7 +27,8 @@ internal enum FuiDialogHitKind
     CheckboxOption,
     TextInput,
     Button,
-    Scrollbar
+    Scrollbar,
+    ColorSwatch
 }
 
 internal readonly record struct FuiDialogHit(
@@ -62,6 +64,9 @@ internal sealed class FuiDialogField
     public int TextCursor { get; set; }
     public string Placeholder { get; }
     public bool Multiline { get; }
+    public int[] SwatchColors { get; }
+    public int SwatchCols { get; }
+    public int ColorRgb { get; set; }
     public Action<FuiDialogField>? OnLiveChange { get; }
 
     public bool IsInteractive => Kind != FuiDialogControlKind.Note;
@@ -84,6 +89,9 @@ internal sealed class FuiDialogField
         string? textValue = null,
         string? placeholder = null,
         bool multiline = false,
+        int[]? swatchColors = null,
+        int swatchCols = 12,
+        int colorRgb = 0,
         Action<FuiDialogField>? onLiveChange = null)
     {
         Id = id;
@@ -98,7 +106,12 @@ internal sealed class FuiDialogField
         CoarseStep = coarseStep <= 0 ? Step : coarseStep;
         FormatValue = formatValue;
         Options = options ?? [];
-        SelectedIndex = Options.Count == 0 ? 0 : Math.Clamp(selectedIndex, 0, Options.Count - 1);
+        SwatchColors = swatchColors ?? [];
+        SwatchCols = Math.Max(1, swatchCols);
+        ColorRgb = colorRgb & 0xFFFFFF;
+        SelectedIndex = SwatchColors.Length > 0
+            ? Math.Clamp(selectedIndex, 0, SwatchColors.Length - 1)
+            : Options.Count == 0 ? 0 : Math.Clamp(selectedIndex, 0, Options.Count - 1);
         CheckedIndices = checkedIndices is null ? [] : [.. checkedIndices.Where(i => i >= 0 && i < Options.Count)];
         TextValue = textValue ?? "";
         TextCursor = TextValue.Length;
@@ -141,6 +154,47 @@ internal sealed class FuiDialogField
         Action<FuiDialogField>? onLiveChange = null) =>
         new(id, label, FuiDialogControlKind.TextInput, hint, textValue: initialValue,
             placeholder: placeholder, multiline: multiline, onLiveChange: onLiveChange);
+
+    internal static FuiDialogField ColorPalette(string id, string label, int[] swatches, int cols,
+        int initialRgb, string? hint = null, Action<FuiDialogField>? onLiveChange = null)
+    {
+        var nearest = FindNearestSwatch(swatches, initialRgb);
+        return new(id, label, FuiDialogControlKind.ColorPalette, hint,
+            swatchColors: swatches, swatchCols: cols, selectedIndex: nearest, colorRgb: initialRgb,
+            onLiveChange: onLiveChange);
+    }
+
+    internal void SyncColorRgb(int rgb)
+    {
+        ColorRgb = rgb & 0xFFFFFF;
+        if (SwatchColors.Length > 0)
+            SelectedIndex = FindNearestSwatch(SwatchColors, ColorRgb);
+    }
+
+    internal static int FindNearestSwatch(int[] swatches, int rgb)
+    {
+        if (swatches.Length == 0) return 0;
+        var tr = (rgb >> 16) & 0xFF;
+        var tg = (rgb >> 8) & 0xFF;
+        var tb = rgb & 0xFF;
+        var best = 0;
+        var bestDist = int.MaxValue;
+        for (var i = 0; i < swatches.Length; i++)
+        {
+            var s = swatches[i];
+            var dr = ((s >> 16) & 0xFF) - tr;
+            var dg = ((s >> 8) & 0xFF) - tg;
+            var db = (s & 0xFF) - tb;
+            var dist = dr * dr + dg * dg + db * db;
+            if (dist < bestDist)
+            {
+                bestDist = dist;
+                best = i;
+                if (dist == 0) break;
+            }
+        }
+        return best;
+    }
 
     internal string SelectedOptionValue =>
         Options.Count > 0 && SelectedIndex >= 0 && SelectedIndex < Options.Count
@@ -491,6 +545,57 @@ internal sealed class FuiDialog
                         }
                     }
                     break;
+
+                case FuiDialogControlKind.ColorPalette when field.SwatchColors.Length > 0:
+                    var cols = Math.Max(1, field.SwatchCols);
+                    var count = field.SwatchColors.Length;
+                    if (key.Key == ConsoleKey.LeftArrow)
+                    {
+                        field.SelectedIndex = (field.SelectedIndex - 1 + count) % count;
+                        _focusedSubIndex = field.SelectedIndex;
+                        field.ColorRgb = field.SwatchColors[field.SelectedIndex];
+                        field.OnLiveChange?.Invoke(field);
+                        return (true, false, null, false);
+                    }
+                    if (key.Key == ConsoleKey.RightArrow)
+                    {
+                        field.SelectedIndex = (field.SelectedIndex + 1) % count;
+                        _focusedSubIndex = field.SelectedIndex;
+                        field.ColorRgb = field.SwatchColors[field.SelectedIndex];
+                        field.OnLiveChange?.Invoke(field);
+                        return (true, false, null, false);
+                    }
+                    if (key.Key == ConsoleKey.UpArrow)
+                    {
+                        if (field.SelectedIndex >= cols)
+                        {
+                            field.SelectedIndex -= cols;
+                            _focusedSubIndex = field.SelectedIndex;
+                            field.ColorRgb = field.SwatchColors[field.SelectedIndex];
+                            field.OnLiveChange?.Invoke(field);
+                        }
+                        else MoveFocus(-1);
+                        return (true, false, null, false);
+                    }
+                    if (key.Key == ConsoleKey.DownArrow)
+                    {
+                        if (field.SelectedIndex + cols < count)
+                        {
+                            field.SelectedIndex += cols;
+                            _focusedSubIndex = field.SelectedIndex;
+                            field.ColorRgb = field.SwatchColors[field.SelectedIndex];
+                            field.OnLiveChange?.Invoke(field);
+                        }
+                        else MoveFocus(1);
+                        return (true, false, null, false);
+                    }
+                    if (key.Key == ConsoleKey.Spacebar)
+                    {
+                        field.ColorRgb = field.SwatchColors[Math.Clamp(field.SelectedIndex, 0, count - 1)];
+                        field.OnLiveChange?.Invoke(field);
+                        return (true, false, null, false);
+                    }
+                    break;
             }
         }
 
@@ -564,6 +669,16 @@ internal sealed class FuiDialog
                 ti.TextCursor = TerminalText.IndexAtColumn(ti.TextValue, rel);
                 return (false, null, false, false);
 
+            case FuiDialogHitKind.ColorSwatch when ValidField(hit.FieldIndex, out var pal):
+                FocusField(hit.FieldIndex, hit.SubIndex);
+                if (hit.SubIndex >= 0 && hit.SubIndex < pal.SwatchColors.Length)
+                {
+                    pal.SelectedIndex = hit.SubIndex;
+                    pal.ColorRgb = pal.SwatchColors[hit.SubIndex];
+                    pal.OnLiveChange?.Invoke(pal);
+                }
+                return (false, null, false, false);
+
             default:
                 return (false, null, false, false);
         }
@@ -604,8 +719,8 @@ internal sealed class FuiDialog
 
     private void SyncSubIndexForFocusedField()
     {
-        if (FocusedField is { Kind: FuiDialogControlKind.Radio } rad)
-            _focusedSubIndex = rad.SelectedIndex;
+        if (FocusedField is { Kind: FuiDialogControlKind.Radio or FuiDialogControlKind.ColorPalette } sel)
+            _focusedSubIndex = sel.SelectedIndex;
         else
             _focusedSubIndex = 0;
     }

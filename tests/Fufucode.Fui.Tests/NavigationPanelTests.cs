@@ -177,7 +177,11 @@ internal static class NavigationPanelTests
         var frame = layout.Arrange(ui.View(), 120, 26);
         ui.UpdateLayoutMetrics(120, frame.Mouse!.SidebarWidth, frame.Mouse.SidebarMaxScroll);
         Require(frame.Mouse.SidebarWidth >= FuiSidePanelCatalog.MinPanelColumns, "left sidebar allocates width >= 26");
-        Eq(frame.Mouse.SidebarWidth + 1, frame.Mouse.ChatOffsetX, "chat content is positioned right of left sidebar");
+        Eq(frame.Mouse.SidebarWidth + FuiSidePanelCatalog.DividerColumns, frame.Mouse.ChatOffsetX,
+            "chat content keeps a 1-column breathing gutter right of left sidebar divider");
+        Eq(frame.Mouse.SidebarWidth, frame.Mouse.LeftDividerColumn, "left divider sits directly after sidebar width");
+        Require(frame.Rows[0].Text.Contains("│ FUI", StringComparison.Ordinal),
+            "left sidebar divider renders a blank breathing space before chat header");
         Eq(-1, frame.CursorRow, "composer cursor hides while sidebar has focus");
         Require(frame.Rows[0].Text.Contains("信息", StringComparison.Ordinal), "default sidebar tab is info");
         Require(frame.Rows[0].Text.Contains("FUI", StringComparison.Ordinal), "chat header renders to the right of sidebar");

@@ -240,22 +240,31 @@ internal static class WorkbenchSessionTests
             Check(PersistentSessionManager.LoadNativeMessages(metadata.GetSession(planBranch.Id).FilePath!)!.ExecutionMode == "plan" &&
                 (await planBranch.ChoicesAsync("capabilities", ct)).All(c => c.Value != "write_file"), "read-only fork gained write authority");
 
-            // Switching to a multi-tier model with temporary xhigh effort persists that model + its default tier (medium),
-            // and reopening FUI (even reusing an earlier empty session) starts on that model + its default tier.
+            // Switching to a multi-tier model with xhigh effort persists BOTH the model AND the chosen effort (xhigh),
+            // and reopening FUI (even reusing an earlier empty session) starts on that model + effort.
             var staleEmpty = await Open();
             await staleEmpty.DisposeAsync();
             active.Remove(staleEmpty);
             await plan.ExecuteAsync("model-effort", "vendor/multi-model\nxhigh", ct);
             Check(plan.Model == "vendor/multi-model" && plan.ThinkingLevel == "xhigh",
-                "current session applies chosen temporary effort");
+                "current session applies chosen effort");
             var savedMulti = new AppSettingsStore(layout).Current;
             Check(savedMulti.SelectedModel == "vendor/multi-model" &&
                   savedMulti.Endpoint!.ModelId == "vendor/multi-model" &&
-                  savedMulti.ThinkingLevel == "medium",
-                "global defaults persist chosen model with its catalog default tier (medium)");
+                  savedMulti.ThinkingLevel == "xhigh",
+                "global defaults persist chosen model together with its chosen thinking effort (xhigh)");
             var nextLaunch = await Open();
-            Check(nextLaunch.Model == "vendor/multi-model" && nextLaunch.ThinkingLevel == "medium",
-                "next FUI open (including reused empty session) starts on persisted default model and default tier");
+            Check(nextLaunch.Model == "vendor/multi-model" && nextLaunch.ThinkingLevel == "xhigh",
+                "next FUI open (including reused empty session) starts on persisted model and chosen thinking effort");
+
+            // /thinking changes (including explicit 'off') also persist to global defaults.
+            await nextLaunch.ExecuteAsync("thinking", "low", ct);
+            Check(new AppSettingsStore(layout).Current.ThinkingLevel == "low",
+                "/thinking persists updated thinking effort globally");
+            await nextLaunch.ExecuteAsync("thinking", "off", ct);
+            Check(new AppSettingsStore(layout).Current.ThinkingLevel == "off",
+                "/thinking off persists explicit off instead of leaving stale high effort");
+            await nextLaunch.ExecuteAsync("thinking", "xhigh", ct);
 
             // --- /move: existing session (with history + .assets) -> existing sectioned project & new folder auto-project ---
             var sectionedDir = root.CreateSubdirectory("sectioned-proj").FullName;

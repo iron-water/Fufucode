@@ -22,6 +22,14 @@ internal static class PickerPanel
         var rowLimit = overlay.Kind == FuiOverlayKind.Picker ? 9 : 12;
         var desired = 1 + Math.Min(count, rowLimit) +
             (string.IsNullOrWhiteSpace(overlay.Message ?? selected.Detail) ? 0 : 1) + footer + 1;
+        if (selected.Efforts is not null &&
+            (selected.Detail?.Contains("EFFORT", StringComparison.Ordinal) == true ||
+             string.Equals(overlay.Title, "切换模型", StringComparison.Ordinal)))
+        {
+            var effortCount = FuiThinkingLevels.OrderWithOff(selected.Efforts).Count;
+            var effortPanelRows = 2 + footer + Math.Clamp(3 + effortCount, 6, 10);
+            desired = Math.Max(desired, effortPanelRows);
+        }
         return overlay.Kind != FuiOverlayKind.Picker ? Math.Max(desired, 9) : desired;
     }
 
@@ -151,13 +159,26 @@ internal static class PickerPanel
 
         var detail = new List<TerminalText.Slice>();
         var selectedChoice = overlay.Items[selected];
+        var rawDetailBody = overlay.Message ?? selectedChoice.Detail ?? "";
+        var hasEffortModel = selectedChoice.Efforts is not null &&
+            (rawDetailBody.Contains("EFFORT", StringComparison.Ordinal) ||
+             string.Equals(overlay.Title, "切换模型", StringComparison.Ordinal));
+        if (hasEffortModel && !rawDetailBody.Contains("EFFORT", StringComparison.Ordinal))
+        {
+            var levels = FuiThinkingLevels.OrderWithOff(selectedChoice.Efforts);
+            var activeLvl = overlay.DetailSelectedOption ?? selectedChoice.CurrentEffort ?? levels[0];
+            var effortBlock = "EFFORT\n" + string.Join('\n', levels.Select(lvl =>
+                (string.Equals(lvl, activeLvl, StringComparison.OrdinalIgnoreCase) ? "● " : "○ ") +
+                FuiThinkingLevels.Format(lvl)));
+            rawDetailBody = rawDetailBody.Length == 0 ? effortBlock : effortBlock + "\n\n" + rawDetailBody;
+        }
         var detailText = agentHub
             ? TerminalText.Clean(overlay.Message ?? selectedChoice.Detail ?? "尚无事件")
             : TerminalText.Clean(string.Join('\n', new[]
         {
             Label(selectedChoice, leftWidth),
             selectedChoice.Value == Label(selectedChoice, leftWidth) ? "" : selectedChoice.Value,
-            overlay.Message ?? selectedChoice.Detail ?? "",
+            rawDetailBody,
             selectedChoice.TreePosition is { } position ? $"层级 {position.Depth}" : ""
         }.Where(value => value.Length != 0)));
         TerminalText.Wrap(detailText, rightWidth, 0, detail);
@@ -170,6 +191,9 @@ internal static class PickerPanel
             ? (int)Math.Round((selected / (double)Math.Max(1, count - 1)) * (visible - 1))
             : -1;
         var controlHits = new List<PickerControlHit>();
+        var rightStartCol = leftWidth + 5;
+        var inEffortSection = false;
+        var activeEffort = overlay.DetailSelectedOption ?? selectedChoice.CurrentEffort;
         for (var i = 0; i < bodyRows; i++)
         {
             var hasItem = i < visible;
@@ -177,13 +201,36 @@ internal static class PickerPanel
             var active = hasItem && index == selected;
             var choice = hasItem ? overlay.Items[index] : null;
             var right = i < detail.Count ? detail[i].Text : "";
+            List<StyledSpan>? rightSpans = null;
+            if (!agentHub && hasEffortModel && i < detail.Count)
+            {
+                var trimmedRight = right.Trim();
+                if (string.Equals(trimmedRight, "EFFORT", StringComparison.Ordinal))
+                {
+                    inEffortSection = true;
+                    rightSpans = BuildEffortHeaderSpans(rightWidth);
+                }
+                else if (inEffortSection && TryParseEffortDetailLine(trimmedRight, out var level))
+                {
+                    var isCurrent = !string.IsNullOrWhiteSpace(activeEffort) &&
+                        string.Equals(level, FuiThinkingLevels.Normalize(activeEffort), StringComparison.OrdinalIgnoreCase);
+                    var isPreviewed = !string.IsNullOrWhiteSpace(overlay.DetailSelectedOption) && isCurrent;
+                    rightSpans = BuildEffortOptionSpans(level, isCurrent, isPreviewed, rightWidth);
+                    controlHits.Add(new(PickerControlHitKind.DetailOption, startRow + i + 1,
+                        rightStartCol, rightStartCol + rightWidth, selected, "effort:" + level));
+                }
+                else if (inEffortSection)
+                {
+                    inEffortSection = false;
+                }
+            }
             var ink = active ? Ink.Selection : choice is not null && agentHub
                 ? FuiAgentActivityRoster.InkFor(choice)
                 : Ink.Plain;
             var leftSpans = choice is null
                 ? [new StyledSpan(new string(' ', leftWidth), Ink.Plain)]
                 : BuildItemSpans(choice, index, startRow + i + 1, 2, leftWidth, active, ink, controlHits);
-            rows[i + 1] = SplitRowSpans(leftSpans, right, columns, leftWidth, ink, showScrollbar && hasItem, i == thumbIdx);
+            rows[i + 1] = SplitRowSpans(leftSpans, right, columns, leftWidth, ink, showScrollbar && hasItem, i == thumbIdx, rightSpans);
         }
         if (footerRows != 0)
             rows[1 + bodyRows] = SplitRow("", "  " + TerminalText.SingleLine(overlay.Footer!), columns, leftWidth,
@@ -408,12 +455,58 @@ internal static class PickerPanel
         return new("│ " + shownLeft + " │ " + shownRight + " │", ink, Spans: StyledSpanList.From(spans));
     }
 
+    private static bool TryParseEffortDetailLine(string trimmed, out string level)
+    {
+        level = "";
+        if (trimmed.Length < 3 || (trimmed[0] != '○' && trimmed[0] != '●') || trimmed[1] != ' ')
+            return false;
+        var body = trimmed[2..].TrimStart();
+        if (body.Length == 0) return false;
+        var end = 0;
+        while (end < body.Length && !char.IsWhiteSpace(body[end]) && body[end] != '(') end++;
+        if (end == 0) return false;
+        var normalized = FuiThinkingLevels.Normalize(body[..end]);
+        if (normalized.Length == 0) return false;
+        level = normalized;
+        return true;
+    }
+
+    private static List<StyledSpan> BuildEffortHeaderSpans(int width)
+    {
+        const string head = "EFFORT";
+        const string hint = "  单击选中 · 双击确认";
+        var spans = new List<StyledSpan>(3);
+        var used = 0;
+        var h = TerminalText.Clip(head, width);
+        spans.Add(new(h, Ink.Heading));
+        used += TerminalText.Width(h);
+        if (used + 4 < width)
+        {
+            var clippedHint = TerminalText.Clip(hint, width - used);
+            if (clippedHint.Length > 0)
+            {
+                spans.Add(new(clippedHint, Ink.Quiet));
+                used += TerminalText.Width(clippedHint);
+            }
+        }
+        if (used < width) spans.Add(new(new string(' ', width - used), Ink.Plain));
+        return spans;
+    }
+
+    private static List<StyledSpan> BuildEffortOptionSpans(string level, bool isCurrent, bool isPreviewed, int width)
+    {
+        var label = (isPreviewed ? "▸ ● " : isCurrent ? "● " : "○ ") + FuiThinkingLevels.Format(level);
+        var suffix = isPreviewed && width >= TerminalText.Width(label) + 8 ? "  双击确认" : "";
+        var ink = isPreviewed ? Ink.Selection : isCurrent ? Ink.Header : Ink.Info;
+        var full = Pad(TerminalText.Clip(label + suffix, width), width);
+        return [new(full, ink)];
+    }
+
     private static ScreenRow SplitRowSpans(List<StyledSpan> leftSpans, string right, int columns, int leftWidth,
-        Ink fallbackInk, bool showScrollbar, bool isThumb)
+        Ink fallbackInk, bool showScrollbar, bool isThumb, List<StyledSpan>? rightSpans = null)
     {
         var rightWidth = columns - leftWidth - 7;
-        var shownRight = Pad(TerminalText.Clip(right, rightWidth), rightWidth);
-        var spans = new List<StyledSpan>(leftSpans.Count + 6)
+        var spans = new List<StyledSpan>(leftSpans.Count + (rightSpans?.Count ?? 1) + 6)
         {
             new("│ ", Ink.CodeFence)
         };
@@ -427,7 +520,15 @@ internal static class PickerPanel
         {
             spans.Add(new(" │ ", Ink.CodeFence));
         }
-        spans.Add(new(shownRight, Ink.Plain));
+        if (rightSpans is { Count: > 0 })
+        {
+            spans.AddRange(rightSpans);
+        }
+        else
+        {
+            var shownRight = Pad(TerminalText.Clip(right, rightWidth), rightWidth);
+            spans.Add(new(shownRight, Ink.Plain));
+        }
         spans.Add(new(" │", Ink.CodeFence));
         var list = StyledSpanList.From(spans);
         return new(TerminalText.Clip(list.Text, columns), fallbackInk, Spans: list);

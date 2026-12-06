@@ -59,7 +59,7 @@ internal static class FuiSidePanelCatalog
     internal const int MinDualTotalColumns = 98;
     internal const int MinPanelColumns = 22;
     internal const int MinChatColumns = 44;
-    internal const int DividerColumns = 1;
+    internal const int DividerColumns = 2;
     internal const int TimelineColumns = 3;
     internal const int MaxTicksPerPage = 16;
     internal const double DefaultRatio = 0.28;
@@ -744,11 +744,13 @@ internal static class FuiSidePanelCatalog
             {
                 AppendRowSpans(spans, leftRows[r], leftWidth, padToWidth: true);
                 spans.Add(new(leftGlyph, leftDivInk));
+                spans.Add(new(" ", Ink.Plain));
             }
             var center = chatRows[r];
             AppendRowSpans(spans, center, chatWidth, padToWidth: rightWidth > 0);
             if (rightRows is not null && rightWidth > 0)
             {
+                spans.Add(new(" ", Ink.Plain));
                 spans.Add(new(rightGlyph, rightDivInk));
                 AppendRowSpans(spans, rightRows[r], rightWidth, padToWidth: false);
             }
