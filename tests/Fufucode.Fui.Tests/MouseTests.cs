@@ -479,11 +479,8 @@ internal static class MouseTests
         Eq("快捷键与命令", ui.View().Overlay?.Title, "clicking welcome F1 帮助 opens help modal");
         ui.Key(new('\x1b', ConsoleKey.Escape, false, false, false), 20, 0);
 
-        // Toggle enter scheme by clicking ComposerBottom `Enter 换行`.
-        var enterZone = frame.Mouse.ComposerBottomZones!.First(z => z.Action == "toggle-enter");
-        var enterClick = new MouseEvent(0, enterZone.Start, frame.Mouse.ComposerBottomRow, false, MouseWheel.None, false, true);
-        ui.Mouse(enterClick, frame.ViewportRows, frame.MaxScroll, frame.PickerRows, MouseInput.HitTest(frame.Mouse, enterClick));
-        Eq(FuiEnterProfiles.IdleSendId, ui.View().EnterScheme, "clicking Enter hint toggles enter scheme");
+        // Idle boxed composer keeps a clean bottom border without Enter/Ctrl+Enter hint zones.
+        Eq(0, frame.Mouse.ComposerBottomZones?.Length ?? 0, "idle composer bottom border has no Enter hint clutter");
 
         // Sidebar body row click: info tab `权限：` opens /mode or runs mode action without crashing.
         var sidebarFrame = layout.Arrange(ui.View(), 120, 26);

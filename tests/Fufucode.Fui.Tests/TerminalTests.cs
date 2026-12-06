@@ -471,14 +471,16 @@ internal static class TerminalTests
             Eq(true, shaped.Rows[^1].Text.Contains("工具", StringComparison.Ordinal) &&
                      shaped.Rows[^1].Text.Contains("设置", StringComparison.Ordinal),
                 $"{item.Shape} renders dedicated bottom action toolbar below composer");
-            Eq(true, shaped.Rows.Any(row => row.Text.Contains("Ctrl+Enter 提交", StringComparison.Ordinal)),
-                $"{item.Shape} exposes an actionable submit hint");
+            Eq(false, shaped.Rows.Any(row => row.Text.Contains("Ctrl+Enter 提交", StringComparison.Ordinal) ||
+                                             row.Text.Contains("Enter 换行", StringComparison.Ordinal)),
+                $"{item.Shape} omits idle Enter/Ctrl+Enter hint noise");
             Eq("", TerminalSurface.Diff(shaped, layout.Arrange(empty with { ComposerShape = item.Shape }, 72, 16), true),
                 $"{item.Shape} idle frame is stable");
         }
         var enterNewline = layout.Arrange(empty with { EnterScheme = FuiEnterProfiles.IdleNewlineId }, 72, 16);
-        Eq(true, enterNewline.Rows.Any(row => row.Text.Contains("Enter 换行 · Ctrl+Enter 提交", StringComparison.Ordinal)),
-            "Enter-newline profile exposes its submit chord");
+        Eq(true, enterNewline.Rows[^2].Text.StartsWith("╰───", StringComparison.Ordinal) &&
+                 enterNewline.Rows[^2].Text.EndsWith("───╯", StringComparison.Ordinal),
+            "idle boxed composer renders a clean bottom border without Enter hints");
         var busyNewline = layout.Arrange(view with
         {
             Draft = "",

@@ -1293,14 +1293,14 @@ internal sealed class TerminalLayout
         }
         if (view.Approval is not null) return "Esc 停止";
         if (overlay is not null) return "↑↓ 选择 · Enter 确认 · Esc 返回";
-        var sendMode = string.Equals(view.EnterScheme, FuiEnterProfiles.IdleSendId, StringComparison.Ordinal);
         if (view.Busy)
+        {
+            var sendMode = string.Equals(view.EnterScheme, FuiEnterProfiles.IdleSendId, StringComparison.Ordinal);
             return sendMode
                 ? "Esc 停止 · Enter 插话 · Ctrl+Enter 排队"
                 : "Esc 停止 · Ctrl+Enter 插队 · Shift+Enter 排队";
-        return sendMode
-            ? "Enter 发送 · Shift+Enter 换行"
-            : "Enter 换行 · Ctrl+Enter 提交";
+        }
+        return "";
     }
 
     private static MouseZone[] ComposerBottomZones(string row, bool inlineEditing)
