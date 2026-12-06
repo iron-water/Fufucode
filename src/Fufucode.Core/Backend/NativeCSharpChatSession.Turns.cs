@@ -473,12 +473,15 @@ public sealed partial class NativeCSharpChatSession
             {
                 var messages = BuildTurnMessages(text, images);
                 var toolDefinitions = BuildToolDefinitions();
+                var nativeWebSearch = Shell.FumoRuntimeSettings.Current.NativeWebSearch &&
+                                      (Host?.Allowed.HasFlag(ToolEffect.Network) ?? true);
                 request = new PureModelRequest(
                     messages,
                     toolDefinitions.Select(d => d.Name).ToArray(),
                     _modelId,
                     toolDefinitions,
-                    _thinkingLevel == "off" ? null : _thinkingLevel);
+                    _thinkingLevel == "off" ? null : _thinkingLevel,
+                    NativeWebSearch: nativeWebSearch);
                 buildSpan.Tag("messages", messages.Count);
                 buildSpan.Tag("toolDefinitions", toolDefinitions.Count);
 
@@ -494,6 +497,7 @@ public sealed partial class NativeCSharpChatSession
                         OnThinkingDelta = recorder.OnThinkingDelta,
                         OnUsage = recorder.OnUsage,
                         OnToolCallChunkIndexed = recorder.OnToolCallChunk,
+                        OnWebSearch = recorder.OnWebSearch,
                         OnRestart = recorder.OnStreamRestart,
                     },
                     OnMessageAppended = message =>
@@ -511,7 +515,7 @@ public sealed partial class NativeCSharpChatSession
                 // 旧实现没有中间通知能力，按真实聚合结果生成完整块，避免发往不存在消息的状态事件。
                 recorder.OnMessageAppended(new PureAgentMessage(
                     PureAgentRole.Assistant, result.Response.Text ?? "", ToolCalls: result.Response.ToolCalls)
-                    { ReasoningContent = result.Response.ReasoningContent });
+                    { ReasoningContent = result.Response.ReasoningContent, WebSearches = result.Response.WebSearches });
                 foreach (var toolResult in result.ToolResults)
                     recorder.OnLegacyToolCompleted(toolResult);
             }

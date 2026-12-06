@@ -36,6 +36,10 @@ public sealed class AnthropicMessagesModelClient : SseModelClientBase
     private bool _dropInvalidThinking;
     private bool _stripReplayedThinking;
     private bool _bindingBetaUnsupported;
+    private bool _noWebSearch;
+    private bool _stripReplayedWebSearch;
+    private bool _webSearchSent;
+    private bool _replayedWebSearch;
 
     public AnthropicMessagesModelClient(string baseUrl, string? apiKey = null, string defaultModelId = "",
         HttpClient? httpClient = null, TimeSpan? requestTimeout = null)
@@ -100,7 +104,10 @@ public sealed class AnthropicMessagesModelClient : SseModelClientBase
         if (system.Length > 0) body["system"] = system;
 
         var tools = ResolveTools(request);
-        if (tools.Count > 0)
+        var includeWebSearch = request.NativeWebSearch && !_noWebSearch && !HasClientWebSearch(tools);
+        _webSearchSent = includeWebSearch;
+        _replayedWebSearch = false;
+        if (tools.Count > 0 || includeWebSearch)
         {
             var array = new JsonArray();
             foreach (var tool in tools)
@@ -114,6 +121,14 @@ public sealed class AnthropicMessagesModelClient : SseModelClientBase
                 // 大参数（整文件内容）边生成边下发；代理与旧部署可能不认该字段，所以只对官方端点开启。
                 if (streaming && IsFirstParty && !_noEagerStreaming) node["eager_input_streaming"] = true;
                 array.Add(node);
+            }
+            if (includeWebSearch)
+            {
+                array.Add(new JsonObject
+                {
+                    ["type"] = "web_search_20250305",
+                    ["name"] = "web_search",
+                });
             }
             body["tools"] = array;
         }
@@ -284,7 +299,18 @@ public sealed class AnthropicMessagesModelClient : SseModelClientBase
                 if (block is null) continue;
                 var type = block["type"]?.GetValue<string>();
                 if (_stripReplayedThinking && type is "thinking" or "redacted_thinking") continue;
-                replay.Add(block.DeepClone());
+                if (_stripReplayedWebSearch && type is "server_tool_use" or "web_search_tool_result") continue;
+                var clone = block.DeepClone();
+                if (type is "server_tool_use" or "web_search_tool_result")
+                {
+                    _replayedWebSearch = true;
+                }
+                else if (type == "text" && clone is JsonObject textObj && textObj.ContainsKey("citations"))
+                {
+                    if (_stripReplayedWebSearch) textObj.Remove("citations");
+                    else _replayedWebSearch = true;
+                }
+                replay.Add(clone);
             }
             return replay;
         }
@@ -381,6 +407,20 @@ public sealed class AnthropicMessagesModelClient : SseModelClientBase
             _maxTokensCap = next;
             return true;
         }
+        if (_replayedWebSearch && !_stripReplayedWebSearch &&
+            (Mentions("server_tool_use") || Mentions("web_search_tool_result") || Mentions("web_search_result") ||
+             Mentions("encrypted_content") || Mentions("encrypted_index") || Mentions("citations")))
+        {
+            _stripReplayedWebSearch = true;
+            return true;
+        }
+        if (_webSearchSent && !_noWebSearch &&
+            (Mentions("web_search") || Mentions("20250305") ||
+             (Mentions("tools") && (Mentions("unsupported") || Mentions("invalid") || Mentions("unknown") || Mentions("not allowed")))))
+        {
+            _noWebSearch = true;
+            return true;
+        }
         if (Mentions("cache_control") && !_noCacheControl) { _noCacheControl = true; return true; }
         if (Mentions("eager_input_streaming") && !_noEagerStreaming) { _noEagerStreaming = true; return true; }
         if (Mentions("display") && !_noDisplay) { _noDisplay = true; return true; }
@@ -446,10 +486,15 @@ public sealed class AnthropicMessagesModelClient : SseModelClientBase
             public readonly StringBuilder Thinking = new();
             public readonly StringBuilder Signature = new();
             public readonly StringBuilder Json = new();
+            public List<JsonNode>? Citations;
+            public string? ServerToolId;
+            public string? ServerToolName;
             public int ToolIndex = -1;
         }
 
         private readonly SortedDictionary<int, Block> _blocks = new();
+        private readonly Dictionary<string, string> _serverQueries = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, (string? Title, string? Snippet)> _citationsByUrl = new(StringComparer.OrdinalIgnoreCase);
         private readonly StreamedChoice _choice;
         private int _nextTool;
         private long? _input, _cacheRead, _cacheWrite, _output;
@@ -463,9 +508,11 @@ public sealed class AnthropicMessagesModelClient : SseModelClientBase
         {
             get
             {
-                // 只有含思考块时才需要逐字节回放；纯文本/工具调用由消息本身即可重建。
+                // 含思考块或服务端搜索块（带 encrypted_content / 引用）时需要逐字节回放。
                 var content = new JsonArray(_blocks.Values.Select(block => (JsonNode?)Finish(block)).ToArray());
-                if (!content.Any(node => node?["type"]?.GetValue<string>() is "thinking" or "redacted_thinking")) return null;
+                if (!content.Any(node => node?["type"]?.GetValue<string>() is
+                        "thinking" or "redacted_thinking" or "server_tool_use" or "web_search_tool_result"))
+                    return null;
                 return new JsonObject { ["api"] = StateKind, ["content"] = content }.ToJsonString();
             }
         }
@@ -488,6 +535,9 @@ public sealed class AnthropicMessagesModelClient : SseModelClientBase
                     break;
                 case "content_block_delta":
                     Delta((int)(Long(root, "index") ?? 0), root.GetProperty("delta"), callbacks);
+                    break;
+                case "content_block_stop":
+                    Stop((int)(Long(root, "index") ?? 0), callbacks);
                     break;
                 case "message_delta":
                     if (root.TryGetProperty("delta", out var delta) && Str(delta, "stop_reason") is { } reason) _stopReason = reason;
@@ -517,6 +567,8 @@ public sealed class AnthropicMessagesModelClient : SseModelClientBase
                 {
                     case "text":
                         _choice.AppendText(Str(block, "text") ?? "");
+                        if (block.TryGetProperty("citations", out var citations) && citations.ValueKind == JsonValueKind.Array)
+                            foreach (var citation in citations.EnumerateArray()) RecordCitation(citation);
                         break;
                     case "thinking":
                         _choice.AppendThinking(Str(block, "thinking") ?? "");
@@ -525,6 +577,19 @@ public sealed class AnthropicMessagesModelClient : SseModelClientBase
                         entry.ToolIndex = _nextTool++;
                         var input = block.TryGetProperty("input", out var inputElement) ? inputElement.GetRawText() : "{}";
                         _choice.AppendToolCallChunk(entry.ToolIndex, Str(block, "id"), Str(block, "name"), input);
+                        break;
+                    case "server_tool_use":
+                        entry.ServerToolId = Str(block, "id");
+                        entry.ServerToolName = Str(block, "name");
+                        if (IsWebSearchName(entry.ServerToolName) && entry.ServerToolId is { Length: > 0 } serverId)
+                        {
+                            var query = block.TryGetProperty("input", out var serverInput) ? ExtractQuery(serverInput) : "";
+                            _serverQueries[serverId] = query;
+                            _choice.RecordWebSearch(new PureWebSearchEvent(serverId, query, Completed: false));
+                        }
+                        break;
+                    case "web_search_tool_result":
+                        HandleWebSearchResult(block, callbacks: null);
                         break;
                 }
                 _blocks[index++] = entry;
@@ -558,6 +623,19 @@ public sealed class AnthropicMessagesModelClient : SseModelClientBase
                     callbacks?.OnToolCallChunk?.Invoke(id ?? "", name ?? "", "");
                     callbacks?.OnToolCallChunkIndexed?.Invoke(entry.ToolIndex, id, name, "");
                     break;
+                case "server_tool_use":
+                    entry.ServerToolId = Str(block, "id");
+                    entry.ServerToolName = Str(block, "name");
+                    if (IsWebSearchName(entry.ServerToolName) && entry.ServerToolId is { Length: > 0 } serverId &&
+                        block.TryGetProperty("input", out var initialInput))
+                    {
+                        var initialQuery = ExtractQuery(initialInput);
+                        if (initialQuery.Length > 0) _serverQueries[serverId] = initialQuery;
+                    }
+                    break;
+                case "web_search_tool_result":
+                    HandleWebSearchResult(block, callbacks);
+                    break;
             }
         }
 
@@ -586,8 +664,98 @@ public sealed class AnthropicMessagesModelClient : SseModelClientBase
                     callbacks?.OnToolCallChunk?.Invoke("", "", fragment);
                     callbacks?.OnToolCallChunkIndexed?.Invoke(entry.ToolIndex, null, null, fragment);
                     break;
+                case "citations_delta" when delta.TryGetProperty("citation", out var citation) && citation.ValueKind == JsonValueKind.Object:
+                    entry.Citations ??= new List<JsonNode>();
+                    entry.Citations.Add(JsonNode.Parse(citation.GetRawText())!);
+                    RecordCitation(citation);
+                    break;
             }
         }
+
+        private void Stop(int index, ModelStreamCallbacks? callbacks)
+        {
+            if (!_blocks.TryGetValue(index, out var entry)) return;
+            if (entry.Type != "server_tool_use" || !IsWebSearchName(entry.ServerToolName)) return;
+            var id = entry.ServerToolId ?? $"srvtoolu_{index}";
+            var query = "";
+            if (entry.Json.Length > 0)
+            {
+                try
+                {
+                    using var doc = JsonDocument.Parse(entry.Json.ToString());
+                    query = ExtractQuery(doc.RootElement);
+                }
+                catch (JsonException) { }
+            }
+            if (query.Length == 0 && _serverQueries.TryGetValue(id, out var known)) query = known;
+            _serverQueries[id] = query;
+            var started = new PureWebSearchEvent(id, query, Completed: false);
+            _choice.RecordWebSearch(started);
+            callbacks?.OnWebSearch?.Invoke(started);
+        }
+
+        private void HandleWebSearchResult(JsonElement block, ModelStreamCallbacks? callbacks)
+        {
+            var id = Str(block, "tool_use_id") ?? $"srvtoolu_result_{_blocks.Count}";
+            _serverQueries.TryGetValue(id, out var query);
+            query ??= "";
+            string? error = null;
+            List<PureWebSearchSource>? sources = null;
+            if (block.TryGetProperty("content", out var content))
+            {
+                if (content.ValueKind == JsonValueKind.Array)
+                {
+                    sources = new List<PureWebSearchSource>();
+                    foreach (var item in content.EnumerateArray())
+                    {
+                        if (Str(item, "type") == "web_search_tool_result_error")
+                        {
+                            error = Str(item, "error_code") ?? "web_search_error";
+                            continue;
+                        }
+                        var url = Str(item, "url");
+                        if (string.IsNullOrWhiteSpace(url)) continue;
+                        var title = Str(item, "title");
+                        var snippet = Str(item, "content");
+                        sources.Add(new PureWebSearchSource(url, title, snippet));
+                    }
+                }
+                else if (content.ValueKind == JsonValueKind.Object && Str(content, "type") == "web_search_tool_result_error")
+                {
+                    error = Str(content, "error_code") ?? "web_search_error";
+                }
+            }
+            var completed = new PureWebSearchEvent(id, query, Completed: true,
+                Sources: sources is { Count: > 0 } ? sources : null, Error: error);
+            _choice.RecordWebSearch(completed);
+            callbacks?.OnWebSearch?.Invoke(completed);
+        }
+
+        private void RecordCitation(JsonElement citation)
+        {
+            var url = Str(citation, "url");
+            if (string.IsNullOrWhiteSpace(url)) return;
+            var title = Str(citation, "title");
+            var snippet = Str(citation, "cited_text");
+            if (!_citationsByUrl.TryGetValue(url, out var existing))
+            {
+                _citationsByUrl[url] = (title, snippet);
+            }
+            else
+            {
+                _citationsByUrl[url] = (
+                    string.IsNullOrWhiteSpace(existing.Title) ? title : existing.Title,
+                    string.IsNullOrWhiteSpace(existing.Snippet) ? snippet : existing.Snippet);
+            }
+        }
+
+        private static bool IsWebSearchName(string? name) =>
+            string.Equals(name, "web_search", StringComparison.OrdinalIgnoreCase);
+
+        private static string ExtractQuery(JsonElement input) =>
+            input.ValueKind == JsonValueKind.Object
+                ? Str(input, "query") ?? Str(input, "q") ?? ""
+                : "";
 
         private static JsonObject Finish(Block block)
         {
@@ -596,12 +764,15 @@ public sealed class AnthropicMessagesModelClient : SseModelClientBase
             {
                 case "text":
                     if (block.Text.Length > 0) node["text"] = block.Text.ToString();
+                    if (block.Citations is { Count: > 0 })
+                        node["citations"] = new JsonArray(block.Citations.Select(c => (JsonNode?)c.DeepClone()).ToArray());
                     break;
                 case "thinking":
                     if (block.Thinking.Length > 0) node["thinking"] = block.Thinking.ToString();
                     if (block.Signature.Length > 0) node["signature"] = block.Signature.ToString();
                     break;
                 case "tool_use":
+                case "server_tool_use":
                     if (block.Json.Length > 0)
                     {
                         try { node["input"] = JsonNode.Parse(block.Json.ToString()); }
@@ -614,6 +785,38 @@ public sealed class AnthropicMessagesModelClient : SseModelClientBase
 
         private void Complete(ModelStreamCallbacks? callbacks)
         {
+            if (_citationsByUrl.Count > 0 && _choice.WebSearches.Count > 0)
+            {
+                foreach (var search in _choice.WebSearches.ToArray())
+                {
+                    if (search.Sources is not { Count: > 0 }) continue;
+                    var enriched = new List<PureWebSearchSource>(search.Sources.Count);
+                    var changed = false;
+                    foreach (var src in search.Sources)
+                    {
+                        if (_citationsByUrl.TryGetValue(src.Url, out var cite))
+                        {
+                            var nextTitle = string.IsNullOrWhiteSpace(src.Title) ||
+                                            string.Equals(src.Title, src.Url, StringComparison.OrdinalIgnoreCase)
+                                ? (cite.Title ?? src.Title)
+                                : src.Title;
+                            var nextSnippet = string.IsNullOrWhiteSpace(src.Snippet) ? cite.Snippet : src.Snippet;
+                            if (nextTitle != src.Title || nextSnippet != src.Snippet) changed = true;
+                            enriched.Add(src with { Title = nextTitle, Snippet = nextSnippet });
+                        }
+                        else
+                        {
+                            enriched.Add(src);
+                        }
+                    }
+                    if (changed)
+                    {
+                        var updated = search with { Sources = enriched };
+                        _choice.RecordWebSearch(updated);
+                        callbacks?.OnWebSearch?.Invoke(updated);
+                    }
+                }
+            }
             var finish = MapStopReason(_stopReason);
             if (_stopReason == "refusal" && _choice.TextDeltaCount == 0)
             {

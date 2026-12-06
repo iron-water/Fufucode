@@ -67,7 +67,7 @@ public abstract class SseModelClientBase : IPureModelClient, IStreamingModelClie
     public int MaxAttempts { get; set; } = 3;
 
     /// <summary>每次请求允许的特性降级次数上限，防止网关反复拒绝时无限重发。</summary>
-    private const int MaxRecoveries = 4;
+    private const int MaxRecoveries = 6;
 
     public void Dispose()
     {
@@ -252,6 +252,8 @@ public abstract class SseModelClientBase : IPureModelClient, IStreamingModelClie
                 $"流式失败后降级请求也失败：{error.Message}（原始流错误：{streamFailure.Message}）", innerException: error);
         }
         if (!string.IsNullOrEmpty(response.ReasoningContent)) callbacks?.OnThinkingDelta?.Invoke(response.ReasoningContent);
+        if (response.WebSearches is { Count: > 0 } searches)
+            foreach (var search in searches) callbacks?.OnWebSearch?.Invoke(search);
         if (!string.IsNullOrEmpty(response.Text)) callbacks?.OnTextDelta?.Invoke(response.Text);
         for (var i = 0; i < response.ToolCalls.Count; i++)
         {
@@ -285,7 +287,8 @@ public abstract class SseModelClientBase : IPureModelClient, IStreamingModelClie
                     parser.Completion.EventCount++;
                     if (parser.Apply(sse, callbacks)) terminal = true;
                     if (firstContentMs < 0 && parser.Completion.Primary is { } primary &&
-                        (primary.TextDeltaCount > 0 || primary.ThinkingDeltaCount > 0 || primary.ToolCallChunkCount > 0))
+                        (primary.TextDeltaCount > 0 || primary.ThinkingDeltaCount > 0 ||
+                         primary.ToolCallChunkCount > 0 || primary.WebSearchCount > 0))
                         firstContentMs = (long)System.Diagnostics.Stopwatch.GetElapsedTime(requestStarted).TotalMilliseconds;
                     if (terminal) break;
                 }
@@ -396,6 +399,13 @@ public abstract class SseModelClientBase : IPureModelClient, IStreamingModelClie
         }
         return result;
     }
+
+    /// <summary>判断是否已有客户端显式声明名为 web_search 的工具，避免与服务端原生搜索冲突。</summary>
+    protected internal static bool HasClientWebSearch(IReadOnlyList<PureToolDefinition> tools) =>
+        tools.Any(t => string.Equals(t.Name, "web_search", StringComparison.OrdinalIgnoreCase));
+
+    protected internal static bool HasClientWebSearch(IReadOnlyList<string> toolNames) =>
+        toolNames.Any(name => string.Equals(name, "web_search", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>非空字符串（流事件里的可选字段）。</summary>
     protected static string? Str(JsonElement element, string name) =>

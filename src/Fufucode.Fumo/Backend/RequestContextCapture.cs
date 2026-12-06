@@ -38,7 +38,7 @@ internal static class RequestContextCapture
             span.Tag("estimatedPromptTokens", system + chat + results + tools + unknown);
             span.Tag("source", "request-text-estimate");
         }
-        var prefix = JsonSerializer.SerializeToUtf8Bytes(new { request.ModelId, request.ReasoningEffort,
+        var prefix = JsonSerializer.SerializeToUtf8Bytes(new { request.ModelId, request.ReasoningEffort, request.NativeWebSearch,
             System = request.Messages.TakeWhile(m => m.Role == PureAgentRole.System).Select(m => m.Content),
             Tools = definitions });
         return new(Guid.NewGuid().ToString("N"), Convert.ToHexString(SHA256.HashData(prefix))[..16], capacity is > 0 ? capacity : null,

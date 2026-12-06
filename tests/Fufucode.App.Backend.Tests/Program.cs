@@ -30,6 +30,10 @@ internal static class Program
         if (args.Length >= 4 && args[0] == "--live-protocol")
             return await LiveProtocolProbe.RunAsync(args[1], args[2], args[3], args.Length >= 5 ? args[4] : null);
 
+        // 可选的真实端点原生联网搜索探针：--live-web-search <api> <baseUrl> <model> [apiKey]（花真实额度）。
+        if (args.Length >= 4 && args[0] == "--live-web-search")
+            return await LiveProtocolProbe.RunWebSearchAsync(args[1], args[2], args[3], args.Length >= 5 ? args[4] : null);
+
         // 可选的真实端点 Agent Loop 探针：验证 FUMO 在本机网关上完成多轮工具循环。
         if (args.Length >= 3 && args[0] == "--live-agent-loop")
         {

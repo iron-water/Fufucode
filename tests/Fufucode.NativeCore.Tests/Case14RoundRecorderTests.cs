@@ -14,6 +14,7 @@ internal static class Case14RoundRecorderTests
     public static async Task RunAsync(Checks checks)
     {
         await CompletedAsync(checks);
+        await NativeWebSearchAsync(checks);
         await InterruptedAsync(checks);
         await RestartedAsync(checks);
         await FailedAsync(checks);
@@ -212,5 +213,92 @@ internal static class Case14RoundRecorderTests
                      blocks[1] is ToolCallBlock { InputJson: "{\"x\":", Status: ToolCallStatus.Failed },
             "real session failed snapshot complete");
         capture.VerifyBoundaries(checks);
+    }
+
+    private static async Task NativeWebSearchAsync(Checks checks)
+    {
+        var toolDispatched = false;
+        PureModelRequest? capturedRequest = null;
+        var searchStart = new PureWebSearchEvent("srvtoolu_1", ".NET 11 release date", Completed: false);
+        var searchDone = new PureWebSearchEvent("srvtoolu_1", ".NET 11 release date", Completed: true,
+            Sources: [new PureWebSearchSource("https://dotnet.microsoft.com/en-us/platform/support/policy", "Official Policy", "Nov 10, 2026")]);
+        var model = new CapturingModel((req, cb, ct) =>
+        {
+            capturedRequest = req;
+            cb.OnWebSearch!(searchStart);
+            cb.OnWebSearch!(searchDone);
+            cb.OnTextDelta!("2026-11-10");
+            return Task.FromResult(new PureModelResponse("2026-11-10", Array.Empty<PureToolCall>())
+            {
+                WebSearches = [searchDone],
+            });
+        });
+        var tools = new Tools((_, _) =>
+        {
+            toolDispatched = true;
+            return Task.FromResult(new PureToolResult("x", true, "unexpected"));
+        });
+        var engine = new PureCSharpAgentEngine(tools, model);
+        await using var session = new NativeCSharpChatSession(engine);
+        var capture = Attach(session);
+        await session.SendAsync("查 .NET 11 发布日期");
+        checks.Equal(SessionOutcome.Completed,
+            await capture.Settled.Task.WaitAsync(TimeSpan.FromSeconds(20)), "native web search turn completes without waiting on client tool");
+        await session.StopAsync();
+        checks.Check(capturedRequest?.NativeWebSearch == true, "默认会话请求启用模型原生联网搜索");
+        checks.Check(!toolDispatched, "服务端原生搜索不触发本地工具调度");
+        var blocks = capture.Messages.Single().FinalMessage.Blocks;
+        checks.Check(blocks.Count == 2 &&
+                     blocks[0] is ToolCallBlock
+                     {
+                         ToolCallId: "srvtoolu_1",
+                         ToolName: "web_search",
+                         Status: ToolCallStatus.Completed,
+                     } card &&
+                     card.InputJson.Contains(".NET 11 release date", StringComparison.Ordinal) &&
+                     card.Output?.Contains("Official Policy", StringComparison.Ordinal) == true &&
+                     card.Output.Contains("Nov 10, 2026", StringComparison.Ordinal) &&
+                     blocks[1] is TextBlock { Text: "2026-11-10" },
+            "服务端原生搜索渲染为已完成的 web_search 卡片并保留来源摘录");
+        capture.VerifyBoundaries(checks);
+
+        // 历史映射（NativeEntries）也能带出 web_search 块用于会话重开回放。
+        var history = engine.GetState().History!;
+        var entries = InternalAccess.NativeEntriesBuild(history, stableIds: true);
+        var assistantEntry = entries.Last();
+        var contentBlocks = assistantEntry.GetProperty("message").GetProperty("content").EnumerateArray().ToArray();
+        checks.Check(contentBlocks.Any(b => b.GetProperty("type").GetString() == "toolCall" &&
+                                            b.GetProperty("name").GetString() == "web_search" &&
+                                            b.GetProperty("id").GetString() == "srvtoolu_1"),
+            "NativeEntries 回放包含服务端 web_search 卡片");
+
+        // 宿主禁用 ToolEffect.Network 时不开启模型原生联网搜索。
+        PureModelRequest? offlineRequest = null;
+        var offlineModel = new CapturingModel((req, cb, ct) =>
+        {
+            offlineRequest = req;
+            cb.OnTextDelta!("offline");
+            return Task.FromResult(PureModelResponse.FromText("offline"));
+        });
+        var offlineEngine = new PureCSharpAgentEngine(modelClient: offlineModel)
+        {
+            Host = new KernelHost("offline", Environment.CurrentDirectory, Allowed: ToolEffect.Read),
+        };
+        await using var offlineSession = new NativeCSharpChatSession(offlineEngine);
+        var offlineCapture = Attach(offlineSession);
+        await offlineSession.SendAsync("只读宿主测试");
+        checks.Equal(SessionOutcome.Completed,
+            await offlineCapture.Settled.Task.WaitAsync(TimeSpan.FromSeconds(20)), "offline host turn completes");
+        await offlineSession.StopAsync();
+        checks.Check(offlineRequest?.NativeWebSearch == false, "宿主未授权 ToolEffect.Network 时不发送模型原生搜索");
+    }
+
+    private sealed class CapturingModel(Func<PureModelRequest, ModelStreamCallbacks, CancellationToken, Task<PureModelResponse>> script)
+        : IPureModelClient, IStreamingModelClient
+    {
+        public Task<PureModelResponse> GenerateAsync(PureModelRequest request, CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException("Non-streaming fallback is forbidden in this fixture");
+        public Task<PureModelResponse> GenerateStreamingAsync(PureModelRequest request, ModelStreamCallbacks? callbacks = null,
+            CancellationToken cancellationToken = default) => script(request, callbacks!, cancellationToken);
     }
 }

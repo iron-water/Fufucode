@@ -21,7 +21,7 @@ public sealed record KernelEvent(string Kind, PureAgentMessage? Message = null, 
 }
 
 public sealed record GenerationFrame(string? Model, string? Reasoning, IReadOnlyList<string> Names,
-    IReadOnlyList<PureToolDefinition>? Tools);
+    IReadOnlyList<PureToolDefinition>? Tools, bool NativeWebSearch = false);
 public sealed record SessionSelection(string? Model, string Thinking, string Mode, ApprovalLevel Approval);
 
 public interface IKernelEventLog

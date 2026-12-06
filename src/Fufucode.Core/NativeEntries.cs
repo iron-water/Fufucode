@@ -43,6 +43,19 @@ internal static class NativeEntries
                     writer.WriteString("thinking", message.ReasoningContent);
                     writer.WriteEndObject();
                 }
+                if (message.Role == PureAgentRole.Assistant && message.WebSearches is { Count: > 0 } searches)
+                {
+                    foreach (var search in searches)
+                    {
+                        writer.WriteStartObject();
+                        writer.WriteString("type", "toolCall");
+                        writer.WriteString("id", search.Id);
+                        writer.WriteString("name", "web_search");
+                        writer.WritePropertyName("arguments");
+                        WriteArguments(writer, PureWebSearchFormat.FormatArgumentsJson(search.Query));
+                        writer.WriteEndObject();
+                    }
+                }
                 if (!string.IsNullOrEmpty(message.Content))
                 {
                     writer.WriteStartObject();

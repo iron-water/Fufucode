@@ -120,7 +120,8 @@ public sealed class NativeAgentLoop
                 ? WithoutImages(conversationHistory)
                 : conversationHistory.ToArray();
             var request = new PureModelRequest(requestMessages, roundNames, requestModel, roundDefinitions,
-                frame is null ? options.ReasoningEffort : frame.Reasoning);
+                frame is null ? options.ReasoningEffort : frame.Reasoning,
+                NativeWebSearch: frame?.NativeWebSearch ?? options.NativeWebSearch);
             RequestContext? context = null;
             PureModelResponse response;
             try
@@ -183,7 +184,13 @@ public sealed class NativeAgentLoop
             {
                 var finalText = response.Text ?? "";
                 var finalMsg = new PureAgentMessage(PureAgentRole.Assistant, finalText,
-                    Usage: response.Usage) { EntryId = context.ResponseId, ReasoningContent = response.ReasoningContent, ProviderState = response.ProviderState };
+                    Usage: response.Usage)
+                {
+                    EntryId = context.ResponseId,
+                    ReasoningContent = response.ReasoningContent,
+                    ProviderState = response.ProviderState,
+                    WebSearches = response.WebSearches,
+                };
                 conversationHistory.Add(finalMsg);
                 options.OnMessageAppended?.Invoke(finalMsg);
                 if(options.EndRound is not null) await options.EndRound(cancellationToken);
@@ -212,7 +219,13 @@ public sealed class NativeAgentLoop
                 PureAgentRole.Assistant,
                 response.Text ?? "",
                 ToolCalls: response.ToolCalls,
-                Usage: response.Usage) { EntryId = context.ResponseId, ReasoningContent = response.ReasoningContent, ProviderState = response.ProviderState };
+                Usage: response.Usage)
+            {
+                EntryId = context.ResponseId,
+                ReasoningContent = response.ReasoningContent,
+                ProviderState = response.ProviderState,
+                WebSearches = response.WebSearches,
+            };
             conversationHistory.Add(assistantToolMsg);
             options.OnMessageAppended?.Invoke(assistantToolMsg);
 

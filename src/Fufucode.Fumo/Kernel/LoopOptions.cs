@@ -12,6 +12,7 @@ public sealed record LoopOptions
     public Func<PureToolCall, CancellationToken, Task<bool>>? ApprovalGate { get; init; }
     public Func<string?>? TakeSteering { get; init; }
     public string? ReasoningEffort { get; init; }
+    public bool NativeWebSearch { get; init; }
     public Func<CancellationToken, Task>? PrepareRequest { get; init; }
     public Action<PureUsage>? OnModelUsage { get; init; }
     public Func<CancellationToken, Task<bool>>? RecoverFromContextOverflow { get; init; }

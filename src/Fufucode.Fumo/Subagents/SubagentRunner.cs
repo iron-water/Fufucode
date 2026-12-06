@@ -907,7 +907,9 @@ public sealed class SubagentRunner : IDisposable
         };
         if (isResume)
             engine.RestoreHistory(turnContext!.ResumeHistory!);
-        var request = new PureModelRequest(messages, requestToolNames, resolvedModel, requestToolDefinitions, resolvedEffort);
+        var childNativeWebSearch = policy.AllowedEffects.HasFlag(ToolEffect.Network) && parentFrame?.NativeWebSearch == true;
+        var request = new PureModelRequest(messages, requestToolNames, resolvedModel, requestToolDefinitions, resolvedEffort,
+            NativeWebSearch: childNativeWebSearch);
 
         var trace = new List<SubagentToolTrace>();
         var usageAccumulator = new UsageAccumulator();

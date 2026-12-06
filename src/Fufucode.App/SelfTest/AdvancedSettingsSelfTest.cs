@@ -68,6 +68,8 @@ public static class AdvancedSettingsSelfTest
             Check(store.Current.Fumo?.LoadShellProfile == true, "加载配置文件开关落盘");
             Find<NumericUpDown>("advanced-fumo-command-timeout").Value = 900;
             Check(store.Current.Fumo?.CommandTimeoutSeconds == 900, "默认超时落盘");
+            Find<ToggleSwitch>("advanced-fumo-native-web-search").IsChecked = false;
+            Check(store.Current.Fumo?.NativeWebSearch == false, "模型原生联网搜索开关落盘");
             Save(window, "advanced-changed.png");
 
             Find<Button>("advanced-fumo-reset").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));

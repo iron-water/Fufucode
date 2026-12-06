@@ -30,6 +30,7 @@ internal static class NativeProtocolClientTests
         await ResponsesRequestShape(checks);
         await ResponsesStreamAndReplay(checks);
         await ResponsesRecoveriesAndFailures(checks);
+        await NativeWebSearchProtocols(checks);
         await EngineRoundTrip(checks);
     }
 
@@ -432,6 +433,133 @@ internal static class NativeProtocolClientTests
         var single = await once.GenerateAsync(Request([new(PureAgentRole.User, "hi")], "gpt-5.5"));
         checks.Check(single.Text == "你好" && single.ReasoningContent == "想" && single.FinishReason == "stop" &&
                      single.ProviderState!.Contains("E2"), "一次性 Responses 响应解析正文、推理摘要与加密推理");
+    }
+
+    // ───────────────────────── 原生联网搜索（三协议） ─────────────────────────
+
+    private static async Task NativeWebSearchProtocols(Checks checks)
+    {
+        // 1. Anthropic Messages：注入 web_search_20250305、SSE/非流式解析 server_tool_use/result/citations、ProviderState 回放与降级。
+        string[] anthropicSearchStream =
+        [
+            AnthropicFinal,
+            """{"type":"content_block_start","index":0,"content_block":{"type":"server_tool_use","id":"srvtoolu_1","name":"web_search","input":{}}}""",
+            """{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"query\":\".NET 11 release\"}"}}""",
+            """{"type":"content_block_stop","index":0}""",
+            """{"type":"content_block_start","index":1,"content_block":{"type":"web_search_tool_result","tool_use_id":"srvtoolu_1","content":[{"type":"web_search_result","url":"https://dotnet.microsoft.com/policy","title":"Policy","encrypted_content":"ENC-WS-1","page_age":null}]}}""",
+            """{"type":"content_block_stop","index":1}""",
+            """{"type":"content_block_start","index":2,"content_block":{"type":"text","text":""}}""",
+            """{"type":"content_block_delta","index":2,"delta":{"type":"citations_delta","citation":{"type":"web_search_result_location","url":"https://dotnet.microsoft.com/policy","title":"Policy","cited_text":"Released Nov 10, 2026","encrypted_index":"IDX-1"}}}""",
+            """{"type":"content_block_delta","index":2,"delta":{"type":"text_delta","text":"Nov 10, 2026"}}""",
+            """{"type":"content_block_stop","index":2}""",
+            """{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":12}}""",
+            """{"type":"message_stop"}""",
+        ];
+        var anthHandler = new Scripted()
+            .ThenSse(anthropicSearchStream)
+            .ThenSse(AnthropicText("follow-up"))
+            .Then(400, """{"error":{"type":"invalid_request_error","message":"encrypted_content in web_search_tool_result cannot be decrypted"}}""")
+            .ThenSse(AnthropicText("stripped-ok"));
+        using var anthClient = new AnthropicMessagesModelClient("https://api.anthropic.com", "k", "claude-opus-5-5", new HttpClient(anthHandler)) { MaxAttempts = 1 };
+        var anthEvents = new List<PureWebSearchEvent>();
+        var anthResp = await anthClient.GenerateStreamingAsync(
+            new PureModelRequest([new(PureAgentRole.User, "release?")], Array.Empty<string>(), "claude-opus-5-5", NativeWebSearch: true),
+            new ModelStreamCallbacks { OnWebSearch = anthEvents.Add });
+        var anthTools = anthHandler.Requests[0].Body.RootElement.GetProperty("tools").EnumerateArray().ToArray();
+        checks.Check(anthTools.Length == 1 && anthTools[0].GetProperty("type").GetString() == "web_search_20250305" &&
+                     anthTools[0].GetProperty("name").GetString() == "web_search",
+            "Anthropic NativeWebSearch=true 在无客户端工具时也能注入 web_search_20250305");
+        checks.Check(anthEvents.Any(e => !e.Completed && e.Query == ".NET 11 release") &&
+                     anthEvents.Any(e => e.Completed && e.Sources?.Single().Url == "https://dotnet.microsoft.com/policy"),
+            "Anthropic SSE 实时派发服务端搜索开始与结果事件");
+        checks.Check(anthResp.ToolCalls.Count == 0 &&
+                     anthResp.WebSearches?.Single().Sources?.Single().Snippet == "Released Nov 10, 2026",
+            "Anthropic 服务端搜索不进入 ToolCalls，且 citations_delta 补全摘录");
+        checks.Check(anthResp.ProviderState is { } anthState &&
+                     anthState.Contains("ENC-WS-1") && anthState.Contains(".NET 11 release") && anthState.Contains("IDX-1"),
+            "Anthropic ProviderState 保留 server_tool_use 输入、encrypted_content 与 citations");
+
+        // 下一轮逐字节回放服务端搜索块；网关拒绝时自动剥离重发。
+        var anthHistory = new PureAgentMessage[]
+        {
+            new(PureAgentRole.User, "release?"),
+            new(PureAgentRole.Assistant, anthResp.Text ?? "") { ProviderState = anthResp.ProviderState },
+            new(PureAgentRole.User, "details?"),
+        };
+        await anthClient.GenerateStreamingAsync(new PureModelRequest(anthHistory, Array.Empty<string>(), "claude-opus-5-5", NativeWebSearch: true));
+        var replayedBlocks = anthHandler.Requests[1].Body.RootElement.GetProperty("messages")[1].GetProperty("content").EnumerateArray().ToArray();
+        checks.Check(replayedBlocks.Any(b => b.GetProperty("type").GetString() == "web_search_tool_result" &&
+                                             b.GetProperty("content")[0].GetProperty("encrypted_content").GetString() == "ENC-WS-1"),
+            "Anthropic 续轮逐字节回放 web_search_tool_result（含 encrypted_content）");
+
+        await anthClient.GenerateStreamingAsync(new PureModelRequest(anthHistory, Array.Empty<string>(), "claude-opus-5-5", NativeWebSearch: true));
+        var strippedBlocks = anthHandler.Requests[3].Body.RootElement.GetProperty("messages")[1].GetProperty("content").EnumerateArray().ToArray();
+        checks.Check(strippedBlocks.All(b => b.GetProperty("type").GetString() is not ("server_tool_use" or "web_search_tool_result")) &&
+                     !strippedBlocks[0].TryGetProperty("citations", out _),
+            "Anthropic 网关拒绝回放搜索块时自动剥离并重发成功");
+
+        // 客户端显式声明同名 web_search 工具时跳过注入；网关拒绝 web_search_20250305 时自动降级。
+        var anthCollide = new Scripted()
+            .ThenSse(AnthropicText("custom"))
+            .Then(400, """{"error":{"type":"invalid_request_error","message":"Unsupported tool type: web_search_20250305"}}""")
+            .ThenSse(AnthropicText("degraded"));
+        using var anthDeg = new AnthropicMessagesModelClient("https://gw.example", "k", "m", new HttpClient(anthCollide)) { MaxAttempts = 1 };
+        await anthDeg.GenerateStreamingAsync(new PureModelRequest([new(PureAgentRole.User, "q")], ["web_search"], "m", NativeWebSearch: true));
+        checks.Equal(1, anthCollide.Requests[0].Body.RootElement.GetProperty("tools").GetArrayLength(),
+            "Anthropic 客户端已声明同名 web_search 时不重复注入服务端工具");
+        await anthDeg.GenerateStreamingAsync(new PureModelRequest([new(PureAgentRole.User, "q")], Array.Empty<string>(), "m", NativeWebSearch: true));
+        checks.Check(!anthCollide.Requests[2].Body.RootElement.TryGetProperty("tools", out _),
+            "Anthropic 网关拒绝 web_search_20250305 时自动降级去掉后重发成功");
+
+        // 2. OpenAI Responses：注入 web_search + include sources、SSE 解析与去重、url_citation 补标题、逐项降级。
+        string[] responsesSearchStream =
+        [
+            """{"type":"response.created","response":{"model":"gpt-6.2-astra"}}""",
+            """{"type":"response.output_text.delta","output_index":0,"delta":"Checking."}""",
+            """{"type":"response.output_item.added","output_index":1,"item":{"type":"web_search_call","id":"ws_1","status":"in_progress","action":{"type":"search","query":".NET 11"}}}""",
+            """{"type":"response.output_item.done","output_index":1,"item":{"type":"web_search_call","id":"ws_1","status":"completed","action":{"type":"search","query":".NET 11","sources":[{"type":"url","url":"https://dotnet.microsoft.com/policy"}]}}}""",
+            """{"type":"response.output_text.delta","output_index":2,"delta":"Nov 10, 2026"}""",
+            """{"type":"response.output_item.done","output_index":2,"item":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Nov 10, 2026","annotations":[{"type":"url_citation","url":"https://dotnet.microsoft.com/policy","title":"Microsoft .NET Policy"}]}]}}""",
+            """{"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15}}}""",
+        ];
+        var respHandler = new Scripted()
+            .ThenSse(responsesSearchStream)
+            .Then(400, """{"error":{"message":"Unsupported include value: web_search_call.action.sources","param":"include"}}""")
+            .Then(400, """{"error":{"message":"Tool type 'web_search' is not supported for this model"}}""")
+            .ThenSse(ResponsesText("fallback-ok"));
+        using var respClient = new OpenAiResponsesModelClient("https://api.openai.com/v1", "k", "gpt-6.2-astra", new HttpClient(respHandler)) { MaxAttempts = 1 };
+        var respEvents = new List<PureWebSearchEvent>();
+        var respOut = await respClient.GenerateStreamingAsync(
+            new PureModelRequest([new(PureAgentRole.User, "release?")], Array.Empty<string>(), "gpt-6.2-astra", NativeWebSearch: true),
+            new ModelStreamCallbacks { OnWebSearch = respEvents.Add });
+        var respReq0 = respHandler.Requests[0].Body.RootElement;
+        checks.Check(respReq0.GetProperty("tools")[0].GetProperty("type").GetString() == "web_search" &&
+                     respReq0.GetProperty("include").EnumerateArray().Any(e => e.GetString() == "web_search_call.action.sources"),
+            "Responses NativeWebSearch=true 注入 web_search 工具与 sources include");
+        checks.Check(respOut.ToolCalls.Count == 0 &&
+                     respOut.Text == "Checking.\n\nNov 10, 2026" &&
+                     respOut.WebSearches?.Single().Sources?.Single().Title == "Microsoft .NET Policy" &&
+                     respEvents.Count(e => !e.Completed) == 1,
+            "Responses SSE 聚合 web_search_call、分段隔离 commentary/final_answer 并用 url_citation 补全标题");
+
+        await respClient.GenerateStreamingAsync(
+            new PureModelRequest([new(PureAgentRole.User, "hi")], Array.Empty<string>(), "gpt-4.1-mini", NativeWebSearch: true));
+        var respReqFinal = respHandler.Requests[3].Body.RootElement;
+        checks.Check(!respReqFinal.TryGetProperty("tools", out _) &&
+                     respReqFinal.GetProperty("include").EnumerateArray().All(e => e.GetString() != "web_search_call.action.sources"),
+            "Responses 网关拒绝 sources include 或 web_search 工具时自动逐项降级并保留其余字段");
+
+        // 3. OpenAI Chat Completions：注入 web_search、400 自动降级（流式与非流式）、annotations 解析。
+        var chatHandler = new Scripted()
+            .Then(400, """{"error":{"message":"Invalid value: 'web_search'. Supported values are: 'function'.","param":"tools[0].type"}}""")
+            .Then(200, """{"choices":[{"message":{"role":"assistant","content":"ok","annotations":[{"type":"url_citation","url_citation":{"url":"https://example.com/a","title":"Example A"}}]},"finish_reason":"stop"}]}""");
+        using var chatClient = new OpenAiCompatibleModelClient("https://gw.example/v1", "k", "deepseek", new HttpClient(chatHandler)) { MaxAttempts = 1 };
+        var chatResp = await chatClient.GenerateAsync(
+            new PureModelRequest([new(PureAgentRole.User, "hi")], Array.Empty<string>(), "deepseek", NativeWebSearch: true));
+        checks.Check(chatHandler.Requests[0].Body.RootElement.GetProperty("tools")[0].GetProperty("type").GetString() == "web_search" &&
+                     !chatHandler.Requests[1].Body.RootElement.TryGetProperty("tools", out _) &&
+                     chatResp.WebSearches?.Single().Sources?.Single().Title == "Example A",
+            "Chat Completions 拒绝 web_search 时自动降级重发，并能解析 url_citation annotations");
     }
 
     // ───────────────────────── 完整回合 ─────────────────────────

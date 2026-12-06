@@ -97,6 +97,16 @@ public class OpenAiCompatibleModelClient : IPureModelClient, IStreamingModelClie
                 span.Fail("Timeout");
                 throw AttemptTimeout(error);
             }
+            catch (ModelClientException error) when (request.NativeWebSearch && _webSearchSupported &&
+                                                     error.Kind == ModelClientErrorKind.InvalidRequest &&
+                                                     MentionsWebSearch(error))
+            {
+                // 端点不支持 Chat Completions 的 web_search 工具：降级去掉后立即重试，不消耗重试预算。
+                _webSearchSupported = false;
+                span.Tag("nativeWebSearch", "unsupported");
+                attempt--;
+                continue;
+            }
             catch (Exception error) when (attempt < MaxAttempts && IsRetryable(error))
             {
                 span.Tag($"retry{attempt}", error.GetType().Name);
@@ -177,9 +187,11 @@ public class OpenAiCompatibleModelClient : IPureModelClient, IStreamingModelClie
         RecordUsage(span, usage);
         var finishReason = firstChoice.TryGetProperty("finish_reason", out var finish) &&
                            finish.ValueKind == JsonValueKind.String ? finish.GetString() : null;
+        var webSearches = ChatCompletionSseParser.ReadCitationSearch(messageElem);
         return new PureModelResponse(text, toolCalls, finishReason, usage)
         {
             ReasoningContent = ChatCompletionSseParser.ReadThinking(messageElem),
+            WebSearches = webSearches is null ? null : [webSearches],
         };
     }
 
@@ -245,6 +257,16 @@ public class OpenAiCompatibleModelClient : IPureModelClient, IStreamingModelClie
             {
                 http.Cancel();
                 throw;
+            }
+            catch (ModelClientException error) when (!delivered && request.NativeWebSearch && _webSearchSupported &&
+                                                     error.Kind == ModelClientErrorKind.InvalidRequest &&
+                                                     MentionsWebSearch(error))
+            {
+                // 端点不支持 Chat Completions 的 web_search 工具：降级去掉后立即重试，不消耗重试预算。
+                _webSearchSupported = false;
+                http.Tag("nativeWebSearch", "unsupported");
+                attempt--;
+                continue;
             }
             catch (ModelClientException error) when (attempt < MaxAttempts && !delivered &&
                                                      _streamUsageSupported &&
@@ -317,6 +339,14 @@ public class OpenAiCompatibleModelClient : IPureModelClient, IStreamingModelClie
             choice.AppendThinking(response.ReasoningContent);
             callbacks?.OnThinkingDelta?.Invoke(response.ReasoningContent);
         }
+        if (response.WebSearches is { Count: > 0 } searches)
+        {
+            foreach (var search in searches)
+            {
+                choice.RecordWebSearch(search);
+                callbacks?.OnWebSearch?.Invoke(search);
+            }
+        }
         if (!string.IsNullOrEmpty(response.Text))
         {
             choice.AppendText(response.Text);
@@ -381,7 +411,8 @@ public class OpenAiCompatibleModelClient : IPureModelClient, IStreamingModelClie
 
                     parser.TryApply(sse, callbacks);
                     if (requestStarted != 0 && firstContentMs < 0 && parser.Completion.Primary is { } primary &&
-                        (primary.TextDeltaCount > 0 || primary.ThinkingDeltaCount > 0 || primary.ToolCallChunkCount > 0))
+                        (primary.TextDeltaCount > 0 || primary.ThinkingDeltaCount > 0 ||
+                         primary.ToolCallChunkCount > 0 || primary.WebSearchCount > 0))
                         firstContentMs = (long)System.Diagnostics.Stopwatch.GetElapsedTime(requestStarted).TotalMilliseconds;
                 }
             }
@@ -461,7 +492,7 @@ public class OpenAiCompatibleModelClient : IPureModelClient, IStreamingModelClie
         if (string.IsNullOrWhiteSpace(model))
             throw new ModelClientException(ModelClientErrorKind.InvalidRequest,
                 "未配置模型：请在设置中填写端点模型或选择可用模型。");
-        var requestBody = BuildRequestBody(request, model, streaming, _streamUsageSupported);
+        var requestBody = BuildRequestBody(request, model, streaming, _streamUsageSupported, _webSearchSupported);
 
         var json = JsonSerializer.Serialize(requestBody);
         var httpRequest = new HttpRequestMessage(HttpMethod.Post, Endpoint)
@@ -496,12 +527,27 @@ public class OpenAiCompatibleModelClient : IPureModelClient, IStreamingModelClie
     /// <summary>网关明确拒绝 stream_options 后降级，后续请求不再索取流式 usage。</summary>
     private bool _streamUsageSupported = true;
 
+    /// <summary>网关明确拒绝 web_search 工具后降级，后续请求不再携带服务端搜索工具。</summary>
+    private bool _webSearchSupported = true;
+
     // 重试规则与其他原生客户端共用（ModelRetryPolicy）。
     private static bool IsRetryable(Exception error) => ModelRetryPolicy.IsRetryable(error);
 
     private static bool MentionsStreamOptions(ModelClientException error) =>
         (error.ErrorBody ?? "").Contains("stream_options", StringComparison.OrdinalIgnoreCase) ||
         (error.Message ?? "").Contains("stream_options", StringComparison.OrdinalIgnoreCase);
+
+    private static bool MentionsWebSearch(ModelClientException error)
+    {
+        var text = (error.ErrorBody ?? "") + " " + (error.Message ?? "");
+        if (text.Contains("web_search", StringComparison.OrdinalIgnoreCase)) return true;
+        return text.Contains("tools", StringComparison.OrdinalIgnoreCase) &&
+               (text.Contains("function", StringComparison.OrdinalIgnoreCase) ||
+                text.Contains("type", StringComparison.OrdinalIgnoreCase) ||
+                text.Contains("unsupported", StringComparison.OrdinalIgnoreCase) ||
+                text.Contains("invalid", StringComparison.OrdinalIgnoreCase) ||
+                text.Contains("unknown", StringComparison.OrdinalIgnoreCase));
+    }
 
     private static Task DelayBeforeRetryAsync(int attempt, CancellationToken cancellationToken) =>
         ModelRetryPolicy.DelayBeforeRetryAsync(attempt, cancellationToken);
@@ -588,7 +634,7 @@ public class OpenAiCompatibleModelClient : IPureModelClient, IStreamingModelClie
             : body[..ModelClientErrorMapper.MaxErrorBodyLength] + "…";
 
     public static Dictionary<string, object> BuildRequestBody(PureModelRequest request, string model, bool streaming,
-        bool includeStreamUsage = true)
+        bool includeStreamUsage = true, bool includeNativeWebSearch = true)
     {
         var messagesList = new List<object>();
         List<(string CallId, PureImageAttachment Image)>? pendingToolImages = null;
@@ -732,6 +778,10 @@ public class OpenAiCompatibleModelClient : IPureModelClient, IStreamingModelClie
                 type = "function",
                 function = ResolveFunctionTool(tool, definitionsMap, builtinMap)
             });
+        }
+        if (request.NativeWebSearch && includeNativeWebSearch && !SseModelClientBase.HasClientWebSearch(request.ToolNames))
+        {
+            toolsList.Add(new { type = "web_search" });
         }
 
         var requestBody = new Dictionary<string, object>

@@ -77,6 +77,16 @@ internal sealed class FumoEventProjection(ChannelWriter<TuiEvent> writer, int in
                     foreach (var call in calls)
                         if (!string.IsNullOrEmpty(call.Id)) knownCallIds.Add(call.Id);
                 }
+                if (msg.Role == PureAgentRole.Assistant && msg.WebSearches is { Count: > 0 } searches)
+                {
+                    foreach (var search in searches)
+                    {
+                        if (string.IsNullOrEmpty(search.Id)) continue;
+                        toolResultsByCallId[search.Id] = (
+                            PureWebSearchFormat.FormatOutput(search),
+                            !string.IsNullOrWhiteSpace(search.Error));
+                    }
+                }
             }
             foreach (var msg in nativeHistory)
             {

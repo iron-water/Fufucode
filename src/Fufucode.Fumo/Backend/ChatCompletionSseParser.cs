@@ -101,6 +101,7 @@ public sealed class ChatCompletionSseParser
                 ApplyThinkingDelta(delta, choice, effectiveCallbacks);
                 ApplyTextDelta(delta, choice, effectiveCallbacks);
                 ApplyToolCallDeltas(delta, choice, effectiveCallbacks);
+                ApplyAnnotations(delta, choice, effectiveCallbacks);
             }
 
             return applied;
@@ -224,6 +225,38 @@ public sealed class ChatCompletionSseParser
             callbacks?.OnToolCallChunk?.Invoke(id ?? "", name ?? "", arguments);
             callbacks?.OnToolCallChunkIndexed?.Invoke(index, id, name, arguments);
         }
+    }
+
+    private static void ApplyAnnotations(JsonElement delta, StreamedChoice choice, ModelStreamCallbacks? callbacks)
+    {
+        if (ReadCitationSearch(delta) is not { } search) return;
+        choice.RecordWebSearch(search);
+        callbacks?.OnWebSearch?.Invoke(search);
+    }
+
+    internal static PureWebSearchEvent? ReadCitationSearch(JsonElement container)
+    {
+        if (!container.TryGetProperty("annotations", out var annotations) || annotations.ValueKind != JsonValueKind.Array)
+            return null;
+        List<PureWebSearchSource>? sources = null;
+        foreach (var note in annotations.EnumerateArray())
+        {
+            if (note.ValueKind != JsonValueKind.Object) continue;
+            var target = note.TryGetProperty("url_citation", out var nested) && nested.ValueKind == JsonValueKind.Object
+                ? nested : note;
+            if (!target.TryGetProperty("url", out var urlElem) || urlElem.ValueKind != JsonValueKind.String) continue;
+            var url = urlElem.GetString();
+            if (string.IsNullOrWhiteSpace(url)) continue;
+            var title = target.TryGetProperty("title", out var titleElem) && titleElem.ValueKind == JsonValueKind.String
+                ? titleElem.GetString() : null;
+            var snippet = target.TryGetProperty("content", out var contentElem) && contentElem.ValueKind == JsonValueKind.String
+                ? contentElem.GetString() : null;
+            sources ??= new List<PureWebSearchSource>();
+            sources.Add(new PureWebSearchSource(url, title, snippet));
+        }
+        return sources is { Count: > 0 }
+            ? new PureWebSearchEvent("ws_citations", "", Completed: true, Sources: sources)
+            : null;
     }
 
     private static int? TryReadInt(JsonElement element, string propertyName)

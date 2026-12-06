@@ -66,6 +66,11 @@ internal static class ModelRetryPolicy
                 delivered();
                 callbacks.OnToolCallChunkIndexed?.Invoke(index, id, name, arguments);
             },
+            OnWebSearch = search =>
+            {
+                delivered();
+                callbacks.OnWebSearch?.Invoke(search);
+            },
             OnUsage = callbacks.OnUsage,
             OnCompleted = callbacks.OnCompleted,
             OnRestart = callbacks.OnRestart,

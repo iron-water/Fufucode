@@ -359,7 +359,7 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
                 _modelId = request.ModelId ?? _modelId;
                 CompleteInterruptedBatch();
                 Events.Append(new("turn-started", Detail: Host?.Identity));
-                _requestedFrame = new(request.ModelId, request.ReasoningEffort, request.ToolNames.ToArray(), request.ToolDefinitions?.ToArray());
+                _requestedFrame = new(request.ModelId, request.ReasoningEffort, request.ToolNames.ToArray(), request.ToolDefinitions?.ToArray(), request.NativeWebSearch);
                 bool first = Events.Frame is null;
                 if (first) Events.Append(new("frame") { Frame = _requestedFrame });
                 foreach (var msg in request.Messages)
@@ -403,6 +403,7 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
                 ApprovalGate = ApprovalGate,
                 TakeSteering = TakeSteering,
                 ReasoningEffort = request.ReasoningEffort,
+                NativeWebSearch = request.NativeWebSearch,
                 PrepareRequest = ct => PrepareRequestAsync(effectiveModel, ct),
                 OnModelUsage = OnModelUsage,
                 EndRound = Workspace is { } timeline ? timeline.EndRound : null,

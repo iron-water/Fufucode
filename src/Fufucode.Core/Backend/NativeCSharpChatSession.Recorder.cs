@@ -26,6 +26,7 @@ public sealed partial class NativeCSharpChatSession
         private readonly StringBuilder _thinking = new();
         private readonly Dictionary<int, ToolState> _toolsByIndex = new();
         private readonly Dictionary<string, ToolState> _toolsById = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, ToolState> _serverSearches = new(StringComparer.Ordinal);
         private UsageInfo? _usage;
         private bool _assistantAppended;
 
@@ -101,6 +102,49 @@ public sealed partial class NativeCSharpChatSession
             session.Emit(new SessionEvent.ToolCallAppended(_messageId!, tool.ContentIndex, tool.Id, argumentsFragment));
         }
 
+        public void OnWebSearch(PureWebSearchEvent search)
+        {
+            if (string.IsNullOrEmpty(search.Id)) return;
+            EnsureMessage();
+            var argsJson = PureWebSearchFormat.FormatArgumentsJson(search.Query);
+            if (!_serverSearches.TryGetValue(search.Id, out var state))
+            {
+                state = new ToolState(_blocks.Count, search.Id, "web_search")
+                {
+                    HasExplicitId = true,
+                    Status = ToolCallStatus.Running,
+                    StartedTicks = Stopwatch.GetTimestamp(),
+                };
+                state.Arguments.Append(argsJson);
+                _serverSearches[search.Id] = state;
+                _blocks.Add(new ToolCallBlock(state.Id, state.Name, argsJson, ToolCallStatus.Running, null, null, false));
+                session.Emit(new SessionEvent.BlockStarted(
+                    _messageId!, state.ContentIndex, MessageBlockKind.ToolCall, state.Id, state.Name));
+                session.Emit(new SessionEvent.ToolCallAppended(
+                    _messageId!, state.ContentIndex, state.Id, argsJson));
+                session.Emit(new SessionEvent.ToolCallStatusChanged(
+                    _messageId!, state.ContentIndex, state.Id, ToolCallStatus.Running, null));
+            }
+            else if (!string.IsNullOrWhiteSpace(search.Query) && state.Arguments.ToString() != argsJson)
+            {
+                state.Arguments.Clear().Append(argsJson);
+            }
+
+            if (!search.Completed) return;
+
+            var failed = !string.IsNullOrWhiteSpace(search.Error);
+            var nextStatus = failed ? ToolCallStatus.Failed : ToolCallStatus.Completed;
+            var output = PureWebSearchFormat.FormatOutput(search);
+            if (state.Status == nextStatus && string.Equals(state.Output, output, StringComparison.Ordinal)) return;
+            state.Status = nextStatus;
+            state.Output = output;
+            state.DurationMs ??= state.StartedTicks is { } started
+                ? (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds
+                : null;
+            session.Emit(new SessionEvent.ToolCallStatusChanged(
+                _messageId!, state.ContentIndex, state.Id, state.Status, output, state.DurationMs));
+        }
+
         public void OnMessageAppended(PureAgentMessage message)
         {
             if (message.Role == PureAgentRole.User)
@@ -116,6 +160,10 @@ public sealed partial class NativeCSharpChatSession
             // 非流式客户端未必产生 delta：仅在缺失时补真实聚合内容。
             if (_thinkingIndex is null && !string.IsNullOrEmpty(message.ReasoningContent))
                 OnThinkingDelta(message.ReasoningContent);
+            if (message.WebSearches is { Count: > 0 } searches)
+            {
+                foreach (var search in searches) OnWebSearch(search);
+            }
             if (_textIndex is null && message.Content.Length > 0) OnTextDelta(message.Content);
             if (message.ToolCalls is { } calls)
             {
@@ -182,7 +230,7 @@ public sealed partial class NativeCSharpChatSession
         public void Finish(SessionOutcome outcome)
         {
             if (_messageId is null) return;
-            foreach (var tool in _toolsByIndex.Values)
+            foreach (var tool in _toolsByIndex.Values.Concat(_serverSearches.Values))
             {
                 if (tool.Status is not (ToolCallStatus.Pending or ToolCallStatus.Running)) continue;
                 tool.Status = outcome == SessionOutcome.Interrupted ? ToolCallStatus.Cancelled : ToolCallStatus.Failed;
@@ -209,6 +257,7 @@ public sealed partial class NativeCSharpChatSession
             if (_textIndex is { } textIndex) _blocks[textIndex] = new TextBlock(_text.ToString());
             if (_thinkingIndex is { } thinkingIndex) _blocks[thinkingIndex] = new ThinkingBlock(_thinking.ToString());
             foreach (var tool in _toolsByIndex.Values) _blocks[tool.ContentIndex] = tool.Block;
+            foreach (var search in _serverSearches.Values) _blocks[search.ContentIndex] = search.Block;
             for (var index = 0; index < _blocks.Count; index++)
                 session.Emit(new SessionEvent.BlockFinished(_messageId, index, _blocks[index]));
             session.Emit(new SessionEvent.MessageFinished(_messageId,
@@ -218,6 +267,7 @@ public sealed partial class NativeCSharpChatSession
             _blocks.Clear();
             _toolsByIndex.Clear();
             _toolsById.Clear();
+            _serverSearches.Clear();
             _text.Clear();
             _textIndex = null;
             _thinking.Clear();

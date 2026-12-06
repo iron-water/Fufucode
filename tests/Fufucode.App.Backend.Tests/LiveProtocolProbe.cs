@@ -57,4 +57,53 @@ internal static class LiveProtocolProbe
         }
         finally { try { Directory.Delete(workspace, true); } catch (IOException) { } }
     }
+
+    public static async Task<int> RunWebSearchAsync(string api, string baseUrl, string model, string? apiKey)
+    {
+        try
+        {
+            using var handler = new HttpClientHandler { UseProxy = false };
+            using var http = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
+            IPureModelClient client = api switch
+            {
+                ModelApi.OpenAiCompletions => new OpenAiCompatibleModelClient(baseUrl, apiKey, model, http),
+                ModelApi.OpenAiResponses => new OpenAiResponsesModelClient(baseUrl, apiKey, model, http),
+                ModelApi.AnthropicMessages => new AnthropicMessagesModelClient(baseUrl, apiKey, model, http),
+                _ => throw new ArgumentException($"Unsupported api: {api}")
+            };
+            using var disposable = client as IDisposable;
+            var engine = new PureCSharpAgentEngine(modelClient: client, maxIterations: 2);
+            var text = new StringBuilder();
+            var searches = new System.Collections.Generic.List<PureWebSearchEvent>();
+            var callbacks = new NativeAgentCallbacks
+            {
+                Stream = new ModelStreamCallbacks
+                {
+                    OnTextDelta = d => text.Append(d),
+                    OnWebSearch = s => searches.Add(s),
+                },
+            };
+            using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            var result = await engine.RunObservedTurnAsync(new PureModelRequest(
+                [new PureAgentMessage(PureAgentRole.User,
+                    "What is the official release date of .NET 11? Reply in 1 short sentence with source URL.")],
+                Array.Empty<string>(), model, ReasoningEffort: "low", NativeWebSearch: true), callbacks, timeout.Token);
+            var completed = result.Response.WebSearches ?? Array.Empty<PureWebSearchEvent>();
+            var sourcesCount = completed.Sum(s => s.Sources?.Count ?? 0);
+            Console.WriteLine($"[{api}] {model} status={result.Status} {watch.ElapsedMilliseconds}ms usage=in:{result.Usage?.InputTokens} out:{result.Usage?.OutputTokens} events={searches.Count} searches={completed.Count} sources={sourcesCount} providerState={(result.Response.ProviderState is null ? "none" : result.Response.ProviderState.Length + "B")}");
+            Console.WriteLine($"[{api}] reply={result.Response.Text?.Trim()}");
+            foreach (var s in completed)
+                Console.WriteLine($"[{api}] search id={s.Id} query={s.Query} sources={s.Sources?.Count ?? 0} err={s.Error}");
+            var ok = result.Status == PureAgentTurnStatus.Completed && text.Length > 0 &&
+                     result.Response.Text?.Contains("2026", StringComparison.Ordinal) == true;
+            Console.WriteLine((ok ? "PASS" : "FAIL") + $" [{api}] FUMO 原生联网搜索流式回合完成");
+            return ok ? 0 : 1;
+        }
+        catch (Exception error)
+        {
+            Console.WriteLine($"FAIL [{api}] {error.GetType().Name}: {error.Message}");
+            return 1;
+        }
+    }
 }

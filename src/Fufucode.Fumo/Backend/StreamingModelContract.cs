@@ -34,6 +34,9 @@ public sealed class ModelStreamCallbacks
     /// <summary>带分片索引的增强回调；与 <see cref="OnToolCallChunk"/> 可同时使用。</summary>
     public ToolCallChunkHandler? OnToolCallChunkIndexed { get; init; }
 
+    /// <summary>模型服务端原生联网搜索回调（发起与完成，含检索词与返回来源）。</summary>
+    public Action<PureWebSearchEvent>? OnWebSearch { get; init; }
+
     /// <summary>用量帧回调（网关在流中返回 usage 时触发）。</summary>
     public Action<PureUsage>? OnUsage { get; init; }
 
@@ -88,6 +91,8 @@ public sealed class StreamedChoice
     private readonly System.Text.StringBuilder _text = new();
     private readonly System.Text.StringBuilder _thinking = new();
     private readonly Dictionary<int, ToolCallBuilder> _toolCalls = new();
+    private readonly List<PureWebSearchEvent> _webSearches = new();
+    private readonly Dictionary<string, int> _webSearchById = new(StringComparer.Ordinal);
     private Dictionary<string, int>? _indexesById;
     private int _nextImplicitIndex;
 
@@ -102,6 +107,65 @@ public sealed class StreamedChoice
 
     /// <summary>已收到的工具调用分片数量。</summary>
     public int ToolCallChunkCount { get; private set; }
+
+    /// <summary>已记录的模型服务端原生联网搜索事件数量。</summary>
+    public int WebSearchCount => _webSearches.Count;
+
+    /// <summary>已聚合的服务端原生联网搜索记录（按首次出现顺序）。</summary>
+    public IReadOnlyList<PureWebSearchEvent> WebSearches => _webSearches;
+
+    internal void RecordWebSearch(PureWebSearchEvent search)
+    {
+        if (string.IsNullOrEmpty(search.Id)) return;
+        if (_webSearchById.TryGetValue(search.Id, out var index))
+        {
+            var existing = _webSearches[index];
+            var query = string.IsNullOrWhiteSpace(search.Query) ? existing.Query : search.Query;
+            var sources = MergeSources(existing.Sources, search.Sources);
+            var error = !string.IsNullOrWhiteSpace(search.Error) ? search.Error : existing.Error;
+            _webSearches[index] = existing with
+            {
+                Query = query,
+                Completed = existing.Completed || search.Completed,
+                Sources = sources,
+                Error = error,
+            };
+            return;
+        }
+        _webSearchById[search.Id] = _webSearches.Count;
+        _webSearches.Add(search);
+    }
+
+    private static IReadOnlyList<PureWebSearchSource>? MergeSources(
+        IReadOnlyList<PureWebSearchSource>? first,
+        IReadOnlyList<PureWebSearchSource>? second)
+    {
+        if (first is not { Count: > 0 }) return second is { Count: > 0 } ? second : null;
+        if (second is not { Count: > 0 }) return first;
+        var map = new Dictionary<string, PureWebSearchSource>(StringComparer.OrdinalIgnoreCase);
+        var order = new List<string>();
+        foreach (var item in first.Concat(second))
+        {
+            if (string.IsNullOrWhiteSpace(item.Url)) continue;
+            if (!map.TryGetValue(item.Url, out var existing))
+            {
+                map[item.Url] = item;
+                order.Add(item.Url);
+            }
+            else
+            {
+                map[item.Url] = existing with
+                {
+                    Title = string.IsNullOrWhiteSpace(existing.Title) ||
+                            string.Equals(existing.Title, existing.Url, StringComparison.OrdinalIgnoreCase)
+                        ? (string.IsNullOrWhiteSpace(item.Title) ? existing.Title : item.Title)
+                        : existing.Title,
+                    Snippet = string.IsNullOrWhiteSpace(existing.Snippet) ? item.Snippet : existing.Snippet,
+                };
+            }
+        }
+        return order.Select(url => map[url]).ToArray();
+    }
 
     internal void AppendThinking(string delta)
     {
@@ -265,9 +329,11 @@ public sealed class StreamedCompletion
 
         var text = primary.Text;
         var thinking = primary.Thinking;
+        var searches = primary.WebSearches;
         return new PureModelResponse(text.Length > 0 ? text : null, calls, primary.FinishReason, Usage)
         {
             ReasoningContent = thinking.Length > 0 ? thinking : null,
+            WebSearches = searches.Count > 0 ? searches.ToArray() : null,
         };
     }
 }

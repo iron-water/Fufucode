@@ -75,6 +75,8 @@ public sealed partial class AdvancedSettingsViewModel : ObservableObject
     public void SetCommandTimeout(int seconds) =>
         Save(current => current with { CommandTimeoutSeconds = Math.Clamp(seconds, 1, FumoSettings.MaxCommandTimeoutSeconds) });
 
+    public void SetNativeWebSearch(bool value) => Save(current => current with { NativeWebSearch = value });
+
     public void Reset() => Save(_ => new FumoSettings(), clear: true);
 
     private void Save(Func<FumoSettings, FumoSettings> change, bool clear = false)

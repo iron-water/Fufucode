@@ -25,6 +25,10 @@ public sealed class OpenAiResponsesModelClient : SseModelClientBase
     private bool _noStore;
     private bool _effortDowngraded;
     private bool _stripReasoningItems;
+    private bool _noWebSearch;
+    private bool _noWebSearchSources;
+    private bool _webSearchSent;
+    private bool _webSearchSourcesSent;
 
     public OpenAiResponsesModelClient(string baseUrl, string? apiKey = null, string defaultModelId = "",
         HttpClient? httpClient = null, TimeSpan? requestTimeout = null)
@@ -62,7 +66,10 @@ public sealed class OpenAiResponsesModelClient : SseModelClientBase
         if (instructions.Length > 0) body["instructions"] = instructions;
 
         var tools = ResolveTools(request);
-        if (tools.Count > 0)
+        var includeWebSearch = request.NativeWebSearch && !_noWebSearch && !HasClientWebSearch(tools);
+        _webSearchSent = includeWebSearch;
+        _webSearchSourcesSent = false;
+        if (tools.Count > 0 || includeWebSearch)
         {
             var array = new JsonArray();
             foreach (var tool in tools)
@@ -76,6 +83,8 @@ public sealed class OpenAiResponsesModelClient : SseModelClientBase
                     ["strict"] = false,
                 });
             }
+            if (includeWebSearch)
+                array.Add(new JsonObject { ["type"] = "web_search" });
             body["tools"] = array;
         }
 
@@ -87,8 +96,17 @@ public sealed class OpenAiResponsesModelClient : SseModelClientBase
             body["reasoning"] = reasoning;
         }
         if (!_noStore) body["store"] = false;
-        // 无状态续轮需要加密推理内容；非推理模型或不支持的网关拒绝时去掉。
-        if (!_noInclude && !_noStore) body["include"] = new JsonArray("reasoning.encrypted_content");
+        // 无状态续轮需要加密推理内容；启用原生搜索时顺带请求来源列表；网关拒绝可选字段时逐项剥离。
+        if (!_noInclude && !_noStore)
+        {
+            var include = new JsonArray("reasoning.encrypted_content");
+            if (includeWebSearch && !_noWebSearchSources)
+            {
+                include.Add("web_search_call.action.sources");
+                _webSearchSourcesSent = true;
+            }
+            body["include"] = include;
+        }
         if (request.Temperature is { } temperature) body["temperature"] = temperature;
         body["stream"] = streaming;
         body["input"] = BuildInput(request.Messages);
@@ -204,6 +222,17 @@ public sealed class OpenAiResponsesModelClient : SseModelClientBase
             _stripReasoningItems = true;
             return true;
         }
+        if (_webSearchSourcesSent && !_noWebSearchSources && Mentions("web_search_call"))
+        {
+            _noWebSearchSources = true;
+            return true;
+        }
+        if (_webSearchSent && !_noWebSearch &&
+            (Mentions("web_search") || (Mentions("tools") && (Mentions("unsupported") || Mentions("invalid") || Mentions("unknown")))))
+        {
+            _noWebSearch = true;
+            return true;
+        }
         if (Mentions("include") && !_noInclude) { _noInclude = true; return true; }
         if (Mentions("summary") && !_noSummary) { _noSummary = true; return true; }
         if (Mentions("xhigh") && !_effortDowngraded) { _effortDowngraded = true; return true; }
@@ -243,9 +272,13 @@ public sealed class OpenAiResponsesModelClient : SseModelClientBase
         private readonly Dictionary<int, int> _toolByOutput = new();
         private readonly HashSet<int> _argumentsStreamed = new();
         private readonly SortedDictionary<int, JsonNode> _reasoning = new();
+        private readonly HashSet<string> _startedSearches = new(StringComparer.Ordinal);
+        private readonly HashSet<string> _completedSearches = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, string?> _citationTitles = new(StringComparer.OrdinalIgnoreCase);
         private int _nextTool;
         private int _lastSummaryIndex = -1;
         private int _lastSummaryOutput = -1;
+        private int _lastTextOutput = -1;
         private string? _incomplete;
 
         public ResponsesStreamParser() => _choice = Completion.Choice(0);
@@ -271,8 +304,12 @@ public sealed class OpenAiResponsesModelClient : SseModelClientBase
                     if (root.TryGetProperty("response", out var started)) Completion.Model = Str(started, "model");
                     break;
                 case "response.output_item.added":
-                    if (root.TryGetProperty("item", out var added) && Str(added, "type") == "function_call")
-                        StartToolCall(outputIndex, added, callbacks);
+                    if (root.TryGetProperty("item", out var added))
+                    {
+                        var addedType = Str(added, "type");
+                        if (addedType == "function_call") StartToolCall(outputIndex, added, callbacks);
+                        else if (addedType == "web_search_call") HandleWebSearchItem(outputIndex, added, completed: Str(added, "status") == "completed", callbacks);
+                    }
                     break;
                 case "response.function_call_arguments.delta" when Str(root, "delta") is { Length: > 0 } fragment:
                     if (!_toolByOutput.TryGetValue(outputIndex, out var toolIndex)) break;
@@ -282,8 +319,7 @@ public sealed class OpenAiResponsesModelClient : SseModelClientBase
                     callbacks?.OnToolCallChunkIndexed?.Invoke(toolIndex, null, null, fragment);
                     break;
                 case "response.output_text.delta" or "response.refusal.delta" when Str(root, "delta") is { Length: > 0 } text:
-                    _choice.AppendText(text);
-                    callbacks?.OnTextDelta?.Invoke(text);
+                    AppendMessageText(outputIndex, text, callbacks);
                     break;
                 case "response.reasoning_summary_text.delta" or "response.reasoning_text.delta"
                     when Str(root, "delta") is { Length: > 0 } thinking:
@@ -304,7 +340,7 @@ public sealed class OpenAiResponsesModelClient : SseModelClientBase
                     break;
                 case "response.completed":
                 case "response.incomplete":
-                    if (root.TryGetProperty("response", out var final)) Complete(final);
+                    if (root.TryGetProperty("response", out var final)) Complete(final, callbacks);
                     return true;
                 case "response.failed":
                     var failed = root.TryGetProperty("response", out var failure) && failure.TryGetProperty("error", out var failureError)
@@ -326,7 +362,7 @@ public sealed class OpenAiResponsesModelClient : SseModelClientBase
                 {
                     case "message" when item.TryGetProperty("content", out var parts) && parts.ValueKind == JsonValueKind.Array:
                         foreach (var part in parts.EnumerateArray())
-                            if ((Str(part, "text") ?? Str(part, "refusal")) is { Length: > 0 } text) _choice.AppendText(text);
+                            if ((Str(part, "text") ?? Str(part, "refusal")) is { Length: > 0 } text) AppendMessageText(index, text, null);
                         break;
                     case "function_call":
                         StartToolCall(index, item, null);
@@ -335,7 +371,21 @@ public sealed class OpenAiResponsesModelClient : SseModelClientBase
                 FinishItem(index, item, null);
                 index++;
             }
-            Complete(response);
+            Complete(response, null);
+        }
+
+        private void AppendMessageText(int outputIndex, string text, ModelStreamCallbacks? callbacks)
+        {
+            // 搜索前导 commentary 与最终回答属于不同的 message 输出项，之间留空行避免首尾粘连。
+            if (_choice.TextDeltaCount > 0 && outputIndex != _lastTextOutput &&
+                !_choice.Text.EndsWith('\n') && !text.StartsWith('\n'))
+            {
+                _choice.AppendText("\n\n");
+                callbacks?.OnTextDelta?.Invoke("\n\n");
+            }
+            _lastTextOutput = outputIndex;
+            _choice.AppendText(text);
+            callbacks?.OnTextDelta?.Invoke(text);
         }
 
         private void StartToolCall(int outputIndex, JsonElement item, ModelStreamCallbacks? callbacks)
@@ -385,11 +435,124 @@ public sealed class OpenAiResponsesModelClient : SseModelClientBase
                         }
                     }
                     break;
+                case "web_search_call":
+                    HandleWebSearchItem(outputIndex, item, completed: true, callbacks);
+                    break;
+                case "message":
+                    CollectMessageCitations(item);
+                    break;
             }
         }
 
-        private void Complete(JsonElement response)
+        private void HandleWebSearchItem(int outputIndex, JsonElement item, bool completed, ModelStreamCallbacks? callbacks)
         {
+            var id = Str(item, "id") ?? $"ws_{outputIndex}";
+            var query = "";
+            List<PureWebSearchSource>? sources = null;
+            if (item.TryGetProperty("action", out var action) && action.ValueKind == JsonValueKind.Object)
+            {
+                query = Str(action, "query") ?? "";
+                if (query.Length == 0 && action.TryGetProperty("queries", out var queries) && queries.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var q in queries.EnumerateArray())
+                    {
+                        if (q.ValueKind == JsonValueKind.String && q.GetString() is { Length: > 0 } text)
+                        {
+                            query = text;
+                            break;
+                        }
+                    }
+                }
+                if (query.Length == 0)
+                    query = Str(action, "url") ?? Str(action, "pattern") ?? "";
+
+                if (action.TryGetProperty("sources", out var sourcesElem) && sourcesElem.ValueKind == JsonValueKind.Array)
+                {
+                    sources = new List<PureWebSearchSource>();
+                    foreach (var src in sourcesElem.EnumerateArray())
+                    {
+                        var url = Str(src, "url");
+                        if (string.IsNullOrWhiteSpace(url)) continue;
+                        sources.Add(new PureWebSearchSource(url, Str(src, "title")));
+                    }
+                }
+            }
+            if (completed)
+            {
+                var status = Str(item, "status");
+                var error = status is "failed" or "incomplete" ? status : null;
+                if (!_completedSearches.Add(id)) return;
+                var ev = new PureWebSearchEvent(id, query, Completed: true,
+                    Sources: sources is { Count: > 0 } ? sources : null, Error: error);
+                _choice.RecordWebSearch(ev);
+                callbacks?.OnWebSearch?.Invoke(ev);
+            }
+            else if (_startedSearches.Add(id))
+            {
+                var ev = new PureWebSearchEvent(id, query, Completed: false);
+                _choice.RecordWebSearch(ev);
+                callbacks?.OnWebSearch?.Invoke(ev);
+            }
+        }
+
+        private void CollectMessageCitations(JsonElement item)
+        {
+            if (!item.TryGetProperty("content", out var parts) || parts.ValueKind != JsonValueKind.Array) return;
+            foreach (var part in parts.EnumerateArray())
+            {
+                if (!part.TryGetProperty("annotations", out var annotations) || annotations.ValueKind != JsonValueKind.Array) continue;
+                foreach (var note in annotations.EnumerateArray())
+                {
+                    if (Str(note, "type") != "url_citation") continue;
+                    var url = Str(note, "url");
+                    if (string.IsNullOrWhiteSpace(url)) continue;
+                    var title = Str(note, "title");
+                    if (!_citationTitles.ContainsKey(url) || !string.IsNullOrWhiteSpace(title))
+                        _citationTitles[url] = title;
+                }
+            }
+        }
+
+        private void Complete(JsonElement response, ModelStreamCallbacks? callbacks)
+        {
+            if (_citationTitles.Count > 0)
+            {
+                if (_choice.WebSearches.Count > 0)
+                {
+                    foreach (var search in _choice.WebSearches.ToArray())
+                    {
+                        if (search.Sources is not { Count: > 0 }) continue;
+                        var enriched = new List<PureWebSearchSource>(search.Sources.Count);
+                        var changed = false;
+                        foreach (var src in search.Sources)
+                        {
+                            if (_citationTitles.TryGetValue(src.Url, out var title) && !string.IsNullOrWhiteSpace(title) &&
+                                (string.IsNullOrWhiteSpace(src.Title) || string.Equals(src.Title, src.Url, StringComparison.OrdinalIgnoreCase)))
+                            {
+                                enriched.Add(src with { Title = title });
+                                changed = true;
+                            }
+                            else
+                            {
+                                enriched.Add(src);
+                            }
+                        }
+                        if (changed)
+                        {
+                            var updated = search with { Sources = enriched };
+                            _choice.RecordWebSearch(updated);
+                            callbacks?.OnWebSearch?.Invoke(updated);
+                        }
+                    }
+                }
+                else
+                {
+                    var citedSources = _citationTitles.Select(kv => new PureWebSearchSource(kv.Key, kv.Value)).ToArray();
+                    var ev = new PureWebSearchEvent("ws_citations", "", Completed: true, Sources: citedSources);
+                    _choice.RecordWebSearch(ev);
+                    callbacks?.OnWebSearch?.Invoke(ev);
+                }
+            }
             if (Str(response, "status") == "incomplete")
                 _incomplete = response.TryGetProperty("incomplete_details", out var details) ? Str(details, "reason") ?? "incomplete" : "incomplete";
             if (response.TryGetProperty("usage", out var usage) && usage.ValueKind == JsonValueKind.Object)

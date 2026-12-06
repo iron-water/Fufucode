@@ -36,7 +36,65 @@ public sealed record PureModelRequest(
     IReadOnlyList<PureToolDefinition>? ToolDefinitions = null,
     string? ReasoningEffort = null,
     /// <summary>采样温度；null 表示不发送该字段，沿用端点默认值。</summary>
-    double? Temperature = null);
+    double? Temperature = null,
+    /// <summary>是否允许模型使用线协议自带的服务端联网搜索；仅在端点支持且未与客户端工具同名冲突时发送。</summary>
+    bool NativeWebSearch = false);
+
+/// <summary>模型服务端原生联网搜索返回的单条来源。</summary>
+public sealed record PureWebSearchSource(
+    string Url,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    string? Title = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    string? Snippet = null);
+
+/// <summary>模型服务端原生联网搜索观测记录（不进入客户端 ToolCalls，不触发本地工具调度）。</summary>
+public sealed record PureWebSearchEvent(
+    string Id,
+    string Query,
+    bool Completed,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    IReadOnlyList<PureWebSearchSource>? Sources = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    string? Error = null);
+
+/// <summary>服务端原生搜索结果的统一 Markdown 格式化，供实时卡片与历史回放共用。</summary>
+public static class PureWebSearchFormat
+{
+    public static string FormatArgumentsJson(string? query) =>
+        System.Text.Json.JsonSerializer.Serialize(new Dictionary<string, string> { ["query"] = query ?? "" });
+
+    public static string FormatOutput(PureWebSearchEvent search)
+    {
+        if (!string.IsNullOrWhiteSpace(search.Error))
+            return $"搜索失败：{search.Error.Trim()}";
+        if (search.Sources is not { Count: > 0 } sources)
+            return "未返回来源链接。";
+
+        var sb = new System.Text.StringBuilder();
+        for (var i = 0; i < sources.Count; i++)
+        {
+            var source = sources[i];
+            if (string.IsNullOrWhiteSpace(source.Url)) continue;
+            if (sb.Length > 0) sb.Append('\n');
+            var title = string.IsNullOrWhiteSpace(source.Title) ||
+                        string.Equals(source.Title.Trim(), source.Url.Trim(), StringComparison.OrdinalIgnoreCase)
+                ? source.Url.Trim()
+                : source.Title.Trim();
+            sb.Append("- [").Append(EscapeMarkdownLabel(title)).Append("](").Append(source.Url.Trim()).Append(')');
+            if (!string.IsNullOrWhiteSpace(source.Snippet))
+            {
+                var snippet = source.Snippet.Replace('\r', ' ').Replace('\n', ' ').Trim();
+                if (snippet.Length > 240) snippet = snippet[..240] + "…";
+                sb.Append("\n  ").Append(snippet);
+            }
+        }
+        return sb.Length > 0 ? sb.ToString() : "未返回来源链接。";
+    }
+
+    private static string EscapeMarkdownLabel(string label) =>
+        label.Replace("[", "\\[").Replace("]", "\\]");
+}
 
 /// <summary>
 /// 图片附件。Base64 数据只在内存与模型请求里存在；落盘时改写成 <see cref="FilePath"/>，
@@ -71,6 +129,10 @@ public sealed record PureAgentMessage(
     /// </summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? ProviderState { get; init; }
+
+    /// <summary>本轮模型在服务端执行的原生联网搜索记录（仅用于展示与历史回放，不作为客户端工具调用）。</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<PureWebSearchEvent>? WebSearches { get; init; }
 }
 
 /// <summary>一次模型响应的用量（未知字段保持 null，不补零）。</summary>
@@ -90,6 +152,9 @@ public sealed record PureModelResponse(string? Text, IReadOnlyList<PureToolCall>
 
     /// <summary>协议私有的回传状态，写入助手消息的 <see cref="PureAgentMessage.ProviderState"/>。</summary>
     public string? ProviderState { get; init; }
+
+    /// <summary>本轮模型在服务端执行的原生联网搜索记录。</summary>
+    public IReadOnlyList<PureWebSearchEvent>? WebSearches { get; init; }
 
     public static PureModelResponse FromText(string text) => new(text, Array.Empty<PureToolCall>());
 

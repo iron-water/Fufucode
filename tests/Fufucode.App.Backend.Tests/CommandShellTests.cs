@@ -62,9 +62,10 @@ internal static class CommandShellTests
         var layout = new AppDataLayout(Path.Combine(workspace, "data"));
         var store = new AppSettingsStore(layout);
         checks.Check(store.Current.Fumo is null, "旧设置没有 fumo 字段时按默认处理");
-        store.Update(current => current with { Fumo = new FumoSettings(CommandShells.Cmd, true, 42) });
+        checks.Check(new FumoSettings().NativeWebSearch, "FUMO 默认允许模型原生联网搜索");
+        store.Update(current => current with { Fumo = new FumoSettings(CommandShells.Cmd, true, 42, NativeWebSearch: false) });
         var reloaded = new AppSettingsStore(layout).Current.Fumo;
-        checks.Equal(new FumoSettings(CommandShells.Cmd, true, 42), reloaded, "FUMO 高级设置写盘后可原样读回");
+        checks.Equal(new FumoSettings(CommandShells.Cmd, true, 42, NativeWebSearch: false), reloaded, "FUMO 高级设置（含原生联网搜索）写盘后可原样读回");
         checks.Throws<ArgumentException>(() => store.Update(current => current with { Fumo = new FumoSettings(CommandTimeoutSeconds: 0) }),
             "命令超时必须在 1–3600 秒内");
         checks.Throws<ArgumentException>(() => store.Update(current => current with { Fumo = new FumoSettings(Shell: "cmd & calc") }),
