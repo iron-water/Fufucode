@@ -10,12 +10,12 @@ using Fufucode.Core.Backend;
 namespace Fufucode.App.Backend.Tests;
 
 /// <summary>
-/// OpenAI 兼容端点的模型目录测试（对接本机 Magpie 等网关）：
+/// 模型目录测试（对接本机 Magpie、OpenAI、Anthropic、Google Gemini 等端点）：
 /// 1. 解析 data[] 形状（Magpie / OpenAI）；
-/// 2. 解析 models[] 形状（Ollama 等）；
-/// 3. 读取 display_name、context_length、推理档位；
+/// 2. 解析 models[] 形状（Ollama / Gemini）；
+/// 3. 读取 display_name/displayName、context_length/inputTokenLimit、推理档位；
 /// 4. 去重、跳过无 id 的条目、按 id 排序；
-/// 5. URL 归一化：/v1、/v1/chat/completions、/v1/models 都能拼出 /v1/models；
+/// 5. URL 归一化：/v1、/v1/chat/completions、/v1/models、/v1beta 都能拼出对应目录地址；
 /// 6. 真实 HTTP 往返与失败路径。
 /// </summary>
 internal static class ModelCatalogTests
@@ -52,6 +52,15 @@ internal static class ModelCatalogTests
         var ollama = ModelCatalogClient.Parse(System.Text.Json.JsonDocument.Parse(ollamaShape).RootElement);
         checks.Equal(2, ollama.Count, "解析 models[] 形状");
         checks.Check(ollama.All(m => m.DisplayName == m.Id), "缺少 display_name 时回退到 id");
+
+        // 2b. Google Gemini /v1beta/models：去掉 models/ 前缀，读取 displayName 与 inputTokenLimit
+        const string geminiShape = """
+        { "models": [ { "name": "models/gemini-2.5-pro", "displayName": "Gemini 2.5 Pro", "inputTokenLimit": 1048576 } ] }
+        """;
+        var gemini = ModelCatalogClient.Parse(System.Text.Json.JsonDocument.Parse(geminiShape).RootElement);
+        checks.Check(gemini.Count == 1 && gemini[0].Id == "gemini-2.5-pro" &&
+                     gemini[0].DisplayName == "Gemini 2.5 Pro" && gemini[0].ContextLength == 1048576,
+            "解析 Gemini models[] 形状：去 models/ 前缀并读 displayName / inputTokenLimit");
 
         // 3. 去重、跳过无 id、排序
         const string messy = """
@@ -109,6 +118,23 @@ internal static class ModelCatalogTests
             checks.ThrowsAsync<HttpRequestException>(
                 () => client.ListAsync("http://127.0.0.1:3425/v1/chat/completions"),
                 "非 2xx 如实抛出而不是返回空目录").GetAwaiter().GetResult();
+        }
+
+        using (var handler = new StubHandler((request, _) =>
+        {
+            checks.Check(request.RequestUri!.AbsoluteUri == "https://generativelanguage.googleapis.com/v1beta/models" &&
+                         request.Headers.TryGetValues("x-goog-api-key", out var vals) && vals.Single() == "gk-1" &&
+                         request.Headers.Authorization is null,
+                "Gemini 模型目录自动补全 /v1beta/models 并走 x-goog-api-key");
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(geminiShape, Encoding.UTF8, "application/json"),
+            };
+        }))
+        using (var client = new ModelCatalogClient(new HttpClient(handler)))
+        {
+            var models = await client.ListAsync("https://generativelanguage.googleapis.com", "gk-1", api: ModelApi.GoogleGenerativeAi);
+            checks.Equal("gemini-2.5-pro", models.Single().Id, "Gemini 目录 HTTP 往返成功");
         }
     }
 

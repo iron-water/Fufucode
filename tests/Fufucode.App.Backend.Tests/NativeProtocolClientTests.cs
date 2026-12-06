@@ -30,6 +30,7 @@ internal static class NativeProtocolClientTests
         await ResponsesRequestShape(checks);
         await ResponsesStreamAndReplay(checks);
         await ResponsesRecoveriesAndFailures(checks);
+        await GoogleGeminiProtocol(checks);
         await NativeWebSearchProtocols(checks);
         await EngineRoundTrip(checks);
     }
@@ -84,6 +85,7 @@ internal static class NativeProtocolClientTests
         checks.Equal(ModelApi.OpenAiCompletions, ModelApi.Normalize(null), "未设置协议时按 Chat Completions，旧配置不变");
         checks.Check(ModelApi.CreateClient("anthropic-messages", "https://api.anthropic.com", "k", "m") is AnthropicMessagesModelClient &&
                      ModelApi.CreateClient("openai-responses", "https://api.openai.com/v1", "k", "m") is OpenAiResponsesModelClient &&
+                     ModelApi.CreateClient("google-generative-ai", "https://generativelanguage.googleapis.com/v1beta", "k", "m") is GoogleGeminiModelClient &&
                      ModelApi.CreateClient(null, "https://x/v1", "k", "m") is OpenAiCompatibleModelClient,
             "协议工厂按配置创建对应原生客户端");
         checks.Throws<ArgumentException>(() => ModelApi.CreateClient("grpc", "https://x", null, "m"), "未知协议直接报错，不退回 Chat Completions");
@@ -102,6 +104,9 @@ internal static class NativeProtocolClientTests
         checks.Equal("https://api.anthropic.com/v1/messages", new AnthropicMessagesModelClient("https://api.anthropic.com").Endpoint, "Anthropic 根地址补全 /v1/messages");
         checks.Equal("https://gw.example/v1/messages", new AnthropicMessagesModelClient("https://gw.example/v1/").Endpoint, "Anthropic …/v1 地址补全 /messages");
         checks.Equal("https://api.openai.com/v1/responses", new OpenAiResponsesModelClient("https://api.openai.com/v1").Endpoint, "Responses 地址补全 /responses");
+        checks.Equal("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent",
+            new GoogleGeminiModelClient("https://generativelanguage.googleapis.com", defaultModelId: "gemini-2.5-pro").Endpoint,
+            "Gemini 根地址补全 /v1beta/models/{model}:generateContent");
     }
 
     // ───────────────────────── Anthropic ─────────────────────────
@@ -446,10 +451,10 @@ internal static class NativeProtocolClientTests
             """{"type":"content_block_start","index":0,"content_block":{"type":"server_tool_use","id":"srvtoolu_1","name":"web_search","input":{}}}""",
             """{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"query\":\".NET 11 release\"}"}}""",
             """{"type":"content_block_stop","index":0}""",
-            """{"type":"content_block_start","index":1,"content_block":{"type":"web_search_tool_result","tool_use_id":"srvtoolu_1","content":[{"type":"web_search_result","url":"https://dotnet.microsoft.com/policy","title":"Policy","encrypted_content":"ENC-WS-1","page_age":null}]}}""",
+            """{"type":"content_block_start","index":1,"content_block":{"type":"web_search_tool_result","tool_use_id":"srvtoolu_1","content":[{"type":"web_search_result","url":"https://dotnet.microsoft.com/policy","title":"Policy","snippet":"Official support table","encrypted_content":"ENC-WS-1","page_age":null},{"type":"web_search_result","url":"https://dotnet.microsoft.com/alt","title":"Alt","encrypted_content":"ENC-WS-2","page_age":null}]}}""",
             """{"type":"content_block_stop","index":1}""",
             """{"type":"content_block_start","index":2,"content_block":{"type":"text","text":""}}""",
-            """{"type":"content_block_delta","index":2,"delta":{"type":"citations_delta","citation":{"type":"web_search_result_location","url":"https://dotnet.microsoft.com/policy","title":"Policy","cited_text":"Released Nov 10, 2026","encrypted_index":"IDX-1"}}}""",
+            """{"type":"content_block_delta","index":2,"delta":{"type":"citations_delta","citation":{"type":"web_search_result_location","url":"https://dotnet.microsoft.com/alt","title":"Alt","cited_text":"Released Nov 10, 2026","encrypted_index":"IDX-1"}}}""",
             """{"type":"content_block_delta","index":2,"delta":{"type":"text_delta","text":"Nov 10, 2026"}}""",
             """{"type":"content_block_stop","index":2}""",
             """{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":12}}""",
@@ -470,11 +475,13 @@ internal static class NativeProtocolClientTests
                      anthTools[0].GetProperty("name").GetString() == "web_search",
             "Anthropic NativeWebSearch=true 在无客户端工具时也能注入 web_search_20250305");
         checks.Check(anthEvents.Any(e => !e.Completed && e.Query == ".NET 11 release") &&
-                     anthEvents.Any(e => e.Completed && e.Sources?.Single().Url == "https://dotnet.microsoft.com/policy"),
-            "Anthropic SSE 实时派发服务端搜索开始与结果事件");
+                     anthEvents.Any(e => e.Completed && e.Sources?.First().Url == "https://dotnet.microsoft.com/policy" &&
+                                         e.Sources.First().Snippet == "Official support table"),
+            "Anthropic SSE 实时派发服务端搜索开始与结果事件（含 DeepSeek/Anthropic snippet）");
         checks.Check(anthResp.ToolCalls.Count == 0 &&
-                     anthResp.WebSearches?.Single().Sources?.Single().Snippet == "Released Nov 10, 2026",
-            "Anthropic 服务端搜索不进入 ToolCalls，且 citations_delta 补全摘录");
+                     anthResp.WebSearches?.Single().Sources?[0].Snippet == "Official support table" &&
+                     anthResp.WebSearches?.Single().Sources?[1].Snippet == "Released Nov 10, 2026",
+            "Anthropic 服务端搜索不进入 ToolCalls，同时保留结果 snippet 与 citations_delta 摘录");
         checks.Check(anthResp.ProviderState is { } anthState &&
                      anthState.Contains("ENC-WS-1") && anthState.Contains(".NET 11 release") && anthState.Contains("IDX-1"),
             "Anthropic ProviderState 保留 server_tool_use 输入、encrypted_content 与 citations");
@@ -560,6 +567,145 @@ internal static class NativeProtocolClientTests
                      !chatHandler.Requests[1].Body.RootElement.TryGetProperty("tools", out _) &&
                      chatResp.WebSearches?.Single().Sources?.Single().Title == "Example A",
             "Chat Completions 拒绝 web_search 时自动降级重发，并能解析 url_citation annotations");
+
+        // 4. 官方 DeepSeek Chat Completions：优先 deepseek_web_search、流式/非流式 server_tool_calls 解析、被拒时退回 web_search 再关闭；
+        //    第三方 DeepSeek（如 opencode-zen/deepseek-*）继续发标准 web_search 以支持 Magpie 网关代搜。
+        string[] dsChatStream =
+        [
+            """{"id":"c1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","content":null}}]}""",
+            """{"id":"c1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":".NET 11 released Nov 10, 2026."}}]}""",
+            """{"id":"c1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"","server_tool_calls":[{"index":0,"calls":[{"index":0,"id":"srvtoolu_ds_00","type":"deepseek_web_search","action":{"type":"search","queries":[".NET 11 release date"]},"status":"completed","sources":[{"type":"url","url":"https://dotnet.microsoft.com/11","title":".NET 11 Release","snippet":"Released November 10, 2026."}]}]}]},"finish_reason":"stop"}]}""",
+        ];
+        var dsChatHandler = new Scripted()
+            .ThenSse(dsChatStream)
+            .Then(400, """{"error":{"message":"DeepSeek: deepseek_web_search is unavailable for model deepseek-v4-pro."}}""")
+            .Then(200, """{"choices":[{"message":{"role":"assistant","content":"ok","server_tool_calls":[{"index":0,"calls":[{"id":"srvtoolu_ds_01","type":"deepseek_web_search","action":{"type":"search","queries":["q2"]},"status":"completed","sources":[{"url":"https://example.com/ds","title":"DS","snippet":"ds-snippet"}]}]}]},"finish_reason":"stop"}]}""");
+        using var dsChatClient = new OpenAiCompatibleModelClient("http://127.0.0.1:3425/v1", "k", "deepseek/deepseek-flash", new HttpClient(dsChatHandler)) { MaxAttempts = 1 };
+        var dsChatEvents = new List<PureWebSearchEvent>();
+        var dsChatOut = await dsChatClient.GenerateStreamingAsync(
+            new PureModelRequest([new(PureAgentRole.User, "release?")], Array.Empty<string>(), "deepseek/deepseek-flash", ReasoningEffort: "low", NativeWebSearch: true),
+            new ModelStreamCallbacks { OnWebSearch = dsChatEvents.Add });
+        checks.Check(dsChatHandler.Requests[0].Body.RootElement.GetProperty("tools")[0].GetProperty("type").GetString() == "deepseek_web_search" &&
+                     dsChatOut.WebSearches?.Single().Query == ".NET 11 release date" &&
+                     dsChatOut.WebSearches?.Single().Sources?.Single().Snippet == "Released November 10, 2026." &&
+                     dsChatEvents.Count == 1,
+            "官方 DeepSeek Chat Completions 发送 deepseek_web_search 并解析流式 server_tool_calls 卡片");
+
+        var dsV4Out = await dsChatClient.GenerateAsync(
+            new PureModelRequest([new(PureAgentRole.User, "q")], Array.Empty<string>(), "deepseek/deepseek-v4-pro", NativeWebSearch: true));
+        checks.Check(dsChatHandler.Requests[1].Body.RootElement.GetProperty("tools")[0].GetProperty("type").GetString() == "deepseek_web_search" &&
+                     dsChatHandler.Requests[2].Body.RootElement.GetProperty("tools")[0].GetProperty("type").GetString() == "web_search" &&
+                     dsV4Out.WebSearches?.Single().Sources?.Single().Snippet == "ds-snippet",
+            "官方 DeepSeek 拒绝 deepseek_web_search 时先退回标准 web_search（保留 Magpie 代搜机会）并解析非流式 server_tool_calls");
+
+        var thirdPartyHandler = new Scripted()
+            .Then(200, """{"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}""");
+        using var thirdPartyClient = new OpenAiCompatibleModelClient("http://127.0.0.1:3425/v1", "k", "opencode-zen/deepseek-v4.1-flash-free", new HttpClient(thirdPartyHandler)) { MaxAttempts = 1 };
+        await thirdPartyClient.GenerateAsync(
+            new PureModelRequest([new(PureAgentRole.User, "q")], Array.Empty<string>(), "opencode-zen/deepseek-v4.1-flash-free", NativeWebSearch: true));
+        checks.Equal("web_search", thirdPartyHandler.Requests[0].Body.RootElement.GetProperty("tools")[0].GetProperty("type").GetString(),
+            "第三方托管 DeepSeek（opencode-zen/deepseek-*）仍发标准 web_search，不干扰 Magpie 代搜");
+
+        // 5. 官方 DeepSeek Responses + Anthropic deepseek_web_search 兼容：
+        var dsRespHandler = new Scripted()
+            .Then(200, """{"status":"completed","output":[{"type":"web_search_call","id":"srvtoolu_ds_r1","status":"completed","action":{"queries":[".NET 11"],"sources":[{"type":"url","url":"https://dotnet.microsoft.com","title":".NET","snippet":"Nov 10 2026"}]}},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Nov 10 2026"}]}]}""");
+        using var dsRespClient = new OpenAiResponsesModelClient("https://api.deepseek.com/v1", "k", "deepseek-flash", new HttpClient(dsRespHandler)) { MaxAttempts = 1 };
+        var dsRespOut = await dsRespClient.GenerateAsync(
+            new PureModelRequest([new(PureAgentRole.User, "q")], Array.Empty<string>(), "deepseek-flash", NativeWebSearch: true));
+        checks.Check(dsRespHandler.Requests[0].Body.RootElement.GetProperty("tools")[0].GetProperty("type").GetString() == "deepseek_web_search" &&
+                     dsRespOut.WebSearches?.Single().Sources?.Single().Snippet == "Nov 10 2026",
+            "官方 DeepSeek Responses 发送 deepseek_web_search 并提取 sources[].snippet");
+
+        var dsAnthHandler = new Scripted()
+            .Then(200, """{"type":"message","role":"assistant","content":[{"type":"server_tool_use","id":"srvtoolu_ds_a1","name":"deepseek_web_search","input":{"queries":["q-arr-1","q-arr-2"]}},{"type":"web_search_tool_result","tool_use_id":"srvtoolu_ds_a1","content":[{"type":"web_search_result","url":"https://example.com","title":"T","snippet":"S"}]},{"type":"text","text":"ok"}],"stop_reason":"end_turn"}""");
+        using var dsAnthClient = new AnthropicMessagesModelClient("https://api.deepseek.com/anthropic", "k", "deepseek-flash", new HttpClient(dsAnthHandler)) { MaxAttempts = 1 };
+        var dsAnthOut = await dsAnthClient.GenerateAsync(
+            new PureModelRequest([new(PureAgentRole.User, "q")], Array.Empty<string>(), "deepseek-flash", NativeWebSearch: true));
+        checks.Check(dsAnthOut.WebSearches?.Single().Query == "q-arr-1" &&
+                     dsAnthOut.WebSearches?.Single().Sources?.Single().Snippet == "S",
+            "Anthropic 协议解析 deepseek_web_search 块与 input.queries 数组及 snippet");
+    }
+
+    // ───────────────────────── Google Gemini ─────────────────────────
+
+    private static async Task GoogleGeminiProtocol(Checks checks)
+    {
+        string[] geminiSearchStream =
+        [
+            """{"modelVersion":"gemini-2.5-pro","candidates":[{"content":{"role":"model","parts":[{"thought":true,"text":"Checking release date...","thoughtSignature":"SIG-GEM-1"}]}}]}""",
+            """{"modelVersion":"gemini-2.5-pro","candidates":[{"content":{"role":"model","parts":[{"text":".NET 11 was released on November 10, 2026."}]},"finishReason":"STOP","groundingMetadata":{"webSearchQueries":[".NET 11 release date"],"groundingChunks":[{"web":{"uri":"https://dotnet.microsoft.com/11","title":"Microsoft .NET 11"}}],"groundingSupports":[{"segment":{"text":".NET 11 was released on November 10, 2026."},"groundingChunkIndices":[0]}]}}],"usageMetadata":{"promptTokenCount":120,"candidatesTokenCount":25,"thoughtsTokenCount":15,"totalTokenCount":160,"cachedContentTokenCount":80}}""",
+        ];
+
+        var handler = new Scripted()
+            .ThenSse(geminiSearchStream)
+            .Then(200, """{"modelVersion":"gemini-2.5-pro","candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"read_file","args":{"path":"a.txt"}}}]},"finishReason":"STOP"}]}""")
+            .Then(400, """{"error":{"code":400,"message":"Tool google_search is unsupported with this model","status":"INVALID_ARGUMENT"}}""")
+            .Then(400, """{"error":{"code":400,"message":"Invalid field thinkingConfig","status":"INVALID_ARGUMENT"}}""")
+            .Then(200, """{"candidates":[{"content":{"role":"model","parts":[{"text":"recovered"}]},"finishReason":"STOP"}]}""");
+
+        using var client = new GoogleGeminiModelClient("https://generativelanguage.googleapis.com/v1beta", "gk-secret", "gemini-2.5-pro", new HttpClient(handler)) { MaxAttempts = 1 };
+
+        var thinking = new StringBuilder();
+        var text = new StringBuilder();
+        var searches = new List<PureWebSearchEvent>();
+        var first = await client.GenerateStreamingAsync(
+            new PureModelRequest(Conversation, ["read_file"], "gemini-2.5-pro", ReasoningEffort: "medium", NativeWebSearch: true),
+            new ModelStreamCallbacks
+            {
+                OnThinkingDelta = d => thinking.Append(d),
+                OnTextDelta = d => text.Append(d),
+                OnWebSearch = searches.Add,
+            });
+
+        var req0 = handler.Requests[0];
+        var body0 = req0.Body.RootElement;
+        checks.Check(req0.Url == "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse" &&
+                     req0.Headers.GetValueOrDefault("x-goog-api-key") == "gk-secret" &&
+                     !req0.Headers.ContainsKey("authorization"),
+            "Gemini 官方端点走 :streamGenerateContent?alt=sse 与 x-goog-api-key（不附带 Bearer）");
+        var tools0 = body0.GetProperty("tools").EnumerateArray().ToArray();
+        var contents0 = body0.GetProperty("contents").EnumerateArray().ToArray();
+        checks.Check(body0.GetProperty("systemInstruction").GetProperty("parts")[0].GetProperty("text").GetString() == "你是 FUMO。" &&
+                     tools0.Length == 2 &&
+                     tools0[0].GetProperty("functionDeclarations")[0].GetProperty("name").GetString() == "read_file" &&
+                     tools0[1].TryGetProperty("google_search", out _) &&
+                     body0.GetProperty("generationConfig").GetProperty("thinkingConfig").GetProperty("includeThoughts").GetBoolean() &&
+                     contents0[2].GetProperty("parts").GetArrayLength() == 2 &&
+                     contents0[2].GetProperty("parts")[0].GetProperty("functionResponse").GetProperty("name").GetString() == "read_file",
+            "Gemini 请求体正确拼装 systemInstruction、functionDeclarations + google_search、thinkingConfig 与合并后的 functionResponse");
+        checks.Check(thinking.ToString() == "Checking release date..." &&
+                     text.ToString() == ".NET 11 was released on November 10, 2026." &&
+                     first.ProviderState?.Contains("SIG-GEM-1") == true &&
+                     first.Usage?.InputTokens == 120 && first.Usage?.OutputTokens == 40 && first.Usage?.CacheReadTokens == 80 &&
+                     searches.Count == 1 &&
+                     first.WebSearches?.Single().Query == ".NET 11 release date" &&
+                     first.WebSearches?.Single().Sources?.Single().Title == "Microsoft .NET 11" &&
+                     first.WebSearches?.Single().Sources?.Single().Snippet == ".NET 11 was released on November 10, 2026.",
+            "Gemini SSE 解析思考与 thoughtSignature、groundingMetadata（query/chunk/snippet）与用量（含 thoughtsTokenCount）");
+
+        // Turn 2 回放 ProviderState（含 thoughtSignature）并解析非流式 functionCall。
+        var second = await client.GenerateAsync(new PureModelRequest(
+        [
+            new(PureAgentRole.User, "release?"),
+            new PureAgentMessage(PureAgentRole.Assistant, first.Text ?? "") { ProviderState = first.ProviderState },
+            new(PureAgentRole.User, "read a.txt"),
+        ], ["read_file"], "gemini-2.5-pro", ReasoningEffort: "off"));
+        var req1 = handler.Requests[1];
+        var replayedParts = req1.Body.RootElement.GetProperty("contents")[1].GetProperty("parts");
+        checks.Check(req1.Url.EndsWith(":generateContent", StringComparison.Ordinal) &&
+                     replayedParts[0].GetProperty("thoughtSignature").GetString() == "SIG-GEM-1" &&
+                     second.ToolCalls.Count == 1 && second.ToolCalls[0].Name == "read_file" &&
+                     second.FinishReason == "tool_calls",
+            "Gemini 多轮续轮原样回放 thoughtSignature，非流式正确解析 functionCall 与 finish_reason=tool_calls");
+
+        // 网关拒绝 google_search 与 thinkingConfig 时自动剥离重发。
+        var recovered = await client.GenerateAsync(new PureModelRequest(
+            [new(PureAgentRole.User, "hi")], Array.Empty<string>(), "gemini-2.5-pro", ReasoningEffort: "high", NativeWebSearch: true));
+        var finalBody = handler.Requests[4].Body.RootElement;
+        checks.Check(recovered.Text == "recovered" &&
+                     !finalBody.TryGetProperty("tools", out _) &&
+                     !finalBody.TryGetProperty("generationConfig", out _),
+            "Gemini 网关拒绝 google_search 或 thinkingConfig 时自动逐项降级并重发成功");
     }
 
     // ───────────────────────── 完整回合 ─────────────────────────

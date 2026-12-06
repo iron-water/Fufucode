@@ -20,7 +20,7 @@ internal sealed record FuiProviderPreset(
     string Detail)
 {
     internal static readonly FuiProviderPreset Custom = new(
-        "custom", "自定义端点", "", "", "", "粘贴 Base URL 或完整 /chat/completions、/responses、/messages 地址");
+        "custom", "自定义端点", "", "", "", "粘贴 Base URL 或完整 /chat/completions、/responses、/messages、/v1beta 地址");
 
     internal static readonly FuiProviderPreset[] Manual =
     [
@@ -32,6 +32,8 @@ internal sealed record FuiProviderPreset(
             "https://api.openai.com/v1", "OPENAI_API_KEY", "POST /v1/responses"),
         new("anthropic", "Anthropic Messages", ModelApi.AnthropicMessages,
             "https://api.anthropic.com/v1", "ANTHROPIC_API_KEY", "POST /v1/messages"),
+        new("google", "Google Gemini", ModelApi.GoogleGenerativeAi,
+            "https://generativelanguage.googleapis.com/v1beta", "GEMINI_API_KEY", "POST /v1beta/models/{model}:streamGenerateContent"),
         Custom
     ];
 
@@ -52,6 +54,10 @@ internal sealed record FuiProviderPreset(
             "custom-anthropic" => Custom with
             {
                 Id = "custom-anthropic", Label = "自定义 · Anthropic Messages", Api = ModelApi.AnthropicMessages
+            },
+            "custom-gemini" => Custom with
+            {
+                Id = "custom-gemini", Label = "自定义 · Google Gemini", Api = ModelApi.GoogleGenerativeAi
             },
             _ => null
         };
@@ -145,6 +151,23 @@ internal static class FuiProviderSetup
             inference = $"{suffix} → {ApiLabel(api)}";
             break;
         }
+        if (inferredApi is null)
+        {
+            var modelsIdx = path.IndexOf("/models/", StringComparison.OrdinalIgnoreCase);
+            if (modelsIdx >= 0 && (path.EndsWith(":generateContent", StringComparison.OrdinalIgnoreCase) ||
+                                   path.EndsWith(":streamGenerateContent", StringComparison.OrdinalIgnoreCase)))
+            {
+                path = path[..modelsIdx].TrimEnd('/');
+                inferredApi = ModelApi.GoogleGenerativeAi;
+                inference = ":generateContent → " + ApiLabel(ModelApi.GoogleGenerativeAi);
+            }
+            else if (uri.Host.Equals("generativelanguage.googleapis.com", StringComparison.OrdinalIgnoreCase) &&
+                     !path.EndsWith("/openai", StringComparison.OrdinalIgnoreCase))
+            {
+                inferredApi = ModelApi.GoogleGenerativeAi;
+                inference = uri.Host + " → " + ApiLabel(ModelApi.GoogleGenerativeAi);
+            }
+        }
         if (inferredApi is null && path.EndsWith("/models", StringComparison.OrdinalIgnoreCase))
             path = path[..^"/models".Length].TrimEnd('/');
 
@@ -176,6 +199,7 @@ internal static class FuiProviderSetup
         {
             "api.openai.com" => "openai",
             "api.anthropic.com" => "anthropic",
+            "generativelanguage.googleapis.com" => "google",
             _ => Sanitize(host.StartsWith("api.", StringComparison.Ordinal) ? host[4..] :
                 host.StartsWith("www.", StringComparison.Ordinal) ? host[4..] : host)
         };
@@ -187,6 +211,8 @@ internal static class FuiProviderSetup
             return "OPENAI_API_KEY";
         if (string.Equals(providerName, "anthropic", StringComparison.OrdinalIgnoreCase))
             return "ANTHROPIC_API_KEY";
+        if (string.Equals(providerName, "google", StringComparison.OrdinalIgnoreCase))
+            return "GEMINI_API_KEY";
         var sanitized = new string(providerName.Select(ch =>
             char.IsAsciiLetterOrDigit(ch) ? char.ToUpperInvariant(ch) : '_').ToArray()).Trim('_');
         if (sanitized.Length == 0) sanitized = "CUSTOM";
@@ -344,6 +370,7 @@ internal static class FuiProviderSetup
     {
         ModelApi.OpenAiResponses => "OpenAI Responses",
         ModelApi.AnthropicMessages => "Anthropic Messages",
+        ModelApi.GoogleGenerativeAi => "Google Gemini",
         _ => "OpenAI Chat Completions"
     };
 
@@ -351,6 +378,7 @@ internal static class FuiProviderSetup
     {
         ModelApi.OpenAiResponses => "POST /responses",
         ModelApi.AnthropicMessages => "POST /messages",
+        ModelApi.GoogleGenerativeAi => "POST /v1beta/models/{model}:streamGenerateContent",
         _ => "POST /chat/completions"
     };
 

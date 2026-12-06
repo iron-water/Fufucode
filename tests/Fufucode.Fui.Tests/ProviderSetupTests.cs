@@ -39,6 +39,12 @@ internal static class ProviderSetupTests
         Eq(ModelApi.AnthropicMessages, anthropic.InferredApi, "Messages URL infers Anthropic Messages");
 
         Check(FuiProviderSetup.TryNormalizeEndpoint(
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:streamGenerateContent", out var gemini, out var geminiError), geminiError);
+        Eq("https://generativelanguage.googleapis.com/v1beta", gemini.BaseUrl, "Gemini URL normalizes to /v1beta");
+        Eq(ModelApi.GoogleGenerativeAi, gemini.InferredApi, "Gemini URL infers Google Gemini");
+        Eq("google", gemini.ProviderName, "Google Gemini provider id is stable");
+
+        Check(FuiProviderSetup.TryNormalizeEndpoint(
             "https://gateway.example/v1", out var ambiguous, out var ambiguousError), ambiguousError);
         Check(ambiguous.InferredApi is null && ambiguous.BaseUrl == "https://gateway.example/v1",
             "/v1 remains a valid but ambiguous base URL");
@@ -52,6 +58,8 @@ internal static class ProviderSetupTests
             "the first-party OpenAI preset keeps its standard environment name");
         Eq("ANTHROPIC_API_KEY", FuiProviderSetup.EnvironmentNameFor("anthropic"),
             "the first-party Anthropic preset keeps its standard environment name");
+        Eq("GEMINI_API_KEY", FuiProviderSetup.EnvironmentNameFor("google"),
+            "the first-party Google Gemini preset keeps its standard environment name");
 
         var discovered = new[] { new FuiProviderModel("catalog/model", "Catalog") };
         var merged = FuiProviderSetup.MergeManualModel(discovered, "manual/model");
@@ -76,12 +84,14 @@ internal static class ProviderSetupTests
                 ModelApi.OpenAiResponses, "manual/responses-model");
             await RunManualAsync(ui, state, "http://127.0.0.1:9/v1/messages",
                 ModelApi.AnthropicMessages, "manual/anthropic-model");
+            await RunManualAsync(ui, state, "http://127.0.0.1:9/v1beta/models/gemini-2.5-pro:generateContent",
+                ModelApi.GoogleGenerativeAi, "manual/gemini-model", "http://127.0.0.1:9/v1beta");
         }
         finally { await ui.FinishAsync(); }
     }
 
     private static async Task RunManualAsync(TuiController ui, ProviderState state, string url,
-        string expectedApi, string modelId)
+        string expectedApi, string modelId, string expectedBaseUrl = "http://127.0.0.1:9/v1")
     {
         state.Endpoint = null;
         Type(ui, "/connect custom");
@@ -106,7 +116,7 @@ internal static class ProviderSetupTests
         var confirmation = string.Join("\n", ui.View().Lines.Where(line => line.Kind == "info").Select(line => line.Text));
         Check(ui.View().Status == "连接 · 确认", "manual model opens a confirmation step");
         Check(confirmation.Contains("协议  " + FuiProviderSetup.ApiLabel(expectedApi), StringComparison.Ordinal) &&
-              confirmation.Contains("地址  http://127.0.0.1:9/v1", StringComparison.Ordinal) &&
+              confirmation.Contains("地址  " + expectedBaseUrl, StringComparison.Ordinal) &&
               confirmation.Contains("凭据  env:FUI_TEST_KEY", StringComparison.Ordinal) &&
               confirmation.Contains("模型  " + modelId, StringComparison.Ordinal),
             "confirmation shows protocol, normalized address, credential and model");
@@ -115,7 +125,7 @@ internal static class ProviderSetupTests
         await Until(ui, () => state.Endpoint is not null && !ui.View().Status.Contains("连接模型提供商", StringComparison.Ordinal));
         var endpoint = state.Endpoint!;
         Eq(expectedApi, endpoint.EffectiveApi, "the selected protocol reaches the runtime endpoint");
-        Eq("http://127.0.0.1:9/v1", endpoint.BaseUrl, "the operation path is removed before reconnect");
+        Eq(expectedBaseUrl, endpoint.BaseUrl, "the operation path is removed before reconnect");
         Eq("FUI_TEST_KEY", endpoint.ApiKeyEnvironmentVariable, "environment references reach the runtime unchanged");
         Eq(modelId, endpoint.ModelId, "the manual model id survives catalog failure");
         Check(endpoint.AvailableModels.Contains(modelId), "catalog fallback preserves the manual model in the endpoint list");

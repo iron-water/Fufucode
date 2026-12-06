@@ -101,6 +101,7 @@ public sealed class ChatCompletionSseParser
                 ApplyThinkingDelta(delta, choice, effectiveCallbacks);
                 ApplyTextDelta(delta, choice, effectiveCallbacks);
                 ApplyToolCallDeltas(delta, choice, effectiveCallbacks);
+                ApplyServerToolCalls(delta, choice, effectiveCallbacks);
                 ApplyAnnotations(delta, choice, effectiveCallbacks);
             }
 
@@ -226,6 +227,91 @@ public sealed class ChatCompletionSseParser
             callbacks?.OnToolCallChunkIndexed?.Invoke(index, id, name, arguments);
         }
     }
+
+    private static void ApplyServerToolCalls(JsonElement delta, StreamedChoice choice, ModelStreamCallbacks? callbacks)
+    {
+        var searches = ReadServerToolCallSearches(delta);
+        if (searches is null) return;
+        foreach (var search in searches)
+        {
+            choice.RecordWebSearch(search);
+            callbacks?.OnWebSearch?.Invoke(search);
+        }
+    }
+
+    /// <summary>
+    /// 解析官方 DeepSeek Chat Completions 在 message / delta 上返回的 <c>server_tool_calls</c>（<c>deepseek_web_search</c>）。
+    /// 结构：<c>server_tool_calls[].calls[].{ id, type, action.{ query | queries[] }, status, sources[].{ url, title, snippet } }</c>。
+    /// </summary>
+    internal static IReadOnlyList<PureWebSearchEvent>? ReadServerToolCallSearches(JsonElement container)
+    {
+        if (!container.TryGetProperty("server_tool_calls", out var groups) || groups.ValueKind != JsonValueKind.Array)
+            return null;
+        List<PureWebSearchEvent>? results = null;
+        var fallbackIndex = 0;
+        foreach (var group in groups.EnumerateArray())
+        {
+            if (group.ValueKind != JsonValueKind.Object) continue;
+            if (!group.TryGetProperty("calls", out var calls) || calls.ValueKind != JsonValueKind.Array) continue;
+            foreach (var call in calls.EnumerateArray())
+            {
+                if (call.ValueKind != JsonValueKind.Object) continue;
+                var type = TryReadString(call, "type");
+                var actionType = call.TryGetProperty("action", out var action) && action.ValueKind == JsonValueKind.Object
+                    ? TryReadString(action, "type") : null;
+                var isSearch = (type is not null && type.Contains("search", StringComparison.OrdinalIgnoreCase)) ||
+                               string.Equals(actionType, "search", StringComparison.OrdinalIgnoreCase);
+                if (!isSearch) continue;
+
+                var id = TryReadString(call, "id") ?? $"ds_ws_{fallbackIndex++}";
+                var query = "";
+                if (call.TryGetProperty("action", out var actionObj) && actionObj.ValueKind == JsonValueKind.Object)
+                {
+                    query = TryReadString(actionObj, "query") ?? "";
+                    if (query.Length == 0 && actionObj.TryGetProperty("queries", out var queries) &&
+                        queries.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var q in queries.EnumerateArray())
+                        {
+                            if (q.ValueKind == JsonValueKind.String && q.GetString() is { Length: > 0 } text)
+                            {
+                                query = text;
+                                break;
+                            }
+                        }
+                    }
+                    if (query.Length == 0)
+                        query = TryReadString(actionObj, "url") ?? "";
+                }
+
+                List<PureWebSearchSource>? sources = null;
+                if (call.TryGetProperty("sources", out var sourcesElem) && sourcesElem.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var src in sourcesElem.EnumerateArray())
+                    {
+                        if (src.ValueKind != JsonValueKind.Object) continue;
+                        var url = TryReadString(src, "url");
+                        if (string.IsNullOrWhiteSpace(url)) continue;
+                        sources ??= new List<PureWebSearchSource>();
+                        sources.Add(new PureWebSearchSource(url, TryReadString(src, "title"),
+                            TryReadString(src, "snippet") ?? TryReadString(src, "content")));
+                    }
+                }
+
+                var status = TryReadString(call, "status");
+                var error = status is "failed" or "error" ? status : null;
+                var completed = status is null || status is "completed" or "failed" or "error" || sources is { Count: > 0 };
+                results ??= new List<PureWebSearchEvent>();
+                results.Add(new PureWebSearchEvent(id, query, Completed: completed,
+                    Sources: sources is { Count: > 0 } ? sources : null, Error: error));
+            }
+        }
+        return results is { Count: > 0 } ? results : null;
+    }
+
+    private static string? TryReadString(JsonElement element, string name) =>
+        element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
+            ? value.GetString() : null;
 
     private static void ApplyAnnotations(JsonElement delta, StreamedChoice choice, ModelStreamCallbacks? callbacks)
     {

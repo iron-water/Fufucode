@@ -68,8 +68,10 @@ public sealed class ModelCatalogClient : IDisposable
         CancellationToken cancellationToken = default, string? api = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(baseUrl);
-        var anthropic = ModelApi.Normalize(api) == ModelApi.AnthropicMessages;
-        var url = BuildModelsUrl(baseUrl, anthropic);
+        var normalizedApi = ModelApi.Normalize(api);
+        var anthropic = normalizedApi == ModelApi.AnthropicMessages;
+        var gemini = normalizedApi == ModelApi.GoogleGenerativeAi;
+        var url = BuildModelsUrl(baseUrl, anthropic, gemini);
 
         using var request = new HttpRequestMessage(HttpMethod.Get, url);
         if (anthropic)
@@ -80,6 +82,16 @@ public sealed class ModelCatalogClient : IDisposable
             {
                 request.Headers.TryAddWithoutValidation("x-api-key", apiKey);
                 if (!url.Contains("anthropic.com", StringComparison.OrdinalIgnoreCase))
+                    request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
+            }
+        }
+        else if (gemini)
+        {
+            // Google Gemini /v1beta/models：x-goog-api-key；第三方兼容网关同时接受 Bearer。
+            if (!string.IsNullOrWhiteSpace(apiKey))
+            {
+                request.Headers.TryAddWithoutValidation("x-goog-api-key", apiKey);
+                if (!url.Contains("googleapis.com", StringComparison.OrdinalIgnoreCase))
                     request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
             }
         }
@@ -122,9 +134,15 @@ public sealed class ModelCatalogClient : IDisposable
             if (item.ValueKind != JsonValueKind.Object) continue;
             var id = String(item, "id") ?? String(item, "name") ?? String(item, "model");
             if (string.IsNullOrWhiteSpace(id)) continue;
-            var display = String(item, "display_name") ?? String(item, "name") ?? id;
+            // Gemini /v1beta/models 返回 "models/gemini-2.5-pro"；去掉资源前缀便于后续调用。
+            if (id.StartsWith("models/", StringComparison.OrdinalIgnoreCase) && id.Length > "models/".Length)
+                id = id["models/".Length..];
+            var display = String(item, "display_name") ?? String(item, "displayName") ?? String(item, "name") ?? id;
+            if (display.StartsWith("models/", StringComparison.OrdinalIgnoreCase) && display.Length > "models/".Length)
+                display = display["models/".Length..];
             long? context = Long(item, "context_length") ?? Long(item, "context_window")
-                            ?? Long(item, "max_input_tokens") ?? Long(item, "max_context_length");
+                            ?? Long(item, "max_input_tokens") ?? Long(item, "max_context_length")
+                            ?? Long(item, "inputTokenLimit");
             // Magpie 的 id 形如 provider/model 或 group/auto-*；取第一段作为提供商。
             var slash = id!.IndexOf('/');
             var provider = slash > 0 ? id[..slash] : "default";
@@ -204,8 +222,10 @@ public sealed class ModelCatalogClient : IDisposable
         return null;
     }
 
-    private static string BuildModelsUrl(string baseUrl, bool anthropic = false)
+    private static string BuildModelsUrl(string baseUrl, bool anthropic = false, bool gemini = false)
     {
+        if (gemini)
+            return GoogleGeminiModelClient.NormalizeBaseRoot(baseUrl) + "/models";
         var trimmed = baseUrl.TrimEnd('/');
         // 允许用户填写 .../v1、.../v1/chat/completions、.../v1/responses 或 .../v1/messages。
         foreach (var suffix in new[] { "/chat/completions", "/responses", "/messages" })

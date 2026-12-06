@@ -42,6 +42,8 @@ public sealed record ProviderPreset(
             "OpenAI 官方接入", RequiresKey: true) { Api = Fufucode.Core.Backend.ModelApi.OpenAiResponses },
         new("anthropic", "Anthropic", "https://api.anthropic.com/v1", "ANTHROPIC_API_KEY",
             "Anthropic 官方接入", RequiresKey: true) { Api = Fufucode.Core.Backend.ModelApi.AnthropicMessages },
+        new("google", "Google Gemini", "https://generativelanguage.googleapis.com/v1beta", "GEMINI_API_KEY",
+            "Google Gemini 官方接入", RequiresKey: true) { Api = Fufucode.Core.Backend.ModelApi.GoogleGenerativeAi },
         new("moonshot", "Moonshot", "https://api.moonshot.cn/v1", "MOONSHOT_API_KEY",
             "月之暗面官方接入", RequiresKey: true),
         new("zhipu", "智谱 GLM", "https://open.bigmodel.cn/api/paas/v4", "ZHIPU_API_KEY",

@@ -69,6 +69,7 @@ internal static class LiveProtocolProbe
                 ModelApi.OpenAiCompletions => new OpenAiCompatibleModelClient(baseUrl, apiKey, model, http),
                 ModelApi.OpenAiResponses => new OpenAiResponsesModelClient(baseUrl, apiKey, model, http),
                 ModelApi.AnthropicMessages => new AnthropicMessagesModelClient(baseUrl, apiKey, model, http),
+                ModelApi.GoogleGenerativeAi => new GoogleGeminiModelClient(baseUrl, apiKey, model, http),
                 _ => throw new ArgumentException($"Unsupported api: {api}")
             };
             using var disposable = client as IDisposable;
@@ -94,9 +95,22 @@ internal static class LiveProtocolProbe
             Console.WriteLine($"[{api}] {model} status={result.Status} {watch.ElapsedMilliseconds}ms usage=in:{result.Usage?.InputTokens} out:{result.Usage?.OutputTokens} events={searches.Count} searches={completed.Count} sources={sourcesCount} providerState={(result.Response.ProviderState is null ? "none" : result.Response.ProviderState.Length + "B")}");
             Console.WriteLine($"[{api}] reply={result.Response.Text?.Trim()}");
             foreach (var s in completed)
-                Console.WriteLine($"[{api}] search id={s.Id} query={s.Query} sources={s.Sources?.Count ?? 0} err={s.Error}");
+            {
+                var firstSnippetLen = s.Sources?.FirstOrDefault()?.Snippet?.Length ?? 0;
+                Console.WriteLine($"[{api}] search id={s.Id} query={s.Query} sources={s.Sources?.Count ?? 0} firstSnippetChars={firstSnippetLen} err={s.Error}");
+            }
+            var turn2Ok = true;
+            if (result.Status == PureAgentTurnStatus.Completed && result.Response.ProviderState is not null)
+            {
+                var followUp = await engine.RunObservedTurnAsync(new PureModelRequest(
+                    [new PureAgentMessage(PureAgentRole.User, "Based on your previous answer, reply with just the release year (4 digits).")],
+                    Array.Empty<string>(), model, ReasoningEffort: "low", NativeWebSearch: true), callbacks, timeout.Token);
+                turn2Ok = followUp.Status == PureAgentTurnStatus.Completed &&
+                          followUp.Response.Text?.Contains("2026", StringComparison.Ordinal) == true;
+                Console.WriteLine($"[{api}] turn2 (ProviderState replay) status={followUp.Status} reply={followUp.Response.Text?.Trim()}");
+            }
             var ok = result.Status == PureAgentTurnStatus.Completed && text.Length > 0 &&
-                     result.Response.Text?.Contains("2026", StringComparison.Ordinal) == true;
+                     result.Response.Text?.Contains("2026", StringComparison.Ordinal) == true && turn2Ok;
             Console.WriteLine((ok ? "PASS" : "FAIL") + $" [{api}] FUMO 原生联网搜索流式回合完成");
             return ok ? 0 : 1;
         }

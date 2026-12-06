@@ -18,6 +18,9 @@ public interface IModelStreamParser
     /// <summary>应用一帧；返回 true 表示协议的终止事件已到达。流内错误以 <see cref="ModelClientException"/> 抛出。</summary>
     bool Apply(ServerSentEvent sse, ModelStreamCallbacks? callbacks);
 
+    /// <summary>收到终止事件后是否立即结束读流；Gemini SSE 允许终止帧后仍有尾随用量帧，返回 false 直到流自然结束。</summary>
+    bool BreakOnTerminal => true;
+
     /// <summary>需要在后续请求里原样回传的供应商状态（签名、加密推理等）；没有时为 null。</summary>
     string? ProviderState { get; }
 }
@@ -55,8 +58,11 @@ public abstract class SseModelClientBase : IPureModelClient, IStreamingModelClie
     /// <summary>协议标识（埋点与诊断使用）。</summary>
     protected abstract string ProtocolId { get; }
 
-    /// <summary>已解析的请求地址。</summary>
+    /// <summary>已解析的默认请求地址。</summary>
     public abstract string Endpoint { get; }
+
+    /// <summary>按模型与流式模式解析本次请求的 URL；默认返回固定 <see cref="Endpoint"/>。</summary>
+    protected virtual string ResolveEndpoint(string model, bool streaming) => Endpoint;
 
     public TimeSpan? RequestTimeout => _requestTimeout;
 
@@ -97,8 +103,9 @@ public abstract class SseModelClientBase : IPureModelClient, IStreamingModelClie
 
     private HttpRequestMessage CreateRequest(PureModelRequest request, bool streaming)
     {
-        var body = BuildBody(request, ResolveModel(request), streaming);
-        var httpRequest = new HttpRequestMessage(HttpMethod.Post, Endpoint)
+        var model = ResolveModel(request);
+        var body = BuildBody(request, model, streaming);
+        var httpRequest = new HttpRequestMessage(HttpMethod.Post, ResolveEndpoint(model, streaming))
         {
             Content = new StringContent(body.GetRawText(), Encoding.UTF8, "application/json"),
         };
@@ -290,7 +297,7 @@ public abstract class SseModelClientBase : IPureModelClient, IStreamingModelClie
                         (primary.TextDeltaCount > 0 || primary.ThinkingDeltaCount > 0 ||
                          primary.ToolCallChunkCount > 0 || primary.WebSearchCount > 0))
                         firstContentMs = (long)System.Diagnostics.Stopwatch.GetElapsedTime(requestStarted).TotalMilliseconds;
-                    if (terminal) break;
+                    if (terminal && parser.BreakOnTerminal) break;
                 }
             }
         }
@@ -406,6 +413,22 @@ public abstract class SseModelClientBase : IPureModelClient, IStreamingModelClie
 
     protected internal static bool HasClientWebSearch(IReadOnlyList<string> toolNames) =>
         toolNames.Any(name => string.Equals(name, "web_search", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// 判断是否为官方 DeepSeek 端点或 Magpie 官方 <c>deepseek/</c> 提供商。
+    /// 第三方托管 DeepSeek（如 <c>opencode-zen/deepseek-*</c>、<c>workbuddy/deepseek-*</c>）不匹配，
+    /// 以便继续走标准 <c>web_search</c> 触发 Magpie 网关代搜。
+    /// </summary>
+    protected internal static bool IsOfficialDeepSeekTarget(string baseUrl, string model)
+    {
+        if (Uri.TryCreate(baseUrl, UriKind.Absolute, out var uri) &&
+            (uri.Host.Equals("deepseek.com", StringComparison.OrdinalIgnoreCase) ||
+             uri.Host.EndsWith(".deepseek.com", StringComparison.OrdinalIgnoreCase)))
+        {
+            return true;
+        }
+        return model.StartsWith("deepseek/", StringComparison.OrdinalIgnoreCase);
+    }
 
     /// <summary>非空字符串（流事件里的可选字段）。</summary>
     protected static string? Str(JsonElement element, string name) =>

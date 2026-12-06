@@ -61,6 +61,10 @@ public static class ProviderProtocolSelfTest
             combo.SelectedIndex = 0;
             Check(vm.EndpointApiIndex == 0 && vm.HasEndpointDraft, "切换协议计为未保存改动");
 
+            vm.ChoosePresetCommand.Execute(ProviderPreset.Find("google")!);
+            Check(vm.EndpointApiIndex == 3 && vm.SelectedEndpointProvider?.Api == ModelApi.GoogleGenerativeAi,
+                "Google Gemini 预设默认使用 Google Gemini 协议");
+
             vm.ChoosePresetCommand.Execute(ProviderPreset.Find("deepseek")!);
             Check(vm.EndpointApiIndex == 0, "其他预设保持 Chat Completions");
         }

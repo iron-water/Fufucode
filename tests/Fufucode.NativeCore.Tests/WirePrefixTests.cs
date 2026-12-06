@@ -22,6 +22,7 @@ internal static class WirePrefixTests
                     ModelApi.OpenAiCompletions => new OpenAiCompatibleModelClient(url, "fixture", "offline", http),
                     ModelApi.OpenAiResponses => new OpenAiResponsesModelClient(url, "fixture", "offline", http),
                     ModelApi.AnthropicMessages => new AnthropicMessagesModelClient(url, "fixture", "offline", http),
+                    ModelApi.GoogleGenerativeAi => new GoogleGeminiModelClient(url, "fixture", "offline", http),
                     _ => throw new InvalidOperationException(api.Id)
                 };
                 using var client = (IDisposable)driver;
@@ -42,7 +43,7 @@ internal static class WirePrefixTests
                 var first = capture.Bodies[0]; var second = capture.Bodies[1];
                 using var json = JsonDocument.Parse(first);
                 var keys = json.RootElement.EnumerateObject().Select(p => p.Name).ToArray();
-                checks.Check(keys.Contains("tools") && keys[^1] is "messages" or "input" &&
+                checks.Check(keys.Contains("tools") && keys[^1] is "messages" or "input" or "contents" &&
                     first.AsSpan().EndsWith("]}"u8) && second.Length > first.Length &&
                     first.AsSpan(0, first.Length - 2).SequenceEqual(second.AsSpan(0, first.Length - 2)),
                     $"{api.Id}（nativeWebSearch={nativeWebSearch}）：工具、属性与全部旧消息在 HTTP 上逐字节稳定");
@@ -59,6 +60,7 @@ internal static class WirePrefixTests
             {
                 ModelApi.OpenAiCompletions => """{"choices":[{"message":{"role":"assistant","content":"done"},"finish_reason":"stop"}]}""",
                 ModelApi.OpenAiResponses => """{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}]}""",
+                ModelApi.GoogleGenerativeAi => """{"candidates":[{"content":{"role":"model","parts":[{"text":"done"}]},"finishReason":"STOP"}]}""",
                 _ => """{"type":"message","role":"assistant","content":[{"type":"text","text":"done"}],"stop_reason":"end_turn"}"""
             };
             return new(HttpStatusCode.OK) { Content = new StringContent(response, Encoding.UTF8, "application/json") };

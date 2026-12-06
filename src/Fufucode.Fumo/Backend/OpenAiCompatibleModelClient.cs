@@ -97,13 +97,12 @@ public class OpenAiCompatibleModelClient : IPureModelClient, IStreamingModelClie
                 span.Fail("Timeout");
                 throw AttemptTimeout(error);
             }
-            catch (ModelClientException error) when (request.NativeWebSearch && _webSearchSupported &&
+            catch (ModelClientException error) when (request.NativeWebSearch &&
                                                      error.Kind == ModelClientErrorKind.InvalidRequest &&
-                                                     MentionsWebSearch(error))
+                                                     TryDowngradeWebSearch(error, span))
             {
-                // 端点不支持 Chat Completions 的 web_search 工具：降级去掉后立即重试，不消耗重试预算。
-                _webSearchSupported = false;
-                span.Tag("nativeWebSearch", "unsupported");
+                // 端点不支持当前服务端搜索工具（如 deepseek-v4-pro 拒绝 deepseek_web_search，或网关拒绝 web_search）：
+                // 降级后立即重试，不消耗重试预算。
                 attempt--;
                 continue;
             }
@@ -187,11 +186,28 @@ public class OpenAiCompatibleModelClient : IPureModelClient, IStreamingModelClie
         RecordUsage(span, usage);
         var finishReason = firstChoice.TryGetProperty("finish_reason", out var finish) &&
                            finish.ValueKind == JsonValueKind.String ? finish.GetString() : null;
-        var webSearches = ChatCompletionSseParser.ReadCitationSearch(messageElem);
+        var serverSearches = ChatCompletionSseParser.ReadServerToolCallSearches(messageElem);
+        var citationSearch = ChatCompletionSseParser.ReadCitationSearch(messageElem);
+        IReadOnlyList<PureWebSearchEvent>? webSearches = null;
+        if (serverSearches is { Count: > 0 } && citationSearch is not null)
+        {
+            var merged = new List<PureWebSearchEvent>(serverSearches.Count + 1);
+            merged.AddRange(serverSearches);
+            merged.Add(citationSearch);
+            webSearches = merged;
+        }
+        else if (serverSearches is { Count: > 0 })
+        {
+            webSearches = serverSearches;
+        }
+        else if (citationSearch is not null)
+        {
+            webSearches = [citationSearch];
+        }
         return new PureModelResponse(text, toolCalls, finishReason, usage)
         {
             ReasoningContent = ChatCompletionSseParser.ReadThinking(messageElem),
-            WebSearches = webSearches is null ? null : [webSearches],
+            WebSearches = webSearches,
         };
     }
 
@@ -258,13 +274,11 @@ public class OpenAiCompatibleModelClient : IPureModelClient, IStreamingModelClie
                 http.Cancel();
                 throw;
             }
-            catch (ModelClientException error) when (!delivered && request.NativeWebSearch && _webSearchSupported &&
+            catch (ModelClientException error) when (!delivered && request.NativeWebSearch &&
                                                      error.Kind == ModelClientErrorKind.InvalidRequest &&
-                                                     MentionsWebSearch(error))
+                                                     TryDowngradeWebSearch(error, http))
             {
-                // 端点不支持 Chat Completions 的 web_search 工具：降级去掉后立即重试，不消耗重试预算。
-                _webSearchSupported = false;
-                http.Tag("nativeWebSearch", "unsupported");
+                // 端点不支持当前服务端搜索工具：降级后立即重试，不消耗重试预算。
                 attempt--;
                 continue;
             }
@@ -492,7 +506,10 @@ public class OpenAiCompatibleModelClient : IPureModelClient, IStreamingModelClie
         if (string.IsNullOrWhiteSpace(model))
             throw new ModelClientException(ModelClientErrorKind.InvalidRequest,
                 "未配置模型：请在设置中填写端点模型或选择可用模型。");
-        var requestBody = BuildRequestBody(request, model, streaming, _streamUsageSupported, _webSearchSupported);
+        var searchToolType = ResolveNativeWebSearchToolType(request, model);
+        _lastWebSearchToolType = searchToolType;
+        var requestBody = BuildRequestBody(request, model, streaming, _streamUsageSupported,
+            includeNativeWebSearch: searchToolType is not null, nativeWebSearchToolType: searchToolType);
 
         var json = JsonSerializer.Serialize(requestBody);
         var httpRequest = new HttpRequestMessage(HttpMethod.Post, Endpoint)
@@ -527,8 +544,37 @@ public class OpenAiCompatibleModelClient : IPureModelClient, IStreamingModelClie
     /// <summary>网关明确拒绝 stream_options 后降级，后续请求不再索取流式 usage。</summary>
     private bool _streamUsageSupported = true;
 
-    /// <summary>网关明确拒绝 web_search 工具后降级，后续请求不再携带服务端搜索工具。</summary>
-    private bool _webSearchSupported = true;
+    private enum NativeSearchMode { Auto, StandardOnly, Disabled }
+
+    /// <summary>服务端搜索工具降级状态：官方 DeepSeek 优先 deepseek_web_search，被拒则退回 web_search，再被拒则关闭。</summary>
+    private NativeSearchMode _webSearchMode = NativeSearchMode.Auto;
+    private string? _lastWebSearchToolType;
+
+    private string? ResolveNativeWebSearchToolType(PureModelRequest request, string model)
+    {
+        if (!request.NativeWebSearch || _webSearchMode == NativeSearchMode.Disabled) return null;
+        if (_webSearchMode == NativeSearchMode.Auto && SseModelClientBase.IsOfficialDeepSeekTarget(_baseUrl, model))
+            return "deepseek_web_search";
+        return "web_search";
+    }
+
+    private bool TryDowngradeWebSearch(ModelClientException error, PerfSpan span)
+    {
+        if (!MentionsWebSearch(error)) return false;
+        if (_lastWebSearchToolType == "deepseek_web_search" && _webSearchMode == NativeSearchMode.Auto)
+        {
+            _webSearchMode = NativeSearchMode.StandardOnly;
+            span.Tag("nativeWebSearch", "standard-fallback");
+            return true;
+        }
+        if (_lastWebSearchToolType == "web_search" && _webSearchMode != NativeSearchMode.Disabled)
+        {
+            _webSearchMode = NativeSearchMode.Disabled;
+            span.Tag("nativeWebSearch", "unsupported");
+            return true;
+        }
+        return false;
+    }
 
     // 重试规则与其他原生客户端共用（ModelRetryPolicy）。
     private static bool IsRetryable(Exception error) => ModelRetryPolicy.IsRetryable(error);
@@ -634,7 +680,7 @@ public class OpenAiCompatibleModelClient : IPureModelClient, IStreamingModelClie
             : body[..ModelClientErrorMapper.MaxErrorBodyLength] + "…";
 
     public static Dictionary<string, object> BuildRequestBody(PureModelRequest request, string model, bool streaming,
-        bool includeStreamUsage = true, bool includeNativeWebSearch = true)
+        bool includeStreamUsage = true, bool includeNativeWebSearch = true, string? nativeWebSearchToolType = null)
     {
         var messagesList = new List<object>();
         List<(string CallId, PureImageAttachment Image)>? pendingToolImages = null;
@@ -781,7 +827,7 @@ public class OpenAiCompatibleModelClient : IPureModelClient, IStreamingModelClie
         }
         if (request.NativeWebSearch && includeNativeWebSearch && !SseModelClientBase.HasClientWebSearch(request.ToolNames))
         {
-            toolsList.Add(new { type = "web_search" });
+            toolsList.Add(new { type = string.IsNullOrWhiteSpace(nativeWebSearchToolType) ? "web_search" : nativeWebSearchToolType });
         }
 
         var requestBody = new Dictionary<string, object>

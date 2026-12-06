@@ -19,12 +19,14 @@ public static class ModelApi
     public const string OpenAiCompletions = "openai-completions";
     public const string OpenAiResponses = "openai-responses";
     public const string AnthropicMessages = "anthropic-messages";
+    public const string GoogleGenerativeAi = "google-generative-ai";
 
     public static readonly IReadOnlyList<ModelApiKind> All =
     [
         new(OpenAiCompletions, "OpenAI Chat Completions", DriverFeatures.Images | DriverFeatures.Reasoning, (url, key, model) => new OpenAiCompatibleModelClient(url, key, model)),
         new(OpenAiResponses, "OpenAI Responses", DriverFeatures.Images | DriverFeatures.Reasoning, (url, key, model) => new OpenAiResponsesModelClient(url, key, model)),
         new(AnthropicMessages, "Anthropic Messages", DriverFeatures.Images | DriverFeatures.Reasoning | DriverFeatures.PromptCache, (url, key, model) => new AnthropicMessagesModelClient(url, key, model)),
+        new(GoogleGenerativeAi, "Google Gemini", DriverFeatures.Images | DriverFeatures.Reasoning | DriverFeatures.PromptCache, (url, key, model) => new GoogleGeminiModelClient(url, key, model)),
     ];
 
     public static ModelApiKind? Find(string? id) =>

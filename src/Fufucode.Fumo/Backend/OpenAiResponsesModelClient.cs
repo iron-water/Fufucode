@@ -27,7 +27,9 @@ public sealed class OpenAiResponsesModelClient : SseModelClientBase
     private bool _stripReasoningItems;
     private bool _noWebSearch;
     private bool _noWebSearchSources;
+    private bool _deepSeekSearchDowngraded;
     private bool _webSearchSent;
+    private bool _deepSeekSearchSent;
     private bool _webSearchSourcesSent;
 
     public OpenAiResponsesModelClient(string baseUrl, string? apiKey = null, string defaultModelId = "",
@@ -67,7 +69,9 @@ public sealed class OpenAiResponsesModelClient : SseModelClientBase
 
         var tools = ResolveTools(request);
         var includeWebSearch = request.NativeWebSearch && !_noWebSearch && !HasClientWebSearch(tools);
+        var useDeepSeekSearch = includeWebSearch && !_deepSeekSearchDowngraded && IsOfficialDeepSeekTarget(BaseUrl, model);
         _webSearchSent = includeWebSearch;
+        _deepSeekSearchSent = useDeepSeekSearch;
         _webSearchSourcesSent = false;
         if (tools.Count > 0 || includeWebSearch)
         {
@@ -84,7 +88,7 @@ public sealed class OpenAiResponsesModelClient : SseModelClientBase
                 });
             }
             if (includeWebSearch)
-                array.Add(new JsonObject { ["type"] = "web_search" });
+                array.Add(new JsonObject { ["type"] = useDeepSeekSearch ? "deepseek_web_search" : "web_search" });
             body["tools"] = array;
         }
 
@@ -96,11 +100,11 @@ public sealed class OpenAiResponsesModelClient : SseModelClientBase
             body["reasoning"] = reasoning;
         }
         if (!_noStore) body["store"] = false;
-        // 无状态续轮需要加密推理内容；启用原生搜索时顺带请求来源列表；网关拒绝可选字段时逐项剥离。
+        // 无状态续轮需要加密推理内容；启用标准 Responses 原生搜索时顺带请求来源列表；网关拒绝可选字段时逐项剥离。
         if (!_noInclude && !_noStore)
         {
             var include = new JsonArray("reasoning.encrypted_content");
-            if (includeWebSearch && !_noWebSearchSources)
+            if (includeWebSearch && !useDeepSeekSearch && !_noWebSearchSources)
             {
                 include.Add("web_search_call.action.sources");
                 _webSearchSourcesSent = true;
@@ -225,6 +229,13 @@ public sealed class OpenAiResponsesModelClient : SseModelClientBase
         if (_webSearchSourcesSent && !_noWebSearchSources && Mentions("web_search_call"))
         {
             _noWebSearchSources = true;
+            return true;
+        }
+        if (_deepSeekSearchSent && !_deepSeekSearchDowngraded &&
+            (Mentions("deepseek_web_search") || Mentions("web_search") ||
+             (Mentions("tools") && (Mentions("unsupported") || Mentions("invalid") || Mentions("unknown")))))
+        {
+            _deepSeekSearchDowngraded = true;
             return true;
         }
         if (_webSearchSent && !_noWebSearch &&
@@ -473,7 +484,8 @@ public sealed class OpenAiResponsesModelClient : SseModelClientBase
                     {
                         var url = Str(src, "url");
                         if (string.IsNullOrWhiteSpace(url)) continue;
-                        sources.Add(new PureWebSearchSource(url, Str(src, "title")));
+                        sources.Add(new PureWebSearchSource(url, Str(src, "title"),
+                            Str(src, "snippet") ?? Str(src, "content")));
                     }
                 }
             }

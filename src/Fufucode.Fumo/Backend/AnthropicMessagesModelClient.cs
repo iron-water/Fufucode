@@ -716,7 +716,7 @@ public sealed class AnthropicMessagesModelClient : SseModelClientBase
                         var url = Str(item, "url");
                         if (string.IsNullOrWhiteSpace(url)) continue;
                         var title = Str(item, "title");
-                        var snippet = Str(item, "content");
+                        var snippet = Str(item, "snippet") ?? Str(item, "content");
                         sources.Add(new PureWebSearchSource(url, title, snippet));
                     }
                 }
@@ -750,12 +750,24 @@ public sealed class AnthropicMessagesModelClient : SseModelClientBase
         }
 
         private static bool IsWebSearchName(string? name) =>
-            string.Equals(name, "web_search", StringComparison.OrdinalIgnoreCase);
+            string.Equals(name, "web_search", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(name, "deepseek_web_search", StringComparison.OrdinalIgnoreCase);
 
-        private static string ExtractQuery(JsonElement input) =>
-            input.ValueKind == JsonValueKind.Object
-                ? Str(input, "query") ?? Str(input, "q") ?? ""
-                : "";
+        private static string ExtractQuery(JsonElement input)
+        {
+            if (input.ValueKind != JsonValueKind.Object) return "";
+            var single = Str(input, "query") ?? Str(input, "q");
+            if (!string.IsNullOrEmpty(single)) return single;
+            if (input.TryGetProperty("queries", out var queries) && queries.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in queries.EnumerateArray())
+                {
+                    if (item.ValueKind == JsonValueKind.String && item.GetString() is { Length: > 0 } q)
+                        return q;
+                }
+            }
+            return "";
+        }
 
         private static JsonObject Finish(Block block)
         {
