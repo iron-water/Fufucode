@@ -119,11 +119,13 @@ internal static class SettingsTests
             Key(ui, ConsoleKey.Enter, ctrl: true);
             var overlay = ui.View().Overlay!;
             Eq("设置", overlay.Title, "settings picker title");
-            Require(overlay.Items.Any(item => item.Value == "settings-cat:appearance") &&
-                    overlay.Items.Any(item => item.Value == "settings-cat:rendering") &&
-                    overlay.Items.Any(item => item.Value == "settings-cat:keys") &&
+            Require(overlay.Items.Any(item => item.Value == "settings-cat:appearance" && item.Label == "外观与主题" &&
+                        item.Detail?.Contains("当前：", StringComparison.Ordinal) == true) &&
+                    overlay.Items.Any(item => item.Value == "settings-cat:rendering" && item.Label == "渲染与能力") &&
+                    overlay.Items.Any(item => item.Value == "settings-cat:keys" && item.Label == "快捷键") &&
+                    overlay.Items.Any(item => item.Value == "settings-meta:show" && item.Label == "查看全部生效配置") &&
                     overlay.Items.Count <= 14,
-                "settings root presents a compact 2-level category hub instead of dumping all 50+ flat items");
+                "settings root presents clean left-column titles without mixed emojis or inline clutter");
             // Entering a category opens its level-2 submenu; Esc pops back to level-1 hub.
             Key(ui, ConsoleKey.Enter);
             Eq("设置 › 外观与主题", ui.View().Overlay?.Title, "entering first category opens level-2 submenu");
@@ -421,6 +423,13 @@ internal static class SettingsTests
                         renderUi.View().Overlay!.Items.Any(i => i.Value == "graphics-mode") &&
                         renderUi.View().Overlay!.Items.Any(i => i.Value == "render-probe:doctor"),
                     "rendering submenu exposes one-click preset, graphics mode, and live probe");
+                var renderFrame = new TerminalLayout().Arrange(renderUi.View(), 110, 26);
+                Require(renderFrame.Rows.Any(r => r.Spans is { } sp &&
+                        sp.Any(s => s.Text.Contains("渲染能力一键预设", StringComparison.Ordinal) && s.Ink == Ink.GroupHeader)),
+                    "non-selectable picker group headers render with warm beige Ink.GroupHeader");
+                Require(TuiTheme.Resolve("dark", colorTerm: "truecolor").Style(Ink.GroupHeader)
+                        .Contains("38;2;232;212;162", StringComparison.Ordinal),
+                    "Ink.GroupHeader resolves to warm cream-beige (#E8D4A2) on dark theme");
                 Key(renderUi, ConsoleKey.Escape);
                 Key(renderUi, ConsoleKey.Escape);
                 Type(renderUi, "/settings render max");

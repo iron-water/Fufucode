@@ -424,14 +424,14 @@ internal sealed partial class TuiController
             var preview = FuiSettingCatalog.CategoryPreview(cat, _settings);
             choices.Add(new(
                 SettingsCategoryPrefix + cat.Id,
-                $"{cat.Icon} {cat.Title}   {preview}  ›",
-                $"{cat.Description}\n包含 {cat.SettingKeys.Count} 项配置 · Enter 进入二级菜单，或直接打字跨分类搜索",
+                cat.Title,
+                $"{cat.Description}\n当前：{preview}\n包含 {cat.SettingKeys.Count} 项配置 · Enter 进入二级菜单，或直接打字跨分类搜索",
                 SearchText: $"{cat.Id} {cat.Title} {cat.Description}"));
         }
         choices.Add(new(SettingsGroupPrefix + "配置管理", "配置管理"));
-        choices.Add(new(SettingsMetaPrefix + "show", "📄 查看全部生效配置", $"配置文件：{_settingsStore.Path}"));
-        choices.Add(new(SettingsMetaPrefix + "reload", "↺ 从磁盘热重载配置", "外部编辑 fui/settings.json 后立即热加载"));
-        choices.Add(new(SettingsMetaPrefix + "reset", "⚠ 恢复全部默认配置", "打开确认对话框，将全部设置与快捷键恢复默认"));
+        choices.Add(new(SettingsMetaPrefix + "show", "查看全部生效配置", $"配置文件：{_settingsStore.Path}"));
+        choices.Add(new(SettingsMetaPrefix + "reload", "从磁盘热重载配置", "外部编辑 fui/settings.json 后立即热加载"));
+        choices.Add(new(SettingsMetaPrefix + "reset", "恢复全部默认配置", "打开确认对话框，将全部设置与快捷键恢复默认"));
         return choices;
     }
 

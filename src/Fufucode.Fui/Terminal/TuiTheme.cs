@@ -265,7 +265,7 @@ internal sealed class TuiTheme
         Ink.DiffRemoved or Ink.MarkdownStrong or Ink.MarkdownStrongEmphasis or Ink.MarkdownKbd or
         Ink.Heading1 or Ink.Heading2 or Ink.Heading3 or Ink.Heading4 or Ink.Heading5 or
         Ink.AlertNote or Ink.AlertTip or Ink.AlertImportant or Ink.AlertWarning or Ink.AlertCaution or
-        Ink.CodeHighlight or Ink.ToolRunning or
+        Ink.CodeHighlight or Ink.ToolRunning or Ink.GroupHeader or
         Ink.AnimBright or Ink.AnimPeak or Ink.AnimNotePeak;
 
     private static bool IsDim(Ink ink, bool colorsEnabled) => colorsEnabled
@@ -335,6 +335,7 @@ internal sealed class TuiTheme
         Ink.ToolRunning => SemanticColor.Accent,
         Ink.ToolBorder => SemanticColor.ToolBorder,
         Ink.BorderActive => SemanticColor.BorderActive,
+        Ink.GroupHeader => SemanticColor.GroupHeader,
         Ink.ToolTitle => SemanticColor.ToolTitle,
         Ink.ToolTarget => SemanticColor.ToolTarget,
         Ink.ToolPath => SemanticColor.ToolPath,
@@ -379,6 +380,7 @@ internal sealed class TuiTheme
             SemanticColor.Approval => new(93, 221, 227, 179, 65),
             SemanticColor.Composer => new(97, 255, 230, 237, 243),
             SemanticColor.PanelTitle => new(96, 51, 56, 232, 255),
+            SemanticColor.GroupHeader => new(93, 223, 232, 212, 162),
             SemanticColor.Selection => new(97, 255, 240, 246, 252),
             SemanticColor.Heading => new(93, 221, 227, 179, 65),
             SemanticColor.Code => new(96, 80, 86, 212, 224),
@@ -442,6 +444,7 @@ internal sealed class TuiTheme
             SemanticColor.Approval => new(33, 130, 154, 103, 0),
             SemanticColor.Composer => new(30, 235, 36, 41, 47),
             SemanticColor.PanelTitle => new(36, 30, 8, 145, 178),
+            SemanticColor.GroupHeader => new(33, 136, 138, 108, 46),
             SemanticColor.Selection => new(30, 235, 31, 35, 40),
             SemanticColor.Heading => new(33, 130, 154, 103, 0),
             SemanticColor.Code => new(36, 30, 14, 124, 134),
@@ -605,6 +608,7 @@ internal sealed class TuiTheme
         Approval,
         Composer,
         PanelTitle,
+        GroupHeader,
         Selection,
         Heading,
         Code,

@@ -35,6 +35,7 @@ internal static class FuiChoiceGroups
 
     internal static bool IsGroup(FuiChoice choice) =>
         choice.Value.StartsWith(Prefix, StringComparison.Ordinal) ||
+        choice.Value.StartsWith("settings-group:", StringComparison.Ordinal) ||
         FuiAgentActivityRoster.IsGroupChoice(choice) ||
         FuiContextWorkbench.IsGroupChoice(choice) ||
         FuiRuntimeCatalog.IsGroupChoice(choice);

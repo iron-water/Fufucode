@@ -85,8 +85,9 @@ internal static class PickerPanel
             var index = start + i;
             var active = index == selected;
             var choice = overlay.Items[index];
-            var baseInk = active ? Ink.Selection : jobView ? FuiAgentActivityRoster.InkFor(choice) : Ink.Plain;
-            var rowSpans = BuildItemSpans(choice, index, startRow + i + 1, 2, innerWidth, active, baseInk, controlHits);
+            var isGroup = FuiChoiceGroups.IsGroup(choice);
+            var baseInk = isGroup ? Ink.GroupHeader : active ? Ink.Selection : jobView ? FuiAgentActivityRoster.InkFor(choice) : Ink.Plain;
+            var rowSpans = BuildItemSpans(choice, index, startRow + i + 1, 2, innerWidth, active && !isGroup, baseInk, controlHits);
             rows[i + 1] = FramedSpans(rowSpans, columns, baseInk, showScrollbar, i == thumbIdx);
         }
         if (hasDetail) rows[visible + 1] = Framed("  " + detail, columns, Ink.Quiet);
@@ -121,8 +122,10 @@ internal static class PickerPanel
         for (var i = 0; i < visible; i++)
         {
             var index = start + i;
-            rows[i + 1] = new(TerminalText.Clip((index == selected ? "▸ " : "  ") + Label(overlay.Items[index], columns),
-                columns), index == selected ? Ink.Selection : Ink.Plain);
+            var item = overlay.Items[index];
+            var isGroup = FuiChoiceGroups.IsGroup(item);
+            rows[i + 1] = new(TerminalText.Clip((index == selected && !isGroup ? "▸ " : "  ") + Label(item, columns),
+                columns), isGroup ? Ink.GroupHeader : index == selected ? Ink.Selection : Ink.Plain);
         }
         return visible;
     }
@@ -223,12 +226,15 @@ internal static class PickerPanel
                     inEffortSection = false;
                 }
             }
-            var ink = active ? Ink.Selection : choice is not null && agentHub
-                ? FuiAgentActivityRoster.InkFor(choice)
-                : Ink.Plain;
+            var isGroup = choice is not null && FuiChoiceGroups.IsGroup(choice);
+            var ink = isGroup ? Ink.GroupHeader
+                : active ? Ink.Selection
+                : choice is not null && agentHub
+                    ? FuiAgentActivityRoster.InkFor(choice)
+                    : Ink.Plain;
             var leftSpans = choice is null
                 ? [new StyledSpan(new string(' ', leftWidth), Ink.Plain)]
-                : BuildItemSpans(choice, index, startRow + i + 1, 2, leftWidth, active, ink, controlHits);
+                : BuildItemSpans(choice, index, startRow + i + 1, 2, leftWidth, active && !isGroup, ink, controlHits);
             rows[i + 1] = SplitRowSpans(leftSpans, right, columns, leftWidth, ink, showScrollbar && hasItem, i == thumbIdx, rightSpans);
         }
         if (footerRows != 0)

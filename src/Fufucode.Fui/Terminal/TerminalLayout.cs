@@ -19,7 +19,7 @@ internal enum Ink
     MarkdownStrongEmphasis, MarkdownUnderline, MarkdownHighlight, MarkdownKbd, MarkdownScript, MarkdownAbbr,
     Heading1, Heading2, Heading3, Heading4, Heading5, Heading6,
     AlertNote, AlertTip, AlertImportant, AlertWarning, AlertCaution,
-    CodeLineNumber, CodeHighlight, BorderActive
+    CodeLineNumber, CodeHighlight, BorderActive, GroupHeader
 }
 
 internal readonly record struct TranscriptScrollAnchor(int BlockIndex, int RowOffsetInBlock, int ViewportRowOffset);
