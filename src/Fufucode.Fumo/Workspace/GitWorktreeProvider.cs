@@ -11,6 +11,8 @@ public sealed class GitWorktreeProvider : IWorkspaceForkProvider
     }
     public async Task RemoveAsync(WorkspacePool pool, WorkspaceRecord record, CancellationToken ct)
     {
-        if (Directory.Exists(record.Identity.ViewRoot)) await WorkspaceGit.Run(record.SourceGit, record.Repository, ["worktree", "remove", "--force", "--", record.Identity.ViewRoot], ct);
+        if (!Directory.Exists(record.Identity.ViewRoot)) return;
+        await WorkspaceGit.Run(record.SourceGit, record.Repository, ["worktree", "remove", "--force", "--", record.Identity.ViewRoot], ct);
+        if (Directory.Exists(record.Identity.ViewRoot)) pool.Retire(record.Identity.ViewRoot, pool.Views);
     }
 }
