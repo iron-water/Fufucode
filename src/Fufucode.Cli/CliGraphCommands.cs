@@ -35,6 +35,7 @@ internal static class CliGraphCommands
           assign-request <file.json>             Assign one owner to an open internal request
           cancel-request <message-id> <reason>    Release a blocked ticket for explicit replanning
           veto|lift-veto|reconcile <ticket-id> <reason>
+          mcp                                    Serve read-only Graph tools over MCP stdio JSON-RPC
 
         --model ID sets the project model on run or advance. --thinking and --max-iterations apply to this invocation.
         options JSON includes adaptation limits and the model allowlist for responsibility rebinds.
@@ -59,7 +60,7 @@ internal static class CliGraphCommands
         long? Revision, string? Communication, GraphMessageAddress? Address, GraphHumanDecision? HumanDecision,
         string? CompletionTicketId, GraphReference[]? References, string? CommandId, GraphRequestPurpose? Purpose);
 
-    internal static async Task<int> RunAsync(CliOptions cli, TextWriter output, CancellationToken token)
+    internal static async Task<int> RunAsync(CliOptions cli, TextWriter output, CancellationToken token, TextReader? input = null)
     {
         var args = cli.Arguments.ToList();
         if (args.Count == 0 || args is ["help"])
@@ -255,6 +256,13 @@ internal static class CliGraphCommands
             case ["reconcile", var ticket, var reason]:
                 graph.ReconcileTicket(ticket, reason);
                 break;
+            case ["mcp"]:
+                var mcpHandler = new GraphToolHandler(graph, path);
+                if (input is not null)
+                    await GraphMcpServer.RunAsync(mcpHandler, input, output, token);
+                else
+                    await GraphMcpServer.RunStdioAsync(mcpHandler, token);
+                return 0;
             default:
                 throw new ArgumentException(Usage);
         }

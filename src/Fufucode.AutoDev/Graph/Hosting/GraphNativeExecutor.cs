@@ -33,9 +33,8 @@ public sealed class GraphNativeExecutor(AppDataLayout layout, Func<GraphRunReque
         var cwd = view.Root; var wi = view.Record.Identity;
         request.ObserveWorkspace?.Invoke("opened", cwd, wi.BaseCommit!);
         var handler = tools(request); bool Writer() => identity.CanWrite && identity.RequestBatch is not { Length: > 0 } && (!request.HandoffRequired || handler?.AllowsHandoffEffects() == true);
-        var graphNames = handler?.Capabilities.Select(c => c.Descriptor.Name).ToHashSet(StringComparer.Ordinal) ?? [];
-        Func<IEnumerable<Capability>>? graphTools = handler is null ? null : () => handler.Capabilities;
-        var allowed = identity.CanWrite || graphNames.Count > 0 ? ToolEffect.All : ToolEffect.Read | ToolEffect.Session;
+        Func<IEnumerable<ICapabilityProvider>>? hostCapabilities = handler is null ? null : () => [handler];
+        var allowed = identity.CanWrite ? ToolEffect.All : ToolEffect.Read | ToolEffect.Session;
         manager.BindKernel = (_, _) => new(new("graph", cwd, allowed)
         {
             WorkspaceIdentity = wi,
@@ -43,8 +42,9 @@ public sealed class GraphNativeExecutor(AppDataLayout layout, Func<GraphRunReque
             GrantCeiling = identity.CanWrite ? ModelGrant.All : ModelGrant.None,
             Budget = new(maxIterations, TimeSpan.FromMinutes(request.Options.BudgetMinutes)),
             RoundCheckpoint = id => request.ObserveWorkspace?.Invoke("checkpoint", cwd, id),
-            Authorize = d => Authorized() && (toolAllowed?.Invoke(d.Name) ?? true) && (graphNames.Contains(d.Name) || d.PlanSafe || (identity.CanWrite && Writer()))
-        }, Tools: graphTools);
+            CapabilityProviders = hostCapabilities,
+            Authorize = d => Authorized() && (toolAllowed?.Invoke(d.Name) ?? true) && (d.PlanSafe || (identity.CanWrite && Writer()))
+        });
         // Never borrow a linked discussion (or the author's generation) for an execution session.
         await using var session = await manager.CreateAsync(source.Path, "Graph · " + request.TicketId, token, BackendId.NativeCSharp);
         if (sessionInUse?.Invoke(session.Session.Id) == true) throw new IOException("执行会话已被另一个宿主打开。");
@@ -54,7 +54,7 @@ public sealed class GraphNativeExecutor(AppDataLayout layout, Func<GraphRunReque
         using var approvals = attachApproval is null ? null : await attachApproval(session);
         var model = request.ResponsibilitySettings?.Model ?? request.Options.Model;
         var instructions = view.Record.Provider == "git" ? "这是 detached git worktree；不要修改来源分支或远端。" : "这是独立仓库；仅基线及其祖先可达，不提供用户分支或远端。";
-        var result = await Run(session, request.Prompt + "\n" + instructions + " 视图内的提交和未提交改动均计入候选补丁。", model, progress, token, graphNames);
+        var result = await Run(session, request.Prompt + "\n" + instructions + " 视图内的提交和未提交改动均计入候选补丁。", model, progress, token);
         if (result.Status != "Completed" || !Authorized()) return result with { Status = result.Status == "Completed" ? "Interrupted" : result.Status };
         if (repair is not null) { await GraphWorkspaceRepair.Finish(layout, repair, view, () => Authorized() && Writer(), token); return result with { DeliveryStatus = "IntegrationRepair" }; }
         if (!identity.CanWrite || identity.RequestBatch is { Length: > 0 }) return result with { DeliveryStatus = "NoCodeCandidateExpected" };
@@ -64,7 +64,7 @@ public sealed class GraphNativeExecutor(AppDataLayout layout, Func<GraphRunReque
         var manifest = await GraphWorkspaceCandidate.Save(layout, view, patch, request.RunId, token);
         return result with { CandidateManifestPath = manifest, DeliveryStatus = "CandidateReady" };
     }
-    private async Task<GraphRunResult> Run(PersistentSession session, string prompt, string? model, Action<string>? progress, CancellationToken ct, IReadOnlySet<string>? graphNames = null)
+    private async Task<GraphRunResult> Run(PersistentSession session, string prompt, string? model, Action<string>? progress, CancellationToken ct)
     {
         var chat = (NativeCSharpChatSession)session.Chat;
         if (!string.IsNullOrWhiteSpace(model)) chat.SetModel(model); if (!string.IsNullOrWhiteSpace(thinkingLevel)) chat.SetThinkingLevel(thinkingLevel);
@@ -78,7 +78,6 @@ public sealed class GraphNativeExecutor(AppDataLayout layout, Func<GraphRunReque
             return new(done.Outcome.ToString(), output, done.Outcome == SessionOutcome.Completed ? null : done.Summary, session.Session.Id)
             {
                 NoSideEffectsDispatched = !events.Any(e => e.Kind == "dispatched" &&
-                    !(graphNames is not null && e.Call is { } call && graphNames.Contains(call.Name)) &&
                     (e.ExternalEffects || ((e.Effects ?? ToolEffect.Unknown) & ~(ToolEffect.Read | ToolEffect.Session)) != 0)),
                 ModelUsage = new(events.LastOrDefault(e => e.Frame is not null)?.Frame?.Model, events.Sum(e => e.Usage?.InputTokens ?? 0), events.Sum(e => e.Usage?.OutputTokens ?? 0))
             };

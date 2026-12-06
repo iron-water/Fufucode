@@ -72,10 +72,13 @@ public sealed class RealSessionHost : IAsyncDisposable
                 : new ChatKernelBinding(new("app", project.Path));
             var extra = sessionToolProviders?.Invoke(project.Path, session.Id);
             if (extra is not { Count: > 0 }) return binding;
-            var baseTools = binding.Tools;
+            var baseProviders = binding.Host.CapabilityProviders;
             return binding with
             {
-                Tools = () => (baseTools?.Invoke() ?? []).Concat(extra.SelectMany(p => p.Capabilities)).ToArray()
+                Host = binding.Host with
+                {
+                    CapabilityProviders = () => (baseProviders?.Invoke() ?? []).Concat(extra)
+                }
             };
         };
         Fufucode.Core.Diagnostics.StartupProbe.Mark("host.manager", "PersistentSessionManager constructed");

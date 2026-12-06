@@ -103,6 +103,20 @@ public static class NativeSessionFactory
             foreach (var script in scripts.Capabilities) yield return script;
             foreach (var c in builtin.Capabilities) yield return c;
             foreach (var tool in timeline.Tools()) yield return tool;
+            // 纯 C# 宿主按会话注入的受管能力（如 Graph）：保留宿主声明的效应与资源锁，严禁覆盖内置原语或元工具。
+            if (host.CapabilityProviders is { } hostProviders)
+            {
+                foreach (var provider in hostProviders())
+                {
+                    if (provider is null) continue;
+                    foreach (var capability in provider.Capabilities)
+                    {
+                        if (ProductionToolDispatcher.IsBuiltinToolName(capability.Descriptor.Name))
+                            throw new InvalidOperationException($"宿主能力 '{capability.Descriptor.Name}' 与 FUMO 内置保留工具同名。");
+                        yield return capability;
+                    }
+                }
+            }
             // 扩展自报效应不可信：一律按外部能力登记。
             foreach (var c in extensionTools?.Invoke() ?? [])
                 yield return c with

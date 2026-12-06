@@ -114,9 +114,54 @@ public sealed class GraphToolHandler : ICapabilityProvider
         Tool("graph_evidence", "Record an agent evidence claim for an exact criterion and real reference. In-flight claims mature only after that run settles. Human acceptance is separate.", "\"ticketId\":" + S + ",\"runId\":" + S + ",\"kind\":{\"type\":\"string\",\"enum\":[\"artifact\",\"test\",\"review\",\"note\"]},\"criterion\":" + S + ",\"reference\":" + S + ",\"passed\":{\"type\":\"boolean\"}", "\"ticketId\",\"runId\",\"kind\",\"criterion\",\"reference\",\"passed\"")
     ];
 
-    /// <summary>外部扩展会话工具：Graph 状态只经这些带作用域校验的调用修改。</summary>
+    private static readonly HashSet<string> PureReadTools = new(StringComparer.Ordinal)
+    {
+        "graph_read", "graph_context", "graph_organization", "graph_metrics", "graph_reviews", "graph_reference"
+    };
+
+    private static readonly HashSet<string> UnboundReadTools = new(StringComparer.Ordinal)
+    {
+        "graph_read", "graph_context", "graph_organization", "graph_metrics", "graph_reference"
+    };
+
+    private static readonly HashSet<string> ExecutorTools = new(StringComparer.Ordinal)
+    {
+        "graph_read", "graph_context", "graph_organization", "graph_metrics", "graph_reference",
+        "graph_inbox", "graph_ack_handoff", "graph_send", "graph_resolve_request",
+        "graph_propose_validation", "graph_add_entry", "graph_evidence"
+    };
+
+    public bool IsToolExposed(string name)
+    {
+        if (_identity is null) return UnboundReadTools.Contains(name);
+        if (_identity.RequestBatch is not null) return IsAnswerTool(name);
+        return _identity.Role switch
+        {
+            GraphExecutionRole.Executor => ExecutorTools.Contains(name),
+            GraphExecutionRole.ScopeLead => name != "graph_release_responsibility",
+            GraphExecutionRole.ProjectLead => true,
+            _ => UnboundReadTools.Contains(name)
+        };
+    }
+
+    public IReadOnlyList<PureToolDefinition> ExposedDefinitions =>
+        Definitions.Where(d => IsToolExposed(d.Name)).ToArray();
+
+    internal static CapabilityDescriptor Describe(PureToolDefinition definition)
+    {
+        var readOnly = PureReadTools.Contains(definition.Name);
+        return new CapabilityDescriptor(definition, readOnly ? ToolEffect.Read : ToolEffect.Session, TrustTier.Kernel)
+        {
+            Source = ToolSource.Extension,
+            Origin = "host:graph",
+            TracksOwnCheckpoints = true,
+            Resources = [new("graph:authority", readOnly ? ResourceAccess.Read : ResourceAccess.Exclusive)]
+        };
+    }
+
+    /// <summary>宿主注入能力：按当前角色裁剪工具面，并以准确效应与资源锁登记（不触发工作区影子 Git 快照）。</summary>
     public IEnumerable<Capability> Capabilities =>
-        Definitions.Select(d => new Capability(CapabilityDescriptor.External(d, ToolSource.Extension, "graph"), ExecuteAsync));
+        Definitions.Where(d => IsToolExposed(d.Name)).Select(d => new Capability(Describe(d), ExecuteAsync));
 
     public Task<PureToolResult> ExecuteAsync(PureToolCall call, CancellationToken cancellationToken = default)
     {

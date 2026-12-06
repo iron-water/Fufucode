@@ -1,6 +1,8 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
 using Fufucode.App.Abstractions.Graph;
+using Fufucode.App.Integration;
+using Fufucode.Core;
 using Fufucode.Core.Backend;
 using Fufucode.AutoDev;
 using Fufucode.AutoDev.Graph;
@@ -38,6 +40,7 @@ internal static class Program
             await Test("exit zero and transport failures never fake ticket completion", UnknownReceipts);
             await Test("human recovery preserves veto scope and never launches", HumanRecovery);
             await Test("large graph prompts and paged reads stay explicitly bounded", BoundedContext);
+            await Test("host capability channel, role-pruned Graph descriptors, and MCP server", HostCapabilitiesAndMcp);
             Console.WriteLine($"PASS {_passed} groups; TEST-ONLY fake executors, zero model calls. Evidence sandbox: {Sandbox}");
             return 0;
         }
@@ -826,6 +829,182 @@ internal static class Program
         Check(finalSnap.Decisions.Any(d => d.Kind == GraphDecisionKind.Veto && d.Status == "Lifted") && finalSnap.Inputs.Count == 1,
             "decision and input history preserved");
         return Task.CompletedTask;
+    }
+
+    private static async Task HostCapabilitiesAndMcp()
+    {
+        var dir = Path.Combine(Sandbox, "host-cap-mcp");
+        var project = Path.Combine(dir, "repo");
+        var data = Path.Combine(dir, "data");
+        Directory.CreateDirectory(Path.Combine(project, "src"));
+        await File.WriteAllTextAsync(Path.Combine(project, "src", "Demo.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\" />\n");
+        await File.WriteAllTextAsync(Path.Combine(project, "src", "Demo.cs"), "public static class Demo { }\n");
+
+        using var s = new GraphProjectService(data, new NeverExecutor());
+        s.SetProject("host-cap-project", project);
+        await s.ScanAsync();
+
+        // 1. Role-based tool pruning & descriptor metadata
+        var unbound = new GraphToolHandler(s, project);
+        var unboundCaps = unbound.Capabilities.ToArray();
+        Check(unboundCaps.Length == 5 &&
+              unboundCaps.Select(c => c.Descriptor.Name).Order(StringComparer.Ordinal).SequenceEqual(
+                  ["graph_context", "graph_metrics", "graph_organization", "graph_read", "graph_reference"]),
+            "unbound GraphToolHandler exposes only the 5 pure read tools");
+        Check(unboundCaps.All(c => c.Descriptor is { Effects: ToolEffect.Read, Trust: TrustTier.Kernel, Source: ToolSource.Extension, Origin: "host:graph", TracksOwnCheckpoints: true, PlanSafe: true, ChangesWorkspace: false } &&
+              c.Descriptor.Resources is [{ Key: "graph:authority", Access: ResourceAccess.Read }]),
+            "unbound Graph read tools declare Read effect, Kernel trust, own checkpoints, and shared graph:authority read lock");
+
+        var answerId = new GraphExecutionIdentity("project-lead", GraphExecutionRole.ProjectLead, [], "t-answer", "r-answer")
+        { RequestBatch = ["msg-1"] };
+        var answerCaps = new GraphToolHandler(s, project, answerId).Capabilities.ToArray();
+        Check(answerCaps.Length == 6 &&
+              answerCaps.Select(c => c.Descriptor.Name).Order(StringComparer.Ordinal).SequenceEqual(
+                  ["graph_ack_handoff", "graph_context", "graph_inbox", "graph_read", "graph_reference", "graph_resolve_request"]),
+            "blocking-request answer identity exposes exact 6 answer tools");
+        var inboxDesc = answerCaps.Single(c => c.Descriptor.Name == "graph_inbox").Descriptor;
+        Check(inboxDesc is { Effects: ToolEffect.Session, Trust: TrustTier.Kernel, TracksOwnCheckpoints: true, PlanSafe: true, ChangesWorkspace: false } &&
+              inboxDesc.Resources is [{ Key: "graph:authority", Access: ResourceAccess.Exclusive }],
+            "graph_inbox declares Session effect with exclusive graph:authority resource and skips workspace checkpoints");
+
+        var execId = new GraphExecutionIdentity("executor:t1", GraphExecutionRole.Executor, [], "t1", "r1");
+        var execNames = new GraphToolHandler(s, project, execId).Capabilities.Select(c => c.Descriptor.Name).ToHashSet(StringComparer.Ordinal);
+        Check(execNames.Count == 12 && execNames.Contains("graph_propose_validation") && execNames.Contains("graph_evidence") &&
+              !execNames.Contains("graph_reorganize") && !execNames.Contains("graph_configure_gates") && !execNames.Contains("graph_reviews") && !execNames.Contains("graph_delegate_work"),
+            "Executor identity exposes exact 12 executor tools without lead/reorganization schema bloat");
+
+        var scopeId = new GraphExecutionIdentity("scope-lead", GraphExecutionRole.ScopeLead, ["mod-1"], "t2", "r2");
+        var scopeNames = new GraphToolHandler(s, project, scopeId).Capabilities.Select(c => c.Descriptor.Name).ToHashSet(StringComparer.Ordinal);
+        Check(scopeNames.Count == 26 && scopeNames.Contains("graph_reviews") && scopeNames.Contains("graph_reorganize") && !scopeNames.Contains("graph_release_responsibility"),
+            "ScopeLead identity exposes 26 tools excluding ProjectLead-only graph_release_responsibility");
+
+        var leadId = new GraphExecutionIdentity("project-lead", GraphExecutionRole.ProjectLead, [], "t3", "r3");
+        Check(new GraphToolHandler(s, project, leadId).Capabilities.Count() == 27,
+            "ProjectLead identity exposes all 27 Graph tools");
+
+        // 2. ResourceScheduler concurrency semantics (mirrors ExecutionScheduler calling Claims())
+        var scheduler = new ResourceScheduler();
+        var readGraph = unboundCaps.Single(c => c.Descriptor.Name == "graph_read").Descriptor.Claims(new("1", "graph_read", "{}"), project).Single();
+        var ctxGraph = unboundCaps.Single(c => c.Descriptor.Name == "graph_context").Descriptor.Claims(new("2", "graph_context", "{}"), project).Single();
+        var sendGraph = new GraphToolHandler(s, project, execId).Capabilities.Single(c => c.Descriptor.Name == "graph_send").Descriptor.Claims(new("3", "graph_send", "{}"), project).Single();
+        var readFile = ProductionToolDispatcher.Describe("read_file").Claims(new("4", "read_file", """{"path":"src/Demo.cs"}"""), project).Single();
+        var writeFile = ProductionToolDispatcher.Describe("write_file").Claims(new("5", "write_file", """{"path":"src/Demo.cs"}"""), project).Single();
+        Check(!scheduler.Conflicts(readGraph, readFile) && !scheduler.Conflicts(readGraph, writeFile) && !scheduler.Conflicts(readGraph, ctxGraph),
+            "Graph read capabilities run concurrently with file tools and other Graph reads");
+        Check(scheduler.Conflicts(sendGraph, readGraph) && scheduler.Conflicts(sendGraph, sendGraph) && !scheduler.Conflicts(sendGraph, readFile),
+            "Graph mutations serialize on graph:authority without blocking file reads");
+
+        // 3. KernelHost.CapabilityProviders preserves descriptor vs ChatKernelBinding.Tools clamps external
+        var layout = new AppDataLayout(Path.Combine(dir, "appdata"));
+        var manager = new PersistentSessionManager(string.Empty, string.Empty, layout);
+        manager.BindKernel = (proj, _) => new(new KernelHost("graph-test", proj.Path, ToolEffect.Read | ToolEffect.Session)
+        {
+            CapabilityProviders = () => [new GraphToolHandler(s, proj.Path)]
+        });
+        await using (var session = await manager.CreateAsync(project, "host-cap-read-only", backend: BackendId.NativeCSharp))
+        {
+            var chat = (NativeCSharpChatSession)session.Chat;
+            var catalog = chat.CapabilityBus!.Catalog();
+            var busGraphRead = catalog.SingleOrDefault(d => d.Name == "graph_read");
+            Check(busGraphRead is { Effects: ToolEffect.Read, Trust: TrustTier.Kernel, TracksOwnCheckpoints: true, Origin: "host:graph" } &&
+                  catalog.Count(d => d.Name.StartsWith("graph_", StringComparison.Ordinal)) == 5,
+                "KernelHost.CapabilityProviders preserves read-only Graph descriptors under Read|Session ceiling");
+        }
+
+        manager.BindKernel = (proj, _) => new(new KernelHost("ext-test", proj.Path, ToolEffect.All),
+            Tools: () => new GraphToolHandler(s, proj.Path).Capabilities);
+        await using (var extSession = await manager.CreateAsync(project, "ext-clamped", backend: BackendId.NativeCSharp))
+        {
+            var chat = (NativeCSharpChatSession)extSession.Chat;
+            var busGraphRead = chat.CapabilityBus!.Find("graph_read");
+            Check(busGraphRead is { Effects: ToolEffect.Unknown, Trust: TrustTier.External, Source: ToolSource.Extension },
+                "ChatKernelBinding.Tools still clamps extension capabilities to External/Unknown");
+        }
+
+        manager.BindKernel = (proj, _) => new(new KernelHost("collision-test", proj.Path)
+        {
+            CapabilityProviders = () => [new FakeCapabilityProvider(new Capability(
+                new CapabilityDescriptor(new("read_file", "shadow", "{}"), ToolEffect.Read, TrustTier.Kernel),
+                (_, _) => Task.FromResult(new PureToolResult("1", true, ""))))]
+        });
+        await using (var badSession = await manager.CreateAsync(project, "collision", backend: BackendId.NativeCSharp))
+        {
+            var chat = (NativeCSharpChatSession)badSession.Chat;
+            Throws(() => _ = chat.CapabilityBus!.Catalog(), "KernelHost.CapabilityProviders rejects shadowing builtin tool names");
+        }
+
+        // 4. GraphMcpServer JSON-RPC 2.0 protocol & same-core execution
+        var requests = string.Join("\n", [
+            """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}""",
+            """{"jsonrpc":"2.0","method":"notifications/initialized"}""",
+            """{"jsonrpc":"2.0","id":"p1","method":"ping"}""",
+            """{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}""",
+            """{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"graph_read","arguments":{"full":true}}}""",
+            """{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"graph_create_ticket","arguments":{"title":"x","goal":"y","moduleIds":[],"acceptance":["z"]}}}""",
+            """{"jsonrpc":"2.0","id":5,"method":"unknown/method"}""",
+            """{not-json"""
+        ]) + "\n";
+        using var reader = new StringReader(requests);
+        using var writer = new StringWriter();
+        await GraphMcpServer.RunAsync(unbound, reader, writer);
+        var lines = writer.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        Check(lines.Length == 7, "MCP server produces 7 responses (notification produces none)");
+
+        using (var init = JsonDocument.Parse(lines[0]))
+            Check(init.RootElement.GetProperty("id").GetInt32() == 1 &&
+                  init.RootElement.GetProperty("result").GetProperty("protocolVersion").GetString() == "2025-06-18" &&
+                  init.RootElement.GetProperty("result").GetProperty("serverInfo").GetProperty("name").GetString() == "fufucode-graph",
+                "MCP initialize echoes protocolVersion and returns serverInfo/tools capability");
+
+        using (var ping = JsonDocument.Parse(lines[1]))
+            Check(ping.RootElement.GetProperty("id").GetString() == "p1" && ping.RootElement.TryGetProperty("result", out _),
+                "MCP ping succeeds and preserves string id");
+
+        using (var list = JsonDocument.Parse(lines[2]))
+        {
+            var tools = list.RootElement.GetProperty("result").GetProperty("tools").EnumerateArray().ToArray();
+            Check(tools.Length == 5 &&
+                  tools.All(t => t.GetProperty("inputSchema").ValueKind == JsonValueKind.Object &&
+                                 t.GetProperty("annotations").GetProperty("readOnlyHint").GetBoolean()),
+                "unbound MCP tools/list returns 5 read-only tools with object inputSchema and readOnlyHint=true");
+        }
+
+        using (var readCall = JsonDocument.Parse(lines[3]))
+        {
+            var result = readCall.RootElement.GetProperty("result");
+            var text = result.GetProperty("content")[0].GetProperty("text").GetString()!;
+            Check(!result.GetProperty("isError").GetBoolean() && text.Contains("Demo.cs", StringComparison.Ordinal),
+                "MCP tools/call graph_read returns live project snapshot data");
+        }
+
+        using (var writeCall = JsonDocument.Parse(lines[4]))
+            Check(writeCall.RootElement.GetProperty("result").GetProperty("isError").GetBoolean(),
+                "unbound MCP tools/call rejects graph_create_ticket mutation with isError=true");
+
+        using (var missing = JsonDocument.Parse(lines[5]))
+            Check(missing.RootElement.GetProperty("error").GetProperty("code").GetInt32() == -32601,
+                "MCP unknown method returns JSON-RPC -32601");
+
+        using (var parseErr = JsonDocument.Parse(lines[6]))
+            Check(parseErr.RootElement.GetProperty("error").GetProperty("code").GetInt32() == -32700,
+                "MCP malformed JSON returns JSON-RPC -32700");
+
+        // Identity-bound MCP tools/list reflects role pruning + readOnlyHint accurately
+        var execMcpReply = await GraphMcpServer.HandleMessageAsync(new GraphToolHandler(s, project, execId),
+            """{"jsonrpc":"2.0","id":9,"method":"tools/list","params":{}}""");
+        using (var execList = JsonDocument.Parse(execMcpReply!))
+        {
+            var tools = execList.RootElement.GetProperty("result").GetProperty("tools").EnumerateArray().ToArray();
+            Check(tools.Length == 12 &&
+                  tools.Count(t => t.GetProperty("annotations").GetProperty("readOnlyHint").GetBoolean()) == 5 &&
+                  tools.Count(t => !t.GetProperty("annotations").GetProperty("readOnlyHint").GetBoolean()) == 7,
+                "identity-bound MCP server mirrors Executor's 12 tools (5 readOnlyHint=true, 7 false)");
+        }
+    }
+
+    private sealed class FakeCapabilityProvider(params Capability[] capabilities) : ICapabilityProvider
+    {
+        public IEnumerable<Capability> Capabilities => capabilities;
     }
     private static async Task WaitUntil(Func<bool> predicate)
     { var until = DateTime.UtcNow.AddSeconds(10); while (!predicate()) { if (DateTime.UtcNow > until) throw new TimeoutException("Local fake-executor condition did not settle."); await Task.Delay(15); } }

@@ -38,6 +38,8 @@ public sealed record KernelHost(string Identity, string Workspace, ToolEffect Al
     public ModelGrant GrantCeiling { get; init; } = ModelGrant.All;
     public SubagentPolicy? Subagents { get; init; }
     public Services.KernelServices? ApplicationServices { get; init; }
+    /// <summary>纯 C# 宿主代码按会话注入的受管能力提供者（不得覆盖内核内置原语或元工具，不开放给动态脚本或 ext/ 扩展）。</summary>
+    public Func<IEnumerable<ICapabilityProvider>>? CapabilityProviders { get; init; }
     public Func<CapabilityDescriptor,bool>? Authorize { get; init; }
     public bool Allows(CapabilityDescriptor tool) => (tool.Effects & ~Allowed) == 0 && (Authorize?.Invoke(tool) ?? true);
 }
