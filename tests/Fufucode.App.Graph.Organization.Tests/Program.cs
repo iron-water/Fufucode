@@ -1,5 +1,5 @@
 using Fufucode.App.Abstractions.Graph;
-using Fufucode.Plugins.AutoDev.Graph;
+using Fufucode.AutoDev.Graph;
 
 var root = Path.Combine(Environment.GetEnvironmentVariable("FUFUCODE_TEST_ROOT") is { Length: > 0 } testRoot ? testRoot : Path.GetTempPath(), "communication-tests", Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(Path.Combine(root, "project"));

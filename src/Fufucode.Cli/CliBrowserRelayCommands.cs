@@ -5,7 +5,7 @@ using System.Text;
 using System.Text.Json;
 using Fufucode.Core;
 using Fufucode.Core.BrowserRelay;
-using Fufucode.Core.Plugins;
+using Fufucode.Core.Extensions;
 
 namespace Fufucode.Cli;
 
@@ -275,13 +275,6 @@ internal static class CliBrowserRelayCommands
         {
             ClientName = "browser-relay-serve"
         };
-        var pluginState = new PluginStateStore(layout);
-        var toolRegistry = new PluginToolRegistry(new PluginCapabilityGateway(pluginState));
-        await using var plugins = new PluginPackageManager(
-            layout,
-            toolRegistry,
-            pluginState,
-            hostSupportsUi: false);
         await using var sessions = new BrowserRelaySessionService(
             layout,
             manager,
@@ -302,10 +295,8 @@ internal static class CliBrowserRelayCommands
             }
         };
 
-        plugins.Services.Provide<ExternalBrowserBridge>(server);
-        manager.BindKernel = (project, _) => new(new("cli", project.Path) { ApplicationServices = plugins.Services }, () => [toolRegistry], new PluginStateSystemPromptProvider(pluginState));
-
-        try { plugins.InitializeInstalledPlugins(options.ProjectPath); } catch { }
+        var extensions = await CliExtensionHost.BindAsync(manager, options.ProjectPath, cancellationToken);
+        await using var browserBridge = await extensions.ProvideAsync<ExternalBrowserBridge>(server, cancellationToken);
 
         foreach (var o in origins)
             server.AddAllowedOrigin(o);

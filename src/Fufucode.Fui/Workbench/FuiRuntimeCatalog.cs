@@ -3,7 +3,7 @@ namespace Fufucode.Fui;
 internal enum FuiCapabilitySource
 {
     Native,
-    Plugin,
+    Extension,
     Skill,
     Mcp,
     Subagent
@@ -32,18 +32,16 @@ internal sealed record FuiCapabilityEntry(
     };
 }
 
-internal sealed record FuiPluginRuntime(
+internal sealed record FuiExtensionRuntime(
     string Id,
     string Name,
     string Version,
     string Category,
     int ToolCount,
-    bool HasPageContribution,
-    bool HasComposerContribution,
     string Description,
-    bool IsHostViewOnly = false);
+    bool IsDesktopOnly = false);
 
-internal sealed record FuiPluginLoadFailure(string Id, string Name, string Reason);
+internal sealed record FuiExtensionLoadFailure(string Id, string Name, string Reason);
 
 internal sealed record FuiMcpServerFact(
     string Name,
@@ -54,8 +52,8 @@ internal sealed record FuiMcpServerFact(
 
 internal sealed record FuiRuntimeCatalog(
     IReadOnlyList<FuiCapabilityEntry> Capabilities,
-    IReadOnlyList<FuiPluginRuntime> LoadedPlugins,
-    IReadOnlyList<FuiPluginLoadFailure> PluginFailures,
+    IReadOnlyList<FuiExtensionRuntime> LoadedExtensions,
+    IReadOnlyList<FuiExtensionLoadFailure> ExtensionFailures,
     IReadOnlyList<FuiMcpServerFact> McpServers,
     bool HasMcpFactSource,
     string? McpUnavailableReason,
@@ -106,39 +104,35 @@ internal sealed record FuiRuntimeCatalog(
     internal IReadOnlyList<FuiChoice> ExtensionChoices()
     {
         var choices = new List<FuiChoice>();
-        if (LoadedPlugins.Count == 0)
+        if (LoadedExtensions.Count == 0)
         {
             choices.Add(new FuiChoice(
                 "extensions:empty:loaded",
-                "已加载插件 · 0",
-                "FUMO 当前没有已加载的插件。此视图不会提供安装、启用或卸载操作。"));
+                "已加载扩展 · 0",
+                "FUMO 当前没有已加载的扩展。此视图为只读，启停请使用 /extensions。"));
         }
         else
         {
-            choices.Add(GroupChoice("extension-group:loaded", $"已加载插件 · {LoadedPlugins.Count}"));
-            foreach (var plugin in LoadedPlugins)
+            choices.Add(GroupChoice("extension-group:loaded", $"已加载扩展 · {LoadedExtensions.Count}"));
+            foreach (var extension in LoadedExtensions)
             {
-                var statusLabel = plugin.IsHostViewOnly ? "已启用 · 仅桌面端" : "已加载";
-                var contributions = new List<string>();
-                if (plugin.HasPageContribution) contributions.Add("页面");
-                if (plugin.HasComposerContribution) contributions.Add("输入栏");
-                var summary = plugin.IsHostViewOnly
-                    ? "仅桌面端视图适配器（FUI 未加载）"
-                    : $"能力 · 工具 {plugin.ToolCount}" +
-                      (contributions.Count == 0 ? "" : " · 贡献 " + string.Join("/", contributions));
+                var statusLabel = extension.IsDesktopOnly ? "已启用 · 仅桌面端" : "已加载";
+                var summary = extension.IsDesktopOnly
+                    ? "仅桌面端视图部件（FUI 未加载）"
+                    : $"能力 · 工具 {extension.ToolCount}";
                 choices.Add(new FuiChoice(
-                    "extension:plugin:" + plugin.Id,
-                    $"{StateGlyph(!plugin.IsHostViewOnly)} {plugin.Name} · {plugin.Id}" +
-                    (plugin.IsHostViewOnly ? " · 仅桌面端" : ""),
-                    $"{plugin.Name}\n版本 {plugin.Version} · {plugin.Category} · 状态 {statusLabel}\n{summary}",
-                    SearchText: $"{plugin.Id}\n{plugin.Name}\n{statusLabel}"));
+                    "extension:item:" + extension.Id,
+                    $"{StateGlyph(!extension.IsDesktopOnly)} {extension.Name} · {extension.Id}" +
+                    (extension.IsDesktopOnly ? " · 仅桌面端" : ""),
+                    $"{extension.Name}\n版本 {extension.Version} · {extension.Category} · 状态 {statusLabel}\n{summary}",
+                    SearchText: $"{extension.Id}\n{extension.Name}\n{statusLabel}"));
             }
         }
 
-        if (PluginFailures.Count != 0)
+        if (ExtensionFailures.Count != 0)
         {
-            choices.Add(GroupChoice("extension-group:failed", $"加载失败 · {PluginFailures.Count}"));
-            foreach (var failure in PluginFailures)
+            choices.Add(GroupChoice("extension-group:failed", $"加载失败 · {ExtensionFailures.Count}"));
+            foreach (var failure in ExtensionFailures)
             {
                 choices.Add(new FuiChoice(
                     "extension:failure:" + failure.Id,
@@ -238,13 +232,13 @@ internal static class FuiRuntimeCatalogWorkbench
     internal const string ExtensionsFooter = "只读 · ↑↓ 选择 · Enter 查看 · Esc 关闭";
     internal const string McpFooter = "只读 · 不扫配置/不联网 · ↑↓ 选择 · Enter 查看 · Esc 关闭";
     internal const string EmptyCapabilities = "FUMO 未提供可证明的能力目录。";
-    internal const string EmptyExtensions = "当前会话未提供插件运行事实源。";
+    internal const string EmptyExtensions = "当前会话未提供扩展运行事实源。";
     internal const string EmptyMcp = "当前会话未提供 MCP 事实源；未扫描第三方配置文件，未联网。";
 
     internal static string SourceKey(FuiCapabilitySource source) => source switch
     {
         FuiCapabilitySource.Native => "native",
-        FuiCapabilitySource.Plugin => "plugin",
+        FuiCapabilitySource.Extension => "extension",
         FuiCapabilitySource.Skill => "skill",
         FuiCapabilitySource.Mcp => "mcp",
         FuiCapabilitySource.Subagent => "subagent",
@@ -254,7 +248,7 @@ internal static class FuiRuntimeCatalogWorkbench
     internal static string SourceLabel(FuiCapabilitySource source) => source switch
     {
         FuiCapabilitySource.Native => "原生",
-        FuiCapabilitySource.Plugin => "插件",
+        FuiCapabilitySource.Extension => "扩展",
         FuiCapabilitySource.Skill => "技能",
         FuiCapabilitySource.Mcp => "MCP",
         FuiCapabilitySource.Subagent => "子代理",
@@ -264,7 +258,7 @@ internal static class FuiRuntimeCatalogWorkbench
     internal static string SourceGlyph(FuiCapabilitySource source) => source switch
     {
         FuiCapabilitySource.Native => "◆",
-        FuiCapabilitySource.Plugin => "■",
+        FuiCapabilitySource.Extension => "■",
         FuiCapabilitySource.Skill => "◇",
         FuiCapabilitySource.Mcp => "◇",
         FuiCapabilitySource.Subagent => "●",

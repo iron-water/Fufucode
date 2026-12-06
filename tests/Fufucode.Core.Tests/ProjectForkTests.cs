@@ -33,7 +33,7 @@ internal static class ProjectForkTests
         catch (InvalidOperationException error) when (error.Message.Contains("already exists"))
         { Check(true, "existing worktree destination is never overwritten"); }
 
-        var manager = new PersistentSessionManager(node, cli, new AppDataLayout(Path.Combine(scratch, "data")));
+        var manager = new PersistentSessionManager(node, cli, new AppDataLayout(Path.Combine(scratch, "data"))) { Backends = TestBackends.All };
         var project = manager.Metadata.GetOrCreateProject(source);
         var parent = manager.Metadata.CreateSession(project, "Original chat");
         var seedText = await RunAsync(node, root, Path.Combine(root, "tests", "fixtures", "project-fork-seed.mjs"),

@@ -14,8 +14,8 @@ public partial class ChatPage
 {
     internal WorkbenchAppearance Appearance { get; private set; } = new();
 
-    /// <summary>语音朗读服务：由宿主注入；未安装语音插件时为 null（按钮不显示）。</summary>
-    internal Fufucode.Core.Plugins.ISpeechService? SpeechService { get; set; }
+    /// <summary>语音朗读服务：由宿主注入；未启用语音扩展时为 null（按钮不显示）。</summary>
+    internal Fufucode.Core.Extensions.ISpeechService? SpeechService { get; set; }
     /// <summary>插件安装/启停后让已渲染的消息操作条重新判断“朗读”按钮是否显示。</summary>
     internal void RefreshSpeechAvailability()
     {

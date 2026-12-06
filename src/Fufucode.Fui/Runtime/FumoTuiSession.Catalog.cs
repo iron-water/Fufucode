@@ -1,18 +1,16 @@
 using Fufucode.Core.Backend;
-using Fufucode.Core.Plugins;
+using Fufucode.Core.Extensions;
 
 namespace Fufucode.Fui;
 
 internal sealed partial class FumoTuiSession
 {
-    public PluginPackageManager PluginManager => _project.Plugins;
+    public ExtensionRuntime Extensions => _project.Extensions;
 
-    public void RefreshPluginTools() => _project.Tools.Refresh();
-
-    public void AttachPluginInteraction(FuiPluginInteraction.ISink sink) =>
+    public void AttachExtensionInteraction(FuiExtensionInteraction.ISink sink) =>
         _project.Interaction.Attach(sink);
 
-    public void DetachPluginInteraction(FuiPluginInteraction.ISink sink) =>
+    public void DetachExtensionInteraction(FuiExtensionInteraction.ISink sink) =>
         _project.Interaction.Detach(sink);
 
     public async Task<FuiRuntimeCatalog> ReadRuntimeCatalogAsync(CancellationToken ct)
@@ -31,24 +29,22 @@ internal sealed partial class FumoTuiSession
     private FuiRuntimeCatalog BuildRuntimeCatalog()
     {
         var native = _session.Chat as NativeCSharpChatSession;
-        var pluginTools = native?.PluginTools?.ActiveRegistrations ?? [];
+        var extensionTools = _project.Extensions.Tools.ByExtension;
         var skills = native?.Skills?.All ?? [];
         var subagents = native?.Subagents is { IsActive: true } runtime ? runtime.Agents : [];
         var mcp = native?.Mcp;
-        var errors = _project.Plugins.LoadErrors.ToDictionary(
-            pair => pair.Key, pair => pair.Value, StringComparer.OrdinalIgnoreCase);
         return FuiRuntimeCatalogBuilder.Build(new(
             ExecutionMode == "plan",
             ProductionToolDispatcher.GetBuiltinToolDefinitions(),
-            pluginTools,
+            extensionTools,
             skills,
             mcp is not null,
             mcp?.HasServers == true,
             mcp?.Servers ?? [],
             native?.Subagents is { IsActive: true },
             subagents,
-            _project.Plugins.GetActivePluginSnapshots(),
-            errors,
+            _project.Extensions.List(),
+            _project.Extensions.Catalog.Errors,
             native is null ? null : native.DeclaredTools.Select(d => d.Name).ToHashSet(StringComparer.Ordinal).Contains));
     }
 }

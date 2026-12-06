@@ -73,7 +73,7 @@ internal sealed partial class TuiController
             OpenExtensionDialog(_pendingExtensionDialogs.Dequeue());
             return;
         }
-        TryPumpPendingPluginDialog();
+        TryPumpPendingInteractionDialog();
     }
 
     private void OpenExtensionDialog(TuiEvent.DialogRequest request)

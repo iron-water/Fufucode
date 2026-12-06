@@ -128,7 +128,7 @@ internal sealed partial class TuiController
         _showThinking = _settings.ShowThinking;
         InitNavigationSettings(_settings);
         _active = session;
-        AttachPluginInteraction(session);
+        AttachExtensionInteraction(session);
     }
 
     public bool Dirty { get; private set; } = true;
@@ -375,7 +375,7 @@ internal sealed partial class TuiController
         ObserveBusyPrompt();
         Observe(ref _stop, () => { _stopping = false; _status = "停止失败"; });
         Observe(ref _reply, () => _answeredApproval = null);
-        DrainPluginUiEvents();
+        DrainExtensionUiEvents();
         // There may still be an approval behind a large batch of streaming events.
         if (!_active.Events.TryPeek(out _)) UpdateWorkbench();
         ObserveSidebarTasks();
@@ -1946,8 +1946,8 @@ internal sealed partial class TuiController
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         finally
         {
-            DetachPluginInteraction(_active);
-            FailClosedPendingPluginDialogs(markDisposed: true);
+            DetachExtensionInteraction(_active);
+            FailClosedPendingInteractionDialogs(markDisposed: true);
             (_active as IFuiSessionSyncSession)?.SavePersistedDraft(_composer.Text);
             _busyPromptCts?.Dispose();
             _busyPromptCts = null;

@@ -7,7 +7,7 @@ using System.Text;
 using System.Text.Json;
 using System.Threading.Channels;
 using Fufucode.App.Abstractions;
-using Fufucode.Core.Plugins;
+using Fufucode.Core.Extensions;
 
 namespace Fufucode.Core.BrowserRelay;
 

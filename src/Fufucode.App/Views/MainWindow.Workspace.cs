@@ -18,6 +18,7 @@ using Fufucode.App.Integration;
 using Fufucode.App.ViewModels;
 using Fufucode.App.Views;
 using Fufucode.Core;
+using Fufucode.App.Features.Extensions;
 using Fufucode.App.Features.Library;
 using Fufucode.App.Features.Plugins;
 using TextBlock = Avalonia.Controls.TextBlock;
@@ -33,7 +34,7 @@ public partial class MainWindow
     private WorkbenchLayoutState _dockLayout = new();
     private readonly WorkbenchPageRegistry _workbenchPages = new();
     private Features.Plugins.PluginWorkspacePageHost? _pluginPageHost;
-    private Features.Plugins.IPluginWorkspacePage? _terminalPage;
+    private IWorkspacePage? _terminalPage;
     private bool _terminalPageVisible;
     private BuiltInModuleViewModel _browserModule = null!;
     private BuiltInModuleViewModel _libraryModule = null!;
@@ -74,7 +75,7 @@ public partial class MainWindow
     private bool _drawerWasVisible;
     private Control? _drawerReturnFocus;
     internal bool IsRightDrawerForTesting { get; private set; }
-    internal Features.Plugins.IPluginWorkspacePage? TerminalPageForTesting => _terminalPage;
+    internal IWorkspacePage? TerminalPageForTesting => _terminalPage;
     internal bool TerminalPluginAvailableForTesting => _terminalPage is not null;
     internal double RightPreferenceForTesting => _dockLayout.RightWidth;
     internal WorkbenchLayoutState DockLayoutForTesting => _dockLayout;
@@ -155,11 +156,16 @@ public partial class MainWindow
         _overview.DataContextChanged += (_, _) => RenderOverview();
         Add("files", "文件", "Folder", files);
         Add("changes", "变更", "Branch", changes);
-        // 浏览器页由 workspace.browser 插件贡献；未安装时这里不预留页面。
+        // 浏览器、资料库、本地审查归 App 内建（D3），通过可选页面注册表管理生命周期。
+        _workbenchPages.RegisterOptional("browser", "浏览器", "Globe", "builtin.browser",
+            CreateBrowserPage, control => (control as IDisposable)?.Dispose());
+        _workbenchPages.RegisterOptional("library", "资料库", "Library", "builtin.library",
+            CreateLibraryPage, control => (control as Features.Library.LibraryPageView)?.Detach());
+        _workbenchPages.RegisterOptional("local-review", "本地审查", "Branch", "builtin.local-review",
+            CreateLocalReviewPage, control => (control as Features.LocalReview.LocalReviewPageView)?.Detach());
         _browserModule = new("builtin.browser", "浏览器", SetBrowserModuleEnabled);
         _libraryModule = new("builtin.library", "资料库", SetLibraryModuleEnabled);
         _localReviewModule = new("builtin.local-review", "本地审查", SetLocalReviewModuleEnabled);
-        // 资料库、本地审查、浏览器、终端由插件贡献；自动开发使用内建 Graph。
         Add("sidechat", "侧聊", "Chat", CreateSideChatHost());
         WorkspacePanel.PreviewRequested += () => OpenDockPage("files", DockZone.Right);
         foreach (var dock in Docks())
@@ -240,25 +246,28 @@ public partial class MainWindow
 
     private string ModulePreferenceKey() => "workbench:modules:v1:" + _layoutContext;
 
+    private static void DetachWorkbenchControl(Control control)
+    {
+        if (control.Parent is ContentControl cc && ReferenceEquals(cc.Content, control)) cc.Content = null;
+        else if (control.Parent is Panel panel) panel.Children.Remove(control);
+    }
+
     private void ApplyBrowserModuleState(bool enabled)
     {
-        // 浏览器页由 workspace.browser 插件提供；模块开关只驱动插件启停，
-        // 页面注册/释放统一走 PluginWorkspacePageHost，避免宿主再维护第二套页面生命周期。
-        if (!enabled && _pluginPageHost?.TryGet("browser", out var oldPage) == true &&
-            oldPage.View is BrowserView oldView)
+        if (!enabled && _workbenchPages.ContainsKey("browser") &&
+            _workbenchPages["browser"].Content is BrowserView oldView)
         {
             _browserPageState = oldView.CaptureState();
             _browserDormantZone = _dockLayout.Find("browser");
         }
-        try { _pluginPageHost?.Manager.SetPackageEnabled("workspace.browser", enabled); }
-        catch (Exception error) when (error is InvalidOperationException or IOException or UnauthorizedAccessException)
-        { _vm?.Timeline.AddNotification("浏览器插件状态切换失败：" + error.Message); }
-        if (enabled && _pluginPageHost?.TryGet("browser", out var newPage) == true &&
-            newPage.View is BrowserView newView)
+        _workbenchPages.SetEnabled("browser", enabled, DetachWorkbenchControl);
+        if (enabled && _workbenchPages.ContainsKey("browser") &&
+            _workbenchPages["browser"].Content is BrowserView newView)
         {
             if (_browserPageState is { } state) newView.RestoreState(state);
             OpenDockPage("browser", _browserDormantZone ?? DockZone.Right);
         }
+        PruneDockLayout();
         RenderDockPages();
         _actions.RefreshCapabilities();
     }
@@ -284,11 +293,11 @@ public partial class MainWindow
     private void SaveModulePreferences()
     {
         if (_host is null || !_modulePreferencesCanWrite) return;
-        if (_pluginPageHost?.TryGet("browser", out var browserPage) == true &&
-            browserPage.View is BrowserView browserView)
+        if (_workbenchPages.ContainsKey("browser") &&
+            _workbenchPages["browser"].Content is BrowserView browserView)
             _browserPageState = browserView.CaptureState();
         _host.Manager.Metadata.SetPreference(ModulePreferenceKey(),
-            new WorkbenchModulePreferences(BrowserEnabled: _pluginPageHost?.TryGet("browser", out _) == true,
+            new WorkbenchModulePreferences(BrowserEnabled: _workbenchPages.ContainsKey("browser"),
                 BrowserState: _browserPageState,
                 LibraryEnabled: _workbenchPages.ContainsKey("library"),
                 LocalReviewEnabled: _workbenchPages.ContainsKey("local-review"),
@@ -297,9 +306,8 @@ public partial class MainWindow
 
     private void ApplyLibraryModuleState(bool enabled)
     {
-        try { _pluginPageHost?.Manager.SetPackageEnabled("workspace.library", enabled); }
-        catch (Exception error) when (error is InvalidOperationException or IOException or UnauthorizedAccessException)
-        { _vm?.Timeline.AddNotification("资料库插件状态切换失败：" + error.Message); }
+        _workbenchPages.SetEnabled("library", enabled, DetachWorkbenchControl);
+        PruneDockLayout();
         RenderDockPages();
         _actions.RefreshCapabilities();
     }
@@ -616,15 +624,17 @@ public partial class MainWindow
                 var modules = WorkbenchModulePreferences.Restore(_host?.Manager.Metadata.GetPreference(ModulePreferenceKey()), out var diagnostic);
                 _modulePreferencesCanWrite = diagnostic is null;
                 _browserPageState = modules.BrowserState;
-                Features.Plugins.IPluginWorkspacePage? browserPage = null;
-                var browserActive = _pluginPageHost?.TryGet("browser", out browserPage) == true;
-                _browserModule.ApplyState(browserActive, browserActive ? "已安装" : "未安装");
-                if (browserActive && browserPage?.View is BrowserView browserView && modules.BrowserState is { } browserState)
+                ApplyBrowserModuleState(modules.BrowserEnabled);
+                var browserActive = _workbenchPages.ContainsKey("browser");
+                _browserModule.ApplyState(browserActive, browserActive ? "已启用" : "已停用");
+                if (browserActive && _workbenchPages["browser"].Content is BrowserView browserView && modules.BrowserState is { } browserState)
                     browserView.RestoreState(browserState);
-                var libraryActive = _pluginPageHost?.TryGet("library", out _) == true;
-                _libraryModule.ApplyState(libraryActive, libraryActive ? "已安装" : "未安装");
-                var reviewActive = _pluginPageHost?.TryGet("local-review", out _) == true;
-                _localReviewModule.ApplyState(reviewActive, reviewActive ? "已安装" : "未安装");
+                ApplyLibraryModuleState(modules.LibraryEnabled);
+                var libraryActive = _workbenchPages.ContainsKey("library");
+                _libraryModule.ApplyState(libraryActive, libraryActive ? "已启用" : "已停用");
+                ApplyLocalReviewModuleState(modules.LocalReviewEnabled);
+                var reviewActive = _workbenchPages.ContainsKey("local-review");
+                _localReviewModule.ApplyState(reviewActive, reviewActive ? "已启用" : "已停用");
                 if (diagnostic is not null) vm.Timeline.AddNotification(diagnostic);
                 var text = _host?.Manager.Metadata.GetPreference(LayoutPreferenceKey());
                 _dockLayout = WorkbenchLayoutState.Restore(text,_workbenchPages.KnownPageIds);
@@ -640,7 +650,7 @@ public partial class MainWindow
         Fufucode.Core.Diagnostics.StartupProbe.Mark("workspace.dock-render", "dock pages rendered");
         UpdateLocalReviewProject(path);
         // 所有可选页面安装状态统一由插件市场管理；设置不再维护第二套模块开关。
-        vm.Settings.AttachBuiltInModules([]);
+        vm.Settings.AttachBuiltInModules([_browserModule, _libraryModule, _localReviewModule]);
         vm.Settings.ShortcutsContent = _shortcutsPage;
         // 快捷键页内部分组下钻 → 同步到设置页子页路由，让面包屑/标题/淡入一起走。
         _shortcutsPage.GroupOpened += group => vm.Settings.OpenShortcutsGroup(group);

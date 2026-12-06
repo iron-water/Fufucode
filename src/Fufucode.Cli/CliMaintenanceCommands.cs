@@ -30,7 +30,7 @@ public static class CliMaintenanceCommands
             return 0;
         }
         if (arguments.Count != 2 || arguments[0] is not ("enable" or "disable"))
-            throw new ArgumentException("Usage: extensions list | enable <path> | disable <path>.", nameof(arguments));
+            throw new ArgumentException("Usage: pi-extensions list | enable <path> | disable <path>.", nameof(arguments));
         if (manager is null) throw new ArgumentException("Extension changes require a session manager.", nameof(manager));
         if (!string.Equals(layout.Root, manager.Layout.Root, OperatingSystem.IsWindows()
             ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))

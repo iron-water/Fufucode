@@ -11,9 +11,4 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.Data.Sqlite" Version="11.0.0" />
   </ItemGroup>
-  <!-- Seep 逆向工作台插件的作战协议人格：逐字内嵌 ~/.pi/agent/AGENTS.md，
-       只在插件“已安装且已启用”时注入会话 System 指令；不依赖外部文件路径。 -->
-  <ItemGroup>
-    <EmbeddedResource Include="Plugins\ReverseLab\Assets\seep-combat-protocol.md" />
-  </ItemGroup>
 </Project>

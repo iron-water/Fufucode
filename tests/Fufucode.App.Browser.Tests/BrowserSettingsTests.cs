@@ -7,7 +7,7 @@ using Fufucode.App.Infrastructure;
 using Fufucode.App.Infrastructure.Browser;
 using Fufucode.App.ViewModels;
 using Fufucode.App.Views;
-using Fufucode.Plugins.BrowserUse;
+using Fufucode.Extensions.BrowserUse;
 
 namespace Fufucode.App.Browser.Tests;
 
@@ -183,72 +183,105 @@ internal static class BrowserSettingsTests
 
     private static void RegistryEndToEnd(Action<bool, string> check, string root)
     {
-        // ── 端到端：插件注册表 + 真实桥 + 门禁 ──
+        // ── 端到端：扩展运行时 + 真实桥 + 能力总线门禁 ──
         var pluginRoot = Path.Combine(root, "registry");
-        Directory.CreateDirectory(pluginRoot);
-        var layout = new Fufucode.Core.AppDataLayout(pluginRoot);
-        var store = new Fufucode.Core.Plugins.PluginStateStore(layout);
-        var gateway = new Fufucode.Core.Plugins.PluginCapabilityGateway(store);
-        var registry = new Fufucode.Core.Plugins.PluginToolRegistry(gateway,
-            new Fufucode.Core.Backend.ProductionToolDispatcher(pluginRoot));
-        var plugin = new BrowserUsePlugin();
-        registry.Register(plugin);
+        var extRoot = Path.Combine(pluginRoot, "ext");
+        var dataRoot = Path.Combine(pluginRoot, "data");
+        Directory.CreateDirectory(Path.Combine(extRoot, "browser-use"));
+        File.WriteAllText(Path.Combine(extRoot, "browser-use", "manifest.json"), """
+            {
+              "sdk": 2,
+              "id": "agent.browser-use",
+              "version": "1.0.0",
+              "name": "Browser Use 浏览器控制",
+              "category": "agent",
+              "fumo": "Fufucode.Extensions.BrowserUse.dll"
+            }
+            """);
 
-        check(registry.ActiveToolNames.Count == 0, "Browser Use 未安装时真实调度表不暴露任何浏览器工具");
-
-        store.Install("agent.browser-use");
-        // GetState 只把“有真实载荷”的条目录为已安装：这里用真实 manifest 文件提供载荷，不绕过安装语义。
-        var payload = Path.Combine(layout.PluginsDirectory, "agent.browser-use");
-        Directory.CreateDirectory(payload);
-        File.WriteAllText(Path.Combine(payload, "manifest.json"), "{\"id\":\"agent.browser-use\"}");
-        var active = registry.ActiveToolNames;
-        string[] expected =
-        [
-            BrowserUsePlugin.NavigateTool,
-            BrowserUsePlugin.ClickTool,
-            BrowserUsePlugin.TypeTool,
-            BrowserUsePlugin.ScrollTool,
-            BrowserUsePlugin.HoverTool,
-            BrowserUsePlugin.KeyTool,
-            BrowserUsePlugin.SelectTool,
-            BrowserUsePlugin.WaitTool,
-            BrowserUsePlugin.GetDomTool,
-            BrowserUsePlugin.ScreenshotTool,
-            BrowserUsePlugin.EvaluateTool,
-            BrowserUsePlugin.GetStateTool,
-        ];
-        var missing = expected.Where(name => !active.Contains(name)).ToArray();
-        check(missing.Length == 0,
-            "安装并启用后暴露 browser.navigate/click/screenshot/evaluate/get_state（缺失：" + string.Join("、", missing) + "）");
-        check(registry.ActiveRegistrations.All(r => r.ParametersJsonSchema.Length > 0),
-            "五个浏览器动作契约都带参数 Schema");
-
-        // 未接线桥时调用返回"未接线"，不伪造成功
-        var unwired = registry.DispatchAsync(new Fufucode.Core.Backend.PureToolCall("u1",
-            BrowserUsePlugin.NavigateTool, "{\"url\":\"https://example.com/\"}"))
-            .GetAwaiter().GetResult();
-        check(!unwired.Success && unwired.Content.Contains("尚未接线", StringComparison.Ordinal),
-            "注册表已解锁但桥未接线时如实返回“尚未接线”");
-
-        // 装上真实桥（受用户设置门禁）后，CDP 在未开启完整权限时被拒
-        var view = new BrowserView();
+        var runtime = new Fufucode.Core.Extensions.ExtensionRuntime(new Fufucode.Core.Extensions.ExtensionRuntimeOptions
+        {
+            DataRoot = dataRoot,
+            Face = Fufucode.Core.Extensions.ExtensionFaces.App,
+            Roots = [extRoot],
+            WatchState = false,
+            Factories = new Dictionary<string, Func<IReadOnlyList<Fufucode.Core.Extensions.IExtension>>>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["agent.browser-use"] = () => [new BrowserUseExtension()],
+            },
+        });
         try
         {
-            var dir = Path.Combine(pluginRoot, "view");
-            var settings = new BrowserSettingsStore(dir);
-            var settingsVm = new BrowserSettingsViewModel();
-            settingsVm.Attach(dir);
-            view.ApplyAgentControl(settings.Current with { BrowserUseEnabled = true, EnableFullCdpAccess = false }, settings, settingsVm);
-            plugin.Bridge = view.BridgeForTesting;
-            var cdp = registry.DispatchAsync(new Fufucode.Core.Backend.PureToolCall("c1",
-                BrowserUsePlugin.CdpTool, "{\"method\":\"Runtime.evaluate\",\"params\":{\"expression\":\"1\"}}"))
-                .GetAwaiter().GetResult();
-            check(!cdp.Success && cdp.Content.Contains("完整 CDP 访问权限未开启", StringComparison.Ordinal),
-                "端到端：完整 CDP 关闭时 browser_cdp 经注册表被拒绝");
-        }
-        finally { view.Dispose(); }
+            runtime.StartAsync(pluginRoot).GetAwaiter().GetResult();
+            var bus = new Fufucode.Core.Backend.CapabilityBus(
+                () => runtime.Tools.Capabilities,
+                new Fufucode.Core.Backend.KernelHost("test", pluginRoot));
 
-        store.Uninstall("agent.browser-use");
-        check(registry.ActiveToolNames.Count == 0, "卸载后调度表立即撤销全部浏览器工具（无幽灵工具）");
+            check(!runtime.Tools.Capabilities.Any(), "Browser Use 未启用时扩展工具集不暴露任何浏览器工具");
+
+            // 未接线桥时直接调用工具类返回“尚未接线”，不伪造成功
+            var unwired = new BrowserUseTools(null, null)
+                .ExecuteAsync(new Fufucode.Core.Backend.PureToolCall("u1",
+                    BrowserUseTools.NavigateTool, "{\"url\":\"https://example.com/\"}"), CancellationToken.None)
+                .GetAwaiter().GetResult();
+            check(!unwired.Success && unwired.Content.Contains("尚未接线", StringComparison.Ordinal),
+                "桥未接线时如实返回“尚未接线”");
+
+            // 装上真实桥（受用户设置门禁）并启用扩展
+            var view = new BrowserView();
+            try
+            {
+                var dir = Path.Combine(pluginRoot, "view");
+                var settings = new BrowserSettingsStore(dir);
+                var settingsVm = new BrowserSettingsViewModel();
+                settingsVm.Attach(dir);
+                view.ApplyAgentControl(settings.Current with { BrowserUseEnabled = true, EnableFullCdpAccess = false }, settings, settingsVm);
+                var bridgeLease = runtime.ProvideAsync<Fufucode.Core.Extensions.BrowserUseBridge>(view.BridgeForTesting!)
+                    .AsTask().GetAwaiter().GetResult();
+                try
+                {
+                    runtime.SetEnabledAsync("agent.browser-use", true).GetAwaiter().GetResult();
+                    var active = runtime.Tools.Capabilities.Select(c => c.Descriptor.Name).ToArray();
+                    string[] expected =
+                    [
+                        BrowserUseTools.NavigateTool,
+                        BrowserUseTools.ClickTool,
+                        BrowserUseTools.TypeTool,
+                        BrowserUseTools.ScrollTool,
+                        BrowserUseTools.HoverTool,
+                        BrowserUseTools.KeyTool,
+                        BrowserUseTools.SelectTool,
+                        BrowserUseTools.WaitTool,
+                        BrowserUseTools.GetDomTool,
+                        BrowserUseTools.ScreenshotTool,
+                        BrowserUseTools.EvaluateTool,
+                        BrowserUseTools.GetStateTool,
+                    ];
+                    var missing = expected.Where(name => !active.Contains(name)).ToArray();
+                    check(missing.Length == 0,
+                        "启用并接线后暴露 browser.navigate/click/screenshot/evaluate/get_state（缺失：" + string.Join("、", missing) + "）");
+                    check(runtime.Tools.Capabilities.All(c => c.Descriptor.Definition.ParametersJsonSchema.Length > 0),
+                        "浏览器动作契约都带参数 Schema");
+
+                    var cdp = bus.DispatchAsync(new Fufucode.Core.Backend.PureToolCall("c1",
+                        BrowserUseTools.CdpTool, "{\"method\":\"Runtime.evaluate\",\"params\":{\"expression\":\"1\"}}"))
+                        .GetAwaiter().GetResult();
+                    check(!cdp.Success && cdp.Content.Contains("完整 CDP 访问权限未开启", StringComparison.Ordinal),
+                        "端到端：完整 CDP 关闭时 browser_cdp 经能力总线被拒绝");
+                }
+                finally
+                {
+                    bridgeLease.DisposeAsync().AsTask().GetAwaiter().GetResult();
+                }
+            }
+            finally { view.Dispose(); }
+
+            runtime.SetEnabledAsync("agent.browser-use", false).GetAwaiter().GetResult();
+            check(!runtime.Tools.Capabilities.Any(), "停用后扩展工具集立即撤销全部浏览器工具（无幽灵工具）");
+        }
+        finally
+        {
+            runtime.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        }
     }
 }

@@ -3,11 +3,11 @@ using System.Security.Cryptography;
 using Fufucode.Core;
 using Fufucode.Core.Backend;
 using Fufucode.Core.BrowserRelay;
-using Fufucode.Core.Plugins;
+using Fufucode.Core.Extensions;
 
 namespace Fufucode.Fui;
 
-/// <summary>One plugin registration, session manager, and shared browser relay host per workbench runtime.</summary>
+/// <summary>One extension runtime, session manager, and shared browser relay host per workbench runtime.</summary>
 internal sealed class FumoProjectRuntime
 {
     private readonly AppDataLayout _layout;
@@ -21,13 +21,16 @@ internal sealed class FumoProjectRuntime
     private volatile PersistentSession? _activeSession;
     private volatile Action<string, int, string>? _collectCallback;
     private string? _endpointPath;
+    private IAsyncDisposable? _relayBridgeRegistration;
 
     public PersistentSessionManager Manager { get; }
-    public PluginPackageManager Plugins { get; }
-    public PluginToolRegistry Tools { get; }
-    public FuiPluginInteraction Interaction { get; }
+    public ExtensionRuntime Extensions { get; }
+    public FuiExtensionInteraction Interaction { get; }
     public ICredentialResolver Credentials { get; }
     public BrowserRelayServer Relay => _relay;
+
+    /// <summary>测试接缝：按扩展 ID 注入内存夹具，不加载磁盘程序集。</summary>
+    internal static IReadOnlyDictionary<string, Func<IReadOnlyList<IExtension>>>? ExtensionFactoriesForTesting { get; set; }
 
     public FumoProjectRuntime(AppDataLayout layout)
     {
@@ -37,9 +40,15 @@ internal sealed class FumoProjectRuntime
         Manager = new("", "", layout, credentialResolver: Credentials,
             ompExecutablePath: "", claudeExecutablePath: "", codexExecutablePath: "", dshExecutablePath: "");
         Manager.ClientName = "fui";
-        var state = new PluginStateStore(layout);
-        Tools = new PluginToolRegistry(new PluginCapabilityGateway(state));
-        Interaction = new FuiPluginInteraction();
+        Interaction = new FuiExtensionInteraction();
+        Extensions = new ExtensionRuntime(new()
+        {
+            DataRoot = layout.Root,
+            Face = ExtensionFaces.Fui,
+            Factories = ExtensionFactoriesForTesting,
+            Interaction = () => Interaction,
+        });
+        Manager.Backends = Extensions.Backends;
 
         _relayToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(24)).ToLowerInvariant();
         _relayDevices = new BrowserRelayDeviceStore(layout);
@@ -52,7 +61,7 @@ internal sealed class FumoProjectRuntime
             activeProjectPathAccessor: () => _activeSession?.Project.Path);
         _relay = new BrowserRelayServer(layout, _relayDevices, _relaySessions)
         {
-            IsExternalBrowserEnabled = () => state.GetState("agent.browser-use") is { IsInstalled: true, IsEnabled: true },
+            IsExternalBrowserEnabled = () => Extensions.IsActive("agent.browser-use"),
             AllowEvaluate = () => false,
             ScreenshotPolicy = () => "ask",
             SitePermissionEvaluator = _ => "approval",
@@ -60,15 +69,17 @@ internal sealed class FumoProjectRuntime
             CollectHandler = HandleCollectAsync
         };
 
-        Plugins = new(layout, Tools, state,
-            hostSupportsUi: false,
-            interaction: Interaction,
-            interactionResolver: () => Interaction);
-        Plugins.Services.Provide<ExternalBrowserBridge>(_relay);
-        Manager.BindKernel = (project, _) => new(new("fui", project.Path) { ApplicationServices = Plugins.Services }, () => [Tools], new PluginStateSystemPromptProvider(state));
+        Manager.BindKernel = (project, _) => Extensions.Bind(new KernelHost("fui", project.Path));
         // Keep the immutable system prompt 100% identical across Desktop App, FUI, and CLI
         // so shared sessions and prompt caches remain consistent across hosts.
+    }
 
+    public async Task StartAsync(string projectPath, CancellationToken cancellationToken)
+    {
+        _relayBridgeRegistration ??= await Extensions.ProvideAsync<ExternalBrowserBridge>(_relay, cancellationToken)
+            .ConfigureAwait(false);
+        await Extensions.StartAsync(projectPath, cancellationToken).ConfigureAwait(false);
+        FuiDiagramHost.Default.Attach(Extensions);
     }
 
     public void AttachSession(PersistentSession session, Action<string, int, string> onCollect)
@@ -159,11 +170,17 @@ internal sealed class FumoProjectRuntime
         if (Interlocked.Decrement(ref _references) != 0)
             return;
         Interaction.DetachAll();
+        FuiDiagramHost.Default.Detach(Extensions);
         BrowserRelayEndpointRegistry.Unregister(_endpointPath);
         _endpointPath = null;
+        if (_relayBridgeRegistration is { } reg)
+        {
+            _relayBridgeRegistration = null;
+            await reg.DisposeAsync().ConfigureAwait(false);
+        }
         await _relay.DisposeAsync().ConfigureAwait(false);
         await _relaySessions.DisposeAsync().ConfigureAwait(false);
         _relayGate.Dispose();
-        await Plugins.DisposeAsync().ConfigureAwait(false);
+        await Extensions.DisposeAsync().ConfigureAwait(false);
     }
 }

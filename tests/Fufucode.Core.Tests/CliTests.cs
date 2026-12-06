@@ -171,7 +171,7 @@ internal static class CliTests
         var layout = new AppDataLayout(Path.Combine(root, "tmp", "cli-session-tests", Guid.NewGuid().ToString("N")));
         var project = Path.Combine(layout.Root, "project"); var foreign = Path.Combine(layout.Root, "foreign");
         Directory.CreateDirectory(project); Directory.CreateDirectory(foreign);
-        var manager = new PersistentSessionManager(dotnet, fake, layout, requireApprovalBridge: false);
+        var manager = new PersistentSessionManager(dotnet, fake, layout, requireApprovalBridge: false) { Backends = TestBackends.All };
         string id; string file;
         await using (var session = await manager.CreateAsync(project, backend: BackendId.Pi))
         {

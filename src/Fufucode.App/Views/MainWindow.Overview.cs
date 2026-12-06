@@ -152,8 +152,8 @@ public partial class MainWindow
         if (state.ActivityView)
         {
             OverviewHeading("优先级");
-            var store = _schedules ?? ResolveScheduleStoreForTesting(_customization.DataRoot);
-            var scheduled = store.Tasks.Where(t => t.State == "pending").Select(t => t.SessionId).ToHashSet();
+            var store = ActiveScheduleStore;
+            var scheduled = (store?.Tasks ?? []).Where(t => t.State == "pending").Select(t => t.SessionId).ToHashSet();
             var important = all.Where(s => state.Priority switch
             {
                 "pinned" => SessionPresentation.Load(_host!.Manager.Metadata, s.Id).Pinned,

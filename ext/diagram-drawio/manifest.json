@@ -1,14 +1,13 @@
 {
+  "sdk": 2,
   "id": "diagram.drawio",
-  "name": "Draw.io 图表渲染",
   "version": "1.0.0",
-  "entryAssembly": "Fufucode.Plugins.DiagramDrawio.dll",
-  "packageType": "Fufucode.Plugins.DiagramDrawio.DrawioDiagramPluginPackage",
-  "category": "ToolExtension",
-  "capabilities": ["DiagramRenderer"],
-  "diagram": {
-    "rendererType": "Fufucode.Plugins.DiagramDrawio.DrawioDiagramPlugin",
-    "languages": ["drawio", "mxgraph", "diagrams.net"],
-    "extensions": [".drawio", ".drawio.xml", ".drawio.svg", ".drawio.png"]
-  }
+  "name": "Draw.io 图表渲染",
+  "description": "为 FUI 提供 ```drawio / ```mxgraph 围栏与 .drawio 系列文件的架构图渲染（支持压缩 mxfile 解码）。",
+  "category": "tool",
+  "author": "Fufucode Team",
+  "permissions": [
+    "读取消息内 Draw.io XML 围栏或项目内 .drawio 文件"
+  ],
+  "fumo": "Fufucode.Extensions.DiagramDrawio.dll"
 }

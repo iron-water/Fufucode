@@ -1,41 +1,33 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Security.Cryptography;
-using System.Text;
+using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
-using Fufucode.Core;
 using Fufucode.Core.Backend;
-using Fufucode.Core.Plugins;
+using Fufucode.Core.Extensions;
 
 namespace Fufucode.App.Backend.Tests;
 
 /// <summary>
-/// 共享依赖池与物理插件包安装/更新/回滚深度测试：
-/// 1. 宿主已有程序集不重复打包；
-/// 2. 外部依赖集中缓存至 .shared-packages/，同版本只部署一次，去重复用；
-/// 3. 哈希校验 fail-closed（坏包直接拒绝且清理）；
-/// 4. 引用计数与垃圾回收（卸载时只释放本插件引用，仅引用归零才删除物理文件）；
-/// 5. 插件升级失败原子回滚（恢复旧版本可用状态，不留破损环境）。
+/// 扩展依赖拓扑、服务协作、失败回滚与循环依赖防护测试：
+/// 1. 清单 requires 决定启动顺序（先被依赖方，后依赖方）与停止顺序（先依赖方，后被依赖方）；
+/// 2. KernelServices 强依赖（Requires）在提供方启停时自动级联；
+/// 3. 激活中途抛错 fail-closed：部分登记的工具/提示全部回滚，RetryAsync 在条件修复后恢复；
+/// 4. 循环依赖不死循环、不崩溃，两者都不启动。
 /// </summary>
 internal static class PluginDependencyTests
 {
     public static async Task RunAsync(Checks checks)
     {
-        var root = Path.Combine(Path.GetTempPath(), "fufucode-dep-tests-" + Guid.NewGuid().ToString("N"));
+        var root = Path.Combine(Path.GetTempPath(), "fufucode-ext-dep-tests-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         try
         {
-            var layout = new AppDataLayout(root);
-            layout.EnsureCreated();
-            var store = new PluginStateStore(layout);
-            var gateway = new PluginCapabilityGateway(store);
-            var registry = new PluginToolRegistry(gateway);
-            var depStore = new PluginDependencyStore(layout.PluginsDirectory);
-
-            await TestSharedDependencyDeduplicationAndGC(checks, layout, depStore);
-            await TestHashMismatchFailsClosed(checks, layout, depStore);
-            await TestPluginUpdateAndRollback(checks, layout, store, gateway, registry);
+            await TestManifestDependencyOrderAndCascadeAsync(checks, root);
+            await TestServiceProvidesAndRequiresCascadeAsync(checks, root);
+            await TestActivationFailureRollsBackAndRetriesAsync(checks, root);
+            await TestDependencyCycleRefusesBothAsync(checks, root);
         }
         finally
         {
@@ -46,119 +38,218 @@ internal static class PluginDependencyTests
         }
     }
 
-    private static Task TestSharedDependencyDeduplicationAndGC(
-        Checks checks, AppDataLayout layout, PluginDependencyStore depStore)
+    private static async Task TestManifestDependencyOrderAndCascadeAsync(Checks checks, string root)
     {
-        var distDir = Path.Combine(layout.Root, "mock-dist");
-        Directory.CreateDirectory(distDir);
+        var extRoot = Path.Combine(root, "manifest-deps-ext");
+        var dataRoot = Path.Combine(root, "manifest-deps-data");
+        WriteManifest(extRoot, "base", """
+            {"sdk":2,"id":"ext.base","version":"1.0.0","name":"Base","fumo":"Base.dll"}
+            """);
+        WriteManifest(extRoot, "consumer", """
+            {"sdk":2,"id":"ext.consumer","version":"1.0.0","name":"Consumer","fumo":"Consumer.dll","requires":["ext.base"]}
+            """);
 
-        var sharedContent = "SHARED-DLL-CONTENT-V1";
-        var sharedBytes = Encoding.UTF8.GetBytes(sharedContent);
-        var sharedSha = Convert.ToHexString(SHA256.HashData(sharedBytes));
-        var sharedFile = Path.Combine(distDir, "shared.lib.dll");
-        File.WriteAllBytes(sharedFile, sharedBytes);
+        var events = new List<string>();
+        await using var runtime = new ExtensionRuntime(new ExtensionRuntimeOptions
+        {
+            DataRoot = dataRoot,
+            Roots = [extRoot],
+            WatchState = false,
+            Factories = new Dictionary<string, Func<IReadOnlyList<IExtension>>>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["ext.base"] = () => [new RecordingExtension("base", events)],
+                ["ext.consumer"] = () => [new RecordingExtension("consumer", events)],
+            },
+        });
+        await runtime.StartAsync(root);
 
-        var uniqueContent = "UNIQUE-DLL-CONTENT";
-        var uniqueBytes = Encoding.UTF8.GetBytes(uniqueContent);
-        var uniqueSha = Convert.ToHexString(SHA256.HashData(uniqueBytes));
-        var uniqueFile = Path.Combine(distDir, "unique.lib.dll");
-        File.WriteAllBytes(uniqueFile, uniqueBytes);
+        // 只启用依赖方：被依赖方未启用，依赖方停在 Waiting 不激活
+        await runtime.SetEnabledAsync("ext.consumer", true);
+        checks.Equal(ExtensionPhase.Waiting, runtime.Status("ext.consumer")?.Phase,
+            "缺少前置扩展时依赖方保持 Waiting");
+        checks.Check(events.Count == 0, "依赖未满足时不触发激活");
 
-        var depShared = new PluginDependencyDeclaration("shared.lib", "1.0.0", sharedSha, "shared.lib.dll");
-        var depUnique = new PluginDependencyDeclaration("unique.lib", "1.0.0", uniqueSha, "unique.lib.dll");
+        // 启用被依赖方：按 base -> consumer 顺序激活
+        await runtime.SetEnabledAsync("ext.base", true);
+        checks.Check(runtime.IsActive("ext.base") && runtime.IsActive("ext.consumer"),
+            "前置扩展启用后两者都进入 Active");
+        checks.Check(events.SequenceEqual(["start:base", "start:consumer"]),
+            "激活顺序严格遵循先前置后依赖方");
 
-        // 1. 插件 A 获取 shared.lib 与 unique.lib
-        var targetShared1 = depStore.ResolveAndAcquire(depShared, "plugin.a", distDir);
-        var targetUnique = depStore.ResolveAndAcquire(depUnique, "plugin.a", distDir);
-        checks.Check(File.Exists(targetShared1), "依赖池按需获取成功：shared.lib.dll 实体已部署进共享池");
-        checks.Check(File.Exists(targetUnique), "依赖池按需获取成功：unique.lib.dll 实体已部署进共享池");
-        checks.Check(targetShared1.Contains(".shared-packages"), "共享依赖存放在 .shared-packages 集中池中");
-
-        // 2. 插件 B 同样声明 shared.lib：命中缓存，复用已有文件，引用计数增加
-        var targetShared2 = depStore.ResolveAndAcquire(depShared, "plugin.b", distDir);
-        checks.Equal(targetShared1, targetShared2, "去重复用：插件 B 获取同一共享依赖返回完全相同的物理路径");
-        checks.Check(depStore.IsReferencedByOthers("shared.lib", "1.0.0", "plugin.a"),
-            "引用计数：shared.lib 当前同时被插件 A 和插件 B 引用");
-
-        // 3. 卸载插件 A：释放其引用
-        depStore.ReleaseDependencies("plugin.a", new[] { depShared, depUnique });
-        checks.Check(File.Exists(targetShared1), "共享安全：插件 A 释放后，插件 B 仍引用的 shared.lib 物理文件完好保留");
-        checks.Check(!File.Exists(targetUnique), "引用归零垃圾回收：仅被插件 A 引用的 unique.lib 物理目录已彻底清理");
-
-        // 4. 卸载插件 B：释放其对 shared.lib 的引用 -> 引用归零，物理回收
-        depStore.ReleaseDependencies("plugin.b", new[] { depShared });
-        checks.Check(!File.Exists(targetShared1), "全量引用归零：最后一个引用者释放后，shared.lib 物理文件已被安全回收");
-        return Task.CompletedTask;
+        // 停用被依赖方：按 consumer -> base 逆序级联停止
+        events.Clear();
+        await runtime.SetEnabledAsync("ext.base", false);
+        checks.Check(!runtime.IsActive("ext.base") && !runtime.IsActive("ext.consumer"),
+            "停用前置扩展后依赖方级联停用");
+        checks.Check(events.SequenceEqual(["stop:consumer", "stop:base"]),
+            "停用顺序严格遵循先依赖方后前置");
     }
 
-    private static Task TestHashMismatchFailsClosed(
-        Checks checks, AppDataLayout layout, PluginDependencyStore depStore)
+    private static async Task TestServiceProvidesAndRequiresCascadeAsync(Checks checks, string root)
     {
-        var distDir = Path.Combine(layout.Root, "mock-tampered-dist");
-        Directory.CreateDirectory(distDir);
-        var tamperedFile = Path.Combine(distDir, "tampered.dll");
-        File.WriteAllText(tamperedFile, "TAMPERED_OR_CORRUPT_BYTES");
+        var extRoot = Path.Combine(root, "svc-deps-ext");
+        var dataRoot = Path.Combine(root, "svc-deps-data");
+        WriteManifest(extRoot, "provider", """
+            {"sdk":2,"id":"ext.provider","version":"1.0.0","name":"Provider","fumo":"Provider.dll"}
+            """);
+        WriteManifest(extRoot, "client", """
+            {"sdk":2,"id":"ext.client","version":"1.0.0","name":"Client","fumo":"Client.dll"}
+            """);
 
-        var badDep = new PluginDependencyDeclaration(
-            "tampered", "1.0.0", "0000000000000000000000000000000000000000000000000000000000000000", "tampered.dll");
-
-        bool threw = false;
-        try
+        string? observedToken = null;
+        await using var runtime = new ExtensionRuntime(new ExtensionRuntimeOptions
         {
-            depStore.ResolveAndAcquire(badDep, "plugin.test", distDir);
-        }
-        catch (InvalidDataException)
-        {
-            threw = true;
-        }
+            DataRoot = dataRoot,
+            Roots = [extRoot],
+            WatchState = false,
+            Factories = new Dictionary<string, Func<IReadOnlyList<IExtension>>>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["ext.provider"] = () => [new ServiceProviderExtension("shared-token")],
+                ["ext.client"] = () => [new ServiceClientExtension(token => observedToken = token)],
+            },
+        });
+        await runtime.StartAsync(root);
 
-        checks.Check(threw, "哈希校验严防死守：SHA-256 不匹配的损坏依赖直接抛出 InvalidDataException");
-        var targetPath = Path.Combine(depStore.SharedPoolDirectory, "tampered", "1.0.0", "tampered.dll");
-        checks.Check(!File.Exists(targetPath), "损坏包不入池：校验失败的物理文件绝不存入共享池");
-        return Task.CompletedTask;
+        await runtime.SetEnabledAsync("ext.client", true);
+        checks.Check(!runtime.IsActive("ext.client") && observedToken is null,
+            "服务提供方未就绪时强依赖服务的扩展等待而不报错");
+
+        await runtime.SetEnabledAsync("ext.provider", true);
+        checks.Check(runtime.IsActive("ext.provider") && runtime.IsActive("ext.client"),
+            "服务提供方激活后依赖服务的扩展自动激活");
+        checks.Equal("shared-token", observedToken, "依赖方拿到提供方发布的真实服务实例");
+
+        await runtime.SetEnabledAsync("ext.provider", false);
+        checks.Check(!runtime.IsActive("ext.client"),
+            "服务提供方停用撤回服务后依赖方自动退回等待态");
     }
 
-    private static Task TestPluginUpdateAndRollback(
-        Checks checks, AppDataLayout layout, PluginStateStore store,
-        PluginCapabilityGateway gateway, PluginToolRegistry registry)
+    private static async Task TestActivationFailureRollsBackAndRetriesAsync(Checks checks, string root)
     {
-        var testPluginId = "agent.browser-use";
-        var packageManager = new PluginPackageManager(layout, registry, store);
+        var extRoot = Path.Combine(root, "rollback-ext");
+        var dataRoot = Path.Combine(root, "rollback-data");
+        WriteManifest(extRoot, "flaky", """
+            {"sdk":2,"id":"ext.flaky","version":"1.0.0","name":"Flaky","fumo":"Flaky.dll"}
+            """);
 
-        // 1. 准备旧版本 v1.0.0 载荷并安装
-        var v1Dir = Path.Combine(layout.Root, "v1-dist");
-        Directory.CreateDirectory(v1Dir);
-        File.WriteAllText(Path.Combine(v1Dir, "manifest.json"),
-            "{\"id\":\"agent.browser-use\",\"name\":\"BrowserUse\",\"version\":\"1.0.0\",\"entryAssembly\":\"dummy.dll\"}");
-        File.WriteAllText(Path.Combine(v1Dir, "dummy.dll"), "V1_BINARY_CONTENT");
-
-        packageManager.InstallPackage(testPluginId, v1Dir);
-        checks.Check(packageManager.HasPhysicalPayload(testPluginId), "初始安装成功：插件物理就绪");
-        var v1InstalledFile = Path.Combine(layout.PluginDirectory(testPluginId), "dummy.dll");
-        checks.Equal("V1_BINARY_CONTENT", File.ReadAllText(v1InstalledFile), "安装内容为 v1.0.0 载荷");
-
-        // 2. 模拟更新失败场景：新版载荷源损坏或缺失依赖
-        var v2BadDir = Path.Combine(layout.Root, "v2-corrupt-dist");
-        Directory.CreateDirectory(v2BadDir);
-        // 缺少 manifest.json 或缺少 entry assembly
-
-        bool updateFailed = false;
-        try
+        var shouldFail = true;
+        var disposed = false;
+        await using var runtime = new ExtensionRuntime(new ExtensionRuntimeOptions
         {
-            packageManager.UpdatePackage(testPluginId, Path.Combine(layout.Root, "non-existent-source"));
-        }
-        catch (Exception ex)
+            DataRoot = dataRoot,
+            Roots = [extRoot],
+            WatchState = false,
+            Factories = new Dictionary<string, Func<IReadOnlyList<IExtension>>>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["ext.flaky"] = () => [new FlakyExtension(() => shouldFail, () => disposed = true)],
+            },
+        });
+        await runtime.StartAsync(root);
+
+        await runtime.SetEnabledAsync("ext.flaky", true);
+        var failedStatus = runtime.Status("ext.flaky");
+        checks.Equal(ExtensionPhase.Failed, failedStatus?.Phase, "激活抛错的扩展进入 Failed 状态");
+        checks.Check(failedStatus?.Error?.Contains("模拟故障", StringComparison.Ordinal) == true,
+            "失败原因如实记录");
+        checks.Check(disposed, "失败前登记的清理句柄已回滚执行");
+        checks.Check(!runtime.Tools.Capabilities.Any(), "激活失败后部分登记的工具已彻底回滚");
+        checks.Check(runtime.ComposePrompt() is null, "激活失败后部分登记的提示段已彻底回滚");
+
+        shouldFail = false;
+        await runtime.RetryAsync("ext.flaky");
+        checks.Equal(ExtensionPhase.Active, runtime.Status("ext.flaky")?.Phase,
+            "故障解除后 RetryAsync 使扩展恢复 Active");
+        checks.Check(runtime.Tools.Capabilities.Any(c => c.Descriptor.Name == "flaky_tool"),
+            "重试成功后工具正常上线");
+    }
+
+    private static async Task TestDependencyCycleRefusesBothAsync(Checks checks, string root)
+    {
+        var extRoot = Path.Combine(root, "cycle-ext");
+        var dataRoot = Path.Combine(root, "cycle-data");
+        WriteManifest(extRoot, "a", """
+            {"sdk":2,"id":"ext.cycle.a","version":"1.0.0","name":"Cycle A","fumo":"A.dll","requires":["ext.cycle.b"],"enabledByDefault":true}
+            """);
+        WriteManifest(extRoot, "b", """
+            {"sdk":2,"id":"ext.cycle.b","version":"1.0.0","name":"Cycle B","fumo":"B.dll","requires":["ext.cycle.a"],"enabledByDefault":true}
+            """);
+
+        var started = 0;
+        await using var runtime = new ExtensionRuntime(new ExtensionRuntimeOptions
         {
-            updateFailed = true;
-            checks.Check(ex.Message.Contains("已自动回滚并恢复上一版本可用状态"),
-                "更新失败说明中明确说明已自动回滚");
+            DataRoot = dataRoot,
+            Roots = [extRoot],
+            WatchState = false,
+            Factories = new Dictionary<string, Func<IReadOnlyList<IExtension>>>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["ext.cycle.a"] = () => [new CountingExtension(() => Interlocked.Increment(ref started))],
+                ["ext.cycle.b"] = () => [new CountingExtension(() => Interlocked.Increment(ref started))],
+            },
+        });
+        await runtime.StartAsync(root);
+        checks.Equal(0, started, "循环依赖双方都不启动，不死循环");
+        checks.Check(!runtime.IsActive("ext.cycle.a") && !runtime.IsActive("ext.cycle.b"),
+            "循环依赖扩展均不处于 Active");
+    }
+
+    private sealed record SharedService(string Token);
+
+    private sealed class RecordingExtension(string label, List<string> events) : IExtension
+    {
+        public Task ActivateAsync(IExtensionScope scope, CancellationToken cancellationToken)
+        {
+            events.Add("start:" + label);
+            scope.OnDispose(() => events.Add("stop:" + label));
+            return Task.CompletedTask;
         }
+    }
 
-        checks.Check(updateFailed, "升级失败如实抛出异常，绝不假装成功");
-        checks.Check(packageManager.HasPhysicalPayload(testPluginId), "回滚保护：旧版本物理载荷完好保留");
-        checks.Equal("V1_BINARY_CONTENT", File.ReadAllText(v1InstalledFile), "回滚验证：插件文件完全恢复为旧版 v1.0.0 内容");
-        checks.Check(store.GetState(testPluginId).IsInstalled, "状态保护：插件仍然保持已安装可用状态，未变成损坏态");
+    private sealed class ServiceProviderExtension(string token) : IExtension
+    {
+        public IReadOnlyList<Type> Provides => [typeof(SharedService)];
+        public Task ActivateAsync(IExtensionScope scope, CancellationToken cancellationToken)
+        {
+            scope.Provide(new SharedService(token));
+            return Task.CompletedTask;
+        }
+    }
 
-        return Task.CompletedTask;
+    private sealed class ServiceClientExtension(Action<string> onToken) : IExtension
+    {
+        public IReadOnlyList<Type> Requires => [typeof(SharedService)];
+        public Task ActivateAsync(IExtensionScope scope, CancellationToken cancellationToken)
+        {
+            onToken(scope.Require<SharedService>().Token);
+            return Task.CompletedTask;
+        }
+    }
+
+    private sealed class FlakyExtension(Func<bool> shouldFail, Action onDisposed) : IExtension
+    {
+        public Task ActivateAsync(IExtensionScope scope, CancellationToken cancellationToken)
+        {
+            scope.OnDispose(onDisposed);
+            scope.AddTools(ExtensionToolScopeExtensions.Tool("flaky_tool", "test", "{\"type\":\"object\"}",
+                (c, _) => Task.FromResult(new PureToolResult(c.Id, true, "ok"))));
+            scope.AddPromptSection(() => "flaky prompt");
+            if (shouldFail()) throw new InvalidOperationException("模拟故障：外部依赖不可达");
+            return Task.CompletedTask;
+        }
+    }
+
+    private sealed class CountingExtension(Action onStart) : IExtension
+    {
+        public Task ActivateAsync(IExtensionScope scope, CancellationToken cancellationToken)
+        {
+            onStart();
+            return Task.CompletedTask;
+        }
+    }
+
+    private static void WriteManifest(string root, string folder, string json)
+    {
+        var dir = Path.Combine(root, folder);
+        Directory.CreateDirectory(dir);
+        File.WriteAllText(Path.Combine(dir, "manifest.json"), json);
     }
 }

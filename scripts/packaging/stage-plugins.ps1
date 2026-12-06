@@ -91,12 +91,12 @@ namespace Fufucode
                 {
                     if (stripAllPdbs) continue;
                     if (!name.StartsWith("Fufucode.", StringComparison.OrdinalIgnoreCase)) continue;
-                    if (name.StartsWith("Fufucode.Plugins.", StringComparison.OrdinalIgnoreCase) && !keep.Contains(name)) continue;
+                    if (name.StartsWith("Fufucode.Extensions.", StringComparison.OrdinalIgnoreCase) && !keep.Contains(name)) continue;
                     if (MatchesPrefix(name, hostPrefixes)) continue;
                 }
                 else
                 {
-                    if (name.StartsWith("Fufucode.Plugins.", StringComparison.OrdinalIgnoreCase) && !keep.Contains(name)) continue;
+                    if (name.StartsWith("Fufucode.Extensions.", StringComparison.OrdinalIgnoreCase) && !keep.Contains(name)) continue;
                     if (!keep.Contains(name) && MatchesPrefix(name, hostPrefixes)) continue;
                 }
 

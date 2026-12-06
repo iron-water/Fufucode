@@ -1,6 +1,6 @@
 using System;
 using System.Threading;
-using Fufucode.Plugins.AutoDev.Graph;
+using Fufucode.AutoDev.Graph;
 
 namespace Fufucode.App.Integration;
 

@@ -2,7 +2,7 @@ using System.Text.Json;
 using Fufucode.App.Abstractions;
 using Fufucode.Core;
 using Fufucode.Core.Backend;
-using Fufucode.Core.Plugins;
+using Fufucode.Core.Extensions;
 
 namespace Fufucode.NativeCore.Tests;
 
@@ -167,14 +167,14 @@ internal static class Case03PlanGuardTests
     {
         var builtin = new ProductionToolDispatcher(root);
         var provider = new CountingProvider();
-        var composite = new NativeToolComposite(builtin, () => new IPureToolDispatcher[] { provider });
+        var composite = new CapabilityBus(() => builtin.Capabilities.Concat(provider.Capabilities), new KernelHost("test", root));
         var model = new FakeModel((call, _, _) => Task.FromResult(call == 1
             ? PureModelResponse.FromToolCalls(new[] { new PureToolCall("c1", PluginTool, "{}") })
             : PureModelResponse.FromText("done")));
         var engine = new PureCSharpAgentEngine(composite, model);
         var approvals = 0;
         using var session = new NativeCSharpChatSession(engine, sessionId: "case16-engine",
-            modelId: ModelId, pluginTools: provider, supportsImages: false, workspaceRoot: root);
+            modelId: ModelId, extensionTools: () => provider.Capabilities, supportsImages: false, workspaceRoot: root);
         session.ExtensionUiRequestReceived += _ => Interlocked.Increment(ref approvals);
         await session.SetExecutionModeAsync("plan");
         var result = await engine.RunTurnAsync(new PureModelRequest(
@@ -213,7 +213,7 @@ internal static class Case03PlanGuardTests
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var builtin = new ProductionToolDispatcher(root);
         var provider = new CountingProvider();
-        var composite = new NativeToolComposite(builtin, () => new IPureToolDispatcher[] { provider });
+        var composite = new CapabilityBus(() => builtin.Capabilities.Concat(provider.Capabilities), new KernelHost("test", root));
         var model = new FakeModel(async (call, _, _) =>
         {
             if (call == 1)
@@ -244,11 +244,11 @@ internal static class Case03PlanGuardTests
     {
         var builtin = new ProductionToolDispatcher(workspace);
         var provider = new CountingProvider();
-        var composite = new NativeToolComposite(builtin, () => new IPureToolDispatcher[] { provider });
+        var composite = new CapabilityBus(() => builtin.Capabilities.Concat(provider.Capabilities), new KernelHost("test", workspace));
         var model = new FakeModel(handler);
         var session = new NativeCSharpChatSession(model, composite,
             sessionId: Guid.NewGuid().ToString("N"), modelId: ModelId,
-            pluginTools: exposePlugin ? provider : null,
+            extensionTools: exposePlugin ? () => provider.Capabilities : null,
             supportsImages: false, workspaceRoot: workspace);
         return (session, model, provider);
     }
@@ -285,14 +285,14 @@ internal static class Case03PlanGuardTests
             handler(Interlocked.Increment(ref _calls), request, cancellationToken);
     }
 
-    private sealed class CountingProvider : IPureToolDispatcher, IPluginToolCatalog
+    private sealed class CountingProvider : IPureToolDispatcher, ICapabilityProvider
     {
         public int DispatchCount;
 
-        public IReadOnlyList<string> ActiveToolNames { get; } = new[] { PluginTool };
-
-        public IReadOnlyList<PluginToolRegistration> ActiveRegistrations { get; } =
-            [new(PluginTool, "离线测试工具", "{}", PluginCapability.Memory)];
+        public IEnumerable<Capability> Capabilities =>
+        [
+            ExtensionToolScopeExtensions.Tool(PluginTool, "离线测试工具", "{}", DispatchAsync),
+        ];
 
         public Task<PureToolResult> DispatchAsync(PureToolCall call,
             CancellationToken cancellationToken = default)

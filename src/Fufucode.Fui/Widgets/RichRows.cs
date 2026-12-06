@@ -107,7 +107,7 @@ internal sealed partial class RichRows
     private FormulaRenderOptions _mathOptions = FormulaRenderOptions.Default;
     private string? _projectRoot;
     private Func<string, ResolvedImage?>? _resolveImage;
-    private FuiDiagramPluginHost? _pluginHostOverride;
+    private FuiDiagramHost? _diagramHostOverride;
     private IReadOnlyList<TuiImage>? _attached;
     private int _safePrefixChars;
     private int _safeRowCount;
@@ -120,10 +120,10 @@ internal sealed partial class RichRows
 
     internal IReadOnlyList<ScreenRow> Rows => _rows;
 
-    internal FuiDiagramPluginHost PluginHost
+    internal FuiDiagramHost DiagramHost
     {
-        get => _pluginHostOverride ?? FuiDiagramPluginHost.Default;
-        set => _pluginHostOverride = value;
+        get => _diagramHostOverride ?? FuiDiagramHost.Default;
+        set => _diagramHostOverride = value;
     }
 
     internal static bool MayContainMath(string text)
@@ -394,7 +394,7 @@ internal sealed partial class RichRows
                     i++;
                 }
             }
-            // Closed fenced blocks for Mermaid, Rich Diagrams, Diagram Plugins, TikZ, Typst, and Math/LaTeX
+            // Closed fenced blocks for Mermaid, Rich Diagrams, Diagram Extensions, TikZ, Typst, and Math/LaTeX
             else if (prior.Count == 0 && ink == Ink.CodeFence &&
                      IsSpecialFence(fence.Language, allowMarkdown, allowMath) &&
                      MarkdownLines.TryClosingFence(lines, i + 1, fence, out var specialClose))
@@ -562,7 +562,7 @@ internal sealed partial class RichRows
         AppendAttached(attached, width, cell);
     }
 
-    // ─── Special Fence Dispatch (Mermaid, Rich Diagrams, Plugins, TikZ, Typst, Math) ───
+    // ─── Special Fence Dispatch (Mermaid, Rich Diagrams, Extensions, TikZ, Typst, Math) ───
 
     private bool IsSpecialFence(string? fenceLanguage, bool allowMarkdown, bool allowMath)
     {
@@ -578,7 +578,7 @@ internal sealed partial class RichRows
                 raw.Equals("vega-lite", StringComparison.OrdinalIgnoreCase) ||
                 raw.Equals("vegalite", StringComparison.OrdinalIgnoreCase))
                 return true;
-            if (PluginHost.CanHandleLanguage(raw)) return true;
+            if (DiagramHost.CanHandleLanguage(raw)) return true;
         }
         if (allowMath)
         {
@@ -646,11 +646,11 @@ internal sealed partial class RichRows
             return;
         }
 
-        // 3. Optional diagram plugins (PlantUML, Draw.io, or custom installed diagram plugins)
-        if (allowMarkdown && PluginHost.CanHandleLanguage(rawLang))
+        // 3. Optional diagram extensions (contributed via ExtensionRuntime.Diagrams)
+        if (allowMarkdown && DiagramHost.CanHandleLanguage(rawLang))
         {
-            var res = PluginHost.RenderFence(rawLang, source, width, cell, isDark: mathOpts.IsDark);
-            if (res.Status == DiagramPluginStatus.Rendered && res.Raster is not null && !monoNoGraphics)
+            var res = DiagramHost.RenderFence(rawLang, source, width, cell, isDark: mathOpts.IsDark);
+            if (res.Status == DiagramHostStatus.Rendered && res.Raster is not null && !monoNoGraphics)
             {
                 AddImageRows(res.Raster);
                 return;
@@ -1264,14 +1264,14 @@ internal sealed partial class RichRows
         EmitWrappedSpans(spans, ink, width, firstPrefix, contPrefix);
     }
 
-    private static List<MarkdownImageRef>? ExtractMediaRefs(string line)
+    private List<MarkdownImageRef>? ExtractMediaRefs(string line)
     {
         List<MarkdownImageRef>? refs = null;
         if (MarkdownImages.MayContainImage(line))
             refs = MarkdownImages.Extract(line);
 
-        // Also detect bare .drawio / .puml file paths not covered by raster image extensions.
-        if (MayContainDiagramFile(line))
+        // Also detect bare diagram file paths registered by active extensions.
+        if (DiagramHost.MayContainRegisteredSuffix(line))
         {
             refs ??= [];
             ExtractBareDiagramFileRefs(line, refs);
@@ -1279,7 +1279,7 @@ internal sealed partial class RichRows
         return refs;
     }
 
-    private static void ExtractBareDiagramFileRefs(string line, List<MarkdownImageRef> existing)
+    private void ExtractBareDiagramFileRefs(string line, List<MarkdownImageRef> existing)
     {
         var code = 0;
         for (var i = 0; i < line.Length; i++)
@@ -1317,7 +1317,7 @@ internal sealed partial class RichRows
             var raw = quoted ? token[1..^1] : token.TrimEnd(',', ';', '。', '，', ')', ']', '!', '?');
             if (raw.Length < 4 || raw.StartsWith("![", StringComparison.Ordinal) || raw.StartsWith("[", StringComparison.Ordinal))
                 continue;
-            if (!FuiDiagramPluginHost.IsKnownOptionalExtension(raw)) continue;
+            if (!DiagramHost.CanHandleFile(raw)) continue;
 
             var len = quoted ? end - i : raw.Length;
             var overlaps = false;
@@ -1516,21 +1516,21 @@ internal sealed partial class RichRows
         var target = item.Target;
         var monoNoGraphics = cell is null && string.Equals(_mathOptions.ColorMode, "mono", StringComparison.OrdinalIgnoreCase);
 
-        // Route .drawio / .puml / .drawio.svg / .drawio.png through FuiDiagramPluginHost first!
+        // Route file paths claimed by active diagram extensions first.
         var pathOnly = StripQueryAndFragment(target);
-        if (!MarkdownImages.IsDataUri(target) && !MarkdownImages.IsRemoteUrl(target) && PluginHost.CanHandleFile(pathOnly))
+        if (!MarkdownImages.IsDataUri(target) && !MarkdownImages.IsRemoteUrl(target) && DiagramHost.CanHandleFile(pathOnly))
         {
             ComputeTargetCells(item.WidthPx, item.HeightPx, width, cell, defaultMaxRows: 18, out var plugCols, out var plugRows);
             var localPath = TryResolveLocalFilePath(pathOnly);
             var plugRes = localPath is not null && File.Exists(localPath)
-                ? PluginHost.RenderFile(localPath, plugCols, cell, isDark: _mathOptions.IsDark, maxRows: plugRows)
+                ? DiagramHost.RenderFile(localPath, plugCols, cell, isDark: _mathOptions.IsDark, maxRows: plugRows)
                 : resolveImage?.Invoke(target) is { } resolvedBytes
-                    ? PluginHost.RenderFileBytes(resolvedBytes.Bytes, pathOnly, plugCols, cell, isDark: _mathOptions.IsDark, maxRows: plugRows)
-                    : PluginHost.RenderFile(localPath ?? pathOnly, plugCols, cell, isDark: _mathOptions.IsDark, maxRows: plugRows);
+                    ? DiagramHost.RenderFileBytes(resolvedBytes.Bytes, pathOnly, plugCols, cell, isDark: _mathOptions.IsDark, maxRows: plugRows)
+                    : DiagramHost.RenderFile(localPath ?? pathOnly, plugCols, cell, isDark: _mathOptions.IsDark, maxRows: plugRows);
 
-            if (plugRes.Status == DiagramPluginStatus.Rendered && plugRes.Raster is not null && !monoNoGraphics)
+            if (plugRes.Status == DiagramHostStatus.Rendered && plugRes.Raster is not null && !monoNoGraphics)
                 return plugRes.Raster;
-            if (plugRes.Status is DiagramPluginStatus.PluginMissing or DiagramPluginStatus.PluginDisabled or DiagramPluginStatus.RenderFailed)
+            if (plugRes.Status == DiagramHostStatus.RenderFailed)
             {
                 pluginNotice = plugRes.Notice;
                 return null;
@@ -2947,7 +2947,7 @@ internal sealed partial class RichRows
                 if (_recursionDepth < MaxDetailsRecursionDepth)
                 {
                     var innerWidth = Math.Max(8, width - 2);
-                    var nested = new RichRows(_recursionDepth + 1) { PluginHost = PluginHost };
+                    var nested = new RichRows(_recursionDepth + 1) { DiagramHost = DiagramHost };
                     nested.Project(innerBody, innerWidth, _cell, _allowMarkdown, _allowMath, _resolveImage,
                         attached: null, _baseInk, _markdownOptions, _mathOptions, _projectRoot);
                     foreach (var row in nested.Rows)

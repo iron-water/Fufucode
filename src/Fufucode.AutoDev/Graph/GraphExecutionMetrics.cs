@@ -1,7 +1,7 @@
 using System.Text.Json;
 using Fufucode.App.Abstractions.Graph;
 
-namespace Fufucode.Plugins.AutoDev.Graph;
+namespace Fufucode.AutoDev.Graph;
 
 internal static class GraphExecutionMetrics
 {

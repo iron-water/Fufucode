@@ -215,23 +215,15 @@ foreach ($name in $forbidden) {
 }
 $forbiddenPluginDlls = @(
     'Fufucode.Pi.dll',
-    'Fufucode.Plugins.Pi.dll',
-    'Fufucode.Plugins.BrowserUse.dll',
-    'Fufucode.Plugins.ComputerUse.dll',
-    'Fufucode.Plugins.Speech.dll',
-    'Fufucode.Plugins.CronSchedules.dll',
-    'Fufucode.Plugins.AeroSkin.dll',
-    'Fufucode.Plugins.SkinMetro.dll',
-    'Fufucode.Plugins.SkinMaterial3.dll',
-    'Fufucode.Plugins.SkinLuna.dll',
-    'Fufucode.Plugins.SkinLiquidGlass.dll',
-    'Fufucode.Plugins.AutoDev.dll',
-    'Fufucode.Plugins.Terminal.dll',
-    'Fufucode.Plugins.LayerFs.dll',
-    'Fufucode.Plugins.LayerFs.Avalonia.dll',
-    'Fufucode.Plugins.Browser.dll',
-    'Fufucode.Plugins.Library.dll',
-    'Fufucode.Plugins.LocalReview.dll'
+    'Fufucode.Extensions.Pi.dll',
+    'Fufucode.Extensions.BrowserUse.dll',
+    'Fufucode.Extensions.ComputerUse.dll',
+    'Fufucode.Extensions.Speech.dll',
+    'Fufucode.Extensions.CronSchedules.dll',
+    'Fufucode.Extensions.Terminal.dll',
+    'Fufucode.Extensions.LayerFs.dll',
+    'Fufucode.Extensions.LayerFs.Avalonia.dll',
+    'Fufucode.Extensions.ReverseLab.dll'
 )
 foreach ($dll in $forbiddenPluginDlls) {
     if (Test-Path -LiteralPath (Join-Path $packageRoot "app/$dll")) {

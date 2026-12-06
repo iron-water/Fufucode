@@ -3,7 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Fufucode.Core;
 using Fufucode.Core.Backend;
-using Fufucode.Core.Plugins;
+using Fufucode.Core.Extensions;
 using static Fufucode.Fui.Tests.RuntimeTests;
 
 namespace Fufucode.Fui.Tests;
@@ -16,13 +16,19 @@ internal static class WorkbenchSessionTests
             ? Directory.CreateDirectory(Path.Combine(fixtures, "workbench-" + Guid.NewGuid().ToString("N")))
             : Directory.CreateTempSubdirectory("fui-workbench-");
         var layout = new AppDataLayout(Path.Combine(root.FullName, "data"));
+        var extRoot = root.CreateSubdirectory("ext").FullName;
         var originalRoot = Environment.GetEnvironmentVariable(AppDataLayout.RootEnvironmentVariable);
+        var originalExt = Environment.GetEnvironmentVariable(ExtensionCatalog.RootVariable);
         var env = "FUI_BENCH_" + Guid.NewGuid().ToString("N");
         Environment.SetEnvironmentVariable(AppDataLayout.RootEnvironmentVariable, layout.Root);
+        Environment.SetEnvironmentVariable(ExtensionCatalog.RootVariable, extRoot);
         Environment.SetEnvironmentVariable(env, "loopback-fixture");
         var active = new List<ITuiSession>();
-        var plugin = new CountingPlugin();
-        PluginPackageManager.RegisterPackageFactory(plugin.Id, () => plugin);
+        var extension = new CountingExtension();
+        FumoProjectRuntime.ExtensionFactoriesForTesting = new Dictionary<string, Func<IReadOnlyList<IExtension>>>(StringComparer.OrdinalIgnoreCase)
+        {
+            [CountingExtension.Id] = () => [extension],
+        };
         try
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
@@ -31,10 +37,9 @@ internal static class WorkbenchSessionTests
             var other = root.CreateSubdirectory("other").FullName;
             var skillRoot = Directory.CreateDirectory(Path.Combine(project, ".fumo", "skills", "fixture"));
             File.WriteAllText(Path.Combine(skillRoot.FullName, "SKILL.md"), "---\nname: fui-fixture\ndescription: local demonstration skill\n---\nReturn the fixture label.");
-            var payload = Directory.CreateDirectory(layout.PluginDirectory(plugin.Id));
+            var payload = Directory.CreateDirectory(Path.Combine(extRoot, "counting"));
             File.WriteAllText(Path.Combine(payload.FullName, "manifest.json"),
-                $$"""{"id":"{{plugin.Id}}","version":"{{plugin.Version}}","entryAssembly":"{{plugin.Id}}.dll"}""");
-            new PluginStateStore(layout).Install(plugin.Id);
+                $$"""{"sdk":2,"id":"{{CountingExtension.Id}}","name":"Counting","version":"1.0.0","category":"tool","enabledByDefault":true,"fumo":"counting.dll"}""");
             await using var api = new Loopback
             {
                 Models = """{"data":[{"id":"fixture-model","context_length":128000},{"id":"vendor/fui-model","display_name":"Fixture Pro","context_length":128000,"reasoning_levels":[{"effort":"high"}]},{"id":"vendor/multi-model","display_name":"Fixture Multi","context_length":128000,"reasoning_levels":["low","medium","high","xhigh"],"default_reasoning_effort":"medium"}]}"""
@@ -60,16 +65,16 @@ internal static class WorkbenchSessionTests
 
             var parent = await Open();
             var runtime = await parent.ReadRuntimeCatalogAsync(ct);
-            Check(runtime.LoadedPlugins.Any(pluginInfo =>
-                    pluginInfo.Id == plugin.Id && pluginInfo.ToolCount == 1),
-                "runtime catalogue did not expose the loaded plugin identity and tool count");
+            Check(runtime.LoadedExtensions.Any(extInfo =>
+                    extInfo.Id == CountingExtension.Id && extInfo.ToolCount == 1),
+                "runtime catalogue did not expose the loaded extension identity and tool count");
             Check(runtime.Capabilities.Any(capability =>
                     capability.ChoiceValue == "read_file" && capability.Source == FuiCapabilitySource.Native) &&
                 runtime.Capabilities.Any(capability =>
                     capability.ChoiceValue == "skill:fui-fixture" && capability.Source == FuiCapabilitySource.Skill) &&
                 runtime.Capabilities.Any(capability =>
-                    capability.ChoiceValue == "fixture_plugin_tool" && capability.Source == FuiCapabilitySource.Plugin),
-                "runtime catalogue lost native, skill or plugin provenance");
+                    capability.ChoiceValue == "fixture_plugin_tool" && capability.Source == FuiCapabilitySource.Extension),
+                "runtime catalogue lost native, skill or extension provenance");
             Check(runtime.HasMcpFactSource && runtime.McpServers.Count == 0,
                 "runtime catalogue invented an MCP server or hid its empty fact source");
             var initialContext = await parent.InspectAsync(ct);
@@ -195,7 +200,7 @@ internal static class WorkbenchSessionTests
             var sibling = await Replace(parent, "fork", entry.Value);
             await sibling.DisposeAsync();
             await parent.DisposeAsync();
-            Check(plugin.Starts == 1 && plugin.Stops == 0, "old session shut down or replaced shared project plugins");
+            Check(extension.Starts == 1 && extension.Stops == 0, "old session shut down or replaced shared project extensions");
             api.When("child only", false, Frame(new { content = "inside child" }, "stop"));
             while (branch.Events.TryRead(out var restored))
                 Check(restored is TuiEvent.Status { Text: "上次运行已中断", Busy: false }, "unexpected event before sending on branch");
@@ -227,10 +232,10 @@ internal static class WorkbenchSessionTests
             Check((await again.ExecuteAsync("queue", "", ct)).Notice!.Contains("已取消：cancelled-follow") && !File.Exists(Path.Combine(project, "never-created.txt")), "stopped queue disappeared or unanswered write ran");
             var fresh = await Replace(again, "new", "");
             await again.DisposeAsync();
-            Check(fresh.Model == "vendor/fui-model" && fresh.ThinkingLevel == "high" && fresh.History.Count == 0 && plugin.Starts == 1 && plugin.Stops == 0,
-                "fresh session uses persisted default model & tier without inheriting history or duplicating plugin host");
+            Check(fresh.Model == "vendor/fui-model" && fresh.ThinkingLevel == "high" && fresh.History.Count == 0 && extension.Starts == 1 && extension.Stops == 0,
+                "fresh session uses persisted default model & tier without inheriting history or duplicating extension runtime");
             await fresh.DisposeAsync();
-            Check(plugin.Stops == 1, "last session did not stop the plugin exactly once");
+            Check(extension.Stops == 1, "last session did not stop the extension exactly once");
 
             // A persisted read-only parent is never promoted to manual by native fork.
             var parentLog = new KernelEventLog(); parentLog.Bind(originalFile);
@@ -388,8 +393,9 @@ internal static class WorkbenchSessionTests
         finally
         {
             foreach (var session in active) await session.DisposeAsync();
-            PluginPackageManager.UnregisterPackageFactory(plugin.Id);
+            FumoProjectRuntime.ExtensionFactoriesForTesting = null;
             Environment.SetEnvironmentVariable(AppDataLayout.RootEnvironmentVariable, originalRoot);
+            Environment.SetEnvironmentVariable(ExtensionCatalog.RootVariable, originalExt);
             Environment.SetEnvironmentVariable(env, null);
             ScratchDirectory.Release(root);
         }
@@ -441,28 +447,18 @@ internal static class WorkbenchSessionTests
         finally { await ui.FinishAsync(); }
     }
 
-    private sealed class CountingPlugin : IPluginPackage
+    private sealed class CountingExtension : IExtension
     {
-        public string Id => "tool.memory";
-        public string Version => "1.0.0";
+        public const string Id = "fixture.counting";
         public int Starts, Stops;
-        public Task ActivateAsync(IPluginScope scope, CancellationToken ct = default)
+        public Task ActivateAsync(IExtensionScope scope, CancellationToken ct = default)
         {
             Starts++;
-            scope.AddTools(new FixtureToolHandler());
+            scope.AddTools(ExtensionToolScopeExtensions.Tool(
+                "fixture_plugin_tool", "runtime fixture", "{}",
+                (call, _) => Task.FromResult(new PureToolResult(call.Id, true, "fixture"))));
             scope.OnDispose(() => Stops++);
             return Task.CompletedTask;
         }
-    }
-
-    private sealed class FixtureToolHandler : IPluginToolHandler
-    {
-        public IReadOnlyList<PluginToolRegistration> Registrations { get; } =
-        [
-            new("fixture_plugin_tool", "runtime fixture", "{}", PluginCapability.Memory)
-        ];
-
-        public Task<PureToolResult> ExecuteAsync(PureToolCall call, CancellationToken cancellationToken = default) =>
-            Task.FromResult(new PureToolResult(call.Id, true, "fixture"));
     }
 }

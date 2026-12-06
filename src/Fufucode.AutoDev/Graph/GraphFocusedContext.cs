@@ -1,8 +1,8 @@
 using System.Text.Json;
 using Fufucode.App.Abstractions.Graph;
-using static Fufucode.Plugins.AutoDev.Graph.GraphStorage;
+using static Fufucode.AutoDev.Graph.GraphStorage;
 
-namespace Fufucode.Plugins.AutoDev.Graph;
+namespace Fufucode.AutoDev.Graph;
 
 internal sealed class LiteralBudget(int maximum)
 {

@@ -8,8 +8,8 @@ using Fufucode.App.Features.ExternalBrowser;
 using Fufucode.App.Infrastructure;
 using Fufucode.App.Views;
 using Fufucode.Core.Backend;
-using Fufucode.Core.Plugins;
-using Fufucode.Plugins.BrowserUse;
+using Fufucode.Core.Extensions;
+using Fufucode.Extensions.BrowserUse;
 
 namespace Fufucode.App.Browser.Tests;
 
@@ -26,31 +26,63 @@ internal static class BrowserControlRegressionTests
             !BrowserUseBridge.IsErrorResult("{\"text\":\"error\",\"html\":\"<div>error</div>\"}"),
             "错误只按 JSON 结果字段判定，不误伤网页内容");
 
-        var services = new Fufucode.Core.Services.KernelServices();
-        IAsyncDisposable? current = null;
-        var package = new BrowserUsePluginPackage();
-        var scope = PluginScope.CreateStandalone(new PluginPackageContext("agent.browser-use", "unused", null,
-            services));
-        Wait(package.ActivateAsync(scope));
-        var plugin = (BrowserUsePlugin)scope.Handler!;
-        check(!Wait(plugin.ExecuteAsync(new PureToolCall("late", BrowserUsePlugin.GetStateTool, "{}"))).Success,
-            "无视图时工具明确拒绝");
-        current?.DisposeAsync().AsTask().GetAwaiter().GetResult();
-        current = services.Provide<BrowserUseBridge>(new FakeBridge("first"));
-        check(Wait(plugin.ExecuteAsync(new PureToolCall("late", BrowserUsePlugin.GetStateTool, "{}"))).Content.Contains("first"),
-            "插件创建后晚绑定的真实桥立即生效");
-        current?.DisposeAsync().AsTask().GetAwaiter().GetResult();
-        current = services.Provide<BrowserUseBridge>(new FakeBridge("second"));
-        check(Wait(plugin.ExecuteAsync(new PureToolCall("late", BrowserUsePlugin.GetStateTool, "{}"))).Content.Contains("second"),
-            "替换浏览器桥后不使用旧视图");
-        current?.DisposeAsync().AsTask().GetAwaiter().GetResult();
-        check(!Wait(plugin.ExecuteAsync(new PureToolCall("late", BrowserUsePlugin.GetStateTool, "{}"))).Success,
-            "桥移除后不会继续调用上一个视图");
-        current?.DisposeAsync().AsTask().GetAwaiter().GetResult();
-        current = services.Provide<BrowserUseBridge>(new FakeBridge("error"));
-        check(!Wait(plugin.ExecuteAsync(new PureToolCall("evaluate", BrowserUsePlugin.EvaluateTool, "{\"script\":\"1\"}"))).Success,
-            "evaluate 的宿主拒绝不会被包装成成功");
-        Wait(scope.DisposeAsync().AsTask());
+        var extTestDir = Directory.CreateTempSubdirectory("fufucode-browser-ctrl-");
+        try
+        {
+            var extRoot = Directory.CreateDirectory(Path.Combine(extTestDir.FullName, "ext")).FullName;
+            var pkgDir = Directory.CreateDirectory(Path.Combine(extRoot, "browser-use")).FullName;
+            File.WriteAllText(Path.Combine(pkgDir, "manifest.json"),
+                """{"sdk":2,"id":"agent.browser-use","name":"Browser Use","version":"1.0.0","category":"agent","enabledByDefault":true,"fumo":"Fufucode.Extensions.BrowserUse.dll"}""");
+            var dataRoot = Directory.CreateDirectory(Path.Combine(extTestDir.FullName, "data")).FullName;
+            var runtime = new ExtensionRuntime(new()
+            {
+                DataRoot = dataRoot,
+                Face = ExtensionFaces.App,
+                Roots = [extRoot],
+                Factories = new Dictionary<string, Func<IReadOnlyList<IExtension>>>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["agent.browser-use"] = () => [new BrowserUseExtension()],
+                },
+                WatchState = false,
+            });
+            try
+            {
+                Wait(runtime.StartAsync(projectPath: null));
+                Capability? FindTool(string name) =>
+                    runtime.Tools.Capabilities.FirstOrDefault(c => c.Descriptor.Name == name);
+                check(FindTool(BrowserUseTools.GetStateTool) is null,
+                    "无视图时不声明内置浏览器工具");
+
+                var current = Wait(runtime.ProvideAsync<BrowserUseBridge>(new FakeBridge("first")).AsTask());
+                check(FindTool(BrowserUseTools.GetStateTool) is { } firstTool &&
+                      Wait(firstTool.Execute(new PureToolCall("late", BrowserUseTools.GetStateTool, "{}"), CancellationToken.None)).Content.Contains("first"),
+                    "扩展创建后晚绑定的真实桥立即生效");
+
+                Wait(current.DisposeAsync().AsTask());
+                current = Wait(runtime.ProvideAsync<BrowserUseBridge>(new FakeBridge("second")).AsTask());
+                check(FindTool(BrowserUseTools.GetStateTool) is { } secondTool &&
+                      Wait(secondTool.Execute(new PureToolCall("late", BrowserUseTools.GetStateTool, "{}"), CancellationToken.None)).Content.Contains("second"),
+                    "替换浏览器桥后不使用旧视图");
+
+                Wait(current.DisposeAsync().AsTask());
+                check(FindTool(BrowserUseTools.GetStateTool) is null,
+                    "桥移除后撤销内置浏览器工具，不再调用上一个视图");
+
+                current = Wait(runtime.ProvideAsync<BrowserUseBridge>(new FakeBridge("error")).AsTask());
+                check(FindTool(BrowserUseTools.EvaluateTool) is { } evalTool &&
+                      !Wait(evalTool.Execute(new PureToolCall("evaluate", BrowserUseTools.EvaluateTool, "{\"script\":\"1\"}"), CancellationToken.None)).Success,
+                    "evaluate 的宿主拒绝不会被包装成成功");
+                Wait(current.DisposeAsync().AsTask());
+            }
+            finally
+            {
+                Wait(runtime.DisposeAsync().AsTask());
+            }
+        }
+        finally
+        {
+            try { extTestDir.Delete(recursive: true); } catch { }
+        }
 
         var gate = new BrowserSettingsGate(false, true);
         var disabled = new WebView2BrowserUseBridge(() => throw new Exception("关闭控制时不应访问视图"), () => gate);

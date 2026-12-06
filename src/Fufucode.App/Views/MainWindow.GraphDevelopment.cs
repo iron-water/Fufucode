@@ -7,6 +7,7 @@ using Avalonia.Layout;
 using Avalonia.Threading;
 using Fufucode.App.Integration;
 using Fufucode.Core.Automation;
+using Fufucode.AutoDev.Graph;
 
 namespace Fufucode.App;
 

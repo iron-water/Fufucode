@@ -2,7 +2,7 @@ using System.Collections.Concurrent;
 using System.Text.Json;
 using Fufucode.App.Abstractions.Graph;
 using Fufucode.Core.Backend;
-using Fufucode.Plugins.AutoDev.Graph;
+using Fufucode.AutoDev.Graph;
 
 /// <summary>Verifies run-start MailDigest injection, bounded cursor-paged graph_inbox, and RequestBatch cursor isolation.</summary>
 internal static class MailInboxAndDigestTests

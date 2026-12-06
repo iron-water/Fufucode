@@ -1,14 +1,14 @@
 {
+  "sdk": 2,
   "id": "diagram.plantuml",
-  "name": "PlantUML 图表渲染",
   "version": "1.0.0",
-  "entryAssembly": "Fufucode.Plugins.DiagramPlantUml.dll",
-  "packageType": "Fufucode.Plugins.DiagramPlantUml.PlantUmlDiagramPluginPackage",
-  "category": "ToolExtension",
-  "capabilities": ["DiagramRenderer"],
-  "diagram": {
-    "rendererType": "Fufucode.Plugins.DiagramPlantUml.PlantUmlDiagramPlugin",
-    "languages": ["plantuml", "puml", "uml"],
-    "extensions": [".puml", ".plantuml", ".pu"]
-  }
+  "name": "PlantUML 图表渲染",
+  "description": "为 FUI 提供 ```plantuml / ```puml 围栏与 .puml 文件矢量布局渲染（纯 C# 本地引擎 + 可选本机 plantuml CLI，零外网调用）。",
+  "category": "tool",
+  "author": "Fufucode Team",
+  "permissions": [
+    "读取消息内 PlantUML 围栏或项目内 .puml 文件",
+    "可选调用本机 plantuml/java CLI"
+  ],
+  "fumo": "Fufucode.Extensions.DiagramPlantUml.dll"
 }

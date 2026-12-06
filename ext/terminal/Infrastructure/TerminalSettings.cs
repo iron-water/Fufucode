@@ -4,7 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 
-namespace Fufucode.Plugins.Terminal.Infrastructure;
+namespace Fufucode.Extensions.Terminal.Infrastructure;
 
 /// <summary>
 /// 终端插件的持久化设置。由插件自己读写，宿主不感知具体字段；

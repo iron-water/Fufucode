@@ -1,39 +1,62 @@
 using System;
 using System.IO;
-using Fufucode.Core;
-using Fufucode.Core.Plugins;
+using Fufucode.Core.Extensions;
 
 namespace Fufucode.App.Backend.Tests;
 
-/// <summary>插件市场（Plugin Marketplace）契约、默认策略矩阵与持久化存取。</summary>
+/// <summary>扩展目录（manifest.json sdk 2）扫描、端可见性过滤与用户显式状态持久化。</summary>
 internal static class PluginMarketplaceTests
 {
     public static void Run(Checks checks)
     {
         CatalogDefaults(checks);
         LifecycleAndPersistence(checks);
-        LocalBuildOnlyOffer(checks);
+        FaceOfferFiltering(checks);
     }
 
-    /// <summary>只在本机构建产出载荷的插件：没有载荷时不列出、不播种，有分发载荷时与普通插件一样。</summary>
-    private static void LocalBuildOnlyOffer(Checks checks)
+    /// <summary>按端过滤：只有无头 fumo 部件或声明当前端 faces 的扩展才在该端列出。</summary>
+    private static void FaceOfferFiltering(Checks checks)
     {
-        var enhanced = PluginMarketplaceCatalog.Find("preview.enhanced");
-        checks.Check(enhanced is { LocalBuildOnly: true, DefaultInstalled: true, DefaultEnabled: true },
-            "扩展预览插件登记为本机构建专有、默认安装并启用");
-        var root = Path.Combine(Path.GetTempPath(), "fufucode-local-offer-" + Guid.NewGuid().ToString("N"));
+        var root = Path.Combine(Path.GetTempPath(), "fufucode-face-offer-" + Guid.NewGuid().ToString("N"));
         try
         {
-            Directory.CreateDirectory(root);
-            var ordinary = PluginMarketplaceCatalog.Find("workspace.library")!;
-            checks.Check(PluginPackageManager.IsOffered(ordinary, root), "普通插件总在市场列出");
-            var hasHostPayload = PluginPackageManager.FindDistributionPayload("preview.enhanced", root) is not null;
-            checks.Check(hasHostPayload || !PluginPackageManager.IsOffered(enhanced!, root), "没有载荷时本机专有插件不列出");
+            WriteManifest(root, "app-only", """
+                {
+                  "sdk": 2,
+                  "id": "ui.app-only",
+                  "version": "1.0.0",
+                  "name": "仅桌面扩展",
+                  "faces": { "app": "AppOnly.dll" }
+                }
+                """);
+            WriteManifest(root, "headless", """
+                {
+                  "sdk": 2,
+                  "id": "tool.headless",
+                  "version": "1.0.0",
+                  "name": "全端无头扩展",
+                  "fumo": "Headless.dll",
+                  "enabledByDefault": true
+                }
+                """);
 
-            var distribution = Path.Combine(root, "distribution", "preview.enhanced");
-            Directory.CreateDirectory(distribution);
-            File.WriteAllText(Path.Combine(distribution, "manifest.json"), """{"id":"preview.enhanced","version":"1.0.0"}""");
-            checks.Check(PluginPackageManager.IsOffered(enhanced!, root), "数据根有分发载荷时本机专有插件可安装");
+            var catalog = ExtensionCatalog.Scan([root]);
+            checks.Equal(0, catalog.Errors.Count, "合法 sdk 2 清单扫描无错误");
+            var appOnly = catalog.Find("ui.app-only");
+            var headless = catalog.Find("tool.headless");
+            checks.Check(appOnly is not null && headless is not null, "两个扩展都被发现");
+
+            checks.Check(appOnly!.Manifest.IsOfferedOn(ExtensionFaces.App), "仅声明 app 端的扩展在桌面端可见");
+            checks.Check(!appOnly.Manifest.IsOfferedOn(ExtensionFaces.Fui), "仅声明 app 端的扩展在 FUI 端不可用");
+            checks.Check(!appOnly.Manifest.IsOfferedOn(ExtensionFaces.Cli), "仅声明 app 端的扩展在 CLI 端不可用");
+            checks.Check(!appOnly.Manifest.IsOfferedOn(null), "仅声明 app 端的扩展在无头宿主不可用");
+
+            checks.Check(headless!.Manifest.IsOfferedOn(ExtensionFaces.App) &&
+                         headless.Manifest.IsOfferedOn(ExtensionFaces.Fui) &&
+                         headless.Manifest.IsOfferedOn(ExtensionFaces.Cli) &&
+                         headless.Manifest.IsOfferedOn(null),
+                "声明 fumo 部件的扩展在全部端都可用");
+            checks.Check(headless.Manifest.EnabledByDefault, "清单正确解析 enabledByDefault=true");
         }
         finally
         {
@@ -43,85 +66,117 @@ internal static class PluginMarketplaceTests
 
     private static void CatalogDefaults(Checks checks)
     {
-        checks.Check(PluginMarketplaceCatalog.All.Count >= 7, "插件市场目录包含至少七个标准插件条目");
+        var repoExt = FindRepoExtDirectory();
+        checks.Check(repoExt is not null, "定位到仓库顶层 ext/ 源码清单目录");
 
-        var csharp = PluginMarketplaceCatalog.Find("core.csharp");
-        checks.Check(csharp is not null && csharp.IsCoreBuiltin && csharp.DefaultInstalled && csharp.DefaultEnabled,
-            "FUMO 原生内核为内置核心，默认已安装且已启用");
+        ExtensionManifest LoadRepoManifest(string slug) =>
+            ExtensionManifest.Load(Path.Combine(repoExt!, slug, "manifest.json"));
 
-        var pi = PluginMarketplaceCatalog.Find("backend.pi");
-        var omp = PluginMarketplaceCatalog.Find("backend.omp");
-        var codex = PluginMarketplaceCatalog.Find("backend.codex");
-        var dsh = PluginMarketplaceCatalog.Find("backend.dsh");
-        var claude = PluginMarketplaceCatalog.Find("backend.claude");
-        checks.Check(pi is not null && !pi.DefaultInstalled && !pi.DefaultEnabled, "Pi 后端插件默认未安装且未启用（可选插件包）");
-        checks.Check(omp is not null && !omp.DefaultInstalled && !omp.DefaultEnabled, "OMP 后端插件默认未安装且未启用（可选插件包）");
-        checks.Check(codex is not null && !codex.DefaultInstalled && !codex.DefaultEnabled, "Codex 后端插件默认未安装且未启用（可选插件包）");
-        checks.Check(dsh is not null && !dsh.DefaultInstalled && !dsh.DefaultEnabled, "DSH 后端插件默认未安装且未启用（可选插件包）");
-        checks.Check(claude is not null && !claude.DefaultInstalled && !claude.DefaultEnabled &&
-            claude.Category == PluginCategory.BackendEngine,
-            "Claude 后端插件默认未安装且未启用，分类为 BackendEngine");
+        var pi = LoadRepoManifest("backend-pi");
+        var omp = LoadRepoManifest("backend-omp");
+        var codex = LoadRepoManifest("backend-codex");
+        var dsh = LoadRepoManifest("backend-dsh");
+        var claude = LoadRepoManifest("backend-claude");
+        checks.Check(pi.Id == "backend.pi" && !pi.EnabledByDefault && pi.Category == ExtensionCategories.Backend,
+            "Pi 后端扩展默认关闭且分类为 backend");
+        checks.Check(omp.Id == "backend.omp" && !omp.EnabledByDefault && omp.Category == ExtensionCategories.Backend,
+            "OMP 后端扩展默认关闭且分类为 backend");
+        checks.Check(codex.Id == "backend.codex" && !codex.EnabledByDefault && codex.Category == ExtensionCategories.Backend,
+            "Codex 后端扩展默认关闭且分类为 backend");
+        checks.Check(dsh.Id == "backend.dsh" && !dsh.EnabledByDefault && dsh.Category == ExtensionCategories.Backend,
+            "DSH 后端扩展默认关闭且分类为 backend");
+        checks.Check(claude.Id == "backend.claude" && !claude.EnabledByDefault && claude.Category == ExtensionCategories.Backend,
+            "Claude 后端扩展默认关闭且分类为 backend");
 
-        var browserUse = PluginMarketplaceCatalog.Find("agent.browser-use");
-        var computerUse = PluginMarketplaceCatalog.Find("agent.computer-use");
-        checks.Check(browserUse is { DefaultInstalled: false, DefaultEnabled: false },
-            "Browser Use 浏览器控制插件默认未安装且未启用");
-        checks.Check(computerUse is { DefaultInstalled: false, DefaultEnabled: false },
-            "Computer Use 电脑操控插件默认未安装且未启用");
-        checks.Check(browserUse!.RequiredPermissions.Count > 0, "Browser Use 明确声明所需系统权限");
-        checks.Check(computerUse!.RequiredPermissions.Count > 0, "Computer Use 明确声明所需系统权限");
+        var browserUse = LoadRepoManifest("browser-use");
+        var computerUse = LoadRepoManifest("computer-use");
+        checks.Check(browserUse.Id == "agent.browser-use" && !browserUse.EnabledByDefault && browserUse.Permissions.Count > 0,
+            "Browser Use 扩展默认关闭并声明权限");
+        checks.Check(computerUse.Id == "agent.computer-use" && !computerUse.EnabledByDefault && computerUse.Permissions.Count > 0,
+            "Computer Use 扩展默认关闭并声明权限");
+
+        var defaultCatalog = ExtensionCatalog.ScanDefault();
+        checks.Check(defaultCatalog.Find("core.csharp") is null, "FUMO 原生内核内建，不作为扩展目录条目");
+        checks.Check(defaultCatalog.Find("automation.auto-dev") is null, "AutoDev 已内建，不进入扩展目录");
     }
 
     private static void LifecycleAndPersistence(Checks checks)
     {
-        var root = Path.Combine(Path.GetTempPath(), "fufucode-plugin-test-" + Guid.NewGuid().ToString("N"));
+        var root = Path.Combine(Path.GetTempPath(), "fufucode-ext-state-test-" + Guid.NewGuid().ToString("N"));
         try
         {
-            var layout = new AppDataLayout(root);
-            var store = new PluginStateStore(layout);
+            var browserManifest = new ExtensionManifest
+            {
+                Id = "agent.browser-use",
+                Version = "1.0.0",
+                Name = "Browser Use",
+                EnabledByDefault = false,
+                Fumo = "Fufucode.Extensions.BrowserUse.dll",
+            };
 
-            // 1. 默认状态查询
-            var defaultBrowser = store.GetState("agent.browser-use");
-            checks.Check(!defaultBrowser.IsInstalled && !defaultBrowser.IsEnabled, "首次查询 Browser Use 为未安装态");
+            using var store = new ExtensionStateStore(root, watch: false);
 
-            // 2. 核心组件不可卸载
-            checks.Throws<InvalidOperationException>(() => store.Uninstall("core.csharp"), "尝试卸载核心内置组件抛出异常");
+            // 1. 默认状态来自清单，无显式覆盖
+            checks.Check(store.Explicit("agent.browser-use") is null, "首次查询无显式用户选择");
+            checks.Check(!store.IsEnabled(browserManifest), "无显式选择时沿用清单默认值（默认停用）");
 
-            // 3. 安装 Browser Use 插件（需有物理 manifest 载荷）
-            var manifestDir = Path.Combine(layout.PluginsDirectory, "agent.browser-use");
-            Directory.CreateDirectory(manifestDir);
-            File.WriteAllText(Path.Combine(manifestDir, "manifest.json"), "{\"id\":\"agent.browser-use\",\"version\":\"1.0.0\"}");
+            // 2. 非法扩展标识拒绝写入
+            checks.Throws<InvalidDataException>(() => store.SetEnabled("../escape", true), "路径穿越扩展标识被拒绝");
+            checks.Throws<InvalidDataException>(() => store.SetEnabled("CON", true), "保留设备名扩展标识被拒绝");
 
+            // 3. 启用触发 Changed 并落盘 extensions.json
             var changed = 0;
             store.Changed += () => changed++;
-            store.Install("agent.browser-use");
-            var installedBrowser = store.GetState("agent.browser-use");
-            checks.Check(installedBrowser.IsInstalled && installedBrowser.IsEnabled, "安装后 Browser Use 转为已安装已启用");
-            checks.Equal(1, changed, "安装触发 Changed 事件");
+            store.SetEnabled("agent.browser-use", true);
+            checks.Check(store.Explicit("agent.browser-use") == true && store.IsEnabled(browserManifest),
+                "显式启用后 Browser Use 转为已启用");
+            checks.Equal(1, changed, "启用触发 Changed 事件");
+            store.SetEnabled("agent.browser-use", true);
+            checks.Equal(1, changed, "重复写入相同状态幂等不重复触发 Changed");
 
             // 4. 持久化落盘与跨实例恢复
-            var jsonFile = Path.Combine(root, "plugins.json");
-            checks.Check(File.Exists(jsonFile), "插件配置 plugins.json 已真实落盘");
-            var reopened = new PluginStateStore(new AppDataLayout(root));
-            checks.Check(reopened.GetState("agent.browser-use").IsInstalled, "新实例恢复已安装的 Browser Use 插件");
+            var jsonFile = Path.Combine(root, "extensions.json");
+            checks.Check(File.Exists(jsonFile), "扩展配置 extensions.json 已真实落盘");
+            using (var reopened = new ExtensionStateStore(root, watch: false))
+            {
+                checks.Check(reopened.Explicit("agent.browser-use") == true && reopened.IsEnabled(browserManifest),
+                    "新实例恢复已启用的 Browser Use 状态");
+            }
 
-            // 5. 停用插件
+            // 5. 显式停用
             store.SetEnabled("agent.browser-use", false);
-            checks.Check(store.GetState("agent.browser-use").IsInstalled && !store.GetState("agent.browser-use").IsEnabled,
-                "停用后 Browser Use 为已安装但未启用");
+            checks.Check(store.Explicit("agent.browser-use") == false && !store.IsEnabled(browserManifest),
+                "显式停用后状态为 false");
 
-            // 6. 卸载插件
-            store.Uninstall("agent.browser-use");
-            var uninstalledBrowser = store.GetState("agent.browser-use");
-            checks.Check(!uninstalledBrowser.IsInstalled && !uninstalledBrowser.IsEnabled, "卸载后 Browser Use 恢复未安装未启用");
-
-            // 7. 未安装插件不可设置启用
-            checks.Throws<InvalidOperationException>(() => store.SetEnabled("agent.browser-use", true),
-                "未安装插件尝试启用抛出异常");
+            // 6. Reset 撤销显式选择，回到清单默认值
+            store.Reset("agent.browser-use");
+            checks.Check(store.Explicit("agent.browser-use") is null, "Reset 清除显式选择");
+            var enabledByDefaultManifest = browserManifest with { EnabledByDefault = true };
+            checks.Check(store.IsEnabled(enabledByDefaultManifest), "清除显式选择后回到清单默认值");
         }
         finally
         {
             if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
         }
+    }
+
+    private static void WriteManifest(string root, string folder, string json)
+    {
+        var dir = Path.Combine(root, folder);
+        Directory.CreateDirectory(dir);
+        File.WriteAllText(Path.Combine(dir, "manifest.json"), json);
+    }
+
+    private static string? FindRepoExtDirectory()
+    {
+        for (var current = new DirectoryInfo(AppContext.BaseDirectory); current is not null; current = current.Parent)
+        {
+            if (File.Exists(Path.Combine(current.FullName, "Fufucode.sln")))
+            {
+                var ext = Path.Combine(current.FullName, "ext");
+                if (Directory.Exists(ext)) return ext;
+            }
+        }
+        return null;
     }
 }

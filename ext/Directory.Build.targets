@@ -1,0 +1,24 @@
+<Project>
+  <Import Project="$([MSBuild]::GetPathOfFileAbove('Directory.Build.targets', '$(MSBuildThisFileDirectory)../'))" />
+
+  <!--
+    扩展原地加载：构建后把载荷连同清单放进 <仓库>/out/ext/<扩展目录名>，
+    开发态的 App / FUI / CLI 与测试按 ExtensionCatalog 默认根找到它们。部署时同一布局装进 <安装根>/ext。
+  -->
+  <PropertyGroup>
+    <ExtensionManifestDirectory>$([MSBuild]::GetDirectoryNameOfFileAbove('$(MSBuildProjectDirectory)', 'manifest.json'))</ExtensionManifestDirectory>
+    <ExtensionSlug>$([System.IO.Path]::GetFileName('$(ExtensionManifestDirectory)'))</ExtensionSlug>
+    <ExtensionStageDirectory>$(MSBuildThisFileDirectory)../out/ext/$(ExtensionSlug)/</ExtensionStageDirectory>
+  </PropertyGroup>
+
+  <Target Name="StageExtensionPayload" AfterTargets="Build" Condition="'$(ExtensionManifestDirectory)' != '' and '$(DesignTimeBuild)' != 'true'">
+    <ItemGroup>
+      <!-- 宿主程序集由宿主提供（加载上下文先取默认上下文），不进载荷。 -->
+      <_ExtensionPayload Include="$(OutDir)**/*"
+                         Exclude="$(OutDir)**/*.pdb;$(OutDir)**/*.deps.json;$(OutDir)**/*.runtimeconfig.json;$(OutDir)Fufucode.Fumo.dll;$(OutDir)Fufucode.Core.dll;$(OutDir)Fufucode.App.*.dll;$(OutDir)skills/**" />
+      <_ExtensionPayload Include="$(ExtensionManifestDirectory)/manifest.json" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_ExtensionPayload)" DestinationFiles="@(_ExtensionPayload->'$(ExtensionStageDirectory)%(RecursiveDir)%(Filename)%(Extension)')"
+          SkipUnchangedFiles="true" Retries="3" RetryDelayMilliseconds="200" />
+  </Target>
+</Project>

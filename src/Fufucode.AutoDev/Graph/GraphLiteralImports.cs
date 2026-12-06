@@ -1,6 +1,6 @@
 using System.Text;
 
-namespace Fufucode.Plugins.AutoDev.Graph;
+namespace Fufucode.AutoDev.Graph;
 
 /// <summary>A small lexical reader for Dart directives. It ignores comments and string bodies, never evaluates code.</summary>
 internal static class GraphLiteralImports

@@ -8,9 +8,9 @@ using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
-using Fufucode.Core.Plugins;
+using Fufucode.Core.Extensions;
 
-namespace Fufucode.Plugins.ComputerUse;
+namespace Fufucode.Extensions.ComputerUse;
 
 /// <summary>
 /// 直接复用旧 Win32 实现的前台后端。它只接受显式 Foreground，

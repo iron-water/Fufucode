@@ -3,7 +3,7 @@ using System.Text.Json;
 using Fufucode.App.Abstractions;
 using Fufucode.Core;
 using Fufucode.Core.Backend;
-using Fufucode.Core.Plugins;
+using Fufucode.Core.Extensions;
 
 namespace Fufucode.NativeCore.Tests;
 
@@ -60,27 +60,23 @@ internal static class DynamicSourcesTests
         checks.Check(builtins.Length == 8 && builtins.All(c => c.Descriptor.Source == ToolSource.Primitive && c.Descriptor.Origin == "kernel"),
             "8 个原生原语均标记为 Source=Primitive, Origin=kernel");
 
-        // PluginToolRegistry 拒绝插件与内核元工具同名碰撞
-        var dataRoot = Path.Combine(root, "plugin-reg");
-        var layout = new AppDataLayout(dataRoot);
-        var stateStore = new PluginStateStore(layout);
-        var gateway = new PluginCapabilityGateway(stateStore);
-        var registry = new PluginToolRegistry(gateway);
+        // ExtensionTools 拒绝扩展与内核元工具同名碰撞
+        var extTools = new ExtensionTools();
         checks.Throws<InvalidOperationException>(
-            () => registry.Register(new SingleToolHandler("kernel")),
-            "PluginToolRegistry 拒绝插件覆盖 kernel");
+            () => extTools.Add("test.ext", SingleTool("kernel")),
+            "ExtensionTools 拒绝扩展覆盖 kernel");
         checks.Throws<InvalidOperationException>(
-            () => registry.Register(new SingleToolHandler("script")),
-            "PluginToolRegistry 拒绝插件覆盖 script");
+            () => extTools.Add("test.ext", SingleTool("script")),
+            "ExtensionTools 拒绝扩展覆盖 script");
         checks.Throws<InvalidOperationException>(
-            () => registry.Register(new SingleToolHandler("workspace")),
-            "PluginToolRegistry 拒绝插件覆盖 workspace");
+            () => extTools.Add("test.ext", SingleTool("workspace")),
+            "ExtensionTools 拒绝扩展覆盖 workspace");
         checks.Throws<InvalidOperationException>(
-            () => registry.Register(new SingleToolHandler("recall")),
-            "PluginToolRegistry 拒绝插件覆盖 recall");
+            () => extTools.Add("test.ext", SingleTool("recall")),
+            "ExtensionTools 拒绝扩展覆盖 recall");
         checks.Throws<InvalidOperationException>(
-            () => registry.Register(new SingleToolHandler("skill")),
-            "PluginToolRegistry 拒绝插件覆盖 skill");
+            () => extTools.Add("test.ext", SingleTool("skill")),
+            "ExtensionTools 拒绝扩展覆盖 skill");
 
         // ScriptCatalog 拒绝覆盖元工具/保留入口，但允许挂载普通动态脚本并标为 Source=Script
         var log = new KernelEventLog();
@@ -677,13 +673,9 @@ internal static class DynamicSourcesTests
         }
     }
 
-    private sealed class SingleToolHandler(string name) : IPluginToolHandler
-    {
-        public IReadOnlyList<PluginToolRegistration> Registrations { get; } =
-            [new(name, "collision test", "{}", PluginCapability.Memory)];
-        public Task<PureToolResult> ExecuteAsync(PureToolCall call, CancellationToken cancellationToken = default) =>
-            Task.FromResult(new PureToolResult(call.Id, true, "ok"));
-    }
+    private static ICapabilityProvider SingleTool(string name) =>
+        new StaticCapabilities([ExtensionToolScopeExtensions.Tool(
+            name, "collision test", "{}", (call, _) => Task.FromResult(new PureToolResult(call.Id, true, "ok")))]);
 
     private sealed class ScriptedModel(Func<PureModelRequest, PureModelResponse> next) : IPureModelClient
     {

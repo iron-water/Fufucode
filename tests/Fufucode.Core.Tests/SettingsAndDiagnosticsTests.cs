@@ -114,7 +114,7 @@ internal static class SettingsAndDiagnosticsTests
         var projectPath = Path.Combine(sessionLayout.Root, "project");
         Directory.CreateDirectory(projectPath);
         var manager = new PersistentSessionManager(dotnet, fake, sessionLayout,
-            requireApprovalBridge: false, credentialResolver: new FixtureCredential());
+            requireApprovalBridge: false, credentialResolver: new FixtureCredential()) { Backends = TestBackends.All };
         manager.Settings.Update(s => s with { SelectedModel = "fixture/fixture-model", ThinkingLevel = "medium",
             ProxyUrl = "http://localhost:7890", Endpoint = new CompatibleEndpoint("fixture",
                 "https://example.test/v1", "fixture-model", "FUFUCODE_TEST_KEY") });

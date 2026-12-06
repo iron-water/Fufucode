@@ -2,7 +2,7 @@ using System.Threading.Channels;
 using Fufucode.App.Abstractions;
 using Fufucode.Core;
 using Fufucode.Core.Backend;
-using Fufucode.Core.Plugins;
+using Fufucode.Core.Extensions;
 using SkiaSharp;
 
 namespace Fufucode.Fui.Tests;
@@ -430,7 +430,7 @@ internal static class FeedbackWaveTests
         string[] tierBCore =
         [
             "commands", "help", "panel", "quit",
-            "settings", "plugins", "doctor",
+            "settings", "extensions", "doctor",
             "new", "resume", "fork", "move", "rename", "compact", "kernel",
             "model", "connect", "thinking", "capabilities",
             "mode", "steer", "queue", "stop", "retry", "jobs",
@@ -441,12 +441,12 @@ internal static class FeedbackWaveTests
         Require(FuiCommands.Get("effort")?.Id == "thinking", "/effort aliases /thinking");
         Require(FuiCommands.Get("exit")?.Id == "quit", "/exit aliases /quit");
         Require(FuiCommands.Get("q")?.Id == "quit", "/q aliases /quit");
-        Require(FuiCommands.Get("ext")?.Id == "plugins", "/ext aliases /plugins");
-        Require(FuiCommands.Get("plugin")?.Id == "plugins", "/plugin aliases /plugins");
+        Require(FuiCommands.Get("ext")?.Id == "extensions", "/ext aliases /extensions");
+        Require(FuiCommands.Get("plugins") is null && FuiCommands.Get("plugin") is null, "legacy /plugins and /plugin aliases are removed");
         string[] removedTierB =
         [
             "hotkeys", "bg", "paste-image", "todo", "theme", "keys", "layout", "terminal",
-            "extensions", "mcp", "skills", "agents", "outline", "links", "find",
+            "plugins", "plugin", "mcp", "skills", "agents", "outline", "links", "find",
             "stats", "usage", "info", "session", "export", "changes", "review",
             "preview", "detach", "expand", "collapse", "thoughts", "vim", "title-model",
             "tree", "reload"
@@ -635,11 +635,15 @@ internal static class FeedbackWaveTests
         Directory.CreateDirectory(root);
         try
         {
-            var layout = new AppDataLayout(Path.Combine(root, "data"));
-            var plugins = new PluginStateStore(layout);
-            var appProvider = new PluginStateSystemPromptProvider(plugins);
-            var fuiProvider = new FuiSystemPromptProvider(appProvider);
-            Eq(appProvider.Current, fuiProvider.Current, "FUI and App system prompt providers must be 100% identical");
+            var dataRoot = Path.Combine(root, "data");
+            Directory.CreateDirectory(dataRoot);
+            var runtime = new ExtensionRuntime(new() { DataRoot = dataRoot, Face = ExtensionFaces.Fui, Roots = [], WatchState = false });
+            try
+            {
+                var fuiProvider = new FuiSystemPromptProvider(runtime.ComposePrompt);
+                Eq(runtime.ComposePrompt(), fuiProvider.Current, "FUI and App system prompt providers must be 100% identical");
+            }
+            finally { runtime.DisposeAsync().AsTask().GetAwaiter().GetResult(); }
         }
         finally
         {

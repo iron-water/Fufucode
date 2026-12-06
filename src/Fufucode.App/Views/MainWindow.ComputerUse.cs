@@ -1,21 +1,17 @@
 using System;
 using Avalonia.Threading;
 using Fufucode.App.Views;
-using Fufucode.Core.Plugins;
+using Fufucode.Core.Extensions;
 
 namespace Fufucode.App;
 
 public partial class MainWindow
 {
-    /// <summary>
-    /// 进程级虚拟光标注册表。插件通过宿主服务取得它；
-    /// 这里持有同一实例并交给 Overlay 绘制，插件程序集不直接引用 App。
-    /// </summary>
-    private readonly ComputerUseVirtualCursorRegistry _computerCursors = new();
+    private ComputerUseVirtualCursorRegistry? _attachedComputerCursors;
     private ComputerCursorOverlayWindow? _cursorOverlay;
     private bool _cursorOverlayUnavailable;
 
-    internal IComputerUseCursorRegistry ComputerCursorsForTesting => _computerCursors;
+    internal IComputerUseCursorRegistry? ComputerCursorsForTesting => _extensionHost?.ComputerCursors;
     internal ComputerCursorOverlayWindow? CursorOverlayForTesting => _cursorOverlay;
 
     /// <summary>
@@ -24,25 +20,30 @@ public partial class MainWindow
     /// </summary>
     private void AttachComputerCursorOverlay()
     {
-        _computerCursors.Changed += OnComputerCursorsChanged;
+        if (_extensionHost is null) return;
+        var cursors = _extensionHost.ComputerCursors;
+        if (ReferenceEquals(_attachedComputerCursors, cursors)) return;
+        if (_attachedComputerCursors is not null) _attachedComputerCursors.Changed -= OnComputerCursorsChanged;
+        _attachedComputerCursors = cursors;
+        cursors.Changed += OnComputerCursorsChanged;
         OnComputerCursorsChanged();
     }
 
     private void OnComputerCursorsChanged()
     {
-        if (Program.SelfTestMode) return;
+        if (Program.SelfTestMode || _attachedComputerCursors is null) return;
         if (!Dispatcher.UIThread.CheckAccess())
         {
             Dispatcher.UIThread.Post(OnComputerCursorsChanged);
             return;
         }
 
-        var hasCursors = _computerCursors.Snapshot.Count > 0;
+        var hasCursors = _attachedComputerCursors.Snapshot.Count > 0;
         if (hasCursors && _cursorOverlay is null && !_cursorOverlayUnavailable)
         {
             try
             {
-                _cursorOverlay = new ComputerCursorOverlayWindow(_computerCursors);
+                _cursorOverlay = new ComputerCursorOverlayWindow(_attachedComputerCursors);
                 _cursorOverlay.Show();
             }
             catch (Exception)
@@ -62,8 +63,11 @@ public partial class MainWindow
 
     private void DisposeComputerCursorOverlay()
     {
-        _computerCursors.Changed -= OnComputerCursorsChanged;
-        _computerCursors.Clear();
+        if (_attachedComputerCursors is not null)
+        {
+            _attachedComputerCursors.Changed -= OnComputerCursorsChanged;
+            _attachedComputerCursors = null;
+        }
         try { _cursorOverlay?.Close(); }
         catch { }
         _cursorOverlay = null;

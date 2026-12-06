@@ -20,4 +20,4 @@ Optional, self-contained Draw.io / mxGraph diagram renderer plugin for Fufucode 
 
 ## Installation
 
-Install into `<dataRoot>/plugins/diagram.drawio/` (default `%LOCALAPPDATA%\Fufucode\plugins\diagram.drawio\`) with `manifest.json` and `Fufucode.Plugins.DiagramDrawio.dll`, or point `FUFUCODE_PLUGIN_DIRS` to the built plugin directory during development.
+Install into `<dataRoot>/plugins/diagram.drawio/` (default `%LOCALAPPDATA%\Fufucode\plugins\diagram.drawio\`) with `manifest.json` and `Fufucode.Extensions.DiagramDrawio.dll`, or point `FUFUCODE_PLUGIN_DIRS` to the built plugin directory during development.

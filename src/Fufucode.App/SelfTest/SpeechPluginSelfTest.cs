@@ -5,8 +5,9 @@ using Avalonia.Controls;
 using Avalonia.LogicalTree;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
+using Fufucode.App.Integration;
 using Fufucode.App.ViewModels;
-using Fufucode.Core.Plugins;
+using Fufucode.Core.Extensions;
 
 namespace Fufucode.App.SelfTest;
 
@@ -25,10 +26,10 @@ internal static class SpeechPluginSelfTest
             else fail("Speech: " + description);
         }
 
-        var previous = PluginPackageManager.ActiveSpeechService;
+        var previous = AppExtensionHost.SpeechOverrideForTesting;
         try
         {
-            PluginPackageManager.ActiveSpeechService = null;
+            AppExtensionHost.SpeechOverrideForTesting = null;
             var window = new MainWindow { Width = 1100, Height = 760 };
             window.Show();
             await Settle();
@@ -65,7 +66,7 @@ internal static class SpeechPluginSelfTest
 
             // 登记服务后：动作立即可用，菜单出现，对话框切换成控制面板。
             var probe = new SpeechDialogProbe();
-            PluginPackageManager.ActiveSpeechService = probe;
+            AppExtensionHost.SpeechOverrideForTesting = probe;
             window.SyncSpeechForTesting();
             await Settle();
             Check(actions.GetDisabledReason("speech.settings") is null &&
@@ -94,7 +95,7 @@ internal static class SpeechPluginSelfTest
         }
         finally
         {
-            PluginPackageManager.ActiveSpeechService = previous;
+            AppExtensionHost.SpeechOverrideForTesting = previous;
         }
     }
 

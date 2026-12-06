@@ -1,17 +1,19 @@
 using System;
+using System.Linq;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media;
-using Fufucode.Core.Plugins;
+using Fufucode.App.Features.Extensions;
+using Fufucode.App.Integration;
 
 namespace Fufucode.App.Views;
 
 /// <summary>
-/// 把插件贡献的富内容控件嵌进消息流。
+/// 把扩展贡献的富内容控件嵌进消息流。
 ///
-/// 宿主只负责三件事：把原文交给插件、提供"提交/填入"两个回调、插件缺失时降级显示原文。
-/// 控件内部怎么画由插件决定，宿主不感知具体组件类型。
+/// 宿主只负责三件事：把原文交给扩展、提供"提交/填入"两个回调、扩展缺失时降级显示原文。
+/// 控件内部怎么画由扩展决定，宿主不感知具体组件类型。
 /// </summary>
 public sealed class PluginContentView : ContentControl
 {
@@ -51,16 +53,18 @@ public sealed class PluginContentView : ContentControl
         _renderedPayload = payload;
         if (language.Length == 0) return;
 
-        var context = new PluginContentContext(
+        var context = new ExtensionContentContext(
             language,
             payload,
             text => PluginContentBridge.SubmitAsync(text),
             text => PluginContentBridge.InsertDraft(text));
 
-        Content = PluginContentRegistry.CreateView(language, context) ?? Fallback(payload);
+        var renderer = AppExtensionHost.CurrentContents.Items
+            .LastOrDefault(item => string.Equals(item.FenceLanguage, language, StringComparison.OrdinalIgnoreCase));
+        Content = renderer?.Create(context) as Control ?? Fallback(payload);
     }
 
-    /// <summary>插件未安装或创建失败：原文照常显示，便于复制与排错。</summary>
+    /// <summary>扩展未启用或创建失败：原文照常显示，便于复制与排错。</summary>
     private static Control Fallback(string payload) => new SelectableTextBlock
     {
         Text = payload,

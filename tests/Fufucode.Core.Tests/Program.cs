@@ -13,8 +13,6 @@ static string FindRepoRoot()
     throw new InvalidOperationException("Cannot locate repository root (Fufucode.sln).");
 }
 var root = FindRepoRoot();
-// 本测试直接构造 PersistentSessionManager，不经过插件管理；按生产同一条约定显式登记后端工厂。
-BackendPluginLoader.RegisterRpcClientFactory(BackendId.Pi, spec => new PiRpcClientFactory(spec));
 var fake = Path.Combine(AppContext.BaseDirectory, "Fufucode.FakePi.dll");
 // The host that runs this test: <dotnet root>/shared/Microsoft.NETCore.App/<version>/ is the runtime directory.
 var dotnet = Path.Combine(Path.GetFullPath(Path.Combine(Path.GetDirectoryName(typeof(object).Assembly.Location)!, "..", "..", "..")),

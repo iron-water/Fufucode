@@ -106,7 +106,7 @@ internal static class NativeGraphSelfTest
             "原生工单不暴露机械恢复确认或SessionId关联控件");
         Check(service.ReadSnapshot().Tickets.Any(item => item.Id == ticket.Id && item.ModuleIds.Contains(module.Id)), "真实工单和模块关联持久化");
         Check(service.ReadSnapshot().Entries.Any(item => item.TicketId == ticket.Id), "工单往来保存原始来源");
-        var organizationService = (Fufucode.Plugins.AutoDev.Graph.GraphProjectService)service;
+        var organizationService = (Fufucode.AutoDev.Graph.GraphProjectService)service;
         organizationService.SendOrganizationMessage("native-human-inbox", new GraphMessageDraft("human", true,
             "question", "原生收件箱测试：请核对真实模块来源", ticket.Id, module.Id, service.ReadSnapshot().Revision));
         organizationService.SendOrganizationMessage("native-internal-inbox", new GraphMessageDraft("project-lead", false,

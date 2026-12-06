@@ -2,7 +2,7 @@ using System;
 using System.Globalization;
 using Avalonia.Media;
 
-namespace Fufucode.Plugins.PerformanceMonitor;
+namespace Fufucode.Extensions.PerformanceMonitor;
 
 /// <summary>Perf UI 的语义色与格式化。颜色只表达类别，不随主题变化；表面与文字由主题资源提供。</summary>
 internal static class PerfPalette

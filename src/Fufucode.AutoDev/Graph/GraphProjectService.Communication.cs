@@ -1,9 +1,9 @@
 using System.Text.Json;
 using Fufucode.App.Abstractions.Graph;
 using Microsoft.Data.Sqlite;
-using static Fufucode.Plugins.AutoDev.Graph.GraphStorage;
+using static Fufucode.AutoDev.Graph.GraphStorage;
 
-namespace Fufucode.Plugins.AutoDev.Graph;
+namespace Fufucode.AutoDev.Graph;
 
 /// <summary>One bounded page of a responsibility's addressed mail. Reading advances only that reader's cursor.</summary>
 public sealed record GraphInboxPage(GraphOrganizationMessage[] Messages, int Unread, int OpenRequests,

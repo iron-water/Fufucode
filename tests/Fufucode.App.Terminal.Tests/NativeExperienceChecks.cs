@@ -8,11 +8,11 @@ using Avalonia.Media;
 using Avalonia.Styling;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
-using Fufucode.Plugins.Terminal;
-using Fufucode.Plugins.Terminal.Features.TerminalExperience;
-using Fufucode.Plugins.Terminal.Infrastructure;
-using Fufucode.Plugins.Terminal.ViewModels;
-using Fufucode.Plugins.Terminal.Views;
+using Fufucode.Extensions.Terminal;
+using Fufucode.Extensions.Terminal.Features.TerminalExperience;
+using Fufucode.Extensions.Terminal.Infrastructure;
+using Fufucode.Extensions.Terminal.ViewModels;
+using Fufucode.Extensions.Terminal.Views;
 
 namespace Fufucode.App.Terminal.Tests;
 

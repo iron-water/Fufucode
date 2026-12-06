@@ -1,4 +1,4 @@
-using Fufucode.Plugins.Claude;
+using Fufucode.Extensions.Claude;
 
 namespace Fufucode.Claude.Tests;
 

@@ -22,7 +22,7 @@ public sealed record MemoryForgetResult(IReadOnlyList<MemoryEntry> Removed, IRea
 /// </summary>
 public sealed partial class MemoryNotebook
 {
-    public const string PluginId = "tool.memory";
+    public const string ExtensionId = "tool.memory";
     public const int MaxEntryChars = 500;
     /// <summary>注入会话的字符预算；超出时保留最新条目，其余提示去读文件。</summary>
     public const int PromptBudgetChars = 6_000;

@@ -2,7 +2,7 @@ using System.Text.Json;
 using Avalonia.Controls;
 using Avalonia.Media;
 
-namespace Fufucode.Plugins.LayerFs;
+namespace Fufucode.Extensions.LayerFs;
 
 public sealed partial class LayerFsPage : UserControl, IDisposable
 {
@@ -16,11 +16,11 @@ public sealed partial class LayerFsPage : UserControl, IDisposable
     private bool _pendingCommits;
     private bool _disposed;
 
-    public LayerFsPage(string packageDirectory, string dataRoot)
+    public LayerFsPage(string packageDirectory, string dataDirectory)
     {
         InitializeComponent();
         _bridge = Path.Combine(packageDirectory, "Bridge", "layerfs-bridge.mjs");
-        _settingsFile = Path.Combine(dataRoot, "layerfs", "settings.json");
+        _settingsFile = LayerFsSettings.FileIn(dataDirectory);
         try { if (File.Exists(_settingsFile)) _settings = JsonSerializer.Deserialize<LayerFsSettings>(File.ReadAllText(_settingsFile)) ?? _settings; }
         catch (Exception e) when (e is IOException or JsonException) { Status.Text = $"设置无法读取：{e.Message}"; }
         Distribution.Text = _settings.Distribution;

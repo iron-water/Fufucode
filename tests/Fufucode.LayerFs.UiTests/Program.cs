@@ -7,10 +7,10 @@ using Avalonia.Interactivity;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
-using Fufucode.App.Features.Plugins;
+using Fufucode.App.Features.Extensions;
 using Fufucode.Core;
-using Fufucode.Core.Plugins;
-using Fufucode.Plugins.LayerFs;
+using Fufucode.Core.Extensions;
+using Fufucode.Extensions.LayerFs;
 
 internal static class Program
 {
@@ -41,21 +41,40 @@ internal static class Program
         try
         {
         var sourceIndex = Array.IndexOf(Arguments, "--payload");
-        var payload = sourceIndex >= 0 ? Arguments[sourceIndex + 1] : Path.GetDirectoryName(typeof(LayerFsPluginPackage).Assembly.Location)!;
-        var layout = new AppDataLayout(root);
-        var store = new PluginStateStore(layout);
-        await using var manager = new PluginPackageManager(layout, new PluginToolRegistry(new PluginCapabilityGateway(store)), store);
-        if (store.GetState("workspace.layerfs").IsInstalled) manager.UninstallPackage("workspace.layerfs");
-        Check(!store.GetState("workspace.layerfs").IsInstalled, "Optional plugin starts uninstalled");
-        manager.InstallPackage("workspace.layerfs", payload);
-        Check(store.GetState("workspace.layerfs").IsInstalled, "Physical package installed");
+        var payloadDir = sourceIndex >= 0 ? Arguments[sourceIndex + 1] : FindLayerFsPayload();
+        var extRoot = Directory.CreateDirectory(Path.Combine(root, "ext")).FullName;
+        var stagedDir = Directory.CreateDirectory(Path.Combine(extRoot, "layerfs")).FullName;
+        foreach (var file in Directory.GetFiles(payloadDir))
+            File.Copy(file, Path.Combine(stagedDir, Path.GetFileName(file)), overwrite: true);
+
+        var dataRoot = Directory.CreateDirectory(Path.Combine(root, "data")).FullName;
+        var pages = new Contributions<ExtensionPage>();
+        await using var runtime = new ExtensionRuntime(new()
+        {
+            DataRoot = dataRoot,
+            Face = ExtensionFaces.App,
+            Roots = [extRoot],
+            Factories = new Dictionary<string, Func<IReadOnlyList<IExtension>>>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["workspace.layerfs"] = () => [new LayerFsExtension(), new LayerFsAppExtension()],
+            },
+            WatchState = false,
+        });
+        runtime.Register(pages);
+        await runtime.StartAsync(projectPath: null);
+
+        Check(runtime.Status("workspace.layerfs") is { Enabled: false }, "Optional extension starts disabled");
+        await runtime.SetEnabledAsync("workspace.layerfs", true);
+        Check(runtime.IsActive("workspace.layerfs"), "Extension enabled and active");
         if (Arguments.Contains("--install-only")) return;
-        var contribution = manager.PageContributions["workspace.layerfs"];
+        var contribution = pages.For("workspace.layerfs").Single();
         Check(contribution.PageId == "layerfs" && contribution.IconKey == "Branch", "Page contribution registered in the workbench catalog shape");
-        var page = (IPluginWorkspacePage)contribution.CreateView();
-        if (window is not null) { window.Content = page.View; window.Show(); window.Width = 420; window.Height = 1000; }
-        var view = (Control)page.View;
-        page.SetProject(@"C:\Projects\测试 project", false);
+        var created = contribution.Create();
+        var view = (Control)created;
+        if (window is not null) { window.Content = view; window.Show(); window.Width = 420; window.Height = 1000; }
+        await runtime.SetProjectAsync(@"C:\Projects\测试 project");
+        Dispatcher.UIThread.RunJobs();
+        if (view is LayerFsPage layerPage) layerPage.SetProject(@"C:\Projects\测试 project");
         Control Named(string name) => view.FindControl<Control>(name) ?? throw new Exception("Missing named control: " + name);
         Check(((TextBox)Named("Source")).Text == @"C:\Projects\测试 project", "Host project forwarded to import input");
         Check(Named("Branches") is ListBox && Named("Commits") is ListBox && Named("Sandboxes") is ComboBox,
@@ -121,18 +140,17 @@ internal static class Program
             using (var stream = File.Create(Path.Combine(root, "layerfs-native.png"))) image.Save(stream, new PngBitmapEncoderOptions());
             Console.WriteLine("Screenshot: " + Path.Combine(root, "layerfs-native.png"));
         }
-        page.Dispose();
-        manager.SetPackageEnabled("workspace.layerfs", false);
-        Check(!manager.PageContributions.ContainsKey("workspace.layerfs"), "Disable unregisters page");
-        manager.SetPackageEnabled("workspace.layerfs", true);
-        Check(manager.PageContributions.ContainsKey("workspace.layerfs"), "Enable recreates contribution");
-        var retained = Path.Combine(root, "layerfs", "retained.txt");
+        (created as IDisposable)?.Dispose();
+        await runtime.SetEnabledAsync("workspace.layerfs", false);
+        Check(pages.For("workspace.layerfs").Count == 0, "Disable unregisters page");
+        await runtime.SetEnabledAsync("workspace.layerfs", true);
+        Check(pages.For("workspace.layerfs").Count == 1, "Enable recreates contribution");
+        var retained = Path.Combine(dataRoot, "extensions", "workspace.layerfs", "retained.txt");
         Directory.CreateDirectory(Path.GetDirectoryName(retained)!);
         File.WriteAllText(retained, "data retention");
-        manager.UninstallPackage("workspace.layerfs");
-        Check(!File.Exists(Path.Combine(root, "plugins", "workspace.layerfs", "manifest.json")), "Uninstall removes payload");
-        Check(File.Exists(retained), "Uninstall retains plugin data");
-        Console.WriteLine("PASS plugin lifecycle and page verification");
+        await runtime.SetEnabledAsync("workspace.layerfs", false);
+        Check(File.Exists(retained), "Disable retains extension data");
+        Console.WriteLine("PASS extension lifecycle and page verification");
         }
         finally
         {
@@ -141,6 +159,16 @@ internal static class Program
                 try { Directory.Delete(root, recursive: true); } catch { }
             }
         }
+    }
+
+    private static string FindLayerFsPayload()
+    {
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
+        {
+            var staged = Path.Combine(dir.FullName, "out", "ext", "layerfs");
+            if (File.Exists(Path.Combine(staged, "manifest.json"))) return staged;
+        }
+        return Path.GetDirectoryName(typeof(LayerFsAppExtension).Assembly.Location)!;
     }
     private static void Check(bool value, string name) { if (!value) throw new Exception("FAIL " + name); Console.WriteLine("PASS " + name); }
 }

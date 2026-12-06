@@ -1,8 +1,8 @@
 using Fufucode.App.Abstractions.Graph;
 using Microsoft.Data.Sqlite;
-using static Fufucode.Plugins.AutoDev.Graph.GraphStorage;
+using static Fufucode.AutoDev.Graph.GraphStorage;
 
-namespace Fufucode.Plugins.AutoDev.Graph;
+namespace Fufucode.AutoDev.Graph;
 
 internal interface IGraphWorkspaceReconciler
 {

@@ -8,33 +8,33 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
 using Fufucode.App.Infrastructure;
+using Fufucode.App.Integration;
 using Fufucode.App.ViewModels;
 using Fufucode.App.Views;
-using Fufucode.Core.Plugins;
+using Fufucode.Core.Extensions;
 
 namespace Fufucode.App;
 
 public partial class MainWindow
 {
     /// <summary>
-    /// 当前可用的朗读服务：只认插件激活时登记的实现，未安装/未启用时是零副作用替身。
-    /// 宿主不再自己反射加载插件程序集——那样等于绕开插件状态机，卸载后仍可用。
+    /// 当前可用的朗读服务：只认扩展激活时登记的实现，未启用时是零副作用替身。
     /// </summary>
-    private static ISpeechService Speech => PluginPackageManager.ActiveSpeechService ?? NullSpeechService.Instance;
+    private ISpeechService? ActiveSpeech => _extensionHost?.ActiveSpeechService ?? AppExtensionHost.SpeechOverrideForTesting;
 
-    private bool SpeechInstalled => PluginPackageManager.ActiveSpeechService is not null;
+    private ISpeechService Speech => ActiveSpeech ?? NullSpeechService.Instance;
 
-    /// <summary>自测接缝：插件登记变化后手动触发一次投影，验证门禁真的生效。</summary>
+    private bool SpeechInstalled => ActiveSpeech is not null;
+
+    /// <summary>自测接缝：扩展登记变化后手动触发一次投影，验证门禁真的生效。</summary>
     internal void SyncSpeechForTesting() => SyncSpeechService();
 
     /// <summary>
-    /// 插件安装/启停后重新投影到对话页与动作目录：朗读按钮、菜单项与快捷键随真实状态出现或消失。
+    /// 扩展启停后重新投影到对话页与动作目录：朗读按钮、菜单项与快捷键随真实状态出现或消失。
     /// </summary>
     private void SyncSpeechService()
     {
-        // 对话页用 null 表示“没有朗读能力”：消息操作条据此隐藏喇叭按钮。
-        // 传零副作用替身会让按钮继续显示，正是要避免的假可用。
-        _chatPage.SpeechService = PluginPackageManager.ActiveSpeechService;
+        _chatPage.SpeechService = ActiveSpeech;
         _chatPage.RefreshSpeechAvailability();
         _actions.RefreshCapabilities();
         if (!_closed && _customization is not null) BuildActionSurfaces(_customization.Current);
@@ -42,11 +42,11 @@ public partial class MainWindow
 
     /// <summary>
     /// 朗读设置：一个对话框只做一件事——调语速/音量、控制播放。
-    /// 未安装时如实说明并给出插件市场入口，不渲染任何假装可用的控件。
+    /// 未启用时如实说明并给出扩展管理入口，不渲染任何假装可用的控件。
     /// </summary>
     private async Task ShowSpeechSettingsAsync()
     {
-        using var subscription = new SpeechSubscription();
+        using var subscription = new SpeechSubscription(Speech);
         var dialog = BuildSpeechSettingsDialog(subscription);
         await SkinDialog.ShowAsync(dialog, this);
     }
@@ -235,23 +235,31 @@ public partial class MainWindow
     /// <summary>对话框存活期间订阅服务状态；关闭时解除，避免遗留闭包持有窗口。</summary>
     internal sealed class SpeechSubscription : IDisposable
     {
+        private readonly ISpeechService _service;
         private Action? _handler;
+
+        public SpeechSubscription(ISpeechService? service = null)
+        {
+            _service = service ?? AppExtensionHost.Current?.ActiveSpeechService
+                ?? AppExtensionHost.SpeechOverrideForTesting
+                ?? NullSpeechService.Instance;
+        }
 
         /// <summary>登记状态回调；同一对话框只用一个处理器，重复赋值会替换旧处理器。</summary>
         public Action? Changed
         {
             set
             {
-                if (_handler is not null) Speech.Changed -= _handler;
+                if (_handler is not null) _service.Changed -= _handler;
                 _handler = value;
-                if (_handler is not null) Speech.Changed += _handler;
+                if (_handler is not null) _service.Changed += _handler;
             }
         }
 
         public void Dispose()
         {
             if (_handler is null) return;
-            Speech.Changed -= _handler;
+            _service.Changed -= _handler;
             _handler = null;
         }
     }

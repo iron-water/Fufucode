@@ -1,8 +1,8 @@
 using System.Text.Json;
 using Fufucode.App.Abstractions.Graph;
 using Fufucode.Core.Automation;
-using Fufucode.Plugins.AutoDev.Graph;
-using static Fufucode.Plugins.AutoDev.Graph.GraphStorage;
+using Fufucode.AutoDev.Graph;
+using static Fufucode.AutoDev.Graph.GraphStorage;
 
 namespace Fufucode.App.Integration;
 

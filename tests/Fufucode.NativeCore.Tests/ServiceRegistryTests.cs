@@ -25,13 +25,13 @@ internal static class ServiceRegistryTests
             return ValueTask.CompletedTask;
         }));
         checks.Check(registry.Status.All(s => s.State == ModuleState.Waiting), "必需依赖未到时不激活");
-        await using var source = registry.Provide(new Source("A"));
+        await using var source = await registry.ProvideAsync(new Source("A"));
         checks.Equal("A", registry.Get<Top>()!.Name, "服务出现后按拓扑激活");
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var inFlight = registry.Call<Top, bool>(async (_, ct) =>
         { entered.SetResult(); try { await Task.Delay(Timeout.Infinite, ct); } catch (OperationCanceledException) when (ct.IsCancellationRequested) { return true; } return false; }).AsTask();
         await entered.Task;
-        await using (registry.Provide(new Source("B")))
+        await using (await registry.ProvideAsync(new Source("B")))
         {
             checks.Check(await inFlight && trace.SequenceEqual(["top", "derived"]) && registry.Get<Top>()!.Name == "B", "替换先取消在途调用、逆序释放，再启用下游");
         }
@@ -69,6 +69,6 @@ public static class AlcServiceFixture
 {
     private sealed class Reader : IContextRenderer
     { public IReadOnlyList<PureAgentMessage> Render(IReadOnlyList<KernelEvent> events) => [new(PureAgentRole.User, "ALC")]; }
-    public static IAsyncDisposable Install(KernelServices services) => services.Provide<IContextRenderer>(new Reader());
+    public static IAsyncDisposable Install(KernelServices services) => services.ProvideAsync<IContextRenderer>(new Reader()).AsTask().GetAwaiter().GetResult();
     public static bool Read(KernelServices services) => services.Get<IContextRenderer>()?.Render([]).Single().Content == "ALC";
 }

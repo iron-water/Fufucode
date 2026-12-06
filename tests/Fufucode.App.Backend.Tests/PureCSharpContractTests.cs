@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 using Fufucode.App.Abstractions;
 using Fufucode.Core;
 using Fufucode.Core.Backend;
+using Fufucode.Core.Extensions;
 
 namespace Fufucode.App.Backend.Tests;
 
@@ -694,14 +695,17 @@ internal static class PureCSharpContractTests
                          pagedGrep.Content.Contains("sparse.cs"),
                 "offset 按文件分页，跳过已看过的文件");
 
-            // ════════════════ 插件工具组合路由 ════════════════
-            var plugin = new FakePluginDispatcher("browser_click", "clicked");
-            var composite = new NativeToolComposite(new ProductionToolDispatcher(tempDir), () => new[] { plugin });
-            checks.Check(composite.ActiveToolNames.Contains("browser_click"), "组合目录暴露插件工具");
+            // ════════════════ 扩展工具组合路由 ════════════════
+            var extensionTools = new ExtensionTools();
+            using var extRegistration = extensionTools.Add("test.browser", new FakeCapabilityProvider("browser_click", "clicked"));
+            var composite = new CapabilityBus(
+                () => new ProductionToolDispatcher(tempDir).Capabilities.Concat(extensionTools.Capabilities),
+                new KernelHost("test", tempDir));
+            checks.Check(composite.Catalog().Any(d => d.Name == "browser_click"), "组合能力总线暴露扩展工具");
             var pluginResult = await composite.DispatchAsync(new PureToolCall("pc1", "browser_click", "{}"));
-            checks.Check(pluginResult.Success && pluginResult.Content == "clicked", "插件工具路由到插件注册表");
+            checks.Check(pluginResult.Success && pluginResult.Content == "clicked", "扩展工具路由到扩展提供方");
             var builtinResult = await composite.DispatchAsync(new PureToolCall("pc2", "list_dir", "{\"path\":\".\"}"));
-            checks.Check(builtinResult.Success, "非插件工具回落到内置调度器（工作区正确）");
+            checks.Check(builtinResult.Success, "非扩展工具回落到内置调度器（工作区正确）");
 
             // ════════════════ 技能发现与渐进披露 ════════════════
             var skillDir = Path.Combine(tempDir, ".fumo", "skills", "pdf");

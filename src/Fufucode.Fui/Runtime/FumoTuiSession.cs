@@ -12,7 +12,7 @@ namespace Fufucode.Fui;
 internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession, IChatAttachments, IFuiStructuredPromptSession,
     IFuiPlanSession, IFuiSessionInspector, IFuiStatusProvider, IFuiRuntimeCatalogSource, IFuiProviderSession,
     IFuiBusyPromptSession, IFuiBusyAttachmentSession, IFuiQueueControlSession, IFuiContextNoteSession,
-    IFuiSessionSyncSession, IFuiDialogSession, IFuiPluginSession
+    IFuiSessionSyncSession, IFuiDialogSession, IFuiExtensionSession
 {
     private readonly PersistentSession _session;
     private readonly FumoProjectRuntime _project;
@@ -63,8 +63,9 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
             nativeChat.BackgroundCommandsChanged += OnBackgroundCommandsChanged;
             AttachImageHooks();
         }
-        foreach (var (id, reason) in project.Plugins.LoadErrors)
-            _events.Writer.TryWrite(new TuiEvent.Message("plugin:" + id, "info", $"插件 {id}：{reason}"));
+        foreach (var status in project.Extensions.List())
+            if (status.Phase == Fufucode.Core.Extensions.ExtensionPhase.Failed)
+                _events.Writer.TryWrite(new TuiEvent.Message("extension:" + status.Id, "info", $"扩展 {status.Id}：{status.Error}"));
         if (session.Coordinator.Snapshot.LastResult == TaskResult.Interrupted)
             _events.Writer.TryWrite(new TuiEvent.Status("上次运行已中断", false));
         project.Retain();
@@ -122,7 +123,7 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
                 selected = FindReusableEmptySession(host.Manager, targetProject);
                 reusedEmpty = selected is not null;
             }
-            host.Plugins.InitializeInstalledPlugins(targetProject, seedDefaults: false);
+            await host.StartAsync(targetProject, ct);
             return await OpenSelectedAsync(host, targetProject, selected, ct, reusedEmpty);
         }
         finally { await host.ReleaseAsync(); }

@@ -16,6 +16,7 @@ using Fufucode.App.Infrastructure;
 using Fufucode.App.Integration;
 using Fufucode.App.ViewModels;
 using Fufucode.Core;
+using Fufucode.App.Features.Extensions;
 using Fufucode.App.Features.Plugins;
 
 namespace Fufucode.App;
@@ -88,9 +89,9 @@ public partial class MainWindow
         Action("session.export", "导出为 Markdown", "会话", ExportSessionAsync, Ready);
         Action("session.export.metadata", "导出元数据", "会话", ExportSessionMetadataAsync, Ready);
         Action("session.export.pdf", "导出为 PDF", "会话", ExportSessionPdfAsync, Ready);
-        // Word 导出由插件登记的 docx 格式提供；没有登记时动作不出现。
+        // Word 导出由扩展登记的 docx 格式提供；没有登记时动作不出现。
         Action("session.export.docx", "导出为 Word", "会话", () => ExportSessionAsAsync("docx", "导出为 Word"),
-            () => HostUiExtensions.Registry.FindSessionExport("docx") is null ? "未安装扩展预览插件" : Ready(),
+            () => (_extensionHost?.Ui ?? AppExtensionHost.CurrentUi).FindSessionExport("docx") is null ? "未启用扩展预览扩展" : Ready(),
             hideWhenUnavailable: true);
         Action("session.fork.worktree", "在新工作树中创建分支", "会话", ForkIntoWorktreeAsync,
             () => IdleReal() ?? (_host?.Current.Session.FilePath is null ? "会话尚未落盘" : null));
@@ -360,7 +361,7 @@ public partial class MainWindow
     /// <summary>导出为 PDF：插件登记了 pdf 格式时用插件排版，否则用内置 SkiaSharp 排版。</summary>
     private async Task ExportSessionPdfAsync()
     {
-        if (HostUiExtensions.Registry.FindSessionExport("pdf") is not null)
+        if ((_extensionHost?.Ui ?? AppExtensionHost.CurrentUi).FindSessionExport("pdf") is not null)
         {
             await ExportSessionAsAsync("pdf", "导出为 PDF");
             return;
@@ -382,7 +383,7 @@ public partial class MainWindow
         if (_vm is null) return;
         var file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
         { Title = pickerTitle, SuggestedFileName = "fufucode-session." + formatId, DefaultExtension = formatId });
-        if (file is null || HostUiExtensions.Registry.FindSessionExport(formatId) is not { } format) return;
+        if (file is null || (_extensionHost?.Ui ?? AppExtensionHost.CurrentUi).FindSessionExport(formatId) is not { } format) return;
 
         var (title, metadata, messages) = CollectSessionExport();
         var document = new SessionExportDocument(title, metadata,

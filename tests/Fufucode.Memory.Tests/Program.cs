@@ -1,8 +1,8 @@
 using Fufucode.Core;
 using Fufucode.Core.Backend;
+using Fufucode.Core.Extensions;
 using Fufucode.Core.Memory;
-using Fufucode.Core.Plugins;
-using Fufucode.Plugins.Memory;
+using Fufucode.Extensions.Memory;
 
 // 记忆插件定向测试：dotnet run --project tests/Fufucode.Memory.Tests
 var failures = 0;
@@ -53,8 +53,8 @@ try
         "超出预算时保留最新条目并说明其余在文件中");
 
     // ── 2. 工具 ──
-    var handler = new MemoryToolHandler(new MemoryNotebook(Path.Combine(root, "tools")));
-    async Task<PureToolResult> Call(string name, string json) => await handler.ExecuteAsync(new PureToolCall("c", name, json));
+    var handler = new MemoryTools(new MemoryNotebook(Path.Combine(root, "tools")));
+    async Task<PureToolResult> Call(string name, string json) => await handler.ExecuteAsync(new PureToolCall("c", name, json), CancellationToken.None);
     var saved = await Call("memory_save", "{\"text\":\"提交前跑定向测试\"}");
     Check(saved.Success && saved.Content.StartsWith("已记住"), "memory_save 写入");
     var again = await Call("memory_save", "{\"text\":\"提交前跑定向测试\"}");
@@ -66,37 +66,44 @@ try
     var forgot = await Call("memory_forget", "{\"text\":\"定向测试\"}");
     Check(forgot.Success && forgot.Content.Contains("提交前跑定向测试"), "memory_forget 删除");
 
-    // ── 3. 插件门禁：只有已安装且已启用时注入与提供工具 ──
+    // ── 3. 扩展门禁：只有已启用时注入与提供工具 ──
     var appRoot = Path.Combine(root, "app");
-    var layout = new AppDataLayout(appRoot);
-    var store = new PluginStateStore(layout);
-    new MemoryNotebook(appRoot).Add("记忆插件测试条目", day);
-    var package = new MemoryPluginPackage();
-    var context = new PluginPackageContext(MemoryNotebook.PluginId, Path.Combine(layout.PluginsDirectory, MemoryNotebook.PluginId), null, null, appRoot);
-    var registry = new PluginToolRegistry(new PluginCapabilityGateway(store));
-    var scope = PluginScope.CreateStandalone(context, registry);
-    await package.ActivateAsync(scope);
+    var extRoot = Directory.CreateDirectory(Path.Combine(root, "ext")).FullName;
+    var memDir = Directory.CreateDirectory(Path.Combine(extRoot, "memory")).FullName;
+    File.WriteAllText(Path.Combine(memDir, "manifest.json"),
+        """{"sdk":2,"id":"tool.memory","name":"记忆","version":"1.0.0","category":"tool","enabledByDefault":false,"fumo":"Fufucode.Extensions.Memory.dll"}""");
+    new MemoryNotebook(appRoot).Add("记忆扩展测试条目", day);
 
-    Check(PluginSystemPromptComposer.Compose(store) is not { } p0 || !p0.Contains("记忆插件测试条目"), "未安装时不注入记忆");
-    Check(!registry.ActiveRegistrations.Any(r => r.Name == "memory_save"), "未安装时不提供记忆工具");
+    await using var runtime = new ExtensionRuntime(new()
+    {
+        DataRoot = appRoot,
+        Face = ExtensionFaces.App,
+        Roots = [extRoot],
+        Factories = new Dictionary<string, Func<IReadOnlyList<IExtension>>>(StringComparer.OrdinalIgnoreCase)
+        {
+            [MemoryNotebook.ExtensionId] = () => [new MemoryExtension()],
+        },
+        WatchState = false,
+    });
+    await runtime.StartAsync(projectPath: null);
 
-    Directory.CreateDirectory(context.PackageDirectory);
-    File.WriteAllText(Path.Combine(context.PackageDirectory, "manifest.json"), "{\"id\":\"tool.memory\"}");
-    store.Install(MemoryNotebook.PluginId);
-    store.SetEnabled(MemoryNotebook.PluginId, true);
-    Check(PluginSystemPromptComposer.Compose(store)?.Contains("记忆插件测试条目") == true, "启用后注入记忆");
-    Check(registry.ActiveRegistrations.Any(r => r.Name == "memory_save") && registry.ActiveRegistrations.Any(r => r.Name == "memory_forget"),
+    Check(runtime.ComposePrompt() is not { } p0 || !p0.Contains("记忆扩展测试条目"), "未启用时不注入记忆");
+    Check(!runtime.Tools.Capabilities.Any(c => c.Descriptor.Name == "memory_save"), "未启用时不提供记忆工具");
+
+    await runtime.SetEnabledAsync(MemoryNotebook.ExtensionId, true);
+    Check(runtime.ComposePrompt()?.Contains("记忆扩展测试条目") == true, "启用后注入记忆");
+    Check(runtime.Tools.Capabilities.Any(c => c.Descriptor.Name == "memory_save") &&
+          runtime.Tools.Capabilities.Any(c => c.Descriptor.Name == "memory_forget"),
         "启用后提供 memory_save / memory_forget");
 
-    store.SetEnabled(MemoryNotebook.PluginId, false);
-    Check(PluginSystemPromptComposer.Compose(store)?.Contains("记忆插件测试条目") != true, "停用后下一次组装即不注入");
-    var blocked = await registry.DispatchAsync(new PureToolCall("c", "memory_save", "{\"text\":\"x\"}"));
-    Check(!blocked.Success && blocked.Content.Contains("停用"), "停用后工具调用给出真实原因");
+    await runtime.SetEnabledAsync(MemoryNotebook.ExtensionId, false);
+    Check(runtime.ComposePrompt()?.Contains("记忆扩展测试条目") != true, "停用后下一次组装即不注入");
+    Check(!runtime.Tools.Capabilities.Any(c => c.Descriptor.Name == "memory_save"), "停用后撤回记忆工具");
 
-    store.SetEnabled(MemoryNotebook.PluginId, true);
-    await scope.DisposeAsync();
-    Check(PluginSystemPromptComposer.Compose(store)?.Contains("记忆插件测试条目") != true, "插件关闭后撤回注入");
-    Check(File.Exists(new MemoryNotebook(appRoot).FilePath), "插件关闭不删除记忆文件");
+    await runtime.SetEnabledAsync(MemoryNotebook.ExtensionId, true);
+    await runtime.DisposeAsync();
+    Check(runtime.ComposePrompt()?.Contains("记忆扩展测试条目") != true, "运行时关闭后撤回注入");
+    Check(File.Exists(new MemoryNotebook(appRoot).FilePath), "扩展关闭不删除记忆文件");
 }
 finally
 {

@@ -1,10 +1,17 @@
 {
+  "sdk": 2,
   "id": "chat.interactive-ui",
-  "name": "交互增强",
   "version": "1.0.0",
-  "adapters": {
-    "avalonia": "Fufucode.Plugins.InteractiveUI.dll"
-  },
-  "category": "Chat",
-  "capabilities": ["MessageContent"]
+  "name": "交互增强",
+  "description": "把模型输出的 ```ui 围栏渲染成原生交互组件：滑块、下拉、开关、多选、输入、评分、进度与提交按钮。",
+  "category": "tool",
+  "author": "Fufucode Team",
+  "permissions": [
+    "读取消息正文",
+    "把汇总文本作为用户消息提交"
+  ],
+  "enabledByDefault": true,
+  "faces": {
+    "app": "Fufucode.Extensions.InteractiveUI.dll"
+  }
 }

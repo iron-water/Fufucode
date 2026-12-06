@@ -5,18 +5,18 @@ using System.IO;
 using System.Threading.Tasks;
 using Avalonia.Controls;
 using Avalonia.Input;
-using Fufucode.App.Features.Plugins;
-using Fufucode.Plugins.Terminal.Infrastructure;
-using Fufucode.Plugins.Terminal.ViewModels;
-using Fufucode.Plugins.Terminal.Views;
+using Fufucode.App.Features.Extensions;
+using Fufucode.Extensions.Terminal.Infrastructure;
+using Fufucode.Extensions.Terminal.ViewModels;
+using Fufucode.Extensions.Terminal.Views;
 
-namespace Fufucode.Plugins.Terminal;
+namespace Fufucode.Extensions.Terminal;
 
 /// <summary>
-/// 插件对宿主的唯一页面入口：把现有终端视图包装成 <see cref="IPluginWorkspacePage"/>，
+/// 扩展对宿主的唯一页面入口：把现有终端视图包装成 <see cref="IWorkspacePage"/>，
 /// 并按项目路径保留各自的终端页签状态。宿主不引用本程序集的任何类型。
 /// </summary>
-public sealed class TerminalDockPage : IPluginWorkspacePage
+public sealed class TerminalDockPage : IWorkspacePage
 {
     private readonly TerminalDockView _view = new();
     private readonly Dictionary<string, TerminalDockViewModel> _projects = new(StringComparer.OrdinalIgnoreCase);
@@ -28,12 +28,12 @@ public sealed class TerminalDockPage : IPluginWorkspacePage
     private readonly TerminalSettingsStore? _settingsStore;
     private TerminalSettings _settings = TerminalSettings.Default;
 
-    /// <summary>插件页面由宿主创建；设置文件位于插件自己的数据目录。</summary>
-    public TerminalDockPage(string? dataRoot = null)
+    /// <summary>页面由宿主创建；设置文件位于扩展自己的数据目录。</summary>
+    public TerminalDockPage(string? dataDirectory = null)
     {
-        if (!string.IsNullOrWhiteSpace(dataRoot))
+        if (!string.IsNullOrWhiteSpace(dataDirectory))
         {
-            _settingsStore = new TerminalSettingsStore(dataRoot);
+            _settingsStore = new TerminalSettingsStore(dataDirectory);
             _settings = _settingsStore.Load();
         }
         _view.ApplyDisplaySettings(_settings);

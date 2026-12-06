@@ -1,9 +1,0 @@
-{
-  "id": "skin.luna",
-  "name": "Windows XP Luna 皮肤",
-  "version": "1.0.0",
-  "adapters": {
-    "avalonia": "Fufucode.Plugins.SkinLuna.dll"
-  },
-  "category": "Theme"
-}

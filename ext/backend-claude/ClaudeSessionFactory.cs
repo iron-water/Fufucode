@@ -3,7 +3,7 @@ using Fufucode.Claude;
 using Fufucode.Core;
 using Fufucode.Core.Backend;
 
-namespace Fufucode.Plugins.Claude;
+namespace Fufucode.Extensions.Claude;
 
 /// <summary>
 /// Claude Code 官方 CLI 的会话工厂。原先位于 Core 的 Claude 分支整体搬到这里；

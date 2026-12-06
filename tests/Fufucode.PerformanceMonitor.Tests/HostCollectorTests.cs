@@ -2,7 +2,7 @@ using System.Diagnostics;
 using Fufucode.App.Abstractions;
 using Fufucode.App.Features.Performance;
 using Fufucode.Core.Diagnostics;
-using Fufucode.Plugins.PerformanceMonitor;
+using Fufucode.Extensions.PerformanceMonitor;
 using static Fufucode.PerformanceMonitor.Tests.TestUtil;
 
 namespace Fufucode.PerformanceMonitor.Tests;

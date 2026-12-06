@@ -1,7 +1,6 @@
 using System.Text.Json;
 using Fufucode.App.Abstractions;
 using Fufucode.Core.Backend;
-using Fufucode.Core.Plugins;
 
 namespace Fufucode.Core;
 
@@ -17,9 +16,8 @@ public static class NativeSessionFactory
     /// 由 UI 的设置页引导用户配置；此处不伪造成功。
     /// </summary>
     public static IChatSession Create(AppSettingsStore settings, string? sessionId, string? workspaceRoot,
-        IPureToolDispatcher? toolRegistry = null, IPluginSystemPromptProvider? systemPromptProvider = null,
+        Func<IEnumerable<Capability>>? extensionTools = null, Func<string?>? extensionPrompt = null,
         string? persistFilePath = null, string? apiKey = null,
-        Func<IReadOnlyList<IPureToolDispatcher>>? pluginProviders = null,
         bool supportsImages = true, SkillRegistry? skills = null, McpManager? mcp = null,
         INativeSubagentRuntime? subagents = null,
         KernelHost? host = null)
@@ -87,8 +85,6 @@ public static class NativeSessionFactory
             } };
         builtin.HostExecutionAudit = (call, state, pid) => log.Append(new(state, Call: call, ProcessId: pid,
             ExternalEffects: ProductionToolDispatcher.Describe(call.Name).ExternalEffects));
-        var plugins = new NativeToolComposite(builtin, pluginProviders);
-        var catalog = toolRegistry as IPluginToolCatalog ?? plugins;
         bool discoverSkills = skills is null, discoverMcp = mcp is null;
         skills ??= SkillRegistry.DiscoverLive(projectRoot, authority: authority,
             onChanged: (action, name, scope, hash) => log.Append(new("skill-changed", Detail: $"{action}:{scope}:{name}:{hash}")));
@@ -107,9 +103,18 @@ public static class NativeSessionFactory
             foreach (var script in scripts.Capabilities) yield return script;
             foreach (var c in builtin.Capabilities) yield return c;
             foreach (var tool in timeline.Tools()) yield return tool;
-            foreach (var c in catalog.ActiveRegistrations)
-                yield return new(CapabilityDescriptor.External(new(c.Name, c.Description, c.ParametersJsonSchema), ToolSource.Extension, $"plugin:{c.Capability}"),
-                    (toolRegistry ?? plugins).DispatchAsync);
+            // 扩展自报效应不可信：一律按外部能力登记。
+            foreach (var c in extensionTools?.Invoke() ?? [])
+                yield return c with
+                {
+                    Descriptor = c.Descriptor with
+                    {
+                        Effects = ToolEffect.Unknown,
+                        Trust = TrustTier.External,
+                        Source = ToolSource.Extension,
+                        Origin = c.Descriptor.Origin ?? "extension",
+                    }
+                };
             yield return new(CapabilityDescriptor.External(SkillRegistry.Definition, ToolSource.Meta, "gateway:skill") with
             {
                 MaxResultChars = 48 * 1024,
@@ -205,8 +210,8 @@ public static class NativeSessionFactory
         }
         var chat = new NativeCSharpChatSession(
             engine, sessionId, modelId,
-            systemPromptProvider: systemPromptProvider,
-            pluginTools: catalog,
+            extensionPrompt: extensionPrompt,
+            extensionTools: extensionTools,
             persistFilePath: persistFilePath,
             supportsImages: supportsImages,
             skills: skills,

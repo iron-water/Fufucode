@@ -12,7 +12,7 @@
       传递引用因此到不了测试；这里显式引用一次，测试才能编译。
     -->
     <ProjectReference Include="../../src/Fufucode.Core/Fufucode.Core.csproj" />
-    <ProjectReference Include="../../ext/backend-pi/Fufucode.Plugins.Pi.csproj" />
+    <ProjectReference Include="../../ext/backend-pi/Fufucode.Extensions.Pi.csproj" />
     <ProjectReference Include="../Fufucode.FakePi/Fufucode.FakePi.csproj" />
   </ItemGroup>
 </Project>

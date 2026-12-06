@@ -5,7 +5,7 @@ using System.Text.Json.Serialization;
 using Fufucode.App.Abstractions.Graph;
 using Microsoft.Data.Sqlite;
 
-namespace Fufucode.Plugins.AutoDev.Graph;
+namespace Fufucode.AutoDev.Graph;
 
 internal static class GraphStorage
 {

@@ -3,12 +3,11 @@ using Fufucode.App.Abstractions.Graph;
 using Fufucode.Core;
 using Fufucode.Core.Automation;
 using Fufucode.Core.Backend;
-using Fufucode.Core.Plugins;
-using Fufucode.Plugins.AutoDev.Graph;
+using Fufucode.AutoDev.Graph;
 
 namespace Fufucode.App.Integration;
 
-public sealed class GraphNativeExecutor(AppDataLayout layout, Func<GraphRunRequest, IPluginToolHandler?> tools,
+public sealed class GraphNativeExecutor(AppDataLayout layout, Func<GraphRunRequest, GraphToolHandler?> tools,
     Func<PersistentSession, Task<IDisposable?>>? attachApproval = null, Func<string, bool>? sessionInUse = null,
     Func<GraphRunRequest, bool>? authorize = null, Func<GraphRunRequest, Task<GraphIntegrationRepairBinding?>>? resolveRepair = null,
     Func<string, bool>? toolAllowed = null, string? thinkingLevel = null, int? maxIterations = null) : IGraphRunExecutor, IGraphIndependentReviewer, IGraphWorkspaceReconciler
@@ -33,11 +32,9 @@ public sealed class GraphNativeExecutor(AppDataLayout layout, Func<GraphRunReque
         if (request.BaseCommit is not null && view.BaseCommit != request.BaseCommit) throw new InvalidOperationException("已有任务视图使用不同基线。");
         var cwd = view.Root; var wi = view.Record.Identity;
         request.ObserveWorkspace?.Invoke("opened", cwd, wi.BaseCommit!);
-        var handler = tools(request); bool Writer() => identity.CanWrite && identity.RequestBatch is not { Length: > 0 } && (!request.HandoffRequired || handler is GraphToolHandler g && g.AllowsHandoffEffects());
-        var graphNames = handler?.Registrations.Select(t => t.Name).ToHashSet(StringComparer.Ordinal) ?? [];
-        Func<IReadOnlyList<IPureToolDispatcher>>? graphPlugins = handler is null
-            ? null
-            : () => [new PluginToolHandlerDispatcher(handler)];
+        var handler = tools(request); bool Writer() => identity.CanWrite && identity.RequestBatch is not { Length: > 0 } && (!request.HandoffRequired || handler?.AllowsHandoffEffects() == true);
+        var graphNames = handler?.Capabilities.Select(c => c.Descriptor.Name).ToHashSet(StringComparer.Ordinal) ?? [];
+        Func<IEnumerable<Capability>>? graphTools = handler is null ? null : () => handler.Capabilities;
         var allowed = identity.CanWrite || graphNames.Count > 0 ? ToolEffect.All : ToolEffect.Read | ToolEffect.Session;
         manager.BindKernel = (_, _) => new(new("graph", cwd, allowed)
         {
@@ -47,7 +44,7 @@ public sealed class GraphNativeExecutor(AppDataLayout layout, Func<GraphRunReque
             Budget = new(maxIterations, TimeSpan.FromMinutes(request.Options.BudgetMinutes)),
             RoundCheckpoint = id => request.ObserveWorkspace?.Invoke("checkpoint", cwd, id),
             Authorize = d => Authorized() && (toolAllowed?.Invoke(d.Name) ?? true) && (graphNames.Contains(d.Name) || d.PlanSafe || (identity.CanWrite && Writer()))
-        }, Plugins: graphPlugins);
+        }, Tools: graphTools);
         // Never borrow a linked discussion (or the author's generation) for an execution session.
         await using var session = await manager.CreateAsync(source.Path, "Graph · " + request.TicketId, token, BackendId.NativeCSharp);
         if (sessionInUse?.Invoke(session.Session.Id) == true) throw new IOException("执行会话已被另一个宿主打开。");

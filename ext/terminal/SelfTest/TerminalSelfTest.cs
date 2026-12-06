@@ -11,12 +11,12 @@ using Avalonia.Headless;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Media.Imaging;
-using Fufucode.Plugins.Terminal.Features.TerminalExperience;
-using Fufucode.Plugins.Terminal.Infrastructure;
-using Fufucode.Plugins.Terminal.ViewModels;
-using Fufucode.Plugins.Terminal.Views;
+using Fufucode.Extensions.Terminal.Features.TerminalExperience;
+using Fufucode.Extensions.Terminal.Infrastructure;
+using Fufucode.Extensions.Terminal.ViewModels;
+using Fufucode.Extensions.Terminal.Views;
 
-namespace Fufucode.Plugins.Terminal.SelfTest;
+namespace Fufucode.Extensions.Terminal.SelfTest;
 
 public static class TerminalSelfTest
 {

@@ -4,9 +4,9 @@ using Avalonia.Interactivity;
 using Avalonia.Media.Imaging;
 using Avalonia.VisualTree;
 using Avalonia.Threading;
-using Fufucode.Plugins.Terminal.Infrastructure;
-using Fufucode.Plugins.Terminal.ViewModels;
-using Fufucode.Plugins.Terminal.Views;
+using Fufucode.Extensions.Terminal.Infrastructure;
+using Fufucode.Extensions.Terminal.ViewModels;
+using Fufucode.Extensions.Terminal.Views;
 
 namespace Fufucode.App.Terminal.Tests;
 

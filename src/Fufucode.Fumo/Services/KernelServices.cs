@@ -20,7 +20,8 @@ public sealed class KernelServices : IAsyncDisposable
     private long _order;
     public KernelEventBus Events { get; } = new();
     public IReadOnlyList<ModuleStatus> Status => _status;
-    public T? Get<T>() where T : class => _snapshot.TryGetValue(typeof(T), out var entries) && entries.Length > 0 ? (T)entries[^1].Value : null;
+    public T? Get<T>() where T : class => (T?)Get(typeof(T));
+    public object? Get(Type contract) => _snapshot.TryGetValue(contract, out var entries) && entries.Length > 0 ? entries[^1].Value : null;
     public IReadOnlyList<T> All<T>() where T : class => _snapshot.TryGetValue(typeof(T), out var entries) ? entries.Select(e => (T)e.Value).ToArray() : [];
     public async ValueTask<TResult> Call<T, TResult>(Func<T, CancellationToken, ValueTask<TResult>> invoke, CancellationToken ct = default) where T : class
     {
@@ -29,8 +30,9 @@ public sealed class KernelServices : IAsyncDisposable
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(life.Token, ct);
         return await invoke((T)value, linked.Token).ConfigureAwait(false);
     }
-    public IAsyncDisposable Provide<T>(T value) where T : class => RegisterAsync(new("host:" + Guid.NewGuid().ToString("N"),
-        [new(typeof(T))], [], [], (s, _) => { s.Provide(value); return ValueTask.CompletedTask; })).AsTask().GetAwaiter().GetResult();
+    /// <summary>提供一项宿主服务；调用方持有返回的句柄，撤回它即撤回服务。</summary>
+    public ValueTask<IAsyncDisposable> ProvideAsync<T>(T value, CancellationToken ct = default) where T : class => RegisterAsync(new("host:" + typeof(T).Name + ":" + Guid.NewGuid().ToString("N"),
+        [new(typeof(T))], [], [], (s, _) => { s.Provide(value); return ValueTask.CompletedTask; }), ct);
 
     public async ValueTask<IAsyncDisposable> RegisterAsync(ServiceModule module, CancellationToken ct = default)
     {

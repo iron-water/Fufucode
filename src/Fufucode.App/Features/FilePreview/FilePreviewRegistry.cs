@@ -1,7 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using Fufucode.App.Features.Plugins;
+using Fufucode.App.Features.Extensions;
+using Fufucode.App.Integration;
 
 namespace Fufucode.App.Features.FilePreview;
 
@@ -33,7 +34,7 @@ public sealed class FilePreviewRegistry : IDisposable
         _plugins.Dispose();
     }
 
-    public static FilePreviewRegistry CreateDefault() => CreateDefault(HostUiExtensions.Registry);
+    public static FilePreviewRegistry CreateDefault() => CreateDefault(AppExtensionHost.CurrentUi);
 
     /// <summary>
     /// 内置：PDF 文本提取，Office 与音视频为可读降级。安装扩展预览插件后，

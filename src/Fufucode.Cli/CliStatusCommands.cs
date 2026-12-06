@@ -1,14 +1,14 @@
 using System.Text.Json;
 using Fufucode.Core;
 using Fufucode.Core.Backend;
-using Fufucode.Core.Plugins;
+using Fufucode.Core.Extensions;
 using Fufucode.Core.Runtimes;
 
 namespace Fufucode.Cli;
 
 /// <summary>
 /// 环境总览：不打开会话、不获取会话租约、不修改会话元数据。
-/// 用于快速判断“默认后端是谁、是否可用、模型端点是否配好、工具链/插件是否齐”。
+/// 用于快速判断“默认后端是谁、是否可用、模型端点是否配好、工具链/扩展是否齐”。
 /// 读取设置会确保应用目录存在，但不写入任何设置值。
 /// </summary>
 internal static class CliStatusCommands
@@ -50,10 +50,9 @@ internal static class CliStatusCommands
         var toolchains = ToolchainCatalog.All
             .Select(item => ToolchainCatalog.Detect(layout, item.Id))
             .ToArray();
-        var distribution = new PluginDistributionService(layout);
-        var pluginCatalog = PluginMarketplaceCatalog.All;
-        var installedPayloads = pluginCatalog.Count(definition =>
-            definition.IsEmbedded || distribution.IsInstalled(definition.Id));
+        var catalog = ExtensionCatalog.ScanDefault();
+        using var extensionState = new ExtensionStateStore(layout.Root, watch: false);
+        var enabledExtensions = catalog.All.Count(package => extensionState.IsEnabled(package.Manifest));
 
         if (options.Json)
         {
@@ -99,7 +98,7 @@ internal static class CliStatusCommands
                     scriptPath = status.ScriptPath,
                     diagnostic = status.Diagnostic
                 }),
-                plugins = new { installedPayloads, catalogSize = pluginCatalog.Count }
+                extensions = new { present = catalog.All.Count, enabled = enabledExtensions, errors = catalog.Errors.Count }
             }));
             return backendAvailable ? 0 : 3;
         }
@@ -120,7 +119,8 @@ internal static class CliStatusCommands
                 latest.LastOpened.ToLocalTime().ToString("g"));
         await output.WriteLineAsync("toolchains : " + string.Join(", ",
             toolchains.Select(status => status.Id + "=" + (status.Available ? "ok" : "missing"))));
-        await output.WriteLineAsync($"plugins    : {installedPayloads}/{pluginCatalog.Count} payloads present");
+        await output.WriteLineAsync($"extensions : {enabledExtensions}/{catalog.All.Count} enabled" +
+            (catalog.Errors.Count == 0 ? "" : $", {catalog.Errors.Count} invalid"));
         return backendAvailable ? 0 : 3;
     }
 }

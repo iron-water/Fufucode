@@ -1,8 +1,15 @@
 {
+  "sdk": 2,
   "id": "agent.browser-use",
-  "name": "Browser Use 浏览器控制",
   "version": "1.0.0",
-  "entryAssembly": "Fufucode.Plugins.BrowserUse.dll",
-  "packageType": "Fufucode.Plugins.BrowserUse.BrowserUsePluginPackage",
-  "capabilities": ["BrowserControl"]
+  "name": "Browser Use 浏览器控制",
+  "description": "赋予智能体自动化网页操作、CDP 协议调用、DOM 元素提取与页面状态交互能力。",
+  "category": "agent",
+  "author": "Fufucode Team",
+  "permissions": [
+    "WebView2 CDP 控制",
+    "页面 DOM 读取",
+    "网络导航"
+  ],
+  "fumo": "Fufucode.Extensions.BrowserUse.dll"
 }

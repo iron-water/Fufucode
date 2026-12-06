@@ -331,7 +331,6 @@ try
 
     // ================= 7. 设置 → 运行时页面/工具三层接线 =================
     Fufucode.App.Settings.Tests.WiringIntegrationTests.Run(Check);
-    Fufucode.App.Settings.Tests.PluginBootstrapperSyncTests.Run(Check);
 
     Console.WriteLine($"\n全部通过：{passed} 项断言");
     return 0;

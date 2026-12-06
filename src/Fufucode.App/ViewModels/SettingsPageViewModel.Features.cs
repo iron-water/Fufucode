@@ -4,50 +4,53 @@ using System.Collections.ObjectModel;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
+using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Fufucode.App.Features.Backend;
+using Fufucode.App.Features.Plugins;
+using Fufucode.App.Integration;
 using Fufucode.Core;
 using Fufucode.Core.Backend;
-using Fufucode.Core.Plugins;
+using Fufucode.Core.Extensions;
+using CoreExtensionCatalog = Fufucode.Core.Extensions.ExtensionCatalog;
 
 namespace Fufucode.App.ViewModels;
 
 public sealed partial class PluginItemViewModel : ObservableObject
 {
-    public PluginDefinition Definition { get; }
-    public string Id => Definition.Id;
-    public string Name => Definition.Name;
-    public string Description => Definition.Description;
-    public string Version => Definition.Version;
-    public string Author => Definition.Author;
-    public string CategoryName => Definition.Category switch
+    public ExtensionManifest Manifest { get; }
+    public string Id => Manifest.Id;
+    public string Name => Manifest.Name;
+    public string Description => Manifest.Description;
+    public string Version => Manifest.Version;
+    public string Author => Manifest.Author;
+    public string CategoryName => Manifest.Category switch
     {
-        PluginCategory.BackendEngine => "后端内核",
-        PluginCategory.AgentCapability => "智能体能力",
-        PluginCategory.Service => "后台服务",
-        PluginCategory.Automation => "工作流与自动化",
-        PluginCategory.Theme => "个性皮肤",
+        ExtensionCategories.Backend => "后端内核",
+        ExtensionCategories.Agent => "智能体能力",
+        ExtensionCategories.Service => "后台服务",
+        ExtensionCategories.Automation => "工作流与自动化",
+        ExtensionCategories.Workspace => "工作区",
         _ => "工具扩展",
     };
-    public string PermissionsSummary => Definition.RequiredPermissions.Count > 0
-        ? "权限需求：" + string.Join("、", Definition.RequiredPermissions)
+    public string PermissionsSummary => Manifest.Permissions.Count > 0
+        ? "权限需求：" + string.Join("、", Manifest.Permissions)
         : "无需特殊系统权限";
-    public bool HasPermissions => Definition.RequiredPermissions.Count > 0;
-    public bool IsCoreBuiltin => Definition.IsCoreBuiltin;
+    public bool HasPermissions => Manifest.Permissions.Count > 0;
     [ObservableProperty] private string _statusMessage = "";
 
-    private bool _isInstalled;
-    public bool IsInstalled
+    private bool _isOffered;
+    public bool IsOffered
     {
-        get => _isInstalled;
+        get => _isOffered;
         set
         {
-            if (SetProperty(ref _isInstalled, value))
+            if (SetProperty(ref _isOffered, value))
             {
                 OnPropertyChanged(nameof(StatusBadgeText));
-                OnPropertyChanged(nameof(ActionButtonText));
-                OnPropertyChanged(nameof(CanUninstall));
+                OnPropertyChanged(nameof(CanToggle));
+                OnPropertyChanged(nameof(CanAction));
             }
         }
     }
@@ -65,19 +68,61 @@ public sealed partial class PluginItemViewModel : ObservableObject
         }
     }
 
-    public string StatusBadgeText => !IsInstalled ? "未安装" : IsEnabled ? "已启用" : "已停用";
-    public string ActionButtonText => !IsInstalled ? "安装" : IsCoreBuiltin ? "核心内置" : "卸载";
-    public bool CanUninstall => !IsCoreBuiltin && IsInstalled;
-    public PluginItemViewModel(PluginDefinition definition, bool isInstalled, bool isEnabled)
+    private bool _explicitChoice;
+    public bool ExplicitChoice
     {
-        Definition = definition;
-        _isInstalled = isInstalled;
+        get => _explicitChoice;
+        set
+        {
+            if (SetProperty(ref _explicitChoice, value))
+            {
+                OnPropertyChanged(nameof(ActionButtonText));
+                OnPropertyChanged(nameof(CanAction));
+            }
+        }
+    }
+
+    private ExtensionPhase _phase;
+    public ExtensionPhase Phase
+    {
+        get => _phase;
+        set
+        {
+            if (SetProperty(ref _phase, value))
+            {
+                OnPropertyChanged(nameof(StatusBadgeText));
+                OnPropertyChanged(nameof(ActionButtonText));
+                OnPropertyChanged(nameof(CanAction));
+            }
+        }
+    }
+
+    public string StatusBadgeText => !IsOffered ? "当前端不可用" : Phase switch
+    {
+        ExtensionPhase.Active => "已启用",
+        ExtensionPhase.Waiting => "等待依赖",
+        ExtensionPhase.Failed => "加载失败",
+        _ => IsEnabled ? "已启用" : "已停用",
+    };
+
+    public bool CanToggle => IsOffered;
+    public string ActionButtonText => Phase == ExtensionPhase.Failed ? "重试" : "恢复默认";
+    public bool CanAction => IsOffered && (Phase == ExtensionPhase.Failed || ExplicitChoice);
+
+    public PluginItemViewModel(ExtensionManifest manifest, bool isOffered, bool isEnabled, bool explicitChoice,
+        ExtensionPhase phase, string? error = null)
+    {
+        Manifest = manifest;
+        _isOffered = isOffered;
         _isEnabled = isEnabled;
+        _explicitChoice = explicitChoice;
+        _phase = phase;
+        _statusMessage = error ?? "";
     }
 }
 
-/// <summary>市场一级页的分类入口卡：分类名 + 总数 + 已装数。</summary>
-public sealed record MarketplaceGroupViewModel(string Title, int Count, int InstalledCount)
+/// <summary>扩展管理一级页的分类入口卡：分类名 + 总数 + 已启用数。</summary>
+public sealed record MarketplaceGroupViewModel(string Title, int Count, int EnabledCount)
 {
     /// <summary>分类 id（进二级页的路由段），与 MarketplaceGroupTitle 反向对应。</summary>
     public string Id => Title switch
@@ -86,30 +131,30 @@ public sealed record MarketplaceGroupViewModel(string Title, int Count, int Inst
         "智能体能力" => "capability",
         "后台服务" => "service",
         "工作流与自动化" => "automation",
-        "个性皮肤" => "theme",
+        "工作区" => "workspace",
         _ => "tools",
     };
-    public string Summary => $"{Count} 个插件（已安装 {InstalledCount} 个）";
+    public string Summary => $"{Count} 个扩展（已启用 {EnabledCount} 个）";
 }
 
 public sealed partial class SettingsPageViewModel
 {
-    // ════════════════════ 默认 Agent 内核后端（NativeCSharp 为原生核心，四后端为插件） ════════════════════
+    // ════════════════════ 默认 Agent 内核后端（NativeCSharp 为原生核心，其余后端为扩展） ════════════════════
     [ObservableProperty] private int _selectedBackendIndex = 0; // 0=NativeCSharp, 1=Pi, 2=OMP, 3=Codex, 4=DSH, 5=Claude
     [ObservableProperty] private string _backendStatusText = "当前默认：FUMO（原生内核，纯 C# 实现，零外部依赖）";
 
-    /// <summary>默认 Agent 内核只在「插件市场 → 后端内核」二级页出现；
+    /// <summary>默认 Agent 内核只在「扩展管理 → 后端内核」二级页出现；
     /// 新建会话不再弹窗，直接使用这里的默认值。</summary>
     public bool ShowBackendCard => ShowMarketplaceGroup && MarketplaceGroupId == "backend";
 
     public IReadOnlyList<string> BackendEngineChoices { get; } =
     [
         "FUMO（默认原生内核，纯 C#）",
-        "Pi (后端插件)",
-        "OMP (后端插件)",
-        "Codex (后端插件)",
-        "DSH (后端插件)",
-        "Claude (后端插件)",
+        "Pi (后端扩展)",
+        "OMP (后端扩展)",
+        "Codex (后端扩展)",
+        "DSH (后端扩展)",
+        "Claude (后端扩展)",
     ];
 
     private static EngineId EngineForIndex(int value) => value switch
@@ -141,27 +186,41 @@ public sealed partial class SettingsPageViewModel
     private void UpdateBackendStatus(EngineId engine)
     {
         var badge = BackendBadgeCatalog.For(engine);
-        BackendStatusText = $"当前默认：{badge.DisplayName}" + BackendPluginSuffix(engine);
+        BackendStatusText = $"当前默认：{badge.DisplayName}" + BackendExtensionSuffix(engine);
     }
 
-    /// <summary>后端选择必须如实反映插件载荷状态；未安装时明确说明新会话会回退。</summary>
-    private string BackendPluginSuffix(EngineId engine)
+    /// <summary>后端选择如实反映扩展状态；外部后端未启用时明确说明不可用，不假装可运行。</summary>
+    private string BackendExtensionSuffix(EngineId engine)
     {
-        var pluginId = engine switch
+        if (engine == EngineId.NativeCSharp) return "；原生内置";
+        var extensionId = engine switch
         {
             EngineId.Pi => "backend.pi",
             EngineId.Omp => "backend.omp",
             EngineId.Codex => "backend.codex",
             EngineId.Dsh => "backend.dsh",
             EngineId.Claude => "backend.claude",
-            _ => "core.csharp",
+            _ => null,
         };
-        if (_pluginStore is null) return "；插件状态未接线";
-        var state = _pluginStore.GetState(pluginId);
-        if (state.IsInstalled && state.IsEnabled) return "；插件已启用";
-        return state.IsInstalled
-            ? "；插件已停用，新建会话将回退 FUMO"
-            : "；插件未安装，新建会话将回退 FUMO";
+        if (extensionId is null) return "";
+        var runtime = ResolveExtensionRuntime();
+        if (runtime is not null)
+        {
+            var status = runtime.Status(extensionId);
+            if (status is null) return "；未发现扩展载荷";
+            return status.Phase switch
+            {
+                ExtensionPhase.Active => "；扩展已启用",
+                ExtensionPhase.Waiting => "；扩展等待依赖",
+                ExtensionPhase.Failed => $"；扩展加载失败（{status.Error ?? "未知错误"}）",
+                ExtensionPhase.Unavailable => "；当前端不可用",
+                _ => "；扩展已停用",
+            };
+        }
+        if (_extensionState is null) return "；扩展状态未接线";
+        var package = _extensionCatalog?.Find(extensionId);
+        if (package is null) return "；未发现扩展载荷";
+        return _extensionState.IsEnabled(package.Manifest) ? "；扩展已启用" : "；扩展已停用";
     }
 
     private void SyncBackendPreference(string? dataRoot)
@@ -185,25 +244,29 @@ public sealed partial class SettingsPageViewModel
         }
     }
 
-    // ════════════════════ 插件市场（Plugin Marketplace） ════════════════════
-    private PluginStateStore? _pluginStore;
+    // ════════════════════ 扩展管理（Extensions） ════════════════════
+    private ExtensionStateStore? _extensionState;
+    private CoreExtensionCatalog? _extensionCatalog;
+    private ExtensionRuntime? _observedRuntime;
     public ObservableCollection<PluginItemViewModel> MarketplacePlugins { get; } = new();
 
-    /// <summary>市场首页（一级）：说明 + 状态 + 分类入口卡。</summary>
+    internal Func<ExtensionRuntime?>? ExtensionRuntimeAccessor { get; set; }
+
+    /// <summary>扩展管理首页（一级）：状态与分类入口卡。</summary>
     public bool ShowMarketplace => SelectedCategory?.Id == "marketplace" && CurrentPageId.Length == 0;
-    /// <summary>市场二级页：单个分类的插件列表。</summary>
+    /// <summary>扩展管理二级页：单个分类的扩展列表。</summary>
     public bool ShowMarketplaceGroup => SelectedCategory?.Id == "marketplace" && CurrentPageId.StartsWith("marketplace.", StringComparison.Ordinal);
 
     /// <summary>当前二级页的分类 id（marketplace.{category} 的后缀）。</summary>
     public string? MarketplaceGroupId =>
         ShowMarketplaceGroup ? CurrentPageId["marketplace.".Length..] : null;
 
-    /// <summary>一级页的分类入口卡：按插件目录顺序（后端内核→能力→服务→自动化→皮肤→工具）。</summary>
+    /// <summary>一级页的分类入口卡：按扩展目录顺序（后端内核→能力→服务→自动化→工作区→工具）。</summary>
     public IReadOnlyList<MarketplaceGroupViewModel> MarketplaceGroups =>
         MarketplacePlugins
             .GroupBy(p => p.CategoryName)
             .OrderBy(g => GroupOrder(g.Key))
-            .Select(g => new MarketplaceGroupViewModel(g.Key, g.Count(), g.Count(p => p.IsInstalled)))
+            .Select(g => new MarketplaceGroupViewModel(g.Key, g.Count(), g.Count(p => p.IsEnabled && p.IsOffered)))
             .ToArray();
 
     private static int GroupOrder(string title) => title switch
@@ -212,11 +275,11 @@ public sealed partial class SettingsPageViewModel
         "智能体能力" => 1,
         "后台服务" => 2,
         "工作流与自动化" => 3,
-        "个性皮肤" => 4,
+        "工作区" => 4,
         _ => 5,
     };
 
-    /// <summary>二级页当前分类的插件列表。</summary>
+    /// <summary>二级页当前分类的扩展列表。</summary>
     public IEnumerable<PluginItemViewModel> MarketplaceGroupPlugins =>
         MarketplaceGroupId is { } id
             ? MarketplacePlugins.Where(p => p.CategoryName == MarketplaceGroupTitle(id))
@@ -229,7 +292,7 @@ public sealed partial class SettingsPageViewModel
         "capability" => "智能体能力",
         "service" => "后台服务",
         "automation" => "工作流与自动化",
-        "theme" => "个性皮肤",
+        "workspace" => "工作区",
         _ => "工具扩展",
     };
 
@@ -240,35 +303,87 @@ public sealed partial class SettingsPageViewModel
         OpenPage("marketplace." + group.Id);
     }
 
-    /// <summary>
-    /// 插件市场状态存储；mock 模式（无 dataRoot）为 null，此时能力一律按未安装处理，
-    /// 不渲染假装可用的 CDP 开关。
-    /// </summary>
-    internal PluginStateStore? MarketplaceStore => _pluginStore;
+    internal ExtensionStateStore? ExtensionState => ResolveExtensionRuntime()?.State ?? _extensionState;
 
-    /// <summary>能力门禁网关；未接线数据根时为 null。</summary>
-    private PluginCapabilityGateway? _capabilityGateway;
-
-    internal PluginCapabilityGateway? CapabilityGateway => _capabilityGateway;
-
-    /// <summary>插件状态变化（安装/卸载/启停）后刷新设置页可见状态。</summary>
-    /// <summary>其它宿主实例写入 plugins.json：先刷新本地快照，再由 Changed 统一投影。</summary>
-    private void OnGlobalPluginStateChanged() => _pluginStore?.Reload();
-
-    private void OnPluginStoreChanged()
+    private ExtensionRuntime? ResolveExtensionRuntime()
     {
-        // 插件状态可能由其它宿主实例写入；市场行、能力门禁和页面状态必须
-        // 从同一份 plugins.json 重新投影，不能只刷新能力文案而留下旧 badge/toggle。
-        if (_pluginStore is not null)
+        if (ExtensionRuntimeAccessor?.Invoke() is { } runtime) return runtime;
+        if (_context?.DataRoot is { } root && AppExtensionHost.TryGet(root) is { } host &&
+            string.Equals(host.DataRoot, Path.GetFullPath(root), StringComparison.OrdinalIgnoreCase))
+            return host.Runtime;
+        return null;
+    }
+
+    private void OnExtensionRuntimeOrStateChanged()
+    {
+        if (Dispatcher.UIThread.CheckAccess()) ProjectMarketplace();
+        else Dispatcher.UIThread.Post(ProjectMarketplace);
+    }
+
+    private void ProjectMarketplace()
+    {
+        var runtime = ResolveExtensionRuntime();
+        if (runtime is not null)
         {
-            foreach (var item in MarketplacePlugins)
+            var statuses = runtime.List();
+            if (MarketplacePlugins.Count == statuses.Count &&
+                MarketplacePlugins.Select(i => i.Id).SequenceEqual(statuses.Select(s => s.Id), StringComparer.OrdinalIgnoreCase))
             {
-                var state = _pluginStore.GetState(item.Id);
-                item.IsInstalled = state.IsInstalled;
-                item.IsEnabled = state.IsEnabled;
+                for (var i = 0; i < statuses.Count; i++)
+                {
+                    var item = MarketplacePlugins[i];
+                    var s = statuses[i];
+                    item.IsOffered = s.Offered;
+                    item.IsEnabled = s.Enabled;
+                    item.ExplicitChoice = s.ExplicitChoice;
+                    item.Phase = s.Phase;
+                    item.StatusMessage = s.Error ?? "";
+                }
+            }
+            else
+            {
+                MarketplacePlugins.Clear();
+                foreach (var s in statuses)
+                    MarketplacePlugins.Add(new PluginItemViewModel(s.Manifest, s.Offered, s.Enabled, s.ExplicitChoice, s.Phase, s.Error));
+            }
+        }
+        else if (_extensionCatalog is not null)
+        {
+            var packages = _extensionCatalog.All;
+            if (MarketplacePlugins.Count == packages.Count &&
+                MarketplacePlugins.Select(i => i.Id).SequenceEqual(packages.Select(p => p.Id), StringComparer.OrdinalIgnoreCase))
+            {
+                for (var i = 0; i < packages.Count; i++)
+                {
+                    var item = MarketplacePlugins[i];
+                    var pkg = packages[i];
+                    var offered = pkg.Manifest.IsOfferedOn(ExtensionFaces.App);
+                    var enabled = _extensionState?.IsEnabled(pkg.Manifest) ?? pkg.Manifest.EnabledByDefault;
+                    var explicitChoice = _extensionState?.Explicit(pkg.Id) is not null;
+                    item.IsOffered = offered;
+                    item.IsEnabled = enabled;
+                    item.ExplicitChoice = explicitChoice;
+                    item.Phase = !offered ? ExtensionPhase.Unavailable : enabled ? ExtensionPhase.Active : ExtensionPhase.Disabled;
+                }
+            }
+            else
+            {
+                MarketplacePlugins.Clear();
+                foreach (var pkg in packages)
+                {
+                    var offered = pkg.Manifest.IsOfferedOn(ExtensionFaces.App);
+                    var enabled = _extensionState?.IsEnabled(pkg.Manifest) ?? pkg.Manifest.EnabledByDefault;
+                    var explicitChoice = _extensionState?.Explicit(pkg.Id) is not null;
+                    var phase = !offered ? ExtensionPhase.Unavailable : enabled ? ExtensionPhase.Active : ExtensionPhase.Disabled;
+                    MarketplacePlugins.Add(new PluginItemViewModel(pkg.Manifest, offered, enabled, explicitChoice, phase));
+                }
             }
         }
         NotifyCapabilityState();
+        UpdateBackendStatus(EngineForIndex(SelectedBackendIndex));
+        OnPropertyChanged(nameof(MarketplaceGroups));
+        OnPropertyChanged(nameof(MarketplaceGroupPlugins));
+        Memory.Refresh();
     }
 
     private void NotifyCapabilityState()
@@ -279,158 +394,160 @@ public sealed partial class SettingsPageViewModel
         OnPropertyChanged(nameof(BrowserUseStatusText));
         OnPropertyChanged(nameof(IsComputerUseInstalled));
         OnPropertyChanged(nameof(ComputerUseStatusText));
-        OnPropertyChanged(nameof(IsReverseLabInstalled));
-        OnPropertyChanged(nameof(ReverseLabEnabled));
-        OnPropertyChanged(nameof(ReverseLabStatusText));
         OnPropertyChanged(nameof(IsCdpActive));
         OnPropertyChanged(nameof(CdpStatusText));
     }
 
     private void SyncPlugins(string? dataRoot)
     {
-        if (_packageManager is not null)
+        if (_observedRuntime is not null)
         {
-            _ = _packageManager.DisposeAsync();
-            _packageManager = null;
+            _observedRuntime.Changed -= OnExtensionRuntimeOrStateChanged;
+            _observedRuntime = null;
         }
-        if (_pluginStore is not null) _pluginStore.Changed -= OnPluginStoreChanged;
-        PluginStateNotifier.Changed -= OnGlobalPluginStateChanged;
-        if (dataRoot is not null && Directory.Exists(dataRoot))
+        if (_extensionState is not null)
         {
-            _pluginStore = new PluginStateStore(new AppDataLayout(dataRoot));
-            _pluginStore.Changed += OnPluginStoreChanged;
-            PluginStateNotifier.Changed += OnGlobalPluginStateChanged;
-            _capabilityGateway = new PluginCapabilityGateway(_pluginStore);
+            _extensionState.Changed -= OnExtensionRuntimeOrStateChanged;
+            _extensionState.Dispose();
+            _extensionState = null;
+        }
+
+        _observedRuntime = ResolveExtensionRuntime();
+        if (_observedRuntime is not null)
+        {
+            _observedRuntime.Changed += OnExtensionRuntimeOrStateChanged;
+            _extensionCatalog = _observedRuntime.Catalog;
         }
         else
         {
-            _pluginStore = null;
-            _capabilityGateway = null;
+            _extensionCatalog = CoreExtensionCatalog.ScanDefault();
+            if (dataRoot is not null && Directory.Exists(dataRoot))
+            {
+                _extensionState = new ExtensionStateStore(new AppDataLayout(dataRoot).Root, watch: true);
+                _extensionState.Changed += OnExtensionRuntimeOrStateChanged;
+            }
         }
 
-        MarketplacePlugins.Clear();
-        foreach (var def in PluginMarketplaceCatalog.All)
-        {
-            if (dataRoot is not null && !PluginPackageManager.IsOffered(def, dataRoot)) continue;
-            var state = _pluginStore?.GetState(def.Id)
-                ?? new PluginState(def.Id, def.DefaultInstalled, def.DefaultEnabled, DateTime.UtcNow);
-            MarketplacePlugins.Add(new PluginItemViewModel(def, state.IsInstalled, state.IsEnabled));
-        }
-        NotifyCapabilityState();
-        UpdateBackendStatus(EngineForIndex(SelectedBackendIndex));
-        OnPropertyChanged(nameof(MarketplaceGroups));
+        ProjectMarketplace();
     }
 
     // ════════════════════ 能力门禁（Browser Use / Computer Use） ════════════════════
 
-    /// <summary>Browser Use 插件是否已安装（安装与启用是两个不同状态）。</summary>
-    public bool IsBrowserUseInstalled => _capabilityGateway?.Status(PluginCapability.BrowserControl).IsInstalled ?? false;
+    private bool IsExtensionAvailable(string extensionId)
+    {
+        if (_context?.DataRoot is not { } root || !Directory.Exists(root)) return false;
+        var runtime = ResolveExtensionRuntime();
+        if (runtime is not null)
+            return runtime.Status(extensionId) is { Enabled: true, Offered: true, Phase: not ExtensionPhase.Failed };
+        if (_extensionState is null || _extensionCatalog?.Find(extensionId) is not { } pkg) return false;
+        return pkg.Manifest.IsOfferedOn(ExtensionFaces.App) && _extensionState.IsEnabled(pkg.Manifest);
+    }
 
-    /// <summary>CDP 接口与 Browser Use 动作契约是否真的解锁（已安装且已启用）。</summary>
-    public bool IsCdpActive => _capabilityGateway?.IsAvailable(PluginCapability.BrowserControl) ?? false;
+    private string DescribeExtension(string extensionId, string displayName)
+    {
+        if (_context?.DataRoot is not { } root || !Directory.Exists(root))
+            return $"未启用：请在扩展管理中启用 {displayName}";
+        var runtime = ResolveExtensionRuntime();
+        if (runtime is not null && runtime.Status(extensionId) is { } live)
+        {
+            return live.Phase switch
+            {
+                ExtensionPhase.Active => $"已启用：{live.Manifest.Name}（{live.Manifest.Version}）",
+                ExtensionPhase.Waiting => $"等待依赖：{live.Manifest.Name}",
+                ExtensionPhase.Failed => $"加载失败：{live.Error ?? "未知错误"}",
+                ExtensionPhase.Unavailable => $"当前端不可用：{live.Manifest.Name}",
+                _ => $"已停用：请在扩展管理中启用 {live.Manifest.Name}",
+            };
+        }
+        if (_extensionCatalog?.Find(extensionId) is not { } pkg)
+            return $"缺载荷：未在扩展目录找到 {displayName}";
+        return _extensionState?.IsEnabled(pkg.Manifest) == true
+            ? $"已启用：{pkg.Manifest.Name}（{pkg.Manifest.Version}）"
+            : $"已停用：请在扩展管理中启用 {pkg.Manifest.Name}";
+    }
 
-    /// <summary>浏览器高级控制专栏是否可交互；未安装或已停用时为 false，不渲染假开关。</summary>
+    /// <summary>Browser Use 扩展是否已启用。</summary>
+    public bool IsBrowserUseInstalled => IsExtensionAvailable(PluginAccess.BrowserUsePluginId);
+
+    /// <summary>CDP 接口与 Browser Use 动作契约是否真的解锁。</summary>
+    public bool IsCdpActive => IsBrowserUseInstalled;
+
+    /// <summary>浏览器高级控制专栏是否可交互；未启用时为 false，不渲染假开关。</summary>
     public bool BrowserUseAdvancedEnabled => IsCdpActive;
 
-    /// <summary>未解锁时解释真实原因，并给出插件市场入口指向。</summary>
+    /// <summary>未解锁时解释真实原因。</summary>
     public string? BrowserUseUnavailableMessage =>
-        IsCdpActive ? null : "未安装：请在插件市场中安装 Browser Use 扩展";
+        IsCdpActive ? null : PluginAccess.BrowserUseNotInstalledMessage;
 
-    /// <summary>浏览器控制的真实状态文本（安装/启用分开）。</summary>
+    /// <summary>浏览器控制的真实状态文本。</summary>
     public string BrowserUseStatusText =>
-        _capabilityGateway?.Status(PluginCapability.BrowserControl).Reason
-        ?? "未安装：请在插件市场中安装 Browser Use 扩展";
+        DescribeExtension(PluginAccess.BrowserUsePluginId, "Browser Use 扩展");
 
-    /// <summary>Computer Use 插件是否已安装。</summary>
-    public bool IsComputerUseInstalled =>
-        _capabilityGateway?.Status(PluginCapability.ComputerControl).IsInstalled ?? false;
+    /// <summary>Computer Use 扩展是否已启用。</summary>
+    public bool IsComputerUseInstalled => IsExtensionAvailable(PluginAccess.ComputerUsePluginId);
 
     /// <summary>电脑操控的真实状态文本。</summary>
     public string ComputerUseStatusText =>
-        _capabilityGateway?.Status(PluginCapability.ComputerControl).Reason
-        ?? "未安装：请在插件市场中安装 Computer Use 扩展";
-
-    /// <summary>Seep 逆向工程工作台插件是否已安装（安装与启用是两个不同状态）。</summary>
-    public bool IsReverseLabInstalled =>
-        _capabilityGateway?.Status(PluginCapability.ReverseLab).IsInstalled ?? false;
-
-    /// <summary>Seep 工作台工具链是否真的解锁（已安装且已启用）。未解锁时不渲染可用开关。</summary>
-    public bool ReverseLabEnabled =>
-        _capabilityGateway?.IsAvailable(PluginCapability.ReverseLab) ?? false;
-
-    /// <summary>Seep 工作台的真实状态文本（未安装 / 已停用 / 已启用分开表述）。</summary>
-    public string ReverseLabStatusText =>
-        _capabilityGateway?.Status(PluginCapability.ReverseLab).Reason
-        ?? "未安装：请在插件市场中安装 Seep 逆向工程工作台";
+        DescribeExtension(PluginAccess.ComputerUsePluginId, "Computer Use 扩展");
 
     /// <summary>CDP 访问真实状态文本。</summary>
     public string CdpStatusText => BrowserUseStatusText;
 
-    private PluginPackageManager? _packageManager;
-    internal Func<PluginPackageManager?>? PackageManagerAccessor { get; set; }
-
-    /// <summary>
-    /// 设置页只持有一个包管理器：每次安装/启停都新建会在全局状态通知上累积订阅，
-    /// 并让同一数据根出现多个“活动插件”所有者。
-    /// </summary>
-    private PluginPackageManager ResolvePackageManager()
-    {
-        if (PackageManagerAccessor?.Invoke() is { } hostManager) return hostManager;
-        if (_packageManager is not null) return _packageManager;
-        var root = _context?.DataRoot ?? Program.SelfTestDataRoot ?? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        var layout = new AppDataLayout(root);
-        var gateway = _capabilityGateway ?? new PluginCapabilityGateway(_pluginStore ?? new PluginStateStore(layout));
-        _packageManager = new PluginPackageManager(layout, new PluginToolRegistry(gateway), _pluginStore);
-        return _packageManager;
-    }
-
     [RelayCommand]
-    public void InstallOrUninstallPlugin(PluginItemViewModel? item)
+    public void ResetOrRetryPlugin(PluginItemViewModel? item)
     {
-        if (item is null || item.IsCoreBuiltin) return;
-        var manager = ResolvePackageManager();
-        if (item.IsInstalled)
+        if (item is null || !item.IsOffered) return;
+        var runtime = ResolveExtensionRuntime();
+        try
         {
-            try
+            if (runtime is not null)
             {
-                manager.UninstallPackage(item.Id);
-                item.IsInstalled = false;
-                item.IsEnabled = false;
-                item.StatusMessage = "已物理卸载";
+                if (item.Phase == ExtensionPhase.Failed)
+                {
+                    Task.Run(() => runtime.RetryAsync(item.Id)).GetAwaiter().GetResult();
+                    item.StatusMessage = "已重试加载";
+                }
+                else
+                {
+                    runtime.State.Reset(item.Id);
+                    Task.Run(() => runtime.RetryAsync(item.Id)).GetAwaiter().GetResult();
+                    item.StatusMessage = "已恢复默认";
+                }
             }
-            catch (Exception ex)
+            else if (_extensionState is not null)
             {
-                item.StatusMessage = "卸载失败：" + ex.GetBaseException().Message;
+                _extensionState.Reset(item.Id);
+                item.StatusMessage = "已恢复默认";
             }
         }
-        else
+        catch (Exception ex)
         {
-            try
-            {
-                manager.InstallPackage(item.Id);
-                item.IsInstalled = true;
-                item.IsEnabled = true;
-                item.StatusMessage = "已物理安装并激活";
-            }
-            catch (Exception ex)
-            {
-                item.IsInstalled = false;
-                item.IsEnabled = false;
-                item.StatusMessage = "安装失败：" + ex.GetBaseException().Message;
-            }
+            item.StatusMessage = "操作失败：" + ex.GetBaseException().Message;
         }
-        NotifyCapabilityState();
+        ProjectMarketplace();
     }
 
     [RelayCommand]
     public void TogglePluginEnabled(PluginItemViewModel? item)
     {
-        if (item is null || !item.IsInstalled || item.IsCoreBuiltin) return;
+        if (item is null || !item.IsOffered) return;
         var next = !item.IsEnabled;
-        var manager = ResolvePackageManager();
+        var runtime = ResolveExtensionRuntime();
         try
         {
-            manager.SetPackageEnabled(item.Id, next);
+            if (runtime is not null)
+            {
+                Task.Run(() => runtime.SetEnabledAsync(item.Id, next)).GetAwaiter().GetResult();
+            }
+            else if (_extensionState is not null)
+            {
+                _extensionState.SetEnabled(item.Id, next);
+            }
+            else if (_context?.DataRoot is { } root && Directory.Exists(root))
+            {
+                using var state = new ExtensionStateStore(new AppDataLayout(root).Root, watch: false);
+                state.SetEnabled(item.Id, next);
+            }
             item.IsEnabled = next;
             item.StatusMessage = next ? "已启用" : "已停用";
         }
@@ -438,6 +555,6 @@ public sealed partial class SettingsPageViewModel
         {
             item.StatusMessage = "操作失败：" + ex.GetBaseException().Message;
         }
-        NotifyCapabilityState();
+        ProjectMarketplace();
     }
 }

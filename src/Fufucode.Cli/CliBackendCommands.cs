@@ -1,14 +1,14 @@
 using System.Text.Json;
 using Fufucode.Core;
 using Fufucode.Core.Backend;
-using Fufucode.Core.Plugins;
+using Fufucode.Core.Extensions;
 using Fufucode.Core.Runtimes;
 
 namespace Fufucode.Cli;
 
 /// <summary>
 /// 后端内核的统一入口：与 App 的“新建会话后端”使用同一份 BackendPreferenceStore、
-/// 工具链目录和插件状态；运行时或插件缺失时如实报告不可用，不做静默回退。
+/// 工具链目录和扩展状态；运行时或扩展缺失时如实报告不可用，不做静默回退。
 /// </summary>
 internal static class CliBackendCommands
 {
@@ -19,7 +19,7 @@ internal static class CliBackendCommands
     ];
 
     private sealed record Row(string Id, string Name, bool Preferred, bool Available,
-        string? PluginId, bool PluginInstalled, bool PluginEnabled, bool RuntimeAvailable,
+        string? ExtensionId, bool ExtensionPresent, bool ExtensionEnabled, bool RuntimeAvailable,
         string? RuntimePath, string? Reason);
 
     public static Task<int> RunAsync(CliOptions options, TextWriter output, CancellationToken cancellationToken)
@@ -42,11 +42,11 @@ internal static class CliBackendCommands
                     name = row.Name,
                     preferred = row.Preferred,
                     available = row.Available,
-                    plugin = row.PluginId is null ? null : new
+                    extension = row.ExtensionId is null ? null : new
                     {
-                        id = row.PluginId,
-                        installed = row.PluginInstalled,
-                        enabled = row.PluginEnabled
+                        id = row.ExtensionId,
+                        present = row.ExtensionPresent,
+                        enabled = row.ExtensionEnabled
                     },
                     runtime = new
                     {
@@ -58,15 +58,15 @@ internal static class CliBackendCommands
             }
             else
             {
-                output.WriteLine($"{"id",-6} {"name",-8} {"default",-8} {"state",-12} plugin/runtime");
+                output.WriteLine($"{"id",-6} {"name",-8} {"default",-8} {"state",-12} extension/runtime");
                 foreach (var row in rows)
                 {
-                    var plugin = row.PluginId is null ? "builtin"
-                        : row.PluginInstalled
-                            ? (row.PluginEnabled ? "plugin=on" : "plugin=disabled")
-                            : "plugin=missing";
+                    var extension = row.ExtensionId is null ? "builtin"
+                        : row.ExtensionPresent
+                            ? (row.ExtensionEnabled ? "extension=on" : "extension=off")
+                            : "extension=missing";
                     output.WriteLine($"{row.Id,-6} {row.Name,-8} {(row.Preferred ? "*" : ""),-8} " +
-                        $"{(row.Available ? "available" : "unavailable"),-12} {plugin}" +
+                        $"{(row.Available ? "available" : "unavailable"),-12} {extension}" +
                         (row.Reason is null ? "" : "  " + row.Reason));
                 }
             }
@@ -91,32 +91,30 @@ internal static class CliBackendCommands
         throw new ArgumentException("Usage: fufucode backends list | use <fumo|pi|omp|claude|codex|dsh> [--json].");
     }
 
-    internal sealed record BackendProbe(bool Available, bool RuntimeAvailable, bool PluginInstalled,
-        bool PluginEnabled, string? RuntimePath, string? Reason);
+    internal sealed record BackendProbe(bool Available, bool RuntimeAvailable, bool ExtensionPresent,
+        bool ExtensionEnabled, string? RuntimePath, string? Reason);
 
-    /// <summary>运行时 + 插件载荷 + 启用状态的单一判定；CLI 回退与 backends 列表共用。</summary>
+    /// <summary>运行时 + 扩展载荷 + 启用状态的单一判定；CLI 回退与 backends 列表共用。</summary>
     internal static BackendProbe Probe(AppDataLayout layout, BackendId backend)
     {
         if (backend == BackendId.NativeCSharp)
             return new BackendProbe(true, true, true, true, Environment.ProcessPath, null);
 
         var id = BackendCapabilities.StorageId(backend);
-        var pluginId = PluginId(backend)!;
-        var state = new PluginStateStore(layout).GetState(pluginId);
-        // 载荷可能来自插件目录，也可能来自 CLI 的 distribution/ 安装路径。
-        var pluginInstalled = state.IsInstalled || new PluginDistributionService(layout).IsInstalled(pluginId);
-        var pluginEnabled = state.IsEnabled;
+        var package = ExtensionCatalog.ScanDefault().Find(ExtensionId(backend)!);
+        using var state = new ExtensionStateStore(layout.Root, watch: false);
+        var present = package is not null;
+        var enabled = package is not null && state.IsEnabled(package.Manifest);
         var toolchain = ToolchainCatalog.Detect(layout, id);
         var runtimeAvailable = toolchain.Available;
-        var available = runtimeAvailable && pluginInstalled && pluginEnabled;
-        var reason = !pluginInstalled
-            ? "后端插件未安装"
-            : !pluginEnabled
-                ? "后端插件未启用（请在插件市场或 plugins 命令中启用）"
+        var reason = !present
+            ? "后端扩展未安装"
+            : !enabled
+                ? "后端扩展未启用（fufucode extensions enable " + package!.Id + "）"
                 : !runtimeAvailable
                     ? toolchain.Diagnostic ?? "运行时不可用"
                     : null;
-        return new BackendProbe(available, runtimeAvailable, pluginInstalled, pluginEnabled,
+        return new BackendProbe(runtimeAvailable && present && enabled, runtimeAvailable, present, enabled,
             toolchain.SystemPath ?? toolchain.ManagedPath ?? toolchain.ScriptPath, reason);
     }
 
@@ -129,13 +127,13 @@ internal static class CliBackendCommands
             var id = BackendCapabilities.StorageId(backend);
             var probe = Probe(layout, backend);
             rows.Add(new Row(id, BackendCapabilities.For(backend).Name, backend == preferred,
-                probe.Available, PluginId(backend), probe.PluginInstalled, probe.PluginEnabled,
+                probe.Available, ExtensionId(backend), probe.ExtensionPresent, probe.ExtensionEnabled,
                 probe.RuntimeAvailable, probe.RuntimePath, probe.Reason));
         }
         return rows;
     }
 
-    private static string? PluginId(BackendId backend) => backend switch
+    private static string? ExtensionId(BackendId backend) => backend switch
     {
         BackendId.Pi => "backend.pi",
         BackendId.Omp => "backend.omp",

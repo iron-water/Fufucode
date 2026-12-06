@@ -3,8 +3,7 @@ using Fufucode.App.Abstractions.Graph;
 using Fufucode.App.Integration;
 using Fufucode.Core;
 using Fufucode.Core.Backend;
-using Fufucode.Core.Plugins;
-using Fufucode.Plugins.AutoDev.Graph;
+using Fufucode.AutoDev.Graph;
 
 if (!args.Contains("--live"))
 {
@@ -48,11 +47,27 @@ var manager = new PersistentSessionManager(string.Empty, string.Empty, layout);
 manager.SetProjectTrustDecision(projectPath, ProjectTrustDecision.DoNotTrust);
 var project = manager.Metadata.GetOrCreateProject(projectPath);
 GraphProjectService? authority = null;
-ReadOnlyGraphHandler? observedTools = null;
+var readCalls = 0;
+var contextCalls = 0;
 await using var discussion = await manager.CreateAsync(projectPath, "只读验收的已打开讨论", backend: BackendId.NativeCSharp);
 var executor = new GraphNativeExecutor(layout,
-    request => observedTools = new ReadOnlyGraphHandler(new GraphToolHandler(authority!, request.ProjectPath)),
-    sessionInUse: id => id == discussion.Session.Id);
+    request => new GraphToolHandler(authority!, request.ProjectPath),
+    sessionInUse: id => id == discussion.Session.Id,
+    toolAllowed: name => name is "graph_read" or "graph_context")
+{
+    ConfigureSession = chat =>
+    {
+        chat.Event += (_, ev) =>
+        {
+            if (ev is Fufucode.App.Abstractions.SessionEvent.BlockStarted started)
+            {
+                if (started.ToolName == "graph_read") readCalls++;
+                if (started.ToolName == "graph_context") contextCalls++;
+            }
+        };
+        return Task.CompletedTask;
+    }
+};
 authority = new GraphProjectService(root, executor);
 using var service = authority;
 service.SetProject(project.Id, projectPath);
@@ -83,7 +98,7 @@ using var receiptDocument = JsonDocument.Parse(receipt.Text);
 var output = receiptDocument.RootElement.GetProperty("output").GetString() ?? "";
 if (!output.Contains("GRAPH_SMOKE_OK", StringComparison.Ordinal))
     throw new InvalidOperationException("Model output was not durably written back to the ticket.");
-if (observedTools is null || observedTools.ReadCalls == 0 || observedTools.ContextCalls == 0)
+if (readCalls == 0 || contextCalls == 0)
     throw new InvalidOperationException("Both real Graph read tools must actually be dispatched.");
 foreach (var target in targets)
     if (!output.Contains(target.Name, StringComparison.Ordinal) || !target.SourcePaths.All(path => output.Contains(path, StringComparison.Ordinal)))
@@ -93,28 +108,10 @@ foreach (var source in targetHashes)
         throw new InvalidOperationException("Read-only audit changed a project source.");
 if (run.SessionId == discussion.Session.Id || discussion.Chat.Activity != Fufucode.App.Abstractions.SessionActivity.Idle)
     throw new InvalidOperationException("Background work must preserve the already-open discussion lease.");
-Console.WriteLine($"Actual Graph dispatch: read={observedTools.ReadCalls}, context={observedTools.ContextCalls}; three module paths independently matched.");
+Console.WriteLine($"Actual Graph dispatch: read={readCalls}, context={contextCalls}; three module paths independently matched.");
 Console.WriteLine("Open discussion lease preserved; background run has its own durable session.");
 if (finished.Tickets.Single(item => item.Id == ticket.Id).Status == "Done")
     throw new InvalidOperationException("Model success must not self-accept a ticket.");
 await File.WriteAllTextAsync(Path.Combine(root, "live-result.txt"), string.Join("\n", new[] { "PASS real FUMO execution", "Model: " + candidate.Id, "Project: " + project.Id, "Run: " + run.Id, "Session: " + run.SessionId, "Ticket remains pending human acceptance" }));
 Console.WriteLine("PASS real run, Graph tool dispatch, durable output, session association and pending acceptance.");
 return 0;
-
-sealed class ReadOnlyGraphHandler(IPluginToolHandler inner) : IPluginToolHandler
-{
-    public IReadOnlyList<PluginToolRegistration> Registrations => inner.Registrations.Where(item => item.Name is "graph_read" or "graph_context").ToArray();
-    public int ReadCalls { get; private set; }
-    public int ContextCalls { get; private set; }
-    public async Task<PureToolResult> ExecuteAsync(PureToolCall call, CancellationToken cancellationToken = default)
-    {
-        if (!Registrations.Any(item => item.Name == call.Name)) return new PureToolResult(call.Id, false, "Read-only integration audit.");
-        var result = await inner.ExecuteAsync(call, cancellationToken);
-        if (result.Success)
-        {
-            if (call.Name == "graph_read") ReadCalls++;
-            if (call.Name == "graph_context") ContextCalls++;
-        }
-        return result;
-    }
-}

@@ -5,7 +5,7 @@ using System.Text.Json.Serialization;
 using Fufucode.Core.Diagnostics;
 using Fufucode.Core.Diagnostics.Perf;
 
-namespace Fufucode.Plugins.PerformanceMonitor;
+namespace Fufucode.Extensions.PerformanceMonitor;
 
 /// <summary>插件自管设置（保留期、采集模式、环形缓冲、命令文本）。</summary>
 public sealed record PerfSettings

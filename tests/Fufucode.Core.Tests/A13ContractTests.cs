@@ -83,7 +83,7 @@ internal static class A13ContractTests
         var layout = new AppDataLayout(Scratch(root, "thinking"));
         var project = Path.Combine(layout.Root, "project");
         Directory.CreateDirectory(project);
-        var manager = new PersistentSessionManager(dotnet, fake, layout, requireApprovalBridge: false);
+        var manager = new PersistentSessionManager(dotnet, fake, layout, requireApprovalBridge: false) { Backends = TestBackends.All };
         manager.Settings.Update(s => s with { SelectedModel = "fixture/fixture-model", ThinkingLevel = "xhigh" });
         try
         {
@@ -306,7 +306,7 @@ internal static class A13ContractTests
         var layout = new AppDataLayout(Scratch(root, "fork"));
         var project = Path.Combine(layout.Root, "work");
         Directory.CreateDirectory(project);
-        var manager = new PersistentSessionManager(dotnet, fake, layout, requireApprovalBridge: false);
+        var manager = new PersistentSessionManager(dotnet, fake, layout, requireApprovalBridge: false) { Backends = TestBackends.All };
         var parent = await manager.CreateAsync(project, backend: BackendId.Pi);
         var parentId = parent.Session.Id;
         var result = await manager.ForkAsync(parent, "entry-1");

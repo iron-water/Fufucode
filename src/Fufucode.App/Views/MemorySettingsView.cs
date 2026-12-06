@@ -13,8 +13,6 @@ public sealed class MemorySettingsView : UserControl
     private MemorySettingsViewModel? _model;
     private bool _syncing;
     private readonly ToggleSwitch _enabled = new() { OnContent = "", OffContent = "" };
-    private readonly Button _install = new() { Content = "安装" };
-    private readonly Border _installRow;
     private readonly Border _enabledRow;
     private readonly TextBox _input = new() { MinWidth = 320, MaxLength = 500 };
     private readonly StackPanel _list = new() { Spacing = 0 };
@@ -23,7 +21,6 @@ public sealed class MemorySettingsView : UserControl
     public MemorySettingsView()
     {
         AutomationProperties.SetAutomationId(_enabled, "memory-plugin-enabled");
-        AutomationProperties.SetAutomationId(_install, "memory-plugin-install");
         AutomationProperties.SetAutomationId(_input, "memory-add-input");
         _status.IsVisible = false;
 
@@ -31,7 +28,6 @@ public sealed class MemorySettingsView : UserControl
         {
             if (!_syncing) _model?.SetPluginEnabled(_enabled.IsChecked == true);
         };
-        _install.Click += (_, _) => _model?.InstallPlugin();
 
         var add = new Button { Content = "添加" };
         AutomationProperties.SetAutomationId(add, "memory-add");
@@ -46,8 +42,7 @@ public sealed class MemorySettingsView : UserControl
         addHost.Children.Add(_input);
         addHost.Children.Add(add);
 
-        _installRow = SettingsLayout.Row("记忆插件", null, _install, "Brain");
-        _enabledRow = SettingsLayout.ToggleRow("记忆插件", null, _enabled, "Brain");
+        _enabledRow = SettingsLayout.ToggleRow("记忆扩展", null, _enabled, "Brain");
 
         var open = new Button { Content = "打开文件夹" };
         AutomationProperties.SetAutomationId(open, "memory-open-folder");
@@ -55,7 +50,7 @@ public sealed class MemorySettingsView : UserControl
 
         var body = new StackPanel { Spacing = 0 };
         body.Children.Add(SettingsLayout.GroupHeader("记忆", first: true));
-        body.Children.Add(SettingsLayout.Group(_installRow, _enabledRow));
+        body.Children.Add(SettingsLayout.Group(_enabledRow));
         body.Children.Add(SettingsLayout.GroupHeader("条目"));
         body.Children.Add(SettingsLayout.Row("添加", null, addHost, "Add"));
         body.Children.Add(_status);
@@ -90,9 +85,8 @@ public sealed class MemorySettingsView : UserControl
         _syncing = true;
         try
         {
-            var installed = _model.Plugin is { IsInstalled: true };
-            _enabledRow.IsVisible = installed;
-            _installRow.IsVisible = !installed;
+            var available = _model.Plugin is { CanToggle: true };
+            _enabledRow.IsVisible = available;
             _enabled.IsChecked = _model.Plugin?.IsEnabled == true;
 
             _list.Children.Clear();
@@ -109,7 +103,7 @@ public sealed class MemorySettingsView : UserControl
                 _list.Children.Add(SettingsLayout.Group(rows.ToArray()));
             }
 
-            var status = _model.Status ?? (_model.Plugin?.StatusMessage is { Length: > 0 } message && !installed ? message : null);
+            var status = _model.Status ?? (_model.Plugin?.StatusMessage is { Length: > 0 } message && !available ? message : null);
             _status.Text = status ?? string.Empty;
             _status.IsVisible = !string.IsNullOrEmpty(status);
             IsEnabled = _model.IsAvailable;

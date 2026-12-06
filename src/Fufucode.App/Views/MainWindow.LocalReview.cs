@@ -43,9 +43,8 @@ public partial class MainWindow
 
     private void ApplyLocalReviewModuleState(bool enabled)
     {
-        try { _pluginPageHost?.Manager.SetPackageEnabled("workspace.local-review", enabled); }
-        catch (Exception error) when (error is InvalidOperationException or IOException or UnauthorizedAccessException)
-        { _vm?.Timeline.AddNotification("本地审查插件状态切换失败：" + error.Message); }
+        _workbenchPages.SetEnabled("local-review", enabled, DetachWorkbenchControl);
+        PruneDockLayout();
         RenderDockPages();
         _actions.RefreshCapabilities();
     }

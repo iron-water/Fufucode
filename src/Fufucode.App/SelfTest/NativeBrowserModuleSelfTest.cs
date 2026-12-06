@@ -400,17 +400,6 @@ internal static class NativeBrowserModuleSelfTest
         Check(!ReferenceEquals(restored, browser) && window.DockLayoutForTesting.Find("browser") == DockZone.Bottom,
             "Reactivation creates a fresh native host and restores document and zone");
 
-        var marketplaceBrowser = vm.Settings.MarketplacePlugins.Single(item => item.Id == "workspace.browser");
-        vm.Settings.TogglePluginEnabled(marketplaceBrowser);
-        await Task.Delay(150);
-        Check(!marketplaceBrowser.IsEnabled && restored.HostForTesting.IsDisposedForTesting,
-            "Marketplace disable shares the live page manager and releases the browser");
-        vm.Settings.TogglePluginEnabled(marketplaceBrowser);
-        await Task.Delay(150);
-        Check(marketplaceBrowser.IsEnabled && window.PageForTesting("browser") is BrowserView &&
-              !marketplaceBrowser.StatusMessage.Contains("失败"),
-            "Marketplace re-enable uses the host browser factory without a second plugin owner");
-
         // ---- 10. 初始化期间停用不能复活 ----
         window.BrowserModuleForTesting.IsEnabled = false;
         window.BrowserModuleForTesting.IsEnabled = true;

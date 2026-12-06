@@ -109,7 +109,7 @@ internal sealed partial class TuiController
             {
                 CycleModelEffortPreview(key.Key == ConsoleKey.LeftArrow ? -1 : 1);
             }
-            else if (_pickerAction is "settings" or "status-segments" or "plugin-detail" &&
+            else if (_pickerAction is "settings" or "status-segments" or "extension-detail" &&
                      _picker.Current is { Control: not null } controlled &&
                      ((key.Key is ConsoleKey.LeftArrow or ConsoleKey.RightArrow &&
                        (_picker.View.Query.Length == 0 || key.Modifiers.HasFlag(ConsoleModifiers.Shift))) ||
@@ -352,10 +352,10 @@ internal sealed partial class TuiController
             case "mcp":
                 Info(choice.Detail ?? choice.Label);
                 return;
-            case "plugins": AcceptPluginListChoice(choice); return;
-            case "plugin-detail": AcceptPluginDetailChoice(choice); return;
-            case "plugin-setting-choice": AcceptPluginSettingChoice(choice); return;
-            case "plugin-panel": AcceptPluginPanelChoice(choice); return;
+            case "extensions": AcceptExtensionListChoice(choice); return;
+            case "extension-detail": AcceptExtensionDetailChoice(choice); return;
+            case "extension-setting-choice": AcceptExtensionSettingChoice(choice); return;
+            case "extension-panel": AcceptExtensionPanelChoice(choice); return;
             case "jobs": ShowJobDetail(choice); return;
             case "connect": ConnectChoice(choice); return;
             case "model": BeginModelEffort(choice); return;

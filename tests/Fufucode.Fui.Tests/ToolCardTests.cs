@@ -35,8 +35,8 @@ internal static class ToolCardTests
             ["update_plan"] = ToolCardKind.Plan,
             ["task"] = ToolCardKind.Task,
             ["subagent"] = ToolCardKind.Task,
-            ["mcp__browser_click"] = ToolCardKind.Plugin,
-            ["plugin.search"] = ToolCardKind.Plugin,
+            ["mcp__browser_click"] = ToolCardKind.Extension,
+            ["plugin.search"] = ToolCardKind.Extension,
             ["web_search"] = ToolCardKind.WebSearch,
             ["fetch"] = ToolCardKind.Fetch,
             ["unmapped_tool"] = ToolCardKind.Unknown
@@ -166,8 +166,8 @@ internal static class ToolCardTests
 
         var plugin = Project("mcp__browser_click", """{"selector":"#save"}""", ToolCallStatus.Completed,
             "clicked", false);
-        Eq(ToolCardKind.Plugin, plugin.Kind, "MCP kind");
-        Eq("插件工具", plugin.Verb, "MCP verb");
+        Eq(ToolCardKind.Extension, plugin.Kind, "MCP kind");
+        Eq("扩展工具", plugin.Verb, "MCP verb");
 
         var task = Project("subagent", """{"agent":"reviewer","task":"检查中文路径","prompt":"只读" }""",
             ToolCallStatus.Running, null, null);

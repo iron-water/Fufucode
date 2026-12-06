@@ -17,8 +17,7 @@ using Fufucode.App.Infrastructure;
 using Fufucode.App.Integration;
 using Fufucode.App.ViewModels;
 using Fufucode.Core;
-using Fufucode.Core.Plugins;
-using Fufucode.Plugins.AutoDev.Graph;
+using Fufucode.AutoDev.Graph;
 
 namespace Fufucode.App;
 
@@ -69,7 +68,7 @@ public partial class MainWindow
 
     private readonly Dictionary<string, (Fufucode.App.Abstractions.IChatSession Session, EventHandler<SessionEvent> Handler)> _graphChatSubscriptions = new(StringComparer.Ordinal);
     private sealed record GraphConversationLink(string ProjectId, string? ModuleId, string? TicketId);
-    private IReadOnlyList<IPureToolDispatcher> GraphSessionTools(string path, string sessionId)
+    private IReadOnlyList<ICapabilityProvider> GraphSessionTools(string path, string sessionId)
     {
         if (_closed || !GraphEnabled) return [];
         var metadata = new DesktopMetadataStore(GraphLayout);
@@ -80,7 +79,7 @@ public partial class MainWindow
         catch (JsonException) { return []; }
         if (link is null || !_graphProjects.TryGetValue(link.ProjectId, out var workspace) || !workspace.Service.ReadOptions().Enabled) return [];
         if (!RealSessionHost.PathEquals(workspace.Service.ReadSnapshot().ProjectPath, path)) return [];
-        return [new PluginToolHandlerDispatcher(new GraphToolHandler(workspace.Service, path))];
+        return [new GraphToolHandler(workspace.Service, path)];
     }
 
     private void DetachGraphConversation(string sessionId)

@@ -5,7 +5,7 @@ using System.Threading;
 using Fufucode.App.Abstractions;
 using Fufucode.Core.Backend;
 using Fufucode.Core.Diagnostics;
-using Fufucode.Plugins.PerformanceMonitor;
+using Fufucode.Extensions.PerformanceMonitor;
 
 namespace Fufucode.PerformanceMonitor.Tests;
 

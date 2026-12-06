@@ -6,9 +6,9 @@ using System.Linq;
 using System.Threading;
 using System.Security.Cryptography;
 using System.Text;
-using Fufucode.Core.Plugins;
+using Fufucode.Core.Extensions;
 
-namespace Fufucode.Plugins.CronSchedules;
+namespace Fufucode.Extensions.CronSchedules;
 
 public sealed class WorkbenchScheduleStore : IScheduleStore
 {

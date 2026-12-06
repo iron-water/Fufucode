@@ -273,10 +273,10 @@ public sealed class NativeSessionCoordinator : ISessionCoordinator
             commands.AddRange(ProductionToolDispatcher.GetBuiltinToolDefinitions()
                 .Select(t => (object)new { name = t.Name, description = t.Description, source = "primitive", origin = (string?)"kernel" }));
 
-            if (_session.PluginTools is { } plugins)
+            if (_session.ExtensionTools is { } extensions)
             {
-                commands.AddRange(plugins.ActiveRegistrations
-                    .Select(r => (object)new { name = r.Name, description = r.Description, source = "extension", origin = (string?)$"plugin:{r.Capability}" }));
+                commands.AddRange(extensions()
+                    .Select(c => (object)new { name = c.Descriptor.Definition.Name, description = c.Descriptor.Definition.Description, source = "extension", origin = c.Descriptor.Origin ?? "extension" }));
             }
             if (_session.Skills is not null)
             {

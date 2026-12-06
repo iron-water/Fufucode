@@ -3,7 +3,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using Fufucode.Core;
 using Fufucode.Core.Backend;
-using Fufucode.Core.Plugins;
+using Fufucode.Core.Extensions;
 
 namespace Fufucode.Architecture.Tests;
 
@@ -193,26 +193,45 @@ internal static class AdditionCheck
     {
         var id = "fixture." + mount.ToString().ToLowerInvariant();
         var root = Path.Combine(Path.GetTempPath(), "fufucode-arch-" + Guid.NewGuid().ToString("N"));
-        var payload = Directory.CreateDirectory(Path.Combine(root, "payload", id)).FullName;
+        var extRoot = Directory.CreateDirectory(Path.Combine(root, "ext")).FullName;
+        var payload = Directory.CreateDirectory(Path.Combine(extRoot, id)).FullName;
         File.WriteAllText(Path.Combine(payload, "manifest.json"),
-            JsonSerializer.Serialize(new { id, version = "1.0.0", entryAssembly = "Fixture.dll" }));
+            JsonSerializer.Serialize(new
+            {
+                sdk = 2,
+                id,
+                version = "1.0.0",
+                name = "Fixture " + mount,
+                category = "tool",
+                enabledByDefault = true,
+                fumo = "Fixture.dll",
+            }));
         File.WriteAllBytes(Path.Combine(payload, "Fixture.dll"), []);
-        PluginPackageManager.RegisterPackageFactory(id, () => new FixtureExtension(id, mount));
-        var layout = new AppDataLayout(Path.Combine(root, "data"));
-        var store = new PluginStateStore(layout);
-        var tools = new PluginToolRegistry(new PluginCapabilityGateway(store));
-        var manager = new PluginPackageManager(layout, tools, store, hostSupportsUi: false);
+        var dataRoot = Directory.CreateDirectory(Path.Combine(root, "data")).FullName;
+        await using var runtime = new ExtensionRuntime(new()
+        {
+            DataRoot = dataRoot,
+            Face = null,
+            Roots = [extRoot],
+            Factories = new Dictionary<string, Func<IReadOnlyList<IExtension>>>(StringComparer.OrdinalIgnoreCase)
+            {
+                [id] = () => [new FixtureExtension(mount)],
+            },
+            WatchState = false,
+        });
         try
         {
-            manager.InstallPackage(id, payload);
-            manager.InitializeInstalledPlugins(projectPath: null, seedDefaults: false);
-            if (manager.LoadErrors.TryGetValue(id, out var error)) return "激活失败：" + error;
+            await runtime.StartAsync(projectPath: null);
+            var status = runtime.Status(id);
+            if (status is null) return "未发现夹具扩展";
+            if (status.Error is { Length: > 0 } error) return "激活失败：" + error;
+            if (!status.IsActive) return $"未激活（phase={status.Phase}）";
             var visible = mount switch
             {
-                Mount.Tools => tools.ActiveToolNames.Contains(FixtureExtension.ToolName),
-                Mount.PromptSection => PluginSystemPromptComposer.Compose(store)?.Contains(FixtureExtension.PromptText) == true,
-                Mount.SettingsSection => PluginSettingsRegistry.GetForPlugin(id).Count > 0,
-                Mount.DataPanel => PluginDataPanelRegistry.GetForPlugin(id).Count > 0,
+                Mount.Tools => runtime.Tools.Capabilities.Any(c => c.Descriptor.Name == FixtureExtension.ToolName),
+                Mount.PromptSection => runtime.ComposePrompt()?.Contains(FixtureExtension.PromptText, StringComparison.Ordinal) == true,
+                Mount.SettingsSection => runtime.Settings.For(id).Count > 0,
+                Mount.DataPanel => runtime.Panels.For(id).Count > 0,
                 _ => false,
             };
             return visible ? null : "已激活但贡献不可见";
@@ -223,37 +242,38 @@ internal static class AdditionCheck
         }
         finally
         {
-            await manager.DisposeAsync();
-            PluginPackageManager.UnregisterPackageFactory(id);
+            await runtime.DisposeAsync();
             try { Directory.Delete(root, recursive: true); }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
         }
     }
 
-    private sealed class FixtureExtension(string id, Mount mount) : IPluginPackage, IPluginToolHandler
+    private sealed class FixtureExtension(Mount mount) : IExtension
     {
         public const string ToolName = "fixture_tool";
         public const string PromptText = "fixture prompt section";
-        public string Id => id;
-        public string Version => "1.0.0";
 
-        public IReadOnlyList<PluginToolRegistration> Registrations { get; } =
-            [new(ToolName, "fixture", """{"type":"object"}""", default)];
-
-        public Task<PureToolResult> ExecuteAsync(PureToolCall call, CancellationToken cancellationToken = default) =>
-            Task.FromResult(new PureToolResult(call.Id, true, "ok"));
-
-        public Task ActivateAsync(IPluginScope scope, CancellationToken cancellationToken = default)
+        public Task ActivateAsync(IExtensionScope scope, CancellationToken cancellationToken = default)
         {
             switch (mount)
             {
-                case Mount.Tools: scope.AddTools(this); break;
-                case Mount.PromptSection: scope.AddPromptSection(() => PromptText); break;
-                case Mount.SettingsSection: scope.AddSettingsSection(new PluginSettingsSection(id, id, "Fixture", [])); break;
+                case Mount.Tools:
+                    scope.AddTools(ExtensionToolScopeExtensions.Tool(
+                        ToolName,
+                        "fixture",
+                        """{"type":"object"}""",
+                        (call, _) => Task.FromResult(new PureToolResult(call.Id, true, "ok"))));
+                    break;
+                case Mount.PromptSection:
+                    scope.AddPromptSection(() => PromptText);
+                    break;
+                case Mount.SettingsSection:
+                    scope.AddSettings(new ExtensionSettingsSection("fixture", "Fixture", []));
+                    break;
                 case Mount.DataPanel:
-                    scope.AddDataPanel(new PluginDataPanel(id, "fixture", "Fixture",
-                        () => new PluginDataPanelSnapshot("Fixture", [], [], [])));
+                    scope.AddPanel(new ExtensionPanel("fixture", "Fixture",
+                        () => new ExtensionPanelSnapshot("Fixture", [], [], [])));
                     break;
             }
             return Task.CompletedTask;
