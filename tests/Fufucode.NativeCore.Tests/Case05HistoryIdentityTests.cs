@@ -21,7 +21,7 @@ internal static class Case05HistoryIdentityTests
             await ReversibleCompaction(check, root, data.Root);
             if (OperatingSystem.IsWindows() && new DriveInfo(Path.GetPathRoot(root)!).DriveFormat != "ReFS")
             {
-                var support = DevDriveBlocks.Probe(root);
+                var support = DevDriveSupport.Probe(root);
                 check.Check(!support.Supported && support.Reason.Contains("ReFS"), "Windows 卷探测：" + support.Reason);
                 await check.ThrowsAsync<ArgumentException>(() => Task.Run(() => WorkspacePool.Configure(data.Root,new(Root:Path.Combine(temp,"views")))), "显式 Dev Drive 根拒绝 NTFS");
             }

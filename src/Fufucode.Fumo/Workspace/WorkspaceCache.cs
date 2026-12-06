@@ -16,7 +16,7 @@ internal static class WorkspaceCache
             var old = Tree(p, current); var s = p.Stage(); var fresh = Path.Combine(s, "fresh"); var replaced = Path.Combine(s, "old");
             try
             {
-                WorkspaceFiles.Clone(old, fresh, old, old, 0, 0, default); WorkspaceFiles.Save(Path.Combine(s, "rotate.json"), e.Key[..10]); Directory.Move(old, replaced);
+                WorkspaceFiles.Clone(old, fresh, p, default, new(old, old), physical: true); WorkspaceFiles.Save(Path.Combine(s, "rotate.json"), e.Key[..10]); Directory.Move(old, replaced);
                 try { Directory.Move(fresh, old); } catch { Directory.Move(replaced, old); throw; }
                 WorkspaceFiles.Save(meta, current with { Clones = 0, Rotations = current.Rotations + 1 });
             }
@@ -30,21 +30,15 @@ internal static class WorkspaceCache
         for (int i = Directory.GetDirectories(p.Warm, key[..10] + "-*").Length; i < k; i++)
         {
             var e = WorkspaceFiles.Read<WorkspaceBase>(meta); var tree = Tree(p, e); var target = Path.Combine(p.Warm, key[..10] + "-" + WorkspaceFiles.Id()); var scratch = p.Stage();
-            try { bool max = WorkspaceFiles.Clone(tree, scratch, tree, target, p.Support.ClusterBytes, p.Options.SmallFileBytes, default); Directory.Move(scratch, target); CountClone(p, e, max); } finally { p.Retire(scratch, p.Staging); }
+            try
+            {
+                var payload = Path.Combine(scratch, "tree");
+                bool max = WorkspaceFiles.Clone(tree, payload, p, default, new(tree, target));
+                Directory.Move(payload, target); CountClone(p, e, max);
+            }
+            finally { p.Retire(scratch, p.Staging); }
         }
     });
-    internal static void RebaseLinks(string root, string oldRoot, string newRoot)
-    {
-        foreach (var e in new DirectoryInfo(root).EnumerateFileSystemInfos())
-        {
-            if (e.LinkTarget is { } dest)
-            {
-                if (!Path.IsPathFullyQualified(dest) || !WorkspaceFiles.Within(dest, oldRoot)) continue;
-                WorkspaceFiles.Repoint(e, Path.GetFullPath(Path.GetRelativePath(oldRoot, dest), newRoot));
-            }
-            else if (e is DirectoryInfo d) RebaseLinks(d.FullName, oldRoot, newRoot);
-        }
-    }
     private static void Background(Func<Task> f) => _ = Task.Run(async () => { try { await f(); } catch (Exception e) { System.Diagnostics.Trace.TraceWarning("工作区维护：" + e.Message); } });
     private static string Pin(WorkspacePool p, string commit) => "refs/fumo/pins/" + commit + "/" + WorkspaceFiles.Hash(WorkspaceFiles.Key(p.Root));
     internal static async Task PinAsync(WorkspacePool p, string git, string repository, string commit, CancellationToken ct)

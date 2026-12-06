@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
+using FuFuReFS;
 using Fufucode.App.Abstractions.Graph;
 using Fufucode.App.Integration;
 using Fufucode.Core;
@@ -14,13 +15,12 @@ internal static class WorkspaceScenarios
     // accrues block references. The separate same-commit test exercises the durable provider rotation.
     internal static async Task CloneQuota(string drive)
     {
-        var support=DevDriveBlocks.Probe(drive);if(!support.Supported)throw new PlatformNotSupportedException(support.Reason);
+        var support = ReFS.Probe(drive); if (!support.SupportsBlockCloning) throw new PlatformNotSupportedException(support.UnavailableReason);
         var root=Directory.CreateDirectory(Path.Combine(Path.GetFullPath(drive),"fumo-quota-"+Guid.NewGuid().ToString("N")));
         try
         {
             var basis=Directory.CreateDirectory(Path.Combine(root.FullName,"original")).FullName;var random=new byte[support.ClusterBytes];Random.Shared.NextBytes(random);File.WriteAllBytes(Path.Combine(basis,"block"),random);
-            var clone=typeof(DevDriveBlocks).Assembly.GetType("Fufucode.Core.Backend.WorkspaceFiles",true)!.GetMethod("Clone",System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.NonPublic)!.CreateDelegate<Func<string,string,string,string,uint,int,CancellationToken,bool>>();
-            int fallbacks=0;for(int i=0;i<10_000;i++){var dest=Path.Combine(root.FullName,i.ToString());if(clone(basis,dest,basis,dest,support.ClusterBytes,0,default))fallbacks++; if(i%1000==0 || i==9999)Check(File.ReadAllBytes(Path.Combine(dest,"block")).SequenceEqual(random),"block clone "+(i+1));}
+            long fallbacks=0;for(int i=0;i<10_000;i++){var dest=Path.Combine(root.FullName,i.ToString());fallbacks+=ReFS.CloneDirectory(basis,dest).ReferenceLimitFallbacks; if(i%1000==0 || i==9999)Check(File.ReadAllBytes(Path.Combine(dest,"block")).SequenceEqual(random),"block clone "+(i+1));}
             Console.WriteLine($"PASS 10,000 retained clones; error-347 physical fallbacks: {fallbacks}");await Task.CompletedTask;
         }
         finally {Clean(root);}
@@ -33,7 +33,7 @@ internal static class WorkspaceScenarios
         var drive = Array.IndexOf(args, "--dev-drive");
         if (drive >= 0)
         {
-            var root = Path.GetFullPath(args[drive + 1]); if (!DevDriveBlocks.Probe(root).Supported) throw new IOException("--dev-drive 必须是实际 Dev Drive");
+            var root = Path.GetFullPath(args[drive + 1]); if (!DevDriveSupport.Probe(root).Supported) throw new IOException("--dev-drive 必须是实际 Dev Drive");
             owned = Path.Combine(root, "fumo-test-" + id); WorkspacePool.Configure(layout.Root, new(Root: owned, RotationLimit: 4));
         }
         var ws = new WorkspaceService(layout.Root); owned ??= ws.Pool.Root;

@@ -46,9 +46,10 @@ public sealed partial class WorkspaceService
             var commit = WorkspaceGit.Oid(await WorkspaceGit.Text(null, oldView, ["rev-parse", "HEAD"], ct));
             var stage = Pool.Stage(); try
             {
-                WorkspaceFiles.Clone(oldView, stage, oldView, dest, 0, 0, ct);
+                var payload = Path.Combine(stage, "tree");
+                WorkspaceFiles.Clone(oldView, payload, Pool, ct, new(oldView, dest), physical: true);
                 if (Directory.Exists(dest)) Pool.Retire(dest, Pool.Views);
-                Directory.Move(stage, dest);
+                Directory.Move(payload, dest);
             }
             finally { Pool.Retire(stage, Pool.Staging); }
             var record = new WorkspaceRecord(new(sourcePath, sourceId, commit, null, dest), "chat", linked ? "git" : "refs", sourcePath, linked ? common : Path.Combine(sourcePath, ".git"), new(linked ? privateGit : Path.Combine(dest, ".git")), [], true);

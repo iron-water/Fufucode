@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
+using FuFuReFS;
 
 namespace Fufucode.Core.Backend;
 
@@ -55,7 +56,7 @@ public sealed class DevDriveHistory : IWorkspaceForkProvider
                 else
                 {
                     var basis = WorkspaceCache.Tree(b.Pool, parent);
-                    bool saturated = WorkspaceFiles.Clone(basis, work, basis, tree, b.Pool.Support.ClusterBytes, b.Pool.Options.SmallFileBytes, ct);
+                    bool saturated = WorkspaceFiles.Clone(basis, work, b.Pool, ct, new(basis, tree));
                     await WorkspaceGit.Run(Path.Combine(work, ".git"), work, ["checkout", "--detach", b.Commit], ct);
                     WorkspaceCache.CountClone(b.Pool, parent, saturated);
                 }
@@ -71,8 +72,8 @@ public sealed class DevDriveHistory : IWorkspaceForkProvider
         var start = Stopwatch.GetTimestamp();
         var warm = Directory.EnumerateDirectories(b.Pool.Warm, key[..10] + "-*").FirstOrDefault();
         bool overflow = false;
-        if (warm is null) overflow = WorkspaceFiles.Clone(tree, b.ViewRoot, tree, b.ViewRoot, b.Pool.Support.ClusterBytes, b.Pool.Options.SmallFileBytes, ct);
-        else { Directory.Move(warm, b.ViewRoot); WorkspaceCache.RebaseLinks(b.ViewRoot, warm, b.ViewRoot); }
+        if (warm is null) overflow = WorkspaceFiles.Clone(tree, b.ViewRoot, b.Pool, ct);
+        else { Directory.Move(warm, b.ViewRoot); ReFS.RebaseLinksAfterMove(b.ViewRoot, warm, ct); }
         entry = entry with { UsedUtc = DateTimeOffset.UtcNow, CloneSeconds = warm is null ? Stopwatch.GetElapsedTime(start).TotalSeconds : entry.CloneSeconds };
         WorkspaceCache.CountClone(b.Pool, entry, overflow);
         int k = Math.Min(b.Pool.Options.WarmCount, b.Request.Concurrency);

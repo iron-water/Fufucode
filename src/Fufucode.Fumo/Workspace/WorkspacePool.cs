@@ -30,14 +30,14 @@ public sealed partial class WorkspacePool
         var key = WorkspaceFiles.Hash(WorkspaceFiles.Key(data))[..10];
         if (Options.Root is { } explicitRoot)
         {
-            Root = WorkspaceFiles.Full(explicitRoot); Support = DevDriveBlocks.Probe(Root);
+            Root = WorkspaceFiles.Full(explicitRoot); Support = DevDriveSupport.Probe(Root);
             if (Support.Supported) ValidateRoot(Root, data, Support); else Root = Fallback(key);
         }
         else
         {
             var drives = OperatingSystem.IsWindows() ? DriveInfo.GetDrives().Where(d => d.DriveType == DriveType.Fixed && d.IsReady) : [];
-            var dev = drives.Select(d => (d, caps: DevDriveBlocks.Probe(d.RootDirectory.FullName))).FirstOrDefault(p => p.caps.Supported);
-            Root = dev.d is null ? Fallback(key) : Path.Combine(dev.d.RootDirectory.FullName, "Fumo", key); Support = dev.caps ?? DevDriveBlocks.Probe(Path.GetDirectoryName(Path.GetDirectoryName(Root)!)!);
+            var dev = drives.Select(d => (d, caps: DevDriveSupport.Probe(d.RootDirectory.FullName))).FirstOrDefault(p => p.caps.Supported);
+            Root = dev.d is null ? Fallback(key) : Path.Combine(dev.d.RootDirectory.FullName, "Fumo", key); Support = dev.caps ?? DevDriveSupport.Probe(Path.GetDirectoryName(Path.GetDirectoryName(Root)!)!);
         }
         symbolicLinkIssue = new Lazy<string?>(() => ProbeLinks());
         WorkspaceFiles.NoLinks(Root);
@@ -49,7 +49,7 @@ public sealed partial class WorkspacePool
         ValidateOptions(options);
         if (options.Root is { } root)
         {
-            root = WorkspaceFiles.Full(root); ValidateRoot(root, data, DevDriveBlocks.Probe(root));
+            root = WorkspaceFiles.Full(root); ValidateRoot(root, data, DevDriveSupport.Probe(root));
             if (Directory.Exists(root) && Directory.EnumerateFileSystemEntries(root).Any() && (!File.Exists(Path.Combine(root, "store.json")) || !WorkspaceFiles.Comparer.Equals(WorkspaceFiles.Read<string>(Path.Combine(root, "store.json")), data))) throw new IOException("工作区根必须为空或已归本数据根所有。");
             options = options with { Root = root };
         }

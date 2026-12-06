@@ -80,7 +80,7 @@ internal static class WorkspaceDependencies
                 try
                 {
                     // Start from the same isolated bytes as this baseline, without any installer touching the user's checkout.
-                    if (pool.Support.Supported && Directory.Exists(Path.Combine(tree, ".git"))) WorkspaceFiles.Clone(tree, work, tree, work, pool.Support.ClusterBytes, pool.Options.SmallFileBytes, ct);
+                    if (pool.Support.Supported && Directory.Exists(Path.Combine(tree, ".git"))) WorkspaceFiles.Clone(tree, work, pool, ct);
                     else await DevDriveHistory.Checkout(build, work, ct);
                     if (build.Request.Trusted?.Invoke() != true) throw new UnauthorizedAccessException("来源项目的信任已撤销。");
                     await Command(spec.Install, work, ct);
@@ -102,14 +102,6 @@ internal static class WorkspaceDependencies
         if (!Directory.Exists(src) || new DirectoryInfo(src).LinkTarget is not null) throw new IOException("共享根必须是安装产生的实体目录：" + rel);
         if (Directory.Exists(dest) || File.Exists(dest)) throw new IOException("共享目录与受版本控制的内容冲突：" + rel);
         Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
-        var cluster = pool.Support.ClusterBytes;
-        // An integration worktree can be on NTFS (or another Dev Drive). Its shared packages
-        // still need independent bytes; ReFS cannot duplicate extents across volume boundaries.
-        if (cluster != 0 && !WorkspaceFiles.Within(destination, pool.Root))
-        {
-            var volume = DevDriveBlocks.Probe(destination);
-            if (!volume.Supported || !StringComparer.OrdinalIgnoreCase.Equals(volume.Volume, pool.Support.Volume)) cluster = 0;
-        }
-        WorkspaceFiles.Clone(src, dest, source, finalTree, cluster, pool.Options.SmallFileBytes, ct);
+        WorkspaceFiles.Clone(src, dest, pool, ct, new(source, finalTree));
     }
 }

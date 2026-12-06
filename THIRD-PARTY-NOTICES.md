@@ -4,6 +4,8 @@ Fufucode itself is licensed under the [MIT License](LICENSE). The 2.x native pac
 
 The [FUMO runtime license texts](assets/licenses/FUMO-RUNTIMES.txt) cover Jint (BSD-2-Clause), Acornima (BSD-3-Clause), Lua-CSharp (MIT) and Roslyn (MIT). The [Fluent System Icons license](assets/licenses/FLUENT-SYSTEM-ICONS-LICENSE.txt) applies to the icon assets. Optional plugins and separately installed runtimes retain their own licenses.
 
+[FuFuReFS](https://github.com/iron-water/FuFuReFS) is used for filesystem cloning under the [MIT License](vendor/FuFuReFS/LICENSE). The native hosts ship its license as `licenses/FuFuReFS-LICENSE.txt`.
+
 ## 历史记录：M7 全量渠道（不是 2.x 原生包清单）
 
 > 生成方式：`scripts/packaging/package.ps1` —— `dotnet publish` self-contained win-x64（App + Cli 双发布）+ `npm ci --prefix runtime/pi --ignore-scripts`（`runtime/pi/package-lock.json` 固定）+ 开发机精确 Node 可执行文件按字节复制。本清单为**已分发**组件的范围；`reference/UniGetUI` 为内部参考克隆，未打包、未分发。

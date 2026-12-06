@@ -1,9 +1,7 @@
-using System.ComponentModel;
-using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using Microsoft.Win32.SafeHandles;
+using FuFuReFS;
 
 namespace Fufucode.Core.Backend;
 
@@ -57,91 +55,12 @@ internal static class WorkspaceFiles
         dir.Delete();
     }
 
-    // finalRoot differs from target when atomically publishing a staged tree. Relative links stay relative.
-    internal static bool Clone(string source, string target, string sourceRoot, string finalRoot, uint cluster, int smallFileBytes, CancellationToken ct)
-    {
-        int saturated = 0;
-        void CopyLeaf(FileSystemInfo e, string dest)
+    // The host owns staging and rotation policy; the library owns how the bytes and links are copied.
+    internal static bool Clone(string source, string target, WorkspacePool pool, CancellationToken ct,
+        LinkMapping? links = null, bool physical = false) => ReFS.CloneDirectory(source, target, new()
         {
-            ct.ThrowIfCancellationRequested();
-            if (e.Attributes.HasFlag(FileAttributes.ReparsePoint))
-            {
-                var link = e.LinkTarget ?? throw new IOException("不支持的重解析点：" + e.FullName);
-                var absoluteTarget = Path.GetFullPath(link, Path.GetDirectoryName(e.FullName)!);
-                if (Within(absoluteTarget, sourceRoot)) { if (Path.IsPathFullyQualified(link)) link = Path.GetFullPath(Path.GetRelativePath(sourceRoot, absoluteTarget), finalRoot); }
-                else link = absoluteTarget;
-                if (e is DirectoryInfo && OperatingSystem.IsWindows() && IsJunction(e.FullName)) Junction(dest, link);
-                else try { if (e is DirectoryInfo) Directory.CreateSymbolicLink(dest, link); else File.CreateSymbolicLink(dest, link); }
-                    catch (IOException ex) when (OperatingSystem.IsWindows() && (ex.HResult & 65535) == 1314) { throw new IOException("无法重建符号链接，请启用 Windows 开发者模式或授予创建符号链接权限：" + e.FullName, ex); }
-            }
-            else
-            {
-                bool physical = cluster == 0 || ((FileInfo)e).Length < Math.Max(cluster, smallFileBytes);
-                if (!physical) try { DevDriveBlocks.Copy(e.FullName, dest, cluster, e.LastWriteTimeUtc, ct); }
-                    catch (Win32Exception ex) when (ex.NativeErrorCode == 347) { File.Delete(dest); Interlocked.Exchange(ref saturated, 1); physical = true; }
-                if (physical)
-                {
-                    using var input = File.OpenRead(e.FullName);
-                    using var output = new FileStream(dest, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-                    input.CopyTo(output);
-                    // SafeFileHandle flushes the managed buffer. Set the timestamp on that same handle,
-                    // rather than reopening every file in a tree made up mostly of sub-cluster files.
-                    File.SetLastWriteTimeUtc(output.SafeFileHandle, e.LastWriteTimeUtc);
-                }
-                if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(dest, File.GetUnixFileMode(e.FullName));
-            }
-        }
-        var root = new DirectoryInfo(source);
-        if (root.Attributes.HasFlag(FileAttributes.ReparsePoint)) CopyLeaf(root, target);
-        else
-        {
-            Directory.CreateDirectory(target);
-            // Schedule leaves rather than top-level shards: src/app/... must not pin a whole tree
-            // to one worker. Only the enumerator creates directories; links never enter the stack.
-            IEnumerable<(FileSystemInfo Entry, string Dest)> Leaves()
-            {
-                var pending = new Stack<(DirectoryInfo Dir, string Dest)>();
-                pending.Push((root, target));
-                while (pending.TryPop(out var dir))
-                    foreach (var entry in dir.Dir.EnumerateFileSystemInfos())
-                    {
-                        ct.ThrowIfCancellationRequested();
-                        var dest = Path.Combine(dir.Dest, entry.Name);
-                        if (entry is DirectoryInfo child && !entry.Attributes.HasFlag(FileAttributes.ReparsePoint))
-                        {
-                            Directory.CreateDirectory(dest);
-                            pending.Push((child, dest));
-                        }
-                        else yield return (entry, dest);
-                    }
-            }
-            Parallel.ForEach(Leaves(), new ParallelOptions
-            {
-                CancellationToken = ct,
-                MaxDegreeOfParallelism = Math.Min(Environment.ProcessorCount, 8)
-            }, job => CopyLeaf(job.Entry, job.Dest));
-        }
-        return saturated != 0;
-    }
-    internal static void Repoint(FileSystemInfo e, string newTarget)
-    { bool junction = OperatingSystem.IsWindows() && e is DirectoryInfo && IsJunction(e.FullName); e.Delete(); if (junction) Junction(e.FullName, newTarget); else if (e is DirectoryInfo) Directory.CreateSymbolicLink(e.FullName, newTarget); else File.CreateSymbolicLink(e.FullName, newTarget); }
-    private static bool IsJunction(string path)
-    {
-        using var handle = OpenLink(path, 0);
-        var buffer = new byte[16 * 1024]; Io(handle, 0x900a8, null, buffer); return BitConverter.ToUInt32(buffer) == 0xa0000003;
-    }
-    private static void Junction(string path, string target)
-    {
-        var absolute = Full(target); var substitute = Encoding.Unicode.GetBytes(absolute.StartsWith(@"\\", StringComparison.Ordinal) ? @"\??\UNC\" + absolute[2..] : @"\??\" + absolute);
-        var display = Encoding.Unicode.GetBytes(absolute); var data = new byte[20 + substitute.Length + display.Length];
-        BitConverter.GetBytes(0xa0000003u).CopyTo(data, 0);
-        void Set(int i, int n) => BitConverter.GetBytes(checked((ushort)n)).CopyTo(data, i);
-        Set(4, data.Length - 8); Set(10, substitute.Length); Set(12, substitute.Length + 2); Set(14, display.Length);
-        substitute.CopyTo(data, 16); display.CopyTo(data, 18 + substitute.Length);
-        Directory.CreateDirectory(path); using var h = OpenLink(path, 0x40000000); Io(h, 0x900a4, data, null);
-    }
-    private static SafeFileHandle OpenLink(string path, uint access) => CreateFileW(path, access, 7, 0, 3, 0x02200000, 0);
-    private static void Io(SafeFileHandle h, uint code, byte[]? input, byte[]? output) { if (!DeviceIoControl(h, code, input, input?.Length ?? 0, output, output?.Length ?? 0, out _, 0)) throw new Win32Exception(Marshal.GetLastWin32Error()); }
-    [DllImport("kernel32", CharSet = CharSet.Unicode, SetLastError = true)] private static extern SafeFileHandle CreateFileW(string path, uint access, uint share, nint sa, uint disposition, uint flags, nint template);
-    [DllImport("kernel32", SetLastError = true)] private static extern bool DeviceIoControl(SafeFileHandle h, uint code, byte[]? input, int len, [Out] byte[]? output, int cap, out int written, nint overlapped);
+            Mode = physical || !pool.Support.Supported ? CloneMode.PhysicalCopy : CloneMode.Auto,
+            SmallFileBytes = pool.Options.SmallFileBytes,
+            Links = links
+        }, ct).ReferenceLimitFallbacks != 0;
 }
