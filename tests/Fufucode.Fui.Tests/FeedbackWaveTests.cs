@@ -1050,9 +1050,25 @@ internal static class FeedbackWaveTests
         var allText = string.Join('\n', frame.Rows.Select(r => r.Text));
         Require(allText.Contains("│ 先帮你检查一下源码。", StringComparison.Ordinal) &&
                 allText.Contains("│ 第一张截图里堆满正文的", StringComparison.Ordinal) &&
-                allText.Contains("│ 已经全部改完，测试通过。", StringComparison.Ordinal) &&
-                allText.Contains("│ 第二轮的中途续写回复。", StringComparison.Ordinal),
-            "mid-turn and final continuation replies keep their vertical rail and full text without repeating ◆ FUMO");
+                allText.Contains("│ 第二轮的首次回复。", StringComparison.Ordinal),
+            "intermediate mid-turn assistant replies keep their left vertical rail without repeating ◆ FUMO");
+        Require(frame.Rows.Any(r => r.Text == "已经全部改完，测试通过。") &&
+                frame.Rows.Any(r => r.Text == "第二轮的中途续写回复。") &&
+                !allText.Contains("│ 已经全部改完，测试通过。", StringComparison.Ordinal) &&
+                !allText.Contains("│ 第二轮的中途续写回复。", StringComparison.Ordinal),
+            "final assistant reply of each turn omits the left vertical rail for clean full-width reading");
+
+        // When a trailing reply is later followed by a tool call, it automatically transitions to an intermediate rail.
+        var expandedLines = lines.Append(new TuiLine("tool", "read_file",
+            new ToolCallSnapshot("read_file", """{"path":"b.cs"}""", ToolCallStatus.Completed, null, "ok")))
+            .Append(new TuiLine("assistant", "第二轮的最终总结。"))
+            .ToArray();
+        var afterTool = layout.Arrange(view with { Lines = expandedLines }, 96, 55);
+        var afterText = string.Join('\n', afterTool.Rows.Select(r => r.Text));
+        Require(afterText.Contains("│ 第二轮的中途续写回复。", StringComparison.Ordinal) &&
+                afterTool.Rows.Any(r => r.Text == "第二轮的最终总结。") &&
+                !afterText.Contains("│ 第二轮的最终总结。", StringComparison.Ordinal),
+            "reply transitions to left rail once followed by tool activity, while the new final reply renders rail-free");
 
         // Compact non-card mode also emits "FUMO › " only once per turn.
         var compact = layout.Arrange(view with { CompactCards = false }, 96, 50);

@@ -493,15 +493,30 @@ internal static class InteractiveControlsTests
             }
         }
 
-        // Verify blockquote inline-image rows preserve both assistant outer rail and quote inner rail.
-        var fresh = new TerminalLayout().Arrange(
+        // Verify blockquote inline-image rows: final reply uses quote inner rail only; intermediate reply keeps both rails.
+        var freshFinal = new TerminalLayout().Arrange(
             new TuiView("C:/demo", "S-q", "m", "就绪",
                 [new("assistant", $"> 引用图文混排 ![Render Test]({dataUri}) 后续引用文字。")],
                 "", 0, 0, null), 100, 26, cell);
-        var quoteImgRows = fresh.Rows.Where(r => r.Images is { Count: > 0 }).ToArray();
-        Require(quoteImgRows.Length >= 2, "blockquote inline image produces multiple SIXEL rows");
-        Require(quoteImgRows.All(r => r.Text.StartsWith("│ │ ", StringComparison.Ordinal) && r.ImageIndent >= 4),
-            "blockquote inline-image rows preserve outer assistant rail + inner quote rail");
+        var finalQuoteImgRows = freshFinal.Rows.Where(r => r.Images is { Count: > 0 }).ToArray();
+        Require(finalQuoteImgRows.Length >= 2, "final blockquote inline image produces multiple SIXEL rows");
+        Require(finalQuoteImgRows.All(r => r.Text.StartsWith("│ ", StringComparison.Ordinal) &&
+                                           !r.Text.StartsWith("│ │ ", StringComparison.Ordinal) &&
+                                           r.ImageIndent >= 2),
+            "final assistant blockquote inline-image rows keep only the inner quote rail");
+
+        var freshMid = new TerminalLayout().Arrange(
+            new TuiView("C:/demo", "S-q", "m", "就绪",
+                [
+                    new("assistant", $"> 中途引用图文 ![Render Test]({dataUri}) 后续引用文字。"),
+                    new("tool", "read_file [完成] {\"path\":\"a.cs\"}"),
+                    new("assistant", "最终总结。")
+                ],
+                "", 0, 0, null), 100, 34, cell);
+        var midQuoteImgRows = freshMid.Rows.Where(r => r.Images is { Count: > 0 }).ToArray();
+        Require(midQuoteImgRows.Length >= 2, "intermediate blockquote inline image produces multiple SIXEL rows");
+        Require(midQuoteImgRows.All(r => r.Text.StartsWith("│ │ ", StringComparison.Ordinal) && r.ImageIndent >= 4),
+            "intermediate assistant blockquote inline-image rows preserve outer assistant rail + inner quote rail");
     }
 
     private static void Click(TuiController ui, TerminalFrame frame, int chatCol, int row)

@@ -47,6 +47,7 @@ internal sealed class TerminalLayout
 {
     private readonly List<MessageBlock> _blocks = [];
     private readonly List<int> _timelineUserIndices = [];
+    private readonly List<bool> _assistantRails = [];
     private int _columns;
     private ImageCells? _cell;
     private bool _cards;
@@ -2195,6 +2196,34 @@ internal sealed class TerminalLayout
         var assistantHeaderShownInTurn = false;
         var approvalText = approval is null ? "" : TerminalText.Clean(approval).Trim();
         var projectPrefix = string.IsNullOrWhiteSpace(project) ? "" : project.Trim().TrimEnd('/', '\\');
+        // Intermediate ("中途") assistant replies followed by more turn activity (tool, visible thinking,
+        // or another assistant reply before the next user message) keep the left vertical rail;
+        // the final assistant reply of each turn renders full-width without a left rail.
+        _assistantRails.Clear();
+        if (_assistantRails.Capacity < lines.Count) _assistantRails.Capacity = lines.Count;
+        for (var i = 0; i < lines.Count; i++) _assistantRails.Add(false);
+        var seenTurnActivity = false;
+        for (var i = lines.Count - 1; i >= 0; i--)
+        {
+            var candidate = lines[i];
+            if (candidate.Kind == "user")
+            {
+                seenTurnActivity = false;
+                continue;
+            }
+            if (candidate.Kind == "assistant")
+            {
+                _assistantRails[i] = seenTurnActivity;
+                var hasContent = (busy && i == lines.Count - 1) ||
+                    !string.IsNullOrWhiteSpace(candidate.Text) ||
+                    candidate.Images is { Count: > 0 };
+                if (hasContent) seenTurnActivity = true;
+            }
+            else if (candidate.Kind == "tool" || (candidate.Kind == "thinking" && showThinking))
+            {
+                seenTurnActivity = true;
+            }
+        }
         bool IsSkippableBetweenTools(int index)
         {
             if (index < 0 || index >= lines.Count) return false;
@@ -2296,8 +2325,10 @@ internal sealed class TerminalLayout
                     RunHasRunning: false, ProjectPrefix: projectPrefix);
             }
 
+            var showAssistantRail = line.Kind == "assistant" && _assistantRails[i];
             block.Update(line, columns, blockExpand, blockDetailed, showThinking, cards, suppressed, spaced, live,
-                cell, resolveImage, imageGeneration, toolGroup, showRoleHeader, mdOpts, fmOpts, project);
+                cell, resolveImage, imageGeneration, toolGroup, showRoleHeader, mdOpts, fmOpts, project,
+                showAssistantRail);
             block.First = row;
             row += block.RowCount;
             if (visible) previousVisibleKind = line.Kind;
@@ -2420,7 +2451,8 @@ internal sealed class TerminalLayout
         private RichRows? _rich;
         private MarkdownLines? _markdown;
         private TuiLine? _line;
-        private bool _plain, _hidden, _collapsed, _detailed, _cards, _suppressed, _spaced, _live, _hasRemoteImage, _showRoleHeader = true;
+        private bool _plain, _hidden, _collapsed, _detailed, _cards, _suppressed, _spaced, _live, _hasRemoteImage,
+            _showRoleHeader = true, _showAssistantRail;
         private long _imageGeneration;
         private int _spinnerFrame = -1;
         private ToolGroupContext _toolGroup;
@@ -2440,7 +2472,8 @@ internal sealed class TerminalLayout
         internal void Update(TuiLine line, int columns, bool expandTools, bool detailedTools, bool showThinking, bool cards, bool suppressed,
             bool spaced, bool live, ImageCells? cell, Func<string, ResolvedImage?>? resolveImage, long imageGeneration = 0,
             ToolGroupContext toolGroup = default, bool showRoleHeader = true,
-            MarkdownRenderOptions? markdownOptions = null, FormulaRenderOptions? mathOptions = null, string? projectRoot = null)
+            MarkdownRenderOptions? markdownOptions = null, FormulaRenderOptions? mathOptions = null, string? projectRoot = null,
+            bool showAssistantRail = false)
         {
             var hidden = suppressed || line.Kind == "thinking" && !showThinking;
             var collapsed = line.Kind == "tool" && !expandTools;
@@ -2456,6 +2489,7 @@ internal sealed class TerminalLayout
                 _spinnerFrame == spinnerFrame &&
                 _toolGroup == toolGroup &&
                 _showRoleHeader == showRoleHeader &&
+                _showAssistantRail == showAssistantRail &&
                 _cards == cards && _hidden == hidden && _collapsed == collapsed && _detailed == detailed &&
                 _suppressed == suppressed && _spaced == spaced && _live == live)
                 return;
@@ -2474,6 +2508,7 @@ internal sealed class TerminalLayout
             _spaced = spaced;
             _live = live;
             _showRoleHeader = showRoleHeader;
+            _showAssistantRail = showAssistantRail;
             _columns = columns;
             _imageGeneration = imageGeneration;
             _spinnerFrame = spinnerFrame;
@@ -2502,12 +2537,14 @@ internal sealed class TerminalLayout
             var card = cards && _kind == "error";
             var band = cards && _kind is "user" or "assistant";
             var rail = cards && _kind == "thinking";
+            var hasBandRail = band && (_kind == "user" || _showAssistantRail);
             // Reserve the rightmost column for the transcript overlay scrollbar whenever it can appear (columns >= 24).
             var safeCols = columns >= 24 ? columns - 1 : columns;
             var compactLabel = CompactLabel(_kind);
             var showCompactLabel = !card && !rail && TerminalText.Width(compactLabel) + 2 <= safeCols;
             var contentWidth = card ? Math.Max(1, safeCols - 4) :
-                band ? Math.Max(1, safeCols - 2) :
+                hasBandRail ? Math.Max(1, safeCols - 2) :
+                band ? Math.Max(1, safeCols) :
                 rail ? Math.Max(1, safeCols - 2) : Math.Max(1, safeCols - (showCompactLabel ? TerminalText.Width(compactLabel) : 0));
 
             if (_kind == "assistant" &&
@@ -2767,7 +2804,8 @@ internal sealed class TerminalLayout
             }
             if (band)
             {
-                var bandPrefix = _kind == "user" ? "▌ " : "│ ";
+                var hasPrefix = _kind == "user" || _showAssistantRail;
+                var bandPrefix = _kind == "user" ? "▌ " : _showAssistantRail ? "│ " : "";
                 var railInk = _kind == "user" ? Ink.BorderActive : Ink.ToolBorder;
                 if (_kind != "user")
                 {
@@ -2787,6 +2825,11 @@ internal sealed class TerminalLayout
                 foreach (var row in rows)
                 {
                     var bodyInk = row.Ink == Ink.Plain ? _roleInk : row.Ink;
+                    if (!hasPrefix)
+                    {
+                        _rows.Add(row with { Ink = bodyInk });
+                        continue;
+                    }
                     _rows.Add(row with
                     {
                         Text = bandPrefix + row.Text,
