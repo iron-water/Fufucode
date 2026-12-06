@@ -319,7 +319,7 @@ internal static class GraphLabels
         "Completed" => "已完成", "Archived" => "已归档", "Proposed" => "待授权", "WaitingPerson" => "等待处理",
         "WaitingDependency" => "等待依赖", "WaitingResource" => "等待资源", "HumanOwned" => "人工接管",
         "Failed" => "失败", "Queued" => "排队中", "Unknown" => "状态未知", "Received" => "已收到",
-        "Delivered" => "已送达", "Read" => "已读", "Applied" => "已应用", "Open" => "待处理",
+        "Applied" => "已应用", "Open" => "待处理",
         "Answered" => "已答复", "Withdrawn" => "已撤回", "Expired" => "已过期", _ => status
     };
     public static string EntryKind(string kind) => kind switch

@@ -68,7 +68,7 @@ public sealed partial class GraphProjectService
                     ? organization.Responsibilities.Single(r => r.Role == GraphExecutionRole.ProjectLead)
                     : ticket.Route == "scope-planning"
                         ? organization.Responsibilities.Single(r => r.Id == ticket.Owner && r.Role == GraphExecutionRole.ScopeLead)
-                    : organization.Responsibilities.SingleOrDefault(r => r.OwnsTicket(ticketId) && r.Role is GraphExecutionRole.Executor or GraphExecutionRole.ScopeLead or GraphExecutionRole.Verifier)
+                    : organization.Responsibilities.SingleOrDefault(r => r.OwnsTicket(ticketId) && r.Role is GraphExecutionRole.Executor or GraphExecutionRole.ScopeLead)
                         ?? throw new InvalidOperationException("Work requires an explicit execution delegation from the project responsibility.");
                 if (MergedResponsibilityBusy(context, organization, ticketId))
                     throw new InvalidOperationException("The merged responsibility already has an active ticket.");
@@ -373,10 +373,7 @@ public sealed partial class GraphProjectService
                         InProjectScope(context.Path, () =>
                         {
                             if (request.Identity?.RequestBatch is null)
-                            {
                                 InspectRepeatedFailure(context, managed.TicketId);
-                                PersistWatchdogInspection(context);
-                            }
                             ReconcileBlockingRequests(context);
                             KickQueue(context);
                             return true;
@@ -564,7 +561,7 @@ public sealed partial class GraphProjectService
             && (t.Route is "project-work" or "project-planning" || t.Route == RequestAnswerRoute && AllowsRequestWake(organization, t.Owner) &&
                 CurrentAnswerBatch(t, organization, snapshot.Tickets).Length > 0 ||
                 organization.Responsibilities.Any(r =>
-                r.OwnsTicket(t.Id) && r.Role is GraphExecutionRole.Executor or GraphExecutionRole.ScopeLead or GraphExecutionRole.Verifier || t.Route == "scope-planning" && r.Id == t.Owner && r.Role == GraphExecutionRole.ScopeLead))
+                r.OwnsTicket(t.Id) && r.Role is GraphExecutionRole.Executor or GraphExecutionRole.ScopeLead || t.Route == "scope-planning" && r.Id == t.Owner && r.Role == GraphExecutionRole.ScopeLead))
             && (!(t.Route == "project-work" || organization.Responsibilities.Any(r => r.OwnsTicket(t.Id) && r.Role == GraphExecutionRole.Executor))
                 || FindUnreconciledScope(graph, snapshot.Tickets, graph.Tickets.Single(item => item.Id == t.Id).ModuleIds) is null)
             && !organization.Dependencies.Any(d => d.TicketId == t.Id && !snapshot.Tickets.Any(p => p.Id == d.DependsOnTicketId && p.Status == RebirthTicketStatus.Done))

@@ -100,8 +100,10 @@ public sealed class GraphDevelopmentHost
             var binding = Bind(ticketId, manifestPath);
             var workspace = await GraphWorkspaceCandidate.Load(layout,binding.Path,binding.ProjectPath,ticketId,ct);
             CheckManifest(workspace.Manifest, binding.ProjectPath);
-            if(workspace.View is { } view) { var fresh=await view.PublishAsync(ct); if(Convert.ToHexString(SHA256.HashData(fresh.Patch))!=workspace.Manifest.PatchHash) throw new IOException("视图内容与候选补丁不一致。"); }
-            else await VerifyPatchTree(workspace.Manifest, ct);
+            if (workspace.View is not { } view) throw new InvalidOperationException("Candidate workspace view is required.");
+            var fresh = await view.PublishAsync(ct);
+            if (Convert.ToHexString(SHA256.HashData(fresh.Patch)) != workspace.Manifest.PatchHash)
+                throw new IOException("视图内容与候选补丁不一致。");
             // Never capture here: capture would overwrite the executor's fixed candidate.
             var candidatePolicy = PolicyFor(workspace.View);
             var fingerprint = ManagedValidation.Fingerprint(workspace.Manifest.WorktreePath, candidatePolicy);
@@ -179,7 +181,8 @@ public sealed class GraphDevelopmentHost
                 result.Contract.AcceptanceDigest, Path.Combine(directory, "journal.json"),
                 workspace.Manifest.CandidateCommit ?? throw new InvalidOperationException("Versioned candidate required."), null, "Preparing");
             await SaveState(intent);
-            var transaction = workspace.View is not null ? await ManagedGitIntegration.PrepareAsync(m.RepositoryPath,m.BaseHead,m.CandidateCommit!,m.CandidateRef!,await File.ReadAllBytesAsync(m.PatchPath,ct),integrationRoot,ct,transactionId) : await ManagedGitIntegration.PrepareAsync(await ManagedDevelopmentWorkspace.LoadAsync(result.ManifestPath,ct), integrationRoot, ct, transactionId);
+            var transaction = await ManagedGitIntegration.PrepareAsync(m.RepositoryPath, m.BaseHead, m.CandidateCommit!, m.CandidateRef!,
+                await File.ReadAllBytesAsync(m.PatchPath, ct), integrationRoot, ct, transactionId);
             await SaveState(intent with { PreparedCommit = transaction.PreparedCommit, Status = transaction.Status.ToString() });
             lock (live) transactions[result] = transaction;
             if (transaction.PreparedCommit is null)
@@ -301,57 +304,7 @@ public sealed class GraphDevelopmentHost
         return Task.CompletedTask;
     }
 
-    private async Task VerifyPatchTree(ManagedWorkspaceManifest m, CancellationToken ct)
-    {
-        var directory = Path.Combine(layout.Root, "auto-dev", "validation-indexes");
-        RejectLinks(directory);
-        Directory.CreateDirectory(directory);
-        var index = Path.Combine(directory, Guid.NewGuid().ToString("N"));
-        async Task<byte[]> Git(params string[] arguments)
-        {
-            var psi = new System.Diagnostics.ProcessStartInfo("git") { WorkingDirectory = m.WorktreePath,
-                UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
-            foreach (var key in psi.Environment.Keys.Where(k => k.StartsWith("GIT_", StringComparison.OrdinalIgnoreCase)).ToArray())
-                psi.Environment.Remove(key);
-            psi.Environment["GIT_LITERAL_PATHSPECS"] = "1";
-            psi.Environment["GIT_INDEX_FILE"] = index;
-            psi.Environment["GIT_TERMINAL_PROMPT"] = "0";
-            foreach (var a in arguments) psi.ArgumentList.Add(a);
-            using var process = System.Diagnostics.Process.Start(psi)!;
-            using var output = new MemoryStream();
-            var copy = process.StandardOutput.BaseStream.CopyToAsync(output);
-            var error = process.StandardError.ReadToEndAsync();
-            // Reap the entire Git child tree on Stop before deleting its private index.
-            try { await process.WaitForExitAsync(ct); }
-            catch
-            {
-                if (!process.HasExited) process.Kill(entireProcessTree: true);
-                await process.WaitForExitAsync(CancellationToken.None);
-                await Task.WhenAll(copy, error);
-                throw;
-            }
-            await copy;
-            var message = await error;
-            ct.ThrowIfCancellationRequested();
-            if (process.ExitCode != 0) throw new InvalidOperationException(message);
-            return output.ToArray();
-        }
-        try
-        {
-            await Git("read-tree", m.BaseHead);
-            await Git("add", "-A", "--", ".");
-            var patch = await Git("diff", "--cached", "--binary", "--full-index", "--src-prefix=a/", "--dst-prefix=b/", "--no-ext-diff", "--no-textconv", m.BaseHead, "--");
-            if (Convert.ToHexString(SHA256.HashData(patch)) != m.PatchHash)
-                throw new InvalidOperationException("Retained patch does not match the current workspace candidate.");
-        }
-        finally { if (File.Exists(index)) File.Delete(index); if (File.Exists(index + ".lock")) File.Delete(index + ".lock"); }
-    }
-
     /// <summary>Only a live, integrated receipt can support internal completion. Criterion coverage is an explicit host contract, not inferred from exit zero.</summary>
-    public void CompleteInternalWork(GraphIntegratedValidation result, string[] coveredCriteria,
-        string continuation, string continuationReason)
-        => Task.Run(() => CompleteInternalWorkAsync(result, coveredCriteria, continuation, continuationReason)).GetAwaiter().GetResult();
-
     public async Task CompleteInternalWorkAsync(GraphIntegratedValidation result, string[] coveredCriteria,
         string continuation, string continuationReason, CancellationToken ct = default)
     {
@@ -409,8 +362,11 @@ public sealed class GraphDevelopmentHost
                     StillAuthorized, true, continuation, continuationReason, review?.Id);
             graph.CompleteLinkedRepairs(result.Original.TicketId, transaction.PreparedCommit!, output);
             await SaveState(state with { Status = "Completed" });
-            if(GraphWorkspaceCandidate.IsProvider(result.Original.ManifestPath)) await new Fufucode.Core.Backend.WorkspaceService(layout.Root).Open(result.Manifest.WorktreePath).DisposeAsync();
-            if(state.RepairTicketId is {} repairId && new Fufucode.Core.Backend.WorkspaceService(layout.Root).FindGraph(graph.ReadSnapshot().ProjectId,repairId) is {} repairView) await repairView.DisposeAsync();
+            var workspaces = new Fufucode.Core.Backend.WorkspaceService(layout.Root);
+            if (Directory.Exists(result.Manifest.WorktreePath))
+                await workspaces.Open(result.Manifest.WorktreePath).DisposeAsync();
+            if (state.RepairTicketId is { } repairId && workspaces.FindGraph(graph.ReadSnapshot().ProjectId, repairId) is { } repairView)
+                await repairView.DisposeAsync();
         }
         finally { serial.Release(); }
     }

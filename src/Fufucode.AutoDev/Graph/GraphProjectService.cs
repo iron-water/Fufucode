@@ -234,7 +234,7 @@ public sealed partial class GraphProjectService : IGraphProjectService, IGraphOr
     private static GraphOrganizationSnapshot ReadStoredOrganization(ProjectContext context, SqliteConnection c, SqliteTransaction tx)
     {
         var json = Scalar(c, tx, "SELECT state_json FROM graph_organization WHERE project_id=$p", ("$p", context.AuthorityId)) as string;
-        return json is null ? new(context.AuthorityId, 0, [new("project-lead", GraphExecutionRole.ProjectLead, [])], [], [], []) : GraphOrganizationStorage.ReadStored(c, tx, json);
+        return json is null ? new(context.AuthorityId, 0, [new("project-lead", GraphExecutionRole.ProjectLead, [])], [], []) : GraphOrganizationStorage.ReadStored(c, tx, json);
     }
 
     internal void WakeOrganizationQueue()

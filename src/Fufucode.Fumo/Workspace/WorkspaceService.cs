@@ -116,7 +116,7 @@ public sealed partial class WorkspaceService
     internal Task<GitCandidate> Publish(WorkspaceRecord r, CancellationToken ct)
     {
         _ = Lookup(r.Identity.ViewRoot); WorkspaceFiles.NoLinks(r.Materialization.GitDirectory);
-        return WorkspaceGit.Candidate(r.Materialization.GitDirectory, r.Identity.ViewRoot, r.Identity.BaseCommit!, r.Dependencies.SelectMany(d => d.Share).ToArray(), Path.Combine(Pool.Root, WorkspaceFiles.Id() + ".index"), ct);
+        return WorkspaceGit.Candidate(r.Materialization.GitDirectory, r.Identity.ViewRoot, r.Identity.BaseCommit!, r.Dependencies.SelectMany(d => d.Share).ToArray(), Path.Combine(Pool.Root, WorkspaceFiles.Id() + ".index"), ct, userConfig: r.Provider == "git");
     }
     internal async Task Remove(WorkspaceRecord r)
     { using var lease = await Pool.Enter(default); if (!File.Exists(Metadata(r.Identity.ViewRoot))) return; await RemoveLocked(r); }

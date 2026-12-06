@@ -19,7 +19,7 @@ public sealed partial class GraphProjectService
             throw new InvalidOperationException("Human attention requires a categorized Request: Goal, Direction, HighRiskAuthorization or FinalAcceptance.");
         if (identity.Role == GraphExecutionRole.ProjectLead) return message;
         var lead = state.Responsibilities.Single(member => member.Role == GraphExecutionRole.ProjectLead);
-        var localLead = identity.Role is GraphExecutionRole.Executor or GraphExecutionRole.Verifier
+        var localLead = identity.Role == GraphExecutionRole.Executor
             ? ResolveScopeEventLead(ReadSnapshot(), state, identity.TicketId) : null;
         return message with { HumanRecipient = false, RecipientId = (localLead ?? lead).Id, TicketId = message.TicketId ?? identity.TicketId };
     }

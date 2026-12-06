@@ -36,13 +36,11 @@ public sealed record GraphResponsibilitySettings(string ResponsibilityId)
     public bool? WakeOnBlockingRequest { get; init; }
     public string? Model { get; init; }
 }
-public enum GraphMessageStatus { Received, Delivered, Read, Applied, Rejected }
-public enum GraphCommunicationKind { Notify, Request, Control }
+public enum GraphMessageStatus { Received, Applied, Rejected }
+public enum GraphCommunicationKind { Notify, Request }
 [JsonConverter(typeof(JsonStringEnumConverter<GraphRequestPurpose>))]
 public enum GraphRequestPurpose { Fact, Decision, Action }
 public enum GraphRequestStatus { Open, Resolved, Declined, Cancelled }
-public enum GraphControlStatus { Effective, Superseded, Revoked }
-public enum GraphControlKind { Veto, Stop }
 [JsonConverter(typeof(JsonStringEnumConverter<GraphHumanDecision>))]
 public enum GraphHumanDecision { Goal, Direction, HighRiskAuthorization, FinalAcceptance }
 
@@ -98,13 +96,9 @@ public sealed record GraphOrganizationMessage(long Sequence, string Id, string S
     [System.Text.Json.Serialization.JsonIgnore]
     public bool IsOpenRequest => Content.Communication == GraphCommunicationKind.Request && RequestStatus is null or GraphRequestStatus.Open;
 }
-public sealed record GraphOrganizationControl(string Id, string DecisionId, string TicketId, GraphControlKind Kind,
-    string Reason, GraphControlStatus Status);
 public sealed record GraphWorkDependency(string TicketId, string DependsOnTicketId);
-public sealed record GraphCompletionBarrier(string TicketId, long Watermark, bool RequiresReview);
-public sealed record GraphOrganizationSnapshot(string ProjectId, long Version, GraphResponsibility[] Responsibilities, GraphWorkDependency[] Dependencies, GraphOrganizationMessage[] Messages, GraphCompletionBarrier[] Barriers)
+public sealed record GraphOrganizationSnapshot(string ProjectId, long Version, GraphResponsibility[] Responsibilities, GraphWorkDependency[] Dependencies, GraphOrganizationMessage[] Messages)
 {
-    public GraphOrganizationControl[] Controls { get; init; } = [];
     public GraphResponsibilitySettings[] Settings { get; init; } = [];
     public GraphHandoff[] Handoffs { get; init; } = [];
 }

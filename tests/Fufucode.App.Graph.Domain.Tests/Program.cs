@@ -22,7 +22,7 @@ internal static class Program
             await Test("persistent human supervision and long-lived controls", SupervisionAndControls);
             await Test("persistence, shared references and immutable history", Persistence);
             await Test("real scan, imports, exclusions and manual conflict", Scanner);
-            await Test("legacy path-hash and host identity share one authority", Identity);
+            await Test("host aliases share one path authority", Identity);
             await Test("terminal receipts, evidence and human acceptance", Acceptance);
             await Test("stop waits for the executor acknowledgement", StopReceipt);
             await Test("disable stops scheduling and waits for cancellation", Disable);
@@ -109,7 +109,7 @@ internal static class Program
             Check(historical.Revisions.Any(r => r.Version > old), "history retains navigation metadata");
             Throws(() => s.RemoveModule(shared.Id), "shared ticket reference survives removal attempt");
             Throws(() => s.UpsertModule(root.Id, left.Id, "cycle", "", []), "hierarchy cycles rejected");
-            await s.SaveOptionsAsync(s.ReadOptions() with { ScanDepth = 2, Concurrency = 2, Provider = "test-only-provider", Model = "test-only-model" });
+            await s.SaveOptionsAsync(s.ReadOptions() with { ScanDepth = 2, Concurrency = 2, Model = "test-only-model" });
         }
         using (var reopened = Service(f))
         {
@@ -165,16 +165,17 @@ internal static class Program
 
     private static Task Identity()
     {
-        var f = Fixture("identity"); var oldId = "project-" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(f.Project)))[..12].ToLowerInvariant();
-        var hash = oldId["project-".Length..]; var db = Path.Combine(f.Data, "auto-dev", "rebirth", hash, "kernel.db");
-        using (var kernel = new RebirthKernel(db))
-        {
-            kernel.CreateProject("legacy-project", "Legacy real fixture", new RebirthBrief("Original human purpose", ["purpose"], [], [], ["verified"], [f.Project], 60, RebirthAutonomy.WithinMandate), "human", 1, oldId);
-            kernel.CreateTicket("legacy-ticket", oldId, "Existing work", "Existing goal", ["verified"], "graph", "graph", 2, ticketId: "existing-ticket");
-        }
+        var f = Fixture("identity");
+        string ticketId;
         using (var s = Service(f, host: "stable-host-id"))
-        { Check(s.ReadSnapshot().ProjectId == "stable-host-id" && s.ReadSnapshot().Tickets.Single().Id == "existing-ticket", "host maps to existing legacy authority"); }
-        using (var s = Service(f, host: "alternate-host-alias")) Check(s.ReadSnapshot().Tickets.Single().Id == "existing-ticket", "aliases share path authority");
+        {
+            s.SetPurpose("Original human purpose");
+            ticketId = s.CreateTicket("Existing work", "Existing goal", [], ["verified"]).Id;
+            Check(s.ReadSnapshot().ProjectId == "stable-host-id" && s.ReadSnapshot().Tickets.Single().Id == ticketId, "host initializes path authority");
+        }
+        using (var s = Service(f, host: "alternate-host-alias"))
+            Check(s.ReadSnapshot().Tickets.Single().Id == ticketId, "aliases share path authority");
+        var db = Database(f.Data);
         Check(Scalar(db, "SELECT COUNT(*) FROM rb_projects") == 1 && Scalar(db, "SELECT COUNT(*) FROM rb_tickets") == 1, "no project/ticket duplication");
         return Task.CompletedTask;
     }
@@ -355,10 +356,6 @@ internal static class Program
         var s = service!;
         var handler = new GraphToolHandler(s, request.ProjectPath, request.Identity);
         Check(request.Identity?.Role == GraphExecutionRole.ProjectLead, "mutation fixture uses a real live project lead");
-        var organizationDecision = await handler.ExecuteAsync(new("organization-choice", "graph_organization_decision",
-            "{\"mode\":\"single\",\"reason\":\"Initial plan is tightly coupled\",\"coupling\":\"Shared implementation boundary\",\"coordinationCost\":\"Parallel split adds integration cost\"}"));
-        Check(organizationDecision.Success && s.ReadSnapshot().Entries.Any(e => e.Kind == "organization-decision" && e.Actor == "agent"),
-            "initial organization choice preserves its reason without granting shared-workspace permission");
         var organizationVersion = s.ReadOrganizationSnapshot().Version;
         var scoped = await handler.ExecuteAsync(new("scope-create", "graph_delegate", JsonSerializer.Serialize(new
         { responsibilityId = "temporary-scope", role = "ScopeLead", moduleIds = Array.Empty<string>(), expectedVersion = organizationVersion,

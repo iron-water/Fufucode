@@ -118,7 +118,7 @@ internal static class Driver
             var safeToDispose = false;
             {
                 service.SetProject(record.Id, project);
-                await service.SaveOptionsAsync(new GraphOptions { Model = model, Provider = endpoint.ProviderName,
+                await service.SaveOptionsAsync(new GraphOptions { Model = model,
                     BudgetMinutes = 8, Concurrency = 1, ScanDepth = 3, AutoAdvance = false }, budget.Token);
                 service.SetPurpose("SGLINE真实任务：互动UI延续笔谈，借鉴ChatGPT intelligenceUI；互动应先提出具体控件/交互方案交human收件体验，不以预设模式选择或按钮装饰冒充互动；应用支持hy4/DeepSeek；先测量卡顿再修复。editor_screen.dart每delta更新_penTalkDraft导致重复渲染只是待测假设，不是已证根因。SM X620真设备未授权覆盖私人数据，只可独立app id fixture或受控preview。主应用是app/，领域packages/；legacy仅参考，standalone是旧应用且其AGENTS不套主app。只读项目根README及app/README并遵守适用指令；实现前读取app/docs/PEN_TALK.md现有基线约束：纸面上对话、不弹独立聊天页，AI流式仍可书写/擦除/缩放，落盘普通block，双语与停止撤销。原则监控由主控按其人工记录补做，驱动器不冒充完成原则验收。负责人使用真实graph工具建工单、拆分、委派与审查，不由测试驱动器预造票。审查必须有测量基线/复测、定向测试、候选worktree证据、风险及未验证项，不把build当UI验收。不读用户私人笔记、笔记库、密钥或用户数据；不得发布、部署、安装、推送或合并候选到主项目。只允许明确配置的hy4/DeepSeek两族，优先免费，禁止昂贵fallback。预算首轮最多8分钟、并发1。安全审批缺监听者必须明确Blocked，禁止关闭安全或自行allow-all。监控七原则：最高原则节约人类注意力；核心假设未来模型会越来越强大；所有决策透明可追溯；前端视觉克制、洗练、一致、理性；在约束下动态自演化；最小充分信息；高耦合任务尽量放在一个Agent内。组织选择不可默认复杂，不得以节约注意力隐藏判断。检测候选交付即停止自治，失败/Unknown不重放。");
                 service.UpsertModule(null, null, "Application", "Main application, not legacy", ["app"]);

@@ -287,11 +287,11 @@ void NativeInteractions()
 void OrganizationInbox()
 {
     using var service = new FakeGraphService();
-    var human = new GraphOrganizationMessage(1, "human-message", "lead", new("human", true, "question", "Human question", "t1", "a", 3), GraphMessageStatus.Delivered, "Awaiting human");
+    var human = new GraphOrganizationMessage(1, "human-message", "lead", new("human", true, "question", "Human question", "t1", "a", 3), GraphMessageStatus.Received, "Awaiting human");
     var internalMessage = human with { Id = "internal-message", Content = human.Content with { RecipientId = "worker", HumanRecipient = false, Text = "Internal log" } };
     var organization = new GraphOrganizationSnapshot("project", 7,
         new[] { new GraphResponsibility("lead", GraphExecutionRole.ProjectLead, new[] { "a" }, "t1") },
-        new[] { new GraphWorkDependency("t2", "t1") }, new[] { human, internalMessage }, Array.Empty<GraphCompletionBarrier>());
+        new[] { new GraphWorkDependency("t2", "t1") }, new[] { human, internalMessage });
     service.Current = service.Current with { Organization = organization };
     service.History[2] = service.History[2] with { Organization = organization with { Version = 2, Messages = new[] { human with { Status = GraphMessageStatus.Received } } } };
     using var vm = new GraphWorkspaceViewModel(service);
@@ -306,9 +306,9 @@ void OrganizationInbox()
         var mutations = service.Mutations;
         Press(Find<Button>(view, "GraphInbox-human-message"));
         Check(vm.SelectedTicketId == "t1" && vm.SelectedModuleId == "a" && service.Mutations == mutations && service.AcceptCalls == 0 &&
-            vm.SelectedHumanMessage?.Status == GraphMessageStatus.Delivered, "opening inbox selects context without advancing or accepting");
+            vm.SelectedHumanMessage?.Status == GraphMessageStatus.Received, "opening inbox selects context without advancing or accepting");
         var texts = view.GetVisualDescendants().OfType<TextBlock>().Select(t => t.Text).ToArray();
-        Check(texts.Contains("Human question") && texts.Contains("已送达") && texts.Contains("lead"), "inbox renders sender content and localized real lifecycle status");
+        Check(texts.Contains("Human question") && texts.Contains("已收到") && texts.Contains("lead"), "inbox renders sender content and localized real lifecycle status");
         string? module = "unset", ticket = "unset";
         vm.OpenChatRequested += (m, t, _) => { module = m; ticket = t; };
         vm.OpenProjectLeadChat();
@@ -345,7 +345,7 @@ void OrganizationInbox()
         replyVm.OrganizationReply = "  Explicit human answer  ";
         Check(replyVm.ReplyToHumanMessage() && proxy.Sends == 1 && proxy.Identity == null &&
             proxy.Draft is { RecipientId: "lead", HumanRecipient: false, Text: "Explicit human answer", TicketId: "t1", ModuleId: "a", Revision: 3, InReplyTo: "human-message" } &&
-            replyVm.OrganizationReply == "" && service.AcceptCalls == 0 && service.Current.Organization!.Messages[0].Status == GraphMessageStatus.Delivered,
+            replyVm.OrganizationReply == "" && service.AcceptCalls == 0 && service.Current.Organization!.Messages[0].Status == GraphMessageStatus.Received,
             "capable fake receives host human reply to original sender without model impersonation or implicit apply");
         service.Current = service.Current with { Organization = organization with { Messages = [human with { Content = human.Content with { Communication = GraphCommunicationKind.Request }, RequestStatus = GraphRequestStatus.Open }] } };
         replyVm.Refresh();

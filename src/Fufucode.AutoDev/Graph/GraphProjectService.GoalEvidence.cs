@@ -135,13 +135,11 @@ public sealed partial class GraphProjectService
             pending.Count == 0 ? Hash(Serialize(new { ticketId, rootRun!.Id, target.AcceptanceDigest, integrated, childBindings })) : null);
     }
 
-    // Legacy child receipts predate file fingerprints. They remain usable as historical receipts
-    // while the current parent contract is independently executed on the integrated commit.
     private static bool EvidenceSourceMatches(SqliteConnection c, SqliteTransaction tx, string evidenceId)
     {
         var source = Query(c, tx, "SELECT file_path,content_hash,content_size FROM graph_evidence_sources WHERE evidence_id=$id",
             r => (Path: r.GetString(0), Hash: r.GetString(1), Size: r.GetInt64(2)), ("$id", evidenceId)).SingleOrDefault();
-        if (source.Path is null) return true;
+        if (source.Path is null) return false;
         try
         {
             using var stream = File.OpenRead(source.Path);

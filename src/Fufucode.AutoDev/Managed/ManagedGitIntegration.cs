@@ -44,25 +44,18 @@ public static class ManagedGitIntegration
         return result.Code == 0 ? result.Text.Trim() : null;
     }
 
-    public static async Task<ManagedIntegrationTransaction> PrepareAsync(ManagedDevelopmentWorkspace workspace,
+    public static async Task<ManagedIntegrationTransaction> PrepareAsync(string repository, string baseCommit,
+        string candidateCommit, string candidateRef, byte[] recordedPatch,
         string applicationSandboxRoot, CancellationToken cancellationToken = default, string? transactionId = null)
     {
-        var manifest = (await ManagedDevelopmentWorkspace.LoadAsync(workspace.ManifestPath, cancellationToken)).Manifest;
-        if (manifest.CandidateCommit is null || manifest.CandidateRef is null)
-            throw new InvalidOperationException("Capture a versioned candidate before integration.");
-        return await PrepareCore(manifest.RepositoryPath,manifest.BaseHead,manifest.CandidateCommit,manifest.CandidateRef,await File.ReadAllBytesAsync(manifest.PatchPath,cancellationToken),applicationSandboxRoot,cancellationToken,transactionId,false);
-    }
-    public static Task<ManagedIntegrationTransaction> PrepareAsync(string repository,string baseCommit,string candidateCommit,string candidateRef,byte[] patch,
-        string applicationSandboxRoot,CancellationToken cancellationToken=default,string? transactionId=null) => PrepareCore(repository,baseCommit,candidateCommit,candidateRef,patch,applicationSandboxRoot,cancellationToken,transactionId,true);
-
-    private static async Task<ManagedIntegrationTransaction> PrepareCore(string repository,string baseCommit,string candidateCommit,string candidateRef,byte[] recordedPatch,
-        string applicationSandboxRoot,CancellationToken cancellationToken,string? transactionId,bool provider)
-    {
-        if (provider && (!candidateRef.StartsWith("refs/fumo/candidates/",StringComparison.Ordinal) || !Guid.TryParseExact(candidateRef["refs/fumo/candidates/".Length..],"N",out _) || new[]{baseCommit,candidateCommit}.Any(s=>s.Length is not (40 or 64)||!s.All(char.IsAsciiHexDigit)))) throw new InvalidDataException("无效的候选版本身份。");
+        if (!candidateRef.StartsWith("refs/fumo/candidates/", StringComparison.Ordinal) ||
+            !Guid.TryParseExact(candidateRef["refs/fumo/candidates/".Length..], "N", out _) ||
+            new[] { baseCommit, candidateCommit }.Any(s => s.Length is not (40 or 64) || !s.All(char.IsAsciiHexDigit)))
+            throw new InvalidDataException("无效的候选版本身份。");
         if (await Head(repository, candidateRef, cancellationToken) != candidateCommit)
             throw new InvalidOperationException("Candidate reference changed.");
         var candidatePatch = await Git(repository,
-            ["diff", ..(provider ? new[]{"--no-renames"}:Array.Empty<string>()), "--binary", "--full-index", "--src-prefix=a/", "--dst-prefix=b/", "--no-ext-diff", "--no-textconv", baseCommit, candidateCommit, "--"], cancellationToken);
+            ["diff", "--no-renames", "--binary", "--full-index", "--src-prefix=a/", "--dst-prefix=b/", "--no-ext-diff", "--no-textconv", baseCommit, candidateCommit, "--"], cancellationToken);
         if (!candidatePatch.Bytes.SequenceEqual(recordedPatch))
             throw new InvalidOperationException("Candidate commit and recorded patch differ.");
         using var lease = await RepositoryLease(repository, cancellationToken);

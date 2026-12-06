@@ -18,10 +18,10 @@ internal static class GraphWorkspaceCandidate
         var manifest = new ManagedWorkspaceManifest(repo, view.BaseCommit, view.Root, null, patchFile, patch.ChangedFiles.ToArray(), Convert.ToHexString(SHA256.HashData(patch.Patch)), patch.Patch.Length, ManagedWorkspaceStatus.CandidateReady, CandidateCommit: version.Commit, CandidateRef: version.Reference);
         var file = Path.Combine(directory, "manifest.json"); await File.WriteAllTextAsync(file + ".tmp", JsonSerializer.Serialize(manifest), ct); File.Move(file + ".tmp", file, true); return file;
     }
-    internal static bool IsProvider(string file) => Path.GetFileName(Path.GetDirectoryName(file)!).StartsWith("run-", StringComparison.Ordinal);
     internal static async Task<(ManagedWorkspaceManifest Manifest, WorkspaceView? View)> Load(AppDataLayout layout, string path, string project, string ticket, CancellationToken ct, bool delivered = false)
     {
-        if (!IsProvider(path)) return ((await ManagedDevelopmentWorkspace.LoadAsync(path, ct)).Manifest, null);
+        if (!Path.GetFileName(Path.GetDirectoryName(path)!).StartsWith("run-", StringComparison.Ordinal))
+            throw new InvalidDataException("无效的候选目录布局。");
         var m = JsonSerializer.Deserialize<ManagedWorkspaceManifest>(await File.ReadAllBytesAsync(path, ct)) ?? throw new InvalidDataException(path);
         if (!string.Equals(Path.GetFullPath(project), Path.GetFullPath(m.RepositoryPath), OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal) || m.PatchPath != Path.Combine(Path.GetDirectoryName(path)!, "candidate.patch") || m.CandidateRef?.StartsWith("refs/fumo/candidates/", StringComparison.Ordinal) != true || m.CandidateCommit is null) throw new InvalidDataException("候选归属不匹配。");
         var bytes = await File.ReadAllBytesAsync(m.PatchPath, ct);

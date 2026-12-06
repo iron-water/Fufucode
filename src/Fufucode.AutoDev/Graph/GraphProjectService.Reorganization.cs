@@ -64,8 +64,8 @@ public sealed partial class GraphProjectService
                     throw new InvalidOperationException("Every unfinished source ticket must retain an execution responsibility.");
                 foreach (var replacement in replacements)
                 {
-                    if (replacement.Role is GraphExecutionRole.Executor or GraphExecutionRole.Verifier && !replacement.OwnedTickets.Any())
-                        throw new ArgumentException("An Executor or Verifier must have an owned ticket.");
+                    if (replacement.Role == GraphExecutionRole.Executor && !replacement.OwnedTickets.Any())
+                        throw new ArgumentException("An Executor must have an owned ticket.");
                     if (replacement.Role == GraphExecutionRole.ScopeLead && replacement.ModuleIds.Length == 0)
                         throw new ArgumentException("A ScopeLead requires an explicit module scope.");
                     foreach (var id in replacement.OwnedTickets)

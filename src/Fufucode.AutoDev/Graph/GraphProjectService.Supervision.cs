@@ -32,41 +32,4 @@ public sealed partial class GraphProjectService
         });
         if (pause) PauseAutonomy(context, "Current supervision policy paused after matching execution failures");
     }
-
-    private void PersistWatchdogInspection(ProjectContext context)
-    {
-        var inspection = InProjectScope(context.Path, InspectWatchdog);
-        context.Kernel.Atomic((c, tx) =>
-        {
-            var id = "watchdog:" + context.AuthorityId;
-            var previous = Scalar(c, tx, "SELECT text FROM graph_entries WHERE entry_id=$id", ("$id", id)) as string;
-            if (previous == inspection) return false;
-            Execute(c, tx, """
-                INSERT INTO graph_entries VALUES($id,$project,NULL,NULL,'watchdog','host',$text,NULL,$now,$revision)
-                ON CONFLICT(entry_id) DO UPDATE SET text=$text,created_utc=$now,version=$revision
-                """, ("$id", id), ("$project", context.AuthorityId), ("$text", inspection), ("$now", Now()),
-                ("$revision", Revision(context, c, tx)));
-            return true;
-        });
-    }
-
-    /// <summary>Deterministic audit; no model invocation, wall-clock death inference or automatic effect replay.</summary>
-    public string InspectWatchdog()
-    {
-        lock (_gate)
-        {
-            HumanOnly(); var context = Current;
-            var authority = context.Kernel.ReadSnapshot(context.AuthorityId);
-            return Serialize(new
-            {
-                unknownRuns = authority.Runs.Where(r => r.Status == RebirthRunStatus.Unknown).Select(r => r.Id),
-                unmatchedRuns = authority.Runs.Where(r => r.Status == RebirthRunStatus.Running &&
-                    !context.Runs.Values.Any(m => m.Id == r.Id)).Select(r => r.Id),
-                pendingRequests = ReadOrganizationSnapshot().Messages.Where(m => m.RequestStatus == GraphRequestStatus.Open)
-                    .Select(m => new { m.Id, m.Content.Address, m.Content.RecipientId }),
-                policy = ReadGates(),
-                automaticReplay = false
-            });
-        }
-    }
 }

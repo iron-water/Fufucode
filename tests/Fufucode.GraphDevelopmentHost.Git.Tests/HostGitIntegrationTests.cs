@@ -4,6 +4,7 @@ using Fufucode.App.Abstractions.Graph;
 using Fufucode.App.Integration;
 using Fufucode.Core;
 using Fufucode.Core.Automation;
+using Fufucode.Core.Backend;
 using Fufucode.Plugins.AutoDev.Graph;
 
 if(args is ["--fork-child", var dataRoot,var project]) {await new Fufucode.Core.Backend.WorkspaceService(dataRoot).ForkAsync(new(project,project,"P","crash","graph",Trusted:()=>true),"HEAD");return;}
@@ -49,20 +50,22 @@ async Task<Fixture> NewFixture(string name)
 }
 GraphDevelopmentHost Host(Fixture fixture, Func<GraphPublicationPermission, Task<bool>>? gate = null)
     => new(fixture.Layout, fixture.Graph, _ => Task.FromResult(true), _ => Task.FromResult(true), new ManagedValidationPolicy(["bin", "obj"]), gate);
-async Task<(string Ticket, ManagedDevelopmentWorkspace Workspace)> Candidate(Fixture f, string name, string baseline, string file, string text)
+async Task<(string Ticket, WorkspaceView View, string ManifestPath, ManagedWorkspaceManifest Manifest)> Candidate(Fixture f, string name, string baseline, string file, string text)
 {
-    var created = await ManagedDevelopmentWorkspace.CreateFromBaseAsync(f.Repo, Path.Combine(f.Layout.Root, "auto-dev", "workspaces"), baseline);
-    var workspace = created.Workspace ?? throw new Exception(created.Error);
-    await File.WriteAllTextAsync(Path.Combine(workspace.Manifest.WorktreePath, file), text); await workspace.CaptureCandidateAsync();
     var ticket = f.Graph.CreateTicket(name, "Real Git Host fixture", [], ["verified"]);
-    f.Executor.Manifests[ticket.Id] = workspace.ManifestPath; await f.Graph.RunTicketAsync(ticket.Id);
+    var view = await new WorkspaceService(f.Layout.Root).ForkAsync(new(f.Repo, f.Repo, f.Graph.ReadSnapshot().ProjectId, ticket.Id, "graph"), baseline);
+    await File.WriteAllTextAsync(Path.Combine(view.Root, file), text);
+    var patch = await view.PublishAsync();
+    var manifestPath = await GraphWorkspaceCandidate.Save(f.Layout, view, patch, "fixture-" + Guid.NewGuid().ToString("N"), CancellationToken.None);
+    var manifest = JsonSerializer.Deserialize<ManagedWorkspaceManifest>(await File.ReadAllTextAsync(manifestPath))!;
+    f.Executor.Manifests[ticket.Id] = manifestPath; await f.Graph.RunTicketAsync(ticket.Id);
     for (var i = 0; i < 500 && !f.Graph.ReadSnapshot().Runs.Any(r => r.TicketId == ticket.Id && r.EndedUtc is not null); i++) await Task.Delay(10);
     Check(f.Graph.ReadSnapshot().Tickets.Single(t => t.Id == ticket.Id).Status == "Review", name + " executor settles in Review");
-    return (ticket.Id, workspace);
+    return (ticket.Id, view, manifestPath, manifest);
 }
-async Task<(GraphCandidateValidation Candidate, GraphIntegratedValidation Validation, ManagedIntegrationTransaction Transaction)> Prepare(Fixture f, GraphDevelopmentHost host, (string Ticket, ManagedDevelopmentWorkspace Workspace) candidate, GraphValidationSpec spec)
+async Task<(GraphCandidateValidation Candidate, GraphIntegratedValidation Validation, ManagedIntegrationTransaction Transaction)> Prepare(Fixture f, GraphDevelopmentHost host, (string Ticket, WorkspaceView View, string ManifestPath, ManagedWorkspaceManifest Manifest) candidate, GraphValidationSpec spec)
 {
-    var verified = await host.ValidateCandidateAsync(candidate.Ticket, candidate.Workspace.ManifestPath, spec);
+    var verified = await host.ValidateCandidateAsync(candidate.Ticket, candidate.ManifestPath, spec);
     Check(verified.Receipt.Status == ManagedValidationStatus.Passed, "real candidate command passes");
     var prepared = await host.IntegrateCandidateAsync(verified);
     var validated = await host.ValidateIntegratedAsync(verified, spec);
@@ -78,9 +81,9 @@ var ready = await Prepare(basic, host, first, build);
 Check(ready.Validation.Receipt.Status == ManagedValidationStatus.Passed && host.VerifyIntegratedCurrent(ready.Validation), "actual prepared integration build passes");
 Check(host.GetIntegrationJournalPath(ready.Validation) == ready.Transaction.JournalPath, "live validation resolves its actual journal for separate publication");
 Check(await ManagedGitIntegration.GetIntegratedCommitAsync(basic.Repo) is null && await Git(basic.Repo, "rev-parse", "HEAD") == baseline, "prepared verification does not advance integrated or user ref");
-await Reject(() => Task.Run(() => host.CompleteInternalWork(ready.Validation, ["wrong"], "active_goal", "fixture")), "invalid coverage cannot advance integrated ref");
+await Reject(() => host.CompleteInternalWorkAsync(ready.Validation, ["wrong"], "active_goal", "fixture"), "invalid coverage cannot advance integrated ref");
 Check(await ManagedGitIntegration.GetIntegratedCommitAsync(basic.Repo) is null, "invalid completion leaves ref absent");
-await Reject(() => Task.Run(() => host.CompleteInternalWork(ready.Validation, ["verified"], "invalid", "fixture")), "invalid continuation rejected before commit");
+await Reject(() => host.CompleteInternalWorkAsync(ready.Validation, ["verified"], "invalid", "fixture"), "invalid continuation rejected before commit");
 var clone = JsonSerializer.Deserialize<GraphIntegratedValidation>(JsonSerializer.Serialize(ready.Validation))!;
 Check(!host.VerifyIntegratedCurrent(clone), "serialized receipt never restores live authority");
 // Recreate Host between prepare and commit; journal is evidence, never a completion capability.
@@ -90,7 +93,7 @@ var assessment = await restarted.RecoverIntegrationAsync(ready.Transaction.Journ
 Check(!assessment.DatabaseRecorded && !assessment.TicketDone && assessment.RequiresFreshValidation, "restart reports retained prepared transaction needing revalidation");
 Check(!assessment.NoSideEffectsProven && !assessment.ManagedProcessStateKnown && assessment.IntegrationHeadMatches && assessment.IntegrationTreeClean,
     "clean journal recovery never fabricates proof of absent executor side effects");
-var fresh = await restarted.ValidateCandidateAsync(first.Ticket, first.Workspace.ManifestPath, build);
+var fresh = await restarted.ValidateCandidateAsync(first.Ticket, first.ManifestPath, build);
 var resumed = await restarted.ResumeIntegrationAsync(fresh, ready.Transaction.JournalPath);
 var freshTarget = await restarted.ValidateIntegratedAsync(fresh, build);
 // Simulate crash after Git succeeded and before DB writes. Reconciliation must not infer Done.
@@ -99,16 +102,16 @@ var recoveryHost = Host(basic);
 var gap = await recoveryHost.RecoverIntegrationAsync(ready.Transaction.JournalPath);
 Check(gap.Transaction.Status == ManagedIntegrationStatus.Integrated && !gap.DatabaseRecorded && gap.RequiresFreshValidation, "Git success DB gap is explicitly pending revalidation");
 Check(basic.Graph.ReadSnapshot().Tickets.Single(t => t.Id == first.Ticket).Status == "Review", "Git journal alone cannot mark Done");
-var again = await recoveryHost.ValidateCandidateAsync(first.Ticket, first.Workspace.ManifestPath, build);
+var again = await recoveryHost.ValidateCandidateAsync(first.Ticket, first.ManifestPath, build);
 await recoveryHost.ResumeIntegrationAsync(again, ready.Transaction.JournalPath);
 var final = await recoveryHost.ValidateIntegratedAsync(again, build);
-recoveryHost.CompleteInternalWork(final, ["verified"], "active_goal", "fixture delivery");
-recoveryHost.CompleteInternalWork(final, ["verified"], "active_goal", "fixture idempotent retry");
+await recoveryHost.CompleteInternalWorkAsync(final, ["verified"], "active_goal", "fixture delivery");
+await recoveryHost.CompleteInternalWorkAsync(final, ["verified"], "active_goal", "fixture idempotent retry");
 Check(basic.Graph.ReadSnapshot().Tickets.Single(t => t.Id == first.Ticket).Status == "Done", "fresh revalidation completes recovered integration");
 Check(basic.Graph.ReadSnapshot().Entries.Count(e => e.TicketId == first.Ticket && e.Kind == "integration-version") == 1, "DB integration record idempotent");
 var integratedHead = (await ManagedGitIntegration.GetIntegratedCommitAsync(basic.Repo))!;
-var downstream = await ManagedDevelopmentWorkspace.CreateFromBaseAsync(basic.Repo, Path.Combine(basic.Layout.Root, "auto-dev", "workspaces"), integratedHead);
-Check(File.ReadAllText(Path.Combine(downstream.Workspace!.Manifest.WorktreePath, "Other.cs")).Contains("=> 2"), "downstream reliable base inherits upstream code");
+await using (var downstream = await new WorkspaceService(basic.Layout.Root).ForkAsync(new(basic.Repo, basic.Repo, basic.Graph.ReadSnapshot().ProjectId, Host: "fixture"), integratedHead))
+    Check(File.ReadAllText(Path.Combine(downstream.Root, "Other.cs")).Contains("=> 2"), "downstream reliable base inherits upstream code");
 await Reject(() => recoveryHost.PublishIntegratedAsync(ready.Transaction.JournalPath, baseline), "integration approval is not publication approval");
 var publisher = Host(basic, _ => Task.FromResult(true));
 await File.WriteAllTextAsync(Path.Combine(basic.Repo, "private.txt"), "private");
@@ -131,7 +134,7 @@ Check(published.Status == ManagedIntegrationStatus.Published && await Git(basic.
 Check((await Host(basic).RecoverIntegrationAsync(ready.Transaction.JournalPath)).TicketDone, "restart reconciles durable Done and publication without restoring live receipt");
 await Reject(() => Host(basic).PublishIntegratedAsync(ready.Transaction.JournalPath, baseline), "historical publication receipt cannot authorize retry");
 var quickGit = new GraphValidationSpec(OperatingSystem.IsWindows() ? "C:/Program Files/Git/cmd/git.exe" : "/usr/bin/git", ["--version"], TimeSpan.FromSeconds(10));
-var stalePrepared = await ManagedGitIntegration.PrepareAsync(first.Workspace, Path.Combine(basic.Layout.Root, "auto-dev", "integration"));
+var stalePrepared = await ManagedGitIntegration.PrepareAsync(basic.Repo, first.Manifest.BaseHead, first.Manifest.CandidateCommit!, first.Manifest.CandidateRef!, await File.ReadAllBytesAsync(first.Manifest.PatchPath), Path.Combine(basic.Layout.Root, "auto-dev", "integration"));
 var next = await Candidate(basic, "downstream delivery", integratedHead, "Other.cs", "public static class Other { public static int Value() => 3; }\n");
 var nextHost = Host(basic); var nextReady = await Prepare(basic, nextHost, next, quickGit);
 using (var requireReview = JsonDocument.Parse("""{"independentReview":{"required":true,"model":"fixture/reviewer","patchCharacters":10}}"""))
@@ -209,7 +212,7 @@ var controlHost = new GraphDevelopmentHost(control.Layout, control.Graph, _ => T
 var controlled = await Prepare(control, controlHost, controlCandidate, quick);
 await Git(controlled.Transaction.WorktreePath, "-c", "user.name=test", "-c", "user.email=test@localhost", "commit", "--allow-empty", "-m", "integration version drift");
 Check(!controlHost.VerifyIntegratedCurrent(controlled.Validation), "identical source but changed actual integration HEAD revokes receipt");
-await Reject(() => Task.Run(() => controlHost.CompleteInternalWork(controlled.Validation, ["verified"], "active_goal", "must not complete")), "changed Git version cannot reuse integration validation");
+await Reject(() => controlHost.CompleteInternalWorkAsync(controlled.Validation, ["verified"], "active_goal", "must not complete"), "changed Git version cannot reuse integration validation");
 await Git(controlled.Transaction.WorktreePath, "checkout", "--detach", controlled.Transaction.PreparedCommit!);
 var beforeFailure = await controlHost.ValidateIntegratedAsync(controlled.Candidate, quick);
 allowed = false;
@@ -218,22 +221,21 @@ Check(deniedRepeat.Receipt.Status == ManagedValidationStatus.Denied && !controlH
 allowed = true;
 var beforeVeto = await controlHost.ValidateIntegratedAsync(controlled.Candidate, quick);
 control.Graph.VetoTicket(controlCandidate.Ticket, "fixture current human veto");
-await Reject(() => Task.Run(() => controlHost.CompleteInternalWork(beforeVeto, ["verified"], "active_goal", "must not complete")), "current Veto hard-blocks stale passing integration receipt");
+await Reject(() => controlHost.CompleteInternalWorkAsync(beforeVeto, ["verified"], "active_goal", "must not complete"), "current Veto hard-blocks stale passing integration receipt");
 Check(await ManagedGitIntegration.GetIntegratedCommitAsync(control.Repo) is null, "Veto before completion leaves integrated ref untouched");
 
 // Real candidate builds pass independently, but their mechanical merge breaks compilation.
 using var compile = await NewFixture("compile-failure");
 var cb = await Git(compile.Repo, "rev-parse", "HEAD");
-var ca = await Candidate(compile, "api change", cb, "Api.cs", "public static class Api { public static int Value() => 1; public static int NewValue() => 1; }\n");
-// A adds an API, B references a baseline method whose return contract changes in A: both candidates must compile separately.
-await File.WriteAllTextAsync(Path.Combine(ca.Workspace.Manifest.WorktreePath, "Api.cs"), "public static class Api { public static string Value() => \"1\"; }\n"); await ca.Workspace.CaptureCandidateAsync();
+var ca = await Candidate(compile, "api change", cb, "Api.cs", "public static class Api { public static string Value() => \"1\"; }\n");
+// A changes a baseline method's return contract while B calls the old int signature: both candidates compile separately.
 var cbCandidate = await Candidate(compile, "old signature consumer", cb, "Other.cs", "public static class Other { public static int Value() => Api.Value(); }\n");
 var compileHost = Host(compile);
 var cr1 = await Prepare(compile, compileHost, ca, build); Check(cr1.Validation.Receipt.Status == ManagedValidationStatus.Passed, "API-change integration builds independently");
-compileHost.CompleteInternalWork(cr1.Validation, ["verified"], "active_goal", "fixture api");
+await compileHost.CompleteInternalWorkAsync(cr1.Validation, ["verified"], "active_goal", "fixture api");
 var cr2 = await Prepare(compile, compileHost, cbCandidate, build);
 Check(cr2.Validation.Receipt.Status == ManagedValidationStatus.Failed && cr2.Validation.Receipt.ExitCode != 0, "real compiler rejects merged incompatible API");
-await Reject(() => Task.Run(() => compileHost.CompleteInternalWork(cr2.Validation, ["verified"], "active_goal", "must fail")), "failed integration compiler receipt cannot complete");
+await Reject(() => compileHost.CompleteInternalWorkAsync(cr2.Validation, ["verified"], "active_goal", "must fail"), "failed integration compiler receipt cannot complete");
 Check(await ManagedGitIntegration.GetIntegratedCommitAsync(compile.Repo) == cr1.Transaction.PreparedCommit && compile.Graph.ReadSnapshot().Tickets.Single(t => t.Id == cbCandidate.Ticket).Status == "Review", "compiler failure leaves integrated version and DB Done unchanged");
 Check(await Git(compile.Repo, "rev-parse", "HEAD") == cb && await Git(compile.Repo, "status", "--porcelain") == "", "compiler failure never dirties user main");
 var repair = await compileHost.CreateIntegrationRepairAsync(cr2.Transaction.JournalPath, cr2.Validation.Receipt.StandardError?.Path ?? "real compiler output");
@@ -250,7 +252,7 @@ await Reject(() => compileHost.GetIntegrationRepairBindingAsync(fakeRepair.Id), 
 await File.WriteAllTextAsync(Path.Combine(repair.WorktreePath, "Other.cs"), "public static class Other { public static int Value() => 0; }\n");
 await Git(repair.WorktreePath, "add", "Other.cs"); await Git(repair.WorktreePath, "-c", "user.name=repair", "-c", "user.email=repair@localhost", "commit", "-m", "repair incompatible caller");
 await ManagedGitIntegration.RefreshPreparedAsync(await ManagedGitIntegration.LoadAsync(repair.JournalPath));
-var repairedCandidate = await compileHost.ValidateCandidateAsync(cbCandidate.Ticket, cbCandidate.Workspace.ManifestPath, build);
+var repairedCandidate = await compileHost.ValidateCandidateAsync(cbCandidate.Ticket, cbCandidate.ManifestPath, build);
 await compileHost.ResumeIntegrationAsync(repairedCandidate, repair.JournalPath);
 var repairedValidation = await compileHost.ValidateIntegratedAsync(repairedCandidate, build);
 Check(repairedValidation.Receipt.Status == ManagedValidationStatus.Passed, "actual repaired integration recompiles with fresh validation");
@@ -269,10 +271,10 @@ await Git(tests.Repo, "add", "."); await Git(tests.Repo, "commit", "-m", "runtim
 var tb = await Git(tests.Repo, "rev-parse", "HEAD");
 var one = await Candidate(tests, "left", tb, "Api.cs", "public static class Api { public static int Value() => 1; }\n");
 var two = await Candidate(tests, "right", tb, "Other.cs", "public static class Other { public static int Value() => 1; }\n");
-var testHost = Host(tests); var tr1 = await Prepare(tests, testHost, one, run); testHost.CompleteInternalWork(tr1.Validation, ["verified"], "active_goal", "fixture one");
+var testHost = Host(tests); var tr1 = await Prepare(tests, testHost, one, run); await testHost.CompleteInternalWorkAsync(tr1.Validation, ["verified"], "active_goal", "fixture one");
 var tr2 = await Prepare(tests, testHost, two, run);
 Check(tr2.Validation.Receipt.Status == ManagedValidationStatus.Failed && tr2.Validation.Receipt.ExitCode != 0, "real runtime integration assertion fails after successful compilation");
-await Reject(() => Task.Run(() => testHost.CompleteInternalWork(tr2.Validation, ["verified"], "active_goal", "must fail")), "failed integration tests cannot complete");
+await Reject(() => testHost.CompleteInternalWorkAsync(tr2.Validation, ["verified"], "active_goal", "must fail"), "failed integration tests cannot complete");
 Check(await ManagedGitIntegration.GetIntegratedCommitAsync(tests.Repo) == tr1.Transaction.PreparedCommit && tests.Graph.ReadSnapshot().Tickets.Single(t => t.Id == two.Ticket).Status == "Review", "integration test failure cannot advance ref or Done");
 using (var automatic = await NewFixture("automatic-delivery"))
 {
@@ -282,10 +284,10 @@ using (var automatic = await NewFixture("automatic-delivery"))
     automatic.Executor.OnRun = async request =>
     {
         Check(request.Identity is { OwnsPurposeWork: true, CanWrite: true }, "one purpose owner plans and implements without a delegated ticket");
-        var created = await ManagedDevelopmentWorkspace.CreateForExecutionAsync(automatic.Repo, Path.Combine(automatic.Layout.Root, "auto-dev", "workspaces"));
-        var workspace = created.Workspace ?? throw new Exception(created.Error);
-        await File.WriteAllTextAsync(Path.Combine(workspace.Manifest.WorktreePath, "Other.cs"), "public static class Other { public static int Value() => 3; }\n");
-        await workspace.CaptureCandidateAsync(); automatic.Executor.Manifests[request.TicketId] = workspace.ManifestPath;
+        var view = await new WorkspaceService(automatic.Layout.Root).ForkAsync(new(automatic.Repo, automatic.Repo, automatic.Graph.ReadSnapshot().ProjectId, request.TicketId, "graph"), "HEAD");
+        await File.WriteAllTextAsync(Path.Combine(view.Root, "Other.cs"), "public static class Other { public static int Value() => 3; }\n");
+        var patch = await view.PublishAsync();
+        automatic.Executor.Manifests[request.TicketId] = await GraphWorkspaceCandidate.Save(automatic.Layout, view, patch, request.RunId, CancellationToken.None);
         var tools = new GraphToolHandler(automatic.Graph, request.ProjectPath, request.Identity);
         var proposed = await tools.ExecuteAsync(new Fufucode.Core.Backend.PureToolCall("automatic-proposal", "graph_propose_validation",
             JsonSerializer.Serialize(new { executable = dotnet, arguments = new[] { "build", "Fixture.csproj", "--nologo", "-v:q" },
@@ -345,7 +347,7 @@ using (var vetoDuringValidation = await NewFixture("validation-veto"))
     var controlledHost = new GraphDevelopmentHost(vetoDuringValidation.Layout, vetoDuringValidation.Graph,
         _ => { validationEntered.TrySetResult(); return Task.FromResult(true); }, _ => Task.FromResult(true),
         new ManagedValidationPolicy(["bin", "obj"]));
-    var validation = controlledHost.ValidateCandidateAsync(candidate.Ticket, candidate.Workspace.ManifestPath, run);
+    var validation = controlledHost.ValidateCandidateAsync(candidate.Ticket, candidate.ManifestPath, run);
     await validationEntered.Task.WaitAsync(TimeSpan.FromSeconds(30));
     await Task.Delay(250);
     vetoDuringValidation.Graph.VetoTicket(candidate.Ticket, "Human revoked this running verification");

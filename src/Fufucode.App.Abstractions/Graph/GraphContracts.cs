@@ -47,7 +47,6 @@ public sealed record GraphOptions
     public int Concurrency { get; init; } = 1;
     public int BudgetMinutes { get; init; } = 60;
     public double ComputeQuota { get; init; } = 1;
-    public string Provider { get; init; } = "";
     public string Model { get; init; } = "";
     public int ScanDepth { get; init; } = 6;
     public int ValidationTimeoutSeconds { get; init; } = 120;
@@ -60,7 +59,7 @@ public sealed record GraphOptions
 }
 
 [System.Text.Json.Serialization.JsonConverter(typeof(System.Text.Json.Serialization.JsonStringEnumConverter<GraphExecutionRole>))]
-public enum GraphExecutionRole { Executor, ProjectLead, ScopeLead, Verifier }
+public enum GraphExecutionRole { Executor, ProjectLead, ScopeLead }
 
 /// <summary>Issued by the host, never deserialized from model tool arguments. No TicketLead role exists.</summary>
 public sealed record GraphExecutionIdentity(string ResponsibilityId, GraphExecutionRole Role,

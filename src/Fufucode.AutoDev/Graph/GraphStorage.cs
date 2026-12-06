@@ -152,29 +152,7 @@ internal static class GraphProjectIdentity
             r => new Binding(r.GetString(0), r.GetString(1), r.GetString(2)), ("$path", key)).SingleOrDefault();
         if (binding is null)
         {
-            // Legacy hashes used the original string, so probe exact/slash/case variants first,
-            // then inspect only local kernel metadata for an existing matching path identity.
-            var variants = new[] { projectPath, canonical, canonical.Replace('\\', '/'), canonical.Replace('/', '\\') }
-                .SelectMany(p => new[] { p, p.ToLowerInvariant(), p.ToUpperInvariant() }).Distinct().ToArray();
-            var candidates = variants.Select(p => RebirthPaths.Database(dataRoot, p)).Distinct().Where(File.Exists).ToList();
-            var rebirthRoot = Path.Combine(dataRoot, "auto-dev", "rebirth");
-            if (Directory.Exists(rebirthRoot))
-                candidates.AddRange(Directory.EnumerateDirectories(rebirthRoot).Select(p => Path.Combine(p, "kernel.db"))
-                    .Where(File.Exists).Where(p => !candidates.Contains(p, StringComparer.OrdinalIgnoreCase)));
-            var matches = new List<Binding>();
-            foreach (var database in candidates)
-            {
-                using var legacy = new SqliteConnection(new SqliteConnectionStringBuilder
-                    { DataSource = database, Mode = SqliteOpenMode.ReadOnly, Pooling = false }.ToString());
-                legacy.Open();
-                var ids = GraphStorage.Query(legacy, null, "SELECT project_id FROM rb_projects", r => r.GetString(0));
-                var legacyIds = variants.Select(RebirthPaths.ProjectId).Append(hostId).ToHashSet(StringComparer.Ordinal);
-                var found = ids.Where(legacyIds.Contains).ToArray();
-                if (found.Length > 1) throw new InvalidOperationException("Multiple kernel identities match this path; reconcile them explicitly.");
-                if (found.Length == 1) matches.Add(new Binding(database, found[0], canonical));
-            }
-            if (matches.Count > 1) throw new InvalidOperationException("Multiple existing kernels match this project; reconcile them before opening Graph.");
-            binding = matches.SingleOrDefault() ?? new Binding(RebirthPaths.Database(dataRoot, canonical), hostId, canonical);
+            binding = new Binding(RebirthPaths.Database(dataRoot, canonical), hostId, canonical);
             GraphStorage.Execute(c, tx, "INSERT INTO graph_project_paths VALUES($key,$path,$db,$authority)",
                 ("$key", key), ("$path", canonical), ("$db", binding.Database), ("$authority", binding.AuthorityId));
         }

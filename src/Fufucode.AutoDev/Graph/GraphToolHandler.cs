@@ -76,7 +76,7 @@ public sealed class GraphToolHandler : IPluginToolHandler
               "operation":{"type":"string","enum":["Rescope","Promote","Demote","Spawn","Retire","Split","Merge"]},
               "sources":{"type":"array","items":{"type":"string"}},
               "responsibilities":{"type":"array","items":{"type":"object","additionalProperties":false,"properties":{
-                "id":{"type":"string"},"role":{"type":"string","enum":["Executor","ScopeLead","Verifier"]},
+                "id":{"type":"string"},"role":{"type":"string","enum":["Executor","ScopeLead"]},
                 "moduleIds":{"type":"array","items":{"type":"string"}},"ticketId":{"type":"string"},
                 "additionalTicketIds":{"type":"array","items":{"type":"string"}}
               },"required":["id","role","moduleIds"]}},
@@ -97,13 +97,12 @@ public sealed class GraphToolHandler : IPluginToolHandler
             },"required":["operation","sources","responsibilities","requests","estimate"]}
             """, "\"expectedVersion\",\"plan\",\"reason\""),
         Tool("graph_ack_handoff", "Confirm the complete host-issued commitment list for a pending handoff to your responsibility. Read its factual references before accepting the commitments.", "\"handoffId\":" + S + ",\"commitments\":" + A, "\"handoffId\",\"commitments\""),
-        Tool("graph_delegate", "Lead delegates one execution responsibility. Existing responsibilities are preserved. No TicketLead role exists.", "\"responsibilityId\":" + S + ",\"role\":{\"type\":\"string\",\"enum\":[\"Executor\",\"ScopeLead\",\"Verifier\"]},\"ticketId\":" + S + ",\"moduleIds\":" + A + ",\"expectedVersion\":{\"type\":\"integer\"},\"reason\":" + S, "\"responsibilityId\",\"moduleIds\",\"expectedVersion\",\"reason\""),
+        Tool("graph_delegate", "Lead delegates one execution responsibility. Existing responsibilities are preserved. No TicketLead role exists.", "\"responsibilityId\":" + S + ",\"role\":{\"type\":\"string\",\"enum\":[\"Executor\",\"ScopeLead\"]},\"ticketId\":" + S + ",\"moduleIds\":" + A + ",\"expectedVersion\":{\"type\":\"integer\"},\"reason\":" + S, "\"responsibilityId\",\"moduleIds\",\"expectedVersion\",\"reason\""),
         Tool("graph_delegate_work", "Lead creates a scoped Executor ticket, assigns its owner and records existing prerequisites atomically. Use this for new implementation work. Read graph_organization for expectedVersion.", "\"title\":" + S + ",\"goal\":" + S + ",\"moduleIds\":" + A + ",\"acceptance\":" + A + ",\"dependsOnTicketIds\":" + A + ",\"expectedVersion\":{\"type\":\"integer\"},\"reason\":" + S, "\"title\",\"goal\",\"moduleIds\",\"acceptance\",\"dependsOnTicketIds\",\"expectedVersion\",\"reason\""),
         Tool("graph_dependency", "Lead records an explicit work prerequisite; module relationships are not work dependencies.", "\"ticketId\":" + S + ",\"dependsOnTicketId\":" + S + ",\"remove\":{\"type\":\"boolean\"},\"reason\":" + S, "\"ticketId\",\"dependsOnTicketId\",\"remove\",\"reason\""),
         Tool("graph_send", "Choose Notify for awareness or Request when an answer or action is needed. A Request may declare purpose Fact, Decision or Action for routing. Link shared facts by Graph ID. Set completionTicketId to confirm Done. A blocking Request targets one responsible lead and names the current Executor ticket as blocksTicketId. Under LeadTriage, human requests require humanDecision.", "\"recipientId\":" + S + ",\"communication\":{\"type\":\"string\",\"enum\":[\"Notify\",\"Request\"]},\"purpose\":{\"type\":\"string\",\"enum\":[\"Fact\",\"Decision\",\"Action\"]},\"targetTicketId\":" + S + ",\"targetModuleId\":" + S + ",\"targetRole\":{\"type\":\"string\",\"enum\":[\"ProjectLead\",\"ScopeLead\",\"Executor\"]},\"humanRecipient\":{\"type\":\"boolean\"},\"humanDecision\":{\"type\":\"string\",\"enum\":[\"Goal\",\"Direction\",\"HighRiskAuthorization\",\"FinalAcceptance\"]},\"ticketId\":" + S + ",\"blocksTicketId\":" + S + ",\"completionTicketId\":" + S + ",\"moduleId\":" + S + ",\"kind\":" + S + ",\"text\":" + S + ",\"revision\":{\"type\":\"integer\"}," + References, "\"humanRecipient\",\"communication\",\"kind\",\"text\",\"revision\""),
         Tool("graph_assign_request", "Lead assigns one owner to an open nonblocking internal request while preserving the original address. The current communication route and scope must allow it.", "\"messageId\":" + S + ",\"recipientId\":" + S + ",\"expectedVersion\":{\"type\":\"integer\"},\"reason\":" + S, "\"messageId\",\"recipientId\",\"expectedVersion\",\"reason\""),
         Tool("graph_release_responsibility", "ProjectLead removes an unused responsibility. Use graph_reorganize for explicit retirement or to transfer ongoing work.", "\"responsibilityId\":" + S + ",\"expectedVersion\":{\"type\":\"integer\"},\"reason\":" + S, "\"responsibilityId\",\"expectedVersion\",\"reason\""),
-        Tool("graph_organization_decision", "Record a reasoned initial or revised single/multiple Agent organization choice after understanding and planning the work. This does not grant permissions or enable shared workspaces.", "\"mode\":{\"type\":\"string\",\"enum\":[\"single\",\"multiple\"]},\"reason\":" + S + ",\"coupling\":" + S + ",\"coordinationCost\":" + S, "\"mode\",\"reason\",\"coupling\",\"coordinationCost\""),
         Tool("graph_resolve_request", "Resolve, decline or cancel a collaboration request. When the request has completionTicketId, cite the completed work using VerificationReceipt entry IDs or, if requestCompletion is AcceptedWork, the completed Run ID. This records correspondence only.", "\"messageId\":" + S + ",\"status\":{\"type\":\"string\",\"enum\":[\"Resolved\",\"Declined\",\"Cancelled\"]},\"reason\":" + S + "," + References, "\"messageId\",\"status\",\"reason\""),
         Tool("graph_inbox", "Read this host-issued responsibility's addressed messages in bounded pages. Without since, returns only mail after your read cursor and advances it; pass since:0 to page through history.", "\"since\":{\"type\":\"integer\"},\"limit\":{\"type\":\"integer\"}"),
         Tool("graph_reference", "Read one exact shared Entry, Run, Patch or VerificationReceipt by ID. Use the entry ID for Patch and VerificationReceipt.", "\"kind\":" + ReferenceKind + ",\"id\":" + S, "\"kind\",\"id\""),
@@ -231,20 +230,6 @@ public sealed class GraphToolHandler : IPluginToolHandler
                     Required(data, "reason"), before.Responsibilities.Where(r => r.Id != id).ToArray(), [id], _identity);
                 return Success(call, GraphStorage.Serialize(new { after.Version, status = "released" }));
             }
-            if (call.Name == "graph_organization_decision")
-            {
-                if (_identity?.Role is not (GraphExecutionRole.ProjectLead or GraphExecutionRole.ScopeLead))
-                    throw new InvalidOperationException("A live Lead responsibility is required for organization decisions.");
-                var concreteOrganization = (GraphProjectService)_service;
-                var decision = concreteOrganization.ExecuteAgentCommand(call.Id, GraphStorage.Serialize(new { call.Name, arguments = data.Clone() }), null, () =>
-                {
-                    _service.AddEntry(_identity.TicketId, null, "organization-decision", GraphStorage.Serialize(new
-                    { mode = Required(data, "mode"), reason = Required(data, "reason"), coupling = Required(data, "coupling"),
-                        coordinationCost = Required(data, "coordinationCost"), workspaceMode = "isolated", authorityChanged = false }));
-                    return new { status = "recorded", permissionsChanged = false };
-                });
-                return Success(call, decision);
-            }
             if (call.Name is "graph_delegate" or "graph_dependency" or "graph_send" or "graph_inbox" or "graph_resolve_request" or "graph_assign_request")
             {
                 var organization = (GraphProjectService)_service;
@@ -254,7 +239,7 @@ public sealed class GraphToolHandler : IPluginToolHandler
                 {
                     case "graph_delegate":
                         var member = new GraphResponsibility(Required(data, "responsibilityId"), Text(data, "role") is { } delegatedRole ? Enum.Parse<GraphExecutionRole>(delegatedRole) : GraphExecutionRole.Executor, Strings(data, "moduleIds"), Text(data, "ticketId"));
-                        if (member.Role is GraphExecutionRole.Executor or GraphExecutionRole.Verifier && member.TicketId is null)
+                        if (member.Role == GraphExecutionRole.Executor && member.TicketId is null)
                             throw new InvalidOperationException("Execution delegation requires a ticket; a scoped lead may own a module scope without one.");
                         response = organization.DelegateResponsibility(call.Id, Integer(data, "expectedVersion")!.Value,
                             Required(data, "reason"), member, _identity);
@@ -374,7 +359,7 @@ public sealed class GraphToolHandler : IPluginToolHandler
             throw new InvalidOperationException("Executors submit results and suggestions; only a responsible lead can organize work or architecture.");
         if (_identity.Role == GraphExecutionRole.ScopeLead)
         {
-            if (name is "graph_delegate" or "graph_dependency" or "graph_organization_decision" or "graph_release_responsibility" or
+            if (name is "graph_delegate" or "graph_dependency" or "graph_release_responsibility" or
                 "graph_configure_gates" or "graph_tune_communication" or "graph_rebind_model" or "graph_reorganize" or "graph_assign_request") return; // Domain service checks all affected scopes.
             var scope = _identity.ModuleIds.ToHashSet(StringComparer.Ordinal);
             var targets = name switch

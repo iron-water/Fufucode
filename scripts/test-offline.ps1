@@ -1,4 +1,4 @@
-<#
+﻿<#
 Runs the solution's executable regression suites without live model probes.
 Runs on Windows and Linux; requires .NET 11 and Git. Logs include explicit skipped probe projects.
 Examples: pwsh scripts/test-offline.ps1
@@ -98,7 +98,6 @@ foreach ($project in $projects) {
         }
         if ($name -in @('Fufucode.Core.Tests', 'Fufucode.Pi.Tests')) { $start.ArgumentList.Add('--offline') }
         if ($name -eq 'Fufucode.NativeCore.Tests') { $start.ArgumentList.Add('--all') }
-        if ($name -eq 'Fufucode.ManagedWorkspace.Tests') { $start.ArgumentList.Add($fixtures) }
         $process = [Diagnostics.Process]::Start($start)
         $stdout = $process.StandardOutput.ReadToEndAsync()
         $stderr = $process.StandardError.ReadToEndAsync()

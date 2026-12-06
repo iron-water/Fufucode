@@ -5,22 +5,10 @@ namespace Fufucode.Plugins.AutoDev.Graph;
 
 internal static class GraphOrganizationStorage
 {
-    // The JSON envelope stays additive: old topic/status records remain readable claims.
-    // Legacy review flags came from message delivery, not Kernel authority, and cannot gate completion.
-    internal static GraphOrganizationSnapshot ReadSnapshot(string json)
-    {
-        var state = Deserialize<GraphOrganizationSnapshot>(json);
-        return state with
-        {
-            Controls = state.Controls ?? [],
-            Barriers = state.Barriers.Select(b => b with { RequiresReview = false }).ToArray()
-        };
-    }
-
-    internal static string Metadata(GraphOrganizationSnapshot state) => "v2:" + Serialize(state with { Messages = [] });
+    internal static string Metadata(GraphOrganizationSnapshot state) => Serialize(state with { Messages = [] });
 
     internal static GraphOrganizationSnapshot ReadStored(SqliteConnection c, SqliteTransaction tx, string json) =>
-        json.StartsWith("v2:", StringComparison.Ordinal) ? WithMail(c, tx, ReadSnapshot(json[3..])) : ReadSnapshot(json);
+        WithMail(c, tx, Deserialize<GraphOrganizationSnapshot>(json));
 
     internal static void Ensure(SqliteConnection c, SqliteTransaction tx) => Execute(c, tx, """
         CREATE TABLE IF NOT EXISTS graph_organization(project_id TEXT PRIMARY KEY REFERENCES rb_projects(project_id),version INTEGER NOT NULL,state_json TEXT NOT NULL);
