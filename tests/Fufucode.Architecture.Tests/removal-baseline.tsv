@@ -20,6 +20,5 @@ backend.pi	src/Fufucode.Core/PersistentSessionManager.cs	3
 browser-extension-mv3	src/Fufucode.App/Fufucode.App.csproj	1
 browser-extension-mv3	src/Fufucode.Core/BrowserRelay/BrowserRelayInstaller.cs	1
 service.speech-synthesis	src/Fufucode.App/Features/Plugins/PluginAccess.cs	1
-service.speech-synthesis	src/Fufucode.App/SelfTest/SpeechAcceptance.cs	1
 tool.memory	src/Fufucode.Core/Memory/MemoryNotebook.cs	1
 workspace.terminal	src/Fufucode.App/SelfTest/SelfTestTerminalPlugin.cs	1

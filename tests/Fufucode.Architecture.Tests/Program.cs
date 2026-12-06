@@ -124,6 +124,8 @@ internal static class RemovalCheck
         foreach (var directory in Directory.EnumerateDirectories(Path.Combine(root, "ext")))
         {
             var slug = Path.GetFileName(directory);
+            // 仅本机私有扩展（*.local，被 .gitignore 排除）不纳入跨机共享基线，避免干净克隆与 CI 误报过期。
+            if (slug.EndsWith(".local", StringComparison.OrdinalIgnoreCase)) continue;
             string? id = null;
             var manifest = Path.Combine(directory, "manifest.json");
             if (File.Exists(manifest))

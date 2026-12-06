@@ -10,8 +10,6 @@ using System.Runtime.CompilerServices;
 [assembly: TypeForwardedTo(typeof(global::Fufucode.Core.Backend.HttpMcpTransport))]
 [assembly: TypeForwardedTo(typeof(global::Fufucode.Core.Backend.IMcpTransport))]
 [assembly: TypeForwardedTo(typeof(global::Fufucode.Core.Backend.IModelStreamParser))]
-[assembly: TypeForwardedTo(typeof(global::Fufucode.Core.Backend.INativeSubagentDispatcher))]
-[assembly: TypeForwardedTo(typeof(global::Fufucode.Core.Backend.INativeSubagentFactory))]
 [assembly: TypeForwardedTo(typeof(global::Fufucode.Core.Backend.INativeSubagentRuntime))]
 [assembly: TypeForwardedTo(typeof(global::Fufucode.Core.Backend.IObservablePureCSharpAgentEngine))]
 [assembly: TypeForwardedTo(typeof(global::Fufucode.Core.Backend.IPureCSharpAgentEngine))]

@@ -22,13 +22,7 @@ public sealed partial class GraphProjectService
     {
         var pending = LoadOrganizationReviews(context, c, tx, pendingOnly: true);
         if (plan.Review is null && !options.Reorganization.RequireReview && pending.Count == 0) return;
-        var byParent = graph.Modules.Where(module => module.ParentId is not null).ToLookup(module => module.ParentId!, module => module.Id);
-        var scopeIds = modules.ToHashSet(StringComparer.Ordinal);
-        var descendants = new Queue<string>(modules);
-        while (descendants.TryDequeue(out var id))
-            foreach (var child in byParent[id])
-                if (scopeIds.Add(child)) descendants.Enqueue(child);
-        var scope = scopeIds.Order(StringComparer.Ordinal).ToArray();
+        var scope = GraphModuleScope.CollectDescendants(graph.Modules, modules);
         var ticketIds = tickets.Distinct(StringComparer.Ordinal).ToArray();
         if (plan.Review is { } review)
         {
@@ -37,9 +31,9 @@ public sealed partial class GraphProjectService
                 throw new ArgumentException("Specify a valid observation metric, target and positive ticket counts.");
             if (scope.Length == 0 && ticketIds.Length == 0)
                 throw new ArgumentException("A review requires affected modules or tickets.");
-            var cursor = Convert.ToInt64(Scalar(c, tx, "SELECT COALESCE(MAX(cursor),0) FROM rb_events WHERE project_id=$p",
+            var cursor = Convert.ToInt64(Scalar(c, tx, "SELECT COALESCE(MAX(cursor),0) FROM graph_events WHERE project_id=$p",
                 ("$p", context.AuthorityId)));
-            var model = identity is null ? null : Scalar(c, tx, "SELECT model FROM rb_runs WHERE run_id=$run", ("$run", identity.RunId)) as string;
+            var model = identity is null ? null : Scalar(c, tx, "SELECT model FROM graph_runs WHERE run_id=$run", ("$run", identity.RunId)) as string;
             var baseline = SampleOrganizationWork(context, c, tx, scope, ticketIds, review.Metric,
                 review.BaselineTickets ?? review.AfterCompletedTickets, 0, cursor, latest: true);
             var observation = new OrganizationReview(changeId, plan.Operation, identity?.RunId, model, scope, ticketIds,
@@ -66,11 +60,11 @@ public sealed partial class GraphProjectService
         var work = Query(c, tx, """
             WITH starts AS (
                 SELECT e.ticket_id, MIN(e.cursor) AS first_start
-                FROM rb_events e JOIN graph_run_links l ON l.run_id=json_extract(e.payload_json,'$.runId')
+                FROM graph_events e JOIN graph_runs r ON r.run_id=json_extract(e.payload_json,'$.runId') AND r.executor='graph'
                 WHERE e.project_id=$p AND e.type='run.started' GROUP BY e.ticket_id
             ), completions AS (
                 SELECT e.ticket_id, MIN(e.cursor) AS completed
-                FROM rb_events e JOIN rb_tickets t ON t.ticket_id=e.ticket_id
+                FROM graph_events e JOIN graph_tickets t ON t.ticket_id=e.ticket_id
                 JOIN starts s ON s.ticket_id=e.ticket_id
                 WHERE e.project_id=$p AND e.type='ticket.completed' AND s.first_start>$after
                   AND ($through IS NULL OR e.cursor<=$through) AND t.route='graph'
@@ -84,9 +78,8 @@ public sealed partial class GraphProjectService
             SELECT c.ticket_id,r.run_id,r.started_utc,r.ended_utc,
                 (SELECT json_extract(g.text,'$.modelUsage') FROM graph_entries g WHERE g.project_id=$p AND g.kind='run-result'
                     AND g.actor='executor' AND g.reference=r.run_id AND json_valid(g.text) LIMIT 1)
-            FROM completions c JOIN rb_events e ON e.ticket_id=c.ticket_id AND e.type='run.started' AND e.cursor<c.completed
-            JOIN rb_runs r ON r.run_id=json_extract(e.payload_json,'$.runId')
-            JOIN graph_run_links l ON l.run_id=r.run_id
+            FROM completions c JOIN graph_events e ON e.ticket_id=c.ticket_id AND e.type='run.started' AND e.cursor<c.completed
+            JOIN graph_runs r ON r.run_id=json_extract(e.payload_json,'$.runId') AND r.executor='graph'
             WHERE r.ended_utc IS NOT NULL
             ORDER BY c.completed,e.cursor
             """, row => (Ticket: row.GetString(0), Run: row.GetString(1), Milliseconds: Math.Max(0, row.GetInt64(3) - row.GetInt64(2)),
@@ -141,7 +134,7 @@ public sealed partial class GraphProjectService
         lock (_gate)
         {
             var context = Current;
-            return context.Kernel.Atomic((c, tx) => LoadOrganizationReviews(context, c, tx, changeId: changeId)
+            return context.Authority.Atomic((c, tx) => LoadOrganizationReviews(context, c, tx, changeId: changeId)
                 .Where(item => identity?.Role != GraphExecutionRole.ScopeLead ||
                     item.Modules.Length > 0 && item.Modules.All(module => IsModuleInScope(identity.ModuleIds, module)))
                 .ToArray());

@@ -59,8 +59,13 @@ public static class NativeSessionFactory
         var authority = new ModelAuthority(() => evaluator.Store.Current.GrantsFor(projectRoot), host.GrantCeiling);
         var scripts = new ScriptCatalog(projectRoot, settings.DataRoot, authority, log, () => host.Permissions);
         PureCSharpAgentEngine? activeEngine = null;
-        var configure = authority.Configure(() => activeEngine ?? throw new InvalidOperationException("会话尚未启动。"));
-        var contextRemaining = ContextBudgetCapability.For(log, () => activeEngine?.CompactionThreshold ?? parameters.CompactionThreshold);
+        var kernelTool = KernelCapability.For(
+            log,
+            permissions: host.Permissions,
+            authority: authority,
+            engine: () => activeEngine ?? throw new InvalidOperationException("会话尚未启动。"),
+            scripts: scripts,
+            compactionThreshold: () => activeEngine?.CompactionThreshold ?? parameters.CompactionThreshold);
         var builtin = new ProductionToolDispatcher(workspaceRoot) { SecurityEvaluator = evaluator, CommandServices = host.ApplicationServices,
             EnforceReadBeforeEdit = true,
             WriteIsolation = call =>
@@ -81,35 +86,95 @@ public static class NativeSessionFactory
         builtin.HostExecutionAudit = (call, state, pid) => log.Append(new(state, Call: call, ProcessId: pid,
             ExternalEffects: ProductionToolDispatcher.Describe(call.Name).ExternalEffects));
         bool discoverSkills = skills is null, discoverMcp = mcp is null;
-        skills ??= SkillRegistry.Discover(projectRoot);
-        mcp ??= McpManager.Create(McpConfigLoader.Load(projectRoot,executionRoot:workspaceRoot));
-        var gateway = new McpGatewayDispatcher(builtin, mcp);
+        skills ??= SkillRegistry.DiscoverLive(projectRoot, authority: authority,
+            onChanged: (action, name, scope, hash) => log.Append(new("skill-changed", Detail: $"{action}:{scope}:{name}:{hash}")));
+        skills.Authority ??= authority;
+        skills.OnChanged ??= (action, name, scope, hash) => log.Append(new("skill-changed", Detail: $"{action}:{scope}:{name}:{hash}"));
+        mcp ??= McpManager.LoadLive(projectRoot, executionRoot: workspaceRoot);
+        var gateway = new McpGatewayDispatcher(builtin, mcp)
+        {
+            Authority = authority,
+            OnChanged = (action, name, scope) => log.Append(new("mcp-changed", Detail: $"{action}:{scope}:{name}"))
+        };
         IEnumerable<Capability> BaseRoutes()
         {
-            foreach (var managed in scripts.ManagementTools()) yield return managed;
+            yield return kernelTool;
+            yield return scripts.Tool();
             foreach (var script in scripts.Capabilities) yield return script;
             foreach (var c in builtin.Capabilities) yield return c;
             foreach (var tool in timeline.Tools()) yield return tool;
-            yield return ApprovalCapability.For(host.Permissions);
-            yield return configure;
-            yield return contextRemaining;
-            foreach (var c in host.Tools()) yield return c with { Descriptor = c.Descriptor with { Trust = TrustTier.Host } };
             // 扩展自报效应不可信：一律按外部能力登记。
-            foreach (var c in extensionTools?.Invoke() ?? []) yield return c with { Descriptor = c.Descriptor with { Effects = ToolEffect.Unknown, Trust = TrustTier.External } };
-            if (skills.HasModelInvocableSkills) yield return new(CapabilityDescriptor.External(SkillRegistry.Definition) with { MaxResultChars = 48 * 1024 }, skills.DispatchAsync);
-            if (mcp.HasServers) yield return new(CapabilityDescriptor.External(McpGatewayDispatcher.Definition) with { Pools = [new("mcp", 4)], MaxResultChars = 48 * 1024 }, gateway.DispatchAsync);
+            foreach (var c in extensionTools?.Invoke() ?? [])
+                yield return c with
+                {
+                    Descriptor = c.Descriptor with
+                    {
+                        Effects = ToolEffect.Unknown,
+                        Trust = TrustTier.External,
+                        Source = ToolSource.Extension,
+                        Origin = c.Descriptor.Origin ?? "extension",
+                    }
+                };
+            yield return new(CapabilityDescriptor.External(SkillRegistry.Definition, ToolSource.Meta, "gateway:skill") with
+            {
+                MaxResultChars = 48 * 1024,
+                IsReadOnlyCall = SkillRegistry.IsReadOnlyCall
+            }, skills.DispatchAsync);
+            yield return new(CapabilityDescriptor.External(McpGatewayDispatcher.Definition, ToolSource.Meta, "gateway:mcp") with
+            {
+                Pools = [new("mcp", 4)],
+                MaxResultChars = 48 * 1024,
+                IsReadOnlyCall = McpGatewayDispatcher.IsReadOnlyCall
+            }, gateway.DispatchAsync);
         }
         var childBus = new CapabilityBus(BaseRoutes, host) { Observe = entry => log.Append(entry) };
         var childTools = new Security.SecurityToolDispatcher(childBus, evaluator, audit);
-        if (subagents is null && client is not null && host.ApplicationServices?.Get<INativeSubagentFactory>() is { } factory)
-            subagents = factory.Create(client, childTools, modelId, workspaceRoot,
-                childBus.Catalog().Select(c => c.Definition).ToArray());
-        var subagentTool = subagents?.Wrap(childBus);
+        if (subagents is null)
+        {
+            var artifactDir = Path.Combine(settings.DataRoot, "subagent-artifacts",
+                string.IsNullOrWhiteSpace(sessionId) ? Guid.NewGuid().ToString("N")[..12] : sessionId);
+            var hostSubagentCeiling = !host.Allowed.HasFlag(ToolEffect.Write)
+                ? (host.Subagents ?? SubagentPolicy.Default) with
+                {
+                    AllowedWorkspaces = (host.Subagents ?? SubagentPolicy.Default).AllowedWorkspaces &
+                                        ~(SubagentWorkspaceFlags.SharedRw | SubagentWorkspaceFlags.Worktree),
+                    AllowedEffects = (host.Subagents ?? SubagentPolicy.Default).AllowedEffects & host.Allowed,
+                }
+                : host.Subagents is { } hs
+                    ? hs with { AllowedEffects = hs.AllowedEffects & host.Allowed }
+                    : new SubagentPolicy { AllowedEffects = host.Allowed };
+            var hooks = new SubagentHostHooks
+            {
+                LiveCapabilities = () => BaseRoutes().Where(c => host.Allows(c.Descriptor)).ToArray(),
+                TrackParentWrite = timeline.Track,
+                RunParentWriteTracked = (call, action, ct) => timeline.RunTrackedAsync(call, action, externalEffects: false, ct),
+                ProjectTrust = project =>
+                {
+                    var metadata = new DesktopMetadataStore(new AppDataLayout(workspaces.Pool.DataRoot));
+                    var sourceId = metadata.TryGetProject(project)?.Id;
+                    var trusted = sourceId is not null && metadata.GetPreference("project-trust:" + sourceId) == "trust";
+                    return (sourceId, trusted);
+                },
+                GetImageNormalizer = () => builtin.ImageNormalizer,
+                CommandServices = host.ApplicationServices,
+                HostExecutionAudit = builtin.HostExecutionAudit,
+            };
+            subagents = new SubagentRuntime(
+                client,
+                childTools,
+                modelId,
+                workspaceRoot,
+                projectRoot,
+                workspaces,
+                policyProvider: () => evaluator.Store.Current.Subagents.Intersect(hostSubagentCeiling),
+                hooks: hooks,
+                artifactDirectory: artifactDir);
+        }
         IEnumerable<Capability> Routes()
         {
             foreach (var c in BaseRoutes()) yield return c;
-            if (subagents is { IsActive: true } && subagentTool is not null)
-                yield return new(CapabilityDescriptor.External(subagents.ToolDefinition) with { Pools = [new("subagents", 4)], MaxResultChars = 48 * 1024 }, subagentTool.DispatchAsync);
+            if (subagents is { IsActive: true })
+                yield return new(subagents.BuildDescriptor(), subagents.DispatchAsync);
         }
         var bus = new CapabilityBus(() => Routes().Select(timeline.Track), host)
         {
@@ -158,17 +223,10 @@ public static class NativeSessionFactory
         chat.RefreshSources = async token =>
         {
             token.ThrowIfCancellationRequested();
-            if (discoverSkills) skills = SkillRegistry.Discover(projectRoot);
-            if (discoverMcp)
-            {
-                var configs = McpConfigLoader.Load(projectRoot,executionRoot:workspaceRoot);
-                if (System.Text.Json.JsonSerializer.Serialize(configs) != System.Text.Json.JsonSerializer.Serialize(mcp.Servers))
-                {
-                    var previous = mcp; mcp = McpManager.Create(configs); gateway = new McpGatewayDispatcher(builtin, mcp);
-                    await previous.DisposeAsync().ConfigureAwait(false);
-                }
-            }
+            if (discoverSkills) skills.SyncIfChanged();
+            if (discoverMcp) await mcp.SyncFromDiskIfChangedAsync(token).ConfigureAwait(false);
             chat.UpdateSources(skills, mcp);
+            subagents?.RefreshIfChanged();
         };
 
         if (!string.IsNullOrWhiteSpace(current.ThinkingLevel) && current.ThinkingLevel != "off")

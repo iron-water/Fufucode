@@ -4,11 +4,90 @@ using static Fufucode.AutoDev.Graph.GraphStorage;
 
 namespace Fufucode.AutoDev.Graph;
 
+internal sealed class LiteralBudget(int maximum)
+{
+    private int _remaining = maximum;
+    private int _sectionRemaining = maximum;
+    internal void BeginSection(int allowance) => _sectionRemaining = Math.Min(allowance, _remaining);
+    internal int OmittedFields { get; private set; }
+    internal long OmittedCharacters { get; private set; }
+    internal string? Text(string? value, int limit)
+    {
+        if (value is null) return null;
+        var available = Math.Min(_remaining, _sectionRemaining);
+        var count = Math.Min(value.Length, Math.Min(limit, available));
+        while (count > 0 && Serialize(value[..count]).Length > available) count /= 2;
+        if (count > 0 && char.IsHighSurrogate(value[count - 1])) count--;
+        var result = value[..count];
+        var encoded = Serialize(result).Length;
+        _remaining = Math.Max(0, _remaining - encoded);
+        _sectionRemaining = Math.Max(0, _sectionRemaining - encoded);
+        if (count != value.Length) { OmittedFields++; OmittedCharacters += value.Length - count; }
+        return result;
+    }
+}
+
+/// <summary>Bounded, explicit pages of real graph records. UI snapshots remain complete.</summary>
+internal static class GraphReadIndex
+{
+    internal static string Build(GraphSnapshot snapshot, int moduleOffset, int moduleLimit,
+        bool includeEntries, int entryOffset, int entryLimit)
+    {
+        var previews = new LiteralBudget(14000);
+        var modules = snapshot.Modules.OrderBy(m => m.ParentId is null ? 0 : 1).ThenBy(m => m.Id, StringComparer.Ordinal)
+            .Skip(moduleOffset).Take(moduleLimit).ToArray();
+        var moduleIds = modules.Select(m => m.Id).ToHashSet(StringComparer.Ordinal);
+        var related = snapshot.Relations.Where(r => moduleIds.Contains(r.SourceId) || moduleIds.Contains(r.TargetId)).ToArray();
+        var relations = related.Take(32).ToArray();
+        var tickets = GraphFocusedContext.OrderTickets(snapshot.Tickets, includeAuthorized: false).Take(8).ToArray();
+        var entries = includeEntries ? snapshot.Entries.Skip(entryOffset).Take(entryLimit).ToArray() : [];
+        var runs = GraphFocusedContext.OrderRuns(snapshot.Runs).Take(8).ToArray();
+        var title = previews.Text(snapshot.Title, 192); var purpose = previews.Text(snapshot.Purpose, 1024);
+        var projectedTickets = tickets.Select(t => new { t.Id, title = previews.Text(t.Title, 192), t.Status, t.SessionId,
+            moduleIds = t.ModuleIds.Take(12).ToArray(), omittedModuleIds = Math.Max(0, t.ModuleIds.Length - 12) }).ToArray();
+        var projectedModules = modules.Select(m => new { m.Id, m.ParentId, name = previews.Text(m.Name, 128), summary = previews.Text(m.Summary, 160),
+            sourcePaths = m.SourcePaths.Take(3).Select(p => previews.Text(p, 192)).ToArray(), omittedSourcePaths = Math.Max(0, m.SourcePaths.Length - 3), m.UpdatedUtc }).ToArray();
+        var projectedRelations = relations.Select(r => new { r.Id, r.SourceId, r.TargetId, r.Kind, label = previews.Text(r.Label, 160) }).ToArray();
+        var projectedEntries = entries.Select(e => new { e.Id, e.TicketId, e.ModuleId, e.Kind, e.Actor, text = previews.Text(e.Text, 512),
+            reference = previews.Text(e.Reference, 192), e.CreatedUtc }).ToArray();
+        return Serialize(new
+        {
+            snapshot.ProjectId, snapshot.ProjectPath, title, purpose, snapshot.ProjectStatus, snapshot.Revision, snapshot.IsHistorical,
+            scope = "bounded-project-index", completeSnapshot = false,
+            modules = projectedModules, relations = projectedRelations, tickets = projectedTickets, entries = projectedEntries,
+            runs = runs.Select(r => new { r.Id, r.TicketId, r.Status, r.SessionId, r.StartedUtc, r.EndedUtc }).ToArray(),
+            totals = new { modules = snapshot.Modules.Count, relations = snapshot.Relations.Count, tickets = snapshot.Tickets.Count,
+                entries = snapshot.Entries.Count, runs = snapshot.Runs.Count, revisions = snapshot.Revisions.Count },
+            pagination = new
+            {
+                modules = new { offset = moduleOffset, limit = moduleLimit, returned = modules.Length, total = snapshot.Modules.Count,
+                    hasMore = (long)moduleOffset + modules.Length < snapshot.Modules.Count },
+                entries = new { included = includeEntries, offset = entryOffset, limit = entryLimit, returned = entries.Length,
+                    total = snapshot.Entries.Count, hasMore = !includeEntries && snapshot.Entries.Count > 0 || (long)entryOffset + entries.Length < snapshot.Entries.Count }
+            },
+            omitted = new { modules = snapshot.Modules.Count - modules.Length, relations = snapshot.Relations.Count - relations.Length,
+                relatedRelations = related.Length - relations.Length, tickets = snapshot.Tickets.Count - tickets.Length,
+                entries = snapshot.Entries.Count - entries.Length, runs = snapshot.Runs.Count - runs.Length, textCharacters = previews.OmittedCharacters },
+            fullRead = new { tool = "graph_read", arguments = snapshot.IsHistorical ? new Dictionary<string, object> { ["full"] = true, ["revision"] = snapshot.Revision }
+                : new Dictionary<string, object> { ["full"] = true }, description = "Explicit full:true returns the unabridged stored snapshot. This index contains only literal previews." },
+            focusedRead = new { tool = "graph_context", description = "Pass ticketId/moduleId for bounded relevant records and source facts. Pin revision for stable pagination." }
+        });
+    }
+}
+
 /// <summary>Deterministic excerpts of stored facts. This never generates a semantic summary or pretends to be a full snapshot.</summary>
 internal static class GraphFocusedContext
 {
     private const int ModuleLimit = 24, RelationLimit = 24, TicketLimit = 6;
     private const int RecentLimit = 12, DecisionLimit = 8, SourceLimit = 6, RunLimit = 8;
+
+    internal static IOrderedEnumerable<GraphTicket> OrderTickets(IEnumerable<GraphTicket> tickets, bool includeAuthorized) =>
+        tickets.OrderBy(t => t.Status == "NeedsReconciliation" ? 0 : (includeAuthorized ? t.Status is "Active" or "Authorized" : t.Status == "Active") ? 1 : 2)
+            .ThenByDescending(t => t.UpdatedUtc).ThenBy(t => t.Id, StringComparer.Ordinal);
+
+    internal static IOrderedEnumerable<GraphRun> OrderRuns(IEnumerable<GraphRun> runs) =>
+        runs.OrderBy(r => r.Status == "Unknown" ? 0 : r.Status is "Running" or "StopRequested" ? 1 : 2)
+            .ThenByDescending(r => r.StartedUtc).ThenBy(r => r.Id, StringComparer.Ordinal);
 
     internal static string Build(GraphSnapshot snapshot, string? moduleId, string? ticketId,
         int summaryCharacters = GraphAdaptationPolicy.DefaultSummaryCharacters)
@@ -57,10 +136,8 @@ internal static class GraphFocusedContext
             .OrderBy(r => anchorSet.Contains(r.SourceId) || anchorSet.Contains(r.TargetId) ? 0 : 1)
             .ThenBy(r => r.Id, StringComparer.Ordinal).Take(RelationLimit).ToArray();
         var relationIds = relations.Select(r => r.Id).ToHashSet(StringComparer.Ordinal);
-        var tickets = ticket is not null ? [ticket] : snapshot.Tickets
-            .Where(t => moduleId is null || t.ModuleIds.Any(selectedIds.Contains))
-            .OrderBy(t => t.Status == "NeedsReconciliation" ? 0 : t.Status is "Active" or "Authorized" ? 1 : 2)
-            .ThenByDescending(t => t.UpdatedUtc).ThenBy(t => t.Id, StringComparer.Ordinal).Take(TicketLimit).ToArray();
+        var tickets = ticket is not null ? [ticket] : OrderTickets(
+            snapshot.Tickets.Where(t => moduleId is null || t.ModuleIds.Any(selectedIds.Contains)), includeAuthorized: true).Take(TicketLimit).ToArray();
         var ticketIds = tickets.Select(t => t.Id).ToHashSet(StringComparer.Ordinal);
         bool Relevant(GraphEntry entry) => entry.TicketId is not null && ticketIds.Contains(entry.TicketId)
             || entry.TicketId is null && entry.ModuleId is not null && selectedIds.Contains(entry.ModuleId);
@@ -95,9 +172,7 @@ internal static class GraphFocusedContext
         var sources = snapshot.Entries.Where(e => e.Kind == "source").ToArray();
         var relatedSources = sources.Where(SourceRelevant).OrderBy(e => e.ModuleId is null ? 0 : 1).ThenBy(e => e.Id, StringComparer.Ordinal).ToArray();
         var includedSources = relatedSources.Take(SourceLimit).ToArray();
-        var relatedRuns = snapshot.Runs.Where(r => ticketIds.Contains(r.TicketId) || ticketId is null && r.Status == "Unknown")
-            .OrderBy(r => r.Status == "Unknown" ? 0 : r.Status is "Running" or "StopRequested" ? 1 : 2)
-            .ThenByDescending(r => r.StartedUtc).ThenBy(r => r.Id, StringComparer.Ordinal).ToArray();
+        var relatedRuns = OrderRuns(snapshot.Runs.Where(r => ticketIds.Contains(r.TicketId) || ticketId is null && r.Status == "Unknown")).ToArray();
         var runs = relatedRuns.Take(RunLimit).ToArray();
         var entries = includedDecisions.Concat(includedRecent).Concat(includedSources).ToArray();
         var previews = new LiteralBudget(summaryCharacters);
@@ -185,28 +260,5 @@ internal static class GraphFocusedContext
             limits = new { modules = ModuleLimit, relations = RelationLimit, candidateTickets = TicketLimit, recentEntries = RecentLimit,
                 decisions = DecisionLimit, sources = SourceLimit, runs = RunLimit, encodedLiteralCharacters = summaryCharacters }
         });
-    }
-
-    private sealed class LiteralBudget(int maximum)
-    {
-        private int _remaining = maximum;
-        private int _sectionRemaining = maximum;
-        internal void BeginSection(int allowance) => _sectionRemaining = Math.Min(allowance, _remaining);
-        internal int OmittedFields { get; private set; }
-        internal long OmittedCharacters { get; private set; }
-        internal string? Text(string? value, int limit)
-        {
-            if (value is null) return null;
-            var available = Math.Min(_remaining, _sectionRemaining);
-            var count = Math.Min(value.Length, Math.Min(limit, available));
-            while (count > 0 && Serialize(value[..count]).Length > available) count /= 2;
-            if (count > 0 && char.IsHighSurrogate(value[count - 1])) count--;
-            var result = value[..count];
-            var encoded = Serialize(result).Length;
-            _remaining = Math.Max(0, _remaining - encoded);
-            _sectionRemaining = Math.Max(0, _sectionRemaining - encoded);
-            if (count != value.Length) { OmittedFields++; OmittedCharacters += value.Length - count; }
-            return result;
-        }
     }
 }

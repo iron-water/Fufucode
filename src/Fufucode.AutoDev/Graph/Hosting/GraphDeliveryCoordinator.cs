@@ -20,11 +20,8 @@ internal sealed class GraphDeliveryCoordinator : IDisposable
     private readonly bool allowPublication;
     private readonly HashSet<string> attempted = new(StringComparer.Ordinal);
     private readonly object gate = new();
-    private CancellationTokenSource? active;
-    private string? activeTicket;
     private bool pending, running, disposed;
     private Task drain = Task.CompletedTask;
-    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     internal GraphDeliveryCoordinator(GraphProjectService graph, GraphDevelopmentHost host,
         CancellationToken cancellationToken = default, bool allowPublication = true)
@@ -37,14 +34,6 @@ internal sealed class GraphDeliveryCoordinator : IDisposable
     }
     private void Changed()
     {
-        string? ticket; CancellationTokenSource? source;
-        lock (gate) { if (disposed) return; ticket = activeTicket; source = active; }
-        if (ticket is not null)
-        {
-            try { graph.RequireDeliveryAuthorization(ticket); source?.CancelAfter(graph.RemainingExecutionBudget()); }
-            catch (UnauthorizedAccessException) { try { source?.Cancel(); } catch (ObjectDisposedException) { } }
-            catch (ObjectDisposedException) { }
-        }
         lock (gate)
         {
             if (disposed) return;
@@ -97,48 +86,42 @@ internal sealed class GraphDeliveryCoordinator : IDisposable
                     if (run is null) continue;
                     var receipt = snapshot.Entries.FirstOrDefault(e => e.Kind == "run-result" && e.Reference == run.Id && e.Actor == "executor");
                     if (receipt is null) continue;
-                    using var receiptData = JsonDocument.Parse(receipt.Text);
-                    if (receiptData.RootElement.TryGetProperty("deliveryStatus", out var deliveryStatus) &&
-                        deliveryStatus.GetString() is "DelegatedWork" or "EmptyCandidate") continue;
-                    if (!receiptData.RootElement.TryGetProperty("candidateManifestPath", out var path) || path.ValueKind != JsonValueKind.String) continue;
+                    if (GraphRunEntry.TryGetDeliveryStatus(receipt) is "DelegatedWork" or "EmptyCandidate") continue;
+                    if (GraphRunEntry.TryGetCandidateManifestPath(receipt) is not { } manifestPath) continue;
+                    GraphValidationProposal? proposal = null;
                     var proposalEntry = snapshot.Entries.Where(e => e.TicketId == ticket.Id && e.Kind == "validation-proposal" && e.Actor == "agent")
                         .OrderByDescending(e => e.CreatedUtc).FirstOrDefault(e =>
                         {
-                            try { return JsonSerializer.Deserialize<GraphValidationProposal>(e.Text, Json)?.RunId == run.Id; }
-                            catch (JsonException) { return false; }
+                            var parsed = GraphRunEntry.TryParseValidationProposal(e);
+                            if (parsed?.RunId != run.Id) return false;
+                            proposal = parsed;
+                            return true;
                         });
-                    if (proposalEntry is null) continue;
-                    var proposal = JsonSerializer.Deserialize<GraphValidationProposal>(proposalEntry.Text, Json)!;
+                    if (proposalEntry is null || proposal is null) continue;
                     var repairTicketIds = snapshot.Entries.Where(e => e.Kind == "integration-repair" && e.TicketId is not null &&
-                        JsonSerializer.Deserialize<GraphIntegrationRepairBinding>(e.Text, Json)?.OriginalTicketId == ticket.Id)
+                        JsonSerializer.Deserialize<GraphIntegrationRepairBinding>(e.Text, GraphStorage.Json)?.OriginalTicketId == ticket.Id)
                         .Select(e => e.TicketId!).ToHashSet(StringComparer.Ordinal);
                     var repairRuns = snapshot.Runs.Where(r => repairTicketIds.Contains(r.TicketId) && r.Status == "Completed")
                         .OrderByDescending(r => r.StartedUtc).ToArray();
                     var authorizationVersion = JsonSerializer.Serialize(graph.ReadOptions()) + ":" + string.Join(",",
                         snapshot.Entries.Where(e => e.Kind is "Veto" or "Stop" or "veto-lifted" or "purpose" or "options").Select(e => e.Id + e.Text));
                     var key = run.Id + ":" + proposalEntry.Id + ":" + string.Join(",", repairRuns.Select(r => r.Id)) + ":" + authorizationVersion;
-                    var remainingBudget = graph.RemainingExecutionBudget();
                     lock (gate)
                     {
                         if (!attempted.Add(key) || disposed) continue;
-                        active = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
-                        active.CancelAfter(remainingBudget);
-                        activeTicket = ticket.Id;
                     }
+                    using var authorization = new GraphValidationAuthorization(graph, ticket.Id, lifetime.Token);
                     GraphCandidateValidation? candidate = null;
                     try
                     {
                         graph.RequireDeliveryAuthorization(ticket.Id);
                         if (!ticket.Acceptance.All(a => proposal.CoveredCriteria.Contains(a, StringComparer.Ordinal)))
                             throw new InvalidOperationException("Validation proposal does not cover the complete current acceptance contract.");
-                        var token = active.Token;
-                        candidate = await host.ValidateCandidateAsync(ticket.Id, path.GetString()!,
+                        var token = authorization.Token;
+                        candidate = await host.ValidateCandidateAsync(ticket.Id, manifestPath,
                             new(proposal.Executable, proposal.Arguments, TimeSpan.FromSeconds(proposal.TimeoutSeconds)), token).ConfigureAwait(false);
                         if (!host.VerifyCurrent(candidate)) throw new InvalidOperationException("Candidate verification did not pass: " + candidate.Receipt.Status + " " + candidate.Receipt.Error);
-                        string? repairedJournal = (await host.RecoverIntegrationsAsync(token).ConfigureAwait(false))
-                            .Where(r => r.TicketId == ticket.Id && r.RunId == run.Id &&
-                                r.Transaction.Status is Fufucode.Core.Automation.ManagedIntegrationStatus.Prepared or Fufucode.Core.Automation.ManagedIntegrationStatus.Integrated)
-                            .Select(r => r.Transaction.JournalPath).LastOrDefault();
+                        var repairedJournal = await host.FindPendingIntegrationJournalAsync(ticket.Id, run.Id, token).ConfigureAwait(false);
                         foreach (var repairRun in repairRuns)
                         {
                             var binding = await host.GetIntegrationRepairBindingAsync(repairRun.TicketId, token).ConfigureAwait(false);
@@ -169,10 +152,6 @@ internal sealed class GraphDeliveryCoordinator : IDisposable
                             { graph.RecordHostInspection(ticket.Id, JsonSerializer.Serialize(new { phase = "repair-not-started", error = repairError.Message })); }
                         }
                     }
-                    finally
-                    {
-                        lock (gate) { activeTicket = null; active?.Dispose(); active = null; }
-                    }
                 }
             }
         }
@@ -189,14 +168,12 @@ internal sealed class GraphDeliveryCoordinator : IDisposable
     }
     public void Dispose()
     {
-        CancellationTokenSource? source;
         lock (gate)
         {
-            if (disposed) return; disposed = true;
-            source = active;
+            if (disposed) return;
+            disposed = true;
         }
         graph.Changed -= Changed;
-        try { source?.Cancel(); } catch (ObjectDisposedException) { }
         lifetime.Cancel();
     }
 }

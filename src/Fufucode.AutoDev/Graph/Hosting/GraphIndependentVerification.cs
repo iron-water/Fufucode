@@ -6,8 +6,6 @@ using static Fufucode.AutoDev.Graph.GraphStorage;
 
 namespace Fufucode.App.Integration;
 
-internal sealed class GraphIndependentReviewException(string message) : InvalidOperationException(message);
-
 internal static class GraphIndependentVerification
 {
     private sealed record ReviewVerdict(int CriterionId, string Verdict, string Reason);

@@ -1,6 +1,6 @@
 using System.Text.Json;
 using Fufucode.App.Abstractions.Graph;
-using Fufucode.Core.Automation.Rebirth;
+using Fufucode.Core.Automation;
 using Microsoft.Data.Sqlite;
 using static Fufucode.AutoDev.Graph.GraphStorage;
 
@@ -20,26 +20,25 @@ public sealed partial class GraphProjectService
         lock (_gate)
         {
             HumanOnly(); var context = Current; purpose = Required(purpose, nameof(purpose));
-            var priorPurpose = context.Kernel.ReadSnapshot(context.AuthorityId).Brief.Brief.Statement;
+            var priorPurpose = context.Authority.Atomic((c, tx) => GraphAuthority.GetProject(c, tx, context.AuthorityId).Purpose);
             Change(context, "Human updated project purpose", (c, tx) =>
             {
-                var snapshot = context.Kernel.ReadSnapshot(context.AuthorityId);
-                var options = Options(context, c, tx);
-                var prior = snapshot.Brief.Brief;
-                var brief = prior with { Statement = purpose, Objectives = [purpose], Acceptance = [purpose],
-                    AllowedPaths = prior.AllowedPaths.Length == 0 ? [context.Path] : prior.AllowedPaths,
-                    BudgetMinutes = Math.Max(1, options.BudgetMinutes), ComputeQuota = options.ComputeQuota };
-                context.Kernel.UpdateBrief(CommandId(), context.AuthorityId, snapshot.Project.BriefVersion, brief, "human", Now());
-                Entry(context, c, tx, null, null, "purpose", Serialize(new { before = prior.Statement, after = purpose, beforeVersion = snapshot.Project.BriefVersion, afterVersion = snapshot.Project.BriefVersion + 1 }));
-                foreach (var ticket in snapshot.Tickets.Where(t => t.Status is not (RebirthTicketStatus.Done or RebirthTicketStatus.Cancelled)))
-                    if (prior.Statement.Length > 0 && prior.Statement != purpose)
+                var project = GraphAuthority.GetProject(c, tx, context.AuthorityId);
+                var prior = project.Purpose;
+                var allowedPaths = project.AllowedPaths.Length == 0 ? new[] { context.Path } : project.AllowedPaths;
+                context.Authority.UpdateMandate(CommandId(), context.AuthorityId, project.BriefVersion, purpose, [purpose],
+                    allowedPaths, project.AutonomyMode, "human", Now());
+                Entry(context, c, tx, null, null, "purpose", Serialize(new { before = prior, after = purpose, beforeVersion = project.BriefVersion, afterVersion = project.BriefVersion + 1 }));
+                if (prior.Length > 0 && prior != purpose)
+                {
+                    foreach (var ticket in GraphAuthority.ReadTickets(c, tx, context.AuthorityId).Where(t => t.Status is not (GraphTicketState.Done or GraphTicketState.Cancelled)))
                     {
                         Entry(context, c, tx, ticket.Id, null, "conflict", "Human purpose changed; the ticket retains its original mandate version. Review its scope against the new purpose.", null, "system");
-                        Entry(context, c, tx, ticket.Id, null, "mandate-invalidated", Serialize(new { prior = snapshot.Project.BriefVersion, current = snapshot.Project.BriefVersion + 1 }), null, "host");
+                        Entry(context, c, tx, ticket.Id, null, "mandate-invalidated", Serialize(new { prior = project.BriefVersion, current = project.BriefVersion + 1 }), null, "host");
                     }
-                if (prior.Statement.Length > 0 && prior.Statement != purpose)
                     foreach (var request in Organization(context, c, tx).Messages.Where(m => m.IsOpenRequest && m.BlockingRunId is not null))
                         CancelBlockingRequest(request, "The human project purpose changed.");
+                }
                 return true;
             });
             if (priorPurpose.Length != 0 && priorPurpose != purpose)
@@ -66,7 +65,7 @@ public sealed partial class GraphProjectService
         lock (_gate)
         {
             HumanOnly(); context = Current; cancellationToken.ThrowIfCancellationRequested();
-            var priorOptions = context.Kernel.Atomic((c, tx) => Options(context, c, tx));
+            var priorOptions = context.Authority.Atomic((c, tx) => Options(context, c, tx));
             gatesChanged = Serialize(priorOptions.Gates) != Serialize(options.Gates) || priorOptions.Supervision != options.Supervision ||
                 priorOptions.AllowLeadGateChanges != options.AllowLeadGateChanges ||
                 priorOptions.Adaptation.StrictPauseAfter != options.Adaptation.StrictPauseAfter ||
@@ -86,22 +85,17 @@ public sealed partial class GraphProjectService
                     ReturnUnstartedWakeBatches(context, before.Gates, options.Gates);
                     RecordGateChange(context, c, tx, before, options, "Operator updated Graph options", CommandId(), "human");
                 }
-                Execute(c, tx, "UPDATE graph_state SET options_json=$json WHERE project_id=$id", ("$json", Serialize(options)), ("$id", context.AuthorityId));
+                Execute(c, tx, "UPDATE graph_projects SET options_json=$json WHERE project_id=$id", ("$json", Serialize(options)), ("$id", context.AuthorityId));
                 if (options.BudgetMinutes != before.BudgetMinutes && context.Runs.Count == 0)
-                    Execute(c, tx, "UPDATE graph_state SET budget_started_utc=NULL WHERE project_id=$id", ("$id", context.AuthorityId));
-                var snapshot = context.Kernel.ReadSnapshot(context.AuthorityId);
-                if (!string.IsNullOrWhiteSpace(snapshot.Brief.Brief.Statement) &&
-                    (options.BudgetMinutes != before.BudgetMinutes || options.ComputeQuota != before.ComputeQuota))
-                    context.Kernel.UpdateBrief(CommandId(), context.AuthorityId, snapshot.Project.BriefVersion,
-                        snapshot.Brief.Brief with { BudgetMinutes = Math.Max(1, options.BudgetMinutes), ComputeQuota = options.ComputeQuota }, "human", Now());
-                if (stop) Execute(c, tx, "UPDATE graph_state SET autonomy=0 WHERE project_id=$id", ("$id", context.AuthorityId));
+                    Execute(c, tx, "UPDATE graph_projects SET budget_started_utc=NULL WHERE project_id=$id", ("$id", context.AuthorityId));
+                if (stop) Execute(c, tx, "UPDATE graph_projects SET autonomy=0 WHERE project_id=$id", ("$id", context.AuthorityId));
                 Entry(context, c, tx, null, null, "options", Serialize(new { before, after = options }));
                 return true;
             });
             if (stop) context.AutonomyCancellation?.Cancel();
             else if (options.BudgetMinutes != priorOptions.BudgetMinutes && context.Runs.Count > 0)
             {
-                var started = context.Kernel.Atomic((c, tx) => Scalar(c, tx, "SELECT budget_started_utc FROM graph_state WHERE project_id=$id", ("$id", context.AuthorityId)));
+                var started = context.Authority.Atomic((c, tx) => Scalar(c, tx, "SELECT budget_started_utc FROM graph_projects WHERE project_id=$id", ("$id", context.AuthorityId)));
                 var remaining = options.BudgetMinutes * 60_000L - (Now() - Convert.ToInt64(started));
                 foreach (var run in context.Runs.Values)
                     if (remaining <= 0) run.Cancellation.Cancel();
@@ -113,8 +107,8 @@ public sealed partial class GraphProjectService
         {
             lock (_gate)
             {
-                var brief = context.Kernel.ReadSnapshot(context.AuthorityId).Brief.Brief;
-                if (!string.IsNullOrWhiteSpace(brief.Statement)) StartAutonomy(context);
+                var purpose = context.Authority.Atomic((c, tx) => GraphAuthority.GetProject(c, tx, context.AuthorityId).Purpose);
+                if (!string.IsNullOrWhiteSpace(purpose)) StartAutonomy(context);
                 if (gatesChanged) ReconcileConfiguredWakes(context);
             }
         }
@@ -124,8 +118,8 @@ public sealed partial class GraphProjectService
         Deserialize<GraphModule>(Scalar(c, tx, "SELECT module_json FROM graph_modules WHERE project_id=$project AND module_id=$id",
             ("$project", context.AuthorityId), ("$id", id)) as string ?? throw new KeyNotFoundException("Unknown module: " + id));
 
-    private static RebirthTicket Ticket(ProjectContext context, string id) => context.Kernel.ReadSnapshot(context.AuthorityId).Tickets
-        .SingleOrDefault(t => t.Id == id) ?? throw new KeyNotFoundException("Unknown ticket in this project: " + id);
+    private static GraphTicketRecord Ticket(ProjectContext context, string id) =>
+        context.Authority.Atomic((c, tx) => GraphAuthority.GetProjectTicket(c, tx, context.AuthorityId, id));
 
     public GraphModule UpsertModule(string? id, string? parentId, string name, string summary, string[] sourcePaths)
     {
@@ -238,11 +232,11 @@ public sealed partial class GraphProjectService
             var created = Change(context, "Created work ticket", (c, tx) =>
             {
                 foreach (var moduleId in modules) Module(context, c, tx, moduleId);
-                var authority = context.Kernel.ReadSnapshot(context.AuthorityId);
-                var ticket = context.Kernel.CreateTicket(CommandId(), context.AuthorityId, title, goal, criteria,
-                    "graph", "graph", Now(), planVersion: authority.Project.BriefVersion,
+                var project = GraphAuthority.GetProject(c, tx, context.AuthorityId);
+                var ticket = context.Authority.CreateTicket(CommandId(), context.AuthorityId, title, goal, criteria,
+                    "graph", "graph", Now(), planVersion: project.BriefVersion,
                     ticketId: _agentCommand is null ? Id("ticket") : "ticket-" + Hash(_agentCommand)[..24],
-                    mandateJson: Serialize(new { purposeVersion = authority.Project.BriefVersion, graphRevision = Revision(context, c, tx), actor = _actor, moduleIds = modules }));
+                    mandateJson: Serialize(new { purposeVersion = project.BriefVersion, graphRevision = project.Revision, actor = _actor, moduleIds = modules }));
                 foreach (var moduleId in modules)
                     Execute(c, tx, "INSERT INTO graph_ticket_modules VALUES($ticket,$module)", ("$ticket", ticket.Id), ("$module", moduleId));
                 Entry(context, c, tx, ticket.Id, null, "ticket-created", Serialize(new { title, goal, moduleIds = modules, acceptance = criteria }));
@@ -305,8 +299,8 @@ public sealed partial class GraphProjectService
         if (!ticket.Acceptance.Contains(criterion, StringComparer.Ordinal)) throw new ArgumentException("Evidence criterion must match a current ticket acceptance condition.");
         var evidenceKind = kind.ToLowerInvariant() switch
         {
-            "artifact" => RebirthEvidenceKind.Artifact, "test" => RebirthEvidenceKind.Test,
-            "review" => RebirthEvidenceKind.Review, "note" => RebirthEvidenceKind.Note,
+            "artifact" => GraphEvidenceKind.Artifact, "test" => GraphEvidenceKind.Test,
+            "review" => GraphEvidenceKind.Review, "note" => GraphEvidenceKind.Note,
             _ => throw new ArgumentException("Model evidence cannot claim human acceptance.")
         };
         EvidenceFile(context, Required(reference, nameof(reference)));
@@ -314,15 +308,16 @@ public sealed partial class GraphProjectService
         // The authority allows evidence without a run; provenance keeps the active run in correspondence.
         if (runId is not null)
         {
-            var run = context.Kernel.ReadSnapshot(context.AuthorityId).Runs.SingleOrDefault(r => r.Id == runId && r.TicketId == ticketId)
-                ?? throw new ArgumentException("Evidence run must belong to this ticket.");
-            if (run.Status is RebirthRunStatus.Running or RebirthRunStatus.Queued)
+            var run = GraphAuthority.TryGetProjectRun(c, tx, context.AuthorityId, runId);
+            if (run is null || run.TicketId != ticketId)
+                throw new ArgumentException("Evidence run must belong to this ticket.");
+            if (run.Status is GraphRunState.Running or GraphRunState.Queued)
             {
                 Entry(context, c, tx, ticketId, null, "evidence-claim", Serialize(new { runId, kind, criterion, reference, passed }));
                 return new { status = "claim-recorded", runId, criterion };
             }
         }
-        var evidence = context.Kernel.AddEvidence(CommandId(), ticketId, runId, evidenceKind, criterion,
+        var evidence = context.Authority.AddEvidence(CommandId(), ticketId, runId, evidenceKind, criterion,
             Required(reference, nameof(reference)), passed, _actor, Now());
         FingerprintEvidence(context, c, tx, evidence, _actor);
         return evidence;
@@ -343,7 +338,7 @@ public sealed partial class GraphProjectService
         return file;
     }
 
-    private void FingerprintEvidence(ProjectContext context, SqliteConnection c, SqliteTransaction tx, RebirthEvidence evidence, string actor)
+    private void FingerprintEvidence(ProjectContext context, SqliteConnection c, SqliteTransaction tx, GraphEvidenceRecord evidence, string actor)
     {
         var file = EvidenceFile(context, evidence.Reference);
         if (file is null)
@@ -355,7 +350,7 @@ public sealed partial class GraphProjectService
         using var stream = File.OpenRead(file);
         var size = stream.Length;
         var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(stream)).ToLowerInvariant();
-        Execute(c, tx, "INSERT INTO graph_evidence_sources VALUES($id,$file,$hash,$size,$now)",
+        Execute(c, tx, "UPDATE graph_evidence SET file_path=$file,content_hash=$hash,content_size=$size,observed_utc=$now WHERE evidence_id=$id",
             ("$id", evidence.Id), ("$file", file), ("$hash", hash), ("$size", size), ("$now", Now()));
         Entry(context, c, tx, evidence.TicketId, null, "evidence-source", Serialize(new
             { evidence.Id, contentHash = hash, contentSize = size, producer = actor }), file, actor);
@@ -369,7 +364,7 @@ public sealed partial class GraphProjectService
             Change(context, "Linked execution session", (c, tx) =>
             {
                 Ticket(context, ticketId);
-                Execute(c, tx, "INSERT INTO graph_ticket_links VALUES($id,$session) ON CONFLICT(ticket_id) DO UPDATE SET session_id=$session", ("$id", ticketId), ("$session", sessionId));
+                Execute(c, tx, "UPDATE graph_tickets SET session_id=$session WHERE ticket_id=$id", ("$id", ticketId), ("$session", sessionId));
                 Execute(c, tx, "INSERT OR IGNORE INTO graph_session_links VALUES($project,$session,$ticket)", ("$project", context.AuthorityId), ("$session", sessionId), ("$ticket", ticketId));
                 Entry(context, c, tx, ticketId, null, "session", "Linked session", sessionId);
                 return true;
@@ -409,27 +404,21 @@ public sealed partial class GraphProjectService
                 else
                     RequireVersionedDelivery(ticketId);
                 var sources = Query(c, tx, """
-                    SELECT s.evidence_id,s.file_path,s.content_hash,s.content_size FROM graph_evidence_sources s
-                    JOIN rb_evidence e ON e.evidence_id=s.evidence_id WHERE e.ticket_id=$id AND e.valid=1
+                    SELECT evidence_id,file_path,content_hash,content_size FROM graph_evidence
+                    WHERE ticket_id=$id AND valid=1 AND file_path IS NOT NULL
                     """, r => (Id: r.GetString(0), File: r.GetString(1), Hash: r.GetString(2), Size: r.GetInt64(3)), ("$id", ticketId));
                 var stale = false;
                 foreach (var source in sources)
                 {
-                    var changed = !File.Exists(source.File);
-                    if (!changed)
-                    {
-                        using var stream = File.OpenRead(source.File);
-                        changed = stream.Length != source.Size || Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(stream)).ToLowerInvariant() != source.Hash;
-                    }
-                    if (!changed) continue;
+                    if (ManagedFileGuard.FileMatches(source.File, source.Hash, source.Size)) continue;
                     stale = true;
-                    context.Kernel.InvalidateEvidence(CommandId(), source.Id, "Evidence file changed or disappeared after recording", Now());
+                    context.Authority.InvalidateEvidence(CommandId(), source.Id, "Evidence file changed or disappeared after recording", Now());
                     Entry(context, c, tx, ticketId, null, "conflict", "Evidence content changed; previous passing evidence invalidated", source.File, "system");
                 }
                 if (stale) return false;
                 RequireConfiguredVerification(context, c, tx, ticket, evidenceReference, Options(context, c, tx).Gates);
                 RequireIndependentAcceptance(context, c, tx, ticket, evidenceReference);
-                context.Kernel.AcceptTicket(CommandId(), ticketId, evidenceReference, Now());
+                context.Authority.AcceptTicket(CommandId(), ticketId, evidenceReference, Now());
                 return true;
             });
             if (!accepted) throw new InvalidOperationException("Evidence changed or disappeared; record fresh evidence before accepting this ticket.");
@@ -445,13 +434,13 @@ public sealed partial class GraphProjectService
             Change(context, "Human vetoed ticket", (c, tx) =>
             {
                 Ticket(context, ticketId);
-                context.Kernel.RecordVeto(CommandId(), context.AuthorityId, ticketId, "ticket:" + ticketId, "ticket", reason, "human", Now());
+                context.Authority.RecordVeto(CommandId(), context.AuthorityId, ticketId, "ticket:" + ticketId, "ticket", reason, "human", Now());
                 foreach (var request in Organization(context, c, tx).Messages.Where(m => m.IsOpenRequest && m.Content.BlocksTicketId == ticketId))
                     CancelBlockingRequest(request, "Human vetoed the original work.");
                 if (context.Runs.TryGetValue(ticketId, out var run))
                 {
                     run.StopRequested = true;
-                    Execute(c, tx, "UPDATE graph_run_links SET stop_requested=1 WHERE run_id=$id", ("$id", run.Id));
+                    Execute(c, tx, "UPDATE graph_runs SET stop_requested=1 WHERE run_id=$id", ("$id", run.Id));
                 }
                 return true;
             });
@@ -470,14 +459,15 @@ public sealed partial class GraphProjectService
             HumanOnly(); var context = Current; Required(reason, nameof(reason));
             Change(context, "Human lifted ticket veto", (c, tx) =>
             {
-                var authority = context.Kernel.ReadSnapshot(context.AuthorityId);
-                Ticket(context, ticketId); RejectInFlight(context, authority, ticketId);
-                var vetoes = authority.Decisions.Where(d => d.Kind == RebirthDecisionKind.Veto && d.Status == "Active"
-                    && d.Target == "ticket:" + ticketId && (d.TicketId is null || d.TicketId == ticketId)).ToArray();
+                Ticket(context, ticketId); RejectInFlight(context, c, tx, ticketId);
+                var vetoes = Query(c, tx, """
+                    SELECT decision_id FROM graph_decisions
+                    WHERE project_id=$p AND kind='Veto' AND status='Active' AND target=$target AND (ticket_id IS NULL OR ticket_id=$t)
+                    """, r => r.GetString(0), ("$p", context.AuthorityId), ("$target", "ticket:" + ticketId), ("$t", ticketId)).ToArray();
                 if (vetoes.Length == 0) throw new InvalidOperationException("This ticket has no active ticket-scoped veto to lift.");
-                foreach (var veto in vetoes)
-                    context.Kernel.LiftVeto(CommandId(), context.AuthorityId, veto.Id, "human", Now());
-                Entry(context, c, tx, ticketId, null, "veto-lifted", Serialize(new { reason, decisionIds = vetoes.Select(d => d.Id).ToArray() }), null, "human");
+                foreach (var vetoId in vetoes)
+                    context.Authority.LiftVeto(CommandId(), context.AuthorityId, vetoId, "human", Now());
+                Entry(context, c, tx, ticketId, null, "veto-lifted", Serialize(new { reason, decisionIds = vetoes }), null, "human");
                 return true;
             });
         }
@@ -499,11 +489,10 @@ public sealed partial class GraphProjectService
             resolution = "Kernel verified the host receipt: no side effects were dispatched; no active run may be replayed.";
             Change(context, "Kernel reconciled unknown ticket outcome", (c, tx) =>
             {
-                var authority = context.Kernel.ReadSnapshot(context.AuthorityId);
-                var ticket = Ticket(context, ticketId); RejectInFlight(context, authority, ticketId);
-                if (ticket.Status != RebirthTicketStatus.NeedsReconciliation)
+                var ticket = Ticket(context, ticketId); RejectInFlight(context, c, tx, ticketId);
+                if (ticket.Status != GraphTicketState.NeedsReconciliation)
                     throw new InvalidOperationException("Only an unknown-outcome ticket can be reconciled.");
-                context.Kernel.ReconcileTicket(CommandId(), ticketId, resolution, Now());
+                context.Authority.ReconcileTicket(CommandId(), ticketId, resolution, Now());
                 Entry(context, c, tx, ticketId, null, "reconciliation", resolution, null, "host");
                 return true;
             });
@@ -511,9 +500,9 @@ public sealed partial class GraphProjectService
         }
     }
 
-    private static void RejectInFlight(ProjectContext context, RebirthSnapshot authority, string ticketId)
+    private static void RejectInFlight(ProjectContext context, SqliteConnection c, SqliteTransaction tx, string ticketId)
     {
-        if (context.Runs.ContainsKey(ticketId) || authority.Runs.Any(r => r.TicketId == ticketId && r.Status is RebirthRunStatus.Queued or RebirthRunStatus.Running))
+        if (context.Runs.ContainsKey(ticketId) || GraphAuthority.HasActiveRun(c, tx, ticketId))
             throw new InvalidOperationException("Wait for the actual execution terminal receipt before changing its recovery decisions.");
     }
 
@@ -530,7 +519,7 @@ public sealed partial class GraphProjectService
         {
             HumanOnly(); var context = Current;
             if (context.Scan is { IsCompleted: false }) return context.Scan.WaitAsync(cancellationToken);
-            var options = context.Kernel.Atomic((c, tx) => Options(context, c, tx));
+            var options = context.Authority.Atomic((c, tx) => Options(context, c, tx));
             if (!options.Enabled) throw new InvalidOperationException("Graph is disabled.");
             var task = ScanProjectAsync(context, options.ScanDepth, cancellationToken); context.Scan = task; return task;
         }

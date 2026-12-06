@@ -23,8 +23,11 @@ namespace Fufucode.App;
 
 public partial class MainWindow
 {
-    private sealed record GraphWorkspace(IGraphProjectService Service, GraphWorkspaceViewModel Model,
-        Control Main, IReadOnlyDictionary<string, Control> Panels);
+    private sealed record GraphWorkspace(GraphProjectRuntime Runtime, GraphWorkspaceViewModel Model,
+        Control Main, IReadOnlyDictionary<string, Control> Panels)
+    {
+        public GraphProjectService Service => Runtime.Service;
+    }
     private readonly ConcurrentDictionary<string, GraphWorkspace> _graphProjects = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Border> _graphPanelSlots = new(StringComparer.Ordinal);
     private readonly Border _graphMainHost = new();
@@ -195,25 +198,23 @@ public partial class MainWindow
         var project = metadata.GetOrCreateProject(full);
         if (!_graphProjects.TryGetValue(project.Id, out var workspace))
         {
-            GraphProjectService? service = null;
-            GraphDevelopmentHost? developmentHost = null;
-            var executor = new GraphNativeExecutor(GraphLayout,
-                request => service is null ? null : new GraphToolHandler(service, request.ProjectPath, request.Identity),
-                async session => await Dispatcher.UIThread.InvokeAsync<IDisposable?>(() =>
+            var runtime = new GraphProjectRuntime(
+                GraphLayout,
+                project.Id,
+                full,
+                attachApproval: async session => await Dispatcher.UIThread.InvokeAsync<IDisposable?>(() =>
                 {
                     var dialogs = new ExtensionUiDialogHost(this);
                     dialogs.Attach(session.Chat);
                     return new GraphApprovalLease(dialogs);
-                }), sessionInUse: id => _sideSession?.Session.Id == id ||
-                    SessionWindowRegistry.TryGetOwner(id, out _, out _),
-                authorize: request => service?.IsRunAuthorized(request.ProjectPath, request.TicketId, request.RunId) == true,
-                resolveRepair: request => developmentHost?.GetIntegrationRepairBindingAsync(request.TicketId) ?? Task.FromResult<GraphIntegrationRepairBinding?>(null));
-            service = new GraphProjectService(GraphLayout.Root, executor);
-            service.SetProject(project.Id, full);
+                }),
+                sessionInUse: id => _sideSession?.Session.Id == id ||
+                    SessionWindowRegistry.TryGetOwner(id, out _, out _));
+            var service = runtime.Service;
             if (service.ReadOptions().Enabled != GraphEnabled)
                 service.SaveOptionsAsync(service.ReadOptions() with { Enabled = GraphEnabled }).GetAwaiter().GetResult();
-            var model = new GraphWorkspaceViewModel(service);
-            developmentHost = InitializeGraphDevelopment(service, model);
+            InitializeGraphDevelopment(runtime);
+            var model = new GraphWorkspaceViewModel(service, runtime);
             var panels = new Dictionary<string, Control>(StringComparer.Ordinal)
             {
                 ["graph-properties"] = new GraphPropertiesView(model),
@@ -221,7 +222,7 @@ public partial class MainWindow
                 ["graph-history"] = new GraphHistoryView(model),
                 ["graph-minimap"] = new GraphMiniMapView(model)
             };
-            workspace = new(service, model, new GraphPageView(model, GraphCommandBar), panels);
+            workspace = new(runtime, model, new GraphPageView(model, GraphCommandBar), panels);
             _graphProjects.TryAdd(project.Id, workspace);
             model.RevealPanelRequested += page => Dispatcher.UIThread.Post(() =>
             {

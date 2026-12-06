@@ -1,5 +1,4 @@
 using Fufucode.App.Abstractions.Graph;
-using Fufucode.Core.Automation.Rebirth;
 using Microsoft.Data.Sqlite;
 using static Fufucode.AutoDev.Graph.GraphStorage;
 
@@ -7,60 +6,30 @@ namespace Fufucode.AutoDev.Graph;
 
 public sealed partial class GraphProjectService
 {
-    private string? _organizationHostActor;
-    private GraphOrganizationSnapshot SendHostOrganizationMessage(string commandId, GraphMessageDraft message)
-    {
-        lock (_gate)
-        {
-            var previous = _organizationHostActor;
-            _organizationHostActor = "host";
-            try { return SendOrganizationMessage(commandId, message); }
-            finally { _organizationHostActor = previous; }
-        }
-    }
+    private GraphOrganizationSnapshot SendHostOrganizationMessage(string commandId, GraphMessageDraft message) =>
+        SendOrganizationMessageCore(commandId, message, null, "host");
 
     private GraphOrganizationSnapshot Organization(ProjectContext context, SqliteConnection c, SqliteTransaction tx)
-    {
-        var state = ReadStoredOrganization(context, c, tx);
-        var decisions = context.Kernel.ReadSnapshot(context.AuthorityId).Decisions;
-        return state with { Controls = state.Controls.Select(control => control with
-        {
-            Status = decisions.Any(d => d.Id == control.DecisionId && d.Status == "Active")
-                ? GraphControlStatus.Effective : GraphControlStatus.Revoked
-        }).ToArray() };
-    }
+        => ReadStoredOrganization(context, c, tx);
 
     public GraphOrganizationSnapshot ReadOrganizationSnapshot()
     {
-        lock (_gate) { var context = Current; return context.Kernel.Atomic((c, tx) => Organization(context, c, tx)); }
+        lock (_gate) { var context = Current; return context.Authority.Atomic((c, tx) => Organization(context, c, tx)); }
     }
 
-    public GraphResponsibility? ResolveOrganizationResponsibility(string ticketId, GraphExecutionRole role)
+    private string OrganizationActor(GraphOrganizationSnapshot state, GraphExecutionIdentity? identity, bool lead = false, string? actorOverride = null)
     {
-        lock (_gate)
-        {
-            OrganizationScope(null, ticketId, null);
-            var state = ReadOrganizationSnapshot();
-            if (role == GraphExecutionRole.ProjectLead) return state.Responsibilities.Single(r => r.Role == role);
-            var matches = state.Responsibilities.Where(r => r.OwnsTicket(ticketId) && r.Role == role).ToArray();
-            if (matches.Length > 1) throw new InvalidOperationException("Ambiguous ticket responsibility; explicit delegation required.");
-            return matches.SingleOrDefault();
-        }
-    }
-
-    private string OrganizationActor(GraphOrganizationSnapshot state, GraphExecutionIdentity? identity, bool lead = false)
-    {
-        if (identity is null) { HumanOnly(); return _organizationHostActor ?? "human"; }
+        if (identity is null) { HumanOnly(); return actorOverride ?? "human"; }
         var member = state.Responsibilities.SingleOrDefault(r => r.Id == identity.ResponsibilityId)
             ?? throw new InvalidOperationException("Unregistered execution responsibility.");
-        if (member.Role != identity.Role || (member.Role is GraphExecutionRole.Executor or GraphExecutionRole.Verifier && !member.OwnsTicket(identity.TicketId)) ||
+        if (member.Role != identity.Role || (member.Role == GraphExecutionRole.Executor && !member.OwnsTicket(identity.TicketId)) ||
             !member.ModuleIds.Order().SequenceEqual(identity.ModuleIds.Order()))
             throw new InvalidOperationException("Execution identity no longer matches organization.");
         if (lead && member.Role is not (GraphExecutionRole.ProjectLead or GraphExecutionRole.ScopeLead))
             throw new InvalidOperationException("Lead responsibility required.");
         if (string.IsNullOrWhiteSpace(identity.RunId)) throw new InvalidOperationException("Host run identity required.");
-        var run = Current.Kernel.ReadSnapshot(Current.AuthorityId).Runs.SingleOrDefault(r => r.Id == identity.RunId);
-        if (run is null || run.TicketId != identity.TicketId || run.Status.ToString() != "Running")
+        var run = Current.Authority.Atomic((c, tx) => GraphAuthority.TryGetProjectRun(c, tx, Current.AuthorityId, identity.RunId));
+        if (run is null || run.TicketId != identity.TicketId || run.Status != GraphRunState.Running)
             throw new InvalidOperationException("Host identity must belong to a live project run.");
         if (member.Role == GraphExecutionRole.ScopeLead)
         {
@@ -72,7 +41,8 @@ public sealed partial class GraphProjectService
     }
 
     private GraphOrganizationSnapshot OrganizationChange(string commandId, object payload, GraphExecutionIdentity? identity,
-        Func<GraphOrganizationSnapshot, string, GraphOrganizationSnapshot> mutate, bool lead = false, Func<bool>? wakeQueue = null)
+        Func<GraphOrganizationSnapshot, string, GraphOrganizationSnapshot> mutate, bool lead = false, Func<bool>? wakeQueue = null,
+        string? actorOverride = null)
     {
         lock (_gate)
         {
@@ -82,17 +52,13 @@ public sealed partial class GraphProjectService
             {
                 if (identity is not null) EnsureAgentMandate(context, c, tx);
                 var before = Organization(context, c, tx);
-                var actor = OrganizationActor(before, identity, lead);
+                var actor = OrganizationActor(before, identity, lead, actorOverride);
                 var hash = Hash(Serialize(new { payload, identity }));
-                var receipt = Query(c, tx, "SELECT payload_hash,result_json FROM graph_organization_commands WHERE project_id=$p AND command_id=$id",
+                var receipt = Query(c, tx, "SELECT payload_hash,result_json FROM graph_commands WHERE project_id=$p AND scope='organization' AND command_id=$id",
                     r => (Hash: r.GetString(0), Json: r.GetString(1)), ("$p", context.AuthorityId), ("$id", Required(commandId, nameof(commandId)))).SingleOrDefault();
                 if (receipt.Json is not null)
                 {
-                    var legacyHash = payload is GraphMessageDraft { Communication: GraphCommunicationKind.Notify, Address: null, InReplyTo: null,
-                        BlocksTicketId: null, HumanDecision: null, References: null, CompletionTicketId: null, Purpose: null } draft
-                        ? Hash(Serialize(new { payload = new { draft.RecipientId, draft.HumanRecipient, draft.Kind, draft.Text,
-                            draft.TicketId, draft.ModuleId, draft.Revision }, identity })) : null;
-                    if (receipt.Hash != hash && receipt.Hash != legacyHash)
+                    if (receipt.Hash != hash)
                     {
                         conflict = true;
                         var reference = commandId + ":" + hash;
@@ -103,15 +69,15 @@ public sealed partial class GraphProjectService
                         }
                         return before;
                     }
-                    return GraphOrganizationStorage.ReadStored(c, tx, receipt.Json);
+                    return GraphStorage.ReadStoredOrganization(c, tx, receipt.Json);
                 }
                 var after = mutate(before, actor) with { Version = checked(before.Version + 1) };
                 changed = true;
-                GraphOrganizationStorage.StoreMail(c, tx, after, after.Messages.Except(before.Messages));
-                var metadata = GraphOrganizationStorage.Metadata(after);
+                StoreMail(c, tx, after, after.Messages.Except(before.Messages));
+                var metadata = OrganizationMetadata(after);
                 Execute(c, tx, "INSERT INTO graph_organization VALUES($p,$v,$s) ON CONFLICT(project_id) DO UPDATE SET version=$v,state_json=$s",
                     ("$p", context.AuthorityId), ("$v", after.Version), ("$s", metadata));
-                Execute(c, tx, "INSERT INTO graph_organization_commands VALUES($p,$id,$hash,$result)",
+                Execute(c, tx, "INSERT INTO graph_commands VALUES($p,'organization',$id,$hash,$result)",
                     ("$p", context.AuthorityId), ("$id", commandId), ("$hash", hash), ("$result", metadata));
                 Entry(context, c, tx, null, null, "organization", Serialize(new { commandId, payload, beforeVersion = before.Version, afterVersion = after.Version }), null, actor);
                 return after;
@@ -122,21 +88,17 @@ public sealed partial class GraphProjectService
         }
     }
 
-    internal bool IsModuleInScope(IEnumerable<string> scope, string moduleId)
-    {
-        var allowed = scope.ToHashSet(StringComparer.Ordinal);
-        var modules = ReadSnapshot().Modules.ToDictionary(m => m.Id, StringComparer.Ordinal);
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        for (string? id = moduleId; id is not null && seen.Add(id); id = modules.TryGetValue(id, out var module) ? module.ParentId : null)
-            if (allowed.Contains(id)) return true;
-        return false;
-    }
+    internal bool IsModuleInScope(IEnumerable<string> scope, string moduleId) =>
+        GraphModuleScope.IsInScope(GraphModuleScope.Parents(ReadSnapshot().Modules), scope, moduleId);
 
     private void OrganizationScope(GraphExecutionIdentity? identity, string? ticketId, string? moduleId)
     {
-        var authority = Current.Kernel.ReadSnapshot(Current.AuthorityId);
-        if (ticketId is not null && !authority.Tickets.Any(t => t.Id == ticketId)) throw new InvalidOperationException("Unknown project ticket.");
-        if (moduleId is not null && !ReadSnapshot().Modules.Any(m => m.Id == moduleId)) throw new InvalidOperationException("Unknown project module.");
+        var context = Current;
+        if (ticketId is not null && !context.Authority.Atomic((c, tx) => GraphAuthority.TicketExists(c, tx, context.AuthorityId, ticketId)))
+            throw new InvalidOperationException("Unknown project ticket.");
+        if (moduleId is not null && context.Authority.Atomic((c, tx) =>
+            Scalar(c, tx, "SELECT 1 FROM graph_modules WHERE project_id=$p AND module_id=$m", ("$p", context.AuthorityId), ("$m", moduleId))) is null)
+            throw new InvalidOperationException("Unknown project module.");
         if (identity is null || identity.Role == GraphExecutionRole.ProjectLead) return;
         if (ticketId is not null)
         {
@@ -158,6 +120,10 @@ public sealed partial class GraphProjectService
 
     public GraphOrganizationSnapshot DelegateResponsibility(string commandId, long expectedVersion, string reason,
         GraphResponsibility member, GraphExecutionIdentity? hostIdentity = null) =>
+        DelegateResponsibilityCore(commandId, expectedVersion, reason, member, hostIdentity, null);
+
+    private GraphOrganizationSnapshot DelegateResponsibilityCore(string commandId, long expectedVersion, string reason,
+        GraphResponsibility member, GraphExecutionIdentity? hostIdentity, string? actorOverride) =>
         OrganizationChange(commandId, new { operation = "delegate-responsibility", expectedVersion, reason, member }, hostIdentity,
             (state, actor) =>
             {
@@ -165,7 +131,7 @@ public sealed partial class GraphProjectService
                     throw new InvalidOperationException("Use graph_reorganize to change an existing responsibility.");
                 return ValidateOrganizationChange(state, expectedVersion, reason,
                     state.Responsibilities.Where(r => r.Id != member.Id).Append(member).ToArray(), [member.Id], hostIdentity);
-            }, true);
+            }, true, actorOverride: actorOverride);
 
     internal object DelegateNewWork(string commandId, long expectedVersion, string reason, string title,
         string goal, string[] modules, string[] acceptance, string[] prerequisites, GraphExecutionIdentity identity)
@@ -185,7 +151,8 @@ public sealed partial class GraphProjectService
                 if (scope.Length == 0)
                     throw new ArgumentException("Delegated work requires at least one module.");
                 var context = Current;
-                if (FindUnreconciledScope(ReadSnapshot(), context.Kernel.ReadSnapshot(context.AuthorityId).Tickets, scope) is { } blocked)
+                if (FindUnreconciledScope(BuildLiveSnapshot(context, _connection!, _transaction!, includeNavigation: false),
+                    GraphAuthority.ReadTickets(_connection!, _transaction!, context.AuthorityId), scope) is { } blocked)
                     throw new InvalidOperationException("Reconcile unknown effects before delegating overlapping work: " + blocked);
                 ticket = CreateTicket(title, goal, scope, acceptance);
                 var member = new GraphResponsibility("executor:" + ticket.Id, GraphExecutionRole.Executor, ticket.ModuleIds, ticket.Id);
@@ -274,12 +241,15 @@ public sealed partial class GraphProjectService
         }, true);
 
     public GraphOrganizationSnapshot SendOrganizationMessage(string commandId, GraphMessageDraft message, GraphExecutionIdentity? hostIdentity = null) =>
+        SendOrganizationMessageCore(commandId, message, hostIdentity, null);
+
+    private GraphOrganizationSnapshot SendOrganizationMessageCore(string commandId, GraphMessageDraft message, GraphExecutionIdentity? hostIdentity, string? actorOverride) =>
         OrganizationChange(commandId, message, hostIdentity, (state, actor) =>
         {
             Required(message.Kind, nameof(message.Kind)); Required(message.Text, nameof(message.Text));
             if (message.Kind != message.Kind.Trim()) throw new InvalidOperationException("Message kind must be canonical.");
-            if (!Enum.IsDefined(message.Communication) || message.Communication == GraphCommunicationKind.Control)
-                throw new InvalidOperationException("Control is a Kernel decision, not a message. Use IssueOrganizationControl.");
+            if (!Enum.IsDefined(message.Communication))
+                throw new InvalidOperationException("Unknown communication kind.");
             if (message.Purpose is { } purpose && (!Enum.IsDefined(purpose) || message.Communication != GraphCommunicationKind.Request))
                 throw new ArgumentException("Only a Request has a fact, decision or action purpose.");
             OrganizationScope(null, message.TicketId, message.ModuleId);
@@ -320,7 +290,7 @@ public sealed partial class GraphProjectService
                 SentUtc = Now()
             };
             return state with { Messages = [..state.Messages, item] };
-        });
+        }, actorOverride: actorOverride);
 
     internal string[] ResolveMessageRecipients(GraphOrganizationSnapshot state, GraphOrganizationMessage message)
     {
@@ -353,31 +323,12 @@ public sealed partial class GraphProjectService
             (address.Role is null || r.Role == address.Role)).Select(r => r.Id).Order(StringComparer.Ordinal).ToArray();
     }
 
-    public string[] ResolveOrganizationRecipients(GraphMessageAddress address)
-    {
-        lock (_gate)
-        {
-            return ResolveMessageRecipients(ReadOrganizationSnapshot(), new("", false, "resolve", "resolve", null, null, 0) { Address = address }, validate: true);
-        }
-    }
-
-    public GraphOrganizationMessage[] ReadOrganizationInbox(string recipientId, bool human, GraphExecutionIdentity? hostIdentity = null)
-    {
-        lock (_gate)
-        {
-            var state = ReadOrganizationSnapshot(); var actor = OrganizationActor(state, hostIdentity);
-            if (actor != recipientId || human != (actor == "human")) throw new InvalidOperationException("Inbox identity mismatch.");
-            return state.Messages.Where(m => m.Content.HumanRecipient == human && ResolveMessageRecipients(state, m).Contains(recipientId)
-                && (hostIdentity?.RequestBatch is not { } batch || batch.Contains(m.Id))).ToArray();
-        }
-    }
-
     public GraphOrganizationSnapshot ResolveOrganizationRequest(string commandId, string messageId, GraphRequestStatus status,
         string reason, GraphExecutionIdentity? hostIdentity = null) =>
         ResolveOrganizationRequestWithReferences(commandId, messageId, status, reason, null, hostIdentity);
 
     internal GraphOrganizationSnapshot ResolveOrganizationRequestWithReferences(string commandId, string messageId, GraphRequestStatus status,
-        string reason, GraphReference[]? references, GraphExecutionIdentity? hostIdentity = null)
+        string reason, GraphReference[]? references, GraphExecutionIdentity? hostIdentity = null, string? actorOverride = null)
     {
         var blocking = false;
         object payload = references is null ? new { messageId, status, reason } : new { messageId, status, reason, references };
@@ -386,7 +337,7 @@ public sealed partial class GraphProjectService
             var message = state.Messages.Single(m => m.Id == messageId);
             blocking = message.BlockingRunId is not null;
             return ResolveOrganizationRequestCore(state, message, actor, hostIdentity, status, reason, references);
-        }, wakeQueue: () => blocking);
+        }, wakeQueue: () => blocking, actorOverride: actorOverride);
     }
 
     private GraphOrganizationSnapshot ResolveOrganizationRequestCore(GraphOrganizationSnapshot state, GraphOrganizationMessage message,
@@ -413,13 +364,13 @@ public sealed partial class GraphProjectService
                 throw new ArgumentException($"A blocking request answer is limited to {limit} characters.");
             var ticket = Ticket(context, message.Content.BlocksTicketId!);
             if (status != GraphRequestStatus.Cancelled &&
-                    (ticket.Status != RebirthTicketStatus.WaitingDependency || BlockingRecipient(state, message)?.Id != actor ||
+                    (ticket.Status != GraphTicketState.WaitingDependency || BlockingRecipient(state, message)?.Id != actor ||
                     IsMandateInvalidated(context, _connection!, _transaction!, ticket.Id) ||
                     identity is null || !IsRunAuthorized(context.Path, identity.TicketId, identity.RunId)))
                 throw new InvalidOperationException("The blocking request has no authorized answer at this checkpoint.");
-            if (ticket.Status == RebirthTicketStatus.WaitingDependency)
-                context.Kernel.ReleaseRequestDependency(CommandId(), runId, status == GraphRequestStatus.Resolved, Now());
-            else if (status == GraphRequestStatus.Cancelled && ticket.Status == RebirthTicketStatus.Active && actor == "human")
+            if (ticket.Status == GraphTicketState.WaitingDependency)
+                context.Authority.ReleaseRequestDependency(CommandId(), runId, status == GraphRequestStatus.Resolved, Now());
+            else if (status == GraphRequestStatus.Cancelled && ticket.Status == GraphTicketState.Active && actor == "human")
                 throw new InvalidOperationException("Stop the live requesting run before cancelling its dependency.");
         }
         var closed = Now();
@@ -440,46 +391,4 @@ public sealed partial class GraphProjectService
         }
         return state with { Messages = messages };
     }
-
-    public GraphOrganizationSnapshot IssueOrganizationControl(string commandId, string ticketId, GraphControlKind kind, string reason)
-    {
-        lock (_gate)
-        {
-            HumanOnly();
-            var result = OrganizationChange(commandId, new { operation = "control", ticketId, kind, reason }, null, (state, actor) =>
-            {
-                OrganizationScope(null, ticketId, null); Required(reason, nameof(reason));
-                if (!Enum.IsDefined(kind)) throw new InvalidOperationException("Unknown control kind.");
-                var decision = Current.Kernel.RecordVeto(commandId + ":kernel", Current.AuthorityId, ticketId,
-                    "ticket:" + ticketId, "ticket", reason, "human", Now()).Decision;
-                if (kind == GraphControlKind.Stop)
-                    Current.Kernel.RequestStop(commandId + ":stop-request", ticketId, reason, Now(), "human");
-                if (Current.Runs.TryGetValue(ticketId, out var run))
-                {
-                    run.StopRequested = true;
-                    Execute(_connection!, _transaction, "UPDATE graph_run_links SET stop_requested=1 WHERE run_id=$id", ("$id", run.Id));
-                }
-                foreach (var request in state.Messages.Where(m => m.IsOpenRequest && m.Content.BlocksTicketId == ticketId))
-                    state = ResolveOrganizationRequestCore(state, request, "host", null, GraphRequestStatus.Cancelled, "Human withdrew execution authority.");
-                return state with { Controls = [..state.Controls, new GraphOrganizationControl(Id("control"), decision.Id,
-                    ticketId, kind, reason, GraphControlStatus.Effective)] };
-            });
-            var issued = result.Controls.Last();
-            CancelLinkedRepairs(Current, ticketId);
-            if (Current.Kernel.ReadSnapshot(Current.AuthorityId).Decisions.Any(d => d.Id == issued.DecisionId && d.Status == "Active") &&
-                Current.Runs.TryGetValue(ticketId, out var managed)) managed.Cancellation.Cancel();
-            return result;
-        }
-    }
-
-    public GraphOrganizationSnapshot RevokeOrganizationControl(string commandId, string controlId, string reason) =>
-        OrganizationChange(commandId, new { operation = "revoke-control", controlId, reason }, null, (state, actor) =>
-        {
-            Required(reason, nameof(reason));
-            var control = state.Controls.Single(c => c.Id == controlId);
-            if (control.Status != GraphControlStatus.Effective) throw new InvalidOperationException("Control is not effective.");
-            Current.Kernel.LiftVeto(commandId + ":kernel", Current.AuthorityId, control.DecisionId, "human", Now());
-            return state with { Controls = state.Controls.Select(c => c.Id == controlId ? c with { Status = GraphControlStatus.Revoked } : c).ToArray() };
-        });
-
 }

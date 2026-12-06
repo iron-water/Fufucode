@@ -3,17 +3,13 @@ using System.Text.Json;
 using Fufucode.App.Abstractions.Automation;
 using Fufucode.App.Integration;
 using Fufucode.Core;
-using Fufucode.Core.Automation;
-using Fufucode.Core.Automation.Harnesses;
 using Fufucode.Core.Features.LocalReview;
-using Fufucode.AutoDev;
-using Fufucode.AutoDev.Engine.Harnesses;
 
 namespace Fufucode.LocalReview.Tests;
 
 /// <summary>
 /// Opt-in real model probe for the local review path, explicitly pinned to the free
-/// <c>devin/swe-2</c> model on the runtime already verified in docs/records/2026-10/harness-backend-2026-10-11.md.
+/// <c>devin/swe-2</c> model on the runtime already verified in docs/archive/records/2026-10/harness-backend-2026-10-11.md.
 /// It answers one question only: does the review module's transport, terminal-state check and strict
 /// parser actually work against a real harness? A model answer is never treated as proof of review
 /// quality, and "no findings" is never reported as "code is correct".
@@ -70,8 +66,7 @@ internal static class RealProbe
             var agent = Environment.GetEnvironmentVariable("FUFUCODE_E1_AGENT_DIR");
             var runtime = new HarnessRuntime("local-pi", "pi", node, [cli, "--no-tools"], version,
                 agent is null ? null : new Dictionary<string, string> { ["PI_CODING_AGENT_DIR"] = agent });
-            BatchHarnessAdapters.Register();
-            ExecutionBaseLibrary.Register(new AutoDevExecutionOwner(_ => runtime));
+            ExecutionBaseLibrary.Register(new TestExecutionOwner(_ => runtime));
             var executor = new LocalReviewHarnessExecutor(
                 Path.Combine(root, "review-data"), "e1-probe-project", Model, Provider);
             Console.WriteLine($"dispatching: harness=pi model={Model} provider={Provider} runtime={version}");

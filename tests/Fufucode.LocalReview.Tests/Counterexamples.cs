@@ -3,16 +3,12 @@ using System.Text;
 using System.Text.Json;
 using Fufucode.App.Abstractions.Automation;
 using Fufucode.Core;
-using Fufucode.Core.Automation;
-using Fufucode.Core.Automation.Harnesses;
 using Fufucode.Core.Features.LocalReview;
-using Fufucode.AutoDev;
-using Fufucode.AutoDev.Engine.Harnesses;
 
 namespace Fufucode.LocalReview.Tests;
 
 /// <summary>
-/// M 独立复核（docs/records/2026-10/M-E1-review-2026-10-12.md，decision=rework，reviewedHead=2b695cc）
+/// M 独立复核（docs/archive/records/2026-10/M-E1-review-2026-10-12.md，decision=rework，reviewedHead=2b695cc）
 /// 的七项反例，忠实移植自主区 <c>tmp/e1-audit/Program.cs</c> + <c>tmp/m-e1-counterexamples-final.log</c>：
 /// 只调用模块公开 API、真实临时 Git 仓库与 Codex 协议夹具子进程，不用模型、不改主区。
 /// 断言保持 M 的原语义，不放宽：
@@ -65,7 +61,6 @@ internal static class Counterexamples
 
     public static async Task RunAsync(Action<bool, string> check)
     {
-        BatchHarnessAdapters.Register();
         var root = Path.Combine(Path.GetTempPath(),
             "fufucode-e1-counterexamples-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
@@ -134,7 +129,7 @@ internal static class Counterexamples
                 new UTF8Encoding(false));
             var scope = await LocalReviewScopeResolver.ResolveAsync(repository,
                 LocalReviewScopeKind.Workspace);
-            ExecutionBaseLibrary.Register(new AutoDevExecutionOwner(_ => FixtureRuntime(mode, file)));
+            ExecutionBaseLibrary.Register(new TestExecutionOwner(_ => FixtureRuntime(mode, file)));
             var executor = new LocalReviewHarnessExecutor(
                 Path.Combine(root, mode), "fixture", "devin/swe-2");
             var result = await executor.ReviewAsync(scope);
@@ -163,7 +158,7 @@ internal static class Counterexamples
         for (var i = 0; i < 20; i++)
             File.WriteAllText(Path.Combine(totalRepository, $"unicode{i}.cs"), new string('中', 10_000));
         var totalScope = await LocalReviewScopeResolver.ResolveAsync(totalRepository, LocalReviewScopeKind.Workspace);
-        ExecutionBaseLibrary.Register(new AutoDevExecutionOwner(_ => FixtureRuntime("empty", file)));
+        ExecutionBaseLibrary.Register(new TestExecutionOwner(_ => FixtureRuntime("empty", file)));
         var totalExecutor = new LocalReviewHarnessExecutor(
             Path.Combine(root, "total"), "fixture", "devin/swe-2");
         var totalResult = await totalExecutor.ReviewAsync(totalScope);
@@ -181,7 +176,7 @@ internal static class Counterexamples
             var scope = await LocalReviewScopeResolver.ResolveAsync(repository, LocalReviewScopeKind.Workspace);
             // 夹具的第三个参数是"子进程启动标记文件"，不是被审查文件：hang 模式靠它证明真的启动了。
             var marker = Path.Combine(unknownRoot, "child-started.txt");
-            ExecutionBaseLibrary.Register(new AutoDevExecutionOwner(_ => FixtureRuntime("hang", marker)));
+            ExecutionBaseLibrary.Register(new TestExecutionOwner(_ => FixtureRuntime("hang", marker)));
             var executor = new LocalReviewHarnessExecutor(
                 unknownRoot, "fixture", "devin/swe-2");
             // 必须等真实投递发生（子进程启动并落地标记）之后再取消：在派发前取消属于
@@ -209,7 +204,7 @@ internal static class Counterexamples
                 "CE7e 结果显式暴露保留的 scratch 路径");
 
             var doneRoot = Path.Combine(root, "completed");
-            ExecutionBaseLibrary.Register(new AutoDevExecutionOwner(_ => FixtureRuntime("done", file)));
+            ExecutionBaseLibrary.Register(new TestExecutionOwner(_ => FixtureRuntime("done", file)));
             var doneExecutor = new LocalReviewHarnessExecutor(
                 doneRoot, "fixture", "devin/swe-2");
             // 必须仍有工作区改动（夹具证据是 "original"），否则范围是空范围，走不到完成审查。
@@ -227,7 +222,7 @@ internal static class Counterexamples
                 "CE7f 明确完成的运行释放自己的 scratch（不累积垃圾目录）");
 
             var missingTerminalRoot = Path.Combine(root, "missing-terminal");
-            ExecutionBaseLibrary.Register(new AutoDevExecutionOwner(_ => FixtureRuntime("unknown", file)));
+            ExecutionBaseLibrary.Register(new TestExecutionOwner(_ => FixtureRuntime("unknown", file)));
             var unknownExecutor = new LocalReviewHarnessExecutor(
                 missingTerminalRoot, "fixture", "devin/swe-2");
             var unknown = await unknownExecutor.ReviewAsync(doneScope);

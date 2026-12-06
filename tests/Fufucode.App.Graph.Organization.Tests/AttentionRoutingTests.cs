@@ -57,7 +57,7 @@ internal static class AttentionRoutingTests
                 }
                 else
                 {
-                    var inbox = graph.ReadOrganizationInbox(identity.ResponsibilityId, false, identity);
+                    var inbox = graph.ReadOrganizationInboxPage(identity.ResponsibilityId, identity, since: 0).Messages;
                     var escalated = inbox.Single(message => message.RoutedForLeadTriage);
                     var unowned = inbox.Single(message => message.FallbackRecipientId == identity.ResponsibilityId);
                     Check(escalated.Content.HumanDecision == GraphHumanDecision.HighRiskAuthorization && !escalated.Content.HumanRecipient,
@@ -66,17 +66,17 @@ internal static class AttentionRoutingTests
                     var assigned = await Call("graph_delegate", new { responsibilityId = "late-owner", ticketId = unassigned,
                         moduleIds = new[] { module }, expectedVersion = graph.ReadOrganizationSnapshot().Version, reason = "Assign the intended recipient" });
                     Check(assigned.Success, assigned.Content);
-                    Check(graph.ReadOrganizationInbox(identity.ResponsibilityId, false, identity).All(message => message.Id != unowned.Id),
+                    Check(graph.ReadOrganizationInboxPage(identity.ResponsibilityId, identity, since: 0).Messages.All(message => message.Id != unowned.Id),
                         "fallback relinquishes the request when the semantic recipient appears");
                     var ambiguous = await Call("graph_send", new { targetRole = "Executor", humanRecipient = false,
                         communication = "Request", kind = "question", text = "One executor should confirm.", revision = graph.ReadSnapshot().Revision });
                     Check(ambiguous.Success, ambiguous.Content);
                     var pendingAssignment = graph.ReadOrganizationSnapshot().Messages.Last();
-                    Check(graph.ReadOrganizationInbox(identity.ResponsibilityId, false, identity).Any(message => message.Id == pendingAssignment.Id),
+                    Check(graph.ReadOrganizationInboxPage(identity.ResponsibilityId, identity, since: 0).Messages.Any(message => message.Id == pendingAssignment.Id),
                         "an ambiguous request appears in the Lead's inbox for assignment");
                     var transfer = await Call("graph_assign_request", new { messageId = pendingAssignment.Id, recipientId = "late-owner",
                         expectedVersion = graph.ReadOrganizationSnapshot().Version, reason = "Assign one matching executor." });
-                    Check(transfer.Success && graph.ReadOrganizationInbox(identity.ResponsibilityId, false, identity).All(message => message.Id != pendingAssignment.Id),
+                    Check(transfer.Success && graph.ReadOrganizationInboxPage(identity.ResponsibilityId, identity, since: 0).Messages.All(message => message.Id != pendingAssignment.Id),
                         "assignment removes the fallback from the Lead's inbox");
                     var take = graph.ReadOrganizationSnapshot().Messages.Single(message => message.Id == pendingAssignment.Id);
                     Check(take.AssignedRecipientId == "late-owner" && take.Content.Address?.Role == GraphExecutionRole.Executor,
@@ -109,10 +109,9 @@ internal static class AttentionRoutingTests
             } });
             await graph.SetAutonomyAsync(true);
             await routed.Task.WaitAsync(TimeSpan.FromSeconds(20));
-            var mail = graph.ReadOrganizationInbox("human", true);
+            var mail = graph.ReadOrganizationSnapshot().Messages.Where(m => m.Content.HumanRecipient).ToArray();
             Check(mail is [{ Content.HumanDecision: GraphHumanDecision.Direction }] &&
                 graph.ReadGates().CoordinationRunsUsed == 1, "one human direction request and one budgeted Lead turn");
-            Check(graph.ReadOrganizationSnapshot().Controls.Length == 0, "mail carries no host control authority");
             await graph.SetAutonomyAsync(false);
         }
         Console.WriteLine("PASS live human attention triage, semantic fallback, and budgeted Lead wake");

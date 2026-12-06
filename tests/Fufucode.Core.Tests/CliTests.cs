@@ -38,7 +38,6 @@ internal static class CliTests
         await TestSessionsAsync(root, fake, dotnet);
         await CliSettingsTests.RunAsync(root, fake, dotnet);
         await CliMaintenanceTests.RunAsync(root, fake, dotnet);
-        await CliHostTests.RunAsync();
         await TestDispatchAsync();
         await TestStatusAndRenameAsync(root);
         await TestNativeSessionDeletionAsync(root);

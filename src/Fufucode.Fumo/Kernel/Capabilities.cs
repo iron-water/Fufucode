@@ -4,27 +4,59 @@ namespace Fufucode.Core.Backend;
 
 [Flags]
 public enum ToolEffect { None = 0, Read = 1, Write = 2, Execute = 4, Network = 8, Device = 16, Session = 32, Unknown = 64, All = 127 }
-public enum TrustTier { Kernel, Host, External }
+public enum TrustTier { Kernel, External }
+public enum ToolSource { Meta, Primitive, Script, Extension }
 public enum ResourceAccess { Read, Write, Exclusive, Barrier }
 public sealed record ResourceClaim(string Key, ResourceAccess Access);
+
+/// <summary>受保护的内核元工具与保留集合入口名（单一事实源）；动态脚本与外部插件均不得同名覆盖。</summary>
+public static class CapabilityNames
+{
+    public static IReadOnlySet<string> Meta { get; } = new HashSet<string>(StringComparer.Ordinal)
+    {
+        KernelCapability.ToolName,
+        ScriptCatalog.ToolName,
+        WorkspaceTimeline.ToolName,
+        WorkspaceTimeline.RecallToolName,
+        "kernel_rollback",
+        SkillRegistry.ToolName,
+        McpGatewayDispatcher.ToolName,
+        NativeSubagentContract.ToolName,
+    };
+
+    public static bool IsMeta(string? name) => !string.IsNullOrEmpty(name) && Meta.Contains(name);
+}
 
 /// <summary>名字只作路由键；授权、并发和检查点都读同一份元数据。</summary>
 public sealed record CapabilityDescriptor(PureToolDefinition Definition, ToolEffect Effects, TrustTier Trust = TrustTier.Kernel,
     string? PathArgument = null, bool Detachable = false, bool LineSelector = false)
 {
     public string Name => Definition.Name;
+    public ToolSource Source { get; init; } = ToolSource.Primitive;
+    public string? Origin { get; init; }
+    /// <summary>集合入口工具（如 skill/mcp）按具体调用参数判断本次调用是否严格只读；null 表示仅按 <see cref="PlanSafe"/> 判断。</summary>
+    public Func<PureToolCall, bool>? IsReadOnlyCall { get; init; }
     public bool PlanSafe => (Effects & ~(ToolEffect.Read | ToolEffect.Session)) == 0;
+    public bool PlanSafeFor(PureToolCall call) => PlanSafe || (IsReadOnlyCall?.Invoke(call) == true);
     public bool ChangesWorkspace => (Effects & (ToolEffect.Write | ToolEffect.Execute | ToolEffect.Unknown)) != 0;
     public bool ExternalEffects => (Effects & (ToolEffect.Execute | ToolEffect.Network | ToolEffect.Device | ToolEffect.Unknown)) != 0;
     public IReadOnlyList<ResourceClaim> Resources { get; init; } = [];
     public IReadOnlyList<CapacityClaim> Pools { get; init; } = [];
     /// <summary>工具级结果字符上限；null 表示沿用内核全局 ToolHeadChars + ToolTailChars。</summary>
     public int? MaxResultChars { get; init; }
+    /// <summary>按单次调用参数动态声明资源锁（如 subagent 仅对 shared_rw/apply 设屏障）。</summary>
+    public Func<PureToolCall, string, ResourceClaim>? CustomClaim { get; init; }
+    /// <summary>为 true 时表示能力内部自行编排父工作区检查点，外层 WorkspaceTimeline.Track 不重复套锁拍照。</summary>
+    public bool TracksOwnCheckpoints { get; init; }
     public IReadOnlyList<ResourceClaim> Claims(PureToolCall call, string root) => Effects.HasFlag(ToolEffect.Unknown) || Resources.Count == 0 ? [Claim(call, root)] : Resources;
-    public static CapabilityDescriptor External(PureToolDefinition definition) => new(definition, ToolEffect.Unknown, TrustTier.External);
+    public static CapabilityDescriptor External(PureToolDefinition definition, ToolSource source = ToolSource.Extension, string? origin = null) =>
+        new(definition, ToolEffect.Unknown, TrustTier.External) { Source = source, Origin = origin };
+    public static CapabilityDescriptor Meta(PureToolDefinition definition, ToolEffect effects, TrustTier trust = TrustTier.Kernel, string origin = "kernel") =>
+        new(definition, effects, trust) { Source = ToolSource.Meta, Origin = origin };
 
     public ResourceClaim Claim(PureToolCall call, string root)
     {
+        if (CustomClaim is { } custom && !Effects.HasFlag(ToolEffect.Unknown)) return custom(call, root);
         if (Effects == ToolEffect.Session) return new("session", ResourceAccess.Exclusive);
         if (ExternalEffects || (ChangesWorkspace && PathArgument is null)) return new("*", ResourceAccess.Barrier);
         if (PathArgument is null) return new(Name, ResourceAccess.Read);

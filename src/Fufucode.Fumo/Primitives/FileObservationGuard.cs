@@ -56,11 +56,11 @@ public sealed partial class ProductionToolDispatcher
     /// <summary>清空本会话的文件观察记录（如工作区回退检查点后）。</summary>
     public void ClearObservedFiles() => _observedFiles.Clear();
 
-    /// <summary>根据工具执行结果同步观察表（<c>read_file</c> 登记摘要，<c>workspace_restore</c> 清空）。</summary>
+    /// <summary>根据工具执行结果同步观察表（<c>read_file</c> 登记摘要，<c>workspace(action="restore")</c> 清空）。</summary>
     public void ObserveToolResult(PureToolCall? call, PureToolResult? result)
     {
         if (call is null || result is not { Success: true }) return;
-        if (string.Equals(call.Name, "workspace_restore", StringComparison.Ordinal))
+        if (WorkspaceTimeline.IsRestoreCall(call))
         {
             ClearObservedFiles();
             return;

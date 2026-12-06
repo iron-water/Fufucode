@@ -11,31 +11,60 @@ using Fufucode.Core.Diagnostics;
 namespace Fufucode.Core.Backend;
 
 /// <summary>
-/// `mcp` 网关工具：默认只暴露一个工具，按需查看服务器/工具 Schema 或发起调用，
-/// 避免把服务器上的全部工具一次性塞进模型上下文。
+/// <c>mcp</c> 集合入口：常驻暴露单个工具，按需查看服务器/工具 Schema、发起调用，
+/// 并支持按服务器增量热增删改、启停与重连（无需 <c>/reload</c>，未改动服务器不断连）。
 /// </summary>
 public sealed class McpGatewayDispatcher(IPureToolDispatcher inner, McpManager manager) : IPureToolDispatcher
 {
     public const string ToolName = "mcp";
+    private const string TrustImmutableMessage =
+        "模型不能修改 trustProjectConfig；请由人类在 ~/.fumo/mcp.json 中手动配置。";
 
     public IPureToolDispatcher Inner => inner;
 
+    /// <summary>可选授权来源；向 <c>project</c>/<c>global</c> 持久化会校验对应 <see cref="ModelGrant"/>。</summary>
+    public ModelAuthority? Authority { get; set; }
+
+    /// <summary>配置变更审计回调：<c>(action, serverName, scope)</c>。</summary>
+    public Action<string, string, string>? OnChanged { get; set; }
+
     public static PureToolDefinition Definition { get; } = new(
         ToolName,
-        "访问已配置的 MCP 服务器：action=list_servers 查看服务器；action=list_tools 查看某服务器的工具与参数 Schema（可用 filter 按子串筛选）；action=call 调用工具。",
+        "访问并热管理 MCP 服务器（无需 /reload）：list_servers 查看状态；list_tools 查看工具 Schema（可用 filter 筛选）；call 调用工具；upsert_server / remove_server / toggle_server 按服务器增量变更（默认 session，project/global 需保存授权，且模型不能修改 trustProjectConfig）；reload 增量重载或重连单个服务器。",
         """
         {
             "type": "object",
             "properties": {
-                "action": { "type": "string", "enum": ["list_servers", "list_tools", "call"], "description": "要执行的操作" },
-                "server": { "type": "string", "description": "服务器名称（list_tools / call 必填）" },
+                "action": { "type": "string", "enum": ["list_servers", "list_tools", "call", "upsert_server", "remove_server", "toggle_server", "reload"], "description": "要执行的操作" },
+                "server": { "type": "string", "description": "服务器名称（list_tools / call / upsert_server / remove_server / toggle_server 必填；reload 可选）" },
                 "filter": { "type": "string", "description": "list_tools 可选：按名称或描述子串筛选（大小写不敏感）" },
                 "tool": { "type": "string", "description": "工具名称（call 必填）" },
-                "arguments": { "type": "object", "description": "工具参数对象（call 使用）" }
+                "arguments": { "type": "object", "description": "工具参数对象（call 使用）" },
+                "scope": { "type": "string", "enum": ["session", "project", "global"], "description": "upsert_server / remove_server / toggle_server 作用域，默认 session" },
+                "enabled": { "type": "boolean", "description": "toggle_server 必填：true 启用，false 停用" },
+                "config": { "type": "object", "description": "upsert_server 必填：服务器配置对象（transport/command/args/env/cwd/url/headers/auth/enabled/timeoutSeconds/protocolVersion）" }
             },
             "required": ["action"]
         }
         """);
+
+    /// <summary>判断一次 <c>mcp</c> 调用是否严格只读（仅 <c>list_servers</c> 不会启动外部进程或改配置）。</summary>
+    public static bool IsReadOnlyCall(PureToolCall call)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(call.ArgumentsJson);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object) return false;
+            if (!doc.RootElement.TryGetProperty("action", out var action) || action.ValueKind == JsonValueKind.Null)
+                return true;
+            return action.ValueKind == JsonValueKind.String &&
+                   string.Equals(action.GetString(), "list_servers", StringComparison.Ordinal);
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
 
     public Task<PureToolResult> DispatchAsync(PureToolCall call, CancellationToken cancellationToken = default)
     {
@@ -52,20 +81,54 @@ public sealed class McpGatewayDispatcher(IPureToolDispatcher inner, McpManager m
             var root = document.RootElement;
             if (root.ValueKind != JsonValueKind.Object)
                 return new PureToolResult(call.Id, false, "工具参数必须是 JSON 对象。");
+
+            if (ContainsTrustFlag(root))
+                return new PureToolResult(call.Id, false, TrustImmutableMessage);
+
             var action = String(root, "action") ?? "list_servers";
 
             switch (action)
             {
                 case "list_servers":
                 {
-                    if (manager.Servers.Count == 0)
+                    await manager.SyncFromDiskIfChangedAsync(cancellationToken).ConfigureAwait(false);
+                    var statuses = manager.ListStatuses();
+                    var errors = manager.ConfigErrors;
+                    if (statuses.Count == 0 && errors.Count == 0)
                         return new PureToolResult(call.Id, true, "没有配置任何 MCP 服务器。");
-                    var text = string.Join("\n", manager.Servers.Select(server =>
-                        $"- {server.Name}（{server.Transport}）"));
-                    return new PureToolResult(call.Id, true, "MCP 服务器：\n" + text);
+
+                    var sb = new StringBuilder();
+                    if (statuses.Count == 0)
+                    {
+                        sb.AppendLine("没有配置任何 MCP 服务器。");
+                    }
+                    else
+                    {
+                        sb.AppendLine("MCP 服务器：");
+                        foreach (var status in statuses)
+                        {
+                            var state = !status.Config.Enabled
+                                ? "disabled"
+                                : status.Connected ? "connected" : "idle";
+                            var summary = McpConfigLoader.RedactServerSummary(status.Config);
+                            sb.Append("- ").Append(status.Config.Name)
+                                .Append('（').Append(status.Config.Transport)
+                                .Append(", ").Append(status.Scope)
+                                .Append(", ").Append(state).Append('）');
+                            if (summary.Length > 0) sb.Append("：").Append(summary);
+                            sb.AppendLine();
+                        }
+                    }
+                    if (errors.Count > 0)
+                    {
+                        sb.AppendLine("配置警告：");
+                        foreach (var err in errors) sb.Append("- ").AppendLine(err);
+                    }
+                    return new PureToolResult(call.Id, true, sb.ToString().TrimEnd());
                 }
                 case "list_tools":
                 {
+                    await manager.SyncFromDiskIfChangedAsync(cancellationToken).ConfigureAwait(false);
                     var server = String(root, "server");
                     if (string.IsNullOrWhiteSpace(server))
                         return new PureToolResult(call.Id, false, "list_tools 需要参数 'server'。");
@@ -99,6 +162,7 @@ public sealed class McpGatewayDispatcher(IPureToolDispatcher inner, McpManager m
                 }
                 case "call":
                 {
+                    await manager.SyncFromDiskIfChangedAsync(cancellationToken).ConfigureAwait(false);
                     var server = String(root, "server");
                     var tool = String(root, "tool");
                     if (string.IsNullOrWhiteSpace(server) || string.IsNullOrWhiteSpace(tool))
@@ -139,12 +203,73 @@ public sealed class McpGatewayDispatcher(IPureToolDispatcher inner, McpManager m
                     var content = $"[MCP {server}/{tool}]\n{result.Content}";
                     return new PureToolResult(call.Id, result.Success, CapHardLimit(content));
                 }
+                case "upsert_server":
+                {
+                    var server = String(root, "server")?.Trim();
+                    if (!McpConfigLoader.IsValidServerName(server))
+                        return new PureToolResult(call.Id, false,
+                            "upsert_server 需要合法参数 'server'（^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$ 且不含 '..'）。");
+                    if (!TryReadScope(root, out var scope, out var scopeError))
+                        return new PureToolResult(call.Id, false, scopeError!);
+                    if (!root.TryGetProperty("config", out var configElem) || configElem.ValueKind != JsonValueKind.Object)
+                        return new PureToolResult(call.Id, false, "upsert_server 需要对象参数 'config'。");
+                    if (scope != "session")
+                        Authority?.Demand(scope == "project" ? ModelGrant.SaveProject : ModelGrant.SaveGlobal);
+                    var parsed = McpConfigLoader.ParseServerElement(server!, configElem);
+                    var message = await manager.UpsertServerAsync(parsed, configElem.Clone(), scope, cancellationToken)
+                        .ConfigureAwait(false);
+                    OnChanged?.Invoke("upsert_server", server!, scope);
+                    return new PureToolResult(call.Id, true, message);
+                }
+                case "remove_server":
+                {
+                    var server = String(root, "server")?.Trim();
+                    if (!McpConfigLoader.IsValidServerName(server))
+                        return new PureToolResult(call.Id, false, "remove_server 需要合法参数 'server'。");
+                    if (!TryReadScope(root, out var scope, out var scopeError))
+                        return new PureToolResult(call.Id, false, scopeError!);
+                    if (scope != "session")
+                        Authority?.Demand(scope == "project" ? ModelGrant.SaveProject : ModelGrant.SaveGlobal);
+                    var message = await manager.RemoveServerAsync(server!, scope, cancellationToken)
+                        .ConfigureAwait(false);
+                    OnChanged?.Invoke("remove_server", server!, scope);
+                    return new PureToolResult(call.Id, true, message);
+                }
+                case "toggle_server":
+                {
+                    var server = String(root, "server")?.Trim();
+                    if (!McpConfigLoader.IsValidServerName(server))
+                        return new PureToolResult(call.Id, false, "toggle_server 需要合法参数 'server'。");
+                    if (!root.TryGetProperty("enabled", out var enabledElem) ||
+                        enabledElem.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                        return new PureToolResult(call.Id, false, "toggle_server 需要布尔参数 'enabled'。");
+                    if (!TryReadScope(root, out var scope, out var scopeError))
+                        return new PureToolResult(call.Id, false, scopeError!);
+                    if (scope != "session")
+                        Authority?.Demand(scope == "project" ? ModelGrant.SaveProject : ModelGrant.SaveGlobal);
+                    var enabled = enabledElem.GetBoolean();
+                    var message = await manager.ToggleServerAsync(server!, enabled, scope, cancellationToken)
+                        .ConfigureAwait(false);
+                    OnChanged?.Invoke(enabled ? "enable_server" : "disable_server", server!, scope);
+                    return new PureToolResult(call.Id, true, message);
+                }
+                case "reload":
+                {
+                    var server = String(root, "server")?.Trim();
+                    var message = await manager.ReloadAsync(string.IsNullOrEmpty(server) ? null : server, cancellationToken)
+                        .ConfigureAwait(false);
+                    return new PureToolResult(call.Id, true, message);
+                }
                 default:
                     return new PureToolResult(call.Id, false,
-                        $"未知 action '{action}'；支持 list_servers / list_tools / call。");
+                        $"未知 action '{action}'；支持 list_servers / list_tools / call / upsert_server / remove_server / toggle_server / reload。");
             }
         }
         catch (OperationCanceledException) { throw; }
+        catch (UnauthorizedAccessException error)
+        {
+            return new PureToolResult(call.Id, false, error.Message);
+        }
         catch (McpException error)
         {
             return new PureToolResult(call.Id, false, "MCP 错误：" + error.Message);
@@ -153,6 +278,43 @@ public sealed class McpGatewayDispatcher(IPureToolDispatcher inner, McpManager m
         {
             return new PureToolResult(call.Id, false, "MCP 调用失败：" + error.Message);
         }
+    }
+
+    private static bool ContainsTrustFlag(JsonElement root)
+    {
+        if (HasTrustProperty(root)) return true;
+        if (root.TryGetProperty("config", out var cfg) && cfg.ValueKind == JsonValueKind.Object && HasTrustProperty(cfg))
+            return true;
+        return false;
+    }
+
+    private static bool HasTrustProperty(JsonElement obj)
+    {
+        foreach (var prop in obj.EnumerateObject())
+            if (string.Equals(prop.Name, "trustProjectConfig", StringComparison.OrdinalIgnoreCase))
+                return true;
+        return false;
+    }
+
+    private static bool TryReadScope(JsonElement root, out string scope, out string? error)
+    {
+        scope = "session";
+        error = null;
+        if (!root.TryGetProperty("scope", out var elem) || elem.ValueKind == JsonValueKind.Null)
+            return true;
+        if (elem.ValueKind != JsonValueKind.String)
+        {
+            error = "参数 'scope' 必须是字符串（session / project / global）。";
+            return false;
+        }
+        var raw = elem.GetString()?.Trim();
+        if (raw is "session" or "project" or "global")
+        {
+            scope = raw;
+            return true;
+        }
+        error = $"无效作用域 '{raw}'；仅支持 session / project / global。";
+        return false;
     }
 
     private static string? String(JsonElement element, string name) =>

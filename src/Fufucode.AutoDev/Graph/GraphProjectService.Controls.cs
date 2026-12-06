@@ -1,19 +1,19 @@
 using Fufucode.App.Abstractions.Graph;
-using Fufucode.Core.Automation.Rebirth;
 using static Fufucode.AutoDev.Graph.GraphStorage;
 
 namespace Fufucode.AutoDev.Graph;
 
 public sealed partial class GraphProjectService
 {
+    private sealed record RepairBindingRef(string OriginalTicketId);
+
+    private static string RepairOriginalTicketId(string json) => Deserialize<RepairBindingRef>(json).OriginalTicketId;
+
     private void CancelLinkedRepairs(ProjectContext context, string originalTicketId)
     {
         foreach (var entry in ReadSnapshot().Entries.Where(e => e.Kind == "integration-repair" && e.TicketId is not null))
         {
-            using var data = System.Text.Json.JsonDocument.Parse(entry.Text);
-            var original = data.RootElement.TryGetProperty("OriginalTicketId", out var property) ? property.GetString() :
-                data.RootElement.GetProperty("originalTicketId").GetString();
-            if (original == originalTicketId && context.Runs.TryGetValue(entry.TicketId!, out var run))
+            if (RepairOriginalTicketId(entry.Text) == originalTicketId && context.Runs.TryGetValue(entry.TicketId!, out var run))
                 RequestManagedStop(context, run, "Parent integration delivery authority was stopped or revoked");
         }
     }
@@ -27,13 +27,8 @@ public sealed partial class GraphProjectService
             if (state.Responsibilities.Any(r => r.OwnsTicket(ticketId) && r.Role == GraphExecutionRole.Executor))
             { KickQueue(Current); return; }
             var ticket = ReadSnapshot().Tickets.Single(t => t.Id == ticketId);
-            var previous = _organizationHostActor; _organizationHostActor = "host";
-            try
-            {
-                DelegateResponsibility(CommandId(), state.Version, "Host delegated ordinary integration repair to an Executor",
-                    new GraphResponsibility("repair-executor:" + ticketId, GraphExecutionRole.Executor, ticket.ModuleIds, ticketId));
-            }
-            finally { _organizationHostActor = previous; }
+            DelegateResponsibilityCore(CommandId(), state.Version, "Host delegated ordinary integration repair to an Executor",
+                new GraphResponsibility("repair-executor:" + ticketId, GraphExecutionRole.Executor, ticket.ModuleIds, ticketId), null, "host");
         }
     }
 
@@ -42,15 +37,17 @@ public sealed partial class GraphProjectService
         lock (_gate)
         {
             HumanOnly(); var context = Current;
-            var snapshot = context.Kernel.ReadSnapshot(context.AuthorityId);
-            RejectInFlight(context, snapshot, ticketId);
-            var ticket = Ticket(context, ticketId);
-            if (ticket.Status is RebirthTicketStatus.Done or RebirthTicketStatus.Cancelled) return;
-            if (ticket.Status == RebirthTicketStatus.NeedsReconciliation)
+            var ticket = context.Authority.Atomic((c, tx) =>
+            {
+                RejectInFlight(context, c, tx, ticketId);
+                return GraphAuthority.GetProjectTicket(c, tx, context.AuthorityId, ticketId);
+            });
+            if (ticket.Status is GraphTicketState.Done or GraphTicketState.Cancelled) return;
+            if (ticket.Status == GraphTicketState.NeedsReconciliation)
                 throw new InvalidOperationException("Unknown repair effects must be reconciled before supersession.");
             Change(context, "Superseded internal integration repair", (c, tx) =>
             {
-                context.Kernel.StopTicket(CommandId(), ticketId, reason, "host", Now());
+                context.Authority.StopTicket(CommandId(), ticketId, reason, "host", Now());
                 Entry(context, c, tx, ticketId, null, "repair-superseded", reason, null, "host");
                 return true;
             });
@@ -91,12 +88,11 @@ public sealed partial class GraphProjectService
         lock (_gate)
         {
             var context = Current;
-            return context.Kernel.Atomic((c, tx) =>
+            return context.Authority.Atomic((c, tx) =>
             {
-                var options = Options(context, c, tx);
-                var started = Scalar(c, tx, "SELECT budget_started_utc FROM graph_state WHERE project_id=$p", ("$p", context.AuthorityId));
-                return TimeSpan.FromMilliseconds(Math.Max(0, options.BudgetMinutes * 60_000L -
-                    (started is null ? 0 : Now() - Convert.ToInt64(started))));
+                var project = GraphAuthority.GetProject(c, tx, context.AuthorityId);
+                return TimeSpan.FromMilliseconds(Math.Max(0, project.Options.BudgetMinutes * 60_000L -
+                    (project.BudgetStartedUtc is null ? 0 : Now() - project.BudgetStartedUtc.Value)));
             });
         }
     }
@@ -106,22 +102,25 @@ public sealed partial class GraphProjectService
         lock (_gate)
         {
             var context = Current;
-            var authority = context.Kernel.ReadSnapshot(context.AuthorityId);
-            var ticket = authority.Tickets.Single(t => t.Id == ticketId);
-            if (ReadSnapshot().Entries.Any(e => e.TicketId == ticketId && e.Kind == "mandate-invalidated" && e.Actor == "host"))
-                throw new UnauthorizedAccessException("The human project purpose changed; this work needs a new current mandate.");
-            var lastRun = authority.Runs.Where(r => r.TicketId == ticketId).OrderByDescending(r => r.StartedUtc).FirstOrDefault();
-            if (authority.Decisions.Any(d => d.Kind == RebirthDecisionKind.Stop && d.Status == "Requested" &&
-                d.TicketId == ticketId && (lastRun is null || d.CreatedUtc >= lastRun.StartedUtc)))
-                throw new UnauthorizedAccessException("Delivery blocked by a persisted stop request.");
-            var options = ReadOptions();
-            if (!options.Enabled || options.BudgetMinutes <= 0 || options.ComputeQuota <= 0 || RemainingExecutionBudget() <= TimeSpan.Zero)
-                throw new UnauthorizedAccessException("Graph execution/delivery authorization is paused or disabled.");
-            if (ticket.Status is not (RebirthTicketStatus.Review or RebirthTicketStatus.Done) ||
-                authority.Project.Status != RebirthProjectStatus.Active ||
-                authority.Decisions.Any(d => d.Status == "Active" && d.Kind == RebirthDecisionKind.Veto &&
-                    (d.TicketId == ticketId || d.Target == "ticket:" + ticketId || d.Target == "route:" + ticket.Route || d.Target == "project:" + context.AuthorityId)))
-                throw new UnauthorizedAccessException("Delivery blocked by current ticket or project control.");
+            context.Authority.Atomic((c, tx) =>
+            {
+                var project = GraphAuthority.GetProject(c, tx, context.AuthorityId);
+                var ticket = GraphAuthority.GetProjectTicket(c, tx, context.AuthorityId, ticketId);
+                if (IsMandateInvalidated(context, c, tx, ticketId))
+                    throw new UnauthorizedAccessException("The human project purpose changed; this work needs a new current mandate.");
+                var lastRun = GraphAuthority.GetLatestTicketRun(c, tx, ticketId);
+                if (GraphAuthority.HasActiveStopRequest(c, tx, ticketId, lastRun?.StartedUtc))
+                    throw new UnauthorizedAccessException("Delivery blocked by a persisted stop request.");
+                var options = project.Options;
+                var remaining = options.BudgetMinutes * 60_000L - (project.BudgetStartedUtc is null ? 0 : Now() - project.BudgetStartedUtc.Value);
+                if (!options.Enabled || options.BudgetMinutes <= 0 || options.ComputeQuota <= 0 || remaining <= 0)
+                    throw new UnauthorizedAccessException("Graph execution/delivery authorization is paused or disabled.");
+                if (ticket.Status is not (GraphTicketState.Review or GraphTicketState.Done) ||
+                    project.Status != GraphProjectLifecycleStatus.Active ||
+                    GraphAuthority.IsVetoed(c, tx, context.AuthorityId, ticketId, ticket.Route))
+                    throw new UnauthorizedAccessException("Delivery blocked by current ticket or project control.");
+                return true;
+            });
         }
     }
 
@@ -132,21 +131,18 @@ public sealed partial class GraphProjectService
             HumanOnly(); var context = Current;
             foreach (var entry in ReadSnapshot().Entries.Where(e => e.Kind == "integration-repair" && e.TicketId is not null))
             {
-                using var data = System.Text.Json.JsonDocument.Parse(entry.Text);
-                var parent = data.RootElement.TryGetProperty("OriginalTicketId", out var property) ? property.GetString() : data.RootElement.GetProperty("originalTicketId").GetString();
-                if (parent != originalTicketId) continue;
+                if (RepairOriginalTicketId(entry.Text) != originalTicketId) continue;
                 var ticket = Ticket(context, entry.TicketId!);
-                if (ticket.Status != RebirthTicketStatus.Review) continue;
-                var run = context.Kernel.ReadSnapshot(context.AuthorityId).Runs.Where(r => r.TicketId == ticket.Id)
-                    .OrderByDescending(r => r.StartedUtc).FirstOrDefault();
-                if (run?.Status != RebirthRunStatus.Completed) continue;
+                if (ticket.Status != GraphTicketState.Review) continue;
+                var run = context.Authority.Atomic((c, tx) => GraphAuthority.GetLatestTicketRun(c, tx, ticket.Id));
+                if (run?.Status != GraphRunState.Completed) continue;
                 Change(context, "Closed integration repair against verified integration", (c, tx) =>
                 {
                     foreach (var criterion in ticket.Acceptance)
-                        context.Kernel.AddEvidence(CommandId(), ticket.Id, run.Id, RebirthEvidenceKind.Test, criterion,
+                        context.Authority.AddEvidence(CommandId(), ticket.Id, run.Id, GraphEvidenceKind.Test, criterion,
                             verificationReference, true, "host-verifier", Now());
                     Entry(context, c, tx, ticket.Id, null, "repair-integration-verification", Serialize(new { originalTicketId, integrationCommit, verificationReference }), integrationCommit, "host");
-                    context.Kernel.CompleteTicket(CommandId(), ticket.Id, Now());
+                    context.Authority.CompleteTicket(CommandId(), ticket.Id, Now());
                     return true;
                 });
             }
@@ -177,30 +173,26 @@ public sealed partial class GraphProjectService
             return InProjectScope(projectPath, () =>
             {
                 var context = Current;
-                return context.Kernel.Atomic((c, tx) =>
+                return context.Authority.Atomic((c, tx) =>
                 {
-                    var options = Options(context, c, tx);
-                    if (!options.Enabled || options.BudgetMinutes <= 0 || options.ComputeQuota <= 0) return false;
-                    var authority = context.Kernel.ReadSnapshot(context.AuthorityId);
-                    if (authority.Project.Status != RebirthProjectStatus.Active) return false;
-                    var ticket = authority.Tickets.SingleOrDefault(t => t.Id == ticketId);
-                    if (IsMandateInvalidated(context, c, tx, ticketId)) return false;
-                    var repairEntry = ReadSnapshot().Entries.LastOrDefault(e => e.TicketId == ticketId && e.Kind == "integration-repair");
-                    if (repairEntry is not null)
+                    var project = GraphAuthority.GetProject(c, tx, context.AuthorityId);
+                    var options = project.Options;
+                    if (!options.Enabled || options.BudgetMinutes <= 0 || options.ComputeQuota <= 0 || project.Status != GraphProjectLifecycleStatus.Active) return false;
+                    var ticket = GraphAuthority.TryGetProjectTicket(c, tx, context.AuthorityId, ticketId);
+                    if (ticket?.Status != GraphTicketState.Active || IsMandateInvalidated(context, c, tx, ticketId)) return false;
+                    var repairText = Scalar(c, tx, """
+                        SELECT text FROM graph_entries WHERE project_id=$p AND ticket_id=$t AND kind='integration-repair'
+                        ORDER BY created_utc DESC,entry_id DESC LIMIT 1
+                        """, ("$p", context.AuthorityId), ("$t", ticketId)) as string;
+                    if (repairText is not null)
                     {
-                        using var repair = System.Text.Json.JsonDocument.Parse(repairEntry.Text);
-                        var original = repair.RootElement.TryGetProperty("OriginalTicketId", out var property) ? property.GetString() :
-                            repair.RootElement.GetProperty("originalTicketId").GetString();
-                        try { RequireDeliveryAuthorization(original!); } catch (UnauthorizedAccessException) { return false; }
+                        try { RequireDeliveryAuthorization(RepairOriginalTicketId(repairText)); } catch (UnauthorizedAccessException) { return false; }
                     }
-                    var run = authority.Runs.SingleOrDefault(r => r.Id == runId && r.TicketId == ticketId);
-                    if (ticket?.Status != RebirthTicketStatus.Active || run?.Status != RebirthRunStatus.Running) return false;
-                    if (authority.Decisions.Any(d => d.Kind == RebirthDecisionKind.Stop && d.Status == "Requested" &&
-                        d.TicketId == ticketId && d.CreatedUtc >= run.StartedUtc)) return false;
-                    if (authority.Decisions.Any(d => d.Status == "Active" && d.Kind == RebirthDecisionKind.Veto &&
-                        (d.TicketId == ticketId || d.Target == "ticket:" + ticketId || d.Target == "route:" + ticket.Route || d.Target == "project:" + context.AuthorityId))) return false;
-                    var start = Scalar(c, tx, "SELECT budget_started_utc FROM graph_state WHERE project_id=$p", ("$p", context.AuthorityId));
-                    return start is not null && Now() - Convert.ToInt64(start) < options.BudgetMinutes * 60_000L;
+                    var run = GraphAuthority.TryGetProjectRun(c, tx, context.AuthorityId, runId);
+                    if (run is null || run.TicketId != ticketId || run.Status != GraphRunState.Running) return false;
+                    if (GraphAuthority.HasActiveStopRequest(c, tx, ticketId, run.StartedUtc)) return false;
+                    if (GraphAuthority.IsVetoed(c, tx, context.AuthorityId, ticketId, ticket.Route)) return false;
+                    return project.BudgetStartedUtc is { } start && Now() - start < options.BudgetMinutes * 60_000L;
                 });
             });
         }

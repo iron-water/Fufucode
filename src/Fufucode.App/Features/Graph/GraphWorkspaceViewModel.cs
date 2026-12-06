@@ -22,6 +22,7 @@ public sealed class GraphWorkspaceViewModel : GraphObservable, IDisposable
     public const string HistoryPageId = "graph-history";
     public const string MiniMapPageId = "graph-minimap";
     private readonly IGraphProjectService _service;
+    private readonly IGraphDeliveryRuntime? _delivery;
     private readonly CancellationTokenSource _lifetime = new();
     private readonly Dictionary<string, WorkspaceState> _projects = new(StringComparer.Ordinal);
     private WorkspaceState _state = new();
@@ -55,57 +56,44 @@ public sealed class GraphWorkspaceViewModel : GraphObservable, IDisposable
         public readonly Dictionary<string, (GraphViewport Main, GraphViewport Mini)> Viewports = new(StringComparer.Ordinal);
     }
 
-    public GraphWorkspaceViewModel(IGraphProjectService service)
+    public GraphWorkspaceViewModel(IGraphProjectService service, IGraphDeliveryRuntime? delivery = null)
     {
         _service = service ?? throw new ArgumentNullException(nameof(service));
+        _delivery = delivery;
         Snapshot = service.ReadSnapshot();
         Scene = GraphSceneBuilder.Build(Snapshot, null, 0);
         ApplySnapshot(Snapshot);
         _service.Changed += OnServiceChanged;
     }
 
-    public event Func<string, string, string, string[], TimeSpan, CancellationToken, Task<string>>? ValidateCandidateRequested;
-    public event Func<string, string[], string, string, CancellationToken, Task<string>>? CompleteInternalRequested;
     public string CoveredCriteria { get; set; } = "";
     public string ContinuationReason { get; set; } = "";
     public Task<bool> CompleteInternalAsync() => ExecuteAsync("完成内部工作", async token =>
     {
-        var handler = CompleteInternalRequested ?? throw new InvalidOperationException("可信完成宿主未连接");
+        var delivery = _delivery ?? throw new InvalidOperationException("可信完成宿主未连接");
         var criteria = CoveredCriteria.Replace("\r\n", "\n").Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         if (criteria.Length == 0 || string.IsNullOrWhiteSpace(ContinuationReason)) throw new InvalidOperationException("必须明确验证覆盖的验收项和后续工作说明");
-        _developmentResults[RequireTicket()] = await handler(RequireTicket(), criteria, "active_goal", ContinuationReason, token);
+        var ticket = RequireTicket();
+        _developmentResults[ticket] = await delivery.CompleteInternalAsync(ticket, criteria, "active_goal", ContinuationReason, token);
         Notify(nameof(DevelopmentResult));
     }, default);
-    public event Func<string, CancellationToken, Task<string>>? IntegrateCandidateRequested;
     private string _validationExecutable = "", _validationArguments = "", _validationTimeout = "300";
     private readonly Dictionary<string, string> _developmentResults = new(StringComparer.Ordinal);
     public string ValidationExecutable { get => _validationExecutable; set => Set(ref _validationExecutable, value); }
     public string ValidationArguments { get => _validationArguments; set => Set(ref _validationArguments, value); }
     public string ValidationTimeout { get => _validationTimeout; set => Set(ref _validationTimeout, value); }
     public string DevelopmentResult => SelectedTicketId is { } id && _developmentResults.TryGetValue(id, out var result) ? result : "";
-    public string? CandidateManifestPath
-    {
-        get
-        {
-            foreach (var entry in Snapshot.Entries.Where(e => e.TicketId == SelectedTicketId && e.Kind == "run-result" && e.Actor == "executor").OrderByDescending(e => e.CreatedUtc))
-            {
-                try
-                {
-                    using var data = JsonDocument.Parse(entry.Text);
-                    if (data.RootElement.TryGetProperty("candidateManifestPath", out var path) && path.ValueKind == JsonValueKind.String &&
-                        path.GetString() is { } value && Path.IsPathFullyQualified(value)) return value;
-                }
-                catch (JsonException) { }
-            }
-            return null;
-        }
-    }
+    public string? CandidateManifestPath =>
+        Snapshot.Entries
+            .Where(e => e.TicketId == SelectedTicketId && e.Kind == "run-result" && e.Actor == "executor")
+            .OrderByDescending(e => e.CreatedUtc)
+            .Select(e => GraphRunEntry.TryGetCandidateManifestPath(e, requireAbsolute: true))
+            .FirstOrDefault(path => path is not null);
     public bool LoadValidationProposal() => Mutate("读取验证提案", () =>
     {
         var entry = Snapshot.Entries.Where(e => e.TicketId == SelectedTicketId && e.Kind == "validation-proposal")
             .OrderByDescending(e => e.CreatedUtc).FirstOrDefault() ?? throw new InvalidOperationException("此工作尚无验证提案");
-        var proposal = JsonSerializer.Deserialize<GraphValidationProposal>(entry.Text,
-            new JsonSerializerOptions { PropertyNameCaseInsensitive = true }) ?? throw new InvalidOperationException("验证提案不可读");
+        var proposal = GraphRunEntry.TryParseValidationProposal(entry) ?? throw new InvalidOperationException("验证提案不可读");
         if (proposal.TicketId != RequireTicket() || !Snapshot.Runs.Any(r => r.Id == proposal.RunId && r.TicketId == proposal.TicketId))
             throw new InvalidOperationException("验证提案与工作身份不一致");
         ValidationExecutable = proposal.Executable;
@@ -121,16 +109,16 @@ public sealed class GraphWorkspaceViewModel : GraphObservable, IDisposable
         var manifest = CandidateManifestPath ?? throw new InvalidOperationException("选中邮件没有候选清单");
         if (!Path.IsPathFullyQualified(ValidationExecutable) || !double.TryParse(ValidationTimeout, out var seconds) ||
             !double.IsFinite(seconds) || seconds <= 0 || seconds > 86400) throw new InvalidOperationException("需要绝对可执行路径及1天以内的正数超时秒数");
-        var handler = ValidateCandidateRequested ?? throw new InvalidOperationException("验证宿主未连接");
+        var delivery = _delivery ?? throw new InvalidOperationException("验证宿主未连接");
         var arguments = ValidationArguments.Length == 0 ? Array.Empty<string>() : ValidationArguments.Replace("\r\n", "\n").Split('\n');
-        _developmentResults[ticket] = await handler(ticket, manifest, ValidationExecutable, arguments, TimeSpan.FromSeconds(seconds), token);
+        _developmentResults[ticket] = await delivery.ValidateCandidateAsync(ticket, manifest, ValidationExecutable, arguments, TimeSpan.FromSeconds(seconds), token);
         Notify(nameof(DevelopmentResult));
     }, default);
     public Task<bool> IntegrateCandidateAsync() => ExecuteAsync("候选集成", async token =>
     {
         var ticket = RequireTicket();
-        var handler = IntegrateCandidateRequested ?? throw new InvalidOperationException("集成宿主未连接");
-        _developmentResults[ticket] = await handler(ticket, token);
+        var delivery = _delivery ?? throw new InvalidOperationException("集成宿主未连接");
+        _developmentResults[ticket] = await delivery.IntegrateCandidateAsync(ticket, token);
         Notify(nameof(DevelopmentResult));
     }, default);
     public event Action<string?, string?, string>? OpenChatRequested;
@@ -754,9 +742,6 @@ public sealed class GraphWorkspaceViewModel : GraphObservable, IDisposable
         _lifetime.Cancel();
         _lifetime.Dispose();
         OpenChatRequested = null;
-        CompleteInternalRequested = null;
-        ValidateCandidateRequested = null;
-        IntegrateCandidateRequested = null;
         RevealPanelRequested = null;
         SceneChanged = null;
     }

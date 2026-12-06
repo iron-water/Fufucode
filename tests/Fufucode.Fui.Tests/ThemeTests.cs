@@ -131,13 +131,18 @@ internal static class ThemeTests
 
     private static void BorderColorAndVisualSimplification()
     {
-        // Softened light-cyan inline code keeps text calmer than bright cyan headings/accents.
+        // Crisp bright cyan inline code pairs with yellow headings while structural borders follow borderColor.
+        var darkDefault = TuiTheme.Resolve("dark", colorTerm: "truecolor");
+        Require(darkDefault.RequestedBorderColor == "blue" &&
+                darkDefault.Style(Ink.ToolBorder).Contains("38;2;47;90;143", StringComparison.Ordinal) &&
+                darkDefault.Style(Ink.BorderActive).Contains("38;2;84;148;232", StringComparison.Ordinal),
+            "default borderColor is deep blue (#2F5A8F resting / #5494E8 active)");
         var darkWin = TuiTheme.Resolve("dark", colorTerm: "truecolor", borderColor: "windows", windowsAccentOverride: 0x00CC6A);
         var lightWin = TuiTheme.Resolve("light", colorTerm: "truecolor", borderColor: "windows", windowsAccentOverride: 0x00CC6A);
-        Require(darkWin.Style(Ink.Code).Contains("38;2;114;158;168", StringComparison.Ordinal),
-            "dark inline code uses softened light-cyan #729EA8");
-        Require(lightWin.Style(Ink.Code).Contains("38;2;46;106;118", StringComparison.Ordinal),
-            "light inline code uses softened cyan #2E6A76");
+        Require(darkWin.Style(Ink.Code).Contains("38;2;86;212;224", StringComparison.Ordinal),
+            "dark inline code uses crisp bright cyan #56D4E0");
+        Require(lightWin.Style(Ink.Code).Contains("38;2;14;124;134", StringComparison.Ordinal),
+            "light inline code uses crisp teal-cyan #0E7C86");
 
         // Windows accent drives structural borders while text-bearing accents stay cyan & line numbers stay quiet grey.
         Require(darkWin.Style(Ink.BorderActive).Contains("38;2;0;204;106", StringComparison.Ordinal),
@@ -170,10 +175,45 @@ internal static class ThemeTests
         try
         {
             var store = FuiSettingsStore.Load(tempRoot);
-            Eq("windows", store.Current.BorderColor, "borderColor defaults to windows");
+            Eq("blue", store.Current.BorderColor, "borderColor defaults to deep blue");
             Require(store.Update(s => s with { BorderColor = "#00cc6a" }).Ok, "custom hex saves");
             Eq("#00CC6A", FuiSettingsStore.Load(tempRoot).Current.BorderColor, "borderColor persists normalized uppercase hex");
             Require(!store.Update(s => s with { BorderColor = "bad-value" }).Ok, "invalid borderColor update rejected");
+
+            // Interactive TrueColor color palette dialog: swatch click previews live, Esc restores, Enter saves.
+            var paletteStore = FuiSettingsStore.Load(tempRoot);
+            var ui = new TuiController(new ThemeTestSession(), CancellationToken.None, tempRoot, paletteStore);
+            foreach (var ch in "/settings border-color")
+                ui.Key(new(ch, (ConsoleKey)0, false, false, false), 20, 0);
+            ui.Key(new('\r', ConsoleKey.Enter, false, false, true), 20, 0);
+            var dlg = ui.ActiveDialog;
+            Require(dlg is not null && dlg.Id == "dialog:border-color", "border-color command opens interactive palette dialog");
+            var dlgLayout = new TerminalLayout();
+            var dlgFrame = dlgLayout.Arrange(ui.View(), 100, 30);
+            ui.UpdateLayoutMetrics(100, 0, 0, 0, 0, dlgFrame);
+            var swatchHits = dlgFrame.Mouse!.DialogHits!.Where(h => h.Kind == FuiDialogHitKind.ColorSwatch).ToArray();
+            Eq(72, swatchHits.Length, "palette dialog paints all 72 TrueColor swatches (5 hue bands + 1 grayscale row)");
+            var targetSwatch = swatchHits[0];
+            var swatchClick = new MouseEvent(0, targetSwatch.StartCol, targetSwatch.Row, false, MouseWheel.None, false, true);
+            ui.Mouse(swatchClick, dlgFrame.ViewportRows, dlgFrame.MaxScroll, dlgFrame.PickerRows,
+                MouseInput.HitTest(dlgFrame.Mouse, swatchClick));
+            Eq(targetSwatch.Action, ui.View().BorderColor, "clicking a palette swatch updates live border preview");
+            Eq("#00CC6A", paletteStore.Current.BorderColor, "live preview does not write settings before submit");
+            Eq(targetSwatch.Action, dlg!.FindField("hex")!.TextValue, "swatch click syncs HEX input field");
+            ui.Key(new('\x1b', ConsoleKey.Escape, false, false, false), 20, 0);
+            Eq("#00CC6A", ui.View().BorderColor, "Esc cancels palette dialog and restores original border color");
+
+            foreach (var ch in "/settings border-color")
+                ui.Key(new(ch, (ConsoleKey)0, false, false, false), 20, 0);
+            ui.Key(new('\r', ConsoleKey.Enter, false, false, true), 20, 0);
+            dlgFrame = dlgLayout.Arrange(ui.View(), 100, 30);
+            ui.UpdateLayoutMetrics(100, 0, 0, 0, 0, dlgFrame);
+            var saveSwatch = dlgFrame.Mouse!.DialogHits!.First(h => h.Kind == FuiDialogHitKind.ColorSwatch && h.SubIndex == 15);
+            var saveClick = new MouseEvent(0, saveSwatch.StartCol, saveSwatch.Row, false, MouseWheel.None, false, true);
+            ui.Mouse(saveClick, dlgFrame.ViewportRows, dlgFrame.MaxScroll, dlgFrame.PickerRows,
+                MouseInput.HitTest(dlgFrame.Mouse, saveClick));
+            ui.Key(new('\r', ConsoleKey.Enter, false, false, false), 20, 0);
+            Eq(saveSwatch.Action, paletteStore.Current.BorderColor, "Enter confirms and persists selected swatch HEX");
         }
         finally { Directory.Delete(tempRoot, true); }
 
@@ -209,27 +249,48 @@ internal static class ThemeTests
         var baseView = new TuiView("C:/Projects/Fucode", "abcdef123456", "group/deepseek-flash", "就绪",
             [], "", 0, 0, null,
             StatusSegments: ["⬢ group/deepseek-flash · ◒ 思考:最高 · ▣ 完全访问 · ▸ Fucode · FUMO · ⇥ 0 · ◇ 0 · ∑ ?"],
+            ThinkingLevel: "max", ExecutionMode: "full",
             PlanDock: planOneLeft, PlanDockMode: "compact");
         var frame1 = layout.Arrange(baseView, 110, 20);
         var statusRow = frame1.Rows.First(r => r.Ink == Ink.Status && r.Text.StartsWith("╭─", StringComparison.Ordinal));
-        Require(!statusRow.Text.Contains("group/deepseek-flash", StringComparison.Ordinal),
-            "status bar suppresses model already shown in header");
-        Require(!statusRow.Text.Contains("▸ Fucode", StringComparison.Ordinal),
-            "status bar suppresses project already shown in header");
-        Require(!statusRow.Text.Contains("⇥ 0", StringComparison.Ordinal) &&
-                !statusRow.Text.Contains("◇ 0", StringComparison.Ordinal) &&
-                !statusRow.Text.Contains("∑ ?", StringComparison.Ordinal),
-            "status bar suppresses zero-value queue/subagent and unknown usage placeholders");
-        Require(statusRow.Text.Contains("思考:最高", StringComparison.Ordinal) &&
-                statusRow.Text.Contains("完全访问", StringComparison.Ordinal) &&
-                statusRow.Text.Contains("FUMO", StringComparison.Ordinal),
-            "status bar keeps actionable thinking/mode/runtime segments");
+        var toolbarRow = frame1.Rows[^1];
+        Require(statusRow.Text.EndsWith("● 就绪 ─╮", StringComparison.Ordinal) &&
+                !statusRow.Text.Contains("group/deepseek-flash", StringComparison.Ordinal) &&
+                !statusRow.Text.Contains("完全访问", StringComparison.Ordinal) &&
+                !statusRow.Text.Contains("▸ Fucode", StringComparison.Ordinal),
+            "composer top border holds only the right-aligned status pill without control clutter");
+        Require(!toolbarRow.Text.Contains("⇥ 0", StringComparison.Ordinal) &&
+                !toolbarRow.Text.Contains("◇ 0", StringComparison.Ordinal) &&
+                !toolbarRow.Text.Contains("∑ ?", StringComparison.Ordinal),
+            "bottom toolbar suppresses zero-value queue/subagent and unknown usage placeholders");
+        Require(toolbarRow.Text.Contains("deepseek-flash", StringComparison.Ordinal) &&
+                toolbarRow.Text.Contains("最高", StringComparison.Ordinal) &&
+                toolbarRow.Text.Contains("完全访问", StringComparison.Ordinal) &&
+                toolbarRow.Text.Contains("⊞ 工具", StringComparison.Ordinal) &&
+                toolbarRow.Text.Contains("✚ 诊断", StringComparison.Ordinal) &&
+                toolbarRow.Text.Contains("⚙ 设置", StringComparison.Ordinal),
+            "bottom toolbar displays model+effort, permission mode, tools hub, doctor, and settings");
         Eq(1, frame1.Rows.Count(r => r.Text.Contains("唯一剩余项", StringComparison.Ordinal)),
             "single remaining TODO item collapses to 1 line without duplication");
 
         var frame2 = layout.Arrange(baseView with { PlanDock = planTwoLeft }, 110, 20);
         Eq(1, frame2.Rows.Count(r => r.Text.Contains("进行中项", StringComparison.Ordinal)),
             "multi-item TODO dock omits active step from header so it renders only once");
+    }
+
+    private sealed class ThemeTestSession : ITuiSession
+    {
+        private readonly System.Threading.Channels.Channel<TuiEvent> _channel =
+            System.Threading.Channels.Channel.CreateUnbounded<TuiEvent>();
+        public string Project => "C:/Projects/Fucode";
+        public string Id => "theme-test";
+        public string? Model => "group/deepseek-flash";
+        public IReadOnlyList<TuiLine> History => [];
+        public System.Threading.Channels.ChannelReader<TuiEvent> Events => _channel.Reader;
+        public Task SendAsync(string text, CancellationToken ct) => Task.CompletedTask;
+        public Task StopAsync(CancellationToken ct) => Task.CompletedTask;
+        public Task RespondAsync(string id, bool allow, CancellationToken ct) => Task.CompletedTask;
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
     private static void BackgroundReplies()

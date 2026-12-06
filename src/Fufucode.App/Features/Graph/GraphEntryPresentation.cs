@@ -97,7 +97,7 @@ internal static class GraphEntryPresentation
             "Human stopped queued ticket" => "已停止排队邮件", "Human requested ticket stop" => "已请求停止邮件",
             "Human enabled autonomous queue advancement" => "自动推进已启用", "Queued work resumed within the existing human mandate" => "队列已恢复",
             "Automatic queue stopped after an error" => "推进因错误停止", "Automatic queue is idle" => "队列空闲",
-            "Rebirth authority changed" => "项目状态已更新", "Rejected command identity conflict" => "操作冲突已记录",
+            "Authority changed" or "Rebirth authority changed" => "项目状态已更新", "Rejected command identity conflict" => "操作冲突已记录",
             "Rejected stale Graph command" => "已拒绝过期操作", "Rejected session message identity conflict" => "邮件冲突已记录",
             _ => IsStructured(summary) ? "变更记录" : summary
         };

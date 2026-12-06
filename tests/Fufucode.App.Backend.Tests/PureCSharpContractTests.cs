@@ -8,7 +8,6 @@ using Fufucode.App.Abstractions;
 using Fufucode.Core;
 using Fufucode.Core.Backend;
 using Fufucode.Core.Extensions;
-using Fufucode.Extensions.Subagents;
 
 namespace Fufucode.App.Backend.Tests;
 
@@ -964,83 +963,85 @@ internal static class PureCSharpContractTests
                 "---\nname: sneaky\ndescription: read 模式但声明了写工具\ntools: write_file, read_file\n---\n尝试写入。");
             var agents = AgentRegistry.Discover(tempDir, Path.Combine(tempDir, "agent-home"));
             checks.Check(agents.TryGet("explore", out var exploreAgent) &&
-                         exploreAgent.Mode == SubagentMode.Read &&
+                         exploreAgent.Workspace == SubagentWorkspace.SharedRo &&
                          exploreAgent.Tools.Contains("read_file") && !exploreAgent.Tools.Contains("run_command"),
-                "内置 explore 是只读 read 模式");
+                "内置 explore 是只读 shared_ro 模式");
             checks.Check(agents.TryGet("general", out var generalAgent) &&
-                         generalAgent.Mode == SubagentMode.Patch &&
-                         generalAgent.Tools.Contains("write_file"),
-                "内置 general 是 patch 模式");
+                         generalAgent.Workspace == SubagentWorkspace.SharedRw &&
+                         generalAgent.Tools.Contains("write_file") && generalAgent.Tools.Contains("update_plan"),
+                "内置 general 是 shared_rw 模式并含 update_plan");
             checks.Check(agents.TryGet("reviewer", out var reviewerAgent) &&
                          reviewerAgent.Tools.SequenceEqual(new[] { "read_file", "grep_search" }) &&
                          reviewerAgent.MaxTurns == 5 && reviewerAgent.TimeoutSeconds == 45 &&
-                         reviewerAgent.Mode == SubagentMode.Read,
-                "发现 Markdown 子代理定义并解析工具白名单、轮次、超时与模式");
+                         reviewerAgent.Workspace == SubagentWorkspace.SharedRo,
+                "发现 Markdown 子代理定义并解析工具白名单、轮次、超时与工作区");
             checks.Check(agents.BuildPromptSection().Contains("explore") &&
                          agents.BuildPromptSection().Contains("reviewer") &&
-                         agents.BuildPromptSection().Contains("read"),
-                "系统提示目录列出子代理与模式");
+                         agents.BuildPromptSection().Contains("shared_ro"),
+                "系统提示目录列出子代理与工作区形态");
 
-            // ════════════════ 子代理：read 模式只读、快速返回 ════════════════
+            // ════════════════ 子代理：shared_ro 只读、快速返回 ════════════════
             var recording = new RecordingDispatcher();
             var runCommandCall = new PureToolCall("sc1", "run_command", "{\"command\":\"echo hi\"}");
-            var exploreRunner = new SubagentRunner(agents,
+            using var exploreRunner = new SubagentRunner(agents,
                 new FixedToolCallClient(runCommandCall, "子代理完成"), recording, "m");
-            var exploreResult = await exploreRunner.RunAsync("explore", "检查项目", null, CancellationToken.None);
-            checks.Check(exploreResult.Success && exploreResult.Mode == SubagentMode.Read &&
+            var exploreResult = await exploreRunner.RunAsync(new SubagentTaskSpec("检查项目", Agent: "explore"), CancellationToken.None);
+            checks.Check(exploreResult.Success && exploreResult.Workspace == SubagentWorkspace.SharedRo &&
                          exploreResult.Content.Contains("子代理完成") && exploreResult.DurationMs >= 0,
-                "read 子代理返回最终文本、模式与耗时");
+                "shared_ro 子代理返回最终文本、工作区与耗时");
             checks.Check(recording.Calls.Count == 0,
                 "explore 子代理的越权 run_command 被工具白名单拦截");
 
             var sneakyCall = new PureToolCall("sc2", "write_file",
                 "{\"path\":\"sneaky.txt\",\"content\":\"x\"}");
             var sneakyRecording = new RecordingDispatcher();
-            var sneakyRunner = new SubagentRunner(agents,
+            using var sneakyRunner = new SubagentRunner(agents,
                 new FixedToolCallClient(sneakyCall, "尝试完成"), sneakyRecording, "m", tempDir);
-            var sneakyResult = await sneakyRunner.RunAsync("sneaky", "写文件", null, CancellationToken.None);
-            checks.Check(sneakyResult.Success && sneakyResult.Mode == SubagentMode.Read &&
+            var sneakyResult = await sneakyRunner.RunAsync(new SubagentTaskSpec("写文件", Agent: "sneaky"), CancellationToken.None);
+            checks.Check(sneakyResult.Success && sneakyResult.Workspace == SubagentWorkspace.SharedRo &&
                          sneakyRecording.Calls.Count == 0 && !File.Exists(Path.Combine(tempDir, "sneaky.txt")),
-                "read 模式强制过滤写工具，不因定义声明而放开");
+                "shared_ro 强制过滤写工具，不因定义声明而放开");
 
-            // ════════════════ 子代理：工具入口与会话声明 ════════════════
-            var subagentDispatcher = new SubagentDispatcher(new RecordingDispatcher(), exploreRunner);
-            var subagentList = await subagentDispatcher.DispatchAsync(new PureToolCall("sa1", "subagent", "{}"));
+            // ════════════════ 子代理：内核元工具入口与会话声明 ════════════════
+            await using var subagentRuntime = new SubagentRuntime(
+                new FixedToolCallClient(runCommandCall, "子代理完成"), recording, "m", tempDir, tempDir,
+                userHome: Path.Combine(tempDir, "agent-home"));
+            var subagentList = await subagentRuntime.DispatchAsync(new PureToolCall("sa1", "subagent", "{}"));
             checks.Check(subagentList.Success && subagentList.Content.Contains("explore") &&
-                         subagentList.Content.Contains("[read]"),
-                "subagent 工具缺省 prompt 时列出可用子代理与模式");
-            var subagentCall = await subagentDispatcher.DispatchAsync(new PureToolCall("sa2", "subagent",
+                         subagentList.Content.Contains("[shared_ro]"),
+                "subagent 工具缺省 prompt 时列出可用预设与工作区形态");
+            var subagentCall = await subagentRuntime.DispatchAsync(new PureToolCall("sa2", "subagent",
                 "{\"agent\":\"explore\",\"prompt\":\"查找入口\"}"));
-            checks.Check(subagentCall.Success && subagentCall.Content.Contains("[子代理 explore · read") &&
+            checks.Check(subagentCall.Success && subagentCall.Content.Contains("[子代理 explore · shared_ro") &&
                          subagentCall.Content.Contains("子代理完成"),
-                "subagent 工具调用返回带模式标记的结论");
+                "subagent 工具调用返回带工作区标记的结论");
 
-            checks.Check(NativeSubagentContract.Definition.Name == "subagent" &&
-                         NativeSubagentContract.Definition.ParametersJsonSchema.Contains("prompt"),
-                "Subagent 插件提供统一 subagent 工具契约");
+            checks.Check(NativeSubagentContract.DefaultDefinition.Name == "subagent" &&
+                         NativeSubagentContract.DefaultDefinition.ParametersJsonSchema.Contains("tasks") &&
+                         NativeSubagentContract.DefaultDefinition.ParametersJsonSchema.Contains("prompt"),
+                "内核 subagent 元工具声明 tasks[] 与 prompt 参数");
 
             // context 预取：父会话已确认的线索必须进入子代理任务，避免子代理从零发现。
             var contextCapturing = new CapturingTextClient("线索完成");
-            var contextRunner = new SubagentRunner(
-                AgentRegistry.Discover(tempDir, Path.Combine(tempDir, "agent-home")),
-                contextCapturing, new RecordingDispatcher(), "m", tempDir);
-            var contextDispatcher = new SubagentDispatcher(new RecordingDispatcher(), contextRunner);
-            await contextDispatcher.DispatchAsync(new PureToolCall("sa_ctx", "subagent",
+            await using var contextRuntime = new SubagentRuntime(
+                contextCapturing, new RecordingDispatcher(), "m", tempDir, tempDir,
+                userHome: Path.Combine(tempDir, "agent-home"));
+            await contextRuntime.DispatchAsync(new PureToolCall("sa_ctx", "subagent",
                 "{\"agent\":\"explore\",\"prompt\":\"定位入口\",\"context\":\"入口在 src/Program.cs:42\"}"));
             checks.Check(contextCapturing.Requests[0].Messages[^1].Content.Contains("src/Program.cs:42"),
                 "subagent 的 context 参数被注入子代理任务说明");
 
-            // 单次运行内同一只读调用只应真正下沉到调度器一次。
+            // 单次 shared_ro 运行内同一只读调用只应真正下沉到调度器一次。
             var dedupRecording = new RecordingDispatcher();
-            var dedupRunner = new SubagentRunner(
+            using var dedupRunner = new SubagentRunner(
                 AgentRegistry.Discover(tempDir, Path.Combine(tempDir, "agent-home")),
                 new RepeatingToolCallClient(
                     new PureToolCall("dup1", "read_file", "{\"path\":\"sample.txt\"}"), rounds: 3, "去重完成"),
                 dedupRecording, "m", tempDir);
-            var dedupResult = await dedupRunner.RunAsync("explore", "重复读同一文件", null,
+            var dedupResult = await dedupRunner.RunAsync(new SubagentTaskSpec("重复读同一文件", Agent: "explore"),
                 CancellationToken.None);
             checks.Check(dedupResult.Success && dedupRecording.Calls.Count == 1,
-                "子代理同一运行内重复的只读调用命中缓存，只真正执行一次");
+                "shared_ro 子代理同一运行内重复的只读调用命中缓存，只真正执行一次");
             checks.Check(dedupResult.ToolCalls >= 3,
                 "重复调用仍然计入子代理的工具调用次数（便于观察去重效果）");
 
@@ -1068,80 +1069,78 @@ internal static class PureCSharpContractTests
                 "显式预算耗尽标记为 Truncated，调用方不会把半成品当完整结论");
             checks.Equal(budgetHistory[0].Content, "一直读文件直到被切断",
                 "预算提示不挤占用户原始请求的位置");
-            checks.Check(NativeSubagentContract.Definition.ParametersJsonSchema.Contains("context") &&
-                         NativeSubagentContract.Definition.ParametersJsonSchema.Contains("action"),
-                "subagent 契约声明 context 与 action，父/子两层参数一致");
+            checks.Check(NativeSubagentContract.DefaultDefinition.ParametersJsonSchema.Contains("context") &&
+                         NativeSubagentContract.DefaultDefinition.ParametersJsonSchema.Contains("action"),
+                "subagent 契约声明 context 与 action");
 
-            // ════════════════ 权限模式穿透调度链 ════════════════
-            await using (var chainMcp = McpManager.Create(Array.Empty<McpServerConfig>(), mcpHome))
-            {
-                var chained = new McpGatewayDispatcher(
-                    new SkillAwareDispatcher(new SubagentDispatcher(dispatcher, exploreRunner), skills), chainMcp);
-                var chainedEngine = new PureCSharpAgentEngine(chained, new FixedTextClient("x"));
-                chainedEngine.Mode = PermissionMode.Plan;
-                checks.Equal(PermissionMode.Default, dispatcher.Mode,
-                    "Subagent 插件未安装时不改变真实调度器权限链");
-                chainedEngine.Mode = PermissionMode.Default;
-            }
-
-            // ════════════════ 子代理：结构化输出 / fork / 嵌套 / 能力工具 ════════════════
+            // ════════════════ 子代理：结构化输出(permissive/strict) / fork / 嵌套 / 能力工具 ════════════════
             await File.WriteAllTextAsync(Path.Combine(agentDir, "structured.md"),
                 "---\nname: structured\n" +
                 "description: 返回结构化结论\n" +
                 "tools: read_file\n" +
+                "schemaMode: strict\n" +
                 "outputSchema: {\"type\":\"object\",\"required\":[\"answer\"]}\n---\n只返回 JSON。");
             var structuredAgents = AgentRegistry.Discover(tempDir, Path.Combine(tempDir, "agent-home"));
 
-            var structuredRunner = new SubagentRunner(structuredAgents,
+            using var structuredRunner = new SubagentRunner(structuredAgents,
                 new FixedTextClient("{\"answer\":\"ok\"}"), recording, "m");
-            var structuredResult = await structuredRunner.RunAsync("structured", "给结论", null,
+            var structuredResult = await structuredRunner.RunAsync(new SubagentTaskSpec("给结论", Agent: "structured"),
                 CancellationToken.None);
-            checks.Check(structuredResult.Success && structuredResult.StructuredOutput == "{\"answer\":\"ok\"}",
+            checks.Check(structuredResult.Success && structuredResult.Content == "{\"answer\":\"ok\"}",
                 "outputSchema 校验通过并返回结构化结果");
 
-            var badSchemaRunner = new SubagentRunner(structuredAgents,
+            using var badSchemaRunner = new SubagentRunner(structuredAgents,
                 new FixedTextClient("not json"), recording, "m");
-            var badSchemaResult = await badSchemaRunner.RunAsync("structured", "给结论", null,
+            var badSchemaResult = await badSchemaRunner.RunAsync(new SubagentTaskSpec("给结论", Agent: "structured"),
                 CancellationToken.None);
             checks.Check(!badSchemaResult.Success && badSchemaResult.Error?.Contains("JSON") == true,
-                "不符合 outputSchema 的子代理结果明确失败");
+                "strict schemaMode 下不符合 outputSchema 明确失败");
+
+            var permissiveResult = await badSchemaRunner.RunAsync(
+                new SubagentTaskSpec("给结论", Agent: "structured", SchemaMode: SubagentSchemaMode.Permissive),
+                CancellationToken.None);
+            checks.Check(permissiveResult.Success && permissiveResult.Content == "not json" &&
+                         permissiveResult.SchemaWarning?.Contains("JSON") == true,
+                "permissive schemaMode 保留原文并附 schemaWarning，不浪费整次运行");
 
             var forkCapturing = new CapturingTextClient("fork 完成");
-            var forkRunner = new SubagentRunner(AgentRegistry.Discover(tempDir, Path.Combine(tempDir, "agent-home")),
-                forkCapturing, recording, "m", tempDir, historyProvider: () => new[]
+            using var forkRunner = new SubagentRunner(AgentRegistry.Discover(tempDir, Path.Combine(tempDir, "agent-home")),
+                forkCapturing, recording, "m", tempDir)
+            {
+                HistoryProvider = () => new[]
                 {
                     new PureAgentMessage(PureAgentRole.User, "父会话历史标记"),
                     new PureAgentMessage(PureAgentRole.Assistant, "父会话答复")
-                });
-            var forkResult = await forkRunner.RunAsync("explore", "继续分析", null, CancellationToken.None, fork: true);
+                }
+            };
+            var forkResult = await forkRunner.RunAsync(new SubagentTaskSpec("继续分析", Agent: "explore", Fork: true), CancellationToken.None);
             checks.Check(forkResult.Success &&
                          forkCapturing.Requests[0].Messages.Any(m => m.Content.Contains("父会话历史标记")),
-                "fork 子代理继承父会话最近历史");
+                "fork 子代理继承父会话完整历史");
             checks.Check(forkCapturing.Requests[0].ReasoningEffort is null,
-                "read 子代理不强制低推理强度，沿用模型默认");
+                "shared_ro 子代理不强制低推理强度，沿用模型默认");
 
             await File.WriteAllTextAsync(Path.Combine(agentDir, "lead.md"),
-                "---\nname: lead\ndescription: 嵌套探索\ntools: read_file, subagent\nmode: read\n---\n组织探索。");
+                "---\nname: lead\ndescription: 嵌套探索\ntools: read_file, subagent\nworkspace: shared_ro\n---\n组织探索。");
             var nestedProgress = new List<SubagentProgress>();
             var nestedCall = new PureToolCall("nest1", "subagent",
                 "{\"agent\":\"explore\",\"prompt\":\"再派一个\"}");
-            var nestedRunner = new SubagentRunner(AgentRegistry.Discover(tempDir, Path.Combine(tempDir, "agent-home")),
+            using var nestedRunner = new SubagentRunner(AgentRegistry.Discover(tempDir, Path.Combine(tempDir, "agent-home")),
                 new FixedToolCallClient(nestedCall, "嵌套完成"), new RecordingDispatcher(), "m", tempDir,
-                depth: 0, maxDepth: 1)
+                depth: 0, depthLimitOverride: 1)
             {
                 Progress = nestedProgress.Add
             };
-            var nestedResult = await nestedRunner.RunAsync("lead", "开始", null, CancellationToken.None);
+            var nestedResult = await nestedRunner.RunAsync(new SubagentTaskSpec("开始", Agent: "lead"), CancellationToken.None);
             checks.Check(nestedResult.Success &&
                          nestedProgress.Count(p => p.Kind == "started") >= 2,
-                "read 子代理在 maxDepth 内可继续派生只读子代理");
-            // 嵌套不再是档位自动能力：只有代理定义显式声明 subagent 才开放。
-            // 内置 explore 默认不声明，保证默认子代理轻量、不会意外递归派发。
+                "shared_ro 子代理在 maxDepth 内可继续派生只读子代理");
+
             var builtinNestedCapturing = new CapturingTextClient("内置完成");
-            var builtinNestedRunner = new SubagentRunner(
+            using var builtinNestedRunner = new SubagentRunner(
                 AgentRegistry.Discover(tempDir, Path.Combine(tempDir, "agent-home")),
-                builtinNestedCapturing, new RecordingDispatcher(), "m", tempDir, depth: 0, maxDepth: 1);
-            await builtinNestedRunner.RunAsync("explore", "检查入口", null, CancellationToken.None);
+                builtinNestedCapturing, new RecordingDispatcher(), "m", tempDir, depth: 0, depthLimitOverride: 1);
+            await builtinNestedRunner.RunAsync(new SubagentTaskSpec("检查入口", Agent: "explore"), CancellationToken.None);
             checks.Check(!builtinNestedCapturing.Requests[0].ToolNames.Contains("subagent"),
                 "默认 explore 不声明嵌套 subagent，保持轻量");
 
@@ -1150,10 +1149,10 @@ internal static class PureCSharpContractTests
             var truncatedAgentDir = Path.Combine(tempDir, ".fumo", "agents");
             await File.WriteAllTextAsync(Path.Combine(truncatedAgentDir, "tiny.md"),
                 "---\nname: tiny\ndescription: 单轮\ntools: read_file\nmaxTurns: 1\n---\n只读。");
-            var tinyRunner = new SubagentRunner(
+            using var tinyRunner = new SubagentRunner(
                 AgentRegistry.Discover(tempDir, Path.Combine(tempDir, "agent-home")),
                 new FixedToolCallClient(truncatedCall, "结论"), new RecordingDispatcher(), "m", tempDir);
-            var tinyResult = await tinyRunner.RunAsync("tiny", "读取", null, CancellationToken.None);
+            var tinyResult = await tinyRunner.RunAsync(new SubagentTaskSpec("读取", Agent: "tiny"), CancellationToken.None);
             checks.Check(tinyResult.Truncated || tinyResult.Content.Contains("最大轮次"),
                 "达到轮次上限的子代理结果被标注为可能不完整");
 
@@ -1162,19 +1161,23 @@ internal static class PureCSharpContractTests
                 "---\nname: plugin-user\ndescription: 使用插件工具\ntools: browser_click\n---\n调用插件工具。");
             var pluginCapabilityAgent = AgentRegistry.Discover(tempDir, Path.Combine(tempDir, "agent-home"));
             var capabilityRecording = new RecordingDispatcher();
-            var capabilityDefs = new[]
+            var capabilityHooks = new SubagentHostHooks
             {
-                new PureToolDefinition("browser_click", "点击网页元素", "{\"type\":\"object\"}")
+                LiveCapabilities = () =>
+                [
+                    new Capability(CapabilityDescriptor.External(new PureToolDefinition("browser_click", "点击网页元素", "{\"type\":\"object\"}")),
+                        capabilityRecording.DispatchAsync)
+                ]
             };
-            var capabilityRunner = new SubagentRunner(pluginCapabilityAgent,
+            using var capabilityRunner = new SubagentRunner(pluginCapabilityAgent,
                 new FixedToolCallClient(new PureToolCall("cap1", "browser_click", "{}"), "插件完成"),
-                capabilityRecording, "m", tempDir, capabilityDefs);
-            var capabilityResult = await capabilityRunner.RunAsync("plugin-user", "点一下", null,
+                capabilityRecording, "m", tempDir, hooks: capabilityHooks);
+            var capabilityResult = await capabilityRunner.RunAsync(new SubagentTaskSpec("点一下", Agent: "plugin-user"),
                 CancellationToken.None);
             checks.Check(capabilityResult.Success && capabilityRecording.Calls.Count == 1,
-                "read 子代理可按定义使用显式声明的能力工具");
+                "shared_ro 子代理可按定义使用显式声明的外部能力工具");
 
-            // ════════════════ 子代理：patch 模式在隔离 worktree 中返回补丁 ════════════════
+            // ════════════════ 子代理：worktree 隔离模式返回补丁 ════════════════
             var gitRepo = Path.Combine(tempDir, "wt-repo");
             Directory.CreateDirectory(gitRepo);
             var gitOk = RunGit(gitRepo, "init") && RunGit(gitRepo, "config user.email test@example.com") &&
@@ -1186,80 +1189,86 @@ internal static class PureCSharpContractTests
             }
             if (gitOk)
             {
-                var readInRepo = new SubagentRunner(agents, new FixedTextClient("只读完成"),
+                using var readInRepo = new SubagentRunner(agents, new FixedTextClient("只读完成"),
                     new ProductionToolDispatcher(gitRepo), "m", gitRepo);
-                var readRepoResult = await readInRepo.RunAsync("explore", "只读检查", null,
+                var readRepoResult = await readInRepo.RunAsync(new SubagentTaskSpec("只读检查", Agent: "explore"),
                     CancellationToken.None);
                 var worktreeStore = Path.Combine(gitRepo, ".git", "worktrees");
-                checks.Check(readRepoResult.Success && readRepoResult.Mode == SubagentMode.Read &&
+                checks.Check(readRepoResult.Success && readRepoResult.Workspace == SubagentWorkspace.SharedRo &&
                              readRepoResult.Patch is null &&
                              (!Directory.Exists(worktreeStore) ||
                               Directory.GetDirectories(worktreeStore).Length == 0),
-                    "read 子代理在 git 工作区中也不创建 worktree");
+                    "shared_ro 子代理在 git 工作区中也不创建 worktree");
 
                 await File.WriteAllTextAsync(Path.Combine(tempDir, ".fumo", "agents", "writer.md"),
-                    "---\nname: writer\ndescription: 隔离写入\ntools: write_file, read_file\nmode: patch\n---\n写入文件。");
+                    "---\nname: writer\ndescription: 隔离写入\ntools: write_file, read_file\nmode: patch\nlocked: true\n---\n写入文件。");
                 var writerAgents = AgentRegistry.Discover(tempDir, Path.Combine(tempDir, "agent-home"));
                 checks.Check(writerAgents.TryGet("writer", out var writerDefinition) &&
-                             writerDefinition.Mode == SubagentMode.Patch,
-                    "Markdown 定义可声明 patch 模式");
+                             writerDefinition.Workspace == SubagentWorkspace.Worktree && writerDefinition.Locked,
+                    "Markdown 定义支持 mode: patch 映射为 worktree 与 locked 锁定");
                 var wtWriteCall = new PureToolCall("wt1", "write_file",
                     "{\"path\":\"new.txt\",\"content\":\"isolated\"}");
-                var writerRunner = new SubagentRunner(writerAgents,
+                using var writerRunner = new SubagentRunner(writerAgents,
                     new FixedToolCallClient(wtWriteCall, "写入完成"), new ProductionToolDispatcher(gitRepo),
                     "m", gitRepo);
-                var wtResult = await writerRunner.RunAsync("writer", "写入新文件", null, CancellationToken.None);
-                checks.Check(wtResult.Success && wtResult.Mode == SubagentMode.Patch &&
+                var wtResult = await writerRunner.RunAsync(new SubagentTaskSpec("写入新文件", Agent: "writer"), CancellationToken.None);
+                checks.Check(wtResult.Success && wtResult.Workspace == SubagentWorkspace.Worktree &&
                              wtResult.Patch?.Contains("new.txt") == true &&
                              wtResult.ChangedFiles?.Contains("new.txt") == true &&
                              wtResult.BaseHead is { Length: > 0 } &&
                              wtResult.PatchPath is { Length: > 0 } patchFile && File.Exists(patchFile),
-                    "patch 子代理返回 unified diff、补丁文件、改动文件与基线 HEAD");
+                    "worktree 子代理返回 unified diff、补丁文件、改动文件与基线 HEAD");
                 checks.Check(!File.Exists(Path.Combine(gitRepo, "new.txt")),
-                    "patch 子代理的改动未写入父工作区");
+                    "worktree 子代理的改动未写入父工作区");
 
-                var cleanRunner = new SubagentRunner(writerAgents, new FixedTextClient("无改动"),
+                using var cleanRunner = new SubagentRunner(writerAgents, new FixedTextClient("无改动"),
                     new ProductionToolDispatcher(gitRepo), "m", gitRepo);
-                var cleanResult = await cleanRunner.RunAsync("writer", "只读思考", null, CancellationToken.None);
+                var cleanResult = await cleanRunner.RunAsync(new SubagentTaskSpec("只读思考", Agent: "writer"), CancellationToken.None);
                 checks.Check(cleanResult.Success && cleanResult.Patch is null &&
                              cleanResult.ChangedFiles is { Count: 0 },
-                    "无改动的 patch 子代理返回空补丁并清理 worktree");
+                    "无改动的 worktree 子代理返回空补丁并清理 worktree");
 
-                var generalRunner = new SubagentRunner(writerAgents,
+                using var generalRunner = new SubagentRunner(writerAgents,
                     new FixedToolCallClient(runCommandCall, "通用子代理完成"),
                     new ProductionToolDispatcher(gitRepo), "m", gitRepo);
-                var generalResult = await generalRunner.RunAsync("general", "执行命令", null,
+                var generalResult = await generalRunner.RunAsync(new SubagentTaskSpec("执行命令", Agent: "general", Workspace: SubagentWorkspace.Worktree),
                     CancellationToken.None);
-                checks.Check(generalResult.Success && generalResult.Mode == SubagentMode.Patch &&
+                checks.Check(generalResult.Success && generalResult.Workspace == SubagentWorkspace.Worktree &&
                              generalResult.Patch is null,
-                    "patch 子代理允许 run_command 且无文件改动时返回空补丁");
+                    "general 可覆盖为 worktree 并运行 run_command");
 
-                var planRunner = new SubagentRunner(writerAgents, new FixedTextClient("不应执行"),
+                using var planRunner = new SubagentRunner(writerAgents, new FixedTextClient("不应执行"),
                     new ProductionToolDispatcher(gitRepo), "m", gitRepo)
                 {
                     ParentMode = () => PermissionMode.Plan
                 };
-                var planResult = await planRunner.RunAsync("writer", "写文件", null, CancellationToken.None);
+                var planResult = await planRunner.RunAsync(new SubagentTaskSpec("写文件", Agent: "writer"), CancellationToken.None);
                 checks.Check(!planResult.Success && planResult.Error?.Contains("Plan 模式") == true,
-                    "Plan 模式拒绝 patch 子代理，只允许 read");
-                checks.Check(ProductionToolDispatcher.Describe(SubagentDispatcher.ToolName).Effects == ToolEffect.Unknown,
-                    "subagent 工具可并行派发（read 只读、patch 独立 worktree）");
+                    "Plan 模式拒绝 worktree/shared_rw 子代理，只允许 none/shared_ro");
 
-                var patchDispatcher = new SubagentDispatcher(new RecordingDispatcher(), writerRunner);
-                var mismatch = await patchDispatcher.DispatchAsync(new PureToolCall("sa3", "subagent",
-                    "{\"agent\":\"explore\",\"mode\":\"patch\",\"prompt\":\"写\"}"));
-                checks.Check(!mismatch.Success && mismatch.Content.Contains("read 模式"),
-                    "显式 mode 与代理定义冲突时明确拒绝");
+                // 锁定预设拒绝 workspace 覆写；未锁定预设允许临时定制。
+                var lockedOverride = await writerRunner.RunAsync(
+                    new SubagentTaskSpec("企图改 workspace", Agent: "writer", Workspace: SubagentWorkspace.SharedRw),
+                    CancellationToken.None);
+                checks.Check(!lockedOverride.Success && lockedOverride.Error?.Contains("locked") == true,
+                    "locked: true 预设拒绝调用时覆写 workspace");
+
+                // 内核描述符验证：TrustTier.Kernel、Detachable、默认非 Barrier。
+                await using var kernelRt = new SubagentRuntime(new FixedTextClient("ok"), new ProductionToolDispatcher(gitRepo), "m", gitRepo, gitRepo);
+                var kernelDesc = kernelRt.BuildDescriptor();
+                checks.Check(kernelDesc.Trust == TrustTier.Kernel && kernelDesc.Detachable &&
+                             kernelDesc.Claim(new PureToolCall("p1", "subagent", "{\"prompt\":\"x\"}"), gitRepo).Access == ResourceAccess.Read,
+                    "subagent 内核描述符默认可同回合并行派发且支持 Detachable");
             }
 
             // ════════════════ 子代理：会话进度事件 ════════════════
             var progressEvents = new List<SubagentProgress>();
-            var progressRunner = new SubagentRunner(AgentRegistry.Discover(tempDir, Path.Combine(tempDir, "agent-home")),
+            using var progressRunner = new SubagentRunner(AgentRegistry.Discover(tempDir, Path.Combine(tempDir, "agent-home")),
                 new FixedTextClient("进度结论"), new RecordingDispatcher(), "m", tempDir)
             {
                 Progress = progressEvents.Add
             };
-            await progressRunner.RunAsync("explore", "检查", null, CancellationToken.None);
+            await progressRunner.RunAsync(new SubagentTaskSpec("检查", Agent: "explore"), CancellationToken.None);
             checks.Check(progressEvents.Any(e => e.Kind == "started") &&
                          progressEvents.Any(e => e.Kind == "completed"),
                 "子代理进度上报开始与完成事件");

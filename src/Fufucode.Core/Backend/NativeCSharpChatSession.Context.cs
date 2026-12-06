@@ -21,6 +21,7 @@ public sealed partial class NativeCSharpChatSession
     public bool ResetInvocationTimeout(string id, TimeSpan remaining) => (_engine as PureCSharpAgentEngine)?.Scheduler.ResetTimeout(id, remaining) == true;
     public TerminalFacts TerminalFacts => TerminalFacts.From(KernelEvents.Read());
     public KernelHost? Host => (_engine as PureCSharpAgentEngine)?.Host;
+    public ICapabilityBus? CapabilityBus => (_engine as PureCSharpAgentEngine)?.Bus;
     public IReadOnlyList<PureToolDefinition> DeclaredTools => BuildToolDefinitions();
     private IReadOnlyList<string> BuildToolNames() => BuildToolDefinitions().Select(d => d.Name).ToArray();
 
@@ -33,7 +34,7 @@ public sealed partial class NativeCSharpChatSession
     {
         var planOnly = IsPlanMode();
         if (_engine is PureCSharpAgentEngine { Bus: { } bus })
-            return bus.Catalog().Where(d => !planOnly || d.PlanSafe).Select(d => d.Definition).ToArray();
+            return bus.Catalog().Where(d => !planOnly || d.PlanSafe || d.IsReadOnlyCall is not null).Select(d => d.Definition).ToArray();
         var list = new List<PureToolDefinition>();
         foreach (var definition in ProductionToolDispatcher.GetBuiltinToolDefinitions())
         {

@@ -27,7 +27,8 @@ internal sealed record FuiAgentJob(
     int ToolStarted,
     int ToolCompleted,
     int EventCount,
-    IReadOnlyList<FuiAgentActivityEvent> Events);
+    IReadOnlyList<FuiAgentActivityEvent> Events,
+    string? ParentJobId = null);
 
 internal sealed record FuiAgentActivitySnapshot(IReadOnlyList<FuiAgentJob> Jobs, DateTimeOffset At)
 {
@@ -73,6 +74,8 @@ internal sealed class FuiAgentActivityTracker
             else if (agent.Length != 0)
                 job.Agent = agent;
 
+            if (!string.IsNullOrWhiteSpace(update.ParentJobId))
+                job.ParentJobId ??= TerminalText.SingleLine(update.ParentJobId);
             job.LastAt = at;
             if (detail.Length != 0) job.LastDetail = detail;
             switch (kind)
@@ -152,10 +155,11 @@ internal sealed class FuiAgentActivityTracker
         internal int ToolCompleted { get; set; }
         internal int EventCount { get; set; }
         internal List<FuiAgentActivityEvent> Events { get; } = [];
+        internal string? ParentJobId { get; set; }
 
         internal FuiAgentJob ToImmutable() => new(
             JobId, Agent, State, LastDetail, FirstAt, LastAt, EndedAt,
-            ToolStarted, ToolCompleted, EventCount, Array.AsReadOnly(Events.ToArray()));
+            ToolStarted, ToolCompleted, EventCount, Array.AsReadOnly(Events.ToArray()), ParentJobId);
     }
 }
 

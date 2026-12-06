@@ -125,7 +125,6 @@ internal static class Program
             await ModelClientStreamingTests.RunAsync(checks);
             await StreamingLoopTests.RunAsync(checks);
             await LongHorizonTests.RunAsync(checks);
-            await SseCounterexampleTests.RunAsync(checks);
             await NativeChatSessionStreamingTests.RunAsync(checks);
             Console.WriteLine($"\n全部通过：{checks.Passed} 项断言");
             return 0;

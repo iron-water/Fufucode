@@ -26,8 +26,7 @@ internal sealed partial class FumoTuiSession
                 _project.Manager.Settings.Update(settings => settings with
                 {
                     Endpoint = endpoint,
-                    SelectedModel = endpoint.ModelId,
-                    ThinkingLevel = null
+                    SelectedModel = endpoint.ModelId
                 });
                 async Task<long?> ContextLength(string? requestedModel, CancellationToken token)
                 {

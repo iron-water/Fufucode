@@ -25,7 +25,6 @@
     <ProjectReference Include="..\ext\browser-use\Fufucode.Extensions.BrowserUse.csproj" ReferenceOutputAssembly="false" Private="false" />
     <ProjectReference Include="..\ext\computer-use\Fufucode.Extensions.ComputerUse.csproj" ReferenceOutputAssembly="false" Private="false" />
     <ProjectReference Include="..\ext\terminal\Fufucode.Extensions.Terminal.csproj" ReferenceOutputAssembly="false" Private="false" />
-    <ProjectReference Include="..\ext\subagents\Fufucode.Extensions.Subagents.csproj" ReferenceOutputAssembly="false" Private="false" />
     <ProjectReference Include="..\ext\cron\Fufucode.Extensions.CronSchedules.csproj" ReferenceOutputAssembly="false" Private="false" />
     <ProjectReference Include="..\ext\layerfs\Core\Fufucode.Extensions.LayerFs.csproj" ReferenceOutputAssembly="false" Private="false" />
     <ProjectReference Include="..\ext\layerfs\Avalonia\Fufucode.Extensions.LayerFs.Avalonia.csproj" ReferenceOutputAssembly="false" Private="false" />

@@ -14,10 +14,10 @@ namespace Fufucode.NativeCore.Tests;
 /// - CapabilityDescriptor.MaxResultChars 与 NativeAgentLoop.PruneToolResult（代理对安全、null sequence、recall 回读）
 /// - write_file（新建无 BOM UTF-8、UTF-32/UTF-16/UTF-8 BOM 保持、.jsonc 校验、目录/空路径拒绝）
 /// - edit_file（read_file 行号前缀诊断、单行锚点插多行换行适配、缩进相似行提示、互斥参数、二进制 NUL 拒绝、diff 预览精简与行长上限）
-/// - FileObservationGuard（未读拒绝、read_file 后放行、同长度外部修改 stale 拒绝、workspace_restore 清空）
+/// - FileObservationGuard（未读拒绝、read_file 后放行、同长度外部修改 stale 拒绝、workspace restore 清空）
 /// - run_command（动态 40K stdout/stderr 池化、尾部优先、超长单行非空切片、InvocationDeadline 超时保留部分输出、TryReadExitCode 横幅兼容）
 /// - escalate + justification + prefix_rule（CommandPrefixGrants 词元/大小写/复合命令/解释器防护、会话复用、审批载荷透出）
-/// - read_file 图片 / update_plan / recall / workspace_diff / context_remaining / kernel_inspect / approval_tighten / kernel_configure / mcp / skill
+/// - read_file 图片 / update_plan / recall / workspace / kernel / script / mcp / skill
 /// </summary>
 internal static class OutputToolsTests
 {
@@ -285,11 +285,14 @@ internal static class OutputToolsTests
         var editCreated = await Call(d, "edit_file", new { path = "created.txt", old_string = "v1", new_string = "v2" });
         checks.Check(newWrite.Success && editCreated.Success, "write_file on new file authorizes subsequent edit_file");
 
-        // workspace_restore clears observed digests
-        d.ObserveToolResult(new("wr", "workspace_restore", "{}"), new("wr", true, "ok"));
-        var afterRestore = await Call(d, "edit_file", new { path = "created.txt", old_string = "v2", new_string = "v3" });
+        // workspace(diff) preserves observed digests; workspace(restore) clears them
+        d.ObserveToolResult(new("wd", "workspace", """{"action":"diff","from":"a","to":"b"}"""), new("wd", true, "ok"));
+        var afterDiff = await Call(d, "edit_file", new { path = "created.txt", old_string = "v2", new_string = "v3" });
+        checks.Check(afterDiff.Success, "workspace(diff) preserves file observations");
+        d.ObserveToolResult(new("wr", "workspace", """{"action":"restore","id":"abc"}"""), new("wr", true, "ok"));
+        var afterRestore = await Call(d, "edit_file", new { path = "created.txt", old_string = "v3", new_string = "v4" });
         checks.Check(!afterRestore.Success && afterRestore.Content.Contains("尚未读取"),
-            "workspace_restore invalidates all file observations");
+            "workspace(restore) invalidates all file observations");
     }
 
     private static async Task TestRunCommandAsync(Checks checks, string root)
@@ -521,7 +524,7 @@ internal static class OutputToolsTests
         checks.Check(!(await Call(d, "update_plan", new { steps = new[] { new { title = "ok", status = "pending" } }, notes = new string('n', 2001) })).Success,
             "update_plan rejects notes > 2000 chars");
 
-        // recall + workspace_diff clean errors & surrogate safety
+        // recall + workspace clean errors & surrogate safety
         var log = new KernelEventLog();
         var timeline = new WorkspaceTimeline(new(ws, data), log);
         var recall = timeline.Tools().Single(t => t.Descriptor.Name == "recall");
@@ -534,51 +537,57 @@ internal static class OutputToolsTests
         var page1 = await recall.Execute(new("r2", "recall", """{"from":1,"to":1,"offset":0,"limit":12}"""), default);
         checks.Check(page1.Success && !HasUnpairedSurrogate(page1.Content), "recall does not split surrogate pair at limit boundary");
 
-        var diffTool = timeline.Tools().Single(t => t.Descriptor.Name == "workspace_diff");
-        var badDiff = await diffTool.Execute(new("wd1", "workspace_diff", """{"from":"not-a-sha","to":"abc"}"""), default);
-        checks.Check(!badDiff.Success, "workspace_diff returns clean failure on invalid checkpoint id");
+        var wsTool = timeline.Tools().Single(t => t.Descriptor.Name == "workspace");
+        checks.Check(wsTool.Descriptor.PlanSafeFor(new("wd0", "workspace", """{"action":"diff","from":"a","to":"b"}""")) &&
+                     !wsTool.Descriptor.PlanSafeFor(new("wr0", "workspace", """{"action":"restore","id":"a"}""")),
+            "workspace PlanSafeFor allows diff and blocks restore");
+        var badDiff = await wsTool.Execute(new("wd1", "workspace", """{"action":"diff","from":"not-a-sha","to":"abc"}"""), default);
+        checks.Check(!badDiff.Success, "workspace(diff) returns clean failure on invalid checkpoint id");
 
-        // context_remaining & kernel_inspect
+        // kernel(context / inspect / tighten_approval / configure) & script
         var ctxLog = new KernelEventLog();
         ctxLog.Append(new("model-request")
         {
             Request = new("resp-1", "pref", 100_000, [new("system", "系统", 1000)])
         });
         ctxLog.Append(new("message", Message: new PureAgentMessage(PureAgentRole.Assistant, "", Usage: new(20_000, 500, CacheReadTokens: 15_000)) { EntryId = "resp-1" }));
-        var ctxTool = ContextBudgetCapability.For(ctxLog, () => 0.85);
-        checks.Check(ctxTool.Descriptor.PlanSafe && ctxTool.Descriptor.MaxResultChars == 4 * 1024, "context_remaining is PlanSafe with 4K cap");
-        var ctxRes = await ctxTool.Execute(new("cr1", "context_remaining", "{}"), default);
+        await using var catalog = new ScriptCatalog(ws, data, new(() => ModelGrant.All, ModelGrant.All), ctxLog, () => new());
+        var perms = new KernelPermissions(ApprovalLevel.Automatic);
+        var authority = new ModelAuthority(() => ModelGrant.All, ModelGrant.All);
+        var kernelTool = KernelCapability.For(ctxLog, perms, authority, () => new PureCSharpAgentEngine(), catalog, () => 0.85);
+        checks.Check(kernelTool.Descriptor.PlanSafe && kernelTool.Descriptor.MaxResultChars == 32 * 1024 &&
+                     KernelCapability.IsReadOnlyCall(new("ki0", "kernel", """{"action":"inspect"}""")) &&
+                     KernelCapability.IsReadOnlyCall(new("kc0", "kernel", """{"action":"context"}""")) &&
+                     !KernelCapability.IsReadOnlyCall(new("ka0", "kernel", """{"action":"tighten_approval","level":"Human"}""")),
+            "kernel descriptor has 32K cap and marks inspect/context as read-only");
+        var ctxRes = await kernelTool.Execute(new("cr1", "kernel", """{"action":"context"}"""), default);
         using (var doc = JsonDocument.Parse(ctxRes.Content))
         {
             var r = doc.RootElement;
-            checks.Equal(100_000L, r.GetProperty("capacityTokens").GetInt64(), "context_remaining capacityTokens");
-            checks.Equal(80_000L, r.GetProperty("remainingTokens").GetInt64(), "context_remaining remainingTokens");
-            checks.Equal(85_000L, r.GetProperty("compactionTargetTokens").GetInt64(), "context_remaining compactionTargetTokens");
-            checks.Equal(65_000L, r.GetProperty("tokensUntilCompaction").GetInt64(), "context_remaining tokensUntilCompaction");
-            checks.Equal(0.75, r.GetProperty("cacheHitRate").GetDouble(), "context_remaining cacheHitRate");
+            checks.Equal(100_000L, r.GetProperty("capacityTokens").GetInt64(), "kernel(context) capacityTokens");
+            checks.Equal(80_000L, r.GetProperty("remainingTokens").GetInt64(), "kernel(context) remainingTokens");
+            checks.Equal(85_000L, r.GetProperty("compactionTargetTokens").GetInt64(), "kernel(context) compactionTargetTokens");
+            checks.Equal(65_000L, r.GetProperty("tokensUntilCompaction").GetInt64(), "kernel(context) tokensUntilCompaction");
+            checks.Equal(0.75, r.GetProperty("cacheHitRate").GetDouble(), "kernel(context) cacheHitRate");
         }
 
-        await using var catalog = new ScriptCatalog(ws, data, new(() => ModelGrant.All, ModelGrant.All), ctxLog, () => new());
-        var inspect = catalog.ManagementTools().Single(t => t.Descriptor.Name == "kernel_inspect");
-        var inspectRes = await inspect.Execute(new("ki", "kernel_inspect", "{}"), default);
+        var inspectRes = await kernelTool.Execute(new("ki", "kernel", """{"action":"inspect"}"""), default);
         using (var doc = JsonDocument.Parse(inspectRes.Content))
         {
             checks.Equal(80_000L, doc.RootElement.GetProperty("context").GetProperty("remainingTokens").GetInt64(),
-                "kernel_inspect includes context.remainingTokens");
+                "kernel(inspect) includes context.remainingTokens");
         }
-        // context_remaining is reserved in ScriptCatalog
-        var mount = catalog.ManagementTools().Single(t => t.Descriptor.Name == "plugin_mount");
-        await checks.ThrowsAsync<InvalidDataException>(() => mount.Execute(new("pm", "plugin_mount",
-            """{"tool":{"name":"context_remaining","description":"x","parameters":{"type":"object"},"language":"json","source":"{}"}}"""), default),
-            "context_remaining cannot be shadowed by dynamic script tool");
+        // kernel is reserved in ScriptCatalog
+        var scriptTool = catalog.Tool();
+        await checks.ThrowsAsync<InvalidDataException>(() => scriptTool.Execute(new("pm", "script",
+            """{"action":"mount","tool":{"name":"kernel","description":"x","parameters":{"type":"object"},"language":"json","source":"{\"constant\":true}"}}"""), default),
+            "kernel cannot be shadowed by dynamic script tool");
 
-        // approval_tighten & kernel_configure clean error handling
-        var tighten = ApprovalCapability.For(new KernelPermissions(ApprovalLevel.Automatic));
-        checks.Check(!(await tighten.Execute(new("at1", "approval_tighten", """{"level":"Bogus"}"""), default)).Success,
-            "approval_tighten rejects invalid level cleanly");
-        var configure = new ModelAuthority(() => ModelGrant.All, ModelGrant.All).Configure(() => new PureCSharpAgentEngine());
-        checks.Check(!(await configure.Execute(new("kc1", "kernel_configure", """{"action":"timeout","value":"abc"}"""), default)).Success,
-            "kernel_configure rejects wrong value type cleanly without throwing");
+        // kernel(tighten_approval) & kernel(configure) clean error handling
+        checks.Check(!(await kernelTool.Execute(new("at1", "kernel", """{"action":"tighten_approval","level":"Bogus"}"""), default)).Success,
+            "kernel(tighten_approval) rejects invalid level cleanly");
+        checks.Check(!(await kernelTool.Execute(new("kc1", "kernel", """{"action":"configure","setting":"timeout","value":"abc"}"""), default)).Success,
+            "kernel(configure) rejects wrong value type cleanly without throwing");
 
         // McpGateway hard limit preserves 80K for recall, caps > 512K safely, rejects non-object arguments
         var capHard = typeof(McpGatewayDispatcher).GetMethod("CapHardLimit", BindingFlags.Static | BindingFlags.NonPublic)!;
@@ -600,8 +609,7 @@ internal static class OutputToolsTests
         var missingSkill = await discoveredSkills.DispatchAsync(new("sk1", "skill", """{"name":"  nope  "}"""));
         checks.Check(!missingSkill.Success && missingSkill.Content.Contains("'nope'", StringComparison.Ordinal),
             "SkillRegistry trims requested skill name: " + missingSkill.Content);
-        var ctor = typeof(SkillRegistry).GetConstructor(BindingFlags.Instance | BindingFlags.NonPublic, [typeof(Dictionary<string, SkillDefinition>)])!;
-        var trulyEmptySkills = (SkillRegistry)ctor.Invoke([new Dictionary<string, SkillDefinition>(StringComparer.OrdinalIgnoreCase)]);
+        var trulyEmptySkills = SkillRegistry.Empty();
         var emptyMissing = await trulyEmptySkills.DispatchAsync(new("sk2", "skill", """{"name":"nope"}"""));
         checks.Check(!emptyMissing.Success && emptyMissing.Content.Contains("当前没有可加载的技能", StringComparison.Ordinal) &&
                      !emptyMissing.Content.Contains("可用：。", StringComparison.Ordinal),

@@ -94,13 +94,13 @@ internal static class WorkspaceGit
         Encoding.UTF8.GetString(await Run(gitDirectory, worktree, args, ct).ConfigureAwait(false)).TrimEnd('\r', '\n');
 
     internal static string[] DiffArgs => ["--binary", "--full-index", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", "--no-ext-diff", "--no-textconv"];
-    internal static async Task<GitCandidate> Candidate(string git, string root, string commit, IReadOnlyList<string> excluded, string index, CancellationToken ct)
+    internal static async Task<GitCandidate> Candidate(string git, string root, string commit, IReadOnlyList<string> excluded, string index, CancellationToken ct, bool userConfig = false)
     {
         try
         {
             await Run(git, root, ["read-tree", commit], ct, index);
             var paths = WorkspaceDependencies.Pathspec(excluded);
-            await Run(git, root, ["add", "--all", "--", .. paths], ct, index);
+            await Run(git, root, ["add", "--all", "--", .. paths], ct, index, userConfig: userConfig);
             var patch = await Run(git, root, ["diff", "--cached", .. DiffArgs, commit, "--", .. paths], ct, index);
             var names = await Run(git, root, ["diff", "--cached", "--no-renames", "--name-only", "-z", commit, "--", .. paths], ct, index);
             return new(commit, patch, Encoding.UTF8.GetString(names).Split('\0', StringSplitOptions.RemoveEmptyEntries));

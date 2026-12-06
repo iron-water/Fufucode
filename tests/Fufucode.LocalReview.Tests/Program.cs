@@ -4,15 +4,8 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using Fufucode.App.Abstractions.Automation;
 using Fufucode.Core;
-using Fufucode.Core.Automation;
-using Fufucode.Core.Automation.Harnesses;
 using Fufucode.Core.Features.LocalReview;
 using Fufucode.LocalReview.Tests;
-using Fufucode.AutoDev;
-using Fufucode.AutoDev.Engine.Harnesses;
-
-// 执行所有者（插件）在测试内注册；夹具 runtime 由本进程提供。
-BatchHarnessAdapters.Register();
 
 // E1 本地 Git 工作树与审查模块定向测试（独立入口，未注册到全量自测，不改共享 sln）：
 //   dotnet run --project tests/Fufucode.LocalReview.Tests
@@ -342,7 +335,7 @@ try
         ("garbage", LocalReviewRunStatus.InvalidResponse, 0),
     })
     {
-        ExecutionBaseLibrary.Register(new AutoDevExecutionOwner(_ => FixtureRuntime(scenario)));
+        ExecutionBaseLibrary.Register(new TestExecutionOwner(_ => FixtureRuntime(scenario)));
         var executor = new LocalReviewHarnessExecutor(
             Path.Combine(root, "data", scenario), "review-project", "devin/swe-2");
         var result = await executor.ReviewAsync(cleanScope);
@@ -357,7 +350,7 @@ try
         var headBefore = (await GitRunner.Run(repo, "rev-parse", "HEAD")).Trim();
         var beforeHash = Convert.ToHexString(SHA256.HashData(
             File.ReadAllBytes(Path.Combine(repo, "src", "main.cs"))));
-        ExecutionBaseLibrary.Register(new AutoDevExecutionOwner(_ => FixtureRuntime("good")));
+        ExecutionBaseLibrary.Register(new TestExecutionOwner(_ => FixtureRuntime("good")));
         var executor = new LocalReviewHarnessExecutor(
             Path.Combine(root, "data", "readonly"), "review-project", "devin/swe-2");
         _ = await executor.ReviewAsync(cleanScope);
@@ -373,7 +366,7 @@ try
 
     // 12) 取消：已投递的运行进入未知状态，绝不当完成，也不自动重发。
     {
-        ExecutionBaseLibrary.Register(new AutoDevExecutionOwner(_ => FixtureRuntime("hang")));
+        ExecutionBaseLibrary.Register(new TestExecutionOwner(_ => FixtureRuntime("hang")));
         var cancelExecutor = new LocalReviewHarnessExecutor(
             Path.Combine(root, "data", "cancel"), "review-project", "devin/swe-2");
         using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
@@ -386,7 +379,7 @@ try
     // 13) 审查期间的仓库变化：标过期而不是当作当前精确定位。
     {
         var racingScope = await LocalReviewScopeResolver.ResolveAsync(repo, LocalReviewScopeKind.Workspace);
-        ExecutionBaseLibrary.Register(new AutoDevExecutionOwner(_ => FixtureRuntime("good")));
+        ExecutionBaseLibrary.Register(new TestExecutionOwner(_ => FixtureRuntime("good")));
         var racingExecutor = new LocalReviewHarnessExecutor(
             Path.Combine(root, "data", "stale"), "review-project", "devin/swe-2");
         var task = racingExecutor.ReviewAsync(racingScope);
@@ -399,7 +392,7 @@ try
     }
 
     // ---------- 导出与历史 ----------
-    ExecutionBaseLibrary.Register(new AutoDevExecutionOwner(_ => FixtureRuntime("good")));
+    ExecutionBaseLibrary.Register(new TestExecutionOwner(_ => FixtureRuntime("good")));
     var exportExecutor = new LocalReviewHarnessExecutor(
         Path.Combine(root, "data", "export"), "review-project", "devin/swe-2");
     var exportResult = await exportExecutor.ReviewAsync(cleanScope);
@@ -437,7 +430,20 @@ try
             "模块扩展无 remove/force/clean/reset/push 入口：生产工作树不可被误删");
     }
 
-    Console.WriteLine($"ALL PASS ({passed})");
+    // 默认离线入口一并执行反例与无头 UI 绑定套件，避免 CI 漏跑。
+    // --ui 需要干净主线程初始化 Avalonia Headless（await 后已切线程池），以独立子进程启动避免线程亲和死锁。
+    await Fufucode.LocalReview.Tests.Counterexamples.RunAsync(Check);
+    var selfExe = Environment.ProcessPath!;
+    var uiStart = new ProcessStartInfo(selfExe) { UseShellExecute = false, CreateNoWindow = true };
+    if (Path.GetFileNameWithoutExtension(selfExe).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
+        uiStart.ArgumentList.Add(typeof(Fufucode.LocalReview.Tests.UiTests).Assembly.Location);
+    uiStart.ArgumentList.Add("--ui");
+    using (var uiProc = Process.Start(uiStart) ?? throw new InvalidOperationException("failed to start --ui child"))
+    {
+        await uiProc.WaitForExitAsync();
+        Check(uiProc.ExitCode == 0, "headless UI binding suite (--ui)");
+    }
+    Console.WriteLine($"ALL PASS ({passed} total)");
     return 0;
 }
 finally

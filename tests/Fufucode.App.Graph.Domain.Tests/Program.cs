@@ -1,7 +1,6 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
 using Fufucode.App.Abstractions.Graph;
-using Fufucode.Core.Automation.Rebirth;
 using Fufucode.Core.Backend;
 using Fufucode.AutoDev;
 using Fufucode.AutoDev.Graph;
@@ -10,18 +9,19 @@ using Microsoft.Data.Sqlite;
 // All executors in this program are TEST-ONLY fakes. No provider, model, CLI backend or network is invoked.
 internal static class Program
 {
-    private static readonly string Sandbox = Path.Combine((Environment.GetEnvironmentVariable("FUFUCODE_TEST_ROOT") is { Length: > 0 } testRoot ? testRoot : OperatingSystem.IsWindows() ? "C:/tmp/work/2026-11-08-autodev-core" : Path.GetTempPath()), "domain-data", Guid.NewGuid().ToString("N"));
+    private static readonly string Sandbox = Path.Combine(Environment.GetEnvironmentVariable("FUFUCODE_TEST_ROOT") is { Length: > 0 } testRoot ? testRoot : Path.GetTempPath(), "domain-data", Guid.NewGuid().ToString("N"));
     private static int _passed;
     public static async Task<int> Main(string[] args)
     {
         Directory.CreateDirectory(Sandbox);
         try
         {
+            await Test("unified Graph authority invariants and revision blob deduplication", AuthorityInvariants);
             await Test("scoped blocking events coalesce without successful-run wakeups", ScopedEvents);
             await Test("persistent human supervision and long-lived controls", SupervisionAndControls);
             await Test("persistence, shared references and immutable history", Persistence);
             await Test("real scan, imports, exclusions and manual conflict", Scanner);
-            await Test("legacy path-hash and host identity share one authority", Identity);
+            await Test("host aliases share one path authority", Identity);
             await Test("terminal receipts, evidence and human acceptance", Acceptance);
             await Test("stop waits for the executor acknowledgement", StopReceipt);
             await Test("disable stops scheduling and waits for cancellation", Disable);
@@ -38,7 +38,6 @@ internal static class Program
             await Test("exit zero and transport failures never fake ticket completion", UnknownReceipts);
             await Test("human recovery preserves veto scope and never launches", HumanRecovery);
             await Test("large graph prompts and paged reads stay explicitly bounded", BoundedContext);
-            if (args.Contains("--sgline", StringComparer.Ordinal)) await Test("SGline read-only real-project scan", Sgline);
             Console.WriteLine($"PASS {_passed} groups; TEST-ONLY fake executors, zero model calls. Evidence sandbox: {Sandbox}");
             return 0;
         }
@@ -70,12 +69,12 @@ internal static class Program
     }
     private static string PlanningTicket(GraphProjectService s, string data)
     {
-        using var kernel = new RebirthKernel(Database(data));
+        using var authority = new GraphAuthority(Database(data));
         var snapshot = s.ReadSnapshot();
-        var ticket = kernel.CreateTicket("fixture-planning-" + Guid.NewGuid().ToString("N"), snapshot.ProjectId,
+        var ticket = authority.CreateTicket("fixture-planning-" + Guid.NewGuid().ToString("N"), snapshot.ProjectId,
             "TEST-ONLY project planning", "Exercise host-issued project lead tools", ["fixture planning verified"],
             "project-planning", "project-lead", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
-        s.ReadSnapshot(); // Refresh the Graph projection after this explicit kernel fixture mutation.
+        s.ReadSnapshot(); // Refresh the Graph projection after this explicit authority fixture mutation.
         return ticket.Id;
     }
     private static string Database(string data) => Directory.EnumerateFiles(data, "kernel.db", SearchOption.AllDirectories).Single();
@@ -108,7 +107,7 @@ internal static class Program
             Check(historical.Revisions.Any(r => r.Version > old), "history retains navigation metadata");
             Throws(() => s.RemoveModule(shared.Id), "shared ticket reference survives removal attempt");
             Throws(() => s.UpsertModule(root.Id, left.Id, "cycle", "", []), "hierarchy cycles rejected");
-            await s.SaveOptionsAsync(s.ReadOptions() with { ScanDepth = 2, Concurrency = 2, Provider = "test-only-provider", Model = "test-only-model" });
+            await s.SaveOptionsAsync(s.ReadOptions() with { ScanDepth = 2, Concurrency = 2, Model = "test-only-model" });
         }
         using (var reopened = Service(f))
         {
@@ -119,7 +118,9 @@ internal static class Program
             Check(reopened.ReadOptions().ScanDepth == 2 && reopened.ReadOptions().Concurrency == 2, "options persisted");
             Check(reopened.ReadSnapshot(old).Relations.Count == 2, "history persisted after restart");
         }
-        Check(Scalar(Database(f.Data), "SELECT COUNT(*) FROM rb_tickets") == 1, "no graph copy of ticket state");
+        Check(Scalar(Database(f.Data), "SELECT COUNT(*) FROM graph_tickets") == 1, "no graph copy of ticket state");
+        Check(Scalar(Database(f.Data), "SELECT COUNT(*) FROM graph_blobs") < Scalar(Database(f.Data), "SELECT COUNT(*) FROM graph_revisions") * 9,
+            "unchanged snapshot slices deduplicate across revisions via graph_blobs");
     }
 
     private static async Task Scanner()
@@ -164,17 +165,18 @@ internal static class Program
 
     private static Task Identity()
     {
-        var f = Fixture("identity"); var oldId = "project-" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(f.Project)))[..12].ToLowerInvariant();
-        var hash = oldId["project-".Length..]; var db = Path.Combine(f.Data, "auto-dev", "rebirth", hash, "kernel.db");
-        using (var kernel = new RebirthKernel(db))
-        {
-            kernel.CreateProject("legacy-project", "Legacy real fixture", new RebirthBrief("Original human purpose", ["purpose"], [], [], ["verified"], [f.Project], 60, RebirthAutonomy.WithinMandate), "human", 1, oldId);
-            kernel.CreateTicket("legacy-ticket", oldId, "Existing work", "Existing goal", ["verified"], "graph", "graph", 2, ticketId: "existing-ticket");
-        }
+        var f = Fixture("identity");
+        string ticketId;
         using (var s = Service(f, host: "stable-host-id"))
-        { Check(s.ReadSnapshot().ProjectId == "stable-host-id" && s.ReadSnapshot().Tickets.Single().Id == "existing-ticket", "host maps to existing legacy authority"); }
-        using (var s = Service(f, host: "alternate-host-alias")) Check(s.ReadSnapshot().Tickets.Single().Id == "existing-ticket", "aliases share path authority");
-        Check(Scalar(db, "SELECT COUNT(*) FROM rb_projects") == 1 && Scalar(db, "SELECT COUNT(*) FROM rb_tickets") == 1, "no project/ticket duplication");
+        {
+            s.SetPurpose("Original human purpose");
+            ticketId = s.CreateTicket("Existing work", "Existing goal", [], ["verified"]).Id;
+            Check(s.ReadSnapshot().ProjectId == "stable-host-id" && s.ReadSnapshot().Tickets.Single().Id == ticketId, "host initializes path authority");
+        }
+        using (var s = Service(f, host: "alternate-host-alias"))
+            Check(s.ReadSnapshot().Tickets.Single().Id == ticketId, "aliases share path authority");
+        var db = Database(f.Data);
+        Check(Scalar(db, "SELECT COUNT(*) FROM graph_projects") == 1 && Scalar(db, "SELECT COUNT(*) FROM graph_tickets") == 1, "no project/ticket duplication");
         return Task.CompletedTask;
     }
 
@@ -241,10 +243,10 @@ internal static class Program
     {
         var f = Fixture("restart"); string ticketId;
         using (var s = Service(f)) { s.SetPurpose("Recover unknown side effects conservatively"); ticketId = Ticket(s).Id; }
-        using (var kernel = new RebirthKernel(Database(f.Data)))
+        using (var authority = new GraphAuthority(Database(f.Data)))
         {
-            kernel.AuthorizeTicket("authorize-recovery", ticketId, "human", 3);
-            kernel.StartRun("orphaned-run", ticketId, "graph", "TEST-ONLY orphaned fixture", f.Project, 4, "orphan-run");
+            authority.AuthorizeTicket("authorize-recovery", ticketId, "human", 3);
+            authority.StartRun("orphaned-run", ticketId, "graph", "TEST-ONLY orphaned fixture", f.Project, 4, "orphan-run");
         }
         var fake = new InstantExecutor();
         using var reopened = Service(f, fake);
@@ -354,10 +356,6 @@ internal static class Program
         var s = service!;
         var handler = new GraphToolHandler(s, request.ProjectPath, request.Identity);
         Check(request.Identity?.Role == GraphExecutionRole.ProjectLead, "mutation fixture uses a real live project lead");
-        var organizationDecision = await handler.ExecuteAsync(new("organization-choice", "graph_organization_decision",
-            "{\"mode\":\"single\",\"reason\":\"Initial plan is tightly coupled\",\"coupling\":\"Shared implementation boundary\",\"coordinationCost\":\"Parallel split adds integration cost\"}"));
-        Check(organizationDecision.Success && s.ReadSnapshot().Entries.Any(e => e.Kind == "organization-decision" && e.Actor == "agent"),
-            "initial organization choice preserves its reason without granting shared-workspace permission");
         var organizationVersion = s.ReadOrganizationSnapshot().Version;
         var scoped = await handler.ExecuteAsync(new("scope-create", "graph_delegate", JsonSerializer.Serialize(new
         { responsibilityId = "temporary-scope", role = "ScopeLead", moduleIds = Array.Empty<string>(), expectedVersion = organizationVersion,
@@ -378,7 +376,7 @@ internal static class Program
             Check(!(await handler.ExecuteAsync(new("forged-" + tool, tool, "{}"))).Success, "no privileged model tool: " + tool);
         Check(!(await handler.ExecuteAsync(new("forged-actor", "graph_add_entry", "{\"kind\":\"message\",\"text\":\"spoof\",\"actor\":\"human\"}"))).Success, "actor spoof rejected");
         await s.SaveOptionsAsync(s.ReadOptions() with { BudgetMinutes = 1 });
-        Sql(Database(f.Data), "UPDATE graph_state SET budget_started_utc=1");
+        Sql(Database(f.Data), "UPDATE graph_projects SET budget_started_utc=1");
         Check(!(await handler.ExecuteAsync(new("expired-budget", "graph_add_entry", "{\"kind\":\"message\",\"text\":\"out of budget\"}"))).Success, "expired budget rejects model writes");
         await Rejects(() => s.RunTicketAsync(Ticket(s, "new work").Id), "expired budget rejects executor launch");
         return new GraphRunResult("completed", "TEST-ONLY live tool fixture receipt");
@@ -418,7 +416,7 @@ internal static class Program
     {
         var f = Fixture("budget"); var fake = new ControlledExecutor(); using var s = Service(f, fake); s.SetPurpose("Budget cancellation fixture");
         var running = s.RunTicketAsync(Ticket(s).Id); await fake.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        Sql(Database(f.Data), "UPDATE graph_state SET budget_started_utc=1");
+        Sql(Database(f.Data), "UPDATE graph_projects SET budget_started_utc=1");
         await s.SaveOptionsAsync(s.ReadOptions() with { BudgetMinutes = 1 });
         await fake.CancellationSeen.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Check(!running.IsCompleted && s.ReadSnapshot().Runs.Single().Status == "StopRequested", "expired revised budget requests cancellation without fake terminal");
@@ -520,9 +518,9 @@ internal static class Program
                 await service.SaveOptionsAsync(service.ReadOptions() with { Supervision = level });
                 Check(service.ReadOptions().Supervision == level, "human supervision changes apply immediately");
             }
-            using (var kernel = new RebirthKernel(Database(f.Data)))
+            using (var authority = new GraphAuthority(Database(f.Data)))
                 for (var i = 0; i < 24; i++)
-                    kernel.RecordVeto("long-control-" + i, "host-project", null, "route:protected-" + i,
+                    authority.RecordVeto("long-control-" + i, "host-project", null, "route:protected-" + i,
                         "project", "ACTIVE_CONTROL_LITERAL_" + i + new string('c', 1300), "human", i + 1);
             using var context = JsonDocument.Parse(service.BuildContext(null, null));
             var controls = context.RootElement.GetProperty("activeControls");
@@ -598,17 +596,17 @@ internal static class Program
         var vetoed = Ticket(s, "ticket veto"); var other = Ticket(s, "other veto");
         s.VetoTicket(vetoed.Id, "Original human veto"); s.VetoTicket(other.Id, "Other ticket remains vetoed");
         string projectVetoId;
-        using (var kernel = new RebirthKernel(Database(f.Data)))
-            projectVetoId = kernel.RecordVeto("test-only-project-veto", "host-project", null, "project:host-project", "project", "TEST-ONLY project veto", "human", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()).Decision.Id;
+        using (var authority = new GraphAuthority(Database(f.Data)))
+            projectVetoId = authority.RecordVeto("test-only-project-veto", "host-project", null, "project:host-project", "project", "TEST-ONLY project veto", "human", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()).Decision.Id;
         Throws(() => s.LiftVeto(vetoed.Id, ""), "lift reason cannot be empty");
         s.LiftVeto(vetoed.Id, "  Human changed this ticket decision only  ");
-        var decisions = s.ReadSnapshot().Entries.Where(e => e.Kind == "Veto").Select(e => JsonSerializer.Deserialize<RebirthDecision>(e.Text,
+        var decisions = s.ReadSnapshot().Entries.Where(e => e.Kind == "Veto").Select(e => JsonSerializer.Deserialize<GraphDecisionRecord>(e.Text,
             new JsonSerializerOptions(JsonSerializerDefaults.Web) { Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter() } })!).ToArray();
         Check(decisions.Single(d => d.TicketId == vetoed.Id).Status == "Lifted" && decisions.Single(d => d.TicketId == vetoed.Id).Text == "Original human veto", "original veto remains with Lifted state and original reason");
         Check(decisions.Single(d => d.Id == projectVetoId).Status == "Active" && decisions.Single(d => d.TicketId == other.Id).Status == "Active", "project and other-ticket vetoes remain active");
         Check(s.ReadSnapshot().Entries.Any(e => e.Kind == "veto-lifted" && e.Actor == "human" && e.Text.Contains("Human changed this ticket decision only")), "lift reason persisted as human correspondence");
         await Rejects(() => s.RunTicketAsync(vetoed.Id), "ticket lift cannot bypass project veto");
-        using (var kernel = new RebirthKernel(Database(f.Data))) kernel.LiftVeto("fixture-lift-project", "host-project", projectVetoId, "human", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        using (var authority = new GraphAuthority(Database(f.Data))) authority.LiftVeto("fixture-lift-project", "host-project", projectVetoId, "human", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         await s.RunTicketAsync(vetoed.Id); Check(calls == 3, "explicit Run succeeds after the relevant human constraints are lifted");
         var tools = new GraphToolHandler(s);
         foreach (var name in new[] { "graph_lift_veto", "graph_reconcile_ticket", "autodev_lift_veto", "autodev_reconcile" })
@@ -749,18 +747,85 @@ internal static class Program
         return Task.CompletedTask;
     }
 
-    private static async Task Sgline()
+    private static Task AuthorityInvariants()
     {
-        const string project = "C:/Projects/SGline";
-        Check(Directory.Exists(project), "acceptance project exists");
-        var data = Path.Combine(Sandbox, "sgline-data");
-        using var s = new GraphProjectService(data, new NeverExecutor()); s.SetProject("acceptance-sgline", project);
-        await s.ScanAsync(); var snap = s.ReadSnapshot();
-        Check(snap.Modules.Count > 0 && snap.Entries.Any(e => e.Kind == "source"), "actual SGline sources discovered");
-        Check(snap.Tickets.Count == 0 && snap.Runs.Count == 0, "scan creates no sample work or model calls");
-        Check(snap.Relations.Any(r => r.Kind.StartsWith("dart:", StringComparison.Ordinal)), "SGline Dart literal import relations have real sources");
-        Check(snap.Modules.All(m => !m.SourcePaths.Any(p => p.Split('/').Any(part => part is "bin" or "obj" or "node_modules" or "build" or "out" or ".git" or ".claude" or ".fufucode" or ".playwright-mcp" or ".dart_tool"))), "SGline generated output and tool metadata excluded");
-        Console.WriteLine($"SGline actual scan: {snap.Modules.Count} modules, {snap.Relations.Count} literal relations, {snap.Entries.Count(e => e.Kind == "source")} source records, revision {snap.Revision}; project files read only.");
+        var db = Path.Combine(Sandbox, "authority-invariants", "kernel.db");
+        using var authority = new GraphAuthority(db);
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var project = authority.CreateProject("cmd-project", "Session stability", "Keep switching stable",
+            ["no white screen", "focus restored"], ["src/App/**"], GraphAutonomyMode.WithinMandate, "human", now, "project-1");
+        Check(project.Status == GraphProjectLifecycleStatus.Active && project.BriefVersion == 1 && project.AuthorityRevision == 1,
+            "project starts Active at brief v1 and authority revision 1");
+        var replay = authority.CreateProject("cmd-project", "Session stability", "Keep switching stable",
+            ["no white screen", "focus restored"], ["src/App/**"], GraphAutonomyMode.WithinMandate, "human", now, "project-1");
+        Check(replay.AuthorityRevision == project.AuthorityRevision, "idempotent replay does not duplicate project");
+        Throws(() => authority.CreateProject("cmd-project", "Different project", "Keep switching stable",
+            ["no white screen"], [], GraphAutonomyMode.WithinMandate, "human", now, "project-1"), "command id conflict rejected");
+
+        var t1 = authority.CreateTicket("cmd-t1", "project-1", "Diagnose", "Freeze switch contract",
+            ["no white screen", "focus restored"], "generation-token", "lead", now);
+        var t2 = authority.CreateTicket("cmd-t2", "project-1", "Global lock", "Try global lock",
+            ["no white screen"], "global-lock", "lead", now);
+        Check(t1.Status == GraphTicketState.Authorized && t2.Status == GraphTicketState.Authorized && t1.AcceptanceDigest.Length == 64,
+            "WithinMandate authorizes tickets immediately with 64-char AcceptanceDigest");
+
+        var veto = authority.RecordVeto("cmd-veto", "project-1", null, "route:global-lock", "route", "No global lock", "human", now);
+        Check(veto.TicketsReplanned == 1 && veto.Decision.Status == "Active", "route veto replans only matching tickets");
+        var afterVeto = authority.ReadSnapshot("project-1");
+        Check(afterVeto.Tickets.Single(t => t.Id == t2.Id).Status == GraphTicketState.ReplanRequired &&
+              afterVeto.Tickets.Single(t => t.Id == t1.Id).Status == GraphTicketState.Authorized, "unrelated tickets stay Authorized");
+        Throws(() => authority.StartRun("cmd-t2-run", t2.Id, "graph", "fumo", "C:/wt", now), "vetoed route cannot start");
+
+        var r1 = authority.StartRun("cmd-r1", t1.Id, "graph", "fumo", "C:/wt", now);
+        Check(r1.Status == GraphRunState.Running, "run starts Running");
+        Throws(() => authority.StartRun("cmd-r1-second", t1.Id, "graph", "fumo", "C:/wt", now), "single active run mutex enforced");
+        var completed = authority.CompleteRun("cmd-r1-complete", r1.Id, GraphRunOutcome.Completed, "exit-0", "ok", now);
+        Check(completed.Status == GraphRunState.Completed && authority.ReadSnapshot("project-1").Tickets.Single(t => t.Id == t1.Id).Status == GraphTicketState.Review,
+            "completed run settles in Review, never Done");
+        Throws(() => authority.CompleteTicket("cmd-t1-missing", t1.Id, now), "cannot complete without evidence");
+
+        authority.AddEvidence("cmd-e1", t1.Id, r1.Id, GraphEvidenceKind.Test, "no white screen", "tests/a.log", true, "runner", now);
+        Throws(() => authority.CompleteTicket("cmd-t1-partial", t1.Id, now), "every criterion needs passing evidence");
+        authority.AddEvidence("cmd-e2", t1.Id, r1.Id, GraphEvidenceKind.Test, "focus restored", "tests/b.log", true, "runner", now);
+        Check(authority.CompleteTicket("cmd-t1-done", t1.Id, now).Status == GraphTicketState.Done, "complete succeeds with full evidence");
+        Throws(() => authority.CompleteProject("cmd-early", "project-1", now), "cannot complete project with unfinished tickets");
+
+        var lifted = authority.LiftVeto("cmd-lift", "project-1", veto.Decision.Id, "human", now);
+        Check(lifted.Status == "Lifted", "veto lift retains decision history");
+        Throws(() => authority.StartRun("cmd-t2-still-replan", t2.Id, "graph", "fumo", "C:/wt", now), "ReplanRequired cannot start without ResumeTicket");
+        Check(authority.ResumeTicket("cmd-resume-t2", t2.Id, "lead", now).Status == GraphTicketState.Authorized, "ResumeTicket restores Authorized");
+        var r2 = authority.StartRun("cmd-r2", t2.Id, "graph", "fumo", "C:/wt", now);
+        authority.CompleteRun("cmd-r2-complete", r2.Id, GraphRunOutcome.Completed, "exit-0", "ok", now);
+        authority.AddEvidence("cmd-e3", t2.Id, r2.Id, GraphEvidenceKind.Test, "no white screen", "tests/c.log", true, "runner", now);
+        Check(authority.CompleteTicket("cmd-t2-done", t2.Id, now).Status == GraphTicketState.Done, "resumed ticket completes");
+
+        var t3 = authority.CreateTicket("cmd-t3", "project-1", "Unknown recovery", "Verify unknown outcome", ["verified"], "recovery", "lead", now);
+        var r3 = authority.StartRun("cmd-r3", t3.Id, "graph", "fumo", "C:/wt", now);
+        authority.CompleteRun("cmd-r3-unknown", r3.Id, GraphRunOutcome.Unknown, "unknown", "restart", now);
+        Check(authority.ReadSnapshot("project-1").Tickets.Single(t => t.Id == t3.Id).Status == GraphTicketState.NeedsReconciliation, "Unknown enters NeedsReconciliation");
+        Throws(() => authority.StartRun("cmd-r3-retry", t3.Id, "graph", "fumo", "C:/wt", now), "NeedsReconciliation blocks StartRun");
+        Check(authority.ReconcileTicket("cmd-rec-t3", t3.Id, "verified clean", now).Status == GraphTicketState.Authorized, "ReconcileTicket unlocks Authorized");
+        var stopInput = authority.RecordHumanInput("cmd-stop-in", "project-1", t3.Id, "human", GraphInputKind.Stop, "stop it", now);
+        Check(stopInput.State == GraphInputState.Applied && authority.ReadSnapshot("project-1").Tickets.Single(t => t.Id == t3.Id).Status == GraphTicketState.Cancelled,
+            "human Stop input applies immediately and cancels ticket");
+
+        var t4 = authority.CreateTicket("cmd-t4", "project-1", "Takeover", "Verify human ownership", ["done"], "manual", "lead", now);
+        authority.StartRun("cmd-r4", t4.Id, "graph", "fumo", "C:/wt", now);
+        Check(authority.TakeoverTicket("cmd-takeover", t4.Id, "human", now).Status == GraphTicketState.HumanOwned, "Takeover enters HumanOwned");
+        Throws(() => authority.StartRun("cmd-r4-blocked", t4.Id, "graph", "fumo", "C:/wt", now), "HumanOwned blocks StartRun");
+        authority.StopTicket("cmd-t4-stop", t4.Id, "cancel after takeover", "human", now);
+
+        var updated = authority.UpdateMandate("cmd-brief-v2", "project-1", 1, "Updated purpose", ["new criterion"], ["src/**"], GraphAutonomyMode.WithinMandate, "human", now);
+        Check(updated.BriefVersion == 2, "UpdateMandate increments brief version");
+        Throws(() => authority.UpdateMandate("cmd-brief-stale", "project-1", 1, "Stale", ["x"], [], GraphAutonomyMode.WithinMandate, "human", now),
+            "stale brief version rejected");
+
+        Check(authority.CompleteProject("cmd-proj-done", "project-1", now).Status == GraphProjectLifecycleStatus.Completed,
+            "CompleteProject succeeds when all tickets are Done or Cancelled");
+        var finalSnap = authority.ReadSnapshot("project-1");
+        Check(finalSnap.Decisions.Any(d => d.Kind == GraphDecisionKind.Veto && d.Status == "Lifted") && finalSnap.Inputs.Count == 1,
+            "decision and input history preserved");
+        return Task.CompletedTask;
     }
     private static async Task WaitUntil(Func<bool> predicate)
     { var until = DateTime.UtcNow.AddSeconds(10); while (!predicate()) { if (DateTime.UtcNow > until) throw new TimeoutException("Local fake-executor condition did not settle."); await Task.Delay(15); } }

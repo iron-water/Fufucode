@@ -155,6 +155,7 @@ internal sealed class TerminalLayout
         var hasModal = overlay is not null || dialog is not null;
         var headerRows = height >= (!hasModal ? 4 : 6) ? 1 : 0;
         var statusRows = height >= (!hasModal ? 5 : 7) ? 1 : 0;
+        var composerToolbarRows = height >= 8 && columns >= 8 ? 1 : 0;
         var composerBottomRows = composerShape == "box" && columns >= 8 && height >= 9 ? 1 : 0;
         var keepTranscript = height >= 3 ? 1 : 0;
 
@@ -167,7 +168,7 @@ internal sealed class TerminalLayout
         var approval = new List<TerminalText.Slice>();
         var approvalWidth = Math.Max(1, columns - (columns >= 8 ? 3 : 2));
         if (approvalContent.Length != 0) TerminalText.Wrap(approvalContent, approvalWidth, 0, approval);
-        var approvalRoom = Math.Max(1, height - headerRows - statusRows - composerBottomRows -
+        var approvalRoom = Math.Max(1, height - headerRows - statusRows - composerBottomRows - composerToolbarRows -
             keepTranscript - 1);
         var approvalRows = view.Approval is null
             ? 0
@@ -179,15 +180,15 @@ internal sealed class TerminalLayout
             .Any(line => !string.IsNullOrWhiteSpace(line.Text));
         var canApprove = approvalRows >= 3 && columns >= TerminalText.Width(allowKeys) && visibleDetails &&
             (requestBreak < 0 || approvalTitleFits || approvalRows - 2 >= approval.Count);
-        var composerHint = ComposerHint(view, overlay, columns);
+        var composerHint = ComposerHint(view, overlay);
 
         var attachments = view.Attachments ?? [];
         var trayEntries = CollectTrayEntries(attachments, view.ComposerAtoms, view.Draft);
-        var maxTrayRoom = Math.Max(0, height - headerRows - statusRows - approvalRows - composerBottomRows - keepTranscript - 2);
+        var maxTrayRoom = Math.Max(0, height - headerRows - statusRows - approvalRows - composerBottomRows - composerToolbarRows - keepTranscript - 2);
         var attachmentTray = PlanAttachmentTray(trayEntries, columns, maxTrayRoom, cell);
         var attachmentTrayRows = attachmentTray.RowCount;
 
-        var remaining = height - headerRows - statusRows - composerBottomRows - approvalRows - attachmentTrayRows;
+        var remaining = height - headerRows - statusRows - composerBottomRows - composerToolbarRows - approvalRows - attachmentTrayRows;
         var maxDraftRows = Math.Clamp(view.MaxDraftRows, 2, 16);
         var draftRows = Math.Min(draftLines.Count, Math.Min(Math.Clamp(height / 3, 1, maxDraftRows), Math.Max(0, remaining - keepTranscript)));
         var panelRoom = Math.Max(0, remaining - draftRows - (height >= 4 ? 1 : 0));
@@ -240,7 +241,7 @@ internal sealed class TerminalLayout
             for (var i = _blocks.Count - 1; i >= 0; i--)
             {
                 var candidate = _blocks[i];
-                if (candidate.Kind == "user" && candidate.RowCount > 0 && candidate.First < probeFirst)
+                if (IsTimelineUserPrompt(candidate) && candidate.First < probeFirst)
                 {
                     pinnedPrompt = candidate;
                     break;
@@ -273,7 +274,7 @@ internal sealed class TerminalLayout
         {
             pinnedPromptRow = row;
             pinnedPromptScroll = Math.Clamp(total - transcriptRows - (pinnedPrompt.First + pinnedPrompt.ContentRowOffset), 0, maxScroll);
-            rows[row++] = PinnedPromptBar(pinnedPrompt.SourceText, columns);
+            rows[row++] = PinnedPromptBar(TimelinePromptPreview(pinnedPrompt), columns);
         }
 
         List<int>? toolRows = null;
@@ -396,18 +397,14 @@ internal sealed class TerminalLayout
         MouseZone[] statusZones = [];
         if (statusRows > 0)
         {
-            var segments = view.StatusSegments is { Count: > 0 } ? string.Join(" · ", view.StatusSegments) : "";
             statusRow = row;
             var selectionHint = view.TranscriptSelection is { } activeSel && !TranscriptSelectionHelper.IsEmpty(activeSel)
                 ? "📋 复制 · Esc 取消"
                 : "";
-            var rightHint = selectionHint.Length > 0
+            var leftHint = selectionHint.Length > 0
                 ? selectionHint
                 : composerShape == "box" && composerBottomRows == 0 ? composerHint : "";
-            var headerHasModel = headerRows > 0 && columns >= 28 && !string.IsNullOrWhiteSpace(view.Model);
-            var headerHasProject = headerRows > 0 && columns > 3;
-            rows[row++] = StatusRow(view, segments, scroll, columns, composerShape, rightHint,
-                headerHasModel, headerHasProject);
+            rows[row++] = StatusRow(view, scroll, columns, composerShape, leftHint);
             statusZones = StatusZones(rows[statusRow].Text);
         }
         var approvalRow = -1;
@@ -541,6 +538,14 @@ internal sealed class TerminalLayout
             rows[row++] = bottomRow;
             composerBottomZones = ComposerBottomZones(bottomRow.Text, !string.IsNullOrWhiteSpace(view.InlineEditHint));
         }
+        var composerToolbarRow = -1;
+        MouseZone[]? composerToolbarZones = null;
+        if (composerToolbarRows != 0 && row < rows.Length)
+        {
+            composerToolbarRow = row;
+            var rawSegments = view.StatusSegments is { Count: > 0 } ? string.Join(" · ", view.StatusSegments) : "";
+            rows[row++] = ComposerToolbarRow(view, rawSegments, columns, out composerToolbarZones);
+        }
 
         MouseZone[]? sidebarTabZones = null;
         var sidebarMaxScroll = 0;
@@ -578,8 +583,8 @@ internal sealed class TerminalLayout
         IReadOnlyDictionary<int, string>? rightSidebarBodyActions = null;
 
         var leftDividerCol = sidebarWidth > 0 ? sidebarWidth : -1;
-        var rightDividerCol = rightSidebarWidth > 0 ? chatOffsetX + columns : -1;
-        var rightSidebarStart = rightSidebarWidth > 0 ? rightDividerCol + FuiSidePanelCatalog.DividerColumns : -1;
+        var rightDividerCol = rightSidebarWidth > 0 ? chatOffsetX + columns + (FuiSidePanelCatalog.DividerColumns - 1) : -1;
+        var rightSidebarStart = rightSidebarWidth > 0 ? rightDividerCol + 1 : -1;
         PaneColumnsSnapshot? panes = null;
 
         if (sidebarWidth > 0 || rightSidebarWidth > 0)
@@ -682,7 +687,7 @@ internal sealed class TerminalLayout
                 dialogTop, dialogBottom, dialogHits, dialogScrollbarCol, dialogScrollbarTop, dialogScrollbarBottom, dialogMaxScroll,
                 pickerControlHits, pickerScrollbarCol, pickerScrollbarTop, pickerScrollbarBottom, pickerTotalItems,
                 transcriptScrollbarCol, transcriptScrollbarTop, transcriptScrollbarBottom, maxScroll,
-                attachmentCards),
+                attachmentCards, composerToolbarRow, composerToolbarZones),
             panes, scrollbarSnapshot);
     }
 
@@ -694,14 +699,8 @@ internal sealed class TerminalLayout
         userIndices.Clear();
         for (var i = 0; i < _blocks.Count; i++)
         {
-            if (_blocks[i].Kind == "user" && _blocks[i].RowCount > 0)
+            if (IsTimelineUserPrompt(_blocks[i]))
                 userIndices.Add(i);
-        }
-        if (userIndices.Count == 0)
-        {
-            // Fall back to assistant/tool anchors if a restored session has no explicit user block.
-            for (var i = 0; i < _blocks.Count; i++)
-                if (_blocks[i].RowCount > 0) userIndices.Add(i);
         }
         if (userIndices.Count == 0) return [];
 
@@ -725,10 +724,76 @@ internal sealed class TerminalLayout
                 ? 0.0
                 : Math.Clamp((double)startBlock.First / Math.Max(1, total - 1), 0.0, 1.0);
             var weight = spanRows >= 12 ? 2 : 1;
-            var preview = TerminalText.SingleLine(startBlock.SourceText).Trim();
+            var preview = TimelinePromptPreview(startBlock);
             ticks[t] = new(t, targetScroll, pos, t == activeTurn, weight, preview);
         }
         return ticks;
+    }
+
+    private static bool IsTimelineUserPrompt(MessageBlock block) =>
+        block.RowCount > 0 && IsTimelineUserPrompt(block.Kind, block.SourceText, block.HasImages);
+
+    internal static bool IsTimelineUserPrompt(string kind, string? sourceText, bool hasImages = false)
+    {
+        if (!string.Equals(kind, "user", StringComparison.Ordinal))
+            return false;
+        var remainder = StripLeadingSyntheticXml((sourceText ?? "").AsSpan().Trim());
+        if (remainder.IsEmpty)
+            return hasImages;
+        if (remainder.StartsWith("[上下文摘要", StringComparison.Ordinal) ||
+            remainder.StartsWith("[压缩时保留的计划快照]", StringComparison.Ordinal) ||
+            remainder.StartsWith("[Request interrupted", StringComparison.OrdinalIgnoreCase) ||
+            remainder.StartsWith("[任务已中断]", StringComparison.Ordinal))
+            return false;
+        return true;
+    }
+
+    private static string TimelinePromptPreview(MessageBlock block)
+    {
+        var stripped = StripLeadingSyntheticXml(block.SourceText.AsSpan().Trim()).ToString();
+        var formatted = MessageBlock.FormatUserTranscriptText(stripped);
+        var preview = TerminalText.SingleLine(formatted).Trim();
+        return preview.Length == 0 && block.HasImages ? "[图片附件]" : preview;
+    }
+
+    private static ReadOnlySpan<char> StripLeadingSyntheticXml(ReadOnlySpan<char> span)
+    {
+        ReadOnlySpan<string> syntheticTags =
+        [
+            "shell_output",
+            "system-reminder",
+            "local-command-stdout",
+            "local-command-stderr",
+            "command-name",
+            "task-notification"
+        ];
+
+        while (!span.IsEmpty && span[0] == '<')
+        {
+            var matched = false;
+            foreach (var tag in syntheticTags)
+            {
+                if (!StartsWithOpenTag(span, tag)) continue;
+                var openEnd = span.IndexOf('>');
+                if (openEnd < 0) return ReadOnlySpan<char>.Empty;
+                var closeMarker = $"</{tag}>";
+                var closeIdx = span[(openEnd + 1)..].IndexOf(closeMarker.AsSpan(), StringComparison.OrdinalIgnoreCase);
+                if (closeIdx < 0) return ReadOnlySpan<char>.Empty;
+                span = span[(openEnd + 1 + closeIdx + closeMarker.Length)..].TrimStart();
+                matched = true;
+                break;
+            }
+            if (!matched) break;
+        }
+        return span;
+
+        static bool StartsWithOpenTag(ReadOnlySpan<char> text, string tag)
+        {
+            if (text.Length < tag.Length + 2 || text[0] != '<') return false;
+            if (!text.Slice(1, tag.Length).Equals(tag.AsSpan(), StringComparison.OrdinalIgnoreCase)) return false;
+            var next = text[1 + tag.Length];
+            return next is '>' or ' ' or '\t' or '\r' or '\n' or '/';
+        }
     }
 
     private static (int Start, int Visible) PickerWindow(FuiOverlay overlay, int panelRows, int columns)
@@ -796,21 +861,18 @@ internal sealed class TerminalLayout
         }
 
         var project = TerminalText.ProjectLabel(view.Project);
-        var model = TerminalText.SingleLine(view.Model);
         var title = string.IsNullOrWhiteSpace(view.SessionTitle) ? "" : TerminalText.SingleLine(view.SessionTitle);
         var session = SessionLabel(view.Session);
-        var modelText = columns >= 28 && model.Length != 0 ? "⬢ " + model : "";
         var titleText = columns >= 52 && title.Length != 0 ? " · " + TerminalText.Clip(title, Math.Max(8, columns / 4)) : "";
         var sessionText = columns >= 72 && session.Length != 0 ? "  #" + session : "";
         var showPanelToggles = columns >= 60;
-        var toggleWidth = showPanelToggles ? 5 : 0; // "◧ ◨  "
-        var reserved = brandWidth + TerminalText.Width(modelText) + toggleWidth +
-            TerminalText.Width(titleText) + TerminalText.Width(sessionText) + (modelText.Length == 0 ? 2 : 4);
+        var toggleWidth = showPanelToggles ? 3 : 0; // "◧ ◨"
+        var reserved = brandWidth + toggleWidth +
+            TerminalText.Width(titleText) + TerminalText.Width(sessionText) + (showPanelToggles ? 4 : 2);
         var pathLimit = Math.Max(1, columns - reserved);
         var path = TerminalText.Clip(project, pathLimit, tail: true);
-        var rightTotalWidth = TerminalText.Width(modelText) + (showPanelToggles ? (modelText.Length > 0 ? 5 : 3) : 0);
         var left = brand + "  ▸ " + path + titleText + sessionText;
-        var fill = Math.Max(1, columns - TerminalText.Width(left) - rightTotalWidth);
+        var fill = Math.Max(1, columns - TerminalText.Width(left) - toggleWidth);
 
         var zoneList = new List<MouseZone>(8);
         var spans = new List<StyledSpan>(12);
@@ -835,15 +897,13 @@ internal sealed class TerminalLayout
         if (col > projectStart) zoneList.Add(new(projectStart, col, "move"));
         if (titleText.Length != 0) AddSpan(titleText, Ink.Header, "rename");
         if (sessionText.Length != 0) AddSpan(sessionText, Ink.Quiet, "resume");
-        AddSpan(new string(' ', fill), Ink.Quiet);
         if (showPanelToggles)
         {
+            AddSpan(new string(' ', fill), Ink.Quiet);
             AddSpan("◧", view.SidePanel is not null ? Ink.Header : Ink.Quiet, "panel-left");
             AddSpan(" ", Ink.Quiet);
             AddSpan("◨", view.RightPanel is not null ? Ink.Header : Ink.Quiet, "panel-right");
-            if (modelText.Length != 0) AddSpan("  ", Ink.Quiet);
         }
-        if (modelText.Length != 0) AddSpan(modelText, Ink.Assistant, "model");
 
         zones = zoneList.ToArray();
         var fitted = FitSpans(spans, columns);
@@ -894,8 +954,7 @@ internal sealed class TerminalLayout
         return new(fitted?.Text ?? clipped, Ink.Selection, Spans: fitted);
     }
 
-    private static ScreenRow StatusRow(TuiView view, string segments, int scroll, int columns, string shape,
-        string hint, bool headerHasModel = false, bool headerHasProject = false)
+    private static ScreenRow StatusRow(TuiView view, int scroll, int columns, string shape, string leftHint)
     {
         if (columns <= 0) return new("");
         var status = TerminalText.SingleLine(view.Status);
@@ -906,139 +965,187 @@ internal sealed class TerminalLayout
                 : ((status.Contains("失败", StringComparison.Ordinal) ? "× " :
                     status.Contains("中断", StringComparison.Ordinal) ? "■ " : "● ") + status +
                     (view.LastTurnDuration is { TotalMilliseconds: > 0 } duration ? " " + FormatDuration(duration) : ""));
-        var line = DedupeStatusSegments(TerminalText.SingleLine(segments), headerHasModel, headerHasProject);
-        var leftText = line.Length == 0 ? state : state + "  " + line;
-        var rightText = hint;
-        if (scroll > 0) rightText = rightText.Length == 0 ? $"↑ {scroll}" : $"↑ {scroll}  {rightText}";
-        if (columns < 8) return new(TerminalText.Clip(leftText, columns), Ink.Status);
+        var leftText = leftHint;
+        if (scroll > 0) leftText = leftText.Length == 0 ? $"↑ {scroll}" : $"↑ {scroll}  {leftText}";
+        if (columns < 8) return new(TerminalText.Clip(state, columns), Ink.Status);
 
+        var isBox = shape == "box";
         var leftBorder = shape switch
         {
-            "box" => "╭─ ",
+            "box" => "╭─",
             "band" => "▌ ",
             "rail" => "▏ ",
             _ => "  "
         };
-        var rightBorder = shape == "box" ? "─╮" : "";
-        var fillChar = shape == "box" ? '─' : ' ';
+        var rightBorder = isBox ? " ─╮" : "";
+        var fillChar = isBox ? '─' : ' ';
         var available = Math.Max(0, columns - TerminalText.Width(leftBorder) - TerminalText.Width(rightBorder));
-        var rightLimit = Math.Max(0, available / 2);
-        var right = TerminalText.Clip(rightText, rightLimit);
-        var gap = shape == "box" && leftText.Length != 0 ? 1 : 0;
-        var leftLimit = Math.Max(0, available - TerminalText.Width(right) - (right.Length == 0 ? 0 : 2) - gap);
-        var left = FitStatus(state, line, leftLimit);
-        var fill = new string(fillChar, Math.Max(0, available - TerminalText.Width(left) -
-            TerminalText.Width(right) - (right.Length == 0 ? 0 : 2) - gap));
-        var spans = new List<StyledSpan>
+        var stateLimit = Math.Max(1, available - (leftText.Length == 0 ? (isBox ? 1 : 0) : 2));
+        var shownState = TerminalText.Clip(state, stateLimit);
+        var stateWidth = TerminalText.Width(shownState);
+        var leadSpace = isBox && shownState.Length > 0 ? 1 : 0;
+        var leftLimit = Math.Max(0, available - stateWidth - leadSpace - (leftText.Length > 0 ? (isBox ? 3 : 2) : 0));
+        var shownLeft = leftLimit > 0 && leftText.Length > 0 ? TerminalText.Clip(leftText, leftLimit) : "";
+        var leftPrefix = shownLeft.Length > 0 && isBox ? " " : "";
+        var leftSuffix = shownLeft.Length > 0 ? (isBox ? " " : "  ") : "";
+        var usedLeft = TerminalText.Width(leftPrefix) + TerminalText.Width(shownLeft) + TerminalText.Width(leftSuffix);
+        var fillCount = Math.Max(0, available - usedLeft - leadSpace - stateWidth);
+        var fill = new string(fillChar, fillCount);
+
+        var spans = new List<StyledSpan>(7)
         {
-            new(leftBorder, Ink.CodeFence),
-            new(left, Ink.Status)
+            new(leftBorder, Ink.CodeFence)
         };
-        if (gap != 0) spans.Add(new(" ", Ink.Status));
-        if (fill.Length != 0) spans.Add(new(fill, shape == "box" ? Ink.CodeFence : Ink.Status));
-        if (right.Length != 0) spans.Add(new("  " + right, Ink.Quiet));
+        if (shownLeft.Length != 0)
+        {
+            if (leftPrefix.Length != 0) spans.Add(new(leftPrefix, Ink.CodeFence));
+            spans.Add(new(shownLeft, Ink.Quiet));
+            if (leftSuffix.Length != 0) spans.Add(new(leftSuffix, isBox ? Ink.CodeFence : Ink.Quiet));
+        }
+        if (fill.Length != 0) spans.Add(new(fill, isBox ? Ink.CodeFence : Ink.Quiet));
+        if (leadSpace != 0) spans.Add(new(" ", Ink.Status));
+        if (shownState.Length != 0) spans.Add(new(shownState, Ink.Status));
         if (rightBorder.Length != 0) spans.Add(new(rightBorder, Ink.CodeFence));
         return new(TerminalText.Clip(string.Concat(spans.Select(span => span.Text)), columns), Ink.Status,
             Spans: FitSpans(spans, columns));
     }
 
-    private static string DedupeStatusSegments(string segments, bool headerHasModel, bool headerHasProject)
+    private static ScreenRow ComposerToolbarRow(TuiView view, string rawSegments, int columns, out MouseZone[] zones)
     {
-        if (string.IsNullOrWhiteSpace(segments)) return "";
-        var parts = segments.Split(" · ", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        var kept = new List<string>(parts.Length);
-        foreach (var part in parts)
-        {
-            if (headerHasModel && part.StartsWith("⬢ ", StringComparison.Ordinal)) continue;
-            if (headerHasProject && part.StartsWith("▸ ", StringComparison.Ordinal)) continue;
-            if (part is "⇥ 0" or "◇ 0" or "∑ ?") continue;
-            kept.Add(part);
-        }
-        return string.Join(" · ", kept);
-    }
+        zones = [];
+        if (columns <= 0) return new("");
 
-    private static string FitStatus(string state, string segments, int width)
-    {
-        if (width <= 0) return "";
-        var parts = string.IsNullOrWhiteSpace(segments)
-            ? []
-            : segments.Split(" · ", StringSplitOptions.RemoveEmptyEntries);
-        var text = state;
-        var complete = parts.Length == 0;
-        for (var i = 0; i < parts.Length; i++)
+        var modelName = TerminalText.SingleLine(view.Model);
+        if (modelName.Length == 0) modelName = "未配置模型";
+        var effortLabel = string.IsNullOrWhiteSpace(view.ThinkingLevel)
+            ? ""
+            : FuiThinkingLevels.ChineseLabel(view.ThinkingLevel);
+        var modeLabel = string.IsNullOrWhiteSpace(view.ExecutionMode)
+            ? "权限"
+            : FuiPermissionModes.Label(view.ExecutionMode);
+
+        // Extract non-redundant right-side live badges (context window, queue, subagents, usage, plugins).
+        var rightBadges = new List<(string Text, string? Action)>(4);
+        var hasContextBadge = false;
+        if (!string.IsNullOrWhiteSpace(rawSegments))
         {
-            var part = parts[i];
-            var candidate = text + " · " + part;
-            if (TerminalText.Width(candidate) > width) break;
-            text = candidate;
-            if (i == parts.Length - 1) complete = true;
+            var parts = rawSegments.Split(" · ", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            foreach (var part in parts)
+            {
+                if (part.StartsWith("⬢ ", StringComparison.Ordinal) ||
+                    part.StartsWith("▸ ", StringComparison.Ordinal) ||
+                    part.StartsWith("◒ ", StringComparison.Ordinal) ||
+                    part.StartsWith("▣ ", StringComparison.Ordinal) ||
+                    part.Equals("FUMO", StringComparison.Ordinal) ||
+                    part is "⇥ 0" or "◇ 0" or "∑ ?")
+                    continue;
+                string? badgeAction = null;
+                if (part.StartsWith("◫ ", StringComparison.Ordinal)) { badgeAction = "context"; hasContextBadge = true; }
+                else if (part.StartsWith("⇥ ", StringComparison.Ordinal)) badgeAction = "queue";
+                else if (part.StartsWith("◇ ", StringComparison.Ordinal)) badgeAction = "agents";
+                else if (part.StartsWith("∑ ", StringComparison.Ordinal)) badgeAction = "usage";
+                rightBadges.Add((part, badgeAction));
+            }
         }
-        if (parts.Length != 0 && text == state)
+        if (!hasContextBadge && view.ContextWindow is > 0)
+            rightBadges.Insert(0, ("◫ " + FuiProviderSetup.CompactTokens(view.ContextWindow.Value), "context"));
+
+        const string sep = "  ";
+        var sepW = TerminalText.Width(sep);
+        var fixedLeftItems = new (string Text, string Action, Ink Ink)[]
         {
-            var room = Math.Max(0, width - TerminalText.Width(state) - 3);
-            if (room > 1) text += " · " + TerminalText.Clip(parts[0], room);
-            return TerminalText.Clip(text, width);
+            ("▣ " + modeLabel, "mode", Ink.Info),
+            ("⊞ 工具", "tools-hub", Ink.Info),
+            ("✚ 诊断", "doctor", Ink.Info),
+            ("⚙ 设置", "settings", Ink.Info)
+        };
+        var fixedLeftWidth = 0;
+        for (var i = 0; i < fixedLeftItems.Length; i++)
+            fixedLeftWidth += sepW + TerminalText.Width(fixedLeftItems[i].Text);
+
+        var leadPad = " ";
+        var maxModelBudget = Math.Max(10, Math.Min(32, columns - TerminalText.Width(leadPad) - fixedLeftWidth));
+        var effortSuffix = effortLabel.Length > 0 && maxModelBudget >= 16 ? " · " + effortLabel : "";
+        var modelLimit = Math.Max(6, maxModelBudget - 2 - TerminalText.Width(effortSuffix));
+        var shownModel = TerminalText.Clip(modelName, modelLimit, tail: true);
+
+        var spans = new List<StyledSpan>(18);
+        var zoneList = new List<MouseZone>(10);
+        var col = 0;
+
+        void Append(string text, Ink ink, string? action = null)
+        {
+            if (text.Length == 0 || col >= columns) return;
+            var clipped = TerminalText.Clip(text, columns - col);
+            if (clipped.Length == 0) return;
+            var w = TerminalText.Width(clipped);
+            if (action is not null) zoneList.Add(new(col, col + w, action));
+            spans.Add(new(clipped, ink));
+            col += w;
         }
-        if (!complete && TerminalText.Width(text) + 2 <= width) text += " …";
-        return TerminalText.Clip(text, width);
+
+        Append(leadPad, Ink.Quiet);
+        var modelZoneStart = col;
+        Append("⬢ " + shownModel, Ink.Assistant);
+        if (effortSuffix.Length > 0 && col + TerminalText.Width(effortSuffix) <= columns)
+            Append(effortSuffix, Ink.Quiet);
+        if (col > modelZoneStart) zoneList.Add(new(modelZoneStart, col, "model"));
+
+        foreach (var item in fixedLeftItems)
+        {
+            var needed = sepW + TerminalText.Width(item.Text);
+            if (col + needed > columns) break;
+            Append(sep, Ink.Quiet);
+            Append(item.Text, item.Ink, item.Action);
+        }
+
+        // Pack as many right-side live badges as fit with at least 2 spaces of breathing room.
+        if (rightBadges.Count > 0 && col + 4 < columns)
+        {
+            var fittedRight = new List<(string Text, string? Action)>(rightBadges.Count);
+            var rightW = 0;
+            var budget = columns - col - 2;
+            foreach (var badge in rightBadges)
+            {
+                var w = TerminalText.Width(badge.Text) + (fittedRight.Count > 0 ? sepW : 0);
+                if (rightW + w > budget) break;
+                fittedRight.Add(badge);
+                rightW += w;
+            }
+            if (fittedRight.Count > 0)
+            {
+                var gap = Math.Max(2, columns - col - rightW);
+                Append(new string(' ', gap), Ink.Quiet);
+                for (var i = 0; i < fittedRight.Count; i++)
+                {
+                    if (i > 0) Append(sep, Ink.Quiet);
+                    Append(fittedRight[i].Text, Ink.Quiet, fittedRight[i].Action);
+                }
+            }
+        }
+
+        zones = zoneList.ToArray();
+        var fitted = FitSpans(spans, columns);
+        return new(fitted?.Text ?? TerminalText.Clip(string.Concat(spans.Select(s => s.Text)), columns),
+            Ink.Quiet, Spans: fitted);
     }
 
     private static MouseZone[] StatusZones(string row)
     {
         if (row.Length == 0) return [];
-        var zones = new List<MouseZone>();
-        var offset = 0;
-        var separator = TerminalText.Width(" · ");
-        var parts = row.Split(" · ", StringSplitOptions.None);
-        for (var i = 0; i < parts.Length; i++)
+        var zones = new List<MouseZone>(4);
+
+        var pillStartChar = row.IndexOfAny(['●', '×', '■', '!', '⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧']);
+        if (pillStartChar >= 0)
         {
-            var part = parts[i];
-            if (i == 0)
+            var pillEndChar = row.IndexOfAny(['─', '╮'], pillStartChar);
+            var slice = (pillEndChar >= 0 ? row[pillStartChar..pillEndChar] : row[pillStartChar..]).TrimEnd();
+            if (slice.Length > 0)
             {
-                var pillStartChar = part.IndexOfAny(['●', '×', '■', '!', '⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧']);
-                if (pillStartChar >= 0)
-                {
-                    var pillEndChar = part.IndexOf('─', pillStartChar);
-                    var slice = pillEndChar >= 0 ? part[pillStartChar..pillEndChar].TrimEnd() : part[pillStartChar..].TrimEnd();
-                    if (slice.Length > 0)
-                    {
-                        var start = offset + TerminalText.Width(part.AsSpan(0, pillStartChar));
-                        var end = start + TerminalText.Width(slice);
-                        if (end > start) zones.Add(new(start, end, "status-pill"));
-                    }
-                }
+                var start = TerminalText.Width(row.AsSpan(0, pillStartChar));
+                var end = start + TerminalText.Width(slice);
+                if (end > start) zones.Add(new(start, end, "status-pill"));
             }
-            var marker = part.IndexOfAny(['⬢', '◒', '▣', '⇥', '◇', '∑', '▸', '◫']);
-            if (marker >= 0)
-            {
-                var action = part[marker] switch
-                {
-                    '⬢' => "model",
-                    '◒' => "thinking",
-                    '▣' => "mode",
-                    '⇥' => "queue",
-                    '◇' => "agents",
-                    '∑' => "usage",
-                    '▸' => "context",
-                    '◫' => "context",
-                    _ => ""
-                };
-                if (action.Length != 0)
-                {
-                    var tailEnd = part.IndexOf('─', marker);
-                    var seg = tailEnd >= 0 ? part[marker..tailEnd].TrimEnd() : part[marker..].TrimEnd();
-                    var start = offset + TerminalText.Width(part.AsSpan(0, marker));
-                    var end = start + TerminalText.Width(seg);
-                    if (end > start) zones.Add(new(start, end, action));
-                }
-            }
-            else if (part.Trim().StartsWith("FUMO", StringComparison.Ordinal))
-            {
-                var idx = part.IndexOf("FUMO", StringComparison.Ordinal);
-                var start = offset + TerminalText.Width(part.AsSpan(0, idx));
-                zones.Add(new(start, start + 4, "doctor"));
-            }
-            offset += TerminalText.Width(part) + separator;
         }
 
         var (copyStart, copyEnd) = TextRange(row, "📋 复制");
@@ -1175,7 +1282,7 @@ internal sealed class TerminalLayout
         return new(TerminalText.Clip(spans.Text, columns), Ink.Status, Spans: FitSpans(spans, columns));
     }
 
-    private static string ComposerHint(TuiView view, FuiOverlay? overlay, int columns)
+    private static string ComposerHint(TuiView view, FuiOverlay? overlay)
     {
         if (!string.IsNullOrWhiteSpace(view.InlineEditHint))
         {
@@ -1186,18 +1293,14 @@ internal sealed class TerminalLayout
         }
         if (view.Approval is not null) return "Esc 停止";
         if (overlay is not null) return "↑↓ 选择 · Enter 确认 · Esc 返回";
-        var sendMode = string.Equals(view.EnterScheme, FuiEnterProfiles.IdleSendId, StringComparison.Ordinal);
         if (view.Busy)
+        {
+            var sendMode = string.Equals(view.EnterScheme, FuiEnterProfiles.IdleSendId, StringComparison.Ordinal);
             return sendMode
                 ? "Esc 停止 · Enter 插话 · Ctrl+Enter 排队"
                 : "Esc 停止 · Ctrl+Enter 插队 · Shift+Enter 排队";
-        var baseHint = sendMode
-            ? "Enter 发送 · Shift+Enter 换行"
-            : "Enter 换行 · Ctrl+Enter 提交";
-        const string settingsTail = " · ⚙ 设置";
-        return columns >= TerminalText.Width(baseHint) + TerminalText.Width(settingsTail) + 8
-            ? baseHint + settingsTail
-            : baseHint;
+        }
+        return "";
     }
 
     private static MouseZone[] ComposerBottomZones(string row, bool inlineEditing)
@@ -2329,6 +2432,7 @@ internal sealed class TerminalLayout
         internal int ContentRowOffset => _spaced ? 1 : 0;
         internal string Kind => _kind;
         internal string SourceText => _line?.Text ?? "";
+        internal bool HasImages => _line?.Images is { Count: > 0 };
         internal int First;
 
         internal ScreenRow Visible(int index, int columns) => columns == 0 ? new("") : _rows[index];
@@ -2483,7 +2587,7 @@ internal sealed class TerminalLayout
             AddPieces(card, band, rail, showCompactLabel, compactLabel);
         }
 
-        private static string FormatUserTranscriptText(string text)
+        internal static string FormatUserTranscriptText(string text)
         {
             if (string.IsNullOrEmpty(text) || !text.Contains("<pasted_content ", StringComparison.Ordinal))
                 return text;

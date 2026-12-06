@@ -16,6 +16,7 @@ internal sealed partial class TuiController
         ClosePicker();
         CloseCompletion();
         _inlineEdit = null;
+        _previewBorderColor = null;
         _dialog = dialog;
         _draggingDialogSlider = null;
         _draggingDialogScrollbar = false;
@@ -26,6 +27,7 @@ internal sealed partial class TuiController
     {
         var current = _dialog;
         _dialog = null;
+        _previewBorderColor = null;
         _draggingDialogSlider = null;
         _draggingDialogScrollbar = false;
         if (invokeCancel && current is not null)
@@ -480,5 +482,166 @@ internal sealed partial class TuiController
                     Run(thinkingCmd, opts[idx].Value);
             },
             onCancel: _ => _status = "已取消切换思考等级"));
+    }
+
+    private void OpenBorderColorPaletteDialog()
+    {
+        var original = _settings.BorderColor;
+        var pendingValue = original;
+        var initialRgb = FuiBorderColors.ResolvePreviewRgb(original, isDark: true);
+        var swatches = FuiBorderColors.BuildPaletteSwatches();
+
+        FuiDialogOption[] presetOptions =
+        [
+            new(FuiBorderColors.BlueId, "深蓝"),
+            new(FuiBorderColors.WindowsId, "Windows"),
+            new("gray", "暗灰"),
+            new("cyan", "青色"),
+            new("yellow", "暖黄"),
+            new("purple", "柔紫")
+        ];
+        var initialPresetIdx = Array.FindIndex(presetOptions,
+            o => string.Equals(o.Value, original, StringComparison.OrdinalIgnoreCase));
+        if (initialPresetIdx < 0) initialPresetIdx = 0;
+
+        FuiDialogField? presetsField = null;
+        FuiDialogField? paletteField = null;
+        FuiDialogField? rSlider = null;
+        FuiDialogField? gSlider = null;
+        FuiDialogField? bSlider = null;
+        FuiDialogField? hexInput = null;
+        var syncing = false;
+
+        void ApplyPreview(string settingValue, int rgb, bool syncPreset, bool syncPalette, bool syncSliders, bool syncHex)
+        {
+            pendingValue = settingValue;
+            _previewBorderColor = settingValue;
+            syncing = true;
+            try
+            {
+                if (syncPreset && presetsField is not null)
+                {
+                    var pIdx = Array.FindIndex(presetOptions,
+                        o => string.Equals(o.Value, settingValue, StringComparison.OrdinalIgnoreCase));
+                    if (pIdx >= 0) presetsField.SelectedIndex = pIdx;
+                }
+                if (syncPalette && paletteField is not null)
+                    paletteField.SyncColorRgb(rgb);
+                if (syncSliders)
+                {
+                    if (rSlider is not null) rSlider.NumericValue = (rgb >> 16) & 0xFF;
+                    if (gSlider is not null) gSlider.NumericValue = (rgb >> 8) & 0xFF;
+                    if (bSlider is not null) bSlider.NumericValue = rgb & 0xFF;
+                }
+                if (syncHex && hexInput is not null)
+                {
+                    var formatted = FuiBorderColors.FormatHex(rgb);
+                    hexInput.TextValue = formatted;
+                    hexInput.TextCursor = formatted.Length;
+                }
+            }
+            finally
+            {
+                syncing = false;
+            }
+            Dirty = true;
+        }
+
+        presetsField = FuiDialogField.Segmented(
+            "presets",
+            "快捷预设",
+            presetOptions,
+            initialPresetIdx,
+            onLiveChange: f =>
+            {
+                if (syncing) return;
+                var presetId = f.SelectedOptionValue;
+                var rgb = FuiBorderColors.ResolvePreviewRgb(presetId, isDark: true);
+                ApplyPreview(presetId, rgb, syncPreset: false, syncPalette: true, syncSliders: true, syncHex: true);
+            });
+
+        paletteField = FuiDialogField.ColorPalette(
+            "palette",
+            "TrueColor 调色板",
+            swatches,
+            FuiBorderColors.PaletteColumns,
+            initialRgb,
+            onLiveChange: f =>
+            {
+                if (syncing) return;
+                var hex = FuiBorderColors.FormatHex(f.ColorRgb);
+                ApplyPreview(hex, f.ColorRgb, syncPreset: false, syncPalette: false, syncSliders: true, syncHex: true);
+            });
+
+        void OnSliderChanged(FuiDialogField _)
+        {
+            if (syncing || rSlider is null || gSlider is null || bSlider is null) return;
+            var r = Math.Clamp((int)Math.Round(rSlider.NumericValue), 0, 255);
+            var g = Math.Clamp((int)Math.Round(gSlider.NumericValue), 0, 255);
+            var b = Math.Clamp((int)Math.Round(bSlider.NumericValue), 0, 255);
+            var rgb = (r << 16) | (g << 8) | b;
+            ApplyPreview(FuiBorderColors.FormatHex(rgb), rgb, syncPreset: false, syncPalette: true, syncSliders: false, syncHex: true);
+        }
+
+        rSlider = FuiDialogField.Slider("r", "红 (R)", (initialRgb >> 16) & 0xFF, 0, 255, step: 5, coarseStep: 20,
+            v => ((int)Math.Round(v)).ToString(System.Globalization.CultureInfo.InvariantCulture), onLiveChange: OnSliderChanged);
+        gSlider = FuiDialogField.Slider("g", "绿 (G)", (initialRgb >> 8) & 0xFF, 0, 255, step: 5, coarseStep: 20,
+            v => ((int)Math.Round(v)).ToString(System.Globalization.CultureInfo.InvariantCulture), onLiveChange: OnSliderChanged);
+        bSlider = FuiDialogField.Slider("b", "蓝 (B)", initialRgb & 0xFF, 0, 255, step: 5, coarseStep: 20,
+            v => ((int)Math.Round(v)).ToString(System.Globalization.CultureInfo.InvariantCulture), onLiveChange: OnSliderChanged);
+
+        hexInput = FuiDialogField.TextInput(
+            "hex",
+            "自定义 HEX（支持 #RGB / #RRGGBB）",
+            FuiBorderColors.FormatHex(initialRgb),
+            "#2F5A8F",
+            onLiveChange: f =>
+            {
+                if (syncing) return;
+                if (FuiBorderColors.TryParseHex(f.TextValue, out var rgb))
+                    ApplyPreview(FuiBorderColors.FormatHex(rgb), rgb, syncPreset: false, syncPalette: true, syncSliders: true, syncHex: false);
+            });
+
+        var dialog = new FuiDialog(
+            "dialog:border-color",
+            "框线配色 · 调色板",
+            [presetsField, paletteField, rSlider, gSlider, bSlider, hexInput],
+            [
+                new("apply", "确定应用", Primary: true),
+                new("default", "恢复深蓝默认"),
+                new("cancel", "取消")
+            ],
+            subtitle: $"当前：{FuiBorderColors.FormatLabel(original)} · 点击色块、拖动 RGB 滑条或输入 HEX 实时预览边框",
+            footerHint: "点击色块 / ←→↑↓ 选色 · 拖动 RGB · Tab 切控件 · Enter 应用 · Esc 还原",
+            onSubmit: (btn, dlg) =>
+            {
+                _previewBorderColor = null;
+                if (btn == "cancel")
+                {
+                    _status = "已取消框线配色调整";
+                    return;
+                }
+                if (btn == "default")
+                {
+                    SetSetting("border-color", FuiBorderColors.DefaultId, announce: true, preserveScroll: true);
+                    return;
+                }
+                var finalValue = pendingValue;
+                var typedHex = dlg.FindField("hex")?.TextValue.Trim() ?? "";
+                if (typedHex.Length > 0 && FuiBorderColors.TryParseHex(typedHex, out var typedRgb) &&
+                    !FuiBorderColors.PresetIds.Contains(finalValue, StringComparer.OrdinalIgnoreCase))
+                {
+                    finalValue = FuiBorderColors.FormatHex(typedRgb);
+                }
+                SetSetting("border-color", finalValue, announce: true, preserveScroll: true);
+            },
+            onCancel: _ =>
+            {
+                _previewBorderColor = null;
+                _status = "已取消框线配色调整";
+            });
+        // Focus the 2D color palette grid immediately so arrows & swatches work right away.
+        dialog.FocusField(1);
+        OpenDialog(dialog);
     }
 }

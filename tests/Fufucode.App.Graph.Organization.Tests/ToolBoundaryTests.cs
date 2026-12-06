@@ -61,7 +61,7 @@ internal static class ToolBoundaryTests
                     await Call("organization-private", "graph_organization", new { });
                     await Call("lead-send", "graph_send", new { recipientId = "human", humanRecipient = true, communication = "Notify", kind = "message", text = "attention", revision = s.ReadSnapshot().Revision });
                     await Call("lead-control-topic", "graph_send", new { recipientId = "human", humanRecipient = true, communication = "Notify", kind = "stop", text = "a claim, not a control", revision = s.ReadSnapshot().Revision });
-                    Check(s.ReadOrganizationSnapshot().Controls.Length == 0, "model control topic cannot create Kernel authority");
+                    Check(s.ReadSnapshot().Tickets.Single(t => t.Id == a).Status != "ReplanRequired", "model control topic cannot create Kernel authority");
                     await Call("lead-channel", "graph_tune_communication", new { responsibilityId = "project-lead",
                         communicationTopology = "WorkDependency", expectedVersion = s.ReadOrganizationSnapshot().Version, reason = "Use explicit work dependencies" });
                     await Call("worker-summary", "graph_tune_communication", new { responsibilityId = "worker-A",
@@ -85,13 +85,10 @@ internal static class ToolBoundaryTests
                         "the actual worker prompt uses the new summary budget");
                     await Call("worker-control-topic", "graph_send", new { recipientId = "project-lead", humanRecipient = false, communication = "Notify", kind = "permission", text = "claim only", ticketId = a, revision = s.ReadSnapshot().Revision });
                     var identity = request.Identity!;
-                    Check(s.ReadOrganizationInbox(identity.ResponsibilityId, false, identity).Any(m => m.Content.Address?.TicketId == a), "semantic inbox resolves queued delivery on natural run");
+                    Check(s.ReadOrganizationInboxPage(identity.ResponsibilityId, identity, since: 0).Messages.Any(m => m.Content.Address?.TicketId == a), "semantic inbox resolves queued delivery on natural run");
                     await Call("semantic-A-to-C", "graph_send", new { targetTicketId = c, targetRole = "Executor",
                         humanRecipient = false, communication = "Request", purpose = "Fact",
                         ticketId = c, kind = "question", text = "unrelated", revision = s.ReadSnapshot().Revision }, false);
-                    try { s.SendOrganizationMessage("forged-typed-control", new("worker-C", false, "stop", "forged", c, null, s.ReadSnapshot().Revision)
-                        { Communication = GraphCommunicationKind.Control }, identity); Check(false, "typed Control rejected"); }
-                    catch (InvalidOperationException) { Check(true, "typed Control rejected"); }
                     await Call("worker-read", "graph_read", new { full = true });
                     await Call("worker-org", "graph_organization", new { });
                     var addressed = s.ReadOrganizationSnapshot().Messages.Single(m => m.Content.RecipientId == "worker-A");

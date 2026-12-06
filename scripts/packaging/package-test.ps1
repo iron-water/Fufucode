@@ -217,7 +217,6 @@ $forbiddenPluginDlls = @(
     'Fufucode.Pi.dll',
     'Fufucode.Extensions.Pi.dll',
     'Fufucode.Extensions.BrowserUse.dll',
-    'Fufucode.Extensions.Subagents.dll',
     'Fufucode.Extensions.ComputerUse.dll',
     'Fufucode.Extensions.Speech.dll',
     'Fufucode.Extensions.CronSchedules.dll',

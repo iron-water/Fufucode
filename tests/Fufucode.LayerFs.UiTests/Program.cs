@@ -33,8 +33,13 @@ internal static class Program
     internal static async Task RunAsync(Window? window)
     {
         var rootIndex = Array.IndexOf(Arguments, "--data-root");
-        var root = rootIndex >= 0 ? Arguments[rootIndex + 1] : Path.Combine(Path.GetTempPath(), "fufucode-layerfs-ui-" + Guid.NewGuid().ToString("N"));
+        var ownedTemp = rootIndex < 0;
+        var root = rootIndex >= 0 ? Arguments[rootIndex + 1] : Path.Combine(
+            Environment.GetEnvironmentVariable("FUFUCODE_TEST_ROOT") is { Length: > 0 } testRoot ? testRoot : Path.GetTempPath(),
+            "fufucode-layerfs-ui-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
+        try
+        {
         var sourceIndex = Array.IndexOf(Arguments, "--payload");
         var payloadDir = sourceIndex >= 0 ? Arguments[sourceIndex + 1] : FindLayerFsPayload();
         var extRoot = Directory.CreateDirectory(Path.Combine(root, "ext")).FullName;
@@ -146,6 +151,14 @@ internal static class Program
         await runtime.SetEnabledAsync("workspace.layerfs", false);
         Check(File.Exists(retained), "Disable retains extension data");
         Console.WriteLine("PASS extension lifecycle and page verification");
+        }
+        finally
+        {
+            if (ownedTemp && window is null)
+            {
+                try { Directory.Delete(root, recursive: true); } catch { }
+            }
+        }
     }
 
     private static string FindLayerFsPayload()

@@ -7,6 +7,98 @@ internal sealed partial class TuiController
 {
     private FuiProviderSetupState? _providerSetup;
     private FuiChoice? _pendingModelEffort;
+    private string? _previewedEffortModel;
+    private string? _previewedEffortLevel;
+    private double _lastEffortClickMs = double.NegativeInfinity;
+    private string? _lastEffortClickModel;
+    private string? _lastEffortClickLevel;
+    private const double EffortDoubleClickWindowMs = 650.0;
+
+    private void ClearModelEffortPreview()
+    {
+        _previewedEffortModel = null;
+        _previewedEffortLevel = null;
+        _lastEffortClickMs = double.NegativeInfinity;
+        _lastEffortClickModel = null;
+        _lastEffortClickLevel = null;
+    }
+
+    private bool HandleModelEffortDetailClick(string rawEffort, double? timestampMs = null)
+    {
+        if (_picker is null || _pickerAction != "model" || _picker.Current is not { } model)
+            return false;
+        var levels = FuiThinkingLevels.OrderWithOff(model.Efforts);
+        var effort = FuiThinkingLevels.Normalize(rawEffort);
+        if (!levels.Contains(effort, StringComparer.OrdinalIgnoreCase))
+            return false;
+
+        var nowMs = timestampMs ?? _clock();
+        var isDoubleClick = string.Equals(_lastEffortClickModel, model.Value, StringComparison.Ordinal) &&
+            string.Equals(_lastEffortClickLevel, effort, StringComparison.OrdinalIgnoreCase) &&
+            nowMs >= _lastEffortClickMs &&
+            nowMs - _lastEffortClickMs <= EffortDoubleClickWindowMs;
+
+        if (isDoubleClick)
+        {
+            ClosePicker();
+            ApplyModelAndEffortDirect(model, effort);
+            return true;
+        }
+
+        _previewedEffortModel = model.Value;
+        _previewedEffortLevel = effort;
+        _lastEffortClickModel = model.Value;
+        _lastEffortClickLevel = effort;
+        _lastEffortClickMs = nowMs;
+        _status = $"已选 {model.Label} · {FuiThinkingLevels.Format(effort)}（双击或按 Enter 确认）";
+        Dirty = true;
+        return true;
+    }
+
+    private bool CycleModelEffortPreview(int direction)
+    {
+        if (_picker is null || _pickerAction != "model" || _picker.Current is not { } model)
+            return false;
+        var levels = FuiThinkingLevels.OrderWithOff(model.Efforts);
+        if (levels.Count == 0) return false;
+        var current = string.Equals(_previewedEffortModel, model.Value, StringComparison.Ordinal) &&
+            !string.IsNullOrWhiteSpace(_previewedEffortLevel)
+            ? _previewedEffortLevel!
+            : string.IsNullOrWhiteSpace(model.CurrentEffort) ? levels[0] : FuiThinkingLevels.Normalize(model.CurrentEffort);
+        var idx = -1;
+        for (var i = 0; i < levels.Count; i++)
+        {
+            if (string.Equals(levels[i], current, StringComparison.OrdinalIgnoreCase))
+            {
+                idx = i;
+                break;
+            }
+        }
+        if (idx < 0) idx = 0;
+        var nextIdx = (idx + Math.Sign(direction) + levels.Count) % levels.Count;
+        var nextEffort = levels[nextIdx];
+        _previewedEffortModel = model.Value;
+        _previewedEffortLevel = nextEffort;
+        _lastEffortClickModel = null;
+        _lastEffortClickLevel = null;
+        _lastEffortClickMs = double.NegativeInfinity;
+        _status = $"已选 {model.Label} · {FuiThinkingLevels.Format(nextEffort)}（Enter 确认）";
+        Dirty = true;
+        return true;
+    }
+
+    private void ApplyModelAndEffortDirect(FuiChoice model, string effort)
+    {
+        _pendingModelEffort = null;
+        var normalized = FuiThinkingLevels.Normalize(effort);
+        if (_active is not IFuiWorkbenchSession backend)
+        {
+            Error("当前会话没有模型工作台。");
+            return;
+        }
+        Begin("model-effort", async ct =>
+            new Result(Action: await backend.ExecuteAsync("model-effort", model.Value + "\n" + normalized, ct)));
+    }
 
     private void BeginModelEffort(FuiChoice model)
     {

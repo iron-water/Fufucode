@@ -40,8 +40,7 @@ internal static class GraphRecoveryInspector
             catch (Exception error) when (error is IOException or InvalidOperationException or ArgumentException)
             { workspaces.Add(new { manifestPath = path, integrity = "unknown", error = error.Message }); }
         }
-        var processes = runs.Select(r => new { r.Id, r.Status,
-            audit = ManagedExecutionJournal.Inspect(Path.Combine(layout.Root, "auto-dev", "execution-audit", r.Id)) }).ToArray();
+        var processes = runs.Select(r => new { r.Id, r.Status, r.Detail, r.StartedUtc, r.EndedUtc }).ToArray();
         var integration = await host.RecoverIntegrationsAsync(ct).ConfigureAwait(false);
         return JsonSerializer.Serialize(new { ticketId, snapshot.ProjectId, workspaces, processes, integration,
             cleanTreeIsNotProofOfNoEffects = true, automaticallyClearedUnknown = false });

@@ -100,15 +100,10 @@ public static partial class SelfTestRunner
 
         await RunWave5R4ChecksAsync();
 
-        // D6：窄宽抽屉避让（D-R4-1）+ Files 选中/双击接通内置浏览器预览（截图 tmp/w5d6/）
-        await RunWave5D6ChecksAsync();
-
-        await RunOnHeadlessUiThreadAsync(() => WorkbenchDemoSelfTest.RunAsync(Pass, Fail));
         await RunOnHeadlessUiThreadAsync(() => WorkbenchTabsSelfTest.RunAsync(Pass, Fail));
         await RunOnHeadlessUiThreadAsync(() => FloatingWorkbenchSelfTest.RunAsync(Pass, Fail));
         await RunOnHeadlessUiThreadAsync(() => NotificationPageSelfTest.RunAsync(Pass, Fail));
         await RunOnHeadlessUiThreadAsync(() => ApprovalNotificationSelfTest.RunAsync(Pass, Fail));
-        await RunAutomationSelfTestsAsync();
         await RunOnHeadlessUiThreadAsync(() => BrowserIntegrationSelfTest.RunAsync(Pass, Fail));
         await RunOnHeadlessUiThreadAsync(() => WorkbenchCustomizationSelfTest.RunAsync(Pass, Fail));
 
@@ -120,11 +115,6 @@ public static partial class SelfTestRunner
         await RunOnHeadlessUiThreadAsync(() => ShortcutManagerSelfTest.RunAsync(Pass, Fail));
 
         // H3 扩展管理页：get_commands 解析、发现扫描、填入规则、安全重启守卫
-        await RunOnHeadlessUiThreadAsync(() => LocalPluginIntegrationSelfTest.RunAsync(Pass, Fail));
-        await RunOnHeadlessUiThreadAsync(() => LocalPluginReceiptSelfTest.RunAsync(Pass, Fail));
-        await RunOnHeadlessUiThreadAsync(() => LocalPluginInFlightSelfTest.RunAsync(Pass, Fail));
-        await RunOnHeadlessUiThreadAsync(() => LocalPluginCallbackJournalSelfTest.RunAsync(Pass, Fail));
-        await RunOnHeadlessUiThreadAsync(() => LocalPluginReconciliationSelfTest.RunAsync(Pass, Fail));
         TestExtensionCatalogParsing();
         TestExtensionDiscoveryScan();
         await RunOnHeadlessUiThreadAsync(TestCommandFillRuleAsync);
@@ -169,7 +159,6 @@ public static partial class SelfTestRunner
     private static async Task RunWave5R2ChecksAsync(string[] args)
     {
         await RunOnHeadlessUiThreadAsync(() => WorkspacePanelSelfTest.RunAsync(Pass, Fail));
-        await RunOnHeadlessUiThreadAsync(() => Wave5R2SelfTest.RunAsync(Pass, Fail));
     }
 
     private static async Task RunWave5R3ChecksAsync()
@@ -177,7 +166,6 @@ public static partial class SelfTestRunner
         await RunOnHeadlessUiThreadAsync(() => SettingsDestinationSelfTest.RunAsync(Pass, Fail));
         await RunOnHeadlessUiThreadAsync(() => ExtensionsEmptySelfTest.RunAsync(Pass, Fail));
         await RunOnHeadlessUiThreadAsync(() => CrossGlobalSelfTest.RunAsync(Pass, Fail));
-        await RunOnHeadlessUiThreadAsync(() => Wave5R3SelfTest.RunAsync(Pass, Fail));
     }
 
     private static async Task RunWave5R4ChecksAsync()
@@ -185,11 +173,6 @@ public static partial class SelfTestRunner
         await RunOnHeadlessUiThreadAsync(() => MarkdownSelfTest.RunAsync(Pass, Fail));
         await RunOnHeadlessUiThreadAsync(() => QueueStripSelfTest.RunAsync(Pass, Fail));
         await RunOnHeadlessUiThreadAsync(() => ComposerRestartSelfTest.RunAsync(Pass, Fail));
-    }
-
-    private static async Task RunWave5D6ChecksAsync()
-    {
-        await RunOnHeadlessUiThreadAsync(() => Wave5D6SelfTest.RunAsync(Pass, Fail));
     }
 
     private static void Fail(string message)
@@ -3882,27 +3865,6 @@ public static partial class SelfTestRunner
             try { window.Close(); } catch { }
             try { Directory.Delete(root, recursive: true); } catch { }
         }
-    }
-
-    /// <summary>
-    /// 自动开发自测位于独立测试组件 Fufucode.App.Automation.SelfTests：
-    /// 发布程序不静态引用插件，也不携带插件测试代码。组件存在时按接口调用，不存在时明确跳过。
-    /// </summary>
-    private static async Task RunAutomationSelfTestsAsync()
-    {
-        var type = Type.GetType(
-            "Fufucode.App.SelfTest.AutomationControlSelfTest, Fufucode.App.Automation.SelfTests");
-        var method = type?.GetMethod("RunAsync",
-            System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
-        if (method is null)
-        {
-            Console.WriteLine("自动开发自测组件未随包构建；请在 tests/Fufucode.App.Automation.SelfTests 单独运行。");
-            return;
-        }
-        await RunOnHeadlessUiThreadAsync(async () =>
-        {
-            if (method.Invoke(null, [(Action<string>)Pass, (Action<string>)Fail]) is Task task) await task;
-        });
     }
 
     /// <summary>

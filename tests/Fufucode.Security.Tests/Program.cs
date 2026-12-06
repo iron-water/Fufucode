@@ -19,14 +19,17 @@ try
         evaluator.Evaluate(Call("run_command", new { command = new[] { "bad" } })).Action == SecurityAction.Deny,
         "malformed tool arguments return denial instead of crashing the turn");
     Check(store.Current.Enabled && store.Current.SecretRules.Count >= 5, "enabled defaults");
-    evaluator.IsApplicationTool = name => name == "graph_read";
-    evaluator.IsExternalTool = _ => true;
-    Check(evaluator.Evaluate(Call("graph_read", new { })).Action == SecurityAction.Allow, "registered application domain tool has native identity");
-    Check(evaluator.Evaluate(Call("graph_other", new { })).Action == SecurityAction.Ask, "graph name prefix does not grant application identity");
+    Check(Enum.GetNames<TrustTier>().SequenceEqual(["Kernel", "External"]), "host trust tier removed; only Kernel and External remain");
+    evaluator.Describe = name => name == "kernel"
+        ? CapabilityDescriptor.Meta(new(name, "", "{}"), ToolEffect.Session)
+        : ProductionToolDispatcher.Describe(name);
+    Check(evaluator.Evaluate(Call("kernel", new { action = "inspect" })).Action == SecurityAction.Allow, "kernel capability retains kernel trust");
+    Check(evaluator.Evaluate(Call("graph_read", new { })).Action == SecurityAction.Ask, "injected domain plugin tools are ordinary external tools");
     Check(evaluator.Evaluate(Call("mcp_tool", new { })).Action == SecurityAction.Ask, "MCP and ordinary plugins retain approval");
-    Check(evaluator.Evaluate(Call("graph_read", new { reference = "http://untrusted.example" })).Action == SecurityAction.Ask, "application tools retain network rules");
-    evaluator.IsApplicationTool = null;
-    evaluator.IsExternalTool = null;
+    Check(evaluator.Evaluate(Call("kernel", new { action = "inspect", reference = "http://untrusted.example" })).Action == SecurityAction.Ask, "kernel capabilities retain network rules");
+    Check(evaluator.Evaluate(Call("mcp", new { action = "upsert_server", server = "x" })) is { Action: SecurityAction.Ask, Category: "mcp-config" }, "mcp config mutation asks with mcp-config category");
+    Check(evaluator.Evaluate(Call("skill", new { action = "upsert", name = "x" })) is { Action: SecurityAction.Ask, Category: "skill-config" }, "skill config mutation asks with skill-config category");
+    evaluator.Describe = ProductionToolDispatcher.Describe;
     Check(evaluator.Evaluate(Call("read_file", new { path = "safe.txt" })).Action == SecurityAction.Allow, "ordinary file allow");
     Check(evaluator.Evaluate(Call("read_file", new { path = ".ssh/id_rsa" })).Action == SecurityAction.Ask, "sensitive directory ask");
     {
@@ -236,16 +239,27 @@ try
     var childGuard = new SecurityToolDispatcher(fake, evaluator, audit);
     var childApprovals = 0;
     var childCalls = fake.Calls;
-    var runner = new SubagentRunner(AgentRegistry.Discover(workspace, Path.Combine(root, "empty-home")),
+    using (var runner = new SubagentRunner(AgentRegistry.Discover(workspace, Path.Combine(root, "empty-home")),
         new TestModel(readAsk), childGuard, null, workspace)
-    { ApprovalGate = (_, _) => { childApprovals++; return Task.FromResult(true); } };
-    await runner.RunAsync("explore", "read a protected file", null, default);
+    { ApprovalGate = (_, _) => { childApprovals++; return Task.FromResult(true); } })
+    {
+        await runner.RunAsync(new SubagentTaskSpec("read a protected file", Agent: "explore"), default);
+    }
     Check(childApprovals == 1 && fake.Calls == childCalls + 1, "wrapped read subagent obtains its own security approval");
     childCalls = fake.Calls;
-    runner = new SubagentRunner(AgentRegistry.Discover(workspace, Path.Combine(root, "empty-home")),
-        new TestModel(readAsk), childGuard, null, workspace);
-    await runner.RunAsync("explore", "read a protected file", null, default);
+    using (var runner = new SubagentRunner(AgentRegistry.Discover(workspace, Path.Combine(root, "empty-home")),
+        new TestModel(readAsk), childGuard, null, workspace))
+    {
+        await runner.RunAsync(new SubagentTaskSpec("read a protected file", Agent: "explore"), default);
+    }
     Check(fake.Calls == childCalls, "wrapped read subagent without approval still denies ask");
+    Check(store.Current.Subagents is { MaxConcurrency: null, MaxDepth: null, MaxBatchSize: null }, "subagent policy defaults to unlimited");
+    try { store.Update(s => s with { Subagents = s.Subagents with { MaxConcurrency = 0 } }); Check(false, "subagent policy validation"); }
+    catch (ArgumentException) { Check(true, "subagent concurrency lower bound validated"); }
+    try { store.Update(s => s with { Subagents = s.Subagents with { MaxDepth = -1 } }); Check(false, "subagent depth validation"); }
+    catch (ArgumentException) { Check(true, "subagent depth lower bound validated"); }
+    try { store.Update(s => s with { Subagents = s.Subagents with { MaxBatchSize = 0 } }); Check(false, "subagent batch validation"); }
+    catch (ArgumentException) { Check(true, "subagent batch lower bound validated"); }
     File.WriteAllText(store.FilePath, "{broken");
     Check(evaluator.Evaluate(Call("read_file", new { path = "safe.txt" })).Action == SecurityAction.Deny, "malformed policy fail closed");
     second.Update(_ => new SecuritySettings { Enabled = true });

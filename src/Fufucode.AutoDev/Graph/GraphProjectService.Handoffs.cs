@@ -1,5 +1,4 @@
 using Fufucode.App.Abstractions.Graph;
-using Fufucode.Core.Automation.Rebirth;
 using static Fufucode.AutoDev.Graph.GraphStorage;
 
 namespace Fufucode.AutoDev.Graph;
@@ -7,7 +6,7 @@ namespace Fufucode.AutoDev.Graph;
 public sealed partial class GraphProjectService
 {
     private GraphOrganizationSnapshot CarryOpenRequests(GraphOrganizationSnapshot before, GraphOrganizationSnapshot after,
-        GraphRequestTransfer[] transfers, HashSet<string> affected, ProjectContext context, RebirthSnapshot authority)
+        GraphRequestTransfer[] transfers, HashSet<string> affected, ProjectContext context, GraphAuthoritySnapshot authority)
     {
         var open = before.Messages.Where(message => message.IsOpenRequest).ToArray();
         if (transfers.Select(item => item.MessageId).Distinct().Count() != transfers.Length ||
@@ -57,11 +56,11 @@ public sealed partial class GraphProjectService
                     foreach (var answer in authority.Tickets.Where(ticket => ticket.Route == RequestAnswerRoute &&
                         AnswerBatch(ticket).Contains(message.Id)))
                     {
-                        if (authority.Runs.Any(run => run.TicketId == answer.Id && run.Status != RebirthRunStatus.Completed))
+                        if (authority.Runs.Any(run => run.TicketId == answer.Id && run.Status != GraphRunState.Completed))
                             throw new InvalidOperationException("Reconcile the previous answer run before moving request " + message.Id + ".");
-                        if (answer.Status is RebirthTicketStatus.Authorized or RebirthTicketStatus.Proposed)
+                        if (answer.Status is GraphTicketState.Authorized or GraphTicketState.Proposed)
                             superseded.Add(answer.Id);
-                        if (answer.Status == RebirthTicketStatus.Review && authority.Runs.All(run => run.TicketId != answer.Id || run.Status == RebirthRunStatus.Completed))
+                        if (answer.Status == GraphTicketState.Review && authority.Runs.All(run => run.TicketId != answer.Id || run.Status == GraphRunState.Completed))
                             superseded.Add(answer.Id);
                     }
                 }
@@ -71,27 +70,27 @@ public sealed partial class GraphProjectService
 
         foreach (var id in superseded)
         {
-            if (authority.Tickets.Single(ticket => ticket.Id == id).Status is RebirthTicketStatus.Authorized or RebirthTicketStatus.Proposed)
-                context.Kernel.StopTicket(CommandId(), id, "A pending answer moved to another responsibility.", "host", Now());
+            if (authority.Tickets.Single(ticket => ticket.Id == id).Status is GraphTicketState.Authorized or GraphTicketState.Proposed)
+                context.Authority.StopTicket(CommandId(), id, "A pending answer moved to another responsibility.", "host", Now());
             Entry(context, _connection!, _transaction!, id, null, "request-answer-superseded",
                 "Open requests will be routed under the current organization.", null, "host");
         }
         return after with { Messages = after.Messages.Select(message => updated.GetValueOrDefault(message.Id, message)).ToArray() };
     }
 
-    private void ReleaseObsoleteCoordination(ProjectContext context, RebirthSnapshot authority,
+    private void ReleaseObsoleteCoordination(ProjectContext context, GraphAuthoritySnapshot authority,
         GraphResponsibility[] sources, GraphResponsibility[] replacements)
     {
         var changedLeads = sources.Where(member => member.Role == GraphExecutionRole.ScopeLead && !replacements.Any(next =>
             next.Id == member.Id && next.Role == member.Role && next.ModuleIds.Order().SequenceEqual(member.ModuleIds.Order())))
             .Select(member => member.Id).ToHashSet();
         foreach (var ticket in authority.Tickets.Where(ticket => ticket.Route == "scope-planning" && changedLeads.Contains(ticket.Owner) &&
-                     ticket.Status is RebirthTicketStatus.Active or RebirthTicketStatus.Proposed or RebirthTicketStatus.Authorized))
+                     ticket.Status is GraphTicketState.Active or GraphTicketState.Proposed or GraphTicketState.Authorized))
         {
             if (authority.Runs.Any(run => run.TicketId == ticket.Id))
                 throw new InvalidOperationException("Settle scope coordination before moving responsibility " + ticket.Owner + ".");
-            context.Kernel.StopTicket(CommandId(), ticket.Id, "Unstarted scope coordination returned to the host after reorganization.", "host", Now());
-            Execute(_connection!, _transaction!, "UPDATE graph_scope_cycle_events SET coordination_ticket=NULL WHERE project_id=$p AND coordination_ticket=$t",
+            context.Authority.StopTicket(CommandId(), ticket.Id, "Unstarted scope coordination returned to the host after reorganization.", "host", Now());
+            Execute(_connection!, _transaction!, "UPDATE graph_coordination_events SET coordination_ticket=NULL WHERE project_id=$p AND coordination_ticket=$t",
                 ("$p", context.AuthorityId), ("$t", ticket.Id));
         }
     }

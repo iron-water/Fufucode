@@ -92,18 +92,15 @@ internal static class CliGraphCommands
             return 0;
         }
 
-        GraphProjectService graph = null!;
-        GraphDevelopmentHost? host = null;
-        var executor = new GraphNativeExecutor(layout,
-            request => new GraphToolHandler(graph, request.ProjectPath, request.Identity),
-            authorize: request => graph.IsRunAuthorized(request.ProjectPath, request.TicketId, request.RunId),
-            resolveRepair: request => host?.GetIntegrationRepairBindingAsync(request.TicketId) ??
-                Task.FromResult<GraphIntegrationRepairBinding?>(null),
+        using var runtime = new GraphProjectRuntime(
+            layout,
+            manager.Metadata.GetOrCreateProject(path).Id,
+            path,
             toolAllowed: name => name is "read_file" or "list_dir" or "glob_files" or "grep_search" or
                 "update_plan" or "write_file" or "edit_file" or "apply_patch" || name.StartsWith("graph_", StringComparison.Ordinal),
-            thinkingLevel: cli.ThinkingLevel, maxIterations: cli.MaxIterations);
-        using var owner = graph = new GraphProjectService(layout.Root, executor);
-        graph.SetProject(manager.Metadata.GetOrCreateProject(path).Id, path);
+            thinkingLevel: cli.ThinkingLevel,
+            maxIterations: cli.MaxIterations);
+        var graph = runtime.Service;
 
         switch (args)
         {
@@ -187,29 +184,21 @@ internal static class CliGraphCommands
                 if (cli.ModelOverride is { } model && command != "deliver")
                     await graph.SaveOptionsAsync(graph.ReadOptions() with { Model = model }, token);
                 var policy = checks is null ? null : await GraphDevelopmentHost.CreateRepositoryValidationPolicyAsync(path, token);
-                host = new GraphDevelopmentHost(layout, graph, permission => Task.FromResult(checks?.Any(
+                runtime.AttachHost(
+                    permission => Task.FromResult(checks?.Any(
                         check => string.Equals(Path.GetFullPath(check.Executable), permission.Executable,
                             OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal) &&
                             check.Arguments.SequenceEqual(permission.Arguments, StringComparer.Ordinal)) == true),
-                    permission =>
-                    {
-                        graph.RequireDeliveryAuthorization(permission.TicketId);
-                        return Task.FromResult(true);
-                    }, policy);
-                using (var delivery = checks is null ? null : new GraphDeliveryCoordinator(graph, host, token, allowPublication: false))
+                    validationPolicy: policy,
+                    enableCoordinator: checks is not null,
+                    allowPublication: false,
+                    coordinatorToken: token);
+                try
                 {
                     var before = graph.ReadSnapshot();
                     if (command == "advance") await graph.SetAutonomyAsync(true, token);
-                    if (command == "run") await graph.RunFromAsync(args[1],args.Count>2?args[2]:null,args.Count>3?args[3]:null,token);
-                    GraphSnapshot snapshot;
-                    long observedRevision;
-                    do
-                    {
-                        observedRevision = graph.ReadSnapshot().Revision;
-                        await graph.WaitForIdleAsync(token);
-                        if (delivery is not null) await delivery.WaitForIdleAsync(token);
-                        snapshot = graph.ReadSnapshot();
-                    } while (snapshot.Revision != observedRevision);
+                    if (command == "run") await graph.RunFromAsync(args[1], args.Count > 2 ? args[2] : null, args.Count > 3 ? args[3] : null, token);
+                    var snapshot = await runtime.WaitForIdleAsync(token);
                     await WriteAsync(output, snapshot);
                     var prior = before.Runs.Select(r => r.Id).ToHashSet(StringComparer.Ordinal);
                     var priorEntries = before.Entries.Select(e => e.Id).ToHashSet(StringComparer.Ordinal);
@@ -222,11 +211,12 @@ internal static class CliGraphCommands
                                 m.RequestStatus is GraphRequestStatus.Declined or GraphRequestStatus.Cancelled && t.Status == "ReplanRequired")));
                     return waitingForAnswer || snapshot.Runs.Any(r => !prior.Contains(r.Id) && r.Status != "Completed") ||
                         newEntries.Any(e => e.Kind == "scheduler-error" ||
-                            e.Kind == "run-result" && DeliveryStatus(e) == "RequestCheckpointRejected" ||
+                            e.Kind == "run-result" && GraphRunEntry.TryGetDeliveryStatus(e) == "RequestCheckpointRejected" ||
                             checks is not null && e.Kind is ("recovery-inspection" or "delivery")) ||
                         checks is not null && relevantEntries.Any(e => e.Kind == "run-result" && e.Actor == "executor" &&
-                            e.TicketId is not null && pending.Contains(e.TicketId) && HasCandidate(e)) ? 3 : 0;
+                            e.TicketId is not null && pending.Contains(e.TicketId) && GraphRunEntry.TryGetDeliveryStatus(e) == "CandidateReady") ? 3 : 0;
                 }
+                finally { runtime.StopCoordinator(); }
             case ["accept", var ticket, var evidence]:
                 graph.AcceptTicket(ticket, evidence);
                 break;
@@ -282,12 +272,4 @@ internal static class CliGraphCommands
 
     private static Task WriteAsync<T>(TextWriter output, T value) =>
         output.WriteLineAsync(JsonSerializer.Serialize(value, Json));
-
-    private static bool HasCandidate(GraphEntry entry) => DeliveryStatus(entry) == "CandidateReady";
-
-    private static string? DeliveryStatus(GraphEntry entry)
-    {
-        using var data = JsonDocument.Parse(entry.Text);
-        return data.RootElement.TryGetProperty("deliveryStatus", out var status) ? status.GetString() : null;
-    }
 }

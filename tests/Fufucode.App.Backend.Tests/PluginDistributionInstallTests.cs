@@ -1,18 +1,19 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
-using Fufucode.Core.Backend;
 using Fufucode.Core.Extensions;
 
 namespace Fufucode.App.Backend.Tests;
 
 /// <summary>
-/// 扩展原地发现、多根优先级、真实程序集加载（Subagents）、无效清单报错与 RescanAsync 版本热重载验证。
+/// 扩展原地发现、多根优先级、真实程序集加载（Memory）、无效清单报错与 RescanAsync 版本热重载验证。
 /// </summary>
 internal static class PluginDistributionInstallTests
 {
-    private const string ExtensionId = "workspace.subagents";
+    private const string ExtensionId = "tool.memory";
 
     public static async Task RunAsync(Checks checks)
     {
@@ -20,7 +21,7 @@ internal static class PluginDistributionInstallTests
         Directory.CreateDirectory(root);
         try
         {
-            await TestSubagentInPlaceAssemblyLoadAsync(checks, root);
+            await TestMemoryInPlaceAssemblyLoadAsync(checks, root);
             await TestMultiRootPrecedenceAndInvalidManifestAsync(checks, root);
             await TestRescanReloadsVersionChangeAsync(checks, root);
         }
@@ -30,17 +31,17 @@ internal static class PluginDistributionInstallTests
         }
     }
 
-    private static async Task TestSubagentInPlaceAssemblyLoadAsync(Checks checks, string root)
+    private static async Task TestMemoryInPlaceAssemblyLoadAsync(Checks checks, string root)
     {
         var extRoot = Path.Combine(root, "ext");
         var dataRoot = Path.Combine(root, "data");
-        var subagentDir = Path.Combine(extRoot, "subagents");
-        Directory.CreateDirectory(subagentDir);
+        var memoryDir = Path.Combine(extRoot, "memory");
+        Directory.CreateDirectory(memoryDir);
 
-        File.Copy(Path.Combine(AppContext.BaseDirectory, "Fufucode.Extensions.Subagents.dll"),
-            Path.Combine(subagentDir, "Fufucode.Extensions.Subagents.dll"), overwrite: true);
-        File.Copy(Path.Combine(AppContext.BaseDirectory, "Fixtures", "subagent-manifest.json"),
-            Path.Combine(subagentDir, "manifest.json"), overwrite: true);
+        File.Copy(Path.Combine(AppContext.BaseDirectory, "Fufucode.Extensions.Memory.dll"),
+            Path.Combine(memoryDir, "Fufucode.Extensions.Memory.dll"), overwrite: true);
+        File.Copy(Path.Combine(AppContext.BaseDirectory, "Fixtures", "memory-manifest.json"),
+            Path.Combine(memoryDir, "manifest.json"), overwrite: true);
 
         await using var runtime = new ExtensionRuntime(new ExtensionRuntimeOptions
         {
@@ -52,23 +53,23 @@ internal static class PluginDistributionInstallTests
         await runtime.StartAsync(root);
 
         var pkg = runtime.Catalog.Find(ExtensionId);
-        checks.Check(pkg is not null && pkg.Manifest.Fumo == "Fufucode.Extensions.Subagents.dll",
-            "从扩展根直接原地发现 Subagent 清单与程序集（无需二次拷贝）");
-        checks.Check(runtime.Services.Get<INativeSubagentFactory>() is null,
-            "默认停用时不加载子代理程序集、不注册工厂");
+        checks.Check(pkg is not null && pkg.Manifest.Fumo == "Fufucode.Extensions.Memory.dll",
+            "从扩展根直接原地发现 Memory 清单与程序集（无需二次拷贝）");
+        checks.Check(!runtime.Tools.Capabilities.Any(c => c.Descriptor.Name == "memory_save"),
+            "默认停用时不加载记忆扩展程序集、不注册工具");
 
         await runtime.SetEnabledAsync(ExtensionId, true);
-        checks.Check(runtime.IsActive(ExtensionId), "启用后通过 ExtensionLoadContext 真正激活 Subagent 程序集");
-        checks.Check(runtime.Services.Get<INativeSubagentFactory>() is not null,
-            "激活后 INativeSubagentFactory 发布到运行时服务表");
+        checks.Check(runtime.IsActive(ExtensionId), "启用后通过 ExtensionLoadContext 真正激活 Memory 程序集");
+        checks.Check(runtime.Tools.Capabilities.Any(c => c.Descriptor.Name == "memory_save"),
+            "激活后 memory_save 工具注册到扩展工具集");
 
         // 停用再启用幂等
         await runtime.SetEnabledAsync(ExtensionId, false);
-        checks.Check(runtime.Services.Get<INativeSubagentFactory>() is null,
-            "停用后 INativeSubagentFactory 从服务表撤回");
+        checks.Check(!runtime.Tools.Capabilities.Any(c => c.Descriptor.Name == "memory_save"),
+            "停用后 memory_save 工具从扩展工具集撤回");
         await runtime.SetEnabledAsync(ExtensionId, true);
-        checks.Check(runtime.Services.Get<INativeSubagentFactory>() is not null,
-            "重新启用后 INativeSubagentFactory 再次上线");
+        checks.Check(runtime.Tools.Capabilities.Any(c => c.Descriptor.Name == "memory_save"),
+            "重新启用后 memory_save 工具再次上线");
     }
 
     private static Task TestMultiRootPrecedenceAndInvalidManifestAsync(Checks checks, string root)
@@ -131,11 +132,9 @@ internal static class PluginDistributionInstallTests
         await runtime.StartAsync(root);
         checks.Equal(1, activations, "首次启动激活一次");
 
-        // 版本不变时 RescanAsync 不重启
         await runtime.RescanAsync();
         checks.Equal(1, activations, "版本未变时 RescanAsync 保持运行不重启");
 
-        // 清单版本升级后 RescanAsync 先卸载旧代再激活新代
         File.WriteAllText(manifestPath,
             """{"sdk":2,"id":"test.reloadable","version":"1.1.0","name":"Reloadable","fumo":"R.dll","enabledByDefault":true}""");
         await runtime.RescanAsync();

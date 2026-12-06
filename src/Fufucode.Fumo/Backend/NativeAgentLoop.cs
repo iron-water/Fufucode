@@ -133,7 +133,6 @@ public sealed class NativeAgentLoop
                     modelSpan.PublishProgress();
                     try
                     {
-                        using var slot = await ProcessCapacity.EnterAsync(new("model:" + (request.ModelId ?? "default"), 8), cancellationToken).ConfigureAwait(false);
                         context = RequestContextCapture.Capture(request, options.ContextCapacity?.Invoke(request.ModelId));
                         options.RecordEvent?.Invoke(new("model-request") { Request = context });
                         response = await RequestModelAsync(request, options.StreamCallbacks, cancellationToken).ConfigureAwait(false);
@@ -257,7 +256,7 @@ public sealed class NativeAgentLoop
                         return new PureToolResult(call.Id, false,
                             $"<tool_use_error>本次请求未声明工具 '{call.Name}'。</tool_use_error>");
                     if (options.CurrentMode?.Invoke() == PermissionMode.Plan &&
-                        !Describe(call).PlanSafe)
+                        !Describe(call).PlanSafeFor(call))
                         return new PureToolResult(call.Id, false,
                             $"<tool_use_error>Plan 模式禁止执行工具 '{call.Name}'。</tool_use_error>");
                     return null;
@@ -267,7 +266,7 @@ public sealed class NativeAgentLoop
                 {
                     toolToken.ThrowIfCancellationRequested();
                     if (Denied(call) is { } denied) return denied;
-                    var needsApproval = !Describe(call).PlanSafe;
+                    var needsApproval = !Describe(call).PlanSafeFor(call);
                     using var toolSpan = PerfTracer.Step("tool", "tool", call.Name);
                     if (_toolDispatcher is Security.SecurityToolDispatcher security)
                         return await security.ExecuteCheckedAsync(call, options.ApprovalGate, needsApproval,
@@ -277,7 +276,7 @@ public sealed class NativeAgentLoop
                         bool approved;
                         using (var approvalSpan = PerfTracer.Step("tool.approval", "tool", call.Name))
                         {
-                            approvalSpan.Tag("safe", Describe(call).PlanSafe);
+                            approvalSpan.Tag("safe", Describe(call).PlanSafeFor(call));
                             approved = await options.ApprovalGate(call, toolToken).ConfigureAwait(false);
                             approvalSpan.Tag("approved", approved);
                             if (!approved) approvalSpan.Cancel();
