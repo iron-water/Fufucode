@@ -90,7 +90,7 @@ public sealed partial class GraphProjectService
             if (authority.Runs.Any(run => run.TicketId == ticket.Id))
                 throw new InvalidOperationException("Settle scope coordination before moving responsibility " + ticket.Owner + ".");
             context.Authority.StopTicket(CommandId(), ticket.Id, "Unstarted scope coordination returned to the host after reorganization.", "host", Now());
-            Execute(_connection!, _transaction!, "UPDATE graph_scope_cycle_events SET coordination_ticket=NULL WHERE project_id=$p AND coordination_ticket=$t",
+            Execute(_connection!, _transaction!, "UPDATE graph_coordination_events SET coordination_ticket=NULL WHERE project_id=$p AND coordination_ticket=$t",
                 ("$p", context.AuthorityId), ("$t", ticket.Id));
         }
     }

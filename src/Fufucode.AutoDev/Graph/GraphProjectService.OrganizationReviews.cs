@@ -22,13 +22,7 @@ public sealed partial class GraphProjectService
     {
         var pending = LoadOrganizationReviews(context, c, tx, pendingOnly: true);
         if (plan.Review is null && !options.Reorganization.RequireReview && pending.Count == 0) return;
-        var byParent = graph.Modules.Where(module => module.ParentId is not null).ToLookup(module => module.ParentId!, module => module.Id);
-        var scopeIds = modules.ToHashSet(StringComparer.Ordinal);
-        var descendants = new Queue<string>(modules);
-        while (descendants.TryDequeue(out var id))
-            foreach (var child in byParent[id])
-                if (scopeIds.Add(child)) descendants.Enqueue(child);
-        var scope = scopeIds.Order(StringComparer.Ordinal).ToArray();
+        var scope = GraphModuleScope.CollectDescendants(graph.Modules, modules);
         var ticketIds = tickets.Distinct(StringComparer.Ordinal).ToArray();
         if (plan.Review is { } review)
         {

@@ -279,28 +279,16 @@ public sealed class GraphDevelopmentHost
                 result.Receipt.ContractHash == Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(result.Contract))) &&
                 FileHash(result.Manifest.PatchPath) == result.Manifest.PatchHash &&
                 JsonSerializer.Serialize(JsonSerializer.Deserialize<ManagedWorkspaceManifest>(File.ReadAllText(result.Original.ManifestPath))) == JsonSerializer.Serialize(result.Manifest) &&
-                ReadHead(result.Contract.Workspace) == transactions[result.Original].PreparedCommit && runner.VerifyCurrent(result.Receipt);
+                ManagedDevelopmentWorkspace.ReadHead(result.Contract.Workspace) == transactions[result.Original].PreparedCommit && runner.VerifyCurrent(result.Receipt);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or JsonException)
         { return false; }
     }
 
-    private static string ReadHead(string repository)
-    {
-        var psi = new System.Diagnostics.ProcessStartInfo("git") { WorkingDirectory = repository,
-            UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
-        foreach (var key in psi.Environment.Keys.Where(k => k.StartsWith("GIT_", StringComparison.OrdinalIgnoreCase)).ToArray()) psi.Environment.Remove(key);
-        psi.ArgumentList.Add("rev-parse"); psi.ArgumentList.Add("HEAD");
-        using var process = System.Diagnostics.Process.Start(psi)!;
-        var stdout = process.StandardOutput.ReadToEnd();
-        process.WaitForExit();
-        if (process.ExitCode != 0) throw new InvalidOperationException("Cannot read target HEAD.");
-        return stdout.Trim();
-    }
     private static Task RequireHead(string repository, string expected, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        if (ReadHead(repository) != expected) throw new InvalidOperationException("Target HEAD changed.");
+        if (ManagedDevelopmentWorkspace.ReadHead(repository) != expected) throw new InvalidOperationException("Target HEAD changed.");
         return Task.CompletedTask;
     }
 
@@ -487,7 +475,7 @@ public sealed class GraphDevelopmentHost
             {
                 try
                 {
-                    headMatches = tx.PreparedCommit is not null && ReadHead(tx.WorktreePath) == tx.PreparedCommit;
+                    headMatches = tx.PreparedCommit is not null && ManagedDevelopmentWorkspace.ReadHead(tx.WorktreePath) == tx.PreparedCommit;
                     await RequireCleanTree(tx.WorktreePath, ct); clean = true;
                 }
                 catch (Exception e) when (e is IOException or InvalidOperationException) { findings.Add(e.Message); }
@@ -617,7 +605,7 @@ public sealed class GraphDevelopmentHost
             var result = new GraphIntegrationRepairBinding(repair.Id, state.TicketId, state.RunId,
                 tx.JournalPath, tx.WorktreePath, tx.CandidateCommit, tx.PreparedCommit);
             await SaveState(state with { RepairTicketId = repair.Id });
-            graph.AddEntry(repair.Id, null, "integration-repair", JsonSerializer.Serialize(result), tx.JournalPath);
+            graph.AddEntry(repair.Id, null, "integration-repair", GraphStorage.Serialize(result), tx.JournalPath);
             graph.AssignHostRepairExecutor(repair.Id);
             return result;
         }
@@ -639,7 +627,7 @@ public sealed class GraphDevelopmentHost
         var snapshot = graph.ReadSnapshot();
         if (snapshot.IsHistorical) throw new InvalidOperationException("Current Graph required.");
         var entry = snapshot.Entries.Last(e => e.TicketId == repairTicketId && e.Kind == "integration-repair");
-        var value = JsonSerializer.Deserialize<GraphIntegrationRepairBinding>(entry.Text) ?? throw new InvalidOperationException("Invalid repair binding.");
+        var value = GraphStorage.Deserialize<GraphIntegrationRepairBinding>(entry.Text);
         var state = LoadState(value.JournalPath);
         var binding = Bind(state.TicketId, state.ManifestPath);
         graph.RequireDeliveryAuthorization(state.TicketId);
@@ -701,17 +689,8 @@ public sealed class GraphDevelopmentHost
     }
     private static async Task<(int Code, string Output)> ReadGitAsync(string tree, string[] arguments, CancellationToken ct)
     {
-        var start = new System.Diagnostics.ProcessStartInfo("git") { WorkingDirectory = tree,
-            UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
-        foreach (var key in start.Environment.Keys.Where(k => k.StartsWith("GIT_", StringComparison.OrdinalIgnoreCase)).ToArray()) start.Environment.Remove(key);
-        foreach (var a in arguments) start.ArgumentList.Add(a);
-        ct.ThrowIfCancellationRequested();
-        using var process = System.Diagnostics.Process.Start(start)!;
-        var output = process.StandardOutput.ReadToEndAsync(); var error = process.StandardError.ReadToEndAsync();
-        try { await process.WaitForExitAsync(ct); }
-        catch { if (!process.HasExited) process.Kill(true); await process.WaitForExitAsync(CancellationToken.None); await Task.WhenAll(output, error); throw; }
-        var text = await output; await error;
-        return (process.ExitCode, text);
+        var result = await ManagedDevelopmentWorkspace.Git(tree, arguments, ct, allowFailure: true);
+        return (result.Code, result.Text);
     }
 
     private sealed record Binding(string Path, string ProjectPath, string RunId, string Digest);
@@ -753,13 +732,7 @@ public sealed class GraphDevelopmentHost
     }
     private ManagedValidationPolicy PolicyFor(Fufucode.Core.Backend.WorkspaceView? view) => view is null || view.Record.Dependencies.Length==0 ? policy : new(policy.GeneratedDirectories,policy.GeneratedFiles,policy.ProtectedFiles,view.Record.Dependencies);
     private Task HydrateTarget(Fufucode.Core.Backend.WorkspaceView? view,string work,CancellationToken ct) => view is null ? Task.CompletedTask : new Fufucode.Core.Backend.WorkspaceService(layout.Root).PrepareValidationAsync(view,work,()=>new DesktopMetadataStore(layout).GetPreference("project-trust:"+view.Record.Identity.ProjectId)=="trust",ct);
-    private static string FileHash(string path) { RejectLinks(path); using var file = File.OpenRead(path); return Convert.ToHexString(SHA256.HashData(file)); }
-    private static bool Same(string a, string b) => string.Equals(Path.GetFullPath(a).TrimEnd(Path.DirectorySeparatorChar),
-        Path.GetFullPath(b).TrimEnd(Path.DirectorySeparatorChar), OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
-    private static void RejectLinks(string path)
-    {
-        for (var current = new DirectoryInfo(Path.GetFullPath(path)); current is not null; current = current.Parent)
-            if ((Directory.Exists(current.FullName) || File.Exists(current.FullName)) && (File.GetAttributes(current.FullName) & FileAttributes.ReparsePoint) != 0)
-                throw new IOException("Links/reparse points are not supported.");
-    }
+    private static string FileHash(string path) => ManagedFileGuard.FileHash(path, checkLinks: true);
+    private static bool Same(string a, string b) => ManagedFileGuard.SamePath(a, b);
+    private static void RejectLinks(string path) => ManagedFileGuard.RejectLinks(path);
 }

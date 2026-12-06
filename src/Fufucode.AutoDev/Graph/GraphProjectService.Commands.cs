@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Fufucode.App.Abstractions.Graph;
+using Fufucode.Core.Automation;
 using Microsoft.Data.Sqlite;
 using static Fufucode.Plugins.AutoDev.Graph.GraphStorage;
 
@@ -409,13 +410,7 @@ public sealed partial class GraphProjectService
                 var stale = false;
                 foreach (var source in sources)
                 {
-                    var changed = !File.Exists(source.File);
-                    if (!changed)
-                    {
-                        using var stream = File.OpenRead(source.File);
-                        changed = stream.Length != source.Size || Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(stream)).ToLowerInvariant() != source.Hash;
-                    }
-                    if (!changed) continue;
+                    if (ManagedFileGuard.FileMatches(source.File, source.Hash, source.Size)) continue;
                     stale = true;
                     context.Authority.InvalidateEvidence(CommandId(), source.Id, "Evidence file changed or disappeared after recording", Now());
                     Entry(context, c, tx, ticketId, null, "conflict", "Evidence content changed; previous passing evidence invalidated", source.File, "system");

@@ -4,6 +4,11 @@ using static Fufucode.Plugins.AutoDev.Graph.GraphStorage;
 
 namespace Fufucode.Plugins.AutoDev.Graph;
 
+internal interface IGraphWorkspaceReconciler
+{
+    void Reconcile(GraphSnapshot snapshot);
+}
+
 /// <summary>Durable Graph authority, projection and managed execution service.</summary>
 public sealed partial class GraphProjectService : IGraphProjectService, IGraphOrganizationService
 {
@@ -108,7 +113,6 @@ public sealed partial class GraphProjectService : IGraphProjectService, IGraphOr
                     AuthorityId = binding.AuthorityId, Authority = authority, OwnerLock = ownerLock };
                 authority.Atomic((c, tx) =>
                 {
-                    MigrateCoordinator(c, tx);
                     if (GraphAuthority.TryGetProject(c, tx, context.AuthorityId) is null)
                         authority.EnsureProjectShell(Id("register"), context.AuthorityId, context.Path, System.IO.Path.GetFileName(context.Path), Now());
                     else
@@ -128,7 +132,7 @@ public sealed partial class GraphProjectService : IGraphProjectService, IGraphOr
                     return true;
                 });
                 _projects.Add(key, context); _current = context;
-                if (_executor is Fufucode.App.Integration.GraphNativeExecutor native) try { native.Reconcile(ReadSnapshot()); } catch { _projects.Remove(key); _current = null; throw; }
+                if (_executor is IGraphWorkspaceReconciler reconciler) try { reconciler.Reconcile(ReadSnapshot()); } catch { _projects.Remove(key); _current = null; throw; }
             }
             catch { authority?.Dispose(); ownerLock.Dispose(); throw; }
             Notify();

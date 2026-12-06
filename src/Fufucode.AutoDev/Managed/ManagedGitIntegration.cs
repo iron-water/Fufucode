@@ -65,7 +65,7 @@ public static class ManagedGitIntegration
         await Git(repository, ["merge-base", baseline, candidateCommit], cancellationToken);
         var root = Path.GetFullPath(applicationSandboxRoot);
         var repo = Path.GetFullPath(repository);
-        if (root.StartsWith(repo.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) || root == repo)
+        if (ManagedFileGuard.IsWithin(root, repo))
             throw new ArgumentException("Integration sandbox must be outside the user repository.");
         var id = transactionId ?? Guid.NewGuid().ToString("N");
         if (id.Length != 32 || !id.All(Uri.IsHexDigit)) throw new ArgumentException("Transaction id must be a unique 32-digit hexadecimal identifier.", nameof(transactionId));

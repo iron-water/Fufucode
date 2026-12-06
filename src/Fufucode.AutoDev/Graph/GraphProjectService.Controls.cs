@@ -5,14 +5,15 @@ namespace Fufucode.Plugins.AutoDev.Graph;
 
 public sealed partial class GraphProjectService
 {
+    private sealed record RepairBindingRef(string OriginalTicketId);
+
+    private static string RepairOriginalTicketId(string json) => Deserialize<RepairBindingRef>(json).OriginalTicketId;
+
     private void CancelLinkedRepairs(ProjectContext context, string originalTicketId)
     {
         foreach (var entry in ReadSnapshot().Entries.Where(e => e.Kind == "integration-repair" && e.TicketId is not null))
         {
-            using var data = System.Text.Json.JsonDocument.Parse(entry.Text);
-            var original = data.RootElement.TryGetProperty("OriginalTicketId", out var property) ? property.GetString() :
-                data.RootElement.GetProperty("originalTicketId").GetString();
-            if (original == originalTicketId && context.Runs.TryGetValue(entry.TicketId!, out var run))
+            if (RepairOriginalTicketId(entry.Text) == originalTicketId && context.Runs.TryGetValue(entry.TicketId!, out var run))
                 RequestManagedStop(context, run, "Parent integration delivery authority was stopped or revoked");
         }
     }
@@ -26,13 +27,8 @@ public sealed partial class GraphProjectService
             if (state.Responsibilities.Any(r => r.OwnsTicket(ticketId) && r.Role == GraphExecutionRole.Executor))
             { KickQueue(Current); return; }
             var ticket = ReadSnapshot().Tickets.Single(t => t.Id == ticketId);
-            var previous = _organizationHostActor; _organizationHostActor = "host";
-            try
-            {
-                DelegateResponsibility(CommandId(), state.Version, "Host delegated ordinary integration repair to an Executor",
-                    new GraphResponsibility("repair-executor:" + ticketId, GraphExecutionRole.Executor, ticket.ModuleIds, ticketId));
-            }
-            finally { _organizationHostActor = previous; }
+            DelegateResponsibilityCore(CommandId(), state.Version, "Host delegated ordinary integration repair to an Executor",
+                new GraphResponsibility("repair-executor:" + ticketId, GraphExecutionRole.Executor, ticket.ModuleIds, ticketId), null, "host");
         }
     }
 
@@ -135,9 +131,7 @@ public sealed partial class GraphProjectService
             HumanOnly(); var context = Current;
             foreach (var entry in ReadSnapshot().Entries.Where(e => e.Kind == "integration-repair" && e.TicketId is not null))
             {
-                using var data = System.Text.Json.JsonDocument.Parse(entry.Text);
-                var parent = data.RootElement.TryGetProperty("OriginalTicketId", out var property) ? property.GetString() : data.RootElement.GetProperty("originalTicketId").GetString();
-                if (parent != originalTicketId) continue;
+                if (RepairOriginalTicketId(entry.Text) != originalTicketId) continue;
                 var ticket = Ticket(context, entry.TicketId!);
                 if (ticket.Status != GraphTicketState.Review) continue;
                 var run = context.Authority.Atomic((c, tx) => GraphAuthority.GetLatestTicketRun(c, tx, ticket.Id));
@@ -192,10 +186,7 @@ public sealed partial class GraphProjectService
                         """, ("$p", context.AuthorityId), ("$t", ticketId)) as string;
                     if (repairText is not null)
                     {
-                        using var repair = System.Text.Json.JsonDocument.Parse(repairText);
-                        var original = repair.RootElement.TryGetProperty("OriginalTicketId", out var property) ? property.GetString() :
-                            repair.RootElement.GetProperty("originalTicketId").GetString();
-                        try { RequireDeliveryAuthorization(original!); } catch (UnauthorizedAccessException) { return false; }
+                        try { RequireDeliveryAuthorization(RepairOriginalTicketId(repairText)); } catch (UnauthorizedAccessException) { return false; }
                     }
                     var run = GraphAuthority.TryGetProjectRun(c, tx, context.AuthorityId, runId);
                     if (run is null || run.TicketId != ticketId || run.Status != GraphRunState.Running) return false;

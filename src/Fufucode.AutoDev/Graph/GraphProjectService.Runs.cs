@@ -51,33 +51,13 @@ public sealed partial class GraphProjectService
                 var tickets = GraphAuthority.ReadTickets(c, tx, context.AuthorityId);
                 var organization = Organization(context, c, tx);
                 var wakeAvailable = HasWakeBudget(context, c, tx, options.Gates, ticket.Owner);
-                var allowRequestWake = options.Gates.WakeForBlockingRequests && AllowsRequestWake(organization, ticket.Owner);
-                if (automatic && IsWakeRoute(ticket.Route) && (!wakeAvailable || !WakeRouteEnabled(options.Gates, ticket.Route) ||
-                    ticket.Route == RequestAnswerRoute && !allowRequestWake))
-                    throw new InvalidOperationException("The current Graph gate policy defers this coordination run.");
-                if (IsLeadLaneBusy(ticket, tickets, wakeAvailable && allowRequestWake))
-                    throw new InvalidOperationException("This lead already has work in the request answer lane.");
-                if (organization.Dependencies.Any(d => d.TicketId == ticketId && GraphAuthority.GetProjectTicket(c, tx, context.AuthorityId, d.DependsOnTicketId).Status != GraphTicketState.Done))
-                    throw new InvalidOperationException("A required work result is not complete.");
-                var answerBatch = CurrentAnswerBatch(ticket, organization, tickets);
-                if (ticket.Route == RequestAnswerRoute && answerBatch.Length == 0)
-                    throw new InvalidOperationException("No open blocking request is still assigned to this answer run.");
-                var responsibility = ticket.Route == RequestAnswerRoute
-                    ? organization.Responsibilities.Single(r => r.Id == ticket.Owner)
-                    : ticket.Route is "project-work" or "project-planning"
-                    ? organization.Responsibilities.Single(r => r.Role == GraphExecutionRole.ProjectLead)
-                    : ticket.Route == "scope-planning"
-                        ? organization.Responsibilities.Single(r => r.Id == ticket.Owner && r.Role == GraphExecutionRole.ScopeLead)
-                    : organization.Responsibilities.SingleOrDefault(r => r.OwnsTicket(ticketId) && r.Role is GraphExecutionRole.Executor or GraphExecutionRole.ScopeLead)
-                        ?? throw new InvalidOperationException("Work requires an explicit execution delegation from the project responsibility.");
-                if (MergedResponsibilityBusy(context, organization, ticketId))
-                    throw new InvalidOperationException("The merged responsibility already has an active ticket.");
-                if (automatic && (responsibility.Role == GraphExecutionRole.Executor || ticket.Route == "project-work"))
-                {
-                    var graph = BuildLiveSnapshot(context, c, tx, includeNavigation: false);
-                    if (FindUnreconciledScope(graph, tickets, graph.Tickets.Single(t => t.Id == ticketId).ModuleIds) is { } blocked)
-                        throw new InvalidOperationException("Reconcile unknown effects before executing overlapping work: " + blocked);
-                }
+                GraphSnapshot? liveGraph = null;
+                var admission = EvaluateTicketAdmission(context, ticket, tickets, organization, options.Gates, wakeAvailable, automatic,
+                    () => liveGraph ??= BuildLiveSnapshot(context, c, tx, includeNavigation: false));
+                if (admission.Rejection is not null)
+                    throw new InvalidOperationException(admission.Rejection);
+                var answerBatch = admission.AnswerBatch;
+                var responsibility = admission.Responsibility!;
                 if (!automatic && ticket.Status == GraphTicketState.ReplanRequired)
                     ticket = context.Authority.ResumeTicket(CommandId(), ticketId, "human", Now());
                 if (ticket.Status is not (GraphTicketState.Authorized or GraphTicketState.Proposed))
@@ -542,34 +522,55 @@ public sealed partial class GraphProjectService
             return tickets.Where(t => t.Status == GraphTicketState.Authorized && !invalid.Contains(t.Id) && !context.Runs.ContainsKey(t.Id)
                 && !runs.Any(r => r.TicketId == t.Id && r.Status is GraphRunState.Unknown or GraphRunState.Running or GraphRunState.Queued)
                 && !GraphAuthority.IsVetoed(c, tx, context.AuthorityId, t.Id, t.Route)
-                && (!IsWakeRoute(t.Route) || affordableOwners.Contains(t.Owner) && WakeRouteEnabled(gates, t.Route))
-                && !MergedResponsibilityBusy(context, organization, t.Id)
-                && !IsLeadLaneBusy(t, tickets, affordableOwners.Contains(t.Owner) && gates.WakeForBlockingRequests && AllowsRequestWake(organization, t.Owner))
-                && (t.Route is "project-work" or "project-planning" || t.Route == RequestAnswerRoute && AllowsRequestWake(organization, t.Owner) &&
-                    CurrentAnswerBatch(t, organization, tickets).Length > 0 ||
-                    organization.Responsibilities.Any(r =>
-                    r.OwnsTicket(t.Id) && r.Role is GraphExecutionRole.Executor or GraphExecutionRole.ScopeLead || t.Route == "scope-planning" && r.Id == t.Owner && r.Role == GraphExecutionRole.ScopeLead))
-                && (!(t.Route == "project-work" || organization.Responsibilities.Any(r => r.OwnsTicket(t.Id) && r.Role == GraphExecutionRole.Executor))
-                    || FindUnreconciledScope(graph, tickets, graph.Tickets.Single(item => item.Id == t.Id).ModuleIds) is null)
-                && !organization.Dependencies.Any(d => d.TicketId == t.Id && !tickets.Any(p => p.Id == d.DependsOnTicketId && p.Status == GraphTicketState.Done)))
+                && EvaluateTicketAdmission(context, t, tickets, organization, gates, affordableOwners.Contains(t.Owner), true, () => graph).Rejection is null)
                 .OrderBy(t => t.Priority).ThenBy(t => t.CreatedUtc).ThenBy(t => t.Id).ToArray();
         });
+
+    private (GraphResponsibility? Responsibility, string[] AnswerBatch, string? Rejection) EvaluateTicketAdmission(
+        ProjectContext context, GraphTicketRecord ticket, IReadOnlyList<GraphTicketRecord> tickets,
+        GraphOrganizationSnapshot organization, GraphGatePolicy gates, bool wakeAvailable, bool automatic,
+        Func<GraphSnapshot> getGraph)
+    {
+        var allowRequestWake = gates.WakeForBlockingRequests && AllowsRequestWake(organization, ticket.Owner);
+        if (automatic && IsWakeRoute(ticket.Route) && (!wakeAvailable || !WakeRouteEnabled(gates, ticket.Route) ||
+            ticket.Route == RequestAnswerRoute && !allowRequestWake))
+            return (null, [], "The current Graph gate policy defers this coordination run.");
+        if (IsLeadLaneBusy(ticket, tickets, wakeAvailable && allowRequestWake))
+            return (null, [], "This lead already has work in the request answer lane.");
+        if (organization.Dependencies.Any(d => d.TicketId == ticket.Id &&
+            !tickets.Any(p => p.Id == d.DependsOnTicketId && p.Status == GraphTicketState.Done)))
+            return (null, [], "A required work result is not complete.");
+        var answerBatch = CurrentAnswerBatch(ticket, organization, tickets);
+        if (ticket.Route == RequestAnswerRoute && answerBatch.Length == 0)
+            return (null, [], "No open blocking request is still assigned to this answer run.");
+        var responsibility = ticket.Route switch
+        {
+            RequestAnswerRoute => organization.Responsibilities.SingleOrDefault(r => r.Id == ticket.Owner),
+            "project-work" or "project-planning" => organization.Responsibilities.SingleOrDefault(r => r.Role == GraphExecutionRole.ProjectLead),
+            "scope-planning" => organization.Responsibilities.SingleOrDefault(r => r.Id == ticket.Owner && r.Role == GraphExecutionRole.ScopeLead),
+            _ => organization.Responsibilities.SingleOrDefault(r => r.OwnsTicket(ticket.Id) && r.Role is GraphExecutionRole.Executor or GraphExecutionRole.ScopeLead)
+        };
+        if (responsibility is null)
+            return (null, answerBatch, "Work requires an explicit execution delegation from the project responsibility.");
+        if (MergedResponsibilityBusy(context, organization, ticket.Id))
+            return (null, answerBatch, "The merged responsibility already has an active ticket.");
+        if (automatic && (responsibility.Role == GraphExecutionRole.Executor || ticket.Route == "project-work"))
+        {
+            var graph = getGraph();
+            if (FindUnreconciledScope(graph, tickets, graph.Tickets.Single(t => t.Id == ticket.Id).ModuleIds) is { } blocked)
+                return (null, answerBatch, "Reconcile unknown effects before executing overlapping work: " + blocked);
+        }
+        return (responsibility, answerBatch, null);
+    }
 
     private static string? FindUnreconciledScope(GraphSnapshot graph, IReadOnlyList<GraphTicketRecord> tickets, string[] scope)
     {
         var unsettled = tickets.Where(t => t.Status == GraphTicketState.NeedsReconciliation &&
             t.Route is not ("project-planning" or "scope-planning" or RequestAnswerRoute)).Select(t => t.Id).ToHashSet(StringComparer.Ordinal);
         if (unsettled.Count == 0) return null;
-        var parents = graph.Modules.ToDictionary(m => m.Id, m => m.ParentId, StringComparer.Ordinal);
-        bool Contains(string root, string module)
-        {
-            var seen = new HashSet<string>(StringComparer.Ordinal);
-            for (string? current = module; current is not null && seen.Add(current); current = parents.GetValueOrDefault(current))
-                if (current == root) return true;
-            return false;
-        }
+        var parents = GraphModuleScope.Parents(graph.Modules);
         return graph.Tickets.FirstOrDefault(t => unsettled.Contains(t.Id) && (t.ModuleIds.Length == 0 || scope.Length == 0 ||
-            t.ModuleIds.Any(left => scope.Any(right => Contains(left, right) || Contains(right, left)))))?.Id;
+            t.ModuleIds.Any(left => scope.Any(right => GraphModuleScope.Contains(parents, left, right) || GraphModuleScope.Contains(parents, right, left)))))?.Id;
     }
 
     private async Task PumpAsync(ProjectContext context, CancellationToken token)

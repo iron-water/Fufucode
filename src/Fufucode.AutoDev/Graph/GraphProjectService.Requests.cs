@@ -51,13 +51,8 @@ public sealed partial class GraphProjectService
             throw new InvalidOperationException($"Project policy permits {policy.BlockingRequestsPerTicket} blocking requests per ticket.");
     }
 
-    private void CancelBlockingRequest(GraphOrganizationMessage request, string reason)
-    {
-        var previous = _organizationHostActor;
-        _organizationHostActor = "host";
-        try { ResolveOrganizationRequest("cancel-block:" + request.Id, request.Id, GraphRequestStatus.Cancelled, reason); }
-        finally { _organizationHostActor = previous; }
-    }
+    private void CancelBlockingRequest(GraphOrganizationMessage request, string reason) =>
+        ResolveOrganizationRequestWithReferences("cancel-block:" + request.Id, request.Id, GraphRequestStatus.Cancelled, reason, null, null, "host");
 
     private void ReconcileBlockingRequests(ProjectContext context)
     {
@@ -208,24 +203,18 @@ public sealed partial class GraphProjectService
         var action = newRecipient is null ? "Replan" : "Escalate";
         var reason = newRecipient is null ? "Read-only answer attempts exhausted; replan the blocked ticket."
             : "Read-only answer attempts exhausted; ProjectLead takes responsibility for the same request.";
-        var previousActor = _organizationHostActor;
-        _organizationHostActor = "host";
-        try
-        {
-            OrganizationChange($"request-recovery:{question.Id}:{action}:{oldRecipient}", new { question.Id, action, oldRecipient, newRecipient, attempts },
-                null, (state, actor) =>
-                {
-                    var current = state.Messages.Single(message => message.Id == question.Id && message.IsOpenRequest);
-                    var mapped = current with { AssignedRecipientId = newRecipient };
-                    if (newRecipient is not null && BlockingRecipient(state, mapped)?.Id != newRecipient)
-                        throw new InvalidOperationException("The new answer owner cannot receive this request.");
-                    Entry(Current, _connection!, _transaction!, question.Content.BlocksTicketId, null, "request-answer-recovery",
-                        Serialize(new { requestId = question.Id, action, oldRecipient, newRecipient, attempts, reason }), question.Id, actor);
-                    return newRecipient is null ? ResolveOrganizationRequestCore(state, current, actor, null, GraphRequestStatus.Cancelled, reason)
-                        : state with { Messages = state.Messages.Select(message => message.Id == current.Id ? mapped : message).ToArray() };
-                });
-        }
-        finally { _organizationHostActor = previousActor; }
+        OrganizationChange($"request-recovery:{question.Id}:{action}:{oldRecipient}", new { question.Id, action, oldRecipient, newRecipient, attempts },
+            null, (state, actor) =>
+            {
+                var current = state.Messages.Single(message => message.Id == question.Id && message.IsOpenRequest);
+                var mapped = current with { AssignedRecipientId = newRecipient };
+                if (newRecipient is not null && BlockingRecipient(state, mapped)?.Id != newRecipient)
+                    throw new InvalidOperationException("The new answer owner cannot receive this request.");
+                Entry(Current, _connection!, _transaction!, question.Content.BlocksTicketId, null, "request-answer-recovery",
+                    Serialize(new { requestId = question.Id, action, oldRecipient, newRecipient, attempts, reason }), question.Id, actor);
+                return newRecipient is null ? ResolveOrganizationRequestCore(state, current, actor, null, GraphRequestStatus.Cancelled, reason)
+                    : state with { Messages = state.Messages.Select(message => message.Id == current.Id ? mapped : message).ToArray() };
+            }, actorOverride: "host");
     }
 
     private string[] CurrentAnswerBatch(GraphTicketRecord ticket, GraphOrganizationSnapshot organization, IReadOnlyList<GraphTicketRecord> tickets) =>
@@ -296,4 +285,59 @@ public sealed partial class GraphProjectService
                 queuedAnswersMayStart && t.Status == GraphTicketState.Authorized)),
         _ => false
     };
+
+    internal object ReadRequestStatus(string? requestId)
+    {
+        lock (_gate)
+        {
+            var context = Current;
+            return context.Authority.Atomic((c, tx) =>
+            {
+                var state = Organization(context, c, tx);
+                var authority = GraphAuthority.ReadSnapshot(c, tx, context.AuthorityId);
+                var settings = authority.Project.Options;
+                var runs = authority.Runs.ToLookup(run => run.TicketId);
+                var admitted = ReadAnswerAdmissions(context, c, tx);
+                var projectLead = state.Responsibilities.Single(member => member.Role == GraphExecutionRole.ProjectLead).Id;
+                var batches = authority.Tickets.Where(ticket => ticket.Route == RequestAnswerRoute)
+                    .SelectMany(ticket => AnswerBatch(ticket).Select(id => (Id: id, Ticket: ticket))).ToLookup(item => item.Id);
+                var requests = state.Messages.Where(message => message.Content.Communication == GraphCommunicationKind.Request &&
+                    (requestId is null || requestId == message.Id)).ToArray();
+                if (requestId is not null && requests.Length == 0) throw new ArgumentException("Unknown project request.");
+                var attention = OpenLeadAttention(state).Select(item => item.MessageId).ToHashSet(StringComparer.Ordinal);
+                return requests.Select(message =>
+                {
+                    var recipients = ResolveMessageRecipients(state, message);
+                    var owner = recipients.Length == 1 ? recipients[0] : null;
+                    var attempts = batches[message.Id].SelectMany(item => runs[item.Ticket.Id]
+                        .Where(run => !admitted.TryGetValue(run.Id, out var batch) || batch.Contains(message.Id)).Select(run => new
+                    {
+                        recipientId = item.Ticket.Owner, answerTicketId = item.Ticket.Id, runId = run.Id,
+                        status = run.Status, run.StartedUtc, run.EndedUtc, run.Settled
+                    })).ToArray();
+                    var canRun = settings.Enabled && settings.AutoAdvance && settings.ComputeQuota > 0 &&
+                        authority.Project.Status == GraphProjectLifecycleStatus.Active &&
+                        authority.Project.AutonomyMode == GraphAutonomyMode.WithinMandate && RemainingExecutionBudget() > TimeSpan.Zero;
+                    var policy = settings.Gates.Requests;
+                    var held = policy.OnExhaustion == GraphRequestExhaustion.Hold ||
+                        policy.OnExhaustion == GraphRequestExhaustion.Escalate && owner == projectLead && !policy.ReplanAtProjectLead;
+                    var exhausted = attempts.Count(run => run.recipientId == owner && run.Settled && run.EndedUtc is not null) > policy.RetryLimit;
+                    var sourceStatus = authority.Tickets.SingleOrDefault(ticket => ticket.Id == message.Content.BlocksTicketId)?.Status;
+                    var pendingReason = !message.IsOpenRequest ? null : owner is null ? "NeedsOwner" :
+                        message.BlockingRunId is null ? attention.Contains(message.Id) ? "LeadAttentionPolicy" : "NaturalTurn" :
+                        sourceStatus != GraphTicketState.WaitingDependency ? "SourceCheckpointPending" :
+                        attempts.Any(run => run.status == GraphRunState.Unknown) ? "AnswerEffectsUnknown" :
+                        attempts.Any(run => run.status is GraphRunState.Queued or GraphRunState.Running) ? "AnswerRunning" :
+                        exhausted ? held ? "HeldByExhaustionPolicy" : "RecoveryPending" :
+                        !canRun ? "AutonomyOrExecutionBudget" :
+                        !settings.Gates.WakeForBlockingRequests || !AllowsRequestWake(state, owner) ? "WakeDisabled" :
+                        !HasWakeBudget(context, c, tx, settings.Gates, owner) ? "WakeBudget" :
+                        batches[message.Id].Any(item => item.Ticket.Owner == owner && item.Ticket.Status is
+                            GraphTicketState.Proposed or GraphTicketState.Authorized) ? "AnswerQueued" : "SchedulerOrBatchWindow";
+                    return new { message.Id, message.RequestStatus, message.Content.Purpose, message.Content.Address, owner, pendingReason,
+                        message.Content.BlocksTicketId, sourceStatus, message.SentUtc, message.ClosedUtc, message.AnswerRunId, attempts };
+                }).ToArray();
+            });
+        }
+    }
 }

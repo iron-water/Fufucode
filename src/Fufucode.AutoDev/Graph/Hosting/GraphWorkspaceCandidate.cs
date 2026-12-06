@@ -23,7 +23,7 @@ internal static class GraphWorkspaceCandidate
         if (!Path.GetFileName(Path.GetDirectoryName(path)!).StartsWith("run-", StringComparison.Ordinal))
             throw new InvalidDataException("无效的候选目录布局。");
         var m = JsonSerializer.Deserialize<ManagedWorkspaceManifest>(await File.ReadAllBytesAsync(path, ct)) ?? throw new InvalidDataException(path);
-        if (!string.Equals(Path.GetFullPath(project), Path.GetFullPath(m.RepositoryPath), OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal) || m.PatchPath != Path.Combine(Path.GetDirectoryName(path)!, "candidate.patch") || m.CandidateRef?.StartsWith("refs/fumo/candidates/", StringComparison.Ordinal) != true || m.CandidateCommit is null) throw new InvalidDataException("候选归属不匹配。");
+        if (!ManagedFileGuard.SamePath(project, m.RepositoryPath) || m.PatchPath != Path.Combine(Path.GetDirectoryName(path)!, "candidate.patch") || m.CandidateRef?.StartsWith("refs/fumo/candidates/", StringComparison.Ordinal) != true || m.CandidateCommit is null) throw new InvalidDataException("候选归属不匹配。");
         var bytes = await File.ReadAllBytesAsync(m.PatchPath, ct);
         if (Convert.ToHexString(SHA256.HashData(bytes)) != m.PatchHash || bytes.Length != m.PatchSize || (await ManagedDevelopmentWorkspace.Git(project, ["rev-parse", "--verify", "--end-of-options", m.CandidateRef + "^{commit}"], ct)).Text.Trim() != m.CandidateCommit) throw new IOException("候选引用或补丁已变化。");
         if (delivered && !Directory.Exists(m.WorktreePath)) return (m, null);

@@ -182,14 +182,14 @@ public sealed partial class GraphProjectService
             context.Authority.StopTicket(CommandId(), ticket.Id, "The wake requirements changed before dispatch.", "host", Now());
             if (ticket.Route == "project-planning")
                 Execute(c, tx, """
-                    UPDATE graph_lead_cycle_preferences
+                    UPDATE graph_coordination_preferences
                     SET planned_watermark=MIN(planned_watermark,COALESCE(
-                        (SELECT from_watermark FROM graph_lead_cycle_batches WHERE ticket_id=$t),planned_watermark))
-                    WHERE project_id=$p;
-                    UPDATE graph_lead_cycle_batches SET state='policy-returned' WHERE ticket_id=$t;
-                    """, ("$p", context.AuthorityId), ("$t", ticket.Id));
+                        (SELECT from_watermark FROM graph_coordination_batches WHERE ticket_id=$t AND owner_id=graph_coordination_preferences.owner_id),planned_watermark))
+                    WHERE project_id=$p AND owner_id=$owner;
+                    UPDATE graph_coordination_batches SET state='policy-returned' WHERE ticket_id=$t;
+                    """, ("$p", context.AuthorityId), ("$owner", ticket.Owner), ("$t", ticket.Id));
             else if (ticket.Route == "scope-planning")
-                Execute(c, tx, "UPDATE graph_scope_cycle_events SET coordination_ticket=NULL WHERE project_id=$p AND coordination_ticket=$t",
+                Execute(c, tx, "UPDATE graph_coordination_events SET coordination_ticket=NULL WHERE project_id=$p AND coordination_ticket=$t",
                     ("$p", context.AuthorityId), ("$t", ticket.Id));
             else
                 Entry(context, c, tx, ticket.Id, null, "request-answer-superseded", "Answer gate changed before dispatch.", null, "host");
@@ -284,5 +284,31 @@ public sealed partial class GraphProjectService
         if (!sources.Any(s => s.Reference == reference) ||
             !ticket.Acceptance.All(criterion => sources.Any(s => s.Criterion == criterion)))
             throw new InvalidOperationException("Current gate policy requires fingerprinted passing evidence for every criterion.");
+    }
+
+    /// <summary>Objective anomaly evidence only. Never decides technical progress from error counts or self-reported success.</summary>
+    private void InspectRepeatedFailure(ProjectContext context, string ticketId)
+    {
+        var (recent, options) = context.Authority.Atomic((c, tx) =>
+            (GraphAuthority.ReadTicketRuns(c, tx, ticketId).OrderByDescending(r => r.StartedUtc).ToArray(), Options(context, c, tx)));
+        if (recent.Length == 0 || recent[0].Status is not (GraphRunState.Failed or GraphRunState.Interrupted)) return;
+        var (level, action, threshold) = EffectiveFailureGate(options);
+        if (action == GraphFailureAction.Ignore) return;
+        var matching = recent.TakeWhile(run => options.Gates.FailureMatch switch
+        {
+            GraphFailureMatch.FailedOrInterrupted => run.Status is GraphRunState.Failed or GraphRunState.Interrupted,
+            GraphFailureMatch.SameStatus => run.Status == recent[0].Status,
+            _ => run.Status == recent[0].Status && run.Detail == recent[0].Detail
+        }).ToArray();
+        var pause = action == GraphFailureAction.Pause && matching.Length >= threshold;
+        if (!pause && matching.Length < (options.Gates.FailureThreshold ?? options.Adaptation.StrictPauseAfter)) return;
+        Change(context, "Kernel observed repeated execution failure", (c, tx) =>
+        {
+            Entry(context, c, tx, ticketId, null, "supervision", Serialize(new
+            { level, matchingFailures = matching.Length, match = options.Gates.FailureMatch, threshold, configuredAction = action,
+                action = pause ? "pause-and-replan" : "record-warning", sourceRuns = matching.Select(r => r.Id) }), null, "host");
+            return true;
+        });
+        if (pause) PauseAutonomy(context, "Current supervision policy paused after matching execution failures");
     }
 }

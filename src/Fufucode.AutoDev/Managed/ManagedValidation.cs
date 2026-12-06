@@ -105,7 +105,7 @@ public sealed class ManagedValidation
     {
         policy ??= ManagedValidationPolicy.Strict;
         var root = Path.GetFullPath(workspace);
-        RejectLinks(root);
+        ManagedFileGuard.RejectLinks(root);
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         hash.AppendData(Encoding.UTF8.GetBytes(policy.Digest));
         void Visit(string directory)
@@ -114,7 +114,7 @@ public sealed class ManagedValidation
             {
                 var relative = Path.GetRelativePath(root, path).Replace('\\', '/');
                 if(policy.Shared.ContainsKey(OperatingSystem.IsWindows()?relative.ToUpperInvariant():relative)) continue;
-                RejectLinks(path);
+                ManagedFileGuard.RejectLinks(path);
                 var dir = Directory.Exists(path);
                 var excluded = policy.Excludes(relative, dir);
                 if (!excluded)
@@ -141,7 +141,7 @@ public sealed class ManagedValidation
         if (!Path.IsPathFullyQualified(contract.Executable) || c.Timeout <= TimeSpan.Zero || c.Timeout > TimeSpan.FromDays(1) ||
             new[] { c.Id, c.TicketId, c.RunId, c.AcceptanceDigest, c.CandidateHash, c.EnvironmentIdentity }.Any(string.IsNullOrWhiteSpace))
             throw new ArgumentException("Complete contract, absolute executable and bounded positive timeout required.");
-        if (Within(artifacts, c.Workspace) || Within(c.Workspace, artifacts))
+        if (ManagedFileGuard.IsWithin(artifacts, c.Workspace) || ManagedFileGuard.IsWithin(c.Workspace, artifacts))
             throw new ArgumentException("Artifacts and workspace must be disjoint.");
         await serial.WaitAsync(token);
         var started = DateTimeOffset.UtcNow;
@@ -167,7 +167,7 @@ public sealed class ManagedValidation
                 if (Fingerprint(c.Workspace, Policy) != before) status = ManagedValidationStatus.Stale;
                 else
                 {
-                    RejectLinks(artifacts);
+                    ManagedFileGuard.RejectLinks(artifacts);
                     Directory.CreateDirectory(artifacts);
                     var run = Path.Combine(artifacts, Guid.NewGuid().ToString("N"));
                     Directory.CreateDirectory(run);
@@ -244,18 +244,9 @@ public sealed class ManagedValidation
         }
         await target.FlushAsync();
         await target.DisposeAsync();
-        return new(path, FileHash(path), stored, total, total > stored);
+        return new(path, ManagedFileGuard.FileHash(path), stored, total, total > stored);
     }
     private static bool OutputMatches(ManagedValidationOutput? output) => output is null ||
-        (File.Exists(output.Path) && new FileInfo(output.Path).Length == output.StoredBytes && FileHash(output.Path) == output.Sha256);
-    private static string FileHash(string path) { using var stream = File.OpenRead(path); return Convert.ToHexString(SHA256.HashData(stream)); }
+        ManagedFileGuard.FileMatches(output.Path, output.Sha256, output.StoredBytes);
     private static string Hash(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes));
-    private static bool Within(string child, string parent) => Path.GetRelativePath(parent, child) is var r &&
-        (r == "." || (!Path.IsPathRooted(r) && r != ".." && !r.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal)));
-    private static void RejectLinks(string path)
-    {
-        for (var current = new DirectoryInfo(Path.GetFullPath(path)); current is not null; current = current.Parent)
-            if ((current.Exists || File.Exists(current.FullName)) && (File.GetAttributes(current.FullName) & FileAttributes.ReparsePoint) != 0)
-                throw new IOException("Symbolic links/reparse points are not supported: " + path);
-    }
 }

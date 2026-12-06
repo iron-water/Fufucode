@@ -4,6 +4,8 @@ using static Fufucode.Plugins.AutoDev.Graph.GraphStorage;
 
 namespace Fufucode.Plugins.AutoDev.Graph;
 
+internal sealed class GraphIndependentReviewException(string message) : InvalidOperationException(message);
+
 internal sealed record GraphIndependentReviewRun(string TicketId, string ReviewId, string Model, string Prompt, int BudgetMinutes,string? Repository=null);
 internal interface IGraphIndependentReviewer
 {
@@ -95,7 +97,7 @@ public sealed partial class GraphProjectService
             receipt.Commit != commit || receipt.ValidationContract != validationContract || receipt.Policy != binding.Policy ||
             receipt.AcceptanceDigest != binding.AcceptanceDigest || receipt.AuthorSession != binding.Run.SessionId ||
             receipt.AuthorModel != binding.AuthorModel)
-            throw new Fufucode.App.Integration.GraphIndependentReviewException(
+            throw new GraphIndependentReviewException(
                 "Current gate requires a passing independent review for this version and verification. Review policy or work changed.");
     }
 

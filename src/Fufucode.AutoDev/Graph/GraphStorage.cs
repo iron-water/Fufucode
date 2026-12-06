@@ -298,7 +298,63 @@ internal static class GraphStorage
           delivered_through INTEGER NOT NULL DEFAULT 0,
           read_through INTEGER NOT NULL DEFAULT 0,
           PRIMARY KEY(project_id,recipient_id));
+        CREATE TABLE IF NOT EXISTS graph_coordination_events (
+          sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+          project_id TEXT NOT NULL,
+          owner_id TEXT NOT NULL,
+          event_key TEXT NOT NULL,
+          source_ticket TEXT,
+          payload TEXT NOT NULL,
+          coordination_ticket TEXT,
+          UNIQUE(project_id,owner_id,event_key));
+        CREATE TABLE IF NOT EXISTS graph_coordination_preferences (
+          project_id TEXT NOT NULL,
+          owner_id TEXT NOT NULL,
+          planned_watermark INTEGER NOT NULL DEFAULT 0,
+          session_id TEXT,
+          PRIMARY KEY(project_id,owner_id));
+        CREATE TABLE IF NOT EXISTS graph_coordination_batches (
+          project_id TEXT NOT NULL,
+          owner_id TEXT NOT NULL,
+          ticket_id TEXT PRIMARY KEY,
+          from_watermark INTEGER NOT NULL,
+          through_watermark INTEGER NOT NULL,
+          state TEXT NOT NULL DEFAULT 'dispatched');
         """);
+}
+
+internal static class GraphModuleScope
+{
+    internal static Dictionary<string, string?> Parents(IEnumerable<GraphModule> modules) =>
+        modules.ToDictionary(m => m.Id, m => m.ParentId, StringComparer.Ordinal);
+
+    internal static bool IsInScope(IReadOnlyDictionary<string, string?> parents, IEnumerable<string> scope, string moduleId)
+    {
+        var allowed = scope as IReadOnlySet<string> ?? scope.ToHashSet(StringComparer.Ordinal);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        for (string? id = moduleId; id is not null && seen.Add(id); id = parents.GetValueOrDefault(id))
+            if (allowed.Contains(id)) return true;
+        return false;
+    }
+
+    internal static bool Contains(IReadOnlyDictionary<string, string?> parents, string root, string moduleId)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        for (string? current = moduleId; current is not null && seen.Add(current); current = parents.GetValueOrDefault(current))
+            if (current == root) return true;
+        return false;
+    }
+
+    internal static string[] CollectDescendants(IEnumerable<GraphModule> modules, IEnumerable<string> roots)
+    {
+        var byParent = modules.Where(m => m.ParentId is not null).ToLookup(m => m.ParentId!, m => m.Id, StringComparer.Ordinal);
+        var scope = new HashSet<string>(roots, StringComparer.Ordinal);
+        var queue = new Queue<string>(scope);
+        while (queue.TryDequeue(out var id))
+            foreach (var child in byParent[id])
+                if (scope.Add(child)) queue.Enqueue(child);
+        return scope.Order(StringComparer.Ordinal).ToArray();
+    }
 }
 
 /// <summary>Host identity aliases the existing project authority instead of cloning its tickets under a new id.</summary>

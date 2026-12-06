@@ -6,17 +6,8 @@ namespace Fufucode.Plugins.AutoDev.Graph;
 
 public sealed partial class GraphProjectService
 {
-    private string? _organizationHostActor;
-    private GraphOrganizationSnapshot SendHostOrganizationMessage(string commandId, GraphMessageDraft message)
-    {
-        lock (_gate)
-        {
-            var previous = _organizationHostActor;
-            _organizationHostActor = "host";
-            try { return SendOrganizationMessage(commandId, message); }
-            finally { _organizationHostActor = previous; }
-        }
-    }
+    private GraphOrganizationSnapshot SendHostOrganizationMessage(string commandId, GraphMessageDraft message) =>
+        SendOrganizationMessageCore(commandId, message, null, "host");
 
     private GraphOrganizationSnapshot Organization(ProjectContext context, SqliteConnection c, SqliteTransaction tx)
         => ReadStoredOrganization(context, c, tx);
@@ -26,9 +17,9 @@ public sealed partial class GraphProjectService
         lock (_gate) { var context = Current; return context.Authority.Atomic((c, tx) => Organization(context, c, tx)); }
     }
 
-    private string OrganizationActor(GraphOrganizationSnapshot state, GraphExecutionIdentity? identity, bool lead = false)
+    private string OrganizationActor(GraphOrganizationSnapshot state, GraphExecutionIdentity? identity, bool lead = false, string? actorOverride = null)
     {
-        if (identity is null) { HumanOnly(); return _organizationHostActor ?? "human"; }
+        if (identity is null) { HumanOnly(); return actorOverride ?? "human"; }
         var member = state.Responsibilities.SingleOrDefault(r => r.Id == identity.ResponsibilityId)
             ?? throw new InvalidOperationException("Unregistered execution responsibility.");
         if (member.Role != identity.Role || (member.Role == GraphExecutionRole.Executor && !member.OwnsTicket(identity.TicketId)) ||
@@ -50,7 +41,8 @@ public sealed partial class GraphProjectService
     }
 
     private GraphOrganizationSnapshot OrganizationChange(string commandId, object payload, GraphExecutionIdentity? identity,
-        Func<GraphOrganizationSnapshot, string, GraphOrganizationSnapshot> mutate, bool lead = false, Func<bool>? wakeQueue = null)
+        Func<GraphOrganizationSnapshot, string, GraphOrganizationSnapshot> mutate, bool lead = false, Func<bool>? wakeQueue = null,
+        string? actorOverride = null)
     {
         lock (_gate)
         {
@@ -60,7 +52,7 @@ public sealed partial class GraphProjectService
             {
                 if (identity is not null) EnsureAgentMandate(context, c, tx);
                 var before = Organization(context, c, tx);
-                var actor = OrganizationActor(before, identity, lead);
+                var actor = OrganizationActor(before, identity, lead, actorOverride);
                 var hash = Hash(Serialize(new { payload, identity }));
                 var receipt = Query(c, tx, "SELECT payload_hash,result_json FROM graph_commands WHERE project_id=$p AND scope='organization' AND command_id=$id",
                     r => (Hash: r.GetString(0), Json: r.GetString(1)), ("$p", context.AuthorityId), ("$id", Required(commandId, nameof(commandId)))).SingleOrDefault();
@@ -96,15 +88,8 @@ public sealed partial class GraphProjectService
         }
     }
 
-    internal bool IsModuleInScope(IEnumerable<string> scope, string moduleId)
-    {
-        var allowed = scope.ToHashSet(StringComparer.Ordinal);
-        var modules = ReadSnapshot().Modules.ToDictionary(m => m.Id, StringComparer.Ordinal);
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        for (string? id = moduleId; id is not null && seen.Add(id); id = modules.TryGetValue(id, out var module) ? module.ParentId : null)
-            if (allowed.Contains(id)) return true;
-        return false;
-    }
+    internal bool IsModuleInScope(IEnumerable<string> scope, string moduleId) =>
+        GraphModuleScope.IsInScope(GraphModuleScope.Parents(ReadSnapshot().Modules), scope, moduleId);
 
     private void OrganizationScope(GraphExecutionIdentity? identity, string? ticketId, string? moduleId)
     {
@@ -135,6 +120,10 @@ public sealed partial class GraphProjectService
 
     public GraphOrganizationSnapshot DelegateResponsibility(string commandId, long expectedVersion, string reason,
         GraphResponsibility member, GraphExecutionIdentity? hostIdentity = null) =>
+        DelegateResponsibilityCore(commandId, expectedVersion, reason, member, hostIdentity, null);
+
+    private GraphOrganizationSnapshot DelegateResponsibilityCore(string commandId, long expectedVersion, string reason,
+        GraphResponsibility member, GraphExecutionIdentity? hostIdentity, string? actorOverride) =>
         OrganizationChange(commandId, new { operation = "delegate-responsibility", expectedVersion, reason, member }, hostIdentity,
             (state, actor) =>
             {
@@ -142,7 +131,7 @@ public sealed partial class GraphProjectService
                     throw new InvalidOperationException("Use graph_reorganize to change an existing responsibility.");
                 return ValidateOrganizationChange(state, expectedVersion, reason,
                     state.Responsibilities.Where(r => r.Id != member.Id).Append(member).ToArray(), [member.Id], hostIdentity);
-            }, true);
+            }, true, actorOverride: actorOverride);
 
     internal object DelegateNewWork(string commandId, long expectedVersion, string reason, string title,
         string goal, string[] modules, string[] acceptance, string[] prerequisites, GraphExecutionIdentity identity)
@@ -252,6 +241,9 @@ public sealed partial class GraphProjectService
         }, true);
 
     public GraphOrganizationSnapshot SendOrganizationMessage(string commandId, GraphMessageDraft message, GraphExecutionIdentity? hostIdentity = null) =>
+        SendOrganizationMessageCore(commandId, message, hostIdentity, null);
+
+    private GraphOrganizationSnapshot SendOrganizationMessageCore(string commandId, GraphMessageDraft message, GraphExecutionIdentity? hostIdentity, string? actorOverride) =>
         OrganizationChange(commandId, message, hostIdentity, (state, actor) =>
         {
             Required(message.Kind, nameof(message.Kind)); Required(message.Text, nameof(message.Text));
@@ -298,7 +290,7 @@ public sealed partial class GraphProjectService
                 SentUtc = Now()
             };
             return state with { Messages = [..state.Messages, item] };
-        });
+        }, actorOverride: actorOverride);
 
     internal string[] ResolveMessageRecipients(GraphOrganizationSnapshot state, GraphOrganizationMessage message)
     {
@@ -336,7 +328,7 @@ public sealed partial class GraphProjectService
         ResolveOrganizationRequestWithReferences(commandId, messageId, status, reason, null, hostIdentity);
 
     internal GraphOrganizationSnapshot ResolveOrganizationRequestWithReferences(string commandId, string messageId, GraphRequestStatus status,
-        string reason, GraphReference[]? references, GraphExecutionIdentity? hostIdentity = null)
+        string reason, GraphReference[]? references, GraphExecutionIdentity? hostIdentity = null, string? actorOverride = null)
     {
         var blocking = false;
         object payload = references is null ? new { messageId, status, reason } : new { messageId, status, reason, references };
@@ -345,7 +337,7 @@ public sealed partial class GraphProjectService
             var message = state.Messages.Single(m => m.Id == messageId);
             blocking = message.BlockingRunId is not null;
             return ResolveOrganizationRequestCore(state, message, actor, hostIdentity, status, reason, references);
-        }, wakeQueue: () => blocking);
+        }, wakeQueue: () => blocking, actorOverride: actorOverride);
     }
 
     private GraphOrganizationSnapshot ResolveOrganizationRequestCore(GraphOrganizationSnapshot state, GraphOrganizationMessage message,

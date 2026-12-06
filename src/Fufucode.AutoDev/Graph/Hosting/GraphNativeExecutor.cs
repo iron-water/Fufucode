@@ -11,10 +11,10 @@ namespace Fufucode.App.Integration;
 public sealed class GraphNativeExecutor(AppDataLayout layout, Func<GraphRunRequest, IPluginToolHandler?> tools,
     Func<PersistentSession, Task<IDisposable?>>? attachApproval = null, Func<string, bool>? sessionInUse = null,
     Func<GraphRunRequest, bool>? authorize = null, Func<GraphRunRequest, Task<GraphIntegrationRepairBinding?>>? resolveRepair = null,
-    Func<string, bool>? toolAllowed = null, string? thinkingLevel = null, int? maxIterations = null) : IGraphRunExecutor, IGraphIndependentReviewer
+    Func<string, bool>? toolAllowed = null, string? thinkingLevel = null, int? maxIterations = null) : IGraphRunExecutor, IGraphIndependentReviewer, IGraphWorkspaceReconciler
 {
     internal Func<NativeCSharpChatSession, Task>? ConfigureSession { get; init; }
-    internal void Reconcile(GraphSnapshot snapshot)
+    public void Reconcile(GraphSnapshot snapshot)
     {
         var ws = new WorkspaceService(layout.Root); if (!Directory.Exists(ws.Pool.Views)) return;
         ws.ReconcileGraphAsync(snapshot.ProjectId, snapshot.Tickets.Where(t => t.Status is not ("Done" or "Cancelled")).Select(t => t.Id).ToHashSet(), default).GetAwaiter().GetResult();
