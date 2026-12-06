@@ -66,8 +66,6 @@ workspace.library	src/Fufucode.Core/Plugins/PluginMarketplace.cs	1
 workspace.local-review	src/Fufucode.App/SelfTest/SelfTestOptionalPlugins.cs	1
 workspace.local-review	src/Fufucode.App/Views/MainWindow.LocalReview.cs	1
 workspace.local-review	src/Fufucode.Core/Plugins/PluginMarketplace.cs	1
-workspace.subagents	src/Fufucode.App/ViewModels/SettingsPageViewModel.Features.cs	1
-workspace.subagents	src/Fufucode.Core/Plugins/PluginMarketplace.cs	1
 workspace.terminal	src/Fufucode.App/PluginInternals.cs	1
 workspace.terminal	src/Fufucode.App/SelfTest/SelfTestTerminalPlugin.cs	3
 workspace.terminal	src/Fufucode.Core/Plugins/PluginMarketplace.cs	1

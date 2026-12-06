@@ -420,6 +420,9 @@ internal static class ToolCallProjection
             ToolCardKind.Plan => plan.Active?.Title,
             ToolCardKind.Task => root is { } r
                 ? FirstLine(StringArg(r, "agent", "subagent", "name", "description", "task", "job_id", "jobId"))
+                  ?? (r.TryGetProperty("tasks", out var ts) && ts.ValueKind == JsonValueKind.Array
+                      ? $"并行 {ts.GetArrayLength()} 项"
+                      : null)
                 : null,
             ToolCardKind.WebSearch => root is { } r
                 ? FirstLine(StringArg(r, "query", "q", "search_query"))

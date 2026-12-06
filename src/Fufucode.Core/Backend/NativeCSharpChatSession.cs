@@ -425,6 +425,7 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
         {
             _modelId = modelId;
         }
+        _subagents?.UpdateDefaultModel(modelId);
     }
 
     /// <summary>
@@ -458,6 +459,11 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
             _supportsImages = supportsImages;
         }
         engine.ContextLengthResolver = contextLengthResolver;
+        if (_subagents is not null)
+        {
+            _subagents.UpdateModelClient(modelClient, modelId);
+            _subagents.ContextLengthResolver = contextLengthResolver;
+        }
         var retired = Interlocked.Exchange(ref _ownedResource, modelClient as IDisposable);
         if (retired is not null) lock (_gate) _retiredResources.Add(retired);
         PersistHistory();
@@ -557,9 +563,13 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
             {
                 _subagents.ApprovalGate = pureEngine.ApprovalGate;
                 _subagents.ParentMode = () => pureEngine.Mode;
+                _subagents.ParentApprovalLevel = () => Permissions.Level;
                 _subagents.HistoryProvider = () => pureEngine.GetState().History ?? [];
+                _subagents.ParentFrameProvider = () => pureEngine.Events.Frame;
+                _subagents.ContextLengthResolver = pureEngine.ContextLengthResolver;
+                _subagents.ImageInput = pureEngine.ImageInput;
                 _subagents.Progress = progress => Emit(new SessionEvent.SubagentUpdated(
-                    progress.JobId, progress.Agent, progress.Kind, progress.Detail));
+                    progress.JobId, progress.Agent, progress.Kind, progress.Detail, progress.ParentJobId));
             }
         }
     }

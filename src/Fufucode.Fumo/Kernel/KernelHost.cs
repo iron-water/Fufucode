@@ -36,6 +36,7 @@ public sealed record KernelHost(string Identity, string Workspace, ToolEffect Al
     public Action<string>? RoundCheckpoint { get; init; }
     public KernelPermissions Permissions { get; init; } = new();
     public ModelGrant GrantCeiling { get; init; } = ModelGrant.All;
+    public SubagentPolicy? Subagents { get; init; }
     public Services.KernelServices? ApplicationServices { get; init; }
     public Func<CapabilityDescriptor,bool>? Authorize { get; init; }
     public bool Allows(CapabilityDescriptor tool) => (tool.Effects & ~Allowed) == 0 && (Authorize?.Invoke(tool) ?? true);

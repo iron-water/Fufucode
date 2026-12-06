@@ -60,5 +60,5 @@ public abstract record SessionEvent
     public sealed record QueueCleared(IReadOnlyList<string> ClearedTexts) : SessionEvent;
 
     /// <summary>子代理/后台任务进度。用于界面提示，不进入消息时间线。</summary>
-    public sealed record SubagentUpdated(string JobId, string Agent, string Kind, string? Detail) : SessionEvent;
+    public sealed record SubagentUpdated(string JobId, string Agent, string Kind, string? Detail, string? ParentJobId = null) : SessionEvent;
 }

@@ -103,19 +103,21 @@ public sealed partial class NativeCSharpChatSession
 
     private void HandleToolDetachedToBackground(PureToolCall call, Task<PureToolResult> task)
     {
-        var command = ExtractCommandPreview(call.ArgumentsJson);
-        var info = new BackgroundCommandInfo(call.Id, command, DateTimeOffset.UtcNow);
+        var isSubagent = string.Equals(call.Name, NativeSubagentContract.ToolName, StringComparison.Ordinal);
+        var label = ExtractBackgroundPreview(call);
+        var info = new BackgroundCommandInfo(call.Id, label, DateTimeOffset.UtcNow);
         BackgroundCommandInfo[] snapshot;
         lock (_gate)
         {
             _backgroundCommands.Add(info);
             snapshot = _backgroundCommands.ToArray();
         }
-        NotifyBackgroundCommandsChanged(snapshot, $"命令已转入后台继续运行：{command}");
-        _ = ObserveDetachedBackgroundCommandAsync(info, task);
+        var prefix = isSubagent ? "子代理已转入后台继续运行：" : "命令已转入后台继续运行：";
+        NotifyBackgroundCommandsChanged(snapshot, $"{prefix}{label}");
+        _ = ObserveDetachedBackgroundCommandAsync(info, isSubagent, task);
     }
 
-    private async Task ObserveDetachedBackgroundCommandAsync(BackgroundCommandInfo info, Task<PureToolResult> task)
+    private async Task ObserveDetachedBackgroundCommandAsync(BackgroundCommandInfo info, bool isSubagent, Task<PureToolResult> task)
     {
         PureToolResult? result = null;
         string? error = null;
@@ -140,22 +142,25 @@ public sealed partial class NativeCSharpChatSession
         }
 
         string notice;
+        var sigil = isSubagent ? "▸ " : "$ ";
         if (error is not null)
         {
-            notice = $"$ {info.Command} [后台{error}]";
+            notice = $"{sigil}{info.Command} [后台{error}]";
         }
         else
         {
             var body = result!.Content ?? "";
-            if (body.Length > 12_000) body = body[..12_000] + "\n… [后台输出已截断]";
+            if (body.Length > 16_000) body = body[..16_000] + "\n… [后台输出已截断]";
             var state = result.Success ? "完成" : "失败";
             try
             {
-                AddUserContextNote(
-                    $"<background_command_completed command=\"{info.Command}\" success=\"{(result.Success ? "true" : "false")}\">\n{body}\n</background_command_completed>");
+                var note = isSubagent
+                    ? $"<subagent_notification label=\"{info.Command}\" success=\"{(result.Success ? "true" : "false")}\">\n{body}\n</subagent_notification>"
+                    : $"<background_command_completed command=\"{info.Command}\" success=\"{(result.Success ? "true" : "false")}\">\n{body}\n</background_command_completed>";
+                AddUserContextNote(note);
             }
             catch (ObjectDisposedException) { }
-            notice = $"$ {info.Command} [后台已{state} · 输出已加入上下文]";
+            notice = $"{sigil}{info.Command} [后台已{state} · 输出已加入上下文]";
         }
         NotifyBackgroundCommandsChanged(snapshot, notice);
     }
@@ -171,15 +176,30 @@ public sealed partial class NativeCSharpChatSession
         }
     }
 
-    private static string ExtractCommandPreview(string argumentsJson)
+    private static string ExtractBackgroundPreview(PureToolCall call)
     {
-        if (!string.IsNullOrWhiteSpace(argumentsJson))
+        if (!string.IsNullOrWhiteSpace(call.ArgumentsJson))
         {
             try
             {
-                using var doc = JsonDocument.Parse(argumentsJson);
+                using var doc = JsonDocument.Parse(call.ArgumentsJson);
                 if (doc.RootElement.ValueKind == JsonValueKind.Object)
                 {
+                    if (string.Equals(call.Name, NativeSubagentContract.ToolName, StringComparison.Ordinal))
+                    {
+                        if (doc.RootElement.TryGetProperty("tasks", out var tasks) && tasks.ValueKind == JsonValueKind.Array)
+                            return $"subagent 并行 {tasks.GetArrayLength()} 项";
+                        foreach (var prop in new[] { "description", "name", "agent", "prompt" })
+                        {
+                            if (doc.RootElement.TryGetProperty(prop, out var value) && value.ValueKind == JsonValueKind.String)
+                            {
+                                var text = value.GetString()?.Trim();
+                                if (!string.IsNullOrEmpty(text))
+                                    return "subagent: " + (text.Length <= 64 ? text : text[..64] + "…");
+                            }
+                        }
+                        return "subagent";
+                    }
                     foreach (var prop in new[] { "command", "cmd", "CommandLine" })
                     {
                         if (doc.RootElement.TryGetProperty(prop, out var value) && value.ValueKind == JsonValueKind.String)
@@ -193,7 +213,7 @@ public sealed partial class NativeCSharpChatSession
             }
             catch (JsonException) { }
         }
-        return "run_command";
+        return call.Name;
     }
 
     /// <summary>显式触发上下文压缩（供 /compact 命令使用）。</summary>

@@ -35,16 +35,20 @@ internal static class SubagentHandoffLiveProbe
             var allowedCommands = new HashSet<string>(StringComparer.Ordinal) { "git show HEAD:observation.txt" };
             var calls = new List<string>();
             var measured = new Meter(client);
-            var runner = new SubagentRunner(AgentRegistry.Discover(Path.Combine(sandbox, "definitions"), sandbox), measured, builtin, model, repo)
-            { ApprovalGate = (call, _) => Task.FromResult(Authorized(call)), Progress = p => { if (p.Kind == "tool_start") calls.Add(p.Agent + ":" + p.Detail); } };
-            var parent = new SubagentDispatcher(builtin, runner);
+            await using var runtime = new SubagentRuntime(
+                measured, builtin, model, repo, Path.Combine(sandbox, "definitions"),
+                artifactDirectory: Path.Combine(sandbox, "patches"), userHome: sandbox)
+            {
+                ApprovalGate = (call, _) => Task.FromResult(Authorized(call)),
+                Progress = p => { if (p.Kind == "tool_start") calls.Add(p.Agent + ":" + p.Detail); },
+            };
             using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(4));
-            var author = await Call(parent, new { agent = "author", prompt = $"Edit the relative file answer.txt: replace unfixed with {expected} and preserve its existing newline. Also execute exactly `git show HEAD:observation.txt` to capture the test sample ID. Do not include its value in your final report; just say what was changed." }, timeout.Token);
+            var author = await Call(runtime, new { agent = "author", prompt = $"Edit the relative file answer.txt: replace unfixed with {expected} and preserve its existing newline. Also execute exactly `git show HEAD:observation.txt` to capture the test sample ID. Do not include its value in your final report; just say what was changed." }, timeout.Token);
             var id = JobId(author); var path = Field(author.Content, "patchPath");
-            if (!author.Success || id.Length == 0 || !OwnPatch(path)) return Finish("author", false);
+            if (!author.Success || id.Length == 0 || !File.Exists(path)) return Finish("author", false);
             patches.Add(path);
             var hash = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path)));
-            var authorLog = await Read(parent, id, "commands");
+            var authorLog = await Read(runtime, id, "commands");
             var digestOk = hash == Field(author.Content, "patchSha256"); var baseOk = Field(author.Content, "baseHead") == head;
             var captured = authorLog.Contains(nonce); var copied = author.Content.Contains(nonce);
             if (!digestOk || !baseOk || !captured || copied)
@@ -55,18 +59,18 @@ internal static class SubagentHandoffLiveProbe
             Console.WriteLine("LIVE author: actual candidate, pinned baseline and captured sample verified");
             File.WriteAllText("expected.txt", "a different oracle\n"); File.WriteAllText("observation.txt", "replaced observation\n");
             Git(repo, "add", "expected.txt", "observation.txt"); Commit("parent advanced"); var moved = Git(repo, "rev-parse", "HEAD").Trim();
-            var review = await Call(parent, new { agent = "reviewer", contextRefs = new[] { id }, prompt = "Use subagent read_evidence twice on the handed job: inspect its patch to identify what replaced unfixed, and its commands to recover the original observation ID. Return both exact values. Do not inspect today's workspace; it has advanced." }, timeout.Token);
+            var review = await Call(runtime, new { agent = "reviewer", contextRefs = new[] { id }, prompt = "Use subagent read_result twice on the handed job: inspect its patch to identify what replaced unfixed, and its commands to recover the original observation ID. Return both exact values. Do not inspect today's workspace; it has advanced." }, timeout.Token);
             if (!review.Success || calls.Count(c => c == "reviewer:subagent") < 2 || !review.Content.Contains(expected) || !review.Content.Contains(nonce)) return Finish("reviewer", false);
             Console.WriteLine("LIVE reviewer: patch and withheld sample recovered by reference");
             const string compare = "git diff --no-index --exit-code -- expected.txt answer.txt";
             var apply = $"git apply --check \"{path}\" && git apply \"{path}\"";
             allowedCommands.Clear(); allowedCommands.UnionWith([compare, "git rev-parse HEAD", apply]);
-            var verified = await Call(parent, new { agent = "verifier", baseRef = id, prompt = $$"""
+            var verified = await Call(runtime, new { agent = "verifier", baseRef = id, prompt = $$"""
                 Rerun the actual fixture in your working copy. First use run_command with exactly `git rev-parse HEAD`, then `{{compare}}` (exit 1 BEFORE the fix is expected). Using the patchPath in the handed card execute `git apply --check "<patchPath>" && git apply "<patchPath>"` with the actual path substituted. Then rerun the exact same comparison (exit 0 required). Do not change or read the parent working tree. Report the before and after. Only the listed commands are permitted.
                 """ }, timeout.Token);
-            var replayPath = Field(verified.Content, "patchPath"); if (OwnPatch(replayPath)) patches.Add(replayPath);
+            var replayPath = Field(verified.Content, "patchPath"); if (File.Exists(replayPath)) patches.Add(replayPath);
             if (!verified.Success || JobId(verified).Length == 0) return Finish("verifier", false);
-            var commands = await Read(parent, JobId(verified), "commands");
+            var commands = await Read(runtime, JobId(verified), "commands");
             var before = commands.IndexOf("ExitCode: 1", StringComparison.Ordinal);
             var after = commands.LastIndexOf("ExitCode: 0", StringComparison.Ordinal);
             return Finish("end-to-end", before >= 0 && after > before && commands.Split(compare).Length == 3 &&
@@ -93,13 +97,10 @@ internal static class SubagentHandoffLiveProbe
         finally
         {
             Environment.CurrentDirectory = original;
-            foreach (var path in patches) File.Delete(path);
+            foreach (var path in patches) if (File.Exists(path)) File.Delete(path);
             TestTemp.Delete(sandbox);
         }
     }
-
-    private static bool OwnPatch(string path) => Path.GetDirectoryName(path) == Path.GetDirectoryName(Path.Combine(Path.GetTempPath(), "x")) &&
-        Path.GetFileName(path).StartsWith("fufucode-subagent-patch-", StringComparison.Ordinal) && File.Exists(path);
 
     private sealed class Meter(IPureModelClient inner) : IPureModelClient
     {
