@@ -6,7 +6,7 @@ namespace Fufucode.Core.Backend;
 
 public sealed partial class ScriptCatalog
 {
-    public const string ToolName = "script";
+    public const string ToolName = CapabilityNames.Script;
 
     public static PureToolDefinition Definition { get; } = new(
         ToolName,
@@ -57,7 +57,7 @@ public sealed partial class ScriptCatalog
             return new PureToolResult(call.Id, true, output);
         });
 
-    internal async Task<string> InspectJsonAsync(CancellationToken ct)
+    public async Task<string> InspectJsonAsync(CancellationToken ct = default)
     {
         await _change.WaitAsync(ct).ConfigureAwait(false);
         try

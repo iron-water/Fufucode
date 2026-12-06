@@ -24,6 +24,7 @@ for (var i = 0; i < args.Length; i++)
         requested.Add("read");
         requested.Add("output");
         requested.Add("sources");
+        requested.Add("microkernel");
         continue;
     }
     if (args[i] == "--case" && i + 1 < args.Length)
@@ -47,6 +48,7 @@ var implemented = new HashSet<string>(StringComparer.Ordinal)
     "read",
     "output",
     "sources",
+    "microkernel",
 };
 var failures = 0;
 var passed = new HashSet<string>(StringComparer.Ordinal);
@@ -115,6 +117,7 @@ static Task RunCaseAsync(string name, Checks checks) => name switch
     "read" => ReadToolTests.RunAsync(checks),
     "output" => OutputToolsTests.RunAsync(checks),
     "sources" => DynamicSourcesTests.RunAsync(checks),
+    "microkernel" => KernelMicrokernelBoundaryTests.RunAsync(checks),
     _ => throw new InvalidOperationException("unknown case " + name),
 };
 

@@ -16,11 +16,21 @@ namespace Fufucode.Core.Backend;
 /// </summary>
 public sealed class McpGatewayDispatcher(IPureToolDispatcher inner, McpManager manager) : IPureToolDispatcher
 {
-    public const string ToolName = "mcp";
+    public const string ToolName = CapabilityNames.Mcp;
     private const string TrustImmutableMessage =
         "模型不能修改 trustProjectConfig；请由人类在 ~/.fumo/mcp.json 中手动配置。";
 
     public IPureToolDispatcher Inner => inner;
+
+    public CapabilityDescriptor? DescribeTool(string name) =>
+        string.Equals(name, ToolName, StringComparison.Ordinal)
+            ? CapabilityDescriptor.External(Definition, ToolSource.Meta, "gateway:mcp") with
+            {
+                Pools = [new("mcp", 4)],
+                MaxResultChars = 48 * 1024,
+                IsReadOnlyCall = IsReadOnlyCall
+            }
+            : inner.DescribeTool(name);
 
     /// <summary>可选授权来源；向 <c>project</c>/<c>global</c> 持久化会校验对应 <see cref="ModelGrant"/>。</summary>
     public ModelAuthority? Authority { get; set; }

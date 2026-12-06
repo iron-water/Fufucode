@@ -12,4 +12,6 @@ public sealed class HostToolBoundary(IPureToolDispatcher inner, Func<string, boo
         beforeDispatch?.Invoke(call);
         return inner.DispatchAsync(call, cancellationToken);
     }
+
+    public CapabilityDescriptor? DescribeTool(string name) => allowed(name) ? inner.DescribeTool(name) : null;
 }

@@ -6,13 +6,18 @@ using System.Threading.Tasks;
 
 namespace Fufucode.Core.Backend;
 
+public interface IKernelInspector
+{
+    Task<string> InspectJsonAsync(CancellationToken cancellationToken = default);
+}
+
 /// <summary>
 /// 统一内核元工具（<c>kernel</c>）：合并状态巡检、上下文预算、策略配置与审批收紧，
 /// 通过 <see cref="IsReadOnlyCall"/> 区分只读（<c>inspect</c>/<c>context</c>）与会话变更。
 /// </summary>
 public static class KernelCapability
 {
-    public const string ToolName = "kernel";
+    public const string ToolName = CapabilityNames.Kernel;
     private const int MaxResultChars = 32 * 1024;
 
     public static PureToolDefinition Definition { get; } = new(
@@ -41,7 +46,7 @@ public static class KernelCapability
         IKernelPermissions? permissions = null,
         ModelAuthority? authority = null,
         Func<PureCSharpAgentEngine>? engine = null,
-        ScriptCatalog? scripts = null,
+        IKernelInspector? scripts = null,
         Func<double>? compactionThreshold = null)
     {
         ArgumentNullException.ThrowIfNull(log);

@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    FUMO 动态脚本与受限 C# 方言引擎（仅依赖 Fufucode.Fumo.Kernel）：
+    集中承载 Jint（JS）、LuaCSharp（Lua）与 Microsoft.CodeAnalysis.CSharp（Roslyn），
+    使内核与其它模块保持零编译器/解释器重依赖。
+  -->
+  <PropertyGroup>
+    <TargetFramework>$(FufucodeTargetFramework)</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>Fufucode.Core.Backend</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Fufucode.Fumo.Kernel/Fufucode.Fumo.Kernel.csproj" />
+    <PackageReference Include="Jint" Version="4.18.2" />
+    <PackageReference Include="LuaCSharp" Version="0.5.8" />
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.12.0" />
+    <None Update="skills/fumo-plugin-author/SKILL.md" Link="skills/fumo-plugin-author/SKILL.md" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Update="skills/rich-rendering/SKILL.md" Link="skills/rich-rendering/SKILL.md" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

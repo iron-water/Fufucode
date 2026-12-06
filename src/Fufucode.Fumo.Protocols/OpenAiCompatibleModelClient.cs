@@ -814,7 +814,7 @@ public class OpenAiCompatibleModelClient : IPureModelClient, IStreamingModelClie
             .GroupBy(d => d.Name, StringComparer.Ordinal)
             .ToDictionary(group => group.Key, group => group.First(), StringComparer.Ordinal);
 
-        var builtinMap = BuiltinDefinitionMap;
+        var builtinMap = KernelToolDefaults.BuiltinDefinitions;
 
         var toolsList = new List<object>();
         foreach (var tool in request.ToolNames.Distinct(StringComparer.Ordinal).OrderBy(t => t, StringComparer.Ordinal))
@@ -890,54 +890,7 @@ public class OpenAiCompatibleModelClient : IPureModelClient, IStreamingModelClie
         };
     }
 
-    private static Dictionary<string, PureToolDefinition> CreateBuiltinDefinitionMap() =>
-        ProductionToolDispatcher.GetBuiltinToolDefinitions()
-            .GroupBy(d => d.Name, StringComparer.Ordinal)
-            .ToDictionary(group => group.Key, group => group.First(), StringComparer.Ordinal);
-
-    internal static readonly IReadOnlyDictionary<string, PureToolDefinition> BuiltinDefinitionMap =
-        CreateBuiltinDefinitionMap();
-
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, JsonElement> SchemaCache =
-        new(StringComparer.Ordinal);
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> InvalidSchemaWarned =
-        new(StringComparer.Ordinal);
-
-    /// <summary>宽松参数 Schema：`{ "type": "object" }`。解析失败或无 Schema 时使用。</summary>
-    private static readonly JsonElement LooseSchema = CreateLooseSchema();
-
-    private static JsonElement CreateLooseSchema()
-    {
-        using var document = JsonDocument.Parse("""{"type":"object"}""");
-        return document.RootElement.Clone();
-    }
-
-    /// <summary>
-    /// 解析并缓存工具参数 Schema。工具声明每个回合都会重新组装，
-    /// 重复 JsonDocument.Parse 既拖慢请求构建，也会制造大量短命 JsonElement。
-    /// 缓存按 Schema 文本去重；解析失败时保留可调度性但发出一次诊断，不再静默无迹。
-    /// </summary>
-    public static JsonElement ParseToolSchema(string toolName, string schemaText)
-    {
-        if (string.IsNullOrWhiteSpace(schemaText)) return LooseSchema;
-        if (SchemaCache.TryGetValue(schemaText, out var cached)) return cached;
-
-        JsonElement parsed;
-        try
-        {
-            using var document = JsonDocument.Parse(schemaText);
-            parsed = document.RootElement.Clone();
-        }
-        catch (JsonException error)
-        {
-            if (InvalidSchemaWarned.TryAdd(toolName, 0))
-                System.Diagnostics.Trace.TraceWarning(
-                    "Tool '{0}' 的参数 Schema 不是合法 JSON，已回退为宽松对象：{1}", toolName, error.Message);
-            return LooseSchema;
-        }
-
-        // 插件可能动态生成 Schema；给缓存一个上限，避免长期运行会话无限增长。
-        if (SchemaCache.Count > 1024) SchemaCache.Clear();
-        return SchemaCache.GetOrAdd(schemaText, parsed);
-    }
+    /// <summary>解析并缓存工具参数 Schema（委托给内核 <see cref="KernelToolDefaults.ParseToolSchema"/>）。</summary>
+    public static JsonElement ParseToolSchema(string toolName, string schemaText) =>
+        KernelToolDefaults.ParseToolSchema(toolName, schemaText);
 }

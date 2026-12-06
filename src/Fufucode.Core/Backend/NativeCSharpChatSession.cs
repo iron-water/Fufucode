@@ -382,7 +382,7 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
     public void ConfigureImageNormalizer(
         Func<byte[], string, (byte[] Bytes, string MimeType, int Width, int Height, int? OriginalWidth, int? OriginalHeight)>? normalizer)
     {
-        if (_engine is PureCSharpAgentEngine { Primitives: { } primitives })
+        if (_engine is PureCSharpAgentEngine { Primitives: ProductionToolDispatcher primitives })
             primitives.ImageNormalizer = normalizer;
     }
 

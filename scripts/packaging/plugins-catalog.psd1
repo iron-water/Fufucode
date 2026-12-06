@@ -3,6 +3,7 @@
     HostStripPatterns = @(
         'Fufucode.Core.*'
         'Fufucode.Fumo.*'
+        'FuFuReFS.*'
         'Jint.*'
         'Acornima.*'
         'Lua.dll'

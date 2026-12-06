@@ -36,11 +36,13 @@ public sealed class InvocationDeadline : IDisposable
         if (initial is { } time) _timer.CancelAfter(time);
     }
     public CancellationToken Token => _timer.Token;
+    /// <summary>当前异步执行上下文关联的调度超时控制器；未经过 <see cref="KernelScheduler"/> 调度时为 null。</summary>
+    public static InvocationDeadline? Active => Current.Value;
     /// <summary>仅当本次调用自身超时到期且父取消令牌未触发时为 true。</summary>
-    internal bool IsTimedOut => _timer.IsCancellationRequested && !_parent.IsCancellationRequested;
-    internal bool WasOverridden { get { lock (_gate) return _overridden; } }
+    public bool IsTimedOut => _timer.IsCancellationRequested && !_parent.IsCancellationRequested;
+    public bool WasOverridden { get { lock (_gate) return _overridden; } }
     internal static readonly AsyncLocal<InvocationDeadline?> Current = new();
-    internal void SetDefault(TimeSpan value) { lock (_gate) if (!_disposed && !_overridden) _timer.CancelAfter(value); }
+    public void SetDefault(TimeSpan value) { lock (_gate) if (!_disposed && !_overridden) _timer.CancelAfter(value); }
     public bool Reset(TimeSpan value)
     {
         lock (_gate) { if (_disposed || _timer.IsCancellationRequested) return false; _timer.CancelAfter(value); _overridden = true; return true; }

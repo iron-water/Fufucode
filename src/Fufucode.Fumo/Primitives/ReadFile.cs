@@ -246,17 +246,8 @@ public sealed partial class ProductionToolDispatcher
     // 否则工具层刚排好的行边界又会被循环层二次截断，续读提示也会被切掉。
     private const int FullReadCharLimit = 48 * 1024;
 
-    private static readonly Regex ReadSelectorPattern = new(
-        @"^(?<path>.+):(?<sel>-?\d+(?:[-+]\d+)?(?:,-?\d+(?:[-+]\d+)?)*)$",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant);
-
-    internal static (string Path, string? Selector) SplitReadSelector(string raw)
-    {
-        var match = ReadSelectorPattern.Match(raw);
-        if (!match.Success) return (raw, null);
-        var path = match.Groups["path"].Value;
-        return string.IsNullOrWhiteSpace(path) ? (raw, null) : (path, match.Groups["sel"].Value);
-    }
+    internal static (string Path, string? Selector) SplitReadSelector(string raw) =>
+        KernelPathResolver.SplitReadSelector(raw);
 
     private async Task<PureToolResult> ExecuteReadSelectionAsync(PureToolCall call, string target, string relPath,
         string selector, CancellationToken ct)

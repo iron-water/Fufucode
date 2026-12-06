@@ -3,10 +3,10 @@ using System.Text.Json;
 namespace Fufucode.Core.Backend;
 
 /// <summary>在真正派发与返回之间拍照，包括命令写盘后失败或被取消的情况。</summary>
-public sealed class WorkspaceTimeline(ShadowGitHistory history, KernelEventLog log, bool perRound = false, Action<string>? onRound = null)
+public sealed class WorkspaceTimeline(ShadowGitHistory history, KernelEventLog log, bool perRound = false, Action<string>? onRound = null) : IWorkspaceTimeline
 {
-    public const string ToolName = "workspace";
-    public const string RecallToolName = "recall";
+    public const string ToolName = CapabilityNames.Workspace;
+    public const string RecallToolName = CapabilityNames.Recall;
 
     public static PureToolDefinition WorkspaceDefinition { get; } = new(
         ToolName,

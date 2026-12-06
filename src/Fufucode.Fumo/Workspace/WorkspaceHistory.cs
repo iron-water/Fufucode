@@ -3,18 +3,6 @@ using System.Text;
 
 namespace Fufucode.Core.Backend;
 
-[Flags]
-public enum WorkspaceCaps { Checkpoint = 1, Restore = 2, Fork = 4, Publish = 8, ProcessState = 16 }
-public sealed record GitCandidate(string BaseCommit, byte[] Patch, IReadOnlyList<string> ChangedFiles);
-public interface IWorkspaceView : IAsyncDisposable { string Root { get; } string BaseCommit { get; } }
-public interface IWorkspaceHistory
-{
-    WorkspaceCaps Caps { get; }
-    Task<string> CheckpointAsync(CancellationToken ct);
-    Task RestoreAsync(string id, CancellationToken ct);
-    Task<string> DiffAsync(string from, string to, CancellationToken ct);
-}
-
 internal static class WorkspaceGit
 {
     internal static string Oid(string value) => value.Length is 40 or 64 && value.All(char.IsAsciiHexDigit)

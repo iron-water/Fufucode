@@ -6,7 +6,7 @@ using Fufucode.Core.Services;
 namespace Fufucode.Core.Backend;
 
 /// <summary>脚本按作用域登记；写入或执行都重新检查授权，磁盘内容和自报效应均不被当作可信实现。</summary>
-public sealed partial class ScriptCatalog(string project, string data, ModelAuthority authority, KernelEventLog log, Func<KernelPermissions> permissions) : IAsyncDisposable
+public sealed partial class ScriptCatalog(string project, string data, ModelAuthority authority, KernelEventLog log, Func<KernelPermissions> permissions) : IAsyncDisposable, IKernelInspector
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private readonly KernelServices _services = new();

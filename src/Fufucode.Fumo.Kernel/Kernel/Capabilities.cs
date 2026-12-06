@@ -1,4 +1,6 @@
+using System.Collections.Concurrent;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace Fufucode.Core.Backend;
 
@@ -12,16 +14,25 @@ public sealed record ResourceClaim(string Key, ResourceAccess Access);
 /// <summary>受保护的内核元工具与保留集合入口名（单一事实源）；动态脚本与外部插件均不得同名覆盖。</summary>
 public static class CapabilityNames
 {
+    public const string Kernel = "kernel";
+    public const string Script = "script";
+    public const string Workspace = "workspace";
+    public const string Recall = "recall";
+    public const string KernelRollback = "kernel_rollback";
+    public const string Skill = "skill";
+    public const string Mcp = "mcp";
+    public const string Subagent = "subagent";
+
     public static IReadOnlySet<string> Meta { get; } = new HashSet<string>(StringComparer.Ordinal)
     {
-        KernelCapability.ToolName,
-        ScriptCatalog.ToolName,
-        WorkspaceTimeline.ToolName,
-        WorkspaceTimeline.RecallToolName,
-        "kernel_rollback",
-        SkillRegistry.ToolName,
-        McpGatewayDispatcher.ToolName,
-        NativeSubagentContract.ToolName,
+        Kernel,
+        Script,
+        Workspace,
+        Recall,
+        KernelRollback,
+        Skill,
+        Mcp,
+        Subagent,
     };
 
     public static bool IsMeta(string? name) => !string.IsNullOrEmpty(name) && Meta.Contains(name);
@@ -64,8 +75,8 @@ public sealed record CapabilityDescriptor(PureToolDefinition Definition, ToolEff
         {
             using var args = JsonDocument.Parse(call.ArgumentsJson);
             var path = args.RootElement.TryGetProperty(PathArgument, out var value) ? value.GetString() ?? "." : ".";
-            if (LineSelector) path = ProductionToolDispatcher.SplitReadSelector(path).Path;
-            return new(ProductionToolDispatcher.ResolveRealPath(Path.GetFullPath(path, root)),
+            if (LineSelector) path = KernelPathResolver.SplitReadSelector(path).Path;
+            return new(KernelPathResolver.ResolveRealPath(Path.GetFullPath(path, root)),
                 ChangesWorkspace ? ResourceAccess.Write : ResourceAccess.Read);
         }
         catch (Exception e) when (e is IOException or ArgumentException or JsonException or InvalidOperationException or UnauthorizedAccessException or NotSupportedException)
@@ -83,6 +94,7 @@ public sealed class CapabilityBus(Func<IEnumerable<Capability>> routes, KernelHo
     private IEnumerable<Capability> Available() => routes().Where(c => host.Allows(c.Descriptor)).DistinctBy(c => c.Descriptor.Name, StringComparer.Ordinal);
     public IReadOnlyList<CapabilityDescriptor> Catalog() => Available().Select(c => c.Descriptor).OrderBy(d => d.Name, StringComparer.Ordinal).ToArray();
     public CapabilityDescriptor? Find(string name) => Available().FirstOrDefault(c => c.Descriptor.Name == name)?.Descriptor;
+    public CapabilityDescriptor? DescribeTool(string name) => Find(name);
     public Action<KernelEvent>? Observe { get; init; }
     public async Task<PureToolResult> DispatchAsync(PureToolCall call, CancellationToken cancellationToken = default)
     {
@@ -116,4 +128,118 @@ public sealed class ResourceScheduler : IToolScheduler
         return string.Equals(left.Key, right.Key, Comparison) || Within(left.Key, right.Key) || Within(right.Key, left.Key);
     }
     private static bool Within(string path, string parent) => path.StartsWith(Path.EndsInDirectorySeparator(parent) ? parent : parent + Path.DirectorySeparatorChar, Comparison);
+}
+
+/// <summary>内核资源锁共用的纯 BCL 路径选区剥离与逐级符号链接解析。</summary>
+public static class KernelPathResolver
+{
+    private static readonly Regex ReadSelectorPattern = new(
+        @"^(?<path>.+):(?<sel>-?\d+(?:[-+]\d+)?(?:,-?\d+(?:[-+]\d+)?)*)$",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    public static (string Path, string? Selector) SplitReadSelector(string raw)
+    {
+        var match = ReadSelectorPattern.Match(raw);
+        if (!match.Success) return (raw, null);
+        var path = match.Groups["path"].Value;
+        return string.IsNullOrWhiteSpace(path) ? (raw, null) : (path, match.Groups["sel"].Value);
+    }
+
+    public static string ResolveRealPath(string path)
+    {
+        var full = Path.GetFullPath(path);
+        var root = Path.GetPathRoot(full);
+        if (string.IsNullOrEmpty(root)) return full;
+
+        var relative = full[root.Length..]
+            .Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar],
+                StringSplitOptions.RemoveEmptyEntries);
+        var current = root;
+        var index = 0;
+        for (; index < relative.Length; index++)
+        {
+            var next = Path.Combine(current, relative[index]);
+            if (!File.Exists(next) && !Directory.Exists(next)) break;
+            current = ResolveOne(next);
+        }
+        for (; index < relative.Length; index++) current = Path.Combine(current, relative[index]);
+        return Path.GetFullPath(current);
+    }
+
+    private static string ResolveOne(string path)
+    {
+        try
+        {
+            FileSystemInfo info = Directory.Exists(path) ? new DirectoryInfo(path) : new FileInfo(path);
+            return info.ResolveLinkTarget(returnFinalTarget: true)?.FullName ?? path;
+        }
+        catch
+        {
+            return path;
+        }
+    }
+}
+
+/// <summary>
+/// 工具 Schema 解析缓存与可选默认工具回退表：
+/// 裸内核 SDK 模式下默认为空（未知工具按 <see cref="ToolEffect.Unknown"/> 与宽松对象 Schema 处理）；
+/// 加载标准编码底座程序集时由其模块初始化器注入内置原语描述符，零反向依赖。
+/// </summary>
+public static class KernelToolDefaults
+{
+    private static readonly IReadOnlyDictionary<string, PureToolDefinition> EmptyDefinitions =
+        new Dictionary<string, PureToolDefinition>(StringComparer.Ordinal);
+    private static volatile Func<string, CapabilityDescriptor?>? _fallbackDescribe;
+    private static volatile IReadOnlyDictionary<string, PureToolDefinition> _builtinDefinitions = EmptyDefinitions;
+
+    private static readonly ConcurrentDictionary<string, JsonElement> SchemaCache = new(StringComparer.Ordinal);
+    private static readonly ConcurrentDictionary<string, byte> InvalidSchemaWarned = new(StringComparer.Ordinal);
+    private static readonly JsonElement LooseSchema = ParseLooseSchema();
+
+    private static JsonElement ParseLooseSchema()
+    {
+        using var document = JsonDocument.Parse("""{"type":"object"}""");
+        return document.RootElement.Clone();
+    }
+
+    public static IReadOnlyDictionary<string, PureToolDefinition> BuiltinDefinitions => _builtinDefinitions;
+
+    public static void RegisterDefaults(
+        Func<string, CapabilityDescriptor?> describe,
+        IReadOnlyList<PureToolDefinition> definitions)
+    {
+        ArgumentNullException.ThrowIfNull(describe);
+        ArgumentNullException.ThrowIfNull(definitions);
+        _fallbackDescribe = describe;
+        _builtinDefinitions = definitions
+            .GroupBy(d => d.Name, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
+    }
+
+    public static CapabilityDescriptor Describe(string name) =>
+        _fallbackDescribe?.Invoke(name) ??
+        CapabilityDescriptor.External(new PureToolDefinition(name, $"未知工具 {name}", """{"type":"object"}"""));
+
+    public static JsonElement ParseToolSchema(string toolName, string schemaText)
+    {
+        if (string.IsNullOrWhiteSpace(schemaText)) return LooseSchema;
+        if (SchemaCache.TryGetValue(schemaText, out var cached)) return cached;
+
+        JsonElement parsed;
+        try
+        {
+            using var document = JsonDocument.Parse(schemaText);
+            parsed = document.RootElement.Clone();
+        }
+        catch (JsonException error)
+        {
+            if (InvalidSchemaWarned.TryAdd(toolName, 0))
+                System.Diagnostics.Trace.TraceWarning(
+                    "Tool '{0}' 的参数 Schema 不是合法 JSON，已回退为宽松对象：{1}", toolName, error.Message);
+            return LooseSchema;
+        }
+
+        if (SchemaCache.Count > 1024) SchemaCache.Clear();
+        return SchemaCache.GetOrAdd(schemaText, parsed);
+    }
 }

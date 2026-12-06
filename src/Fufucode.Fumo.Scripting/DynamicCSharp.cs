@@ -22,8 +22,11 @@ public sealed class DynamicCSharp
     {
         var names = new HashSet<string>(["System.Private.CoreLib", "System.Runtime", "System.Text.Json", "System.Memory", "System.Collections", "netstandard"], StringComparer.Ordinal);
         var paths = ((string?)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") ?? "").Split(Path.PathSeparator)
-            .Where(p => names.Contains(Path.GetFileNameWithoutExtension(p))).Append(typeof(ICSharpTool).Assembly.Location);
-        return paths.Distinct().Select(p => (MetadataReference)MetadataReference.CreateFromFile(p)).ToArray();
+            .Where(p => names.Contains(Path.GetFileNameWithoutExtension(p)))
+            .Append(typeof(ICSharpTool).Assembly.Location)
+            .Append(typeof(KernelEventLog).Assembly.Location)
+            .Where(p => !string.IsNullOrWhiteSpace(p));
+        return paths.Distinct(StringComparer.OrdinalIgnoreCase).Select(p => (MetadataReference)MetadataReference.CreateFromFile(p)).ToArray();
     });
 
     public CompiledTool Compile(ScriptTool tool, long generation)

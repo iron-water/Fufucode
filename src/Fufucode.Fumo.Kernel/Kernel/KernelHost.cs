@@ -46,6 +46,17 @@ public sealed record KernelHost(string Identity, string Workspace, ToolEffect Al
 
 public interface IApprover { Task<bool> ApproveAsync(PureToolCall call, CancellationToken token); }
 
+/// <summary>外部安全规则在触发显式人工确认时写入的异步局部标记（避免内核反向引用安全实现）。</summary>
+public static class ApprovalContext
+{
+    private static readonly AsyncLocal<bool> RequiredSlot = new();
+    public static bool SecurityApprovalRequired
+    {
+        get => RequiredSlot.Value;
+        set => RequiredSlot.Value = value;
+    }
+}
+
 public sealed class SessionApprover(KernelPermissions permissions, Func<PureToolCall, CapabilityDescriptor> describe,
     Func<PureToolCall, CancellationToken, Task<bool>> ask) : IApprover
 {
@@ -53,9 +64,9 @@ public sealed class SessionApprover(KernelPermissions permissions, Func<PureTool
     public Task<bool> ApproveAsync(PureToolCall call, CancellationToken token) => permissions.Level switch
     {
         ApprovalLevel.Full => Task.FromResult(true),
-        ApprovalLevel.Automatic when !Security.SecurityToolDispatcher.SecurityApprovalRequired &&
+        ApprovalLevel.Automatic when !ApprovalContext.SecurityApprovalRequired &&
             !describe(call).ExternalEffects => Task.FromResult(true),
-        ApprovalLevel.Rules when !Security.SecurityToolDispatcher.SecurityApprovalRequired && describe(call).PlanSafeFor(call) => Task.FromResult(true),
+        ApprovalLevel.Rules when !ApprovalContext.SecurityApprovalRequired && describe(call).PlanSafeFor(call) => Task.FromResult(true),
         _ => AskOne(call, token)
     };
     private async Task<bool> AskOne(PureToolCall call, CancellationToken token)

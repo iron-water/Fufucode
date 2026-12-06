@@ -281,8 +281,8 @@ public sealed class NativeAgentLoop
                     if (Denied(call) is { } denied) return denied;
                     var needsApproval = !Describe(call).PlanSafeFor(call);
                     using var toolSpan = PerfTracer.Step("tool", "tool", call.Name);
-                    if (_toolDispatcher is Security.SecurityToolDispatcher security)
-                        return await security.ExecuteCheckedAsync(call, options.ApprovalGate, needsApproval,
+                    if (_toolDispatcher is IGuardedToolDispatcher guarded)
+                        return await guarded.ExecuteCheckedAsync(call, options.ApprovalGate, needsApproval,
                             () => Denied(call), toolToken).ConfigureAwait(false);
                     if (options.ApprovalGate is not null && needsApproval)
                     {

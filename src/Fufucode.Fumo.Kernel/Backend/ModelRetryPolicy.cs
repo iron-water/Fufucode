@@ -8,7 +8,7 @@ namespace Fufucode.Core.Backend;
 /// 所有原生模型客户端共用的重试规则：只对限流、5xx、传输与明确的上游瞬时流错误重试；
 /// 鉴权、参数与内容错误立即失败。退避无随机抖动，便于测试与诊断复现。
 /// </summary>
-internal static class ModelRetryPolicy
+public static class ModelRetryPolicy
 {
     public static bool IsRetryable(Exception error) => error switch
     {

@@ -69,7 +69,7 @@ FUMO 是内置的 C# Agent 内核。它维护**两份互相关联的历史**：
 ## 工具、扩展和边界
 
 - **开箱即用：**读写和编辑文件、列目录、按通配符或正则搜索、运行命令、维护计划。FUMO 默认以当前系统账号的权限运行，**审批不是沙箱**。只想看代码可先用 Plan 模式；Windows 写入隔离需要单独开启，开启后依赖 HTTPS 的工具可能无法工作。
-- **给当前会话加工具：**可以加载 Markdown 技能、调用 MCP，或挂载 JSON、JavaScript、Lua 和受限 C# 工具。Jint、Lua-CSharp 和 Roslyn 都运行在进程内。[工具编写指南](src/Fufucode.Fumo/Scripting/skills/fumo-plugin-author/SKILL.md)说明了如何先验证再挂载，不必为了试一个工具就重写本代提示。
+- **给当前会话加工具：**可以加载 Markdown 技能、调用 MCP，或挂载 JSON、JavaScript、Lua 和受限 C# 工具。Jint、Lua-CSharp 和 Roslyn 都运行在进程内。[工具编写指南](src/Fufucode.Fumo.Scripting/skills/fumo-plugin-author/SKILL.md)说明了如何先验证再挂载，不必为了试一个工具就重写本代提示。
 - **安装插件：**[`ext/`](ext/) 集中放置可选后端（Pi、OMP、Claude Code、Codex、DeepSeek Harness）、工作区工具和宿主集成。外部后端需要对应插件、运行时和凭据。[浏览器扩展](ext/browser-extension-mv3/README.md)按需使用；桌面 WebView2 功能仅适用于 Windows。
 - **现阶段的限制：**原生 Graph/AutoDev 执行器等待重写，目前不可用。普通分叉使用 Git worktree；ReFS 区块克隆需要 Dev Drive，不是 NTFS 的能力。检查点可以救场，但请别让它兼职当备份。
 
@@ -86,6 +86,6 @@ dotnet run --project src/Fufucode.Cli -- status --json
 
 运行全屏终端用 `dotnet run --project src/Fufucode.Fui -- --project .`；启动桌面端用 `dotnet run --project src/Fufucode.App`。运行离线回归用 `pwsh -NoProfile -File scripts/test-offline.ps1`。大部分套件是可执行程序，而不是 `dotnet test` 项目；它们使用本地夹具，不会消费模型额度。
 
-**源码导航：**[内核](src/Fufucode.Fumo/) · [会话与插件宿主](src/Fufucode.Core/) · [桌面 App](src/Fufucode.App/) · [FUI](src/Fufucode.Fui/) · [CLI](src/Fufucode.Cli/) · [打包脚本](scripts/packaging/)
+**源码导航：**[微内核](src/Fufucode.Fumo.Kernel/) · [线协议](src/Fufucode.Fumo.Protocols/) · [动态脚本](src/Fufucode.Fumo.Scripting/) · [编码底座](src/Fufucode.Fumo/) · [会话与插件宿主](src/Fufucode.Core/) · [桌面 App](src/Fufucode.App/) · [FUI](src/Fufucode.Fui/) · [CLI](src/Fufucode.Cli/) · [打包脚本](scripts/packaging/)
 
 **项目入口：**[问题反馈](https://github.com/iron-water/Fufucode/issues) · [版本发布](https://github.com/iron-water/Fufucode/releases) · [MIT 许可证](LICENSE) · [第三方许可](THIRD-PARTY-NOTICES.md)

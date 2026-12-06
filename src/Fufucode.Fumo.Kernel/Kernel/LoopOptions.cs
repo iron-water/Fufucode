@@ -22,7 +22,7 @@ public sealed record LoopOptions
     public Func<PureToolCall, CancellationToken>? ToolCancellationProvider { get; init; }
     public Action<PureToolCall, Task<PureToolResult>>? OnToolDetachedToBackground { get; init; }
     public Func<string?, bool?>? ImageInput { get; init; }
-    public Func<string, CapabilityDescriptor> Describe { get; init; } = ProductionToolDispatcher.Describe;
+    public Func<string, CapabilityDescriptor> Describe { get; init; } = KernelToolDefaults.Describe;
     public string Workspace { get; init; } = Environment.CurrentDirectory;
     public IToolScheduler Scheduler { get; init; } = new ResourceScheduler();
     public KernelScheduler? Execution { get; init; }

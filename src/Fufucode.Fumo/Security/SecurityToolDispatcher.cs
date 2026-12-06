@@ -4,12 +4,11 @@ using Fufucode.Core.Backend;
 namespace Fufucode.Core.Security;
 
 /// <summary>Enforces native policy at the capability boundary, including child agent dispatch.</summary>
-public sealed class SecurityToolDispatcher : IPureToolDispatcher
+public sealed class SecurityToolDispatcher : IGuardedToolDispatcher
 {
-    private static readonly AsyncLocal<bool> RequiredSlot = new();
     private static readonly AsyncLocal<CommandDirectoryApproval?> DirectorySlot = new();
     private static readonly AsyncLocal<CommandEscalationApproval?> EscalationSlot = new();
-    public static bool SecurityApprovalRequired => RequiredSlot.Value;
+    public static bool SecurityApprovalRequired => ApprovalContext.SecurityApprovalRequired;
     /// <summary>当前审批还要授权的工作区外命令起始目录；审批入口据此展示目录、shell 与命令。</summary>
     public static CommandDirectoryApproval? PendingDirectoryApproval => DirectorySlot.Value;
     /// <summary>当前审批还要授权的写入隔离外执行请求（含理由与可选复用前缀）。</summary>
@@ -39,10 +38,10 @@ public sealed class SecurityToolDispatcher : IPureToolDispatcher
                 return Reject(call, new(SecurityAction.Deny, "approval", "安全规则要求人工确认，但没有审批监听者。"));
             if (approvalGate is not null)
             {
-                var priorRequired = RequiredSlot.Value;
+                var priorRequired = ApprovalContext.SecurityApprovalRequired;
                 var priorDirectory = DirectorySlot.Value;
                 var priorEscalation = EscalationSlot.Value;
-                RequiredSlot.Value = decision.Action == SecurityAction.Ask;
+                ApprovalContext.SecurityApprovalRequired = decision.Action == SecurityAction.Ask;
                 DirectorySlot.Value = decision.DirectoryApproval;
                 EscalationSlot.Value = decision.EscalationApproval;
                 try
@@ -57,7 +56,7 @@ public sealed class SecurityToolDispatcher : IPureToolDispatcher
                 }
                 finally
                 {
-                    RequiredSlot.Value = priorRequired;
+                    ApprovalContext.SecurityApprovalRequired = priorRequired;
                     DirectorySlot.Value = priorDirectory;
                     EscalationSlot.Value = priorEscalation;
                 }
@@ -78,6 +77,8 @@ public sealed class SecurityToolDispatcher : IPureToolDispatcher
 
     public Task<PureToolResult> DispatchAsync(PureToolCall call, CancellationToken cancellationToken = default) =>
         ExecuteCheckedAsync(call, null, false, () => null, cancellationToken);
+
+    public CapabilityDescriptor? DescribeTool(string name) => Inner.DescribeTool(name);
 
     private async Task<PureToolResult> DispatchApprovedAsync(PureToolCall call, SecurityDecision decision, CancellationToken cancellationToken)
     {

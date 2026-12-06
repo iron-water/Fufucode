@@ -1138,7 +1138,7 @@ public sealed class SubagentRunner : IDisposable
                 if (!EffectAllowed(cap.Descriptor.Effects, policy.AllowedEffects)) continue;
 
                 // 内核管理元工具（修改父审批/内核参数/动态脚本管理/回退工作区）不暴露给子代理。
-                if (name is KernelCapability.ToolName or ScriptCatalog.ToolName or WorkspaceTimeline.ToolName or "kernel_rollback")
+                if (name is CapabilityNames.Kernel or CapabilityNames.Script or CapabilityNames.Workspace or CapabilityNames.KernelRollback)
                     continue;
 
                 if (workspace == SubagentWorkspace.SharedRo)

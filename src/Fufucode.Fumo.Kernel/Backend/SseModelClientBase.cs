@@ -385,17 +385,17 @@ public abstract class SseModelClientBase : IPureModelClient, IStreamingModelClie
     protected static string Bound(string body) =>
         body.Length <= ModelClientErrorMapper.MaxErrorBodyLength ? body : body[..ModelClientErrorMapper.MaxErrorBodyLength] + "…";
 
-    /// <summary>工具参数 Schema：与 Chat Completions 客户端共用解析缓存。</summary>
+    /// <summary>工具参数 Schema：与 Chat Completions 客户端共用内核解析缓存。</summary>
     protected static JsonElement ToolSchema(PureToolDefinition definition) =>
-        OpenAiCompatibleModelClient.ParseToolSchema(definition.Name, definition.ParametersJsonSchema);
+        KernelToolDefaults.ParseToolSchema(definition.Name, definition.ParametersJsonSchema);
 
-    /// <summary>本轮声明的工具：按名称去重排序（稳定顺序有利于提示缓存），未提供定义时用内置定义。</summary>
-    protected internal static IReadOnlyList<PureToolDefinition> ResolveTools(PureModelRequest request)
+    /// <summary>本轮声明的工具：按名称去重排序（稳定顺序有利于提示缓存），未提供定义时查默认注册表。</summary>
+    public static IReadOnlyList<PureToolDefinition> ResolveTools(PureModelRequest request)
     {
         var provided = new Dictionary<string, PureToolDefinition>(StringComparer.Ordinal);
         foreach (var definition in request.ToolDefinitions ?? Array.Empty<PureToolDefinition>())
             provided.TryAdd(definition.Name, definition);
-        var builtins = OpenAiCompatibleModelClient.BuiltinDefinitionMap;
+        var builtins = KernelToolDefaults.BuiltinDefinitions;
         var result = new List<PureToolDefinition>();
         foreach (var name in new SortedSet<string>(request.ToolNames, StringComparer.Ordinal))
         {
@@ -408,10 +408,10 @@ public abstract class SseModelClientBase : IPureModelClient, IStreamingModelClie
     }
 
     /// <summary>判断是否已有客户端显式声明名为 web_search 的工具，避免与服务端原生搜索冲突。</summary>
-    protected internal static bool HasClientWebSearch(IReadOnlyList<PureToolDefinition> tools) =>
+    public static bool HasClientWebSearch(IReadOnlyList<PureToolDefinition> tools) =>
         tools.Any(t => string.Equals(t.Name, "web_search", StringComparison.OrdinalIgnoreCase));
 
-    protected internal static bool HasClientWebSearch(IReadOnlyList<string> toolNames) =>
+    public static bool HasClientWebSearch(IReadOnlyList<string> toolNames) =>
         toolNames.Any(name => string.Equals(name, "web_search", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
@@ -419,7 +419,7 @@ public abstract class SseModelClientBase : IPureModelClient, IStreamingModelClie
     /// 第三方托管 DeepSeek（如 <c>opencode-zen/deepseek-*</c>、<c>workbuddy/deepseek-*</c>）不匹配，
     /// 以便继续走标准 <c>web_search</c> 触发 Magpie 网关代搜。
     /// </summary>
-    protected internal static bool IsOfficialDeepSeekTarget(string baseUrl, string model)
+    public static bool IsOfficialDeepSeekTarget(string baseUrl, string model)
     {
         if (Uri.TryCreate(baseUrl, UriKind.Absolute, out var uri) &&
             (uri.Host.Equals("deepseek.com", StringComparison.OrdinalIgnoreCase) ||

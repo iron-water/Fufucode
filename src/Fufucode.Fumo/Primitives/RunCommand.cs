@@ -155,7 +155,7 @@ public sealed partial class ProductionToolDispatcher
         ResolvedCommandShell shell, string workingDirectory, int timeoutSeconds,
         string? description, bool escalate, string? justification, CancellationToken ct)
     {
-        var scheduledDeadline = InvocationDeadline.Current.Value;
+        var scheduledDeadline = InvocationDeadline.Active;
         scheduledDeadline?.SetDefault(TimeSpan.FromSeconds(timeoutSeconds));
         using var timeoutCts = scheduledDeadline is null ? new CancellationTokenSource(TimeSpan.FromSeconds(timeoutSeconds)) : new CancellationTokenSource();
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, timeoutCts.Token);

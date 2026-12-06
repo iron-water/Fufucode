@@ -190,6 +190,28 @@ public sealed class ToolCanceledWithReceiptException(string receipt, Cancellatio
 public interface IPureToolDispatcher
 {
     Task<PureToolResult> DispatchAsync(PureToolCall call, CancellationToken cancellationToken = default);
+
+    /// <summary>可选查询指定工具的能力描述符（供只读判定、并发调度与截断上限读取）；未知时返回 null。</summary>
+    CapabilityDescriptor? DescribeTool(string name) => null;
+}
+
+/// <summary>带策略预检与人工确认封装的工具调度器契约（如安全中心调度器）。</summary>
+public interface IGuardedToolDispatcher : IPureToolDispatcher
+{
+    Task<PureToolResult> ExecuteCheckedAsync(
+        PureToolCall call,
+        Func<PureToolCall, CancellationToken, Task<bool>>? approvalGate,
+        bool ordinaryApproval,
+        Func<PureToolResult?> recheckMode,
+        CancellationToken cancellationToken);
+}
+
+/// <summary>工作区原语工具集与引擎之间的最小状态契约（模式同步、工作区根、结构化计划摘要）。</summary>
+public interface IPrimitivesDispatcher : IPureToolDispatcher
+{
+    string WorkspaceRoot { get; }
+    PermissionMode Mode { get; set; }
+    string? FormatPlanSnippet();
 }
 
 /// <summary>单轮内核运行状态。</summary>

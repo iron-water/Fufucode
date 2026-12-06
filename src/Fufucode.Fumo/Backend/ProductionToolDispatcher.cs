@@ -17,7 +17,7 @@ namespace Fufucode.Core.Backend;
 /// 纯 C# 生产级工具调度器：执行文件读写/编辑、代码正则检索、通配发现、目录浏览与受控命令，
 /// 具有工作区路径边界守卫与进程树超时清理，零 Python/Node.js 运行时依赖。
 /// </summary>
-public sealed partial class ProductionToolDispatcher : IPureToolDispatcher, ICapabilityProvider
+public sealed partial class ProductionToolDispatcher : IPureToolDispatcher, ICapabilityProvider, IPrimitivesDispatcher
 {
     private readonly string _workspaceRoot;
     private readonly string _workspacePrefix;
@@ -124,6 +124,31 @@ public sealed partial class ProductionToolDispatcher : IPureToolDispatcher, ICap
     /// <summary>模型当前维护的结构化计划快照。</summary>
     public AgentPlan? CurrentPlan { get; private set; }
 
+    public string? FormatPlanSnippet()
+    {
+        var plan = CurrentPlan;
+        if (plan is not { Steps.Count: > 0 }) return null;
+
+        var sb = new StringBuilder();
+        sb.AppendLine("# 当前执行计划（Task Plan）");
+        for (var i = 0; i < plan.Steps.Count; i++)
+        {
+            var mark = plan.Steps[i].Status switch
+            {
+                "completed" => "[x]",
+                "in_progress" => "[>]",
+                _ => "[ ]"
+            };
+            sb.AppendLine($"{mark} 步骤 {i + 1}: {plan.Steps[i].Title} ({plan.Steps[i].Status})");
+        }
+        if (!string.IsNullOrEmpty(plan.Notes))
+            sb.AppendLine($"备注: {plan.Notes}");
+        return sb.ToString().TrimEnd();
+    }
+
+    public CapabilityDescriptor? DescribeTool(string name) =>
+        Registry.Value.TryGetValue(name, out var item) ? item.Descriptor : null;
+
     private sealed record Primitive(CapabilityDescriptor Descriptor,
         Func<ProductionToolDispatcher, PureToolCall, CancellationToken, Task<PureToolResult>> Execute);
     // 描述符和执行函数由每个原语一起声明；管线没有第二张工具名白名单。
@@ -222,38 +247,5 @@ public sealed partial class ProductionToolDispatcher : IPureToolDispatcher, ICap
     /// 逐级解析符号链接/目录联接。只解析叶子或最近的已存在祖先前不够：
     /// 工作区内若存在 link -&gt; C:\outside，已存在的 link\victim.txt 会绕过检查。
     /// </summary>
-    internal static string ResolveRealPath(string path)
-    {
-        var full = Path.GetFullPath(path);
-        var root = Path.GetPathRoot(full);
-        if (string.IsNullOrEmpty(root)) return full;
-
-        var relative = full[root.Length..]
-            .Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar],
-                StringSplitOptions.RemoveEmptyEntries);
-        var current = root;
-        var index = 0;
-        for (; index < relative.Length; index++)
-        {
-            var next = Path.Combine(current, relative[index]);
-            if (!File.Exists(next) && !Directory.Exists(next)) break;
-            current = ResolveOne(next);
-        }
-        for (; index < relative.Length; index++) current = Path.Combine(current, relative[index]);
-        return Path.GetFullPath(current);
-    }
-
-    private static string ResolveOne(string path)
-    {
-        try
-        {
-            FileSystemInfo info = Directory.Exists(path) ? new DirectoryInfo(path) : new FileInfo(path);
-            return info.ResolveLinkTarget(returnFinalTarget: true)?.FullName ?? path;
-        }
-        catch
-        {
-            // 无权限解析链接时保持字面路径；外层仍会做包含判断。
-            return path;
-        }
-    }
+    internal static string ResolveRealPath(string path) => KernelPathResolver.ResolveRealPath(path);
 }

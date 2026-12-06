@@ -34,7 +34,7 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
         set
         {
             _mode = value;
-            ResolveProductionDispatcher()?.Mode = value;
+            ResolvePrimitives()?.Mode = value;
         }
     }
 
@@ -71,7 +71,7 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
     public RenderPolicySlot Rendering { get; } = new();
     public void StageRenderer(IContextRenderer candidate, ModelAuthority authority) { authority.Demand(ModelGrant.Renderer); Rendering.Stage(candidate); }
     public KernelParameters Parameters { get; init; } = new();
-    public WorkspaceTimeline? Workspace { get; init; }
+    public IWorkspaceTimeline? Workspace { get; init; }
     private GenerationFrame? _requestedFrame;
     private IPureModelClient? _pendingClient;
     public Func<PureAgentMessage?>? GenerationPrefix { get; set; }
@@ -262,30 +262,7 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
     }
 
     /// <summary>当前计划的结构化提示片段（由工具调度器维护）；没有计划时为 null。</summary>
-    public string? CurrentPlanSnippet
-    {
-        get
-        {
-            var plan = ResolveProductionDispatcher()?.CurrentPlan;
-            if (plan is not { Steps.Count: > 0 }) return null;
-
-            var sb = new StringBuilder();
-            sb.AppendLine("# 当前执行计划（Task Plan）");
-            for (var i = 0; i < plan.Steps.Count; i++)
-            {
-                var mark = plan.Steps[i].Status switch
-                {
-                    "completed" => "[x]",
-                    "in_progress" => "[>]",
-                    _ => "[ ]"
-                };
-                sb.AppendLine($"{mark} 步骤 {i + 1}: {plan.Steps[i].Title} ({plan.Steps[i].Status})");
-            }
-            if (!string.IsNullOrEmpty(plan.Notes))
-                sb.AppendLine($"备注: {plan.Notes}");
-            return sb.ToString().TrimEnd();
-        }
-    }
+    public string? CurrentPlanSnippet => ResolvePrimitives()?.FormatPlanSnippet();
 
     public KernelEventLog Events { get; init; } = new();
     public string RollbackGeneration()
@@ -310,9 +287,10 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
     }
     public KernelHost? Host { get; init; }
     public ICapabilityBus? Bus { get; init; }
-    public CapabilityDescriptor Describe(string name) => Bus?.Find(name) ?? ProductionToolDispatcher.Describe(name);
-    public ProductionToolDispatcher? Primitives { get; init; }
-    private ProductionToolDispatcher? ResolveProductionDispatcher() => Primitives ?? _toolDispatcher as ProductionToolDispatcher;
+    public CapabilityDescriptor Describe(string name) =>
+        Bus?.Find(name) ?? _toolDispatcher?.DescribeTool(name) ?? Primitives?.DescribeTool(name) ?? KernelToolDefaults.Describe(name);
+    public IPrimitivesDispatcher? Primitives { get; init; }
+    private IPrimitivesDispatcher? ResolvePrimitives() => Primitives ?? _toolDispatcher as IPrimitivesDispatcher;
 
     public Task<PureAgentTurnResult> RunTurnAsync(PureModelRequest request, CancellationToken cancellationToken = default)
         => RunTurnCoreAsync(request, null, cancellationToken);

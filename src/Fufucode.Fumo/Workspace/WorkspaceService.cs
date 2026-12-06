@@ -3,7 +3,6 @@ using Fufucode.Core.Services;
 
 namespace Fufucode.Core.Backend;
 
-public sealed record WorkspaceIdentity(string ProjectPath, string? ProjectId, string? BaseCommit, string? TaskId, string ViewRoot);
 public sealed record WorkspaceRequest(string Repository, string ProjectPath, string? ProjectId = null, string? TaskId = null,
     string Host = "chat", string? GitDirectory = null, Func<bool>? Trusted = null, int Concurrency = 1);
 public sealed record WorkspaceBuild(WorkspacePool Pool, WorkspaceRequest Request, string GitDirectory, string Commit, string ViewRoot,

@@ -69,7 +69,7 @@ Default data directories: `%LOCALAPPDATA%\Fufucode` on Windows and `~/.local/sha
 ## Tools, extensions and limits
 
 - **Built-in:** file reads and edits, directory listing, glob and regex search, shell commands and task plans. The default shell uses your OS account's permissions. **Approvals are not a sandbox.** Start in Plan mode for inspection; enable Windows write isolation separately if you need it. In that mode HTTPS-dependent tools may fail.
-- **Extend a session:** load Markdown skills or MCP tools, or mount a JSON, JavaScript, Lua or restricted C# tool. FUMO uses Jint, Lua-CSharp and Roslyn in-process. The [tool-authoring skill](src/Fufucode.Fumo/Scripting/skills/fumo-plugin-author/SKILL.md) walks through testing and mounting a tool without changing the current prompt prefix.
+- **Extend a session:** load Markdown skills or MCP tools, or mount a JSON, JavaScript, Lua or restricted C# tool. FUMO uses Jint, Lua-CSharp and Roslyn in-process. The [tool-authoring skill](src/Fufucode.Fumo.Scripting/skills/fumo-plugin-author/SKILL.md) walks through testing and mounting a tool without changing the current prompt prefix.
 - **Install a plugin:** [`ext/`](ext/) holds optional backends (Pi, OMP, Claude Code, Codex and DeepSeek Harness), workspace tools and host integrations. External backends need their own plugin, runtime and credentials. The [browser extension](ext/browser-extension-mv3/README.md) is optional; desktop WebView2 features are Windows-specific.
 - **Know the boundaries:** native Graph/AutoDev execution is unavailable pending its rewrite. Ordinary workspace forks use Git worktrees. ReFS block cloning requires a Dev Drive; it is not an NTFS feature. A checkpoint is useful undo, not a substitute for a backup.
 
@@ -86,6 +86,6 @@ dotnet run --project src/Fufucode.Cli -- status --json
 
 For an interactive host, run `dotnet run --project src/Fufucode.Fui -- --project .` or `dotnet run --project src/Fufucode.App`. Run the offline suites with `pwsh -NoProfile -File scripts/test-offline.ps1`; most suites are executables, not `dotnet test` projects. They use local fixtures rather than a paid model endpoint.
 
-**Code map:** [kernel](src/Fufucode.Fumo/) · [sessions and plugin hosting](src/Fufucode.Core/) · [Desktop](src/Fufucode.App/) · [FUI](src/Fufucode.Fui/) · [CLI](src/Fufucode.Cli/) · [packaging](scripts/packaging/)
+**Code map:** [microkernel](src/Fufucode.Fumo.Kernel/) · [protocols](src/Fufucode.Fumo.Protocols/) · [scripting](src/Fufucode.Fumo.Scripting/) · [harness](src/Fufucode.Fumo/) · [sessions and plugin hosting](src/Fufucode.Core/) · [Desktop](src/Fufucode.App/) · [FUI](src/Fufucode.Fui/) · [CLI](src/Fufucode.Cli/) · [packaging](scripts/packaging/)
 
 **Project:** [Issues](https://github.com/iron-water/Fufucode/issues) · [Releases](https://github.com/iron-water/Fufucode/releases) · [MIT License](LICENSE) · [Third-party notices](THIRD-PARTY-NOTICES.md)

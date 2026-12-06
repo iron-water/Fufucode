@@ -90,7 +90,7 @@ if (!([IO.Path]::GetFullPath($staging)).StartsWith($repoPrefix, [StringCompariso
 New-Item -ItemType Directory -Force -Path $staging | Out-Null
 try {
     $hostPatterns = @(
-        'Fufucode.Core.*', 'Fufucode.Fumo.*', 'Fufucode.App.*', 'Fufucode.App.Abstractions.*',
+        'Fufucode.Core.*', 'Fufucode.Fumo.*', 'FuFuReFS.*', 'Fufucode.App.*', 'Fufucode.App.Abstractions.*',
         'Fufucode.App.ExtensionUi.*', 'Fufucode.Cli.*', 'Avalonia.*', 'CommunityToolkit.Mvvm.*',
         'Microsoft.*', 'SQLitePCLRaw.*'
     )

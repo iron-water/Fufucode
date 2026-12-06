@@ -114,7 +114,7 @@ public sealed class StreamedChoice
     /// <summary>已聚合的服务端原生联网搜索记录（按首次出现顺序）。</summary>
     public IReadOnlyList<PureWebSearchEvent> WebSearches => _webSearches;
 
-    internal void RecordWebSearch(PureWebSearchEvent search)
+    public void RecordWebSearch(PureWebSearchEvent search)
     {
         if (string.IsNullOrEmpty(search.Id)) return;
         if (_webSearchById.TryGetValue(search.Id, out var index))
@@ -167,26 +167,26 @@ public sealed class StreamedChoice
         return order.Select(url => map[url]).ToArray();
     }
 
-    internal void AppendThinking(string delta)
+    public void AppendThinking(string delta)
     {
         if (delta.Length == 0) return;
         _thinking.Append(delta);
         ThinkingDeltaCount++;
     }
 
-    internal void AppendText(string delta)
+    public void AppendText(string delta)
     {
         if (delta.Length == 0) return;
         _text.Append(delta);
         TextDeltaCount++;
     }
 
-    internal void SetFinishReason(string? reason)
+    public void SetFinishReason(string? reason)
     {
         if (!string.IsNullOrEmpty(reason)) FinishReason = reason;
     }
 
-    internal int AppendToolCallChunk(int? explicitIndex, string? id, string? name, string? argumentsFragment)
+    public int AppendToolCallChunk(int? explicitIndex, string? id, string? name, string? argumentsFragment)
     {
         // 有些兼容网关不发 index；ID 与分片的绑定必须跨 SSE 帧、按 choice 保留。
         if (!string.IsNullOrEmpty(id) && _indexesById is not null && _indexesById.TryGetValue(id, out var known))
@@ -277,7 +277,7 @@ public sealed class StreamedCompletion
 {
     private readonly Dictionary<int, StreamedChoice> _choices = new();
 
-    internal StreamedChoice Choice(int index)
+    public StreamedChoice Choice(int index)
     {
         if (!_choices.TryGetValue(index, out var choice))
         {
@@ -291,16 +291,16 @@ public sealed class StreamedCompletion
     public int ChoiceCount => _choices.Count;
 
     /// <summary>已收到的原始 SSE data 事件数量（含非 choice 事件）。</summary>
-    public int EventCount { get; internal set; }
+    public int EventCount { get; set; }
 
     /// <summary>是否已收到 data: [DONE]。</summary>
-    public bool SawDone { get; internal set; }
+    public bool SawDone { get; set; }
 
     /// <summary>模型标识（响应体中的 model 字段，存在时）。</summary>
-    public string? Model { get; internal set; }
+    public string? Model { get; set; }
 
     /// <summary>最近一次收到的 usage 帧（未提供时为 null）。</summary>
-    public PureUsage? Usage { get; internal set; }
+    public PureUsage? Usage { get; set; }
 
     /// <summary>主 choice：优先下标 0，其次最小的下标。</summary>
     public StreamedChoice? Primary

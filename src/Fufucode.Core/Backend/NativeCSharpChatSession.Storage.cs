@@ -90,7 +90,7 @@ public sealed partial class NativeCSharpChatSession
     /// <summary>当前引擎中的完整历史快照（用于会话条目查询与分叉）。</summary>
     public IReadOnlyList<PureAgentMessage> GetHistoryMessages() => _engine is PureCSharpAgentEngine kernel
         ? ContextRenderer.Transcript(kernel.Events.Read()) : _engine.GetState().History ?? [];
-    public WorkspaceTimeline? WorkspaceTimeline => (_engine as PureCSharpAgentEngine)?.Workspace;
+    public WorkspaceTimeline? WorkspaceTimeline => (_engine as PureCSharpAgentEngine)?.Workspace as WorkspaceTimeline;
     public async Task<IReadOnlyList<PureAgentMessage>> ReplayAsync(long through, CancellationToken ct)
     {
         if (Activity != SessionActivity.Idle) throw new InvalidOperationException("运行中不能还原工作区。");
