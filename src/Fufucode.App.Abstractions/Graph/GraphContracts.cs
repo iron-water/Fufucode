@@ -1,5 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -129,4 +132,56 @@ public interface IGraphProjectService : IDisposable
     void LiftVeto(string ticketId, string reason);
     void ReconcileTicket(string ticketId, string resolution);
     void AcceptTicket(string ticketId, string evidenceReference);
+}
+
+/// <summary>Host-owned candidate validation, integration, and internal completion boundary.</summary>
+public interface IGraphDeliveryRuntime
+{
+    Task<string> ValidateCandidateAsync(string ticketId, string manifestPath, string executable,
+        string[] arguments, TimeSpan timeout, CancellationToken cancellationToken = default);
+    Task<string> IntegrateCandidateAsync(string ticketId, CancellationToken cancellationToken = default);
+    Task<string> CompleteInternalAsync(string ticketId, string[] coveredCriteria,
+        string continuation, string continuationReason, CancellationToken cancellationToken = default);
+}
+
+/// <summary>Shared parsers for persisted executor run-result and agent validation-proposal entry payloads.</summary>
+public static class GraphRunEntry
+{
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
+    {
+        PropertyNameCaseInsensitive = true,
+        Converters = { new JsonStringEnumConverter() }
+    };
+
+    public static string? TryGetDeliveryStatus(GraphEntry entry)
+    {
+        try
+        {
+            using var data = JsonDocument.Parse(entry.Text);
+            return data.RootElement.TryGetProperty("deliveryStatus", out var status) && status.ValueKind == JsonValueKind.String
+                ? status.GetString()
+                : null;
+        }
+        catch (JsonException) { return null; }
+    }
+
+    public static string? TryGetCandidateManifestPath(GraphEntry entry, bool requireAbsolute = false)
+    {
+        try
+        {
+            using var data = JsonDocument.Parse(entry.Text);
+            if (!data.RootElement.TryGetProperty("candidateManifestPath", out var path) || path.ValueKind != JsonValueKind.String)
+                return null;
+            var value = path.GetString();
+            if (value is null) return null;
+            return !requireAbsolute || Path.IsPathFullyQualified(value) ? value : null;
+        }
+        catch (JsonException) { return null; }
+    }
+
+    public static GraphValidationProposal? TryParseValidationProposal(GraphEntry entry)
+    {
+        try { return JsonSerializer.Deserialize<GraphValidationProposal>(entry.Text, Json); }
+        catch (JsonException) { return null; }
+    }
 }

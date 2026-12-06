@@ -360,6 +360,30 @@ using (var vetoDuringValidation = await NewFixture("validation-veto"))
     Check((cancelled is null || !controlledHost.VerifyCurrent(cancelled)) && await ManagedGitIntegration.GetIntegratedCommitAsync(vetoDuringValidation.Repo) is null,
         "revoked host process cannot authorize integration");
 }
+using (var parallel = await NewFixture("parallel-validation"))
+{
+    var baseCommit = await Git(parallel.Repo, "rev-parse", "HEAD");
+    var left = await Candidate(parallel, "parallel-left", baseCommit, "Api.cs", "public static class Api { public static int Value() => 10; }\n");
+    var right = await Candidate(parallel, "parallel-right", baseCommit, "Other.cs", "public static class Other { public static int Value() => 20; }\n");
+    var entered = 0;
+    var bothEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var concurrentHost = new GraphDevelopmentHost(parallel.Layout, parallel.Graph,
+        async _ =>
+        {
+            if (Interlocked.Increment(ref entered) == 2) bothEntered.TrySetResult();
+            await bothEntered.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            return true;
+        },
+        _ => Task.FromResult(true),
+        new ManagedValidationPolicy(["bin", "obj"]));
+    var leftTask = concurrentHost.ValidateCandidateAsync(left.Ticket, left.ManifestPath, build);
+    var rightTask = concurrentHost.ValidateCandidateAsync(right.Ticket, right.ManifestPath, build);
+    var results = await Task.WhenAll(leftTask, rightTask);
+    Check(bothEntered.Task.IsCompletedSuccessfully &&
+        results[0].Receipt.Status == ManagedValidationStatus.Passed && concurrentHost.VerifyCurrent(results[0]) &&
+        results[1].Receipt.Status == ManagedValidationStatus.Passed && concurrentHost.VerifyCurrent(results[1]),
+        "isolated candidate validations for distinct tickets execute concurrently without global host lock serialization");
+}
 Console.WriteLine($"PASS {assertions} Host/Git assertions; evidence {root}");
 if(!OperatingSystem.IsWindows()) await WorkspaceScenarios.Run([]);
 

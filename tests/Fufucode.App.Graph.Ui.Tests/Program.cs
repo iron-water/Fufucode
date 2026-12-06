@@ -371,7 +371,20 @@ void DevelopmentBindings()
     var manifest = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "graph-ui-fixture", "manifest.json"));
     service.Current = service.Current with { Entries = service.Current.Entries.Append(new GraphEntry("candidate", "t1", null,
         "run-result", "executor", System.Text.Json.JsonSerializer.Serialize(new { candidateManifestPath = manifest }), null, 50)).ToArray() };
-    using var vm = new GraphWorkspaceViewModel(service);
+    var validations = 0; var integrations = 0;
+    var exe = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "trusted-fixture.exe"));
+    var delivery = new FakeDeliveryRuntime
+    {
+        OnValidate = (ticket, candidate, executable, arguments, timeout, _) =>
+        {
+            Check(ticket == "t1" && candidate == manifest && executable == exe && timeout == TimeSpan.FromSeconds(12) &&
+                arguments.SequenceEqual(new[] { "build", "argument with spaces", "", "last" }),
+                "native validation form dispatches exact candidate executable individual arguments and timeout");
+            validations++; return Task.FromResult("Passed; requires post-integration validation");
+        },
+        OnIntegrate = (ticket, _) => { integrations++; return Task.FromResult("Integrated; target revalidation required"); }
+    };
+    using var vm = new GraphWorkspaceViewModel(service, delivery);
     vm.ShowInternalWork = true; vm.SelectTicket("t1");
     using var view = new GraphTicketsView(vm);
     var window = new Window { Width = 700, Height = 900, Content = view }; window.Show(); Pump();
@@ -382,19 +395,9 @@ void DevelopmentBindings()
             "candidate management is not mixed into human correspondence");
         vm.ValidationExecutable = "relative.exe";
         Check(!vm.ValidateCandidateAsync().GetAwaiter().GetResult() && vm.Error != null, "validation refuses nonabsolute executable before host dispatch");
-        var exe = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "trusted-fixture.exe"));
         vm.ValidationExecutable = exe;
         vm.ValidationArguments = "build\nargument with spaces\n\nlast";
         vm.ValidationTimeout = "12";
-        var validations = 0; var integrations = 0;
-        vm.ValidateCandidateRequested += (ticket, candidate, executable, arguments, timeout, _) =>
-        {
-            Check(ticket == "t1" && candidate == manifest && executable == exe && timeout == TimeSpan.FromSeconds(12) &&
-                arguments.SequenceEqual(new[] { "build", "argument with spaces", "", "last" }),
-                "native validation form dispatches exact candidate executable individual arguments and timeout");
-            validations++; return Task.FromResult("Passed; requires post-integration validation");
-        };
-        vm.IntegrateCandidateRequested += (ticket, _) => { integrations++; return Task.FromResult("Integrated; target revalidation required"); };
         vm.ValidateCandidateAsync().GetAwaiter().GetResult();
         Check(validations == 1 && vm.DevelopmentResult.Contains("Passed") && service.AcceptCalls == 0 && service.Mutations == 0,
             "validation displays host result without product acceptance or graph mutation");
@@ -416,16 +419,19 @@ void DevelopmentBindings()
 void InternalCompletion()
 {
     using var service = new FakeGraphService();
-    using var vm = new GraphWorkspaceViewModel(service);
-    vm.SelectTicket("t1");
     var calls = 0;
-    vm.CompleteInternalRequested += (ticket, criteria, continuation, reason, token) =>
+    var delivery = new FakeDeliveryRuntime
     {
-        Check(ticket == "t1" && criteria.SequenceEqual(new[] { "build", "review" }) && continuation == "active_goal" &&
-            reason == "Continue next planned work" && !token.IsCancellationRequested,
-            "internal completion dispatches exact selected ticket covered criteria continuation and reason");
-        calls++; return Task.FromResult("Internal work complete; product acceptance remains human");
+        OnComplete = (ticket, criteria, continuation, reason, token) =>
+        {
+            Check(ticket == "t1" && criteria.SequenceEqual(new[] { "build", "review" }) && continuation == "active_goal" &&
+                reason == "Continue next planned work" && !token.IsCancellationRequested,
+                "internal completion dispatches exact selected ticket covered criteria continuation and reason");
+            calls++; return Task.FromResult("Internal work complete; product acceptance remains human");
+        }
     };
+    using var vm = new GraphWorkspaceViewModel(service, delivery);
+    vm.SelectTicket("t1");
     Check(!vm.CompleteInternalAsync().GetAwaiter().GetResult() && calls == 0, "internal completion rejects empty coverage and reason");
     vm.CoveredCriteria = "build";
     Check(!vm.CompleteInternalAsync().GetAwaiter().GetResult() && calls == 0, "internal completion rejects missing continuation reason");
@@ -713,4 +719,22 @@ public class OrganizationUiProxy : System.Reflection.DispatchProxy
         }
         return method.Invoke(Inner, arguments);
     }
+}
+
+sealed class FakeDeliveryRuntime : IGraphDeliveryRuntime
+{
+    public Func<string, string, string, string[], TimeSpan, CancellationToken, Task<string>>? OnValidate { get; init; }
+    public Func<string, CancellationToken, Task<string>>? OnIntegrate { get; init; }
+    public Func<string, string[], string, string, CancellationToken, Task<string>>? OnComplete { get; init; }
+
+    public Task<string> ValidateCandidateAsync(string ticketId, string manifestPath, string executable,
+        string[] arguments, TimeSpan timeout, CancellationToken cancellationToken = default) =>
+        (OnValidate ?? throw new InvalidOperationException("验证宿主未连接"))(ticketId, manifestPath, executable, arguments, timeout, cancellationToken);
+
+    public Task<string> IntegrateCandidateAsync(string ticketId, CancellationToken cancellationToken = default) =>
+        (OnIntegrate ?? throw new InvalidOperationException("集成宿主未连接"))(ticketId, cancellationToken);
+
+    public Task<string> CompleteInternalAsync(string ticketId, string[] coveredCriteria,
+        string continuation, string continuationReason, CancellationToken cancellationToken = default) =>
+        (OnComplete ?? throw new InvalidOperationException("可信完成宿主未连接"))(ticketId, coveredCriteria, continuation, continuationReason, cancellationToken);
 }
