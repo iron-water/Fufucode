@@ -208,18 +208,18 @@ internal static class CliTests
 
     private static async Task TestDispatchAsync()
     {
-        var oldOut = Console.Out; var oldError = Console.Error;
+        var oldIn = Console.In; var oldOut = Console.Out; var oldError = Console.Error;
         using var output = new StringWriter(); using var errors = new StringWriter();
         try
         {
-            Console.SetOut(output); Console.SetError(errors);
+            Console.SetIn(TextReader.Null); Console.SetOut(output); Console.SetError(errors);
             foreach (var args in new[] { new[] { "approve", "list", "--json" }, new[] { "sessions", "show" },
                 new[] { "models", "set" }, new[] { "chat", "--unknown" }, new[] { "--project" } })
                 if (await Fufucode.Cli.Program.Main(args) != 2) throw new Exception("CLI incomplete command did not return exit 2.");
             if (errors.ToString().Length == 0 || output.ToString().Length != 0)
                 throw new Exception("CLI incomplete command diagnostics did not stay on stderr.");
         }
-        finally { Console.SetOut(oldOut); Console.SetError(oldError); }
+        finally { Console.SetIn(oldIn); Console.SetOut(oldOut); Console.SetError(oldError); }
         Console.WriteLine("PASS CLI incomplete commands return exit 2 with diagnostics only on stderr");
         var literal = CliOptions.Parse(["chat", "--json", "--", "--project", "literal prompt"]);
         Check(literal.LiteralArguments && literal.Arguments.SequenceEqual(["--project", "literal prompt"]),

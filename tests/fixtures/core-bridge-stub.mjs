@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { startStubModel } from "../../scripts/bridge-verify/lib/stub-model.mjs";
+import { startStubModel } from "./stub-model.mjs";
 
 const script = JSON.parse(readFileSync(process.argv[2], "utf8"));
 const stub = await startStubModel({ port: 0, script });

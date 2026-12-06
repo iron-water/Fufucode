@@ -8,7 +8,7 @@
     <RootNamespace>Fufucode.App.Automation.Rebirth.Tests</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
+    <ProjectReference Include="../../src/Fufucode.AutoDev/Fufucode.AutoDev.csproj" />
     <ProjectReference Include="../../src/Fufucode.Core/Fufucode.Core.csproj" />
-    <ProjectReference Include="../../src/Fufucode.Automation.Legacy.Ui/Fufucode.Plugins.AutoDev.csproj" />
   </ItemGroup>
 </Project>

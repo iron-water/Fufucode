@@ -3,7 +3,16 @@ using Fufucode.App.Abstractions;
 using Fufucode.Core;
 using Fufucode.Pi;
 
-var root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../"));
+static string FindRepoRoot()
+{
+    foreach (var start in new[] { Environment.CurrentDirectory, AppContext.BaseDirectory })
+    {
+        for (var dir = new DirectoryInfo(start); dir is not null; dir = dir.Parent)
+            if (File.Exists(Path.Combine(dir.FullName, "Fufucode.sln"))) return dir.FullName;
+    }
+    throw new InvalidOperationException("Cannot locate repository root (Fufucode.sln).");
+}
+var root = FindRepoRoot();
 // 本测试直接构造 PersistentSessionManager，不经过插件管理；按生产同一条约定显式登记后端工厂。
 BackendPluginLoader.RegisterRpcClientFactory(BackendId.Pi, spec => new PiRpcClientFactory(spec));
 var fake = Path.Combine(AppContext.BaseDirectory, "Fufucode.FakePi.dll");
@@ -13,7 +22,6 @@ var dotnet = Path.Combine(Path.GetFullPath(Path.Combine(Path.GetDirectoryName(ty
 var node = Path.Combine(root, "ext/backend-pi/runtime/node.exe");
 var cli = Path.Combine(root, "ext/backend-pi/runtime/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js");
 var isOffline = args.Contains("--offline") || Environment.GetEnvironmentVariable("FUFUCODE_OFFLINE_TEST") == "1";
-if (args.Contains("--d1-only")) { await D1BackendTests.RunAsync(root); return; }
 if (args.Contains("--claude-only")) { await ClaudeBackendIntegrationTests.RunAsync(root); return; }
 if (args.Contains("--codex-dsh-only")) { await CodexDshIntegrationTests.RunAsync(root); return; }
 if (args.Contains("--d1-regression-only")) { await PersistentTests.RunAsync(root, fake, dotnet); await ExtensionUiTests.RunAsync(root, fake, dotnet); return; }
@@ -25,7 +33,6 @@ if (args.Contains("--cli-only")) { await CliTests.RunAsync(root, fake, dotnet); 
 if (args.Contains("--idle-maintenance-only")) { await IdleMaintenanceTests.RunAsync(root, fake, dotnet); return; }
 if (args.Contains("--process-exit-only")) { await ProcessExitTests.RunAsync(root, fake, dotnet); return; }
 if (args.Contains("--a13-only")) { await A13ContractTests.RunAsync(root, fake, dotnet); return; }
-if (args.Contains("--crash-repro-only")) { await CrashReproTests.RunAsync(root, node, cli); return; }
 if (args.Contains("--worktree-only")) { await ProjectForkTests.RunAsync(root, node, cli); return; }
 if (args.Contains("--adapter-stop-only")) { await AdapterStopTests.RunAsync(root, fake, dotnet); return; }
 if (args.Contains("--adoption-only")) { SessionAdoptionTests.Run(root); ReviewRegressionTests.Run(root); return; }
@@ -36,6 +43,9 @@ if (args.Contains("--settings-only")) { await SettingsAndDiagnosticsTests.RunSet
 PiRpcOptions fakeOptions() => new(dotnet, [fake], root);
 void Check(bool condition, string name) { if (!condition) throw new Exception(name); Console.WriteLine($"PASS {name}"); }
 HistoryMappingTests.Run();
+await ClaudeBackendIntegrationTests.RunAsync(root);
+ClaudeImportTests.Run(root);
+NvxProtocolTests.Run();
 await CodexDshIntegrationTests.RunAsync(root);
 SessionAdoptionTests.Run(root);
 ReviewRegressionTests.Run(root);

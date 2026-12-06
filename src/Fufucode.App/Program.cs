@@ -48,12 +48,6 @@ internal static class Program
     [STAThread]
     public static void Main(string[] args)
     {
-        // 尽早解析数据根：自定义 --data-root 时启动记录也落到同一处，而不是全局默认目录。
-        // 「发现新版本」提示窗口的无头渲染自测（截图 + 文案断言），不联网。
-        var updateShotIndex = Array.IndexOf(args, "--update-prompt-selftest");
-        if (updateShotIndex >= 0 && updateShotIndex + 1 < args.Length)
-            Environment.Exit(SelfTest.UpdatePromptShot.Run(args[updateShotIndex + 1]));
-
         // 诊断入口：只跑一次发布更新检查并打印结果，不启动 UI。
         // 用于验证发布包能否连上 GitHub Release（也可在 CI 里当冒烟）。
         if (args.Contains("--check-updates"))
@@ -84,13 +78,12 @@ internal static class Program
         StartupActivationPayload = startupOptions.ActivationPayload;
         // 自测/无头预览有自己的隔离数据根，且会在启动后重建；不把测试启动污染进用户性能目录。
         var isolatedRun = args.Contains("--selftest") || args.Contains("--headless-ui") ||
-                          args.Contains("--native-module-selftest") || args.Contains("--browser-sidebar-selftest") || args.Contains("--browser-memory-probe") || args.Contains("--native-security-selftest") ||
+                          args.Contains("--native-module-selftest") || args.Contains("--browser-sidebar-selftest") || args.Contains("--native-security-selftest") ||
                           args.Contains("--native-motion-selftest") || args.Contains("--native-graph-selftest") || args.Contains("--parallel-review");
 
         // 单实例：同一登录会话只允许一个 Fufucode。第二个实例先唤醒已有窗口（可能在托盘），
-        // 再自己退出；不在用户数据目录留下启动记录。自测/探针可并行，不参与单实例。
-        var probeRun = args.Contains("--speech-probe") || args.Contains("--windows-toast-probe");
-        if (!isolatedRun && !probeRun)
+        // 再自己退出；不在用户数据目录留下启动记录。自测可并行，不参与单实例。
+        if (!isolatedRun)
         {
             // --data-root 不写环境变量：必须显式传入，否则隔离实例会算出默认根的名字，
             // 把用户安装版的单实例槽位占住（表现就是点任务栏没反应）。
@@ -123,30 +116,6 @@ internal static class Program
         catch (Exception error)
         {
             Console.WriteLine("工具链 PATH 注入失败：" + error.Message);
-        }
-        if (args.Contains("--speech-probe")) Environment.Exit(SelfTest.SpeechAcceptance.RunAsync().GetAwaiter().GetResult());
-        if (args.Contains("--windows-toast-probe"))
-        {
-            // --approval 追加三个审批按钮：真实渲染验证（点按会走协议链路回到本应用）。
-            var approval = args.Contains("--approval");
-            var probeSession = Guid.NewGuid().ToString();
-            var actions = approval
-                ? new[]
-                {
-                    new Infrastructure.WindowsToastAction("允许",
-                        Integration.ApprovalLink.Create("probe-request", probeSession, Integration.ApprovalDecision.Allow)),
-                    new Infrastructure.WindowsToastAction("始终允许",
-                        Integration.ApprovalLink.Create("probe-request", probeSession, Integration.ApprovalDecision.AlwaysAllow)),
-                    new Infrastructure.WindowsToastAction("拒绝",
-                        Integration.ApprovalLink.Create("probe-request", probeSession, Integration.ApprovalDecision.Deny)),
-                }
-                : null;
-            var result = Infrastructure.WindowsToastService.SendAsync(Guid.NewGuid().ToString("N"),
-                approval ? "有一项工具待批准" : "Fufucode 通知验收",
-                approval ? "允许执行 run_command？" : "这是一次真实 Windows 系统通知投递测试。",
-                actions: actions).GetAwaiter().GetResult();
-            Console.WriteLine(result.Status);
-            Environment.Exit(result.Delivered ? 0 : 1);
         }
         if (args.Contains("--native-graph-selftest"))
         {
@@ -184,11 +153,7 @@ internal static class Program
                 try
                 {
                     var window = (MainWindow)lifetime.MainWindow!;
-                    code = args.Contains("--window-runtime-only")
-                        ? await SelfTest.SessionRepairSelfTest.RunNativeAsync()
-                        : args.Contains("--loading-ui-repair-only")
-                        ? await SelfTest.LoadingUiRepairSelfTest.RunAsync(native: true)
-                        : args.Contains("--stream-smoothness-only")
+                    code = args.Contains("--stream-smoothness-only")
                         ? await SelfTest.NativeStreamSmoothnessSelfTest.RunAsync(window)
                         : args.Contains("--skeleton-only")
                         ? await SelfTest.NativeSkeletonSelfTest.RunAsync(window)
@@ -224,31 +189,6 @@ internal static class Program
                 try { code = await SelfTest.NativeSecurityCenterSelfTest.RunAsync((MainWindow)lifetime.MainWindow!); }
                 catch (Exception error) { Console.WriteLine("Native security test failed: " + error); }
                 finally { completion.TrySetResult(code); lifetime.Shutdown(code); }
-            }, DispatcherPriority.Background);
-            BuildAvaloniaApp(AppOptions.Mock with { AppDataRootOverride = SelfTestDataRoot })
-                .StartWithClassicDesktopLifetime(Array.Empty<string>());
-            Environment.Exit(completion.Task.IsCompleted ? completion.Task.Result : 1);
-        }
-        if (args.Contains("--browser-memory-probe"))
-        {
-            SelfTestMode = NativeModuleSelfTest = true;
-            SelfTestDataRoot = System.IO.Path.GetFullPath("tmp/memory-probe-" + Guid.NewGuid().ToString("N"));
-            var completion = new TaskCompletionSource<int>();
-            Dispatcher.UIThread.Post(async () =>
-            {
-                var lifetime = (IClassicDesktopStyleApplicationLifetime)Application.Current!.ApplicationLifetime!;
-                lifetime.ShutdownMode = ShutdownMode.OnExplicitShutdown;
-                var window = (MainWindow)lifetime.MainWindow!;
-                var code = 1;
-                try { code = await SelfTest.BrowserMemoryProbe.RunAsync(window); }
-                catch (Exception error) { Console.WriteLine("Memory probe failed: " + error); }
-                finally
-                {
-                    window.Close();
-                    await Task.Delay(1000);
-                    completion.TrySetResult(code);
-                    lifetime.Shutdown(code);
-                }
             }, DispatcherPriority.Background);
             BuildAvaloniaApp(AppOptions.Mock with { AppDataRootOverride = SelfTestDataRoot })
                 .StartWithClassicDesktopLifetime(Array.Empty<string>());

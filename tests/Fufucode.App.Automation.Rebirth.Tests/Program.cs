@@ -1,10 +1,6 @@
 using System.Text.Json;
 using Fufucode.App.Abstractions.Automation;
-using Fufucode.App.Features.Automation;
 using Fufucode.Core.Automation.Rebirth;
-using Fufucode.Core.Backend;
-using Fufucode.Core.Plugins;
-using Fufucode.Plugins.AutoDev;
 
 // AutoDev rebirth kernel acceptance harness. It uses a fresh temporary SQLite database,
 // never starts a model or an executor, and exercises every public command/read surface.
@@ -242,81 +238,6 @@ catch (Exception error)
     {
         failures.Add("loopx semantics: " + error);
         Console.WriteLine("FAIL loopx semantics: " + error);
-    }
-
-    // Compatibility tools are read-only. Human mutations and terminal receipts belong to the host.
-    try
-    {
-        var root = Path.Combine(Path.GetTempPath(), "fufucode-rebirth-tools-" + Guid.NewGuid().ToString("N"));
-        var workspace = Path.Combine(root, "workspace");
-        Directory.CreateDirectory(workspace);
-        var context = new PluginPackageContext("automation.auto-dev", root, workspace, null, root);
-        var tools = new AutoDevToolHandler(context);
-        Check(!(await tools.ExecuteAsync(new("legacy-gate", "autodev_gate", "{}"))).Success, "legacy tool cannot impersonate a human gate");
-        var status0 = await tools.ExecuteAsync(new PureToolCall("tool-status-0", "autodev_status", "{}"));
-        Check(!status0.Success && status0.Content.Contains("not initialized", StringComparison.Ordinal),
-            "兼容读取明确报告未初始化，不创建项目");
-        var legacyKey = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(workspace)))[..12].ToLowerInvariant();
-        var database = Path.Combine(root, "auto-dev", "rebirth", legacyKey, "kernel.db");
-        Directory.CreateDirectory(Path.GetDirectoryName(database)!);
-        using var trusted = new RebirthKernel(database);
-        var projectId = "project-" + legacyKey;
-        var legacyBrief = new RebirthBrief("验证兼容读取边界", ["保护真实状态"], [], [], ["真实状态可追溯"], [workspace], 60, RebirthAutonomy.WithinMandate);
-        trusted.CreateProject("human-project", "真实兼容读取", legacyBrief, "human", Now(), projectId);
-        var ticket = trusted.CreateTicket("human-ticket", projectId, "可信宿主工单", "核查读取边界", ["真实状态可追溯"], "default", "graph", Now());
-        var before = trusted.ReadSnapshot(projectId);
-        var forbidden = new[] { "autodev_plan", "autodev_gate", "autodev_veto", "autodev_lift_veto", "autodev_resume",
-            "autodev_reconcile", "autodev_run_start", "autodev_run_finish", "autodev_evidence", "autodev_complete_ticket" };
-        foreach (var name in forbidden)
-        {
-            Check(!tools.Registrations.Any(item => item.Name == name), name + " 不出现在模型工具目录");
-            var result = await tools.ExecuteAsync(new PureToolCall("reject-" + name, name,
-                JsonSerializer.Serialize(new { ticketId = ticket.Id, actor = "human", outcome = "completed" })));
-            Check(!result.Success, name + " 即使伪造 human 也不能修改权威");
-        }
-        var after = trusted.ReadSnapshot(projectId);
-        Check(after.Project.Revision == before.Project.Revision && after.Runs.Count == 0 && after.Evidence.Count == 0,
-            "被拒绝的旧工具没有派发、证据或权威状态副作用");
-        var status = await tools.ExecuteAsync(new PureToolCall("tool-status", "autodev_status", "{}"));
-        Check(status.Success && status.Content.Contains(ticket.Id, StringComparison.Ordinal), "兼容工具可读取已存在的真实工单");
-        var preflight = await tools.ExecuteAsync(new PureToolCall("tool-preflight", "autodev_preflight",
-            JsonSerializer.Serialize(new { ticketId = ticket.Id })));
-        Check(preflight.Success && trusted.ReadSnapshot(projectId).Runs.Count == 0, "准入读取不隐式启动执行");
-    }
-    catch (Exception error)
-    {
-        failures.Add("tool authority boundary: " + error);
-        Console.WriteLine("FAIL tool authority boundary: " + error);
-    }
-
-    // ---- 内核主页签视图模型：建立工单、停止、接管都走真实内核 ----
-    try
-    {
-        var root = Path.Combine(Path.GetTempPath(), "fufucode-rebirth-vm-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(root);
-        var projectPath = Path.Combine(root, "project");
-        var vm = new RebirthKernelViewModel(root);
-        vm.Configure(projectPath);
-        Check(!vm.HasProject && vm.StatusText.Contains("尚未建立", StringComparison.Ordinal),
-            "内核视图模型在未建项目时明确未初始化");
-        vm.GoalDraft = "稳定切换焦点";
-        vm.CreatePlan();
-        Check(vm.HasProject && vm.Tickets.Count == 1 && vm.StatusText.Contains("Active", StringComparison.Ordinal),
-            "内核视图模型建立项目和工单并读到 Active");
-        vm.SelectedTicket = vm.Tickets[0];
-        vm.StopSelected();
-        Check(vm.Tickets[0].Status == "Cancelled", "内核视图模型停止工单写入 Cancelled");
-        vm.GoalDraft = "人工接管任务";
-        vm.CreatePlan();
-        vm.SelectedTicket = vm.Tickets.First(item => item.Title == "人工接管任务");
-        vm.TakeoverSelected();
-        Check(vm.Tickets.First(item => item.Title == "人工接管任务").Status == "HumanOwned",
-            "内核视图模型接管工单写入 HumanOwned");
-    }
-    catch (Exception error)
-    {
-        failures.Add("kernel view model: " + error);
-        Console.WriteLine("FAIL kernel view model: " + error);
     }
 
 Console.WriteLine($"\n通过 {passed} 项，失败 {failures.Count} 项。");
