@@ -105,6 +105,7 @@ internal sealed partial class TuiController
             "info" => "会话详情",
             "title-model" => "会话命名模型",
             "attach-paste" => "读取粘贴附件",
+            "settings-render-ext" => "更新图表渲染扩展",
             _ => "读取上下文"
         };
 
@@ -337,6 +338,8 @@ internal sealed partial class TuiController
             if (result.Action?.Notice is { Length: > 0 } notice)
             {
                 if (done.Id == "rename") _autoTitleAttemptedSessionId = _active.Id;
+                if (done.Id == "settings-render-ext" && _picker is not null && _pickerAction == "settings")
+                    _picker.ReplaceChoices(CurrentSettingsChoices());
                 if (done.PreemptedByApproval) AppendLine("info", notice, images: result.Images);
                 else Info(notice, result.Images);
             }

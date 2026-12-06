@@ -5,24 +5,43 @@ namespace Fufucode.Fui;
 // DEC primary device attribute 4 advertises SIXEL; xterm CSI 16 t returns the pixel size of a cell.
 internal sealed class SixelSupport
 {
-    private readonly bool _forced;
+    private readonly string? _envOverride;
+    private bool _forced;
+    private bool _probe;
     private bool _enabled;
     private bool _replySeen;
     private bool _supportedByReply;
     private ImageCells _cell = ImageCells.Default;
+
     internal SixelSupport(string? mode)
     {
-        _forced = string.Equals(mode, "sixel", StringComparison.OrdinalIgnoreCase);
-        _enabled = _forced;
-        Probe = !string.Equals(mode, "off", StringComparison.OrdinalIgnoreCase);
+        _envOverride = string.IsNullOrWhiteSpace(mode) ? null : mode.Trim().ToLowerInvariant();
+        ApplyEffectiveMode(_envOverride ?? "auto");
     }
-    internal bool Probe { get; }
+
+    internal bool Probe => _probe;
     internal ImageCells? Cell => _enabled ? _cell : null;
+
+    internal void ApplyMode(string? settingsMode)
+    {
+        if (_envOverride is not null) return;
+        var norm = string.IsNullOrWhiteSpace(settingsMode) ? "auto" : settingsMode.Trim().ToLowerInvariant();
+        ApplyEffectiveMode(norm);
+    }
+
+    private void ApplyEffectiveMode(string mode)
+    {
+        _forced = string.Equals(mode, "sixel", StringComparison.OrdinalIgnoreCase);
+        _probe = !string.Equals(mode, "off", StringComparison.OrdinalIgnoreCase);
+        _enabled = _probe && (_forced || _supportedByReply);
+    }
+
     internal string State
     {
         get
         {
-            if (Cell is null) return !Probe ? "关闭（FUI_GRAPHICS=off）"
+            if (Cell is null) return !_probe
+                ? (_envOverride == "off" ? "关闭（FUI_GRAPHICS=off）" : "关闭（设置 graphicsMode=off）")
                 : _replySeen ? "不支持（DA1 未声明 4）" : "未知（尚未收到 DA1 应答）";
             if (!_forced || _supportedByReply) return "已确认（DA1 声明 4）";
             return _replySeen ? "已强制启用（DA1 未声明 4）" : "已强制启用（DA1 未确认）";

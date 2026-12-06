@@ -194,27 +194,31 @@ internal static class InteractiveControlsTests
             var ui = new TuiController(new DialogTestSession(), CancellationToken.None, root.FullName, store);
             var layout = new TerminalLayout();
 
-            Type(ui, "/settings");
+            Type(ui, "/settings appearance");
             Key(ui, ConsoleKey.Enter, ctrl: true);
             var frame = layout.Arrange(ui.View(), 110, 28);
             ui.UpdateLayoutMetrics(110, 0, 0, 0, 0, frame);
             var controls = frame.Mouse!.PickerControlHits!;
-            Require(controls.Length > 0, "/settings emits inline PickerControlHits");
+            Require(controls.Length > 0, "/settings submenu emits inline PickerControlHits");
 
-            // Click ChoiceNext on theme -> changes auto -> dark immediately without closing /settings!
+            // Click ChoiceNext on theme -> changes auto -> dark immediately without closing submenu!
             var themeNext = controls.First(c => c.SettingKey == "theme" && c.Kind == PickerControlHitKind.ChoiceNext);
             Click(ui, frame, themeNext.StartCol, themeNext.Row);
             Eq("dark", store.Current.Theme, "clicking inline › chip switches theme immediately");
-            Eq("设置", ui.View().Overlay?.Title, "settings picker stays open after inline control click");
+            Eq("设置 › 外观与主题", ui.View().Overlay?.Title, "settings submenu stays open after inline control click");
 
-            // Click Toggle on show-thinking -> flips true -> false immediately!
+            // Back to hub (Esc) -> open reading submenu -> click Toggle on show-thinking!
+            Key(ui, ConsoleKey.Escape);
+            Eq("设置", ui.View().Overlay?.Title, "Esc pops back to level-1 settings hub");
+            Type(ui, "show-thinking");
             var frame2 = layout.Arrange(ui.View(), 110, 28);
             ui.UpdateLayoutMetrics(110, 0, 0, 0, 0, frame2);
             var thinkToggle = frame2.Mouse!.PickerControlHits!.First(c => c.SettingKey == "show-thinking" && c.Kind == PickerControlHitKind.Toggle);
             Click(ui, frame2, thinkToggle.StartCol, thinkToggle.Row);
             Eq(false, store.Current.ShowThinking, "clicking inline switch toggles show-thinking immediately");
 
-            // Search for wheel-lines and drag its inline slider track!
+            // Clear search & search for wheel-lines and drag its inline slider track!
+            Key(ui, ConsoleKey.U, ctrl: true);
             Type(ui, "wheel-lines");
             var frame3 = layout.Arrange(ui.View(), 110, 28);
             ui.UpdateLayoutMetrics(110, 0, 0, 0, 0, frame3);

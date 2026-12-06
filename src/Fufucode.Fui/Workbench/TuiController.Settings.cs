@@ -3,7 +3,14 @@ namespace Fufucode.Fui;
 internal sealed partial class TuiController
 {
     private const string SettingsGroupPrefix = "settings-group:";
+    private const string SettingsCategoryPrefix = "settings-cat:";
+    private const string SettingsBackValue = "settings-back";
+    private const string SettingsMetaPrefix = "settings-meta:";
+    private const string RenderPresetPrefix = "render-preset:";
+    private const string RenderExtPrefix = "render-ext:";
+    private const string RenderProbeDoctorValue = "render-probe:doctor";
     private string? _keyCaptureAction;
+    private string? _settingsCategory;
 
     private sealed record InlineEditSession(
         string Kind,
@@ -11,12 +18,13 @@ internal sealed partial class TuiController
         string Hint,
         string? SettingKey,
         string? ReturnQuery,
-        ComposerDraftState SavedDraft);
+        ComposerDraftState SavedDraft,
+        string? ReturnCategory = null);
 
     private InlineEditSession? _inlineEdit;
     internal bool IsInlineEditing => _inlineEdit is not null;
 
-    private void BeginSettingEdit(FuiSettingDefinition definition, string returnQuery)
+    private void BeginSettingEdit(FuiSettingDefinition definition, string returnQuery, string? returnCategory = null)
     {
         ClosePicker();
         var rawCurrent = definition.Key == "title-model"
@@ -29,7 +37,8 @@ internal sealed partial class TuiController
             definition.InputHint ?? "输入新值后按 Enter 保存，Esc 取消",
             definition.Key,
             returnQuery,
-            savedDraft);
+            savedDraft,
+            returnCategory);
         _composer.Replace(rawCurrent, rawCurrent.Length);
         _status = $"✎ 编辑 {definition.Label}（{definition.InputHint ?? "Enter 保存 · Esc 取消"}）";
         Dirty = true;
@@ -105,14 +114,14 @@ internal sealed partial class TuiController
         return true;
     }
 
-    private void CancelInlineEdit()
+    private void CancelInlineEdit(bool reopenSettings = true)
     {
         if (_inlineEdit is not { } edit) return;
         _inlineEdit = null;
         _composer.ImportDraft(edit.SavedDraft);
         _status = "已取消编辑";
-        if (edit.Kind == "setting")
-            OpenSettings(edit.ReturnQuery ?? "");
+        if (reopenSettings && edit.Kind == "setting")
+            OpenSettings(edit.ReturnQuery ?? "", edit.ReturnCategory, edit.SettingKey);
         Dirty = true;
     }
 
@@ -129,7 +138,7 @@ internal sealed partial class TuiController
                     _inlineEdit = null;
                     _composer.ImportDraft(edit.SavedDraft);
                     ApplySettings(next, $"{definition.Label}：{FuiSettingCatalog.GroupValue(next, definition)}");
-                    OpenSettings(edit.ReturnQuery ?? "");
+                    OpenSettings(edit.ReturnQuery ?? "", edit.ReturnCategory, definition.Key);
                 }
                 catch (ArgumentException ex)
                 {
@@ -213,7 +222,19 @@ internal sealed partial class TuiController
             case "math-size" or "math-scale":
                 RunMathSizeCommand(parts.Length > 1 ? trimmed[parts[0].Length..].Trim() : "");
                 return;
+            case "render-max":
+                ApplyRenderPresetAndNotify("max", reopenCategory: null);
+                return;
+            case "render" or "rendering" or "渲染":
+                if (parts.Length == 1) OpenSettings(categoryId: "rendering");
+                else ApplyRenderPresetAndNotify(parts[1], reopenCategory: null);
+                return;
             default:
+                if (parts.Length == 1 && FuiSettingCatalog.FindCategory(trimmed) is { } cat)
+                {
+                    OpenSettings(categoryId: cat.Id);
+                    return;
+                }
                 OpenSettings(trimmed);
                 return;
         }
@@ -343,38 +364,205 @@ internal sealed partial class TuiController
         }
     }
 
-    private void OpenSettings(string query = "") =>
-        OpenPicker("settings", "设置", SettingsChoices(), query,
+    private void OpenSettings(string query = "", string? categoryId = null, string? selectedValue = null)
+    {
+        var category = !string.IsNullOrWhiteSpace(categoryId)
+            ? FuiSettingCatalog.FindCategory(categoryId)
+            : null;
+        _settingsCategory = category?.Id;
+
+        var title = category is not null ? $"设置 › {category.Title}" : "设置";
+        var choices = category is not null
+            ? SettingsCategoryChoices(category)
+            : string.IsNullOrWhiteSpace(query)
+                ? SettingsHubChoices()
+                : SettingsSearchChoices();
+        var footer = category is not null
+            ? "←→ 滑条/选项微调 · Space 开关 · Esc/Backspace 返回设置主页"
+            : "Enter 进入二级菜单 · 直接输入关键词跨分类搜索全部配置 · 再点⚙收起";
+
+        OpenPicker("settings", title, choices, query,
             new FuiPickerOptions(
-                Detail: choice => FuiSettingCatalog.Find(choice.Value) is { } definition
-                    ? FuiSettingCatalog.Description(definition)
-                    : null,
+                Detail: choice => choice.Detail ??
+                    (FuiSettingCatalog.Find(choice.Value) is { } definition
+                        ? FuiSettingCatalog.Description(definition)
+                        : null),
                 GroupHeader: choice => choice.Value.StartsWith(SettingsGroupPrefix, StringComparison.Ordinal),
                 PreserveOrder: true,
-                Footer: "←→ 滑条/选项微调 · Space 开关 · 拖动滑条实时调参 · Enter 切换或手输"));
+                Footer: footer),
+            selectedValue: selectedValue);
+        // OpenPicker does not know _settingsCategory; preserve it after OpenPicker's CloseCompletion/setup.
+        _settingsCategory = category?.Id;
+    }
 
-    private IReadOnlyList<FuiChoice> SettingsChoices()
+    private void RefreshSettingsRootChoices()
     {
-        var choices = new List<FuiChoice>(FuiSettingCatalog.Definitions.Count + FuiSettingCatalog.Groups.Length);
+        if (_picker is null || _pickerAction != "settings" || _settingsCategory is not null) return;
+        var hasQuery = !string.IsNullOrWhiteSpace(_picker.View.Query);
+        _picker.ReplaceChoices(hasQuery ? SettingsSearchChoices() : SettingsHubChoices());
+        Dirty = true;
+    }
+
+    private IReadOnlyList<FuiChoice> CurrentSettingsChoices()
+    {
+        if (_settingsCategory is { Length: > 0 } catId && FuiSettingCatalog.FindCategory(catId) is { } cat)
+            return SettingsCategoryChoices(cat);
+        if (_picker is not null && !string.IsNullOrWhiteSpace(_picker.View.Query))
+            return SettingsSearchChoices();
+        return SettingsHubChoices();
+    }
+
+    private IReadOnlyList<FuiChoice> SettingsHubChoices()
+    {
+        var categories = FuiSettingCatalog.ResolveCategories();
+        var choices = new List<FuiChoice>(categories.Count + 6)
+        {
+            new(SettingsGroupPrefix + "分类", "设置分类")
+        };
+        foreach (var cat in categories)
+        {
+            var preview = FuiSettingCatalog.CategoryPreview(cat, _settings);
+            choices.Add(new(
+                SettingsCategoryPrefix + cat.Id,
+                $"{cat.Icon} {cat.Title}   {preview}  ›",
+                $"{cat.Description}\n包含 {cat.SettingKeys.Count} 项配置 · Enter 进入二级菜单，或直接打字跨分类搜索",
+                SearchText: $"{cat.Id} {cat.Title} {cat.Description}"));
+        }
+        choices.Add(new(SettingsGroupPrefix + "配置管理", "配置管理"));
+        choices.Add(new(SettingsMetaPrefix + "show", "📄 查看全部生效配置", $"配置文件：{_settingsStore.Path}"));
+        choices.Add(new(SettingsMetaPrefix + "reload", "↺ 从磁盘热重载配置", "外部编辑 fui/settings.json 后立即热加载"));
+        choices.Add(new(SettingsMetaPrefix + "reset", "⚠ 恢复全部默认配置", "打开确认对话框，将全部设置与快捷键恢复默认"));
+        return choices;
+    }
+
+    private IReadOnlyList<FuiChoice> SettingsCategoryChoices(FuiSettingCatalog.FuiSettingCategory category)
+    {
+        var choices = new List<FuiChoice>(category.SettingKeys.Count + 12)
+        {
+            new(SettingsBackValue, "← 返回设置主菜单", "按 Esc 或空搜索时按 Backspace 返回设置首页")
+        };
+
+        if (category.Id == "rendering")
+        {
+            choices.Add(new(SettingsGroupPrefix + "渲染预设", "渲染能力一键预设"));
+            choices.AddRange(BuildRenderPresetChoices());
+
+            choices.Add(new(SettingsGroupPrefix + "本机引擎与图表扩展", "本机引擎与图表扩展"));
+            choices.AddRange(BuildRenderExtensionAndProbeChoices());
+
+            choices.Add(new(SettingsGroupPrefix + "渲染参数", "渲染参数细调"));
+            foreach (var key in category.SettingKeys)
+            {
+                if (FuiSettingCatalog.Find(key) is { } def)
+                    choices.Add(BuildSettingChoice(def));
+            }
+            return choices;
+        }
+
+        string? lastGroup = null;
+        foreach (var key in category.SettingKeys)
+        {
+            if (FuiSettingCatalog.Find(key) is not { } def) continue;
+            if (!string.Equals(lastGroup, def.Group, StringComparison.Ordinal))
+            {
+                choices.Add(new(SettingsGroupPrefix + def.Group, def.Group));
+                lastGroup = def.Group;
+            }
+            choices.Add(BuildSettingChoice(def));
+        }
+        return choices;
+    }
+
+    private IReadOnlyList<FuiChoice> SettingsSearchChoices()
+    {
+        var choices = new List<FuiChoice>(FuiSettingCatalog.Definitions.Count + FuiSettingCatalog.Groups.Length + 6)
+        {
+            new(SettingsGroupPrefix + "渲染预设", "渲染能力一键预设")
+        };
+        choices.AddRange(BuildRenderPresetChoices());
         foreach (var group in FuiSettingCatalog.Groups)
         {
             var definitions = FuiSettingCatalog.Definitions.Where(item => item.Group == group).ToArray();
             if (definitions.Length == 0) continue;
             choices.Add(new(SettingsGroupPrefix + group, group));
-            choices.AddRange(definitions.Select(definition =>
-            {
-                var value = FuiSettingCatalog.GroupValue(_settings, definition);
-                var editable = definition.Kind is FuiSettingKind.Number or FuiSettingKind.Text ? " ✎" : "";
-                var restart = definition.RestartRequired ? " · 需新进程" : "";
-                return new FuiChoice(definition.Key,
-                    $"{definition.Label}  {value}{editable}{restart}",
-                    FuiSettingCatalog.Detail(definition.Key))
-                {
-                    Control = BuildSettingControl(_settings, definition)
-                };
-            }));
+            foreach (var definition in definitions)
+                choices.Add(BuildSettingChoice(definition));
         }
+        foreach (var extra in FuiSettingCatalog.Definitions.Where(item => !FuiSettingCatalog.Groups.Contains(item.Group, StringComparer.Ordinal)))
+            choices.Add(BuildSettingChoice(extra));
         return choices;
+    }
+
+    private FuiChoice BuildSettingChoice(FuiSettingDefinition definition)
+    {
+        var value = FuiSettingCatalog.GroupValue(_settings, definition);
+        var editable = definition.Kind is FuiSettingKind.Number or FuiSettingKind.Text ? " ✎" : "";
+        var restart = definition.RestartRequired ? " · 需新进程" : "";
+        return new FuiChoice(
+            definition.Key,
+            $"{definition.Label}  {value}{editable}{restart}",
+            FuiSettingCatalog.Description(definition),
+            SearchText: $"{definition.Key} {definition.Group} {definition.Label} {value}")
+        {
+            Control = BuildSettingControl(_settings, definition)
+        };
+    }
+
+    private IReadOnlyList<FuiChoice> BuildRenderPresetChoices()
+    {
+        var maxOn = FuiSettingCatalog.IsRenderMaxEnabled(_settings);
+        return
+        [
+            new(RenderPresetPrefix + "max",
+                maxOn ? "● 一键解锁全部渲染能力  已全开" : "✦ 一键解锁全部渲染能力",
+                "同步开启：Sixel/自动图形 + 行内高清公式 + 语义彩色公式 + TikZ 自动回退本机 TeX + 印刷标点 + 标题自动编号 + 代码行号 + OSC 8 超链接，并自动启用已安装的 Draw.io / PlantUML 图表扩展。",
+                SearchText: "render max 解锁全部 渲染能力 sixel tikz typst drawio plantuml"),
+            new(RenderPresetPrefix + "balanced",
+                "◐ 平衡推荐模式",
+                "日常混排推荐：自动 Sixel + 简单行内公式走 Unicode/复杂公式走图形 + 显式颜色 + TikZ 自动回退 + 代码行号。",
+                SearchText: "render balanced 平衡 默认 渲染"),
+            new(RenderPresetPrefix + "minimal",
+                "○ 纯文本轻量模式",
+                "适合极慢 SSH 或低配终端：关闭 Sixel 图形、行内纯字符公式、单色公式、关闭标点/编号修饰。",
+                SearchText: "render minimal 轻量 纯文本")
+        ];
+    }
+
+    private IReadOnlyList<FuiChoice> BuildRenderExtensionAndProbeChoices()
+    {
+        var items = new List<FuiChoice>(4);
+        if (_active is IFuiExtensionSession extSession)
+        {
+            var diagramExts = extSession.Extensions.List()
+                .Where(e => e.Id.StartsWith("diagram.", StringComparison.OrdinalIgnoreCase))
+                .OrderBy(e => e.Id, StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+            foreach (var ext in diagramExts)
+            {
+                var statusNote = ext.Phase == Fufucode.Core.Extensions.ExtensionPhase.Failed
+                    ? $"加载失败：{ext.Error}"
+                    : ext.Enabled ? "已启用（Space/Enter/点击开关可停用）" : "未启用（Space/Enter/点击开关可启用）";
+                items.Add(new(
+                    RenderExtPrefix + ext.Id,
+                    $"{ext.Manifest.Name} ({ext.Id})",
+                    $"{ext.Manifest.Description}\n状态：{statusNote}",
+                    SearchText: $"{ext.Id} {ext.Manifest.Name} 图表 扩展 渲染")
+                {
+                    Control = new FuiChoiceControl(FuiChoiceControlKind.Toggle,
+                        BoolValue: ext.Enabled && ext.Phase != Fufucode.Core.Extensions.ExtensionPhase.Failed,
+                        SettingKey: RenderExtPrefix + ext.Id)
+                });
+            }
+        }
+        var termShort = FuiDoctor.ShortTerminalLabel(_terminal, TerminalState());
+        var typstReady = TypstRaster.DetectBinary() is not null ? "已就绪" : "未安装";
+        var texReady = ExternalTexRaster.DetectToolchain().IsAvailable ? "已就绪" : "未安装";
+        items.Add(new(
+            RenderProbeDoctorValue,
+            $"✚ 能力探针  {termShort} · Typst {typstReady} · TeX {texReady}",
+            "点击运行完整实时 /doctor 检查 Sixel 握手、本机 Typst/TeX 工具链与全部扩展详情。\n提示：安装 typst 可解锁 ```typst/CeTZ；安装 tectonic(或xelatex)+dvisvgm 可解锁完整 TikZ T2。",
+            SearchText: "probe doctor sixel typst tex 探针 诊断"));
+        return items;
     }
 
     private static FuiChoiceControl? BuildSettingControl(FuiSettings settings, FuiSettingDefinition definition) =>
@@ -438,6 +626,11 @@ internal sealed partial class TuiController
             Dirty = true;
             return true;
         }
+        if (key.StartsWith(RenderExtPrefix, StringComparison.Ordinal))
+        {
+            ToggleRenderExtension(key[RenderExtPrefix.Length..], reopenCategory: _settingsCategory);
+            return true;
+        }
         if (FuiSettingCatalog.Find(key) is not { } definition || definition.Apply is null)
             return false;
 
@@ -488,7 +681,7 @@ internal sealed partial class TuiController
         ApplySettings(next, null);
         _status = $"{definition.Label}：{FuiSettingCatalog.GroupValue(_settings, definition)}";
         if (_picker is not null && _pickerAction == "settings")
-            _picker.ReplaceChoices(SettingsChoices());
+            _picker.ReplaceChoices(CurrentSettingsChoices());
         Dirty = true;
         return true;
     }
@@ -745,8 +938,38 @@ internal sealed partial class TuiController
             PreserveOrder: true));
     }
 
-    private void SettingSelected(string key, string query)
+    private void SettingSelected(string key, string query, string? categoryId = null)
     {
+        if (key == SettingsBackValue)
+        {
+            OpenSettings(selectedValue: !string.IsNullOrWhiteSpace(categoryId) ? SettingsCategoryPrefix + categoryId : null);
+            return;
+        }
+        if (key.StartsWith(SettingsCategoryPrefix, StringComparison.Ordinal))
+        {
+            OpenSettings(categoryId: key[SettingsCategoryPrefix.Length..]);
+            return;
+        }
+        if (key.StartsWith(SettingsMetaPrefix, StringComparison.Ordinal))
+        {
+            ApplyConfigChoice(key[SettingsMetaPrefix.Length..]);
+            return;
+        }
+        if (key.StartsWith(RenderPresetPrefix, StringComparison.Ordinal))
+        {
+            ApplyRenderPresetAndNotify(key[RenderPresetPrefix.Length..], reopenCategory: categoryId ?? "rendering");
+            return;
+        }
+        if (key.StartsWith(RenderExtPrefix, StringComparison.Ordinal))
+        {
+            ToggleRenderExtension(key[RenderExtPrefix.Length..], reopenCategory: categoryId ?? "rendering");
+            return;
+        }
+        if (key == RenderProbeDoctorValue)
+        {
+            Doctor();
+            return;
+        }
         if (FuiSettingCatalog.Find(key) is not { } definition)
         {
             Error($"未知设置：{key}");
@@ -772,14 +995,94 @@ internal sealed partial class TuiController
                 return;
             case FuiSettingKind.Number:
             case FuiSettingKind.Text:
-                BeginSettingEdit(definition, query);
+                BeginSettingEdit(definition, query, categoryId);
                 return;
             default:
                 var next = FuiSettingCatalog.Cycle(_settings, definition);
                 ApplySettings(next, $"{definition.Label}：{FuiSettingCatalog.GroupValue(next, definition)}");
-                OpenSettings(query);
+                OpenSettings(query, categoryId, definition.Key);
                 return;
         }
+    }
+
+    private void ApplyRenderPresetAndNotify(string preset, string? reopenCategory)
+    {
+        FuiSettings next;
+        try
+        {
+            next = FuiSettingCatalog.ApplyRenderPreset(_settings, preset);
+        }
+        catch (ArgumentException ex)
+        {
+            Error(ex.Message);
+            return;
+        }
+
+        var presetLabel = preset.Trim().ToLowerInvariant() switch
+        {
+            "max" or "full" or "all" => "已一键解锁全部渲染能力（Sixel/自动图形 · 高清行内公式 · 语义配色 · TikZ TeX 回退 · 标点/编号/行号 · OSC 8 超链接）",
+            "balanced" or "default" => "已切换为平衡推荐渲染模式",
+            "minimal" or "text" or "lite" => "已切换为纯文本轻量模式",
+            _ => "已应用渲染预设"
+        };
+        ApplySettings(next, presetLabel, preserveScroll: true);
+
+        var isMax = preset.Trim().ToLowerInvariant() is "max" or "full" or "all";
+        if (isMax && _active is IFuiExtensionSession extSession)
+        {
+            var disabledDiagrams = extSession.Extensions.List()
+                .Where(e => e.Id.StartsWith("diagram.", StringComparison.OrdinalIgnoreCase) &&
+                            (!e.Enabled || e.Phase == Fufucode.Core.Extensions.ExtensionPhase.Failed))
+                .Select(e => e.Id)
+                .ToArray();
+            if (disabledDiagrams.Length > 0 && _job is null)
+            {
+                Begin("settings-render-ext", async ct =>
+                {
+                    var enabledNames = new List<string>(disabledDiagrams.Length);
+                    foreach (var extId in disabledDiagrams)
+                    {
+                        await extSession.Extensions.SetEnabledAsync(extId, true, ct).ConfigureAwait(false);
+                        enabledNames.Add(extId);
+                    }
+                    return new Result(Action: new($"已同步启用图表扩展：{string.Join("、", enabledNames)}"));
+                }, cancellable: true);
+            }
+        }
+
+        if (reopenCategory is not null)
+            OpenSettings(categoryId: reopenCategory, selectedValue: RenderPresetPrefix + preset.Trim().ToLowerInvariant());
+    }
+
+    private void ToggleRenderExtension(string extensionId, string? reopenCategory)
+    {
+        if (_active is not IFuiExtensionSession extSession)
+        {
+            Error("当前会话未挂载扩展运行时。");
+            return;
+        }
+        var current = extSession.Extensions.Status(extensionId);
+        if (current is null)
+        {
+            Error($"未找到扩展：{extensionId}");
+            return;
+        }
+        var targetEnable = !(current.Enabled && current.Phase != Fufucode.Core.Extensions.ExtensionPhase.Failed);
+        if (_job is not null)
+        {
+            Error("上一项操作尚未结束。");
+            return;
+        }
+        Begin("settings-render-ext", async ct =>
+        {
+            await extSession.Extensions.SetEnabledAsync(extensionId, targetEnable, ct).ConfigureAwait(false);
+            if (targetEnable && current.Phase == Fufucode.Core.Extensions.ExtensionPhase.Failed)
+                await extSession.Extensions.RetryAsync(extensionId, ct).ConfigureAwait(false);
+            var label = $"{current.Manifest.Name} ({extensionId}) 已{(targetEnable ? "启用" : "停用")}";
+            return new Result(Action: new(label));
+        }, cancellable: true);
+        if (reopenCategory is not null)
+            OpenSettings(categoryId: reopenCategory, selectedValue: RenderExtPrefix + extensionId);
     }
 
     private void ToggleSetting(string key, bool preserveScroll = false, int? anchorRow = null)

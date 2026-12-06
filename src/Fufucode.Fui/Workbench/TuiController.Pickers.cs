@@ -33,7 +33,7 @@ internal sealed partial class TuiController
 
     private void ClosePicker()
     {
-        _picker = null; _pickerAction = null; _browseFilter = ""; _mentionStart = -1;
+        _picker = null; _pickerAction = null; _settingsCategory = null; _browseFilter = ""; _mentionStart = -1;
         _moveBaseChoices = null;
         _outlineGeneration = -1;
         _pendingLargePasteToken = null;
@@ -72,7 +72,25 @@ internal sealed partial class TuiController
         }
         if (_picker is not null)
         {
-            if (key.Key == ConsoleKey.Escape || ctrl && key.Key == ConsoleKey.C) { ClosePicker(); return true; }
+            if (ctrl && key.Key == ConsoleKey.C) { ClosePicker(); return true; }
+            if (key.Key == ConsoleKey.Escape)
+            {
+                if (_pickerAction == "settings" && _settingsCategory is not null)
+                {
+                    var prev = _settingsCategory;
+                    OpenSettings(selectedValue: SettingsCategoryPrefix + prev);
+                    return true;
+                }
+                ClosePicker();
+                return true;
+            }
+            if (_pickerAction == "settings" && _settingsCategory is not null &&
+                key.Key == ConsoleKey.Backspace && key.Modifiers == 0 && _picker.View.Query.Length == 0)
+            {
+                var prev = _settingsCategory;
+                OpenSettings(selectedValue: SettingsCategoryPrefix + prev);
+                return true;
+            }
             if (_pickerAction == "transcript" && key.Key == ConsoleKey.Tab)
             {
                 CycleTranscriptFilter(key.Modifiers.HasFlag(ConsoleModifiers.Shift));
@@ -145,10 +163,13 @@ internal sealed partial class TuiController
             }
             else
             {
-                var beforeQuery = _pickerAction == "move" ? _picker.View.Query : null;
+                var beforeQuery = _pickerAction is "move" or "settings" ? _picker.View.Query : null;
                 _picker.Edit(key, Math.Max(1, pageSize));
                 if (_pickerAction == "move" && _picker.View.Query != beforeQuery)
                     RefreshMovePickerChoices();
+                else if (_pickerAction == "settings" && _settingsCategory is null && beforeQuery is not null &&
+                         (beforeQuery.Length == 0) != (_picker.View.Query.Length == 0))
+                    RefreshSettingsRootChoices();
             }
             return true;
         }
@@ -491,6 +512,7 @@ internal sealed partial class TuiController
         var mention = _mentionStart;
         var pasteToken = _pendingLargePasteToken;
         var query = id == "settings" ? _picker.View.Query : "";
+        var settingsCategory = id == "settings" ? _settingsCategory : null;
         var previewedEffort = id == "model" &&
             string.Equals(_previewedEffortModel, current.Value, StringComparison.Ordinal)
             ? _previewedEffortLevel
@@ -501,6 +523,11 @@ internal sealed partial class TuiController
         if (id == "model" && !string.IsNullOrWhiteSpace(previewedEffort))
         {
             ApplyModelAndEffortDirect(current, previewedEffort);
+            return true;
+        }
+        if (id == "settings")
+        {
+            SettingSelected(current.Value, query, settingsCategory);
             return true;
         }
         Accept(id, current, query);

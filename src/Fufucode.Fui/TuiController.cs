@@ -218,7 +218,8 @@ internal sealed partial class TuiController
             MathSyntax: _settings.MathSyntax,
             TikzMode: _settings.TikzRenderer),
         ComposerAtoms: _composer.HasAtoms ? _composer.ExportDraft().Atoms : null,
-        BorderColor: _previewBorderColor ?? _settings.BorderColor);
+        BorderColor: _previewBorderColor ?? _settings.BorderColor,
+        GraphicsMode: _settings.GraphicsMode);
     }
 
     private static (FuiInputHistoryStore? History, Composer Composer) CreateEditor(FuiSettings settings, string? dataRoot,
@@ -1381,7 +1382,7 @@ internal sealed partial class TuiController
             if (_picker is not null) ClosePicker();
             if (_dialog is { IsExtensionDialog: false }) CloseDialog(invokeCancel: true);
             if (_keyCaptureAction is not null) _keyCaptureAction = null;
-            if (_inlineEdit is { Kind: "setting" }) CancelInlineEdit();
+            if (_inlineEdit is { Kind: "setting" }) CancelInlineEdit(reopenSettings: false);
             if (sameToolbarViewOpen)
             {
                 Dirty = true;

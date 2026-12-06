@@ -121,10 +121,13 @@ internal sealed record FuiSettings
     public double MathScale { get; init; } = 1.0;
     public double MathBrightness { get; init; } = 1.15;
     public string TikzRenderer { get; init; } = "builtin";
+    public string GraphicsMode { get; init; } = "auto";
     public bool MarkdownTypographer { get; init; }
     public bool MarkdownNumberedHeadings { get; init; }
     public bool MarkdownCodeLineNumbers { get; init; } = true;
     public IReadOnlyDictionary<string, string> Keybindings { get; init; } = FuiKeyBindingCatalog.DefaultBindings;
+    /// <summary>Preserves unknown future JSON fields on read/write round-trips for forward compatibility.</summary>
+    internal IReadOnlyDictionary<string, string>? ExtraJsonFields { get; init; }
 
     internal static FuiSettings Default { get; } = new();
 }
@@ -286,7 +289,7 @@ internal sealed class FuiSettingsStore
         var root = document.RootElement;
         if (root.ValueKind != JsonValueKind.Object) throw new InvalidDataException("设置根节点必须是 JSON 对象。");
         var version = ReadInt(root, "version", FuiSettings.CurrentVersion);
-        if (version is < 1 or > FuiSettings.CurrentVersion)
+        if (version < 1)
             throw new InvalidDataException($"不支持的 FUI 设置版本：{version}。");
 
         var theme = ReadString(root, "theme", "auto");
@@ -328,8 +331,8 @@ internal sealed class FuiSettingsStore
                 if (item.ValueKind != JsonValueKind.String)
                     throw new InvalidDataException("statusSegments 只能包含字符串。");
                 var id = item.GetString()!;
-                if (FuiStatusSegmentCatalog.Find(id) is null)
-                    throw new InvalidDataException($"未知状态分段：{id}。");
+                // Forward-compatible: tolerate future status segment ids without failing load.
+                if (FuiStatusSegmentCatalog.Find(id) is null) continue;
                 if (!segments.Contains(id, StringComparer.Ordinal)) segments.Add(id);
             }
         }
@@ -367,6 +370,16 @@ internal sealed class FuiSettingsStore
         RequireOneOf(mathColorMode, "mathColorMode", FuiSettingCatalog.MathColorModeValues);
         var tikzRenderer = ReadString(root, "tikzRenderer", "builtin");
         RequireOneOf(tikzRenderer, "tikzRenderer", FuiSettingCatalog.TikzRendererValues);
+        var graphicsMode = ReadString(root, "graphicsMode", "auto");
+        RequireOneOf(graphicsMode, "graphicsMode", FuiSettingCatalog.GraphicsModeValues);
+
+        Dictionary<string, string>? extraJson = null;
+        foreach (var property in root.EnumerateObject())
+        {
+            if (KnownJsonProperties.Contains(property.Name)) continue;
+            extraJson ??= new Dictionary<string, string>(StringComparer.Ordinal);
+            extraJson[property.Name] = property.Value.GetRawText();
+        }
 
         return Normalize(new FuiSettings
         {
@@ -407,16 +420,31 @@ internal sealed class FuiSettingsStore
             MathScale = ReadDouble(root, "mathScale", 1.0),
             MathBrightness = ReadDouble(root, "mathBrightness", 1.15),
             TikzRenderer = tikzRenderer,
+            GraphicsMode = graphicsMode,
             MarkdownTypographer = ReadBool(root, "markdownTypographer", false),
             MarkdownNumberedHeadings = ReadBool(root, "markdownNumberedHeadings", false),
             MarkdownCodeLineNumbers = ReadBool(root, "markdownCodeLineNumbers", true),
-            Keybindings = normalizedKeys
+            Keybindings = normalizedKeys,
+            ExtraJsonFields = extraJson
         });
     }
 
+    private static readonly HashSet<string> KnownJsonProperties = new(StringComparer.Ordinal)
+    {
+        "version", "theme", "borderColor", "showThinking", "toolDetail", "expandTools",
+        "planDockMode", "timelinePageSize", "hyperlinks", "desktopNotifications",
+        "statusSegments", "compactCards", "copyOnSelect", "mouseWheel", "wheelLines",
+        "largePasteLines", "maxDraftRows", "emojiAutocomplete", "vimMode", "composerShape",
+        "showWelcome", "enterScheme", "sidePanelOpen", "sidePanelId", "sidePanelRatio",
+        "sidePanelTimeline", "rightPanelOpen", "rightPanelId", "rightPanelRatio",
+        "rightPanelTimeline", "autoTitle", "titleModel", "mathSyntax", "inlineMathMode",
+        "mathColorMode", "mathScale", "mathBrightness", "tikzRenderer", "graphicsMode",
+        "markdownTypographer", "markdownNumberedHeadings", "markdownCodeLineNumbers", "keybindings"
+    };
+
     private static FuiSettings Normalize(FuiSettings settings)
     {
-        if (settings.Version != FuiSettings.CurrentVersion)
+        if (settings.Version < 1)
             throw new InvalidDataException($"不支持的 FUI 设置版本：{settings.Version}。");
         if (!FuiSettingCatalog.ThemeValues.Contains(settings.Theme, StringComparer.Ordinal))
             throw new ArgumentException($"无效主题：{settings.Theme}。");
@@ -444,6 +472,8 @@ internal sealed class FuiSettingsStore
             throw new ArgumentException($"无效公式配色模式：{settings.MathColorMode}。");
         if (!FuiSettingCatalog.TikzRendererValues.Contains(settings.TikzRenderer, StringComparer.Ordinal))
             throw new ArgumentException($"无效 TikZ 渲染器：{settings.TikzRenderer}。");
+        if (!FuiSettingCatalog.GraphicsModeValues.Contains(settings.GraphicsMode, StringComparer.Ordinal))
+            throw new ArgumentException($"无效终端图形协议：{settings.GraphicsMode}。");
 
         var segments = new List<string>();
         foreach (var id in settings.StatusSegments)
@@ -455,7 +485,7 @@ internal sealed class FuiSettingsStore
             throw new ArgumentException(keyError);
         return settings with
         {
-            Version = FuiSettings.CurrentVersion,
+            Version = Math.Max(settings.Version, FuiSettings.CurrentVersion),
             BorderColor = normalizedBorderColor,
             WheelLines = Math.Clamp(settings.WheelLines, 0, 20),
             TimelinePageSize = Math.Clamp(settings.TimelinePageSize, 6, 40),
@@ -522,6 +552,7 @@ internal sealed class FuiSettingsStore
             writer.WriteNumber("mathScale", Math.Round(settings.MathScale, 2));
             writer.WriteNumber("mathBrightness", Math.Round(settings.MathBrightness, 2));
             writer.WriteString("tikzRenderer", settings.TikzRenderer);
+            writer.WriteString("graphicsMode", settings.GraphicsMode);
             writer.WriteBoolean("markdownTypographer", settings.MarkdownTypographer);
             writer.WriteBoolean("markdownNumberedHeadings", settings.MarkdownNumberedHeadings);
             writer.WriteBoolean("markdownCodeLineNumbers", settings.MarkdownCodeLineNumbers);
@@ -532,6 +563,15 @@ internal sealed class FuiSettingsStore
                     writer.WriteString(action.Id, chord.Format());
             }
             writer.WriteEndObject();
+            if (settings.ExtraJsonFields is { Count: > 0 } extras)
+            {
+                foreach (var (key, rawJson) in extras)
+                {
+                    if (KnownJsonProperties.Contains(key)) continue;
+                    writer.WritePropertyName(key);
+                    writer.WriteRawValue(rawJson);
+                }
+            }
             writer.WriteEndObject();
         }
         return System.Text.Encoding.UTF8.GetString(stream.ToArray()) + Environment.NewLine;

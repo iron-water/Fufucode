@@ -119,11 +119,22 @@ internal static class SettingsTests
             Key(ui, ConsoleKey.Enter, ctrl: true);
             var overlay = ui.View().Overlay!;
             Eq("设置", overlay.Title, "settings picker title");
-            Require(overlay.Items.Any(item => item.Value == "settings-group:外观"), "settings are grouped");
-            Require(overlay.Items.Any(item => item.Value == "theme" && item.Label.Contains("auto")),
-                "settings show current values");
+            Require(overlay.Items.Any(item => item.Value == "settings-cat:appearance") &&
+                    overlay.Items.Any(item => item.Value == "settings-cat:rendering") &&
+                    overlay.Items.Any(item => item.Value == "settings-cat:keys") &&
+                    overlay.Items.Count <= 14,
+                "settings root presents a compact 2-level category hub instead of dumping all 50+ flat items");
+            // Entering a category opens its level-2 submenu; Esc pops back to level-1 hub.
+            Key(ui, ConsoleKey.Enter);
+            Eq("设置 › 外观与主题", ui.View().Overlay?.Title, "entering first category opens level-2 submenu");
+            Require(ui.View().Overlay!.Items.Any(item => item.Value == "theme" && item.Label.Contains("auto")),
+                "level-2 submenu shows current setting values");
+            Key(ui, ConsoleKey.Escape);
+            Eq("设置", ui.View().Overlay?.Title, "Esc in level-2 submenu returns to settings hub");
+
+            // Typing directly in level-1 hub immediately switches to global flat search across all categories.
             Type(ui, "主题");
-            Eq("theme", ui.View().Overlay!.Items[ui.View().Overlay!.Selected].Value, "search finds the theme");
+            Eq("theme", ui.View().Overlay!.Items[ui.View().Overlay!.Selected].Value, "global search finds the theme");
             Key(ui, ConsoleKey.Enter);
             Eq("dark", store.Current.Theme, "settings center cycles and persists the theme");
             Eq("dark", ui.View().Theme, "settings change reaches the view immediately");
@@ -368,6 +379,69 @@ internal static class SettingsTests
             Eq(150, store.Current.LargePasteLines, "largePasteLines loaded");
             Eq(9, store.Current.MaxDraftRows, "maxDraftRows loaded");
             Eq("expanded", store.Current.PlanDockMode, "planDockMode loaded");
+
+            // Forward compatibility: future schema version, unknown top-level properties, and unknown status segments
+            // load cleanly and survive save round-trips without data loss!
+            var futureRoot = NewRoot();
+            try
+            {
+                var futurePath = Path.Combine(futureRoot.FullName, "fui", "settings.json");
+                Directory.CreateDirectory(Path.GetDirectoryName(futurePath)!);
+                File.WriteAllText(futurePath, """
+                    {
+                      "version": 99,
+                      "theme": "dark",
+                      "graphicsMode": "sixel",
+                      "statusSegments": ["model", "future-telemetry"],
+                      "futureVoicePanel": { "enabled": true, "gain": 0.8 }
+                    }
+                    """);
+                var futureStore = FuiSettingsStore.Load(futureRoot.FullName);
+                Eq(null, futureStore.LoadIssue, "future settings schema loads cleanly without failing");
+                Eq("sixel", futureStore.Current.GraphicsMode, "graphicsMode persists and loads");
+                Require(futureStore.Update(s => s with { VimMode = true }).Ok, "updating future settings succeeds");
+                var savedJson = File.ReadAllText(futurePath);
+                Require(savedJson.Contains("\"futureVoicePanel\"", StringComparison.Ordinal) &&
+                        savedJson.Contains("\"gain\": 0.8", StringComparison.Ordinal) &&
+                        savedJson.Contains("\"version\": 99", StringComparison.Ordinal),
+                    "unknown future JSON properties and version are preserved verbatim across saves");
+            }
+            finally { futureRoot.Delete(true); }
+
+            // Rendering capabilities submenu + one-click unlock preset + live SixelSupport ApplyMode.
+            var renderRoot = NewRoot();
+            try
+            {
+                var renderStore = FuiSettingsStore.Load(renderRoot.FullName);
+                var renderUi = new TuiController(new Session(), CancellationToken.None, renderRoot.FullName, renderStore);
+                Type(renderUi, "/settings rendering");
+                Key(renderUi, ConsoleKey.Enter, ctrl: true);
+                Eq("设置 › 渲染与能力", renderUi.View().Overlay?.Title, "/settings rendering opens rendering submenu directly");
+                Require(renderUi.View().Overlay!.Items.Any(i => i.Value == "render-preset:max") &&
+                        renderUi.View().Overlay!.Items.Any(i => i.Value == "graphics-mode") &&
+                        renderUi.View().Overlay!.Items.Any(i => i.Value == "render-probe:doctor"),
+                    "rendering submenu exposes one-click preset, graphics mode, and live probe");
+                Key(renderUi, ConsoleKey.Escape);
+                Key(renderUi, ConsoleKey.Escape);
+                Type(renderUi, "/settings render max");
+                Key(renderUi, ConsoleKey.Enter, ctrl: true);
+                Require(FuiSettingCatalog.IsRenderMaxEnabled(renderStore.Current) &&
+                        renderStore.Current.TikzRenderer == "auto" &&
+                        renderStore.Current.InlineMathMode == "sixel" &&
+                        renderStore.Current.MathColorMode == "semantic" &&
+                        renderStore.Current.MarkdownTypographer &&
+                        renderStore.Current.MarkdownNumberedHeadings &&
+                        renderStore.Current.Hyperlinks == "on",
+                    "/settings render max unlocks all rendering settings in one step");
+
+                var liveSixel = new SixelSupport(null);
+                Eq(null, liveSixel.Cell, "auto Sixel starts disabled before DA1");
+                liveSixel.ApplyMode("sixel");
+                Require(liveSixel.Cell is not null, "ApplyMode('sixel') enables Sixel live without restart");
+                liveSixel.ApplyMode("off");
+                Eq(null, liveSixel.Cell, "ApplyMode('off') disables Sixel live");
+            }
+            finally { renderRoot.Delete(true); }
 
             // 2. /settings set, export, reload, reset confirm
             var ui = new TuiController(new Session(), CancellationToken.None, root.FullName, store);

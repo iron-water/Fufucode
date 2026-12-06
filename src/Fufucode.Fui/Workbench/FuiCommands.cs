@@ -15,7 +15,7 @@ internal static class FuiCommands
         new("panel", "左右侧栏与布局", "核心与界面", Argument: "[l|r] [toggle|focus|zoom|timeline|layout|名称]"),
         new("quit", "退出 FUI", "核心与界面"),
         // 系统与设置（5）
-        new("settings", "设置与配置", "系统与设置", Argument: "[关键词|show|path|set <键> <值>|reload|export|reset [confirm]|theme [值]|border-color [值]|keys|title-model [值]|vim|thoughts|math-syntax [值]|math-size [值]]"),
+        new("settings", "设置与配置", "系统与设置", Argument: "[分类|关键词|render [max|balanced|minimal]|show|path|set <键> <值>|reload|export|reset [confirm]|theme [值]|border-color [值]|keys|title-model [值]|vim|thoughts|math-syntax [值]|math-size [值]]"),
         new("math-syntax", "切换公式语法 (LaTeX / Typst)", "系统与设置", Argument: "[latex|typst]", Picker: true),
         new("math-size", "调节公式渲染大小", "系统与设置", Argument: "[0.4..2.5|40%..250%|xs|sm|md|lg|xl|+|-|reset]", Picker: true),
         new("extensions", "扩展管理", "系统与设置", Argument: "[关键词|enable|disable|reset|retry|rescan|info] [id]", Picker: true),

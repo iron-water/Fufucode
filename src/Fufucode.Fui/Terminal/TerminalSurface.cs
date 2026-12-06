@@ -225,6 +225,8 @@ internal sealed class TerminalSurface : IDisposable
                 if (_graphics.Probe) Write("\x1b[16t" + SixelSupport.Colors);
                 else if (_theme.NeedsBackgroundProbe) Write(TuiTheme.BackgroundQuery);
             }
+            var previousCell = _paintedCell;
+            _graphics.ApplyMode(view.GraphicsMode);
             _paintedCell = _graphics.Cell;
             TranscriptScrollAnchor? anchor = applyAnchoredScroll is not null
                 ? _layout.CaptureScrollAnchor(preserveAnchorRow)
@@ -239,7 +241,8 @@ internal sealed class TerminalSurface : IDisposable
                     frame = _layout.Arrange(view with { Scroll = anchoredScroll }, width, height, _paintedCell);
                 }
             }
-            var repaint = !ReferenceEquals(_paintedTheme, _theme) || _paintedHyperlinks != _hyperlinks.Enabled;
+            var repaint = !ReferenceEquals(_paintedTheme, _theme) || _paintedHyperlinks != _hyperlinks.Enabled ||
+                previousCell != _paintedCell;
             _diffBuffer.Clear();
             var nextTitle = FuiTerminalTitle.FormatWindowTitle(view);
             var titleChanged = !string.Equals(_lastWindowTitle, nextTitle, StringComparison.Ordinal);

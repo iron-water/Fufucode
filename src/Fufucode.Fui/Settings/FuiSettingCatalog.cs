@@ -71,11 +71,153 @@ internal static class FuiSettingCatalog
     internal static readonly string[] InlineMathModeValues = ["auto", "sixel", "unicode"];
     internal static readonly string[] MathColorModeValues = ["explicit", "semantic", "mono"];
     internal static readonly string[] TikzRendererValues = ["builtin", "auto", "tex", "typst"];
+    internal static readonly string[] GraphicsModeValues = ["auto", "sixel", "off"];
+
+    internal sealed record FuiSettingCategory(
+        string Id,
+        string Icon,
+        string Title,
+        string Description,
+        IReadOnlyList<string> SettingKeys);
 
     internal static readonly IReadOnlyList<FuiSettingDefinition> Definitions = Build();
 
     internal static readonly string[] Groups =
         ["外观", "阅读", "排版与公式", "编辑", "侧栏", "终端", "状态栏", "按键"];
+
+    private static readonly IReadOnlyList<FuiSettingCategory> BuiltInCategories =
+    [
+        new("appearance", "🎨", "外观与主题",
+            "主题明暗、TrueColor 框线调色板、输入框样式与欢迎标识",
+            ["theme", "border-color", "composer-shape", "show-welcome"]),
+        new("rendering", "✦", "渲染与能力",
+            "一键解锁全部渲染能力、Sixel 图形协议、公式/TikZ/Typst、Markdown 排版、超链接与图表扩展开关",
+            ["graphics-mode", "tikz-renderer", "inline-math-mode", "math-color-mode", "math-syntax",
+             "math-scale", "math-brightness", "markdown-typographer", "markdown-numbered-headings",
+             "markdown-code-line-numbers", "hyperlinks"]),
+        new("reading", "📖", "阅读与侧栏",
+            "思考块、工具卡片展开、紧凑卡片、待办底栏与左右双侧栏默认布局",
+            ["show-thinking", "expand-tools", "compact-cards", "plan-dock", "timeline-page-size",
+             "left-panel-open", "left-panel-tab", "left-panel-ratio", "left-panel-timeline",
+             "right-panel-open", "right-panel-tab", "right-panel-ratio", "right-panel-timeline"]),
+        new("editing", "✎", "编辑与输入",
+            "Enter 发送/换行方案、Vim 模式、选中自动复制、Emoji 短码、大粘贴与输入框高度",
+            ["enter-scheme", "vim-mode", "copy-on-select", "emoji-autocomplete", "large-paste-lines", "max-draft-rows"]),
+        new("terminal", "▣", "终端与状态栏",
+            "状态栏分段、桌面通知、鼠标滚轮速度、自动命名会话与命名模型",
+            ["status-segments", "desktop-notifications", "mouse-wheel", "wheel-lines", "auto-title", "title-model"]),
+        new("keys", "⌨", "快捷键",
+            "全部可自定义安全快捷键（支持直接按键录制与冲突校验）",
+            FuiKeyBindingCatalog.All.Select(a => "key." + a.Id).ToArray())
+    ];
+
+    /// <summary>
+    /// Forward-compatible category resolver: returns all built-in categories and automatically discovers
+    /// any newly added settings/groups so future FUI features surface cleanly without manual hub wiring.
+    /// </summary>
+    internal static IReadOnlyList<FuiSettingCategory> ResolveCategories()
+    {
+        var claimed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var result = new List<FuiSettingCategory>(BuiltInCategories.Count + 2);
+        foreach (var cat in BuiltInCategories)
+        {
+            var keys = cat.SettingKeys.Where(k => Find(k) is not null).ToArray();
+            if (keys.Length == 0) continue;
+            foreach (var k in keys) claimed.Add(k);
+            result.Add(cat with { SettingKeys = keys });
+        }
+        foreach (var orphanGroup in Definitions.Where(d => !claimed.Contains(d.Key)).GroupBy(d => d.Group))
+        {
+            result.Add(new(
+                "group:" + orphanGroup.Key,
+                "◆",
+                orphanGroup.Key,
+                $"{orphanGroup.Key} 相关配置项",
+                orphanGroup.Select(d => d.Key).ToArray()));
+        }
+        return result;
+    }
+
+    internal static FuiSettingCategory? FindCategory(string? idOrAlias)
+    {
+        if (string.IsNullOrWhiteSpace(idOrAlias)) return null;
+        var norm = idOrAlias.Trim().ToLowerInvariant();
+        var aliasTarget = norm switch
+        {
+            "appearance" or "外观" or "外观与主题" => "appearance",
+            "rendering" or "render" or "渲染" or "渲染与能力" or "排版" or "排版与公式" => "rendering",
+            "reading" or "阅读" or "阅读与侧栏" or "侧栏" or "panel" or "sidebar" => "reading",
+            "editing" or "edit" or "编辑" or "编辑与输入" or "输入" => "editing",
+            "terminal" or "终端" or "终端与状态栏" or "状态栏" => "terminal",
+            "keys" or "key" or "keymap" or "快捷键" or "按键" => "keys",
+            _ => norm
+        };
+        return ResolveCategories().FirstOrDefault(c =>
+            string.Equals(c.Id, aliasTarget, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(c.Title, idOrAlias.Trim(), StringComparison.OrdinalIgnoreCase));
+    }
+
+    internal static bool IsRenderMaxEnabled(FuiSettings s) =>
+        s.Theme != "mono" &&
+        s.GraphicsMode != "off" &&
+        s.TikzRenderer is "auto" or "tex" &&
+        s.InlineMathMode == "sixel" &&
+        s.MathColorMode == "semantic" &&
+        s.MarkdownTypographer &&
+        s.MarkdownNumberedHeadings &&
+        s.MarkdownCodeLineNumbers &&
+        s.Hyperlinks == "on";
+
+    internal static FuiSettings ApplyRenderPreset(FuiSettings s, string preset) => preset.Trim().ToLowerInvariant() switch
+    {
+        "max" or "full" or "all" => s with
+        {
+            Theme = s.Theme == "mono" ? "auto" : s.Theme,
+            GraphicsMode = s.GraphicsMode == "off" ? "auto" : s.GraphicsMode,
+            TikzRenderer = "auto",
+            InlineMathMode = "sixel",
+            MathColorMode = "semantic",
+            MarkdownTypographer = true,
+            MarkdownNumberedHeadings = true,
+            MarkdownCodeLineNumbers = true,
+            Hyperlinks = "on"
+        },
+        "balanced" or "default" => s with
+        {
+            GraphicsMode = "auto",
+            TikzRenderer = "auto",
+            InlineMathMode = "auto",
+            MathColorMode = "explicit",
+            MarkdownTypographer = false,
+            MarkdownNumberedHeadings = false,
+            MarkdownCodeLineNumbers = true,
+            Hyperlinks = "auto"
+        },
+        "minimal" or "text" or "lite" => s with
+        {
+            GraphicsMode = "off",
+            TikzRenderer = "builtin",
+            InlineMathMode = "unicode",
+            MathColorMode = "mono",
+            MarkdownTypographer = false,
+            MarkdownNumberedHeadings = false,
+            MarkdownCodeLineNumbers = false,
+            Hyperlinks = "off"
+        },
+        _ => throw new ArgumentException($"未知渲染预设：{preset}。可选：max、balanced、minimal。")
+    };
+
+    internal static string CategoryPreview(FuiSettingCategory category, FuiSettings s) => category.Id switch
+    {
+        "appearance" => $"{s.Theme} · {FuiBorderColors.FormatLabel(s.BorderColor)} · {s.ComposerShape}",
+        "rendering" => (IsRenderMaxEnabled(s) ? "全能力已解锁" : $"图形 {s.GraphicsMode} · 公式 {s.InlineMathMode}/{s.MathColorMode}") +
+            $" · TikZ {s.TikzRenderer}",
+        "reading" => $"思考 {(s.ShowThinking ? "开" : "关")} · 工具 {s.ToolDetail} · 侧栏 {(s.SidePanelOpen || s.RightPanelOpen ? "默认开" : "默认关")}",
+        "editing" => $"{(s.EnterScheme == FuiEnterProfiles.IdleSendId ? "Enter发送" : "Enter换行")} · Vim {(s.VimMode ? "开" : "关")} · {s.MaxDraftRows}行",
+        "terminal" => $"滚轮 {(s.MouseWheel ? (s.WheelLines == 0 ? "自动" : $"{s.WheelLines}行") : "关")} · 自动命名 {(s.AutoTitle ? "开" : "关")}",
+        "keys" => $"{category.SettingKeys.Count} 项快捷键",
+        _ => $"{category.SettingKeys.Count} 项配置"
+    };
 
     private static readonly IReadOnlyDictionary<string, string> KeyAliases =
         new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
@@ -94,6 +236,9 @@ internal static class FuiSettingCatalog
             ["mathSize"] = "math-scale",
             ["mathBrightness"] = "math-brightness",
             ["tikzRenderer"] = "tikz-renderer",
+            ["graphicsMode"] = "graphics-mode",
+            ["graphics"] = "graphics-mode",
+            ["sixel"] = "graphics-mode",
             ["markdownTypographer"] = "markdown-typographer",
             ["markdownNumberedHeadings"] = "markdown-numbered-headings",
             ["markdownCodeLineNumbers"] = "markdown-code-line-numbers"
@@ -176,6 +321,7 @@ internal static class FuiSettingCatalog
         "math-scale" => "数学公式与 TikZ/Typst 图形字号缩放倍率（0.4–2.5 或 40%–250%，默认 1.0；也可用 /math-size 快速调节）。",
         "math-brightness" => "公式笔画清晰度与亮度增益（0.8–1.6，默认 1.15）。",
         "tikz-renderer" => "TikZ 绘图后端：builtin（默认 T1 纯 C# 引擎）、auto（T1 失败回退本机 TeX）、tex（T2 本机 TeX）或 typst（T3 Typst）。",
+        "graphics-mode" => "终端像素图形协议：auto（按 DA1 探测 Sixel，否则自动降级 TrueColor 半块字符）、sixel（强制启用 Sixel）或 off（仅半块字符）；修改后立即生效。",
         "markdown-typographer" => "开启后将正文直引号、--、---、... 等美化为印刷标点（代码与公式内保持原样）。",
         "markdown-numbered-headings" => "开启后自动为 Markdown 各级标题添加 1. / 1.1 层级编号。",
         "markdown-code-line-numbers" => "在围栏代码块左侧显示行号栏与 {1,3-5} 高亮标记。",
@@ -263,6 +409,10 @@ internal static class FuiSettingCatalog
                 Options(TikzRendererValues, ("builtin", "内置 T1"), ("auto", "智能回退"), ("tex", "本机 TeX T2"), ("typst", "Typst T3")),
                 false, settings => settings.TikzRenderer,
                 (settings, value) => settings with { TikzRenderer = NormalizeOption(value, TikzRendererValues, "TikZ 绘图引擎") }),
+            new("graphics-mode", "排版与公式", "终端图形协议", FuiSettingKind.Choice,
+                Options(GraphicsModeValues, ("auto", "自动探测"), ("sixel", "强制 Sixel"), ("off", "半块字符")),
+                false, settings => settings.GraphicsMode,
+                (settings, value) => settings with { GraphicsMode = NormalizeOption(value, GraphicsModeValues, "终端图形协议") }),
             new("markdown-typographer", "排版与公式", "排版标点美化", FuiSettingKind.Toggle,
                 Options(["false", "true"], ("false", "关闭"), ("true", "开启")),
                 false, settings => settings.MarkdownTypographer ? "true" : "false",
