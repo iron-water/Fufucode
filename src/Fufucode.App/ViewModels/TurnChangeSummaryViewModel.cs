@@ -221,7 +221,13 @@ public sealed partial class TurnChangeSummaryViewModel : ViewModelBase
     internal async Task UndoAsync(NativeCSharpChatSession? chat)
     {
         if (!CanUndo) return;
-        if (chat?.WorkspaceTimeline is null) { UndoFeedback = "此会话没有工作区历史"; return; }
+        if (chat?.WorkspaceTimeline is not { IsAvailable: true })
+        {
+            UndoFeedback = chat?.WorkspaceTimeline?.UnavailableReason is { Length: > 0 } reason
+                ? "此会话未启用工作区检查点：" + reason
+                : "此会话没有工作区历史";
+            return;
+        }
         var matches = chat.KernelEvents.Read().Where(e => e.Kind == "before" && e.Call is not null && _toolCallIds.Contains(e.Call.Id)).ToArray();
         if (matches.Length == 0 || matches.GroupBy(e => e.Call!.Id).Any(g => g.Count() > 1))
         { UndoFeedback = "无法唯一定位本轮检查点"; return; }

@@ -75,8 +75,56 @@ internal static class Case05HistoryIdentityTests
             check.Check(chat.KernelEvents.Read()[^1].Generation > oldGeneration && model.Calls == 3, "手动换代不经过模型");
             var nested=Directory.CreateDirectory(Path.Combine(root,"nested")); await Git(nested.FullName,"init","-q");
             await check.ThrowsAsync<NotSupportedException>(() => chat.WorkspaceTimeline.History.CheckpointAsync(default), "不读取嵌套仓库、拒绝不完整检查点");
+
+            await DegradedTimelineChecksAsync(check, temp);
         }
         finally { TestTemp.Delete(temp); }
+    }
+
+    private static async Task DegradedTimelineChecksAsync(Checks check, string temp)
+    {
+        // 1. 启动期降级：数据根位于工作区内（模拟在用户主目录启动 fui）时不再崩退，普通写入工具与 recall 仍可用。
+        var homeLike = Directory.CreateDirectory(Path.Combine(temp, "home-like")).FullName;
+        var insideData = new AppDataLayout(Path.Combine(homeLike, "appdata"));
+        var homeSettings = new AppSettingsStore(insideData);
+        await using var homeChat = (NativeCSharpChatSession)NativeSessionFactory.Create(homeSettings, "home-degraded", homeLike);
+        check.Check(homeChat.WorkspaceTimeline is { IsAvailable: false, UnavailableReason.Length: > 0 },
+            "数据根位于工作区内时启动不崩退，工作区时间线诚实标为不可用");
+        await homeChat.ReplaceModelClientAsync(new WriteOnceScript("hello.txt", "ok"), "offline", null, false);
+        await homeChat.SetExecutionModeAsync("full");
+        await Turn(homeChat, "write without shadow git");
+        check.Check(File.Exists(Path.Combine(homeLike, "hello.txt")) &&
+            homeChat.KernelEvents.Read().Count(e => e.Kind == "history-unavailable") == 1,
+            "启动期降级后写工具正常执行，且 history-unavailable 只记一次");
+        var wsTool = homeChat.WorkspaceTimeline!.Tools().Single(t => t.Descriptor.Name == WorkspaceTimeline.ToolName);
+        var wsResult = await wsTool.Execute(new("ws-1", WorkspaceTimeline.ToolName, """{"action":"restore","id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"""), default);
+        check.Check(!wsResult.Success && wsResult.Content.Contains("未启用检查点", StringComparison.Ordinal),
+            "降级会话调用 workspace restore 返回结构化不可用提示");
+
+        // 2. 运行期降级：工作区存在未忽略的嵌套 Git 仓库时，EnsureBaseline / RunTrackedAsync 诚实降级而不打爆写工具。
+        var nestedWork = Directory.CreateDirectory(Path.Combine(temp, "nested-degraded")).FullName;
+        var nestedSub = Directory.CreateDirectory(Path.Combine(nestedWork, "subrepo")).FullName;
+        await Git(nestedSub, "init", "-q");
+        var nestedData = new AppDataLayout(Path.Combine(temp, "nested-degraded-data"));
+        var nestedSettings = new AppSettingsStore(nestedData);
+        await using var nestedChat = (NativeCSharpChatSession)NativeSessionFactory.Create(nestedSettings, "nested-degraded", nestedWork);
+        check.Check(nestedChat.WorkspaceTimeline is { IsAvailable: true }, "嵌套仓库工作区先正常启动会话");
+        await nestedChat.ReplaceModelClientAsync(new WriteOnceScript("after-degrade.txt", "written"), "offline", null, false);
+        await nestedChat.SetExecutionModeAsync("full");
+        await Turn(nestedChat, "write in workspace with nested repo");
+        check.Check(File.Exists(Path.Combine(nestedWork, "after-degrade.txt")) &&
+            nestedChat.WorkspaceTimeline is { IsAvailable: false } &&
+            nestedChat.KernelEvents.Read().Count(e => e.Kind == "history-unavailable") == 1,
+            "运行期遇嵌套仓库自动降级为无检查点模式，不阻断写工具且不重复记录");
+    }
+
+    private sealed class WriteOnceScript(string fileName, string content) : IPureModelClient
+    {
+        private int _calls;
+        public Task<PureModelResponse> GenerateAsync(PureModelRequest request, CancellationToken token = default) =>
+            Task.FromResult(++_calls == 1
+                ? PureModelResponse.FromToolCalls([new("w1", "write_file", JsonSerializer.Serialize(new { path = fileName, content }))])
+                : PureModelResponse.FromText("done"));
     }
 
     private static async Task ReversibleCompaction(Checks check, string root, string data)

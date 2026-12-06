@@ -2,9 +2,32 @@ using System.Text.Json;
 
 namespace Fufucode.Core.Backend;
 
-/// <summary>在真正派发与返回之间拍照，包括命令写盘后失败或被取消的情况。</summary>
-public sealed class WorkspaceTimeline(ShadowGitHistory history, KernelEventLog log, bool perRound = false, Action<string>? onRound = null) : IWorkspaceTimeline
+/// <summary>在真正派发与返回之间拍照，包括命令写盘后失败或被取消的情况；工作区不支持影子检查点时诚实降级。</summary>
+public sealed class WorkspaceTimeline : IWorkspaceTimeline
 {
+    private readonly ShadowGitHistory? _history;
+    private readonly KernelEventLog _log;
+    private readonly bool _perRound;
+    private readonly Action<string>? _onRound;
+    private readonly SemaphoreSlim _writes = new(1);
+    private string? _unavailableReason;
+    private int _unavailableLogged;
+
+    public WorkspaceTimeline(ShadowGitHistory history, KernelEventLog log, bool perRound = false, Action<string>? onRound = null)
+        : this(history ?? throw new ArgumentNullException(nameof(history)), log, perRound, onRound, unavailableReason: null) { }
+
+    private WorkspaceTimeline(ShadowGitHistory? history, KernelEventLog log, bool perRound, Action<string>? onRound, string? unavailableReason)
+    {
+        _history = history;
+        _log = log ?? throw new ArgumentNullException(nameof(log));
+        _perRound = perRound;
+        _onRound = onRound;
+        _unavailableReason = unavailableReason;
+    }
+
+    public static WorkspaceTimeline Unavailable(KernelEventLog log, string reason, bool perRound = false, Action<string>? onRound = null) =>
+        new(null, log, perRound, onRound, string.IsNullOrWhiteSpace(reason) ? "当前工作区未启用影子检查点。" : reason);
+
     public const string ToolName = CapabilityNames.Workspace;
     public const string RecallToolName = CapabilityNames.Recall;
 
@@ -41,17 +64,55 @@ public sealed class WorkspaceTimeline(ShadowGitHistory history, KernelEventLog l
         }
     }
 
-    private readonly SemaphoreSlim _writes = new(1);
-    public ShadowGitHistory History => history;
+    public bool IsAvailable => _history is not null && Volatile.Read(ref _unavailableReason) is null;
+    public string? UnavailableReason => Volatile.Read(ref _unavailableReason);
+    public ShadowGitHistory History => _history ?? throw new NotSupportedException(UnavailableReason ?? "当前工作区未启用影子检查点。");
+    public ShadowGitHistory? TryGetHistory() => _history;
+
+    private void MarkUnavailable(string reason)
+    {
+        var normalized = string.IsNullOrWhiteSpace(reason) ? "当前工作区未启用影子检查点。" : reason;
+        Interlocked.CompareExchange(ref _unavailableReason, normalized, null);
+        if (Interlocked.Exchange(ref _unavailableLogged, 1) == 0)
+            _log.Append(new("history-unavailable", Detail: Volatile.Read(ref _unavailableReason)));
+    }
+
     public async Task EnsureBaseline(CancellationToken ct)
     {
-        if (log.CurrentCheckpoint is not null) return;
-        var id = await history.CheckpointAsync(ct).ConfigureAwait(false);
-        log.Append(new("baseline") { Checkpoint = id });
+        if (_log.CurrentCheckpoint is not null) return;
+        if (!IsAvailable)
+        {
+            MarkUnavailable(UnavailableReason ?? "当前工作区未启用影子检查点。");
+            return;
+        }
+        try
+        {
+            var id = await _history!.CheckpointAsync(ct).ConfigureAwait(false);
+            _log.Append(new("baseline") { Checkpoint = id });
+        }
+        catch (NotSupportedException ex)
+        {
+            MarkUnavailable(ex.Message);
+        }
     }
-    public async Task EndRound(CancellationToken ct) { if (perRound) { var id = await history.CheckpointAsync(ct); log.Append(new("round-checkpoint") { Checkpoint = id }); onRound?.Invoke(id); } }
+
+    public async Task EndRound(CancellationToken ct)
+    {
+        if (!_perRound || !IsAvailable) return;
+        try
+        {
+            var id = await _history!.CheckpointAsync(ct).ConfigureAwait(false);
+            _log.Append(new("round-checkpoint") { Checkpoint = id });
+            _onRound?.Invoke(id);
+        }
+        catch (NotSupportedException ex)
+        {
+            MarkUnavailable(ex.Message);
+        }
+    }
+
     public Capability Track(Capability tool) =>
-        perRound || !tool.Descriptor.ChangesWorkspace || tool.Descriptor.TracksOwnCheckpoints
+        _perRound || !tool.Descriptor.ChangesWorkspace || tool.Descriptor.TracksOwnCheckpoints
             ? tool
             : tool with
             {
@@ -60,21 +121,40 @@ public sealed class WorkspaceTimeline(ShadowGitHistory history, KernelEventLog l
                     : RunTrackedAsync(call, token => tool.Execute(call, token), tool.Descriptor.ExternalEffects, ct)
             };
 
-    /// <summary>围绕一次父工作区写入动作前后各拍一次影子 Git 检查点（受 _writes 串行保护）。</summary>
+    /// <summary>围绕一次父工作区写入动作前后各拍一次影子 Git 检查点（受 _writes 串行保护）；不可用时降级放行。</summary>
     public async Task<PureToolResult> RunTrackedAsync(PureToolCall call, Func<CancellationToken, Task<PureToolResult>> action,
         bool externalEffects = false, CancellationToken ct = default)
     {
-        if (perRound) return await action(ct).ConfigureAwait(false);
+        if (_perRound || !IsAvailable) return await action(ct).ConfigureAwait(false);
         await _writes.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            var before = await history.CheckpointAsync(ct).ConfigureAwait(false);
-            log.Append(new("before", Call: call) { Checkpoint = before });
+            if (!IsAvailable) return await action(ct).ConfigureAwait(false);
+            try
+            {
+                var before = await _history!.CheckpointAsync(ct).ConfigureAwait(false);
+                _log.Append(new("before", Call: call) { Checkpoint = before });
+            }
+            catch (NotSupportedException ex)
+            {
+                MarkUnavailable(ex.Message);
+                return await action(ct).ConfigureAwait(false);
+            }
             try { return await action(ct).ConfigureAwait(false); }
             finally
             {
-                var after = await history.CheckpointAsync(CancellationToken.None).ConfigureAwait(false);
-                log.Append(new("checkpoint", Call: call, ExternalEffects: externalEffects) { Checkpoint = after });
+                if (IsAvailable)
+                {
+                    try
+                    {
+                        var after = await _history!.CheckpointAsync(CancellationToken.None).ConfigureAwait(false);
+                        _log.Append(new("checkpoint", Call: call, ExternalEffects: externalEffects) { Checkpoint = after });
+                    }
+                    catch (NotSupportedException ex)
+                    {
+                        MarkUnavailable(ex.Message);
+                    }
+                }
             }
         }
         finally { _writes.Release(); }
@@ -100,19 +180,31 @@ public sealed class WorkspaceTimeline(ShadowGitHistory history, KernelEventLog l
                 {
                     case "diff":
                     {
+                        if (_history is null)
+                            return new PureToolResult(call.Id, false, $"当前工作区未启用检查点：{UnavailableReason ?? "不可用"}");
                         if (!TryReadCheckpointId(doc, "from", out var fromId, out var fromErr))
                             return new PureToolResult(call.Id, false, fromErr!);
                         if (!TryReadCheckpointId(doc, "to", out var toId, out var toErr))
                             return new PureToolResult(call.Id, false, toErr!);
-                        var diff = await history.DiffAsync(fromId!, toId!, ct).ConfigureAwait(false);
+                        var diff = await _history.DiffAsync(fromId!, toId!, ct).ConfigureAwait(false);
                         return new PureToolResult(call.Id, true, string.IsNullOrEmpty(diff) ? "（两个检查点之间无差异）" : diff);
                     }
                     case "restore":
                     {
+                        if (_history is null)
+                            return new PureToolResult(call.Id, false, $"当前工作区未启用检查点：{UnavailableReason ?? "不可用"}");
                         if (!TryReadCheckpointId(doc, "id", out var id, out var err))
                             return new PureToolResult(call.Id, false, err!);
-                        await history.RestoreAsync(id!, ct).ConfigureAwait(false);
-                        return new PureToolResult(call.Id, true, ShadowGitHistory.RestoreNotice);
+                        try
+                        {
+                            await _history.RestoreAsync(id!, ct).ConfigureAwait(false);
+                            return new PureToolResult(call.Id, true, ShadowGitHistory.RestoreNotice);
+                        }
+                        catch (NotSupportedException ex)
+                        {
+                            MarkUnavailable(ex.Message);
+                            return new PureToolResult(call.Id, false, $"无法还原工作区检查点：{ex.Message}");
+                        }
                     }
                     default:
                         return new PureToolResult(call.Id, false,
@@ -130,13 +222,13 @@ public sealed class WorkspaceTimeline(ShadowGitHistory history, KernelEventLog l
                 if (!args.TryGetProperty("from", out var fromElem) || fromElem.ValueKind != JsonValueKind.Number || !fromElem.TryGetInt32(out var first) ||
                     !args.TryGetProperty("to", out var toElem) || toElem.ValueKind != JsonValueKind.Number || !toElem.TryGetInt32(out var last))
                     return Task.FromResult(new PureToolResult(call.Id, false, "缺少必需整数参数 'from' 或 'to'。"));
-                var totalEvents = log.Count;
+                var totalEvents = _log.Count;
                 if (totalEvents == 0)
                     return Task.FromResult(new PureToolResult(call.Id, false, "当前会话尚无事件记录。"));
                 if (first < 1 || last < first || last > totalEvents)
                     return Task.FromResult(new PureToolResult(call.Id, false,
                         $"事件范围 {first}..{last} 无效；当前可用范围为 1..{totalEvents}。"));
-                var events = log.Read(first - 1).Take(last - first + 1);
+                var events = _log.Read(first - 1).Take(last - first + 1);
                 var text = string.Join('\n', events.Select(e => $"[{e.Sequence} {e.Kind}] " +
                     (e.Result?.Content ?? (e.Message is { } m ? JsonSerializer.Serialize(m) : JsonSerializer.Serialize(e)))));
                 var offset = 0;
@@ -176,7 +268,7 @@ public sealed class WorkspaceTimeline(ShadowGitHistory history, KernelEventLog l
         try
         {
             var oid = WorkspaceGit.Oid(raw);
-            if (!log.Read().Any(e => e.Checkpoint == oid))
+            if (!_log.Read().Any(e => e.Checkpoint == oid))
             {
                 error = $"此检查点不属于本会话：'{raw}'。";
                 return false;

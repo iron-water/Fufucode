@@ -382,6 +382,8 @@ public sealed partial class PersistentSessionManager
     {
         if (session.Chat is not NativeCSharpChatSession { WorkspaceTimeline: { } timeline } chat)
             throw new NotSupportedException("此会话没有工作区历史。");
+        if (timeline.TryGetHistory() is not { } shadow)
+            throw new NotSupportedException("当前工作区未启用检查点，无法分叉工作区：" + timeline.UnavailableReason);
         var events = chat.KernelEvents.Read();
         var messages = ContextRenderer.Transcript(events);
         var index = NativeEntries.ResolveIndex(messages, entryId);
@@ -397,14 +399,14 @@ public sealed partial class PersistentSessionManager
             if (destination is null)
             {
                 var source = SourceProject(session.Project.Path);
-                view = await timeline.History.Workspaces.ForkAsync(new(session.Project.Path,source.Path,source.Id,GitDirectory:timeline.History.Repository,
+                view = await shadow.Workspaces.ForkAsync(new(session.Project.Path,source.Path,source.Id,GitDirectory:shadow.Repository,
                     Trusted:()=>GetProjectTrustStatus(source.Path).Decision == ProjectTrustDecision.Trust),checkpoint,ct).ConfigureAwait(false);
                 destination = _metadata.GetOrCreateProject(view.Root);
                 _metadata.BindChatView(destination.Id,view.Root,source.Id);
             }
-            else if(timeline.History.Workspaces.Lookup(destination.Path)?.Identity.ProjectId is { } originId) _metadata.BindChatView(destination.Id,destination.Path,originId);
+            else if(shadow.Workspaces.Lookup(destination.Path)?.Identity.ProjectId is { } originId) _metadata.BindChatView(destination.Id,destination.Path,originId);
             var childHistory = new ShadowGitHistory(destination.Path, _layout.Root);
-            await childHistory.SeedForkAsync(timeline.History, checkpoint, ct).ConfigureAwait(false);
+            await childHistory.SeedForkAsync(shadow, checkpoint, ct).ConfigureAwait(false);
             var child = _metadata.CreateForkSession(destination, session.Session.Id, entryId);
             registered = true;
             var file = NativeSessionFactory.SessionFilePath(_layout, destination.Id, child.Id);

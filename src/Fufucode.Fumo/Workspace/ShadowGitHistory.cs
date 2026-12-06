@@ -9,23 +9,91 @@ public sealed class ShadowGitHistory : IWorkspaceHistory
     public string Root { get; }
     public string Repository { get; }
     public WorkspaceService Workspaces { get; }
+    public ShadowCheckpointLimits Limits { get; }
     private readonly HashSet<string> shared;
     private readonly string[] addPaths;
     public WorkspaceCaps Caps => WorkspaceCaps.Checkpoint | WorkspaceCaps.Restore;
     public const string RestoreNotice = "仅还原工作区文件；进程、数据库服务和外部服务状态不会还原。";
     public static string RepositoryPath(string root, string dataRoot) => Path.Combine(Path.GetFullPath(dataRoot), "workspace-history", Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(WorkspaceFiles.Key(root)))));
-    public ShadowGitHistory(string root, string dataRoot, WorkspaceService? workspaces = null)
+
+    /// <summary>校验目录是否允许启用影子 Git 检查点；允许时返回 null，否则返回明确原因。</summary>
+    public static string? DiagnoseRoot(string root, string dataRoot)
     {
-        Root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
-        if (Root.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).Contains(".git", StringComparer.OrdinalIgnoreCase))
-            throw new ArgumentException("不能将用户 Git 元数据目录绑定为工作区。");
+        if (string.IsNullOrWhiteSpace(root)) return "工作区目录为空。";
+        var fullRoot = WorkspaceFiles.Full(root);
+        if (fullRoot.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).Contains(".git", StringComparer.OrdinalIgnoreCase))
+            return "不能将用户 Git 元数据目录绑定为工作区。";
+        var pathRoot = Path.GetPathRoot(fullRoot);
+        if (!string.IsNullOrEmpty(pathRoot) &&
+            WorkspaceFiles.Comparer.Equals(fullRoot, WorkspaceFiles.Full(pathRoot)))
+            return "盘根或文件系统根目录不支持影子检查点。";
+        var repo = RepositoryPath(fullRoot, dataRoot);
+        if (WorkspaceFiles.Within(repo, fullRoot))
+            return "影子历史数据根不能位于受跟踪的工作区内。";
+        if (IsExactSpecialDirectory(fullRoot, Environment.SpecialFolder.UserProfile))
+            return "用户主目录不支持影子检查点。";
+        var temp = Path.GetTempPath();
+        if (!string.IsNullOrWhiteSpace(temp) && WorkspaceFiles.Comparer.Equals(fullRoot, WorkspaceFiles.Full(temp)))
+            return "系统临时目录不支持影子检查点。";
+        if (IsSystemDirectory(fullRoot))
+            return "系统目录不支持影子检查点。";
+        return null;
+    }
+
+    public static bool TryCreate(string root, string dataRoot, out ShadowGitHistory? history, out string? unavailableReason,
+        WorkspaceService? workspaces = null, ShadowCheckpointLimits? limits = null)
+    {
+        try
+        {
+            if (DiagnoseRoot(root, dataRoot) is { } issue)
+            {
+                history = null;
+                unavailableReason = issue;
+                return false;
+            }
+            history = new ShadowGitHistory(root, dataRoot, workspaces, limits);
+            unavailableReason = null;
+            return true;
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidDataException or IOException or NotSupportedException)
+        {
+            history = null;
+            unavailableReason = ex.Message;
+            return false;
+        }
+    }
+
+    public ShadowGitHistory(string root, string dataRoot, WorkspaceService? workspaces = null, ShadowCheckpointLimits? limits = null)
+    {
+        Root = WorkspaceFiles.Full(root);
+        if (DiagnoseRoot(Root, dataRoot) is { } issue)
+            throw new ArgumentException(issue);
         Repository = RepositoryPath(Root, dataRoot);
-        var relative = Path.GetRelativePath(Root, Repository);
-        if (!Path.IsPathRooted(relative) && relative != ".." && !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal))
-            throw new ArgumentException("影子历史数据根不能位于受跟踪的工作区内。");
         Workspaces = workspaces ?? new(dataRoot);
+        Limits = limits ?? ShadowCheckpointLimits.DefaultFor(Root);
+        Limits.Validate();
         shared = new(Workspaces.Lookup(Root)?.Dependencies.SelectMany(d => d.Share) ?? WorkspaceConfiguration.Load(Root).Dependencies?.SelectMany(d => d.Share) ?? [], WorkspaceFiles.Comparer);
         addPaths = WorkspaceDependencies.Pathspec(shared);
+    }
+
+    private static bool IsExactSpecialDirectory(string fullRoot, Environment.SpecialFolder folder)
+    {
+        var path = Environment.GetFolderPath(folder);
+        return !string.IsNullOrWhiteSpace(path) && WorkspaceFiles.Comparer.Equals(fullRoot, WorkspaceFiles.Full(path));
+    }
+
+    private static bool IsSystemDirectory(string fullRoot)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            var windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+            if (!string.IsNullOrWhiteSpace(windows) && WorkspaceFiles.Within(fullRoot, WorkspaceFiles.Full(windows)))
+                return true;
+            return IsExactSpecialDirectory(fullRoot, Environment.SpecialFolder.ProgramFiles) ||
+                   IsExactSpecialDirectory(fullRoot, Environment.SpecialFolder.ProgramFilesX86) ||
+                   IsExactSpecialDirectory(fullRoot, Environment.SpecialFolder.CommonApplicationData);
+        }
+        return fullRoot is "/etc" or "/usr" or "/var" or "/proc" or "/sys" or "/dev" or "/bin" or "/sbin" or "/lib" or "/boot";
     }
     private Task<string> Git(CancellationToken ct, params string[] args) => WorkspaceGit.Text(Repository, Root, args, ct);
 
@@ -54,7 +122,7 @@ public sealed class ShadowGitHistory : IWorkspaceHistory
     private async Task<string> Capture(CancellationToken ct)
     {
         await Initialize(ct);
-        await ShadowLayout.Check(Repository, Root, shared, ct);
+        await ShadowLayout.Check(Repository, Root, shared, Limits, ct);
         try { await Git(ct, ["add", "--all", "--", .. addPaths]); }
         catch (IOException error) when (error.Message.Contains("does not have a commit checked out", StringComparison.OrdinalIgnoreCase))
         { throw new NotSupportedException("工作区含未提交的嵌套 Git 仓库，无法建立完整检查点。", error); }
@@ -78,7 +146,7 @@ public sealed class ShadowGitHistory : IWorkspaceHistory
         WorkspaceGit.Oid(checkpoint);
         using var lease = await LockAsync(ct);
         await Initialize(ct);
-        await ShadowLayout.Check(Repository, Root, shared, ct);
+        await ShadowLayout.Check(Repository, Root, shared, Limits, ct);
         // Even a local fetch starts upload-pack with a separate configuration. Its object paths
         // include the absolute private data root, not just the short view path on the Dev Drive.
         await Git(ct, "fetch", "--upload-pack=git -c core.longpaths=true upload-pack", "--no-tags", "--no-write-fetch-head", source.Repository, checkpoint);
