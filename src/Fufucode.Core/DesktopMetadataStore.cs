@@ -537,4 +537,33 @@ public sealed class DesktopMetadataStore
         command.Parameters.AddWithValue("$key", key);
         return command.ExecuteScalar() as string;
     }
+
+    public IReadOnlyDictionary<string, string> GetPreferencesByPrefix(string prefix)
+    {
+        ArgumentNullException.ThrowIfNull(prefix);
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        if (prefix.Length == 0)
+        {
+            command.CommandText = "SELECT key, value FROM preferences";
+        }
+        else if (prefix[^1] < char.MaxValue)
+        {
+            var upper = prefix[..^1] + (char)(prefix[^1] + 1);
+            command.CommandText = "SELECT key, value FROM preferences WHERE key >= $prefix AND key < $upper";
+            command.Parameters.AddWithValue("$prefix", prefix);
+            command.Parameters.AddWithValue("$upper", upper);
+        }
+        else
+        {
+            command.CommandText = "SELECT key, value FROM preferences WHERE substr(key, 1, $len) = $prefix";
+            command.Parameters.AddWithValue("$len", prefix.Length);
+            command.Parameters.AddWithValue("$prefix", prefix);
+        }
+
+        var result = new Dictionary<string, string>(StringComparer.Ordinal);
+        using var reader = command.ExecuteReader();
+        while (reader.Read()) result[reader.GetString(0)] = reader.GetString(1);
+        return result;
+    }
 }

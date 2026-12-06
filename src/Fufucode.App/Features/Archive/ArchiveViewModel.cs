@@ -61,6 +61,7 @@ public sealed class ArchiveViewModel
     {
         var projects = _store.ListProjects().ToDictionary(project => project.Id);
         var archivedProjects = ProjectArchive.LoadSet(_store);
+        var presentations = SessionPresentation.LoadAll(_store);
         var organization = new SessionOrganization(_store);
         var entries = new List<ArchivedSessionEntry>();
         foreach (var project in projects.Values)
@@ -68,7 +69,7 @@ public sealed class ArchiveViewModel
             var projectName = organization.Project(project).Name;
             foreach (var session in _store.ListSessions(project.Id))
             {
-                if (!SessionPresentation.Load(_store, session.Id).Archived) continue;
+                if (!presentations.TryGetValue(session.Id, out var presentation) || !presentation.Archived) continue;
                 var title = SessionTitles.Display(session);
                 entries.Add(new ArchivedSessionEntry(session.Id, title, projectName, project.Path,
                     archivedProjects.Contains(project.Id), session.LastOpened));

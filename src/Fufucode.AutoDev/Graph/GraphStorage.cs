@@ -101,6 +101,106 @@ internal static class GraphStorage
             .OrderBy(m => m.Sequence).ToArray()
     };
 
+    /// <summary>Unified GraphAuthority schema version. Strictly above legacy RebirthKernel v2.</summary>
+    internal const int SchemaVersion = 3;
+
+    private static readonly string[] LegacyTables =
+    [
+        "graph_state", "graph_receipts", "graph_run_links", "graph_ticket_links",
+        "graph_evidence_sources", "graph_organization_commands", "graph_org_revision",
+        "graph_lead_cycle_events", "graph_lead_cycle_preferences", "graph_lead_cycle_batches",
+        "graph_scope_cycle_events"
+    ];
+
+    private static readonly (string Table, string[] RequiredColumns)[] RequiredUnifiedColumns =
+    [
+        ("graph_projects", ["project_id", "project_path", "title", "status", "purpose", "acceptance_json",
+            "allowed_paths_json", "autonomy_mode", "brief_version", "authority_revision", "revision",
+            "synced_authority_revision", "options_json", "autonomy", "budget_started_utc", "created_utc", "updated_utc"]),
+        ("graph_tickets", ["ticket_id", "project_id", "title", "goal", "acceptance_json", "acceptance_digest",
+            "route", "status", "owner", "plan_version", "mandate_json", "priority", "session_id", "created_utc", "updated_utc"]),
+        ("graph_runs", ["run_id", "ticket_id", "executor", "model", "workspace", "status", "started_utc",
+            "ended_utc", "terminal_code", "detail", "settled", "session_id", "stop_requested"]),
+        ("graph_evidence", ["evidence_id", "ticket_id", "run_id", "kind", "criterion", "reference", "passed",
+            "verifier", "created_utc", "valid", "acceptance_digest", "file_path", "content_hash", "content_size", "observed_utc"]),
+        ("graph_entries", ["entry_id", "project_id", "ticket_id", "module_id", "kind", "actor", "text", "reference", "created_utc", "version"]),
+        ("graph_commands", ["project_id", "scope", "command_id", "payload_hash", "result_json"]),
+        ("graph_revisions", ["project_id", "version", "summary", "created_utc", "title", "purpose", "status",
+            "org_version", "modules_hash", "relations_hash", "sources_hash", "tickets_hash", "runs_hash",
+            "evidence_hash", "decisions_hash", "inputs_hash", "org_hash"])
+    ];
+
+    internal static void EnsureDatabaseSchema(string databasePath)
+    {
+        var archiveLegacy = false;
+        var legacyVersion = 0;
+        using (var c = Open(databasePath))
+        {
+            var userVersion = Convert.ToInt32(Scalar(c, null, "PRAGMA user_version") ?? 0);
+            if (userVersion > SchemaVersion)
+                throw new InvalidOperationException($"Graph schema {userVersion} is newer than this app (supported: {SchemaVersion}).");
+            if (userVersion == SchemaVersion) return;
+
+            var tables = Query(c, null,
+                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
+                r => r.GetString(0)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            if (tables.Count == 0 || (userVersion == 0 && IsCompatibleUnifiedSchema(c, tables)))
+            {
+                using var tx = c.BeginTransaction();
+                Migrate(c, tx);
+                Execute(c, tx, $"PRAGMA user_version={SchemaVersion}");
+                tx.Commit();
+                return;
+            }
+
+            archiveLegacy = true;
+            legacyVersion = userVersion;
+        }
+
+        if (archiveLegacy)
+        {
+            SqliteConnection.ClearAllPools();
+            ArchiveLegacyDatabase(databasePath, legacyVersion);
+        }
+
+        using var fresh = Open(databasePath);
+        using var freshTx = fresh.BeginTransaction();
+        Migrate(fresh, freshTx);
+        Execute(fresh, freshTx, $"PRAGMA user_version={SchemaVersion}");
+        freshTx.Commit();
+    }
+
+    private static bool IsCompatibleUnifiedSchema(SqliteConnection c, HashSet<string> tables)
+    {
+        if (tables.Any(t => t.StartsWith("rb_", StringComparison.OrdinalIgnoreCase))) return false;
+        if (LegacyTables.Any(tables.Contains)) return false;
+        foreach (var (table, required) in RequiredUnifiedColumns)
+        {
+            if (!tables.Contains(table)) continue;
+            var actual = Query(c, null, $"PRAGMA table_info({table})", r => r.GetString(1))
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            if (required.Any(col => !actual.Contains(col))) return false;
+        }
+        return true;
+    }
+
+    private static void ArchiveLegacyDatabase(string databasePath, int legacyVersion)
+    {
+        var stamp = DateTimeOffset.UtcNow.ToString("yyyyMMddHHmmssfff");
+        var archived = $"{databasePath}.legacy-v{legacyVersion}-{stamp}.bak";
+        var suffix = 0;
+        while (File.Exists(archived))
+            archived = $"{databasePath}.legacy-v{legacyVersion}-{stamp}-{++suffix}.bak";
+        if (File.Exists(databasePath)) File.Move(databasePath, archived);
+        foreach (var companion in new[] { "-wal", "-shm" })
+        {
+            var source = databasePath + companion;
+            if (File.Exists(source)) File.Move(source, archived + companion);
+        }
+        System.Diagnostics.Trace.TraceWarning($"Archived incompatible legacy Graph database '{databasePath}' to '{archived}'.");
+    }
+
     internal static void Migrate(SqliteConnection c, SqliteTransaction tx) => Execute(c, tx, """
         CREATE TABLE IF NOT EXISTS graph_projects (
           project_id TEXT PRIMARY KEY,
@@ -382,11 +482,19 @@ internal static class GraphProjectIdentity
         var binding = GraphStorage.Query(c, tx,
             "SELECT database_path,authority_id,project_path FROM graph_project_paths WHERE path_key=$path",
             r => new Binding(r.GetString(0), r.GetString(1), r.GetString(2)), ("$path", key)).SingleOrDefault();
+        var canonicalRoot = GraphStorage.Canonical(dataRoot) + Path.DirectorySeparatorChar;
+        var pathComparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         if (binding is null)
         {
             binding = new Binding(RebirthPaths.Database(dataRoot, canonical), hostId, canonical);
             GraphStorage.Execute(c, tx, "INSERT INTO graph_project_paths VALUES($key,$path,$db,$authority)",
                 ("$key", key), ("$path", canonical), ("$db", binding.Database), ("$authority", binding.AuthorityId));
+        }
+        else if (!GraphStorage.Canonical(binding.Database).StartsWith(canonicalRoot, pathComparison))
+        {
+            binding = binding with { Database = RebirthPaths.Database(dataRoot, canonical) };
+            GraphStorage.Execute(c, tx, "UPDATE graph_project_paths SET database_path=$db WHERE path_key=$key",
+                ("$db", binding.Database), ("$key", key));
         }
         GraphStorage.Execute(c, tx, "INSERT OR IGNORE INTO graph_project_aliases VALUES($host,$path)", ("$host", hostId), ("$path", key));
         tx.Commit();

@@ -576,9 +576,10 @@ public partial class MainWindow
                 foreach (var slot in _graphPanelSlots.Values) slot.Child = null;
             }
         }
-        catch (IOException error) when (!vm.IsGraphPage)
+        catch (Exception error) when (!vm.IsGraphPage &&
+            error is IOException or Microsoft.Data.Sqlite.SqliteException or InvalidDataException or InvalidOperationException)
         {
-            // Another Graph owner cannot prevent an ordinary Chat window from opening.
+            // Graph storage or lock issues must never prevent an ordinary Chat window from opening.
             _graphWorkspace = null;
             _graphMainHost.Child = null;
             foreach (var slot in _graphPanelSlots.Values) slot.Child = null;
@@ -668,6 +669,7 @@ public partial class MainWindow
         vm.Settings.StorageContent = _storagePage;
         // 设置 → 已归档：项目/会话归档管理。宿主更换或数据根变化时重建控件。
         var metadata = MetadataOrMock();
+        var createdArchive = false;
         if (_archivePage is null ||
             !string.Equals(_archiveStorePath, metadata.DatabasePath, StringComparison.OrdinalIgnoreCase))
         {
@@ -677,9 +679,10 @@ public partial class MainWindow
                 path => SwitchProjectAsync(path),
                 NotifySessionChanged));
             _archiveStorePath = metadata.DatabasePath;
+            createdArchive = true;
         }
         vm.Settings.ArchiveContent = _archivePage;
-        _archivePage.Refresh();
+        if (!createdArchive) _archivePage.Refresh();
         _ = vm.WorkspacePanel.RefreshAsync();
         Fufucode.Core.Diagnostics.StartupProbe.Mark("workspace.attach.end", "workspace context attached");
     }

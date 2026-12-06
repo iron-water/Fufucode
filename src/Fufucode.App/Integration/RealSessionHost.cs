@@ -114,7 +114,12 @@ public sealed class RealSessionHost : IAsyncDisposable
         }
         else
         {
-            var existing = manager.Metadata.ListSessions(project.Id).Where(s => options.Backend is null || s.Backend == options.Backend).ToArray();
+            var archivedProjects = ProjectArchive.LoadSet(manager.Metadata);
+            var presentations = SessionPresentation.LoadAll(manager.Metadata);
+            var existing = manager.Metadata.ListSessions(project.Id)
+                .Where(s => (options.Backend is null || s.Backend == options.Backend) &&
+                            !SessionArchive.IsArchived(presentations, s, archivedProjects))
+                .ToArray();
             if (existing.Length == 0)
             {
                 var preferredBackend = options.Backend ?? manager.PreferredBackend;

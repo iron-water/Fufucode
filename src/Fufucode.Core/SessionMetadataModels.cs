@@ -23,7 +23,8 @@ public sealed record SessionPresentation(
     /// <summary>已经发送过第一条用户消息；未成立的空会话不进入会话列表。</summary>
     bool HasUserMessage = false)
 {
-    private static string Key(string id) => "session:presentation:v1:" + id;
+    private const string Prefix = "session:presentation:v1:";
+    private static string Key(string id) => Prefix + id;
 
     public static SessionPresentation Load(DesktopMetadataStore store, string id)
     {
@@ -31,6 +32,20 @@ public sealed record SessionPresentation(
         if (json is null) return new();
         try { return JsonSerializer.Deserialize<SessionPresentation>(json) ?? new(); }
         catch (JsonException) { return new(); }
+    }
+
+    public static IReadOnlyDictionary<string, SessionPresentation> LoadAll(DesktopMetadataStore store)
+    {
+        var raw = store.GetPreferencesByPrefix(Prefix);
+        var result = new Dictionary<string, SessionPresentation>(raw.Count, StringComparer.Ordinal);
+        foreach (var (key, json) in raw)
+        {
+            if (!key.StartsWith(Prefix, StringComparison.Ordinal)) continue;
+            var id = key[Prefix.Length..];
+            try { result[id] = JsonSerializer.Deserialize<SessionPresentation>(json) ?? new(); }
+            catch (JsonException) { result[id] = new(); }
+        }
+        return result;
     }
 
     public static void Save(DesktopMetadataStore store, string id, SessionPresentation state) =>
@@ -180,4 +195,9 @@ public static class SessionArchive
         IReadOnlySet<string>? archivedProjects = null) =>
         SessionPresentation.Load(store, record.Id).Archived ||
         (archivedProjects ?? ProjectArchive.LoadSet(store)).Contains(record.ProjectId);
+
+    public static bool IsArchived(IReadOnlyDictionary<string, SessionPresentation> presentations,
+        SessionRecord record, IReadOnlySet<string> archivedProjects) =>
+        (presentations.TryGetValue(record.Id, out var presentation) && presentation.Archived) ||
+        archivedProjects.Contains(record.ProjectId);
 }

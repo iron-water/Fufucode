@@ -41,6 +41,7 @@ internal static class Program
             await Test("human recovery preserves veto scope and never launches", HumanRecovery);
             await Test("large graph prompts and paged reads stay explicitly bounded", BoundedContext);
             await Test("host capability channel, role-pruned Graph descriptors, and MCP server", HostCapabilitiesAndMcp);
+            await Test("legacy Rebirth/Graph schema archives cleanly and v3 versioning preserves unified DBs", LegacySchemaArchivalAndVersioning);
             Console.WriteLine($"PASS {_passed} groups; TEST-ONLY fake executors, zero model calls. Evidence sandbox: {Sandbox}");
             return 0;
         }
@@ -1000,6 +1001,84 @@ internal static class Program
                   tools.Count(t => !t.GetProperty("annotations").GetProperty("readOnlyHint").GetBoolean()) == 7,
                 "identity-bound MCP server mirrors Executor's 12 tools (5 readOnlyHint=true, 7 false)");
         }
+    }
+
+    private static Task LegacySchemaArchivalAndVersioning()
+    {
+        // 1. Legacy v2 RebirthKernel DB with old graph_revisions (no title column) is archived and replaced cleanly.
+        var legacy = Fixture("legacy-v2");
+        var legacyDb = RebirthPaths.Database(legacy.Data, Path.TrimEndingDirectorySeparator(Path.GetFullPath(legacy.Project)));
+        Directory.CreateDirectory(Path.GetDirectoryName(legacyDb)!);
+        Sql(legacyDb, """
+            CREATE TABLE rb_projects (project_id TEXT PRIMARY KEY);
+            CREATE TABLE graph_state (project_id TEXT PRIMARY KEY, revision INTEGER NOT NULL);
+            CREATE TABLE graph_revisions (project_id TEXT NOT NULL, version INTEGER NOT NULL, summary TEXT NOT NULL, created_utc INTEGER NOT NULL, snapshot_json TEXT NOT NULL, PRIMARY KEY(project_id, version));
+            INSERT INTO graph_revisions VALUES ('legacy-proj', 1, 'old snapshot', 1000, '{}');
+            PRAGMA user_version=2;
+            """);
+        using (var s = Service(legacy))
+        {
+            var snap = s.ReadSnapshot();
+            Check(snap.Revision >= 1, "legacy v2 DB recreated with unified v3 schema");
+            s.SetPurpose("Fresh purpose after legacy archival");
+            Check(s.ReadSnapshot().Purpose == "Fresh purpose after legacy archival", "recreated DB accepts writes");
+        }
+        var backups = Directory.GetFiles(Path.GetDirectoryName(legacyDb)!, "kernel.db.legacy-v2-*.bak");
+        Check(backups.Length == 1, "legacy v2 DB was preserved as timestamped .bak");
+        Check(Scalar(backups[0], "SELECT COUNT(*) FROM graph_revisions") == 1, "archived legacy backup retained original row");
+        Check(Scalar(legacyDb, "PRAGMA user_version") == GraphStorage.SchemaVersion, "new DB stamped with SchemaVersion");
+
+        // 2. Unversioned (user_version=0) unified DB is upgraded in-place without archiving or data loss.
+        var unversioned = Fixture("unversioned-unified");
+        string unversionedDb;
+        using (var s = Service(unversioned))
+        {
+            s.SetPurpose("Preserved unified purpose");
+            _ = Ticket(s, "preserved ticket");
+            unversionedDb = Database(unversioned.Data);
+        }
+        Sql(unversionedDb, "PRAGMA user_version=0;");
+        using (var reopened = Service(unversioned))
+        {
+            var snap = reopened.ReadSnapshot();
+            Check(snap.Purpose == "Preserved unified purpose" && snap.Tickets.Count == 1,
+                "unversioned unified DB retains data in place");
+        }
+        Check(Directory.GetFiles(Path.GetDirectoryName(unversionedDb)!, "kernel.db.legacy-*.bak").Length == 0,
+            "compatible unified DB is not archived");
+        Check(Scalar(unversionedDb, "PRAGMA user_version") == GraphStorage.SchemaVersion,
+            "unversioned unified DB stamped to current SchemaVersion");
+
+        // 3. Future schema version fails loudly without clobbering or archiving the database.
+        var future = Fixture("future-schema");
+        var futureDb = RebirthPaths.Database(future.Data, Path.TrimEndingDirectorySeparator(Path.GetFullPath(future.Project)));
+        Directory.CreateDirectory(Path.GetDirectoryName(futureDb)!);
+        Sql(futureDb, "PRAGMA user_version=99;");
+        Throws(() => { using var _ = Service(future); }, "future Graph schema version rejected");
+        Check(Directory.GetFiles(Path.GetDirectoryName(futureDb)!, "kernel.db.legacy-*.bak").Length == 0,
+            "future schema DB is not archived");
+        Check(Scalar(futureDb, "PRAGMA user_version") == 99, "future schema DB left untouched");
+
+        // 4. Copied/relocated projects.db re-anchors stale external database_path back inside dataRoot.
+        var relocated = Fixture("relocated-root");
+        var foreignDb = Path.Combine(Sandbox, "foreign-root", "kernel.db");
+        var indexDb = Path.Combine(relocated.Data, "auto-dev", "graph", "projects.db");
+        Directory.CreateDirectory(Path.GetDirectoryName(indexDb)!);
+        var canonicalProject = Path.TrimEndingDirectorySeparator(Path.GetFullPath(relocated.Project));
+        var pathKey = OperatingSystem.IsWindows() ? canonicalProject.ToUpperInvariant() : canonicalProject;
+        Sql(indexDb, $"""
+            CREATE TABLE graph_project_paths (path_key TEXT PRIMARY KEY, project_path TEXT NOT NULL, database_path TEXT NOT NULL, authority_id TEXT NOT NULL);
+            CREATE TABLE graph_project_aliases (host_id TEXT PRIMARY KEY, path_key TEXT NOT NULL REFERENCES graph_project_paths(path_key));
+            INSERT INTO graph_project_paths VALUES ('{pathKey.Replace("'", "''")}', '{canonicalProject.Replace("'", "''")}', '{foreignDb.Replace("'", "''")}', 'host-project');
+            INSERT INTO graph_project_aliases VALUES ('host-project', '{pathKey.Replace("'", "''")}');
+            """);
+        using (var s = Service(relocated))
+        {
+            Check(s.ReadSnapshot().Revision >= 1, "relocated projects.db opens cleanly inside its own dataRoot");
+        }
+        Check(!File.Exists(foreignDb), "relocated projects.db never touches stale external database_path");
+        Check(File.Exists(RebirthPaths.Database(relocated.Data, canonicalProject)), "relocated projects.db creates DB inside dataRoot");
+        return Task.CompletedTask;
     }
 
     private sealed class FakeCapabilityProvider(params Capability[] capabilities) : ICapabilityProvider

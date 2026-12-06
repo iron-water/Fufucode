@@ -1,9 +1,11 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Fufucode.App.Features.Archive;
 using Fufucode.App.Infrastructure;
+using Fufucode.App.Integration;
 using Fufucode.App.ViewModels;
 using Fufucode.App.Views;
 using Fufucode.Core;
@@ -13,7 +15,7 @@ namespace Fufucode.App.SelfTest;
 /// <summary>归档项目/会话的存储与恢复语义（不启动界面与后端进程）。</summary>
 internal static class ArchiveSelfTest
 {
-    public static Task RunAsync(Action<string> pass, Action<string> fail)
+    public static async Task RunAsync(Action<string> pass, Action<string> fail)
     {
         void Check(bool value, string name) { if (value) pass("Archive: " + name); else fail("Archive: " + name); }
         var root = Path.Combine(Path.GetTempPath(), "fufucode-archive", Guid.NewGuid().ToString("N"));
@@ -161,6 +163,21 @@ internal static class ArchiveSelfTest
                 settings.BackendEngineChoices.Any(choice => choice.StartsWith("Pi", StringComparison.Ordinal)),
                 "default backend selector lives on the backend secondary page and lists all six engines");
             _ = new SettingsPage { DataContext = settings };
+
+            // 启动恢复必须跳过已归档会话，避免项目内老会话全部归档后仍被自动重新打开。
+            var openLayout = new AppDataLayout(Path.Combine(root, "open-archived-data"));
+            var openManager = new PersistentSessionManager(string.Empty, string.Empty, openLayout);
+            openManager.SetProjectTrustDecision(firstPath, ProjectTrustDecision.DoNotTrust);
+            var openProject = openManager.Metadata.GetOrCreateProject(firstPath);
+            var oldSession = openManager.Metadata.CreateSession(openProject, "Old archived", BackendId.NativeCSharp);
+            SessionPresentation.Save(openManager.Metadata, oldSession.Id, new SessionPresentation(Archived: true));
+            await using var openedHost = await RealSessionHost.OpenAsync(
+                new AppOptions(AppSessionMode.Real, firstPath, null, null, null,
+                    AppDataRootOverride: openLayout.Root, Backend: BackendId.NativeCSharp),
+                CancellationToken.None, openLayout);
+            Check(openedHost.Current.Session.Id != oldSession.Id &&
+                !SessionArchive.IsArchived(openManager.Metadata, openedHost.Current.Session),
+                "RealSessionHost.OpenAsync skips archived sessions and starts a fresh session");
         }
         catch (Exception error)
         {
@@ -170,6 +187,5 @@ internal static class ArchiveSelfTest
         {
             try { Directory.Delete(root, true); } catch (IOException) { }
         }
-        return Task.CompletedTask;
     }
 }

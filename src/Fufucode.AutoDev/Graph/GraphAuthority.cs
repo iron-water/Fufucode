@@ -127,10 +127,7 @@ internal sealed class GraphAuthority : IDisposable
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(databasePath);
         _path = Path.GetFullPath(databasePath);
-        using var c = Open(_path);
-        using var tx = c.BeginTransaction();
-        Migrate(c, tx);
-        tx.Commit();
+        EnsureDatabaseSchema(_path);
     }
 
     internal string DatabasePath => _path;
