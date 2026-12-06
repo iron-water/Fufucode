@@ -45,15 +45,7 @@ internal static class WorkspaceFiles
         }
     }
     // Do not follow or chmod link targets (including external junctions) during reclamation.
-    internal static void DeleteTree(string path)
-    {
-        var dir = new DirectoryInfo(path);
-        if (!dir.Exists && dir.LinkTarget is null) return;
-        if (!dir.Attributes.HasFlag(FileAttributes.ReparsePoint))
-            foreach (var e in dir.EnumerateFileSystemInfos())
-                if (e is DirectoryInfo) DeleteTree(e.FullName); else { if (!e.Attributes.HasFlag(FileAttributes.ReparsePoint) && e.Attributes.HasFlag(FileAttributes.ReadOnly)) e.Attributes &= ~FileAttributes.ReadOnly; e.Delete(); }
-        dir.Delete();
-    }
+    internal static void DeleteTree(string path) => ReFS.DeleteDirectory(path);
 
     // The host owns staging and rotation policy; the library owns how the bytes and links are copied.
     internal static bool Clone(string source, string target, WorkspacePool pool, CancellationToken ct,
