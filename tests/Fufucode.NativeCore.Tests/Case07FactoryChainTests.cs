@@ -1,5 +1,5 @@
 using Fufucode.Core.Backend;
-using Fufucode.Core.Plugins;
+using Fufucode.Core.Extensions;
 using Fufucode.Extensions.Subagents;
 
 namespace Fufucode.NativeCore.Tests;
@@ -12,51 +12,64 @@ internal static class Case07FactoryChainTests
         var root = TestTemp.Create("07");
         try
         {
-            var package = new SubagentPluginPackage();
-            var scope = PluginScope.CreateStandalone(new PluginPackageContext(SubagentPluginPackage.PluginId, root, null));
-            await package.ActivateAsync(scope);
-            try
-            {
-                var builtin = new ProductionToolDispatcher(root);
-                await using var mcp = McpManager.Create([]);
-                IPureToolDispatcher capabilities = new McpGatewayDispatcher(
-                    new SkillAwareDispatcher(builtin, SkillRegistry.Discover(root, root)), mcp);
-                var runtime = NativeSubagentRegistry.Factory!.Create(new NoNetwork(), capabilities, null, root, []);
-                var wrapped = runtime.Wrap(capabilities);
-                var engine = new PureCSharpAgentEngine(wrapped, new NoNetwork()) { Primitives = builtin };
-                engine.Mode = PermissionMode.Plan;
-                checks.Check(((INativeSubagentDispatcher)wrapped).IsActive, "factory wrapper activity");
-                checks.Check(builtin.Mode == PermissionMode.Plan, "factory MCP Skill mode propagation");
-                var plan = await wrapped.DispatchAsync(new PureToolCall("plan", "update_plan",
-                    "{\"steps\":[{\"title\":\"factory-chain-proof\",\"status\":\"in_progress\"}]}"));
-                checks.Check(plan.Success, "plan update through factory wrapper");
-                checks.Check(engine.CurrentPlanSnippet?.Contains("factory-chain-proof") == true,
-                    "factory plan snippet propagation");
-                var blocked = await wrapped.DispatchAsync(new PureToolCall("write", "write_file", "{}"));
-                checks.Check(!blocked.Success && blocked.Content.Contains("Plan"),
-                    "Plan blocks mutation before argument validation");
-                var runner = new SubagentRunner(AgentRegistry.Discover(root), new NoNetwork(), capabilities, null, root, []);
-                var active = true;
-                var dynamicWrapper = new SubagentDispatcher(capabilities, runner) { ActiveProvider = () => active };
-                var dynamicEngine = new PureCSharpAgentEngine(dynamicWrapper, new NoNetwork());
-                checks.Check(((INativeSubagentDispatcher)dynamicWrapper).IsActive, "dynamic active provider");
-                active = false;
-                checks.Check(!((INativeSubagentDispatcher)dynamicWrapper).IsActive, "provider revocation");
-                checks.Check(dynamicEngine.CurrentPlanSnippet is null, "revoked wrapper retains existing engine contract");
-                var bare = new SubagentDispatcher(capabilities, runner);
-                checks.Check(!((INativeSubagentDispatcher)bare).IsActive, "bare wrapper remains inactive");
+            await using var extRuntime = await StartSubagentsAsync(root);
+            var builtin = new ProductionToolDispatcher(root);
+            await using var mcp = McpManager.Create([]);
+            IPureToolDispatcher capabilities = new McpGatewayDispatcher(
+                new SkillAwareDispatcher(builtin, SkillRegistry.Discover(root, root)), mcp);
+            var runtime = extRuntime.Services.Get<INativeSubagentFactory>()!.Create(new NoNetwork(), capabilities, null, root, []);
+            var wrapped = runtime.Wrap(capabilities);
+            var engine = new PureCSharpAgentEngine(wrapped, new NoNetwork()) { Primitives = builtin };
+            engine.Mode = PermissionMode.Plan;
+            checks.Check(((INativeSubagentDispatcher)wrapped).IsActive, "factory wrapper activity");
+            checks.Check(builtin.Mode == PermissionMode.Plan, "factory MCP Skill mode propagation");
+            var plan = await wrapped.DispatchAsync(new PureToolCall("plan", "update_plan",
+                "{\"steps\":[{\"title\":\"factory-chain-proof\",\"status\":\"in_progress\"}]}"));
+            checks.Check(plan.Success, "plan update through factory wrapper");
+            checks.Check(engine.CurrentPlanSnippet?.Contains("factory-chain-proof") == true,
+                "factory plan snippet propagation");
+            var blocked = await wrapped.DispatchAsync(new PureToolCall("write", "write_file", "{}"));
+            checks.Check(!blocked.Success && blocked.Content.Contains("Plan"),
+                "Plan blocks mutation before argument validation");
+            var runner = new SubagentRunner(AgentRegistry.Discover(root), new NoNetwork(), capabilities, null, root, []);
+            var active = true;
+            var dynamicWrapper = new SubagentDispatcher(capabilities, runner) { ActiveProvider = () => active };
+            var dynamicEngine = new PureCSharpAgentEngine(dynamicWrapper, new NoNetwork());
+            checks.Check(((INativeSubagentDispatcher)dynamicWrapper).IsActive, "dynamic active provider");
+            active = false;
+            checks.Check(!((INativeSubagentDispatcher)dynamicWrapper).IsActive, "provider revocation");
+            checks.Check(dynamicEngine.CurrentPlanSnippet is null, "revoked wrapper retains existing engine contract");
+            var bare = new SubagentDispatcher(capabilities, runner);
+            checks.Check(!((INativeSubagentDispatcher)bare).IsActive, "bare wrapper remains inactive");
 
-                await TestSubagentConcurrencyIdentityAsync(checks, root);
-            }
-            finally
-            {
-                await scope.DisposeAsync();
-            }
+            await TestSubagentConcurrencyIdentityAsync(checks, root);
         }
         finally
         {
             TestTemp.Delete(root);
         }
+    }
+
+    internal static async Task<ExtensionRuntime> StartSubagentsAsync(string root)
+    {
+        var extRoot = Directory.CreateDirectory(Path.Combine(root, "_ext-" + Guid.NewGuid().ToString("N"))).FullName;
+        var pkgDir = Directory.CreateDirectory(Path.Combine(extRoot, "subagents")).FullName;
+        File.WriteAllText(Path.Combine(pkgDir, "manifest.json"),
+            """{"sdk":2,"id":"workspace.subagents","name":"Subagents","version":"1.0.0","category":"workspace","enabledByDefault":true,"fumo":"Fufucode.Extensions.Subagents.dll"}""");
+        var dataRoot = Directory.CreateDirectory(Path.Combine(root, "_data-" + Guid.NewGuid().ToString("N"))).FullName;
+        var runtime = new ExtensionRuntime(new()
+        {
+            DataRoot = dataRoot,
+            Face = null,
+            Roots = [extRoot],
+            Factories = new Dictionary<string, Func<IReadOnlyList<IExtension>>>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["workspace.subagents"] = () => [new SubagentExtension()],
+            },
+            WatchState = false,
+        });
+        await runtime.StartAsync(root);
+        return runtime;
     }
 
     private static async Task TestSubagentConcurrencyIdentityAsync(Checks checks, string root)

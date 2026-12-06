@@ -10,7 +10,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Fufucode.Core.Backend;
-using Fufucode.Core.Plugins;
+using Fufucode.Extensions.ReverseLab;
 
 namespace Fufucode.App.Backend.Tests;
 

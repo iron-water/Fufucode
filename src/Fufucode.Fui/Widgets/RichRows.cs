@@ -394,7 +394,7 @@ internal sealed partial class RichRows
                     i++;
                 }
             }
-            // Closed fenced blocks for Mermaid, Rich Diagrams, Diagram Plugins, TikZ, Typst, and Math/LaTeX
+            // Closed fenced blocks for Mermaid, Rich Diagrams, Diagram Extensions, TikZ, Typst, and Math/LaTeX
             else if (prior.Count == 0 && ink == Ink.CodeFence &&
                      IsSpecialFence(fence.Language, allowMarkdown, allowMath) &&
                      MarkdownLines.TryClosingFence(lines, i + 1, fence, out var specialClose))
@@ -562,7 +562,7 @@ internal sealed partial class RichRows
         AppendAttached(attached, width, cell);
     }
 
-    // ─── Special Fence Dispatch (Mermaid, Rich Diagrams, Plugins, TikZ, Typst, Math) ───
+    // ─── Special Fence Dispatch (Mermaid, Rich Diagrams, Extensions, TikZ, Typst, Math) ───
 
     private bool IsSpecialFence(string? fenceLanguage, bool allowMarkdown, bool allowMath)
     {

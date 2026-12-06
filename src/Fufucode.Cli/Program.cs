@@ -34,6 +34,11 @@ public static class Program
                 return 0;
             }
 
+            if (options.Command == "chat" && options.Arguments.Count > 0 && !options.LiteralArguments &&
+                options.Arguments[0].StartsWith("--", StringComparison.Ordinal) &&
+                !options.Arguments.SequenceEqual(["--continue"]))
+                throw new ArgumentException("Invalid chat option or missing prompt.");
+
             string? pipedInput = null;
             if (Console.IsInputRedirected && options.Command is "" or "chat")
             {

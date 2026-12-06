@@ -73,21 +73,25 @@ public sealed class ExtensionStateStore : IDisposable
 
     public void Reload()
     {
-        Dictionary<string, bool> loaded;
-        try { loaded = Read(); }
-        catch (IOException) { return; } // 写入方正在替换文件；替换完成会再触发一次。
+        var changed = false;
         lock (_gate)
         {
+            Dictionary<string, bool> loaded;
+            try { loaded = Read(); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { return; } // 写入方正在替换文件；替换完成会再触发一次。
             if (loaded.Count == _explicit.Count && loaded.All(p => _explicit.TryGetValue(p.Key, out var v) && v == p.Value)) return;
             _explicit = loaded;
+            changed = true;
         }
-        Changed?.Invoke();
+        if (changed) Changed?.Invoke();
     }
 
     private Dictionary<string, bool> Read()
     {
         if (!File.Exists(_path)) return new(StringComparer.OrdinalIgnoreCase);
-        var json = File.ReadAllText(_path);
+        using var stream = new FileStream(_path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var reader = new StreamReader(stream);
+        var json = reader.ReadToEnd();
         var file = string.IsNullOrWhiteSpace(json) ? null : JsonSerializer.Deserialize(json, ExtensionStateJson.Default.ExtensionStateFile);
         return new(file?.Enabled ?? [], StringComparer.OrdinalIgnoreCase);
     }
@@ -99,7 +103,18 @@ public sealed class ExtensionStateStore : IDisposable
         {
             File.WriteAllText(temp, JsonSerializer.Serialize(new ExtensionStateFile(new(states, StringComparer.Ordinal)),
                 ExtensionStateJson.Default.ExtensionStateFile));
-            File.Move(temp, _path, overwrite: true);
+            for (var attempt = 0; ; attempt++)
+            {
+                try
+                {
+                    File.Move(temp, _path, overwrite: true);
+                    break;
+                }
+                catch (Exception ex) when (attempt < 5 && ex is IOException or UnauthorizedAccessException)
+                {
+                    Thread.Sleep(15);
+                }
+            }
         }
         finally
         {

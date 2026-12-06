@@ -172,7 +172,7 @@ internal static class CliTests
         var layout = new AppDataLayout(Path.Combine(root, "tmp", "cli-session-tests", Guid.NewGuid().ToString("N")));
         var project = Path.Combine(layout.Root, "project"); var foreign = Path.Combine(layout.Root, "foreign");
         Directory.CreateDirectory(project); Directory.CreateDirectory(foreign);
-        var manager = new PersistentSessionManager(dotnet, fake, layout, requireApprovalBridge: false);
+        var manager = new PersistentSessionManager(dotnet, fake, layout, requireApprovalBridge: false) { Backends = TestBackends.All };
         string id; string file;
         await using (var session = await manager.CreateAsync(project, backend: BackendId.Pi))
         {
@@ -208,18 +208,18 @@ internal static class CliTests
 
     private static async Task TestDispatchAsync()
     {
-        var oldOut = Console.Out; var oldError = Console.Error;
+        var oldIn = Console.In; var oldOut = Console.Out; var oldError = Console.Error;
         using var output = new StringWriter(); using var errors = new StringWriter();
         try
         {
-            Console.SetOut(output); Console.SetError(errors);
+            Console.SetIn(TextReader.Null); Console.SetOut(output); Console.SetError(errors);
             foreach (var args in new[] { new[] { "approve", "list", "--json" }, new[] { "sessions", "show" },
                 new[] { "models", "set" }, new[] { "chat", "--unknown" }, new[] { "--project" } })
                 if (await Fufucode.Cli.Program.Main(args) != 2) throw new Exception("CLI incomplete command did not return exit 2.");
             if (errors.ToString().Length == 0 || output.ToString().Length != 0)
                 throw new Exception("CLI incomplete command diagnostics did not stay on stderr.");
         }
-        finally { Console.SetOut(oldOut); Console.SetError(oldError); }
+        finally { Console.SetIn(oldIn); Console.SetOut(oldOut); Console.SetError(oldError); }
         Console.WriteLine("PASS CLI incomplete commands return exit 2 with diagnostics only on stderr");
         var literal = CliOptions.Parse(["chat", "--json", "--", "--project", "literal prompt"]);
         Check(literal.LiteralArguments && literal.Arguments.SequenceEqual(["--project", "literal prompt"]),

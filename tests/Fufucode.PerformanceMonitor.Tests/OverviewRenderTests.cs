@@ -4,7 +4,7 @@ using Avalonia.Headless;
 using Avalonia.LogicalTree;
 using Fufucode.Core.Backend;
 using Fufucode.Core.Diagnostics;
-using Fufucode.Plugins.PerformanceMonitor;
+using Fufucode.Extensions.PerformanceMonitor;
 using static Fufucode.PerformanceMonitor.Tests.TestUtil;
 
 namespace Fufucode.PerformanceMonitor.Tests;

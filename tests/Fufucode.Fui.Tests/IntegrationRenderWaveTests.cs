@@ -1,7 +1,7 @@
 using System.Buffers.Binary;
 using System.Threading.Channels;
 using Fufucode.Core.Backend;
-using Fufucode.Core.Plugins;
+using Fufucode.Core.Extensions;
 using SkiaSharp;
 
 namespace Fufucode.Fui.Tests;
@@ -18,7 +18,7 @@ internal static class IntegrationRenderWaveTests
         TestSizedEmbeddedImagesThroughRichRows();
         TestMathChemistryTikzAndTypstThroughRichRowsAndLayout();
         TestRichDiagramsAndStreamingCheckpointGuard();
-        TestOptionalDiagramPluginsAndMarketplaceThroughRichRows();
+        await TestOptionalDiagramExtensionsThroughRichRowsAsync();
         TestSettingsGuiControlsConfigAndMathSyntaxCommand();
         TestRendererContractDocumentation();
         await TestBuiltinRichRenderingSkillDiscoveryAndPrefixParityAsync();
@@ -414,21 +414,30 @@ internal static class IntegrationRenderWaveTests
             Eq(expected.Rows[i].Text, inc.Rows[i].Text, $"streamed row[{i}] text matches full render");
     }
 
-    private static void TestOptionalDiagramPluginsAndMarketplaceThroughRichRows()
+    private static async Task TestOptionalDiagramExtensionsThroughRichRowsAsync()
     {
-        // 1. Marketplace registration: optional, NOT default-installed!
-        var pumlDef = PluginMarketplaceCatalog.Find("diagram.plantuml");
-        var drawioDef = PluginMarketplaceCatalog.Find("diagram.drawio");
-        Require(pumlDef is { DefaultInstalled: false, DefaultEnabled: false },
-            "diagram.plantuml registered in PluginMarketplaceCatalog with DefaultInstalled=false");
-        Require(drawioDef is { DefaultInstalled: false, DefaultEnabled: false },
-            "diagram.drawio registered in PluginMarketplaceCatalog with DefaultInstalled=false");
+        // 1. Catalog discovery: optional, NOT enabled by default!
+        var defaultCatalog = ExtensionCatalog.ScanDefault();
+        var pumlPkg = defaultCatalog.Find("diagram.plantuml");
+        var drawioPkg = defaultCatalog.Find("diagram.drawio");
+        Require(pumlPkg is { Manifest.EnabledByDefault: false },
+            "diagram.plantuml discovered in ExtensionCatalog with EnabledByDefault=false");
+        Require(drawioPkg is { Manifest.EnabledByDefault: false },
+            "diagram.drawio discovered in ExtensionCatalog with EnabledByDefault=false");
 
-        var root = NewTempDir("int-plugins");
+        var root = NewTempDir("int-extensions");
         try
         {
             var emptyData = root.CreateSubdirectory("empty-data").FullName;
-            using var emptyHost = new FuiDiagramPluginHost(emptyData, readEnvironmentOverride: false);
+            await using var emptyRuntime = new ExtensionRuntime(new()
+            {
+                DataRoot = emptyData,
+                Face = ExtensionFaces.Fui,
+                Roots = [],
+                WatchState = false,
+            });
+            await emptyRuntime.StartAsync(projectPath: null);
+            using var emptyHost = new FuiDiagramHost(emptyRuntime);
 
             var pumlMd = """
                 ```plantuml
@@ -437,24 +446,35 @@ internal static class IntegrationRenderWaveTests
                 @enduml
                 ```
                 """;
-            var missingRows = new RichRows { PluginHost = emptyHost };
+            var missingRows = new RichRows { DiagramHost = emptyHost };
             missingRows.Project(pumlMd, 80, DarkCell, allowMarkdown: true, allowMath: true, resolveImage: null);
             var missingText = string.Join('\n', missingRows.Rows.Select(r => r.Text));
             Require(missingRows.Rows.All(r => r.Images is null) &&
-                    missingText.Contains("diagram.plantuml", StringComparison.Ordinal) &&
                     missingText.Contains("Alice -> Bob", StringComparison.Ordinal),
-                "uninstalled PlantUML plugin emits honest notice and preserves fenced source");
+                "disabled/missing PlantUML extension preserves fenced source without fabricated images");
 
-            // 2. Install built plugin payloads into isolated dataRoot and verify end-to-end RichRows fence + file rendering!
+            // 2. Enable diagram extensions in isolated runtime and verify end-to-end RichRows fence + file rendering!
             var activeData = root.CreateSubdirectory("active-data").FullName;
-            CopyBuiltPlugin(activeData, "diagram.plantuml", "diagram-plantuml", "Fufucode.Extensions.DiagramPlantUml");
-            CopyBuiltPlugin(activeData, "diagram.drawio", "diagram-drawio", "Fufucode.Extensions.DiagramDrawio");
+            var extRoot = root.CreateSubdirectory("ext").FullName;
+            CopyBuiltExtension(extRoot, "diagram-plantuml", "Fufucode.Extensions.DiagramPlantUml");
+            CopyBuiltExtension(extRoot, "diagram-drawio", "Fufucode.Extensions.DiagramDrawio");
 
-            using var activeHost = new FuiDiagramPluginHost(activeData, readEnvironmentOverride: false);
-            var activeRows = new RichRows { PluginHost = activeHost };
+            await using var activeRuntime = new ExtensionRuntime(new()
+            {
+                DataRoot = activeData,
+                Face = ExtensionFaces.Fui,
+                Roots = [extRoot],
+                WatchState = false,
+            });
+            await activeRuntime.StartAsync(projectPath: null);
+            await activeRuntime.SetEnabledAsync("diagram.plantuml", true);
+            await activeRuntime.SetEnabledAsync("diagram.drawio", true);
+            using var activeHost = new FuiDiagramHost(activeRuntime);
+
+            var activeRows = new RichRows { DiagramHost = activeHost };
             activeRows.Project(pumlMd, 80, DarkCell, allowMarkdown: true, allowMath: true, resolveImage: null);
             Require(activeRows.Rows.Any(r => r.Images?.Count > 0),
-                "installed PlantUML plugin renders ```plantuml fence to SIXEL strips via RichRows");
+                "enabled PlantUML extension renders ```plantuml fence to SIXEL strips via RichRows");
 
             // Embedded .drawio file reference via ![arch](arch.drawio)
             var projDir = root.CreateSubdirectory("proj").FullName;
@@ -476,11 +496,11 @@ internal static class IntegrationRenderWaveTests
                 </diagram></mxfile>
                 """);
 
-            var fileRows = new RichRows { PluginHost = activeHost };
+            var fileRows = new RichRows { DiagramHost = activeHost };
             fileRows.Project("架构图：\n![架构](arch.drawio)", 80, DarkCell, allowMarkdown: true, allowMath: true,
                 resolveImage: null, projectRoot: projDir);
             Require(fileRows.Rows.Any(r => r.Images?.Count > 0),
-                "embedded ![架构](arch.drawio) renders via FuiDiagramPluginHost.RenderFile in RichRows: " +
+                "embedded ![架构](arch.drawio) renders via FuiDiagramHost.RenderFile in RichRows: " +
                 string.Join(" | ", fileRows.Rows.Select(r => $"{r.Text}(img={r.Images?.Count ?? 0})")));
         }
         finally
@@ -985,36 +1005,18 @@ internal static class IntegrationRenderWaveTests
         return data.ToArray();
     }
 
-    private static void CopyBuiltPlugin(string dataRoot, string pluginId, string slug, string assemblyName)
+    private static void CopyBuiltExtension(string extRoot, string slug, string assemblyName)
     {
         var dllName = assemblyName + ".dll";
-        var dir = FindBuiltPluginDir(pluginId, slug, assemblyName, dllName);
-        var dest = Directory.CreateDirectory(Path.Combine(dataRoot, "plugins", pluginId)).FullName;
+        var dir = FindBuiltExtensionDir(slug, assemblyName, dllName);
+        var dest = Directory.CreateDirectory(Path.Combine(extRoot, slug)).FullName;
         File.Copy(Path.Combine(dir, dllName), Path.Combine(dest, dllName), overwrite: true);
         File.Copy(Path.Combine(dir, "manifest.json"), Path.Combine(dest, "manifest.json"), overwrite: true);
     }
 
-    private static string FindBuiltPluginDir(string pluginId, string slug, string assemblyName, string dllName)
+    private static string FindBuiltExtensionDir(string slug, string assemblyName, string dllName)
     {
         var candidates = new List<string>();
-        var cur = Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory);
-        for (var i = 0; i < 4; i++)
-        {
-            var parent = Directory.GetParent(cur);
-            if (parent is null) break;
-            cur = parent.FullName;
-            var sib = Path.Combine(cur, assemblyName);
-            if (Directory.Exists(sib))
-            {
-                candidates.Add(Path.Combine(sib, "release"));
-                candidates.Add(Path.Combine(sib, "Release"));
-                candidates.Add(Path.Combine(sib, "Release", "net11.0"));
-                candidates.Add(Path.Combine(sib, "debug"));
-                candidates.Add(Path.Combine(sib, "Debug"));
-                candidates.Add(Path.Combine(sib, "Debug", "net11.0"));
-            }
-        }
-
         foreach (var start in new[] { AppContext.BaseDirectory, Directory.GetCurrentDirectory() })
         {
             var d = new DirectoryInfo(start);
@@ -1023,9 +1025,9 @@ internal static class IntegrationRenderWaveTests
                 if (Directory.Exists(Path.Combine(d.FullName, "ext")) &&
                     Directory.Exists(Path.Combine(d.FullName, "src", "Fufucode.Fui")))
                 {
+                    candidates.Add(Path.Combine(d.FullName, "out", "ext", slug));
                     candidates.Add(Path.Combine(d.FullName, "ext", slug, "bin", "Release", "net11.0"));
                     candidates.Add(Path.Combine(d.FullName, "ext", slug, "bin", "Debug", "net11.0"));
-                    candidates.Add(Path.Combine(d.FullName, "out", "ext", pluginId));
                     break;
                 }
             }
@@ -1036,7 +1038,7 @@ internal static class IntegrationRenderWaveTests
             if (File.Exists(Path.Combine(c, dllName)) && File.Exists(Path.Combine(c, "manifest.json")))
                 return c;
         }
-        throw new FileNotFoundException($"Built plugin payload not found for {pluginId} ({dllName}).");
+        throw new FileNotFoundException($"Built extension payload not found for {slug} ({dllName}).");
     }
 
     private static DirectoryInfo NewTempDir(string prefix)

@@ -1,7 +1,7 @@
 using System;
 using System.IO;
 using System.Threading.Tasks;
-using Fufucode.Core.Plugins;
+using Fufucode.Extensions.ReverseLab;
 
 namespace Fufucode.App.Backend.Tests;
 

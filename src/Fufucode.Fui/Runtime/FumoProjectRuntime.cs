@@ -29,6 +29,9 @@ internal sealed class FumoProjectRuntime
     public ICredentialResolver Credentials { get; }
     public BrowserRelayServer Relay => _relay;
 
+    /// <summary>测试接缝：按扩展 ID 注入内存夹具，不加载磁盘程序集。</summary>
+    internal static IReadOnlyDictionary<string, Func<IReadOnlyList<IExtension>>>? ExtensionFactoriesForTesting { get; set; }
+
     public FumoProjectRuntime(AppDataLayout layout)
     {
         _layout = layout;
@@ -42,6 +45,7 @@ internal sealed class FumoProjectRuntime
         {
             DataRoot = layout.Root,
             Face = ExtensionFaces.Fui,
+            Factories = ExtensionFactoriesForTesting,
             Interaction = () => Interaction,
         });
         Manager.Backends = Extensions.Backends;

@@ -70,8 +70,8 @@ internal static class Program
             }
             if (args.Length == 1 && args[0] == "--plugin-dist-only")
             {
-                PluginDistributionInstallTests.Run(checks);
-                Console.WriteLine("插件分发安装：" + checks.Passed + " 项断言");
+                await PluginDistributionInstallTests.RunAsync(checks);
+                Console.WriteLine("扩展分发与加载：" + checks.Passed + " 项断言");
                 return 0;
             }
             if (args.Length == 1 && args[0] == "--updates-only")
@@ -115,7 +115,7 @@ internal static class Program
             await NativeProtocolClientTests.RunAsync(checks);
             PluginMarketplaceTests.Run(checks);
             await PluginCapabilityTests.RunAsync(checks);
-            PluginDistributionInstallTests.Run(checks);
+            await PluginDistributionInstallTests.RunAsync(checks);
             await PluginDependencyTests.RunAsync(checks);
             await AppUpdateServiceTests.RunAsync(checks);
             await UpdateDiscoveryTests.RunAsync(checks);

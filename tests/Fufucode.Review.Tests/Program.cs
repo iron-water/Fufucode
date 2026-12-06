@@ -1,25 +1,22 @@
-using System.Security.Cryptography;
 using System.Text.Json;
 using Fufucode.Core;
 using Fufucode.Core.Backend;
-using Fufucode.Core.Plugins;
+using Fufucode.Core.Extensions;
+using Fufucode.Extensions.Speech;
 
 var failures = 0;
 var tests = new (string, Func<Task>)[]
 {
     ("failed state persistence is not reported as success", StateFailure),
-    ("registration conflict does not leave partial tools", RegistryConflict),
-    ("unregister cannot revoke another handler's tool", RegistryOwner),
-    ("dependency path traversal is rejected", DependencyTraversal),
-    ("corrupt shared dependency retains other consumers", DependencyCorruption),
-    ("two files of one dependency version coexist", DependencyFiles),
-    ("failed install does not become installed", InvalidInstall),
-    ("manifest entry assembly is loaded for service plugins", ServiceManifest),
-    ("failed initialization preserves previous installation", FailedInitialization),
-    ("install copies nested resources", NestedResources),
-    ("update keeps a disabled plugin disabled", DisabledUpdate),
-    ("failed update retains old payload", FailedUpdate),
-    ("partial activation does not leave ghost contributions", PartialActivationRollback),
+    ("tool conflict does not leave partial tools", ToolsConflict),
+    ("dispose handle cannot revoke another extension's tool", ToolsOwner),
+    ("invalid manifest sdk is surfaced as scan error", InvalidManifestScanError),
+    ("missing assembly is reported as failed and not active", MissingAssemblyFails),
+    ("service extension assembly loads and withdraws service on disable", ServiceManifest),
+    ("failed activation is not reported active and records error", FailedActivation),
+    ("disabled extension is not initialized on rescan", DisabledRescan),
+    ("partial activation rolls back contributions cleanly", PartialActivationRollback),
+    ("dependency ordering starts provider before consumer and stops consumer first", DependencyOrdering),
 };
 foreach (var (name, run) in tests)
 {
@@ -35,234 +32,202 @@ static void Reject(Action action)
     try { action(); } catch { return; }
     throw new Exception("operation unexpectedly succeeded");
 }
+
 static Task StateFailure()
 {
     using var f = new Fixture();
-    Directory.CreateDirectory(Path.Combine(f.Root, "plugins.json"));
-    Reject(() => f.Store.Install("agent.browser-use"));
-    Check(!f.Store.IsActive("agent.browser-use"), "failed write changed in-memory state");
+    Directory.CreateDirectory(Path.Combine(f.DataRoot, "extensions.json"));
+    using var store = new ExtensionStateStore(f.DataRoot, watch: false);
+    Reject(() => store.SetEnabled("agent.browser-use", true));
+    Check(store.Explicit("agent.browser-use") is null, "failed write changed in-memory state");
     return Task.CompletedTask;
 }
-static Task RegistryConflict()
+
+static Task ToolsConflict()
 {
-    using var f = new Fixture();
-    f.EnablePayload("agent.browser-use");
-    f.Store.Install("agent.browser-use");
-    var owner = new Handler("owned");
-    f.Registry.Register(owner);
-    Reject(() => f.Registry.Register(new Handler("ghost", "owned")));
-    Check(f.Registry.ActiveToolNames.SequenceEqual(new[] { "owned" }), "rejected registration left a ghost tool");
-    f.Registry.Refresh();
+    var tools = new ExtensionTools();
+    using var first = tools.Add("ext.a", new Provider("owned"));
+    Reject(() => tools.Add("ext.b", new Provider("ghost", "owned")));
+    Check(tools.Capabilities.Select(c => c.Descriptor.Name).SequenceEqual(["owned"]), "rejected registration left a ghost tool");
     return Task.CompletedTask;
 }
-static Task RegistryOwner()
+
+static Task ToolsOwner()
 {
-    using var f = new Fixture();
-    f.EnablePayload("agent.browser-use");
-    f.Store.Install("agent.browser-use");
-    f.Registry.Register(new Handler("owned"));
-    Check(!f.Registry.Unregister(new Handler("owned")), "unregistered foreign handler claimed success");
-    Check(f.Registry.ActiveToolNames.Contains("owned"), "original tool was removed");
+    var tools = new ExtensionTools();
+    using var first = tools.Add("ext.a", new Provider("owned"));
+    var second = tools.Add("ext.b", new Provider("other"));
+    second.Dispose();
+    Check(tools.Capabilities.Select(c => c.Descriptor.Name).SequenceEqual(["owned"]), "disposing another handle removed owner's tool");
     return Task.CompletedTask;
 }
-static Task DependencyTraversal()
+
+static Task InvalidManifestScanError()
 {
     using var f = new Fixture();
-    var source = f.Source("dist");
-    File.WriteAllText(Path.Combine(source, "lib.dll"), "payload");
-    var deps = new PluginDependencyStore(f.Layout.PluginsDirectory);
-    Reject(() => deps.ResolveAndAcquire(new("../escaped", "1", null, "lib.dll"), "a", source));
-    Check(!Directory.Exists(Path.Combine(f.Layout.PluginsDirectory, "escaped")), "wrote outside dependency pool");
+    var badDir = Directory.CreateDirectory(Path.Combine(f.ExtRoot, "bad-v1")).FullName;
+    File.WriteAllText(Path.Combine(badDir, "manifest.json"), """{"id":"legacy.v1","version":"1.0.0","entryAssembly":"legacy.dll"}""");
+    var catalog = ExtensionCatalog.Scan([f.ExtRoot]);
+    Check(catalog.All.Count == 0 && catalog.Errors.Count == 1, "legacy v1 manifest must fail scan and be surfaced in Errors");
     return Task.CompletedTask;
 }
-static Task DependencyCorruption()
+
+static async Task MissingAssemblyFails()
 {
     using var f = new Fixture();
-    var source = f.Source("dist");
-    File.WriteAllText(Path.Combine(source, "lib.dll"), "valid");
-    var deps = new PluginDependencyStore(f.Layout.PluginsDirectory);
-    var path = deps.ResolveAndAcquire(new("lib", "1", Sha(Path.Combine(source, "lib.dll")), "lib.dll"), "a", source);
-    Reject(() => deps.ResolveAndAcquire(new("lib", "1", new string('0', 64), "lib.dll"), "b", source));
-    Check(File.Exists(path) && File.ReadAllText(path) == "valid", "failed second install destroyed first consumer's dependency");
-    return Task.CompletedTask;
+    f.WriteManifest("missing", "fixture.missing", enabledByDefault: true, fumo: "missing.dll");
+    await using var runtime = f.Runtime();
+    await runtime.StartAsync(projectPath: null);
+    var status = runtime.Status("fixture.missing");
+    Check(status is { Phase: ExtensionPhase.Failed, Error.Length: > 0 } && !runtime.IsActive("fixture.missing"),
+        "missing DLL must enter Failed state with real diagnostic");
 }
-static Task DependencyFiles()
-{
-    using var f = new Fixture();
-    var source = f.Source("dist");
-    File.WriteAllText(Path.Combine(source, "a.dll"), "a");
-    File.WriteAllText(Path.Combine(source, "b.dll"), "b");
-    var deps = new PluginDependencyStore(f.Layout.PluginsDirectory);
-    var a = new PluginDependencyDeclaration("lib", "1", null, "a.dll");
-    var b = new PluginDependencyDeclaration("lib", "1", null, "b.dll");
-    var pa = deps.ResolveAndAcquire(a, "a", source);
-    var pb = deps.ResolveAndAcquire(b, "b", source);
-    Check(File.Exists(pa) && File.Exists(pb), "second file deleted the first");
-    deps.ReleaseDependencies("a", new[] { a });
-    Check(File.Exists(pb), "removing one file deleted another consumer's file");
-    return Task.CompletedTask;
-}
-static async Task InvalidInstall()
-{
-    using var f = new Fixture();
-    await using var pm = f.Manager();
-    var source = f.Source("bad");
-    File.WriteAllText(Path.Combine(source, "manifest.json"), """{"id":"service.speech-synthesis","version":"1.0.0","entryAssembly":"missing.dll"}""");
-    Reject(() => pm.InstallPackage("service.speech-synthesis", source));
-    Check(!f.Store.IsActive("service.speech-synthesis"), "missing DLL was marked installed");
-}
+
 static async Task ServiceManifest()
 {
     using var f = new Fixture();
-    await using var pm = f.Manager();
-    var source = f.Source("speech");
-    var assembly = typeof(Fufucode.Extensions.Speech.SpeechPluginPackage).Assembly;
-    File.Copy(assembly.Location, Path.Combine(source, Path.GetFileName(assembly.Location)));
-    File.WriteAllText(Path.Combine(source, "manifest.json"), JsonSerializer.Serialize(new
+    var assembly = typeof(SpeechExtension).Assembly;
+    var extDir = Directory.CreateDirectory(Path.Combine(f.ExtRoot, "speech")).FullName;
+    File.Copy(assembly.Location, Path.Combine(extDir, Path.GetFileName(assembly.Location)));
+    File.WriteAllText(Path.Combine(extDir, "manifest.json"), JsonSerializer.Serialize(new
     {
-        id = "service.speech-synthesis", version = "1.0.0",
-        entryAssembly = Path.GetFileName(assembly.Location),
-        packageType = typeof(Fufucode.Extensions.Speech.SpeechPluginPackage).FullName
+        sdk = 2,
+        id = "service.speech-synthesis",
+        name = "语音朗读",
+        version = "1.0.0",
+        category = "service",
+        enabledByDefault = false,
+        fumo = Path.GetFileName(assembly.Location),
     }));
-    pm.InstallPackage("service.speech-synthesis", source);
-    var active = (System.Collections.IDictionary)typeof(PluginPackageManager)
-        .GetField("_activePlugins", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(pm)!;
-    Check(active.Contains("service.speech-synthesis"), "market state succeeded but service was never loaded");
-    // 宿主只认插件激活时登记的服务：未登记时朗读入口必须整条不可用，而不是留一个空实现。
-    Check(PluginPackageManager.ActiveSpeechService is not null,
-        "activated speech plugin registered its service for the host");
-    pm.UninstallPackage("service.speech-synthesis");
-    Check(PluginPackageManager.ActiveSpeechService is null,
-        "uninstalled speech plugin withdrew its service from the host");
-    Check(!pm.HasPhysicalPayload("service.speech-synthesis"), "payload remains after uninstall");
+    await using var runtime = f.Runtime();
+    await runtime.StartAsync(projectPath: null);
+    Check(runtime.Services.Get<ISpeechService>() is null, "disabled speech extension must not provide service");
+    await runtime.SetEnabledAsync("service.speech-synthesis", true);
+    Check(runtime.IsActive("service.speech-synthesis"), "enabled speech extension must become active");
+    Check(runtime.Services.Get<ISpeechService>() is not null, "activated speech extension registered its service");
+    await runtime.SetEnabledAsync("service.speech-synthesis", false);
+    Check(runtime.Services.Get<ISpeechService>() is null, "disabled speech extension withdrew its service");
 }
-static async Task FailedInitialization()
+
+static async Task FailedActivation()
 {
     using var f = new Fixture();
-    await using var pm = f.Manager();
-    PluginPackageManager.RegisterPackageFactory("agent.browser-use", () => new Package { Fail = true });
-    Reject(() => pm.InstallPackage("agent.browser-use"));
-    Check(!f.Store.IsActive("agent.browser-use"), "initialization failure was marked installed");
-    Check(!pm.HasPhysicalPayload("agent.browser-use"), "failed first install left payload");
+    f.WriteManifest("fail", "fixture.fail", enabledByDefault: true);
+    await using var runtime = f.Runtime(new() { ["fixture.fail"] = () => [new TestExtension { Fail = true }] });
+    await runtime.StartAsync(projectPath: null);
+    var status = runtime.Status("fixture.fail");
+    Check(status is { Phase: ExtensionPhase.Failed, Error.Length: > 0 } && !runtime.IsActive("fixture.fail"),
+        "activation failure must record error and not be active");
 }
-static async Task NestedResources()
+
+static async Task DisabledRescan()
 {
     using var f = new Fixture();
-    await using var pm = f.Manager();
-    PluginPackageManager.RegisterPackageFactory("agent.browser-use", () => new Package());
-    var source = f.PackageSource("v1");
-    Directory.CreateDirectory(Path.Combine(source, "assets"));
-    File.WriteAllText(Path.Combine(source, "assets", "sample.txt"), "resource");
-    pm.InstallPackage("agent.browser-use", source);
-    Check(File.Exists(Path.Combine(f.Layout.PluginDirectory("agent.browser-use"), "assets", "sample.txt")), "nested asset missing");
+    f.WriteManifest("dis", "fixture.disabled", enabledByDefault: false);
+    var starts = 0;
+    await using var runtime = f.Runtime(new() { ["fixture.disabled"] = () => [new TestExtension { Started = () => starts++ }] });
+    await runtime.StartAsync(projectPath: null);
+    await runtime.RescanAsync();
+    Check(starts == 0 && !runtime.IsActive("fixture.disabled"), "disabled extension must never initialize on rescan");
 }
-static async Task DisabledUpdate()
-{
-    using var f = new Fixture();
-    await using var pm = f.Manager();
-    var initializations = 0;
-    PluginPackageManager.RegisterPackageFactory("agent.browser-use", () => new Package { Started = () => initializations++ });
-    pm.InstallPackage("agent.browser-use", f.PackageSource("v1"));
-    pm.SetPackageEnabled("agent.browser-use", false);
-    var before = initializations;
-    pm.UpdatePackage("agent.browser-use", f.PackageSource("v2"));
-    Check(initializations == before && !f.Store.IsActive("agent.browser-use"), "disabled update initialized services");
-}
-static async Task FailedUpdate()
-{
-    using var f = new Fixture();
-    await using var pm = f.Manager();
-    PluginPackageManager.RegisterPackageFactory("agent.browser-use", () => new Package());
-    pm.InstallPackage("agent.browser-use", f.PackageSource("v1"));
-    var calls = 0;
-    PluginPackageManager.RegisterPackageFactory("agent.browser-use", () => new Package { Fail = ++calls == 1 });
-    Reject(() => pm.UpdatePackage("agent.browser-use", f.PackageSource("v2")));
-    Check(File.ReadAllText(Path.Combine(f.Layout.PluginDirectory("agent.browser-use"), "version.txt")) == "v1",
-        "failed update did not restore old files");
-}
+
 static async Task PartialActivationRollback()
 {
     using var f = new Fixture();
-    await using var pm = f.Manager();
-    const string id = "workspace.library";
-    // 模拟已安装状态与真实载荷：ActivatePluginLocked 走工厂，不需要真实程序集。
-    var payload = f.Layout.PluginDirectory(id);
-    Directory.CreateDirectory(payload);
-    File.WriteAllText(Path.Combine(payload, "manifest.json"), """{"id":"workspace.library"}""");
-    f.Store.Install(id);
-    PluginPackageManager.RegisterPackageFactory(id, () => new PartialPackage());
-    try
-    {
-        pm.InitializeInstalledPlugins();
-        Check(!pm.GetActivePluginIds().Contains(id), "failed activation is not reported as active");
-        Check(pm.LoadErrors.ContainsKey(id), "failed activation is reported in load errors");
-        Check(!PluginContentRegistry.IsContentLanguage("review-partial"),
-            "content contribution registered before the failure is withdrawn");
-    }
-    finally
-    {
-        PluginContentRegistry.Unregister(id);
-        PluginPackageManager.UnregisterPackageFactory(id);
-    }
+    f.WriteManifest("partial", "fixture.partial", enabledByDefault: true);
+    await using var runtime = f.Runtime(new() { ["fixture.partial"] = () => [new PartialExtension()] });
+    await runtime.StartAsync(projectPath: null);
+    Check(!runtime.IsActive("fixture.partial"), "failed activation is not reported as active");
+    Check(runtime.Status("fixture.partial")?.Error is { Length: > 0 }, "failed activation is reported in status error");
+    Check(runtime.Panels.For("fixture.partial").Count == 0, "panel contribution registered before failure is withdrawn");
+    Check(runtime.Tools.ByExtension.Count == 0, "tool contribution registered before failure is withdrawn");
 }
 
-static string Sha(string file) => Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(file)));
+static async Task DependencyOrdering()
+{
+    using var f = new Fixture();
+    var events = new List<string>();
+    f.WriteManifest("base", "fixture.base", enabledByDefault: true);
+    f.WriteManifest("consumer", "fixture.consumer", enabledByDefault: true, requires: ["fixture.base"]);
+    await using var runtime = f.Runtime(new()
+    {
+        ["fixture.base"] = () => [new TestExtension { Started = () => events.Add("start:base"), Stopped = () => events.Add("stop:base") }],
+        ["fixture.consumer"] = () => [new TestExtension { Started = () => events.Add("start:consumer"), Stopped = () => events.Add("stop:consumer") }],
+    });
+    await runtime.StartAsync(projectPath: null);
+    Check(events.SequenceEqual(["start:base", "start:consumer"]), "base must start before dependent consumer");
+    await runtime.SetEnabledAsync("fixture.base", false);
+    Check(events.SequenceEqual(["start:base", "start:consumer", "stop:consumer", "stop:base"]),
+        "disabling base must stop consumer first, then base");
+}
 
 sealed class Fixture : IDisposable
 {
     public string Root { get; } = Path.Combine(Path.GetTempPath(), "fufucode-review-" + Guid.NewGuid().ToString("N"));
-    public AppDataLayout Layout { get; }
-    public PluginStateStore Store { get; }
-    public PluginToolRegistry Registry { get; }
+    public string DataRoot { get; }
+    public string ExtRoot { get; }
+
     public Fixture()
     {
-        Layout = new(Root); Layout.EnsureCreated(); Store = new(Layout);
-        Registry = new(new PluginCapabilityGateway(Store));
+        DataRoot = Directory.CreateDirectory(Path.Combine(Root, "data")).FullName;
+        ExtRoot = Directory.CreateDirectory(Path.Combine(Root, "ext")).FullName;
     }
-    public PluginPackageManager Manager() => new(Layout, Registry, Store);
-    public void EnablePayload(string id)
+
+    public ExtensionRuntime Runtime(Dictionary<string, Func<IReadOnlyList<IExtension>>>? factories = null) =>
+        new(new()
+        {
+            DataRoot = DataRoot,
+            Face = ExtensionFaces.App,
+            Roots = [ExtRoot],
+            Factories = factories,
+            WatchState = false,
+        });
+
+    public void WriteManifest(string slug, string id, bool enabledByDefault, string fumo = "fixture.dll", string[]? requires = null)
     {
-        var dir = Path.Combine(Layout.PluginsDirectory, id);
-        Directory.CreateDirectory(dir);
-        File.WriteAllText(Path.Combine(dir, "manifest.json"), "{}");
+        var dir = Directory.CreateDirectory(Path.Combine(ExtRoot, slug)).FullName;
+        File.WriteAllText(Path.Combine(dir, "manifest.json"), JsonSerializer.Serialize(new
+        {
+            sdk = 2,
+            id,
+            name = id,
+            version = "1.0.0",
+            category = "tool",
+            enabledByDefault,
+            fumo,
+            requires = requires ?? [],
+        }));
     }
-    public string Source(string name) { var path = Path.Combine(Root, name); Directory.CreateDirectory(path); return path; }
-    public string PackageSource(string name)
-    {
-        var path = Source(name);
-        File.WriteAllText(Path.Combine(path, "manifest.json"), """{"id":"agent.browser-use","version":"1.0.0","entryAssembly":"fixture.dll"}""");
-        File.WriteAllText(Path.Combine(path, "version.txt"), name);
-        return path;
-    }
-    public void Dispose() { try { Directory.Delete(Root, true); } catch { /* Preserve diagnostic files if locked. */ } }
+
+    public void Dispose() { try { Directory.Delete(Root, true); } catch { } }
 }
-sealed class Handler(params string[] names) : IPluginToolHandler
+
+sealed class Provider(params string[] names) : ICapabilityProvider
 {
-    public IReadOnlyList<PluginToolRegistration> Registrations => names.Select(n => new PluginToolRegistration(n, n, "{}", PluginCapability.BrowserControl)).ToArray();
-    public Task<PureToolResult> ExecuteAsync(PureToolCall call, CancellationToken cancellationToken = default) =>
-        throw new NotSupportedException();
+    public IEnumerable<Capability> Capabilities => names.Select(n =>
+        ExtensionToolScopeExtensions.Tool(n, n, "{}", (_, _) => throw new NotSupportedException()));
 }
-sealed class PartialPackage : IPluginPackage
+
+sealed class PartialExtension : IExtension
 {
-    public string Id => "workspace.library";
-    public string Version => "1.0.0";
-    public Task ActivateAsync(IPluginScope scope, CancellationToken cancellationToken = default)
+    public Task ActivateAsync(IExtensionScope scope, CancellationToken cancellationToken = default)
     {
-        scope.AddContent(new PluginContentContribution("review-partial", _ => new object()));
-        throw new InvalidOperationException("fixture composer contribution failed");
+        scope.AddPanel(new ExtensionPanel("partial", "Partial", () => new ExtensionPanelSnapshot("Partial", [], [], [])));
+        scope.AddTools(ExtensionToolScopeExtensions.Tool("partial_tool", "partial", "{}", (_, _) => throw new NotSupportedException()));
+        throw new InvalidOperationException("fixture activation failed midway");
     }
 }
 
-sealed class Package : IPluginPackage
+sealed class TestExtension : IExtension
 {
-    public string Id => "agent.browser-use";
-    public string Version => "1.0.0";
     public bool Fail { get; init; }
     public Action? Started { get; init; }
-    public Task ActivateAsync(IPluginScope scope, CancellationToken cancellationToken = default)
+    public Action? Stopped { get; init; }
+    public Task ActivateAsync(IExtensionScope scope, CancellationToken cancellationToken = default)
     {
         if (Fail) throw new InvalidOperationException("fixture initialization failed");
         Started?.Invoke();
+        if (Stopped is not null) scope.OnDispose(Stopped);
         return Task.CompletedTask;
     }
 }

@@ -177,43 +177,76 @@ internal static class PluginTests
     public static void Run()
     {
         var root = Path.Combine(Path.GetTempPath(), "fufucode-perf-tests", Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(root);
+        var extRoot = Path.Combine(root, "ext");
+        var dataRoot = Path.Combine(root, "data");
+        Directory.CreateDirectory(Path.Combine(extRoot, "performance-monitor"));
+        var manifestPath = Path.Combine(RepoRoot(), "ext/performance-monitor/manifest.json");
+        File.Copy(manifestPath, Path.Combine(extRoot, "performance-monitor", "manifest.json"), overwrite: true);
         var recovery = new PerfRecovery();
         try
         {
-            var package = new PerformanceMonitorPluginPackage();
-            Check(package.Id == "performance.monitor" && package.Version == "1.0.0", "package identity");
-            var manifestId = System.Text.Json.JsonDocument.Parse(
-                File.ReadAllText(Path.Combine(RepoRoot(), "ext/performance-monitor/manifest.json")));
-            Check(manifestId.RootElement.GetProperty("id").GetString() == package.Id, "manifest id matches package");
-            Check(manifestId.RootElement.GetProperty("version").GetString() == package.Version, "manifest version matches package");
+            var manifest = Fufucode.Core.Extensions.ExtensionManifest.Load(manifestPath);
+            Check(manifest.Id == "performance.monitor" && manifest.Version == "1.0.0", "manifest identity");
 
-            var context = new Fufucode.Core.Plugins.PluginPackageContext(package.Id, root, null, null, root);
-            var scope = Fufucode.Core.Plugins.PluginScope.CreateStandalone(context);
-            package.ActivateAsync(scope).GetAwaiter().GetResult();
-            recovery.Attached = PerfTracer.Sink is PerfRecorder;
-            Check(PerfTracer.Enabled, "plugin installs sink on activate");
-            // Core 无宿主桥时不贡献页面，也不抛异常。
-            Check(!scope.HasPageContribution, "no page without avalonia adapter");
-            Check(scope.HasSettingsSection && scope.HasDataPanel, "core registers settings section and data panel");
-
-            using (PerfTracer.Step("plugin-test-span"))
+            var runtime = new Fufucode.Core.Extensions.ExtensionRuntime(new Fufucode.Core.Extensions.ExtensionRuntimeOptions
             {
-                Thread.Sleep(1);
+                DataRoot = dataRoot,
+                Roots = [extRoot],
+                WatchState = false,
+                Factories = new Dictionary<string, Func<IReadOnlyList<Fufucode.Core.Extensions.IExtension>>>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["performance.monitor"] = () => [new PerformanceMonitorExtension()],
+                },
+            });
+            try
+            {
+                runtime.StartAsync(root).GetAwaiter().GetResult();
+                recovery.Attached = PerfTracer.Sink is PerfRecorder;
+                Check(runtime.IsActive("performance.monitor"), "performance.monitor activates by default");
+                Check(PerfTracer.Enabled, "extension installs sink on activate");
+                Check(runtime.Settings.For("performance.monitor").Any() && runtime.Panels.For("performance.monitor").Any(),
+                    "core registers settings section and data panel");
+
+                using (PerfTracer.Step("plugin-test-span"))
+                {
+                    Thread.Sleep(1);
+                }
+                var recorder = (PerfRecorder)PerfTracer.Sink!;
+                Check(recorder.Ring.Count >= 1, "spans reach extension recorder");
+
+                // 模拟第二个运行时尝试激活同一扩展：PerfTracer 单接收端互斥保护，不破坏首个接收端。
+                var second = new Fufucode.Core.Extensions.ExtensionRuntime(new Fufucode.Core.Extensions.ExtensionRuntimeOptions
+                {
+                    DataRoot = Path.Combine(root, "data-second"),
+                    Roots = [extRoot],
+                    WatchState = false,
+                    Factories = new Dictionary<string, Func<IReadOnlyList<Fufucode.Core.Extensions.IExtension>>>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        ["performance.monitor"] = () => [new PerformanceMonitorExtension()],
+                    },
+                });
+                try
+                {
+                    second.StartAsync(root).GetAwaiter().GetResult();
+                    Check(ReferenceEquals(PerfTracer.Sink, recorder), "second runtime does not clobber active sink");
+                    Check(second.Status("performance.monitor")?.Phase == Fufucode.Core.Extensions.ExtensionPhase.Failed,
+                        "second activation reports conflict honestly");
+                }
+                finally
+                {
+                    second.DisposeAsync().AsTask().GetAwaiter().GetResult();
+                }
+                Check(PerfTracer.Enabled, "first instance keeps sink after second disposes");
+
+                runtime.SetEnabledAsync("performance.monitor", false).GetAwaiter().GetResult();
+                Check(!PerfTracer.Enabled, "disable detaches sink");
+                Check(!runtime.Settings.For("performance.monitor").Any() && !runtime.Panels.For("performance.monitor").Any(),
+                    "disable revokes settings and panel");
             }
-            var recorder = (PerfRecorder)PerfTracer.Sink!;
-            Check(recorder.Ring.Count >= 1, "spans reach plugin recorder");
-
-            // 模拟第二个管理器激活同一插件：复用接收端，不重复安装。
-            var second = new PerformanceMonitorPluginPackage();
-            var secondScope = Fufucode.Core.Plugins.PluginScope.CreateStandalone(context);
-            second.ActivateAsync(secondScope).GetAwaiter().GetResult();
-            Check(ReferenceEquals(PerfTracer.Sink, recorder), "second activation reuses sink");
-            secondScope.DisposeAsync().AsTask().GetAwaiter().GetResult();
-            Check(PerfTracer.Enabled, "first instance keeps sink while second stops");
-
-            scope.DisposeAsync().AsTask().GetAwaiter().GetResult();
-            Check(!PerfTracer.Enabled, "dispose detaches sink");
+            finally
+            {
+                runtime.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            }
         }
         finally
         {

@@ -15,7 +15,7 @@ using Fufucode.App.Integration;
 using Fufucode.App.Infrastructure;
 using Fufucode.App.SelfTest;
 using Fufucode.Core;
-using Fufucode.Core.Plugins;
+using Fufucode.Core.Extensions;
 using Fufucode.AutoDev;
 using Avalonia.Markup.Xaml.Styling;
 using Avalonia.Themes.Fluent;
@@ -61,7 +61,7 @@ internal static class Program
                     var status = shell.CustomizationForTesting.StatusOf("automation");
                     var builtIn = shell.ActionsForTesting.Contains("graph") &&
                         shell.ActionsForTesting.Contains("workspace.mode") && status.PageId != "marketplace" &&
-                        PluginMarketplaceCatalog.Find("automation.auto-dev") is null &&
+                        Fufucode.Core.Extensions.ExtensionCatalog.ScanDefault().Find("automation.auto-dev") is null &&
                         !shell.PageAvailableForTesting("automation");
                     Console.WriteLine(builtIn
                         ? "PASS 自动开发使用内建入口，不再挂载旧插件页面"

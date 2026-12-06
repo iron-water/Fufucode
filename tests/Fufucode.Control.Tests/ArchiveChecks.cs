@@ -4,7 +4,6 @@ using System.Text.Json;
 using Fufucode.Cli;
 using Fufucode.Core;
 using Fufucode.Core.Automation;
-using Fufucode.Core.Plugins;
 using Microsoft.Data.Sqlite;
 
 internal static class ArchiveChecks
@@ -104,9 +103,9 @@ internal static class ArchiveChecks
         var init = await Cli("control", "init", cliDb);
         check(init.Exit == 0 && JsonDocument.Parse(init.Output).RootElement.GetProperty("mode").GetString() == "Manual",
             "actual CLI initializes an explicit database in manual mode");
-        check(!Directory.Exists(new AppDataLayout(CliDataRoot).PluginDirectory("automation.auto-dev")),
+        var legacyDirectory = Path.Combine(CliDataRoot, "plugins", "automation.auto-dev");
+        check(!Directory.Exists(legacyDirectory),
             "actual CLI initializes control without creating or installing plugins");
-        var legacyDirectory = new AppDataLayout(CliDataRoot).PluginDirectory("automation.auto-dev");
         Directory.CreateDirectory(legacyDirectory);
         File.WriteAllText(Path.Combine(legacyDirectory, "manifest.json"), "invalid retired manifest must never load");
         File.WriteAllText(Path.Combine(legacyDirectory, "Fufucode.AutoDev.dll"), "not an assembly");

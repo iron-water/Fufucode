@@ -17,7 +17,7 @@ internal enum ToolCardKind
     Command,
     Plan,
     Task,
-    Plugin,
+    Extension,
     WebSearch,
     Fetch,
     Unknown
@@ -143,7 +143,7 @@ internal static class ToolCardRegistry
                normalized.StartsWith("plugin__", StringComparison.Ordinal) ||
                normalized.StartsWith("plugin.", StringComparison.Ordinal) ||
                normalized.StartsWith("plugin_", StringComparison.Ordinal)
-            ? ToolCardKind.Plugin
+            ? ToolCardKind.Extension
             : ToolCardKind.Unknown;
     }
 }
@@ -371,7 +371,7 @@ internal static class ToolCallProjection
             ToolCardKind.Task => "结果",
             ToolCardKind.WebSearch => "结果",
             ToolCardKind.Fetch => "内容",
-            ToolCardKind.Plugin => "输出",
+            ToolCardKind.Extension => "输出",
             _ => "输出"
         };
         var markdown = kind is ToolCardKind.Task or ToolCardKind.WebSearch;
@@ -427,7 +427,7 @@ internal static class ToolCallProjection
             ToolCardKind.Fetch => root is { } r
                 ? FirstLine(StringArg(r, "url", "uri", "path"))
                 : null,
-            ToolCardKind.Plugin or ToolCardKind.Unknown => root is { } r
+            ToolCardKind.Extension or ToolCardKind.Unknown => root is { } r
                 ? FirstLine(FirstMeaningfulString(r))
                 : null,
             _ => null
@@ -485,7 +485,7 @@ internal static class ToolCallProjection
             case ToolCardKind.Task:
             case ToolCardKind.WebSearch:
             case ToolCardKind.Fetch:
-            case ToolCardKind.Plugin:
+            case ToolCardKind.Extension:
             case ToolCardKind.Unknown:
                 if (output is not null) stats.Add($"输出 {LineCount(output)} 行");
                 break;
@@ -829,7 +829,7 @@ internal static class ToolCallProjection
         ToolCardKind.Command => "命令",
         ToolCardKind.Plan => "计划",
         ToolCardKind.Task => "代理",
-        ToolCardKind.Plugin => "插件工具",
+        ToolCardKind.Extension => "扩展工具",
         ToolCardKind.WebSearch => "搜网",
         ToolCardKind.Fetch => "抓取",
         _ => name

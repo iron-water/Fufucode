@@ -31,7 +31,7 @@ internal static class UserExtensionTests
         File.WriteAllText(two, "export default function() {};");
         var bridge = Path.Combine(root, "ext", "backend-pi", "bridge");
         var manager = new PersistentSessionManager(dotnet, fake,
-            new AppDataLayout(Path.Combine(scratch, "appdata")), bridge, requireApprovalBridge: false);
+            new AppDataLayout(Path.Combine(scratch, "appdata")), bridge, requireApprovalBridge: false) { Backends = TestBackends.All };
         manager.UserExtensionPaths = [one, one, two];
         Check(manager.UserExtensionPaths.SequenceEqual([one, two]),
             "user extension configuration snapshots and deduplicates absolute paths");
@@ -94,7 +94,7 @@ internal static class UserExtensionTests
         File.WriteAllText(first, "export default function(pi) { pi.registerCommand('fufucode-user-one', { description: 'one', handler: async () => {} }); }");
         File.WriteAllText(Path.Combine(secondDirectory, "index.ts"),
             "export default function(pi) { pi.registerCommand('fufucode-user-two', { description: 'two', handler: async () => {} }); }");
-        var manager = new PersistentSessionManager(node, cli, new AppDataLayout(Path.Combine(scratch, "appdata")));
+        var manager = new PersistentSessionManager(node, cli, new AppDataLayout(Path.Combine(scratch, "appdata"))) { Backends = TestBackends.All };
         manager.UserExtensionPaths = [first, secondDirectory];
         await using (var session = await manager.CreateAsync(work, backend: BackendId.Pi))
         {

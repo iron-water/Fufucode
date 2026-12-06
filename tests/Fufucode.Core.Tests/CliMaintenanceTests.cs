@@ -18,7 +18,7 @@ internal static class CliMaintenanceTests
         // 扩展验证本身是 Pi 行为；显式选择 Pi，避免默认后端改为 FUMO 后断言拿到 FUMO 状态。
         new BackendPreferenceStore(layout).SetDefault(EngineId.Pi);
         var manager = new PersistentSessionManager(dotnet, fake, layout,
-            Path.Combine(root, "ext", "backend-pi", "bridge"), requireApprovalBridge: false);
+            Path.Combine(root, "ext", "backend-pi", "bridge"), requireApprovalBridge: false) { Backends = TestBackends.All };
         var projectRecord = manager.Metadata.GetOrCreateProject(project);
         string EnabledKey() => "app.enabled-extensions:" + projectRecord.Id;
         string AddedKey() => "app.added-extensions:" + projectRecord.Id;
@@ -112,7 +112,7 @@ internal static class CliMaintenanceTests
         await ExpectAsync<ArgumentException>(() => Extensions(["disable", ""]));
 
         var brokenManager = new PersistentSessionManager(Path.Combine(scratch, "missing-executable.exe"), fake,
-            layout, requireApprovalBridge: false);
+            layout, requireApprovalBridge: false) { Backends = TestBackends.All };
         brokenManager.UserExtensionPaths = [extension];
         var beforeFailure = manager.Metadata.GetPreference(EnabledKey());
         try

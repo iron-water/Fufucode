@@ -4,7 +4,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Fufucode.Core.Backend;
-using Fufucode.Core.Plugins;
+using Fufucode.Core.Extensions;
 using Fufucode.Core.Security;
 using Fufucode.Extensions.Subagents;
 
@@ -136,29 +136,23 @@ internal static class Case18SubagentEvidenceTests
         var policyRoot = Path.Combine(root, "policy");
         var policy = new SecurityPolicyStore(policyRoot);
         var security = new SecurityToolDispatcher(builtin, new SecurityPolicyEvaluator(policy, root), new SecurityAuditStore(policyRoot));
-        var plugin = new SubagentPluginPackage();
-        var scope = PluginScope.CreateStandalone(new PluginPackageContext(plugin.Id, root, null));
-        await plugin.ActivateAsync(scope);
-        try
-        {
-            var runtime = NativeSubagentRegistry.Factory!.Create(model, security, "test", root, []);
-            checks.Check(runtime.ToolDefinition.ParametersJsonSchema.Contains("contextRefs") &&
-                !NativeSubagentContract.Definition.ParametersJsonSchema.Contains("read_evidence"), "older plugin runtimes are not advertised new evidence actions");
-            var parent = runtime.Wrap(security);
-            var card = await Call(parent, new { prompt = "policy fixture" });
-            var id = JobId(card);
-            policy.Update(s => s with { Enabled = true, SecretRules = [new("sample", "Z{40}")] });
-            var section = await Read(parent, id, "report");
-            checks.Check(section.Contains("[REDACTED]") && !section.Contains("ZZ"),
-                "current policy filters the whole section, including a protected value spanning two pages");
-            var blocked = await Call(parent, new { prompt = "blocked content" });
-            var blockedPage = await Call(parent, new { action = "read_evidence", jobId = JobId(blocked), offset = 4100 });
-            checks.Check(!blockedPage.Success && !blockedPage.Content.Contains("blocked-tail"), "a slice cannot bypass an injection block elsewhere in the section");
-            await scope.DisposeAsync();
-            checks.Check(!(await Call(parent, new { action = "read_evidence", jobId = id })).Success,
-                "an old session wrapper cannot read evidence after plugin revocation");
-        }
-        finally { await scope.DisposeAsync(); }
+        await using var extRuntime = await Case07FactoryChainTests.StartSubagentsAsync(root);
+        var runtime = extRuntime.Services.Get<INativeSubagentFactory>()!.Create(model, security, "test", root, []);
+        checks.Check(runtime.ToolDefinition.ParametersJsonSchema.Contains("contextRefs") &&
+            !NativeSubagentContract.Definition.ParametersJsonSchema.Contains("read_evidence"), "older runtimes are not advertised new evidence actions");
+        var parent = runtime.Wrap(security);
+        var card = await Call(parent, new { prompt = "policy fixture" });
+        var id = JobId(card);
+        policy.Update(s => s with { Enabled = true, SecretRules = [new("sample", "Z{40}")] });
+        var section = await Read(parent, id, "report");
+        checks.Check(section.Contains("[REDACTED]") && !section.Contains("ZZ"),
+            "current policy filters the whole section, including a protected value spanning two pages");
+        var blocked = await Call(parent, new { prompt = "blocked content" });
+        var blockedPage = await Call(parent, new { action = "read_evidence", jobId = JobId(blocked), offset = 4100 });
+        checks.Check(!blockedPage.Success && !blockedPage.Content.Contains("blocked-tail"), "a slice cannot bypass an injection block elsewhere in the section");
+        await extRuntime.DisposeAsync();
+        checks.Check(!(await Call(parent, new { action = "read_evidence", jobId = id })).Success,
+            "an old session wrapper cannot read evidence after extension revocation");
     }
     private static PureToolCall Tool(string name, object args) => new(Guid.NewGuid().ToString("N"), name, JsonSerializer.Serialize(args));
     internal static Task<PureToolResult> Call(IPureToolDispatcher parent, object args, CancellationToken ct = default) =>

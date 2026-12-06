@@ -1,7 +1,7 @@
 using System.Threading.Channels;
 using Fufucode.App.Abstractions;
 using Fufucode.Core.Backend;
-using Fufucode.Core.Plugins;
+using Fufucode.Core.Extensions;
 
 namespace Fufucode.Fui.Tests;
 
@@ -138,13 +138,40 @@ internal static class CatalogWorkbenchTests
 
     private static void RuntimeCatalogProjection()
     {
+        var memoryPkg = new ExtensionPackage(
+            new ExtensionManifest
+            {
+                Id = "tool.memory",
+                Version = "1.0.0",
+                Name = "记忆",
+                Description = "local memory",
+                Category = ExtensionCategories.Tool,
+                Author = "Fufucode",
+                Fumo = "Memory.dll",
+            },
+            "/ext/memory");
+        var browserPkg = new ExtensionPackage(
+            new ExtensionManifest
+            {
+                Id = "agent.browser-use",
+                Version = "1.0.0",
+                Name = "Browser Use",
+                Description = "browser",
+                Category = ExtensionCategories.Agent,
+                Author = "Fufucode",
+                Fumo = "BrowserUse.dll",
+            },
+            "/ext/browser-use");
+        var memCapability = ExtensionToolScopeExtensions.Tool(
+            "memory_save", "save memory", "{}",
+            (call, _) => Task.FromResult(new PureToolResult(call.Id, true, "ok")));
         var input = new FuiRuntimeCatalogInput(
             false,
             [
                 new("read_file", "read", "{}"),
                 new("write_file", "write", "{}")
             ],
-            [new("memory_save", "save memory", "{}", PluginCapability.Memory)],
+            [("tool.memory", memCapability)],
             [
                 new("fixture-skill", "demonstration", "/skills/fixture", "body", false),
                 new("user-only", "manual", "/skills/user", "body", true)
@@ -158,8 +185,10 @@ internal static class CatalogWorkbenchTests
             ],
             true,
             [new("reviewer", "review evidence", "read")],
-            [new("tool.memory", 1, true, false)],
-            new Dictionary<string, string> { ["agent.browser-use"] = "manifest invalid" });
+            [
+                new(memoryPkg, true, true, true, ExtensionPhase.Active, null),
+                new(browserPkg, true, true, true, ExtensionPhase.Failed, "manifest invalid")
+            ]);
         var catalog = FuiRuntimeCatalogBuilder.Build(input);
 
         Check(Enum.GetValues<FuiCapabilitySource>().All(source =>
@@ -168,9 +197,9 @@ internal static class CatalogWorkbenchTests
         Check(catalog.Capabilities.Any(entry => entry.ChoiceValue == "read_file" &&
                 FuiRuntimeCatalogWorkbench.CapabilityDetail(entry).StartsWith("native", StringComparison.Ordinal)),
             "native capability detail lost its provenance");
-        var pluginChoices = Selectable(catalog.CapabilityChoices(FuiCapabilitySource.Plugin));
-        Check(pluginChoices.Count == 1 && pluginChoices[0].Value == "memory_save",
-            "source filter did not isolate plugin tools");
+        var extChoices = Selectable(catalog.CapabilityChoices(FuiCapabilitySource.Extension));
+        Check(extChoices.Count == 1 && extChoices[0].Value == "memory_save",
+            "source filter did not isolate extension tools");
         var skillChoices = Selectable(catalog.CapabilityChoices(kind: FuiCapabilityKind.Skill));
         Check(skillChoices.Count == 1 && skillChoices[0].Value == "skill:fixture-skill",
             "type filter admitted a user-only skill or lost the invocable one");
@@ -182,12 +211,12 @@ internal static class CatalogWorkbenchTests
             "plan mode did not project the actual read-only capability set");
 
         var extensions = catalog.ExtensionChoices();
-        Check(extensions.Any(choice => choice.Value == "extension:plugin:tool.memory" &&
+        Check(extensions.Any(choice => choice.Value == "extension:item:tool.memory" &&
                 choice.Detail!.Contains("能力 · 工具 1", StringComparison.Ordinal)),
-            "loaded plugin capability count is missing");
+            "loaded extension capability count is missing");
         Check(extensions.Any(choice => choice.Value == "extension:failure:agent.browser-use" &&
                 choice.Detail!.Contains("manifest invalid", StringComparison.Ordinal)),
-            "plugin load failure reason is missing");
+            "extension load failure reason is missing");
         Check(extensions.Any(choice => choice.Value == "extension:source:mcp" ||
                 choice.Label.Contains("MCP", StringComparison.Ordinal)),
             "extension tool-source summary is missing");
@@ -254,11 +283,11 @@ internal static class CatalogWorkbenchTests
         var catalog = new FuiRuntimeCatalog(
         [
             new("read_file", "read", FuiCapabilitySource.Native, FuiCapabilityKind.Tool),
-            new("plugin_tool", "plugin", FuiCapabilitySource.Plugin, FuiCapabilityKind.Tool),
+            new("ext_tool", "extension", FuiCapabilitySource.Extension, FuiCapabilityKind.Tool, "tool.memory"),
             new("fixture-skill", "skill", FuiCapabilitySource.Skill, FuiCapabilityKind.Skill),
             new("mcp", "gateway", FuiCapabilitySource.Mcp, FuiCapabilityKind.Gateway)
         ],
-        [new("tool.memory", "记忆", "1.0.0", "ToolExtension", 1, false, true, "local memory")],
+        [new("tool.memory", "记忆", "1.0.0", ExtensionCategories.Tool, 1, "local memory", false)],
         [new("agent.browser-use", "Browser Use", "manifest invalid")],
         [new("fixture-mcp", "stdio", "server.exe · 参数 1 项", "bearer", true)],
         true, null, false);
@@ -292,11 +321,11 @@ internal static class CatalogWorkbenchTests
         Check(ui.View().Overlay!.Items.Any(choice => choice.Value == "read_file"),
             "capabilities panel lost native entries");
         Press(ui, ConsoleKey.Tab); Press(ui, ConsoleKey.Tab);
-        Check(ui.View().Overlay!.Title.Contains("插件", StringComparison.Ordinal) &&
-            Selectable(ui.View().Overlay!.Items).All(choice => choice.Value == "plugin_tool"),
-            "source filter did not project only plugin capabilities");
+        Check(ui.View().Overlay!.Title.Contains("扩展", StringComparison.Ordinal) &&
+            Selectable(ui.View().Overlay!.Items).All(choice => choice.Value == "ext_tool"),
+            "source filter did not project only extension capabilities");
         Press(ui, ConsoleKey.Tab, shift: true);
-        Check(ui.View().Overlay!.Title.Contains("插件", StringComparison.Ordinal) &&
+        Check(ui.View().Overlay!.Title.Contains("扩展", StringComparison.Ordinal) &&
             ui.View().Overlay!.Title.Contains("工具", StringComparison.Ordinal),
             "type filter did not cycle independently of source");
         ClosePanel(ui);

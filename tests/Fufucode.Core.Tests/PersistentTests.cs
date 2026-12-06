@@ -29,7 +29,7 @@ internal static class PersistentTests
         Directory.CreateDirectory(work);
         Directory.CreateDirectory(otherWork);
         var layout = new AppDataLayout(Path.Combine(scratch, "appdata"));
-        var manager = new PersistentSessionManager(dotnet, fake, layout, requireApprovalBridge: false);
+        var manager = new PersistentSessionManager(dotnet, fake, layout, requireApprovalBridge: false) { Backends = TestBackends.All };
         using (var fixture = System.Text.Json.JsonDocument.Parse("""
             {"entries":[
               {"type":"message","id":"u","parentId":null,"message":{"role":"user","content":"first"}},
@@ -71,7 +71,7 @@ internal static class PersistentTests
             Check(flags.Contains("--no-approve") && flags.Contains("--no-extensions") && !flags.Contains("--approve"),
                 "denied project starts with explicit --no-approve and controlled extension discovery");
         }
-        var restartedManager = new PersistentSessionManager(dotnet, fake, layout, requireApprovalBridge: false);
+        var restartedManager = new PersistentSessionManager(dotnet, fake, layout, requireApprovalBridge: false) { Backends = TestBackends.All };
         Check(restartedManager.GetProjectTrustStatus(trustWork).Decision == ProjectTrustDecision.DoNotTrust,
             "project trust decision persists across desktop manager restart");
         restartedManager.SetProjectTrustDecision(trustWork, ProjectTrustDecision.Trust);
@@ -242,7 +242,7 @@ internal static class PersistentTests
         var scratch = Path.Combine(root, "tmp", "m4-real-pi", Guid.NewGuid().ToString("N"));
         var work = Path.Combine(scratch, "work");
         Directory.CreateDirectory(work);
-        var manager = new PersistentSessionManager(node, cli, new AppDataLayout(Path.Combine(scratch, "appdata")));
+        var manager = new PersistentSessionManager(node, cli, new AppDataLayout(Path.Combine(scratch, "appdata"))) { Backends = TestBackends.All };
         if (Environment.GetEnvironmentVariable("FUFUCODE_TEST_SHUSHENG_API_KEY") is { Length: > 0 })
         {
             Directory.CreateDirectory(manager.Layout.AgentDirectory);

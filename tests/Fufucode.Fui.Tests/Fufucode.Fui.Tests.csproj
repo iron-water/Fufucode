@@ -8,7 +8,7 @@
   <ItemGroup>
     <ProjectReference Include="../../src/Fufucode.Fui/Fufucode.Fui.csproj" />
     <!-- Loaded from their own output directories by the plugin integration fixtures. -->
-    <ProjectReference Include="../../ext/diagram-plantuml/Fufucode.Plugins.DiagramPlantUml.csproj" ReferenceOutputAssembly="false" />
-    <ProjectReference Include="../../ext/diagram-drawio/Fufucode.Plugins.DiagramDrawio.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="../../ext/diagram-plantuml/Fufucode.Extensions.DiagramPlantUml.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="../../ext/diagram-drawio/Fufucode.Extensions.DiagramDrawio.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
 </Project>

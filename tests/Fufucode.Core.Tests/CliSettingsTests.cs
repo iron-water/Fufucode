@@ -33,7 +33,7 @@ internal static class CliSettingsTests
         Directory.CreateDirectory(project);
         var credentials = new Credentials();
         var manager = new PersistentSessionManager(dotnet, fake, layout,
-            requireApprovalBridge: false, credentialResolver: credentials);
+            requireApprovalBridge: false, credentialResolver: credentials) { Backends = TestBackends.All };
 
         async Task<string> Settings(bool json, params string[] arguments)
         {

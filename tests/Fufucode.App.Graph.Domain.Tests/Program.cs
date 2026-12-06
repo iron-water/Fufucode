@@ -3,7 +3,6 @@ using System.Text.Json;
 using Fufucode.App.Abstractions.Graph;
 using Fufucode.Core.Automation.Rebirth;
 using Fufucode.Core.Backend;
-using Fufucode.Core.Plugins;
 using Fufucode.AutoDev;
 using Fufucode.AutoDev.Graph;
 using Microsoft.Data.Sqlite;

@@ -2,7 +2,7 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Text;
-using Fufucode.Core.Plugins;
+using Fufucode.Extensions.Nvx;
 
 internal static class NvxProtocolTests
 {

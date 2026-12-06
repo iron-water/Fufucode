@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Fufucode.Core.Backend;
-using Fufucode.Core.Plugins;
+using Fufucode.Core.Extensions;
 
 namespace Fufucode.App.Backend.Tests;
 
@@ -233,17 +233,17 @@ internal sealed class RecordingToolCallClient(PureToolCall call) : IPureModelCli
     }
 }
 
-/// <summary>测试用插件调度器：声明一个工具并返回固定结果，用于验证组合路由。</summary>
-internal sealed class FakePluginDispatcher(string toolName, string result) : IPureToolDispatcher, IPluginToolCatalog
+/// <summary>测试用扩展能力提供方：声明一个工具并返回固定结果，用于验证能力总线组合路由。</summary>
+internal sealed class FakeCapabilityProvider(string toolName, string result) : ICapabilityProvider
 {
-    public IReadOnlyList<string> ActiveToolNames => new[] { toolName };
-    public IReadOnlyList<PluginToolRegistration> ActiveRegistrations => new[]
-    {
-        new PluginToolRegistration(toolName, "fake plugin tool", "{\"type\":\"object\"}", PluginCapability.BrowserControl)
-    };
-
-    public Task<PureToolResult> DispatchAsync(PureToolCall call, CancellationToken cancellationToken = default) =>
-        Task.FromResult(new PureToolResult(call.Id, true, result));
+    public IEnumerable<Capability> Capabilities =>
+    [
+        ExtensionToolScopeExtensions.Tool(
+            toolName,
+            "fake extension tool",
+            "{\"type\":\"object\"}",
+            (call, _) => Task.FromResult(new PureToolResult(call.Id, true, result)))
+    ];
 }
 
 /// <summary>测试用捕获模型：记录每次请求，返回固定文本。</summary>

@@ -1,6 +1,6 @@
 using System.Reflection;
 using Fufucode.Core.Backend;
-using Fufucode.Core.Plugins;
+using Fufucode.Core.Extensions;
 using Fufucode.Extensions.Subagents;
 
 namespace Fufucode.NativeCore.Tests;
@@ -64,11 +64,9 @@ internal static class Case10ShutdownTests
 
         async Task RunPluginLifecycleAsync()
         {
-            var package = new SubagentPluginPackage();
-            var scope = PluginScope.CreateStandalone(new PluginPackageContext(SubagentPluginPackage.PluginId, root, null));
-            await package.ActivateAsync(scope);
-            var factory = NativeSubagentRegistry.Factory ??
-                          throw new InvalidOperationException("registry did not register factory");
+            var extRuntime = await Case07FactoryChainTests.StartSubagentsAsync(root);
+            var factory = extRuntime.Services.Get<INativeSubagentFactory>() ??
+                          throw new InvalidOperationException("service table did not register factory");
             var runtime = factory.Create(new NoNetworkClient(), new NullDispatcher(), "m", root, []);
             var wrapped = runtime.Wrap(new NullDispatcher());
 
@@ -83,8 +81,8 @@ internal static class Case10ShutdownTests
             checks.Check(listBefore.Success && listBefore.Content.Contains("explore"),
                 "old session dispatcher lists agents before shutdown");
 
-            await scope.DisposeAsync();
-            checks.Check(NativeSubagentRegistry.Factory is null, "shutdown unregisters the factory");
+            await extRuntime.DisposeAsync();
+            checks.Check(extRuntime.Services.Get<INativeSubagentFactory>() is null, "shutdown unregisters the factory");
             checks.Check(!runtime.IsActive && !((INativeSubagentDispatcher)runtime).IsActive,
                 "old runtime reports revoked after shutdown");
             checks.Check(!((INativeSubagentDispatcher)wrapped).IsActive,
@@ -102,15 +100,13 @@ internal static class Case10ShutdownTests
             checks.Check(await runtime.RunUtilityAsync("x", CancellationToken.None) is null,
                 "utility run falls back to null after shutdown");
 
-            await scope.DisposeAsync();
-            await scope.DisposeAsync();
+            await extRuntime.DisposeAsync();
+            await extRuntime.DisposeAsync();
             checks.Check(true, "repeated shutdown is idempotent");
 
-            var secondScope = PluginScope.CreateStandalone(new PluginPackageContext(SubagentPluginPackage.PluginId, root, null));
-            await package.ActivateAsync(secondScope);
-            checks.Check(NativeSubagentRegistry.Factory is not null && !runtime.IsActive,
+            await using var secondRuntime = await Case07FactoryChainTests.StartSubagentsAsync(root);
+            checks.Check(secondRuntime.Services.Get<INativeSubagentFactory>() is not null && !runtime.IsActive,
                 "reinitialize registers a new generation while the old runtime stays revoked");
-            await secondScope.DisposeAsync();
         }
 
         async Task RunInflightRunnerAsync()
@@ -150,46 +146,41 @@ internal static class Case10ShutdownTests
 
         async Task RunInflightDispatcherAsync()
         {
-            var package = new SubagentPluginPackage();
-            var scope = PluginScope.CreateStandalone(new PluginPackageContext(SubagentPluginPackage.PluginId, root, null));
-            await package.ActivateAsync(scope);
+            await using var extRuntime = await Case07FactoryChainTests.StartSubagentsAsync(root);
             var blocking = new BlockingClient();
-            var runtime = NativeSubagentRegistry.Factory!.Create(blocking, new NullDispatcher(), "m", root, []);
+            var runtime = extRuntime.Services.Get<INativeSubagentFactory>()!.Create(blocking, new NullDispatcher(), "m", root, []);
             var wrapped = runtime.Wrap(new NullDispatcher());
 
             var dispatch = wrapped.DispatchAsync(new PureToolCall("d1", "subagent",
                 "{\"agent\":\"explore\",\"prompt\":\"等待卸载\"}"));
             await blocking.Started.WaitAsync(TimeSpan.FromSeconds(5));
 
-            var shutdown = scope.DisposeAsync().AsTask();
+            var shutdown = extRuntime.DisposeAsync().AsTask();
             checks.Check(!runtime.IsActive, "shutdown revokes the runtime before waiting");
             try { await dispatch.WaitAsync(TimeSpan.FromSeconds(5)); }
             catch (OperationCanceledException) { }
             await shutdown.WaitAsync(TimeSpan.FromSeconds(5));
             checks.Check(!((INativeSubagentDispatcher)wrapped).IsActive,
                 "dispatcher is revoked after shutdown completes");
-            await scope.DisposeAsync();
         }
 
         async Task RunIntegrationAsync()
         {
-            var package = new SubagentPluginPackage();
-            var scope = PluginScope.CreateStandalone(new PluginPackageContext(SubagentPluginPackage.PluginId, root, null));
-            await package.ActivateAsync(scope);
-            var runtime = NativeSubagentRegistry.Factory!.Create(new NoNetworkClient(), new NullDispatcher(),
+            await using var extRuntime = await Case07FactoryChainTests.StartSubagentsAsync(root);
+            var runtime = extRuntime.Services.Get<INativeSubagentFactory>()!.Create(new NoNetworkClient(), new NullDispatcher(),
                 "m", root, []);
             var wrapped = runtime.Wrap(new NullDispatcher());
             var engine = new PureCSharpAgentEngine(wrapped, new NoNetworkClient());
             var session = new NativeCSharpChatSession(engine, "subagent-session", "m", subagents: runtime);
 
             checks.Check(ToolNames(session).Contains(NativeSubagentContract.ToolName),
-                "session declares subagent tool while plugin is active");
+                "session declares subagent tool while extension is active");
             checks.Check(ToolDefinitions(session).Any(definition => definition.Name == NativeSubagentContract.ToolName),
-                "session declares subagent schema while plugin is active");
+                "session declares subagent schema while extension is active");
             checks.Check(PromptMessages(session).Any(m => m.Role == PureAgentRole.System && m.Content.Contains("# 可用子代理")),
-                "session prompt contains subagent section while plugin is active");
+                "session prompt contains subagent section while extension is active");
 
-            await scope.DisposeAsync();
+            await extRuntime.DisposeAsync();
             checks.Check(!ToolNames(session).Contains(NativeSubagentContract.ToolName),
                 "old session stops declaring subagent tool after shutdown");
             checks.Check(!ToolDefinitions(session).Any(definition => definition.Name == NativeSubagentContract.ToolName),
@@ -197,7 +188,6 @@ internal static class Case10ShutdownTests
             checks.Check(PromptMessages(session).Any(m => m.Role == PureAgentRole.User && m.Content.Contains("【子代理已更新】\n（已移除）")),
                 "old session prompt stops containing subagent section after shutdown");
             await session.DisposeAsync();
-            await scope.DisposeAsync();
         }
     }
 

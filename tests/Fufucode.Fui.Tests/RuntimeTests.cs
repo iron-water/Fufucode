@@ -214,13 +214,22 @@ internal static class RuntimeTests
             await Reject<JsonException>(() => Open(latest: true));
             Check(File.ReadAllText(file) == "{", "failed resume changed corrupt history");
 
-            const string brokenPlugin = "chat.interactive-ui";
-            var package = Directory.CreateDirectory(layout.PluginDirectory(brokenPlugin));
-            File.WriteAllText(Path.Combine(package.FullName, "manifest.json"), "{\"id\":\"wrong-fixture-id\"}");
-            await using (var withPlugin = await Open())
+            const string brokenExt = "fixture.broken";
+            var extRoot = Directory.CreateDirectory(Path.Combine(root.FullName, "broken-ext-root"));
+            var package = Directory.CreateDirectory(Path.Combine(extRoot.FullName, "broken"));
+            File.WriteAllText(Path.Combine(package.FullName, "manifest.json"),
+                $$"""{"sdk":2,"id":"{{brokenExt}}","name":"Broken","version":"1.0.0","category":"tool","enabledByDefault":true,"fumo":"Missing.dll"}""");
+            var previousExtRoot = Environment.GetEnvironmentVariable(Fufucode.Core.Extensions.ExtensionCatalog.RootVariable);
+            Environment.SetEnvironmentVariable(Fufucode.Core.Extensions.ExtensionCatalog.RootVariable, extRoot.FullName);
+            try
             {
-                Check(withPlugin.Events.TryRead(out var problem) && problem is TuiEvent.Message { Id: "plugin:" + brokenPlugin, Text.Length: > 0 },
-                    "an installed plugin's actual activation failure was hidden");
+                await using var withPlugin = await Open();
+                Check(withPlugin.Events.TryRead(out var problem) && problem is TuiEvent.Message { Id: "extension:" + brokenExt, Text.Length: > 0 },
+                    "an enabled extension's actual activation failure was hidden");
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable(Fufucode.Core.Extensions.ExtensionCatalog.RootVariable, previousExtRoot);
             }
         }
         finally

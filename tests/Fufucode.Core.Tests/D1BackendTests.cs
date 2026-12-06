@@ -52,7 +52,7 @@ internal static class D1BackendTests
         Environment.SetEnvironmentVariable("D1_FIXTURE_KEY", "local-fixture-only");
         var manager = new PersistentSessionManager(node, cli, layout,
             approvalBridgePath: Path.Combine(root, "ext/backend-pi/bridge"),
-            credentialResolver: new EnvironmentCredentialResolver(), ompExecutablePath: omp);
+            credentialResolver: new EnvironmentCredentialResolver(), ompExecutablePath: omp) { Backends = TestBackends.All };
         manager.Settings.Update(_ => new AppSettings(SelectedModel: "d1/d1-fixture",
             Endpoint: new CompatibleEndpoint("d1", server.BaseUrl, "d1-fixture", "D1_FIXTURE_KEY")));
         string? piFile = null, piHash = null;
@@ -146,7 +146,7 @@ internal static class D1BackendTests
             if (backend == BackendId.Pi) { piFile = file; piHash = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(file))); }
             else Check(piHash == Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(piFile!))), "OMP operations preserve Pi history bytes");
         }
-        var missing = new PersistentSessionManager(node, cli, layout, ompExecutablePath: Path.Combine(scratch, "missing.exe"));
+        var missing = new PersistentSessionManager(node, cli, layout, ompExecutablePath: Path.Combine(scratch, "missing.exe")) { Backends = TestBackends.All };
         var ompSession = manager.Metadata.ListSessions(manager.Metadata.GetOrCreateProject(scratch).Id).First(s => s.Backend == BackendId.Omp);
         try { await missing.ResumeAsync(ompSession.Id); throw new Exception("Missing OMP silently substituted"); }
         catch (FileNotFoundException) { Check(manager.Metadata.GetSession(ompSession.Id).Backend == BackendId.Omp, "missing OMP refuses substitution and preserves metadata"); }

@@ -7,8 +7,6 @@ internal static class CodexDshIntegrationTests
 {
     public static async Task RunAsync(string root)
     {
-        BackendPluginLoader.RegisterSessionFactory(new Fufucode.Extensions.Codex.CodexSessionFactory());
-        BackendPluginLoader.RegisterSessionFactory(new Fufucode.Extensions.Dsh.DshSessionFactory());
         var scratch = Environment.GetEnvironmentVariable("FUFUCODE_TEST_ROOT") ?? Path.Combine(root, "tmp");
         foreach (var backend in new[] { BackendId.Codex, BackendId.Dsh })
             await VerifyBackendAsync(Path.Combine(scratch, "cli-protocol-" + Guid.NewGuid().ToString("N")), backend);
@@ -55,7 +53,7 @@ internal static class CodexDshIntegrationTests
             await WriteFixtureAsync(executable, arguments, ["npm fixture noise", .. events], null, 0);
 
             var manager = new PersistentSessionManager("", "", new AppDataLayout(Path.Combine(root, "data")),
-                codexExecutablePath: executable, dshExecutablePath: executable);
+                codexExecutablePath: executable, dshExecutablePath: executable) { Backends = TestBackends.All };
             string sessionId;
             await using (var session = await manager.CreateAsync(root, backend: backend))
             {

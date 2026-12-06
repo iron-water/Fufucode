@@ -189,8 +189,8 @@ try
     outsideReference.Resolve(project);
     Check(!outsideReference.Exists && outsideReference.ResolvedPath is null, "相关文件拒绝越界路径");
 
-    // 插件扩展点：宿主不内置授权组件，扩展预览插件经 UiExtensionRegistry 登记后接管对应格式，撤回后恢复内置降级。
-    var extensions = new Fufucode.App.Features.Plugins.UiExtensionRegistry();
+    // 扩展点：宿主不内置授权组件，扩展预览经 UiExtensionRegistry 登记后接管对应格式，撤回后恢复内置降级。
+    var extensions = new Fufucode.App.Features.Extensions.UiExtensionRegistry();
     var changes = 0;
     extensions.Changed += (_, _) => changes++;
     using (var extendedRegistry = FilePreviewRegistry.CreateDefault(extensions))
@@ -244,10 +244,10 @@ sealed class FakeClipboard : Fufucode.App.Infrastructure.IClipboardService
     public Task SetTextAsync(string text) => Task.CompletedTask;
 }
 
-sealed class NamedExport(string id) : Fufucode.App.Features.Plugins.ISessionExportFormat
+sealed class NamedExport(string id) : Fufucode.App.Features.Extensions.ISessionExportFormat
 {
     public string Id { get; } = id;
-    public void Write(Stream output, Fufucode.App.Features.Plugins.SessionExportDocument document) { }
+    public void Write(Stream output, Fufucode.App.Features.Extensions.SessionExportDocument document) { }
 }
 
 sealed class SynchronousPreviewProvider : IFilePreviewProvider

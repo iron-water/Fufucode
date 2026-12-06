@@ -26,8 +26,6 @@ internal static class ClaudeBackendIntegrationTests
 
     public static async Task RunAsync(string root)
     {
-        // 后端适配已迁出 Core；等价于插件市场安装/启用 backend.claude。
-        BackendPluginLoader.RegisterSessionFactory(new Fufucode.Extensions.Claude.ClaudeSessionFactory());
         var scratch = Path.Combine(root, "tmp", "claude-tests", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(scratch);
         var layout = new AppDataLayout(Path.Combine(scratch, "data"));
@@ -54,7 +52,7 @@ internal static class ClaudeBackendIntegrationTests
         // 缺少可执行文件时：IsBackendAvailable 为 false，CreateAsync 抛 FileNotFoundException 而非 NotSupportedException
         var missingManager = new PersistentSessionManager(
             "", "", layout,
-            claudeExecutablePath: Path.Combine(scratch, "non-existent-claude.exe"));
+            claudeExecutablePath: Path.Combine(scratch, "non-existent-claude.exe")) { Backends = TestBackends.All };
 
         Check(!missingManager.IsBackendAvailable(BackendId.Claude), "路径不存在时 IsBackendAvailable(Claude) 为 false");
 
@@ -75,7 +73,7 @@ internal static class ClaudeBackendIntegrationTests
         // 配置有效路径时：IsBackendAvailable 为 true
         var availableManager = new PersistentSessionManager(
             "", "", layout,
-            claudeExecutablePath: fakeClaude);
+            claudeExecutablePath: fakeClaude) { Backends = TestBackends.All };
         Check(availableManager.IsBackendAvailable(BackendId.Claude), "配置有效路径时 IsBackendAvailable(Claude) 为 true");
     }
 
@@ -83,7 +81,7 @@ internal static class ClaudeBackendIntegrationTests
     {
         var manager = new PersistentSessionManager(
             "", "", layout,
-            claudeExecutablePath: fakeClaude);
+            claudeExecutablePath: fakeClaude) { Backends = TestBackends.All };
 
         string sessionId;
         string? backendSessionId;
@@ -123,7 +121,7 @@ internal static class ClaudeBackendIntegrationTests
     {
         var manager = new PersistentSessionManager(
             "", "", layout,
-            claudeExecutablePath: fakeClaude);
+            claudeExecutablePath: fakeClaude) { Backends = TestBackends.All };
 
         var project = manager.Metadata.GetOrCreateProject(scratch);
         var sessions = manager.Metadata.ListSessions(project.Id).Where(s => s.Backend == BackendId.Claude).ToArray();
@@ -157,7 +155,7 @@ internal static class ClaudeBackendIntegrationTests
         Environment.SetEnvironmentVariable("FAKE_CLAUDE_MODE", "tool");
         try
         {
-            var manager = new PersistentSessionManager("", "", layout, claudeExecutablePath: fakeClaude);
+            var manager = new PersistentSessionManager("", "", layout, claudeExecutablePath: fakeClaude) { Backends = TestBackends.All };
             await using var session = await manager.CreateAsync(scratch, "Tool Allow", backend: BackendId.Claude);
 
             ExtensionUiRequest? receivedReq = null;
@@ -191,7 +189,7 @@ internal static class ClaudeBackendIntegrationTests
         Environment.SetEnvironmentVariable("FAKE_CLAUDE_MODE", "tool");
         try
         {
-            var manager = new PersistentSessionManager("", "", layout, claudeExecutablePath: fakeClaude);
+            var manager = new PersistentSessionManager("", "", layout, claudeExecutablePath: fakeClaude) { Backends = TestBackends.All };
             await using var session = await manager.CreateAsync(scratch, "Tool Deny", backend: BackendId.Claude);
 
             ExtensionUiRequest? receivedReq = null;
