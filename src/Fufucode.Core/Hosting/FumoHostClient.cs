@@ -123,7 +123,12 @@ public sealed class FumoHostClient : IAsyncDisposable
                 do
                 {
                     result = await _socket.ReceiveAsync(buffer.GetMemory(64 * 1024), _closing.Token).ConfigureAwait(false);
-                    if (result.MessageType == WebSocketMessageType.Close) return;
+                    if (result.MessageType == WebSocketMessageType.Close)
+                    {
+                        // 回应关闭握手，宿主不必等超时才能放下这条连接。
+                        await CloseQuietlyAsync().ConfigureAwait(false);
+                        return;
+                    }
                     buffer.Advance(result.Count);
                     if (buffer.WrittenCount > MaxMessageBytes) throw new InvalidDataException("宿主消息超过上限。");
                 } while (!result.EndOfMessage);
@@ -154,18 +159,23 @@ public sealed class FumoHostClient : IAsyncDisposable
         else pending.Reply.TrySetException(new HostRequestException(pending.Op, message.Error ?? "宿主拒绝了请求。"));
     }
 
-    public async ValueTask DisposeAsync()
+    private async Task CloseQuietlyAsync()
     {
-        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         try
         {
-            if (_socket.State == WebSocketState.Open)
+            if (_socket.State is WebSocketState.Open or WebSocketState.CloseReceived)
             {
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
                 await _socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, null, timeout.Token).ConfigureAwait(false);
             }
         }
         catch (Exception e) when (e is WebSocketException or OperationCanceledException or ObjectDisposedException) { }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        await CloseQuietlyAsync().ConfigureAwait(false);
         _closing.Cancel();
         try { await _reader.ConfigureAwait(false); } catch { }
         _socket.Dispose();

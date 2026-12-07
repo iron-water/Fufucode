@@ -443,6 +443,44 @@ await Case("approval: goes to the client that started the turn, then to anyone o
     Assert(fixture.Model.Requests.ToArray()[^1].Contains("approved-run", StringComparison.Ordinal), "批准后命令真的执行了");
 });
 
+await Case("remote: RemoteSession mirrors state and streams a turn in frame order", async () =>
+{
+    await using var fixture = await Fixture.CreateAsync();
+    var options = fixture.RemoteOptions("window-a");
+    await using var remote = await RemoteSession.CreateAsync(options,
+        new HostCreateArgs(fixture.ProjectDirectory, Trust: true, ExecutionMode: "full"));
+    Assert(remote.State.ExecutionMode == "full" && !remote.State.Busy, "打开即有状态镜像");
+    await using var watcher = await RemoteSession.OpenAsync(fixture.RemoteOptions("window-b"), remote.Id);
+    await remote.SendAsync("hi");
+    var seen = await ReadUpdatesUntilAsync(watcher, u => u is RemoteUpdate.Event { Value: SessionEvent.TurnSettled });
+    Assert(seen.OfType<RemoteUpdate.Sent>().Single().Value.Client == options.ClientName, "另一端看到是谁发的");
+    var text = seen.OfType<RemoteUpdate.Event>().Select(u => u.Value).OfType<SessionEvent.MessageFinished>()
+        .Last(m => m.FinalMessage.Role == MessageRole.Assistant).FinalMessage;
+    Assert(string.Concat(text.Blocks.OfType<TextBlock>().Select(b => b.Text)) == "Hello world", "另一端收到完整回复");
+    await WaitStateAsync(watcher, s => !s.Busy && s.Activity == SessionActivity.Idle);
+    Assert(remote.State.Activity == SessionActivity.Idle, "发送端的镜像也回到空闲");
+    var history = await remote.HistoryAsync();
+    Assert(history.Native.Any(m => m.Role == PureAgentRole.User && m.Content == "hi"), "历史经宿主读回");
+});
+
+await Case("remote: survives a host restart and resynchronises from a snapshot", async () =>
+{
+    await using var fixture = await Fixture.CreateAsync();
+    await using var remote = await RemoteSession.CreateAsync(fixture.RemoteOptions("window-a"),
+        new HostCreateArgs(fixture.ProjectDirectory, Trust: true));
+    await remote.SendAsync("before restart");
+    await ReadUpdatesUntilAsync(remote, u => u is RemoteUpdate.Event { Value: SessionEvent.TurnSettled });
+    await WaitStateAsync(remote, s => !s.Busy);
+    await fixture.RestartAsync();
+    var resync = await ReadUpdatesUntilAsync(remote, u => u is RemoteUpdate.Connection { Connected: true });
+    Assert(resync.OfType<RemoteUpdate.Connection>().First() is { Connected: false }, "先报告断开");
+    var snapshot = resync.OfType<RemoteUpdate.Resynced>().Single().Snapshot;
+    AssertTimeline(snapshot, "before restart", "Hello world");
+    Assert(remote.Snapshot == snapshot, "本地快照换成重同步的那份");
+    await remote.SendAsync("after restart");
+    await ReadUpdatesUntilAsync(remote, u => u is RemoteUpdate.Event { Value: SessionEvent.TurnSettled });
+});
+
 await Case("process: client starts FumoHost on demand and stops it", async () =>
 {
     var executable = Path.Combine(AppContext.BaseDirectory,
@@ -516,6 +554,24 @@ static async Task WaitIdleAsync(FumoHostClient client, string sessionId)
         await Task.Delay(50);
     }
     throw new TimeoutException($"会话没有回到空闲：{last}");
+}
+
+static async Task<List<RemoteUpdate>> ReadUpdatesUntilAsync(RemoteSession session, Func<RemoteUpdate, bool> done)
+{
+    var updates = new List<RemoteUpdate>();
+    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+    while (true)
+    {
+        var update = await session.Updates.ReadAsync(timeout.Token);
+        updates.Add(update);
+        if (done(update)) return updates;
+    }
+}
+
+static async Task WaitStateAsync(RemoteSession session, Func<HostSessionState, bool> done)
+{
+    for (var i = 0; i < 300 && !done(session.State); i++) await Task.Delay(50);
+    Assert(done(session.State), $"状态没有到位：{session.State}");
 }
 
 static void AssertContiguous(IReadOnlyList<HostFrame> frames, long first, string label)
@@ -601,6 +657,10 @@ namespace Fufucode.Daemon.Tests
         }
 
         public Task<FumoHostClient> ConnectAsync(string client) => FumoHostClient.ConnectAsync(Layout, client);
+
+        /// <summary>只连进程内宿主，不拉起外部进程（重启期间重连会一直等进程内宿主回来）。</summary>
+        public RemoteSessionOptions RemoteOptions(string kind) =>
+            new(Layout, kind) { StartHost = false, ReconnectDelay = TimeSpan.FromMilliseconds(100) };
 
         public Task<HostSessionInfo> CreateSessionAsync(FumoHostClient client) =>
             client.RequestAsync<HostSessionInfo>(HostProtocol.Ops.Create, new HostCreateArgs(ProjectDirectory, Trust: true));
