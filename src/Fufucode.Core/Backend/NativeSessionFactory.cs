@@ -49,7 +49,10 @@ public static class NativeSessionFactory
         host = host with { WorkspaceIdentity = identity };
         var log = new KernelEventLog();
         log.Bind(persistFilePath);
-        var timeline = ShadowGitHistory.TryCreate(workspaceRoot, settings.DataRoot, out var shadowHistory, out var shadowReason, workspaces)
+        var timeline = ShadowGitHistory.TryCreateConfigured(
+                workspaceRoot, projectRoot, settings.DataRoot,
+                current.Fumo?.Checkpoints, host.CheckpointsMode,
+                out var shadowHistory, out var shadowReason, workspaces)
             ? new WorkspaceTimeline(shadowHistory!, log, host.CheckpointPerRound, host.RoundCheckpoint)
             : WorkspaceTimeline.Unavailable(log, shadowReason!, host.CheckpointPerRound, host.RoundCheckpoint);
         var parameters = KernelParameters.Load(projectRoot);

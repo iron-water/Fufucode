@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 
 namespace Fufucode.Core.Backend;
 
@@ -15,6 +16,88 @@ public sealed class ShadowGitHistory : IWorkspaceHistory
     public WorkspaceCaps Caps => WorkspaceCaps.Checkpoint | WorkspaceCaps.Restore;
     public const string RestoreNotice = "仅还原工作区文件；进程、数据库服务和外部服务状态不会还原。";
     public static string RepositoryPath(string root, string dataRoot) => Path.Combine(Path.GetFullPath(dataRoot), "workspace-history", Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(WorkspaceFiles.Key(root)))));
+
+    /// <summary>
+    /// 按优先级（宿主启动参数 > 项目 .fumo/workspace.json > 全局 FumoSettings）解析影子 Git 检查点策略并尝试创建历史存储。
+    /// 关闭或目录/配置不满足条件时返回 false 与明确原因，不抛异常中断会话。
+    /// </summary>
+    public static bool TryCreateConfigured(string workspaceRoot, string projectRoot, string dataRoot,
+        string? globalMode, string? hostOverrideMode,
+        out ShadowGitHistory? history, out string? unavailableReason,
+        WorkspaceService? workspaces = null)
+    {
+        history = null;
+        string? normalizedHost = null;
+        if (!string.IsNullOrWhiteSpace(hostOverrideMode))
+        {
+            try { normalizedHost = FumoSettings.NormalizeCheckpointsMode(hostOverrideMode); }
+            catch (ArgumentException ex) { unavailableReason = ex.Message; return false; }
+        }
+        if (normalizedHost == FumoSettings.CheckpointsOff)
+        {
+            unavailableReason = "影子 Git 检查点已关闭（由启动参数禁用）。";
+            return false;
+        }
+
+        WorkspaceConfiguration projectConfig;
+        try
+        {
+            projectConfig = LoadProjectConfiguration(workspaceRoot, projectRoot);
+        }
+        catch (Exception ex) when (ex is InvalidDataException or JsonException or IOException or UnauthorizedAccessException)
+        {
+            unavailableReason = ".fumo/workspace.json 配置无效：" + ex.Message;
+            return false;
+        }
+
+        string effectiveMode;
+        string disabledSource;
+        if (normalizedHost is not null)
+        {
+            effectiveMode = normalizedHost;
+            disabledSource = "由启动参数禁用";
+        }
+        else if (!string.IsNullOrWhiteSpace(projectConfig.Checkpoints))
+        {
+            effectiveMode = projectConfig.Checkpoints;
+            disabledSource = "由项目 .fumo/workspace.json 禁用";
+        }
+        else
+        {
+            try { effectiveMode = FumoSettings.NormalizeCheckpointsMode(globalMode); }
+            catch (ArgumentException ex) { unavailableReason = ex.Message; return false; }
+            disabledSource = "由全局设置禁用";
+        }
+
+        if (effectiveMode == FumoSettings.CheckpointsOff)
+        {
+            unavailableReason = $"影子 Git 检查点已关闭（{disabledSource}）。";
+            return false;
+        }
+
+        var defaultLimits = effectiveMode == FumoSettings.CheckpointsOn
+            ? ShadowCheckpointLimits.Unlimited
+            : ShadowCheckpointLimits.DefaultFor(workspaceRoot);
+        var limits = new ShadowCheckpointLimits(
+            projectConfig.CheckpointMaxFiles ?? defaultLimits.MaxFiles,
+            projectConfig.CheckpointMaxTotalBytes ?? defaultLimits.MaxTotalBytes);
+        return TryCreate(workspaceRoot, dataRoot, out history, out unavailableReason, workspaces, limits);
+    }
+
+    private static WorkspaceConfiguration LoadProjectConfiguration(string workspaceRoot, string projectRoot)
+    {
+        var workspaceConfigFile = Path.Combine(workspaceRoot, ".fumo", "workspace.json");
+        if (File.Exists(workspaceConfigFile))
+            return WorkspaceConfiguration.Load(workspaceRoot);
+        if (!string.IsNullOrWhiteSpace(projectRoot) &&
+            !WorkspaceFiles.Comparer.Equals(WorkspaceFiles.Full(workspaceRoot), WorkspaceFiles.Full(projectRoot)))
+        {
+            var projectConfigFile = Path.Combine(projectRoot, ".fumo", "workspace.json");
+            if (File.Exists(projectConfigFile))
+                return WorkspaceConfiguration.Load(projectRoot);
+        }
+        return new WorkspaceConfiguration();
+    }
 
     /// <summary>校验目录是否允许启用影子 Git 检查点；允许时返回 null，否则返回明确原因。</summary>
     public static string? DiagnoseRoot(string root, string dataRoot)

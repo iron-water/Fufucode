@@ -119,7 +119,8 @@ internal static class CliSettingsTests
             new[] { "set", "selectedModel", "missing-provider" }, new[] { "set", "selectedModel", "fixture/ " },
             new[] { "set", "thinkingLevel", "invalid level" }, new[] { "set", "proxyUrl", "http://user:secret@localhost" },
             new[] { "set", "endpoint", "{broken" }, new[] { "set", "endpoint", "{}" },
-            new[] { "set", "endpoint", endpoint.Replace("FUFUCODE_TEST_KEY", "invalid-name", StringComparison.Ordinal) }
+            new[] { "set", "endpoint", endpoint.Replace("FUFUCODE_TEST_KEY", "invalid-name", StringComparison.Ordinal) },
+            new[] { "set", "fumo.checkpoints", "invalid" }
         })
         {
             var before = manager.Settings.Current;
@@ -154,5 +155,36 @@ internal static class CliSettingsTests
         }
         Check(!File.ReadAllText(Path.Combine(layout.Root, "settings.json")).Contains(FixtureSecret),
             "CLI never persists credential values in settings.json");
+
+        using (var cpDefault = JsonDocument.Parse(await Settings(true, "get", "fumo.checkpoints")))
+            Check(cpDefault.RootElement.GetProperty("fumo.checkpoints").GetString() == "auto",
+                "CLI fumo.checkpoints defaults to auto");
+        await Settings(false, "set", "fumo.checkpoints", "off");
+        Check(new AppSettingsStore(layout).Current.Fumo?.Checkpoints == "off",
+            "CLI settings set fumo.checkpoints off persists to settings.json");
+        await Settings(false, "set", "fumo.checkpoints", "on");
+        Check(new AppSettingsStore(layout).Current.Fumo?.Checkpoints == "on",
+            "CLI settings set fumo.checkpoints on persists to settings.json");
+        await Settings(false, "set", "fumo.checkpoints", "null");
+        Check(new AppSettingsStore(layout).Current.Fumo is null,
+            "CLI settings set fumo.checkpoints null clears default Fumo block");
+
+        Check(CliOptions.Parse(["chat", "hi", "--no-checkpoints"]).CheckpointsMode == "off",
+            "CLI --no-checkpoints parses as off");
+        Check(CliOptions.Parse(["chat", "hi", "--checkpoints", "on"]).CheckpointsMode == "on",
+            "CLI --checkpoints on parses as on");
+        Check(CliOptions.Parse(["chat", "hi", "--checkpoints=auto"]).CheckpointsMode == "auto",
+            "CLI --checkpoints=auto parses as auto");
+        foreach (var badArgs in new[]
+        {
+            new[] { "chat", "hi", "--checkpoints=bogus" },
+            new[] { "chat", "hi", "--no-checkpoints", "--checkpoints=on" },
+            new[] { "chat", "hi", "--checkpoints=" }
+        })
+        {
+            try { CliOptions.Parse(badArgs); throw new Exception("Invalid CLI checkpoint args accepted: " + string.Join(" ", badArgs)); }
+            catch (ArgumentException) { }
+        }
+        Check(true, "CLI rejects invalid or conflicting checkpoint options");
     }
 }

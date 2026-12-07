@@ -40,7 +40,8 @@ internal static class Program
             var terminal = FuiTerminalDetector.DetectCurrent();
             using var surface = new TerminalSurface(settings.Current.Theme, terminal, onInput: SignalWake,
                 borderColor: settings.Current.BorderColor);
-            var session = await FumoTuiSession.OpenAsync(options.Project, layout.Root, options.SessionId, options.Continue, lifetime.Token);
+            var session = await FumoTuiSession.OpenAsync(options.Project, layout.Root, options.SessionId, options.Continue,
+                lifetime.Token, checkpointsMode: options.CheckpointsMode);
             var controller = new TuiController(session, lifetime.Token, layout.Root, settings: settings,
                 terminal: terminal, terminalState: surface.DiagnosticsState(layout.Root),
                 notification: (current, title, body) => surface.Notify(current, title, body),
@@ -164,26 +165,37 @@ internal static class Program
     }
 }
 
-internal sealed record TuiOptions(string Project, string? AppData, string? SessionId, bool Continue, bool Help)
+internal sealed record TuiOptions(string Project, string? AppData, string? SessionId, bool Continue, bool Help,
+    string? CheckpointsMode = null)
 {
     internal const string Usage = """
         FUI · FUMO
 
-        fui [--project <目录>] [--app-data <目录>] [--session <ID> | --continue]
+        fui [--project <目录>] [--app-data <目录>] [--session <ID> | --continue] [--checkpoints <auto|on|off> | --no-checkpoints]
 
         默认新建 FUMO 会话；--continue 恢复本项目最近的 FUMO 会话。
+        --no-checkpoints / --checkpoints=<auto|on|off> 仅覆写本次运行的影子 Git 检查点模式。
         Ctrl+P 打开命令面板，F1 查看按键。无界面、管道和 JSON 输出使用独立的 fufucode CLI。
         """;
 
     internal static TuiOptions Parse(string[] args)
     {
-        string? project = null, appData = null, session = null;
+        string? project = null, appData = null, session = null, checkpointsMode = null;
         bool resume = false, help = false;
         var seen = new HashSet<string>(StringComparer.Ordinal);
+        void SetCheckpoints(string raw)
+        {
+            if (checkpointsMode is not null)
+                throw new ArgumentException("--checkpoints 与 --no-checkpoints 不能重复或同时使用。");
+            if (string.IsNullOrWhiteSpace(raw))
+                throw new ArgumentException("--checkpoints 缺少参数值。");
+            checkpointsMode = FumoSettings.NormalizeCheckpointsMode(raw);
+        }
         for (var i = 0; i < args.Length; i++)
         {
             var arg = args[i];
-            if (!seen.Add(arg)) throw new ArgumentException($"重复参数：{arg}");
+            if (!arg.StartsWith("--checkpoints=", StringComparison.Ordinal) && !seen.Add(arg))
+                throw new ArgumentException($"重复参数：{arg}");
             string Value() => i + 1 < args.Length && !string.IsNullOrWhiteSpace(args[i + 1]) &&
                 !args[i + 1].StartsWith("--", StringComparison.Ordinal) ? args[++i] :
                 throw new ArgumentException($"{arg} 缺少参数值。");
@@ -193,11 +205,15 @@ internal sealed record TuiOptions(string Project, string? AppData, string? Sessi
                 case "--app-data": appData = Value(); break;
                 case "--session": session = Value(); break;
                 case "--continue": resume = true; break;
+                case "--no-checkpoints": SetCheckpoints(FumoSettings.CheckpointsOff); break;
+                case "--checkpoints": SetCheckpoints(Value()); break;
+                case string opt when opt.StartsWith("--checkpoints=", StringComparison.Ordinal):
+                    SetCheckpoints(opt["--checkpoints=".Length..]); break;
                 case "--help" or "-h": help = true; break;
                 default: throw new ArgumentException($"未知参数：{arg}。使用 --help 查看用法。");
             }
         }
         if (session is not null && resume) throw new ArgumentException("--session 与 --continue 不能同时使用。");
-        return new(project ?? Environment.CurrentDirectory, appData, session, resume, help);
+        return new(project ?? Environment.CurrentDirectory, appData, session, resume, help, checkpointsMode);
     }
 }

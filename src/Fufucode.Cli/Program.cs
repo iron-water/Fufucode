@@ -625,7 +625,7 @@ public static class Program
         var manager = CreateManager(options);
         var projectPath = AppDataLayout.NormalizeProjectPath(options.ProjectPath);
         ProjectExtensionService.ApplyToManager(manager, projectPath);
-        await CliExtensionHost.BindAsync(manager, projectPath, cancellationToken);
+        await CliExtensionHost.BindAsync(manager, projectPath, cancellationToken, options.CheckpointsMode);
 
         PersistentSession session;
         if (allowNew && (options.NewSession || options.Backend is not null))
@@ -727,7 +727,9 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
     BackendId? Backend = null,
     bool NewSession = false,
     /// <summary>用户是否显式给了 --project；默认项目目录不能当成显式指定。</summary>
-    bool ProjectSpecified = false)
+    bool ProjectSpecified = false,
+    /// <summary>本次运行的影子 Git 检查点覆写（auto / on / off）。</summary>
+    string? CheckpointsMode = null)
 {
     private static readonly HashSet<string> KnownCommands = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -776,6 +778,8 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
           --permission-mode <default|plan|auto|full>       Execution permission mode
           --max-iterations, --max-turns <N>                Optional per-turn iteration budget (default: unlimited)
           --thinking, --thinking-level <level>             Thinking level (off|low|medium|high|max)
+          --checkpoints <auto|on|off>                      Override shadow Git checkpoints mode for this run
+          --no-checkpoints                                 Disable shadow Git checkpoints for this run
           --project PATH                                   Project working directory (default: current directory)
           --session ID                                     Specific session ID
           --json                                           Output machine-readable JSON
@@ -800,7 +804,16 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
         string? modelOverride = null, permissionMode = null;
         int? maxIterations = null; string? thinkingLevel = null;
         BackendId? backend = null; var newSession = false; var projectSpecified = false;
+        string? checkpointsMode = null;
         var positional = new List<string>();
+        void SetCheckpoints(string raw)
+        {
+            if (checkpointsMode is not null)
+                throw new ArgumentException("Duplicate or conflicting --checkpoints / --no-checkpoints option.");
+            if (string.IsNullOrWhiteSpace(raw))
+                throw new ArgumentException("Missing value for --checkpoints.");
+            checkpointsMode = FumoSettings.NormalizeCheckpointsMode(raw);
+        }
         for (var index = 0; index < args.Length; index++)
         {
             if (args[index] == "--") { literal = true; positional.AddRange(args.Skip(index + 1)); break; }
@@ -836,6 +849,12 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
                     newSession = true; break;
                 case "--backend":
                     backend = ParseBackend(RequireValue(args, ref index)); break;
+                case "--no-checkpoints":
+                    SetCheckpoints(FumoSettings.CheckpointsOff); break;
+                case "--checkpoints":
+                    SetCheckpoints(RequireValue(args, ref index)); break;
+                case string opt when opt.StartsWith("--checkpoints=", StringComparison.Ordinal):
+                    SetCheckpoints(opt["--checkpoints=".Length..]); break;
                 case "--app-data" or "--data-root": data = RequireValue(args, ref index); break;
                 case "--pi-node": node = RequireValue(args, ref index); break;
                 case "--pi-cli": cli = RequireValue(args, ref index); break;
@@ -871,7 +890,7 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
         return new CliOptions(command, commandArgs, json, help,
             Path.GetFullPath(project ?? Environment.CurrentDirectory), session, data, node, cli, literal,
             autoApprove, modelOverride, permissionMode, continueLast, maxIterations, thinkingLevel,
-            backend, newSession, projectSpecified);
+            backend, newSession, projectSpecified, checkpointsMode);
     }
 
     private static BackendId ParseBackend(string value)

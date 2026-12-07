@@ -70,12 +70,22 @@ public static class AdvancedSettingsSelfTest
             Check(store.Current.Fumo?.CommandTimeoutSeconds == 900, "默认超时落盘");
             Find<ToggleSwitch>("advanced-fumo-native-web-search").IsChecked = false;
             Check(store.Current.Fumo?.NativeWebSearch == false, "模型原生联网搜索开关落盘");
+            var checkpoints = Find<ComboBox>("advanced-fumo-checkpoints");
+            Check((checkpoints.SelectedItem as AdvancedSettingsViewModel.CheckpointOption)?.Id == FumoSettings.CheckpointsAuto,
+                "影子 Git 检查点默认显示自动");
+            var checkpointsOff = ((System.Collections.Generic.IEnumerable<AdvancedSettingsViewModel.CheckpointOption>)checkpoints.ItemsSource!)
+                .Single(option => option.Id == FumoSettings.CheckpointsOff);
+            checkpoints.SelectedItem = checkpointsOff;
+            Check(new AppSettingsStore(new AppDataLayout(root)).Current.Fumo?.Checkpoints == FumoSettings.CheckpointsOff,
+                "影子 Git 检查点模式写入 settings.json");
             Save(window, "advanced-changed.png");
 
             Find<Button>("advanced-fumo-reset").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             await Dispatcher.Yield(DispatcherPriority.Background);
-            Check(store.Current.Fumo is null && (shell.SelectedItem as AdvancedSettingsViewModel.ShellOption)?.Id == CommandShells.DefaultId,
-                "恢复默认清除设置并回到 PowerShell 7");
+            Check(store.Current.Fumo is null &&
+                  (shell.SelectedItem as AdvancedSettingsViewModel.ShellOption)?.Id == CommandShells.DefaultId &&
+                  (checkpoints.SelectedItem as AdvancedSettingsViewModel.CheckpointOption)?.Id == FumoSettings.CheckpointsAuto,
+                "恢复默认清除设置并回到 PowerShell 7 与检查点自动");
 
             vm.SearchText = "pwsh";
             Check(vm.FilteredCategories.Any(c => c.Id == "advanced"), "搜索 pwsh 命中高级");

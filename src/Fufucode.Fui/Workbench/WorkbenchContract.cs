@@ -55,3 +55,8 @@ internal interface IFuiExtensionSession
     void AttachExtensionInteraction(FuiExtensionInteraction.ISink sink);
     void DetachExtensionInteraction(FuiExtensionInteraction.ISink sink);
 }
+
+internal interface IFuiAppSettingsSession
+{
+    Fufucode.Core.AppSettingsStore AppSettings { get; }
+}

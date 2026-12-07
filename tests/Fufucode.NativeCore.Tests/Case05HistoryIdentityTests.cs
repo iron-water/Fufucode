@@ -116,6 +116,30 @@ internal static class Case05HistoryIdentityTests
             nestedChat.WorkspaceTimeline is { IsAvailable: false } &&
             nestedChat.KernelEvents.Read().Count(e => e.Kind == "history-unavailable") == 1,
             "运行期遇嵌套仓库自动降级为无检查点模式，不阻断写工具且不重复记录");
+
+        // 全局 FumoSettings.Checkpoints=off 时不建影子仓库且写工具照常工作；KernelHost.CheckpointsMode=on 可按次覆盖启用。
+        var optWork = Directory.CreateDirectory(Path.Combine(temp, "opt-out-work")).FullName;
+        var optData = Path.Combine(temp, "opt-out-data");
+        var optSettings = new AppSettingsStore(new AppDataLayout(optData));
+        optSettings.Update(s => s with { Fumo = new FumoSettings(Checkpoints: FumoSettings.CheckpointsOff) });
+        await using (var offChat = (NativeCSharpChatSession)NativeSessionFactory.Create(optSettings, "opt-off", optWork))
+        {
+            check.Check(offChat.WorkspaceTimeline is { IsAvailable: false } &&
+                offChat.WorkspaceTimeline.UnavailableReason?.Contains("全局设置", StringComparison.Ordinal) == true &&
+                !Directory.Exists(ShadowGitHistory.RepositoryPath(optWork, optData)),
+                "全局 checkpoints=off 时 NativeSessionFactory 跳过影子 Git 且不创建影子库");
+            await offChat.ReplaceModelClientAsync(new WriteOnceScript("off-write.txt", "ok"), "offline", null, false);
+            await offChat.SetExecutionModeAsync("full");
+            await Turn(offChat, "write without shadow git");
+            check.Check(File.ReadAllText(Path.Combine(optWork, "off-write.txt")) == "ok",
+                "关闭影子 Git 时写工具照常完成");
+        }
+        await using (var overrideOnChat = (NativeCSharpChatSession)NativeSessionFactory.Create(
+            optSettings, "opt-host-on", optWork, host: new KernelHost("cli", optWork) { CheckpointsMode = FumoSettings.CheckpointsOn }))
+        {
+            check.Check(overrideOnChat.WorkspaceTimeline is { IsAvailable: true },
+                "KernelHost.CheckpointsMode=on 可按次覆盖全局 checkpoints=off");
+        }
     }
 
     private sealed class WriteOnceScript(string fileName, string content) : IPureModelClient

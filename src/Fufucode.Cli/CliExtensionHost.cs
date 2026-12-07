@@ -11,7 +11,7 @@ internal static class CliExtensionHost
 
     /// <summary>启动（或切换项目）并把扩展后端、工具与提示接到会话管理器。</summary>
     public static async Task<ExtensionRuntime> BindAsync(PersistentSessionManager manager, string projectPath,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, string? checkpointsMode = null)
     {
         var runtime = s_runtime;
         if (runtime is null)
@@ -26,7 +26,7 @@ internal static class CliExtensionHost
         foreach (var status in runtime.List().Where(s => s.Phase == ExtensionPhase.Failed))
             await Console.Error.WriteLineAsync($"[扩展 {status.Id}] {status.Error}");
         manager.Backends = runtime.Backends;
-        manager.BindKernel = (project, _) => runtime.Bind(new KernelHost("cli", project.Path));
+        manager.BindKernel = (project, _) => runtime.Bind(new KernelHost("cli", project.Path) { CheckpointsMode = checkpointsMode });
         return runtime;
     }
 

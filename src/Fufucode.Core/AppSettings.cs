@@ -14,6 +14,7 @@ public static class SettingKeys
     public const string AutoCheckUpdates = "autoCheckUpdates";
     public const string GitHubRepository = "githubRepository";
     public const string Performance = "performance";
+    public const string FumoCheckpoints = "fumo.checkpoints";
 }
 
 /// <summary>
@@ -377,6 +378,8 @@ public sealed class AppSettingsStore
                 throw new ArgumentException("Invalid FUMO shell.");
             if (fumo.CommandTimeoutSeconds is < 1 or > FumoSettings.MaxCommandTimeoutSeconds)
                 throw new ArgumentException("Invalid FUMO command timeout.");
+            if (fumo.Checkpoints is not null && !FumoSettings.IsValidCheckpointsMode(fumo.Checkpoints))
+                throw new ArgumentException("Invalid FUMO checkpoints mode.");
         }
         if (settings.UpdateFeedUrl is { Length: > 0 } feed &&
             (!Uri.TryCreate(feed, UriKind.Absolute, out var feedUri) ||

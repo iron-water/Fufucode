@@ -12,7 +12,8 @@ namespace Fufucode.Fui;
 internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession, IChatAttachments, IFuiStructuredPromptSession,
     IFuiPlanSession, IFuiSessionInspector, IFuiStatusProvider, IFuiRuntimeCatalogSource, IFuiProviderSession,
     IFuiBusyPromptSession, IFuiBusyAttachmentSession, IFuiQueueControlSession, IFuiContextNoteSession,
-    IFuiSessionSyncSession, IFuiDialogSession, IFuiExtensionSession, IFuiSubagentControlSession
+    IFuiSessionSyncSession, IFuiDialogSession, IFuiExtensionSession, IFuiSubagentControlSession,
+    IFuiAppSettingsSession
 {
     private readonly PersistentSession _session;
     private readonly FumoProjectRuntime _project;
@@ -77,6 +78,7 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
 
     public string Project => _session.Project.Path;
     public string Id => _session.Session.Id;
+    public AppSettingsStore AppSettings => _project.Manager.Settings;
     public string? Model => _session.Chat.CurrentModel;
     public string? CurrentPlanSnippet => (_session.Chat as NativeCSharpChatSession)?.CurrentPlanSnippet;
     public string ExecutionMode => (_session.Chat as IExecutionModeSession)?.ExecutionMode ?? "unknown";
@@ -104,13 +106,13 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
     public ChannelReader<TuiEvent> Events => _events.Reader;
 
     public static async Task<FumoTuiSession> OpenAsync(string project, string? dataRoot, string? sessionId,
-        bool resumeLatest, CancellationToken ct)
+        bool resumeLatest, CancellationToken ct, string? checkpointsMode = null)
     {
         ct.ThrowIfCancellationRequested();
         if (sessionId is not null && resumeLatest)
             throw new ArgumentException("--session 与 --continue 不能同时使用。");
         project = AppDataLayout.NormalizeProjectPath(project);
-        var host = new FumoProjectRuntime(new AppDataLayout(dataRoot));
+        var host = new FumoProjectRuntime(new AppDataLayout(dataRoot), checkpointsMode);
         try
         {
             var selected = SelectSession(host.Manager, project, sessionId, resumeLatest,

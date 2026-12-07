@@ -89,10 +89,13 @@ internal static class FuiConfigGuide
         return sb.ToString();
     }
 
-    internal static string BuildOverviewSummary(string configPath, FuiSettings settings)
+    internal static string BuildOverviewSummary(string configPath, FuiSettings settings,
+        string? appSettingsPath = null, Fufucode.Core.FumoSettings? fumoSettings = null)
     {
         var sb = new StringBuilder(1024);
         sb.AppendLine($"配置文件：{configPath}");
+        if (!string.IsNullOrWhiteSpace(appSettingsPath))
+            sb.AppendLine($"全局配置：{appSettingsPath}（FUMO 内核项与桌面端/CLI 共享）");
         sb.AppendLine("快捷用法：/settings set <键> <值> · /settings reload · /settings export · /settings reset confirm");
         sb.AppendLine();
         foreach (var group in FuiSettingCatalog.Groups)
@@ -102,6 +105,12 @@ internal static class FuiConfigGuide
             sb.AppendLine($"[{group}]");
             foreach (var d in defs)
                 sb.AppendLine($"  {d.Key,-22} = {FuiSettingCatalog.GroupValue(settings, d)}  ({d.Label})");
+        }
+        if (fumoSettings is not null)
+        {
+            sb.AppendLine($"[{FuiFumoSettingsCatalog.CategoryTitle} · settings.json]");
+            foreach (var d in FuiFumoSettingsCatalog.Definitions)
+                sb.AppendLine($"  {d.Key,-22} = {d.FormatValue(fumoSettings)}  ({d.Label})");
         }
         return sb.ToString().TrimEnd();
     }

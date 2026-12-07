@@ -6,13 +6,29 @@ using System.Text.Json;
 namespace Fufucode.Core.Backend;
 
 public sealed record WorkspaceDependency(string[] Lockfiles, string Install, string[] Share, string? VersionCmd = null);
-public sealed record WorkspaceConfiguration(string? Provider = null, WorkspaceDependency[]? Dependencies = null)
+public sealed record WorkspaceConfiguration(
+    string? Provider = null,
+    WorkspaceDependency[]? Dependencies = null,
+    string? Checkpoints = null,
+    int? CheckpointMaxFiles = null,
+    long? CheckpointMaxTotalBytes = null)
 {
     public static WorkspaceConfiguration Load(string project)
     {
         var file = Path.Combine(project, ".fumo", "workspace.json");
         if (!File.Exists(file)) return new();
         var cfg = WorkspaceFiles.Read<WorkspaceConfiguration>(file);
+        if (!string.IsNullOrWhiteSpace(cfg.Checkpoints))
+        {
+            var mode = cfg.Checkpoints.Trim().ToLowerInvariant();
+            if (!FumoSettings.IsValidCheckpointsMode(mode))
+                throw new InvalidDataException("工作区检查点模式只支持 auto、on 或 off：" + cfg.Checkpoints);
+            cfg = cfg with { Checkpoints = mode };
+        }
+        if (cfg.CheckpointMaxFiles is <= 0)
+            throw new InvalidDataException("checkpointMaxFiles 必须大于 0。");
+        if (cfg.CheckpointMaxTotalBytes is <= 0)
+            throw new InvalidDataException("checkpointMaxTotalBytes 必须大于 0。");
         var roots = new List<string>();
         foreach (var d in cfg.Dependencies ?? [])
         {

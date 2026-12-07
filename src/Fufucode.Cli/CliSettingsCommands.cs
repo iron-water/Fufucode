@@ -8,7 +8,7 @@ public static class CliSettingsCommands
 {
     public const string CredentialStatusKey = "endpointCredentialConfigured";
     public const string CredentialKey = "endpointCredential";
-    public const string SupportedKeys = "selectedModel, thinkingLevel, theme, proxyUrl, endpoint, endpointCredential; endpointCredentialConfigured is read-only";
+    public const string SupportedKeys = "selectedModel, thinkingLevel, theme, proxyUrl, endpoint, endpointCredential, fumo.checkpoints; endpointCredentialConfigured is read-only";
     private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
 
     /// <param name="arguments">Command arguments after settings: get [key] or set key value.</param>
@@ -71,7 +71,7 @@ public static class CliSettingsCommands
         if (key is not null && key is not (CredentialStatusKey or CredentialKey)) ValidateWritableKey(key);
         var values = new Dictionary<string, object?>();
         var keys = key is null ? new[] { SettingKeys.Model, SettingKeys.ThinkingLevel, SettingKeys.Theme,
-            SettingKeys.ProxyUrl, SettingKeys.Endpoint, CredentialStatusKey } : new[] { key };
+            SettingKeys.ProxyUrl, SettingKeys.Endpoint, SettingKeys.FumoCheckpoints, CredentialStatusKey } : new[] { key };
         foreach (var name in keys)
         {
             if (name is CredentialStatusKey or CredentialKey)
@@ -92,12 +92,13 @@ public static class CliSettingsCommands
         SettingKeys.Theme => settings.Theme,
         SettingKeys.ProxyUrl => settings.ProxyUrl,
         SettingKeys.Endpoint => settings.Endpoint,
+        SettingKeys.FumoCheckpoints => (settings.Fumo ?? new FumoSettings()).EffectiveCheckpoints,
         _ => throw new ArgumentException("Unsupported setting key. Supported: " + SupportedKeys)
     };
 
     private static void ValidateWritableKey(string key)
     {
-        if (key is not (SettingKeys.Model or SettingKeys.ThinkingLevel or SettingKeys.Theme or SettingKeys.ProxyUrl or SettingKeys.Endpoint))
+        if (key is not (SettingKeys.Model or SettingKeys.ThinkingLevel or SettingKeys.Theme or SettingKeys.ProxyUrl or SettingKeys.Endpoint or SettingKeys.FumoCheckpoints))
             throw new ArgumentException("Unsupported or read-only setting key. Supported: " + SupportedKeys);
     }
 
@@ -111,8 +112,16 @@ public static class CliSettingsCommands
             SettingKeys.Theme => current with { Theme = value },
             SettingKeys.ProxyUrl => current with { ProxyUrl = optional },
             SettingKeys.Endpoint => current with { Endpoint = ParseEndpoint(optional) },
+            SettingKeys.FumoCheckpoints => UpdateFumoCheckpoints(current, optional),
             _ => throw new ArgumentException("Unsupported setting key.")
         };
+    }
+
+    private static AppSettings UpdateFumoCheckpoints(AppSettings current, string? value)
+    {
+        var mode = value is null ? FumoSettings.CheckpointsAuto : FumoSettings.NormalizeCheckpointsMode(value);
+        var next = (current.Fumo ?? new FumoSettings()) with { Checkpoints = mode };
+        return current with { Fumo = next == new FumoSettings() ? null : next };
     }
 
     private static string? ValidateModel(string? value)

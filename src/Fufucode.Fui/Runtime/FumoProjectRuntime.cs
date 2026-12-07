@@ -11,6 +11,7 @@ namespace Fufucode.Fui;
 internal sealed class FumoProjectRuntime
 {
     private readonly AppDataLayout _layout;
+    private readonly string? _checkpointsMode;
     private readonly string _relayToken;
     private readonly BrowserRelayDeviceStore _relayDevices;
     private readonly BrowserRelaySessionService _relaySessions;
@@ -32,9 +33,10 @@ internal sealed class FumoProjectRuntime
     /// <summary>测试接缝：按扩展 ID 注入内存夹具，不加载磁盘程序集。</summary>
     internal static IReadOnlyDictionary<string, Func<IReadOnlyList<IExtension>>>? ExtensionFactoriesForTesting { get; set; }
 
-    public FumoProjectRuntime(AppDataLayout layout)
+    public FumoProjectRuntime(AppDataLayout layout, string? checkpointsMode = null)
     {
         _layout = layout;
+        _checkpointsMode = checkpointsMode;
         Credentials = new LocalMagpieCredentialResolver(layout);
         // null asks Core to discover an external backend; explicit empty paths disable discovery.
         Manager = new("", "", layout, credentialResolver: Credentials,
@@ -69,7 +71,7 @@ internal sealed class FumoProjectRuntime
             CollectHandler = HandleCollectAsync
         };
 
-        Manager.BindKernel = (project, _) => Extensions.Bind(new KernelHost("fui", project.Path));
+        Manager.BindKernel = (project, _) => Extensions.Bind(new KernelHost("fui", project.Path) { CheckpointsMode = _checkpointsMode });
         // Keep the immutable system prompt 100% identical across Desktop App, FUI, and CLI
         // so shared sessions and prompt caches remain consistent across hosts.
     }

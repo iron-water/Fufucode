@@ -11,8 +11,31 @@ public sealed record FumoSettings(
     // run_command 未指定 timeout_seconds 时的超时（秒）。
     int CommandTimeoutSeconds = FumoSettings.DefaultCommandTimeoutSeconds,
     // 允许模型通过线协议使用自身服务端联网搜索（不新增内核工具，不支持时自动降级）。
-    bool NativeWebSearch = true)
+    bool NativeWebSearch = true,
+    // 影子 Git 检查点模式：auto（默认，自动护栏与规模熔断）| on（开启，绕过默认规模熔断）| off（关闭）。
+    string Checkpoints = FumoSettings.CheckpointsAuto)
 {
     public const int DefaultCommandTimeoutSeconds = 300;
     public const int MaxCommandTimeoutSeconds = 3600;
+    public const string CheckpointsAuto = "auto";
+    public const string CheckpointsOn = "on";
+    public const string CheckpointsOff = "off";
+
+    public static IReadOnlyList<string> CheckpointsModes { get; } =
+        [CheckpointsAuto, CheckpointsOn, CheckpointsOff];
+
+    public string EffectiveCheckpoints =>
+        string.IsNullOrWhiteSpace(Checkpoints) ? CheckpointsAuto : Checkpoints;
+
+    public static bool IsValidCheckpointsMode(string? value) =>
+        value is CheckpointsAuto or CheckpointsOn or CheckpointsOff;
+
+    public static string NormalizeCheckpointsMode(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return CheckpointsAuto;
+        var normalized = value.Trim().ToLowerInvariant();
+        if (!IsValidCheckpointsMode(normalized))
+            throw new ArgumentException($"不支持的影子 Git 检查点模式：{value}。可选：auto、on、off。");
+        return normalized;
+    }
 }

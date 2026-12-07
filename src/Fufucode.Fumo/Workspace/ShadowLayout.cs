@@ -9,6 +9,9 @@ public sealed record ShadowCheckpointLimits(int MaxFiles, long MaxTotalBytes)
 {
     public static ShadowCheckpointLimits GitDefault { get; } = new(350_000, 2L << 30);
     public static ShadowCheckpointLimits NonGitDefault { get; } = new(10_000, 512L << 20);
+    public static ShadowCheckpointLimits Unlimited { get; } = new(int.MaxValue, long.MaxValue);
+
+    public bool IsUnlimited => MaxFiles == int.MaxValue && MaxTotalBytes == long.MaxValue;
 
     public static ShadowCheckpointLimits DefaultFor(string root)
     {
@@ -69,6 +72,14 @@ internal static class ShadowLayout
 
             async Task ScanDirectoryAsync(Dir parent, List<Dir> childDirs)
             {
+                if (limits.IsUnlimited)
+                {
+                    EnumerateEntries(parent, shared, ct,
+                        onDirectory: child => childDirs.Add(child),
+                        onFile: static (_, _) => true);
+                    return;
+                }
+
                 if (!exactMode)
                 {
                     var dirFiles = 0;

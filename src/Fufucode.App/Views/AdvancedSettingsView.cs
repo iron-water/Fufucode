@@ -17,6 +17,7 @@ public sealed class AdvancedSettingsView : UserControl
     private readonly ComboBox _shell = new() { MinWidth = 220 };
     private readonly ToggleSwitch _profile = new() { OnContent = "", OffContent = "" };
     private readonly ToggleSwitch _nativeWebSearch = new() { OnContent = "", OffContent = "" };
+    private readonly ComboBox _checkpoints = new() { MinWidth = 140 };
     private readonly NumericUpDown _timeout = new()
     {
         Minimum = 1, Maximum = FumoSettings.MaxCommandTimeoutSeconds, Increment = 30, Width = 130, FormatString = "0",
@@ -30,6 +31,7 @@ public sealed class AdvancedSettingsView : UserControl
         AutomationProperties.SetAutomationId(_profile, "advanced-fumo-shell-profile");
         AutomationProperties.SetAutomationId(_timeout, "advanced-fumo-command-timeout");
         AutomationProperties.SetAutomationId(_nativeWebSearch, "advanced-fumo-native-web-search");
+        AutomationProperties.SetAutomationId(_checkpoints, "advanced-fumo-checkpoints");
         _status.IsVisible = false;
 
         _shell.SelectionChanged += (_, _) =>
@@ -48,6 +50,11 @@ public sealed class AdvancedSettingsView : UserControl
         {
             if (!_syncing) _model?.SetNativeWebSearch(_nativeWebSearch.IsChecked == true);
         };
+        _checkpoints.SelectionChanged += (_, _) =>
+        {
+            if (!_syncing && _checkpoints.SelectedItem is AdvancedSettingsViewModel.CheckpointOption option)
+                _model?.SetCheckpoints(option.Id);
+        };
         var reset = new Button { Content = "恢复默认" };
         AutomationProperties.SetAutomationId(reset, "advanced-fumo-reset");
         reset.Click += (_, _) => _model?.Reset();
@@ -63,7 +70,8 @@ public sealed class AdvancedSettingsView : UserControl
             shellRow,
             SettingsLayout.ToggleRow("加载 shell 配置文件", null, _profile, "Code"),
             SettingsLayout.Row("命令默认超时（秒）", null, _timeout, "History"),
-            SettingsLayout.ToggleRow("模型原生联网搜索", null, _nativeWebSearch, "Globe")));
+            SettingsLayout.ToggleRow("模型原生联网搜索", null, _nativeWebSearch, "Globe"),
+            SettingsLayout.Row("影子 Git 检查点", null, _checkpoints, "Folder")));
         body.Children.Add(_status);
         body.Children.Add(SettingsLayout.Row("恢复 FUMO 默认设置", null, reset, "ArrowUndo"));
         Content = body;
@@ -97,6 +105,9 @@ public sealed class AdvancedSettingsView : UserControl
             _profile.IsChecked = current.LoadShellProfile;
             _timeout.Value = current.CommandTimeoutSeconds;
             _nativeWebSearch.IsChecked = current.NativeWebSearch;
+            if (!ReferenceEquals(_checkpoints.ItemsSource, _model.CheckpointOptions)) _checkpoints.ItemsSource = _model.CheckpointOptions;
+            _checkpoints.SelectedItem = _model.CheckpointOptions.FirstOrDefault(option =>
+                string.Equals(option.Id, _model.SelectedCheckpointsMode, StringComparison.OrdinalIgnoreCase));
             _effective.Text = _model.EffectiveShellText;
             _status.Text = _model.Status ?? string.Empty;
             _status.IsVisible = _model.HasError;

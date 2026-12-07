@@ -11,6 +11,8 @@ internal sealed partial class TuiController
     private const string RenderProbeDoctorValue = "render-probe:doctor";
     private string? _keyCaptureAction;
     private string? _settingsCategory;
+    private Fufucode.Core.AppSettingsStore? _lazyAppSettings;
+    private Fufucode.Core.FumoSettings _ephemeralFumoSettings = new();
 
     private sealed record InlineEditSession(
         string Kind,
@@ -42,6 +44,76 @@ internal sealed partial class TuiController
         _composer.Replace(rawCurrent, rawCurrent.Length);
         _status = $"✎ 编辑 {definition.Label}（{definition.InputHint ?? "Enter 保存 · Esc 取消"}）";
         Dirty = true;
+    }
+
+    private void BeginFumoSettingEdit(FuiFumoSettingDefinition definition, string returnQuery, string? returnCategory = null)
+    {
+        ClosePicker();
+        var rawCurrent = definition.Read(CurrentFumoSettings());
+        var savedDraft = _composer.ExportDraft();
+        _inlineEdit = new(
+            "fumo-setting",
+            definition.Label,
+            definition.InputHint ?? "输入新值后按 Enter 保存，Esc 取消",
+            definition.Key,
+            returnQuery,
+            savedDraft,
+            returnCategory);
+        _composer.Replace(rawCurrent, rawCurrent.Length);
+        _status = $"✎ 编辑 {definition.Label}（{definition.InputHint ?? "Enter 保存 · Esc 取消"}）";
+        Dirty = true;
+    }
+
+    private Fufucode.Core.AppSettingsStore? TryGetAppSettingsStore()
+    {
+        if (_active is IFuiAppSettingsSession appSession)
+            return appSession.AppSettings;
+        if (!string.IsNullOrWhiteSpace(_dataRoot))
+            return _lazyAppSettings ??= new Fufucode.Core.AppSettingsStore(new Fufucode.Core.AppDataLayout(_dataRoot));
+        return null;
+    }
+
+    private Fufucode.Core.FumoSettings CurrentFumoSettings()
+    {
+        if (TryGetAppSettingsStore() is { } store)
+        {
+            store.ReloadIfChanged();
+            return store.Current.Fumo ?? new Fufucode.Core.FumoSettings();
+        }
+        return _ephemeralFumoSettings;
+    }
+
+    private bool ApplyFumoSettings(Func<Fufucode.Core.FumoSettings, Fufucode.Core.FumoSettings> change,
+        string? notice, bool statusOnly = false)
+    {
+        try
+        {
+            if (TryGetAppSettingsStore() is { } store)
+            {
+                store.Update(settings =>
+                {
+                    var next = change(settings.Fumo ?? new Fufucode.Core.FumoSettings());
+                    return settings with { Fumo = next == new Fufucode.Core.FumoSettings() ? null : next };
+                });
+            }
+            else
+            {
+                _ephemeralFumoSettings = change(_ephemeralFumoSettings);
+            }
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or IOException or UnauthorizedAccessException)
+        {
+            Error(ex.GetBaseException().Message);
+            return false;
+        }
+
+        if (notice is { Length: > 0 })
+        {
+            if (statusOnly) _status = notice;
+            else Info(notice);
+        }
+        Dirty = true;
+        return true;
     }
 
     private void BeginRenameEdit()
@@ -120,7 +192,7 @@ internal sealed partial class TuiController
         _inlineEdit = null;
         _composer.ImportDraft(edit.SavedDraft);
         _status = "已取消编辑";
-        if (reopenSettings && edit.Kind == "setting")
+        if (reopenSettings && edit.Kind is "setting" or "fumo-setting")
             OpenSettings(edit.ReturnQuery ?? "", edit.ReturnCategory, edit.SettingKey);
         Dirty = true;
     }
@@ -139,6 +211,21 @@ internal sealed partial class TuiController
                     _composer.ImportDraft(edit.SavedDraft);
                     ApplySettings(next, $"{definition.Label}：{FuiSettingCatalog.GroupValue(next, definition)}");
                     OpenSettings(edit.ReturnQuery ?? "", edit.ReturnCategory, definition.Key);
+                }
+                catch (ArgumentException ex)
+                {
+                    _status = "输入无效：" + ex.Message;
+                    Error(ex.Message);
+                }
+                return;
+            case "fumo-setting" when edit.SettingKey is { } fumoKey && FuiFumoSettingsCatalog.Find(fumoKey) is { } fumoDef:
+                try
+                {
+                    var preview = fumoDef.Apply(CurrentFumoSettings(), raw);
+                    _inlineEdit = null;
+                    _composer.ImportDraft(edit.SavedDraft);
+                    if (ApplyFumoSettings(_ => preview, $"{fumoDef.Label}：{fumoDef.FormatValue(preview)}"))
+                        OpenSettings(edit.ReturnQuery ?? "", edit.ReturnCategory, fumoDef.Key);
                 }
                 catch (ArgumentException ex)
                 {
@@ -229,7 +316,16 @@ internal sealed partial class TuiController
                 if (parts.Length == 1) OpenSettings(categoryId: "rendering");
                 else ApplyRenderPresetAndNotify(parts[1], reopenCategory: null);
                 return;
+            case "checkpoints" or "shadow-git":
+                if (parts.Length == 1) OpenSettings(categoryId: FuiFumoSettingsCatalog.CategoryId);
+                else ApplyConfigSet(Fufucode.Core.SettingKeys.FumoCheckpoints, parts[1]);
+                return;
             default:
+                if (parts.Length == 1 && FuiFumoSettingsCatalog.IsCategoryAlias(trimmed))
+                {
+                    OpenSettings(categoryId: FuiFumoSettingsCatalog.CategoryId);
+                    return;
+                }
                 if (parts.Length == 1 && FuiSettingCatalog.FindCategory(trimmed) is { } cat)
                 {
                     OpenSettings(categoryId: cat.Id);
@@ -262,7 +358,10 @@ internal sealed partial class TuiController
         switch (verb)
         {
             case "show" or "list":
-                Info(FuiConfigGuide.BuildOverviewSummary(_settingsStore.Path, _settings));
+                var appSettingsPath = TryGetAppSettingsStore() is { } appStore
+                    ? Path.Combine(appStore.DataRoot, "settings.json")
+                    : null;
+                Info(FuiConfigGuide.BuildOverviewSummary(_settingsStore.Path, _settings, appSettingsPath, CurrentFumoSettings()));
                 return;
             case "path":
                 var copied = _clipboard.CopyText(_settingsStore.Path);
@@ -271,6 +370,7 @@ internal sealed partial class TuiController
             case "reload":
                 var reloaded = _settingsStore.Reload();
                 if (!reloaded.Ok) { Error(reloaded.Error ?? "配置重载失败。"); return; }
+                TryGetAppSettingsStore()?.ReloadIfChanged();
                 SyncLiveSettingsState(_settingsStore.Current);
                 Info($"已从磁盘热重载配置：{_settingsStore.Path}");
                 return;
@@ -348,6 +448,14 @@ internal sealed partial class TuiController
             ApplySettings(nextKeys, $"{actionLabel}：{chord.Format()}（已保存）");
             return;
         }
+        if (FuiFumoSettingsCatalog.Find(key) is { } fumoDef)
+        {
+            Fufucode.Core.FumoSettings preview;
+            try { preview = fumoDef.Apply(CurrentFumoSettings(), value); }
+            catch (ArgumentException ex) { Error(ex.Message); return; }
+            ApplyFumoSettings(_ => preview, $"{fumoDef.Label}：{fumoDef.FormatValue(preview)}（已写入全局 settings.json）");
+            return;
+        }
         if (FuiSettingCatalog.Find(key) is not { } definition)
         {
             Error($"未知配置键：{key}。运行 /settings show 查看全部键名。");
@@ -366,18 +474,24 @@ internal sealed partial class TuiController
 
     private void OpenSettings(string query = "", string? categoryId = null, string? selectedValue = null)
     {
-        var category = !string.IsNullOrWhiteSpace(categoryId)
+        var isFumoCategory = FuiFumoSettingsCatalog.IsCategoryAlias(categoryId);
+        var category = !isFumoCategory && !string.IsNullOrWhiteSpace(categoryId)
             ? FuiSettingCatalog.FindCategory(categoryId)
             : null;
-        _settingsCategory = category?.Id;
+        var resolvedCategoryId = isFumoCategory ? FuiFumoSettingsCatalog.CategoryId : category?.Id;
+        _settingsCategory = resolvedCategoryId;
 
-        var title = category is not null ? $"设置 › {category.Title}" : "设置";
-        var choices = category is not null
-            ? SettingsCategoryChoices(category)
-            : string.IsNullOrWhiteSpace(query)
-                ? SettingsHubChoices()
-                : SettingsSearchChoices();
-        var footer = category is not null
+        var title = isFumoCategory
+            ? $"设置 › {FuiFumoSettingsCatalog.CategoryTitle}"
+            : category is not null ? $"设置 › {category.Title}" : "设置";
+        var choices = isFumoCategory
+            ? BuildFumoCategoryChoices()
+            : category is not null
+                ? SettingsCategoryChoices(category)
+                : string.IsNullOrWhiteSpace(query)
+                    ? SettingsHubChoices()
+                    : SettingsSearchChoices();
+        var footer = resolvedCategoryId is not null
             ? "←→ 滑条/选项微调 · Space 开关 · Esc/Backspace 返回设置主页"
             : "Enter 进入二级菜单 · 直接输入关键词跨分类搜索全部配置 · 再点⚙收起";
 
@@ -386,13 +500,13 @@ internal sealed partial class TuiController
                 Detail: choice => choice.Detail ??
                     (FuiSettingCatalog.Find(choice.Value) is { } definition
                         ? FuiSettingCatalog.Description(definition)
-                        : null),
+                        : FuiFumoSettingsCatalog.Find(choice.Value)?.Detail),
                 GroupHeader: choice => choice.Value.StartsWith(SettingsGroupPrefix, StringComparison.Ordinal),
                 PreserveOrder: true,
                 Footer: footer),
             selectedValue: selectedValue);
         // OpenPicker does not know _settingsCategory; preserve it after OpenPicker's CloseCompletion/setup.
-        _settingsCategory = category?.Id;
+        _settingsCategory = resolvedCategoryId;
     }
 
     private void RefreshSettingsRootChoices()
@@ -405,6 +519,8 @@ internal sealed partial class TuiController
 
     private IReadOnlyList<FuiChoice> CurrentSettingsChoices()
     {
+        if (_settingsCategory == FuiFumoSettingsCatalog.CategoryId)
+            return BuildFumoCategoryChoices();
         if (_settingsCategory is { Length: > 0 } catId && FuiSettingCatalog.FindCategory(catId) is { } cat)
             return SettingsCategoryChoices(cat);
         if (_picker is not null && !string.IsNullOrWhiteSpace(_picker.View.Query))
@@ -415,12 +531,25 @@ internal sealed partial class TuiController
     private IReadOnlyList<FuiChoice> SettingsHubChoices()
     {
         var categories = FuiSettingCatalog.ResolveCategories();
-        var choices = new List<FuiChoice>(categories.Count + 6)
+        var choices = new List<FuiChoice>(categories.Count + 7)
         {
             new(SettingsGroupPrefix + "分类", "设置分类")
         };
+        var fumoInserted = false;
+        void AddFumoCategory()
+        {
+            if (fumoInserted) return;
+            fumoInserted = true;
+            var preview = FuiFumoSettingsCatalog.CategoryPreview(CurrentFumoSettings());
+            choices.Add(new(
+                SettingsCategoryPrefix + FuiFumoSettingsCatalog.CategoryId,
+                FuiFumoSettingsCatalog.CategoryTitle,
+                $"{FuiFumoSettingsCatalog.CategoryDescription}\n当前：{preview}\n包含 {FuiFumoSettingsCatalog.Definitions.Count} 项配置 · Enter 进入二级菜单，或直接打字跨分类搜索",
+                SearchText: "fumo kernel 内核 影子 git 检查点 checkpoints shell 超时 联网搜索"));
+        }
         foreach (var cat in categories)
         {
+            if (cat.Id == "keys") AddFumoCategory();
             var preview = FuiSettingCatalog.CategoryPreview(cat, _settings);
             choices.Add(new(
                 SettingsCategoryPrefix + cat.Id,
@@ -428,10 +557,24 @@ internal sealed partial class TuiController
                 $"{cat.Description}\n当前：{preview}\n包含 {cat.SettingKeys.Count} 项配置 · Enter 进入二级菜单，或直接打字跨分类搜索",
                 SearchText: $"{cat.Id} {cat.Title} {cat.Description}"));
         }
+        AddFumoCategory();
         choices.Add(new(SettingsGroupPrefix + "配置管理", "配置管理"));
         choices.Add(new(SettingsMetaPrefix + "show", "查看全部生效配置", $"配置文件：{_settingsStore.Path}"));
-        choices.Add(new(SettingsMetaPrefix + "reload", "从磁盘热重载配置", "外部编辑 fui/settings.json 后立即热加载"));
+        choices.Add(new(SettingsMetaPrefix + "reload", "从磁盘热重载配置", "外部编辑 fui/settings.json 与 settings.json 后立即热加载"));
         choices.Add(new(SettingsMetaPrefix + "reset", "恢复全部默认配置", "打开确认对话框，将全部设置与快捷键恢复默认"));
+        return choices;
+    }
+
+    private IReadOnlyList<FuiChoice> BuildFumoCategoryChoices()
+    {
+        var current = CurrentFumoSettings();
+        var choices = new List<FuiChoice>(FuiFumoSettingsCatalog.Definitions.Count + 2)
+        {
+            new(SettingsBackValue, "← 返回设置主菜单", "按 Esc 或空搜索时按 Backspace 返回设置首页"),
+            new(SettingsGroupPrefix + FuiFumoSettingsCatalog.CategoryTitle, "FUMO 内核（全局 settings.json）")
+        };
+        foreach (var def in FuiFumoSettingsCatalog.Definitions)
+            choices.Add(FuiFumoSettingsCatalog.BuildChoice(current, def));
         return choices;
     }
 
@@ -490,6 +633,10 @@ internal sealed partial class TuiController
         }
         foreach (var extra in FuiSettingCatalog.Definitions.Where(item => !FuiSettingCatalog.Groups.Contains(item.Group, StringComparer.Ordinal)))
             choices.Add(BuildSettingChoice(extra));
+        var fumoCurrent = CurrentFumoSettings();
+        choices.Add(new(SettingsGroupPrefix + FuiFumoSettingsCatalog.CategoryTitle, "FUMO 内核（全局 settings.json）"));
+        foreach (var def in FuiFumoSettingsCatalog.Definitions)
+            choices.Add(FuiFumoSettingsCatalog.BuildChoice(fumoCurrent, def));
         return choices;
     }
 
@@ -661,6 +808,8 @@ internal sealed partial class TuiController
             ToggleRenderExtension(key[RenderExtPrefix.Length..], reopenCategory: _settingsCategory);
             return true;
         }
+        if (FuiFumoSettingsCatalog.Find(key) is { } fumoDef)
+            return AdjustFumoSettingInline(fumoDef, direction, coarse, sliderRatio);
         if (FuiSettingCatalog.Find(key) is not { } definition || definition.Apply is null)
             return false;
 
@@ -712,6 +861,59 @@ internal sealed partial class TuiController
         _status = $"{definition.Label}：{FuiSettingCatalog.GroupValue(_settings, definition)}";
         if (IsSoundSettingKey(definition.Key))
             PreviewSound(definition.Read(_settings));
+        if (_picker is not null && _pickerAction == "settings")
+            _picker.ReplaceChoices(CurrentSettingsChoices());
+        Dirty = true;
+        return true;
+    }
+
+    private bool AdjustFumoSettingInline(FuiFumoSettingDefinition def, int direction, bool coarse, double? sliderRatio)
+    {
+        var current = CurrentFumoSettings();
+        Fufucode.Core.FumoSettings next;
+        switch (def.Kind)
+        {
+            case FuiSettingKind.Toggle:
+                var currentBool = string.Equals(def.Read(current), "true", StringComparison.Ordinal);
+                var targetBool = direction == 0 ? !currentBool : direction > 0;
+                if (targetBool == currentBool && direction != 0) return true;
+                next = def.Apply(current, targetBool ? "true" : "false");
+                break;
+
+            case FuiSettingKind.Choice when def.Options.Count > 0:
+                var curVal = def.Read(current);
+                var idx = 0;
+                for (var i = 0; i < def.Options.Count; i++)
+                {
+                    if (string.Equals(def.Options[i].Value, curVal, StringComparison.OrdinalIgnoreCase))
+                    {
+                        idx = i;
+                        break;
+                    }
+                }
+                var delta = direction == 0 ? 1 : Math.Sign(direction);
+                var nextIdx = (idx + delta + def.Options.Count) % def.Options.Count;
+                next = def.Apply(current, def.Options[nextIdx].Value);
+                break;
+
+            case FuiSettingKind.Number when FuiFumoSettingsCatalog.BuildControl(current, def) is { Kind: FuiChoiceControlKind.Slider } slider:
+                double raw;
+                if (sliderRatio is { } ratio)
+                    raw = slider.Min + (slider.Max - slider.Min) * Math.Clamp(ratio, 0.0, 1.0);
+                else
+                    raw = slider.NumericValue + (coarse ? slider.CoarseStep : slider.Step) * Math.Sign(direction == 0 ? 1 : direction);
+                var snapped = Math.Clamp(
+                    slider.Min + Math.Round((Math.Clamp(raw, slider.Min, slider.Max) - slider.Min) / slider.Step) * slider.Step,
+                    slider.Min, slider.Max);
+                next = def.Apply(current, Math.Round(snapped).ToString(System.Globalization.CultureInfo.InvariantCulture));
+                break;
+
+            default:
+                return false;
+        }
+
+        if (!ApplyFumoSettings(_ => next, $"{def.Label}：{def.FormatValue(next)}", statusOnly: true))
+            return false;
         if (_picker is not null && _pickerAction == "settings")
             _picker.ReplaceChoices(CurrentSettingsChoices());
         Dirty = true;
@@ -1000,6 +1202,18 @@ internal sealed partial class TuiController
         if (key == RenderProbeDoctorValue)
         {
             Doctor();
+            return;
+        }
+        if (FuiFumoSettingsCatalog.Find(key) is { } fumoDef)
+        {
+            if (fumoDef.Kind == FuiSettingKind.Number)
+            {
+                BeginFumoSettingEdit(fumoDef, query, categoryId);
+                return;
+            }
+            var preview = FuiFumoSettingsCatalog.Cycle(CurrentFumoSettings(), fumoDef);
+            if (ApplyFumoSettings(_ => preview, $"{fumoDef.Label}：{fumoDef.FormatValue(preview)}"))
+                OpenSettings(query, categoryId, fumoDef.Key);
             return;
         }
         if (FuiSettingCatalog.Find(key) is not { } definition)

@@ -82,5 +82,56 @@ internal static class ShadowLayoutChecks
         File.WriteAllText(Path.Combine(sizeRoot, ".gitignore"), "*.bin\n");
         var sizeOk = await sizeHistory.CheckpointAsync(deadline.Token);
         WorkspaceScenarios.Check(sizeOk.Length >= 40, "被 .gitignore 排除的大文件不触发体积误报");
+
+        // 4. Configured policy precedence: host override > .fumo/workspace.json > global FumoSettings.
+        var policyRoot = Directory.CreateDirectory(Path.Combine(fixture, "policy-check")).FullName;
+        var policyData = Path.Combine(fixture, "policy-data");
+        File.WriteAllText(Path.Combine(policyRoot, "a.txt"), "1");
+        File.WriteAllText(Path.Combine(policyRoot, "b.txt"), "2");
+        File.WriteAllText(Path.Combine(policyRoot, "c.txt"), "3");
+
+        WorkspaceScenarios.Check(
+            !ShadowGitHistory.TryCreateConfigured(policyRoot, policyRoot, policyData, "off", null, out _, out var offReason) &&
+            offReason is not null && offReason.Contains("全局设置", StringComparison.Ordinal) &&
+            !Directory.Exists(ShadowGitHistory.RepositoryPath(policyRoot, policyData)),
+            "全局 checkpoints=off 关闭影子 Git 且不创建影子仓库");
+
+        Directory.CreateDirectory(Path.Combine(policyRoot, ".fumo"));
+        File.WriteAllText(Path.Combine(policyRoot, ".fumo", "workspace.json"), """{"checkpoints":"on","checkpointMaxFiles":2}""");
+        WorkspaceScenarios.Check(
+            ShadowGitHistory.TryCreateConfigured(policyRoot, policyRoot, policyData, "off", null, out var projectOn, out _) &&
+            projectOn is not null && projectOn.Limits.MaxFiles == 2,
+            "项目 .fumo/workspace.json checkpoints=on 覆盖全局 off 并应用显式上限");
+        try { await projectOn!.CheckpointAsync(deadline.Token); throw new Exception("Explicit project max files did not trip"); }
+        catch (NotSupportedException ex) { WorkspaceScenarios.Check(ex.Message.Contains("文件数超过", StringComparison.Ordinal), "项目显式 checkpointMaxFiles 在 on 模式下仍生效"); }
+
+        File.WriteAllText(Path.Combine(policyRoot, ".fumo", "workspace.json"), """{"checkpoints":"on"}""");
+        WorkspaceScenarios.Check(
+            ShadowGitHistory.TryCreateConfigured(policyRoot, policyRoot, policyData, "off", null, out var unlimitedOn, out _) &&
+            unlimitedOn is not null && unlimitedOn.Limits.IsUnlimited,
+            "checkpoints=on 未配项目上限时使用 Unlimited 绕过默认规模熔断");
+        var onId = await unlimitedOn!.CheckpointAsync(deadline.Token);
+        WorkspaceScenarios.Check(onId.Length >= 40, "checkpoints=on 可正常建立检查点");
+
+        WorkspaceScenarios.Check(
+            !ShadowGitHistory.TryCreateConfigured(policyRoot, policyRoot, policyData, "on", "off", out _, out var hostOffReason) &&
+            hostOffReason is not null && hostOffReason.Contains("启动参数", StringComparison.Ordinal),
+            "宿主启动参数 --no-checkpoints 优先级高于项目与全局配置");
+
+        File.WriteAllText(Path.Combine(policyRoot, ".fumo", "workspace.json"), """{"checkpoints":"off"}""");
+        WorkspaceScenarios.Check(
+            !ShadowGitHistory.TryCreateConfigured(policyRoot, policyRoot, policyData, "auto", null, out _, out var projOffReason) &&
+            projOffReason is not null && projOffReason.Contains(".fumo/workspace.json", StringComparison.Ordinal),
+            "项目 .fumo/workspace.json checkpoints=off 覆盖全局 auto");
+        WorkspaceScenarios.Check(
+            ShadowGitHistory.TryCreateConfigured(policyRoot, policyRoot, policyData, "auto", "on", out var hostOn, out _) &&
+            hostOn is not null && hostOn.Limits.IsUnlimited,
+            "宿主启动参数 --checkpoints=on 覆盖项目 off");
+
+        File.WriteAllText(Path.Combine(policyRoot, ".fumo", "workspace.json"), """{"checkpoints":"bogus"}""");
+        WorkspaceScenarios.Check(
+            !ShadowGitHistory.TryCreateConfigured(policyRoot, policyRoot, policyData, "auto", null, out _, out var badCfgReason) &&
+            badCfgReason is not null && badCfgReason.Contains(".fumo/workspace.json", StringComparison.Ordinal),
+            "非法 .fumo/workspace.json 检查点配置优雅降级而非崩溃");
     }
 }

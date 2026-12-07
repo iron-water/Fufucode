@@ -15,6 +15,11 @@ public sealed partial class AdvancedSettingsViewModel : ObservableObject
         public override string ToString() => Label;
     }
 
+    public sealed record CheckpointOption(string Id, string Label)
+    {
+        public override string ToString() => Label;
+    }
+
     private AppSettingsStore? _store;
 
     [ObservableProperty] private bool _isAvailable;
@@ -22,6 +27,12 @@ public sealed partial class AdvancedSettingsViewModel : ObservableObject
     [ObservableProperty] private bool _hasError;
 
     public IReadOnlyList<ShellOption> ShellOptions { get; private set; } = [];
+    public IReadOnlyList<CheckpointOption> CheckpointOptions { get; } =
+    [
+        new(FumoSettings.CheckpointsAuto, "自动"),
+        new(FumoSettings.CheckpointsOn, "开启"),
+        new(FumoSettings.CheckpointsOff, "关闭")
+    ];
 
     public void Attach(AppSettingsStore store)
     {
@@ -50,6 +61,9 @@ public sealed partial class AdvancedSettingsViewModel : ObservableObject
     /// <summary>下拉框选中的解释器：未设置时就是默认（PowerShell 7）。</summary>
     public string SelectedShellId => Current.Shell ?? CommandShells.DefaultId;
 
+    /// <summary>下拉框选中的影子 Git 检查点模式：未设置时为 auto。</summary>
+    public string SelectedCheckpointsMode => Current.EffectiveCheckpoints;
+
     /// <summary>实际会使用的解释器与路径；不可用时给出原因。</summary>
     public string EffectiveShellText
     {
@@ -76,6 +90,13 @@ public sealed partial class AdvancedSettingsViewModel : ObservableObject
         Save(current => current with { CommandTimeoutSeconds = Math.Clamp(seconds, 1, FumoSettings.MaxCommandTimeoutSeconds) });
 
     public void SetNativeWebSearch(bool value) => Save(current => current with { NativeWebSearch = value });
+
+    public void SetCheckpoints(string mode)
+    {
+        var normalized = FumoSettings.NormalizeCheckpointsMode(mode);
+        if (string.Equals(normalized, SelectedCheckpointsMode, StringComparison.OrdinalIgnoreCase)) return;
+        Save(current => current with { Checkpoints = normalized });
+    }
 
     public void Reset() => Save(_ => new FumoSettings(), clear: true);
 

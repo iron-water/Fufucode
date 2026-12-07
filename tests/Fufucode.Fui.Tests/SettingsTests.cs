@@ -17,6 +17,7 @@ internal static class SettingsTests
         await NotificationsAsync();
         CapabilityMatrix();
         HyperlinkRendering();
+        FumoSettingsProxyAndCliFlags();
     }
 
     private static void Persistence()
@@ -813,6 +814,75 @@ internal static class SettingsTests
         ui.Update();
         Eq(2, calls.Count, "interrupted turns do not claim completion");
         await ui.FinishAsync();
+    }
+
+    private static void FumoSettingsProxyAndCliFlags()
+    {
+        var root = NewRoot();
+        try
+        {
+            var fuiStore = FuiSettingsStore.Load(root.FullName);
+            var ui = new TuiController(new Session(), CancellationToken.None, root.FullName, fuiStore);
+
+            // Opening /settings hub exposes FUMO 内核 category without touching settings.json.
+            Type(ui, "/settings");
+            Key(ui, ConsoleKey.Enter, ctrl: true);
+            var hub = ui.View().Overlay!;
+            Require(hub.Items.Any(item => item.Value == "settings-cat:fumo" && item.Label == "FUMO 内核"),
+                "settings hub lists FUMO 内核 category");
+            Require(!File.Exists(Path.Combine(root.FullName, "settings.json")),
+                "merely viewing /settings hub does not create global settings.json");
+            Key(ui, ConsoleKey.Escape);
+
+            // Enter FUMO 内核 category and cycle 影子 Git 检查点 (auto -> on -> off).
+            Type(ui, "/settings fumo");
+            Key(ui, ConsoleKey.Enter, ctrl: true);
+            var sub = ui.View().Overlay!;
+            Eq("设置 › FUMO 内核", sub.Title, "/settings fumo opens FUMO 内核 submenu");
+            var cpIdx = sub.Items.ToList().FindIndex(i => i.Value == "fumo.checkpoints");
+            Require(cpIdx >= 0, "FUMO 内核 submenu contains fumo.checkpoints");
+            // Move selection to fumo.checkpoints (skip back + group header -> first setting).
+            Key(ui, ConsoleKey.DownArrow);
+            Eq("fumo.checkpoints", ui.View().Overlay!.Items[ui.View().Overlay!.Selected].Value,
+                "fumo.checkpoints is the first setting in FUMO 内核");
+            Key(ui, ConsoleKey.Enter);
+
+            var appSettingsPath = Path.Combine(root.FullName, "settings.json");
+            Require(File.Exists(appSettingsPath), "changing fumo.checkpoints writes to global settings.json");
+            var appStore = new Fufucode.Core.AppSettingsStore(new Fufucode.Core.AppDataLayout(root.FullName));
+            Eq("on", appStore.Current.Fumo?.Checkpoints, "cycling fumo.checkpoints persists on to global settings.json");
+            Require(!File.Exists(Path.Combine(root.FullName, "fui", "settings.json")),
+                "FUMO kernel settings are never duplicated into fui/settings.json");
+
+            // /settings set fumo.checkpoints off & /settings checkpoints auto
+            Key(ui, ConsoleKey.Escape);
+            Key(ui, ConsoleKey.Escape);
+            Type(ui, "/settings set fumo.checkpoints off");
+            Key(ui, ConsoleKey.Enter, ctrl: true);
+            Eq("off", new Fufucode.Core.AppSettingsStore(new Fufucode.Core.AppDataLayout(root.FullName)).Current.Fumo?.Checkpoints,
+                "/settings set fumo.checkpoints off writes to global settings.json");
+
+            Type(ui, "/settings checkpoints auto");
+            Key(ui, ConsoleKey.Enter, ctrl: true);
+            Eq(null, new Fufucode.Core.AppSettingsStore(new Fufucode.Core.AppDataLayout(root.FullName)).Current.Fumo,
+                "resetting fumo.checkpoints back to auto clears default Fumo block in settings.json");
+
+            // FUI CLI flags
+            Eq("off", TuiOptions.Parse(["--no-checkpoints"]).CheckpointsMode, "fui --no-checkpoints parses off");
+            Eq("on", TuiOptions.Parse(["--checkpoints", "on"]).CheckpointsMode, "fui --checkpoints on parses on");
+            Eq("auto", TuiOptions.Parse(["--checkpoints=auto"]).CheckpointsMode, "fui --checkpoints=auto parses auto");
+            foreach (var bad in new[]
+            {
+                new[] { "--checkpoints=bogus" },
+                new[] { "--no-checkpoints", "--checkpoints=on" },
+                new[] { "--checkpoints=" }
+            })
+            {
+                try { TuiOptions.Parse(bad); throw new Exception("Invalid FUI checkpoint args accepted: " + string.Join(" ", bad)); }
+                catch (ArgumentException) { }
+            }
+        }
+        finally { root.Delete(true); }
     }
 
     private static DirectoryInfo NewRoot()
