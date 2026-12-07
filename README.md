@@ -7,7 +7,7 @@
 
 **A local-first coding agent for your own repositories.** Give Fufucode a project and a model endpoint. It can trace a code path, edit files and run tests on your machine. Start a conversation in the terminal, then open the same FUMO session in a window to review the changes. No need to introduce your repo twice.
 
-**English** · [简体中文](README.zh-CN.md) · [Download v2.0.0](https://github.com/iron-water/Fufucode/releases/tag/v2.0.0) · [Offline tests](https://github.com/iron-water/Fufucode/actions/workflows/offline-tests.yml)
+**English** · [简体中文](README.zh-CN.md) · [Download v2.0.0](https://github.com/iron-water/Fufucode/releases/tag/v2.0.0)
 
 | Pick an interface | Open it | What it's good for |
 | --- | --- | --- |

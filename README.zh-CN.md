@@ -7,7 +7,7 @@
 
 **用你选的模型，在自己的代码仓库里工作。** Fufucode 可以沿调用链读源码、改文件、在本机跑测试。你可以在终端里开聊，再到桌面窗口打开同一个 FUMO 会话看差异。换个窗口，不用把项目重新介绍一遍。
 
-[English](README.md) · **简体中文** · [下载 v2.0.0](https://github.com/iron-water/Fufucode/releases/tag/v2.0.0) · [离线测试](https://github.com/iron-water/Fufucode/actions/workflows/offline-tests.yml)
+[English](README.md) · **简体中文** · [下载 v2.0.0](https://github.com/iron-water/Fufucode/releases/tag/v2.0.0)
 
 | 想怎么用 | 从哪里进 | 适合做什么 |
 | --- | --- | --- |
