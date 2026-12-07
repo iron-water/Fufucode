@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
-using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
 using Avalonia;
@@ -15,7 +14,7 @@ using Fufucode.Core.Security;
 
 namespace Fufucode.App.Views;
 
-/// <summary>与设置页共用行卡和主题资源；每项编辑写入执行端读取的策略文件。</summary>
+/// <summary>设置 → 安全中心：仅承载安全策略规则、内容防护、系统提示约束、始终允许放行表与审计；严格零辅助说明、零重复控件。</summary>
 public sealed class SecurityCenterView : UserControl
 {
     public static readonly StyledProperty<string> PageProperty =
@@ -49,7 +48,10 @@ public sealed class SecurityCenterView : UserControl
     private void OnModelChanged(object? sender, PropertyChangedEventArgs args)
     {
         if (args.PropertyName is nameof(SecurityCenterViewModel.Status) or nameof(SecurityCenterViewModel.HasError))
-            _status.Text = _model?.Status;
+        {
+            _status.Text = _model?.Status ?? "";
+            _status.IsVisible = !string.IsNullOrWhiteSpace(_model?.Status);
+        }
         if (args.PropertyName == nameof(SecurityCenterViewModel.IsAvailable)) Render();
     }
 
@@ -59,15 +61,10 @@ public sealed class SecurityCenterView : UserControl
         Content = _body;
         _first = true;
         if (_model is null) return;
-        _status = SettingsLayout.Note(_model.Status);
+        _status = SettingsLayout.Note(_model.Status, warning: _model.HasError);
+        _status.IsVisible = !string.IsNullOrWhiteSpace(_model.Status);
         AutomationProperties.SetAutomationId(_status, "security-status");
         _body.Children.Add(_status);
-        var resetConfirmation = new StackPanel { Spacing = 8, IsVisible = false };
-        resetConfirmation.Children.Add(SettingsLayout.Note("恢复默认会替换全部安全规则与开关，审计和备份文件保留。"));
-        resetConfirmation.Children.Add(Actions(Button("确认恢复默认", () => { _model.Reset(); Render(); }, "security-confirm-reset"),
-            Button("取消", () => resetConfirmation.IsVisible = false)));
-        _body.Children.Add(Button("恢复默认安全策略", () => resetConfirmation.IsVisible = true, "security-reset"));
-        _body.Children.Add(resetConfirmation);
         if (!_model.IsAvailable)
         {
             if (_model.DataRoot is { } root)
@@ -80,7 +77,9 @@ public sealed class SecurityCenterView : UserControl
             case "security.commands": Commands(); break;
             case "security.network": Network(); break;
             case "security.sensitive": Sensitive(); break;
-            case "security.review": Review(); break;
+            case "security.prompts":
+            case "security.review": Prompts(); break;
+            case "security.allowlist": Allowlist(); break;
             case "security.audit": Audit(); break;
             default: Overview(); break;
         }
@@ -154,7 +153,7 @@ public sealed class SecurityCenterView : UserControl
         return box;
     }
 
-    private Border Toggle(string title, string description, bool value, Func<SecuritySettings, bool, SecuritySettings> change, string id)
+    private Border Toggle(string title, bool value, Func<SecuritySettings, bool, SecuritySettings> change, string id, string? icon = null)
     {
         var toggle = new ToggleSwitch { IsChecked = value, OnContent = "", OffContent = "" };
         AutomationProperties.SetAutomationId(toggle, id);
@@ -168,46 +167,39 @@ public sealed class SecurityCenterView : UserControl
             toggle.IsChecked = !toggle.IsChecked;
             reverting = false;
         };
-        return SettingsLayout.ToggleRow(title, description, toggle);
+        return SettingsLayout.ToggleRow(title, null, toggle, icon);
     }
 
-    private Border Link(string title, string description, string page, string icon) =>
-        SettingsLayout.ChevronRow(title, description, () => _model?.Navigate?.Invoke(page), icon);
+    private Border Link(string title, string? summary, string page, string icon) =>
+        SettingsLayout.ChevronRow(title, summary, () => _model?.Navigate?.Invoke(page), icon);
 
     private void Overview()
     {
         var s = _model!.Settings;
-        Group("写入隔离",
-            Toggle("Windows 写入隔离", "", s.WriteIsolation, (x, v) => x with { WriteIsolation = v }, "security-isolate-writes"),
-            Toggle("完全权限时关闭隔离", "", s.DisableIsolationInFullMode, (x, v) => x with { DisableIsolationInFullMode = v }, "security-isolate-bypass-full"));
-        Group("模型授权", Fufucode.Core.Backend.ModelAuthority.Labels.Select(p =>
-            (Control)Toggle(p.Value, "", s.ModelGrants.HasFlag(p.Key),
-                (x, enabled) => x with { ModelGrants = enabled ? x.ModelGrants | p.Key : x.ModelGrants & ~p.Key },
-                "security-grant-" + p.Key)).ToArray());
-        Group("执行保护",
-            Toggle("启用安全策略", "完全访问不弹询问；人工和自动模式按规则确认，显式拒绝规则始终生效。", s.Enabled,
-                (x, v) => x with { Enabled = v }, "security-enabled"),
-            SettingsLayout.Row("保护范围", "FUMO 原生会话与其工具调用链。外部后端、后台自动开发及子进程内部操作不保证受本中心规则控制。", null, "ShieldCheckmark"),
-            SettingsLayout.Row("执行隔离", "当前使用工具策略与工作区写入边界。Shell 和插件不在操作系统沙箱中运行。", null),
-            SettingsLayout.Row("策略自保护", "启用时，原生文件工具无法访问应用数据目录，防止修改策略、审计和备份。", null));
-        Group("行为与内容防护",
-            Toggle("工具行为风险审查", "使用本地规则检查高风险工具操作，必要时请求审批。", s.BehaviorReviewEnabled,
-                (x, v) => x with { BehaviorReviewEnabled = v }, "security-behavior"),
-            Toggle("工具内容注入防护", "检查工具返回中的常见指令注入特征，再交给模型。", s.InjectionProtectionEnabled,
-                (x, v) => x with { InjectionProtectionEnabled = v }, "security-injection"),
-            Link("行为审查规则", "管理补充给模型的行为约束提示。", "security.review", "ShieldCheckmark"));
-        Group("访问规则",
-            Link("文件安全", $"{s.FileRules.Count} 条路径规则 · 分别配置读取、写入和删除。", "security.files", "Folder"),
-            Link("命令安全", $"{s.CommandRules.Count} 条命令规则，{s.BlockedPrograms.Count} 个禁用程序。", "security.commands", "Terminal"),
-            Link("网络安全", $"{s.NetworkRules.Count} 条域名规则 · HTTP 远程与本地请求策略。", "security.network", "Globe"));
-        Group("数据保护",
-            Toggle("敏感信息保护", "检查工具内容中的密钥、令牌和私钥，减少意外进入模型上下文。", s.SensitiveDataProtectionEnabled,
-                (x, v) => x with { SensitiveDataProtectionEnabled = v }, "security-sensitive"),
-            Link("敏感信息检测规则", $"{s.SecretRules.Count(r => r.Enabled)} 条已启用 · 支持自定义正则表达式。", "security.sensitive", "ShieldCheckmark"));
-        Group("审计",
-            Toggle("记录安全事件", "保存规则判定与审批摘要，敏感内容脱敏后写入。", s.AuditEnabled,
-                (x, v) => x with { AuditEnabled = v }, "security-audit-enabled"),
-            Link("审计中心", "查看最近记录、导出日志或清空记录。", "security.audit", "History"));
+        var resetConfirm = new StackPanel { Spacing = 8, IsVisible = false };
+        resetConfirm.Children.Add(Actions(
+            Button("确认重置", () => { _model.ResetSecurityRules(); Render(); }, "security-confirm-reset"),
+            Button("取消", () => resetConfirm.IsVisible = false)));
+
+        Group("安全策略",
+            Toggle("启用安全策略", s.Enabled, (x, v) => x with { Enabled = v }, "security-enabled", "ShieldCheckmark"),
+            SettingsLayout.Row("重置安全策略", null, Button("重置为默认", () => resetConfirm.IsVisible = true, "security-reset"), "ArrowUndo"));
+        _body.Children.Add(resetConfirm);
+
+        Group("访问拦截",
+            Link("文件规则", $"{s.FileRules.Count} 条", "security.files", "Folder"),
+            Link("命令规则", $"{(s.BehaviorReviewEnabled ? "高危检测开" : "高危检测关")} · {s.CommandRules.Count} 条规则 · {s.BlockedPrograms.Count} 个黑名单", "security.commands", "Terminal"),
+            Link("网络规则", $"{s.NetworkRules.Count} 条域名规则", "security.network", "Globe"));
+
+        Group("内容与约束",
+            Link("敏感信息保护", $"{(s.SensitiveDataProtectionEnabled ? "开" : "关")} · {s.SecretRules.Count(r => r.Enabled)} 条规则", "security.sensitive", "Key"),
+            Toggle("注入特征拦截", s.InjectionProtectionEnabled, (x, v) => x with { InjectionProtectionEnabled = v }, "security-injection", "ShieldError"),
+            Link("系统提示约束", $"{s.ReviewInstructions.Count} 条", "security.prompts", "Document"));
+
+        var allowCount = _model.ApprovalRules().Count;
+        Group("放行与审计",
+            Link("始终允许放行表", $"{allowCount} 条", "security.allowlist", "CheckmarkCircle"),
+            Link("安全审计", s.AuditEnabled ? "开" : "关", "security.audit", "History"));
     }
 
     private static string ActionText(SecurityAction action) => ActionNames[(int)action];
@@ -234,8 +226,7 @@ public sealed class SecurityCenterView : UserControl
 
     private void Files()
     {
-        _body.Children.Add(SettingsLayout.Note("规则从上到下匹配，命中首条后停止；新规则添加到顶部。目录规则包含其下内容，支持 * 与 **。未命中时沿用会话权限策略。"));
-        var path = Input("路径，例如 %USERPROFILE%\\.ssh\\ 或 **/.env", "security-file-pattern");
+        var path = Input("路径模式，例如 **/.env* 或 ~/.ssh/**", "security-file-pattern");
         var read = SecurityAction.Ask; var write = SecurityAction.Ask; var delete = SecurityAction.Ask;
         Group("添加路径规则", Panel(path, Actions(
             Label("读取"), Choice(read, v => read = v, "新规则读取权限"),
@@ -243,9 +234,14 @@ public sealed class SecurityCenterView : UserControl
             Label("删除"), Choice(delete, v => delete = v, "新规则删除权限"),
             Button("添加", () =>
             {
-                if (string.IsNullOrWhiteSpace(path.Text)) { _model!.Fail("请输入文件路径。"); return; }
+                if (string.IsNullOrWhiteSpace(path.Text)) { _model!.Fail("请输入路径模式"); return; }
                 ChangeList(s => s.FileRules, (s, x) => s with { FileRules = x }, x => x.Insert(0, new(path.Text.Trim(), read, write, delete)));
-            }, "security-add-file"))));
+            }, "security-add-file"),
+            Button("载入常用敏感路径预设", () =>
+            {
+                if (_model!.LoadSensitiveFilePresets()) Render();
+            }, "security-load-file-presets"))));
+
         var rules = _model!.Settings.FileRules;
         var rows = new List<Control>();
         for (var i = 0; i < rules.Count; i++)
@@ -253,14 +249,14 @@ public sealed class SecurityCenterView : UserControl
             var index = i; var rule = rules[i];
             void Update(Func<FileSecurityRule, FileSecurityRule> change) => ChangeList(s => s.FileRules,
                 (s, x) => s with { FileRules = x }, x => x[index] = change(x[index]), false);
-            rows.Add(Panel(SettingsLayout.Row(rule.Pattern, "路径匹配规则", OrderButtons(index, rules.Count,
+            rows.Add(Panel(SettingsLayout.Row(rule.Pattern, null, OrderButtons(index, rules.Count,
                 offset => ChangeList(s => s.FileRules, (s, x) => s with { FileRules = x }, x => Move(x, index, offset)),
                 () => ChangeList(s => s.FileRules, (s, x) => s with { FileRules = x }, x => x.RemoveAt(index)))),
                 Actions(Label("读取"), Choice(rule.Read, v => Update(x => x with { Read = v }), "读取 " + rule.Pattern),
                     Label("写入"), Choice(rule.Write, v => Update(x => x with { Write = v }), "写入 " + rule.Pattern),
                     Label("删除"), Choice(rule.Delete, v => Update(x => x with { Delete = v }), "删除 " + rule.Pattern))));
         }
-        Group("路径规则", rows.Count == 0 ? [SettingsLayout.Note("暂无路径规则。添加路径并选择权限。")]: rows.ToArray());
+        if (rows.Count > 0) Group("路径规则", rows.ToArray());
     }
 
     private static TextBlock Label(string text)
@@ -272,27 +268,37 @@ public sealed class SecurityCenterView : UserControl
 
     private void Commands()
     {
-        _body.Children.Add(SettingsLayout.Note("命令规则检查工具提交的命令文本；脚本、子进程与动态构造的命令无法等同于系统隔离。复杂命令仍可能需要审批。"));
-        var program = Input("程序名，例如 diskpart（可省略 .exe）", "security-blocked-program");
-        Group("程序黑名单", Panel(program, Button("添加禁用程序", () =>
+        Group("高危命令检测",
+            Toggle("高危命令风险检测", _model!.Settings.BehaviorReviewEnabled,
+                (s, v) => s with { BehaviorReviewEnabled = v }, "security-high-risk-command", "Terminal"));
+
+        var program = Input("程序名，例如 diskpart", "security-blocked-program");
+        var blockedRows = new List<Control>
         {
-            if (string.IsNullOrWhiteSpace(program.Text)) { _model!.Fail("请输入程序名。"); return; }
-            ChangeList(s => s.BlockedPrograms, (s, x) => s with { BlockedPrograms = x }, x => x.Insert(0, program.Text.Trim()));
-        }, "security-add-program")));
-        foreach (var name in _model!.Settings.BlockedPrograms)
-            _body.Children.Add(SettingsLayout.Row(name, "执行前拦截直接识别到的程序。", Button("删除", () =>
-                ChangeList(s => s.BlockedPrograms, (s, x) => s with { BlockedPrograms = x }, x => x.Remove(name)))));
-        RuleEditor("命令规则", "命令前缀，例如 git push", "command", s => s.CommandRules, (s, x) => s with { CommandRules = x });
+            Panel(program, Button("添加禁用程序", () =>
+            {
+                if (string.IsNullOrWhiteSpace(program.Text)) { _model.Fail("请输入程序名"); return; }
+                ChangeList(s => s.BlockedPrograms, (s, x) => s with { BlockedPrograms = x }, x => x.Insert(0, program.Text.Trim()));
+            }, "security-add-program"))
+        };
+        foreach (var name in _model.Settings.BlockedPrograms)
+        {
+            var captured = name;
+            blockedRows.Add(SettingsLayout.Row(captured, null, Button("删除", () =>
+                ChangeList(s => s.BlockedPrograms, (s, x) => s with { BlockedPrograms = x }, x => x.Remove(captured)))));
+        }
+        Group("程序黑名单", blockedRows.ToArray());
+
+        RuleEditor("命令前缀规则", "命令前缀，例如 git push", "command", s => s.CommandRules, (s, x) => s with { CommandRules = x });
     }
 
     private void Network()
     {
-        _body.Children.Add(SettingsLayout.Note("网络规则检查工具调用中可识别的 URL 与主机名。Shell 内部连接、已启动的外部进程与模型提供商连接不属于全局网络防火墙。"));
-        Group("HTTP 请求策略",
-            SettingsLayout.Row("HTTP 远程连接", "明文 HTTP 的远程请求。HTTPS 仍按域名规则检查。", Choice(_model!.Settings.RemoteHttpAction,
-                value => _model.Save(s => s with { RemoteHttpAction = value }), "HTTP 远程连接")),
-            SettingsLayout.Row("HTTP 本地连接", "仅本机回环地址。局域网地址不视为本机。", Choice(_model.Settings.LocalHttpAction,
-                value => _model.Save(s => s with { LocalHttpAction = value }), "HTTP 本地连接")));
+        Group("明文 HTTP 策略",
+            SettingsLayout.Row("明文 HTTP 远程连接", null, Choice(_model!.Settings.RemoteHttpAction,
+                value => _model.Save(s => s with { RemoteHttpAction = value }), "明文 HTTP 远程连接")),
+            SettingsLayout.Row("明文 HTTP 本地连接", null, Choice(_model.Settings.LocalHttpAction,
+                value => _model.Save(s => s with { LocalHttpAction = value }), "明文 HTTP 本地连接")));
         RuleEditor("域名规则", "域名，例如 api.example.com 或 *.example.com", "network", s => s.NetworkRules, (s, x) => s with { NetworkRules = x });
     }
 
@@ -301,44 +307,49 @@ public sealed class SecurityCenterView : UserControl
     {
         var pattern = Input(placeholder, "security-" + id + "-pattern");
         var action = SecurityAction.Ask;
-        Group("添加" + title, Panel(pattern, Actions(Choice(action, value => action = value, "新规则动作"),
-            Button("添加", () =>
-            {
-                if (string.IsNullOrWhiteSpace(pattern.Text)) { _model!.Fail("请输入规则内容。"); return; }
-                ChangeList(select, replace, values => values.Insert(0, new(pattern.Text.Trim(), action)));
-            }, "security-add-" + id)), SettingsLayout.Note("规则从上到下匹配，首条命中后停止；新规则默认添加到顶部。")));
+        var rows = new List<Control>
+        {
+            Panel(pattern, Actions(Choice(action, value => action = value, "新规则动作"),
+                Button("添加", () =>
+                {
+                    if (string.IsNullOrWhiteSpace(pattern.Text)) { _model!.Fail("请输入规则内容"); return; }
+                    ChangeList(select, replace, values => values.Insert(0, new(pattern.Text.Trim(), action)));
+                }, "security-add-" + id)))
+        };
         var rules = select(_model!.Settings);
-        var rows = new List<Control>();
         for (var i = 0; i < rules.Count; i++)
         {
             var index = i; var rule = rules[i];
-            rows.Add(Panel(SettingsLayout.Row(rule.Pattern, "命中后：" + ActionText(rule.Action),
+            rows.Add(Panel(SettingsLayout.Row(rule.Pattern, ActionText(rule.Action),
                 OrderButtons(index, rules.Count, offset => ChangeList(select, replace, x => Move(x, index, offset)),
                     () => ChangeList(select, replace, x => x.RemoveAt(index)))),
                 Choice(rule.Action, v => ChangeList(select, replace, x => x[index] = x[index] with { Action = v }, false), "规则动作 " + rule.Pattern)));
         }
-        Group(title, rows.Count == 0 ? [SettingsLayout.Note("暂无规则，未命中时保持现有会话审批策略。")]: rows.ToArray());
+        Group(title, rows.ToArray());
     }
 
     private void Sensitive()
     {
         var s = _model!.Settings;
-        Group("自动检测",
-            Toggle("敏感信息保护", "检测工具返回中的密钥、令牌与私钥；审计不记录原始秘密。", s.SensitiveDataProtectionEnabled,
-                (x, v) => x with { SensitiveDataProtectionEnabled = v }, "security-sensitive-switch"));
+        Group("敏感信息保护",
+            Toggle("敏感信息保护", s.SensitiveDataProtectionEnabled,
+                (x, v) => x with { SensitiveDataProtectionEnabled = v }, "security-sensitive-switch", "Key"));
+
         var name = Input("规则名称", "security-secret-name", 100);
-        var pattern = Input("检测用正则表达式", "security-secret-pattern", 2048);
-        Group("添加检测规则", Panel(name, pattern, Button("添加检测规则", () =>
+        var pattern = Input("正则表达式", "security-secret-pattern", 2048);
+        var rows = new List<Control>
         {
-            if (string.IsNullOrWhiteSpace(name.Text) || string.IsNullOrWhiteSpace(pattern.Text))
-            { _model.Fail("请输入规则名称与正则表达式。"); return; }
-            try { _ = new Regex(pattern.Text, RegexOptions.None, TimeSpan.FromMilliseconds(100)); }
-            catch (ArgumentException) { _model.Fail("正则表达式无效，请检查括号与转义。"); return; }
-            ChangeList(x => x.SecretRules, (x, values) => x with { SecretRules = values },
-                values => values.Insert(0, new(name.Text.Trim(), pattern.Text)));
-        }, "security-add-secret")));
+            Panel(name, pattern, Button("添加检测规则", () =>
+            {
+                if (string.IsNullOrWhiteSpace(name.Text) || string.IsNullOrWhiteSpace(pattern.Text))
+                { _model.Fail("请输入规则名称与正则表达式"); return; }
+                try { _ = new Regex(pattern.Text, RegexOptions.None, TimeSpan.FromMilliseconds(100)); }
+                catch (ArgumentException) { _model.Fail("正则表达式无效"); return; }
+                ChangeList(x => x.SecretRules, (x, values) => x with { SecretRules = values },
+                    values => values.Insert(0, new(name.Text.Trim(), pattern.Text)));
+            }, "security-add-secret"))
+        };
         var rules = s.SecretRules;
-        var rows = new List<Control>();
         for (var i = 0; i < rules.Count; i++)
         {
             var index = i; var rule = rules[i];
@@ -349,43 +360,75 @@ public sealed class SecurityCenterView : UserControl
             rows.Add(SettingsLayout.Row(rule.Name, rule.Pattern, Actions(toggle, Button("删除", () =>
                 ChangeList(x => x.SecretRules, (x, values) => x with { SecretRules = values }, values => values.RemoveAt(index))))));
         }
-        Group("检测规则", rows.Count == 0 ? [SettingsLayout.Note("暂无检测规则。添加正则表达式以开始检测。")]: rows.ToArray());
+        Group("检测规则", rows.ToArray());
     }
 
-    private void Review()
+    private void Prompts()
     {
-        Group("行为审查",
-            Toggle("工具行为风险审查", "本地确定性规则评估高风险操作。规则拒绝优先于会话自动授权。", _model!.Settings.BehaviorReviewEnabled,
-                (s, v) => s with { BehaviorReviewEnabled = v }, "security-review-switch"),
-            SettingsLayout.Row("审查方式", "当前使用本地风险规则，无独立 AI 审批模型。自定义提示用于补充模型行为约束，不替代文件、命令和网络规则。", null));
-        var input = Input("补充行为约束，每条最多 300 字符", "security-review-instruction", 300);
+        var input = Input("约束条目（最多 5 条，每条 ≤300 字符）", "security-review-instruction", 300);
         input.AcceptsReturn = true;
-        var add = Button("添加约束提示", () =>
+        var add = Button("添加", () =>
         {
-            if (string.IsNullOrWhiteSpace(input.Text)) { _model.Fail("请输入约束提示。"); return; }
+            if (string.IsNullOrWhiteSpace(input.Text)) { _model!.Fail("请输入约束内容"); return; }
             ChangeList(s => s.ReviewInstructions, (s, x) => s with { ReviewInstructions = x }, x => x.Add(input.Text.Trim()));
         }, "security-add-review");
-        add.IsEnabled = _model.Settings.ReviewInstructions.Count < 5;
-        Group("自定义约束提示", Panel(SettingsLayout.Note("最多 5 条。提示会补充给原生模型，强制权限请使用访问规则。"), input, add));
+        add.IsEnabled = _model!.Settings.ReviewInstructions.Count < 5;
+
+        var rows = new List<Control> { Panel(input, add) };
         foreach (var instruction in _model.Settings.ReviewInstructions)
-            _body.Children.Add(SettingsLayout.Row(instruction, null, Button("删除", () =>
-                ChangeList(s => s.ReviewInstructions, (s, x) => s with { ReviewInstructions = x }, x => x.Remove(instruction)))));
+        {
+            var captured = instruction;
+            rows.Add(SettingsLayout.Row(captured, null, Button("删除", () =>
+                ChangeList(s => s.ReviewInstructions, (s, x) => s with { ReviewInstructions = x }, x => x.Remove(captured)))));
+        }
+        Group("系统提示约束", rows.ToArray());
+    }
+
+    private void Allowlist()
+    {
+        var confirmClear = new StackPanel { Spacing = 8, IsVisible = false };
+        confirmClear.Children.Add(Actions(
+            Button("确认清空", () => { _model!.ClearApprovalRules(); Render(); }, "security-confirm-clear-allowlist"),
+            Button("取消", () => confirmClear.IsVisible = false)));
+
+        var rules = _model!.ApprovalRules();
+        var rows = new List<Control>
+        {
+            SettingsLayout.Row($"已记住 {rules.Count} 条", null, Actions(
+                Button("刷新", Render, "security-refresh-allowlist"),
+                Button("清空全部", () => confirmClear.IsVisible = true, "security-clear-allowlist")))
+        };
+        foreach (var rule in rules)
+        {
+            var captured = rule;
+            rows.Add(SettingsLayout.Row(captured.Tool, captured.Project, Button("删除", () =>
+            {
+                if (_model.RemoveApprovalRule(captured.Project, captured.Tool)) Render();
+            })));
+        }
+        Group("始终允许放行表", rows.ToArray());
+        _body.Children.Add(confirmClear);
     }
 
     private void Audit()
     {
         var confirmation = new StackPanel { Spacing = 8, IsVisible = false };
-        confirmation.Children.Add(SettingsLayout.Note("清空后无法恢复这些审计记录。是否继续？"));
-        confirmation.Children.Add(Actions(Button("确认清空", () => { _model!.ClearAudit(); Render(); }, "security-confirm-clear-audit"),
+        confirmation.Children.Add(Actions(
+            Button("确认清空", () => { _model!.ClearAudit(); Render(); }, "security-confirm-clear-audit"),
             Button("取消", () => confirmation.IsVisible = false)));
-        Group("审计日志", SettingsLayout.Row("最近 100 条记录", "仅显示安全事件摘要；导出包含已保留的审计记录。",
-            Actions(Button("刷新", () => { _model!.Refresh(); Render(); }, "security-refresh-audit"),
-                Button("导出日志", ExportAudit, "security-export-audit"),
-                Button("清空记录", () => confirmation.IsVisible = true, "security-clear-audit"))));
+
+        Group("安全审计",
+            Toggle("记录安全事件", _model!.Settings.AuditEnabled,
+                (x, v) => x with { AuditEnabled = v }, "security-audit-enabled", "History"),
+            SettingsLayout.Row("最近 100 条", null, Actions(
+                Button("刷新", () => { _model.Refresh(); Render(); }, "security-refresh-audit"),
+                Button("导出", ExportAudit, "security-export-audit"),
+                Button("清空", () => confirmation.IsVisible = true, "security-clear-audit"))));
         _body.Children.Add(confirmation);
-        var lines = _model!.AuditLines();
-        if (lines.Count == 0) _body.Children.Add(SettingsLayout.Note("还没有安全事件。启用审计后，工具的规则判定与审批结果会出现在这里。"));
-        foreach (var line in lines) _body.Children.Add(SettingsLayout.Row(line, null, null));
+
+        var lines = _model.AuditLines();
+        if (lines.Count > 0)
+            Group("记录", lines.Select(line => (Control)SettingsLayout.Row(line, null, null)).ToArray());
     }
 
     private async void ExportAudit()
@@ -393,7 +436,7 @@ public sealed class SecurityCenterView : UserControl
         try
         {
             var top = TopLevel.GetTopLevel(this);
-            if (top?.StorageProvider.CanSave != true) { _model!.Fail("当前窗口不支持选择导出位置。"); return; }
+            if (top?.StorageProvider.CanSave != true) { _model!.Fail("当前窗口不支持导出"); return; }
             var file = await top.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
             {
                 Title = "导出安全审计日志", SuggestedFileName = $"fufucode-security-{DateTime.Now:yyyyMMdd-HHmmss}.json",

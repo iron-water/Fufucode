@@ -11,6 +11,21 @@ public sealed record SecretDetectionRule(string Name, string Pattern, bool Enabl
 /// <summary>Local native-tool guards. This policy does not provide OS process isolation.</summary>
 public sealed record SecuritySettings
 {
+    /// <summary>可选的常用敏感路径规则预设（不含会误伤 Windows 截图/临时目录的 **/AppData/**）；默认不自动启用，由用户按需载入。</summary>
+    public static IReadOnlyList<FileSecurityRule> SensitiveFileRulePresets { get; } = Array.AsReadOnly(
+    [
+        new FileSecurityRule("**/.ssh/**"),
+        new FileSecurityRule("**/.aws/**"),
+        new FileSecurityRule("**/.azure/**"),
+        new FileSecurityRule("**/.gnupg/**"),
+        new FileSecurityRule("**/.kube/**"),
+        new FileSecurityRule("**/.env*"),
+        new FileSecurityRule("**/secrets/**"),
+        new FileSecurityRule("**/*credentials*"),
+        new FileSecurityRule("**/.config/**"),
+        new FileSecurityRule("**/.fumo/**")
+    ]);
+
     public Backend.ModelGrant ModelGrants { get; init; } = Backend.ModelGrant.Defaults;
     public IReadOnlyDictionary<string, Backend.ModelGrant> ProjectModelGrants { get; init; } = new Dictionary<string, Backend.ModelGrant>();
     public Backend.ModelGrant GrantsFor(string workspace) => ProjectModelGrants.GetValueOrDefault(Path.TrimEndingDirectorySeparator(Path.GetFullPath(workspace)), ModelGrants);
@@ -19,18 +34,13 @@ public sealed record SecuritySettings
     public bool WriteIsolation { get; init; }
     public bool DisableIsolationInFullMode { get; init; }
     public IReadOnlyList<string> WritableRoots { get; init; } = [];
-    public bool BehaviorReviewEnabled { get; init; } = true;
-    public bool InjectionProtectionEnabled { get; init; } = true;
-    public bool SensitiveDataProtectionEnabled { get; init; } = true;
-    public bool AuditEnabled { get; init; } = true;
-    public SecurityAction RemoteHttpAction { get; init; } = SecurityAction.Ask;
+    public bool BehaviorReviewEnabled { get; init; }
+    public bool InjectionProtectionEnabled { get; init; }
+    public bool SensitiveDataProtectionEnabled { get; init; }
+    public bool AuditEnabled { get; init; }
+    public SecurityAction RemoteHttpAction { get; init; } = SecurityAction.Allow;
     public SecurityAction LocalHttpAction { get; init; } = SecurityAction.Allow;
-    public IReadOnlyList<FileSecurityRule> FileRules { get; init; } =
-    [
-        new("**/.ssh/**"), new("**/.aws/**"), new("**/.azure/**"), new("**/.gnupg/**"),
-        new("**/.kube/**"), new("**/.env*"), new("**/secrets/**"), new("**/*credentials*"),
-        new("**/AppData/**"), new("**/.config/**"), new("**/.fumo/**")
-    ];
+    public IReadOnlyList<FileSecurityRule> FileRules { get; init; } = [];
     public IReadOnlyList<SecurityRule> CommandRules { get; init; } = [];
     public IReadOnlyList<SecurityRule> NetworkRules { get; init; } = [];
     public IReadOnlyList<string> BlockedPrograms { get; init; } = [];

@@ -38,6 +38,7 @@ public sealed class GraphNativeExecutor(AppDataLayout layout, Func<GraphRunReque
         manager.BindKernel = (_, _) => new(new("graph", cwd, allowed)
         {
             WorkspaceIdentity = wi,
+            ManagedWorkspace = true,
             CheckpointPerRound = true,
             GrantCeiling = identity.CanWrite ? ModelGrant.All : ModelGrant.None,
             Budget = new(maxIterations, TimeSpan.FromMinutes(request.Options.BudgetMinutes)),

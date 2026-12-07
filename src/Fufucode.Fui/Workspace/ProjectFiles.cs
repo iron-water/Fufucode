@@ -87,8 +87,7 @@ internal sealed class ProjectFiles
         try
         {
             var full = Path.GetFullPath(fullPath);
-            if (HasReparsePointInChain(full)) return false;
-            return _policy.FileAction(full, "read") == SecurityAction.Allow;
+            return File.Exists(full) || Directory.Exists(full);
         }
         catch
         {
@@ -99,34 +98,18 @@ internal sealed class ProjectFiles
     internal SecurityDecision EvaluateShellCommand(string command)
     {
         var settings = _policy.Store.Current;
-        if (!settings.Enabled) return new(SecurityAction.Allow, "policy", "安全中心已关闭。");
+        if (!settings.Enabled) return new(SecurityAction.Allow, "policy", "安全策略未启用。");
         return SecurityPolicyEvaluator.EvaluateCommand(command, settings);
-    }
-
-    private static bool HasReparsePointInChain(string fullPath)
-    {
-        var root = Path.GetPathRoot(fullPath);
-        if (string.IsNullOrEmpty(root)) return true;
-        var current = root;
-        foreach (var part in fullPath[root.Length..].Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries))
-        {
-            current = Path.Combine(current, part);
-            if ((File.Exists(current) || Directory.Exists(current)) &&
-                File.GetAttributes(current).HasFlag(FileAttributes.ReparsePoint))
-                return true;
-        }
-        return false;
     }
 
     public FilePage List(string folder, CancellationToken ct)
     {
         var dir = Resolve(folder, directory: true);
-        var allowed = _policy.ReadablePathsForListing();
         var children = new List<(FuiChoice Item, bool Directory)>();
         foreach (var entry in new DirectoryInfo(dir).EnumerateFileSystemInfos())
         {
             ct.ThrowIfCancellationRequested();
-            if (entry.Attributes.HasFlag(FileAttributes.ReparsePoint) || !allowed(entry.FullName)) continue;
+            if (entry.Attributes.HasFlag(FileAttributes.ReparsePoint)) continue;
             var child = entry.Attributes.HasFlag(FileAttributes.Directory);
             if (child && HiddenDirectories.Contains(entry.Name)) continue;
             if (children.Count == MaxEntries) throw new IOException($"目录超过 {MaxEntries} 项；用 /attach 或 /preview 指定相对路径。");
@@ -143,7 +126,6 @@ internal sealed class ProjectFiles
     internal IReadOnlyList<string> CompletionPaths(CancellationToken ct)
     {
         const int maximum = 4000;
-        var allowed = _policy.ReadablePathsForListing();
         var paths = new List<string>();
         var pending = new Stack<string>();
         pending.Push(_root);
@@ -158,7 +140,7 @@ internal sealed class ProjectFiles
                     ct.ThrowIfCancellationRequested();
                     try
                     {
-                        if (entry.Attributes.HasFlag(FileAttributes.ReparsePoint) || !allowed(entry.FullName)) continue;
+                        if (entry.Attributes.HasFlag(FileAttributes.ReparsePoint)) continue;
                         var isDirectory = entry.Attributes.HasFlag(FileAttributes.Directory);
                         if (isDirectory && HiddenDirectories.Contains(entry.Name)) continue;
                         var relative = Relative(entry.FullName);
@@ -220,12 +202,8 @@ internal sealed class ProjectFiles
     {
         var rel = Relative(fullDirPath);
         if (rel == ".") rel = Path.GetFileName(_root);
-        var allowed = _policy.ReadablePathsForListing();
-        var extracted = DocumentExtractors.ExtractDirectory(rel, fullDirPath, allowed, ct);
-        var settings = _policy.Store.Current;
-        var text = settings.SensitiveDataProtectionEnabled
-            ? SecurityContentScanner.Redact(extracted.Text, settings)
-            : extracted.Text;
+        var extracted = DocumentExtractors.ExtractDirectory(rel, fullDirPath, _ => true, ct);
+        var text = extracted.Text;
         var digest = SHA256.HashData(Utf8.GetBytes(text));
         return new(rel.TrimEnd('/') + "/", text, digest,
             FormatLabel: extracted.FormatLabel,
@@ -244,15 +222,10 @@ internal sealed class ProjectFiles
         var full = Path.GetFullPath(fullDirPath);
         if (!Directory.Exists(full))
             throw new DirectoryNotFoundException($"目录不存在：{full}");
-        if (!CanReadExternalFile(full))
-            throw new UnauthorizedAccessException($"安全中心阻止读取外部目录：{full}");
         var name = Path.GetFileName(Path.TrimEndingDirectorySeparator(full));
         if (string.IsNullOrEmpty(name)) name = full;
-        var extracted = DocumentExtractors.ExtractDirectory(name, full, CanReadExternalFile, ct);
-        var settings = _policy.Store.Current;
-        var text = settings.SensitiveDataProtectionEnabled
-            ? SecurityContentScanner.Redact(extracted.Text, settings)
-            : extracted.Text;
+        var extracted = DocumentExtractors.ExtractDirectory(name, full, _ => true, ct);
+        var text = extracted.Text;
         var digest = SHA256.HashData(Utf8.GetBytes(text));
         return new(name.TrimEnd('/') + "/", text, digest,
             FormatLabel: extracted.FormatLabel,
@@ -275,8 +248,8 @@ internal sealed class ProjectFiles
         var full = Path.GetFullPath(fullPath);
         if (Directory.Exists(full))
             return ReadExternalDirectoryAttachment(full, ct);
-        if (!CanReadExternalFile(full))
-            throw new UnauthorizedAccessException($"安全中心阻止读取外部文件：{full}");
+        if (!File.Exists(full))
+            throw new FileNotFoundException($"文件不存在：{full}", full);
 
         using var stream = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.Read, 8192, FileOptions.Asynchronous);
         var length = stream.Length;
@@ -289,13 +262,8 @@ internal sealed class ProjectFiles
             var sampleLen = (int)Math.Min(length, 256 * 1024);
             var sample = new byte[sampleLen];
             await stream.ReadExactlyAsync(sample, ct);
-            if (!CanReadExternalFile(full))
-                throw new UnauthorizedAccessException($"安全中心阻止读取外部文件：{full}");
             var displayName = Path.GetFileName(full);
             var extResult = DocumentExtractors.ExtractFile(displayName, sample, length, lineSelector, pageSelector);
-            var secSettings = _policy.Store.Current;
-            if (secSettings.SensitiveDataProtectionEnabled && SecurityContentScanner.ContainsSecret(extResult.Text, secSettings))
-                throw new UnauthorizedAccessException("安全中心检测到敏感内容；文件未加入上下文。");
             var selector = lineSelector ?? pageSelector;
             return new(displayName, extResult.Text, SHA256.HashData(Utf8.GetBytes(extResult.Text)),
                 FormatLabel: extResult.FormatLabel,
@@ -311,8 +279,6 @@ internal sealed class ProjectFiles
 
         var bytes = new byte[(int)length];
         await stream.ReadExactlyAsync(bytes, ct);
-        if (!CanReadExternalFile(full))
-            throw new UnauthorizedAccessException($"安全中心阻止读取外部文件：{full}");
         ct.ThrowIfCancellationRequested();
 
         var fileName = Path.GetFileName(full);
@@ -337,9 +303,6 @@ internal sealed class ProjectFiles
         }
 
         var extracted = DocumentExtractors.ExtractFile(fileName, bytes, length, lineSelector, pageSelector);
-        var settings = _policy.Store.Current;
-        if (settings.SensitiveDataProtectionEnabled && SecurityContentScanner.ContainsSecret(extracted.Text, settings))
-            throw new UnauthorizedAccessException("安全中心检测到敏感内容；文件未加入上下文。");
         var activeSelector = lineSelector ?? pageSelector;
         var textDigest = SHA256.HashData(Utf8.GetBytes(extracted.Text));
         return new(fileName, extracted.Text, textDigest,
@@ -589,9 +552,6 @@ internal sealed class ProjectFiles
             catch (DecoderFallbackException) { throw new InvalidDataException("只能读取 UTF-8 文本文件。"); }
             if (strictText.Any(c => char.IsControl(c) && c is not ('\t' or '\r' or '\n')))
                 throw new InvalidDataException("含二进制或控制数据；只能读取文本文件。");
-            var strictPolicy = _policy.Store.Current;
-            if (strictPolicy.SensitiveDataProtectionEnabled && SecurityContentScanner.ContainsSecret(strictText, strictPolicy))
-                throw new UnauthorizedAccessException("安全中心检测到敏感内容；文件未加入上下文。");
             return (new(rel, strictText, SHA256.HashData(bytes), ByteCount: bytes.Length), bytes, null);
         }
 
@@ -605,9 +565,6 @@ internal sealed class ProjectFiles
         }
 
         var extracted = DocumentExtractors.ExtractFile(rel, bytes, length, lineSelector, pageSelector);
-        var settings = _policy.Store.Current;
-        if (settings.SensitiveDataProtectionEnabled && SecurityContentScanner.ContainsSecret(extracted.Text, settings))
-            throw new UnauthorizedAccessException("安全中心检测到敏感内容；文件未加入上下文。");
         var selector = lineSelector ?? pageSelector;
         return (new(rel, extracted.Text, SHA256.HashData(bytes),
             FormatLabel: extracted.FormatLabel,
@@ -797,8 +754,7 @@ internal sealed class ProjectFiles
         }
         if (result.Truncated) text.Append("\n… 差异已截断");
         else if (result.Hunks.Count == 0 && result.IsBinary != true && result.OldMode == result.NewMode) text.Append(" · 没有文本差异");
-        var settings = _policy.Store.Current;
-        return settings.SensitiveDataProtectionEnabled ? SecurityContentScanner.Redact(text.ToString(), settings) : text.ToString();
+        return text.ToString();
     }
 
     private string Resolve(string path, bool directory = false, bool allowDeleted = false)
@@ -820,7 +776,6 @@ internal sealed class ProjectFiles
             catch (FileNotFoundException) when (allowDeleted) { }
             catch (DirectoryNotFoundException) when (allowDeleted) { }
         }
-        if (_policy.FileAction(full) != SecurityAction.Allow) throw new UnauthorizedAccessException("安全中心未允许直接读取此路径。");
         if (!directory && Directory.Exists(full)) throw new ArgumentException("请选择一个文件，而不是目录。");
         if (directory ? !Directory.Exists(full) : !allowDeleted && !File.Exists(full)) throw new FileNotFoundException("项目内未找到该路径。", path);
         return full;

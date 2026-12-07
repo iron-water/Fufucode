@@ -96,7 +96,7 @@ public sealed partial class NativeCSharpChatSession
     {
         yield return ("扩展提示", _extensionPrompt?.Invoke());
         var policy = ((_engine as PureCSharpAgentEngine)?.Primitives as ProductionToolDispatcher)?.SecurityEvaluator?.Store.Current;
-        yield return ("安全中心建议", policy is { Enabled: true, ReviewInstructions.Count: > 0 } ? string.Join("\n", policy.ReviewInstructions) : null);
+        yield return ("系统提示约束", policy is { Enabled: true, ReviewInstructions.Count: > 0 } ? string.Join("\n", policy.ReviewInstructions) : null);
         yield return ("技能目录", _skills?.BuildPromptSection());
         yield return ("MCP 服务", _mcp?.BuildPromptSection());
         yield return ("子代理", _subagents is { IsActive: true } ? _subagents.BuildPromptSection() : null);

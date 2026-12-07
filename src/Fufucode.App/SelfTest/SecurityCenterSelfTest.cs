@@ -31,7 +31,10 @@ public static class SecurityCenterSelfTest
                 () => "unavailable", () => "unavailable"));
             vm.SelectCategory("security");
             Check(vm.ShowSecurity && vm.Categories.Any(c => c.Id == "security" && !c.CanMoveTier), "固定一级分类可直达");
-            Check(vm.Security.Settings.Enabled && File.Exists(Path.Combine(root, "security.json")), "默认开启并实际创建策略文件");
+            Check(!vm.Security.Settings.Enabled && !vm.Security.Settings.BehaviorReviewEnabled &&
+                  !vm.Security.Settings.InjectionProtectionEnabled && !vm.Security.Settings.SensitiveDataProtectionEnabled &&
+                  !vm.Security.Settings.AuditEnabled && vm.Security.Settings.FileRules.Count == 0 &&
+                  File.Exists(Path.Combine(root, "security.json")), "默认全关不限制并实际创建策略文件");
             Fufucode.App.Integration.ApprovalPolicy.Configure(root);
             var securityRequest = new ExtensionUiRequest(Guid.NewGuid(), "security-required", "confirm",
                 System.Text.Json.JsonSerializer.SerializeToElement(new { toolName = "run_command", securityRequired = true }),
@@ -45,12 +48,15 @@ public static class SecurityCenterSelfTest
             window.UpdateLayout();
             T Find<T>(string id) where T : Control => page.GetVisualDescendants().OfType<T>()
                 .Single(control => AutomationProperties.GetAutomationId(control) == id);
-            Find<ToggleSwitch>("security-behavior").IsChecked = false;
-            Check(!new SecurityPolicyStore(root).Current.BehaviorReviewEnabled, "真实开关写入执行端策略真源");
-            Find<ToggleSwitch>("security-behavior").IsChecked = true;
+            Find<ToggleSwitch>("security-enabled").IsChecked = true;
+            Check(new SecurityPolicyStore(root).Current.Enabled, "总开关写入执行端策略真源");
+            Find<ToggleSwitch>("security-injection").IsChecked = true;
+            Check(new SecurityPolicyStore(root).Current.InjectionProtectionEnabled, "注入拦截唯一开关写入策略真源");
             vm.OpenPage("security.commands");
             await Dispatcher.Yield(DispatcherPriority.Background);
             window.UpdateLayout();
+            Find<ToggleSwitch>("security-high-risk-command").IsChecked = true;
+            Check(new SecurityPolicyStore(root).Current.BehaviorReviewEnabled, "高危命令风险检测唯一开关落盘");
             Find<TextBox>("security-command-pattern").Text = "git push";
             Find<Button>("security-add-command").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Check(new SecurityPolicyStore(root).Current.CommandRules.FirstOrDefault() is { Pattern: "git push", Action: SecurityAction.Ask }, "命令规则添加并落盘");
@@ -58,6 +64,8 @@ public static class SecurityCenterSelfTest
             vm.OpenPage("security.files");
             await Dispatcher.Yield(DispatcherPriority.Background);
             window.UpdateLayout();
+            Find<Button>("security-load-file-presets").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(new SecurityPolicyStore(root).Current.FileRules.Count == SecuritySettings.SensitiveFileRulePresets.Count, "一键载入常用敏感路径预设");
             Find<TextBox>("security-file-pattern").Text = "**/private/**";
             Find<Button>("security-add-file").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Check(new SecurityPolicyStore(root).Current.FileRules.First().Pattern == "**/private/**", "新增文件规则优先级最高");
@@ -69,7 +77,7 @@ public static class SecurityCenterSelfTest
             Find<TextBox>("security-secret-pattern").Text = "[";
             Find<Button>("security-add-secret").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Check(vm.Security.HasError && new SecurityPolicyStore(root).Current.SecretRules.Count == before, "无效正则保留原配置并显示错误");
-            foreach (var id in new[] { "security.network", "security.review", "security.audit" })
+            foreach (var id in new[] { "security.network", "security.prompts", "security.allowlist", "security.audit" })
             {
                 vm.OpenPage(id);
                 await Dispatcher.Yield(DispatcherPriority.Background);

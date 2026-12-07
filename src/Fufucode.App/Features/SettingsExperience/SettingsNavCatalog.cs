@@ -56,14 +56,14 @@ public static class SettingsNavCatalog
         new("models", "模型与思考", SettingsNavTier.Basic,
             "模型 思考 等级 默认 model thinking", "Brain", "#FF9E4C"),
         new("security", "安全中心", SettingsNavTier.Basic,
-            "安全 规则 文件 命令 网络 敏感 密钥 注入 审批 备份 审计 security permissions sandbox secrets audit backup", "ShieldCheckmark", "#6CCB5F"),
+            "安全 规则 文件 命令 网络 敏感 密钥 注入 审批 放行 审计 约束 security permissions secrets audit allowlist", "ShieldCheckmark", "#6CCB5F"),
         new("storage", "储存", SettingsNavTier.Basic,
             "空间 占用 缓存 日志 保留 清理 归档 已归档 storage cache logs archive", "Folder", "#8A8A8E"),
         new("performance", "性能与内存", SettingsNavTier.Basic,
             "内存 优化 软件渲染 GPU 动画 玻璃 终端 回滚 performance memory render gpu software",
             "Speedometer", "#FF9E4C"),
         new("advanced", "高级", SettingsNavTier.Basic,
-            "高级 FUMO 内核 shell 命令解释器 PowerShell pwsh cmd Git Bash 超时 配置文件 run_command 联网 搜索 web_search native 影子 git 检查点 checkpoint checkpoints advanced kernel",
+            "高级 FUMO 内核 shell 命令解释器 PowerShell pwsh cmd Git Bash 超时 配置文件 run_command 联网 搜索 web_search native 影子 git 检查点 checkpoint checkpoints 写入隔离 沙箱 sandbox 可写目录 模型授权 子代理 subagent advanced kernel",
             "Wrench", "#8A8A8E"),
 
         // ── 大功能 ──

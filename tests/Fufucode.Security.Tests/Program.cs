@@ -13,7 +13,44 @@ try
 {
     var data = Path.Combine(root, "data"); var workspace = Path.Combine(root, "workspace"); Directory.CreateDirectory(workspace);
     var store = new SecurityPolicyStore(data); var second = new SecurityPolicyStore(data);
-    store.Update(s => s with { Enabled = true });
+    Check(!store.Current.Enabled && !store.Current.BehaviorReviewEnabled && !store.Current.InjectionProtectionEnabled &&
+        !store.Current.SensitiveDataProtectionEnabled && !store.Current.AuditEnabled &&
+        store.Current.RemoteHttpAction == SecurityAction.Allow && store.Current.LocalHttpAction == SecurityAction.Allow &&
+        store.Current.FileRules.Count == 0 &&
+        SecuritySettings.SensitiveFileRulePresets.Count == 10 &&
+        SecuritySettings.SensitiveFileRulePresets.All(r => !r.Pattern.Contains("AppData", StringComparison.OrdinalIgnoreCase)),
+        "defaults disable all guards and restrictions while preserving opt-in presets without AppData");
+    // Ordinary native session can read files outside workspace when security center is off (no hidden ManagedWorkspaceRoot wall).
+    var outsideFile = Path.Combine(root, "outside-read.txt");
+    File.WriteAllText(outsideFile, "outside-ok");
+    using (var ordinarySession = (NativeCSharpChatSession)NativeSessionFactory.Create(
+               new AppSettingsStore(new AppDataLayout(Path.Combine(root, "ordinary-read"))),
+               "ordinary-read", workspace))
+    {
+        var engineField = typeof(NativeCSharpChatSession).GetField("_engine", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var ordinaryEngine = (PureCSharpAgentEngine)engineField.GetValue(ordinarySession)!;
+        var readRes = await ordinaryEngine.ToolDispatcher!.DispatchAsync(Call("read_file", new { path = outsideFile }));
+        Check(readRes.Success && readRes.Content.Contains("outside-ok"), "ordinary native session reads files outside workspace");
+    }
+    using (var managedSession = (NativeCSharpChatSession)NativeSessionFactory.Create(
+               new AppSettingsStore(new AppDataLayout(Path.Combine(root, "managed-read"))),
+               "managed-read", workspace, host: new("graph", workspace) { ManagedWorkspace = true }))
+    {
+        var engineField = typeof(NativeCSharpChatSession).GetField("_engine", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var managedEngine = (PureCSharpAgentEngine)engineField.GetValue(managedSession)!;
+        var readRes = await managedEngine.ToolDispatcher!.DispatchAsync(Call("read_file", new { path = outsideFile }));
+        Check(!readRes.Success, "managed workspace session keeps outside-workspace wall");
+    }
+    store.Update(s => s with
+    {
+        Enabled = true,
+        BehaviorReviewEnabled = true,
+        InjectionProtectionEnabled = true,
+        SensitiveDataProtectionEnabled = true,
+        AuditEnabled = true,
+        RemoteHttpAction = SecurityAction.Ask,
+        FileRules = [.. SecuritySettings.SensitiveFileRulePresets, new FileSecurityRule("**/AppData/**")]
+    });
     var evaluator = new SecurityPolicyEvaluator(store, workspace);
     Check(evaluator.Evaluate(Call("read_file", new { path = 123 })).Action == SecurityAction.Deny &&
         evaluator.Evaluate(Call("run_command", new { command = new[] { "bad" } })).Action == SecurityAction.Deny,
@@ -38,7 +75,11 @@ try
         var nestedWorkspace = Path.Combine(root, "AppData", "Local", "Temp", "project");
         Directory.CreateDirectory(nestedWorkspace);
         var nested = new SecurityPolicyEvaluator(new SecurityPolicyStore(Path.Combine(root, "nested-data")), nestedWorkspace);
-        nested.Store.Update(s => s with { Enabled = true });
+        nested.Store.Update(s => s with
+        {
+            Enabled = true,
+            FileRules = [.. SecuritySettings.SensitiveFileRulePresets, new FileSecurityRule("**/AppData/**")]
+        });
         Check(nested.FileAction(Path.Combine(nestedWorkspace, "src", "main.cs")) == SecurityAction.Allow,
             "ancestor folders of the workspace do not trigger relative patterns");
         Check(nested.FileAction(Path.Combine(nestedWorkspace, ".env")) == SecurityAction.Ask &&
@@ -50,7 +91,7 @@ try
     second.Update(s => s with { FileRules = [new("**/blocked.txt", SecurityAction.Deny)] });
     Check(evaluator.Evaluate(Call("read_file", new { path = "blocked.txt" })).Action == SecurityAction.Deny, "hot cross-instance deny");
     Check(evaluator.Evaluate(Call("read_file", new { path = store.FilePath })).Action == SecurityAction.Deny, "protect policy data root");
-    var network = new SecuritySettings { Enabled = true, NetworkRules = [new("*.example.com", SecurityAction.Deny)] };
+    var network = new SecuritySettings { Enabled = true, RemoteHttpAction = SecurityAction.Ask, NetworkRules = [new("*.example.com", SecurityAction.Deny)] };
     Check(SecurityPolicyEvaluator.NetworkAction(new Uri("https://api.example.com"), network) == SecurityAction.Deny &&
         SecurityPolicyEvaluator.NetworkAction(new Uri("https://example.com.evil.test"), network) == SecurityAction.Allow, "domain boundaries");
     Check(SecurityPolicyEvaluator.NetworkAction(new Uri("http://localhost.evil.test"), network) == SecurityAction.Ask &&
@@ -58,7 +99,7 @@ try
         SecurityPolicyEvaluator.NetworkAction(new Uri("http://[::1]"), network) == SecurityAction.Allow, "strict loopback");
     Check(SecurityPolicyEvaluator.NetworkAction(new Uri("https://public.test"), network) == SecurityAction.Allow &&
         SecurityPolicyEvaluator.NetworkAction(new Uri("http://public.test"), network) == SecurityAction.Ask, "HTTP policy excludes HTTPS");
-    var commands = new SecuritySettings { Enabled = true, CommandRules = [new("git status", SecurityAction.Allow), new("rm", SecurityAction.Deny)] };
+    var commands = new SecuritySettings { Enabled = true, BehaviorReviewEnabled = true, CommandRules = [new("git status", SecurityAction.Allow), new("rm", SecurityAction.Deny)] };
     Check(SecurityPolicyEvaluator.EvaluateCommand("git status", commands).Action == SecurityAction.Allow &&
         SecurityPolicyEvaluator.EvaluateCommand("git statusx", commands).Action == SecurityAction.Ask, "command token boundary");
     Check(SecurityPolicyEvaluator.EvaluateCommand("git status && rm -rf .", commands).Action == SecurityAction.Deny &&
@@ -266,6 +307,31 @@ try
     Check(store.Current.Enabled, "explicit policy repair");
     try { store.Update(s => s with { ReviewInstructions = Enumerable.Repeat("x", 6).ToArray() }); Check(false, "validation"); }
     catch (ArgumentException) { Check(true, "review instruction bounds validated"); }
+    // Shared ApprovalRuleStore & SecurityPolicyKeys
+    var rulesRoot = Path.Combine(root, "approval-store");
+    Check(ApprovalRuleStore.Add(rulesRoot, workspace, "run_command") && ApprovalRuleStore.List(rulesRoot).Count == 1, "approval rule store adds and lists");
+    Check(ApprovalRuleStore.Remove(rulesRoot, workspace, "run_command") && ApprovalRuleStore.List(rulesRoot).Count == 0, "approval rule store removes rule");
+    Check(ApprovalRuleStore.Add(rulesRoot, workspace, "write_file") && ApprovalRuleStore.Clear(rulesRoot) && ApprovalRuleStore.List(rulesRoot).Count == 0, "approval rule store clears");
+    var keyed = SecurityPolicyKeys.Apply(new SecuritySettings(), SecurityPolicyKeys.WriteIsolation, "true");
+    keyed = SecurityPolicyKeys.Apply(keyed, SecurityPolicyKeys.SubagentsMaxConcurrency, "3");
+    keyed = SecurityPolicyKeys.Apply(keyed, SecurityPolicyKeys.SecurityRemoteHttp, "deny");
+    Check(keyed.WriteIsolation && keyed.Subagents.MaxConcurrency == 3 && keyed.RemoteHttpAction == SecurityAction.Deny, "shared security policy keys apply cleanly");
+    // BrowserRelaySessionService never auto-trusts a protected project
+    var relayRoot = Path.Combine(root, "relay-trust-data");
+    var untrustedProj = Path.Combine(root, "relay-untrusted-proj");
+    Directory.CreateDirectory(Path.Combine(untrustedProj, ".fumo"));
+    File.WriteAllText(Path.Combine(untrustedProj, ".fumo", "workspace.json"), "{}");
+    var relayLayout = new AppDataLayout(relayRoot);
+    await using (var relaySvc = new Fufucode.Core.BrowserRelay.BrowserRelaySessionService(relayLayout))
+    {
+        relaySvc.RegisterProjectJson(untrustedProj);
+        var trustCheck = new PersistentSessionManager("", "", relayLayout).GetProjectTrustStatus(untrustedProj);
+        Check(trustCheck.RequiresDecision, "BrowserRelay RegisterProjectJson never silently trusts protected project");
+        var trustRefused = false;
+        try { await relaySvc.CreateSessionJsonAsync(untrustedProj, "fumo", "Untrusted", default); }
+        catch (ProjectTrustDecisionRequiredException) { trustRefused = true; }
+        Check(trustRefused, "BrowserRelay CreateSessionJsonAsync refuses auto-trusting protected project");
+    }
     Console.WriteLine($"SECURITY TESTS PASSED: {cases}");
 }
 finally

@@ -438,9 +438,6 @@ internal static class FuiExtensionsWorkbench
         if (!string.IsNullOrWhiteSpace(entry.Error))
             lines.Add($"异常  {entry.Error}");
 
-        if (manifest.Permissions.Count > 0)
-            lines.Add($"权限  {string.Join(" · ", manifest.Permissions)}");
-
         return string.Join('\n', lines);
     }
 

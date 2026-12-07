@@ -334,6 +334,25 @@ await RunCaseAsync("7. BrowserRelaySessionService Git Diff path traversal guard 
         var snap = Encoding.UTF8.GetString(buf, 0, msg.Count);
         Assert(snap.Contains("\"t\":\"snapshot\"") && snap.Contains(sid), "session WS delivers snapshot");
         await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "ok", CancellationToken.None);
+
+        // Untrusted project with .fumo must not be auto-trusted by BrowserRelaySessionService
+        var untrustedDir = Path.Combine(temp, "untrusted-proj");
+        Directory.CreateDirectory(Path.Combine(untrustedDir, ".fumo"));
+        File.WriteAllText(Path.Combine(untrustedDir, ".fumo", "workspace.json"), "{}");
+        sessions.RegisterProjectJson(untrustedDir);
+        var trustManager = new PersistentSessionManager("", "", layout);
+        Assert(trustManager.GetProjectTrustStatus(untrustedDir).RequiresDecision,
+            "RegisterProjectJson does not silently mark protected project as trusted");
+        var trustBlocked = false;
+        try
+        {
+            await sessions.CreateSessionJsonAsync(untrustedDir, "fumo", "Should Fail", CancellationToken.None);
+        }
+        catch (ProjectTrustDecisionRequiredException)
+        {
+            trustBlocked = true;
+        }
+        Assert(trustBlocked, "CreateSessionJsonAsync refuses auto-trusting protected project");
     }
     finally { CleanupTempDir(temp); }
 });

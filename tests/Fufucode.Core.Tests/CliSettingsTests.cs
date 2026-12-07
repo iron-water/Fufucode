@@ -169,6 +169,26 @@ internal static class CliSettingsTests
         Check(new AppSettingsStore(layout).Current.Fumo is null,
             "CLI settings set fumo.checkpoints null clears default Fumo block");
 
+        // Security & FUMO kernel policy keys share security.json across App/FUI/CLI
+        using (var secDef = JsonDocument.Parse(await Settings(true, "get", "security.enabled")))
+            Check(!secDef.RootElement.GetProperty("security.enabled").GetBoolean(),
+                "CLI security.enabled defaults to false");
+        await Settings(false, "set", "fumo.write-isolation", "true");
+        await Settings(false, "set", "fumo.subagents.max-concurrency", "2");
+        await Settings(false, "set", "security.enabled", "true");
+        await Settings(false, "set", "security.remote-http", "deny");
+        var secLoaded = new Fufucode.Core.Security.SecurityPolicyStore(layout.Root).Current;
+        Check(secLoaded.WriteIsolation && secLoaded.Subagents.MaxConcurrency == 2 &&
+              secLoaded.Enabled && secLoaded.RemoteHttpAction == Fufucode.Core.Security.SecurityAction.Deny,
+            "CLI settings set persists FUMO kernel and security policy keys to security.json");
+        await Settings(false, "set", "security.reset", "true");
+        Check(!new Fufucode.Core.Security.SecurityPolicyStore(layout.Root).Current.Enabled,
+            "CLI security.reset restores defaults");
+        Fufucode.Core.Security.ApprovalRuleStore.Add(layout.Root, project, "run_command");
+        await Settings(false, "set", "security.clear-always-allow", "true");
+        Check(Fufucode.Core.Security.ApprovalRuleStore.List(layout.Root).Count == 0,
+            "CLI security.clear-always-allow clears approval-rules.json");
+
         Check(CliOptions.Parse(["chat", "hi", "--no-checkpoints"]).CheckpointsMode == "off",
             "CLI --no-checkpoints parses as off");
         Check(CliOptions.Parse(["chat", "hi", "--checkpoints", "on"]).CheckpointsMode == "on",

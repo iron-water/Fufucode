@@ -347,8 +347,7 @@ internal static partial class ComposerInputExtractor
             if (mime is null || !File.Exists(full)) return null;
             if (files is not null && !files.CanReadExternalFile(full)) return null;
             var info = new FileInfo(full);
-            if (info.Attributes.HasFlag(FileAttributes.ReparsePoint) || info.Length <= 0 ||
-                info.Length > ProjectFiles.MaxAttachmentBytes)
+            if (info.Length <= 0 || info.Length > ProjectFiles.MaxAttachmentBytes)
                 return null;
             var bytes = await File.ReadAllBytesAsync(full, ct);
             if (files is not null && !files.CanReadExternalFile(full)) return null;

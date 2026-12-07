@@ -32,6 +32,8 @@ public sealed record KernelHost(string Identity, string Workspace, ToolEffect Al
 {
     public KernelBudget Budget { get; init; } = new();
     public WorkspaceIdentity? WorkspaceIdentity { get; init; }
+    /// <summary>是否为受管隔离工作树（如 Graph 执行副本或子代理 worktree）；为 true 时启用工作树读写边界墙。普通会话默认为 false。</summary>
+    public bool ManagedWorkspace { get; init; }
     public bool CheckpointPerRound { get; init; }
     public Action<string>? RoundCheckpoint { get; init; }
     /// <summary>宿主单次运行的影子 Git 检查点覆写（auto / on / off）；null 时按项目 .fumo/workspace.json 与全局设置解析。</summary>

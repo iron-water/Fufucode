@@ -352,9 +352,12 @@ internal static class ImageAttachmentTests
         {
             foreach (var action in new[] { SecurityAction.Ask, SecurityAction.Deny })
             {
-                policies.Update(s => s with { FileRules = [new(screen.Path, action), .. original.FileRules] });
-                await Reject<UnauthorizedAccessException>(() => files.ReadAttachmentAsync(screen.Path, ct));
-                await Reject<UnauthorizedAccessException>(() => files.PrepareAsync("", [screen], ct));
+                policies.Update(s => s with { Enabled = true, FileRules = [new(screen.Path, action), .. original.FileRules] });
+                // 人类主动附加图片不受 AI 安全中心文件规则阻拦
+                var attached = await files.ReadAttachmentAsync(screen.Path, ct);
+                Check(attached.MimeType == "image/png", $"human explicit attach ignores policy {action}");
+                var prepared = await files.PrepareAsync("", [screen], ct);
+                Check(prepared.Images.Count == 1, $"human prepare ignores policy {action}");
             }
         }
         finally { policies.Update(_ => original); }

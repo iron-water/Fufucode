@@ -140,7 +140,13 @@ internal static class Case18SubagentEvidenceTests
         // 策略实时过滤：敏感信息跨页脱敏 + 注入拦截。
         var card = await Call(managedRuntime, new { prompt = "policy fixture" });
         var id = JobId(card);
-        policyStore.Update(s => s with { Enabled = true, SecretRules = [new("sample", "Z{40}")] });
+        policyStore.Update(s => s with
+        {
+            Enabled = true,
+            SensitiveDataProtectionEnabled = true,
+            InjectionProtectionEnabled = true,
+            SecretRules = [new("sample", "Z{40}")]
+        });
         var section = await Read(managedRuntime, id, "report");
         checks.Check(section.Contains("[REDACTED]") && !section.Contains("ZZ"),
             "current security policy filters whole section including secrets spanning page boundaries");

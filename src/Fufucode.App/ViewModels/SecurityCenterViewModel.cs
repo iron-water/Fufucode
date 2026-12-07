@@ -3,11 +3,12 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using CommunityToolkit.Mvvm.ComponentModel;
+using Fufucode.App.Integration;
 using Fufucode.Core.Security;
 
 namespace Fufucode.App.ViewModels;
 
-/// <summary>安全中心使用独立策略文件，执行端在每次操作时读取同一个真源。</summary>
+/// <summary>安全中心视图模型；与高级页、FUI、CLI 共享同一个 security.json 与 approval-rules.json 真源。</summary>
 public sealed class SecurityCenterViewModel : ObservableObject
 {
     private SecurityPolicyStore? _store;
@@ -34,7 +35,7 @@ public sealed class SecurityCenterViewModel : ObservableObject
             _store = null;
             _audit = null;
             HasError = true;
-            Status = "安全策略存储不可用。请打开有数据目录的应用实例。";
+            Status = "安全策略存储不可用";
         }
         else
         {
@@ -44,7 +45,7 @@ public sealed class SecurityCenterViewModel : ObservableObject
                 _audit = new SecurityAuditStore(dataRoot);
                 Settings = _store.Current;
                 HasError = false;
-                Status = "规则保存后用于后续工具调用。正在执行的操作不受影响。";
+                Status = "";
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or System.Text.Json.JsonException or SecurityPolicyException)
             {
@@ -59,12 +60,12 @@ public sealed class SecurityCenterViewModel : ObservableObject
 
     public bool Save(Func<SecuritySettings, SecuritySettings> change)
     {
-        if (_store is null) { Fail("安全策略存储不可用，未保存。"); return false; }
+        if (_store is null) { Fail("安全策略存储不可用"); return false; }
         try
         {
             Settings = _store.Update(change);
             HasError = false;
-            Status = "已保存，下次工具调用生效。";
+            Status = "";
             return true;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or System.Text.Json.JsonException or SecurityPolicyException)
@@ -72,6 +73,39 @@ public sealed class SecurityCenterViewModel : ObservableObject
             Fail("保存失败：" + error.Message);
             return false;
         }
+    }
+
+    /// <summary>仅重置安全中心字段（保留高级页的写入隔离、模型授权与子代理策略）。</summary>
+    public bool ResetSecurityRules()
+    {
+        if (_dataRoot is null) return false;
+        try
+        {
+            _store ??= new SecurityPolicyStore(_dataRoot);
+            var defaults = new SecuritySettings();
+            Settings = _store.Update(s => s with
+            {
+                Enabled = defaults.Enabled,
+                BehaviorReviewEnabled = defaults.BehaviorReviewEnabled,
+                InjectionProtectionEnabled = defaults.InjectionProtectionEnabled,
+                SensitiveDataProtectionEnabled = defaults.SensitiveDataProtectionEnabled,
+                AuditEnabled = defaults.AuditEnabled,
+                RemoteHttpAction = defaults.RemoteHttpAction,
+                LocalHttpAction = defaults.LocalHttpAction,
+                FileRules = defaults.FileRules,
+                CommandRules = defaults.CommandRules,
+                NetworkRules = defaults.NetworkRules,
+                BlockedPrograms = defaults.BlockedPrograms,
+                ReviewInstructions = defaults.ReviewInstructions,
+                SecretRules = defaults.SecretRules
+            });
+            _audit ??= new SecurityAuditStore(_dataRoot);
+            HasError = false;
+            Status = "";
+            OnPropertyChanged(nameof(IsAvailable));
+            return true;
+        }
+        catch (Exception error) { Fail("恢复默认失败：" + error.Message); return false; }
     }
 
     public bool Reset()
@@ -83,17 +117,53 @@ public sealed class SecurityCenterViewModel : ObservableObject
             Settings = _store.Update(_ => new SecuritySettings());
             _audit ??= new SecurityAuditStore(_dataRoot);
             HasError = false;
-            Status = "已恢复默认安全策略。";
+            Status = "";
             OnPropertyChanged(nameof(IsAvailable));
             return true;
         }
         catch (Exception error) { Fail("恢复默认失败：" + error.Message); return false; }
     }
 
+    public bool LoadSensitiveFilePresets() => Save(s =>
+    {
+        var existing = new HashSet<string>(s.FileRules.Select(r => r.Pattern), StringComparer.OrdinalIgnoreCase);
+        var added = SecuritySettings.SensitiveFileRulePresets.Where(r => !existing.Contains(r.Pattern)).ToArray();
+        return added.Length == 0 ? s : s with { FileRules = s.FileRules.Concat(added).ToArray() };
+    });
+
+    public IReadOnlyList<ApprovalRuleStore.Rule> ApprovalRules() =>
+        string.IsNullOrWhiteSpace(_dataRoot) ? [] : ApprovalPolicy.ListRules(_dataRoot);
+
+    public bool RemoveApprovalRule(string project, string tool)
+    {
+        if (string.IsNullOrWhiteSpace(_dataRoot)) return false;
+        if (ApprovalPolicy.RemoveRule(project, tool, _dataRoot))
+        {
+            HasError = false;
+            Status = "";
+            return true;
+        }
+        Fail("移除放行规则失败");
+        return false;
+    }
+
+    public bool ClearApprovalRules()
+    {
+        if (string.IsNullOrWhiteSpace(_dataRoot)) return false;
+        if (ApprovalPolicy.ClearRules(_dataRoot))
+        {
+            HasError = false;
+            Status = "";
+            return true;
+        }
+        Fail("清空放行表失败");
+        return false;
+    }
+
     public void Refresh()
     {
         if (_store is null) return;
-        try { Settings = _store.Current; HasError = false; Status = "已读取最新策略与审计记录。"; }
+        try { Settings = _store.Current; HasError = false; Status = ""; }
         catch (Exception error) { Fail("读取失败：" + error.Message); }
     }
 
@@ -111,10 +181,10 @@ public sealed class SecurityCenterViewModel : ObservableObject
     {
         try
         {
-            if (_audit is null) throw new InvalidOperationException("审计存储不可用。");
+            if (_audit is null) throw new InvalidOperationException("审计存储不可用");
             _audit.Export(path);
             HasError = false;
-            Status = "审计日志已导出到 " + path;
+            Status = "已导出到 " + path;
         }
         catch (Exception error) { Fail("导出失败：" + error.Message); }
     }
@@ -123,8 +193,10 @@ public sealed class SecurityCenterViewModel : ObservableObject
     {
         try
         {
-            if (_audit is null) throw new InvalidOperationException("审计存储不可用。");
-            _audit.Clear(); HasError = false; Status = "已清空审计记录。";
+            if (_audit is null) throw new InvalidOperationException("审计存储不可用");
+            _audit.Clear();
+            HasError = false;
+            Status = "";
         }
         catch (Exception error) { Fail("清空失败：" + error.Message); }
     }

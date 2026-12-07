@@ -186,7 +186,6 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
     }
     private SecurityAction FileAction(string path, string operation, SecuritySettings settings)
     {
-        if (!settings.Enabled && ManagedWorkspaceRoot is null) return SecurityAction.Allow;
         var full = Path.GetFullPath(path, workspaceRoot);
         var real = RealPath(full);
         if (ManagedWorkspaceRoot is { } managed)
@@ -200,11 +199,13 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
             }
             if (!IsManagedSource(full) || !IsManagedSource(real)) return SecurityAction.Deny;
         }
-        if (!settings.Enabled) return SecurityAction.Allow;
         var dataRoot = RealPath(Path.GetDirectoryName(store.FilePath)!);
         bool IsPrivate(string candidate) => string.Equals(candidate, dataRoot, StringComparison.OrdinalIgnoreCase) ||
             candidate.StartsWith(Path.TrimEndingDirectorySeparator(dataRoot) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
-        if (ManagedWorkspaceRoot is null && (IsPrivate(full) || IsPrivate(real))) return SecurityAction.Deny;
+        var isPrivate = ManagedWorkspaceRoot is null && (IsPrivate(full) || IsPrivate(real));
+        // 内核私有数据目录的写/删始终拒绝（不可关底线，防止篡改策略与会话库）；关闭安全策略时放行读取。
+        if (isPrivate && (settings.Enabled || operation is "write" or "delete")) return SecurityAction.Deny;
+        if (!settings.Enabled) return SecurityAction.Allow;
         // Both aliases and targets must pass; an alias cannot weaken a target rule.
         SecurityAction Match(string candidate)
         {
@@ -277,6 +278,7 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
     }
     public static SecurityDecision EvaluateCommand(string command, SecuritySettings settings)
     {
+        if (!settings.Enabled) return new(SecurityAction.Allow, "policy", "安全策略未启用。");
         // Prefix rules apply to individual simple commands; composition and interpreter syntax always require review.
         var pieces = Regex.Split(command, @"[;&|\r\n]+|\$\(|`").Where(x => !string.IsNullOrWhiteSpace(x)).ToArray();
         var compound = pieces.Length != 1 || Regex.IsMatch(command, @"[;&|<>`\r\n]|\$\(|\^|%|\$\{|\b(?:cmd|powershell|pwsh|sh|bash|python|node)\b", RegexOptions.IgnoreCase);

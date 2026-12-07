@@ -220,7 +220,6 @@
                               <TextBlock Classes="caption" Text="{Binding StatusBadgeText}"/>
                             </Border>
                           </StackPanel>
-                          <TextBlock Classes="meta" Text="{Binding PermissionsSummary}" Foreground="{DynamicResource AppTextDim}" IsVisible="{Binding HasPermissions}"/>
                         </StackPanel>
 
                         <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">

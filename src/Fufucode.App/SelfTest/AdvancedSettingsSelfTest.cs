@@ -78,6 +78,12 @@ public static class AdvancedSettingsSelfTest
             checkpoints.SelectedItem = checkpointsOff;
             Check(new AppSettingsStore(new AppDataLayout(root)).Current.Fumo?.Checkpoints == FumoSettings.CheckpointsOff,
                 "影子 Git 检查点模式写入 settings.json");
+            Find<ToggleSwitch>("advanced-isolate-writes").IsChecked = true;
+            Check(new Fufucode.Core.Security.SecurityPolicyStore(root).Current.WriteIsolation,
+                "写入隔离归入高级页并落盘 security.json");
+            Find<ToggleSwitch>("advanced-subagents-enabled").IsChecked = false;
+            Check(!new Fufucode.Core.Security.SecurityPolicyStore(root).Current.Subagents.Enabled,
+                "子代理策略归入高级页并落盘 security.json");
             Save(window, "advanced-changed.png");
 
             Find<Button>("advanced-fumo-reset").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));

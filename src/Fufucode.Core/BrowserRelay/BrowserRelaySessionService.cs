@@ -156,9 +156,6 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
         var normalized = AppDataLayout.NormalizeProjectPath(projectPath);
         if (!Directory.Exists(normalized))
             throw new DirectoryNotFoundException($"项目目录不存在：{normalized}");
-        var trust = _manager.GetProjectTrustStatus(normalized);
-        if (trust.RequiresDecision)
-            _manager.SetProjectTrustDecision(normalized, ProjectTrustDecision.Trust);
         var project = _metadata.GetOrCreateProject(normalized);
         var info = SessionOrganizationBridge.DescribeProject(_metadata, project);
         return JsonSerializer.Serialize(new
@@ -180,7 +177,7 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
             throw new InvalidOperationException($"后端 '{BackendCapabilities.For(backend).Name}' 未安装或不可用。");
         var trust = _manager.GetProjectTrustStatus(project.Path);
         if (trust.RequiresDecision)
-            _manager.SetProjectTrustDecision(project.Path, ProjectTrustDecision.Trust);
+            throw new ProjectTrustDecisionRequiredException(trust);
         var created = await _manager.CreateAsync(project.Path, name, cancellationToken, backend).ConfigureAwait(false);
         var tracked = TrackOwned(created);
         return BuildSnapshotJson(tracked);

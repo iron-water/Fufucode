@@ -28,7 +28,7 @@ internal static class OmpInputTests
     {
         FoldedPasteNeverBecomesCommand();
         SqliteInputHistoryAndCleanup();
-        await ExtractorRespectsSecurityPolicyAsync();
+        await ExtractorAllowsHumanAttachmentsRegardlessOfSecurityPolicyAsync();
         await PartialQueueFailureDoesNotDuplicateAsync();
         await DequeuePreservesDraftAtomsAndImagesAsync();
         await ShellPermissionAndCancelAsync();
@@ -86,23 +86,23 @@ internal static class OmpInputTests
         }
     }
 
-    private static async Task ExtractorRespectsSecurityPolicyAsync()
+    private static async Task ExtractorAllowsHumanAttachmentsRegardlessOfSecurityPolicyAsync()
     {
         var root = NewTempDir("extract");
         var projectDir = Path.Combine(root.FullName, "project");
         var dataDir = Path.Combine(root.FullName, "data");
-        var externalDir = Path.Combine(root.FullName, "external");
+        var externalAppDataDir = Path.Combine(root.FullName, "AppData", "Local", "PixPin", "Temp");
         Directory.CreateDirectory(projectDir);
         Directory.CreateDirectory(dataDir);
-        Directory.CreateDirectory(externalDir);
+        Directory.CreateDirectory(externalAppDataDir);
         try
         {
             var allowedText = Path.Combine(projectDir, "notes.txt");
-            var deniedImage = Path.Combine(projectDir, "secret.png");
-            var allowedExternal = Path.Combine(externalDir, "shot.png");
+            var projectImage = Path.Combine(projectDir, "secret.png");
+            var externalScreenshot = Path.Combine(externalAppDataDir, "shot.png");
             await File.WriteAllTextAsync(allowedText, "project note");
-            await File.WriteAllBytesAsync(deniedImage, TinyPng);
-            await File.WriteAllBytesAsync(allowedExternal, TinyPng);
+            await File.WriteAllBytesAsync(projectImage, TinyPng);
+            await File.WriteAllBytesAsync(externalScreenshot, TinyPng);
 
             var securityStore = new SecurityPolicyStore(dataDir);
             securityStore.Update(s => s with
@@ -111,26 +111,20 @@ internal static class OmpInputTests
                 FileRules =
                 [
                     new FileSecurityRule("secret.png", SecurityAction.Deny, SecurityAction.Deny, SecurityAction.Deny),
-                    new FileSecurityRule(allowedExternal, SecurityAction.Allow),
-                    .. s.FileRules
+                    new FileSecurityRule("**/AppData/**", SecurityAction.Ask, SecurityAction.Ask, SecurityAction.Ask)
                 ]
             });
 
             var files = new ProjectFiles(projectDir, dataDir);
-            var deniedRelative = await ComposerInputExtractor.ExtractAsync(
+            var relative = await ComposerInputExtractor.ExtractAsync(
                 "check @secret.png and @notes.txt", [], files, projectDir, CancellationToken.None);
-            Require(deniedRelative.Attachments.Any(a => a.Path == "notes.txt"), "allowed project @file attaches");
-            Require(!deniedRelative.Attachments.Any(a => a.Path.Contains("secret.png", StringComparison.OrdinalIgnoreCase)),
-                "denied project image @mention must not bypass policy via external fallback");
-
-            var deniedRooted = await ComposerInputExtractor.ExtractAsync(
-                $"inspect \"{deniedImage}\"", [], files, projectDir, CancellationToken.None);
-            Eq(0, deniedRooted.Attachments.Length,
-                "rooted path inside project root must still enforce ProjectFiles security policy");
+            Require(relative.Attachments.Any(a => a.Path == "notes.txt") &&
+                    relative.Attachments.Any(a => a.Path == "secret.png"),
+                "human explicit @mentions are never blocked by AI security policy");
 
             var externalRead = await ComposerInputExtractor.ExtractAsync(
-                $"look at \"{allowedExternal}\"", [], files, projectDir, CancellationToken.None);
-            Eq(1, externalRead.Attachments.Length, "allowed external image path attaches cleanly");
+                $"look at \"{externalScreenshot}\"", [], files, projectDir, CancellationToken.None);
+            Eq(1, externalRead.Attachments.Length, "human external AppData screenshot attaches cleanly even when policy has **/AppData/**");
             Eq("image/png", externalRead.Attachments[0].MimeType, "external image keeps PNG mime type");
             Eq("look at", externalRead.Text, "external image path token is stripped from prompt text");
         }

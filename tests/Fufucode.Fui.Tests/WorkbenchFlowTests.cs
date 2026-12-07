@@ -28,7 +28,8 @@ internal static partial class WorkbenchFlowTests
             await Reject<UnauthorizedAccessException>(() => files.ReadAsync("../outside", default));
             await Reject<ArgumentException>(() => files.ReadAsync(path, default));
             await File.WriteAllTextAsync(Path.Combine(project, ".env"), "fixture=1");
-            await Reject<UnauthorizedAccessException>(() => files.ReadAsync(".env", default));
+            var envFile = await files.ReadAsync(".env", default);
+            Check(envFile.Text == "fixture=1", "human explicit project file read allows .env regardless of security policy");
             await File.WriteAllBytesAsync(Path.Combine(project, "binary.dat"), [0, 1]);
             await Reject<InvalidDataException>(() => files.ReadAsync("binary.dat", default));
             await File.WriteAllBytesAsync(Path.Combine(project, "large.dat"), new byte[ProjectFiles.MaxFileBytes + 1]);
@@ -36,8 +37,8 @@ internal static partial class WorkbenchFlowTests
             var original = permissions.Current;
             var snapshot = await files.ReadAsync("src/hello world.cs", default);
             permissions.Update(s => s with { FileRules = [new("**/*.cs", SecurityAction.Deny), .. s.FileRules] });
-            Check(files.List("src/", default).Items.All(c => !c.Value.EndsWith(".cs")), "denied entry not offered");
-            await Reject<UnauthorizedAccessException>(() => files.PrepareAsync("review", [snapshot], default));
+            Check(files.List("src/", default).Items.Any(c => c.Value.EndsWith(".cs")), "human directory browser does not hide files due to AI policy");
+            Check((await files.PrepareAsync("review", [snapshot], default)).Text.Contains("other fixture"), "human prepare is not blocked by AI file rules");
             permissions.Update(_ => original);
             await CheckGitPreviewAsync(project, files);
 
@@ -78,6 +79,12 @@ internal static partial class WorkbenchFlowTests
                 Type("/bad-command"); Key(ConsoleKey.Enter, ctrl: true); Check(s.Created.Last().Sent.Count == 2, "unknown workbench command not sent");
                 Key(ConsoleKey.C, true); Type("/tools"); Key(ConsoleKey.Enter, ctrl: true); Check(ui.View().ExpandTools, "tool fold command reaches view");
                 Type("/settings thoughts"); Key(ConsoleKey.Enter, ctrl: true); Check(!ui.View().ShowThinking, "reasoning visibility toggles");
+                Type("/settings set security.enabled true"); Key(ConsoleKey.Enter, ctrl: true);
+                Check(new SecurityPolicyStore(data).Current.Enabled, "FUI /settings set writes security.enabled directly to security.json");
+                Type("/settings set fumo.write-isolation true"); Key(ConsoleKey.Enter, ctrl: true);
+                Check(new SecurityPolicyStore(data).Current.WriteIsolation, "FUI /settings set writes fumo.write-isolation directly to security.json");
+                Type("/settings set security.enabled false"); Key(ConsoleKey.Enter, ctrl: true);
+                Type("/settings set fumo.write-isolation false"); Key(ConsoleKey.Enter, ctrl: true);
                 Type("/transcript model-effort=second"); Key(ConsoleKey.Enter, ctrl: true);
                 await Until(v => v.Overlay is { Kind: FuiOverlayKind.Transcript });
                 Check(ui.View().Overlay!.Query == "model-effort=second", "transcript query opens filtered browser");

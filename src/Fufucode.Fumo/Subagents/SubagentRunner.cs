@@ -871,7 +871,7 @@ public sealed class SubagentRunner : IDisposable
             chain = new TightenedApprovalDispatcher(chain, routes, effectiveApproval, gate);
 
         IPureToolDispatcher executionDispatcher = Security is { } security
-            ? security.Wrap(chain, worktreeDispatcher?.WorkspaceRoot)
+            ? security.Wrap(chain, worktreeDispatcher?.WorkspaceRoot, managedWorkspace: worktreeDispatcher is not null ? true : null)
             : chain;
 
         // 构造消息与工具定义：多轮追问恢复既有完整历史（保子代理前缀缓存）；fork=true 复用父前缀；否则轻量空白启动。

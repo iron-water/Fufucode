@@ -70,12 +70,14 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
             new("marketplace.automation", "工作流与自动化", "自动化与任务", "自动化 工作流 automation workflow"),
             new("marketplace.workspace", "工作区", "工作区页面与辅助工具", "工作区 终端 文件 workspace terminal layerfs"),
             new("marketplace.tools", "工具扩展", "其他工具扩展", "工具 扩展 tools extension"),
-            new("security.files", "文件安全", "按路径配置读取、写入和删除权限", "路径 文件 权限 file"),
-            new("security.commands", "命令安全", "程序黑名单和命令规则", "程序 命令 shell command"),
-            new("security.network", "网络安全", "域名规则与 HTTP 请求策略", "域名 HTTP network"),
-            new("security.sensitive", "敏感信息保护", "检测规则与自定义正则表达式", "敏感 密钥 token secret"),
-            new("security.review", "行为审查规则", "工具执行前的风险检查与自定义提示", "风险 审查 review"),
-            new("security.audit", "审计中心", "查看、导出和清空安全记录", "审计 日志 audit"),
+            new("security.files", "文件规则", "", "路径 文件 权限 file"),
+            new("security.commands", "命令规则", "", "程序 命令 高危 shell command"),
+            new("security.network", "网络规则", "", "域名 HTTP network"),
+            new("security.sensitive", "敏感信息保护", "", "敏感 密钥 token secret"),
+            new("security.prompts", "系统提示约束", "", "提示 约束 prompt review"),
+            new("security.review", "系统提示约束", "", "提示 约束 prompt review"),
+            new("security.allowlist", "始终允许放行表", "", "始终允许 放行 审批 allowlist approval"),
+            new("security.audit", "安全审计", "", "审计 日志 audit"),
             new("storage.archive", "已归档", "归档项目与归档会话", "归档 已归档 项目 会话 恢复 打开 列表 archive archived project session restore"),
         ];
         // “跟随默认”始终可选：模型查询失败或尚未返回时下拉也不该是空白。
@@ -1941,7 +1943,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
         // 侧栏三级架构的升降级偏好随数据根目录持久化（mock 无 dataRoot 时仅内存态）。
         RebuildSearchKeywords();
         AttachNavPreference(context.DataRoot);
-        Advanced.Attach(context.Store);
+        Advanced.Attach(context.Store, Security);
         SyncBackendPreference(context.DataRoot);
         SyncPlugins(context.DataRoot);
         AttachMemory(context);

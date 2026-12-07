@@ -34,10 +34,6 @@ public sealed partial class PluginItemViewModel : ObservableObject
         ExtensionCategories.Workspace => "工作区",
         _ => "工具扩展",
     };
-    public string PermissionsSummary => Manifest.Permissions.Count > 0
-        ? "权限需求：" + string.Join("、", Manifest.Permissions)
-        : "无需特殊系统权限";
-    public bool HasPermissions => Manifest.Permissions.Count > 0;
     [ObservableProperty] private string _statusMessage = "";
 
     private bool _isOffered;

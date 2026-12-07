@@ -36,11 +36,11 @@ internal static class NativeSecurityCenterSelfTest
             ?? throw new InvalidOperationException("Missing native control: " + id + " | page=" + vm.CurrentPage +
                 " category=" + vm.Settings.SelectedCategory?.Id + " status=" + vm.Settings.Security.Status +
                 " visible security views=" + string.Join(",", window.GetVisualDescendants().OfType<Fufucode.App.Views.SecurityCenterView>().Select(v => $"{v.Page}:{v.IsEffectivelyVisible}:{v.DataContext?.GetType().Name}")));
-        var toggle = Find<ToggleSwitch>("security-behavior");
-        toggle.IsChecked = false;
-        if (new SecurityPolicyStore(vm.Settings.Security.DataRoot!).Current.BehaviorReviewEnabled)
-            throw new InvalidOperationException("Native toggle did not save.");
+        var toggle = Find<ToggleSwitch>("security-enabled");
         toggle.IsChecked = true;
+        if (!new SecurityPolicyStore(vm.Settings.Security.DataRoot!).Current.Enabled)
+            throw new InvalidOperationException("Native toggle did not save.");
+        toggle.IsChecked = false;
         await Screenshot("overview-dark.png");
         vm.Settings.OpenPage("security.commands");
         await Settle();

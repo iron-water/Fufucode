@@ -1,66 +1,81 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using System.Text.Json;
-using System.Text.Json.Serialization;
 using Fufucode.Core;
+using Fufucode.Core.Security;
 
 namespace Fufucode.App.Integration;
 
 /// <summary>
-/// “始终允许”规则：按项目 + 工具名记住的审批放行。
-///
-/// 系统通知与页内审批都走这里判断，保证同一个决定的含义一致：
-/// 命中规则时不再弹窗、不再生成通知，直接以“允许”应答。
-/// 规则按项目文件夹隔离，不同项目的工具权限互不继承。
+/// “始终允许”规则：按项目 + 工具名记住的审批放行（持久化真源为 <see cref="ApprovalRuleStore"/>）。
+/// 命中规则时不再弹窗、不再生成通知，直接以“允许”应答；需要安全中心确认的请求绝不命中。
 /// </summary>
-internal static partial class ApprovalPolicy
+internal static class ApprovalPolicy
 {
-    internal sealed record Rule(string Project, string Tool);
-
-    internal sealed record Document(int Version = 1, IReadOnlyList<Rule>? Rules = null);
-
-    [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
-    [JsonSerializable(typeof(Document))]
-    private sealed partial class Context : JsonSerializerContext;
-
     private static readonly object Gate = new();
-    // 规则键统一小写后比较，项目路径在不同大小写书写下仍是同一条规则。
     private static readonly HashSet<(string Project, string Tool)> Rules = new();
-    private static string? _path;
+    private static string? _dataRoot;
     private static bool _loaded;
 
     /// <summary>数据根切换（启动/自测隔离）时重载；同一路径只读一次。</summary>
     internal static void Configure(string dataRoot)
     {
-        var path = Path.Combine(dataRoot, "approval-rules.json");
+        var normalizedRoot = System.IO.Path.GetFullPath(dataRoot);
         lock (Gate)
         {
-            if (_loaded && string.Equals(_path, path, StringComparison.OrdinalIgnoreCase)) return;
-            _path = path;
-            _loaded = true;
-            Rules.Clear();
-            try
-            {
-                if (!File.Exists(path)) return;
-                var document = JsonSerializer.Deserialize(File.ReadAllText(path), Context.Default.Document);
-                foreach (var rule in document?.Rules ?? [])
-                    if (!string.IsNullOrWhiteSpace(rule.Project) && !string.IsNullOrWhiteSpace(rule.Tool))
-                        Rules.Add((Normalize(rule.Project), rule.Tool.ToLowerInvariant()));
-            }
-            catch (Exception)
-            {
-                // 规则文件损坏按“没有规则”处理：宁可多问一次，也不静默放行。
-            }
+            if (_loaded && string.Equals(_dataRoot, normalizedRoot, StringComparison.OrdinalIgnoreCase)) return;
+            _dataRoot = normalizedRoot;
+            ReloadUnlocked();
         }
+    }
+
+    internal static void Reload()
+    {
+        lock (Gate)
+        {
+            if (_dataRoot is null) return;
+            ReloadUnlocked();
+        }
+    }
+
+    internal static IReadOnlyList<ApprovalRuleStore.Rule> ListRules(string? dataRoot = null)
+    {
+        var root = dataRoot ?? _dataRoot;
+        return string.IsNullOrWhiteSpace(root) ? [] : ApprovalRuleStore.List(root);
+    }
+
+    internal static bool RemoveRule(string projectPath, string tool, string? dataRoot = null)
+    {
+        var root = dataRoot ?? _dataRoot;
+        if (string.IsNullOrWhiteSpace(root)) return false;
+        var ok = ApprovalRuleStore.Remove(root, projectPath, tool);
+        lock (Gate)
+        {
+            if (_dataRoot is not null && string.Equals(_dataRoot, System.IO.Path.GetFullPath(root), StringComparison.OrdinalIgnoreCase))
+                ReloadUnlocked();
+        }
+        return ok;
+    }
+
+    internal static bool ClearRules(string? dataRoot = null)
+    {
+        var root = dataRoot ?? _dataRoot;
+        if (string.IsNullOrWhiteSpace(root)) return false;
+        var ok = ApprovalRuleStore.Clear(root);
+        lock (Gate)
+        {
+            if (_dataRoot is not null && string.Equals(_dataRoot, System.IO.Path.GetFullPath(root), StringComparison.OrdinalIgnoreCase))
+                ReloadUnlocked();
+        }
+        return ok;
     }
 
     /// <summary>是否需要直接放行该审批请求。</summary>
     internal static bool IsAlwaysAllowed(ExtensionUiRequest request, string? projectPath)
     {
         if (RequiresSecurityConfirmation(request) || ToolOf(request) is not { } tool) return false;
-        var project = Normalize(projectPath);
+        var project = ApprovalRuleStore.NormalizeProject(projectPath);
         lock (Gate)
         {
             if (!_loaded) return false;
@@ -72,22 +87,15 @@ internal static partial class ApprovalPolicy
     internal static bool Remember(ExtensionUiRequest request, string? projectPath)
     {
         if (RequiresSecurityConfirmation(request) || ToolOf(request) is not { } tool || string.IsNullOrWhiteSpace(projectPath)) return false;
-        var project = Normalize(projectPath);
+        var project = ApprovalRuleStore.NormalizeProject(projectPath);
+        var normalizedTool = tool.ToLowerInvariant();
         lock (Gate)
         {
-            if (!Rules.Add((project, tool.ToLowerInvariant()))) return true;
-            try
-            {
-                Directory.CreateDirectory(Path.GetDirectoryName(_path!)!);
-                var document = new Document(1, Rules.Select(rule => new Rule(rule.Project, rule.Tool)).ToArray());
-                File.WriteAllText(_path!, JsonSerializer.Serialize(document, Context.Default.Document));
-                return true;
-            }
-            catch (Exception)
-            {
-                Rules.Remove((project, tool.ToLowerInvariant()));
-                return false;
-            }
+            if (_dataRoot is null) return false;
+            if (!Rules.Add((project, normalizedTool))) return true;
+            if (ApprovalRuleStore.Add(_dataRoot, project, normalizedTool)) return true;
+            Rules.Remove((project, normalizedTool));
+            return false;
         }
     }
 
@@ -121,5 +129,12 @@ internal static partial class ApprovalPolicy
         return null;
     }
 
-    private static string Normalize(string? project) => (project ?? string.Empty).TrimEnd('\\', '/');
+    private static void ReloadUnlocked()
+    {
+        _loaded = true;
+        Rules.Clear();
+        if (_dataRoot is null) return;
+        foreach (var rule in ApprovalRuleStore.List(_dataRoot))
+            Rules.Add((rule.Project, rule.Tool));
+    }
 }

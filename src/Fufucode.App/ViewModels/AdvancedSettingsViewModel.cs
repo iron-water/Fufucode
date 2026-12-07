@@ -1,13 +1,17 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
+using System.IO;
 using System.Linq;
 using CommunityToolkit.Mvvm.ComponentModel;
 using Fufucode.Core;
+using Fufucode.Core.Backend;
+using Fufucode.Core.Security;
 using Fufucode.Core.Shell;
 
 namespace Fufucode.App.ViewModels;
 
-/// <summary>设置 → 高级：FUMO 内核的运行参数。每项改动立即写入 settings.json，下一次工具调用生效。</summary>
+/// <summary>设置 → 高级：FUMO 内核运行参数、写入隔离、模型授权与子代理策略。</summary>
 public sealed partial class AdvancedSettingsViewModel : ObservableObject
 {
     public sealed record ShellOption(string Id, string Label, bool Installed)
@@ -21,6 +25,7 @@ public sealed partial class AdvancedSettingsViewModel : ObservableObject
     }
 
     private AppSettingsStore? _store;
+    private SecurityCenterViewModel? _security;
 
     [ObservableProperty] private bool _isAvailable;
     [ObservableProperty] private string? _status;
@@ -34,14 +39,26 @@ public sealed partial class AdvancedSettingsViewModel : ObservableObject
         new(FumoSettings.CheckpointsOff, "关闭")
     ];
 
-    public void Attach(AppSettingsStore store)
+    public void Attach(AppSettingsStore store, SecurityCenterViewModel? security = null)
     {
+        if (_security is not null) _security.PropertyChanged -= OnSecurityChanged;
         _store = store;
+        _security = security;
+        if (_security is not null) _security.PropertyChanged += OnSecurityChanged;
         IsAvailable = true;
         Refresh();
     }
 
-    /// <summary>重新探测本机解释器（设置页每次显示时调用：用户可能刚安装了 pwsh）。</summary>
+    private void OnSecurityChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(SecurityCenterViewModel.Settings) or nameof(SecurityCenterViewModel.IsAvailable))
+        {
+            OnPropertyChanged(nameof(Policy));
+            OnPropertyChanged(nameof(IsPolicyAvailable));
+        }
+    }
+
+    /// <summary>重新探测本机解释器与内核策略。</summary>
     public void Refresh()
     {
         ShellOptions = CommandShells.All
@@ -51,20 +68,21 @@ public sealed partial class AdvancedSettingsViewModel : ObservableObject
                 return new ShellOption(kind.Id, installed ? kind.DisplayName : kind.DisplayName + "（未安装）", installed);
             })
             .ToArray();
+        _security?.Refresh();
         OnPropertyChanged(nameof(ShellOptions));
         OnPropertyChanged(nameof(Current));
+        OnPropertyChanged(nameof(Policy));
+        OnPropertyChanged(nameof(IsPolicyAvailable));
         OnPropertyChanged(nameof(EffectiveShellText));
     }
 
     public FumoSettings Current => _store?.Current.Fumo ?? new FumoSettings();
+    public SecuritySettings Policy => _security?.Settings ?? new SecuritySettings();
+    public bool IsPolicyAvailable => _security?.IsAvailable == true;
 
-    /// <summary>下拉框选中的解释器：未设置时就是默认（PowerShell 7）。</summary>
     public string SelectedShellId => Current.Shell ?? CommandShells.DefaultId;
-
-    /// <summary>下拉框选中的影子 Git 检查点模式：未设置时为 auto。</summary>
     public string SelectedCheckpointsMode => Current.EffectiveCheckpoints;
 
-    /// <summary>实际会使用的解释器与路径；不可用时给出原因。</summary>
     public string EffectiveShellText
     {
         get
@@ -79,7 +97,6 @@ public sealed partial class AdvancedSettingsViewModel : ObservableObject
 
     public void SetShell(string id)
     {
-        // 下拉框绑定/重建列表时会异步重放当前选中项；与显示值相同就不是用户改动，不得写盘。
         if (string.Equals(id, SelectedShellId, StringComparison.OrdinalIgnoreCase)) return;
         Save(current => current with { Shell = CommandShells.Find(id)?.Id ?? id });
     }
@@ -100,6 +117,88 @@ public sealed partial class AdvancedSettingsViewModel : ObservableObject
 
     public void Reset() => Save(_ => new FumoSettings(), clear: true);
 
+    public bool SavePolicy(Func<SecuritySettings, SecuritySettings> change)
+    {
+        if (_security is null) return false;
+        var ok = _security.Save(change);
+        HasError = !ok && _security.HasError;
+        Status = HasError ? _security.Status : null;
+        OnPropertyChanged(nameof(Policy));
+        return ok;
+    }
+
+    public bool AddWritableRoot(string rawPath)
+    {
+        if (string.IsNullOrWhiteSpace(rawPath)) { SetError("请输入完整目录路径"); return false; }
+        string full;
+        try
+        {
+            var trimmed = rawPath.Trim();
+            if (!Path.IsPathFullyQualified(trimmed)) { SetError("可写目录必须为完整路径"); return false; }
+            full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(trimmed));
+        }
+        catch (Exception ex) { SetError("路径无效：" + ex.Message); return false; }
+        return SavePolicy(s =>
+        {
+            if (s.WritableRoots.Any(p => string.Equals(p, full, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)))
+                return s;
+            return s with { WritableRoots = [.. s.WritableRoots, full] };
+        });
+    }
+
+    public bool RemoveWritableRoot(string path) => SavePolicy(s =>
+        s with { WritableRoots = s.WritableRoots.Where(p => !string.Equals(p, path, StringComparison.OrdinalIgnoreCase)).ToArray() });
+
+    public bool AddProjectModelGrant(string rawPath)
+    {
+        if (string.IsNullOrWhiteSpace(rawPath)) { SetError("请输入项目完整路径"); return false; }
+        string full;
+        try
+        {
+            var trimmed = rawPath.Trim();
+            if (!Path.IsPathFullyQualified(trimmed)) { SetError("项目路径必须为完整路径"); return false; }
+            full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(trimmed));
+        }
+        catch (Exception ex) { SetError("路径无效：" + ex.Message); return false; }
+        return SavePolicy(s =>
+        {
+            var map = new Dictionary<string, ModelGrant>(s.ProjectModelGrants, OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+            if (!map.ContainsKey(full)) map[full] = s.ModelGrants;
+            return s with { ProjectModelGrants = map };
+        });
+    }
+
+    public bool UpdateProjectModelGrant(string projectPath, ModelGrant flag, bool enabled) => SavePolicy(s =>
+    {
+        var map = new Dictionary<string, ModelGrant>(s.ProjectModelGrants, OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        if (!map.TryGetValue(projectPath, out var current)) current = s.ModelGrants;
+        map[projectPath] = enabled ? current | flag : current & ~flag;
+        return s with { ProjectModelGrants = map };
+    });
+
+    public bool RemoveProjectModelGrant(string projectPath) => SavePolicy(s =>
+    {
+        var map = new Dictionary<string, ModelGrant>(s.ProjectModelGrants, OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        map.Remove(projectPath);
+        return s with { ProjectModelGrants = map };
+    });
+
+    public bool ResetKernelPolicies() => SavePolicy(s => s with
+    {
+        WriteIsolation = false,
+        DisableIsolationInFullMode = false,
+        WritableRoots = [],
+        ModelGrants = ModelGrant.Defaults,
+        ProjectModelGrants = new Dictionary<string, ModelGrant>(),
+        Subagents = new SubagentPolicy()
+    });
+
+    private void SetError(string message)
+    {
+        HasError = true;
+        Status = message;
+    }
+
     private void Save(Func<FumoSettings, FumoSettings> change, bool clear = false)
     {
         if (_store is null) return;
@@ -113,7 +212,7 @@ public sealed partial class AdvancedSettingsViewModel : ObservableObject
             HasError = false;
             Status = null;
         }
-        catch (Exception error) when (error is ArgumentException or InvalidOperationException or System.IO.IOException or UnauthorizedAccessException)
+        catch (Exception error) when (error is ArgumentException or InvalidOperationException or IOException or UnauthorizedAccessException)
         {
             HasError = true;
             Status = "保存失败：" + error.GetBaseException().Message;

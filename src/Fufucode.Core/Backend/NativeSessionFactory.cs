@@ -56,9 +56,14 @@ public static class NativeSessionFactory
             ? new WorkspaceTimeline(shadowHistory!, log, host.CheckpointPerRound, host.RoundCheckpoint)
             : WorkspaceTimeline.Unavailable(log, shadowReason!, host.CheckpointPerRound, host.RoundCheckpoint);
         var parameters = KernelParameters.Load(projectRoot);
+        var directoryGrants = host.ManagedWorkspace ? null : new Security.CommandDirectoryGrants();
         var prefixGrants = new Security.CommandPrefixGrants();
         var evaluator = new Security.SecurityPolicyEvaluator(new(settings.DataRoot), workspaceRoot)
-            { ManagedWorkspaceRoot = workspaceRoot, CommandPrefixes = prefixGrants };
+        {
+            ManagedWorkspaceRoot = host.ManagedWorkspace ? workspaceRoot : null,
+            CommandDirectories = directoryGrants,
+            CommandPrefixes = prefixGrants
+        };
         log.RulesStamp = () => $"1:{host.Allowed}:{host.Permissions.Level}:{evaluator.Store.Revision}";
         var audit = new Security.SecurityAuditStore(settings.DataRoot);
         var authority = new ModelAuthority(() => evaluator.Store.Current.GrantsFor(projectRoot), host.GrantCeiling);
