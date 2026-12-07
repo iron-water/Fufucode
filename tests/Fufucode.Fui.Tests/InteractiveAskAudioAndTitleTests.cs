@@ -128,8 +128,8 @@ internal static class InteractiveAskAudioAndTitleTests
 
         var think0 = FuiTerminalTitle.FormatWindowTitle(baseView with { Busy = true, LiveThinkingLine = "正在分析" }, 0);
         var think1 = FuiTerminalTitle.FormatWindowTitle(baseView with { Busy = true, LiveThinkingLine = "正在分析" }, 350);
-        Require(think0.StartsWith("◆ ", StringComparison.Ordinal) && think1.StartsWith("◈ ", StringComparison.Ordinal),
-            "thinking terminal title bar animates crystal glyph dynamically");
+        Require(think0.StartsWith("♪ ", StringComparison.Ordinal) && think1.StartsWith("♫ ", StringComparison.Ordinal),
+            "thinking terminal title bar animates musical note glyph dynamically");
 
         var errTitle = FuiTerminalTitle.FormatWindowTitle(baseView with { Status = "回合失败" }, 1000);
         Require(errTitle.StartsWith("× ", StringComparison.Ordinal), "failed idle state reflects × glyph in title bar");
@@ -384,7 +384,6 @@ internal static class InteractiveAskAudioAndTitleTests
             SessionTitle = title;
             return Task.CompletedTask;
         }
-        public void PollExternalChanges() { }
         public string? LoadPersistedDraft() => null;
         public void SavePersistedDraft(string text) { }
         public bool CanAutoTitle() => !UserLockedName && GenerateCalls == 0;

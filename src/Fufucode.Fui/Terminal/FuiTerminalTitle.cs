@@ -45,7 +45,7 @@ internal static class FuiTerminalTitle
     }
 
     private static readonly string[] WorkingGlyphs = ["◐", "◓", "◑", "◒"];
-    private static readonly string[] ThinkingGlyphs = ["◆", "◈", "◇", "⊹", "◇", "◈"];
+    private static readonly string[] ThinkingGlyphs = ["♪", "♫", "♬", "♩"];
     private static readonly string[] ApprovalGlyphs = ["!", "‼"];
     private static readonly string[] AskUserGlyphs = ["?", "◈"];
     private static readonly string[] BackgroundGlyphs = ["◌", "◎"];

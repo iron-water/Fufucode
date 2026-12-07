@@ -406,11 +406,11 @@ internal static class FeedbackWaveTests
             "above-composer Plan/Todo dock renders live plan items");
         var thinkingRow = frame.Rows.LastOrDefault(r =>
             r.Text.Contains("正在分析并发调度路径", StringComparison.Ordinal) &&
-            r.Text.IndexOfAny(['◆', '◈', '◇', '⊹']) >= 0);
+            r.Text.IndexOfAny(['♩', '♪', '♫', '♬']) >= 0);
         Require(!string.IsNullOrEmpty(thinkingRow.Text) &&
                 thinkingRow.Spans is { Count: > 3 } &&
                 thinkingRow.Spans.Any(s => s.FgRgb is not null),
-            "Fufucode Thinking dock renders purple fracture animation");
+            "Fufucode Thinking dock renders bouncing musical notes and purple fracture animation");
         var holdSpans = FuiComposerDocks.BuildFractureThinkingSpans(2400, isLightTheme: false);
         Require(string.Concat(holdSpans.Select(s => s.Text)).Contains("Thinking", StringComparison.Ordinal),
             "Thinking fracture animation reassembles cleanly to intact 'Thinking' during hold phase");
@@ -710,7 +710,10 @@ internal static class FeedbackWaveTests
 
             var changed = fuiSess.TryRefreshFromExternalDisk(out var histChanged, out _);
             Require(changed && histChanged, "FUI peer detects external disk write from App");
-            var (lines, _) = FumoEventProjection.ReadHistoryWithSources(fuiSess);
+            var (lines, _) = FumoEventProjection.ReadHistoryWithSources(
+                fuiSess.History,
+                (fuiSess.Chat as NativeCSharpChatSession)?.GetHistoryMessages(),
+                fuiSess.Session.FilePath);
             var toolLines = lines.Where(l => l.Kind == "tool").ToArray();
             Eq(1, toolLines.Length, "restored tool call + tool result must pair into 1 tool card (no duplicate raw row)");
             Require(toolLines[0].Tool is { Status: ToolCallStatus.Completed, Output: "hello world" },
