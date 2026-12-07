@@ -114,14 +114,6 @@ namespace Fufucode
 
 $hostPrefixes = @($hostPatterns | ForEach-Object { $_.TrimEnd('*') })
 
-function Test-MatchesAnyPattern {
-    param([string]$Name, [string[]]$Patterns)
-    foreach ($pattern in $Patterns) {
-        if ($Name -like $pattern) { return $true }
-    }
-    return $false
-}
-
 function Copy-LeanPluginPayload {
     param(
         [Parameter(Mandatory = $true)][hashtable]$Entry,
@@ -291,12 +283,20 @@ if ($IncludeLocal -and ![string]::IsNullOrWhiteSpace($AppStageDir)) {
         if ($LASTEXITCODE -ne 0) { throw "$($localEntry.Id) plugin publish failed." }
 
         $entryPrefix = [IO.Path]::GetFileNameWithoutExtension($localEntry.Dll) + '.*'
+        # 本机插件自带宿主没有的授权组件（Avalonia.Controls.PdfViewer / Documents / Charts / TreeDataGrid 等），
+        # 不能套 HostStripPatterns 一律删除，否则载荷装不上、运行期直接 FileNotFound。
+        # 只删宿主载荷里确实有同名文件的部分（宿主程序集先由默认加载上下文解析）和别的 Fufucode.* 宿主程序集；
+        # $AppStageDir 既可能是安装根（app/ 在其下），也可能就是 app 目录。
+        $hostBase = if (Test-Path -LiteralPath (Join-Path $AppStageDir 'app') -PathType Container) {
+            Join-Path $AppStageDir 'app'
+        } else {
+            $AppStageDir
+        }
         Get-ChildItem -LiteralPath $localOut -File |
             Where-Object {
                 $_.Name -ne 'manifest.json' -and $_.Name -notlike $entryPrefix -and
                 ($_.Name -like 'Fufucode.*' -or
-                 (Test-MatchesAnyPattern -Name $_.Name -Patterns ($hostPatterns + @('SkiaSharp.*'))) -or
-                 (Test-Path -LiteralPath (Join-Path $AppStageDir $_.Name)))
+                 (Test-Path -LiteralPath (Join-Path $hostBase $_.Name)))
             } |
             Remove-Item -Force
     }
