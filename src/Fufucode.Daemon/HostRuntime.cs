@@ -74,11 +74,13 @@ internal sealed class HostRuntime : IAsyncDisposable
             var manager = new PersistentSessionManager("", "", layout, ompExecutablePath: "", claudeExecutablePath: "",
                 codexExecutablePath: "", dshExecutablePath: "") { ClientName = "host" };
             extensions = new ExtensionRuntime(new() { DataRoot = layout.Root, Roots = options.ExtensionRoots });
+            var services = new HostServices(manager, log);
             manager.Backends = extensions.Backends;
-            manager.BindKernel = (project, _) => extensions.Bind(new KernelHost("host", project.Path));
+            manager.BindKernel = (project, session) => extensions.Bind(new KernelHost("host", project.Path)
+                { ProcessEnvironment = services.Environments.Bind(session.Id) });
             await extensions.StartAsync(null, cancellationToken).ConfigureAwait(false);
 
-            runtime = new HostRuntime(options, instanceLock, log, new SessionHub(manager, options.IdleGrace, log), extensions);
+            runtime = new HostRuntime(options, instanceLock, log, new SessionHub(services, options.IdleGrace), extensions);
             var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
             runtime._server = new HostServer(runtime, token, options.Port);
             runtime._server.Start();

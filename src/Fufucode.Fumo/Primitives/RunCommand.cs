@@ -105,7 +105,7 @@ public sealed partial class ProductionToolDispatcher
         try
         {
             (psi, tempScript) = CommandShells.CreateStartInfo(shell, cmd, workingDirectory,
-                new CommandShellLaunchOptions(fumo.LoadShellProfile));
+                new CommandShellLaunchOptions(fumo.LoadShellProfile, ProcessEnvironment));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

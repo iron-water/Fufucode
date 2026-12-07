@@ -101,6 +101,7 @@ public sealed record SubagentHostHooks
     public Func<Func<byte[], string, (byte[] Bytes, string MimeType, int Width, int Height, int? OriginalWidth, int? OriginalHeight)>?>? GetImageNormalizer { get; init; }
     public KernelServices? CommandServices { get; init; }
     public Action<PureToolCall, string, int?>? HostExecutionAudit { get; init; }
+    public IReadOnlyDictionary<string, string>? ProcessEnvironment { get; init; }
     public Func<string, bool>? IsScriptTool { get; init; }
     public Func<string, bool>? IsExtensionTool { get; init; }
 }
@@ -729,6 +730,7 @@ public sealed class SubagentRunner : IDisposable
                 ImageNormalizer = _hooks.GetImageNormalizer?.Invoke(),
                 CommandServices = _hooks.CommandServices,
                 HostExecutionAudit = _hooks.HostExecutionAudit,
+                ProcessEnvironment = _hooks.ProcessEnvironment,
                 SecurityEvaluator = security is null
                     ? null
                     : new SecurityPolicyEvaluator(security.Evaluator.Store, path) { ManagedWorkspaceRoot = path },

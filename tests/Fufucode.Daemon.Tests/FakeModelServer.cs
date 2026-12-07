@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -15,6 +16,7 @@ internal sealed class FakeModelServer : IAsyncDisposable
     private readonly CancellationTokenSource _stop = new();
     private readonly Task _loop;
     private int _requests;
+    private int _calls;
 
     public FakeModelServer()
     {
@@ -37,6 +39,12 @@ internal sealed class FakeModelServer : IAsyncDisposable
     public TaskCompletionSource FirstChunkSent { get; private set; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public int StreamingRequests => Volatile.Read(ref _requests);
+
+    /// <summary>非空时，下一个流式请求回一个工具调用（名称、JSON 参数）而不是文本。</summary>
+    public ConcurrentQueue<(string Name, string Arguments)> ToolCalls { get; } = new();
+
+    /// <summary>收到的流式请求体，按到达顺序。</summary>
+    public ConcurrentQueue<string> Requests { get; } = new();
 
     private async Task LoopAsync()
     {
@@ -72,10 +80,33 @@ internal sealed class FakeModelServer : IAsyncDisposable
                 return;
             }
             Interlocked.Increment(ref _requests);
+            Requests.Enqueue(body);
             response.StatusCode = 200;
             response.ContentType = "text/event-stream";
             response.SendChunked = true;
             var output = response.OutputStream;
+            if (ToolCalls.TryDequeue(out var call))
+            {
+                var id = "call_" + Interlocked.Increment(ref _calls);
+                await SendAsync(output, new
+                {
+                    id = "c1", @object = "chat.completion.chunk",
+                    choices = new[] { new { index = 0, delta = new { role = "assistant", tool_calls = new[]
+                    {
+                        new { index = 0, id, type = "function", function = new { name = call.Name, arguments = call.Arguments } },
+                    } } } },
+                });
+                await SendAsync(output, new
+                {
+                    id = "c1", @object = "chat.completion.chunk",
+                    choices = new[] { new { index = 0, delta = new { }, finish_reason = "tool_calls" } },
+                    usage = new { prompt_tokens = 12, completion_tokens = 1, total_tokens = 13 },
+                });
+                await output.WriteAsync("data: [DONE]\n\n"u8.ToArray());
+                await output.FlushAsync();
+                response.Close();
+                return;
+            }
             for (var i = 0; i < Chunks.Count; i++)
             {
                 var delta = i == 0 ? (object)new { role = "assistant", content = Chunks[i] } : new { content = Chunks[i] };

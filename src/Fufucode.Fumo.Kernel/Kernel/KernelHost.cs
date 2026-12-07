@@ -36,6 +36,11 @@ public sealed record KernelHost(string Identity, string Workspace, ToolEffect Al
     public Action<string>? RoundCheckpoint { get; init; }
     /// <summary>宿主单次运行的影子 Git 检查点覆写（auto / on / off）；null 时按项目 .fumo/workspace.json 与全局设置解析。</summary>
     public string? CheckpointsMode { get; init; }
+    /// <summary>
+    /// 本会话工具命令进程的环境变量；null 继承宿主进程。会话宿主一个进程服务多端，
+    /// 用它把「打开该会话的客户端」的环境（PATH、venv、开发 shell）交给工具。
+    /// </summary>
+    public IReadOnlyDictionary<string, string>? ProcessEnvironment { get; init; }
     public KernelPermissions Permissions { get; init; } = new();
     public ModelGrant GrantCeiling { get; init; } = ModelGrant.All;
     public SubagentPolicy? Subagents { get; init; }

@@ -17,8 +17,12 @@ public sealed record CommandShellKind(string Id, string DisplayName, CommandShel
 /// <summary>解析到真实可执行文件的解释器。<see cref="IsFallback"/> 表示默认解释器不可用而顺延到了后备项。</summary>
 public sealed record ResolvedCommandShell(CommandShellKind Kind, string Executable, bool IsFallback);
 
-/// <summary>启动一次非交互命令时的选项。</summary>
-public sealed record CommandShellLaunchOptions(bool LoadProfile = false);
+/// <summary>
+/// 启动一次非交互命令时的选项。<see cref="Environment"/> 非 null 时整份取代继承的进程环境
+/// （会话宿主按会话固定打开它的客户端环境）；null 沿用当前进程环境。
+/// </summary>
+public sealed record CommandShellLaunchOptions(bool LoadProfile = false,
+    IReadOnlyDictionary<string, string>? Environment = null);
 
 /// <summary>
 /// 非交互命令解释器（FUMO run_command 与终端插件共用）的唯一目录：
@@ -193,6 +197,11 @@ public static class CommandShells
             StandardOutputEncoding = new UTF8Encoding(false),
             StandardErrorEncoding = new UTF8Encoding(false),
         };
+        if (options.Environment is { } environment)
+        {
+            psi.Environment.Clear();
+            foreach (var (name, value) in environment) psi.Environment[name] = value;
+        }
         string? tempScript = null;
         switch (shell.Kind.Family)
         {

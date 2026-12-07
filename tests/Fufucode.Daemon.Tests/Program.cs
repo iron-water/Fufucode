@@ -211,7 +211,7 @@ await Case("stale epoch gets a snapshot with the full timeline", async () =>
     var sub = await Subscribe(b, info.Id, "not-this-epoch", 3);
     Assert(sub.Snapshot is not null, "epoch 不符给快照");
     AssertTimeline(sub.Snapshot!, "first question", "Hello world");
-    Assert(sub.Snapshot!.Status.Activity == SessionActivity.Idle, "快照状态与序号一致");
+    Assert(sub.Snapshot!.State.Activity == SessionActivity.Idle, "快照状态与序号一致");
 });
 
 await Case("host restart restores the session from disk", async () =>
@@ -317,6 +317,130 @@ await Case("shutdown waits for running work unless forced", async () =>
     await a.RequestAsync(HostProtocol.Ops.Shutdown, new HostShutdownArgs(Force: true));
     await fixture.Runtime.StopRequested.WaitAsync(TimeSpan.FromSeconds(5));
     hold.SetResult();
+});
+
+await Case("create: mode, model and thinking are applied and saved before any client sees the session", async () =>
+{
+    await using var fixture = await Fixture.CreateAsync();
+    await using var a = await fixture.ConnectAsync("window-a");
+    var info = await a.RequestAsync<HostSessionInfo>(HostProtocol.Ops.Create,
+        new HostCreateArgs(fixture.ProjectDirectory, Trust: true, ExecutionMode: "full", Model: "main-chat-model", ThinkingLevel: "high"));
+    var sub = await Subscribe(a, info.Id);
+    var state = sub.Snapshot!.State;
+    Assert(state.ExecutionMode == "full" && state.Model == "main-chat-model" && state.ThinkingLevel == "high",
+        $"快照状态带上新建参数：{state.ExecutionMode}/{state.Model}/{state.ThinkingLevel}");
+    var file = fixture.Runtime.Hub.Manager.Metadata.GetSession(info.Id).FilePath;
+    Assert(file is not null && File.Exists(file), "新建会话已落盘");
+    await fixture.RestartAsync();
+    await using var b = await fixture.ConnectAsync("window-b");
+    var restored = await Subscribe(b, info.Id);
+    Assert(restored.Snapshot!.State.ExecutionMode == "full" && restored.Snapshot.State.ThinkingLevel == "high", "重启后设置仍在");
+});
+
+await Case("state: mode and thinking changes publish one state frame to every subscriber and persist", async () =>
+{
+    await using var fixture = await Fixture.CreateAsync();
+    await using var a = await fixture.ConnectAsync("window-a");
+    await using var b = await fixture.ConnectAsync("window-b");
+    var info = await fixture.CreateSessionAsync(a);
+    await Subscribe(a, info.Id);
+    await Subscribe(b, info.Id);
+    var models = await a.RequestAsync<IReadOnlyList<HostModel>>(HostProtocol.Ops.Models, new HostSessionArgs(info.Id));
+    Assert(models.Any(m => m.Id == "main-chat-model"), "模型目录来自端点");
+    var afterMode = await a.RequestAsync<HostSessionState>(HostProtocol.Ops.SetMode, new HostTextArgs(info.Id, "plan"));
+    Assert(afterMode.ExecutionMode == "plan", "应答带回新状态");
+    var seenByB = await ReadUntilAsync(b, info.Id, f => f.Type == HostProtocol.Frames.State &&
+        HostProtocol.Read<HostSessionState>(f.Payload).ExecutionMode == "plan");
+    Assert(seenByB.Count > 0, "另一个客户端收到状态帧");
+    await a.RequestAsync(HostProtocol.Ops.SetThinking, new HostTextArgs(info.Id, "medium"));
+    await ReadUntilAsync(b, info.Id, f => f.Type == HostProtocol.Frames.State &&
+        HostProtocol.Read<HostSessionState>(f.Payload).ThinkingLevel == "medium");
+    var refused = false;
+    try { await a.RequestAsync(HostProtocol.Ops.SetMode, new HostTextArgs(info.Id, "yolo")); }
+    catch (HostRequestException) { refused = true; }
+    Assert(refused, "未知模式被拒");
+    await fixture.RestartAsync();
+    await using var c = await fixture.ConnectAsync("window-c");
+    var restored = await Subscribe(c, info.Id);
+    Assert(restored.Snapshot!.State.ExecutionMode == "plan" && restored.Snapshot.State.ThinkingLevel == "medium", "重启后仍是改后的设置");
+});
+
+await Case("workbench: rename marks user-set names; history and inspect answer from the live session", async () =>
+{
+    await using var fixture = await Fixture.CreateAsync();
+    await using var a = await fixture.ConnectAsync("window-a");
+    var info = await fixture.CreateSessionAsync(a);
+    await Subscribe(a, info.Id);
+    await a.RequestAsync(HostProtocol.Ops.Send, new HostSendArgs(info.Id, "first question"));
+    await ReadUntilSettledAsync(a, info.Id);
+    await WaitIdleAsync(a, info.Id);
+    var renamed = await a.RequestAsync<HostSessionInfo>(HostProtocol.Ops.Rename, new HostRenameArgs(info.Id, "Renamed", true));
+    Assert(renamed.Name == "Renamed", "应答带回新名称");
+    var presentation = SessionPresentation.Load(fixture.Runtime.Hub.Manager.Metadata, info.Id);
+    Assert(presentation.NameUserSet && presentation.NameAutoAttempted, "用户命名后不再自动起名");
+    await ReadUntilAsync(a, info.Id, f => f.Type == HostProtocol.Frames.State &&
+        HostProtocol.Read<HostSessionState>(f.Payload).Title == "Renamed");
+    var history = await a.RequestAsync<HostHistory>(HostProtocol.Ops.History, new HostSessionArgs(info.Id));
+    Assert(history.Native.Any(m => m.Role == PureAgentRole.User && m.Content.Contains("first question")), "历史含用户消息");
+    Assert(history.FilePath is not null && File.Exists(history.FilePath), "历史带会话文件路径");
+    var inspection = await a.RequestAsync<HostInspection>(HostProtocol.Ops.Inspect, new HostSessionArgs(info.Id));
+    Assert(inspection.Round is not null, "检查带回本轮上下文快照");
+    var unknown = false;
+    try { await a.RequestAsync(HostProtocol.Ops.Kernel, new HostKernelArgs(info.Id, "explode")); }
+    catch (HostRequestException) { unknown = true; }
+    Assert(unknown, "未知内核指令被拒");
+});
+
+await Case("environment: tool commands run with the environment of the client that opened the session", async () =>
+{
+    await using var fixture = await Fixture.CreateAsync();
+    await using var a = await fixture.ConnectAsync("window-a");
+    const string name = "FUMOHOST_ENV_PROBE";
+    Assert(Environment.GetEnvironmentVariable(name) is null, "宿主进程本身没有探针变量");
+    var environment = Environment.GetEnvironmentVariables().Cast<System.Collections.DictionaryEntry>()
+        .ToDictionary(e => (string)e.Key, e => (string?)e.Value ?? "");
+    environment[name] = "probe-from-client-a";
+    var info = await a.RequestAsync<HostSessionInfo>(HostProtocol.Ops.Create,
+        new HostCreateArgs(fixture.ProjectDirectory, Trust: true, ExecutionMode: "full", Environment: environment));
+    await Subscribe(a, info.Id);
+    var command = OperatingSystem.IsWindows()
+        ? JsonSerializer.Serialize(new { command = $"echo %{name}%", shell = "cmd" })
+        : JsonSerializer.Serialize(new { command = $"echo ${name}", shell = "sh" });
+    fixture.Model.ToolCalls.Enqueue(("run_command", command));
+    await a.RequestAsync(HostProtocol.Ops.Send, new HostSendArgs(info.Id, "run the probe"));
+    await ReadUntilSettledAsync(a, info.Id);
+    Assert(fixture.Model.Requests.Count >= 2, "工具结果送回了模型");
+    var followUp = fixture.Model.Requests.ToArray()[^1];
+    Assert(followUp.Contains("probe-from-client-a", StringComparison.Ordinal), "命令输出里是客户端环境的值");
+});
+
+await Case("approval: goes to the client that started the turn, then to anyone once it leaves", async () =>
+{
+    await using var fixture = await Fixture.CreateAsync();
+    var a = await fixture.ConnectAsync("window-a");
+    await using var b = await fixture.ConnectAsync("window-b");
+    var info = await a.RequestAsync<HostSessionInfo>(HostProtocol.Ops.Create,
+        new HostCreateArgs(fixture.ProjectDirectory, Trust: true, ExecutionMode: "manual"));
+    await Subscribe(a, info.Id);
+    await Subscribe(b, info.Id);
+    var command = OperatingSystem.IsWindows()
+        ? JsonSerializer.Serialize(new { command = "echo approved-run", shell = "cmd" })
+        : JsonSerializer.Serialize(new { command = "echo approved-run", shell = "sh" });
+    fixture.Model.ToolCalls.Enqueue(("run_command", command));
+    await a.RequestAsync(HostProtocol.Ops.Send, new HostSendArgs(info.Id, "needs approval"));
+    var first = (await ReadUntilAsync(b, info.Id, f => f.Type == HostProtocol.Frames.Approval))[^1];
+    var approval = HostProtocol.Read<HostApproval>(first.Payload);
+    Assert(approval.Target == "window-a", $"待批项指向发起回合的客户端，实为 {approval.Target ?? "(任意)"}");
+    await a.DisposeAsync();
+    var reopened = HostProtocol.Read<HostApproval>(
+        (await ReadUntilAsync(b, info.Id, f => f.Type == HostProtocol.Frames.Approval))[^1].Payload);
+    Assert(reopened.ApprovalId == approval.ApprovalId && reopened.Target is null, "发起者离开后转为任一客户端可批");
+    var decided = await b.RequestAsync<HostApprovalClosed>(HostProtocol.Ops.Approve,
+        new HostApproveArgs(info.Id, approval.ApprovalId, "approve"));
+    Assert(decided.Approved && decided.Accepted, "另一个客户端的批准生效");
+    var rest = await ReadUntilSettledAsync(b, info.Id);
+    Assert(rest.Any(f => f.Type == HostProtocol.Frames.ApprovalClosed), "全体收到关闭帧");
+    Assert(fixture.Model.Requests.ToArray()[^1].Contains("approved-run", StringComparison.Ordinal), "批准后命令真的执行了");
 });
 
 await Case("process: client starts FumoHost on demand and stops it", async () =>

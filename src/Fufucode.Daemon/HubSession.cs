@@ -2,7 +2,6 @@ using System.Text.Json;
 using Fufucode.App.Abstractions;
 using Fufucode.App.Streaming;
 using Fufucode.Core;
-using Fufucode.Core.Approvals;
 using Fufucode.Core.Backend;
 using Fufucode.Core.Hosting;
 
@@ -11,6 +10,9 @@ namespace Fufucode.Daemon;
 /// <summary>收帧的一端。投递必须不阻塞：返回 false 表示对端跟不上，由宿主断开它，让它带序号重订阅。</summary>
 internal interface IFrameSink
 {
+    /// <summary>hello 里报的客户端名；审批与交互按它路由。</summary>
+    string Client { get; }
+
     bool TryDeliver(byte[] message);
 
     void Lagged();
@@ -19,9 +21,10 @@ internal interface IFrameSink
 /// <summary>
 /// 一个会话在宿主里的唯一事实拥有者：持有 <see cref="PersistentSession"/>，把会话事件编成带序号的帧，
 /// 按序投给全部订阅者，并保留最近 <see cref="RingCapacity"/> 帧供断线补发。
-/// 快照所需的状态（时间线、队列、待批项、最近一次状态）都在本锁内维护，与帧序号严格一致。
+/// 快照所需的状态（时间线、会话状态、待批项、待答交互）都在本锁内维护，与帧序号严格一致。
+/// 会话策略（发送规则、模型切换、工作台操作、审批路由）分在同名分部文件里。
 /// </summary>
-internal sealed class HubSession : IAsyncDisposable
+internal sealed partial class HubSession : IAsyncDisposable
 {
     internal const int RingCapacity = 4096;
 
@@ -31,97 +34,147 @@ internal sealed class HubSession : IAsyncDisposable
     private readonly Queue<Buffered> _ring = new();
     private readonly List<IFrameSink> _subscribers = [];
     private readonly MessageRebuilder _timeline = new();
-    private readonly Dictionary<string, HostApproval> _approvals = new(StringComparer.Ordinal);
-    private readonly SharedApprovalGate? _approvalGate;
+    private readonly SemaphoreSlim _operations = new(1, 1);
+    private readonly CancellationTokenSource _lifetime = new();
+    private readonly HostServices _services;
     private readonly Action<HubSession> _maybeIdle;
-    private SessionEvent.QueueChanged? _queue;
-    private HostSessionStatus _status;
+    private readonly bool _previousRunInterrupted;
+    private HostSessionState _state;
+    private byte[] _stateBytes;
     private long _seq;
     private int _pins;
     private bool _closed;
 
-    public HubSession(PersistentSession session, Action<HubSession> maybeIdle)
+    // 活动、连接、终态与队列以事件为准：会话派发终态事件时仍持有回合，属性要到事件之后才翻回 Idle。
+    private SessionActivity _activity;
+    private SessionConnection _connection;
+    private SessionOutcome? _lastOutcome;
+    private IReadOnlyList<HostQueueItem> _queue;
+
+    // 已接受、但会话还没宣布开工的发送；终态事件后要等会话真正回到空闲才清除，否则紧随其后的发送会变成后续消息。
+    private bool _workerPending;
+    private Task _settling = Task.CompletedTask;
+    private int _maintenance;
+
+    public HubSession(PersistentSession session, HostServices services, Action<HubSession> maybeIdle)
     {
         Session = session;
+        _services = services;
         _maybeIdle = maybeIdle;
-        Info = new(session.Session.Id, session.Project.Id, session.Project.Path, SessionTitles.Display(session.Session),
-            BackendCapabilities.StorageId(session.Session.Backend));
+        Info = Describe(session);
         foreach (var message in MessageBlockMapper.MapTranscript(session.History.CurrentBranchMessages, session.Chat.CurrentModel))
             _timeline.RestoreMessage(message);
         _timeline.Flush();
-        _queue = (session.Chat as IQueuedChatSession)?.PendingQueue;
-        _status = ReadStatus();
-        session.Chat.Event += OnEvent;
-        if (session.Chat is IExtensionUiSession ui)
-        {
-            _approvalGate = SharedApprovalRegistry.For(ui);
-            _approvalGate.Requested += OnApprovalRequested;
-            _approvalGate.Decided += OnApprovalDecided;
-            foreach (var pending in _approvalGate.Pending) _approvals[pending.ApprovalId] = Map(pending);
-        }
+        var chat = session.Chat;
+        _activity = chat.Activity;
+        _connection = chat.Connection;
+        _lastOutcome = chat.LastOutcome;
+        _queue = QueueItems((chat as IQueuedChatSession)?.PendingQueue);
+        _previousRunInterrupted = session.Coordinator.Snapshot.LastResult == TaskResult.Interrupted;
+        if (chat is NativeCSharpChatSession native) AttachImageHooks(native);
+        _state = Compose(ReadProps());
+        _stateBytes = HostProtocol.Serialize(_state);
+        chat.Event += OnEvent;
+        if (chat is IExecutionModeSession modes) modes.ExecutionModeChanged += OnModeChanged;
+        if (chat is NativeCSharpChatSession observed) observed.BackgroundCommandsChanged += OnBackgroundCommandsChanged;
+        AttachInteraction();
     }
 
     public PersistentSession Session { get; }
 
-    public HostSessionInfo Info { get; }
+    public HostSessionInfo Info { get; private set; }
 
     /// <summary>本次装载的标识；卸载后重新装载会换一个，旧序号随之作废。</summary>
     public string Epoch { get; } = Guid.NewGuid().ToString("N");
 
     public int SubscriberCount { get { lock (_gate) return _subscribers.Count; } }
 
-    public HostSessionStatus Status { get { lock (_gate) return _status; } }
+    public HostSessionState State { get { lock (_gate) return _state; } }
 
-    /// <summary>在跑、有排队或有待批项时不卸载。</summary>
+    /// <summary>在跑、有排队、有待批或待答、或被命令钉住时不卸载。</summary>
     public bool Busy
     {
         get
         {
             lock (_gate)
-                return _pins > 0 || _status.Activity != SessionActivity.Idle || _status.QueuedCount > 0 || _approvals.Count > 0;
+                return _pins > 0 || _state.Busy || _approvals.Count > 0 || _dialogs.Count > 0;
         }
     }
+
+    internal static HostSessionInfo Describe(PersistentSession session) =>
+        new(session.Session.Id, session.Project.Id, session.Project.Path, SessionTitles.Display(session.Session),
+            BackendCapabilities.StorageId(session.Session.Backend), session.Session.ParentSessionId);
 
     /// <summary>
     /// 订阅：<paramref name="epoch"/> 与本次装载一致且 <paramref name="since"/> 之后的帧仍在缓冲里就补发，否则给快照。
     /// <paramref name="respond"/> 在锁内调用，保证应答先于补发帧与实时帧进入对端队列。
     /// </summary>
-    public void Subscribe(IFrameSink sink, string? epoch, long since, Func<HostSubscribeResult, bool> respond)
+    public async Task SubscribeAsync(IFrameSink sink, string? epoch, long since, Func<HostSubscribeResult, bool> respond,
+        CancellationToken cancellationToken)
     {
-        lock (_gate)
+        // 历史在锁外读：会话可能在自己的锁里引发事件，反过来持本锁读历史会锁序倒置。
+        // 读完后若序号已变就重读，保证快照里的历史与 Seq 对应同一时刻。
+        HostHistory? history = null;
+        long historySeq = -1;
+        while (true)
         {
-            if (_closed) throw new InvalidOperationException("会话已卸载。");
-            var replay = new List<byte[]>();
-            HostSubscribeResult result;
-            if (epoch == Epoch && since >= 0 && since <= _seq &&
-                (since == _seq || _ring.TryPeek(out var oldest) && oldest.Seq <= since + 1))
+            lock (_gate)
             {
-                foreach (var item in _ring)
-                    if (item.Seq > since) replay.Add(item.Message);
-                result = new(Epoch, _seq, null, replay.Count);
+                if (_closed) throw new InvalidOperationException("会话已卸载。");
+                var resumable = epoch == Epoch && since >= 0 && since <= _seq &&
+                                (since == _seq || _ring.TryPeek(out var oldest) && oldest.Seq <= since + 1);
+                if (resumable || history is not null && historySeq == _seq)
+                {
+                    SubscribeLocked(sink, resumable, since, history, respond);
+                    return;
+                }
+                historySeq = _seq;
             }
-            else result = new(Epoch, _seq, SnapshotLocked(), 0);
-
-            _subscribers.Remove(sink);
-            if (!respond(result))
-            {
-                sink.Lagged();
-                return;
-            }
-            foreach (var message in replay)
-            {
-                if (sink.TryDeliver(message)) continue;
-                sink.Lagged();
-                return;
-            }
-            _subscribers.Add(sink);
+            history = await ReadHistoryAsync(cancellationToken).ConfigureAwait(false);
         }
+    }
+
+    private void SubscribeLocked(IFrameSink sink, bool resumable, long since, HostHistory? history,
+        Func<HostSubscribeResult, bool> respond)
+    {
+        var replay = new List<byte[]>();
+        HostSubscribeResult result;
+        if (resumable)
+        {
+            foreach (var item in _ring)
+                if (item.Seq > since) replay.Add(item.Message);
+            result = new(Epoch, _seq, null, replay.Count);
+        }
+        else
+        {
+            result = new(Epoch, _seq, new HostSnapshot(Info, Epoch, _seq, _state, _timeline.Timeline.ToArray(), history!,
+                _approvals.Values.ToArray(), _dialogs.Values.Select(d => d.Dialog).ToArray()), 0);
+        }
+
+        _subscribers.Remove(sink);
+        if (!respond(result))
+        {
+            sink.Lagged();
+            return;
+        }
+        foreach (var message in replay)
+        {
+            if (sink.TryDeliver(message)) continue;
+            sink.Lagged();
+            return;
+        }
+        _subscribers.Add(sink);
     }
 
     public void Unsubscribe(IFrameSink sink)
     {
         bool last;
-        lock (_gate) last = _subscribers.Remove(sink) && _subscribers.Count == 0;
+        lock (_gate)
+        {
+            if (!_subscribers.Remove(sink)) return;
+            last = _subscribers.Count == 0;
+            RetargetLocked();
+        }
         if (last) _maybeIdle(this);
     }
 
@@ -133,110 +186,138 @@ internal sealed class HubSession : IAsyncDisposable
             if (_closed) throw new InvalidOperationException("会话已卸载。");
             _pins++;
         }
-        return new Unpin(this);
+        return new Release(() =>
+        {
+            lock (_gate) _pins--;
+            _maybeIdle(this);
+        });
     }
 
-    private sealed class Unpin(HubSession owner) : IDisposable
+    private sealed class Release(Action action) : IDisposable
     {
         private int _done;
 
         public void Dispose()
         {
-            if (Interlocked.Exchange(ref _done, 1) != 0) return;
-            lock (owner._gate) owner._pins--;
-            owner._maybeIdle(owner);
+            if (Interlocked.Exchange(ref _done, 1) == 0) action();
         }
-    }
-
-    /// <summary>
-    /// 不接受取消令牌：会话把发送时的令牌接进整轮回合，用连接的令牌会让发送端一断开就打断回合。
-    /// 回合只随显式停止或宿主退出结束。
-    /// </summary>
-    public async Task SendAsync(string client, HostSendArgs args, DesktopMetadataStore metadata)
-    {
-        var cancellationToken = CancellationToken.None;
-        var images = args.Images ?? [];
-        if (string.IsNullOrWhiteSpace(args.Text) && images.Count == 0) throw new ArgumentException("消息不能为空。");
-        var chat = Session.Chat;
-        SessionPresence.MarkEstablished(metadata, Info.Id);
-        if (images.Count > 0)
-        {
-            if (chat is not IChatAttachments attachments || !attachments.CanSendImages)
-                throw new InvalidOperationException("当前模型或后端不支持图片附件。");
-            if (args.Steer && chat is NativeCSharpChatSession nativeSteer)
-                await nativeSteer.SteerWithImagesAsync(args.Text, images, cancellationToken).ConfigureAwait(false);
-            else
-                await attachments.SendWithImagesAsync(args.Text, images, cancellationToken).ConfigureAwait(false);
-        }
-        else if (args.Steer && chat is NativeCSharpChatSession native)
-            await native.SteerAsync(args.Text, cancellationToken).ConfigureAwait(false);
-        else if ((args.Steer || args.FollowUp) && Session.Coordinator is ChatSessionCoordinator coordinator)
-            await coordinator.SendPromptAsync(args.Text, args.Steer ? PromptDelivery.Steer : PromptDelivery.FollowUp,
-                cancellationToken: cancellationToken).ConfigureAwait(false);
-        else
-            await chat.SendAsync(args.Text, cancellationToken).ConfigureAwait(false);
-        Publish(HostProtocol.Frames.Sent, HostProtocol.ToElement(new HostSent(client, args.Text, args.Steer, args.FollowUp, images.Count)));
-    }
-
-    public Task StopAsync(CancellationToken cancellationToken) => Session.Chat.StopAsync(cancellationToken);
-
-    public async Task<HostApprovalClosed> ApproveAsync(string client, string approvalId, string decision,
-        CancellationToken cancellationToken)
-    {
-        var gate = _approvalGate ?? throw new InvalidOperationException("该会话没有审批入口。");
-        var resolution = decision switch
-        {
-            "approve" => await gate.DecideAsync(approvalId, true, client, cancellationToken).ConfigureAwait(false),
-            "deny" => await gate.DecideAsync(approvalId, false, client, cancellationToken).ConfigureAwait(false),
-            "approve-session" => await gate.DecideForSessionAsync(approvalId, client, cancellationToken).ConfigureAwait(false),
-            _ => throw new ArgumentException("决定必须是 approve / approve-session / deny。"),
-        };
-        return Map(resolution);
     }
 
     private void OnEvent(object? sender, SessionEvent e)
     {
-        var boundary = e is SessionEvent.ActivityChanged or SessionEvent.ConnectionChanged or SessionEvent.TurnSettled
-            or SessionEvent.QueueChanged or SessionEvent.QueueCleared or SessionEvent.MessageFinished;
+        var delta = e is SessionEvent.TextAppended or SessionEvent.ThinkingAppended or SessionEvent.ToolCallAppended;
         // 在锁外读会话属性：事件可能在会话自己的锁里引发，反过来持本锁读属性会形成锁序倒置。
-        var read = boundary ? ReadStatus() : null;
-        var idle = false;
+        var props = delta ? null : ReadProps();
+        var settle = false;
         lock (_gate)
         {
             if (_closed) return;
             _timeline.Apply(e);
-            if (e is SessionEvent.QueueChanged queue) _queue = queue;
-            if (e is SessionEvent.TurnSettled) _timeline.Flush();
-            Emit(HostProtocol.Frames.Event, HostProtocol.ToElement<SessionEvent>(e));
-            if (read is not null && Merge(read, e) is var status && status != _status)
+            switch (e)
             {
-                _status = status;
-                Emit(HostProtocol.Frames.Status, HostProtocol.ToElement(status));
-                idle = status.Activity == SessionActivity.Idle;
+                case SessionEvent.ActivityChanged changed:
+                    _activity = changed.Activity;
+                    if (changed.Activity == SessionActivity.Running) _workerPending = true;
+                    break;
+                case SessionEvent.ConnectionChanged connection:
+                    _connection = connection.Connection;
+                    break;
+                case SessionEvent.QueueChanged queue:
+                    _queue = QueueItems(queue);
+                    if (queue.QueuedCount > 0) _workerPending = true;
+                    break;
+                case SessionEvent.QueueCleared:
+                    _queue = [];
+                    break;
+                case SessionEvent.MessageFinished { FinalMessage.Role: MessageRole.User } user:
+                    TrackTurnOwnerLocked(user.FinalMessage);
+                    break;
+                case SessionEvent.TurnSettled settled:
+                    _lastOutcome = settled.Outcome;
+                    _timeline.Flush();
+                    CloseDialogsLocked();
+                    settle = _queue.Count == 0;
+                    break;
             }
+            Emit(HostProtocol.Frames.Event, HostProtocol.ToElement<SessionEvent>(e));
+            if (props is not null) PublishStateLocked(props);
+            if (settle) _settling = SettleAsync();
+        }
+    }
+
+    /// <summary>终态事件在会话工作线程里派发；等它真正放手再宣布空闲。</summary>
+    private async Task SettleAsync()
+    {
+        await Task.Yield();
+        while (Session.Chat.Activity != SessionActivity.Idle && !_lifetime.IsCancellationRequested)
+            await Task.Delay(1).ConfigureAwait(false);
+        var props = ReadProps();
+        bool idle;
+        lock (_gate)
+        {
+            if (_closed) return;
+            if (_queue.Count == 0 && _activity == SessionActivity.Idle) _workerPending = false;
+            PublishStateLocked(props);
+            idle = !_state.Busy;
         }
         if (idle) _maybeIdle(this);
     }
 
-    private void OnApprovalRequested(SharedApprovalRequest request)
+    private void OnModeChanged(string mode) => RefreshState();
+
+    private void OnBackgroundCommandsChanged(IReadOnlyList<NativeCSharpChatSession.BackgroundCommandInfo> commands, string? notice)
     {
-        var approval = Map(request);
-        lock (_gate)
-        {
-            if (_closed) return;
-            _approvals[approval.ApprovalId] = approval;
-            Emit(HostProtocol.Frames.Approval, HostProtocol.ToElement(approval));
-        }
+        RefreshState();
+        if (!string.IsNullOrWhiteSpace(notice))
+            Publish(HostProtocol.Frames.Notice, HostProtocol.ToElement(new HostNotice("background", notice)));
     }
 
-    private void OnApprovalDecided(SharedApprovalResolution resolution)
+    /// <summary>从会话属性重算状态，变了就推。命令执行后与非事件通知后调用。</summary>
+    internal void RefreshState()
     {
+        var props = ReadProps();
         lock (_gate)
-        {
-            if (_closed || !_approvals.Remove(resolution.ApprovalId)) return;
-            Emit(HostProtocol.Frames.ApprovalClosed, HostProtocol.ToElement(Map(resolution)));
-        }
-        _maybeIdle(this);
+            if (!_closed) PublishStateLocked(props);
+    }
+
+    private sealed record Props(string? Model, bool CanSend, string? ThinkingLevel, string? ExecutionMode, string? Title,
+        IReadOnlyList<string> Recoverable, string? Plan, IReadOnlyList<HostBackgroundCommand> Background,
+        IReadOnlyList<NativeSubagentJobSnapshot> Subagents);
+
+    private Props ReadProps()
+    {
+        var chat = Session.Chat;
+        var native = chat as NativeCSharpChatSession;
+        return new(
+            chat.CurrentModel,
+            chat.CanSend,
+            native?.ThinkingLevel,
+            (chat as IExecutionModeSession)?.ExecutionMode,
+            Session.Session.Name,
+            Session.Coordinator.Snapshot.RecoverableQueue.ToArray(),
+            native?.CurrentPlanSnippet,
+            native?.BackgroundCommands.Select(c => new HostBackgroundCommand(c.Id, c.Command, c.StartedAt)).ToArray() ?? [],
+            native?.ListSubagentJobs() ?? []);
+    }
+
+    private HostSessionState Compose(Props props)
+    {
+        var busy = _workerPending || _activity != SessionActivity.Idle || _queue.Count > 0 || _maintenance > 0;
+        return new(_connection, _activity, _lastOutcome, busy, props.CanSend && !busy,
+            _activity != SessionActivity.Idle || _queue.Count > 0 || _workerPending, props.Model, props.ThinkingLevel,
+            props.ExecutionMode, props.Title, _queue, props.Recoverable, props.Plan, props.Background, props.Subagents,
+            _previousRunInterrupted, ImagesAllowed(props.Model), ContextWindowFor(props.Model));
+    }
+
+    /// <summary>持锁调用：按序列化结果判断是否变化（记录里的列表按引用比较，不可靠）。</summary>
+    private void PublishStateLocked(Props props)
+    {
+        var state = Compose(props);
+        var bytes = HostProtocol.Serialize(state);
+        if (bytes.AsSpan().SequenceEqual(_stateBytes)) return;
+        _state = state;
+        _stateBytes = bytes;
+        Emit(HostProtocol.Frames.State, HostProtocol.ToElement(state));
     }
 
     private void Publish(string type, JsonElement payload)
@@ -252,52 +333,32 @@ internal sealed class HubSession : IAsyncDisposable
         var message = HostProtocol.Serialize(new HostMessage(HostMessage.FrameKind) { Frame = frame });
         _ring.Enqueue(new(frame.Seq, message));
         while (_ring.Count > RingCapacity) _ring.Dequeue();
+        var dropped = false;
         for (var i = _subscribers.Count - 1; i >= 0; i--)
         {
             if (_subscribers[i].TryDeliver(message)) continue;
             var lagging = _subscribers[i];
             _subscribers.RemoveAt(i);
             lagging.Lagged();
+            dropped = true;
         }
+        if (dropped) RetargetLocked();
     }
 
-    private HostSnapshot SnapshotLocked() =>
-        new(Info, Epoch, _seq, _status, _timeline.Timeline.ToArray(), _queue, _approvals.Values.ToArray());
-
-    /// <summary>
-    /// 持锁调用。活动、连接、终态与队列长度以事件为准：会话在派发终态事件时仍持有回合，
-    /// 属性要到事件之后才翻回 Idle（见 NativeCSharpChatSession 回合收尾），按属性取会永远停在 Running。
-    /// </summary>
-    private HostSessionStatus Merge(HostSessionStatus read, SessionEvent e)
+    private async Task<HostHistory> ReadHistoryAsync(CancellationToken cancellationToken)
     {
-        var activity = e is SessionEvent.ActivityChanged changed ? changed.Activity : _status.Activity;
-        var queued = e switch
-        {
-            SessionEvent.QueueChanged queue => queue.QueuedCount,
-            SessionEvent.QueueCleared => 0,
-            _ => _status.QueuedCount,
-        };
-        return read with
-        {
-            Activity = activity,
-            Connection = e is SessionEvent.ConnectionChanged connection ? connection.Connection : _status.Connection,
-            LastOutcome = e is SessionEvent.TurnSettled settled ? settled.Outcome : _status.LastOutcome,
-            QueuedCount = queued,
-            CanStop = activity != SessionActivity.Idle || queued > 0,
-        };
+        var entries = await Session.Coordinator.QueryEntriesAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
+        if (!entries.Success || entries.Data is not { } data)
+            throw new InvalidOperationException(entries.Error ?? "会话没有返回历史。");
+        var native = (Session.Chat as NativeCSharpChatSession)?.GetHistoryMessages() ?? [];
+        return new(data.Clone(), native, Session.Session.FilePath);
     }
 
-    private HostSessionStatus ReadStatus()
-    {
-        var chat = Session.Chat;
-        return new(chat.Connection, chat.Activity, chat.LastOutcome, chat.CurrentModel, chat.CanSend, chat.CanStop, chat.QueuedCount);
-    }
-
-    private static HostApproval Map(SharedApprovalRequest request) =>
-        new(request.ApprovalId, request.ToolCallId, request.ToolName, request.ArgsJson, request.Summary, request.AllowSession);
-
-    private static HostApprovalClosed Map(SharedApprovalResolution resolution) =>
-        new(resolution.ApprovalId, resolution.Approved, resolution.Accepted, resolution.Source, resolution.Message);
+    private static IReadOnlyList<HostQueueItem> QueueItems(SessionEvent.QueueChanged? queue) =>
+        queue is null
+            ? []
+            : queue.QueuedTexts.Select((text, i) => new HostQueueItem(text, queue.Steering is { } s && i < s.Count && s[i]))
+                .ToArray();
 
     public async ValueTask DisposeAsync()
     {
@@ -308,12 +369,13 @@ internal sealed class HubSession : IAsyncDisposable
             _closed = true;
             _subscribers.Clear();
         }
-        Session.Chat.Event -= OnEvent;
-        if (_approvalGate is not null)
-        {
-            _approvalGate.Requested -= OnApprovalRequested;
-            _approvalGate.Decided -= OnApprovalDecided;
-        }
+        await _lifetime.CancelAsync().ConfigureAwait(false);
+        var chat = Session.Chat;
+        chat.Event -= OnEvent;
+        if (chat is IExecutionModeSession modes) modes.ExecutionModeChanged -= OnModeChanged;
+        if (chat is NativeCSharpChatSession native) native.BackgroundCommandsChanged -= OnBackgroundCommandsChanged;
+        DetachInteraction();
         await Session.DisposeAsync().ConfigureAwait(false);
+        _lifetime.Dispose();
     }
 }

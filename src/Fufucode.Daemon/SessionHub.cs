@@ -6,24 +6,24 @@ namespace Fufucode.Daemon;
 
 /// <summary>
 /// 宿主进程里全部活会话的唯一持有者。会话按需从磁盘装载；没有订阅者、没在跑、没被命令钉住，
-/// 且闲置超过宽限期才卸载。装载、订阅与卸载都过同一把门，订阅不会落到正在卸载的会话上。
+/// 且闲置超过宽限期才卸载。装载、订阅、替换（移动 / 分叉交接）与卸载都过同一把门，订阅不会落到正在卸载的会话上。
 /// </summary>
-internal sealed class SessionHub(PersistentSessionManager manager, TimeSpan idleGrace, HostLog log) : IAsyncDisposable
+internal sealed class SessionHub(HostServices services, TimeSpan idleGrace) : IAsyncDisposable
 {
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly Dictionary<string, HubSession> _live = new(StringComparer.Ordinal);
     private bool _disposed;
 
-    public PersistentSessionManager Manager => manager;
+    public PersistentSessionManager Manager => services.Manager;
 
-    public async Task<HubSession> SubscribeAsync(string sessionId, IFrameSink sink, string? epoch, long since,
-        Func<HostSubscribeResult, bool> respond, CancellationToken cancellationToken)
+    public async Task<HubSession> SubscribeAsync(HostSubscribeArgs args, IFrameSink sink, Func<HostSubscribeResult, bool> respond,
+        CancellationToken cancellationToken)
     {
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            var session = await GetOrLoadLockedAsync(sessionId, cancellationToken).ConfigureAwait(false);
-            session.Subscribe(sink, epoch, since, respond);
+            var session = await GetOrLoadLockedAsync(args.SessionId, args.Environment, cancellationToken).ConfigureAwait(false);
+            await session.SubscribeAsync(sink, args.Epoch, args.Since, respond, cancellationToken).ConfigureAwait(false);
             return session;
         }
         finally { _gate.Release(); }
@@ -35,14 +35,16 @@ internal sealed class SessionHub(PersistentSessionManager manager, TimeSpan idle
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            var session = await GetOrLoadLockedAsync(sessionId, cancellationToken).ConfigureAwait(false);
+            var session = await GetOrLoadLockedAsync(sessionId, null, cancellationToken).ConfigureAwait(false);
             return (session, session.Pin());
         }
         finally { _gate.Release(); }
     }
 
+    /// <summary>新建会话；模式 / 模型 / 思考级别在交给任何客户端之前设好并落盘，任一步失败就不留下这条会话的活实例。</summary>
     public async Task<HostSessionInfo> CreateAsync(HostCreateArgs args, CancellationToken cancellationToken)
     {
+        var manager = services.Manager;
         var path = AppDataLayout.NormalizeProjectPath(args.ProjectPath);
         if (!Directory.Exists(path)) throw new DirectoryNotFoundException($"项目目录不存在：{path}");
         if (manager.GetProjectTrustStatus(path).RequiresDecision)
@@ -53,26 +55,41 @@ internal sealed class SessionHub(PersistentSessionManager manager, TimeSpan idle
         var backend = string.IsNullOrWhiteSpace(args.Backend) ? manager.PreferredBackend : BackendCapabilities.Parse(args.Backend);
         if (!manager.IsBackendAvailable(backend))
             throw new InvalidOperationException($"后端 '{BackendCapabilities.For(backend).Name}' 未安装或不可用。");
+        HubSession session;
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            var created = await manager.CreateAsync(path, args.Name, cancellationToken, backend).ConfigureAwait(false);
-            var session = Track(created);
-            ScheduleIdleCheck(session);
-            return session.Info;
+            PersistentSession created;
+            using (services.Environments.Use(args.Environment))
+                created = await manager.CreateAsync(path, args.Name, cancellationToken, backend).ConfigureAwait(false);
+            session = Track(created);
         }
         finally { _gate.Release(); }
+
+        try
+        {
+            using (session.Pin())
+                await session.ConfigureAsync(args.Model, args.ThinkingLevel, args.ExecutionMode, cancellationToken)
+                    .ConfigureAwait(false);
+        }
+        catch
+        {
+            await RemoveAsync(session, () => true).ConfigureAwait(false);
+            throw;
+        }
+        ScheduleIdleCheck(session);
+        return session.Info;
     }
 
     public async Task<IReadOnlyList<SessionForkPoint>> ForkPointsAsync(string sessionId, CancellationToken cancellationToken)
     {
         var (session, pin) = await AcquireAsync(sessionId, cancellationToken).ConfigureAwait(false);
-        using (pin) return await SessionForks.PointsAsync(session.Session, cancellationToken).ConfigureAwait(false);
+        using (pin) return await session.ForkPointsAsync(cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
-    /// 分叉出新会话并由宿主持有。原生会话分叉后父会话照常可用；Pi 系后端把运行中的进程交给子会话，
+    /// 分叉出新会话并由宿主持有，工具环境沿用父会话。原生会话分叉后父会话照常可用；Pi 系后端把运行中的进程交给子会话，
     /// 父会话的活实例随之作废，这里把它卸载，订阅者收到 closed 帧后重新订阅即重新装载。
     /// </summary>
     public async Task<HostForkResult> ForkAsync(HostForkArgs args, CancellationToken cancellationToken)
@@ -82,13 +99,7 @@ internal sealed class SessionHub(PersistentSessionManager manager, TimeSpan idle
         SessionForkResult? fork = null;
         try
         {
-            fork = await manager.ForkAsync(parent.Session, args.EntryId, cancellationToken).ConfigureAwait(false);
-            await SessionForks.CarryOverAsync(parent.Session, fork.Session, cancellationToken).ConfigureAwait(false);
-        }
-        catch
-        {
-            if (fork is not null) await fork.Session.DisposeAsync().ConfigureAwait(false);
-            throw;
+            fork = await parent.ForkAsync(args.EntryId, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -96,31 +107,35 @@ internal sealed class SessionHub(PersistentSessionManager manager, TimeSpan idle
             if (fork is not null && parent.Session.Session.Backend != BackendId.NativeCSharp) await RetireAsync(parent).ConfigureAwait(false);
         }
 
-        HubSession child;
-        await _gate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
-        try
-        {
-            if (_disposed)
-            {
-                await fork.Session.DisposeAsync().ConfigureAwait(false);
-                throw new ObjectDisposedException(nameof(SessionHub));
-            }
-            child = Track(fork.Session);
-        }
-        finally { _gate.Release(); }
-        ScheduleIdleCheck(child);
+        var child = await AdoptAsync(fork.Session).ConfigureAwait(false);
         return new(child.Info, fork.ParentSessionId, fork.ForkEntryId);
+    }
+
+    /// <summary>
+    /// 把会话移到另一个项目。会话文件换了位置、工作区换了根，旧的活实例作废：先卸载它（订阅者收到 closed 帧），
+    /// 再按新位置装载同一会话 ID，工具环境沿用。
+    /// </summary>
+    public async Task<HostMoved> MoveAsync(HostMoveArgs args, CancellationToken cancellationToken)
+    {
+        var (source, pin) = await AcquireAsync(args.SessionId, cancellationToken).ConfigureAwait(false);
+        SessionMoveResult moved;
+        using (pin)
+            moved = await source.MoveAsync(args, cancellationToken).ConfigureAwait(false);
+        var session = await AdoptAsync(moved.Session, replacing: source).ConfigureAwait(false);
+        return new(session.Info, moved.TargetProject.Path, moved.TargetProjectName, moved.TargetSectionName,
+            moved.CreatedProject, moved.RelocatedAssets);
     }
 
     public IReadOnlyList<HostSessionInfo> List(string? projectPath)
     {
-        var metadata = manager.Metadata;
+        var metadata = services.Manager.Metadata;
         var filter = string.IsNullOrWhiteSpace(projectPath) ? null : AppDataLayout.NormalizeProjectPath(projectPath);
         var comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
         return metadata.ListProjects()
             .Where(project => filter is null || comparer.Equals(project.Path, filter))
             .SelectMany(project => metadata.ListSessions(project.Id).Select(session => new HostSessionInfo(session.Id,
-                project.Id, project.Path, SessionTitles.Display(session), BackendCapabilities.StorageId(session.Backend))))
+                project.Id, project.Path, SessionTitles.Display(session), BackendCapabilities.StorageId(session.Backend),
+                session.ParentSessionId)))
             .ToArray();
     }
 
@@ -128,7 +143,7 @@ internal sealed class SessionHub(PersistentSessionManager manager, TimeSpan idle
     {
         HubSession[] sessions;
         lock (_live) sessions = [.. _live.Values];
-        return sessions.Select(s => new HostLiveSession(s.Info.Id, s.Status.Activity, s.SubscriberCount, s.Busy)).ToArray();
+        return sessions.Select(s => new HostLiveSession(s.Info.Id, s.State.Activity, s.SubscriberCount, s.Busy)).ToArray();
     }
 
     public bool AnyBusy
@@ -139,14 +154,47 @@ internal sealed class SessionHub(PersistentSessionManager manager, TimeSpan idle
         }
     }
 
-    private async Task<HubSession> GetOrLoadLockedAsync(string sessionId, CancellationToken cancellationToken)
+    /// <summary>
+    /// 移动 / 分叉产生的会话已经打开，直接交给宿主持有。<paramref name="replacing"/> 是同一会话 ID 的旧活实例，
+    /// 在同一把门内卸载，期间到来的订阅只会看到新实例。
+    /// </summary>
+    private async Task<HubSession> AdoptAsync(PersistentSession opened, HubSession? replacing = null)
+    {
+        HubSession session;
+        await _gate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+        try
+        {
+            if (_disposed)
+            {
+                await opened.DisposeAsync().ConfigureAwait(false);
+                throw new ObjectDisposedException(nameof(SessionHub));
+            }
+            if (replacing is not null)
+            {
+                lock (_live)
+                    if (_live.TryGetValue(replacing.Info.Id, out var current) && ReferenceEquals(current, replacing))
+                        _live.Remove(replacing.Info.Id);
+                try { await replacing.DisposeAsync().ConfigureAwait(false); }
+                catch (Exception e) { services.Log.Write("retire " + replacing.Info.Id + " failed: " + e.Message); }
+            }
+            session = Track(opened);
+        }
+        finally { _gate.Release(); }
+        ScheduleIdleCheck(session);
+        return session;
+    }
+
+    private async Task<HubSession> GetOrLoadLockedAsync(string sessionId, IReadOnlyDictionary<string, string>? environment,
+        CancellationToken cancellationToken)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         lock (_live)
             if (_live.TryGetValue(sessionId, out var live)) return live;
-        // 续接的前半段是同步的 JSON / SQLite / 历史解析，放到线程池上。
-        var resumed = await Task.Run(() => manager.ResumeAsync(sessionId, cancellationToken), cancellationToken)
-            .ConfigureAwait(false);
+        // 续接的前半段是同步的 JSON / SQLite / 历史解析，放到线程池上；环境在装载期间挂在当前异步流上。
+        PersistentSession resumed;
+        using (services.Environments.Use(environment))
+            resumed = await Task.Run(() => services.Manager.ResumeAsync(sessionId, cancellationToken), cancellationToken)
+                .ConfigureAwait(false);
         var session = Track(resumed);
         ScheduleIdleCheck(session);
         return session;
@@ -154,7 +202,7 @@ internal sealed class SessionHub(PersistentSessionManager manager, TimeSpan idle
 
     private HubSession Track(PersistentSession session)
     {
-        var tracked = new HubSession(session, ScheduleIdleCheck);
+        var tracked = new HubSession(session, services, ScheduleIdleCheck);
         lock (_live) _live[tracked.Info.Id] = tracked;
         return tracked;
     }
@@ -181,10 +229,11 @@ internal sealed class SessionHub(PersistentSessionManager manager, TimeSpan idle
                 if (!_live.TryGetValue(session.Info.Id, out var current) || !ReferenceEquals(current, session)) return;
                 _live.Remove(session.Info.Id);
             }
+            services.Environments.Forget(session.Info.Id);
             // 在门内释放：同一会话的下一次装载必须等旧持有者完全放手。
             await session.DisposeAsync().ConfigureAwait(false);
         }
-        catch (Exception e) { log.Write("unload " + session.Info.Id + " failed: " + e.Message); }
+        catch (Exception e) { services.Log.Write("unload " + session.Info.Id + " failed: " + e.Message); }
         finally { _gate.Release(); }
     }
 
@@ -204,7 +253,7 @@ internal sealed class SessionHub(PersistentSessionManager manager, TimeSpan idle
             foreach (var session in sessions)
             {
                 try { await session.DisposeAsync().ConfigureAwait(false); }
-                catch (Exception e) { log.Write("dispose " + session.Info.Id + " failed: " + e.Message); }
+                catch (Exception e) { services.Log.Write("dispose " + session.Info.Id + " failed: " + e.Message); }
             }
         }
         finally { _gate.Release(); }

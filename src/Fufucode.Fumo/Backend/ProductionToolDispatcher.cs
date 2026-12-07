@@ -50,6 +50,8 @@ public sealed partial class ProductionToolDispatcher : IPureToolDispatcher, ICap
     public Security.SecurityPolicyEvaluator? SecurityEvaluator { get; set; }
     /// <summary>覆盖进程级 FUMO 高级设置（测试或独立宿主使用）；null 时读 <see cref="FumoRuntimeSettings"/>。</summary>
     public Func<FumoSettings?>? FumoSettingsProvider { get; set; }
+    /// <summary>命令进程使用的环境；null 继承当前进程。见 <see cref="KernelHost.ProcessEnvironment"/>。</summary>
+    public IReadOnlyDictionary<string, string>? ProcessEnvironment { get; init; }
     private bool SecurityReadable(string path) => SecurityEvaluator is null ||
         SecurityEvaluator.FileAction(path) == Security.SecurityAction.Allow;
 

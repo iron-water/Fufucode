@@ -19,6 +19,16 @@ internal sealed class HostConnection(HostRuntime runtime, WebSocket socket) : IF
 
     private static readonly object Responded = new();
 
+    private static readonly HashSet<string> SessionOps =
+    [
+        HostProtocol.Ops.Send, HostProtocol.Ops.Stop, HostProtocol.Ops.Approve, HostProtocol.Ops.RespondDialog,
+        HostProtocol.Ops.DequeueLast, HostProtocol.Ops.ContextNote, HostProtocol.Ops.RetryLast, HostProtocol.Ops.History,
+        HostProtocol.Ops.Models, HostProtocol.Ops.ThinkingLevels, HostProtocol.Ops.SetModel, HostProtocol.Ops.SetThinking,
+        HostProtocol.Ops.SetMode, HostProtocol.Ops.Reconnect, HostProtocol.Ops.Rename, HostProtocol.Ops.Compact,
+        HostProtocol.Ops.Kernel, HostProtocol.Ops.Inspect, HostProtocol.Ops.GenerateTitle, HostProtocol.Ops.StopSubagent,
+        HostProtocol.Ops.ResumeSubagent,
+    ];
+
     private readonly Channel<byte[]> _outbound = Channel.CreateBounded<byte[]>(
         new BoundedChannelOptions(OutboundCapacity) { SingleReader = true, FullMode = BoundedChannelFullMode.Wait });
     private readonly CancellationTokenSource _aborted = new();
@@ -138,28 +148,7 @@ internal sealed class HostConnection(HostRuntime runtime, WebSocket socket) : IF
     {
         try
         {
-            object result = request.Op switch
-            {
-                HostProtocol.Ops.Status => runtime.Status(),
-                HostProtocol.Ops.Shutdown => runtime.RequestShutdown(Args<HostShutdownArgs>(request).Force)
-                    ? new { accepted = true }
-                    : throw new InvalidOperationException("busy"),
-                HostProtocol.Ops.List => runtime.Hub.List(Args<HostListArgs>(request).ProjectPath),
-                HostProtocol.Ops.Create => await runtime.Hub.CreateAsync(Args<HostCreateArgs>(request), cancellationToken)
-                    .ConfigureAwait(false),
-                HostProtocol.Ops.Subscribe => await SubscribeAsync(request, cancellationToken).ConfigureAwait(false),
-                HostProtocol.Ops.Unsubscribe => Unsubscribe(Args<HostSessionArgs>(request).SessionId),
-                HostProtocol.Ops.Send => await SendAsync(Args<HostSendArgs>(request), cancellationToken).ConfigureAwait(false),
-                HostProtocol.Ops.Stop => await StopAsync(Args<HostSessionArgs>(request).SessionId, cancellationToken)
-                    .ConfigureAwait(false),
-                HostProtocol.Ops.ForkPoints => await runtime.Hub.ForkPointsAsync(Args<HostSessionArgs>(request).SessionId,
-                    cancellationToken).ConfigureAwait(false),
-                HostProtocol.Ops.Fork => await runtime.Hub.ForkAsync(Args<HostForkArgs>(request), cancellationToken)
-                    .ConfigureAwait(false),
-                HostProtocol.Ops.Approve => await ApproveAsync(Args<HostApproveArgs>(request), cancellationToken)
-                    .ConfigureAwait(false),
-                _ => throw new NotSupportedException($"未知操作：{request.Op}"),
-            };
+            var result = await DispatchAsync(request, cancellationToken).ConfigureAwait(false);
             if (!ReferenceEquals(result, Responded)) Reply(request.Id, result);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
@@ -169,11 +158,97 @@ internal sealed class HostConnection(HostRuntime runtime, WebSocket socket) : IF
         }
     }
 
+    private async Task<object?> DispatchAsync(HostRequest request, CancellationToken token)
+    {
+        var hub = runtime.Hub;
+        switch (request.Op)
+        {
+            case HostProtocol.Ops.Status: return runtime.Status();
+            case HostProtocol.Ops.Shutdown:
+                return runtime.RequestShutdown(Args<HostShutdownArgs>(request).Force)
+                    ? new { accepted = true }
+                    : throw new InvalidOperationException("busy");
+            case HostProtocol.Ops.List: return hub.List(Args<HostListArgs>(request).ProjectPath);
+            case HostProtocol.Ops.Create: return await hub.CreateAsync(Args<HostCreateArgs>(request), token).ConfigureAwait(false);
+            case HostProtocol.Ops.Subscribe: return await SubscribeAsync(request, token).ConfigureAwait(false);
+            case HostProtocol.Ops.Unsubscribe: return Unsubscribe(Args<HostSessionArgs>(request).SessionId);
+            case HostProtocol.Ops.ForkPoints:
+                return await hub.ForkPointsAsync(Args<HostSessionArgs>(request).SessionId, token).ConfigureAwait(false);
+            case HostProtocol.Ops.Fork: return await hub.ForkAsync(Args<HostForkArgs>(request), token).ConfigureAwait(false);
+            case HostProtocol.Ops.Move: return await hub.MoveAsync(Args<HostMoveArgs>(request), token).ConfigureAwait(false);
+        }
+
+        // 其余操作都落在一个活会话上：钉住它，执行期间不被闲置卸载。
+        if (!SessionOps.Contains(request.Op)) throw new NotSupportedException($"未知操作：{request.Op}");
+        var sessionId = HostProtocol.Read<HostSessionArgs>(request.Args).SessionId;
+        if (string.IsNullOrWhiteSpace(sessionId)) throw new ArgumentException("缺少 sessionId。");
+        var (session, pin) = await hub.AcquireAsync(sessionId, token).ConfigureAwait(false);
+        using (pin)
+        {
+            switch (request.Op)
+            {
+                case HostProtocol.Ops.Send:
+                    await session.SendAsync(Client, Args<HostSendArgs>(request)).ConfigureAwait(false);
+                    return new { accepted = true };
+                case HostProtocol.Ops.Stop:
+                    await session.StopAsync().ConfigureAwait(false);
+                    return new { stopped = true };
+                case HostProtocol.Ops.Approve:
+                    var approve = Args<HostApproveArgs>(request);
+                    return await session.ApproveAsync(Client, approve.ApprovalId, approve.Decision, token).ConfigureAwait(false);
+                case HostProtocol.Ops.RespondDialog:
+                    await session.RespondDialogAsync(Args<HostDialogArgs>(request), token).ConfigureAwait(false);
+                    return new { accepted = true };
+                case HostProtocol.Ops.DequeueLast: return session.DequeueLast();
+                case HostProtocol.Ops.ContextNote:
+                    session.AddContextNote(Args<HostTextArgs>(request).Text);
+                    return new { accepted = true };
+                case HostProtocol.Ops.RetryLast: return new HostTextResult(await session.RetryLastAsync(Client).ConfigureAwait(false));
+                case HostProtocol.Ops.History: return await session.HistoryAsync(token).ConfigureAwait(false);
+                case HostProtocol.Ops.Models: return await session.ModelsAsync(token).ConfigureAwait(false);
+                case HostProtocol.Ops.ThinkingLevels: return await session.ThinkingLevelsAsync(token).ConfigureAwait(false);
+                case HostProtocol.Ops.SetModel:
+                    var model = Args<HostSetModelArgs>(request);
+                    await session.SetModelAsync(model.Model, model.ThinkingLevel, token).ConfigureAwait(false);
+                    return session.State;
+                case HostProtocol.Ops.SetThinking:
+                    await session.SetThinkingAsync(Args<HostTextArgs>(request).Text, token).ConfigureAwait(false);
+                    return session.State;
+                case HostProtocol.Ops.SetMode:
+                    await session.SetModeAsync(Args<HostTextArgs>(request).Text, token).ConfigureAwait(false);
+                    return session.State;
+                case HostProtocol.Ops.Reconnect:
+                    await session.ReconnectAsync(Args<HostReconnectArgs>(request).Endpoint, token).ConfigureAwait(false);
+                    return session.State;
+                case HostProtocol.Ops.Rename:
+                    var rename = Args<HostRenameArgs>(request);
+                    await session.RenameAsync(rename.Name, rename.UserSet, token).ConfigureAwait(false);
+                    return session.Info;
+                case HostProtocol.Ops.Compact:
+                    return new HostTextResult(await session.CompactAsync(Args<HostCompactArgs>(request).Aggressive, token)
+                        .ConfigureAwait(false));
+                case HostProtocol.Ops.Kernel:
+                    await session.KernelAsync(Args<HostKernelArgs>(request).Command, token).ConfigureAwait(false);
+                    return new { accepted = true };
+                case HostProtocol.Ops.Inspect: return await session.InspectAsync(token).ConfigureAwait(false);
+                case HostProtocol.Ops.GenerateTitle:
+                    var title = await session.GenerateTitleAsync(Args<HostTitleArgs>(request), token).ConfigureAwait(false);
+                    return title is null ? null : new HostTextResult(title);
+                case HostProtocol.Ops.StopSubagent:
+                    return await session.StopSubagentAsync(Args<HostSubagentArgs>(request).JobId, token).ConfigureAwait(false);
+                case HostProtocol.Ops.ResumeSubagent:
+                    var resume = Args<HostSubagentArgs>(request);
+                    return await session.ResumeSubagentAsync(resume.JobId, resume.Prompt, token).ConfigureAwait(false);
+                default: throw new NotSupportedException($"未知操作：{request.Op}");
+            }
+        }
+    }
+
     private async Task<object> SubscribeAsync(HostRequest request, CancellationToken cancellationToken)
     {
         var args = Args<HostSubscribeArgs>(request);
-        var session = await runtime.Hub.SubscribeAsync(args.SessionId, this, args.Epoch, args.Since,
-            result => TryDeliver(Message(request.Id, result)), cancellationToken).ConfigureAwait(false);
+        var session = await runtime.Hub.SubscribeAsync(args, this, result => TryDeliver(Message(request.Id, result)),
+            cancellationToken).ConfigureAwait(false);
         _subscriptions[args.SessionId] = session;
         // 订阅与断开赛跑：断开的清理已经跑过，就由这里撤销刚加上的订阅。
         if (_closed && _subscriptions.TryRemove(args.SessionId, out var late)) late.Unsubscribe(this);
@@ -184,26 +259,6 @@ internal sealed class HostConnection(HostRuntime runtime, WebSocket socket) : IF
     {
         if (_subscriptions.TryRemove(sessionId, out var session)) session.Unsubscribe(this);
         return new { unsubscribed = session is not null };
-    }
-
-    private async Task<object> SendAsync(HostSendArgs args, CancellationToken cancellationToken)
-    {
-        var (session, pin) = await runtime.Hub.AcquireAsync(args.SessionId, cancellationToken).ConfigureAwait(false);
-        using (pin) await session.SendAsync(Client, args, runtime.Hub.Manager.Metadata).ConfigureAwait(false);
-        return new { accepted = true };
-    }
-
-    private async Task<object> StopAsync(string sessionId, CancellationToken cancellationToken)
-    {
-        var (session, pin) = await runtime.Hub.AcquireAsync(sessionId, cancellationToken).ConfigureAwait(false);
-        using (pin) await session.StopAsync(cancellationToken).ConfigureAwait(false);
-        return new { stopped = true };
-    }
-
-    private async Task<object> ApproveAsync(HostApproveArgs args, CancellationToken cancellationToken)
-    {
-        var (session, pin) = await runtime.Hub.AcquireAsync(args.SessionId, cancellationToken).ConfigureAwait(false);
-        using (pin) return await session.ApproveAsync(Client, args.ApprovalId, args.Decision, cancellationToken).ConfigureAwait(false);
     }
 
     private static T Args<T>(HostRequest request) => HostProtocol.Read<T>(request.Args);

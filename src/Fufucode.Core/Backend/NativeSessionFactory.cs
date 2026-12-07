@@ -72,6 +72,7 @@ public static class NativeSessionFactory
             scripts: scripts,
             compactionThreshold: () => activeEngine?.CompactionThreshold ?? parameters.CompactionThreshold);
         var builtin = new ProductionToolDispatcher(workspaceRoot) { SecurityEvaluator = evaluator, CommandServices = host.ApplicationServices,
+            ProcessEnvironment = host.ProcessEnvironment,
             EnforceReadBeforeEdit = true,
             WriteIsolation = call =>
             {
@@ -177,6 +178,7 @@ public static class NativeSessionFactory
                 GetImageNormalizer = () => builtin.ImageNormalizer,
                 CommandServices = host.ApplicationServices,
                 HostExecutionAudit = builtin.HostExecutionAudit,
+                ProcessEnvironment = host.ProcessEnvironment,
             };
             subagents = new SubagentRuntime(
                 client,
