@@ -26,7 +26,7 @@ public sealed class FumoHostClient : IAsyncDisposable
     private const int MaxMessageBytes = 256 * 1024 * 1024;
 
     private readonly ClientWebSocket _socket = new();
-    private sealed record Pending(string Op, TaskCompletionSource<JsonElement> Reply);
+    private sealed record Pending(string Op, TaskCompletionSource<(JsonElement Result, long Frames)> Reply);
 
     private readonly ConcurrentDictionary<long, Pending> _pending = new();
     private readonly Channel<HostFrame> _frames = Channel.CreateUnbounded<HostFrame>(new() { SingleWriter = true });
@@ -34,6 +34,7 @@ public sealed class FumoHostClient : IAsyncDisposable
     private readonly CancellationTokenSource _closing = new();
     private Task _reader = Task.CompletedTask;
     private long _nextId;
+    private long _framesDispatched;
     private bool _closed;
     private int _disposed;
 
@@ -86,10 +87,15 @@ public sealed class FumoHostClient : IAsyncDisposable
     public async Task<T> RequestAsync<T>(string op, object? args, CancellationToken cancellationToken = default) =>
         HostProtocol.Read<T>(await RequestAsync(op, args, cancellationToken).ConfigureAwait(false));
 
-    public async Task<JsonElement> RequestAsync(string op, object? args, CancellationToken cancellationToken = default)
+    public async Task<JsonElement> RequestAsync(string op, object? args, CancellationToken cancellationToken = default) =>
+        (await RequestWithWatermarkAsync(op, args, cancellationToken).ConfigureAwait(false)).Result;
+
+    /// <summary>返回应答结果以及在该应答之前已经写入 <see cref="Frames"/> 的帧数，供订阅代理做读己所写屏障。</summary>
+    internal async Task<(JsonElement Result, long Frames)> RequestWithWatermarkAsync(string op, object? args,
+        CancellationToken cancellationToken = default)
     {
         var id = Interlocked.Increment(ref _nextId);
-        var reply = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reply = new TaskCompletionSource<(JsonElement Result, long Frames)>(TaskCreationOptions.RunContinuationsAsynchronously);
         _pending[id] = new(op, reply);
         try
         {
@@ -151,11 +157,12 @@ public sealed class FumoHostClient : IAsyncDisposable
     {
         if (message.T == HostMessage.FrameKind && message.Frame is { } frame)
         {
+            Interlocked.Increment(ref _framesDispatched);
             _frames.Writer.TryWrite(frame);
             return;
         }
         if (message.T != HostMessage.Response || message.Id is not { } id || !_pending.TryGetValue(id, out var pending)) return;
-        if (message.Ok == true) pending.Reply.TrySetResult(message.Result ?? default);
+        if (message.Ok == true) pending.Reply.TrySetResult((message.Result ?? default, Volatile.Read(ref _framesDispatched)));
         else pending.Reply.TrySetException(new HostRequestException(pending.Op, message.Error ?? "宿主拒绝了请求。"));
     }
 

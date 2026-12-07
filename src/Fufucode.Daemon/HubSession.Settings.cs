@@ -169,48 +169,88 @@ internal sealed partial class HubSession
 
     /// <summary>换端点：新的模型客户端在会话空闲时热切换，失败恢复原设置。</summary>
     public Task ReconnectAsync(CompatibleEndpoint endpoint, CancellationToken cancellationToken) =>
-        MaintainAsync(async () =>
+        MaintainAsync(() => SwapModelClientAsync(endpoint, persistSettings: true, cancellationToken), cancellationToken);
+
+    internal bool NeedsEndpointSync(CompatibleEndpoint configured)
+    {
+        lock (_imageGate) return _endpoint != configured;
+    }
+
+    /// <summary>
+    /// 磁盘 settings.json 被外部进程（CLI / Magpie / 其他端）更新后，在会话空闲且无订阅者（或原无端点）时同步模型客户端。
+    /// 正在运行或已有活跃订阅者且已配置端点时不打扰，确保并发安全。
+    /// </summary>
+    internal async Task SyncEndpointIfIdleAsync(CompatibleEndpoint endpoint, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(endpoint.BaseUrl) || string.IsNullOrWhiteSpace(endpoint.ModelId)) return;
+        if (Session.Chat is not NativeCSharpChatSession) return;
+        await _operations.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
         {
-            ArgumentNullException.ThrowIfNull(endpoint);
-            if (Session.Chat is not NativeCSharpChatSession chat)
-                throw new InvalidOperationException("当前会话不是可热切换的 FUMO 原生会话。");
-            var settings = _services.Manager.Settings;
-            var previous = settings.Current;
-            IPureModelClient? client = null;
-            try
+            lock (_gate)
             {
-                var key = await _services.Credentials.ResolveAsync(endpoint.ApiKeyEnvironmentVariable, cancellationToken)
-                    .ConfigureAwait(false);
-                client = ModelApi.CreateClient(endpoint.Api, endpoint.BaseUrl, key, endpoint.ModelId);
+                if (_closed || _workerPending || _activity != SessionActivity.Idle || _queue.Count != 0) return;
+                if (_subscribers.Count > 0 && _endpoint is not null) return;
+            }
+            lock (_imageGate)
+                if (_endpoint == endpoint) return;
+            using (ReserveIdle())
+                await SwapModelClientAsync(endpoint, persistSettings: false, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            _services.Log.Write($"sync endpoint {Info.Id} failed: {e.Message}");
+        }
+        finally
+        {
+            _operations.Release();
+            RefreshState();
+        }
+    }
+
+    private async Task SwapModelClientAsync(CompatibleEndpoint endpoint, bool persistSettings, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(endpoint);
+        if (Session.Chat is not NativeCSharpChatSession chat)
+            throw new InvalidOperationException("当前会话不是可热切换的 FUMO 原生会话。");
+        var settings = _services.Manager.Settings;
+        var previous = settings.Current;
+        IPureModelClient? client = null;
+        try
+        {
+            var key = await _services.Credentials.ResolveAsync(endpoint.ApiKeyEnvironmentVariable, cancellationToken)
+                .ConfigureAwait(false);
+            client = ModelApi.CreateClient(endpoint.Api, endpoint.BaseUrl, key, endpoint.ModelId);
+            if (persistSettings)
                 settings.Update(s => s with { Endpoint = endpoint, SelectedModel = endpoint.ModelId });
 
-                async Task<long?> ContextLength(string? requested, CancellationToken token)
-                {
-                    var target = string.IsNullOrWhiteSpace(requested) ? endpoint.ModelId : requested;
-                    using var catalog = new ModelCatalogClient();
-                    var entries = await catalog.ListAsync(endpoint.BaseUrl, key, token, endpoint.Api).ConfigureAwait(false);
-                    return entries.FirstOrDefault(e => string.Equals(e.Id, target, StringComparison.OrdinalIgnoreCase))?.ContextLength;
-                }
-
-                await chat.ReplaceModelClientAsync(client, endpoint.ModelId, ContextLength, supportsImages: true, cancellationToken)
-                    .ConfigureAwait(false);
-                client = null;
-                lock (_imageGate)
-                {
-                    _endpoint = endpoint;
-                    _nativeProbeModel = endpoint.ModelId;
-                    _probeModel = null;
-                    _probe = null;
-                    _contextWindows.Clear();
-                }
-            }
-            catch
+            async Task<long?> ContextLength(string? requested, CancellationToken token)
             {
-                (client as IDisposable)?.Dispose();
-                settings.Update(_ => previous);
-                throw;
+                var target = string.IsNullOrWhiteSpace(requested) ? endpoint.ModelId : requested;
+                using var catalog = new ModelCatalogClient();
+                var entries = await catalog.ListAsync(endpoint.BaseUrl, key, token, endpoint.Api).ConfigureAwait(false);
+                return entries.FirstOrDefault(e => string.Equals(e.Id, target, StringComparison.OrdinalIgnoreCase))?.ContextLength;
             }
-        }, cancellationToken);
+
+            await chat.ReplaceModelClientAsync(client, endpoint.ModelId, ContextLength, supportsImages: true, cancellationToken)
+                .ConfigureAwait(false);
+            client = null;
+            lock (_imageGate)
+            {
+                _endpoint = endpoint;
+                _nativeProbeModel = endpoint.ModelId;
+                _probeModel = null;
+                _probe = null;
+                _contextWindows.Clear();
+            }
+        }
+        catch
+        {
+            (client as IDisposable)?.Dispose();
+            if (persistSettings) settings.Update(_ => previous);
+            throw;
+        }
+    }
 
     /// <summary>工作台操作：串行执行，期间会话不接受新发送。</summary>
     private async Task MaintainAsync(Func<Task> operation, CancellationToken cancellationToken)
@@ -259,28 +299,34 @@ internal sealed partial class HubSession
         var settings = _services.Manager.Settings.Current;
         _endpoint = settings.Endpoint;
         _nativeProbeModel = string.IsNullOrWhiteSpace(_endpoint?.ModelId) ? settings.SelectedModel : _endpoint.ModelId;
-        native.ConfigureImageCapabilityGate(requested => ImagesAllowed(requested ?? Session.Chat.CurrentModel, waitForProbe: false));
+        native.ConfigureImageCapabilityGate(requested => ImagesAllowed(requested ?? Session.Chat.CurrentModel, startProbe: true));
         // 图片转码 / 缩放器（FUI 的 ProjectImage，依赖 SkiaSharp 与 FUI 解码器）还不在宿主里：
         // read_file 仍可读 PNG / JPEG / WebP / GIF，其他格式由内核如实报错。见 fumohost-scope §12.5。
     }
 
-    private bool ImagesAllowed(string? model) => ImagesAllowed(model, waitForProbe: false) == true;
+    /// <summary>状态快照里只读已缓存的探测结果，不在切换模型或每次刷新状态时发额外的 /models 请求。</summary>
+    private bool ImagesAllowed(string? model) => ImagesAllowed(model, startProbe: false) == true;
 
     /// <summary>端点声明不支持就是 false；还没探到结果是 null。探测完成后刷新一次状态。</summary>
-    private bool? ImagesAllowed(string? model, bool waitForProbe)
+    private bool? ImagesAllowed(string? model, bool startProbe)
     {
         if (model is not { Length: > 0 } || Session.Chat is not IChatAttachments media) return false;
-        Task<bool?> probe;
+        Task<bool?>? probe;
         lock (_imageGate)
         {
             if (_endpoint is null) return false;
-            probe = ProbeLocked(model);
+            probe = startProbe
+                ? ProbeLocked(model)
+                : _probeModel == model && _probe is { IsFaulted: false, IsCanceled: false } &&
+                  DateTimeOffset.UtcNow - _probeTime < TimeSpan.FromMinutes(5)
+                    ? _probe
+                    : null;
         }
-        if (!probe.IsCompletedSuccessfully) return null;
+        if (probe is null || !probe.IsCompletedSuccessfully) return null;
         return probe.Result != false && (model != _nativeProbeModel || media.CanSendImages);
     }
 
-    private async Task RequireImagesAsync()
+    private async Task<(string Model, bool? Declared)> ProbeImagesAsync()
     {
         var model = Session.Chat.CurrentModel ?? throw new InvalidOperationException("未选择模型，不能发送图片。");
         Task<bool?> probe;
@@ -289,8 +335,12 @@ internal sealed partial class HubSession
             if (_endpoint is null) throw new InvalidOperationException("未配置图片输入所需的模型端点。");
             probe = ProbeLocked(model);
         }
-        var declared = await probe.WaitAsync(_lifetime.Token).ConfigureAwait(false);
-        if (ImagesAllowed(model, waitForProbe: false) != true)
+        return (model, await probe.WaitAsync(_lifetime.Token).ConfigureAwait(false));
+    }
+
+    private void VerifyImagesAllowed(string model, bool? declared)
+    {
+        if (ImagesAllowed(model, startProbe: false) != true)
             throw new InvalidOperationException(declared == false
                 ? $"模型 {model} 不支持图片输入。"
                 : $"无法确认模型 {model} 的图片输入能力。");

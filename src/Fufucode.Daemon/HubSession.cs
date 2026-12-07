@@ -53,6 +53,7 @@ internal sealed partial class HubSession : IAsyncDisposable
 
     // 已接受、但会话还没宣布开工的发送；终态事件后要等会话真正回到空闲才清除，否则紧随其后的发送会变成后续消息。
     private bool _workerPending;
+    private long _turnRevision;
     private Task _settling = Task.CompletedTask;
     private int _maintenance;
 
@@ -207,7 +208,7 @@ internal sealed partial class HubSession : IAsyncDisposable
     {
         var delta = e is SessionEvent.TextAppended or SessionEvent.ThinkingAppended or SessionEvent.ToolCallAppended;
         // 在锁外读会话属性：事件可能在会话自己的锁里引发，反过来持本锁读属性会形成锁序倒置。
-        var props = delta ? null : ReadProps();
+        var props = delta ? null : ReadProps(e is SessionEvent.MessageFinished or SessionEvent.TurnSettled);
         var settle = false;
         lock (_gate)
         {
@@ -251,11 +252,12 @@ internal sealed partial class HubSession : IAsyncDisposable
         await Task.Yield();
         while (Session.Chat.Activity != SessionActivity.Idle && !_lifetime.IsCancellationRequested)
             await Task.Delay(1).ConfigureAwait(false);
-        var props = ReadProps();
+        var props = ReadProps(recountUsage: true);
         bool idle;
         lock (_gate)
         {
             if (_closed) return;
+            if (Session.Chat.Activity == SessionActivity.Idle) _activity = SessionActivity.Idle;
             if (_queue.Count == 0 && _activity == SessionActivity.Idle) _workerPending = false;
             PublishStateLocked(props);
             idle = !_state.Busy;
@@ -282,12 +284,16 @@ internal sealed partial class HubSession : IAsyncDisposable
 
     private sealed record Props(string? Model, bool CanSend, string? ThinkingLevel, string? ExecutionMode, string? Title,
         IReadOnlyList<string> Recoverable, string? Plan, IReadOnlyList<HostBackgroundCommand> Background,
-        IReadOnlyList<NativeSubagentJobSnapshot> Subagents);
+        IReadOnlyList<NativeSubagentJobSnapshot> Subagents, UsageTotals? Usage);
 
-    private Props ReadProps()
+    // 用量按整段历史计算；只在消息落定与回合结束时重算，流式与其他边界沿用上次结果。
+    private volatile UsageTotals? _usage;
+
+    private Props ReadProps(bool recountUsage = false)
     {
         var chat = Session.Chat;
         var native = chat as NativeCSharpChatSession;
+        if (recountUsage || _usage is null) _usage = CountUsage();
         return new(
             chat.CurrentModel,
             chat.CanSend,
@@ -297,7 +303,14 @@ internal sealed partial class HubSession : IAsyncDisposable
             Session.Coordinator.Snapshot.RecoverableQueue.ToArray(),
             native?.CurrentPlanSnippet,
             native?.BackgroundCommands.Select(c => new HostBackgroundCommand(c.Id, c.Command, c.StartedAt)).ToArray() ?? [],
-            native?.ListSubagentJobs() ?? []);
+            native?.ListSubagentJobs() ?? [],
+            _usage);
+    }
+
+    private UsageTotals? CountUsage()
+    {
+        try { return Session.Coordinator.GetUsage().Session; }
+        catch (Exception e) when (e is InvalidOperationException or InvalidDataException) { return null; }
     }
 
     private HostSessionState Compose(Props props)
@@ -306,7 +319,7 @@ internal sealed partial class HubSession : IAsyncDisposable
         return new(_connection, _activity, _lastOutcome, busy, props.CanSend && !busy,
             _activity != SessionActivity.Idle || _queue.Count > 0 || _workerPending, props.Model, props.ThinkingLevel,
             props.ExecutionMode, props.Title, _queue, props.Recoverable, props.Plan, props.Background, props.Subagents,
-            _previousRunInterrupted, ImagesAllowed(props.Model), ContextWindowFor(props.Model));
+            _previousRunInterrupted, ImagesAllowed(props.Model), ContextWindowFor(props.Model), props.Usage);
     }
 
     /// <summary>持锁调用：按序列化结果判断是否变化（记录里的列表按引用比较，不可靠）。</summary>

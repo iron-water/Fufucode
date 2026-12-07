@@ -1,21 +1,38 @@
 using Fufucode.Core.Backend;
 using Fufucode.Core.Extensions;
+using Fufucode.Core.Hosting;
 
 namespace Fufucode.Fui;
 
 internal sealed record FuiRuntimeCatalogInput(
     bool PlanMode,
     IReadOnlyList<PureToolDefinition> NativeTools,
-    IReadOnlyList<(string ExtensionId, Capability Capability)> ExtensionTools,
-    IReadOnlyList<SkillDefinition> Skills,
+    IReadOnlyList<HostExtensionTool> ExtensionTools,
+    IReadOnlyList<HostSkill> Skills,
     bool HasMcpFactSource,
     bool McpAvailable,
-    IReadOnlyList<McpServerConfig> McpServers,
+    IReadOnlyList<HostMcpServer> McpServers,
     bool SubagentsActive,
     IReadOnlyList<NativeSubagentDescriptor> Subagents,
-    IReadOnlyList<ExtensionStatus> Extensions,
+    IReadOnlyList<HostExtension> Extensions,
     IReadOnlyList<ExtensionScanError>? ScanErrors = null,
-    Func<string, bool>? HostToolAllowed = null);
+    Func<string, bool>? HostToolAllowed = null)
+{
+    /// <summary>宿主报告的运行时事实；内置工具定义两端相同，取本进程的。</summary>
+    public static FuiRuntimeCatalogInput From(HostRuntimeFacts facts, bool planMode) => new(
+        planMode,
+        ProductionToolDispatcher.GetBuiltinToolDefinitions(),
+        facts.ExtensionTools,
+        facts.Skills,
+        facts.Mcp is not null,
+        facts.Mcp is { Servers.Count: > 0 },
+        facts.Mcp?.Servers ?? [],
+        facts.SubagentsActive,
+        facts.Subagents,
+        facts.Extensions,
+        facts.ScanErrors,
+        facts.DeclaredTools is { } declared ? declared.ToHashSet(StringComparer.Ordinal).Contains : null);
+}
 
 internal static class FuiRuntimeCatalogBuilder
 {
@@ -31,11 +48,10 @@ internal static class FuiRuntimeCatalogBuilder
 
         if (!input.PlanMode)
         {
-            foreach (var (extensionId, capability) in input.ExtensionTools)
+            foreach (var tool in input.ExtensionTools)
             {
-                var tool = capability.Descriptor.Definition;
                 if (input.HostToolAllowed?.Invoke(tool.Name) == false) continue;
-                capabilities.Add(new(tool.Name, tool.Description, FuiCapabilitySource.Extension, FuiCapabilityKind.Tool, extensionId));
+                capabilities.Add(new(tool.Name, tool.Description, FuiCapabilitySource.Extension, FuiCapabilityKind.Tool, tool.ExtensionId));
             }
 
             if (input.HostToolAllowed?.Invoke(SkillRegistry.ToolName) != false)
@@ -62,32 +78,31 @@ internal static class FuiRuntimeCatalogBuilder
         var failures = new List<FuiExtensionLoadFailure>();
         foreach (var status in input.Extensions)
         {
-            var manifest = status.Manifest;
             if (status.Phase == ExtensionPhase.Failed)
             {
-                failures.Add(new(status.Id, manifest.Name, status.Error ?? "未知错误"));
+                failures.Add(new(status.Id, status.Name, status.Error ?? "未知错误"));
                 continue;
             }
             if (status.Phase == ExtensionPhase.Active)
             {
                 loaded.Add(new(
                     status.Id,
-                    manifest.Name,
-                    manifest.Version,
-                    manifest.Category,
+                    status.Name,
+                    status.Version,
+                    status.Category,
                     toolCounts.GetValueOrDefault(status.Id),
-                    manifest.Description,
+                    status.Description,
                     IsDesktopOnly: false));
             }
             else if (!status.Offered && status.Enabled)
             {
                 loaded.Add(new(
                     status.Id,
-                    manifest.Name,
-                    manifest.Version,
-                    manifest.Category,
+                    status.Name,
+                    status.Version,
+                    status.Category,
                     0,
-                    manifest.Description,
+                    status.Description,
                     IsDesktopOnly: true));
             }
         }
@@ -104,8 +119,8 @@ internal static class FuiRuntimeCatalogBuilder
         var servers = input.McpServers.Select(server => new FuiMcpServerFact(
             server.Name,
             server.Transport,
-            SafeTarget(server),
-            server.Auth?.Type,
+            server.Target,
+            server.AuthType,
             server.Enabled)).ToArray();
 
         return new FuiRuntimeCatalog(
@@ -116,20 +131,5 @@ internal static class FuiRuntimeCatalogBuilder
             input.HasMcpFactSource,
             input.HasMcpFactSource ? null : FuiRuntimeCatalogWorkbench.EmptyMcp,
             input.PlanMode);
-    }
-
-    private static string SafeTarget(McpServerConfig server)
-    {
-        if (server.Transport == "stdio")
-        {
-            var command = string.IsNullOrWhiteSpace(server.Command) ? "未提供命令" : Path.GetFileName(server.Command);
-            var count = server.Args?.Count ?? 0;
-            return command + (count == 0 ? "" : $" · 参数 {count} 项");
-        }
-
-        if (!Uri.TryCreate(server.Url, UriKind.Absolute, out var uri))
-            return string.IsNullOrWhiteSpace(server.Url) ? "未提供 URL" : "URL 无法显示";
-        var path = string.IsNullOrEmpty(uri.AbsolutePath) || uri.AbsolutePath == "/" ? "" : uri.AbsolutePath;
-        return uri.Scheme + "://" + uri.Host + (uri.IsDefaultPort ? "" : ":" + uri.Port) + path;
     }
 }

@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Threading.Channels;
 using Fufucode.Core;
 using Fufucode.Core.Backend;
+using Fufucode.Daemon;
 using Fufucode.Fui;
 
 namespace Fufucode.Fui.Tests;
@@ -183,6 +184,7 @@ internal static class SessionTitleTests
                     Api: ModelApi.OpenAiCompletions)
             });
 
+            await using var host = await HostRuntime.StartAsync(new(layout) { ExtensionRoots = [] });
             await using var session = await FumoTuiSession.OpenAsync(projectDir, dataDir, null, false, CancellationToken.None);
             var defaultTitle = await session.GenerateAutoTitleAsync("拆分 CLI 和 App 运行时", "已确认打包边界", null, CancellationToken.None);
             Eq("重构CLI发布布局", defaultTitle, "loopback auto-title normalizes model reply");

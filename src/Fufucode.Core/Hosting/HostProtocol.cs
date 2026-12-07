@@ -55,6 +55,7 @@ public static class HostProtocol
         public const string GenerateTitle = "session.generateTitle";
         public const string StopSubagent = "session.stopSubagent";
         public const string ResumeSubagent = "session.resumeSubagent";
+        public const string Runtime = "session.runtime";
     }
 
     public static class Frames
@@ -181,22 +182,25 @@ public sealed record HostStatus(string Epoch, int Pid, DateTimeOffset StartedAtU
 
 /// <summary>
 /// <see cref="ExecutionMode"/> / <see cref="Model"/> / <see cref="ThinkingLevel"/> 为 null 时用会话默认；
-/// <see cref="Environment"/> 是工具进程在该会话里使用的环境变量（§8 第 6 条），null 沿用宿主环境。
+/// <see cref="Environment"/> 是工具进程在该会话里使用的环境变量（§8 第 6 条），null 沿用宿主环境；
+/// <see cref="CheckpointsMode"/> 是客户端启动参数给的工作区检查点模式（auto / on / off），null 按项目与全局设置。
 /// </summary>
 public sealed record HostCreateArgs(string ProjectPath, string? Name = null, string? Backend = null, bool Trust = false,
     string? ExecutionMode = null, string? Model = null, string? ThinkingLevel = null,
-    IReadOnlyDictionary<string, string>? Environment = null);
+    IReadOnlyDictionary<string, string>? Environment = null, string? CheckpointsMode = null);
 
 /// <summary>
-/// <see cref="Environment"/> 只在这次订阅让宿主装载会话时生效（§8 第 6 条：打开该会话的客户端的环境，会话卸载前固定）。
+/// <see cref="Environment"/> 与 <see cref="CheckpointsMode"/> 只在这次订阅让宿主装载会话时生效
+/// （§8 第 6 条：打开该会话的客户端的设定，会话卸载前固定）。
 /// </summary>
 public sealed record HostSubscribeArgs(string SessionId, string? Epoch = null, long Since = 0,
-    IReadOnlyDictionary<string, string>? Environment = null);
+    IReadOnlyDictionary<string, string>? Environment = null, string? CheckpointsMode = null);
 
 public sealed record HostSessionArgs(string SessionId);
 
+/// <summary><see cref="ImageHashes"/> 与 <see cref="Images"/> 一一对应：结构化输入里图片的内容哈希，作附件标识保留。</summary>
 public sealed record HostSendArgs(string SessionId, string Text, HostDelivery Delivery = HostDelivery.Immediate,
-    IReadOnlyList<ChatImage>? Images = null);
+    IReadOnlyList<ChatImage>? Images = null, IReadOnlyList<string?>? ImageHashes = null);
 
 /// <summary><see cref="Decision"/>：approve / approve-session / deny。</summary>
 public sealed record HostApproveArgs(string SessionId, string ApprovalId, string Decision);

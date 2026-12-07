@@ -1,12 +1,17 @@
 using System.Text;
 using System.Threading.Channels;
 using Fufucode.App.Abstractions;
+using Fufucode.App.Streaming;
 using Fufucode.Core;
 using Fufucode.Core.Backend;
+using Fufucode.Core.Hosting;
 
 namespace Fufucode.Fui;
 
-/// <summary>Projects block deltas using stable row ids. History is read once, never on a token callback.</summary>
+/// <summary>
+/// 把会话事件按稳定行号投影成 <see cref="TuiEvent"/>。队列与活动只按事件跟踪（事件与帧同序），不回读会话属性；
+/// 历史只在打开或重同步时投影一次，从不在逐字回调里读。
+/// </summary>
 internal sealed class FumoEventProjection(ChannelWriter<TuiEvent> writer, int initialMessages = 0, int initialTools = 0,
     int initialThinking = 0)
 {
@@ -34,11 +39,14 @@ internal sealed class FumoEventProjection(ChannelWriter<TuiEvent> writer, int in
     private int _toolCount = initialTools;
     private int _thinkingCount = initialThinking;
     private int _errorCount;
+    private SessionEvent.QueueChanged? _queue;
+    private SessionActivity _activity;
 
     public int MessageCount { get { lock (_gate) return _messageCount; } }
     public int ToolCount { get { lock (_gate) return _toolCount; } }
     public int ThinkingCount { get { lock (_gate) return _thinkingCount; } }
     public int ErrorCount { get { lock (_gate) return _errorCount; } }
+    public int QueuedCount { get { lock (_gate) return _queue?.QueuedCount ?? 0; } }
 
     public void ExpectUserImages(IReadOnlyList<TuiImage>? images)
     {
@@ -53,21 +61,66 @@ internal sealed class FumoEventProjection(ChannelWriter<TuiEvent> writer, int in
         writer.TryWrite(new TuiEvent.AgentsChanged(seeded));
     }
 
-    public static IReadOnlyList<TuiLine> ReadHistory(PersistentSession session, SessionHistory? history = null) =>
-        ReadHistoryWithSources(session, history).Lines;
+    /// <summary>订阅时的状态：活动与队列从这里接着按事件跟踪；仍在流式输出的消息补成可续写的行。</summary>
+    public void Seed(HostSessionState state, IEnumerable<TimelineEntry> timeline)
+    {
+        lock (_gate)
+        {
+            _activity = state.Activity;
+            _queue = state.Queue.Count == 0
+                ? null
+                : new SessionEvent.QueueChanged(state.Queue.Count, state.Queue.Select(q => q.Text).ToArray())
+                    { Steering = state.Queue.Select(q => q.Steering).ToArray() };
+            foreach (var entry in timeline)
+                if (entry.Message is { IsComplete: false } streaming) SeedStreaming(streaming);
+        }
+    }
+
+    private void SeedStreaming(ChatMessage message)
+    {
+        var draft = new Draft(message.Role, null);
+        _messages[message.Id] = draft;
+        var role = message.Role == MessageRole.User ? "user" : "assistant";
+        for (var i = 0; i < message.Blocks.Count; i++)
+            switch (message.Blocks[i])
+            {
+                case TextBlock t: Row(message.Id, i, role, t.Text); break;
+                case ThinkingBlock t: Row(message.Id, i, "thinking", t.Text); break;
+                case ToolCallBlock t:
+                    var tool = draft.Tools[i] = new(t.ToolName) { Status = t.Status, StatusText = t.StatusText, DurationMs = t.DurationMs };
+                    tool.Arguments.Append(t.InputJson);
+                    Row(message.Id, i, "tool", ToolText(t.ToolName, t.InputJson, t.Status, t.Output ?? t.StatusText),
+                        snapshot: Snapshot(t));
+                    break;
+            }
+    }
+
+    public static IReadOnlyList<TuiLine> ReadHistory(SessionHistory history, IReadOnlyList<PureAgentMessage>? nativeHistory,
+        string? sessionFilePath) =>
+        ReadHistoryWithSources(history, nativeHistory, sessionFilePath).Lines;
+
+    /// <summary>宿主给的历史（<see cref="HostHistory"/>）转成可投影的条目树。</summary>
+    public static SessionHistory ToSessionHistory(HostHistory history)
+    {
+        var tree = new SessionHistory();
+        tree.ApplyEntriesResponse(history.Entries, replace: true);
+        return tree;
+    }
+
+    public static (IReadOnlyList<TuiLine> Lines, IReadOnlyList<string?> Sources) ReadHistoryWithSources(HostHistory history) =>
+        ReadHistoryWithSources(ToSessionHistory(history), history.Native, history.FilePath);
 
     public static (IReadOnlyList<TuiLine> Lines, IReadOnlyList<string?> Sources) ReadHistoryWithSources(
-        PersistentSession session, SessionHistory? history = null)
+        SessionHistory history, IReadOnlyList<PureAgentMessage>? nativeHistory, string? sessionFilePath)
     {
         var lines = new List<TuiLine>();
         var sources = new List<string?>();
         void Add(TuiLine line, string source) { lines.Add(line); sources.Add(source); }
         // The Pi-shaped entries omit native image references. Join by the persisted native entry identity,
         // without eagerly reading assets, following paths outside this session's .assets folder, or copying base64 into text.
-        var assetsRoot = string.IsNullOrWhiteSpace(session.Session.FilePath)
+        var assetsRoot = string.IsNullOrWhiteSpace(sessionFilePath)
             ? null
-            : Path.GetFullPath(session.Session.FilePath + ".assets");
-        var nativeHistory = (session.Chat as NativeCSharpChatSession)?.GetHistoryMessages();
+            : Path.GetFullPath(sessionFilePath + ".assets");
         var imageGroups = nativeHistory?
             .Where(m => m.Role == PureAgentRole.User && m.Images is { Count: > 0 })
             .ToLookup(m => "native_" + m.EntryId, m => ToHistoryImages(m.Images!, assetsRoot));
@@ -107,7 +160,7 @@ internal sealed class FumoEventProjection(ChannelWriter<TuiEvent> writer, int in
                     pairedResultEntryIds.Add("native_" + msg.EntryId);
             }
         }
-        foreach (var entry in (history ?? session.History).Entries)
+        foreach (var entry in history.Entries)
         {
             if (!entry.OnCurrentBranch || entry.Message is not { } message) continue;
             if (message.Role == "toolResult" && pairedResultEntryIds.Contains(entry.Id)) continue;
@@ -148,7 +201,7 @@ internal sealed class FumoEventProjection(ChannelWriter<TuiEvent> writer, int in
         return (lines, sources);
     }
 
-    public void OnEvent(object? sender, SessionEvent e)
+    public void OnEvent(SessionEvent e)
     {
         lock (_gate)
         {
@@ -223,7 +276,11 @@ internal sealed class FumoEventProjection(ChannelWriter<TuiEvent> writer, int in
                         Row(final.MessageId, final.FinalMessage.Blocks.Count, role, WithImages("", images.Count), images: images);
                     _messages.Remove(final.MessageId);
                     break;
-                case SessionEvent.ActivityChanged { Activity: not SessionActivity.Idle } activity:
+                case SessionEvent.ActivityChanged { Activity: SessionActivity.Idle }:
+                    _activity = SessionActivity.Idle;
+                    break;
+                case SessionEvent.ActivityChanged activity:
+                    _activity = activity.Activity;
                     if (activity.Activity == SessionActivity.Running) _lastError = null;
                     writer.TryWrite(new TuiEvent.Status(activity.Activity switch
                     {
@@ -239,8 +296,8 @@ internal sealed class FumoEventProjection(ChannelWriter<TuiEvent> writer, int in
                 case SessionEvent.TurnSettled settled:
                     if (settled.Outcome == SessionOutcome.Failed && settled.Summary is { Length: > 0 } reason && reason != _lastError)
                         Notice("error", reason);
-                    var pending = (sender as IQueuedChatSession)?.PendingQueue;
-                    var queued = pending?.QueuedCount ?? (sender is IChatSession chat ? chat.QueuedCount : 0);
+                    var pending = _queue;
+                    var queued = pending?.QueuedCount ?? 0;
                     writer.TryWrite(new TuiEvent.Status(queued > 0 ? FormatQueueStatus(pending, queued) : settled.Outcome switch
                     {
                         SessionOutcome.Completed => "已完成", SessionOutcome.Failed => "失败", SessionOutcome.Interrupted => "已中断",
@@ -260,6 +317,7 @@ internal sealed class FumoEventProjection(ChannelWriter<TuiEvent> writer, int in
                     break;
                 case SessionEvent.QueueChanged queue:
                 {
+                    _queue = queue.QueuedCount > 0 ? queue : null;
                     var entries = new FuiQueueEntry[queue.QueuedTexts.Count];
                     for (var i = 0; i < queue.QueuedTexts.Count; i++)
                     {
@@ -269,11 +327,12 @@ internal sealed class FumoEventProjection(ChannelWriter<TuiEvent> writer, int in
                     writer.TryWrite(new TuiEvent.QueueUpdated(entries));
                     if (queue.QueuedCount > 0)
                         writer.TryWrite(new TuiEvent.Status(FormatQueueStatus(queue, queue.QueuedCount), true));
-                    else if (sender is IChatSession activeChat && activeChat.Activity != SessionActivity.Idle)
+                    else if (_activity != SessionActivity.Idle)
                         writer.TryWrite(new TuiEvent.Status("运行中", true));
                     break;
                 }
                 case SessionEvent.QueueCleared queue:
+                    _queue = null;
                     writer.TryWrite(new TuiEvent.QueueUpdated([]));
                     foreach (var text in queue.ClearedTexts) Notice("info", "已取消排队：" + text);
                     break;

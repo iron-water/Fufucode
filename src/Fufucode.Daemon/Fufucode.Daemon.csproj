@@ -13,5 +13,6 @@
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Fufucode.Daemon.Tests" />
+    <InternalsVisibleTo Include="Fufucode.Fui.Tests" />
   </ItemGroup>
 </Project>

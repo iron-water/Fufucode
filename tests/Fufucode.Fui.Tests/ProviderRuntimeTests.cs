@@ -1,5 +1,6 @@
 using Fufucode.Core;
 using Fufucode.Core.Backend;
+using Fufucode.Daemon;
 using static Fufucode.Fui.Tests.RuntimeTests;
 
 namespace Fufucode.Fui.Tests;
@@ -34,6 +35,7 @@ internal static class ProviderRuntimeTests
                 Endpoint = new("first", first.Url, "first-model", firstCredential)
             });
 
+            await using var host = await HostRuntime.StartAsync(new(layout) { ExtensionRoots = [] }, ct);
             await using var session = await FumoTuiSession.OpenAsync(project, layout.Root, null, false, ct);
             Check(session.Model == "first-model", "hot-swap fixture did not start on the first endpoint");
             second.When("hot-swap", false, Frame(new { content = "HOT-SWAP-OK" }, "stop"));

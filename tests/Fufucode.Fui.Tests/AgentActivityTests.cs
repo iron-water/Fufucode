@@ -201,7 +201,7 @@ internal static class AgentActivityTests
     {
         var channel = Channel.CreateUnbounded<TuiEvent>();
         var projection = new FumoEventProjection(channel.Writer);
-        projection.OnEvent(null, new SessionEvent.SubagentUpdated("route-job", "router", "started", "route detail"));
+        projection.OnEvent(new SessionEvent.SubagentUpdated("route-job", "router", "started", "route detail"));
         Check(channel.Reader.TryRead(out var first) && first is TuiEvent.AgentsChanged
         {
             Snapshot.Jobs: var jobs
@@ -213,7 +213,7 @@ internal static class AgentActivityTests
             LastDetail: "route detail"
         }, "real SubagentUpdated projected into roster");
 
-        projection.OnEvent(null, new SessionEvent.SubagentUpdated("route-job", "router", "custom", "preserved"));
+        projection.OnEvent(new SessionEvent.SubagentUpdated("route-job", "router", "custom", "preserved"));
         Check(channel.Reader.TryRead(out var second) && second is TuiEvent.AgentsChanged
         {
             Snapshot.Jobs: var updated

@@ -26,7 +26,7 @@ internal sealed class HostConnection(HostRuntime runtime, WebSocket socket) : IF
         HostProtocol.Ops.Models, HostProtocol.Ops.ThinkingLevels, HostProtocol.Ops.SetModel, HostProtocol.Ops.SetThinking,
         HostProtocol.Ops.SetMode, HostProtocol.Ops.Reconnect, HostProtocol.Ops.Rename, HostProtocol.Ops.Compact,
         HostProtocol.Ops.Kernel, HostProtocol.Ops.Inspect, HostProtocol.Ops.GenerateTitle, HostProtocol.Ops.StopSubagent,
-        HostProtocol.Ops.ResumeSubagent,
+        HostProtocol.Ops.ResumeSubagent, HostProtocol.Ops.Runtime,
     ];
 
     private readonly Channel<byte[]> _outbound = Channel.CreateBounded<byte[]>(
@@ -239,6 +239,7 @@ internal sealed class HostConnection(HostRuntime runtime, WebSocket socket) : IF
                 case HostProtocol.Ops.ResumeSubagent:
                     var resume = Args<HostSubagentArgs>(request);
                     return await session.ResumeSubagentAsync(resume.JobId, resume.Prompt, token).ConfigureAwait(false);
+                case HostProtocol.Ops.Runtime: return session.RuntimeFacts();
                 default: throw new NotSupportedException($"未知操作：{request.Op}");
             }
         }

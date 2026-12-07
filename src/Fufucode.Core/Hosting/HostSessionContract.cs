@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Fufucode.App.Abstractions;
 using Fufucode.Core.Backend;
+using Fufucode.Core.Extensions;
 
 namespace Fufucode.Core.Hosting;
 
@@ -30,7 +31,8 @@ public sealed record HostSessionState(
     IReadOnlyList<NativeSubagentJobSnapshot> Subagents,
     bool PreviousRunInterrupted,
     bool CanSendImages,
-    long? ContextWindow)
+    long? ContextWindow,
+    UsageTotals? Usage)
 {
     public int QueuedCount => Queue.Count;
 }
@@ -75,4 +77,84 @@ public enum HostDelivery
     Immediate,
     Steer,
     FollowUp,
+}
+
+/// <summary>
+/// 会话的运行时事实（能力目录与诊断用），按需拉取，不进状态帧。
+/// <see cref="DeclaredTools"/> 为 null 表示该后端不报告本轮声明的工具。
+/// </summary>
+public sealed record HostRuntimeFacts(
+    IReadOnlyList<string>? DeclaredTools,
+    IReadOnlyList<HostExtensionTool> ExtensionTools,
+    IReadOnlyList<HostSkill> Skills,
+    HostMcp? Mcp,
+    bool SubagentsActive,
+    IReadOnlyList<NativeSubagentDescriptor> Subagents,
+    IReadOnlyList<HostExtension> Extensions,
+    IReadOnlyList<ExtensionScanError> ScanErrors,
+    ProjectTrustStatus Trust,
+    string LastResult,
+    string? DiagnosticFilePath);
+
+public sealed record HostExtensionTool(string ExtensionId, string Name, string Description);
+
+public sealed record HostSkill(string Name, string Description, bool DisableModelInvocation);
+
+/// <summary>MCP 服务器只带可显示的目标（命令名与参数个数，或去掉查询串的 URL），不带凭据与环境变量。</summary>
+public sealed record HostMcp(bool TrustProjectConfig, IReadOnlyList<HostMcpServer> Servers, IReadOnlyList<string> ConfigErrors);
+
+public sealed record HostMcpServer(string Name, string Transport, string Target, string? AuthType, bool Enabled, bool Connected,
+    int InFlight);
+
+/// <summary>宿主扩展运行时里的一个扩展；<see cref="Offered"/> 为 false 表示只有桌面端视图部件。</summary>
+public sealed record HostExtension(
+    string Id,
+    string Name,
+    string Version,
+    string Category,
+    string Description,
+    string Author,
+    bool EnabledByDefault,
+    IReadOnlyList<string> Requires,
+    IReadOnlyList<string> Permissions,
+    string Directory,
+    bool Enabled,
+    bool ExplicitChoice,
+    bool Offered,
+    ExtensionPhase Phase,
+    string? Error,
+    int ToolCount)
+{
+    public static IReadOnlyList<HostExtension> From(ExtensionRuntime runtime)
+    {
+        var tools = runtime.Tools.ByExtension
+            .GroupBy(item => item.ExtensionId, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(group => group.Key, group => group.Count(), StringComparer.OrdinalIgnoreCase);
+        return runtime.List().Select(status =>
+        {
+            var manifest = status.Manifest;
+            return new HostExtension(status.Id, manifest.Name, manifest.Version, manifest.Category, manifest.Description,
+                manifest.Author, manifest.EnabledByDefault, manifest.Requires, manifest.Permissions, status.Package.Directory,
+                status.Enabled, status.ExplicitChoice, status.Offered, status.Phase, status.Error,
+                tools.GetValueOrDefault(status.Id));
+        }).ToArray();
+    }
+}
+
+public static class HostMcpTargets
+{
+    /// <summary>stdio 只显示命令文件名与参数个数；HTTP 只显示协议、主机、端口与路径。</summary>
+    public static string Describe(McpServerConfig server)
+    {
+        if (server.Transport == "stdio")
+        {
+            var command = string.IsNullOrWhiteSpace(server.Command) ? "未提供命令" : Path.GetFileName(server.Command);
+            var count = server.Args?.Count ?? 0;
+            return command + (count == 0 ? "" : $" · 参数 {count} 项");
+        }
+        if (!Uri.TryCreate(server.Url, UriKind.Absolute, out var uri))
+            return string.IsNullOrWhiteSpace(server.Url) ? "未提供 URL" : "URL 无法显示";
+        var path = string.IsNullOrEmpty(uri.AbsolutePath) || uri.AbsolutePath == "/" ? "" : uri.AbsolutePath;
+        return uri.Scheme + "://" + uri.Host + (uri.IsDefaultPort ? "" : ":" + uri.Port) + path;
+    }
 }

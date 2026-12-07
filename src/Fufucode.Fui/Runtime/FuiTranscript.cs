@@ -1,5 +1,6 @@
 using System.Text;
 using Fufucode.Core;
+using Fufucode.Core.Hosting;
 
 namespace Fufucode.Fui;
 
@@ -18,11 +19,12 @@ internal static class FuiTranscript
     private static string Counter(UsageCounter value) => value.Value?.ToString() ?? (value.KnownSubtotal is { } subtotal
         ? $"不完整（已报告 {subtotal}，{value.UnknownMessageCount} 条未报告）" : "未提供");
 
-    public static async Task<string> ExportAsync(SessionHistory history, PersistentSession session, AppDataLayout layout, string argument, CancellationToken ct)
+    public static async Task<string> ExportAsync(HostHistory history, string sessionId, string? sessionName,
+        string projectPath, AppDataLayout layout, string argument, CancellationToken ct)
     {
         var path = string.IsNullOrWhiteSpace(argument)
-            ? Path.Combine(layout.ExportsDirectory, $"fui-{session.Session.Id}-{Guid.NewGuid():N}.md")
-            : Path.GetFullPath(argument.Trim(), session.Project.Path);
+            ? Path.Combine(layout.ExportsDirectory, $"fui-{sessionId}-{Guid.NewGuid():N}.md")
+            : Path.GetFullPath(argument.Trim(), projectPath);
         if (File.Exists(path) || Directory.Exists(path)) throw new IOException($"导出目标已存在：{path}");
         var directory = Path.GetDirectoryName(path) ?? throw new ArgumentException("无效的导出路径。");
         var temp = Path.Combine(directory, $".fui-export-{Guid.NewGuid():N}.tmp");
@@ -33,8 +35,8 @@ internal static class FuiTranscript
             {
                 created = true;
                 await using var output = new StreamWriter(file, new UTF8Encoding(false));
-                await output.WriteLineAsync($"# {session.Session.Name ?? "FUMO 会话"}\n\n会话：`{session.Session.Id}`\n");
-                foreach (var line in FumoEventProjection.ReadHistory(session, history))
+                await output.WriteLineAsync($"# {(string.IsNullOrWhiteSpace(sessionName) ? "FUMO 会话" : sessionName)}\n\n会话：`{sessionId}`\n");
+                foreach (var line in FumoEventProjection.ReadHistoryWithSources(history).Lines)
                 {
                     ct.ThrowIfCancellationRequested();
                     var role = line.Kind switch { "user" => "用户", "assistant" => "助手", "thinking" => "思考", "tool" => "工具", _ => "消息" };

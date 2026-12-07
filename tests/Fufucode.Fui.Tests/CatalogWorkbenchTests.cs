@@ -2,6 +2,7 @@ using System.Threading.Channels;
 using Fufucode.App.Abstractions;
 using Fufucode.Core.Backend;
 using Fufucode.Core.Extensions;
+using Fufucode.Core.Hosting;
 
 namespace Fufucode.Fui.Tests;
 
@@ -138,56 +139,32 @@ internal static class CatalogWorkbenchTests
 
     private static void RuntimeCatalogProjection()
     {
-        var memoryPkg = new ExtensionPackage(
-            new ExtensionManifest
-            {
-                Id = "tool.memory",
-                Version = "1.0.0",
-                Name = "记忆",
-                Description = "local memory",
-                Category = ExtensionCategories.Tool,
-                Author = "Fufucode",
-                Fumo = "Memory.dll",
-            },
-            "/ext/memory");
-        var browserPkg = new ExtensionPackage(
-            new ExtensionManifest
-            {
-                Id = "agent.browser-use",
-                Version = "1.0.0",
-                Name = "Browser Use",
-                Description = "browser",
-                Category = ExtensionCategories.Agent,
-                Author = "Fufucode",
-                Fumo = "BrowserUse.dll",
-            },
-            "/ext/browser-use");
-        var memCapability = ExtensionToolScopeExtensions.Tool(
-            "memory_save", "save memory", "{}",
-            (call, _) => Task.FromResult(new PureToolResult(call.Id, true, "ok")));
+        var stdioMcp = new McpServerConfig("fixture-mcp", "stdio", Command: "server.exe", Args: ["--flag"], Auth: new("bearer"));
+        var remoteMcp = new McpServerConfig("remote-mcp", "http", Url: "https://example.invalid/mcp?token=SECRET", Auth: new("oauth"));
         var input = new FuiRuntimeCatalogInput(
             false,
             [
                 new("read_file", "read", "{}"),
                 new("write_file", "write", "{}")
             ],
-            [("tool.memory", memCapability)],
+            [new HostExtensionTool("tool.memory", "memory_save", "save memory")],
             [
-                new("fixture-skill", "demonstration", "/skills/fixture", "body", false),
-                new("user-only", "manual", "/skills/user", "body", true)
+                new HostSkill("fixture-skill", "demonstration", false),
+                new HostSkill("user-only", "manual", true)
             ],
             true,
             true,
             [
-                new("fixture-mcp", "stdio", Command: "server.exe", Args: ["--flag"], Auth: new("bearer")),
-                new("remote-mcp", "http", Url: "https://example.invalid/mcp?token=SECRET",
-                    Auth: new("oauth"))
+                new HostMcpServer(stdioMcp.Name, stdioMcp.Transport, HostMcpTargets.Describe(stdioMcp), stdioMcp.Auth?.Type, stdioMcp.Enabled, false, 0),
+                new HostMcpServer(remoteMcp.Name, remoteMcp.Transport, HostMcpTargets.Describe(remoteMcp), remoteMcp.Auth?.Type, remoteMcp.Enabled, false, 0)
             ],
             true,
             [new("reviewer", "review evidence", "read")],
             [
-                new(memoryPkg, true, true, true, ExtensionPhase.Active, null),
-                new(browserPkg, true, true, true, ExtensionPhase.Failed, "manifest invalid")
+                new HostExtension("tool.memory", "记忆", "1.0.0", ExtensionCategories.Tool, "local memory", "Fufucode",
+                    true, [], [], "/ext/memory", true, true, true, ExtensionPhase.Active, null, 1),
+                new HostExtension("agent.browser-use", "Browser Use", "1.0.0", ExtensionCategories.Agent, "browser", "Fufucode",
+                    true, [], [], "/ext/browser-use", true, true, true, ExtensionPhase.Failed, "manifest invalid", 0)
             ]);
         var catalog = FuiRuntimeCatalogBuilder.Build(input);
 

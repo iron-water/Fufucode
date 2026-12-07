@@ -4,6 +4,7 @@ using Fufucode.App.Abstractions;
 using Fufucode.Core;
 using Fufucode.Core.Backend;
 using Fufucode.Core.Extensions;
+using Fufucode.Core.Hosting;
 
 namespace Fufucode.Fui;
 
@@ -17,22 +18,24 @@ internal sealed partial class FumoTuiSession : IFuiDoctorSession
         var totalSw = Stopwatch.StartNew();
         var collectedAt = DateTimeOffset.Now;
 
-        var appSettings = _project.Manager.Settings.Current;
-        var endpoint = _imageEndpoint ?? appSettings.Endpoint;
-        var native = _session.Chat as NativeCSharpChatSession;
+        var appSettings = _runtime.Settings.Current;
+        var endpoint = appSettings.Endpoint;
         var currentModel = Model ?? endpoint?.ModelId ?? appSettings.SelectedModel;
 
-        // Run network/external probes concurrently with strict per-probe timeouts so /doctor never hangs.
-        var endpointProbeTask = ProbeEndpointAndCredentialsAsync(endpoint, currentModel, native, ct);
+        // Run network/host/external probes concurrently with strict per-probe timeouts so /doctor never hangs.
+        var endpointProbeTask = ProbeEndpointAndCredentialsAsync(endpoint, currentModel, ct);
         var gitProbeTask = ProbeGitWorkspaceAsync(Project, ct);
+        var factsProbeTask = ProbeRuntimeFactsAsync(ct);
+        var historyProbeTask = ProbeHistoryAsync(ct);
 
-        // Local real-time snapshots (non-blocking against active turns).
-        var sessionStats = CollectSessionAndStorageStats(native);
-        var capabilityStats = CollectCapabilityStats(native);
-
-        await Task.WhenAll(endpointProbeTask, gitProbeTask).ConfigureAwait(false);
+        await Task.WhenAll(endpointProbeTask, gitProbeTask, factsProbeTask, historyProbeTask).ConfigureAwait(false);
         var endpointProbe = await endpointProbeTask.ConfigureAwait(false);
         var gitStatus = await gitProbeTask.ConfigureAwait(false);
+        var (facts, factsError) = await factsProbeTask.ConfigureAwait(false);
+        var hostHistory = await historyProbeTask.ConfigureAwait(false);
+
+        var sessionStats = CollectSessionAndStorageStats(facts, factsError, hostHistory);
+        var capabilityStats = CollectCapabilityStats(facts, factsError);
 
         var thinkingText = string.IsNullOrWhiteSpace(ThinkingLevel)
             ? "默认"
@@ -40,7 +43,7 @@ internal sealed partial class FumoTuiSession : IFuiDoctorSession
         var modeText = $"{FuiPermissionModes.Label(ExecutionMode)} ({ExecutionMode})";
         var modelSummary = $"{(string.IsNullOrWhiteSpace(currentModel) ? "未配置" : currentModel)} · 思考 {thinkingText} · 权限 {modeText}";
 
-        var contextSummary = FormatContextSummary(ContextTokens, ContextWindow, endpointProbe.CatalogContextLength);
+        var contextSummary = FormatContextSummary(((IFuiStatusProvider)this).ContextTokens, ContextWindow, endpointProbe.CatalogContextLength);
 
         totalSw.Stop();
         return new FuiDoctorLiveSnapshot(
@@ -77,6 +80,39 @@ internal sealed partial class FumoTuiSession : IFuiDoctorSession
             AppProxyUrl: appSettings.ProxyUrl);
     }
 
+    private async Task<(HostRuntimeFacts? Facts, string? Error)> ProbeRuntimeFactsAsync(CancellationToken ct)
+    {
+        try
+        {
+            using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetime.Token);
+            probeCts.CancelAfter(DoctorProbeTimeoutMs);
+            var facts = await FuiHostCalls.Run(() => _remote.RuntimeAsync(probeCts.Token)).ConfigureAwait(false);
+            return (facts, null);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return (null, $"探测超时（>{DoctorProbeTimeoutMs}ms）");
+        }
+        catch (Exception ex)
+        {
+            return (null, TerminalText.SingleLine(ex.GetBaseException().Message));
+        }
+    }
+
+    private async Task<HostHistory?> ProbeHistoryAsync(CancellationToken ct)
+    {
+        try
+        {
+            using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetime.Token);
+            probeCts.CancelAfter(DoctorProbeTimeoutMs);
+            return await FuiHostCalls.Run(() => _remote.HistoryAsync(probeCts.Token)).ConfigureAwait(false);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     private sealed record EndpointProbeResult(
         string CredentialSummary,
         string ReachabilitySummary,
@@ -86,7 +122,6 @@ internal sealed partial class FumoTuiSession : IFuiDoctorSession
     private async Task<EndpointProbeResult> ProbeEndpointAndCredentialsAsync(
         CompatibleEndpoint? endpoint,
         string? currentModel,
-        NativeCSharpChatSession? native,
         CancellationToken ct)
     {
         if (endpoint is null || string.IsNullOrWhiteSpace(endpoint.BaseUrl))
@@ -101,7 +136,7 @@ internal sealed partial class FumoTuiSession : IFuiDoctorSession
         {
             using var credCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             credCts.CancelAfter(DoctorProbeTimeoutMs);
-            apiKey = await _project.Credentials.ResolveAsync(envVar, credCts.Token).ConfigureAwait(false);
+            apiKey = await _runtime.Credentials.ResolveAsync(envVar, credCts.Token).ConfigureAwait(false);
             if (string.IsNullOrWhiteSpace(envVar))
                 credentialSummary = string.IsNullOrWhiteSpace(apiKey)
                     ? "免密/本地端点（未指定环境变量）"
@@ -155,11 +190,11 @@ internal sealed partial class FumoTuiSession : IFuiDoctorSession
             reachabilitySummary = $"异常 · {sw.ElapsedMilliseconds}ms · {TerminalText.SingleLine(ex.GetBaseException().Message)}";
         }
 
-        var visionSummary = FormatVisionSummary(catalogSupportsImages, CanSendImages, native?.CanSendImages);
+        var visionSummary = FormatVisionSummary(catalogSupportsImages, CanSendImages);
         return new(credentialSummary, reachabilitySummary, visionSummary, catalogContextLength);
     }
 
-    private static string FormatVisionSummary(bool? catalogSupportsImages, bool sessionAllowsImages, bool? nativeSupportsImages)
+    private static string FormatVisionSummary(bool? catalogSupportsImages, bool sessionAllowsImages)
     {
         if (catalogSupportsImages == true)
             return sessionAllowsImages ? "支持（目录声明支持 · 会话已启用）" : "支持（目录声明支持）";
@@ -167,8 +202,6 @@ internal sealed partial class FumoTuiSession : IFuiDoctorSession
             return "不支持（端点目录声明不含图片输入）";
         if (sessionAllowsImages)
             return "支持（会话已启用；目录未显式声明模态）";
-        if (nativeSupportsImages == true)
-            return "支持（原生会话已开启）";
         return "未知（目录未声明图片模态）";
     }
 
@@ -207,31 +240,38 @@ internal sealed partial class FumoTuiSession : IFuiDoctorSession
         string ProjectTrust,
         string DiskFree);
 
-    private SessionStorageStats CollectSessionAndStorageStats(NativeCSharpChatSession? native)
+    private SessionStorageStats CollectSessionAndStorageStats(HostRuntimeFacts? facts, string? factsError, HostHistory? hostHistory)
     {
-        var title = string.IsNullOrWhiteSpace(_session.Session.Name) ? "(未命名)" : TerminalText.SingleLine(_session.Session.Name);
-        var forkNote = _session.Session.IsFork ? $" · 分叉自 {_session.Session.ParentSessionId}" : "";
-        var identity = $"{title} · #{_session.Session.Id}{forkNote}";
+        var info = _remote.Info;
+        var state = _remote.State;
+        var title = string.IsNullOrWhiteSpace(info.Name) ? "(未命名)" : TerminalText.SingleLine(info.Name);
+        var forkNote = !string.IsNullOrWhiteSpace(info.ParentSessionId) ? $" · 分叉自 {info.ParentSessionId}" : "";
+        var identity = $"{title} · #{Id}{forkNote}";
 
-        var activityLabel = (native?.Activity ?? SessionActivity.Idle) switch
+        var activityLabel = state.Activity switch
         {
             SessionActivity.Running => "运行中",
             SessionActivity.Compacting => "压缩中",
             SessionActivity.Retrying => "重试中",
+            SessionActivity.Cancelling => "正在停止",
             _ => _workerPending ? "启动中" : "空闲"
         };
-        var lastResult = _session.Coordinator.Snapshot.LastResult.ToString();
+        var lastResult = facts?.LastResult ?? "未知";
         var activity = $"{activityLabel} · 排队 {QueuedCount} · 上次结果 {lastResult}";
 
+        SessionHistory? sessionHistory = null;
         string messages;
         try
         {
-            var branch = _session.History.CurrentBranchMessages;
+            sessionHistory = hostHistory is not null
+                ? FumoEventProjection.ToSessionHistory(hostHistory)
+                : ReadOnlySessionReport.Load(_runtime.Layout, Project, Id).History;
+            var branch = sessionHistory.CurrentBranchMessages;
             var userCount = branch.Count(m => m.Role == "user");
             var assistantCount = branch.Count(m => m.Role == "assistant");
             var toolCalls = branch.Sum(m => m.Content.OfType<PiToolCallBlock>().Count());
             var thinking = branch.Sum(m => m.Content.OfType<PiThinkingBlock>().Count());
-            messages = $"当前分支 {branch.Count} 条（用户 {userCount} · 助手 {assistantCount} · 工具调用 {toolCalls} · 思考块 {thinking}）· 树节点 {_session.History.Entries.Count}";
+            messages = $"当前分支 {branch.Count} 条（用户 {userCount} · 助手 {assistantCount} · 工具调用 {toolCalls} · 思考块 {thinking}）· 树节点 {sessionHistory.Entries.Count}";
         }
         catch (Exception ex)
         {
@@ -241,18 +281,25 @@ internal sealed partial class FumoTuiSession : IFuiDoctorSession
         string usage;
         try
         {
-            var report = _session.Coordinator.GetUsage();
-            var s = report.Session;
-            if (s.AssistantMessageCount == 0)
+            static string Fmt(UsageCounter c) => c.Value is { } v
+                ? v.ToString("N0", CultureInfo.InvariantCulture)
+                : c.KnownSubtotal is { } sub ? $"≥{sub:N0}" : "?";
+
+            if (sessionHistory is not null)
             {
-                usage = "尚无模型用量";
+                var report = SessionUsageQuery.Query(sessionHistory.CurrentBranchMessages);
+                var s = report.Session;
+                usage = s.AssistantMessageCount == 0
+                    ? "尚无模型用量"
+                    : $"回合 {report.Turns.Count} · 助手 {s.AssistantMessageCount} · 输入 {Fmt(s.Input)} · 输出 {Fmt(s.Output)} · 缓存读 {Fmt(s.CacheRead)} · 缓存写 {Fmt(s.CacheWrite)} · 总计 {Fmt(s.TotalTokens)}";
+            }
+            else if (state.Usage is { AssistantMessageCount: > 0 } s)
+            {
+                usage = $"助手 {s.AssistantMessageCount} · 输入 {Fmt(s.Input)} · 输出 {Fmt(s.Output)} · 缓存读 {Fmt(s.CacheRead)} · 缓存写 {Fmt(s.CacheWrite)} · 总计 {Fmt(s.TotalTokens)}";
             }
             else
             {
-                static string Fmt(UsageCounter c) => c.Value is { } v
-                    ? v.ToString("N0", CultureInfo.InvariantCulture)
-                    : c.KnownSubtotal is { } sub ? $"≥{sub:N0}" : "?";
-                usage = $"回合 {report.Turns.Count} · 助手 {s.AssistantMessageCount} · 输入 {Fmt(s.Input)} · 输出 {Fmt(s.Output)} · 缓存读 {Fmt(s.CacheRead)} · 缓存写 {Fmt(s.CacheWrite)} · 总计 {Fmt(s.TotalTokens)}";
+                usage = "尚无模型用量";
             }
         }
         catch (Exception ex)
@@ -260,7 +307,12 @@ internal sealed partial class FumoTuiSession : IFuiDoctorSession
             usage = "读取失败（" + TerminalText.SingleLine(ex.GetBaseException().Message) + "）";
         }
 
-        var sessionFilePath = _session.Session.FilePath;
+        var sessionFilePath = hostHistory?.FilePath ?? _remote.Snapshot.History.FilePath;
+        if (string.IsNullOrWhiteSpace(sessionFilePath))
+        {
+            var candidate = NativeSessionFactory.SessionFilePath(_runtime.Layout, info.ProjectId, Id);
+            if (File.Exists(candidate)) sessionFilePath = candidate;
+        }
         string sessionFile;
         string turnLock;
         if (string.IsNullOrWhiteSpace(sessionFilePath))
@@ -298,7 +350,7 @@ internal sealed partial class FumoTuiSession : IFuiDoctorSession
             try
             {
                 var dir = Path.GetDirectoryName(sessionFilePath);
-                if (!string.IsNullOrWhiteSpace(dir) && SessionTurnLock.IsBusy(dir, _session.Session.Id, out var holder))
+                if (!string.IsNullOrWhiteSpace(dir) && SessionTurnLock.IsBusy(dir, Id, out var holder))
                     turnLock = string.IsNullOrWhiteSpace(holder) ? "被占用（未知持有者）" : $"被占用（{TerminalText.SingleLine(holder)}）";
                 else
                     turnLock = "空闲";
@@ -312,11 +364,15 @@ internal sealed partial class FumoTuiSession : IFuiDoctorSession
         string diagnosticLog;
         try
         {
-            var diagPath = _session.DiagnosticFilePath;
+            var diagPath = facts?.DiagnosticFilePath;
             if (!string.IsNullOrWhiteSpace(diagPath) && File.Exists(diagPath))
             {
                 var dfi = new FileInfo(diagPath);
                 diagnosticLog = $"{FuiDoctor.FormatBytes(dfi.Length)} · {diagPath}";
+            }
+            else if (facts is null && !string.IsNullOrWhiteSpace(factsError))
+            {
+                diagnosticLog = $"读取失败（{factsError}）";
             }
             else
             {
@@ -331,7 +387,7 @@ internal sealed partial class FumoTuiSession : IFuiDoctorSession
         string database;
         try
         {
-            var meta = _project.Manager.Metadata;
+            var meta = _runtime.Metadata;
             var dbPath = meta.DatabasePath;
             var dbSize = File.Exists(dbPath) ? FuiDoctor.FormatBytes(new FileInfo(dbPath).Length) : "未创建";
             var projects = meta.ListProjects();
@@ -350,23 +406,30 @@ internal sealed partial class FumoTuiSession : IFuiDoctorSession
         string projectTrust;
         try
         {
-            var trust = _project.Manager.GetProjectTrustStatus(Project);
-            var decision = trust.Decision switch
+            if (facts is null)
             {
-                ProjectTrustDecision.Trust => "已信任",
-                ProjectTrustDecision.DoNotTrust => "已拒绝",
-                _ => "未决定"
-            };
-            projectTrust = trust.ProtectedResources.Count == 0
-                ? $"{decision}（无项目级可扩展资源）"
-                : $"{decision}（项目级资源 {trust.ProtectedResources.Count} 项）";
+                projectTrust = $"读取失败（{factsError ?? "宿主未返回运行时信息"}）";
+            }
+            else
+            {
+                var trust = facts.Trust;
+                var decision = trust.Decision switch
+                {
+                    ProjectTrustDecision.Trust => "已信任",
+                    ProjectTrustDecision.DoNotTrust => "已拒绝",
+                    _ => "未决定"
+                };
+                projectTrust = trust.ProtectedResources.Count == 0
+                    ? $"{decision}（无项目级可扩展资源）"
+                    : $"{decision}（项目级资源 {trust.ProtectedResources.Count} 项）";
+            }
         }
         catch (Exception ex)
         {
             projectTrust = "读取失败（" + TerminalText.SingleLine(ex.GetBaseException().Message) + "）";
         }
 
-        var diskFree = FormatDiskSummary(_project.Manager.Metadata.DatabasePath, Project);
+        var diskFree = FormatDiskSummary(_runtime.Metadata.DatabasePath, Project);
         return new(identity, activity, messages, usage, sessionFile, turnLock, diagnosticLog, database, projectTrust, diskFree);
     }
 
@@ -417,126 +480,118 @@ internal sealed partial class FumoTuiSession : IFuiDoctorSession
         string BrowserRelay,
         string DiagramAndMath);
 
-    private CapabilityStats CollectCapabilityStats(NativeCSharpChatSession? native)
+    private CapabilityStats CollectCapabilityStats(HostRuntimeFacts? facts, string? factsError)
     {
         string toolsSummary;
         string extensionsSummary;
         var extensionIssues = new List<string>();
-        try
-        {
-            var catalog = BuildRuntimeCatalog();
-            var builtinCount = ProductionToolDispatcher.GetBuiltinToolDefinitions().Count;
-            var extToolCount = _project.Extensions.Tools.ByExtension.Count;
-            var declaredCount = native?.DeclaredTools.Count ?? catalog.Capabilities.Count(c => c.Kind == FuiCapabilityKind.Tool);
-            toolsSummary = $"内置 {builtinCount} · 扩展 {extToolCount} · 当前声明 {declaredCount}" +
-                (catalog.PlanMode ? "（Plan 模式已过滤写工具）" : "");
-
-            var allExt = _project.Extensions.List();
-            var activeExt = allExt.Count(e => e.Phase == ExtensionPhase.Active);
-            var desktopOnly = catalog.LoadedExtensions.Count(e => e.IsDesktopOnly);
-            var failed = catalog.ExtensionFailures.Count;
-            extensionsSummary = $"已启用 {activeExt} / 共 {allExt.Count}" +
-                (desktopOnly > 0 ? $"（仅桌面端 {desktopOnly}）" : "") +
-                (failed > 0 ? $" · 失败 {failed}" : "");
-
-            foreach (var failure in catalog.ExtensionFailures)
-                extensionIssues.Add($"{failure.Id}：{TerminalText.SingleLine(failure.Reason)}");
-        }
-        catch (Exception ex)
-        {
-            toolsSummary = "读取失败（" + TerminalText.SingleLine(ex.GetBaseException().Message) + "）";
-            extensionsSummary = "读取失败";
-        }
-
         string mcpSummary;
         var mcpIssues = new List<string>();
-        try
-        {
-            var mcp = native?.Mcp;
-            if (mcp is null)
-            {
-                mcpSummary = "未初始化";
-            }
-            else
-            {
-                var statuses = mcp.ListStatuses();
-                var connected = statuses.Count(s => s.Connected);
-                var inFlight = statuses.Sum(s => s.InFlight);
-                var trust = mcp.TrustProjectConfig ? "开" : "关";
-                if (statuses.Count == 0)
-                {
-                    mcpSummary = $"0 个服务器 · 项目配置信任 {trust}";
-                }
-                else
-                {
-                    var items = statuses
-                        .Take(6)
-                        .Select(s =>
-                        {
-                            var st = !s.Config.Enabled ? "停用"
-                                : s.Connected ? (s.InFlight > 0 ? $"已连({s.InFlight}在途)" : "已连")
-                                : "待连";
-                            return $"{s.Config.Name}[{s.Config.Transport}:{st}]";
-                        });
-                    var more = statuses.Count > 6 ? $" …+{statuses.Count - 6}" : "";
-                    mcpSummary = $"共 {statuses.Count} 个 · 已连 {connected} · 在途 {inFlight} · 项目信任 {trust}（{string.Join(" · ", items)}{more}）";
-                }
-                foreach (var err in mcp.ConfigErrors)
-                    mcpIssues.Add(TerminalText.SingleLine(err));
-            }
-        }
-        catch (Exception ex)
-        {
-            mcpSummary = "读取失败（" + TerminalText.SingleLine(ex.GetBaseException().Message) + "）";
-        }
-
-        var skillsCount = native?.Skills?.All.Count ?? 0;
-        var skillsSummary = $"已加载 {skillsCount} 个";
-
+        string skillsSummary;
         string subagentsSummary;
-        try
+
+        if (facts is null)
         {
-            var rtActive = native?.Subagents is { IsActive: true };
-            var defCount = rtActive ? native!.Subagents!.Agents.Count : 0;
-            var jobs = native?.ListSubagentJobs() ?? [];
+            var reason = $"读取失败（{factsError ?? "宿主未返回运行时信息"}）";
+            toolsSummary = reason;
+            extensionsSummary = reason;
+            mcpSummary = reason;
+            skillsSummary = reason;
+            var jobs = ListSubagentJobs();
             var running = jobs.Count(j => j.State == "running");
             var completed = jobs.Count(j => j.State == "completed");
             var failed = jobs.Count(j => j.State == "failed");
             var stopped = jobs.Count(j => j.State is "stopped" or "incomplete");
-            subagentsSummary = $"运行时 {(rtActive ? "激活" : "未激活")} · 定义 {defCount} 个 · 作业 运行 {running} / 完成 {completed} / 失败 {failed} / 中断 {stopped}";
+            subagentsSummary = $"运行时 未知 · 作业 运行 {running} / 完成 {completed} / 失败 {failed} / 中断 {stopped}";
         }
-        catch (Exception ex)
+        else
         {
-            subagentsSummary = "读取失败（" + TerminalText.SingleLine(ex.GetBaseException().Message) + "）";
+            try
+            {
+                var catalog = FuiRuntimeCatalogBuilder.Build(FuiRuntimeCatalogInput.From(facts, ExecutionMode == "plan"));
+                var builtinCount = ProductionToolDispatcher.GetBuiltinToolDefinitions().Count;
+                var extToolCount = facts.ExtensionTools.Count;
+                var declaredCount = facts.DeclaredTools?.Count ?? catalog.Capabilities.Count(c => c.Kind == FuiCapabilityKind.Tool);
+                toolsSummary = $"内置 {builtinCount} · 扩展 {extToolCount} · 当前声明 {declaredCount}" +
+                    (catalog.PlanMode ? "（Plan 模式已过滤写工具）" : "");
+
+                var allExt = facts.Extensions;
+                var activeExt = allExt.Count(e => e.Phase == ExtensionPhase.Active);
+                var desktopOnly = catalog.LoadedExtensions.Count(e => e.IsDesktopOnly);
+                var failed = catalog.ExtensionFailures.Count;
+                extensionsSummary = $"已启用 {activeExt} / 共 {allExt.Count}" +
+                    (desktopOnly > 0 ? $"（仅桌面端 {desktopOnly}）" : "") +
+                    (failed > 0 ? $" · 失败 {failed}" : "");
+
+                foreach (var failure in catalog.ExtensionFailures)
+                    extensionIssues.Add($"{failure.Id}：{TerminalText.SingleLine(failure.Reason)}");
+            }
+            catch (Exception ex)
+            {
+                toolsSummary = "读取失败（" + TerminalText.SingleLine(ex.GetBaseException().Message) + "）";
+                extensionsSummary = "读取失败";
+            }
+
+            try
+            {
+                var mcp = facts.Mcp;
+                if (mcp is null)
+                {
+                    mcpSummary = "未初始化";
+                }
+                else
+                {
+                    var servers = mcp.Servers;
+                    var connected = servers.Count(s => s.Connected);
+                    var inFlight = servers.Sum(s => s.InFlight);
+                    var trust = mcp.TrustProjectConfig ? "开" : "关";
+                    if (servers.Count == 0)
+                    {
+                        mcpSummary = $"0 个服务器 · 项目配置信任 {trust}";
+                    }
+                    else
+                    {
+                        var items = servers
+                            .Take(6)
+                            .Select(s =>
+                            {
+                                var st = !s.Enabled ? "停用"
+                                    : s.Connected ? (s.InFlight > 0 ? $"已连({s.InFlight}在途)" : "已连")
+                                    : "待连";
+                                return $"{s.Name}[{s.Transport}:{st}]";
+                            });
+                        var more = servers.Count > 6 ? $" …+{servers.Count - 6}" : "";
+                        mcpSummary = $"共 {servers.Count} 个 · 已连 {connected} · 在途 {inFlight} · 项目信任 {trust}（{string.Join(" · ", items)}{more}）";
+                    }
+                    foreach (var err in mcp.ConfigErrors)
+                        mcpIssues.Add(TerminalText.SingleLine(err));
+                }
+            }
+            catch (Exception ex)
+            {
+                mcpSummary = "读取失败（" + TerminalText.SingleLine(ex.GetBaseException().Message) + "）";
+            }
+
+            skillsSummary = $"已加载 {facts.Skills.Count} 个";
+
+            try
+            {
+                var rtActive = facts.SubagentsActive;
+                var defCount = rtActive ? facts.Subagents.Count : 0;
+                var jobs = ListSubagentJobs();
+                var running = jobs.Count(j => j.State == "running");
+                var completed = jobs.Count(j => j.State == "completed");
+                var failed = jobs.Count(j => j.State == "failed");
+                var stopped = jobs.Count(j => j.State is "stopped" or "incomplete");
+                subagentsSummary = $"运行时 {(rtActive ? "激活" : "未激活")} · 定义 {defCount} 个 · 作业 运行 {running} / 完成 {completed} / 失败 {failed} / 中断 {stopped}";
+            }
+            catch (Exception ex)
+            {
+                subagentsSummary = "读取失败（" + TerminalText.SingleLine(ex.GetBaseException().Message) + "）";
+            }
         }
 
-        string relaySummary;
-        try
-        {
-            var rs = _project.Relay.Status;
-            var extEnabled = _project.Relay.IsExternalBrowserEnabled?.Invoke() == true ? "开" : "关";
-            if (!rs.Running)
-            {
-                relaySummary = $"未启动 · 外部浏览器开关 {extEnabled}";
-            }
-            else
-            {
-                var conn = rs.Connected
-                    ? (_project.Relay.HasWebSocketExtension ? "扩展已连 (WS)" : "扩展已连 (HTTP)")
-                    : "扩展未连";
-                var browser = !string.IsNullOrWhiteSpace(rs.BrowserName)
-                    ? $" · {rs.BrowserName} {rs.BrowserVersion} ({rs.TabCount} 标签)"
-                    : "";
-                var err = !string.IsNullOrWhiteSpace(rs.LastError)
-                    ? $" · 最近错误：{TerminalText.SingleLine(rs.LastError)}"
-                    : "";
-                relaySummary = $"运行中 · 127.0.0.1:{rs.Port} · {conn}{browser} · 外部浏览器 {extEnabled}{err}";
-            }
-        }
-        catch (Exception ex)
-        {
-            relaySummary = "读取失败（" + TerminalText.SingleLine(ex.GetBaseException().Message) + "）";
-        }
+        const string relaySummary = "未托管（待 H7 迁入 FumoHost）";
 
         string diagramAndMath;
         try

@@ -4,6 +4,7 @@ using System.Text.Json.Nodes;
 using Fufucode.Core;
 using Fufucode.Core.Backend;
 using Fufucode.Core.Extensions;
+using Fufucode.Daemon;
 using static Fufucode.Fui.Tests.RuntimeTests;
 
 namespace Fufucode.Fui.Tests;
@@ -24,11 +25,17 @@ internal static class WorkbenchSessionTests
         Environment.SetEnvironmentVariable(ExtensionCatalog.RootVariable, extRoot);
         Environment.SetEnvironmentVariable(env, "loopback-fixture");
         var active = new List<ITuiSession>();
+        HostRuntime? host = null;
         var extension = new CountingExtension();
-        FumoProjectRuntime.ExtensionFactoriesForTesting = new Dictionary<string, Func<IReadOnlyList<IExtension>>>(StringComparer.OrdinalIgnoreCase)
+        var hostFactories = new Dictionary<string, Func<IReadOnlyList<IExtension>>>(StringComparer.OrdinalIgnoreCase)
+        {
+            [CountingExtension.Id] = () => [new CountingExtension()],
+        };
+        var factories = new Dictionary<string, Func<IReadOnlyList<IExtension>>>(StringComparer.OrdinalIgnoreCase)
         {
             [CountingExtension.Id] = () => [extension],
         };
+        FumoClientRuntime.ExtensionFactoriesForTesting = factories;
         try
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
@@ -40,6 +47,8 @@ internal static class WorkbenchSessionTests
             var payload = Directory.CreateDirectory(Path.Combine(extRoot, "counting"));
             File.WriteAllText(Path.Combine(payload.FullName, "manifest.json"),
                 $$"""{"sdk":2,"id":"{{CountingExtension.Id}}","name":"Counting","version":"1.0.0","category":"tool","enabledByDefault":true,"fumo":"counting.dll"}""");
+            host = await HostRuntime.StartAsync(
+                new(layout) { ExtensionRoots = [extRoot], ExtensionFactories = hostFactories }, ct);
             await using var api = new Loopback
             {
                 Models = """{"data":[{"id":"fixture-model","context_length":128000},{"id":"vendor/fui-model","display_name":"Fixture Pro","context_length":128000,"reasoning_levels":[{"effort":"high"}]},{"id":"vendor/multi-model","display_name":"Fixture Multi","context_length":128000,"reasoning_levels":["low","medium","high","xhigh"],"default_reasoning_effort":"medium"}]}"""
@@ -201,7 +210,7 @@ internal static class WorkbenchSessionTests
             var forks = await parent.ChoicesAsync("fork", ct);
             var entry = forks.Single(c => c.Label == "first");
             Check(entry.Value.StartsWith("native_") && forks.All(f => f.Label is "first" or "follow" or "steered"), "fork picker did not use durable user entry IDs");
-            await Reject<ArgumentOutOfRangeException>(() => parent.ExecuteAsync("fork", "native_missing", ct));
+            await Reject<InvalidOperationException>(() => parent.ExecuteAsync("fork", "native_missing", ct));
             var originalFile = metadata.GetSession(parent.Id).FilePath!;
             var original = SHA256.HashData(File.ReadAllBytes(originalFile));
             var branch = await Replace(parent, "fork", entry.Value);
@@ -255,6 +264,7 @@ internal static class WorkbenchSessionTests
             Check(extension.Stops == 1, "last session did not stop the extension exactly once");
 
             // A persisted read-only parent is never promoted to manual by native fork.
+            await host.Hub.UnloadIfIdleAsync(parent.Id);
             var parentLog = new KernelEventLog(); parentLog.Bind(originalFile);
             parentLog.Append(new("selection") { Selection = parentLog.LastSelection! with { Mode = "plan", Approval = ApprovalLevel.Human } });
             var plan = await Open(parent.Id);
@@ -348,7 +358,7 @@ internal static class WorkbenchSessionTests
 
             // 3) Direct move to nonexistent folder fails safely without creating directories.
             var missingDir = Path.Combine(root.FullName, "does-not-exist-dir");
-            await Reject<DirectoryNotFoundException>(() => planBranch.ExecuteAsync("move", missingDir, ct));
+            await Reject<InvalidOperationException>(() => planBranch.ExecuteAsync("move", missingDir, ct));
             Check(!Directory.Exists(missingDir), "direct /move to missing path does not create directory silently");
 
             // 4) Move existing session (with history + .assets) to existing sectioned project.
@@ -410,7 +420,8 @@ internal static class WorkbenchSessionTests
         finally
         {
             foreach (var session in active) await session.DisposeAsync();
-            FumoProjectRuntime.ExtensionFactoriesForTesting = null;
+            if (host is not null) await host.DisposeAsync();
+            FumoClientRuntime.ExtensionFactoriesForTesting = null;
             Environment.SetEnvironmentVariable(AppDataLayout.RootEnvironmentVariable, originalRoot);
             Environment.SetEnvironmentVariable(ExtensionCatalog.RootVariable, originalExt);
             Environment.SetEnvironmentVariable(env, null);

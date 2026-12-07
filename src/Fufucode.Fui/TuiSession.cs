@@ -184,7 +184,6 @@ internal interface IFuiSessionTitleSession
 
 internal interface IFuiSessionSyncSession
 {
-    void PollExternalChanges();
     string? LoadPersistedDraft();
     void SavePersistedDraft(string text);
     bool CanAutoTitle();

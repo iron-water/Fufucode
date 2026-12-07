@@ -7,6 +7,7 @@ using Fufucode.App.Abstractions;
 using Fufucode.Core;
 using Fufucode.Core.Backend;
 using Fufucode.Core.Security;
+using Fufucode.Daemon;
 
 namespace Fufucode.Fui.Tests;
 
@@ -30,6 +31,7 @@ internal static class RuntimeTests
             var metadata = new DesktopMetadataStore(layout);
             var owner = metadata.GetOrCreateProject(project);
             new BackendPreferenceStore(layout).SetDefault(EngineId.Omp);
+            await using var host = await HostRuntime.StartAsync(new(layout) { ExtensionRoots = [] }, ct);
             string? id;
             Task<FumoTuiSession> Open(string? session = null, bool latest = false, string? path = null) =>
                 FumoTuiSession.OpenAsync(path ?? project, layout.Root, session, latest, ct);
@@ -66,8 +68,9 @@ internal static class RuntimeTests
             await using (var latest = await Open(latest: true)) Check(latest.Id == id, "latest selected wrong engine");
 
             File.WriteAllText(Path.Combine(Directory.CreateDirectory(Path.Combine(other, ".pi")).FullName, "settings.json"), "{}");
-            await Reject<ProjectTrustDecisionRequiredException>(() => Open(path: other));
-            Check(metadata.ListSessions(metadata.TryGetProject(other)!.Id).Count == 0, "untrusted project started a session");
+            await Reject<InvalidOperationException>(() => Open(path: other));
+            Check(metadata.TryGetProject(other) is not { } otherProj || metadata.ListSessions(otherProj.Id).Count == 0,
+                "untrusted project started a session");
 
             await using var endpoint = new Loopback();
             // A random vault name and synthetic environment value exercise the normal resolver, never a user's key.
@@ -167,7 +170,7 @@ internal static class RuntimeTests
                 Check(!File.Exists(Path.Combine(project, "next-turn.txt")), "a stopped turn's decision affected the next approval");
             }
 
-            await CheckWorkerHandoffAsync(project, layout, endpoint, ct);
+            await CheckWorkerHandoffAsync(project, layout, host, endpoint, ct);
             await using (var resumed = await Open(streamedId))
             {
                 Check(resumed.History.Any(l => l is { Kind: "assistant", Text: "first second" }) &&
@@ -177,7 +180,8 @@ internal static class RuntimeTests
                 endpoint.Tool("close", "closed.txt");
                 await resumed.SendAsync("close", ct);
                 var pending = (TuiEvent.Approval)(await Until(resumed, e => e is TuiEvent.Approval, ct))[^1];
-                // A stalled picker may overlap an approval. Closing the terminal owns both lifetimes.
+                // A stalled picker may overlap an approval. Closing the terminal cancels in-flight client queries
+                // without approving the pending tool write; the turn remains waiting in FumoHost for another window.
                 var catalogStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 var releaseCatalog = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 endpoint.HoldModelList = async token =>
@@ -191,18 +195,25 @@ internal static class RuntimeTests
                 {
                     await catalogStarted.Task.WaitAsync(ct);
                     var count = metadata.ListSessions(owner.Id).Count;
-                    var queuedAction = resumed.ExecuteAsync("new", "", ct);
+                    await Reject<InvalidOperationException>(() => resumed.ExecuteAsync("new", "", ct));
                     var close = resumed.DisposeAsync().AsTask();
                     await Reject<ObjectDisposedException>(() => resumed.RespondAsync(pending.Id, true, ct));
                     await close.WaitAsync(TimeSpan.FromSeconds(5), ct);
                     await Reject<OperationCanceledException>(() => choices);
-                    await Reject<OperationCanceledException>(() => queuedAction);
                     Check(metadata.ListSessions(owner.Id).Count == count, "a waiting workbench command created a session after exit");
                 }
                 finally { releaseCatalog.TrySetResult(); endpoint.HoldModelList = null; }
             }
             Check(!File.Exists(Path.Combine(project, "closed.txt")), "exit approved a pending write");
-            await using (var released = await Open(streamedId)) Check(released.Id == streamedId, "exit didn't release lease");
+            await using (var released = await Open(streamedId))
+            {
+                Check(released.Id == streamedId, "reopen after window exit failed");
+                // The pending approval transfers to the next window that attaches to the session.
+                var transferred = (TuiEvent.Approval)(await Until(released, e => e is TuiEvent.Approval, ct))[^1];
+                await released.StopAsync(ct);
+                await Settled(released, ct);
+                Check(!File.Exists(Path.Combine(project, "closed.txt")), "transferred approval wrote file after stop");
+            }
 
             await ImageAttachmentTests.RunAsync(project, layout, credential, ct);
 
@@ -240,64 +251,66 @@ internal static class RuntimeTests
         }
     }
 
-    private static async Task CheckWorkerHandoffAsync(string project, AppDataLayout layout, Loopback endpoint, CancellationToken ct)
+    private static async Task CheckWorkerHandoffAsync(string project, AppDataLayout layout, HostRuntime host, Loopback endpoint, CancellationToken ct)
     {
-        var host = new FumoProjectRuntime(layout);
+        await using var session = await FumoTuiSession.OpenAsync(project, layout.Root, null, false, ct);
+        var live = host.Hub.FindLive(session.Id) ?? throw new InvalidOperationException("host did not track opened session");
+        using var release = new ManualResetEventSlim();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void HoldWorker() { entered.TrySetResult(); release.Wait(ct); }
+        var worker = (IPromptHandledSession)live.Session.Chat;
+        worker.PromptHandled += HoldWorker;
         try
         {
-            var opened = await host.Manager.CreateAsync(project, backend: BackendId.NativeCSharp, cancellationToken: ct);
-            await using var session = await FumoTuiSession.AttachAsync(host, opened, true, false, ct);
-            using var release = new ManualResetEventSlim();
-            var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            void HoldWorker() { entered.TrySetResult(); release.Wait(ct); }
-            var worker = (IPromptHandledSession)opened.Chat;
-            worker.PromptHandled += HoldWorker;
-            try
-            {
-                // Core calls this after TurnSettled, before releasing the old CTS or promoting its queue.
-                endpoint.When("worker handoff", false, Frame(new { content = "finished" }, "stop"));
-                await session.SendAsync("worker handoff", ct);
-                await entered.Task.WaitAsync(ct);
-                while (session.Events.TryRead(out var e))
-                    Check(e is not TuiEvent.Status { Busy: false }, "FUI announced idle while an ordinary submission would still be queued");
-                await Reject<InvalidOperationException>(() => session.SendAsync("must not queue", ct));
-                await Reject<InvalidOperationException>(() => session.SendWithImagesAsync("", [ImageAttachmentTests.Png], ct));
-                await Reject<InvalidOperationException>(() => session.ExecuteAsync("queue", "missed turn", ct));
-                await Reject<InvalidOperationException>(() => session.ExecuteAsync("steer", "missed turn", ct));
-                Check((await session.ExecuteAsync("queue", "", ct)).Notice == "队列为空", "submission after turn settlement entered the queue");
-            }
-            finally { worker.PromptHandled -= HoldWorker; release.Set(); }
-            await Settled(session, ct);
-            endpoint.When("next ordinary turn", false, Frame(new { content = "next turn ran" }, "stop"));
-            await session.SendAsync("next ordinary turn", ct);
-            Check((await Settled(session, ct)).OfType<TuiEvent.Message>().Any(m => m.Text == "next turn ran"),
-                "ordinary submission failed after native ownership was released");
-
-            var releaseStream = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            endpoint.When("queued handoff", false, Frame(new { content = "streaming" }), releaseStream.Task, Frame(new { content = " done" }, "stop"));
-            entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            release.Reset();
-            worker.PromptHandled += HoldWorker;
-            Task stopping;
-            try
-            {
-                await session.SendAsync("queued handoff", ct);
-                await Until(session, e => e is TuiEvent.Message { Text: "streaming" }, ct);
-                await session.ExecuteAsync("queue", "cancelled before promotion", ct);
-                releaseStream.SetResult();
-                await entered.Task.WaitAsync(ct);
-                stopping = session.StopAsync(ct);
-            }
-            finally { worker.PromptHandled -= HoldWorker; release.Set(); releaseStream.TrySetResult(); }
-            await stopping.WaitAsync(ct);
-            var tail = new List<TuiEvent>();
-            while (session.Events.TryRead(out var e)) tail.Add(e);
-            Check(tail.LastOrDefault() is TuiEvent.Status { Busy: false }, "cancelling the last queued item during worker handoff left FUI busy");
-            Check((await session.ExecuteAsync("queue", "", ct)).Notice!.Contains("已取消：cancelled before promotion") &&
-                !endpoint.Choices.Any(r => r.Prompt == "cancelled before promotion"), "the cleared follow-up ran or was lost");
-            await session.ExecuteAsync("rename", "idle after queue cancellation", ct);
+            // Core calls this after TurnSettled, before releasing the old CTS or promoting its queue.
+            endpoint.When("worker handoff", false, Frame(new { content = "finished" }, "stop"));
+            await session.SendAsync("worker handoff", ct);
+            await entered.Task.WaitAsync(ct);
+            while (session.Events.TryRead(out var e))
+                Check(e is not TuiEvent.Status { Busy: false }, "FUI announced idle while an ordinary submission would still be queued");
+            await Reject<InvalidOperationException>(() => session.SendAsync("must not queue", ct));
+            await Reject<InvalidOperationException>(() => session.SendWithImagesAsync("", [ImageAttachmentTests.Png], ct));
+            await Reject<InvalidOperationException>(() => session.ExecuteAsync("queue", "missed turn", ct));
+            await Reject<InvalidOperationException>(() => session.ExecuteAsync("steer", "missed turn", ct));
+            Check((await session.ExecuteAsync("queue", "", ct)).Notice == "队列为空", "submission after turn settlement entered the queue");
         }
-        finally { await host.ReleaseAsync(); }
+        finally { worker.PromptHandled -= HoldWorker; release.Set(); }
+        await Settled(session, ct);
+        endpoint.When("next ordinary turn", false, Frame(new { content = "next turn ran" }, "stop"));
+        await session.SendAsync("next ordinary turn", ct);
+        Check((await Settled(session, ct)).OfType<TuiEvent.Message>().Any(m => m.Text == "next turn ran"),
+            "ordinary submission failed after native ownership was released");
+
+        var releaseStream = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        endpoint.When("queued handoff", false, Frame(new { content = "streaming" }), releaseStream.Task, Frame(new { content = " done" }, "stop"));
+        entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        release.Reset();
+        worker.PromptHandled += HoldWorker;
+        Task stopping;
+        try
+        {
+            await session.SendAsync("queued handoff", ct);
+            await Until(session, e => e is TuiEvent.Message { Text: "streaming" }, ct);
+            await session.ExecuteAsync("queue", "cancelled before promotion", ct);
+            releaseStream.SetResult();
+            await entered.Task.WaitAsync(ct);
+            stopping = session.StopAsync(ct);
+            // Over WebSocket, StopAsync yields while sending; wait until the host cancels the queue
+            // before unblocking the worker thread, otherwise the worker promotes the follow-up first.
+            while (live.Session.Chat.QueuedCount > 0 && !ct.IsCancellationRequested)
+                await Task.Delay(5, ct);
+        }
+        finally { worker.PromptHandled -= HoldWorker; release.Set(); releaseStream.TrySetResult(); }
+        await stopping.WaitAsync(ct);
+        var tail = new List<TuiEvent>();
+        while (session.Events.TryRead(out var e)) tail.Add(e);
+        if (!tail.Any(e => e is TuiEvent.Status { Busy: false }))
+            tail.AddRange(await Settled(session, ct));
+        Check(tail.OfType<TuiEvent.Status>().LastOrDefault() is { Busy: false },
+            "cancelling the last queued item during worker handoff left FUI busy");
+        Check((await session.ExecuteAsync("queue", "", ct)).Notice!.Contains("已取消：cancelled before promotion") &&
+            !endpoint.Choices.Any(r => r.Prompt == "cancelled before promotion"), "the cleared follow-up ran or was lost");
+        await session.ExecuteAsync("rename", "idle after queue cancellation", ct);
     }
 
     internal static async Task Reject<T>(Func<Task> operation) where T : Exception

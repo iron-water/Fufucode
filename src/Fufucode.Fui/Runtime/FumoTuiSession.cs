@@ -3,96 +3,79 @@ using System.Text.Json;
 using System.Threading.Channels;
 using Fufucode.App.Abstractions;
 using Fufucode.Core;
-using Fufucode.Core.Approvals;
 using Fufucode.Core.Backend;
+using Fufucode.Core.Hosting;
 
 namespace Fufucode.Fui;
 
-/// <summary>Owns one actual FUMO lease. No subprocess or external-backend selection path.</summary>
+/// <summary>
+/// FumoHost 里一个 FUMO 会话在本窗口的代理。会话只由宿主持有：本端经 <see cref="RemoteSession"/> 按序收帧、发命令，
+/// 帧投影成 <see cref="TuiEvent"/>；审批与交互只显示发给本窗口或未指定窗口的那些。关闭代理只是退订，回合在宿主里继续。
+/// </summary>
 internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession, IChatAttachments, IFuiStructuredPromptSession,
     IFuiPlanSession, IFuiSessionInspector, IFuiStatusProvider, IFuiRuntimeCatalogSource, IFuiProviderSession,
     IFuiBusyPromptSession, IFuiBusyAttachmentSession, IFuiQueueControlSession, IFuiContextNoteSession,
     IFuiSessionSyncSession, IFuiDialogSession, IFuiExtensionSession, IFuiSubagentControlSession,
     IFuiAppSettingsSession
 {
-    private readonly PersistentSession _session;
-    private readonly FumoProjectRuntime _project;
-    private readonly SemaphoreSlim _operations = new(1, 1);
-    private readonly CancellationTokenSource _workbenchLifetime = new();
-    private readonly IExtensionUiSession _ui;
-    private readonly SharedApprovalGate _approvals;
+    private static readonly string NativeBackend = BackendCapabilities.StorageId(BackendId.NativeCSharp);
+
+    private readonly RemoteSession _remote;
+    private readonly FumoClientRuntime _runtime;
+    private readonly CancellationTokenSource _lifetime = new();
     private readonly Channel<TuiEvent> _events = Channel.CreateUnbounded<TuiEvent>(
         new UnboundedChannelOptions { SingleReader = true, AllowSynchronousContinuations = false });
-    private readonly FumoEventProjection _projection;
-    private readonly object _lifecycle = new();
+    private readonly Lock _gate = new();
     private readonly HashSet<string> _visibleApprovals = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, ExtensionUiRequest> _visibleDialogs = new(StringComparer.Ordinal);
-    private Task? _shutdown;
-    private Task _settling = Task.CompletedTask;
+    private readonly HashSet<string> _visibleDialogs = new(StringComparer.Ordinal);
+    private readonly Task _pump;
+    private FumoEventProjection _projection;
+    private IReadOnlyList<HostBackgroundCommand> _background;
+    // 回合落定后等宿主宣布空闲再投影，期间的普通发送会被宿主当成后续消息。
+    private SessionEvent.TurnSettled? _settled;
+    // 本端已提交、宿主还没宣布空闲的回合（其他窗口发起的回合也算）。
+    private bool _workerPending;
+    private int _inflight;
     private bool _closing;
-    private long _turnRevision;
-    private long _statusContextWindow = -1;
-    private long _statusContextTokens = -1;
-    private long _lastExternalSyncTicks;
-    // Reserves an accepted prompt before the native worker announces ActivityChanged.
-    private volatile bool _workerPending;
+    private Task? _shutdown;
 
-    private FumoTuiSession(PersistentSession session, FumoProjectRuntime project)
+    private FumoTuiSession(RemoteSession remote, FumoClientRuntime runtime)
     {
-        _session = session;
-        _project = project;
-        var settings = project.Manager.Settings.Current;
-        _imageEndpoint = settings.Endpoint;
-        _nativeProbeModel = string.IsNullOrWhiteSpace(_imageEndpoint?.ModelId) ? settings.SelectedModel : _imageEndpoint.ModelId;
-        _ui = session.Chat as IExtensionUiSession
-            ?? throw new InvalidOperationException("FUMO 会话没有原生审批入口。");
-        var historyProjection = FumoEventProjection.ReadHistoryWithSources(session);
-        History = historyProjection.Lines;
-        HistorySources = historyProjection.Sources;
-        var historyMessages = session.History.CurrentBranchMessages;
-        _projection = new(_events.Writer, historyMessages.Count,
-            historyMessages.Sum(message => message.Content.OfType<PiToolCallBlock>().Count()),
-            historyMessages.Sum(message => message.Content.OfType<PiThinkingBlock>().Count()));
-        _approvals = SharedApprovalRegistry.For(_ui);
-        _approvals.Requested += OnApproval;
-        _approvals.Decided += OnDecision;
-        _ui.ExtensionUiRequestReceived += OnNativeRequest;
-        _ui.ExtensionUiRequestClosed += OnNativeRequestClosed;
-        session.Chat.Event += OnSessionEvent;
-        if (session.Chat is NativeCSharpChatSession nativeChat)
-        {
-            nativeChat.BackgroundCommandsChanged += OnBackgroundCommandsChanged;
-            AttachImageHooks();
-            var persistedJobs = nativeChat.ListSubagentJobs();
-            if (persistedJobs.Count > 0)
-                _projection.SeedAgents(persistedJobs);
-        }
-        foreach (var status in project.Extensions.List())
+        _remote = remote;
+        _runtime = runtime;
+        var snapshot = remote.Snapshot;
+        var history = FumoEventProjection.ToSessionHistory(snapshot.History);
+        var projected = FumoEventProjection.ReadHistoryWithSources(history, snapshot.History.Native, snapshot.History.FilePath);
+        History = projected.Lines;
+        HistorySources = projected.Sources;
+        _projection = NewProjection(history);
+        _background = snapshot.State.BackgroundCommands;
+        lock (_gate) ApplySnapshotLocked(snapshot, announceHistory: false);
+        foreach (var status in runtime.Extensions.List())
             if (status.Phase == Fufucode.Core.Extensions.ExtensionPhase.Failed)
                 _events.Writer.TryWrite(new TuiEvent.Message("extension:" + status.Id, "info", $"扩展 {status.Id}：{status.Error}"));
-        if (session.Coordinator.Snapshot.LastResult == TaskResult.Interrupted)
+        if (snapshot.State.PreviousRunInterrupted && !snapshot.State.Busy)
             _events.Writer.TryWrite(new TuiEvent.Status("上次运行已中断", false));
-        project.Retain();
-        project.AttachSession(session, OnExternalBrowserCollect);
+        runtime.Retain();
+        _pump = Task.Run(PumpAsync);
     }
 
-    public string Project => _session.Project.Path;
-    public string Id => _session.Session.Id;
-    public AppSettingsStore AppSettings => _project.Manager.Settings;
-    public string? Model => _session.Chat.CurrentModel;
-    public string? CurrentPlanSnippet => (_session.Chat as NativeCSharpChatSession)?.CurrentPlanSnippet;
-    public string ExecutionMode => (_session.Chat as IExecutionModeSession)?.ExecutionMode ?? "unknown";
-    public string? ThinkingLevel => (_session.Chat as NativeCSharpChatSession)?.ThinkingLevel;
-    public long? ContextWindow => _statusContextWindow > 0 ? _statusContextWindow : null;
-    public long? ContextTokens => _statusContextTokens >= 0 ? _statusContextTokens : null;
+    public string Project => _remote.Info.ProjectPath;
+    public string Id => _remote.Id;
+    public AppSettingsStore AppSettings => _runtime.Settings;
+    public string? Model => _remote.State.Model;
+    public string? CurrentPlanSnippet => _remote.State.PlanSnippet;
+    public string ExecutionMode => _remote.State.ExecutionMode ?? "unknown";
+    public string? ThinkingLevel => _remote.State.ThinkingLevel;
+    public long? ContextWindow => _remote.State.ContextWindow;
     public string RuntimeLabel => "FUMO";
-    public int QueuedCount => _session.Chat.QueuedCount;
+    public int QueuedCount => _remote.State.QueuedCount;
+    public bool CanSendImages => _remote.State.CanSendImages;
     public string? UsageSummary
     {
         get
         {
-            var usage = _session.Coordinator.GetUsage().Session;
-            if (usage.AssistantMessageCount == 0) return null;
+            if (_remote.State.Usage is not { AssistantMessageCount: > 0 } usage) return null;
             static string Number(long? value) => value is { } known
                 ? known >= 1_000_000 ? (known / 1_000_000d).ToString("0.0", CultureInfo.InvariantCulture) + "M"
                 : known >= 1_000 ? (known / 1_000d).ToString("0.0", CultureInfo.InvariantCulture) + "k"
@@ -105,6 +88,8 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
     public IReadOnlyList<string?> HistorySources { get; }
     public ChannelReader<TuiEvent> Events => _events.Reader;
 
+    // ── 打开 ──────────────────────────────────────────────────────
+
     public static async Task<FumoTuiSession> OpenAsync(string project, string? dataRoot, string? sessionId,
         bool resumeLatest, CancellationToken ct, string? checkpointsMode = null)
     {
@@ -112,45 +97,92 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
         if (sessionId is not null && resumeLatest)
             throw new ArgumentException("--session 与 --continue 不能同时使用。");
         project = AppDataLayout.NormalizeProjectPath(project);
-        var host = new FumoProjectRuntime(new AppDataLayout(dataRoot), checkpointsMode);
+        var runtime = new FumoClientRuntime(new AppDataLayout(dataRoot), checkpointsMode);
         try
         {
-            var selected = SelectSession(host.Manager, project, sessionId, resumeLatest,
-                allowOtherProjects: false);
-            var targetProject = selected is null
-                ? project
-                : host.Manager.Metadata.GetProject(selected.ProjectId).Path;
-            var trust = host.Manager.GetProjectTrustStatus(targetProject);
-            if (trust.RequiresDecision) throw new ProjectTrustDecisionRequiredException(trust);
+            var selected = SelectSession(runtime, project, sessionId, resumeLatest, allowOtherProjects: false);
+            var targetProject = selected is null ? project : runtime.Metadata.GetProject(selected.ProjectId).Path;
             var reusedEmpty = false;
             if (selected is null && sessionId is null && !resumeLatest)
             {
-                selected = FindReusableEmptySession(host.Manager, targetProject);
+                selected = await FindReusableEmptySessionAsync(runtime, targetProject, ct);
                 reusedEmpty = selected is not null;
             }
-            await host.StartAsync(targetProject, ct);
-            return await OpenSelectedAsync(host, targetProject, selected, ct, reusedEmpty);
+            await runtime.StartAsync(targetProject, ct);
+            return await OpenSelectedAsync(runtime, targetProject, selected, ct, reusedEmpty);
         }
-        finally { await host.ReleaseAsync(); }
+        finally { await runtime.ReleaseAsync(); }
     }
 
-    private static SessionRecord? FindReusableEmptySession(PersistentSessionManager manager, string project)
+    /// <summary>新开或订阅宿主里的会话。新会话默认完全访问权限并立即落盘，空会话同样可恢复。</summary>
+    private static async Task<FumoTuiSession> OpenSelectedAsync(FumoClientRuntime runtime, string project, SessionRecord? selected,
+        CancellationToken ct, bool reusedEmpty = false)
     {
-        var owner = manager.Metadata.TryGetProject(project);
+        var hadMessages = selected is not null && CheckPersistedHistory(runtime.Layout, selected);
+        ct.ThrowIfCancellationRequested();
+        var remote = await FuiHostCalls.Run(() => selected is null
+            ? RemoteSession.CreateAsync(runtime.Remote,
+                new HostCreateArgs(project, Backend: NativeBackend, ExecutionMode: FuiPermissionModes.FullAccess), ct)
+            : RemoteSession.OpenAsync(runtime.Remote, selected.Id, ct));
+        try
+        {
+            if (hadMessages && remote.Snapshot.History.Native.Count == 0)
+                throw new InvalidDataException("FUMO 未能恢复已有历史；未打开替代会话。");
+            if (selected is not null &&
+                !File.Exists(NativeSessionFactory.SessionFilePath(runtime.Layout, selected.ProjectId, selected.Id)))
+                await FuiHostCalls.Run(() => remote.SetModeAsync(FuiPermissionModes.FullAccess, ct));
+            if (reusedEmpty) await SyncReusedEmptyDefaultsAsync(runtime.Settings.Current, remote, ct);
+            return new FumoTuiSession(remote, runtime);
+        }
+        catch
+        {
+            await remote.DisposeAsync();
+            throw;
+        }
+    }
+
+    /// <summary>沿用空会话时把模型与思考等级对齐当前默认值；思考等级新模型不接受时保留会话原值。</summary>
+    private static async Task SyncReusedEmptyDefaultsAsync(AppSettings settings, RemoteSession remote, CancellationToken ct)
+    {
+        var desiredModel = string.IsNullOrWhiteSpace(settings.Endpoint?.ModelId) ? settings.SelectedModel : settings.Endpoint.ModelId;
+        var desiredThinking = string.IsNullOrWhiteSpace(settings.ThinkingLevel) ? "off" : FuiThinkingLevels.Normalize(settings.ThinkingLevel);
+        if (!string.IsNullOrWhiteSpace(desiredModel) && !string.Equals(remote.State.Model, desiredModel, StringComparison.Ordinal))
+            await FuiHostCalls.Run(() => remote.SetModelAsync(desiredModel, null, ct));
+        if (!string.Equals(remote.State.ThinkingLevel ?? "off", desiredThinking, StringComparison.OrdinalIgnoreCase))
+        {
+            try { await remote.SetThinkingAsync(desiredThinking, ct); }
+            catch (HostRequestException) { }
+        }
+    }
+
+    /// <summary>不在宿主里被任何窗口打开、也没被其他端占用的已知空会话；两个新窗口不会落到同一条空会话上。</summary>
+    private static async Task<SessionRecord?> FindReusableEmptySessionAsync(FumoClientRuntime runtime, string project,
+        CancellationToken ct)
+    {
+        var owner = runtime.Metadata.TryGetProject(project);
         if (owner is null) return null;
-        var archivedProjects = ProjectArchive.LoadSet(manager.Metadata);
-        var fumoDir = Path.Combine(manager.Layout.ProjectSessionsDirectory(owner.Id), "fumo");
-        foreach (var record in manager.Metadata.ListSessions(owner.Id))
+        var archivedProjects = ProjectArchive.LoadSet(runtime.Metadata);
+        var fumoDir = Path.Combine(runtime.Layout.ProjectSessionsDirectory(owner.Id), "fumo");
+        HashSet<string>? open = null;
+        foreach (var record in runtime.Metadata.ListSessions(owner.Id))
         {
             if (record.Backend != BackendId.NativeCSharp) continue;
             if (!string.IsNullOrWhiteSpace(record.Name)) continue;
-            if (SessionArchive.IsArchived(manager.Metadata, record, archivedProjects)) continue;
-            if (!IsKnownEmptySession(manager.Layout, manager.Metadata, record)) continue;
+            if (SessionArchive.IsArchived(runtime.Metadata, record, archivedProjects)) continue;
+            if (!IsKnownEmptySession(runtime.Layout, runtime.Metadata, record)) continue;
             if (SessionTurnLock.IsBusy(fumoDir, record.Id, out _)) continue;
+            open ??= (await LiveSessionsAsync(runtime, ct)).Where(s => s.Subscribers > 0).Select(s => s.Id)
+                .ToHashSet(StringComparer.Ordinal);
+            if (open.Contains(record.Id)) continue;
             return record;
         }
         return null;
     }
+
+    /// <summary>宿主当前持有的会话（连不上宿主时拉起它）。</summary>
+    private static async Task<IReadOnlyList<HostLiveSession>> LiveSessionsAsync(FumoClientRuntime runtime, CancellationToken ct) =>
+        (await FuiHostCalls.Run(() => RemoteSession.QueryAsync<HostStatus>(runtime.Remote, HostProtocol.Ops.Status, null, ct)))
+        .Sessions;
 
     private static bool IsKnownEmptySession(AppDataLayout layout, DesktopMetadataStore metadata, SessionRecord record)
     {
@@ -169,80 +201,18 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
         }
     }
 
-    private static async Task<FumoTuiSession> OpenSelectedAsync(FumoProjectRuntime host, string project, SessionRecord? selected,
-        CancellationToken ct, bool reusedEmpty = false)
-    {
-        var hadMessages = selected is not null && CheckPersistedHistory(host.Manager.Layout, selected);
-        ct.ThrowIfCancellationRequested();
-        var opened = selected is null
-            ? await host.Manager.CreateAsync(project, backend: BackendId.NativeCSharp, cancellationToken: ct)
-            : await host.Manager.ResumeAsync(selected.Id, ct);
-        return await AttachAsync(host, opened, selected is null, hadMessages, ct,
-            configure: reusedEmpty ? () => SyncReusedEmptyDefaultsAsync(host.Manager.Settings.Current, opened, ct) : null);
-    }
-
-    private static async Task SyncReusedEmptyDefaultsAsync(AppSettings settings, PersistentSession opened, CancellationToken ct)
-    {
-        var desiredModel = string.IsNullOrWhiteSpace(settings.Endpoint?.ModelId)
-            ? settings.SelectedModel
-            : settings.Endpoint.ModelId;
-        var desiredThinking = string.IsNullOrWhiteSpace(settings.ThinkingLevel)
-            ? "off"
-            : FuiThinkingLevels.Normalize(settings.ThinkingLevel);
-        var changed = false;
-        if (!string.IsNullOrWhiteSpace(desiredModel) &&
-            !string.Equals(opened.Chat.CurrentModel, desiredModel, StringComparison.Ordinal))
-        {
-            RequireSuccess(await opened.Coordinator.SetModelAsync("fumo", desiredModel, ct));
-            changed = true;
-        }
-        var currentThinking = (opened.Chat as NativeCSharpChatSession)?.ThinkingLevel ?? "off";
-        if (!string.Equals(currentThinking, desiredThinking, StringComparison.OrdinalIgnoreCase))
-        {
-            var response = await opened.Coordinator.SetThinkingLevelAsync(desiredThinking, ct);
-            if (response.Success) changed = true;
-        }
-        if (changed && opened.Chat is IExecutionModeSession modes)
-            await modes.SetExecutionModeAsync(modes.ExecutionMode, ct);
-    }
-
-    internal static async Task<FumoTuiSession> AttachAsync(FumoProjectRuntime host, PersistentSession opened, bool isNew, bool hadMessages, CancellationToken ct,
-        Func<Task>? configure = null)
-    {
-        try
-        {
-            // PersistentSession owns the chat and lease; the separate native coordinator also owns a model catalogue.
-            opened.Disposables.Add(opened.Coordinator);
-            if (!isNew && hadMessages && (!File.Exists(opened.Session.FilePath) || opened.History.Entries.Count == 0))
-                throw new InvalidDataException("FUMO 未能恢复已有历史；未打开替代会话。");
-            if (!File.Exists(opened.Session.FilePath) && opened.Chat is IExecutionModeSession modes)
-            {
-                // FUI 默认开启完全访问权限并立即落盘，确保新建空会话同样可恢复且沿用完整权限。
-                await modes.SetExecutionModeAsync(FuiPermissionModes.FullAccess, ct);
-                if (!File.Exists(opened.Session.FilePath)) throw new IOException("未能保存新的 FUMO 会话。");
-            }
-            if (configure is not null) await configure();
-            ct.ThrowIfCancellationRequested();
-            return new FumoTuiSession(opened, host);
-        }
-        catch
-        {
-            await opened.DisposeAsync();
-            throw;
-        }
-    }
-
-    private static SessionRecord? SelectSession(PersistentSessionManager manager, string project,
+    private static SessionRecord? SelectSession(FumoClientRuntime runtime, string project,
         string? id, bool resumeLatest, bool allowOtherProjects = false)
     {
         if (id is null && !resumeLatest) return null;
-        var owner = manager.Metadata.TryGetProject(project);
+        var metadata = runtime.Metadata;
+        var owner = metadata.TryGetProject(project);
         if (id is not null)
         {
-            var record = manager.Metadata.TryGetSession(id);
+            var record = metadata.TryGetSession(id);
             if (record is null && owner is not null)
             {
-                var localMatches = manager.Metadata.ListSessions(owner.Id)
+                var localMatches = metadata.ListSessions(owner.Id)
                     .Where(candidate => candidate.Backend == BackendId.NativeCSharp &&
                                         candidate.Id.StartsWith(id, StringComparison.OrdinalIgnoreCase))
                     .ToArray();
@@ -252,7 +222,7 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
             }
             if (record is null && allowOtherProjects)
             {
-                var globalMatches = manager.Metadata.ListAllSessions()
+                var globalMatches = metadata.ListAllSessions()
                     .Where(candidate => candidate.Backend == BackendId.NativeCSharp &&
                                         candidate.Id.StartsWith(id, StringComparison.OrdinalIgnoreCase))
                     .ToArray();
@@ -260,27 +230,26 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
                 else if (globalMatches.Length > 1)
                     throw new InvalidOperationException($"会话前缀“{id}”匹配多条会话，请使用更长前缀或完整 ID。");
             }
-            record ??= manager.Metadata.GetSession(id);
+            record ??= metadata.GetSession(id);
             if (!allowOtherProjects && owner?.Id != record.ProjectId)
                 throw new InvalidOperationException("所选会话不属于当前项目。");
             if (record.Backend != BackendId.NativeCSharp)
                 throw new InvalidOperationException("所选会话不是 FUMO 会话。");
-            var recordProject = manager.Metadata.GetProject(record.ProjectId);
+            var recordProject = metadata.GetProject(record.ProjectId);
             if (!Directory.Exists(recordProject.Path))
                 throw new DirectoryNotFoundException($"会话所属项目目录已不存在：{recordProject.Path}");
             return record;
         }
         // ListSessions is ordered by last_opened_utc. Skip known-empty ghost sessions so --continue
         // lands on a real conversation, while never hiding corrupt or missing persisted files.
-        var archivedProjects = ProjectArchive.LoadSet(manager.Metadata);
+        var archivedProjects = ProjectArchive.LoadSet(metadata);
         if (owner is not null)
         {
-            var candidates = manager.Metadata.ListSessions(owner.Id)
+            var candidates = metadata.ListSessions(owner.Id)
                 .Where(record => record.Backend == BackendId.NativeCSharp &&
-                                 !SessionArchive.IsArchived(manager.Metadata, record, archivedProjects))
+                                 !SessionArchive.IsArchived(metadata, record, archivedProjects))
                 .ToArray();
-            var nonEmpty = candidates.FirstOrDefault(record =>
-                !IsKnownEmptySession(manager.Layout, manager.Metadata, record));
+            var nonEmpty = candidates.FirstOrDefault(record => !IsKnownEmptySession(runtime.Layout, metadata, record));
             if (nonEmpty is not null) return nonEmpty;
             var fallback = candidates.FirstOrDefault();
             if (fallback is not null) return fallback;
@@ -290,8 +259,7 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
 
     private static bool CheckPersistedHistory(AppDataLayout layout, SessionRecord record)
     {
-        // Core's recovery UI may quarantine corrupt files and reopen empty; an explicit terminal resume must
-        // not mutate an unreadable transcript or claim that an empty replacement is the previous conversation.
+        // An explicit terminal resume must not claim that an empty replacement is the previous conversation.
         if (Path.GetFileName(record.Id) != record.Id)
             throw new InvalidDataException("FUMO 会话历史路径无效。");
         var path = NativeSessionFactory.SessionFilePath(layout, record.ProjectId, record.Id);
@@ -315,157 +283,133 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
         return parsed.Messages.Count != 0;
     }
 
+    // ── 发送、队列与停止 ──────────────────────────────────────────
+
     public Task SendAsync(string text, CancellationToken ct)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(text);
-        lock (_lifecycle)
-        {
-            EnsureIdleForPrompt(ct);
-            return SubmitPrompt(() => _session.Chat.SendAsync(text, ct));
-        }
+        return SubmitAsync(text, HostDelivery.Immediate, null, null, null, ct);
     }
 
-    public Task SteerAsync(string text, CancellationToken ct) => SubmitBusyPromptAsync(steer: true, text, ct);
-
-    public Task QueueAsync(string text, CancellationToken ct) => SubmitBusyPromptAsync(steer: false, text, ct);
-
-    public Task<FuiDequeuedPrompt?> DequeueLastAsync(CancellationToken ct)
+    public Task SteerAsync(string text, CancellationToken ct)
     {
-        ct.ThrowIfCancellationRequested();
-        lock (_lifecycle)
+        ArgumentException.ThrowIfNullOrWhiteSpace(text);
+        return SubmitAsync(text, HostDelivery.Steer, null, null, null, ct);
+    }
+
+    public Task QueueAsync(string text, CancellationToken ct)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(text);
+        return SubmitAsync(text, HostDelivery.FollowUp, null, null, null, ct);
+    }
+
+    /// <summary>
+    /// 本地先做与宿主相同的空闲 / 运行中检查给出可读的提示；宿主是最终裁决者。
+    /// 立即发送在请求发出前就标记回合与待显示的图片：宿主可能在应答之前就推来这条用户消息。
+    /// </summary>
+    private async Task SubmitAsync(string text, HostDelivery delivery, IReadOnlyList<ChatImage>? images,
+        IReadOnlyList<string?>? imageHashes, IReadOnlyList<TuiImage>? display, CancellationToken ct)
+    {
+        var immediate = delivery == HostDelivery.Immediate;
+        var reserveTurn = immediate && images is not { Count: > 0 };
+        lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_closing, this);
-            if (_session.Chat is not NativeCSharpChatSession native ||
-                !native.TryDequeueLast(out var text, out var wasSteering, out var storedImages))
-                return Task.FromResult<FuiDequeuedPrompt?>(null);
-            List<ChatImage>? images = null;
-            if (storedImages is { Count: > 0 })
+            ct.ThrowIfCancellationRequested();
+            if (immediate) EnsureIdleLocked();
+            else EnsureRunningLocked();
+            if (reserveTurn)
             {
-                images = new(storedImages.Count);
-                foreach (var img in storedImages)
+                _inflight++;
+                _workerPending = true;
+            }
+            if (immediate) _projection.ExpectUserImages(display);
+        }
+        try
+        {
+            await FuiHostCalls.Run(() => _remote.SendAsync(text, delivery, images, ct, imageHashes));
+        }
+        catch
+        {
+            lock (_gate)
+            {
+                if (reserveTurn)
                 {
-                    var data = SessionImageStore.Resolve(img);
-                    if (!string.IsNullOrEmpty(data)) images.Add(new(data, img.MimeType));
+                    _projection.ExpectUserImages(null);
+                    _workerPending = _remote.State.Busy;
                 }
             }
-            return Task.FromResult<FuiDequeuedPrompt?>(new(text, wasSteering, images));
+            throw;
         }
+        finally { if (reserveTurn) lock (_gate) _inflight--; }
     }
 
+    private void EnsureIdleLocked()
+    {
+        var state = _remote.State;
+        if (_workerPending || state.Busy || state.QueuedCount != 0)
+            throw new InvalidOperationException("会话仍在运行；请使用 /queue 排队或 /steer 插话。");
+    }
+
+    private void EnsureRunningLocked()
+    {
+        if (!_workerPending || _settled is not null ||
+            _remote.State.Activity is not (SessionActivity.Running or SessionActivity.Compacting or SessionActivity.Retrying))
+            throw new InvalidOperationException("仅能向运行中的会话插话或排队。");
+    }
+
+    public async Task<FuiDequeuedPrompt?> DequeueLastAsync(CancellationToken ct)
+    {
+        ThrowIfClosing();
+        var dequeued = await FuiHostCalls.Run(() => _remote.DequeueLastAsync(ct));
+        return dequeued is null ? null : new(dequeued.Text, dequeued.WasSteering, dequeued.Images);
+    }
+
+    /// <summary>备注追加在下一轮请求的尾部；宿主拒绝时如实报错。</summary>
     public void AddContextNote(string note)
     {
-        lock (_lifecycle)
-        {
-            ObjectDisposedException.ThrowIf(_closing, this);
-            if (_session.Chat is NativeCSharpChatSession native) native.AddUserContextNote(note);
-        }
+        ThrowIfClosing();
+        _ = AddContextNoteAsync(note);
     }
 
-    public IReadOnlyList<NativeSubagentJobSnapshot> ListSubagentJobs()
+    private async Task AddContextNoteAsync(string note)
     {
-        lock (_lifecycle)
-        {
-            if (_closing) return [];
-            return (_session.Chat as NativeCSharpChatSession)?.ListSubagentJobs() ?? [];
-        }
+        try { await FuiHostCalls.Run(() => _remote.AddContextNoteAsync(note, _lifetime.Token)); }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
+        catch (Exception e) { Notice("error", "上下文备注未能送达：" + e.Message); }
     }
+
+    public IReadOnlyList<NativeSubagentJobSnapshot> ListSubagentJobs() => _closing ? [] : _remote.State.Subagents;
 
     public Task<NativeSubagentControlResult> StopSubagentAsync(string jobId, CancellationToken ct)
     {
-        lock (_lifecycle)
-        {
-            ObjectDisposedException.ThrowIf(_closing, this);
-            if (_session.Chat is not NativeCSharpChatSession native)
-                return Task.FromResult(new NativeSubagentControlResult(false, "当前会话不支持子代理控制。", jobId));
-            return native.StopSubagentAsync(jobId, ct);
-        }
+        ThrowIfClosing();
+        return FuiHostCalls.Run(() => _remote.StopSubagentAsync(jobId, ct));
     }
 
     public Task<NativeSubagentControlResult> ResumeSubagentAsync(string jobId, string? prompt, CancellationToken ct)
     {
-        lock (_lifecycle)
-        {
-            ObjectDisposedException.ThrowIf(_closing, this);
-            if (_session.Chat is not NativeCSharpChatSession native)
-                return Task.FromResult(new NativeSubagentControlResult(false, "当前会话不支持子代理控制。", jobId));
-            return native.ResumeSubagentAsync(jobId, prompt, background: true, ct);
-        }
+        ThrowIfClosing();
+        return FuiHostCalls.Run(() => _remote.ResumeSubagentAsync(jobId, prompt, ct));
     }
 
-    private void OnExternalBrowserCollect(string formattedText, int imageCount, string title)
+    public Task StopAsync(CancellationToken ct)
     {
-        lock (_lifecycle)
-        {
-            if (_closing) return;
-            if (_session.Chat is NativeCSharpChatSession native)
-                native.AddUserContextNote(formattedText);
-            _events.Writer.TryWrite(new TuiEvent.Status(
-                imageCount > 0
-                    ? $"已注入浏览器上下文：{title}（含 {imageCount} 张截图）"
-                    : $"已注入浏览器上下文：{title}",
-                false));
-        }
+        ThrowIfClosing();
+        return FuiHostCalls.Run(() => _remote.StopAsync(ct));
     }
 
-    private async Task SubmitBusyPromptAsync(bool steer, string text, CancellationToken ct)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(text);
-        Task submitted;
-        lock (_lifecycle)
-        {
-            ObjectDisposedException.ThrowIf(_closing, this);
-            ct.ThrowIfCancellationRequested();
-            if (_session.Chat is not NativeCSharpChatSession native)
-                throw new InvalidOperationException("FUMO 未提供原生排队和插话入口。");
-            if (!_workerPending || !_settling.IsCompleted ||
-                native.Activity is not (SessionActivity.Running or SessionActivity.Compacting or SessionActivity.Retrying))
-                throw new InvalidOperationException("仅能向运行中的会话插话或排队。");
-            submitted = steer ? native.SteerAsync(text, ct) : native.SendAsync(text, ct);
-        }
-        await submitted;
-    }
-
-    // Both checks and native submission run under _lifecycle; the worker otherwise treats a late prompt as a follow-up.
-    private void EnsureIdleForPrompt(CancellationToken ct)
-    {
-        ObjectDisposedException.ThrowIf(_closing, this);
-        if (_session.Coordinator.IsInIdleMaintenance) throw new InvalidOperationException("会话正在进行工作台操作。");
-        ct.ThrowIfCancellationRequested();
-        if (_workerPending || _session.Chat.Activity != SessionActivity.Idle || _session.Chat.QueuedCount != 0)
-            throw new InvalidOperationException("会话仍在运行；请使用 /queue 排队或 /steer 插话。");
-    }
-
-    public void PollExternalChanges()
-    {
-        if (_closing || _workerPending) return;
-        var now = Environment.TickCount64;
-        if (now - _lastExternalSyncTicks < 1000) return;
-        _lastExternalSyncTicks = now;
-        if (_session.Chat.Activity != SessionActivity.Idle) return;
-        try
-        {
-            if (_session.TryRefreshFromExternalDisk(out var historyChanged, out var metadataChanged))
-            {
-                if (historyChanged || metadataChanged)
-                {
-                    var projected = FumoEventProjection.ReadHistoryWithSources(_session);
-                    _events.Writer.TryWrite(new TuiEvent.HistorySynced(
-                        projected.Lines, projected.Sources, _session.Session.Name));
-                }
-            }
-        }
-        catch { }
-    }
+    // ── 元数据（草稿、标题标记）直接读写数据根 ────────────────────
 
     public string? LoadPersistedDraft()
     {
-        try { return _project.Manager.Metadata.GetDraft(Id); }
+        try { return _runtime.Metadata.GetDraft(Id); }
         catch { return null; }
     }
 
     public void SavePersistedDraft(string text)
     {
-        try { _project.Manager.Metadata.SetDraft(Id, text ?? ""); }
+        try { _runtime.Metadata.SetDraft(Id, text ?? ""); }
         catch { }
     }
 
@@ -473,7 +417,7 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
     {
         try
         {
-            var pres = SessionPresentation.Load(_project.Manager.Metadata, Id);
+            var pres = SessionPresentation.Load(_runtime.Metadata, Id);
             return !pres.NameUserSet && !pres.NameAutoAttempted;
         }
         catch { return true; }
@@ -483,7 +427,7 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
     {
         get
         {
-            try { return SessionPresentation.Load(_project.Manager.Metadata, Id).NameUserSet; }
+            try { return SessionPresentation.Load(_runtime.Metadata, Id).NameUserSet; }
             catch { return false; }
         }
     }
@@ -492,7 +436,7 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
     {
         try
         {
-            var metadata = _project.Manager.Metadata;
+            var metadata = _runtime.Metadata;
             var pres = SessionPresentation.Load(metadata, Id);
             if (!pres.NameAutoAttempted)
                 SessionPresentation.Save(metadata, Id, pres with { NameAutoAttempted = true });
@@ -500,259 +444,301 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
         catch { }
     }
 
-    private Task SubmitPrompt(Func<Task> submit, IReadOnlyList<TuiImage>? images = null)
-    {
-        _workerPending = true;
-        _turnRevision++;
-        _projection.ExpectUserImages(images);
-        try
-        {
-            // Keep Desktop App & FUI unified session presence and ordering in sync immediately.
-            try
-            {
-                SessionPresence.MarkEstablished(_project.Manager.Metadata, Id);
-                _project.Manager.Metadata.TouchSession(Id);
-            }
-            catch { }
-            return submit();
-        }
-        catch { _workerPending = false; _projection.ExpectUserImages(null); throw; }
-    }
+    // ── 审批与交互 ────────────────────────────────────────────────
 
-    public Task StopAsync(CancellationToken ct)
-    {
-        lock (_lifecycle)
-        {
-            ObjectDisposedException.ThrowIf(_closing, this);
-            _turnRevision++;
-            return (_settling.IsCompleted ? StopTurnAsync() : _settling).WaitAsync(ct);
-        }
-    }
-
-    private async Task StopTurnAsync()
-    {
-        await _session.Coordinator.StopAsync(CancellationToken.None);
-        Task settled;
-        lock (_lifecycle)
-        {
-            settled = _settling;
-            // Stop can clear a follow-up after the previous TurnSettled and before native promotion.
-            // No new worker started in that case, so there is no second terminal event to wait for.
-            if (settled.IsCompleted && _workerPending && _session.Chat.Activity == SessionActivity.Idle)
-            {
-                _workerPending = false;
-                _events.Writer.TryWrite(new TuiEvent.Status("已取消排队", false));
-            }
-        }
-        await settled;
-    }
-
-    public Task RespondAsync(string id, bool allow, CancellationToken ct) =>
-        DecideAsync(id, () => _approvals.DecideAsync(id, allow, "FUI", ct), ct);
+    public Task RespondAsync(string id, bool allow, CancellationToken ct) => DecideAsync(id, allow ? "approve" : "deny", ct);
 
     // Grants an outside command start directory for the rest of this session (only offered when AllowSession).
-    public Task RespondForSessionAsync(string id, CancellationToken ct) =>
-        DecideAsync(id, () => _approvals.DecideForSessionAsync(id, "FUI", ct), ct);
+    public Task RespondForSessionAsync(string id, CancellationToken ct) => DecideAsync(id, "approve-session", ct);
 
-    private async Task DecideAsync(string id, Func<Task<SharedApprovalResolution>> decide, CancellationToken ct)
+    private async Task DecideAsync(string id, string decision, CancellationToken ct)
     {
-        Task<SharedApprovalResolution> decision;
-        lock (_lifecycle)
+        lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_closing, this);
             ct.ThrowIfCancellationRequested();
             if (!_visibleApprovals.Contains(id)) throw new InvalidOperationException("审批不存在或已失效。");
-            var request = _ui.PendingExtensionUiRequests.FirstOrDefault(r => r.Method == "confirm" &&
-                string.Equals($"{r.Generation:N}:{r.Id}", id, StringComparison.Ordinal));
-            if (request is null || DateTimeOffset.UtcNow >= request.ReceivedAt + request.Timeout)
-                throw new InvalidOperationException("审批不存在或已失效。");
-            decision = decide();
         }
-        var result = await decision;
+        var result = await FuiHostCalls.Run(() => _remote.ApproveAsync(id, decision, ct));
         if (!result.Accepted) throw new InvalidOperationException(result.Message ?? "审批已失效。");
-    }
-
-    private void OnApproval(SharedApprovalRequest request)
-    {
-        // The gate exposes only confirms. Never synthesize values for select/input/unknown requests.
-        // Summary can be just a title: show the actual redacted request, not a blind yes/no prompt.
-        using var data = JsonDocument.Parse(request.ArgsJson);
-        var payload = data.RootElement;
-        var text = payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("message", out var message) && message.ValueKind == JsonValueKind.String
-            ? message.GetString() : null;
-        lock (_lifecycle)
-            if (!_closing && _workerPending && _session.Chat.Activity != SessionActivity.Cancelling &&
-                _visibleApprovals.Add(request.ApprovalId))
-                _events.Writer.TryWrite(new TuiEvent.Approval(request.ApprovalId,
-                    string.IsNullOrWhiteSpace(text) ? $"{request.ToolName}\n{request.ArgsJson}" : text,
-                    request.AllowSession));
-    }
-
-    private void OnDecision(SharedApprovalResolution decision)
-    {
-        lock (_lifecycle)
-            if (_visibleApprovals.Remove(decision.ApprovalId))
-                _events.Writer.TryWrite(new TuiEvent.ApprovalClosed(decision.ApprovalId));
-    }
-
-    private void OnBackgroundCommandsChanged(
-        IReadOnlyList<NativeCSharpChatSession.BackgroundCommandInfo> commands, string? notice)
-    {
-        var projected = commands.Select(item => new FuiBackgroundCommand(item.Id, item.Command, item.StartedAt)).ToArray();
-        _events.Writer.TryWrite(new TuiEvent.BackgroundCommandsUpdated(projected, notice));
-    }
-
-    private void OnSessionEvent(object? sender, SessionEvent ev)
-    {
-        if (ev is SessionEvent.TurnSettled or SessionEvent.ActivityChanged or SessionEvent.QueueChanged)
-        {
-            lock (_lifecycle)
-            {
-                if (ev is SessionEvent.ActivityChanged { Activity: SessionActivity.Running } or SessionEvent.QueueChanged { QueuedCount: > 0 })
-                    _workerPending = true;
-                if (ev is SessionEvent.TurnSettled or SessionEvent.ActivityChanged { Activity: SessionActivity.Cancelling })
-                    CloseApprovals();
-                if (ev is SessionEvent.TurnSettled && _session.Chat.QueuedCount == 0)
-                {
-                    _settling = PublishIdleAsync(sender, ev);
-                    return;
-                }
-                _projection.OnEvent(sender, ev);
-                return;
-            }
-        }
-        _projection.OnEvent(sender, ev);
-    }
-
-    private async Task PublishIdleAsync(object? sender, SessionEvent settled)
-    {
-        // TurnSettled runs inside the worker. Until it releases ownership a normal send would
-        // silently become a follow-up and lose its caller's cancellation token.
-        while (_session.Chat.Activity != SessionActivity.Idle) await Task.Delay(1);
-        lock (_lifecycle)
-        {
-            _settling = Task.CompletedTask;
-            _workerPending = false;
-            _projection.OnEvent(sender, settled);
-        }
     }
 
     public async Task RespondDialogAsync(string id, PiExtensionUiResponse response, CancellationToken ct)
     {
-        ExtensionUiRequest? request;
-        lock (_lifecycle)
+        lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_closing, this);
             ct.ThrowIfCancellationRequested();
-            if (!_visibleDialogs.Remove(id, out request))
-                throw new InvalidOperationException("交互请求不存在或已失效。");
+            if (!_visibleDialogs.Remove(id)) throw new InvalidOperationException("交互请求不存在或已失效。");
         }
-        await _ui.RespondToExtensionUiAsync(request, response, ct);
+        await FuiHostCalls.Run(() => _remote.RespondDialogAsync(id, response, ct));
     }
 
-    private void CloseApprovals()
+    private bool ForThisWindow(string? target) => target is null || target == _remote.ClientName;
+
+    private void ShowApprovalLocked(HostApproval approval)
+    {
+        if (!ForThisWindow(approval.Target))
+        {
+            CloseApprovalLocked(approval.ApprovalId);
+            return;
+        }
+        if (!_visibleApprovals.Add(approval.ApprovalId)) return;
+        // 只显示请求里给出的说明；没有说明时给出工具名与原始参数，不做无内容的是非提问。
+        string? text = null;
+        try
+        {
+            using var data = JsonDocument.Parse(approval.ArgsJson);
+            if (data.RootElement.ValueKind == JsonValueKind.Object && data.RootElement.TryGetProperty("message", out var message) &&
+                message.ValueKind == JsonValueKind.String)
+                text = message.GetString();
+        }
+        catch (JsonException) { }
+        _events.Writer.TryWrite(new TuiEvent.Approval(approval.ApprovalId,
+            string.IsNullOrWhiteSpace(text) ? $"{approval.ToolName}\n{approval.ArgsJson}" : text, approval.AllowSession));
+    }
+
+    private void CloseApprovalLocked(string id)
+    {
+        if (_visibleApprovals.Remove(id)) _events.Writer.TryWrite(new TuiEvent.ApprovalClosed(id));
+    }
+
+    private void ShowDialogLocked(HostDialog dialog)
+    {
+        if (!ForThisWindow(dialog.Target))
+        {
+            CloseDialogLocked(dialog.DialogId);
+            return;
+        }
+        if (!_visibleDialogs.Add(dialog.DialogId)) return;
+        var payload = dialog.Payload;
+        string? Field(string name) =>
+            payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty(name, out var prop) && prop.ValueKind == JsonValueKind.String
+                ? prop.GetString()
+                : null;
+        string[]? options = payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("options", out var arr) &&
+                            arr.ValueKind == JsonValueKind.Array
+            ? arr.EnumerateArray().Where(e => e.ValueKind == JsonValueKind.String).Select(e => e.GetString()!).ToArray()
+            : null;
+        var title = Field("title") ?? dialog.Method switch
+        {
+            "ask_user" => "模型提问",
+            "select" => "请选择一项",
+            "input" => "请输入内容",
+            "editor" => "编辑内容",
+            _ => $"交互请求（{dialog.Method}）"
+        };
+        _events.Writer.TryWrite(new TuiEvent.DialogRequest(dialog.DialogId, dialog.Method, title, Field("message"), options,
+            Field("placeholder"), Field("prefill"), dialog.Method == "ask_user" ? payload.GetRawText() : null));
+    }
+
+    private void CloseDialogLocked(string id)
+    {
+        if (_visibleDialogs.Remove(id)) _events.Writer.TryWrite(new TuiEvent.DialogClosed(id));
+    }
+
+    private void CloseInteractionsLocked()
     {
         foreach (var id in _visibleApprovals) _events.Writer.TryWrite(new TuiEvent.ApprovalClosed(id));
         _visibleApprovals.Clear();
-        foreach (var id in _visibleDialogs.Keys) _events.Writer.TryWrite(new TuiEvent.DialogClosed(id));
+        foreach (var id in _visibleDialogs) _events.Writer.TryWrite(new TuiEvent.DialogClosed(id));
         _visibleDialogs.Clear();
     }
 
-    private void OnNativeRequest(ExtensionUiRequest request)
-    {
-        if (request.Method == "confirm") return;
-        if (request.Method is "ask_user" or "select" or "input" or "editor")
-        {
-            var id = $"{request.Generation:N}:{request.Id}";
-            var payload = request.Payload;
-            string? Field(string name) =>
-                payload.ValueKind == JsonValueKind.Object &&
-                payload.TryGetProperty(name, out var prop) && prop.ValueKind == JsonValueKind.String
-                    ? prop.GetString() : null;
-            string[]? Options() =>
-                payload.ValueKind == JsonValueKind.Object &&
-                payload.TryGetProperty("options", out var arr) && arr.ValueKind == JsonValueKind.Array
-                    ? arr.EnumerateArray().Where(e => e.ValueKind == JsonValueKind.String).Select(e => e.GetString()!).ToArray()
-                    : null;
+    // ── 帧 ────────────────────────────────────────────────────────
 
-            var title = Field("title") ?? request.Method switch
-            {
-                "ask_user" => "模型提问",
-                "select" => "请选择一项",
-                "input" => "请输入内容",
-                "editor" => "编辑内容",
-                _ => $"交互请求（{request.Method}）"
-            };
-            var message = Field("message");
-            var options = Options();
-            var placeholder = Field("placeholder");
-            var prefill = Field("prefill");
-            var payloadJson = request.Method == "ask_user" ? payload.GetRawText() : null;
-            lock (_lifecycle)
-            {
-                if (_closing) return;
-                _visibleDialogs[id] = request;
-            }
-            _events.Writer.TryWrite(new TuiEvent.DialogRequest(id, request.Method, title, message, options, placeholder, prefill, payloadJson));
-            return;
-        }
-        _ = DeclineUnsupportedAsync(request);
-    }
-
-    private void OnNativeRequestClosed(ExtensionUiRequest request)
+    private async Task PumpAsync()
     {
-        var id = $"{request.Generation:N}:{request.Id}";
-        bool removed;
-        lock (_lifecycle) removed = _visibleDialogs.Remove(id);
-        if (removed) _events.Writer.TryWrite(new TuiEvent.DialogClosed(id));
-    }
-
-    private async Task DeclineUnsupportedAsync(ExtensionUiRequest request)
-    {
-        string message;
         try
         {
-            await _ui.RespondToExtensionUiAsync(request, PiExtensionUiResponse.Cancel());
-            message = $"不支持的交互请求已取消：{request.Method}";
+            await foreach (var update in _remote.Updates.ReadAllAsync(_lifetime.Token).ConfigureAwait(false))
+                lock (_gate)
+                {
+                    if (_closing) return;
+                    Apply(update);
+                }
         }
-        catch (Exception error) { message = $"无法应答交互请求 {request.Method}：{error.Message}"; }
-        _events.Writer.TryWrite(new TuiEvent.Message("request:" + request.Id, "error", message));
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
+        catch (Exception e) { Notice("error", "会话连接异常：" + e.GetBaseException().Message); }
     }
 
+    /// <summary>持锁调用。状态与审批只按帧携带的值处理：<see cref="RemoteSession.State"/> 可能已领先于正在处理的帧。</summary>
+    private void Apply(RemoteUpdate update)
+    {
+        switch (update)
+        {
+            case RemoteUpdate.Event e: OnSessionEventLocked(e.Value); break;
+            case RemoteUpdate.State s: OnStateLocked(s.Value); break;
+            case RemoteUpdate.Approval a: ShowApprovalLocked(a.Value); break;
+            case RemoteUpdate.ApprovalClosed a: CloseApprovalLocked(a.Value.ApprovalId); break;
+            case RemoteUpdate.Dialog d: ShowDialogLocked(d.Value); break;
+            case RemoteUpdate.DialogClosed d: CloseDialogLocked(d.Value.DialogId); break;
+            case RemoteUpdate.Notice n when n.Value.Kind == "background":
+                _events.Writer.TryWrite(new TuiEvent.BackgroundCommandsUpdated(ToCommands(_background), n.Value.Text));
+                break;
+            case RemoteUpdate.Notice n: Notice(n.Value.Kind == "error" ? "error" : "info", n.Value.Text); break;
+            case RemoteUpdate.Resynced r: ApplySnapshotLocked(r.Snapshot, announceHistory: true); break;
+            case RemoteUpdate.Connection { Connected: false }:
+                _events.Writer.TryWrite(new TuiEvent.Status("与宿主的连接已断开，正在重连", _workerPending));
+                break;
+            case RemoteUpdate.Connection { Connected: true }:
+                _events.Writer.TryWrite(new TuiEvent.Status(_workerPending ? "运行中" : "已重新连接", _workerPending));
+                break;
+        }
+    }
+
+    private void OnSessionEventLocked(SessionEvent e)
+    {
+        FlushSettledLocked();
+        if (e is SessionEvent.ActivityChanged { Activity: SessionActivity.Running } or SessionEvent.QueueChanged { QueuedCount: > 0 })
+            _workerPending = true;
+        if (e is SessionEvent.TurnSettled or SessionEvent.ActivityChanged { Activity: SessionActivity.Cancelling })
+            CloseInteractionsLocked();
+        if (e is SessionEvent.TurnSettled settled && _projection.QueuedCount == 0)
+        {
+            _settled = settled;
+            return;
+        }
+        _projection.OnEvent(e);
+    }
+
+    private void OnStateLocked(HostSessionState state)
+    {
+        if (!state.Busy)
+        {
+            var hadSettled = _settled is not null;
+            FlushSettledLocked();
+            if (_inflight == 0 && _workerPending)
+            {
+                _workerPending = false;
+                if (!hadSettled)
+                    _events.Writer.TryWrite(new TuiEvent.Status(state.RecoverableQueue.Count > 0 ? "已取消排队" : "已完成", false));
+            }
+        }
+        if (!SameCommands(_background, state.BackgroundCommands))
+        {
+            _background = state.BackgroundCommands;
+            _events.Writer.TryWrite(new TuiEvent.BackgroundCommandsUpdated(ToCommands(_background), null));
+        }
+    }
+
+    private void FlushSettledLocked()
+    {
+        if (_settled is not { } settled) return;
+        _settled = null;
+        if (_inflight == 0) _workerPending = false;
+        _projection.OnEvent(settled);
+    }
+
+    /// <summary>
+    /// 打开时与重同步时的整份状态。重同步丢弃本地的流式内容与待批项：时间线、交互与状态都以快照为准。
+    /// </summary>
+    private void ApplySnapshotLocked(HostSnapshot snapshot, bool announceHistory)
+    {
+        var state = snapshot.State;
+        if (announceHistory)
+        {
+            var history = FumoEventProjection.ToSessionHistory(snapshot.History);
+            var projected = FumoEventProjection.ReadHistoryWithSources(history, snapshot.History.Native, snapshot.History.FilePath);
+            _events.Writer.TryWrite(new TuiEvent.HistorySynced(projected.Lines, projected.Sources, state.Title ?? snapshot.Session.Name));
+            _projection = NewProjection(history);
+            CloseInteractionsLocked();
+            _settled = null;
+        }
+        _projection.Seed(state, snapshot.Timeline);
+        if (state.Subagents.Count > 0) _projection.SeedAgents(state.Subagents);
+        _workerPending = state.Busy || _inflight > 0;
+        if (announceHistory || state.Queue.Count > 0)
+            _events.Writer.TryWrite(new TuiEvent.QueueUpdated(state.Queue.Select(q => new FuiQueueEntry(q.Text, q.Steering)).ToArray()));
+        if (state.Busy) _events.Writer.TryWrite(new TuiEvent.Status(BusyText(state), true));
+        else if (announceHistory) _events.Writer.TryWrite(new TuiEvent.Status("已与宿主同步", false));
+        _background = state.BackgroundCommands;
+        if (announceHistory || _background.Count > 0)
+            _events.Writer.TryWrite(new TuiEvent.BackgroundCommandsUpdated(ToCommands(_background), null));
+        foreach (var approval in snapshot.Approvals) ShowApprovalLocked(approval);
+        foreach (var dialog in snapshot.Dialogs) ShowDialogLocked(dialog);
+    }
+
+    private FumoEventProjection NewProjection(SessionHistory history)
+    {
+        var messages = history.CurrentBranchMessages;
+        return new(_events.Writer, messages.Count,
+            messages.Sum(message => message.Content.OfType<PiToolCallBlock>().Count()),
+            messages.Sum(message => message.Content.OfType<PiThinkingBlock>().Count()));
+    }
+
+    private static string BusyText(HostSessionState state) => state.Activity switch
+    {
+        SessionActivity.Cancelling => "正在停止",
+        SessionActivity.Compacting => "正在压缩上下文",
+        SessionActivity.Retrying => "正在重试",
+        _ => state.QueuedCount > 0 ? $"运行中 · 排队 {state.QueuedCount}" : "运行中"
+    };
+
+    private static FuiBackgroundCommand[] ToCommands(IReadOnlyList<HostBackgroundCommand> commands) =>
+        commands.Select(c => new FuiBackgroundCommand(c.Id, c.Command, c.StartedAt)).ToArray();
+
+    private static bool SameCommands(IReadOnlyList<HostBackgroundCommand> a, IReadOnlyList<HostBackgroundCommand> b) =>
+        a.Count == b.Count && a.Zip(b).All(pair => pair.First.Id == pair.Second.Id);
+
+    private void Notice(string kind, string text) =>
+        _events.Writer.TryWrite(new TuiEvent.Message(Guid.NewGuid().ToString("N"), kind, text));
+
+    private void ThrowIfClosing() => ObjectDisposedException.ThrowIf(_closing, this);
+
+    private CancellationTokenSource BeginOperation(CancellationToken ct)
+    {
+        ThrowIfClosing();
+        return CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetime.Token);
+    }
+
+    // ── 关闭 ──────────────────────────────────────────────────────
+
+    /// <summary>退订并断开；回合在宿主里继续（关窗时是否停止由窗口按设置决定）。</summary>
     public ValueTask DisposeAsync()
     {
-        lock (_lifecycle) return new ValueTask(_shutdown ??= ShutdownAsync());
+        lock (_gate) return new ValueTask(_shutdown ??= ShutdownAsync());
     }
 
     private async Task ShutdownAsync()
     {
-        _closing = true;
-        CloseApprovals();
-        try
+        lock (_gate)
         {
-            _workbenchLifetime.Cancel();
-            await StopTurnAsync();
+            _closing = true;
+            CloseInteractionsLocked();
         }
+        _lifetime.Cancel();
+        try { await _pump.ConfigureAwait(false); }
+        catch (OperationCanceledException) { }
+        try { await _remote.DisposeAsync().ConfigureAwait(false); }
         finally
         {
-            await _operations.WaitAsync();
-            try { await _session.DisposeAsync(); }
-            finally
-            {
-                _session.Chat.Event -= OnSessionEvent;
-                if (_session.Chat is NativeCSharpChatSession nativeChat)
-                    nativeChat.BackgroundCommandsChanged -= OnBackgroundCommandsChanged;
-                _ui.ExtensionUiRequestReceived -= OnNativeRequest;
-                _ui.ExtensionUiRequestClosed -= OnNativeRequestClosed;
-                _approvals.Requested -= OnApproval;
-                _approvals.Decided -= OnDecision;
-                _approvals.Dispose();
-                _workbenchLifetime.Dispose();
-                _events.Writer.TryComplete();
-                _project.DetachSession(_session);
-                try { await _project.ReleaseAsync(); }
-                finally { _operations.Release(); }
-            }
+            _events.Writer.TryComplete();
+            _lifetime.Dispose();
+            await _runtime.ReleaseAsync().ConfigureAwait(false);
         }
     }
+}
+
+/// <summary>把宿主的拒绝换成本端可读的异常：宿主给的原因原样保留，只把约定的错误码翻成说明。</summary>
+internal static class FuiHostCalls
+{
+    public static async Task<T> Run<T>(Func<Task<T>> call)
+    {
+        try { return await call().ConfigureAwait(false); }
+        catch (HostRequestException e) { throw Translate(e); }
+    }
+
+    public static async Task Run(Func<Task> call)
+    {
+        try { await call().ConfigureAwait(false); }
+        catch (HostRequestException e) { throw Translate(e); }
+    }
+
+    public static Exception Translate(HostRequestException e) => e.Error switch
+    {
+        "busy" => new InvalidOperationException("会话仍在运行；请使用 /queue 排队或 /steer 插话。", e),
+        "project-trust-required" => new InvalidOperationException("项目尚未确认信任；请先在桌面端或 CLI 中信任该项目。", e),
+        _ => new InvalidOperationException(e.Error, e),
+    };
 }

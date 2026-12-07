@@ -16,6 +16,9 @@ internal sealed record HostRuntimeOptions(AppDataLayout Layout)
 
     /// <summary>扩展根目录；null 按安装布局查找，测试传空表即不加载任何扩展。</summary>
     public IReadOnlyList<string>? ExtensionRoots { get; init; }
+
+    /// <summary>测试接缝：按扩展 ID 注入内存夹具，不加载磁盘程序集。</summary>
+    public IReadOnlyDictionary<string, Func<IReadOnlyList<IExtension>>>? ExtensionFactories { get; init; }
 }
 
 internal sealed class HostAlreadyRunningException(string dataRoot)
@@ -73,11 +76,20 @@ internal sealed class HostRuntime : IAsyncDisposable
             // 外部后端只经扩展挂载；显式空路径关闭 Core 自己的探测，与 FUI 一致。
             var manager = new PersistentSessionManager("", "", layout, ompExecutablePath: "", claudeExecutablePath: "",
                 codexExecutablePath: "", dshExecutablePath: "") { ClientName = "host" };
-            extensions = new ExtensionRuntime(new() { DataRoot = layout.Root, Roots = options.ExtensionRoots });
-            var services = new HostServices(manager, log);
+            extensions = new ExtensionRuntime(new()
+            {
+                DataRoot = layout.Root,
+                Roots = options.ExtensionRoots,
+                Factories = options.ExtensionFactories,
+            });
+            var services = new HostServices(manager, extensions, log);
             manager.Backends = extensions.Backends;
-            manager.BindKernel = (project, session) => extensions.Bind(new KernelHost("host", project.Path)
-                { ProcessEnvironment = services.Environments.Bind(session.Id) });
+            manager.BindKernel = (project, session) =>
+            {
+                var launch = services.Launches.Bind(session.Id);
+                return extensions.Bind(new KernelHost("host", project.Path)
+                    { ProcessEnvironment = launch?.Environment, CheckpointsMode = launch?.CheckpointsMode });
+            };
             await extensions.StartAsync(null, cancellationToken).ConfigureAwait(false);
 
             runtime = new HostRuntime(options, instanceLock, log, new SessionHub(services, options.IdleGrace), extensions);

@@ -15,7 +15,17 @@ internal sealed partial class HubSession
     {
         var images = args.Images ?? [];
         if (string.IsNullOrWhiteSpace(args.Text) && images.Count == 0) throw new ArgumentException("消息不能为空。");
-        if (images.Count > 0) await RequireImagesAsync().ConfigureAwait(false);
+        long? expectedRevision = null;
+        (string Model, bool? Declared)? probedImages = null;
+        if (images.Count > 0)
+        {
+            lock (_gate)
+            {
+                if (_closed) throw new InvalidOperationException("会话已卸载。");
+                expectedRevision = _turnRevision;
+            }
+            probedImages = await ProbeImagesAsync().ConfigureAwait(false);
+        }
         // 刚落定的回合还没放手时，先等它，免得立即发送被误判为忙。
         if (args.Delivery == HostDelivery.Immediate) await _settling.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
 
@@ -24,8 +34,14 @@ internal sealed partial class HubSession
         lock (_gate)
         {
             if (_closed) throw new InvalidOperationException("会话已卸载。");
+            if (expectedRevision is { } expected &&
+                (_turnRevision != expected || (probedImages is { } p && Session.Chat.CurrentModel != p.Model)))
+                throw new InvalidOperationException("模型或回合已切换；请重新发送。");
+            if (probedImages is { } checkedImages)
+                VerifyImagesAllowed(checkedImages.Model, checkedImages.Declared);
             if (args.Delivery == HostDelivery.Immediate) RequireIdleLocked();
             else RequireRunningLocked();
+            _turnRevision++;
             origin = new(client, args.Text.Trim(), args.Delivery);
             _origins.Add(origin);
             var wasPending = _workerPending;
@@ -67,6 +83,10 @@ internal sealed partial class HubSession
         var token = CancellationToken.None;
         if (chat is NativeCSharpChatSession native)
         {
+            if (args.Delivery == HostDelivery.Immediate && images.Count > 0 && args.ImageHashes is { } hashes)
+                return native.SendStructuredAsync(new ChatPromptPayload(args.Text, images,
+                    images.Select((image, i) => new ChatInputPart(ChatInputPartKind.Image, Image: image, MimeType: image.MimeType,
+                        ContentHash: i < hashes.Count ? hashes[i] : null)).ToArray()), token);
             return (args.Delivery, images.Count > 0) switch
             {
                 (HostDelivery.Steer, true) => native.SteerWithImagesAsync(args.Text, images, token),
@@ -104,14 +124,18 @@ internal sealed partial class HubSession
 
     public async Task StopAsync()
     {
+        lock (_gate) _turnRevision++;
         await Session.Coordinator.StopAsync(CancellationToken.None).ConfigureAwait(false);
+        Task settling;
         lock (_gate)
         {
-            // 停止可能清掉了一条刚提升、还没开工的后续消息：那样不会再有终态事件，直接回到空闲。
-            if (_settling.IsCompleted && _workerPending && Session.Chat.Activity == SessionActivity.Idle && _queue.Count == 0)
-                _workerPending = false;
+            // 停止可能清掉了一条刚提升、还没开工的后续消息：不会再有第二条终态事件，
+            // 仍需等工作线程把 Activity 放回 Idle 再宣布空闲。
+            if (_settling.IsCompleted && _workerPending && _queue.Count == 0)
+                _settling = SettleAsync();
+            settling = _settling;
         }
-        await _settling.ConfigureAwait(false);
+        await settling.ConfigureAwait(false);
         RefreshState();
     }
 

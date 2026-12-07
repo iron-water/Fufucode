@@ -19,10 +19,19 @@ internal sealed class SessionHub(HostServices services, TimeSpan idleGrace) : IA
     public async Task<HubSession> SubscribeAsync(HostSubscribeArgs args, IFrameSink sink, Func<HostSubscribeResult, bool> respond,
         CancellationToken cancellationToken)
     {
+        services.Manager.Settings.ReloadIfChanged();
+        var configuredEndpoint = services.Manager.Settings.Current.Endpoint;
+        HubSession? existing;
+        lock (_live) _live.TryGetValue(args.SessionId, out existing);
+        if (existing is not null && configuredEndpoint is { BaseUrl.Length: > 0, ModelId.Length: > 0 } &&
+            existing.NeedsEndpointSync(configuredEndpoint))
+            await existing.SyncEndpointIfIdleAsync(configuredEndpoint, cancellationToken).ConfigureAwait(false);
+
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            var session = await GetOrLoadLockedAsync(args.SessionId, args.Environment, cancellationToken).ConfigureAwait(false);
+            var session = await GetOrLoadLockedAsync(args.SessionId, SessionLaunch.Of(args.Environment, args.CheckpointsMode),
+                cancellationToken).ConfigureAwait(false);
             await session.SubscribeAsync(sink, args.Epoch, args.Since, respond, cancellationToken).ConfigureAwait(false);
             return session;
         }
@@ -45,6 +54,7 @@ internal sealed class SessionHub(HostServices services, TimeSpan idleGrace) : IA
     public async Task<HostSessionInfo> CreateAsync(HostCreateArgs args, CancellationToken cancellationToken)
     {
         var manager = services.Manager;
+        manager.Settings.ReloadIfChanged();
         var path = AppDataLayout.NormalizeProjectPath(args.ProjectPath);
         if (!Directory.Exists(path)) throw new DirectoryNotFoundException($"项目目录不存在：{path}");
         if (manager.GetProjectTrustStatus(path).RequiresDecision)
@@ -61,7 +71,7 @@ internal sealed class SessionHub(HostServices services, TimeSpan idleGrace) : IA
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             PersistentSession created;
-            using (services.Environments.Use(args.Environment))
+            using (services.Launches.Use(SessionLaunch.Of(args.Environment, args.CheckpointsMode)))
                 created = await manager.CreateAsync(path, args.Name, cancellationToken, backend).ConfigureAwait(false);
             session = Track(created);
         }
@@ -146,6 +156,14 @@ internal sealed class SessionHub(HostServices services, TimeSpan idleGrace) : IA
         return sessions.Select(s => new HostLiveSession(s.Info.Id, s.State.Activity, s.SubscriberCount, s.Busy)).ToArray();
     }
 
+    internal HubSession? FindLive(string sessionId)
+    {
+        lock (_live) return _live.GetValueOrDefault(sessionId);
+    }
+
+    internal Task UnloadIfIdleAsync(string sessionId) =>
+        FindLive(sessionId) is { } live ? UnloadIfIdleAsync(live) : Task.CompletedTask;
+
     public bool AnyBusy
     {
         get
@@ -184,15 +202,14 @@ internal sealed class SessionHub(HostServices services, TimeSpan idleGrace) : IA
         return session;
     }
 
-    private async Task<HubSession> GetOrLoadLockedAsync(string sessionId, IReadOnlyDictionary<string, string>? environment,
-        CancellationToken cancellationToken)
+    private async Task<HubSession> GetOrLoadLockedAsync(string sessionId, SessionLaunch? launch, CancellationToken cancellationToken)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         lock (_live)
             if (_live.TryGetValue(sessionId, out var live)) return live;
-        // 续接的前半段是同步的 JSON / SQLite / 历史解析，放到线程池上；环境在装载期间挂在当前异步流上。
+        // 续接的前半段是同步的 JSON / SQLite / 历史解析，放到线程池上；装载选项在装载期间挂在当前异步流上。
         PersistentSession resumed;
-        using (services.Environments.Use(environment))
+        using (services.Launches.Use(launch))
             resumed = await Task.Run(() => services.Manager.ResumeAsync(sessionId, cancellationToken), cancellationToken)
                 .ConfigureAwait(false);
         var session = Track(resumed);
@@ -229,7 +246,7 @@ internal sealed class SessionHub(HostServices services, TimeSpan idleGrace) : IA
                 if (!_live.TryGetValue(session.Info.Id, out var current) || !ReferenceEquals(current, session)) return;
                 _live.Remove(session.Info.Id);
             }
-            services.Environments.Forget(session.Info.Id);
+            services.Launches.Forget(session.Info.Id);
             // 在门内释放：同一会话的下一次装载必须等旧持有者完全放手。
             await session.DisposeAsync().ConfigureAwait(false);
         }

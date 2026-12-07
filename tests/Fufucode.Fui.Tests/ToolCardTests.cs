@@ -281,11 +281,11 @@ internal static class ToolCardTests
     {
         var channel = Channel.CreateUnbounded<TuiEvent>();
         var projection = new FumoEventProjection(channel.Writer);
-        projection.OnEvent(null, new SessionEvent.MessageStarted("m", MessageRole.Assistant, null, 1));
-        projection.OnEvent(null, new SessionEvent.BlockStarted("m", 0, MessageBlockKind.ToolCall, "call-1", "read_file"));
-        projection.OnEvent(null, new SessionEvent.ToolCallAppended("m", 0, "call-1", "{\"path\":\"a"));
-        projection.OnEvent(null, new SessionEvent.ToolCallAppended("m", 0, "call-1", ".txt\"}"));
-        projection.OnEvent(null, new SessionEvent.ToolCallStatusChanged("m", 0, "call-1",
+        projection.OnEvent(new SessionEvent.MessageStarted("m", MessageRole.Assistant, null, 1));
+        projection.OnEvent(new SessionEvent.BlockStarted("m", 0, MessageBlockKind.ToolCall, "call-1", "read_file"));
+        projection.OnEvent(new SessionEvent.ToolCallAppended("m", 0, "call-1", "{\"path\":\"a"));
+        projection.OnEvent(new SessionEvent.ToolCallAppended("m", 0, "call-1", ".txt\"}"));
+        projection.OnEvent(new SessionEvent.ToolCallStatusChanged("m", 0, "call-1",
             ToolCallStatus.Running, "读取中", 5));
 
         var messages = Drain(channel.Reader);
@@ -294,7 +294,7 @@ internal static class ToolCardTests
         Eq(ToolCallStatus.Running, running.Tool.Status, "streaming event exposes running status");
         Eq<long?>(5L, running.Tool.DurationMs, "streaming event preserves reported duration");
 
-        projection.OnEvent(null, new SessionEvent.BlockFinished("m", 0,
+        projection.OnEvent(new SessionEvent.BlockFinished("m", 0,
             new ToolCallBlock("call-1", "read_file", "{\"path\":\"a.txt\"}",
                 ToolCallStatus.Completed, "已读取 1 行", "alpha", false, 12)));
         var finished = Drain(channel.Reader).Last(message => message.Tool is not null);

@@ -295,8 +295,6 @@ internal sealed partial class TuiController
             _shellDockDirty = false;
             Dirty = true;
         }
-        if (!_busy && _job is null)
-            (_active as IFuiSessionSyncSession)?.PollExternalChanges();
         // Bound each batch so an always-ready token producer cannot starve keys or resize.
         for (var n = 0; n < 2048 && _active.Events.TryRead(out var ev); n++)
         {
@@ -414,7 +412,6 @@ internal sealed partial class TuiController
 
     private void ApplySyncedHistory(TuiEvent.HistorySynced synced)
     {
-        if (_busy) return;
         if (_scroll > 0) RequestScrollAnchor();
         _lines.Clear();
         _lineSources.Clear();

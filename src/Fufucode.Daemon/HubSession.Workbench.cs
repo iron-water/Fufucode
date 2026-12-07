@@ -144,7 +144,7 @@ internal sealed partial class HubSession
             SessionForkResult? fork = null;
             try
             {
-                using (_services.Environments.Use(_services.Environments.Of(Info.Id)))
+                using (_services.Launches.Use(_services.Launches.Of(Info.Id)))
                     fork = await _services.Manager.ForkAsync(Session, entryId, cancellationToken).ConfigureAwait(false);
                 await SessionForks.CarryOverAsync(Session, fork.Session, cancellationToken).ConfigureAwait(false);
                 return fork;
@@ -170,6 +170,39 @@ internal sealed partial class HubSession
                 throw new InvalidOperationException($"目标项目尚未确认信任，请先以该项目启动或信任：{e.Status.ProjectPath}", e);
             }
         }, cancellationToken);
+
+    /// <summary>能力目录与诊断用的运行时事实：本轮声明的工具、扩展、技能、MCP、子代理、项目信任与诊断日志位置。</summary>
+    public HostRuntimeFacts RuntimeFacts()
+    {
+        var native = Session.Chat as NativeCSharpChatSession;
+        var extensions = _services.Extensions;
+        var mcp = native?.Mcp;
+        HostMcp? mcpFacts = null;
+        if (mcp is not null)
+        {
+            var statuses = mcp.ListStatuses().ToDictionary(s => s.Config.Name, StringComparer.Ordinal);
+            mcpFacts = new(mcp.TrustProjectConfig, mcp.Servers.Select(server =>
+            {
+                statuses.TryGetValue(server.Name, out var status);
+                return new HostMcpServer(server.Name, server.Transport, HostMcpTargets.Describe(server), server.Auth?.Type,
+                    server.Enabled, status?.Connected == true, status?.InFlight ?? 0);
+            }).ToArray(), mcp.ConfigErrors);
+        }
+        var subagents = native?.Subagents is { IsActive: true } runtime ? runtime.Agents : [];
+        return new(
+            native?.DeclaredTools.Select(d => d.Name).ToArray(),
+            extensions.Tools.ByExtension.Select(item => new HostExtensionTool(item.ExtensionId,
+                item.Capability.Descriptor.Definition.Name, item.Capability.Descriptor.Definition.Description)).ToArray(),
+            native?.Skills?.All.Select(skill => new HostSkill(skill.Name, skill.Description, skill.DisableModelInvocation)).ToArray() ?? [],
+            mcpFacts,
+            native?.Subagents is { IsActive: true },
+            subagents,
+            HostExtension.From(extensions),
+            extensions.Catalog.Errors,
+            _services.Manager.GetProjectTrustStatus(Session.Project.Path),
+            Session.Coordinator.Snapshot.LastResult.ToString(),
+            Session.DiagnosticFilePath);
+    }
 
     private NativeCSharpChatSession Native(string what) =>
         Session.Chat as NativeCSharpChatSession ?? throw new NotSupportedException($"当前会话不支持{what}。");

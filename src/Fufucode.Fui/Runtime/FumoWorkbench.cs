@@ -1,7 +1,7 @@
 using System.Text.Json;
-using Fufucode.App.Abstractions;
 using Fufucode.Core;
 using Fufucode.Core.Backend;
+using Fufucode.Core.Hosting;
 
 namespace Fufucode.Fui;
 
@@ -11,259 +11,198 @@ internal sealed partial class FumoTuiSession
     {
         using var operation = BeginOperation(ct);
         ct = operation.Token;
-        await _operations.WaitAsync(ct);
-        try
+        return action switch
         {
-            ct.ThrowIfCancellationRequested();
-            return action switch
+            "resume" => await SessionChoicesAsync(includeMissing: false, allProjects: true, ct),
+            "resume-all" => await SessionChoicesAsync(includeMissing: true, allProjects: true, ct),
+            "tree" => await SessionChoicesAsync(includeMissing: true, allProjects: false, ct),
+            "fork" => (await FuiHostCalls.Run(() => _remote.ForkPointsAsync(ct)))
+                .Select(p => new FuiChoice(p.EntryId, p.Text, p.EntryId)).ToArray(),
+            "move" => MoveTargetChoices(),
+            "skills" => (await ReadRuntimeCatalogAsync(ct)).SkillChoices(),
+            "capabilities" => (await ReadRuntimeCatalogAsync(ct)).CapabilityChoices(),
+            "model" => (await ModelsAsync(ct))
+                .OrderByDescending(m => string.Equals(m.Id, Model, StringComparison.Ordinal))
+                .ThenBy(m => m.Name, StringComparer.OrdinalIgnoreCase)
+                .Select(m =>
             {
-                "resume" => SessionChoices(includeMissing: false, allProjects: true),
-                "resume-all" => SessionChoices(includeMissing: true, allProjects: true),
-                "tree" => SessionChoices(includeMissing: true, allProjects: false),
-                "fork" => await ForkChoicesAsync(ct),
-                "move" => MoveTargetChoices(),
-                "skills" => BuildRuntimeCatalog().SkillChoices(),
-                "capabilities" => BuildRuntimeCatalog().CapabilityChoices(),
-                "model" => (await ModelsAsync(ct))
-                    .OrderByDescending(m => string.Equals(m.Id, Model, StringComparison.Ordinal))
-                    .ThenBy(m => m.Name, StringComparer.OrdinalIgnoreCase)
-                    .Select(m =>
+                var currentEffort = m.Id == Model
+                    ? ThinkingLevel
+                    : ResolvePreferredEffort(m);
+                IReadOnlyList<string> efforts = m.Reasoning.Count == 0
+                    ? FuiThinkingLevels.All
+                    : FuiThinkingLevels.OrderWithOff(m.Reasoning);
+                var effortLines = efforts.Select(level =>
+                    (string.Equals(level, currentEffort, StringComparison.OrdinalIgnoreCase) ? "● " : "○ ") +
+                    FuiThinkingLevels.Format(level));
+                var facts = new[]
                 {
-                    var currentEffort = m.Id == Model
-                        ? ThinkingLevel
-                        : ResolvePreferredEffort(m);
-                    IReadOnlyList<string> efforts = m.Reasoning.Count == 0
-                        ? FuiThinkingLevels.All
-                        : FuiThinkingLevels.OrderWithOff(m.Reasoning);
-                    var effortLines = efforts.Select(level =>
-                        (string.Equals(level, currentEffort, StringComparison.OrdinalIgnoreCase) ? "● " : "○ ") +
-                        FuiThinkingLevels.Format(level));
-                    var facts = new[]
-                    {
-                        m.Id == Model ? "当前模型" : null,
-                        m.ContextLength is > 0 ? FuiProviderSetup.CompactTokens(m.ContextLength.Value) + " context" : null,
-                        m.Reasoning.Count == 0 ? "端点未声明；FUMO 支持低/中/高/很高/最高" : null
-                    }.Where(value => value is not null);
-                    return new FuiChoice(
-                        m.Id,
-                        m.Name,
-                        "EFFORT\n" + string.Join("\n", effortLines) + "\n\n" + m.Id +
-                        (facts.Any() ? "\n" + string.Join(" · ", facts) : ""),
-                        SearchText: m.Id + "\n" + m.Name,
-                        Efforts: m.Reasoning,
-                        CurrentEffort: currentEffort,
-                        ContextLength: m.ContextLength);
-                }).ToArray(),
-                "thinking" => await ThinkingChoicesAsync(ct),
-                "mode" => ModeChoices(),
-                _ => throw new ArgumentException($"没有选择器：{action}")
-            };
-        }
-        finally { _operations.Release(); }
+                    m.Id == Model ? "当前模型" : null,
+                    m.ContextLength is > 0 ? FuiProviderSetup.CompactTokens(m.ContextLength.Value) + " context" : null,
+                    m.Reasoning.Count == 0 ? "端点未声明；FUMO 支持低/中/高/很高/最高" : null
+                }.Where(value => value is not null);
+                return new FuiChoice(
+                    m.Id,
+                    m.Name,
+                    "EFFORT\n" + string.Join("\n", effortLines) + "\n\n" + m.Id +
+                    (facts.Any() ? "\n" + string.Join(" · ", facts) : ""),
+                    SearchText: m.Id + "\n" + m.Name,
+                    Efforts: m.Reasoning,
+                    CurrentEffort: currentEffort,
+                    ContextLength: m.ContextLength);
+            }).ToArray(),
+            "thinking" => await ThinkingChoicesAsync(ct),
+            "mode" => ModeChoices(),
+            _ => throw new ArgumentException($"没有选择器：{action}")
+        };
     }
 
     public async Task<FuiActionResult> ExecuteAsync(string action, string argument, CancellationToken ct)
     {
         using var operation = BeginOperation(ct);
         ct = operation.Token;
-        await _operations.WaitAsync(ct);
-        try
+        if (action is "queue" or "steer") return await DeliverAsync(action, argument, ct);
+        if (action == "usage")
         {
-            ct.ThrowIfCancellationRequested();
-            if (action is "queue" or "steer") return await DeliverAsync(action, argument, ct);
-            if (action == "usage")
-            {
+            Empty(argument, action);
+            // 回合进行中只统计已落盘的历史，不拿流式内容拼凑计数。
+            var saved = ReadOnlySessionReport.Load(_runtime.Layout, Project, Id);
+            return new(FuiTranscript.Usage(saved.History, _workerPending));
+        }
+        switch (action)
+        {
+            case "new":
                 Empty(argument, action);
-                // A live tool loop can alter in-memory history. Query its atomic persisted checkpoint rather
-                // than race the worker or fabricate counters from incomplete streaming content.
-                var active = _workerPending;
-                var saved = ReadOnlySessionReport.Load(_project.Manager.Layout, Project, Id);
-                return new(FuiTranscript.Usage(saved.History, active));
-            }
-            // Native BeginIdleMaintenance atomically reserves the session against a later submit. Check the
-            // chat too: the worker may have accepted a prompt but not yet published ActivityChanged.
-            using var idle = ReserveIdle();
-            switch (action)
+                EnsureIdleForSwitch();
+                return new(Replacement: await OpenSelectedAsync(_runtime, Project, null, ct));
+            case "resume":
             {
-                case "new":
-                    Empty(argument, action);
-                    return new(Replacement: await OpenSelectedAsync(_project, Project, null, ct));
-                case "resume":
-                {
-                    var id = Required(argument, "会话 ID");
-                    if (id == Id) return new("已在当前会话。");
-                    var target = SelectSession(_project.Manager, Project, id, false, allowOtherProjects: true)!;
-                    var targetProject = _project.Manager.Metadata.GetProject(target.ProjectId).Path;
-                    var trust = _project.Manager.GetProjectTrustStatus(targetProject);
-                    if (trust.RequiresDecision)
-                        throw new InvalidOperationException($"目标项目尚未确认信任，请先以该项目启动或信任：{targetProject}");
-                    if (!string.Equals(targetProject, Project, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
-                        await _project.Extensions.SetProjectAsync(targetProject);
-                    return new(Replacement: await OpenSelectedAsync(_project, targetProject, target, ct));
-                }
-                case "tree":
-                {
-                    var id = Required(argument, "会话 ID");
-                    if (id == Id) return new("已在当前会话。");
-                    var target = SelectSession(_project.Manager, Project, id, false, allowOtherProjects: true)!;
-                    if (!SessionChoices(includeMissing: true).Any(s => s.Value == target.Id)) throw new InvalidOperationException("会话不属于当前分叉树。");
-                    return new(Replacement: await OpenSelectedAsync(_project, _project.Manager.Metadata.GetProject(target.ProjectId).Path, target, ct));
-                }
-                case "fork":
-                    var entry = Required(argument, "分叉点 ID");
-                    var fork = await _project.Manager.ForkAsync(_session, entry, ct);
-                    var child = await AttachAsync(_project, fork.Session, false, true, ct,
-                        () => SessionForks.CarryOverAsync(_session, fork.Session, ct));
-                    return new(Replacement: child);
-                case "move":
-                    return await ExecuteMoveAsync(argument, ct);
-                case "rename":
-                    var name = Required(argument, "名称");
-                    await _session.RenameAsync(name, ct);
-                    try
-                    {
-                        var pres = SessionPresentation.Load(_project.Manager.Metadata, Id);
-                        SessionPresentation.Save(_project.Manager.Metadata, Id, pres with { NameUserSet = true, NameAutoAttempted = true });
-                    }
-                    catch { }
-                    return new($"会话名称：{_session.Session.Name}");
-                case "export":
-                    var path = await FuiTranscript.ExportAsync(await SnapshotAsync(ct), _session, _project.Manager.Layout, argument, ct);
-                    return new(path);
-                case "model":
-                {
-                    var model = Required(argument, "模型 ID");
-                    var catalogModel = (await ModelsAsync(ct)).FirstOrDefault(m => m.Id == model)
-                        ?? throw new ArgumentException($"端点目录没有模型：{model}");
-                    var targetEffort = ResolvePreferredEffort(catalogModel);
-                    var prevModel = Model;
-                    var prevEffort = ThinkingLevel;
-                    try
-                    {
-                        RequireSuccess(await _session.Coordinator.SetModelAsync("fumo", model, ct));
-                        if (Model != model) throw new InvalidOperationException("FUMO 未确认模型变更。");
-                        RequireSuccess(await _session.Coordinator.SetThinkingLevelAsync(targetEffort, ct));
-                        if ((await _session.Coordinator.QueryThinkingLevelsAsync(ct)).CurrentLevel != targetEffort)
-                            throw new InvalidOperationException("FUMO 未确认思考等级变更。");
-                        await SaveSettingsAsync(ct);
-                        PersistDefaultModelAndEffort(model, targetEffort);
-                        return new($"模型：{model} · effort {FuiThinkingLevels.Format(targetEffort)}");
-                    }
-                    catch
-                    {
-                        if (!string.IsNullOrWhiteSpace(prevModel))
-                            try { await _session.Coordinator.SetModelAsync("fumo", prevModel, CancellationToken.None); } catch { }
-                        if (!string.IsNullOrWhiteSpace(prevEffort))
-                            try { await _session.Coordinator.SetThinkingLevelAsync(prevEffort, CancellationToken.None); } catch { }
-                        throw;
-                    }
-                }
-                case "model-effort":
-                {
-                    var modelEffort = Required(argument, "模型 ID 与 effort").Split('\n', 2, StringSplitOptions.None);
-                    if (modelEffort.Length != 2 || string.IsNullOrWhiteSpace(modelEffort[1]))
-                        throw new ArgumentException("模型与 effort 参数不完整。");
-                    var nextModel = modelEffort[0].Trim();
-                    var nextEffort = FuiThinkingLevels.Normalize(modelEffort[1]);
-                    if (!(await ModelsAsync(ct)).Any(m => m.Id == nextModel))
-                        throw new ArgumentException($"端点目录没有模型：{nextModel}");
-                    var previousModel = Model;
-                    var previousEffort = ThinkingLevel;
-                    try
-                    {
-                        RequireSuccess(await _session.Coordinator.SetModelAsync("fumo", nextModel, ct));
-                        if (Model != nextModel) throw new InvalidOperationException("FUMO 未确认模型变更。");
-                        if (!(await ThinkingChoicesAsync(ct)).Any(choice => choice.Value == nextEffort))
-                            throw new ArgumentException($"此模型不可选的思考等级：{nextEffort}");
-                        RequireSuccess(await _session.Coordinator.SetThinkingLevelAsync(nextEffort, ct));
-                        if ((await _session.Coordinator.QueryThinkingLevelsAsync(ct)).CurrentLevel != nextEffort)
-                            throw new InvalidOperationException("FUMO 未确认思考等级变更。");
-                        await SaveSettingsAsync(ct);
-                        PersistDefaultModelAndEffort(nextModel, nextEffort);
-                        return new($"模型：{nextModel} · effort {FuiThinkingLevels.Format(nextEffort)}");
-                    }
-                    catch
-                    {
-                        if (!string.IsNullOrWhiteSpace(previousModel))
-                            try { await _session.Coordinator.SetModelAsync("fumo", previousModel, CancellationToken.None); } catch { }
-                        if (!string.IsNullOrWhiteSpace(previousEffort))
-                            try { await _session.Coordinator.SetThinkingLevelAsync(previousEffort, CancellationToken.None); } catch { }
-                        throw;
-                    }
-                }
-                case "thinking":
-                    var thinking = FuiThinkingLevels.Normalize(Required(argument, "思考等级"));
-                    if (!(await ThinkingChoicesAsync(ct)).Any(c => c.Value == thinking))
-                        throw new ArgumentException($"此模型不可选的思考等级：{thinking}");
-                    RequireSuccess(await _session.Coordinator.SetThinkingLevelAsync(thinking, ct));
-                    if ((await _session.Coordinator.QueryThinkingLevelsAsync(ct)).CurrentLevel != thinking)
-                        throw new InvalidOperationException("FUMO 未确认思考等级变更。");
-                    await SaveSettingsAsync(ct);
-                    if (!string.IsNullOrWhiteSpace(Model))
-                        PersistDefaultModelAndEffort(Model, thinking);
-                    return new($"思考等级：{FuiThinkingLevels.Format(thinking)}");
-                case "reload":
-                case "kernel":
-                {
-                    var kernelArg = argument.Trim();
-                    var sendReload = action == "reload" || kernelArg.Length == 0 ||
-                                     kernelArg.Equals("reload", StringComparison.OrdinalIgnoreCase);
-                    if (!sendReload && !kernelArg.Equals("rollback", StringComparison.OrdinalIgnoreCase))
-                        throw new ArgumentException($"未知 /kernel 子命令：{kernelArg}。可选：reload、rollback。");
-                    if (_session.Chat is not NativeCSharpChatSession seed) throw new NotSupportedException("当前后端不是 FUMO。");
-                    await seed.SendAsync(sendReload ? "/reload" : "/kernel rollback", ct);
-                    return new("已提交内核指令");
-                }
-                case "compact":
-                {
-                    if (_session.Chat is not NativeCSharpChatSession nativeCompact)
-                        throw new InvalidOperationException("当前会话不支持手动上下文压缩。");
-                    var aggressive = argument.Contains("force", StringComparison.OrdinalIgnoreCase) ||
-                                     argument.Contains("aggressive", StringComparison.OrdinalIgnoreCase);
-                    var summary = await nativeCompact.CompactContextAsync(aggressive, ct);
-                    return new(summary);
-                }
-                case "mode":
-                    var mode = Required(argument, "执行模式").ToLowerInvariant();
-                    if (ModeChoices().All(choice => choice.Value != mode))
-                        throw new ArgumentException($"未知执行模式：{mode}");
-                    if (_session.Chat is not IExecutionModeSession modes)
-                        throw new InvalidOperationException("当前 FUMO 会话不支持执行模式。");
-                    await modes.SetExecutionModeAsync(mode, ct);
-                    if (!string.Equals(modes.ExecutionMode, mode, StringComparison.Ordinal))
-                        throw new InvalidOperationException("FUMO 未确认执行模式变更。");
-                    await SaveSettingsAsync(ct);
-                    return new($"执行模式：{ModeChoices().First(choice => choice.Value == mode).Label}");
-                default: throw new ArgumentException($"未知工作台操作：{action}");
+                var id = Required(argument, "会话 ID");
+                EnsureIdleForSwitch();
+                if (id == Id) return new("已在当前会话。");
+                var target = SelectSession(_runtime, Project, id, false, allowOtherProjects: true)!;
+                var targetProject = _runtime.Metadata.GetProject(target.ProjectId).Path;
+                if (!SameProject(targetProject, Project)) await _runtime.Extensions.SetProjectAsync(targetProject);
+                return new(Replacement: await OpenSelectedAsync(_runtime, targetProject, target, ct));
             }
+            case "tree":
+            {
+                var id = Required(argument, "会话 ID");
+                EnsureIdleForSwitch();
+                if (id == Id) return new("已在当前会话。");
+                var target = SelectSession(_runtime, Project, id, false, allowOtherProjects: true)!;
+                if (!(await SessionChoicesAsync(includeMissing: true, allProjects: false, ct)).Any(s => s.Value == target.Id))
+                    throw new InvalidOperationException("会话不属于当前分叉树。");
+                return new(Replacement: await OpenSelectedAsync(_runtime, _runtime.Metadata.GetProject(target.ProjectId).Path, target, ct));
+            }
+            case "fork":
+            {
+                var entry = Required(argument, "分叉点 ID");
+                var fork = await FuiHostCalls.Run(() => _remote.ForkAsync(entry, ct));
+                return new(Replacement: await OpenByIdAsync(fork.Session.Id, ct));
+            }
+            case "move":
+                return await ExecuteMoveAsync(argument, ct);
+            case "rename":
+            {
+                var name = Required(argument, "名称");
+                var info = await FuiHostCalls.Run(() => _remote.RenameAsync(name, userSet: true, ct));
+                return new($"会话名称：{info.Name}");
+            }
+            case "export":
+            {
+                var history = await FuiHostCalls.Run(() => _remote.HistoryAsync(ct));
+                var title = SessionTitle;
+                return new(await FuiTranscript.ExportAsync(history, Id, title, Project, _runtime.Layout, argument, ct));
+            }
+            case "model":
+            {
+                var model = Required(argument, "模型 ID");
+                var catalogModel = (await ModelsAsync(ct)).FirstOrDefault(m => m.Id == model)
+                    ?? throw new ArgumentException($"端点目录没有模型：{model}");
+                var effort = ResolvePreferredEffort(catalogModel);
+                await FuiHostCalls.Run(() => _remote.SetModelAsync(model, effort, ct));
+                PersistDefaultModelAndEffort(model, effort);
+                return new($"模型：{model} · effort {FuiThinkingLevels.Format(effort)}");
+            }
+            case "model-effort":
+            {
+                var modelEffort = Required(argument, "模型 ID 与 effort").Split('\n', 2, StringSplitOptions.None);
+                if (modelEffort.Length != 2 || string.IsNullOrWhiteSpace(modelEffort[1]))
+                    throw new ArgumentException("模型与 effort 参数不完整。");
+                var model = modelEffort[0].Trim();
+                var effort = FuiThinkingLevels.Normalize(modelEffort[1]);
+                if (!(await ModelsAsync(ct)).Any(m => m.Id == model))
+                    throw new ArgumentException($"端点目录没有模型：{model}");
+                await FuiHostCalls.Run(() => _remote.SetModelAsync(model, effort, ct));
+                PersistDefaultModelAndEffort(model, effort);
+                return new($"模型：{model} · effort {FuiThinkingLevels.Format(effort)}");
+            }
+            case "thinking":
+            {
+                var thinking = FuiThinkingLevels.Normalize(Required(argument, "思考等级"));
+                if (!(await ThinkingChoicesAsync(ct)).Any(c => c.Value == thinking))
+                    throw new ArgumentException($"此模型不可选的思考等级：{thinking}");
+                await FuiHostCalls.Run(() => _remote.SetThinkingAsync(thinking, ct));
+                if (!string.IsNullOrWhiteSpace(Model)) PersistDefaultModelAndEffort(Model, thinking);
+                return new($"思考等级：{FuiThinkingLevels.Format(thinking)}");
+            }
+            case "reload":
+            case "kernel":
+            {
+                var kernelArg = argument.Trim();
+                var reload = action == "reload" || kernelArg.Length == 0 ||
+                             kernelArg.Equals("reload", StringComparison.OrdinalIgnoreCase);
+                if (!reload && !kernelArg.Equals("rollback", StringComparison.OrdinalIgnoreCase))
+                    throw new ArgumentException($"未知 /kernel 子命令：{kernelArg}。可选：reload、rollback。");
+                await FuiHostCalls.Run(() => _remote.KernelAsync(reload ? "reload" : "rollback", ct));
+                return new("已提交内核指令");
+            }
+            case "compact":
+            {
+                var aggressive = argument.Contains("force", StringComparison.OrdinalIgnoreCase) ||
+                                 argument.Contains("aggressive", StringComparison.OrdinalIgnoreCase);
+                return new(await FuiHostCalls.Run(() => _remote.CompactAsync(aggressive, ct)));
+            }
+            case "mode":
+            {
+                var mode = Required(argument, "执行模式").ToLowerInvariant();
+                if (ModeChoices().All(choice => choice.Value != mode))
+                    throw new ArgumentException($"未知执行模式：{mode}");
+                await FuiHostCalls.Run(() => _remote.SetModeAsync(mode, ct));
+                return new($"执行模式：{ModeChoices().First(choice => choice.Value == mode).Label}");
+            }
+            default: throw new ArgumentException($"未知工作台操作：{action}");
         }
-        finally { _operations.Release(); }
     }
 
-    private CancellationTokenSource BeginOperation(CancellationToken ct)
+    /// <summary>切换到别的会话前要求本会话空闲，与改模型等工作台操作一致。</summary>
+    private void EnsureIdleForSwitch()
     {
-        lock (_lifecycle)
-        {
-            ObjectDisposedException.ThrowIf(_closing, this);
-            return CancellationTokenSource.CreateLinkedTokenSource(ct, _workbenchLifetime.Token);
-        }
-    }
-
-    private IDisposable ReserveIdle()
-    {
-        lock (_lifecycle)
-        {
-            ObjectDisposedException.ThrowIf(_closing, this);
-            if (_workerPending || _session.Chat.QueuedCount != 0)
+        lock (_gate)
+            if (_workerPending || _remote.State.Busy)
                 throw new InvalidOperationException("会话仍在运行；请等待结束或先停止。");
-            return _session.Coordinator.BeginIdleMaintenance();
+    }
+
+    /// <summary>订阅宿主里已有的会话（分叉出的子会话、移动后的同一会话），本窗口沿用同一份客户端运行时。</summary>
+    private async Task<FumoTuiSession> OpenByIdAsync(string sessionId, CancellationToken ct)
+    {
+        var remote = await FuiHostCalls.Run(() => RemoteSession.OpenAsync(_runtime.Remote, sessionId, ct));
+        try { return new FumoTuiSession(remote, _runtime); }
+        catch
+        {
+            await remote.DisposeAsync();
+            throw;
         }
     }
+
+    private static bool SameProject(string a, string b) =>
+        string.Equals(a, b, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
 
     private IReadOnlyList<FuiChoice> MoveTargetChoices()
     {
-        var metadata = _project.Manager.Metadata;
-        var layout = _project.Manager.Layout;
+        var metadata = _runtime.Metadata;
+        var layout = _runtime.Layout;
         var org = SessionOrganizationBridge.Load(metadata);
         var archivedProjects = ProjectArchive.LoadSet(metadata);
         var allProjects = SessionOrganizationBridge.OrderProjects(metadata, metadata.ListProjects())
@@ -289,7 +228,7 @@ internal sealed partial class FumoTuiSession
         void AppendProject(ProjectRecord project, ProjectDisplayInfo info, bool archived)
         {
             placedIds.Add(project.Id);
-            var isCurrent = string.Equals(project.Id, _session.Project.Id, StringComparison.Ordinal);
+            var isCurrent = string.Equals(project.Id, _remote.Info.ProjectId, StringComparison.Ordinal);
             var count = sessionCounts.GetValueOrDefault(project.Id);
             var label = info.Name + (isCurrent ? "  (当前项目)" : archived ? "  (已归档)" : "");
             var detail = string.Join(" · ", new[]
@@ -371,8 +310,8 @@ internal sealed partial class FumoTuiSession
         else
         {
             // 非路径形态优先按已有项目显示名/目录名匹配，未命中则按相对目录路径解析（新目录自动建项）。
-            var metadata = _project.Manager.Metadata;
-            var layout = _project.Manager.Layout;
+            var metadata = _runtime.Metadata;
+            var layout = _runtime.Layout;
             var org = SessionOrganizationBridge.Load(metadata);
             var matches = metadata.ListProjects()
                 .Where(p => !SessionOrganizationBridge.IsScratchWorkspace(layout, p.Path) && Directory.Exists(p.Path))
@@ -391,20 +330,10 @@ internal sealed partial class FumoTuiSession
             else targetPath = raw;
         }
 
-        SessionMoveResult moved;
-        try
-        {
-            moved = await _project.Manager.MoveSessionAsync(
-                _session, targetProjectId, targetPath, createDirectory, ct);
-        }
-        catch (ProjectTrustDecisionRequiredException trustError)
-        {
-            throw new InvalidOperationException($"目标项目尚未确认信任，请先以该项目启动或信任：{trustError.Status.ProjectPath}", trustError);
-        }
-
-        await _project.Extensions.SetProjectAsync(moved.TargetProject.Path);
-        var hadMessages = CheckPersistedHistory(_project.Manager.Layout, moved.Session.Session);
-        var replacement = await AttachAsync(_project, moved.Session, isNew: false, hadMessages, ct);
+        // 宿主卸载旧位置的实例、按新位置重新装载同一会话 ID；本窗口订阅新装载的那一份。
+        var moved = await FuiHostCalls.Run(() => _remote.MoveAsync(targetProjectId, targetPath, createDirectory, ct));
+        await _runtime.Extensions.SetProjectAsync(moved.TargetProjectPath);
+        var replacement = await OpenByIdAsync(moved.Session.Id, ct);
 
         var location = moved.TargetSectionName is { Length: > 0 } sec
             ? $"项目「{moved.TargetProjectName}」（分区：{sec}）"
@@ -413,12 +342,19 @@ internal sealed partial class FumoTuiSession
             ? $"已自动新建项目「{moved.TargetProjectName}」并移入当前会话"
             : $"已将当前会话移动到{location}";
         var assets = moved.RelocatedAssets > 0 ? $" · 已迁移 {moved.RelocatedAssets} 张图片资产" : "";
-        return new FuiActionResult($"{prefix} · {moved.TargetProject.Path}{assets}", Replacement: replacement);
+        return new FuiActionResult($"{prefix} · {moved.TargetProjectPath}{assets}", Replacement: replacement);
     }
 
-    private IReadOnlyList<FuiChoice> SessionChoices(bool includeMissing, bool allProjects = false)
+    private async Task<IReadOnlyList<FuiChoice>> SessionChoicesAsync(bool includeMissing, bool allProjects, CancellationToken ct)
     {
-        var metadata = _project.Manager.Metadata;
+        // 宿主里正在跑的会话，以及仍由其他端（桌面端）按回合锁持有的会话，都标成「其他端运行中」。
+        var hostBusy = (await LiveSessionsAsync(_runtime, ct)).Where(s => s.Busy).Select(s => s.Id).ToHashSet(StringComparer.Ordinal);
+        return SessionChoices(includeMissing, allProjects, hostBusy);
+    }
+
+    private IReadOnlyList<FuiChoice> SessionChoices(bool includeMissing, bool allProjects, IReadOnlySet<string> hostBusy)
+    {
+        var metadata = _runtime.Metadata;
         var org = SessionOrganizationBridge.Load(metadata);
         var projects = metadata.ListProjects().ToDictionary(p => p.Id, StringComparer.Ordinal);
         var archivedProjects = ProjectArchive.LoadSet(metadata);
@@ -430,7 +366,8 @@ internal sealed partial class FumoTuiSession
             while (s.ParentSessionId is { } p && seen.Add(s.Id) && byId.TryGetValue(p, out var parent)) s = parent;
             return s.ProjectId;
         }
-        var source = allProjects ? all : all.Where(s => Family(s) == Family(_session.Session));
+        var current = byId.GetValueOrDefault(Id);
+        var source = allProjects || current is null ? all : all.Where(s => Family(s) == Family(current));
 
         var items = new List<(SessionRecord Record, ProjectRecord? Proj, ProjectDisplayInfo? ProjInfo, SessionPresentation Pres, bool SameProject,
             bool Exists, bool Readable, int Count, string? Preview, bool OtherBusy, bool IsArchived, bool IsLegacyJson)>();
@@ -440,7 +377,7 @@ internal sealed partial class FumoTuiSession
         foreach (var record in source)
         {
             if (record.Backend != BackendId.NativeCSharp) continue;
-            var sameProject = string.Equals(record.ProjectId, _session.Project.Id, StringComparison.Ordinal);
+            var sameProject = string.Equals(record.ProjectId, _remote.Info.ProjectId, StringComparison.Ordinal);
             projects.TryGetValue(record.ProjectId, out var proj);
             if (allProjects && proj is not null && !Directory.Exists(proj.Path)) continue;
             var projInfo = proj is null ? null : SessionOrganizationBridge.DescribeProject(org, proj);
@@ -453,8 +390,8 @@ internal sealed partial class FumoTuiSession
                 File.Exists(record.FilePath);
             var established = count > 0 || pres.HasUserMessage || !string.IsNullOrWhiteSpace(record.Name);
 
-            var fumoDir = Path.Combine(_project.Manager.Layout.ProjectSessionsDirectory(record.ProjectId), "fumo");
-            var otherBusy = record.Id != Id && SessionTurnLock.IsBusy(fumoDir, record.Id, out _);
+            var fumoDir = Path.Combine(_runtime.Layout.ProjectSessionsDirectory(record.ProjectId), "fumo");
+            var otherBusy = record.Id != Id && (hostBusy.Contains(record.Id) || SessionTurnLock.IsBusy(fumoDir, record.Id, out _));
             var entry = (record, proj, projInfo, pres, sameProject, exists, readable, count, preview, otherBusy, isArchived, isLegacyJson);
 
             if (!includeMissing && record.Id != Id)
@@ -545,7 +482,7 @@ internal sealed partial class FumoTuiSession
 
     private (bool Exists, bool Readable, int Count, string? Preview) InspectSessionSummary(SessionRecord record)
     {
-        var path = NativeSessionFactory.SessionFilePath(_project.Manager.Layout, record.ProjectId, record.Id);
+        var path = NativeSessionFactory.SessionFilePath(_runtime.Layout, record.ProjectId, record.Id);
         if (!File.Exists(path)) return (false, false, 0, null);
         try
         {
@@ -570,55 +507,12 @@ internal sealed partial class FumoTuiSession
         }
     }
 
-    private async Task<IReadOnlyList<FuiChoice>> ForkChoicesAsync(CancellationToken ct)
-    {
-        using var idle = ReserveIdle();
-        return (await SessionForks.PointsAsync(_session, ct)).Select(p => new FuiChoice(p.EntryId, p.Text, p.EntryId)).ToArray();
-    }
+    private async Task<IReadOnlyList<HostModel>> ModelsAsync(CancellationToken ct) =>
+        await FuiHostCalls.Run(() => _remote.ModelsAsync(ct));
 
-    private async Task<SessionHistory> SnapshotAsync(CancellationToken ct)
+    private string ResolvePreferredEffort(HostModel catalogModel)
     {
-        // Enumerate only for an explicit action. Unlike Coordinator.GetUsage, the entry store preserves null vs zero.
-        var response = await _session.Coordinator.QueryEntriesAsync(cancellationToken: ct);
-        RequireSuccess(response);
-        var history = new SessionHistory();
-        history.ApplyEntriesResponse(response.Data ?? throw new InvalidDataException("FUMO 未返回会话历史。"), replace: true);
-        return history;
-    }
-
-    private sealed record CatalogModel(string Id, string Name, IReadOnlyList<string> Reasoning, long? ContextLength,
-        string? DefaultReasoning = null);
-
-    private async Task<IReadOnlyList<CatalogModel>> ModelsAsync(CancellationToken ct)
-    {
-        var response = await _session.Coordinator.QueryAvailableModelsAsync(ct);
-        ct.ThrowIfCancellationRequested();
-        RequireSuccess(response);
-        if (response.Data is not { ValueKind: JsonValueKind.Object } data || !data.TryGetProperty("models", out var models) || models.ValueKind != JsonValueKind.Array)
-            throw new InvalidDataException("端点未返回模型目录。");
-        var parsed = models.EnumerateArray().Select(row =>
-        {
-            var id = row.GetProperty("id").GetString() ?? throw new InvalidDataException("端点目录包含无 ID 的模型。");
-            var name = row.TryGetProperty("name", out var label) && label.ValueKind == JsonValueKind.String ? label.GetString() : null;
-            var levels = row.TryGetProperty("reasoningLevels", out var values) && values.ValueKind == JsonValueKind.Array
-                ? values.EnumerateArray().Where(v => v.ValueKind == JsonValueKind.String).Select(v => v.GetString()!).ToArray() : [];
-            var defaultReasoning = row.TryGetProperty("defaultReasoningLevel", out var def) && def.ValueKind == JsonValueKind.String
-                ? def.GetString()
-                : null;
-            long? contextLength = row.TryGetProperty("contextLength", out var context) &&
-                context.ValueKind == JsonValueKind.Number && context.TryGetInt64(out var length) && length > 0
-                    ? length
-                    : null;
-            return new CatalogModel(id, name ?? id, levels, contextLength, defaultReasoning);
-        }).ToArray();
-        var current = parsed.FirstOrDefault(item => string.Equals(item.Id, Model, StringComparison.OrdinalIgnoreCase));
-        if (current?.ContextLength is > 0) _statusContextWindow = current.ContextLength.Value;
-        return parsed;
-    }
-
-    private string ResolvePreferredEffort(CatalogModel catalogModel)
-    {
-        var saved = _project.Manager.Settings.Current;
+        var saved = _runtime.Settings.Current;
         if (string.Equals(saved.SelectedModel, catalogModel.Id, StringComparison.OrdinalIgnoreCase) &&
             !string.IsNullOrWhiteSpace(saved.ThinkingLevel))
         {
@@ -636,7 +530,7 @@ internal sealed partial class FumoTuiSession
     private void PersistDefaultModelAndEffort(string modelId, string effort)
     {
         var normalized = FuiThinkingLevels.Normalize(effort);
-        _project.Manager.Settings.Update(settings => settings with
+        _runtime.Settings.Update(settings => settings with
         {
             SelectedModel = modelId,
             Endpoint = settings.Endpoint is { } endpoint ? endpoint with { ModelId = modelId } : settings.Endpoint,
@@ -646,20 +540,20 @@ internal sealed partial class FumoTuiSession
 
     private async Task<IReadOnlyList<FuiChoice>> ThinkingChoicesAsync(CancellationToken ct)
     {
-        var native = await _session.Coordinator.QueryThinkingLevelsAsync(ct);
-        var selected = (await ModelsAsync(ct)).FirstOrDefault(m => m.Id == Model);
-        if (selected is null) throw new InvalidOperationException("当前模型不在端点目录中，无法核对思考等级。");
-        return native.Levels.Where(l => l == "off" || selected.Reasoning.Count == 0 || selected.Reasoning.Contains(l, StringComparer.OrdinalIgnoreCase))
+        var levels = await FuiHostCalls.Run(() => _remote.ThinkingLevelsAsync(ct));
+        var selected = (await ModelsAsync(ct)).FirstOrDefault(m => m.Id == Model)
+            ?? throw new InvalidOperationException("当前模型不在端点目录中，无法核对思考等级。");
+        return levels.Levels.Where(l => l == "off" || selected.Reasoning.Count == 0 || selected.Reasoning.Contains(l, StringComparer.OrdinalIgnoreCase))
             .Select(l => new FuiChoice(
                 l,
                 FuiThinkingLevels.Format(l),
-                l == native.CurrentLevel ? "当前" : selected.Reasoning.Count == 0 && l != "off" ? "端点未声明；FUMO 可请求" : null,
+                l == levels.CurrentLevel ? "当前" : selected.Reasoning.Count == 0 && l != "off" ? "端点未声明；FUMO 可请求" : null,
                 SearchText: l + " " + FuiThinkingLevels.ChineseLabel(l))).ToArray();
     }
 
     private IReadOnlyList<FuiChoice> ModeChoices()
     {
-        var current = (_session.Chat as IExecutionModeSession)?.ExecutionMode ?? "manual";
+        var current = _remote.State.ExecutionMode ?? "manual";
         return
         [
             new("plan", "只读规划 · Plan", current == "plan" ? "当前 · 只允许只读工具和 update_plan" : "只读探索与计划；禁止写入和执行命令"),
@@ -669,49 +563,18 @@ internal sealed partial class FumoTuiSession
         ];
     }
 
-    private async Task SaveSettingsAsync(CancellationToken ct)
-    {
-        // The native coordinator changes these values in memory; the native serializer (with mode unchanged)
-        // also persists on an empty transcript, so switching away immediately does not lose the choice.
-        if (_session.Chat is not IExecutionModeSession modes) throw new InvalidOperationException("无法保存原生会话设置。");
-        await modes.SetExecutionModeAsync(modes.ExecutionMode, ct);
-        using var input = File.OpenRead(_session.Session.FilePath!);
-        var saved = PersistentSessionManager.ParseNativeMessages(input);
-        var current = await _session.Coordinator.QueryThinkingLevelsAsync(ct);
-        if (saved is null || saved.ModelId != Model || saved.ThinkingLevel != current.CurrentLevel)
-            throw new IOException("会话设置已在内存变更，但未能确认写入历史文件。");
-    }
-
     private async Task<FuiActionResult> DeliverAsync(string action, string argument, CancellationToken ct)
     {
         if (action == "queue" && string.IsNullOrWhiteSpace(argument))
         {
-            var pending = (_session.Chat as IQueuedChatSession)?.PendingQueue ?? throw new InvalidOperationException("FUMO 未提供待发队列。");
-            var lines = pending.QueuedTexts.Select((text, i) => $"{(pending.Steering is { } s && i < s.Count && s[i] ? "插话" : "排队")}：{text}")
-                .Concat(_session.Coordinator.Snapshot.RecoverableQueue.Select(text => "已取消：" + text)).ToArray();
+            var state = _remote.State;
+            var lines = state.Queue.Select(q => $"{(q.Steering ? "插话" : "排队")}：{q.Text}")
+                .Concat(state.RecoverableQueue.Select(text => "已取消：" + text)).ToArray();
             return new(lines.Length == 0 ? "队列为空" : string.Join('\n', lines));
         }
         ArgumentException.ThrowIfNullOrWhiteSpace(argument);
-        Task submitted;
-        lock (_lifecycle)
-        {
-            ObjectDisposedException.ThrowIf(_closing, this);
-            if (_session.Chat is not NativeCSharpChatSession native)
-                throw new InvalidOperationException("FUMO 未提供原生排队和插话入口。");
-            if (!_workerPending || !_settling.IsCompleted ||
-                native.Activity is not (SessionActivity.Running or SessionActivity.Compacting or SessionActivity.Retrying))
-                throw new InvalidOperationException("仅能向运行中的会话排队或插话。");
-            // The coordinator marks idle before the worker releases. Use the worker's actual delivery
-            // method so a requested steer cannot change into a follow-up during that handoff.
-            submitted = action == "steer" ? native.SteerAsync(argument, ct) : native.SendAsync(argument, ct);
-        }
-        await submitted;
+        await SubmitAsync(argument, action == "steer" ? HostDelivery.Steer : HostDelivery.FollowUp, null, null, null, ct);
         return new(action == "steer" ? "已提交插话" : "已提交后续消息");
-    }
-
-    private static void RequireSuccess(RpcResponse response)
-    {
-        if (!response.Success) throw new InvalidOperationException(response.Error ?? $"FUMO 拒绝了 {response.Command}。");
     }
 
     private static string Required(string argument, string what) => !string.IsNullOrWhiteSpace(argument)

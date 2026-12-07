@@ -3,6 +3,7 @@ using System.Threading.Channels;
 using Fufucode.Core;
 using Fufucode.Core.Backend;
 using Fufucode.Core.Extensions;
+using Fufucode.Daemon;
 using static Fufucode.Fui.Tests.RuntimeTests;
 
 namespace Fufucode.Fui.Tests;
@@ -31,11 +32,12 @@ internal static class PluginsWorkbenchTests
 
         var activeExt = new FixtureExtension("fixture_active_tool");
         var disabledExt = new FixtureExtension("fixture_disabled_tool");
-        FumoProjectRuntime.ExtensionFactoriesForTesting = new Dictionary<string, Func<IReadOnlyList<IExtension>>>(StringComparer.OrdinalIgnoreCase)
+        var factories = new Dictionary<string, Func<IReadOnlyList<IExtension>>>(StringComparer.OrdinalIgnoreCase)
         {
             ["fixture.active"] = () => [activeExt],
             ["fixture.disabled"] = () => [disabledExt],
         };
+        FumoClientRuntime.ExtensionFactoriesForTesting = factories;
 
         try
         {
@@ -55,6 +57,8 @@ internal static class PluginsWorkbenchTests
             File.WriteAllText(Path.Combine(badDir, "manifest.json"), """{"sdk":1,"id":"legacy.bad"}""");
 
             new DesktopMetadataStore(layout).GetOrCreateProject(project);
+            await using var host = await HostRuntime.StartAsync(
+                new(layout) { ExtensionRoots = [extRoot], ExtensionFactories = factories }, ct);
             await using var session = await FumoTuiSession.OpenAsync(project, layout.Root, null, false, ct);
             var ui = new TuiController(session, ct, layout.Root);
             try
@@ -113,7 +117,7 @@ internal static class PluginsWorkbenchTests
         }
         finally
         {
-            FumoProjectRuntime.ExtensionFactoriesForTesting = null;
+            FumoClientRuntime.ExtensionFactoriesForTesting = null;
             Environment.SetEnvironmentVariable(AppDataLayout.RootEnvironmentVariable, originalData);
             Environment.SetEnvironmentVariable(ExtensionCatalog.RootVariable, originalExt);
             root.Delete(recursive: true);
@@ -132,10 +136,11 @@ internal static class PluginsWorkbenchTests
         Environment.SetEnvironmentVariable(ExtensionCatalog.RootVariable, extRoot);
 
         var liveExt = new FixtureExtension("ext_tool_live", hasSettings: true);
-        FumoProjectRuntime.ExtensionFactoriesForTesting = new Dictionary<string, Func<IReadOnlyList<IExtension>>>(StringComparer.OrdinalIgnoreCase)
+        var factories = new Dictionary<string, Func<IReadOnlyList<IExtension>>>(StringComparer.OrdinalIgnoreCase)
         {
             ["fixture.live"] = () => [liveExt],
         };
+        FumoClientRuntime.ExtensionFactoriesForTesting = factories;
 
         try
         {
@@ -144,6 +149,8 @@ internal static class PluginsWorkbenchTests
 
             WriteManifest(Path.Combine(extRoot, "live"), "fixture.live", "动态扩展", "1.0.0", enabledByDefault: false);
             new DesktopMetadataStore(layout).GetOrCreateProject(project);
+            await using var host = await HostRuntime.StartAsync(
+                new(layout) { ExtensionRoots = [extRoot], ExtensionFactories = factories }, ct);
             await using var session = await FumoTuiSession.OpenAsync(project, layout.Root, null, false, ct);
             var ui = new TuiController(session, ct, layout.Root);
             try
@@ -159,9 +166,8 @@ internal static class PluginsWorkbenchTests
                 await SelectAndAcceptAsync(ui, "action:enable",
                     v => v.Overlay?.Items.Any(c => c.Value == "action:disable") == true, ct);
                 Check(session.Extensions.IsActive("fixture.live"), "interactive enable did not activate extension");
-                var catalogAfterEnable = await session.ReadRuntimeCatalogAsync(ct);
-                Check(catalogAfterEnable.Capabilities.Any(c => c.ChoiceValue == "ext_tool_live"),
-                    "tool catalog not refreshed after extension enable");
+                await WaitForCatalogAsync(session, catalog => catalog.Capabilities.Any(c => c.ChoiceValue == "ext_tool_live"),
+                    ct, "tool catalog not refreshed after extension enable");
                 Check(ui.View().Overlay!.Items.Any(c => c.Value == "action:reset"),
                     "explicitly enabled extension should offer 恢复默认");
 
@@ -169,9 +175,8 @@ internal static class PluginsWorkbenchTests
                 await SelectAndAcceptAsync(ui, "action:disable",
                     v => v.Overlay?.Items.Any(c => c.Value == "action:enable") == true, ct);
                 Check(!session.Extensions.IsActive("fixture.live"), "interactive disable did not stop extension");
-                var catalogAfterDisable = await session.ReadRuntimeCatalogAsync(ct);
-                Check(catalogAfterDisable.Capabilities.All(c => c.ChoiceValue != "ext_tool_live"),
-                    "disabled extension tool remained active in catalog");
+                await WaitForCatalogAsync(session, catalog => catalog.Capabilities.All(c => c.ChoiceValue != "ext_tool_live"),
+                    ct, "disabled extension tool remained active in catalog");
 
                 // 4. Direct /extensions enable, disable, reset, rescan commands
                 Press(ui, ConsoleKey.Escape);
@@ -193,7 +198,7 @@ internal static class PluginsWorkbenchTests
         }
         finally
         {
-            FumoProjectRuntime.ExtensionFactoriesForTesting = null;
+            FumoClientRuntime.ExtensionFactoriesForTesting = null;
             Environment.SetEnvironmentVariable(AppDataLayout.RootEnvironmentVariable, originalData);
             Environment.SetEnvironmentVariable(ExtensionCatalog.RootVariable, originalExt);
             root.Delete(recursive: true);
@@ -212,10 +217,11 @@ internal static class PluginsWorkbenchTests
         Environment.SetEnvironmentVariable(ExtensionCatalog.RootVariable, extRoot);
 
         var ext = new DeclarativeExtension();
-        FumoProjectRuntime.ExtensionFactoriesForTesting = new Dictionary<string, Func<IReadOnlyList<IExtension>>>(StringComparer.OrdinalIgnoreCase)
+        var factories = new Dictionary<string, Func<IReadOnlyList<IExtension>>>(StringComparer.OrdinalIgnoreCase)
         {
             ["fixture.declarative"] = () => [ext],
         };
+        FumoClientRuntime.ExtensionFactoriesForTesting = factories;
 
         try
         {
@@ -225,6 +231,8 @@ internal static class PluginsWorkbenchTests
             WriteManifest(Path.Combine(extRoot, "declarative"), "fixture.declarative", "声明式扩展", "1.0.0", enabledByDefault: true);
             new DesktopMetadataStore(layout).GetOrCreateProject(project);
 
+            await using var host = await HostRuntime.StartAsync(
+                new(layout) { ExtensionRoots = [extRoot], ExtensionFactories = factories }, ct);
             await using var session = await FumoTuiSession.OpenAsync(project, layout.Root, null, false, ct);
             var ui = new TuiController(session, ct, layout.Root);
             try
@@ -324,7 +332,7 @@ internal static class PluginsWorkbenchTests
         }
         finally
         {
-            FumoProjectRuntime.ExtensionFactoriesForTesting = null;
+            FumoClientRuntime.ExtensionFactoriesForTesting = null;
             Environment.SetEnvironmentVariable(AppDataLayout.RootEnvironmentVariable, originalData);
             Environment.SetEnvironmentVariable(ExtensionCatalog.RootVariable, originalExt);
             root.Delete(recursive: true);
@@ -343,10 +351,11 @@ internal static class PluginsWorkbenchTests
         Environment.SetEnvironmentVariable(ExtensionCatalog.RootVariable, extRoot);
 
         var ext = new InteractionCaptureExtension();
-        FumoProjectRuntime.ExtensionFactoriesForTesting = new Dictionary<string, Func<IReadOnlyList<IExtension>>>(StringComparer.OrdinalIgnoreCase)
+        var factories = new Dictionary<string, Func<IReadOnlyList<IExtension>>>(StringComparer.OrdinalIgnoreCase)
         {
             ["fixture.interaction"] = () => [ext],
         };
+        FumoClientRuntime.ExtensionFactoriesForTesting = factories;
 
         try
         {
@@ -356,6 +365,8 @@ internal static class PluginsWorkbenchTests
             WriteManifest(Path.Combine(extRoot, "interaction"), "fixture.interaction", "交互扩展", "1.0.0", enabledByDefault: true);
             new DesktopMetadataStore(layout).GetOrCreateProject(project);
 
+            await using var host = await HostRuntime.StartAsync(
+                new(layout) { ExtensionRoots = [] }, ct);
             await using var session = await FumoTuiSession.OpenAsync(project, layout.Root, null, false, ct);
             var interaction = ext.CapturedInteraction
                 ?? throw new InvalidOperationException("ExtensionContext.Interaction was null");
@@ -435,11 +446,24 @@ internal static class PluginsWorkbenchTests
         }
         finally
         {
-            FumoProjectRuntime.ExtensionFactoriesForTesting = null;
+            FumoClientRuntime.ExtensionFactoriesForTesting = null;
             Environment.SetEnvironmentVariable(AppDataLayout.RootEnvironmentVariable, originalData);
             Environment.SetEnvironmentVariable(ExtensionCatalog.RootVariable, originalExt);
             root.Delete(recursive: true);
         }
+    }
+
+    private static async Task WaitForCatalogAsync(FumoTuiSession session, Func<FuiRuntimeCatalog, bool> predicate,
+        CancellationToken ct, string message)
+    {
+        var deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(5);
+        while (DateTimeOffset.UtcNow < deadline)
+        {
+            var catalog = await session.ReadRuntimeCatalogAsync(ct);
+            if (predicate(catalog)) return;
+            await Task.Delay(50, ct);
+        }
+        throw new InvalidOperationException(message);
     }
 
     private static async Task UnavailableSessionDegradesHonestlyAsync()

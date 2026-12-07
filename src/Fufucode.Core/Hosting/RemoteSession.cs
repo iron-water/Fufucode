@@ -36,6 +36,9 @@ public sealed record RemoteSessionOptions(AppDataLayout Layout, string ClientKin
     /// <summary>工具进程使用的环境；null 取本进程当前环境（§8 第 6 条）。</summary>
     public IReadOnlyDictionary<string, string>? Environment { get; init; }
 
+    /// <summary>客户端启动参数给的工作区检查点模式（auto / on / off）；null 按项目与全局设置。装载会话时随订阅带给宿主。</summary>
+    public string? CheckpointsMode { get; init; }
+
     /// <summary>宿主可执行文件；null 按 <see cref="HostLauncher.FindExecutable"/> 查找。</summary>
     public string? HostExecutable { get; init; }
 
@@ -75,7 +78,10 @@ public sealed class RemoteSession : IAsyncDisposable
     private readonly Lock _gate = new();
     private readonly Dictionary<string, HostApproval> _approvals = new(StringComparer.Ordinal);
     private readonly Dictionary<string, HostDialog> _dialogs = new(StringComparer.Ordinal);
+    private readonly List<(FumoHostClient Client, long Target, TaskCompletionSource Ready)> _frameWaiters = [];
     private volatile FumoHostClient _client;
+    private FumoHostClient? _driveClient;
+    private long _driveFrames;
     private Task _driver = Task.CompletedTask;
     private HostSnapshot _snapshot;
     private HostSessionState _state;
@@ -90,6 +96,7 @@ public sealed class RemoteSession : IAsyncDisposable
         _options = options;
         _environment = environment;
         _client = client;
+        _driveClient = client;
         _snapshot = subscribed.Snapshot ?? throw new InvalidDataException("首次订阅必须带快照。");
         ApplySnapshot(_snapshot);
         _info = _snapshot.Session;
@@ -126,7 +133,8 @@ public sealed class RemoteSession : IAsyncDisposable
         try
         {
             var subscribed = await client.RequestAsync<HostSubscribeResult>(HostProtocol.Ops.Subscribe,
-                new HostSubscribeArgs(sessionId, Environment: environment), cancellationToken).ConfigureAwait(false);
+                new HostSubscribeArgs(sessionId, Environment: environment, CheckpointsMode: options.CheckpointsMode),
+                cancellationToken).ConfigureAwait(false);
             var session = new RemoteSession(options, environment, client, subscribed);
             session._driver = Task.Run(session.DriveAsync);
             return session;
@@ -146,7 +154,8 @@ public sealed class RemoteSession : IAsyncDisposable
         HostSessionInfo created;
         await using (var client = await ConnectAsync(options, cancellationToken).ConfigureAwait(false))
             created = await client.RequestAsync<HostSessionInfo>(HostProtocol.Ops.Create,
-                args with { Environment = environment }, cancellationToken).ConfigureAwait(false);
+                args with { Environment = environment, CheckpointsMode = args.CheckpointsMode ?? options.CheckpointsMode },
+                cancellationToken).ConfigureAwait(false);
         return await OpenAsync(options with { Environment = environment }, created.Id, cancellationToken)
             .ConfigureAwait(false);
     }
@@ -176,22 +185,63 @@ public sealed class RemoteSession : IAsyncDisposable
         while (!token.IsCancellationRequested)
         {
             var client = _client;
+            lock (_gate)
+            {
+                if (!ReferenceEquals(_driveClient, client))
+                {
+                    _driveClient = client;
+                    _driveFrames = 0;
+                }
+            }
             try
             {
                 await foreach (var frame in client.Frames.ReadAllAsync(token).ConfigureAwait(false))
                 {
-                    if (frame.Session != Id) continue;
-                    if (!Apply(frame)) break;
+                    var keepGoing = frame.Session != Id || Apply(frame);
+                    lock (_gate)
+                    {
+                        _driveFrames++;
+                        ReleaseFrameWaitersLocked(client, _driveFrames);
+                    }
+                    if (!keepGoing) break;
                 }
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
             catch (HostUnavailableException) { }
+            finally
+            {
+                lock (_gate) ReleaseFrameWaitersLocked(client, long.MaxValue);
+            }
 
             if (token.IsCancellationRequested) return;
             var disconnected = client.Completion.IsCompleted;
             if (disconnected) _updates.Writer.TryWrite(new RemoteUpdate.Connection(false, "与宿主的连接已断开"));
             await ResubscribeAsync(disconnected, token).ConfigureAwait(false);
         }
+    }
+
+    private void ReleaseFrameWaitersLocked(FumoHostClient client, long processed)
+    {
+        for (var i = _frameWaiters.Count - 1; i >= 0; i--)
+        {
+            var waiter = _frameWaiters[i];
+            if (!ReferenceEquals(waiter.Client, client) || processed < waiter.Target) continue;
+            _frameWaiters.RemoveAt(i);
+            waiter.Ready.TrySetResult();
+        }
+    }
+
+    private Task WaitFramesAsync(FumoHostClient client, long target, CancellationToken cancellationToken)
+    {
+        if (target <= 0) return Task.CompletedTask;
+        TaskCompletionSource ready;
+        lock (_gate)
+        {
+            if (!ReferenceEquals(_driveClient, client) || _driveFrames >= target) return Task.CompletedTask;
+            ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            _frameWaiters.Add((client, target, ready));
+        }
+        return ready.Task.WaitAsync(cancellationToken);
     }
 
     /// <summary>应用一帧；返回 false 表示需要重新订阅（宿主卸载了会话，或本端漏了帧）。</summary>
@@ -266,7 +316,7 @@ public sealed class RemoteSession : IAsyncDisposable
                 long since;
                 lock (_gate) (epoch, since) = (_epoch, _seq);
                 var result = await _client.RequestAsync<HostSubscribeResult>(HostProtocol.Ops.Subscribe,
-                    new HostSubscribeArgs(Id, epoch, since, _environment), token).ConfigureAwait(false);
+                    new HostSubscribeArgs(Id, epoch, since, _environment, _options.CheckpointsMode), token).ConfigureAwait(false);
                 if (result.Snapshot is { } snapshot)
                 {
                     lock (_gate)
@@ -306,16 +356,25 @@ public sealed class RemoteSession : IAsyncDisposable
 
     // ── 命令 ──────────────────────────────────────────────────────
 
-    private Task<T> Request<T>(string op, object args, CancellationToken cancellationToken) =>
-        _client.RequestAsync<T>(op, args, cancellationToken);
+    private async Task<T> Request<T>(string op, object args, CancellationToken cancellationToken)
+    {
+        var client = _client;
+        var (result, watermark) = await client.RequestWithWatermarkAsync(op, args, cancellationToken).ConfigureAwait(false);
+        await WaitFramesAsync(client, watermark, cancellationToken).ConfigureAwait(false);
+        return HostProtocol.Read<T>(result);
+    }
 
-    private Task Request(string op, object args, CancellationToken cancellationToken) =>
-        _client.RequestAsync(op, args, cancellationToken);
+    private async Task Request(string op, object args, CancellationToken cancellationToken)
+    {
+        var client = _client;
+        var (_, watermark) = await client.RequestWithWatermarkAsync(op, args, cancellationToken).ConfigureAwait(false);
+        await WaitFramesAsync(client, watermark, cancellationToken).ConfigureAwait(false);
+    }
 
     public Task SendAsync(string text, HostDelivery delivery = HostDelivery.Immediate, IReadOnlyList<ChatImage>? images = null,
-        CancellationToken cancellationToken = default) =>
-        Request(HostProtocol.Ops.Send, new HostSendArgs(Id, text, delivery, images is { Count: > 0 } ? images : null),
-            cancellationToken);
+        CancellationToken cancellationToken = default, IReadOnlyList<string?>? imageHashes = null) =>
+        Request(HostProtocol.Ops.Send, new HostSendArgs(Id, text, delivery, images is { Count: > 0 } ? images : null,
+            images is { Count: > 0 } ? imageHashes : null), cancellationToken);
 
     public Task StopAsync(CancellationToken cancellationToken = default) =>
         Request(HostProtocol.Ops.Stop, new HostSessionArgs(Id), cancellationToken);
@@ -379,6 +438,9 @@ public sealed class RemoteSession : IAsyncDisposable
 
     public Task<HostInspection> InspectAsync(CancellationToken cancellationToken = default) =>
         Request<HostInspection>(HostProtocol.Ops.Inspect, new HostSessionArgs(Id), cancellationToken);
+
+    public Task<HostRuntimeFacts> RuntimeAsync(CancellationToken cancellationToken = default) =>
+        Request<HostRuntimeFacts>(HostProtocol.Ops.Runtime, new HostSessionArgs(Id), cancellationToken);
 
     public async Task<string?> GenerateTitleAsync(string userPrompt, string assistantReply, string? preferredModel,
         CancellationToken cancellationToken = default)

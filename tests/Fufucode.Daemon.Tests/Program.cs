@@ -461,6 +461,13 @@ await Case("remote: RemoteSession mirrors state and streams a turn in frame orde
     Assert(remote.State.Activity == SessionActivity.Idle, "发送端的镜像也回到空闲");
     var history = await remote.HistoryAsync();
     Assert(history.Native.Any(m => m.Role == PureAgentRole.User && m.Content == "hi"), "历史经宿主读回");
+    Assert(remote.State.Usage is { AssistantMessageCount: 1 }, $"状态带用量：{remote.State.Usage}");
+    var facts = await remote.RuntimeAsync();
+    Assert(facts.DeclaredTools?.Contains("read_file") == true, "运行时事实列出本轮声明的工具");
+    Assert(facts.Extensions.Count == 0 && facts.ExtensionTools.Count == 0, "测试宿主不加载扩展");
+    Assert(string.Equals(facts.Trust.ProjectPath, AppDataLayout.NormalizeProjectPath(fixture.ProjectDirectory),
+        StringComparison.OrdinalIgnoreCase), $"信任状态针对会话项目：{facts.Trust.ProjectPath}");
+    Assert(facts.LastResult == "Completed", $"上次结果：{facts.LastResult}");
 });
 
 await Case("remote: survives a host restart and resynchronises from a snapshot", async () =>
