@@ -43,7 +43,7 @@ internal static class ClaudeFrameTests
     private static void InitHandshake(Checks checks)
     {
         var init = ClaudeProtocol.ParseInit(Parse(
-            """{"type":"system","subtype":"init","cwd":"C:\\Users\\mio","session_id":"16043382-ffe6-4efc-9a27-cc33ace582fa","tools":["Task","Bash","Edit","Read","Write"],"mcp_servers":[{"name":"tavily","status":"connected"}],"model":"group/auto-deepseek-v4-1-flash[1m]","permissionMode":"manual","claude_code_version":"2.1.296","capabilities":["interrupt_receipt_v1","msg_lifecycle_v1"],"messaging_socket_path":"pipe"}"""));
+            """{"type":"system","subtype":"init","cwd":"C:\\Users\\dev","session_id":"16043382-ffe6-4efc-9a27-cc33ace582fa","tools":["Task","Bash","Edit","Read","Write"],"mcp_servers":[{"name":"tavily","status":"connected"}],"model":"group/auto-deepseek-v4-1-flash[1m]","permissionMode":"manual","claude_code_version":"2.1.296","capabilities":["interrupt_receipt_v1","msg_lifecycle_v1"],"messaging_socket_path":"pipe"}"""));
         checks.Check(init is not null, "init 帧解析成功");
         checks.Equal("16043382-ffe6-4efc-9a27-cc33ace582fa", init!.SessionId, "init 暴露 session_id");
         checks.Equal("group/auto-deepseek-v4-1-flash[1m]", init.Model, "含 [1m] 后缀的模型按通用字符串保留");

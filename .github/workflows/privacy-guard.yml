@@ -1,0 +1,87 @@
+name: Privacy guard
+
+# 零 AI / 零额度的确定性公开仓库防漏守卫（通常 ~15 秒完成）：
+#   1. 检查跟踪文件与本次推送历史不含私有目录（docs/、fucode/、*.local*、AGENTS/CLAUDE/GEMINI.md、.env/密钥文件）
+#      以及硬编码本机用户路径、许可密钥字面量；
+#   2. 运行开源 Gitleaks CLI（读取 .gitleaks.toml）扫描明文 API Key / Token / 私钥。
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: privacy-guard-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GITLEAKS_VERSION: '8.30.1'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Run repository privacy & hygiene rules
+        shell: pwsh
+        run: |
+          $range = ''
+          if ('${{ github.event_name }}' -eq 'push') {
+            $before = '${{ github.event.before }}'
+            if ($before -and $before -ne '0000000000000000000000000000000000000000') {
+              $range = "$before..${{ github.sha }}"
+            }
+          } elseif ('${{ github.event_name }}' -eq 'pull_request') {
+            $range = '${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}'
+          }
+          if ($range) {
+            pwsh -NoProfile -File scripts/ci/privacy-guard.ps1 -CommitRange $range
+          } else {
+            pwsh -NoProfile -File scripts/ci/privacy-guard.ps1
+          }
+
+      - name: Install Gitleaks CLI (verified SHA-256)
+        shell: bash
+        run: |
+          set -euo pipefail
+          ver="$GITLEAKS_VERSION"
+          tarball="gitleaks_${ver}_linux_x64.tar.gz"
+          checksums="gitleaks_${ver}_checksums.txt"
+          base="https://github.com/gitleaks/gitleaks/releases/download/v${ver}"
+          workdir="$RUNNER_TEMP/gitleaks"
+          mkdir -p "$workdir"
+          curl -fsSL "$base/$tarball" -o "$workdir/$tarball"
+          curl -fsSL "$base/$checksums" -o "$workdir/$checksums"
+          (cd "$workdir" && grep "  $tarball\$" "$checksums" | sha256sum -c -)
+          tar -xzf "$workdir/$tarball" -C "$workdir" gitleaks
+          chmod +x "$workdir/gitleaks"
+          echo "$workdir" >> "$GITHUB_PATH"
+
+      - name: Scan working tree for secrets (Gitleaks)
+        shell: bash
+        run: |
+          set -euo pipefail
+          gitleaks dir . --config .gitleaks.toml --no-banner --redact --verbose
+
+      - name: Scan pushed commit range for secrets (Gitleaks)
+        if: github.event_name == 'push' || github.event_name == 'pull_request'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "push" ]; then
+            before="${{ github.event.before }}"
+            if [ -z "$before" ] || [ "$before" = "0000000000000000000000000000000000000000" ]; then
+              echo "Initial branch push; working tree scan already covers current snapshot."
+              exit 0
+            fi
+            range="${before}..${{ github.sha }}"
+          else
+            range="${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}"
+          fi
+          gitleaks git . --config .gitleaks.toml --log-opts="$range" --no-banner --redact --verbose

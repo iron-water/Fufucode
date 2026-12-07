@@ -1,0 +1,20 @@
+title = "Fufucode privacy guard gitleaks config"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Chrome MV3 extension RSA public key (SubjectPublicKeyInfo, locks extension ID; not a secret)"
+regexTarget = "line"
+regexes = [
+  '''"key"\s*:\s*"MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAwFMM9mqDm/3Y2296Ic\+ECANnkYvyd0QD8O9hdU57EVYCRjZa9zRfAd33tspSD1/q0wps8rmCEd3ZflblFtvoUlTwbEMB94DoAxD9YslzC6PxOD\+OfY\+cQkwBC9TUZPDFZsNOa7R2muR9HzbvEElBA2i5YW/5Yv4/wEqbqFv4srPXGYRgO/IPjYIVnz1uORTOozENuauITq5FtazXKTdW16uM7y0TRNz0gS/\+Ivpi6IMpcLflgje0U4W990/EP/lNbTewqiFeo0o97LGstMmbSOcbP3shoAZ9BNcgdyjEPZHndnfgxuMKJRaW\+5NtLxD9lcMOxIFevm2LAjAf1b652wIDAQAB"''',
+]
+
+[[allowlists]]
+description = "Exact fake token fixtures used by redaction unit tests (files remain scanned for any other secrets)"
+regexTarget = "secret"
+regexes = [
+  '''^ghp_1234567890abcdef123456$''',
+  '''^sk-abcdef1234567890abcd$''',
+  '''^sk-proj-1234567890abcdef$''',
+]

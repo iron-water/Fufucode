@@ -330,7 +330,7 @@ internal static class FormulaTypstTikzTests
 
         var typstBin = TypstRaster.DetectBinary(forceRefresh: true);
         Check(typstBin is not null && File.Exists(typstBin),
-            $"live typst binary detected (expected C:\\Users\\mio\\.cargo\\bin\\typst.exe, got: {typstBin ?? "<null>"})");
+            $"live typst binary detected (expected typst binary in PATH or ~/.cargo/bin, got: {typstBin ?? "<null>"})");
 
         // 1. Live full ```typst document (heading + table + colored box + equation)
         var typstDoc = """
