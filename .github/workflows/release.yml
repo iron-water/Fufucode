@@ -55,7 +55,7 @@ jobs:
         id: check
         shell: pwsh
         run: |
-          $force = '${{ github.event_name == ''workflow_dispatch'' && inputs.release_kind || ''auto'' }}'
+          $force = '${{ github.event_name == 'workflow_dispatch' && inputs.release_kind || 'auto' }}'
           $decision = & scripts/ci/detect-release.ps1 `
             -ForceKind $force `
             -GithubOutput $env:GITHUB_OUTPUT
@@ -260,7 +260,7 @@ jobs:
           $tag = '${{ needs.detect.outputs.tag }}'
           $kind = '${{ needs.detect.outputs.release_kind }}'
           $runLinux = '${{ needs.detect.outputs.run_linux }}' -eq 'true'
-          $draftOnly = '${{ github.event_name == ''workflow_dispatch'' && inputs.draft_only || false }}' -eq 'true'
+          $draftOnly = '${{ github.event_name == 'workflow_dispatch' && inputs.draft_only || false }}' -eq 'true'
           $repo = '${{ github.repository }}'
           $sha = '${{ github.sha }}'
 

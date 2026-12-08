@@ -92,9 +92,8 @@ foreach ($rel in $trackedFiles) {
     if ($binaryExts.Contains($ext)) { continue }
 
     $full = Join-Path $baseDir $norm
-    if (-not (Test-Path -LiteralPath $full -PathType Leaf)) { continue }
-    $item = Get-Item -LiteralPath $full
-    if ($item.Length -gt 2MB) { continue }
+    $info = [IO.FileInfo]::new($full)
+    if (-not $info.Exists -or $info.Length -gt 2MB) { continue }
 
     $lines = [IO.File]::ReadAllLines($full)
     for ($i = 0; $i -lt $lines.Length; $i++) {
