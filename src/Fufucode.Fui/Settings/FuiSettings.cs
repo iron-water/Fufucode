@@ -127,6 +127,7 @@ internal sealed record FuiSettings
         init => _autoTitleMode = value ? "first" : "off";
     }
     public string TitleModel { get; init; } = "";
+    public string ExitWhileRunning { get; init; } = "ask";
     public string MathSyntax { get; init; } = "latex";
     public string InlineMathMode { get; init; } = "auto";
     public string MathColorMode { get; init; } = "explicit";
@@ -388,6 +389,8 @@ internal sealed class FuiSettingsStore
             ? ReadString(root, "autoTitleMode", "first")
             : ReadBool(root, "autoTitle", true) ? "first" : "off";
         RequireOneOf(autoTitleMode, "autoTitleMode", FuiSettingCatalog.AutoTitleModeValues);
+        var exitWhileRunning = ReadString(root, "exitWhileRunning", "ask");
+        RequireOneOf(exitWhileRunning, "exitWhileRunning", FuiSettingCatalog.ExitWhileRunningValues);
         var soundComplete = FuiAudioPlayer.NormalizeId(ReadString(root, "soundOnComplete", FuiAudioPlayer.DefaultCompleteId), FuiAudioPlayer.DefaultCompleteId);
         var soundAttention = FuiAudioPlayer.NormalizeId(ReadString(root, "soundOnAttention", FuiAudioPlayer.DefaultAttentionId), FuiAudioPlayer.DefaultAttentionId);
         var soundError = FuiAudioPlayer.NormalizeId(ReadString(root, "soundOnError", FuiAudioPlayer.DefaultErrorId), FuiAudioPlayer.DefaultErrorId);
@@ -439,6 +442,7 @@ internal sealed class FuiSettingsStore
             RightPanelTimeline = ReadBool(root, "rightPanelTimeline", true),
             AutoTitleMode = autoTitleMode,
             TitleModel = ReadString(root, "titleModel", ""),
+            ExitWhileRunning = exitWhileRunning,
             MathSyntax = mathSyntax,
             InlineMathMode = inlineMathMode,
             MathColorMode = mathColorMode,
@@ -463,7 +467,7 @@ internal sealed class FuiSettingsStore
         "largePasteLines", "maxDraftRows", "emojiAutocomplete", "vimMode", "composerShape",
         "showWelcome", "enterScheme", "sidePanelOpen", "sidePanelId", "sidePanelRatio",
         "sidePanelTimeline", "rightPanelOpen", "rightPanelId", "rightPanelRatio",
-        "rightPanelTimeline", "autoTitle", "autoTitleMode", "titleModel", "mathSyntax", "inlineMathMode",
+        "rightPanelTimeline", "autoTitle", "autoTitleMode", "titleModel", "exitWhileRunning", "mathSyntax", "inlineMathMode",
         "mathColorMode", "mathScale", "mathBrightness", "tikzRenderer", "graphicsMode",
         "markdownTypographer", "markdownNumberedHeadings", "markdownCodeLineNumbers", "keybindings"
     };
@@ -502,6 +506,8 @@ internal sealed class FuiSettingsStore
             throw new ArgumentException($"无效终端图形协议：{settings.GraphicsMode}。");
         if (!FuiSettingCatalog.AutoTitleModeValues.Contains(settings.AutoTitleMode, StringComparer.Ordinal))
             throw new ArgumentException($"无效自动命名模式：{settings.AutoTitleMode}。");
+        if (!FuiSettingCatalog.ExitWhileRunningValues.Contains(settings.ExitWhileRunning, StringComparer.Ordinal))
+            throw new ArgumentException($"无效退出策略：{settings.ExitWhileRunning}。");
         if (!FuiAudioPlayer.TryNormalizeId(settings.SoundOnComplete, out var normComplete))
             throw new ArgumentException($"无效完成提示音：{settings.SoundOnComplete}。");
         if (!FuiAudioPlayer.TryNormalizeId(settings.SoundOnAttention, out var normAttention))
@@ -592,6 +598,7 @@ internal sealed class FuiSettingsStore
             writer.WriteString("autoTitleMode", settings.AutoTitleMode);
             if (!string.IsNullOrWhiteSpace(settings.TitleModel))
                 writer.WriteString("titleModel", settings.TitleModel);
+            writer.WriteString("exitWhileRunning", settings.ExitWhileRunning);
             writer.WriteString("mathSyntax", settings.MathSyntax);
             writer.WriteString("inlineMathMode", settings.InlineMathMode);
             writer.WriteString("mathColorMode", settings.MathColorMode);

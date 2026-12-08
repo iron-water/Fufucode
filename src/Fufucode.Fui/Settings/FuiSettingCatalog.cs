@@ -73,6 +73,7 @@ internal static class FuiSettingCatalog
     internal static readonly string[] TikzRendererValues = ["builtin", "auto", "tex", "typst"];
     internal static readonly string[] GraphicsModeValues = ["auto", "sixel", "off"];
     internal static readonly string[] AutoTitleModeValues = ["first", "every", "off"];
+    internal static readonly string[] ExitWhileRunningValues = ["ask", "background", "stop"];
     internal static readonly string[] SoundPresetValues = FuiAudioPlayer.PresetIds;
 
     internal sealed record FuiSettingCategory(
@@ -109,8 +110,8 @@ internal static class FuiSettingCatalog
             "桌面通知开关、完成/问答审批/报错崩溃/后台任务的独立提示音与一键试听选色",
             ["desktop-notifications", "notification-sound", "sound-complete", "sound-attention", "sound-error", "sound-background"]),
         new("terminal", "▣", "终端与状态栏",
-            "状态栏分段、鼠标滚轮速度、会话自动命名模式与命名模型",
-            ["status-segments", "mouse-wheel", "wheel-lines", "auto-title", "title-model"]),
+            "状态栏分段、鼠标滚轮速度、会话自动命名模式、命名模型与退出策略",
+            ["status-segments", "mouse-wheel", "wheel-lines", "exit-while-running", "auto-title", "title-model"]),
         new("keys", "⌨", "快捷键",
             "全部可自定义安全快捷键（支持直接按键录制与冲突校验）",
             FuiKeyBindingCatalog.All.Select(a => "key." + a.Id).ToArray())
@@ -256,7 +257,9 @@ internal static class FuiSettingCatalog
             ["soundOnError"] = "sound-error",
             ["soundOnBackground"] = "sound-background",
             ["autoTitleMode"] = "auto-title",
-            ["auto-title-mode"] = "auto-title"
+            ["auto-title-mode"] = "auto-title",
+            ["exitWhileRunning"] = "exit-while-running",
+            ["exit-policy"] = "exit-while-running"
         };
 
     internal static string AutoTitleModeLabel(string mode) => mode switch
@@ -537,6 +540,10 @@ internal static class FuiSettingCatalog
                 false, settings => settings.WheelLines.ToString(CultureInfo.InvariantCulture),
                 (settings, value) => settings with { WheelLines = ParseIntRange(value, 0, 20, "滚轮行数") },
                 InputHint: "输入整数 0–20（0 = OMP 自动加速）"),
+            new("exit-while-running", "终端", "退出时运行中任务", FuiSettingKind.Choice,
+                Options(ExitWhileRunningValues, ("ask", "首次询问"), ("background", "后台继续"), ("stop", "停止任务")),
+                false, settings => settings.ExitWhileRunning,
+                (settings, value) => settings with { ExitWhileRunning = ParseExitWhileRunning(value) }),
             new("auto-title", "终端", "自动命名会话", FuiSettingKind.Choice,
                 Options(AutoTitleModeValues, ("first", "首轮自动"), ("every", "每轮更新"), ("off", "关闭")),
                 false, settings => settings.AutoTitleMode,
@@ -596,6 +603,14 @@ internal static class FuiSettingCatalog
             return normalized;
         throw new ArgumentException($"{label} 无效音色：{raw}（可选：{string.Join(" / ", FuiAudioPlayer.PresetIds)}）。");
     }
+
+    private static string ParseExitWhileRunning(string raw) => raw.Trim().ToLowerInvariant() switch
+    {
+        "ask" or "prompt" or "询问" or "首次询问" => "ask",
+        "background" or "bg" or "keep" or "后台" or "后台继续" => "background",
+        "stop" or "cancel" or "停止" or "停止任务" => "stop",
+        _ => throw new ArgumentException($"退出策略无效：{raw}（可选：ask / background / stop）。")
+    };
 
     private static string ParseAutoTitleMode(string raw) => raw.Trim().ToLowerInvariant() switch
     {

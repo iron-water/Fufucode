@@ -74,7 +74,7 @@ internal sealed partial class FumoTuiSession
             case "new":
                 Empty(argument, action);
                 EnsureIdleForSwitch();
-                return new(Replacement: await OpenSelectedAsync(_runtime, Project, null, ct));
+                return new(Replacement: await OpenSelectedAsync(_runtime, Project, null, ct, clientId: _remote.ClientId));
             case "resume":
             {
                 var id = Required(argument, "会话 ID");
@@ -83,7 +83,7 @@ internal sealed partial class FumoTuiSession
                 var target = SelectSession(_runtime, Project, id, false, allowOtherProjects: true)!;
                 var targetProject = _runtime.Metadata.GetProject(target.ProjectId).Path;
                 if (!SameProject(targetProject, Project)) await _runtime.Extensions.SetProjectAsync(targetProject);
-                return new(Replacement: await OpenSelectedAsync(_runtime, targetProject, target, ct));
+                return new(Replacement: await OpenSelectedAsync(_runtime, targetProject, target, ct, clientId: _remote.ClientId));
             }
             case "tree":
             {
@@ -93,7 +93,7 @@ internal sealed partial class FumoTuiSession
                 var target = SelectSession(_runtime, Project, id, false, allowOtherProjects: true)!;
                 if (!(await SessionChoicesAsync(includeMissing: true, allProjects: false, ct)).Any(s => s.Value == target.Id))
                     throw new InvalidOperationException("会话不属于当前分叉树。");
-                return new(Replacement: await OpenSelectedAsync(_runtime, _runtime.Metadata.GetProject(target.ProjectId).Path, target, ct));
+                return new(Replacement: await OpenSelectedAsync(_runtime, _runtime.Metadata.GetProject(target.ProjectId).Path, target, ct, clientId: _remote.ClientId));
             }
             case "fork":
             {
@@ -187,7 +187,7 @@ internal sealed partial class FumoTuiSession
     /// <summary>订阅宿主里已有的会话（分叉出的子会话、移动后的同一会话），本窗口沿用同一份客户端运行时。</summary>
     private async Task<FumoTuiSession> OpenByIdAsync(string sessionId, CancellationToken ct)
     {
-        var remote = await FuiHostCalls.Run(() => RemoteSession.OpenAsync(_runtime.Remote, sessionId, ct));
+        var remote = await FuiHostCalls.Run(() => RemoteSession.OpenAsync(_runtime.RemoteForTab(_remote.ClientId), sessionId, ct));
         try { return new FumoTuiSession(remote, _runtime); }
         catch
         {

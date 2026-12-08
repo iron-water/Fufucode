@@ -16,7 +16,7 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
     IFuiPlanSession, IFuiSessionInspector, IFuiStatusProvider, IFuiRuntimeCatalogSource, IFuiProviderSession,
     IFuiBusyPromptSession, IFuiBusyAttachmentSession, IFuiQueueControlSession, IFuiContextNoteSession,
     IFuiSessionSyncSession, IFuiDialogSession, IFuiExtensionSession, IFuiSubagentControlSession,
-    IFuiAppSettingsSession
+    IFuiAppSettingsSession, IFuiTabSession
 {
     private static readonly string NativeBackend = BackendCapabilities.StorageId(BackendId.NativeCSharp);
 
@@ -109,21 +109,45 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
                 reusedEmpty = selected is not null;
             }
             await runtime.StartAsync(targetProject, ct);
-            return await OpenSelectedAsync(runtime, targetProject, selected, ct, reusedEmpty);
+            return await OpenSelectedAsync(runtime, targetProject, selected, ct, reusedEmpty, runtime.NextTabId());
         }
         finally { await runtime.ReleaseAsync(); }
     }
 
+    public async Task<ITuiSession> CloneTabAsync(string tabId, CancellationToken ct)
+    {
+        using var operation = BeginOperation(ct);
+        var remote = await FuiHostCalls.Run(() => RemoteSession.OpenAsync(_runtime.RemoteForTab(tabId), Id, operation.Token));
+        try { return new FumoTuiSession(remote, _runtime); }
+        catch
+        {
+            await remote.DisposeAsync();
+            throw;
+        }
+    }
+
+    public async Task<ITuiSession> OpenTabAsync(string tabId, string? sessionId, CancellationToken ct)
+    {
+        using var operation = BeginOperation(ct);
+        var token = operation.Token;
+        if (string.IsNullOrWhiteSpace(sessionId))
+            return await OpenSelectedAsync(_runtime, Project, null, token, clientId: tabId);
+        var target = SelectSession(_runtime, Project, sessionId.Trim(), false, allowOtherProjects: true)!;
+        var targetProject = _runtime.Metadata.GetProject(target.ProjectId).Path;
+        return await OpenSelectedAsync(_runtime, targetProject, target, token, clientId: tabId);
+    }
+
     /// <summary>新开或订阅宿主里的会话。新会话默认完全访问权限并立即落盘，空会话同样可恢复。</summary>
     private static async Task<FumoTuiSession> OpenSelectedAsync(FumoClientRuntime runtime, string project, SessionRecord? selected,
-        CancellationToken ct, bool reusedEmpty = false)
+        CancellationToken ct, bool reusedEmpty = false, string? clientId = null)
     {
         var hadMessages = selected is not null && CheckPersistedHistory(runtime.Layout, selected);
         ct.ThrowIfCancellationRequested();
+        var options = runtime.RemoteForTab(clientId);
         var remote = await FuiHostCalls.Run(() => selected is null
-            ? RemoteSession.CreateAsync(runtime.Remote,
+            ? RemoteSession.CreateAsync(options,
                 new HostCreateArgs(project, Backend: NativeBackend, ExecutionMode: FuiPermissionModes.FullAccess), ct)
-            : RemoteSession.OpenAsync(runtime.Remote, selected.Id, ct));
+            : RemoteSession.OpenAsync(options, selected.Id, ct));
         try
         {
             if (hadMessages && remote.Snapshot.History.Native.Count == 0)

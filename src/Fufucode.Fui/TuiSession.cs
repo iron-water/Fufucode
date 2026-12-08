@@ -17,6 +17,15 @@ internal sealed record FuiShellDock(string Command, DateTimeOffset StartedAt, IR
 
 internal readonly record struct FuiTranscriptSelection(int AnchorRow, int AnchorCol, int HeadRow, int HeadCol);
 
+internal sealed record FuiTabInfo(
+    int Number,
+    string SessionId,
+    string Label,
+    bool Active,
+    bool Busy,
+    bool HasApproval,
+    int UnseenCount);
+
 internal sealed record TuiView(string Project, string Session, string Model, string Status,
     IReadOnlyList<TuiLine> Lines, string Draft, int Cursor, int Scroll, string? Approval, bool Busy = false,
     FuiOverlay? Overlay = null, bool ExpandTools = false, bool ShowThinking = true,
@@ -39,7 +48,8 @@ internal sealed record TuiView(string Project, string Session, string Model, str
     MarkdownRenderOptions? MarkdownOptions = null, FormulaRenderOptions? MathOptions = null,
     IReadOnlyDictionary<string, ComposerAtom>? ComposerAtoms = null,
     string BorderColor = "windows",
-    string GraphicsMode = "auto");
+    string GraphicsMode = "auto",
+    IReadOnlyList<FuiTabInfo>? Tabs = null);
 
 internal abstract record TuiEvent
 {
@@ -189,6 +199,12 @@ internal interface IFuiSessionSyncSession
     bool CanAutoTitle();
     bool IsNameUserSet => false;
     void MarkAutoTitleAttempted();
+}
+
+internal interface IFuiTabSession
+{
+    Task<ITuiSession> CloneTabAsync(string tabId, CancellationToken ct);
+    Task<ITuiSession> OpenTabAsync(string tabId, string? sessionId, CancellationToken ct);
 }
 
 /// <summary>提供子代理线程真实控制事实源（列表查询、单作业取消、单作业后台恢复续跑）的会话。</summary>

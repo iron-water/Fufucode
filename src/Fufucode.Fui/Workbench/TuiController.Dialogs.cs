@@ -5,7 +5,7 @@ namespace Fufucode.Fui;
 internal sealed partial class TuiController
 {
     private FuiDialog? _dialog;
-    private readonly Queue<TuiEvent.DialogRequest> _pendingExtensionDialogs = new();
+    private Queue<TuiEvent.DialogRequest> _pendingExtensionDialogs = new();
     private FuiDialogHit? _draggingDialogSlider;
     private bool _draggingDialogScrollbar;
 
@@ -50,7 +50,7 @@ internal sealed partial class TuiController
 
     private void DismissExtensionDialog(string id)
     {
-        if (_dialog is { IsExtensionDialog: true } current &&
+        if (!_drainingBackgroundTab && _dialog is { IsExtensionDialog: true } current &&
             (string.Equals(current.Id, id, StringComparison.Ordinal) ||
              string.Equals(current.Id, "ask_user:" + id, StringComparison.Ordinal)))
         {

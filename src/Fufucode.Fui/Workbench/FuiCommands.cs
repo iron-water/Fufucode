@@ -9,9 +9,10 @@ internal static class FuiCommands
 {
     public static readonly FuiCommand[] All =
     [
-        // 核心与界面（4）
+        // 核心与界面（5）
         new("commands", "命令面板", "核心与界面"),
         new("help", "按键与命令", "核心与界面"),
+        new("tab", "标签页", "核心与界面", Argument: "[clone|new|close|next|prev|1..9|ID]", Picker: true),
         new("panel", "左右侧栏与布局", "核心与界面", Argument: "[l|r] [toggle|focus|zoom|timeline|layout|名称]"),
         new("quit", "退出 FUI", "核心与界面"),
         // 系统与设置（5）
@@ -61,6 +62,7 @@ internal static class FuiCommands
         ["config"] = "settings",
         ["math"] = "math-syntax",
         ["math-scale"] = "math-size",
+        ["tabs"] = "tab",
         ["exit"] = "quit",
         ["q"] = "quit"
     };

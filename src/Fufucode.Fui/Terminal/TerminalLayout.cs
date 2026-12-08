@@ -152,10 +152,12 @@ internal sealed class TerminalLayout
         var caretStart = draftLines[caretLine].Start;
         var caretCell = Math.Min(draftWidth, TerminalText.Width(draft.AsSpan(caretStart, cursor - caretStart)));
 
-        var dialog = view.Approval is null ? view.Dialog : null;
+        var dialog = view.Approval is null || view.Dialog?.Id == TuiController.ExitDialogId ? view.Dialog : null;
         var overlay = view.Approval is null && dialog is null ? view.Overlay : null;
         var hasModal = overlay is not null || dialog is not null;
-        var headerRows = height >= (!hasModal ? 4 : 6) ? 1 : 0;
+        var showHeader = height >= (!hasModal ? 4 : 6);
+        var showTabBar = showHeader && view.Tabs is { Count: > 1 } && height >= (!hasModal ? 6 : 8) && columns >= 12;
+        var headerRows = (showHeader ? 1 : 0) + (showTabBar ? 1 : 0);
         var statusRows = height >= (!hasModal ? 5 : 7) ? 1 : 0;
         var composerToolbarRows = height >= 8 && columns >= 8 ? 1 : 0;
         var composerBottomRows = composerShape == "box" && columns >= 8 && height >= 9 ? 1 : 0;
@@ -264,10 +266,17 @@ internal sealed class TerminalLayout
 
         var headerRowIndex = -1;
         MouseZone[]? headerZones = null;
-        if (headerRows > 0)
+        var tabBarRowIndex = -1;
+        MouseZone[]? tabBarZones = null;
+        if (showHeader)
         {
             headerRowIndex = 0;
             rows[0] = HeaderRow(view, columns, out headerZones);
+        }
+        if (showTabBar && view.Tabs is { Count: > 1 } tabs)
+        {
+            tabBarRowIndex = 1;
+            rows[1] = TabBarRow(tabs, columns, out tabBarZones);
         }
         var row = headerRows;
         var pinnedPromptRow = -1;
@@ -693,7 +702,7 @@ internal sealed class TerminalLayout
                 dialogTop, dialogBottom, dialogHits, dialogScrollbarCol, dialogScrollbarTop, dialogScrollbarBottom, dialogMaxScroll,
                 pickerControlHits, pickerScrollbarCol, pickerScrollbarTop, pickerScrollbarBottom, pickerTotalItems,
                 transcriptScrollbarCol, transcriptScrollbarTop, transcriptScrollbarBottom, maxScroll,
-                attachmentCards, composerToolbarRow, composerToolbarZones),
+                attachmentCards, composerToolbarRow, composerToolbarZones, tabBarRowIndex, tabBarZones),
             panes, scrollbarSnapshot);
     }
 
@@ -915,6 +924,72 @@ internal sealed class TerminalLayout
         var fitted = FitSpans(spans, columns);
         return new(fitted?.Text ?? TerminalText.Clip(string.Concat(spans.Select(s => s.Text)), columns),
             Ink.Header, Spans: fitted);
+    }
+
+    private static ScreenRow TabBarRow(IReadOnlyList<FuiTabInfo> tabs, int columns, out MouseZone[] zones)
+    {
+        zones = [];
+        if (columns <= 0 || tabs.Count == 0) return new("");
+        const string controls = " + ×";
+        var showControls = columns >= 16;
+        var budget = Math.Max(1, columns - (showControls ? TerminalText.Width(controls) : 0));
+        var perTabMax = Math.Max(6, (budget - Math.Max(0, tabs.Count - 1)) / tabs.Count);
+        var zoneList = new List<MouseZone>(tabs.Count + 2);
+        var spans = new List<StyledSpan>(tabs.Count * 2 + 4);
+        var col = 0;
+
+        void Add(string text, Ink ink, string? action = null)
+        {
+            if (text.Length == 0 || col >= columns) return;
+            var clipped = TerminalText.Clip(text, columns - col);
+            if (clipped.Length == 0) return;
+            var w = TerminalText.Width(clipped);
+            if (action is not null) zoneList.Add(new(col, col + w, action));
+            spans.Add(new(clipped, ink));
+            col += w;
+        }
+
+        for (var i = 0; i < tabs.Count && col < budget; i++)
+        {
+            if (i > 0) Add(" ", Ink.Quiet);
+            if (col >= budget) break;
+            var tab = tabs[i];
+            var badge = tab.HasApproval ? " !" : tab.Busy ? " ●" : tab.UnseenCount > 0 ? $" +{Math.Min(tab.UnseenCount, 99)}" : "";
+            var num = tab.Number.ToString(CultureInfo.InvariantCulture);
+            var prefix = tab.Active ? "[" + num + " " : " " + num + " ";
+            var suffix = tab.Active ? badge + "]" : badge + " ";
+            var remaining = budget - col;
+            var slot = Math.Min(perTabMax, remaining);
+            var chromeW = TerminalText.Width(prefix) + TerminalText.Width(suffix);
+            string piece;
+            if (slot <= chromeW)
+            {
+                var compact = tab.Active ? $"[{num}{badge}]" : $"{num}{badge}";
+                piece = TerminalText.Clip(compact, remaining);
+            }
+            else
+            {
+                var label = TerminalText.Clip(tab.Label, Math.Min(18, slot - chromeW));
+                piece = prefix + label + suffix;
+            }
+            var ink = tab.HasApproval ? Ink.Approval : tab.Active ? Ink.Header : Ink.Quiet;
+            Add(piece, ink, $"tab:{i}");
+        }
+
+        if (showControls && col + 4 <= columns)
+        {
+            var pad = columns - col - 4;
+            if (pad > 0) Add(new string(' ', pad), Ink.Quiet);
+            Add(" ", Ink.Quiet);
+            Add("+", Ink.Info, "tab:clone");
+            Add(" ", Ink.Quiet);
+            Add("×", Ink.Quiet, "tab:close");
+        }
+
+        zones = zoneList.ToArray();
+        var fitted = FitSpans(spans, columns);
+        return new(fitted?.Text ?? TerminalText.Clip(string.Concat(spans.Select(s => s.Text)), columns),
+            Ink.Quiet, Spans: fitted);
     }
 
     private static ScreenRow PinnedPromptBar(string promptText, int columns)

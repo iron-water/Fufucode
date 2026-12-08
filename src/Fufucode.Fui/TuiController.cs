@@ -37,12 +37,12 @@ internal sealed partial class TuiController
     private readonly Action<string>? _osc52Copy;
     private readonly Action? _wake;
     private readonly Func<double> _clock;
-    private readonly List<TuiLine> _lines;
-    private readonly List<string?> _lineSources;
+    private List<TuiLine> _lines;
+    private List<string?> _lineSources;
     private readonly IFuiClipboard _clipboard;
-    private readonly Dictionary<string, int> _indices = new(StringComparer.Ordinal);
-    private readonly Dictionary<int, StringBuilder> _deltas = [];
-    private readonly List<TuiEvent.Approval> _approvals = [];
+    private Dictionary<string, int> _indices = new(StringComparer.Ordinal);
+    private Dictionary<int, StringBuilder> _deltas = [];
+    private List<TuiEvent.Approval> _approvals = [];
     private string? _paintedApproval, _answeredApproval;
     private bool _canApprove, _approvalFocusChanged, _stopping;
     private string _status = "就绪";
@@ -70,8 +70,8 @@ internal sealed partial class TuiController
     private string? _liveThinkingLine;
     private string? _liveWorkingLabel;
     private string _planDockMode;
-    private readonly List<FuiQueueEntry> _queuedEntries = [];
-    private readonly List<FuiBackgroundCommand> _backgroundCommands = [];
+    private List<FuiQueueEntry> _queuedEntries = [];
+    private List<FuiBackgroundCommand> _backgroundCommands = [];
     private readonly object _shellDockGate = new();
     private string? _shellDockCommand;
     private DateTimeOffset _shellDockStartedAt;
@@ -134,6 +134,7 @@ internal sealed partial class TuiController
         _active = session;
         SeedAgentActivityFromSession(session);
         AttachExtensionInteraction(session);
+        InitTabs();
     }
 
     public bool Dirty { get; private set; } = true;
@@ -145,7 +146,7 @@ internal sealed partial class TuiController
     internal bool HasPendingBackgroundWork =>
         _job is not null || _send is not null || _stop is not null || _reply is not null ||
         _busyPrompt is not null || _subagentControlTask is not null || _sidebarChangesTask is not null ||
-        _autoTitleTask is not null || _remoteImageDirty || _shellDockDirty;
+        _autoTitleTask is not null || _remoteImageDirty || _shellDockDirty || HasBackgroundTabWork;
     internal FuiTranscriptSelection? TranscriptSelection => _transcriptSelection;
     internal string PlanDockMode => _planDockMode;
 
@@ -225,7 +226,8 @@ internal sealed partial class TuiController
             TikzMode: _settings.TikzRenderer),
         ComposerAtoms: _composer.HasAtoms ? _composer.ExportDraft().Atoms : null,
         BorderColor: _previewBorderColor ?? _settings.BorderColor,
-        GraphicsMode: _settings.GraphicsMode);
+        GraphicsMode: _settings.GraphicsMode,
+        Tabs: BuildTabInfos());
     }
 
     private static (FuiInputHistoryStore? History, Composer Composer) CreateEditor(FuiSettings settings, string? dataRoot,
@@ -295,13 +297,36 @@ internal sealed partial class TuiController
             _shellDockDirty = false;
             Dirty = true;
         }
+        DrainActiveSessionEvents();
+        ObserveSend();
+        ObserveBusyPrompt();
+        ObserveSubagentControl();
+        Observe(ref _stop, () => { _stopping = false; _status = "停止失败"; });
+        Observe(ref _reply, () => _answeredApproval = null);
+        DrainBackgroundTabs();
+        DrainExtensionUiEvents();
+        // There may still be an approval behind a large batch of streaming events.
+        if (!_active.Events.TryPeek(out _)) UpdateWorkbench();
+        ObserveSidebarTasks();
+        ObserveAutoTitle();
+        RefreshOpenTranscriptPanels();
+        RefreshPendingCompletion();
+    }
+
+    private void DrainActiveSessionEvents()
+    {
         // Bound each batch so an always-ready token producer cannot starve keys or resize.
         for (var n = 0; n < 2048 && _active.Events.TryRead(out var ev); n++)
         {
             Dirty = true;
             switch (ev)
             {
-                case TuiEvent.Message m: Message(m); break;
+                case TuiEvent.Message m:
+                    var priorCount = _lines.Count;
+                    Message(m);
+                    if (_drainingBackgroundTab && (_lines.Count > priorCount || m.Append))
+                        _unseenLines++;
+                    break;
                 case TuiEvent.Status s:
                     if (s.Busy)
                     {
@@ -325,7 +350,7 @@ internal sealed partial class TuiController
                     {
                         if (s.Text.Contains("压缩", StringComparison.Ordinal)) _liveWorkingLabel = "压缩上下文";
                         else if (s.Text.Contains("重试", StringComparison.Ordinal)) _liveWorkingLabel = "重试请求";
-                        if (_job?.Id == "send-files") _job.Lifetime.Cancel();
+                        if (!_drainingBackgroundTab && _job?.Id == "send-files") _job.Lifetime.Cancel();
                     }
                     break;
                 case TuiEvent.QueueUpdated q:
@@ -335,7 +360,7 @@ internal sealed partial class TuiController
                 case TuiEvent.BackgroundCommandsUpdated bg:
                     _backgroundCommands.Clear();
                     _backgroundCommands.AddRange(bg.Commands);
-                    if (_pickerAction == "jobs")
+                    if (!_drainingBackgroundTab && _pickerAction == "jobs")
                         _picker?.ReplaceChoices(FuiJobsWorkbench.Choices(_agentActivity, _backgroundCommands));
                     if (!string.IsNullOrWhiteSpace(bg.Notice))
                     {
@@ -345,11 +370,12 @@ internal sealed partial class TuiController
                     }
                     break;
                 case TuiEvent.Approval a when !_approvals.Exists(x => x.Id == a.Id):
-                    PreemptWorkbench();
+                    if (!_drainingBackgroundTab) PreemptWorkbench();
                     if (_approvals.Count == 0) _approvalFocusChanged = true;
                     _approvals.Add(a);
                     AppendLine("approval", a.Text, "approval:" + a.Id); // Full arguments stay available via scrollback.
                     _scroll = 0;
+                    if (_drainingBackgroundTab) _unseenLines++;
                     NotifyEvent(FuiNotificationEventKind.Attention,
                         $"{ProjectShortName()} · 需要人工审批确认");
                     break;
@@ -357,10 +383,11 @@ internal sealed partial class TuiController
                     if (_approvals.FirstOrDefault()?.Id == a.Id) _approvalFocusChanged = true;
                     _approvals.RemoveAll(x => x.Id == a.Id);
                     if (_answeredApproval == a.Id) _answeredApproval = null;
-                    TryPumpPendingExtensionDialog();
+                    if (!_drainingBackgroundTab) TryPumpPendingExtensionDialog();
                     break;
                 case TuiEvent.DialogRequest d:
-                    EnqueueExtensionDialog(d);
+                    if (_drainingBackgroundTab) _pendingExtensionDialogs.Enqueue(d);
+                    else EnqueueExtensionDialog(d);
                     NotifyEvent(FuiNotificationEventKind.Attention,
                         $"{ProjectShortName()} · {(d.Method == "ask_user" ? "模型提问等待回答" : d.Title)}");
                     break;
@@ -369,7 +396,8 @@ internal sealed partial class TuiController
                     break;
                 case TuiEvent.AgentsChanged a:
                     var prevRunning = _agentActivity.RunningCount;
-                    UpdateAgentActivity(a.Snapshot);
+                    if (_drainingBackgroundTab) _agentActivity = a.Snapshot;
+                    else UpdateAgentActivity(a.Snapshot);
                     if (prevRunning > 0 && a.Snapshot.RunningCount < prevRunning)
                     {
                         var finished = a.Snapshot.Jobs.FirstOrDefault(j =>
@@ -383,7 +411,7 @@ internal sealed partial class TuiController
                     break;
                 case TuiEvent.TurnFinished turn:
                     NotifyTurn(turn);
-                    MaybeStartAutoTitle(turn);
+                    if (!_drainingBackgroundTab) MaybeStartAutoTitle(turn);
                     break;
                 case TuiEvent.HistorySynced synced:
                     ApplySyncedHistory(synced);
@@ -393,33 +421,21 @@ internal sealed partial class TuiController
         if (_deltas.Count != 0)
         {
             foreach (var (i, delta) in _deltas) _lines[i] = _lines[i] with { Text = _lines[i].Text + delta };
-            _transcriptGeneration++;
+            if (!_drainingBackgroundTab) _transcriptGeneration++;
         }
         _deltas.Clear();
-        ObserveSend();
-        ObserveBusyPrompt();
-        ObserveSubagentControl();
-        Observe(ref _stop, () => { _stopping = false; _status = "停止失败"; });
-        Observe(ref _reply, () => _answeredApproval = null);
-        DrainExtensionUiEvents();
-        // There may still be an approval behind a large batch of streaming events.
-        if (!_active.Events.TryPeek(out _)) UpdateWorkbench();
-        ObserveSidebarTasks();
-        ObserveAutoTitle();
-        RefreshOpenTranscriptPanels();
-        RefreshPendingCompletion();
     }
 
     private void ApplySyncedHistory(TuiEvent.HistorySynced synced)
     {
-        if (_scroll > 0) RequestScrollAnchor();
+        if (!_drainingBackgroundTab && _scroll > 0) RequestScrollAnchor();
         _lines.Clear();
         _lineSources.Clear();
         _indices.Clear();
         _deltas.Clear();
         _lines.AddRange(synced.Lines);
         _lineSources.AddRange(synced.Sources);
-        _transcriptGeneration++;
+        if (!_drainingBackgroundTab) _transcriptGeneration++;
         _status = "已同步跨端更新";
         Dirty = true;
     }
@@ -518,7 +534,9 @@ internal sealed partial class TuiController
         var shift = key.Modifiers.HasFlag(ConsoleModifiers.Shift);
         var alt = key.Modifiers.HasFlag(ConsoleModifiers.Alt);
         if (key.Key != 0) _pendingCompletionRefresh = 0;
-        if (ctrl && key.Key == ConsoleKey.D) { Exiting = true; return; }
+        if (ctrl && key.Key == ConsoleKey.D) { RequestExit(); return; }
+        if (_dialog?.Id == ExitDialogId && HandleDialogKey(key)) return;
+        if (TryHandleTabShortcutKey(key)) return;
         if ((_approvals.Count != 0 || (_picker is null && _completion is null && !shift && !_sidePanelFocused)) &&
             key.Key is (ConsoleKey.PageUp or ConsoleKey.PageDown))
         {
@@ -686,7 +704,7 @@ internal sealed partial class TuiController
                 _composer.Clear();
                 SyncComposerAtomsWithAttachments();
             }
-            else Exiting = true;
+            else RequestExit();
             return;
         }
         if (key.Key == ConsoleKey.Escape) { Stop(); return; }
@@ -1081,6 +1099,15 @@ internal sealed partial class TuiController
         _lastClickRow = mouse.Row;
         _lastClickCol = mouse.Column;
 
+        if (hit.Kind == MouseHitKind.HeaderAction && HandleTabBarAction(hit.Action))
+            return;
+        if (hit.Kind == MouseHitKind.DialogControl && _dialog?.Id == ExitDialogId &&
+            _lastFrame?.Mouse?.DialogHits is { Length: > 0 } exitDlgHits &&
+            hit.Index >= 0 && hit.Index < exitDlgHits.Length)
+        {
+            HandleDialogMouseClick(mouse, exitDlgHits[hit.Index]);
+            return;
+        }
         if (_approvals.FirstOrDefault() is { } approval)
         {
             // A click is not a keyboard shortcut. It may only use the exact
@@ -1950,7 +1977,17 @@ internal sealed partial class TuiController
         try
         {
             sent.Acknowledged.GetAwaiter().GetResult();
-            if (_composer.Revision == sent.DraftRevision)
+            if (_drainingBackgroundTab)
+            {
+                var tab = _tabs[_activeTabIndex];
+                if (tab.SavedDraftRevision == sent.DraftRevision)
+                {
+                    tab.Draft = null;
+                    _lastFoldedPasteToken = null;
+                    RecordInputHistory(sent.HistoryText ?? draftSnapshot?.Text, draftSnapshot);
+                }
+            }
+            else if (_composer.Revision == sent.DraftRevision)
             {
                 var taken = _composer.Take();
                 _lastFoldedPasteToken = null;
@@ -2019,7 +2056,7 @@ internal sealed partial class TuiController
             _busyPromptCts?.Dispose();
             _busyPromptCts = null;
             _job?.Lifetime.Dispose();
-            await _active.DisposeAsync();
+            await DisposeAllTabsAsync();
         }
     }
 
@@ -2030,6 +2067,7 @@ internal sealed partial class TuiController
         {
             var result = await job.Task;
             if (result.Action?.Replacement is { } next && !ReferenceEquals(next, _active)) await next.DisposeAsync();
+            if (result.NewTab is { } newTab && !ReferenceEquals(newTab, _active)) await newTab.DisposeAsync();
         }
         catch (OperationCanceledException) when (job.Lifetime.IsCancellationRequested) { }
     }

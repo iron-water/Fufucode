@@ -48,8 +48,13 @@ public sealed record RemoteSessionOptions(AppDataLayout Layout, string ClientKin
     /// <summary>断线后两次重连之间的等待。</summary>
     public TimeSpan ReconnectDelay { get; init; } = TimeSpan.FromMilliseconds(500);
 
-    /// <summary>hello 里报的客户端名：端的种类加进程号，同一种端开两个进程时审批也能分清发给谁。</summary>
-    public string ClientName => $"{ClientKind}:{System.Environment.ProcessId}";
+    /// <summary>同进程多窗口/多标签时的实例标识；审批路由据此区分同一进程内的不同标签或窗口（§8 第 7 条）。</summary>
+    public string? ClientId { get; init; }
+
+    /// <summary>hello 里报的客户端名：端的种类加进程号（及可选实例标识），审批可精确发给发起回合的窗口或标签。</summary>
+    public string ClientName => string.IsNullOrWhiteSpace(ClientId)
+        ? $"{ClientKind}:{System.Environment.ProcessId}"
+        : $"{ClientKind}:{System.Environment.ProcessId}:{ClientId}";
 
     public IReadOnlyDictionary<string, string> ResolveEnvironment()
     {
@@ -120,6 +125,9 @@ public sealed class RemoteSession : IAsyncDisposable
 
     /// <summary>hello 里报给宿主的本端名字；待批项的 <see cref="HostApproval.Target"/> 与它比较。</summary>
     public string ClientName => _options.ClientName;
+
+    /// <summary>同进程多窗口/多标签实例标识（可空）。</summary>
+    public string? ClientId => _options.ClientId;
 
     public ChannelReader<RemoteUpdate> Updates => _updates.Reader;
 

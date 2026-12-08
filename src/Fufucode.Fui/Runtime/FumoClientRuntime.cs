@@ -12,9 +12,13 @@ namespace Fufucode.Fui;
 internal sealed class FumoClientRuntime
 {
     private int _references = 1;
+    private int _tabSequence;
 
     /// <summary>测试接缝：按扩展 ID 注入内存夹具，不加载磁盘程序集。</summary>
     internal static IReadOnlyDictionary<string, Func<IReadOnlyList<IExtension>>>? ExtensionFactoriesForTesting { get; set; }
+
+    /// <summary>测试接缝：使用进程内宿主并测试宿主重启时关掉自动拉起外部进程，避免与新进程内宿主争锁。</summary>
+    internal static bool StartHostForTesting { get; set; } = true;
 
     public FumoClientRuntime(AppDataLayout layout, string? checkpointsMode = null)
     {
@@ -22,7 +26,7 @@ internal sealed class FumoClientRuntime
         Metadata = new DesktopMetadataStore(layout);
         Settings = new AppSettingsStore(layout);
         Credentials = new LocalMagpieCredentialResolver(layout);
-        Remote = new RemoteSessionOptions(layout, "fui") { CheckpointsMode = checkpointsMode };
+        Remote = new RemoteSessionOptions(layout, "fui") { CheckpointsMode = checkpointsMode, StartHost = StartHostForTesting };
         Interaction = new FuiExtensionInteraction();
         Extensions = new ExtensionRuntime(new()
         {
@@ -40,6 +44,11 @@ internal sealed class FumoClientRuntime
     public RemoteSessionOptions Remote { get; }
     public ExtensionRuntime Extensions { get; }
     public FuiExtensionInteraction Interaction { get; }
+
+    public string NextTabId() => "t" + Interlocked.Increment(ref _tabSequence);
+
+    public RemoteSessionOptions RemoteForTab(string? tabId) =>
+        string.IsNullOrWhiteSpace(tabId) ? Remote : Remote with { ClientId = tabId };
 
     public async Task StartAsync(string projectPath, CancellationToken cancellationToken)
     {

@@ -51,14 +51,20 @@ internal static class Program
             try
             {
                 var lastAnimBucket = -1L;
-                ChannelReader<TuiEvent>? watchedEvents = null;
-                Task? eventsWatcher = null;
-                void EnsureEventWatcher(ChannelReader<TuiEvent> reader)
+                var eventWatchers = new Dictionary<ChannelReader<TuiEvent>, Task>(ReferenceEqualityComparer.Instance);
+                void EnsureEventWatchers(IReadOnlyList<ChannelReader<TuiEvent>> readers)
                 {
-                    if (ReferenceEquals(watchedEvents, reader) && eventsWatcher is { IsCompleted: false })
-                        return;
-                    watchedEvents = reader;
-                    eventsWatcher = WatchChannelAsync(reader, SignalWake, lifetime.Token);
+                    if (eventWatchers.Count > readers.Count)
+                    {
+                        var stale = eventWatchers.Keys.Where(r => !readers.Contains(r)).ToArray();
+                        foreach (var r in stale) eventWatchers.Remove(r);
+                    }
+                    foreach (var reader in readers)
+                    {
+                        if (eventWatchers.TryGetValue(reader, out var existing) && !existing.IsCompleted)
+                            continue;
+                        eventWatchers[reader] = WatchChannelAsync(reader, SignalWake, lifetime.Token);
+                    }
                 }
 
                 while (!controller.Exiting)
@@ -95,7 +101,7 @@ internal static class Program
                         lastAnimBucket = animBucket;
                     }
                     if (controller.Exiting) break;
-                    if (controller.Dirty || surface.HasBufferedInput || controller.ActiveEvents.TryPeek(out _) || surface.SizeChanged)
+                    if (controller.Dirty || surface.HasBufferedInput || controller.HasPendingSessionEvents || surface.SizeChanged)
                         continue;
 
                     var waitMs = controller.HasPendingBackgroundWork ? 16 : 250;
@@ -108,9 +114,9 @@ internal static class Program
                     if (flushDelay < waitMs)
                         waitMs = Math.Max(1, flushDelay);
 
-                    EnsureEventWatcher(controller.ActiveEvents);
+                    EnsureEventWatchers(controller.AllSessionEvents);
                     Volatile.Write(ref wakePending, 0);
-                    if (surface.HasBufferedInput || controller.ActiveEvents.TryPeek(out _) || controller.Dirty)
+                    if (surface.HasBufferedInput || controller.HasPendingSessionEvents || controller.Dirty)
                         continue;
                     await wakeSignal.WaitAsync(waitMs, lifetime.Token);
                 }

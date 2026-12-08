@@ -13,8 +13,8 @@ internal sealed partial class TuiController
     private ProjectFiles? _files;
     private ProjectFiles Files() => LazyInitializer.EnsureInitialized(ref _files,
         () => new ProjectFiles(_active.Project, _dataRoot ?? AppDataLayout.DefaultRoot()));
-    private readonly List<FileAttachment> _attachments = [];
-    private readonly Dictionary<string, FileAttachment> _detachedAtomFiles = new(StringComparer.Ordinal);
+    private List<FileAttachment> _attachments = [];
+    private Dictionary<string, FileAttachment> _detachedAtomFiles = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (ComposerDraftState Draft, FileAttachment[] Files)> _drafts = new();
     private FuiPicker? _picker;
     private string? _pickerAction;
@@ -22,7 +22,7 @@ internal sealed partial class TuiController
     private string? _pendingLargePasteToken;
     private bool _expandTools;
     private bool _detailedTools;
-    private readonly Dictionary<int, string> _toolOverrides = [];
+    private Dictionary<int, string> _toolOverrides = [];
     private bool _showThinking = true;
 
     private void ToggleSingleToolCard(int blockIndex, int screenRow)
@@ -74,7 +74,9 @@ internal sealed partial class TuiController
         IReadOnlyList<FileAttachment>? Files = null,
         IReadOnlyList<ResolvedPasteItem>? ResolvedPaste = null,
         ComposerDraftState? DraftSnapshot = null,
-        int StrippedInvisibleCount = 0);
+        int StrippedInvisibleCount = 0,
+        ITuiSession? NewTab = null,
+        string? NewTabId = null);
     private sealed record Job(string Id, Task<Result> Task, CancellationTokenSource Lifetime, bool Cancellable)
     {
         public bool PreemptedByApproval { get; set; }
@@ -172,6 +174,16 @@ internal sealed partial class TuiController
         try
         {
             var result = done.Task.GetAwaiter().GetResult();
+            if (result.NewTab is { } openedTab)
+            {
+                if (done.PreemptedByApproval || done.Lifetime.IsCancellationRequested)
+                {
+                    _closingTabs.Add(Invoke(() => openedTab.DisposeAsync().AsTask()));
+                    return;
+                }
+                AddAndActivateTab(openedTab, result.NewTabId ?? NextControllerTabId());
+                return;
+            }
             if (result.Action?.Replacement is { } replacement && !ReferenceEquals(replacement, _active))
             {
                 // A committed new/fork may already exist on disk. Keep the approval's session and release
@@ -380,6 +392,8 @@ internal sealed partial class TuiController
         FailClosedPendingInteractionDialogs();
         DetachExtensionInteraction(prior);
         _active = next;
+        if (_activeTabIndex >= 0 && _activeTabIndex < _tabs.Count)
+            _tabs[_activeTabIndex].Session = next;
         AttachExtensionInteraction(next);
         ClosePicker(); CloseDialog(); _pendingExtensionDialogs.Clear(); _composer.Clear(); _attachments.Clear(); _detachedAtomFiles.Clear(); _lines.Clear(); _indices.Clear(); _deltas.Clear();
         _lineSources.Clear(); _toolOverrides.Clear();
@@ -633,6 +647,7 @@ internal sealed partial class TuiController
         {
             case "commands": Commands(); break;
             case "help": OpenHelpModal(); break;
+            case "tab": RunTabCommand(argument); break;
             case "panel": RunPanelCommand(argument); break;
             case "settings": RunSettingsCommand(argument); break;
             case "math-syntax": RunMathSyntaxCommand(argument); break;
@@ -651,7 +666,7 @@ internal sealed partial class TuiController
                 new FuiPickerOptions(PreserveOrder: true, Detail: item => item.Detail)); break;
             case "retry": Retry(); break;
             case "stop": Stop(); break;
-            case "quit": Exiting = true; break;
+            case "quit": RequestExit(); break;
         }
     }
 

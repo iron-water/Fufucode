@@ -387,6 +387,9 @@ internal sealed partial class TuiController
             case "large-paste":
                 ApplyLargePasteChoice(choice.Value);
                 return;
+            case "tab":
+                ApplyTabPickerChoice(choice.Value);
+                return;
             case "panel":
                 ApplyPanelPickerChoice(choice.Value);
                 return;

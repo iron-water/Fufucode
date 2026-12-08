@@ -187,7 +187,9 @@ internal sealed record MouseRegions(
     int TranscriptMaxScroll = 0,
     AttachmentCardHit[]? AttachmentCards = null,
     int ComposerToolbarRow = -1,
-    MouseZone[]? ComposerToolbarZones = null);
+    MouseZone[]? ComposerToolbarZones = null,
+    int TabBarRow = -1,
+    MouseZone[]? TabBarZones = null);
 
 internal readonly record struct MouseZone(int Start, int End, string Action);
 
@@ -383,6 +385,13 @@ internal static class MouseInput
                         return new(MouseHitKind.StatusAction, Action: zone.Action);
             }
             return MouseHit.None;
+        }
+
+        if (mouse.Row == regions.TabBarRow && regions.TabBarRow >= 0 && regions.TabBarZones is { Length: > 0 } tabBarZones)
+        {
+            foreach (var zone in tabBarZones)
+                if (chatColumn >= zone.Start && chatColumn < zone.End)
+                    return new(MouseHitKind.HeaderAction, Action: zone.Action);
         }
 
         if (mouse.Row == regions.HeaderRow && regions.HeaderRow >= 0 && regions.HeaderZones is { Length: > 0 } headerZones)
