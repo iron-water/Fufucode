@@ -1226,6 +1226,104 @@ await Case("closure-app-ext: face-only runtime skips fumo parts and FumoHost pro
     finally { Fixture.TryDelete(root); }
 });
 
+await Case("closure-cli: CLI chat, --detach, H6 resource pool & cross-process fufucode approve via FumoHost", async () =>
+{
+    await using var fixture = await Fixture.CreateAsync();
+    var oldStart = Fufucode.Cli.Program.StartHostForTesting;
+    var oldIn = Console.In;
+    var oldOut = Console.Out;
+    var oldErr = Console.Error;
+    Fufucode.Cli.Program.StartHostForTesting = false;
+    try
+    {
+        async Task<(int Code, string Out, string Err)> RunCliAsync(params string[] cliArgs)
+        {
+            using var stdout = new StringWriter();
+            using var stderr = new StringWriter();
+            Console.SetIn(TextReader.Null);
+            Console.SetOut(stdout);
+            Console.SetError(stderr);
+            var code = await Fufucode.Cli.Program.Main(cliArgs);
+            return (code, stdout.ToString(), stderr.ToString());
+        }
+
+        // 1. CLI chat routes through FumoHost and accounts in H6 HostResourcePool while live-streaming to a concurrent subscriber.
+        await using var observer = await fixture.ConnectAsync("fui-observer");
+        var created = await fixture.CreateSessionAsync(observer);
+        await Subscribe(observer, created.Id);
+
+        fixture.Model.Chunks = ["cli-via-host", "-ok"];
+        var chatRun = await RunCliAsync("chat", "--session", created.Id, "--project", fixture.ProjectDirectory,
+            "--app-data", fixture.Layout.Root, "--json", "hello from cli");
+        Assert(chatRun.Code == 0 && chatRun.Out.Contains("cli-via-host-ok", StringComparison.Ordinal),
+            $"CLI chat 应经 FumoHost 完成并返回输出（code={chatRun.Code}, err={chatRun.Err}, out={chatRun.Out}）");
+
+        var observedFrames = await ReadUntilSettledAsync(observer, created.Id);
+        Assert(observedFrames.Any(f => f.Type == HostProtocol.Frames.Sent), "并发订阅者应实时看到 CLI 发送的帧");
+
+        var resources = await observer.RequestAsync<HostResourceSnapshot>(HostProtocol.Ops.Resources, null);
+        Assert(resources.PeakConcurrentTurns >= 1 && resources.TotalInputTokens > 0 && resources.TotalOutputTokens > 0,
+            $"CLI chat 应计入 H6 全局资源池（peak={resources.PeakConcurrentTurns}, in={resources.TotalInputTokens}, out={resources.TotalOutputTokens}）");
+
+        // 2. CLI chat --detach returns immediately while FumoHost holds and completes the turn in the background.
+        var holdGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Model.Hold = holdGate.Task;
+        fixture.Model.Chunks = ["detached-", "bg-reply"];
+        var detached = await RunCliAsync("chat", "--detach", "--session", created.Id, "--project", fixture.ProjectDirectory,
+            "--app-data", fixture.Layout.Root, "--json", "run detached");
+        Assert(detached.Code == 0 && detached.Out.Contains("\"detached\":true", StringComparison.Ordinal),
+            $"CLI --detach 应提交后立刻返回（code={detached.Code}, err={detached.Err}, out={detached.Out}）");
+        await fixture.Model.FirstChunkSent.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        holdGate.TrySetResult();
+        fixture.Model.Hold = null;
+        await ReadUntilSettledAsync(observer, created.Id);
+
+        // 3. Cross-process `fufucode approve list` & `fufucode approve accept <id>` approves a pending App/FUI tool call.
+        await using var appClient = await fixture.ConnectAsync("app-window");
+        var approvalSession = await appClient.RequestAsync<HostSessionInfo>(HostProtocol.Ops.Create,
+            new HostCreateArgs(fixture.ProjectDirectory, Trust: true, ExecutionMode: "manual"));
+        await Subscribe(appClient, approvalSession.Id);
+        var markerFile = Path.Combine(fixture.ProjectDirectory, "cli-approved.txt");
+        fixture.Model.ToolCalls.Enqueue(("write_file", JsonSerializer.Serialize(new { path = markerFile, content = "approved-by-cli" })));
+        fixture.Model.Chunks = ["written-ok"];
+        await appClient.RequestAsync(HostProtocol.Ops.Send, new HostSendArgs(approvalSession.Id, "write marker"));
+
+        HostApproval? pendingApproval = null;
+        using (var waitApproval = new CancellationTokenSource(TimeSpan.FromSeconds(15)))
+        {
+            await foreach (var f in appClient.Frames.ReadAllAsync(waitApproval.Token))
+            {
+                if (f.Session == approvalSession.Id && f.Type == HostProtocol.Frames.Approval)
+                {
+                    pendingApproval = HostProtocol.Read<HostApproval>(f.Payload);
+                    break;
+                }
+            }
+        }
+        Assert(pendingApproval is not null, "App 会话应挂起待批工具调用");
+
+        var listRun = await RunCliAsync("approve", "list", "--app-data", fixture.Layout.Root, "--json");
+        Assert(listRun.Code == 0 && listRun.Out.Contains(pendingApproval!.ApprovalId, StringComparison.Ordinal) &&
+               listRun.Out.Contains(approvalSession.Id, StringComparison.Ordinal),
+            $"独立 fufucode approve list 应列出跨进程待批项（code={listRun.Code}, err={listRun.Err}, out={listRun.Out}）");
+
+        var acceptRun = await RunCliAsync("approve", "accept", pendingApproval!.ApprovalId, "--app-data", fixture.Layout.Root, "--json");
+        Assert(acceptRun.Code == 0 && acceptRun.Out.Contains("\"accepted\":true", StringComparison.Ordinal),
+            $"独立 fufucode approve accept 应跨进程批准（code={acceptRun.Code}, err={acceptRun.Err}, out={acceptRun.Out}）");
+
+        await ReadUntilSettledAsync(appClient, approvalSession.Id);
+        Assert(File.Exists(markerFile) && File.ReadAllText(markerFile) == "approved-by-cli",
+            "跨进程 CLI 批准后工具应真实执行并落盘");
+    }
+    finally
+    {
+        Console.SetIn(oldIn);
+        Console.SetOut(oldOut);
+        Console.SetError(oldErr);
+        Fufucode.Cli.Program.StartHostForTesting = oldStart;
+    }
+});
+
 await Case("process: client starts FumoHost on demand and stops it", async () =>
 {
     var executable = Path.Combine(AppContext.BaseDirectory,

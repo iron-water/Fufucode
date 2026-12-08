@@ -26,7 +26,7 @@ internal sealed class HostConnection(HostRuntime runtime, WebSocket socket) : IF
         HostProtocol.Ops.Models, HostProtocol.Ops.ThinkingLevels, HostProtocol.Ops.SetModel, HostProtocol.Ops.SetThinking,
         HostProtocol.Ops.SetMode, HostProtocol.Ops.Reconnect, HostProtocol.Ops.Rename, HostProtocol.Ops.Compact,
         HostProtocol.Ops.Kernel, HostProtocol.Ops.Inspect, HostProtocol.Ops.GenerateTitle, HostProtocol.Ops.StopSubagent,
-        HostProtocol.Ops.ResumeSubagent, HostProtocol.Ops.Runtime,
+        HostProtocol.Ops.ResumeSubagent, HostProtocol.Ops.Runtime, HostProtocol.Ops.SetMaxIterations,
     ];
 
     private readonly Channel<byte[]> _outbound = Channel.CreateBounded<byte[]>(
@@ -263,6 +263,8 @@ internal sealed class HostConnection(HostRuntime runtime, WebSocket socket) : IF
                 return runtime.ExtensionService.StopSpeech();
             case HostProtocol.Ops.SpeechConfigure:
                 return runtime.ExtensionService.ConfigureSpeech(Args<HostSpeechConfigureArgs>(request));
+            case HostProtocol.Ops.ApprovalsList:
+                return hub.ListPendingApprovals(Args<HostApprovalsListArgs>(request).SessionId);
         }
 
         // 其余操作都落在一个活会话上：钉住它，执行期间不被闲置卸载。
@@ -327,6 +329,9 @@ internal sealed class HostConnection(HostRuntime runtime, WebSocket socket) : IF
                     var resume = Args<HostSubagentArgs>(request);
                     return await session.ResumeSubagentAsync(resume.JobId, resume.Prompt, token).ConfigureAwait(false);
                 case HostProtocol.Ops.Runtime: return session.RuntimeFacts();
+                case HostProtocol.Ops.SetMaxIterations:
+                    session.SetMaxIterations(Args<HostMaxIterationsArgs>(request).MaxIterations);
+                    return new { accepted = true };
                 default: throw new NotSupportedException($"未知操作：{request.Op}");
             }
         }

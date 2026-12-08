@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Fufucode.Core;
+using Fufucode.Core.Hosting;
 using Fufucode.Core.Security;
 using Fufucode.Core.Shell;
 
@@ -103,6 +104,19 @@ public static class CliSettingsCommands
         var model = await SessionModelPreference.ApplyAsync(session, settings, providerModel, cancellationToken);
         if (json) await output.WriteLineAsync(JsonSerializer.Serialize(new { model, saved = true }));
         else await output.WriteLineAsync($"{model} (saved as application default)");
+    }
+
+    public static async Task SetModelAsync(RemoteAppSession session, AppSettingsStore settings, string providerModel,
+        bool json, TextWriter output, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+        ArgumentNullException.ThrowIfNull(settings);
+        ArgumentNullException.ThrowIfNull(output);
+        var state = await session.Remote.SetModelAsync(providerModel, null, cancellationToken).ConfigureAwait(false);
+        var confirmed = state.Model ?? providerModel;
+        settings.Update(current => current with { SelectedModel = confirmed });
+        if (json) await output.WriteLineAsync(JsonSerializer.Serialize(new { model = confirmed, saved = true }));
+        else await output.WriteLineAsync($"{confirmed} (saved as application default)");
     }
 
     private static async Task<Dictionary<string, object?>> ReadAsync(AppSettingsStore store, string? key,

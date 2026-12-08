@@ -88,6 +88,8 @@ public static class HostProtocol
         public const string SpeechResume = "host.speech.resume";
         public const string SpeechStop = "host.speech.stop";
         public const string SpeechConfigure = "host.speech.configure";
+        public const string ApprovalsList = "host.approvals.list";
+        public const string SetMaxIterations = "session.setMaxIterations";
     }
 
     public static class Frames
@@ -219,7 +221,8 @@ public sealed record HostStatus(string Epoch, int Pid, DateTimeOffset StartedAtU
 /// </summary>
 public sealed record HostCreateArgs(string ProjectPath, string? Name = null, string? Backend = null, bool Trust = false,
     string? ExecutionMode = null, string? Model = null, string? ThinkingLevel = null,
-    IReadOnlyDictionary<string, string>? Environment = null, string? CheckpointsMode = null);
+    IReadOnlyDictionary<string, string>? Environment = null, string? CheckpointsMode = null,
+    int? MaxIterations = null);
 
 /// <summary>
 /// <see cref="Environment"/> 与 <see cref="CheckpointsMode"/> 只在这次订阅让宿主装载会话时生效
@@ -266,6 +269,10 @@ public sealed record HostDialogArgs(string SessionId, string DialogId, PiExtensi
 
 /// <summary><see cref="ThinkingLevel"/> 为 null 时只换模型。</summary>
 public sealed record HostSetModelArgs(string SessionId, string Model, string? ThinkingLevel = null);
+
+public sealed record HostApprovalsListArgs(string? SessionId = null);
+
+public sealed record HostMaxIterationsArgs(string SessionId, int? MaxIterations);
 
 public sealed record HostMoveArgs(string SessionId, string? TargetProjectId, string? TargetPath, bool CreateDirectory);
 

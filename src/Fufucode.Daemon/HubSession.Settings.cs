@@ -55,33 +55,51 @@ internal sealed partial class HubSession
     public Task<ThinkingLevelAvailability> ThinkingLevelsAsync(CancellationToken cancellationToken) =>
         Session.Coordinator.QueryThinkingLevelsAsync(cancellationToken);
 
+    public void SetMaxIterations(int? maxIterations)
+    {
+        if (Session.Chat is NativeCSharpChatSession native)
+            native.MaxIterations = maxIterations is > 0 ? maxIterations : null;
+    }
+
     /// <summary>换模型，可同时换思考级别；任一步失败就恢复原模型与原级别。</summary>
     public Task SetModelAsync(string model, string? thinking, CancellationToken cancellationToken) =>
         MaintainAsync(async () =>
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(model);
-            if ((await ModelsAsync(cancellationToken).ConfigureAwait(false)).All(m => m.Id != model))
+            var isNative = Session.Session.Backend == BackendId.NativeCSharp;
+            if (isNative && (await ModelsAsync(cancellationToken).ConfigureAwait(false)).All(m => m.Id != model))
                 throw new ArgumentException($"端点目录没有模型：{model}");
             var previousModel = Session.Chat.CurrentModel;
             var previousLevel = (await ThinkingLevelsAsync(cancellationToken).ConfigureAwait(false)).CurrentLevel;
+            var (provider, modelId) = ParseBackendModel(isNative, model);
             try
             {
-                Require(await Session.Coordinator.SetModelAsync("fumo", model, cancellationToken).ConfigureAwait(false));
-                if (Session.Chat.CurrentModel != model) throw new InvalidOperationException("FUMO 未确认模型变更。");
+                Require(await Session.Coordinator.SetModelAsync(provider, modelId, cancellationToken).ConfigureAwait(false));
+                if (isNative && Session.Chat.CurrentModel != model) throw new InvalidOperationException("FUMO 未确认模型变更。");
                 if (thinking is not null) await ApplyThinkingAsync(thinking, cancellationToken).ConfigureAwait(false);
-                await SaveSettingsAsync(cancellationToken).ConfigureAwait(false);
+                if (Session.Chat is IExecutionModeSession) await SaveSettingsAsync(cancellationToken).ConfigureAwait(false);
             }
             catch
             {
                 if (!string.IsNullOrWhiteSpace(previousModel))
-                    try { await Session.Coordinator.SetModelAsync("fumo", previousModel, CancellationToken.None).ConfigureAwait(false); }
+                {
+                    var (prevProvider, prevId) = ParseBackendModel(isNative, previousModel);
+                    try { await Session.Coordinator.SetModelAsync(prevProvider, prevId, CancellationToken.None).ConfigureAwait(false); }
                     catch (Exception e) { _services.Log.Write($"restore model {Info.Id} failed: {e.Message}"); }
+                }
                 if (!string.IsNullOrWhiteSpace(previousLevel))
                     try { await Session.Coordinator.SetThinkingLevelAsync(previousLevel, CancellationToken.None).ConfigureAwait(false); }
                     catch (Exception e) { _services.Log.Write($"restore thinking {Info.Id} failed: {e.Message}"); }
                 throw;
             }
         }, cancellationToken);
+
+    private static (string Provider, string ModelId) ParseBackendModel(bool isNative, string model)
+    {
+        if (isNative) return ("fumo", model);
+        var slash = model.IndexOf('/');
+        return slash > 0 && slash < model.Length - 1 ? (model[..slash], model[(slash + 1)..]) : (string.Empty, model);
+    }
 
     public Task SetThinkingAsync(string level, CancellationToken cancellationToken) =>
         MaintainAsync(async () =>
@@ -105,14 +123,18 @@ internal sealed partial class HubSession
     /// 新建会话的初始设置，在交给客户端之前完成并落盘。模型必须被接受；思考级别是沿用的默认值，
     /// 新模型不接受时保留会话自己的级别（状态里如实可见）。
     /// </summary>
-    public Task ConfigureAsync(string? model, string? thinking, string? mode, CancellationToken cancellationToken) =>
+    public Task ConfigureAsync(string? model, string? thinking, string? mode, CancellationToken cancellationToken,
+        int? maxIterations = null) =>
         MaintainAsync(async () =>
         {
+            if (maxIterations is > 0) SetMaxIterations(maxIterations);
             var changed = false;
+            var isNative = Session.Session.Backend == BackendId.NativeCSharp;
             if (!string.IsNullOrWhiteSpace(model) && Session.Chat.CurrentModel != model)
             {
-                Require(await Session.Coordinator.SetModelAsync("fumo", model, cancellationToken).ConfigureAwait(false));
-                if (Session.Chat.CurrentModel != model) throw new InvalidOperationException("FUMO 未确认模型变更。");
+                var (provider, modelId) = ParseBackendModel(isNative, model);
+                Require(await Session.Coordinator.SetModelAsync(provider, modelId, cancellationToken).ConfigureAwait(false));
+                if (isNative && Session.Chat.CurrentModel != model) throw new InvalidOperationException("FUMO 未确认模型变更。");
                 changed = true;
             }
             if (!string.IsNullOrWhiteSpace(thinking))

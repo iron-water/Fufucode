@@ -226,6 +226,22 @@ public static class HostLauncher
             var sibling = Path.Combine(binDir, "Fufucode.Daemon", configName, fileName);
             if (File.Exists(sibling)) return sibling;
         }
+
+        // 源码仓标准 bin/<Config>/<Tfm>/ 拓扑回退（方便直接 dotnet run 测试或 CLI 时定位 FumoHost）。
+        for (var dir = new DirectoryInfo(baseDir); dir is not null; dir = dir.Parent)
+        {
+            if (!File.Exists(Path.Combine(dir.FullName, "Fufucode.sln"))) continue;
+            var daemonBin = Path.Combine(dir.FullName, "src", "Fufucode.Daemon", "bin");
+            if (Directory.Exists(daemonBin))
+            {
+                foreach (var cfg in new[] { "Debug", "Release" })
+                {
+                    var candidate = Path.Combine(daemonBin, cfg, "net11.0", fileName);
+                    if (File.Exists(candidate)) return candidate;
+                }
+            }
+            break;
+        }
         return null;
     }
 

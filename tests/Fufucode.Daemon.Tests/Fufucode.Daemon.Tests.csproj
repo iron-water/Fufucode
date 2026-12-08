@@ -8,5 +8,6 @@
   <ItemGroup>
     <ProjectReference Include="../../src/Fufucode.Core/Fufucode.Core.csproj" />
     <ProjectReference Include="../../src/Fufucode.Daemon/Fufucode.Daemon.csproj" />
+    <ProjectReference Include="../../src/Fufucode.Cli/Fufucode.Cli.csproj" />
   </ItemGroup>
 </Project>

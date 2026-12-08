@@ -294,3 +294,13 @@ public sealed record HostSpeechStatus(
 public sealed record HostSpeechSpeakArgs(string Text, int? Rate = null, int? Volume = null);
 
 public sealed record HostSpeechConfigureArgs(int? Rate = null, int? Volume = null);
+
+// ── 跨进程待批项查询（CLI fufucode approve 等） ───────────────────────────
+
+public sealed record HostPendingApprovalEntry(string SessionId, string ProjectPath, string? SessionName, HostApproval Approval);
+
+public sealed record HostPendingDialogEntry(string SessionId, string ProjectPath, string? SessionName, HostDialog Dialog);
+
+public sealed record HostPendingApprovalsSnapshot(
+    IReadOnlyList<HostPendingApprovalEntry> Approvals,
+    IReadOnlyList<HostPendingDialogEntry> Dialogs);

@@ -429,6 +429,9 @@ public sealed class RemoteSession : IAsyncDisposable
     public Task<HostSessionState> SetModeAsync(string mode, CancellationToken cancellationToken = default) =>
         Request<HostSessionState>(HostProtocol.Ops.SetMode, new HostTextArgs(Id, mode), cancellationToken);
 
+    public Task SetMaxIterationsAsync(int? maxIterations, CancellationToken cancellationToken = default) =>
+        Request(HostProtocol.Ops.SetMaxIterations, new HostMaxIterationsArgs(Id, maxIterations), cancellationToken);
+
     public Task<HostSessionState> ReconnectAsync(CompatibleEndpoint endpoint, CancellationToken cancellationToken = default) =>
         Request<HostSessionState>(HostProtocol.Ops.Reconnect, new HostReconnectArgs(Id, endpoint), cancellationToken);
 
