@@ -43,13 +43,13 @@ auditPolicy.Update(policy => policy with
     FileRules = [new Fufucode.Core.Security.FileSecurityRule("**", Fufucode.Core.Security.SecurityAction.Allow,
         Fufucode.Core.Security.SecurityAction.Deny, Fufucode.Core.Security.SecurityAction.Deny)]
 });
-var manager = new PersistentSessionManager(string.Empty, string.Empty, layout);
+var manager = new PersistentSessionManager(layout);
 manager.SetProjectTrustDecision(projectPath, ProjectTrustDecision.DoNotTrust);
 var project = manager.Metadata.GetOrCreateProject(projectPath);
 GraphProjectService? authority = null;
 var readCalls = 0;
 var contextCalls = 0;
-await using var discussion = await manager.CreateAsync(projectPath, "只读验收的已打开讨论", backend: BackendId.NativeCSharp);
+await using var discussion = await manager.CreateAsync(projectPath, "只读验收的已打开讨论");
 var executor = new GraphNativeExecutor(layout,
     request => new GraphToolHandler(authority!, request.ProjectPath),
     sessionInUse: id => id == discussion.Session.Id,

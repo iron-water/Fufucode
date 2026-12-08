@@ -109,7 +109,6 @@ public partial class MainWindow
             OnBrowserPluginStateChanged();
             SyncSpeechService();
             SyncPerformanceSettings();
-            RefreshNewSessionBackends();
             _perfWiring?.OnExtensionsSynced();
         });
     }

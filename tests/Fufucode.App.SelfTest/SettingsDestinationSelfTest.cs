@@ -169,8 +169,8 @@ public static class SettingsDestinationSelfTest
     }
 
     private static SettingsPageViewModel.Context Context(AppSettingsStore store) => new(store, true, () => null, null,
-        null, null, null, () => null, () => null, () => [], () => null, () => "(fixture)",
-        _ => Task.CompletedTask, _ => Task.CompletedTask, () => "unavailable", () => "unavailable");
+        null, null, null, () => null, () => null, () => null, () => "(fixture)",
+        _ => Task.CompletedTask, _ => Task.CompletedTask);
 
     private static RpcResponse Success(string command) => new("fixture", command, true, null, null);
     private static RpcResponse State(string model, string thinking)

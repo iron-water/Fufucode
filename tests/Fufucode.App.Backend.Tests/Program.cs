@@ -110,11 +110,7 @@ internal static class Program
                 Console.WriteLine($"\n长程能力通过：{checks.Passed} 项断言");
                 return 0;
             }
-            BackendContractTests.Run(checks);
             SessionPdfExportTests.Run(checks);
-            DefaultBackendTests.Run(checks);
-            SessionBadgeTests.Run(checks);
-            SessionSwitchTests.Run(checks);
             await PureCSharpContractTests.RunAsync(checks);
             await CommandShellTests.RunAsync(checks);
             await NativeProtocolClientTests.RunAsync(checks);

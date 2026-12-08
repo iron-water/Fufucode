@@ -157,23 +157,18 @@ internal static class ArchiveSelfTest
                 SessionTitles.SanitizeGenerated("12345") is null,
                 "session titles: new sessions show 新会话 and auto titles are shortened/cleaned");
 
-            settings.SelectCategory("marketplace");
-            settings.OpenPage("marketplace.backend");
-            Check(settings.ShowBackendCard && settings.BackendEngineChoices.Count == 6 &&
-                settings.BackendEngineChoices.Any(choice => choice.StartsWith("Pi", StringComparison.Ordinal)),
-                "default backend selector lives on the backend secondary page and lists all six engines");
             _ = new SettingsPage { DataContext = settings };
 
             // 启动恢复必须跳过已归档会话，避免项目内老会话全部归档后仍被自动重新打开。
             var openLayout = new AppDataLayout(Path.Combine(root, "open-archived-data"));
-            var openManager = new PersistentSessionManager(string.Empty, string.Empty, openLayout);
+            var openManager = new PersistentSessionManager(openLayout);
             openManager.SetProjectTrustDecision(firstPath, ProjectTrustDecision.DoNotTrust);
             var openProject = openManager.Metadata.GetOrCreateProject(firstPath);
             var oldSession = openManager.Metadata.CreateSession(openProject, "Old archived", BackendId.NativeCSharp);
             SessionPresentation.Save(openManager.Metadata, oldSession.Id, new SessionPresentation(Archived: true));
             await using var openedHost = await RealSessionHost.OpenAsync(
-                new AppOptions(AppSessionMode.Real, firstPath, null, null, null,
-                    AppDataRootOverride: openLayout.Root, Backend: BackendId.NativeCSharp),
+                new AppOptions(AppSessionMode.Real, firstPath, null,
+                    AppDataRootOverride: openLayout.Root),
                 CancellationToken.None, openLayout);
             Check(openedHost.Current.Session.Id != oldSession.Id &&
                 !SessionArchive.IsArchived(openManager.Metadata, openedHost.Current.Session),

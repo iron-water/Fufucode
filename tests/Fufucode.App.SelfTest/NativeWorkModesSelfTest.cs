@@ -36,7 +36,7 @@ internal static class NativeWorkModesSelfTest
         var original = service.ReadSnapshot();
         var layout = new AppDataLayout(Program.SelfTestDataRoot);
         var metadata = new DesktopMetadataStore(layout);
-        var manager = new PersistentSessionManager(string.Empty, string.Empty, layout);
+        var manager = new PersistentSessionManager(layout);
         manager.SetProjectTrustDecision(original.ProjectPath, ProjectTrustDecision.DoNotTrust);
         var scratch = ScratchWorkspace.Ensure(layout);
         manager.SetProjectTrustDecision(scratch, ProjectTrustDecision.DoNotTrust);

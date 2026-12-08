@@ -10,12 +10,10 @@ namespace Fufucode.Daemon;
 internal sealed class HostExtensionService(
     ExtensionRuntime extensions,
     Func<SessionHub?> hubAccessor,
-    HostLog log,
-    Func<IReadOnlyList<string>>? availableBackends = null)
+    HostLog log)
 {
     public HostExtensionsSnapshot Snapshot() =>
-        new(HostExtension.From(extensions), extensions.Catalog.Errors, extensions.Project.Path,
-            availableBackends?.Invoke());
+        new(HostExtension.From(extensions), extensions.Catalog.Errors, extensions.Project.Path);
 
     public async Task<HostExtensionsSnapshot> SetEnabledAsync(string id, bool enabled, CancellationToken ct)
     {

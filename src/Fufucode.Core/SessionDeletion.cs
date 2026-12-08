@@ -10,17 +10,8 @@ public static class SessionDeletion
         if (!AppDataLayout.PathKey(AppDataLayout.NormalizeProjectPath(projectPath)).Equals(AppDataLayout.PathKey(project.Path)))
             throw new InvalidOperationException("Session belongs to another project.");
         var projectDirectory = layout.ProjectSessionsDirectory(project.Id);
-        // 后端会话目录必须与打开会话时的租约目录一致（OMP/FUMO/Claude/Codex/DSH 各有子目录，
-        // Pi 使用项目根）。否则删除正在使用的会话不会被租约阻止。
-        var directory = session.Backend switch
-        {
-            BackendId.Omp => Path.Combine(projectDirectory, "omp"),
-            BackendId.NativeCSharp => Path.Combine(projectDirectory, "fumo"),
-            BackendId.Claude => Path.Combine(projectDirectory, "claude"),
-            BackendId.Codex => Path.Combine(projectDirectory, "codex"),
-            BackendId.Dsh => Path.Combine(projectDirectory, "dsh"),
-            _ => projectDirectory,
-        };
+        // 会话目录必须与打开会话时的租约目录一致，否则删除正在使用的会话不会被租约阻止。
+        var directory = Path.Combine(projectDirectory, "fumo");
         if (!AppDataLayout.IsUnderDirectory(directory, layout.SessionsDirectory))
             throw new InvalidOperationException("Session directory is outside the data root.");
         CheckNoLinks(directory, layout.Root);

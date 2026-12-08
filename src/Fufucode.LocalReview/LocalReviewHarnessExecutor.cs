@@ -21,11 +21,16 @@ public sealed class LocalReviewHarnessExecutor : ILocalReviewExecutor
     private readonly string _projectId;
     private readonly string? _provider;
     private readonly Fufucode.App.Abstractions.Automation.Harnesses.HarnessRuntime? _runtime;
+    private readonly IExecutionOwner? _owner;
+
+    /// <summary>审查固定走 FUMO：冻结快照作为一次禁用全部工具的单轮提示词。</summary>
+    public const string Harness = "fumo";
 
     /// <param name="dataRoot">Module-owned directory for review scratch and evidence.</param>
-    /// <param name="runtime">宿主已解析的部署；为空时由执行所有者按环境变量解析。</param>
+    /// <param name="runtime">宿主已解析的部署；为空时由执行所有者自行解析。</param>
+    /// <param name="owner">显式执行所有者；为空时取宿主登记的 <see cref="ExecutionBaseLibrary.Current"/>。</param>
     public LocalReviewHarnessExecutor(string dataRoot, string projectId, string model, string? provider = null,
-        Fufucode.App.Abstractions.Automation.Harnesses.HarnessRuntime? runtime = null)
+        Fufucode.App.Abstractions.Automation.Harnesses.HarnessRuntime? runtime = null, IExecutionOwner? owner = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(dataRoot);
         ArgumentException.ThrowIfNullOrWhiteSpace(projectId);
@@ -34,6 +39,7 @@ public sealed class LocalReviewHarnessExecutor : ILocalReviewExecutor
         _projectId = projectId;
         _provider = provider;
         _runtime = runtime;
+        _owner = owner;
         // The harness backend binds one model per thread; the review model is explicit here so the
         // UI and exports can show what actually ran, and probes never inherit a configuration default.
         Model = model;
@@ -57,13 +63,13 @@ public sealed class LocalReviewHarnessExecutor : ILocalReviewExecutor
                 return Fail(scope, null,
                     "shared-snapshot-api-gap: " + LocalReviewScopeResolver.MissingSharedApiFor(scope.Kind), finished);
 
-            var owner = ExecutionBaseLibrary.Current;
+            var owner = _owner ?? ExecutionBaseLibrary.Current;
             if (owner is null)
                 return Fail(scope, null,
                     "审查执行服务尚未就绪：宿主未注册执行后端。", finished);
-            if (_runtime is null && !owner.SupportsHarness("pi"))
+            if (_runtime is null && !owner.SupportsHarness(Harness))
                 return Fail(scope, null,
-                    $"审查执行后端 '{owner.OwnerId}' 未登记 pi harness，无法执行本地审查。", finished);
+                    $"审查执行后端 '{owner.OwnerId}' 未登记 {Harness} harness，无法执行本地审查。", finished);
 
             snapshot = await LocalReviewScopeResolver.CaptureFixedSnapshotAsync(scope, cancellationToken);
             if (snapshot is null || snapshot.Status != GitDiffSnapshotStatus.Captured)
@@ -74,7 +80,7 @@ public sealed class LocalReviewHarnessExecutor : ILocalReviewExecutor
 
             var payload = LocalReviewPayload.BuildResult(scope, snapshot);
             var outcome = await owner.ExecuteAsync(new ExecutionRequest(
-                _dataRoot, _projectId, "pi", Model, payload.Text, _provider,
+                _dataRoot, _projectId, Harness, Model, payload.Text, _provider,
                 BaseSha: snapshot.HeadCommit, Runtime: _runtime), cancellationToken);
 
             var completedAt = DateTimeOffset.UtcNow;

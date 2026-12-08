@@ -21,11 +21,11 @@ internal static class NewSessionProjectSelfTest
         Directory.CreateDirectory(project);
         var layout = new AppDataLayout(Path.Combine(root, Guid.NewGuid().ToString("N")));
         layout.EnsureCreated();
-        var manager = new PersistentSessionManager(string.Empty, string.Empty, layout);
+        var manager = new PersistentSessionManager(layout);
         manager.SetProjectTrustDecision(project, ProjectTrustDecision.DoNotTrust);
         var scratch = ScratchWorkspace.Ensure(layout);
         manager.SetProjectTrustDecision(scratch, ProjectTrustDecision.DoNotTrust);
-        var options = new AppOptions(AppSessionMode.Real, project, null, null, null, layout.Root, BackendId.NativeCSharp) with { NewSession = true };
+        var options = new AppOptions(AppSessionMode.Real, project, null, layout.Root) with { NewSession = true };
         var window = new MainWindow(options);
         window.Show();
         try

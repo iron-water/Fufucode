@@ -137,11 +137,8 @@ internal static class BackgroundModeSelfTest
         LogsDirectory: null,
         ApprovalText: () => null,
         ApprovalDiagnostic: () => null,
-        ActiveExtensionPaths: () => Array.Empty<string>(),
         LastStartupFailure: () => null,
         ProjectPath: () => "(selftest)",
         OpenFolder: _ => Task.CompletedTask,
-        CopyText: _ => Task.CompletedTask,
-        PiVersion: () => "selftest",
-        NodeVersion: () => "selftest");
+        CopyText: _ => Task.CompletedTask);
 }

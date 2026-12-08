@@ -1,11 +1,8 @@
 ﻿<#
-全量渠道打包脚本：默认零 Pi/Node 载荷。
+全量渠道打包脚本：零 Node 载荷。
 
-历史版本会把 runtime/node、runtime/pi（约 149MB node_modules）与 ext/backend-pi/bridge
-打进安装包。按"FUMO 原生内核（纯 C# 实现）为默认后端、其它后端以插件身份下发"的方向，
-本渠道与 package-native.ps1 等价：只发布 Fufucode.App + Fufucode.Cli。
-
-Pi/OMP/Codex/DSH/Claude 是可选后端插件，由插件市场按需安装并携带各自运行时。
+FUMO 原生内核（纯 C# 实现）是唯一后端；本渠道与 package-native.ps1 等价，
+只发布 Fufucode.App + Fufucode.Cli。
 #>
 param([string]$AppVersion = '1.4.0')
 $ErrorActionPreference = 'Stop'
@@ -41,7 +38,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Bundled plugin staging failed.' }
 Copy-Item -LiteralPath (Join-Path $packageRoot 'cli/Fufucode.Cli.exe') -Destination (Join-Path $packageRoot 'cli/fufucode.exe')
 
 # --- 2. 默认包不得包含任何 Node/Pi/扩展载荷 ---
-# 默认包只发 FUMO 原生内核（纯 C# 实现）；Pi 后端（含审批桥扩展 fufucode-bridge）改由后端插件包下发。
+# 默认包只发 FUMO 原生内核（纯 C# 实现）。
 $forbidden = @('runtime', 'extensions', 'notices')
 foreach ($name in $forbidden) {
     if (Test-Path -LiteralPath (Join-Path $packageRoot $name)) {
@@ -109,15 +106,12 @@ This package ships ONLY the native core (Fufucode.App + Fufucode.Cli). It contai
 Node runtime, no Pi runtime and no bundled extensions, so the default FUMO native
 backend (pure C#) starts and runs with zero Node/external-agent processes.
 
-Pi, OMP, Codex, DSH and Claude are optional backend plugins: install them from the
-marketplace, which provisions each plugin's own runtime. Never copy runtime/node or
-runtime/pi into this layout by hand.
+FUMO is the only backend. Never copy runtime/node or runtime/pi into this layout.
 
-Data is written to %LocalAppData%\Fufucode (agent, sessions, desktop.db, logs, exports;
-the legacy pi-agent directory is still read for backward compatibility).
-No global node, pi, or npm on PATH is required.
+Data is written to %LocalAppData%\Fufucode (agent, sessions, desktop.db, logs, exports).
+No global node or npm on PATH is required.
 
-Unverified: code signing and automatic backend plugin upgrade.
+Unverified: code signing and automatic plugin upgrade.
 The embedded browser requires Microsoft Edge WebView2 Runtime on the target machine.
 If unavailable, the app reports the missing runtime and offers an external-browser fallback.
 Installer validation evidence is maintained separately in docs/records/.

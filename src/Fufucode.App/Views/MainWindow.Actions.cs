@@ -151,13 +151,12 @@ public partial class MainWindow
         else
         {
             if (_switching || _restarting || _closed) return;
-            var backend = _vm?.Sidebar.SelectedNewSessionBackendKey;
             await NavigateWorkspaceAsync(AppPage.Chat);
             if (_vm?.IsChatPage != true) return;
             var scratch = ScratchWorkspace.Ensure(_options.CreateAppDataLayout());
             await SwitchProjectAsync(scratch);
             if (_host is null || !RealSessionHost.PathEquals(_host.ProjectPath, scratch)) return;
-            await SwitchSessionAsync(null, backend is null ? null : BackendCapabilities.Parse(backend));
+            await SwitchSessionAsync(null);
             await NavigateWorkspaceAsync(AppPage.Chat);
         }
     }

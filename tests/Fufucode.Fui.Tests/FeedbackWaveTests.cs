@@ -672,10 +672,10 @@ internal static class FeedbackWaveTests
         try
         {
             var layout = new AppDataLayout(Path.Combine(root, "data"));
-            var appMgr = new PersistentSessionManager("", "", layout) { ClientName = "app" };
-            var fuiMgr = new PersistentSessionManager("", "", layout) { ClientName = "fui" };
+            var appMgr = new PersistentSessionManager(layout) { ClientName = "app" };
+            var fuiMgr = new PersistentSessionManager(layout) { ClientName = "fui" };
 
-            await using var appSess = await appMgr.CreateAsync(projectDir, backend: BackendId.NativeCSharp);
+            await using var appSess = await appMgr.CreateAsync(projectDir);
             await using var fuiSess = await fuiMgr.ResumeAsync(appSess.Session.Id);
             Eq(appSess.Session.Id, fuiSess.Session.Id, "App and FUI open the exact same FUMO session concurrently");
 

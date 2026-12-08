@@ -131,9 +131,6 @@ internal sealed partial class HubSession
             if (args.Delivery != HostDelivery.Immediate) throw new NotSupportedException("该后端不支持带图片的插话或排队。");
             return attachments.SendWithImagesAsync(args.Text, images, token);
         }
-        if (args.Delivery != HostDelivery.Immediate && Session.Coordinator is ChatSessionCoordinator coordinator)
-            return coordinator.SendPromptAsync(args.Text,
-                args.Delivery == HostDelivery.Steer ? PromptDelivery.Steer : PromptDelivery.FollowUp, cancellationToken: token);
         return chat.SendAsync(args.Text, token);
     }
 

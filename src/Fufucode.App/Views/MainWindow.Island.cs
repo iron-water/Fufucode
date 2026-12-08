@@ -438,16 +438,7 @@ public partial class MainWindow
         _islandBackend.IsVisible = !isFumo;
         if (!isFumo)
         {
-            var key = backendId switch
-            {
-                "pi" => "Icon.PlugConnected",
-                "omp" => "Icon.Speedometer",
-                "codex" => "Icon.Code",
-                "dsh" => "Icon.Globe",
-                "claude" => "Icon.Brain",
-                _ => "Icon.Sparkle",
-            };
-            _islandBackend.SetValue(Avalonia.Controls.Shapes.Path.DataProperty, FindGeometry(key));
+            _islandBackend.SetValue(Avalonia.Controls.Shapes.Path.DataProperty, FindGeometry("Icon.Sparkle"));
         }
         Avalonia.Automation.AutomationProperties.SetName(_islandBackendCircle ?? (Control)_islandBackend,
             "后端：" + (string.IsNullOrWhiteSpace(backendName) ? "FUMO" : backendName));

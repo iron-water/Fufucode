@@ -75,10 +75,9 @@ public sealed class BrowserRelayNativeHost : IAsyncDisposable
     private BrowserRelaySessionService EnsureLocalSessions()
     {
         if (_sessions is { } existing) return existing;
-        var manager = new PersistentSessionManager(string.Empty, string.Empty, _layout);
+        var manager = new PersistentSessionManager(_layout);
         manager.ClientName = "browser-relay";
         var extensions = new ExtensionRuntime(new() { DataRoot = _layout.Root });
-        manager.Backends = extensions.Backends;
         manager.BindKernel = (project, _) => extensions.Bind(new("cli", project.Path));
         _ownedExtensions = extensions;
         _ownedManager = manager;

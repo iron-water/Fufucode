@@ -8,9 +8,7 @@ PKG-1 原生安装包渠道（零 Node / 零 Pi 运行时的极简 Setup 构建�
   - 全量渠道（scripts/packaging/package.ps1 + Fufucode.iss 的 Fufucode.zip / Fufucode-<版本>-setup.exe）
     保持独立，本脚本不删除也不依赖其产物。
 
-设计理由（本机实测）：自有 FUMO 原生内核（纯 C# 实现）是默认后端；Pi/OMP/DSH/Codex 以后端插件形式
-按需安装，Pi 插件的 Node/Pi 运行时由扩展包下发；原安装包在组合根把 runtime/pi 当硬依赖并在缺 Node/Pi 时
-抛 FileNotFoundException，因此把两侧打进同一包会重新引入 Node 硬门槛。
+设计理由：自有 FUMO 原生内核（纯 C# 实现）是唯一后端，不需要 Node 或外部 agent 运行时。
 #>
 param(
     [Parameter(Mandatory = $true)][string]$AppVersion,
@@ -233,7 +231,7 @@ foreach ($name in $forbidden) {
 # performance.monitor 与 chat.interactive-ui 是唯一两个默认随包插件，不在此列：
 # 它们在顶层 ext 下作为独立载荷存在，不是 App 的静态依赖。
 $forbiddenPluginDlls = @(
-    # 后端扩展：宿主不再静态依赖，扩展载荷由 ext 下发。
+    # 已隔离的外部后端适配器：任何渠道都不得带回。
     'Fufucode.Extensions.Pi.dll',
     # 可选功能扩展。
     'Fufucode.Extensions.BrowserUse.dll',
@@ -350,12 +348,11 @@ Layout:
   ext/              bundled plugin payloads shared by the hosts
   integrity-native.sha256.json   SHA256 manifest of every shipped file
 
-FUMO runs in-process. No Node.js, Python or external agent is needed for the default backend.
+FUMO runs in-process. No Node.js, Python or external agent is needed.
 Install Git for workspace checkpoints. Configure a model endpoint before your first prompt.
 Commands run with your account's permissions by default. The local event log can contain secrets.
 
-Pi, OMP, Claude Code, Codex and DSH are optional backends. Their adapters are separate
-plugins; each needs its own runtime or executable and credentials. FUMO is the default.
+FUMO is the only backend.
 
 Data is written to %LocalAppData%\Fufucode unless FUFUCODE_DATA_ROOT is set. Upgrading
 from 1.x? Back up this directory first. FUMO 2.x does not migrate old .json session

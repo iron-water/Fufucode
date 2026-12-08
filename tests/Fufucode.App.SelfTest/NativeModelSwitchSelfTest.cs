@@ -48,8 +48,8 @@ internal static class NativeModelSwitchSelfTest
         await coordinator.StartAsync();
         var vm = new MainViewModel(chat, new RecordingClipboardService(), SynchronousRefreshScheduler.Instance);
         var context = new SettingsPageViewModel.Context(store, false, () => chat.CurrentModel,
-            coordinator.QueryAvailableModelsAsync, null, store.DataRoot, null, () => null, () => null, () => [], () => null,
-            () => root, _ => Task.CompletedTask, _ => Task.CompletedTask, () => "fixture", () => "fixture",
+            coordinator.QueryAvailableModelsAsync, null, store.DataRoot, null, () => null, () => null, () => null,
+            () => root, _ => Task.CompletedTask, _ => Task.CompletedTask,
             IsTurnActive: () => turnActive, SetModel: coordinator.SetModelAsync, QueryState: coordinator.QueryStateAsync,
             ModelApplied: model => vm.StatusBar.SetModelOverride(model), UsesEndpointModelIds: true);
         vm.Settings.Attach(context);

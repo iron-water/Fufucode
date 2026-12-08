@@ -7,7 +7,6 @@ using System.Threading.Tasks;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
-using Fufucode.App.Features.Backend;
 using Fufucode.App.Features.Plugins;
 using Fufucode.App.Integration;
 using Fufucode.Core;
@@ -135,111 +134,6 @@ public sealed record MarketplaceGroupViewModel(string Title, int Count, int Enab
 
 public sealed partial class SettingsPageViewModel
 {
-    // ════════════════════ 默认 Agent 内核后端（NativeCSharp 为原生核心，其余后端为扩展） ════════════════════
-    [ObservableProperty] private int _selectedBackendIndex = 0; // 0=NativeCSharp, 1=Pi, 2=OMP, 3=Codex, 4=DSH, 5=Claude
-    [ObservableProperty] private string _backendStatusText = "当前默认：FUMO（原生内核，纯 C# 实现，零外部依赖）";
-
-    /// <summary>默认 Agent 内核只在「扩展管理 → 后端内核」二级页出现；
-    /// 新建会话不再弹窗，直接使用这里的默认值。</summary>
-    public bool ShowBackendCard => ShowMarketplaceGroup && MarketplaceGroupId == "backend";
-
-    public IReadOnlyList<string> BackendEngineChoices { get; } =
-    [
-        "FUMO（默认原生内核，纯 C#）",
-        "Pi (后端扩展)",
-        "OMP (后端扩展)",
-        "Codex (后端扩展)",
-        "DSH (后端扩展)",
-        "Claude (后端扩展)",
-    ];
-
-    private static EngineId EngineForIndex(int value) => value switch
-    {
-        1 => EngineId.Pi,
-        2 => EngineId.Omp,
-        3 => EngineId.Codex,
-        4 => EngineId.Dsh,
-        5 => EngineId.Claude,
-        _ => EngineId.NativeCSharp,
-    };
-
-    partial void OnSelectedBackendIndexChanged(int value)
-    {
-        var engine = EngineForIndex(value);
-        UpdateBackendStatus(engine);
-
-        if (_context?.DataRoot is { } root && Directory.Exists(root))
-        {
-            try
-            {
-                var store = new BackendPreferenceStore(new AppDataLayout(root));
-                store.SetDefault(engine);
-            }
-            catch { }
-        }
-    }
-
-    private void UpdateBackendStatus(EngineId engine)
-    {
-        var badge = BackendBadgeCatalog.For(engine);
-        BackendStatusText = $"当前默认：{badge.DisplayName}" + BackendExtensionSuffix(engine);
-    }
-
-    /// <summary>后端选择如实反映扩展状态；外部后端未启用时明确说明不可用，不假装可运行。</summary>
-    private string BackendExtensionSuffix(EngineId engine)
-    {
-        if (engine == EngineId.NativeCSharp) return "；原生内置";
-        var extensionId = engine switch
-        {
-            EngineId.Pi => "backend.pi",
-            EngineId.Omp => "backend.omp",
-            EngineId.Codex => "backend.codex",
-            EngineId.Dsh => "backend.dsh",
-            EngineId.Claude => "backend.claude",
-            _ => null,
-        };
-        if (extensionId is null) return "";
-        var runtime = ResolveExtensionRuntime();
-        if (runtime is not null)
-        {
-            var status = runtime.Status(extensionId);
-            if (status is null) return "；未发现扩展载荷";
-            return status.Phase switch
-            {
-                ExtensionPhase.Active => "；扩展已启用",
-                ExtensionPhase.Waiting => "；扩展等待依赖",
-                ExtensionPhase.Failed => $"；扩展加载失败（{status.Error ?? "未知错误"}）",
-                ExtensionPhase.Unavailable => "；当前端不可用",
-                _ => "；扩展已停用",
-            };
-        }
-        if (_extensionState is null) return "；扩展状态未接线";
-        var package = _extensionCatalog?.Find(extensionId);
-        if (package is null) return "；未发现扩展载荷";
-        return _extensionState.IsEnabled(package.Manifest) ? "；扩展已启用" : "；扩展已停用";
-    }
-
-    private void SyncBackendPreference(string? dataRoot)
-    {
-        if (dataRoot is not null && Directory.Exists(dataRoot))
-        {
-            try
-            {
-                var store = new BackendPreferenceStore(new AppDataLayout(dataRoot));
-                SelectedBackendIndex = store.DefaultBackend switch
-                {
-                    EngineId.Pi => 1,
-                    EngineId.Omp => 2,
-                    EngineId.Codex => 3,
-                    EngineId.Dsh => 4,
-                    EngineId.Claude => 5,
-                    _ => 0,
-                };
-            }
-            catch { }
-        }
-    }
-
     // ════════════════════ 扩展管理（Extensions） ════════════════════
     private ExtensionStateStore? _extensionState;
     private CoreExtensionCatalog? _extensionCatalog;
@@ -381,7 +275,6 @@ public sealed partial class SettingsPageViewModel
             }
         }
         NotifyCapabilityState();
-        UpdateBackendStatus(EngineForIndex(SelectedBackendIndex));
         OnPropertyChanged(nameof(MarketplaceGroups));
         OnPropertyChanged(nameof(MarketplaceGroupPlugins));
         Memory.Refresh();

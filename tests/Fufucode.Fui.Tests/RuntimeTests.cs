@@ -30,13 +30,12 @@ internal static class RuntimeTests
             var other = root.CreateSubdirectory("other").FullName;
             var metadata = new DesktopMetadataStore(layout);
             var owner = metadata.GetOrCreateProject(project);
-            new BackendPreferenceStore(layout).SetDefault(EngineId.Omp);
             await using var host = await HostRuntime.StartAsync(new(layout) { ExtensionRoots = [] }, ct);
             string? id;
             Task<FumoTuiSession> Open(string? session = null, bool latest = false, string? path = null) =>
                 FumoTuiSession.OpenAsync(path ?? project, layout.Root, session, latest, ct);
 
-            // New ignores a saved OMP preference; --continue is never an implicit create.
+            // --continue is never an implicit create.
             await Reject<InvalidOperationException>(() => Open(latest: true));
             Check(metadata.ListSessions(owner.Id).Count == 0, "missing --continue created a replacement");
             await using (var empty = await Open())
@@ -61,8 +60,6 @@ internal static class RuntimeTests
                 Check(run.OfType<TuiEvent.Message>().Any(m => m.Kind == "error" && m.Text.Contains("模型端点")), "model failure hidden");
                 Check(run[^1] is TuiEvent.Status { Text: "失败", Busy: false }, "model failure reported as success");
             }
-            var foreign = metadata.CreateSession(owner, backend: BackendId.Omp);
-            await Reject<InvalidOperationException>(() => Open(foreign.Id));
             await Reject<InvalidOperationException>(() => Open(id, path: other));
             await Reject<KeyNotFoundException>(() => Open("absent"));
             await using (var latest = await Open(latest: true)) Check(latest.Id == id, "latest selected wrong engine");

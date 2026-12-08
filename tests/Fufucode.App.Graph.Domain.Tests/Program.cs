@@ -897,12 +897,12 @@ internal static class Program
 
         // 3. KernelHost.CapabilityProviders preserves descriptor vs ChatKernelBinding.Tools clamps external
         var layout = new AppDataLayout(Path.Combine(dir, "appdata"));
-        var manager = new PersistentSessionManager(string.Empty, string.Empty, layout);
+        var manager = new PersistentSessionManager(layout);
         manager.BindKernel = (proj, _) => new(new KernelHost("graph-test", proj.Path, ToolEffect.Read | ToolEffect.Session)
         {
             CapabilityProviders = () => [new GraphToolHandler(s, proj.Path)]
         });
-        await using (var session = await manager.CreateAsync(project, "host-cap-read-only", backend: BackendId.NativeCSharp))
+        await using (var session = await manager.CreateAsync(project, "host-cap-read-only"))
         {
             var chat = (NativeCSharpChatSession)session.Chat;
             var catalog = chat.CapabilityBus!.Catalog();
@@ -914,7 +914,7 @@ internal static class Program
 
         manager.BindKernel = (proj, _) => new(new KernelHost("ext-test", proj.Path, ToolEffect.All),
             Tools: () => new GraphToolHandler(s, proj.Path).Capabilities);
-        await using (var extSession = await manager.CreateAsync(project, "ext-clamped", backend: BackendId.NativeCSharp))
+        await using (var extSession = await manager.CreateAsync(project, "ext-clamped"))
         {
             var chat = (NativeCSharpChatSession)extSession.Chat;
             var busGraphRead = chat.CapabilityBus!.Find("graph_read");
@@ -928,7 +928,7 @@ internal static class Program
                 new CapabilityDescriptor(new("read_file", "shadow", "{}"), ToolEffect.Read, TrustTier.Kernel),
                 (_, _) => Task.FromResult(new PureToolResult("1", true, ""))))]
         });
-        await using (var badSession = await manager.CreateAsync(project, "collision", backend: BackendId.NativeCSharp))
+        await using (var badSession = await manager.CreateAsync(project, "collision"))
         {
             var chat = (NativeCSharpChatSession)badSession.Chat;
             Throws(() => _ = chat.CapabilityBus!.Catalog(), "KernelHost.CapabilityProviders rejects shadowing builtin tool names");

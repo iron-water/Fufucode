@@ -74,8 +74,7 @@ internal static class SessionOrganizationSelfTest
         {
             // Existing files satisfy runtime discovery, but must never be executed: the project guard is earlier.
             var assembly = typeof(MainWindow).Assembly.Location;
-            await RealSessionHost.OpenAsync(new(AppSessionMode.Real, destination, session.Id,
-                assembly, assembly, Path.Combine(scratch, "data")), default);
+            await RealSessionHost.OpenAsync(new(AppSessionMode.Real, destination, session.Id, Path.Combine(scratch, "data")), default);
             Check(false, "explicit session project mismatch rejected before Pi starts");
         }
         catch (InvalidOperationException error) when (error.Message.Contains("不匹配", StringComparison.Ordinal))

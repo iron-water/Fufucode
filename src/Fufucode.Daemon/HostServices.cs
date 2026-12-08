@@ -22,11 +22,6 @@ internal sealed class HostServices(PersistentSessionManager manager, ExtensionRu
     public SessionLaunches Launches { get; } = new();
 
     public SessionBridges Bridges { get; } = new();
-
-    /// <summary>宿主侧权威后端可用性：FUMO 始终可用；第三方后端须扩展已激活且运行时可执行文件存在。</summary>
-    public bool IsBackendAvailable(BackendId backend) =>
-        backend == BackendId.NativeCSharp ||
-        (extensions.Backends.IsRegistered(backend) && manager.IsBackendAvailable(backend));
 }
 
 /// <summary>

@@ -2,8 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Text.Json;
-using Fufucode.App.Abstractions.Automation.Harnesses;
 using System.Threading;
 using System.Threading.Tasks;
 using Avalonia.Controls;
@@ -74,23 +72,9 @@ public partial class MainWindow
                 return Failure(scope, "请先连接真实会话并选择模型；审查不会自动选择模型。");
             if (!string.Equals(AppDataLayout.NormalizeProjectPath(scope.ProjectPath), host.ProjectPath, StringComparison.OrdinalIgnoreCase))
                 return Failure(scope, "审查目录与当前项目不同，请先打开该项目。");
-            try
-            {
-                // 执行请求交给宿主已注册的唯一执行服务；这里只解析本次审查的部署。
-                var (node, cli) = RealSessionBootstrap.ResolveRuntime(window._options);
-                var manifest = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(cli)!, "..", "..", "package.json"));
-                using var package = JsonDocument.Parse(await File.ReadAllTextAsync(manifest, cancellationToken));
-                var version = package.RootElement.GetProperty("version").GetString() ?? throw new InvalidDataException("Pi version missing");
-                // The payload contains the frozen bytes and patch. Disable every tool, extensions,
-                // skills and MCP rather than treating a different cwd as filesystem isolation.
-                var runtime = new HarnessRuntime("desktop-local-review-pi", "pi", node, [cli, "--no-tools"], version,
-                    new Dictionary<string, string> { ["PI_CODING_AGENT_DIR"] = host.AgentDirectory });
-                var projectId = host.Current.Session.ProjectId;
-                var executor = new LocalReviewHarnessExecutor(root, projectId, model, runtime: runtime);
-                return await executor.ReviewAsync(scope, cancellationToken);
-            }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException or JsonException)
-            { return Failure(scope, "审查运行环境不可用：" + error.Message); }
+            var owner = new FumoReviewExecutionOwner(host.Manager.Layout, host.ProjectPath, RealSessionHost.StartHostForTesting);
+            var executor = new LocalReviewHarnessExecutor(root, host.Current.Session.ProjectId, model, owner: owner);
+            return await executor.ReviewAsync(scope, cancellationToken);
         }
 
         private LocalReviewRunResult Failure(LocalReviewScopeResolution scope, string error) =>

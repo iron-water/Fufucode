@@ -1,6 +1,5 @@
 using System.Text.Json;
 using Fufucode.Core;
-using Fufucode.Pi;
 
 public static class SessionUsageQueryTests
 {

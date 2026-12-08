@@ -49,7 +49,7 @@ public sealed class GraphNativeExecutor(
                 OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
             throw new UnauthorizedAccessException("项目身份不匹配。");
 
-        bool Trusted() => new PersistentSessionManager("", "", layout).GetProjectTrustStatus(source.Path).Decision == ProjectTrustDecision.Trust;
+        bool Trusted() => new PersistentSessionManager(layout).GetProjectTrustStatus(source.Path).Decision == ProjectTrustDecision.Trust;
         var ws = new WorkspaceService(layout.Root);
         var repair = resolveRepair is null ? null : await resolveRepair(request).ConfigureAwait(false);
         var view = ws.FindGraph(source.Id, request.TicketId) ?? await ws.ForkAsync(
@@ -105,14 +105,14 @@ public sealed class GraphNativeExecutor(
         var (backendId, model) = ResolveBackendAndModel(review.Backend ?? defaultBackend, review.Model);
         if (ConfigureSession is not null && backendId == BackendId.NativeCSharp)
         {
-            var manager = new PersistentSessionManager("", "", layout);
+            var manager = new PersistentSessionManager(layout);
             manager.BindKernel = (_, _) => new(new("graph-review", path, ToolEffect.None)
             {
                 GrantCeiling = ModelGrant.None,
                 Budget = new(1, TimeSpan.FromMinutes(review.BudgetMinutes)),
                 Authorize = _ => false
             });
-            await using var session = await manager.CreateAsync(path, "Graph review · " + review.ReviewId, token, BackendId.NativeCSharp).ConfigureAwait(false);
+            await using var session = await manager.CreateAsync(path, "Graph review · " + review.ReviewId, token).ConfigureAwait(false);
             var native = (NativeCSharpChatSession)session.Chat;
             await ConfigureSession(native).ConfigureAwait(false);
             return await RunInProcessNativeAsync(session, review.Prompt, model, null, token).ConfigureAwait(false);
@@ -316,7 +316,7 @@ public sealed class GraphNativeExecutor(
         Action<string>? progress,
         CancellationToken token)
     {
-        var manager = new PersistentSessionManager("", "", layout);
+        var manager = new PersistentSessionManager(layout);
         Func<IEnumerable<ICapabilityProvider>>? hostCapabilities = handler is null ? null : () => [handler];
         var allowed = identity.CanWrite ? ToolEffect.All : ToolEffect.Read | ToolEffect.Session;
         manager.BindKernel = (_, _) => new(new("graph", cwd, allowed)
@@ -330,7 +330,7 @@ public sealed class GraphNativeExecutor(
             CapabilityProviders = hostCapabilities,
             Authorize = d => authorized() && (toolAllowed?.Invoke(d.Name) ?? true) && (d.PlanSafe || (identity.CanWrite && writer()))
         });
-        await using var session = await manager.CreateAsync(source.Path, "Graph · " + request.TicketId, token, BackendId.NativeCSharp).ConfigureAwait(false);
+        await using var session = await manager.CreateAsync(source.Path, "Graph · " + request.TicketId, token).ConfigureAwait(false);
         if (sessionInUse?.Invoke(session.Session.Id) == true) throw new IOException("执行会话已被另一个宿主打开。");
         var chat = (NativeCSharpChatSession)session.Chat;
         await ConfigureSession!(chat).ConfigureAwait(false);
@@ -418,11 +418,6 @@ public sealed class GraphNativeExecutor(
         switch (prefix.ToLowerInvariant())
         {
             case "fumo" or "native": backend = BackendId.NativeCSharp; return true;
-            case "pi": backend = BackendId.Pi; return true;
-            case "omp": backend = BackendId.Omp; return true;
-            case "claude": backend = BackendId.Claude; return true;
-            case "codex": backend = BackendId.Codex; return true;
-            case "dsh": backend = BackendId.Dsh; return true;
             default: backend = BackendId.NativeCSharp; return false;
         }
     }

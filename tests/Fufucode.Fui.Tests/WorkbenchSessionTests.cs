@@ -57,7 +57,6 @@ internal static class WorkbenchSessionTests
             var metadata = new DesktopMetadataStore(layout);
             var owner = metadata.GetOrCreateProject(project);
             var foreign = metadata.CreateSession(metadata.GetOrCreateProject(other));
-            var external = metadata.CreateSession(owner, backend: BackendId.Omp);
             async Task<FumoTuiSession> Open(string? session = null)
             {
                 var opened = await FumoTuiSession.OpenAsync(project, layout.Root, session, false, ct);
@@ -110,7 +109,7 @@ internal static class WorkbenchSessionTests
             await parent.ExecuteAsync("rename", "我的本地讨论", ct);
             Check(metadata.GetSession(parent.Id).Name == "我的本地讨论", "rename not persisted");
             var list = await parent.ChoicesAsync("resume", ct);
-            Check(list.Count == 1 && list[0] is { Label: "我的本地讨论" } && list[0].Value == parent.Id && list[0].Detail!.Contains("当前"), "list leaked foreign/external session or lost name");
+            Check(list.Count == 1 && list[0] is { Label: "我的本地讨论" } && list[0].Value == parent.Id && list[0].Detail!.Contains("当前"), "list leaked foreign session or lost name");
             var rootChoice = (await parent.ChoicesAsync("tree", ct)).Single();
             Check(rootChoice.Value == parent.Id && rootChoice.ParentSessionId is null, "tree leaked foreign/other-backend sessions or invented a parent");
             var modes = await parent.ChoicesAsync("mode", ct);
@@ -127,7 +126,6 @@ internal static class WorkbenchSessionTests
             await parent.ExecuteAsync("mode", "manual", ct);
             Check(parent.ExecutionMode == "manual", "manual mode was not restored");
             await Reject<InvalidOperationException>(() => parent.ExecuteAsync("tree", foreign.Id, ct));
-            await Reject<InvalidOperationException>(() => parent.ExecuteAsync("tree", external.Id, ct));
             await Reject<KeyNotFoundException>(() => parent.ExecuteAsync("tree", "absent-id", ct));
             Check((await parent.ExecuteAsync("tree", parent.Id, ct)).Replacement is null, "tree reacquired the current lease");
             var foreignCross = await Replace(parent, "resume", foreign.Id);
@@ -135,7 +133,6 @@ internal static class WorkbenchSessionTests
                 "cross-project /resume did not switch cleanly to the foreign FUMO session");
             await foreignCross.DisposeAsync();
             active.Remove(foreignCross);
-            await Reject<InvalidOperationException>(() => parent.ExecuteAsync("resume", external.Id, ct));
             Check((await parent.ExecuteAsync("resume", parent.Id, ct)).Replacement == null, "self-switch tried to get a second lease");
             Check((await parent.ChoicesAsync("skills", ct)).Any(c => c.Value == "skill:fui-fixture" && c.Detail!.Contains("demonstration")), "discovered skill missing");
             Check((await parent.ChoicesAsync("capabilities", ct)).Any(c => c.Value == "read_file" && c.Detail!.StartsWith("native")), "native tool missing");

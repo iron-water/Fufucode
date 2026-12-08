@@ -31,11 +31,6 @@
     <ProjectReference Include="..\ext\sketch\Fufucode.Extensions.Sketch.csproj" ReferenceOutputAssembly="false" Private="false" />
     <ProjectReference Include="..\ext\memory\Fufucode.Extensions.Memory.csproj" ReferenceOutputAssembly="false" Private="false" />
     <ProjectReference Include="..\ext\speech\Fufucode.Extensions.Speech.csproj" ReferenceOutputAssembly="false" Private="false" />
-    <ProjectReference Include="..\ext\backend-pi\Fufucode.Extensions.Pi.csproj" ReferenceOutputAssembly="false" Private="false" />
-    <ProjectReference Include="..\ext\backend-omp\Fufucode.Extensions.Omp.csproj" ReferenceOutputAssembly="false" Private="false" />
-    <ProjectReference Include="..\ext\backend-claude\Fufucode.Extensions.Claude.csproj" ReferenceOutputAssembly="false" Private="false" />
-    <ProjectReference Include="..\ext\backend-codex\Fufucode.Extensions.Codex.csproj" ReferenceOutputAssembly="false" Private="false" />
-    <ProjectReference Include="..\ext\backend-dsh\Fufucode.Extensions.Dsh.csproj" ReferenceOutputAssembly="false" Private="false" />
     <ProjectReference Include="..\ext\diagram-plantuml\Fufucode.Extensions.DiagramPlantUml.csproj" ReferenceOutputAssembly="false" Private="false" />
     <ProjectReference Include="..\ext\diagram-drawio\Fufucode.Extensions.DiagramDrawio.csproj" ReferenceOutputAssembly="false" Private="false" />
     <ProjectReference Include="..\ext\reverse-lab\Fufucode.Extensions.ReverseLab.csproj" ReferenceOutputAssembly="false" Private="false" />

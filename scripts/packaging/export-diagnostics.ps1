@@ -17,18 +17,11 @@ try {
     }
     $integrity | Set-Content -LiteralPath (Join-Path $stage 'integrity.json') -Encoding utf8
 
-    $manifest = Join-Path $package 'runtime/pi/package.json'
-    $piVersion = $null
-    if (Test-Path -LiteralPath $manifest) {
-        $piVersion = (Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json).dependencies.'@earendil-works/pi-coding-agent'
-    }
     $appExe = Join-Path $package 'app/Fufucode.App.exe'
     $appVersion = if (Test-Path -LiteralPath $appExe) { (Get-Item -LiteralPath $appExe).VersionInfo.ProductVersion } else { $null }
-    $nodeExe = Join-Path $package 'runtime/node/node.exe'
-    $nodeVersion = if (Test-Path -LiteralPath $nodeExe) { (Get-Item -LiteralPath $nodeExe).VersionInfo.ProductVersion } else { $null }
     [pscustomobject]@{
         format = 1; createdUtc = (Get-Date).ToUniversalTime().ToString('o')
-        appVersion = $appVersion; nodeVersion = $nodeVersion; piPackageVersion = $piVersion
+        appVersion = $appVersion
         integrityPassed = ($integrityExit -eq 0)
     } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $stage 'versions.json') -Encoding utf8
 

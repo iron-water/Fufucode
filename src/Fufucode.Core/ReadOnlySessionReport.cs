@@ -51,14 +51,14 @@ public static class ReadOnlySessionReport
         if (filePath is null) return Empty(selectedId);
         var backend = hasBackendColumn && !reader.IsDBNull(3)
             ? BackendCapabilities.Parse(reader.GetString(3))
-            : BackendId.Pi;
+            : BackendId.NativeCSharp;
         if (projectId.Length == 0 || projectId is "." or ".." ||
             projectId.IndexOfAny([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar]) >= 0 ||
             Path.IsPathRooted(projectId))
             throw new InvalidOperationException("Invalid registered project ID.");
         var directory = layout.ProjectSessionsDirectory(projectId);
         var extension = Path.GetExtension(filePath);
-        var expectedExtension = backend is BackendId.Pi or BackendId.Omp or BackendId.NativeCSharp ? ".jsonl" : ".json";
+        var expectedExtension = BackendCapabilities.For(backend).SessionFileExtension;
         if (!Path.IsPathFullyQualified(filePath) || !AppDataLayout.IsUnderDirectory(filePath, directory) ||
             !string.Equals(extension, expectedExtension, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException(
@@ -67,66 +67,7 @@ public static class ReadOnlySessionReport
         RejectReparsePoints(filePath);
         if (!File.Exists(filePath)) return Empty(selectedId);
 
-        if (backend == BackendId.NativeCSharp)
-            return LoadNative(selectedId, filePath);
-        if (backend != BackendId.Pi && backend != BackendId.Omp)
-            throw new InvalidOperationException(
-                $"Offline reports do not support {BackendCapabilities.StorageId(backend)} .json history yet.");
-
-        byte[] bytes;
-        try
-        {
-            using var file = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-            if (file.Length > MaximumHistoryBytes) throw new InvalidDataException("Session history exceeds the 32 MiB report limit.");
-            using var buffer = new MemoryStream();
-            var chunk = new byte[8192];
-            int count;
-            while ((count = file.Read(chunk)) != 0)
-            {
-                if (buffer.Length + count > MaximumHistoryBytes)
-                    throw new InvalidDataException("Session history exceeds the 32 MiB report limit.");
-                buffer.Write(chunk, 0, count);
-            }
-            bytes = buffer.ToArray();
-        }
-        catch (FileNotFoundException) { return Empty(selectedId); }
-        catch (DirectoryNotFoundException) { return Empty(selectedId); }
-
-        var entries = new List<JsonElement>();
-        var partialTail = false;
-        var start = bytes.AsSpan().StartsWith(new byte[] { 0xef, 0xbb, 0xbf }) ? 3 : 0;
-        var line = 0;
-        while (start < bytes.Length)
-        {
-            line++;
-            var end = Array.IndexOf(bytes, (byte)'\n', start);
-            var complete = end >= 0;
-            if (!complete) end = bytes.Length;
-            var length = end - start;
-            if (length > 0 && bytes[end - 1] == '\r') length--;
-            JsonElement value;
-            try
-            {
-                using var document = JsonDocument.Parse(bytes.AsMemory(start, length));
-                value = document.RootElement.Clone();
-            }
-            catch (JsonException error)
-            {
-                if (!complete) { partialTail = true; break; }
-                throw new InvalidDataException($"Invalid JSON on complete session history line {line}.", error);
-            }
-            if (value.ValueKind != JsonValueKind.Object ||
-                !value.TryGetProperty("type", out var type) || type.ValueKind != JsonValueKind.String)
-                throw new InvalidDataException($"Invalid session entry on line {line}.");
-            if (type.GetString() != "session") entries.Add(value);
-            start = end + 1;
-        }
-        var history = new SessionHistory();
-        string? leafId = null;
-        if (entries.Count > 0 && entries[^1].TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.String)
-            leafId = id.GetString();
-        history.ApplyEntriesResponse(JsonSerializer.SerializeToElement(new { entries, leafId }), replace: true);
-        return new(selectedId, history, partialTail);
+        return LoadNative(selectedId, filePath);
     }
 
     /// <summary>FUMO 历史是带版本信封的 .json；解析失败只报告，绝不移动或改写原文件。</summary>

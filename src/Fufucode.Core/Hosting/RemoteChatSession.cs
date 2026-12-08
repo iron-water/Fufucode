@@ -455,11 +455,6 @@ public sealed class RemoteChatSession : IChatSession, IQueuedChatSession, IChatA
     private static BackendPresentationProfile ProfileFor(BackendId backend) => backend switch
     {
         Core.BackendId.NativeCSharp => BackendPresentationProfile.Fumo,
-        Core.BackendId.Pi => BackendPresentationProfile.Pi,
-        Core.BackendId.Omp => BackendPresentationProfile.Omp,
-        Core.BackendId.Claude => BackendPresentationProfile.Claude,
-        Core.BackendId.Codex => BackendPresentationProfile.Codex,
-        Core.BackendId.Dsh => BackendPresentationProfile.Dsh,
         _ => BackendPresentationProfile.Default,
     };
 

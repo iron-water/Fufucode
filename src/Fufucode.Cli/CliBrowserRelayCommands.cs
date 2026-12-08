@@ -353,7 +353,7 @@ internal static class CliBrowserRelayCommands
         var hostToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(24)).ToLowerInvariant();
         devices.ConfigureLegacyCredentials(legacyPin, hostToken);
 
-        var manager = new PersistentSessionManager(options.PiNodePath ?? string.Empty, options.PiCliPath ?? string.Empty, layout)
+        var manager = new PersistentSessionManager(layout)
         {
             ClientName = "browser-relay-serve"
         };

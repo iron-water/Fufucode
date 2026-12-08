@@ -32,7 +32,7 @@ internal static class Case05HistoryIdentityTests
             await File.WriteAllTextAsync(Path.Combine(root, "ignored.txt"), "keep");
             await Git(root, "add", "--", "source.txt");
             var index = await File.ReadAllBytesAsync(Path.Combine(root, ".git", "index"));
-            var manager = new PersistentSessionManager("", "", data, requireApprovalBridge: false);
+            var manager = new PersistentSessionManager(data);
             manager.SetProjectTrustDecision(root, ProjectTrustDecision.Trust);
             var record = manager.Metadata.CreateSession(manager.Metadata.GetOrCreateProject(root), "kernel", BackendId.NativeCSharp);
             await using var session = await manager.ResumeAsync(record.Id);

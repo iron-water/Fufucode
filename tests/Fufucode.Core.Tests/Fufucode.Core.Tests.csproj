@@ -8,14 +8,7 @@
   <ItemGroup>
     <ProjectReference Include="../../src/Fufucode.Core/Fufucode.Core.csproj" />
     <ProjectReference Include="../../src/Fufucode.Cli/Fufucode.Cli.csproj" />
-    <ProjectReference Include="../Fufucode.FakePi/Fufucode.FakePi.csproj" />
-    <ProjectReference Include="../Fufucode.FakeClaude/Fufucode.FakeClaude.csproj" />
     <ProjectReference Include="../../src/Fufucode.App.Abstractions/Fufucode.App.Abstractions.csproj" />
-    <ProjectReference Include="../../ext/backend-pi/Fufucode.Extensions.Pi.csproj" />
-    <!-- 后端会话适配已迁出 Core；测试直接加载插件工厂。 -->
-    <ProjectReference Include="../../ext/backend-claude/Fufucode.Extensions.Claude.csproj" />
-    <ProjectReference Include="../../ext/backend-codex/Fufucode.Extensions.Codex.csproj" />
-    <ProjectReference Include="../../ext/backend-dsh/Fufucode.Extensions.Dsh.csproj" />
   </ItemGroup>
 
 </Project>

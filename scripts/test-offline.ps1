@@ -32,8 +32,6 @@ if ((Test-Path -LiteralPath $docsDir) -and (Test-Path -LiteralPath (Join-Path $d
 $projects = [regex]::Matches((Get-Content (Join-Path $root 'Fufucode.sln') -Raw),
     '"(tests\\[^"\r\n]+\.csproj)"') | ForEach-Object { Join-Path $root $_.Groups[1].Value }
 $excluded = @{
-    'Fufucode.FakePi' = 'Child-process fixture, not a test entrypoint.'
-    'Fufucode.FakeClaude' = 'Child-process fixture, not a test entrypoint.'
     'Fufucode.App.Graph.Integration.Tests' = 'Live model/project integration requires explicit opt-in.'
     'Fufucode.App.SelfTest' = 'Desktop self-test host with real-window suites; run on demand.'
 }
@@ -107,7 +105,6 @@ foreach ($project in $projects) {
         foreach ($key in @('FUFUCODE_REAL_MODEL_TEST', 'FUFUCODE_REAL_PERSISTENCE_MODEL_TEST', 'FUFUCODE_TEST_SHUSHENG_API_KEY')) {
             $start.Environment.Remove($key) | Out-Null
         }
-        if ($name -in @('Fufucode.Core.Tests', 'Fufucode.Pi.Tests')) { $start.ArgumentList.Add('--offline') }
         if ($name -eq 'Fufucode.NativeCore.Tests') { $start.ArgumentList.Add('--all') }
         $process = [Diagnostics.Process]::Start($start)
         $process.StandardInput.Close()

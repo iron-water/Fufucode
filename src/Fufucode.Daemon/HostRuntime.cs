@@ -40,14 +40,6 @@ internal sealed record HostRuntimeOptions(AppDataLayout Layout)
 
     /// <summary>H7：测试或无头模式下自动批准非阻止的外部浏览器动作。</summary>
     public bool BrowserRelayAutoApprove { get; init; }
-
-    /// <summary>可选外部后端可执行文件覆写（测试接缝；null 时自动经 ToolchainCatalog 探测）。</summary>
-    public string? PiNodePath { get; init; }
-    public string? PiCliPath { get; init; }
-    public string? OmpExecutablePath { get; init; }
-    public string? ClaudeExecutablePath { get; init; }
-    public string? CodexExecutablePath { get; init; }
-    public string? DshExecutablePath { get; init; }
 }
 
 internal sealed class HostAlreadyRunningException(string dataRoot)
@@ -120,18 +112,7 @@ internal sealed class HostRuntime : IAsyncDisposable
         HostRuntime? runtime = null;
         try
         {
-            // 外部后端工厂由扩展运行时按启停动态挂载；运行时路径经统一工具链目录解析（测试可显式覆写）。
-            var piDetect = Fufucode.Core.Runtimes.ToolchainCatalog.Detect(layout, "pi");
-            var piNode = options.PiNodePath ?? piDetect.ManagedPath ?? piDetect.SystemPath ?? string.Empty;
-            var piCli = options.PiCliPath ?? piDetect.ScriptPath ?? string.Empty;
-            var ompExe = options.OmpExecutablePath ?? Fufucode.Core.Runtimes.ToolchainCatalog.Detect(layout, "omp").ManagedPath
-                ?? Fufucode.Core.Runtimes.ToolchainCatalog.Detect(layout, "omp").SystemPath ?? string.Empty;
-            var claudeExe = options.ClaudeExecutablePath ?? PersistentSessionManager.ResolveClaudeExecutable(layout) ?? string.Empty;
-            var codexExe = options.CodexExecutablePath ?? PersistentSessionManager.ResolveCodexExecutable(layout) ?? string.Empty;
-            var dshExe = options.DshExecutablePath ?? PersistentSessionManager.ResolveDshExecutable(layout) ?? string.Empty;
-
-            var manager = new PersistentSessionManager(piNode, piCli, layout, ompExecutablePath: ompExe,
-                claudeExecutablePath: claudeExe, codexExecutablePath: codexExe, dshExecutablePath: dshExe) { ClientName = "host" };
+            var manager = new PersistentSessionManager(layout) { ClientName = "host" };
             SessionHub? hubRef = null;
             HostExtensionService? extServiceRef = null;
             extensions = new ExtensionRuntime(new()
@@ -143,12 +124,7 @@ internal sealed class HostRuntime : IAsyncDisposable
             });
             resources = new HostResourcePool(layout.Root, extensions.Services, options.MaxConcurrentTurns, options.TokenBudget);
             var services = new HostServices(manager, extensions, resources, log);
-            extServiceRef = new HostExtensionService(extensions, () => hubRef, log,
-                () => Enum.GetValues<BackendId>()
-                    .Where(services.IsBackendAvailable)
-                    .Select(BackendCapabilities.StorageId)
-                    .ToArray());
-            manager.Backends = extensions.Backends;
+            extServiceRef = new HostExtensionService(extensions, () => hubRef, log);
             manager.ResolveWorkingDirectory = (_, session) =>
                 services.Launches.Bind(session.Id)?.Execution?.Workspace?.WorkingDirectory;
             manager.BindKernel = (project, session) =>

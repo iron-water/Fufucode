@@ -99,7 +99,6 @@ public static class Program
             case "open": return OpenGui(options);
             case "status": return await CliStatusCommands.RunAsync(options, Console.Out, cancellationToken);
             case "commands": return await CommandsCommandAsync(active, options, cancellationToken);
-            case "backends": return await CliBackendCommands.RunAsync(options, Console.Out, cancellationToken);
             case "changes": return await CliReportCommands.ChangesAsync(options, Console.Out, cancellationToken);
             case "usage": return await CliReportCommands.UsageAsync(options, Console.Out);
             case "graph": return await CliGraphCommands.RunAsync(options, Console.Out, cancellationToken);
@@ -219,16 +218,6 @@ public static class Program
                 if (active is not null) return await ModelCommandAsync(active, options, cancellationToken);
                 await using (var session = await OpenSessionAsync(options, cancellationToken, allowNew: true))
                     return await ModelCommandAsync(session, options, cancellationToken);
-            case "pi-extensions":
-                // list is metadata-only; reject bad arity before runtime discovery.
-                if (args.SequenceEqual(["list"]))
-                    return await CliMaintenanceCommands.RunExtensionsAsync(layout, options.ProjectPath, args, options.Json,
-                        Console.Out, cancellationToken: cancellationToken);
-                if (args.Count != 2 || args[0] is not ("enable" or "disable"))
-                    throw new ArgumentException("Usage: pi-extensions list | enable <path> | disable <path>.");
-                var manager = CreateManager(options);
-                return await CliMaintenanceCommands.RunExtensionsAsync(layout, options.ProjectPath, args, options.Json,
-                    Console.Out, manager, options.SessionId, cancellationToken);
             case "diag":
                 return await CliMaintenanceCommands.RunDiagnosticsAsync(layout, args, options.Json, Console.Out, cancellationToken);
             case "runtime":
@@ -501,8 +490,8 @@ public static class Program
                 if (line is null || line is "/exit" or "/quit") break;
                 if (string.IsNullOrWhiteSpace(line)) continue;
                 var first = line.TrimStart().Split((char[]?)null, 2, StringSplitOptions.RemoveEmptyEntries)[0].TrimStart('/');
-                if (first is "sessions" or "models" or "settings" or "pi-extensions" or "extensions" or "ext" or "diag" or "approve"
-                    or "changes" or "usage" or "help" or "open" or "status" or "commands" or "backends" or "ui" or "host")
+                if (first is "sessions" or "models" or "settings" or "extensions" or "ext" or "diag" or "approve"
+                    or "changes" or "usage" or "help" or "open" or "status" or "commands" or "ui" or "host")
                 {
                     if (first == "help") { await Console.Error.WriteLineAsync(CliOptions.Usage); continue; }
                     var forkTokens = CliCommandLine.Split(line.TrimStart().TrimStart('/'));
@@ -510,7 +499,7 @@ public static class Program
                     {
                         if (session is null) throw new ArgumentException("sessions fork needs the current session.");
                         var forked = await session.Remote.ForkAsync(forkTokens[2], cancellationToken);
-                        var next = await OpenSessionAsync(options with { SessionId = forked.Session.Id, NewSession = false, Backend = null }, cancellationToken);
+                        var next = await OpenSessionAsync(options with { SessionId = forked.Session.Id, NewSession = false }, cancellationToken);
                         await session.DisposeAsync();
                         session = next;
                         options = options with { SessionId = forked.Session.Id };
@@ -522,15 +511,14 @@ public static class Program
                     }
                     var tokens = CliCommandLine.Split(line.TrimStart().TrimStart('/'));
                     var command = options with { Command = tokens[0], Arguments = tokens.Skip(1).ToArray(), SessionId = session?.Session.Id ?? options.SessionId };
-                    var reopen = first == "pi-extensions" && tokens.Length == 3 && tokens[1] is "enable" or "disable";
                     var deletingCurrent = first == "sessions" && tokens.Length == 3 && tokens[1] == "delete" && tokens[2] == session?.Session.Id;
-                    if (reopen || deletingCurrent)
+                    if (deletingCurrent)
                     {
                         await session!.DisposeAsync(); session = null;
                     }
                     await ExecuteCommandAsync(command, session, cancellationToken);
                     if (deletingCurrent) options = options with { SessionId = null };
-                    if (reopen || deletingCurrent)
+                    if (deletingCurrent)
                     {
                         session = await OpenSessionAsync(options, cancellationToken,
                             allowNew: deletingCurrent);
@@ -648,11 +636,6 @@ public static class Program
         };
         start.ArgumentList.Add("--project");
         start.ArgumentList.Add(targetPath);
-        if (options.Backend is { } backend)
-        {
-            start.ArgumentList.Add("--backend");
-            start.ArgumentList.Add(BackendCapabilities.StorageId(backend));
-        }
         if (options.SessionId is not null)
         {
             start.ArgumentList.Add("--session");
@@ -688,14 +671,12 @@ public static class Program
         };
 
         RemoteSession remote;
-        if (allowNew && (options.NewSession || options.Backend is not null))
+        if (allowNew && options.NewSession)
         {
             if (options.SessionId is not null)
-                throw new ArgumentException("--new/--backend cannot be combined with --session.");
-            var backend = ResolveBackend(layout, options);
+                throw new ArgumentException("--new cannot be combined with --session.");
             remote = await RemoteSession.CreateAsync(remoteOptions, new HostCreateArgs(
                 projectPath,
-                Backend: BackendCapabilities.StorageId(backend),
                 MaxIterations: options.MaxIterations), cancellationToken).ConfigureAwait(false);
         }
         else if (options.SessionId is { Length: > 0 } id)
@@ -707,18 +688,15 @@ public static class Program
         {
             var project = metadata.GetOrCreateProject(projectPath);
             var sessions = metadata.ListSessions(project.Id);
-            var existing = sessions.FirstOrDefault(s =>
-                s.Backend == BackendId.NativeCSharp || CliBackendCommands.Probe(layout, s.Backend).Available);
+            var existing = sessions.FirstOrDefault();
             if (existing is not null)
             {
                 remote = await RemoteSession.OpenAsync(remoteOptions, existing.Id, cancellationToken).ConfigureAwait(false);
             }
             else
             {
-                var backend = ResolveBackend(layout, options);
                 remote = await RemoteSession.CreateAsync(remoteOptions, new HostCreateArgs(
                     projectPath,
-                    Backend: BackendCapabilities.StorageId(backend),
                     MaxIterations: options.MaxIterations), cancellationToken).ConfigureAwait(false);
             }
         }
@@ -735,61 +713,8 @@ public static class Program
         return null;
     }
 
-    /// <summary>新建会话的后端：显式 --backend > 全局默认；不可用时如实报错，不回退其它引擎。</summary>
-    private static BackendId ResolveBackend(AppDataLayout layout, CliOptions options)
-    {
-        var preferred = new BackendPreferenceStore(layout).DefaultBackend switch
-        {
-            EngineId.Pi => BackendId.Pi,
-            EngineId.Omp => BackendId.Omp,
-            EngineId.Codex => BackendId.Codex,
-            EngineId.Dsh => BackendId.Dsh,
-            EngineId.Claude => BackendId.Claude,
-            _ => BackendId.NativeCSharp,
-        };
-        var requested = options.Backend ?? preferred;
-        var probe = CliBackendCommands.Probe(layout, requested);
-        if (probe.Available) return requested;
-        var name = BackendCapabilities.For(requested).Name;
-        var reason = string.IsNullOrWhiteSpace(probe.Reason) ? "未安装或未启用对应后端扩展" : probe.Reason;
-        throw new InvalidOperationException($"后端 {name} 当前不可用：{reason}");
-    }
-
-    private static PersistentSessionManager CreateManager(CliOptions options)
-    {
-        // 默认后端是 FUMO 原生内核，不需要 Pi 运行时；仅在显式给出 --pi-node/--pi-cli
-        // 或持久偏好指向 Pi/OMP 时才解析外部运行时，缺文件也不再阻止 CLI 启动。
-        var layout = new AppDataLayout(options.AppDataRoot);
-        var preference = new Fufucode.Core.Backend.BackendPreferenceStore(layout).DefaultBackend;
-        var needsExternal = options.PiNodePath is not null || options.PiCliPath is not null ||
-            options.Backend == BackendId.Pi ||
-            preference is Fufucode.Core.Backend.EngineId.Pi or Fufucode.Core.Backend.EngineId.Omp;
-        var (node, cli) = needsExternal
-            ? TryResolveRuntime(options)
-            : (string.Empty, string.Empty);
-        return new PersistentSessionManager(node, cli, layout);
-    }
-
-    private static (string Node, string Cli) TryResolveRuntime(CliOptions options)
-    {
-        var layout = new AppDataLayout(options.AppDataRoot);
-        // 开发布局：仓库自带 runtime/ 优先，与其它后端的“仓库内置”层对等。
-        for (var cursor = new DirectoryInfo(AppContext.BaseDirectory); cursor is not null; cursor = cursor.Parent)
-        {
-            var candidateNode = Path.Combine(cursor.FullName, "runtime", "node", "node.exe");
-            var candidateCli = Path.Combine(cursor.FullName, "runtime", "pi", "node_modules", "@earendil-works",
-                "pi-coding-agent", "dist", "bundle", "cli.js");
-            if (File.Exists(candidateNode) && File.Exists(candidateCli))
-                return (Path.GetFullPath(candidateNode), Path.GetFullPath(candidateCli));
-        }
-        // 显式参数 > 统一运行时目录（系统 Node/Pi 或插件自带的 runtime/）。
-        var detection = Fufucode.Core.Runtimes.ToolchainCatalog.Detect(layout, "pi");
-        string? node = options.PiNodePath ?? detection.ManagedPath ?? detection.SystemPath;
-        string? cli = options.PiCliPath ?? detection.ScriptPath;
-        // 找不到时返回空路径：Pi 后端会在真正需要时给出明确错误；FUMO 路径不受影响。
-        return (node is not null && File.Exists(node) ? Path.GetFullPath(node) : string.Empty,
-                cli is not null && File.Exists(cli) ? Path.GetFullPath(cli) : string.Empty);
-    }
+    private static PersistentSessionManager CreateManager(CliOptions options) =>
+        new(new AppDataLayout(options.AppDataRoot));
 
     private static string? ReadString(JsonElement item, string name) =>
         item.ValueKind == JsonValueKind.Object && item.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
@@ -797,7 +722,7 @@ public static class Program
 }
 
 public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments, bool Json, bool Help,
-    string ProjectPath, string? SessionId, string? AppDataRoot, string? PiNodePath, string? PiCliPath,
+    string ProjectPath, string? SessionId, string? AppDataRoot,
     bool LiteralArguments = false,
     bool AutoApprove = false,
     string? ModelOverride = null,
@@ -805,7 +730,6 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
     bool Continue = false,
     int? MaxIterations = null,
     string? ThinkingLevel = null,
-    BackendId? Backend = null,
     bool NewSession = false,
     /// <summary>用户是否显式给了 --project；默认项目目录不能当成显式指定。</summary>
     bool ProjectSpecified = false,
@@ -816,9 +740,9 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
 {
     private static readonly HashSet<string> KnownCommands = new(StringComparer.OrdinalIgnoreCase)
     {
-        "chat", "sessions", "models", "settings", "pi-extensions", "extensions", "ext", "diag", "approve",
+        "chat", "sessions", "models", "settings", "extensions", "ext", "diag", "approve",
         "changes", "usage", "ui", "open", "runtime",
-        "status", "commands", "backends", "graph", "browser-relay", "host", "update"
+        "status", "commands", "graph", "browser-relay", "host", "update"
     };
 
     public const string Usage = """
@@ -829,14 +753,12 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
           fufucode chat <prompt> [options]
           fufucode status [--json]
           fufucode commands [--json]
-          fufucode backends list | use <id> [--json]
-          fufucode open [path] [--session ID] [--backend ID]
+          fufucode open [path] [--session ID]
           fufucode sessions list | show <id> [--live|--offline] | fork <id> <entryId> | export <id> [--format md|json] [-o <path>] | rename <id> <name> | delete <id> [options]
           fufucode sessions import-claude [--from <dir>]... [--all] [--dry-run] [--include-subagents] [--force] [options]
           fufucode approve [--session <id>] list | accept <id> [value] | reject <id> [--json]
           fufucode models list | set <provider/modelId> | thinking [level] [options]
           fufucode settings get [key] | set <key> <value> [options]
-          fufucode pi-extensions list | enable <path> | disable <path> [options]
           fufucode diag export [path] [options]
           fufucode runtime status [id] | install <id> --from <zip|url> [--sha256 HEX] | remove <id>
           fufucode extensions [status] | enable <id> | disable <id> | reset <id>   (alias: ext)
@@ -855,7 +777,6 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
 
         Chat & Session Options:
           --new                                            Start a new conversation instead of resuming
-          --backend <fumo|pi|omp|claude|codex|dsh>         Backend for a new conversation
           -c, --continue                                   Continue the most recent conversation
           -r, --resume [id]                                Resume conversation by ID (or recent if omitted)
           -m, --model <provider/modelId>                   Temporarily override model for this run
@@ -887,10 +808,10 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
     {
         var json = false; var help = false; var literal = false;
         var autoApprove = false; var continueLast = false; var detach = false;
-        string? project = null, session = null, data = null, node = null, cli = null;
+        string? project = null, session = null, data = null;
         string? modelOverride = null, permissionMode = null;
         int? maxIterations = null; string? thinkingLevel = null;
-        BackendId? backend = null; var newSession = false; var projectSpecified = false;
+        var newSession = false; var projectSpecified = false;
         string? checkpointsMode = null;
         var positional = new List<string>();
         void SetCheckpoints(string raw)
@@ -936,8 +857,6 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
                     break;
                 case "--new":
                     newSession = true; break;
-                case "--backend":
-                    backend = ParseBackend(RequireValue(args, ref index)); break;
                 case "--no-checkpoints":
                     SetCheckpoints(FumoSettings.CheckpointsOff); break;
                 case "--checkpoints":
@@ -945,8 +864,6 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
                 case string opt when opt.StartsWith("--checkpoints=", StringComparison.Ordinal):
                     SetCheckpoints(opt["--checkpoints=".Length..]); break;
                 case "--app-data" or "--data-root": data = RequireValue(args, ref index); break;
-                case "--pi-node": node = RequireValue(args, ref index); break;
-                case "--pi-cli": cli = RequireValue(args, ref index); break;
                 default: positional.Add(args[index]); break;
             }
         }
@@ -974,18 +891,10 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
             throw new ArgumentException("--new cannot be combined with --session/--resume.");
         if (newSession && continueLast)
             throw new ArgumentException("--new cannot be combined with --continue.");
-        if (backend is not null && session is not null)
-            throw new ArgumentException("--backend only applies to a new conversation; omit --session/--resume.");
         return new CliOptions(command, commandArgs, json, help,
-            Path.GetFullPath(project ?? Environment.CurrentDirectory), session, data, node, cli, literal,
+            Path.GetFullPath(project ?? Environment.CurrentDirectory), session, data, literal,
             autoApprove, modelOverride, permissionMode, continueLast, maxIterations, thinkingLevel,
-            backend, newSession, projectSpecified, checkpointsMode, detach);
-    }
-
-    private static BackendId ParseBackend(string value)
-    {
-        try { return BackendCapabilities.Parse(value); }
-        catch (InvalidOperationException error) { throw new ArgumentException(error.Message, nameof(value)); }
+            newSession, projectSpecified, checkpointsMode, detach);
     }
 
     private static string RequireValue(string[] args, ref int index) =>

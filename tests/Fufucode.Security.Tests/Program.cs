@@ -196,9 +196,9 @@ try
         Check(reopened.ExecutionMode == "full" && reopened.GetHistoryMessages().Count == 2, "reopen restores full access and history");
     }
     var managedRoot = Path.Combine(root, "managed-mode");
-    var manager = new PersistentSessionManager("", "", new AppDataLayout(managedRoot));
+    var manager = new PersistentSessionManager(new AppDataLayout(managedRoot));
     string managedId;
-    await using (var created = await manager.CreateAsync(workspace, backend: BackendId.NativeCSharp))
+    await using (var created = await manager.CreateAsync(workspace))
     {
         managedId = created.Session.Id;
         var managedChat = (NativeCSharpChatSession)created.Chat;
@@ -325,7 +325,7 @@ try
     await using (var relaySvc = new Fufucode.Core.BrowserRelay.BrowserRelaySessionService(relayLayout))
     {
         relaySvc.RegisterProjectJson(untrustedProj);
-        var trustCheck = new PersistentSessionManager("", "", relayLayout).GetProjectTrustStatus(untrustedProj);
+        var trustCheck = new PersistentSessionManager(relayLayout).GetProjectTrustStatus(untrustedProj);
         Check(trustCheck.RequiresDecision, "BrowserRelay RegisterProjectJson never silently trusts protected project");
         var trustRefused = false;
         try { await relaySvc.CreateSessionJsonAsync(untrustedProj, "fumo", "Untrusted", default); }

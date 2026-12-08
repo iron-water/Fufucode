@@ -41,7 +41,6 @@ public static partial class SelfTestRunner
             ["--background-only"] = () => Suite(BackgroundModeSelfTest.RunAsync),
             ["--floating-workbench-only"] = () => Suite(FloatingWorkbenchSelfTest.RunAsync),
             ["--sessions-only"] = () => Suite(SessionOrganizationSelfTest.RunAsync),
-            ["--sessions-realpi-only"] = () => Suite(SessionManagementRealSelfTest.RunAsync),
             ["--tabs-only"] = () => Suite(WorkbenchTabsSelfTest.RunAsync),
             ["--browser-integration-only"] = () => Suite(BrowserIntegrationSelfTest.RunAsync),
             ["--r05-only"] = () => Suite(WorkbenchCustomizationSelfTest.RunAsync),

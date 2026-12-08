@@ -126,47 +126,7 @@ public sealed partial class SidebarViewModel : ViewModelBase, IDisposable
         string CurrentSessionId,
         Func<string, Task>? SwitchProjectRequested = null,
         Func<Task>? OpenProjectRequested = null,
-        IReadOnlyList<string>? RecentProjects = null,
-        IReadOnlyList<NewSessionBackendOption>? NewSessionBackends = null,
-        Func<string, Task>? NewSessionWithBackendRequested = null);
-
-    /// <summary>新建会话时可选的后端；不可用的条目在菜单中禁用。</summary>
-    public sealed record NewSessionBackendOption(string Key, string Label, bool Available, bool IsDefault = false);
-
-    private IReadOnlyList<NewSessionBackendOption> _newSessionBackends;
-
-    /// <summary>新建会话可选后端（默认后端排在首位并标记）。mock 模式为空。</summary>
-    public IReadOnlyList<NewSessionBackendOption> NewSessionBackends => _newSessionBackends;
-
-    /// <summary>设置里改了默认后端后刷新，按钮上的当前后端立即跟随。</summary>
-    public void SetBackends(IReadOnlyList<NewSessionBackendOption> options)
-    {
-        _newSessionBackends = options;
-        OnPropertyChanged(nameof(NewSessionBackends));
-        OnPropertyChanged(nameof(HasBackendChoice));
-        OnPropertyChanged(nameof(DefaultBackendLabel));
-    }
-
-    /// <summary>有多个可用后端时才显示“选择后端”入口；只有一个时直接新建，避免死按钮。</summary>
-    public bool HasBackendChoice => _newSessionBackends.Count(option => option.Available) > 1;
-
-    /// <summary>当前默认后端的显示名（无选择时为空）。</summary>
-    private string? _selectedNewSessionBackend;
-
-    [RelayCommand]
-    private void SelectNewSessionBackend(string? backendKey)
-    {
-        if (!_newSessionBackends.Any(option => option.Key == backendKey && option.Available)) return;
-        _selectedNewSessionBackend = backendKey;
-        OnPropertyChanged(nameof(DefaultBackendLabel));
-    }
-
-    public string? SelectedNewSessionBackendKey => _selectedNewSessionBackend
-        ?? _newSessionBackends.FirstOrDefault(option => option.IsDefault && option.Available)?.Key;
-
-    public string DefaultBackendLabel =>
-        _newSessionBackends.FirstOrDefault(option => option.Key == _selectedNewSessionBackend)?.Label
-        ?? _newSessionBackends.FirstOrDefault(option => option.IsDefault)?.Label ?? string.Empty;
+        IReadOnlyList<string>? RecentProjects = null);
 
 
     private readonly IChatSession _session;
@@ -190,7 +150,6 @@ public sealed partial class SidebarViewModel : ViewModelBase, IDisposable
         _callbacks = callbacks;
 
         Sessions = new ObservableCollection<SessionItemViewModel>(sessions ?? MockDemoSessions());
-        _newSessionBackends = callbacks?.NewSessionBackends ?? [];
         ProjectText = callbacks?.ProjectText ?? string.Empty;
         _currentName = callbacks?.CurrentName ?? string.Empty;
 
@@ -395,21 +354,7 @@ public sealed partial class SidebarViewModel : ViewModelBase, IDisposable
             return;
         }
 
-        _ = RunSwitchAsync(() => _selectedNewSessionBackend is not null && _callbacks.NewSessionWithBackendRequested is not null
-            ? _callbacks.NewSessionWithBackendRequested(_selectedNewSessionBackend)
-            : _callbacks.NewSessionRequested());
-    }
-
-    /// <summary>按指定后端新建会话（会话管理页“新建会话”右侧菜单）。</summary>
-    [RelayCommand]
-    private async Task NewSessionWithBackendAsync(string? backendKey)
-    {
-        if (_callbacks?.NewSessionWithBackendRequested is null || string.IsNullOrWhiteSpace(backendKey))
-        {
-            return;
-        }
-
-        await RunSwitchAsync(() => _callbacks.NewSessionWithBackendRequested(backendKey));
+        _ = RunSwitchAsync(() => _callbacks.NewSessionRequested());
     }
 
     /// <summary>保存当前会话名称（真实模式；经 Pi set_session_name 落盘）。</summary>

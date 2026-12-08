@@ -340,7 +340,7 @@ await RunCaseAsync("7. BrowserRelaySessionService Git Diff path traversal guard 
         Directory.CreateDirectory(Path.Combine(untrustedDir, ".fumo"));
         File.WriteAllText(Path.Combine(untrustedDir, ".fumo", "workspace.json"), "{}");
         sessions.RegisterProjectJson(untrustedDir);
-        var trustManager = new PersistentSessionManager("", "", layout);
+        var trustManager = new PersistentSessionManager(layout);
         Assert(trustManager.GetProjectTrustStatus(untrustedDir).RequiresDecision,
             "RegisterProjectJson does not silently mark protected project as trusted");
         var trustBlocked = false;

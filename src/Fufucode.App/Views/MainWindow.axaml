@@ -127,7 +127,6 @@
           </StackPanel>
           <StackPanel Spacing="8">
             <Button x:Name="StartupRetryButton" Content="重试" IsVisible="False" HorizontalAlignment="Stretch" Click="StartupRetryButton_Click"/>
-            <Button x:Name="StartupDisableExtensionButton" Content="停用该扩展并重启" IsVisible="False" HorizontalAlignment="Stretch" Click="StartupDisableExtensionButton_Click"/>
             <Button x:Name="StartupOpenOtherButton" Content="打开其他项目" IsVisible="False" HorizontalAlignment="Stretch" Click="StartupOpenOther_Click"/>
           </StackPanel>
         </StackPanel>

@@ -308,18 +308,6 @@ public sealed class AppExtensionHost : IAsyncDisposable
     public bool IsExtensionAvailable(string id) =>
         GetExtensionStatus(id) is { Enabled: true, Offered: true, Phase: not ExtensionPhase.Failed };
 
-    public bool IsBackendAvailable(BackendId backend)
-    {
-        if (backend == BackendId.NativeCSharp) return true;
-        var storageId = BackendCapabilities.StorageId(backend);
-        lock (_hostStateGate)
-        {
-            if (_hostExtensions?.AvailableBackends is { } available)
-                return available.Contains(storageId, StringComparer.OrdinalIgnoreCase);
-        }
-        return false;
-    }
-
     public async Task SetExtensionEnabledAsync(string id, bool enabled, CancellationToken cancellationToken = default)
     {
         var synced = await TryMutateHostAsync(

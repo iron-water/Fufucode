@@ -72,22 +72,6 @@ internal static class PluginMarketplaceTests
         ExtensionManifest LoadRepoManifest(string slug) =>
             ExtensionManifest.Load(Path.Combine(repoExt!, slug, "manifest.json"));
 
-        var pi = LoadRepoManifest("backend-pi");
-        var omp = LoadRepoManifest("backend-omp");
-        var codex = LoadRepoManifest("backend-codex");
-        var dsh = LoadRepoManifest("backend-dsh");
-        var claude = LoadRepoManifest("backend-claude");
-        checks.Check(pi.Id == "backend.pi" && !pi.EnabledByDefault && pi.Category == ExtensionCategories.Backend,
-            "Pi 后端扩展默认关闭且分类为 backend");
-        checks.Check(omp.Id == "backend.omp" && !omp.EnabledByDefault && omp.Category == ExtensionCategories.Backend,
-            "OMP 后端扩展默认关闭且分类为 backend");
-        checks.Check(codex.Id == "backend.codex" && !codex.EnabledByDefault && codex.Category == ExtensionCategories.Backend,
-            "Codex 后端扩展默认关闭且分类为 backend");
-        checks.Check(dsh.Id == "backend.dsh" && !dsh.EnabledByDefault && dsh.Category == ExtensionCategories.Backend,
-            "DSH 后端扩展默认关闭且分类为 backend");
-        checks.Check(claude.Id == "backend.claude" && !claude.EnabledByDefault && claude.Category == ExtensionCategories.Backend,
-            "Claude 后端扩展默认关闭且分类为 backend");
-
         var browserUse = LoadRepoManifest("browser-use");
         var computerUse = LoadRepoManifest("computer-use");
         checks.Check(browserUse.Id == "agent.browser-use" && !browserUse.EnabledByDefault && browserUse.Permissions.Count > 0,
@@ -98,6 +82,8 @@ internal static class PluginMarketplaceTests
         var defaultCatalog = ExtensionCatalog.ScanDefault();
         checks.Check(defaultCatalog.Find("core.csharp") is null, "FUMO 原生内核内建，不作为扩展目录条目");
         checks.Check(defaultCatalog.Find("automation.auto-dev") is null, "AutoDev 已内建，不进入扩展目录");
+        checks.Check(!defaultCatalog.All.Any(p => p.Id.StartsWith("backend.", StringComparison.Ordinal)),
+            "隔离区 ext/future 的可选后端不进入扩展目录");
     }
 
     private static void LifecycleAndPersistence(Checks checks)

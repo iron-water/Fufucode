@@ -79,7 +79,6 @@ public partial class MainWindow
         if (_overview.GetVisualDescendants().OfType<Control>().Any(c => c.ContextMenu?.IsOpen == true))
         { _overviewRefreshPending = true; return; }
         _overviewRefreshPending = false;
-        _overview.SetChatMode(WorkMode == AppPage.Chat);
         var organization = Organization();
         var state = organization.State;
         _overview.Toolbar.Children.Clear();
@@ -404,11 +403,10 @@ public partial class MainWindow
             menu.Items.Add(OverviewMenu(HasProjectGraph(project) ? "打开图" : "新建图", () => SwitchProjectAsync(project.Path)));
         else menu.Items.Add(OverviewMenu("新建会话", async () =>
         {
-            var backend = _vm?.Sidebar.SelectedNewSessionBackendKey;
             await SwitchProjectAsync(settings.Folder);
             if (_host is null || !RealSessionHost.PathEquals(_host.ProjectPath, settings.Folder))
                 throw new InvalidOperationException("目标文件夹未打开，不会在原项目新建会话。");
-            await SwitchSessionAsync(null, backend is null ? null : BackendCapabilities.Parse(backend));
+            await SwitchSessionAsync(null);
             new SessionOrganization(_host.Manager.Metadata).PlaceSession(CurrentSessionId!, project.Id, null);
             RenderOverview();
         }));

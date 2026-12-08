@@ -21,14 +21,6 @@ internal static class CliStatusCommands
 
         var layout = new AppDataLayout(options.AppDataRoot);
         var settings = new AppSettingsStore(layout);
-        var preference = new BackendPreferenceStore(layout).DefaultBackend;
-        var backend = BackendCapabilities.FromEngineId(preference) ?? BackendId.NativeCSharp;
-        var backendName = BackendCapabilities.For(backend).Name;
-        // FUMO 由本进程内的纯 C# 内核承载，不依赖外部工具链；只有外部后端才查询目录表。
-        var backendStatus = preference == EngineId.NativeCSharp
-            ? null
-            : ToolchainCatalog.Detect(layout, EngineIdMap.ToStorageId(preference));
-        var backendAvailable = backendStatus is null || backendStatus.Available;
 
         var endpoint = settings.Current.Endpoint;
         var endpointConfigured = endpoint is not null && !string.IsNullOrWhiteSpace(endpoint.BaseUrl);
@@ -61,13 +53,6 @@ internal static class CliStatusCommands
                 schemaVersion = 1,
                 project = projectPath,
                 projectExists,
-                backend = new
-                {
-                    preferred = EngineIdMap.ToStorageId(preference),
-                    name = backendName,
-                    available = backendAvailable,
-                    diagnostic = backendStatus?.Diagnostic
-                },
                 model = settings.Current.SelectedModel,
                 thinkingLevel = settings.Current.ThinkingLevel,
                 endpoint = endpoint is null ? null : new
@@ -91,23 +76,17 @@ internal static class CliStatusCommands
                 toolchains = toolchains.Select(status => new
                 {
                     id = status.Id,
-                    kind = status.Kind.ToString(),
                     available = status.Available,
                     systemPath = status.SystemPath,
                     managedPath = status.ManagedPath,
-                    scriptPath = status.ScriptPath,
                     diagnostic = status.Diagnostic
                 }),
                 extensions = new { present = catalog.All.Count, enabled = enabledExtensions, errors = catalog.Errors.Count }
             }));
-            return backendAvailable ? 0 : 3;
+            return 0;
         }
 
         await output.WriteLineAsync($"project    : {projectPath} ({(projectExists ? "exists" : "missing")})");
-        await output.WriteLineAsync($"backend    : {EngineIdMap.ToStorageId(preference)} ({backendName}) " +
-            (backendAvailable ? "available" : "unavailable"));
-        if (!backendAvailable && backendStatus?.Diagnostic is { Length: > 0 } diagnostic)
-            await output.WriteLineAsync($"             {diagnostic}");
         await output.WriteLineAsync($"model      : {settings.Current.SelectedModel ?? "unset"}");
         await output.WriteLineAsync($"thinking   : {settings.Current.ThinkingLevel ?? "unset"}");
         await output.WriteLineAsync(endpoint is null
@@ -121,6 +100,6 @@ internal static class CliStatusCommands
             toolchains.Select(status => status.Id + "=" + (status.Available ? "ok" : "missing"))));
         await output.WriteLineAsync($"extensions : {enabledExtensions}/{catalog.All.Count} enabled" +
             (catalog.Errors.Count == 0 ? "" : $", {catalog.Errors.Count} invalid"));
-        return backendAvailable ? 0 : 3;
+        return 0;
     }
 }

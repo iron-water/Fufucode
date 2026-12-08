@@ -1,7 +1,6 @@
 using System.Text.Json;
 using Fufucode.App.Abstractions;
 using Fufucode.Core;
-using Fufucode.Pi;
 
 public static class HistoryMappingTests
 {

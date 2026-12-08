@@ -34,11 +34,11 @@ internal static class CliRuntimeCommands
             }
             else
             {
-                output.WriteLine($"{"id",-10} {"kind",-8} {"system",-52} {"managed",-52} state");
+                output.WriteLine($"{"id",-10} {"system",-52} {"managed",-52} state");
                 foreach (var status in statuses)
                 {
-                    output.WriteLine($"{status.Id,-10} {status.Kind,-8} " +
-                        $"{(status.SystemPath ?? "-"),-52} {(status.ManagedPath ?? status.ScriptPath ?? "-"),-52} " +
+                    output.WriteLine($"{status.Id,-10} " +
+                        $"{(status.SystemPath ?? "-"),-52} {(status.ManagedPath ?? "-"),-52} " +
                         $"{(status.Available ? "ok" : "missing")}");
                 }
             }
@@ -102,11 +102,10 @@ internal static class CliRuntimeCommands
             output.WriteLine(JsonSerializer.Serialize(status));
             return;
         }
-        output.WriteLine($"toolchain : {status.Id} ({status.Kind})");
+        output.WriteLine($"toolchain : {status.Id}");
         output.WriteLine($"available : {status.Available}");
         output.WriteLine($"system    : {status.SystemPath ?? "missing"}");
         output.WriteLine($"managed   : {status.ManagedPath ?? "missing"}");
-        output.WriteLine($"script    : {status.ScriptPath ?? "n/a"}");
         if (status.Diagnostic is not null) output.WriteLine($"detail    : {status.Diagnostic}");
     }
 

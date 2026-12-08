@@ -191,17 +191,6 @@
 
             <!-- ═══ 插件市场 → 分类（第二层） ═══ -->
             <StackPanel IsVisible="{Binding ShowMarketplaceGroup}" Spacing="0">
-              <!-- 默认 Agent 内核：新建会话直接使用这里的值，不再弹出选择窗。 -->
-              <Border Classes="settingsPanel" IsVisible="{Binding ShowBackendCard}" Margin="0,0,0,8">
-                <StackPanel Spacing="8">
-                  <TextBlock Classes="bodyStrong" Text="默认 Agent 内核"/>
-                  <TextBlock Classes="caption" Text="{Binding BackendStatusText}" TextWrapping="Wrap"/>
-                  <ComboBox HorizontalAlignment="Stretch" MinWidth="220"
-                            ItemsSource="{Binding BackendEngineChoices}"
-                            SelectedIndex="{Binding SelectedBackendIndex}"
-                            AutomationProperties.HelpText="新建会话使用的默认核心。已有会话保持创建时的后端。"/>
-                </StackPanel>
-              </Border>
               <ItemsControl ItemsSource="{Binding MarketplaceGroupPlugins}">
                 <ItemsControl.ItemTemplate>
                   <DataTemplate x:DataType="vm:PluginItemViewModel">

@@ -35,9 +35,6 @@ if (args.FirstOrDefault() == "--protocol")
     return 0;
 }
 
-// 可选真实模型最小探针（显式 devin/swe-2，免费档）：只验证传输/终态/严格解析机制。
-if (args.FirstOrDefault() == "--real-probe") return await RealProbe.RunAsync();
-
 // 无头页面绑定/生命周期测试（真实 Avalonia 控件与编译绑定）：
 //   dotnet run --project tests/Fufucode.LocalReview.Tests -c Release -- --ui
 if (args.FirstOrDefault() == "--ui")

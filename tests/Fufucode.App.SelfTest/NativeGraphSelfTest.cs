@@ -70,7 +70,7 @@ internal static class NativeGraphSelfTest
         Button? ModeButton() => window.GetVisualDescendants().OfType<Button>()
             .FirstOrDefault(item => AutomationProperties.GetAutomationId(item) == "action-workspace.mode");
         var switchMode = (CommunityToolkit.Mvvm.Input.IAsyncRelayCommand)modeButton!.Command!;
-        var startupTrust = new PersistentSessionManager(string.Empty, string.Empty, new AppDataLayout(Program.SelfTestDataRoot));
+        var startupTrust = new PersistentSessionManager(new AppDataLayout(Program.SelfTestDataRoot));
         startupTrust.SetProjectTrustDecision(scanned.ProjectPath, ProjectTrustDecision.DoNotTrust);
         await switchMode.ExecuteAsync(null);
         await Settle();
@@ -124,10 +124,10 @@ internal static class NativeGraphSelfTest
         window.GraphModelForTesting.ShowInternalWork = true;
         await Settle();
         Screenshot(window, Path.Combine(evidenceDirectory, "sgline-ticket.png"));
-        var trust = new PersistentSessionManager(string.Empty, string.Empty, new AppDataLayout(Program.SelfTestDataRoot));
+        var trust = new PersistentSessionManager(new AppDataLayout(Program.SelfTestDataRoot));
         trust.SetProjectTrustDecision(scanned.ProjectPath, ProjectTrustDecision.DoNotTrust);
         string ordinaryId;
-        await using (var ordinary = await trust.CreateAsync(scanned.ProjectPath, "已有普通 Chat", backend: BackendId.NativeCSharp))
+        await using (var ordinary = await trust.CreateAsync(scanned.ProjectPath, "已有普通 Chat"))
         {
             ordinaryId = ordinary.Session.Id;
             metadata.SetDraft(ordinaryId, "普通 Chat 尚未发送的草稿");

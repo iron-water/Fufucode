@@ -48,8 +48,7 @@ public sealed partial class PersistentSessionManager
         if (string.Equals(target.Id, sourceProject.Id, StringComparison.Ordinal))
             throw new InvalidOperationException("当前会话已经在该项目中。");
 
-        var extensions = ValidateUserExtensions();
-        var trust = RequireTrustDecision(target, extensions);
+        RequireTrustDecision(target);
 
         var sourceFumoDir = Path.Combine(_layout.ProjectSessionsDirectory(sourceProject.Id), "fumo");
         var targetFumoDir = Path.Combine(_layout.ProjectSessionsDirectory(target.Id), "fumo");
@@ -121,7 +120,7 @@ public sealed partial class PersistentSessionManager
             moveLock = null;
 
             var refreshed = _metadata.GetSession(sessionId);
-            var opened = await OpenAsync(target, refreshed, trust, extensions, createNew: false, cancellationToken)
+            var opened = await OpenAsync(target, refreshed, cancellationToken)
                 .ConfigureAwait(false);
             session.MarkRelocated();
 

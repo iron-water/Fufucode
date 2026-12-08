@@ -85,7 +85,7 @@ internal static class CliGraphCommands
 
         var layout = new AppDataLayout(cli.AppDataRoot);
         var path = AppDataLayout.NormalizeProjectPath(cli.ProjectPath);
-        var manager = new PersistentSessionManager(string.Empty, string.Empty, layout);
+        var manager = new PersistentSessionManager(layout);
         if (args is ["trust", "trusted" or "untrusted"])
         {
             manager.SetProjectTrustDecision(path, args[1] == "trusted" ? ProjectTrustDecision.Trust : ProjectTrustDecision.DoNotTrust);
@@ -101,8 +101,7 @@ internal static class CliGraphCommands
                 "update_plan" or "write_file" or "edit_file" or "apply_patch" || name.StartsWith("graph_", StringComparison.Ordinal),
             thinkingLevel: cli.ThinkingLevel,
             maxIterations: cli.MaxIterations,
-            allowedToolNames: ["read_file", "list_dir", "glob_files", "grep_search", "update_plan", "write_file", "edit_file", "apply_patch"],
-            defaultBackend: cli.Backend is { } requestedBackend ? BackendCapabilities.StorageId(requestedBackend) : null);
+            allowedToolNames: ["read_file", "list_dir", "glob_files", "grep_search", "update_plan", "write_file", "edit_file", "apply_patch"]);
         var graph = runtime.Service;
 
         switch (args)
@@ -182,8 +181,6 @@ internal static class CliGraphCommands
                 await WriteAsync(output, graph.CreateTicket(request.Title, request.Goal, request.ModuleIds, request.Acceptance));
                 return 0;
             case ["run", _] or ["run", _, _] or ["run", _, _, _] or ["advance"] or ["deliver"] when command != "deliver" || checks is not null:
-                if (cli.Backend is not (null or BackendId.NativeCSharp))
-                    throw new ArgumentException("Graph currently requires the FUMO backend.");
                 if (cli.ModelOverride is { } model && command != "deliver")
                     await graph.SaveOptionsAsync(graph.ReadOptions() with { Model = model }, token);
                 var policy = checks is null ? null : await GraphDevelopmentHost.CreateRepositoryValidationPolicyAsync(path, token);

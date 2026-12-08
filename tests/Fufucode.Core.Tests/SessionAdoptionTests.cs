@@ -120,8 +120,7 @@ internal static class SessionAdoptionTests
         const string projectIdSix = "ffffffffffffffffffffffffffffffff";
         WriteSession(layoutSix, projectIdSix, "s6", (1, "重启后应当看得见"));
         SessionAdoption.WriteMarker(layoutSix, projectIdSix, projectPathSix);
-        var managerSix = new PersistentSessionManager(string.Empty, string.Empty, layoutSix,
-            requireApprovalBridge: false);
+        var managerSix = new PersistentSessionManager(layoutSix);
         Check(managerSix.Adopted.ProjectsAdopted == 1 && managerSix.Adopted.SessionsAdopted == 1,
             "构造期自动收养：不需要用户手动修索引");
         Check(managerSix.Metadata.ListSessions(projectIdSix)

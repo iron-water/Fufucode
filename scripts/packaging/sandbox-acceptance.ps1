@@ -3,7 +3,6 @@ $ErrorActionPreference = 'Stop'
 $results = [Collections.Generic.List[object]]::new()
 $install = Join-Path $env:LOCALAPPDATA 'Programs\Fufucode'
 $app = $null
-$pi = $null
 function Record([string]$name, [bool]$passed, [string]$detail) {
     $results.Add([pscustomobject]@{name=$name;passed=$passed;detail=$detail})
     $results | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $Evidence 'results.json') -Encoding UTF8
@@ -43,36 +42,7 @@ try {
     [void]$app.CloseMainWindow()
     Record 'gui-exit' ($app.WaitForExit(15000)) 'Closed installed window.'
     $data = Join-Path $env:LOCALAPPDATA 'Fufucode'
-    New-Item -ItemType Directory -Force "$data\pi-agent", "$data\project" | Out-Null
-    $info = New-Object Diagnostics.ProcessStartInfo
-    $info.FileName = "$install\runtime\node\node.exe"
-    $info.Arguments = "`"$install\runtime\pi\node_modules\@earendil-works\pi-coding-agent\dist\bundle\cli.js`" --mode rpc --no-session --no-extensions"
-    $info.WorkingDirectory = "$data\project"
-    $info.UseShellExecute = $false
-    $info.CreateNoWindow = $true
-    $info.RedirectStandardInput = $true
-    [Console]::InputEncoding = New-Object Text.UTF8Encoding($false)
-    $info.RedirectStandardOutput = $true
-    $info.RedirectStandardError = $true
-    $info.EnvironmentVariables['PI_CODING_AGENT_DIR'] = "$data\pi-agent"
-    $pi = [Diagnostics.Process]::Start($info)
-    $errors = $pi.StandardError.ReadToEndAsync()
-    $pi.StandardInput.WriteLine('{"id":"sandbox-state","type":"get_state"}')
-    $pi.StandardInput.Flush()
-    $deadline = [DateTime]::UtcNow.AddSeconds(60)
-    $response = $null
-    while ([DateTime]::UtcNow -lt $deadline) {
-        $line = $pi.StandardOutput.ReadLineAsync()
-        if (-not $line.Wait(60000)) { throw 'Pi response timeout.' }
-        if ($null -eq $line.Result) { break }
-        $message = $line.Result | ConvertFrom-Json
-        if ($message.id -eq 'sandbox-state') { $response = $message; break }
-    }
-    Record 'bundled-pi-state' ($null -ne $response -and $response.type -eq 'response' -and $response.command -eq 'get_state' -and $response.success -eq $true) 'Official bundled Pi get_state response; no global Node/Pi or development checkout.'
-    $pi.StandardInput.Close()
-    $graceful = $pi.WaitForExit(5000)
-    if (-not $graceful) { $pi.Kill(); [void]$pi.WaitForExit(5000) }
-    Record 'bundled-pi-stop' ($graceful -and $pi.ExitCode -eq 0) "graceful=$graceful; exit=$($pi.ExitCode)"
+    New-Item -ItemType Directory -Force $data | Out-Null
     $marker = Join-Path $data 'acceptance-user-data.txt'
     Set-Content $marker 'preserve-user-data' -Encoding UTF8
     $uninstall = Start-Process "$install\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=`"$Evidence\uninstall.log`"" -WindowStyle Hidden -PassThru -Wait
@@ -81,12 +51,8 @@ try {
     Record 'preserve-user-data' ((Get-Content $marker -Raw).Trim() -eq 'preserve-user-data') 'User data remains outside installed payload.'
     Set-Content (Join-Path $Evidence 'complete.txt') 'PASS' -Encoding ASCII
 } catch {
-    if ($pi) {
-        if (-not $pi.HasExited) { $pi.Kill() }
-        if ($errors -and $errors.Wait(5000)) { $errors.Result | Set-Content (Join-Path $Evidence 'pi-stderr.txt') -Encoding UTF8 }
-    }
     $_ | Out-String | Set-Content (Join-Path $Evidence 'error.txt') -Encoding UTF8
     Set-Content (Join-Path $Evidence 'complete.txt') 'FAIL' -Encoding ASCII
 } finally {
-    foreach ($process in @($app, $pi)) { if ($process -and -not $process.HasExited) { $process.Kill() } }
+    foreach ($process in @($app)) { if ($process -and -not $process.HasExited) { $process.Kill() } }
 }

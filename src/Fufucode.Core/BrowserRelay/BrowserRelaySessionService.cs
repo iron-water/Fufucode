@@ -37,7 +37,7 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
         _metadata = new DesktopMetadataStore(_layout);
         if (manager is null)
         {
-            _ownedManager = new PersistentSessionManager(string.Empty, string.Empty, _layout);
+            _ownedManager = new PersistentSessionManager(_layout);
             _manager = _ownedManager;
         }
         else
@@ -172,13 +172,11 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
         CancellationToken cancellationToken)
     {
         var project = ResolveProject(projectIdOrPath);
-        var backend = string.IsNullOrWhiteSpace(backendId) ? _manager.PreferredBackend : BackendCapabilities.Parse(backendId);
-        if (!_manager.IsBackendAvailable(backend))
-            throw new InvalidOperationException($"后端 '{BackendCapabilities.For(backend).Name}' 未安装或不可用。");
+        if (!string.IsNullOrWhiteSpace(backendId)) BackendCapabilities.Parse(backendId);
         var trust = _manager.GetProjectTrustStatus(project.Path);
         if (trust.RequiresDecision)
             throw new ProjectTrustDecisionRequiredException(trust);
-        var created = await _manager.CreateAsync(project.Path, name, cancellationToken, backend).ConfigureAwait(false);
+        var created = await _manager.CreateAsync(project.Path, name, cancellationToken).ConfigureAwait(false);
         var tracked = TrackOwned(created);
         return BuildSnapshotJson(tracked);
     }
@@ -263,12 +261,6 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
             await native.SteerAsync(text, cancellationToken).ConfigureAwait(false);
             return;
         }
-        if ((steer || followUp) && tracked.Session.Coordinator is ChatSessionCoordinator coord)
-        {
-            await coord.SendPromptAsync(text, steer ? PromptDelivery.Steer : PromptDelivery.FollowUp,
-                cancellationToken: cancellationToken).ConfigureAwait(false);
-            return;
-        }
         await chat.SendAsync(text, cancellationToken).ConfigureAwait(false);
     }
 
@@ -300,27 +292,6 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
         if (!string.IsNullOrWhiteSpace(sessionId))
             tracked = await EnsureTrackedAsync(sessionId, cancellationToken).ConfigureAwait(false);
         string[] thinkingLevels = ["off", "low", "medium", "high", "xhigh", "max"];
-        if (tracked?.Session.Coordinator is ChatSessionCoordinator coord)
-        {
-            try
-            {
-                var resp = await coord.QueryAvailableModelsAsync(cancellationToken).ConfigureAwait(false);
-                if (resp.Success && resp.Data is { ValueKind: JsonValueKind.Object } data &&
-                    data.TryGetProperty("models", out var arr) && arr.ValueKind == JsonValueKind.Array)
-                {
-                    models.Clear();
-                    foreach (var item in arr.EnumerateArray())
-                    {
-                        var id = item.TryGetProperty("id", out var idEl) ? idEl.GetString() : null;
-                        var prov = item.TryGetProperty("provider", out var pEl) ? pEl.GetString() : "fumo";
-                        var name = item.TryGetProperty("name", out var nEl) ? nEl.GetString() : id;
-                        if (!string.IsNullOrWhiteSpace(id))
-                            models.Add(new { provider = prov ?? "fumo", id, label = name ?? id });
-                    }
-                }
-            }
-            catch { }
-        }
         return JsonSerializer.Serialize(new
         {
             currentModel = tracked?.Session.Chat.CurrentModel ?? settings.Endpoint?.ModelId ?? settings.SelectedModel,
@@ -360,8 +331,6 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
             tracked.PublishStatus();
             return BuildSnapshotJson(tracked);
         }
-        if (tracked.Session.Coordinator is ChatSessionCoordinator coord)
-            await coord.SetThinkingLevelAsync(level, cancellationToken).ConfigureAwait(false);
         tracked.PublishStatus();
         return BuildSnapshotJson(tracked);
     }
@@ -373,8 +342,6 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
         var tracked = await EnsureTrackedAsync(sessionId, cancellationToken).ConfigureAwait(false);
         if (tracked.Session.Chat is IExecutionModeSession exec)
             await exec.SetExecutionModeAsync(mode, cancellationToken).ConfigureAwait(false);
-        else if (tracked.Session.Coordinator is ChatSessionCoordinator coord)
-            await coord.SetExecutionModeAsync(mode, cancellationToken).ConfigureAwait(false);
         tracked.PublishStatus();
         return BuildSnapshotJson(tracked);
     }

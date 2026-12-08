@@ -27,8 +27,7 @@ public static class SecurityCenterSelfTest
             var store = new AppSettingsStore(new AppDataLayout(root));
             var vm = new SettingsPageViewModel();
             vm.Attach(new(store, true, () => null, null, null, root, null, () => null, () => null,
-                () => [], () => null, () => root, _ => Task.CompletedTask, _ => Task.CompletedTask,
-                () => "unavailable", () => "unavailable"));
+                () => null, () => root, _ => Task.CompletedTask, _ => Task.CompletedTask));
             vm.SelectCategory("security");
             Check(vm.ShowSecurity && vm.Categories.Any(c => c.Id == "security" && !c.CanMoveTier), "固定一级分类可直达");
             Check(!vm.Security.Settings.Enabled && !vm.Security.Settings.BehaviorReviewEnabled &&

@@ -427,7 +427,7 @@ public partial class MainWindow
         var workspacePool=Fufucode.Core.Backend.WorkspacePool.For(GraphLayout.Root);
         if(!Program.SelfTestMode && OperatingSystem.IsWindows() && !workspacePool.Support.Supported && !workspacePool.Options.DeclinedDevDrive) await Views.WorkspaceSetupDialog.Show(this,GraphLayout);
         SaveWorkModeLayout();
-        var manager = new PersistentSessionManager(string.Empty, string.Empty, GraphLayout);
+        var manager = new PersistentSessionManager(GraphLayout);
         manager.Metadata.GetOrCreateProject(full);
         EnsureGraphProject(full);
         _graphEntryPending = false;

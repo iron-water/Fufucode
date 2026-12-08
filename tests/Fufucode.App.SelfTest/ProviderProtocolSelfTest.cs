@@ -36,8 +36,7 @@ public static class ProviderProtocolSelfTest
             });
             var vm = new SettingsPageViewModel();
             vm.Attach(new(store, true, () => null, null, null, root, null, () => null, () => null,
-                () => [], () => null, () => root, _ => Task.CompletedTask, _ => Task.CompletedTask,
-                () => "unavailable", () => "unavailable"));
+                () => null, () => root, _ => Task.CompletedTask, _ => Task.CompletedTask));
             Check(vm.EndpointApiOptions.SequenceEqual(ModelApi.All.Select(kind => kind.DisplayName)), "选项来自 ModelApi 目录");
             Check(vm.EndpointApiIndex == 2, "已保存的 Anthropic Messages 端点回填协议");
             Check(!vm.HasEndpointDraft, "回填不算未保存改动");

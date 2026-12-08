@@ -120,7 +120,7 @@ internal static class WorkspaceScenarios
             }
             await Crash(layout, repo, ws);
             await Migration(layout, repo, ws);
-            Configure("v1");new PersistentSessionManager("","",layout).SetProjectTrustDecision(repo,ProjectTrustDecision.Trust);
+            Configure("v1");new PersistentSessionManager(layout).SetProjectTrustDecision(repo,ProjectTrustDecision.Trust);
             await NativeGraph(layout, repo, commits[0]);File.Delete(cfg);await Repair(layout, repo, ws, commits[^1]);
             await EightTickets(layout,repo,commits);
             if (args.Contains("--refs-bench")) await WorkspaceBench.Run(ws, repo, args);
@@ -133,7 +133,7 @@ internal static class WorkspaceScenarios
         await Git(repo, "worktree", "add", "--detach", old, "HEAD"); var record = metadata.GetOrCreateProject(old); var child = metadata.CreateForkSession(record, parent.Id, "event:1");
         File.WriteAllText(Path.Combine(old, "scratch"), "dirty"); await Git(old, "add", "scratch"); File.WriteAllText(Path.Combine(old, "scratch"), "unstaged"); var staged = await Git(old, "diff", "--cached");
         var checkpoint = await new ShadowGitHistory(old, layout.Root).CheckpointAsync(default);
-        var manager = new PersistentSessionManager("", "", layout); var path = metadata.GetProject(record.Id).Path;
+        var manager = new PersistentSessionManager(layout); var path = metadata.GetProject(record.Id).Path;
         Check(!Directory.Exists(old) && Path.GetDirectoryName(path) == service.Pool.Views && File.ReadAllText(Path.Combine(path, "scratch")) == "unstaged" && await Git(path, "diff", "--cached") == staged, "旧 Chat 视图直接迁移，保留已暂存和未暂存内容");
         Check(metadata.ListProjects().All(p => p.Id != record.Id) && metadata.ListSessions(src.Id).Any(s => s.Id == child.Id), "Chat 分叉归到来源项目");
         var history = new ShadowGitHistory(path, layout.Root); await history.RestoreAsync(checkpoint, default); Check(service.Lookup(path)?.Identity.ProjectId == src.Id, "迁移保留来源身份与检查点");

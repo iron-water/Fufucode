@@ -412,7 +412,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
     private void NotifyCategoryVisibility()
     {
         foreach (var name in new[] { nameof(CategoryTitle), nameof(ShowAppearance), nameof(ShowFunctions), nameof(ShowConfigSection), nameof(ShowWorkbenchSection), nameof(ShowGraphSettings), nameof(WorkbenchSectionId), nameof(ShowModels), nameof(ShowProviderList), nameof(ShowProviderEditor), nameof(ShowPresetPicker), nameof(IsProviderPageOpen), nameof(ProviderSummary), nameof(ShowSecurity), nameof(ShowAdvanced), nameof(ShowAgentMemory), nameof(ShowNetwork), nameof(ShowNotifications), nameof(ShowBackground), nameof(ShowAbout), nameof(ShowModules),
-                     nameof(ShowStorage), nameof(ShowPerformanceMemory), nameof(ShowPerformance), nameof(ShowPerformanceHint), nameof(ShowArchive), nameof(ShowArchiveEmpty), nameof(ShowShortcuts), nameof(ShowOtherHub), nameof(OtherHubItems), nameof(ShowModelRow), nameof(ShowThinkingRow), nameof(ShowProxyRow), nameof(ShowEndpointRow), nameof(ShowEndpointForm), nameof(ShowModelsConfig), nameof(ShowBackendCard), nameof(ShowMarketplace), nameof(ShowMarketplaceGroup), nameof(MarketplaceGroupId), nameof(MarketplaceGroupPlugins) })
+                     nameof(ShowStorage), nameof(ShowPerformanceMemory), nameof(ShowPerformance), nameof(ShowPerformanceHint), nameof(ShowArchive), nameof(ShowArchiveEmpty), nameof(ShowShortcuts), nameof(ShowOtherHub), nameof(OtherHubItems), nameof(ShowModelRow), nameof(ShowThinkingRow), nameof(ShowProxyRow), nameof(ShowEndpointRow), nameof(ShowEndpointForm), nameof(ShowModelsConfig), nameof(ShowMarketplace), nameof(ShowMarketplaceGroup), nameof(MarketplaceGroupId), nameof(MarketplaceGroupPlugins) })
             OnPropertyChanged(name);
     }
 
@@ -549,13 +549,10 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
         string? LogsDirectory,
         Func<string?> ApprovalText,
         Func<string?> ApprovalDiagnostic,
-        Func<IReadOnlyList<string>> ActiveExtensionPaths,
         Func<string?> LastStartupFailure,
         Func<string> ProjectPath,
         Func<string, Task> OpenFolder,
         Func<string, Task> CopyText,
-        Func<string> PiVersion,
-        Func<string> NodeVersion,
         // ── W2 设置应用链路（真实模式提供；mock/无活会话为 null → 仅保存）──
         Func<bool>? IsTurnActive = null,
         Func<string, string, CancellationToken, Task<RpcResponse>>? SetModel = null,
@@ -1911,8 +1908,6 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
     [ObservableProperty] private string _appVersion = "—";
     [ObservableProperty] private string _dotNetVersion = "—";
     [ObservableProperty] private string _avaloniaVersion = "—";
-    [ObservableProperty] private string _piVersion = "mock 模式不可用";
-    [ObservableProperty] private string _nodeVersion = "mock 模式不可用";
     public ObservableCollection<KeyValueRow> VersionRows { get; } = new();
 
     [ObservableProperty] private string _dataRootText = "—";
@@ -1944,7 +1939,6 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
         RebuildSearchKeywords();
         AttachNavPreference(context.DataRoot);
         Advanced.Attach(context.Store, Security);
-        SyncBackendPreference(context.DataRoot);
         SyncPlugins(context.DataRoot);
         AttachMemory(context);
         _suppressDraftTracking = true;
@@ -2003,8 +1997,6 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
         AppVersion = ShortVersion(AppVersionTooltip);
         DotNetVersion = System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription;
         AvaloniaVersion = DiagnosticsSummary.AvaloniaVersion();
-        PiVersion = context.IsMock ? "mock 模式不可用" : context.PiVersion();
-        NodeVersion = context.IsMock ? "mock 模式不可用" : context.NodeVersion();
         DataRootText = context.DataRoot ?? "mock 模式不可用";
         RefreshWorkspaceStatus();
         AgentDirectoryText = context.AgentDirectory ?? "mock 模式不可用";
@@ -2012,10 +2004,6 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
         VersionRows.Clear();
         VersionRows.Add(new KeyValueRow(".NET 运行时", DotNetVersion));
         VersionRows.Add(new KeyValueRow("Avalonia", AvaloniaVersion));
-        if (!string.IsNullOrEmpty(PiVersion))
-            VersionRows.Add(new KeyValueRow("Pi 后端扩展", PiVersion));
-        if (!string.IsNullOrEmpty(NodeVersion))
-            VersionRows.Add(new KeyValueRow("Node 运行时", NodeVersion));
         CurrentModelText = context.IsMock
             ? "mock 模式无真实模型信息"
             : context.CurrentModel() ?? "未知";
@@ -2185,15 +2173,12 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
             ModeText: ctx.IsMock ? "mock 数据演示" : "真实后端会话",
             ApprovalText: ctx.ApprovalText?.Invoke(),
             ApprovalDiagnostic: ctx.ApprovalDiagnostic?.Invoke(),
-            ActiveExtensionPaths: ctx.ActiveExtensionPaths?.Invoke() ?? [],
             LastStartupFailure: ctx.LastStartupFailure?.Invoke(),
             AgentDirectory: ctx.AgentDirectory,
             DataRoot: ctx.DataRoot,
             LogsDirectory: ctx.LogsDirectory,
             Settings: settings,
-            SettingsLoadError: ctx.Store.LastLoadError,
-            PiVersion: PiVersion,
-            NodeVersion: NodeVersion));
+            SettingsLoadError: ctx.Store.LastLoadError));
         await ctx.CopyText(summary);
         CopyStatus = "已复制到剪贴板";
     }

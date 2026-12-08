@@ -52,7 +52,7 @@ internal static class CodexDshIntegrationTests
                    """{"type":"status","phase":"turn_end"}"""];
             await WriteFixtureAsync(executable, arguments, ["npm fixture noise", .. events], null, 0);
 
-            var manager = new PersistentSessionManager("", "", new AppDataLayout(Path.Combine(root, "data")),
+            var manager = new PersistentSessionManager(new AppDataLayout(Path.Combine(root, "data")),
                 codexExecutablePath: executable, dshExecutablePath: executable) { Backends = TestBackends.All };
             string sessionId;
             await using (var session = await manager.CreateAsync(root, backend: backend))

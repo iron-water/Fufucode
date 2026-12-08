@@ -25,7 +25,6 @@ internal static class CliExtensionHost
         }
         foreach (var status in runtime.List().Where(s => s.Phase == ExtensionPhase.Failed))
             await Console.Error.WriteLineAsync($"[扩展 {status.Id}] {status.Error}");
-        manager.Backends = runtime.Backends;
         manager.BindKernel = (project, _) => runtime.Bind(new KernelHost("cli", project.Path) { CheckpointsMode = checkpointsMode });
         return runtime;
     }

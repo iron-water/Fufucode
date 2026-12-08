@@ -4,17 +4,6 @@ using System.Text.Json;
 
 internal static class CliUiTests
 {
-    public static void CheckWave5ReportDtos(JsonElement usage, JsonElement changes)
-    {
-        var counter = usage.GetProperty("report").GetProperty("session").GetProperty("totalTokens");
-        var file = changes.GetProperty("report").GetProperty("files")[0];
-        if (counter.GetProperty("value").ValueKind != JsonValueKind.Null || counter.GetProperty("knownSubtotal").GetInt64() != 18 ||
-            file.GetProperty("isNew").ValueKind != JsonValueKind.True || file.GetProperty("isDeleted").ValueKind != JsonValueKind.False ||
-            file.GetProperty("isBinary").ValueKind != JsonValueKind.False || file.GetProperty("toolCallIds").GetArrayLength() != 1)
-            throw new Exception("Wave5 consumer DTOs hid unknown values or change flags.");
-        Console.WriteLine("PASS A8 CliUiTests consumer DTO keeps unknown usage and explicit file flags");
-    }
-
     public static async Task RunAsync(string root)
     {
         var binary = new DirectoryInfo(AppContext.BaseDirectory);

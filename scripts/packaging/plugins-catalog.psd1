@@ -122,53 +122,6 @@
             Keep = @()
         }
         @{
-            Id = 'backend.pi'
-            Project = 'ext/backend-pi/Fufucode.Extensions.Pi.csproj'
-            Dll = 'Fufucode.Extensions.Pi.dll'
-            StageSubdir = 'ext/backend.pi'
-            BundledInNativeSetup = $false
-            AlsoDistZip = $true
-            Keep = @()
-            CopySubdirs = @('bridge')
-        }
-        @{
-            Id = 'backend.omp'
-            Project = 'ext/backend-omp/Fufucode.Extensions.Omp.csproj'
-            Dll = 'Fufucode.Extensions.Omp.dll'
-            StageSubdir = 'ext/backend.omp'
-            BundledInNativeSetup = $false
-            AlsoDistZip = $true
-            # OMP 与 Pi 共用同一套 RPC 实现，backend.omp 的载荷里必须保留 Fufucode.Extensions.Pi.dll。
-            Keep = @('Fufucode.Extensions.Pi.dll', 'Fufucode.Extensions.Pi.pdb')
-        }
-        @{
-            Id = 'backend.claude'
-            Project = 'ext/backend-claude/Fufucode.Extensions.Claude.csproj'
-            Dll = 'Fufucode.Extensions.Claude.dll'
-            StageSubdir = 'ext/backend.claude'
-            BundledInNativeSetup = $false
-            AlsoDistZip = $true
-            Keep = @()
-        }
-        @{
-            Id = 'backend.codex'
-            Project = 'ext/backend-codex/Fufucode.Extensions.Codex.csproj'
-            Dll = 'Fufucode.Extensions.Codex.dll'
-            StageSubdir = 'ext/backend.codex'
-            BundledInNativeSetup = $false
-            AlsoDistZip = $true
-            Keep = @()
-        }
-        @{
-            Id = 'backend.dsh'
-            Project = 'ext/backend-dsh/Fufucode.Extensions.Dsh.csproj'
-            Dll = 'Fufucode.Extensions.Dsh.dll'
-            StageSubdir = 'ext/backend.dsh'
-            BundledInNativeSetup = $false
-            AlsoDistZip = $true
-            Keep = @()
-        }
-        @{
             Id = 'diagram.plantuml'
             Project = 'ext/diagram-plantuml/Fufucode.Extensions.DiagramPlantUml.csproj'
             Dll = 'Fufucode.Extensions.DiagramPlantUml.dll'

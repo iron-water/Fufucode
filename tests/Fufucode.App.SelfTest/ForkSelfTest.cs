@@ -43,8 +43,7 @@ internal static class ForkSelfTest
             foreach (var message in seeded) journal.Append(new("message", Message: message));
             store.UpdateSessionFile(session.Id, file);
 
-            var manager = new PersistentSessionManager(string.Empty, string.Empty, layout,
-                requireApprovalBridge: false);
+            var manager = new PersistentSessionManager(layout);
             var opened = await manager.ResumeAsync(session.Id);
             try
             {

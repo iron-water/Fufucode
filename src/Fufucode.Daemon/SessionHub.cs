@@ -110,9 +110,7 @@ internal sealed class SessionHub(HostServices services, TimeSpan idleGrace) : IA
             if (!args.Trust) throw new InvalidOperationException("project-trust-required");
             manager.SetProjectTrustDecision(path, ProjectTrustDecision.Trust);
         }
-        var backend = string.IsNullOrWhiteSpace(args.Backend) ? manager.PreferredBackend : BackendCapabilities.Parse(args.Backend);
-        if (!services.IsBackendAvailable(backend))
-            throw new InvalidOperationException($"后端 '{BackendCapabilities.For(backend).Name}' 未安装或不可用。");
+        if (!string.IsNullOrWhiteSpace(args.Backend)) BackendCapabilities.Parse(args.Backend);
         HubSession session;
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -120,7 +118,7 @@ internal sealed class SessionHub(HostServices services, TimeSpan idleGrace) : IA
             ObjectDisposedException.ThrowIf(_disposed, this);
             PersistentSession created;
             using (services.Launches.Use(SessionLaunch.Of(args.Environment, args.CheckpointsMode, args.MaxIterations, args.Execution)))
-                created = await manager.CreateAsync(path, args.Name, cancellationToken, backend).ConfigureAwait(false);
+                created = await manager.CreateAsync(path, args.Name, cancellationToken).ConfigureAwait(false);
             session = Track(created);
         }
         finally { _gate.Release(); }

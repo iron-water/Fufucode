@@ -1,14 +1,8 @@
 using System.Text.Json;
 using Fufucode.Core;
-using Fufucode.Pi;
 
 internal static class SettingsAndDiagnosticsTests
 {
-    private sealed class FixtureCredential : ICredentialResolver
-    {
-        public ValueTask<string?> ResolveAsync(string name, CancellationToken cancellationToken = default) =>
-            ValueTask.FromResult<string?>(name == "FUFUCODE_TEST_KEY" ? "private-fixture-key" : null);
-    }
     private static void Check(bool condition, string name)
     {
         if (!condition) throw new Exception(name);
@@ -106,52 +100,10 @@ internal static class SettingsAndDiagnosticsTests
         return layout;
     }
 
-    public static async Task RunAsync(string root, string fake, string dotnet)
+    /// <summary>诊断日志脱敏、导出与凭据管理器回归（不启动任何后端）。</summary>
+    public static async Task RunAsync(string root)
     {
         var layout = await RunSettingsAsync(root);
-
-        var sessionLayout = new AppDataLayout(Path.Combine(root, "tmp", "m6-session-settings", Guid.NewGuid().ToString("N")));
-        var projectPath = Path.Combine(sessionLayout.Root, "project");
-        Directory.CreateDirectory(projectPath);
-        var manager = new PersistentSessionManager(dotnet, fake, sessionLayout,
-            requireApprovalBridge: false, credentialResolver: new FixtureCredential()) { Backends = TestBackends.All };
-        manager.Settings.Update(s => s with { SelectedModel = "fixture/fixture-model", ThinkingLevel = "medium",
-            ProxyUrl = "http://localhost:7890", Endpoint = new CompatibleEndpoint("fixture",
-                "https://example.test/v1", "fixture-model", "FUFUCODE_TEST_KEY") });
-        string sessionId;
-        await using (var session = await manager.CreateAsync(projectPath, backend: BackendId.Pi))
-        {
-            sessionId = session.Session.Id;
-            Check(session.Chat.CurrentModel == "fixture/fixture-model",
-                "M6 new session adapter exposes the model selected after startup");
-            var state = (await session.Coordinator.QueryStateAsync()).Data!.Value;
-            Check(state.GetProperty("model").GetProperty("provider").GetString() == "fixture" &&
-                state.GetProperty("model").GetProperty("id").GetString() == "fixture-model" &&
-                state.GetProperty("thinkingLevel").GetString() == "medium" &&
-                state.GetProperty("proxy").GetString() == "http://localhost:7890" &&
-                state.GetProperty("fixtureKeyPresent").GetBoolean(),
-                "M6 new session applies model, thinking, proxy and resolved endpoint key");
-            var models = File.ReadAllText(Path.Combine(sessionLayout.LegacyPiAgentDirectory, "models.json"));
-            Check(models.Contains("$FUFUCODE_TEST_KEY", StringComparison.Ordinal) &&
-                !models.Contains("private-fixture-key", StringComparison.Ordinal),
-                "M6 Pi models file references the process variable without writing its value");
-        }
-        manager.Settings.Update(s => s with { SelectedModel = "other/changed", ThinkingLevel = "high" });
-        await using (var resumed = await manager.ResumeAsync(sessionId))
-        {
-            var state = (await resumed.Coordinator.QueryStateAsync()).Data!.Value;
-            Check(!state.GetProperty("commandOrder").EnumerateArray().Any(x => x.GetString() == "set_model"),
-                "M6 resume does not replace the session model from current app preferences");
-        }
-        manager.Settings.Update(s => s with { SelectedModel = null, ThinkingLevel = null, Endpoint = null });
-        await using (var withoutEndpoint = await manager.CreateAsync(projectPath, backend: BackendId.Pi))
-        {
-            var models = File.ReadAllText(Path.Combine(sessionLayout.LegacyPiAgentDirectory, "models.json"));
-            using var parsed = JsonDocument.Parse(models);
-            Check(!parsed.RootElement.GetProperty("providers").TryGetProperty("fixture", out _) &&
-                !File.Exists(Path.Combine(sessionLayout.AgentDirectory, "fufucode-provider.txt")),
-                "M6 removing endpoint removes only its owned Pi provider");
-        }
 
         var marker = "sensitive-prompt-42";
         string logPath;
@@ -159,9 +111,7 @@ internal static class SettingsAndDiagnosticsTests
         {
             logPath = log.FilePath;
             log.Record(new PiDiagnosticEvent(DateTimeOffset.UtcNow, marker, marker, marker, 1, null, marker));
-            await using var client = await PiRpcClient.StartAsync(new PiRpcOptions(dotnet, [fake], root,
-                DiagnosticSink: log));
-            await client.RequestAsync("prompt", JsonSerializer.SerializeToElement(new { message = marker }));
+            log.Record(new PiDiagnosticEvent(DateTimeOffset.UtcNow, "request_completed", "req-1", "prompt", 3, null, null));
             var liveDeadline = DateTimeOffset.UtcNow.AddSeconds(5);
             IReadOnlyList<PiDiagnosticEvent> live = [];
             while (DateTimeOffset.UtcNow < liveDeadline)

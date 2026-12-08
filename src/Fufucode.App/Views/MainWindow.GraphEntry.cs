@@ -38,7 +38,7 @@ public partial class MainWindow
         _settingsReturnPage = AppPage.Graph;
         _lastWorkMode = AppPage.Graph;
         _dockLayout = new();
-        _projectOnlyManager ??= new PersistentSessionManager(string.Empty, string.Empty, GraphLayout);
+        _projectOnlyManager ??= new PersistentSessionManager(GraphLayout);
         BuildGraphEntry();
         if (_vm is { } vm) vm.CurrentPage = AppPage.Graph;
         UpdatePageHost();

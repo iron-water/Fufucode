@@ -155,7 +155,7 @@ internal static class ClaudeBackendIntegrationTests
         Environment.SetEnvironmentVariable("FAKE_CLAUDE_MODE", "tool");
         try
         {
-            var manager = new PersistentSessionManager("", "", layout, claudeExecutablePath: fakeClaude) { Backends = TestBackends.All };
+            var manager = new PersistentSessionManager(layout, claudeExecutablePath: fakeClaude) { Backends = TestBackends.All };
             await using var session = await manager.CreateAsync(scratch, "Tool Allow", backend: BackendId.Claude);
 
             ExtensionUiRequest? receivedReq = null;
@@ -189,7 +189,7 @@ internal static class ClaudeBackendIntegrationTests
         Environment.SetEnvironmentVariable("FAKE_CLAUDE_MODE", "tool");
         try
         {
-            var manager = new PersistentSessionManager("", "", layout, claudeExecutablePath: fakeClaude) { Backends = TestBackends.All };
+            var manager = new PersistentSessionManager(layout, claudeExecutablePath: fakeClaude) { Backends = TestBackends.All };
             await using var session = await manager.CreateAsync(scratch, "Tool Deny", backend: BackendId.Claude);
 
             ExtensionUiRequest? receivedReq = null;

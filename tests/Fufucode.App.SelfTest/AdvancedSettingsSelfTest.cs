@@ -32,8 +32,7 @@ public static class AdvancedSettingsSelfTest
             var store = new AppSettingsStore(new AppDataLayout(root));
             var vm = new SettingsPageViewModel();
             vm.Attach(new(store, true, () => null, null, null, root, null, () => null, () => null,
-                () => [], () => null, () => root, _ => Task.CompletedTask, _ => Task.CompletedTask,
-                () => "unavailable", () => "unavailable"));
+                () => null, () => root, _ => Task.CompletedTask, _ => Task.CompletedTask));
             Check(vm.FilteredCategories.Any(c => c.Id == "advanced" && c.Title == "高级" && !c.CanMoveTier),
                 "「高级」是固定的一级菜单");
             vm.SelectCategory("advanced");

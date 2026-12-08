@@ -38,7 +38,7 @@ internal static class NativeGraphInteractionSelfTest
         var service = (GraphProjectService)window.GraphServiceForTesting!;
         var vm = window.GraphModelForTesting!;
         var project = service.ReadSnapshot();
-        var manager = new PersistentSessionManager("", "", new AppDataLayout(Program.SelfTestDataRoot));
+        var manager = new PersistentSessionManager(new AppDataLayout(Program.SelfTestDataRoot));
         manager.SetProjectTrustDecision(project.ProjectPath, ProjectTrustDecision.DoNotTrust);
         var first = service.UpsertModule(null, null, "架构规划", "尚未实现的项目职责", []);
         service.UpsertModule(null, first.Id, "执行边界", "独立模块", []);

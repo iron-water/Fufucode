@@ -65,11 +65,8 @@ public partial class MainWindow : Window
     // 自测接缝：注入重启操作与信任询问，验证失败后的无活动会话/遮罩/重试行为。
     internal Func<CancellationToken, Task>? RestartOperationForTesting;
     internal Func<ProjectTrustStatus, Task<ProjectTrustDecision?>>? AskTrustForTesting;
-    // 自测接缝：注入启动打开操作与“停用扩展”移除动作（验证启动失败遮罩流程）。
+    // 自测接缝：注入启动打开操作（验证启动失败遮罩流程）。
     internal Func<CancellationToken, Task<RealSessionHost>>? OpenHostForTesting;
-    internal Action<string>? DisableExtensionForTesting;
-    // 启动失败的扩展路径（UserExtensionLoadException / ProjectExtensionNotTrustedException）。
-    private string? _startupFailedExtensionPath;
     // 页面视图常驻：导航往返不重建，保住时间线滚动位置与 InputBox 的 Tunnel/preedit 接线。
     private readonly Views.ChatPage _chatPage = new();
     private readonly Views.SettingsPage _settingsPage = new();
@@ -282,7 +279,6 @@ public partial class MainWindow : Window
         var host = _host;
         var projectManager = host?.Manager ?? _projectOnlyManager;
         var layout = projectManager?.Layout;
-        var (nodeHint, cliHint) = RuntimePathHints();
         var context = new SettingsPageViewModel.Context(
             Store: projectManager?.Settings ?? _settingsStore,
             IsMock: _options.Mode == AppSessionMode.Mock,
@@ -328,15 +324,12 @@ public partial class MainWindow : Window
             LogsDirectory: layout?.LogsDirectory,
             ApprovalText: () => host is null ? null : host.Current.Coordinator.ApprovalAvailability.ToString(),
             ApprovalDiagnostic: () => host?.Current.Coordinator.ApprovalDiagnostic,
-            ActiveExtensionPaths: () => host?.ActiveExtensionPaths.ToArray() ?? [],
             LastStartupFailure: () => _lastStartupFailure,
             ProjectPath: () => host?.ProjectPath ?? _options.ProjectPath ?? "(未选择项目)",
             OpenFolder: OpenFolderAsync,
             CopyText: text => Clipboard is { } clipboard
                 ? Avalonia.Input.Platform.ClipboardExtensions.SetTextAsync(clipboard, text)
                 : Task.CompletedTask,
-            PiVersion: () => DiagnosticsSummary.ResolvePiVersion(cliHint),
-            NodeVersion: () => DiagnosticsSummary.ResolveNodeVersion(nodeHint),
             UsesEndpointModelIds: host is { HasLiveSession: true } && host.Current.Session.Backend == BackendId.NativeCSharp);
         vm.Settings.ExtensionRuntimeAccessor = () => _extensionHost?.Runtime;
         vm.Settings.Attach(context);
@@ -347,20 +340,6 @@ public partial class MainWindow : Window
             // 设置页「立即重启」成功后的同进程应用（重启失败/未走到 attach 时下一周期再判）。
             _settingsApplyModelAfterRestart = false;
             vm.Settings.ApplySavedModelIfIdle();
-        }
-    }
-
-    /// <summary>关于页版本探测用的运行时路径提示：完整解析失败时退回显式覆盖参数（不抛）。</summary>
-    private (string? Node, string? Cli) RuntimePathHints()
-    {
-        try
-        {
-            var (node, cli) = RealSessionBootstrap.ResolveRuntime(_options);
-            return (node, cli);
-        }
-        catch (Exception)
-        {
-            return (_options.PiNodePath, _options.PiCliPath);
         }
     }
 
@@ -559,20 +538,10 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            // 启动失败（扩展加载失败会导致 Pi 启动即退出）——记入诊断摘要的 LastStartupFailure。
+            // 启动失败记入诊断摘要的 LastStartupFailure。
             _lastStartupFailure = ex.GetBaseException().Message;
-            _startupFailedExtensionPath = ex switch
-            {
-                UserExtensionLoadException load => load.ExtensionPath,
-                ProjectExtensionNotTrustedException trust => trust.ExtensionPath,
-                _ => null,
-            };
-            ShowStartup(_startupFailedExtensionPath is { } extPath
-                    ? $"扩展 {System.IO.Path.GetFileName(extPath)} 加载失败：{_lastStartupFailure}"
-                    : "启动失败：" + _lastStartupFailure,
-                inProgress: false);
+            ShowStartup("启动失败：" + _lastStartupFailure, inProgress: false);
             StartupRetryButton.IsVisible = true;
-            StartupDisableExtensionButton.IsVisible = _startupFailedExtensionPath is not null;
             StartupOpenOtherButton.IsVisible = true;
         }
     }
@@ -588,7 +557,6 @@ public partial class MainWindow : Window
         StartupRecentProjects.ItemsSource = recent;
         // 从失败/未信任态转入：隐藏原操作按钮。
         StartupRetryButton.IsVisible = false;
-        StartupDisableExtensionButton.IsVisible = false;
         StartupOpenOtherButton.IsVisible = false;
     }
 
@@ -735,29 +703,7 @@ public partial class MainWindow : Window
     private async void StartupRetryButton_Click(object? sender, RoutedEventArgs e)
     {
         StartupRetryButton.IsVisible = false;
-        StartupDisableExtensionButton.IsVisible = false;
         await (_startupRetry ?? BootstrapRealAsync)();
-    }
-
-    /// <summary>启动期扩展加载失败：把该扩展从持久启用列表移除后重开（不再触它）。</summary>
-    private async void StartupDisableExtensionButton_Click(object? sender, RoutedEventArgs e)
-    {
-        StartupDisableExtensionButton.IsVisible = false;
-        var path = _startupFailedExtensionPath;
-        _startupFailedExtensionPath = null;
-        if (path is not null)
-        {
-            if (DisableExtensionForTesting is { } testDisable)
-            {
-                testDisable(path);
-            }
-            else
-            {
-                RealSessionHost.DisableExtension(_options, path);
-            }
-        }
-
-        await BootstrapRealAsync();
     }
 
     /// <summary>项目信任询问：模态对话框返回决定；点 X 放弃（null）。</summary>
@@ -792,10 +738,7 @@ public partial class MainWindow : Window
             RecentProjects: ProjectPreferences.LoadRecent(host.Manager.Metadata)
                 .Where(path => !ProjectArchive.IsArchivedPath(host.Manager.Metadata, path) &&
                     !ScratchWorkspace.Matches(_options.CreateAppDataLayout(), path))
-                .ToArray(),
-            NewSessionBackends: BuildNewSessionBackendOptions(host),
-            NewSessionWithBackendRequested: key => WorkMode == AppPage.Graph
-                ? NewGraphAsync() : SwitchSessionAsync(null, BackendCapabilities.Parse(key)));
+                .ToArray());
 
         AttachSession(host.Chat, BuildSessionItems(host), callbacks,
             new RealPromptSteering(host), page);
@@ -988,14 +931,13 @@ public partial class MainWindow : Window
     /// 当前项目里可复用的空会话：同一后端、既没有名字也没有用户消息、未归档，
     /// 并且不是当前会话。找不到时返回 null，由调用方新建。
     /// </summary>
-    private SessionRecord? FindReusableEmptySession(BackendId backend)
+    private SessionRecord? FindReusableEmptySession()
     {
         if (_host is null) return null;
         var metadata = _host.Manager.Metadata;
         var archivedProjects = ProjectArchive.LoadSet(metadata);
         return _host.Sessions.FirstOrDefault(record =>
             record.Id != _host.Current.Session.Id &&
-            record.Backend == backend &&
             string.IsNullOrWhiteSpace(record.Name) &&
             !SessionPresentation.Load(metadata, record.Id).HasUserMessage &&
             !SessionArchive.IsArchived(metadata, record, archivedProjects) &&
@@ -1003,7 +945,7 @@ public partial class MainWindow : Window
     }
 
     /// <summary>切换（或新建）会话：先落当前草稿，换会话后整体重建视图模型。</summary>
-    private async Task SwitchSessionAsync(string? sessionId, BackendId? requestedBackend = null)
+    private async Task SwitchSessionAsync(string? sessionId)
     {
         if (_switching || _restarting || _host is null || _closed)
         {
@@ -1019,13 +961,6 @@ public partial class MainWindow : Window
         NavigationProgress.IsVisible = true;
         try
         {
-            // 新建聊天不再弹后端选择窗：直接使用设置里的默认 Agent 内核。
-            var newBackend = BackendId.NativeCSharp;
-            string? backendNote = null;
-            if (sessionId is null)
-            {
-                (newBackend, backendNote) = ResolveNewSessionBackend(requestedBackend);
-            }
             if (!await ConfirmLeaveSettingsAsync())
             {
                 if (_vm is { } retained)
@@ -1048,10 +983,10 @@ public partial class MainWindow : Window
                     {
                         // 已经有一个还没发消息的空会话时直接复用它，
                         // 避免归档后每次“新建”都在项目里堆一条空会话。
-                        if (FindReusableEmptySession(newBackend) is { } empty)
+                        if (FindReusableEmptySession() is { } empty)
                             await _host!.SwitchToAsync(empty.Id, _bootstrapCts.Token);
                         else
-                            await _host!.NewSessionAsync(cancellationToken: _bootstrapCts.Token, backend: newBackend);
+                            await _host!.NewSessionAsync(cancellationToken: _bootstrapCts.Token);
                     }
                     else
                     {
@@ -1069,7 +1004,6 @@ public partial class MainWindow : Window
             Integration.SessionWindowRegistry.TryUnregisterOwner(previousSessionId, this);
             Integration.SessionWindowRegistry.RegisterOwner(_host.Current.Session.Id, _host, this);
             await AttachRealSessionLoadedAsync();
-            if (backendNote is not null) _vm?.Timeline.AddNotification(backendNote);
             HideStartupOverlay();
             ScrollToEnd();
             Integration.SessionChangeBus.Publish(this);

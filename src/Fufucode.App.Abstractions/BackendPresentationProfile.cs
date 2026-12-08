@@ -33,26 +33,6 @@ public sealed record BackendPresentationProfile(
     public static readonly BackendPresentationProfile Fumo =
         new("FUMO", 120, 400, 250, 100, false, true);
 
-    /// <summary>Pi：RPC 子进程，需要等 prompt 回执。</summary>
-    public static readonly BackendPresentationProfile Pi =
-        new("Pi", 250, 500, 400, 150, false, true);
-
-    /// <summary>OMP：独立 CLI 进程，启动比 Pi 慢。</summary>
-    public static readonly BackendPresentationProfile Omp =
-        new("OMP", 350, 600, 450, 150, true, true);
-
-    /// <summary>Claude：官方 CLI 冷启动可能数秒。</summary>
-    public static readonly BackendPresentationProfile Claude =
-        new("Claude", 400, 800, 500, 150, true, true);
-
-    /// <summary>Codex：外部 harness 连接。</summary>
-    public static readonly BackendPresentationProfile Codex =
-        new("Codex", 600, 1000, 600, 200, true, false);
-
-    /// <summary>DSH：外部 harness 连接。</summary>
-    public static readonly BackendPresentationProfile Dsh =
-        new("DSH", 600, 1000, 600, 200, true, false);
-
     /// <summary>自测/演示会话：事件由脚本即时产生，不需要额外等待提示。</summary>
     public static readonly BackendPresentationProfile Scripted =
         new("session", 0, 0, 200, 0, false, true);

@@ -56,16 +56,9 @@ public sealed class RealSessionHost : IAsyncDisposable
         var appDataLayout = layout ?? new AppDataLayout(options.AppDataRootOverride);
         Fufucode.Core.Diagnostics.StartupProbe.Mark("host.project", projectPath);
 
-        var (node, cli) = RealSessionBootstrap.ResolveRuntime(options, required: false);
-        Fufucode.Core.Diagnostics.StartupProbe.Mark("host.runtime", "six backend runtimes probed");
-
         // 仅用于元数据、设置与信任状态；会话与无头后端扩展全部由 FumoHost 单点持有（App 不再加载 fumo 部件）。
         var extHost = AppExtensionHost.TryGet(appDataLayout.Root);
-        var manager = new PersistentSessionManager(node, cli, appDataLayout,
-            ompExecutablePath: RealSessionBootstrap.ResolveOmpRuntime(options),
-            claudeExecutablePath: RealSessionBootstrap.ResolveClaudeRuntime(options),
-            codexExecutablePath: RealSessionBootstrap.ResolveCodexRuntime(options),
-            dshExecutablePath: RealSessionBootstrap.ResolveDshRuntime(options))
+        var manager = new PersistentSessionManager(appDataLayout)
         {
             ClientName = "app",
         };
@@ -73,11 +66,6 @@ public sealed class RealSessionHost : IAsyncDisposable
 
         var project = manager.Metadata.GetOrCreateProject(projectPath);
         Fufucode.Core.Diagnostics.StartupProbe.Mark("host.project-metadata", project.Id);
-
-        var enabled = ExtensionPreferences.LoadEnabled(manager.Metadata, project.Id);
-        var (existingPaths, missingPaths) = FilterExisting(enabled);
-        manager.UserExtensionPaths = existingPaths;
-        Fufucode.Core.Diagnostics.StartupProbe.Mark("host.extensions", $"{existingPaths.Length} enabled, {missingPaths.Length} missing");
 
         var trustStatus = manager.GetProjectTrustStatus(project.Path);
         if (trustStatus.RequiresDecision)
@@ -101,8 +89,7 @@ public sealed class RealSessionHost : IAsyncDisposable
         }
         else if (options.NewSession)
         {
-            var preferredBackend = options.Backend ?? manager.PreferredBackend;
-            session = await CreateRemoteAsync(manager, remoteOptions, projectPath, null, preferredBackend, cancellationToken)
+            session = await CreateRemoteAsync(manager, remoteOptions, projectPath, null, cancellationToken)
                 .ConfigureAwait(false);
         }
         else
@@ -110,13 +97,11 @@ public sealed class RealSessionHost : IAsyncDisposable
             var archivedProjects = ProjectArchive.LoadSet(manager.Metadata);
             var presentations = SessionPresentation.LoadAll(manager.Metadata);
             var existing = manager.Metadata.ListSessions(project.Id)
-                .Where(s => (options.Backend is null || s.Backend == options.Backend) &&
-                            !SessionArchive.IsArchived(presentations, s, archivedProjects))
+                .Where(s => !SessionArchive.IsArchived(presentations, s, archivedProjects))
                 .ToArray();
             if (existing.Length == 0)
             {
-                var preferredBackend = options.Backend ?? manager.PreferredBackend;
-                session = await CreateRemoteAsync(manager, remoteOptions, projectPath, null, preferredBackend, cancellationToken)
+                session = await CreateRemoteAsync(manager, remoteOptions, projectPath, null, cancellationToken)
                     .ConfigureAwait(false);
             }
             else
@@ -127,21 +112,11 @@ public sealed class RealSessionHost : IAsyncDisposable
                         .ConfigureAwait(false);
                 }
                 catch (Exception error) when (error is not ProjectTrustDecisionRequiredException
-                                              and not UserExtensionLoadException
-                                              and not ProjectExtensionNotTrustedException
                                               and not OperationCanceledException)
                 {
                     diagnostic = $"恢复最近会话失败（{error.GetBaseException().Message}），已新建会话。";
-                    try
-                    {
-                        session = await CreateRemoteAsync(manager, remoteOptions, projectPath, null, existing[0].Backend, cancellationToken)
-                            .ConfigureAwait(false);
-                    }
-                    catch (HostRequestException) when (existing[0].Backend != BackendId.NativeCSharp)
-                    {
-                        session = await CreateRemoteAsync(manager, remoteOptions, projectPath, null, BackendId.NativeCSharp, cancellationToken)
-                            .ConfigureAwait(false);
-                    }
+                    session = await CreateRemoteAsync(manager, remoteOptions, projectPath, null, cancellationToken)
+                        .ConfigureAwait(false);
                 }
             }
         }
@@ -153,17 +128,7 @@ public sealed class RealSessionHost : IAsyncDisposable
         return new RealSessionHost(manager, project, clientId, remoteOptions, session)
         {
             Diagnostic = diagnostic,
-            EnabledExtensionPaths = enabled,
-            ActiveExtensionPaths = session.Session.Backend == BackendId.Pi ? existingPaths : [],
-            SkippedMissingExtensionPaths = missingPaths,
         };
-    }
-
-    internal bool IsBackendAvailable(BackendId backend)
-    {
-        if (backend == BackendId.NativeCSharp) return true;
-        return AppExtensionHost.TryGet(_manager.Layout.Root)?.IsBackendAvailable(backend)
-            ?? _manager.IsBackendAvailable(backend);
     }
 
     private static async Task<RemoteAppSession> OpenRemoteAsync(PersistentSessionManager manager,
@@ -183,14 +148,13 @@ public sealed class RealSessionHost : IAsyncDisposable
     }
 
     private static async Task<RemoteAppSession> CreateRemoteAsync(PersistentSessionManager manager,
-        RemoteSessionOptions options, string projectPath, string? name, BackendId backend,
+        RemoteSessionOptions options, string projectPath, string? name,
         CancellationToken cancellationToken)
     {
         try
         {
-            var storageId = BackendCapabilities.StorageId(backend);
             var remote = await RemoteSession.CreateAsync(options,
-                new HostCreateArgs(projectPath, Name: name, Backend: storageId), cancellationToken).ConfigureAwait(false);
+                new HostCreateArgs(projectPath, Name: name), cancellationToken).ConfigureAwait(false);
             return LiveSessionPool.Register(manager, new RemoteAppSession(remote, manager.Metadata));
         }
         catch (HostRequestException ex) when (ex.Error == "project-trust-required")
@@ -209,19 +173,16 @@ public sealed class RealSessionHost : IAsyncDisposable
         return new RealSessionHost(_manager, _project, clientId, options, session)
         {
             Diagnostic = Diagnostic,
-            EnabledExtensionPaths = EnabledExtensionPaths.ToArray(),
-            ActiveExtensionPaths = ActiveExtensionPaths.ToArray(),
-            SkippedMissingExtensionPaths = SkippedMissingExtensionPaths.ToArray(),
         };
     }
 
     /// <summary>为侧聊新建独立订阅的远端会话。</summary>
     internal Task<RemoteAppSession> CreateSideSessionAsync(string? name = "侧聊",
-        BackendId backend = BackendId.NativeCSharp, CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         var sideOptions = _remoteOptions with { ClientId = _clientId + "-side-" + Interlocked.Increment(ref _windowSequence) };
-        return CreateRemoteAsync(_manager, sideOptions, _project.Path, name, backend, cancellationToken);
+        return CreateRemoteAsync(_manager, sideOptions, _project.Path, name, cancellationToken);
     }
 
     /// <summary>在宿主中分叉指定会话并打开新的独立订阅。</summary>
@@ -239,8 +200,7 @@ public sealed class RealSessionHost : IAsyncDisposable
     public static void SaveTrustDecision(AppOptions options, ProjectTrustStatus status,
         ProjectTrustDecision decision, AppDataLayout? layout = null)
     {
-        var manager = new PersistentSessionManager(string.Empty, string.Empty,
-            layout ?? new AppDataLayout(options.AppDataRootOverride));
+        var manager = new PersistentSessionManager(layout ?? new AppDataLayout(options.AppDataRootOverride));
         manager.SetProjectTrustDecision(status.ProjectPath, decision);
     }
 
@@ -259,33 +219,6 @@ public sealed class RealSessionHost : IAsyncDisposable
             try { await _hostClient.FocusSessionAsync(sessionId).ConfigureAwait(false); }
             catch { }
         });
-    }
-
-    public IReadOnlyList<string> ActiveExtensionPaths { get; private set; } = [];
-    public IReadOnlyList<string> EnabledExtensionPaths { get; private set; } = [];
-    public IReadOnlyList<string> SkippedMissingExtensionPaths { get; private set; } = [];
-
-    public static void DisableExtension(AppOptions options, string extensionPath, AppDataLayout? layout = null)
-    {
-        var manager = new PersistentSessionManager(string.Empty, string.Empty,
-            layout ?? new AppDataLayout(options.AppDataRootOverride));
-        var projectPath = AppDataLayout.NormalizeProjectPath(options.ProjectPath ?? Environment.CurrentDirectory);
-        var project = manager.Metadata.GetOrCreateProject(projectPath);
-        var enabled = ExtensionPreferences.LoadEnabled(manager.Metadata, project.Id)
-            .Where(p => !PathEquals(p, extensionPath)).ToArray();
-        ExtensionPreferences.SaveEnabled(manager.Metadata, project.Id, enabled);
-    }
-
-    internal static (string[] Existing, string[] Missing) FilterExisting(IReadOnlyList<string> paths)
-    {
-        var existing = new List<string>();
-        var missing = new List<string>();
-        foreach (var path in paths)
-        {
-            if (File.Exists(path) || Directory.Exists(path)) existing.Add(path);
-            else missing.Add(path);
-        }
-        return (existing.ToArray(), missing.ToArray());
     }
 
     internal static bool PathEquals(string a, string b) =>
@@ -324,11 +257,10 @@ public sealed class RealSessionHost : IAsyncDisposable
     }
 
     /// <summary>新建会话并切换过去；旧订阅保留到本窗口关闭，不取消后台回合。</summary>
-    public async Task NewSessionAsync(string? name = null, CancellationToken cancellationToken = default,
-        BackendId backend = BackendId.NativeCSharp)
+    public async Task NewSessionAsync(string? name = null, CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        var next = await CreateRemoteAsync(_manager, _remoteOptions, _project.Path, name, backend, cancellationToken)
+        var next = await CreateRemoteAsync(_manager, _remoteOptions, _project.Path, name, cancellationToken)
             .ConfigureAwait(false);
         await ReplaceAsync(next).ConfigureAwait(false);
     }
@@ -405,7 +337,6 @@ public sealed class RealSessionHost : IAsyncDisposable
         _current = next;
         _sessionReleased = false;
         _retained[_current.Session.Id] = _current;
-        ActiveExtensionPaths = next.Session.Backend == BackendId.Pi ? _manager.UserExtensionPaths : [];
         Diagnostic = null;
         return Task.CompletedTask;
     }

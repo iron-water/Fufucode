@@ -527,16 +527,6 @@ public partial class MainWindow
         NotifySessionChanged();
     }
 
-    private static string BackendFolder(Fufucode.Core.BackendId backend) => backend switch
-    {
-        Fufucode.Core.BackendId.Omp => "omp",
-        Fufucode.Core.BackendId.Claude => "claude",
-        Fufucode.Core.BackendId.Codex => "codex",
-        Fufucode.Core.BackendId.Dsh => "dsh",
-        Fufucode.Core.BackendId.Pi => string.Empty,
-        _ => "fumo",
-    };
-
     private bool HasUserMessage(Fufucode.Core.SessionRecord session) =>
         SessionPresence.HasUserMessage(MetadataOrMock(), session);
 
@@ -642,9 +632,6 @@ public partial class MainWindow
             if (args.PropertyName == nameof(ViewModels.SettingsPageViewModel.CurrentPageId) &&
                 _shortcutsPage.ActiveGroup != vm.Settings.ShortcutsGroupId)
                 _shortcutsPage.SyncGroup(vm.Settings.ShortcutsGroupId);
-            // 设置里改了默认后端：会话管理“新建会话”条上的当前后端同步刷新。
-            if (args.PropertyName == nameof(ViewModels.SettingsPageViewModel.BackendStatusText))
-                RefreshNewSessionBackends();
         };
         vm.Settings.StorageContent = _storagePage;
         // 设置 → 已归档：项目/会话归档管理。宿主更换或数据根变化时重建控件。

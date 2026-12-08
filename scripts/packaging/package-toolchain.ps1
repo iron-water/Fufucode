@@ -1,5 +1,5 @@
 ﻿<#
-可选工具链打包器：与后端插件同级，为 node / bun / python / git-bash / pi 生成
+可选工具链打包器：为 node / bun / python / git-bash 生成
 可下载的纯净运行时分发包。主安装包不包含任何工具链。
 
 规则：
@@ -12,12 +12,11 @@
   out/runtimes/<id>-<version>.json   （sha256 / size / 启动冒烟结果）
 
 用法：
-  pwsh scripts/packaging/package-toolchain.ps1 -Id pi
   pwsh scripts/packaging/package-toolchain.ps1 -Id node -Source "C:\Program Files\nodejs"
   pwsh scripts/packaging/package-toolchain.ps1 -Id python -Source C:\Python315
 #>
 param(
-    [Parameter(Mandatory)][ValidateSet('pi', 'node', 'bun', 'python', 'git-bash')][string]$Id,
+    [Parameter(Mandatory)][ValidateSet('node', 'bun', 'python', 'git-bash')][string]$Id,
     [string]$Source,
     [string]$Version = '1.0.0',
     [string]$OutputDirectory
@@ -37,8 +36,6 @@ $layouts = @{
     'bun'      = @{ Root = (Join-Path $env:USERPROFILE '.bun\bin'); Exe = 'bun.exe'; Smoke = @('--version') }
     'python'   = @{ Root = $null; Exe = 'python.exe'; Smoke = @('--version') }
     'git-bash' = @{ Root = (Join-Path $env:ProgramFiles 'Git'); Exe = 'bin\bash.exe'; Smoke = @('--version') }
-    # Pi 的运行时配方归插件所有：先 npm ci --prefix ext/backend-pi/runtime 生成 node_modules。
-    'pi'       = @{ Root = (Join-Path $root 'ext\backend-pi\runtime'); Exe = 'node_modules\@earendil-works\pi-coding-agent\dist\bundle\cli.js'; Smoke = @('--version') }
 }
 $layout = $layouts[$Id]
 if ([string]::IsNullOrWhiteSpace($Source)) {
@@ -70,26 +67,8 @@ if ([string]::IsNullOrWhiteSpace($Source) -or -not (Test-Path -LiteralPath $Sour
 }
 
 Write-Host "Staging $Id from $Source ..."
-if ($Id -eq 'pi') {
-    # Pi 与主包时的处理一致：复制依赖树后裁剪运行时不读取的文件。
-    Copy-Item -Path (Join-Path $Source '*') -Destination $staging -Recurse -Force
-    $removed = 0
-    Get-ChildItem -LiteralPath $staging -Recurse -File -Force | Where-Object {
-        $_.Extension -in @('.map', '.d.ts', '.ts') -or
-        ($_.Extension -in @('.md', '.markdown') -and $_.Name -notlike 'LICENSE*' -and $_.Name -notlike 'NOTICE*') -or
-        $_.FullName -match '[\\/](test|tests|__tests__|docs?|examples?)[\\/]'
-    } | ForEach-Object { $removed++; Remove-Item -LiteralPath $_.FullName -Force }
-    Get-ChildItem -LiteralPath $staging -Recurse -Directory -Force |
-        Sort-Object { $_.FullName.Length } -Descending |
-        ForEach-Object {
-            if (-not (Get-ChildItem -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue)) {
-                Remove-Item -LiteralPath $_.FullName -Force
-            }
-        }
-    Write-Host "  pruned $removed files"
-}
-elseif ($Id -eq 'node') {
-    # 只发 node.exe 与许可证；npm/npx 不是运行 Pi 所必需。
+if ($Id -eq 'node') {
+    # 只发 node.exe 与许可证；不带 npm/npx。
     Copy-Item -LiteralPath (Join-Path $Source 'node.exe') -Destination (Join-Path $staging 'node.exe')
     foreach ($extra in @('LICENSE', 'LICENSE.md', 'LICENSE.txt')) {
         if (Test-Path -LiteralPath (Join-Path $Source $extra)) {
@@ -134,12 +113,7 @@ if (-not (Test-Path -LiteralPath $exePath)) { throw "Staged payload is missing $
 # 启动冒烟：包内可执行文件必须能独立运行。
 $smokeOutput = $null
 $smokeExit = 1
-if ($Id -eq 'pi') {
-    $node = Get-Command node -ErrorAction SilentlyContinue
-    if ($node) { $smokeOutput = & $node.Source $exePath @($layout.Smoke) 2>&1; $smokeExit = $LASTEXITCODE }
-    else { Write-Warning 'Node not found on this machine; Pi smoke test skipped.'; $smokeExit = 0 }
-}
-elseif ($Id -eq 'git-bash') {
+if ($Id -eq 'git-bash') {
     $smokeOutput = & $exePath -lc 'echo ok' 2>&1; $smokeExit = $LASTEXITCODE
 }
 else {

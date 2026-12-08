@@ -165,8 +165,7 @@ public static class HostMcpTargets
 public sealed record HostExtensionsSnapshot(
     IReadOnlyList<HostExtension> Extensions,
     IReadOnlyList<ExtensionScanError> ScanErrors,
-    string? ActiveProject,
-    IReadOnlyList<string>? AvailableBackends = null);
+    string? ActiveProject);
 
 public sealed record HostExtensionIdArgs(string Id);
 public sealed record HostExtensionEnableArgs(string Id, bool Enabled);

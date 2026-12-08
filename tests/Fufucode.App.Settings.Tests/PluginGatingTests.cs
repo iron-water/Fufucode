@@ -125,11 +125,8 @@ internal static class PluginGatingTests
             LogsDirectory: null,
             ApprovalText: () => null,
             ApprovalDiagnostic: () => null,
-            ActiveExtensionPaths: () => Array.Empty<string>(),
             LastStartupFailure: () => null,
             ProjectPath: () => "(test)",
             OpenFolder: _ => Task.CompletedTask,
-            CopyText: _ => Task.CompletedTask,
-            PiVersion: () => "(test)",
-            NodeVersion: () => "(test)");
+            CopyText: _ => Task.CompletedTask);
 }

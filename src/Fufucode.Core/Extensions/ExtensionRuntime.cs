@@ -77,7 +77,6 @@ public sealed class ExtensionRuntime : IAsyncDisposable
         Register(Prompts);
         Register(Settings);
         Register(Panels);
-        Register(Backends);
         Register(Diagrams);
         State.Changed += OnStateChanged;
     }
@@ -95,7 +94,6 @@ public sealed class ExtensionRuntime : IAsyncDisposable
     public Contributions<ExtensionPromptSection> Prompts { get; } = new();
     public Contributions<ExtensionSettingsSection> Settings { get; } = new();
     public Contributions<ExtensionPanel> Panels { get; } = new();
-    public ExternalBackends Backends { get; } = new();
     public Contributions<DiagramRenderer> Diagrams { get; } = new();
 
     /// <summary>启停、激活结果或目录变化后触发；在后台线程、锁外。</summary>

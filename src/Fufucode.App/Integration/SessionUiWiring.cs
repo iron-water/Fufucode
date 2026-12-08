@@ -40,11 +40,6 @@ public static class SessionUiWiring
                         StringField(notice.Raw, "statusText") ?? string.Empty);
                     break;
                 case "setWidget":
-                    // OMP clears built-in widgets with an absent/null widgetLines payload.
-                    // A clear operation has no displayable text; don't expose its raw RPC record.
-                    if (chat is IBackendChatSession { BackendId: "omp" } &&
-                        (!notice.Raw.TryGetProperty("widgetLines", out var ompLines) || ompLines.ValueKind == JsonValueKind.Null))
-                        break;
                     var lines = notice.Raw.ValueKind == JsonValueKind.Object &&
                                 notice.Raw.TryGetProperty("widgetLines", out var widgetLines) &&
                                 widgetLines.ValueKind == JsonValueKind.Array
