@@ -76,6 +76,7 @@ using System.Runtime.CompilerServices;
 [assembly: TypeForwardedTo(typeof(global::Fufucode.Core.Backend.OpenAiCompatibleModelClient))]
 [assembly: TypeForwardedTo(typeof(global::Fufucode.Core.Backend.OpenAiResponsesModelClient))]
 [assembly: TypeForwardedTo(typeof(global::Fufucode.Core.Backend.PermissionMode))]
+[assembly: TypeForwardedTo(typeof(global::Fufucode.Core.Backend.CapacityPoolSnapshot))]
 [assembly: TypeForwardedTo(typeof(global::Fufucode.Core.Backend.ProcessCapacity))]
 [assembly: TypeForwardedTo(typeof(global::Fufucode.Core.Backend.PureAgentMessage))]
 [assembly: TypeForwardedTo(typeof(global::Fufucode.Core.Backend.PureAgentRole))]
