@@ -89,7 +89,7 @@ internal sealed class PdfPreviewView : Border
                 Children =
                 {
                     new TextBlock { Text = "PDF 文本预览", Classes = { "bodyStrong" } },
-                    new TextBlock { Text = "当前 provider 提取页面文本；扫描页视觉渲染由 PDF 页面插件提供。", Classes = { "caption" }, TextWrapping = Avalonia.Media.TextWrapping.Wrap },
+                    new TextBlock { Text = "当前 provider 提取页面文本；扫描页视觉渲染由 PDF 页面扩展提供。", Classes = { "caption" }, TextWrapping = Avalonia.Media.TextWrapping.Wrap },
                     new TreeView { ItemsSource = result.Tree },
                 },
             },

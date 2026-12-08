@@ -79,7 +79,7 @@ internal sealed class PerfSettingsView : UserControl
                     },
                 },
                 _status,
-                Heading("最近回合（插件启用后逐回合累积）"),
+                Heading("最近回合（扩展启用后逐回合累积）"),
                 _history,
             },
         };

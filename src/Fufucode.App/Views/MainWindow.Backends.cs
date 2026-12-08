@@ -24,8 +24,8 @@ public partial class MainWindow
         var name = BackendCapabilities.For(preferred).Name;
         var lead = requested is null ? "默认后端" : "所选后端";
         var tail = requested is null
-            ? "可在 设置 › 插件市场 › 后端内核 修改默认后端或安装启用该扩展。"
-            : "请先在 设置 › 插件市场 › 后端内核 安装并启用该扩展。";
+            ? "可在 设置 › 扩展 › 后端内核 修改默认后端或安装启用该扩展。"
+            : "请先在 设置 › 扩展 › 后端内核 安装并启用该扩展。";
         throw new System.InvalidOperationException($"{lead} {name} 当前不可用。{tail}");
     }
 

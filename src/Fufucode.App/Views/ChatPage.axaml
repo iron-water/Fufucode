@@ -717,16 +717,16 @@
               <PathIcon Data="{DynamicResource Icon.Add}" Width="14" Height="14"/>
             </Button>
             <Button x:Name="CommandFlyoutButton" Grid.Column="1" Classes="iconButton" VerticalAlignment="Center" IsVisible="False"
-                    IsEnabled="{Binding Extensions.CanUseCommands}">
+                    IsEnabled="{Binding Commands.CanUseCommands}">
               <PathIcon Data="{DynamicResource Icon.AppsList}" Width="14" Height="14"/>
               <Button.Flyout>
                 <Flyout Placement="TopEdgeAlignedLeft" FlyoutPresenterClasses="modelPickerFlyout">
                   <Border Width="520" MaxWidth="640" Padding="12" Background="Transparent">
                     <StackPanel Spacing="8">
-                      <TextBox Classes="searchInput" Text="{Binding Extensions.FlyoutFilter}"
+                      <TextBox Classes="searchInput" Text="{Binding Commands.Filter}"
                                PlaceholderText="搜索命令或技能…"/>
                       <ScrollViewer MaxHeight="320">
-                        <ItemsControl ItemsSource="{Binding Extensions.FlyoutCommands}">
+                        <ItemsControl ItemsSource="{Binding Commands.Commands}">
                           <ItemsControl.ItemTemplate>
                             <DataTemplate x:DataType="{x:Type vm:CommandItemViewModel}">
                               <Button Classes="commandFlyoutItem" Padding="8,6"

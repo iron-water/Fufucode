@@ -125,7 +125,7 @@ internal static class FuiCommandDocs
             Aliases: "/math-scale"),
 
         ["extensions"] = new(
-            "浏览、启用、禁用、诊断或重载已安装的 Fufucode 扩展插件。",
+            "浏览、启用、禁用、诊断或重载已安装的 Fufucode 扩展。",
             "/extensions [关键词|enable|disable|reset|retry|rescan|info] [id]",
             [
                 "不带参数：打开扩展管理面板，查看每个扩展的状态、能力与报错。",

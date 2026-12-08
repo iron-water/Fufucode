@@ -67,8 +67,8 @@ public static class SettingsNavCatalog
             "Wrench", "#8A8A8E"),
 
         // ── 大功能 ──
-        new("marketplace", "插件市场", SettingsNavTier.Features,
-            "插件 市场 商店 安装 卸载 后端 浏览器控制 电脑操控 plugins marketplace install",
+        new("marketplace", "扩展", SettingsNavTier.Features,
+            "扩展 插件 市场 商店 安装 卸载 后端 浏览器控制 电脑操控 plugins marketplace install",
             "PuzzlePiece", "#8B5CF6"),
         new("browser", "浏览器", SettingsNavTier.Features,
             "Browser Use 网页 导航 链接 CDP 控制 下载 历史 缓存 权限 browser cdp web", "Globe", "#3399FF"),

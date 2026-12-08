@@ -10,7 +10,6 @@ backend.dsh	src/Fufucode.App/ViewModels/SettingsPageViewModel.Features.cs	1
 backend.dsh	src/Fufucode.Cli/CliBackendCommands.cs	1
 backend.omp	src/Fufucode.App/ViewModels/SettingsPageViewModel.Features.cs	1
 backend.omp	src/Fufucode.Cli/CliBackendCommands.cs	1
-backend.pi	src/Fufucode.App/SelfTest/SelfTestRunner.cs	1
 backend.pi	src/Fufucode.App/ViewModels/SettingsPageViewModel.Features.cs	1
 backend.pi	src/Fufucode.Cli/CliBackendCommands.cs	1
 backend.pi	src/Fufucode.Core/Backend/Protocol/RpcWire.cs	1
@@ -19,4 +18,3 @@ browser-extension-mv3	src/Fufucode.App/Fufucode.App.csproj	1
 browser-extension-mv3	src/Fufucode.Core/BrowserRelay/BrowserRelayInstaller.cs	1
 service.speech-synthesis	src/Fufucode.App/Features/Plugins/PluginAccess.cs	1
 tool.memory	src/Fufucode.Core/Memory/MemoryNotebook.cs	1
-workspace.terminal	src/Fufucode.App/SelfTest/SelfTestTerminalPlugin.cs	1

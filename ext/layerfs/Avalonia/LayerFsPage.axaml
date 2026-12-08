@@ -92,7 +92,7 @@
           <TextBox x:Name="Output" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap"
                    FontFamily="{DynamicResource AppMonoFont}" MaxHeight="240" AutomationProperties.Name="LayerFS 操作输出"/>
         </Expander>
-        <TextBlock Classes="caption" Text="Disposable 存储不保证崩溃或断电后的持久性，请保留源项目。卸载插件保留 WSL 数据。" TextWrapping="Wrap"/>
+        <TextBlock Classes="caption" Text="Disposable 存储不保证崩溃或断电后的持久性，请保留源项目。卸载扩展保留 WSL 数据。" TextWrapping="Wrap"/>
       </StackPanel>
     </ScrollViewer>
     <Border Grid.Row="2" BorderBrush="{DynamicResource AppBorderBrush}" BorderThickness="0,1,0,0" Padding="12,8">

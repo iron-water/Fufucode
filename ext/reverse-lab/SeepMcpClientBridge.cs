@@ -190,7 +190,7 @@ public sealed class SeepMcpClientBridge : ICapabilityProvider, IAsyncDisposable
         }
 
         if (process is null || process.HasExited)
-            return new PureToolResult(call.Id, false, "Seep 工作台 MCP 子进程未运行（插件未启用或已停止）。");
+            return new PureToolResult(call.Id, false, "Seep 工作台 MCP 子进程未运行（扩展未启用或已停止）。");
 
         var argumentsJson = string.IsNullOrWhiteSpace(call.ArgumentsJson) ? "{}" : call.ArgumentsJson;
         if (!TryParseArguments(argumentsJson, out var arguments, out var parseError))

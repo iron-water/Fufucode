@@ -1550,7 +1550,7 @@ internal sealed partial class TuiController
                         .ToArray();
                     if (targets.Length == 0)
                     {
-                        return new Result(Action: new("未在扩展根目录找到可启用的 diagram.* 插件（请确认 ext/diagram.drawio 与 ext/diagram.plantuml 已部署）。"));
+                        return new Result(Action: new("未在扩展根目录找到可启用的 diagram.* 扩展（请确认 ext/diagram.drawio 与 ext/diagram.plantuml 已部署）。"));
                     }
                     var activeNames = new List<string>(targets.Length);
                     var failedNotes = new List<string>();

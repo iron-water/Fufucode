@@ -49,7 +49,7 @@ public partial class MainWindow
                 {
                     using var auth = JsonDocument.Parse(File.ReadAllText(path));
                     foreach (var provider in auth.RootElement.EnumerateObject())
-                        rows.Children.Add(new TextBlock { Text = "后端认证：" + provider.Name + "（由后端插件管理）", TextWrapping = Avalonia.Media.TextWrapping.Wrap });
+                        rows.Children.Add(new TextBlock { Text = "后端认证：" + provider.Name + "（由后端扩展管理）", TextWrapping = Avalonia.Media.TextWrapping.Wrap });
                 }
             }
             catch (Exception error) { status.Text = "读取失败：" + error.Message; }

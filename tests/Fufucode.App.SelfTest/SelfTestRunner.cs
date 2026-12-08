@@ -116,17 +116,11 @@ public static partial class SelfTestRunner
 
         // H3 扩展管理页：get_commands 解析、发现扫描、填入规则、安全重启守卫
         TestExtensionCatalogParsing();
-        TestExtensionDiscoveryScan();
         await RunOnHeadlessUiThreadAsync(TestCommandFillRuleAsync);
-        await RunOnHeadlessUiThreadAsync(TestRestartGuardAsync);
         await RunOnHeadlessUiThreadAsync(TestRestartFailureFlowAsync);
 
         // H4 扩展启停：状态徽章/差异、持久化往返、缺失过滤、添加入口校验、启动失败停用并重试
-        await RunOnHeadlessUiThreadAsync(TestExtensionManageStatesAsync);
-        TestExtensionPreferencesPersistence();
-        TestAddExtensionValidation();
         await RunOnHeadlessUiThreadAsync(TestStartupExtensionFailureAsync);
-        await RunOnHeadlessUiThreadAsync(TestRemoveExtensionConfirmAsync);
 
         // W2/M3.1 项目选择：最近项目偏好、启动“选择项目”态、运行中切换在 realpi 段
         TestProjectPreferences();
@@ -142,7 +136,6 @@ public static partial class SelfTestRunner
         if (args.Contains("--realpi"))
         {
             await RunOnHeadlessUiThreadAsync(TestRealPiIntegrationAsync);
-            await RunOnHeadlessUiThreadAsync(TestRealPiExtensionsAsync);
             await RunOnHeadlessUiThreadAsync(TestRealPiProjectSwitchAsync);
         }
 
@@ -164,7 +157,6 @@ public static partial class SelfTestRunner
     private static async Task RunWave5R3ChecksAsync()
     {
         await RunOnHeadlessUiThreadAsync(() => SettingsDestinationSelfTest.RunAsync(Pass, Fail));
-        await RunOnHeadlessUiThreadAsync(() => ExtensionsEmptySelfTest.RunAsync(Pass, Fail));
         await RunOnHeadlessUiThreadAsync(() => CrossGlobalSelfTest.RunAsync(Pass, Fail));
     }
 
@@ -1226,7 +1218,7 @@ public static partial class SelfTestRunner
         window.Close();
     }
 
-    // ── 页面往返：Chat → Extensions → Chat 后草稿保留、Enter 仍可发送且只发一次 ──
+    // ── 页面往返：Chat → Settings → Chat 后草稿保留、Enter 仍可发送且只发一次 ──
     private static async Task TestPageRoundTripAsync()
     {
         Console.WriteLine("[页面往返]");
@@ -1251,7 +1243,7 @@ public static partial class SelfTestRunner
         window.KeyTextInput("往返前的草稿");
         await Task.Delay(100);
 
-        vm.CurrentPage = AppPage.Extensions;
+        vm.CurrentPage = AppPage.Settings;
         await Task.Delay(400);
         vm.CurrentPage = AppPage.Chat;
         await Task.Delay(400);
@@ -1893,7 +1885,7 @@ public static partial class SelfTestRunner
             }
             """);
 
-        var commands = ExtensionCatalog.ParseCommands(fixture.RootElement, out var parseError);
+        var commands = CommandCatalog.ParseCommands(fixture.RootElement, out var parseError);
         if (parseError is null && commands.Count == 4)
         {
             Pass("get_commands 解析：4 条命令全部解析");
@@ -1901,30 +1893,6 @@ public static partial class SelfTestRunner
         else
         {
             Fail($"get_commands 解析异常：count={commands.Count} error={parseError}");
-        }
-
-        var loaded = ExtensionCatalog.GroupLoadedExtensions(commands,
-            new[] { new ExtensionErrorEntry(DateTimeOffset.Now,
-                "C:/Repo/extensions/demo-extension/index.ts", "command", "boom") });
-        var bridge = loaded.FirstOrDefault(extension => extension.IsApprovalBridge);
-        var demo = loaded.FirstOrDefault(extension => extension.Name == "demo-extension");
-        if (loaded.Count == 2 && bridge is not null &&
-            bridge.Commands.Any(command => command.Name == "fufucode-bridge.status"))
-        {
-            Pass("扩展分组：baseDir 分组正确，审批桥识别");
-        }
-        else
-        {
-            Fail($"扩展分组异常：loaded={loaded.Count}");
-        }
-
-        if (demo is not null && demo.RecentErrors.Count == 1)
-        {
-            Pass("扩展错误按 ExtensionPath 归入对应扩展");
-        }
-        else
-        {
-            Fail($"扩展错误未归入（demo 组错误数 {demo?.RecentErrors.Count ?? -1}）");
         }
 
         var skill = commands.First(command => command.Name == "skill:wechat-article");
@@ -1949,7 +1917,7 @@ public static partial class SelfTestRunner
         }
 
         // 整体形状不符 → QueryError 路径
-        var bad = ExtensionCatalog.ParseCommands(
+        var bad = CommandCatalog.ParseCommands(
             System.Text.Json.JsonDocument.Parse("""{"unexpected": true}""").RootElement,
             out var badError);
         if (bad.Count == 0 && badError is not null)
@@ -1959,69 +1927,6 @@ public static partial class SelfTestRunner
         else
         {
             Fail($"异常响应处理失败：count={bad.Count} error={badError}");
-        }
-    }
-
-    // ── H3：扩展发现扫描（Pi loader.js 规则镜像） ──
-    private static void TestExtensionDiscoveryScan()
-    {
-        Console.WriteLine("[扩展发现扫描]");
-        var root = Path.Combine(Path.GetTempPath(), "fufucode-scan-" + Guid.NewGuid().ToString("N")[..8]);
-        var projectExt = Path.Combine(root, "project", ".pi", "extensions");
-        var globalExt = Path.Combine(root, "appdata", "pi-agent", "extensions");
-        try
-        {
-            Directory.CreateDirectory(projectExt);
-            Directory.CreateDirectory(globalExt);
-
-            File.WriteAllText(Path.Combine(projectExt, "direct.ts"), "export default function(){}");
-            File.WriteAllText(Path.Combine(projectExt, "direct.js"), "module.exports = () => {};");
-            Directory.CreateDirectory(Path.Combine(projectExt, "pkg-ts"));
-            File.WriteAllText(Path.Combine(projectExt, "pkg-ts", "index.ts"), "");
-            Directory.CreateDirectory(Path.Combine(projectExt, "pkg-js"));
-            File.WriteAllText(Path.Combine(projectExt, "pkg-js", "index.js"), "");
-            Directory.CreateDirectory(Path.Combine(projectExt, "pkg-declared"));
-            File.WriteAllText(Path.Combine(projectExt, "pkg-declared", "package.json"),
-                """{"pi":{"extensions":["./main.ts"]}}""");
-            Directory.CreateDirectory(Path.Combine(projectExt, "no-entry"));
-            File.WriteAllText(Path.Combine(projectExt, "no-entry", "readme.txt"), "x");
-            File.WriteAllText(Path.Combine(globalExt, "global-tool.ts"), "");
-
-            var found = ExtensionCatalog.ScanDiscovered(
-                Path.Combine(root, "project"), Path.Combine(root, "appdata", "pi-agent"), []);
-
-            var projectFound = found.Where(d => d.Scope == "project").ToArray();
-            var globalFound = found.Where(d => d.Scope == "global").ToArray();
-            var names = projectFound.Select(d => Path.GetFileName(d.Path)).ToArray();
-            var expected = new[] { "direct.ts", "direct.js", "pkg-ts", "pkg-js", "pkg-declared" };
-            if (expected.All(names.Contains) && !names.Contains("no-entry"))
-            {
-                Pass("发现扫描：直接文件 + index.ts/js + package.json 声明均计入，无入口目录排除");
-            }
-            else
-            {
-                Fail($"发现扫描异常：{string.Join(",", names)}");
-            }
-
-            if (globalFound.Length == 1 &&
-                Path.GetFileName(globalFound[0].Path) == "global-tool.ts")
-            {
-                Pass("发现扫描：全局目录（AgentDirectory/extensions）生效");
-            }
-            else
-            {
-                Fail($"全局发现异常：{globalFound.Length} 项");
-            }
-        }
-        finally
-        {
-            try
-            {
-                Directory.Delete(root, recursive: true);
-            }
-            catch
-            {
-            }
         }
     }
 
@@ -2087,73 +1992,6 @@ public static partial class SelfTestRunner
         window.Close();
     }
 
-    // ── H3：安全重启守卫（回合进行中/待决扩展请求时不可用） ──
-    private static async Task TestRestartGuardAsync()
-    {
-        Console.WriteLine("[安全重启守卫]");
-        var session = new StubExtensionUiSession();
-        var vm = new ExtensionsPageViewModel();
-        var restartCount = 0;
-        vm.AttachRealSession(
-            catalog: null, session, "C:/proj", "C:/agent",
-            _ =>
-            {
-                restartCount++;
-                return Task.CompletedTask;
-            },
-            (ProjectTrustStatus _) => Task.FromResult<ProjectTrustDecision?>(null),
-            (_, _) => { },
-            () => null,
-            _ => { });
-        await DrainUiQueueAsync();
-
-        if (vm.CanRestart)
-        {
-            Pass("空闲且无待决请求时安全重启可用");
-        }
-        else
-        {
-            Fail($"空闲时重启不可用：{vm.RestartDisabledReason}");
-        }
-
-        session.Inner.Activity = SessionActivity.Running;
-        session.Inner.Raise(new SessionEvent.ActivityChanged(SessionActivity.Running));
-        await DrainUiQueueAsync();
-        if (!vm.CanRestart && vm.RestartDisabledReason == "当前回合进行中")
-        {
-            Pass("回合进行中重启禁用并给出原因");
-        }
-        else
-        {
-            Fail($"运行中守卫异常：can={vm.CanRestart} reason=\"{vm.RestartDisabledReason}\"");
-        }
-
-        session.Inner.Activity = SessionActivity.Idle;
-        session.Inner.Raise(new SessionEvent.ActivityChanged(SessionActivity.Idle));
-        await DrainUiQueueAsync();
-        var request = session.RaiseRequest();
-        await DrainUiQueueAsync();
-        if (!vm.CanRestart && vm.RestartDisabledReason == "有待处理的扩展请求")
-        {
-            Pass("待决扩展请求期间重启禁用并给出原因");
-        }
-        else
-        {
-            Fail($"待决请求守卫异常：can={vm.CanRestart} reason=\"{vm.RestartDisabledReason}\"");
-        }
-
-        session.RaiseClosed(request);
-        await DrainUiQueueAsync();
-        if (vm.CanRestart)
-        {
-            Pass("请求关闭后重启恢复可用");
-        }
-        else
-        {
-            Fail("请求关闭后重启仍禁用");
-        }
-    }
-
     /// <summary>
     /// 重启失败后的“无活动会话”流程（自测接缝注入失败）：旧进程已释放，
     /// 遮罩必须保持可见且显示错误 + 重试按钮，重试成功后恢复；
@@ -2166,7 +2004,6 @@ public static partial class SelfTestRunner
         window.Show();
         await Task.Delay(200);
         var vm = (MainViewModel)window.DataContext!;
-        var session = new StubExtensionUiSession();
 
         var attempts = 0;
         window.RestartOperationForTesting = _ =>
@@ -2176,28 +2013,22 @@ public static partial class SelfTestRunner
                 ? Task.FromException(new InvalidOperationException("selftest-restart-fail"))
                 : Task.CompletedTask;
         };
-        vm.Extensions.AttachRealSession(null, session, "proj", "agent",
-            _ => window.RestartSessionForTestingAsync(),
-            (ProjectTrustStatus _) => Task.FromResult<ProjectTrustDecision?>(null),
-            (_, _) => { },
-            () => null,
-            _ => { });
 
         var overlay = window.FindControl<Border>("StartupOverlay")!;
         var retry = window.FindControl<Button>("StartupRetryButton")!;
         var text = window.FindControl<Avalonia.Controls.TextBlock>("StartupText")!;
 
-        await vm.Extensions.RestartCommand.ExecuteAsync(null);
+        await window.RestartSessionForTestingAsync();
         await Task.Delay(300);
         if (attempts == 1 && overlay.IsVisible && retry.IsVisible &&
-            text.Text?.Contains("重启失败") == true && vm.Extensions.HasStartupFailure)
+            text.Text?.Contains("重启失败") == true)
         {
-            Pass("重启失败流程：遮罩可见 + 错误消息 + 重试按钮 + LastStartupFailure");
+            Pass("重启失败流程：遮罩可见 + 错误消息 + 重试按钮");
         }
         else
         {
             Fail($"重启失败流程异常：attempts={attempts} overlay={overlay.IsVisible} " +
-                 $"retry={retry.IsVisible} text=\"{text.Text}\" failure={vm.Extensions.HasStartupFailure}");
+                 $"retry={retry.IsVisible} text=\"{text.Text}\"");
         }
 
         retry.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -2232,13 +2063,7 @@ public static partial class SelfTestRunner
         window2.RestartOperationForTesting = _ => Task.FromException(
             new ProjectTrustDecisionRequiredException(new ProjectTrustStatus("C:/proj", null, ["AGENTS.md"])));
         window2.AskTrustForTesting = _ => Task.FromResult<ProjectTrustDecision?>(null);
-        vm2.Extensions.AttachRealSession(null, new StubExtensionUiSession(), "proj", "agent",
-            _ => window2.RestartSessionForTestingAsync(),
-            (ProjectTrustStatus _) => Task.FromResult<ProjectTrustDecision?>(null),
-            (_, _) => { },
-            () => null,
-            _ => { });
-        await vm2.Extensions.RestartCommand.ExecuteAsync(null);
+        await window2.RestartSessionForTestingAsync();
         await Task.Delay(300);
         var overlay2 = window2.FindControl<Border>("StartupOverlay")!;
         var text2 = window2.FindControl<Avalonia.Controls.TextBlock>("StartupText")!;
@@ -2261,272 +2086,8 @@ public static partial class SelfTestRunner
     /// H4 启停状态机（替身会话 + 注入上下文）：徽章状态、pending/active 差异、
     /// 撤销、应用成功/失败回滚、信任拒绝保留 pending、手动添加/移除。
     /// </summary>
-    private static async Task TestExtensionManageStatesAsync()
-    {
-        Console.WriteLine("[扩展启停状态]");
-        var root = Path.Combine(Path.GetTempPath(), "fufucode-h4-" + Guid.NewGuid().ToString("N")[..8]);
-        var extA = Path.Combine(root, "ext-a");          // 已启用且已加载
-        var extB = Path.Combine(root, "ext-b");          // 已发现未启用
-        var extBroken = Path.Combine(root, "ext-broken");// 启用过但上次加载失败
-        var extMissing = Path.Combine(root, "ext-gone"); // 持久列表里已删除的路径
-        var extManual = Path.Combine(root, "ext-manual");// 手动添加
-        try
-        {
-            foreach (var dir in new[] { extA, extB, extBroken, extManual })
-            {
-                Directory.CreateDirectory(dir);
-                File.WriteAllText(Path.Combine(dir, "index.ts"), "export default function() {}");
-            }
-
-            var session = new StubExtensionUiSession();
-            var vm = new ExtensionsPageViewModel();
-            IReadOnlyList<string>? appliedPaths = null;
-            ExtensionApplyFailure? applyResult = null;
-            var addedStore = new List<string>();
-            var manage = new ExtensionManageContext(
-                ActivePaths: [extA],
-                EnabledPaths: [extA, extMissing],
-                AddedPaths: [extManual],
-                MissingPaths: [extMissing],
-                LoadErrors: new Dictionary<string, string>
-                {
-                    [extA] = "残留旧错误（修复后再次启用成功应被清除）",
-                    [extBroken] = "Pi 启动时扩展抛错",
-                },
-                ApplyAsync: (paths, _) =>
-                {
-                    appliedPaths = paths;
-                    return Task.FromResult(applyResult);
-                },
-                PickExtensionAsync: null,
-                AddExtension: p => addedStore.Add(p),
-                RemoveAddedExtension: p => addedStore.Remove(p));
-            vm.AttachRealSession(null, session, root, root,
-                _ => Task.CompletedTask,
-                (ProjectTrustStatus _) => Task.FromResult<ProjectTrustDecision?>(null),
-                (_, _) => { }, () => null, _ => { },
-                manage: manage);
-            // 注入一份含审批桥的最小快照以产生行。
-            var bridgeCmd = new CommandEntry("fufucode-bridge.status", null, "extension",
-                "C:/Runtime/fufucode-bridge/index.ts", "C:/Runtime/fufucode-bridge", "global");
-            vm.PreviewSnapshot(new ExtensionCatalogSnapshot
-            {
-                LoadedExtensions =
-                [
-                    new LoadedExtension("C:/Runtime/fufucode-bridge", "fufucode-bridge", "global",
-                        [bridgeCmd], []),
-                    new LoadedExtension(extA, "ext-a", "global",
-                        [new CommandEntry("a.tool", null, "extension",
-                            Path.Combine(extA, "index.ts"), extA, "global")], []),
-                ],
-                DiscoveredExtensions =
-                [
-                    new DiscoveredExtension(extB, "project", false),
-                ],
-            });
-            await DrainUiQueueAsync();
-
-            var rows = vm.Extensions;
-            var rowA = rows.FirstOrDefault(r => r.Path == extA);
-            var rowB = rows.FirstOrDefault(r => r.Path == extB);
-            var rowBroken = rows.FirstOrDefault(r => r.Path == extBroken);
-            var rowMissing = rows.FirstOrDefault(r => r.Path == extMissing);
-            var rowManual = rows.FirstOrDefault(r => r.Path == extManual);
-            var rowBridge = rows.FirstOrDefault(r => r.IsApprovalBridge);
-            if (rowBridge is not null && rowBridge.ToggleIsEnabled == false &&
-                rowBridge.ScopeText == "内置" && rowBridge.StatusText == "已加载" &&
-                rowA?.StatusText == "已加载" && rowA.HasLoadError &&
-                rowBroken?.StatusText == "加载失败" &&
-                rowMissing?.StatusText == "路径缺失" && rowMissing.ToggleIsEnabled == false &&
-                rowManual?.StatusText == "未启用" && rowManual.ScopeText == "手动添加" &&
-                rowB?.StatusText == "未启用" && rowB.ScopeText == "项目")
-            {
-                Pass("启停徽章：内置桥/已加载/加载失败/路径缺失/未启用/手动添加/项目作用域");
-            }
-            else
-            {
-                Fail($"徽章异常：bridge={rowBridge?.StatusText} A={rowA?.StatusText} " +
-                     $"broken={rowBroken?.StatusText} missing={rowMissing?.StatusText} " +
-                     $"manual={rowManual?.StatusText} B={rowB?.StatusText}");
-            }
-
-            // 项目作用域 + 未信任（trustStatusSource 返回 null 决策）→ 启用 B 后出现信任提示
-            rowB!.IsPendingEnabled = true;
-            await DrainUiQueueAsync();
-            rowB = vm.Extensions.First(r => r.Path == extB);
-            if (vm.PendingChangeCount == 1 && rowB.StatusText == "待重启：启用" &&
-                rowB.ShowTrustWarning && vm.HasPendingChanges)
-            {
-                Pass("pending 差异：待重启启用 + 项目未信任提示 + 变更 InfoBar");
-            }
-            else
-            {
-                Fail($"pending 异常：count={vm.PendingChangeCount} B={rowB.StatusText} " +
-                     $"trustWarn={rowB.ShowTrustWarning}");
-            }
-
-            // 撤销回到 active
-            vm.UndoChangesCommand.Execute(null);
-            rowB = vm.Extensions.First(r => r.Path == extB);
-            if (vm.PendingChangeCount == 0 && rowB.StatusText == "未启用")
-            {
-                Pass("撤销恢复 active 状态");
-            }
-            else
-            {
-                Fail($"撤销异常：count={vm.PendingChangeCount} B={rowB.StatusText}");
-            }
-
-            // 应用成功：期望集合（含缺失路径）整体提交持久化、active 更新、徽章转已加载
-            rowB.IsPendingEnabled = true;
-            await vm.RestartCommand.ExecuteAsync(null);
-            rowB = vm.Extensions.First(r => r.Path == extB);
-            if (applyResult is null && appliedPaths is not null &&
-                appliedPaths.Contains(extB) && appliedPaths.Contains(extA) &&
-                appliedPaths.Contains(extMissing) &&
-                rowB.StatusText == "已加载" && vm.PendingChangeCount == 0)
-            {
-                Pass("应用变更成功：期望集合含缺失路径整体持久化、active 更新为已加载");
-            }
-            else
-            {
-                Fail($"应用成功异常：applied={appliedPaths?.Count} B={rowB.StatusText} " +
-                     $"count={vm.PendingChangeCount}");
-            }
-
-            // 加载成功的路径清除旧错误；从未成功加载的 extBroken 错误保留。
-            var rowA1 = vm.Extensions.First(r => r.Path == extA);
-            var rowBroken1 = vm.Extensions.First(r => r.Path == extBroken);
-            if (!rowA1.HasLoadError && rowA1.StatusText == "已加载" &&
-                rowBroken1.StatusText == "加载失败" && rowBroken1.HasLoadError)
-            {
-                Pass("加载成功清除旧错误：ext-a 错误清空、未启用 ext-broken 错误保留");
-            }
-            else
-            {
-                Fail($"错误清除异常：A err={rowA1.HasLoadError} broken={rowBroken1.StatusText}");
-            }
-
-            // 停用 A（pending 移除）→ 待重启停用
-            var rowA2 = vm.Extensions.First(r => r.Path == extA);
-            rowA2.IsPendingEnabled = false;
-            rowA2 = vm.Extensions.First(r => r.Path == extA);
-            if (rowA2.StatusText == "待重启：停用" && vm.PendingChangeCount == 1)
-            {
-                Pass("停用扩展计入待重启停用");
-            }
-            else
-            {
-                Fail($"停用徽章异常：{rowA2.StatusText}");
-            }
-
-            // 应用失败：返回 failure → pending 回滚到 active；extA 仍已加载（优先级），
-            // 行内 critical 错误文本保留展示。
-            applyResult = new ExtensionApplyFailure(extA, "加载失败", "selftest-apply-fail");
-            await vm.RestartCommand.ExecuteAsync(null);
-            rowA2 = vm.Extensions.First(r => r.Path == extA);
-            if (rowA2.StatusText == "已加载" && rowA2.HasLoadError &&
-                rowA2.LoadError == "selftest-apply-fail" &&
-                vm.PendingChangeCount == 0)
-            {
-                Pass("应用失败回滚：pending 复位、已加载徽章优先且行内错误文本保留");
-            }
-            else
-            {
-                Fail($"应用回滚异常：A={rowA2.StatusText} err={rowA2.LoadError} " +
-                     $"count={vm.PendingChangeCount}");
-            }
-        }
-        finally
-        {
-            try { Directory.Delete(root, recursive: true); } catch { }
-        }
-    }
-
     /// <summary>启用列表按项目持久化往返 + 项目隔离 + 缺失路径过滤。</summary>
-    private static void TestExtensionPreferencesPersistence()
-    {
-        Console.WriteLine("[扩展持久化]");
-        var root = Path.Combine(Path.GetTempPath(), "fufucode-pref-" + Guid.NewGuid().ToString("N")[..8]);
-        Directory.CreateDirectory(root);
-        try
-        {
-            var metadata = new DesktopMetadataStore(new AppDataLayout(Path.Combine(root, "data")));
-            var realPath = Path.Combine(root, "ext.ts");
-            File.WriteAllText(realPath, "//x");
-            ExtensionPreferences.SaveEnabled(metadata, "projA", [realPath, "C:/no/such/ext"]);
-            var loadedA = ExtensionPreferences.LoadEnabled(metadata, "projA");
-            var loadedB = ExtensionPreferences.LoadEnabled(metadata, "projB");
-            var (existing, missing) = RealSessionHost.FilterExisting(loadedA);
-            if (loadedA.Count == 2 && loadedB.Count == 0 &&
-                existing.SequenceEqual(new[] { realPath }) &&
-                missing.SequenceEqual(new[] { "C:/no/such/ext" }))
-            {
-                Pass("启用列表按项目隔离持久化，缺失路径被过滤");
-            }
-            else
-            {
-                Fail($"持久化异常：A={loadedA.Count} B={loadedB.Count} " +
-                     $"existing={existing.Length} missing={missing.Length}");
-            }
-
-            var errors = new DesktopMetadataStore(new AppDataLayout(Path.Combine(root, "data2")));
-            ExtensionPreferences.RecordError(errors, "p", "C:/x/ext", "boom");
-            if (ExtensionPreferences.LoadErrors(errors, "p")["C:/x/ext"] == "boom")
-            {
-                Pass("加载错误按项目持久化可读回");
-            }
-            else
-            {
-                Fail("加载错误持久化读回失败");
-            }
-        }
-        finally
-        {
-            try { Directory.Delete(root, recursive: true); } catch { }
-        }
-    }
-
     /// <summary>“添加扩展”入口校验：index.ts、package.json pi.extensions、.ts 文件通过；空目录/非扩展文件拒绝。</summary>
-    private static void TestAddExtensionValidation()
-    {
-        Console.WriteLine("[添加扩展校验]");
-        var root = Path.Combine(Path.GetTempPath(), "fufucode-addext-" + Guid.NewGuid().ToString("N")[..8]);
-        try
-        {
-            var withIndex = Path.Combine(root, "with-index");
-            Directory.CreateDirectory(withIndex);
-            File.WriteAllText(Path.Combine(withIndex, "index.ts"), "export default function() {}");
-            var withPackage = Path.Combine(root, "with-pkg");
-            Directory.CreateDirectory(withPackage);
-            File.WriteAllText(Path.Combine(withPackage, "package.json"),
-                """{"pi":{"extensions":{"entry":"src/main.ts"}}}""");
-            var empty = Path.Combine(root, "empty");
-            Directory.CreateDirectory(empty);
-            var file = Path.Combine(root, "single.ts");
-            File.WriteAllText(file, "//x");
-            var txt = Path.Combine(root, "readme.txt");
-            File.WriteAllText(txt, "x");
-
-            if (ExtensionCatalog.IsValidExtensionPath(withIndex) &&
-                ExtensionCatalog.IsValidExtensionPath(withPackage) &&
-                ExtensionCatalog.IsValidExtensionPath(file) &&
-                !ExtensionCatalog.IsValidExtensionPath(empty) &&
-                !ExtensionCatalog.IsValidExtensionPath(txt))
-            {
-                Pass("添加入口校验：index.ts / pi.extensions / .ts 文件通过，空目录与文本文件拒绝");
-            }
-            else
-            {
-                Fail("添加入口校验异常");
-            }
-        }
-        finally
-        {
-            try { Directory.Delete(root, recursive: true); } catch { }
-        }
-    }
-
     /// <summary>
     /// 启动期扩展加载失败（替身注入 UserExtensionLoadException）：
     /// 遮罩显示“扩展 X 加载失败”并出现“停用该扩展并重试”；点击后从持久列表移除并重试。
@@ -3077,320 +2638,6 @@ public static partial class SelfTestRunner
         }
     }
 
-    // ── W1 截图：设置页 light/dark（顶部+关于滚底）、对话空态、扩展 mock 空态 ──
-    private static async Task TestRealPiExtensionsAsync()
-    {
-        Console.WriteLine("[扩展管理 realpi]");
-        string node;
-        string cli;
-        try
-        {
-            (node, cli) = RealSessionBootstrap.ResolveRuntime(
-                new AppOptions(AppSessionMode.Real, null, null, null, null));
-        }
-        catch (FileNotFoundException ex)
-        {
-            Console.WriteLine("  SKIP: " + ex.Message);
-            return;
-        }
-
-        var repoRoot = Path.GetFullPath(Path.Combine(
-            AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
-        var root = Path.Combine(Path.GetTempPath(), "fufucode-ext-" + Guid.NewGuid().ToString("N")[..8]);
-        var project = Path.Combine(root, "project");
-        Directory.CreateDirectory(project);
-        var layout = new AppDataLayout(Path.Combine(root, "appdata"));
-
-        try
-        {
-            // 1) 真实扩展目录：fufucode-bridge 已加载、命令含 status、路径与实际目录一致
-            var host = await RealSessionHost.OpenAsync(
-                new AppOptions(AppSessionMode.Real, project, null, null, null),
-                CancellationToken.None, layout);
-            var catalog = new ExtensionCatalog(host.Current.Coordinator, host.ProjectPath,
-                host.AgentDirectory);
-            var snapshot = await catalog.QueryAsync();
-            var bridge = snapshot.LoadedExtensions.FirstOrDefault(e => e.IsApprovalBridge);
-            var nodeDir = Path.GetDirectoryName(node)!;
-            var expectedBridgeDir = new[]
-                {
-                    Path.Combine(nodeDir, "..", "bridge"),
-                    Path.Combine(nodeDir, "..", "..", "ext", "backend-pi", "bridge"),
-                    Path.Combine(AppContext.BaseDirectory, "ext", "backend-pi", "bridge"),
-                    Path.Combine(nodeDir, "..", "..", "extensions", "fufucode-bridge"),
-                    Path.Combine(repoRoot, "ext", "backend-pi", "bridge"),
-                }
-                .Select(Path.GetFullPath)
-                .FirstOrDefault(dir => File.Exists(Path.Combine(dir, "index.ts")))
-                ?? Path.GetFullPath(Path.Combine(repoRoot, "ext", "backend-pi", "bridge"));
-            var pathMatches = bridge is not null &&
-                Path.GetFullPath(bridge.Path).TrimEnd(Path.DirectorySeparatorChar)
-                    .Equals(expectedBridgeDir.TrimEnd(Path.DirectorySeparatorChar),
-                        StringComparison.OrdinalIgnoreCase);
-            if (snapshot.QueryError is null && bridge is not null &&
-                bridge.Commands.Any(c => c.Name == "fufucode-bridge.status") && pathMatches)
-            {
-                Pass($"扩展目录：fufucode-bridge 已加载且命令/路径一致（{bridge.Path}）");
-            }
-            else
-            {
-                Fail($"扩展目录异常：error={snapshot.QueryError} bridge={bridge?.Path} " +
-                     $"expected={expectedBridgeDir}");
-            }
-
-            // 2) 安全重启真实链路：同一 session id、历史不减、草稿保留、目录重新可查
-            var sessionId = host.Current.Session.Id;
-            var historyBefore = host.Current.History.CurrentBranchMessages.Count;
-            // 草稿：窗口路径会先把输入框草稿落盘再重启，这里等价地先写持久层再验证恢复。
-            const string restartDraft = "h3-restart-draft-保留";
-            host.SaveDraft(restartDraft);
-            await host.RestartCurrentAsync();
-            if (host.Current.Session.Id == sessionId &&
-                host.Chat.Connection == SessionConnection.Connected)
-            {
-                Pass("安全重启：同一 session id 且重新连接");
-            }
-            else
-            {
-                Fail($"重启异常：id={host.Current.Session.Id} conn={host.Chat.Connection}");
-            }
-
-            var historyAfter = host.Current.History.CurrentBranchMessages.Count;
-            if (historyAfter >= historyBefore)
-            {
-                Pass($"重启后历史不减（{historyBefore} → {historyAfter}）");
-            }
-            else
-            {
-                Fail($"重启后历史减少：{historyBefore} → {historyAfter}");
-            }
-
-            var draftAfter = host.LoadDraft();
-            if (draftAfter == restartDraft)
-            {
-                Pass("重启后草稿保留");
-            }
-            else
-            {
-                Fail($"重启后草稿丢失：{draftAfter ?? "null"}");
-            }
-
-            var catalog2 = new ExtensionCatalog(host.Current.Coordinator, host.ProjectPath,
-                host.AgentDirectory);
-            var snapshot2 = await catalog2.QueryAsync();
-            if (snapshot2.QueryError is null && snapshot2.Commands.Count > 0)
-            {
-                Pass("重启后扩展目录重新查询成功");
-            }
-            else
-            {
-                Fail($"重启后目录查询失败：{snapshot2.QueryError}");
-            }
-
-            // 3) 产品路径启用 demo 扩展（“添加→启用→应用并重启”对应
-            //    ApplyExtensionsAndRestartAsync，demo 位于项目外的仓库目录）
-            var demoPath = Path.GetFullPath(Path.Combine(repoRoot, "extensions", "demo-extension"));
-            var historyPreApply = host.Current.History.CurrentBranchMessages.Count;
-            var applyDemo = await host.ApplyExtensionsAndRestartAsync([demoPath]);
-            var catalogAfterEnable = new ExtensionCatalog(host.Current.Coordinator,
-                host.ProjectPath, host.AgentDirectory);
-            var snapshot3 = await catalogAfterEnable.QueryAsync();
-            var demoLoaded = snapshot3.LoadedExtensions.FirstOrDefault(e =>
-                e.Path.Equals(demoPath, StringComparison.OrdinalIgnoreCase));
-            var demoCmd = snapshot3.Commands.Any(c => c.Name == "demo.ui-tour");
-            if (applyDemo is null && host.HasLiveSession &&
-                host.Current.Session.Id == sessionId &&
-                host.Current.History.CurrentBranchMessages.Count >= historyPreApply &&
-                host.ActiveExtensionPaths.Contains(demoPath) &&
-                host.EnabledExtensionPaths.Contains(demoPath) &&
-                host.Chat.Connection == SessionConnection.Connected &&
-                snapshot3.ApprovalAvailability == ApprovalAvailability.Verified &&
-                demoLoaded is not null && demoCmd)
-            {
-                Pass("启用 demo 扩展：同 session id、历史不减、审批桥仍 Verified、命令已注册");
-            }
-            else
-            {
-                Fail($"启用 demo 异常：failure={applyDemo} live={host.HasLiveSession} " +
-                     $"id={host.Current.Session.Id} cmd={demoCmd} approval={snapshot3.ApprovalAvailability}");
-            }
-
-            // 4) demo.ui-tour 四类弹窗经 App 应答路径（ExtensionUiDialogHost）
-            var demoChat = host.Chat;
-            var demoTimeline = new TimelineViewModel(demoChat, SynchronousRefreshScheduler.Instance,
-                new RecordingClipboardService());
-            var demoStatusBar = new StatusBarViewModel(demoChat);
-            var demoInput = new InputViewModel(demoChat);
-            var dialogHost = new ExtensionUiDialogHost(owner: null);
-            dialogHost.Attach(demoChat);
-            SessionUiWiring.AttachExtensionUi(demoChat, demoTimeline, demoInput, demoStatusBar);
-            dialogHost.AutoResponder = request => request.Method switch
-            {
-                "select" => PiExtensionUiResponse.WithValue("banana"),
-                "confirm" => PiExtensionUiResponse.Confirm(true),
-                "input" => PiExtensionUiResponse.WithValue("fufucode"),
-                "editor" => PiExtensionUiResponse.WithValue("edited by selftest"),
-                _ => PiExtensionUiResponse.Cancel(),
-            };
-
-            string? demoSendFailure = null;
-            demoInput.OperationFailed += message => demoSendFailure = message;
-            var resultFile = Path.Combine(project, "ui-tour-result.json");
-            if (File.Exists(resultFile))
-            {
-                File.Delete(resultFile);
-            }
-
-            demoInput.DraftText = "/demo.ui-tour";
-            demoInput.SendCommand.Execute(null);
-
-            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(60);
-            while (DateTime.UtcNow < deadline && !File.Exists(resultFile))
-            {
-                await Task.Delay(200);
-            }
-
-            await DrainUiQueueAsync();
-            if (!File.Exists(resultFile))
-            {
-                Fail($"demo.ui-tour 未产出结果文件（sendFailure={demoSendFailure}）");
-            }
-            else
-            {
-                var result = System.Text.Json.JsonDocument.Parse(
-                    File.ReadAllText(resultFile)).RootElement;
-                var select = result.TryGetProperty("select", out var s) ? s.GetString() : null;
-                var confirm = result.TryGetProperty("confirm", out var c) &&
-                              c.ValueKind == System.Text.Json.JsonValueKind.True;
-                var inputText = result.TryGetProperty("input", out var i) ? i.GetString() : null;
-                var editor = result.TryGetProperty("editor", out var e) ? e.GetString() : null;
-                if (select == "banana" && confirm && inputText == "fufucode" &&
-                    editor == "edited by selftest" && dialogHost.AutoAnsweredCount >= 4)
-                {
-                    Pass("demo.ui-tour：select/confirm/input/editor 四类弹窗经 App 应答路径完成" +
-                         $"（应答 {dialogHost.AutoAnsweredCount} 次）");
-                }
-                else
-                {
-                    Fail($"demo.ui-tour 结果异常：select={select} confirm={confirm} " +
-                         $"input={inputText} editor={editor} answered={dialogHost.AutoAnsweredCount}");
-                }
-            }
-
-            dialogHost.Detach();
-
-            // 5) 停用 demo → 应用重启 → 命令消失，行状态等价于未启用（不在 active/pending）
-            var applyOff = await host.ApplyExtensionsAndRestartAsync([]);
-            var catalogOff = new ExtensionCatalog(host.Current.Coordinator, host.ProjectPath,
-                host.AgentDirectory);
-            var snapshotOff = await catalogOff.QueryAsync();
-            var demoGone = !snapshotOff.Commands.Any(c => c.Name == "demo.ui-tour");
-            if (applyOff is null && demoGone &&
-                !host.ActiveExtensionPaths.Any() && !host.EnabledExtensionPaths.Any() &&
-                host.Current.Session.Id == sessionId)
-            {
-                Pass("停用 demo 扩展：重启后 demo.ui-tour 消失、启用列表清空");
-            }
-            else
-            {
-                Fail($"停用异常：failure={applyOff} cmdGone={demoGone} " +
-                     $"active={host.ActiveExtensionPaths.Count}");
-            }
-
-            // 6) 启用加载期抛错的扩展 → UserExtensionLoadException(PiStartupFailure)
-            //    → 回滚旧列表、会话恢复可用、持久列表不变、错误持久化。
-            var brokenExt = Path.Combine(root, "broken-ext");
-            Directory.CreateDirectory(brokenExt);
-            File.WriteAllText(Path.Combine(brokenExt, "index.ts"),
-                "export default function() { throw new Error(\"fufucode-selftest-broken\"); }");
-            var applyBroken = await host.ApplyExtensionsAndRestartAsync([brokenExt]);
-            var catalogAfterBroken = new ExtensionCatalog(host.Current.Coordinator,
-                host.ProjectPath, host.AgentDirectory);
-            var snapshotBroken = await catalogAfterBroken.QueryAsync();
-            var errorRecorded = host.ExtensionLoadErrors.Any(pair =>
-                RealSessionHost.PathEquals(pair.Key, brokenExt) &&
-                pair.Value.Contains("fufucode-selftest-broken"));
-
-            // 断言：失败类型/错误文本/回滚后可用/持久列表未变/错误已持久化。
-            if (applyBroken is { Kind: "加载失败" } &&
-                applyBroken.Message.Contains("fufucode-selftest-broken") &&
-                host.HasLiveSession && snapshotBroken.QueryError is null &&
-                host.EnabledExtensionPaths.Count == 0 && errorRecorded &&
-                snapshotBroken.ApprovalAvailability == ApprovalAvailability.Verified)
-            {
-                Pass("启用坏扩展：PiStartupFailure 回滚、会话恢复、持久列表未变、桥仍 Verified");
-            }
-            else
-            {
-                Fail($"坏扩展回滚异常：failure={applyBroken} live={host.HasLiveSession} " +
-                     $"qerr={snapshotBroken.QueryError} enabled={host.EnabledExtensionPaths.Count} " +
-                     $"errRecorded={errorRecorded}");
-            }
-
-            // 7) 项目设为 DoNotTrust 后启用项目内扩展 → ProjectExtensionNotTrustedException → 回滚
-            var projExt = Path.Combine(project, ".pi", "extensions", "proj-ext");
-            Directory.CreateDirectory(projExt);
-            File.WriteAllText(Path.Combine(projExt, "index.ts"),
-                "export default function() {}");
-            host.Manager.SetProjectTrustDecision(host.ProjectPath, ProjectTrustDecision.DoNotTrust);
-            var applyUntrusted = await host.ApplyExtensionsAndRestartAsync([projExt]);
-            var catalogUntrusted = new ExtensionCatalog(host.Current.Coordinator,
-                host.ProjectPath, host.AgentDirectory);
-            var snapshotUntrusted = await catalogUntrusted.QueryAsync();
-            if (applyUntrusted is { Kind: "需要信任项目" } &&
-                host.HasLiveSession && snapshotUntrusted.QueryError is null)
-            {
-                Pass("项目未信任时启用项目内扩展：NotTrusted 回滚、会话恢复");
-            }
-            else
-            {
-                Fail($"未信任回滚异常：failure={applyUntrusted} live={host.HasLiveSession}");
-            }
-
-            var hostProjectId = host.Current.Project.Id;
-            await host.DisposeAsync();
-
-            // 8) 持久启用列表含已删除路径 → 打开成功且被跳过（SkippedMissingExtensionPaths）
-            var gonePath = Path.Combine(root, "deleted-ext");
-            host.Manager.Metadata.SetPreference(
-                ExtensionPreferences.EnabledKey(hostProjectId),
-                System.Text.Json.JsonSerializer.Serialize(new[] { gonePath }));
-            var host2 = await RealSessionHost.OpenAsync(
-                new AppOptions(AppSessionMode.Real, project, null, null, null),
-                CancellationToken.None, layout);
-            if (host2.SkippedMissingExtensionPaths.Any(p =>
-                    RealSessionHost.PathEquals(p, gonePath)) &&
-                host2.Chat.Connection == SessionConnection.Connected &&
-                host2.ActiveExtensionPaths.Count == 0)
-            {
-                Pass("缺失路径：打开成功、被过滤、SkippedMissingExtensionPaths 可见");
-            }
-            else
-            {
-                Fail($"缺失路径异常：skipped={host2.SkippedMissingExtensionPaths.Count} " +
-                     $"conn={host2.Chat.Connection}");
-            }
-
-            await host2.DisposeAsync();
-        }
-        catch (Exception ex)
-        {
-            Fail("扩展管理 realpi 异常：" + ex);
-        }
-        finally
-        {
-            try
-            {
-                Directory.Delete(root, recursive: true);
-            }
-            catch
-            {
-            }
-        }
-    }
-
-    // ── 辅助 ──
-
     private static async Task WaitForSettledAsync(IChatSession session)
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
@@ -3642,101 +2889,6 @@ public static partial class SelfTestRunner
     }
 
     /// <summary>扩展行“移除”改为确认 Flyout：行按钮无直接 Command，确认按钮才执行删除。</summary>
-    private static async Task TestRemoveExtensionConfirmAsync()
-    {
-        Console.WriteLine("[扩展移除确认]");
-        var root = Path.Combine(Path.GetTempPath(),
-            "fufucode-rmext-" + Guid.NewGuid().ToString("N")[..8]);
-        var extManual = Path.Combine(root, "ext-manual");
-        Directory.CreateDirectory(extManual);
-        File.WriteAllText(Path.Combine(extManual, "index.ts"), "export default function() {}");
-        try
-        {
-            var session = new StubExtensionUiSession();
-            var vm = new ExtensionsPageViewModel();
-            var addedStore = new List<string> { extManual };
-            var manage = new ExtensionManageContext(
-                ActivePaths: [], EnabledPaths: [], AddedPaths: [extManual],
-                MissingPaths: [], LoadErrors: new Dictionary<string, string>(),
-                ApplyAsync: (_, _) => Task.FromResult<ExtensionApplyFailure?>(null),
-                PickExtensionAsync: null,
-                AddExtension: p => addedStore.Add(p),
-                RemoveAddedExtension: p => addedStore.Remove(p));
-            vm.AttachRealSession(null, session, root, root,
-                _ => Task.CompletedTask,
-                (ProjectTrustStatus _) => Task.FromResult<ProjectTrustDecision?>(null),
-                (_, _) => { }, () => null, _ => { },
-                manage: manage);
-            vm.PreviewSnapshot(new ExtensionCatalogSnapshot());
-            await DrainUiQueueAsync();
-
-            var page = new Views.ExtensionsPage { DataContext = vm };
-            var window = new Window { Content = page, Width = 900, Height = 700 };
-            window.Show();
-            await Task.Delay(600);
-            await DrainUiQueueAsync();
-
-            var removeButtons = window.GetVisualDescendants().OfType<Button>()
-                .Where(b => b.Name == "RemoveExtensionButton").ToArray();
-            if (removeButtons.Length == 0)
-            {
-                Fail("找不到移除按钮（行模板未实现或名称不符）");
-            }
-            else
-            {
-                var remove = removeButtons[0];
-                // 确认前不删除：行按钮本身不带删除命令，删除命令在 Flyout 内的确认按钮上。
-                if (remove.Command is null && remove.Flyout is Flyout)
-                {
-                    Pass("移除改为确认 Flyout：行按钮不直接删除");
-                }
-                else
-                {
-                    Fail($"移除结构异常：cmd={remove.Command != null} flyout={remove.Flyout != null}");
-                }
-
-                // 弹出确认层：Flyout 内容在打开时才继承 DataContext。
-                ((Flyout)remove.Flyout!).ShowAt(remove);
-                await Task.Delay(400);
-                await DrainUiQueueAsync();
-                Button? confirm = window.GetVisualDescendants().OfType<Button>()
-                    .FirstOrDefault(b => b.Name == "ConfirmRemoveButton");
-                if (confirm is null && (remove.Flyout as Flyout)?.Content is Control flyoutContent)
-                {
-                    confirm = flyoutContent.GetLogicalDescendants().OfType<Button>()
-                        .FirstOrDefault(b => b.Name == "ConfirmRemoveButton");
-                }
-                if (confirm?.Command is not null)
-                {
-                    Pass("确认 Flyout 内含独立确认按钮（绑定删除命令）");
-                }
-                else
-                {
-                    Fail($"确认按钮异常：found={confirm != null} cmd={confirm?.Command != null}");
-                }
-
-                // 执行确认命令 → 真正删除
-                confirm?.Command?.Execute(null);
-                await DrainUiQueueAsync();
-                if (!addedStore.Contains(extManual) &&
-                    vm.Extensions.All(r => r.Path != extManual))
-                {
-                    Pass("确认后移除手动添加记录");
-                }
-                else
-                {
-                    Fail($"确认移除未生效：added={addedStore.Count}");
-                }
-            }
-
-            window.Close();
-        }
-        finally
-        {
-            try { Directory.Delete(root, recursive: true); } catch { }
-        }
-    }
-
     /// <summary>
     /// realpi：运行中项目切换（先开后放）。A→B 信任放弃保留 A；A→B→A 会话隔离、
     /// 草稿各自保留；最近项目列表顺序正确。

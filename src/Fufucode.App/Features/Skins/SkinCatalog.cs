@@ -20,7 +20,7 @@ public readonly record struct SkinResolution(SkinId Skin, string RequestedKey, b
     public SkinDefinition Definition => SkinCatalog.Fluent;
 }
 
-/// <summary>皮肤目录：唯一真源，不读取/写入 ui.json。老皮肤源码存档于 ext/future/legacy-skins。</summary>
+/// <summary>皮肤目录：唯一真源，不读取/写入 ui.json。老皮肤源码已移出 App 存档。</summary>
 public static class SkinCatalog
 {
     public const string DefaultStorageKey = "fluent";

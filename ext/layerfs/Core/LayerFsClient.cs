@@ -23,7 +23,7 @@ public sealed class LayerFsClient(string bridgePath, LayerFsSettings settings) :
 
     public static ProcessStartInfo StartInfo(string bridgePath, LayerFsSettings settings)
     {
-        if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("此插件需要 Windows 与 WSL2。");
+        if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("此扩展需要 Windows 与 WSL2。");
         if (string.IsNullOrWhiteSpace(settings.Distribution) || string.IsNullOrWhiteSpace(settings.User)
             || !settings.Node.StartsWith('/') || !settings.Config.StartsWith('/'))
             throw new ArgumentException("请填写 WSL 发行版、用户和绝对 Linux 路径。");

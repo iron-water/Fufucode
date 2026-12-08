@@ -293,7 +293,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
     public bool ShowPerformance => SelectedCategory?.Id == "perf-monitor";
     /// <summary>性能插件未启用时，设置页显示真实原因而不是空白。</summary>
     public bool ShowPerformanceHint => ShowPerformance && (!PerformancePluginAvailable || PerformanceContent is null);
-    public string PerformanceHintText => PerformanceDiagnostic ?? "性能监控插件未安装或未启用。";
+    public string PerformanceHintText => PerformanceDiagnostic ?? "性能监控扩展未安装或未启用。";
     [ObservableProperty] private Avalonia.Controls.Control? _performanceContent;
 
     /// <summary>性能监控插件是否已启用（决定设置页显示插件视图还是安装提示）。</summary>
@@ -2013,7 +2013,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
         VersionRows.Add(new KeyValueRow(".NET 运行时", DotNetVersion));
         VersionRows.Add(new KeyValueRow("Avalonia", AvaloniaVersion));
         if (!string.IsNullOrEmpty(PiVersion))
-            VersionRows.Add(new KeyValueRow("Pi 后端插件", PiVersion));
+            VersionRows.Add(new KeyValueRow("Pi 后端扩展", PiVersion));
         if (!string.IsNullOrEmpty(NodeVersion))
             VersionRows.Add(new KeyValueRow("Node 运行时", NodeVersion));
         CurrentModelText = context.IsMock

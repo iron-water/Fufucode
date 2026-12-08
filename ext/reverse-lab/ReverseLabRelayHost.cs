@@ -102,7 +102,7 @@ public sealed class ReverseLabRelayHost : IAsyncDisposable
             if (_process is { HasExited: false })
             {
                 State = RelayHostState.Running;
-                Status = $"本插件启动的中继正在监听 127.0.0.1:{Port}。";
+                Status = $"本扩展启动的中继正在监听 127.0.0.1:{Port}。";
                 return new RelayStartResult(State, Status);
             }
         }
@@ -119,7 +119,7 @@ public sealed class ReverseLabRelayHost : IAsyncDisposable
         if (await WaitForPortAsync(Port, TimeSpan.FromMilliseconds(300), cancellationToken).ConfigureAwait(false))
         {
             State = RelayHostState.PortOccupiedExternally;
-            Status = $"127.0.0.1:{Port} 已被外部进程占用，按外部中继可用处理（本插件不接管、不终止该进程）。";
+            Status = $"127.0.0.1:{Port} 已被外部进程占用，按外部中继可用处理（本扩展不接管、不终止该进程）。";
             return new RelayStartResult(State, Status);
         }
 
@@ -160,7 +160,7 @@ public sealed class ReverseLabRelayHost : IAsyncDisposable
     {
         StopCore();
         State = RelayHostState.Stopped;
-        Status = "已停止（本插件启动的中继子进程已回收）。";
+        Status = "已停止（本扩展启动的中继子进程已回收）。";
         return Task.CompletedTask;
     }
 

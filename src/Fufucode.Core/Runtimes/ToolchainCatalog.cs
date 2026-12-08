@@ -187,7 +187,7 @@ public static class ToolchainCatalog
                 "JavaScript 运行时与包管理器；OMP 等工具可使用。优先使用系统安装。",
                 ["bun"], [Path.Combine(userProfile, ".bun", "bin", "bun.exe")], "bun.exe", ["."], []),
             new("python", "Python", ToolchainKind.Runtime,
-                "Seep 逆向工作台等插件依赖的 Python 运行时。优先使用系统安装。",
+                "Seep 逆向工作台等扩展依赖的 Python 运行时。优先使用系统安装。",
                 ["python", "python3"],
                 [
                     Path.Combine(programFiles, "Python313", "python.exe"),

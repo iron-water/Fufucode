@@ -157,7 +157,7 @@ public static class HeadlessUiRunner
             if (pageIndex + 1 >= arguments.Count) throw new ArgumentException("Missing --page value.");
             page = arguments[pageIndex + 1]; arguments.RemoveRange(pageIndex, 2);
         }
-        if (page is not ("chat" or "extensions" or "settings")) throw new ArgumentException("Unknown preview page.");
+        if (page is not ("chat" or "settings")) throw new ArgumentException("Unknown preview page.");
         string? settingsCategory = null;
         var catIndex = arguments.IndexOf("--settings-category");
         if (catIndex >= 0)
@@ -214,9 +214,9 @@ public static class HeadlessUiRunner
             "Usage: ui snapshot | screenshot <new.png> | invoke <action> [--allow-action] | " +
             "click|focus|toggle <id> | set <id> <value> [--page <page>].");
         if (arguments[0] == "invoke" && !allowAction &&
-            arguments[1] is not ("nav.chat" or "nav.extensions" or "nav.settings"))
+            arguments[1] is not ("nav.chat" or "nav.settings"))
             throw new ArgumentException(
-                "Only nav.chat, nav.extensions and nav.settings can be invoked without --allow-action.");
+                "Only nav.chat and nav.settings can be invoked without --allow-action.");
         if (arguments[0] is "click" or "focus" or "toggle" or "set" && !allowAction)
             throw new ArgumentException("Control actions require --allow-action.");
         var lifetime = (IClassicDesktopStyleApplicationLifetime)Application.Current!.ApplicationLifetime!;
@@ -225,7 +225,7 @@ public static class HeadlessUiRunner
         window.FindControl<TransitioningContentControl>("PageHost")!.PageTransition = null;
         await Dispatcher.UIThread.InvokeAsync(() => window.UpdateLayout(), DispatcherPriority.Background);
         var navigation = new Dictionary<string, string>
-        { ["nav.chat"] = "chat", ["nav.extensions"] = "extensions", ["nav.settings"] = "settings" };
+        { ["nav.chat"] = "chat", ["nav.settings"] = "settings" };
         await NavigateAsync("nav." + page);
         if (arguments[0] == "invoke")
         {

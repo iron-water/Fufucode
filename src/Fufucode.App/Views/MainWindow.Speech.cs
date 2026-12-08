@@ -72,7 +72,7 @@ public partial class MainWindow
             body.Children.Add(SettingsLayout.GroupHeader("未安装", first: true));
             body.Children.Add(SettingsLayout.Group(
                 SettingsLayout.ChevronRow("语音朗读服务",
-                    "朗读需要通过系统语音引擎发声，因此作为独立插件分发。安装并启用后，这里会变成完整的朗读控制面板。",
+                    "朗读需要通过系统语音引擎发声，因此作为独立扩展分发。安装并启用后，这里会变成完整的朗读控制面板。",
                     () => _ = OpenSpeechMarketplaceAsync(), "Speaker")));
             body.Children.Add(SettingsLayout.Note(
                 "未安装时朗读动作不出现在菜单与消息操作条里，也不会启动任何 PowerShell 进程。"));
@@ -130,7 +130,7 @@ public partial class MainWindow
             body.Children.Add(SettingsLayout.Group(
                 SettingsLayout.Row("状态", "由服务实时上报；切换朗读后立即更新。", status, "Info"),
                 SettingsLayout.ToggleRow("回复结束后自动朗读",
-                    "只在语音插件已启用时生效；随时朗读单条消息仍用消息操作条的喇叭按钮。", autoRead, "Speaker")));
+                    "只在语音扩展已启用时生效；随时朗读单条消息仍用消息操作条的喇叭按钮。", autoRead, "Speaker")));
 
             body.Children.Add(SettingsLayout.GroupHeader("声音"));
             body.Children.Add(SettingsLayout.Group(
@@ -159,8 +159,8 @@ public partial class MainWindow
         // 页脚始终留在可见区，而不是被内容顶出窗口下沿。
         var root = new Grid { RowDefinitions = new("Auto,*,Auto") };
         root.Children.Add(AppDialog.Header("Icon.Speaker", "语音朗读", SpeechInstalled
-            ? "由 service.speech-synthesis 插件提供 · 设置对下一次朗读生效"
-            : "由 service.speech-synthesis 插件提供 · 当前未安装"));
+            ? "由 service.speech-synthesis 扩展提供 · 设置对下一次朗读生效"
+            : "由 service.speech-synthesis 扩展提供 · 当前未安装"));
         var content = AppDialog.Body(new ScrollViewer { Content = body, VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto });
         Grid.SetRow(content, 1); root.Children.Add(content);
         var footer = AppDialog.Footer([.. footerActions]);
@@ -207,11 +207,11 @@ public partial class MainWindow
     {
         var button = new Button
         {
-            Content = "插件市场",
+            Content = "扩展",
             Padding = new Thickness(16, 6),
             MinWidth = 88,
         };
-        AutomationProperties.SetName(button, "打开插件市场中的语音朗读服务");
+        AutomationProperties.SetName(button, "打开扩展中的语音朗读服务");
         button.Click += (_, _) => _ = OpenSpeechMarketplaceAsync();
         return button;
     }
@@ -230,6 +230,14 @@ public partial class MainWindow
         await NavigateWorkspaceAsync(AppPage.Settings);
         _vm.Settings.SelectCategory("marketplace");
         _vm.Settings.OpenPage("marketplace.service");
+    }
+
+    /// <summary>扩展唯一管理入口：设置 › 扩展市场。</summary>
+    private async Task OpenExtensionMarketAsync()
+    {
+        if (_vm is null) return;
+        await NavigateWorkspaceAsync(AppPage.Settings);
+        _vm.Settings.SelectCategory("marketplace");
     }
 
     /// <summary>对话框存活期间订阅服务状态；关闭时解除，避免遗留闭包持有窗口。</summary>

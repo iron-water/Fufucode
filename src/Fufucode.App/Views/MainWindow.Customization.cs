@@ -471,8 +471,8 @@ public partial class MainWindow
     private WorkbenchFeatureStatus FeatureStatusFor(string id) => id switch
     {
         "terminal" => _terminalPage is null
-            ? new("未启用", "交互终端由 workspace.terminal 插件提供；安装并启用后可在底部停靠区使用。", "marketplace", null, "前往插件市场")
-            : new("已启用", "终端插件已就绪，可在底部停靠区打开项目终端。", null, "terminal", "打开终端"),
+            ? new("未启用", "交互终端由 workspace.terminal 扩展提供；安装并启用后可在底部停靠区使用。", "marketplace", null, "前往扩展")
+            : new("已启用", "终端扩展已就绪，可在底部停靠区打开项目终端。", null, "terminal", "打开终端"),
         "files" => new("内建", "文件与变更页由工作台内建提供，可在右栏打开并预览。", null, "files", "打开文件与变更"),
         "automation" => !GraphEnabled
             ? new("已停用", "自动开发已内建，Graph 模式已停用。", "automation", null, "打开自动开发设置")
@@ -485,7 +485,7 @@ public partial class MainWindow
     private string StatusText(string id) => id switch
     {
         "status.connection" => _vm?.StatusBar.ConnectionText ?? "未连接",
-        "status.shell" => _terminalPage is null ? "Shell 插件未启用" : _terminalPage.HasRunningTab ? "Shell 已连接" : "Shell 未连接",
+        "status.shell" => _terminalPage is null ? "Shell 扩展未启用" : _terminalPage.HasRunningTab ? "Shell 已连接" : "Shell 未连接",
         "status.activity" => _vm?.StatusBar.ActivityText ?? "空闲",
         "status.tokens" => _host is null ? "Token：Mock" : "Token：" + (_host.Current.Coordinator.GetUsage().Session.TotalTokens.Value?.ToString() ?? "未知"),
         "status.duration" => "用时 " + (DateTimeOffset.UtcNow - _turnStarted).ToString(@"hh\:mm\:ss"),

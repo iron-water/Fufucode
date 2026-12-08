@@ -72,7 +72,6 @@ public partial class MainWindow : Window
     private string? _startupFailedExtensionPath;
     // 页面视图常驻：导航往返不重建，保住时间线滚动位置与 InputBox 的 Tunnel/preedit 接线。
     private readonly Views.ChatPage _chatPage = new();
-    private readonly Views.ExtensionsPage _extensionsPage = new();
     private readonly Views.SettingsPage _settingsPage = new();
     // 设置 → 已归档：项目与会话的归档管理控件（按数据根重建）。
     private Features.Archive.ArchivePage? _archivePage;
@@ -134,7 +133,6 @@ public partial class MainWindow : Window
         Core.Diagnostics.StartupProbe.Mark("window.plugin-pages", "extension pages synchronized");
         InitializeStorage();
         Core.Diagnostics.StartupProbe.Mark("window.storage", "storage page initialized");
-        InitializeLocalPlugins();
         Program.Startup?.Mark("window.plugins", "extension runtime wired");
         AddHandler(GotFocusEvent, (_, e) => { if (e.Source is TextBox text) _lastTextFocus = text; }, Avalonia.Interactivity.RoutingStrategies.Bubble);
 
@@ -241,11 +239,9 @@ public partial class MainWindow : Window
         vm.PropertyChanged += OnVmPropertyChanged;
         if (session is Mock.MockChatSession)
         {
-            vm.Extensions.AttachMock();
+            vm.Commands.Detach();
             _perfWiring?.AttachSession(session, "预览会话", session.CurrentModel);
         }
-
-        vm.Extensions.SetStartupFailure(_lastStartupFailure);
         Core.Diagnostics.StartupProbe.Mark("attach.settings", "settings context begin");
         AttachSettingsContext(vm);
         Core.Diagnostics.StartupProbe.Mark("attach.settings.done", "settings context ready");
@@ -260,9 +256,6 @@ public partial class MainWindow : Window
         Core.Diagnostics.StartupProbe.Mark("attach.global.done", "global context ready");
         InitializeSessionManagement();
         Core.Diagnostics.StartupProbe.Mark("attach.session-mgmt", "session management ready");
-        // 常驻页面：ChatPage 继承窗口 DataContext（MainViewModel），扩展/设置页绑定自己的 VM。
-        _extensionsPage.DataContext = vm.Extensions;
-        Core.Diagnostics.StartupProbe.Mark("attach.extensions-page", "extensions page bound");
         // 设置页只在显示时绑定：它不在可视树里时绑定整套设置 VM 约耗 0.2 秒，且启动从不落在设置页。
         // 换 VM 时先解除旧绑定，避免隐藏的设置页继续持有上一个会话的设置。
         BindSettingsPage(showing: vm.CurrentPage == AppPage.Settings);
@@ -422,7 +415,6 @@ public partial class MainWindow : Window
         if (_vm.CurrentPage == AppPage.Settings) BindSettingsPage(showing: true);
         PageHost.Content = _vm.CurrentPage switch
         {
-            AppPage.Extensions => _extensionsPage,
             AppPage.Settings => _settingsPage,
             AppPage.Graph => _graphEntryPending ? _graphEntryHost : _graphMainHost,
             _ => (object)_chatPage,
@@ -567,7 +559,7 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            // 启动失败（扩展加载失败会导致 Pi 启动即退出）——记入扩展页 LastStartupFailure。
+            // 启动失败（扩展加载失败会导致 Pi 启动即退出）——记入诊断摘要的 LastStartupFailure。
             _lastStartupFailure = ex.GetBaseException().Message;
             _startupFailedExtensionPath = ex switch
             {
@@ -582,7 +574,6 @@ public partial class MainWindow : Window
             StartupRetryButton.IsVisible = true;
             StartupDisableExtensionButton.IsVisible = _startupFailedExtensionPath is not null;
             StartupOpenOtherButton.IsVisible = true;
-            (DataContext as MainViewModel)?.Extensions.SetStartupFailure(_lastStartupFailure);
         }
     }
 
@@ -860,165 +851,8 @@ public partial class MainWindow : Window
             _extensionUiWiredSession = host.Chat;
         }
 
-        // H3/H4 扩展目录：get_commands + 磁盘发现 + 扩展错误订阅；
-        // 启停上下文（H4）：pending/active 持久状态与"应用并重启"由 host 提供。
-        var catalog = new ExtensionCatalog(host.Current.Coordinator, host.ProjectPath, host.AgentDirectory);
-        var manage = new ExtensionManageContext(
-            ActivePaths: host.ActiveExtensionPaths,
-            EnabledPaths: host.EnabledExtensionPaths,
-            AddedPaths: host.AddedExtensionPaths,
-            MissingPaths: host.SkippedMissingExtensionPaths,
-            LoadErrors: host.ExtensionLoadErrors,
-            ApplyAsync: (paths, ct) => ApplyExtensionsAsync(paths, ct),
-            PickExtensionAsync: PickExtensionFolderAsync,
-            AddExtension: host.AddExtensionPath,
-            RemoveAddedExtension: host.RemoveAddedExtensionPath);
-        vm.Extensions.AttachRealSession(
-            catalog, host.Chat, host.ProjectPath, host.AgentDirectory,
-            RestartSessionAsync, AskTrustAsync,
-            (status, decision) => RealSessionHost.SaveTrustDecision(_options, status, decision),
-            () => _host?.TrustStatus,
-            FillCommand,
-            manage: manage);
-        _localPluginViewModel.NotifyHostChanged();
-        _ = _localPluginViewModel.RefreshHostAsync();
-        Core.Diagnostics.StartupProbe.Mark("session.attach.end", "dialogs, extensions and plugins wired");
-    }
-
-    /// <summary>“添加扩展…”文件夹选择（Pi 目录入口：index.ts/index.js 或 package.json pi.extensions）。</summary>
-    private async Task<string?> PickExtensionFolderAsync(CancellationToken _)
-    {
-        var folders = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
-        {
-            Title = "选择扩展目录",
-            AllowMultiple = false,
-        });
-        return folders.Count > 0 ? folders[0].TryGetLocalPath() : null;
-    }
-
-    /// <summary>
-    /// 应用扩展变更并安全重启（H4）：走与 RestartSessionAsync 相同的遮罩/信任流程。
-    /// 返回 null=成功；扩展加载失败已回滚时返回 <see cref="ExtensionApplyFailure"/>；
-    /// 信任拒绝且旧会话仍存活时隐藏遮罩并重抛给 VM（VM 保留 pending）。
-    /// </summary>
-    private async Task<ExtensionApplyFailure?> ApplyExtensionsAsync(
-        IReadOnlyList<string> pending, CancellationToken cancellationToken, RealSessionHost? expectedHost = null)
-    {
-        if (_restarting || _closed || _host is null)
-        {
-            return new ExtensionApplyFailure(string.Empty, "重启进行中", string.Empty);
-        }
-
-        var target = _host;
-        if (expectedHost is not null && !ReferenceEquals(expectedHost, target))
-            return new ExtensionApplyFailure(string.Empty, "原项目/会话已改变，未应用扩展。", string.Empty);
-        var options = _options;
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _bootstrapCts.Token);
-
-        _restarting = true;
-        if (DataContext is MainViewModel preVm && _host.HasLiveSession)
-        {
-            target.SaveDraft(preVm.Input.ComposePrompt());
-        }
-
-        try
-        {
-            ShowStartup("正在应用扩展变更并重启会话…", inProgress: true);
-            var failure = await ProjectTrustFlow.RunAsync(
-                async () =>
-                {
-                    if (!ReferenceEquals(target, _host) || _closed) throw new InvalidOperationException("原会话已改变，未应用扩展。");
-                    return await target.ApplyExtensionsAndRestartAsync(pending, linked.Token);
-                },
-                AskTrustAsync,
-                (status, decision) => RealSessionHost.SaveTrustDecision(options, status, decision));
-
-            if (_closed)
-            {
-                return new ExtensionApplyFailure(string.Empty, "窗口已关闭，应用结果未确认。", string.Empty);
-            }
-
-            if (failure is not null)
-            {
-                // 已回滚到旧启用列表：会话恢复可用，隐藏遮罩，把失败明细还给 VM 行展示。
-                // 旧Chat已在安全重启中释放；必须重新接恢复后的真实连接，不能留指向已退出进程的VM。
-                if (ReferenceEquals(target, _host) && target.HasLiveSession) await AttachRealSessionLoadedAsync(preservePage: true);
-                HideStartupOverlay();
-                return failure;
-            }
-
-            await AttachRealSessionLoadedAsync(preservePage: true);
-            HideStartupOverlay();
-            ScrollToEnd();
-            _startupRetry = null;
-            return null;
-        }
-        catch (ProjectTrustDeclinedException)
-        {
-            if (target.HasLiveSession)
-            {
-                // 信任预检在释放前抛出：旧会话仍然存活，仅提示并保留 pending。
-                HideStartupOverlay();
-                if (DataContext is MainViewModel declined)
-                {
-                    declined.Timeline.AddNotification("未作出信任决定，扩展变更未应用。");
-                }
-            }
-            else
-            {
-                ShowStartup("未作出信任决定，会话未恢复。", inProgress: false);
-                StartupRetryButton.IsVisible = true;
-                _startupRetry = RetryRestartAsync;
-            }
-
-            throw;
-        }
-        catch (OperationCanceledException)
-        {
-            if (!_closed && ReferenceEquals(target, _host))
-            {
-                if (target.HasLiveSession)
-                {
-                    await AttachRealSessionLoadedAsync(preservePage: true);
-                    HideStartupOverlay();
-                }
-                else
-                {
-                    ShowStartup("扩展应用已取消。可重试恢复原会话与原启用列表。", inProgress: false);
-                    StartupRetryButton.IsVisible = true;
-                    StartupOpenOtherButton.IsVisible = true;
-                    _startupRetry = RetryRestartAsync;
-                }
-            }
-            throw;
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            _lastStartupFailure = ex.GetBaseException().Message;
-            if (target.HasLiveSession)
-            {
-                // 未走到释放阶段的失败：会话仍可用，不盖遮罩。
-                HideStartupOverlay();
-            }
-            else
-            {
-                ShowStartup("应用扩展变更失败：" + _lastStartupFailure, inProgress: false);
-                StartupRetryButton.IsVisible = true;
-                _startupRetry = RetryRestartAsync;
-            }
-
-            if (DataContext is MainViewModel vm)
-            {
-                vm.Extensions.SetStartupFailure(_lastStartupFailure);
-            }
-
-            throw;
-        }
-        finally
-        {
-            _restarting = false;
-            _localPluginViewModel.NotifyHostChanged();
-        }
+        vm.Commands.Attach(new CommandCatalog(host.Current.Coordinator), FillCommand);
+        Core.Diagnostics.StartupProbe.Mark("session.attach.end", "dialogs and commands wired");
     }
 
     /// <summary>
@@ -1092,7 +926,6 @@ public partial class MainWindow : Window
             _startupRetry = RetryRestartAsync;
             if (DataContext is MainViewModel vm)
             {
-                vm.Extensions.SetStartupFailure(_lastStartupFailure);
                 vm.Timeline.AddNotification($"重启会话失败：{_lastStartupFailure}");
             }
         }
@@ -1104,10 +937,10 @@ public partial class MainWindow : Window
 
     private Task RetryRestartAsync() => RestartSessionAsync(CancellationToken.None);
 
-    /// <summary>自测入口：与扩展页“安全重启会话”命令同一路径。</summary>
+    /// <summary>自测入口：安全重启会话。</summary>
     internal Task RestartSessionForTestingAsync() => RestartSessionAsync(CancellationToken.None);
 
-    /// <summary>扩展页「填入」/命令 Flyout：调用名填入输入框并切回对话页聚焦。</summary>
+    /// <summary>命令浮层：调用名填入输入框并切回对话页聚焦。</summary>
     private void FillCommand(CommandEntry entry)
     {
         if (DataContext is not MainViewModel vm)
@@ -1790,7 +1623,6 @@ public partial class MainWindow : Window
             _actions.Changed -= OnShortcutCapabilitiesChanged;
             _shortcuts.Changed -= UpdateShortcutLabels;
             _storageManager.Dispose();
-            _localPluginViewModel?.Dispose();
             _libraryService?.Dispose();
             _palette.Dispose();
             Infrastructure.NoticeHub.Shared.CornerRequested -= ShowCornerNotice;

@@ -60,7 +60,7 @@ public partial class MainWindow
                 _sideMock = new Mock.MockChatSession();
                 var vm = new MainViewModel(_sideMock, new AvaloniaClipboardService(), new DispatcherRefreshScheduler(TimeSpan.FromMilliseconds(33)));
                 vm.Input.Steering = _sideMock;
-                vm.Extensions.AttachMock();
+                vm.Commands.Detach();
                 _sideChatPage.DataContext = vm;
                 await _sideMock.ConnectAsync();
                 _sideChatPage.ApplyAppearance(_customization.Current);
@@ -131,10 +131,8 @@ public partial class MainWindow
         RestoreGraphDraft(vm.Input, session.Session.Id);
         vm.Timeline.LoadHistory(MessageBlockMapper.MapTranscript(session.History.CurrentBranchMessages, session.Chat.CurrentModel));
         _sideChatPage.ApplyAppearance(_customization.Current);
-        if (_host is { } host)
-            vm.Extensions.AttachRealSession(new ExtensionCatalog(session.Coordinator, session.Project.Path, host.AgentDirectory), session.Chat,
-                session.Project.Path, host.AgentDirectory, _ => StartSideChatAsync(), AskTrustAsync,
-                (status, decision) => RealSessionHost.SaveTrustDecision(_options, status, decision), () => host.TrustStatus,
+        if (_host is not null)
+            vm.Commands.Attach(new CommandCatalog(session.Coordinator),
                 command => { vm.Input.ApplyExternalText(command.Invocation); _sideChatPage.Input.Focus(); });
         _sideDialogHost = new ExtensionUiDialogHost(this);
         _sideDialogHost.Attach(session.Chat);

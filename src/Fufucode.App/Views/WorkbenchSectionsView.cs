@@ -641,7 +641,7 @@ public sealed class WorkbenchSectionsView : UserControl
 
         Group(rows, "配置位置",
             SettingsLayout.ChevronRow("安装与启用",
-                "在插件市场管理插件形态的功能；内建工作台页面在“工作台模块”中启停。",
+                "在扩展中管理可选功能；内建工作台页面在“工作台模块”中启停。",
                 () => PageRequested?.Invoke("marketplace"), "PuzzlePiece"),
             SettingsLayout.ChevronRow("工作台模块",
                 "查看内建页面的启停状态与保存结果。",

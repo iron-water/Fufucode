@@ -28,12 +28,9 @@ public sealed class RealSessionHost : IAsyncDisposable
     private bool _disposed;
     private readonly Dictionary<string, RemoteAppSession> _retained = new(StringComparer.Ordinal);
     private bool _sessionReleased;
-    private readonly SemaphoreSlim _extensionApplyGate = new(1, 1);
 
     /// <summary>测试接缝：进程内宿主测试时关闭自动拉起外部 <c>FumoHost</c> 进程。</summary>
     internal static bool StartHostForTesting { get; set; } = true;
-
-    internal Func<Task>? ExtensionsResumedForTesting;
 
     private RealSessionHost(PersistentSessionManager manager, ProjectRecord project, string clientId,
         RemoteSessionOptions remoteOptions, RemoteAppSession current)
@@ -153,7 +150,6 @@ public sealed class RealSessionHost : IAsyncDisposable
             await extHost.SyncWithHostAsync(startHost: false, cancellationToken).ConfigureAwait(false);
 
         Fufucode.Core.Diagnostics.StartupProbe.Mark("host.session.open.end", session.Session.Id);
-        ExtensionPreferences.ClearErrors(manager.Metadata, project.Id, existingPaths);
         return new RealSessionHost(manager, project, clientId, remoteOptions, session)
         {
             Diagnostic = diagnostic,
@@ -269,33 +265,6 @@ public sealed class RealSessionHost : IAsyncDisposable
     public IReadOnlyList<string> EnabledExtensionPaths { get; private set; } = [];
     public IReadOnlyList<string> SkippedMissingExtensionPaths { get; private set; } = [];
 
-    public IReadOnlyList<string> AddedExtensionPaths =>
-        ExtensionPreferences.LoadAdded(_manager.Metadata, _project.Id);
-
-    public IReadOnlyDictionary<string, string> ExtensionLoadErrors =>
-        ExtensionPreferences.LoadErrors(_manager.Metadata, _project.Id);
-
-    public void AddExtensionPath(string path)
-    {
-        var full = Path.GetFullPath(path);
-        var added = ExtensionPreferences.LoadAdded(_manager.Metadata, _project.Id);
-        if (added.Any(p => PathEquals(p, full))) return;
-        ExtensionPreferences.SaveAdded(_manager.Metadata, _project.Id, [.. added, full]);
-    }
-
-    public void RemoveAddedExtensionPath(string path)
-    {
-        var added = ExtensionPreferences.LoadAdded(_manager.Metadata, _project.Id)
-            .Where(p => !PathEquals(p, path)).ToArray();
-        ExtensionPreferences.SaveAdded(_manager.Metadata, _project.Id, added);
-    }
-
-    public void SaveEnabledExtensions(IReadOnlyList<string> paths)
-    {
-        ExtensionPreferences.SaveEnabled(_manager.Metadata, _project.Id, paths);
-        EnabledExtensionPaths = paths;
-    }
-
     public static void DisableExtension(AppOptions options, string extensionPath, AppDataLayout? layout = null)
     {
         var manager = new PersistentSessionManager(string.Empty, string.Empty,
@@ -305,55 +274,6 @@ public sealed class RealSessionHost : IAsyncDisposable
         var enabled = ExtensionPreferences.LoadEnabled(manager.Metadata, project.Id)
             .Where(p => !PathEquals(p, extensionPath)).ToArray();
         ExtensionPreferences.SaveEnabled(manager.Metadata, project.Id, enabled);
-        var added = ExtensionPreferences.LoadAdded(manager.Metadata, project.Id)
-            .Where(p => !PathEquals(p, extensionPath)).ToArray();
-        ExtensionPreferences.SaveAdded(manager.Metadata, project.Id, added);
-    }
-
-    public async Task<ExtensionApplyFailure?> ApplyExtensionsAndRestartAsync(
-        IReadOnlyList<string> newEnabled, CancellationToken cancellationToken = default)
-    {
-        await _extensionApplyGate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try { return await ApplyExtensionsCoreAsync(newEnabled, cancellationToken).ConfigureAwait(false); }
-        finally { _extensionApplyGate.Release(); }
-    }
-
-    private async Task<ExtensionApplyFailure?> ApplyExtensionsCoreAsync(
-        IReadOnlyList<string> newEnabled, CancellationToken cancellationToken)
-    {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        cancellationToken.ThrowIfCancellationRequested();
-        if (_current.Session.Backend != BackendId.Pi)
-            throw new NotSupportedException("此扩展管理入口仅支持 Pi；OMP 扩展兼容与管理尚未接入。");
-        using var maintenance = !_sessionReleased ? _current.Coordinator.BeginIdleMaintenance() : null;
-        var sessionId = _current.Session.Id;
-        var active = ActiveExtensionPaths;
-        var (existing, missing) = FilterExisting(newEnabled);
-        var status = _manager.GetProjectTrustStatus(_project.Path);
-        if (status.RequiresDecision)
-            throw new ProjectTrustDecisionRequiredException(status);
-
-        SaveEnabledExtensions(newEnabled);
-        try
-        {
-            await RestartCurrentAsync(cancellationToken).ConfigureAwait(false);
-            if (ExtensionsResumedForTesting is { } resumed) await resumed().ConfigureAwait(false);
-            ActiveExtensionPaths = existing;
-            SkippedMissingExtensionPaths = missing;
-            ExtensionPreferences.ClearErrors(_manager.Metadata, _project.Id, existing);
-            Diagnostic = null;
-            return null;
-        }
-        catch (Exception ex) when (ex is UserExtensionLoadException or ProjectExtensionNotTrustedException)
-        {
-            var failure = ExtensionApplyFailure.From(ex);
-            ExtensionPreferences.RecordError(_manager.Metadata, _project.Id, failure.ExtensionPath, failure.Message);
-            SaveEnabledExtensions(active);
-            _current = await OpenRemoteAsync(_manager, _remoteOptions, sessionId, cancellationToken).ConfigureAwait(false);
-            _sessionReleased = false;
-            _retained[_current.Session.Id] = _current;
-            return failure;
-        }
     }
 
     internal static (string[] Existing, string[] Missing) FilterExisting(IReadOnlyList<string> paths)
@@ -500,13 +420,8 @@ public sealed class RealSessionHost : IAsyncDisposable
     {
         if (_disposed) return;
         _disposed = true;
-        await _extensionApplyGate.WaitAsync().ConfigureAwait(false);
-        try
-        {
-            foreach (var session in _retained.Values)
-                await LiveSessionPool.ReleaseAsync(_manager, session).ConfigureAwait(false);
-            _retained.Clear();
-        }
-        finally { _extensionApplyGate.Release(); }
+        foreach (var session in _retained.Values)
+            await LiveSessionPool.ReleaseAsync(_manager, session).ConfigureAwait(false);
+        _retained.Clear();
     }
 }

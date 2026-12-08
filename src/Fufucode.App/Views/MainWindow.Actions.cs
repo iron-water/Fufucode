@@ -67,7 +67,7 @@ public partial class MainWindow
             () => _host is null ? "会话尚未就绪" : null);
         // 朗读只在 service.speech-synthesis 插件激活时存在：未安装时播放类动作整条从菜单消失，
         // 不留一排灰色条目；设置动作始终保留，作为未安装时的说明与安装入口。
-        string? SpeechReady() => SpeechInstalled ? null : "未安装或未启用语音朗读插件，请在插件市场安装 service.speech-synthesis";
+        string? SpeechReady() => SpeechInstalled ? null : "未安装或未启用语音朗读扩展，请在设置 › 扩展中安装 service.speech-synthesis";
         Now("speech.stop", "停止朗读", "会话", Speech.Stop,
             () => SpeechReady() ?? (Speech.IsSpeaking ? null : "没有正在朗读的回复"), hideWhenUnavailable: true);
         Action("speech.pause", "暂停朗读", "会话", Speech.PauseAsync,

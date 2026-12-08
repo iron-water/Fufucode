@@ -80,16 +80,16 @@ internal static class CliUiTests
                 !chat.RootElement.GetProperty("truncated").GetBoolean(), "CLI ui snapshot returns real headless controls with explicit mock provenance");
             var nodes = Flatten(chat.RootElement.GetProperty("tree")).ToArray();
             var navigation = chat.RootElement.GetProperty("navigation").EnumerateArray().ToArray();
-            Check(new[] { "nav.chat", "nav.extensions", "nav.settings" }.All(id =>
+            Check(new[] { "nav.chat", "nav.settings" }.All(id =>
                 navigation.Count(node => node.GetProperty("id").GetString() == id) == 1),
                 "R-001 navigation IDs are unique in the shared action registry");
             Check(nodes.Any(node => node.GetProperty("type").GetString() == "ChatPage") &&
-                new[] { "nav.chat", "nav.extensions", "nav.settings" }.All(id => navigation.Any(node =>
+                new[] { "nav.chat", "nav.settings" }.All(id => navigation.Any(node =>
                     node.GetProperty("id").GetString() == id && node.GetProperty("enabled").GetBoolean() &&
                     node.GetProperty("source").GetString() == "shared-action-registry" &&
                     node.GetProperty("actions").EnumerateArray().Any(action => action.GetString() == "invoke"))),
-                "CLI snapshot includes actual ChatPage and three enabled shared navigation actions");
-            foreach (var (page, type) in new[] { ("settings", "SettingsPage"), ("extensions", "ExtensionsPage"), ("chat", "ChatPage") })
+                "CLI snapshot includes actual ChatPage and the enabled shared navigation actions");
+            foreach (var (page, type) in new[] { ("settings", "SettingsPage"), ("chat", "ChatPage") })
             {
                 var result = await Run("invoke", "nav." + page);
                 using var tree = ReadReport(result);

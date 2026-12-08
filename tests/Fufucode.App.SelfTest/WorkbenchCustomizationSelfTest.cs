@@ -210,10 +210,8 @@ internal static class WorkbenchCustomizationSelfTest
             await window.ActionsForTesting.ExecuteAsync("navigate.back"); Check(vm.IsSettingsPage, "back restores previous native page");
             await window.ActionsForTesting.ExecuteAsync("navigate.forward"); Check(vm.IsChatPage, "forward restores next native page");
             await window.ActionsForTesting.ExecuteAsync("extensions"); await Ready();
-            Check(window.FindControl<Button>("WorkspaceReturnButton")!.IsEffectivelyVisible, "extensions has a visible independent return control");
-            var returnPoint = window.FindControl<Button>("WorkspaceReturnButton")!.TranslatePoint(new Point(12, 12), window)!.Value;
-            window.MouseDown(returnPoint, Avalonia.Input.MouseButton.Left); window.MouseUp(returnPoint, Avalonia.Input.MouseButton.Left); await Ready();
-            Check(vm.IsChatPage, "extensions return button returns to the workspace");
+            Check(vm.IsSettingsPage, "extensions action opens the settings extension market");
+            await window.ActionsForTesting.ExecuteAsync("settings"); await Ready();
             await window.ActionsForTesting.ExecuteAsync("settings"); await Ready();
             window.KeyPress(Avalonia.Input.Key.Escape, Avalonia.Input.RawInputModifiers.None, Avalonia.Input.PhysicalKey.Escape, null); await Ready();
             Check(vm.IsChatPage, "Escape returns from settings without bypassing its leave guard");

@@ -18,7 +18,6 @@ public enum AppPage
 {
     Chat,
     Graph,
-    Extensions,
     Settings,
 }
 
@@ -37,7 +36,7 @@ public sealed partial class MainViewModel : ViewModelBase
         Fufucode.Core.Diagnostics.StartupProbe.Mark("vm.statusbar", "StatusBarViewModel");
         Sidebar = new SidebarViewModel(session, Timeline, sessions, sidebarCallbacks);
         Fufucode.Core.Diagnostics.StartupProbe.Mark("vm.sidebar", "SidebarViewModel");
-        Extensions = new ExtensionsPageViewModel();
+        Commands = new ComposerCommandsViewModel();
         Settings = new SettingsPageViewModel();
         WorkspacePanel = new WorkspacePanelViewModel(clipboard);
         Fufucode.Core.Diagnostics.StartupProbe.Mark("vm.rest", "extensions/settings/workspace");
@@ -66,8 +65,8 @@ public sealed partial class MainViewModel : ViewModelBase
 
     public SidebarViewModel Sidebar { get; }
 
-    /// <summary>扩展页 VM。</summary>
-    public ExtensionsPageViewModel Extensions { get; }
+    /// <summary>输入区命令浮层 VM。</summary>
+    public ComposerCommandsViewModel Commands { get; }
 
     /// <summary>设置页 VM（M6/W1-a）。</summary>
     public SettingsPageViewModel Settings { get; }
@@ -79,15 +78,13 @@ public sealed partial class MainViewModel : ViewModelBase
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsChatPage))]
     [NotifyPropertyChangedFor(nameof(IsGraphPage))]
-    [NotifyPropertyChangedFor(nameof(IsExtensionsPage))]
     [NotifyPropertyChangedFor(nameof(IsSettingsPage))]
     [NotifyPropertyChangedFor(nameof(CurrentPageContent))]
     private AppPage _currentPage = AppPage.Chat;
 
-    /// <summary>页面宿主绑定的内容对象：Chat 页用本 VM，扩展/设置页用各自 VM。</summary>
+    /// <summary>页面宿主绑定的内容对象：Chat 页用本 VM，设置页用自己的 VM。</summary>
     public object CurrentPageContent => CurrentPage switch
     {
-        AppPage.Extensions => Extensions,
         AppPage.Settings => Settings,
         _ => this,
     };
@@ -109,8 +106,6 @@ public sealed partial class MainViewModel : ViewModelBase
 
     public bool IsChatPage => CurrentPage == AppPage.Chat;
     public bool IsGraphPage => CurrentPage == AppPage.Graph;
-
-    public bool IsExtensionsPage => CurrentPage == AppPage.Extensions;
 
     public bool IsSettingsPage => CurrentPage == AppPage.Settings;
 

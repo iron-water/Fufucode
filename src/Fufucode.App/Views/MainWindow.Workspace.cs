@@ -676,7 +676,6 @@ public partial class MainWindow
         {
             if (_closed || !ReferenceEquals(sender, _workspaceSession)) return;
             RenderOverview();
-            NotifyLocalPluginHostChanged();
             if (e is SessionEvent.TurnSettled) _ = _vm?.WorkspacePanel.RefreshAsync();
         }, DispatcherPriority.Background);
     }

@@ -77,13 +77,13 @@ public partial class MainWindow
         Register("commands", "命令面板", "全局", "Ctrl+K / Ctrl+Shift+P", "搜索动作、会话与设置；输入框斜杠命令仍归 composer", () => { if (_overlayKind == "commands") CloseGlobalOverlay("commands"); else { OpenGlobalOverlay("commands"); _palette.Open(); } return Task.CompletedTask; });
         Register("settings", "设置", "全局", "", "切换设置与工作区", () => NavigateWorkspaceAsync(_vm?.IsSettingsPage == true ? _settingsReturnPage : AppPage.Settings), SessionUnavailable);
         Register("chat", "返回对话", "导航", "", "返回当前会话", () => NavigateWorkspaceAsync(AppPage.Chat), SessionUnavailable);
-        Register("extensions", "扩展", "导航", "", "管理已安装的扩展", () => NavigateWorkspaceAsync(AppPage.Extensions), SessionUnavailable);
+        Register("extensions", "扩展", "导航", "", "管理已安装的扩展", OpenExtensionMarketAsync, SessionUnavailable);
         Register("files", "文件", "工作区", "Ctrl+P", "浏览项目文件，完整路径可复制", () => OpenWorkspaceTabAsync(WorkspacePanelKind.Files), WorkAreaUnavailable);
         Register("changes", "变更", "工作区", "", "查看工作树或会话直接写入范围", () => OpenWorkspaceTabAsync(WorkspacePanelKind.Changes), WorkAreaUnavailable);
-        Register("terminal", "交互终端", "工作区", "Ctrl+J", "独立于 Agent RPC 的项目终端（终端插件提供）",
+        Register("terminal", "交互终端", "工作区", "Ctrl+J", "独立于 Agent RPC 的项目终端（终端扩展提供）",
             () => { OpenDockPage("terminal", DockZone.Bottom); return Task.CompletedTask; },
-            () => _terminalPage is null ? "未安装或未启用交互终端插件" : WorkAreaUnavailable(), hideWhenUnavailable: true);
-        string? TerminalMissing() => _terminalPage is null ? "未安装或未启用交互终端插件" : _terminalPage.HasTabs ? null : "请先打开终端";
+            () => _terminalPage is null ? "未安装或未启用交互终端扩展" : WorkAreaUnavailable(), hideWhenUnavailable: true);
+        string? TerminalMissing() => _terminalPage is null ? "未安装或未启用交互终端扩展" : _terminalPage.HasTabs ? null : "请先打开终端";
         Register("terminal.copy", "复制终端选区", "终端", "", "复制固定输出快照中的选择，退出后仍可用", () => _terminalPage?.CopySelectionAsync() ?? Task.CompletedTask,
             () => _terminalPage?.HasOutputSelection == true ? null : "请先选择终端输出");
         Register("terminal.paste", "粘贴到终端草稿", "终端", "", "保留草稿并追加剪贴板；需显式运行，绝不自动发送", () => _terminalPage?.PasteToDraftAsync() ?? Task.CompletedTask, TerminalMissing);
@@ -93,7 +93,7 @@ public partial class MainWindow
         Register("terminal.interrupt", "中断终端命令", "终端", "", "中断当前终端的 shell 命令", () => { _terminalPage?.Interrupt(); return Task.CompletedTask; },
             () => _terminalPage?.HasRunningTab == true ? null : "没有运行中的终端");
         Register("terminal.new", "新建终端", "终端", "", "在当前项目新增独立终端", () => { _terminalPage?.CreateTerminal(); OpenDockPage("terminal", DockZone.Bottom); return Task.CompletedTask; },
-            () => _terminalPage is null ? "未安装或未启用交互终端插件" : null);
+            () => _terminalPage is null ? "未安装或未启用交互终端扩展" : null);
         Register("notifications", "通知中心", "全局", "", "显示或关闭通知页", () => { ToggleNotificationCenter(); return Task.CompletedTask; });
         Register("browser", "浏览器", "工作区", "", "内置浏览器", () => { OpenDockPage("browser", DockZone.Right); return Task.CompletedTask; },
             () => !_workbenchPages.ContainsKey("browser") ? "浏览器模块已停用，可在设置中启用" : WorkAreaUnavailable(), hideWhenUnavailable: true);

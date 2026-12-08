@@ -161,7 +161,7 @@ internal static class WorkbenchTabsSelfTest
                     overview.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == label)) &&
                 !overview.GetVisualDescendants().OfType<Button>().Any(b => AutomationProperties.GetName(b) == "重命名此会话"),
                 "session management exposes the four categories without the obsolete always-visible rename button");
-            foreach (var page in new[] { AppPage.Settings, AppPage.Extensions })
+            foreach (var page in new[] { AppPage.Settings })
             {
                 await window.NavigateForTestingAsync(page); await Ready();
                 window.KeyPress(Key.Escape, RawInputModifiers.None, PhysicalKey.Escape, null); await Ready();

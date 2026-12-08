@@ -52,7 +52,7 @@ public static class CliUiCommands
             positionals.Add(token);
         }
 
-        if (page is not null and not ("chat" or "extensions" or "settings"))
+        if (page is not null and not ("chat" or "settings"))
             throw new ArgumentException("Unknown preview page.");
         if (positionals.Count == 0) throw Usage();
         var command = positionals[0];
@@ -76,9 +76,9 @@ public static class CliUiCommands
 
         var allowAction = options.Contains("--allow-action");
         if (command == "invoke" && !allowAction &&
-            positionals[1] is not ("nav.chat" or "nav.extensions" or "nav.settings"))
+            positionals[1] is not ("nav.chat" or "nav.settings"))
             throw new ArgumentException(
-                "Only nav.chat, nav.extensions and nav.settings can be invoked without --allow-action.");
+                "Only nav.chat and nav.settings can be invoked without --allow-action.");
         if (command is "click" or "focus" or "toggle" or "set" && !allowAction)
             throw new ArgumentException("Control actions require --allow-action.");
 
@@ -125,7 +125,7 @@ public static class CliUiCommands
     private static ArgumentException Usage() => new(
         "Usage: ui snapshot | screenshot <new.png> | invoke <action> [--allow-action] | " +
         "click|focus|toggle <automation-id> | set <automation-id> <value> " +
-        "[--page chat|extensions|settings] [--skin NAME] [--theme NAME] " +
+        "[--page chat|settings] [--skin NAME] [--theme NAME] " +
         "[--settings-category ID] [--settings-page ID] [--settings-scroll N] " +
         "[--settings-anchor TEXT] [--shortcuts-group TEXT] [--results DIR] [--timeout SEC].");
 

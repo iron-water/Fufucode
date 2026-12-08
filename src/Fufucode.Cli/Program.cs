@@ -767,7 +767,7 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
           fufucode update [check | apply] [--from <zip|tar.gz|url>] [--component all|fui|host|cli|app] [--installer] [--json]
           fufucode ui snapshot | screenshot <new.png> | invoke <action> [--allow-action]
           fufucode ui click|focus|toggle <automation-id> | set <automation-id> <value> --allow-action
-                     [--page chat|extensions|settings] [--skin NAME] [--theme NAME]
+                     [--page chat|settings] [--skin NAME] [--theme NAME]
                      [--settings-category ID] [--settings-page ID] [--settings-scroll N]
                      [--settings-anchor TEXT] [--shortcuts-group TEXT] [--results DIR] [--timeout SEC] [--ui-app PATH]
 
