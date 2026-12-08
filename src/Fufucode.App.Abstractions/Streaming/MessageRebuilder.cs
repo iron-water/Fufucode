@@ -68,7 +68,7 @@ public sealed class MessageRebuilder
                 AppendToBlock(thinking.MessageId, thinking.ContentIndex, thinking.Delta);
                 break;
             case SessionEvent.ToolCallAppended tool:
-                AppendToBlock(tool.MessageId, tool.ContentIndex, tool.JsonFragment);
+                AppendToolCallDelta(tool.MessageId, tool.ContentIndex, tool.ToolCallId, tool.JsonFragment);
                 break;
             case SessionEvent.ToolCallStatusChanged status:
                 ApplyToolStatus(status);
@@ -223,10 +223,27 @@ public sealed class MessageRebuilder
         MarkDirty(messageId);
     }
 
+    private void AppendToolCallDelta(string messageId, int contentIndex, string? toolCallId, string delta)
+    {
+        var message = GetMessage(messageId);
+        if (message.IsFinalized) return;
+        if (!message.Blocks.TryGetValue(contentIndex, out var block))
+        {
+            block = new BlockBuilder(contentIndex, MessageBlockKind.ToolCall, toolCallId, null);
+            message.Blocks[contentIndex] = block;
+        }
+        else if (!string.IsNullOrEmpty(toolCallId) && !string.Equals(block.ToolCallId, toolCallId, StringComparison.Ordinal))
+        {
+            block.ToolCallId = toolCallId;
+        }
+        block.AppendText(delta);
+        MarkDirty(messageId);
+    }
+
     private void ApplyToolStatus(SessionEvent.ToolCallStatusChanged e)
     {
         var message = GetMessage(e.MessageId);
-        if (message.TryApplyToolStatus(e.ContentIndex, e.Status, e.StatusText, e.DurationMs))
+        if (message.TryApplyToolStatus(e.ContentIndex, e.Status, e.StatusText, e.DurationMs, e.ToolCallId))
         {
             MarkDirty(e.MessageId);
         }
@@ -356,11 +373,58 @@ public sealed class MessageRebuilder
             Final = final;
         }
 
-        /// <summary>终态消息之后补发的工具状态：按 contentIndex 在终态副本上替换该块。</summary>
+        /// <summary>更新工具状态：同时支持流式未封口块（如原生内核工具执行期）与终态消息后补发的状态。</summary>
         public bool TryApplyToolStatus(int contentIndex, ToolCallStatus status, string? statusText,
-            long? durationMs = null)
+            long? durationMs = null, string? toolCallId = null)
         {
-            if (Final is not { } final || contentIndex < 0 || contentIndex >= final.Blocks.Count
+            if (Final is not { } final)
+            {
+                if (!Blocks.TryGetValue(contentIndex, out var block) || block.Kind != MessageBlockKind.ToolCall)
+                    return false;
+                var changed = false;
+                if (!string.IsNullOrEmpty(toolCallId) && !string.Equals(block.ToolCallId, toolCallId, StringComparison.Ordinal))
+                {
+                    block.ToolCallId = toolCallId;
+                    changed = true;
+                }
+                if (block.Status != status)
+                {
+                    block.Status = status;
+                    changed = true;
+                }
+                if (status is ToolCallStatus.Completed or ToolCallStatus.Failed)
+                {
+                    if (block.StatusText is not null)
+                    {
+                        block.StatusText = null;
+                        changed = true;
+                    }
+                    if (statusText is not null && !string.Equals(block.Output, statusText, StringComparison.Ordinal))
+                    {
+                        block.Output = statusText;
+                        changed = true;
+                    }
+                    var isError = status == ToolCallStatus.Failed;
+                    if (block.IsErrorOutput != isError)
+                    {
+                        block.IsErrorOutput = isError;
+                        changed = true;
+                    }
+                }
+                else if (!string.Equals(block.StatusText, statusText, StringComparison.Ordinal))
+                {
+                    block.StatusText = statusText;
+                    changed = true;
+                }
+                if (durationMs is { } ms && block.DurationMs != ms)
+                {
+                    block.DurationMs = ms;
+                    changed = true;
+                }
+                return changed;
+            }
+
+            if (contentIndex < 0 || contentIndex >= final.Blocks.Count
                 || final.Blocks[contentIndex] is not ToolCallBlock tool)
             {
                 return false;
@@ -414,13 +478,14 @@ public sealed class MessageRebuilder
 
         public int ContentIndex { get; }
         public MessageBlockKind Kind { get; }
-        public string? ToolCallId { get; }
+        public string? ToolCallId { get; set; }
         public string? ToolName { get; }
         public StringBuilder Buffer { get; } = new();
         public ToolCallStatus Status { get; set; } = ToolCallStatus.Pending;
         public string? StatusText { get; set; }
         public string? Output { get; set; }
         public bool IsErrorOutput { get; set; }
+        public long? DurationMs { get; set; }
 
         public void AppendText(string delta) => Buffer.Append(delta);
 
@@ -436,11 +501,13 @@ public sealed class MessageRebuilder
                     Buffer.Append(thinking.Text);
                     break;
                 case ToolCallBlock tool:
+                    if (!string.IsNullOrEmpty(tool.ToolCallId)) ToolCallId = tool.ToolCallId;
                     Buffer.Append(tool.InputJson);
                     Status = tool.Status;
                     StatusText = tool.StatusText;
                     Output = tool.Output;
                     IsErrorOutput = tool.IsErrorOutput;
+                    DurationMs = tool.DurationMs;
                     break;
             }
         }
@@ -458,7 +525,8 @@ public sealed class MessageRebuilder
                     Status,
                     StatusText,
                     Output,
-                    IsErrorOutput),
+                    IsErrorOutput,
+                    DurationMs),
                 _ => new TextBlock(text),
             };
         }

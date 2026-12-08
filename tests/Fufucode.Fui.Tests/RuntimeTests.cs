@@ -208,12 +208,19 @@ internal static class RuntimeTests
             await using (var released = await Open(streamedId))
             {
                 Check(released.Id == streamedId, "reopen after window exit failed");
+                Check(!released.History.Any(l => l.Kind == "tool" && l.Text.Contains("closed.txt")),
+                    "in-flight tool call was duplicated into static history on resume");
                 // The pending approval transfers to the next window that attaches to the session.
-                var transferred = (TuiEvent.Approval)(await Until(released, e => e is TuiEvent.Approval, ct))[^1];
+                var initialEvents = await Until(released, e => e is TuiEvent.Approval, ct);
+                var transferred = (TuiEvent.Approval)initialEvents[^1];
+                Check(initialEvents.OfType<TuiEvent.Message>().Count(m => m.Kind == "tool" && m.Text.Contains("closed.txt")) == 1,
+                    "in-flight tool call should be seeded once from streaming timeline");
                 await released.StopAsync(ct);
                 await Settled(released, ct);
                 Check(!File.Exists(Path.Combine(project, "closed.txt")), "transferred approval wrote file after stop");
             }
+
+            CheckResumeToolSnapshotDedupAndStatus();
 
             await ImageAttachmentTests.RunAsync(project, layout, credential, ct);
 
@@ -252,6 +259,107 @@ internal static class RuntimeTests
             Environment.SetEnvironmentVariable(AppDataLayout.RootEnvironmentVariable, previousRoot);
             ScratchDirectory.Release(root);
         }
+    }
+
+    private static void CheckResumeToolSnapshotDedupAndStatus()
+    {
+        var entriesJson = JsonSerializer.SerializeToElement(new
+        {
+            leafId = "native_t2",
+            entries = new object[]
+            {
+                new { id = "native_u1", parentId = (string?)null, type = "message", message = new { role = "user", content = new object[] { new { type = "text", text = "check starship" } } } },
+                new { id = "native_a1", parentId = "native_u1", type = "message", message = new { role = "assistant", content = new object[] { new { type = "toolCall", id = "done_1", name = "run_command", arguments = new { command = "starship --version" } } } } },
+                new { id = "native_t1", parentId = "native_a1", type = "message", message = new { role = "toolResult", content = new object[] { new { type = "text", text = "1.0" } } } },
+                new
+                {
+                    id = "native_a2",
+                    parentId = "native_t1",
+                    type = "message",
+                    message = new
+                    {
+                        role = "assistant",
+                        content = new object[]
+                        {
+                            new { type = "text", text = "checking config" },
+                            new { type = "toolCall", id = "live_1", name = "run_command", arguments = new { command = "echo a" } },
+                            new { type = "toolCall", id = "live_2", name = "run_command", arguments = new { command = "starship config" } },
+                            new { type = "toolCall", id = "live_3", name = "run_command", arguments = new { command = "echo c" } },
+                        }
+                    }
+                },
+                new { id = "native_t2", parentId = "native_a2", type = "message", message = new { role = "toolResult", content = new object[] { new { type = "text", text = "alpha" } } } },
+            }
+        });
+        var native = new PureAgentMessage[]
+        {
+            new(PureAgentRole.User, "check starship") { EntryId = "u1" },
+            new(PureAgentRole.Assistant, "", ToolCalls: [new PureToolCall("done_1", "run_command", "{\"command\":\"starship --version\"}")]) { EntryId = "a1" },
+            new(PureAgentRole.Tool, "1.0", ToolCallId: "done_1") { EntryId = "t1" },
+            new(PureAgentRole.Assistant, "checking config", ToolCalls:
+            [
+                new PureToolCall("live_1", "run_command", "{\"command\":\"echo a\"}"),
+                new PureToolCall("live_2", "run_command", "{\"command\":\"starship config\"}"),
+                new PureToolCall("live_3", "run_command", "{\"command\":\"echo c\"}"),
+            ]) { EntryId = "a2" },
+            new(PureAgentRole.Tool, "alpha", ToolCallId: "live_1") { EntryId = "t2" },
+        };
+        var history = new SessionHistory();
+        history.ApplyEntriesResponse(entriesJson, replace: true);
+
+        var timeline = new Fufucode.App.Streaming.TimelineEntry[]
+        {
+            new()
+            {
+                Id = "stream_a2",
+                Kind = Fufucode.App.Streaming.TimelineEntryKind.AssistantMessage,
+                Message = new ChatMessage("stream_a2", MessageRole.Assistant, "test",
+                [
+                    new TextBlock("checking config"),
+                    new ToolCallBlock("live_1", "run_command", "{\"command\":\"echo a\"}", ToolCallStatus.Completed, null, "alpha", false, 15),
+                    new ToolCallBlock("live_2", "run_command", "{\"command\":\"starship config\"}", ToolCallStatus.Running, null, null, false),
+                    new ToolCallBlock("live_3", "run_command", "{\"command\":\"echo c\"}", ToolCallStatus.Pending, null, null, false),
+                ], null, IsComplete: false),
+            }
+        };
+
+        var (lines, _) = FumoEventProjection.ReadHistoryWithSources(history, native, null, timeline);
+        Check(lines.Count(l => l.Kind == "tool") == 1 && lines.Any(l => l.Kind == "tool" && l.Text.Contains("starship --version")),
+            $"history should keep only completed round tool calls, got {lines.Count(l => l.Kind == "tool")}");
+        Check(!lines.Any(l => l.Text.Contains("checking config") || l.Text.Contains("starship config") || l.Text.Contains("echo a")),
+            "in-flight assistant message must not be duplicated into history");
+
+        var ch = System.Threading.Channels.Channel.CreateUnbounded<TuiEvent>();
+        var proj = new FumoEventProjection(ch.Writer);
+        var state = new Fufucode.Core.Hosting.HostSessionState(
+            SessionConnection.Connected, SessionActivity.Running, null, true, false, false,
+            "test", "full", "off", "test", [], [], null, [], [], false, false, null, null);
+        proj.Seed(state, timeline);
+        var seeded = new List<TuiEvent.Message>();
+        while (ch.Reader.TryRead(out var ev))
+            if (ev is TuiEvent.Message msg && msg.Kind == "tool") seeded.Add(msg);
+        Check(seeded.Count == 3, $"expected 3 seeded tool calls, got {seeded.Count}");
+        Check(seeded[0].Tool is { Status: ToolCallStatus.Completed, Output: "alpha", DurationMs: 15 }, "first tool should stay Completed with output");
+        Check(seeded[1].Tool?.Status == ToolCallStatus.Running && seeded[1].Text.Contains("[执行中]"), $"second tool should render 执行中, got {seeded[1].Text}");
+        Check(seeded[2].Tool?.Status == ToolCallStatus.Pending && seeded[2].Text.Contains("[待执行]"), $"third tool should render 待执行, got {seeded[2].Text}");
+
+        // Fallback dedup when streaming tool blocks only have placeholder IDs (call_0..call_2).
+        var placeholderTimeline = new Fufucode.App.Streaming.TimelineEntry[]
+        {
+            new()
+            {
+                Id = "stream_p",
+                Kind = Fufucode.App.Streaming.TimelineEntryKind.AssistantMessage,
+                Message = new ChatMessage("stream_p", MessageRole.Assistant, "test",
+                [
+                    new ToolCallBlock("call_0", "run_command", "{\"command\":\"echo a\"}", ToolCallStatus.Running, null, null, false),
+                    new ToolCallBlock("call_1", "run_command", "{\"command\":\"starship config\"}", ToolCallStatus.Pending, null, null, false),
+                    new ToolCallBlock("call_2", "run_command", "{\"command\":\"echo c\"}", ToolCallStatus.Pending, null, null, false),
+                ], null, IsComplete: false),
+            }
+        };
+        var (fallbackLines, _) = FumoEventProjection.ReadHistoryWithSources(history, native, null, placeholderTimeline);
+        Check(fallbackLines.Count(l => l.Kind == "tool") == 1, "placeholder-id fallback must also suppress duplicate in-flight tool entry");
     }
 
     private static async Task CheckWorkerHandoffAsync(string project, AppDataLayout layout, HostRuntime host, Loopback endpoint, CancellationToken ct)

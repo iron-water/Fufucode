@@ -1060,6 +1060,65 @@ await Case("h8: HostLauncher resolves current.txt layouts, HostLog rotates at ru
     }
 });
 
+await Case("snapshot: preserves running and completed tool status on unfinalized message across cold resume", async () =>
+{
+    // 1. MessageRebuilder updates unfinalized BlockBuilder entries on ToolCallStatusChanged (not only finalized Final).
+    var rebuilder = new MessageRebuilder();
+    rebuilder.Apply(new SessionEvent.MessageStarted("m1", MessageRole.Assistant, "test-model", 0));
+    rebuilder.Apply(new SessionEvent.BlockStarted("m1", 0, MessageBlockKind.ToolCall, "call_0", "run_command"));
+    rebuilder.Apply(new SessionEvent.BlockStarted("m1", 1, MessageBlockKind.ToolCall, "tc_1", "run_command"));
+    rebuilder.Apply(new SessionEvent.BlockStarted("m1", 2, MessageBlockKind.ToolCall, "tc_2", "run_command"));
+    rebuilder.Apply(new SessionEvent.ToolCallAppended("m1", 0, "call_0", "{\"command\":\"echo a\"}"));
+    rebuilder.Apply(new SessionEvent.ToolCallAppended("m1", 1, "tc_1", "{\"command\":\"echo b\"}"));
+    rebuilder.Apply(new SessionEvent.ToolCallAppended("m1", 2, "tc_2", "{\"command\":\"echo c\"}"));
+    rebuilder.Apply(new SessionEvent.ToolCallStatusChanged("m1", 0, "tc_real_0", ToolCallStatus.Completed, "ok-out", 42));
+    rebuilder.Apply(new SessionEvent.ToolCallStatusChanged("m1", 1, "tc_1", ToolCallStatus.Running, null));
+    var rebuilt = rebuilder.Timeline.Single().Message!;
+    Assert(!rebuilt.IsComplete, "工具未全部结束前消息仍未封口");
+    var b0 = (ToolCallBlock)rebuilt.Blocks[0];
+    var b1 = (ToolCallBlock)rebuilt.Blocks[1];
+    var b2 = (ToolCallBlock)rebuilt.Blocks[2];
+    Assert(b0 is { ToolCallId: "tc_real_0", Status: ToolCallStatus.Completed, StatusText: null, Output: "ok-out", IsErrorOutput: false, DurationMs: 42 },
+        $"已完成流式工具块应保留终态与输出：{b0}");
+    Assert(b1.Status == ToolCallStatus.Running, $"执行中工具块不得退回 Pending：{b1.Status}");
+    Assert(b2.Status == ToolCallStatus.Pending, $"尚未派发的工具块应保持 Pending：{b2.Status}");
+
+    // 2. End-to-end: disconnect while run_command is Running in FumoHost; cold resume snapshot reports Running.
+    await using var fixture = await Fixture.CreateAsync();
+    var a = await fixture.ConnectAsync("window-a");
+    var info = await a.RequestAsync<HostSessionInfo>(HostProtocol.Ops.Create,
+        new HostCreateArgs(fixture.ProjectDirectory, Trust: true, ExecutionMode: "full"));
+    await Subscribe(a, info.Id);
+    var holdCmd = OperatingSystem.IsWindows()
+        ? JsonSerializer.Serialize(new { command = "ping -n 30 127.0.0.1 >nul", shell = "cmd" })
+        : JsonSerializer.Serialize(new { command = "sleep 30", shell = "sh" });
+    fixture.Model.ToolCalls.Enqueue(("run_command", holdCmd));
+    await a.RequestAsync(HostProtocol.Ops.Send, new HostSendArgs(info.Id, "run long cmd"));
+    using (var waitRunning = new CancellationTokenSource(TimeSpan.FromSeconds(15)))
+    {
+        await foreach (var f in a.Frames.ReadAllAsync(waitRunning.Token))
+        {
+            if (f.Session == info.Id && f.Type == HostProtocol.Frames.Event &&
+                HostProtocol.Read<SessionEvent>(f.Payload) is SessionEvent.ToolCallStatusChanged { Status: ToolCallStatus.Running })
+                break;
+        }
+    }
+    await a.DisposeAsync();
+
+    await using var b = await fixture.ConnectAsync("window-b");
+    var sub = await b.RequestAsync<HostSubscribeResult>(HostProtocol.Ops.Subscribe, new HostSubscribeArgs(info.Id));
+    Assert(sub.Snapshot is not null && sub.Snapshot.State.Busy, "冷恢复时宿主会话仍应处于运行中");
+    var liveAssistant = sub.Snapshot!.Timeline.Select(e => e.Message)
+        .LastOrDefault(m => m is { Role: MessageRole.Assistant, IsComplete: false });
+    Assert(liveAssistant is not null, "冷恢复快照应包含未封口的助手消息");
+    var liveTool = liveAssistant!.Blocks.OfType<ToolCallBlock>().FirstOrDefault(t => t.ToolName == "run_command");
+    Assert(liveTool is { Status: ToolCallStatus.Running },
+        $"冷恢复快照里正在执行的命令应为 Running，实为 {liveTool?.Status}");
+
+    await b.RequestAsync(HostProtocol.Ops.Stop, new HostSessionArgs(info.Id));
+    await ReadUntilSettledAsync(b, info.Id);
+});
+
 await Case("process: client starts FumoHost on demand and stops it", async () =>
 {
     var executable = Path.Combine(AppContext.BaseDirectory,

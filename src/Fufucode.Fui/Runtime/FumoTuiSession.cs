@@ -46,7 +46,8 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
         _runtime = runtime;
         var snapshot = remote.Snapshot;
         var history = FumoEventProjection.ToSessionHistory(snapshot.History);
-        var projected = FumoEventProjection.ReadHistoryWithSources(history, snapshot.History.Native, snapshot.History.FilePath);
+        var projected = FumoEventProjection.ReadHistoryWithSources(history, snapshot.History.Native, snapshot.History.FilePath,
+            snapshot.Timeline);
         History = projected.Lines;
         HistorySources = projected.Sources;
         _projection = NewProjection(history);
@@ -684,7 +685,8 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
         if (announceHistory)
         {
             var history = FumoEventProjection.ToSessionHistory(snapshot.History);
-            var projected = FumoEventProjection.ReadHistoryWithSources(history, snapshot.History.Native, snapshot.History.FilePath);
+            var projected = FumoEventProjection.ReadHistoryWithSources(history, snapshot.History.Native, snapshot.History.FilePath,
+                snapshot.Timeline);
             _events.Writer.TryWrite(new TuiEvent.HistorySynced(projected.Lines, projected.Sources, state.Title ?? snapshot.Session.Name));
             _projection = NewProjection(history);
             CloseInteractionsLocked();

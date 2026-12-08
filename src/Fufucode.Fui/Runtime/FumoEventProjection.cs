@@ -111,11 +111,29 @@ internal sealed class FumoEventProjection(ChannelWriter<TuiEvent> writer, int in
         ReadHistoryWithSources(ToSessionHistory(history), history.Native, history.FilePath);
 
     public static (IReadOnlyList<TuiLine> Lines, IReadOnlyList<string?> Sources) ReadHistoryWithSources(
-        SessionHistory history, IReadOnlyList<PureAgentMessage>? nativeHistory, string? sessionFilePath)
+        SessionHistory history, IReadOnlyList<PureAgentMessage>? nativeHistory, string? sessionFilePath,
+        IEnumerable<TimelineEntry>? activeTimeline = null)
     {
         var lines = new List<TuiLine>();
         var sources = new List<string?>();
         void Add(TuiLine line, string source) { lines.Add(line); sources.Add(source); }
+        var streamingToolCallIds = new HashSet<string>(StringComparer.Ordinal);
+        List<string[]>? streamingToolNameBatches = null;
+        if (activeTimeline is not null)
+        {
+            foreach (var item in activeTimeline)
+            {
+                if (item.Message is not { IsComplete: false, Role: MessageRole.Assistant } streaming) continue;
+                var names = new List<string>();
+                foreach (var block in streaming.Blocks)
+                {
+                    if (block is not ToolCallBlock tc) continue;
+                    if (!string.IsNullOrEmpty(tc.ToolCallId)) streamingToolCallIds.Add(tc.ToolCallId);
+                    names.Add(tc.ToolName);
+                }
+                if (names.Count > 0) (streamingToolNameBatches ??= []).Add(names.ToArray());
+            }
+        }
         // The Pi-shaped entries omit native image references. Join by the persisted native entry identity,
         // without eagerly reading assets, following paths outside this session's .assets folder, or copying base64 into text.
         var assetsRoot = string.IsNullOrWhiteSpace(sessionFilePath)
@@ -160,10 +178,39 @@ internal sealed class FumoEventProjection(ChannelWriter<TuiEvent> writer, int in
                     pairedResultEntryIds.Add("native_" + msg.EntryId);
             }
         }
+        // 跳过仍由 snapshot.Timeline 未封口流式消息接管的在途助手条目，避免恢复时上下重复或误标为 Completed。
+        string? lastAssistantEntryId = null;
+        if (streamingToolNameBatches is { Count: > 0 })
+        {
+            for (var i = history.Entries.Count - 1; i >= 0; i--)
+            {
+                if (history.Entries[i] is { OnCurrentBranch: true, Message.Role: "assistant" } candidate)
+                {
+                    lastAssistantEntryId = candidate.Id;
+                    break;
+                }
+            }
+        }
         foreach (var entry in history.Entries)
         {
             if (!entry.OnCurrentBranch || entry.Message is not { } message) continue;
             if (message.Role == "toolResult" && pairedResultEntryIds.Contains(entry.Id)) continue;
+            if (message.Role == "assistant" && (streamingToolCallIds.Count > 0 || streamingToolNameBatches is { Count: > 0 }))
+            {
+                var entryTools = message.Content.OfType<PiToolCallBlock>().ToArray();
+                if (entryTools.Length > 0)
+                {
+                    var coveredById = entryTools.Any(t => !string.IsNullOrEmpty(t.Id) && streamingToolCallIds.Contains(t.Id));
+                    var coveredByTrailingFallback = !coveredById &&
+                        string.Equals(entry.Id, lastAssistantEntryId, StringComparison.Ordinal) &&
+                        streamingToolNameBatches is { Count: > 0 } &&
+                        entryTools.Any(t => string.IsNullOrEmpty(t.Id) || !toolResultsByCallId.ContainsKey(t.Id)) &&
+                        streamingToolNameBatches.Any(batch =>
+                            batch.Length == entryTools.Length &&
+                            batch.SequenceEqual(entryTools.Select(t => t.Name), StringComparer.Ordinal));
+                    if (coveredById || coveredByTrailingFallback) continue;
+                }
+            }
             var kind = message.Role switch { "user" => "user", "assistant" => "assistant", "toolResult" => "tool", _ => "info" };
             var images = imageGroups?[entry.Id].FirstOrDefault();
             foreach (var block in message.Content)
