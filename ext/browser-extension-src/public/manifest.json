@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Fufucode Browser Assistant",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "minimum_chrome_version": "120",
   "description": "Fufucode Chrome/Edge MV3 协同驾驶舱：零配置 Native Messaging、Side Panel 与三栏控制台、Inspect Pro、F12 HAR 抓错、Teach 录屏工作流与受控反向 Browser-Use。",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAwFMM9mqDm/3Y2296Ic+ECANnkYvyd0QD8O9hdU57EVYCRjZa9zRfAd33tspSD1/q0wps8rmCEd3ZflblFtvoUlTwbEMB94DoAxD9YslzC6PxOD+OfY+cQkwBC9TUZPDFZsNOa7R2muR9HzbvEElBA2i5YW/5Yv4/wEqbqFv4srPXGYRgO/IPjYIVnz1uORTOozENuauITq5FtazXKTdW16uM7y0TRNz0gS/+Ivpi6IMpcLflgje0U4W990/EP/lNbTewqiFeo0o97LGstMmbSOcbP3shoAZ9BNcgdyjEPZHndnfgxuMKJRaW+5NtLxD9lcMOxIFevm2LAjAf1b652wIDAQAB",

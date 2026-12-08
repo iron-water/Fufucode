@@ -36,7 +36,6 @@ if (args.Contains("--adapter-stop-only")) { await AdapterStopTests.RunAsync(root
 if (args.Contains("--adoption-only")) { SessionAdoptionTests.Run(root); ReviewRegressionTests.Run(root); return; }
 if (args.Contains("--import-only")) { ClaudeImportTests.Run(root); return; }
 if (args.Contains("--review-fixes-only")) { ReviewRegressionTests.Run(root); return; }
-if (args.Contains("--nvx-only")) { NvxProtocolTests.Run(); return; }
 if (args.Contains("--settings-only")) { await SettingsAndDiagnosticsTests.RunSettingsAsync(root); return; }
 if (args.Contains("--update-only")) { await CliUpdateTests.RunAsync(); return; }
 PiRpcOptions fakeOptions() => new(dotnet, [fake], root);
@@ -44,7 +43,6 @@ void Check(bool condition, string name) { if (!condition) throw new Exception(na
 HistoryMappingTests.Run();
 await ClaudeBackendIntegrationTests.RunAsync(root);
 ClaudeImportTests.Run(root);
-NvxProtocolTests.Run();
 await CodexDshIntegrationTests.RunAsync(root);
 SessionAdoptionTests.Run(root);
 ReviewRegressionTests.Run(root);

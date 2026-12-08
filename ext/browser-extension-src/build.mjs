@@ -24,6 +24,10 @@ for (const size of [16, 32, 48, 128]) {
 }
 
 const pkg = JSON.parse(readFileSync(path.join(srcRoot, "package.json"), "utf8"));
+const manifestPath = path.join(outDir, "manifest.json");
+const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+manifest.version = pkg.version;
+writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + "\n", "utf8");
 const deps = Object.entries(pkg.dependencies ?? {}).map(([k, v]) => `- ${k} (${v})`).join("\n");
 writeFileSync(
   path.join(outDir, "THIRD-PARTY-NOTICES.txt"),

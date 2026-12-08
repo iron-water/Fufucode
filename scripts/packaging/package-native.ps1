@@ -243,7 +243,6 @@ $forbiddenPluginDlls = @(
     'Fufucode.Extensions.Terminal.dll',
     'Fufucode.Extensions.LayerFs.dll',
     'Fufucode.Extensions.LayerFs.Avalonia.dll',
-    'Fufucode.Extensions.Nvx.dll',
     'Fufucode.Extensions.ReverseLab.dll'
 )
 foreach ($dll in $forbiddenPluginDlls) {

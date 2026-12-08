@@ -95,15 +95,6 @@
             )
         }
         @{
-            Id = 'sandbox.nvx'
-            Project = 'ext/sandbox-nvx/Fufucode.Extensions.Nvx.csproj'
-            Dll = 'Fufucode.Extensions.Nvx.dll'
-            StageSubdir = 'ext/sandbox.nvx'
-            BundledInNativeSetup = $false
-            AlsoDistZip = $true
-            Keep = @()
-        }
-        @{
             Id = 'tool.sketch'
             Project = 'ext/sketch/Fufucode.Extensions.Sketch.csproj'
             Dll = 'Fufucode.Extensions.Sketch.dll'

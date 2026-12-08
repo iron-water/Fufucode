@@ -28,7 +28,6 @@
     <ProjectReference Include="..\ext\cron\Fufucode.Extensions.CronSchedules.csproj" ReferenceOutputAssembly="false" Private="false" />
     <ProjectReference Include="..\ext\layerfs\Core\Fufucode.Extensions.LayerFs.csproj" ReferenceOutputAssembly="false" Private="false" />
     <ProjectReference Include="..\ext\layerfs\Avalonia\Fufucode.Extensions.LayerFs.Avalonia.csproj" ReferenceOutputAssembly="false" Private="false" />
-    <ProjectReference Include="..\ext\sandbox-nvx\Fufucode.Extensions.Nvx.csproj" ReferenceOutputAssembly="false" Private="false" />
     <ProjectReference Include="..\ext\sketch\Fufucode.Extensions.Sketch.csproj" ReferenceOutputAssembly="false" Private="false" />
     <ProjectReference Include="..\ext\memory\Fufucode.Extensions.Memory.csproj" ReferenceOutputAssembly="false" Private="false" />
     <ProjectReference Include="..\ext\speech\Fufucode.Extensions.Speech.csproj" ReferenceOutputAssembly="false" Private="false" />

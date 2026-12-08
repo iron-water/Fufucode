@@ -16,7 +16,6 @@
     <ProjectReference Include="../../ext/backend-claude/Fufucode.Extensions.Claude.csproj" />
     <ProjectReference Include="../../ext/backend-codex/Fufucode.Extensions.Codex.csproj" />
     <ProjectReference Include="../../ext/backend-dsh/Fufucode.Extensions.Dsh.csproj" />
-    <ProjectReference Include="../../ext/sandbox-nvx/Fufucode.Extensions.Nvx.csproj" />
   </ItemGroup>
 
 </Project>
