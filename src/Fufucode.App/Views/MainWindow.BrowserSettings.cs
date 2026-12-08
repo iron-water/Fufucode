@@ -149,7 +149,7 @@ public partial class MainWindow
                     appLayout,
                     _host?.Manager,
                     activeSessionIdAccessor: () => _host is { HasLiveSession: true } ? _host.Current.Session.Id : null,
-                    hostSessionResolver: id => _host is { HasLiveSession: true } && _host.Current.Session.Id == id ? _host.Current : null,
+                    hostSessionResolver: null,
                     activeProjectPathAccessor: () => _host?.ProjectPath);
                 _externalBrowserBridge = new ExternalBrowserBridgeServer(
                     () => IsBrowserUsePluginEnabled ? _browserSettings.Store?.Current ?? BrowserSettings.Default

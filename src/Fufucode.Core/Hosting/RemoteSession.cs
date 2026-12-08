@@ -129,6 +129,9 @@ public sealed class RemoteSession : IAsyncDisposable
     /// <summary>同进程多窗口/多标签实例标识（可空）。</summary>
     public string? ClientId => _options.ClientId;
 
+    /// <summary>宿主数据根布局。</summary>
+    public AppDataLayout Layout => _options.Layout;
+
     public ChannelReader<RemoteUpdate> Updates => _updates.Reader;
 
     /// <summary>连接到（必要时拉起）宿主并订阅已有会话。</summary>
@@ -428,6 +431,10 @@ public sealed class RemoteSession : IAsyncDisposable
 
     public Task<HostSessionState> ReconnectAsync(CompatibleEndpoint endpoint, CancellationToken cancellationToken = default) =>
         Request<HostSessionState>(HostProtocol.Ops.Reconnect, new HostReconnectArgs(Id, endpoint), cancellationToken);
+
+    /// <summary>在宿主中安全卸载当前空闲会话（刷新设置），各订阅端收到 closed 帧后自动按新配置重装。</summary>
+    public Task RestartAsync(CancellationToken cancellationToken = default) =>
+        Request(HostProtocol.Ops.Restart, new HostSessionArgs(Id), cancellationToken);
 
     public async Task<HostSessionInfo> RenameAsync(string name, bool userSet, CancellationToken cancellationToken = default)
     {

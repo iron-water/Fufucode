@@ -144,7 +144,7 @@ public sealed class PerfHostCollector : IDisposable, IPerfContextSource
     {
         if (message.Role != MessageRole.Assistant) return;
         _latestUsage = message.CumulativeUsage;
-        if (!_isFumo) _externalRound = _latestUsage is { IsUnknown: false } u
+        if (!_isFumo || _session is not NativeCSharpChatSession) _externalRound = _latestUsage is { IsUnknown: false } u
             ? new(null, null, new(u.PromptTokens, u.OutputTokens, CacheReadTokens: u.CacheReadTokens), ContextUsageState.Measured, 0)
             : ContextSnapshot.Empty with { Reason = "本次响应未回报用量" };
         _contextDirty = true;

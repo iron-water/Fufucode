@@ -176,6 +176,9 @@ internal sealed class HostConnection(HostRuntime runtime, WebSocket socket) : IF
                 return await hub.ForkPointsAsync(Args<HostSessionArgs>(request).SessionId, token).ConfigureAwait(false);
             case HostProtocol.Ops.Fork: return await hub.ForkAsync(Args<HostForkArgs>(request), token).ConfigureAwait(false);
             case HostProtocol.Ops.Move: return await hub.MoveAsync(Args<HostMoveArgs>(request), token).ConfigureAwait(false);
+            case HostProtocol.Ops.Restart:
+                await hub.RestartAsync(Args<HostSessionArgs>(request).SessionId, token).ConfigureAwait(false);
+                return new { restarted = true };
         }
 
         // 其余操作都落在一个活会话上：钉住它，执行期间不被闲置卸载。

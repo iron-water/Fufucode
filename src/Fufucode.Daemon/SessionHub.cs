@@ -164,6 +164,30 @@ internal sealed class SessionHub(HostServices services, TimeSpan idleGrace) : IA
     internal Task UnloadIfIdleAsync(string sessionId) =>
         FindLive(sessionId) is { } live ? UnloadIfIdleAsync(live) : Task.CompletedTask;
 
+    /// <summary>刷新设置并安全卸载空闲会话；所有订阅者随后收到 closed 帧并按新配置重装。</summary>
+    public async Task RestartAsync(string sessionId, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+        services.Manager.Settings.ReloadIfChanged();
+        var live = FindLive(sessionId);
+        if (live is null) return;
+        if (live.Busy) throw new InvalidOperationException("busy");
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (_disposed) return;
+            lock (_live)
+            {
+                if (!_live.TryGetValue(sessionId, out var current) || !ReferenceEquals(current, live))
+                    return;
+                if (live.Busy) throw new InvalidOperationException("busy");
+                _live.Remove(sessionId);
+            }
+            await live.DisposeAsync().ConfigureAwait(false);
+        }
+        finally { _gate.Release(); }
+    }
+
     public bool AnyBusy
     {
         get

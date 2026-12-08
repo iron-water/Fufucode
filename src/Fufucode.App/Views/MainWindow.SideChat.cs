@@ -6,12 +6,13 @@ using Fufucode.App.Infrastructure;
 using Fufucode.App.Integration;
 using Fufucode.App.ViewModels;
 using Fufucode.Core;
+using Fufucode.Core.Hosting;
 
 namespace Fufucode.App;
 
 public partial class MainWindow
 {
-    private PersistentSession? _sideSession;
+    private RemoteAppSession? _sideSession;
     private readonly Views.ChatPage _sideChatPage = new();
     private ExtensionUiDialogHost? _sideDialogHost;
     private IDisposable? _sideExtensionUiWiring;
@@ -67,8 +68,8 @@ public partial class MainWindow
             else
             {
                 var host = _host;
-                var session = await host.Manager.CreateAsync(host.ProjectPath, "侧聊");
-                if (_closed || !ReferenceEquals(host, _host)) { await session.DisposeAsync(); return; }
+                var session = await host.CreateSideSessionAsync("侧聊");
+                if (_closed || !ReferenceEquals(host, _host)) { await LiveSessionPool.ReleaseAsync(host.Manager, session); return; }
                 _sideSession = session;
                 AttachSideSession(session);
             }
@@ -95,7 +96,7 @@ public partial class MainWindow
         }
         finally { _sideStarting = false; _sideStart.IsEnabled = true; }
     }
-    private void AttachSideSession(PersistentSession session)
+    private void AttachSideSession(RemoteAppSession session)
     {
         _sideDialogHost?.Detach();
         _sideProject = session.Project.Path;
@@ -121,7 +122,7 @@ public partial class MainWindow
                 QueryState = ct => session.Coordinator.QueryStateAsync(ct),
                 RestartSession = null,
                 ModelApplied = model => vm.StatusBar.SetModelOverride(model),
-                UsesEndpointModelIds = session.Chat is Fufucode.Core.Backend.NativeCSharpChatSession
+                UsesEndpointModelIds = session.Session.Backend == BackendId.NativeCSharp
             });
         _sideChatPage.DataContext = vm;
         _sideEmpty.IsVisible = false; _sideChatPage.IsVisible = true;
@@ -185,7 +186,15 @@ public partial class MainWindow
         _sideChatPage.IsVisible = false;
         _sideEmpty.IsVisible = true; _sideStatus.Text = "尚无侧聊";
         if (_sideMock is { } mock) { _sideMock = null; await mock.StopAsync(); }
-        if (_sideSession is { } session) { _sideSession = null; if (releaseSession) await session.DisposeAsync(); }
+        if (_sideSession is { } session)
+        {
+            _sideSession = null;
+            if (releaseSession)
+            {
+                if (_host is { } hostForRelease) await LiveSessionPool.ReleaseAsync(hostForRelease.Manager, session);
+                else await session.DisposeAsync();
+            }
+        }
         _sideProject = null;
     }
 }

@@ -27,9 +27,9 @@ public sealed record AppOptions(
     string? ReviewLabel = null,
     // 系统通知按钮的协议激活负载（fufucode-approval://...）；普通启动为 null。
     string? ActivationPayload = null,
-    // 新窗口专用：忽略该项目最近会话，直接新建一条会话（避免与已打开窗口争用同一会话租约）。
+    // 新窗口专用：忽略该项目最近会话，直接新建一条会话。
     bool NewSession = false,
-    // 新窗口专用：同一会话在多个窗口共享同一宿主，作为同步视图（单写者不变）。
+    // 新窗口专用：与原窗口同时订阅 FumoHost 中的同一会话。
     bool ShareSession = false,
     bool StartGraph = false)
 {

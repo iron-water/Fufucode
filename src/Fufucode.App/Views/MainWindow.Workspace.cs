@@ -512,28 +512,8 @@ public partial class MainWindow
             : metadata.GetProject(projectId);
         if (target.Id == session.ProjectId) return;
 
-        // 新会话的会话文件随会话移动到目标项目目录，旧目录不留孤儿文件。
-        var sourceFile = session.FilePath;
-        var projectDirectory = _host.Manager.Layout.ProjectSessionsDirectory(target.Id);
-        var backendDirectory = Path.Combine(projectDirectory, BackendFolder(session.Backend));
-        Directory.CreateDirectory(backendDirectory);
-        string? moved = null;
-        if (sourceFile is { Length: > 0 } && File.Exists(sourceFile))
-        {
-            moved = Path.Combine(backendDirectory, Path.GetFileName(sourceFile));
-            File.Move(sourceFile, moved, overwrite: false);
-        }
-
-        try
-        {
-            metadata.MoveSession(session.Id, target.Id, moved);
-        }
-        catch
-        {
-            if (moved is not null && File.Exists(moved) && sourceFile is not null)
-                File.Move(moved, sourceFile, overwrite: true);
-            throw;
-        }
+        // 经 FumoHost 原子移动会话文件、元数据并重装，不再直接搬动活会话文件。
+        await _host.MoveCurrentAsync(target.Id, _bootstrapCts.Token);
 
         // 展示分组同步：移动到目标项目后不再挂在原来的分区。
         new SessionOrganization(metadata).PlaceSession(session.Id, target.Id, null);

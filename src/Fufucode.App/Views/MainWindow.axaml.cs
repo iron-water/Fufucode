@@ -81,6 +81,8 @@ public partial class MainWindow : Window
     // 已接扩展 UI 的会话对象与解除句柄：同一会话重复 AttachRealSession 时不再叠加订阅
     // （句柄用于替换视图模型时解除旧接线，引用比较作为第二道防线）。
     private IChatSession? _extensionUiWiredSession;
+    private Fufucode.Core.Hosting.RemoteChatSession? _resyncWiredChat;
+    private Action<Fufucode.Core.Hosting.HostSnapshot>? _resyncHandler;
     private IDisposable? _extensionUiWiring;
     // AttachGlobalContext 的页面切换处理器：持引用以便换 VM/关闭时解除。
     private PropertyChangedEventHandler? _globalVmPropertyChanged;
@@ -208,6 +210,10 @@ public partial class MainWindow : Window
             _vm.PropertyChanged -= OnVmPropertyChanged;
             if (_globalVmPropertyChanged is not null) _vm.PropertyChanged -= _globalVmPropertyChanged;
             // 旧 VM 的会话/输入订阅：先解除再释放，避免旧会话继续驱动已废弃的 VM。
+            if (_resyncWiredChat is not null && _resyncHandler is not null)
+                _resyncWiredChat.Resynced -= _resyncHandler;
+            _resyncWiredChat = null;
+            _resyncHandler = null;
             _extensionUiWiring?.Dispose();
             _extensionUiWiring = null;
             _extensionUiWiredSession = null;
@@ -338,7 +344,7 @@ public partial class MainWindow : Window
                 : Task.CompletedTask,
             PiVersion: () => DiagnosticsSummary.ResolvePiVersion(cliHint),
             NodeVersion: () => DiagnosticsSummary.ResolveNodeVersion(nodeHint),
-            UsesEndpointModelIds: host?.Chat is Fufucode.Core.Backend.NativeCSharpChatSession);
+            UsesEndpointModelIds: host is { HasLiveSession: true } && host.Current.Session.Backend == BackendId.NativeCSharp);
         vm.Settings.ExtensionRuntimeAccessor = () => _extensionHost?.Runtime;
         vm.Settings.Attach(context);
         // 后台常驻跟随真实设置存储（host.Manager.Settings）；设置页保存后立即生效。
@@ -433,28 +439,9 @@ public partial class MainWindow : Window
 
     private void OnWindowActivatedSyncExternal(object? sender, EventArgs e)
     {
-        if (_closed || _switching || _restarting || _host is not { HasLiveSession: true } host || _vm is null)
+        if (_closed || _switching || _restarting || _host is not { HasLiveSession: true } || _vm is null)
             return;
-        if (host.Current.Chat.Activity != SessionActivity.Idle)
-            return;
-        try
-        {
-            if (Integration.LiveSessionPool.TrySyncExternalDisk(host.Manager, host.Current, out var historyChanged, out _))
-            {
-                if (historyChanged)
-                {
-                    var snapshot = host.CurrentTranscriptSnapshot();
-                    _vm.Timeline.LoadLiveHistory(snapshot);
-                }
-                RefreshSessionList();
-                Integration.SessionChangeBus.Publish(this);
-            }
-            else
-            {
-                // Also pick up new/renamed sessions created in FUI even if the current session didn't change.
-                RefreshSessionList();
-            }
-        }
+        try { RefreshSessionList(); }
         catch { }
     }
 
@@ -845,6 +832,22 @@ public partial class MainWindow : Window
         AttachGraphConversation(host.Current);
         _perfWiring?.AttachSession(host.Chat, current.Name ?? current.Id, host.Chat.CurrentModel, deferHistory ? [] : host.CurrentTranscript(), current.Id);
         _dialogHost!.Attach(host.Chat);
+        if (!ReferenceEquals(_resyncWiredChat, host.Current.Chat))
+        {
+            if (_resyncWiredChat is not null && _resyncHandler is not null)
+                _resyncWiredChat.Resynced -= _resyncHandler;
+            var chatRef = host.Current.Chat;
+            var hostRef = host;
+            var vmRef = vm;
+            _resyncHandler = _ => Dispatcher.UIThread.Post(() =>
+            {
+                if (_closed || !ReferenceEquals(_host, hostRef) || !ReferenceEquals(_vm, vmRef)) return;
+                vmRef.Timeline.LoadLiveHistory(hostRef.CurrentTranscriptSnapshot());
+                RefreshSessionList();
+            });
+            chatRef.Resynced += _resyncHandler;
+            _resyncWiredChat = chatRef;
+        }
         if (!ReferenceEquals(_extensionUiWiredSession, host.Chat))
         {
             // 换会话/重建：先解除旧接线，避免旧时间线与输入框继续接收扩展事件。
@@ -1729,6 +1732,17 @@ public partial class MainWindow : Window
             _closingInProgress = false;
             return;
         }
+        var stopOnExit = false;
+        if (!Program.SelfTestMode && AnyWindowSessionRunning())
+        {
+            var decision = await ResolveExitWhileRunningAsync();
+            if (decision is null)
+            {
+                _closingInProgress = false;
+                return;
+            }
+            stopOnExit = decision.Value;
+        }
         _closed = true;
         try
         {
@@ -1793,6 +1807,10 @@ public partial class MainWindow : Window
             DetachCustomizationSession();
             if (_vm is not null && _globalVmPropertyChanged is not null) _vm.PropertyChanged -= _globalVmPropertyChanged;
             _globalVmPropertyChanged = null;
+            if (_resyncWiredChat is not null && _resyncHandler is not null)
+                _resyncWiredChat.Resynced -= _resyncHandler;
+            _resyncWiredChat = null;
+            _resyncHandler = null;
             _extensionUiWiring?.Dispose();
             _extensionUiWiring = null;
             _extensionUiWiredSession = null;
@@ -1802,10 +1820,20 @@ public partial class MainWindow : Window
                 // 关闭路径尽力而为；异常不阻止退出。
             }
 
-            // 只释放本窗口的引用，其他窗口仍在使用的会话继续存活。
+            // 仅按退出策略显式选择“停止任务”时中止运行中回合；否则只退订，回合在 FumoHost 中继续。
             var releasingHosts = _backgroundHosts.ToList();
             if (_host is not null) releasingHosts.Add(_host);
-            foreach (var releasing in releasingHosts.Distinct())
+            var distinctHosts = releasingHosts.Distinct().ToList();
+            if (stopOnExit)
+            {
+                using var stopCts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                foreach (var releasing in distinctHosts)
+                {
+                    try { await releasing.StopRunningSessionsAsync(stopCts.Token); }
+                    catch { }
+                }
+            }
+            foreach (var releasing in distinctHosts)
             {
                 try { await releasing.DisposeAsync(); }
                 catch (Exception error) { System.Diagnostics.Trace.TraceError("Session host release: {0}", error); }
@@ -1822,6 +1850,51 @@ public partial class MainWindow : Window
             _closeApproved = true;
             Close();
         }
+    }
+
+    private bool AnyWindowSessionRunning()
+    {
+        if (_host is { AnySessionRunning: true }) return true;
+        if (_sideSession is { Remote.State.Busy: true }) return true;
+        return _backgroundHosts.Any(h => h.AnySessionRunning);
+    }
+
+    private async Task<bool?> ResolveExitWhileRunningAsync()
+    {
+        var store = _host?.Manager.Settings ?? EffectiveSettingsStore;
+        var policy = (store.Current.Background ?? new BackgroundSettings()).EffectiveExitWhileRunning;
+        if (policy == "background") return false;
+        if (policy == "stop") return true;
+
+        var dialog = new Window
+        {
+            Title = "运行中任务",
+            Width = 340,
+            SizeToContent = SizeToContent.Height,
+            CanResize = false,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+        };
+        var bgBtn = new Button { Content = "后台继续" };
+        var stopBtn = new Button { Content = "停止任务" };
+        var cancelBtn = new Button { Content = "取消", IsCancel = true };
+        bgBtn.Click += (_, _) => dialog.Close("background");
+        stopBtn.Click += (_, _) => dialog.Close("stop");
+        cancelBtn.Click += (_, _) => dialog.Close(null);
+        dialog.Content = new StackPanel
+        {
+            Orientation = Avalonia.Layout.Orientation.Horizontal,
+            HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Right,
+            Spacing = 8,
+            Margin = new Avalonia.Thickness(16),
+            Children = { cancelBtn, stopBtn, bgBtn }
+        };
+        var picked = await Views.SkinDialog.ShowAsync<string?>(dialog, this);
+        if (picked is not ("background" or "stop")) return null;
+        store.Update(s => s with
+        {
+            Background = (s.Background ?? new BackgroundSettings()) with { ExitWhileRunning = picked }
+        });
+        return picked == "stop";
     }
 
     private void OnClosed(object? sender, EventArgs e)

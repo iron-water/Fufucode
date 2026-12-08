@@ -8,77 +8,43 @@ using System.Threading.Tasks;
 using Fufucode.App.Abstractions;
 using Fufucode.App.Streaming;
 using Fufucode.Core;
+using Fufucode.Core.Hosting;
 
 namespace Fufucode.App.Integration;
 
-/// <summary>会话是唯一事实拥有者，窗口只持引用；切换视图不释放后台任务。</summary>
+/// <summary>
+/// 客户端订阅句柄与时间线序号缓存（H3）：会话事实唯一归 <c>FumoHost</c>，
+/// 每个窗口持有独立的 <see cref="RemoteAppSession"/> 订阅（唯一 <c>ClientId</c>），
+/// 本池仅负责为各订阅维护单调事件序号与 <see cref="MessageRebuilder"/> 快照，不再拥有会话进程或轮询磁盘。
+/// </summary>
 internal static class LiveSessionPool
 {
-    private sealed class Entry(PersistentSessionManager manager, PersistentSession session)
+    private sealed class Entry(string dataRoot, RemoteAppSession session)
     {
-        internal PersistentSessionManager Manager { get; } = manager;
-        internal PersistentSession Session { get; } = session;
-        internal int References { get; set; } = 1;
+        internal string DataRoot { get; } = dataRoot;
+        internal RemoteAppSession Session { get; } = session;
         internal object Sync { get; } = new();
         internal MessageRebuilder Timeline { get; set; } = new();
         internal long Sequence { get; set; }
         internal EventHandler<SessionEvent>? Changed { get; set; }
+        internal Action<HostSnapshot>? Resynced { get; set; }
     }
 
     internal sealed record TranscriptSnapshot(IReadOnlyList<ChatMessage> Messages, long Sequence);
     private sealed record Marker(long Sequence);
     private static readonly ConditionalWeakTable<SessionEvent, Marker> Sequences = new();
     private static long _sequence;
-    private static readonly SemaphoreSlim Gate = new(1, 1);
-    private static readonly ConcurrentDictionary<string, Entry> Entries = new(OperatingSystem.IsWindows()
-        ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
-    private static string Key(PersistentSessionManager manager, string id) => manager.Layout.Root + "|" + id;
+    private static readonly ConcurrentDictionary<RemoteAppSession, Entry> Entries = new(ReferenceEqualityComparer.Instance);
+    private static readonly StringComparer PathComparer = OperatingSystem.IsWindows()
+        ? StringComparer.OrdinalIgnoreCase
+        : StringComparer.Ordinal;
 
     internal static long SequenceOf(SessionEvent value) => Sequences.TryGetValue(value, out var marker) ? marker.Sequence : 0;
 
-    internal static async Task<PersistentSession> ResumeAsync(PersistentSessionManager manager, string id,
-        CancellationToken cancellationToken)
+    internal static RemoteAppSession Register(PersistentSessionManager manager, RemoteAppSession session)
     {
-        await Gate.WaitAsync(cancellationToken);
-        try
-        {
-            var key = Key(manager, id);
-            if (Entries.TryGetValue(key, out var entry))
-            {
-                entry.References++;
-                return entry.Session;
-            }
-            // Resume 的前半段包含同步 JSON/SQLite/历史解析；不能借已完成的 await 回到 UI 线程。
-            var session = await Task.Run(() => manager.ResumeAsync(id, cancellationToken), cancellationToken).ConfigureAwait(false);
-            Register(key, manager, session);
-            return session;
-        }
-        finally { Gate.Release(); }
-    }
-
-    internal static async Task<PersistentSession> TrackAsync(PersistentSessionManager manager, PersistentSession session)
-    {
-        await Gate.WaitAsync();
-        try
-        {
-            var key = Key(manager, session.Session.Id);
-            if (Entries.TryGetValue(key, out var entry))
-            {
-                if (!ReferenceEquals(entry.Session, session)) throw new InvalidOperationException("会话已有其他事实拥有者。");
-                entry.References++;
-            }
-            else Register(key, manager, session);
-            return session;
-        }
-        finally { Gate.Release(); }
-    }
-
-    private static void Register(string key, PersistentSessionManager manager, PersistentSession session)
-    {
-        var entry = new Entry(manager, session);
-        foreach (var message in MessageBlockMapper.MapTranscript(session.History.CurrentBranchMessages, session.Chat.CurrentModel))
-            entry.Timeline.RestoreMessage(message);
-        entry.Timeline.Flush();
+        var entry = new Entry(manager.Layout.Root, session);
+        SeedTimeline(entry, session.Remote.Snapshot);
         entry.Changed = (_, value) =>
         {
             lock (entry.Sync)
@@ -87,80 +53,79 @@ internal static class LiveSessionPool
                 Sequences.GetValue(value, _ => new Marker(entry.Sequence));
                 entry.Timeline.Apply(value);
             }
-            // 不按 token 重建侧栏；所有窗口都在状态边界读取同一个真实会话。
             if (value is SessionEvent.ActivityChanged or SessionEvent.TurnSettled or SessionEvent.ConnectionChanged)
                 SessionChangeBus.Publish(null);
         };
-        Entries[key] = entry;
-        session.Chat.Event += entry.Changed;
-    }
-
-    internal static PersistentSessionManager ManagerFor(PersistentSessionManager manager, string id) =>
-        Entries.TryGetValue(Key(manager, id), out var entry) ? entry.Manager : manager;
-
-    internal static PersistentSession? Find(PersistentSessionManager manager, string id) =>
-        Entries.TryGetValue(Key(manager, id), out var entry) ? entry.Session : null;
-
-    /// <summary>
-    /// Refreshes a shared FUMO session from disk when another client (e.g. FUI) updated it while idle.
-    /// </summary>
-    internal static bool TrySyncExternalDisk(PersistentSessionManager manager, PersistentSession session,
-        out bool historyChanged, out bool metadataChanged)
-    {
-        if (!session.TryRefreshFromExternalDisk(out historyChanged, out metadataChanged))
-            return false;
-        if (historyChanged && Entries.TryGetValue(Key(manager, session.Session.Id), out var entry))
+        entry.Resynced = snapshot =>
         {
             lock (entry.Sync)
             {
-                entry.Timeline = new();
-                foreach (var message in MessageBlockMapper.MapTranscript(session.History.CurrentBranchMessages, session.Chat.CurrentModel))
-                    entry.Timeline.RestoreMessage(message);
-                entry.Timeline.Flush();
+                SeedTimeline(entry, snapshot);
                 entry.Sequence = Interlocked.Increment(ref _sequence);
             }
+            SessionChangeBus.Publish(null);
+        };
+        if (Entries.TryAdd(session, entry))
+        {
+            session.Chat.Event += entry.Changed;
+            session.Chat.Resynced += entry.Resynced;
         }
-        return true;
+        return session;
     }
 
-    internal static TranscriptSnapshot Snapshot(PersistentSessionManager manager, PersistentSession session)
+    private static void SeedTimeline(Entry entry, HostSnapshot snapshot)
     {
-        if (!Entries.TryGetValue(Key(manager, session.Session.Id), out var entry))
+        var rebuilder = new MessageRebuilder();
+        if (snapshot.Timeline.Count > 0)
+        {
+            foreach (var item in snapshot.Timeline)
+                if (item.Message is { } message)
+                    rebuilder.RestoreMessage(message);
+        }
+        else
+        {
+            var history = HostHistoryHelper.ToSessionHistory(snapshot.History);
+            foreach (var message in MessageBlockMapper.MapTranscript(history.CurrentBranchMessages, snapshot.State.Model))
+                rebuilder.RestoreMessage(message);
+        }
+        rebuilder.Flush();
+        entry.Timeline = rebuilder;
+    }
+
+    /// <summary>返回任一当前订阅该会话的远端句柄，供侧栏/概览展示实时运行状态。</summary>
+    internal static RemoteAppSession? Find(PersistentSessionManager manager, string id)
+    {
+        var root = manager.Layout.Root;
+        foreach (var entry in Entries.Values)
+        {
+            if (PathComparer.Equals(entry.DataRoot, root) &&
+                string.Equals(entry.Session.Session.Id, id, StringComparison.Ordinal))
+                return entry.Session;
+        }
+        return null;
+    }
+
+    internal static TranscriptSnapshot Snapshot(PersistentSessionManager manager, RemoteAppSession session)
+    {
+        _ = manager;
+        if (!Entries.TryGetValue(session, out var entry))
             return new(MessageBlockMapper.MapTranscript(session.History.CurrentBranchMessages, session.Chat.CurrentModel), 0);
         lock (entry.Sync)
         {
-            // Flush 清掉批次标记，重建器仍保留完整状态；快照包含当前流式消息。
             entry.Timeline.Flush();
             return new(entry.Timeline.Timeline.Where(item => item.Message is not null)
                 .Select(item => item.Message!).ToArray(), entry.Sequence);
         }
     }
 
-    internal static async Task RequireExclusiveAsync(PersistentSessionManager manager, PersistentSession session)
+    internal static async Task ReleaseAsync(PersistentSessionManager manager, RemoteAppSession session)
     {
-        await Gate.WaitAsync();
-        try
+        _ = manager;
+        if (Entries.TryRemove(session, out var entry))
         {
-            if (Entries.TryGetValue(Key(manager, session.Session.Id), out var entry) && entry.References != 1)
-                throw new InvalidOperationException("此后端操作会替换会话连接；请先关闭其他窗口中的此会话视图。");
-        }
-        finally { Gate.Release(); }
-    }
-
-    internal static async Task ReleaseAsync(PersistentSessionManager manager, PersistentSession session, bool exclusive = false)
-    {
-        await Gate.WaitAsync();
-        try
-        {
-            var key = Key(manager, session.Session.Id);
-            if (!Entries.TryGetValue(key, out var entry) || !ReferenceEquals(entry.Session, session)) return;
-            if (exclusive && entry.References != 1)
-                throw new InvalidOperationException("此会话仍在其他窗口中使用；请先关闭其他视图，再重启后端或应用扩展。");
-            if (--entry.References != 0) return;
-            Entries.TryRemove(key, out _);
             session.Chat.Event -= entry.Changed;
-            await session.DisposeAsync();
+            session.Chat.Resynced -= entry.Resynced;
         }
-        finally { Gate.Release(); }
+        await session.DisposeAsync().ConfigureAwait(false);
     }
 }

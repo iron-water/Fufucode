@@ -48,6 +48,7 @@ public static class HostProtocol
         public const string SetThinking = "session.setThinking";
         public const string SetMode = "session.setMode";
         public const string Reconnect = "session.reconnect";
+        public const string Restart = "session.restart";
         public const string Rename = "session.rename";
         public const string Compact = "session.compact";
         public const string Kernel = "session.kernel";

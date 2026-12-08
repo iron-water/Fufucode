@@ -7,6 +7,7 @@ using Avalonia.Controls;
 using Avalonia.Layout;
 using Fufucode.App.ViewModels;
 using Fufucode.Core;
+using Fufucode.Core.Hosting;
 
 namespace Fufucode.App;
 
@@ -21,17 +22,10 @@ public partial class MainWindow
         try
         {
             await host.Current.RefreshHistoryAsync();
-            SessionForkResult result;
-            if(host.Current.Session.Backend == BackendId.NativeCSharp) result = await host.Manager.ForkAsync(host.Current,host.Current.History.Cursor ?? throw new InvalidOperationException("会话尚无分叉点。"));
-            else
-            {
-                var source=host.Manager.Metadata.GetOrCreateProject(host.ProjectPath);
-                var view=await new Core.Backend.WorkspaceService(host.Manager.Layout.Root).ForkAsync(new(source.Path,source.Path,source.Id,Trusted:()=>host.Manager.GetProjectTrustStatus(source.Path).Decision==ProjectTrustDecision.Trust),"HEAD");
-                result=await host.Manager.ForkIntoProjectAsync(host.Current,view.Root);
-            }
-            var destination=result.Session.Project.Path;
-            var id = result.Session.Session.Id;
-            await result.Session.DisposeAsync();
+            var cursor = host.Current.History.Cursor ?? throw new InvalidOperationException("会话尚无分叉点。");
+            var fork = await host.Current.Remote.ForkAsync(cursor);
+            var destination = fork.Session.ProjectPath;
+            var id = fork.Session.Id;
             new MainWindow(_options with { ProjectPath = destination, SessionId = id }).Show();
         }
         catch (Exception error)
@@ -73,12 +67,15 @@ public partial class MainWindow
         cancel.Click += (_, _) => dialog.Close(-1); confirm.Click += (_, _) => dialog.Close(picker.SelectedIndex);
         var response = await Fufucode.App.Views.SkinDialog.ShowAsync<int?>(dialog, this);
         if (response is not { } choice || choice < 0 || choice >= entries.Length) return;
-        var result = side ? await host.Manager.ForkAsync(session, entries[choice].Id) : await host.ForkAsync(entries[choice].Id);
+        var result = side ? await host.ForkSessionAsync(session, entries[choice].Id) : await host.ForkAsync(entries[choice].Id);
         if (side)
         {
+            var previousSide = _sideSession;
             if (activeVm is not null) { activeVm.WorkspacePanel.Dispose(); activeVm.Sidebar.Dispose(); }
             _sideSession = result.Session; AttachSideSession(result.Session);
             (_sideChatPage.DataContext as MainViewModel)!.Input.DraftText = host.Manager.Metadata.GetDraft(result.Session.Session.Id) ?? "";
+            if (previousSide is not null && !ReferenceEquals(previousSide, result.Session))
+                await Integration.LiveSessionPool.ReleaseAsync(host.Manager, previousSide);
         }
         else await AttachRealSessionLoadedAsync();
         var nextVm = side ? _sideChatPage.DataContext as MainViewModel : _vm;

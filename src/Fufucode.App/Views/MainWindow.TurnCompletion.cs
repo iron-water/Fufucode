@@ -49,7 +49,18 @@ public partial class MainWindow
         var mode = _customization?.Current.SessionNaming ?? "subagent";
 
         string? name = null;
-        if (mode == "subagent" && _host.Chat is Fufucode.Core.Backend.NativeCSharpChatSession { Subagents: { } subagents })
+        if (mode == "subagent" && _host.Chat is Fufucode.Core.Hosting.RemoteChatSession { Backend: BackendId.NativeCSharp } remoteChat)
+        {
+            try
+            {
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                var reply = await remoteChat.GenerateTitleAsync(first, string.Empty, null, cts.Token);
+                name = SessionTitles.SanitizeGenerated(reply);
+            }
+            catch (OperationCanceledException) { name = null; }
+            catch (Exception) { name = null; }
+        }
+        else if (mode == "subagent" && _host.Chat is Fufucode.Core.Backend.NativeCSharpChatSession { Subagents: { } subagents })
         {
             try
             {

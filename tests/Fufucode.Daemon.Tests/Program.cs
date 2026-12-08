@@ -488,6 +488,98 @@ await Case("remote: survives a host restart and resynchronises from a snapshot",
     await ReadUpdatesUntilAsync(remote, u => u is RemoteUpdate.Event { Value: SessionEvent.TurnSettled });
 });
 
+await Case("h3/h4: RemoteChatSession streams across app windows and FUI, routes approval, first answer wins", async () =>
+{
+    await using var fixture = await Fixture.CreateAsync();
+    var metadata = new DesktopMetadataStore(fixture.Layout);
+    var fuiOpt = fixture.RemoteOptions("fui") with { ClientId = "t1" };
+    var appWin1Opt = fixture.RemoteOptions("app") with { ClientId = "win-1" };
+    var appWin2Opt = fixture.RemoteOptions("app") with { ClientId = "win-2" };
+
+    var fui = await RemoteSession.CreateAsync(fuiOpt,
+        new HostCreateArgs(fixture.ProjectDirectory, Trust: true, ExecutionMode: "manual"));
+    await using var appWin1 = new RemoteAppSession(await RemoteSession.OpenAsync(appWin1Opt, fui.Id), metadata);
+    await using var appWin2 = new RemoteAppSession(await RemoteSession.OpenAsync(appWin2Opt, fui.Id), metadata);
+
+    var win1Texts = new List<string>();
+    var win1Settled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var win2Settled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    appWin1.Chat.Event += (_, e) =>
+    {
+        if (e is SessionEvent.TextAppended t) lock (win1Texts) win1Texts.Add(t.Delta);
+        if (e is SessionEvent.TurnSettled) win1Settled.TrySetResult();
+    };
+    appWin2.Chat.Event += (_, e) =>
+    {
+        if (e is SessionEvent.TurnSettled) win2Settled.TrySetResult();
+    };
+
+    // 1. FUI sends -> both App windows observe live streaming events
+    await fui.SendAsync("cross-client hello");
+    await Task.WhenAll(win1Settled.Task, win2Settled.Task).WaitAsync(TimeSpan.FromSeconds(15));
+    await WaitStateAsync(fui, s => !s.Busy);
+    lock (win1Texts) Assert(string.Concat(win1Texts).Contains("Hello", StringComparison.Ordinal), "App win-1 收到实时流式输出");
+    Assert(appWin1.Chat.LastUserPrompt == "cross-client hello", "RemoteChatSession 跟踪最后一条用户消息");
+
+    // 2. FUI starts a tool turn needing approval -> only FUI gets it; App win-1/win-2 stay quiet until FUI leaves
+    var win1GotApproval = new TaskCompletionSource<ExtensionUiRequest>(TaskCreationOptions.RunContinuationsAsynchronously);
+    var win2GotApproval = new TaskCompletionSource<ExtensionUiRequest>(TaskCreationOptions.RunContinuationsAsynchronously);
+    var win1ClosedApproval = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var win2ClosedApproval = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var win1Done2 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    appWin1.Chat.ExtensionUiRequestReceived += req => win1GotApproval.TrySetResult(req);
+    appWin2.Chat.ExtensionUiRequestReceived += req => win2GotApproval.TrySetResult(req);
+    appWin1.Chat.ExtensionUiRequestClosed += _ => win1ClosedApproval.TrySetResult();
+    appWin2.Chat.ExtensionUiRequestClosed += _ => win2ClosedApproval.TrySetResult();
+    appWin1.Chat.Event += (_, e) => { if (e is SessionEvent.TurnSettled) win1Done2.TrySetResult(); };
+
+    var command = OperatingSystem.IsWindows()
+        ? JsonSerializer.Serialize(new { command = "echo h4-cross-approved", shell = "cmd" })
+        : JsonSerializer.Serialize(new { command = "echo h4-cross-approved", shell = "sh" });
+    fixture.Model.ToolCalls.Enqueue(("run_command", command));
+    await fui.SendAsync("fui-needs-app-approval");
+
+    var fuiApproval = (await ReadUpdatesUntilAsync(fui, u => u is RemoteUpdate.Approval))
+        .OfType<RemoteUpdate.Approval>().Last().Value;
+    Assert(fuiApproval.Target == fui.ClientName, $"审批应只指向 FUI，实为 {fuiApproval.Target}");
+    await Task.Delay(150);
+    Assert(!win1GotApproval.Task.IsCompleted && !win2GotApproval.Task.IsCompleted,
+        "发起端 FUI 在线时 App 窗口不得弹出审批");
+
+    // Disconnect FUI -> both App windows receive broadcast approval
+    await fui.DisposeAsync();
+    var req1 = await win1GotApproval.Task.WaitAsync(TimeSpan.FromSeconds(10));
+    var req2 = await win2GotApproval.Task.WaitAsync(TimeSpan.FromSeconds(10));
+    Assert(req1.Method == "confirm" && req2.Method == "confirm", "App 双窗均收到转交的 confirm 审批");
+
+    // Win-1 approves -> both windows dismiss dialog & tool runs (first answer wins)
+    await appWin1.Chat.RespondToExtensionUiAsync(req1, PiExtensionUiResponse.Confirm(true));
+    await Task.WhenAll(win1ClosedApproval.Task, win2ClosedApproval.Task, win1Done2.Task).WaitAsync(TimeSpan.FromSeconds(15));
+    Assert(fixture.Model.Requests.ToArray()[^1].Contains("h4-cross-approved", StringComparison.Ordinal),
+        "App 批准后 FUI 发起的命令真的执行了");
+});
+
+await Case("h3: session.restart unloads idle session and resyncs RemoteChatSession", async () =>
+{
+    await using var fixture = await Fixture.CreateAsync();
+    var metadata = new DesktopMetadataStore(fixture.Layout);
+    await using var app = new RemoteAppSession(
+        await RemoteSession.CreateAsync(fixture.RemoteOptions("app") with { ClientId = "win-r" },
+            new HostCreateArgs(fixture.ProjectDirectory, Trust: true, ExecutionMode: "full")),
+        metadata);
+    var settled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    app.Chat.Event += (_, e) => { if (e is SessionEvent.TurnSettled) settled.TrySetResult(); };
+    await app.Chat.SendAsync("before session restart");
+    await settled.Task.WaitAsync(TimeSpan.FromSeconds(15));
+    await WaitStateAsync(app.Remote, s => !s.Busy);
+
+    var resynced = new TaskCompletionSource<HostSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
+    app.Chat.Resynced += snap => resynced.TrySetResult(snap);
+    await app.Remote.RestartAsync();
+    var snap = await resynced.Task.WaitAsync(TimeSpan.FromSeconds(15));
+    AssertTimeline(snap, "before session restart", "Hello world");
+});
+
 await Case("process: client starts FumoHost on demand and stops it", async () =>
 {
     var executable = Path.Combine(AppContext.BaseDirectory,

@@ -54,9 +54,17 @@ public sealed record CompatibleEndpoint(string ProviderName, string BaseUrl, str
 
 /// <summary>
 /// 后台常驻行为。默认关闭：关闭窗口即退出，不隐式常驻。
-/// 独立于性能设置，避免把行为开关混进渲染/内存档位。
+/// <see cref="ExitWhileRunning"/> 控制关窗/退出时对运行中任务的处理（ask / background / stop）。
 /// </summary>
-public sealed record BackgroundSettings(bool CloseToTray = false);
+public sealed record BackgroundSettings(bool CloseToTray = false, string ExitWhileRunning = "ask")
+{
+    public string EffectiveExitWhileRunning => ExitWhileRunning switch
+    {
+        "background" => "background",
+        "stop" => "stop",
+        _ => "ask",
+    };
+}
 
 public sealed record AppSettings(int Version = 1, string? SelectedModel = null,
     string? ThinkingLevel = null, string Theme = "system", string? ProxyUrl = null,

@@ -201,9 +201,54 @@ public static class HostLauncher
     {
         var configured = Environment.GetEnvironmentVariable(ExecutableEnvironmentVariable);
         if (!string.IsNullOrWhiteSpace(configured) && File.Exists(configured)) return Path.GetFullPath(configured);
-        var local = Path.Combine(AppContext.BaseDirectory,
-            HostProtocol.ExecutableName + (OperatingSystem.IsWindows() ? ".exe" : string.Empty));
-        return File.Exists(local) ? local : null;
+        var fileName = HostProtocol.ExecutableName + (OperatingSystem.IsWindows() ? ".exe" : string.Empty);
+        var baseDir = Path.GetFullPath(AppContext.BaseDirectory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var local = Path.Combine(baseDir, fileName);
+        if (File.Exists(local)) return local;
+
+        // 安装拓扑：app\ / cli\ -> ..\host\，fui\<ver>\ -> ..\..\host\（支持 current.txt 版本目录与平铺）。
+        var cursor = baseDir;
+        for (var depth = 0; depth < 3; depth++)
+        {
+            var parent = Path.GetDirectoryName(cursor);
+            if (string.IsNullOrEmpty(parent)) break;
+            if (TryResolveHostDir(Path.Combine(parent, "host"), fileName) is { } installed)
+                return installed;
+            cursor = parent;
+        }
+
+        // 开发产物拓扑：artifacts/bin/<Project>/<config>/ -> artifacts/bin/Fufucode.Daemon/<config>/
+        var configName = Path.GetFileName(baseDir);
+        var projectDir = Path.GetDirectoryName(baseDir);
+        var binDir = projectDir is null ? null : Path.GetDirectoryName(projectDir);
+        if (!string.IsNullOrEmpty(binDir) && !string.IsNullOrEmpty(configName))
+        {
+            var sibling = Path.Combine(binDir, "Fufucode.Daemon", configName, fileName);
+            if (File.Exists(sibling)) return sibling;
+        }
+        return null;
+    }
+
+    private static string? TryResolveHostDir(string hostDir, string fileName)
+    {
+        if (!Directory.Exists(hostDir)) return null;
+        var currentFile = Path.Combine(hostDir, "current.txt");
+        if (File.Exists(currentFile))
+        {
+            try
+            {
+                var active = File.ReadAllText(currentFile).Trim();
+                if (!string.IsNullOrWhiteSpace(active))
+                {
+                    var versioned = Path.Combine(hostDir, active, fileName);
+                    if (File.Exists(versioned)) return versioned;
+                }
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+        var direct = Path.Combine(hostDir, fileName);
+        return File.Exists(direct) ? direct : null;
     }
 
     public static async Task<FumoHostClient> ConnectOrStartAsync(AppDataLayout layout, string clientName,

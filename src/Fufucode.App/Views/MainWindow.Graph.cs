@@ -17,6 +17,7 @@ using Fufucode.App.Infrastructure;
 using Fufucode.App.Integration;
 using Fufucode.App.ViewModels;
 using Fufucode.Core;
+using Fufucode.Core.Hosting;
 using Fufucode.AutoDev.Graph;
 
 namespace Fufucode.App;
@@ -88,7 +89,7 @@ public partial class MainWindow
             subscription.Session.Event -= subscription.Handler;
     }
 
-    private void AttachGraphConversation(PersistentSession session, bool main = true)
+    private void AttachGraphConversation(RemoteAppSession session, bool main = true)
     {
         if (main)
             foreach (var id in _graphChatSubscriptions.Keys.Where(id => id != _sideSession?.Session.Id).ToArray())
