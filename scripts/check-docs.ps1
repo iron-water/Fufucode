@@ -52,7 +52,7 @@ $baselinePath = Join-Path $Root 'docs/.docs-check-baseline.json'
 $currentSurface = @(
     'AGENTS.md', 'CLAUDE.md', 'GEMINI.md', 'README.md', 'README.zh-CN.md',
     'docs/*.md', 'docs/design/*.md', 'docs/operations/*.md',
-    'docs/FOR-HUMANS/*.md', 'docs/HUMAN-FEEDBACK/*.md'
+    'docs/FOR-HUMANS/*.md', 'docs/FOR-HUMANS/**/*.md', 'docs/HUMAN-FEEDBACK/*.md'
 )
 # 证据面：带日期的快照，不改写历史，链接失效只 warn
 $evidenceSurface = @('docs/archive')
@@ -100,7 +100,7 @@ function Get-RelRelative {
 function Test-InSurface {
     param([string]$Rel, [string[]]$Patterns)
     foreach ($p in $Patterns) {
-        $re = '^' + ($p -replace '\.', '\.' -replace '\*\*', '.*' -replace '\*', '[^/]*') + '$'
+        $re = '^' + ($p -replace '\.', '\.' -replace '\*\*', '__GLOBSTAR__' -replace '\*', '[^/]*' -replace '__GLOBSTAR__', '.*') + '$'
         if ($Rel -match $re) { return $true }
     }
     return $false
