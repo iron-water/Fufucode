@@ -124,7 +124,11 @@ internal sealed class HostRuntime : IAsyncDisposable
                 Factories = options.ExtensionFactories,
                 Interaction = () => extServiceRef?.CreateInteraction(),
             });
-            extServiceRef = new HostExtensionService(extensions, () => hubRef, log);
+            extServiceRef = new HostExtensionService(extensions, () => hubRef, log,
+                () => Enum.GetValues<BackendId>()
+                    .Where(manager.IsBackendAvailable)
+                    .Select(BackendCapabilities.StorageId)
+                    .ToArray());
             resources = new HostResourcePool(layout.Root, extensions.Services, options.MaxConcurrentTurns, options.TokenBudget);
             var services = new HostServices(manager, extensions, resources, log);
             manager.Backends = extensions.Backends;

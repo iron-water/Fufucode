@@ -30,14 +30,14 @@ public sealed class PerfRecorder : IPerfSink, IPerfModeProvider, IPerfLiveSink, 
     private readonly Dictionary<long, SpanRecord> _activeSpans = [];
     private const int MaxActiveSpans = 4_096;
 
-    public PerfRecorder(PerfSettings settings, string dataRoot)
+    public PerfRecorder(PerfSettings settings, string dataRoot, string filePrefix = "perf")
     {
         _dataRoot = dataRoot;
         _settings = settings.Normalize();
         Directory.CreateDirectory(dataRoot);
         _ring = new SpanRing(_settings.RingCapacity);
         _writer = _settings.RetentionDays > 0
-            ? new PerfJsonlWriter(dataRoot, _settings.SegmentMb)
+            ? new PerfJsonlWriter(dataRoot, _settings.SegmentMb, filePrefix)
             : null;
         _writer?.Prune(DateTime.UtcNow.AddDays(-_settings.RetentionDays));
     }

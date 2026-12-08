@@ -79,6 +79,15 @@ public static class HostProtocol
         public const string BrowserRelayRevoke = "host.browserRelay.revoke";
         public const string BrowserRelayClaim = "host.browserRelay.claim";
         public const string BrowserRelayRelease = "host.browserRelay.release";
+        public const string SchedulesList = "host.schedules.list";
+        public const string SchedulesSave = "host.schedules.save";
+        public const string SchedulesClaim = "host.schedules.claim";
+        public const string SpeechStatus = "host.speech.status";
+        public const string SpeechSpeak = "host.speech.speak";
+        public const string SpeechPause = "host.speech.pause";
+        public const string SpeechResume = "host.speech.resume";
+        public const string SpeechStop = "host.speech.stop";
+        public const string SpeechConfigure = "host.speech.configure";
     }
 
     public static class Frames

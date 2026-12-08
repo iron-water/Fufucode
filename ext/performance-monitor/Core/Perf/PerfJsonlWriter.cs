@@ -22,15 +22,17 @@ public sealed class PerfJsonlWriter : IDisposable
     private int _disposed;
     private readonly Task _writerTask;
     private readonly string _rootDirectory;
+    private readonly string _filePrefix;
     private readonly long _segmentBytes;
     private readonly object _fileGate = new();
     private FileStream? _stream;
     private long _dropped;
     private long _written;
 
-    public PerfJsonlWriter(string directory, int segmentMb)
+    public PerfJsonlWriter(string directory, int segmentMb, string filePrefix = "perf")
     {
         _rootDirectory = directory;
+        _filePrefix = string.IsNullOrWhiteSpace(filePrefix) ? "perf" : filePrefix.Trim();
         _segmentBytes = segmentMb * 1024L * 1024L;
         _queue = Channel.CreateBounded<object>(new BoundedChannelOptions(Capacity)
         {
@@ -158,7 +160,7 @@ public sealed class PerfJsonlWriter : IDisposable
             var day = DateTime.UtcNow.ToString("yyyyMMdd");
             var segment = 0;
             string path;
-            do { path = Path.Combine(_rootDirectory, $"perf-{day}-{segment:000}.jsonl"); segment++; }
+            do { path = Path.Combine(_rootDirectory, $"{_filePrefix}-{day}-{segment:000}.jsonl"); segment++; }
             while (File.Exists(path) && new FileInfo(path).Length >= _segmentBytes);
             _stream = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.Read, 64 * 1024, FileOptions.SequentialScan);
             _currentPath = path;

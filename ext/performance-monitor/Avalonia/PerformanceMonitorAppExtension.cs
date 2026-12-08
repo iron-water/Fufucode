@@ -14,12 +14,57 @@ public sealed class PerformanceMonitorAppExtension : IExtension
 
     public Task ActivateAsync(IExtensionScope scope, CancellationToken cancellationToken)
     {
-        var recorder = PerfTracer.Sink as PerfRecorder
-            ?? throw new InvalidOperationException("性能记录器未就绪。");
         var dataRoot = scope.Context.DataRoot;
+        PerfRecorder recorder;
+        if (PerfTracer.Sink is PerfRecorder existing)
+        {
+            recorder = existing;
+        }
+        else
+        {
+            // 桌面端仅加载 faces.app（fumo 无头部件已统一由 FumoHost 承载），
+            // 本进程仍需独立采样 UI 线程与启动里程碑，写入独立前缀避免与宿主 JSONL 锁冲突。
+            var perfDirectory = Path.Combine(dataRoot, "perf");
+            recorder = new PerfRecorder(PerfSettings.Load(perfDirectory), perfDirectory, filePrefix: "perf-app");
+            try { PerfTracer.Attach(recorder, recorder); }
+            catch
+            {
+                recorder.Dispose();
+                throw;
+            }
+            PerfHostSamples.Subscribe(new AppHostSampleSink(perfDirectory, recorder));
+            scope.OnDispose(() =>
+            {
+                PerfHostSamples.Subscribe(null);
+                PerfTracer.Detach(recorder);
+                recorder.Dispose();
+                return ValueTask.CompletedTask;
+            });
+        }
+
         var contextSource = scope.Get<IPerfContextSource>();
         scope.Provide<IPerfMonitor>(new PerfPageHost(recorder, dataRoot));
         scope.AddPage(new ExtensionPage("perf", "性能", "Speedometer", () => new PerfDockPage(recorder, dataRoot, contextSource)));
         return Task.CompletedTask;
+    }
+
+    private sealed class AppHostSampleSink(string directory, PerfRecorder recorder) : IPerfHostSampleSink
+    {
+        private readonly object _gate = new();
+
+        public void Publish(PerfHostSample sample)
+        {
+            recorder.AddHostSample(sample);
+            try
+            {
+                lock (_gate)
+                {
+                    Directory.CreateDirectory(directory);
+                    File.AppendAllText(Path.Combine(directory, $"host-app-{DateTime.UtcNow:yyyyMMdd}.jsonl"),
+                        System.Text.Json.JsonSerializer.Serialize(sample, PerfHostSampleJsonContext.Default.PerfHostSample) + "\n");
+                }
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        }
     }
 }

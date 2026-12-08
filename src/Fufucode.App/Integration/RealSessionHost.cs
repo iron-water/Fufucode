@@ -62,7 +62,7 @@ public sealed class RealSessionHost : IAsyncDisposable
         var (node, cli) = RealSessionBootstrap.ResolveRuntime(options, required: false);
         Fufucode.Core.Diagnostics.StartupProbe.Mark("host.runtime", "six backend runtimes probed");
 
-        // 仅用于元数据、设置、信任状态与后端可用性探测；会话本身全部由 FumoHost 持有。
+        // 仅用于元数据、设置与信任状态；会话与无头后端扩展全部由 FumoHost 单点持有（App 不再加载 fumo 部件）。
         var extHost = AppExtensionHost.TryGet(appDataLayout.Root);
         var manager = new PersistentSessionManager(node, cli, appDataLayout,
             ompExecutablePath: RealSessionBootstrap.ResolveOmpRuntime(options),
@@ -72,7 +72,6 @@ public sealed class RealSessionHost : IAsyncDisposable
         {
             ClientName = "app",
         };
-        if (extHost is not null) manager.Backends = extHost.Runtime.Backends;
         Fufucode.Core.Diagnostics.StartupProbe.Mark("host.manager", "metadata manager constructed");
 
         var project = manager.Metadata.GetOrCreateProject(projectPath);
@@ -105,7 +104,7 @@ public sealed class RealSessionHost : IAsyncDisposable
         }
         else if (options.NewSession)
         {
-            var preferredBackend = ResolvePreferredBackend(manager, options.Backend);
+            var preferredBackend = options.Backend ?? manager.PreferredBackend;
             session = await CreateRemoteAsync(manager, remoteOptions, projectPath, null, preferredBackend, cancellationToken)
                 .ConfigureAwait(false);
         }
@@ -119,7 +118,7 @@ public sealed class RealSessionHost : IAsyncDisposable
                 .ToArray();
             if (existing.Length == 0)
             {
-                var preferredBackend = ResolvePreferredBackend(manager, options.Backend);
+                var preferredBackend = options.Backend ?? manager.PreferredBackend;
                 session = await CreateRemoteAsync(manager, remoteOptions, projectPath, null, preferredBackend, cancellationToken)
                     .ConfigureAwait(false);
             }
@@ -135,15 +134,23 @@ public sealed class RealSessionHost : IAsyncDisposable
                                               and not ProjectExtensionNotTrustedException
                                               and not OperationCanceledException)
                 {
-                    var fallbackBackend = manager.IsBackendAvailable(existing[0].Backend)
-                        ? existing[0].Backend
-                        : BackendId.NativeCSharp;
                     diagnostic = $"恢复最近会话失败（{error.GetBaseException().Message}），已新建会话。";
-                    session = await CreateRemoteAsync(manager, remoteOptions, projectPath, null, fallbackBackend, cancellationToken)
-                        .ConfigureAwait(false);
+                    try
+                    {
+                        session = await CreateRemoteAsync(manager, remoteOptions, projectPath, null, existing[0].Backend, cancellationToken)
+                            .ConfigureAwait(false);
+                    }
+                    catch (HostRequestException) when (existing[0].Backend != BackendId.NativeCSharp)
+                    {
+                        session = await CreateRemoteAsync(manager, remoteOptions, projectPath, null, BackendId.NativeCSharp, cancellationToken)
+                            .ConfigureAwait(false);
+                    }
                 }
             }
         }
+
+        if (extHost is not null)
+            await extHost.SyncWithHostAsync(startHost: false, cancellationToken).ConfigureAwait(false);
 
         Fufucode.Core.Diagnostics.StartupProbe.Mark("host.session.open.end", session.Session.Id);
         ExtensionPreferences.ClearErrors(manager.Metadata, project.Id, existingPaths);
@@ -156,17 +163,11 @@ public sealed class RealSessionHost : IAsyncDisposable
         };
     }
 
-    private static BackendId ResolvePreferredBackend(PersistentSessionManager manager, BackendId? requested)
+    internal bool IsBackendAvailable(BackendId backend)
     {
-        var preferred = requested ?? manager.PreferredBackend;
-        if (!manager.IsBackendAvailable(preferred))
-        {
-            var name = BackendCapabilities.For(preferred).Name;
-            var label = requested is not null ? "所选后端" : "默认后端";
-            throw new InvalidOperationException(
-                $"{label} {name} 当前不可用，请先在设置 › 插件市场安装并启用该扩展，或显式切换为其他可用后端。");
-        }
-        return preferred;
+        if (backend == BackendId.NativeCSharp) return true;
+        return AppExtensionHost.TryGet(_manager.Layout.Root)?.IsBackendAvailable(backend)
+            ?? _manager.IsBackendAvailable(backend);
     }
 
     private static async Task<RemoteAppSession> OpenRemoteAsync(PersistentSessionManager manager,

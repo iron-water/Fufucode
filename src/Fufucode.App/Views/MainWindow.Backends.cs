@@ -16,7 +16,7 @@ public partial class MainWindow
     {
         var manager = _host!.Manager;
         var preferred = requested ?? manager.PreferredBackend;
-        if (manager.IsBackendAvailable(preferred))
+        if (_host.IsBackendAvailable(preferred))
         {
             return (preferred, null);
         }
@@ -56,7 +56,7 @@ public partial class MainWindow
 
         SidebarViewModel.NewSessionBackendOption Option(BackendId backend, string label)
         {
-            var available = manager.IsBackendAvailable(backend);
+            var available = host.IsBackendAvailable(backend);
             return new(BackendCapabilities.StorageId(backend),
                 available ? label : label + "（不可用）", available, backend == preferred);
         }
