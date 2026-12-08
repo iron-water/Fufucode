@@ -375,21 +375,32 @@ internal static class OmpInputTests
             Require(v2.Draft.Contains("[📄 #2 · notes.txt]", StringComparison.Ordinal),
                 "pasted text file becomes [📄 #2 · notes.txt] chip");
 
-            // 3. Layout renders side-by-side attachment cards AND accented chips inside composer rows.
+            // 3. Layout renders side-by-side compact square attachment cards inside intact boxed composer borders
+            //    without repeating emoji icons already shown on inline draft chips.
             var layout = new TerminalLayout();
             var frame = layout.Arrange(v2, 90, 24);
             var frameText = string.Join('\n', frame.Rows.Select(r => r.Text));
-            Require(frameText.Contains("╭─ 📷 #1", StringComparison.Ordinal) &&
-                    frameText.Contains("╭─ 📄 #2", StringComparison.Ordinal) &&
+            Require(frameText.Contains("╭─ #1", StringComparison.Ordinal) &&
+                    frameText.Contains("╭─ #2", StringComparison.Ordinal) &&
                     frameText.Contains("2×2", StringComparison.Ordinal) &&
                     frameText.Contains("2 行", StringComparison.Ordinal),
-                "layout renders side-by-side image and file attachment cards above composer");
+                "layout renders compact side-by-side image and file attachment cards above composer");
+            var cameraCount = (frameText.Length - frameText.Replace("📷", "", StringComparison.Ordinal).Length) / "📷".Length;
+            Require(cameraCount == 1, $"expected camera emoji once when inline [📷 #1] chip is present (got {cameraCount})");
+            var cardHit = frame.Mouse!.AttachmentCards!.First(c => c.Index == 0);
+            Require(cardHit.ColEnd - cardHit.ColStart == 14 && cardHit.RowEnd - cardHit.RowStart + 1 == 5,
+                $"attachment card uses compact square 14×5 geometry (got {cardHit.ColEnd - cardHit.ColStart}×{cardHit.RowEnd - cardHit.RowStart + 1})");
+            for (var r = cardHit.RowStart; r <= cardHit.RowEnd; r++)
+            {
+                var rowText = frame.Rows[r].Text;
+                Require(rowText.StartsWith('│') && rowText.EndsWith('│') && TerminalText.Width(rowText) == 89,
+                    $"boxed composer vertical borders stay intact on tray row {r}: [{rowText}]");
+            }
             Require(frame.Rows.Any(r => r.Spans is not null &&
                     r.Spans.Any(s => s.Ink == Ink.ToolWarn && s.Text.Contains("📷 #1", StringComparison.Ordinal))),
                 "composer row highlights inline image chip with amber ToolWarn ink");
 
             // 4. Clicking × on Card #1 removes both attachment and inline chip.
-            var cardHit = frame.Mouse!.AttachmentCards!.First(c => c.Index == 0);
             var closeClick = new MouseEvent(0, frame.Mouse.ChatOffsetX + cardHit.CloseStart, cardHit.CloseRow, false, MouseWheel.None, false, true);
             controller.Mouse(closeClick, frame.ViewportRows, frame.MaxScroll, frame.PickerRows, MouseInput.HitTest(frame.Mouse, closeClick));
             controller.Update();

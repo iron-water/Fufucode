@@ -61,7 +61,8 @@ internal sealed class TerminalLayout
         int RowCount,
         int CardsPerRow,
         int CardWidth,
-        int VisibleCount);
+        int VisibleCount,
+        int CardHeight = 5);
 
     internal int ScrollToLine(int transcriptIndex)
     {
@@ -189,7 +190,7 @@ internal sealed class TerminalLayout
         var attachments = view.Attachments ?? [];
         var trayEntries = CollectTrayEntries(attachments, view.ComposerAtoms, view.Draft);
         var maxTrayRoom = Math.Max(0, height - headerRows - statusRows - approvalRows - composerBottomRows - composerToolbarRows - keepTranscript - 2);
-        var attachmentTray = PlanAttachmentTray(trayEntries, columns, maxTrayRoom, cell);
+        var attachmentTray = PlanAttachmentTray(trayEntries, columns, maxTrayRoom, boxedComposer);
         var attachmentTrayRows = attachmentTray.RowCount;
 
         var remaining = height - headerRows - statusRows - composerBottomRows - composerToolbarRows - approvalRows - attachmentTrayRows;
@@ -503,7 +504,7 @@ internal sealed class TerminalLayout
         if (attachmentTrayRows != 0)
         {
             var trayRowsBuilt = BuildAttachmentTray(trayEntries, attachmentTray, columns, cell, row, view.ComposerAtoms,
-                out attachmentCards);
+                view.Draft, boxedComposer, out attachmentCards);
             attachmentHeaderRow = row;
             foreach (var trayRow in trayRowsBuilt)
                 rows[row++] = trayRow;
@@ -1472,27 +1473,25 @@ internal sealed class TerminalLayout
     }
 
     private static AttachmentTrayPlan PlanAttachmentTray(IReadOnlyList<TrayCardEntry> entries, int columns,
-        int maxTrayRoom, ImageCells? cell)
+        int maxTrayRoom, bool boxedComposer)
     {
         if (entries.Count == 0 || columns < 8 || maxTrayRoom <= 0)
-            return new(false, 0, 0, 0, 0);
+            return new(false, 0, 0, 0, 0, 0);
 
-        if (columns >= 22 && maxTrayRoom >= 4)
+        // Visually square attachment tile: terminal cells are ~2:1 tall-to-wide, so 14 cols × 5 rows
+        // (falling back to 14 cols × 4 rows when vertical room is tight) yields a compact ~1.25:1 square card.
+        const int squareCardWidth = 14;
+        var innerColumns = boxedComposer ? Math.Max(0, columns - 2) : columns;
+        if (innerColumns >= squareCardWidth + 2 && maxTrayRoom >= 4)
         {
-            var hasImages = entries.Any(e => e.File is { MimeType: not null, Preview: not null });
-            var minCardW = cell is not null && hasImages ? 22 : 18;
-            var maxCardsPerRow = Math.Max(1, (columns - 1) / (minCardW + 1));
-            var cardsPerRow = entries.Count == 1 ? 1 : Math.Min(entries.Count, maxCardsPerRow);
+            var maxCardsPerRow = Math.Max(1, (innerColumns - 1) / (squareCardWidth + 1));
+            var cardsPerRow = Math.Min(entries.Count, maxCardsPerRow);
             var neededGroups = (entries.Count + cardsPerRow - 1) / cardsPerRow;
-            if (neededGroups * 4 <= maxTrayRoom)
-            {
-                var cardW = cardsPerRow == 1
-                    ? Math.Clamp(columns - 2, minCardW, 34)
-                    : Math.Clamp((columns - 2 - (cardsPerRow - 1)) / cardsPerRow, minCardW, 28);
-                return new(true, neededGroups * 4, cardsPerRow, cardW, entries.Count);
-            }
+            var cardH = neededGroups * 5 <= maxTrayRoom ? 5 : 4;
+            if (neededGroups * cardH <= maxTrayRoom)
+                return new(true, neededGroups * cardH, cardsPerRow, squareCardWidth, entries.Count, cardH);
         }
-        return new(false, 1, 0, 0, entries.Count);
+        return new(false, 1, 0, 0, entries.Count, 1);
     }
 
     private static (string Icon, Ink AccentInk) CardStyleFor(FileAttachment file) => file.EffectiveKind switch
@@ -1505,45 +1504,54 @@ internal sealed class TerminalLayout
         _ => ("📄", Ink.ToolTitle)
     };
 
+    private static bool DraftAlreadyShowsIcon(string draft, string? atomToken, string icon) =>
+        !string.IsNullOrEmpty(draft) &&
+        !string.IsNullOrEmpty(atomToken) &&
+        !string.IsNullOrEmpty(icon) &&
+        atomToken.Contains(icon, StringComparison.Ordinal) &&
+        draft.Contains(atomToken, StringComparison.Ordinal);
+
     private ScreenRow[] BuildAttachmentTray(IReadOnlyList<TrayCardEntry> entries, AttachmentTrayPlan plan,
         int columns, ImageCells? cell, int startRow, IReadOnlyDictionary<string, ComposerAtom>? atoms,
-        out AttachmentCardHit[] hits)
+        string draft, bool boxedComposer, out AttachmentCardHit[] hits)
     {
         if (!plan.UseCardGrid)
-            return BuildCompactAttachmentStrip(entries, columns, startRow, atoms, out hits);
+            return BuildCompactAttachmentStrip(entries, columns, startRow, atoms, boxedComposer, out hits);
 
         var hitList = new List<AttachmentCardHit>(entries.Count);
         var rows = new ScreenRow[plan.RowCount];
         var cardW = plan.CardWidth;
+        var cardH = Math.Clamp(plan.CardHeight, 4, 5);
         var innerW = Math.Max(4, cardW - 2);
+        var textW = Math.Max(4, cardW - 4);
         var rowGroups = (entries.Count + plan.CardsPerRow - 1) / plan.CardsPerRow;
 
         for (var g = 0; g < rowGroups; g++)
         {
-            var rowBase = g * 4;
+            var rowBase = g * cardH;
             var groupFirstIdx = g * plan.CardsPerRow;
             var groupCount = Math.Min(plan.CardsPerRow, entries.Count - groupFirstIdx);
             var cardStarts = new int[groupCount];
-            var curCol = 1;
+            var curCol = boxedComposer ? 2 : 1; // Reserve col 0 for outer "│" when composer is boxed.
             for (var c = 0; c < groupCount; c++)
             {
                 cardStarts[c] = curCol;
                 curCol += cardW + 1;
             }
 
-            var s0Spans = new List<StyledSpan>(groupCount * 5 + 2);
-            var s1Spans = new List<StyledSpan>(groupCount * 5 + 2);
-            var s2Spans = new List<StyledSpan>(groupCount * 5 + 2);
-            var s3Spans = new List<StyledSpan>(groupCount * 6 + 2);
+            var lineSpans = new List<StyledSpan>[cardH];
+            for (var r = 0; r < cardH; r++)
+            {
+                lineSpans[r] = new List<StyledSpan>(groupCount * 6 + 4);
+                if (boxedComposer) lineSpans[r].Add(new("│", Ink.CodeFence));
+            }
             var strips1 = cell is not null ? new List<ImageStrip>(groupCount) : null;
             var strips2 = cell is not null ? new List<ImageStrip>(groupCount) : null;
 
             for (var c = 0; c < groupCount; c++)
             {
-                s0Spans.Add(new(" ", Ink.Plain));
-                s1Spans.Add(new(" ", Ink.Plain));
-                s2Spans.Add(new(" ", Ink.Plain));
-                s3Spans.Add(new(" ", Ink.Plain));
+                for (var r = 0; r < cardH; r++)
+                    lineSpans[r].Add(new(" ", Ink.Plain));
 
                 var entry = entries[groupFirstIdx + c];
                 var cardX = cardStarts[c];
@@ -1552,9 +1560,11 @@ internal sealed class TerminalLayout
                 Ink accentInk;
                 int badgeNo;
                 string name;
-                string infoText;
+                string formatLabel;
+                string sizeLabel;
                 string bottomMeta;
                 Ink bottomInk;
+                string? atomToken;
                 var isImage = false;
                 FileAttachment? file = entry.File;
 
@@ -1563,10 +1573,11 @@ internal sealed class TerminalLayout
                     icon = "📋";
                     accentInk = Ink.ToolTitle;
                     badgeNo = paste.Id;
-                    var fmt = paste.FormatBadge is { Length: > 0 } b ? b : "文本";
-                    name = $"粘贴片段 #{paste.Id}";
+                    atomToken = paste.Token;
+                    formatLabel = paste.FormatBadge is { Length: > 0 } b ? b : "文本";
+                    name = $"粘贴 #{paste.Id}";
                     var byteLen = Encoding.UTF8.GetByteCount(paste.Expansion);
-                    infoText = $"{fmt} · {FormatByteSize(byteLen)}";
+                    sizeLabel = FormatByteSize(byteLen);
                     bottomMeta = $"+{paste.LineCount} 行";
                     bottomInk = Ink.ToolTitle;
                 }
@@ -1576,113 +1587,173 @@ internal sealed class TerminalLayout
                     isImage = f.MimeType is not null;
                     (icon, accentInk) = CardStyleFor(f);
                     badgeNo = ResolveBadgeNumber(f, entry.AttachmentIndex, atoms);
+                    atomToken = f.AtomToken;
                     var trimmedPath = f.Path.TrimEnd('/', '\\');
                     name = TerminalText.SingleLine(Path.GetFileName(trimmedPath));
                     if (name.Length == 0) name = TerminalText.SingleLine(f.Path);
                     if (f.EffectiveKind == FileAttachmentKind.Directory) name += "/";
                     else if (!string.IsNullOrEmpty(f.Selector)) name += f.Selector;
 
-                    var formatLabel = isImage
+                    formatLabel = isImage
                         ? (f.FormatLabel ?? ShortMimeLabel(f.MimeType!))
                         : (f.FormatLabel ?? DetectFileTypeLabel(f.Path, f));
                     var byteCount = f.ByteCount ?? (isImage ? (long)(f.EncodedBytes?.Length ?? 0) : Encoding.UTF8.GetByteCount(f.Text));
-                    infoText = byteCount > 0 ? $"{formatLabel} · {FormatByteSize(byteCount)}" : formatLabel;
+                    sizeLabel = byteCount > 0 ? FormatByteSize(byteCount) : "";
                     bottomMeta = isImage
                         ? (f.ImageWidth > 0 && f.ImageHeight > 0 ? $"{f.ImageWidth}×{f.ImageHeight}" : "图片")
                         : (f.SummaryBadge is { Length: > 0 } sb ? sb : FormatLineBadge(f));
                     bottomInk = isImage || f.IsTruncated ? Ink.ToolWarn : accentInk;
                 }
 
-                // Row 0: ╭─ 📷 #1 ──────╮ (total display width == cardW)
-                var badgePrefix = " ";
-                var badgeIcon = icon + " ";
-                var badgeTag = $"#{badgeNo}";
-                var usedHead = 2 + TerminalText.Width(badgePrefix) + TerminalText.Width(badgeIcon) + TerminalText.Width(badgeTag) + 2;
-                var badgeFill = Math.Max(0, cardW - usedHead);
-                s0Spans.Add(new("╭─", Ink.ToolBorder));
-                s0Spans.Add(new(badgePrefix, Ink.ToolBorder));
-                s0Spans.Add(new(badgeIcon, accentInk));
-                s0Spans.Add(new(badgeTag, Ink.ToolWarn));
-                s0Spans.Add(new(" " + new string('─', badgeFill) + "╮", Ink.ToolBorder));
+                // Avoid duplicating the same emoji when the inline chip right below already displays it.
+                var showHeaderIcon = !DraftAlreadyShowsIcon(draft, atomToken, icon);
 
-                // Row 1 & Row 2: Body with miniature Sixel (left slot) or icon + filename + metadata
-                if (isImage && file is not null && cell is { } cInfo && file.Preview is { Width: > 0, Height: > 0 } preview && innerW >= 16)
+                // Row 0: ╭─ #2 ─────×─╮  (or ╭─ 📷 #1 ──×─╮ when standalone without inline chip)
+                var badgeTag = $"#{badgeNo}";
+                var headSpans = new List<StyledSpan>(5) { new("╭─ ", Ink.ToolBorder) };
+                var headW = 3;
+                if (showHeaderIcon)
                 {
-                    var thumbCols = Math.Min(5, Math.Max(3, innerW / 4));
-                    var textW = Math.Max(4, innerW - thumbCols - 3);
-                    var thumbKey = $"{Convert.ToHexString(file.Digest)}:{thumbCols}:{cInfo.Width}x{cInfo.Height}:{cInfo.Background:x6}";
+                    var iconPart = icon + " ";
+                    var iconPartW = TerminalText.Width(iconPart);
+                    if (headW + iconPartW + TerminalText.Width(badgeTag) + 3 <= cardW)
+                    {
+                        headSpans.Add(new(iconPart, accentInk));
+                        headW += iconPartW;
+                    }
+                }
+                var tagBudget = Math.Max(1, cardW - headW - 3);
+                var shownTag = TerminalText.Clip(badgeTag, tagBudget);
+                headSpans.Add(new(shownTag, Ink.ToolWarn));
+                headW += TerminalText.Width(shownTag);
+
+                var remBeforeClose = cardW - headW - 3; // reserves "×─╮" (3 cols)
+                if (remBeforeClose >= 1)
+                {
+                    headSpans.Add(new(" " + new string('─', remBeforeClose - 1), Ink.ToolBorder));
+                    headW += remBeforeClose;
+                }
+                var closeColStart = cardX + headW;
+                var closeColEnd = closeColStart + 1;
+                headSpans.Add(new("×", Ink.ToolPath));
+                headSpans.Add(new("─╮", Ink.ToolBorder));
+                lineSpans[0].AddRange(headSpans);
+
+                // Body rows (no repeated icon inside the card body):
+                // - Sixel-capable image card: full-width miniature thumbnail on rows 1..2 (+ filename on row 3 when cardH == 5).
+                // - Text/non-Sixel card: filename, format, and size cleanly stacked inside the square frame.
+                var nameShown = Pad(ClipMiddle(name, textW), textW);
+                var hasSixelThumb = isImage && file is not null && cell is not null &&
+                    file.Preview is { Width: > 0, Height: > 0 } && textW >= 6;
+                if (hasSixelThumb)
+                {
+                    var preview = file!.Preview!;
+                    var cInfoVal = cell!.Value;
+                    var thumbCols = textW;
+                    var thumbKey = $"{Convert.ToHexString(file.Digest)}:{thumbCols}:{cInfoVal.Width}x{cInfoVal.Height}:{cInfoVal.Background:x6}";
                     if (!_cardThumbCache.TryGetValue(thumbKey, out var cachedThumb))
                     {
-                        cachedThumb = EncodeCardThumbnail(preview, thumbCols * cInfo.Width, 2 * cInfo.Height, cInfo);
+                        cachedThumb = EncodeCardThumbnail(preview, thumbCols * cInfoVal.Width, 2 * cInfoVal.Height, cInfoVal);
                         if (_cardThumbCache.Count >= 24) _cardThumbCache.Clear();
                         _cardThumbCache[thumbKey] = cachedThumb;
                     }
                     strips1!.Add(new(cardX + 2, cachedThumb.Row0));
                     strips2!.Add(new(cardX + 2, cachedThumb.Row1));
 
-                    var slotPad = " " + new string(' ', thumbCols) + " ";
-                    var nameShown = Pad(ClipMiddle(name, textW), textW);
-                    var infoShown = Pad(TerminalText.Clip(infoText, textW), textW);
+                    var blankInner = new string(' ', innerW);
+                    lineSpans[1].Add(new("│", Ink.ToolBorder));
+                    lineSpans[1].Add(new(blankInner, Ink.Plain));
+                    lineSpans[1].Add(new("│", Ink.ToolBorder));
 
-                    s1Spans.Add(new("│", Ink.ToolBorder));
-                    s1Spans.Add(new(slotPad, Ink.Plain));
-                    s1Spans.Add(new(nameShown, Ink.ToolTarget));
-                    s1Spans.Add(new(" │", Ink.ToolBorder));
+                    lineSpans[2].Add(new("│", Ink.ToolBorder));
+                    lineSpans[2].Add(new(blankInner, Ink.Plain));
+                    lineSpans[2].Add(new("│", Ink.ToolBorder));
 
-                    s2Spans.Add(new("│", Ink.ToolBorder));
-                    s2Spans.Add(new(slotPad, Ink.Plain));
-                    s2Spans.Add(new(infoShown, Ink.ToolPath));
-                    s2Spans.Add(new(" │", Ink.ToolBorder));
+                    if (cardH >= 5)
+                    {
+                        lineSpans[3].Add(new("│ ", Ink.ToolBorder));
+                        lineSpans[3].Add(new(nameShown, Ink.ToolTarget));
+                        lineSpans[3].Add(new(" │", Ink.ToolBorder));
+                    }
+                }
+                else if (cardH >= 5)
+                {
+                    var fmtShown = Pad(TerminalText.Clip(formatLabel, textW), textW);
+                    var sizeShown = Pad(TerminalText.Clip(sizeLabel, textW), textW);
+
+                    lineSpans[1].Add(new("│ ", Ink.ToolBorder));
+                    lineSpans[1].Add(new(nameShown, Ink.ToolTarget));
+                    lineSpans[1].Add(new(" │", Ink.ToolBorder));
+
+                    lineSpans[2].Add(new("│ ", Ink.ToolBorder));
+                    lineSpans[2].Add(new(fmtShown, Ink.ToolPath));
+                    lineSpans[2].Add(new(" │", Ink.ToolBorder));
+
+                    lineSpans[3].Add(new("│ ", Ink.ToolBorder));
+                    lineSpans[3].Add(new(sizeShown, Ink.ToolPath));
+                    lineSpans[3].Add(new(" │", Ink.ToolBorder));
                 }
                 else
                 {
-                    var iconWidth = TerminalText.Width(icon) + 1;
-                    var nameBudget = Math.Max(4, innerW - iconWidth - 2);
-                    var infoBudget = Math.Max(4, innerW - iconWidth - 2);
-                    var nameShown = Pad(ClipMiddle(name, nameBudget), nameBudget);
-                    var infoShown = Pad(TerminalText.Clip(infoText, infoBudget), infoBudget);
+                    var compactInfo = sizeLabel.Length > 0 ? $"{formatLabel} · {sizeLabel}" : formatLabel;
+                    var infoShown = Pad(TerminalText.Clip(compactInfo, textW), textW);
 
-                    s1Spans.Add(new("│ ", Ink.ToolBorder));
-                    s1Spans.Add(new(icon + " ", accentInk));
-                    s1Spans.Add(new(nameShown, Ink.ToolTarget));
-                    s1Spans.Add(new(" │", Ink.ToolBorder));
+                    lineSpans[1].Add(new("│ ", Ink.ToolBorder));
+                    lineSpans[1].Add(new(nameShown, Ink.ToolTarget));
+                    lineSpans[1].Add(new(" │", Ink.ToolBorder));
 
-                    s2Spans.Add(new("│ " + new string(' ', iconWidth), Ink.ToolBorder));
-                    s2Spans.Add(new(infoShown, Ink.ToolPath));
-                    s2Spans.Add(new(" │", Ink.ToolBorder));
+                    lineSpans[2].Add(new("│ ", Ink.ToolBorder));
+                    lineSpans[2].Add(new(infoShown, Ink.ToolPath));
+                    lineSpans[2].Add(new(" │", Ink.ToolBorder));
                 }
 
-                // Row 3: ╰─ 1246×1476 ─── × ─╯
-                var maxMetaW = Math.Max(2, cardW - 9);
+                // Bottom row: ╰─ 934×371 ──╯ (total display width == cardW)
+                var maxMetaW = Math.Max(2, cardW - 5);
                 bottomMeta = TerminalText.Clip(bottomMeta, maxMetaW);
                 var metaW = TerminalText.Width(bottomMeta);
-                var dashCount = Math.Max(1, cardW - 8 - metaW);
-                var closeColStart = cardX + 3 + metaW + 1 + dashCount;
-                var closeColEnd = closeColStart + 1;
-
-                s3Spans.Add(new("╰─ ", Ink.ToolBorder));
-                s3Spans.Add(new(bottomMeta, bottomInk));
-                s3Spans.Add(new(" " + new string('─', dashCount), Ink.ToolBorder));
-                s3Spans.Add(new("×", Ink.ToolPath));
-                s3Spans.Add(new(" ─╯", Ink.ToolBorder));
+                var dashCount = Math.Max(0, cardW - 5 - metaW);
+                var bottomRowIdx = cardH - 1;
+                lineSpans[bottomRowIdx].Add(new("╰─ ", Ink.ToolBorder));
+                lineSpans[bottomRowIdx].Add(new(bottomMeta, bottomInk));
+                lineSpans[bottomRowIdx].Add(new(" " + new string('─', dashCount) + "╯", Ink.ToolBorder));
 
                 var absRowStart = startRow + rowBase;
-                hitList.Add(new(absRowStart, absRowStart + 3, cardX, cardX + cardW,
-                    closeColStart, closeColEnd, absRowStart + 3, entry.AttachmentIndex,
+                hitList.Add(new(absRowStart, absRowStart + cardH - 1, cardX, cardX + cardW,
+                    closeColStart, closeColEnd, absRowStart, entry.AttachmentIndex,
                     entry.PasteAtom?.Token));
             }
 
-            rows[rowBase] = MakeCardLine(s0Spans, columns);
-            rows[rowBase + 1] = MakeCardLine(s1Spans, columns, strips1);
-            rows[rowBase + 2] = MakeCardLine(s2Spans, columns, strips2);
-            rows[rowBase + 3] = MakeCardLine(s3Spans, columns);
+            for (var r = 0; r < cardH; r++)
+            {
+                var rowStrips = r == 1 ? strips1 : r == 2 ? strips2 : null;
+                rows[rowBase + r] = MakeCardLine(lineSpans[r], columns, boxedComposer, rowStrips);
+            }
         }
 
         hits = hitList.ToArray();
         return rows;
 
-        static ScreenRow MakeCardLine(List<StyledSpan> spans, int cols, List<ImageStrip>? strips = null)
+        static ScreenRow MakeCardLine(List<StyledSpan> spans, int cols, bool boxed, List<ImageStrip>? strips = null)
         {
+            if (boxed && cols >= 2)
+            {
+                var used = 0;
+                foreach (var sp in spans) used += TerminalText.Width(sp.Text);
+                var pad = cols - 1 - used;
+                if (pad > 0) spans.Add(new(new string(' ', pad), Ink.Plain));
+                var fittedInner = FitSpans(spans, cols - 1);
+                var finalSpans = new List<StyledSpan>((fittedInner?.Count ?? 0) + 1);
+                if (fittedInner is not null)
+                {
+                    for (var i = 0; i < fittedInner.Count; i++) finalSpans.Add(fittedInner[i]);
+                }
+                var innerW = fittedInner is not null ? TerminalText.Width(fittedInner.Text) : 0;
+                if (innerW < cols - 1)
+                    finalSpans.Add(new(new string(' ', cols - 1 - innerW), Ink.Plain));
+                finalSpans.Add(new("│", Ink.CodeFence));
+                var closed = StyledSpanList.From(finalSpans);
+                return new(closed.Text, Ink.ToolBorder, strips is { Count: > 0 } ? strips : null, 0, closed);
+            }
             var fitted = FitSpans(spans, cols);
             var text = fitted?.Text ?? TerminalText.Clip(string.Concat(spans.Select(s => s.Text)), cols);
             return new(text, Ink.ToolBorder, strips is { Count: > 0 } ? strips : null, 0, fitted);
@@ -1690,14 +1761,26 @@ internal sealed class TerminalLayout
     }
 
     private static ScreenRow[] BuildCompactAttachmentStrip(IReadOnlyList<TrayCardEntry> entries,
-        int columns, int startRow, IReadOnlyDictionary<string, ComposerAtom>? atoms, out AttachmentCardHit[] hits)
+        int columns, int startRow, IReadOnlyDictionary<string, ComposerAtom>? atoms, bool boxedComposer,
+        out AttachmentCardHit[] hits)
     {
-        var spans = new List<StyledSpan>(entries.Count * 6 + 2) { new(" ", Ink.Plain) };
+        var spans = new List<StyledSpan>(entries.Count * 6 + 4);
         var hitList = new List<AttachmentCardHit>(entries.Count);
-        var col = 1;
+        var rightLimit = boxedComposer && columns >= 2 ? columns - 1 : columns;
+        var col = 0;
+        if (boxedComposer && columns >= 2)
+        {
+            spans.Add(new("│ ", Ink.CodeFence));
+            col = 2;
+        }
+        else
+        {
+            spans.Add(new(" ", Ink.Plain));
+            col = 1;
+        }
         for (var i = 0; i < entries.Count; i++)
         {
-            if (col >= columns - 4) break;
+            if (col >= rightLimit - 4) break;
             if (i > 0)
             {
                 spans.Add(new(" ", Ink.Plain));
@@ -1731,13 +1814,13 @@ internal sealed class TerminalLayout
                     ? $" {file.ImageWidth}×{file.ImageHeight}"
                     : !isImage ? $" {(file.SummaryBadge is { Length: > 0 } sb ? sb : FormatLineBadge(file))}" : "";
             }
-            var maxChipName = Math.Max(4, (columns - col - 12) / Math.Max(1, entries.Count - i));
+            var maxChipName = Math.Max(4, (rightLimit - col - 12) / Math.Max(1, entries.Count - i));
             var shortName = ClipMiddle(name, Math.Min(16, maxChipName));
 
             var startCol = col;
             void AddPart(string t, Ink ink)
             {
-                var clipped = TerminalText.Clip(t, Math.Max(0, columns - col));
+                var clipped = TerminalText.Clip(t, Math.Max(0, rightLimit - col));
                 if (clipped.Length == 0) return;
                 spans.Add(new(clipped, ink));
                 col += TerminalText.Width(clipped);
@@ -1752,6 +1835,13 @@ internal sealed class TerminalLayout
 
             hitList.Add(new(startRow, startRow, startCol, col, closeStart, closeEnd, startRow,
                 entry.AttachmentIndex, entry.PasteAtom?.Token));
+        }
+
+        if (boxedComposer && columns >= 2)
+        {
+            if (col < rightLimit)
+                spans.Add(new(new string(' ', rightLimit - col), Ink.Plain));
+            spans.Add(new("│", Ink.CodeFence));
         }
 
         hits = hitList.ToArray();
