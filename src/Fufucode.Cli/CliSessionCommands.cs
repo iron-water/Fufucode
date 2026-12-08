@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using Fufucode.Core;
+using Fufucode.Core.Hosting;
 
 namespace Fufucode.Cli;
 
@@ -15,19 +16,26 @@ public static class CliSessionCommands
             throw new InvalidOperationException("Session belongs to another project.");
     }
 
-    public static async Task ShowAsync(PersistentSession session, bool json, TextWriter output)
+    public static Task ShowAsync(PersistentSession session, bool json, TextWriter output) =>
+        ShowCoreAsync(session.Session, session.Project, session.Chat.CurrentModel, session.History, json, output);
+
+    public static Task ShowAsync(RemoteAppSession session, bool json, TextWriter output) =>
+        ShowCoreAsync(session.Session, session.Project, session.Chat.CurrentModel, session.History, json, output);
+
+    private static async Task ShowCoreAsync(SessionRecord record, ProjectRecord project, string? currentModel,
+        SessionHistory history, bool json, TextWriter output)
     {
-        var summary = Summarize(session.History);
+        var summary = Summarize(history);
         if (json) await output.WriteLineAsync(JsonSerializer.Serialize(new
-        { id = session.Session.Id, name = session.Session.Name, projectId = session.Session.ProjectId,
-            project = session.Project.Path, backend = BackendCapabilities.StorageId(session.Session.Backend),
-            model = session.Chat.CurrentModel,
-            lastOpenedUtc = session.Session.LastOpened, active = session.Session.WasActive,
-            leafId = session.History.LeafId, totalEntries = session.History.Entries.Count, summary }));
+        { id = record.Id, name = record.Name, projectId = record.ProjectId,
+            project = project.Path, backend = BackendCapabilities.StorageId(record.Backend),
+            model = currentModel,
+            lastOpenedUtc = record.LastOpened, active = record.WasActive,
+            leafId = history.LeafId, totalEntries = history.Entries.Count, summary }));
         else
         {
-            await output.WriteLineAsync($"{session.Session.Id}  {BackendCapabilities.StorageId(session.Session.Backend)}  {session.Session.Name ?? "(unnamed)"}\n{session.Project.Path}");
-            if (session.Chat.CurrentModel is { Length: > 0 } model) await output.WriteLineAsync("model: " + model);
+            await output.WriteLineAsync($"{record.Id}  {BackendCapabilities.StorageId(record.Backend)}  {record.Name ?? "(unnamed)"}\n{project.Path}");
+            if (currentModel is { Length: > 0 } model) await output.WriteLineAsync("model: " + model);
             foreach (var entry in summary) await output.WriteLineAsync($"{entry.id} [{entry.role ?? "summary"}]: {entry.text}");
         }
     }
@@ -199,6 +207,17 @@ public static class CliSessionCommands
 
     public static async Task DeleteAsync(AppDataLayout layout, string projectPath, string id, bool json, TextWriter output)
     {
+        if (HostEndpointFile.Read(layout) is not null)
+        {
+            try
+            {
+                var status = await new RemoteHostClient(new RemoteSessionOptions(layout, "cli-delete") { StartHost = false })
+                    .StatusAsync().ConfigureAwait(false);
+                if (status.Sessions.Any(s => string.Equals(s.Id, id, StringComparison.Ordinal)))
+                    throw new InvalidOperationException("Session is currently open in FumoHost; close or wait for idle unload before deleting.");
+            }
+            catch (HostUnavailableException) { }
+        }
         SessionDeletion.Delete(layout, new DesktopMetadataStore(layout), projectPath, id);
         await output.WriteLineAsync(json ? JsonSerializer.Serialize(new { deleted = true, id }) : $"Deleted {id}.");
     }

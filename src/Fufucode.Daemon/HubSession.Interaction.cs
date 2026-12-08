@@ -153,6 +153,12 @@ internal sealed partial class HubSession
         Publish(HostProtocol.Frames.Notice, HostProtocol.ToElement(new HostNotice("error", message)));
     }
 
+    internal (IReadOnlyList<HostApproval> Approvals, IReadOnlyList<HostDialog> Dialogs) PendingInteractionSnapshot()
+    {
+        lock (_gate)
+            return (_approvals.Values.ToArray(), _dialogs.Values.Select(d => d.Dialog).ToArray());
+    }
+
     public async Task<HostApprovalClosed> ApproveAsync(string client, string approvalId, string decision,
         CancellationToken cancellationToken)
     {

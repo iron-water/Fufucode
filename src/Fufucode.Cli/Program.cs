@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Fufucode.Core;
 using Fufucode.Core.Backend;
+using Fufucode.Core.Hosting;
 using Fufucode.Core.Imports;
 
 namespace Fufucode.Cli;
@@ -9,6 +10,9 @@ public static class Program
 {
     private const int UsageError = 2;
     private const int RuntimeError = 3;
+
+    /// <summary>测试接缝：进程内 <c>HostRuntime</c> 测试时设为 false，避免额外拉起外部 <c>FumoHost</c> 进程。</summary>
+    internal static bool StartHostForTesting { get; set; } = true;
 
     public static async Task<int> Main(string[] args)
     {
@@ -85,7 +89,7 @@ public static class Program
         }
     }
 
-    private static async Task<int> ExecuteCommandAsync(CliOptions options, PersistentSession? active,
+    private static async Task<int> ExecuteCommandAsync(CliOptions options, RemoteAppSession? active,
         CancellationToken cancellationToken)
     {
         var layout = new AppDataLayout(options.AppDataRoot);
@@ -129,6 +133,24 @@ public static class Program
                     await CliSessionCommands.ShowAsync(shown, options.Json, Console.Out);
                 }
                 return 0;
+            case "sessions" when args.Count == 3 && args[0] == "fork":
+            {
+                var sourceId = args[1];
+                var entryId = args[2];
+                var metadata = new DesktopMetadataStore(layout);
+                CliSessionCommands.RequireProject(metadata, options.ProjectPath, sourceId);
+                await using var source = await OpenSessionAsync(options with { SessionId = sourceId }, cancellationToken);
+                var forked = await source.Remote.ForkAsync(entryId, cancellationToken);
+                await Console.Out.WriteLineAsync(options.Json
+                    ? JsonSerializer.Serialize(new
+                    {
+                        id = forked.Session.Id,
+                        parentSessionId = forked.ParentSessionId,
+                        forkEntryId = forked.ForkEntryId
+                    })
+                    : $"Forked {forked.ParentSessionId} at {forked.ForkEntryId} -> {forked.Session.Id}");
+                return 0;
+            }
             case "sessions" when args.Count >= 2 && args[0] == "export":
                 var exportFormat = "md";
                 string? exportPath = null;
@@ -148,7 +170,7 @@ public static class Program
                 return await CliSessionCommands.ExportAsync(layout, options.ProjectPath, args[1],
                     exportFormat, exportPath, options.Json, Console.Out, cancellationToken);
             case "sessions" when args.Count == 3 && args[0] == "rename":
-                // 活动会话同时回写后端；未打开的会话只改桌面元数据，不因外部运行时缺失而拒绝改名。
+                // 活动会话或宿主中已装载的会话经 FumoHost 改名，让各订阅端实时同步；未装载会话直接更新元数据，不拉起宿主。
                 if (active?.Session.Id == args[1])
                 {
                     await active.RenameAsync(args[2], cancellationToken);
@@ -156,8 +178,27 @@ public static class Program
                 }
                 else
                 {
-                    await CliSessionCommands.RenameAsync(layout, options.ProjectPath, args[1], args[2],
-                        options.Json, Console.Out);
+                    var metadata = new DesktopMetadataStore(layout);
+                    CliSessionCommands.RequireProject(metadata, options.ProjectPath, args[1]);
+                    var renamedInHost = false;
+                    if (HostEndpointFile.Read(layout) is not null)
+                    {
+                        try
+                        {
+                            var client = new RemoteHostClient(new RemoteSessionOptions(layout, "cli-rename") { StartHost = false });
+                            var status = await client.StatusAsync(cancellationToken).ConfigureAwait(false);
+                            if (status.Sessions.Any(s => string.Equals(s.Id, args[1], StringComparison.Ordinal)))
+                            {
+                                await client.RenameSessionAsync(args[1], args[2], userSet: true, cancellationToken).ConfigureAwait(false);
+                                await CliSessionCommands.PrintRenamedAsync(args[1], args[2], options.Json, Console.Out);
+                                renamedInHost = true;
+                            }
+                        }
+                        catch (HostUnavailableException) { }
+                    }
+                    if (!renamedInHost)
+                        await CliSessionCommands.RenameAsync(layout, options.ProjectPath, args[1], args[2],
+                            options.Json, Console.Out);
                 }
                 return 0;
             case "sessions" when args.Count == 2 && args[0] == "delete":
@@ -170,7 +211,8 @@ public static class Program
                 return 0;
             case "models" when args.SequenceEqual(["list"]) || args.SequenceEqual(["thinking"]) ||
                 (args.Count == 2 && args[0] == "set") || (args.Count == 2 && args[0] == "thinking"):
-                if (args.Count == 2 && args[0] == "set") SessionModelPreference.Parse(args[1]);
+                if (args.Count == 2 && args[0] == "set" && string.IsNullOrWhiteSpace(args[1]))
+                    throw new ArgumentException("Model name cannot be empty.");
                 if (args.SequenceEqual(["thinking"])) return await ThinkingCommandAsync(active, options, cancellationToken);
                 if (args.Count == 2 && args[0] == "thinking")
                     return await SetThinkingCommandAsync(active, options, args[1], cancellationToken);
@@ -194,9 +236,10 @@ public static class Program
             case "extensions" or "ext":
                 return await CliExtensionCommands.RunAsync(options, Console.Out, cancellationToken);
             case "approve":
-                if (active?.Chat is not IExtensionUiSession ui)
-                    throw new ArgumentException("approve requires the current chat/REPL process; an independent invocation cannot reply to another process.");
-                await CliApprovalCommands.ExecuteAsync(ui, args, options.Json, Console.Out, cancellationToken);
+                if (active is not null && (options.SessionId is null || options.SessionId == active.Session.Id))
+                    await CliApprovalCommands.ExecuteAsync(active.Chat, args, options.Json, Console.Out, cancellationToken);
+                else
+                    await CliApprovalCommands.ExecuteRemoteAsync(layout, options.SessionId, args, options.Json, Console.Out, cancellationToken);
                 return 0;
             default: throw new ArgumentException("Unsupported or incomplete command. Run 'fufucode --help'.");
         }
@@ -309,19 +352,18 @@ public static class Program
         return report.Failed == 0 ? 0 : RuntimeError;
     }
 
-    private static async Task<int> ThinkingCommandAsync(PersistentSession? active, CliOptions options, CancellationToken cancellationToken)
+    private static async Task<int> ThinkingCommandAsync(RemoteAppSession? active, CliOptions options, CancellationToken cancellationToken)
     {
         var session = active;
         var owned = session is null ? await OpenSessionAsync(options, cancellationToken, allowNew: true) : null;
         try
         {
-            var coordinator = (session ?? owned)!.Coordinator;
-            var availability = await coordinator.QueryThinkingLevelsAsync(cancellationToken);
-            var state = await coordinator.QueryStateAsync(cancellationToken);
-            var current = state.Data is { } data ? ThinkingLevelAvailability.ReadCurrentLevel(data) : null;
+            var target = (session ?? owned)!;
+            var availability = await target.Coordinator.QueryThinkingLevelsAsync(cancellationToken);
+            var current = target.Remote.State.ThinkingLevel ?? availability.CurrentLevel;
             if (options.Json)
                 await Console.Out.WriteLineAsync(JsonSerializer.Serialize(new
-                { levels = availability.Levels, current, model = session?.Chat.CurrentModel ?? owned?.Chat.CurrentModel }));
+                { levels = availability.Levels, current, model = target.Chat.CurrentModel }));
             else
             {
                 await Console.Out.WriteLineAsync("Available thinking levels: " + string.Join(", ", availability.Levels));
@@ -333,7 +375,7 @@ public static class Program
     }
 
     /// <summary>列出当前后端真实可用的命令/工具（内置、插件、MCP、子代理、技能）。</summary>
-    private static async Task<int> CommandsCommandAsync(PersistentSession? active, CliOptions options,
+    private static async Task<int> CommandsCommandAsync(RemoteAppSession? active, CliOptions options,
         CancellationToken cancellationToken)
     {
         if (options.Arguments.Count > 0) throw new ArgumentException("Usage: fufucode commands [--json].");
@@ -364,7 +406,7 @@ public static class Program
         finally { if (owns) await session.DisposeAsync(); }
     }
 
-    private static async Task<int> SetThinkingCommandAsync(PersistentSession? active, CliOptions options,
+    private static async Task<int> SetThinkingCommandAsync(RemoteAppSession? active, CliOptions options,
         string level, CancellationToken cancellationToken)
     {
         var owns = active is null;
@@ -384,7 +426,7 @@ public static class Program
         finally { if (owns) await session.DisposeAsync(); }
     }
 
-    private static async Task<int> ModelCommandAsync(PersistentSession session, CliOptions options, CancellationToken cancellationToken)
+    private static async Task<int> ModelCommandAsync(RemoteAppSession session, CliOptions options, CancellationToken cancellationToken)
     {
         if (options.Arguments[0] == "set")
         {
@@ -394,7 +436,7 @@ public static class Program
         }
         var response = await session.Coordinator.QueryAvailableModelsAsync(cancellationToken);
         if (!response.Success || response.Data is not { } data)
-            throw new RpcException($"Pi get_available_models failed: {response.Error}");
+            throw new RpcException($"get_available_models failed: {response.Error}");
         if (options.Json) Console.Out.WriteLine(data.GetRawText());
         else PrintModels(data);
         return 0;
@@ -417,8 +459,27 @@ public static class Program
         using var input = new CliInputReader(Console.In);
         await using var session = await OpenSessionAsync(options, cancellationToken, allowNew: true);
         await ApplySessionOverridesAsync(session, options, cancellationToken);
-        var approval = session.Chat as IExtensionUiSession;
-        var result = await CliChatRunner.RunAsync(session.Chat, approval, prompt, options.Json,
+        if (options.Detach)
+        {
+            var delivery = session.Remote.State.Busy ? HostDelivery.FollowUp : HostDelivery.Immediate;
+            await session.Remote.SendAsync(prompt, delivery, cancellationToken: cancellationToken);
+            if (options.Json)
+            {
+                await Console.Out.WriteLineAsync(JsonSerializer.Serialize(new
+                {
+                    sessionId = session.Session.Id,
+                    detached = true,
+                    delivery = delivery.ToString().ToLowerInvariant(),
+                    model = session.Chat.CurrentModel
+                }));
+            }
+            else
+            {
+                await Console.Out.WriteLineAsync($"Detached turn on session {session.Session.Id} (FumoHost continues in background).");
+            }
+            return 0;
+        }
+        var result = await CliChatRunner.RunAsync(session.Chat, session.Chat, prompt, options.Json,
             Console.Out, input, cancellationToken, autoApprove: options.AutoApprove);
         return ExitCode(result);
     }
@@ -426,7 +487,7 @@ public static class Program
     private static async Task<int> RunReplAsync(CliOptions options, CancellationToken cancellationToken)
     {
         using var input = new CliInputReader(Console.In);
-        PersistentSession? session = null;
+        RemoteAppSession? session = null;
         try
         {
             session = await OpenSessionAsync(options, cancellationToken, allowNew: true);
@@ -441,28 +502,26 @@ public static class Program
                 if (string.IsNullOrWhiteSpace(line)) continue;
                 var first = line.TrimStart().Split((char[]?)null, 2, StringSplitOptions.RemoveEmptyEntries)[0].TrimStart('/');
                 if (first is "sessions" or "models" or "settings" or "pi-extensions" or "extensions" or "ext" or "diag" or "approve"
-                    or "changes" or "usage" or "help" or "open" or "status" or "commands" or "backends" or "ui")
+                    or "changes" or "usage" or "help" or "open" or "status" or "commands" or "backends" or "ui" or "host")
                 {
                     if (first == "help") { await Console.Error.WriteLineAsync(CliOptions.Usage); continue; }
-                    // Fork rebinds the running Pi process; only the REPL owns a live session.
                     var forkTokens = CliCommandLine.Split(line.TrimStart().TrimStart('/'));
                     if (first == "sessions" && forkTokens.Length == 3 && forkTokens[1] == "fork")
                     {
                         if (session is null) throw new ArgumentException("sessions fork needs the current session.");
-                        var forked = await CreateManager(options).ForkAsync(session, forkTokens[2], cancellationToken);
-                        session = forked.Session;
-                        options = options with { SessionId = forked.Session.Session.Id };
+                        var forked = await session.Remote.ForkAsync(forkTokens[2], cancellationToken);
+                        var next = await OpenSessionAsync(options with { SessionId = forked.Session.Id, NewSession = false, Backend = null }, cancellationToken);
+                        await session.DisposeAsync();
+                        session = next;
+                        options = options with { SessionId = forked.Session.Id };
                         await Console.Out.WriteLineAsync(options.Json
-                            ? JsonSerializer.Serialize(new { id = forked.Session.Session.Id,
-                                parentSessionId = forked.ParentSessionId, forkEntryId = forked.ForkEntryId,
-                                parentFileUnchanged = forked.ParentFileUnchanged })
-                            : $"Forked {forked.ParentSessionId} at {forked.ForkEntryId} -> {forked.Session.Session.Id}" +
-                                $" (parent file unchanged: {(forked.ParentFileUnchanged ? "yes" : "unknown or changed")})");
+                            ? JsonSerializer.Serialize(new { id = forked.Session.Id,
+                                parentSessionId = forked.ParentSessionId, forkEntryId = forked.ForkEntryId })
+                            : $"Forked {forked.ParentSessionId} at {forked.ForkEntryId} -> {forked.Session.Id}");
                         continue;
                     }
                     var tokens = CliCommandLine.Split(line.TrimStart().TrimStart('/'));
                     var command = options with { Command = tokens[0], Arguments = tokens.Skip(1).ToArray(), SessionId = session?.Session.Id ?? options.SessionId };
-                    // A change verifies a fresh Pi process; release this process's session lease first.
                     var reopen = first == "pi-extensions" && tokens.Length == 3 && tokens[1] is "enable" or "disable";
                     var deletingCurrent = first == "sessions" && tokens.Length == 3 && tokens[1] == "delete" && tokens[2] == session?.Session.Id;
                     if (reopen || deletingCurrent)
@@ -488,7 +547,7 @@ public static class Program
                     line.TrimStart().StartsWith("/chat\t", StringComparison.Ordinal))
                     line = line.TrimStart()[5..].TrimStart();
                 if (string.IsNullOrWhiteSpace(line)) throw new ArgumentException("chat needs a prompt.");
-                var result = await CliChatRunner.RunAsync(session.Chat, session.Chat as IExtensionUiSession,
+                var result = await CliChatRunner.RunAsync(session.Chat, session.Chat,
                     line, options.Json, Console.Out, input, cancellationToken, autoApprove: options.AutoApprove);
                 if (ExitCode(result) != 0) return ExitCode(result);
             }
@@ -526,53 +585,44 @@ public static class Program
     }
 
     /// <summary>
-    /// 单次运行参数必须通过统一协调器落到当前后端；不能只对 FUMO 生效后静默忽略。
+    /// 单次运行参数必须通过 <c>FumoHost</c> 统一协调器落到当前后端；不能只对 FUMO 生效后静默忽略。
     /// 权限模式无法真正应用时直接失败，避免用户以为在只读计划模式下却仍可写文件。
     /// </summary>
-    private static async Task ApplySessionOverridesAsync(PersistentSession session, CliOptions options,
+    private static async Task ApplySessionOverridesAsync(RemoteAppSession session, CliOptions options,
         CancellationToken cancellationToken)
     {
         if (!string.IsNullOrWhiteSpace(options.ModelOverride))
         {
-            RpcResponse response;
-            if (session.Coordinator is NativeSessionCoordinator)
+            if (session.Session.Backend == BackendId.NativeCSharp)
             {
-                // FUMO 的模型 ID 本身可以带组织前缀（如 antigravity/gemini-3.8-flash），整体传入。
-                response = await session.Coordinator.SetModelAsync(string.Empty, options.ModelOverride, cancellationToken);
+                await session.Remote.SetModelAsync(options.ModelOverride, null, cancellationToken);
             }
             else
             {
                 var (provider, modelId) = SessionModelPreference.Parse(options.ModelOverride);
-                response = await session.Coordinator.SetModelAsync(provider, modelId, cancellationToken);
+                var response = await session.Coordinator.SetModelAsync(provider, modelId, cancellationToken);
+                if (!response.Success)
+                    throw new RpcException($"后端 {BackendCapabilities.StorageId(session.Session.Backend)} 拒绝模型 '{options.ModelOverride}'：{response.Error}");
             }
-            if (!response.Success)
-                throw new RpcException($"后端 {BackendCapabilities.StorageId(session.Session.Backend)} 拒绝模型 '{options.ModelOverride}'：{response.Error}");
         }
 
         if (!string.IsNullOrWhiteSpace(options.PermissionMode))
         {
-            var mode = options.PermissionMode;
-            var supported = session.Coordinator switch
-            {
-                NativeSessionCoordinator => true,
-                ChatSessionCoordinator pi => pi.SupportsExecutionModes,
-                _ => false
-            };
+            var mode = options.PermissionMode.Trim().ToLowerInvariant();
+            var normalized = mode == "default" ? "manual" : mode;
+            var supported = session.Chat.SupportsExecutionModes;
             // default/manual 不改变权限，后端无实现时按现状继续；plan/auto/full 必须真正生效。
             if (!supported && mode is not ("default" or "manual"))
                 throw new InvalidOperationException(
                     $"后端 {BackendCapabilities.StorageId(session.Session.Backend)} 不支持执行模式 '{mode}'；" +
                     "为免以可写权限运行，已在发送前终止。");
             if (supported)
-                await session.Coordinator.SetExecutionModeAsync(mode, cancellationToken);
+                await session.Remote.SetModeAsync(normalized, cancellationToken);
         }
 
         if (options.MaxIterations is { } maxIter && maxIter > 0)
         {
-            if (session.Chat is NativeCSharpChatSession nativeChat)
-            {
-                nativeChat.MaxIterations = maxIter;
-            }
+            await session.Remote.SetMaxIterationsAsync(maxIter, cancellationToken);
         }
 
         if (!string.IsNullOrWhiteSpace(options.ThinkingLevel))
@@ -621,38 +671,58 @@ public static class Program
         _ => RuntimeError
     });
 
-    private static async Task<PersistentSession> OpenSessionAsync(CliOptions options,
+    /// <summary>
+    /// 全部 CLI 对话 / REPL / models / commands / sessions --live 会话统一经 <c>FumoHost</c> 打开与新建，
+    /// 共享 H6 全局并发与 Token 池，消除与 FUI/App 并发写 <c>desktop.db</c> / <c>events.jsonl</c> 的隐患。
+    /// </summary>
+    private static async Task<RemoteAppSession> OpenSessionAsync(CliOptions options,
         CancellationToken cancellationToken, bool allowNew = false)
     {
-        var manager = CreateManager(options);
+        var layout = new AppDataLayout(options.AppDataRoot);
+        var metadata = new DesktopMetadataStore(layout);
         var projectPath = AppDataLayout.NormalizeProjectPath(options.ProjectPath);
-        ProjectExtensionService.ApplyToManager(manager, projectPath);
-        await CliExtensionHost.BindAsync(manager, projectPath, cancellationToken, options.CheckpointsMode);
+        var remoteOptions = new RemoteSessionOptions(layout, "cli")
+        {
+            CheckpointsMode = options.CheckpointsMode,
+            StartHost = StartHostForTesting,
+        };
 
-        PersistentSession session;
+        RemoteSession remote;
         if (allowNew && (options.NewSession || options.Backend is not null))
         {
             if (options.SessionId is not null)
                 throw new ArgumentException("--new/--backend cannot be combined with --session.");
-            var backend = ResolveBackend(manager, options);
-            session = await manager.CreateAsync(projectPath, backend: backend, cancellationToken: cancellationToken);
+            var backend = ResolveBackend(layout, options);
+            remote = await RemoteSession.CreateAsync(remoteOptions, new HostCreateArgs(
+                projectPath,
+                Backend: BackendCapabilities.StorageId(backend),
+                MaxIterations: options.MaxIterations), cancellationToken).ConfigureAwait(false);
         }
         else if (options.SessionId is { Length: > 0 } id)
         {
-            CliSessionCommands.RequireProject(manager.Metadata, projectPath, id);
-            session = await manager.ResumeAsync(id, cancellationToken);
+            CliSessionCommands.RequireProject(metadata, projectPath, id);
+            remote = await RemoteSession.OpenAsync(remoteOptions, id, cancellationToken).ConfigureAwait(false);
         }
         else
         {
-            var project = manager.Metadata.GetOrCreateProject(projectPath);
-            var sessions = manager.Metadata.ListSessions(project.Id);
-            var availableSession = sessions.FirstOrDefault(s => manager.IsBackendAvailable(s.Backend));
-            session = availableSession is null
-                ? await manager.CreateAsync(projectPath, backend: ResolveBackend(manager, options),
-                    cancellationToken: cancellationToken)
-                : await manager.ResumeAsync(availableSession.Id, cancellationToken);
+            var project = metadata.GetOrCreateProject(projectPath);
+            var sessions = metadata.ListSessions(project.Id);
+            var existing = sessions.FirstOrDefault(s =>
+                s.Backend == BackendId.NativeCSharp || CliBackendCommands.Probe(layout, s.Backend).Available);
+            if (existing is not null)
+            {
+                remote = await RemoteSession.OpenAsync(remoteOptions, existing.Id, cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                var backend = ResolveBackend(layout, options);
+                remote = await RemoteSession.CreateAsync(remoteOptions, new HostCreateArgs(
+                    projectPath,
+                    Backend: BackendCapabilities.StorageId(backend),
+                    MaxIterations: options.MaxIterations), cancellationToken).ConfigureAwait(false);
+            }
         }
-        return session;
+        return new RemoteAppSession(remote, metadata);
     }
 
     /// <summary>启动早期读取 --app-data，用于注入用户安装的工具链目录。</summary>
@@ -666,10 +736,19 @@ public static class Program
     }
 
     /// <summary>新建会话的后端：显式 --backend > 全局默认；不可用时如实报错，不回退其它引擎。</summary>
-    private static BackendId ResolveBackend(PersistentSessionManager manager, CliOptions options)
+    private static BackendId ResolveBackend(AppDataLayout layout, CliOptions options)
     {
-        var requested = options.Backend ?? manager.PreferredBackend;
-        var probe = CliBackendCommands.Probe(manager.Layout, requested);
+        var preferred = new BackendPreferenceStore(layout).DefaultBackend switch
+        {
+            EngineId.Pi => BackendId.Pi,
+            EngineId.Omp => BackendId.Omp,
+            EngineId.Codex => BackendId.Codex,
+            EngineId.Dsh => BackendId.Dsh,
+            EngineId.Claude => BackendId.Claude,
+            _ => BackendId.NativeCSharp,
+        };
+        var requested = options.Backend ?? preferred;
+        var probe = CliBackendCommands.Probe(layout, requested);
         if (probe.Available) return requested;
         var name = BackendCapabilities.For(requested).Name;
         var reason = string.IsNullOrWhiteSpace(probe.Reason) ? "未安装或未启用对应后端扩展" : probe.Reason;
@@ -731,7 +810,9 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
     /// <summary>用户是否显式给了 --project；默认项目目录不能当成显式指定。</summary>
     bool ProjectSpecified = false,
     /// <summary>本次运行的影子 Git 检查点覆写（auto / on / off）。</summary>
-    string? CheckpointsMode = null)
+    string? CheckpointsMode = null,
+    /// <summary>提交提示后立即退出，让 <c>FumoHost</c> 在后台继续执行回合。</summary>
+    bool Detach = false)
 {
     private static readonly HashSet<string> KnownCommands = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -750,8 +831,9 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
           fufucode commands [--json]
           fufucode backends list | use <id> [--json]
           fufucode open [path] [--session ID] [--backend ID]
-          fufucode sessions list | show <id> [--live|--offline] | export <id> [--format md|json] [-o <path>] | rename <id> <name> | delete <id> [options]
+          fufucode sessions list | show <id> [--live|--offline] | fork <id> <entryId> | export <id> [--format md|json] [-o <path>] | rename <id> <name> | delete <id> [options]
           fufucode sessions import-claude [--from <dir>]... [--all] [--dry-run] [--include-subagents] [--force] [options]
+          fufucode approve [--session <id>] list | accept <id> [value] | reject <id> [--json]
           fufucode models list | set <provider/modelId> | thinking [level] [options]
           fufucode settings get [key] | set <key> <value> [options]
           fufucode pi-extensions list | enable <path> | disable <path> [options]
@@ -778,6 +860,7 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
           -r, --resume [id]                                Resume conversation by ID (or recent if omitted)
           -m, --model <provider/modelId>                   Temporarily override model for this run
           -y, --yes, --auto-approve                        Auto-approve tool execution (non-interactive / script safe)
+          -d, --detach                                     Submit turn to FumoHost and exit immediately while host runs in background
           --plan                                           Run in read-only planning mode
           --permission-mode <default|plan|auto|full>       Execution permission mode
           --max-iterations, --max-turns <N>                Optional per-turn iteration budget (default: unlimited)
@@ -803,7 +886,7 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
     public static CliOptions Parse(string[] args)
     {
         var json = false; var help = false; var literal = false;
-        var autoApprove = false; var continueLast = false;
+        var autoApprove = false; var continueLast = false; var detach = false;
         string? project = null, session = null, data = null, node = null, cli = null;
         string? modelOverride = null, permissionMode = null;
         int? maxIterations = null; string? thinkingLevel = null;
@@ -836,6 +919,8 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
                 case "--continue" or "-c": continueLast = true; break;
                 case "-y" or "--yes" or "--auto-approve" or "--dangerously-skip-permissions":
                     autoApprove = true; break;
+                case "-d" or "--detach":
+                    detach = true; break;
                 case "-m" or "--model":
                     modelOverride = RequireValue(args, ref index); break;
                 case "--plan":
@@ -894,7 +979,7 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
         return new CliOptions(command, commandArgs, json, help,
             Path.GetFullPath(project ?? Environment.CurrentDirectory), session, data, node, cli, literal,
             autoApprove, modelOverride, permissionMode, continueLast, maxIterations, thinkingLevel,
-            backend, newSession, projectSpecified, checkpointsMode);
+            backend, newSession, projectSpecified, checkpointsMode, detach);
     }
 
     private static BackendId ParseBackend(string value)

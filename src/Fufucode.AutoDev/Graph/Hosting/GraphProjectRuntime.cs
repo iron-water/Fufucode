@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
+using Fufucode.App.Abstractions;
 using Fufucode.App.Abstractions.Graph;
 using Fufucode.Core;
 using Fufucode.Core.Automation;
@@ -30,11 +31,13 @@ public sealed class GraphProjectRuntime : IGraphDeliveryRuntime, IDisposable
         AppDataLayout layout,
         string projectId,
         string projectPath,
-        Func<PersistentSession, Task<IDisposable?>>? attachApproval = null,
+        Func<IChatSession, Task<IDisposable?>>? attachApproval = null,
         Func<string, bool>? sessionInUse = null,
         Func<string, bool>? toolAllowed = null,
         string? thinkingLevel = null,
-        int? maxIterations = null)
+        int? maxIterations = null,
+        IReadOnlyList<string>? allowedToolNames = null,
+        string? defaultBackend = null)
     {
         _layout = layout ?? throw new ArgumentNullException(nameof(layout));
         GraphProjectService? service = null;
@@ -48,7 +51,9 @@ public sealed class GraphProjectRuntime : IGraphDeliveryRuntime, IDisposable
                 ?? Task.FromResult<GraphIntegrationRepairBinding?>(null),
             toolAllowed: toolAllowed,
             thinkingLevel: thinkingLevel,
-            maxIterations: maxIterations);
+            maxIterations: maxIterations,
+            allowedToolNames: allowedToolNames,
+            defaultBackend: defaultBackend);
         service = new GraphProjectService(_layout.Root, Executor);
         try
         {

@@ -213,7 +213,7 @@ internal static class CliTests
         try
         {
             Console.SetIn(TextReader.Null); Console.SetOut(output); Console.SetError(errors);
-            foreach (var args in new[] { new[] { "approve", "list", "--json" }, new[] { "sessions", "show" },
+            foreach (var args in new[] { new[] { "approve" }, new[] { "approve", "accept" }, new[] { "sessions", "show" },
                 new[] { "models", "set" }, new[] { "chat", "--unknown" }, new[] { "--project" } })
                 if (await Fufucode.Cli.Program.Main(args) != 2) throw new Exception("CLI incomplete command did not return exit 2.");
             if (errors.ToString().Length == 0 || output.ToString().Length != 0)
@@ -288,7 +288,21 @@ internal static class CliTests
                     "CLI commands reports builtin tools and the plan tool");
             }
         }
-        finally { Console.SetOut(oldOut); Console.SetError(oldError); }
+        finally
+        {
+            Console.SetOut(oldOut); Console.SetError(oldError);
+            if (Fufucode.Core.Hosting.HostEndpointFile.Read(layout) is not null)
+            {
+                try
+                {
+                    await Fufucode.Core.Hosting.RemoteSession.QueryAsync<object>(
+                        new Fufucode.Core.Hosting.RemoteSessionOptions(layout, "cli-test-cleanup") { StartHost = false },
+                        Fufucode.Core.Hosting.HostProtocol.Ops.Shutdown,
+                        new Fufucode.Core.Hosting.HostShutdownArgs(Force: true));
+                }
+                catch { }
+            }
+        }
     }
 
     /// <summary>真实子进程 fufucode graph mcp 经 FUMO StdioMcpTransport + McpClient 握手、列工具与只读查询。</summary>

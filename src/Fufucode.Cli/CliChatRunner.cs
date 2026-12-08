@@ -3,6 +3,7 @@ using System.Threading.Channels;
 using Fufucode.App.Abstractions;
 using Fufucode.Core;
 using Fufucode.Core.Approvals;
+using Fufucode.Core.Hosting;
 using Fufucode.Core.Security;
 
 namespace Fufucode.Cli;
@@ -36,9 +37,11 @@ public static class CliChatRunner
         var streamingText = new Dictionary<string, System.Text.StringBuilder>();
         var gate = new object();
         var answered = new HashSet<ExtensionUiRequest>(ReferenceEqualityComparer.Instance);
+        var externallyApprovedIds = new HashSet<string>(StringComparer.Ordinal);
         var denied = false;
         var wasHandled = false;
         var handledSession = chat as IPromptHandledSession;
+        var remoteChat = chat as RemoteChatSession;
         // PromptHandled 只表示“这条输入没有产生模型回合”。若 TurnSettled 已先到达，
         // 说明这是一次真实回合，不能再用 Completed 覆盖真实终态（预算截断/失败会被洗白）。
         void Handled()
@@ -86,11 +89,25 @@ public static class CliChatRunner
                 }
             }
         };
+        Action<HostApprovalClosed> onRemoteApprovalResolved = resolved =>
+        {
+            lock (gate)
+            {
+                if (resolved.Accepted && resolved.Approved)
+                    externallyApprovedIds.Add("approval:" + resolved.ApprovalId);
+                else if (resolved.Accepted && !resolved.Approved)
+                {
+                    externallyApprovedIds.Add("approval:" + resolved.ApprovalId);
+                    denied = true;
+                }
+            }
+        };
         Action<ExtensionUiRequest> onRequest = request => requests.Writer.TryWrite(request);
         Action<ExtensionUiRequest> onClosed = request =>
         {
             lock (gate)
-                if (!answered.Contains(request)) Fail("Approval request closed or expired before a reply.");
+                if (!answered.Contains(request) && !externallyApprovedIds.Contains(request.Id))
+                    Fail("Approval request closed or expired before a reply.");
         };
         void MarkResponse(ExtensionUiRequest token, PiExtensionUiResponse response)
         {
@@ -102,6 +119,7 @@ public static class CliChatRunner
         }
         chat.Event += onEvent;
         if (handledSession is not null) handledSession.PromptHandled += Handled;
+        if (remoteChat is not null) remoteChat.ApprovalResolved += onRemoteApprovalResolved;
         if (approval is not null)
         {
             approval.ExtensionUiRequestReceived += onRequest;
@@ -168,6 +186,7 @@ public static class CliChatRunner
             await responses; await send;
             chat.Event -= onEvent;
             if (handledSession is not null) handledSession.PromptHandled -= Handled;
+            if (remoteChat is not null) remoteChat.ApprovalResolved -= onRemoteApprovalResolved;
             if (approval is not null)
             {
                 approval.ExtensionUiRequestReceived -= onRequest;
@@ -227,9 +246,12 @@ public static class CliChatRunner
                         await diagnostics.FlushAsync();
                     }
                     using var read = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
-                    var remaining = request.ReceivedAt + request.Timeout - DateTimeOffset.UtcNow;
-                    if (remaining <= TimeSpan.Zero) { Fail("Approval request expired."); return; }
-                    read.CancelAfter(remaining);
+                    if (request.Timeout != Timeout.InfiniteTimeSpan && request.Timeout > TimeSpan.Zero)
+                    {
+                        var remaining = request.ReceivedAt + request.Timeout - DateTimeOffset.UtcNow;
+                        if (remaining <= TimeSpan.Zero) { Fail("Approval request expired."); return; }
+                        read.CancelAfter(remaining);
+                    }
                     void Closed(ExtensionUiRequest closed)
                     {
                         if (!ReferenceEquals(closed, request)) return;
@@ -240,7 +262,18 @@ public static class CliChatRunner
                     {
                         while (approval.PendingExtensionUiRequests.Contains(request))
                         {
-                            var line = await input.ReadLineAsync(read.Token);
+                            string? line;
+                            try
+                            {
+                                line = await input.ReadLineAsync(read.Token);
+                            }
+                            catch (OperationCanceledException) when (!lifetime.IsCancellationRequested)
+                            {
+                                bool externallyHandled;
+                                lock (gate) externallyHandled = externallyApprovedIds.Contains(request.Id);
+                                if (externallyHandled) break;
+                                throw;
+                            }
                             if (line is null)
                             {
                                 // Mark failure before a cancellation reply can trigger agent_settled.

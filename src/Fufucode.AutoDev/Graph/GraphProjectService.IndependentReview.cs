@@ -6,7 +6,7 @@ namespace Fufucode.AutoDev.Graph;
 
 internal sealed class GraphIndependentReviewException(string message) : InvalidOperationException(message);
 
-internal sealed record GraphIndependentReviewRun(string TicketId, string ReviewId, string Model, string Prompt, int BudgetMinutes,string? Repository=null);
+internal sealed record GraphIndependentReviewRun(string TicketId, string ReviewId, string Model, string Prompt, int BudgetMinutes, string? Repository = null, string? Backend = null);
 internal interface IGraphIndependentReviewer
 {
     Task<GraphRunResult> ReviewAsync(GraphIndependentReviewRun request, CancellationToken token);

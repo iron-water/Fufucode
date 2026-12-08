@@ -88,6 +88,10 @@ public static class HostProtocol
         public const string SpeechResume = "host.speech.resume";
         public const string SpeechStop = "host.speech.stop";
         public const string SpeechConfigure = "host.speech.configure";
+        public const string ApprovalsList = "host.approvals.list";
+        public const string SetMaxIterations = "session.setMaxIterations";
+        public const string ToolResult = "session.toolResult";
+        public const string RunSummary = "session.runSummary";
     }
 
     public static class Frames
@@ -108,6 +112,10 @@ public static class HostProtocol
         public const string DialogClosed = "dialogClosed";
         /// <summary>载荷是 <see cref="HostNotice"/>：不改变会话状态的一次性提示。</summary>
         public const string Notice = "notice";
+        /// <summary>载荷是 <see cref="HostToolCallRequest"/>：由客户端承载的受管会话工具反向调用。</summary>
+        public const string ToolCall = "toolCall";
+        /// <summary>载荷是 <see cref="HostCheckpointNotice"/>：每轮检查点回执。</summary>
+        public const string Checkpoint = "checkpoint";
         /// <summary>宿主卸载了会话；订阅随之结束。</summary>
         public const string Closed = "closed";
     }
@@ -219,7 +227,8 @@ public sealed record HostStatus(string Epoch, int Pid, DateTimeOffset StartedAtU
 /// </summary>
 public sealed record HostCreateArgs(string ProjectPath, string? Name = null, string? Backend = null, bool Trust = false,
     string? ExecutionMode = null, string? Model = null, string? ThinkingLevel = null,
-    IReadOnlyDictionary<string, string>? Environment = null, string? CheckpointsMode = null);
+    IReadOnlyDictionary<string, string>? Environment = null, string? CheckpointsMode = null,
+    int? MaxIterations = null, HostExecutionSpec? Execution = null);
 
 /// <summary>
 /// <see cref="Environment"/> 与 <see cref="CheckpointsMode"/> 只在这次订阅让宿主装载会话时生效
@@ -266,6 +275,10 @@ public sealed record HostDialogArgs(string SessionId, string DialogId, PiExtensi
 
 /// <summary><see cref="ThinkingLevel"/> 为 null 时只换模型。</summary>
 public sealed record HostSetModelArgs(string SessionId, string Model, string? ThinkingLevel = null);
+
+public sealed record HostApprovalsListArgs(string? SessionId = null);
+
+public sealed record HostMaxIterationsArgs(string SessionId, int? MaxIterations);
 
 public sealed record HostMoveArgs(string SessionId, string? TargetProjectId, string? TargetPath, bool CreateDirectory);
 

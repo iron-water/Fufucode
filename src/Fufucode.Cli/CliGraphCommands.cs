@@ -100,7 +100,9 @@ internal static class CliGraphCommands
             toolAllowed: name => name is "read_file" or "list_dir" or "glob_files" or "grep_search" or
                 "update_plan" or "write_file" or "edit_file" or "apply_patch" || name.StartsWith("graph_", StringComparison.Ordinal),
             thinkingLevel: cli.ThinkingLevel,
-            maxIterations: cli.MaxIterations);
+            maxIterations: cli.MaxIterations,
+            allowedToolNames: ["read_file", "list_dir", "glob_files", "grep_search", "update_plan", "write_file", "edit_file", "apply_patch"],
+            defaultBackend: cli.Backend is { } requestedBackend ? BackendCapabilities.StorageId(requestedBackend) : null);
         var graph = runtime.Service;
 
         switch (args)

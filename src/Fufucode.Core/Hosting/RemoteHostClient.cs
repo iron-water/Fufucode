@@ -118,4 +118,22 @@ public sealed class RemoteHostClient(RemoteSessionOptions options)
     public Task<HostSpeechStatus> SpeechConfigureAsync(int? rate = null, int? volume = null, CancellationToken ct = default) =>
         RemoteSession.QueryAsync<HostSpeechStatus>(Options, HostProtocol.Ops.SpeechConfigure,
             new HostSpeechConfigureArgs(rate, volume), ct);
+
+    public Task<HostStatus> StatusAsync(CancellationToken ct = default) =>
+        RemoteSession.QueryAsync<HostStatus>(Options, HostProtocol.Ops.Status, null, ct);
+
+    public Task<HostPendingApprovalsSnapshot> ListApprovalsAsync(string? sessionId = null, CancellationToken ct = default) =>
+        RemoteSession.QueryAsync<HostPendingApprovalsSnapshot>(Options, HostProtocol.Ops.ApprovalsList,
+            new HostApprovalsListArgs(sessionId), ct);
+
+    public Task<HostApprovalClosed> ApproveAsync(string sessionId, string approvalId, string decision, CancellationToken ct = default) =>
+        RemoteSession.QueryAsync<HostApprovalClosed>(Options, HostProtocol.Ops.Approve,
+            new HostApproveArgs(sessionId, approvalId, decision), ct);
+
+    public Task RespondDialogAsync(HostDialogArgs args, CancellationToken ct = default) =>
+        RemoteSession.QueryAsync<object>(Options, HostProtocol.Ops.RespondDialog, args, ct);
+
+    public Task<HostSessionInfo> RenameSessionAsync(string sessionId, string name, bool userSet = true, CancellationToken ct = default) =>
+        RemoteSession.QueryAsync<HostSessionInfo>(Options, HostProtocol.Ops.Rename,
+            new HostRenameArgs(sessionId, name, userSet), ct);
 }

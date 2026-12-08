@@ -20,6 +20,8 @@ public abstract record RemoteUpdate
     public sealed record Dialog(HostDialog Value) : RemoteUpdate;
     public sealed record DialogClosed(HostDialogClosed Value) : RemoteUpdate;
     public sealed record Notice(HostNotice Value) : RemoteUpdate;
+    public sealed record ToolCall(HostToolCallRequest Value) : RemoteUpdate;
+    public sealed record Checkpoint(HostCheckpointNotice Value) : RemoteUpdate;
 
     /// <summary>
     /// 断线或宿主重新装载后序号接不上，本地状态整份换成这份快照：
@@ -300,6 +302,12 @@ public sealed class RemoteSession : IAsyncDisposable
                 case HostProtocol.Frames.Notice:
                     update = new RemoteUpdate.Notice(HostProtocol.Read<HostNotice>(frame.Payload));
                     break;
+                case HostProtocol.Frames.ToolCall:
+                    update = new RemoteUpdate.ToolCall(HostProtocol.Read<HostToolCallRequest>(frame.Payload));
+                    break;
+                case HostProtocol.Frames.Checkpoint:
+                    update = new RemoteUpdate.Checkpoint(HostProtocol.Read<HostCheckpointNotice>(frame.Payload));
+                    break;
                 case HostProtocol.Frames.Closed:
                     return false;
                 default:
@@ -428,6 +436,15 @@ public sealed class RemoteSession : IAsyncDisposable
 
     public Task<HostSessionState> SetModeAsync(string mode, CancellationToken cancellationToken = default) =>
         Request<HostSessionState>(HostProtocol.Ops.SetMode, new HostTextArgs(Id, mode), cancellationToken);
+
+    public Task SetMaxIterationsAsync(int? maxIterations, CancellationToken cancellationToken = default) =>
+        Request(HostProtocol.Ops.SetMaxIterations, new HostMaxIterationsArgs(Id, maxIterations), cancellationToken);
+
+    public Task RespondToolCallAsync(string callId, bool success, string output, CancellationToken cancellationToken = default) =>
+        Request(HostProtocol.Ops.ToolResult, new HostToolCallResultArgs(Id, callId, success, output), cancellationToken);
+
+    public Task<HostRunSummary> RunSummaryAsync(CancellationToken cancellationToken = default) =>
+        Request<HostRunSummary>(HostProtocol.Ops.RunSummary, new HostSessionArgs(Id), cancellationToken);
 
     public Task<HostSessionState> ReconnectAsync(CompatibleEndpoint endpoint, CancellationToken cancellationToken = default) =>
         Request<HostSessionState>(HostProtocol.Ops.Reconnect, new HostReconnectArgs(Id, endpoint), cancellationToken);

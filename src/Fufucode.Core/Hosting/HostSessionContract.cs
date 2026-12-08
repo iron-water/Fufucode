@@ -294,3 +294,55 @@ public sealed record HostSpeechStatus(
 public sealed record HostSpeechSpeakArgs(string Text, int? Rate = null, int? Volume = null);
 
 public sealed record HostSpeechConfigureArgs(int? Rate = null, int? Volume = null);
+
+// ── 跨进程待批项查询（CLI fufucode approve 等） ───────────────────────────
+
+public sealed record HostPendingApprovalEntry(string SessionId, string ProjectPath, string? SessionName, HostApproval Approval);
+
+public sealed record HostPendingDialogEntry(string SessionId, string ProjectPath, string? SessionName, HostDialog Dialog);
+
+public sealed record HostPendingApprovalsSnapshot(
+    IReadOnlyList<HostPendingApprovalEntry> Approvals,
+    IReadOnlyList<HostPendingDialogEntry> Dialogs);
+
+// ── 受管自动化会话（AutoDev Graph / 独立盲审）执行规格与反向工具调用契约 ──
+
+public sealed record HostToolSpec(
+    string Name,
+    string Description,
+    string ParametersJsonSchema,
+    ToolEffect Effects = ToolEffect.Session,
+    bool TracksOwnCheckpoints = true);
+
+public sealed record HostWorkspaceSpec(
+    string WorkingDirectory,
+    string? TaskId = null,
+    string? BaseCommit = null,
+    string? Provider = null,
+    bool ManagedWorkspace = true,
+    bool CheckpointPerRound = true,
+    string? RestoreCheckpointId = null);
+
+public sealed record HostExecutionSpec(
+    string? Identity = null,
+    HostWorkspaceSpec? Workspace = null,
+    ToolEffect? AllowedEffects = null,
+    ModelGrant? GrantCeiling = null,
+    int? BudgetMinutes = null,
+    bool BlockAllTools = false,
+    IReadOnlyList<string>? AllowedToolNames = null,
+    bool PlanSafeOnly = false,
+    IReadOnlyList<HostToolSpec>? DelegatedTools = null);
+
+public sealed record HostToolCallRequest(string CallId, string ToolName, string ArgumentsJson);
+
+public sealed record HostToolCallResultArgs(string SessionId, string CallId, bool Success, string Output);
+
+public sealed record HostCheckpointNotice(string WorkingDirectory, string CheckpointId);
+
+public sealed record HostRunSummary(
+    string? LastAssistantText,
+    bool NoSideEffectsDispatched,
+    string? Model,
+    long InputTokens,
+    long OutputTokens);

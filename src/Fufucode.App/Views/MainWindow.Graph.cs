@@ -203,10 +203,10 @@ public partial class MainWindow
                 GraphLayout,
                 project.Id,
                 full,
-                attachApproval: async session => await Dispatcher.UIThread.InvokeAsync<IDisposable?>(() =>
+                attachApproval: async chat => await Dispatcher.UIThread.InvokeAsync<IDisposable?>(() =>
                 {
                     var dialogs = new ExtensionUiDialogHost(this);
-                    dialogs.Attach(session.Chat);
+                    dialogs.Attach(chat);
                     return new GraphApprovalLease(dialogs);
                 }),
                 sessionInUse: id => _sideSession?.Session.Id == id ||

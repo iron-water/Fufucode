@@ -35,6 +35,8 @@ public sealed record GraphResponsibilitySettings(string ResponsibilityId)
     public GraphCommunicationTopology? CommunicationTopology { get; init; }
     public bool? WakeOnBlockingRequest { get; init; }
     public string? Model { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Backend { get; init; }
 }
 public enum GraphMessageStatus { Received, Applied, Rejected }
 public enum GraphCommunicationKind { Notify, Request }

@@ -111,7 +111,7 @@ internal sealed class SessionHub(HostServices services, TimeSpan idleGrace) : IA
             manager.SetProjectTrustDecision(path, ProjectTrustDecision.Trust);
         }
         var backend = string.IsNullOrWhiteSpace(args.Backend) ? manager.PreferredBackend : BackendCapabilities.Parse(args.Backend);
-        if (!manager.IsBackendAvailable(backend))
+        if (!services.IsBackendAvailable(backend))
             throw new InvalidOperationException($"后端 '{BackendCapabilities.For(backend).Name}' 未安装或不可用。");
         HubSession session;
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -119,7 +119,7 @@ internal sealed class SessionHub(HostServices services, TimeSpan idleGrace) : IA
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             PersistentSession created;
-            using (services.Launches.Use(SessionLaunch.Of(args.Environment, args.CheckpointsMode)))
+            using (services.Launches.Use(SessionLaunch.Of(args.Environment, args.CheckpointsMode, args.MaxIterations, args.Execution)))
                 created = await manager.CreateAsync(path, args.Name, cancellationToken, backend).ConfigureAwait(false);
             session = Track(created);
         }
@@ -128,7 +128,8 @@ internal sealed class SessionHub(HostServices services, TimeSpan idleGrace) : IA
         try
         {
             using (session.Pin())
-                await session.ConfigureAsync(args.Model, args.ThinkingLevel, args.ExecutionMode, cancellationToken)
+                await session.ConfigureAsync(args.Model, args.ThinkingLevel, args.ExecutionMode, cancellationToken,
+                        args.MaxIterations, args.Execution?.Workspace?.RestoreCheckpointId)
                     .ConfigureAwait(false);
         }
         catch
@@ -203,6 +204,28 @@ internal sealed class SessionHub(HostServices services, TimeSpan idleGrace) : IA
         HubSession[] sessions;
         lock (_live) sessions = [.. _live.Values];
         return sessions.Select(s => new HostLiveSession(s.Info.Id, s.State.Activity, s.SubscriberCount, s.Busy)).ToArray();
+    }
+
+    public HostPendingApprovalsSnapshot ListPendingApprovals(string? sessionId = null)
+    {
+        HubSession[] sessions;
+        lock (_live)
+        {
+            sessions = string.IsNullOrWhiteSpace(sessionId)
+                ? [.. _live.Values]
+                : _live.TryGetValue(sessionId, out var matched) ? [matched] : [];
+        }
+        var approvals = new List<HostPendingApprovalEntry>();
+        var dialogs = new List<HostPendingDialogEntry>();
+        foreach (var session in sessions)
+        {
+            var (pendingApprovals, pendingDialogs) = session.PendingInteractionSnapshot();
+            foreach (var a in pendingApprovals)
+                approvals.Add(new(session.Info.Id, session.Info.ProjectPath, session.Info.Name, a));
+            foreach (var d in pendingDialogs)
+                dialogs.Add(new(session.Info.Id, session.Info.ProjectPath, session.Info.Name, d));
+        }
+        return new(approvals, dialogs);
     }
 
     internal HubSession? FindLive(string sessionId)

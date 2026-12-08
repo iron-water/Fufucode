@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using Fufucode.Core;
 using Fufucode.Core.Backend;
 using Fufucode.Core.Extensions;
+using Fufucode.Core.Hosting;
 
 namespace Fufucode.Daemon;
 
@@ -19,16 +20,30 @@ internal sealed class HostServices(PersistentSessionManager manager, ExtensionRu
     public ICredentialResolver Credentials => manager.Credentials;
 
     public SessionLaunches Launches { get; } = new();
+
+    public SessionBridges Bridges { get; } = new();
+
+    /// <summary>宿主侧权威后端可用性：FUMO 始终可用；第三方后端须扩展已激活且运行时可执行文件存在。</summary>
+    public bool IsBackendAvailable(BackendId backend) =>
+        backend == BackendId.NativeCSharp ||
+        (extensions.Backends.IsRegistered(backend) && manager.IsBackendAvailable(backend));
 }
 
 /// <summary>
-/// 打开会话的客户端带来的装载选项：工具进程环境（§8 第 6 条）与工作区检查点模式（客户端的启动参数）。
+/// 打开会话的客户端带来的装载选项：工具进程环境（§8 第 6 条）、工作区检查点模式、最大迭代与可选受管执行规格。
 /// <see cref="Environment"/> 为 null 时继承宿主环境；<see cref="CheckpointsMode"/> 为 null 时按项目与全局设置。
 /// </summary>
-internal sealed record SessionLaunch(IReadOnlyDictionary<string, string>? Environment, string? CheckpointsMode)
+internal sealed record SessionLaunch(
+    IReadOnlyDictionary<string, string>? Environment,
+    string? CheckpointsMode,
+    int? MaxIterations = null,
+    HostExecutionSpec? Execution = null)
 {
-    public static SessionLaunch? Of(IReadOnlyDictionary<string, string>? environment, string? checkpointsMode) =>
-        environment is null && checkpointsMode is null ? null : new(environment is null ? null : Copy(environment), checkpointsMode);
+    public static SessionLaunch? Of(IReadOnlyDictionary<string, string>? environment, string? checkpointsMode,
+        int? maxIterations = null, HostExecutionSpec? execution = null) =>
+        environment is null && checkpointsMode is null && maxIterations is null && execution is null
+            ? null
+            : new(environment is null ? null : Copy(environment), checkpointsMode, maxIterations, execution);
 
     private static Dictionary<string, string> Copy(IReadOnlyDictionary<string, string> source)
     {
@@ -72,5 +87,55 @@ internal sealed class SessionLaunches
     private sealed class Restore(SessionLaunches owner, SessionLaunch? previous) : IDisposable
     {
         public void Dispose() => owner._loading.Value = previous;
+    }
+}
+
+/// <summary>
+/// 会话级反向桥接：把内核产生的每轮检查点通知与受管客户端委派工具调用转发给对应的活 <see cref="HubSession"/>。
+/// 宿主本身不认识具体领域（如 AutoDev Graph），仅按声明的 <see cref="HostToolSpec"/> 登记通用能力。
+/// </summary>
+internal sealed class SessionBridges
+{
+    private readonly ConcurrentDictionary<string, HubSession> _sessions = new(StringComparer.Ordinal);
+
+    public void Attach(string sessionId, HubSession session) => _sessions[sessionId] = session;
+
+    public void Detach(string sessionId, HubSession session) =>
+        _sessions.TryRemove(new KeyValuePair<string, HubSession>(sessionId, session));
+
+    public void NotifyCheckpoint(string sessionId, string workingDirectory, string checkpointId)
+    {
+        if (_sessions.TryGetValue(sessionId, out var session))
+            session.EmitCheckpoint(workingDirectory, checkpointId);
+    }
+
+    public ICapabilityProvider CreateDelegatedProvider(string sessionId, IReadOnlyList<HostToolSpec> specs) =>
+        new DelegatedCapabilityProvider(this, sessionId, specs);
+
+    private Task<PureToolResult> InvokeToolAsync(string sessionId, PureToolCall call, CancellationToken ct)
+    {
+        if (!_sessions.TryGetValue(sessionId, out var session))
+            return Task.FromResult(new PureToolResult(call.Id, false, "托管工具所属的会话未连接。"));
+        return session.InvokeDelegatedToolAsync(call, ct);
+    }
+
+    private sealed class DelegatedCapabilityProvider(
+        SessionBridges bridges,
+        string sessionId,
+        IReadOnlyList<HostToolSpec> specs) : ICapabilityProvider
+    {
+        public IEnumerable<Capability> Capabilities => specs.Select(spec =>
+        {
+            var definition = new PureToolDefinition(spec.Name, spec.Description, spec.ParametersJsonSchema);
+            var readOnly = (spec.Effects & ~ToolEffect.Read) == 0;
+            var descriptor = new CapabilityDescriptor(definition, spec.Effects, TrustTier.Kernel)
+            {
+                Source = ToolSource.Extension,
+                Origin = "host:delegated",
+                TracksOwnCheckpoints = spec.TracksOwnCheckpoints,
+                Resources = [new("delegated:" + sessionId, readOnly ? ResourceAccess.Read : ResourceAccess.Exclusive)]
+            };
+            return new Capability(descriptor, (call, ct) => bridges.InvokeToolAsync(sessionId, call, ct));
+        });
     }
 }

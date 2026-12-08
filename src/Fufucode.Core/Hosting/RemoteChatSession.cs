@@ -100,6 +100,9 @@ public sealed class RemoteChatSession : IChatSession, IQueuedChatSession, IChatA
     public event Action<HostSessionState>? StateChanged;
     public event Action<HostSnapshot>? Resynced;
     public event Action<HostSent>? SentObserved;
+    public event Action<HostApprovalClosed>? ApprovalResolved;
+    public event Action<HostToolCallRequest>? ToolCallRequested;
+    public event Action<HostCheckpointNotice>? CheckpointObserved;
 
     public Task SendAsync(string text, CancellationToken cancellationToken = default) =>
         SendCoreAsync(text, images: null, imageHashes: null, cancellationToken);
@@ -218,6 +221,7 @@ public sealed class RemoteChatSession : IChatSession, IQueuedChatSession, IChatA
                 break;
 
             case RemoteUpdate.ApprovalClosed a:
+                ApprovalResolved?.Invoke(a.Value);
                 CloseApproval(a.Value.ApprovalId);
                 break;
 
@@ -240,6 +244,14 @@ public sealed class RemoteChatSession : IChatSession, IQueuedChatSession, IChatA
                     var raw = JsonSerializer.SerializeToElement(new { method = "notify", message = n.Value.Text });
                     ExtensionUiNotification?.Invoke(new PiExtensionUiRequestEvent(_generation, Guid.NewGuid().ToString("N"), "notify", raw));
                 }
+                break;
+
+            case RemoteUpdate.ToolCall tc:
+                ToolCallRequested?.Invoke(tc.Value);
+                break;
+
+            case RemoteUpdate.Checkpoint cp:
+                CheckpointObserved?.Invoke(cp.Value);
                 break;
 
             case RemoteUpdate.Resynced r:
@@ -363,7 +375,17 @@ public sealed class RemoteChatSession : IChatSession, IQueuedChatSession, IChatA
             using var doc = JsonDocument.Parse(approval.ArgsJson);
             if (doc.RootElement.ValueKind == JsonValueKind.Object)
             {
-                payload = doc.RootElement.Clone();
+                if (approval.AllowSession && !doc.RootElement.TryGetProperty("allowSession", out _))
+                {
+                    var node = System.Text.Json.Nodes.JsonNode.Parse(doc.RootElement.GetRawText()) as System.Text.Json.Nodes.JsonObject
+                        ?? new System.Text.Json.Nodes.JsonObject();
+                    node["allowSession"] = true;
+                    payload = JsonSerializer.SerializeToElement(node);
+                }
+                else
+                {
+                    payload = doc.RootElement.Clone();
+                }
             }
             else
             {

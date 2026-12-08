@@ -212,6 +212,42 @@ internal sealed partial class HubSession
             Session.DiagnosticFilePath);
     }
 
+    /// <summary>后端无关的回合摘要：原生 FUMO 从内核事件读取，第三方后端从时间线与会话用量汇总。</summary>
+    public HostRunSummary RunSummary()
+    {
+        if (Session.Chat is NativeCSharpChatSession native)
+        {
+            var events = native.KernelEvents.Read();
+            var output = events.LastOrDefault(e => e.Message?.Role == PureAgentRole.Assistant)?.Message?.Content ?? "";
+            var noSideEffects = !events.Any(e => e.Kind == "dispatched" &&
+                (e.ExternalEffects || ((e.Effects ?? ToolEffect.Unknown) & ~(ToolEffect.Read | ToolEffect.Session)) != 0));
+            var model = events.LastOrDefault(e => e.Frame is not null)?.Frame?.Model ?? Session.Chat.CurrentModel;
+            var inputTokens = events.Sum(e => e.Usage?.InputTokens ?? 0);
+            var outputTokens = events.Sum(e => e.Usage?.OutputTokens ?? 0);
+            return new(output, noSideEffects, model, inputTokens, outputTokens);
+        }
+
+        string? lastText = null;
+        var anyTool = false;
+        lock (_gate)
+        {
+            foreach (var entry in _timeline.Timeline)
+            {
+                if (entry.Message is not { Role: Fufucode.App.Abstractions.MessageRole.Assistant } msg) continue;
+                var text = string.Concat(msg.Blocks.OfType<Fufucode.App.Abstractions.TextBlock>().Select(b => b.Text));
+                if (!string.IsNullOrEmpty(text)) lastText = text;
+                if (msg.Blocks.OfType<Fufucode.App.Abstractions.ToolCallBlock>().Any()) anyTool = true;
+            }
+        }
+        var usage = _usage ?? CountUsage();
+        return new(
+            lastText ?? "",
+            !anyTool,
+            Session.Chat.CurrentModel,
+            usage?.Input.Value ?? 0,
+            usage?.Output.Value ?? 0);
+    }
+
     private NativeCSharpChatSession Native(string what) =>
         Session.Chat as NativeCSharpChatSession ?? throw new NotSupportedException($"当前会话不支持{what}。");
 }
