@@ -142,12 +142,14 @@ internal sealed partial class TuiController
         Dirty = true;
     }
 
+    private int _helpScroll;
+
     private void OpenHelpModal()
     {
-        var choices = FuiHelpOverlay.BuildCommandChoices();
-        OpenPicker("help", "快捷键与命令", choices,
+        _helpScroll = 0;
+        OpenPicker("help", FuiHelpOverlay.ModalTitle, [],
             options: new(PreserveOrder: true, Kind: FuiOverlayKind.Help,
-                Footer: "? / Esc 关闭 · ↑↓ 选择命令 · Enter 填入 · 任意输入退出"));
+                Footer: "输入 / 查看全部斜杠命令与详尽说明 · Esc / ? 关闭 · 任意打字退出"));
     }
 
     private bool HandleHelpModalKey(ConsoleKeyInfo key, int pageSize)
@@ -155,43 +157,51 @@ internal sealed partial class TuiController
         if (_picker is null || _pickerAction != "help") return false;
         var ctrl = key.Modifiers.HasFlag(ConsoleModifiers.Control);
         var alt = key.Modifiers.HasFlag(ConsoleModifiers.Alt);
-        if (key.Key == ConsoleKey.Escape || key.Key == ConsoleKey.F1 || (ctrl && key.Key == ConsoleKey.C) ||
+        if (key.Key == ConsoleKey.Escape || key.Key == ConsoleKey.F1 || key.Key == ConsoleKey.Enter ||
+            (ctrl && key.Key == ConsoleKey.C) ||
             (!ctrl && !alt && key.KeyChar is '?' or '？'))
         {
             ClosePicker();
             return true;
         }
-        if (key.Key == ConsoleKey.Enter && key.Modifiers == 0)
+        var maxScroll = Math.Max(0, _lastFrame?.Mouse?.PickerDetailMaxScroll ?? 40);
+        if (key.Key == ConsoleKey.UpArrow)
         {
-            AcceptHelpCommand();
+            _helpScroll = Math.Max(0, _helpScroll - 1);
             return true;
         }
-        if (key.Key is ConsoleKey.UpArrow or ConsoleKey.DownArrow or ConsoleKey.PageUp or ConsoleKey.PageDown
-            or ConsoleKey.Home or ConsoleKey.End)
+        if (key.Key == ConsoleKey.DownArrow)
         {
-            _picker.Edit(key, Math.Max(1, pageSize));
+            _helpScroll = Math.Min(maxScroll, _helpScroll + 1);
             return true;
         }
-        // Any printable character closes the help overlay and flows straight into the composer.
+        if (key.Key == ConsoleKey.PageUp)
+        {
+            _helpScroll = Math.Max(0, _helpScroll - Math.Max(1, pageSize));
+            return true;
+        }
+        if (key.Key == ConsoleKey.PageDown)
+        {
+            _helpScroll = Math.Min(maxScroll, _helpScroll + Math.Max(1, pageSize));
+            return true;
+        }
+        if (key.Key == ConsoleKey.Home)
+        {
+            _helpScroll = 0;
+            return true;
+        }
+        if (key.Key == ConsoleKey.End)
+        {
+            _helpScroll = maxScroll;
+            return true;
+        }
+        // Any printable character (including '/') closes Help and flows straight into the composer.
         if (!ctrl && !alt && !char.IsControl(key.KeyChar) && key.KeyChar != '\0')
         {
             ClosePicker();
             return false;
         }
         return true;
-    }
-
-    private void AcceptHelpCommand()
-    {
-        var selected = _picker?.Current;
-        ClosePicker();
-        if (selected is null) return;
-        var cmd = FuiCommands.Get(selected.Value);
-        if (cmd is null) return;
-        var insert = "/" + cmd.Id + (cmd.Argument.Length > 0 ? " " : "");
-        _composer.Replace(insert, insert.Length);
-        RefreshCompletionAfterEdit();
-        Dirty = true;
     }
 
     private void HandleCtrlL()

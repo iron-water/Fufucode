@@ -4,7 +4,11 @@ internal sealed partial class TuiController
 {
     private string _browseFilter = "";
     private IReadOnlyList<FuiChoice>? _moveBaseChoices;
-    private void Commands() => OpenPicker("commands", "命令", FuiCommands.All.Select(FuiCommands.Choice).ToArray());
+    private int _pickerDetailScroll;
+    private void Commands() => OpenPicker("commands", "命令",
+        FuiCommands.All.Select(FuiCommandDocs.BuildSlashChoice).ToArray(),
+        options: new(Kind: FuiOverlayKind.Slash,
+            Footer: "Enter 执行 · ↑↓ 选命令 · Shift/Alt+↑↓ 或滚轮滚右屏 · Esc 关闭"));
 
     private void OpenPicker(string id, string title, IReadOnlyList<FuiChoice> choices, string query = "",
         FuiPickerOptions? options = null, string? selectedValue = null)
@@ -12,6 +16,7 @@ internal sealed partial class TuiController
         if (id is "attach" or "preview") { query = _browseFilter; _browseFilter = ""; }
         CloseCompletion();
         _pickerAction = id;
+        _pickerDetailScroll = 0;
         _moveBaseChoices = id == "move" ? choices : null;
         _picker = new(title, choices, query, currentTreeSession: id == "tree" ? _active.Id : null, options);
         if (id == "move" && !string.IsNullOrWhiteSpace(query)) RefreshMovePickerChoices();
@@ -34,6 +39,8 @@ internal sealed partial class TuiController
     private void ClosePicker()
     {
         _picker = null; _pickerAction = null; _settingsCategory = null; _browseFilter = ""; _mentionStart = -1;
+        _pickerDetailScroll = 0;
+        _helpScroll = 0;
         _moveBaseChoices = null;
         _outlineGeneration = -1;
         _pendingLargePasteToken = null;
@@ -47,15 +54,17 @@ internal sealed partial class TuiController
         if (_picker is not null)
         {
             var view = _picker.View;
+            if (_pickerAction == "help")
+                return view with { DetailScroll = _helpScroll };
             if (_pickerAction == "model" &&
                 _previewedEffortLevel is { Length: > 0 } previewLevel &&
                 view.Items.Count > 0 &&
                 view.Selected >= 0 && view.Selected < view.Items.Count &&
                 string.Equals(view.Items[view.Selected].Value, _previewedEffortModel, StringComparison.Ordinal))
             {
-                return view with { DetailSelectedOption = previewLevel };
+                return view with { DetailSelectedOption = previewLevel, DetailScroll = _pickerDetailScroll };
             }
-            return view;
+            return _pickerDetailScroll == 0 ? view : view with { DetailScroll = _pickerDetailScroll };
         }
         if (CompletionOverlay() is { } completion) return completion;
         return null;
@@ -146,6 +155,21 @@ internal sealed partial class TuiController
                 }
                 return true;
             }
+            var pickerMods = FuiKeyChord.Normalize(key.Modifiers);
+            if ((pickerMods == ConsoleModifiers.Alt || pickerMods == ConsoleModifiers.Shift) &&
+                key.Key is ConsoleKey.UpArrow or ConsoleKey.DownArrow or ConsoleKey.PageUp or ConsoleKey.PageDown)
+            {
+                var maxDetail = Math.Max(0, _lastFrame?.Mouse?.PickerDetailMaxScroll ?? 0);
+                var step = key.Key switch
+                {
+                    ConsoleKey.UpArrow => -1,
+                    ConsoleKey.DownArrow => 1,
+                    ConsoleKey.PageUp => -5,
+                    _ => 5
+                };
+                _pickerDetailScroll = Math.Clamp(_pickerDetailScroll + step, 0, maxDetail);
+                return true;
+            }
             if (key.Key == ConsoleKey.Enter && (key.Modifiers == 0 || key.Modifiers == ConsoleModifiers.Control))
             {
                 AcceptPickerCurrent();
@@ -178,6 +202,8 @@ internal sealed partial class TuiController
                 var beforeQuery = _pickerAction is "move" or "settings" ? _picker.View.Query : null;
                 var beforeSelected = _picker.View.Selected;
                 _picker.Edit(key, Math.Max(1, pageSize));
+                if (_picker.View.Selected != beforeSelected)
+                    _pickerDetailScroll = 0;
                 if (_pickerAction == "move" && _picker.View.Query != beforeQuery)
                     RefreshMovePickerChoices();
                 else if (_pickerAction == "settings" && _settingsCategory is null && beforeQuery is not null &&

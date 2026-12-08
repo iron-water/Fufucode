@@ -53,6 +53,7 @@ internal sealed partial record PromptDocument(
         var rawSegments = new List<PromptSegment>(spans.Count * 2 + 1);
         var hasUserWords = false;
         var cursor = 0;
+        var prevEmptyAttachmentEnd = -1;
         foreach (var (start, end, atom) in spans)
         {
             if (start < cursor) continue;
@@ -73,6 +74,8 @@ internal sealed partial record PromptDocument(
                     FormatBadge: atom.FormatBadge,
                     LineCount: atom.LineCount,
                     Isolate: atom.WrapAsPastedContent));
+                cursor = end;
+                prevEmptyAttachmentEnd = -1;
             }
             else
             {
@@ -85,8 +88,25 @@ internal sealed partial record PromptDocument(
                     FormatBadge: atom.FormatBadge,
                     AttachmentPath: atom.AttachmentPath,
                     Selector: atom.Selector));
+                cursor = end;
+                // InsertAttachmentAtom appends a single separator space after inline chips like "[📷 #1] ".
+                // When an empty-expansion attachment (e.g. pasted image) is stripped at submit time, swallow
+                // that auto-inserted space so user text never starts with a stray leading space or double space.
+                if (atom.Expansion.Length == 0)
+                {
+                    if (cursor < draftText.Length && draftText[cursor] == ' ' &&
+                        (start == 0 || start == prevEmptyAttachmentEnd ||
+                         draftText[start - 1] is ' ' or '\t' or '\n' or '\r'))
+                    {
+                        cursor++;
+                    }
+                    prevEmptyAttachmentEnd = cursor;
+                }
+                else
+                {
+                    prevEmptyAttachmentEnd = -1;
+                }
             }
-            cursor = end;
         }
         if (cursor < draftText.Length)
         {

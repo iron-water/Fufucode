@@ -189,7 +189,14 @@ internal sealed record MouseRegions(
     int ComposerToolbarRow = -1,
     MouseZone[]? ComposerToolbarZones = null,
     int TabBarRow = -1,
-    MouseZone[]? TabBarZones = null);
+    MouseZone[]? TabBarZones = null,
+    int PickerDetailMaxScroll = 0,
+    int PickerDetailStartCol = -1,
+    int PickerDetailEndCol = -1,
+    int PickerDetailScrollbarCol = -1,
+    int PickerDetailScrollbarTop = -1,
+    int PickerDetailScrollbarBottom = -1,
+    int ComposerPreviewMaxScroll = 0);
 
 internal readonly record struct MouseZone(int Start, int End, string Action);
 

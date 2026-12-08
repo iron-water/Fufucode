@@ -57,6 +57,8 @@ internal sealed partial class TuiController
     private int? _scrollAnchorRow;
     private FuiTranscriptSelection? _transcriptSelection;
     private bool _selectingTranscript;
+    private bool _composerMarkdownPreview;
+    private int _composerPreviewScroll;
     private PickerControlHit? _draggingPickerSlider;
     private bool _draggingPickerScrollbar;
     private bool _draggingTranscriptScrollbar;
@@ -227,7 +229,36 @@ internal sealed partial class TuiController
         ComposerAtoms: _composer.HasAtoms ? _composer.ExportDraft().Atoms : null,
         BorderColor: _previewBorderColor ?? _settings.BorderColor,
         GraphicsMode: _settings.GraphicsMode,
-        Tabs: BuildTabInfos());
+        Tabs: BuildTabInfos(),
+        ComposerMarkdownPreview: _composerMarkdownPreview,
+        ComposerPreviewScroll: _composerPreviewScroll,
+        MarkdownPreviewKey: MarkdownPreviewKeyHint);
+    }
+
+    private string MarkdownPreviewKeyHint =>
+        FuiKeyBindingCatalog.Format(_settings, FuiKeyBindingCatalog.ToggleMarkdownPreview);
+
+    private void ExitComposerMarkdownPreview()
+    {
+        _composerMarkdownPreview = false;
+        _composerPreviewScroll = 0;
+    }
+
+    private void ToggleComposerMarkdownPreview()
+    {
+        _composerMarkdownPreview = !_composerMarkdownPreview;
+        _composerPreviewScroll = 0;
+        if (_composerMarkdownPreview)
+        {
+            CloseCompletion();
+            _composer.ClearSelection();
+            _status = $"输入框 Markdown 预览 · 再按 {MarkdownPreviewKeyHint} 返回编辑";
+        }
+        else
+        {
+            _status = "已返回原始输入格式";
+        }
+        Dirty = true;
     }
 
     private static (FuiInputHistoryStore? History, Composer Composer) CreateEditor(FuiSettings settings, string? dataRoot,
@@ -543,7 +574,9 @@ internal sealed partial class TuiController
         if (ctrl && key.Key == ConsoleKey.D) { RequestExit(); return; }
         if (_dialog?.Id == ExitDialogId && HandleDialogKey(key)) return;
         if (TryHandleTabShortcutKey(key)) return;
-        if ((_approvals.Count != 0 || (_picker is null && _completion is null && !shift && !_sidePanelFocused)) &&
+        var previewScrolling = _composerMarkdownPreview && _picker is null && _completion is null &&
+            !_sidePanelFocused && !_rightPanelFocused && (_lastFrame?.Mouse?.ComposerPreviewMaxScroll ?? 0) > 0;
+        if ((_approvals.Count != 0 || (_picker is null && _completion is null && !shift && !_sidePanelFocused && !previewScrolling)) &&
             key.Key is (ConsoleKey.PageUp or ConsoleKey.PageDown))
         {
             var step = Math.Max(1, viewportRows - 1);
@@ -551,7 +584,7 @@ internal sealed partial class TuiController
             if (_scroll == 0) _unseenLines = 0;
             return;
         }
-        if (_approvals.Count == 0 && _picker is null && _completion is null && !_sidePanelFocused &&
+        if (_approvals.Count == 0 && _picker is null && _completion is null && !_sidePanelFocused && !previewScrolling &&
             _scroll > 0 && key.Key == ConsoleKey.End &&
             ((ctrl && !alt && !shift) || (!ctrl && !alt && !shift && _composer.Text.Length == 0)))
         {
@@ -590,6 +623,12 @@ internal sealed partial class TuiController
         if (HandleDialogKey(key)) return;
         if (HandleInlineEditKey(key, viewportRows)) return;
         if (HandleHelpModalKey(key, pickerRows)) return;
+        if (_picker is null && _providerSetup is null &&
+            FuiKeyBindingCatalog.Matches(_settings, key, FuiKeyBindingCatalog.ToggleMarkdownPreview))
+        {
+            ToggleComposerMarkdownPreview();
+            return;
+        }
         if (_picker is null && FuiKeyBindingCatalog.Matches(_settings, key, FuiKeyBindingCatalog.ToggleLeftPanel))
         {
             HandleAltL();
@@ -702,11 +741,16 @@ internal sealed partial class TuiController
             return;
         }
         if (WorkbenchKey(key, pickerRows)) return;
+        if (_composerMarkdownPreview && _picker is null)
+        {
+            if (HandleComposerMarkdownPreviewKey(key, ctrl, shift, alt)) return;
+        }
         if (ctrl && key.Key == ConsoleKey.C)
         {
             if (_busy) Stop();
             else if (_composer.Text.Length != 0)
             {
+                ExitComposerMarkdownPreview();
                 _composer.Clear();
                 SyncComposerAtomsWithAttachments();
             }
@@ -725,6 +769,61 @@ internal sealed partial class TuiController
         if (key.Key != 0 || _completion is not null || _composer.Text.StartsWith('/'))
             RefreshCompletionAfterEdit();
         else ScheduleCompletionRefresh();
+    }
+
+    private bool HandleComposerMarkdownPreviewKey(ConsoleKeyInfo key, bool ctrl, bool shift, bool alt)
+    {
+        if (key.Key == ConsoleKey.Escape && !ctrl && !alt)
+        {
+            ToggleComposerMarkdownPreview();
+            return true;
+        }
+        if (key.Key == ConsoleKey.F1 || (ctrl && key.Key == ConsoleKey.C))
+            return false;
+        var maxPreviewScroll = Math.Max(0, _lastFrame?.Mouse?.ComposerPreviewMaxScroll ?? 0);
+        if (!ctrl && !alt && key.Key == ConsoleKey.UpArrow)
+        {
+            _composerPreviewScroll = Math.Max(0, _composerPreviewScroll - 1);
+            return true;
+        }
+        if (!ctrl && !alt && key.Key == ConsoleKey.DownArrow)
+        {
+            _composerPreviewScroll = Math.Min(maxPreviewScroll, _composerPreviewScroll + 1);
+            return true;
+        }
+        if (!ctrl && !alt && key.Key == ConsoleKey.PageUp)
+        {
+            _composerPreviewScroll = Math.Max(0, _composerPreviewScroll - 5);
+            return true;
+        }
+        if (!ctrl && !alt && key.Key == ConsoleKey.PageDown)
+        {
+            _composerPreviewScroll = Math.Min(maxPreviewScroll, _composerPreviewScroll + 5);
+            return true;
+        }
+        if (!ctrl && !alt && key.Key == ConsoleKey.Home)
+        {
+            _composerPreviewScroll = 0;
+            return true;
+        }
+        if (!ctrl && !alt && key.Key == ConsoleKey.End)
+        {
+            _composerPreviewScroll = maxPreviewScroll;
+            return true;
+        }
+        if (key.Key == ConsoleKey.Enter)
+        {
+            var action = FuiEnterProfiles.Resolve(_settings, _busy, ctrl, shift, alt);
+            if (action is FuiEnterAction.Send or FuiEnterAction.Steer or FuiEnterAction.Queue)
+            {
+                ExitComposerMarkdownPreview();
+                return false;
+            }
+            _status = $"Markdown 预览中 · 按 {MarkdownPreviewKeyHint} 返回编辑，或按发送键提交";
+            return true;
+        }
+        _status = $"Markdown 预览中 · 按 {MarkdownPreviewKeyHint} 返回编辑";
+        return true;
     }
 
     private void CopyComposerSelection()
@@ -940,8 +1039,49 @@ internal sealed partial class TuiController
                 }
                 if (_approvals.Count == 0 && _picker is not null)
                 {
+                    var dir = mouse.Wheel == MouseWheel.Up ? -1 : 1;
+                    if (_pickerAction == "help")
+                    {
+                        var maxHelp = Math.Max(0, _lastFrame?.Mouse?.PickerDetailMaxScroll ?? 0);
+                        _helpScroll = Math.Clamp(_helpScroll + dir * 2, 0, maxHelp);
+                        return;
+                    }
+                    if (_lastFrame?.Mouse is { PickerTop: >= 0, PickerDetailMaxScroll: > 0 } pm &&
+                        mouse.Row >= pm.PickerTop && mouse.Row <= (pm.PickerBottom >= pm.PickerTop ? pm.PickerBottom : pm.PickerTop + pm.PickerVisible + 1))
+                    {
+                        var chatCol = mouse.Column - pm.ChatOffsetX;
+                        if (chatCol >= pm.PickerDetailStartCol && chatCol <= pm.PickerDetailEndCol)
+                        {
+                            _pickerDetailScroll = Math.Clamp(_pickerDetailScroll + dir * 2, 0, pm.PickerDetailMaxScroll);
+                            return;
+                        }
+                    }
                     var arrow = mouse.Wheel == MouseWheel.Up ? ConsoleKey.UpArrow : ConsoleKey.DownArrow;
+                    var prevSel = _picker.View.Selected;
                     _picker.Edit(new('\0', arrow, false, false, false), 1);
+                    if (_picker.View.Selected != prevSel) _pickerDetailScroll = 0;
+                    return;
+                }
+                if (_approvals.Count == 0 && _completion is not null &&
+                    _lastFrame?.Mouse is { PickerTop: >= 0 } cm &&
+                    mouse.Row >= cm.PickerTop && mouse.Row <= (cm.PickerBottom >= cm.PickerTop ? cm.PickerBottom : cm.PickerTop + cm.PickerVisible + 1))
+                {
+                    var dir = mouse.Wheel == MouseWheel.Up ? -1 : 1;
+                    var chatCol = mouse.Column - cm.ChatOffsetX;
+                    if (cm.PickerDetailMaxScroll > 0 && chatCol >= cm.PickerDetailStartCol && chatCol <= cm.PickerDetailEndCol)
+                    {
+                        _completion.ScrollDetail(dir * 2, cm.PickerDetailMaxScroll);
+                        return;
+                    }
+                    _completion.Move(dir);
+                    return;
+                }
+                if (_approvals.Count == 0 && _composerMarkdownPreview &&
+                    _lastFrame?.Mouse is { ComposerTop: >= 0, ComposerPreviewMaxScroll: > 0 } prevRegions &&
+                    mouse.Row >= prevRegions.ComposerTop && mouse.Row < prevRegions.ComposerTop + prevRegions.ComposerRows)
+                {
+                    var dir = mouse.Wheel == MouseWheel.Up ? -1 : 1;
+                    _composerPreviewScroll = Math.Clamp(_composerPreviewScroll + dir * 2, 0, prevRegions.ComposerPreviewMaxScroll);
                     return;
                 }
                 var direction = mouse.Wheel == MouseWheel.Up ? 1 : -1;
@@ -1296,6 +1436,7 @@ internal sealed partial class TuiController
         if (hit.Kind == MouseHitKind.PickerOutside)
         {
             if (_picker is not null) ClosePicker();
+            else if (_completion is not null) CloseCompletion();
             return;
         }
         if (hit.Kind == MouseHitKind.HeaderAction)
@@ -1338,17 +1479,19 @@ internal sealed partial class TuiController
         if (hit.Kind == MouseHitKind.PickerItem && _picker is not null)
         {
             if (_pickerAction == "help")
-            {
-                SelectPicker(hit.Index);
-                AcceptHelpCommand();
                 return;
-            }
             if (hit.Index == _picker.View.Selected) AcceptPickerCurrent();
             else
             {
                 SelectPicker(hit.Index);
+                _pickerDetailScroll = 0;
                 MaybePreviewSelectedSound();
             }
+        }
+        else if (hit.Kind == MouseHitKind.PickerItem && _completion is not null)
+        {
+            if (hit.Index == _completion.SelectedIndex) AcceptCompletion(executeSlash: false);
+            else _completion.SelectIndex(hit.Index);
         }
         else if (hit.Kind == MouseHitKind.StatusAction)
             ActivateStatusAction(hit.Action, priorTranscriptSelection);
@@ -1542,6 +1685,9 @@ internal sealed partial class TuiController
             case "settings":
                 if (_job is null) OpenSettings();
                 return;
+            case "toggle-markdown-preview":
+                if (_composerMarkdownPreview) ToggleComposerMarkdownPreview();
+                return;
         }
     }
 
@@ -1668,6 +1814,7 @@ internal sealed partial class TuiController
 
     private void SubmitBusyPrompt(FuiEnterAction action)
     {
+        ExitComposerMarkdownPreview();
         if (action is not (FuiEnterAction.Steer or FuiEnterAction.Queue)) return;
         ObserveBusyPrompt();
         if (_busyPrompt is not null)
@@ -1868,6 +2015,7 @@ internal sealed partial class TuiController
 
     private void Submit()
     {
+        ExitComposerMarkdownPreview();
         var rawDraft = _composer.Text;
         var draftSnapshot = _composer.HasAtoms ? _composer.ExportDraft() : null;
         var document = _composer.HasAtoms

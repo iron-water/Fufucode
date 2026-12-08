@@ -48,6 +48,7 @@ internal sealed class TerminalLayout
     private readonly List<MessageBlock> _blocks = [];
     private readonly List<int> _timelineUserIndices = [];
     private readonly List<bool> _assistantRails = [];
+    private readonly MarkdownLines _composerPreviewMarkdown = new();
     private int _columns;
     private ImageCells? _cell;
     private bool _cards;
@@ -194,8 +195,31 @@ internal sealed class TerminalLayout
         var attachmentTrayRows = attachmentTray.RowCount;
 
         var remaining = height - headerRows - statusRows - composerBottomRows - composerToolbarRows - approvalRows - attachmentTrayRows;
+        var markdownOptions = view.MarkdownOptions ?? MarkdownRenderOptions.Default;
         var maxDraftRows = Math.Clamp(view.MaxDraftRows, 2, 16);
-        var draftRows = Math.Min(draftLines.Count, Math.Min(Math.Clamp(height / 3, 1, maxDraftRows), Math.Max(0, remaining - keepTranscript)));
+        var composerPreviewActive = view.ComposerMarkdownPreview && string.IsNullOrWhiteSpace(view.InlineEditHint);
+        List<ScreenRow>? composerPreviewRows = null;
+        var composerPreviewMaxScroll = 0;
+        var composerPreviewScroll = 0;
+        int draftRows;
+        if (composerPreviewActive)
+        {
+            composerPreviewRows = BuildComposerPreviewRows(draft, draftWidth, markdownOptions, view.MarkdownPreviewKey);
+            var previewCap = Math.Clamp(Math.Max(maxDraftRows, 10), 2, Math.Max(2, height / 2));
+            draftRows = Math.Min(composerPreviewRows.Count, Math.Min(previewCap, Math.Max(0, remaining - keepTranscript)));
+            composerPreviewMaxScroll = Math.Max(0, composerPreviewRows.Count - draftRows);
+            composerPreviewScroll = Math.Clamp(view.ComposerPreviewScroll, 0, composerPreviewMaxScroll);
+            if (composerHint.Length == 0)
+            {
+                composerHint = composerPreviewMaxScroll > 0
+                    ? $"MD 预览 {composerPreviewScroll + 1}-{composerPreviewScroll + draftRows}/{composerPreviewRows.Count} · {view.MarkdownPreviewKey} 返回编辑 · ↑↓ 滚动"
+                    : $"MD 预览 · {view.MarkdownPreviewKey} 返回编辑";
+            }
+        }
+        else
+        {
+            draftRows = Math.Min(draftLines.Count, Math.Min(Math.Clamp(height / 3, 1, maxDraftRows), Math.Max(0, remaining - keepTranscript)));
+        }
         var panelRoom = Math.Max(0, remaining - draftRows - (height >= 4 ? 1 : 0));
         var panelLimit = dialog is not null
             ? Math.Min(Math.Max(6, (height * 3) / 4), panelRoom)
@@ -203,6 +227,8 @@ internal sealed class TerminalLayout
             or FuiOverlayKind.Context or FuiOverlayKind.Capabilities or FuiOverlayKind.Extensions
             or FuiOverlayKind.Mcp or FuiOverlayKind.Jobs or FuiOverlayKind.Help }
             ? panelRoom
+            : overlay is { Kind: FuiOverlayKind.Slash }
+            ? Math.Min(Math.Max(14, (height * 2) / 3), panelRoom)
             : Math.Min(Math.Max(1, height / 2), panelRoom);
         var panelRows = dialog is not null
             ? Math.Min(FuiDialogPanel.DesiredRows(dialog, columns), panelLimit)
@@ -224,7 +250,6 @@ internal sealed class TerminalLayout
             TuiPalette.Dark => true,
             _ => cell is not null ? FormulaRaster.InferIsDark(cell) : true
         };
-        var markdownOptions = view.MarkdownOptions ?? MarkdownRenderOptions.Default;
         var baseMath = view.MathOptions ?? FormulaRenderOptions.Default;
         var mathOptions = baseMath with
         {
@@ -449,6 +474,12 @@ internal sealed class TerminalLayout
         var pickerScrollbarTop = -1;
         var pickerScrollbarBottom = -1;
         var pickerTotalItems = 0;
+        var pickerDetailMaxScroll = 0;
+        var pickerDetailStartCol = -1;
+        var pickerDetailEndCol = -1;
+        var pickerDetailScrollbarCol = -1;
+        var pickerDetailScrollbarTop = -1;
+        var pickerDetailScrollbarBottom = -1;
 
         var dialogTop = -1;
         var dialogBottom = -1;
@@ -486,6 +517,12 @@ internal sealed class TerminalLayout
             pickerScrollbarCol = painted.ScrollbarCol;
             pickerScrollbarTop = painted.ScrollbarTop;
             pickerScrollbarBottom = painted.ScrollbarBottom;
+            pickerDetailMaxScroll = painted.DetailMaxScroll;
+            pickerDetailStartCol = painted.DetailPaneStartCol;
+            pickerDetailEndCol = painted.DetailPaneEndCol;
+            pickerDetailScrollbarCol = painted.DetailScrollbarCol;
+            pickerDetailScrollbarTop = painted.DetailScrollbarTop;
+            pickerDetailScrollbarBottom = painted.DetailScrollbarBottom;
             if (overlay.Kind == FuiOverlayKind.Help)
             {
                 (pickerStart, pickerVisible) = FuiHelpOverlay.Window(overlay, panelRows, columns);
@@ -514,35 +551,48 @@ internal sealed class TerminalLayout
         var anyPanelFocused = view.SidePanel is { Focused: true } || view.RightPanel is { Focused: true };
         var cursorRow = dialog is not null
             ? dialogCursorRow
-            : draftRows == 0 || anyPanelFocused ? -1 : row + caretLine - start;
+            : draftRows == 0 || anyPanelFocused || composerPreviewActive ? -1 : row + caretLine - start;
         var cursorColumn = dialog is not null && dialogCursorCol >= 0
             ? Math.Min(width - 1, chatOffsetX + dialogCursorCol)
             : Math.Min(width - 1, chatOffsetX + promptWidth + caretCell);
         var composerTop = draftRows == 0 ? -1 : row;
-        string[]? composerLines = draftRows == 0 ? null : new string[draftRows];
-        int[]? composerStarts = draftRows == 0 ? null : new int[draftRows];
+        string[]? composerLines = draftRows == 0 || composerPreviewActive ? null : new string[draftRows];
+        int[]? composerStarts = draftRows == 0 || composerPreviewActive ? null : new int[draftRows];
         var inverse = InverseMap(draftOffsetMap, view.Draft.Length);
         var continuationPrefix = promptWidth > 0 && prompt.Length > 0 && prompt[0] is '│' or '▌' or '▎'
             ? prompt[0] + new string(' ', Math.Max(0, promptWidth - 1))
             : new string(' ', promptWidth);
-        for (var i = 0; i < draftRows; i++)
+        if (composerPreviewActive && composerPreviewRows is not null)
         {
-            var lineIndex = start + i;
-            var line = draftLines[lineIndex];
-            var prefix = lineIndex == 0 ? prompt : continuationPrefix;
-            rows[row++] = composerShape != "box" && i == 0 && view.Draft.Length == 0
-                ? ComposerEmptyRow(prefix, composerHint, columns)
-                : columns == 0
-                    ? new("", Ink.Composer)
-                    : ComposerRow(prefix, line, lineIndex, draft, draftLines, selectionStart, selectionEnd,
-                        view.ComposerAtoms, boxedComposer ? columns : 0);
-            if (composerLines is not null && composerStarts is not null)
+            for (var i = 0; i < draftRows; i++)
             {
-                var rawStart = inverse[Math.Clamp(line.Start, 0, inverse.Length - 1)];
-                composerStarts[i] = rawStart;
-                var rawEnd = view.Draft.IndexOf('\n', Math.Min(rawStart, view.Draft.Length));
-                if (rawEnd < 0) rawEnd = view.Draft.Length;
-                composerLines[i] = rawStart <= rawEnd ? view.Draft[rawStart..rawEnd] : "";
+                var previewRow = composerPreviewRows[composerPreviewScroll + i];
+                rows[row++] = columns == 0
+                    ? new("", Ink.Composer)
+                    : ComposerPreviewRow(continuationPrefix, previewRow, columns, boxedComposer);
+            }
+        }
+        else
+        {
+            for (var i = 0; i < draftRows; i++)
+            {
+                var lineIndex = start + i;
+                var line = draftLines[lineIndex];
+                var prefix = lineIndex == 0 ? prompt : continuationPrefix;
+                rows[row++] = composerShape != "box" && i == 0 && view.Draft.Length == 0
+                    ? ComposerEmptyRow(prefix, composerHint, columns)
+                    : columns == 0
+                        ? new("", Ink.Composer)
+                        : ComposerRow(prefix, line, lineIndex, draft, draftLines, selectionStart, selectionEnd,
+                            view.ComposerAtoms, boxedComposer ? columns : 0);
+                if (composerLines is not null && composerStarts is not null)
+                {
+                    var rawStart = inverse[Math.Clamp(line.Start, 0, inverse.Length - 1)];
+                    composerStarts[i] = rawStart;
+                    var rawEnd = view.Draft.IndexOf('\n', Math.Min(rawStart, view.Draft.Length));
+                    if (rawEnd < 0) rawEnd = view.Draft.Length;
+                    composerLines[i] = rawStart <= rawEnd ? view.Draft[rawStart..rawEnd] : "";
+                }
             }
         }
         var composerBottomRow = -1;
@@ -703,7 +753,10 @@ internal sealed class TerminalLayout
                 dialogTop, dialogBottom, dialogHits, dialogScrollbarCol, dialogScrollbarTop, dialogScrollbarBottom, dialogMaxScroll,
                 pickerControlHits, pickerScrollbarCol, pickerScrollbarTop, pickerScrollbarBottom, pickerTotalItems,
                 transcriptScrollbarCol, transcriptScrollbarTop, transcriptScrollbarBottom, maxScroll,
-                attachmentCards, composerToolbarRow, composerToolbarZones, tabBarRowIndex, tabBarZones),
+                attachmentCards, composerToolbarRow, composerToolbarZones, tabBarRowIndex, tabBarZones,
+                pickerDetailMaxScroll, pickerDetailStartCol, pickerDetailEndCol,
+                pickerDetailScrollbarCol, pickerDetailScrollbarTop, pickerDetailScrollbarBottom,
+                composerPreviewMaxScroll),
             panes, scrollbarSnapshot);
     }
 
@@ -850,7 +903,7 @@ internal sealed class TerminalLayout
         if (columns >= 80 && overlay.Items.Count > 0 &&
             (bodyRows >= 4 || overlay.Kind != FuiOverlayKind.Picker && bodyRows >= 2))
         {
-            var left = Math.Clamp(columns / 2, 30, 56);
+            var left = PickerPanel.SplitLeftWidth(overlay, columns);
             if (columns - left - 7 >= 18) return left + 3;
         }
         return columns;
@@ -1390,6 +1443,7 @@ internal sealed class TerminalLayout
         AddToken("Shift+Tab 权限", "cycle-mode");
         AddToken("@ 文件", "attach");
         AddToken("⚙ 设置", "settings");
+        AddToken("返回编辑", "toggle-markdown-preview");
         return zones.ToArray();
     }
 
@@ -2164,6 +2218,66 @@ internal sealed class TerminalLayout
         return new(TerminalText.Clip(list.Text, columns), Ink.Approval, Spans: list);
     }
 
+    private List<ScreenRow> BuildComposerPreviewRows(string draft, int draftWidth,
+        MarkdownRenderOptions markdownOptions, string previewKey)
+    {
+        if (string.IsNullOrEmpty(draft))
+        {
+            var hint = $"Markdown 预览（输入为空 · 按 {previewKey} 返回编辑）";
+            return [new(TerminalText.Clip(hint, draftWidth), Ink.Quiet)];
+        }
+        _composerPreviewMarkdown.Project(draft, draftWidth, markdownOptions);
+        var result = new List<ScreenRow>(Math.Max(1, _composerPreviewMarkdown.Count));
+        for (var i = 0; i < _composerPreviewMarkdown.Count; i++)
+        {
+            var item = _composerPreviewMarkdown[i];
+            var rowInk = item.Ink == Ink.Plain ? Ink.Composer : item.Ink;
+            var spans = MessageBlock.RemapMarkdownSpansForUser(item, Ink.Composer);
+            result.Add(new(item.Text, rowInk, Spans: spans));
+        }
+        if (result.Count == 0) result.Add(new("", Ink.Composer));
+        return result;
+    }
+
+    private static ScreenRow ComposerPreviewRow(string prefix, ScreenRow previewRow, int columns, bool boxedComposer)
+    {
+        var spans = new List<StyledSpan>((previewRow.Spans?.Count ?? 1) + 4);
+        AddComposerPrefixSpans(spans, prefix);
+        if (previewRow.Spans is { Count: > 0 } previewSpans &&
+            string.Equals(previewSpans.Text, previewRow.Text, StringComparison.Ordinal))
+        {
+            for (var i = 0; i < previewSpans.Count; i++)
+                spans.Add(previewSpans[i]);
+        }
+        else if (previewRow.Text.Length > 0)
+        {
+            spans.Add(new(previewRow.Text, previewRow.Ink));
+        }
+        if (boxedComposer && columns >= 8)
+        {
+            var innerLimit = columns - 1;
+            var fitted = FitSpans(spans, innerLimit);
+            var outSpans = new List<StyledSpan>((fitted?.Count ?? 0) + 2);
+            var usedWidth = 0;
+            if (fitted is not null)
+            {
+                for (var i = 0; i < fitted.Count; i++)
+                {
+                    outSpans.Add(fitted[i]);
+                    usedWidth += TerminalText.Width(fitted[i].Text);
+                }
+            }
+            var pad = Math.Max(0, innerLimit - usedWidth);
+            if (pad > 0) outSpans.Add(new(new string(' ', pad), Ink.Composer));
+            outSpans.Add(new("│", Ink.CodeFence));
+            var closed = StyledSpanList.From(outSpans);
+            return new(closed.Text, previewRow.Ink, Spans: closed);
+        }
+        var fittedPlain = FitSpans(spans, columns);
+        return new(fittedPlain?.Text ?? TerminalText.Clip(prefix + previewRow.Text, columns),
+            previewRow.Ink, Spans: fittedPlain);
+    }
+
     private static ScreenRow ComposerRow(string prefix, TerminalText.Slice line, int lineIndex, string draft,
         IReadOnlyList<TerminalText.Slice> lines, int selectionStart, int selectionEnd,
         IReadOnlyDictionary<string, ComposerAtom>? atoms = null, int boxColumns = 0)
@@ -2754,6 +2868,76 @@ internal sealed class TerminalLayout
                 return;
             }
 
+            if (_kind == "user")
+            {
+                Pieces.Clear();
+                var userSource = FormatUserTranscriptText(line.Text);
+                _plain = false;
+                _scratchRows.Clear();
+                if (MarkdownImages.MayContainImage(userSource) || MarkdownImages.MayContainDataUri(userSource))
+                {
+                    _markdown = null;
+                    _rich ??= new();
+                    _rich.Project(userSource, contentWidth, cell, allowMarkdown: true, allowMath: false, resolveImage,
+                        line.Images, _roleInk, markdownOptions, mathOptions, projectRoot, allowDiagrams: false);
+                    for (var i = 0; i < _rich.Rows.Count; i++)
+                    {
+                        var r = _rich.Rows[i];
+                        var rowInk = r.Ink == Ink.Plain ? _roleInk : r.Ink;
+                        var spans = RemapScreenRowSpansForUser(r, _roleInk);
+                        _scratchRows.Add(r with { Ink = rowInk, Spans = spans });
+                    }
+                    AddRows(_scratchRows, card, band, rail, showCompactLabel, compactLabel);
+                    return;
+                }
+                if (userSource.Length > 0 || line.Images is not { Count: > 0 })
+                {
+                    _markdown ??= new();
+                    _markdown.Project(userSource, contentWidth, markdownOptions);
+                    if (_scratchRows.Capacity < _markdown.Count) _scratchRows.Capacity = _markdown.Count;
+                    for (var i = 0; i < _markdown.Count; i++)
+                    {
+                        var item = _markdown[i];
+                        var rowInk = item.Ink == Ink.Plain ? _roleInk : item.Ink;
+                        var spans = RemapMarkdownSpansForUser(item, _roleInk);
+                        _scratchRows.Add(new(item.Text, rowInk, Spans: spans));
+                    }
+                }
+                else
+                {
+                    _markdown = null;
+                }
+                if (line.Images is { Count: > 0 })
+                {
+                    var monoNoGraphics = cell is null &&
+                        string.Equals(mathOptions?.ColorMode, "mono", StringComparison.OrdinalIgnoreCase);
+                    if (!monoNoGraphics)
+                    {
+                        _rich ??= new();
+                        _rich.Project("", contentWidth, cell, allowMarkdown: false, allowMath: false,
+                            resolveImage: null, line.Images, _roleInk, markdownOptions, mathOptions, projectRoot);
+                        foreach (var imgRow in _rich.Rows)
+                            _scratchRows.Add(imgRow);
+                    }
+                    else if (!userSource.Contains("[图片 × ", StringComparison.Ordinal))
+                    {
+                        _rich = null;
+                        foreach (var img in line.Images)
+                            _scratchRows.Add(new(TerminalText.Clip($"[图片：{img.Label}]", contentWidth), Ink.Quiet));
+                    }
+                    else
+                    {
+                        _rich = null;
+                    }
+                }
+                else
+                {
+                    _rich = null;
+                }
+                AddRows(_scratchRows, card, band, rail, showCompactLabel, compactLabel);
+                return;
+            }
+
             if (MarkdownImages.MayContainImage(line.Text) || RichRows.MayContainDiagramFile(line.Text) ||
                 line.Images is { Count: > 0 } || MarkdownImages.MayContainDataUri(line.Text))
             {
@@ -2860,6 +3044,69 @@ internal sealed class TerminalLayout
                 _scratchRows.Add(new(rowText, _roleInk, Spans: spans));
             }
             AddRows(_scratchRows, card, band, rail, compactLabel, label);
+        }
+
+        private static StyledSpanList? RemapScreenRowSpansForUser(ScreenRow row, Ink baseInk)
+        {
+            if (row.Spans is not { Count: > 0 } spans)
+                return row.Ink == Ink.Plain || row.Ink == baseInk ? StyleTranscriptChips(row.Text, baseInk) : null;
+            var remapped = new List<StyledSpan>(spans.Count + 4);
+            var changed = false;
+            for (var i = 0; i < spans.Count; i++)
+            {
+                var sp = spans[i];
+                if ((sp.Ink == Ink.Plain || sp.Ink == baseInk) && sp.Link is null && sp.FgRgb is null && sp.BgRgb is null)
+                {
+                    if (StyleTranscriptChips(sp.Text, baseInk) is { Count: > 0 } chips)
+                    {
+                        for (var j = 0; j < chips.Count; j++) remapped.Add(chips[j]);
+                        changed = true;
+                    }
+                    else if (sp.Ink != baseInk)
+                    {
+                        remapped.Add(sp with { Ink = baseInk });
+                        changed = true;
+                    }
+                    else
+                    {
+                        remapped.Add(sp);
+                    }
+                }
+                else
+                {
+                    remapped.Add(sp);
+                }
+            }
+            return changed ? StyledSpanList.From(remapped) : spans;
+        }
+
+        internal static StyledSpanList? RemapMarkdownSpansForUser(MarkdownLines.Row item, Ink baseInk)
+        {
+            if (item.Spans is not { Count: > 0 } spans)
+                return item.Ink == Ink.Plain ? StyleTranscriptChips(item.Text, baseInk) : null;
+            var remapped = new List<StyledSpan>(spans.Count + 4);
+            var changed = false;
+            for (var i = 0; i < spans.Count; i++)
+            {
+                var sp = spans[i];
+                if (sp.Ink == Ink.Plain && sp.Link is null && sp.FgRgb is null && sp.BgRgb is null)
+                {
+                    if (StyleTranscriptChips(sp.Text, baseInk) is { Count: > 0 } chips)
+                    {
+                        for (var j = 0; j < chips.Count; j++) remapped.Add(chips[j]);
+                    }
+                    else
+                    {
+                        remapped.Add(sp with { Ink = baseInk });
+                    }
+                    changed = true;
+                }
+                else
+                {
+                    remapped.Add(sp);
+                }
+            }
+            return changed ? StyledSpanList.From(remapped) : spans;
         }
 
         private static StyledSpanList? StyleTranscriptChips(string text, Ink baseInk)

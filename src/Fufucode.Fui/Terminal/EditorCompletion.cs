@@ -17,6 +17,7 @@ internal sealed class FuiCompletionPopup(
     FuiCompletionKind kind, string title, int start, int end, string query, IReadOnlyList<FuiChoice> items)
 {
     private int _selected;
+    private int _detailScroll;
 
     internal FuiCompletionKind Kind { get; } = kind;
     internal int Start { get; } = start;
@@ -24,15 +25,63 @@ internal sealed class FuiCompletionPopup(
     internal string Query { get; } = query;
     internal IReadOnlyList<FuiChoice> Items { get; } = items;
     internal string Title { get; } = title;
+    internal int SelectedIndex => Math.Clamp(_selected, 0, Math.Max(0, Items.Count - 1));
+    internal int DetailScroll => _detailScroll;
     internal FuiChoice? Current => Items.Count == 0 ? null : Items[Math.Clamp(_selected, 0, Items.Count - 1)];
     internal FuiOverlay View => new(Title, Query, Items, Math.Clamp(_selected, 0, Math.Max(0, Items.Count - 1)),
         Items.Count == 0 ? "没有本地候选" : null,
-        "Enter / Tab 接受 · ↑↓ 选择 · Esc 关闭", FuiOverlayKind.Picker);
+        Kind == FuiCompletionKind.Slash
+            ? "Enter/Tab 补全 · Ctrl+Enter 执行 · ↑↓ 选命令 · Shift/Alt+↑↓ 或滚轮滚右屏 · Esc 关闭"
+            : "Enter / Tab 接受 · ↑↓ 选择 · Esc 关闭",
+        Kind == FuiCompletionKind.Slash ? FuiOverlayKind.Slash : FuiOverlayKind.Picker,
+        DetailScroll: _detailScroll);
 
     internal void Move(int step)
     {
         if (Items.Count == 0) return;
-        _selected = (int)Math.Clamp((long)_selected + step, 0, Items.Count - 1);
+        var next = (int)Math.Clamp((long)_selected + step, 0, Items.Count - 1);
+        if (next != _selected)
+        {
+            _selected = next;
+            _detailScroll = 0;
+        }
+    }
+
+    internal void SelectIndex(int index)
+    {
+        if (Items.Count == 0) return;
+        var next = Math.Clamp(index, 0, Items.Count - 1);
+        if (next != _selected)
+        {
+            _selected = next;
+            _detailScroll = 0;
+        }
+    }
+
+    internal void ScrollDetail(int delta, int maxScroll)
+    {
+        var limit = Math.Max(0, maxScroll);
+        _detailScroll = Math.Clamp(_detailScroll + delta, 0, limit);
+    }
+
+    internal void SetDetailScroll(int scroll, int maxScroll)
+    {
+        var limit = Math.Max(0, maxScroll);
+        _detailScroll = Math.Clamp(scroll, 0, limit);
+    }
+
+    internal void RestoreSelection(string? preferredValue, int detailScroll)
+    {
+        if (string.IsNullOrEmpty(preferredValue) || Items.Count == 0) return;
+        for (var i = 0; i < Items.Count; i++)
+        {
+            if (string.Equals(Items[i].Value, preferredValue, StringComparison.Ordinal))
+            {
+                _selected = i;
+                _detailScroll = Math.Max(0, detailScroll);
+                return;
+            }
+        }
     }
 }
 

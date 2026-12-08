@@ -506,7 +506,7 @@ internal static class MouseTests
         var helpHit = MouseInput.HitTest(welcomeFrame.Mouse, helpClick);
         Eq(MouseHitKind.WelcomeAction, helpHit.Kind, "welcome help link hits WelcomeAction");
         ui.Mouse(helpClick, welcomeFrame.ViewportRows, welcomeFrame.MaxScroll, welcomeFrame.PickerRows, helpHit);
-        Eq("快捷键与命令", ui.View().Overlay?.Title, "clicking welcome F1 帮助 opens help modal");
+        Eq(FuiHelpOverlay.ModalTitle, ui.View().Overlay?.Title, "clicking welcome F1 帮助 opens help modal");
         ui.Key(new('\x1b', ConsoleKey.Escape, false, false, false), 20, 0);
 
         // Idle boxed composer keeps a clean bottom border without Enter/Ctrl+Enter hint zones.

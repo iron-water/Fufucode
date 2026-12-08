@@ -5,10 +5,21 @@ internal sealed record PickerPaintResult(
     PickerControlHit[] ControlHits,
     int ScrollbarCol = -1,
     int ScrollbarTop = -1,
-    int ScrollbarBottom = -1);
+    int ScrollbarBottom = -1,
+    int DetailMaxScroll = 0,
+    int DetailPaneStartCol = -1,
+    int DetailPaneEndCol = -1,
+    int DetailScrollbarCol = -1,
+    int DetailScrollbarTop = -1,
+    int DetailScrollbarBottom = -1);
 
 internal static class PickerPanel
 {
+    internal static int SplitLeftWidth(FuiOverlay overlay, int columns) =>
+        overlay.Kind == FuiOverlayKind.Slash
+            ? Math.Clamp(columns * 36 / 100, 24, 38)
+            : Math.Clamp(columns / 2, 30, 56);
+
     internal static int DesiredRows(FuiOverlay overlay)
     {
         if (overlay.Kind == FuiOverlayKind.Help)
@@ -30,6 +41,8 @@ internal static class PickerPanel
             var effortPanelRows = 2 + footer + Math.Clamp(3 + effortCount, 6, 10);
             desired = Math.Max(desired, effortPanelRows);
         }
+        if (overlay.Kind == FuiOverlayKind.Slash)
+            return Math.Max(desired, 14);
         return overlay.Kind != FuiOverlayKind.Picker ? Math.Max(desired, 9) : desired;
     }
 
@@ -41,7 +54,7 @@ internal static class PickerPanel
     {
         if (rows.Length == 0) return new(0, []);
         if (overlay.Kind == FuiOverlayKind.Help)
-            return new(FuiHelpOverlay.Paint(overlay, rows, columns, settings ?? FuiSettings.Default), []);
+            return FuiHelpOverlay.PaintDetailed(overlay, rows, startRow, columns, settings ?? FuiSettings.Default);
         var count = overlay.Items.Count;
         var selected = Math.Clamp(overlay.Selected, 0, Math.Max(0, count - 1));
         var footerRows = !string.IsNullOrWhiteSpace(overlay.Footer) && rows.Length >= 5 ? 1 : 0;
@@ -134,7 +147,7 @@ internal static class PickerPanel
         int columns, int selected, int footerRows)
     {
         var count = overlay.Items.Count;
-        var leftWidth = Math.Clamp(columns / 2, 30, 56);
+        var leftWidth = SplitLeftWidth(overlay, columns);
         var rightWidth = columns - leftWidth - 7;
         if (rightWidth < 18) return new(PaintCompact(overlay, rows, columns, selected), []);
 
@@ -142,9 +155,11 @@ internal static class PickerPanel
         var query = TerminalText.SingleLine(overlay.Query);
         var agentHub = FuiAgentActivityRoster.IsJobViewTitle(overlay.Title);
         var jobsView = FuiJobsWorkbench.IsTitle(overlay.Title);
+        var isSlashDocs = overlay.Kind == FuiOverlayKind.Slash;
         var progress = agentHub ? AgentProgress(overlay, selected) : $"{selected + 1}/{count}";
         var detailHead = overlay.Kind switch
         {
+            FuiOverlayKind.Slash => "命令说明",
             FuiOverlayKind.Transcript => "对话 · 正文",
             FuiOverlayKind.Outline => "大纲 · 正文",
             FuiOverlayKind.Copy => "正文",
@@ -155,9 +170,6 @@ internal static class PickerPanel
             FuiOverlayKind.Jobs => "作业 · 详情",
             _ => "详情"
         };
-        var rightTitle = progress + "  " +
-            (jobsView ? "作业 · 详情" : agentHub ? "作业 · 最近事件" : detailHead);
-        rows[0] = TopBorder(title, query, rightTitle, leftWidth, columns);
 
         var detail = new List<TerminalText.Slice>();
         var selectedChoice = overlay.Items[selected];
@@ -176,7 +188,10 @@ internal static class PickerPanel
         }
         var detailText = agentHub
             ? TerminalText.Clean(overlay.Message ?? selectedChoice.Detail ?? "尚无事件")
-            : TerminalText.Clean(string.Join('\n', new[]
+            : isSlashDocs
+                ? TerminalText.Clean(Label(selectedChoice, rightWidth) +
+                    (rawDetailBody.Length > 0 ? "\n\n" + rawDetailBody : ""))
+                : TerminalText.Clean(string.Join('\n', new[]
         {
             Label(selectedChoice, leftWidth),
             selectedChoice.Value == Label(selectedChoice, leftWidth) ? "" : selectedChoice.Value,
@@ -186,6 +201,19 @@ internal static class PickerPanel
         TerminalText.Wrap(detailText, rightWidth, 0, detail);
 
         var bodyRows = rows.Length - 2 - footerRows;
+        var maxDetailScroll = Math.Max(0, detail.Count - bodyRows);
+        var detailScroll = Math.Clamp(overlay.DetailScroll, 0, maxDetailScroll);
+        var showDetailScrollbar = maxDetailScroll > 0 && bodyRows >= 2;
+        var detailThumbIdx = showDetailScrollbar
+            ? (int)Math.Round((detailScroll / (double)Math.Max(1, maxDetailScroll)) * (bodyRows - 1))
+            : -1;
+        var scrollSuffix = showDetailScrollbar
+            ? $" {detailScroll + 1}-{Math.Min(detail.Count, detailScroll + bodyRows)}/{detail.Count}"
+            : "";
+        var rightTitle = progress + "  " +
+            (jobsView ? "作业 · 详情" : agentHub ? "作业 · 最近事件" : detailHead) + scrollSuffix;
+        rows[0] = TopBorder(title, query, rightTitle, leftWidth, columns);
+
         var visible = Math.Max(1, Math.Min(count, bodyRows));
         var start = Math.Clamp(selected - visible / 2, 0, Math.Max(0, count - visible));
         var showScrollbar = count > visible && visible >= 2;
@@ -202,9 +230,10 @@ internal static class PickerPanel
             var index = start + i;
             var active = hasItem && index == selected;
             var choice = hasItem ? overlay.Items[index] : null;
-            var right = i < detail.Count ? detail[i].Text : "";
+            var detailIdx = detailScroll + i;
+            var right = detailIdx < detail.Count ? detail[detailIdx].Text : "";
             List<StyledSpan>? rightSpans = null;
-            if (!agentHub && hasEffortModel && i < detail.Count)
+            if (!agentHub && hasEffortModel && detailIdx < detail.Count)
             {
                 var trimmedRight = right.Trim();
                 if (string.Equals(trimmedRight, "EFFORT", StringComparison.Ordinal))
@@ -226,6 +255,10 @@ internal static class PickerPanel
                     inEffortSection = false;
                 }
             }
+            else if (isSlashDocs && detailIdx < detail.Count)
+            {
+                rightSpans = BuildSlashDocSpans(right, detailIdx, rightWidth);
+            }
             var isGroup = choice is not null && FuiChoiceGroups.IsGroup(choice);
             var ink = isGroup ? Ink.GroupHeader
                 : active ? Ink.Selection
@@ -235,7 +268,8 @@ internal static class PickerPanel
             var leftSpans = choice is null
                 ? [new StyledSpan(new string(' ', leftWidth), Ink.Plain)]
                 : BuildItemSpans(choice, index, startRow + i + 1, 2, leftWidth, active && !isGroup, ink, controlHits);
-            rows[i + 1] = SplitRowSpans(leftSpans, right, columns, leftWidth, ink, showScrollbar && hasItem, i == thumbIdx, rightSpans);
+            rows[i + 1] = SplitRowSpans(leftSpans, right, columns, leftWidth, ink, showScrollbar && hasItem, i == thumbIdx,
+                rightSpans, showDetailScrollbar, i == detailThumbIdx);
         }
         if (footerRows != 0)
             rows[1 + bodyRows] = SplitRow("", "  " + TerminalText.SingleLine(overlay.Footer!), columns, leftWidth,
@@ -244,7 +278,13 @@ internal static class PickerPanel
         return new(visible, controlHits.ToArray(),
             showScrollbar ? leftWidth + 2 : -1,
             showScrollbar ? startRow + 1 : -1,
-            showScrollbar ? startRow + visible : -1);
+            showScrollbar ? startRow + visible : -1,
+            DetailMaxScroll: maxDetailScroll,
+            DetailPaneStartCol: leftWidth + 4,
+            DetailPaneEndCol: Math.Max(leftWidth + 4, columns - 1),
+            DetailScrollbarCol: showDetailScrollbar ? columns - 2 : -1,
+            DetailScrollbarTop: showDetailScrollbar ? startRow + 1 : -1,
+            DetailScrollbarBottom: showDetailScrollbar ? startRow + bodyRows : -1);
     }
 
     private static List<StyledSpan> BuildItemSpans(
@@ -507,11 +547,57 @@ internal static class PickerPanel
         return [new(full, ink)];
     }
 
+    private static List<StyledSpan> BuildSlashDocSpans(string line, int lineIndex, int width)
+    {
+        if (line.Length == 0)
+            return [new(new string(' ', width), Ink.Plain)];
+        if (lineIndex == 0)
+            return [new(Pad(TerminalText.Clip(line, width), width), Ink.Header)];
+        var trimmed = line.Trim();
+        if (trimmed is "简介" or "用法" or "详细说明" or "示例" or "信息与提示")
+            return [new(Pad(TerminalText.Clip(line, width), width), Ink.GroupHeader)];
+        if (trimmed.StartsWith('/'))
+            return [new(Pad(TerminalText.Clip(line, width), width), Ink.Info)];
+        if (line.StartsWith("· ", StringComparison.Ordinal))
+        {
+            var body = TerminalText.Clip(line[2..], Math.Max(0, width - 2));
+            var used = 2 + TerminalText.Width(body);
+            var list = new List<StyledSpan>(3)
+            {
+                new("· ", Ink.ToolBorder),
+                new(body, Ink.Plain)
+            };
+            if (used < width) list.Add(new(new string(' ', width - used), Ink.Plain));
+            return list;
+        }
+        if (line.StartsWith("分类：", StringComparison.Ordinal) ||
+            line.StartsWith("快捷键：", StringComparison.Ordinal) ||
+            line.StartsWith("提示：", StringComparison.Ordinal))
+        {
+            var colon = line.IndexOf('：');
+            var head = line[..(colon + 1)];
+            var rest = line[(colon + 1)..];
+            var clippedHead = TerminalText.Clip(head, width);
+            var headW = TerminalText.Width(clippedHead);
+            var clippedRest = TerminalText.Clip(rest, Math.Max(0, width - headW));
+            var used = headW + TerminalText.Width(clippedRest);
+            var list = new List<StyledSpan>(3)
+            {
+                new(clippedHead, Ink.Info),
+                new(clippedRest, Ink.Quiet)
+            };
+            if (used < width) list.Add(new(new string(' ', width - used), Ink.Plain));
+            return list;
+        }
+        return [new(Pad(TerminalText.Clip(line, width), width), Ink.Plain)];
+    }
+
     private static ScreenRow SplitRowSpans(List<StyledSpan> leftSpans, string right, int columns, int leftWidth,
-        Ink fallbackInk, bool showScrollbar, bool isThumb, List<StyledSpan>? rightSpans = null)
+        Ink fallbackInk, bool showScrollbar, bool isThumb, List<StyledSpan>? rightSpans = null,
+        bool showDetailScrollbar = false, bool isDetailThumb = false)
     {
         var rightWidth = columns - leftWidth - 7;
-        var spans = new List<StyledSpan>(leftSpans.Count + (rightSpans?.Count ?? 1) + 6)
+        var spans = new List<StyledSpan>(leftSpans.Count + (rightSpans?.Count ?? 1) + 8)
         {
             new("│ ", Ink.CodeFence)
         };
@@ -534,7 +620,15 @@ internal static class PickerPanel
             var shownRight = Pad(TerminalText.Clip(right, rightWidth), rightWidth);
             spans.Add(new(shownRight, Ink.Plain));
         }
-        spans.Add(new(" │", Ink.CodeFence));
+        if (showDetailScrollbar)
+        {
+            spans.Add(new(isDetailThumb ? "┃" : "│", isDetailThumb ? Ink.BorderActive : Ink.ToolBorder));
+            spans.Add(new("│", Ink.CodeFence));
+        }
+        else
+        {
+            spans.Add(new(" │", Ink.CodeFence));
+        }
         var list = StyledSpanList.From(spans);
         return new(TerminalText.Clip(list.Text, columns), fallbackInk, Spans: list);
     }

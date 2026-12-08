@@ -10,6 +10,9 @@ internal static class NavigationPanelTests
         PinnedPromptAndJumpLatest();
         TimelineOnlyCountsRealUserInput();
         HelpModalKeyboardAndClick();
+        SlashCommandScrollableRightDocs();
+        ComposerMarkdownPreviewToggle();
+        UserMarkdownAndMonoImageSubmitFix();
         LeftSidebarCtrlLAndCommands();
         LeftSidebarMouseAndWheelIsolation();
         TimelinePreviewKeyboardAndToolsHubGroupSkip();
@@ -125,43 +128,187 @@ internal static class NavigationPanelTests
         var ui = new TuiController(session, CancellationToken.None);
         var layout = new TerminalLayout();
 
-        // Typing '?' on empty draft opens Help overlay.
+        // Typing '?' on empty draft opens spacious shortcut-only Help overlay (no /slash command column).
         ui.Key(new('?', (ConsoleKey)0, false, false, false), 20, 0);
         var openView = ui.View();
-        Require(openView.Overlay is { Kind: FuiOverlayKind.Help }, "empty composer '?' opens Help modal");
+        Require(openView.Overlay is { Kind: FuiOverlayKind.Help, Title: FuiHelpOverlay.ModalTitle, Items.Count: 0 },
+            "empty composer '?' opens shortcut-only Help modal without slash command items");
         Eq("", openView.Draft, "opening Help does not insert '?' into draft");
 
-        var wide = layout.Arrange(openView, 110, 24);
-        Require(wide.Rows.Any(r => r.Text.Contains("高频快捷键", StringComparison.Ordinal) &&
-                                   r.Text.Contains("编辑与导航", StringComparison.Ordinal)),
-            "wide Help modal renders 3-column layout");
+        var wide = layout.Arrange(openView, 110, 30);
+        var wideText = string.Join('\n', wide.Rows.Select(r => r.Text));
+        Require(wideText.Contains("发送与对话控制", StringComparison.Ordinal) &&
+                wideText.Contains("输入编辑与剪贴板", StringComparison.Ordinal) &&
+                wideText.Contains("Alt+M", StringComparison.Ordinal) &&
+                wideText.Contains("Markdown 预览", StringComparison.Ordinal),
+            "wide Help modal renders spacious 2-column categorized shortcuts including Alt+M Markdown preview");
+        Require(!wideText.Contains("/settings", StringComparison.Ordinal) &&
+                !wideText.Contains("/resume", StringComparison.Ordinal),
+            "Help modal does not dump /slash command list");
+        var helpBodyRows = wide.Rows.Skip(wide.Mouse!.PickerTop + 1)
+            .Take(Math.Max(0, wide.Mouse.PickerBottom - wide.Mouse.PickerTop - 2)).ToArray();
+        Require(helpBodyRows.All(r => !r.Text.Contains('…')),
+            $"wide 110-col Help modal has zero ellipsis truncation:\n{string.Join('\n', helpBodyRows.Select(r => r.Text))}");
+
+        // Narrow terminal falls back cleanly to scrollable single-column layout.
         var narrow = layout.Arrange(openView, 60, 18);
-        Require(narrow.Rows.Any(r => r.Text.Contains("快捷键与命令", StringComparison.Ordinal)),
+        Require(narrow.Rows.Any(r => r.Text.Contains(FuiHelpOverlay.ModalTitle, StringComparison.Ordinal)),
             "narrow Help modal renders compact single-column layout");
+        Require(narrow.Mouse!.PickerDetailMaxScroll > 0, "narrow Help modal exposes scroll range");
+        ui.UpdateLayoutMetrics(60, 0, 0, 0, 0, narrow);
+        ui.Key(new('\0', ConsoleKey.DownArrow, false, false, false), 20, 0);
+        Eq(1, ui.View().Overlay!.DetailScroll, "DownArrow scrolls Help modal");
 
-        // Typing a normal character closes Help and inserts the character into composer.
+        // Typing '/' while Help is open closes Help and immediately opens the '/' slash command popup.
+        ui.Key(new('/', (ConsoleKey)0, false, false, false), 20, 0);
+        Require(ui.View().Overlay is { Kind: FuiOverlayKind.Slash },
+            "typing '/' from Help transitions directly into '/' slash command picker");
+        Eq("/", ui.View().Draft, "'/' flows into composer");
+        ui.Key(new('\x1b', ConsoleKey.Escape, false, false, false), 20, 0);
+        ui.Key(new('\0', ConsoleKey.Backspace, false, false, false), 20, 0);
+
+        // Typing '?' on non-empty composer stays literal.
         ui.Key(new('a', ConsoleKey.A, false, false, false), 20, 0);
-        Require(ui.View().Overlay is null, "typing normal char closes Help modal");
-        Eq("a", ui.View().Draft, "typed char flows into composer");
-
-        // Typing '?' on non-empty composer inserts literal '?' without opening Help.
         ui.Key(new('?', (ConsoleKey)0, false, false, false), 20, 0);
         Require(ui.View().Overlay is null, "non-empty composer '?' stays literal");
         Eq("a?", ui.View().Draft, "literal '?' appended to draft");
+    }
 
-        // Clear draft, reopen Help, click a command item in column 3 -> inserts '/<cmd>' into composer.
-        ui.Key(new('\0', ConsoleKey.Backspace, false, false, false), 20, 0);
-        ui.Key(new('\0', ConsoleKey.Backspace, false, false, false), 20, 0);
-        ui.Key(new('?', (ConsoleKey)0, false, false, false), 20, 0);
-        wide = layout.Arrange(ui.View(), 110, 24);
-        var clickCol = wide.Mouse!.PickerLeftColumn + 2;
-        var clickRow = wide.Mouse.PickerTop + 1;
-        var clickCmd = new MouseEvent(0, clickCol, clickRow, false, MouseWheel.None, false, true);
-        var hit = MouseInput.HitTest(wide.Mouse, clickCmd);
-        Eq(MouseHitKind.PickerItem, hit.Kind, "clicking command in Help column 3 hits PickerItem");
-        ui.Mouse(clickCmd, wide.ViewportRows, wide.MaxScroll, wide.PickerRows, hit);
-        Require(ui.View().Overlay is null, "clicking Help command closes modal");
-        Require(ui.View().Draft.StartsWith("/", StringComparison.Ordinal), "clicking Help command fills '/cmd' into composer");
+    private static void SlashCommandScrollableRightDocs()
+    {
+        var session = new NavSession([]);
+        var ui = new TuiController(session, CancellationToken.None);
+        var layout = new TerminalLayout();
+
+        // Typing "/set" opens Slash overlay with concise-then-detailed scrollable docs in right pane.
+        foreach (var ch in "/settings")
+            ui.Key(new(ch, (ConsoleKey)0, false, false, false), 20, 0);
+        var openView = ui.View();
+        Require(openView.Overlay is { Kind: FuiOverlayKind.Slash } ov &&
+                ov.Items.Count >= 1 && ov.Items[ov.Selected].Value == "settings",
+            "typing /settings keeps Slash overlay open showing /settings docs");
+
+        var frame0 = layout.Arrange(openView, 110, 22);
+        ui.UpdateLayoutMetrics(110, 0, 0, 0, 0, frame0);
+        var text0 = string.Join('\n', frame0.Rows.Select(r => r.Text));
+        Require(text0.Contains("命令说明", StringComparison.Ordinal) &&
+                text0.Contains("简介", StringComparison.Ordinal) &&
+                text0.Contains("用法", StringComparison.Ordinal),
+            "Slash right pane opens with concise summary and usage first");
+        Require(frame0.Mouse!.PickerDetailMaxScroll > 0,
+            $"long /settings documentation should be scrollable on 22-row viewport (maxScroll={frame0.Mouse.PickerDetailMaxScroll})");
+
+        // Scroll right pane via Shift+DownArrow and mouse wheel over right pane.
+        ui.Key(new('\0', ConsoleKey.DownArrow, shift: true, alt: false, control: false), 20, 0);
+        Require(ui.View().Overlay!.DetailScroll > 0, "Shift+DownArrow scrolls right documentation pane");
+        var midScroll = ui.View().Overlay!.DetailScroll;
+
+        var rightCol = frame0.Mouse.ChatOffsetX + frame0.Mouse.PickerDetailStartCol + 2;
+        var rightRow = frame0.Mouse.PickerTop + 2;
+        var wheelDown = new MouseEvent(0, rightCol, rightRow, false, MouseWheel.Down, false, false);
+        ui.Mouse(wheelDown, frame0.ViewportRows, frame0.MaxScroll, frame0.PickerRows, MouseHit.None);
+        Require(ui.View().Overlay!.DetailScroll > midScroll, "mouse wheel over right pane scrolls command documentation");
+
+        // Verify scrolled view exposes deeper detailed sections (示例 / 快捷键).
+        var frameScrolled = layout.Arrange(ui.View() with
+        {
+            Overlay = ui.View().Overlay! with { DetailScroll = frame0.Mouse.PickerDetailMaxScroll }
+        }, 110, 22);
+        var scrolledText = string.Join('\n', frameScrolled.Rows.Select(r => r.Text));
+        Require(scrolledText.Contains("示例", StringComparison.Ordinal) &&
+                scrolledText.Contains("/settings rendering", StringComparison.Ordinal),
+            "scrolling right pane reveals detailed examples and hints");
+
+        // Switching selected command on the left resets right-pane scroll back to 0.
+        ui.Key(new('\x1b', ConsoleKey.Escape, false, false, false), 20, 0);
+        for (var i = 0; i < 9; i++) ui.Key(new('\0', ConsoleKey.Backspace, false, false, false), 20, 0);
+        ui.Key(new('/', (ConsoleKey)0, false, false, false), 20, 0);
+        var allSlashFrame = layout.Arrange(ui.View(), 110, 22);
+        ui.UpdateLayoutMetrics(110, 0, 0, 0, 0, allSlashFrame);
+        ui.Key(new('\0', ConsoleKey.DownArrow, shift: true, alt: false, control: false), 20, 0);
+        ui.Key(new('\0', ConsoleKey.DownArrow, false, false, false), 20, 0);
+        Eq(0, ui.View().Overlay!.DetailScroll, "moving to another slash command resets right-pane scroll to top");
+    }
+
+    private static void ComposerMarkdownPreviewToggle()
+    {
+        var session = new NavSession([]);
+        var ui = new TuiController(session, CancellationToken.None);
+        var layout = new TerminalLayout();
+
+        var markdown = "# 标题一\n\n包含 **加粗** 与 `code` 以及 $E=mc^2$";
+        ui.PasteText(markdown);
+        Eq(markdown, ui.View().Draft, "raw markdown draft populated");
+        Eq(false, ui.View().ComposerMarkdownPreview, "composer starts in raw edit mode");
+
+        // Press Alt+M -> enters Markdown preview mode without mutating raw draft.
+        ui.Key(new('m', ConsoleKey.M, shift: false, alt: true, control: false), 20, 0);
+        var previewView = ui.View();
+        Eq(true, previewView.ComposerMarkdownPreview, "Alt+M toggles composer Markdown preview ON");
+        Eq(markdown, previewView.Draft, "toggling preview keeps raw draft intact");
+
+        var previewFrame = layout.Arrange(previewView, 100, 26);
+        ui.UpdateLayoutMetrics(100, 0, 0, 0, 0, previewFrame);
+        Eq(-1, previewFrame.CursorRow, "text cursor hides during Markdown preview");
+        var previewText = string.Join('\n', previewFrame.Rows.Select(r => r.Text));
+        Require(previewText.Contains("MD 预览", StringComparison.Ordinal) &&
+                previewText.Contains("标题一", StringComparison.Ordinal) &&
+                previewText.Contains("加粗", StringComparison.Ordinal) &&
+                !previewText.Contains("**加粗**", StringComparison.Ordinal) &&
+                previewText.Contains("$E=mc^2$", StringComparison.Ordinal),
+            "composer Markdown preview renders Markdown formatting while keeping non-Markdown math literal");
+        Require(previewFrame.Rows.All(r => r.Images is null),
+            "composer Markdown preview renders Markdown only with zero graphics/formula images");
+        Require(previewFrame.Rows.Any(r => r.Spans?.Any(s =>
+                s.Ink is Ink.Heading or Ink.Heading1 && s.Text.Contains("标题一", StringComparison.Ordinal)) == true),
+            "composer Markdown preview applies Heading1/Heading ink to headings");
+
+        // Typing a normal character in preview mode does not corrupt the hidden raw draft.
+        ui.Key(new('x', ConsoleKey.X, false, false, false), 20, 0);
+        Eq(markdown, ui.View().Draft, "typing in preview mode preserves raw draft verbatim");
+        Eq(true, ui.View().ComposerMarkdownPreview, "typing a normal key keeps preview mode active");
+
+        // Press Alt+M again -> returns to original editable raw format.
+        ui.Key(new('m', ConsoleKey.M, shift: false, alt: true, control: false), 20, 0);
+        var rawView = ui.View();
+        Eq(false, rawView.ComposerMarkdownPreview, "second Alt+M exits preview back to raw format");
+        Eq(markdown, rawView.Draft, "raw draft completely intact after round-trip");
+        var rawFrame = layout.Arrange(rawView, 100, 26);
+        Require(rawFrame.CursorRow >= 0 && rawFrame.Rows.Any(r => r.Text.Contains("**加粗**", StringComparison.Ordinal)),
+            "raw edit mode restores caret and raw Markdown markers");
+    }
+
+    private static void UserMarkdownAndMonoImageSubmitFix()
+    {
+        // 1. PromptDocument strips the auto-inserted space after an empty-expansion image atom.
+        var composer = new Composer();
+        composer.InsertAttachmentAtom(ComposerAtomKind.Image, "shot.png", "shot.png", "");
+        composer.InsertLiteralText("看来我缺字了");
+        Eq("[📷 #1] 看来我缺字了", composer.Text, "composer draft has chip + separator space");
+        var doc = composer.BuildPromptDocument();
+        Eq("看来我缺字了", doc.ToModelText(), "empty-expansion image chip strips trailing separator space");
+        Eq("看来我缺字了", doc.ToVerbatimText(), "verbatim text also has no stray leading space");
+
+        // 2. Submitted user message auto-renders pure Markdown (bold/heading/code) without rendering math/diagrams.
+        var tinyPng = Convert.FromBase64String(
+            "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAADklEQVR4nGNg+M/AAAQAAf8D/wUAAAAASUVORK5CYII=");
+        var userLine = new TuiLine("user",
+            "## 需求说明\n请看 **关键点** 和 `foo()` 以及 $\\alpha + \\beta$\n[图片 × 1]",
+            Images: [new TuiImage("shot.png", "image/png", tinyPng, MaxRows: 8)]);
+        var monoMath = new FormulaRenderOptions(ColorMode: "mono", InlineMode: "unicode");
+        var view = new TuiView("C:/project", "s1", "model", "就绪", [userLine], "", 0, 0, null,
+            MathOptions: monoMath, GraphicsMode: "off");
+        var frame = new TerminalLayout().Arrange(view, 90, 26, cell: null);
+        var allText = string.Join('\n', frame.Rows.Select(r => r.Text));
+        Require(allText.Contains("需求说明", StringComparison.Ordinal) &&
+                allText.Contains("关键点", StringComparison.Ordinal) &&
+                !allText.Contains("**关键点**", StringComparison.Ordinal) &&
+                allText.Contains("$\\alpha + \\beta$", StringComparison.Ordinal),
+            "submitted user message renders pure Markdown while keeping math literal");
+        Require(frame.Rows.Any(r => r.Spans?.Any(s => s.Ink == Ink.ToolWarn && s.Text.Contains("图片 × 1", StringComparison.Ordinal)) == true),
+            "submitted user message preserves amber chip styling on [图片 × 1]");
+        Require(frame.Rows.All(r => r.Images is null),
+            "mono/text-only mode suppresses blurry half-block mosaic for attached user images");
     }
 
     private static void LeftSidebarCtrlLAndCommands()

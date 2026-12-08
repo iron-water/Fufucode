@@ -170,6 +170,7 @@ internal static class FuiKeyBindingCatalog
     internal const string OpenSettings = "settings";
     internal const string CopySelection = "copy-selection";
     internal const string CyclePlanDock = "plan-dock";
+    internal const string ToggleMarkdownPreview = "markdown-preview";
 
     internal static readonly FuiKeyAction[] All =
     [
@@ -188,7 +189,8 @@ internal static class FuiKeyBindingCatalog
         new(MoveSession, "移动会话到项目", "ctrl+alt+g", "打开 /move 选择器，移入其他项目或新文件夹。"),
         new(OpenSettings, "打开设置中心", "ctrl+alt+s", "打开 /settings 配置面板。"),
         new(CopySelection, "复制选中正文", "ctrl+shift+c", "复制当前选中的对话或输入文本（不触发 Ctrl+C 停止/清空）。"),
-        new(CyclePlanDock, "切换待办底栏", "ctrl+alt+p", "循环切换输入框上方 TODO 栏（紧凑/展开/隐藏）。")
+        new(CyclePlanDock, "切换待办底栏", "ctrl+alt+p", "循环切换输入框上方 TODO 栏（紧凑/展开/隐藏）。"),
+        new(ToggleMarkdownPreview, "输入框 Markdown 预览", "alt+m", "切换输入框 Markdown 渲染预览，再按一次返回原始编辑格式。")
     ];
 
     private static readonly Dictionary<string, FuiKeyAction> ById =

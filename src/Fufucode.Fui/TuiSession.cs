@@ -49,7 +49,10 @@ internal sealed record TuiView(string Project, string Session, string Model, str
     IReadOnlyDictionary<string, ComposerAtom>? ComposerAtoms = null,
     string BorderColor = "windows",
     string GraphicsMode = "auto",
-    IReadOnlyList<FuiTabInfo>? Tabs = null);
+    IReadOnlyList<FuiTabInfo>? Tabs = null,
+    bool ComposerMarkdownPreview = false,
+    int ComposerPreviewScroll = 0,
+    string MarkdownPreviewKey = "Alt+M");
 
 internal abstract record TuiEvent
 {

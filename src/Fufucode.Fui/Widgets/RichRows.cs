@@ -102,6 +102,7 @@ internal sealed partial class RichRows
     private ImageCells? _cell;
     private bool _allowMarkdown;
     private bool _allowMath;
+    private bool _allowDiagrams = true;
     private Ink _baseInk;
     private MarkdownRenderOptions _markdownOptions = MarkdownRenderOptions.Default;
     private FormulaRenderOptions _mathOptions = FormulaRenderOptions.Default;
@@ -230,7 +231,8 @@ internal sealed partial class RichRows
         Ink baseInk = Ink.Plain,
         MarkdownRenderOptions? markdownOptions = null,
         FormulaRenderOptions? mathOptions = null,
-        string? projectRoot = null)
+        string? projectRoot = null,
+        bool allowDiagrams = true)
     {
         width = Math.Max(1, width);
         var mdOpts = markdownOptions ?? MarkdownRenderOptions.Default;
@@ -238,7 +240,7 @@ internal sealed partial class RichRows
 
         var diagramGen = DiagramHost.Generation;
         var configChanged = width != _width || cell != _cell || allowMarkdown != _allowMarkdown ||
-            allowMath != _allowMath || baseInk != _baseInk || mdOpts != _markdownOptions ||
+            allowMath != _allowMath || allowDiagrams != _allowDiagrams || baseInk != _baseInk || mdOpts != _markdownOptions ||
             resolvedMathOpts != _mathOptions || !string.Equals(projectRoot, _projectRoot, StringComparison.Ordinal) ||
             diagramGen != _diagramGeneration;
 
@@ -295,6 +297,7 @@ internal sealed partial class RichRows
         _cell = cell;
         _allowMarkdown = allowMarkdown;
         _allowMath = allowMath;
+        _allowDiagrams = allowDiagrams;
         _baseInk = baseInk;
         _markdownOptions = mdOpts;
         _mathOptions = resolvedMathOpts;
@@ -350,7 +353,7 @@ internal sealed partial class RichRows
                 activeAlert = MarkdownLines.AlertKind.None;
 
             // Mermaid shorthand (mermaid: ...)
-            if (prior.Count == 0 && allowMarkdown &&
+            if (prior.Count == 0 && allowMarkdown && allowDiagrams &&
                 MarkdownLines.TryMermaidShorthand(lines, i, out var mermaidSource, out var mermaidNext))
             {
                 inList = false;
@@ -400,12 +403,12 @@ internal sealed partial class RichRows
             }
             // Closed fenced blocks for Mermaid, Rich Diagrams, Diagram Extensions, TikZ, Typst, and Math/LaTeX
             else if (prior.Count == 0 && ink == Ink.CodeFence &&
-                     IsSpecialFence(fence.Language, allowMarkdown, allowMath) &&
+                     IsSpecialFence(fence.Language, allowMarkdown && allowDiagrams, allowMath) &&
                      MarkdownLines.TryClosingFence(lines, i + 1, fence, out var specialClose))
             {
                 inList = false;
                 orderedCounters.Clear();
-                RenderSpecialFence(lines, i, specialClose, fence, width, cell, allowMarkdown, allowMath,
+                RenderSpecialFence(lines, i, specialClose, fence, width, cell, allowMarkdown && allowDiagrams, allowMath,
                     monoNoGraphics, mdOpts, resolvedMathOpts);
                 fence = default;
                 fenceLine = 0;
@@ -545,7 +548,7 @@ internal sealed partial class RichRows
             if (!hasDocWide && !openMathOrDiagramBlock && !_sawLoadingImageInPass && orderedCounters.Count == 0 &&
                 i > startI && i < lines.Count && lines[i - 1].Complete)
             {
-                var deferredFence = fence.Count > 0 && IsSpecialFence(fence.Language, allowMarkdown, allowMath);
+                var deferredFence = fence.Count > 0 && IsSpecialFence(fence.Language, allowMarkdown && allowDiagrams, allowMath);
                 if (!deferredFence && (fence.Count > 0 || i < lines.Count - 1))
                 {
                     _safePrefixChars = _lineEndScratch[i - 1];
@@ -3047,6 +3050,17 @@ internal sealed partial class RichRows
     internal void AppendAttached(IReadOnlyList<TuiImage>? attached, int width, ImageCells? cell)
     {
         if (attached is not { Count: > 0 }) return;
+        var monoNoGraphics = cell is null &&
+            string.Equals(_mathOptions.ColorMode, "mono", StringComparison.OrdinalIgnoreCase);
+        if (monoNoGraphics)
+        {
+            if (!_source.Contains("[图片 × ", StringComparison.Ordinal))
+            {
+                foreach (var item in attached)
+                    _rows.Add(new(TerminalText.Clip($"[图片：{item.Label}]", width), Ink.Quiet));
+            }
+            return;
+        }
         foreach (var item in attached)
         {
             var raster = GetAttachedImage(item, width, cell);
