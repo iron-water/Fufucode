@@ -42,7 +42,7 @@ public partial class MainWindow
         _chatPage.ComposerPluginHost = new Features.Plugins.PluginComposerHost(this);
         _pluginPageHost.ComposerContributionsChanged += _chatPage.RefreshComposerPluginMenu;
         _extensionHost.Ui.Changed += OnUiExtensionsChanged;
-        _extensionHost.Runtime.Changed += OnExtensionRuntimeChanged;
+        _extensionHost.StateChanged += OnExtensionRuntimeChanged;
         _pluginPageHost.PagesChanged += OnPluginPagesChanged;
 
         InitializePerformance(root);
@@ -112,6 +112,7 @@ public partial class MainWindow
             OnBrowserPluginStateChanged();
             SyncSpeechService();
             SyncPerformanceSettings();
+            RefreshNewSessionBackends();
             _perfWiring?.OnExtensionsSynced();
         });
     }

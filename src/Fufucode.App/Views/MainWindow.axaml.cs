@@ -442,6 +442,8 @@ public partial class MainWindow : Window
         if (_closed || _switching || _restarting || _host is not { HasLiveSession: true } || _vm is null)
             return;
         _host.NotifyFocused();
+        if (_extensionHost is { } extHost)
+            _ = extHost.SyncWithHostAsync(startHost: false);
         try { RefreshSessionList(); }
         catch { }
     }
@@ -1749,7 +1751,7 @@ public partial class MainWindow : Window
         {
             if (_extensionHost is { } extHostForUnhook)
             {
-                extHostForUnhook.Runtime.Changed -= OnExtensionRuntimeChanged;
+                extHostForUnhook.StateChanged -= OnExtensionRuntimeChanged;
                 extHostForUnhook.Ui.Changed -= OnUiExtensionsChanged;
             }
             await DisposeBrowserControlAsync();

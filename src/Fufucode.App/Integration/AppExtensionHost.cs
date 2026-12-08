@@ -10,13 +10,15 @@ using Fufucode.Core.Backend;
 using Fufucode.Core.Diagnostics;
 using Fufucode.Core.Diagnostics.Perf;
 using Fufucode.Core.Extensions;
+using Fufucode.Core.Hosting;
 
 namespace Fufucode.App.Integration;
 
 /// <summary>
 /// App 端组合根的扩展运行时宿主：同一数据根每进程只建一个 <see cref="ExtensionRuntime"/>，
-/// 全部 <see cref="MainWindow"/> 共享其挂载点、后端工厂、工具与服务；
-/// 宿主服务通过可切换代理提供，关闭一个窗口不会撤回其他窗口的桥或重启已激活扩展。
+/// 且<strong>只加载 <c>faces.app</c> 界面部件</strong>、不监视 <c>extensions.json</c>；
+/// 全部 <c>fumo</c> 无头扩展（后端、工具、定时任务、语音朗读、Browser Use、Computer Use 等）
+/// 统一由 <c>FumoHost</c> 单进程持有，桌面端经 WS RPC 同步状态与服务。
 /// </summary>
 public sealed class AppExtensionHost : IAsyncDisposable
 {
@@ -28,10 +30,18 @@ public sealed class AppExtensionHost : IAsyncDisposable
 
     private readonly string _dataRoot;
     private readonly SemaphoreSlim _startGate = new(1, 1);
+    private readonly SemaphoreSlim _syncGate = new(1, 1);
     private readonly List<IAsyncDisposable> _provided = [];
     private readonly SwitchableBrowserUseBridge _browserBridge = new();
     private readonly SwitchableExternalBrowserBridge _externalBrowserBridge = new();
     private readonly SwitchablePerfContextSource _perfContextSource = new();
+    private readonly RemoteHostClient _hostClient;
+    private readonly RemoteScheduleStore _remoteSchedules;
+    private readonly RemoteSpeechService _remoteSpeech;
+    private readonly object _hostStateGate = new();
+    private HostExtensionsSnapshot? _hostExtensions;
+    private bool _hostSchedulesAvailable;
+    private bool _hostSpeechAvailable;
     private int _references;
     private bool _started;
     private bool _disposed;
@@ -43,15 +53,30 @@ public sealed class AppExtensionHost : IAsyncDisposable
     public UiExtensionRegistry Ui { get; } = new();
     public ComputerUseVirtualCursorRegistry ComputerCursors { get; } = new();
 
+    /// <summary>本地界面部件或宿主扩展状态变化时触发（可能在后台线程）。</summary>
+    public event Action? StateChanged;
+
     /// <summary>自测接缝：在无外部语音进程时注入受控替身。</summary>
     internal static ISpeechService? SpeechOverrideForTesting { get; set; }
 
-    public ISpeechService? ActiveSpeechService =>
-        SpeechOverrideForTesting ?? Runtime.Services.Get<ISpeechService>();
+    public ISpeechService? ActiveSpeechService
+    {
+        get
+        {
+            if (SpeechOverrideForTesting is { } testOverride) return testOverride;
+            lock (_hostStateGate) return _hostSpeechAvailable ? _remoteSpeech : null;
+        }
+    }
 
     public IPerfMonitor? PerfMonitor => Runtime.Services.Get<IPerfMonitor>();
 
-    public IScheduleStore? ScheduleStore => Runtime.Services.Get<IScheduleStore>();
+    public IScheduleStore? ScheduleStore
+    {
+        get
+        {
+            lock (_hostStateGate) return _hostSchedulesAvailable ? _remoteSchedules : null;
+        }
+    }
 
     public string DataRoot => _dataRoot;
 
@@ -67,15 +92,26 @@ public sealed class AppExtensionHost : IAsyncDisposable
     private AppExtensionHost(string dataRoot)
     {
         _dataRoot = Path.GetFullPath(dataRoot);
+        var layout = new AppDataLayout(_dataRoot);
+        _hostClient = new RemoteHostClient(new RemoteSessionOptions(layout, "app-ext")
+        {
+            StartHost = false,
+        });
+        _remoteSchedules = new RemoteScheduleStore(_hostClient);
+        _remoteSpeech = new RemoteSpeechService(_hostClient);
         Runtime = new ExtensionRuntime(new()
         {
             DataRoot = _dataRoot,
             Face = ExtensionFaces.App,
+            LoadFumoParts = false,
+            WatchState = false,
+            ActivationFilter = package => package.Manifest.FaceAssembly(ExtensionFaces.App) is not null,
         });
         Runtime.Register(Pages);
         Runtime.Register(Contents);
         Runtime.Register(Composers);
         Runtime.Register(Ui);
+        Runtime.Changed += () => StateChanged?.Invoke();
     }
 
     public static AppExtensionHost Acquire(string dataRoot)
@@ -128,6 +164,208 @@ public sealed class AppExtensionHost : IAsyncDisposable
             await Runtime.StartAsync(projectPath, cancellationToken).ConfigureAwait(false);
         }
         finally { _startGate.Release(); }
+
+        if (!Program.SelfTestMode)
+            await SyncWithHostAsync(startHost: false, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// 向 <c>FumoHost</c> 同步无头扩展快照、后端可用性与定时/语音服务状态，并按需收敛本地 <c>faces.app</c>。
+    /// 宿主未运行且 <paramref name="startHost"/> 为 false 时安静返回（离线/预览/自测模式不拉起宿主进程）。
+    /// </summary>
+    public async Task<bool> SyncWithHostAsync(bool startHost = false, CancellationToken cancellationToken = default)
+    {
+        if (_disposed) return false;
+        await _syncGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            if (_disposed) return false;
+            var client = startHost
+                ? new RemoteHostClient(_hostClient.Options with { StartHost = RealSessionHost.StartHostForTesting })
+                : _hostClient;
+            HostExtensionsSnapshot extensions;
+            try
+            {
+                extensions = await client.ListExtensionsAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is HostUnavailableException or HostRequestException or TimeoutException)
+            {
+                return false;
+            }
+
+            bool schedulesAvailable = false;
+            try
+            {
+                var schedules = await client.SchedulesListAsync(cancellationToken).ConfigureAwait(false);
+                schedulesAvailable = schedules.Available;
+                if (schedulesAvailable) _remoteSchedules.Apply(schedules);
+            }
+            catch { }
+
+            bool speechAvailable = false;
+            try
+            {
+                var speech = await client.SpeechStatusAsync(cancellationToken).ConfigureAwait(false);
+                speechAvailable = speech.Available;
+                if (speechAvailable) _remoteSpeech.ApplyStatus(speech);
+            }
+            catch { }
+
+            lock (_hostStateGate)
+            {
+                _hostExtensions = extensions;
+                _hostSchedulesAvailable = schedulesAvailable;
+                _hostSpeechAvailable = speechAvailable;
+            }
+
+            await Runtime.ReloadStateAsync(cancellationToken).ConfigureAwait(false);
+            StateChanged?.Invoke();
+            return true;
+        }
+        finally { _syncGate.Release(); }
+    }
+
+    /// <summary>
+    /// 合并 <c>FumoHost</c> 无头状态与本地 <c>faces.app</c> 状态后的统一扩展快照。
+    /// 宿主在线时以宿主为无头扩展的唯一事实源；宿主离线（预览/自测）时回退到本地目录与 <c>extensions.json</c>（零文件监视）。
+    /// </summary>
+    public IReadOnlyList<ExtensionStatus> ListExtensions()
+    {
+        HostExtensionsSnapshot? hostSnap;
+        lock (_hostStateGate) hostSnap = _hostExtensions;
+        var hostById = hostSnap?.Extensions.ToDictionary(e => e.Id, StringComparer.OrdinalIgnoreCase);
+        var local = Runtime.List();
+        var merged = new List<ExtensionStatus>(local.Count);
+        foreach (var status in local)
+        {
+            var hasFace = status.Manifest.FaceAssembly(ExtensionFaces.App) is not null;
+            var hasFumo = status.Manifest.Fumo is not null;
+            if (!hasFumo)
+            {
+                merged.Add(status);
+                continue;
+            }
+
+            if (hostById is not null && hostById.TryGetValue(status.Id, out var remote))
+            {
+                ExtensionPhase phase;
+                string? error;
+                if (hasFace)
+                {
+                    if (status.Phase == ExtensionPhase.Failed)
+                    {
+                        phase = ExtensionPhase.Failed;
+                        error = status.Error;
+                    }
+                    else if (remote.Phase == ExtensionPhase.Failed)
+                    {
+                        phase = ExtensionPhase.Failed;
+                        error = remote.Error;
+                    }
+                    else if (!remote.Enabled)
+                    {
+                        phase = ExtensionPhase.Disabled;
+                        error = null;
+                    }
+                    else
+                    {
+                        phase = status.Phase == ExtensionPhase.Active && remote.Phase == ExtensionPhase.Active
+                            ? ExtensionPhase.Active
+                            : status.Phase == ExtensionPhase.Active
+                                ? remote.Phase
+                                : status.Phase;
+                        error = status.Error ?? remote.Error;
+                    }
+                }
+                else
+                {
+                    phase = remote.Phase;
+                    error = remote.Error;
+                }
+                merged.Add(new ExtensionStatus(status.Package, remote.Enabled, remote.ExplicitChoice, status.Offered, phase, error));
+                continue;
+            }
+
+            // 宿主未连接（离线预览或无头自测）：按本地目录与 extensions.json 如实投影，不声称在 App 内激活了 fumo 部件。
+            if (!hasFace)
+            {
+                var phase = !status.Offered ? ExtensionPhase.Unavailable
+                    : status.Enabled ? ExtensionPhase.Active
+                    : ExtensionPhase.Disabled;
+                merged.Add(status with { Phase = phase });
+            }
+            else
+            {
+                merged.Add(status);
+            }
+        }
+        return merged;
+    }
+
+    public ExtensionStatus? GetExtensionStatus(string id) =>
+        ListExtensions().FirstOrDefault(s => string.Equals(s.Id, id, StringComparison.OrdinalIgnoreCase));
+
+    public bool IsExtensionAvailable(string id) =>
+        GetExtensionStatus(id) is { Enabled: true, Offered: true, Phase: not ExtensionPhase.Failed };
+
+    public bool IsBackendAvailable(BackendId backend)
+    {
+        if (backend == BackendId.NativeCSharp) return true;
+        var storageId = BackendCapabilities.StorageId(backend);
+        lock (_hostStateGate)
+        {
+            if (_hostExtensions?.AvailableBackends is { } available)
+                return available.Contains(storageId, StringComparer.OrdinalIgnoreCase);
+        }
+        return false;
+    }
+
+    public async Task SetExtensionEnabledAsync(string id, bool enabled, CancellationToken cancellationToken = default)
+    {
+        var synced = await TryMutateHostAsync(
+            client => client.SetExtensionEnabledAsync(id, enabled, cancellationToken),
+            cancellationToken).ConfigureAwait(false);
+        if (!synced)
+            await Runtime.SetEnabledAsync(id, enabled, cancellationToken).ConfigureAwait(false);
+        StateChanged?.Invoke();
+    }
+
+    public async Task ResetExtensionAsync(string id, CancellationToken cancellationToken = default)
+    {
+        var synced = await TryMutateHostAsync(
+            client => client.ResetExtensionAsync(id, cancellationToken),
+            cancellationToken).ConfigureAwait(false);
+        if (!synced)
+            await Runtime.ResetAsync(id, cancellationToken).ConfigureAwait(false);
+        StateChanged?.Invoke();
+    }
+
+    public async Task RetryExtensionAsync(string id, CancellationToken cancellationToken = default)
+    {
+        var synced = await TryMutateHostAsync(
+            client => client.RetryExtensionAsync(id, cancellationToken),
+            cancellationToken).ConfigureAwait(false);
+        await Runtime.RetryAsync(id, cancellationToken).ConfigureAwait(false);
+        if (synced) await SyncWithHostAsync(startHost: false, cancellationToken).ConfigureAwait(false);
+        StateChanged?.Invoke();
+    }
+
+    private async Task<bool> TryMutateHostAsync(Func<RemoteHostClient, Task<HostExtensionsSnapshot>> action,
+        CancellationToken cancellationToken)
+    {
+        if (Program.SelfTestMode) return false;
+        try
+        {
+            var snap = await action(_hostClient).ConfigureAwait(false);
+            lock (_hostStateGate) _hostExtensions = snap;
+            await Runtime.ReloadStateAsync(cancellationToken).ConfigureAwait(false);
+            await SyncWithHostAsync(startHost: false, cancellationToken).ConfigureAwait(false);
+            return true;
+        }
+        catch (Exception ex) when (ex is HostUnavailableException or TimeoutException)
+        {
+            return false;
+        }
     }
 
     public IDisposable AttachBrowserBridge(BrowserUseBridge bridge) => _browserBridge.Attach(bridge);

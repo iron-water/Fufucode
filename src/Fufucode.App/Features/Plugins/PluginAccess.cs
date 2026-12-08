@@ -60,7 +60,7 @@ public static class PluginAccess
             if (AppExtensionHost.TryGet(dataRoot) is { } host &&
                 string.Equals(host.DataRoot, Path.GetFullPath(dataRoot), StringComparison.OrdinalIgnoreCase))
             {
-                return host.Runtime.Status(extensionId) is { Enabled: true, Offered: true, Phase: not ExtensionPhase.Failed };
+                return host.IsExtensionAvailable(extensionId);
             }
             var catalog = Fufucode.Core.Extensions.ExtensionCatalog.ScanDefault();
             var package = catalog.Find(extensionId);
@@ -82,7 +82,7 @@ public static class PluginAccess
         {
             if (AppExtensionHost.TryGet(dataRoot) is { } host &&
                 string.Equals(host.DataRoot, Path.GetFullPath(dataRoot), StringComparison.OrdinalIgnoreCase) &&
-                host.Runtime.Status(extensionId) is { } live)
+                host.GetExtensionStatus(extensionId) is { } live)
             {
                 return live.Phase switch
                 {

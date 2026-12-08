@@ -87,4 +87,35 @@ public sealed class RemoteHostClient(RemoteSessionOptions options)
     public Task<HostBrowserRelayReleaseResult> BrowserRelayReleaseAsync(string agentId, CancellationToken ct = default) =>
         RemoteSession.QueryAsync<HostBrowserRelayReleaseResult>(Options, HostProtocol.Ops.BrowserRelayRelease,
             new HostBrowserRelayReleaseArgs(agentId), ct);
+
+    public Task<HostSchedulesSnapshot> SchedulesListAsync(CancellationToken ct = default) =>
+        RemoteSession.QueryAsync<HostSchedulesSnapshot>(Options, HostProtocol.Ops.SchedulesList, null, ct);
+
+    public Task<HostSchedulesSnapshot> SchedulesSaveAsync(IReadOnlyList<ScheduledTaskItem> tasks, CancellationToken ct = default) =>
+        RemoteSession.QueryAsync<HostSchedulesSnapshot>(Options, HostProtocol.Ops.SchedulesSave,
+            new HostSchedulesSaveArgs(tasks), ct);
+
+    public Task<HostScheduleClaimResult> SchedulesClaimAsync(string id, string state, CancellationToken ct = default) =>
+        RemoteSession.QueryAsync<HostScheduleClaimResult>(Options, HostProtocol.Ops.SchedulesClaim,
+            new HostScheduleClaimArgs(id, state), ct);
+
+    public Task<HostSpeechStatus> SpeechStatusAsync(CancellationToken ct = default) =>
+        RemoteSession.QueryAsync<HostSpeechStatus>(Options, HostProtocol.Ops.SpeechStatus, null, ct);
+
+    public Task<HostSpeechStatus> SpeechSpeakAsync(string text, int? rate = null, int? volume = null, CancellationToken ct = default) =>
+        RemoteSession.QueryAsync<HostSpeechStatus>(Options, HostProtocol.Ops.SpeechSpeak,
+            new HostSpeechSpeakArgs(text, rate, volume), ct);
+
+    public Task<HostSpeechStatus> SpeechPauseAsync(CancellationToken ct = default) =>
+        RemoteSession.QueryAsync<HostSpeechStatus>(Options, HostProtocol.Ops.SpeechPause, null, ct);
+
+    public Task<HostSpeechStatus> SpeechResumeAsync(CancellationToken ct = default) =>
+        RemoteSession.QueryAsync<HostSpeechStatus>(Options, HostProtocol.Ops.SpeechResume, null, ct);
+
+    public Task<HostSpeechStatus> SpeechStopAsync(CancellationToken ct = default) =>
+        RemoteSession.QueryAsync<HostSpeechStatus>(Options, HostProtocol.Ops.SpeechStop, null, ct);
+
+    public Task<HostSpeechStatus> SpeechConfigureAsync(int? rate = null, int? volume = null, CancellationToken ct = default) =>
+        RemoteSession.QueryAsync<HostSpeechStatus>(Options, HostProtocol.Ops.SpeechConfigure,
+            new HostSpeechConfigureArgs(rate, volume), ct);
 }

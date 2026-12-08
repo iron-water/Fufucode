@@ -7,10 +7,15 @@ namespace Fufucode.Daemon;
 /// 宿主侧无头扩展管理、交互转发与定时任务常驻调度（fumohost-scope §4 H5）。
 /// 即使没有任何客户端在线，定时任务等后台扩展仍由 <c>FumoHost</c> 持续驱动。
 /// </summary>
-internal sealed class HostExtensionService(ExtensionRuntime extensions, Func<SessionHub?> hubAccessor, HostLog log)
+internal sealed class HostExtensionService(
+    ExtensionRuntime extensions,
+    Func<SessionHub?> hubAccessor,
+    HostLog log,
+    Func<IReadOnlyList<string>>? availableBackends = null)
 {
     public HostExtensionsSnapshot Snapshot() =>
-        new(HostExtension.From(extensions), extensions.Catalog.Errors, extensions.Project.Path);
+        new(HostExtension.From(extensions), extensions.Catalog.Errors, extensions.Project.Path,
+            availableBackends?.Invoke());
 
     public async Task<HostExtensionsSnapshot> SetEnabledAsync(string id, bool enabled, CancellationToken ct)
     {
@@ -133,6 +138,80 @@ internal sealed class HostExtensionService(ExtensionRuntime extensions, Func<Ses
     }
 
     public IExtensionInteraction CreateInteraction() => new HostExtensionInteraction(hubAccessor, log);
+
+    public HostSchedulesSnapshot ReadSchedules()
+    {
+        var store = extensions.Services.Get<IScheduleStore>();
+        if (store is null) return new(false, []);
+        store.Reload();
+        return new(true, store.Tasks.ToArray(), store.LoadError);
+    }
+
+    public HostSchedulesSnapshot SaveSchedules(IReadOnlyList<ScheduledTaskItem> tasks)
+    {
+        var store = extensions.Services.Get<IScheduleStore>()
+            ?? throw new InvalidOperationException("定时任务扩展未启用。");
+        store.Save(tasks);
+        return new(true, store.Tasks.ToArray(), store.LoadError);
+    }
+
+    public HostScheduleClaimResult ClaimSchedule(string id, string state)
+    {
+        var store = extensions.Services.Get<IScheduleStore>();
+        if (store is null) return new(false);
+        return new(store.TryClaim(id, state));
+    }
+
+    public HostSpeechStatus ReadSpeechStatus()
+    {
+        var speech = extensions.Services.Get<ISpeechService>();
+        return speech is null
+            ? new(false, false, false, 0, 100, "未安装")
+            : new(true, speech.IsSpeaking, speech.IsPaused, speech.Rate, speech.Volume, speech.Status);
+    }
+
+    public async Task<HostSpeechStatus> SpeakAsync(HostSpeechSpeakArgs args, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var speech = extensions.Services.Get<ISpeechService>()
+            ?? throw new InvalidOperationException("语音朗读扩展未启用。");
+        if (args.Rate is { } rate) speech.Rate = rate;
+        if (args.Volume is { } volume) speech.Volume = volume;
+        await speech.SpeakAsync(args.Text).ConfigureAwait(false);
+        return ReadSpeechStatus();
+    }
+
+    public async Task<HostSpeechStatus> PauseSpeechAsync()
+    {
+        var speech = extensions.Services.Get<ISpeechService>()
+            ?? throw new InvalidOperationException("语音朗读扩展未启用。");
+        await speech.PauseAsync().ConfigureAwait(false);
+        return ReadSpeechStatus();
+    }
+
+    public async Task<HostSpeechStatus> ResumeSpeechAsync()
+    {
+        var speech = extensions.Services.Get<ISpeechService>()
+            ?? throw new InvalidOperationException("语音朗读扩展未启用。");
+        await speech.ResumeAsync().ConfigureAwait(false);
+        return ReadSpeechStatus();
+    }
+
+    public HostSpeechStatus StopSpeech()
+    {
+        var speech = extensions.Services.Get<ISpeechService>();
+        speech?.Stop();
+        return ReadSpeechStatus();
+    }
+
+    public HostSpeechStatus ConfigureSpeech(HostSpeechConfigureArgs args)
+    {
+        var speech = extensions.Services.Get<ISpeechService>()
+            ?? throw new InvalidOperationException("语音朗读扩展未启用。");
+        if (args.Rate is { } rate) speech.Rate = rate;
+        if (args.Volume is { } volume) speech.Volume = volume;
+        return ReadSpeechStatus();
+    }
 
     private void EnsureKnown(string id)
     {

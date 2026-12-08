@@ -301,14 +301,18 @@ public sealed partial class SettingsPageViewModel
 
     internal ExtensionStateStore? ExtensionState => ResolveExtensionRuntime()?.State ?? _extensionState;
 
-    private ExtensionRuntime? ResolveExtensionRuntime()
+    private AppExtensionHost? ResolveExtensionHost()
     {
-        if (ExtensionRuntimeAccessor?.Invoke() is { } runtime) return runtime;
         if (_context?.DataRoot is { } root && AppExtensionHost.TryGet(root) is { } host &&
             string.Equals(host.DataRoot, Path.GetFullPath(root), StringComparison.OrdinalIgnoreCase))
-            return host.Runtime;
+            return host;
         return null;
     }
+
+    private ExtensionRuntime? ResolveExtensionRuntime() =>
+        ExtensionRuntimeAccessor?.Invoke() ?? ResolveExtensionHost()?.Runtime;
+
+    private AppExtensionHost? _observedHost;
 
     private void OnExtensionRuntimeOrStateChanged()
     {
@@ -318,10 +322,11 @@ public sealed partial class SettingsPageViewModel
 
     private void ProjectMarketplace()
     {
+        var host = ResolveExtensionHost();
         var runtime = ResolveExtensionRuntime();
-        if (runtime is not null)
+        var statuses = host is not null ? host.ListExtensions() : runtime?.List();
+        if (statuses is not null)
         {
-            var statuses = runtime.List();
             if (MarketplacePlugins.Count == statuses.Count &&
                 MarketplacePlugins.Select(i => i.Id).SequenceEqual(statuses.Select(s => s.Id), StringComparer.OrdinalIgnoreCase))
             {
@@ -396,6 +401,11 @@ public sealed partial class SettingsPageViewModel
 
     private void SyncPlugins(string? dataRoot)
     {
+        if (_observedHost is not null)
+        {
+            _observedHost.StateChanged -= OnExtensionRuntimeOrStateChanged;
+            _observedHost = null;
+        }
         if (_observedRuntime is not null)
         {
             _observedRuntime.Changed -= OnExtensionRuntimeOrStateChanged;
@@ -408,9 +418,15 @@ public sealed partial class SettingsPageViewModel
             _extensionState = null;
         }
 
-        _observedRuntime = ResolveExtensionRuntime();
-        if (_observedRuntime is not null)
+        _observedHost = ResolveExtensionHost();
+        if (_observedHost is not null)
         {
+            _observedHost.StateChanged += OnExtensionRuntimeOrStateChanged;
+            _extensionCatalog = _observedHost.Runtime.Catalog;
+        }
+        else if (ResolveExtensionRuntime() is { } rt)
+        {
+            _observedRuntime = rt;
             _observedRuntime.Changed += OnExtensionRuntimeOrStateChanged;
             _extensionCatalog = _observedRuntime.Catalog;
         }
@@ -419,7 +435,7 @@ public sealed partial class SettingsPageViewModel
             _extensionCatalog = CoreExtensionCatalog.ScanDefault();
             if (dataRoot is not null && Directory.Exists(dataRoot))
             {
-                _extensionState = new ExtensionStateStore(new AppDataLayout(dataRoot).Root, watch: true);
+                _extensionState = new ExtensionStateStore(new AppDataLayout(dataRoot).Root, watch: false);
                 _extensionState.Changed += OnExtensionRuntimeOrStateChanged;
             }
         }
@@ -432,6 +448,8 @@ public sealed partial class SettingsPageViewModel
     private bool IsExtensionAvailable(string extensionId)
     {
         if (_context?.DataRoot is not { } root || !Directory.Exists(root)) return false;
+        if (ResolveExtensionHost() is { } host)
+            return host.IsExtensionAvailable(extensionId);
         var runtime = ResolveExtensionRuntime();
         if (runtime is not null)
             return runtime.Status(extensionId) is { Enabled: true, Offered: true, Phase: not ExtensionPhase.Failed };
@@ -443,8 +461,9 @@ public sealed partial class SettingsPageViewModel
     {
         if (_context?.DataRoot is not { } root || !Directory.Exists(root))
             return $"未启用：请在扩展管理中启用 {displayName}";
-        var runtime = ResolveExtensionRuntime();
-        if (runtime is not null && runtime.Status(extensionId) is { } live)
+        var live = ResolveExtensionHost()?.GetExtensionStatus(extensionId)
+            ?? ResolveExtensionRuntime()?.Status(extensionId);
+        if (live is not null)
         {
             return live.Phase switch
             {
@@ -493,10 +512,24 @@ public sealed partial class SettingsPageViewModel
     public void ResetOrRetryPlugin(PluginItemViewModel? item)
     {
         if (item is null || !item.IsOffered) return;
+        var host = ResolveExtensionHost();
         var runtime = ResolveExtensionRuntime();
         try
         {
-            if (runtime is not null)
+            if (host is not null)
+            {
+                if (item.Phase == ExtensionPhase.Failed)
+                {
+                    Task.Run(() => host.RetryExtensionAsync(item.Id)).GetAwaiter().GetResult();
+                    item.StatusMessage = "已重试加载";
+                }
+                else
+                {
+                    Task.Run(() => host.ResetExtensionAsync(item.Id)).GetAwaiter().GetResult();
+                    item.StatusMessage = "已恢复默认";
+                }
+            }
+            else if (runtime is not null)
             {
                 if (item.Phase == ExtensionPhase.Failed)
                 {
@@ -528,10 +561,15 @@ public sealed partial class SettingsPageViewModel
     {
         if (item is null || !item.IsOffered) return;
         var next = !item.IsEnabled;
+        var host = ResolveExtensionHost();
         var runtime = ResolveExtensionRuntime();
         try
         {
-            if (runtime is not null)
+            if (host is not null)
+            {
+                Task.Run(() => host.SetExtensionEnabledAsync(item.Id, next)).GetAwaiter().GetResult();
+            }
+            else if (runtime is not null)
             {
                 Task.Run(() => runtime.SetEnabledAsync(item.Id, next)).GetAwaiter().GetResult();
             }

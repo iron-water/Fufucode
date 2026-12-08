@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 using Avalonia.Controls;
 using Fufucode.App.Features.BrowserExperience;
 using Fufucode.App.Features.ExternalBrowser;
+using Fufucode.App.Features.Plugins;
 using Fufucode.App.Infrastructure;
 using Fufucode.App.Infrastructure.Browser;
 using Fufucode.App.ViewModels;
@@ -33,7 +34,7 @@ public partial class MainWindow
     internal BrowserSettingsViewModel BrowserSettingsForTesting => _browserSettings.ViewModel;
 
     private bool IsBrowserUsePluginEnabled => !_browserControlDisposed &&
-        _extensionHost?.Runtime.IsActive("agent.browser-use") == true;
+        _extensionHost?.IsExtensionAvailable(PluginAccess.BrowserUsePluginId) == true;
 
     private void InitializeBrowserSettings()
     {

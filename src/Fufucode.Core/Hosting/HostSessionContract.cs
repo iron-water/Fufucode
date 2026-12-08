@@ -165,7 +165,8 @@ public static class HostMcpTargets
 public sealed record HostExtensionsSnapshot(
     IReadOnlyList<HostExtension> Extensions,
     IReadOnlyList<ExtensionScanError> ScanErrors,
-    string? ActiveProject);
+    string? ActiveProject,
+    IReadOnlyList<string>? AvailableBackends = null);
 
 public sealed record HostExtensionIdArgs(string Id);
 public sealed record HostExtensionEnableArgs(string Id, bool Enabled);
@@ -268,3 +269,28 @@ public sealed record HostBrowserRelayClaimResult(bool Ok, string? BrowserId, str
 public sealed record HostBrowserRelayReleaseArgs(string AgentId);
 
 public sealed record HostBrowserRelayReleaseResult(bool Released);
+
+// ── 无头扩展宿主服务代理契约（定时任务 / 语音朗读） ────────────────────────
+
+public sealed record HostSchedulesSnapshot(
+    bool Available,
+    IReadOnlyList<ScheduledTaskItem> Tasks,
+    string? LoadError = null);
+
+public sealed record HostSchedulesSaveArgs(IReadOnlyList<ScheduledTaskItem> Tasks);
+
+public sealed record HostScheduleClaimArgs(string Id, string State);
+
+public sealed record HostScheduleClaimResult(bool Claimed);
+
+public sealed record HostSpeechStatus(
+    bool Available,
+    bool IsSpeaking,
+    bool IsPaused,
+    int Rate,
+    int Volume,
+    string Status);
+
+public sealed record HostSpeechSpeakArgs(string Text, int? Rate = null, int? Volume = null);
+
+public sealed record HostSpeechConfigureArgs(int? Rate = null, int? Volume = null);

@@ -1119,6 +1119,113 @@ await Case("snapshot: preserves running and completed tool status on unfinalized
     await ReadUntilSettledAsync(b, info.Id);
 });
 
+await Case("closure-app-ext: face-only runtime skips fumo parts and FumoHost proxies schedules, speech and backends", async () =>
+{
+    var root = Fixture.NewRoot("face-only-ext");
+    try
+    {
+        var extRoot = Directory.CreateDirectory(Path.Combine(root, "ext")).FullName;
+        var dataRoot = Directory.CreateDirectory(Path.Combine(root, "data")).FullName;
+
+        // 1. Face-only ExtensionRuntime (LoadFumoParts = false, WatchState = false, ActivationFilter = faces.app only)
+        //    must NEVER activate pure-fumo extensions and must NEVER load fumo parts of dual extensions.
+        var pureFumoDir = Directory.CreateDirectory(Path.Combine(extRoot, "pure-fumo")).FullName;
+        File.WriteAllText(Path.Combine(pureFumoDir, "manifest.json"), """
+            { "sdk": 2, "id": "fixture.pure-fumo", "version": "1.0.0", "name": "Pure Fumo", "category": "tool", "enabledByDefault": true, "fumo": "Missing.dll" }
+            """);
+        var dualDir = Directory.CreateDirectory(Path.Combine(extRoot, "dual")).FullName;
+        File.WriteAllText(Path.Combine(dualDir, "manifest.json"), """
+            { "sdk": 2, "id": "fixture.dual", "version": "1.0.0", "name": "Dual", "category": "workspace", "enabledByDefault": true, "fumo": "MissingFumo.dll", "faces": { "app": "MissingApp.dll" } }
+            """);
+
+        var pureFumoActivated = 0;
+        var dualFaceActivated = 0;
+        await using (var appRuntime = new ExtensionRuntime(new()
+        {
+            DataRoot = dataRoot,
+            Face = ExtensionFaces.App,
+            Roots = [extRoot],
+            LoadFumoParts = false,
+            WatchState = false,
+            ActivationFilter = p => p.Manifest.FaceAssembly(ExtensionFaces.App) is not null,
+            Factories = new Dictionary<string, Func<IReadOnlyList<IExtension>>>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["fixture.pure-fumo"] = () => [new CountingFixtureExtension(() => Interlocked.Increment(ref pureFumoActivated))],
+                ["fixture.dual"] = () => [new CountingFixtureExtension(() => Interlocked.Increment(ref dualFaceActivated))],
+            },
+        }))
+        {
+            await appRuntime.StartAsync(projectPath: null);
+            Assert(!appRuntime.IsWatchEnabled && !appRuntime.LoadsFumoParts, "face-only 运行时关闭文件监视与 fumo 部件加载");
+            Assert(pureFumoActivated == 0, "纯 fumo 扩展不得在 App 端激活");
+            Assert(dualFaceActivated == 1, "带 faces.app 的扩展在 App 端正常激活");
+        }
+
+        // Also verify real StartLockedAsync skips MissingFumo.dll (absent) when LoadFumoParts = false and goes straight to faces.app.
+        File.WriteAllBytes(Path.Combine(dualDir, "MissingApp.dll"), [0x01, 0x02]);
+        await using (var realLoadCheck = new ExtensionRuntime(new()
+        {
+            DataRoot = dataRoot,
+            Face = ExtensionFaces.App,
+            Roots = [extRoot],
+            LoadFumoParts = false,
+            WatchState = false,
+            ActivationFilter = p => p.Manifest.FaceAssembly(ExtensionFaces.App) is not null,
+        }))
+        {
+            await realLoadCheck.StartAsync(projectPath: null);
+            var dualStatus = realLoadCheck.Status("fixture.dual");
+            Assert(dualStatus is { Phase: ExtensionPhase.Failed } &&
+                   !dualStatus.Error!.Contains("扩展程序集不存在", StringComparison.Ordinal),
+                $"LoadFumoParts=false 时应跳过不存在的 fumo 部件，直接尝试加载 faces.app（实际错误：{dualStatus?.Error}）");
+        }
+
+        // 2. FumoHost serves schedules, speech, and availableBackends over WS RPC.
+        var hostExtRoot = Directory.CreateDirectory(Path.Combine(root, "host-ext")).FullName;
+        var servicesDir = Directory.CreateDirectory(Path.Combine(hostExtRoot, "services")).FullName;
+        File.WriteAllText(Path.Combine(servicesDir, "manifest.json"), """
+            { "sdk": 2, "id": "fixture.host-services", "version": "1.0.0", "name": "Host Services", "category": "service", "enabledByDefault": true, "fumo": "Stub.dll" }
+            """);
+        var speechFixture = new FakeSpeechService();
+        var scheduleFixture = new InMemoryScheduleStore();
+        var hostLayout = new AppDataLayout(Directory.CreateDirectory(Path.Combine(root, "host-data")).FullName);
+        await using var hostRuntime = await HostRuntime.StartAsync(new(hostLayout)
+        {
+            ExtensionRoots = [hostExtRoot],
+            ExtensionFactories = new Dictionary<string, Func<IReadOnlyList<IExtension>>>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["fixture.host-services"] = () => [new HostServicesFixtureExtension(scheduleFixture, speechFixture)],
+            },
+            SchedulePollInterval = TimeSpan.Zero,
+        });
+
+        var hostClient = new RemoteHostClient(new RemoteSessionOptions(hostLayout, "app-ext") { StartHost = false });
+        var extSnap = await hostClient.ListExtensionsAsync();
+        Assert(extSnap.AvailableBackends is { Count: > 0 } && extSnap.AvailableBackends.Contains("fumo"),
+            "extensions.list 应返回宿主侧权威的可用后端列表");
+
+        var remoteSchedules = new RemoteScheduleStore(hostClient);
+        var item = new ScheduledTaskItem("task-1", "s-1", DateTimeOffset.UtcNow.AddMinutes(5), "ping", AutoRun: false);
+        remoteSchedules.Mutate(tasks => [.. tasks, item]);
+        Assert(remoteSchedules.Tasks.Count == 1 && remoteSchedules.Tasks[0].Id == "task-1", "RemoteScheduleStore 应经 FumoHost 保存并回读计划任务");
+        Assert(remoteSchedules.TryClaim("task-1", "ready") && remoteSchedules.Tasks[0].State == "ready", "RemoteScheduleStore.TryClaim 应经 FumoHost 原子更新");
+
+        var remoteSpeech = new RemoteSpeechService(hostClient);
+        var initialSpeech = await hostClient.SpeechStatusAsync();
+        Assert(initialSpeech.Available && initialSpeech.Status == "就绪", "host.speech.status 应返回宿主语音扩展状态");
+        remoteSpeech.ApplyStatus(initialSpeech);
+        await remoteSpeech.SpeakAsync("你好世界");
+        Assert(speechFixture.LastSpoken == "你好世界", "RemoteSpeechService.SpeakAsync 应通过 FumoHost 调用无头语音扩展");
+        await remoteSpeech.PauseAsync();
+        Assert(remoteSpeech.IsPaused && speechFixture.IsPaused, "PauseAsync 应同步到宿主语音扩展");
+        await remoteSpeech.ResumeAsync();
+        Assert(!remoteSpeech.IsPaused && !speechFixture.IsPaused, "ResumeAsync 应同步到宿主语音扩展");
+        remoteSpeech.Stop();
+        Assert(speechFixture.StopCount == 1, "Stop 应通过 FumoHost 停止朗读");
+    }
+    finally { Fixture.TryDelete(root); }
+});
+
 await Case("process: client starts FumoHost on demand and stops it", async () =>
 {
     var executable = Path.Combine(AppContext.BaseDirectory,
@@ -1406,6 +1513,76 @@ namespace Fufucode.Daemon.Tests
                 }
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Thread.Sleep(200); }
             }
+        }
+    }
+
+    internal sealed class CountingFixtureExtension(Action onActivate) : IExtension
+    {
+        public Task ActivateAsync(IExtensionScope scope, CancellationToken cancellationToken)
+        {
+            onActivate();
+            return Task.CompletedTask;
+        }
+    }
+
+    internal sealed class FakeSpeechService : ISpeechService
+    {
+        public bool IsSpeaking { get; private set; }
+        public bool IsPaused { get; private set; }
+        public int Rate { get; set; }
+        public int Volume { get; set; } = 100;
+        public string Status { get; private set; } = "就绪";
+        public string? LastSpoken { get; private set; }
+        public int StopCount { get; private set; }
+        public event Action? Changed;
+
+        public Task SpeakAsync(string text)
+        {
+            LastSpoken = text;
+            IsSpeaking = true;
+            IsPaused = false;
+            Status = "正在朗读";
+            Changed?.Invoke();
+            return Task.CompletedTask;
+        }
+
+        public Task PauseAsync()
+        {
+            IsPaused = true;
+            Status = "已暂停";
+            Changed?.Invoke();
+            return Task.CompletedTask;
+        }
+
+        public Task ResumeAsync()
+        {
+            IsPaused = false;
+            Status = "正在朗读";
+            Changed?.Invoke();
+            return Task.CompletedTask;
+        }
+
+        public void Stop()
+        {
+            StopCount++;
+            IsSpeaking = false;
+            IsPaused = false;
+            Status = "已停止";
+            Changed?.Invoke();
+        }
+
+        public void Dispose() { }
+    }
+
+    internal sealed class HostServicesFixtureExtension(IScheduleStore schedules, ISpeechService speech) : IExtension
+    {
+        public IReadOnlyList<Type> Provides => [typeof(IScheduleStore), typeof(ISpeechService)];
+
+        public Task ActivateAsync(IExtensionScope scope, CancellationToken cancellationToken)
+        {
+            scope.Provide(schedules);
+            scope.Provide(speech);
+            return Task.CompletedTask;
         }
     }
 }

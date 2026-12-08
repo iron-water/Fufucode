@@ -22,6 +22,9 @@ public sealed record ExtensionRuntimeOptions
     /// <summary>是否监视 extensions.json 以接收其他进程的启停。</summary>
     public bool WatchState { get; init; } = true;
 
+    /// <summary>是否在当前进程加载扩展的 <c>fumo</c> 无头部件；仅渲染界面部件的客户端（如桌面 App）设为 false，把无头部件统一交给 <c>FumoHost</c>。</summary>
+    public bool LoadFumoParts { get; init; } = true;
+
     /// <summary>可选激活过滤器：返回 false 的扩展仍保留在目录清单中，但不在此进程激活（例如客户端跳过由 FumoHost 托管的纯无头扩展）。</summary>
     public Func<ExtensionPackage, bool>? ActivationFilter { get; init; }
 }
@@ -81,6 +84,8 @@ public sealed class ExtensionRuntime : IAsyncDisposable
 
     public string? Face => _options.Face;
     public string DataRoot => _options.DataRoot;
+    public bool IsWatchEnabled => _options.WatchState;
+    public bool LoadsFumoParts => _options.LoadFumoParts;
     public KernelServices Services { get; } = new();
     public ExtensionStateStore State { get; }
     public ExtensionProject Project { get; } = new(null);
@@ -120,6 +125,14 @@ public sealed class ExtensionRuntime : IAsyncDisposable
     {
         Project.Set(projectPath);
         return Task.CompletedTask;
+    }
+
+    /// <summary>从磁盘重读 extensions.json 并按最新启用态收敛（供关闭文件监视的客户端在宿主演变更后主动同步）。</summary>
+    public async Task ReloadStateAsync(CancellationToken cancellationToken = default)
+    {
+        State.Reload();
+        if (!_started || _disposed) return;
+        await ConvergeAsync(cancellationToken).ConfigureAwait(false);
     }
 
     public async Task SetEnabledAsync(string id, bool enabled, CancellationToken cancellationToken = default)
@@ -294,8 +307,9 @@ public sealed class ExtensionRuntime : IAsyncDisposable
             {
                 loadContext = new ExtensionLoadContext(package.Id, package.Directory);
                 var list = new List<IExtension>();
-                if (package.Manifest.Fumo is { } fumo) list.Add(loadContext.CreatePart(fumo));
-                if (package.Manifest.FaceAssembly(Face) is { } face && !string.Equals(face, package.Manifest.Fumo, StringComparison.OrdinalIgnoreCase))
+                if (_options.LoadFumoParts && package.Manifest.Fumo is { } fumo) list.Add(loadContext.CreatePart(fumo));
+                if (package.Manifest.FaceAssembly(Face) is { } face &&
+                    (!_options.LoadFumoParts || !string.Equals(face, package.Manifest.Fumo, StringComparison.OrdinalIgnoreCase)))
                     list.Add(loadContext.CreatePart(face));
                 parts = list;
             }

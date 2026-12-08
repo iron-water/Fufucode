@@ -242,6 +242,27 @@ internal sealed class HostConnection(HostRuntime runtime, WebSocket socket) : IF
                 var rel = Args<HostBrowserRelayReleaseArgs>(request);
                 return runtime.BrowserRelay?.ReleaseBrowser(rel.AgentId) ?? new HostBrowserRelayReleaseResult(false);
             }
+            case HostProtocol.Ops.SchedulesList:
+                return runtime.ExtensionService.ReadSchedules();
+            case HostProtocol.Ops.SchedulesSave:
+                return runtime.ExtensionService.SaveSchedules(Args<HostSchedulesSaveArgs>(request).Tasks);
+            case HostProtocol.Ops.SchedulesClaim:
+            {
+                var claim = Args<HostScheduleClaimArgs>(request);
+                return runtime.ExtensionService.ClaimSchedule(claim.Id, claim.State);
+            }
+            case HostProtocol.Ops.SpeechStatus:
+                return runtime.ExtensionService.ReadSpeechStatus();
+            case HostProtocol.Ops.SpeechSpeak:
+                return await runtime.ExtensionService.SpeakAsync(Args<HostSpeechSpeakArgs>(request), token).ConfigureAwait(false);
+            case HostProtocol.Ops.SpeechPause:
+                return await runtime.ExtensionService.PauseSpeechAsync().ConfigureAwait(false);
+            case HostProtocol.Ops.SpeechResume:
+                return await runtime.ExtensionService.ResumeSpeechAsync().ConfigureAwait(false);
+            case HostProtocol.Ops.SpeechStop:
+                return runtime.ExtensionService.StopSpeech();
+            case HostProtocol.Ops.SpeechConfigure:
+                return runtime.ExtensionService.ConfigureSpeech(Args<HostSpeechConfigureArgs>(request));
         }
 
         // 其余操作都落在一个活会话上：钉住它，执行期间不被闲置卸载。
