@@ -124,10 +124,16 @@ internal sealed partial class HubSession
     /// 新模型不接受时保留会话自己的级别（状态里如实可见）。
     /// </summary>
     public Task ConfigureAsync(string? model, string? thinking, string? mode, CancellationToken cancellationToken,
-        int? maxIterations = null) =>
+        int? maxIterations = null, string? restoreCheckpointId = null) =>
         MaintainAsync(async () =>
         {
             if (maxIterations is > 0) SetMaxIterations(maxIterations);
+            if (!string.IsNullOrWhiteSpace(restoreCheckpointId) &&
+                Session.Chat is NativeCSharpChatSession nativeWithTimeline &&
+                nativeWithTimeline.WorkspaceTimeline is { } timeline)
+            {
+                await timeline.History.RestoreAsync(restoreCheckpointId, cancellationToken).ConfigureAwait(false);
+            }
             var changed = false;
             var isNative = Session.Session.Backend == BackendId.NativeCSharp;
             if (!string.IsNullOrWhiteSpace(model) && Session.Chat.CurrentModel != model)

@@ -79,6 +79,7 @@ internal sealed partial class HubSession : IAsyncDisposable
         if (chat is IExecutionModeSession modes) modes.ExecutionModeChanged += OnModeChanged;
         if (chat is NativeCSharpChatSession observed) observed.BackgroundCommandsChanged += OnBackgroundCommandsChanged;
         AttachInteraction();
+        _services.Bridges.Attach(Info.Id, this);
     }
 
     public PersistentSession Session { get; }
@@ -391,8 +392,48 @@ internal sealed partial class HubSession : IAsyncDisposable
             : queue.QueuedTexts.Select((text, i) => new HostQueueItem(text, queue.Steering is { } s && i < s.Count && s[i]))
                 .ToArray();
 
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, TaskCompletionSource<PureToolResult>> _pendingDelegatedTools = new(StringComparer.Ordinal);
+
+    internal void EmitCheckpoint(string workingDirectory, string checkpointId) =>
+        Publish(HostProtocol.Frames.Checkpoint, HostProtocol.ToElement(new HostCheckpointNotice(workingDirectory, checkpointId)));
+
+    internal async Task<PureToolResult> InvokeDelegatedToolAsync(PureToolCall call, CancellationToken cancellationToken)
+    {
+        var callId = string.IsNullOrWhiteSpace(call.Id) ? Guid.NewGuid().ToString("N") : call.Id;
+        var tcs = new TaskCompletionSource<PureToolResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _pendingDelegatedTools[callId] = tcs;
+        try
+        {
+            lock (_gate)
+            {
+                if (_closed) return new PureToolResult(callId, false, "会话已关闭。");
+                if (_subscribers.Count == 0) return new PureToolResult(callId, false, "委派工具所属的客户端未订阅该会话。");
+                Emit(HostProtocol.Frames.ToolCall, HostProtocol.ToElement(new HostToolCallRequest(callId, call.Name, call.ArgumentsJson)));
+            }
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
+            using var reg = linked.Token.Register(() => tcs.TrySetResult(new PureToolResult(callId, false, "委派工具调用已取消。")));
+            return await tcs.Task.ConfigureAwait(false);
+        }
+        finally
+        {
+            _pendingDelegatedTools.TryRemove(callId, out _);
+        }
+    }
+
+    public bool CompleteDelegatedTool(HostToolCallResultArgs args)
+    {
+        if (!_pendingDelegatedTools.TryRemove(args.CallId, out var tcs)) return false;
+        return tcs.TrySetResult(new PureToolResult(args.CallId, args.Success, args.Output));
+    }
+
     public async ValueTask DisposeAsync()
     {
+        _services.Bridges.Detach(Info.Id, this);
+        foreach (var (callId, tcs) in _pendingDelegatedTools)
+        {
+            if (_pendingDelegatedTools.TryRemove(callId, out _))
+                tcs.TrySetResult(new PureToolResult(callId, false, "会话已关闭。"));
+        }
         lock (_gate)
         {
             if (_closed) return;

@@ -110,6 +110,9 @@ public sealed partial class PersistentSessionManager
     public Func<ProjectRecord, SessionRecord, ChatKernelBinding> BindKernel { get; set; } =
         (project, _) => new(new("chat", project.Path));
 
+    /// <summary>可选工作目录覆写（例如受管隔离工作树）；非空时第三方后端与原生会话均以此目录作为工作区。</summary>
+    public Func<ProjectRecord, SessionRecord, string?>? ResolveWorkingDirectory { get; set; }
+
     /// <summary>
     /// 允许多个客户端（如 Desktop App 与 FUI）并发打开同一原生 FUMO 会话：
     /// 写入仍由 <see cref="SessionTurnLock"/> 按回合互斥，避免互相覆盖或闲置锁死。
@@ -560,7 +563,8 @@ public sealed partial class PersistentSessionManager
                 environment["HTTPS_PROXY"] = proxy;
             }
             var rpcOptions = new RpcSessionOptions(RequireApprovalBridge: _requireApprovalBridge, DiagnosticSink: diagnosticLog);
-            var spec = new BackendProcessSpec(profile.Executable, args, project.Path, environment, session.Backend);
+            var workingDirectory = ResolveWorkingDirectory?.Invoke(project, session) ?? project.Path;
+            var spec = new BackendProcessSpec(profile.Executable, args, workingDirectory, environment, session.Backend);
             var factory = (_clientFactoryFactory ?? Backends.CreateRpcFactory)(spec)
                 ?? throw new InvalidOperationException(
                     $"后端 '{session.Backend}' 的扩展未安装或未启用；请在扩展页启用对应后端，或改用默认的 FUMO 原生内核。");
@@ -743,10 +747,11 @@ public sealed partial class PersistentSessionManager
                     $"后端扩展 '{session.Backend}' 未安装或未启用。请在扩展页启用，或改用 FUMO 原生内核。");
             var file = Path.Combine(sessionDirectory, session.Id + ".json");
 
+            var workingDirectory = ResolveWorkingDirectory?.Invoke(project, session) ?? project.Path;
             PersistentSession? opened = null;
             var result = await factory.OpenAsync(new BackendSessionOpenRequest(
                 session.Id,
-                project.Path,
+                workingDirectory,
                 sessionDirectory,
                 file,
                 createNew,

@@ -51,6 +51,8 @@ public sealed record GraphOptions
     public int BudgetMinutes { get; init; } = 60;
     public double ComputeQuota { get; init; } = 1;
     public string Model { get; init; } = "";
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Backend { get; init; }
     public int ScanDepth { get; init; } = 6;
     public int ValidationTimeoutSeconds { get; init; } = 120;
     public GraphSupervisionLevel Supervision { get; init; } = GraphSupervisionLevel.Standard;

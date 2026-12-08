@@ -52,6 +52,8 @@ public sealed record GraphIndependentReviewPolicy
     public bool Required { get; init; }
     public GraphVerificationRisk OnRisk { get; init; }
     public string? Model { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Backend { get; init; }
     public bool RequireDifferentModel { get; init; }
     public int PatchCharacters { get; init; } = 30000;
 }

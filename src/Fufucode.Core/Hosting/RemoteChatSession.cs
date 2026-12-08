@@ -101,6 +101,8 @@ public sealed class RemoteChatSession : IChatSession, IQueuedChatSession, IChatA
     public event Action<HostSnapshot>? Resynced;
     public event Action<HostSent>? SentObserved;
     public event Action<HostApprovalClosed>? ApprovalResolved;
+    public event Action<HostToolCallRequest>? ToolCallRequested;
+    public event Action<HostCheckpointNotice>? CheckpointObserved;
 
     public Task SendAsync(string text, CancellationToken cancellationToken = default) =>
         SendCoreAsync(text, images: null, imageHashes: null, cancellationToken);
@@ -242,6 +244,14 @@ public sealed class RemoteChatSession : IChatSession, IQueuedChatSession, IChatA
                     var raw = JsonSerializer.SerializeToElement(new { method = "notify", message = n.Value.Text });
                     ExtensionUiNotification?.Invoke(new PiExtensionUiRequestEvent(_generation, Guid.NewGuid().ToString("N"), "notify", raw));
                 }
+                break;
+
+            case RemoteUpdate.ToolCall tc:
+                ToolCallRequested?.Invoke(tc.Value);
+                break;
+
+            case RemoteUpdate.Checkpoint cp:
+                CheckpointObserved?.Invoke(cp.Value);
                 break;
 
             case RemoteUpdate.Resynced r:

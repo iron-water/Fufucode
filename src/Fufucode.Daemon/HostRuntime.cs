@@ -40,6 +40,14 @@ internal sealed record HostRuntimeOptions(AppDataLayout Layout)
 
     /// <summary>H7：测试或无头模式下自动批准非阻止的外部浏览器动作。</summary>
     public bool BrowserRelayAutoApprove { get; init; }
+
+    /// <summary>可选外部后端可执行文件覆写（测试接缝；null 时自动经 ToolchainCatalog 探测）。</summary>
+    public string? PiNodePath { get; init; }
+    public string? PiCliPath { get; init; }
+    public string? OmpExecutablePath { get; init; }
+    public string? ClaudeExecutablePath { get; init; }
+    public string? CodexExecutablePath { get; init; }
+    public string? DshExecutablePath { get; init; }
 }
 
 internal sealed class HostAlreadyRunningException(string dataRoot)
@@ -112,9 +120,18 @@ internal sealed class HostRuntime : IAsyncDisposable
         HostRuntime? runtime = null;
         try
         {
-            // 外部后端只经扩展挂载；显式空路径关闭 Core 自己的探测，与 FUI 一致。
-            var manager = new PersistentSessionManager("", "", layout, ompExecutablePath: "", claudeExecutablePath: "",
-                codexExecutablePath: "", dshExecutablePath: "") { ClientName = "host" };
+            // 外部后端工厂由扩展运行时按启停动态挂载；运行时路径经统一工具链目录解析（测试可显式覆写）。
+            var piDetect = Fufucode.Core.Runtimes.ToolchainCatalog.Detect(layout, "pi");
+            var piNode = options.PiNodePath ?? piDetect.ManagedPath ?? piDetect.SystemPath ?? string.Empty;
+            var piCli = options.PiCliPath ?? piDetect.ScriptPath ?? string.Empty;
+            var ompExe = options.OmpExecutablePath ?? Fufucode.Core.Runtimes.ToolchainCatalog.Detect(layout, "omp").ManagedPath
+                ?? Fufucode.Core.Runtimes.ToolchainCatalog.Detect(layout, "omp").SystemPath ?? string.Empty;
+            var claudeExe = options.ClaudeExecutablePath ?? PersistentSessionManager.ResolveClaudeExecutable(layout) ?? string.Empty;
+            var codexExe = options.CodexExecutablePath ?? PersistentSessionManager.ResolveCodexExecutable(layout) ?? string.Empty;
+            var dshExe = options.DshExecutablePath ?? PersistentSessionManager.ResolveDshExecutable(layout) ?? string.Empty;
+
+            var manager = new PersistentSessionManager(piNode, piCli, layout, ompExecutablePath: ompExe,
+                claudeExecutablePath: claudeExe, codexExecutablePath: codexExe, dshExecutablePath: dshExe) { ClientName = "host" };
             SessionHub? hubRef = null;
             HostExtensionService? extServiceRef = null;
             extensions = new ExtensionRuntime(new()
@@ -124,19 +141,60 @@ internal sealed class HostRuntime : IAsyncDisposable
                 Factories = options.ExtensionFactories,
                 Interaction = () => extServiceRef?.CreateInteraction(),
             });
-            extServiceRef = new HostExtensionService(extensions, () => hubRef, log,
-                () => Enum.GetValues<BackendId>()
-                    .Where(manager.IsBackendAvailable)
-                    .Select(BackendCapabilities.StorageId)
-                    .ToArray());
             resources = new HostResourcePool(layout.Root, extensions.Services, options.MaxConcurrentTurns, options.TokenBudget);
             var services = new HostServices(manager, extensions, resources, log);
+            extServiceRef = new HostExtensionService(extensions, () => hubRef, log,
+                () => Enum.GetValues<BackendId>()
+                    .Where(services.IsBackendAvailable)
+                    .Select(BackendCapabilities.StorageId)
+                    .ToArray());
             manager.Backends = extensions.Backends;
+            manager.ResolveWorkingDirectory = (_, session) =>
+                services.Launches.Bind(session.Id)?.Execution?.Workspace?.WorkingDirectory;
             manager.BindKernel = (project, session) =>
             {
                 var launch = services.Launches.Bind(session.Id);
-                return extensions.Bind(new KernelHost("host", project.Path)
-                    { ProcessEnvironment = launch?.Environment, CheckpointsMode = launch?.CheckpointsMode });
+                var exec = launch?.Execution;
+                var workingDir = exec?.Workspace?.WorkingDirectory ?? project.Path;
+                var allowedEffects = exec?.AllowedEffects ?? ToolEffect.All;
+                var allowedNames = exec?.AllowedToolNames is { Count: > 0 } names
+                    ? new HashSet<string>(names, StringComparer.Ordinal)
+                    : null;
+                Func<CapabilityDescriptor, bool>? authorize = null;
+                if (exec is not null && (exec.BlockAllTools || allowedNames is not null || exec.PlanSafeOnly))
+                {
+                    authorize = d =>
+                    {
+                        if (exec.BlockAllTools) return false;
+                        if (allowedNames is not null && !allowedNames.Contains(d.Name)) return false;
+                        if (exec.PlanSafeOnly && !d.PlanSafe) return false;
+                        return true;
+                    };
+                }
+                WorkspaceIdentity? wi = exec?.Workspace is { TaskId.Length: > 0 } ws
+                    ? new WorkspaceIdentity(project.Path, project.Id, ws.BaseCommit, ws.TaskId, ws.WorkingDirectory)
+                    : null;
+                Func<IEnumerable<ICapabilityProvider>>? delegated = exec?.DelegatedTools is { Count: > 0 } specs
+                    ? () => [services.Bridges.CreateDelegatedProvider(session.Id, specs)]
+                    : null;
+                var kernelHost = new KernelHost(exec?.Identity ?? "host", workingDir, allowedEffects)
+                {
+                    ProcessEnvironment = launch?.Environment,
+                    CheckpointsMode = launch?.CheckpointsMode,
+                    WorkspaceIdentity = wi,
+                    ManagedWorkspace = exec?.Workspace?.ManagedWorkspace == true,
+                    CheckpointPerRound = exec?.Workspace?.CheckpointPerRound == true,
+                    GrantCeiling = exec?.GrantCeiling ?? ModelGrant.All,
+                    Budget = new KernelBudget(launch?.MaxIterations, exec?.BudgetMinutes is > 0 ? TimeSpan.FromMinutes(exec.BudgetMinutes.Value) : null),
+                    RoundCheckpoint = exec?.Workspace?.CheckpointPerRound == true
+                        ? id => services.Bridges.NotifyCheckpoint(session.Id, workingDir, id)
+                        : null,
+                    CapabilityProviders = delegated,
+                    Authorize = authorize,
+                };
+                return exec?.BlockAllTools == true
+                    ? new ChatKernelBinding(kernelHost)
+                    : extensions.Bind(kernelHost);
             };
             await extensions.StartAsync(null, cancellationToken).ConfigureAwait(false);
 

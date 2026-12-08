@@ -111,7 +111,7 @@ internal sealed class SessionHub(HostServices services, TimeSpan idleGrace) : IA
             manager.SetProjectTrustDecision(path, ProjectTrustDecision.Trust);
         }
         var backend = string.IsNullOrWhiteSpace(args.Backend) ? manager.PreferredBackend : BackendCapabilities.Parse(args.Backend);
-        if (!manager.IsBackendAvailable(backend))
+        if (!services.IsBackendAvailable(backend))
             throw new InvalidOperationException($"后端 '{BackendCapabilities.For(backend).Name}' 未安装或不可用。");
         HubSession session;
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -119,7 +119,7 @@ internal sealed class SessionHub(HostServices services, TimeSpan idleGrace) : IA
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             PersistentSession created;
-            using (services.Launches.Use(SessionLaunch.Of(args.Environment, args.CheckpointsMode)))
+            using (services.Launches.Use(SessionLaunch.Of(args.Environment, args.CheckpointsMode, args.MaxIterations, args.Execution)))
                 created = await manager.CreateAsync(path, args.Name, cancellationToken, backend).ConfigureAwait(false);
             session = Track(created);
         }
@@ -129,7 +129,7 @@ internal sealed class SessionHub(HostServices services, TimeSpan idleGrace) : IA
         {
             using (session.Pin())
                 await session.ConfigureAsync(args.Model, args.ThinkingLevel, args.ExecutionMode, cancellationToken,
-                        args.MaxIterations)
+                        args.MaxIterations, args.Execution?.Workspace?.RestoreCheckpointId)
                     .ConfigureAwait(false);
         }
         catch
