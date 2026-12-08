@@ -198,6 +198,7 @@ internal static class WorkbenchCustomizationSelfTest
             fileTab.ContextMenu.Close();
             ((MenuItem)fileTab.ContextMenu!.Items[0]!).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
             window.DockLayoutForTesting.Close("files");
+            chat.Input.Focus(); // 菜单项点击后焦点回到输入框，与真实用户的鼠标操作后状态一致。
             Check(window.DockLayoutForTesting.PinnedPages.Contains("files") && window.DockLayoutForTesting.Find("files") == DockZone.Left && !((MenuItem)fileTab.ContextMenu.Items[originalMenuItems - 1]!).IsEnabled,
                 "pinning through the tab menu prevents accidental closure");
             var restoredPins = WorkbenchLayoutState.Restore(window.DockLayoutForTesting.Serialize(), new[] { "overview", "files", "changes", "terminal" });
@@ -210,7 +211,7 @@ internal static class WorkbenchCustomizationSelfTest
             await window.ActionsForTesting.ExecuteAsync("navigate.back"); Check(vm.IsSettingsPage, "back restores previous native page");
             await window.ActionsForTesting.ExecuteAsync("navigate.forward"); Check(vm.IsChatPage, "forward restores next native page");
             await window.ActionsForTesting.ExecuteAsync("extensions"); await Ready();
-            Check(vm.IsSettingsPage, "extensions action opens the settings extension market");
+            Check(vm.IsSettingsPage && vm.Settings.SelectedCategory?.Id == "marketplace", "extensions action opens the settings extension market");
             await window.ActionsForTesting.ExecuteAsync("settings"); await Ready();
             await window.ActionsForTesting.ExecuteAsync("settings"); await Ready();
             window.KeyPress(Avalonia.Input.Key.Escape, Avalonia.Input.RawInputModifiers.None, Avalonia.Input.PhysicalKey.Escape, null); await Ready();
