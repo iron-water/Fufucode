@@ -39,7 +39,8 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
     private bool _closing;
     private Task? _shutdown;
 
-    private FumoTuiSession(RemoteSession remote, FumoClientRuntime runtime)
+    private FumoTuiSession(RemoteSession remote, FumoClientRuntime runtime,
+        IReadOnlyList<HostExtension>? hostExtensions = null)
     {
         _remote = remote;
         _runtime = runtime;
@@ -51,8 +52,15 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
         _projection = NewProjection(history);
         _background = snapshot.State.BackgroundCommands;
         lock (_gate) ApplySnapshotLocked(snapshot, announceHistory: false);
+        var reportedFailures = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (hostExtensions is not null)
+        {
+            foreach (var status in hostExtensions)
+                if (status.Phase == Fufucode.Core.Extensions.ExtensionPhase.Failed && reportedFailures.Add(status.Id))
+                    _events.Writer.TryWrite(new TuiEvent.Message("extension:" + status.Id, "info", $"扩展 {status.Id}：{status.Error}"));
+        }
         foreach (var status in runtime.Extensions.List())
-            if (status.Phase == Fufucode.Core.Extensions.ExtensionPhase.Failed)
+            if (status.Phase == Fufucode.Core.Extensions.ExtensionPhase.Failed && reportedFailures.Add(status.Id))
                 _events.Writer.TryWrite(new TuiEvent.Message("extension:" + status.Id, "info", $"扩展 {status.Id}：{status.Error}"));
         if (snapshot.State.PreviousRunInterrupted && !snapshot.State.Busy)
             _events.Writer.TryWrite(new TuiEvent.Status("上次运行已中断", false));
@@ -156,7 +164,10 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
                 !File.Exists(NativeSessionFactory.SessionFilePath(runtime.Layout, selected.ProjectId, selected.Id)))
                 await FuiHostCalls.Run(() => remote.SetModeAsync(FuiPermissionModes.FullAccess, ct));
             if (reusedEmpty) await SyncReusedEmptyDefaultsAsync(runtime.Settings.Current, remote, ct);
-            return new FumoTuiSession(remote, runtime);
+            IReadOnlyList<HostExtension>? hostExtensions = null;
+            try { hostExtensions = (await runtime.Host.ListExtensionsAsync(ct)).Extensions; }
+            catch (Exception ex) when (ex is not OperationCanceledException) { }
+            return new FumoTuiSession(remote, runtime, hostExtensions);
         }
         catch
         {

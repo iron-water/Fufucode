@@ -179,6 +179,46 @@ internal sealed class HostConnection(HostRuntime runtime, WebSocket socket) : IF
             case HostProtocol.Ops.Restart:
                 await hub.RestartAsync(Args<HostSessionArgs>(request).SessionId, token).ConfigureAwait(false);
                 return new { restarted = true };
+            case HostProtocol.Ops.Focus:
+            {
+                var id = Args<HostSessionArgs>(request).SessionId;
+                hub.SetFocused(id);
+                return new { focused = hub.FocusedSessionId, activeProject = runtime.Extensions.Project.Path };
+            }
+            case HostProtocol.Ops.ExtensionsList:
+                return runtime.ExtensionService.Snapshot();
+            case HostProtocol.Ops.ExtensionsSetEnabled:
+            {
+                var enable = Args<HostExtensionEnableArgs>(request);
+                return await runtime.ExtensionService.SetEnabledAsync(enable.Id, enable.Enabled, token).ConfigureAwait(false);
+            }
+            case HostProtocol.Ops.ExtensionsReset:
+                return await runtime.ExtensionService.ResetAsync(Args<HostExtensionIdArgs>(request).Id, token).ConfigureAwait(false);
+            case HostProtocol.Ops.ExtensionsRetry:
+                return await runtime.ExtensionService.RetryAsync(Args<HostExtensionIdArgs>(request).Id, token).ConfigureAwait(false);
+            case HostProtocol.Ops.ExtensionsRescan:
+                return await runtime.ExtensionService.RescanAsync(token).ConfigureAwait(false);
+            case HostProtocol.Ops.ExtensionsSetProject:
+                return await runtime.ExtensionService.SetProjectAsync(Args<HostProjectArgs>(request).ProjectPath).ConfigureAwait(false);
+            case HostProtocol.Ops.ExtensionsSettings:
+                return runtime.ExtensionService.ReadSettings(Args<HostExtensionIdArgs>(request).Id);
+            case HostProtocol.Ops.ExtensionsWriteSetting:
+                return await runtime.ExtensionService.WriteSettingAsync(Args<HostExtensionSettingWriteArgs>(request), token).ConfigureAwait(false);
+            case HostProtocol.Ops.ExtensionsPanels:
+                return runtime.ExtensionService.ReadPanels(Args<HostExtensionIdArgs>(request).Id);
+            case HostProtocol.Ops.ExtensionsRunPanelAction:
+                return await runtime.ExtensionService.RunPanelActionAsync(Args<HostExtensionPanelActionArgs>(request), token).ConfigureAwait(false);
+            case HostProtocol.Ops.ExtensionsDiagrams:
+                return runtime.ExtensionService.Diagrams();
+            case HostProtocol.Ops.ExtensionsRenderDiagram:
+                return runtime.ExtensionService.RenderDiagram(Args<HostDiagramRenderArgs>(request));
+            case HostProtocol.Ops.Resources:
+                return runtime.Resources.Snapshot();
+            case HostProtocol.Ops.WorkspaceAcquire:
+                return await runtime.Resources.AcquireWorkspaceAsync(Args<HostWorkspaceAcquireArgs>(request), token).ConfigureAwait(false);
+            case HostProtocol.Ops.WorkspaceRelease:
+                await runtime.Resources.ReleaseWorkspaceAsync(Args<HostWorkspaceReleaseArgs>(request)).ConfigureAwait(false);
+                return new { released = true };
         }
 
         // 其余操作都落在一个活会话上：钉住它，执行期间不被闲置卸载。

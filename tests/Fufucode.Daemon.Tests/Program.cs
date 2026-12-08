@@ -7,6 +7,7 @@ using Fufucode.App.Abstractions;
 using Fufucode.App.Streaming;
 using Fufucode.Core;
 using Fufucode.Core.Backend;
+using Fufucode.Core.Extensions;
 using Fufucode.Core.Hosting;
 using Fufucode.Daemon;
 using Fufucode.Daemon.Tests;
@@ -580,6 +581,212 @@ await Case("h3: session.restart unloads idle session and resyncs RemoteChatSessi
     AssertTimeline(snap, "before session restart", "Hello world");
 });
 
+await Case("h5: headless extensions, declarative settings/panels, diagrams, project focus & zero-client cron", async () =>
+{
+    var root = Fixture.NewRoot("h5");
+    var layout = new AppDataLayout(Path.Combine(root, "data"));
+    var extRoot = Directory.CreateDirectory(Path.Combine(root, "ext")).FullName;
+    var project = Directory.CreateDirectory(Path.Combine(root, "project")).FullName;
+    var otherProject = Directory.CreateDirectory(Path.Combine(root, "other")).FullName;
+    var extDir = Directory.CreateDirectory(Path.Combine(extRoot, "fixture-host-ext")).FullName;
+    File.WriteAllText(Path.Combine(extDir, "manifest.json"), JsonSerializer.Serialize(new
+    {
+        sdk = 2,
+        id = "fixture.host",
+        name = "宿主测试扩展",
+        version = "1.0.0",
+        category = "automation",
+        enabledByDefault = true,
+        fumo = "FixtureHost.dll",
+    }));
+
+    var scheduleStore = new InMemoryScheduleStore();
+    var settingValue = "initial";
+    var actionRuns = 0;
+    string? seenProject = null;
+    var factories = new Dictionary<string, Func<IReadOnlyList<IExtension>>>(StringComparer.OrdinalIgnoreCase)
+    {
+        ["fixture.host"] = () =>
+        [
+            new HostFixtureExtension(scheduleStore,
+                () => settingValue,
+                v => settingValue = v,
+                () => $"ran-{++actionRuns}",
+                p => seenProject = p)
+        ]
+    };
+
+    await using var model = new FakeModelServer();
+    var cred = "FUMOHOST_H5_" + Guid.NewGuid().ToString("N");
+    Environment.SetEnvironmentVariable(cred, "loopback-fixture");
+    new AppSettingsStore(layout).Update(s => s with
+    {
+        Endpoint = new CompatibleEndpoint("loopback", model.BaseUrl, "main-chat-model", cred, Api: ModelApi.OpenAiCompletions),
+    });
+
+    try
+    {
+        await using var runtime = await HostRuntime.StartAsync(new(layout)
+        {
+            ExtensionRoots = [extRoot],
+            ExtensionFactories = factories,
+            SchedulePollInterval = TimeSpan.FromMilliseconds(40),
+        });
+        var opts = new RemoteSessionOptions(layout, "fui") { StartHost = false };
+        var hostClient = new RemoteHostClient(opts);
+
+        var listed = await hostClient.ListExtensionsAsync();
+        Assert(listed.Extensions.Any(e => e.Id == "fixture.host" && e.Phase == ExtensionPhase.Active),
+            "宿主激活了无头扩展");
+
+        // Declarative settings read/write over RPC
+        var sections = await hostClient.ExtensionSettingsAsync("fixture.host");
+        Assert(sections.Single().Fields.Single().Value == "initial", "读取声明式设置初值");
+        var updated = await hostClient.WriteExtensionSettingAsync("fixture.host", "demo", "mode", "fast");
+        Assert(updated.Single().Fields.Single().Value == "fast" && settingValue == "fast", "写入声明式设置生效");
+
+        // Declarative data panel & action over RPC
+        var panels = await hostClient.ExtensionPanelsAsync("fixture.host");
+        Assert(panels.Single().PanelId == "status" && panels.Single().Actions.Single().Id == "ping", "读取声明式面板");
+        var actionOut = await hostClient.RunExtensionPanelActionAsync("fixture.host", "status", "ping");
+        Assert(actionOut == "ran-1", "执行面板动作返回真实结果");
+
+        // Diagram renderer over RPC
+        var diagInfo = await hostClient.DiagramsAsync();
+        Assert(diagInfo.Any(d => d.ExtensionId == "fixture.host" && d.Fences.Contains("fake-diag")), "列举图表渲染器");
+        var diagRes = await hostClient.RenderDiagramAsync(new("fake-diag", "A->B"));
+        Assert(diagRes.Supported && diagRes.Ok && Encoding.UTF8.GetString(Convert.FromBase64String(diagRes.DataBase64!)) == "svg:A->B",
+            "经宿主渲染图表");
+
+        // Enable/disable/reset lifecycle
+        var disabled = await hostClient.SetExtensionEnabledAsync("fixture.host", false);
+        Assert(disabled.Extensions.Single(e => e.Id == "fixture.host").Phase == ExtensionPhase.Disabled, "停用扩展");
+        var reset = await hostClient.ResetExtensionAsync("fixture.host");
+        Assert(reset.Extensions.Single(e => e.Id == "fixture.host").Phase == ExtensionPhase.Active, "重置回到默认启用");
+
+        // Create session, verify active project propagation, then disconnect ALL clients
+        string sessionId;
+        await using (var sess = await RemoteSession.CreateAsync(opts, new HostCreateArgs(project, Trust: true, ExecutionMode: "full")))
+        {
+            sessionId = sess.Id;
+            await hostClient.SetExtensionProjectAsync(otherProject);
+            Assert(seenProject == otherProject, "extensions.setProject 同步到 ExtensionContext.Project");
+            await hostClient.FocusSessionAsync(sessionId);
+            Assert(runtime.Hub.FocusedSessionId == sessionId &&
+                   string.Equals(runtime.Extensions.Project.Path, project, StringComparison.OrdinalIgnoreCase),
+                "session.focus 记录最近聚焦会话并切回该项目");
+        }
+
+        // Zero connected clients: enqueue an already-due AutoRun scheduled task and confirm FumoHost executes it!
+        Assert(runtime.Status().Sessions.All(s => s.Subscribers == 0), "当前无任何在线客户端");
+        scheduleStore.Save([new ScheduledTaskItem("cron-1", sessionId, DateTimeOffset.UtcNow.AddSeconds(-1), "cron hello", AutoRun: true)]);
+
+        var deadline = DateTime.UtcNow.AddSeconds(15);
+        while (DateTime.UtcNow < deadline &&
+               scheduleStore.Tasks.FirstOrDefault(t => t.Id == "cron-1")?.State != "accepted")
+            await Task.Delay(30);
+        Assert(scheduleStore.Tasks.Single().State == "accepted",
+            $"零客户端时定时任务应被宿主认领并派发，实为 {scheduleStore.Tasks.Single().State} ({scheduleStore.Tasks.Single().Error})");
+
+        // Wait for the turn to settle while still zero clients connected
+        while (DateTime.UtcNow < deadline && runtime.Hub.AnyBusy) await Task.Delay(30);
+        Assert(!runtime.Hub.AnyBusy, "定时任务回合已完成");
+
+        await using var reopened = await RemoteSession.OpenAsync(opts, sessionId);
+        AssertTimeline(reopened.Snapshot, "cron hello", "Hello world");
+    }
+    finally
+    {
+        Environment.SetEnvironmentVariable(cred, null);
+        Fixture.TryDelete(root);
+    }
+});
+
+await Case("h6: global resource pool enforces MaxConcurrentTurns across clients and reuses workspace views", async () =>
+{
+    var root = Fixture.NewRoot("h6");
+    var layout = new AppDataLayout(Path.Combine(root, "data"));
+    var project = Directory.CreateDirectory(Path.Combine(root, "project")).FullName;
+    await RunGitAsync(project, "init");
+    await RunGitAsync(project, "config", "user.email", "test@example.com");
+    await RunGitAsync(project, "config", "user.name", "Test");
+    File.WriteAllText(Path.Combine(project, "README.md"), "h6\n");
+    await RunGitAsync(project, "add", ".");
+    await RunGitAsync(project, "commit", "-m", "init");
+
+    await using var model = new FakeModelServer();
+    var cred = "FUMOHOST_H6_" + Guid.NewGuid().ToString("N");
+    Environment.SetEnvironmentVariable(cred, "loopback-fixture");
+    new AppSettingsStore(layout).Update(s => s with
+    {
+        Endpoint = new CompatibleEndpoint("loopback", model.BaseUrl, "main-chat-model", cred, Api: ModelApi.OpenAiCompletions),
+    });
+
+    try
+    {
+        await using var runtime = await HostRuntime.StartAsync(new(layout)
+        {
+            ExtensionRoots = [],
+            MaxConcurrentTurns = 1,
+            TokenBudget = 1_000_000,
+        });
+        var appOpts = new RemoteSessionOptions(layout, "app") { ClientId = "win-1", StartHost = false };
+        var fuiOpts = new RemoteSessionOptions(layout, "fui") { ClientId = "t1", StartHost = false };
+        var hostClient = new RemoteHostClient(appOpts);
+
+        await using var s1 = await RemoteSession.CreateAsync(appOpts, new HostCreateArgs(project, Trust: true, ExecutionMode: "full"));
+        await using var s2 = await RemoteSession.CreateAsync(fuiOpts, new HostCreateArgs(project, Trust: true, ExecutionMode: "full"));
+
+        var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        model.Hold = hold.Task;
+        await s1.SendAsync("turn-one");
+        await model.FirstChunkSent.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        // Second client submits on a different session while MaxConcurrentTurns = 1 -> waits in host pool!
+        var s2Send = s2.SendAsync("turn-two");
+        HostResourceSnapshot? snap = null;
+        var waitDeadline = DateTime.UtcNow.AddSeconds(5);
+        while (DateTime.UtcNow < waitDeadline)
+        {
+            snap = await hostClient.ResourcesAsync();
+            if (snap.ActiveTurns == 1 && snap.WaitingTurns == 1) break;
+            await Task.Delay(25);
+        }
+        Assert(snap is { MaxConcurrentTurns: 1, ActiveTurns: 1, WaitingTurns: 1 },
+            $"并发上限应挡住第二个会话：{snap}");
+        Assert(!s2Send.IsCompleted, "s2 在 s1 释放全局槽位前不得进入执行");
+
+        hold.SetResult();
+        await s2Send.WaitAsync(TimeSpan.FromSeconds(15));
+        await WaitStateAsync(s1, s => !s.Busy);
+        await WaitStateAsync(s2, s => !s.Busy);
+
+        var finalSnap = await hostClient.ResourcesAsync();
+        Assert(finalSnap.PeakConcurrentTurns == 1 && finalSnap.ActiveTurns == 0 && finalSnap.WaitingTurns == 0,
+            $"峰值并发应严格为 1 且结束后归零：{finalSnap}");
+
+        // Workspace pool reuse across clients (no duplicate clone/worktree)
+        var lease1 = await hostClient.AcquireWorkspaceAsync(new(project, "HEAD", "task-a", Trusted: true));
+        Assert(!lease1.Reused && Directory.Exists(lease1.ViewRoot), "首次获取创建新视图");
+        await hostClient.ReleaseWorkspaceAsync(lease1.LeaseId, reusable: true);
+
+        var fuiHostClient = new RemoteHostClient(fuiOpts);
+        var lease2 = await fuiHostClient.AcquireWorkspaceAsync(new(project, "HEAD", "task-b", Trusted: true));
+        Assert(lease2.Reused && string.Equals(lease2.ViewRoot, lease1.ViewRoot, StringComparison.OrdinalIgnoreCase),
+            "归还后的工作区视图应直接复用，不重复克隆");
+        await fuiHostClient.ReleaseWorkspaceAsync(lease2.LeaseId, reusable: false);
+
+        var wsSnap = await hostClient.ResourcesAsync();
+        Assert(wsSnap.WorkspaceCreates == 1 && wsSnap.WorkspaceReuses == 1 && wsSnap.ActiveWorkspaces == 0,
+            $"工作区池统计异常：{wsSnap}");
+    }
+    finally
+    {
+        Environment.SetEnvironmentVariable(cred, null);
+        Fixture.TryDelete(root);
+    }
+});
+
 await Case("process: client starts FumoHost on demand and stops it", async () =>
 {
     var executable = Path.Combine(AppContext.BaseDirectory,
@@ -699,8 +906,89 @@ static void AssertTimeline(HostSnapshot snapshot, string user, string assistant)
         $"快照含助手消息「{assistant}」");
 }
 
+static async Task RunGitAsync(string workingDirectory, params string[] args)
+{
+    var psi = new ProcessStartInfo("git")
+    {
+        WorkingDirectory = workingDirectory,
+        RedirectStandardOutput = true,
+        RedirectStandardError = true,
+        UseShellExecute = false,
+        CreateNoWindow = true,
+    };
+    foreach (var arg in args) psi.ArgumentList.Add(arg);
+    using var proc = Process.Start(psi) ?? throw new InvalidOperationException("failed to launch git");
+    var stderr = await proc.StandardError.ReadToEndAsync();
+    await proc.WaitForExitAsync();
+    if (proc.ExitCode != 0) throw new InvalidOperationException($"git {string.Join(' ', args)} failed: {stderr}");
+}
+
 namespace Fufucode.Daemon.Tests
 {
+    internal sealed class InMemoryScheduleStore : IScheduleStore
+    {
+        private readonly Lock _gate = new();
+        private List<ScheduledTaskItem> _tasks = [];
+        public IReadOnlyList<ScheduledTaskItem> Tasks { get { lock (_gate) return _tasks.ToArray(); } }
+        public string? LoadError => null;
+        public void Reload() { }
+        public void Save(IReadOnlyList<ScheduledTaskItem> tasks) { lock (_gate) _tasks = [.. tasks]; }
+        public bool TryClaim(string id, string state)
+        {
+            lock (_gate)
+            {
+                var idx = _tasks.FindIndex(t => t.Id == id && t.State == "pending");
+                if (idx < 0) return false;
+                _tasks[idx] = _tasks[idx] with { State = state };
+                return true;
+            }
+        }
+        public void Update(string id, Func<ScheduledTaskItem, ScheduledTaskItem> edit)
+        {
+            lock (_gate)
+            {
+                var idx = _tasks.FindIndex(t => t.Id == id);
+                if (idx >= 0) _tasks[idx] = edit(_tasks[idx]);
+            }
+        }
+        public void Mutate(Func<IReadOnlyList<ScheduledTaskItem>, IReadOnlyList<ScheduledTaskItem>> edit)
+        {
+            lock (_gate) _tasks = [.. edit(_tasks.ToArray())];
+        }
+    }
+
+    internal sealed class HostFixtureExtension(
+        IScheduleStore scheduleStore,
+        Func<string> readSetting,
+        Action<string> writeSetting,
+        Func<string> runAction,
+        Action<string?> onProject) : IExtension
+    {
+        public IReadOnlyList<Type> Provides => [typeof(IScheduleStore)];
+
+        public Task ActivateAsync(IExtensionScope scope, CancellationToken cancellationToken)
+        {
+            scope.Provide(scheduleStore);
+            onProject(scope.Context.Project.Path);
+            void Handler(string? path) => onProject(path);
+            scope.Context.Project.Changed += Handler;
+            scope.OnDispose(() => { scope.Context.Project.Changed -= Handler; return ValueTask.CompletedTask; });
+            scope.Contribute(new ExtensionSettingsSection("demo", "演示设置",
+            [
+                new ExtensionSettingField("mode", "模式", ExtensionSettingKind.Choice, readSetting,
+                    (v, _) => { writeSetting(v); return ValueTask.CompletedTask; }, ["initial", "fast"])
+            ]));
+            scope.Contribute(new ExtensionPanel("status", "状态面板", () => new ExtensionPanelSnapshot(
+                "状态",
+                [new ExtensionPanelMetric("任务", scheduleStore.Tasks.Count.ToString())],
+                ["row-1"],
+                [new ExtensionPanelAction("ping", "Ping", _ => ValueTask.FromResult(runAction()))])));
+            scope.AddDiagramRenderer(new DiagramRenderer(["fake-diag"], [".fdiag"], req =>
+                new DiagramRenderResult(true, "image/svg+xml", Encoding.UTF8.GetBytes("svg:" + req.SourceText), null)));
+            return Task.CompletedTask;
+        }
+    }
+
     /// <summary>每个用例独立的数据根、项目目录、假模型与进程内宿主。</summary>
     internal sealed class Fixture : IAsyncDisposable
     {

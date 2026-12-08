@@ -27,41 +27,70 @@ internal sealed partial class HubSession
             probedImages = await ProbeImagesAsync().ConfigureAwait(false);
         }
         // 刚落定的回合还没放手时，先等它，免得立即发送被误判为忙。
-        if (args.Delivery == HostDelivery.Immediate) await _settling.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+        IDisposable? acquiredSlot = null;
+        if (args.Delivery == HostDelivery.Immediate)
+        {
+            await _settling.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+            lock (_gate)
+            {
+                if (_closed) throw new InvalidOperationException("会话已卸载。");
+                RequireIdleLocked();
+            }
+            acquiredSlot = await _services.Resources.AcquireTurnSlotAsync(_lifetime.Token).ConfigureAwait(false);
+        }
 
         Task submitted;
         Origin origin;
-        lock (_gate)
+        try
         {
-            if (_closed) throw new InvalidOperationException("会话已卸载。");
-            if (expectedRevision is { } expected &&
-                (_turnRevision != expected || (probedImages is { } p && Session.Chat.CurrentModel != p.Model)))
-                throw new InvalidOperationException("模型或回合已切换；请重新发送。");
-            if (probedImages is { } checkedImages)
-                VerifyImagesAllowed(checkedImages.Model, checkedImages.Declared);
-            if (args.Delivery == HostDelivery.Immediate) RequireIdleLocked();
-            else RequireRunningLocked();
-            _turnRevision++;
-            origin = new(client, args.Text.Trim(), args.Delivery);
-            _origins.Add(origin);
-            var wasPending = _workerPending;
-            _workerPending = true;
-            try { submitted = Submit(args, images); }
-            catch
+            lock (_gate)
             {
-                _origins.Remove(origin);
-                _workerPending = wasPending;
-                throw;
+                if (_closed) throw new InvalidOperationException("会话已卸载。");
+                if (expectedRevision is { } expected &&
+                    (_turnRevision != expected || (probedImages is { } p && Session.Chat.CurrentModel != p.Model)))
+                    throw new InvalidOperationException("模型或回合已切换；请重新发送。");
+                if (probedImages is { } checkedImages)
+                    VerifyImagesAllowed(checkedImages.Model, checkedImages.Declared);
+                if (args.Delivery == HostDelivery.Immediate) RequireIdleLocked();
+                else RequireRunningLocked();
+                _turnRevision++;
+                origin = new(client, args.Text.Trim(), args.Delivery);
+                _origins.Add(origin);
+                var wasPending = _workerPending;
+                _workerPending = true;
+                try { submitted = Submit(args, images); }
+                catch
+                {
+                    _origins.Remove(origin);
+                    _workerPending = wasPending;
+                    throw;
+                }
+                if (acquiredSlot is not null)
+                {
+                    ReplaceTurnSlot(acquiredSlot);
+                    acquiredSlot = null;
+                }
             }
+        }
+        catch
+        {
+            acquiredSlot?.Dispose();
+            throw;
         }
         try { await submitted.ConfigureAwait(false); }
         catch
         {
+            var released = false;
             lock (_gate)
             {
                 _origins.Remove(origin);
-                if (_activity == SessionActivity.Idle && _queue.Count == 0) _workerPending = false;
+                if (_activity == SessionActivity.Idle && _queue.Count == 0)
+                {
+                    _workerPending = false;
+                    released = true;
+                }
             }
+            if (released) ReleaseTurnSlot();
             RefreshState();
             throw;
         }

@@ -57,6 +57,22 @@ public static class HostProtocol
         public const string StopSubagent = "session.stopSubagent";
         public const string ResumeSubagent = "session.resumeSubagent";
         public const string Runtime = "session.runtime";
+        public const string Focus = "session.focus";
+        public const string ExtensionsList = "extensions.list";
+        public const string ExtensionsSetEnabled = "extensions.setEnabled";
+        public const string ExtensionsReset = "extensions.reset";
+        public const string ExtensionsRetry = "extensions.retry";
+        public const string ExtensionsRescan = "extensions.rescan";
+        public const string ExtensionsSetProject = "extensions.setProject";
+        public const string ExtensionsSettings = "extensions.settings";
+        public const string ExtensionsWriteSetting = "extensions.writeSetting";
+        public const string ExtensionsPanels = "extensions.panels";
+        public const string ExtensionsRunPanelAction = "extensions.runPanelAction";
+        public const string ExtensionsDiagrams = "extensions.diagrams";
+        public const string ExtensionsRenderDiagram = "extensions.renderDiagram";
+        public const string Resources = "host.resources";
+        public const string WorkspaceAcquire = "host.workspace.acquire";
+        public const string WorkspaceRelease = "host.workspace.release";
     }
 
     public static class Frames

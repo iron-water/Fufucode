@@ -6,11 +6,13 @@ using Fufucode.Core.Extensions;
 namespace Fufucode.Daemon;
 
 /// <summary>宿主内各会话共用的服务。</summary>
-internal sealed class HostServices(PersistentSessionManager manager, ExtensionRuntime extensions, HostLog log)
+internal sealed class HostServices(PersistentSessionManager manager, ExtensionRuntime extensions, HostResourcePool resources, HostLog log)
 {
     public PersistentSessionManager Manager => manager;
 
     public ExtensionRuntime Extensions => extensions;
+
+    public HostResourcePool Resources => resources;
 
     public HostLog Log => log;
 

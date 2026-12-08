@@ -262,8 +262,22 @@ internal sealed partial class HubSession : IAsyncDisposable
             PublishStateLocked(props);
             idle = !_state.Busy;
         }
-        if (idle) _maybeIdle(this);
+        if (idle)
+        {
+            ReleaseTurnSlot();
+            _maybeIdle(this);
+        }
     }
+
+    internal void EmitNotice(string kind, string text) =>
+        Publish(HostProtocol.Frames.Notice, HostProtocol.ToElement(new HostNotice(kind, text)));
+
+    private IDisposable? _turnSlot;
+
+    private void ReplaceTurnSlot(IDisposable? slot) =>
+        Interlocked.Exchange(ref _turnSlot, slot)?.Dispose();
+
+    private void ReleaseTurnSlot() => ReplaceTurnSlot(null);
 
     private void OnModeChanged(string mode) => RefreshState();
 
@@ -293,7 +307,11 @@ internal sealed partial class HubSession : IAsyncDisposable
     {
         var chat = Session.Chat;
         var native = chat as NativeCSharpChatSession;
-        if (recountUsage || _usage is null) _usage = CountUsage();
+        if (recountUsage || _usage is null)
+        {
+            _usage = CountUsage();
+            _services.Resources.RecordSessionUsage(Info.Id, _usage);
+        }
         return new(
             chat.CurrentModel,
             chat.CanSend,
@@ -388,6 +406,7 @@ internal sealed partial class HubSession : IAsyncDisposable
         if (chat is IExecutionModeSession modes) modes.ExecutionModeChanged -= OnModeChanged;
         if (chat is NativeCSharpChatSession native) native.BackgroundCommandsChanged -= OnBackgroundCommandsChanged;
         DetachInteraction();
+        ReleaseTurnSlot();
         await Session.DisposeAsync().ConfigureAwait(false);
         _lifetime.Dispose();
     }

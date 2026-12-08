@@ -12,9 +12,56 @@ internal sealed class SessionHub(HostServices services, TimeSpan idleGrace) : IA
 {
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly Dictionary<string, HubSession> _live = new(StringComparer.Ordinal);
+    private volatile string? _focusedSessionId;
     private bool _disposed;
 
     public PersistentSessionManager Manager => services.Manager;
+    public string? FocusedSessionId => _focusedSessionId;
+
+    /// <summary>记录最近聚焦的会话并同步无头扩展的当前项目上下文（H5 computer-use / H7 浏览器发送目标）。</summary>
+    public void SetFocused(string sessionId, string? projectPath = null)
+    {
+        if (string.IsNullOrWhiteSpace(sessionId)) return;
+        _focusedSessionId = sessionId;
+        var resolved = projectPath;
+        if (string.IsNullOrWhiteSpace(resolved))
+        {
+            if (FindLive(sessionId) is { } live)
+            {
+                resolved = live.Info.ProjectPath;
+            }
+            else if (services.Manager.Metadata.TryGetSession(sessionId) is { } record)
+            {
+                try { resolved = services.Manager.Metadata.GetProject(record.ProjectId).Path; }
+                catch (KeyNotFoundException) { }
+            }
+        }
+        if (!string.IsNullOrWhiteSpace(resolved))
+            _ = services.Extensions.SetProjectAsync(resolved);
+    }
+
+    public bool TryNotifyFocused(string kind, string text)
+    {
+        HubSession? target = null;
+        var focused = _focusedSessionId;
+        lock (_live)
+        {
+            if (focused is not null && _live.TryGetValue(focused, out var candidate) && candidate.SubscriberCount > 0)
+                target = candidate;
+            else
+                target = _live.Values.FirstOrDefault(s => s.SubscriberCount > 0);
+        }
+        if (target is null) return false;
+        target.EmitNotice(kind, text);
+        return true;
+    }
+
+    public bool TryNotifySession(string sessionId, string kind, string text)
+    {
+        if (FindLive(sessionId) is not { SubscriberCount: > 0 } live) return false;
+        live.EmitNotice(kind, text);
+        return true;
+    }
 
     public async Task<HubSession> SubscribeAsync(HostSubscribeArgs args, IFrameSink sink, Func<HostSubscribeResult, bool> respond,
         CancellationToken cancellationToken)
@@ -33,6 +80,7 @@ internal sealed class SessionHub(HostServices services, TimeSpan idleGrace) : IA
             var session = await GetOrLoadLockedAsync(args.SessionId, SessionLaunch.Of(args.Environment, args.CheckpointsMode),
                 cancellationToken).ConfigureAwait(false);
             await session.SubscribeAsync(sink, args.Epoch, args.Since, respond, cancellationToken).ConfigureAwait(false);
+            SetFocused(session.Info.Id, session.Info.ProjectPath);
             return session;
         }
         finally { _gate.Release(); }
@@ -89,6 +137,7 @@ internal sealed class SessionHub(HostServices services, TimeSpan idleGrace) : IA
             throw;
         }
         ScheduleIdleCheck(session);
+        SetFocused(session.Info.Id, session.Info.ProjectPath);
         return session.Info;
     }
 

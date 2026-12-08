@@ -25,22 +25,10 @@ public partial class MainWindow
             schedules.Reload();
             foreach (var task in schedules.Tasks.Where(t => t.State == "pending" && t.DueAt <= DateTimeOffset.UtcNow && t.SessionId == CurrentSessionId).ToArray())
             {
-                if (!task.AutoRun)
-                {
-                    if (!schedules.TryClaim(task.Id, "ready")) continue;
-                    _vm.Timeline.AddNotification("计划任务已到期，等待确认：" + task.Prompt); continue;
-                }
-                // Persist the dispatch boundary first. A crash must never blindly repeat tools.
-                if (!schedules.TryClaim(task.Id, "dispatching")) continue;
-                _activeScheduledId = task.Id;
-                try
-                {
-                    await _vm.Session.SendAsync(task.Prompt);
-                    schedules.Update(task.Id, t => t.State == "dispatching" ? t with { State = "accepted" } : t);
-                }
-                catch (Exception error)
-                { _activeScheduledId = null; schedules.Update(task.Id, t => t with { State = "failed", Error = error.Message }); _vm.Timeline.AddNotification("计划任务提交失败：" + error.Message); }
-                break;
+                // AutoRun 任务统一由 FumoHost 的 HostScheduleRunner 常驻派发（H5），避免与桌面端双份触发。
+                if (task.AutoRun) continue;
+                if (!schedules.TryClaim(task.Id, "ready")) continue;
+                _vm.Timeline.AddNotification("计划任务已到期，等待确认：" + task.Prompt);
             }
         }
         catch (Exception error) { _vm.Timeline.AddNotification("计划任务读取失败：" + error.Message); _statusTimer.Tick -= CheckSchedules; }

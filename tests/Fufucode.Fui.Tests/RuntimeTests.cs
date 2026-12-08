@@ -234,7 +234,10 @@ internal static class RuntimeTests
             Environment.SetEnvironmentVariable(Fufucode.Core.Extensions.ExtensionCatalog.RootVariable, extRoot.FullName);
             try
             {
-                await using var withPlugin = await Open();
+                // H5: 无头 fumo 扩展在 FumoHost 内激活；新宿主读 FUFUCODE_EXT_ROOT 后，FUI 必须透出其激活失败。
+                var brokenLayout = new AppDataLayout(Path.Combine(root.FullName, "data-broken-ext"));
+                await using var brokenHost = await HostRuntime.StartAsync(new(brokenLayout), ct);
+                await using var withPlugin = await FumoTuiSession.OpenAsync(project, brokenLayout.Root, null, false, ct);
                 Check(withPlugin.Events.TryRead(out var problem) && problem is TuiEvent.Message { Id: "extension:" + brokenExt, Text.Length: > 0 },
                     "an enabled extension's actual activation failure was hidden");
             }

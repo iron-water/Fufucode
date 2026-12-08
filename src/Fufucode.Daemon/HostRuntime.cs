@@ -19,6 +19,15 @@ internal sealed record HostRuntimeOptions(AppDataLayout Layout)
 
     /// <summary>测试接缝：按扩展 ID 注入内存夹具，不加载磁盘程序集。</summary>
     public IReadOnlyDictionary<string, Func<IReadOnlyList<IExtension>>>? ExtensionFactories { get; init; }
+
+    /// <summary>H5：定时任务轮询间隔；null 默认 2 秒，TimeSpan.Zero 关闭轮询。</summary>
+    public TimeSpan? SchedulePollInterval { get; init; }
+
+    /// <summary>H6：宿主全局最大并发活跃回合数；null 表示不限。</summary>
+    public int? MaxConcurrentTurns { get; init; }
+
+    /// <summary>H6：可选全局 token 预算（观测口径）。</summary>
+    public long? TokenBudget { get; init; }
 }
 
 internal sealed class HostAlreadyRunningException(string dataRoot)
@@ -32,18 +41,23 @@ internal sealed class HostRuntime : IAsyncDisposable
 {
     private readonly HostInstanceLock _lock;
     private readonly ExtensionRuntime _extensions;
+    private readonly HostResourcePool _resources;
+    private readonly HostExtensionService _extensionService;
+    private HostScheduleRunner? _scheduler;
     private readonly TaskCompletionSource _stopRequested = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private HostServer? _server;
     private int _disposed;
 
     private HostRuntime(HostRuntimeOptions options, HostInstanceLock instanceLock, HostLog log, SessionHub hub,
-        ExtensionRuntime extensions)
+        ExtensionRuntime extensions, HostResourcePool resources, HostExtensionService extensionService)
     {
         Options = options;
         _lock = instanceLock;
         Log = log;
         Hub = hub;
         _extensions = extensions;
+        _resources = resources;
+        _extensionService = extensionService;
         Welcome = new(HostProtocol.Version, Epoch, Environment.ProcessId, options.Layout.Root);
     }
 
@@ -52,6 +66,12 @@ internal sealed class HostRuntime : IAsyncDisposable
     public HostLog Log { get; }
 
     public SessionHub Hub { get; }
+
+    public ExtensionRuntime Extensions => _extensions;
+
+    public HostExtensionService ExtensionService => _extensionService;
+
+    public HostResourcePool Resources => _resources;
 
     public string Epoch { get; } = Guid.NewGuid().ToString("N");
 
@@ -70,19 +90,25 @@ internal sealed class HostRuntime : IAsyncDisposable
         var instanceLock = HostInstanceLock.TryAcquire(layout) ?? throw new HostAlreadyRunningException(layout.Root);
         var log = new HostLog(layout);
         ExtensionRuntime? extensions = null;
+        HostResourcePool? resources = null;
         HostRuntime? runtime = null;
         try
         {
             // 外部后端只经扩展挂载；显式空路径关闭 Core 自己的探测，与 FUI 一致。
             var manager = new PersistentSessionManager("", "", layout, ompExecutablePath: "", claudeExecutablePath: "",
                 codexExecutablePath: "", dshExecutablePath: "") { ClientName = "host" };
+            SessionHub? hubRef = null;
+            HostExtensionService? extServiceRef = null;
             extensions = new ExtensionRuntime(new()
             {
                 DataRoot = layout.Root,
                 Roots = options.ExtensionRoots,
                 Factories = options.ExtensionFactories,
+                Interaction = () => extServiceRef?.CreateInteraction(),
             });
-            var services = new HostServices(manager, extensions, log);
+            extServiceRef = new HostExtensionService(extensions, () => hubRef, log);
+            resources = new HostResourcePool(layout.Root, extensions.Services, options.MaxConcurrentTurns, options.TokenBudget);
+            var services = new HostServices(manager, extensions, resources, log);
             manager.Backends = extensions.Backends;
             manager.BindKernel = (project, session) =>
             {
@@ -92,7 +118,12 @@ internal sealed class HostRuntime : IAsyncDisposable
             };
             await extensions.StartAsync(null, cancellationToken).ConfigureAwait(false);
 
-            runtime = new HostRuntime(options, instanceLock, log, new SessionHub(services, options.IdleGrace), extensions);
+            var hub = new SessionHub(services, options.IdleGrace);
+            hubRef = hub;
+            runtime = new HostRuntime(options, instanceLock, log, hub, extensions, resources, extServiceRef);
+            var scheduleInterval = options.SchedulePollInterval ?? TimeSpan.FromSeconds(2);
+            if (scheduleInterval > TimeSpan.Zero)
+                runtime._scheduler = new HostScheduleRunner(extensions, hub, log, scheduleInterval);
             var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
             runtime._server = new HostServer(runtime, token, options.Port);
             runtime._server.Start();
@@ -107,6 +138,7 @@ internal sealed class HostRuntime : IAsyncDisposable
             if (runtime is not null) await runtime.DisposeAsync().ConfigureAwait(false);
             else
             {
+                if (resources is not null) await resources.DisposeAsync().ConfigureAwait(false);
                 if (extensions is not null) await extensions.DisposeAsync().ConfigureAwait(false);
                 instanceLock.Dispose();
             }
@@ -131,7 +163,9 @@ internal sealed class HostRuntime : IAsyncDisposable
         _stopRequested.TrySetResult();
         HostEndpointFile.Delete(Options.Layout, Epoch);
         if (_server is not null) await _server.DisposeAsync().ConfigureAwait(false);
+        if (_scheduler is not null) await _scheduler.DisposeAsync().ConfigureAwait(false);
         await Hub.DisposeAsync().ConfigureAwait(false);
+        await _resources.DisposeAsync().ConfigureAwait(false);
         await _extensions.DisposeAsync().ConfigureAwait(false);
         Log.Write("stopped epoch=" + Epoch);
         _lock.Dispose();

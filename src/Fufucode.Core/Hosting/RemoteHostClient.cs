@@ -1,0 +1,68 @@
+using Fufucode.Core.Extensions;
+
+namespace Fufucode.Core.Hosting;
+
+/// <summary>客户端访问 <c>FumoHost</c> 无头扩展运行时与全局资源池的轻量 RPC 封装（H5 / H6）。</summary>
+public sealed class RemoteHostClient(RemoteSessionOptions options)
+{
+    public RemoteSessionOptions Options { get; } = options ?? throw new ArgumentNullException(nameof(options));
+
+    public Task<HostExtensionsSnapshot> ListExtensionsAsync(CancellationToken ct = default) =>
+        RemoteSession.QueryAsync<HostExtensionsSnapshot>(Options, HostProtocol.Ops.ExtensionsList, null, ct);
+
+    public Task<HostExtensionsSnapshot> SetExtensionEnabledAsync(string id, bool enabled, CancellationToken ct = default) =>
+        RemoteSession.QueryAsync<HostExtensionsSnapshot>(Options, HostProtocol.Ops.ExtensionsSetEnabled,
+            new HostExtensionEnableArgs(id, enabled), ct);
+
+    public Task<HostExtensionsSnapshot> ResetExtensionAsync(string id, CancellationToken ct = default) =>
+        RemoteSession.QueryAsync<HostExtensionsSnapshot>(Options, HostProtocol.Ops.ExtensionsReset,
+            new HostExtensionIdArgs(id), ct);
+
+    public Task<HostExtensionsSnapshot> RetryExtensionAsync(string id, CancellationToken ct = default) =>
+        RemoteSession.QueryAsync<HostExtensionsSnapshot>(Options, HostProtocol.Ops.ExtensionsRetry,
+            new HostExtensionIdArgs(id), ct);
+
+    public Task<HostExtensionsSnapshot> RescanExtensionsAsync(CancellationToken ct = default) =>
+        RemoteSession.QueryAsync<HostExtensionsSnapshot>(Options, HostProtocol.Ops.ExtensionsRescan, null, ct);
+
+    public Task SetExtensionProjectAsync(string? projectPath, CancellationToken ct = default) =>
+        RemoteSession.QueryAsync<object>(Options, HostProtocol.Ops.ExtensionsSetProject,
+            new HostProjectArgs(projectPath), ct);
+
+    public Task<IReadOnlyList<HostExtensionSettingsSection>> ExtensionSettingsAsync(string id, CancellationToken ct = default) =>
+        RemoteSession.QueryAsync<IReadOnlyList<HostExtensionSettingsSection>>(Options, HostProtocol.Ops.ExtensionsSettings,
+            new HostExtensionIdArgs(id), ct);
+
+    public Task<IReadOnlyList<HostExtensionSettingsSection>> WriteExtensionSettingAsync(string id, string @namespace,
+        string key, string value, CancellationToken ct = default) =>
+        RemoteSession.QueryAsync<IReadOnlyList<HostExtensionSettingsSection>>(Options, HostProtocol.Ops.ExtensionsWriteSetting,
+            new HostExtensionSettingWriteArgs(id, @namespace, key, value), ct);
+
+    public Task<IReadOnlyList<HostExtensionPanelSnapshot>> ExtensionPanelsAsync(string id, CancellationToken ct = default) =>
+        RemoteSession.QueryAsync<IReadOnlyList<HostExtensionPanelSnapshot>>(Options, HostProtocol.Ops.ExtensionsPanels,
+            new HostExtensionIdArgs(id), ct);
+
+    public async Task<string> RunExtensionPanelActionAsync(string id, string panelId, string actionId, CancellationToken ct = default) =>
+        (await RemoteSession.QueryAsync<HostTextResult>(Options, HostProtocol.Ops.ExtensionsRunPanelAction,
+            new HostExtensionPanelActionArgs(id, panelId, actionId), ct).ConfigureAwait(false)).Text;
+
+    public Task<IReadOnlyList<HostDiagramRendererInfo>> DiagramsAsync(CancellationToken ct = default) =>
+        RemoteSession.QueryAsync<IReadOnlyList<HostDiagramRendererInfo>>(Options, HostProtocol.Ops.ExtensionsDiagrams, null, ct);
+
+    public Task<HostDiagramRenderResult> RenderDiagramAsync(HostDiagramRenderArgs args, CancellationToken ct = default) =>
+        RemoteSession.QueryAsync<HostDiagramRenderResult>(Options, HostProtocol.Ops.ExtensionsRenderDiagram, args, ct);
+
+    public Task<HostResourceSnapshot> ResourcesAsync(CancellationToken ct = default) =>
+        RemoteSession.QueryAsync<HostResourceSnapshot>(Options, HostProtocol.Ops.Resources, null, ct);
+
+    public Task<HostWorkspaceLease> AcquireWorkspaceAsync(HostWorkspaceAcquireArgs args, CancellationToken ct = default) =>
+        RemoteSession.QueryAsync<HostWorkspaceLease>(Options, HostProtocol.Ops.WorkspaceAcquire, args, ct);
+
+    public Task ReleaseWorkspaceAsync(string leaseId, bool reusable = true, CancellationToken ct = default) =>
+        RemoteSession.QueryAsync<object>(Options, HostProtocol.Ops.WorkspaceRelease,
+            new HostWorkspaceReleaseArgs(leaseId, reusable), ct);
+
+    public Task FocusSessionAsync(string sessionId, CancellationToken ct = default) =>
+        RemoteSession.QueryAsync<object>(Options, HostProtocol.Ops.Focus,
+            new HostSessionArgs(sessionId), ct);
+}

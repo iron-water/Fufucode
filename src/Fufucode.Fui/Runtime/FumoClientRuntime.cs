@@ -27,6 +27,7 @@ internal sealed class FumoClientRuntime
         Settings = new AppSettingsStore(layout);
         Credentials = new LocalMagpieCredentialResolver(layout);
         Remote = new RemoteSessionOptions(layout, "fui") { CheckpointsMode = checkpointsMode, StartHost = StartHostForTesting };
+        Host = new RemoteHostClient(Remote);
         Interaction = new FuiExtensionInteraction();
         Extensions = new ExtensionRuntime(new()
         {
@@ -34,6 +35,12 @@ internal sealed class FumoClientRuntime
             Face = ExtensionFaces.Fui,
             Factories = ExtensionFactoriesForTesting,
             Interaction = () => Interaction,
+            // 无头常驻扩展（定时任务、工具、后端等）统一在 FumoHost 中激活（H5）；
+            // FUI 进程仅在无测试夹具时保留图表渲染与显式 FUI 端部件，避免重复拉起后台任务。
+            ActivationFilter = ExtensionFactoriesForTesting is not null
+                ? null
+                : pkg => pkg.Manifest.FaceAssembly(ExtensionFaces.Fui) is not null ||
+                         string.Equals(pkg.Manifest.Category, "diagram", StringComparison.OrdinalIgnoreCase),
         });
     }
 
@@ -42,6 +49,7 @@ internal sealed class FumoClientRuntime
     public AppSettingsStore Settings { get; }
     public ICredentialResolver Credentials { get; }
     public RemoteSessionOptions Remote { get; }
+    public RemoteHostClient Host { get; }
     public ExtensionRuntime Extensions { get; }
     public FuiExtensionInteraction Interaction { get; }
 

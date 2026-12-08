@@ -21,6 +21,9 @@ public sealed record ExtensionRuntimeOptions
 
     /// <summary>是否监视 extensions.json 以接收其他进程的启停。</summary>
     public bool WatchState { get; init; } = true;
+
+    /// <summary>可选激活过滤器：返回 false 的扩展仍保留在目录清单中，但不在此进程激活（例如客户端跳过由 FumoHost 托管的纯无头扩展）。</summary>
+    public Func<ExtensionPackage, bool>? ActivationFilter { get; init; }
 }
 
 public enum ExtensionPhase { Disabled, Unavailable, Waiting, Active, Failed }
@@ -126,6 +129,14 @@ public sealed class ExtensionRuntime : IAsyncDisposable
         await ConvergeAsync(cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>清除显式启停覆写并回到清单默认值。</summary>
+    public async Task ResetAsync(string id, CancellationToken cancellationToken = default)
+    {
+        if (_catalog.Find(id) is null) throw new ArgumentException($"没有找到扩展 '{id}'。", nameof(id));
+        State.Reset(id);
+        await ConvergeAsync(cancellationToken).ConfigureAwait(false);
+    }
+
     /// <summary>重新扫描根目录（部署更新后）；版本或目录变化的扩展重新加载。</summary>
     public async Task RescanAsync(CancellationToken cancellationToken = default)
     {
@@ -228,7 +239,8 @@ public sealed class ExtensionRuntime : IAsyncDisposable
     /// <summary>启用、本端可用、依赖全部满足的扩展（迭代到不动点）。</summary>
     private Dictionary<string, ExtensionPackage> Desired()
     {
-        var desired = _catalog.All.Where(p => p.Manifest.IsOfferedOn(Face) && State.IsEnabled(p.Manifest))
+        var desired = _catalog.All.Where(p => p.Manifest.IsOfferedOn(Face) && State.IsEnabled(p.Manifest) &&
+                                              (_options.ActivationFilter is null || _options.ActivationFilter(p)))
             .ToDictionary(p => p.Id, StringComparer.OrdinalIgnoreCase);
         bool removed;
         do

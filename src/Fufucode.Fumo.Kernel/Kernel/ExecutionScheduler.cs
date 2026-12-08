@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 namespace Fufucode.Core.Backend;
 
 public sealed record CapacityClaim(string Name, int Limit);
+public sealed record CapacityPoolSnapshot(string Name, int Limit, int InUse, int Available);
 public sealed record SchedulingRules(bool SkipWritesAfterFailure = false, TimeSpan? DefaultTimeout = null);
 
 /// <summary>容量是进程全局的；相同资源不能因两个会话声明不同容量而悄悄分裂成两个池。</summary>
@@ -19,6 +20,16 @@ public static class ProcessCapacity
         await pool.Gate.WaitAsync(ct).ConfigureAwait(false);
         return new Lease(pool.Gate);
     }
+
+    public static IReadOnlyList<CapacityPoolSnapshot> Snapshot() =>
+        Pools.OrderBy(p => p.Key, StringComparer.Ordinal)
+            .Select(p =>
+            {
+                var available = p.Value.Gate.CurrentCount;
+                return new CapacityPoolSnapshot(p.Key, p.Value.Limit, Math.Max(0, p.Value.Limit - available), available);
+            })
+            .ToArray();
+
     private sealed class Lease(SemaphoreSlim gate) : IDisposable
     { private SemaphoreSlim? _gate = gate; public void Dispose() => Interlocked.Exchange(ref _gate, null)?.Release(); }
 }
