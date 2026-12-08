@@ -665,15 +665,15 @@ public static class Program
         return null;
     }
 
-    /// <summary>新建会话的后端：显式 --backend > 全局默认；不可用时与 App 一致回退 FUMO 并说明。</summary>
+    /// <summary>新建会话的后端：显式 --backend > 全局默认；不可用时如实报错，不回退其它引擎。</summary>
     private static BackendId ResolveBackend(PersistentSessionManager manager, CliOptions options)
     {
         var requested = options.Backend ?? manager.PreferredBackend;
         var probe = CliBackendCommands.Probe(manager.Layout, requested);
         if (probe.Available) return requested;
         var name = BackendCapabilities.For(requested).Name;
-        Console.Error.WriteLine($"后端 {name} 当前不可用（{probe.Reason}），本次新建使用 FUMO 原生内核。");
-        return BackendId.NativeCSharp;
+        var reason = string.IsNullOrWhiteSpace(probe.Reason) ? "未安装或未启用对应后端扩展" : probe.Reason;
+        throw new InvalidOperationException($"后端 {name} 当前不可用：{reason}");
     }
 
     private static PersistentSessionManager CreateManager(CliOptions options)

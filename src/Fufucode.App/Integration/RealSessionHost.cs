@@ -105,7 +105,7 @@ public sealed class RealSessionHost : IAsyncDisposable
         }
         else if (options.NewSession)
         {
-            var preferredBackend = ResolvePreferredBackend(manager, options.Backend, ref diagnostic);
+            var preferredBackend = ResolvePreferredBackend(manager, options.Backend);
             session = await CreateRemoteAsync(manager, remoteOptions, projectPath, null, preferredBackend, cancellationToken)
                 .ConfigureAwait(false);
         }
@@ -119,7 +119,7 @@ public sealed class RealSessionHost : IAsyncDisposable
                 .ToArray();
             if (existing.Length == 0)
             {
-                var preferredBackend = ResolvePreferredBackend(manager, options.Backend, ref diagnostic);
+                var preferredBackend = ResolvePreferredBackend(manager, options.Backend);
                 session = await CreateRemoteAsync(manager, remoteOptions, projectPath, null, preferredBackend, cancellationToken)
                     .ConfigureAwait(false);
             }
@@ -156,13 +156,15 @@ public sealed class RealSessionHost : IAsyncDisposable
         };
     }
 
-    private static BackendId ResolvePreferredBackend(PersistentSessionManager manager, BackendId? requested, ref string? diagnostic)
+    private static BackendId ResolvePreferredBackend(PersistentSessionManager manager, BackendId? requested)
     {
         var preferred = requested ?? manager.PreferredBackend;
         if (!manager.IsBackendAvailable(preferred))
         {
-            diagnostic = $"默认后端 {BackendCapabilities.For(preferred).Name} 不可用，已回退到 FUMO 原生内核。";
-            return BackendId.NativeCSharp;
+            var name = BackendCapabilities.For(preferred).Name;
+            var label = requested is not null ? "所选后端" : "默认后端";
+            throw new InvalidOperationException(
+                $"{label} {name} 当前不可用，请先在设置 › 插件市场安装并启用该扩展，或显式切换为其他可用后端。");
         }
         return preferred;
     }

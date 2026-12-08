@@ -142,8 +142,14 @@ public static class CliUiCommands
             var path = Path.Combine(dir.FullName, "app", name);
             if (File.Exists(path)) return path;
         }
-        // Development binaries share the source root, configuration and TFM.
         var binary = new DirectoryInfo(AppContext.BaseDirectory);
+        // --artifacts-path builds place sibling projects under <artifacts>/bin/<Project>/<config>/.
+        if (binary.Parent?.Parent is { } artifactsBin && string.Equals(artifactsBin.Name, "bin", StringComparison.OrdinalIgnoreCase))
+        {
+            var artifactsPath = Path.Combine(artifactsBin.FullName, "Fufucode.App", binary.Name, name);
+            if (File.Exists(artifactsPath)) return artifactsPath;
+        }
+        // Development binaries share the source root, configuration and TFM.
         var configuration = binary.Parent?.Name;
         var source = binary.Parent?.Parent?.Parent?.Parent;
         if (source is not null && configuration is not null)

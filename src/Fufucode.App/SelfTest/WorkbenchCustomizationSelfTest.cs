@@ -393,11 +393,11 @@ internal static class WorkbenchCustomizationSelfTest
                 Check(c.Current.EffectiveAccent == (Application.Current?.PlatformSettings?.GetColorValues().AccentColor1 ?? Avalonia.Media.Color.Parse("#0078D4")),
                     "default appearance follows the system accent instead of forcing the Demo green");
                 c.Change(s => s with { Skin = "metro" }); await Ready();
-                Check(window.FindControl<StackPanel>("CustomTopRight")!.Children.OfType<Button>().All(b => b.CornerRadius.TopLeft == 0),
-                    "Metro skin applies square native controls");
+                Check(c.Current.SkinResolution.Skin == Features.Skins.SkinId.Fluent && c.Current.SkinResolution.FellBack,
+                    "quarantined Metro skin falls back to Fluent without breaking customization");
                 c.Change(s => s with { Skin = "liquidglass" }); await Ready();
-                Check(window.TransparencyLevelHint.Contains(Avalonia.Controls.WindowTransparencyLevel.AcrylicBlur),
-                    "LiquidGlass skin requests the actual compositor material with a solid fallback");
+                Check(c.Current.SkinResolution.Skin == Features.Skins.SkinId.Fluent && c.Current.SkinResolution.FellBack,
+                    "quarantined LiquidGlass skin falls back to Fluent");
                 c.Change(s => s with { Skin = "fluent" }); await Ready();
             }
             finally { settingsWindow.Close(); }

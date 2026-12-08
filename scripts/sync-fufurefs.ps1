@@ -1,8 +1,19 @@
 # Import only the pinned library and its license/readme. Normal builds never fetch GitHub.
-param([string]$Checkout = (Join-Path $PSScriptRoot '../reference/FuFuReFS'), [switch]$VerifyOnly)
+param([string]$Checkout, [switch]$VerifyOnly)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $pin = Get-Content -Raw -LiteralPath (Join-Path $root 'vendor/FuFuReFS.lock.json') | ConvertFrom-Json
+if ([string]::IsNullOrWhiteSpace($Checkout)) {
+    $candidates = @((Join-Path $root '../FuFuReFS'), (Join-Path $root 'reference/FuFuReFS')) |
+        Where-Object { Test-Path -LiteralPath $_ }
+    foreach ($candidate in $candidates) {
+        git -C $candidate cat-file -e "$($pin.commit)^{commit}" 2>$null
+        if ($LASTEXITCODE -eq 0) { $Checkout = $candidate; break }
+    }
+    if ([string]::IsNullOrWhiteSpace($Checkout)) {
+        $Checkout = if ($candidates.Count -gt 0) { $candidates[0] } else { Join-Path $root '../FuFuReFS' }
+    }
+}
 $checkout = (Resolve-Path -LiteralPath $Checkout).Path
 if ($pin.commit -cnotmatch '^[0-9a-f]{40}$') { throw 'Pin a full commit in vendor/FuFuReFS.lock.json.' }
 $origin = git -C $checkout remote get-url origin

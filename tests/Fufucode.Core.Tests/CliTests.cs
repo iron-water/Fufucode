@@ -459,6 +459,24 @@ internal static class CliTests
                 return Task.CompletedTask;
             });
             Console.WriteLine("PASS CLI rejects --new with --session and --backend with --session");
+
+            // 不可用的可选后端必须如实失败，不静默回退 FUMO。
+            var oldIn = Console.In;
+            using (var errWriter = new StringWriter())
+            {
+                Console.SetIn(TextReader.Null);
+                Console.SetError(errWriter);
+                try
+                {
+                    var unavailable = await Run("--new", "--backend", "dsh", "--project", project,
+                        "--app-data", layout.Root, "hello");
+                    var errText = errWriter.ToString();
+                    Check(unavailable.Code == 3 && errText.Contains("DSH") && errText.Contains("不可用") &&
+                        !errText.Contains("回退") && !errText.Contains("本次新建使用 FUMO"),
+                        "CLI fails honestly when requested backend is unavailable without falling back to FUMO");
+                }
+                finally { Console.SetIn(oldIn); Console.SetError(oldError); }
+            }
         }
         finally { Console.SetOut(oldOut); Console.SetError(oldError); }
     }

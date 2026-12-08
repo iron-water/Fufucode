@@ -86,10 +86,12 @@ public sealed class SkinLease : IDisposable
 
     public bool IsActive => !_disposed;
 
-    /// <summary>应用皮肤并返回租约；未知键由目录解释性回退 fluent（租约仍有效，只是不追加覆盖）。</summary>
+    /// <summary>应用皮肤并返回租约；已隔离老皮肤与未知键统一解释性回退 fluent（不追加覆盖）。</summary>
     public static SkinLease Apply(Control target, SkinResolution resolution, ThemeVariant? variant = null)
     {
         ArgumentNullException.ThrowIfNull(target);
+        if (SkinCatalog.IsQuarantined(resolution.Skin))
+            resolution = SkinCatalog.Resolve(resolution.RequestedKey);
         var requestedVariant = variant ?? ThemeVariant.Default;
         var definition = resolution.Definition;
 

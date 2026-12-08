@@ -103,10 +103,15 @@ public static class SkinCatalog
         LiquidGlass.LiquidGlassSkin.TokenDictionaryUri,
         LiquidGlass.LiquidGlassSkin.ScopedStylesUri);
 
-    /// <summary>App 内建皮肤（WorkBuddy 已归档）。</summary>
+    /// <summary>App 内建可用皮肤（仅保留 Fluent 基线；老皮肤插件已全部隔离）。</summary>
     public static IReadOnlyList<SkinDefinition> BuiltIn { get; } =
     [
         FluentDefinition,
+    ];
+
+    /// <summary>已隔离的老皮肤插件清单（不再出现在皮肤选择器，也不再由运行时挂载）。</summary>
+    public static IReadOnlyList<SkinDefinition> Quarantined { get; } =
+    [
         MetroDefinition,
         Material3Definition,
         AeroDefinition,
@@ -128,9 +133,12 @@ public static class SkinCatalog
         _ => SkinId.External,
     };
 
-    /// <summary>某皮肤当前是否可用。</summary>
-    public static bool IsAvailable(SkinId id) =>
-        id is SkinId.Fluent or SkinId.Metro or SkinId.Material3 or SkinId.Aero or SkinId.Luna or SkinId.LiquidGlass;
+    /// <summary>是否为已隔离的老皮肤插件。</summary>
+    public static bool IsQuarantined(SkinId id) =>
+        id is SkinId.Metro or SkinId.Material3 or SkinId.Aero or SkinId.Luna or SkinId.LiquidGlass;
+
+    /// <summary>某皮肤当前是否可用（仅 Fluent 基线）。</summary>
+    public static bool IsAvailable(SkinId id) => id == SkinId.Fluent;
 
     public static SkinDefinition Get(SkinId id) => id switch
     {
@@ -143,8 +151,8 @@ public static class SkinCatalog
     };
 
     /// <summary>
-    /// 解析持久化皮肤键（容忍大小写/空白与 m3、material-3、xp 别名）。
-    /// 未识别值不抛异常、不改写输入，返回 fluent 回退并说明原因。
+    /// 解析持久化皮肤键。仅 Fluent 返回 true；已隔离的老皮肤插件与已归档皮肤返回 false
+    /// 并保留识别出的 <paramref name="id"/>，供调用方回退 Fluent 且不覆写原始配置。
     /// </summary>
     public static bool TryParse(string? storageKey, out SkinId id)
     {
@@ -162,17 +170,17 @@ public static class SkinCatalog
         }
 
         var resolved = IdForStorageKey(normalized);
-        if (resolved != SkinId.External)
+        if (IsQuarantined(resolved))
         {
             id = resolved;
-            return true;
+            return false; // 老皮肤插件已隔离
         }
 
         id = SkinId.Fluent;
         return false;
     }
 
-    /// <summary>解析并给出可解释结果；空值与未知值都回退 fluent，原始请求原样保留在结果中。</summary>
+    /// <summary>解析并给出可解释结果；空值、已隔离老皮肤与未知值均回退 fluent，原始请求原样保留。</summary>
     public static SkinResolution Resolve(string? storageKey)
     {
         var requested = storageKey ?? string.Empty;
@@ -180,8 +188,13 @@ public static class SkinCatalog
             return new SkinResolution(SkinId.Fluent, requested, true, "皮肤键为空，按默认回退 fluent。");
         if (TryParse(requested, out var id))
             return new SkinResolution(id, requested, false, string.Empty, Get(id));
+        if (IsQuarantined(id))
+            return new SkinResolution(SkinId.Fluent, requested, true,
+                $"老皮肤插件 \"{requested}\" 已隔离（当前仅保留 Fluent 基线）：回退 fluent。请求值未被改写。",
+                FluentDefinition);
 
         return new SkinResolution(SkinId.Fluent, requested, true,
-            $"皮肤 \"{requested}\" 未知或已归档：回退 fluent。请求值未被改写。");
+            $"皮肤 \"{requested}\" 未知或已归档：回退 fluent。请求值未被改写。",
+            FluentDefinition);
     }
 }

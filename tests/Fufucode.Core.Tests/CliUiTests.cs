@@ -18,11 +18,24 @@ internal static class CliUiTests
     public static async Task RunAsync(string root)
     {
         var binary = new DirectoryInfo(AppContext.BaseDirectory);
-        // 允许用环境变量指向另一份 App 构建，避免正在运行的 Debug 实例锁住测试输出。
-        var app = Environment.GetEnvironmentVariable("FUFUCODE_UI_APP") is { Length: > 0 } overrideApp
-            ? Path.GetFullPath(overrideApp)
-            : Path.Combine(root, "src", "Fufucode.App", "bin", binary.Parent!.Name, binary.Name,
-                OperatingSystem.IsWindows() ? "Fufucode.App.exe" : "Fufucode.App");
+        var appName = OperatingSystem.IsWindows() ? "Fufucode.App.exe" : "Fufucode.App";
+        // 允许用环境变量指向另一份 App 构建，避免正在运行的 Debug 实例锁住测试输出；也兼容 --artifacts-path 隔离构建。
+        string app;
+        if (Environment.GetEnvironmentVariable("FUFUCODE_UI_APP") is { Length: > 0 } overrideApp)
+        {
+            app = Path.GetFullPath(overrideApp);
+        }
+        else if (binary.Parent?.Parent is { } artifactsBin
+            && string.Equals(artifactsBin.Name, "bin", StringComparison.OrdinalIgnoreCase)
+            && Path.Combine(artifactsBin.FullName, "Fufucode.App", binary.Name, appName) is var artifactsApp
+            && File.Exists(artifactsApp))
+        {
+            app = artifactsApp;
+        }
+        else
+        {
+            app = Path.Combine(root, "src", "Fufucode.App", "bin", binary.Parent!.Name, binary.Name, appName);
+        }
         if (!File.Exists(app))
         {
             Console.WriteLine("FAIL CLI UI: Build App before running GUI CLI acceptance: " + app);
