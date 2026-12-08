@@ -1,11 +1,14 @@
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
+using System.Net.Http.Headers;
+using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading.Channels;
 using Fufucode.App.Abstractions;
 using Fufucode.Core.Extensions;
+using Fufucode.Core.Hosting;
 
 namespace Fufucode.Core.BrowserRelay;
 
@@ -28,11 +31,16 @@ public sealed class BrowserRelayNativeHost : IAsyncDisposable
     private readonly SemaphoreSlim _reverseGate = new(1, 1);
     private readonly ConcurrentDictionary<string, TaskCompletionSource<string>> _pendingReverse = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, ChunkBuffer> _inboundChunks = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, SessionPump> _sessionPumps = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, IAsyncDisposable> _sessionPumps = new(StringComparer.Ordinal);
+    private readonly bool _autoStartHost;
+    private readonly bool _allowHostPipe;
+    private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(45) };
+    private readonly SemaphoreSlim _hostResolveGate = new(1, 1);
 
-    private readonly PersistentSessionManager? _ownedManager;
-    private readonly ExtensionRuntime? _ownedExtensions;
-    private readonly BrowserRelaySessionService _sessions;
+    private PersistentSessionManager? _ownedManager;
+    private ExtensionRuntime? _ownedExtensions;
+    private BrowserRelaySessionService? _sessions;
+    private BrowserRelayEndpoint? _hostEndpoint;
     private readonly NativeRelayBrowserBridge _reverseBridge;
     private Task? _extensionsStarted;
     private bool _closed;
@@ -41,28 +49,259 @@ public sealed class BrowserRelayNativeHost : IAsyncDisposable
         AppDataLayout layout,
         Stream? input = null,
         Stream? output = null,
-        BrowserRelaySessionService? sessionService = null)
+        BrowserRelaySessionService? sessionService = null,
+        bool autoStartHost = false)
     {
         _layout = layout ?? throw new ArgumentNullException(nameof(layout));
         _input = input ?? Console.OpenStandardInput();
         _output = output ?? Console.OpenStandardOutput();
         _reverseBridge = new NativeRelayBrowserBridge(this);
+        _autoStartHost = autoStartHost;
 
         if (sessionService is not null)
         {
             _sessions = sessionService;
+            _allowHostPipe = false;
         }
         else
         {
-            var manager = new PersistentSessionManager(string.Empty, string.Empty, _layout);
-            manager.ClientName = "browser-relay";
-            var extensions = new ExtensionRuntime(new() { DataRoot = _layout.Root });
-            manager.Backends = extensions.Backends;
-            manager.BindKernel = (project, _) => extensions.Bind(new("cli", project.Path));
-            _ownedExtensions = extensions;
-            _ownedManager = manager;
-            _sessions = new BrowserRelaySessionService(_layout, manager);
+            _allowHostPipe = true;
         }
+    }
+
+    /// <summary>是否已回退创建进程内本地会话服务；直连 FumoHost 管道时为 false。</summary>
+    public bool HasLocalSessionService => _sessions is not null;
+
+    private BrowserRelaySessionService EnsureLocalSessions()
+    {
+        if (_sessions is { } existing) return existing;
+        var manager = new PersistentSessionManager(string.Empty, string.Empty, _layout);
+        manager.ClientName = "browser-relay";
+        var extensions = new ExtensionRuntime(new() { DataRoot = _layout.Root });
+        manager.Backends = extensions.Backends;
+        manager.BindKernel = (project, _) => extensions.Bind(new("cli", project.Path));
+        _ownedExtensions = extensions;
+        _ownedManager = manager;
+        _sessions = new BrowserRelaySessionService(_layout, manager);
+        return _sessions;
+    }
+
+    /// <summary>H7：优先连到同数据根下运行中的 FumoHost 统一浏览器网关（必要时按需拉起），避免再起一份会话管理器与扩展运行时。</summary>
+    private async Task<BrowserRelayEndpoint?> TryResolveHostEndpointAsync(CancellationToken ct)
+    {
+        if (!_allowHostPipe) return null;
+        var current = _hostEndpoint;
+        if (current is not null)
+        {
+            var stillAlive = BrowserRelayEndpointRegistry.ListAliveEndpoints(_layout)
+                .FirstOrDefault(e => string.Equals(e.HostType, "host", StringComparison.OrdinalIgnoreCase) &&
+                                     e.Pid == current.Pid && e.Port == current.Port);
+            if (stillAlive is not null) return stillAlive;
+            _hostEndpoint = null;
+        }
+
+        await _hostResolveGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (_hostEndpoint is { } cached) return cached;
+            var endpoint = FindHostRelayEndpoint();
+            if (endpoint is null && _autoStartHost && HostLauncher.FindExecutable() is not null)
+            {
+                try
+                {
+                    await using var client = await HostLauncher.ConnectOrStartAsync(
+                        _layout, "browser-native-host", timeout: TimeSpan.FromSeconds(10), cancellationToken: ct)
+                        .ConfigureAwait(false);
+                    endpoint = FindHostRelayEndpoint();
+                }
+                catch { }
+            }
+            _hostEndpoint = endpoint;
+            return endpoint;
+        }
+        finally { _hostResolveGate.Release(); }
+    }
+
+    private BrowserRelayEndpoint? FindHostRelayEndpoint() =>
+        BrowserRelayEndpointRegistry.ListAliveEndpoints(_layout)
+            .FirstOrDefault(e => string.Equals(e.HostType, "host", StringComparison.OrdinalIgnoreCase) &&
+                                 e.Port > 0 && !string.IsNullOrWhiteSpace(e.Token));
+
+    private async Task<JsonElement> ForwardHostHttpAsync(BrowserRelayEndpoint ep, HttpMethod method, string pathAndQuery,
+        object? jsonBody, CancellationToken ct)
+    {
+        using var req = new HttpRequestMessage(method, $"http://127.0.0.1:{ep.Port}{pathAndQuery}");
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ep.Token);
+        if (jsonBody is not null)
+        {
+            var raw = jsonBody is string s ? s : JsonSerializer.Serialize(jsonBody);
+            req.Content = new StringContent(raw, Encoding.UTF8, "application/json");
+        }
+        using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
+        var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        if (!resp.IsSuccessStatusCode)
+        {
+            var errMsg = body;
+            try
+            {
+                using var errDoc = JsonDocument.Parse(body);
+                if (errDoc.RootElement.TryGetProperty("error", out var errEl) && errEl.ValueKind == JsonValueKind.String)
+                    errMsg = errEl.GetString() ?? body;
+            }
+            catch { }
+            throw new InvalidOperationException(string.IsNullOrWhiteSpace(errMsg) ? $"宿主网关错误 ({(int)resp.StatusCode})" : errMsg);
+        }
+        return string.IsNullOrWhiteSpace(body) ? ToElement(new { ok = true }) : ParseRaw(body);
+    }
+
+    private async Task<JsonElement?> TryDispatchViaHostAsync(BrowserRelayEndpoint ep, string action, JsonElement p, CancellationToken ct)
+    {
+        switch (action)
+        {
+            case "workspaceTree":
+                return await ForwardHostHttpAsync(ep, HttpMethod.Get, "/api/workspace/tree", null, ct).ConfigureAwait(false);
+            case "pastSessions":
+            {
+                var query = string.Empty;
+                if (p.TryGetProperty("cwds", out var arr) && arr.ValueKind == JsonValueKind.Array)
+                {
+                    var cwds = arr.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString()!);
+                    var joined = string.Join(';', cwds);
+                    if (!string.IsNullOrEmpty(joined)) query = "?cwds=" + Uri.EscapeDataString(joined);
+                }
+                return await ForwardHostHttpAsync(ep, HttpMethod.Get, "/api/sessions/past" + query, null, ct).ConfigureAwait(false);
+            }
+            case "registerProject":
+                return await ForwardHostHttpAsync(ep, HttpMethod.Post, "/api/projects",
+                    new { path = ReadString(p, "path") ?? throw new ArgumentException("缺少 path。") }, ct).ConfigureAwait(false);
+            case "createSession":
+            {
+                var el = await ForwardHostHttpAsync(ep, HttpMethod.Post, "/api/sessions", new
+                {
+                    project = ReadString(p, "project") ?? ReadString(p, "projectId") ?? ReadString(p, "path") ?? string.Empty,
+                    backend = ReadString(p, "backend"),
+                    name = ReadString(p, "name"),
+                }, ct).ConfigureAwait(false);
+                if (el.TryGetProperty("session", out var sess) && sess.TryGetProperty("id", out var sidEl) &&
+                    sidEl.GetString() is { Length: > 0 } createdId)
+                    await EnsureHostSubscribedAsync(ep, createdId, ct).ConfigureAwait(false);
+                return el;
+            }
+            case "openSession" or "getSnapshot":
+            {
+                var sid = RequireSessionId(p);
+                var el = await ForwardHostHttpAsync(ep, HttpMethod.Get, $"/api/sessions/{Uri.EscapeDataString(sid)}/snapshot", null, ct).ConfigureAwait(false);
+                await EnsureHostSubscribedAsync(ep, sid, ct).ConfigureAwait(false);
+                return el;
+            }
+            case "getEntries":
+            {
+                var sid = RequireSessionId(p);
+                var before = ReadString(p, "before");
+                var limit = p.TryGetProperty("limit", out var limEl) && limEl.TryGetInt32(out var l) ? l : 30;
+                var q = $"?limit={limit}" + (string.IsNullOrEmpty(before) ? "" : "&before=" + Uri.EscapeDataString(before));
+                return await ForwardHostHttpAsync(ep, HttpMethod.Get, $"/api/sessions/{Uri.EscapeDataString(sid)}/entries{q}", null, ct).ConfigureAwait(false);
+            }
+            case "patchSession":
+            {
+                var sid = RequireSessionId(p);
+                return await ForwardHostHttpAsync(ep, HttpMethod.Patch, $"/api/sessions/{Uri.EscapeDataString(sid)}", p.GetRawText(), ct).ConfigureAwait(false);
+            }
+            case "forkSession":
+            {
+                var sid = RequireSessionId(p);
+                var el = await ForwardHostHttpAsync(ep, HttpMethod.Post, $"/api/sessions/{Uri.EscapeDataString(sid)}/fork",
+                    new { entryId = ReadString(p, "entryId") }, ct).ConfigureAwait(false);
+                if (el.TryGetProperty("session", out var sess) && sess.TryGetProperty("id", out var sidEl) &&
+                    sidEl.GetString() is { Length: > 0 } forkedId)
+                    await EnsureHostSubscribedAsync(ep, forkedId, ct).ConfigureAwait(false);
+                return el;
+            }
+            case "deleteSession":
+            {
+                var sid = RequireSessionId(p);
+                if (_sessionPumps.TryRemove(sid, out var pump))
+                    await pump.DisposeAsync().ConfigureAwait(false);
+                await ForwardHostHttpAsync(ep, HttpMethod.Delete, $"/api/sessions/{Uri.EscapeDataString(sid)}", null, ct).ConfigureAwait(false);
+                return ToElement(new { ok = true, sessionId = sid });
+            }
+            case "prompt" or "steer":
+            {
+                var sid = RequireSessionId(p);
+                await EnsureHostSubscribedAsync(ep, sid, ct).ConfigureAwait(false);
+                var sub = action == "steer" ? "steer" : "prompt";
+                return await ForwardHostHttpAsync(ep, HttpMethod.Post, $"/api/sessions/{Uri.EscapeDataString(sid)}/{sub}", p.GetRawText(), ct).ConfigureAwait(false);
+            }
+            case "stop":
+            {
+                var sid = RequireSessionId(p);
+                return await ForwardHostHttpAsync(ep, HttpMethod.Post, $"/api/sessions/{Uri.EscapeDataString(sid)}/stop", "{}", ct).ConfigureAwait(false);
+            }
+            case "dequeueLast":
+            {
+                var sid = RequireSessionId(p);
+                return await ForwardHostHttpAsync(ep, HttpMethod.Delete, $"/api/sessions/{Uri.EscapeDataString(sid)}/queue/last", null, ct).ConfigureAwait(false);
+            }
+            case "getModels":
+            {
+                var sid = ReadString(p, "sessionId");
+                var q = string.IsNullOrEmpty(sid) ? "" : "?sessionId=" + Uri.EscapeDataString(sid);
+                return await ForwardHostHttpAsync(ep, HttpMethod.Get, "/api/models" + q, null, ct).ConfigureAwait(false);
+            }
+            case "setModel":
+            {
+                var sid = RequireSessionId(p);
+                return await ForwardHostHttpAsync(ep, HttpMethod.Post, $"/api/sessions/{Uri.EscapeDataString(sid)}/model", p.GetRawText(), ct).ConfigureAwait(false);
+            }
+            case "setThinking":
+            {
+                var sid = RequireSessionId(p);
+                return await ForwardHostHttpAsync(ep, HttpMethod.Post, $"/api/sessions/{Uri.EscapeDataString(sid)}/thinking", p.GetRawText(), ct).ConfigureAwait(false);
+            }
+            case "setMode":
+            {
+                var sid = RequireSessionId(p);
+                return await ForwardHostHttpAsync(ep, HttpMethod.Post, $"/api/sessions/{Uri.EscapeDataString(sid)}/mode", p.GetRawText(), ct).ConfigureAwait(false);
+            }
+            case "compact":
+            {
+                var sid = RequireSessionId(p);
+                return await ForwardHostHttpAsync(ep, HttpMethod.Post, $"/api/sessions/{Uri.EscapeDataString(sid)}/compact", p.GetRawText(), ct).ConfigureAwait(false);
+            }
+            case "uiResponse":
+            {
+                var sid = RequireSessionId(p);
+                return await ForwardHostHttpAsync(ep, HttpMethod.Post, $"/api/sessions/{Uri.EscapeDataString(sid)}/ui-response", p.GetRawText(), ct).ConfigureAwait(false);
+            }
+            case "collect":
+                return await ForwardHostHttpAsync(ep, HttpMethod.Post, "/api/extension/collect", p.GetRawText(), ct).ConfigureAwait(false);
+            case "gitChanges":
+            {
+                var proj = ReadString(p, "project") ?? ReadString(p, "projectId") ?? ReadString(p, "path") ?? string.Empty;
+                return await ForwardHostHttpAsync(ep, HttpMethod.Get, "/api/git/changes?project=" + Uri.EscapeDataString(proj), null, ct).ConfigureAwait(false);
+            }
+            case "gitDiff":
+            {
+                var proj = ReadString(p, "project") ?? ReadString(p, "projectId") ?? ReadString(p, "path") ?? string.Empty;
+                var file = ReadString(p, "file") ?? ReadString(p, "relativePath") ?? ReadString(p, "filePath") ?? string.Empty;
+                return await ForwardHostHttpAsync(ep, HttpMethod.Get,
+                    $"/api/git/diff?project={Uri.EscapeDataString(proj)}&file={Uri.EscapeDataString(file)}", null, ct).ConfigureAwait(false);
+            }
+            default:
+                return null;
+        }
+    }
+
+    private async Task EnsureHostSubscribedAsync(BrowserRelayEndpoint ep, string sessionId, CancellationToken ct)
+    {
+        if (_sessionPumps.ContainsKey(sessionId)) return;
+        var pump = new HostWebSocketPump(this, ep, sessionId);
+        if (!_sessionPumps.TryAdd(sessionId, pump))
+        {
+            await pump.DisposeAsync().ConfigureAwait(false);
+            return;
+        }
+        await pump.StartAsync(ct).ConfigureAwait(false);
     }
 
     public async Task RunAsync(CancellationToken cancellationToken = default)
@@ -132,10 +371,15 @@ public sealed class BrowserRelayNativeHost : IAsyncDisposable
         finally
         {
             _closed = true;
-            await linked.CancelAsync().ConfigureAwait(false);
             foreach (var pending in _pendingReverse.Values)
                 pending.TrySetCanceled();
             _pendingReverse.Clear();
+            if (!cancellationToken.IsCancellationRequested && !inFlight.IsEmpty)
+            {
+                try { await Task.WhenAll(inFlight.Values).WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false); }
+                catch { }
+            }
+            await linked.CancelAsync().ConfigureAwait(false);
             if (!inFlight.IsEmpty)
             {
                 try { await Task.WhenAll(inFlight.Values).WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); }
@@ -169,16 +413,22 @@ public sealed class BrowserRelayNativeHost : IAsyncDisposable
         switch (action)
         {
             case "ping":
+            {
+                var ep = await TryResolveHostEndpointAsync(ct).ConfigureAwait(false);
                 return ToElement(new
                 {
                     ok = true,
                     protocol = "fufucode-browser-relay-v1",
                     pid = Environment.ProcessId,
-                    dataRoot = _layout.Root
+                    dataRoot = _layout.Root,
+                    pipedToHost = ep is not null,
+                    hostPort = ep?.Port
                 });
+            }
 
             case "listHosts":
             {
+                _ = await TryResolveHostEndpointAsync(ct).ConfigureAwait(false);
                 var endpoints = BrowserRelayEndpointRegistry.ListAliveEndpoints(_layout);
                 return ToElement(new
                 {
@@ -213,7 +463,10 @@ public sealed class BrowserRelayNativeHost : IAsyncDisposable
                     }
                     catch { }
                 }
-                var tree = JsonDocument.Parse(_sessions.WorkspaceTreeJson()).RootElement.Clone();
+                var hostEp = await TryResolveHostEndpointAsync(ct).ConfigureAwait(false);
+                var tree = hostEp is not null
+                    ? await ForwardHostHttpAsync(hostEp, HttpMethod.Get, "/api/workspace/tree", null, ct).ConfigureAwait(false)
+                    : ParseRaw(EnsureLocalSessions().WorkspaceTreeJson());
                 return ToElement(new
                 {
                     dataRoot = _layout.Root,
@@ -222,21 +475,39 @@ public sealed class BrowserRelayNativeHost : IAsyncDisposable
                 });
             }
 
+            case "closeSession":
+            {
+                var sid = RequireSessionId(p);
+                if (_sessionPumps.TryRemove(sid, out var pump))
+                    await pump.DisposeAsync().ConfigureAwait(false);
+                return ToElement(new { ok = true, sessionId = sid });
+            }
+        }
+
+        if (await TryResolveHostEndpointAsync(ct).ConfigureAwait(false) is { } pipeEp)
+        {
+            var forwarded = await TryDispatchViaHostAsync(pipeEp, action, p, ct).ConfigureAwait(false);
+            if (forwarded is not null) return forwarded;
+        }
+
+        var localSessions = EnsureLocalSessions();
+        switch (action)
+        {
             case "workspaceTree":
-                return ParseRaw(_sessions.WorkspaceTreeJson());
+                return ParseRaw(localSessions.WorkspaceTreeJson());
 
             case "pastSessions":
             {
                 List<string>? cwds = null;
                 if (p.TryGetProperty("cwds", out var arr) && arr.ValueKind == JsonValueKind.Array)
                     cwds = arr.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString()!).ToList();
-                return ParseRaw(_sessions.PastSessionsJson(cwds));
+                return ParseRaw(localSessions.PastSessionsJson(cwds));
             }
 
             case "registerProject":
             {
                 var path = ReadString(p, "path") ?? throw new ArgumentException("缺少 path。");
-                return ParseRaw(_sessions.RegisterProjectJson(path));
+                return ParseRaw(localSessions.RegisterProjectJson(path));
             }
 
             case "createSession":
@@ -245,7 +516,7 @@ public sealed class BrowserRelayNativeHost : IAsyncDisposable
                 var project = ReadString(p, "project") ?? ReadString(p, "projectId") ?? ReadString(p, "path") ?? string.Empty;
                 var backend = ReadString(p, "backend");
                 var name = ReadString(p, "name");
-                var snapJson = await _sessions.CreateSessionJsonAsync(project, backend, name, ct).ConfigureAwait(false);
+                var snapJson = await localSessions.CreateSessionJsonAsync(project, backend, name, ct).ConfigureAwait(false);
                 var el = ParseRaw(snapJson);
                 if (el.TryGetProperty("session", out var sess) && sess.TryGetProperty("id", out var sidEl) &&
                     sidEl.GetString() is { Length: > 0 } createdId)
@@ -257,17 +528,9 @@ public sealed class BrowserRelayNativeHost : IAsyncDisposable
             {
                 await EnsureExtensionsStartedAsync().ConfigureAwait(false);
                 var sid = RequireSessionId(p);
-                var snapJson = await _sessions.GetSnapshotJsonAsync(sid, ct).ConfigureAwait(false);
+                var snapJson = await localSessions.GetSnapshotJsonAsync(sid, ct).ConfigureAwait(false);
                 await EnsureSubscribedAsync(sid, ct).ConfigureAwait(false);
                 return ParseRaw(snapJson);
-            }
-
-            case "closeSession":
-            {
-                var sid = RequireSessionId(p);
-                if (_sessionPumps.TryRemove(sid, out var pump))
-                    await pump.DisposeAsync().ConfigureAwait(false);
-                return ToElement(new { ok = true, sessionId = sid });
             }
 
             case "getEntries":
@@ -275,7 +538,7 @@ public sealed class BrowserRelayNativeHost : IAsyncDisposable
                 var sid = RequireSessionId(p);
                 var before = ReadString(p, "before");
                 var limit = p.TryGetProperty("limit", out var limEl) && limEl.TryGetInt32(out var l) ? l : 30;
-                return ParseRaw(await _sessions.GetEntriesJsonAsync(sid, before, limit, ct).ConfigureAwait(false));
+                return ParseRaw(await localSessions.GetEntriesJsonAsync(sid, before, limit, ct).ConfigureAwait(false));
             }
 
             case "patchSession":
@@ -285,7 +548,7 @@ public sealed class BrowserRelayNativeHost : IAsyncDisposable
                 bool? archived = p.TryGetProperty("archived", out var archEl) && archEl.ValueKind is JsonValueKind.True or JsonValueKind.False
                     ? archEl.GetBoolean()
                     : null;
-                return ParseRaw(await _sessions.PatchSessionJsonAsync(sid, name, archived, ct).ConfigureAwait(false));
+                return ParseRaw(await localSessions.PatchSessionJsonAsync(sid, name, archived, ct).ConfigureAwait(false));
             }
 
             case "forkSession":
@@ -293,7 +556,7 @@ public sealed class BrowserRelayNativeHost : IAsyncDisposable
                 await EnsureExtensionsStartedAsync().ConfigureAwait(false);
                 var sid = RequireSessionId(p);
                 var entryId = ReadString(p, "entryId");
-                var snapJson = await _sessions.ForkSessionJsonAsync(sid, entryId, ct).ConfigureAwait(false);
+                var snapJson = await localSessions.ForkSessionJsonAsync(sid, entryId, ct).ConfigureAwait(false);
                 var el = ParseRaw(snapJson);
                 if (el.TryGetProperty("session", out var sess) && sess.TryGetProperty("id", out var sidEl) &&
                     sidEl.GetString() is { Length: > 0 } forkedId)
@@ -306,7 +569,7 @@ public sealed class BrowserRelayNativeHost : IAsyncDisposable
                 var sid = RequireSessionId(p);
                 if (_sessionPumps.TryRemove(sid, out var pump))
                     await pump.DisposeAsync().ConfigureAwait(false);
-                await _sessions.DeleteSessionAsync(sid).ConfigureAwait(false);
+                await localSessions.DeleteSessionAsync(sid).ConfigureAwait(false);
                 return ToElement(new { ok = true, sessionId = sid });
             }
 
@@ -319,27 +582,27 @@ public sealed class BrowserRelayNativeHost : IAsyncDisposable
                 var steer = action == "steer" || ReadBool(p, "steer");
                 var followUp = ReadBool(p, "followUp");
                 var images = ReadImages(p);
-                await _sessions.SendPromptAsync(sid, text, images, steer, followUp, ct).ConfigureAwait(false);
+                await localSessions.SendPromptAsync(sid, text, images, steer, followUp, ct).ConfigureAwait(false);
                 return ToElement(new { ok = true, accepted = true });
             }
 
             case "stop":
             {
                 var sid = RequireSessionId(p);
-                await _sessions.StopAsync(sid, ct).ConfigureAwait(false);
+                await localSessions.StopAsync(sid, ct).ConfigureAwait(false);
                 return ToElement(new { ok = true });
             }
 
             case "dequeueLast":
             {
                 var sid = RequireSessionId(p);
-                return ParseRaw(await _sessions.DequeueLastJsonAsync(sid, ct).ConfigureAwait(false));
+                return ParseRaw(await localSessions.DequeueLastJsonAsync(sid, ct).ConfigureAwait(false));
             }
 
             case "getModels":
             {
                 var sid = ReadString(p, "sessionId");
-                return ParseRaw(await _sessions.GetModelsJsonAsync(sid, ct).ConfigureAwait(false));
+                return ParseRaw(await localSessions.GetModelsJsonAsync(sid, ct).ConfigureAwait(false));
             }
 
             case "setModel":
@@ -347,28 +610,28 @@ public sealed class BrowserRelayNativeHost : IAsyncDisposable
                 var sid = RequireSessionId(p);
                 var modelId = ReadString(p, "modelId") ?? throw new ArgumentException("缺少 modelId。");
                 var provider = ReadString(p, "provider") ?? "fumo";
-                return ParseRaw(await _sessions.SetModelJsonAsync(sid, provider, modelId, ct).ConfigureAwait(false));
+                return ParseRaw(await localSessions.SetModelJsonAsync(sid, provider, modelId, ct).ConfigureAwait(false));
             }
 
             case "setThinking":
             {
                 var sid = RequireSessionId(p);
                 var level = ReadString(p, "level") ?? "off";
-                return ParseRaw(await _sessions.SetThinkingLevelJsonAsync(sid, level, ct).ConfigureAwait(false));
+                return ParseRaw(await localSessions.SetThinkingLevelJsonAsync(sid, level, ct).ConfigureAwait(false));
             }
 
             case "setMode":
             {
                 var sid = RequireSessionId(p);
                 var mode = ReadString(p, "mode") ?? "manual";
-                return ParseRaw(await _sessions.SetExecutionModeJsonAsync(sid, mode, ct).ConfigureAwait(false));
+                return ParseRaw(await localSessions.SetExecutionModeJsonAsync(sid, mode, ct).ConfigureAwait(false));
             }
 
             case "compact":
             {
                 var sid = RequireSessionId(p);
                 var force = ReadBool(p, "force");
-                return ParseRaw(await _sessions.CompactAsync(sid, force, ct).ConfigureAwait(false));
+                return ParseRaw(await localSessions.CompactAsync(sid, force, ct).ConfigureAwait(false));
             }
 
             case "uiResponse":
@@ -378,20 +641,20 @@ public sealed class BrowserRelayNativeHost : IAsyncDisposable
                 var decision = ReadString(p, "decision");
                 var value = ReadString(p, "value");
                 var cancelled = ReadBool(p, "cancelled");
-                return ParseRaw(await _sessions.RespondUiJsonAsync(sid, requestId, decision, value, cancelled, ct).ConfigureAwait(false));
+                return ParseRaw(await localSessions.RespondUiJsonAsync(sid, requestId, decision, value, cancelled, ct).ConfigureAwait(false));
             }
 
             case "gitChanges":
             {
                 var project = ReadString(p, "project") ?? ReadString(p, "projectId") ?? ReadString(p, "path") ?? string.Empty;
-                return ParseRaw(await _sessions.GetGitChangesJsonAsync(project, ct).ConfigureAwait(false));
+                return ParseRaw(await localSessions.GetGitChangesJsonAsync(project, ct).ConfigureAwait(false));
             }
 
             case "gitDiff":
             {
                 var project = ReadString(p, "project") ?? ReadString(p, "projectId") ?? ReadString(p, "path") ?? string.Empty;
                 var filePath = ReadString(p, "file") ?? ReadString(p, "relativePath") ?? ReadString(p, "filePath") ?? string.Empty;
-                return ParseRaw(await _sessions.GetGitDiffJsonAsync(project, filePath, ct).ConfigureAwait(false));
+                return ParseRaw(await localSessions.GetGitDiffJsonAsync(project, filePath, ct).ConfigureAwait(false));
             }
 
             default:
@@ -413,7 +676,7 @@ public sealed class BrowserRelayNativeHost : IAsyncDisposable
     private async Task EnsureSubscribedAsync(string sessionId, CancellationToken ct)
     {
         if (_sessionPumps.ContainsKey(sessionId)) return;
-        var (_, _, live, sub) = await _sessions.SubscribeSessionAsync(sessionId, null, ct).ConfigureAwait(false);
+        var (_, _, live, sub) = await EnsureLocalSessions().SubscribeSessionAsync(sessionId, null, ct).ConfigureAwait(false);
         var pump = new SessionPump(this, sessionId, live, sub);
         if (!_sessionPumps.TryAdd(sessionId, pump))
         {
@@ -663,9 +926,12 @@ public sealed class BrowserRelayNativeHost : IAsyncDisposable
         foreach (var pump in _sessionPumps.Values)
             await pump.DisposeAsync().ConfigureAwait(false);
         _sessionPumps.Clear();
-        await _sessions.DisposeAsync().ConfigureAwait(false);
+        if (_sessions is not null)
+            await _sessions.DisposeAsync().ConfigureAwait(false);
         if (_ownedExtensions is not null)
             await _ownedExtensions.DisposeAsync().ConfigureAwait(false);
+        _http.Dispose();
+        _hostResolveGate.Dispose();
         _writeLock.Dispose();
         _reverseGate.Dispose();
     }
@@ -717,6 +983,90 @@ public sealed class BrowserRelayNativeHost : IAsyncDisposable
                 try { await _loop.WaitAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(false); }
                 catch { }
             }
+            _cts.Dispose();
+        }
+    }
+
+    private sealed class HostWebSocketPump(
+        BrowserRelayNativeHost host,
+        BrowserRelayEndpoint endpoint,
+        string sessionId) : IAsyncDisposable
+    {
+        private readonly CancellationTokenSource _cts = new();
+        private readonly ClientWebSocket _ws = new();
+        private Task? _loop;
+
+        public async Task StartAsync(CancellationToken ct)
+        {
+            _ws.Options.SetRequestHeader("Authorization", "Bearer " + endpoint.Token);
+            try
+            {
+                await _ws.ConnectAsync(
+                    new Uri($"ws://127.0.0.1:{endpoint.Port}/api/sessions/{Uri.EscapeDataString(sessionId)}/events"),
+                    ct).ConfigureAwait(false);
+            }
+            catch
+            {
+                return;
+            }
+            _loop = Task.Run(ReadLoopAsync, CancellationToken.None);
+        }
+
+        private async Task ReadLoopAsync()
+        {
+            var buf = new byte[16 * 1024];
+            var ms = new MemoryStream();
+            try
+            {
+                while (_ws.State == WebSocketState.Open && !_cts.IsCancellationRequested)
+                {
+                    ms.SetLength(0);
+                    WebSocketReceiveResult r;
+                    do
+                    {
+                        r = await _ws.ReceiveAsync(buf, _cts.Token).ConfigureAwait(false);
+                        if (r.MessageType == WebSocketMessageType.Close) return;
+                        ms.Write(buf, 0, r.Count);
+                    } while (!r.EndOfMessage);
+
+                    var raw = Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length);
+                    using var doc = JsonDocument.Parse(raw);
+                    var root = doc.RootElement;
+                    if (root.ValueKind != JsonValueKind.Object) continue;
+                    var eventType = root.TryGetProperty("t", out var tEl) ? tEl.GetString() ?? string.Empty : string.Empty;
+                    if (eventType == "snapshot") continue;
+                    var seq = root.TryGetProperty("seq", out var seqEl) && seqEl.TryGetInt64(out var s) ? s : 0L;
+                    var payload = root.TryGetProperty("payload", out var pEl) ? pEl.Clone() : ToElement(new { });
+                    var ts = root.TryGetProperty("ts", out var tsEl) && tsEl.TryGetDateTimeOffset(out var dto) ? dto : DateTimeOffset.UtcNow;
+                    await host.WriteEnvelopeAsync(new
+                    {
+                        t = "relayEvent",
+                        sessionId,
+                        seq,
+                        eventType,
+                        payload,
+                        timestampUtc = ts
+                    }, _cts.Token).ConfigureAwait(false);
+                }
+            }
+            catch { }
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await _cts.CancelAsync().ConfigureAwait(false);
+            try
+            {
+                if (_ws.State == WebSocketState.Open)
+                    await _ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "closed", CancellationToken.None).ConfigureAwait(false);
+            }
+            catch { }
+            if (_loop is not null)
+            {
+                try { await _loop.WaitAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(false); }
+                catch { }
+            }
+            _ws.Dispose();
             _cts.Dispose();
         }
     }

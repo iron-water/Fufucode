@@ -26,16 +26,10 @@ public partial class MainWindow
     private BrowserDownloadHistory? _browserDownloads;
     private WebView2BrowserUseBridge? _wiredBridge;
     private IDisposable? _browserBridgeAttachment;
-    private IDisposable? _externalBrowserBridgeAttachment;
-    private ExternalBrowserBridgeServer? _externalBrowserBridge;
-    private BrowserRelaySessionService? _browserRelaySessions;
-    private string? _externalBrowserEndpointPath;
-    private (int Port, string? SessionId, string? ProjectPath) _lastRegisteredEndpointKey;
     private readonly SemaphoreSlim _externalBrowserLifecycle = new(1, 1);
     private readonly CancellationTokenSource _browserControlLifetime = new();
     private bool _browserControlDisposed;
     private BrowserSettings _lastBrowserSettings = BrowserSettings.Default;
-    internal ExternalBrowserBridgeServer? ExternalBrowserBridgeForTesting => _externalBrowserBridge;
     internal BrowserSettingsViewModel BrowserSettingsForTesting => _browserSettings.ViewModel;
 
     private bool IsBrowserUsePluginEnabled => !_browserControlDisposed &&
@@ -119,7 +113,7 @@ public partial class MainWindow
         view.SetAgentApprovalHandler(enabled ? ApproveBrowserAgentActionAsync : null);
     }
 
-    /// <summary>串行收敛最新设置；停用/卸载/关闭后，即使此前启动仍在 await 也会停止监听。</summary>
+    /// <summary>H7：外部浏览器网关由 FumoHost 单端口统一托管，桌面端只同步凭证并查询宿主状态，不再自起重复监听。</summary>
     private async Task ApplyExternalBrowserSettingsAsync()
     {
         await _externalBrowserLifecycle.WaitAsync();
@@ -128,74 +122,81 @@ public partial class MainWindow
             var settings = _browserSettings.Store?.Current ?? BrowserSettings.Default;
             if (!IsBrowserUsePluginEnabled || !settings.ExternalBrowserEnabled)
             {
-                if (_externalBrowserBridge is not null) await _externalBrowserBridge.StopAsync();
-                UnregisterExternalBrowserEndpoint();
-                UpdateExternalBrowserStatus();
+                ReportExternalBrowserOnUi("未启动", 0, false, string.Empty, null);
                 return;
             }
             EnsureExternalBrowserIdentity();
             settings = _browserSettings.Store?.Current ?? settings;
-            if (_externalBrowserBridge is null || _externalBrowserBridge.Token != settings.ExternalBrowserToken)
-            {
-                if (_externalBrowserBridge is not null)
+
+            var remoteHost = _host?.Host ?? new Fufucode.Core.Hosting.RemoteHostClient(
+                new Fufucode.Core.Hosting.RemoteSessionOptions(new AppDataLayout(_browserSettingsRoot()), "app")
                 {
-                    _externalBrowserBridge.StatusChanged -= UpdateExternalBrowserStatus;
-                    await _externalBrowserBridge.DisposeAsync();
-                }
-                if (_browserRelaySessions is not null)
-                    await _browserRelaySessions.DisposeAsync();
-                var appLayout = new AppDataLayout(_browserSettingsRoot());
-                _browserRelaySessions = new BrowserRelaySessionService(
-                    appLayout,
-                    _host?.Manager,
-                    activeSessionIdAccessor: () => _host is { HasLiveSession: true } ? _host.Current.Session.Id : null,
-                    hostSessionResolver: null,
-                    activeProjectPathAccessor: () => _host?.ProjectPath);
-                _externalBrowserBridge = new ExternalBrowserBridgeServer(
-                    () => IsBrowserUsePluginEnabled ? _browserSettings.Store?.Current ?? BrowserSettings.Default
-                        : BrowserSettings.Default,
-                    settings.ExternalBrowserToken,
-                    settings.ExternalBrowserPin,
-                    appLayout,
-                    _browserRelaySessions)
-                {
-                    PageReferenceHandler = AcceptExternalBrowserReferenceAsync,
-                    CollectHandler = AcceptExternalBrowserCollectAsync,
-                    ApprovalHandler = ApproveBrowserAgentActionAsync,
-                };
-                _externalBrowserBridgeAttachment?.Dispose();
-                _externalBrowserBridgeAttachment = _extensionHost?.AttachExternalBrowserBridge(_externalBrowserBridge);
-                _externalBrowserBridge.StatusChanged += UpdateExternalBrowserStatus;
-            }
-            var bridge = _externalBrowserBridge;
-            // 实际端口可能因占用而不同；记住请求配置避免每次普通设置变化都重启。
-            if (!bridge.Running || _externalBrowserRequestedPort != settings.ExternalBrowserPort || bridge.Pin != settings.ExternalBrowserPin)
+                    StartHost = false,
+                });
+
+            Fufucode.Core.Hosting.HostBrowserRelayStatus? hostStatus = null;
+            try
             {
-                _externalBrowserRequestedPort = settings.ExternalBrowserPort;
-                await bridge.StartAsync(settings.ExternalBrowserPort, settings.ExternalBrowserPin);
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_browserControlLifetime.Token);
+                timeout.CancelAfter(TimeSpan.FromSeconds(3));
+                hostStatus = await remoteHost.BrowserRelayStatusAsync(timeout.Token);
             }
-            if (_browserControlDisposed || !IsBrowserUsePluginEnabled || _browserSettings.Store?.Current.ExternalBrowserEnabled != true)
+            catch (OperationCanceledException) { return; }
+            catch (Exception error)
             {
-                await bridge.StopAsync();
-                UnregisterExternalBrowserEndpoint();
+                ReportExternalBrowserOnUi("宿主未连接：" + error.GetBaseException().Message, 0, false, string.Empty, null);
+                return;
             }
-            else if (bridge.Running)
+
+            if (_browserControlDisposed) return;
+            if (hostStatus is not { Running: true })
             {
-                _externalBrowserExtensionPath = ExternalBrowserExtensionInstaller.Ensure(
-                    _browserSettingsRoot(), bridge.Port, settings.ExternalBrowserPin);
-                SyncExternalBrowserEndpoint(bridge);
+                var err = hostStatus?.LastError;
+                ReportExternalBrowserOnUi(string.IsNullOrWhiteSpace(err) ? "未启动" : err, 0, false, string.Empty, null);
+                return;
             }
-            UpdateExternalBrowserStatus();
+
+            _externalBrowserExtensionPath = ExternalBrowserExtensionInstaller.Ensure(
+                _browserSettingsRoot(), hostStatus.Port, settings.ExternalBrowserPin);
+
+            var primary = hostStatus.Browsers.FirstOrDefault();
+            var bridgeStatus = new ExternalBrowserBridgeStatus(
+                hostStatus.Running,
+                hostStatus.Port,
+                hostStatus.Connected,
+                primary?.LastSeenUtc,
+                hostStatus.LastError)
+            {
+                ClientId = primary?.BrowserId,
+                BrowserName = primary?.BrowserName,
+                BrowserVersion = primary?.BrowserVersion,
+                ActiveUrl = primary?.ActiveUrl,
+                TabCount = primary?.TabCount ?? 0,
+                Capabilities = primary?.Capabilities ?? Array.Empty<string>(),
+                HandshakeComplete = hostStatus.HandshakeComplete,
+            };
+            var connText = hostStatus.Browsers.Count > 1
+                ? $"已连 {hostStatus.Browsers.Count} 个浏览器"
+                : hostStatus.HandshakeComplete
+                    ? "扩展已就绪"
+                    : hostStatus.Connected
+                        ? "扩展已连接"
+                        : "等待扩展连接";
+            ReportExternalBrowserOnUi(
+                $"运行中 · 端口 {hostStatus.Port} · {connText}",
+                hostStatus.Port,
+                hostStatus.Connected,
+                _externalBrowserExtensionPath,
+                bridgeStatus);
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Net.Sockets.SocketException)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            _vm?.Timeline.AddNotification("外部浏览器桥启动失败：" + error.Message);
-            _browserSettings.ViewModel.ReportExternalBrowser("启动失败：" + error.Message, 0, false, string.Empty);
+            _vm?.Timeline.AddNotification("外部浏览器设置同步失败：" + error.Message);
+            ReportExternalBrowserOnUi("同步失败：" + error.Message, 0, false, string.Empty, null);
         }
         finally { _externalBrowserLifecycle.Release(); }
     }
 
-    private int _externalBrowserRequestedPort;
     private string _externalBrowserExtensionPath = string.Empty;
 
     private void EnsureExternalBrowserIdentity()
@@ -210,27 +211,19 @@ public partial class MainWindow
             store.Save(current with { ExternalBrowserPin = pin, ExternalBrowserToken = token });
     }
 
-    private void UpdateExternalBrowserStatus()
+    private void ReportExternalBrowserOnUi(string text, int port, bool connected, string extPath,
+        ExternalBrowserBridgeStatus? status)
     {
         void Apply()
         {
             if (_browserControlDisposed) return;
-            var bridge = _externalBrowserBridge;
-            var enabled = IsBrowserUsePluginEnabled && _browserSettings.Store?.Current.ExternalBrowserEnabled == true;
-            var running = enabled && bridge?.Running == true;
-            var status = running ? $"运行中 · 端口 {bridge!.Port} · " +
-                (bridge.Status.HandshakeComplete ? "扩展已就绪" : bridge.IsConnected ? "扩展已连接，等待握手" : "等待扩展连接")
-                : "未启动";
-            _browserSettings.ViewModel.ReportExternalBrowser(status, running ? bridge!.Port : 0,
-                running && bridge!.IsConnected, running ? _externalBrowserExtensionPath : string.Empty, running ? bridge!.Status : null);
-            if (running) SyncExternalBrowserEndpoint(bridge!);
-            else UnregisterExternalBrowserEndpoint();
+            _browserSettings.ViewModel.ReportExternalBrowser(text, port, connected, extPath, status);
         }
         if (Avalonia.Threading.Dispatcher.UIThread.CheckAccess()) Apply();
         else Avalonia.Threading.Dispatcher.UIThread.Post(Apply);
     }
 
-    /// <summary>由 MainWindow 关闭入口 await；解除事件并停止监听。插件管理器由关闭流程在撤回页面后释放。</summary>
+    /// <summary>由 MainWindow 关闭入口 await；解除事件并释放窗口级桥接。宿主网关随 FumoHost 常驻。</summary>
     internal async Task DisposeBrowserControlAsync()
     {
         if (_browserControlDisposed) return;
@@ -238,98 +231,10 @@ public partial class MainWindow
         _browserControlLifetime.Cancel();
         _browserBridgeAttachment?.Dispose();
         _browserBridgeAttachment = null;
-        _externalBrowserBridgeAttachment?.Dispose();
-        _externalBrowserBridgeAttachment = null;
         if (_browserSettings is not null) _browserSettings.ViewModel.Changed -= ApplyBrowserSettings;
         _wiredBridge = null;
         await _externalBrowserLifecycle.WaitAsync();
-        try
-        {
-            UnregisterExternalBrowserEndpoint();
-            if (_externalBrowserBridge is not null)
-            {
-                _externalBrowserBridge.StatusChanged -= UpdateExternalBrowserStatus;
-                await _externalBrowserBridge.DisposeAsync();
-                _externalBrowserBridge = null;
-            }
-            if (_browserRelaySessions is not null)
-            {
-                await _browserRelaySessions.DisposeAsync();
-                _browserRelaySessions = null;
-            }
-        }
-        finally { _externalBrowserLifecycle.Release(); }
-    }
-
-    private async Task<string> AcceptExternalBrowserReferenceAsync(ExternalBrowserPageReference reference)
-    {
-        var text = new System.Text.StringBuilder();
-        text.AppendLine("【来自设备浏览器扩展的引用】");
-        if (!string.IsNullOrWhiteSpace(reference.Title)) text.AppendLine("标题：" + reference.Title);
-        if (!string.IsNullOrWhiteSpace(reference.Url)) text.AppendLine("地址：" + reference.Url);
-        if (!string.IsNullOrWhiteSpace(reference.Selector)) text.AppendLine("选择器：" + reference.Selector);
-        if (!string.IsNullOrWhiteSpace(reference.Content)) text.AppendLine().Append(reference.Content);
-        var dispatcher = Avalonia.Threading.Dispatcher.UIThread;
-        if (dispatcher.CheckAccess())
-            return await AcceptBrowserReferenceAsync(new BrowserChatReference(text.ToString().TrimEnd(), null));
-        return await dispatcher.InvokeAsync(() => AcceptBrowserReferenceAsync(new BrowserChatReference(text.ToString().TrimEnd(), null)));
-    }
-
-    private async Task<string> AcceptExternalBrowserCollectAsync(BrowserRelayCollectRequest request)
-    {
-        var layout = new AppDataLayout(_browserSettingsRoot());
-        var (formattedText, savedImages) = BrowserRelayCaptureStore.SaveAndFormat(layout, request);
-        async Task<string> DeliverAsync()
-        {
-            var result = await AcceptBrowserReferenceAsync(
-                new BrowserChatReference(formattedText, savedImages.FirstOrDefault()));
-            if (savedImages.Count > 1 && _vm is { IsChatPage: true } target)
-            {
-                for (var i = 1; i < savedImages.Count; i++)
-                {
-                    try { target.Input.AddAttachment(await AttachedFile.LoadAsync(savedImages[i])); }
-                    catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException) { }
-                }
-            }
-            return result;
-        }
-        var dispatcher = Avalonia.Threading.Dispatcher.UIThread;
-        if (dispatcher.CheckAccess())
-            return await DeliverAsync();
-        return await dispatcher.InvokeAsync(DeliverAsync);
-    }
-
-    private void SyncExternalBrowserEndpoint(ExternalBrowserBridgeServer bridge)
-    {
-        if (!bridge.Running || bridge.Port <= 0) return;
-        var projectPath = _host?.ProjectPath ?? Environment.CurrentDirectory;
-        var sessionId = _host is { HasLiveSession: true } ? _host.Current.Session.Id : null;
-        var sessionTitle = _host is { HasLiveSession: true } ? _host.Current.Session.Name : null;
-        var key = (bridge.Port, sessionId, projectPath);
-        if (_externalBrowserEndpointPath is not null && key == _lastRegisteredEndpointKey)
-            return;
-        var layout = new AppDataLayout(_browserSettingsRoot());
-        var projectName = Path.GetFileName(projectPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
-        _externalBrowserEndpointPath = BrowserRelayEndpointRegistry.Register(layout, new BrowserRelayEndpoint(
-            Environment.ProcessId,
-            $"app-{Environment.ProcessId}-{bridge.Port}",
-            "app",
-            projectPath,
-            string.IsNullOrWhiteSpace(projectName) ? projectPath : projectName,
-            sessionId,
-            sessionTitle,
-            bridge.Port,
-            bridge.Token,
-            ["remote", "reverse-browser", "collect", "git-diff"],
-            DateTimeOffset.UtcNow));
-        _lastRegisteredEndpointKey = key;
-    }
-
-    private void UnregisterExternalBrowserEndpoint()
-    {
-        BrowserRelayEndpointRegistry.Unregister(_externalBrowserEndpointPath);
-        _externalBrowserEndpointPath = null;
-        _lastRegisteredEndpointKey = default;
+        _externalBrowserLifecycle.Release();
     }
 
     private async Task<bool> ApproveBrowserAgentActionAsync(BrowserApprovalRequest request, CancellationToken cancellationToken)

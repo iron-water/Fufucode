@@ -1,3 +1,4 @@
+using Fufucode.Core.BrowserRelay;
 using Fufucode.Core.Extensions;
 
 namespace Fufucode.Core.Hosting;
@@ -65,4 +66,25 @@ public sealed class RemoteHostClient(RemoteSessionOptions options)
     public Task FocusSessionAsync(string sessionId, CancellationToken ct = default) =>
         RemoteSession.QueryAsync<object>(Options, HostProtocol.Ops.Focus,
             new HostSessionArgs(sessionId), ct);
+
+    public Task<HostBrowserRelayStatus> BrowserRelayStatusAsync(CancellationToken ct = default) =>
+        RemoteSession.QueryAsync<HostBrowserRelayStatus>(Options, HostProtocol.Ops.BrowserRelayStatus, null, ct);
+
+    public Task<HostBrowserRelayPairResult> BrowserRelayPairAsync(CancellationToken ct = default) =>
+        RemoteSession.QueryAsync<HostBrowserRelayPairResult>(Options, HostProtocol.Ops.BrowserRelayPair, null, ct);
+
+    public Task<IReadOnlyList<BrowserRelayDeviceRecord>> BrowserRelayDevicesAsync(CancellationToken ct = default) =>
+        RemoteSession.QueryAsync<IReadOnlyList<BrowserRelayDeviceRecord>>(Options, HostProtocol.Ops.BrowserRelayDevices, null, ct);
+
+    public Task<HostBrowserRelayRevokeResult> BrowserRelayRevokeDeviceAsync(string deviceId, CancellationToken ct = default) =>
+        RemoteSession.QueryAsync<HostBrowserRelayRevokeResult>(Options, HostProtocol.Ops.BrowserRelayRevoke,
+            new HostBrowserRelayDeviceIdArgs(deviceId), ct);
+
+    public Task<HostBrowserRelayClaimResult> BrowserRelayClaimAsync(string agentId, string? browserId = null, CancellationToken ct = default) =>
+        RemoteSession.QueryAsync<HostBrowserRelayClaimResult>(Options, HostProtocol.Ops.BrowserRelayClaim,
+            new HostBrowserRelayClaimArgs(agentId, browserId), ct);
+
+    public Task<HostBrowserRelayReleaseResult> BrowserRelayReleaseAsync(string agentId, CancellationToken ct = default) =>
+        RemoteSession.QueryAsync<HostBrowserRelayReleaseResult>(Options, HostProtocol.Ops.BrowserRelayRelease,
+            new HostBrowserRelayReleaseArgs(agentId), ct);
 }

@@ -27,15 +27,17 @@ internal sealed partial class FumoTuiSession : IFuiDoctorSession
         var gitProbeTask = ProbeGitWorkspaceAsync(Project, ct);
         var factsProbeTask = ProbeRuntimeFactsAsync(ct);
         var historyProbeTask = ProbeHistoryAsync(ct);
+        var relayProbeTask = ProbeBrowserRelayAsync(ct);
 
-        await Task.WhenAll(endpointProbeTask, gitProbeTask, factsProbeTask, historyProbeTask).ConfigureAwait(false);
+        await Task.WhenAll(endpointProbeTask, gitProbeTask, factsProbeTask, historyProbeTask, relayProbeTask).ConfigureAwait(false);
         var endpointProbe = await endpointProbeTask.ConfigureAwait(false);
         var gitStatus = await gitProbeTask.ConfigureAwait(false);
         var (facts, factsError) = await factsProbeTask.ConfigureAwait(false);
         var hostHistory = await historyProbeTask.ConfigureAwait(false);
+        var relaySummary = await relayProbeTask.ConfigureAwait(false);
 
         var sessionStats = CollectSessionAndStorageStats(facts, factsError, hostHistory);
-        var capabilityStats = CollectCapabilityStats(facts, factsError);
+        var capabilityStats = CollectCapabilityStats(facts, factsError, relaySummary);
 
         var thinkingText = string.IsNullOrWhiteSpace(ThinkingLevel)
             ? "默认"
@@ -480,7 +482,29 @@ internal sealed partial class FumoTuiSession : IFuiDoctorSession
         string BrowserRelay,
         string DiagramAndMath);
 
-    private CapabilityStats CollectCapabilityStats(HostRuntimeFacts? facts, string? factsError)
+    private async Task<string> ProbeBrowserRelayAsync(CancellationToken ct)
+    {
+        try
+        {
+            using var relayCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            relayCts.CancelAfter(DoctorProbeTimeoutMs);
+            var status = await _runtime.Host.BrowserRelayStatusAsync(relayCts.Token).ConfigureAwait(false);
+            if (!status.Running)
+                return string.IsNullOrWhiteSpace(status.LastError)
+                    ? "未启动（FumoHost）"
+                    : "未启动（" + TerminalText.SingleLine(status.LastError) + "）";
+            var count = status.Browsers.Count;
+            var claimed = status.Browsers.Count(b => !string.IsNullOrWhiteSpace(b.ClaimedByAgent));
+            var ws = status.WebSocketConnected ? "WS 已连" : "等待连接";
+            return $"FumoHost {status.BindAddress}:{status.Port} · 浏览器 {count}（占用 {claimed}）· {ws}";
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return "读取失败（" + TerminalText.SingleLine(ex.GetBaseException().Message) + "）";
+        }
+    }
+
+    private CapabilityStats CollectCapabilityStats(HostRuntimeFacts? facts, string? factsError, string relaySummary)
     {
         string toolsSummary;
         string extensionsSummary;
@@ -590,8 +614,6 @@ internal sealed partial class FumoTuiSession : IFuiDoctorSession
                 subagentsSummary = "读取失败（" + TerminalText.SingleLine(ex.GetBaseException().Message) + "）";
             }
         }
-
-        const string relaySummary = "未托管（待 H7 迁入 FumoHost）";
 
         string diagramAndMath;
         try

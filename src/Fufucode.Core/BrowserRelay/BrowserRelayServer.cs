@@ -29,7 +29,27 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
         new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
     private readonly ConcurrentDictionary<string, TaskCompletionSource<string>> _pending = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<Guid, WebSocket> _reverseSockets = new();
+    private readonly ConcurrentDictionary<Guid, string> _socketBrowserIds = new();
+    private readonly ConcurrentDictionary<string, BrowserClientState> _browsers = new(StringComparer.Ordinal);
+    private readonly Lock _claimGate = new();
     private readonly SemaphoreSlim _executeGate = new(1, 1);
+
+    private sealed class BrowserClientState(string browserId)
+    {
+        public string BrowserId { get; } = browserId;
+        public SemaphoreSlim Gate { get; } = new(1, 1);
+        public Lock Sync { get; } = new();
+        public Guid? SocketId;
+        public string? BrowserName;
+        public string? BrowserVersion;
+        public string? ActiveUrl;
+        public string? LastHost;
+        public int TabCount;
+        public string[] Capabilities = [];
+        public DateTimeOffset LastHandshakeUtc = DateTimeOffset.MinValue;
+        public DateTimeOffset LastSeenUtc = DateTimeOffset.MinValue;
+        public string? ClaimedByAgent;
+    }
 
     private TcpListener? _listener;
     private CancellationTokenSource? _cts;
@@ -88,6 +108,158 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
         _capabilities,
         _lastHandshakeUtc != DateTimeOffset.MinValue && DateTimeOffset.UtcNow - _lastHandshakeUtc < ConnectedWindow,
         !_reverseSockets.IsEmpty);
+
+    /// <summary>当前仍在线（WS 打开或握手未过期）的全部浏览器实例。</summary>
+    public IReadOnlyList<BrowserRelayClientInfo> ConnectedBrowsers
+    {
+        get
+        {
+            if (!Running) return [];
+            var now = DateTimeOffset.UtcNow;
+            var list = new List<BrowserRelayClientInfo>();
+            foreach (var state in _browsers.Values)
+            {
+                if (!IsBrowserAlive(state, now, out var wsConnected)) continue;
+                string? claimed;
+                lock (_claimGate) claimed = state.ClaimedByAgent;
+                lock (state.Sync)
+                {
+                    list.Add(new BrowserRelayClientInfo(
+                        state.BrowserId,
+                        state.BrowserName,
+                        state.BrowserVersion,
+                        state.ActiveUrl,
+                        state.LastHost,
+                        state.TabCount,
+                        state.Capabilities,
+                        state.LastSeenUtc,
+                        wsConnected,
+                        claimed));
+                }
+            }
+            list.Sort((a, b) => string.Compare(a.BrowserId, b.BrowserId, StringComparison.Ordinal));
+            return list;
+        }
+    }
+
+    /// <summary>为单个 agent 独占认领一个在线浏览器（同浏览器内靠标签页隔离；冲突返回 null）。</summary>
+    public string? ClaimBrowser(string agentId, string? preferredBrowserId = null)
+    {
+        if (string.IsNullOrWhiteSpace(agentId))
+            throw new ArgumentException("agentId 不能为空。", nameof(agentId));
+        var owner = agentId.Trim();
+        var now = DateTimeOffset.UtcNow;
+        lock (_claimGate)
+        {
+            foreach (var entry in _browsers.Values)
+            {
+                if (entry.ClaimedByAgent is not null && !IsBrowserAlive(entry, now, out _))
+                    entry.ClaimedByAgent = null;
+            }
+
+            if (!string.IsNullOrWhiteSpace(preferredBrowserId))
+            {
+                var desired = preferredBrowserId.Trim();
+                if (!_browsers.TryGetValue(desired, out var target) || !IsBrowserAlive(target, now, out _))
+                    return null;
+                if (target.ClaimedByAgent is not null && !string.Equals(target.ClaimedByAgent, owner, StringComparison.Ordinal))
+                    return null;
+                foreach (var entry in _browsers.Values)
+                {
+                    if (!ReferenceEquals(entry, target) && string.Equals(entry.ClaimedByAgent, owner, StringComparison.Ordinal))
+                        entry.ClaimedByAgent = null;
+                }
+                target.ClaimedByAgent = owner;
+                return target.BrowserId;
+            }
+
+            foreach (var entry in _browsers.Values)
+            {
+                if (string.Equals(entry.ClaimedByAgent, owner, StringComparison.Ordinal) && IsBrowserAlive(entry, now, out _))
+                    return entry.BrowserId;
+            }
+
+            BrowserClientState? best = null;
+            var bestWs = false;
+            foreach (var entry in _browsers.Values)
+            {
+                if (entry.ClaimedByAgent is not null) continue;
+                if (!IsBrowserAlive(entry, now, out var wsConnected)) continue;
+                if (best is null || (wsConnected && !bestWs) ||
+                    (wsConnected == bestWs && string.Compare(entry.BrowserId, best.BrowserId, StringComparison.Ordinal) < 0))
+                {
+                    best = entry;
+                    bestWs = wsConnected;
+                }
+            }
+            if (best is null) return null;
+            best.ClaimedByAgent = owner;
+            return best.BrowserId;
+        }
+    }
+
+    /// <summary>释放指定 agent 占用的浏览器。</summary>
+    public bool ReleaseBrowser(string agentId)
+    {
+        if (string.IsNullOrWhiteSpace(agentId)) return false;
+        var owner = agentId.Trim();
+        var released = false;
+        lock (_claimGate)
+        {
+            foreach (var entry in _browsers.Values)
+            {
+                if (string.Equals(entry.ClaimedByAgent, owner, StringComparison.Ordinal))
+                {
+                    entry.ClaimedByAgent = null;
+                    released = true;
+                }
+            }
+        }
+        return released;
+    }
+
+    /// <summary>查询指定 agent 当前认领且仍在线的浏览器 ID。</summary>
+    public string? GetClaimedBrowser(string agentId)
+    {
+        if (string.IsNullOrWhiteSpace(agentId)) return null;
+        var owner = agentId.Trim();
+        var now = DateTimeOffset.UtcNow;
+        lock (_claimGate)
+        {
+            foreach (var entry in _browsers.Values)
+            {
+                if (string.Equals(entry.ClaimedByAgent, owner, StringComparison.Ordinal))
+                {
+                    if (IsBrowserAlive(entry, now, out _)) return entry.BrowserId;
+                    entry.ClaimedByAgent = null;
+                }
+            }
+        }
+        return null;
+    }
+
+    private bool IsBrowserAlive(BrowserClientState state, DateTimeOffset now, out bool wsConnected)
+    {
+        Guid? sid;
+        DateTimeOffset lastHandshake;
+        DateTimeOffset lastSeen;
+        lock (state.Sync)
+        {
+            sid = state.SocketId;
+            lastHandshake = state.LastHandshakeUtc;
+            lastSeen = state.LastSeenUtc;
+        }
+        wsConnected = sid is { } g && _reverseSockets.TryGetValue(g, out var ws) && ws.State == WebSocketState.Open;
+        if (wsConnected) return true;
+        return lastHandshake != DateTimeOffset.MinValue &&
+               now - lastHandshake < ConnectedWindow &&
+               now - lastSeen < ConnectedWindow;
+    }
+
+    private static string? ReadBrowserUrl(BrowserClientState state)
+    {
+        lock (state.Sync) return state.ActiveUrl;
+    }
 
     public Func<bool>? IsExternalBrowserEnabled { get; set; }
     public Func<string?, string>? SitePermissionEvaluator { get; set; }
@@ -178,6 +350,12 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
             ws.Dispose();
         }
         _reverseSockets.Clear();
+        _socketBrowserIds.Clear();
+        lock (_claimGate)
+        {
+            foreach (var state in _browsers.Values) state.ClaimedByAgent = null;
+        }
+        _browsers.Clear();
         if (_acceptLoop is { } loop)
         {
             try { await loop.ConfigureAwait(false); } catch { }
@@ -187,8 +365,13 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
         StatusChanged?.Invoke();
     }
 
-    public override async Task<string> ExecuteAsync(string action, string argumentsJson,
-        CancellationToken cancellationToken = default)
+    public override Task<string> ExecuteAsync(string action, string argumentsJson,
+        CancellationToken cancellationToken = default) =>
+        ExecuteAsync(action, argumentsJson, browserId: null, agentId: null, cancellationToken);
+
+    /// <summary>向指定浏览器（或指定 agent 已认领浏览器）派发命令；不同浏览器并发执行，同浏览器串行。</summary>
+    public async Task<string> ExecuteAsync(string action, string argumentsJson,
+        string? browserId, string? agentId, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (IsExternalBrowserEnabled is { } enabled && !enabled())
@@ -198,11 +381,32 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
         if (string.IsNullOrWhiteSpace(action))
             return Error("缺少 action。");
 
+        BrowserClientState? target = null;
+        var now = DateTimeOffset.UtcNow;
+        var normalizedAgent = string.IsNullOrWhiteSpace(agentId) ? null : agentId.Trim();
+        if (!string.IsNullOrWhiteSpace(browserId))
+        {
+            var desired = browserId.Trim();
+            if (!_browsers.TryGetValue(desired, out target) || !IsBrowserAlive(target, now, out _))
+                return Error($"指定浏览器 {desired} 未连接或握手已失效。");
+            lock (_claimGate)
+            {
+                if (target.ClaimedByAgent is { Length: > 0 } owner &&
+                    !string.Equals(owner, normalizedAgent, StringComparison.Ordinal))
+                    return Error($"浏览器 {target.BrowserId} 正被代理 {owner} 占用。");
+            }
+        }
+        else if (normalizedAgent is not null && GetClaimedBrowser(normalizedAgent) is { } claimedId &&
+                 _browsers.TryGetValue(claimedId, out var claimed))
+        {
+            target = claimed;
+        }
+
         var args = string.IsNullOrWhiteSpace(argumentsJson) ? "{}" : argumentsJson;
         JsonDocument parsed;
         try { parsed = JsonDocument.Parse(args); }
         catch (JsonException err) { return Error("动作参数不是合法 JSON：" + err.Message); }
-        using var _ = parsed;
+        using var parsedScope = parsed;
         if (parsed.RootElement.ValueKind != JsonValueKind.Object)
             return Error("动作参数必须是 JSON 对象。");
 
@@ -212,9 +416,10 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
             .ToDictionary(p => p.Name, p => p.Value));
 
         var targetUrl = ReadString(args, "url");
-        var sourceUrl = _lastUrl;
-        var sourceClient = _clientId;
+        var sourceUrl = target is not null ? ReadBrowserUrl(target) : _lastUrl;
+        var sourceClient = target is not null ? target.BrowserId : _clientId;
         var address = !string.IsNullOrWhiteSpace(targetUrl) ? targetUrl : sourceUrl;
+        var gate = target is not null ? target.Gate : _executeGate;
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _cts?.Token ?? CancellationToken.None);
         lifetime.CancelAfter(TimeSpan.FromSeconds(60));
         var token = lifetime.Token;
@@ -225,8 +430,23 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
             if (IsExternalBrowserEnabled is { } chk && !chk()) return "外部浏览器控制已关闭。";
             var perm = SitePermissionEvaluator?.Invoke(address) ?? "approval";
             if (perm == "block") return "站点权限为“禁止访问”。";
-            if (!IsConnected || (_clientId != sourceClient && sourceClient is not null) || (_lastUrl != sourceUrl && sourceUrl is not null))
+            if (target is not null)
+            {
+                if (!Running || !IsBrowserAlive(target, DateTimeOffset.UtcNow, out _))
+                    return "设备浏览器页面或连接已改变，请重新请求。";
+                if (sourceUrl is not null && ReadBrowserUrl(target) != sourceUrl)
+                    return "设备浏览器页面或连接已改变，请重新请求。";
+                lock (_claimGate)
+                {
+                    if (target.ClaimedByAgent is { Length: > 0 } owner &&
+                        !string.Equals(owner, normalizedAgent, StringComparison.Ordinal))
+                        return $"浏览器 {target.BrowserId} 正被代理 {owner} 占用。";
+                }
+            }
+            else if (!IsConnected || (_clientId != sourceClient && sourceClient is not null) || (_lastUrl != sourceUrl && sourceUrl is not null))
+            {
                 return "设备浏览器页面或连接已改变，请重新请求。";
+            }
             if (action == ExternalBrowserActions.Evaluate && AllowEvaluate?.Invoke() == false)
                 return "完整 CDP 访问权限未开启，不能执行任意 JavaScript。";
             if (action == ExternalBrowserActions.Screenshot && ScreenshotPolicy?.Invoke() == "never")
@@ -249,7 +469,7 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
         try
         {
             if (Denial() is { } early) return Error(early);
-            await _executeGate.WaitAsync(token).ConfigureAwait(false);
+            await gate.WaitAsync(token).ConfigureAwait(false);
             try
             {
                 if (Denial() is { } queued) return Error(queued);
@@ -262,7 +482,7 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
                     return Error("外部浏览器动作未获批准。");
                 if (Denial() is { } postApprove) return Error(postApprove);
 
-                var result = await DispatchCommandAsync(action, args, token).ConfigureAwait(false);
+                var result = await DispatchCommandAsync(action, args, target, token).ConfigureAwait(false);
                 using (var resp = JsonDocument.Parse(result))
                 {
                     if (resp.RootElement.ValueKind == JsonValueKind.Object &&
@@ -272,7 +492,7 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
                         if (!await ApproveAsync("敏感操作：" + (ReadString(result, "text") ?? action)).ConfigureAwait(false))
                             return Error("用户拒绝了敏感操作。");
                         if (Denial() is { } postSensitive) return Error(postSensitive);
-                        result = await DispatchCommandAsync(action, AddConfirmed(args), token).ConfigureAwait(false);
+                        result = await DispatchCommandAsync(action, AddConfirmed(args), target, token).ConfigureAwait(false);
                     }
                 }
                 token.ThrowIfCancellationRequested();
@@ -280,10 +500,10 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
                     return Error("外部浏览器控制已关闭。");
                 if (SitePermissionEvaluator?.Invoke(address) == "block")
                     return Error("浏览器控制或站点权限已被撤销。");
-                UpdateKnownPage(result);
+                UpdateKnownPage(result, target?.BrowserId);
                 return result;
             }
-            finally { _executeGate.Release(); }
+            finally { gate.Release(); }
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
@@ -291,27 +511,49 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
         }
     }
 
-    private async Task<string> DispatchCommandAsync(string action, string args, CancellationToken cancellationToken)
+    private async Task<string> DispatchCommandAsync(string action, string args, BrowserClientState? target, CancellationToken cancellationToken)
     {
         var id = Guid.NewGuid().ToString("N");
         var tcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         _pending[id] = tcs;
         try
         {
-            // 优先走实时 WebSocket 反向通道，无 WS 时回退到 HTTP 长轮询队列
+            // 优先走实时 WebSocket 反向通道；指定目标浏览器时严格投递到该浏览器连接。
             var pushedViaWs = false;
             var payload = $"{{\"t\":\"command\",\"id\":{JsonSerializer.Serialize(id)},\"action\":{JsonSerializer.Serialize(action)},\"arguments\":{args}}}";
             var bytes = Encoding.UTF8.GetBytes(payload);
-            foreach (var pair in _reverseSockets)
+            if (target is not null)
             {
-                if (pair.Value.State != WebSocketState.Open) continue;
-                try
+                Guid? targetSocketId;
+                lock (target.Sync) targetSocketId = target.SocketId;
+                if (targetSocketId is { } sid)
                 {
-                    await pair.Value.SendAsync(bytes, WebSocketMessageType.Text, true, cancellationToken).ConfigureAwait(false);
-                    pushedViaWs = true;
-                    break;
+                    if (!_reverseSockets.TryGetValue(sid, out var targetWs) || targetWs.State != WebSocketState.Open)
+                        return Error($"浏览器 {target.BrowserId} 的 WebSocket 连接已断开。");
+                    try
+                    {
+                        await targetWs.SendAsync(bytes, WebSocketMessageType.Text, true, cancellationToken).ConfigureAwait(false);
+                        pushedViaWs = true;
+                    }
+                    catch
+                    {
+                        return Error($"浏览器 {target.BrowserId} 的 WebSocket 发送失败。");
+                    }
                 }
-                catch { }
+            }
+            else
+            {
+                foreach (var pair in _reverseSockets)
+                {
+                    if (pair.Value.State != WebSocketState.Open) continue;
+                    try
+                    {
+                        await pair.Value.SendAsync(bytes, WebSocketMessageType.Text, true, cancellationToken).ConfigureAwait(false);
+                        pushedViaWs = true;
+                        break;
+                    }
+                    catch { }
+                }
             }
             if (!pushedViaWs && !_outbox.Writer.TryWrite(new ReverseCommand(id, action, args)))
                 return Error("外部浏览器桥命令队列不可用。");
@@ -393,7 +635,8 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
                 browserVersion = auth ? _browserVersion : null,
                 activeUrl = auth ? _lastUrl : null,
                 tabCount = auth ? _tabCount : 0,
-                capabilities = auth ? _capabilities : []
+                capabilities = auth ? _capabilities : [],
+                browsers = auth ? ConnectedBrowsers : []
             });
             await WriteJsonAsync(stream, 200, json, origin, ct).ConfigureAwait(false);
             return;
@@ -716,18 +959,30 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
                 } while (!result.EndOfMessage);
 
                 var text = Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length);
-                HandleReverseWsMessage(text);
+                HandleReverseWsMessage(id, text);
             }
         }
         catch { }
         finally
         {
             _reverseSockets.TryRemove(id, out _);
+            if (_socketBrowserIds.TryRemove(id, out var bid) && _browsers.TryGetValue(bid, out var state))
+            {
+                lock (state.Sync)
+                {
+                    if (state.SocketId == id) state.SocketId = null;
+                }
+                lock (_claimGate)
+                {
+                    if (!IsBrowserAlive(state, DateTimeOffset.UtcNow, out _))
+                        state.ClaimedByAgent = null;
+                }
+            }
             StatusChanged?.Invoke();
         }
     }
 
-    private void HandleReverseWsMessage(string raw)
+    private void HandleReverseWsMessage(Guid socketId, string raw)
     {
         try
         {
@@ -737,12 +992,13 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
             var t = root.TryGetProperty("t", out var tEl) ? tEl.GetString() : null;
             if (t == "handshake")
             {
-                ApplyHandshake(raw);
+                ApplyHandshake(raw, socketId);
                 return;
             }
             if (t == "result")
             {
-                CompleteReverseCommand(raw);
+                _socketBrowserIds.TryGetValue(socketId, out var browserId);
+                CompleteReverseCommand(raw, browserId);
             }
         }
         catch { }
@@ -855,9 +1111,14 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
         await WriteJsonAsync(stream, 200, "{\"ok\":true}", origin, ct).ConfigureAwait(false);
     }
 
-    private bool CompleteReverseCommand(string body)
+    private bool CompleteReverseCommand(string body, string? browserId = null)
     {
-        _lastSeenUtc = DateTimeOffset.UtcNow;
+        var now = DateTimeOffset.UtcNow;
+        _lastSeenUtc = now;
+        if (browserId is not null && _browsers.TryGetValue(browserId, out var state))
+        {
+            lock (state.Sync) state.LastSeenUtc = now;
+        }
         var id = ReadString(body, "id");
         if (string.IsNullOrWhiteSpace(id) || !_pending.TryGetValue(id, out var completion))
             return false;
@@ -868,7 +1129,7 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
             ? (string.IsNullOrWhiteSpace(result) ? "{\"ok\":true}" : result!)
             : Error(error ?? "扩展执行失败。");
         completion.TrySetResult(payload);
-        UpdateKnownPage(payload);
+        UpdateKnownPage(payload, browserId);
         return true;
     }
 
@@ -892,37 +1153,92 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
         await WriteJsonAsync(stream, 200, JsonSerializer.Serialize(new { ok = true, message }), origin, ct).ConfigureAwait(false);
     }
 
-    private void ApplyHandshake(string body)
+    private void ApplyHandshake(string body, Guid? socketId = null)
     {
         var clientId = ReadString(body, "clientId");
         if (string.IsNullOrWhiteSpace(clientId) || clientId.Length > 128) return;
-        _clientId = clientId.Trim();
-        _browserName = ReadString(body, "browser")?.Trim();
-        _browserVersion = ReadString(body, "browserVersion")?.Trim();
-        _tabCount = ReadInt(body, "tabCount");
-        _lastUrl = ReadString(body, "activeUrl");
-        _lastHost = HostOf(_lastUrl) ?? _lastHost;
-        _capabilities = ReadStringArray(body, "capabilities");
-        _lastHandshakeUtc = DateTimeOffset.UtcNow;
-        _lastSeenUtc = _lastHandshakeUtc;
+        var trimmedId = clientId.Trim();
+        var browserName = ReadString(body, "browser")?.Trim();
+        var browserVersion = ReadString(body, "browserVersion")?.Trim();
+        var tabCount = ReadInt(body, "tabCount");
+        var activeUrl = ReadString(body, "activeUrl");
+        var host = HostOf(activeUrl);
+        var capabilities = ReadStringArray(body, "capabilities");
+        var now = DateTimeOffset.UtcNow;
+
+        _clientId = trimmedId;
+        _browserName = browserName;
+        _browserVersion = browserVersion;
+        _tabCount = tabCount;
+        _lastUrl = activeUrl;
+        _lastHost = host ?? _lastHost;
+        _capabilities = capabilities;
+        _lastHandshakeUtc = now;
+        _lastSeenUtc = now;
         _lastError = null;
+
+        if (socketId is { } sid)
+        {
+            if (_socketBrowserIds.TryGetValue(sid, out var previousId) &&
+                !string.Equals(previousId, trimmedId, StringComparison.Ordinal) &&
+                _browsers.TryGetValue(previousId, out var previousState))
+            {
+                lock (previousState.Sync)
+                {
+                    if (previousState.SocketId == sid) previousState.SocketId = null;
+                }
+            }
+            _socketBrowserIds[sid] = trimmedId;
+        }
+        var state = _browsers.GetOrAdd(trimmedId, static id => new BrowserClientState(id));
+        lock (state.Sync)
+        {
+            if (socketId is { } activeSid) state.SocketId = activeSid;
+            state.BrowserName = browserName;
+            state.BrowserVersion = browserVersion;
+            state.TabCount = tabCount;
+            state.ActiveUrl = activeUrl;
+            state.LastHost = host ?? state.LastHost;
+            state.Capabilities = capabilities;
+            state.LastHandshakeUtc = now;
+            state.LastSeenUtc = now;
+        }
         StatusChanged?.Invoke();
     }
 
-    private void UpdateKnownPage(string result)
+    private void UpdateKnownPage(string result, string? browserId = null)
     {
         try
         {
             using var doc = JsonDocument.Parse(result);
             var root = doc.RootElement;
             if (root.ValueKind != JsonValueKind.Object) return;
+            string? parsedUrl = null;
+            string? parsedHost = null;
             if (root.TryGetProperty("url", out var url) && url.ValueKind == JsonValueKind.String)
             {
-                _lastUrl = url.GetString();
-                _lastHost = HostOf(_lastUrl) ?? _lastHost;
+                parsedUrl = url.GetString();
+                _lastUrl = parsedUrl;
+                _lastHost = HostOf(parsedUrl) ?? _lastHost;
             }
             if (root.TryGetProperty("host", out var host) && host.ValueKind == JsonValueKind.String)
-                _lastHost = host.GetString();
+            {
+                parsedHost = host.GetString();
+                _lastHost = parsedHost;
+            }
+            if (browserId is not null && (parsedUrl is not null || parsedHost is not null) &&
+                _browsers.TryGetValue(browserId, out var state))
+            {
+                lock (state.Sync)
+                {
+                    if (parsedUrl is not null)
+                    {
+                        state.ActiveUrl = parsedUrl;
+                        state.LastHost = HostOf(parsedUrl) ?? state.LastHost;
+                    }
+                    if (parsedHost is not null) state.LastHost = parsedHost;
+                }
+            }
         }
         catch { }
     }

@@ -73,6 +73,12 @@ public static class HostProtocol
         public const string Resources = "host.resources";
         public const string WorkspaceAcquire = "host.workspace.acquire";
         public const string WorkspaceRelease = "host.workspace.release";
+        public const string BrowserRelayStatus = "host.browserRelay.status";
+        public const string BrowserRelayPair = "host.browserRelay.pair";
+        public const string BrowserRelayDevices = "host.browserRelay.devices";
+        public const string BrowserRelayRevoke = "host.browserRelay.revoke";
+        public const string BrowserRelayClaim = "host.browserRelay.claim";
+        public const string BrowserRelayRelease = "host.browserRelay.release";
     }
 
     public static class Frames

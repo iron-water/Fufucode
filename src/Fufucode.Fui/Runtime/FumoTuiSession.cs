@@ -145,6 +145,16 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
         return await OpenSelectedAsync(_runtime, targetProject, target, token, clientId: tabId);
     }
 
+    public void NotifyFocused()
+    {
+        var sessionId = Id;
+        _ = Task.Run(async () =>
+        {
+            try { await _runtime.Host.FocusSessionAsync(sessionId).ConfigureAwait(false); }
+            catch { }
+        });
+    }
+
     /// <summary>新开或订阅宿主里的会话。新会话默认完全访问权限并立即落盘，空会话同样可恢复。</summary>
     private static async Task<FumoTuiSession> OpenSelectedAsync(FumoClientRuntime runtime, string project, SessionRecord? selected,
         CancellationToken ct, bool reusedEmpty = false, string? clientId = null)

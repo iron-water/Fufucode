@@ -1,4 +1,6 @@
+using System.Buffers.Binary;
 using System.Diagnostics;
+using System.Net.Http.Headers;
 using System.Net.WebSockets;
 using System.Reflection;
 using System.Text;
@@ -7,6 +9,7 @@ using Fufucode.App.Abstractions;
 using Fufucode.App.Streaming;
 using Fufucode.Core;
 using Fufucode.Core.Backend;
+using Fufucode.Core.BrowserRelay;
 using Fufucode.Core.Extensions;
 using Fufucode.Core.Hosting;
 using Fufucode.Daemon;
@@ -783,6 +786,224 @@ await Case("h6: global resource pool enforces MaxConcurrentTurns across clients 
     finally
     {
         Environment.SetEnvironmentVariable(cred, null);
+        Fixture.TryDelete(root);
+    }
+});
+
+await Case("h7: unified browser relay supports concurrent browsers, exclusive agent claim, focus collect & native pipe", async () =>
+{
+    var root = Fixture.NewRoot("h7-relay");
+    var project = Directory.CreateDirectory(Path.Combine(root, "project")).FullName;
+    var layout = new AppDataLayout(Path.Combine(root, "data"));
+    try
+    {
+        await using var runtime = await HostRuntime.StartAsync(new(layout)
+        {
+            ExtensionRoots = [],
+            SchedulePollInterval = TimeSpan.Zero,
+            BrowserRelayEnabled = true,
+            BrowserRelayPort = 0,
+            BrowserRelayAutoApprove = true,
+        });
+        var opts = new RemoteSessionOptions(layout, "app") { StartHost = false, ClientId = "win-1" };
+        var hostClient = new RemoteHostClient(opts);
+
+        var status0 = await hostClient.BrowserRelayStatusAsync();
+        Assert(status0.Running && status0.Port > 0 && status0.Browsers.Count == 0,
+            $"宿主统一浏览器网关应已监听：{status0}");
+        var endpoints = BrowserRelayEndpointRegistry.ListAliveEndpoints(layout);
+        Assert(endpoints.Any(e => e.HostType == "host" && e.Port == status0.Port),
+            "宿主应向 BrowserRelayEndpointRegistry 登记 host 端点");
+
+        // 1. 6-digit pairing + device list + revoke
+        var pair = await hostClient.BrowserRelayPairAsync();
+        Assert(pair.Code.Length == 6 && pair.Port == status0.Port, $"配对码异常：{pair}");
+        using var http = new HttpClient();
+        using var pairResp = await http.PostAsync($"http://127.0.0.1:{status0.Port}/api/pair",
+            new StringContent(JsonSerializer.Serialize(new { code = pair.Code, label = "Chrome-A" }), Encoding.UTF8, "application/json"));
+        pairResp.EnsureSuccessStatusCode();
+        using var pairDoc = JsonDocument.Parse(await pairResp.Content.ReadAsStringAsync());
+        var tokenA = pairDoc.RootElement.GetProperty("token").GetString()!;
+        var deviceA = pairDoc.RootElement.GetProperty("deviceId").GetString()!;
+
+        var devices = await hostClient.BrowserRelayDevicesAsync();
+        Assert(devices.Any(d => d.DeviceId == deviceA), "已配对设备应出现在账本中");
+
+        // 2. Two concurrent WebSocket browsers on the SAME fixed host port
+        static async Task SendWsTextAsync(ClientWebSocket ws, string text) =>
+            await ws.SendAsync(Encoding.UTF8.GetBytes(text), WebSocketMessageType.Text, true, CancellationToken.None);
+        static async Task<string> RecvWsTextAsync(ClientWebSocket ws, TimeSpan limit)
+        {
+            using var cts = new CancellationTokenSource(limit);
+            var buf = new byte[16 * 1024];
+            var r = await ws.ReceiveAsync(buf, cts.Token);
+            return Encoding.UTF8.GetString(buf, 0, r.Count);
+        }
+
+        using var wsA = new ClientWebSocket();
+        wsA.Options.SetRequestHeader("Authorization", "Bearer " + tokenA);
+        await wsA.ConnectAsync(new Uri($"ws://127.0.0.1:{status0.Port}/api/reverse-browser"), CancellationToken.None);
+        await SendWsTextAsync(wsA, JsonSerializer.Serialize(new
+        {
+            t = "handshake",
+            clientId = "browser-a",
+            browser = "Chrome",
+            browserVersion = "131",
+            tabCount = 3,
+            activeUrl = "https://a.example/",
+            capabilities = new[] { "tabs", "cdp" }
+        }));
+
+        using var wsB = new ClientWebSocket();
+        wsB.Options.SetRequestHeader("Authorization", "Bearer " + tokenA);
+        await wsB.ConnectAsync(new Uri($"ws://127.0.0.1:{status0.Port}/api/reverse-browser"), CancellationToken.None);
+        await SendWsTextAsync(wsB, JsonSerializer.Serialize(new
+        {
+            t = "handshake",
+            clientId = "browser-b",
+            browser = "Edge",
+            browserVersion = "131",
+            tabCount = 2,
+            activeUrl = "https://b.example/",
+            capabilities = new[] { "tabs" }
+        }));
+
+        var deadline = DateTimeOffset.UtcNow.AddSeconds(5);
+        HostBrowserRelayStatus status2;
+        do
+        {
+            status2 = await hostClient.BrowserRelayStatusAsync();
+            if (status2.Browsers.Count == 2) break;
+            await Task.Delay(30);
+        } while (DateTimeOffset.UtcNow < deadline);
+        Assert(status2.Browsers.Count == 2 && status2.WebSocketConnected,
+            $"同一端口应同时在线 2 个浏览器：{status2.Browsers.Count}");
+
+        // 3. One agent per browser: exclusive claim & conflict rejection
+        var claim1 = await hostClient.BrowserRelayClaimAsync("agent-1", "browser-a");
+        Assert(claim1 is { Ok: true, BrowserId: "browser-a" }, $"agent-1 认领失败：{claim1}");
+        var conflict = await hostClient.BrowserRelayClaimAsync("agent-2", "browser-a");
+        Assert(!conflict.Ok, "已被 agent-1 占用的 browser-a 必须拒绝 agent-2");
+        var claim2 = await hostClient.BrowserRelayClaimAsync("agent-2");
+        Assert(claim2 is { Ok: true, BrowserId: "browser-b" }, $"agent-2 自动认领应分到 browser-b：{claim2}");
+
+        var relayServer = runtime.BrowserRelay!.Server;
+        var unauthorized = await relayServer.ExecuteAsync("list_tabs", "{}", "browser-a", "agent-2");
+        Assert(unauthorized.Contains("占用", StringComparison.Ordinal), $"越权执行应被拒绝：{unauthorized}");
+
+        // 4. Parallel execution across browser-a and browser-b (browser-b finishes while browser-a is held)
+        var cmdATask = relayServer.ExecuteAsync("list_tabs", "{\"tabGroup\":\"g1\"}", "browser-a", "agent-1");
+        var rawCmdA = await RecvWsTextAsync(wsA, TimeSpan.FromSeconds(5));
+        using var cmdADoc = JsonDocument.Parse(rawCmdA);
+        var cmdAId = cmdADoc.RootElement.GetProperty("id").GetString()!;
+
+        var cmdBTask = relayServer.ExecuteAsync("list_tabs", "{\"tabGroup\":\"g2\"}", "browser-b", "agent-2");
+        var rawCmdB = await RecvWsTextAsync(wsB, TimeSpan.FromSeconds(5));
+        using var cmdBDoc = JsonDocument.Parse(rawCmdB);
+        var cmdBId = cmdBDoc.RootElement.GetProperty("id").GetString()!;
+        Assert(!cmdATask.IsCompleted, "browser-a 尚未回执时 browser-b 已收到并发命令");
+
+        await SendWsTextAsync(wsB, JsonSerializer.Serialize(new { t = "result", id = cmdBId, ok = true, result = new { from = "b" } }));
+        var resB = await cmdBTask.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert(resB.Contains("\"from\":\"b\"", StringComparison.Ordinal), $"browser-b 返回异常：{resB}");
+
+        await SendWsTextAsync(wsA, JsonSerializer.Serialize(new { t = "result", id = cmdAId, ok = true, result = new { from = "a" } }));
+        var resA = await cmdATask.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert(resA.Contains("\"from\":\"a\"", StringComparison.Ordinal), $"browser-a 返回异常：{resA}");
+
+        Assert((await hostClient.BrowserRelayReleaseAsync("agent-1")).Released, "应能释放 agent-1 占用");
+        Assert((await hostClient.BrowserRelayClaimAsync("agent-2", "browser-a")).Ok, "释放后 agent-2 可认领 browser-a");
+
+        // 5. "发送到 Fufucode" (/api/extension/collect) routes to most recently focused session
+        await using var c1 = await FumoHostClient.ConnectAsync(layout, "app:1:w1");
+        await using var c2 = await FumoHostClient.ConnectAsync(layout, "fui:1:t1");
+        var s1Info = await c1.RequestAsync<HostSessionInfo>(HostProtocol.Ops.Create, new HostCreateArgs(project, Trust: true));
+        var s2Info = await c2.RequestAsync<HostSessionInfo>(HostProtocol.Ops.Create, new HostCreateArgs(project, Trust: true));
+        await c1.RequestAsync<HostSubscribeResult>(HostProtocol.Ops.Subscribe, new HostSubscribeArgs(s1Info.Id));
+        await c2.RequestAsync<HostSubscribeResult>(HostProtocol.Ops.Subscribe, new HostSubscribeArgs(s2Info.Id));
+
+        static async Task<HostFrame> WaitNoticeFrameAsync(FumoHostClient client, string sessionId)
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            await foreach (var f in client.Frames.ReadAllAsync(cts.Token))
+                if (f.Session == sessionId && f.Type == HostProtocol.Frames.Notice)
+                    return f;
+            throw new InvalidOperationException($"会话 {sessionId} 连接已关闭，未收到 notice 帧");
+        }
+
+        await hostClient.FocusSessionAsync(s1Info.Id);
+        using (var req1 = new HttpRequestMessage(HttpMethod.Post, $"http://127.0.0.1:{status0.Port}/api/extension/collect"))
+        {
+            req1.Headers.Authorization = new AuthenticationHeaderValue("Bearer", tokenA);
+            req1.Content = new StringContent(JsonSerializer.Serialize(new { title = "Doc1", url = "https://a.example/1", content = "alpha" }), Encoding.UTF8, "application/json");
+            using var r1 = await http.SendAsync(req1);
+            r1.EnsureSuccessStatusCode();
+            var body1 = await r1.Content.ReadAsStringAsync();
+            Assert(body1.Contains(s1Info.Id, StringComparison.Ordinal), $"collect 应投递到聚焦会话 s1：{body1}");
+        }
+        var notice1 = await WaitNoticeFrameAsync(c1, s1Info.Id);
+        var n1 = HostProtocol.Read<HostNotice>(notice1.Payload);
+        Assert(n1.Kind == "browser-collect" && n1.Text.Contains("alpha", StringComparison.Ordinal), $"s1 未收到采集通知：{n1}");
+
+        await hostClient.FocusSessionAsync(s2Info.Id);
+        using (var req2 = new HttpRequestMessage(HttpMethod.Post, $"http://127.0.0.1:{status0.Port}/api/extension/collect"))
+        {
+            req2.Headers.Authorization = new AuthenticationHeaderValue("Bearer", tokenA);
+            req2.Content = new StringContent(JsonSerializer.Serialize(new { title = "Doc2", url = "https://b.example/2", content = "beta" }), Encoding.UTF8, "application/json");
+            using var r2 = await http.SendAsync(req2);
+            r2.EnsureSuccessStatusCode();
+            var body2 = await r2.Content.ReadAsStringAsync();
+            Assert(body2.Contains(s2Info.Id, StringComparison.Ordinal), $"切焦点后 collect 应投递到 s2：{body2}");
+        }
+        var notice2 = await WaitNoticeFrameAsync(c2, s2Info.Id);
+        var n2 = HostProtocol.Read<HostNotice>(notice2.Payload);
+        Assert(n2.Kind == "browser-collect" && n2.Text.Contains("beta", StringComparison.Ordinal), $"s2 未收到采集通知：{n2}");
+
+        // 6. Chrome Native Messaging host pipes directly to FumoHost without instantiating a local session manager
+        static byte[] NativeFrame(object obj)
+        {
+            var payload = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(obj));
+            var frame = new byte[4 + payload.Length];
+            BinaryPrimitives.WriteInt32LittleEndian(frame.AsSpan(0, 4), payload.Length);
+            payload.CopyTo(frame.AsSpan(4));
+            return frame;
+        }
+        using var inStream = new MemoryStream();
+        inStream.Write(NativeFrame(new { id = "1", action = "ping" }));
+        inStream.Write(NativeFrame(new { id = "2", action = "workspaceTree" }));
+        inStream.Write(NativeFrame(new { id = "3", action = "listHosts" }));
+        inStream.Position = 0;
+        using var outStream = new MemoryStream();
+        await using (var nativeHost = new BrowserRelayNativeHost(layout, inStream, outStream))
+        {
+            await nativeHost.RunAsync();
+            Assert(!nativeHost.HasLocalSessionService, "连到 FumoHost 时 native-host 不得再建本地会话管理器");
+        }
+        outStream.Position = 0;
+        var nativeReplies = new Dictionary<string, JsonElement>();
+        while (outStream.Position + 4 <= outStream.Length)
+        {
+            var lenBuf = new byte[4];
+            outStream.ReadExactly(lenBuf);
+            var len = BinaryPrimitives.ReadInt32LittleEndian(lenBuf);
+            var msgBuf = new byte[len];
+            outStream.ReadExactly(msgBuf);
+            using var d = JsonDocument.Parse(msgBuf);
+            var rid = d.RootElement.GetProperty("id").GetString()!;
+            nativeReplies[rid] = d.RootElement.Clone();
+        }
+        Assert(nativeReplies["1"].GetProperty("data").GetProperty("pipedToHost").GetBoolean(), "ping 应报告 pipedToHost=true");
+        Assert(nativeReplies["2"].GetProperty("data").GetProperty("activeSessionId").GetString() == s2Info.Id,
+            "workspaceTree 应经宿主管道返回当前聚焦会话 s2");
+        Assert(nativeReplies["3"].GetProperty("data").GetProperty("hosts").GetArrayLength() >= 1,
+            "listHosts 应包含 FumoHost 端点");
+
+        // Revoke device via host RPC
+        Assert((await hostClient.BrowserRelayRevokeDeviceAsync(deviceA)).Ok, "应能吊销已配对设备");
+        Assert((await hostClient.BrowserRelayDevicesAsync()).All(d => d.DeviceId != deviceA), "吊销后设备应消失");
+    }
+    finally
+    {
         Fixture.TryDelete(root);
     }
 });

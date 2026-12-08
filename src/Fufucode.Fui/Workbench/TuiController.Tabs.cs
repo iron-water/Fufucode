@@ -341,6 +341,7 @@ internal sealed partial class TuiController
         _rightPanelScroll = 0;
         _sidebarChangesReport = null;
         AttachExtensionInteraction(_active);
+        if (_active is IFuiTabSession focusedTab) focusedTab.NotifyFocused();
         TryPumpPendingExtensionDialog();
         Dirty = true;
         return true;
@@ -567,6 +568,7 @@ internal sealed partial class TuiController
         _rightPanelScroll = 0;
         _sidebarChangesReport = null;
         AttachExtensionInteraction(_active);
+        if (_active is IFuiTabSession focusedTab) focusedTab.NotifyFocused();
         TryPumpPendingExtensionDialog();
         _closingTabs.Add(Invoke(() => closingSession.DisposeAsync().AsTask()));
         Dirty = true;

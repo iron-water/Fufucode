@@ -6,6 +6,7 @@ using System.Text.Json;
 using Fufucode.Core;
 using Fufucode.Core.BrowserRelay;
 using Fufucode.Core.Extensions;
+using Fufucode.Core.Hosting;
 
 namespace Fufucode.Cli;
 
@@ -42,18 +43,18 @@ internal static class CliBrowserRelayCommands
         {
             case "native-host":
             {
-                await using var host = new BrowserRelayNativeHost(layout);
+                await using var host = new BrowserRelayNativeHost(layout, autoStartHost: true);
                 await host.RunAsync(cancellationToken);
                 return 0;
             }
             case "install" or "sync":
                 return await RunInstallOrSyncAsync(layout, args.Skip(1).ToArray(), options.Json, output);
             case "status":
-                return await RunStatusAsync(layout, options.Json, output);
+                return await RunStatusAsync(layout, options.Json, output, cancellationToken);
             case "pair":
                 return await RunPairAsync(layout, options.Json, output, cancellationToken);
             case "devices":
-                return await RunDevicesAsync(layout, args.Skip(1).ToArray(), options.Json, output);
+                return await RunDevicesAsync(layout, args.Skip(1).ToArray(), options.Json, output, cancellationToken);
             case "serve":
                 return await RunServeAsync(layout, options, args.Skip(1).ToArray(), output, cancellationToken);
             default:
@@ -120,8 +121,16 @@ internal static class CliBrowserRelayCommands
         return 0;
     }
 
-    private static async Task<int> RunStatusAsync(AppDataLayout layout, bool json, TextWriter output)
+    private static async Task<int> RunStatusAsync(AppDataLayout layout, bool json, TextWriter output, CancellationToken ct)
     {
+        HostBrowserRelayStatus? hostRelay = null;
+        try
+        {
+            var client = new RemoteHostClient(new RemoteSessionOptions(layout, "cli") { StartHost = false });
+            hostRelay = await client.BrowserRelayStatusAsync(ct);
+        }
+        catch { }
+
         var endpoints = BrowserRelayEndpointRegistry.ListAliveEndpoints(layout);
         var devices = new BrowserRelayDeviceStore(layout).ListDevices();
         var installsExists = File.Exists(BrowserRelayInstaller.InstallsJsonPath(layout));
@@ -135,6 +144,7 @@ internal static class CliBrowserRelayCommands
                 nativeHostInstalled = File.Exists(manifestPath) && installsExists,
                 nativeHostManifestPath = manifestPath,
                 extensionId = BrowserRelayInstaller.DefaultExtensionId,
+                hostRelay,
                 endpoints = endpoints.Select(e => new
                 {
                     e.Pid,
@@ -156,6 +166,15 @@ internal static class CliBrowserRelayCommands
             await output.WriteLineAsync($"Browser Relay 状态 ({layout.Root}):");
             await output.WriteLineAsync($"  Native Host 清单：{(File.Exists(manifestPath) ? manifestPath : "(未安装，运行 fufucode browser-relay install)")}");
             await output.WriteLineAsync($"  默认扩展 ID：     {BrowserRelayInstaller.DefaultExtensionId}");
+            if (hostRelay is not null)
+            {
+                var summary = hostRelay.Running
+                    ? $"运行中 {hostRelay.BindAddress}:{hostRelay.Port} · 浏览器 {hostRelay.Browsers.Count} 个 · 聚焦会话 {hostRelay.FocusedSessionId ?? "-"}"
+                    : $"未启动{(string.IsNullOrWhiteSpace(hostRelay.LastError) ? "" : "（" + hostRelay.LastError + "）")}";
+                await output.WriteLineAsync($"  FumoHost 网关：   {summary}");
+                foreach (var b in hostRelay.Browsers)
+                    await output.WriteLineAsync($"    - {b.BrowserId} ({b.BrowserName ?? "?"}) WS={b.WebSocketConnected} Tabs={b.TabCount} 占用={b.ClaimedByAgent ?? "-"}");
+            }
             await output.WriteLineAsync($"  活跃宿主进程：    {endpoints.Count}");
             foreach (var ep in endpoints)
                 await output.WriteLineAsync($"    - [{ep.HostType}] PID={ep.Pid} Port={ep.Port} 项目={ep.ProjectName} 会话={ep.SessionTitle ?? ep.SessionId ?? "-"}");
@@ -168,12 +187,28 @@ internal static class CliBrowserRelayCommands
 
     private static async Task<int> RunPairAsync(AppDataLayout layout, bool json, TextWriter output, CancellationToken ct)
     {
+        try
+        {
+            var client = new RemoteHostClient(new RemoteSessionOptions(layout, "cli") { StartHost = HostLauncher.FindExecutable() is not null });
+            var pair = await client.BrowserRelayPairAsync(ct);
+            if (json)
+            {
+                await output.WriteLineAsync(JsonSerializer.Serialize(new { code = pair.Code, expiresUtc = pair.ExpiresUtc, port = pair.Port }));
+            }
+            else
+            {
+                await output.WriteLineAsync($"6 位一次性配对码：{pair.Code} （有效期至 {pair.ExpiresUtc.ToLocalTime():HH:mm:ss}）");
+                await output.WriteLineAsync($"目标宿主：[host] http://127.0.0.1:{pair.Port}");
+            }
+            return 0;
+        }
+        catch (HostUnavailableException) { }
+        catch (HostRequestException) { }
+
         var endpoints = BrowserRelayEndpointRegistry.ListAliveEndpoints(layout);
         var target = endpoints.FirstOrDefault(e => e.Port > 0 && !string.IsNullOrWhiteSpace(e.Token));
         if (target is null)
-        {
-            throw new InvalidOperationException("当前没有运行中的 Fufucode 宿主（请先运行 Fufucode.App / FUI / fufucode browser-relay serve）。");
-        }
+            throw new InvalidOperationException("当前没有运行中的 FumoHost 浏览器网关。");
 
         using var http = new HttpClient();
         using var req = new HttpRequestMessage(HttpMethod.Post, $"http://127.0.0.1:{target.Port}/api/pair/code");
@@ -199,12 +234,14 @@ internal static class CliBrowserRelayCommands
         return 0;
     }
 
-    private static async Task<int> RunDevicesAsync(AppDataLayout layout, string[] args, bool json, TextWriter output)
+    private static async Task<int> RunDevicesAsync(AppDataLayout layout, string[] args, bool json, TextWriter output, CancellationToken ct)
     {
-        var store = new BrowserRelayDeviceStore(layout);
+        var remote = new RemoteHostClient(new RemoteSessionOptions(layout, "cli") { StartHost = false });
         if (args.Length == 0 || args[0].Equals("list", StringComparison.OrdinalIgnoreCase))
         {
-            var list = store.ListDevices();
+            IReadOnlyList<BrowserRelayDeviceRecord> list;
+            try { list = await remote.BrowserRelayDevicesAsync(ct); }
+            catch { list = new BrowserRelayDeviceStore(layout).ListDevices(); }
             if (json)
             {
                 await output.WriteLineAsync(JsonSerializer.Serialize(new { devices = list }, new JsonSerializerOptions { WriteIndented = true }));
@@ -220,7 +257,9 @@ internal static class CliBrowserRelayCommands
         }
         if (args.Length >= 2 && args[0].Equals("revoke", StringComparison.OrdinalIgnoreCase))
         {
-            var removed = store.RevokeDevice(args[1]);
+            bool removed;
+            try { removed = (await remote.BrowserRelayRevokeDeviceAsync(args[1], ct)).Ok; }
+            catch { removed = new BrowserRelayDeviceStore(layout).RevokeDevice(args[1]); }
             if (json)
                 await output.WriteLineAsync(JsonSerializer.Serialize(new { ok = removed, deviceId = args[1] }));
             else
@@ -241,6 +280,8 @@ internal static class CliBrowserRelayCommands
         var port = 54321;
         string? legacyPin = null;
         var autoPair = true;
+        var standalone = false;
+        var customEndpoint = false;
         var origins = new List<string>();
 
         for (var i = 0; i < args.Length; i++)
@@ -249,21 +290,62 @@ internal static class CliBrowserRelayCommands
             {
                 case "--bind" when i + 1 < args.Length:
                     bindIp = IPAddress.Parse(args[++i]);
+                    customEndpoint = true;
                     break;
                 case "--port" when i + 1 < args.Length && int.TryParse(args[++i], out var p):
                     port = p;
+                    customEndpoint = true;
                     break;
                 case "--pin" when i + 1 < args.Length:
                     legacyPin = args[++i];
+                    standalone = true;
                     break;
                 case "--allowed-origin" when i + 1 < args.Length:
                     origins.Add(args[++i]);
+                    standalone = true;
                     break;
                 case "--no-pair":
                     autoPair = false;
                     break;
+                case "--standalone":
+                    standalone = true;
+                    break;
                 default:
                     throw new ArgumentException($"未知 serve 参数：{args[i]}");
+            }
+        }
+
+        // H7：默认复用/按需拉起 FumoHost 托管的唯一浏览器网关，避免重复占端口。
+        if (!standalone && !customEndpoint && HostLauncher.FindExecutable() is not null)
+        {
+            var client = new RemoteHostClient(new RemoteSessionOptions(layout, "cli") { StartHost = true });
+            var status = await client.BrowserRelayStatusAsync(cancellationToken);
+            if (status.Running)
+            {
+                HostBrowserRelayPairResult? pair = autoPair
+                    ? await client.BrowserRelayPairAsync(cancellationToken)
+                    : null;
+                if (options.Json)
+                {
+                    await output.WriteLineAsync(JsonSerializer.Serialize(new
+                    {
+                        running = true,
+                        managedByHost = true,
+                        bind = status.BindAddress,
+                        port = status.Port,
+                        url = $"http://{status.BindAddress}:{status.Port}",
+                        browsers = status.Browsers.Count,
+                        pairingCode = pair?.Code,
+                        pairingExpiresUtc = pair?.ExpiresUtc
+                    }));
+                }
+                else
+                {
+                    await output.WriteLineAsync($"FumoHost 浏览器网关已运行：http://{status.BindAddress}:{status.Port}（已连 {status.Browsers.Count} 个浏览器）");
+                    if (pair is not null)
+                        await output.WriteLineAsync($"6 位一次性配对码：{pair.Code} （有效期至 {pair.ExpiresUtc.ToLocalTime():HH:mm:ss}）");
+                }
+                return 0;
             }
         }
 

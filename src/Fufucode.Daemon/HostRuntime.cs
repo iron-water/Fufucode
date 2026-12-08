@@ -28,6 +28,18 @@ internal sealed record HostRuntimeOptions(AppDataLayout Layout)
 
     /// <summary>H6：可选全局 token 预算（观测口径）。</summary>
     public long? TokenBudget { get; init; }
+
+    /// <summary>H7：是否托管统一浏览器网关；进程内单测默认关闭以免争用端口，FumoHost 进程默认开启。</summary>
+    public bool BrowserRelayEnabled { get; init; }
+
+    /// <summary>H7：浏览器网关端口；null 取 browser-settings.json 或默认 54321，0 取随机端口。</summary>
+    public int? BrowserRelayPort { get; init; }
+
+    /// <summary>H7：浏览器网关监听地址；null 默认 127.0.0.1。</summary>
+    public string? BrowserRelayBind { get; init; }
+
+    /// <summary>H7：测试或无头模式下自动批准非阻止的外部浏览器动作。</summary>
+    public bool BrowserRelayAutoApprove { get; init; }
 }
 
 internal sealed class HostAlreadyRunningException(string dataRoot)
@@ -44,6 +56,7 @@ internal sealed class HostRuntime : IAsyncDisposable
     private readonly HostResourcePool _resources;
     private readonly HostExtensionService _extensionService;
     private HostScheduleRunner? _scheduler;
+    private HostBrowserRelayService? _browserRelay;
     private readonly TaskCompletionSource _stopRequested = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private HostServer? _server;
     private int _disposed;
@@ -72,6 +85,11 @@ internal sealed class HostRuntime : IAsyncDisposable
     public HostExtensionService ExtensionService => _extensionService;
 
     public HostResourcePool Resources => _resources;
+
+    public HostBrowserRelayService? BrowserRelay => _browserRelay;
+
+    public HostBrowserRelayStatus BrowserRelayStatus() =>
+        _browserRelay?.Status() ?? new HostBrowserRelayStatus(false, 0, "127.0.0.1", false, false, false, null, Hub.FocusedSessionId, []);
 
     public string Epoch { get; } = Guid.NewGuid().ToString("N");
 
@@ -124,6 +142,11 @@ internal sealed class HostRuntime : IAsyncDisposable
             var scheduleInterval = options.SchedulePollInterval ?? TimeSpan.FromSeconds(2);
             if (scheduleInterval > TimeSpan.Zero)
                 runtime._scheduler = new HostScheduleRunner(extensions, hub, log, scheduleInterval);
+            if (options.BrowserRelayEnabled)
+            {
+                runtime._browserRelay = await HostBrowserRelayService.StartAsync(layout, hub, extensions, log, options, cancellationToken)
+                    .ConfigureAwait(false);
+            }
             var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
             runtime._server = new HostServer(runtime, token, options.Port);
             runtime._server.Start();
@@ -163,6 +186,7 @@ internal sealed class HostRuntime : IAsyncDisposable
         _stopRequested.TrySetResult();
         HostEndpointFile.Delete(Options.Layout, Epoch);
         if (_server is not null) await _server.DisposeAsync().ConfigureAwait(false);
+        if (_browserRelay is not null) await _browserRelay.DisposeAsync().ConfigureAwait(false);
         if (_scheduler is not null) await _scheduler.DisposeAsync().ConfigureAwait(false);
         await Hub.DisposeAsync().ConfigureAwait(false);
         await _resources.DisposeAsync().ConfigureAwait(false);

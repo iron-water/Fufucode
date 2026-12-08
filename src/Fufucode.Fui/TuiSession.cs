@@ -205,6 +205,7 @@ internal interface IFuiTabSession
 {
     Task<ITuiSession> CloneTabAsync(string tabId, CancellationToken ct);
     Task<ITuiSession> OpenTabAsync(string tabId, string? sessionId, CancellationToken ct);
+    void NotifyFocused() { }
 }
 
 /// <summary>提供子代理线程真实控制事实源（列表查询、单作业取消、单作业后台恢复续跑）的会话。</summary>

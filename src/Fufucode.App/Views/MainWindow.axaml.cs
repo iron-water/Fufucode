@@ -441,6 +441,7 @@ public partial class MainWindow : Window
     {
         if (_closed || _switching || _restarting || _host is not { HasLiveSession: true } || _vm is null)
             return;
+        _host.NotifyFocused();
         try { RefreshSessionList(); }
         catch { }
     }

@@ -219,6 +219,29 @@ internal sealed class HostConnection(HostRuntime runtime, WebSocket socket) : IF
             case HostProtocol.Ops.WorkspaceRelease:
                 await runtime.Resources.ReleaseWorkspaceAsync(Args<HostWorkspaceReleaseArgs>(request)).ConfigureAwait(false);
                 return new { released = true };
+            case HostProtocol.Ops.BrowserRelayStatus:
+                return runtime.BrowserRelayStatus();
+            case HostProtocol.Ops.BrowserRelayPair:
+                return (runtime.BrowserRelay ?? throw new InvalidOperationException("浏览器网关未启用。")).GeneratePairingCode();
+            case HostProtocol.Ops.BrowserRelayDevices:
+                return runtime.BrowserRelay?.ListDevices() ?? new Fufucode.Core.BrowserRelay.BrowserRelayDeviceStore(runtime.Options.Layout).ListDevices();
+            case HostProtocol.Ops.BrowserRelayRevoke:
+            {
+                var devId = Args<HostBrowserRelayDeviceIdArgs>(request).DeviceId;
+                return runtime.BrowserRelay is { } relay
+                    ? relay.RevokeDevice(devId)
+                    : new HostBrowserRelayRevokeResult(new Fufucode.Core.BrowserRelay.BrowserRelayDeviceStore(runtime.Options.Layout).RevokeDevice(devId), devId);
+            }
+            case HostProtocol.Ops.BrowserRelayClaim:
+            {
+                var claim = Args<HostBrowserRelayClaimArgs>(request);
+                return (runtime.BrowserRelay ?? throw new InvalidOperationException("浏览器网关未启用。")).ClaimBrowser(claim.AgentId, claim.BrowserId);
+            }
+            case HostProtocol.Ops.BrowserRelayRelease:
+            {
+                var rel = Args<HostBrowserRelayReleaseArgs>(request);
+                return runtime.BrowserRelay?.ReleaseBrowser(rel.AgentId) ?? new HostBrowserRelayReleaseResult(false);
+            }
         }
 
         // 其余操作都落在一个活会话上：钉住它，执行期间不被闲置卸载。

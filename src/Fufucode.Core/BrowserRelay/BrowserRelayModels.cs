@@ -60,3 +60,16 @@ public sealed record BrowserRelayStreamFrame(long Seq, string Type, JsonElement 
 
 /// <summary>反向控制扩展页面时的审批请求（无 UI 依赖版本）。</summary>
 public sealed record BrowserRelayApprovalRequest(string Action, string Host, string Address);
+
+/// <summary>已连接到统一浏览器网关的单个浏览器实例状态（H7 多浏览器与单代理独占）。</summary>
+public sealed record BrowserRelayClientInfo(
+    string BrowserId,
+    string? BrowserName,
+    string? BrowserVersion,
+    string? ActiveUrl,
+    string? LastHost,
+    int TabCount,
+    IReadOnlyList<string> Capabilities,
+    DateTimeOffset LastSeenUtc,
+    bool WebSocketConnected,
+    string? ClaimedByAgent);

@@ -23,6 +23,7 @@ public sealed class RealSessionHost : IAsyncDisposable
     private readonly ProjectRecord _project;
     private readonly string _clientId;
     private readonly RemoteSessionOptions _remoteOptions;
+    private readonly RemoteHostClient _hostClient;
     private RemoteAppSession _current;
     private bool _disposed;
     private readonly Dictionary<string, RemoteAppSession> _retained = new(StringComparer.Ordinal);
@@ -41,6 +42,7 @@ public sealed class RealSessionHost : IAsyncDisposable
         _project = project;
         _clientId = clientId;
         _remoteOptions = remoteOptions;
+        _hostClient = new RemoteHostClient(remoteOptions);
         _current = current;
         _retained.Add(current.Session.Id, current);
     }
@@ -246,6 +248,19 @@ public sealed class RealSessionHost : IAsyncDisposable
     public bool HasLiveSession => !_disposed && !_sessionReleased;
     internal string ClientId => _clientId;
     internal string ClientName => _remoteOptions.ClientName;
+    internal RemoteHostClient Host => _hostClient;
+
+    /// <summary>向 <c>FumoHost</c> 汇报当前窗口聚焦的会话（用于项目相关扩展与「发送到 Fufucode」路由）。</summary>
+    internal void NotifyFocused()
+    {
+        if (!HasLiveSession) return;
+        var sessionId = _current.Session.Id;
+        _ = Task.Run(async () =>
+        {
+            try { await _hostClient.FocusSessionAsync(sessionId).ConfigureAwait(false); }
+            catch { }
+        });
+    }
 
     public IReadOnlyList<string> ActiveExtensionPaths { get; private set; } = [];
     public IReadOnlyList<string> EnabledExtensionPaths { get; private set; } = [];

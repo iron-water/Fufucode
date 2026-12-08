@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Fufucode.App.Abstractions;
 using Fufucode.Core.Backend;
+using Fufucode.Core.BrowserRelay;
 using Fufucode.Core.Extensions;
 
 namespace Fufucode.Core.Hosting;
@@ -240,3 +241,30 @@ public sealed record HostWorkspaceAcquireArgs(string Repository, string From = "
 public sealed record HostWorkspaceLease(string LeaseId, string ViewRoot, string Commit, bool Reused);
 
 public sealed record HostWorkspaceReleaseArgs(string LeaseId, bool Reusable = true);
+
+// ── H7：宿主统一浏览器网关契约 ──────────────────────────────────────────
+
+public sealed record HostBrowserRelayStatus(
+    bool Running,
+    int Port,
+    string BindAddress,
+    bool Connected,
+    bool HandshakeComplete,
+    bool WebSocketConnected,
+    string? LastError,
+    string? FocusedSessionId,
+    IReadOnlyList<BrowserRelayClientInfo> Browsers);
+
+public sealed record HostBrowserRelayPairResult(string Code, DateTimeOffset ExpiresUtc, int Port);
+
+public sealed record HostBrowserRelayDeviceIdArgs(string DeviceId);
+
+public sealed record HostBrowserRelayRevokeResult(bool Ok, string DeviceId);
+
+public sealed record HostBrowserRelayClaimArgs(string AgentId, string? BrowserId = null);
+
+public sealed record HostBrowserRelayClaimResult(bool Ok, string? BrowserId, string? Error = null);
+
+public sealed record HostBrowserRelayReleaseArgs(string AgentId);
+
+public sealed record HostBrowserRelayReleaseResult(bool Released);
