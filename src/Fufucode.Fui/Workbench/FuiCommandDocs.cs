@@ -145,6 +145,18 @@ internal static class FuiCommandDocs
             ],
             ["/doctor", "/doctor terminal"]),
 
+        ["update"] = new(
+            "检查 GitHub 新版本、原地热切换安装目录，并在当前终端原地重附着到新版 FUI。",
+            "/update [check|apply|relaunch] [--from <归档>] [--sha256 <hex>] [--component <all|fui|host|cli|app>] [--repo <owner/repo>] [--force]",
+            [
+                "不带参数：若磁盘上的 fui/current.txt 已经指向新版本，直接原地重附着切换；否则自动检查 GitHub Release、校验下载、热切换版本目录并原地重启 FUI。",
+                "check：只检查当前构建渠道、已就绪热切换状态与远端最新版本，不做修改。",
+                "relaunch：立即以当前项目与会话 ID 原地重附着到磁盘最新版 FUI（若后台连接 FumoHost，正在运行的回合不会中断）。",
+                "--from <路径|URL>：从本地 zip / tar.gz 或指定地址原地热更新（支持本机离线测试）。"
+            ],
+            ["/update", "/update check", "/update relaunch", "/update --from out/FufucodeNative.zip"],
+            Tip: "外部终端执行 fufucode update 或本机部署脚本更新 FUI 后，直接在已有 FUI 窗口输入 /update relaunch 即可无缝切到新版。"),
+
         ["new"] = new(
             "在当前项目目录开启一条全新的空白对话会话。",
             "/new",

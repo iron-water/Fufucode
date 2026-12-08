@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Threading.Channels;
 using Fufucode.Core;
 
@@ -28,6 +29,7 @@ internal static class Program
         }
 
         FuiSettingsStore? loadedSettings = null;
+        FuiRelaunchRequest? relaunch = null;
         ConsoleCancelEventHandler cancel = (_, e) => { e.Cancel = true; lifetime.Cancel(); };
         Console.CancelKeyPress += cancel;
         try
@@ -38,95 +40,102 @@ internal static class Program
             var settings = FuiSettingsStore.Load(layout.Root);
             loadedSettings = settings;
             var terminal = FuiTerminalDetector.DetectCurrent();
-            using var surface = new TerminalSurface(settings.Current.Theme, terminal, onInput: SignalWake,
-                borderColor: settings.Current.BorderColor);
-            var session = await FumoTuiSession.OpenAsync(options.Project, layout.Root, options.SessionId, options.Continue,
-                lifetime.Token, checkpointsMode: options.CheckpointsMode);
-            var controller = new TuiController(session, lifetime.Token, layout.Root, settings: settings,
-                terminal: terminal, terminalState: surface.DiagnosticsState(layout.Root),
-                notification: (current, title, body) => surface.Notify(current, title, body),
-                osc52Copy: surface.WriteOsc52Copy,
-                wake: SignalWake,
-                soundPlayer: (timbre, sync) => FuiAudioPlayer.Play(timbre, synchronous: sync));
-            try
+            using (var surface = new TerminalSurface(settings.Current.Theme, terminal, onInput: SignalWake,
+                borderColor: settings.Current.BorderColor))
             {
-                var lastAnimBucket = -1L;
-                var eventWatchers = new Dictionary<ChannelReader<TuiEvent>, Task>(ReferenceEqualityComparer.Instance);
-                void EnsureEventWatchers(IReadOnlyList<ChannelReader<TuiEvent>> readers)
+                var session = await FumoTuiSession.OpenAsync(options.Project, layout.Root, options.SessionId, options.Continue,
+                    lifetime.Token, checkpointsMode: options.CheckpointsMode);
+                var controller = new TuiController(session, lifetime.Token, layout.Root, settings: settings,
+                    terminal: terminal, terminalState: surface.DiagnosticsState(layout.Root),
+                    notification: (current, title, body) => surface.Notify(current, title, body),
+                    osc52Copy: surface.WriteOsc52Copy,
+                    wake: SignalWake,
+                    soundPlayer: (timbre, sync) => FuiAudioPlayer.Play(timbre, synchronous: sync),
+                    checkpointsMode: options.CheckpointsMode);
+                try
                 {
-                    if (eventWatchers.Count > readers.Count)
+                    var lastAnimBucket = -1L;
+                    var eventWatchers = new Dictionary<ChannelReader<TuiEvent>, Task>(ReferenceEqualityComparer.Instance);
+                    void EnsureEventWatchers(IReadOnlyList<ChannelReader<TuiEvent>> readers)
                     {
-                        var stale = eventWatchers.Keys.Where(r => !readers.Contains(r)).ToArray();
-                        foreach (var r in stale) eventWatchers.Remove(r);
-                    }
-                    foreach (var reader in readers)
-                    {
-                        if (eventWatchers.TryGetValue(reader, out var existing) && !existing.IsCompleted)
-                            continue;
-                        eventWatchers[reader] = WatchChannelAsync(reader, SignalWake, lifetime.Token);
-                    }
-                }
-
-                while (!controller.Exiting)
-                {
-                    lifetime.Token.ThrowIfCancellationRequested();
-                    controller.Update();
-                    if (surface.SizeChanged) controller.InvalidateApprovalFrame();
-                    if (surface.ConsumeFocusGained()) controller.NotifyTerminalFocusGained();
-                    for (var n = 0; n < 128 && !controller.Exiting; n++)
-                    {
-                        var key = surface.PollKey(out var pasted);
-                        if (pasted is not null) controller.PasteText(pasted);
-                        else if (key is { } k) controller.Key(k, surface.ViewportRows, surface.MaxScroll, surface.PickerRows);
-                        else break;
-                    }
-                    var animBucket = Environment.TickCount64 / 80;
-                    var animTickDue = controller.NeedsAnimation && animBucket != lastAnimBucket;
-                    if (controller.Dirty || animTickDue || surface.SizeChanged)
-                    {
-                        var preserveAnchor = controller.TakeScrollAnchorRequest(out var anchorRow);
-                        surface.Draw(controller.View(),
-                            preserveAnchorRow: preserveAnchor ? anchorRow : null,
-                            applyAnchoredScroll: preserveAnchor ? controller.ScrollTo : null);
-                        controller.UpdateLayoutMetrics(surface.TerminalColumns, surface.SidebarWidth, surface.SidebarMaxScroll,
-                            surface.RightSidebarWidth, surface.RightSidebarMaxScroll, surface.LastFrame);
-                        if (controller.TakeScrollTarget() is { } target)
+                        if (eventWatchers.Count > readers.Count)
                         {
-                            controller.ScrollTo(surface.ScrollToLine(target));
-                            surface.Draw(controller.View());
+                            var stale = eventWatchers.Keys.Where(r => !readers.Contains(r)).ToArray();
+                            foreach (var r in stale) eventWatchers.Remove(r);
+                        }
+                        foreach (var reader in readers)
+                        {
+                            if (eventWatchers.TryGetValue(reader, out var existing) && !existing.IsCompleted)
+                                continue;
+                            eventWatchers[reader] = WatchChannelAsync(reader, SignalWake, lifetime.Token);
+                        }
+                    }
+
+                    while (!controller.Exiting)
+                    {
+                        lifetime.Token.ThrowIfCancellationRequested();
+                        controller.Update();
+                        if (surface.SizeChanged) controller.InvalidateApprovalFrame();
+                        if (surface.ConsumeFocusGained()) controller.NotifyTerminalFocusGained();
+                        for (var n = 0; n < 128 && !controller.Exiting; n++)
+                        {
+                            var key = surface.PollKey(out var pasted);
+                            if (pasted is not null) controller.PasteText(pasted);
+                            else if (key is { } k) controller.Key(k, surface.ViewportRows, surface.MaxScroll, surface.PickerRows);
+                            else break;
+                        }
+                        var animBucket = Environment.TickCount64 / 80;
+                        var animTickDue = controller.NeedsAnimation && animBucket != lastAnimBucket;
+                        if (controller.Dirty || animTickDue || surface.SizeChanged)
+                        {
+                            var preserveAnchor = controller.TakeScrollAnchorRequest(out var anchorRow);
+                            surface.Draw(controller.View(),
+                                preserveAnchorRow: preserveAnchor ? anchorRow : null,
+                                applyAnchoredScroll: preserveAnchor ? controller.ScrollTo : null);
                             controller.UpdateLayoutMetrics(surface.TerminalColumns, surface.SidebarWidth, surface.SidebarMaxScroll,
                                 surface.RightSidebarWidth, surface.RightSidebarMaxScroll, surface.LastFrame);
+                            if (controller.TakeScrollTarget() is { } target)
+                            {
+                                controller.ScrollTo(surface.ScrollToLine(target));
+                                surface.Draw(controller.View());
+                                controller.UpdateLayoutMetrics(surface.TerminalColumns, surface.SidebarWidth, surface.SidebarMaxScroll,
+                                    surface.RightSidebarWidth, surface.RightSidebarMaxScroll, surface.LastFrame);
+                            }
+                            controller.Painted(surface.MaxScroll, surface.CanApprove);
+                            lastAnimBucket = animBucket;
                         }
-                        controller.Painted(surface.MaxScroll, surface.CanApprove);
-                        lastAnimBucket = animBucket;
-                    }
-                    if (controller.Exiting) break;
-                    if (controller.Dirty || surface.HasBufferedInput || controller.HasPendingSessionEvents || surface.SizeChanged)
-                        continue;
+                        if (controller.Exiting) break;
+                        if (controller.Dirty || surface.HasBufferedInput || controller.HasPendingSessionEvents || surface.SizeChanged)
+                            continue;
 
-                    var waitMs = controller.HasPendingBackgroundWork ? 16 : 250;
-                    if (controller.NeedsAnimation)
-                    {
-                        var untilAnim = 80 - (int)(Environment.TickCount64 % 80);
-                        waitMs = Math.Min(waitMs, Math.Clamp(untilAnim, 1, 80));
-                    }
-                    var flushDelay = surface.NextInputFlushDelayMs;
-                    if (flushDelay < waitMs)
-                        waitMs = Math.Max(1, flushDelay);
+                        var waitMs = controller.HasPendingBackgroundWork ? 16 : 250;
+                        if (controller.NeedsAnimation)
+                        {
+                            var untilAnim = 80 - (int)(Environment.TickCount64 % 80);
+                            waitMs = Math.Min(waitMs, Math.Clamp(untilAnim, 1, 80));
+                        }
+                        var flushDelay = surface.NextInputFlushDelayMs;
+                        if (flushDelay < waitMs)
+                            waitMs = Math.Max(1, flushDelay);
 
-                    EnsureEventWatchers(controller.AllSessionEvents);
-                    Volatile.Write(ref wakePending, 0);
-                    if (surface.HasBufferedInput || controller.HasPendingSessionEvents || controller.Dirty)
-                        continue;
-                    await wakeSignal.WaitAsync(waitMs, lifetime.Token);
+                        EnsureEventWatchers(controller.AllSessionEvents);
+                        Volatile.Write(ref wakePending, 0);
+                        if (surface.HasBufferedInput || controller.HasPendingSessionEvents || controller.Dirty)
+                            continue;
+                        await wakeSignal.WaitAsync(waitMs, lifetime.Token);
+                    }
                 }
-                return 0;
+                finally
+                {
+                    relaunch = controller.PendingRelaunch;
+                    lifetime.Cancel();
+                    await controller.FinishAsync();
+                }
             }
-            finally
-            {
-                lifetime.Cancel();
-                await controller.FinishAsync();
-            }
+
+            if (relaunch is not null)
+                return await RunRelaunchedProcessAsync(relaunch);
+            return 0;
         }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { return 130; }
         catch (Exception error)
@@ -135,6 +144,22 @@ internal static class Program
             return Fail(error.GetBaseException().Message, 3);
         }
         finally { Console.CancelKeyPress -= cancel; }
+    }
+
+    private static async Task<int> RunRelaunchedProcessAsync(FuiRelaunchRequest relaunch)
+    {
+        var psi = new ProcessStartInfo(relaunch.ExecutablePath)
+        {
+            UseShellExecute = false,
+            WorkingDirectory = Environment.CurrentDirectory,
+        };
+        foreach (var arg in relaunch.Arguments)
+            psi.ArgumentList.Add(arg);
+
+        using var child = Process.Start(psi)
+            ?? throw new InvalidOperationException($"无法拉起新版 FUI：{relaunch.ExecutablePath}");
+        await child.WaitForExitAsync();
+        return child.ExitCode;
     }
 
     private static void TryPlayCrashSound(FuiSettings? settings)

@@ -82,6 +82,7 @@ internal static class Program
             {
                 await AppUpdateServiceTests.RunAsync(checks);
                 await UpdateDiscoveryTests.RunAsync(checks);
+                await SelfUpdateTests.RunAsync(checks);
                 Console.WriteLine("\n部署与更新通道通过：" + checks.Passed + " 项断言");
                 return 0;
             }
@@ -123,6 +124,7 @@ internal static class Program
             await PluginDependencyTests.RunAsync(checks);
             await AppUpdateServiceTests.RunAsync(checks);
             await UpdateDiscoveryTests.RunAsync(checks);
+            await SelfUpdateTests.RunAsync(checks);
             await ModelCatalogTests.RunAsync(checks);
             await SeepReverseLabPluginTests.RunAsync(checks);
             await SseProtocolTests.RunAsync(checks);

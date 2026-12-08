@@ -53,9 +53,10 @@ fufucode --continue "Which test covers the case we just discussed?"
 fufucode sessions list --json
 fufucode sessions export SESSION_ID --format md -o review.md
 fufucode backends list
+fufucode update
 ```
 
-Replace `SESSION_ID` with an ID from `sessions list`. `--project PATH` selects a different working directory. `fufucode --help` lists CLI commands; **F1** opens help inside FUI.
+Replace `SESSION_ID` with an ID from `sessions list`. `--project PATH` selects a different working directory. `fufucode update` checks GitHub Releases, verifies SHA-256, and atomically switches `fui/` and `host/` without interrupting running sessions (inside FUI, `/update` or `/update relaunch` switches in place while preserving your active session). `fufucode --help` lists CLI commands; **F1** opens help inside FUI.
 
 ## What FUMO remembers
 

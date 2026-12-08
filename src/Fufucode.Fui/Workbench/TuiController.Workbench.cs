@@ -76,7 +76,8 @@ internal sealed partial class TuiController
         ComposerDraftState? DraftSnapshot = null,
         int StrippedInvisibleCount = 0,
         ITuiSession? NewTab = null,
-        string? NewTabId = null);
+        string? NewTabId = null,
+        FuiRelaunchRequest? Relaunch = null);
     private sealed record Job(string Id, Task<Result> Task, CancellationTokenSource Lifetime, bool Cancellable)
     {
         public bool PreemptedByApproval { get; set; }
@@ -182,6 +183,13 @@ internal sealed partial class TuiController
                     return;
                 }
                 AddAndActivateTab(openedTab, result.NewTabId ?? NextControllerTabId());
+                return;
+            }
+            if (result.Relaunch is { } relaunch)
+            {
+                if (result.Action?.Notice is { Length: > 0 } updateNotice) Info(updateNotice);
+                if (!done.PreemptedByApproval && !done.Lifetime.IsCancellationRequested)
+                    RequestInPlaceRelaunch(relaunch);
                 return;
             }
             if (result.Action?.Replacement is { } replacement && !ReferenceEquals(replacement, _active))
@@ -675,6 +683,7 @@ internal sealed partial class TuiController
             case "math-size": RunMathSizeCommand(argument); break;
             case "extensions": Extensions(argument); break;
             case "doctor": RunDoctorCommand(argument); break;
+            case "update": RunUpdateCommand(argument); break;
             case "connect": Connect(argument); break;
             case "capabilities": Capabilities(argument); break;
             case "jobs": JobsCommand(argument); break;

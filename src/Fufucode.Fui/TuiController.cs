@@ -101,6 +101,7 @@ internal sealed partial class TuiController
     private FileAttachment[] _busyPromptFiles = [];
     private string? _busyPromptHistoryText;
     private ITuiSession _active;
+    private readonly string? _checkpointsMode;
 
     internal TuiController(ITuiSession session, CancellationToken token, string? dataRoot = null,
         FuiSettingsStore? settings = null, IFuiClipboard? clipboard = null, FuiTerminalDetection? terminal = null,
@@ -109,11 +110,13 @@ internal sealed partial class TuiController
         Action<string>? osc52Copy = null,
         Action? wake = null,
         Func<double>? clock = null,
-        Action<string, bool>? soundPlayer = null)
+        Action<string, bool>? soundPlayer = null,
+        string? checkpointsMode = null)
     {
         ArgumentNullException.ThrowIfNull(session);
         this.token = token;
         _dataRoot = dataRoot;
+        _checkpointsMode = checkpointsMode;
         _pasteCache = new PasteCacheStore(dataRoot);
         _settingsStore = settings ?? FuiSettingsStore.CreateEphemeral();
         _settings = _settingsStore.Current;
@@ -141,6 +144,7 @@ internal sealed partial class TuiController
 
     public bool Dirty { get; private set; } = true;
     public bool Exiting { get; private set; }
+    internal FuiRelaunchRequest? PendingRelaunch { get; private set; }
     public bool NeedsAnimation =>
         _busy || _shellDockCommand is not null || _backgroundCommands.Count > 0 ||
         _approvals.Count > 0 || _dialog is { IsExtensionDialog: true };

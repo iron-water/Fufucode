@@ -53,9 +53,10 @@ fufucode --continue "刚才讨论的情况由哪个测试覆盖？"
 fufucode sessions list --json
 fufucode sessions export SESSION_ID --format md -o review.md
 fufucode backends list
+fufucode update
 ```
 
-将 `SESSION_ID` 换成 `sessions list` 返回的 ID。用 `--project PATH` 指定其他项目目录。CLI 的完整帮助是 `fufucode --help`；在 FUI 里按 **F1**。
+将 `SESSION_ID` 换成 `sessions list` 返回的 ID。用 `--project PATH` 指定其他项目目录。`fufucode update` 会校验 GitHub Release 归档的 SHA-256 并以 `current.txt` 原子热切换 `fui/` 与 `host/`，不打断运行中的会话（在 FUI 内输入 `/update` 或 `/update relaunch` 可原地无缝重附着到新版）。CLI 的完整帮助是 `fufucode --help`；在 FUI 里按 **F1**。
 
 ## FUMO 记得什么？
 

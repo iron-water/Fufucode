@@ -26,7 +26,8 @@ if (args.Contains("--d1-regression-only")) { await PersistentTests.RunAsync(root
 if (args.Contains("--bridge-only")) { await BridgeIntegrationTests.RunAsync(root, node, cli); return; }
 if (args.Contains("--cli-ui-only")) { await CliTests.RunUiAsync(root); return; }
 if (args.Contains("--cli-contract-only")) { await CliTests.RunContractsAsync(root); return; }
-if (args.Contains("--cli-only")) { await CliTests.RunAsync(root, fake, dotnet); return; }
+if (args.Contains("--cli-only")) { await CliTests.RunAsync(root, fake, dotnet);
+await CliUpdateTests.RunAsync(); return; }
 if (args.Contains("--idle-maintenance-only")) { await IdleMaintenanceTests.RunAsync(root, fake, dotnet); return; }
 if (args.Contains("--process-exit-only")) { await ProcessExitTests.RunAsync(root, fake, dotnet); return; }
 if (args.Contains("--a13-only")) { await A13ContractTests.RunAsync(root, fake, dotnet); return; }
@@ -37,6 +38,7 @@ if (args.Contains("--import-only")) { ClaudeImportTests.Run(root); return; }
 if (args.Contains("--review-fixes-only")) { ReviewRegressionTests.Run(root); return; }
 if (args.Contains("--nvx-only")) { NvxProtocolTests.Run(); return; }
 if (args.Contains("--settings-only")) { await SettingsAndDiagnosticsTests.RunSettingsAsync(root); return; }
+if (args.Contains("--update-only")) { await CliUpdateTests.RunAsync(); return; }
 PiRpcOptions fakeOptions() => new(dotnet, [fake], root);
 void Check(bool condition, string name) { if (!condition) throw new Exception(name); Console.WriteLine($"PASS {name}"); }
 HistoryMappingTests.Run();
@@ -50,6 +52,7 @@ await AdapterStopTests.RunAsync(root, fake, dotnet);
 await IdleMaintenanceTests.RunAsync(root, fake, dotnet);
 await ProcessExitTests.RunAsync(root, fake, dotnet);
 await CliTests.RunAsync(root, fake, dotnet);
+await CliUpdateTests.RunAsync();
 
 async Task WaitFor(Func<bool> condition)
 {
