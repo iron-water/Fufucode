@@ -58,7 +58,6 @@ if not exist "%FUFUCODE_DATA%" mkdir "%FUFUCODE_DATA%"
 set "APP_DIR=%~dp0app"
 
 if "%~1"=="" goto gui
-if /i "%~1"=="--selftest" goto gui
 "%~dp0cli\Fufucode.Cli.exe" %*
 exit /b %ERRORLEVEL%
 :gui
@@ -83,7 +82,7 @@ exit /b %ERRORLEVEL%
 Set-Content -Path (Join-Path $packageRoot 'Fufucode.ps1') -Value '$ErrorActionPreference = ''Stop''
 $Env:FUFUCODE_DATA = Join-Path $Env:LocalAppData ''Fufucode''
 $null = New-Item -ItemType Directory -Force $Env:FUFUCODE_DATA
-$component = if ($args.Count -eq 0 -or $args[0] -eq ''--selftest'') { ''app\Fufucode.App.exe'' } else { ''cli\Fufucode.Cli.exe'' }
+$component = if ($args.Count -eq 0) { ''app\Fufucode.App.exe'' } else { ''cli\Fufucode.Cli.exe'' }
 $exe = Join-Path $PSScriptRoot $component
 & $exe @args
 exit $LASTEXITCODE
@@ -95,7 +94,6 @@ Fufucode release layout
 
 Run:
   Fufucode.cmd              start the app
-  Fufucode.cmd --selftest   headless self-test (no desktop session required)
   Fufucode.cmd <command>    run the CLI (for example: settings get --json)
   cli\fufucode.cmd          CLI REPL; installed cli/ is added to the user PATH
   cli\fufucode.exe          native CLI entry (preferred by PATH, direct Ctrl+C)

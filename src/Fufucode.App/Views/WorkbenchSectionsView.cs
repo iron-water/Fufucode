@@ -249,32 +249,18 @@ public sealed class WorkbenchSectionsView : UserControl
     {
         var settings = vm.Current;
 
-        var skinNote = new TextBlock { Classes = { "secondary" }, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 8) };
-        _bindings.Add(current => { skinNote.IsVisible = current.SkinResolution.FellBack; skinNote.Text = current.SkinResolution.Reason; });
-
         Group(rows, "主题与风格",
             ChoiceRow(vm, "主题", null, new[] { "跟随系统", "浅色", "深色" }, s => s.Theme, (s, v) => s with { Theme = v }, "Color", "system", "light", "dark"),
-            ChoiceRow(vm, "皮肤", null, Features.Skins.SkinCatalog.All.Select(s => s.DisplayName).ToArray(), s => s.SkinResolution.Definition.StorageKey, (s, v) => s with { Skin = v }, "Color", Features.Skins.SkinCatalog.All.Select(s => s.StorageKey).ToArray()),
-            skinNote,
-            // “视觉风格”旧轴已下线：flat/classic 由 Metro/Luna 真皮肤覆盖，glass（iOS 液态玻璃）是未做的新皮肤，
-            // 不再以半成品占位。Surface 字段保留读取以兼容旧配置。
             CustomChoiceRow("预设", null, new[] { "标准", "紧凑", "阅读" }, PresetOf, value => vm.Preset(value), "ArrowClockwise", "standard", "compact", "reading"));
 
-        var colorGroupStart = rows.Children.Count;
         Group(rows, "主题色与强调色",
-            FluentOnly(ToggleRow("跟随系统主题色", null, s => s.Accent == "system",
-                value => vm.Change(s => s with { Accent = value ? "system" : Hex(s.EffectiveAccent) }))),
-            FluentOnly(ColorPickerRow(vm,
+            ToggleRow("跟随系统主题色", null, s => s.Accent == "system",
+                value => vm.Change(s => s with { Accent = value ? "system" : Hex(s.EffectiveAccent) })),
+            ColorPickerRow(vm,
                 "自定义主题色", null,
                 s => s.Accent == "system" ? Hex(s.EffectiveAccent) : s.Accent,
-                (s, value) => s with { Accent = value })),
+                (s, value) => s with { Accent = value }),
             EmphasisPickerRow(vm));
-        var colorGroup = rows.Children.Skip(colorGroupStart).ToArray();
-        _bindings.Add(current =>
-        {
-            foreach (var control in colorGroup)
-                control.IsVisible = current.SkinResolution.Skin == Features.Skins.SkinId.Fluent;
-        });
 
         var baseGroupStart = rows.Children.Count;
         Group(rows, "底色（Fluent 暗色）",
@@ -301,7 +287,7 @@ public sealed class WorkbenchSectionsView : UserControl
                 _ => Avalonia.Application.Current?.ActualThemeVariant == Avalonia.Styling.ThemeVariant.Dark,
             };
             foreach (var control in baseGroup)
-                control.IsVisible = current.SkinResolution.Skin == Features.Skins.SkinId.Fluent && dark;
+                control.IsVisible = dark;
         });
 
         Group(rows, "字体与密度",
@@ -312,7 +298,7 @@ public sealed class WorkbenchSectionsView : UserControl
             ChoiceRow(vm, "字号", null, new[] { "11", "12", "13", "14", "16", "18", "20", "24" },
                 s => ((int)Math.Round(s.FontSize)).ToString(), (s, v) => s with { FontSize = double.Parse(v) }, "Document", "11", "12", "13", "14", "16", "18", "20", "24"),
             ChoiceRow(vm, "密度", null, new[] { "紧凑", "舒适", "宽松" }, s => s.Density, (s, v) => s with { Density = v }, "AppsList", "compact", "cozy", "airy"),
-            FluentOnly(ChoiceRow(vm, "圆角", null, new[] { "无", "中", "大" }, s => s.Radius, (s, v) => s with { Radius = v }, "PanelRight", "none", "mid", "high")),
+            ChoiceRow(vm, "圆角", null, new[] { "无", "中", "大" }, s => s.Radius, (s, v) => s with { Radius = v }, "PanelRight", "none", "mid", "high"),
             ChoiceRow(vm, "阅读宽度", null, new[] { "窄", "标准", "宽", "自由" }, s => s.ReadingWidth, (s, v) => s with { ReadingWidth = v }, "Document", "narrow", "standard", "wide", "free"));
         var arrangeEntry = SettingsLayout.ChevronRow("前端功能排布", null,
             () => PageRequested?.Invoke("appearance.arrange"), "PanelLeft");
@@ -320,12 +306,6 @@ public sealed class WorkbenchSectionsView : UserControl
         // 那会让同一页出现两套节奏（2026-10-21 截图指出的间距不一致）。
         rows.Children.Add(SettingsLayout.Group(arrangeEntry));
 
-        Control FluentOnly(Control row)
-        {
-            _bindings.Add(current => row.IsVisible = row.IsEnabled = current.SkinResolution.Skin == Features.Skins.SkinId.Fluent);
-            Avalonia.Automation.AutomationProperties.SetHelpText(row, "此项用于 Fluent；当前皮肤使用自己的颜色和形状。原设置会保留。");
-            return row;
-        }
     }
 
     private void RenderArrangement(WorkbenchCustomizationViewModel vm, StackPanel rows)

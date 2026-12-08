@@ -31,10 +31,7 @@ public partial class MainWindow
     private void InitializePluginPages()
     {
         var root = _browserSettingsRoot();
-        if (Program.SelfTestMode)
-        {
-            SelfTest.SelfTestTerminalPlugin.EnsureInstalled(root);
-        }
+        Program.PrepareExtensionRootForTesting?.Invoke(root);
 
         _extensionHost ??= AppExtensionHost.Acquire(root);
         _pluginPageHost = new PluginWorkspacePageHost(_workbenchPages,

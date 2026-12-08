@@ -135,10 +135,10 @@ public static class HeadlessUiRunner
         {
             if (skinIndex + 1 >= arguments.Count) throw new ArgumentException("Missing --skin value.");
             skin = arguments[skinIndex + 1]; arguments.RemoveRange(skinIndex, 2);
-            if (!Features.Skins.SkinCatalog.TryParse(skin, out var parsedSkin))
+            if (!Features.Skins.SkinCatalog.TryParse(skin, out _))
             {
                 var activeSkins = string.Join(", ", Features.Skins.SkinCatalog.All.Select(s => s.StorageKey));
-                var kind = Features.Skins.SkinCatalog.IsQuarantined(parsedSkin) ? "quarantined" : "unknown";
+                var kind = Features.Skins.SkinCatalog.IsRetired(skin) ? "retired" : "unknown";
                 throw new ArgumentException($"Skin '{skin}' is {kind}. Active skins: {activeSkins}.");
             }
         }

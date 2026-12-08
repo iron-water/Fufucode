@@ -47,7 +47,6 @@ public partial class MainWindow
         _statusTimer.Start();
         ActualThemeVariantChanged += (_, _) => { if (!_closed) ApplyCustomization(_customization.Current); };
         Closed += (_, _) => _statusTimer.Stop();
-        Closed += (_, _) => ReleaseWindowSkin(this);
         if (Application.Current?.PlatformSettings is { } platform)
         {
             platform.ColorValuesChanged += SystemColorsChanged;
@@ -126,9 +125,6 @@ public partial class MainWindow
         _appliedCustomization = signature;
         AppTypography.Apply(this, settings);
         RestoreFluentColorOverrides();
-        Fufucode.Core.Diagnostics.StartupProbe.Mark("custom.release-skin.begin", "release previous skin");
-        ReleaseWindowSkin(this);
-        Fufucode.Core.Diagnostics.StartupProbe.Mark("custom.release-skin.end", "previous skin released");
         if (settings.Layout is not null && settings.Layout.Serialize() != _dockLayout.Serialize())
         {
             _dockLayout = WorkbenchLayoutState.Restore(settings.Layout.Serialize(), _workbenchPages.KnownPageIds);
@@ -141,15 +137,7 @@ public partial class MainWindow
         if (Avalonia.Application.Current is { } application)
             application.RequestedThemeVariant = RequestedThemeVariant;
         SyncStartupTheme(settings.Theme);
-        // Surface 旧轴下线后：皮肤自己管理材质；Fluent 保留 Mica 基线；
-        // LiquidGlass 请求 AcrylicBlur/Blur 让窗后桌面透出（玻璃面折射窗内内容，两者互补）；
-        // 其余皮肤不再受 Surface 影响。
-        TransparencyLevelHint = settings.SkinResolution.Skin switch
-        {
-            Features.Skins.SkinId.Fluent => [WindowTransparencyLevel.Mica, WindowTransparencyLevel.None],
-            Features.Skins.SkinId.LiquidGlass => [WindowTransparencyLevel.AcrylicBlur, WindowTransparencyLevel.Blur, WindowTransparencyLevel.None],
-            _ => [WindowTransparencyLevel.None],
-        };
+        TransparencyLevelHint = [WindowTransparencyLevel.Mica, WindowTransparencyLevel.None];
         var accent = settings.EffectiveAccent;
         var palette = new ColorPaletteResources { Accent = accent };
         foreach (var key in new[] { "SystemAccentColor", "SystemAccentColorDark1", "SystemAccentColorDark2", "SystemAccentColorDark3", "SystemAccentColorLight1", "SystemAccentColorLight2", "SystemAccentColorLight3" })
@@ -206,7 +194,7 @@ public partial class MainWindow
         Add(s => s.OfType<ListBoxItem>(), TemplatedControl.MinHeightProperty, settings.RowHeight);
         Styles.Add(_customStyles);
         Fufucode.Core.Diagnostics.StartupProbe.Mark("custom.styles", "custom styles rebuilt");
-        ApplyWindowSkin(this, settings);
+        Classes.Set("fluentWorkbench", true);
         ApplyFluentColorOverrides(settings);
         Fufucode.Core.Diagnostics.StartupProbe.Mark("custom.skin", "window skin applied");
         CustomStatusBar.IsVisible = settings.ShowStatusBar;
@@ -249,10 +237,8 @@ public partial class MainWindow
             // Hide missing capabilities, but keep an executing action mounted while its command is disabled.
             if (action.HideWhenUnavailable && action.DisabledReason?.Invoke() is not null) continue;
             // 会话岛专用位置：磁贴由 BuildSessionIsland 统一渲染，不进顶栏/菜单。
-            // 非 Fluent 皮肤下岛不存在，这些动作折回左侧功能菜单，保证可达。
-            var islandSlot = UseSessionIsland(settings);
-            if (placement.Position == UiActionPosition.SessionIsland && islandSlot) continue;
-            var effective = placement.Position == UiActionPosition.SessionIsland ? UiActionPosition.MenuLeft : placement.Position;
+            if (placement.Position == UiActionPosition.SessionIsland) continue;
+            var effective = placement.Position;
             if (menus.TryGetValue(effective, out var menu))
             {
                 var actionTitle = action.Id == "session.new" ? WorkMode == AppPage.Graph ? "新建图" : "新聊天" : action.Title;
@@ -453,8 +439,6 @@ public partial class MainWindow
     /// </summary>
     private void ApplyFluentColorOverrides(WorkbenchAppearance settings)
     {
-        if (settings.SkinResolution.Skin != Features.Skins.SkinId.Fluent) return;
-
         void Set(string key, object brush)
         {
             if (!_fluentColorOverrides.ContainsKey(key))

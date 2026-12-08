@@ -118,7 +118,6 @@ set "APP_DIR=%~dp0app"
 set "CLI_DIR=%~dp0cli"
 
 if "%~1"=="" goto gui
-if /i "%~1"=="--selftest" goto gui
 if /i "%~1"=="--headless-ui" goto gui
 "%CLI_DIR%\Fufucode.Cli.exe" %*
 exit /b %ERRORLEVEL%
@@ -139,7 +138,7 @@ exit /b %ERRORLEVEL%
 `$ErrorActionPreference = 'Stop'
 if (-not `$Env:FUFUCODE_DATA_ROOT) { `$Env:FUFUCODE_DATA_ROOT = Join-Path `$Env:LocalAppData '$dataRootName' }
 `$null = New-Item -ItemType Directory -Force `$Env:FUFUCODE_DATA_ROOT
-`$component = if (`$args.Count -eq 0 -or `$args[0] -eq '--selftest' -or `$args[0] -eq '--headless-ui') { 'app\Fufucode.App.exe' } else { 'cli\Fufucode.Cli.exe' }
+`$component = if (`$args.Count -eq 0 -or `$args[0] -eq '--headless-ui') { 'app\Fufucode.App.exe' } else { 'cli\Fufucode.Cli.exe' }
 `$exe = Join-Path `$PSScriptRoot `$component
 & `$exe @args
 exit `$LASTEXITCODE
@@ -268,7 +267,6 @@ Fufucode Test package (experimental channel)
 
 Run:
   Fufucode.exe              start Fufucode Test (GUI, no console)
-  Fufucode.exe --selftest   headless self-test (no desktop session required)
   Fufucode.exe <command>    run the CLI
   Fufucode.cmd              legacy batch launcher (kept for scripting)
   Fufucode.ps1              PowerShell launcher, same arguments as Fufucode.cmd

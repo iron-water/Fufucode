@@ -268,7 +268,6 @@ set "APP_DIR=%~dp0app"
 set "CLI_DIR=%~dp0cli"
 
 if "%~1"=="" goto gui
-if /i "%~1"=="--selftest" goto gui
 if /i "%~1"=="--headless-ui" goto gui
 "%CLI_DIR%\Fufucode.Cli.exe" %*
 exit /b %ERRORLEVEL%
@@ -292,7 +291,7 @@ exit /b %ERRORLEVEL%
 Set-Content -Path (Join-Path $packageRoot 'Fufucode.ps1') -Value '$ErrorActionPreference = ''Stop''
 $Env:FUFUCODE_DATA = Join-Path $Env:LocalAppData ''Fufucode''
 $null = New-Item -ItemType Directory -Force $Env:FUFUCODE_DATA
-$component = if ($args.Count -eq 0 -or $args[0] -eq ''--selftest'' -or $args[0] -eq ''--headless-ui'') { ''app\Fufucode.App.exe'' } else { ''cli\Fufucode.Cli.exe'' }
+$component = if ($args.Count -eq 0 -or $args[0] -eq ''--headless-ui'') { ''app\Fufucode.App.exe'' } else { ''cli\Fufucode.Cli.exe'' }
 $exe = Join-Path $PSScriptRoot $component
 & $exe @args
 exit $LASTEXITCODE
@@ -311,7 +310,6 @@ Install for the current user (no root needed):
 
 Run:
   fufucode                  start the desktop app (detached from the terminal)
-  fufucode --selftest       headless self-test
   fufucode <command>        run the CLI (for example: fufucode status)
   fufucode open [path]      open a project in the desktop app
   fui                       terminal UI
@@ -338,7 +336,6 @@ Fufucode native package (PKG-1)
 
 Run:
   Fufucode.exe              start the native app (GUI, no console)
-  Fufucode.exe --selftest   headless self-test (no desktop session required)
   Fufucode.exe <command>    run the CLI (for example: settings get --json)
   Fufucode.cmd              legacy batch launcher (kept for scripting)
   Fufucode.ps1              PowerShell launcher, same arguments as Fufucode.cmd

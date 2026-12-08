@@ -33,10 +33,6 @@ public partial class MainWindow
     private TextBlock? _islandPanelTitle;
     private TextBlock? _islandPanelSubtitle;
 
-    /// <summary>当前皮肤是否使用会话岛（仅 Fluent 实现了专属岛视觉）。</summary>
-    private bool UseSessionIsland(WorkbenchAppearance settings) =>
-        settings.SkinResolution.Skin == Features.Skins.SkinId.Fluent;
-
     /// <summary>
     /// 构建/重建会话岛。Fluent 皮肤下接管顶栏中央（隐藏旧的"品牌+裸标题"回退块）；
     /// 其它皮肤回退为普通标题，SessionIsland 位置的动作经 BuildActionSurfaces 折回左菜单。
@@ -74,11 +70,6 @@ public partial class MainWindow
         _islandLiveMeta = _islandLiveText = _islandPanelTitle = _islandPanelSubtitle = null;
         _statusVisualHost = null;
 
-        if (!UseSessionIsland(settings))
-        {
-            CaptionBrandFallback.IsVisible = true;
-            return;
-        }
         CaptionBrandFallback.IsVisible = false;
 
         // ── 紧凑胶囊：● 后端图标 · 会话名 · 模型 ⌄ ─────────────────────

@@ -35,9 +35,7 @@ $excluded = @{
     'Fufucode.FakePi' = 'Child-process fixture, not a test entrypoint.'
     'Fufucode.FakeClaude' = 'Child-process fixture, not a test entrypoint.'
     'Fufucode.App.Graph.Integration.Tests' = 'Live model/project integration requires explicit opt-in.'
-    'Fufucode.App.Skins.Tests' = 'Quarantined legacy skin plugin suite (Metro/Material3/Aero/Luna/LiquidGlass isolated; Fluent-only baseline).'
-    'Fufucode.App.Aero.Tests' = 'Quarantined legacy Aero skin plugin suite.'
-    'Fufucode.App.LiquidGlass.Tests' = 'Quarantined legacy LiquidGlass skin plugin suite.'
+    'Fufucode.App.SelfTest' = 'Desktop self-test host with real-window suites; run on demand.'
 }
 if (!$IsWindows) {
     $excluded['Fufucode.LayerFs.Tests'] = 'LayerFs is a Windows + WSL2 plugin.'

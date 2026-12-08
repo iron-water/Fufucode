@@ -223,8 +223,8 @@ internal sealed class DockRegionView : UserControl
         _rowHeight = settings.RowHeight;
         _header.Height = settings.RowHeight;
         _root.RowDefinitions[0].Height = new GridLength(settings.RowHeight);
-        var accentChanged = _accentStroke != (settings.SkinResolution.Skin == Features.Skins.SkinId.Fluent);
-        _accentStroke = settings.SkinResolution.Skin == Features.Skins.SkinId.Fluent;
+        var accentChanged = !_accentStroke;
+        _accentStroke = true;
         foreach (var entry in _buttons.Values)
         {
             entry.Tab.Height = entry.Tab.MinHeight = _accentStroke ? settings.RowHeight : settings.RowHeight - 2;

@@ -45,7 +45,6 @@ Root: HKCU; Subkey: "Software\Classes\fufucode"; ValueType: string; ValueName: "
 Root: HKCU; Subkey: "Software\Classes\fufucode\shell\open\command"; ValueType: string; ValueData: """{app}\app\Fufucode.App.exe"" ""%1"""
 [Run]
 Filename: "{app}\Fufucode.cmd"; Description: "Launch Fufucode"; Flags: postinstall nowait skipifsilent
-Filename: "{app}\Fufucode.cmd"; Parameters: "--selftest"; Description: "Run self-test"; Flags: postinstall unchecked
 
 [Code]
 const

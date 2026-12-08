@@ -98,7 +98,6 @@ public partial class MainWindow
             var host = _floatingDocks[id];
             foreach (var page in _workbenchPages.Values) host.Dock.DetachPage(page.Content);
             _floatingDocks.Remove(id);
-            ReleaseWindowSkin(host.Window);
             host.Window.Content = null; host.Window.Close();
         }
         foreach (var floating in _dockLayout.Floating)
@@ -281,7 +280,7 @@ public partial class MainWindow
             host.Window.FontSize = appearance.FontSize;
             host.Window.FontFamily = FontFamily;
             foreach (var resource in Resources) host.Window.Resources[resource.Key] = resource.Value;
-            ApplyWindowSkin(host.Window, appearance);
+            host.Window.Classes.Set("fluentWorkbench", true);
             host.Dock.ApplyAppearance(appearance);
             host.Window.Title = "Fufucode · " + string.Join(" / ", floating.Pages
                 .Where(_workbenchPages.ContainsKey).Select(id => _workbenchPages[id].Title));
@@ -331,7 +330,6 @@ public partial class MainWindow
         foreach (var host in _floatingDocks.Values.ToArray())
         {
             foreach (var page in _workbenchPages.Values) host.Dock.DetachPage(page.Content);
-            ReleaseWindowSkin(host.Window);
             host.Window.Content = null; host.Window.Close();
         }
         _floatingDocks.Clear();

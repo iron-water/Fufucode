@@ -72,7 +72,6 @@
     <AvaloniaResource Include="..\..\assets\empty\interrupted-dark@2x.png" Link="Assets\Brand\empty\interrupted-dark@2x.png" />
     <AvaloniaResource Include="..\..\assets\empty\error-light@2x.png" Link="Assets\Brand\empty\error-light@2x.png" />
     <AvaloniaResource Include="..\..\assets\empty\error-dark@2x.png" Link="Assets\Brand\empty\error-dark@2x.png" />
-    <AvaloniaResource Include="Features\Skins\LiquidGlass\Assets\*.sksl" Link="Features\Skins\LiquidGlass\Assets\%(Filename)%(Extension)" />
     <AvaloniaResource Include="..\..\assets\titlebar\light\*@2x.png" Link="Assets\Brand\titlebar\light\%(Filename)%(Extension)" />
     <AvaloniaResource Include="..\..\assets\titlebar\dark\*@2x.png" Link="Assets\Brand\titlebar\dark\%(Filename)%(Extension)" />
   </ItemGroup>
@@ -85,8 +84,7 @@
     <PackageReference Include="Avalonia.Fonts.Inter" Version="12.1.3" />
     <!-- 无头自测模式（selftest 参数）使用：不依赖交互式桌面会话即可验证界面与 mock 会话 -->
     <PackageReference Include="Avalonia.Headless" Version="12.1.3" />
-    <!-- LiquidGlass 皮肤：SKRuntimeEffect SKSL shader 渲染管线；显式引用 Avalonia.Skia/SkiaSharp
-         （此前仅经 Avalonia.Desktop 传递）以编译 ISkiaSharpApiLeaseFeature 与 SK* 类型。 -->
+    <!-- 直接使用 SK* 类型（自绘画布、图片编码）；显式引用而非依赖 Avalonia.Desktop 传递。 -->
     <PackageReference Include="Avalonia.Skia" Version="12.1.3" />
     <PackageReference Include="SkiaSharp" Version="3.119.4" />
     <!-- 富内容渲染：Markdown + LaTeX 数学 + Mermaid + SVG（WorkbenchStyles.axaml 已引用 md|MarkdownTableGrid） -->

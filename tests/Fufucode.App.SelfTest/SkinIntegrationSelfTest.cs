@@ -31,7 +31,7 @@ internal static class SkinIntegrationSelfTest
         foreach (var legacy in new[] { "metro", "material3", "m3", "aero", "luna", "xp", "liquidglass", "liquid-glass", "glass" })
         {
             var resolved = SkinCatalog.Resolve(legacy);
-            Check(!SkinCatalog.TryParse(legacy, out var parsed) && SkinCatalog.IsQuarantined(parsed)
+            Check(!SkinCatalog.TryParse(legacy, out _) && SkinCatalog.IsRetired(legacy)
                   && resolved.Skin == SkinId.Fluent && resolved.FellBack && resolved.RequestedKey == legacy,
                 $"legacy skin '{legacy}' is quarantined and falls back to Fluent");
         }
@@ -91,8 +91,6 @@ internal static class SkinIntegrationSelfTest
             Select("liquid-glass", "dark"); await Ready();
             Check(window.Styles.Count == baseStyles && window.Resources.MergedDictionaries.Count == baseDictionaries,
                 "quarantined liquid-glass adds no skin styles or dictionaries");
-            Check(!window.GetVisualDescendants().OfType<Features.Skins.LiquidGlass.LiquidGlassSurface>().Any(),
-                "quarantined liquid-glass never attaches LiquidGlassSurface");
             Select("aero", "light"); await Ready();
             Check(Resource(window, "AppWindowBackground") == baseline
                   && !window.FindControl<CaptionAssetButton>("CaptionClose")!.UseSkinGlyph,
