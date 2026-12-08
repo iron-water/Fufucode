@@ -410,19 +410,25 @@ internal sealed partial class TuiController
                     }
                     break;
                 case TuiEvent.TurnFinished turn:
+                    FlushPendingDeltas();
                     NotifyTurn(turn);
-                    if (!_drainingBackgroundTab) MaybeStartAutoTitle(turn);
+                    MaybeStartAutoTitle(turn);
+                    break;
+                case TuiEvent.TitleChanged:
                     break;
                 case TuiEvent.HistorySynced synced:
                     ApplySyncedHistory(synced);
                     break;
             }
         }
-        if (_deltas.Count != 0)
-        {
-            foreach (var (i, delta) in _deltas) _lines[i] = _lines[i] with { Text = _lines[i].Text + delta };
-            if (!_drainingBackgroundTab) _transcriptGeneration++;
-        }
+        FlushPendingDeltas();
+    }
+
+    private void FlushPendingDeltas()
+    {
+        if (_deltas.Count == 0) return;
+        foreach (var (i, delta) in _deltas) _lines[i] = _lines[i] with { Text = _lines[i].Text + delta };
+        if (!_drainingBackgroundTab) _transcriptGeneration++;
         _deltas.Clear();
     }
 
@@ -1488,7 +1494,7 @@ internal sealed partial class TuiController
                 if (_job is null) Commands();
                 return;
             case "rename":
-                if (_job is null) BeginRenameEdit();
+                if (_job is null) HandleBareRename(fromMouse: true);
                 return;
             case "move" or "resume" or "model":
                 if (_job is null && FuiCommands.Get(action) is { } cmd && CanRun(cmd)) Run(cmd, "");
@@ -1588,7 +1594,7 @@ internal sealed partial class TuiController
 
     private void ActivateSidebarBodyAction(string action)
     {
-        if (action == "rename") { _sidePanelFocused = false; _rightPanelFocused = false; BeginRenameEdit(); return; }
+        if (action == "rename") { _sidePanelFocused = false; _rightPanelFocused = false; HandleBareRename(fromMouse: true); return; }
         if (action == "stop") { Stop(); return; }
         if (action == "changes-refresh") { RefreshSidebarChanges(force: true); _status = "正在刷新 Git 变更…"; return; }
         if (_job is not null) return;

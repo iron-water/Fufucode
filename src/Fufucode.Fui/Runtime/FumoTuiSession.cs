@@ -31,10 +31,12 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
     private readonly Task _pump;
     private FumoEventProjection _projection;
     private IReadOnlyList<HostBackgroundCommand> _background;
+    private string? _lastTitle;
     // 回合落定后等宿主宣布空闲再投影，期间的普通发送会被宿主当成后续消息。
     private SessionEvent.TurnSettled? _settled;
     // 本端已提交、宿主还没宣布空闲的回合（其他窗口发起的回合也算）。
     private bool _workerPending;
+    private bool _settledWhileInflight;
     private int _inflight;
     private bool _closing;
     private Task? _shutdown;
@@ -368,6 +370,7 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
             {
                 _inflight++;
                 _workerPending = true;
+                _settledWhileInflight = false;
             }
             if (immediate) _projection.ExpectUserImages(display);
         }
@@ -387,7 +390,19 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
             }
             throw;
         }
-        finally { if (reserveTurn) lock (_gate) _inflight--; }
+        finally
+        {
+            if (reserveTurn)
+                lock (_gate)
+                {
+                    _inflight--;
+                    if (_inflight == 0 && _settledWhileInflight && _settled is null)
+                    {
+                        _settledWhileInflight = false;
+                        _workerPending = false;
+                    }
+                }
+        }
     }
 
     private void EnsureIdleLocked()
@@ -637,7 +652,10 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
     {
         FlushSettledLocked();
         if (e is SessionEvent.ActivityChanged { Activity: SessionActivity.Running } or SessionEvent.QueueChanged { QueuedCount: > 0 })
+        {
             _workerPending = true;
+            _settledWhileInflight = false;
+        }
         if (e is SessionEvent.TurnSettled or SessionEvent.ActivityChanged { Activity: SessionActivity.Cancelling })
             CloseInteractionsLocked();
         if (e is SessionEvent.TurnSettled settled && _projection.QueuedCount == 0)
@@ -654,12 +672,26 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
         {
             var hadSettled = _settled is not null;
             FlushSettledLocked();
-            if (_inflight == 0 && _workerPending)
+            if (_workerPending)
             {
-                _workerPending = false;
+                if (_inflight == 0)
+                {
+                    _workerPending = false;
+                    _settledWhileInflight = false;
+                }
+                else
+                {
+                    _settledWhileInflight = true;
+                }
                 if (!hadSettled)
                     _events.Writer.TryWrite(new TuiEvent.Status(state.RecoverableQueue.Count > 0 ? "已取消排队" : "已完成", false));
             }
+        }
+        if (!string.Equals(_lastTitle, state.Title, StringComparison.Ordinal))
+        {
+            _lastTitle = state.Title;
+            _events.Writer.TryWrite(new TuiEvent.TitleChanged(
+                string.IsNullOrWhiteSpace(state.Title) ? null : state.Title));
         }
         if (!SameCommands(_background, state.BackgroundCommands))
         {
@@ -672,7 +704,15 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
     {
         if (_settled is not { } settled) return;
         _settled = null;
-        if (_inflight == 0) _workerPending = false;
+        if (_inflight == 0)
+        {
+            _workerPending = false;
+            _settledWhileInflight = false;
+        }
+        else
+        {
+            _settledWhileInflight = true;
+        }
         _projection.OnEvent(settled);
     }
 
@@ -682,12 +722,14 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
     private void ApplySnapshotLocked(HostSnapshot snapshot, bool announceHistory)
     {
         var state = snapshot.State;
+        _lastTitle = state.Title;
         if (announceHistory)
         {
             var history = FumoEventProjection.ToSessionHistory(snapshot.History);
             var projected = FumoEventProjection.ReadHistoryWithSources(history, snapshot.History.Native, snapshot.History.FilePath,
                 snapshot.Timeline);
-            _events.Writer.TryWrite(new TuiEvent.HistorySynced(projected.Lines, projected.Sources, state.Title ?? snapshot.Session.Name));
+            _events.Writer.TryWrite(new TuiEvent.HistorySynced(projected.Lines, projected.Sources,
+                string.IsNullOrWhiteSpace(state.Title) ? null : state.Title));
             _projection = NewProjection(history);
             CloseInteractionsLocked();
             _settled = null;

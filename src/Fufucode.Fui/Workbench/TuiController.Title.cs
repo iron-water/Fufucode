@@ -1,51 +1,93 @@
+using System.Diagnostics;
+
 namespace Fufucode.Fui;
 
 internal sealed partial class TuiController
 {
     private const string DefaultTitleModelChoice = "__default__";
     private const string ManualTitleModelChoice = "__manual__";
-    private string? _autoTitleAttemptedSessionId;
-    private Task<(string SessionId, string? Title)>? _autoTitleTask;
-    private CancellationTokenSource? _autoTitleCts;
+    private const int MaxConsecutiveAutoTitleFailures = 2;
 
-    private void CancelAutoTitle()
+    private readonly HashSet<string> _autoTitleAttemptedSessions = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, int> _completedTurnsSinceAutoTitle = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, int> _autoTitleFailures = new(StringComparer.Ordinal);
+    private Task<(string SessionId, string? Title, bool Succeeded, bool Canceled)>? _autoTitleTask;
+    private string? _autoTitleRunningSessionId;
+    private CancellationTokenSource? _autoTitleCts;
+    private bool _pendingAutoTitle;
+
+    private void CancelAutoTitle(string? onlyForSessionId = null)
     {
+        if (onlyForSessionId is not null &&
+            !string.Equals(_autoTitleRunningSessionId, onlyForSessionId, StringComparison.Ordinal))
+            return;
         try { _autoTitleCts?.Cancel(); } catch (ObjectDisposedException) { }
         _autoTitleCts?.Dispose();
         _autoTitleCts = null;
         _autoTitleTask = null;
+        _autoTitleRunningSessionId = null;
     }
 
     private void MaybeStartAutoTitle(TuiEvent.TurnFinished turn)
     {
         if (turn.Outcome != FuiTurnOutcome.Completed) return;
         var mode = _settings.AutoTitleMode;
-        if (mode == "off") return;
-        if (_autoTitleTask is { IsCompleted: false }) return;
+        if (mode is "off" or "semi") return;
         if (_active is not IFuiSessionTitleSession titleSession) return;
 
+        var sessionId = _active.Id;
+        var syncSession = _active as IFuiSessionSyncSession;
         var isEveryTurn = string.Equals(mode, "every", StringComparison.OrdinalIgnoreCase);
+        var hasTitle = !string.IsNullOrWhiteSpace(titleSession.SessionTitle);
+
         if (isEveryTurn)
         {
-            if (_active is IFuiSessionSyncSession syncCheck && syncCheck.IsNameUserSet) return;
+            if (syncSession is { IsNameUserSet: true }) return;
+            var interval = Math.Clamp(_settings.AutoTitleInterval, 1, 20);
+            if (hasTitle)
+            {
+                var turns = _completedTurnsSinceAutoTitle.GetValueOrDefault(sessionId) + 1;
+                _completedTurnsSinceAutoTitle[sessionId] = turns;
+                if (turns < interval) return;
+            }
         }
         else
         {
-            if (!string.IsNullOrWhiteSpace(CurrentSessionTitle)) return;
-            if (_autoTitleAttemptedSessionId == _active.Id) return;
-            if (_active is IFuiSessionSyncSession syncCheck && !syncCheck.CanAutoTitle()) return;
+            // 混合模式（默认）：首轮回复后自动起名一次，随后交由人工维护。
+            if (hasTitle) return;
+            if (_autoTitleAttemptedSessions.Contains(sessionId)) return;
+            if (syncSession is not null && !syncSession.CanAutoTitle()) return;
+            if (_autoTitleFailures.GetValueOrDefault(sessionId) >= MaxConsecutiveAutoTitleFailures) return;
         }
 
-        if (!TryBuildTitleContext(includeRecentTurns: isEveryTurn, out var userText, out var assistantText))
+        if (_autoTitleTask is { IsCompleted: false })
+        {
+            if (!string.Equals(_autoTitleRunningSessionId, sessionId, StringComparison.Ordinal))
+                _pendingAutoTitle = true;
+            return;
+        }
+
+        var recentLimit = isEveryTurn ? Math.Clamp(_settings.AutoTitleInterval, 3, 6) : 1;
+        if (!TryBuildTitleContext(includeRecentTurns: isEveryTurn, recentTurnLimit: recentLimit,
+                out var userText, out var assistantText))
             return;
 
-        var sessionId = _active.Id;
+        StartAutoTitleTask(titleSession, syncSession, sessionId, userText, assistantText);
+    }
+
+    private void StartAutoTitleTask(
+        IFuiSessionTitleSession titleSession,
+        IFuiSessionSyncSession? syncSession,
+        string sessionId,
+        string userText,
+        string assistantText)
+    {
+        _pendingAutoTitle = false;
         var preferredModel = string.IsNullOrWhiteSpace(_settings.TitleModel) ? null : _settings.TitleModel;
-        _autoTitleAttemptedSessionId = sessionId;
-        (_active as IFuiSessionSyncSession)?.MarkAutoTitleAttempted();
         _autoTitleCts?.Dispose();
         var cts = CancellationTokenSource.CreateLinkedTokenSource(token);
         _autoTitleCts = cts;
+        _autoTitleRunningSessionId = sessionId;
         var ct = cts.Token;
 
         _autoTitleTask = Task.Run(async () =>
@@ -54,17 +96,56 @@ internal sealed partial class TuiController
             {
                 var generated = await titleSession.GenerateAutoTitleAsync(userText, assistantText, preferredModel, ct)
                     .ConfigureAwait(false);
-                if (string.IsNullOrWhiteSpace(generated)) return (sessionId, (string?)null);
+                if (string.IsNullOrWhiteSpace(generated)) return (sessionId, (string?)null, false, false);
                 ct.ThrowIfCancellationRequested();
+                // 若在模型生成标题期间用户已经手动重命名，则绝不覆盖用户的标题。
+                if (syncSession is { IsNameUserSet: true }) return (sessionId, (string?)null, false, true);
                 await titleSession.RenameSessionAsync(generated, ct).ConfigureAwait(false);
-                return (sessionId, generated);
+                syncSession?.MarkAutoTitleAttempted();
+                return (sessionId, generated, true, false);
             }
-            catch
+            catch (OperationCanceledException)
             {
+                return (sessionId, (string?)null, false, true);
+            }
+            catch (Exception ex)
+            {
+                Trace.TraceWarning("FUI auto-title failed for session {0}: {1}", sessionId, ex.GetBaseException().Message);
                 // Auto-naming is strictly best-effort and must never fail or disrupt the chat session.
-                return (sessionId, (string?)null);
+                return (sessionId, (string?)null, false, false);
+            }
+            finally
+            {
+                _wake?.Invoke();
             }
         }, CancellationToken.None);
+    }
+
+    private void HandleBareRename(bool fromMouse)
+    {
+        if (_active is not IFuiWorkbenchSession && _active is not IFuiSessionTitleSession)
+        {
+            Error("当前会话不支持重命名。");
+            return;
+        }
+        if (_busy || _job is not null)
+        {
+            Error("请在回合结束后再重命名会话。");
+            return;
+        }
+
+        switch (_settings.AutoTitleMode)
+        {
+            case "off":
+                BeginRenameEdit();
+                return;
+            case "semi" when !fromMouse:
+                TriggerManualAiRename();
+                return;
+            default:
+                OpenRenameMenu();
+                return;
+        }
     }
 
     private void OpenRenameMenu()
@@ -80,12 +161,14 @@ internal sealed partial class TuiController
             return;
         }
         var current = string.IsNullOrWhiteSpace(CurrentSessionTitle) ? "（未命名）" : CurrentSessionTitle;
-        var modeLabel = FuiSettingCatalog.AutoTitleModeLabel(_settings.AutoTitleMode);
-        FuiChoice[] choices =
-        [
-            new("manual", "✎ 手动输入会话标题", $"当前标题：{current}\n手动重命名后会锁定标题，不会被自动命名覆盖。"),
-            new("ai", "✦ 让 AI 总结当前对话并重命名", $"当前自动命名模式：{modeLabel}\n根据当前对话最新上下文由 AI 总结简洁标题并更新标签栏（快捷命令：/rename auto）。")
-        ];
+        var modeLabel = FuiSettingCatalog.AutoTitleModeLabel(_settings.AutoTitleMode, _settings.AutoTitleInterval);
+        var manualChoice = new FuiChoice("manual", "✎ 手动输入会话标题",
+            $"当前标题：{current}\n手动重命名后会锁定标题，不会被自动命名覆盖。");
+        var aiChoice = new FuiChoice("ai", "✦ 让 AI 总结当前对话并重命名",
+            $"当前命名模式：{modeLabel}\n根据当前对话上下文由 AI 总结简洁标题并更新标签栏，同时解除手动锁定（快捷命令：/rename auto）。");
+        FuiChoice[] choices = string.Equals(_settings.AutoTitleMode, "semi", StringComparison.Ordinal)
+            ? [aiChoice, manualChoice]
+            : [manualChoice, aiChoice];
         OpenPicker("rename-mode", "重命名会话", choices,
             options: new FuiPickerOptions(
                 Detail: c => c.Detail,
@@ -105,12 +188,12 @@ internal sealed partial class TuiController
             Error("请在回合结束后再执行 AI 总结重命名。");
             return;
         }
-        if (!TryBuildTitleContext(includeRecentTurns: true, out var userText, out var assistantText))
+        if (!TryBuildTitleContext(includeRecentTurns: true, recentTurnLimit: 4, out var userText, out var assistantText))
         {
             Error("当前会话暂无可总结的对话内容。");
             return;
         }
-        CancelAutoTitle();
+        CancelAutoTitle(_active.Id);
         var preferredModel = string.IsNullOrWhiteSpace(_settings.TitleModel) ? null : _settings.TitleModel;
         Begin("rename-ai", async ct =>
         {
@@ -118,12 +201,13 @@ internal sealed partial class TuiController
                 .ConfigureAwait(false);
             if (string.IsNullOrWhiteSpace(generated))
                 return new Result(Error: "AI 未能生成有效标题，请稍后重试或使用 /rename <标题> 手动命名。");
-            await titleSession.RenameSessionAsync(generated, ct).ConfigureAwait(false);
+            await titleSession.RenameSessionByAiAsync(generated, unlockUserSet: true, ct).ConfigureAwait(false);
             return new Result(Action: new($"✦ AI 已总结并重命名会话：{generated}"));
         }, cancellable: true);
     }
 
-    private bool TryBuildTitleContext(bool includeRecentTurns, out string userContext, out string assistantContext)
+    private bool TryBuildTitleContext(bool includeRecentTurns, int recentTurnLimit,
+        out string userContext, out string assistantContext)
     {
         if (!includeRecentTurns)
         {
@@ -153,10 +237,11 @@ internal sealed partial class TuiController
             return false;
         }
 
-        // Combine opening intent + up to 3 most recent user prompts so multi-turn drift is captured cleanly.
-        var selectedUsers = new List<string>(4);
+        // Combine opening intent + recent user prompts so multi-turn drift across X turns is captured cleanly.
+        var recentCount = Math.Max(1, recentTurnLimit);
+        var selectedUsers = new List<string>(recentCount + 1);
         selectedUsers.Add(ClipSnippet(users[0], 300));
-        var tailStart = Math.Max(1, users.Count - 3);
+        var tailStart = Math.Max(1, users.Count - recentCount);
         for (var i = tailStart; i < users.Count; i++)
             selectedUsers.Add(ClipSnippet(users[i], 300));
         userContext = string.Join("\n---\n", selectedUsers);
@@ -174,17 +259,70 @@ internal sealed partial class TuiController
     {
         if (_autoTitleTask is not { IsCompleted: true } done) return;
         _autoTitleTask = null;
+        _autoTitleRunningSessionId = null;
         var cts = _autoTitleCts;
         _autoTitleCts = null;
         cts?.Dispose();
         try
         {
-            var (sessionId, title) = done.GetAwaiter().GetResult();
-            if (!string.IsNullOrWhiteSpace(title) && sessionId == _active.Id)
+            var (sessionId, title, succeeded, canceled) = done.GetAwaiter().GetResult();
+            if (succeeded && !string.IsNullOrWhiteSpace(title))
+            {
+                _autoTitleAttemptedSessions.Add(sessionId);
+                _completedTurnsSinceAutoTitle[sessionId] = 0;
+                _autoTitleFailures.Remove(sessionId);
                 Dirty = true;
+            }
+            else if (!canceled)
+            {
+                _autoTitleFailures[sessionId] = _autoTitleFailures.GetValueOrDefault(sessionId) + 1;
+            }
         }
         catch
         {
+        }
+
+        PumpPendingAutoTitle();
+    }
+
+    private void PumpPendingAutoTitle()
+    {
+        if (_autoTitleTask is { IsCompleted: false }) return;
+        if (_pendingAutoTitle)
+        {
+            _pendingAutoTitle = false;
+            MaybeStartAutoTitle(new TuiEvent.TurnFinished(FuiTurnOutcome.Completed, null));
+            if (_autoTitleTask is { IsCompleted: false }) return;
+        }
+        if (_tabs.Count <= 1) return;
+
+        var foregroundIndex = _activeTabIndex;
+        var pendingIndex = -1;
+        for (var i = 0; i < _tabs.Count; i++)
+        {
+            if (i != foregroundIndex && _tabs[i].PendingAutoTitle)
+            {
+                pendingIndex = i;
+                break;
+            }
+        }
+        if (pendingIndex < 0) return;
+
+        SaveActiveTab(saveDraft: false);
+        _drainingBackgroundTab = true;
+        try
+        {
+            _activeTabIndex = pendingIndex;
+            LoadTab(_tabs[pendingIndex], loadDraft: false);
+            _pendingAutoTitle = false;
+            MaybeStartAutoTitle(new TuiEvent.TurnFinished(FuiTurnOutcome.Completed, null));
+            SaveActiveTab(saveDraft: false);
+        }
+        finally
+        {
+            _drainingBackgroundTab = false;
+            _activeTabIndex = foregroundIndex;
+            LoadTab(_tabs[foregroundIndex], loadDraft: false);
         }
     }
 
@@ -263,6 +401,7 @@ internal sealed partial class TuiController
         var normalized = modelId == DefaultTitleModelChoice ? "" : modelId.Trim();
         var next = _settings with { TitleModel = normalized };
         var label = string.IsNullOrWhiteSpace(normalized) ? "跟随主对话模型" : normalized;
+        _autoTitleFailures.Clear();
         ApplySettings(next, $"会话命名模型：{label}");
     }
 }

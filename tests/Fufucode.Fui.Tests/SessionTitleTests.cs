@@ -94,6 +94,21 @@ internal static class SessionTitleTests
             ui2.Update();
             Eq("", FuiSettingsStore.Load(root.FullName).Current.TitleModel, "/settings title-model default restores main model");
 
+            // Streaming deltas arriving in the same Update batch as TurnFinished must flush before building title context.
+            var streamSession = new TitleTestSession(id: "title-stream");
+            var streamUi = new TuiController(streamSession, CancellationToken.None, dataRoot: root.FullName,
+                settings: FuiSettingsStore.CreateEphemeral());
+            streamSession.Emit(new TuiEvent.Message("u1", "user", "测试同批流式增量"));
+            streamSession.Emit(new TuiEvent.Message("a1", "assistant", ""));
+            streamSession.Emit(new TuiEvent.Message("a1", "assistant", "已流式返回正文", Append: true));
+            streamSession.Emit(new TuiEvent.TurnFinished(FuiTurnOutcome.Completed, "done"));
+            await WaitUntilAsync(() =>
+            {
+                streamUi.Update();
+                return streamSession.SessionTitle == "实现左侧栏";
+            });
+            Eq(1, streamSession.GenerateCalls, "flushed streaming delta triggers default auto-title");
+
             // Disabled AutoTitle must not trigger generation.
             store.Update(s => s with { AutoTitle = false });
             var session3 = new TitleTestSession(id: "title-s3");
@@ -108,7 +123,7 @@ internal static class SessionTitleTests
         }
         finally
         {
-            root.Delete(true);
+            ForceDeleteDirectory(root);
         }
     }
 
@@ -139,25 +154,40 @@ internal static class SessionTitleTests
                 {
                     using var doc = JsonDocument.Parse(body);
                     var model = doc.RootElement.GetProperty("model").GetString() ?? "";
-                    lock (requestedModels) requestedModels.Add(model);
-                    var responseJson = JsonSerializer.Serialize(new
+                    var isStream = doc.RootElement.TryGetProperty("stream", out var streamProp) && streamProp.ValueKind == JsonValueKind.True;
+                    if (isStream)
                     {
-                        id = "chatcmpl-title",
-                        @object = "chat.completion",
-                        choices = new[]
+                        var sse =
+                            "data: {\"id\":\"chatcmpl-turn\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"已确认打包边界。\"}}]}\n\n" +
+                            "data: {\"id\":\"chatcmpl-turn\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n" +
+                            "data: [DONE]\n\n";
+                        var sseBytes = Encoding.UTF8.GetBytes(sse);
+                        ctx.Response.StatusCode = 200;
+                        ctx.Response.ContentType = "text/event-stream";
+                        await ctx.Response.OutputStream.WriteAsync(sseBytes);
+                    }
+                    else
+                    {
+                        lock (requestedModels) requestedModels.Add(model);
+                        var responseJson = JsonSerializer.Serialize(new
                         {
-                            new
+                            id = "chatcmpl-title",
+                            @object = "chat.completion",
+                            choices = new[]
                             {
-                                index = 0,
-                                finish_reason = "stop",
-                                message = new { role = "assistant", content = "标题：重构CLI发布布局。" }
+                                new
+                                {
+                                    index = 0,
+                                    finish_reason = "stop",
+                                    message = new { role = "assistant", content = "标题：重构CLI发布布局。" }
+                                }
                             }
-                        }
-                    });
-                    var bytes = Encoding.UTF8.GetBytes(responseJson);
-                    ctx.Response.StatusCode = 200;
-                    ctx.Response.ContentType = "application/json";
-                    await ctx.Response.OutputStream.WriteAsync(bytes);
+                        });
+                        var bytes = Encoding.UTF8.GetBytes(responseJson);
+                        ctx.Response.StatusCode = 200;
+                        ctx.Response.ContentType = "application/json";
+                        await ctx.Response.OutputStream.WriteAsync(bytes);
+                    }
                 }
                 else
                 {
@@ -185,16 +215,38 @@ internal static class SessionTitleTests
             });
 
             await using var host = await HostRuntime.StartAsync(new(layout) { ExtensionRoots = [] });
-            await using var session = await FumoTuiSession.OpenAsync(projectDir, dataDir, null, false, CancellationToken.None);
-            var defaultTitle = await session.GenerateAutoTitleAsync("拆分 CLI 和 App 运行时", "已确认打包边界", null, CancellationToken.None);
-            Eq("重构CLI发布布局", defaultTitle, "loopback auto-title normalizes model reply");
-            await session.RenameSessionAsync(defaultTitle!, CancellationToken.None);
-            Eq("重构CLI发布布局", session.SessionTitle, "FumoTuiSession exposes renamed SessionTitle");
+            await using var session = await FumoTuiSession.OpenAsync(projectDir, dataDir, null, false, CancellationToken.None, checkpointsMode: "off");
+            // Regression guard (H2): brand-new unnamed FumoHost session must expose null SessionTitle, not "新会话".
+            Eq((string?)null, session.SessionTitle, "brand-new unnamed FumoTuiSession exposes null SessionTitle");
 
-            // Verify persisted directly in desktop.db metadata store.
+            // End-to-end default hybrid ("first") mode over live FumoHost + RemoteSession + TuiController.
+            var fuiSettings = FuiSettingsStore.Load(dataDir);
+            var ui = new TuiController(session, CancellationToken.None, dataRoot: dataDir, settings: fuiSettings);
+            await session.SendAsync("拆分 CLI 和 App 运行时", CancellationToken.None);
+            await WaitUntilAsync(() =>
+            {
+                ui.Update();
+                return session.SessionTitle == "重构CLI发布布局";
+            }, timeoutMs: 8000);
+            Eq("重构CLI发布布局", ui.View().SessionTitle, "TuiController view reflects auto-generated FumoHost title");
+
+            // Verify persisted directly in desktop.db metadata store (including NameAutoAttempted).
             var metadata = new DesktopMetadataStore(layout);
             var stored = metadata.GetSession(session.Id);
             Eq("重构CLI发布布局", stored.Name, "renamed title persisted in desktop.db");
+            Require(SessionPresentation.Load(metadata, session.Id).NameAutoAttempted,
+                "NameAutoAttempted persisted after successful auto-title");
+
+            // Subsequent rename must immediately update SessionTitle (no stale State.Title) and clear manual lock when unlockUserSet=true.
+            await ((IFuiWorkbenchSession)session).ExecuteAsync("rename", "用户手工标题", CancellationToken.None);
+            Eq("用户手工标题", session.SessionTitle, "manual rename immediately updates FumoTuiSession.SessionTitle");
+            Require(SessionPresentation.Load(metadata, session.Id).NameUserSet,
+                "manual rename sets NameUserSet lock in desktop.db");
+
+            await session.RenameSessionByAiAsync("AI二次总结标题", unlockUserSet: true, CancellationToken.None);
+            Eq("AI二次总结标题", session.SessionTitle, "second AI rename immediately updates FumoTuiSession.SessionTitle");
+            Require(!SessionPresentation.Load(metadata, session.Id).NameUserSet,
+                "explicit AI rename with unlockUserSet clears NameUserSet lock");
 
             // Verify explicit naming model hits endpoint with that exact model ID.
             var customTitle = await session.GenerateAutoTitleAsync("拆分 CLI", "完成", "custom-title-model", CancellationToken.None);
@@ -213,8 +265,18 @@ internal static class SessionTitleTests
             serverCts.Cancel();
             listener.Stop();
             try { await serverTask; } catch { }
-            root.Delete(true);
+            ForceDeleteDirectory(root);
         }
+    }
+
+    private static void ForceDeleteDirectory(DirectoryInfo dir)
+    {
+        if (!dir.Exists) return;
+        foreach (var file in dir.EnumerateFiles("*", SearchOption.AllDirectories))
+        {
+            try { file.Attributes = FileAttributes.Normal; } catch { }
+        }
+        try { dir.Delete(true); } catch { }
     }
 
     private static int FreeTcpPort()

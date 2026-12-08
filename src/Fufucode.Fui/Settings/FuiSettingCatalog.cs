@@ -72,7 +72,8 @@ internal static class FuiSettingCatalog
     internal static readonly string[] MathColorModeValues = ["explicit", "semantic", "mono"];
     internal static readonly string[] TikzRendererValues = ["builtin", "auto", "tex", "typst"];
     internal static readonly string[] GraphicsModeValues = ["auto", "sixel", "off"];
-    internal static readonly string[] AutoTitleModeValues = ["first", "every", "off"];
+    internal static readonly string[] AutoTitleModeValues = ["first", "every", "semi", "off"];
+    internal static readonly string[] AutoTitleIntervalValues = ["1", "2", "3", "5", "8", "10"];
     internal static readonly string[] ExitWhileRunningValues = ["ask", "background", "stop"];
     internal static readonly string[] SoundPresetValues = FuiAudioPlayer.PresetIds;
 
@@ -110,8 +111,8 @@ internal static class FuiSettingCatalog
             "桌面通知开关、完成/问答审批/报错崩溃/后台任务的独立提示音与一键试听选色",
             ["desktop-notifications", "notification-sound", "sound-complete", "sound-attention", "sound-error", "sound-background"]),
         new("terminal", "▣", "终端与状态栏",
-            "状态栏分段、鼠标滚轮速度、会话自动命名模式、命名模型与退出策略",
-            ["status-segments", "mouse-wheel", "wheel-lines", "exit-while-running", "auto-title", "title-model"]),
+            "状态栏分段、鼠标滚轮速度、会话命名模式、重命名回合间隔、命名模型与退出策略",
+            ["status-segments", "mouse-wheel", "wheel-lines", "exit-while-running", "auto-title", "auto-title-interval", "title-model"]),
         new("keys", "⌨", "快捷键",
             "全部可自定义安全快捷键（支持直接按键录制与冲突校验）",
             FuiKeyBindingCatalog.All.Select(a => "key." + a.Id).ToArray())
@@ -222,7 +223,7 @@ internal static class FuiSettingCatalog
         "reading" => $"思考 {(s.ShowThinking ? "开" : "关")} · 工具 {s.ToolDetail} · 侧栏 {(s.SidePanelOpen || s.RightPanelOpen ? "默认开" : "默认关")}",
         "editing" => $"{(s.EnterScheme == FuiEnterProfiles.IdleSendId ? "Enter发送" : "Enter换行")} · Vim {(s.VimMode ? "开" : "关")} · {s.MaxDraftRows}行",
         "notifications" => $"声音 {(s.NotificationSound ? "开" : "关")} · 完成 {FuiAudioPlayer.LabelFor(s.SoundOnComplete)} · 确认 {FuiAudioPlayer.LabelFor(s.SoundOnAttention)}",
-        "terminal" => $"滚轮 {(s.MouseWheel ? (s.WheelLines == 0 ? "自动" : $"{s.WheelLines}行") : "关")} · 命名 {AutoTitleModeLabel(s.AutoTitleMode)}",
+        "terminal" => $"滚轮 {(s.MouseWheel ? (s.WheelLines == 0 ? "自动" : $"{s.WheelLines}行") : "关")} · 命名 {AutoTitleModeLabel(s.AutoTitleMode, s.AutoTitleInterval)}",
         "keys" => $"{category.SettingKeys.Count} 项快捷键",
         _ => $"{category.SettingKeys.Count} 项配置"
     };
@@ -258,15 +259,19 @@ internal static class FuiSettingCatalog
             ["soundOnBackground"] = "sound-background",
             ["autoTitleMode"] = "auto-title",
             ["auto-title-mode"] = "auto-title",
+            ["autoTitleInterval"] = "auto-title-interval",
+            ["title-interval"] = "auto-title-interval",
+            ["titleInterval"] = "auto-title-interval",
             ["exitWhileRunning"] = "exit-while-running",
             ["exit-policy"] = "exit-while-running"
         };
 
-    internal static string AutoTitleModeLabel(string mode) => mode switch
+    internal static string AutoTitleModeLabel(string mode, int interval = 1) => mode switch
     {
-        "every" => "每轮更新",
-        "off" => "关闭",
-        _ => "首轮命名"
+        "every" => interval <= 1 ? "全自动（每轮）" : $"全自动（每{interval}轮）",
+        "semi" => "半自动",
+        "off" => "全人工",
+        _ => "混合（首轮AI）"
     };
 
     internal static FuiSettingDefinition? Find(string key)
@@ -330,7 +335,8 @@ internal static class FuiSettingCatalog
         "wheel-lines" => "每次滚轮事件移动行数（0–20，支持直接输入；0 为 OMP 速度曲线自动加速 1→6 行，Alt+滚轮 ×5）。",
         "large-paste-lines" => "触发大粘贴处理菜单的最小行数（20–2000，默认 100；支持直接输入）。",
         "max-draft-rows" => "输入框自动增高的最大可见行数（2–16，默认 6；支持直接输入）。",
-        "auto-title" => "AI 自动命名模式：first（首轮回复后自动命名）、every（每轮结束后按对话演进刷新标题，尊重人工改名）或 off（关闭）；也可随时用 /rename auto 手动触发 AI 总结重命名。",
+        "auto-title" => "会话命名模式：first（混合，默认：首轮后 AI 自动起名，之后交由人工修改）、every（全自动：首轮起名后每 X 回合由 AI 总结刷新，尊重人工改名锁定）、semi（半自动：不自动起名，输入 /rename 由 AI 总结重命名）或 off（全人工：/rename 直接手动改名，仍可用 /rename auto）。",
+        "auto-title-interval" => "全自动（every）模式下，每完成多少个回合后触发 AI 总结刷新会话标题（1–20，默认 1；首轮未命名时仍立即命名）。",
         "title-model" => "自动命名使用的模型 ID；留空或 default 表示跟随当前会话主模型（支持直接输入或从列表选择）。",
         "emoji-autocomplete" => "输入已知短码时显示本地 Emoji 候选；关闭后保留原始冒号文本。",
         "vim-mode" => "启用 Insert/Normal 模式；Normal 只支持文档列出的基础动作。",
@@ -544,10 +550,21 @@ internal static class FuiSettingCatalog
                 Options(ExitWhileRunningValues, ("ask", "首次询问"), ("background", "后台继续"), ("stop", "停止任务")),
                 false, settings => settings.ExitWhileRunning,
                 (settings, value) => settings with { ExitWhileRunning = ParseExitWhileRunning(value) }),
-            new("auto-title", "终端", "自动命名会话", FuiSettingKind.Choice,
-                Options(AutoTitleModeValues, ("first", "首轮自动"), ("every", "每轮更新"), ("off", "关闭")),
+            new("auto-title", "终端", "会话命名模式", FuiSettingKind.Choice,
+                Options(AutoTitleModeValues,
+                    ("first", "混合（首轮AI）"),
+                    ("every", "全自动（每X轮）"),
+                    ("semi", "半自动（/rename）"),
+                    ("off", "全人工")),
                 false, settings => settings.AutoTitleMode,
                 (settings, value) => settings with { AutoTitleMode = ParseAutoTitleMode(value) }),
+            new("auto-title-interval", "终端", "全自动重命名间隔", FuiSettingKind.Number,
+                Options(AutoTitleIntervalValues,
+                    ("1", "每 1 轮"), ("2", "每 2 轮"), ("3", "每 3 轮"),
+                    ("5", "每 5 轮"), ("8", "每 8 轮"), ("10", "每 10 轮")),
+                false, settings => settings.AutoTitleInterval.ToString(CultureInfo.InvariantCulture),
+                (settings, value) => settings with { AutoTitleInterval = ParseIntRange(value, 1, 20, "全自动重命名间隔") },
+                InputHint: "输入整数 1–20（全自动模式下每 X 回合刷新标题）"),
             new("title-model", "终端", "会话命名模型", FuiSettingKind.Text,
                 [], false,
                 settings => string.IsNullOrWhiteSpace(settings.TitleModel) ? "跟随主对话模型" : settings.TitleModel,
@@ -614,10 +631,11 @@ internal static class FuiSettingCatalog
 
     private static string ParseAutoTitleMode(string raw) => raw.Trim().ToLowerInvariant() switch
     {
-        "first" or "true" or "1" or "on" or "yes" or "开启" or "首轮" or "首轮自动" => "first",
-        "every" or "always" or "each" or "turn" or "每轮" or "每轮更新" => "every",
-        "false" or "0" or "off" or "no" or "关闭" => "off",
-        _ => throw new ArgumentException($"自动命名模式无效：{raw}（可选：first / every / off）。")
+        "first" or "hybrid" or "mix" or "mixed" or "default" or "true" or "1" or "on" or "yes" or "开启" or "混合" or "首轮" or "首轮自动" => "first",
+        "every" or "auto" or "full" or "always" or "each" or "turn" or "全自动" or "每轮" or "每轮更新" => "every",
+        "semi" or "semi-auto" or "half" or "半自动" => "semi",
+        "false" or "0" or "off" or "no" or "manual" or "关闭" or "人工" or "全人工" => "off",
+        _ => throw new ArgumentException($"会话命名模式无效：{raw}（可选：first / every / semi / off）。")
     };
 
     private static bool ParseBool(string raw, string key) => raw.Trim().ToLowerInvariant() switch

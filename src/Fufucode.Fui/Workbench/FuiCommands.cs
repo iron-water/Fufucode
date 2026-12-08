@@ -26,7 +26,7 @@ internal static class FuiCommands
         new("resume", "恢复会话与分支树", "会话与内核", CommandKind.Session, "[ID|all|tree]", Picker: true),
         new("fork", "从历史消息分叉", "会话与内核", CommandKind.Session, "[节点]", Picker: true),
         new("move", "移动会话到项目或文件夹", "会话与内核", CommandKind.Session, "[项目或路径]", Picker: true),
-        new("rename", "重命名会话（手动或 /rename auto 由 AI 总结）", "会话与内核", CommandKind.Session, "[名称|auto]"),
+        new("rename", "重命名会话（按命名模式执行，或 /rename <名称> / /rename auto）", "会话与内核", CommandKind.Session, "[名称|auto|manual]"),
         new("compact", "压缩会话上下文", "会话与内核", CommandKind.Session, "[force]"),
         new("kernel", "热重载或回退内核代", "会话与内核", CommandKind.Session, "[reload|rollback]"),
         // 模型与能力（4）

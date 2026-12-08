@@ -136,6 +136,14 @@ internal static class InteractiveAskAudioAndTitleTests
 
         var intTitle = FuiTerminalTitle.FormatWindowTitle(baseView with { Status = "已中断" }, 1000);
         Require(intTitle.StartsWith("■ ", StringComparison.Ordinal), "interrupted idle state reflects ■ glyph in title bar");
+
+        var localConfirm = new FuiDialogView("confirm:config-reset", "确认重置", null, [], [], 0, 0, 0, "", IsExtensionDialog: false);
+        var localTitle = FuiTerminalTitle.FormatWindowTitle(baseView with { Dialog = localConfirm }, 0);
+        Require(localTitle.StartsWith("✦ ", StringComparison.Ordinal), "local confirm dialog with colon ID does not trigger ask_user glyph");
+
+        var extDialog = new FuiDialogView("ask_user:d1", "模型提问", null, [], [], 0, 0, 0, "", IsExtensionDialog: true);
+        var askTitle = FuiTerminalTitle.FormatWindowTitle(baseView with { Dialog = extDialog }, 0);
+        Require(askTitle.StartsWith("? ", StringComparison.Ordinal), "extension dialog triggers ask_user glyph in title bar");
     }
 
     private static async Task EveryTurnAutoTitleAndManualAiRenameAsync()
@@ -152,15 +160,15 @@ internal static class InteractiveAskAudioAndTitleTests
             session.Emit(new TuiEvent.Message("u1", "user", "第一步：修表格"));
             session.Emit(new TuiEvent.Message("a1", "assistant", "已修复表格渲染"));
             session.Emit(new TuiEvent.TurnFinished(FuiTurnOutcome.Completed, "done"));
-            await WaitUntilAsync(() => { ui.Update(); return session.GenerateCalls == 1; });
-            Eq("AI标题-1", session.SessionTitle, "every-turn mode names turn 1");
+            await WaitUntilAsync(() => { ui.Update(); return session.SessionTitle == "AI标题-1"; });
+            Eq(1, session.GenerateCalls, "every-turn mode names turn 1");
 
             // Turn 2 updates title again because NameUserSet == false!
             session.Emit(new TuiEvent.Message("u2", "user", "第二步：加音频通知"));
             session.Emit(new TuiEvent.Message("a2", "assistant", "已实现提示音系统"));
             session.Emit(new TuiEvent.TurnFinished(FuiTurnOutcome.Completed, "done"));
-            await WaitUntilAsync(() => { ui.Update(); return session.GenerateCalls == 2; });
-            Eq("AI标题-2", session.SessionTitle, "every-turn mode updates title after turn 2");
+            await WaitUntilAsync(() => { ui.Update(); return session.SessionTitle == "AI标题-2"; });
+            Eq(2, session.GenerateCalls, "every-turn mode updates title after turn 2");
 
             // Manual user lock prevents automatic overwrite on turn 3
             session.UserLockedName = true;
@@ -172,19 +180,93 @@ internal static class InteractiveAskAudioAndTitleTests
             ui.Update();
             Eq(2, session.GenerateCalls, "every-turn mode respects manually renamed title");
 
-            // Human-triggered /rename auto overrides even when previously named!
+            // Human-triggered /rename auto overrides and unlocks UserLockedName so every-mode resumes!
             Type(ui, "/rename auto");
             Submit(ui);
-            await WaitUntilAsync(() => { ui.Update(); return session.GenerateCalls == 3; });
-            Eq("AI标题-3", session.SessionTitle, "/rename auto triggers manual AI summarize & rename");
+            await WaitUntilAsync(() => { ui.Update(); return session.SessionTitle == "AI标题-3"; });
+            Eq(3, session.GenerateCalls, "/rename auto triggers manual AI summarize & rename");
+            Require(!session.UserLockedName, "/rename auto clears manual name lock");
 
-            // Bare /rename opens 2-option rename mode menu (manual vs AI).
+            // Turn 4 updates again after unlock
+            session.Emit(new TuiEvent.Message("u4", "user", "第四步：交回自动命名"));
+            session.Emit(new TuiEvent.Message("a4", "assistant", "已交回"));
+            session.Emit(new TuiEvent.TurnFinished(FuiTurnOutcome.Completed, "done"));
+            await WaitUntilAsync(() => { ui.Update(); return session.SessionTitle == "AI标题-4"; });
+            Eq(4, session.GenerateCalls, "every-turn mode resumes automatic rename after /rename auto unlock");
+
+            // Bare /rename opens 2-option rename mode menu (manual vs AI) in every/first modes.
             Type(ui, "/rename");
             Submit(ui);
             Require(ui.View().Overlay is { Items.Count: 2 } menu &&
                     menu.Items.Any(c => c.Value == "manual") &&
                     menu.Items.Any(c => c.Value == "ai"),
                 "bare /rename offers both manual input and AI summarize rename");
+            ui.Key(new('\x1b', ConsoleKey.Escape, false, false, false), 20, 0);
+
+            // Full-auto every-X-turns (X = 3): Turn 1 names immediately, Turns 2 & 3 skip, Turn 4 updates.
+            store.Update(s => s with { AutoTitleMode = "every", AutoTitleInterval = 3 });
+            var intervalSession = new WaveDialogSession();
+            var intervalUi = new TuiController(intervalSession, CancellationToken.None, dataRoot: root.FullName, settings: store);
+            intervalSession.Emit(new TuiEvent.Message("u1", "user", "第1轮任务"));
+            intervalSession.Emit(new TuiEvent.Message("a1", "assistant", "第1轮完成"));
+            intervalSession.Emit(new TuiEvent.TurnFinished(FuiTurnOutcome.Completed, "done"));
+            await WaitUntilAsync(() => { intervalUi.Update(); return intervalSession.SessionTitle == "AI标题-1"; });
+            Eq(1, intervalSession.GenerateCalls, "every-X-turns names untitled session immediately on turn 1");
+
+            for (var t = 2; t <= 3; t++)
+            {
+                intervalSession.Emit(new TuiEvent.Message($"u{t}", "user", $"第{t}轮"));
+                intervalSession.Emit(new TuiEvent.Message($"a{t}", "assistant", $"回复{t}"));
+                intervalSession.Emit(new TuiEvent.TurnFinished(FuiTurnOutcome.Completed, "done"));
+                intervalUi.Update();
+                await Task.Delay(60);
+                intervalUi.Update();
+                Eq(1, intervalSession.GenerateCalls, $"every-3-turns skips turn {t}");
+            }
+
+            intervalSession.Emit(new TuiEvent.Message("u4", "user", "第4轮总结"));
+            intervalSession.Emit(new TuiEvent.Message("a4", "assistant", "完成第4轮"));
+            intervalSession.Emit(new TuiEvent.TurnFinished(FuiTurnOutcome.Completed, "done"));
+            await WaitUntilAsync(() => { intervalUi.Update(); return intervalSession.SessionTitle == "AI标题-2"; });
+            Eq(2, intervalSession.GenerateCalls, "every-3-turns refreshes title after 3 additional completed turns");
+
+            // Semi-auto ("semi"): no automatic naming on turn completion; bare /rename triggers AI summarize directly.
+            store.Update(s => s with { AutoTitleMode = "semi" });
+            var semiSession = new WaveDialogSession();
+            var semiUi = new TuiController(semiSession, CancellationToken.None, dataRoot: root.FullName, settings: store);
+            semiSession.Emit(new TuiEvent.Message("u1", "user", "半自动命名测试"));
+            semiSession.Emit(new TuiEvent.Message("a1", "assistant", "收到"));
+            semiSession.Emit(new TuiEvent.TurnFinished(FuiTurnOutcome.Completed, "done"));
+            semiUi.Update();
+            await Task.Delay(60);
+            semiUi.Update();
+            Eq(0, semiSession.GenerateCalls, "semi-auto mode does not auto-name after turn completion");
+            Type(semiUi, "/rename");
+            Submit(semiUi);
+            await WaitUntilAsync(() => { semiUi.Update(); return semiSession.SessionTitle == "AI标题-1"; });
+            Eq(1, semiSession.GenerateCalls, "semi-auto bare /rename directly triggers AI summarize & rename");
+
+            // Full-manual ("off"): no automatic naming; bare /rename goes straight to inline manual edit.
+            store.Update(s => s with { AutoTitleMode = "off" });
+            var manualSession = new WaveDialogSession();
+            var manualUi = new TuiController(manualSession, CancellationToken.None, dataRoot: root.FullName, settings: store);
+            manualSession.Emit(new TuiEvent.Message("u1", "user", "全人工命名测试"));
+            manualSession.Emit(new TuiEvent.Message("a1", "assistant", "收到"));
+            manualSession.Emit(new TuiEvent.TurnFinished(FuiTurnOutcome.Completed, "done"));
+            manualUi.Update();
+            await Task.Delay(60);
+            manualUi.Update();
+            Eq(0, manualSession.GenerateCalls, "full-manual mode does not auto-name");
+            Type(manualUi, "/rename");
+            Submit(manualUi);
+            Require(manualUi.View().Overlay is null && manualUi.View().InlineEditHint is not null,
+                "full-manual bare /rename enters direct inline manual rename without picker");
+
+            // Verify autoTitleInterval persists through settings JSON round-trip.
+            store.Update(s => s with { AutoTitleMode = "every", AutoTitleInterval = 5 });
+            var reloaded = FuiSettingsStore.Load(root.FullName).Current;
+            Eq("every", reloaded.AutoTitleMode, "AutoTitleMode persists");
+            Eq(5, reloaded.AutoTitleInterval, "AutoTitleInterval persists");
         }
         finally
         {
@@ -382,6 +464,12 @@ internal static class InteractiveAskAudioAndTitleTests
         public Task RenameSessionAsync(string title, CancellationToken ct)
         {
             SessionTitle = title;
+            return Task.CompletedTask;
+        }
+        public Task RenameSessionByAiAsync(string title, bool unlockUserSet, CancellationToken ct)
+        {
+            SessionTitle = title;
+            if (unlockUserSet) UserLockedName = false;
             return Task.CompletedTask;
         }
         public string? LoadPersistedDraft() => null;

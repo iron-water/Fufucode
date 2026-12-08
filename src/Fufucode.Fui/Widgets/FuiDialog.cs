@@ -257,7 +257,8 @@ internal sealed record FuiDialogView(
     int Scroll,
     string FooterHint,
     IReadOnlyList<FuiDialogTab>? Tabs = null,
-    int ActiveTabIndex = 0);
+    int ActiveTabIndex = 0,
+    bool IsExtensionDialog = false);
 
 internal sealed class FuiDialog
 {
@@ -382,7 +383,7 @@ internal sealed class FuiDialog
         _fields.FirstOrDefault(f => string.Equals(f.Id, id, StringComparison.Ordinal));
 
     internal FuiDialogView Snapshot() =>
-        new(Id, Title, Subtitle, _fields, _buttons, FocusedControlIndex, _focusedSubIndex, _scroll, FooterHint, _tabs, _activeTabIndex);
+        new(Id, Title, Subtitle, _fields, _buttons, FocusedControlIndex, _focusedSubIndex, _scroll, FooterHint, _tabs, _activeTabIndex, IsExtensionDialog);
 
     internal void FocusField(int fieldIndex, int subIndex = -1)
     {

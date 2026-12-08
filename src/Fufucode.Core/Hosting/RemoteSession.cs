@@ -436,11 +436,17 @@ public sealed class RemoteSession : IAsyncDisposable
     public Task RestartAsync(CancellationToken cancellationToken = default) =>
         Request(HostProtocol.Ops.Restart, new HostSessionArgs(Id), cancellationToken);
 
-    public async Task<HostSessionInfo> RenameAsync(string name, bool userSet, CancellationToken cancellationToken = default)
+    public async Task<HostSessionInfo> RenameAsync(string name, bool userSet, CancellationToken cancellationToken = default,
+        bool clearUserSet = false)
     {
-        var info = await Request<HostSessionInfo>(HostProtocol.Ops.Rename, new HostRenameArgs(Id, name, userSet), cancellationToken)
-            .ConfigureAwait(false);
-        lock (_gate) _info = info;
+        var trimmed = name.Trim();
+        var info = await Request<HostSessionInfo>(HostProtocol.Ops.Rename,
+            new HostRenameArgs(Id, trimmed, userSet, clearUserSet), cancellationToken).ConfigureAwait(false);
+        lock (_gate)
+        {
+            _info = info;
+            _state = _state with { Title = trimmed };
+        }
         return info;
     }
 

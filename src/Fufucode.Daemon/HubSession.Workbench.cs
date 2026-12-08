@@ -8,7 +8,8 @@ namespace Fufucode.Daemon;
 internal sealed partial class HubSession
 {
     /// <summary>命名不要求空闲（自动标题在回合刚落定时发起），只与其他工作台操作串行。</summary>
-    public async Task RenameAsync(string name, bool userSet, CancellationToken cancellationToken)
+    public async Task RenameAsync(string name, bool userSet, CancellationToken cancellationToken,
+        bool clearUserSet = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         await _operations.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -20,6 +21,13 @@ internal sealed partial class HubSession
                 var metadata = _services.Manager.Metadata;
                 var presentation = SessionPresentation.Load(metadata, Info.Id);
                 SessionPresentation.Save(metadata, Info.Id, presentation with { NameUserSet = true, NameAutoAttempted = true });
+            }
+            else if (clearUserSet)
+            {
+                var metadata = _services.Manager.Metadata;
+                var presentation = SessionPresentation.Load(metadata, Info.Id);
+                if (presentation.NameUserSet || !presentation.NameAutoAttempted)
+                    SessionPresentation.Save(metadata, Info.Id, presentation with { NameUserSet = false, NameAutoAttempted = true });
             }
             Info = Describe(Session);
         }
@@ -92,7 +100,7 @@ internal sealed partial class HubSession
         if (string.IsNullOrWhiteSpace(model)) return null;
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
-        timeout.CancelAfter(TimeSpan.FromSeconds(15));
+        timeout.CancelAfter(TimeSpan.FromSeconds(30));
         var key = await _services.Credentials.ResolveAsync(endpoint.ApiKeyEnvironmentVariable, timeout.Token).ConfigureAwait(false);
         var client = ModelApi.CreateClient(endpoint.Api, endpoint.BaseUrl, key, model);
         try

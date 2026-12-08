@@ -67,6 +67,7 @@ internal abstract record TuiEvent
     public sealed record TurnFinished(FuiTurnOutcome Outcome, string? Summary) : TuiEvent;
     public sealed record QueueUpdated(IReadOnlyList<FuiQueueEntry> Entries) : TuiEvent;
     public sealed record BackgroundCommandsUpdated(IReadOnlyList<FuiBackgroundCommand> Commands, string? Notice) : TuiEvent;
+    public sealed record TitleChanged(string? Title) : TuiEvent;
     public sealed record HistorySynced(IReadOnlyList<TuiLine> Lines, IReadOnlyList<string?> Sources, string? Title) : TuiEvent;
 }
 
@@ -190,6 +191,8 @@ internal interface IFuiSessionTitleSession
     string? SessionTitle { get; }
     Task<string?> GenerateAutoTitleAsync(string userPrompt, string assistantReply, string? preferredModel, CancellationToken ct);
     Task RenameSessionAsync(string title, CancellationToken ct);
+    Task RenameSessionByAiAsync(string title, bool unlockUserSet, CancellationToken ct) =>
+        RenameSessionAsync(title, ct);
 }
 
 internal interface IFuiSessionSyncSession

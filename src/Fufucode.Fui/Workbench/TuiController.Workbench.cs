@@ -350,7 +350,20 @@ internal sealed partial class TuiController
             }
             if (result.Action?.Notice is { Length: > 0 } notice)
             {
-                if (done.Id == "rename") _autoTitleAttemptedSessionId = _active.Id;
+                if (done.Id == "rename")
+                {
+                    _autoTitleAttemptedSessions.Add(_active.Id);
+                    _completedTurnsSinceAutoTitle[_active.Id] = 0;
+                    _pendingAutoTitle = false;
+                    CancelAutoTitle(_active.Id);
+                }
+                else if (done.Id == "rename-ai")
+                {
+                    _autoTitleAttemptedSessions.Add(_active.Id);
+                    _completedTurnsSinceAutoTitle[_active.Id] = 0;
+                    _autoTitleFailures.Remove(_active.Id);
+                    _pendingAutoTitle = false;
+                }
                 if (done.Id == "settings-render-ext")
                 {
                     Interlocked.Increment(ref _imageGeneration);
@@ -384,8 +397,9 @@ internal sealed partial class TuiController
     private void SwitchTo(ITuiSession next)
     {
         CancelPendingBusyPrompt();
-        CancelAutoTitle();
         var prior = _active;
+        CancelAutoTitle(prior.Id);
+        _pendingAutoTitle = false;
         if (_composer.Text.Length != 0 || _attachments.Count != 0)
             _drafts[prior.Id] = (_composer.ExportDraft(), [.. _attachments]);
         (prior as IFuiSessionSyncSession)?.SavePersistedDraft(_composer.Text);
@@ -568,7 +582,7 @@ internal sealed partial class TuiController
                 var renameArg = argument.Trim();
                 if (renameArg.Length == 0)
                 {
-                    OpenRenameMenu();
+                    HandleBareRename(fromMouse: false);
                     return;
                 }
                 if (renameArg.Equals("auto", StringComparison.OrdinalIgnoreCase) ||
@@ -576,6 +590,13 @@ internal sealed partial class TuiController
                     renameArg.Equals("总结", StringComparison.Ordinal))
                 {
                     TriggerManualAiRename();
+                    return;
+                }
+                if (renameArg.Equals("manual", StringComparison.OrdinalIgnoreCase) ||
+                    renameArg.Equals("edit", StringComparison.OrdinalIgnoreCase) ||
+                    renameArg.Equals("手动", StringComparison.Ordinal))
+                {
+                    BeginRenameEdit();
                     return;
                 }
             }

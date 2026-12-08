@@ -288,7 +288,7 @@ internal sealed class HostConnection(HostRuntime runtime, WebSocket socket) : IF
                     return session.State;
                 case HostProtocol.Ops.Rename:
                     var rename = Args<HostRenameArgs>(request);
-                    await session.RenameAsync(rename.Name, rename.UserSet, token).ConfigureAwait(false);
+                    await session.RenameAsync(rename.Name, rename.UserSet, token, rename.ClearUserSet).ConfigureAwait(false);
                     return session.Info;
                 case HostProtocol.Ops.Compact:
                     return new HostTextResult(await session.CompactAsync(Args<HostCompactArgs>(request).Aggressive, token)

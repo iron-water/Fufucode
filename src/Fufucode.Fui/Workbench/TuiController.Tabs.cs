@@ -54,6 +54,7 @@ internal sealed partial class TuiController
         public string? BusyPromptHistoryText { get; set; }
         public Task<(bool ClosePickerOnSuccess, NativeSubagentControlResult Result)>? SubagentControlTask { get; set; }
         public string? LastFoldedPasteToken { get; set; }
+        public bool PendingAutoTitle { get; set; }
 
         public bool IsRunning => Busy || Approvals.Count > 0 || Send is not null || QueuedEntries.Count > 0;
     }
@@ -178,6 +179,7 @@ internal sealed partial class TuiController
         tab.BusyPromptHistoryText = _busyPromptHistoryText;
         tab.SubagentControlTask = _subagentControlTask;
         tab.LastFoldedPasteToken = _lastFoldedPasteToken;
+        tab.PendingAutoTitle = _pendingAutoTitle;
         if (saveDraft)
         {
             tab.Draft = _composer.Text.Length == 0 && !_composer.HasAtoms ? null : _composer.ExportDraft();
@@ -227,6 +229,7 @@ internal sealed partial class TuiController
         _busyPromptHistoryText = tab.BusyPromptHistoryText;
         _subagentControlTask = tab.SubagentControlTask;
         _lastFoldedPasteToken = tab.LastFoldedPasteToken;
+        _pendingAutoTitle = tab.PendingAutoTitle;
         if (loadDraft)
         {
             _composer.Clear();

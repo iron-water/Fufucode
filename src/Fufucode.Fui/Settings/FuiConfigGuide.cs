@@ -65,7 +65,8 @@ internal static class FuiConfigGuide
         sb.AppendLine($"  \"wheelLines\": {current.WheelLines}, // 0=OMP 速度曲线自动加速(1..6行), 1..20=固定行数（Alt+滚轮始终 ×5）");
         sb.AppendLine($"  \"hyperlinks\": \"{current.Hyperlinks}\", // auto | on | off（OSC 8 超链接）");
         sb.AppendLine($"  \"desktopNotifications\": \"{current.DesktopNotifications}\", // auto | off | on（回合完成通知）");
-        sb.AppendLine($"  \"autoTitle\": {Bool(current.AutoTitle)}, // 首轮回复后自动生成会话标题");
+        sb.AppendLine($"  \"autoTitleMode\": \"{current.AutoTitleMode}\", // first(混合·默认) | every(全自动) | semi(半自动) | off(全人工)");
+        sb.AppendLine($"  \"autoTitleInterval\": {current.AutoTitleInterval}, // 全自动模式下每 X 回合重命名一次（1..20）");
         sb.AppendLine($"  \"titleModel\": \"{Escape(current.TitleModel)}\", // 留空则跟随当前主对话模型");
         sb.AppendLine();
         sb.AppendLine("  // === 状态栏分段（可增删重排） ===");

@@ -123,9 +123,10 @@ internal sealed record FuiSettings
     // Legacy bool compatibility: true => "first", false => "off".
     public bool AutoTitle
     {
-        get => _autoTitleMode != "off";
+        get => _autoTitleMode is "first" or "every";
         init => _autoTitleMode = value ? "first" : "off";
     }
+    public int AutoTitleInterval { get; init; } = 1;
     public string TitleModel { get; init; } = "";
     public string ExitWhileRunning { get; init; } = "ask";
     public string MathSyntax { get; init; } = "latex";
@@ -388,7 +389,10 @@ internal sealed class FuiSettingsStore
         var autoTitleMode = root.TryGetProperty("autoTitleMode", out _)
             ? ReadString(root, "autoTitleMode", "first")
             : ReadBool(root, "autoTitle", true) ? "first" : "off";
+        if (string.Equals(autoTitleMode, "manual", StringComparison.OrdinalIgnoreCase))
+            autoTitleMode = "off";
         RequireOneOf(autoTitleMode, "autoTitleMode", FuiSettingCatalog.AutoTitleModeValues);
+        var autoTitleInterval = ReadInt(root, "autoTitleInterval", 1);
         var exitWhileRunning = ReadString(root, "exitWhileRunning", "ask");
         RequireOneOf(exitWhileRunning, "exitWhileRunning", FuiSettingCatalog.ExitWhileRunningValues);
         var soundComplete = FuiAudioPlayer.NormalizeId(ReadString(root, "soundOnComplete", FuiAudioPlayer.DefaultCompleteId), FuiAudioPlayer.DefaultCompleteId);
@@ -441,6 +445,7 @@ internal sealed class FuiSettingsStore
             RightPanelRatio = ReadDouble(root, "rightPanelRatio", FuiSidePanelCatalog.DefaultRightRatio),
             RightPanelTimeline = ReadBool(root, "rightPanelTimeline", true),
             AutoTitleMode = autoTitleMode,
+            AutoTitleInterval = autoTitleInterval,
             TitleModel = ReadString(root, "titleModel", ""),
             ExitWhileRunning = exitWhileRunning,
             MathSyntax = mathSyntax,
@@ -467,7 +472,7 @@ internal sealed class FuiSettingsStore
         "largePasteLines", "maxDraftRows", "emojiAutocomplete", "vimMode", "composerShape",
         "showWelcome", "enterScheme", "sidePanelOpen", "sidePanelId", "sidePanelRatio",
         "sidePanelTimeline", "rightPanelOpen", "rightPanelId", "rightPanelRatio",
-        "rightPanelTimeline", "autoTitle", "autoTitleMode", "titleModel", "exitWhileRunning", "mathSyntax", "inlineMathMode",
+        "rightPanelTimeline", "autoTitle", "autoTitleMode", "autoTitleInterval", "titleModel", "exitWhileRunning", "mathSyntax", "inlineMathMode",
         "mathColorMode", "mathScale", "mathBrightness", "tikzRenderer", "graphicsMode",
         "markdownTypographer", "markdownNumberedHeadings", "markdownCodeLineNumbers", "keybindings"
     };
@@ -504,7 +509,10 @@ internal sealed class FuiSettingsStore
             throw new ArgumentException($"无效 TikZ 渲染器：{settings.TikzRenderer}。");
         if (!FuiSettingCatalog.GraphicsModeValues.Contains(settings.GraphicsMode, StringComparer.Ordinal))
             throw new ArgumentException($"无效终端图形协议：{settings.GraphicsMode}。");
-        if (!FuiSettingCatalog.AutoTitleModeValues.Contains(settings.AutoTitleMode, StringComparer.Ordinal))
+        var normalizedAutoTitleMode = string.Equals(settings.AutoTitleMode, "manual", StringComparison.OrdinalIgnoreCase)
+            ? "off"
+            : settings.AutoTitleMode;
+        if (!FuiSettingCatalog.AutoTitleModeValues.Contains(normalizedAutoTitleMode, StringComparer.Ordinal))
             throw new ArgumentException($"无效自动命名模式：{settings.AutoTitleMode}。");
         if (!FuiSettingCatalog.ExitWhileRunningValues.Contains(settings.ExitWhileRunning, StringComparer.Ordinal))
             throw new ArgumentException($"无效退出策略：{settings.ExitWhileRunning}。");
@@ -540,6 +548,8 @@ internal sealed class FuiSettingsStore
             RightPanelId = FuiSidePanelCatalog.NormalizeId(settings.RightPanelId),
             RightPanelRatio = Math.Clamp(double.IsFinite(settings.RightPanelRatio) ? settings.RightPanelRatio : FuiSidePanelCatalog.DefaultRightRatio,
                 FuiSidePanelCatalog.MinRatio, FuiSidePanelCatalog.MaxRatio),
+            AutoTitleMode = normalizedAutoTitleMode,
+            AutoTitleInterval = Math.Clamp(settings.AutoTitleInterval, 1, 20),
             TitleModel = (settings.TitleModel ?? "").Trim(),
             SoundOnComplete = normComplete,
             SoundOnAttention = normAttention,
@@ -596,6 +606,7 @@ internal sealed class FuiSettingsStore
             writer.WriteBoolean("rightPanelTimeline", settings.RightPanelTimeline);
             writer.WriteBoolean("autoTitle", settings.AutoTitle);
             writer.WriteString("autoTitleMode", settings.AutoTitleMode);
+            writer.WriteNumber("autoTitleInterval", settings.AutoTitleInterval);
             if (!string.IsNullOrWhiteSpace(settings.TitleModel))
                 writer.WriteString("titleModel", settings.TitleModel);
             writer.WriteString("exitWhileRunning", settings.ExitWhileRunning);

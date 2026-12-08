@@ -237,8 +237,8 @@ public sealed record HostTextResult(string Text);
 /// <summary><see cref="Kind"/>：background（后台命令提示）/ error / info。</summary>
 public sealed record HostNotice(string Kind, string Text);
 
-/// <summary><see cref="UserSet"/> 为 true 表示用户亲自命名，自动标题不再覆盖。</summary>
-public sealed record HostRenameArgs(string SessionId, string Name, bool UserSet);
+/// <summary><see cref="UserSet"/> 为 true 表示用户亲自命名，自动标题不再覆盖；<see cref="ClearUserSet"/> 为 true 表示用户显式交回 AI 命名并解除手动锁定。</summary>
+public sealed record HostRenameArgs(string SessionId, string Name, bool UserSet, bool ClearUserSet = false);
 
 /// <summary><see cref="Command"/>：reload / rollback。</summary>
 public sealed record HostKernelArgs(string SessionId, string Command);

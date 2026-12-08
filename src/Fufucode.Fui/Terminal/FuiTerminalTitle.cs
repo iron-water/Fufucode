@@ -68,9 +68,7 @@ internal static class FuiTerminalTitle
         var step = tickMs <= 0 ? 0 : (int)(tickMs / 320);
         if (view.Approval is not null)
             return ApprovalGlyphs[step % ApprovalGlyphs.Length];
-        if (view.Dialog is { Id: { Length: > 0 } dialogId } &&
-            (dialogId.StartsWith("ask_user:", StringComparison.Ordinal) ||
-             dialogId.Contains(':', StringComparison.Ordinal)))
+        if (view.Dialog is { IsExtensionDialog: true })
             return AskUserGlyphs[step % AskUserGlyphs.Length];
         if (view.Busy)
         {
