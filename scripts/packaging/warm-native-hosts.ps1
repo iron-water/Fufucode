@@ -5,7 +5,7 @@ session (or gcc), eliminating 4x ~15s cold vcvars64 startups during full deploym
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$AppVersion,
-    [ValidateSet('cli', 'fui', 'app', 'launcher')][string[]]$Roles = @('cli', 'fui', 'app', 'launcher'),
+    [ValidateSet('cli', 'fui', 'host', 'app', 'launcher')][string[]]$Roles = @('cli', 'fui', 'host', 'app', 'launcher'),
     [string]$RepoRoot = ''
 )
 $ErrorActionPreference = 'Stop'
@@ -43,6 +43,14 @@ $targets = foreach ($role in ($Roles | Select-Object -Unique)) {
             [pscustomobject]@{
                 Kind = 'host'; Role = 'fui'; ProductName = 'FUI'; InternalName = 'fui.exe'
                 TargetDll = 'fui.dll'; IsGui = $false; AllowCurrent = $true
+                SourceDir = $hostDir
+                InputFiles = @((Join-Path $hostDir 'host.c'), (Join-Path $hostDir 'host.rc'))
+            }
+        }
+        'host' {
+            [pscustomobject]@{
+                Kind = 'host'; Role = 'host'; ProductName = 'FumoHost'; InternalName = 'FumoHost.exe'
+                TargetDll = 'FumoHost.dll'; IsGui = $false; AllowCurrent = $true
                 SourceDir = $hostDir
                 InputFiles = @((Join-Path $hostDir 'host.c'), (Join-Path $hostDir 'host.rc'))
             }

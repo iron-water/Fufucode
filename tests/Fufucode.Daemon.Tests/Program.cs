@@ -1008,6 +1008,58 @@ await Case("h7: unified browser relay supports concurrent browsers, exclusive ag
     }
 });
 
+await Case("h8: HostLauncher resolves current.txt layouts, HostLog rotates at runtime & autostart renders unit", async () =>
+{
+    var root = Fixture.NewRoot("h8-ops");
+    try
+    {
+        var exeName = HostProtocol.ExecutableName + (OperatingSystem.IsWindows() ? ".exe" : "");
+
+        // 1. Native host stub + current.txt pointing to versions/<id>/FumoHost.dll
+        var stubHostDir = Directory.CreateDirectory(Path.Combine(root, "stub-host")).FullName;
+        var stubExe = Path.Combine(stubHostDir, exeName);
+        var stubVerDir = Directory.CreateDirectory(Path.Combine(stubHostDir, "versions", "r-20261208")).FullName;
+        File.WriteAllBytes(stubExe, [1]);
+        File.WriteAllBytes(Path.Combine(stubVerDir, "FumoHost.dll"), [2]);
+        File.WriteAllText(Path.Combine(stubHostDir, "current.txt"), @"versions\r-20261208\FumoHost.dll");
+        Assert(string.Equals(HostLauncher.ResolveHostDirectory(stubHostDir, exeName), Path.GetFullPath(stubExe), StringComparison.OrdinalIgnoreCase),
+            "host.c 存根布局应解析到 host/FumoHost.exe");
+
+        // 2. Version-id directory under versions/<id>/FumoHost[.exe]
+        var verHostDir = Directory.CreateDirectory(Path.Combine(root, "ver-host")).FullName;
+        var verBin = Path.Combine(Directory.CreateDirectory(Path.Combine(verHostDir, "versions", "v2")).FullName, exeName);
+        File.WriteAllBytes(verBin, [3]);
+        File.WriteAllText(Path.Combine(verHostDir, "current.txt"), "v2");
+        Assert(string.Equals(HostLauncher.ResolveHostDirectory(verHostDir, exeName), Path.GetFullPath(verBin), StringComparison.OrdinalIgnoreCase),
+            "versions/<id> 布局应解析到版本目录内的可执行文件");
+
+        // 3. Runtime log rotation in HostLog (no restart required)
+        var logLayout = new AppDataLayout(Path.Combine(root, "log-data"));
+        var log = new HostLog(logLayout, maxBytes: 1024);
+        var chunk = new string('x', 300);
+        for (var i = 0; i < 8; i++) log.Write($"line-{i} {chunk}");
+        Assert(File.Exists(log.RotatedFilePath), "运行期超过上限后必须轮换 host.log.1");
+        Assert(new FileInfo(log.FilePath).Length <= 1024, $"轮换后当前 host.log 不应超限：{new FileInfo(log.FilePath).Length}");
+
+        // 4. Opt-in autostart naming, command line and systemd unit template (never mutates user OS config)
+        var customEntry = HostAutostart.EntryNameFor(logLayout);
+        Assert(customEntry.StartsWith("FumoHost.", StringComparison.Ordinal) && customEntry.Length == "FumoHost.".Length + 8,
+            $"非默认数据根应生成独立自启项名：{customEntry}");
+        var cmdLine = HostAutostart.BuildCommandLine(stubExe, logLayout);
+        Assert(cmdLine.Contains("--app-data", StringComparison.Ordinal) && cmdLine.Contains(logLayout.Root, StringComparison.Ordinal),
+            $"自启命令行异常：{cmdLine}");
+        var unit = HostAutostart.BuildSystemdUserUnit(stubExe, logLayout);
+        Assert(unit.Contains("[Service]", StringComparison.Ordinal) && unit.Contains("Restart=on-failure", StringComparison.Ordinal) &&
+               unit.Contains("--app-data", StringComparison.Ordinal),
+            $"systemd unit 模板异常：{unit}");
+        Assert(!HostAutostart.GetStatus(logLayout).Enabled, "默认情况下不得自动启用登录自启");
+    }
+    finally
+    {
+        Fixture.TryDelete(root);
+    }
+});
+
 await Case("process: client starts FumoHost on demand and stops it", async () =>
 {
     var executable = Path.Combine(AppContext.BaseDirectory,

@@ -152,6 +152,17 @@ if ($isWindowsTarget) {
     Set-Content -LiteralPath (Join-Path $fuiRoot 'current.txt') -Value "versions/$AppVersion/fui.dll" -Encoding Ascii
 }
 
+# FumoHost 后台会话宿主：与 FUI 同构（共享 cli/dotnet；Windows 通过 host/FumoHost.exe + current.txt 原子热切换版本）。
+$hostRoot = Join-Path $packageRoot 'host'
+$hostPayload = if ($isWindowsTarget) { Join-Path $hostRoot "versions/$AppVersion" } else { $hostRoot }
+& (Join-Path $PSScriptRoot 'publish-daemon.ps1') -RuntimeIdentifier $RuntimeIdentifier -Configuration Release `
+    -OutputDirectory $hostPayload -ArtifactsPath $ArtifactsPath -AppVersion $AppVersion -SharedRuntime
+if ($LASTEXITCODE -ne 0) { throw 'FumoHost publish failed.' }
+if ($isWindowsTarget) {
+    Move-Item -LiteralPath (Join-Path $hostPayload 'FumoHost.exe') -Destination (Join-Path $hostRoot 'FumoHost.exe')
+    Set-Content -LiteralPath (Join-Path $hostRoot 'current.txt') -Value "versions/$AppVersion/FumoHost.dll" -Encoding Ascii
+}
+
 # 非 Windows 包额外携带 sh 入口与用户级安装脚本。
 if (-not $isWindowsTarget) {
     $linux = Join-Path $PSScriptRoot 'linux'
@@ -162,7 +173,8 @@ if (-not $isWindowsTarget) {
     Copy-Item -LiteralPath (Join-Path $linux 'install.sh') -Destination $packageRoot -Force
     Copy-Item -LiteralPath (Join-Path $root 'assets/icon/icon-256.png') -Destination (Join-Path $shareDir 'fufucode.png') -Force
     & chmod +x (Join-Path $binDir 'fufucode') (Join-Path $binDir 'fui') (Join-Path $packageRoot 'install.sh') `
-        (Join-Path $appDir 'Fufucode.App') (Join-Path $cliDir 'Fufucode.Cli') (Join-Path $packageRoot 'fui/fui')
+        (Join-Path $appDir 'Fufucode.App') (Join-Path $cliDir 'Fufucode.Cli') (Join-Path $packageRoot 'fui/fui') `
+        (Join-Path $packageRoot 'host/FumoHost')
     if ($LASTEXITCODE -ne 0) { throw 'chmod failed.' }
 }
 

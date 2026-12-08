@@ -53,6 +53,12 @@ if (!$NoBuild) {
 $dotnetRoot = & dotnet msbuild (Join-Path $root 'src/Fufucode.Cli/Fufucode.Cli.csproj') -nologo -getProperty:NetCoreRoot
 if ($LASTEXITCODE -ne 0 -or !$dotnetRoot -or !(Test-Path -LiteralPath $dotnetRoot -PathType Container)) { throw 'Cannot locate the selected .NET SDK.' }
 $arch = [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString().ToUpperInvariant()
+$hostExeName = "FumoHost$(if ($IsWindows) { '.exe' })"
+$hostExePath = if ($ArtifactsPath) {
+    Join-Path ([IO.Path]::GetFullPath($ArtifactsPath)) "bin/Fufucode.Daemon/$($Configuration.ToLowerInvariant())/$hostExeName"
+} else {
+    Join-Path $root "src/Fufucode.Daemon/bin/$Configuration/net11.0/$hostExeName"
+}
 $results = [System.Collections.Generic.List[object]]::new()
 foreach ($project in $projects) {
     $name = [IO.Path]::GetFileNameWithoutExtension($project)
@@ -91,6 +97,9 @@ foreach ($project in $projects) {
             $start.Environment['TERM'] = 'xterm-256color'
         }
         $start.Environment['FUFUCODE_DATA_ROOT'] = Join-Path $output "data/$name"
+        if (Test-Path -LiteralPath $hostExePath -PathType Leaf) {
+            $start.Environment['FUFUCODE_HOST_EXE'] = $hostExePath
+        }
         $start.Environment['FUFUCODE_TEST_ROOT'] = $fixtures
         $start.Environment['FUFUCODE_GIT_TEST_ROOT'] = $fixtures
         $start.Environment['FUFUCODE_SKIP_UI_GROUP'] = '1'

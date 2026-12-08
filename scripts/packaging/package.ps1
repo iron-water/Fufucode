@@ -22,9 +22,10 @@ if (Test-Path -LiteralPath $packageRoot) { Remove-Item -LiteralPath $packageRoot
 New-Item -ItemType Directory -Force $packageRoot | Out-Null
 
 # --- 1. .NET self-contained publish (win-x64) ---
-foreach ($component in @('App', 'Cli')) {
+foreach ($component in @('App', 'Cli', 'Daemon')) {
     $project = Join-Path $root "src/Fufucode.$component/Fufucode.$component.csproj"
-    $destination = Join-Path $packageRoot $component.ToLowerInvariant()
+    $folder = if ($component -eq 'Daemon') { 'host' } else { $component.ToLowerInvariant() }
+    $destination = Join-Path $packageRoot $folder
     Write-Host "Publishing Fufucode.$component self-contained win-x64..."
     # 版本号必须下传，否则程序集恒为 1.0.0，与安装器/更新清单不一致。
     dotnet publish $project -c Release -r win-x64 --self-contained true "-p:Version=$AppVersion" -o $destination

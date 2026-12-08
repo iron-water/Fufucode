@@ -30,7 +30,7 @@ public static class Program
             var options = CliOptions.Parse(args);
             if (options.Help)
             {
-                await Console.Out.WriteLineAsync(options.Command switch { "graph" => CliGraphCommands.Usage, "browser-relay" => CliBrowserRelayCommands.Usage, _ => CliOptions.Usage });
+                await Console.Out.WriteLineAsync(options.Command switch { "graph" => CliGraphCommands.Usage, "browser-relay" => CliBrowserRelayCommands.Usage, "host" => CliHostCommands.Usage, _ => CliOptions.Usage });
                 return 0;
             }
 
@@ -100,6 +100,7 @@ public static class Program
             case "usage": return await CliReportCommands.UsageAsync(options, Console.Out);
             case "graph": return await CliGraphCommands.RunAsync(options, Console.Out, cancellationToken);
             case "browser-relay": return await CliBrowserRelayCommands.RunAsync(options, Console.Out, cancellationToken);
+            case "host": return await CliHostCommands.RunAsync(options, Console.Out, cancellationToken);
             case "ui":
                 // 无头预览始终使用 mock 会话；REPL 里也可以直接调用。
                 return await CliUiCommands.RunAsync(args, Console.Out, Console.Error, cancellationToken);
@@ -735,7 +736,7 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
     {
         "chat", "sessions", "models", "settings", "pi-extensions", "extensions", "ext", "diag", "approve",
         "changes", "usage", "ui", "open", "runtime",
-        "status", "commands", "backends", "graph", "browser-relay"
+        "status", "commands", "backends", "graph", "browser-relay", "host"
     };
 
     public const string Usage = """
@@ -761,6 +762,7 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
           fufucode usage show [options]
           fufucode graph help
           fufucode browser-relay install|sync|status|pair|devices|serve|native-host
+          fufucode host status|start|stop|restart|log|autostart [--json]
           fufucode ui snapshot | screenshot <new.png> | invoke <action> [--allow-action]
           fufucode ui click|focus|toggle <automation-id> | set <automation-id> <value> --allow-action
                      [--page chat|extensions|settings] [--skin NAME] [--theme NAME]

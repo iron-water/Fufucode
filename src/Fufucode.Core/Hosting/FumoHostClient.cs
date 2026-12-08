@@ -229,9 +229,19 @@ public static class HostLauncher
         return null;
     }
 
-    private static string? TryResolveHostDir(string hostDir, string fileName)
+    /// <summary>
+    /// 解析 <c>host/</c> 安装目录中的可执行入口，兼容三种布局：
+    /// 1) Windows 原生 hostfxr 存根 <c>host/FumoHost.exe</c> + <c>current.txt</c> 指向 <c>versions/&lt;id&gt;/FumoHost.dll</c>；
+    /// 2) <c>current.txt</c> 指向版本目录（<c>&lt;id&gt;</c> 或 <c>versions/&lt;id&gt;</c>），其下含 <c>FumoHost[.exe]</c>；
+    /// 3) 平铺 <c>host/FumoHost[.exe]</c>。
+    /// </summary>
+    public static string? ResolveHostDirectory(string hostDir, string? executableFileName = null)
     {
-        if (!Directory.Exists(hostDir)) return null;
+        if (string.IsNullOrWhiteSpace(hostDir) || !Directory.Exists(hostDir)) return null;
+        var fileName = string.IsNullOrWhiteSpace(executableFileName)
+            ? HostProtocol.ExecutableName + (OperatingSystem.IsWindows() ? ".exe" : string.Empty)
+            : executableFileName;
+        var direct = Path.Combine(hostDir, fileName);
         var currentFile = Path.Combine(hostDir, "current.txt");
         if (File.Exists(currentFile))
         {
@@ -240,16 +250,30 @@ public static class HostLauncher
                 var active = File.ReadAllText(currentFile).Trim();
                 if (!string.IsNullOrWhiteSpace(active))
                 {
-                    var versioned = Path.Combine(hostDir, active, fileName);
-                    if (File.Exists(versioned)) return versioned;
+                    var normalized = active.Replace('/', Path.DirectorySeparatorChar).Replace('\\', Path.DirectorySeparatorChar);
+                    var target = Path.Combine(hostDir, normalized);
+                    if (normalized.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
+                    {
+                        // host.c 原生存根在启动时自行读取 current.txt 并加载共享 cli\dotnet。
+                        if (File.Exists(target) && File.Exists(direct)) return Path.GetFullPath(direct);
+                    }
+                    else
+                    {
+                        var versioned = Path.Combine(target, fileName);
+                        if (File.Exists(versioned)) return Path.GetFullPath(versioned);
+                        var underVersions = Path.Combine(hostDir, "versions", normalized, fileName);
+                        if (File.Exists(underVersions)) return Path.GetFullPath(underVersions);
+                    }
                 }
             }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
         }
-        var direct = Path.Combine(hostDir, fileName);
-        return File.Exists(direct) ? direct : null;
+        return File.Exists(direct) ? Path.GetFullPath(direct) : null;
     }
+
+    private static string? TryResolveHostDir(string hostDir, string fileName) =>
+        ResolveHostDirectory(hostDir, fileName);
 
     public static async Task<FumoHostClient> ConnectOrStartAsync(AppDataLayout layout, string clientName,
         string? executable = null, TimeSpan? timeout = null, CancellationToken cancellationToken = default)

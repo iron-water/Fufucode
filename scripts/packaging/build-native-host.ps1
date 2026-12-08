@@ -5,7 +5,7 @@ with content-addressed caching under <MainRepoRoot>/tmp/native-host-cache.
 #>
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory = $true)][ValidateSet('cli', 'app', 'fui')][string]$Role,
+    [Parameter(Mandatory = $true)][ValidateSet('cli', 'app', 'fui', 'host')][string]$Role,
     [Parameter(Mandatory = $true)][string]$Destination,
     [string]$AppVersion = '1.4.0',
     [string]$ProductName = 'Fufucode',
@@ -24,12 +24,13 @@ $targetDll = switch ($Role) {
     'cli' { 'Fufucode.Cli.dll' }
     'app' { 'Fufucode.App.dll' }
     'fui' { 'fui.dll' }
+    'host' { 'FumoHost.dll' }
 }
 if ([string]::IsNullOrWhiteSpace($InternalName)) {
     $InternalName = [IO.Path]::GetFileName($destFull)
 }
 $isGui = ($Role -eq 'app')
-$allowCurrent = ($Role -eq 'fui')
+$allowCurrent = ($Role -in @('fui', 'host'))
 
 $ver = ConvertTo-VersionParts -AppVersion $AppVersion
 $numeric = $ver.Csv
