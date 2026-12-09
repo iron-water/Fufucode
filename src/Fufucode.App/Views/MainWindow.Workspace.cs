@@ -162,10 +162,10 @@ public partial class MainWindow
         _workbenchPages.RegisterOptional("library", "资料库", "Library", "builtin.library",
             CreateLibraryPage, control => (control as Features.Library.LibraryPageView)?.Detach());
         _workbenchPages.RegisterOptional("local-review", "本地审查", "Branch", "builtin.local-review",
-            CreateLocalReviewPage, control => (control as Features.LocalReview.LocalReviewPageView)?.Detach());
+            LocalReview.CreateLocalReviewPage, control => (control as Features.LocalReview.LocalReviewPageView)?.Detach());
         _browserModule = new("builtin.browser", "浏览器", SetBrowserModuleEnabled);
         _libraryModule = new("builtin.library", "资料库", SetLibraryModuleEnabled);
-        _localReviewModule = new("builtin.local-review", "本地审查", SetLocalReviewModuleEnabled);
+        _localReviewModule = new("builtin.local-review", "本地审查", LocalReview.SetLocalReviewModuleEnabled);
         Add("sidechat", "侧聊", "Chat", CreateSideChatHost());
         WorkspacePanel.PreviewRequested += () => OpenDockPage("files", DockZone.Right);
         foreach (var dock in Docks())
@@ -246,7 +246,7 @@ public partial class MainWindow
 
     private string ModulePreferenceKey() => "workbench:modules:v1:" + _layoutContext;
 
-    private static void DetachWorkbenchControl(Control control)
+    internal static void DetachWorkbenchControl(Control control)
     {
         if (control.Parent is ContentControl cc && ReferenceEquals(cc.Content, control)) cc.Content = null;
         else if (control.Parent is Panel panel) panel.Children.Remove(control);
@@ -524,7 +524,7 @@ public partial class MainWindow
         if (_host.Current.Session.Id != session.Id)
             await _host.SwitchToAsync(session.Id, _bootstrapCts.Token);
         await AttachRealSessionLoadedAsync();
-        NotifySessionChanged();
+        Sessions.NotifySessionChanged();
     }
 
     private bool HasUserMessage(Fufucode.Core.SessionRecord session) =>
@@ -605,7 +605,7 @@ public partial class MainWindow
                 ApplyLibraryModuleState(modules.LibraryEnabled);
                 var libraryActive = _workbenchPages.ContainsKey("library");
                 _libraryModule.ApplyState(libraryActive, libraryActive ? "已启用" : "已停用");
-                ApplyLocalReviewModuleState(modules.LocalReviewEnabled);
+                LocalReview.ApplyLocalReviewModuleState(modules.LocalReviewEnabled);
                 var reviewActive = _workbenchPages.ContainsKey("local-review");
                 _localReviewModule.ApplyState(reviewActive, reviewActive ? "已启用" : "已停用");
                 if (diagnostic is not null) vm.Timeline.AddNotification(diagnostic);
@@ -621,7 +621,7 @@ public partial class MainWindow
         finally { _syncingDockState = false; }
         RenderDockPages();
         Fufucode.Core.Diagnostics.StartupProbe.Mark("workspace.dock-render", "dock pages rendered");
-        UpdateLocalReviewProject(path);
+        LocalReview.UpdateLocalReviewProject(path);
         // 所有可选页面安装状态统一由插件市场管理；设置不再维护第二套模块开关。
         vm.Settings.AttachBuiltInModules([_browserModule, _libraryModule, _localReviewModule]);
         vm.Settings.ShortcutsContent = _shortcutsPage;
@@ -646,7 +646,7 @@ public partial class MainWindow
                 metadata,
                 record => SessionsOverview.ActivateSessionAsync(record),
                 path => SwitchProjectAsync(path),
-                NotifySessionChanged));
+                Sessions.NotifySessionChanged));
             _archiveStorePath = metadata.DatabasePath;
             createdArchive = true;
         }

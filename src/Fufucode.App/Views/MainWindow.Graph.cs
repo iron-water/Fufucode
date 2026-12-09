@@ -412,7 +412,7 @@ public partial class MainWindow
             await NavigateWorkspaceAsync(AppPage.Chat);
             OpenDockPage("graph-minimap", DockZone.Right);
             _chatPage.Input.Focus();
-            RefreshSessionList();
+            Sessions.RefreshSessionList();
         }
         finally { _switching = false; }
     }

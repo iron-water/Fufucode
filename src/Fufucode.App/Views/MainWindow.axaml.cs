@@ -49,7 +49,7 @@ public partial class MainWindow : Window
         {
             if (_closed || _host is null || _vm is null) return;
             _vm.Settings.RefreshSharedSessionModel();
-            RefreshSessionList();
+            Sessions.RefreshSessionList();
             RenderOverview();
         });
     }
@@ -228,7 +228,7 @@ public partial class MainWindow : Window
         {
             if (_host is null) return;
             SessionPresence.MarkEstablished(_host.Manager.Metadata, _host.Current.Session.Id);
-            Dispatcher.UIThread.Post(() => { RefreshSessionList(); RenderOverview(); });
+            Dispatcher.UIThread.Post(() => { Sessions.RefreshSessionList(); RenderOverview(); });
         };
         vm.Input.SubmissionFailed += vm.Timeline.FailSubmission;
         vm.NavigateRequested = NavigateWorkspaceAsync;
@@ -251,7 +251,7 @@ public partial class MainWindow : Window
         Core.Diagnostics.StartupProbe.Mark("attach.workspace.done", "workspace context ready");
         AttachGlobalContext(vm);
         Core.Diagnostics.StartupProbe.Mark("attach.global.done", "global context ready");
-        InitializeSessionManagement();
+        Sessions.InitializeSessionManagement();
         Core.Diagnostics.StartupProbe.Mark("attach.session-mgmt", "session management ready");
         // 设置页只在显示时绑定：它不在可视树里时绑定整套设置 VM 约耗 0.2 秒，且启动从不落在设置页。
         // 换 VM 时先解除旧绑定，避免隐藏的设置页继续持有上一个会话的设置。
@@ -415,7 +415,7 @@ public partial class MainWindow : Window
         _host.NotifyFocused();
         if (_extensionHost is { } extHost)
             _ = extHost.SyncWithHostAsync(startHost: false);
-        try { RefreshSessionList(); }
+        try { Sessions.RefreshSessionList(); }
         catch { }
     }
 
@@ -780,7 +780,7 @@ public partial class MainWindow : Window
             {
                 if (_closed || !ReferenceEquals(_host, hostRef) || !ReferenceEquals(_vm, vmRef)) return;
                 vmRef.Timeline.LoadLiveHistory(hostRef.CurrentTranscriptSnapshot());
-                RefreshSessionList();
+                Sessions.RefreshSessionList();
             });
             chatRef.Resynced += _resyncHandler;
             _resyncWiredChat = chatRef;
@@ -895,7 +895,7 @@ public partial class MainWindow : Window
         vm.CurrentPage = AppPage.Chat;
     }
 
-    private static IReadOnlyList<SessionItemViewModel> BuildSessionItems(RealSessionHost host)
+    internal static IReadOnlyList<SessionItemViewModel> BuildSessionItems(RealSessionHost host)
     {
         var currentId = host.Current.Session.Id;
         var currentModel = host.Chat.CurrentModel;

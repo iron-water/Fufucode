@@ -81,7 +81,7 @@ public partial class MainWindow
         {
             await _host.RenameCurrentAsync(name);
             SessionPresentation.Save(metadata, id, SessionPresentation.Load(metadata, id) with { NameAutoAttempted = true });
-            RefreshSessionList();
+            Sessions.RefreshSessionList();
         }
         catch (Exception error)
         {

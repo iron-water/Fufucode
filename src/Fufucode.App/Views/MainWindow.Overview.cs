@@ -55,7 +55,7 @@ public partial class MainWindow : ISessionOverviewShell
     Task ISessionOverviewShell.ShowOpenWithAsync() => ShowOpenWithAsync();
     Task ISessionOverviewShell.ChooseForkPointAsync() => _chatPage.ChooseForkPointAsync();
     Task ISessionOverviewShell.ForkIntoWorktreeAsync() => ForkIntoWorktreeAsync();
-    Task ISessionOverviewShell.RenameManagedSessionAsync() => RenameManagedSessionAsync();
-    void ISessionOverviewShell.NotifySessionChanged() => NotifySessionChanged();
+    Task ISessionOverviewShell.RenameManagedSessionAsync() => Sessions.RenameManagedSessionAsync();
+    void ISessionOverviewShell.NotifySessionChanged() => Sessions.NotifySessionChanged();
     void ISessionOverviewShell.RefreshArchivePage() => _archivePage?.Refresh();
 }

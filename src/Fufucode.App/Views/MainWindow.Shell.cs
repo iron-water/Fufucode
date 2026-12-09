@@ -67,15 +67,30 @@ public partial class MainWindow : IMainWindowShell
     private BrowserControl? _browser;
     internal BrowserControl Browser => _browser ??= new(this);
 
+    private LocalReviewModule? _localReview;
+    internal LocalReviewModule LocalReview => _localReview ??= new(this);
+
+    private SessionManagementCommands? _sessions;
+    internal SessionManagementCommands Sessions => _sessions ??= new(this);
+
     internal BrowserSettingsViewModel BrowserSettingsForTesting => Browser.BrowserSettingsForTesting;
 
     Task<string> IMainWindowShell.AcceptBrowserReferenceAsync(BrowserChatReference reference) => AcceptBrowserReferenceAsync(reference);
+    AppActionRegistry IMainWindowShell.Actions => _actions;
+    Features.Archive.ArchivePage? IMainWindowShell.ArchivePage => _archivePage;
     WorkbenchCustomizationViewModel IMainWindowShell.Customization => _customization;
     AppExtensionHost? IMainWindowShell.ExtensionHostState => _extensionHost;
     RealSessionHost? IMainWindowShell.Host => _host;
     bool IMainWindowShell.IsClosed => _closed;
+    bool IMainWindowShell.ModulePreferencesCanWrite { get => _modulePreferencesCanWrite; set => _modulePreferencesCanWrite = value; }
     AppOptions IMainWindowShell.Options => _options;
+    void IMainWindowShell.PruneDockLayout() => PruneDockLayout();
+    void IMainWindowShell.RenderDockPages() => RenderDockPages();
+    void IMainWindowShell.RenderOverview() => RenderOverview();
+    void IMainWindowShell.SaveModulePreferences() => SaveModulePreferences();
     Views.SettingsPage IMainWindowShell.SettingsPage => _settingsPage;
+    Task IMainWindowShell.ShowTextAsync(string title, string text) => ShowTextAsync(title, text);
+    Task IMainWindowShell.SwitchSessionAsync(string? sessionId) => SwitchSessionAsync(sessionId);
     MainViewModel? IMainWindowShell.ViewModel => _vm;
     Window IMainWindowShell.Window => this;
     WorkbenchPageRegistry IMainWindowShell.WorkbenchPages => _workbenchPages;

@@ -14,59 +14,62 @@ using Fufucode.App.Integration;
 using Fufucode.Core;
 using Fufucode.Core.Features.LocalReview;
 
-namespace Fufucode.App;
+namespace Fufucode.App.Views;
 
-public partial class MainWindow
+/// <summary>本地审查页：创建、按项目切换、启用开关与审查定位查看。</summary>
+internal sealed class LocalReviewModule(IMainWindowShell shell)
 {
-    private LocalReviewPageView CreateLocalReviewPage()
+    private readonly IMainWindowShell _shell = shell;
+
+    internal LocalReviewPageView CreateLocalReviewPage()
     {
-        var root = Path.Combine(Program.SelfTestDataRoot ?? _options.CreateAppDataLayout().Root, "local-review");
+        var root = Path.Combine(Program.SelfTestDataRoot ?? _shell.Options.CreateAppDataLayout().Root, "local-review");
         var vm = new LocalReviewViewModel(root,
-            _options.Mode == AppSessionMode.Mock ? null : new DesktopReviewExecutor(this, root), new ReviewHost(this));
-        vm.ProjectPath = _host?.ProjectPath ?? _options.ProjectPath ?? Environment.CurrentDirectory;
+            _shell.Options.Mode == AppSessionMode.Mock ? null : new DesktopReviewExecutor(_shell, root), new ReviewHost(this));
+        vm.ProjectPath = _shell.Host?.ProjectPath ?? _shell.Options.ProjectPath ?? Environment.CurrentDirectory;
         var page = new LocalReviewPageView();
         page.Attach(vm);
         return page;
     }
 
-    private void UpdateLocalReviewProject(string path)
+    internal void UpdateLocalReviewProject(string path)
     {
-        if (_workbenchPages.ContainsKey("local-review"))
+        if (_shell.WorkbenchPages.ContainsKey("local-review"))
         {
-            var vm = ((LocalReviewPageView)_workbenchPages["local-review"].Content).ViewModel!;
+            var vm = ((LocalReviewPageView)_shell.WorkbenchPages["local-review"].Content).ViewModel!;
             vm.ProjectPath = path;
             vm.RefreshExecutorContext();
         }
     }
 
-    private void ApplyLocalReviewModuleState(bool enabled)
+    internal void ApplyLocalReviewModuleState(bool enabled)
     {
-        _workbenchPages.SetEnabled("local-review", enabled, DetachWorkbenchControl);
-        PruneDockLayout();
-        RenderDockPages();
-        _actions.RefreshCapabilities();
+        _shell.WorkbenchPages.SetEnabled("local-review", enabled, MainWindow.DetachWorkbenchControl);
+        _shell.PruneDockLayout();
+        _shell.RenderDockPages();
+        _shell.Actions.RefreshCapabilities();
     }
 
-    private string SetLocalReviewModuleEnabled(bool enabled)
+    internal string SetLocalReviewModuleEnabled(bool enabled)
     {
         ApplyLocalReviewModuleState(enabled);
-        _modulePreferencesCanWrite = true;
-        if (_host is null) return (enabled ? "已启用" : "已停用") + " · 当前演示窗口";
-        try { SaveModulePreferences(); return (enabled ? "已启用" : "已停用") + " · 已保存到此项目"; }
+        _shell.ModulePreferencesCanWrite = true;
+        if (_shell.Host is null) return (enabled ? "已启用" : "已停用") + " · 当前演示窗口";
+        try { _shell.SaveModulePreferences(); return (enabled ? "已启用" : "已停用") + " · 已保存到此项目"; }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
         { return "状态已变更 · 保存失败：" + error.Message; }
     }
 
     /// <summary>The click captures an explicit model/runtime. No default-model launch or mock review.</summary>
-    private sealed class DesktopReviewExecutor(MainWindow window, string root) : ILocalReviewExecutor
+    private sealed class DesktopReviewExecutor(IMainWindowShell window, string root) : ILocalReviewExecutor
     {
-        public string Model => window._host?.Chat is Fufucode.App.Abstractions.IBackendChatSession backend
-            ? backend.BackendName + " · " + (window._host?.Chat.CurrentModel ?? "尚未选择模型")
+        public string Model => window.Host?.Chat is Fufucode.App.Abstractions.IBackendChatSession backend
+            ? backend.BackendName + " · " + (window.Host?.Chat.CurrentModel ?? "尚未选择模型")
             : "尚未选择模型";
 
         public async Task<LocalReviewRunResult> ReviewAsync(LocalReviewScopeResolution scope, CancellationToken cancellationToken = default)
         {
-            var host = window._host;
+            var host = window.Host;
             var model = host?.Chat.CurrentModel;
             if (host is null || string.IsNullOrWhiteSpace(model))
                 return Failure(scope, "请先连接真实会话并选择模型；审查不会自动选择模型。");
@@ -81,21 +84,21 @@ public partial class MainWindow
             new(scope, null, LocalReviewRunStatus.Failed, [], [], Model, null, error, false, DateTimeOffset.UtcNow);
     }
 
-    private sealed class ReviewHost(MainWindow window) : ILocalReviewHostRequests
+    private sealed class ReviewHost(LocalReviewModule owner) : ILocalReviewHostRequests
     {
-        public void OpenWorktree(string path) => OpenExternal(path);
-        public void JumpToLocation(string path, int line) => Dispatcher.UIThread.Post(() => _ = window.ShowReviewLocationAsync(path, line));
+        public void OpenWorktree(string path) => MainWindow.OpenExternal(path);
+        public void JumpToLocation(string path, int line) => Dispatcher.UIThread.Post(() => _ = owner.ShowReviewLocationAsync(path, line));
         public async Task<string?> PickExportPathAsync(string name)
         {
-            if (!window.StorageProvider.CanSave) return null;
-            var file = await window.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+            if (!owner._shell.Window.StorageProvider.CanSave) return null;
+            var file = await owner._shell.Window.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
             { Title = "导出本地审查", SuggestedFileName = name });
             return file?.TryGetLocalPath();
         }
         public async Task CopyToClipboardAsync(string text)
         {
-            if (window.Clipboard is null) throw new InvalidOperationException("剪贴板不可用");
-            await Avalonia.Input.Platform.ClipboardExtensions.SetTextAsync(window.Clipboard, text);
+            if (owner._shell.Window.Clipboard is null) throw new InvalidOperationException("剪贴板不可用");
+            await Avalonia.Input.Platform.ClipboardExtensions.SetTextAsync(owner._shell.Window.Clipboard, text);
         }
     }
 
@@ -123,9 +126,9 @@ public partial class MainWindow
             var viewer = new Window { Title = Path.GetFileName(path) + ":" + line + " · 只读定位", Width = 850, Height = 650,
                 Content = text };
             viewer.Opened += (_, _) => text.Focus();
-            viewer.Show(this);
+            viewer.Show(_shell.Window);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-        { await ShowTextAsync("无法打开文件", error.Message); }
+        { await _shell.ShowTextAsync("无法打开文件", error.Message); }
     }
 }

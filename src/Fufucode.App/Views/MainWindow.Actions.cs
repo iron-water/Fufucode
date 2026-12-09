@@ -400,7 +400,7 @@ public partial class MainWindow
         using var stream = await file.OpenWriteAsync(); stream.SetLength(0); using var writer = new StreamWriter(stream);
         await writer.WriteAsync(SessionMarkdown());
     }
-    private static void OpenExternal(string path) => Process.Start(new ProcessStartInfo { FileName = path, UseShellExecute = true });
+    internal static void OpenExternal(string path) => Process.Start(new ProcessStartInfo { FileName = path, UseShellExecute = true });
     private Task ShowOpenWithAsync()
     {
         var panel = new StackPanel { Spacing = 8 };

@@ -66,12 +66,21 @@ namespace Fufucode.App.Views;
 internal interface IMainWindowShell
 {
     Task<string> AcceptBrowserReferenceAsync(BrowserChatReference reference);
+    AppActionRegistry Actions { get; }
+    Features.Archive.ArchivePage? ArchivePage { get; }
     WorkbenchCustomizationViewModel Customization { get; }
     AppExtensionHost? ExtensionHostState { get; }
     RealSessionHost? Host { get; }
     bool IsClosed { get; }
+    bool ModulePreferencesCanWrite { get; set; }
     AppOptions Options { get; }
+    void PruneDockLayout();
+    void RenderDockPages();
+    void RenderOverview();
+    void SaveModulePreferences();
     Views.SettingsPage SettingsPage { get; }
+    Task ShowTextAsync(string title, string text);
+    Task SwitchSessionAsync(string? sessionId);
     MainViewModel? ViewModel { get; }
     Window Window { get; }
     WorkbenchPageRegistry WorkbenchPages { get; }

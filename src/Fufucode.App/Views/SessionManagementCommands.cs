@@ -7,10 +7,13 @@ using Fufucode.App.Infrastructure;
 using Fufucode.App.ViewModels;
 using Fufucode.Core;
 
-namespace Fufucode.App;
+namespace Fufucode.App.Views;
 
-public partial class MainWindow : ISessionManagement
+/// <summary>侧栏会话的重命名 / 置顶 / 归档命令与会话列表刷新。</summary>
+internal sealed class SessionManagementCommands(IMainWindowShell shell) : ISessionManagement
 {
+    private readonly IMainWindowShell _shell = shell;
+
     private readonly RelayCommandHost _renameSession = new();
     private readonly RelayCommandHost _pinSession = new();
     private readonly RelayCommandHost _archiveSession = new();
@@ -20,19 +23,19 @@ public partial class MainWindow : ISessionManagement
     ICommand? ISessionManagement.TogglePin => _pinSession.Command;
     ICommand? ISessionManagement.Archive => _archiveSession.Command;
 
-    private void InitializeSessionManagement()
+    internal void InitializeSessionManagement()
     {
         _renameSession.Execute = async _ => await RenameManagedSessionAsync();
         _pinSession.Execute = _ => ToggleManagedPin();
         _archiveSession.Execute = async _ =>
         {
             try { await ArchiveManagedSessionAsync(); }
-            catch (Exception error) { _vm?.Timeline.AddNotification("归档失败：" + error.Message); }
+            catch (Exception error) { _shell.ViewModel?.Timeline.AddNotification("归档失败：" + error.Message); }
         };
         _renameSession.CanExecute = CanManageSession;
         _pinSession.CanExecute = CanManageSession;
         _archiveSession.CanExecute = CanManageSession;
-        if (_vm?.Sidebar is { } sidebar)
+        if (_shell.ViewModel?.Sidebar is { } sidebar)
         {
             sidebar.AttachSessionManagement(this);
             sidebar.PropertyChanged += (_, e) =>
@@ -51,29 +54,29 @@ public partial class MainWindow : ISessionManagement
     {
         get
         {
-            _managedSession = _vm?.Sidebar.SelectedSession;
+            _managedSession = _shell.ViewModel?.Sidebar.SelectedSession;
             return _managedSession;
         }
     }
 
-    private bool CanManageSession() => _host is not null && ManagedSession?.Id is { Length: > 0 };
+    private bool CanManageSession() => _shell.Host is not null && ManagedSession?.Id is { Length: > 0 };
 
     bool ISessionManagement.IsPinned(string? sessionId) =>
-        _host is not null && sessionId is { Length: > 0 } &&
-        SessionPresentation.Load(_host.Manager.Metadata, sessionId).Pinned;
+        _shell.Host is not null && sessionId is { Length: > 0 } &&
+        SessionPresentation.Load(_shell.Host.Manager.Metadata, sessionId).Pinned;
 
     private void ToggleManagedPin()
     {
-        if (_host is null || ManagedSession?.Id is not { } id) return;
-        var current = SessionPresentation.Load(_host.Manager.Metadata, id);
-        SessionPresentation.Save(_host.Manager.Metadata, id, current with { Pinned = !current.Pinned });
+        if (_shell.Host is null || ManagedSession?.Id is not { } id) return;
+        var current = SessionPresentation.Load(_shell.Host.Manager.Metadata, id);
+        SessionPresentation.Save(_shell.Host.Manager.Metadata, id, current with { Pinned = !current.Pinned });
         NotifySessionChanged();
     }
 
-    private async Task RenameManagedSessionAsync()
+    internal async Task RenameManagedSessionAsync()
     {
-        if (_host is null || ManagedSession?.Id is not { } id) return;
-        var session = _host.Sessions.FirstOrDefault(s => s.Id == id);
+        if (_shell.Host is null || ManagedSession?.Id is not { } id) return;
+        var session = _shell.Host.Sessions.FirstOrDefault(s => s.Id == id);
         if (session is null) return;
         var box = new TextBox { Text = session.Name ?? "", MinWidth = 280, MaxLength = 120 };
         var save = new Button { Content = "保存", Classes = { "accent" }, IsDefault = true, MinWidth = 88 };
@@ -109,53 +112,53 @@ public partial class MainWindow : ISessionManagement
             e.Handled = true;
             Commit();
         };
-        await Fufucode.App.Views.SkinDialog.ShowAsync(dialog, this);
+        await Fufucode.App.Views.SkinDialog.ShowAsync(dialog, _shell.Window);
     }
 
     private async Task RenameAndRefreshAsync(string name, string id)
     {
         try
         {
-            if (_host is null) return;
-            if (id != _host.Current.Session.Id) await SwitchSessionAsync(id);
-            await _host.RenameCurrentAsync(name);
+            if (_shell.Host is null) return;
+            if (id != _shell.Host.Current.Session.Id) await _shell.SwitchSessionAsync(id);
+            await _shell.Host.RenameCurrentAsync(name);
             // 用户亲手改的名字是最高准则：自动取名永远不再覆盖它。
-            SessionPresentation.Save(_host.Manager.Metadata, id,
-                SessionPresentation.Load(_host.Manager.Metadata, id) with { NameUserSet = true, NameAutoAttempted = true });
+            SessionPresentation.Save(_shell.Host.Manager.Metadata, id,
+                SessionPresentation.Load(_shell.Host.Manager.Metadata, id) with { NameUserSet = true, NameAutoAttempted = true });
             NotifySessionChanged();
         }
-        catch (Exception error) { _vm?.Timeline.AddNotification("重命名失败：" + error.Message); }
+        catch (Exception error) { _shell.ViewModel?.Timeline.AddNotification("重命名失败：" + error.Message); }
     }
 
     private async Task ArchiveManagedSessionAsync()
     {
-        if (_host is null || ManagedSession?.Id is not { } id) return;
-        var current = SessionPresentation.Load(_host.Manager.Metadata, id);
-        SessionPresentation.Save(_host.Manager.Metadata, id, current with { Archived = true });
-        if (id == _host.Current.Session.Id)
+        if (_shell.Host is null || ManagedSession?.Id is not { } id) return;
+        var current = SessionPresentation.Load(_shell.Host.Manager.Metadata, id);
+        SessionPresentation.Save(_shell.Host.Manager.Metadata, id, current with { Archived = true });
+        if (id == _shell.Host.Current.Session.Id)
         {
-            var archivedProjects = ProjectArchive.LoadSet(_host.Manager.Metadata);
-            var next = _host.Sessions.FirstOrDefault(s => s.Id != id &&
-                !SessionArchive.IsArchived(_host.Manager.Metadata, s, archivedProjects));
-            if (next is null) await SwitchSessionAsync(null); else await SwitchSessionAsync(next.Id);
+            var archivedProjects = ProjectArchive.LoadSet(_shell.Host.Manager.Metadata);
+            var next = _shell.Host.Sessions.FirstOrDefault(s => s.Id != id &&
+                !SessionArchive.IsArchived(_shell.Host.Manager.Metadata, s, archivedProjects));
+            if (next is null) await _shell.SwitchSessionAsync(null); else await _shell.SwitchSessionAsync(next.Id);
         }
-        _archivePage?.Refresh();
+        _shell.ArchivePage?.Refresh();
         NotifySessionChanged();
     }
 
     /// <summary>会话元数据变化后刷新本窗口，并通知同进程其它窗口刷新。</summary>
-    private void NotifySessionChanged()
+    internal void NotifySessionChanged()
     {
         RefreshSessionList();
-        Integration.SessionChangeBus.Publish(this);
+        Integration.SessionChangeBus.Publish(_shell.Window);
     }
 
-    private void RefreshSessionList()
+    internal void RefreshSessionList()
     {
-        if (_host is null || _vm is null) return;
-        _vm.Sidebar.UpdateSessions(BuildSessionItems(_host), _host.Current.Session.Id, _host.Current.Session.Name ?? "");
-        _vm.Sidebar.AttachSessionManagement(this);
-        RenderOverview();
+        if (_shell.Host is null || _shell.ViewModel is null) return;
+        _shell.ViewModel.Sidebar.UpdateSessions(MainWindow.BuildSessionItems(_shell.Host), _shell.Host.Current.Session.Id, _shell.Host.Current.Session.Name ?? "");
+        _shell.ViewModel.Sidebar.AttachSessionManagement(this);
+        _shell.RenderOverview();
     }
 
     /// <summary>极简命令宿主：让会话管理页的按钮按需启用。</summary>
