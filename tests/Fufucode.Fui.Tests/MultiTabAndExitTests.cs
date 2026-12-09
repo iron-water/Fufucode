@@ -144,7 +144,9 @@ internal static class MultiTabAndExitTests
 
                     // 2. Approval targets ONLY originating tab (Tab 2); closing Tab 2 transfers approval to Tab 1
                     TypeAndSubmitCommand(controller, $"/mode {FuiPermissionModes.RequestEdit}");
-                    await WaitUntilAsync(controller, () => controller.View().ExecutionMode == FuiPermissionModes.RequestEdit, ct,
+                    await WaitUntilAsync(controller, () =>
+                        controller.View().ExecutionMode == FuiPermissionModes.RequestEdit &&
+                        controller.View().Lines.Any(l => l.Kind == "info" && l.Text.Contains("执行模式", StringComparison.Ordinal)), ct,
                         "mode switch to request-edit did not propagate");
 
                     endpoint.Tool("need-approve", "approved-by-tab1.txt");

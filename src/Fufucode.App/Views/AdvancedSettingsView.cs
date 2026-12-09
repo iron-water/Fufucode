@@ -26,6 +26,14 @@ public sealed class AdvancedSettingsView : UserControl
     {
         Minimum = 1, Maximum = FumoSettings.MaxCommandTimeoutSeconds, Increment = 30, Width = 130, FormatString = "0",
     };
+    private readonly NumericUpDown _projectDocMax = new()
+    {
+        Minimum = 1_000, Maximum = FumoSettings.MaxProjectDocMaxChars, Increment = 1_000, Width = 130, FormatString = "0",
+    };
+    private readonly NumericUpDown _rulesMax = new()
+    {
+        Minimum = 500, Maximum = FumoSettings.MaxRulesMaxChars, Increment = 500, Width = 130, FormatString = "0",
+    };
     private readonly TextBlock _effective;
     private readonly TextBlock _status = SettingsLayout.Note(string.Empty, warning: true);
     private readonly StackPanel _policyHost = new() { Spacing = 0 };
@@ -37,6 +45,8 @@ public sealed class AdvancedSettingsView : UserControl
         AutomationProperties.SetAutomationId(_timeout, "advanced-fumo-command-timeout");
         AutomationProperties.SetAutomationId(_nativeWebSearch, "advanced-fumo-native-web-search");
         AutomationProperties.SetAutomationId(_checkpoints, "advanced-fumo-checkpoints");
+        AutomationProperties.SetAutomationId(_projectDocMax, "advanced-fumo-project-doc-max");
+        AutomationProperties.SetAutomationId(_rulesMax, "advanced-fumo-rules-max");
         _status.IsVisible = false;
 
         _shell.SelectionChanged += (_, _) =>
@@ -54,6 +64,14 @@ public sealed class AdvancedSettingsView : UserControl
         _nativeWebSearch.IsCheckedChanged += (_, _) =>
         {
             if (!_syncing) _model?.SetNativeWebSearch(_nativeWebSearch.IsChecked == true);
+        };
+        _projectDocMax.ValueChanged += (_, args) =>
+        {
+            if (!_syncing && args.NewValue is { } value) _model?.SetProjectDocMaxChars((int)value);
+        };
+        _rulesMax.ValueChanged += (_, args) =>
+        {
+            if (!_syncing && args.NewValue is { } value) _model?.SetRulesMaxChars((int)value);
         };
         _checkpoints.SelectionChanged += (_, _) =>
         {
@@ -77,6 +95,8 @@ public sealed class AdvancedSettingsView : UserControl
             SettingsLayout.Row("命令默认超时（秒）", null, _timeout, "History"),
             SettingsLayout.ToggleRow("模型原生联网搜索", null, _nativeWebSearch, "Globe"),
             SettingsLayout.Row("影子 Git 检查点", null, _checkpoints, "Folder"),
+            SettingsLayout.Row("项目约定字符预算", null, _projectDocMax, "Document"),
+            SettingsLayout.Row("RULES.md 字符预算", null, _rulesMax, "Document"),
             SettingsLayout.Row("恢复 FUMO 默认设置", null, reset, "ArrowUndo")));
         body.Children.Add(_status);
         body.Children.Add(_policyHost);
@@ -109,6 +129,8 @@ public sealed class AdvancedSettingsView : UserControl
             var current = _model.Current;
             _profile.IsChecked = current.LoadShellProfile;
             _timeout.Value = current.CommandTimeoutSeconds;
+            _projectDocMax.Value = current.ProjectDocMaxChars;
+            _rulesMax.Value = current.RulesMaxChars;
             _nativeWebSearch.IsChecked = current.NativeWebSearch;
             if (!ReferenceEquals(_checkpoints.ItemsSource, _model.CheckpointOptions)) _checkpoints.ItemsSource = _model.CheckpointOptions;
             _checkpoints.SelectedItem = _model.CheckpointOptions.FirstOrDefault(option =>

@@ -30,6 +30,8 @@ internal static class NativeEntries
                 writer.WriteStartObject("message");
                 writer.WriteString("role", message.Role switch
                 {
+                    PureAgentRole.User when message.Images is not { Count: > 0 } &&
+                                            NativeCSharpChatSession.IsContextDeltaNote(message.Content) => "system",
                     PureAgentRole.User => "user",
                     PureAgentRole.Assistant => "assistant",
                     PureAgentRole.Tool => "toolResult",

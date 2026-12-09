@@ -494,6 +494,7 @@ internal sealed partial class FumoTuiSession
             {
                 if (message.Role != PureAgentRole.User || string.IsNullOrWhiteSpace(message.Content)) continue;
                 if (message.Content.StartsWith("[预算提示]", StringComparison.Ordinal)) continue;
+                if (NativeCSharpChatSession.IsContextDeltaNote(message.Content)) continue;
                 var line = TerminalText.SingleLine(message.Content).Trim();
                 if (line.Length == 0) continue;
                 preview = line.Length <= 42 ? line : line[..42] + "…";

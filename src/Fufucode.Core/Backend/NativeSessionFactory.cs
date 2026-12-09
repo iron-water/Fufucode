@@ -245,7 +245,12 @@ public static class NativeSessionFactory
             mcp: mcp,
             subagents: subagents,
             workspaceRoot: workspaceRoot,
-            ownedResource: client as IDisposable, scripts: scripts);
+            ownedResource: client as IDisposable, scripts: scripts,
+            globalInstructionsRoot: settings.DataRoot,
+            projectInstructionsMaxChars: parameters.ProjectDocMaxChars
+                ?? current.Fumo?.ProjectDocMaxChars ?? FumoSettings.DefaultProjectDocMaxChars,
+            rulesMaxChars: parameters.RulesMaxChars
+                ?? current.Fumo?.RulesMaxChars ?? FumoSettings.DefaultRulesMaxChars);
 
         chat.RefreshSources = async token =>
         {

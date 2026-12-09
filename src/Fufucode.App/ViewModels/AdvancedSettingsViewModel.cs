@@ -108,6 +108,12 @@ public sealed partial class AdvancedSettingsViewModel : ObservableObject
 
     public void SetNativeWebSearch(bool value) => Save(current => current with { NativeWebSearch = value });
 
+    public void SetProjectDocMaxChars(int chars) =>
+        Save(current => current with { ProjectDocMaxChars = Math.Clamp(chars, 1, FumoSettings.MaxProjectDocMaxChars) });
+
+    public void SetRulesMaxChars(int chars) =>
+        Save(current => current with { RulesMaxChars = Math.Clamp(chars, 1, FumoSettings.MaxRulesMaxChars) });
+
     public void SetCheckpoints(string mode)
     {
         var normalized = FumoSettings.NormalizeCheckpointsMode(mode);

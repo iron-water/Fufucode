@@ -353,6 +353,8 @@ public sealed partial class PureCSharpAgentEngine
             if (string.IsNullOrWhiteSpace(message.Content)) continue;
             var content = message.Content;
             // 跳过内核自己注入的痕迹，否则第二次压缩会把台账/提示当成用户指令。
+            // `【…】` 是尾部差量注记（技能/MCP/子代理/计划/工作区）的标记，同样不是用户指令。
+            if (content.StartsWith("【", StringComparison.Ordinal)) continue;
             if (content.StartsWith("[上下文摘要", StringComparison.Ordinal)) continue;
             if (content.StartsWith("[压缩时保留的状态台账]", StringComparison.Ordinal)) continue;
             if (content.StartsWith("[预算提示]", StringComparison.Ordinal)) continue;

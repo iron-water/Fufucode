@@ -115,6 +115,12 @@ public sealed class SubagentRuntime : INativeSubagentRuntime
         set => _runner.HistoryProvider = value;
     }
 
+    public Func<string?>? ProjectInstructionsProvider
+    {
+        get => _runner.ProjectInstructionsProvider;
+        set => _runner.ProjectInstructionsProvider = value;
+    }
+
     public Func<GenerationFrame?>? ParentFrameProvider
     {
         get => _runner.ParentFrameProvider;

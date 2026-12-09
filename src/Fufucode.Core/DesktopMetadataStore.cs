@@ -261,6 +261,7 @@ public sealed class DesktopMetadataStore
                 if (message.Role != Backend.PureAgentRole.User) continue;
                 if (string.IsNullOrWhiteSpace(message.Content)) continue;
                 if (message.Content.StartsWith("[预算提示]", StringComparison.Ordinal)) continue;
+                if (Backend.NativeCSharpChatSession.IsContextDeltaNote(message.Content)) continue;
                 var text = message.Content.Trim();
                 return text.Length <= 40 ? text : text[..40] + "…";
             }

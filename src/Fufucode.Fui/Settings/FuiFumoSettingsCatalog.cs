@@ -66,7 +66,7 @@ internal static class FuiFumoSettingsCatalog
     {
         var checkpoints = CheckpointsLabel(current.EffectiveCheckpoints);
         var shell = ShellLabel(current.Shell);
-        return $"检查点 {checkpoints} · {shell} · 超时 {current.CommandTimeoutSeconds}s · 联网 {(current.NativeWebSearch ? "开" : "关")}";
+        return $"检查点 {checkpoints} · {shell} · 超时 {current.CommandTimeoutSeconds}s · 联网 {(current.NativeWebSearch ? "开" : "关")} · 约定 {current.ProjectDocMaxChars / 1000}k · 规则 {current.RulesMaxChars / 1000}k";
     }
 
     internal static string CheckpointsLabel(string mode) => mode switch
@@ -103,6 +103,16 @@ internal static class FuiFumoSettingsCatalog
                 NumericValue: current.CommandTimeoutSeconds,
                 Min: 30, Max: FumoSettings.MaxCommandTimeoutSeconds, Step: 30, CoarseStep: 120,
                 ValueLabel: $"{current.CommandTimeoutSeconds}s",
+                SettingKey: def.Key),
+            FuiSettingKind.Number when def.Key == "fumo.project-doc-max-chars" => new(FuiChoiceControlKind.Slider,
+                NumericValue: current.ProjectDocMaxChars,
+                Min: 4_000, Max: 64_000, Step: 4_000, CoarseStep: 16_000,
+                ValueLabel: $"{current.ProjectDocMaxChars / 1000}k",
+                SettingKey: def.Key),
+            FuiSettingKind.Number when def.Key == "fumo.rules-max-chars" => new(FuiChoiceControlKind.Slider,
+                NumericValue: current.RulesMaxChars,
+                Min: 1_000, Max: 16_000, Step: 1_000, CoarseStep: 4_000,
+                ValueLabel: $"{current.RulesMaxChars / 1000}k",
                 SettingKey: def.Key),
             _ => null
         };
@@ -209,7 +219,39 @@ internal static class FuiFumoSettingsCatalog
                 "允许模型通过线协议使用服务端原生联网搜索（不支持时自动降级，写入全局 settings.json）。",
                 s => s.NativeWebSearch ? "true" : "false",
                 (s, v) => s with { NativeWebSearch = ParseBool(v, "fumo.native-web-search") },
-                s => s.NativeWebSearch ? "开" : "关")
+                s => s.NativeWebSearch ? "开" : "关"),
+            new(
+                "fumo.project-doc-max-chars",
+                "项目约定字符预算",
+                FuiSettingKind.Number,
+                [],
+                $"AGENTS.md 等项目约定注入系统提示的总字符预算（1..{FumoSettings.MaxProjectDocMaxChars}，写入全局 settings.json；项目 .fumo/kernel.json 可覆盖）。",
+                s => s.ProjectDocMaxChars.ToString(CultureInfo.InvariantCulture),
+                (s, v) =>
+                {
+                    if (!int.TryParse(v.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var chars) ||
+                        chars is < 1 or > FumoSettings.MaxProjectDocMaxChars)
+                        throw new ArgumentException($"预算必须在 1..{FumoSettings.MaxProjectDocMaxChars} 之间。");
+                    return s with { ProjectDocMaxChars = chars };
+                },
+                s => $"{s.ProjectDocMaxChars / 1000}k",
+                InputHint: $"输入 1..{FumoSettings.MaxProjectDocMaxChars} 字符，Enter 保存 · Esc 取消"),
+            new(
+                "fumo.rules-max-chars",
+                "RULES.md 字符预算",
+                FuiSettingKind.Number,
+                [],
+                $"RULES.md 恒定生效规则正文的总字符预算（1..{FumoSettings.MaxRulesMaxChars}，写入全局 settings.json；项目 .fumo/kernel.json 可覆盖）。",
+                s => s.RulesMaxChars.ToString(CultureInfo.InvariantCulture),
+                (s, v) =>
+                {
+                    if (!int.TryParse(v.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var chars) ||
+                        chars is < 1 or > FumoSettings.MaxRulesMaxChars)
+                        throw new ArgumentException($"预算必须在 1..{FumoSettings.MaxRulesMaxChars} 之间。");
+                    return s with { RulesMaxChars = chars };
+                },
+                s => $"{s.RulesMaxChars / 1000}k",
+                InputHint: $"输入 1..{FumoSettings.MaxRulesMaxChars} 字符，Enter 保存 · Esc 取消")
         ];
     }
 

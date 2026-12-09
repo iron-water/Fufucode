@@ -72,6 +72,8 @@ public interface INativeSubagentRuntime : IAsyncDisposable
     Task<NativeSubagentControlResult> ResumeJobAsync(string jobId, string? prompt = null, bool background = true, CancellationToken cancellationToken = default);
     Func<PureToolCall, CancellationToken, Task<bool>>? ApprovalGate { get; set; }
     Func<IReadOnlyList<PureAgentMessage>>? HistoryProvider { get; set; }
+    /// <summary>父会话的项目约定段；非 fork 子代理据此获得仓库纪律（精简后注入）。</summary>
+    Func<string?>? ProjectInstructionsProvider { get; set; }
     Func<GenerationFrame?>? ParentFrameProvider { get; set; }
     Func<PermissionMode>? ParentMode { get; set; }
     Func<ApprovalLevel>? ParentApprovalLevel { get; set; }

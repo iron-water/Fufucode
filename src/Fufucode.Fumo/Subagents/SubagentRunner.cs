@@ -1280,6 +1280,7 @@ public sealed class SubagentRunner : IDisposable
             Workspaces = Workspaces,
             ApprovalGate = ApprovalGate,
             HistoryProvider = HistoryProvider,
+            ProjectInstructionsProvider = ProjectInstructionsProvider,
             ParentFrameProvider = ParentFrameProvider,
             ParentMode = ParentMode,
             ParentApprovalLevel = () =>
@@ -1339,7 +1340,31 @@ public sealed class SubagentRunner : IDisposable
         return sb.ToString();
     }
 
-    private static string BuildSystemPrompt(
+    /// <summary>父会话的项目约定段（精简后注入非 fork 子代理）。</summary>
+    public Func<string?>? ProjectInstructionsProvider { get; set; }
+
+    /// <summary>
+    /// 非 fork 子代理的基础规范：只保留与本切片任务相关的硬约束。
+    /// 子代理不继承主会话的完整基础规范（省略 shell 教程与元工具说明），
+    /// 但并发/Git 纪律与验证诚信不能省——shared_rw 子代理是直接写工作区的。
+    /// </summary>
+    private const string SubagentBaseGuidelines = """
+        ## 工具与工程原则
+        1. 优先用内置文件工具（read_file、grep_search、glob_files、edit_file、write_file），比 shell 更稳。
+        2. 只完成交给你的切片；不做顶层计划，不扩大范围，不改任务范围外的文件。
+        3. 不执行 `git add -A`、`git stash`、`git reset --hard`、`git clean`、`git restore .`，不强切分支；别的会话可能有未提交改动。
+        4. 不跑全仓构建或全量测试；只做与改动直接相关的秒级定向校验，全量验证由父代理统一执行。
+        5. 未实际运行的验证不写成通过；未运行项写明“未验证”。
+        """;
+
+    private const int SubagentProjectInstructionChars = 4_000;
+
+    private static string ClipProjectInstructions(string text) =>
+        text.Length <= SubagentProjectInstructionChars
+            ? text
+            : text[..SubagentProjectInstructionChars] + "\n…[项目约定已截断；完整内容见工作区根目录的 AGENTS.md]";
+
+    private string BuildSystemPrompt(
         string rolePrompt,
         SubagentWorkspace workspace,
         string? workspaceRoot,
@@ -1347,6 +1372,10 @@ public sealed class SubagentRunner : IDisposable
         string? outputSchema)
     {
         var sb = new StringBuilder(rolePrompt.TrimEnd());
+        sb.Append("\n\n").Append(SubagentBaseGuidelines);
+        if (ProjectInstructionsProvider?.Invoke() is { } projectInstructions &&
+            !string.IsNullOrWhiteSpace(projectInstructions))
+            sb.Append("\n\n").Append(ClipProjectInstructions(projectInstructions));
         if (!string.IsNullOrWhiteSpace(workspaceRoot) && workspace != SubagentWorkspace.None)
             sb.Append("\n\n工作区根目录：").Append(workspaceRoot);
 

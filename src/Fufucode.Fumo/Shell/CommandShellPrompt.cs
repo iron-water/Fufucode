@@ -15,11 +15,11 @@ public static class CommandShellPrompt
         var sb = new StringBuilder();
         if (shell is null)
         {
-            sb.AppendLine("2. 当前没有可用的命令解释器，run_command 会失败；请改用内置文件工具，并在最终回复中说明。");
+            sb.AppendLine("当前没有可用的命令解释器，run_command 会失败；请改用内置文件工具，并在最终回复中说明。");
             return sb.ToString();
         }
 
-        sb.AppendLine($"2. run_command 默认在 {shell.Kind.DisplayName} 中执行：");
+        sb.AppendLine($"run_command 默认在 {shell.Kind.DisplayName} 中执行：");
         switch (shell.Kind.Family)
         {
             case CommandShellFamily.PowerShell:

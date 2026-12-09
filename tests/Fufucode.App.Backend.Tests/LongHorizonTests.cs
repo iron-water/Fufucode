@@ -32,6 +32,7 @@ internal static class LongHorizonTests
         ContextOverflowClassification(checks);
         await NoFixedCharThresholdAsync(checks);
         await ProjectInstructionsAutoLoadedAsync(checks);
+        await ContextInjectionTests.RunAsync(checks);
         RestoreRepairsToolPairing(checks);
     }
 
@@ -52,10 +53,33 @@ internal static class LongHorizonTests
             await settled.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
             var system = engine.GetState().History!.First(m => m.Role == PureAgentRole.System).Content;
-            checks.Check(system.Contains("自动加载自 AGENTS.md", StringComparison.Ordinal),
-                "系统提示自动标注 AGENTS.md 来源");
+            checks.Check(system.Contains("<project_instructions", StringComparison.Ordinal) &&
+                         system.Contains("AGENTS.md", StringComparison.Ordinal),
+                "系统提示以带路径的 project_instructions 块承载项目约定");
             checks.Check(system.Contains("所有路径使用相对路径", StringComparison.Ordinal),
                 "系统提示包含项目约定正文，模型不必先读一遍");
+            checks.Check(!system.Contains("当前工作区根目录", StringComparison.Ordinal),
+                "工作区路径不进稳定前缀（多 worktree 才能共享前缀缓存）");
+            checks.Check(engine.GetState().History!.Any(m => m.Role == PureAgentRole.User &&
+                    m.Content is { } c && c.Contains("当前工作区根目录", StringComparison.Ordinal)),
+                "工作区路径以尾部差量注入，首轮可见");
+
+            // 祖先链：仓库根 → cwd 累加，越靠近 cwd 越靠后。
+            Directory.CreateDirectory(Path.Combine(root, ".git"));
+            var nested = Path.Combine(root, "sub");
+            Directory.CreateDirectory(nested);
+            File.WriteAllText(Path.Combine(nested, "AGENTS.md"), "# 子目录规则\n子目录规则生效。");
+            var engine3 = new PureCSharpAgentEngine(modelClient: new CapturingTextClient("ok"));
+            await using var session3 = new NativeCSharpChatSession(
+                engine3, "agents-test-3", "m", workspaceRoot: nested);
+            var settled3 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            session3.Event += (_, e) => { if (e is SessionEvent.TurnSettled) settled3.TrySetResult(); };
+            await session3.SendAsync("hi");
+            await settled3.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            var system3 = engine3.GetState().History!.First(m => m.Role == PureAgentRole.System).Content;
+            checks.Check(system3.Contains("所有路径使用相对路径", StringComparison.Ordinal) &&
+                         system3.Contains("子目录规则生效", StringComparison.Ordinal),
+                "祖先链累加：仓库根与子目录约定同时注入");
 
             File.WriteAllText(Path.Combine(root, "AGENTS.md"), new string('x', 40_000));
             var engine2 = new PureCSharpAgentEngine(modelClient: new CapturingTextClient("ok"));
@@ -66,7 +90,7 @@ internal static class LongHorizonTests
             await session2.SendAsync("hi");
             await settled2.Task.WaitAsync(TimeSpan.FromSeconds(10));
             var system2 = engine2.GetState().History!.First(m => m.Role == PureAgentRole.System).Content;
-            checks.Check(system2.Contains("项目约定过长", StringComparison.Ordinal),
+            checks.Check(system2.Contains("已截断", StringComparison.Ordinal),
                 "超大项目约定被截断并标注");
         }
         finally

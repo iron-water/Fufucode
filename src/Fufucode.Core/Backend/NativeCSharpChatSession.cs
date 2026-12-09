@@ -27,6 +27,9 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
     private readonly ScriptCatalog? _scripts;
     private readonly INativeSubagentRuntime? _subagents;
     private readonly string? _workspaceRoot;
+    private readonly string? _globalInstructionsRoot;
+    /// <summary>项目约定（含全局层与祖先链）的总字符预算。</summary>
+    public int ProjectInstructionsMaxChars { get; init; } = 32_000;
     private readonly object _gate = new();
     private readonly object _persistGate = new();
     // 人工确认的超时。60 秒对"看一眼大 diff 再决定"太短，超时即拒绝会让用户
@@ -42,6 +45,8 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
     private readonly List<string> _pendingContextNotes = [];
     private string? _stablePrompt;
     private readonly Dictionary<string, string?> _contextSections = new(StringComparer.Ordinal);
+    /// <summary>差量注记是否武装。恢复会话的首轮关闭一次，避免把已有段落当成新增重发。</summary>
+    private bool _contextNotesArmed = true;
     private string? _modelId;
     private CancellationTokenSource? _activeCts;
     private Task _activeTurn = Task.CompletedTask;
@@ -449,7 +454,19 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
 
     public Task SetExecutionModeAsync(string mode, CancellationToken cancellationToken = default)
     {
+        var previous = ExecutionMode;
         RestoreExecutionMode(mode);
+        // 基础规范里含权限/模式语义：模式真的变了才需要重建前缀——重复设同一模式不该换代。
+        // 空闲时直接换代；运行中只置空缓存，等本轮结束后的换代（压缩或 /reload）生效。
+        if (_engine is PureCSharpAgentEngine kernel && !string.Equals(previous, mode, StringComparison.Ordinal))
+        {
+            _stablePrompt = null;
+            if (Activity is not (SessionActivity.Running or SessionActivity.Cancelling))
+            {
+                try { kernel.ReloadGeneration(); }
+                catch (InvalidOperationException) { }
+            }
+        }
         PersistHistory(persistEmpty: true);
         ExecutionModeChanged?.Invoke(mode);
         return Task.CompletedTask;
@@ -535,9 +552,25 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
     }
 
     /// <summary>
+    /// 识别由 <see cref="BuildTurnMessages"/> 注入的内核尾部差量注记（工作区路径、动态目录/计划更新）。
+    /// 它们在发给模型的原始历史中以 User 角色保持前缀缓存稳定，但不是人类输入的消息。
+    /// </summary>
+    public static bool IsContextDeltaNote(string? content)
+    {
+        if (string.IsNullOrEmpty(content)) return false;
+        return content.StartsWith("【工作区】\n", StringComparison.Ordinal) ||
+               content.StartsWith("【计划已更新】\n", StringComparison.Ordinal) ||
+               content.StartsWith("【技能目录已更新】\n", StringComparison.Ordinal) ||
+               content.StartsWith("【MCP 服务已更新】\n", StringComparison.Ordinal) ||
+               content.StartsWith("【子代理已更新】\n", StringComparison.Ordinal) ||
+               content.StartsWith("【扩展提示已更新】\n", StringComparison.Ordinal) ||
+               content.StartsWith("【系统提示约束已更新】\n", StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// restart 入口用：最后一条真实用户消息。
     /// 从引擎历史倒着找，所以应用重启、回合被中断后依然可重发；
-    /// 内核自己注入的预算提示也是 User 角色，必须按前缀排除，否则 restart 会重发提示词。
+    /// 内核自己注入的预算提示与差量注记也是 User 角色，必须按前缀排除，否则 restart 会重发提示词。
     /// </summary>
     public string? LastUserPrompt
     {
@@ -552,6 +585,7 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
                 if (string.IsNullOrWhiteSpace(message.Content)) continue;
                 if (message.Content.StartsWith("[预算提示]", StringComparison.Ordinal)) continue;
                 if (message.Content.StartsWith("<subagent_notification", StringComparison.Ordinal)) continue;
+                if (IsContextDeltaNote(message.Content)) continue;
                 return message.Content;
             }
             return null;
@@ -662,7 +696,8 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
         McpManager? mcp = null,
         INativeSubagentRuntime? subagents = null,
         string? workspaceRoot = null,
-        IDisposable? ownedResource = null, ScriptCatalog? scripts = null)
+        IDisposable? ownedResource = null, ScriptCatalog? scripts = null,
+        string? globalInstructionsRoot = null, int projectInstructionsMaxChars = 32_000, int rulesMaxChars = 8_000)
     {
         _engine = engine ?? throw new ArgumentNullException(nameof(engine));
         _ownedResource = ownedResource;
@@ -671,7 +706,11 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
         _skills = skills;
         _mcp = mcp;
         _subagents = subagents;
+        if (_subagents is not null) _subagents.ProjectInstructionsProvider = BuildProjectInstructionsSection;
         _workspaceRoot = workspaceRoot;
+        _globalInstructionsRoot = globalInstructionsRoot;
+        ProjectInstructionsMaxChars = projectInstructionsMaxChars;
+        RulesMaxChars = rulesMaxChars;
         _extensionPrompt = extensionPrompt;
         _extensionTools = extensionTools;
         _persistFilePath = persistFilePath;
@@ -731,9 +770,12 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
         SkillRegistry? skills = null,
         McpManager? mcp = null,
         INativeSubagentRuntime? subagents = null,
-        string? workspaceRoot = null)
+        string? workspaceRoot = null,
+        string? globalInstructionsRoot = null, int projectInstructionsMaxChars = 32_000, int rulesMaxChars = 8_000)
         : this(new PureCSharpAgentEngine(toolDispatcher, modelClient, maxIterations), sessionId, modelId,
-            extensionPrompt, extensionTools, persistFilePath, supportsImages, skills, mcp, subagents, workspaceRoot)
+            extensionPrompt, extensionTools, persistFilePath, supportsImages, skills, mcp, subagents, workspaceRoot,
+            globalInstructionsRoot: globalInstructionsRoot, projectInstructionsMaxChars: projectInstructionsMaxChars,
+            rulesMaxChars: rulesMaxChars)
     {
         ArgumentNullException.ThrowIfNull(modelClient);
     }

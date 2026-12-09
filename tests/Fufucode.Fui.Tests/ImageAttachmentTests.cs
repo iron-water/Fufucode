@@ -84,7 +84,9 @@ internal static class ImageAttachmentTests
         Check(!persistedText.Contains(Png.Data) && !persistedText.Contains(Jpeg.Data), "native history inlined image payloads");
         using (var file = File.OpenRead(storePath))
         {
-            var users = PersistentSessionManager.ParseNativeMessages(file)!.Messages.Where(m => m.Role == PureAgentRole.User).ToArray();
+            var users = PersistentSessionManager.ParseNativeMessages(file)!.Messages
+                .Where(m => m.Role == PureAgentRole.User && !NativeCSharpChatSession.IsContextDeltaNote(m.Content))
+                .ToArray();
             Check(users.Length == 2 && users[0].Content == "" && users[1].Content == mixed.Text, "native history changed user text");
             var saved = users.SelectMany(m => m.Images!).ToArray();
             Check(saved.Length == 3 && Directory.GetFiles(storePath + ".assets").Length == 2, "native asset counts incorrect");
@@ -106,7 +108,11 @@ internal static class ImageAttachmentTests
             endpoint.When("resume", false, Frame(new { content = "restored assets" }, "stop"));
             await resumed.SendAsync("resume", ct);
             await Settled(resumed, ct);
-            var replay = endpoint.MessageArrays.Last().EnumerateArray().Where(m => m.GetProperty("role").GetString() == "user").ToArray();
+            var replay = endpoint.MessageArrays.Last().EnumerateArray()
+                .Where(m => m.GetProperty("role").GetString() == "user" &&
+                            !(m.GetProperty("content").ValueKind == JsonValueKind.String &&
+                              NativeCSharpChatSession.IsContextDeltaNote(m.GetProperty("content").GetString())))
+                .ToArray();
             CheckParts(replay[0].GetProperty("content"), "", [Png]);
             CheckParts(replay[1].GetProperty("content"), mixed.Text, [Jpeg, Png]);
             await CheckTurnChangedDuringProbeAsync(resumed, endpoint, only, ct);
