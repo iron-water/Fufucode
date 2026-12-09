@@ -98,6 +98,14 @@ internal sealed class SessionHub(HostServices services, TimeSpan idleGrace) : IA
         finally { _gate.Release(); }
     }
 
+    /// <summary>项目信任状态：受保护资源与已保存的决定。宿主是唯一读者，各端打开会话前据此问人类。</summary>
+    public ProjectTrustStatus ProjectTrust(string projectPath) =>
+        services.Manager.GetProjectTrustStatus(AppDataLayout.NormalizeProjectPath(projectPath));
+
+    /// <summary>保存人类作出的项目信任决定（写 <c>desktop.db</c>，与 App / CLI / FUI 同一份）。</summary>
+    public ProjectTrustStatus SetProjectTrust(string projectPath, ProjectTrustDecision decision) =>
+        services.Manager.SetProjectTrustDecision(AppDataLayout.NormalizeProjectPath(projectPath), decision);
+
     /// <summary>新建会话；模式 / 模型 / 思考级别在交给任何客户端之前设好并落盘，任一步失败就不留下这条会话的活实例。</summary>
     public async Task<HostSessionInfo> CreateAsync(HostCreateArgs args, CancellationToken cancellationToken)
     {

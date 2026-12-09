@@ -30,6 +30,17 @@ public sealed class RemoteHostClient(RemoteSessionOptions options)
         RemoteSession.QueryAsync<object>(Options, HostProtocol.Ops.ExtensionsSetProject,
             new HostProjectArgs(projectPath), ct);
 
+    /// <summary>项目的信任状态与受保护资源：宿主是唯一读者，各端据它决定是否先问人类。</summary>
+    public Task<ProjectTrustStatus> ProjectTrustAsync(string projectPath, CancellationToken ct = default) =>
+        RemoteSession.QueryAsync<ProjectTrustStatus>(Options, HostProtocol.Ops.ProjectTrust,
+            new HostProjectTrustArgs(projectPath), ct);
+
+    /// <summary>保存人类的项目信任决定并返回生效后的状态。</summary>
+    public Task<ProjectTrustStatus> SetProjectTrustAsync(string projectPath, ProjectTrustDecision decision,
+        CancellationToken ct = default) =>
+        RemoteSession.QueryAsync<ProjectTrustStatus>(Options, HostProtocol.Ops.ProjectTrustSet,
+            new HostProjectTrustSetArgs(projectPath, decision), ct);
+
     public Task<IReadOnlyList<HostExtensionSettingsSection>> ExtensionSettingsAsync(string id, CancellationToken ct = default) =>
         RemoteSession.QueryAsync<IReadOnlyList<HostExtensionSettingsSection>>(Options, HostProtocol.Ops.ExtensionsSettings,
             new HostExtensionIdArgs(id), ct);

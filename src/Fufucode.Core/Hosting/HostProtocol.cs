@@ -64,6 +64,10 @@ public static class HostProtocol
         public const string ExtensionsRetry = "extensions.retry";
         public const string ExtensionsRescan = "extensions.rescan";
         public const string ExtensionsSetProject = "extensions.setProject";
+        /// <summary>查询某个项目的信任状态与受保护资源（打开会话前由各端询问人类）。</summary>
+        public const string ProjectTrust = "project.trust";
+        /// <summary>保存人类做出的项目信任决定；模型与工具无法经此放宽。</summary>
+        public const string ProjectTrustSet = "project.trust.set";
         public const string ExtensionsSettings = "extensions.settings";
         public const string ExtensionsWriteSetting = "extensions.writeSetting";
         public const string ExtensionsPanels = "extensions.panels";

@@ -266,6 +266,11 @@ internal sealed class HostConnection(HostRuntime runtime, WebSocket socket) : IF
                 return runtime.ExtensionService.ConfigureSpeech(Args<HostSpeechConfigureArgs>(request));
             case HostProtocol.Ops.ApprovalsList:
                 return hub.ListPendingApprovals(Args<HostApprovalsListArgs>(request).SessionId);
+            case HostProtocol.Ops.ProjectTrust:
+                return hub.ProjectTrust(Args<HostProjectTrustArgs>(request).ProjectPath);
+            case HostProtocol.Ops.ProjectTrustSet:
+                var trust = Args<HostProjectTrustSetArgs>(request);
+                return hub.SetProjectTrust(trust.ProjectPath, trust.Decision);
         }
 
         // 其余操作都落在一个活会话上：钉住它，执行期间不被闲置卸载。

@@ -36,6 +36,7 @@ await Suite("markdown features", MarkdownFeatureTests.RunAsync);
 await Suite("image render", ImageRenderTests.RunAsync);
 await Suite("workbench flows", WorkbenchFlowTests.RunAsync);
 await Suite("runtime", RuntimeTests.RunAsync);
+await Suite("project trust", ProjectTrustTests.RunAsync);
 await Suite("workbench sessions", WorkbenchSessionTests.RunAsync);
 await Suite("provider setup", ProviderSetupTests.RunAsync);
 await Suite("provider runtime", ProviderRuntimeTests.RunAsync);

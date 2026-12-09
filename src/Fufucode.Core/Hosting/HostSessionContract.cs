@@ -171,6 +171,12 @@ public sealed record HostExtensionIdArgs(string Id);
 public sealed record HostExtensionEnableArgs(string Id, bool Enabled);
 public sealed record HostProjectArgs(string? ProjectPath);
 
+/// <summary>查询项目信任：返回该项目的 <see cref="ProjectTrustStatus"/>（已存决定与触发的受保护资源）。</summary>
+public sealed record HostProjectTrustArgs(string ProjectPath);
+
+/// <summary>保存项目信任决定：<see cref="Decision"/> 由人类在终端或桌面端作出。</summary>
+public sealed record HostProjectTrustSetArgs(string ProjectPath, ProjectTrustDecision Decision);
+
 public sealed record HostExtensionSettingField(
     string Key,
     string Label,
