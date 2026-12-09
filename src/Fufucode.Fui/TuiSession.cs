@@ -52,7 +52,9 @@ internal sealed record TuiView(string Project, string Session, string Model, str
     IReadOnlyList<FuiTabInfo>? Tabs = null,
     bool ComposerMarkdownPreview = false,
     int ComposerPreviewScroll = 0,
-    string MarkdownPreviewKey = "Alt+M");
+    string MarkdownPreviewKey = "Alt+M",
+    double? LiveTokensPerSecond = null,
+    double? LastTurnTokensPerSecond = null);
 
 internal abstract record TuiEvent
 {
@@ -181,6 +183,7 @@ internal interface IFuiStatusProvider
     string? ExecutionMode => null;
     long? ContextWindow => null;
     long? ContextTokens => null;
+    FuiUsageInfo? LiveUsage => null;
     string? SessionTitle => null;
 }
 

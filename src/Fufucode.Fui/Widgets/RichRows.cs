@@ -2681,22 +2681,6 @@ internal sealed partial class RichRows
         }
 
         var highlighted = fence.Count > 0 && IsLineHighlighted(fence.HighlightSpec, lineNumber);
-        var showLineNumbers = fence.Count > 0 && options.CodeLineNumbers && width >= 20;
-
-        if (showLineNumbers)
-        {
-            var numText = lineNumber < 100
-                ? lineNumber.ToString(CultureInfo.InvariantCulture).PadLeft(2)
-                : lineNumber.ToString(CultureInfo.InvariantCulture);
-            var blankText = new string(' ', numText.Length);
-            var gutterInk = highlighted ? Ink.CodeHighlight : Ink.CodeLineNumber;
-            var sep = highlighted ? " ▎ " : " ▏ ";
-            var firstPrefix = new StyledSpan[] { new(numText + sep, gutterInk) };
-            var contPrefix = new StyledSpan[] { new(blankText + sep, gutterInk) };
-            foreach (var row in StyledText.WrapWithPrefix(codeSpans, width, firstPrefix, contPrefix))
-                _rows.Add(new(row.Text, Ink.Code, Spans: row.Spans));
-            return;
-        }
 
         if (highlighted)
         {

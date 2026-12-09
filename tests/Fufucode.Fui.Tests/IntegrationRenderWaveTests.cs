@@ -120,7 +120,7 @@ internal static class IntegrationRenderWaveTests
             "", 0, 0, null,
             Theme: "dark",
             Hyperlinks: true,
-            MarkdownOptions: new MarkdownRenderOptions(Typographer: true, NumberedHeadings: true, CodeLineNumbers: true),
+            MarkdownOptions: new MarkdownRenderOptions(Typographer: true, NumberedHeadings: true),
             MathOptions: new FormulaRenderOptions(IsDark: true));
 
         var frame = layout.Arrange(view, 100, 140, DarkCell);
@@ -523,7 +523,8 @@ internal static class IntegrationRenderWaveTests
             Eq("builtin", store.Current.TikzRenderer, "default TikzRenderer MUST be builtin (T1)");
             Eq(false, store.Current.MarkdownTypographer, "default MarkdownTypographer is false");
             Eq(false, store.Current.MarkdownNumberedHeadings, "default MarkdownNumberedHeadings is false");
-            Eq(true, store.Current.MarkdownCodeLineNumbers, "default MarkdownCodeLineNumbers is true");
+            Require(FuiSettingCatalog.Find("markdown-code-line-numbers") is null,
+                "removed markdown-code-line-numbers setting is no longer registered");
 
             var session = new DummySession();
             var ui = new TuiController(session, CancellationToken.None, root.FullName, store);
@@ -558,8 +559,8 @@ internal static class IntegrationRenderWaveTests
             var template = FuiConfigGuide.BuildAnnotatedTemplate(store.Current);
             Require(template.Contains("\"mathSyntax\"", StringComparison.Ordinal) &&
                     template.Contains("\"tikzRenderer\"", StringComparison.Ordinal) &&
-                    template.Contains("\"markdownCodeLineNumbers\"", StringComparison.Ordinal),
-                "settings.example.jsonc template documents all new math & markdown settings");
+                    !template.Contains("\"markdownCodeLineNumbers\"", StringComparison.Ordinal),
+                "settings.example.jsonc template documents math & markdown settings without removed line numbers");
 
             var reloaded = FuiSettingsStore.Load(root.FullName);
             Eq(1.35, reloaded.Current.MathScale, "MathScale round-trips through settings.json");

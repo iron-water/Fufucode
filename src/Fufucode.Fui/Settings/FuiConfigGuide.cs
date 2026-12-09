@@ -40,7 +40,6 @@ internal static class FuiConfigGuide
         sb.AppendLine($"  \"graphicsMode\": \"{current.GraphicsMode}\", // auto(自动探测 Sixel，否则半块字符) | sixel(强制 Sixel) | off(仅半块字符)");
         sb.AppendLine($"  \"markdownTypographer\": {Bool(current.MarkdownTypographer)}, // 标点印刷美化（引号、破折号、省略号）");
         sb.AppendLine($"  \"markdownNumberedHeadings\": {Bool(current.MarkdownNumberedHeadings)}, // 自动为标题添加 1. / 1.1 编号");
-        sb.AppendLine($"  \"markdownCodeLineNumbers\": {Bool(current.MarkdownCodeLineNumbers)}, // 围栏代码块显示行号栏与行高亮");
         sb.AppendLine();
         sb.AppendLine("  // === 编辑与剪贴板 ===");
         sb.AppendLine($"  \"copyOnSelect\": {Bool(current.CopyOnSelect)}, // false(默认)=选中仅高亮，按 Ctrl+C / Ctrl+Shift+C / 右键复制；true=松手自动复制");

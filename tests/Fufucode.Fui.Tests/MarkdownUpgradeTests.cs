@@ -370,19 +370,26 @@ internal static class MarkdownUpgradeTests
             "code title header bar rendered");
         var codeRows = rows.Where(r => r.Ink == Ink.Code).ToArray();
         Eq(4, codeRows.Length, "4 code lines");
-        Require(codeRows[0].Spans![0].Ink == Ink.CodeHighlight && codeRows[0].Text.Contains("1 ▎", StringComparison.Ordinal),
-            "line 1 highlighted");
-        Require(codeRows[1].Spans![0].Ink == Ink.CodeLineNumber && codeRows[1].Text.Contains("2 ▏", StringComparison.Ordinal),
-            "line 2 normal line number");
-        Require(codeRows[2].Spans![0].Ink == Ink.CodeHighlight && codeRows[2].Text.Contains("3 ▎", StringComparison.Ordinal),
-            "line 3 highlighted in range");
-        Require(codeRows[3].Spans![0].Ink == Ink.CodeHighlight && codeRows[3].Text.Contains("4 ▎", StringComparison.Ordinal),
-            "line 4 highlighted in range");
+        Require(codeRows[0].Spans![0].Ink == Ink.CodeHighlight && codeRows[0].Text.StartsWith("▎ ", StringComparison.Ordinal) &&
+                !codeRows[0].Text.Contains("1 ▎", StringComparison.Ordinal),
+            "line 1 highlighted without copy-breaking line number");
+        Require(!codeRows[1].Text.Contains("2 ▏", StringComparison.Ordinal) && codeRows[1].Text == "var b = 2;",
+            "line 2 renders pure copyable code without line number gutter");
+        Require(codeRows[2].Spans![0].Ink == Ink.CodeHighlight && codeRows[2].Text.StartsWith("▎ ", StringComparison.Ordinal),
+            "line 3 highlighted in range without line number");
+        Require(codeRows[3].Spans![0].Ink == Ink.CodeHighlight && codeRows[3].Text.StartsWith("▎ ", StringComparison.Ordinal),
+            "line 4 highlighted in range without line number");
 
-        var noNums = Render(src, 60, new MarkdownRenderOptions(CodeLineNumbers: false));
-        var noNumBody = noNums.Where(r => r.Ink == Ink.Code).ToArray();
-        Require(!noNumBody[1].Text.Contains("2 ▏", StringComparison.Ordinal), "CodeLineNumbers:false hides line numbers");
-        Require(noNumBody[0].Text.StartsWith("▎ ", StringComparison.Ordinal), "line highlight marker remains when line numbers off");
+        const string psCmd = """
+            ```powershell
+            takeown /f "C:\tmp\demo" /a
+            Remove-Item "C:\tmp\demo" -Force
+            ```
+            """;
+        var psRows = Render(psCmd, 80).Where(r => r.Ink == Ink.Code).ToArray();
+        Eq(2, psRows.Length, "2 powershell command lines");
+        Eq("takeown /f \"C:\\tmp\\demo\" /a", psRows[0].Text, "powershell command line 1 has zero line-number prefix");
+        Eq("Remove-Item \"C:\\tmp\\demo\" -Force", psRows[1].Text, "powershell command line 2 has zero line-number prefix");
     }
 
     private static void DefinitionListsFootnotesTocAndAlignment()

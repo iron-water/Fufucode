@@ -138,7 +138,6 @@ internal sealed record FuiSettings
     public string GraphicsMode { get; init; } = "auto";
     public bool MarkdownTypographer { get; init; }
     public bool MarkdownNumberedHeadings { get; init; }
-    public bool MarkdownCodeLineNumbers { get; init; } = true;
     public IReadOnlyDictionary<string, string> Keybindings { get; init; } = FuiKeyBindingCatalog.DefaultBindings;
     /// <summary>Preserves unknown future JSON fields on read/write round-trips for forward compatibility.</summary>
     internal IReadOnlyDictionary<string, string>? ExtraJsonFields { get; init; }
@@ -457,7 +456,6 @@ internal sealed class FuiSettingsStore
             GraphicsMode = graphicsMode,
             MarkdownTypographer = ReadBool(root, "markdownTypographer", false),
             MarkdownNumberedHeadings = ReadBool(root, "markdownNumberedHeadings", false),
-            MarkdownCodeLineNumbers = ReadBool(root, "markdownCodeLineNumbers", true),
             Keybindings = normalizedKeys,
             ExtraJsonFields = extraJson
         });
@@ -619,7 +617,6 @@ internal sealed class FuiSettingsStore
             writer.WriteString("graphicsMode", settings.GraphicsMode);
             writer.WriteBoolean("markdownTypographer", settings.MarkdownTypographer);
             writer.WriteBoolean("markdownNumberedHeadings", settings.MarkdownNumberedHeadings);
-            writer.WriteBoolean("markdownCodeLineNumbers", settings.MarkdownCodeLineNumbers);
             writer.WriteStartObject("keybindings");
             foreach (var action in FuiKeyBindingCatalog.All)
             {

@@ -133,7 +133,7 @@ internal sealed partial class TuiController
 
     public int? TakeScrollTarget() { var target = _scrollTarget; _scrollTarget = null; return target; }
     public void ScrollTo(int scroll) => _scroll = scroll;
-    private void Error(string message) { AppendLine("error", message); _scroll = 0; Dirty = true; }
+    private void Error(string message) { AppendLine("error", message); _scroll = 0; MarkUserScrollChanged(); Dirty = true; }
 
     private void Begin(string id, Func<CancellationToken, Task<Result>> work, bool cancellable = false)
     {
@@ -354,7 +354,11 @@ internal sealed partial class TuiController
                 var toolIndex = _lines.Count;
                 AppendLine("tool", toolResult.Output ?? "", tool: toolResult, images: result.Images);
                 _toolOverrides[toolIndex] = "compact";
-                if (!done.PreemptedByApproval) _scroll = 0;
+                if (!done.PreemptedByApproval && !ShouldPreserveTranscriptViewport)
+                {
+                    _scroll = 0;
+                    MarkUserScrollChanged();
+                }
             }
             if (result.Action?.Notice is { Length: > 0 } notice)
             {
@@ -439,6 +443,9 @@ internal sealed partial class TuiController
         _lastFoldedPasteToken = null;
         _lineSources.AddRange(HistorySources(next));
         _scroll = 0; _unseenLines = 0; _scrollTarget = null; _busy = false; _status = "就绪"; _transcriptGeneration++;
+        _tokenSpeed.Reset();
+        ResetSidebarContextState();
+        MarkUserScrollChanged();
         _sidePanelScroll = 0; _rightPanelScroll = 0; _sidebarChangesReport = null;
         _queuedEntries.Clear(); _backgroundCommands.Clear(); _transcriptSelection = null;
         _selectingTranscript = false; _liveThinkingLine = null; _liveWorkingLabel = null;
@@ -1202,6 +1209,10 @@ internal sealed partial class TuiController
         TakeComposerText();
         AppendLine("user", rawText);
         _scroll = 0;
+        _unseenLines = 0;
+        _transcriptSelection = null;
+        _selectingTranscript = false;
+        MarkUserScrollChanged();
         var workingDir = _active.Project;
         lock (_shellDockGate)
         {

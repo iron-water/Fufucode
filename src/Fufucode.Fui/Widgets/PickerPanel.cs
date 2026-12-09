@@ -93,6 +93,7 @@ internal static class PickerPanel
             : -1;
         var controlHits = new List<PickerControlHit>();
         var innerWidth = Math.Max(1, columns - 4);
+        var rightAlignSlash = overlay.Kind == FuiOverlayKind.Slash;
         for (var i = 0; i < visible; i++)
         {
             var index = start + i;
@@ -100,7 +101,8 @@ internal static class PickerPanel
             var choice = overlay.Items[index];
             var isGroup = FuiChoiceGroups.IsGroup(choice);
             var baseInk = isGroup ? Ink.GroupHeader : active ? Ink.Selection : jobView ? FuiAgentActivityRoster.InkFor(choice) : Ink.Plain;
-            var rowSpans = BuildItemSpans(choice, index, startRow + i + 1, 2, innerWidth, active && !isGroup, baseInk, controlHits);
+            var rowSpans = BuildItemSpans(choice, index, startRow + i + 1, 2, innerWidth, active && !isGroup, baseInk, controlHits,
+                rightAlignSplitLabel: rightAlignSlash && !isGroup);
             rows[i + 1] = FramedSpans(rowSpans, columns, baseInk, showScrollbar, i == thumbIdx);
         }
         if (hasDetail) rows[visible + 1] = Framed("  " + detail, columns, Ink.Quiet);
@@ -132,13 +134,19 @@ internal static class PickerPanel
         }
         var visible = Math.Min(count, rows.Length - 1);
         var start = Math.Clamp(selected - visible / 2, 0, Math.Max(0, count - visible));
+        var rightAlignSlash = overlay.Kind == FuiOverlayKind.Slash;
         for (var i = 0; i < visible; i++)
         {
             var index = start + i;
             var item = overlay.Items[index];
             var isGroup = FuiChoiceGroups.IsGroup(item);
-            rows[i + 1] = new(TerminalText.Clip((index == selected && !isGroup ? "▸ " : "  ") + Label(item, columns),
-                columns), isGroup ? Ink.GroupHeader : index == selected ? Ink.Selection : Ink.Plain);
+            var prefix = index == selected && !isGroup ? "▸ " : "  ";
+            var contentW = Math.Max(1, columns - 2);
+            var body = rightAlignSlash && !isGroup
+                ? FormatRightAlignedSplitLabel(Label(item, contentW), contentW, rightMargin: 0)
+                : Label(item, columns);
+            rows[i + 1] = new(TerminalText.Clip(prefix + body, columns),
+                isGroup ? Ink.GroupHeader : index == selected ? Ink.Selection : Ink.Plain);
         }
         return visible;
     }
@@ -267,7 +275,8 @@ internal static class PickerPanel
                     : Ink.Plain;
             var leftSpans = choice is null
                 ? [new StyledSpan(new string(' ', leftWidth), Ink.Plain)]
-                : BuildItemSpans(choice, index, startRow + i + 1, 2, leftWidth, active && !isGroup, ink, controlHits);
+                : BuildItemSpans(choice, index, startRow + i + 1, 2, leftWidth, active && !isGroup, ink, controlHits,
+                    rightAlignSplitLabel: isSlashDocs && !isGroup);
             rows[i + 1] = SplitRowSpans(leftSpans, right, columns, leftWidth, ink, showScrollbar && hasItem, i == thumbIdx,
                 rightSpans, showDetailScrollbar, i == detailThumbIdx);
         }
@@ -295,7 +304,8 @@ internal static class PickerPanel
         int width,
         bool active,
         Ink baseInk,
-        List<PickerControlHit> hits)
+        List<PickerControlHit> hits,
+        bool rightAlignSplitLabel = false)
     {
         var prefix = active ? "▸ " : "  ";
         var ctrl = choice.Control;
@@ -304,6 +314,13 @@ internal static class PickerPanel
 
         if (ctrl is null)
         {
+            if (rightAlignSplitLabel)
+            {
+                var rightMargin = width >= 12 ? 1 : 0;
+                var aligned = FormatRightAlignedSplitLabel(Label(choice, contentWidth), contentWidth, rightMargin);
+                var rowText = Pad(TerminalText.Clip(prefix + aligned, width), width);
+                return [new(rowText, baseInk)];
+            }
             var text = Pad(TerminalText.Clip(prefix + Label(choice, contentWidth), width), width);
             return [new(text, baseInk)];
         }
@@ -664,6 +681,31 @@ internal static class PickerPanel
             TerminalText.Clip($"…{position.Depth} ", indentBudget);
         var marker = position.Expanded switch { true => "▾ ", false => "▸ ", null => "· " };
         return indent + marker + name;
+    }
+
+    private static string FormatRightAlignedSplitLabel(string rawLabel, int contentWidth, int rightMargin)
+    {
+        var sep = rawLabel.IndexOf("  ", StringComparison.Ordinal);
+        if (sep <= 0) return TerminalText.Clip(rawLabel, contentWidth);
+        var leftPart = rawLabel[..sep];
+        var rightPart = rawLabel[(sep + 2)..].TrimStart();
+        if (rightPart.Length == 0) return TerminalText.Clip(leftPart, contentWidth);
+
+        var avail = Math.Max(1, contentWidth - rightMargin);
+        var leftClipped = TerminalText.Clip(leftPart, avail);
+        var leftW = TerminalText.Width(leftClipped);
+        var rawRightW = TerminalText.Width(rightPart);
+        var minGap = leftW + 1 + rawRightW == avail ? 1 : (avail - leftW >= 4 ? 2 : 1);
+        var maxRightW = avail - leftW - minGap;
+        if (maxRightW <= 0)
+            return leftClipped + new string(' ', Math.Max(0, contentWidth - leftW));
+
+        var rightClipped = TerminalText.Clip(rightPart, maxRightW);
+        var rightW = TerminalText.Width(rightClipped);
+        var gap = Math.Max(minGap, avail - leftW - rightW);
+        var used = leftW + gap + rightW;
+        var trailing = Math.Max(0, contentWidth - used);
+        return leftClipped + new string(' ', gap) + rightClipped + new string(' ', trailing);
     }
 
     private static string Pad(string text, int width)
