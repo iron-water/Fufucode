@@ -236,7 +236,7 @@ public partial class MainWindow
             if (placement.Position == UiActionPosition.Hidden) continue;
             // Hide missing capabilities, but keep an executing action mounted while its command is disabled.
             if (action.HideWhenUnavailable && action.DisabledReason?.Invoke() is not null) continue;
-            // 会话岛专用位置：磁贴由 BuildSessionIsland 统一渲染，不进顶栏/菜单。
+            // 会话岛专用位置：磁贴由 SessionIsland 统一渲染，不进顶栏/菜单。
             if (placement.Position == UiActionPosition.SessionIsland) continue;
             var effective = placement.Position;
             if (menus.TryGetValue(effective, out var menu))
@@ -356,7 +356,7 @@ public partial class MainWindow
             more.Flyout = menus[position]; panel.Children.Add(more);
         }
         _chatPage.SetHeaderMenu(menus[UiActionPosition.HeaderMenu]);
-        BuildSessionIsland(settings, _actions.Actions);
+        BuildSessionIsland();
         RefreshStatusLabels();
     }
     private void RefreshStatusLabels()

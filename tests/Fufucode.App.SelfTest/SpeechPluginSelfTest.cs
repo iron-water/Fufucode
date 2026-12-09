@@ -50,7 +50,7 @@ internal static class SpeechPluginSelfTest
             Check(chat.SpeechService is null,
                 "未安装时对话页没有朗读服务，消息操作条据此隐藏喇叭按钮");
 
-            using (var subscription = new MainWindow.SpeechSubscription())
+            using (var subscription = new Fufucode.App.Views.SpeechSubscription())
             {
                 var dialog = window.BuildSpeechSettingsDialog(subscription);
                 var texts = dialog.GetLogicalDescendants().OfType<TextBlock>()
@@ -74,7 +74,7 @@ internal static class SpeechPluginSelfTest
                 "登记服务后设置可用；暂停仍按真实播放状态判断");
             Check(ReferenceEquals(chat.SpeechService, probe),
                 "登记服务后对话页拿到真实服务，显示朗读按钮");
-            using (var subscription = new MainWindow.SpeechSubscription())
+            using (var subscription = new Fufucode.App.Views.SpeechSubscription())
             {
                 var dialog = window.BuildSpeechSettingsDialog(subscription);
                 Check(dialog.GetLogicalDescendants().OfType<NumericUpDown>().Any() &&

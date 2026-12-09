@@ -22,7 +22,7 @@ public partial class MainWindow
         WorkMode == AppPage.Graph ? _graphWorkspace?.Service.ReadSnapshot().ProjectId : _host?.Current.Project.Id;
 
     private bool HasProjectGraph(ProjectRecord project) => _graphProjects.ContainsKey(project.Id) ||
-        MetadataOrMock().GetPreference("workspace-graph:" + project.Id) == "created" ||
+        SessionsOverview.MetadataOrMock().GetPreference("workspace-graph:" + project.Id) == "created" ||
         File.Exists(RebirthPaths.Database(GraphLayout.Root, project.Path));
 
     private Task NewWorkspaceAsync() => WorkMode == AppPage.Graph ? NewGraphAsync() : NewChatAsync();
@@ -52,10 +52,10 @@ public partial class MainWindow
         var picker = new Button { Content = "选择所属项目", HorizontalAlignment = HorizontalAlignment.Left };
         AutomationProperties.SetAutomationId(picker, "graph-project-picker");
         var menu = new MenuFlyout();
-        foreach (var project in OverviewProjects())
+        foreach (var project in SessionsOverview.Projects())
         {
             var selected = project;
-            var item = new MenuItem { Header = Organization().Project(project).Name };
+            var item = new MenuItem { Header = SessionsOverview.Organization().Project(project).Name };
             item.Click += async (_, _) => await SwitchProjectAsync(selected.Path);
             menu.Items.Add(item);
         }

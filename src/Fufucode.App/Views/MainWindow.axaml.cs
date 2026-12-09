@@ -1382,7 +1382,7 @@ public partial class MainWindow : Window
         try
         {
             ShowFromTray();
-            await ActivateOverviewSessionAsync(session);
+            await SessionsOverview.ActivateSessionAsync(session);
             await NavigateWorkspaceAsync(AppPage.Chat);
         }
         catch (Exception error)

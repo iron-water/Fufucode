@@ -473,7 +473,7 @@ public partial class MainWindow
             var name = organization.Project(project).Name;
             // 只有还没有用户消息的新会话才能改项目；发送第一条后不再显示项目切换。
             var canChange = !HasUserMessage(_host.Current.Session);
-            var scratch = ScratchProject();
+            var scratch = SessionsOverview.ScratchProject();
             var isScratch = scratch?.Id == project.Id;
             return new Views.ChatPage.SessionContextInfo(
                 isScratch ? null : project.Id, isScratch ? "无项目" : string.IsNullOrWhiteSpace(name) ? Path.GetFileName(project.Path) : name,
@@ -482,7 +482,7 @@ public partial class MainWindow
         _chatPage.ChangeProjectRequested = async () =>
         {
             if (_host is null) return;
-            var projects = OverviewProjects()
+            var projects = SessionsOverview.Projects()
                 .Select(project => (project.Id, new SessionOrganization(_host.Manager.Metadata).Project(project).Name))
                 .ToArray();
             await _chatPage.ShowProjectPickerAsync(projects, _host.Current.Session.ProjectId, async id =>
@@ -528,7 +528,7 @@ public partial class MainWindow
     }
 
     private bool HasUserMessage(Fufucode.Core.SessionRecord session) =>
-        SessionPresence.HasUserMessage(MetadataOrMock(), session);
+        SessionPresence.HasUserMessage(SessionsOverview.MetadataOrMock(), session);
 
     private void AttachWorkspaceContext(MainViewModel vm)
     {
@@ -537,7 +537,7 @@ public partial class MainWindow
         vm.ProjectRootPath = Path.GetFullPath(path);
         try
         {
-            var project = MetadataOrMock().TryGetProject(path);
+            var project = SessionsOverview.MetadataOrMock().TryGetProject(path);
             if (vm.IsGraphPage || project is not null && HasProjectGraph(project)) EnsureGraphProject(path);
             else
             {
@@ -637,14 +637,14 @@ public partial class MainWindow
         };
         vm.Settings.StorageContent = _storagePage;
         // 设置 → 已归档：项目/会话归档管理。宿主更换或数据根变化时重建控件。
-        var metadata = MetadataOrMock();
+        var metadata = SessionsOverview.MetadataOrMock();
         var createdArchive = false;
         if (_archivePage is null ||
             !string.Equals(_archiveStorePath, metadata.DatabasePath, StringComparison.OrdinalIgnoreCase))
         {
             _archivePage = new Features.Archive.ArchivePage(new Features.Archive.ArchiveViewModel(
                 metadata,
-                record => ActivateOverviewSessionAsync(record),
+                record => SessionsOverview.ActivateSessionAsync(record),
                 path => SwitchProjectAsync(path),
                 NotifySessionChanged));
             _archiveStorePath = metadata.DatabasePath;
