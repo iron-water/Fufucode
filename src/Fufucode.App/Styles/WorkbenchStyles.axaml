@@ -588,7 +588,7 @@
   <Style Selector="Border.settingsContentHost">
     <Setter Property="Background" Value="Transparent"/>
     <Setter Property="CornerRadius" Value="{DynamicResource ControlCornerRadius}"/>
-    <Setter Property="Padding" Value="24,20,20,24"/>
+    <Setter Property="Padding" Value="24,20,20,0"/>
     <Setter Property="RenderTransform" Value="translate(0,0)"/>
     <!-- 分类切换淡入+上滑（Win11 设置同款 ~160ms），由 AnimateContentIn 复位触发。
          TransformOperationsTransition 要求 RenderTransform 为 TransformOperations。 -->

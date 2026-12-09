@@ -264,7 +264,8 @@ public static class HeadlessUiRunner
             if (settingsPage is not null) settingsVm.OpenPage(settingsPage);
             await Dispatcher.UIThread.InvokeAsync(() => window.UpdateLayout(), DispatcherPriority.Background);
         }
-        if (settingsScroll > 0 && window.FindControl<ScrollViewer>("SettingsScroller") is { } settingsScroller)
+        if (settingsScroll > 0 && window.GetVisualDescendants().OfType<ScrollViewer>()
+                .FirstOrDefault(viewer => viewer.Name == "SettingsScroller") is { } settingsScroller)
         {
             settingsScroller.Offset = new Vector(0, settingsScroll);
             await Dispatcher.UIThread.InvokeAsync(() => window.UpdateLayout(), DispatcherPriority.Background);

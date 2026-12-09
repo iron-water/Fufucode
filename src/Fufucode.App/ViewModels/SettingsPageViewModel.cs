@@ -389,7 +389,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
         {
             // 无搜索：一级侧栏只列「基础类 + 大功能 + 『其他』占位」；
             // Other 里的二级功能收纳在占位项的内容区。
-            foreach (var item in EnumerateSidebarItems(_navStore.Current))
+            foreach (var item in EnumerateSidebarItems(_navStore.Current, IsCategoryAvailable))
                 FilteredCategories.Add(item);
         }
         else
@@ -397,7 +397,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
             // 跨层级搜索：命中条目（含 Other）按目录顺序平铺，方便定位。
             foreach (var definition in SettingsNavCatalog.All)
             {
-                if (!SettingsNavLayout.Matches(definition, term)) continue;
+                if (!IsCategoryAvailable(definition.Id) || !SettingsNavLayout.Matches(definition, term)) continue;
                 FilteredCategories.Add(ToCategory(definition, _navStore.Current));
             }
         }

@@ -48,7 +48,8 @@ public static class SettingsDestinationSelfTest
             File.WriteAllText(Path.Combine(navRoot, "settings-nav.json"),
                 """{"version":1,"promoted":[],"demoted":["browser","terminal","files","automation","marketplace"]}""");
             vm.AttachNavPreference(navRoot);
-            var demoted = new[] { "browser", "terminal", "files", "automation", "marketplace" };
+            // 无打开项目时「Graph 与自主开发」整项隐藏，不出现在任何一侧。
+            var demoted = new[] { "browser", "terminal", "files", "marketplace" };
             Check(demoted.All(id => vm.FilteredCategories.All(category => category.Id != id)) &&
                 demoted.All(id => vm.Categories.All(category => category.Id != id)),
                 "收纳后的大功能不再出现在一级侧栏（偏好晚到也立即重排）");
@@ -64,7 +65,7 @@ public static class SettingsDestinationSelfTest
                 "配置文件是独立左栏页面，不再依赖二级导航");
             vm.SelectedCategory = vm.Categories.Single(category => category.Id == "appearance");
             vm.SelectedCategory = vm.Categories.Single(category => category.Id == "appearance");
-            vm.SearchText = "代理";
+            vm.SearchText = "proxy";
             Check(vm.FilteredCategories.Count == 1 && vm.ShowNetwork && vm.ShowProxyRow && !vm.ShowEndpointRow,
                 "搜索同时过滤分类与不匹配控件行");
             vm.SearchText = "does-not-exist";

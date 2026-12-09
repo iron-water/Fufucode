@@ -544,6 +544,7 @@ public partial class MainWindow
                 _graphWorkspace = null;
                 _graphMainHost.Child = null;
                 foreach (var slot in _graphPanelSlots.Values) slot.Child = null;
+                vm.Settings.GraphSettingsContent = null;
             }
         }
         catch (Exception error) when (!vm.IsGraphPage &&
@@ -553,6 +554,7 @@ public partial class MainWindow
             _graphWorkspace = null;
             _graphMainHost.Child = null;
             foreach (var slot in _graphPanelSlots.Values) slot.Child = null;
+            vm.Settings.GraphSettingsContent = null;
             vm.Timeline.AddNotification("项目地图暂不可用：" + error.Message);
         }
         vm.Timeline.ResolveReferencedFiles(vm.ProjectRootPath);

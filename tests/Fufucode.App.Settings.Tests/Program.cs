@@ -108,9 +108,14 @@ try
 
     var demoteVm = new SettingsPageViewModel();
     demoteVm.AttachNavPreference(Path.Combine(root, "vm-demote"));
-    demoteVm.ToggleNavTierCommand.Execute(demoteVm.Categories.Single(c => c.Id == "automation"));
-    Check(!demoteVm.Categories.Any(c => c.Id == "automation") &&
-          demoteVm.OtherHubItems.Single(c => c.Id == "automation").Tier == SettingsNavTier.Other,
+    Check(!demoteVm.Categories.Any(c => c.Id == "automation") && !demoteVm.OtherHubItems.Any(c => c.Id == "automation"),
+        "无打开项目时隐藏「Graph 与自主开发」");
+    demoteVm.GraphSettingsContent = new object();
+    Check(demoteVm.Categories.Any(c => c.Id == "automation"), "有 Graph 设置内容时显示「Graph 与自主开发」");
+    demoteVm.GraphSettingsContent = null;
+    demoteVm.ToggleNavTierCommand.Execute(demoteVm.Categories.Single(c => c.Id == "terminal"));
+    Check(!demoteVm.Categories.Any(c => c.Id == "terminal") &&
+          demoteVm.OtherHubItems.Single(c => c.Id == "terminal").Tier == SettingsNavTier.Other,
         "大功能降级命令把条目收纳进其他");
     demoteVm.ToggleNavTierCommand.Execute(demoteVm.Categories.Single(c => c.Id == "appearance"));
     Check(demoteVm.Categories.Single(c => c.Id == "appearance").Tier == SettingsNavTier.Basic,
@@ -211,7 +216,7 @@ try
     // ================= 4. 跨层级搜索过滤 =================
     static string[] Matches(string term) => SettingsNavCatalog.All
         .Where(item => SettingsNavLayout.Matches(item, term)).Select(item => item.Id).ToArray();
-    Check(Matches("代理").SequenceEqual(new[] { "network" }),
+    Check(Matches("proxy").SequenceEqual(new[] { "network" }),
         "搜索命中基础类条目");
     // 高级页的 FUMO 命令解释器设置同样以 shell 为关键词，跨层级同时命中。
     Check(Matches("shell").SequenceEqual(new[] { "advanced", "terminal" }), "搜索命中大功能条目");
@@ -229,8 +234,8 @@ try
     Check(searchVm.OtherHubItems.Any(c => c.Id == "notifications"),
         "「其他」内容区列出二级功能入口");
     Check(searchVm.FilteredCategories.Count ==
-          SettingsNavCatalog.All.Count(d => SettingsNavPreference.Empty.EffectiveTier(d.Id) != SettingsNavTier.Other) + 1,
-        "侧栏总数 = 一级条目 + 占位项");
+          SettingsNavCatalog.All.Count(d => d.Id != "automation" && SettingsNavPreference.Empty.EffectiveTier(d.Id) != SettingsNavTier.Other) + 1,
+        "侧栏总数 = 一级条目（无项目时不含 Graph）+ 占位项");
     Check(searchVm.Categories.Any(c => c.Id == "appearance") &&
           searchVm.OtherHubItems.Any(c => c.Id == "functions"),
         "侧栏一级包含外观，「其他」包含会话与消息");
