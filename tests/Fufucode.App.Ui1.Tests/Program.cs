@@ -149,6 +149,119 @@ FindButton("kernel-restore-5")!.RaiseEvent(new Avalonia.Interactivity.RoutedEven
 Check(Harness.Pump(() => restored.Count == 1) && restored[0] == "bbbbbbbbbbbbbbbb", "内核时间线：点还原到此还原的是该检查点");
 grid.Children.Remove(timelineView);
 
+// ─────────────────────────────────────────────────────────────
+// 6. 内存与空闲 GPU 优化回归
+// ─────────────────────────────────────────────────────────────
+
+// 6a. 按主机内存自适应的 Skia GPU 缓存与语法高亮缓存档位
+const long GiB = 1024L * 1024 * 1024;
+const long MiB = 1024L * 1024;
+Check(Fufucode.App.Integration.MemoryProfile.RecommendedSkiaGpuCacheBytes(8 * GiB, false) == 32 * MiB &&
+      Fufucode.App.Integration.MemoryProfile.RecommendedSkiaGpuCacheBytes(8 * GiB, true) == 16 * MiB &&
+      Fufucode.App.Integration.MemoryProfile.RecommendedSkiaGpuCacheBytes(16 * GiB, false) == 48 * MiB &&
+      Fufucode.App.Integration.MemoryProfile.RecommendedSkiaGpuCacheBytes(32 * GiB, false) == 64 * MiB &&
+      Fufucode.App.Integration.MemoryProfile.RecommendedSkiaGpuCacheBytes(64 * GiB, false) == 96 * MiB &&
+      Fufucode.App.Integration.MemoryProfile.RecommendedSkiaGpuCacheBytes(128 * GiB, false) == 128 * MiB,
+    "MEM：Skia GPU 缓存上限按主机内存档位与低内存模式自适应");
+Check(Fufucode.App.Integration.MemoryProfile.RecommendedSyntaxGrammarCacheCapacity(8 * GiB, false) == 4 &&
+      Fufucode.App.Integration.MemoryProfile.RecommendedSyntaxGrammarCacheCapacity(8 * GiB, true) == 3 &&
+      Fufucode.App.Integration.MemoryProfile.RecommendedSyntaxGrammarCacheCapacity(32 * GiB, false) == 12 &&
+      Fufucode.App.Integration.MemoryProfile.RecommendedSyntaxGrammarCacheCapacity(64 * GiB, false) == 16,
+    "MEM：语法高亮 grammar 缓存容量按主机内存自适应");
+
+// 6b. 静态图标解析：直接赋 Geometry，不创建 DynamicResource 绑定
+var iconProbe = new PathIcon();
+var fallbackBinding = IconResources.Apply(iconProbe, "Icon.Add");
+Check(fallbackBinding is null && iconProbe.Data is Geometry,
+    "MEM：IconResources.Apply 直接命中静态 Geometry，不挂 DynamicResource 订阅");
+
+// 6c. SyntaxHighlighter 单 Registry 明暗切换 + 高水位滞回清理
+try
+{
+    var darkSpans = SyntaxHighlighter.Highlight("public sealed class Demo { int x = 1; }", "cs", dark: true);
+    var lightSpans = SyntaxHighlighter.Highlight("public sealed class Demo { int x = 1; }", "cs", dark: false);
+    Check(darkSpans is { Count: 1 } && lightSpans is { Count: 1 } &&
+          darkSpans[0].Any(s => s.Color is not null) && lightSpans[0].Any(s => s.Color is not null) &&
+          !darkSpans[0].Select(s => s.Color).SequenceEqual(lightSpans[0].Select(s => s.Color)),
+        "MEM：SyntaxHighlighter 单 Registry 下深/浅色主题各自产出正确调色板");
+
+    SyntaxHighlighter.MaxGrammarsOverrideForTesting = 1;
+    foreach (var ext in new[] { "cs", "js", "py", "json", "xml", "yaml", "css", "sql" })
+        _ = SyntaxHighlighter.Highlight("value = 1", ext, dark: true);
+    Check(SyntaxHighlighter.CachedGrammarCount <= 5,
+        $"MEM：SyntaxHighlighter grammar 缓存受高水位限制（当前={SyntaxHighlighter.CachedGrammarCount}）");
+}
+finally
+{
+    SyntaxHighlighter.MaxGrammarsOverrideForTesting = 0;
+}
+
+// 6d. CollapsiblePanel 折叠态不挂载可视子树，展开时挂载、再折叠卸载
+var previousPerf = Fufucode.App.Integration.MemoryProfile.Current;
+Fufucode.App.Integration.MemoryProfile.Apply(previousPerf with { DisableVisualEffects = true });
+try
+{
+    var innerText = new TextBlock { Text = "collapsible-inner-probe" };
+    var panel = new Fufucode.App.Views.CollapsiblePanel { Content = innerText, IsExpanded = false };
+    grid.Children.Add(panel);
+    Harness.PumpTicks(4);
+    Check(!panel.IsVisible && !panel.GetVisualDescendants().Contains(innerText),
+        "MEM：CollapsiblePanel 初始折叠态隐藏且不把子控件挂进可视树");
+
+    panel.IsExpanded = true;
+    Harness.PumpTicks(4);
+    Check(panel.IsVisible && panel.GetVisualDescendants().Contains(innerText),
+        "MEM：CollapsiblePanel 展开后即时挂载子控件到可视树");
+
+    panel.IsExpanded = false;
+    Harness.PumpTicks(4);
+    Check(!panel.IsVisible && !panel.GetVisualDescendants().Contains(innerText),
+        "MEM：CollapsiblePanel 重新折叠后从可视树卸载子控件");
+
+    panel.IsExpanded = true;
+    Harness.PumpTicks(4);
+    Check(panel.IsVisible && panel.GetVisualDescendants().Contains(innerText),
+        "MEM：CollapsiblePanel 二次展开无重复逻辑父级错误且正常挂载");
+    grid.Children.Remove(panel);
+}
+finally
+{
+    Fufucode.App.Integration.MemoryProfile.Apply(previousPerf);
+}
+
+// 6e. 窗口最小化与后台失焦时暂停脉冲/活动动画计时器，恢复后重新启动
+var prevSelfTest = Fufucode.App.Program.SelfTestMode;
+var prevMotionSelfTest = Fufucode.App.Program.NativeMotionSelfTest;
+Fufucode.App.Program.SelfTestMode = true;
+Fufucode.App.Program.NativeMotionSelfTest = true;
+try
+{
+    var focusBorder = new Fufucode.App.Views.ComposerFocusBorder();
+    var orbit = new Fufucode.App.Views.SessionOrbit { Stroke = Brushes.DeepSkyBlue };
+    var dots = new Fufucode.App.Views.ActivityDots();
+    var animHost = new StackPanel { Children = { focusBorder, orbit, dots } };
+    grid.Children.Add(animHost);
+    Harness.PumpTicks(4);
+    Check((Fufucode.App.Views.Motion.Reduced || focusBorder.IsPulseRunning) && orbit.IsAnimationRunning && dots.IsAnimationRunning,
+        $"GPU：正常窗口态下呼吸边框/轨迹/活动点动画正常运行（pulse={focusBorder.IsPulseRunning}, orbit={orbit.IsAnimationRunning}, dots={dots.IsAnimationRunning}）");
+
+    window.WindowState = WindowState.Minimized;
+    Harness.PumpTicks(4);
+    Check(!focusBorder.IsPulseRunning && !orbit.IsAnimationRunning && !dots.IsAnimationRunning,
+        $"GPU：窗口最小化后全部空闲动画计时器立即停表（pulse={focusBorder.IsPulseRunning}, orbit={orbit.IsAnimationRunning}, dots={dots.IsAnimationRunning}）");
+
+    window.WindowState = WindowState.Normal;
+    Harness.PumpTicks(4);
+    Check((Fufucode.App.Views.Motion.Reduced || focusBorder.IsPulseRunning) && orbit.IsAnimationRunning && dots.IsAnimationRunning,
+        $"GPU：窗口恢复后动画计时器自动恢复（pulse={focusBorder.IsPulseRunning}, orbit={orbit.IsAnimationRunning}, dots={dots.IsAnimationRunning}）");
+    grid.Children.Remove(animHost);
+}
+finally
+{
+    Fufucode.App.Program.SelfTestMode = prevSelfTest;
+    Fufucode.App.Program.NativeMotionSelfTest = prevMotionSelfTest;
+}
+
 window.Close();
 
 Console.WriteLine();

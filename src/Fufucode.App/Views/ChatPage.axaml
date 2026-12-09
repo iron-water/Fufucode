@@ -22,7 +22,7 @@
             <!-- 图标已表达重命名动作，去掉重复提示，名称保留给无障碍读取。 -->
             <Button Grid.Column="1" Classes="iconButton" Command="{Binding Sidebar.BeginRenameCommand}"
                     IsVisible="{Binding Sidebar.IsReal}" AutomationProperties.Name="重命名会话">
-              <PathIcon Data="{DynamicResource Icon.Edit}" Width="16" Height="16" Foreground="{DynamicResource AppAccent}"/>
+              <PathIcon Data="{StaticResource Icon.Edit}" Width="16" Height="16" Foreground="{DynamicResource AppAccent}"/>
             </Button>
             <TextBox x:Name="RenameBox" Grid.ColumnSpan="2" MaxWidth="360" HorizontalAlignment="Stretch"
                      Text="{Binding Sidebar.RenameDraft}" IsVisible="{Binding Sidebar.IsRenaming}" KeyDown="RenameBox_KeyDown"/>
@@ -35,14 +35,14 @@
         <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
           <!-- 会话后端由顶栏会话岛展示（图标 + 名称），这里不再重复徽标。 -->
           <Button x:Name="HeaderActionsButton" Classes="iconButton" AutomationProperties.Name="会话操作" ToolTip.Tip="会话操作">
-            <PathIcon Data="{DynamicResource Icon.More}" Width="16" Height="16" Foreground="{DynamicResource AppAccent}"/>
+            <PathIcon Data="{StaticResource Icon.More}" Width="16" Height="16" Foreground="{DynamicResource AppAccent}"/>
           </Button>
           <Button Classes="iconButton" Click="FindConversation_Click" AutomationProperties.Name="在会话中查找" ToolTip.Tip="在会话中查找">
-            <PathIcon Data="{DynamicResource Icon.Search}" Width="16" Height="16" Foreground="{DynamicResource AppAccent}"/>
+            <PathIcon Data="{StaticResource Icon.Search}" Width="16" Height="16" Foreground="{DynamicResource AppAccent}"/>
           </Button>
           <Button x:Name="SessionDetailsButton" Classes="iconButton"
                   AutomationProperties.Name="会话详情" ToolTip.Tip="会话详情">
-            <PathIcon Data="{DynamicResource Icon.Info}" Width="16" Height="16" Foreground="{DynamicResource AppAccent}"/>
+            <PathIcon Data="{StaticResource Icon.Info}" Width="16" Height="16" Foreground="{DynamicResource AppAccent}"/>
             <Button.Flyout>
               <Flyout Placement="BottomEdgeAlignedRight">
                 <StackPanel MinWidth="240" MaxWidth="360" Spacing="12" Margin="8">
@@ -118,7 +118,7 @@
                     </Grid>
                     <Border Grid.Column="1" Classes="avatar" AutomationProperties.AutomationId="MSG-USER-AVATAR" Width="24" Height="24" CornerRadius="{DynamicResource AppCornerAvatarUser}" VerticalAlignment="Top" IsVisible="{DynamicResource UiShowAvatars}"
                             Background="{DynamicResource AppAccentSubtle}">
-                      <PathIcon Data="{DynamicResource Icon.Person}" Width="14" Height="14"
+                      <PathIcon Data="{StaticResource Icon.Person}" Width="14" Height="14"
                                 Foreground="{DynamicResource AppAccent}"/>
                     </Border>
                   </Grid>
@@ -137,7 +137,7 @@
                   <Border Grid.Column="0" Classes="avatar" AutomationProperties.AutomationId="MSG-ASSISTANT-AVATAR" Width="28" Height="28" CornerRadius="{DynamicResource AppCornerAvatarAssistant}" IsVisible="{DynamicResource UiShowAvatars}"
                           VerticalAlignment="Top" Margin="0,2,0,0"
                           Background="{DynamicResource AppAccentSubtle}">
-                    <PathIcon Data="{DynamicResource Icon.Sparkle}" Width="16" Height="16"
+                    <PathIcon Data="{StaticResource Icon.Sparkle}" Width="16" Height="16"
                               Foreground="{DynamicResource AppAccent}"/>
                   </Border>
                   <StackPanel Grid.Column="1" Margin="12,0,0,0" AutomationProperties.AutomationId="MSG-ASSISTANT-BUBBLE">
@@ -180,7 +180,7 @@
                                       <DockPanel LastChildFill="True">
                                         <Button DockPanel.Dock="Right" Classes="iconButton" Width="26" Height="22"
                                                 Command="{Binding CopyCommand}" AutomationProperties.Name="复制代码">
-                                          <PathIcon Data="{DynamicResource Icon.Copy}" Width="13" Height="13"
+                                          <PathIcon Data="{StaticResource Icon.Copy}" Width="13" Height="13"
                                                     Foreground="{DynamicResource AppAccent}"/>
                                         </Button>
                                         <TextBlock Classes="caption" VerticalAlignment="Center"
@@ -209,7 +209,7 @@
                                       HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
                                       Padding="10,7">
                                 <StackPanel Orientation="Horizontal" Spacing="8">
-                                  <PathIcon Data="{DynamicResource Icon.Brain}" Width="15" Height="15"
+                                  <PathIcon Data="{StaticResource Icon.Brain}" Width="15" Height="15"
                                             Foreground="{DynamicResource AppEmphasis}"/>
                                   <TextBlock Classes="caption" Text="思考过程" VerticalAlignment="Center"/>
                                   <!-- 展开态不再显示箭头（用户 2026-10-29 要求）；整行本身可点。 -->
@@ -232,7 +232,7 @@
                                       HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
                                       Padding="10,7">
                                 <Grid ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="8">
-                                  <PathIcon Grid.Column="0" Data="{DynamicResource Icon.Wrench}" Width="14" Height="14"
+                                  <PathIcon Grid.Column="0" Data="{StaticResource Icon.Wrench}" Width="14" Height="14"
                                             VerticalAlignment="Center" Foreground="{DynamicResource AppAccent}"/>
                                   <views:ActivityDots Grid.Column="1" Width="18" VerticalAlignment="Center"
                                                       IsVisible="{Binding IsActive}"/>
@@ -263,7 +263,7 @@
                                           <Button Classes="iconButton" Width="22" Height="18" Padding="0"
                                                   Click="OnCopyToolOutput" IsVisible="{Binding HasOutput}"
                                                   AutomationProperties.Name="复制工具输出">
-                                            <PathIcon Data="{DynamicResource Icon.Copy}" Width="11" Height="11"
+                                            <PathIcon Data="{StaticResource Icon.Copy}" Width="11" Height="11"
                                                       Foreground="{DynamicResource AppAccent}"/>
                                           </Button>
                                           <!-- 工具行不再显示展开箭头（用户 2026-10-29 要求）；整行可点。 -->
@@ -307,7 +307,7 @@
                             <StackPanel>
                               <!-- 头部行：wrench + 工具名 + 耗时 + 展开箭头 -->
                               <StackPanel Orientation="Horizontal" Spacing="8" Margin="12,8,12,4">
-                                <PathIcon Data="{DynamicResource Icon.Wrench}" Width="14" Height="14"
+                                <PathIcon Data="{StaticResource Icon.Wrench}" Width="14" Height="14"
                                           VerticalAlignment="Center" Foreground="{DynamicResource AppAccent}"/>
                                 <!-- 统一字阶：工具名 12.5 收敛到 12，与工具组头一致。 -->
                                 <TextBlock Classes="mono" FontSize="12" FontWeight="SemiBold" Text="{Binding ToolName}" VerticalAlignment="Center"/>
@@ -316,7 +316,7 @@
                                 <Button Classes="iconButton" Width="22" Height="18" Padding="0"
                                         Click="OnCopyToolOutput" IsVisible="{Binding HasOutput}"
                                         AutomationProperties.Name="复制工具输出">
-                                  <PathIcon Data="{DynamicResource Icon.Copy}" Width="11" Height="11"
+                                  <PathIcon Data="{StaticResource Icon.Copy}" Width="11" Height="11"
                                             Foreground="{DynamicResource AppAccent}"/>
                                 </Button>
                                           <!-- 工具行不再显示展开箭头（用户 2026-10-29 要求）；整行可点。 -->
@@ -357,7 +357,7 @@
                       <DataTemplate DataType="vm:MessageLinkViewModel" x:DataType="vm:MessageLinkViewModel">
                         <Button Classes="referenceChip" Click="OnOpenMessageLink" Margin="0,0,6,6">
                           <StackPanel Orientation="Horizontal" Spacing="6">
-                            <PathIcon Data="{DynamicResource Icon.Globe}" Width="12" Height="12"
+                            <PathIcon Data="{StaticResource Icon.Globe}" Width="12" Height="12"
                                       VerticalAlignment="Center" Foreground="{DynamicResource AppAccent}"/>
                             <TextBlock Classes="caption" Text="{Binding Title}" MaxWidth="240"
                                        TextTrimming="CharacterEllipsis"/>
@@ -375,7 +375,7 @@
                       <Button Classes="toolGroupHeader" Click="OnToggleRelatedFiles" HorizontalAlignment="Stretch"
                               HorizontalContentAlignment="Stretch" Padding="12,10" Margin="0,0,0,8">
                         <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
-                          <PathIcon Grid.Column="0" Data="{DynamicResource Icon.Document}" Width="13" Height="13"
+                          <PathIcon Grid.Column="0" Data="{StaticResource Icon.Document}" Width="13" Height="13"
                                     VerticalAlignment="Center" Foreground="{DynamicResource AppEmphasis}"/>
                           <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
                             <TextBlock Classes="metaName" Text="{Binding RelatedFilesHeaderText}"/>
@@ -392,7 +392,7 @@
                                         HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
                                         Padding="12,5">
                                   <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="6">
-                                    <PathIcon Grid.Column="0" Data="{DynamicResource Icon.Document}" Width="12" Height="12"
+                                    <PathIcon Grid.Column="0" Data="{StaticResource Icon.Document}" Width="12" Height="12"
                                               VerticalAlignment="Center" Foreground="{DynamicResource AppEmphasis}"/>
                                     <StackPanel Grid.Column="1" Spacing="1" VerticalAlignment="Center">
                                       <!-- 统一字阶：相关文件名 12.5 归入 12。 -->
@@ -428,7 +428,7 @@
                       <StackPanel>
                         <Grid ColumnDefinitions="Auto,*,Auto" Margin="12,10,12,8" ColumnSpacing="10">
                           <Border Grid.Column="0" Classes="changeIcon" Width="28" Height="28" CornerRadius="8">
-                            <PathIcon Data="{DynamicResource Icon.Edit}" Width="16" Height="16"
+                            <PathIcon Data="{StaticResource Icon.Edit}" Width="16" Height="16"
                                       Foreground="{DynamicResource AppAccent}"/>
                           </Border>
                           <StackPanel Grid.Column="1" VerticalAlignment="Center">
@@ -455,10 +455,10 @@
                                         HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
                                         Padding="12,5">
                                   <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto" ColumnSpacing="6">
-                                    <PathIcon Grid.Column="0" Data="{DynamicResource Icon.CaretDown}" Width="9" Height="9"
+                                    <PathIcon Grid.Column="0" Data="{StaticResource Icon.CaretDown}" Width="9" Height="9"
                                               VerticalAlignment="Center" Foreground="{DynamicResource AppTextSecondary}"
                                               IsVisible="{Binding IsExpanded}"/>
-                                    <PathIcon Grid.Column="0" Data="{DynamicResource Icon.CaretRight}" Width="9" Height="9"
+                                    <PathIcon Grid.Column="0" Data="{StaticResource Icon.CaretRight}" Width="9" Height="9"
                                               VerticalAlignment="Center" Foreground="{DynamicResource AppTextSecondary}"
                                               IsVisible="{Binding IsCollapsed}"/>
                                     <!-- 统一字阶：变更路径与增删计数 12.5 归入 12。 -->
@@ -472,7 +472,7 @@
                                     <Button Grid.Column="4" Classes="iconButton" Width="22" Height="22"
                                             Click="OnOpenFileInChanges"
                                             AutomationProperties.Name="在变更面板中查看此文件">
-                                      <PathIcon Data="{DynamicResource Icon.Open}" Width="11" Height="11" Foreground="{DynamicResource AppAccent}"/>
+                                      <PathIcon Data="{StaticResource Icon.Open}" Width="11" Height="11" Foreground="{DynamicResource AppAccent}"/>
                                     </Button>
                                   </Grid>
                                 </Button>
@@ -542,15 +542,15 @@
                   <!-- 入场动画挂在内层：外层负责边框与配色。 -->
                   <Grid ColumnDefinitions="Auto,*,Auto" AttachedToVisualTree="NoticeCard_Attached">
                     <PathIcon Grid.Column="0" Width="18" Height="18" Margin="0,1,0,0"
-                              Data="{DynamicResource Icon.ErrorCircle}"
+                              Data="{StaticResource Icon.ErrorCircle}"
                               Foreground="{DynamicResource MsRed}"
                               IsVisible="{Binding IsError}"/>
                     <PathIcon Grid.Column="0" Width="18" Height="18" Margin="0,1,0,0"
-                              Data="{DynamicResource Icon.Info}"
+                              Data="{StaticResource Icon.Info}"
                               Foreground="{DynamicResource AppAccent}"
                               IsVisible="{Binding IsInfo}"/>
                     <PathIcon Grid.Column="0" Width="18" Height="18" Margin="0,1,0,0"
-                              Data="{DynamicResource Icon.RecordStop}"
+                              Data="{StaticResource Icon.RecordStop}"
                               Foreground="{DynamicResource AppEmphasis}"
                               IsVisible="{Binding IsNeutral}"/>
                     <StackPanel Grid.Column="1" Margin="10,0,0,0">
@@ -563,7 +563,7 @@
                     <Button Grid.Column="2" Classes="iconButton toolButton" Width="24" Height="24" Margin="4,-4,-4,0"
                             VerticalAlignment="Top" Click="NoticeDismiss_Click"
                             AutomationProperties.Name="关闭提示">
-                      <PathIcon Data="{DynamicResource Icon.Dismiss}" Width="10" Height="10" Foreground="{DynamicResource MsRed}"/>
+                      <PathIcon Data="{StaticResource Icon.Dismiss}" Width="10" Height="10" Foreground="{DynamicResource MsRed}"/>
                     </Button>
                   </Grid>
                 </Border>
@@ -589,7 +589,7 @@
         <Button x:Name="BackToLatestButton" Classes="backToLatest"
                 Command="{Binding Timeline.ScrollToLatestSmoothCommand}">
           <StackPanel Orientation="Horizontal" Spacing="6">
-            <PathIcon Data="{DynamicResource Icon.ArrowDown}" Width="14" Height="14" Foreground="{DynamicResource AppAccent}"/>
+            <PathIcon Data="{StaticResource Icon.ArrowDown}" Width="14" Height="14" Foreground="{DynamicResource AppAccent}"/>
             <TextBlock Classes="caption" Text="{Binding Timeline.BackToLatestLabel}" VerticalAlignment="Center"/>
           </StackPanel>
         </Button>
@@ -601,7 +601,7 @@
               Width="30" Height="30" VerticalAlignment="Bottom" HorizontalAlignment="Center"
               Margin="0,0,0,10" IsVisible="False" Click="OnExpandComposer"
               AutomationProperties.Name="展开输入框">
-        <PathIcon Data="{DynamicResource Icon.ChevronUp}" Width="14" Height="14"
+        <PathIcon Data="{StaticResource Icon.ChevronUp}" Width="14" Height="14"
                   Foreground="{DynamicResource AppAccent}"/>
       </Button>
 
@@ -622,9 +622,9 @@
                       Command="{Binding Input.ToggleQueueCommand}" IsEnabled="{Binding Input.HasQueueOverflow}"
                       AutomationProperties.Name="展开或折叠排队消息">
                 <StackPanel Orientation="Horizontal" Spacing="6">
-                  <PathIcon Data="{DynamicResource Icon.ChevronUp}" Width="11" Height="11" VerticalAlignment="Center"
+                  <PathIcon Data="{StaticResource Icon.ChevronUp}" Width="11" Height="11" VerticalAlignment="Center"
                             IsVisible="{Binding Input.IsQueueExpanded}"/>
-                  <PathIcon Data="{DynamicResource Icon.ChevronDown}" Width="11" Height="11" VerticalAlignment="Center"
+                  <PathIcon Data="{StaticResource Icon.ChevronDown}" Width="11" Height="11" VerticalAlignment="Center"
                             IsVisible="{Binding !Input.IsQueueExpanded}"/>
                   <TextBlock Classes="caption" Text="{Binding Input.QueueSummary}" VerticalAlignment="Center"/>
                 </StackPanel>
@@ -669,7 +669,7 @@
               <Button DockPanel.Dock="Right" Classes="subtle" Content="恢复"
                       Command="{Binding Input.ApplyPendingRestoreCommand}"/>
               <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                <PathIcon Data="{DynamicResource Icon.History}" Width="13" Height="13"
+                <PathIcon Data="{StaticResource Icon.History}" Width="13" Height="13"
                           VerticalAlignment="Center"/>
                 <TextBlock Classes="caption" Text="{Binding Input.PendingRestoreSummary}" VerticalAlignment="Center"/>
               </StackPanel>
@@ -681,7 +681,7 @@
               <TextBlock Text="{Binding Input.ReferenceContext}" Classes="caption" TextTrimming="CharacterEllipsis" MaxLines="2" TextWrapping="Wrap"/>
             </Border>
             <Button Grid.Column="1" Classes="iconButton toolButton" VerticalAlignment="Top" Command="{Binding Input.ClearReferenceCommand}" AutomationProperties.Name="移除引用">
-              <PathIcon Data="{DynamicResource Icon.Dismiss}" Width="12" Height="12"/>
+              <PathIcon Data="{StaticResource Icon.Dismiss}" Width="12" Height="12"/>
             </Button>
           </Grid>
           <StackPanel x:Name="AttachedFiles"/>
@@ -714,11 +714,11 @@
           <!-- 工具栏位于同一个卡片内，与编辑区留出间距。 -->
           <Grid x:Name="ComposerToolbar" Margin="0,10,0,0" RowDefinitions="Auto,Auto" ColumnDefinitions="Auto,Auto,Auto,Auto,*,Auto">
             <Button x:Name="ComposerMoreButton" Classes="iconButton" AutomationProperties.Name="附加功能">
-              <PathIcon Data="{DynamicResource Icon.Add}" Width="14" Height="14"/>
+              <PathIcon Data="{StaticResource Icon.Add}" Width="14" Height="14"/>
             </Button>
             <Button x:Name="CommandFlyoutButton" Grid.Column="1" Classes="iconButton" VerticalAlignment="Center" IsVisible="False"
                     IsEnabled="{Binding Commands.CanUseCommands}">
-              <PathIcon Data="{DynamicResource Icon.AppsList}" Width="14" Height="14"/>
+              <PathIcon Data="{StaticResource Icon.AppsList}" Width="14" Height="14"/>
               <Button.Flyout>
                 <Flyout Placement="TopEdgeAlignedLeft" FlyoutPresenterClasses="modelPickerFlyout">
                   <Border Width="520" MaxWidth="640" Padding="12" Background="Transparent">
@@ -757,7 +757,7 @@
               </Button.Flyout>
             </Button>
             <Button x:Name="AttachContextButton" Grid.Column="2" Classes="iconButton">
-              <PathIcon Data="{DynamicResource Icon.Attach}" Width="14" Height="14"/>
+              <PathIcon Data="{StaticResource Icon.Attach}" Width="14" Height="14"/>
             </Button>
             <!-- 会话所属项目：底部工具行靠左（+、命令、附件之后）；新会话发送第一条前可改。 -->
             <StackPanel x:Name="SessionContextBar" Grid.Column="3" Orientation="Horizontal" Spacing="4"
@@ -765,7 +765,7 @@
               <Button x:Name="SessionProjectChip" Classes="iconButton" Width="32" Height="32"
 
                       AutomationProperties.Name="更改此会话的项目">
-                <PathIcon Data="{DynamicResource Icon.Folder}" Width="14" Height="14"/>
+                <PathIcon Data="{StaticResource Icon.Folder}" Width="14" Height="14"/>
               </Button>
               <TextBlock x:Name="SessionProjectChipText" IsVisible="False"/>
             </StackPanel>
@@ -774,7 +774,7 @@
               <Button x:Name="ModelButton" Classes="iconButton" Width="32" Height="32"
                       IsEnabled="{Binding Settings.CanChangeModel}"
                      >
-                <PathIcon Data="{DynamicResource Icon.Sparkle}" Width="14" Height="14"/>
+                <PathIcon Data="{StaticResource Icon.Sparkle}" Width="14" Height="14"/>
                 <Button.Flyout>
                   <Flyout Placement="TopEdgeAlignedRight" Opened="ModelPickerNavigation_Opened" Closed="ModelPickerNavigation_Closed" FlyoutPresenterClasses="modelPickerFlyout">
                     <Border Width="380" Classes="modelPickerSurface" Padding="10" Background="Transparent">
@@ -825,7 +825,7 @@
                                           AutomationProperties.Name="关闭该关键字"
                                           Command="{Binding $parent[ItemsControl].((vm:MainViewModel)DataContext).Settings.DismissSearchKeywordCommand}"
                                           CommandParameter="{Binding}">
-                                    <PathIcon Data="{DynamicResource Icon.Dismiss}" Width="10" Height="10" Foreground="{DynamicResource AppTextPrimary}"/>
+                                    <PathIcon Data="{StaticResource Icon.Dismiss}" Width="10" Height="10" Foreground="{DynamicResource AppTextPrimary}"/>
                                   </Button>
                                 </StackPanel>
                               </Border>
@@ -869,9 +869,9 @@
                                             Command="{Binding $parent[ItemsControl].((vm:MainViewModel)DataContext).Settings.ToggleModelPinCommand}"
                                             CommandParameter="{Binding}">
                                       <Panel>
-                                        <PathIcon Data="{DynamicResource Icon.PinFilled}" Width="12" Height="12"
+                                        <PathIcon Data="{StaticResource Icon.PinFilled}" Width="12" Height="12"
                                                   Foreground="{DynamicResource AppAccent}" IsVisible="{Binding IsPinned}"/>
-                                        <PathIcon Data="{DynamicResource Icon.Pin}" Width="12" Height="12"
+                                        <PathIcon Data="{StaticResource Icon.Pin}" Width="12" Height="12"
                                                   Foreground="{DynamicResource AppTextPrimary}" IsVisible="{Binding !IsPinned}"/>
                                       </Panel>
                                     </Button>
@@ -890,7 +890,7 @@
               </Button>
               <Button x:Name="ThinkingButton" Classes="iconButton" Width="32" Height="32"
                       IsEnabled="{Binding Settings.CanChangeModel}">
-                <PathIcon Data="{DynamicResource Icon.Brain}" Width="14" Height="14"/>
+                <PathIcon Data="{StaticResource Icon.Brain}" Width="14" Height="14"/>
                 <Button.Flyout>
                   <MenuFlyout Placement="TopEdgeAlignedRight"/>
                 </Button.Flyout>
@@ -903,21 +903,21 @@
                         Command="{Binding Input.StopCommand}"
                         IsVisible="{Binding Input.ShowStopButton}"
                         AutomationProperties.Name="停止">
-                  <PathIcon Data="{DynamicResource Icon.RecordStop}" Width="14" Height="14"/>
+                  <PathIcon Data="{StaticResource Icon.RecordStop}" Width="14" Height="14"/>
                 </Button>
                 <!-- 上一回合被中断/失败时出现：把最后一条用户消息重投本会话，带着已有上下文续跑。 -->
                 <Button x:Name="RestartButton" Classes="iconButton" Width="32" Height="32"
                         Command="{Binding Input.RestartCommand}"
                         IsVisible="{Binding Input.ShowRestartButton}"
                         AutomationProperties.Name="重发上一条">
-                  <PathIcon Data="{DynamicResource Icon.ArrowClockwise}" Width="14" Height="14"/>
+                  <PathIcon Data="{StaticResource Icon.ArrowClockwise}" Width="14" Height="14"/>
                 </Button>
                 <Button x:Name="SendButton" Classes="accent composerSend" Height="32" Padding="12,0"
                         Command="{Binding Input.SendCommand}"
                         IsVisible="{Binding Input.ShowSendButton}"
                         AutomationProperties.Name="发送">
                   <StackPanel Orientation="Horizontal" Spacing="6">
-                    <PathIcon Data="{DynamicResource Icon.Send}" Width="13" Height="13" VerticalAlignment="Center"/>
+                    <PathIcon Data="{StaticResource Icon.Send}" Width="13" Height="13" VerticalAlignment="Center"/>
                     <TextBlock Text="{Binding Input.SendButtonText}" VerticalAlignment="Center"/>
                   </StackPanel>
                 </Button>

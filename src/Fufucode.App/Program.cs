@@ -161,6 +161,15 @@ public static class Program
                 RenderingMode = new[] { Win32RenderingMode.Software },
             });
         }
+        else
+        {
+            // 按主机内存档位自适应限制 Skia GPU 资源缓存，避免写合并显存/纹理长期无上限膨胀，
+            // 同时为高内存机器留足热缓存空间以保持滚动与渲染性能。
+            builder = builder.With(new SkiaOptions
+            {
+                MaxGpuResourceSizeBytes = MemoryProfile.SkiaGpuCacheBytes,
+            });
+        }
         return builder;
     }
 }

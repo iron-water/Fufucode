@@ -1,48 +1,48 @@
 <Styles xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
   <!-- 卡片只画一层 1px 轮廓：常态深边，悬停才显出由上到下衰减的亮边。 -->
-  <Style Selector="Window.fluentWorkbench Border.settingsRow,
-                   Window.fluentWorkbench Border.settingsPanel:not(.subtle),
-                   Window.fluentWorkbench Border.navFill,
-                   Window.fluentWorkbench Border.card,
-                   Window.fluentWorkbench Border.toolGroupCard,
-                   Window.fluentWorkbench Border.toolCard:not(.success):not(.failed):not(.running),
-                   Window.fluentWorkbench Border.changeCard">
+  <Style Selector="Border.settingsRow,
+                   Border.settingsPanel:not(.subtle),
+                   Border.navFill,
+                   Border.card,
+                   Border.toolGroupCard,
+                   Border.toolCard:not(.success):not(.failed):not(.running),
+                   Border.changeCard">
     <Setter Property="BorderThickness" Value="1"/>
     <Setter Property="BorderBrush" Value="{DynamicResource AppCardStroke}"/>
   </Style>
-  <Style Selector="Window.fluentWorkbench Border.settingsRow:pointerover,
-                   Window.fluentWorkbench Border.settingsPanel:not(.subtle):pointerover,
-                   Window.fluentWorkbench Border.navFill:pointerover,
-                   Window.fluentWorkbench Border.card:pointerover,
-                   Window.fluentWorkbench Border.toolGroupCard:pointerover,
-                   Window.fluentWorkbench Border.toolCard:not(.success):not(.failed):not(.running):pointerover">
+  <Style Selector="Border.settingsRow:pointerover,
+                   Border.settingsPanel:not(.subtle):pointerover,
+                   Border.navFill:pointerover,
+                   Border.card:pointerover,
+                   Border.toolGroupCard:pointerover,
+                   Border.toolCard:not(.success):not(.failed):not(.running):pointerover">
     <Setter Property="BorderBrush" Value="{DynamicResource AppCardStrokeHover}"/>
   </Style>
-  <Style Selector="Window.fluentWorkbench Border.settingsRow.pointerHover,
-                   Window.fluentWorkbench Border.navFill.pointerHover,
-                   Window.fluentWorkbench Border.toolCard:not(.success):not(.failed):not(.running).pointerHover">
+  <Style Selector="Border.settingsRow.pointerHover,
+                   Border.navFill.pointerHover,
+                   Border.toolCard:not(.success):not(.failed):not(.running).pointerHover">
     <Setter Property="BorderBrush" Value="{DynamicResource AppCardStrokeHover}"/>
   </Style>
-  <Style Selector="Window.fluentWorkbench Border.card:pointerover,
-                   Window.fluentWorkbench Border.settingsPanel:not(.subtle):pointerover">
+  <Style Selector="Border.card:pointerover,
+                   Border.settingsPanel:not(.subtle):pointerover">
     <Setter Property="Background" Value="{DynamicResource AppListSelected}"/>
   </Style>
-  <Style Selector="Window.fluentWorkbench Button.settingsRow">
+  <Style Selector="Button.settingsRow">
     <Setter Property="BorderThickness" Value="1"/>
     <Setter Property="BorderBrush" Value="{DynamicResource AppCardStroke}"/>
   </Style>
-  <Style Selector="Window.fluentWorkbench Button.settingsRow:pointerover">
+  <Style Selector="Button.settingsRow:pointerover">
     <Setter Property="BorderBrush" Value="{DynamicResource AppCardStrokeHover}"/>
   </Style>
   <!-- 按钮模板仍由同一张表面承载，避免悬停时再盖一块矩形底。 -->
-  <Style Selector="Window.fluentWorkbench Button.settingsRow /template/ ContentPresenter#PART_ContentPresenter">
+  <Style Selector="Button.settingsRow /template/ ContentPresenter#PART_ContentPresenter">
     <Setter Property="Background" Value="{TemplateBinding Background}"/>
     <Setter Property="BorderBrush" Value="{TemplateBinding BorderBrush}"/>
     <Setter Property="BorderThickness" Value="{TemplateBinding BorderThickness}"/>
     <Setter Property="CornerRadius" Value="{TemplateBinding CornerRadius}"/>
   </Style>
-  <Style Selector="Window.fluentWorkbench Border.toolGroupCard:focus-within,
-                   Window.fluentWorkbench Border.thinkingBlock:focus-within">
+  <Style Selector="Border.toolGroupCard:focus-within,
+                   Border.thinkingBlock:focus-within">
     <Setter Property="BorderBrush" Value="{DynamicResource AppAccent}"/>
     <Setter Property="BorderThickness" Value="1"/>
   </Style>

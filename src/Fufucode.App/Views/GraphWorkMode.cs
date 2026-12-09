@@ -2,6 +2,7 @@ using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using Avalonia;
 using Fufucode.App.Abstractions.Graph;
 using Fufucode.App.Abstractions;
@@ -27,14 +28,50 @@ using System;
 namespace Fufucode.App.Views;
 
 /// <summary>Graph 工作模式：项目地图、Graph 会话与侧边对话、工作模式布局的保存与恢复、新建图入口。</summary>
-internal sealed class GraphWorkMode(IMainWindowShell shell)
+internal sealed class GraphWorkMode
 {
-    private readonly IMainWindowShell _shell = shell;
+    private readonly IMainWindowShell _shell;
 
-    internal sealed record GraphWorkspace(GraphProjectRuntime Runtime, GraphWorkspaceViewModel Model,
-        Control Main, IReadOnlyDictionary<string, Control> Panels)
+    internal GraphWorkMode(IMainWindowShell shell)
     {
+        _shell = shell;
+        GraphMainHost.AttachedToVisualTree += (_, _) =>
+        {
+            if (Workspace is { } workspace && GraphMainHost.Child is null)
+                GraphMainHost.Child = workspace.Main;
+        };
+    }
+
+    internal sealed class GraphWorkspace(
+        GraphProjectRuntime runtime,
+        Func<GraphWorkspaceViewModel> createModel,
+        Func<GraphWorkspaceViewModel, Control> createMain)
+    {
+        private GraphWorkspaceViewModel? _model;
+        private Control? _main;
+        private readonly Dictionary<string, Control> _panels = new(StringComparer.Ordinal);
+
+        public GraphProjectRuntime Runtime { get; } = runtime;
         public GraphProjectService Service => Runtime.Service;
+        public bool HasModel => _model is not null;
+        public GraphWorkspaceViewModel Model => _model ??= createModel();
+        public Control Main => _main ??= createMain(Model);
+
+        public Control GetOrCreatePanel(string id)
+        {
+            if (_panels.TryGetValue(id, out var existing)) return existing;
+            var model = Model;
+            Control created = id switch
+            {
+                "graph-properties" => new GraphPropertiesView(model),
+                "graph-tickets" => new GraphTicketsView(model),
+                "graph-history" => new GraphHistoryView(model),
+                "graph-minimap" => new GraphMiniMapView(model),
+                _ => throw new KeyNotFoundException("Unknown graph panel: " + id),
+            };
+            _panels[id] = created;
+            return created;
+        }
     }
     internal ConcurrentDictionary<string, GraphWorkspace> GraphProjects { get; } = new(StringComparer.Ordinal);
     internal Dictionary<string, Border> GraphPanelSlots { get; } = new(StringComparer.Ordinal);
@@ -70,7 +107,7 @@ internal sealed class GraphWorkMode(IMainWindowShell shell)
     internal Task PromoteGraphSideChatForTestingAsync() => _shell.SideChat.PromoteSideChatAsync();
     internal string? GraphChatIdForTesting => _shell.Host?.Current.Session.Id;
     internal string? GraphSideChatIdForTesting => _shell.SideChat.Session?.Session.Id;
-    internal MainViewModel? GraphSideChatModelForTesting => _shell.SideChat.Page.DataContext as MainViewModel;
+    internal MainViewModel? GraphSideChatModelForTesting => _shell.SideChat.HasPage ? _shell.SideChat.Page.DataContext as MainViewModel : null;
     internal AppDataLayout GraphLayout => Program.SelfTestMode && Program.SelfTestDataRoot is { } root
         ? new AppDataLayout(root) : _shell.Options.CreateAppDataLayout();
 
@@ -222,27 +259,26 @@ internal sealed class GraphWorkMode(IMainWindowShell shell)
             if (service.ReadOptions().Enabled != GraphEnabled)
                 service.SaveOptionsAsync(service.ReadOptions() with { Enabled = GraphEnabled }).GetAwaiter().GetResult();
             InitializeGraphDevelopment(runtime);
-            var model = new GraphWorkspaceViewModel(service, runtime);
-            var panels = new Dictionary<string, Control>(StringComparer.Ordinal)
+            // 仅在真正进入 Graph 页或打开某个 Graph 停靠面板时才创建 ViewModel 与画布控件，
+            // 避免停留在 Chat 模式时预构建两份 GraphCanvas 与整套属性/邮件/历史视图。
+            GraphWorkspaceViewModel CreateModel()
             {
-                ["graph-properties"] = new GraphPropertiesView(model),
-                ["graph-tickets"] = new GraphTicketsView(model),
-                ["graph-history"] = new GraphHistoryView(model),
-                ["graph-minimap"] = new GraphMiniMapView(model)
-            };
-            workspace = new(runtime, model, new GraphPageView(model, GraphCommandBar), panels);
+                var model = new GraphWorkspaceViewModel(service, runtime);
+                model.RevealPanelRequested += page => Dispatcher.UIThread.Post(() =>
+                {
+                    if (Workspace is not { HasModel: true } current || !ReferenceEquals(current.Model, model)) return;
+                    if (page == "graph") { _ = _shell.NavigateWorkspaceAsync(AppPage.Graph); return; }
+                    _shell.OpenDockPage(page, page == "graph-history" ? DockZone.Bottom : DockZone.Right);
+                });
+                model.OpenChatRequested += async (module, ticket, context) =>
+                {
+                    try { await OpenGraphChatAsync(module, ticket, context); }
+                    catch (Exception error) { _shell.ViewModel?.Timeline.AddNotification("打开关联会话失败：" + error.Message); }
+                };
+                return model;
+            }
+            workspace = new(runtime, CreateModel, model => new GraphPageView(model, GraphCommandBar));
             GraphProjects.TryAdd(project.Id, workspace);
-            model.RevealPanelRequested += page => Dispatcher.UIThread.Post(() =>
-            {
-                if (!ReferenceEquals(Workspace?.Model, model)) return;
-                if (page == "graph") { _ = _shell.NavigateWorkspaceAsync(AppPage.Graph); return; }
-                _shell.OpenDockPage(page, page == "graph-history" ? DockZone.Bottom : DockZone.Right);
-            });
-            model.OpenChatRequested += async (module, ticket, context) =>
-            {
-                try { await OpenGraphChatAsync(module, ticket, context); }
-                catch (Exception error) { _shell.ViewModel?.Timeline.AddNotification("打开关联会话失败：" + error.Message); }
-            };
             service.Changed += () => Dispatcher.UIThread.Post(() =>
             {
                 if (ReferenceEquals(Workspace?.Service, service)) _shell.RefreshIsland();
@@ -250,11 +286,11 @@ internal sealed class GraphWorkMode(IMainWindowShell shell)
         }
         metadata.SetPreference("workspace-graph:" + project.Id, "created");
         Workspace = workspace;
-        GraphMainHost.Child = workspace.Main;
+        GraphMainHost.Child = GraphMainHost.IsAttachedToVisualTree() ? workspace.Main : null;
         RegisterGraphPanels();
-        foreach (var pair in workspace.Panels)
+        foreach (var pair in GraphPanelSlots)
         {
-            GraphPanelSlots[pair.Key].Child = pair.Value;
+            pair.Value.Child = pair.Value.IsAttachedToVisualTree() ? workspace.GetOrCreatePanel(pair.Key) : null;
             _shell.WorkbenchPages.SetEnabled(pair.Key, GraphEnabled, _ => { });
         }
         if (_shell.ViewModel is { } vm) AttachGraphSettings(vm);
@@ -270,9 +306,15 @@ internal sealed class GraphWorkMode(IMainWindowShell shell)
             ("graph-minimap", "Graph", "Branch")
         })
         {
+            var panelId = id;
             var slot = new Border();
-            GraphPanelSlots[id] = slot;
-            _shell.WorkbenchPages.RegisterOptional(id, title, glyph, "autodev", () => slot, _ => { });
+            slot.AttachedToVisualTree += (_, _) =>
+            {
+                if (Workspace is { } workspace && slot.Child is null)
+                    slot.Child = workspace.GetOrCreatePanel(panelId);
+            };
+            GraphPanelSlots[panelId] = slot;
+            _shell.WorkbenchPages.RegisterOptional(panelId, title, glyph, "autodev", () => slot, _ => { });
         }
     }
 

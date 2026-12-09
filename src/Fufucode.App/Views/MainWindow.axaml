@@ -64,14 +64,14 @@
         <Panel x:Name="IslandHost" Grid.ColumnSpan="4" ZIndex="5"
                HorizontalAlignment="Center" VerticalAlignment="Stretch"/>
         <StackPanel x:Name="LegacyCaptionActions" Grid.Column="2" Orientation="Horizontal" Spacing="3" VerticalAlignment="Center" Margin="0,0,8,0" IsVisible="False">
-          <Button x:Name="CaptionCommands" Classes="subtle" Height="30" Padding="10,4" AutomationProperties.Name="搜索会话与功能 · Ctrl+K"><StackPanel Orientation="Horizontal" Spacing="7"><PathIcon Data="{DynamicResource Icon.Search}" Width="14" Height="14"/><TextBlock Text="会话与功能" FontSize="12"/></StackPanel></Button>
-          <Button Classes="iconButton captionSlot" Width="46" Height="32" Click="ToggleSidebar_Click" AutomationProperties.Name="显示或隐藏左侧边栏，保留已打开的页面"><PathIcon Data="{DynamicResource Icon.PanelLeft}" Width="16" Height="16"/></Button>
-          <Button Classes="iconButton captionSlot" Width="46" Height="32" Click="ToggleTerminal_Click" AutomationProperties.Name="底区 · Ctrl+J"><PathIcon Data="{DynamicResource Icon.PanelBottom}" Width="16" Height="16"/></Button>
-          <Button Classes="iconButton captionSlot" Width="46" Height="32" Click="ToggleRightDock_Click" AutomationProperties.Name="显示或隐藏右侧边栏，保留已打开的页面"><PathIcon Data="{DynamicResource Icon.PanelRight}" Width="16" Height="16"/></Button>
-          <Button x:Name="NavChatButton" Classes="iconButton captionSlot" Width="46" Height="32" Command="{Binding NavigateCommand}" CommandParameter="{x:Static vm:AppPage.Chat}"><PathIcon Data="{DynamicResource Icon.Chat}" Width="16" Height="16"/></Button>
-          <Button Classes="iconButton captionSlot" Width="46" Height="32" Click="ToggleTheme_Click" AutomationProperties.Name="切换浅色 / 深色主题"><PathIcon Data="{DynamicResource Icon.Color}" Width="16" Height="16"/></Button>
-          <Button x:Name="CaptionNotifications" Classes="iconButton captionSlot" Width="46" Height="32" AutomationProperties.Name="切换 Chat / Graph"><PathIcon Data="{DynamicResource Icon.ArrowShuffle}" Width="16" Height="16"/></Button>
-          <Button x:Name="NavSettingsButton" Classes="iconButton captionSlot" Width="46" Height="32" Command="{Binding NavigateCommand}" CommandParameter="{x:Static vm:AppPage.Settings}"><PathIcon Data="{DynamicResource Icon.Settings}" Width="16" Height="16"/></Button>
+          <Button x:Name="CaptionCommands" Classes="subtle" Height="30" Padding="10,4" AutomationProperties.Name="搜索会话与功能 · Ctrl+K"><StackPanel Orientation="Horizontal" Spacing="7"><PathIcon Data="{StaticResource Icon.Search}" Width="14" Height="14"/><TextBlock Text="会话与功能" FontSize="12"/></StackPanel></Button>
+          <Button Classes="iconButton captionSlot" Width="46" Height="32" Click="ToggleSidebar_Click" AutomationProperties.Name="显示或隐藏左侧边栏，保留已打开的页面"><PathIcon Data="{StaticResource Icon.PanelLeft}" Width="16" Height="16"/></Button>
+          <Button Classes="iconButton captionSlot" Width="46" Height="32" Click="ToggleTerminal_Click" AutomationProperties.Name="底区 · Ctrl+J"><PathIcon Data="{StaticResource Icon.PanelBottom}" Width="16" Height="16"/></Button>
+          <Button Classes="iconButton captionSlot" Width="46" Height="32" Click="ToggleRightDock_Click" AutomationProperties.Name="显示或隐藏右侧边栏，保留已打开的页面"><PathIcon Data="{StaticResource Icon.PanelRight}" Width="16" Height="16"/></Button>
+          <Button x:Name="NavChatButton" Classes="iconButton captionSlot" Width="46" Height="32" Command="{Binding NavigateCommand}" CommandParameter="{x:Static vm:AppPage.Chat}"><PathIcon Data="{StaticResource Icon.Chat}" Width="16" Height="16"/></Button>
+          <Button Classes="iconButton captionSlot" Width="46" Height="32" Click="ToggleTheme_Click" AutomationProperties.Name="切换浅色 / 深色主题"><PathIcon Data="{StaticResource Icon.Color}" Width="16" Height="16"/></Button>
+          <Button x:Name="CaptionNotifications" Classes="iconButton captionSlot" Width="46" Height="32" AutomationProperties.Name="切换 Chat / Graph"><PathIcon Data="{StaticResource Icon.ArrowShuffle}" Width="16" Height="16"/></Button>
+          <Button x:Name="NavSettingsButton" Classes="iconButton captionSlot" Width="46" Height="32" Command="{Binding NavigateCommand}" CommandParameter="{x:Static vm:AppPage.Settings}"><PathIcon Data="{StaticResource Icon.Settings}" Width="16" Height="16"/></Button>
         </StackPanel>
         <ScrollViewer Grid.Column="2" MaxWidth="420" HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled"><StackPanel x:Name="CustomTopRight" Orientation="Horizontal" Spacing="3" VerticalAlignment="Center" Margin="0,0,8,0"/></ScrollViewer>
         <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
@@ -160,7 +160,7 @@
         </Border>
         <TextBlock Grid.Column="1" Text="{Binding Title}" Classes="bodyStrong" VerticalAlignment="Center"
                    TextWrapping="Wrap"/>
-        <Button Grid.Column="2" Classes="iconButton toolButton" VerticalAlignment="Top" Margin="0,-4,-8,0" Click="NotificationPromptDismiss_Click" AutomationProperties.Name="关闭通知"><PathIcon Data="{DynamicResource Icon.Dismiss}" Width="12" Height="12"/></Button>
+        <Button Grid.Column="2" Classes="iconButton toolButton" VerticalAlignment="Top" Margin="0,-4,-8,0" Click="NotificationPromptDismiss_Click" AutomationProperties.Name="关闭通知"><PathIcon Data="{StaticResource Icon.Dismiss}" Width="12" Height="12"/></Button>
         <TextBlock Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" Text="{Binding Message}" TextWrapping="Wrap" Classes="caption"/>
         <Button Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="2" Classes="subtle" Padding="0,2" HorizontalAlignment="Left"
                 Content="{Binding RouteLabel}" Click="NotificationPromptOpen_Click"/>

@@ -126,8 +126,20 @@ internal static class GraphUi
     internal static PathIcon Icon(string name, double size = 16)
     {
         var icon = new PathIcon { Width = size, Height = size };
-        icon.Bind(PathIcon.DataProperty, new DynamicResourceExtension("Icon." + name));
+        ApplyIcon(icon, "Icon." + name);
         return icon;
+    }
+
+    internal static void ApplyIcon(PathIcon icon, string key)
+    {
+        if (Application.Current is { } app &&
+            app.TryGetResource(key, app.ActualThemeVariant, out var value) &&
+            value is Geometry geometry)
+        {
+            icon.Data = geometry;
+            return;
+        }
+        icon.Bind(PathIcon.DataProperty, new DynamicResourceExtension(key));
     }
     internal static Button Button(string title, Action action, string? id = null, bool edit = false)
     {
@@ -390,7 +402,7 @@ public sealed class GraphPageView : GraphContentView
         _toolbar.IsVisible = !_bar.IsHidden;
         _restore.IsVisible = _bar.IsHidden;
         _restore.VerticalAlignment = bottom ? VerticalAlignment.Bottom : VerticalAlignment.Top;
-        _restoreIcon.Bind(PathIcon.DataProperty, new DynamicResourceExtension(bottom ? "Icon.ChevronUp" : "Icon.ChevronDown"));
+        GraphUi.ApplyIcon(_restoreIcon, bottom ? "Icon.ChevronUp" : "Icon.ChevronDown");
     }
     internal GraphCommandBarSettings CommandBarForTesting => _bar;
     private static Control EmptyState(GraphWorkspaceViewModel vm)

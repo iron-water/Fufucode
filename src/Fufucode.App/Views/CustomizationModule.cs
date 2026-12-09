@@ -206,7 +206,7 @@ internal sealed class CustomizationModule(IMainWindowShell shell)
         var identity = settings.UseNamesInPrompt && (settings.UserName != "你" || settings.AssistantName != "Fufucode")
             ? $"用户希望称呼为 {settings.UserName}。助手显示名称为 {settings.AssistantName}。" : "";
         if (_shell.ViewModel is not null) _shell.ViewModel.Input.IdentityContext = identity;
-        if (_shell.SideChat.Page.DataContext is MainViewModel side) { side.Input.IdentityContext = identity; _shell.SideChat.Page.ApplyAppearance(settings); }
+        if (_shell.SideChat.HasPage && _shell.SideChat.Page.DataContext is MainViewModel side) { side.Input.IdentityContext = identity; _shell.SideChat.Page.ApplyAppearance(settings); }
         Fufucode.Core.Diagnostics.StartupProbe.Mark("custom.docks", "dock appearances applied");
         BuildActionSurfaces(settings);
         Fufucode.Core.Diagnostics.StartupProbe.Mark("custom.actions", "action surfaces rebuilt");

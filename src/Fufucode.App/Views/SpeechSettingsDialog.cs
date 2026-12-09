@@ -188,7 +188,7 @@ internal static class SpeechSettingsDialog
     private static Control SpeechIcon(string icon)
     {
         var path = new PathIcon { Width = 14, Height = 14, VerticalAlignment = VerticalAlignment.Center };
-        path.Bind(PathIcon.DataProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("Icon." + icon));
+        Infrastructure.IconResources.Apply(path, "Icon." + icon);
         return path;
     }
 }

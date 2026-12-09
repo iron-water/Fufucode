@@ -1,4 +1,5 @@
 using Avalonia;
+using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
 using System;
@@ -11,6 +12,7 @@ namespace Fufucode.App;
 
 public partial class App : Application
 {
+    private static bool _controlDefaultsOverridden;
     private static AppSettingsStore? _settingsStore;
     private readonly AppOptions _options;
 
@@ -34,6 +36,12 @@ public partial class App : Application
     public override void Initialize()
     {
         Fufucode.Core.Diagnostics.StartupProbe.Mark("app.xaml", "Avalonia XAML load begins");
+        if (!_controlDefaultsOverridden)
+        {
+            _controlDefaultsOverridden = true;
+            // 用属性默认值替代全局 :is(Control) 样式，避免为数千个控件逐一生成 StyleInstance。
+            ToolTip.ServiceEnabledProperty.OverrideDefaultValue<Control>(false);
+        }
         Infrastructure.AppTypography.Initialize();
         AvaloniaXamlLoader.Load(this);
         Fufucode.Core.Diagnostics.StartupProbe.Mark("app.xaml", "Avalonia XAML loaded");

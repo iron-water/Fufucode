@@ -357,7 +357,7 @@ public partial class ChatPage
     /// <summary>给图标绑动态资源：Data 取 Icon.*，Foreground 取 App* 画刷。</summary>
     private static T BindIcon<T>(T icon, string dataKey, string brushKey) where T : PathIcon
     {
-        icon.Bind(PathIcon.DataProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension(dataKey));
+        Infrastructure.IconResources.Apply(icon, dataKey);
         icon.Bind(PathIcon.ForegroundProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension(brushKey));
         return icon;
     }

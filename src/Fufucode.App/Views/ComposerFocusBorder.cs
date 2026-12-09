@@ -15,6 +15,7 @@ public sealed class ComposerFocusBorder : Border
     protected override Type StyleKeyOverride => typeof(Border);
     private readonly SolidColorBrush _stroke = new(Colors.White);
     private TopLevel? _topLevel;
+    private Window? _window;
     private readonly DispatcherTimer _pulse = new() { Interval = TimeSpan.FromMilliseconds(40) };
     private long _started;
     private readonly List<Visual> _visibilityOwners = new();
@@ -50,7 +51,12 @@ public sealed class ComposerFocusBorder : Border
     private void OnScalingChanged(object? sender, EventArgs e) => UpdateStrokeWidth();
 
     internal double PulseStrength => _stroke.Opacity;
-    private bool CanPulse => IsEffectivelyVisible && TopLevel.GetTopLevel(this) is not null &&
+    internal bool IsPulseRunning => _pulse.IsEnabled;
+
+    private bool IsWindowActiveForPulse => _window is null ||
+        (_window.WindowState != WindowState.Minimized && (Program.SelfTestMode || _window.IsActive));
+
+    private bool CanPulse => IsEffectivelyVisible && _topLevel is not null && IsWindowActiveForPulse &&
         !IsKeyboardFocusWithin && !Motion.Reduced && !MemoryProfile.DisableVisualEffects;
 
     private void RefreshPulse()
@@ -63,11 +69,26 @@ public sealed class ComposerFocusBorder : Border
         _pulse.Start();
     }
 
+    private void OnWindowActivityChanged(object? sender, EventArgs e) => RefreshPulse();
+
+    private void OnWindowPropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
+    {
+        if (e.Property == Window.WindowStateProperty) RefreshPulse();
+    }
+
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
     {
         base.OnAttachedToVisualTree(e);
         _topLevel = TopLevel.GetTopLevel(this);
         if (_topLevel is not null) _topLevel.ScalingChanged += OnScalingChanged;
+        _window = _topLevel as Window;
+        if (_window is not null)
+        {
+            _window.Activated += OnWindowActivityChanged;
+            _window.Deactivated += OnWindowActivityChanged;
+            _window.PropertyChanged += OnWindowPropertyChanged;
+        }
+        MemoryProfile.VisualEffectsChanged += RefreshPulse;
         UpdateStrokeWidth();
         foreach (var owner in this.GetVisualAncestors())
         {
@@ -86,6 +107,14 @@ public sealed class ComposerFocusBorder : Border
     {
         _pulse.Stop();
         _stroke.Opacity = 1;
+        MemoryProfile.VisualEffectsChanged -= RefreshPulse;
+        if (_window is not null)
+        {
+            _window.Activated -= OnWindowActivityChanged;
+            _window.Deactivated -= OnWindowActivityChanged;
+            _window.PropertyChanged -= OnWindowPropertyChanged;
+            _window = null;
+        }
         if (_topLevel is not null) _topLevel.ScalingChanged -= OnScalingChanged;
         _topLevel = null;
         foreach (var owner in _visibilityOwners) owner.PropertyChanged -= OnOwnerVisibilityChanged;

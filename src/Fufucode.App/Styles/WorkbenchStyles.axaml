@@ -1244,7 +1244,7 @@
   <Style Selector="Border.sessionIsland Border.failed">
     <Setter Property="Background" Value="{DynamicResource AppCriticalForeground}"/>
   </Style>
-  <Style Selector="Border.sessionIsland Border:not(.running):not(.idle):not(.failed)">
+  <Style Selector="Border.sessionIsland Border.islandBackendCircle">
     <Setter Property="Background" Value="{DynamicResource AppCardStroke}"/>
   </Style>
   <!-- 卫星点：次级活动（排队数）的微缩圆，仅在有排队时出现。 -->
@@ -1420,18 +1420,18 @@
   <Style Selector="Grid#ComposerToolbar Button.iconButton">
     <Setter Property="Margin" Value="0,0,4,0"/>
   </Style>
-  <Style Selector="Window.fluentWorkbench Button.composerSend:not(:disabled)">
+  <Style Selector="Button.composerSend:not(:disabled)">
     <Setter Property="Background" Value="{DynamicResource AppAccent}"/>
     <Setter Property="Foreground" Value="Black"/>
   </Style>
-  <Style Selector="Window.fluentWorkbench Button.composerSend:not(:disabled) /template/ ContentPresenter#PART_ContentPresenter">
+  <Style Selector="Button.composerSend:not(:disabled) /template/ ContentPresenter#PART_ContentPresenter">
     <Setter Property="Background" Value="{DynamicResource AppAccent}"/>
     <Setter Property="Foreground" Value="Black"/>
   </Style>
-  <Style Selector="Window.fluentWorkbench Button.composerSend:not(:disabled) PathIcon">
+  <Style Selector="Button.composerSend:not(:disabled) PathIcon">
     <Setter Property="Foreground" Value="Black"/>
   </Style>
-  <Style Selector="Window.fluentWorkbench Button.composerSend:not(:disabled) TextBlock">
+  <Style Selector="Button.composerSend:not(:disabled) TextBlock">
     <Setter Property="Foreground" Value="Black"/>
   </Style>
   <!-- 透明遮罩按钮（岛/抽屉/全局浮层）：不允许任何 hover/pressed 底色，
@@ -1835,6 +1835,10 @@
     <Setter Property="BorderBrush" Value="{DynamicResource AppAccent}"/>
   </Style>
   <!-- 会话岛波形：绘制与状态过渡由控件负责，仅在此提供可随主题更新的语义画刷。 -->
+  <!-- 辅助说明与导航项里的 AutoDev 标红（直接类型+类选择器，不扫描祖先链）。 -->
+  <Style Selector="TextBlock.autodevSetting">
+    <Setter Property="Foreground" Value="{DynamicResource MsRed}"/>
+  </Style>
   <Style Selector="views|IslandWaveform.islandWave">
     <Setter Property="IdleBrush" Value="{DynamicResource AppTextDim}"/>
     <Setter Property="RunningBrush" Value="{DynamicResource AppAccent}"/>

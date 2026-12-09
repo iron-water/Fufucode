@@ -29,6 +29,14 @@ public sealed class IslandWaveform : Control
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(200) };
     private readonly TranslateTransform _shake = new();
     private readonly long _breatheStarted = Stopwatch.GetTimestamp();
+    private Window? _window;
+    private Color _cachedStrokeColor;
+    private SolidColorBrush? _cachedStrokeBrush;
+    private Pen? _cachedWavePen;
+    private Pen? _cachedIdlePen;
+    private LinearGradientBrush? _cachedFillBrush;
+    private Color _cachedHatchColor;
+    private Pen? _cachedHatchPen;
     private int _next;
     private double _filtered;
     private long _lastSample;
@@ -153,6 +161,8 @@ public sealed class IslandWaveform : Control
     {
         base.OnAttachedToVisualTree(e);
         _attached = true;
+        HookWindow();
+        MemoryProfile.VisualEffectsChanged += SyncTimer;
         TrackVisibility();
         SyncTimer();
         Dispatcher.UIThread.Post(SyncTimer, DispatcherPriority.Render);
@@ -162,6 +172,8 @@ public sealed class IslandWaveform : Control
     {
         _attached = false;
         StopTimer();
+        MemoryProfile.VisualEffectsChanged -= SyncTimer;
+        UnhookWindow();
         UntrackVisibility();
         base.OnDetachedFromVisualTree(e);
     }
@@ -173,11 +185,39 @@ public sealed class IslandWaveform : Control
         get
         {
             if (!_attached || !IsEffectivelyVisible || !IsVisible) return false;
+            if (_window is not null && (_window.WindowState == WindowState.Minimized || (!Program.SelfTestMode && !_window.IsActive)))
+                return false;
             // Avalonia 12 的 IsEffectivelyVisibleChanged 非公开，监听祖先的 IsVisible 代替。
             foreach (var owner in _visibilityOwners)
                 if (!owner.IsVisible) return false;
             return true;
         }
+    }
+
+    private void HookWindow()
+    {
+        UnhookWindow();
+        _window = TopLevel.GetTopLevel(this) as Window;
+        if (_window is null) return;
+        _window.Activated += OnWindowActivityChanged;
+        _window.Deactivated += OnWindowActivityChanged;
+        _window.PropertyChanged += OnWindowPropertyChanged;
+    }
+
+    private void UnhookWindow()
+    {
+        if (_window is null) return;
+        _window.Activated -= OnWindowActivityChanged;
+        _window.Deactivated -= OnWindowActivityChanged;
+        _window.PropertyChanged -= OnWindowPropertyChanged;
+        _window = null;
+    }
+
+    private void OnWindowActivityChanged(object? sender, EventArgs e) => SyncTimer();
+
+    private void OnWindowPropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
+    {
+        if (e.Property == Window.WindowStateProperty) SyncTimer();
     }
 
     private void TrackVisibility()
@@ -305,27 +345,17 @@ public sealed class IslandWaveform : Control
             : 1;
         using var clip = context.PushClip(new Rect(size));
         using var opacity = context.PushOpacity(breathing);
-        var stroke = new SolidColorBrush(color);
+        var (stroke, wavePen, idlePen, fill) = EnsureStrokeResources(color);
         var wave = State is IslandWaveformState.Running or IslandWaveformState.Waiting ||
             State == IslandWaveformState.Failed && _transitioning && _failureHadWave;
         if (wave)
         {
             EnsureGeometry(size);
-            var fill = new LinearGradientBrush
-            {
-                StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative),
-                EndPoint = new RelativePoint(0, 1, RelativeUnit.Relative),
-                GradientStops =
-                {
-                    new GradientStop(Color.FromArgb((byte)Math.Round(color.A * 0.12), color.R, color.G, color.B), 0),
-                    new GradientStop(Color.FromArgb(0, color.R, color.G, color.B), 1),
-                },
-            };
             // 采样之间按估计间隔把整条线左移一格，避免每秒馈送时折线一跳一跳。
             var spacing = (size.Width - 12) / (Capacity - 1);
             using var scroll = context.PushTransform(Matrix.CreateTranslation(-ScrollPhase(now) * spacing, 0));
             context.DrawGeometry(fill, null, _area!);
-            context.DrawGeometry(null, new Pen(stroke, 2, lineCap: PenLineCap.Round, lineJoin: PenLineJoin.Round), _line!);
+            context.DrawGeometry(null, wavePen, _line!);
             if (State == IslandWaveformState.Running && MarkerOpacity(now) is > 0 and var markerOpacity)
             {
                 using var markerFade = context.PushOpacity(markerOpacity);
@@ -335,16 +365,47 @@ public sealed class IslandWaveform : Control
         else
         {
             var y = size.Height * 0.3;
-            context.DrawLine(new Pen(stroke, 1, lineCap: PenLineCap.Round), new Point(6, y), new Point(size.Width - 6, y));
+            context.DrawLine(idlePen, new Point(6, y), new Point(size.Width - 6, y));
         }
         if (State == IslandWaveformState.Waiting)
         {
-            var ink = BrushColor(IdleBrush);
-            var hatch = new Pen(new SolidColorBrush(Color.FromArgb(15, ink.R, ink.G, ink.B)), 1);
+            var hatch = EnsureHatchPen(BrushColor(IdleBrush));
             // 45°，两条斜线的垂直距离为 8px。
             for (var x = -size.Height; x < size.Width; x += 8 * Math.Sqrt(2))
                 context.DrawLine(hatch, new Point(x, size.Height), new Point(x + size.Height, 0));
         }
+    }
+
+    private (SolidColorBrush Stroke, Pen WavePen, Pen IdlePen, LinearGradientBrush Fill) EnsureStrokeResources(Color color)
+    {
+        if (_cachedStrokeBrush is not null && _cachedStrokeColor == color)
+            return (_cachedStrokeBrush, _cachedWavePen!, _cachedIdlePen!, _cachedFillBrush!);
+
+        _cachedStrokeColor = color;
+        _cachedStrokeBrush = new SolidColorBrush(color);
+        _cachedWavePen = new Pen(_cachedStrokeBrush, 2, lineCap: PenLineCap.Round, lineJoin: PenLineJoin.Round);
+        _cachedIdlePen = new Pen(_cachedStrokeBrush, 1, lineCap: PenLineCap.Round);
+        _cachedFillBrush = new LinearGradientBrush
+        {
+            StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative),
+            EndPoint = new RelativePoint(0, 1, RelativeUnit.Relative),
+            GradientStops =
+            {
+                new GradientStop(Color.FromArgb((byte)Math.Round(color.A * 0.12), color.R, color.G, color.B), 0),
+                new GradientStop(Color.FromArgb(0, color.R, color.G, color.B), 1),
+            },
+        };
+        return (_cachedStrokeBrush, _cachedWavePen, _cachedIdlePen, _cachedFillBrush);
+    }
+
+    private Pen EnsureHatchPen(Color ink)
+    {
+        var color = Color.FromArgb(15, ink.R, ink.G, ink.B);
+        if (_cachedHatchPen is not null && _cachedHatchColor == color)
+            return _cachedHatchPen;
+        _cachedHatchColor = color;
+        _cachedHatchPen = new Pen(new SolidColorBrush(color), 1);
+        return _cachedHatchPen;
     }
 
     private void EnsureGeometry(Size size)

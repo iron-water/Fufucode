@@ -29,7 +29,9 @@ public sealed class ActivityDots : UserControl
     private readonly DispatcherTimer _timer;
     private readonly List<Visual> _visibilityAncestors = new();
     private readonly DateTimeOffset _startedAt = DateTimeOffset.UtcNow;
+    private Window? _window;
     private bool _running;
+    internal bool IsAnimationRunning => _running;
 
     public ActivityDots()
     {
@@ -72,6 +74,7 @@ public sealed class ActivityDots : UserControl
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
     {
         base.OnAttachedToVisualTree(e);
+        HookWindow();
         TrackAncestorVisibility();
         SyncTimer();
     }
@@ -80,6 +83,7 @@ public sealed class ActivityDots : UserControl
     {
         // 先解除祖先订阅并显式停表：离开可视树后计时没有意义，
         // 也避免 VisualRoot 尚未清空时被 SyncTimer 误判为可见而重启。
+        UnhookWindow();
         UntrackAncestorVisibility();
         Stop();
         base.OnDetachedFromVisualTree(e);
@@ -147,9 +151,29 @@ public sealed class ActivityDots : UserControl
         if (IsTreeVisible()) Start(); else Stop();
     }
 
+    private void HookWindow()
+    {
+        UnhookWindow();
+        _window = TopLevel.GetTopLevel(this) as Window;
+        if (_window is not null) _window.PropertyChanged += OnWindowPropertyChanged;
+    }
+
+    private void UnhookWindow()
+    {
+        if (_window is null) return;
+        _window.PropertyChanged -= OnWindowPropertyChanged;
+        _window = null;
+    }
+
+    private void OnWindowPropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
+    {
+        if (e.Property == Window.WindowStateProperty) SyncTimer();
+    }
+
     private bool IsTreeVisible()
     {
         if (VisualRoot is null || !IsVisible) return false;
+        if (_window?.WindowState == WindowState.Minimized) return false;
         foreach (var ancestor in this.GetVisualAncestors())
         {
             if (!ancestor.IsVisible) return false;

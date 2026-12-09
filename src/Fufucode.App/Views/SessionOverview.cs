@@ -316,7 +316,7 @@ internal sealed class SessionOverview(IMainWindowShell shell)
             if (!collapsed && !built) { populate(children); built = true; }
             children.IsVisible = !collapsed && children.Children.Count != 0;
             glyph?.Dispose();
-            glyph = chevron?.Bind(PathIcon.DataProperty, new DynamicResourceExtension(collapsed ? "Icon.CaretRight" : "Icon.CaretDown"));
+            glyph = chevron is null ? null : Infrastructure.IconResources.Apply(chevron, collapsed ? "Icon.CaretRight" : "Icon.CaretDown");
         }
         Apply();
         button.Click += (_, _) => { collapsed = !collapsed; remember(collapsed); Apply(); };

@@ -1,9 +1,11 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using System.Text.RegularExpressions;
 using Avalonia.Media;
+using Fufucode.App.Integration;
 using TextMateSharp.Grammars;
 using TextMateSharp.Registry;
 using TextMateSharp.Themes;
@@ -28,11 +30,22 @@ public static class SyntaxHighlighter
     public const int MaximumHighlightLines = 4000;
 
     private static readonly object Gate = new();
-    private static readonly Dictionary<ThemeName, Registry> Registries = new();
+    private static readonly RegistryOptions SharedOptions = new(ThemeName.DarkPlus);
+    private static readonly Dictionary<ThemeName, IRawTheme> RawThemes = new();
+    private static Registry? _registry;
+    private static ThemeName? _activeTheme;
     private static readonly Dictionary<string, IGrammar?> Grammars = new(StringComparer.OrdinalIgnoreCase);
-    private static readonly Dictionary<string, string> ScopeCache = new(StringComparer.OrdinalIgnoreCase);
-    private static readonly Dictionary<(string Scope, ThemeName Theme), Color?[]> Palettes = new();
+    private static readonly ConcurrentDictionary<string, string> ScopeCache = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly Dictionary<ThemeName, Color?[]> Palettes = new();
     private static readonly Regex ExtensionPattern = new(@"^[A-Za-z0-9_+-]+$", RegexOptions.Compiled);
+
+    // 高水位滞回：常规工作集始终命中热缓存零重建，仅在跨大量冷门语言后才释放旧 Registry 与语法 AST。
+    private const int CacheHysteresis = 4;
+    internal static int MaxGrammarsOverrideForTesting { get; set; }
+    internal static int CachedGrammarCount
+    {
+        get { lock (Gate) return Grammars.Count; }
+    }
     /// <summary>
     /// TextMateSharp 把规则颜色放在非公开字段里（<c>ThemeTrieElementRule.foreground</c>），
     /// 没有公开读取入口；这里只读地探一次字段，拿不到就整体退化为单色。
@@ -58,9 +71,19 @@ public static class SyntaxHighlighter
         {
             lock (Gate)
             {
-                var registry = RegistryFor(theme);
+                var registry = EnsureRegistry(theme);
                 if (!Grammars.TryGetValue(scope, out var grammar))
+                {
+                    var capacity = MaxGrammarsOverrideForTesting > 0
+                        ? MaxGrammarsOverrideForTesting
+                        : MemoryProfile.SyntaxGrammarCacheCapacity;
+                    if (Grammars.Count >= capacity + CacheHysteresis)
+                    {
+                        ResetRegistryLocked();
+                        registry = EnsureRegistry(theme);
+                    }
                     Grammars[scope] = grammar = Load(registry, scope);
+                }
                 if (grammar is null) return HighlightLexicalFallback(lines, dark);
                 return Tokenize(grammar, registry, theme, lines);
             }
@@ -100,12 +123,31 @@ public static class SyntaxHighlighter
         return result;
     }
 
-    private static Registry RegistryFor(ThemeName theme)
+    private static Registry EnsureRegistry(ThemeName theme)
     {
-        if (Registries.TryGetValue(theme, out var registry)) return registry;
-        registry = new Registry(new RegistryOptions(theme));
-        Registries[theme] = registry;
-        return registry;
+        if (_registry is null)
+        {
+            _registry = new Registry(SharedOptions);
+            _activeTheme = ThemeName.DarkPlus;
+        }
+        if (_activeTheme != theme)
+        {
+            if (!RawThemes.TryGetValue(theme, out var rawTheme))
+            {
+                rawTheme = SharedOptions.LoadTheme(theme);
+                RawThemes[theme] = rawTheme;
+            }
+            _registry.SetTheme(rawTheme);
+            _activeTheme = theme;
+        }
+        return _registry;
+    }
+
+    private static void ResetRegistryLocked()
+    {
+        Grammars.Clear();
+        _registry = null;
+        _activeTheme = null;
     }
 
     private static IGrammar? Load(Registry registry, string scope)
@@ -170,8 +212,7 @@ public static class SyntaxHighlighter
     /// </summary>
     private static Color?[] Palette(Registry registry, ThemeName theme)
     {
-        var key = ("default", theme);
-        if (Palettes.TryGetValue(key, out var cached)) return cached;
+        if (Palettes.TryGetValue(theme, out var cached)) return cached;
         var themeObject = registry.GetTheme();
         var count = registry.GetColorMap().Count + 1;
         var colors = new Color?[count];
@@ -180,7 +221,7 @@ public static class SyntaxHighlighter
             var text = themeObject.GetColor(i);
             colors[i] = !string.IsNullOrEmpty(text) && Color.TryParse(text, out var color) ? color : null;
         }
-        Palettes[key] = colors;
+        Palettes[theme] = colors;
         return colors;
     }
 
@@ -194,7 +235,8 @@ public static class SyntaxHighlighter
         string scope;
         lock (Gate)
         {
-            try { scope = new RegistryOptions(ThemeName.DarkPlus).GetScopeByExtension("." + normalized) ?? ""; }
+            if (ScopeCache.TryGetValue(normalized, out known)) return known.Length == 0 ? null : known;
+            try { scope = SharedOptions.GetScopeByExtension("." + normalized) ?? ""; }
             catch (Exception error) when (error is not OutOfMemoryException) { scope = ""; }
             // 少数语法包自带的映射并不完整（Kotlin、TOML 等），按常见别名兜底。
             if (scope.Length == 0) scope = Alias(normalized) ?? "";

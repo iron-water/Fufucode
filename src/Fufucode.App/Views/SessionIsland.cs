@@ -119,6 +119,7 @@ internal sealed class SessionIsland(
             Width = 18, Height = 18, CornerRadius = new CornerRadius(9), BorderThickness = new Thickness(1.2),
             VerticalAlignment = VerticalAlignment.Center, Child = fumoLetter, IsVisible = false,
         };
+        _islandBackendCircle.Classes.Add("islandBackendCircle");
         _islandBackendCircle.Bind(Border.BorderBrushProperty, new DynamicResourceExtension("AppTextSecondary"));
         var backendHost = new Panel { VerticalAlignment = VerticalAlignment.Center, Children = { _islandBackendCircle, _islandBackend } };
         _islandTitle = new TextBlock { FontSize = 14, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center,
@@ -262,7 +263,7 @@ internal sealed class SessionIsland(
         var sessionLabel = new TextBlock { Text = "卡片二", FontSize = 14, VerticalAlignment = VerticalAlignment.Top };
         sessionLabel.Classes.Add("meta");
         var refreshIcon = new PathIcon { Width = 14, Height = 14, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
-        refreshIcon.Bind(PathIcon.DataProperty, new DynamicResourceExtension("Icon.ArrowClockwise"));
+        Infrastructure.IconResources.Apply(refreshIcon, "Icon.ArrowClockwise");
         refreshIcon.Bind(PathIcon.ForegroundProperty, new DynamicResourceExtension("AppTextDim"));
         // 刷新仅作视觉占位，不接命令。
         var refreshPlaceholder = new Border
@@ -293,7 +294,7 @@ internal sealed class SessionIsland(
         for (var i = 0; i < 4; i++)
         {
             var addIcon = new PathIcon { Width = 20, Height = 20 };
-            addIcon.Bind(PathIcon.DataProperty, new DynamicResourceExtension("Icon.Add"));
+            Infrastructure.IconResources.Apply(addIcon, "Icon.Add");
             var tile = new Button { Width = 56, Height = 56, Content = addIcon, FocusAdorner = null };
             tile.Classes.Add("islandTileSmall");
             Avalonia.Automation.AutomationProperties.SetName(tile, "候选卡片" + (i + 1));
@@ -301,7 +302,7 @@ internal sealed class SessionIsland(
         }
 
         var gearIcon = new PathIcon { Width = 16, Height = 16 };
-        gearIcon.Bind(PathIcon.DataProperty, new DynamicResourceExtension("Icon.Settings"));
+        Infrastructure.IconResources.Apply(gearIcon, "Icon.Settings");
         var gear = new Button
         {
             Width = 36, Height = 36, Content = gearIcon, FocusAdorner = null,
@@ -363,8 +364,9 @@ internal sealed class SessionIsland(
         _islandModel?.SetValue(Visual.IsVisibleProperty, !string.IsNullOrEmpty(model) && !narrow);
         if (_islandDot is not null)
         {
-            _islandDot.Classes.Remove("running"); _islandDot.Classes.Remove("failed"); _islandDot.Classes.Remove("idle");
-            _islandDot.Classes.Add(running ? "running" : failed ? "failed" : "idle");
+            _islandDot.Classes.Set("running", running);
+            _islandDot.Classes.Set("failed", !running && failed);
+            _islandDot.Classes.Set("idle", !running && !failed);
         }
         var showLive = running || failed;
         UpdateIslandBackendIcon(backendId, backendName);
@@ -389,8 +391,9 @@ internal sealed class SessionIsland(
             : "上次回合 " + usage.Replace("会话累计：", ""));
         if (_islandLiveDot is not null)
         {
-            _islandLiveDot.Classes.Remove("running"); _islandLiveDot.Classes.Remove("failed"); _islandLiveDot.Classes.Remove("idle");
-            _islandLiveDot.Classes.Add(running ? "running" : failed ? "failed" : "idle");
+            _islandLiveDot.Classes.Set("running", running);
+            _islandLiveDot.Classes.Set("failed", !running && failed);
+            _islandLiveDot.Classes.Set("idle", !running && !failed);
         }
         if (_statusVisualHost?.Children is { Count: > 0 } visuals && visuals[0] is Views.IslandWaveform waveform)
         {

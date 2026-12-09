@@ -5,7 +5,10 @@ using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
+using Avalonia.Markup.Xaml.MarkupExtensions;
+using Avalonia.Styling;
 using Fufucode.App.Abstractions.Graph;
 using Fufucode.App.Views;
 using Fufucode.Core;
@@ -33,6 +36,8 @@ public sealed class GraphSettingsView : UserControl
     {
         _service = service;
         Classes.Add("autodevSettings");
+        // 将 AutoDev 设置页红色样式限定在本视图作用域内，不再作为全局祖先选择器扫描整棵应用树。
+        ApplyScopedStyles();
         var rows = new StackPanel { Spacing = 0 };
         rows.Children.Add(SettingsLayout.GroupHeader("工作模式", true));
         rows.Children.Add(SettingsLayout.Group(SettingsLayout.ToggleRow("启用 Graph 与自主开发", null, _enabled, "Automation")));
@@ -103,6 +108,24 @@ public sealed class GraphSettingsView : UserControl
         }
         catch (Exception error) { _status.Text = "应用失败：" + error.Message; }
         finally { _save.IsEnabled = true; }
+    }
+
+    private void ApplyScopedStyles()
+    {
+        void Add(Func<Selector?, Selector> selector, AvaloniaProperty property)
+        {
+            var style = new Style(selector);
+            style.Setters.Add(new Setter(property, new DynamicResourceExtension("MsRed")));
+            Styles.Add(style);
+        }
+
+        Add(s => s.OfType<TextBlock>(), TextBlock.ForegroundProperty);
+        Add(s => s.OfType<TextBlock>().Class("settingsRowTitle"), TextBlock.ForegroundProperty);
+        Add(s => s.OfType<TextBlock>().Class("settingsRowDesc"), TextBlock.ForegroundProperty);
+        Add(s => s.OfType<TextBlock>().Class("settingsGroupHeader"), TextBlock.ForegroundProperty);
+        Add(s => s.OfType<ComboBox>(), TemplatedControl.ForegroundProperty);
+        Add(s => s.OfType<NumericUpDown>(), TemplatedControl.ForegroundProperty);
+        Add(s => s.OfType<Button>(), TemplatedControl.ForegroundProperty);
     }
 
     private static NumericUpDown Number(decimal min, decimal max) =>

@@ -13,7 +13,7 @@ public sealed record PerfSettings
     public string Mode { get; init; } = "standard";
     public bool CaptureCommandText { get; init; } = true;
     public int RetentionDays { get; init; } = 7;
-    public int RingCapacity { get; init; } = 200_000;
+    public int RingCapacity { get; init; } = 32_768;
     public int SegmentMb { get; init; } = 64;
 
     public const string FileName = "perf-settings.json";

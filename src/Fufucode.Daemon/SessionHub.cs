@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Runtime;
 using Fufucode.Core;
 using Fufucode.Core.Backend;
 using Fufucode.Core.Hosting;
@@ -13,6 +15,7 @@ internal sealed class SessionHub(HostServices services, TimeSpan idleGrace) : IA
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly Dictionary<string, HubSession> _live = new(StringComparer.Ordinal);
     private volatile string? _focusedSessionId;
+    private long _lastIdleCompactTimestamp;
     private bool _disposed;
 
     public PersistentSessionManager Manager => services.Manager;
@@ -354,6 +357,7 @@ internal sealed class SessionHub(HostServices services, TimeSpan idleGrace) : IA
 
     private async Task RemoveAsync(HubSession session, Func<bool> when)
     {
+        var unloadedAllIdle = false;
         await _gate.WaitAsync().ConfigureAwait(false);
         try
         {
@@ -362,6 +366,7 @@ internal sealed class SessionHub(HostServices services, TimeSpan idleGrace) : IA
             {
                 if (!_live.TryGetValue(session.Info.Id, out var current) || !ReferenceEquals(current, session)) return;
                 _live.Remove(session.Info.Id);
+                unloadedAllIdle = _live.Count == 0;
             }
             services.Launches.Forget(session.Info.Id);
             // 在门内释放：同一会话的下一次装载必须等旧持有者完全放手。
@@ -369,6 +374,25 @@ internal sealed class SessionHub(HostServices services, TimeSpan idleGrace) : IA
         }
         catch (Exception e) { services.Log.Write("unload " + session.Info.Id + " failed: " + e.Message); }
         finally { _gate.Release(); }
+
+        if (unloadedAllIdle) MaybeCompactLohWhenIdle();
+    }
+
+    /// <summary>
+    /// 全部会话均已卸载（零活会话、零活跃回合）时，若 LOH 碎片达到 16 MiB 以上，
+    /// 节流触发一次后台压缩 GC 把碎片归还操作系统；活跃期绝不触发，不影响交互延迟。
+    /// </summary>
+    private void MaybeCompactLohWhenIdle()
+    {
+        const long LohFragmentationThresholdBytes = 16L * 1024 * 1024;
+        var now = Stopwatch.GetTimestamp();
+        var last = Volatile.Read(ref _lastIdleCompactTimestamp);
+        if (last != 0 && Stopwatch.GetElapsedTime(last, now) < TimeSpan.FromSeconds(60)) return;
+        var generations = GC.GetGCMemoryInfo().GenerationInfo;
+        if (generations.Length <= 3 || generations[3].FragmentationAfterBytes < LohFragmentationThresholdBytes) return;
+        if (Interlocked.CompareExchange(ref _lastIdleCompactTimestamp, now, last) != last) return;
+        GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
+        GC.Collect(2, GCCollectionMode.Forced, blocking: false, compacting: true);
     }
 
     public async ValueTask DisposeAsync()

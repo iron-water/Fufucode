@@ -82,7 +82,7 @@ internal static class SettingsLayout
 
     private static void TryGeometry(string key, PathIcon icon)
     {
-        icon.Bind(PathIcon.DataProperty, new DynamicResourceExtension(key));
+        Infrastructure.IconResources.Apply(icon, key);
     }
 
     /// <summary>

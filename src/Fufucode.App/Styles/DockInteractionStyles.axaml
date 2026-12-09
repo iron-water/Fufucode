@@ -51,7 +51,7 @@
   <Style Selector="GridSplitter.dockSplitter.interactionActive /template/ Border#SplitGrip, GridSplitter.dockSplitter.dragging /template/ Border#SplitGrip, GridSplitter.dockSplitter:focus-visible /template/ Border#SplitGrip">
     <Setter Property="Background" Value="{DynamicResource AppAccent}"/>
   </Style>
-  <Style Selector="Window.fluentWorkbench Border.chromeBar, Window.fluentWorkbench Border.dockHost, Window.fluentWorkbench Border#WorkspaceReturnBar">
+  <Style Selector="Border.chromeBar, Border.dockHost, Border#WorkspaceReturnBar">
     <Setter Property="BorderThickness" Value="0"/>
   </Style>
 </Styles>

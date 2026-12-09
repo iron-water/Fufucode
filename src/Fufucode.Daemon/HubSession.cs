@@ -28,10 +28,36 @@ internal sealed partial class HubSession : IAsyncDisposable
 {
     internal const int RingCapacity = 4096;
 
+    /// <summary>按主机可用内存自适应的断线补发环字节上限；防止含大图/大工具输出帧长期滞留。</summary>
+    internal static long ComputeMaxRingBytes(long totalAvailableMemoryBytes)
+    {
+        const long MiB = 1024L * 1024;
+        const long GiB = 1024L * 1024 * 1024;
+        return totalAvailableMemoryBytes switch
+        {
+            <= 0 => 16 * MiB,
+            <= 8 * GiB => 4 * MiB,
+            <= 16 * GiB => 8 * MiB,
+            <= 32 * GiB => 16 * MiB,
+            _ => 32 * MiB,
+        };
+    }
+
     private sealed record Buffered(long Seq, byte[] Message);
 
     private readonly Lock _gate = new();
     private readonly Queue<Buffered> _ring = new();
+    private long _ringBytes;
+    private long _maxRingBytes = ComputeMaxRingBytes(GC.GetGCMemoryInfo().TotalAvailableMemoryBytes);
+    internal long MaxRingBytes
+    {
+        get { lock (_gate) return _maxRingBytes; }
+        set { lock (_gate) _maxRingBytes = Math.Max(1024, value); }
+    }
+    internal (int Count, long Bytes) RingStatsForTesting
+    {
+        get { lock (_gate) return (_ring.Count, _ringBytes); }
+    }
     private readonly List<IFrameSink> _subscribers = [];
     private readonly MessageRebuilder _timeline = new();
     private readonly SemaphoreSlim _operations = new(1, 1);
@@ -364,7 +390,12 @@ internal sealed partial class HubSession : IAsyncDisposable
         var frame = new HostFrame(Info.Id, Epoch, ++_seq, type, payload);
         var message = HostProtocol.Serialize(new HostMessage(HostMessage.FrameKind) { Frame = frame });
         _ring.Enqueue(new(frame.Seq, message));
-        while (_ring.Count > RingCapacity) _ring.Dequeue();
+        _ringBytes += message.Length;
+        while (_ring.Count > RingCapacity || (_ringBytes > _maxRingBytes && _ring.Count > 1))
+        {
+            var removed = _ring.Dequeue();
+            _ringBytes -= removed.Message.Length;
+        }
         var dropped = false;
         for (var i = _subscribers.Count - 1; i >= 0; i--)
         {
@@ -440,6 +471,8 @@ internal sealed partial class HubSession : IAsyncDisposable
             Emit(HostProtocol.Frames.Closed, HostProtocol.ToElement(new { }));
             _closed = true;
             _subscribers.Clear();
+            _ring.Clear();
+            _ringBytes = 0;
         }
         await _lifetime.CancelAsync().ConfigureAwait(false);
         var chat = Session.Chat;

@@ -46,7 +46,7 @@ internal sealed class FontPicker : UserControl
         VerticalAlignment = VerticalAlignment.Center;
         _label = new TextBlock { VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
         var arrow = new PathIcon { Width = 10, Height = 10, Margin = new Thickness(12, 0, 0, 0) };
-        arrow.Bind(PathIcon.DataProperty, new DynamicResourceExtension("Icon.ChevronDown"));
+        Infrastructure.IconResources.Apply(arrow, "Icon.ChevronDown");
         var field = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
         field.Children.Add(_label); Grid.SetColumn(arrow, 1); field.Children.Add(arrow);
         _button = new Button

@@ -1675,6 +1675,37 @@ await Case("process: client starts FumoHost on demand and stops it", async () =>
     }
 });
 
+await Case("ring: byte cap adapts to RAM, evicts oldest frames, and forces snapshot on evicted resume", async () =>
+{
+    const long GiB = 1024L * 1024 * 1024;
+    const long MiB = 1024L * 1024;
+    Assert(HubSession.ComputeMaxRingBytes(8 * GiB) == 4 * MiB, "8 GiB 主机环字节上限为 4 MiB");
+    Assert(HubSession.ComputeMaxRingBytes(16 * GiB) == 8 * MiB, "16 GiB 主机环字节上限为 8 MiB");
+    Assert(HubSession.ComputeMaxRingBytes(32 * GiB) == 16 * MiB, "32 GiB 主机环字节上限为 16 MiB");
+    Assert(HubSession.ComputeMaxRingBytes(64 * GiB) == 32 * MiB, "64 GiB 主机环字节上限为 32 MiB");
+
+    await using var fixture = await Fixture.CreateAsync();
+    await using var client = await fixture.ConnectAsync("ring-cap");
+    var created = await fixture.CreateSessionAsync(client);
+    var firstSub = await Subscribe(client, created.Id);
+    var live = fixture.Runtime.Hub.FindLive(created.Id);
+    Assert(live is not null, "会话已装载到 Hub");
+    live!.MaxRingBytes = 4096;
+
+    var payload = new string('x', 1400);
+    for (var i = 0; i < 6; i++) live.EmitNotice("mem-probe", $"{i}:{payload}");
+
+    var (count, bytes) = live.RingStatsForTesting;
+    Assert(count >= 1 && count < 6 && bytes <= 4096,
+        $"超出字节预算后应淘汰最早帧并保留最新帧（count={count}, bytes={bytes}）");
+
+    // 断线后尝试从已淘汰的序号续订：应回落为完整快照而非漏帧补发。
+    await using var resumer = await fixture.ConnectAsync("ring-cap-resume");
+    var resumed = await Subscribe(resumer, created.Id, firstSub.Epoch, firstSub.Seq);
+    Assert(resumed.Snapshot is not null && resumed.Replayed == 0,
+        $"续订点被字节预算淘汰后应返回快照（snapshot={resumed.Snapshot is not null}, replayed={resumed.Replayed}）");
+});
+
 Console.WriteLine($"Daemon tests: {passed} passed, {failed} failed");
 return failed == 0 ? 0 : 1;
 

@@ -6,3 +6,4 @@ using System.Runtime.CompilerServices;
 [assembly: InternalsVisibleTo("Fufucode.App.Browser.Tests")]
 [assembly: InternalsVisibleTo("Fufucode.App.SelfTest")]
 [assembly: InternalsVisibleTo("Fufucode.App.Terminal.Tests")]
+[assembly: InternalsVisibleTo("Fufucode.App.Ui1.Tests")]

@@ -17,7 +17,10 @@ internal sealed class SideChatModule(IMainWindowShell shell)
 
     internal Control SideChatHostForTesting => _sideChatHost;
     internal RemoteAppSession? Session { get; set; }
-    internal Views.ChatPage Page { get; } = new();
+    private Views.ChatPage? _page;
+    private Grid? _sideChatGrid;
+    internal bool HasPage => _page is not null;
+    internal Views.ChatPage Page => EnsurePage();
     internal ExtensionUiDialogHost? DialogHost { get; set; }
     private IDisposable? _sideExtensionUiWiring;
     private string? _sideProject;
@@ -28,13 +31,22 @@ internal sealed class SideChatModule(IMainWindowShell shell)
     private Mock.MockChatSession? _sideMock;
     private readonly Border _sideChatHost = new();
     private Border? _sideChatDockSlot;
+
+    private Views.ChatPage EnsurePage()
+    {
+        if (_page is not null) return _page;
+        var page = new Views.ChatPage { DataContext = null, IsVisible = false };
+        _page = page;
+        if (_sideChatGrid is not null && !_sideChatGrid.Children.Contains(page))
+            _sideChatGrid.Children.Insert(0, page);
+        return page;
+    }
+
     internal Control CreateSideChatHost()
     {
-        Page.DataContext = null;
         _sideStart = new Button { Content = "新建侧聊", HorizontalAlignment = HorizontalAlignment.Left };
         _sideStatus = new TextBlock { Text = "尚无侧聊", TextWrapping = Avalonia.Media.TextWrapping.Wrap };
         _sideEmpty = new StackPanel { Margin = new Avalonia.Thickness(12), Spacing = 12, Children = { _sideStatus, _sideStart } };
-        Page.IsVisible = false;
         _sideStart.Click += async (_, _) =>
         {
             try
@@ -44,7 +56,10 @@ internal sealed class SideChatModule(IMainWindowShell shell)
             }
             catch (Exception error) { _sideStatus.Text = "启动失败：" + error.Message; }
         };
-        _sideChatHost.Child = new Grid { Children = { Page, _sideEmpty } };
+        // 延迟创建第二份 ChatPage：未打开侧聊时不构建整棵聊天视图树。
+        _sideChatGrid = new Grid { Children = { _sideEmpty } };
+        if (_page is { } existing) _sideChatGrid.Children.Insert(0, existing);
+        _sideChatHost.Child = _sideChatGrid;
         // 通用功能页只承载同一业务控件；移栏、隐藏和浮动不另建会话。
         _sideChatDockSlot = new Border { Child = _sideChatHost };
         return _sideChatDockSlot;
@@ -53,7 +68,7 @@ internal sealed class SideChatModule(IMainWindowShell shell)
     {
         if (_sideStarting) return;
         if (_shell.Options.Mode == AppSessionMode.Real && _shell.Host is null) throw new InvalidOperationException("主会话尚未就绪");
-        if ((Page.DataContext as MainViewModel)?.Input.IsTurnActive == true) throw new InvalidOperationException("请先停止或等待侧聊结束");
+        if ((_page?.DataContext as MainViewModel)?.Input.IsTurnActive == true) throw new InvalidOperationException("请先停止或等待侧聊结束");
         _sideStarting = true; _sideStart.IsEnabled = false;
         try
         {
@@ -147,14 +162,14 @@ internal sealed class SideChatModule(IMainWindowShell shell)
     internal async Task PromoteSideChatAsync()
     {
         if (_shell.IsClosed || _shell.Switching || _shell.Restarting || Session is not { } side || _shell.Host is not { } host) return;
-        if (_shell.ViewModel?.Input.IsTurnActive == true || (Page.DataContext as MainViewModel)?.Input.IsTurnActive == true)
+        if (_shell.ViewModel?.Input.IsTurnActive == true || (_page?.DataContext as MainViewModel)?.Input.IsTurnActive == true)
             throw new InvalidOperationException("请先停止或等待当前聊天结束。");
         if (!await _shell.ConfirmLeaveSettingsAsync()) return;
         _shell.Switching = true;
         try
         {
             if (_shell.ViewModel is { } previous) host.SaveDraft(previous.Input.ComposePrompt());
-            if (Page.DataContext is MainViewModel sideVm)
+            if (_page?.DataContext is MainViewModel sideVm)
                 host.Manager.Metadata.SetDraft(side.Session.Id, sideVm.Input.ComposePrompt());
             _shell.DraftDebounce?.Stop();
             var previousId = host.Current.Session.Id;
@@ -176,16 +191,21 @@ internal sealed class SideChatModule(IMainWindowShell shell)
         if (Session is { } linked) _shell.DetachGraphConversation(linked.Session.Id);
         DialogHost?.Detach(); DialogHost = null;
         _sideExtensionUiWiring?.Dispose(); _sideExtensionUiWiring = null;
-        if (Page.DataContext is MainViewModel vm)
+        if (_page is { } page)
         {
-            if (Session is { } current && _shell.Host is { } host) host.Manager.Metadata.SetDraft(current.Session.Id, vm.Input.ComposePrompt());
-            // 侧聊换会话/关闭：解除旧时间线的会话订阅与工具组订阅，避免旧会话继续驱动。
-            vm.Input.Dispose();
-            vm.Timeline.Dispose();
-            vm.WorkspacePanel.Dispose(); vm.Sidebar.Dispose();
+            if (page.DataContext is MainViewModel vm)
+            {
+                if (Session is { } current && _shell.Host is { } host) host.Manager.Metadata.SetDraft(current.Session.Id, vm.Input.ComposePrompt());
+                // 侧聊换会话/关闭：解除旧时间线的会话订阅与工具组订阅，避免旧会话继续驱动。
+                vm.Input.Dispose();
+                vm.Timeline.Dispose();
+                vm.WorkspacePanel.Dispose(); vm.Sidebar.Dispose();
+            }
+            page.DataContext = null;
+            page.IsVisible = false;
+            _sideChatGrid?.Children.Remove(page);
+            _page = null;
         }
-        Page.DataContext = null;
-        Page.IsVisible = false;
         _sideEmpty.IsVisible = true; _sideStatus.Text = "尚无侧聊";
         if (_sideMock is { } mock) { _sideMock = null; await mock.StopAsync(); }
         if (Session is { } session)

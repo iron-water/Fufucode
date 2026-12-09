@@ -157,7 +157,7 @@
       <StackPanel Grid.Row="0" Spacing="6" Margin="12,8,12,8">
         <Grid ColumnDefinitions="*,Auto">
           <TextBlock Classes="bodyStrong" Text="项目文件" VerticalAlignment="Center"/>
-          <Button Grid.Column="1" Classes="iconButton" Command="{Binding RefreshFilesCommand}" AutomationProperties.Name="刷新文件"><PathIcon Data="{DynamicResource Icon.ArrowClockwise}" Width="14" Height="14"/></Button>
+          <Button Grid.Column="1" Classes="iconButton" Command="{Binding RefreshFilesCommand}" AutomationProperties.Name="刷新文件"><PathIcon Data="{StaticResource Icon.ArrowClockwise}" Width="14" Height="14"/></Button>
         </Grid>
         <TextBox Classes="searchInput" Text="{Binding FileFilter}" PlaceholderText="搜索项目文件" AutomationProperties.Name="搜索项目文件"/>
         <ProgressBar IsIndeterminate="True" IsVisible="{Binding IsFileOperationLoading}" Height="2"/>
@@ -179,10 +179,10 @@
                     <DataTemplate x:DataType="vm:WorkspacePanelFileItemViewModel">
                       <Button Classes="fileTreeRow" Classes.selected="{Binding IsSelected}" Click="FileRow_Click">
                         <Grid Margin="{Binding Indent}" ColumnDefinitions="16,18,*,Auto" ColumnSpacing="6" Height="32" Background="Transparent">
-                          <PathIcon Data="{DynamicResource Icon.CaretDown}" Width="8" Height="8" IsVisible="{Binding IsExpanded}" Foreground="{DynamicResource AppTextSecondary}" VerticalAlignment="Center" HorizontalAlignment="Center"/>
-                          <PathIcon Data="{DynamicResource Icon.CaretRight}" Width="8" Height="8" IsVisible="{Binding IsCollapsedDirectory}" Foreground="{DynamicResource AppTextSecondary}" VerticalAlignment="Center" HorizontalAlignment="Center"/>
-                          <PathIcon Grid.Column="1" Data="{DynamicResource Icon.Folder}" Width="14" Height="14" Foreground="{DynamicResource AppTextSecondary}" IsVisible="{Binding IsDirectory}"/>
-                          <PathIcon Grid.Column="1" Data="{DynamicResource Icon.Document}" Width="13" Height="13" Foreground="{DynamicResource AppTextDim}" IsVisible="{Binding !IsDirectory}"/>
+                          <PathIcon Data="{StaticResource Icon.CaretDown}" Width="8" Height="8" IsVisible="{Binding IsExpanded}" Foreground="{DynamicResource AppTextSecondary}" VerticalAlignment="Center" HorizontalAlignment="Center"/>
+                          <PathIcon Data="{StaticResource Icon.CaretRight}" Width="8" Height="8" IsVisible="{Binding IsCollapsedDirectory}" Foreground="{DynamicResource AppTextSecondary}" VerticalAlignment="Center" HorizontalAlignment="Center"/>
+                          <PathIcon Grid.Column="1" Data="{StaticResource Icon.Folder}" Width="14" Height="14" Foreground="{DynamicResource AppTextSecondary}" IsVisible="{Binding IsDirectory}"/>
+                          <PathIcon Grid.Column="1" Data="{StaticResource Icon.Document}" Width="13" Height="13" Foreground="{DynamicResource AppTextDim}" IsVisible="{Binding !IsDirectory}"/>
                           <TextBlock Grid.Column="2" Text="{Binding Name}" FontSize="14" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                           <TextBlock Grid.Column="3" Classes="caption" Text="{Binding Detail}" IsVisible="{Binding HasDetail}" VerticalAlignment="Center" Margin="0,0,6,0"/>
                         </Grid>
@@ -273,7 +273,7 @@
               <TextBlock Classes="mono diffStatRemoved" Text="{Binding RemovedTotalText}" IsVisible="{Binding HasTotals}"/>
               <Button Classes="iconButton" Command="{Binding RefreshCommand}"
                       AutomationProperties.Name="刷新变更">
-                <PathIcon Data="{DynamicResource Icon.ArrowClockwise}" Width="14" Height="14"/>
+                <PathIcon Data="{StaticResource Icon.ArrowClockwise}" Width="14" Height="14"/>
               </Button>
             </StackPanel>
           </Grid>
@@ -312,10 +312,10 @@
                   <Button Classes="groupRow" Click="ToggleGroup_Click" HorizontalAlignment="Stretch"
                           HorizontalContentAlignment="Stretch" Padding="6,3" Background="Transparent">
                     <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="4">
-                      <PathIcon Grid.Column="0" Data="{DynamicResource Icon.ChevronDown}" Width="9" Height="9"
+                      <PathIcon Grid.Column="0" Data="{StaticResource Icon.ChevronDown}" Width="9" Height="9"
                                 VerticalAlignment="Center" IsVisible="{Binding IsExpanded}"
                                 Foreground="{DynamicResource AppTextDim}"/>
-                      <PathIcon Grid.Column="0" Data="{DynamicResource Icon.ChevronRight}" Width="9" Height="9"
+                      <PathIcon Grid.Column="0" Data="{StaticResource Icon.ChevronRight}" Width="9" Height="9"
                                 VerticalAlignment="Center" IsVisible="{Binding IsCollapsed}"
                                 Foreground="{DynamicResource AppTextDim}"/>
                       <TextBlock Grid.Column="1" Classes="caption mono" Text="{Binding Header}"
@@ -356,7 +356,7 @@
             <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="6">
               <Button Classes="iconButton" Click="CloseDiff_Click"
                       IsVisible="{Binding IsChangeListNarrow}" AutomationProperties.Name="返回变更列表">
-                <PathIcon Data="{DynamicResource Icon.ArrowLeft}" Width="14" Height="14"/>
+                <PathIcon Data="{StaticResource Icon.ArrowLeft}" Width="14" Height="14"/>
               </Button>
               <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
                 <TextBlock Classes="mono" FontSize="12" Text="{Binding SelectedChange.Name}"
@@ -373,7 +373,7 @@
                         Click="PreviewSelectedChange_Click"/>
                 <Button Classes="iconButton" Click="ChangeDiffMenu_Click"
                         AutomationProperties.Name="差异操作">
-                  <PathIcon Data="{DynamicResource Icon.More}" Width="14" Height="14"/>
+                  <PathIcon Data="{StaticResource Icon.More}" Width="14" Height="14"/>
                 </Button>
               </StackPanel>
             </Grid>

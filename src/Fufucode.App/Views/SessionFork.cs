@@ -41,7 +41,7 @@ internal sealed class SessionFork(IMainWindowShell shell)
     internal async Task ForkFromMessageAsync(TimelineEntryViewModel? source = null, bool retry = false, Views.ChatPage? origin = null)
     {
         var host = _shell.Host ?? throw new InvalidOperationException("Mock 没有持久 Pi entry，无法分叉");
-        var side = ReferenceEquals(origin, _shell.SideChat.Page);
+        var side = _shell.SideChat.HasPage && ReferenceEquals(origin, _shell.SideChat.Page);
         var activeVm = side ? _shell.SideChat.Page.DataContext as MainViewModel : _shell.ViewModel;
         var session = side ? _shell.SideChat.Session : host.Current;
         if (session is null) throw new InvalidOperationException("会话已关闭");

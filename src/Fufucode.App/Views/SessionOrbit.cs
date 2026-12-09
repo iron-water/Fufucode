@@ -22,6 +22,11 @@ public sealed class SessionOrbit : Control
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(40) };
     private readonly List<Visual> _ancestors = new();
     private readonly long _start = Stopwatch.GetTimestamp();
+    private Window? _window;
+    private readonly Avalonia.Collections.AvaloniaList<double> _dashes = new() { 1, 1 };
+    private readonly DashStyle _dashStyle;
+    private Pen? _pen;
+    private IBrush? _penStroke;
     internal bool IsAnimationRunning => _timer.IsEnabled;
 
     static SessionOrbit() => AffectsRender<SessionOrbit>(StrokeProperty, CornerRadiusProperty);
@@ -29,12 +34,15 @@ public sealed class SessionOrbit : Control
     public SessionOrbit()
     {
         IsHitTestVisible = false;
+        _dashStyle = new DashStyle(_dashes, 0);
         _timer.Tick += (_, _) => InvalidateVisual();
     }
 
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
     {
         base.OnAttachedToVisualTree(e);
+        _window = TopLevel.GetTopLevel(this) as Window;
+        if (_window is not null) _window.PropertyChanged += OnWindowPropertyChanged;
         foreach (var ancestor in this.GetVisualAncestors())
         {
             _ancestors.Add(ancestor);
@@ -47,6 +55,11 @@ public sealed class SessionOrbit : Control
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
         _timer.Stop();
+        if (_window is not null)
+        {
+            _window.PropertyChanged -= OnWindowPropertyChanged;
+            _window = null;
+        }
         foreach (var ancestor in _ancestors) ancestor.PropertyChanged -= OnAncestorChanged;
         _ancestors.Clear();
         MemoryProfile.VisualEffectsChanged -= SyncTimer;
@@ -59,6 +72,11 @@ public sealed class SessionOrbit : Control
         if (change.Property == IsVisibleProperty) SyncTimer();
     }
 
+    private void OnWindowPropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
+    {
+        if (e.Property == Window.WindowStateProperty) SyncTimer();
+    }
+
     private void OnAncestorChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
     {
         if (e.Property == IsVisibleProperty) SyncTimer();
@@ -66,7 +84,8 @@ public sealed class SessionOrbit : Control
 
     private void SyncTimer()
     {
-        if (VisualRoot is not null && IsVisible && _ancestors.TrueForAll(a => a.IsVisible) &&
+        var minimized = _window?.WindowState == WindowState.Minimized;
+        if (VisualRoot is not null && IsVisible && !minimized && _ancestors.TrueForAll(a => a.IsVisible) &&
             !MemoryProfile.DisableVisualEffects) _timer.Start();
         else _timer.Stop();
         InvalidateVisual();
@@ -83,12 +102,14 @@ public sealed class SessionOrbit : Control
         var perimeter = 2 * (rect.Width + rect.Height - 4 * radius) + 2 * Math.PI * radius;
         var length = Math.Clamp(perimeter * .24, 24, 90);
         var phase = MemoryProfile.DisableVisualEffects ? 0 : Stopwatch.GetElapsedTime(_start).TotalSeconds / 2.8;
-        var pen = new Pen(Stroke, thickness)
+        _dashes[0] = length / thickness;
+        _dashes[1] = (perimeter - length) / thickness;
+        _dashStyle.Offset = -phase * perimeter / thickness;
+        if (_pen is null || !ReferenceEquals(_penStroke, Stroke))
         {
-            DashStyle = new DashStyle(new[] { length / thickness, (perimeter - length) / thickness },
-                -phase * perimeter / thickness),
-            LineCap = PenLineCap.Round,
-        };
-        context.DrawRectangle(null, pen, rect, radius, radius);
+            _penStroke = Stroke;
+            _pen = new Pen(Stroke, thickness, _dashStyle, PenLineCap.Round);
+        }
+        context.DrawRectangle(null, _pen, rect, radius, radius);
     }
 }

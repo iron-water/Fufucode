@@ -30,7 +30,7 @@ public sealed class MarkdownTableView : ContentControl
             MaxHeight = InlineMaxHeight,
         };
         var icon = new PathIcon { Width = 14, Height = 14 };
-        icon.Bind(PathIcon.DataProperty, new DynamicResourceExtension("Icon.FullScreenMaximize"));
+        Infrastructure.IconResources.Apply(icon, "Icon.FullScreenMaximize");
         _expand = new Button
         {
             Name = "ExpandMarkdownTable",

@@ -63,9 +63,7 @@ internal sealed class DockRegionView : UserControl
             };
             if (_hideButton?.Content is PathIcon path)
             {
-                if (Application.Current?.TryGetResource("Icon." + icon, null, out var geometry) == true)
-                    path.Data = geometry as Geometry;
-                path.Bind(PathIcon.DataProperty, new DynamicResourceExtension("Icon." + icon));
+                Infrastructure.IconResources.Apply(path, "Icon." + icon);
             }
         }
     }
@@ -164,7 +162,7 @@ internal sealed class DockRegionView : UserControl
             {
                 var item = new MenuItem { Header = Label(page) };
                 var icon = new PathIcon { Width = 16, Height = 16 };
-                icon.Bind(PathIcon.DataProperty, new DynamicResourceExtension("Icon." + page.Icon));
+                Infrastructure.IconResources.Apply(icon, "Icon." + page.Icon);
                 item.Icon = icon;
                 item.Click += (_, _) => OpenRequested?.Invoke(page.Id, Zone);
                 menu.Items.Add(item);
@@ -467,12 +465,8 @@ internal static class WorkbenchUi
     public static Button IconButton(string icon, string title, bool showToolTip = true) => IconButton(icon, title, 30, showToolTip);
     public static Button IconButton(string icon, string title, double size, bool showToolTip = true)
     {
-        object? geometry = null;
-        var resourceKey = "Icon." + icon;
-        Application.Current?.TryGetResource(resourceKey, null, out geometry);
-        if (geometry is null) { resourceKey = "Icon.AppsList"; Application.Current?.TryGetResource(resourceKey, null, out geometry); }
-        var path = new PathIcon { Data = geometry as Geometry, Width = 16, Height = 16 };
-        path.Bind(PathIcon.DataProperty, new DynamicResourceExtension(resourceKey));
+        var path = new PathIcon { Width = 16, Height = 16 };
+        Infrastructure.IconResources.Apply(path, "Icon." + icon, "Icon.AppsList");
         var button = new Button { Width = size, Height = size, MinWidth = size, MinHeight = size, Padding = new Thickness(6),
             Content = path };
         button.Classes.Add("iconButton");

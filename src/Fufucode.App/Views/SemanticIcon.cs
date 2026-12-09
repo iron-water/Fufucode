@@ -20,9 +20,22 @@ public sealed class SemanticIcon : PathIcon
     public bool Monochrome { get => GetValue(MonochromeProperty); set => SetValue(MonochromeProperty, value); }
     public bool ForceMonochrome { get => GetValue(ForceMonochromeProperty); set => SetValue(ForceMonochromeProperty, value); }
 
+    private IDisposable? _iconFallbackBinding;
+    private IDisposable? _foregroundBinding;
+    private string? _appliedIconName;
+
     public SemanticIcon()
     {
-        this.Bind(MonochromeProperty, new DynamicResourceExtension("AppSkinIconMonochrome"));
+        if (Application.Current is { } app &&
+            app.TryGetResource("AppSkinIconMonochrome", app.ActualThemeVariant, out var mono) &&
+            mono is bool flag)
+        {
+            if (flag) Monochrome = true;
+        }
+        else
+        {
+            this.Bind(MonochromeProperty, new DynamicResourceExtension("AppSkinIconMonochrome"));
+        }
         Refresh();
     }
     protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
@@ -34,14 +47,22 @@ public sealed class SemanticIcon : PathIcon
     }
     private void Refresh()
     {
-        this.Bind(DataProperty, new DynamicResourceExtension("Icon." + IconName));
+        var iconName = IconName;
+        if (!string.Equals(_appliedIconName, iconName, StringComparison.Ordinal))
+        {
+            _appliedIconName = iconName;
+            _iconFallbackBinding?.Dispose();
+            _iconFallbackBinding = Infrastructure.IconResources.Apply(this, "Icon." + iconName);
+        }
         // Win11 观感：Monochrome（皮肤级）或 ForceMonochrome（调用方）抑制彩色分类图标；
         // 未抑制时才允许彩色，否则统一次级文字色。
         if (ForceMonochrome || Monochrome || CategoryColor is not { } color || !Color.TryParse(color, out var parsed))
         {
-            this.Bind(ForegroundProperty, new DynamicResourceExtension("AppTextSecondary"));
+            _foregroundBinding ??= this.Bind(ForegroundProperty, new DynamicResourceExtension("AppTextSecondary"));
             return;
         }
+        _foregroundBinding?.Dispose();
+        _foregroundBinding = null;
         Foreground = new SolidColorBrush(parsed);
     }
 }
