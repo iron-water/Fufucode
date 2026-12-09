@@ -9,14 +9,17 @@ using Fufucode.App.Features.BrowserExperience;
 using Fufucode.App.Infrastructure;
 using Fufucode.App.Features.Shortcuts;
 
-namespace Fufucode.App;
+namespace Fufucode.App.Views;
 
-public partial class MainWindow
+/// <summary>浏览器页：创建内置浏览器页、打开链接、注册浏览器动作与按键转发。</summary>
+internal sealed class BrowserPages(IMainWindowShell shell)
 {
+    private readonly IMainWindowShell _shell = shell;
+
     private Views.BrowserView? _browserActionTarget;
     private Views.BrowserView? BrowserActionTarget => _browserActionTarget ??
-        FindBrowser(Overlays.OverlayReturnFocus ?? FocusManager?.GetFocusedElement() as Control) ??
-        (_workbenchPages.ContainsKey("browser") ? _workbenchPages["browser"].Content as Views.BrowserView : null);
+        FindBrowser(_shell.Overlays.OverlayReturnFocus ?? _shell.Window.FocusManager?.GetFocusedElement() as Control) ??
+        (_shell.WorkbenchPages.ContainsKey("browser") ? _shell.WorkbenchPages["browser"].Content as Views.BrowserView : null);
     private static Views.BrowserView? FindBrowser(Control? control) => control as Views.BrowserView ??
         control?.GetVisualAncestors().OfType<Views.BrowserView>().FirstOrDefault();
     /// <summary>
@@ -28,9 +31,9 @@ public partial class MainWindow
         if (string.IsNullOrWhiteSpace(url)) return false;
         try
         {
-            Dock.OpenDockPage("browser", DockZone.Right);
-            if (!_workbenchPages.ContainsKey("browser")) return false;
-            if (_workbenchPages["browser"].Content is not Views.BrowserView view) return false;
+            _shell.Dock.OpenDockPage("browser", DockZone.Right);
+            if (!_shell.WorkbenchPages.ContainsKey("browser")) return false;
+            if (_shell.WorkbenchPages["browser"].Content is not Views.BrowserView view) return false;
 
             view.ViewModel.AddressText = url;
             if (view.ViewModel.NavigateCommand.CanExecute(null)) view.ViewModel.NavigateCommand.Execute(null);
@@ -42,35 +45,35 @@ public partial class MainWindow
         }
     }
 
-    private Views.BrowserView CreateBrowserPage()
+    internal Views.BrowserView CreateBrowserPage()
     {
-        Browser.EnsureBrowserStores();
-        var view = new Views.BrowserView(Browser.BrowserBookmarks, Browser.BrowserHistory, Browser.BrowserDownloads);
+        _shell.Browser.EnsureBrowserStores();
+        var view = new Views.BrowserView(_shell.Browser.BrowserBookmarks, _shell.Browser.BrowserHistory, _shell.Browser.BrowserDownloads);
         view.NativeShortcutHandler = (key, modifiers) => RouteNativeBrowserShortcut(view, key, modifiers);
-        view.ChatReferenceRequested += (_, reference) => Browser.OnChatReferenceRequested(view, reference);
-        view.ViewModel.FullViewChanged += (_, full) => SetBrowserFullView(full);
+        view.ChatReferenceRequested += (_, reference) => _shell.Browser.OnChatReferenceRequested(view, reference);
+        view.ViewModel.FullViewChanged += (_, full) => _shell.SetBrowserFullView(full);
         // BRW-1：新页面立即读取当前浏览器设置（显示完整网址 + Agent 控制门禁），不等下一次设置变化。
-        if (Browser.SettingsHost?.ViewModel is { } settings)
+        if (_shell.Browser.SettingsHost?.ViewModel is { } settings)
         {
-            Browser.ApplyLatestBrowserSettings(view);
+            _shell.Browser.ApplyLatestBrowserSettings(view);
         }
         return view;
     }
-    private void RegisterBrowserActions()
+    internal void RegisterBrowserActions()
     {
         foreach (var entry in BrowserSurfaceActions.Catalog)
         {
             var id = entry.Id;
-            Register(id, entry.Title, "浏览器", "", entry.Description,
+            _shell.Register(id, entry.Title, "浏览器", "", entry.Description,
                 () => { BrowserSurfaceActions.TryExecute(BrowserActionTarget, id); return Task.CompletedTask; },
                 () => BrowserSurfaceActions.GetDisabledReason(BrowserActionTarget, id));
         }
     }
     private bool RouteNativeBrowserShortcut(Views.BrowserView view, uint virtualKey, KeyModifiers modifiers)
     {
-        if (Shortcuts.Manager is null || Shortcuts.Page?.IsRecording == true) return false;
-        var matches = Shortcuts.Actions.Where(a => a.Scope == ShortcutScope.Browser &&
-            Shortcuts.Manager.EffectiveGestures(a).Any(g => BrowserVirtualKeys.Of(g.Key) == virtualKey && g.Modifiers == modifiers)).ToArray();
+        if (_shell.Shortcuts.Manager is null || _shell.Shortcuts.Page?.IsRecording == true) return false;
+        var matches = _shell.Shortcuts.Actions.Where(a => a.Scope == ShortcutScope.Browser &&
+            _shell.Shortcuts.Manager.EffectiveGestures(a).Any(g => BrowserVirtualKeys.Of(g.Key) == virtualKey && g.Modifiers == modifiers)).ToArray();
         if (matches.Length == 0)
         {
             // Suppress WebView2's old defaults when that gesture has been rebound/disabled.
@@ -79,9 +82,9 @@ public partial class MainWindow
         }
         Dispatcher.UIThread.Post(async () =>
         {
-            if (matches.Length > 1) { _vm?.Timeline.AddNotification("浏览器快捷键冲突，请在设置中修改。"); return; }
+            if (matches.Length > 1) { _shell.ViewModel?.Timeline.AddNotification("浏览器快捷键冲突，请在设置中修改。"); return; }
             var prior = _browserActionTarget; _browserActionTarget = view;
-            try { await _actions.ExecuteAsync(matches[0].Id); }
+            try { await _shell.Actions.ExecuteAsync(matches[0].Id); }
             finally { _browserActionTarget = prior; }
         });
         return true;

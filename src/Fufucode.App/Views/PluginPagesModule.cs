@@ -139,7 +139,7 @@ internal sealed class PluginPagesModule(IMainWindowShell shell)
             {
                 _shell.TerminalPage.StateChanged += _shell.OnPluginPageStateChanged;
                 _shell.TerminalPage.ShortcutMatches = (id, e) => _shell.ShortcutActions.FirstOrDefault(action => action.Id == id) is { } action &&
-                    _shell.Shortcuts.EffectiveGestures(action).Any(gesture => gesture.Key == e.Key && gesture.Modifiers == e.KeyModifiers);
+                    _shell.Shortcuts.Manager.EffectiveGestures(action).Any(gesture => gesture.Key == e.Key && gesture.Modifiers == e.KeyModifiers);
             }
         }
         // 默认不预置终端页签；扩展启用后才把它放进底部停靠区。

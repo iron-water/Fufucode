@@ -201,13 +201,14 @@ internal interface IMainWindowShell
     ScheduleCenter Schedules { get; }
     SessionManagementCommands Sessions { get; }
     SessionOverview SessionsOverview { get; }
+    void SetBrowserFullView(bool full);
     void SetBrowserOcclusion(bool value);
     void SetNotificationPromptVisible(bool visible);
     Views.SettingsPage SettingsPage { get; }
     AppPage SettingsReturnPage { get; set; }
     Grid ShellGrid { get; }
     ShortcutAction[] ShortcutActions { get; }
-    ShortcutManagerViewModel Shortcuts { get; }
+    ShortcutRouting Shortcuts { get; }
     ShortcutsPage ShortcutsPage { get; }
     Task ShowAuthenticationAsync();
     Task ShowKernelTimelineAsync();

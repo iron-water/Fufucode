@@ -76,6 +76,9 @@ public partial class MainWindow : IMainWindowShell
     private BrowserControl? _browser;
     internal BrowserControl Browser => _browser ??= new(this);
 
+    private BrowserPages? _browserPages;
+    internal BrowserPages BrowserPages => _browserPages ??= new(this);
+
     private WorkbenchCommands? _commands;
     internal WorkbenchCommands Commands => _commands ??= new(this);
 
@@ -138,6 +141,7 @@ public partial class MainWindow : IMainWindowShell
 
     internal void OnExternalActivation() => Approvals.OnExternalActivation();
     internal BrowserSettingsViewModel BrowserSettingsForTesting => Browser.BrowserSettingsForTesting;
+    internal bool OpenUrlInBrowser(string url) => BrowserPages.OpenUrlInBrowser(url);
     internal void PreviewArtifact(string path) => Commands.PreviewArtifact(path);
     internal void CloseDockPageForTesting(string id) => Dock.CloseDockPageForTesting(id);
     private void CloseRightDrawer_Click(object? sender, RoutedEventArgs e) => Dock.CloseRightDrawer_Click(sender, e);
@@ -300,7 +304,7 @@ public partial class MainWindow : IMainWindowShell
     void IMainWindowShell.RefreshNotificationFocus() => NoticeDelivery.RefreshNotificationFocus();
     void IMainWindowShell.RefreshWorkModeSurfaces() => RefreshWorkModeSurfaces();
     void IMainWindowShell.Register(string id, string title, string group, string shortcut, string description, Func<Task> action, Func<string?>? disabled, bool hideWhenUnavailable) => Register(id, title, group, shortcut, description, action, disabled, hideWhenUnavailable);
-    void IMainWindowShell.RegisterBrowserActions() => RegisterBrowserActions();
+    void IMainWindowShell.RegisterBrowserActions() => BrowserPages.RegisterBrowserActions();
     void IMainWindowShell.RegisterWorkbenchActions() => Commands.RegisterWorkbenchActions();
     void IMainWindowShell.RenderDockPages() => Dock.RenderDockPages();
     void IMainWindowShell.RenderOverview() => RenderOverview();
@@ -320,13 +324,14 @@ public partial class MainWindow : IMainWindowShell
     ScheduleCenter IMainWindowShell.Schedules => Schedules;
     SessionManagementCommands IMainWindowShell.Sessions => Sessions;
     SessionOverview IMainWindowShell.SessionsOverview => SessionsOverview;
+    void IMainWindowShell.SetBrowserFullView(bool full) => SetBrowserFullView(full);
     void IMainWindowShell.SetBrowserOcclusion(bool value) => SetBrowserOcclusion(value);
     void IMainWindowShell.SetNotificationPromptVisible(bool visible) => Overlays.SetNotificationPromptVisible(visible);
     Views.SettingsPage IMainWindowShell.SettingsPage => _settingsPage;
     AppPage IMainWindowShell.SettingsReturnPage { get => _settingsReturnPage; set => _settingsReturnPage = value; }
     Grid IMainWindowShell.ShellGrid => ShellGrid;
     ShortcutAction[] IMainWindowShell.ShortcutActions => Shortcuts.Actions;
-    ShortcutManagerViewModel IMainWindowShell.Shortcuts => Shortcuts.Manager;
+    ShortcutRouting IMainWindowShell.Shortcuts => Shortcuts;
     ShortcutsPage IMainWindowShell.ShortcutsPage => Shortcuts.Page;
     Task IMainWindowShell.ShowAuthenticationAsync() => Authentication.ShowAuthenticationAsync();
     Task IMainWindowShell.ShowKernelTimelineAsync() => ShowKernelTimelineAsync();

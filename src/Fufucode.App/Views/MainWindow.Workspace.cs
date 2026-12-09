@@ -152,7 +152,7 @@ public partial class MainWindow
         Add("changes", "变更", "Branch", changes);
         // 浏览器、资料库、本地审查归 App 内建（D3），通过可选页面注册表管理生命周期。
         _workbenchPages.RegisterOptional("browser", "浏览器", "Globe", "builtin.browser",
-            CreateBrowserPage, control => (control as IDisposable)?.Dispose());
+            BrowserPages.CreateBrowserPage, control => (control as IDisposable)?.Dispose());
         _workbenchPages.RegisterOptional("library", "资料库", "Library", "builtin.library",
             CreateLibraryPage, control => (control as Features.Library.LibraryPageView)?.Detach());
         _workbenchPages.RegisterOptional("local-review", "本地审查", "Branch", "builtin.local-review",
