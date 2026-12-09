@@ -85,7 +85,9 @@ internal interface IMainWindowShell
     DockRegionView BottomDock { get; }
     string BranchLabel { get; }
     BrowserControl Browser { get; }
+    DockZone? BrowserDormantZone { get; set; }
     bool BrowserFullView { get; }
+    BrowserPageState? BrowserPageState { get; set; }
     void BuildActionSurfaces(WorkbenchAppearance settings);
     void BuildSessionIsland();
     bool CanOpenDockPage(string id);
@@ -109,6 +111,7 @@ internal interface IMainWindowShell
     WorkbenchCustomizationViewModel Customization { get; set; }
     void DetachGraphConversation(string sessionId);
     ExtensionUiDialogHost? DialogHost { get; }
+    DockWorkspace Dock { get; }
     int DockContentFreezeGeneration { get; set; }
     WorkbenchLayoutState DockLayout { get; set; }
     bool DockPageAllowedInMode(string id);
@@ -163,6 +166,7 @@ internal interface IMainWindowShell
     Grid ParkedPages { get; }
     PerfHostWiring? PerfWiring { get; }
     Features.Plugins.PluginWorkspacePageHost? PluginPageHost { get; set; }
+    PluginPagesModule PluginPages { get; }
     void PruneDockLayout();
     string? Ready();
     void RecordNavigation();

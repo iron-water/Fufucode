@@ -85,6 +85,9 @@ public partial class MainWindow : IMainWindowShell
     private LocalReviewModule? _localReview;
     internal LocalReviewModule LocalReview => _localReview ??= new(this);
 
+    private BuiltInModules? _modules;
+    internal BuiltInModules Modules => _modules ??= new(this);
+
     private NotificationDeliveryModule? _noticeDelivery;
     internal NotificationDeliveryModule NoticeDelivery => _noticeDelivery ??= new(this);
 
@@ -157,7 +160,9 @@ public partial class MainWindow : IMainWindowShell
     DockRegionView IMainWindowShell.BottomDock => BottomDock;
     string IMainWindowShell.BranchLabel => Commands.BranchLabel;
     BrowserControl IMainWindowShell.Browser => Browser;
+    DockZone? IMainWindowShell.BrowserDormantZone { get => _browserDormantZone; set => _browserDormantZone = value; }
     bool IMainWindowShell.BrowserFullView => _browserFullView;
+    BrowserPageState? IMainWindowShell.BrowserPageState { get => _browserPageState; set => _browserPageState = value; }
     void IMainWindowShell.BuildActionSurfaces(WorkbenchAppearance settings) => Appearance.BuildActionSurfaces(settings);
     void IMainWindowShell.BuildSessionIsland() => BuildSessionIsland();
     bool IMainWindowShell.CanOpenDockPage(string id) => CanOpenDockPage(id);
@@ -181,6 +186,7 @@ public partial class MainWindow : IMainWindowShell
     WorkbenchCustomizationViewModel IMainWindowShell.Customization { get => _customization; set => _customization = value; }
     void IMainWindowShell.DetachGraphConversation(string sessionId) => Graph.DetachGraphConversation(sessionId);
     ExtensionUiDialogHost? IMainWindowShell.DialogHost => _dialogHost;
+    DockWorkspace IMainWindowShell.Dock => Dock;
     int IMainWindowShell.DockContentFreezeGeneration { get => _dockContentFreezeGeneration; set => _dockContentFreezeGeneration = value; }
     WorkbenchLayoutState IMainWindowShell.DockLayout { get => _dockLayout; set => _dockLayout = value; }
     bool IMainWindowShell.DockPageAllowedInMode(string id) => DockPageAllowedInMode(id);
@@ -235,6 +241,7 @@ public partial class MainWindow : IMainWindowShell
     Grid IMainWindowShell.ParkedPages => _parkedPages;
     PerfHostWiring? IMainWindowShell.PerfWiring => _perfWiring;
     Features.Plugins.PluginWorkspacePageHost? IMainWindowShell.PluginPageHost { get => _pluginPageHost; set => _pluginPageHost = value; }
+    PluginPagesModule IMainWindowShell.PluginPages => PluginPages;
     void IMainWindowShell.PruneDockLayout() => PluginPages.PruneDockLayout();
     string? IMainWindowShell.Ready() => Ready();
     void IMainWindowShell.RecordNavigation() => Commands.RecordNavigation();
@@ -257,7 +264,7 @@ public partial class MainWindow : IMainWindowShell
     Border IMainWindowShell.RightPanelBorder => RightPanelBorder;
     DeadZoneGridSplitter IMainWindowShell.RightPanelSplitter => RightPanelSplitter;
     bool IMainWindowShell.RouteConfiguredShortcut(KeyEventArgs e, Control? focused) => RouteConfiguredShortcut(e, focused);
-    void IMainWindowShell.SaveModulePreferences() => SaveModulePreferences();
+    void IMainWindowShell.SaveModulePreferences() => Modules.SaveModulePreferences();
     void IMainWindowShell.SaveWorkspaceDimensions() => Dock.SaveWorkspaceDimensions();
     SessionManagementCommands IMainWindowShell.Sessions => Sessions;
     SessionOverview IMainWindowShell.SessionsOverview => SessionsOverview;

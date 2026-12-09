@@ -1553,7 +1553,7 @@ public partial class MainWindow : Window
             Dock.SaveWorkspaceDimensions();
             Graph.SaveWorkModeLayout();
             FloatingDock.DisposeFloatingDocks();
-            try { SaveModulePreferences(); }
+            try { Modules.SaveModulePreferences(); }
             catch (Exception error) when (error is System.IO.IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
             { LayoutStateText.Text = "模块状态保存失败：" + error.Message; }
             _pluginPageHost?.Dispose();
