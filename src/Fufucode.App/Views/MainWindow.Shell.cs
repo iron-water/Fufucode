@@ -118,6 +118,9 @@ public partial class MainWindow : IMainWindowShell
     private SessionManagementCommands? _sessions;
     internal SessionManagementCommands Sessions => _sessions ??= new(this);
 
+    private ShortcutRouting? _shortcuts;
+    internal ShortcutRouting Shortcuts => _shortcuts ??= new(this);
+
     private SideChatModule? _sideChat;
     internal SideChatModule SideChat => _sideChat ??= new(this);
 
@@ -172,6 +175,7 @@ public partial class MainWindow : IMainWindowShell
     internal NotificationCenterViewModel NotificationsForTesting => Overlays.NotificationsForTesting;
     internal void OpenNotificationCenterOverlay() => Overlays.OpenNotificationCenterOverlay();
     internal string PerfDiagnosticLine => Performance.PerfDiagnosticLine;
+    internal ShortcutManagerViewModel ShortcutsForTesting => Shortcuts.ShortcutsForTesting;
     internal Control SideChatHostForTesting => SideChat.SideChatHostForTesting;
     private void StartupOpenOther_Click(object? sender, RoutedEventArgs e) => Startup.StartupOpenOther_Click(sender, e);
     private void StartupOpenProject_Click(object? sender, RoutedEventArgs e) => Startup.StartupOpenProject_Click(sender, e);
@@ -255,8 +259,8 @@ public partial class MainWindow : IMainWindowShell
     void IMainWindowShell.InitializePerformance(string dataRoot) => Performance.InitializePerformance(dataRoot);
     bool IMainWindowShell.IsClosed => _closed;
     bool IMainWindowShell.IsRightDrawerForTesting { get => IsRightDrawerForTesting; set => IsRightDrawerForTesting = value; }
-    bool IMainWindowShell.IsShortcutCompositionActive() => IsShortcutCompositionActive();
-    bool IMainWindowShell.IsShortcutCompositionActive(Control? focused) => IsShortcutCompositionActive(focused);
+    bool IMainWindowShell.IsShortcutCompositionActive() => Shortcuts.IsShortcutCompositionActive();
+    bool IMainWindowShell.IsShortcutCompositionActive(Control? focused) => ShortcutRouting.IsShortcutCompositionActive(focused);
     string? IMainWindowShell.LayoutContext => _layoutContext;
     string IMainWindowShell.LayoutPreferenceKey() => LayoutPreferenceKey();
     TextBlock IMainWindowShell.LayoutStateText => LayoutStateText;
@@ -282,6 +286,7 @@ public partial class MainWindow : IMainWindowShell
     Task IMainWindowShell.OpenExtensionMarketAsync() => OpenExtensionMarketAsync();
     Task IMainWindowShell.OpenProjectAsync() => OpenProjectAsync();
     AppOptions IMainWindowShell.Options { get => _options; set => _options = value; }
+    GlobalOverlays IMainWindowShell.Overlays => Overlays;
     MainWindow IMainWindowShell.Owner => this;
     TransitioningContentControl IMainWindowShell.PageHost => PageHost;
     Grid IMainWindowShell.ParkedPages => _parkedPages;
@@ -309,7 +314,7 @@ public partial class MainWindow : IMainWindowShell
     Button IMainWindowShell.RightDrawerScrim => RightDrawerScrim;
     Border IMainWindowShell.RightPanelBorder => RightPanelBorder;
     DeadZoneGridSplitter IMainWindowShell.RightPanelSplitter => RightPanelSplitter;
-    bool IMainWindowShell.RouteConfiguredShortcut(KeyEventArgs e, Control? focused) => RouteConfiguredShortcut(e, focused);
+    bool IMainWindowShell.RouteConfiguredShortcut(KeyEventArgs e, Control? focused) => Shortcuts.RouteConfiguredShortcut(e, focused);
     void IMainWindowShell.SaveModulePreferences() => Modules.SaveModulePreferences();
     void IMainWindowShell.SaveWorkspaceDimensions() => Dock.SaveWorkspaceDimensions();
     ScheduleCenter IMainWindowShell.Schedules => Schedules;
@@ -320,9 +325,9 @@ public partial class MainWindow : IMainWindowShell
     Views.SettingsPage IMainWindowShell.SettingsPage => _settingsPage;
     AppPage IMainWindowShell.SettingsReturnPage { get => _settingsReturnPage; set => _settingsReturnPage = value; }
     Grid IMainWindowShell.ShellGrid => ShellGrid;
-    ShortcutAction[] IMainWindowShell.ShortcutActions => _shortcutActions;
-    ShortcutManagerViewModel IMainWindowShell.Shortcuts => _shortcuts;
-    ShortcutsPage IMainWindowShell.ShortcutsPage => _shortcutsPage;
+    ShortcutAction[] IMainWindowShell.ShortcutActions => Shortcuts.Actions;
+    ShortcutManagerViewModel IMainWindowShell.Shortcuts => Shortcuts.Manager;
+    ShortcutsPage IMainWindowShell.ShortcutsPage => Shortcuts.Page;
     Task IMainWindowShell.ShowAuthenticationAsync() => Authentication.ShowAuthenticationAsync();
     Task IMainWindowShell.ShowKernelTimelineAsync() => ShowKernelTimelineAsync();
     Task IMainWindowShell.ShowSchedulesAsync() => Schedules.ShowSchedulesAsync();
@@ -360,7 +365,7 @@ public partial class MainWindow : IMainWindowShell
     TrayIntegration IMainWindowShell.Tray => Tray;
     void IMainWindowShell.UpdateDockDropTargetFromScreen(PixelPoint? screen) => Dock.UpdateDockDropTargetFromScreen(screen);
     void IMainWindowShell.UpdatePageHost() => UpdatePageHost();
-    void IMainWindowShell.UpdateShortcutLabels() => UpdateShortcutLabels();
+    void IMainWindowShell.UpdateShortcutLabels() => Shortcuts.UpdateShortcutLabels();
     MainViewModel? IMainWindowShell.ViewModel => _vm;
     Window IMainWindowShell.Window => this;
     AppPage IMainWindowShell.WorkMode => WorkMode;

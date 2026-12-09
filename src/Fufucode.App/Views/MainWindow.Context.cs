@@ -189,16 +189,16 @@ public partial class MainWindow
         LocalReview.UpdateLocalReviewProject(path);
         // 所有可选页面安装状态统一由插件市场管理；设置不再维护第二套模块开关。
         vm.Settings.AttachBuiltInModules([_browserModule, _libraryModule, _localReviewModule]);
-        vm.Settings.ShortcutsContent = _shortcutsPage;
+        vm.Settings.ShortcutsContent = Shortcuts.Page;
         // 快捷键页内部分组下钻 → 同步到设置页子页路由，让面包屑/标题/淡入一起走。
-        _shortcutsPage.GroupOpened += group => vm.Settings.OpenShortcutsGroup(group);
-        _shortcutsPage.GroupClosed += () => vm.Settings.CloseShortcutsGroup();
+        Shortcuts.Page.GroupOpened += group => vm.Settings.OpenShortcutsGroup(group);
+        Shortcuts.Page.GroupClosed += () => vm.Settings.CloseShortcutsGroup();
         // 面包屑返回（点分类名或 GoBack）→ 控件跟随回到一级目录。
         vm.Settings.PropertyChanged += (_, args) =>
         {
             if (args.PropertyName == nameof(ViewModels.SettingsPageViewModel.CurrentPageId) &&
-                _shortcutsPage.ActiveGroup != vm.Settings.ShortcutsGroupId)
-                _shortcutsPage.SyncGroup(vm.Settings.ShortcutsGroupId);
+                Shortcuts.Page.ActiveGroup != vm.Settings.ShortcutsGroupId)
+                Shortcuts.Page.SyncGroup(vm.Settings.ShortcutsGroupId);
         };
         vm.Settings.StorageContent = _storagePage;
         // 设置 → 已归档：项目/会话归档管理。宿主更换或数据根变化时重建控件。

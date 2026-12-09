@@ -166,6 +166,7 @@ internal interface IMainWindowShell
     Task OpenExtensionMarketAsync();
     Task OpenProjectAsync();
     AppOptions Options { get; set; }
+    GlobalOverlays Overlays { get; }
     MainWindow Owner { get; }
     TransitioningContentControl PageHost { get; }
     Grid ParkedPages { get; }

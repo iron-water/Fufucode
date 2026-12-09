@@ -137,7 +137,7 @@ public partial class MainWindow : Window
         // BRW-1：在 _customization 就绪后创建浏览器设置，便于一次性迁移旧偏好。
         Browser.InitializeBrowserSettings();
         Core.Diagnostics.StartupProbe.Mark("window.browser-settings", "browser settings initialized");
-        InitializeShortcuts();
+        Shortcuts.InitializeShortcuts();
         Program.Startup?.Mark("window.shell", "workspace shell, caption and global workspace ready");
         PluginPages.InitializePluginPages();
         Core.Diagnostics.StartupProbe.Mark("window.plugin-pages", "extension pages synchronized");
@@ -1185,8 +1185,8 @@ public partial class MainWindow : Window
             }
             Graph.GraphProjects.Clear();
             _workbenchPages.Dispose();
-            _actions.Changed -= OnShortcutCapabilitiesChanged;
-            _shortcuts.Changed -= UpdateShortcutLabels;
+            _actions.Changed -= Shortcuts.OnShortcutCapabilitiesChanged;
+            Shortcuts.Manager.Changed -= Shortcuts.UpdateShortcutLabels;
             _storageManager.Dispose();
             _libraryService?.Dispose();
             Overlays.Palette.Dispose();

@@ -68,9 +68,9 @@ public partial class MainWindow
     }
     private bool RouteNativeBrowserShortcut(Views.BrowserView view, uint virtualKey, KeyModifiers modifiers)
     {
-        if (_shortcuts is null || _shortcutsPage?.IsRecording == true) return false;
-        var matches = _shortcutActions.Where(a => a.Scope == ShortcutScope.Browser &&
-            _shortcuts.EffectiveGestures(a).Any(g => BrowserVirtualKeys.Of(g.Key) == virtualKey && g.Modifiers == modifiers)).ToArray();
+        if (Shortcuts.Manager is null || Shortcuts.Page?.IsRecording == true) return false;
+        var matches = Shortcuts.Actions.Where(a => a.Scope == ShortcutScope.Browser &&
+            Shortcuts.Manager.EffectiveGestures(a).Any(g => BrowserVirtualKeys.Of(g.Key) == virtualKey && g.Modifiers == modifiers)).ToArray();
         if (matches.Length == 0)
         {
             // Suppress WebView2's old defaults when that gesture has been rebound/disabled.
