@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using System.Threading.Channels;
 using Fufucode.Core;
-using Fufucode.Core.Hosting;
 
 namespace Fufucode.Fui;
 
@@ -31,7 +30,6 @@ internal static class Program
 
         FuiSettingsStore? loadedSettings = null;
         FuiRelaunchRequest? relaunch = null;
-        var legacyHost = false;
         ConsoleCancelEventHandler cancel = (_, e) => { e.Cancel = true; lifetime.Cancel(); };
         try
         {
@@ -42,15 +40,9 @@ internal static class Program
             loadedSettings = settings;
             var terminal = FuiTerminalDetector.DetectCurrent();
             // 信任闸门跑在整屏接管之前：项目里还有未决的受保护资源时，人类先在这里决定，
-            // 决定经宿主落盘（与 App / CLI 同一份），之后不再追问。
-            var trustOptions = new RemoteSessionOptions(layout, "fui")
-            {
-                CheckpointsMode = options.CheckpointsMode,
-                StartHost = FumoClientRuntime.StartHostForTesting,
-            };
-            var gate = await FuiProjectTrust.EnsureAsync(trustOptions, options.Project, lifetime.Token);
-            if (gate == FuiTrustGate.Quit) return 0;
-            legacyHost = gate == FuiTrustGate.HostLacksTrustQuery;
+            // 决定直接写 desktop.db（与 App / CLI 同一份），宿主下一回合就读到，不用先重启宿主。
+            var metadata = new DesktopMetadataStore(layout);
+            if (FuiProjectTrust.Ensure(metadata, layout.Root, options.Project) == FuiTrustGate.Quit) return 0;
             // 闸门期间 Ctrl+C 走默认终止（终端里 ReadKey 不能被取消）；进整屏之后再接管它。
             Console.CancelKeyPress += cancel;
             using (var surface = new TerminalSurface(settings.Current.Theme, terminal, onInput: SignalWake,
@@ -154,9 +146,6 @@ internal static class Program
         catch (Exception error)
         {
             TryPlayCrashSound(loadedSettings?.Current);
-            // 宿主还是没有 project.trust 的旧版本（例如新包已装但旧进程仍在跑）：把话说准，不负责任地提示重开。
-            if (legacyHost && error is InvalidOperationException { InnerException: HostRequestException { Error: "project-trust-required" } })
-                return Fail("项目尚未确认信任；当前 FumoHost 未提供信任确认，运行 fufucode host restart（或等它空闲退出）后重开 fui 会先询问，也可在桌面端改选。", 3);
             return Fail(Describe(error), 3);
         }
         finally { Console.CancelKeyPress -= cancel; }
