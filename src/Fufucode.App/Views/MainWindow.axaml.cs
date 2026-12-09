@@ -24,6 +24,12 @@ namespace Fufucode.App;
 
 public partial class MainWindow : Window
 {
+    private AppExtensionHost? _extensionHost;
+
+    internal AppExtensionHost? ExtensionHost => _extensionHost;
+    internal Fufucode.Core.Extensions.ExtensionRuntime? ExtensionRuntime => _extensionHost?.Runtime;
+    internal Views.ChatPage ChatPageForPlugins => _chatPage;
+
     // M3.1：启动时可由最近项目解析或“选择项目”态补全；运行中切换项目整体替换。
     private AppOptions _options;
     private readonly CancellationTokenSource _bootstrapCts = new();
@@ -126,7 +132,7 @@ public partial class MainWindow : Window
         Core.Diagnostics.StartupProbe.Mark("window.browser-settings", "browser settings initialized");
         InitializeShortcuts();
         Program.Startup?.Mark("window.shell", "workspace shell, caption and global workspace ready");
-        InitializePluginPages();
+        PluginPages.InitializePluginPages();
         Core.Diagnostics.StartupProbe.Mark("window.plugin-pages", "extension pages synchronized");
         InitializeStorage();
         Core.Diagnostics.StartupProbe.Mark("window.storage", "storage page initialized");
@@ -1518,8 +1524,8 @@ public partial class MainWindow : Window
         {
             if (_extensionHost is { } extHostForUnhook)
             {
-                extHostForUnhook.StateChanged -= OnExtensionRuntimeChanged;
-                extHostForUnhook.Ui.Changed -= OnUiExtensionsChanged;
+                extHostForUnhook.StateChanged -= PluginPages.OnExtensionRuntimeChanged;
+                extHostForUnhook.Ui.Changed -= PluginPages.OnUiExtensionsChanged;
             }
             await Browser.DisposeBrowserControlAsync();
             await SideChat.CloseSideChatAsync();

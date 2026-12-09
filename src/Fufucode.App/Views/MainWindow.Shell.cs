@@ -76,6 +76,9 @@ public partial class MainWindow : IMainWindowShell
     private NotificationDeliveryModule? _noticeDelivery;
     internal NotificationDeliveryModule NoticeDelivery => _noticeDelivery ??= new(this);
 
+    private PluginPagesModule? _pluginPages;
+    internal PluginPagesModule PluginPages => _pluginPages ??= new(this);
+
     private SessionManagementCommands? _sessions;
     internal SessionManagementCommands Sessions => _sessions ??= new(this);
 
@@ -95,8 +98,11 @@ public partial class MainWindow : IMainWindowShell
     AppActionRegistry IMainWindowShell.Actions => _actions;
     bool IMainWindowShell.AnimateNextLayout { get => _animateNextLayout; set => _animateNextLayout = value; }
     Features.Archive.ArchivePage? IMainWindowShell.ArchivePage => _archivePage;
+    void IMainWindowShell.AttachComputerCursorOverlay() => AttachComputerCursorOverlay();
     void IMainWindowShell.AttachGraphConversation(RemoteAppSession session, bool main) => AttachGraphConversation(session, main);
     Task IMainWindowShell.AttachRealSessionLoadedAsync(bool preservePage) => AttachRealSessionLoadedAsync(preservePage);
+    BrowserControl IMainWindowShell.Browser => Browser;
+    void IMainWindowShell.BuildActionSurfaces(WorkbenchAppearance settings) => BuildActionSurfaces(settings);
     bool IMainWindowShell.CanOpenDockPage(string id) => CanOpenDockPage(id);
     Button IMainWindowShell.CaptionNotifications => CaptionNotifications;
     Views.ChatPage IMainWindowShell.ChatPage => _chatPage;
@@ -110,9 +116,10 @@ public partial class MainWindow : IMainWindowShell
     DockRegionView[] IMainWindowShell.Docks() => Docks();
     DispatcherTimer? IMainWindowShell.DraftDebounce => _draftDebounce;
     void IMainWindowShell.DropDockPageAtScreen(string id, PixelPoint screen) => DropDockPageAtScreen(id, screen);
-    AppExtensionHost? IMainWindowShell.ExtensionHostState => _extensionHost;
+    AppExtensionHost? IMainWindowShell.ExtensionHostState { get => _extensionHost; set => _extensionHost = value; }
     FloatingDocks IMainWindowShell.FloatingDock => FloatingDock;
     RealSessionHost? IMainWindowShell.Host => _host;
+    void IMainWindowShell.InitializePerformance(string dataRoot) => InitializePerformance(dataRoot);
     bool IMainWindowShell.IsClosed => _closed;
     bool IMainWindowShell.IsShortcutCompositionActive() => IsShortcutCompositionActive();
     bool IMainWindowShell.IsShortcutCompositionActive(Control? focused) => IsShortcutCompositionActive(focused);
@@ -122,10 +129,13 @@ public partial class MainWindow : IMainWindowShell
     Task IMainWindowShell.NavigateWorkspaceAsync(AppPage page) => NavigateWorkspaceAsync(page);
     NotificationCenterViewModel IMainWindowShell.Notifications => _notifications;
     Views.NotificationCenterView IMainWindowShell.NotificationsView => _notificationsView;
+    void IMainWindowShell.OnPluginPageStateChanged(object? sender, EventArgs e) => OnPluginPageStateChanged(sender, e);
     void IMainWindowShell.OpenDockPage(string id, DockZone target) => OpenDockPage(id, target);
     AppOptions IMainWindowShell.Options => _options;
     MainWindow IMainWindowShell.Owner => this;
-    void IMainWindowShell.PruneDockLayout() => PruneDockLayout();
+    PerfHostWiring? IMainWindowShell.PerfWiring => _perfWiring;
+    Features.Plugins.PluginWorkspacePageHost? IMainWindowShell.PluginPageHost { get => _pluginPageHost; set => _pluginPageHost = value; }
+    void IMainWindowShell.PruneDockLayout() => PluginPages.PruneDockLayout();
     void IMainWindowShell.RefreshNotificationFocus() => NoticeDelivery.RefreshNotificationFocus();
     void IMainWindowShell.RenderDockPages() => RenderDockPages();
     void IMainWindowShell.RenderOverview() => RenderOverview();
@@ -136,14 +146,21 @@ public partial class MainWindow : IMainWindowShell
     void IMainWindowShell.SaveWorkspaceDimensions() => SaveWorkspaceDimensions();
     void IMainWindowShell.SetNotificationPromptVisible(bool visible) => SetNotificationPromptVisible(visible);
     Views.SettingsPage IMainWindowShell.SettingsPage => _settingsPage;
+    ShortcutAction[] IMainWindowShell.ShortcutActions => _shortcutActions;
+    ShortcutManagerViewModel IMainWindowShell.Shortcuts => _shortcuts;
     ShortcutsPage IMainWindowShell.ShortcutsPage => _shortcutsPage;
     Task IMainWindowShell.ShowTextAsync(string title, string text) => ShowTextAsync(title, text);
     ExtensionUiDialogHost? IMainWindowShell.SideDialogHost => SideChat.DialogHost;
     Task IMainWindowShell.StartGraphSideChatAsync() => StartGraphSideChatAsync();
     Task IMainWindowShell.SwitchSessionAsync(string? sessionId) => SwitchSessionAsync(sessionId);
     bool IMainWindowShell.Switching { get => _switching; set => _switching = value; }
+    void IMainWindowShell.SyncPerformanceSettings() => SyncPerformanceSettings();
+    void IMainWindowShell.SyncSpeechService() => SyncSpeechService();
     void IMainWindowShell.SynchronizeAuxiliaryPageVisibility() => NoticeDelivery.SynchronizeAuxiliaryPageVisibility();
+    IWorkspacePage? IMainWindowShell.TerminalPage { get => _terminalPage; set => _terminalPage = value; }
+    bool IMainWindowShell.TerminalPageVisible { get => _terminalPageVisible; set => _terminalPageVisible = value; }
     void IMainWindowShell.UpdateDockDropTargetFromScreen(PixelPoint? screen) => UpdateDockDropTargetFromScreen(screen);
+    void IMainWindowShell.UpdateShortcutLabels() => UpdateShortcutLabels();
     MainViewModel? IMainWindowShell.ViewModel => _vm;
     Window IMainWindowShell.Window => this;
     AppPage IMainWindowShell.WorkMode => WorkMode;

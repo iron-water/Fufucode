@@ -267,7 +267,7 @@ public partial class MainWindow
             if (_browserPageState is { } state) newView.RestoreState(state);
             OpenDockPage("browser", _browserDormantZone ?? DockZone.Right);
         }
-        PruneDockLayout();
+        PluginPages.PruneDockLayout();
         RenderDockPages();
         _actions.RefreshCapabilities();
     }
@@ -307,7 +307,7 @@ public partial class MainWindow
     private void ApplyLibraryModuleState(bool enabled)
     {
         _workbenchPages.SetEnabled("library", enabled, DetachWorkbenchControl);
-        PruneDockLayout();
+        PluginPages.PruneDockLayout();
         RenderDockPages();
         _actions.RefreshCapabilities();
     }
@@ -581,7 +581,7 @@ public partial class MainWindow
         var key = Path.GetFullPath(path);
         Fufucode.Core.Diagnostics.StartupProbe.Mark("workspace.project.begin", key);
         _pluginPageHost?.SetProject(key, _options.Mode == AppSessionMode.Mock);
-        SyncTerminalPageReference();
+        PluginPages.SyncTerminalPageReference();
         Fufucode.Core.Diagnostics.StartupProbe.Mark("workspace.project.pages", "plugin pages project switched");
         if (_layoutContext != key)
         {

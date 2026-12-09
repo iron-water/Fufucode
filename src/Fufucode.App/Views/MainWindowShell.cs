@@ -69,8 +69,11 @@ internal interface IMainWindowShell
     AppActionRegistry Actions { get; }
     bool AnimateNextLayout { get; set; }
     Features.Archive.ArchivePage? ArchivePage { get; }
+    void AttachComputerCursorOverlay();
     void AttachGraphConversation(RemoteAppSession session, bool main = true);
     Task AttachRealSessionLoadedAsync(bool preservePage = false);
+    BrowserControl Browser { get; }
+    void BuildActionSurfaces(WorkbenchAppearance settings);
     bool CanOpenDockPage(string id);
     Button CaptionNotifications { get; }
     Views.ChatPage ChatPage { get; }
@@ -84,9 +87,10 @@ internal interface IMainWindowShell
     DockRegionView[] Docks();
     DispatcherTimer? DraftDebounce { get; }
     void DropDockPageAtScreen(string id, PixelPoint screen);
-    AppExtensionHost? ExtensionHostState { get; }
+    AppExtensionHost? ExtensionHostState { get; set; }
     FloatingDocks FloatingDock { get; }
     RealSessionHost? Host { get; }
+    void InitializePerformance(string dataRoot);
     bool IsClosed { get; }
     bool IsShortcutCompositionActive();
     bool IsShortcutCompositionActive(Control? focused);
@@ -96,9 +100,12 @@ internal interface IMainWindowShell
     Task NavigateWorkspaceAsync(AppPage page);
     NotificationCenterViewModel Notifications { get; }
     Views.NotificationCenterView NotificationsView { get; }
+    void OnPluginPageStateChanged(object? sender, EventArgs e);
     void OpenDockPage(string id, DockZone target);
     AppOptions Options { get; }
     MainWindow Owner { get; }
+    PerfHostWiring? PerfWiring { get; }
+    Features.Plugins.PluginWorkspacePageHost? PluginPageHost { get; set; }
     void PruneDockLayout();
     void RefreshNotificationFocus();
     void RenderDockPages();
@@ -110,14 +117,21 @@ internal interface IMainWindowShell
     void SaveWorkspaceDimensions();
     void SetNotificationPromptVisible(bool visible);
     Views.SettingsPage SettingsPage { get; }
+    ShortcutAction[] ShortcutActions { get; }
+    ShortcutManagerViewModel Shortcuts { get; }
     ShortcutsPage ShortcutsPage { get; }
     Task ShowTextAsync(string title, string text);
     ExtensionUiDialogHost? SideDialogHost { get; }
     Task StartGraphSideChatAsync();
     Task SwitchSessionAsync(string? sessionId);
     bool Switching { get; set; }
+    void SyncPerformanceSettings();
+    void SyncSpeechService();
     void SynchronizeAuxiliaryPageVisibility();
+    IWorkspacePage? TerminalPage { get; set; }
+    bool TerminalPageVisible { get; set; }
     void UpdateDockDropTargetFromScreen(PixelPoint? screen);
+    void UpdateShortcutLabels();
     MainViewModel? ViewModel { get; }
     Window Window { get; }
     AppPage WorkMode { get; }
