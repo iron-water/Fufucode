@@ -182,7 +182,7 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
             {
                 if (_isRunning) throw new InvalidOperationException("运行中的回合不能切换模型端点。");
                 _pendingClient = modelClient;
-                if (Events.Frame is null) ActivatePendingClient();
+                ActivatePendingClient();
                 _lastPromptTokens = 0;
                 _resolvedContextTokens = null;
                 _resolvedContextModel = null;
@@ -331,15 +331,37 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
             {
                 if (_isRunning) throw new InvalidOperationException("已有回合在运行。");
                 _isRunning = true;
-                // 切换模型后，旧模型的 prompt token 数不能拿来判断新模型的窗口占用。
+                ActivatePendingClient();
+                var effectiveRequestModel = string.IsNullOrWhiteSpace(request.ModelId) ? _modelId : request.ModelId;
+                var modelSwitched = !string.IsNullOrWhiteSpace(_modelId) &&
+                    !string.IsNullOrWhiteSpace(effectiveRequestModel) &&
+                    !string.Equals(effectiveRequestModel, _modelId, StringComparison.Ordinal);
+                // 切换模型后，旧模型的 prompt token 数和上下文窗口缓存不能拿来判断新模型的窗口占用。
                 if (request.ModelId is { Length: > 0 } requested && requested != _modelId)
                     _lastPromptTokens = 0;
-                _modelId = request.ModelId ?? _modelId;
+                if (modelSwitched)
+                {
+                    _resolvedContextTokens = null;
+                    _resolvedContextModel = null;
+                    _contextResolved = false;
+                    _compactionDeferred = false;
+                }
+                _modelId = effectiveRequestModel;
                 CompleteInterruptedBatch();
                 Events.Append(new("turn-started", Detail: Host?.Identity));
-                _requestedFrame = new(request.ModelId, request.ReasoningEffort, request.ToolNames.ToArray(), request.ToolDefinitions?.ToArray(), request.NativeWebSearch);
+                _requestedFrame = new(effectiveRequestModel, request.ReasoningEffort, request.ToolNames.ToArray(), request.ToolDefinitions?.ToArray(), request.NativeWebSearch);
                 bool first = Events.Frame is null;
                 if (first) Events.Append(new("frame") { Frame = _requestedFrame });
+                else if (Events.Frame is { } prior && (
+                    !string.Equals(prior.Model, _requestedFrame.Model, StringComparison.Ordinal) ||
+                    !string.Equals(prior.Reasoning, _requestedFrame.Reasoning, StringComparison.Ordinal) ||
+                    prior.NativeWebSearch != _requestedFrame.NativeWebSearch ||
+                    !prior.Names.SequenceEqual(_requestedFrame.Names, StringComparer.Ordinal)))
+                {
+                    // 代内模型、思考等级、原生联网或工具集变了：补一条新帧，让下一轮请求和
+                    // ToolsVersion / Prefix 审计快照立刻按新选择生效，避免旧帧锁死模型。
+                    Events.Append(new("frame") { Frame = _requestedFrame });
+                }
                 foreach (var msg in request.Messages)
                 {
                     if (msg.Role == PureAgentRole.System && _history.FirstOrDefault()?.Role == PureAgentRole.System)

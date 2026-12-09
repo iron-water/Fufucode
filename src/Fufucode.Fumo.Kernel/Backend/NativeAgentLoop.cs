@@ -126,9 +126,9 @@ public sealed class NativeAgentLoop
             PureModelResponse response;
             try
             {
-                using (var modelSpan = PerfTracer.Step("model.request", "tools", PerfTracer.Invariant(toolNames.Count)))
+                using (var modelSpan = PerfTracer.Step("model.request", "tools", PerfTracer.Invariant(roundNames.Count)))
                 {
-                    modelSpan.Tag("model", modelId);
+                    modelSpan.Tag("model", requestModel);
                     modelSpan.Tag("streaming", _streamingEnabled);
                     modelSpan.Tag("historyMessages", conversationHistory.Count);
                     modelSpan.PublishProgress();

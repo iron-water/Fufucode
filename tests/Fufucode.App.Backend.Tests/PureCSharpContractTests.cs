@@ -268,6 +268,56 @@ internal static class PureCSharpContractTests
             await multiTurnEngine.RunTurnAsync(turn2Req);
             checks.Equal("系统设定v2", multiTurnEngine.GetState().History![0].Content, "换代后读取新系统前缀");
 
+            // ════════════════ 会话中途切换模型 / 思考等级 / 联网 / 客户端热替换回归测试 ════════════════
+            var switchClient1 = new CapturingTextClient("ok");
+            var switchEngine = new PureCSharpAgentEngine(dispatcher, switchClient1);
+            await using (var switchSession = new NativeCSharpChatSession(switchEngine, "mid-switch-session", "group/deepseek-flash"))
+            {
+                async Task SendAndWaitAsync(string prompt)
+                {
+                    var done = new TaskCompletionSource<SessionEvent.TurnSettled>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    void OnEvent(object? _, SessionEvent e) { if (e is SessionEvent.TurnSettled s) done.TrySetResult(s); }
+                    switchSession.Event += OnEvent;
+                    try
+                    {
+                        await switchSession.SendAsync(prompt);
+                        var settled = await done.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                        checks.Equal(SessionOutcome.Completed, settled.Outcome, $"mid-switch 回合完成：{prompt}");
+                    }
+                    finally { switchSession.Event -= OnEvent; }
+                }
+
+                switchSession.SetThinkingLevel("max");
+                await SendAndWaitAsync("turn 1");
+                checks.Equal(1, switchClient1.Requests.Count, "第 1 轮命中初始客户端");
+                checks.Equal("group/deepseek-flash", switchClient1.Requests[0].ModelId, "第 1 轮发送初始模型");
+                checks.Equal("max", switchClient1.Requests[0].ReasoningEffort, "第 1 轮发送初始思考等级");
+
+                // 中途切换模型与思考等级，不调用 ReloadGeneration，下一轮必须立刻生效。
+                switchSession.SetModel("codex/gpt-6.2-sol");
+                switchSession.SetThinkingLevel("high");
+                await SendAndWaitAsync("turn 2");
+                checks.Equal(2, switchClient1.Requests.Count, "第 2 轮仍在同一端点客户端发送");
+                checks.Equal("codex/gpt-6.2-sol", switchClient1.Requests[1].ModelId, "中途切换模型后下一轮立即使用新模型（不被首轮 Frame 锁死）");
+                checks.Equal("high", switchClient1.Requests[1].ReasoningEffort, "中途切换思考等级后下一轮立即生效");
+                checks.Equal("codex/gpt-6.2-sol", switchEngine.Events.Frame?.Model, "Events.Frame 同步更新为新模型");
+                checks.Equal("high", switchEngine.Events.Frame?.Reasoning, "Events.Frame 同步更新为新思考等级");
+
+                // 中途将思考等级设为 off，下一轮 ReasoningEffort 必须为 null。
+                switchSession.SetThinkingLevel("off");
+                await SendAndWaitAsync("turn 3");
+                checks.Equal("codex/gpt-6.2-sol", switchClient1.Requests[2].ModelId, "关闭思考后仍保持新模型");
+                checks.Check(switchClient1.Requests[2].ReasoningEffort is null, "中途关闭思考等级后下一轮 ReasoningEffort 为 null");
+
+                // 中途切换端点客户端（/connect），空闲热替换后下一轮必须立刻切到新客户端与新模型。
+                var switchClient2 = new CapturingTextClient("ok2");
+                await switchSession.ReplaceModelClientAsync(switchClient2, "claude/claude-sonnet-5-5", null, supportsImages: true);
+                await SendAndWaitAsync("turn 4");
+                checks.Equal(3, switchClient1.Requests.Count, "热替换端点后旧客户端不再收到新请求");
+                checks.Equal(1, switchClient2.Requests.Count, "热替换端点后新客户端立即收到第 4 轮请求");
+                checks.Equal("claude/claude-sonnet-5-5", switchClient2.Requests[0].ModelId, "热替换端点后发送新模型 ID");
+            }
+
             // ════════════════ 会话历史还原（RestoreHistory）测试 ════════════════
             var restoredEngine = new PureCSharpAgentEngine(dispatcher, new FixedTextClient("ok"));
             restoredEngine.RestoreHistory(multiTurnHistory);
