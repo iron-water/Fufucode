@@ -250,7 +250,7 @@ public partial class MainWindow : Window
         if (session is Mock.MockChatSession)
         {
             vm.Commands.Detach();
-            _perfWiring?.AttachSession(session, "预览会话", session.CurrentModel);
+            Performance.Wiring?.AttachSession(session, "预览会话", session.CurrentModel);
         }
         Core.Diagnostics.StartupProbe.Mark("attach.settings", "settings context begin");
         AttachSettingsContext(vm);
@@ -436,9 +436,9 @@ public partial class MainWindow : Window
     {
         Core.Diagnostics.StartupProbe.Mark("window.loaded", "first layout pass done");
         ApplyMicaOverrides();
-        AttachComputerCursorOverlay();
+        ComputerCursor.AttachComputerCursorOverlay();
         // 发布渠道构建：启动后台检查 GitHub 新版本，有更新弹提示窗口（自身延迟，不阻塞启动）。
-        if (_host is null) _ = CheckForUpdatesOnStartupAsync();
+        if (_host is null) _ = Updates.CheckForUpdatesOnStartupAsync();
         if (_options.Mode == AppSessionMode.Real)
         {
             if (_host is { } sharedHost)
@@ -721,7 +721,7 @@ public partial class MainWindow : Window
         WireDraftPersistence(vm);
 
         Graph.AttachGraphConversation(host.Current);
-        _perfWiring?.AttachSession(host.Chat, current.Name ?? current.Id, host.Chat.CurrentModel, deferHistory ? [] : host.CurrentTranscript(), current.Id);
+        Performance.Wiring?.AttachSession(host.Chat, current.Name ?? current.Id, host.Chat.CurrentModel, deferHistory ? [] : host.CurrentTranscript(), current.Id);
         _dialogHost!.Attach(host.Chat);
         if (!ReferenceEquals(_resyncWiredChat, host.Current.Chat))
         {
@@ -1165,7 +1165,7 @@ public partial class MainWindow : Window
             catch (Exception error) when (error is System.IO.IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
             { LayoutStateText.Text = "模块状态保存失败：" + error.Message; }
             _pluginPageHost?.Dispose();
-            DisposePerformance();
+            Performance.DisposePerformance();
             if (_extensionHost is { } extHostToRelease)
             {
                 _extensionHost = null;
@@ -1302,7 +1302,7 @@ public partial class MainWindow : Window
         Integration.SessionChangeBus.Changed -= OnSessionMetadataChanged;
         if (_host is { } host)
             Integration.SessionWindowRegistry.TryUnregisterOwner(host.Current.Session.Id, this);
-        DisposeComputerCursorOverlay();
+        ComputerCursor.DisposeComputerCursorOverlay();
         _bootstrapCts.Dispose();
         if (Tray.BackgroundStore is not null)
         {

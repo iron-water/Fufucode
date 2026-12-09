@@ -7,10 +7,13 @@ using Fufucode.App.Integration;
 using Fufucode.App.Views;
 using Fufucode.Core.Updates;
 
-namespace Fufucode.App;
+namespace Fufucode.App.Views;
 
-public partial class MainWindow
+/// <summary>启动时检查新版本并提示。</summary>
+internal sealed class UpdateCheck(IMainWindowShell shell)
 {
+    private readonly IMainWindowShell _shell = shell;
+
     private bool _startupUpdateCheckStarted;
 
     /// <summary>
@@ -24,39 +27,39 @@ public partial class MainWindow
     {
         if (_startupUpdateCheckStarted) return;
         _startupUpdateCheckStarted = true;
-        if (Program.SelfTestMode || _options.Mode != AppSessionMode.Real) return;
+        if (Program.SelfTestMode || _shell.Options.Mode != AppSessionMode.Real) return;
 
         var build = BuildInfo.ResolveCurrent();
         if (!UpdateService.IsReleaseBuild(build)) return;
-        if (!EffectiveSettingsStore.Current.AutoCheckUpdates) return;
+        if (!_shell.EffectiveSettingsStore.Current.AutoCheckUpdates) return;
 
         try
         {
             await Task.Delay(TimeSpan.FromSeconds(4));
-            if (_closed) return;
+            if (_shell.IsClosed) return;
 
             using var service = new UpdateService();
             var result = await service.CheckAsync(build.Version, build.GitHubRepository!,
                 includePreReleases: build.IsTestChannel);
             if (result.Status != UpdateCheckStatus.UpdateAvailable || result.Manifest is null) return;
-            if (_closed) return;
+            if (_shell.IsClosed) return;
 
             await ShowUpdatePromptAsync(build, result.Manifest);
         }
         catch (Exception error)
         {
             // 检查更新失败不影响使用：网络不可用、限流、离线都属于正常情况。
-            System.Diagnostics.Trace.TraceWarning("Startup update check failed: {0}", error.GetBaseException().Message);
+            System.Diagnostics.Trace.TraceWarning("_shell.Startup update check failed: {0}", error.GetBaseException().Message);
         }
     }
 
     /// <summary>提示窗口确认后：下载已在窗口内完成，这里只负责启动安装器并退出。</summary>
     private async Task ShowUpdatePromptAsync(BuildInfo build, AppUpdateManifest manifest)
     {
-        var layout = _options.CreateAppDataLayout();
-        using var updates = new AppUpdateService(layout, EffectiveSettingsStore);
+        var layout = _shell.Options.CreateAppDataLayout();
+        using var updates = new AppUpdateService(layout, _shell.EffectiveSettingsStore);
         var dialog = new UpdatePromptDialog(manifest, build.Version, updates);
-        var request = await SkinDialog.ShowAsync<UpdateInstallRequest?>(dialog, this);
+        var request = await SkinDialog.ShowAsync<UpdateInstallRequest?>(dialog, _shell.Window);
         if (request is null) return;
 
         Process.Start(new ProcessStartInfo(request.InstallerPath, request.Arguments ?? string.Empty)

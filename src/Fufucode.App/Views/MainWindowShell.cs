@@ -217,6 +217,7 @@ internal interface IMainWindowShell
     ISpeechService Speech { get; }
     bool SpeechInstalled { get; }
     Task StartGraphSideChatAsync();
+    StartupScreen Startup { get; }
     Image StartupArt { get; }
     Border StartupCard { get; }
     Button StartupOpenOtherButton { get; }

@@ -3,25 +3,28 @@ using Avalonia.Threading;
 using Fufucode.App.Views;
 using Fufucode.Core.Extensions;
 
-namespace Fufucode.App;
+namespace Fufucode.App.Views;
 
-public partial class MainWindow
+/// <summary>电脑操控时屏幕上的光标叠加层。</summary>
+internal sealed class ComputerCursorOverlay(IMainWindowShell shell)
 {
+    private readonly IMainWindowShell _shell = shell;
+
     private ComputerUseVirtualCursorRegistry? _attachedComputerCursors;
     private ComputerCursorOverlayWindow? _cursorOverlay;
     private bool _cursorOverlayUnavailable;
 
-    internal IComputerUseCursorRegistry? ComputerCursorsForTesting => _extensionHost?.ComputerCursors;
+    internal IComputerUseCursorRegistry? ComputerCursorsForTesting => _shell.ExtensionHostState?.ComputerCursors;
     internal ComputerCursorOverlayWindow? CursorOverlayForTesting => _cursorOverlay;
 
     /// <summary>
     /// 光标层按需创建：没有光标时不常驻一个透明置顶窗；首个光标出现才显示，
     /// 全部移除或窗口关闭时销毁。无头自测没有真实屏幕/窗口句柄，只保留注册表。
     /// </summary>
-    private void AttachComputerCursorOverlay()
+    internal void AttachComputerCursorOverlay()
     {
-        if (_extensionHost is null) return;
-        var cursors = _extensionHost.ComputerCursors;
+        if (_shell.ExtensionHostState is null) return;
+        var cursors = _shell.ExtensionHostState.ComputerCursors;
         if (ReferenceEquals(_attachedComputerCursors, cursors)) return;
         if (_attachedComputerCursors is not null) _attachedComputerCursors.Changed -= OnComputerCursorsChanged;
         _attachedComputerCursors = cursors;
@@ -61,7 +64,7 @@ public partial class MainWindow
         }
     }
 
-    private void DisposeComputerCursorOverlay()
+    internal void DisposeComputerCursorOverlay()
     {
         if (_attachedComputerCursors is not null)
         {

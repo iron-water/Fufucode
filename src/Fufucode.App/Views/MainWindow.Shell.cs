@@ -76,6 +76,9 @@ public partial class MainWindow : IMainWindowShell
     private WorkbenchCommands? _commands;
     internal WorkbenchCommands Commands => _commands ??= new(this);
 
+    private ComputerCursorOverlay? _computerCursor;
+    internal ComputerCursorOverlay ComputerCursor => _computerCursor ??= new(this);
+
     private DockWorkspace? _dock;
     internal DockWorkspace Dock => _dock ??= new(this);
 
@@ -100,6 +103,9 @@ public partial class MainWindow : IMainWindowShell
     private GlobalOverlays? _overlays;
     internal GlobalOverlays Overlays => _overlays ??= new(this);
 
+    private PerformanceWiring? _performance;
+    internal PerformanceWiring Performance => _performance ??= new(this);
+
     private PluginPagesModule? _pluginPages;
     internal PluginPagesModule PluginPages => _pluginPages ??= new(this);
 
@@ -117,6 +123,9 @@ public partial class MainWindow : IMainWindowShell
 
     private TrayIntegration? _tray;
     internal TrayIntegration Tray => _tray ??= new(this);
+
+    private UpdateCheck? _updates;
+    internal UpdateCheck Updates => _updates ??= new(this);
 
     internal BrowserSettingsViewModel BrowserSettingsForTesting => Browser.BrowserSettingsForTesting;
     internal void PreviewArtifact(string path) => Commands.PreviewArtifact(path);
@@ -155,6 +164,7 @@ public partial class MainWindow : IMainWindowShell
     private void NotificationPromptOpen_Click(object? sender, RoutedEventArgs e) => Overlays.NotificationPromptOpen_Click(sender, e);
     internal NotificationCenterViewModel NotificationsForTesting => Overlays.NotificationsForTesting;
     internal void OpenNotificationCenterOverlay() => Overlays.OpenNotificationCenterOverlay();
+    internal string PerfDiagnosticLine => Performance.PerfDiagnosticLine;
     internal Control SideChatHostForTesting => SideChat.SideChatHostForTesting;
     private void StartupOpenOther_Click(object? sender, RoutedEventArgs e) => Startup.StartupOpenOther_Click(sender, e);
     private void StartupOpenProject_Click(object? sender, RoutedEventArgs e) => Startup.StartupOpenProject_Click(sender, e);
@@ -174,7 +184,7 @@ public partial class MainWindow : IMainWindowShell
     void IMainWindowShell.ApplyWorkspaceLayout(bool snap) => Dock.ApplyWorkspaceLayout(snap);
     Features.Archive.ArchivePage? IMainWindowShell.ArchivePage => _archivePage;
     Task<ProjectTrustDecision?> IMainWindowShell.AskTrustAsync(ProjectTrustStatus status) => AskTrustAsync(status);
-    void IMainWindowShell.AttachComputerCursorOverlay() => AttachComputerCursorOverlay();
+    void IMainWindowShell.AttachComputerCursorOverlay() => ComputerCursor.AttachComputerCursorOverlay();
     void IMainWindowShell.AttachGraphConversation(RemoteAppSession session, bool main) => Graph.AttachGraphConversation(session, main);
     Task IMainWindowShell.AttachRealSessionLoadedAsync(bool preservePage) => AttachRealSessionLoadedAsync(preservePage);
     void IMainWindowShell.AttachSession(IChatSession session, IReadOnlyList<SessionItemViewModel>? sessions, SidebarViewModel.Callbacks? callbacks, IPromptSteering? steering, AppPage initialPage) => AttachSession(session, sessions, callbacks, steering, initialPage);
@@ -234,7 +244,7 @@ public partial class MainWindow : IMainWindowShell
     void IMainWindowShell.HideStartupOverlay() => Startup.HideStartupOverlay();
     RealSessionHost? IMainWindowShell.Host { get => _host; set => _host = value; }
     string? IMainWindowShell.IdleReal() => IdleReal();
-    void IMainWindowShell.InitializePerformance(string dataRoot) => InitializePerformance(dataRoot);
+    void IMainWindowShell.InitializePerformance(string dataRoot) => Performance.InitializePerformance(dataRoot);
     bool IMainWindowShell.IsClosed => _closed;
     bool IMainWindowShell.IsRightDrawerForTesting { get => IsRightDrawerForTesting; set => IsRightDrawerForTesting = value; }
     bool IMainWindowShell.IsShortcutCompositionActive() => IsShortcutCompositionActive();
@@ -267,7 +277,7 @@ public partial class MainWindow : IMainWindowShell
     MainWindow IMainWindowShell.Owner => this;
     TransitioningContentControl IMainWindowShell.PageHost => PageHost;
     Grid IMainWindowShell.ParkedPages => _parkedPages;
-    PerfHostWiring? IMainWindowShell.PerfWiring => _perfWiring;
+    PerfHostWiring? IMainWindowShell.PerfWiring => Performance.Wiring;
     Features.Plugins.PluginWorkspacePageHost? IMainWindowShell.PluginPageHost { get => _pluginPageHost; set => _pluginPageHost = value; }
     PluginPagesModule IMainWindowShell.PluginPages => PluginPages;
     void IMainWindowShell.PruneDockLayout() => PluginPages.PruneDockLayout();
@@ -315,6 +325,7 @@ public partial class MainWindow : IMainWindowShell
     ISpeechService IMainWindowShell.Speech => Speech;
     bool IMainWindowShell.SpeechInstalled => SpeechInstalled;
     Task IMainWindowShell.StartGraphSideChatAsync() => Graph.StartGraphSideChatAsync();
+    StartupScreen IMainWindowShell.Startup => Startup;
     Image IMainWindowShell.StartupArt => StartupArt;
     Border IMainWindowShell.StartupCard => StartupCard;
     Button IMainWindowShell.StartupOpenOtherButton => StartupOpenOtherButton;
@@ -328,7 +339,7 @@ public partial class MainWindow : IMainWindowShell
     Task IMainWindowShell.SwitchProjectAsync(string path) => SwitchProjectAsync(path);
     Task IMainWindowShell.SwitchSessionAsync(string? sessionId) => SwitchSessionAsync(sessionId);
     bool IMainWindowShell.Switching { get => _switching; set => _switching = value; }
-    void IMainWindowShell.SyncPerformanceSettings() => SyncPerformanceSettings();
+    void IMainWindowShell.SyncPerformanceSettings() => Performance.SyncPerformanceSettings();
     void IMainWindowShell.SyncSpeechService() => SyncSpeechService();
     void IMainWindowShell.SynchronizeAuxiliaryPageVisibility() => NoticeDelivery.SynchronizeAuxiliaryPageVisibility();
     bool IMainWindowShell.SyncingDockState { get => _syncingDockState; set => _syncingDockState = value; }
