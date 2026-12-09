@@ -24,6 +24,8 @@ namespace Fufucode.App;
 
 public partial class MainWindow : Window
 {
+    private WorkbenchCustomizationViewModel _customization = null!;
+    internal WorkbenchCustomizationViewModel CustomizationForTesting => _customization;
     private AppExtensionHost? _extensionHost;
 
     internal AppExtensionHost? ExtensionHost => _extensionHost;
@@ -125,7 +127,7 @@ public partial class MainWindow : Window
         InitializeRowHover();
         InitializeGlobalWorkspace();
         Core.Diagnostics.StartupProbe.Mark("window.global", "caption and global workspace ready");
-        InitializeCustomization();
+        Appearance.InitializeCustomization();
         Core.Diagnostics.StartupProbe.Mark("window.customization", "customization/skin initialized");
         // BRW-1：在 _customization 就绪后创建浏览器设置，便于一次性迁移旧偏好。
         Browser.InitializeBrowserSettings();
@@ -218,7 +220,7 @@ public partial class MainWindow : Window
             _extensionUiWiring?.Dispose();
             _extensionUiWiring = null;
             _extensionUiWiredSession = null;
-            DetachCustomizationSession();
+            Appearance.DetachCustomizationSession();
             DetachDraftPersistence();
             _vm.Input.Dispose();
             _vm.Timeline.Dispose();
@@ -266,7 +268,7 @@ public partial class MainWindow : Window
         UpdatePageHost();
         Core.Diagnostics.StartupProbe.Mark("attach.page-host.update", "page host content swapped");
         _actions.RefreshCapabilities();
-        if (_customization is not null) BuildActionSurfaces(_customization.Current);
+        if (_customization is not null) Appearance.BuildActionSurfaces(_customization.Current);
         Core.Diagnostics.StartupProbe.Mark("attach.page-host", "page host updated");
 
         // 每个新 VM 只允许一条提交接线；旧 VM 的订阅随其输入对象一起丢弃。
@@ -1579,7 +1581,7 @@ public partial class MainWindow : Window
             // 释放主 VM：解除草稿防抖、扩展接线、定制/全局处理器与时间线的会话订阅
             // （_vm 可能不是 DataContext 绑定的实例，须单独释放）。
             DetachDraftPersistence();
-            DetachCustomizationSession();
+            Appearance.DetachCustomizationSession();
             if (_vm is not null && _globalVmPropertyChanged is not null) _vm.PropertyChanged -= _globalVmPropertyChanged;
             _globalVmPropertyChanged = null;
             if (_resyncWiredChat is not null && _resyncHandler is not null)

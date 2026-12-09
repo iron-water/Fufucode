@@ -55,7 +55,7 @@ public partial class MainWindow
     {
         _customization?.NotifyPagesChanged();
         _actions.RefreshCapabilities();
-        if (_customization is not null) BuildActionSurfaces(_customization.Current);
+        if (_customization is not null) Appearance.BuildActionSurfaces(_customization.Current);
         Sessions.RefreshSessionList();
         RenderOverview();
     }

@@ -67,39 +67,56 @@ internal interface IMainWindowShell
 {
     Task<string> AcceptBrowserReferenceAsync(BrowserChatReference reference);
     AppActionRegistry Actions { get; }
+    MainWindow.GraphWorkspace? ActiveGraphWorkspace { get; }
     bool AnimateNextLayout { get; set; }
+    void ApplyWorkspaceLayout(bool snap = false);
     Features.Archive.ArchivePage? ArchivePage { get; }
     void AttachComputerCursorOverlay();
     void AttachGraphConversation(RemoteAppSession session, bool main = true);
     Task AttachRealSessionLoadedAsync(bool preservePage = false);
+    void AttachWorkspaceContext(MainViewModel vm);
+    string BranchLabel { get; }
     BrowserControl Browser { get; }
     void BuildActionSurfaces(WorkbenchAppearance settings);
+    void BuildSessionIsland();
     bool CanOpenDockPage(string id);
     Button CaptionNotifications { get; }
     Views.ChatPage ChatPage { get; }
+    void CheckSchedules(object? sender, EventArgs e);
+    Grid ChromeRoot { get; }
     void CloseDockPage(string id);
     Task<bool> ConfirmLeaveSettingsAsync();
-    WorkbenchCustomizationViewModel Customization { get; }
+    Border CustomStatusBar { get; }
+    StackPanel CustomStatusLeft { get; }
+    StackPanel CustomStatusRight { get; }
+    StackPanel CustomTopCenter { get; }
+    StackPanel CustomTopLeft { get; }
+    StackPanel CustomTopRight { get; }
+    WorkbenchCustomizationViewModel Customization { get; set; }
     void DetachGraphConversation(string sessionId);
     ExtensionUiDialogHost? DialogHost { get; }
-    WorkbenchLayoutState DockLayout { get; }
+    WorkbenchLayoutState DockLayout { get; set; }
     DockZone? DockTargetAtScreen(PixelPoint screen);
     DockRegionView[] Docks();
     DispatcherTimer? DraftDebounce { get; }
     void DropDockPageAtScreen(string id, PixelPoint screen);
     AppExtensionHost? ExtensionHostState { get; set; }
     FloatingDocks FloatingDock { get; }
+    bool GraphEnabled { get; }
     RealSessionHost? Host { get; }
     void InitializePerformance(string dataRoot);
     bool IsClosed { get; }
     bool IsShortcutCompositionActive();
     bool IsShortcutCompositionActive(Control? focused);
     string? LayoutContext { get; }
+    IEnumerable<Views.WorkbenchPage> ModePages { get; }
     bool ModulePreferencesCanWrite { get; set; }
     void MoveDockPage(string id, DockZone target);
+    Task NameSessionAfterFirstTurnAsync(MainViewModel vm);
     Task NavigateWorkspaceAsync(AppPage page);
     NotificationCenterViewModel Notifications { get; }
     Views.NotificationCenterView NotificationsView { get; }
+    void OnCustomizedTurnSettled(MainViewModel vm);
     void OnPluginPageStateChanged(object? sender, EventArgs e);
     void OpenDockPage(string id, DockZone target);
     AppOptions Options { get; }
@@ -107,7 +124,10 @@ internal interface IMainWindowShell
     PerfHostWiring? PerfWiring { get; }
     Features.Plugins.PluginWorkspacePageHost? PluginPageHost { get; set; }
     void PruneDockLayout();
+    void RecordNavigation();
+    void RefreshIsland();
     void RefreshNotificationFocus();
+    void RegisterWorkbenchActions();
     void RenderDockPages();
     void RenderOverview();
     bool Restarting { get; }
@@ -121,6 +141,7 @@ internal interface IMainWindowShell
     ShortcutManagerViewModel Shortcuts { get; }
     ShortcutsPage ShortcutsPage { get; }
     Task ShowTextAsync(string title, string text);
+    SideChatModule SideChat { get; }
     ExtensionUiDialogHost? SideDialogHost { get; }
     Task StartGraphSideChatAsync();
     Task SwitchSessionAsync(string? sessionId);

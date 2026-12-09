@@ -31,7 +31,7 @@ public partial class MainWindow
                 _vm.Timeline.AddNotification("计划任务已到期，等待确认：" + task.Prompt);
             }
         }
-        catch (Exception error) { _vm.Timeline.AddNotification("计划任务读取失败：" + error.Message); _statusTimer.Tick -= CheckSchedules; }
+        catch (Exception error) { _vm.Timeline.AddNotification("计划任务读取失败：" + error.Message); Appearance.StatusTimer.Tick -= CheckSchedules; }
         finally { _checkingSchedules = false; }
     }
 

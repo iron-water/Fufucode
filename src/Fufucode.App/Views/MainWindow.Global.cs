@@ -158,7 +158,7 @@ public partial class MainWindow
         vm.PropertyChanged += _globalVmPropertyChanged;
         _actions.RefreshCapabilities();
         Fufucode.Core.Diagnostics.StartupProbe.Mark("global.customization.begin", "customization attach");
-        AttachCustomization(vm);
+        Appearance.AttachCustomization(vm);
         Fufucode.Core.Diagnostics.StartupProbe.Mark("global.customization.end", "customization attached");
     }
 

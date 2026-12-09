@@ -118,7 +118,7 @@ public partial class MainWindow
         Now("view.zoomOut", "缩小", "窗口", () => SetZoom(_zoom - .1));
         Now("view.zoomReset", "实际大小", "窗口", () => SetZoom(1));
         foreach (var (id, title) in new[] { ("status.connection", "后端连接"), ("status.shell", "Shell 连接"), ("status.activity", "会话活动"), ("status.tokens", "会话 Token"), ("status.duration", "会话用时"), ("status.project", "项目名称"), ("status.branch", "Git 分支") })
-            Action(id, title, "状态", () => ShowTextAsync(title, StatusText(id)));
+            Action(id, title, "状态", () => ShowTextAsync(title, Appearance.StatusText(id)));
         Now("edit.undo", "撤销", "编辑", () => FocusedText()?.Undo());
         Now("edit.redo", "重做", "编辑", () => FocusedText()?.Redo());
         Now("edit.cut", "剪切", "编辑", () => FocusedText()?.Cut());

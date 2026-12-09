@@ -37,7 +37,7 @@ public partial class MainWindow
         _chatPage.SpeechService = ActiveSpeech;
         _chatPage.RefreshSpeechAvailability();
         _actions.RefreshCapabilities();
-        if (!_closed && _customization is not null) BuildActionSurfaces(_customization.Current);
+        if (!_closed && _customization is not null) Appearance.BuildActionSurfaces(_customization.Current);
     }
 
     /// <summary>

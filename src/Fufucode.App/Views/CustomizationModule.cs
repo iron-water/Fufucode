@@ -15,85 +15,86 @@ using Avalonia.Platform;
 using Fufucode.App.Infrastructure;
 using Fufucode.App.ViewModels;
 
-namespace Fufucode.App;
+namespace Fufucode.App.Views;
 
-public partial class MainWindow
+/// <summary>工作台定制的落地：主题与字体、Fluent 配色覆盖、顶栏/状态栏动作面与计时。</summary>
+internal sealed class CustomizationModule(IMainWindowShell shell)
 {
-    private WorkbenchCustomizationViewModel _customization = null!;
+    private readonly IMainWindowShell _shell = shell;
+
     private Styles? _customStyles;
     private readonly Dictionary<string, object?> _fluentColorOverrides = new(StringComparer.Ordinal);
     private readonly Dictionary<string, List<TextBlock>> _statusLabels = new(StringComparer.Ordinal);
-    private readonly DispatcherTimer _statusTimer = new() { Interval = TimeSpan.FromSeconds(1) };
-    private DateTimeOffset _turnStarted;
+    internal DispatcherTimer StatusTimer { get; } = new() { Interval = TimeSpan.FromSeconds(1) };
+    internal DateTimeOffset TurnStarted { get; set; }
     // AttachCustomization 挂的会话事件处理器：持引用以便换会话/关闭时解除。
     private Abstractions.IChatSession? _customizationSession;
     private EventHandler<Abstractions.SessionEvent>? _customizationSessionHandler;
-    internal WorkbenchCustomizationViewModel CustomizationForTesting => _customization;
 
-    private void InitializeCustomization()
+    internal void InitializeCustomization()
     {
-        var root = Program.SelfTestMode ? Program.SelfTestDataRoot ?? Path.Combine(Path.GetTempPath(), "fufucode-selftest-appdata") : _options.CreateAppDataLayout().Root;
-        _customization = new(new WorkbenchAppearanceStore(root));
-        _customization.LayoutSnapshot = () => _dockLayout;
-        _customization.PageCatalog = () => ModePages
+        var root = Program.SelfTestMode ? Program.SelfTestDataRoot ?? Path.Combine(Path.GetTempPath(), "fufucode-selftest-appdata") : _shell.Options.CreateAppDataLayout().Root;
+        _shell.Customization = new(new WorkbenchAppearanceStore(root));
+        _shell.Customization.LayoutSnapshot = () => _shell.DockLayout;
+        _shell.Customization.PageCatalog = () => _shell.ModePages
             .Select(page => new WorkbenchPageChoice(page.Id, page.Title)).ToArray();
-        _customization.FeatureStatus = FeatureStatusFor;
-        RegisterWorkbenchActions();
-        _customization.SetActions(_actions.Actions);
-        _customization.Applied += ApplyCustomization;
-        _actions.Changed += RefreshStatusLabels;
-        _statusTimer.Tick += (_, _) => RefreshStatusLabels();
-        _statusTimer.Tick += CheckSchedules;
-        _statusTimer.Start();
-        ActualThemeVariantChanged += (_, _) => { if (!_closed) ApplyCustomization(_customization.Current); };
-        Closed += (_, _) => _statusTimer.Stop();
+        _shell.Customization.FeatureStatus = FeatureStatusFor;
+        _shell.RegisterWorkbenchActions();
+        _shell.Customization.SetActions(_shell.Actions.Actions);
+        _shell.Customization.Applied += ApplyCustomization;
+        _shell.Actions.Changed += RefreshStatusLabels;
+        StatusTimer.Tick += (_, _) => RefreshStatusLabels();
+        StatusTimer.Tick += _shell.CheckSchedules;
+        StatusTimer.Start();
+        _shell.Window.ActualThemeVariantChanged += (_, _) => { if (!_shell.IsClosed) ApplyCustomization(_shell.Customization.Current); };
+        _shell.Window.Closed += (_, _) => StatusTimer.Stop();
         if (Application.Current?.PlatformSettings is { } platform)
         {
             platform.ColorValuesChanged += SystemColorsChanged;
-            Closed += (_, _) => platform.ColorValuesChanged -= SystemColorsChanged;
+            _shell.Window.Closed += (_, _) => platform.ColorValuesChanged -= SystemColorsChanged;
         }
-        SizeChanged += (_, _) =>
+        _shell.Window.SizeChanged += (_, _) =>
         {
-            var width = Bounds.Width > 0 ? Bounds.Width : Width;
-            if (CustomTopLeft.Parent is Control left) left.Width = Math.Min(540, width * .38);
+            var width = _shell.Window.Bounds.Width > 0 ? _shell.Window.Bounds.Width : _shell.Window.Width;
+            if (_shell.CustomTopLeft.Parent is Control left) left.Width = Math.Min(540, width * .38);
             // 右侧动作列按内容自适应，不再钉死宽度：固定宽度会在“…”和窗口三大键之间留出一条缝。
-            if (CustomTopRight.Parent is Control right)
+            if (_shell.CustomTopRight.Parent is Control right)
             {
                 right.Width = double.NaN;
                 right.MaxWidth = Math.Min(420, width * .34);
             }
-            if (_customization is not null) BuildActionSurfaces(_customization.Current);
+            if (_shell.Customization is not null) BuildActionSurfaces(_shell.Customization.Current);
         };
-        ApplyCustomization(_customization.Current);
+        ApplyCustomization(_shell.Customization.Current);
     }
-    private void SystemColorsChanged(object? sender, PlatformColorValues colors) => Dispatcher.UIThread.Post(() => { if (!_closed) ApplyCustomization(_customization.Current); });
-    private void AttachCustomization(MainViewModel vm)
+    private void SystemColorsChanged(object? sender, PlatformColorValues colors) => Dispatcher.UIThread.Post(() => { if (!_shell.IsClosed) ApplyCustomization(_shell.Customization.Current); });
+    internal void AttachCustomization(MainViewModel vm)
     {
-        if (_customization is null) return;
-        vm.Settings.Customization = _customization;
-        _customization.AttachProject(_host?.ProjectPath ?? (_options.Mode == Integration.AppSessionMode.Mock ? null : _options.ProjectPath));
-        _turnStarted = DateTimeOffset.UtcNow;
+        if (_shell.Customization is null) return;
+        vm.Settings.Customization = _shell.Customization;
+        _shell.Customization.AttachProject(_shell.Host?.ProjectPath ?? (_shell.Options.Mode == Integration.AppSessionMode.Mock ? null : _shell.Options.ProjectPath));
+        TurnStarted = DateTimeOffset.UtcNow;
         // 先解绑上一份：会话切换后旧 VM/旧会话的回合事件不得再驱动状态标签。
         DetachCustomizationSession();
         _customizationSession = vm.Session;
         _customizationSessionHandler = (_, e) =>
         {
-            if (e is Abstractions.SessionEvent.MessageStarted { Role: Abstractions.MessageRole.User }) _turnStarted = DateTimeOffset.UtcNow;
+            if (e is Abstractions.SessionEvent.MessageStarted { Role: Abstractions.MessageRole.User }) TurnStarted = DateTimeOffset.UtcNow;
             if (e is Abstractions.SessionEvent.TurnSettled)
             {
-                Dispatcher.UIThread.Post(() => OnCustomizedTurnSettled(vm));
-                Dispatcher.UIThread.Post(() => _ = NameSessionAfterFirstTurnAsync(vm));
+                Dispatcher.UIThread.Post(() => _shell.OnCustomizedTurnSettled(vm));
+                Dispatcher.UIThread.Post(() => _ = _shell.NameSessionAfterFirstTurnAsync(vm));
             }
             Dispatcher.UIThread.Post(RefreshStatusLabels);
         };
         _customizationSession.Event += _customizationSessionHandler;
-        _chatPage.AttachWorkbenchActions(_actions);
-        RecordNavigation();
-        ApplyCustomization(_customization.Current);
+        _shell.ChatPage.AttachWorkbenchActions(_shell.Actions);
+        _shell.RecordNavigation();
+        ApplyCustomization(_shell.Customization.Current);
     }
 
     /// <summary>解除 <see cref="AttachCustomization"/> 挂的会话事件处理器（重复调用安全）。</summary>
-    private void DetachCustomizationSession()
+    internal void DetachCustomizationSession()
     {
         if (_customizationSession is not null && _customizationSessionHandler is not null)
         {
@@ -106,44 +107,44 @@ public partial class MainWindow
     /// <summary>上一次完整应用的配置签名；同一配置重复调用时直接跳过整套样式重建。</summary>
     private string? _appliedCustomization;
 
-    private void ApplyCustomization(WorkbenchAppearance settings)
+    internal void ApplyCustomization(WorkbenchAppearance settings)
     {
-        if (_closed) return;
+        if (_shell.IsClosed) return;
         // 启动期会先由 InitializeCustomization 应用一次、再由 AttachCustomization 应用一次；
         // 样式重建会触发整棵可视化树重新求值（实测约 0.6~0.9 秒），视觉配置相同就不应重复。
-        // 布局单独判断：项目布局由 AttachWorkspaceContext 先行恢复，不应为了布局重放整套样式。
-        var signature = (settings with { Layout = null }).Serialize() + "|" + ActualThemeVariant;
+        // 布局单独判断：项目布局由 _shell.AttachWorkspaceContext 先行恢复，不应为了布局重放整套样式。
+        var signature = (settings with { Layout = null }).Serialize() + "|" + _shell.Window.ActualThemeVariant;
         if (signature == _appliedCustomization)
         {
-            if (settings.Layout is not null && settings.Layout.Serialize() != _dockLayout.Serialize())
+            if (settings.Layout is not null && settings.Layout.Serialize() != _shell.DockLayout.Serialize())
             {
-                _dockLayout = WorkbenchLayoutState.Restore(settings.Layout.Serialize(), _workbenchPages.KnownPageIds);
-                RenderDockPages();
+                _shell.DockLayout = WorkbenchLayoutState.Restore(settings.Layout.Serialize(), _shell.WorkbenchPages.KnownPageIds);
+                _shell.RenderDockPages();
             }
             return;
         }
         _appliedCustomization = signature;
-        AppTypography.Apply(this, settings);
+        AppTypography.Apply(_shell.Window, settings);
         RestoreFluentColorOverrides();
-        if (settings.Layout is not null && settings.Layout.Serialize() != _dockLayout.Serialize())
+        if (settings.Layout is not null && settings.Layout.Serialize() != _shell.DockLayout.Serialize())
         {
-            _dockLayout = WorkbenchLayoutState.Restore(settings.Layout.Serialize(), _workbenchPages.KnownPageIds);
-            RenderDockPages();
+            _shell.DockLayout = WorkbenchLayoutState.Restore(settings.Layout.Serialize(), _shell.WorkbenchPages.KnownPageIds);
+            _shell.RenderDockPages();
             Fufucode.Core.Diagnostics.StartupProbe.Mark("custom.dock-render", "dock pages rendered from saved layout");
         }
-        RequestedThemeVariant = SettingsPageViewModel.ThemeVariantFor(settings.Theme);
+        _shell.Window.RequestedThemeVariant = SettingsPageViewModel.ThemeVariantFor(settings.Theme);
         // Popup（ToolTip/Flyout）是独立顶层，不继承窗口主题；同步到应用级，
         // 否则深色窗口里的系统提示会按浅色主题渲染成白底黑字。
         if (Avalonia.Application.Current is { } application)
-            application.RequestedThemeVariant = RequestedThemeVariant;
+            application.RequestedThemeVariant = _shell.Window.RequestedThemeVariant;
         SyncStartupTheme(settings.Theme);
-        TransparencyLevelHint = [WindowTransparencyLevel.Mica, WindowTransparencyLevel.None];
+        _shell.Window.TransparencyLevelHint = [WindowTransparencyLevel.Mica, WindowTransparencyLevel.None];
         var accent = settings.EffectiveAccent;
         var palette = new ColorPaletteResources { Accent = accent };
         foreach (var key in new[] { "SystemAccentColor", "SystemAccentColorDark1", "SystemAccentColorDark2", "SystemAccentColorDark3", "SystemAccentColorLight1", "SystemAccentColorLight2", "SystemAccentColorLight3" })
-            if (palette.TryGetResource(key, ActualThemeVariant, out var color)) Resources[key] = color;
-        Color AccentColor(string key) => Resources[key] is Color color ? color : accent;
-        var darkTheme = ActualThemeVariant == ThemeVariant.Dark;
+            if (palette.TryGetResource(key, _shell.Window.ActualThemeVariant, out var color)) _shell.Window.Resources[key] = color;
+        Color AccentColor(string key) => _shell.Window.Resources[key] is Color color ? color : accent;
+        var darkTheme = _shell.Window.ActualThemeVariant == ThemeVariant.Dark;
         // 交互线和主色填充使用原始主题色，深色模式也不混白变成另一种颜色。
         var fill = accent;
         var textFill = AccentColor(darkTheme ? "SystemAccentColorLight3" : "SystemAccentColorDark2");
@@ -156,28 +157,28 @@ public partial class MainWindow
             (byte)(from.G + (to.G - from.G) * amount),
             (byte)(from.B + (to.B - from.B) * amount));
         foreach (var key in new[] { "AccentFillColorDefaultBrush", "SystemControlBackgroundAccentBrush", "SystemControlForegroundAccentBrush", "SystemControlHighlightAccentBrush", "SystemControlHighlightAltAccentBrush", "SystemControlRevealFocusVisualBrush", "TextControlBorderBrushFocused", "TabItemHeaderSelectedPipeFill", "AccentButtonBackground" })
-            Resources[key] = new SolidColorBrush(fill);
-        Resources["AccentTextFillColorPrimaryBrush"] = new SolidColorBrush(textFill);
-        Resources["AccentFillColorSecondaryBrush"] = new SolidColorBrush(AccentColor(darkTheme ? "SystemAccentColorLight1" : "SystemAccentColorDark1"));
-        Resources["AccentFillColorTertiaryBrush"] = new SolidColorBrush(darkTheme ? accent : AccentColor("SystemAccentColorDark2"));
-        Resources["AccentButtonForeground"] = new SolidColorBrush(contrast);
-        Resources["AppUserBubble"] = new SolidColorBrush(fill, darkTheme ? .42 : .26);
-        Resources["SystemAccentColor"] = accent;
-        Resources["AppAccent"] = new SolidColorBrush(fill);
-        Resources["AppAccentText"] = new SolidColorBrush(textFill);
-        Resources["AppAccentForeground"] = new SolidColorBrush(contrast);
-        Resources["AppAccentSubtle"] = new SolidColorBrush(Color.FromArgb(30, accent.R, accent.G, accent.B));
+            _shell.Window.Resources[key] = new SolidColorBrush(fill);
+        _shell.Window.Resources["AccentTextFillColorPrimaryBrush"] = new SolidColorBrush(textFill);
+        _shell.Window.Resources["AccentFillColorSecondaryBrush"] = new SolidColorBrush(AccentColor(darkTheme ? "SystemAccentColorLight1" : "SystemAccentColorDark1"));
+        _shell.Window.Resources["AccentFillColorTertiaryBrush"] = new SolidColorBrush(darkTheme ? accent : AccentColor("SystemAccentColorDark2"));
+        _shell.Window.Resources["AccentButtonForeground"] = new SolidColorBrush(contrast);
+        _shell.Window.Resources["AppUserBubble"] = new SolidColorBrush(fill, darkTheme ? .42 : .26);
+        _shell.Window.Resources["SystemAccentColor"] = accent;
+        _shell.Window.Resources["AppAccent"] = new SolidColorBrush(fill);
+        _shell.Window.Resources["AppAccentText"] = new SolidColorBrush(textFill);
+        _shell.Window.Resources["AppAccentForeground"] = new SolidColorBrush(contrast);
+        _shell.Window.Resources["AppAccentSubtle"] = new SolidColorBrush(Color.FromArgb(30, accent.R, accent.G, accent.B));
         // 变更 diff 的新增色跟随主题强调色：行内文字用强调色本身，整行色块用同色低透明度叠加。
-        Resources["AppDiffAddedForeground"] = new SolidColorBrush(fill);
-        Resources["AppDiffAddedBackground"] = new SolidColorBrush(Color.FromArgb(0x22, accent.R, accent.G, accent.B));
-        Resources["AppDiffAddedStrong"] = new SolidColorBrush(Color.FromArgb(0x4A, accent.R, accent.G, accent.B));
+        _shell.Window.Resources["AppDiffAddedForeground"] = new SolidColorBrush(fill);
+        _shell.Window.Resources["AppDiffAddedBackground"] = new SolidColorBrush(Color.FromArgb(0x22, accent.R, accent.G, accent.B));
+        _shell.Window.Resources["AppDiffAddedStrong"] = new SolidColorBrush(Color.FromArgb(0x4A, accent.R, accent.G, accent.B));
         // 卡片描边用强调色线：比中性描边更容易区分卡与卡，又不抢正文。
-        Resources["AppAccentBorder"] = new SolidColorBrush(Color.FromArgb(170, accent.R, accent.G, accent.B));
-        Resources["UiUserName"] = settings.UserName; Resources["UiAssistantName"] = settings.AssistantName;
-        Resources["UiShowUserNames"] = settings.ShowUserNames; Resources["UiShowAssistantNames"] = settings.ShowAssistantNames;
-        Resources["UiShowAvatars"] = settings.ShowAvatars; Resources["UiShowMessageTimes"] = settings.ShowMessageTimes;
-        Resources["UiShowChangeSummary"] = settings.ShowChangeSummary; Resources["UiShowArtifactSummary"] = settings.ShowArtifactSummary;
-        if (_customStyles is not null) Styles.Remove(_customStyles);
+        _shell.Window.Resources["AppAccentBorder"] = new SolidColorBrush(Color.FromArgb(170, accent.R, accent.G, accent.B));
+        _shell.Window.Resources["UiUserName"] = settings.UserName; _shell.Window.Resources["UiAssistantName"] = settings.AssistantName;
+        _shell.Window.Resources["UiShowUserNames"] = settings.ShowUserNames; _shell.Window.Resources["UiShowAssistantNames"] = settings.ShowAssistantNames;
+        _shell.Window.Resources["UiShowAvatars"] = settings.ShowAvatars; _shell.Window.Resources["UiShowMessageTimes"] = settings.ShowMessageTimes;
+        _shell.Window.Resources["UiShowChangeSummary"] = settings.ShowChangeSummary; _shell.Window.Resources["UiShowArtifactSummary"] = settings.ShowArtifactSummary;
+        if (_customStyles is not null) _shell.Window.Styles.Remove(_customStyles);
         _customStyles = new Styles();
         Add(s => s.OfType<TextBlock>().Class("body"), TextBlock.FontSizeProperty, settings.FontSize);
         Add(s => s.OfType<SelectableTextBlock>().Class("body"), TextBlock.FontSizeProperty, settings.FontSize);
@@ -192,38 +193,38 @@ public partial class MainWindow
         Add(s => s.OfType<Button>().Class("dockTab"), TemplatedControl.MinHeightProperty, settings.RowHeight - 2);
         Add(s => s.OfType<Button>().Class("dockTab"), TemplatedControl.HeightProperty, settings.RowHeight - 2);
         Add(s => s.OfType<ListBoxItem>(), TemplatedControl.MinHeightProperty, settings.RowHeight);
-        Styles.Add(_customStyles);
+        _shell.Window.Styles.Add(_customStyles);
         Fufucode.Core.Diagnostics.StartupProbe.Mark("custom.styles", "custom styles rebuilt");
-        Classes.Set("fluentWorkbench", true);
+        _shell.Window.Classes.Set("fluentWorkbench", true);
         ApplyFluentColorOverrides(settings);
         Fufucode.Core.Diagnostics.StartupProbe.Mark("custom.skin", "window skin applied");
-        CustomStatusBar.IsVisible = settings.ShowStatusBar;
-        ChromeRoot.RowDefinitions[2].Height = new GridLength(settings.ShowStatusBar ? 26 : 0);
-        _chatPage.ApplyAppearance(settings);
-        foreach (var dock in Docks()) dock.ApplyAppearance(settings);
-        FloatingDock.RenderFloatingWindows();
+        _shell.CustomStatusBar.IsVisible = settings.ShowStatusBar;
+        _shell.ChromeRoot.RowDefinitions[2].Height = new GridLength(settings.ShowStatusBar ? 26 : 0);
+        _shell.ChatPage.ApplyAppearance(settings);
+        foreach (var dock in _shell.Docks()) dock.ApplyAppearance(settings);
+        _shell.FloatingDock.RenderFloatingWindows();
         var identity = settings.UseNamesInPrompt && (settings.UserName != "你" || settings.AssistantName != "Fufucode")
             ? $"用户希望称呼为 {settings.UserName}。助手显示名称为 {settings.AssistantName}。" : "";
-        if (_vm is not null) _vm.Input.IdentityContext = identity;
-        if (SideChat.Page.DataContext is MainViewModel side) { side.Input.IdentityContext = identity; SideChat.Page.ApplyAppearance(settings); }
+        if (_shell.ViewModel is not null) _shell.ViewModel.Input.IdentityContext = identity;
+        if (_shell.SideChat.Page.DataContext is MainViewModel side) { side.Input.IdentityContext = identity; _shell.SideChat.Page.ApplyAppearance(settings); }
         Fufucode.Core.Diagnostics.StartupProbe.Mark("custom.docks", "dock appearances applied");
         BuildActionSurfaces(settings);
         Fufucode.Core.Diagnostics.StartupProbe.Mark("custom.actions", "action surfaces rebuilt");
-        ApplyWorkspaceLayout();
+        _shell.ApplyWorkspaceLayout();
         Fufucode.Core.Diagnostics.StartupProbe.Mark("custom.layout", "workspace layout applied");
 
         void Add(Func<Selector?, Selector> selector, AvaloniaProperty property, object value)
         { var style = new Style(selector); style.Setters.Add(new Setter(property, value)); _customStyles.Add(style); }
     }
-    private void BuildActionSurfaces(WorkbenchAppearance settings)
+    internal void BuildActionSurfaces(WorkbenchAppearance settings)
     {
-        CustomTopLeft.Children.Clear(); CustomTopRight.Children.Clear(); CustomStatusLeft.Children.Clear(); CustomStatusRight.Children.Clear(); CustomTopCenter.Children.Clear();
+        _shell.CustomTopLeft.Children.Clear(); _shell.CustomTopRight.Children.Clear(); _shell.CustomStatusLeft.Children.Clear(); _shell.CustomStatusRight.Children.Clear(); _shell.CustomTopCenter.Children.Clear();
         _statusLabels.Clear();
         var menus = new Dictionary<UiActionPosition, MenuFlyout>
         { [UiActionPosition.MenuLeft] = new Views.AnimatedMenuFlyout(), [UiActionPosition.MenuRight] = new Views.AnimatedMenuFlyout(), [UiActionPosition.HeaderMenu] = new() };
         // 菜单二级分组：父项（如"复制"）在列表里出现一次，组内动作挂到它的子菜单。
         var subMenus = new Dictionary<string, MenuItem>(StringComparer.Ordinal);
-        foreach (var action in _actions.Actions
+        foreach (var action in _shell.Actions.Actions
             .OrderBy(a => settings.Actions.GetValueOrDefault(a.Id, WorkbenchActionDefaults.Placement(a.Id)).Order)
             .ThenBy(action => WorkbenchActionDefaults.SubMenuOrder(action.Id)))
         {
@@ -241,8 +242,8 @@ public partial class MainWindow
             var effective = placement.Position;
             if (menus.TryGetValue(effective, out var menu))
             {
-                var actionTitle = action.Id == "session.new" ? WorkMode == AppPage.Graph ? "新建图" : "新聊天" : action.Title;
-                var item = new MenuItem { Header = actionTitle, Command = _actions.GetCommand(action.Id) };
+                var actionTitle = action.Id == "session.new" ? _shell.WorkMode == AppPage.Graph ? "新建图" : "新聊天" : action.Title;
+                var item = new MenuItem { Header = actionTitle, Command = _shell.Actions.GetCommand(action.Id) };
                 item.Icon = Views.WorkbenchUi.IconButton(WorkbenchActionDefaults.Icon(action.Id), action.Title).Content;
                 // 菜单项本身已显示标题；说明与标题相同（绝大多数动作）时不挂悬浮提示，否则只是把同一句话再弹一遍。
                 if (!string.IsNullOrWhiteSpace(action.Description) &&
@@ -275,14 +276,14 @@ public partial class MainWindow
                 }
                 // 组内第一项（默认项）同时挂到父项上，双击父项等同执行它。
                 if (WorkbenchActionDefaults.SubMenuOrder(action.Id) == 0 && parent.Command is null)
-                    parent.Command = _actions.GetCommand(action.Id);
+                    parent.Command = _shell.Actions.GetCommand(action.Id);
                 parent.Items.Add(item);
                 continue;
             }
             var panel = effective switch
-            { UiActionPosition.TopLeft => CustomTopLeft, UiActionPosition.TopRight => CustomTopRight,
-              UiActionPosition.TopCenter => CustomTopCenter,
-              UiActionPosition.StatusLeft => CustomStatusLeft, _ => CustomStatusRight };
+            { UiActionPosition.TopLeft => _shell.CustomTopLeft, UiActionPosition.TopRight => _shell.CustomTopRight,
+              UiActionPosition.TopCenter => _shell.CustomTopCenter,
+              UiActionPosition.StatusLeft => _shell.CustomStatusLeft, _ => _shell.CustomStatusRight };
             if (action.Id.StartsWith("status.", StringComparison.Ordinal))
             {
                 var label = new TextBlock { FontSize = 12, VerticalAlignment = VerticalAlignment.Center, MaxWidth = 260, TextTrimming = TextTrimming.CharacterEllipsis };
@@ -302,12 +303,12 @@ public partial class MainWindow
             }
             else
             {
-                var title = action.Id == "session.new" ? WorkMode == AppPage.Graph ? "新建图" : "新聊天" : action.Title;
+                var title = action.Id == "session.new" ? _shell.WorkMode == AppPage.Graph ? "新建图" : "新聊天" : action.Title;
                 var showToolTip = action.Id is not ("navigate.back" or "navigate.forward" or "session.new" or "settings");
                 var button = Views.WorkbenchUi.IconButton(WorkbenchActionDefaults.Icon(action.Id), title, 46, showToolTip);
                 button.Height = 32; button.MinHeight = 32; button.Classes.Add("captionSlot");
                 button.Classes.Add("toolButton");
-                button.Command = _actions.GetCommand(action.Id);
+                button.Command = _shell.Actions.GetCommand(action.Id);
                 Avalonia.Automation.AutomationProperties.SetAutomationId(button, "action-" + action.Id);
                 button.Tag = action.Id;
                 panel.Children.Add(button);
@@ -316,21 +317,21 @@ public partial class MainWindow
         // 顶栏中间放不下时溢出到左辅助菜单，保证功能始终可达。
         // 中间区可用宽度按窗口宽度估算：留出左侧动作、右侧动作与窗口按钮的余量。
         {
-            var windowWidth = Bounds.Width > 0 ? Bounds.Width : Width;
+            var windowWidth = _shell.Window.Bounds.Width > 0 ? _shell.Window.Bounds.Width : _shell.Window.Width;
             var centerCapacity = Math.Max(1, (int)(Math.Min(520, windowWidth * .35) / 49));
-            var centerButtons = CustomTopCenter.Children.OfType<Button>().ToArray();
+            var centerButtons = _shell.CustomTopCenter.Children.OfType<Button>().ToArray();
             foreach (var button in centerButtons.Skip(centerCapacity).Reverse())
             {
-                CustomTopCenter.Children.Remove(button);
+                _shell.CustomTopCenter.Children.Remove(button);
                 var item = new MenuItem { Header = Avalonia.Automation.AutomationProperties.GetName(button), Command = button.Command,
                     Icon = Views.WorkbenchUi.IconButton(WorkbenchActionDefaults.Icon((string)button.Tag!), "").Content };
                 Avalonia.Automation.AutomationProperties.SetAutomationId(item, "action-" + button.Tag);
                 menus[UiActionPosition.MenuLeft].Items.Insert(0, item);
             }
         }
-        foreach (var (position, panel) in new[] { (UiActionPosition.MenuLeft, CustomTopLeft), (UiActionPosition.MenuRight, CustomTopRight) })
+        foreach (var (position, panel) in new[] { (UiActionPosition.MenuLeft, _shell.CustomTopLeft), (UiActionPosition.MenuRight, _shell.CustomTopRight) })
         {
-            var width = Bounds.Width > 0 ? Bounds.Width : Width;
+            var width = _shell.Window.Bounds.Width > 0 ? _shell.Window.Bounds.Width : _shell.Window.Width;
             var available = position == UiActionPosition.MenuLeft ? Math.Min(540, width * .38) : Math.Min(420, width * .34);
             var capacity = Math.Max(1, (int)((available - 16) / 49) - 1);
             var buttons = panel.Children.OfType<Button>().ToArray();
@@ -355,15 +356,15 @@ public partial class MainWindow
             more.Height = 32; more.MinHeight = 32; more.Classes.Add("captionSlot");
             more.Flyout = menus[position]; panel.Children.Add(more);
         }
-        _chatPage.SetHeaderMenu(menus[UiActionPosition.HeaderMenu]);
-        BuildSessionIsland();
+        _shell.ChatPage.SetHeaderMenu(menus[UiActionPosition.HeaderMenu]);
+        _shell.BuildSessionIsland();
         RefreshStatusLabels();
     }
     private void RefreshStatusLabels()
     {
         foreach (var pair in _statusLabels)
             foreach (var label in pair.Value) label.Text = StatusText(pair.Key);
-        RefreshIsland();
+        _shell.RefreshIsland();
     }
     /// <summary>
     /// 设置页“功能入口”分类的真实运行状态。只报告宿主当前事实：
@@ -408,8 +409,8 @@ public partial class MainWindow
     {
         foreach (var (key, original) in _fluentColorOverrides)
         {
-            if (original is null) Resources.Remove(key);
-            else Resources[key] = original;
+            if (original is null) _shell.Window.Resources.Remove(key);
+            else _shell.Window.Resources[key] = original;
         }
         _fluentColorOverrides.Clear();
     }
@@ -442,16 +443,16 @@ public partial class MainWindow
         void Set(string key, object brush)
         {
             if (!_fluentColorOverrides.ContainsKey(key))
-                _fluentColorOverrides[key] = Resources.TryGetResource(key, ActualThemeVariant, out var original) ? original : null;
-            Resources[key] = brush;
+                _fluentColorOverrides[key] = _shell.Window.Resources.TryGetResource(key, _shell.Window.ActualThemeVariant, out var original) ? original : null;
+            _shell.Window.Resources[key] = brush;
         }
 
-        var emphasis = settings.Emphasis == "#E8B86A" && ActualThemeVariant == ThemeVariant.Light
+        var emphasis = settings.Emphasis == "#E8B86A" && _shell.Window.ActualThemeVariant == ThemeVariant.Light
             ? Color.Parse("#8A570F") : Color.Parse(settings.Emphasis);
         Set("AppEmphasis", new SolidColorBrush(emphasis));
-        Set("SecondaryCardBackgroundColor", ActualThemeVariant == ThemeVariant.Dark
+        Set("SecondaryCardBackgroundColor", _shell.Window.ActualThemeVariant == ThemeVariant.Dark
             ? Color.Parse(settings.BaseBackground) : Color.Parse("#F3F3F3"));
-        if (ActualThemeVariant != ThemeVariant.Dark) return;
+        if (_shell.Window.ActualThemeVariant != ThemeVariant.Dark) return;
 
         var deep = new SolidColorBrush(Color.Parse(settings.BaseBackground));
         var barColor = Color.Parse(settings.BaseBar);
@@ -470,27 +471,27 @@ public partial class MainWindow
 
     private WorkbenchFeatureStatus FeatureStatusFor(string id) => id switch
     {
-        "terminal" => _terminalPage is null
+        "terminal" => _shell.TerminalPage is null
             ? new("未启用", "交互终端由 workspace.terminal 扩展提供；安装并启用后可在底部停靠区使用。", "marketplace", null, "前往扩展")
             : new("已启用", "终端扩展已就绪，可在底部停靠区打开项目终端。", null, "terminal", "打开终端"),
         "files" => new("内建", "文件与变更页由工作台内建提供，可在右栏打开并预览。", null, "files", "打开文件与变更"),
-        "automation" => !GraphEnabled
+        "automation" => !_shell.GraphEnabled
             ? new("已停用", "自动开发已内建，Graph 模式已停用。", "automation", null, "打开自动开发设置")
-            : _graphWorkspace is null
+            : _shell.ActiveGraphWorkspace is null
                 ? new("内建", "打开项目后可使用 Graph 项目地图。")
                 : new("已启用", "自动开发已内建，Graph 项目地图已就绪。", null, "graph", "打开 Graph"),
         _ => new("未知", "宿主尚未提供该功能的运行状态。"),
     };
 
-    private string StatusText(string id) => id switch
+    internal string StatusText(string id) => id switch
     {
-        "status.connection" => _vm?.StatusBar.ConnectionText ?? "未连接",
-        "status.shell" => _terminalPage is null ? "Shell 扩展未启用" : _terminalPage.HasRunningTab ? "Shell 已连接" : "Shell 未连接",
-        "status.activity" => _vm?.StatusBar.ActivityText ?? "空闲",
-        "status.tokens" => _host is null ? "Token：Mock" : "Token：" + (_host.Current.Coordinator.GetUsage().Session.TotalTokens.Value?.ToString() ?? "未知"),
-        "status.duration" => "用时 " + (DateTimeOffset.UtcNow - _turnStarted).ToString(@"hh\:mm\:ss"),
-        "status.project" => _vm?.Sidebar.ProjectName ?? "Fufucode",
-        "status.branch" => _branchLabel,
+        "status.connection" => _shell.ViewModel?.StatusBar.ConnectionText ?? "未连接",
+        "status.shell" => _shell.TerminalPage is null ? "Shell 扩展未启用" : _shell.TerminalPage.HasRunningTab ? "Shell 已连接" : "Shell 未连接",
+        "status.activity" => _shell.ViewModel?.StatusBar.ActivityText ?? "空闲",
+        "status.tokens" => _shell.Host is null ? "Token：Mock" : "Token：" + (_shell.Host.Current.Coordinator.GetUsage().Session.TotalTokens.Value?.ToString() ?? "未知"),
+        "status.duration" => "用时 " + (DateTimeOffset.UtcNow - TurnStarted).ToString(@"hh\:mm\:ss"),
+        "status.project" => _shell.ViewModel?.Sidebar.ProjectName ?? "Fufucode",
+        "status.branch" => _shell.BranchLabel,
         _ => id
     };
 }

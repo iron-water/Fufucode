@@ -24,7 +24,7 @@ namespace Fufucode.App;
 
 public partial class MainWindow
 {
-    private sealed record GraphWorkspace(GraphProjectRuntime Runtime, GraphWorkspaceViewModel Model,
+    internal sealed record GraphWorkspace(GraphProjectRuntime Runtime, GraphWorkspaceViewModel Model,
         Control Main, IReadOnlyDictionary<string, Control> Panels)
     {
         public GraphProjectService Service => Runtime.Service;
@@ -296,7 +296,7 @@ public partial class MainWindow
                 foreach (var id in _graphPanelSlots.Keys) _workbenchPages.SetEnabled(id, true, _ => { });
             _customization?.NotifyPagesChanged();
             _actions.RefreshCapabilities();
-            if (_customization is not null) BuildActionSurfaces(_customization.Current);
+            if (_customization is not null) Appearance.BuildActionSurfaces(_customization.Current);
             RenderDockPages();
         };
         vm.Settings.GraphSettingsContent = settings;
