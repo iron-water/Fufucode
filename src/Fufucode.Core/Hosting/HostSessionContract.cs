@@ -339,6 +339,25 @@ public sealed record HostToolCallResultArgs(string SessionId, string CallId, boo
 
 public sealed record HostCheckpointNotice(string WorkingDirectory, string CheckpointId);
 
+/// <summary>一代：从 <see cref="Sequence"/> 号事件起生效；<see cref="Reason"/> 为换代原因（首代为 start）。</summary>
+public sealed record HostGenerationInfo(long Generation, long Sequence, string Reason, string? Model);
+
+/// <summary>
+/// 工作区检查点：<see cref="Kind"/> 为 baseline / before / checkpoint / round-checkpoint / restore-point / restored / replayed；
+/// 工具写入前后的点带 <see cref="ToolName"/>。
+/// </summary>
+public sealed record HostCheckpointInfo(string Id, long Sequence, long Generation, string Kind, string? ToolName);
+
+public sealed record HostKernelTimeline(
+    long CurrentGeneration,
+    IReadOnlyList<HostGenerationInfo> Generations,
+    IReadOnlyList<HostCheckpointInfo> Checkpoints,
+    bool CheckpointsAvailable,
+    string? UnavailableReason);
+
+/// <summary><see cref="UndoCheckpointId"/> 是还原前现场的检查点，再还原到它即可撤销这次还原。</summary>
+public sealed record HostCheckpointRestore(string UndoCheckpointId, string Notice);
+
 public sealed record HostRunSummary(
     string? LastAssistantText,
     bool NoSideEffectsDispatched,

@@ -398,6 +398,62 @@ await Case("workbench: rename marks user-set names; history and inspect answer f
     Assert(unknown, "未知内核指令被拒");
 });
 
+await Case("kernel timeline: generations and workspace checkpoints are listed; restore is undoable and tells the model", async () =>
+{
+    await using var fixture = await Fixture.CreateAsync();
+    await using var a = await fixture.ConnectAsync("window-a");
+    var info = await a.RequestAsync<HostSessionInfo>(HostProtocol.Ops.Create,
+        new HostCreateArgs(fixture.ProjectDirectory, Trust: true, ExecutionMode: "full"));
+    await Subscribe(a, info.Id);
+    var file = Path.Combine(fixture.ProjectDirectory, "timeline.txt");
+    fixture.Model.ToolCalls.Enqueue(("write_file", JsonSerializer.Serialize(new { path = file, content = "written by tool" })));
+    await a.RequestAsync(HostProtocol.Ops.Send, new HostSendArgs(info.Id, "write the file"));
+    await ReadUntilSettledAsync(a, info.Id);
+    await WaitIdleAsync(a, info.Id);
+    Assert(File.ReadAllText(file) == "written by tool", "工具写入落盘");
+
+    var timeline = await a.RequestAsync<HostKernelTimeline>(HostProtocol.Ops.KernelTimeline, new HostSessionArgs(info.Id));
+    Assert(timeline.CheckpointsAvailable, $"工作区检查点可用（{timeline.UnavailableReason}）");
+    Assert(timeline.Generations.Count == 1 && timeline.CurrentGeneration == timeline.Generations[0].Generation, "首代");
+    var before = timeline.Checkpoints.LastOrDefault(c => c.Kind == "before" && c.ToolName == "write_file");
+    Assert(before is not null && timeline.Checkpoints.Any(c => c.Kind == "checkpoint" && c.ToolName == "write_file"),
+        "工具写入前后的检查点带工具名");
+
+    var restore = await a.RequestAsync<HostCheckpointRestore>(HostProtocol.Ops.RestoreCheckpoint,
+        new HostRestoreCheckpointArgs(info.Id, before!.Id));
+    Assert(!File.Exists(file), "还原到写入前，文件消失");
+    Assert(restore.Notice.Contains("仅还原工作区文件"), "还原应答如实说明范围");
+    var after = await a.RequestAsync<HostKernelTimeline>(HostProtocol.Ops.KernelTimeline, new HostSessionArgs(info.Id));
+    Assert(after.Checkpoints.Any(c => c.Kind == "restore-point" && c.Id == restore.UndoCheckpointId) &&
+           after.Checkpoints.Last().Kind == "restored", "还原前现场与还原都记入时间线");
+
+    await a.RequestAsync<HostCheckpointRestore>(HostProtocol.Ops.RestoreCheckpoint,
+        new HostRestoreCheckpointArgs(info.Id, restore.UndoCheckpointId));
+    Assert(File.ReadAllText(file) == "written by tool", "还原到撤销点即撤销这次还原");
+
+    var foreign = false;
+    try
+    {
+        await a.RequestAsync(HostProtocol.Ops.RestoreCheckpoint,
+            new HostRestoreCheckpointArgs(info.Id, "0123456789abcdef0123456789abcdef01234567"));
+    }
+    catch (HostRequestException) { foreign = true; }
+    Assert(foreign, "不属于本会话的检查点被拒");
+
+    await a.RequestAsync(HostProtocol.Ops.Send, new HostSendArgs(info.Id, "what changed?"));
+    await ReadUntilSettledAsync(a, info.Id);
+    await WaitIdleAsync(a, info.Id);
+    Assert(System.Text.RegularExpressions.Regex.Unescape(fixture.Model.Requests.ToArray()[^1]).Contains("用户已把工作区还原到检查点"),
+        "下一次请求告知模型工作区已还原");
+
+    await a.RequestAsync(HostProtocol.Ops.Kernel, new HostKernelArgs(info.Id, "reload"));
+    await ReadUntilSettledAsync(a, info.Id);
+    await WaitIdleAsync(a, info.Id);
+    var reloaded = await a.RequestAsync<HostKernelTimeline>(HostProtocol.Ops.KernelTimeline, new HostSessionArgs(info.Id));
+    Assert(reloaded.Generations.Count == 2 && reloaded.CurrentGeneration == reloaded.Generations[1].Generation &&
+           reloaded.Generations[1].Reason == "reload", "换代后时间线多一代并带原因");
+});
+
 await Case("environment: tool commands run with the environment of the client that opened the session", async () =>
 {
     await using var fixture = await Fixture.CreateAsync();

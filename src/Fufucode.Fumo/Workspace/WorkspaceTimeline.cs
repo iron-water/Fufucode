@@ -160,6 +160,35 @@ public sealed class WorkspaceTimeline : IWorkspaceTimeline
         finally { _writes.Release(); }
     }
 
+    /// <summary>
+    /// 把工作区还原到本会话的某个检查点。先给当前现场拍一个检查点（<c>restore-point</c>）作为撤销点，
+    /// 还原后记 <c>restored</c>；与工具写入共用串行锁。返回撤销点。
+    /// </summary>
+    public async Task<string> RestoreToAsync(string checkpointId, CancellationToken ct)
+    {
+        if (_history is null) throw new NotSupportedException(UnavailableReason ?? "当前工作区未启用影子检查点。");
+        var id = OwnedCheckpoint(checkpointId);
+        await _writes.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var undo = await _history.CheckpointAsync(ct).ConfigureAwait(false);
+            _log.Append(new("restore-point", Detail: id) { Checkpoint = undo });
+            await _history.RestoreAsync(id, ct).ConfigureAwait(false);
+            _log.Append(new("restored", Detail: undo) { Checkpoint = id });
+            return undo;
+        }
+        finally { _writes.Release(); }
+    }
+
+    private string OwnedCheckpoint(string raw)
+    {
+        string oid;
+        try { oid = WorkspaceGit.Oid(raw); }
+        catch (ArgumentException ex) { throw new ArgumentException($"检查点 ID '{raw}' 无效：{ex.Message}", ex); }
+        if (!_log.Read().Any(e => e.Checkpoint == oid)) throw new ArgumentException($"此检查点不属于本会话：'{raw}'。");
+        return oid;
+    }
+
     public IEnumerable<Capability> Tools()
     {
         yield return new(CapabilityDescriptor.Meta(WorkspaceDefinition, ToolEffect.Write) with
@@ -267,19 +296,13 @@ public sealed class WorkspaceTimeline : IWorkspaceTimeline
         }
         try
         {
-            var oid = WorkspaceGit.Oid(raw);
-            if (!_log.Read().Any(e => e.Checkpoint == oid))
-            {
-                error = $"此检查点不属于本会话：'{raw}'。";
-                return false;
-            }
-            id = oid;
+            id = OwnedCheckpoint(raw);
             error = null;
             return true;
         }
         catch (ArgumentException ex)
         {
-            error = $"检查点 ID '{raw}' 无效：{ex.Message}";
+            error = ex.Message;
             return false;
         }
     }

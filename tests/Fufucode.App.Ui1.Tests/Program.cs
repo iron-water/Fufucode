@@ -8,6 +8,7 @@ using Avalonia.Input;
 using Avalonia.Media;
 using Fufucode.App.Infrastructure;
 using Fufucode.App.Ui1.Tests;
+using Avalonia.VisualTree;
 
 // UI-1 交互质感定向测试（独立入口，未注册全量自测）：
 //   dotnet run --project tests/Fufucode.App.Ui1.Tests -c Release
@@ -124,6 +125,29 @@ Harness.PumpTicks(4);
 Check(numericProbe.FontFeatures is { Count: > 0 } features
       && features.Any(feature => feature.Tag == "tnum"),
     "B：套用 numeric 类的 TextBlock 实际携带 tnum 字体特性");
+
+// 5d. 内核时间线：代与检查点新的在上，还原按钮落到对应检查点，单代时不能退回
+var restored = new System.Collections.Generic.List<string>();
+var timelineModel = new Fufucode.App.ViewModels.KernelTimelineViewModel(new(
+    _ => System.Threading.Tasks.Task.FromResult(new Fufucode.Core.Hosting.HostKernelTimeline(1,
+        [new(1, 1, "start", "model-a")],
+        [new("aaaaaaaaaaaaaaaa", 2, 1, "baseline", null), new("bbbbbbbbbbbbbbbb", 5, 1, "before", "write_file")], true, null)),
+    (id, _) => { restored.Add(id); return System.Threading.Tasks.Task.FromResult(new Fufucode.Core.Hosting.HostCheckpointRestore("c", "ok")); },
+    (_, _) => System.Threading.Tasks.Task.CompletedTask));
+timelineModel.RefreshAsync().GetAwaiter().GetResult();
+var timelineView = new Fufucode.App.Views.KernelTimelineView { DataContext = timelineModel };
+grid.Children.Add(timelineView);
+Harness.PumpTicks(4);
+Button? FindButton(string id) => timelineView.GetVisualDescendants().OfType<Button>()
+    .FirstOrDefault(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b) == id);
+var restoreButtons = timelineView.GetVisualDescendants().OfType<Button>()
+    .Select(b => Avalonia.Automation.AutomationProperties.GetAutomationId(b)).Where(id => id?.StartsWith("kernel-restore-") == true).ToArray();
+Check(restoreButtons.SequenceEqual(new[] { "kernel-restore-5", "kernel-restore-2" }), "内核时间线：检查点新的在上，各带还原按钮");
+Check(FindButton("kernel-rollback") is { IsEnabled: false } && FindButton("kernel-reload") is { IsEnabled: true },
+    "内核时间线：只有一代时不能退回，可以换代");
+FindButton("kernel-restore-5")!.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+Check(Harness.Pump(() => restored.Count == 1) && restored[0] == "bbbbbbbbbbbbbbbb", "内核时间线：点还原到此还原的是该检查点");
+grid.Children.Remove(timelineView);
 
 window.Close();
 

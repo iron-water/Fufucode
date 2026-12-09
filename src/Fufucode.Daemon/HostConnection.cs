@@ -27,7 +27,8 @@ internal sealed class HostConnection(HostRuntime runtime, WebSocket socket) : IF
         HostProtocol.Ops.SetMode, HostProtocol.Ops.Reconnect, HostProtocol.Ops.Rename, HostProtocol.Ops.Compact,
         HostProtocol.Ops.Kernel, HostProtocol.Ops.Inspect, HostProtocol.Ops.GenerateTitle, HostProtocol.Ops.StopSubagent,
         HostProtocol.Ops.ResumeSubagent, HostProtocol.Ops.Runtime, HostProtocol.Ops.SetMaxIterations,
-        HostProtocol.Ops.ToolResult, HostProtocol.Ops.RunSummary,
+        HostProtocol.Ops.ToolResult, HostProtocol.Ops.RunSummary, HostProtocol.Ops.KernelTimeline,
+        HostProtocol.Ops.RestoreCheckpoint,
     ];
 
     private readonly Channel<byte[]> _outbound = Channel.CreateBounded<byte[]>(
@@ -337,6 +338,11 @@ internal sealed class HostConnection(HostRuntime runtime, WebSocket socket) : IF
                     return new { accepted = session.CompleteDelegatedTool(Args<HostToolCallResultArgs>(request)) };
                 case HostProtocol.Ops.RunSummary:
                     return session.RunSummary();
+                case HostProtocol.Ops.KernelTimeline:
+                    return session.KernelTimeline();
+                case HostProtocol.Ops.RestoreCheckpoint:
+                    return await session.RestoreCheckpointAsync(Args<HostRestoreCheckpointArgs>(request).CheckpointId, token)
+                        .ConfigureAwait(false);
                 default: throw new NotSupportedException($"未知操作：{request.Op}");
             }
         }

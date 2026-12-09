@@ -446,6 +446,14 @@ public sealed class RemoteSession : IAsyncDisposable
     public Task<HostRunSummary> RunSummaryAsync(CancellationToken cancellationToken = default) =>
         Request<HostRunSummary>(HostProtocol.Ops.RunSummary, new HostSessionArgs(Id), cancellationToken);
 
+    public Task<HostKernelTimeline> KernelTimelineAsync(CancellationToken cancellationToken = default) =>
+        Request<HostKernelTimeline>(HostProtocol.Ops.KernelTimeline, new HostSessionArgs(Id), cancellationToken);
+
+    /// <summary>空闲时把工作区还原到本会话的检查点；返回可撤销这次还原的检查点。</summary>
+    public Task<HostCheckpointRestore> RestoreCheckpointAsync(string checkpointId, CancellationToken cancellationToken = default) =>
+        Request<HostCheckpointRestore>(HostProtocol.Ops.RestoreCheckpoint, new HostRestoreCheckpointArgs(Id, checkpointId),
+            cancellationToken);
+
     public Task<HostSessionState> ReconnectAsync(CompatibleEndpoint endpoint, CancellationToken cancellationToken = default) =>
         Request<HostSessionState>(HostProtocol.Ops.Reconnect, new HostReconnectArgs(Id, endpoint), cancellationToken);
 

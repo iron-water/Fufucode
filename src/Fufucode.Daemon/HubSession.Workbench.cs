@@ -248,6 +248,48 @@ internal sealed partial class HubSession
             usage?.Output.Value ?? 0);
     }
 
+    private static readonly HashSet<string> CheckpointKinds =
+        ["baseline", "before", "checkpoint", "round-checkpoint", "restore-point", "restored", "replayed"];
+
+    /// <summary>内核的代与工作区检查点，均从本会话事件日志读出。</summary>
+    public HostKernelTimeline KernelTimeline()
+    {
+        var native = Native("内核时间线");
+        var events = native.KernelEvents.Read();
+        var generations = new List<HostGenerationInfo>();
+        foreach (var group in events.GroupBy(e => e.Generation))
+        {
+            var start = group.First();
+            var marker = group.FirstOrDefault(e => e.Kind == "generation");
+            generations.Add(new(group.Key, start.Sequence, marker?.Detail ?? (generations.Count == 0 ? "start" : "generation"),
+                group.FirstOrDefault(e => e.Frame is not null)?.Frame?.Model));
+        }
+        var checkpoints = events
+            .Where(e => e.Checkpoint is not null && CheckpointKinds.Contains(e.Kind))
+            .Select(e => new HostCheckpointInfo(e.Checkpoint!, e.Sequence, e.Generation, e.Kind, e.Call?.Name))
+            .ToArray();
+        var timeline = native.WorkspaceTimeline;
+        return new(events.LastOrDefault()?.Generation ?? 1, generations, checkpoints,
+            timeline?.IsAvailable == true, timeline is null ? "当前会话没有工作区时间线。" : timeline.UnavailableReason);
+    }
+
+    /// <summary>空闲时还原工作区并告知模型文件已变；撤销点一并返回。</summary>
+    public Task<HostCheckpointRestore> RestoreCheckpointAsync(string checkpointId, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(checkpointId);
+        return MaintainAsync(async () =>
+        {
+            var native = Native("工作区还原");
+            var timeline = native.WorkspaceTimeline ?? throw new NotSupportedException("当前会话没有工作区时间线。");
+            var undo = await timeline.RestoreToAsync(checkpointId.Trim(), cancellationToken).ConfigureAwait(false);
+            native.AddUserContextNote(
+                $"用户已把工作区还原到检查点 {Short(checkpointId)}（还原前现场为 {Short(undo)}）。此前读到的文件内容可能已过期，编辑前请重新读取。");
+            return new HostCheckpointRestore(undo, ShadowGitHistory.RestoreNotice);
+        }, cancellationToken);
+
+        static string Short(string id) => id.Length > 10 ? id[..10] : id;
+    }
+
     private NativeCSharpChatSession Native(string what) =>
         Session.Chat as NativeCSharpChatSession ?? throw new NotSupportedException($"当前会话不支持{what}。");
 }

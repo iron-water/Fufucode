@@ -92,6 +92,8 @@ public static class HostProtocol
         public const string SetMaxIterations = "session.setMaxIterations";
         public const string ToolResult = "session.toolResult";
         public const string RunSummary = "session.runSummary";
+        public const string KernelTimeline = "session.kernelTimeline";
+        public const string RestoreCheckpoint = "session.restoreCheckpoint";
     }
 
     public static class Frames
@@ -260,6 +262,8 @@ public sealed record HostRenameArgs(string SessionId, string Name, bool UserSet,
 
 /// <summary><see cref="Command"/>：reload / rollback。</summary>
 public sealed record HostKernelArgs(string SessionId, string Command);
+
+public sealed record HostRestoreCheckpointArgs(string SessionId, string CheckpointId);
 
 /// <summary><see cref="Kind"/> 与 <see cref="PiExtensionUiResponse"/> 一一对应。</summary>
 public sealed record HostDialogArgs(string SessionId, string DialogId, PiExtensionUiResponseKind Kind, string? Value = null,
