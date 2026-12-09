@@ -312,8 +312,10 @@ internal sealed class PasteKeys(Func<char, string, bool>? terminalReply = null, 
             if (_paste is null) _paste = new();
             else
             {
-                var text = TerminalText.Clean(_paste.ToString(), 0, out _, expandTabs: false);
+                var rawPaste = _paste.ToString();
+                var text = TerminalText.Clean(rawPaste, 0, out _, expandTabs: false);
                 if (text.Length != 0) _ready.Enqueue((default, text));
+                else if (rawPaste.Length == 0) _ready.Enqueue((default, ""));
                 _paste = null;
                 _suppressImmediateEnter = true;
                 _lastPasteEndMs = now;
@@ -553,11 +555,17 @@ internal sealed class PasteKeys(Func<char, string, bool>? terminalReply = null, 
     internal ConsoleKeyInfo? Read()
     {
         if (_offset < _literal.Length) return Literal(_literal[_offset++]);
-        if (!_ready.TryDequeue(out var item)) { _literal = ""; _offset = 0; return null; }
-        if (item.Text is null) return item.Key;
-        _literal = item.Text;
-        _offset = 1;
-        return Literal(_literal[0]);
+        while (_ready.TryDequeue(out var item))
+        {
+            if (item.Text is null) return item.Key;
+            if (item.Text.Length == 0) continue;
+            _literal = item.Text;
+            _offset = 1;
+            return Literal(_literal[0]);
+        }
+        _literal = "";
+        _offset = 0;
+        return null;
     }
 
     internal bool TryTakePasteBlock(out string text)

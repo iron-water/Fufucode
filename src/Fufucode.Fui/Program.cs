@@ -85,7 +85,11 @@ internal static class Program
                         for (var n = 0; n < 128 && !controller.Exiting; n++)
                         {
                             var key = surface.PollKey(out var pasted);
-                            if (pasted is not null) controller.PasteText(pasted);
+                            if (pasted is not null)
+                            {
+                                if (pasted.Length == 0) controller.HandleEmptyBracketedPaste();
+                                else controller.PasteText(pasted);
+                            }
                             else if (key is { } k) controller.Key(k, surface.ViewportRows, surface.MaxScroll, surface.PickerRows);
                             else break;
                         }

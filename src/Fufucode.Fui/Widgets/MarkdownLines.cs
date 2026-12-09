@@ -441,13 +441,13 @@ internal sealed partial class MarkdownLines
             if (ink == Ink.Heading && TryHeading(text, out var hDepth, out var hText))
             {
                 headings ??= [];
-                var num = headingCounters is not null ? NextHeadingNumber(headingCounters, hDepth) : null;
+                var num = headingCounters is not null ? NextHeadingNumber(headingCounters, hDepth, hText) : null;
                 headings.Add(new(hDepth, hText, num));
             }
             else if (TrySetext(lines, i, out var sText, out var sDepth))
             {
                 headings ??= [];
-                var num = headingCounters is not null ? NextHeadingNumber(headingCounters, sDepth) : null;
+                var num = headingCounters is not null ? NextHeadingNumber(headingCounters, sDepth, sText) : null;
                 headings.Add(new(sDepth, sText, num));
                 i++; // skip underline
                 continue;
@@ -724,17 +724,18 @@ internal sealed partial class MarkdownLines
     private void RenderHeading(string content, int depth, int[]? counters,
         MarkdownDocumentContext? context, int width)
     {
-        var numPrefix = counters is not null ? NextHeadingNumber(counters, depth) : null;
+        var numPrefix = counters is not null ? NextHeadingNumber(counters, depth, content) : null;
         var spans = FormatHeadingSpans(content, depth, numPrefix, context);
         // Keep Row.Ink == Ink.Heading for backward compatibility while Span.Ink carries Heading1..Heading6.
         AddStyledWrapped(spans, Ink.Heading, width);
     }
 
-    private static string NextHeadingNumber(int[] counters, int depth)
+    internal static string? NextHeadingNumber(int[] counters, int depth, string content)
     {
         var idx = Math.Clamp(depth, 1, 6) - 1;
         counters[idx]++;
         for (var k = idx + 1; k < counters.Length; k++) counters[k] = 0;
+        if (HasExplicitHeadingNumber(content)) return null;
         var firstNonZero = 0;
         while (firstNonZero < idx && counters[firstNonZero] == 0) firstNonZero++;
         var sb = new StringBuilder();
@@ -747,6 +748,117 @@ internal sealed partial class MarkdownLines
         sb.Append(' ');
         return sb.ToString();
     }
+
+    internal static bool HasExplicitHeadingNumber(string content)
+    {
+        if (string.IsNullOrWhiteSpace(content)) return false;
+        var s = content.AsSpan().TrimStart();
+        // Strip leading inline emphasis wrappers (e.g. **1. Title**, *1. Title*)
+        while (s.Length >= 2 && ((s[0] == '*' && s[1] == '*') || (s[0] == '_' && s[1] == '_') || (s[0] == '~' && s[1] == '~')))
+            s = s[2..].TrimStart();
+        while (s.Length >= 1 && s[0] is '*' or '_')
+            s = s[1..].TrimStart();
+        if (s.IsEmpty) return false;
+
+        // Parenthesized Arabic or Chinese numerals: (1), （1）, (一), （一）
+        if (s[0] is '(' or '（')
+        {
+            var close = s[0] == '(' ? ')' : '）';
+            var i = 1;
+            if (i < s.Length && s[i] is >= '0' and <= '9')
+            {
+                var start = i;
+                while (i < s.Length && s[i] is >= '0' and <= '9') i++;
+                if (i - start <= 3 && i < s.Length && s[i] == close) return true;
+            }
+            else if (i < s.Length && IsChineseNumeral(s[i]))
+            {
+                var start = i;
+                while (i < s.Length && IsChineseNumeral(s[i])) i++;
+                if (i - start <= 3 && i < s.Length && s[i] == close) return true;
+            }
+        }
+
+        // Chinese ordinal prefix: 第1章, 第一节, 第 2 步, 第3部分, ...
+        if (s[0] == '第')
+        {
+            var i = 1;
+            while (i < s.Length && s[i] == ' ') i++;
+            var numStart = i;
+            if (i < s.Length && s[i] is >= '0' and <= '9')
+                while (i < s.Length && s[i] is >= '0' and <= '9') i++;
+            else if (i < s.Length && IsChineseNumeral(s[i]))
+                while (i < s.Length && IsChineseNumeral(s[i])) i++;
+            if (i > numStart && i - numStart <= 4)
+            {
+                while (i < s.Length && s[i] == ' ') i++;
+                if (i < s.Length && s[i] is '章' or '节' or '步' or '点' or '项' or '条' or '篇' or '讲' or '问' or '类' or '组' or '级' or '轮' or '阶' or '部')
+                    return true;
+            }
+        }
+
+        // Chinese numeral + punctuation: 一、 二. 三：
+        if (IsChineseNumeral(s[0]))
+        {
+            var i = 0;
+            while (i < s.Length && IsChineseNumeral(s[i])) i++;
+            if (i <= 4 && i < s.Length && s[i] is '、' or '.' or '．' or '）' or ')' or '：')
+                return true;
+        }
+
+        // Arabic numeric prefix: 1. Title, 1.2 Title, 1.2.3 Title, 1、标题, 1) Title, 1）标题
+        if (s[0] is >= '0' and <= '9')
+        {
+            var i = 0;
+            while (i < s.Length && s[i] is >= '0' and <= '9') i++;
+            var firstLen = i;
+            if (firstLen <= 2 && i < s.Length)
+            {
+                // Multi-level numbering like 1.2 or 1.2.3
+                var segments = 1;
+                while (i + 1 < s.Length && s[i] == '.' && s[i + 1] is >= '0' and <= '9')
+                {
+                    i++;
+                    var segStart = i;
+                    while (i < s.Length && s[i] is >= '0' and <= '9') i++;
+                    if (i - segStart > 3) { segments = 0; break; }
+                    segments++;
+                }
+                if (segments >= 2)
+                {
+                    if (i == s.Length || s[i] is ' ' or '\t' or '.' or '．' or '、' or ')' or '）' or ':' or '：' or '-' or '—' || s[i] > 127)
+                        return true;
+                }
+                else if (segments == 1 && i < s.Length)
+                {
+                    if (s[i] is '.' or '．' or '、' or ')' or '）')
+                    {
+                        var next = i + 1;
+                        if (next == s.Length || s[next] is ' ' or '\t' || s[next] > 127 || s[next] is '*' or '_' or '`' or '[' or '★' or '☆')
+                            return true;
+                    }
+                }
+            }
+        }
+
+        // Roman numeral prefix: I. II. III. IV. V. ... XII.
+        if (s[0] is 'I' or 'V' or 'X')
+        {
+            var i = 0;
+            while (i < s.Length && s[i] is 'I' or 'V' or 'X') i++;
+            if (i <= 4 && i < s.Length && s[i] is '.' or '、')
+            {
+                var next = i + 1;
+                if (next == s.Length || s[next] is ' ' or '\t' || s[next] > 127)
+                    return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsChineseNumeral(char c) =>
+        c is '一' or '二' or '三' or '四' or '五' or '六' or '七' or '八' or '九' or '十' or '百' or '零' or '〇';
 
     // --- B9: [TOC] ---
 

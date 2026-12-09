@@ -330,7 +330,9 @@ internal sealed partial class TuiController
         if (now - _lastClipboardHintMs < 30_000) return;
         if (!_clipboard.HasImage()) return;
         _lastClipboardHintMs = now;
-        _status = "剪贴板有图片 · Ctrl+V 粘贴";
+        _status = _terminal.Profile.Id == "windows-terminal"
+            ? "剪贴板有图片 · Alt+V 或 /paste 粘贴"
+            : "剪贴板有图片 · Alt+V / Ctrl+V 粘贴";
         Dirty = true;
     }
 
@@ -936,6 +938,19 @@ internal sealed partial class TuiController
     {
         if (!_clipboard.TryReadText(out var text, out _)) return false;
         return PasteText(text);
+    }
+
+    internal bool HandleEmptyBracketedPaste()
+    {
+        if (_approvals.Count != 0 || _keyCaptureAction is not null || _picker is not null ||
+            _dialog is not null || _providerSetup is not null || _inlineEdit is not null)
+            return false;
+        if (_clipboard.ReadDropEntries(1) is { Length: > 0 } || _clipboard.HasImage())
+        {
+            HandleSmartClipboardPaste();
+            return true;
+        }
+        return false;
     }
 
     private void HandleSmartClipboardPaste()

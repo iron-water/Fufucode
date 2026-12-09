@@ -270,6 +270,44 @@ internal static class MarkdownUpgradeTests
         Eq("1.1 Setup", numbered[1].Text, "numbered H2");
         Eq("1.1.1 Steps", numbered[2].Text, "numbered H3");
         Eq("2. End", numbered[3].Text, "numbered second H1 resets sub-counters");
+
+        // Headings that already carry an explicit number must NOT get a duplicate prefix (e.g. "1. 1. ...")
+        const string prenumberedMd =
+            "### 1. 正文是 7 种行类型\n" +
+            "### 2. ★ 隐式结构化信息卡\n" +
+            "### 3. 工具卡的更多细节\n" +
+            "## 五、表格：合并单元格\n" +
+            "## 1.2 配置说明\n" +
+            "## 第一章 架构\n" +
+            "## (1) 概述\n" +
+            "## I. Overview\n" +
+            "## 2026 Roadmap\n" +
+            "## 10x Speed\n" +
+            "## I Love Markdown";
+        var opts = new MarkdownRenderOptions(NumberedHeadings: true);
+        var prenumbered = Render(prenumberedMd, 80, opts);
+        Eq("1. 正文是 7 种行类型", prenumbered[0].Text, "explicit Arabic heading keeps single number");
+        Eq("2. ★ 隐式结构化信息卡", prenumbered[1].Text, "explicit Arabic heading with star keeps single number");
+        Eq("3. 工具卡的更多细节", prenumbered[2].Text, "explicit third Arabic heading keeps single number");
+        Eq("五、表格：合并单元格", prenumbered[3].Text, "Chinese numeral heading keeps single number");
+        Eq("1.2 配置说明", prenumbered[4].Text, "multi-segment heading keeps single number");
+        Eq("第一章 架构", prenumbered[5].Text, "Chinese chapter heading keeps single number");
+        Eq("(1) 概述", prenumbered[6].Text, "parenthesized heading keeps single number");
+        Eq("I. Overview", prenumbered[7].Text, "Roman numeral heading keeps single number");
+        Require(prenumbered[8].Text.EndsWith("2026 Roadmap", StringComparison.Ordinal) &&
+                prenumbered[8].Text != "2026 Roadmap", "4-digit year heading still gets auto number");
+        Require(prenumbered[9].Text.EndsWith("10x Speed", StringComparison.Ordinal) &&
+                prenumbered[9].Text != "10x Speed", "10x heading still gets auto number");
+        Require(prenumbered[10].Text.EndsWith("I Love Markdown", StringComparison.Ordinal) &&
+                prenumbered[10].Text != "I Love Markdown", "pronoun I heading still gets auto number");
+
+        var rich = new RichRows();
+        rich.Project(prenumberedMd, 80, cell: null, allowMarkdown: true, allowMath: false,
+            resolveImage: null, markdownOptions: opts);
+        var richPrenumbered = rich.Rows;
+        Eq("1. 正文是 7 种行类型", richPrenumbered[0].Text, "RichRows explicit Arabic heading keeps single number");
+        Eq("2. ★ 隐式结构化信息卡", richPrenumbered[1].Text, "RichRows explicit second heading keeps single number");
+        Eq("五、表格：合并单元格", richPrenumbered[3].Text, "RichRows Chinese numeral heading keeps single number");
     }
 
     private static void ListsHangingIndentAndAutoIncrement()

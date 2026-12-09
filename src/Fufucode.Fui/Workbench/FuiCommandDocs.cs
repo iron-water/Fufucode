@@ -373,10 +373,10 @@ internal static class FuiCommandDocs
             "/paste",
             [
                 "自动识别 Windows 剪贴板中的 PNG / DIB 位图并转为高质量 PNG 附件。",
-                "在输入框中直接按 Alt+V 或 Ctrl+V（当剪贴板为图片时）可实现同样效果。"
+                "在输入框中直接按 Alt+V 可立即粘贴图片；若在 Windows Terminal 中 Ctrl+V 被终端快捷键拦截，请使用 Alt+V 或 /paste（或在 WT 设置中取消 ctrl+v 的 Terminal.PasteFromClipboard 绑定）。"
             ],
             ["/paste"],
-            Shortcut: "Alt+V（或 Ctrl+V 智能粘贴）"),
+            Shortcut: "Alt+V（或在非拦截终端按 Ctrl+V）"),
 
         ["diff"] = new(
             "查看当前 Git 工作区的变更文件列表与详细代码差异。",

@@ -2239,13 +2239,13 @@ internal sealed partial class RichRows
             if (ink == Ink.Heading && MarkdownLines.TryHeading(text, out var hDepth, out var hText))
             {
                 headings ??= [];
-                var num = headingCounters is not null ? NextHeadingNumber(headingCounters, hDepth) : null;
+                var num = headingCounters is not null ? MarkdownLines.NextHeadingNumber(headingCounters, hDepth, hText) : null;
                 headings.Add(new(hDepth, hText, num));
             }
             else if (MarkdownLines.TrySetext(lines, i, out var sText, out var sDepth))
             {
                 headings ??= [];
-                var num = headingCounters is not null ? NextHeadingNumber(headingCounters, sDepth) : null;
+                var num = headingCounters is not null ? MarkdownLines.NextHeadingNumber(headingCounters, sDepth, sText) : null;
                 headings.Add(new(sDepth, sText, num));
                 i++;
                 continue;
@@ -2413,7 +2413,7 @@ internal sealed partial class RichRows
         bool allowMath,
         Func<string, ResolvedImage?>? resolveImage)
     {
-        var numPrefix = counters is not null ? NextHeadingNumber(counters, depth) : null;
+        var numPrefix = counters is not null ? MarkdownLines.NextHeadingNumber(counters, depth, content) : null;
         var full = string.IsNullOrEmpty(numPrefix) ? content : numPrefix + content;
         var hInk = MarkdownLines.HeadingInk(depth);
         if (allowMath && MayContainInlineMath(full) && MarkdownInline.HasMathOutsideCode(full))
@@ -2426,24 +2426,6 @@ internal sealed partial class RichRows
         }
         var spans = MarkdownLines.FormatHeadingSpans(content, depth, numPrefix, context);
         AddStyledWrapped(spans, Ink.Heading, width);
-    }
-
-    private static string NextHeadingNumber(int[] counters, int depth)
-    {
-        var idx = Math.Clamp(depth, 1, 6) - 1;
-        counters[idx]++;
-        for (var k = idx + 1; k < counters.Length; k++) counters[k] = 0;
-        var firstNonZero = 0;
-        while (firstNonZero < idx && counters[firstNonZero] == 0) firstNonZero++;
-        var sb = new StringBuilder();
-        for (var k = firstNonZero; k <= idx; k++)
-        {
-            if (sb.Length > 0) sb.Append('.');
-            sb.Append(counters[k]);
-        }
-        if (firstNonZero == idx) sb.Append('.');
-        sb.Append(' ');
-        return sb.ToString();
     }
 
     private void RenderToc(List<HeadingEntry>? headings, int width)

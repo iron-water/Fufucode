@@ -383,6 +383,43 @@ internal static class ImageRenderTests
             catch (IOException) { rejectedTinyLimit = true; }
             Check(rejectedTinyLimit, "DibToPng still enforces maxBytes on the final encoded PNG");
 
+            // 32-bit BI_BITFIELDS CF_DIB (40-byte BITMAPINFOHEADER + 12-byte RGB masks + non-zero first pixel):
+            // must not misinterpret the first BGRA pixel as a 4th alpha mask DWORD and truncate pixel bounds.
+            const int bfW = 4, bfH = 3;
+            var bfDib = new byte[40 + 12 + bfW * bfH * 4];
+            System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(bfDib.AsSpan(0), 40);
+            System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(bfDib.AsSpan(4), bfW);
+            System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(bfDib.AsSpan(8), bfH);
+            System.Buffers.Binary.BinaryPrimitives.WriteInt16LittleEndian(bfDib.AsSpan(12), 1);
+            System.Buffers.Binary.BinaryPrimitives.WriteInt16LittleEndian(bfDib.AsSpan(14), 32);
+            System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(bfDib.AsSpan(16), 3); // BI_BITFIELDS
+            System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(bfDib.AsSpan(20), bfW * bfH * 4);
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(bfDib.AsSpan(40), 0x00FF0000u);
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(bfDib.AsSpan(44), 0x0000FF00u);
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(bfDib.AsSpan(48), 0x000000FFu);
+            for (var px = 52; px < bfDib.Length; px += 4)
+            {
+                bfDib[px] = 0x20; bfDib[px + 1] = 0x80; bfDib[px + 2] = 0xE0; bfDib[px + 3] = 0xFF;
+            }
+            var bfPng = ProjectImage.DibToPng(bfDib, ProjectFiles.MaxAttachmentBytes);
+            Check(bfPng.Length > 0 && ModelImage.Matches(bfPng, "image/png"),
+                "32-bit BI_BITFIELDS CF_DIB with 12-byte masks and non-zero first pixel decodes cleanly");
+
+            // Invalid CF_DIBV5 falls back cleanly to valid CF_DIB.
+            var fallbackPng = ProjectImage.DecodeClipboardFormats(null, new byte[40], bfDib, ProjectFiles.MaxAttachmentBytes);
+            Check(fallbackPng is { Length: > 0 } && ModelImage.Matches(fallbackPng, "image/png"),
+                "DecodeClipboardFormats falls back from invalid CF_DIBV5 to valid CF_DIB");
+
+            // Empty bracketed paste (\x1b[200~\x1b[201~) surfaces via TryTakePasteBlock as "" while Read() skips it safely.
+            var emptyPasteKeys = new PasteKeys();
+            foreach (var ch in "\x1b[200~\x1b[201~")
+                emptyPasteKeys.Feed(new ConsoleKeyInfo(ch, ch == '\x1b' ? ConsoleKey.Escape : 0, false, false, false), 100);
+            Check(emptyPasteKeys.TryTakePasteBlock(out var emptyBlock) && emptyBlock == "",
+                "PasteKeys emits empty paste block for empty bracketed paste");
+            foreach (var ch in "\x1b[200~\x1b[201~")
+                emptyPasteKeys.Feed(new ConsoleKeyInfo(ch, ch == '\x1b' ? ConsoleKey.Escape : 0, false, false, false), 200);
+            Check(emptyPasteKeys.Read() is null, "PasteKeys.Read() safely skips empty bracketed paste");
+
             var files = new ProjectFiles(project, data);
             var prompt = await files.PrepareAsync("see clip", [fromDib!], default);
             Check(prompt.Images.Count == 1 && prompt.Images[0].MimeType == "image/png" &&

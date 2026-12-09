@@ -116,13 +116,15 @@ internal static class ProjectImage
             (long)width * height > MaxSourcePixels)
             throw new InvalidDataException("剪贴板 DIB 的尺寸、位深或压缩格式不受支持。");
 
-        var maskBytes = compression == 3 && header == 40 ? 12 : 0;
-        if (maskBytes != 0 && bits == 32 && dib.Length >= 40 + 16 &&
-            BinaryPrimitives.ReadUInt32LittleEndian(dib[(40 + 12)..]) != 0) maskBytes = 16;
-        var dibPixelOffset = checked((int)header + maskBytes);
-        var pixelOffset = checked(14 + dibPixelOffset);
         var stride = checked(((width * bits + 31) / 32) * 4);
         var pixels = checked((long)stride * height);
+        var maskBytes = compression == 3 && header == 40 ? 12 : 0;
+        if (maskBytes != 0 && bits == 32 &&
+            dib.Length >= checked(40L + 16L + pixels) &&
+            BinaryPrimitives.ReadUInt32LittleEndian(dib[(40 + 12)..]) != 0)
+            maskBytes = 16;
+        var dibPixelOffset = checked((int)header + maskBytes);
+        var pixelOffset = checked(14 + dibPixelOffset);
         if (dibPixelOffset > dib.Length || pixels > dib.Length - dibPixelOffset)
             throw new InvalidDataException("剪贴板 DIB 像素数据不完整。");
 
@@ -233,13 +235,24 @@ internal static class ProjectImage
                 }
                 try
                 {
-                    var encoded = CfPng != 0 && TryRead(CfPng, maxBytes, out var clipboardPng) ? clipboardPng : null;
-                    if (encoded is not null && ModelImage.Matches(encoded, "image/png")) return encoded;
-                    var mimePng = CfImagePng != 0 && TryRead(CfImagePng, maxBytes, out var qtPng) ? qtPng : null;
-                    if (mimePng is not null && ModelImage.Matches(mimePng, "image/png")) return mimePng;
+                    Exception? firstError = null;
+                    byte[]? encoded = null;
+                    if (CfPng != 0 && TryReadBestEffort(CfPng, maxBytes, out var clipboardPng, ref firstError))
+                    {
+                        if (ModelImage.Matches(clipboardPng, "image/png")) return clipboardPng;
+                        encoded = clipboardPng;
+                    }
+                    byte[]? mimePng = null;
+                    if (CfImagePng != 0 && TryReadBestEffort(CfImagePng, maxBytes, out var qtPng, ref firstError))
+                    {
+                        if (ModelImage.Matches(qtPng, "image/png")) return qtPng;
+                        mimePng = qtPng;
+                    }
                     var rawDibLimit = Math.Max(maxBytes, MaxRawDibBytes);
-                    var dibV5 = TryRead(CfDibV5, rawDibLimit, out var vector) ? vector : null;
-                    var dib = dibV5 is null && TryRead(CfDib, rawDibLimit, out var bitmap) ? bitmap : null;
+                    var dibV5 = TryReadBestEffort(CfDibV5, rawDibLimit, out var vector, ref firstError) ? vector : null;
+                    var dib = TryReadBestEffort(CfDib, rawDibLimit, out var bitmap, ref firstError) ? bitmap : null;
+                    if (encoded is null && mimePng is null && dibV5 is null && dib is null && firstError is not null)
+                        throw firstError;
                     return DecodeClipboardFormats(encoded ?? mimePng, dibV5, dib, maxBytes);
                 }
                 finally { CloseClipboard(); }
@@ -261,9 +274,27 @@ internal static class ProjectImage
                 if (dibV5 is not { Length: > 0 } && dib is not { Length: > 0 })
                     throw new InvalidDataException("剪贴板 PNG 数据无效。");
             }
-            if (dibV5 is { Length: > 0 }) return DibToPng(dibV5, maxBytes);
+            if (dibV5 is { Length: > 0 })
+            {
+                try { return DibToPng(dibV5, maxBytes); }
+                catch (InvalidDataException) when (dib is { Length: > 0 }) { }
+            }
             if (dib is { Length: > 0 }) return DibToPng(dib, maxBytes);
             return null;
+        }
+
+        private static bool TryReadBestEffort(uint format, int maxBytes, out byte[] bytes, ref Exception? firstError)
+        {
+            try
+            {
+                return TryRead(format, maxBytes, out bytes);
+            }
+            catch (Exception ex) when (ex is InvalidDataException or IOException or Win32Exception)
+            {
+                firstError ??= ex;
+                bytes = [];
+                return false;
+            }
         }
 
         private static bool TryRead(uint format, int maxBytes, out byte[] bytes)
