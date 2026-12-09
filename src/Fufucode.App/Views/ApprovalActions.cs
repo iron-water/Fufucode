@@ -3,14 +3,17 @@ using System.Threading.Tasks;
 using Avalonia.Threading;
 using Fufucode.App.Integration;
 
-namespace Fufucode.App;
+namespace Fufucode.App.Views;
 
-public partial class MainWindow
+/// <summary>审批弹窗宿主与外部激活（通知按钮）带来的审批处理。</summary>
+internal sealed class ApprovalActions(IMainWindowShell shell)
 {
+    private readonly IMainWindowShell _shell = shell;
+
     /// <summary>审批弹窗宿主：记住项目文件夹，“始终允许”规则按项目隔离。</summary>
-    private ExtensionUiDialogHost CreateDialogHost(string projectPath)
+    internal ExtensionUiDialogHost CreateDialogHost(string projectPath)
     {
-        var host = new ExtensionUiDialogHost(this) { ProjectPath = projectPath };
+        var host = new ExtensionUiDialogHost(_shell.Window) { ProjectPath = projectPath };
         host.AlwaysAllow = request => ApprovalPolicy.IsAlwaysAllowed(request, host.ProjectPath);
         return host;
     }
@@ -27,7 +30,7 @@ public partial class MainWindow
 
     private void DrainActivationInbox()
     {
-        if (_closed) return;
+        if (_shell.IsClosed) return;
         foreach (var payload in ActivationInbox.Drain())
         {
             if (ApprovalLink.TryParse(payload, out var action)) _ = HandleApprovalActionAsync(action);
@@ -35,7 +38,7 @@ public partial class MainWindow
     }
 
     /// <summary>本进程即由通知按钮启动：直接处理启动链接。</summary>
-    private async Task HandleApprovalPayloadAsync(string payload)
+    internal async Task HandleApprovalPayloadAsync(string payload)
     {
         if (!ApprovalLink.TryParse(payload, out var action)) return;
         await HandleApprovalActionAsync(action);
@@ -47,27 +50,27 @@ public partial class MainWindow
     /// </summary>
     internal async Task<bool> HandleApprovalActionAsync(ApprovalAction action)
     {
-        if (_closed) return false;
+        if (_shell.IsClosed) return false;
         if (!Dispatcher.UIThread.CheckAccess())
         {
             return await Dispatcher.UIThread.InvokeAsync(() => HandleApprovalActionAsync(action));
         }
-        Tray.ShowFromTray();
+        _shell.Tray.ShowFromTray();
 
         // 目标项目与当前不同：先按项目的信任流程切换；切换失败就保持现状，不越权处理。
         if (!string.IsNullOrWhiteSpace(action.ProjectPath) &&
-            (_host is null || !RealSessionHost.PathEquals(_host.ProjectPath, action.ProjectPath)))
+            (_shell.Host is null || !RealSessionHost.PathEquals(_shell.Host.ProjectPath, action.ProjectPath)))
         {
-            try { await SwitchProjectAsync(action.ProjectPath); }
+            try { await _shell.SwitchProjectAsync(action.ProjectPath); }
             catch (Exception) { return false; }
         }
-        if (_host is { } host && !string.Equals(host.Current.Session.Id, action.SessionId, StringComparison.Ordinal))
+        if (_shell.Host is { } host && !string.Equals(host.Current.Session.Id, action.SessionId, StringComparison.Ordinal))
         {
-            await SwitchSessionAsync(action.SessionId);
+            await _shell.SwitchSessionAsync(action.SessionId);
         }
 
-        if (_dialogHost is { } main && await main.RespondByIdAsync(action.RequestId, action.Decision)) return true;
-        if (SideChat.DialogHost is { } side && await side.RespondByIdAsync(action.RequestId, action.Decision)) return true;
+        if (_shell.DialogHost is { } main && await main.RespondByIdAsync(action.RequestId, action.Decision)) return true;
+        if (_shell.SideChat.DialogHost is { } side && await side.RespondByIdAsync(action.RequestId, action.Decision)) return true;
         return false;
     }
 }

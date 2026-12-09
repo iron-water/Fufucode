@@ -67,6 +67,9 @@ public partial class MainWindow : IMainWindowShell
     private CustomizationModule? _appearance;
     internal CustomizationModule Appearance => _appearance ??= new(this);
 
+    private ApprovalActions? _approvals;
+    internal ApprovalActions Approvals => _approvals ??= new(this);
+
     private AuthenticationDialog? _authentication;
     internal AuthenticationDialog Authentication => _authentication ??= new(this);
 
@@ -124,9 +127,13 @@ public partial class MainWindow : IMainWindowShell
     private TrayIntegration? _tray;
     internal TrayIntegration Tray => _tray ??= new(this);
 
+    private TurnCompletion? _turnCompletion;
+    internal TurnCompletion TurnCompletion => _turnCompletion ??= new(this);
+
     private UpdateCheck? _updates;
     internal UpdateCheck Updates => _updates ??= new(this);
 
+    internal void OnExternalActivation() => Approvals.OnExternalActivation();
     internal BrowserSettingsViewModel BrowserSettingsForTesting => Browser.BrowserSettingsForTesting;
     internal void PreviewArtifact(string path) => Commands.PreviewArtifact(path);
     internal void CloseDockPageForTesting(string id) => Dock.CloseDockPageForTesting(id);
@@ -178,7 +185,8 @@ public partial class MainWindow : IMainWindowShell
     Task<string> IMainWindowShell.AcceptBrowserReferenceAsync(BrowserChatReference reference) => AcceptBrowserReferenceAsync(reference);
     AppActionRegistry IMainWindowShell.Actions => _actions;
     GraphWorkMode.GraphWorkspace? IMainWindowShell.ActiveGraphWorkspace => Graph.Workspace;
-    string? IMainWindowShell.ActiveScheduledId => _activeScheduledId;
+    string? IMainWindowShell.ActiveScheduledId => TurnCompletion.ActiveScheduledId;
+    ISpeechService? IMainWindowShell.ActiveSpeech => ActiveSpeech;
     bool IMainWindowShell.AnimateNextLayout { get => Dock.AnimateNextLayout; set => Dock.AnimateNextLayout = value; }
     CustomizationModule IMainWindowShell.Appearance => Appearance;
     void IMainWindowShell.ApplyWorkspaceLayout(bool snap) => Dock.ApplyWorkspaceLayout(snap);
@@ -258,7 +266,7 @@ public partial class MainWindow : IMainWindowShell
     IEnumerable<Views.WorkbenchPage> IMainWindowShell.ModePages => ModePages;
     bool IMainWindowShell.ModulePreferencesCanWrite { get => _modulePreferencesCanWrite; set => _modulePreferencesCanWrite = value; }
     void IMainWindowShell.MoveDockPage(string id, DockZone target) => Dock.MoveDockPage(id, target);
-    Task IMainWindowShell.NameSessionAfterFirstTurnAsync(MainViewModel vm) => NameSessionAfterFirstTurnAsync(vm);
+    Task IMainWindowShell.NameSessionAfterFirstTurnAsync(MainViewModel vm) => TurnCompletion.NameSessionAfterFirstTurnAsync(vm);
     Task IMainWindowShell.NavigateWorkspaceAsync(AppPage page) => NavigateWorkspaceAsync(page);
     bool IMainWindowShell.NavigationPending => _navigationPending;
     ProgressBar IMainWindowShell.NavigationProgress => NavigationProgress;
@@ -268,7 +276,7 @@ public partial class MainWindow : IMainWindowShell
     Border IMainWindowShell.NotificationPrompt => NotificationPrompt;
     NotificationCenterViewModel IMainWindowShell.Notifications => Overlays.Notifications;
     Views.NotificationCenterView IMainWindowShell.NotificationsView => Overlays.NotificationsView;
-    void IMainWindowShell.OnCustomizedTurnSettled(MainViewModel vm) => OnCustomizedTurnSettled(vm);
+    void IMainWindowShell.OnCustomizedTurnSettled(MainViewModel vm) => TurnCompletion.OnCustomizedTurnSettled(vm);
     void IMainWindowShell.OnPluginPageStateChanged(object? sender, EventArgs e) => OnPluginPageStateChanged(sender, e);
     void IMainWindowShell.OpenDockPage(string id, DockZone target) => Dock.OpenDockPage(id, target);
     Task IMainWindowShell.OpenExtensionMarketAsync() => OpenExtensionMarketAsync();
@@ -304,6 +312,7 @@ public partial class MainWindow : IMainWindowShell
     bool IMainWindowShell.RouteConfiguredShortcut(KeyEventArgs e, Control? focused) => RouteConfiguredShortcut(e, focused);
     void IMainWindowShell.SaveModulePreferences() => Modules.SaveModulePreferences();
     void IMainWindowShell.SaveWorkspaceDimensions() => Dock.SaveWorkspaceDimensions();
+    ScheduleCenter IMainWindowShell.Schedules => Schedules;
     SessionManagementCommands IMainWindowShell.Sessions => Sessions;
     SessionOverview IMainWindowShell.SessionsOverview => SessionsOverview;
     void IMainWindowShell.SetBrowserOcclusion(bool value) => SetBrowserOcclusion(value);
@@ -348,6 +357,7 @@ public partial class MainWindow : IMainWindowShell
     bool IMainWindowShell.TerminalPageVisible { get => _terminalPageVisible; set => _terminalPageVisible = value; }
     DeadZoneGridSplitter IMainWindowShell.TerminalSplitter => TerminalSplitter;
     void IMainWindowShell.ToggleDock(DockZone zone) => Dock.ToggleDock(zone);
+    TrayIntegration IMainWindowShell.Tray => Tray;
     void IMainWindowShell.UpdateDockDropTargetFromScreen(PixelPoint? screen) => Dock.UpdateDockDropTargetFromScreen(screen);
     void IMainWindowShell.UpdatePageHost() => UpdatePageHost();
     void IMainWindowShell.UpdateShortcutLabels() => UpdateShortcutLabels();

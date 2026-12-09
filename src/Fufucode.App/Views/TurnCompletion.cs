@@ -8,23 +8,26 @@ using Fufucode.App.ViewModels;
 using Fufucode.Core;
 using Fufucode.Core.Extensions;
 
-namespace Fufucode.App;
+namespace Fufucode.App.Views;
 
-public partial class MainWindow
+/// <summary>回合结束后的收尾：首轮自动命名会话、定时任务回合结算。</summary>
+internal sealed class TurnCompletion(IMainWindowShell shell)
 {
-    private string? _activeScheduledId;
-    private async void OnCustomizedTurnSettled(MainViewModel vm)
+    private readonly IMainWindowShell _shell = shell;
+
+    internal string? ActiveScheduledId { get; set; }
+    internal async void OnCustomizedTurnSettled(MainViewModel vm)
     {
-        if (_closed || !ReferenceEquals(_vm, vm)) return;
-        if (_activeScheduledId is { } id)
+        if (_shell.IsClosed || !ReferenceEquals(_shell.ViewModel, vm)) return;
+        if (ActiveScheduledId is { } id)
         {
-            _activeScheduledId = null;
-            try { Schedules.ActiveScheduleStore?.Update(id, t => t with { State = vm.Session.LastOutcome?.ToString().ToLowerInvariant() ?? "unknown" }); }
+            ActiveScheduledId = null;
+            try { _shell.Schedules.ActiveScheduleStore?.Update(id, t => t with { State = vm.Session.LastOutcome?.ToString().ToLowerInvariant() ?? "unknown" }); }
             catch (Exception error) { vm.Timeline.AddNotification("计划任务终态保存失败：" + error.Message); }
         }
-        if (_customization is null || !_customization.Current.AutoReadReplies || vm.Session.LastOutcome != SessionOutcome.Completed) return;
+        if (_shell.Customization is null || !_shell.Customization.Current.AutoReadReplies || vm.Session.LastOutcome != SessionOutcome.Completed) return;
         // 门禁：服务只由已启用的语音朗读扩展提供，未启用时静默跳过。
-        if (ActiveSpeech is not { } speech) return;
+        if (_shell.ActiveSpeech is not { } speech) return;
         try { await speech.SpeakAsync(Views.MessageActionsView.MessageText(vm.Timeline.Entries.OfType<AssistantMessageViewModel>().LastOrDefault())); }
         catch (Exception error) { vm.Timeline.AddNotification("朗读失败：" + error.Message); }
     }
@@ -33,23 +36,23 @@ public partial class MainWindow
     /// 首轮对话结束后的自动取名：
     /// 用户亲手改过名字则永不覆盖；只尝试一次；子代理不可用或失败时退回机械截取首条 prompt。
     /// </summary>
-    private async Task NameSessionAfterFirstTurnAsync(MainViewModel vm)
+    internal async Task NameSessionAfterFirstTurnAsync(MainViewModel vm)
     {
-        if (_host is null || _closed || !ReferenceEquals(_vm, vm)) return;
-        var metadata = _host.Manager.Metadata;
-        var id = _host.Current.Session.Id;
+        if (_shell.Host is null || _shell.IsClosed || !ReferenceEquals(_shell.ViewModel, vm)) return;
+        var metadata = _shell.Host.Manager.Metadata;
+        var id = _shell.Host.Current.Session.Id;
         var presentation = SessionPresentation.Load(metadata, id);
         if (presentation.NameUserSet || presentation.NameAutoAttempted) return;
 
-        var first = SessionTitles.FirstUserText(_host.CurrentTranscript());
+        var first = SessionTitles.FirstUserText(_shell.Host.CurrentTranscript());
         if (string.IsNullOrWhiteSpace(first)) return;
 
         // 立刻记账：即使用户在取名期间改名，也不会被稍后的结果覆盖。
         SessionPresentation.Save(metadata, id, presentation with { NameAutoAttempted = true });
-        var mode = _customization?.Current.SessionNaming ?? "subagent";
+        var mode = _shell.Customization?.Current.SessionNaming ?? "subagent";
 
         string? name = null;
-        if (mode == "subagent" && _host.Chat is Fufucode.Core.Hosting.RemoteChatSession { Backend: BackendId.NativeCSharp } remoteChat)
+        if (mode == "subagent" && _shell.Host.Chat is Fufucode.Core.Hosting.RemoteChatSession { Backend: BackendId.NativeCSharp } remoteChat)
         {
             try
             {
@@ -60,7 +63,7 @@ public partial class MainWindow
             catch (OperationCanceledException) { name = null; }
             catch (Exception) { name = null; }
         }
-        else if (mode == "subagent" && _host.Chat is Fufucode.Core.Backend.NativeCSharpChatSession { Subagents: { } subagents })
+        else if (mode == "subagent" && _shell.Host.Chat is Fufucode.Core.Backend.NativeCSharpChatSession { Subagents: { } subagents })
         {
             try
             {
@@ -75,13 +78,13 @@ public partial class MainWindow
         name ??= SessionTitles.Mechanical(first);
         // 取名期间用户已改名/归档/切换：放弃自动结果。
         var latest = SessionPresentation.Load(metadata, id);
-        if (latest.NameUserSet || latest.Archived || _host.Current.Session.Id != id || _closed) return;
+        if (latest.NameUserSet || latest.Archived || _shell.Host.Current.Session.Id != id || _shell.IsClosed) return;
 
         try
         {
-            await _host.RenameCurrentAsync(name);
+            await _shell.Host.RenameCurrentAsync(name);
             SessionPresentation.Save(metadata, id, SessionPresentation.Load(metadata, id) with { NameAutoAttempted = true });
-            Sessions.RefreshSessionList();
+            _shell.Sessions.RefreshSessionList();
         }
         catch (Exception error)
         {
@@ -89,5 +92,4 @@ public partial class MainWindow
             _ = error;
         }
     }
-
 }

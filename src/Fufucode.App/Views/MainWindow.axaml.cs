@@ -446,7 +446,7 @@ public partial class MainWindow : Window
                 try
                 {
                     Integration.SessionWindowRegistry.RegisterOwner(sharedHost.Current.Session.Id, sharedHost, this);
-                    _dialogHost = CreateDialogHost(sharedHost.ProjectPath);
+                    _dialogHost = Approvals.CreateDialogHost(sharedHost.ProjectPath);
                     await AttachRealSessionLoadedAsync();
                     Startup.HideStartupOverlay();
                     ScrollToEnd();
@@ -523,7 +523,7 @@ public partial class MainWindow : Window
 
             _host = host;
             Integration.SessionWindowRegistry.RegisterOwner(host.Current.Session.Id, host, this);
-            _dialogHost = CreateDialogHost(host.ProjectPath);
+            _dialogHost = Approvals.CreateDialogHost(host.ProjectPath);
             await AttachRealSessionLoadedAsync();
             ProjectPreferences.RecordOpened(host.Manager.Metadata, host.ProjectPath);
             Startup.HideStartupOverlay();
@@ -535,7 +535,7 @@ public partial class MainWindow : Window
             if (Program.StartupActivationPayload is { } startPayload)
             {
                 Program.StartupActivationPayload = null;
-                _ = HandleApprovalPayloadAsync(startPayload);
+                _ = Approvals.HandleApprovalPayloadAsync(startPayload);
             }
         }
         catch (OperationCanceledException)
@@ -612,7 +612,7 @@ public partial class MainWindow : Window
             Integration.SessionWindowRegistry.TryUnregisterOwner(previousSessionId, this);
             _host = next;
             Integration.SessionWindowRegistry.RegisterOwner(next.Current.Session.Id, next, this);
-            _dialogHost = CreateDialogHost(next.ProjectPath);
+            _dialogHost = Approvals.CreateDialogHost(next.ProjectPath);
             _backgroundHosts.Add(previous);
             await AttachRealSessionLoadedAsync();
             ProjectPreferences.RecordOpened(_host.Manager.Metadata, _host.ProjectPath);

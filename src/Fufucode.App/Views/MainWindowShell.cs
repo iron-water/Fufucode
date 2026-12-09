@@ -69,6 +69,7 @@ internal interface IMainWindowShell
     AppActionRegistry Actions { get; }
     GraphWorkMode.GraphWorkspace? ActiveGraphWorkspace { get; }
     string? ActiveScheduledId { get; }
+    ISpeechService? ActiveSpeech { get; }
     bool AnimateNextLayout { get; set; }
     CustomizationModule Appearance { get; }
     void ApplyWorkspaceLayout(bool snap = false);
@@ -196,6 +197,7 @@ internal interface IMainWindowShell
     bool RouteConfiguredShortcut(KeyEventArgs e, Control? focused);
     void SaveModulePreferences();
     void SaveWorkspaceDimensions();
+    ScheduleCenter Schedules { get; }
     SessionManagementCommands Sessions { get; }
     SessionOverview SessionsOverview { get; }
     void SetBrowserOcclusion(bool value);
@@ -240,6 +242,7 @@ internal interface IMainWindowShell
     bool TerminalPageVisible { get; set; }
     DeadZoneGridSplitter TerminalSplitter { get; }
     void ToggleDock(DockZone zone);
+    TrayIntegration Tray { get; }
     void UpdateDockDropTargetFromScreen(PixelPoint? screen);
     void UpdatePageHost();
     void UpdateShortcutLabels();
