@@ -67,20 +67,38 @@ internal interface IMainWindowShell
 {
     Task<string> AcceptBrowserReferenceAsync(BrowserChatReference reference);
     AppActionRegistry Actions { get; }
+    bool AnimateNextLayout { get; set; }
     Features.Archive.ArchivePage? ArchivePage { get; }
+    bool CanOpenDockPage(string id);
+    void CloseDockPage(string id);
     WorkbenchCustomizationViewModel Customization { get; }
+    WorkbenchLayoutState DockLayout { get; }
+    DockZone? DockTargetAtScreen(PixelPoint screen);
+    DockRegionView[] Docks();
+    void DropDockPageAtScreen(string id, PixelPoint screen);
     AppExtensionHost? ExtensionHostState { get; }
     RealSessionHost? Host { get; }
     bool IsClosed { get; }
+    bool IsShortcutCompositionActive();
+    bool IsShortcutCompositionActive(Control? focused);
     bool ModulePreferencesCanWrite { get; set; }
+    void MoveDockPage(string id, DockZone target);
+    NotificationCenterViewModel Notifications { get; }
+    void OpenDockPage(string id, DockZone target);
     AppOptions Options { get; }
     void PruneDockLayout();
+    void RefreshNotificationFocus();
     void RenderDockPages();
     void RenderOverview();
+    bool RouteConfiguredShortcut(KeyEventArgs e, Control? focused);
     void SaveModulePreferences();
+    void SaveWorkspaceDimensions();
     Views.SettingsPage SettingsPage { get; }
+    ShortcutsPage ShortcutsPage { get; }
     Task ShowTextAsync(string title, string text);
     Task SwitchSessionAsync(string? sessionId);
+    void SynchronizeAuxiliaryPageVisibility();
+    void UpdateDockDropTargetFromScreen(PixelPoint? screen);
     MainViewModel? ViewModel { get; }
     Window Window { get; }
     WorkbenchPageRegistry WorkbenchPages { get; }

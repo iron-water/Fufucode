@@ -175,8 +175,8 @@ public partial class MainWindow
             dock.MoveRequested += MoveDockPage;
             dock.SelectRequested += id => OpenDockPage(id, dock.Zone);
             dock.CloseRequested += CloseDockPage;
-            dock.FloatPageRequested += id => FloatDockPage(id);
-            dock.FloatRegionRequested += () => FloatDockRegion(dock.Zone);
+            dock.FloatPageRequested += id => FloatingDock.FloatDockPage(id);
+            dock.FloatRegionRequested += () => FloatingDock.FloatDockRegion(dock.Zone);
             dock.PinRequested += id =>
             {
                 if (!_dockLayout.PinnedPages.Remove(id)) _dockLayout.PinnedPages.Add(id);
@@ -426,7 +426,7 @@ public partial class MainWindow
     {
         if (!CanOpenDockPage(id) || _dockLayout.FindFloating(id) is not null) return;
         _animateNextLayout = true;
-        FloatDockPage(id);
+        FloatingDock.FloatDockPage(id);
     }
 
     /// <summary>拖入停靠区：区域展开 + 页面淡入；来自单页浮动窗时先让窗口淡出再关闭。</summary>
@@ -439,7 +439,7 @@ public partial class MainWindow
             Docks().FirstOrDefault(dock => dock.Zone == zone)?.AnimatePageArrival();
         }
         if (_dockLayout.FindFloating(id) is { Pages.Count: 1 } floating &&
-            _floatingDocks.TryGetValue(floating.Id, out var host) && host.Window.IsVisible && !Motion.Reduced)
+            FloatingDock.Windows.TryGetValue(floating.Id, out var host) && host.Window.IsVisible && !Motion.Reduced)
         {
             var window = host.Window;
             var disposed = false;
@@ -674,7 +674,7 @@ public partial class MainWindow
         _actions.RefreshCapabilities();
         if (_terminalPage is null || _terminalPageVisible == _terminalPage.IsVisible) return;
         _terminalPageVisible = _terminalPage.IsVisible;
-        if (_syncingDockState || _renderingDockPages) return;
+        if (_syncingDockState || FloatingDock.RenderingDockPages) return;
         // A selection, shell exit or clipboard capability change is not a request to open a page.
         var placed = _dockLayout.Find("terminal") is not null || _dockLayout.FindFloating("terminal") is not null;
         if (_terminalPageVisible && !placed) OpenDockPage("terminal", DockZone.Bottom);
@@ -809,15 +809,15 @@ public partial class MainWindow
 
     private void RenderDockPages()
     {
-        if (_renderingDockPages) return;
-        _renderingDockPages = true;
+        if (FloatingDock.RenderingDockPages) return;
+        FloatingDock.RenderingDockPages = true;
         try
         {
             SeedNotificationMigration();
             _dockLayout.Normalize(_workbenchPages.KnownPageIds.Where(DockPageAllowedInMode));
-            SynchronizeFloatingHosts();
-            foreach (var dock in AllDockHosts()) dock.Catalog = ModePages.ToArray();
-            foreach (var dock in AllDockHosts()) dock.ReleasePages(_dockLayout);
+            FloatingDock.SynchronizeFloatingHosts();
+            foreach (var dock in FloatingDock.AllDockHosts()) dock.Catalog = ModePages.ToArray();
+            foreach (var dock in FloatingDock.AllDockHosts()) dock.ReleasePages(_dockLayout);
             foreach (var page in _workbenchPages.Values)
             {
                 if (_dockLayout.Find(page.Id) is null && _dockLayout.FindFloating(page.Id) is null)
@@ -826,9 +826,9 @@ public partial class MainWindow
                 }
                 else _parkedPages.Children.Remove(page.Content);
             }
-            foreach (var dock in AllDockHosts()) dock.Render(_dockLayout);
+            foreach (var dock in FloatingDock.AllDockHosts()) dock.Render(_dockLayout);
             RefreshNotificationChannel();
-            RenderFloatingWindows();
+            FloatingDock.RenderFloatingWindows();
             SynchronizeAuxiliaryPageVisibility();
             _syncingDockState = true;
             try
@@ -838,7 +838,7 @@ public partial class MainWindow
             finally { _syncingDockState = false; }
             ApplyWorkspaceLayout();
         }
-        finally { _renderingDockPages = false; }
+        finally { FloatingDock.RenderingDockPages = false; }
     }
 
     private void BeginDockResize()

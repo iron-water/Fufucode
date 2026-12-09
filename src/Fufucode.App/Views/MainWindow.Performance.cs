@@ -41,7 +41,7 @@ public partial class MainWindow
         {
             if (!_workbenchPages.ContainsKey("perf")) return Task.CompletedTask;
             OpenDockPage("perf", DockZone.Right);
-            FloatDockPage("perf", preferredWidth: 1180, preferredHeight: 760);
+            FloatingDock.FloatDockPage("perf", preferredWidth: 1180, preferredHeight: 760);
             return Task.CompletedTask;
         }, () => _workbenchPages.ContainsKey("perf") ? null : "未启用性能监控扩展");
     }

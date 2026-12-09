@@ -201,7 +201,7 @@ public partial class MainWindow
         ChromeRoot.RowDefinitions[2].Height = new GridLength(settings.ShowStatusBar ? 26 : 0);
         _chatPage.ApplyAppearance(settings);
         foreach (var dock in Docks()) dock.ApplyAppearance(settings);
-        RenderFloatingWindows();
+        FloatingDock.RenderFloatingWindows();
         var identity = settings.UseNamesInPrompt && (settings.UserName != "你" || settings.AssistantName != "Fufucode")
             ? $"用户希望称呼为 {settings.UserName}。助手显示名称为 {settings.AssistantName}。" : "";
         if (_vm is not null) _vm.Input.IdentityContext = identity;

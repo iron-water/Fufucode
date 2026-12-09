@@ -1427,7 +1427,7 @@ public partial class MainWindow : Window
         if (_hiddenToTray || _closed) return;
         _hiddenToTray = true;
         // 辅助栏窗口由主窗口拥有：Hide() 不会连带隐藏，逐个收起；恢复时由布局重新显示。
-        foreach (var host in _floatingDocks.Values) host.Window.Hide();
+        foreach (var host in FloatingDock.Windows.Values) host.Window.Hide();
         Hide();
     }
 
@@ -1438,7 +1438,7 @@ public partial class MainWindow : Window
         _hiddenToTray = false;
         if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
         Show();
-        RenderFloatingWindows();
+        FloatingDock.RenderFloatingWindows();
         Activate();
         // 进程外激活（第二个实例）时 Windows 可能拒绝前台切换：短暂置顶一次把窗口带到用户面前。
         var previous = Topmost;
@@ -1529,7 +1529,7 @@ public partial class MainWindow : Window
             _draftDebounce?.Stop();
             SaveWorkspaceDimensions();
             SaveWorkModeLayout();
-            DisposeFloatingDocks();
+            FloatingDock.DisposeFloatingDocks();
             try { SaveModulePreferences(); }
             catch (Exception error) when (error is System.IO.IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
             { LayoutStateText.Text = "模块状态保存失败：" + error.Message; }

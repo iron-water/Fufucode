@@ -37,7 +37,7 @@ public partial class MainWindow
             if (e.NewItems is not null) foreach (NotificationItemViewModel item in e.NewItems) item.PropertyChanged += OnNotificationReadChanged;
             RefreshNotificationChannel();
         };
-        foreach (var dock in AllDockHosts()) dock.BadgeText = NotificationBadge;
+        foreach (var dock in FloatingDock.AllDockHosts()) dock.BadgeText = NotificationBadge;
         RefreshNotificationChannel();
     }
 
@@ -73,7 +73,7 @@ public partial class MainWindow
             Avalonia.Automation.AutomationProperties.SetHelpText(CaptionNotifications, "切换 Chat / Graph");
             _notificationsView.ShowChannelPrompt(_notificationDelivery.DeliversToPage
                 ? _notifications.Items.FirstOrDefault(item => item.IsProactive && !item.IsRead && (!item.IsApproval || item.RequiresAction)) : null);
-            foreach (var dock in AllDockHosts()) { dock.BadgeText = NotificationBadge; dock.RefreshBadges(); }
+            foreach (var dock in FloatingDock.AllDockHosts()) { dock.BadgeText = NotificationBadge; dock.RefreshBadges(); }
             if (_notificationDelivery.DeliversToWindows && _notifications.LatestPrompt is { } notice &&
                 _windowsNoticeKeys.Add(notice.Key))
             {
@@ -146,5 +146,5 @@ public partial class MainWindow
     }
 
     private void RefreshNotificationFocus()
-    { if (!_closed) _notifications?.SetWindowFocused(IsActive || _floatingDocks.Values.Any(host => host.Window.IsActive)); }
+    { if (!_closed) _notifications?.SetWindowFocused(IsActive || FloatingDock.Windows.Values.Any(host => host.Window.IsActive)); }
 }

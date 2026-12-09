@@ -12,13 +12,16 @@ using Avalonia.Markup.Xaml.MarkupExtensions;
 using Fufucode.App.Infrastructure;
 using Fufucode.App.Views;
 
-namespace Fufucode.App;
+namespace Fufucode.App.Views;
 
-public partial class MainWindow
+/// <summary>浮动停靠窗：把页面或区域浮出、停回，同步宿主与渲染浮窗。</summary>
+internal sealed class FloatingDocks(IMainWindowShell shell)
 {
-    private sealed record FloatingDockHost(Window Window, DockRegionView Dock);
-    private readonly Dictionary<string, FloatingDockHost> _floatingDocks = new(StringComparer.Ordinal);
-    private bool _renderingDockPages;
+    private readonly IMainWindowShell _shell = shell;
+
+    internal sealed record FloatingDockHost(Window Window, DockRegionView Dock);
+    internal Dictionary<string, FloatingDockHost> Windows { get; } = new(StringComparer.Ordinal);
+    internal bool RenderingDockPages { get; set; }
     private DispatcherTimer? _floatingDimensionDebounce;
 
     private void DebounceSaveWorkspaceDimensions()
@@ -29,46 +32,46 @@ public partial class MainWindow
             _floatingDimensionDebounce.Tick += (_, _) =>
             {
                 _floatingDimensionDebounce.Stop();
-                SaveWorkspaceDimensions();
+                _shell.SaveWorkspaceDimensions();
             };
         }
         _floatingDimensionDebounce.Stop();
         _floatingDimensionDebounce.Start();
     }
 
-    private IEnumerable<DockRegionView> AllDockHosts() => Docks().Concat(_floatingDocks.Values.Select(host => host.Dock));
-    internal Window? FloatingDockWindowForTesting(string id) => _floatingDocks.GetValueOrDefault(id)?.Window;
+    internal IEnumerable<DockRegionView> AllDockHosts() => _shell.Docks().Concat(Windows.Values.Select(host => host.Dock));
+    internal Window? FloatingDockWindowForTesting(string id) => Windows.GetValueOrDefault(id)?.Window;
 
     internal string? FloatDockPage(string id, double? preferredWidth = null, double? preferredHeight = null)
     {
-        if (!CanOpenDockPage(id)) return null;
-        var floating = _dockLayout.FloatPage(id);
+        if (!_shell.CanOpenDockPage(id)) return null;
+        var floating = _shell.DockLayout.FloatPage(id);
         if (floating is null) return null;
         // 性能页等信息密集型页面需要在首次显示前就有足够画布；已有更大尺寸时保留用户设置。
         if (preferredWidth is { } width) floating.Width = Math.Max(floating.Width, width);
         if (preferredHeight is { } height) floating.Height = Math.Max(floating.Height, height);
-        RenderDockPages(); SaveWorkspaceDimensions();
+        _shell.RenderDockPages(); _shell.SaveWorkspaceDimensions();
         return floating.Id;
     }
 
     internal string? FloatDockRegion(DockZone zone)
     {
-        var floating = _dockLayout.FloatRegion(zone);
+        var floating = _shell.DockLayout.FloatRegion(zone);
         if (floating is null) return null;
-        RenderDockPages(); SaveWorkspaceDimensions();
+        _shell.RenderDockPages(); _shell.SaveWorkspaceDimensions();
         return floating.Id;
     }
 
     internal void DockFloatingRegion(string id, DockZone? destination = null)
     {
-        _dockLayout.DockFloating(id, destination);
-        RenderDockPages(); SaveWorkspaceDimensions();
+        _shell.DockLayout.DockFloating(id, destination);
+        _shell.RenderDockPages(); _shell.SaveWorkspaceDimensions();
     }
 
     /// <summary>停靠回主窗时先让浮动窗淡出，再交给停靠区展开动画，避免窗口瞬间消失。</summary>
     private void DockFloatingRegionAnimated(string id, DockZone? destination = null)
     {
-        if (!_floatingDocks.TryGetValue(id, out var host) || !host.Window.IsVisible || Motion.Reduced)
+        if (!Windows.TryGetValue(id, out var host) || !host.Window.IsVisible || Motion.Reduced)
         { DockFloatingRegion(id, destination); return; }
         var window = host.Window;
         var committed = false;
@@ -77,32 +80,32 @@ public partial class MainWindow
             if (committed) return;
             committed = true;
             window.Opacity = 1;
-            _animateNextLayout = true;
+            _shell.AnimateNextLayout = true;
             DockFloatingRegion(id, destination);
         });
     }
 
     private void HideFloatingRegion(string id)
     {
-        if (_dockLayout.Floating.FirstOrDefault(item => item.Id == id) is not { } floating) return;
+        if (_shell.DockLayout.Floating.FirstOrDefault(item => item.Id == id) is not { } floating) return;
         floating.Hidden = true;
-        if (_floatingDocks.TryGetValue(id, out var host)) host.Window.Hide();
-        SynchronizeAuxiliaryPageVisibility();
-        SaveWorkspaceDimensions();
+        if (Windows.TryGetValue(id, out var host)) host.Window.Hide();
+        _shell.SynchronizeAuxiliaryPageVisibility();
+        _shell.SaveWorkspaceDimensions();
     }
 
-    private void SynchronizeFloatingHosts()
+    internal void SynchronizeFloatingHosts()
     {
-        foreach (var id in _floatingDocks.Keys.Where(id => !_dockLayout.Floating.Any(item => item.Id == id)).ToArray())
+        foreach (var id in Windows.Keys.Where(id => !_shell.DockLayout.Floating.Any(item => item.Id == id)).ToArray())
         {
-            var host = _floatingDocks[id];
-            foreach (var page in _workbenchPages.Values) host.Dock.DetachPage(page.Content);
-            _floatingDocks.Remove(id);
+            var host = Windows[id];
+            foreach (var page in _shell.WorkbenchPages.Values) host.Dock.DetachPage(page.Content);
+            Windows.Remove(id);
             host.Window.Content = null; host.Window.Close();
         }
-        foreach (var floating in _dockLayout.Floating)
+        foreach (var floating in _shell.DockLayout.Floating)
         {
-            if (_floatingDocks.ContainsKey(floating.Id)) continue;
+            if (Windows.ContainsKey(floating.Id)) continue;
             var id = floating.Id;
             var dock = new DockRegionView { FloatingId = id, Zone = floating.HomeZone };
             var window = new Window
@@ -112,15 +115,15 @@ public partial class MainWindow
                 MinWidth = 420, MinHeight = 200, ShowInTaskbar = false,
                 WindowDecorations = WindowDecorations.BorderOnly,
                 WindowStartupLocation = WindowStartupLocation.Manual,
-                RequestedThemeVariant = RequestedThemeVariant, Topmost = floating.Topmost
+                RequestedThemeVariant = _shell.Window.RequestedThemeVariant, Topmost = floating.Topmost
             };
-            window.Bind(BackgroundProperty, new DynamicResourceExtension("AppWindowBackground"));
+            window.Bind(Window.BackgroundProperty, new DynamicResourceExtension("AppWindowBackground"));
             // 单行标题栏：标题（拖动区）+ 两个紧凑图标键 + 窗口按钮。
             // 文字按钮与自绘复选框夹在 32px 标题栏里会互相挤压、裁切；
             // “停靠回原栏”保留一键直达，其余停靠目标与置顶收进 ⋯ 菜单。
             var title = new TextBlock { Text = window.Title, Margin = new Thickness(12, 0), VerticalAlignment = VerticalAlignment.Center,
                 TextTrimming = Avalonia.Media.TextTrimming.CharacterEllipsis };
-            title.Bind(TextBlock.TextProperty, window.GetObservable(TitleProperty));
+            title.Bind(TextBlock.TextProperty, window.GetObservable(Window.TitleProperty));
             var titleDrag = new Border { Name = "FloatingDockDragHandle", Child = title, Background = Avalonia.Media.Brushes.Transparent };
             PixelPoint? dragStart = null;
             PixelPoint windowStart = default;
@@ -142,7 +145,7 @@ public partial class MainWindow
                 if (dragStart is not { } start) return;
                 var cursor = window.PointToScreen(e.GetPosition(window));
                 window.Position = new PixelPoint(windowStart.X + cursor.X - start.X, windowStart.Y + cursor.Y - start.Y);
-                UpdateDockDropTargetFromScreen(cursor);
+                _shell.UpdateDockDropTargetFromScreen(cursor);
             };
             titleDrag.PointerReleased += (_, e) =>
             {
@@ -150,15 +153,15 @@ public partial class MainWindow
                 var cursor = window.PointToScreen(e.GetPosition(window));
                 dragStart = null;
                 e.Pointer.Capture(null);
-                UpdateDockDropTargetFromScreen(null);
-                if (DockTargetAtScreen(cursor) is { } destination)
+                _shell.UpdateDockDropTargetFromScreen(null);
+                if (_shell.DockTargetAtScreen(cursor) is { } destination)
                     DockFloatingRegionAnimated(id, destination);
                 e.Handled = true;
             };
             titleDrag.PointerCaptureLost += (_, _) =>
             {
                 dragStart = null;
-                UpdateDockDropTargetFromScreen(null);
+                _shell.UpdateDockDropTargetFromScreen(null);
             };
             var dockBack = Views.WorkbenchUi.IconButton("ArrowEnterLeft", "停靠回原栏");
             dockBack.Classes.Add("toolButton");
@@ -181,7 +184,7 @@ public partial class MainWindow
             {
                 if (FindState() is not { } state) return;
                 state.Topmost = window.Topmost = topmostItem.IsChecked;
-                SaveWorkspaceDimensions();
+                _shell.SaveWorkspaceDimensions();
             };
             optionsMenu.Items.Add(topmostItem);
             var options = Views.WorkbenchUi.IconButton("More", "更多停靠选项与置顶");
@@ -201,7 +204,7 @@ public partial class MainWindow
             var close = new CaptionAssetButton { Kind = "close" };
             minimize.Click += (_, _) => window.WindowState = WindowState.Minimized;
             maximize.Click += (_, _) => window.WindowState = window.WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
-            window.PropertyChanged += (_, e) => { if (e.Property == WindowStateProperty) maximize.Kind = window.WindowState == WindowState.Maximized ? "restore" : "maximize"; };
+            window.PropertyChanged += (_, e) => { if (e.Property == Window.WindowStateProperty) maximize.Kind = window.WindowState == WindowState.Maximized ? "restore" : "maximize"; };
             close.Click += (_, _) => HideFloatingRegion(id);
             Avalonia.Automation.AutomationProperties.SetName(minimize, "最小化辅助栏");
             Avalonia.Automation.AutomationProperties.SetName(maximize, "最大化或还原辅助栏");
@@ -218,78 +221,78 @@ public partial class MainWindow
             Grid.SetRow(dock, 1); root.Children.Add(dock); window.Content = root;
             dock.OpenRequested += (pageId, _) =>
             {
-                if (!CanOpenDockPage(pageId)) return;
-                _dockLayout.OpenInFloating(pageId, id); RenderDockPages(); SaveWorkspaceDimensions();
+                if (!_shell.CanOpenDockPage(pageId)) return;
+                _shell.DockLayout.OpenInFloating(pageId, id); _shell.RenderDockPages(); _shell.SaveWorkspaceDimensions();
             };
-            dock.SelectRequested += pageId => OpenDockPage(pageId, dock.Zone);
-            dock.MoveRequested += MoveDockPage;
-            dock.CloseRequested += CloseDockPage;
+            dock.SelectRequested += pageId => _shell.OpenDockPage(pageId, dock.Zone);
+            dock.MoveRequested += _shell.MoveDockPage;
+            dock.CloseRequested += _shell.CloseDockPage;
             dock.HideRequested += _ => HideFloatingRegion(id);
             dock.FloatPageRequested += pageId => FloatDockPage(pageId);
             dock.FloatRegionRequested += () => DockFloatingRegionAnimated(id);
             // 浮动窗口里的页签同样可以拖回主窗停靠区：屏幕坐标统一交给主窗命中。
-            dock.DragPositionChanged += UpdateDockDropTargetFromScreen;
-            dock.PageDragged += DropDockPageAtScreen;
+            dock.DragPositionChanged += _shell.UpdateDockDropTargetFromScreen;
+            dock.PageDragged += _shell.DropDockPageAtScreen;
             dock.PinRequested += pageId =>
             {
-                if (!_dockLayout.PinnedPages.Remove(pageId)) _dockLayout.PinnedPages.Add(pageId);
-                RenderDockPages(); SaveWorkspaceDimensions();
+                if (!_shell.DockLayout.PinnedPages.Remove(pageId)) _shell.DockLayout.PinnedPages.Add(pageId);
+                _shell.RenderDockPages(); _shell.SaveWorkspaceDimensions();
             };
-            dock.ReorderRequested += (pageId, index) => { _dockLayout.Reorder(pageId, index); RenderDockPages(); SaveWorkspaceDimensions(); };
-            // Local controls keep their own input semantics. Configured actions use this window's focus.
-            window.AddHandler(KeyDownEvent, (_, e) =>
+            dock.ReorderRequested += (pageId, index) => { _shell.DockLayout.Reorder(pageId, index); _shell.RenderDockPages(); _shell.SaveWorkspaceDimensions(); };
+            // Local controls keep their own input semantics. Configured actions use _shell.Window window's focus.
+            window.AddHandler(InputElement.KeyDownEvent, (_, e) =>
             {
-                if (e.Handled || _shortcutsPage?.IsRecording == true) return;
+                if (e.Handled || _shell.ShortcutsPage?.IsRecording == true) return;
                 var focused = window.FocusManager?.GetFocusedElement() as Control;
-                if (IsShortcutCompositionActive(focused)) return;
-                if (RouteConfiguredShortcut(e, focused)) e.Handled = true;
+                if (_shell.IsShortcutCompositionActive(focused)) return;
+                if (_shell.RouteConfiguredShortcut(e, focused)) e.Handled = true;
             }, RoutingStrategies.Tunnel);
             window.Closing += (_, e) =>
             {
                 // Avalonia checks owned windows before raising the owner's Closing event.
                 // Hiding/cancelling that check would prevent the main shutdown handler from running.
-                if (_closed || !_floatingDocks.ContainsKey(id) || e.CloseReason != WindowCloseReason.WindowClosing) return;
+                if (_shell.IsClosed || !Windows.ContainsKey(id) || e.CloseReason != WindowCloseReason.WindowClosing) return;
                 e.Cancel = true; HideFloatingRegion(id);
             };
             window.SizeChanged += (_, _) => Capture();
             window.PositionChanged += (_, _) => Capture();
-            window.Activated += (_, _) => _notifications?.SetWindowFocused(true);
-            window.Deactivated += (_, _) => Avalonia.Threading.Dispatcher.UIThread.Post(RefreshNotificationFocus);
-            _floatingDocks.Add(id, new(window, dock));
+            window.Activated += (_, _) => _shell.Notifications?.SetWindowFocused(true);
+            window.Deactivated += (_, _) => Avalonia.Threading.Dispatcher.UIThread.Post(_shell.RefreshNotificationFocus);
+            Windows.Add(id, new(window, dock));
             void Capture()
             {
-                if (_renderingDockPages || FindState() is not { } state) return;
+                if (RenderingDockPages || FindState() is not { } state) return;
                 state.Width = window.Width; state.Height = window.Height;
                 state.X = window.Position.X; state.Y = window.Position.Y;
                 DebounceSaveWorkspaceDimensions();
             }
-            FloatingDockState? FindState() => _dockLayout.Floating.FirstOrDefault(item => item.Id == id);
+            FloatingDockState? FindState() => _shell.DockLayout.Floating.FirstOrDefault(item => item.Id == id);
         }
     }
 
-    private void RenderFloatingWindows()
+    internal void RenderFloatingWindows()
     {
         // Restoring the layout happens in the main-window constructor, before its native owner is shown.
-        if (_closed || !IsVisible) return;
-        foreach (var floating in _dockLayout.Floating)
+        if (_shell.IsClosed || !_shell.Window.IsVisible) return;
+        foreach (var floating in _shell.DockLayout.Floating)
         {
-            var host = _floatingDocks[floating.Id];
-            host.Window.RequestedThemeVariant = RequestedThemeVariant;
+            var host = Windows[floating.Id];
+            host.Window.RequestedThemeVariant = _shell.Window.RequestedThemeVariant;
             host.Window.Topmost = floating.Topmost;
-            var appearance = _customization?.Current ?? new();
+            var appearance = _shell.Customization?.Current ?? new();
             host.Window.FontSize = appearance.FontSize;
-            host.Window.FontFamily = FontFamily;
-            foreach (var resource in Resources) host.Window.Resources[resource.Key] = resource.Value;
+            host.Window.FontFamily = _shell.Window.FontFamily;
+            foreach (var resource in _shell.Window.Resources) host.Window.Resources[resource.Key] = resource.Value;
             host.Window.Classes.Set("fluentWorkbench", true);
             host.Dock.ApplyAppearance(appearance);
             host.Window.Title = "Fufucode · " + string.Join(" / ", floating.Pages
-                .Where(_workbenchPages.ContainsKey).Select(id => _workbenchPages[id].Title));
+                .Where(_shell.WorkbenchPages.ContainsKey).Select(id => _shell.WorkbenchPages[id].Title));
             if (floating.Hidden) { host.Window.Hide(); continue; }
             if (!host.Window.IsVisible)
             {
                 host.Window.Position = VisibleFloatingPosition(floating, host.Window);
                 host.Window.Opacity = 0;
-                host.Window.Show(this);
+                host.Window.Show(_shell.Window);
                 AnimateFloatingWindowIn(host.Window);
             }
         }
@@ -309,9 +312,9 @@ public partial class MainWindow
 
     private PixelPoint VisibleFloatingPosition(FloatingDockState state, Window window)
     {
-        var candidate = state.X is { } x && state.Y is { } y ? new PixelPoint(x, y) : new PixelPoint(Position.X + 48, Position.Y + 48);
+        var candidate = state.X is { } x && state.Y is { } y ? new PixelPoint(x, y) : new PixelPoint(_shell.Window.Position.X + 48, _shell.Window.Position.Y + 48);
         var screens = window.Screens.All;
-        var screen = screens.FirstOrDefault(item => item.WorkingArea.Contains(candidate)) ?? window.Screens.ScreenFromWindow(this) ?? window.Screens.Primary;
+        var screen = screens.FirstOrDefault(item => item.WorkingArea.Contains(candidate)) ?? window.Screens.ScreenFromWindow(_shell.Window) ?? window.Screens.Primary;
         if (screen is null) return candidate;
         var area = screen.WorkingArea;
         var width = (int)Math.Ceiling(state.Width * screen.Scaling);
@@ -320,18 +323,18 @@ public partial class MainWindow
             Math.Clamp(candidate.Y, area.Y, Math.Max(area.Y, area.Bottom - height)));
     }
 
-    private void DisposeFloatingDocks()
+    internal void DisposeFloatingDocks()
     {
         if (_floatingDimensionDebounce?.IsEnabled == true)
         {
             _floatingDimensionDebounce.Stop();
-            SaveWorkspaceDimensions();
+            _shell.SaveWorkspaceDimensions();
         }
-        foreach (var host in _floatingDocks.Values.ToArray())
+        foreach (var host in Windows.Values.ToArray())
         {
-            foreach (var page in _workbenchPages.Values) host.Dock.DetachPage(page.Content);
+            foreach (var page in _shell.WorkbenchPages.Values) host.Dock.DetachPage(page.Content);
             host.Window.Content = null; host.Window.Close();
         }
-        _floatingDocks.Clear();
+        Windows.Clear();
     }
 }
