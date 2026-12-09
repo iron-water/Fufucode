@@ -876,6 +876,9 @@ internal static class SettingsTests
                 Fufucode.Core.Security.SecurityPolicyKeys.SubagentsAllowMcp,
                 Fufucode.Core.Security.SecurityPolicyKeys.SubagentsAllowScripts,
                 Fufucode.Core.Security.SecurityPolicyKeys.SubagentsAllowExtensions,
+                Fufucode.Core.Security.SecurityPolicyKeys.SubagentsDefaultEffort,
+                Fufucode.Core.Security.SecurityPolicyKeys.SubagentsInlineResultChars,
+                Fufucode.Core.Security.SecurityPolicyKeys.SubagentsMaxRetainedJobs,
             })
             {
                 Require(FuiSecuritySettingsCatalog.Find(subKey) is not null,
@@ -893,18 +896,37 @@ internal static class SettingsTests
             Key(ui, ConsoleKey.Enter, ctrl: true);
             Type(ui, "/settings set fumo.subagents.allow-extensions false");
             Key(ui, ConsoleKey.Enter, ctrl: true);
+            Type(ui, "/settings set fumo.subagents.default-effort low");
+            Key(ui, ConsoleKey.Enter, ctrl: true);
+            Type(ui, "/settings set fumo.subagents.inline-result-chars 8192");
+            Key(ui, ConsoleKey.Enter, ctrl: true);
+            Type(ui, "/settings set fumo.subagents.max-retained-jobs 128");
+            Key(ui, ConsoleKey.Enter, ctrl: true);
             var subPolicy = new Fufucode.Core.Security.SecurityPolicyStore(root.FullName).Current.Subagents;
             Require(subPolicy.AllowedEffects == (Fufucode.Core.Backend.ToolEffect.Read | Fufucode.Core.Backend.ToolEffect.Write) &&
                     subPolicy.AllowedModels.SequenceEqual(["deepseek-*", "gpt-*"]) &&
-                    !subPolicy.AllowSkills && !subPolicy.AllowMcp && !subPolicy.AllowScripts && !subPolicy.AllowExtensions,
-                "FUI /settings set persists all 6 new subagent policy keys directly to global security.json");
+                    !subPolicy.AllowSkills && !subPolicy.AllowMcp && !subPolicy.AllowScripts && !subPolicy.AllowExtensions &&
+                    subPolicy.DefaultEffort == "low" &&
+                    subPolicy.InlineResultChars == 8192 &&
+                    subPolicy.MaxRetainedJobs == 128,
+                "FUI /settings set persists all subagent policy keys and thresholds directly to global security.json");
             Type(ui, "/settings set fumo.subagents.allowed-models null");
             Key(ui, ConsoleKey.Enter, ctrl: true);
             Type(ui, "/settings set fumo.subagents.effects all");
             Key(ui, ConsoleKey.Enter, ctrl: true);
+            Type(ui, "/settings set fumo.subagents.default-effort null");
+            Key(ui, ConsoleKey.Enter, ctrl: true);
+            Type(ui, "/settings set fumo.subagents.inline-result-chars null");
+            Key(ui, ConsoleKey.Enter, ctrl: true);
+            Type(ui, "/settings set fumo.subagents.max-retained-jobs null");
+            Key(ui, ConsoleKey.Enter, ctrl: true);
             var subReset = new Fufucode.Core.Security.SecurityPolicyStore(root.FullName).Current.Subagents;
-            Require(subReset.AllowedModels.Count == 0 && subReset.AllowedEffects == Fufucode.Core.Backend.ToolEffect.All,
-                "FUI /settings set clears allowed-models with null and resets effects with all");
+            Require(subReset.AllowedModels.Count == 0 &&
+                    subReset.AllowedEffects == Fufucode.Core.Backend.ToolEffect.All &&
+                    subReset.DefaultEffort is null &&
+                    subReset.InlineResultChars is null &&
+                    subReset.MaxRetainedJobs is null,
+                "FUI /settings set clears allowed-models, effort, and thresholds with null and resets effects with all");
 
             // FUI CLI flags
             Eq("off", TuiOptions.Parse(["--no-checkpoints"]).CheckpointsMode, "fui --no-checkpoints parses off");

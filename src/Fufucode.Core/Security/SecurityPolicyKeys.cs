@@ -24,6 +24,7 @@ public static class SecurityPolicyKeys
     public const string SubagentsAllowAdHoc = "fumo.subagents.allow-ad-hoc";
     public const string SubagentsAllowModelOverride = "fumo.subagents.allow-model-override";
     public const string SubagentsDefaultModel = "fumo.subagents.default-model";
+    public const string SubagentsDefaultEffort = "fumo.subagents.default-effort";
     public const string SubagentsAllowedModels = "fumo.subagents.allowed-models";
     public const string SubagentsAllowSkills = "fumo.subagents.allow-skills";
     public const string SubagentsAllowMcp = "fumo.subagents.allow-mcp";
@@ -31,6 +32,8 @@ public static class SecurityPolicyKeys
     public const string SubagentsAllowExtensions = "fumo.subagents.allow-extensions";
     public const string SubagentsMaxTurns = "fumo.subagents.max-turns";
     public const string SubagentsTimeout = "fumo.subagents.timeout";
+    public const string SubagentsInlineResultChars = "fumo.subagents.inline-result-chars";
+    public const string SubagentsMaxRetainedJobs = "fumo.subagents.max-retained-jobs";
 
     public const string SecurityEnabled = "security.enabled";
     public const string SecurityHighRiskCommand = "security.high-risk-command";
@@ -45,9 +48,9 @@ public static class SecurityPolicyKeys
         WriteIsolation, DisableIsolationInFull, WritableRoots, ModelGrants,
         SubagentsEnabled, SubagentsWorkspaces, SubagentsEffects, SubagentsMaxConcurrency, SubagentsMaxDepth,
         SubagentsMaxBatchSize, SubagentsAllowBackground, SubagentsAllowFork, SubagentsAllowAdHoc,
-        SubagentsAllowModelOverride, SubagentsDefaultModel, SubagentsAllowedModels,
+        SubagentsAllowModelOverride, SubagentsDefaultModel, SubagentsDefaultEffort, SubagentsAllowedModels,
         SubagentsAllowSkills, SubagentsAllowMcp, SubagentsAllowScripts, SubagentsAllowExtensions,
-        SubagentsMaxTurns, SubagentsTimeout,
+        SubagentsMaxTurns, SubagentsTimeout, SubagentsInlineResultChars, SubagentsMaxRetainedJobs,
         SecurityEnabled, SecurityHighRiskCommand, SecurityInjectionProtection,
         SecuritySensitiveData, SecurityAudit, SecurityRemoteHttp, SecurityLocalHttp
     ];
@@ -73,6 +76,7 @@ public static class SecurityPolicyKeys
         SubagentsAllowAdHoc => s.Subagents.AllowAdHoc,
         SubagentsAllowModelOverride => s.Subagents.AllowModelOverride,
         SubagentsDefaultModel => s.Subagents.DefaultModel,
+        SubagentsDefaultEffort => s.Subagents.DefaultEffort,
         SubagentsAllowedModels => s.Subagents.AllowedModels,
         SubagentsAllowSkills => s.Subagents.AllowSkills,
         SubagentsAllowMcp => s.Subagents.AllowMcp,
@@ -80,6 +84,8 @@ public static class SecurityPolicyKeys
         SubagentsAllowExtensions => s.Subagents.AllowExtensions,
         SubagentsMaxTurns => s.Subagents.MaxTurnsCeiling,
         SubagentsTimeout => s.Subagents.TimeoutCeilingSeconds,
+        SubagentsInlineResultChars => s.Subagents.InlineResultChars,
+        SubagentsMaxRetainedJobs => s.Subagents.MaxRetainedJobs,
         SecurityEnabled => s.Enabled,
         SecurityHighRiskCommand => s.BehaviorReviewEnabled,
         SecurityInjectionProtection => s.InjectionProtectionEnabled,
@@ -107,6 +113,7 @@ public static class SecurityPolicyKeys
         SubagentsAllowAdHoc => s with { Subagents = s.Subagents with { AllowAdHoc = ParseBool(rawValue, key) } },
         SubagentsAllowModelOverride => s with { Subagents = s.Subagents with { AllowModelOverride = ParseBool(rawValue, key) } },
         SubagentsDefaultModel => s with { Subagents = s.Subagents with { DefaultModel = ParseOptionalString(rawValue) } },
+        SubagentsDefaultEffort => s with { Subagents = s.Subagents with { DefaultEffort = ParseOptionalEffort(rawValue, key) } },
         SubagentsAllowedModels => s with { Subagents = s.Subagents with { AllowedModels = ParseAllowedModels(rawValue) } },
         SubagentsAllowSkills => s with { Subagents = s.Subagents with { AllowSkills = ParseBool(rawValue, key) } },
         SubagentsAllowMcp => s with { Subagents = s.Subagents with { AllowMcp = ParseBool(rawValue, key) } },
@@ -114,6 +121,8 @@ public static class SecurityPolicyKeys
         SubagentsAllowExtensions => s with { Subagents = s.Subagents with { AllowExtensions = ParseBool(rawValue, key) } },
         SubagentsMaxTurns => s with { Subagents = s.Subagents with { MaxTurnsCeiling = ParseOptionalPositiveInt(rawValue, key) } },
         SubagentsTimeout => s with { Subagents = s.Subagents with { TimeoutCeilingSeconds = ParseOptionalPositiveInt(rawValue, key, max: 3600) } },
+        SubagentsInlineResultChars => s with { Subagents = s.Subagents with { InlineResultChars = ParseOptionalBoundedInt(rawValue, key, SubagentPolicy.MinInlineResultChars, SubagentPolicy.MaxInlineResultChars) } },
+        SubagentsMaxRetainedJobs => s with { Subagents = s.Subagents with { MaxRetainedJobs = ParseOptionalBoundedInt(rawValue, key, SubagentPolicy.MinMaxRetainedJobs, SubagentPolicy.MaxMaxRetainedJobs) } },
         SecurityEnabled => s with { Enabled = ParseBool(rawValue, key) },
         SecurityHighRiskCommand => s with { BehaviorReviewEnabled = ParseBool(rawValue, key) },
         SecurityInjectionProtection => s with { InjectionProtectionEnabled = ParseBool(rawValue, key) },
@@ -288,5 +297,27 @@ public static class SecurityPolicyKeys
         if (trimmed.Length == 0 || trimmed.Equals("null", StringComparison.OrdinalIgnoreCase) || trimmed.Equals("none", StringComparison.OrdinalIgnoreCase))
             return null;
         return trimmed;
+    }
+
+    public static string? ParseOptionalEffort(string raw, string key)
+    {
+        var trimmed = raw.Trim().ToLowerInvariant();
+        if (trimmed.Length == 0 || trimmed is "null" or "none" or "default" or "auto" or "默认" or "跟随")
+            return null;
+        if (SubagentPolicy.ValidEfforts.Contains(trimmed, StringComparer.Ordinal))
+            return trimmed;
+        throw new ArgumentException($"{key} 必须为 off / low / medium / high / xhigh / max 或 null。");
+    }
+
+    public static int? ParseOptionalBoundedInt(string raw, string key, int min, int max)
+    {
+        var trimmed = raw.Trim();
+        if (trimmed.Length == 0 || trimmed.Equals("null", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.Equals("none", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.Equals("default", StringComparison.OrdinalIgnoreCase) || trimmed == "默认")
+            return null;
+        if (!int.TryParse(trimmed, NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) || n < min || n > max)
+            throw new ArgumentException($"{key} 必须为 {min}..{max} 之间的整数或 null。");
+        return n;
     }
 }

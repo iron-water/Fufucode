@@ -57,6 +57,8 @@ public sealed class SubagentRuntime : INativeSubagentRuntime
 
     public bool IsActive => _generation.IsActive && _runner.CurrentPolicy.Enabled;
 
+    public int InlineResultChars => _runner.CurrentPolicy.EffectiveInlineResultChars;
+
     public PureToolDefinition ToolDefinition
     {
         get
@@ -90,7 +92,7 @@ public sealed class SubagentRuntime : INativeSubagentRuntime
         {
             Detachable = true,
             TracksOwnCheckpoints = true,
-            MaxResultChars = 48 * 1024,
+            MaxResultChars = Math.Max(48 * 1024, Math.Min(64 * 1024, policy.EffectiveInlineResultChars * 3)),
             IsReadOnlyCall = call => NativeSubagentContract.IsReadOnlyCall(call, _runner.Registry, _runner.Threads.ResolveWorkspace),
             CustomClaim = (call, _) => NativeSubagentContract.MutatesParentWorkspace(call, _runner.Registry, _runner.Threads.ResolveWorkspace)
                 ? new ResourceClaim("*", ResourceAccess.Barrier)
@@ -275,7 +277,7 @@ public sealed class SubagentRuntime : INativeSubagentRuntime
                 effectivePrompt, extraContext: null, maxTurns: null, timeoutSeconds: null, apply: false, syncCts.Token).ConfigureAwait(false);
             syncCompletion.TrySetResult(result);
             var record = new SubagentRecord(result, _runner.Security);
-            var card = record.Card(id, result);
+            var card = BuildCard(_runner, record, id, result);
             _runner.Results.Publish(record);
             _runner.Threads.Touch(id);
             _runner.Threads.Save();
@@ -424,8 +426,12 @@ public sealed class SubagentRuntime : INativeSubagentRuntime
                 return new(call.Id, true, bgSb.ToString());
             }
 
-            var perTaskReportBudget = Math.Max(4_096, 40_000 / items.Length);
-            var perTaskPatchBudget = Math.Max(4_096, 24_000 / items.Length);
+            var inlineLimit = runner.CurrentPolicy.EffectiveInlineResultChars;
+            var totalReportBudget = Math.Max(inlineLimit, (int)Math.Min(262_144L, inlineLimit * 5L / 2));
+            var totalPatchBudget = Math.Max(inlineLimit, (int)Math.Min(196_608L, inlineLimit * 3L / 2));
+            var minPerTask = Math.Min(4_096, inlineLimit);
+            var perTaskReportBudget = Math.Clamp(totalReportBudget / items.Length, minPerTask, inlineLimit);
+            var perTaskPatchBudget = Math.Clamp(totalPatchBudget / items.Length, minPerTask, inlineLimit);
             var runTasks = parsed.Select(async entry =>
             {
                 var thread = PreRegisterSyncThread(runner, entry.Spec);
@@ -538,7 +544,7 @@ public sealed class SubagentRuntime : INativeSubagentRuntime
             cancellationToken.ThrowIfCancellationRequested();
             if (runner.Lifetime is { IsActive: false }) return Closed(call);
             var record = new SubagentRecord(result, runner.Security);
-            var card = record.Card(call.Id, result);
+            var card = BuildCard(runner, record, call.Id, result);
             runner.Results.Publish(record);
             runner.Threads.GetOrCreateSync(result, card.Content);
             return card;
@@ -603,7 +609,8 @@ public sealed class SubagentRuntime : INativeSubagentRuntime
             Stopped = true,
         };
         var rec = new SubagentRecord(stopped, runner.Security);
-        var card = rec.Card(callId, stopped, inlineReportLimit, inlinePatchLimit);
+        var defaultInline = runner.CurrentPolicy.EffectiveInlineResultChars;
+        var card = rec.Card(callId, stopped, inlineReportLimit ?? defaultInline, inlinePatchLimit ?? defaultInline);
         runner.Results.Publish(rec);
         runner.Threads.GetOrCreateSync(stopped, card.Content);
         completion.TrySetResult(stopped);
@@ -783,7 +790,7 @@ public sealed class SubagentRuntime : INativeSubagentRuntime
             cancellationToken.ThrowIfCancellationRequested();
             if (runner.Lifetime is { IsActive: false }) return Closed(call);
             var record = new SubagentRecord(result, runner.Security);
-            var card = record.Card(call.Id, result);
+            var card = BuildCard(runner, record, call.Id, result);
             runner.Results.Publish(record);
             runner.Threads.Touch(jobId);
             runner.Threads.Save();
@@ -882,7 +889,7 @@ public sealed class SubagentRuntime : INativeSubagentRuntime
                 thread, config, history, worktreeState, turn, prompt, extraContext,
                 maxTurns, timeoutSeconds, apply, ct).ConfigureAwait(false);
             var record = new SubagentRecord(result, runner.Security);
-            var card = record.Card(thread.JobId, result);
+            var card = BuildCard(runner, record, thread.JobId, result);
             thread.RecordSyncResult(result, card.Content);
             return result;
         }
@@ -900,7 +907,7 @@ public sealed class SubagentRuntime : INativeSubagentRuntime
                 Stopped = true,
             };
             var rec = new SubagentRecord(stopped, runner.Security);
-            var card = rec.Card(thread.JobId, stopped);
+            var card = BuildCard(runner, rec, thread.JobId, stopped);
             runner.Results.Publish(rec);
             thread.RecordSyncResult(stopped, card.Content);
             throw;
@@ -915,11 +922,17 @@ public sealed class SubagentRuntime : INativeSubagentRuntime
                 Turn = turn,
             };
             var rec = new SubagentRecord(failed, runner.Security);
-            var card = rec.Card(thread.JobId, failed);
+            var card = BuildCard(runner, rec, thread.JobId, failed);
             runner.Results.Publish(rec);
             thread.RecordSyncResult(failed, card.Content);
             return failed;
         }
+    }
+
+    private static PureToolResult BuildCard(SubagentRunner runner, SubagentRecord record, string callId, SubagentResult result)
+    {
+        var limit = runner.CurrentPolicy.EffectiveInlineResultChars;
+        return record.Card(callId, result, limit, limit);
     }
 
     private static async Task<SubagentResult> ExecuteBackgroundLoopAsync(
@@ -968,7 +981,7 @@ public sealed class SubagentRuntime : INativeSubagentRuntime
             }
 
             var record = new SubagentRecord(result, runner.Security);
-            var card = record.Card(thread.JobId, result);
+            var card = BuildCard(runner, record, thread.JobId, result);
             runner.Results.Publish(record);
 
             var done = thread.TryCompleteTurn(result, card.Content, out var pendingSteer, out var shouldNotify, out var wasStopped);

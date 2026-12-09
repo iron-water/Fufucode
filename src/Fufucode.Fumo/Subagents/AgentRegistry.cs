@@ -300,17 +300,17 @@ public sealed class AgentRegistry
             builder.AppendLine("需要边做其他事边跑长任务时传 `background: true`（立即返回 `jobId`，完成后自动推送 `<subagent_notification>` 唤醒，不要轮询或 sleep；按需用 `status`/`wait`/`stop` 管理）。");
         builder.AppendLine("对已完成或运行中的子代理可用 `action: \"send\"` + `jobId` 多轮追问（空闲时复用完整历史续聊，运行中则插队纠偏）。");
         builder.AppendLine("不要把阻塞你下一步的紧耦合/单文件小任务甩给子代理干等；并行修改须分配互不重叠的文件归属；子任务不做全仓构建/全量测试，由主代理汇合后统一跑一次。");
-        if (policy.AllowModelOverride && (!string.IsNullOrWhiteSpace(policy.DefaultModel) || policy.AllowedModels.Count > 0))
+        if (policy.AllowModelOverride && (!string.IsNullOrWhiteSpace(policy.DefaultModel) || !string.IsNullOrWhiteSpace(policy.DefaultEffort) || policy.AllowedModels.Count > 0))
         {
-            builder.Append("模型策略：");
+            var parts = new List<string>(3);
             if (!string.IsNullOrWhiteSpace(policy.DefaultModel))
-                builder.Append("默认 `").Append(policy.DefaultModel).Append('`');
+                parts.Add($"默认模型 `{policy.DefaultModel}`");
+            if (!string.IsNullOrWhiteSpace(policy.DefaultEffort))
+                parts.Add($"默认推理强度 `{policy.DefaultEffort}`");
             if (policy.AllowedModels.Count > 0)
-            {
-                if (!string.IsNullOrWhiteSpace(policy.DefaultModel)) builder.Append("；");
-                builder.Append("允许 ").Append(string.Join(", ", policy.AllowedModels.Select(m => $"`{m}`")));
-            }
-            builder.AppendLine("（`fork: true` 恒继承父模型与推理档以命中前缀缓存）。");
+                parts.Add("允许 " + string.Join(", ", policy.AllowedModels.Select(m => $"`{m}`")));
+            builder.Append("模型策略：").Append(string.Join("；", parts))
+                .AppendLine("（`fork: true` 恒继承父模型与推理档以命中前缀缓存）。");
         }
         builder.AppendLine("可选预设（也可省略 `agent` 按策略参数临时定制）：");
         foreach (var agent in All)

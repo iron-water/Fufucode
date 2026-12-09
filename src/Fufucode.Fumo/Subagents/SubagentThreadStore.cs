@@ -672,7 +672,6 @@ internal sealed record PersistedThreadConfigDto(
 /// </summary>
 internal sealed class SubagentThreadStore
 {
-    private const int MaxIdleThreads = 64;
     private const int PersistenceVersion = 1;
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -684,13 +683,15 @@ internal sealed class SubagentThreadStore
     private readonly Lock _gate = new();
     private readonly Lock _persistGate = new();
     private readonly string? _persistPath;
+    private readonly Func<int> _maxIdleProvider;
     private readonly Dictionary<string, SubagentThread> _threads = new(StringComparer.Ordinal);
     private readonly LinkedList<string> _order = new();
     private readonly Dictionary<string, LinkedListNode<string>> _nodes = new(StringComparer.Ordinal);
 
-    public SubagentThreadStore(string? persistPath = null)
+    public SubagentThreadStore(string? persistPath = null, Func<int>? maxIdleProvider = null)
     {
         _persistPath = string.IsNullOrWhiteSpace(persistPath) ? null : persistPath;
+        _maxIdleProvider = maxIdleProvider ?? (static () => SubagentPolicy.DefaultMaxRetainedJobs);
         if (_persistPath is not null)
             LoadFromDisk(_persistPath);
     }
@@ -879,10 +880,11 @@ internal sealed class SubagentThreadStore
 
     private void EvictIdleLocked()
     {
+        var maxIdle = Math.Clamp(_maxIdleProvider(), SubagentPolicy.MinMaxRetainedJobs, SubagentPolicy.MaxMaxRetainedJobs);
         var idleCount = _threads.Values.Count(t => !t.IsRunning);
-        if (idleCount <= MaxIdleThreads) return;
+        if (idleCount <= maxIdle) return;
         var node = _order.First;
-        while (node is not null && idleCount > MaxIdleThreads)
+        while (node is not null && idleCount > maxIdle)
         {
             var next = node.Next;
             if (_threads.TryGetValue(node.Value, out var candidate) && !candidate.IsRunning)
