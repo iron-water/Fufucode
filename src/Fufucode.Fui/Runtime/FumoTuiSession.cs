@@ -827,7 +827,7 @@ internal static class FuiHostCalls
     public static Exception Translate(HostRequestException e) => e.Error switch
     {
         "busy" => new InvalidOperationException("会话仍在运行；请使用 /queue 排队或 /steer 插话。", e),
-        "project-trust-required" => new InvalidOperationException("项目尚未确认信任；请先在桌面端或 CLI 中信任该项目。", e),
+        "project-trust-required" => new InvalidOperationException("项目尚未确认信任；重开 fui 会先询问，也可在桌面端改选。", e),
         _ => new InvalidOperationException(e.Error, e),
     };
 }

@@ -52,35 +52,16 @@ public sealed partial class PersistentSessionManager
 
     /// <summary>打开会话前检查项目信任，从不替用户默默决定。</summary>
     public ProjectTrustStatus GetProjectTrustStatus(string projectPath) =>
-        InspectTrust(SourceProject(projectPath));
+        ProjectTrustState.Inspect(_metadata, _layout.Root, projectPath);
 
-    private ProjectRecord SourceProject(string path) => _metadata.GetOrCreateProject(new WorkspaceService(_layout.Root).Lookup(path)?.Identity.ProjectPath ?? path);
+    private ProjectRecord SourceProject(string path) => ProjectTrustState.Resolve(_metadata, _layout.Root, path);
 
     /// <summary>保存用户的显式信任决定，下一次打开会话时生效。</summary>
-    public ProjectTrustStatus SetProjectTrustDecision(string projectPath, ProjectTrustDecision decision)
-    {
-        if (!Enum.IsDefined(decision)) throw new ArgumentOutOfRangeException(nameof(decision));
-        var project = SourceProject(projectPath);
-        _metadata.SetPreference(TrustPreferenceKey(project), decision == ProjectTrustDecision.Trust ? "trust" : "deny");
-        return InspectTrust(project);
-    }
+    public ProjectTrustStatus SetProjectTrustDecision(string projectPath, ProjectTrustDecision decision) =>
+        ProjectTrustState.Decide(_metadata, _layout.Root, projectPath, decision);
 
-    private ProjectTrustStatus InspectTrust(ProjectRecord project)
-    {
-        project = SourceProject(project.Path);
-        var saved = _metadata.GetPreference(TrustPreferenceKey(project));
-        var decision = saved switch
-        {
-            "trust" => ProjectTrustDecision.Trust,
-            "deny" => ProjectTrustDecision.DoNotTrust,
-            null => (ProjectTrustDecision?)null,
-            _ => throw new InvalidOperationException($"Invalid project trust decision for {project.Path}.")
-        };
-        var resources = ProjectTrustResources.Find(project.Path).ToArray();
-        return new ProjectTrustStatus(project.Path, decision, resources);
-    }
-
-    private static string TrustPreferenceKey(ProjectRecord project) => "project-trust:" + project.Id;
+    private ProjectTrustStatus InspectTrust(ProjectRecord project) =>
+        ProjectTrustState.Inspect(_metadata, _layout.Root, project.Path);
 
     private ProjectTrustStatus RequireTrustDecision(ProjectRecord project)
     {

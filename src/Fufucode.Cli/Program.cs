@@ -79,7 +79,7 @@ public static class Program
         catch (ArgumentException error) { await Console.Error.WriteLineAsync(error.Message); return UsageError; }
         catch (Exception error)
         {
-            await Console.Error.WriteLineAsync(error.GetBaseException().Message);
+            await Console.Error.WriteLineAsync(Describe(error));
             return RuntimeError;
         }
         finally
@@ -655,6 +655,16 @@ public static class Program
     });
 
     /// <summary>
+    /// 外层消息已经是写给用户的说明（例如宿主拒绝码翻译后的中文）时不再换成内部异常原文；
+    /// 只有聚合异常才继续往里走一层。
+    /// </summary>
+    private static string Describe(Exception error) => error switch
+    {
+        AggregateException { InnerExceptions.Count: 1 } aggregate => Describe(aggregate.InnerExceptions[0]),
+        _ => error.Message,
+    };
+
+    /// <summary>
     /// 全部 CLI 对话 / REPL / models / commands / sessions --live 会话统一经 <c>FumoHost</c> 打开与新建，
     /// 共享 H6 全局并发与 Token 池，消除与 FUI/App 并发写 <c>desktop.db</c> / <c>events.jsonl</c> 的隐患。
     /// </summary>
@@ -670,6 +680,24 @@ public static class Program
             StartHost = StartHostForTesting,
         };
 
+        RemoteSession remote;
+        try
+        {
+            remote = await CreateOrOpenRemoteAsync(options, remoteOptions, metadata, projectPath, allowNew, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (HostRequestException e) when (e.Error == "project-trust-required")
+        {
+            // 宿主不替人拍板：这里只把宿主编码换成可执行的动作，不猜用户的决定。
+            throw new InvalidOperationException(
+                "项目尚未确认信任：在 fui 中打开该项目会先询问，也可以运行 fufucode graph trust trusted。", e);
+        }
+        return new RemoteAppSession(remote, metadata);
+    }
+
+    private static async Task<RemoteSession> CreateOrOpenRemoteAsync(CliOptions options, RemoteSessionOptions remoteOptions,
+        DesktopMetadataStore metadata, string projectPath, bool allowNew, CancellationToken cancellationToken)
+    {
         RemoteSession remote;
         if (allowNew && options.NewSession)
         {
@@ -700,7 +728,7 @@ public static class Program
                     MaxIterations: options.MaxIterations), cancellationToken).ConfigureAwait(false);
             }
         }
-        return new RemoteAppSession(remote, metadata);
+        return remote;
     }
 
     /// <summary>启动早期读取 --app-data，用于注入用户安装的工具链目录。</summary>

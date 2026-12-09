@@ -144,6 +144,11 @@ internal static class FuiSecuritySettingsCatalog
                 (s, raw) => s with { Subagents = s.Subagents with { AllowedWorkspaces = SecurityPolicyKeys.ParseWorkspaces(raw) } },
                 s => SecurityPolicyKeys.FormatWorkspaces(s.Subagents.AllowedWorkspaces),
                 InputHint: "all 或逗号分隔 none,shared_ro,shared_rw,worktree"),
+            new(SecurityPolicyKeys.SubagentsEffects, "子代理策略", "允许工具效应", FuiSettingKind.Text, [],
+                s => SecurityPolicyKeys.FormatEffects(s.Subagents.AllowedEffects),
+                (s, raw) => s with { Subagents = s.Subagents with { AllowedEffects = SecurityPolicyKeys.ParseEffects(raw) } },
+                s => SecurityPolicyKeys.FormatEffects(s.Subagents.AllowedEffects),
+                InputHint: "all 或逗号分隔 read,write,execute,network,device,session,unknown"),
             OptionalInt(SecurityPolicyKeys.SubagentsMaxConcurrency, "子代理策略", "最大并发数",
                 s => s.Subagents.MaxConcurrency, (s, v) => s with { Subagents = s.Subagents with { MaxConcurrency = v } }, allowZero: false),
             OptionalInt(SecurityPolicyKeys.SubagentsMaxDepth, "子代理策略", "最大嵌套深度",
@@ -163,10 +168,42 @@ internal static class FuiSecuritySettingsCatalog
                 (s, raw) => s with { Subagents = s.Subagents with { DefaultModel = SecurityPolicyKeys.ParseOptionalString(raw) } },
                 s => s.Subagents.DefaultModel ?? "跟随主模型",
                 InputHint: "模型 ID；清空输入 null"),
+            new(SecurityPolicyKeys.SubagentsDefaultEffort, "子代理策略", "默认推理强度", FuiSettingKind.Choice,
+                [
+                    new("null", "跟随预设/主模型"),
+                    new("off", "关"),
+                    new("low", "低"),
+                    new("medium", "中"),
+                    new("high", "高"),
+                    new("xhigh", "很高"),
+                    new("max", "最高")
+                ],
+                s => s.Subagents.DefaultEffort ?? "null",
+                (s, raw) => s with { Subagents = s.Subagents with { DefaultEffort = SecurityPolicyKeys.ParseOptionalEffort(raw, SecurityPolicyKeys.SubagentsDefaultEffort) } },
+                s => FormatEffort(s.Subagents.DefaultEffort)),
+            new(SecurityPolicyKeys.SubagentsAllowedModels, "子代理策略", "允许模型白名单", FuiSettingKind.Text, [],
+                s => SecurityPolicyKeys.FormatAllowedModels(s.Subagents.AllowedModels),
+                (s, raw) => s with { Subagents = s.Subagents with { AllowedModels = SecurityPolicyKeys.ParseAllowedModels(raw) } },
+                s => s.Subagents.AllowedModels.Count == 0 ? "不限" : $"{s.Subagents.AllowedModels.Count} 项",
+                InputHint: "逗号分隔模型 ID 或 * 通配；清空输入 null"),
+            Toggle(SecurityPolicyKeys.SubagentsAllowSkills, "子代理策略", "允许继承技能 (Skills)",
+                s => s.Subagents.AllowSkills, (s, v) => s with { Subagents = s.Subagents with { AllowSkills = v } }),
+            Toggle(SecurityPolicyKeys.SubagentsAllowMcp, "子代理策略", "允许继承 MCP",
+                s => s.Subagents.AllowMcp, (s, v) => s with { Subagents = s.Subagents with { AllowMcp = v } }),
+            Toggle(SecurityPolicyKeys.SubagentsAllowScripts, "子代理策略", "允许继承动态脚本",
+                s => s.Subagents.AllowScripts, (s, v) => s with { Subagents = s.Subagents with { AllowScripts = v } }),
+            Toggle(SecurityPolicyKeys.SubagentsAllowExtensions, "子代理策略", "允许继承扩展工具",
+                s => s.Subagents.AllowExtensions, (s, v) => s with { Subagents = s.Subagents with { AllowExtensions = v } }),
             OptionalInt(SecurityPolicyKeys.SubagentsMaxTurns, "子代理策略", "单次最大回合",
                 s => s.Subagents.MaxTurnsCeiling, (s, v) => s with { Subagents = s.Subagents with { MaxTurnsCeiling = v } }, allowZero: false),
             OptionalInt(SecurityPolicyKeys.SubagentsTimeout, "子代理策略", "超时上限（秒）",
                 s => s.Subagents.TimeoutCeilingSeconds, (s, v) => s with { Subagents = s.Subagents with { TimeoutCeilingSeconds = v } }, allowZero: false, max: 3600),
+            BoundedInt(SecurityPolicyKeys.SubagentsInlineResultChars, "子代理策略", "内联结果上限（字符）",
+                s => s.Subagents.InlineResultChars, (s, v) => s with { Subagents = s.Subagents with { InlineResultChars = v } },
+                SubagentPolicy.MinInlineResultChars, SubagentPolicy.MaxInlineResultChars, SubagentPolicy.DefaultInlineResultChars),
+            BoundedInt(SecurityPolicyKeys.SubagentsMaxRetainedJobs, "子代理策略", "保留作业数上限",
+                s => s.Subagents.MaxRetainedJobs, (s, v) => s with { Subagents = s.Subagents with { MaxRetainedJobs = v } },
+                SubagentPolicy.MinMaxRetainedJobs, SubagentPolicy.MaxMaxRetainedJobs, SubagentPolicy.DefaultMaxRetainedJobs),
         ]);
         return list;
     }
@@ -220,6 +257,26 @@ internal static class FuiSecuritySettingsCatalog
                 : SecurityPolicyKeys.ParseOptionalPositiveInt(raw, key, max)),
             s => read(s) is { } v ? v.ToString() : "无限制",
             InputHint: allowZero ? "非负整数（0 禁嵌套）；无限制输入 null" : max is { } m ? $"1..{m}；无限制输入 null" : "正整数；无限制输入 null");
+
+    private static FuiSecuritySettingDefinition BoundedInt(string key, string section, string label,
+        Func<SecuritySettings, int?> read, Func<SecuritySettings, int?, SecuritySettings> apply,
+        int min, int max, int defaultValue) =>
+        new(key, section, label, FuiSettingKind.Number, [],
+            s => read(s)?.ToString() ?? "",
+            (s, raw) => apply(s, SecurityPolicyKeys.ParseOptionalBoundedInt(raw, key, min, max)),
+            s => read(s) is { } v ? v.ToString() : $"默认 ({defaultValue})",
+            InputHint: $"{min}..{max}；恢复默认输入 null");
+
+    private static string FormatEffort(string? effort) => effort?.ToLowerInvariant() switch
+    {
+        "off" => "关",
+        "low" => "低",
+        "medium" => "中",
+        "high" => "高",
+        "xhigh" => "很高",
+        "max" => "最高",
+        _ => "跟随预设/主模型"
+    };
 
     private static string FormatAction(SecurityAction action) => action switch
     {

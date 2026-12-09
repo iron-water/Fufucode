@@ -310,10 +310,9 @@ internal sealed record SubagentGrant(IReadOnlyDictionary<string, SubagentRecord>
 /// <summary>会话私有的近期结果存储：LRU 淘汰自动清理 .patch 文件，Dispose 清空会话临时目录。</summary>
 internal sealed class SubagentResultStore : IDisposable
 {
-    private const int MaxRecent = 32;
-    private const long HistoryChars = 8 * 1024 * 1024;
     internal const string Unavailable = "结果引用不存在、已过期或未授权给当前代理。";
 
+    private readonly Func<int> _maxRecentProvider;
     private readonly Dictionary<string, SubagentRecord> _recent = new(StringComparer.Ordinal);
     private readonly LinkedList<string> _order = new();
     private readonly Dictionary<string, LinkedListNode<string>> _nodes = new(StringComparer.Ordinal);
@@ -322,8 +321,9 @@ internal sealed class SubagentResultStore : IDisposable
 
     public string ArtifactDirectory { get; }
 
-    public SubagentResultStore(string? artifactDirectory = null)
+    public SubagentResultStore(string? artifactDirectory = null, Func<int>? maxRecentProvider = null)
     {
+        _maxRecentProvider = maxRecentProvider ?? (static () => SubagentPolicy.DefaultMaxRetainedJobs);
         ArtifactDirectory = string.IsNullOrWhiteSpace(artifactDirectory)
             ? Path.Combine(Path.GetTempPath(), "fufucode-subagent-session-" + Guid.NewGuid().ToString("N")[..12])
             : artifactDirectory;
@@ -354,7 +354,9 @@ internal sealed class SubagentResultStore : IDisposable
                     _order.Remove(existingNode);
                 (evicted ??= []).Add(previous);
             }
-            while (_order.First is { } oldest && (_order.Count >= MaxRecent || _chars + item.Size > HistoryChars))
+            var maxRecent = Math.Clamp(_maxRecentProvider(), SubagentPolicy.MinMaxRetainedJobs, SubagentPolicy.MaxMaxRetainedJobs);
+            var historyChars = Math.Max(8L * 1024 * 1024, (long)maxRecent * 256 * 1024);
+            while (_order.First is { } oldest && (_order.Count >= maxRecent || _chars + item.Size > historyChars))
             {
                 var oldestId = oldest.Value;
                 _order.RemoveFirst();

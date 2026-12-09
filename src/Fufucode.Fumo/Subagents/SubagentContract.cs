@@ -48,6 +48,8 @@ public sealed record NativeSubagentControlResult(bool Accepted, string Message, 
 public interface INativeSubagentRuntime : IAsyncDisposable
 {
     bool IsActive { get; }
+    /// <summary>当前策略生效的交付卡与后台通知单次内联直出字符上限。</summary>
+    int InlineResultChars { get; }
     PureToolDefinition ToolDefinition { get; }
     CapabilityDescriptor BuildDescriptor();
     Task<PureToolResult> DispatchAsync(PureToolCall call, CancellationToken cancellationToken = default);

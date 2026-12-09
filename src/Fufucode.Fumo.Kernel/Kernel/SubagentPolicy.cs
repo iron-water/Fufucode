@@ -85,6 +85,14 @@ public static class SubagentWorkspaceExtensions
 /// </summary>
 public sealed record SubagentPolicy
 {
+    public const int DefaultInlineResultChars = 16_384;
+    public const int MinInlineResultChars = 1_024;
+    public const int MaxInlineResultChars = 64 * 1024;
+    public const int DefaultMaxRetainedJobs = 64;
+    public const int MinMaxRetainedJobs = 1;
+    public const int MaxMaxRetainedJobs = 1_024;
+    public static readonly IReadOnlyList<string> ValidEfforts = ["off", "low", "medium", "high", "xhigh", "max"];
+
     public static SubagentPolicy Default { get; } = new();
 
     public bool Enabled { get; init; } = true;
@@ -103,6 +111,8 @@ public sealed record SubagentPolicy
     public bool AllowModelOverride { get; init; } = true;
     /// <summary>可选默认子代理模型（如快模型）；调用与预设未指定时生效，fork 模式忽略以保前缀缓存。</summary>
     public string? DefaultModel { get; init; }
+    /// <summary>可选默认子代理推理强度（off/low/medium/high/xhigh/max）；调用与预设未指定时生效，fork 模式忽略以保前缀缓存。</summary>
+    public string? DefaultEffort { get; init; }
     /// <summary>非空时仅允许匹配这些精确 ID 或 * 通配符的模型；不可用时直接拒绝，不静默替换。</summary>
     public IReadOnlyList<string> AllowedModels { get; init; } = [];
     public bool AllowSkills { get; init; } = true;
@@ -111,6 +121,13 @@ public sealed record SubagentPolicy
     public bool AllowExtensions { get; init; } = true;
     public int? MaxTurnsCeiling { get; init; }
     public int? TimeoutCeilingSeconds { get; init; }
+    /// <summary>交付卡与后台通知单次内联直出字符上限（1024–65536）；null 使用默认 16384。</summary>
+    public int? InlineResultChars { get; init; }
+    /// <summary>单会话内保留的近期结果句柄与空闲线程上限（1–1024）；null 使用默认 64。</summary>
+    public int? MaxRetainedJobs { get; init; }
+
+    public int EffectiveInlineResultChars => InlineResultChars ?? DefaultInlineResultChars;
+    public int EffectiveMaxRetainedJobs => MaxRetainedJobs ?? DefaultMaxRetainedJobs;
 
     public SubagentPolicy Validate()
     {
@@ -128,15 +145,23 @@ public sealed record SubagentPolicy
             throw new ArgumentException("子代理轮次上限必须大于 0。");
         if (TimeoutCeilingSeconds is < 1 or > 3600)
             throw new ArgumentException("子代理超时上限必须在 1–3600 秒之间。");
+        if (InlineResultChars is < MinInlineResultChars or > MaxInlineResultChars)
+            throw new ArgumentException($"子代理内联结果上限必须在 {MinInlineResultChars}–{MaxInlineResultChars} 字符之间。");
+        if (MaxRetainedJobs is < MinMaxRetainedJobs or > MaxMaxRetainedJobs)
+            throw new ArgumentException($"子代理保留作业上限必须在 {MinMaxRetainedJobs}–{MaxMaxRetainedJobs} 之间。");
         if (AllowedModels is null || AllowedModels.Count > 64 ||
             AllowedModels.Any(m => string.IsNullOrWhiteSpace(m) || m.Length > 200))
             throw new ArgumentException("子代理模型白名单无效（最多 64 项，每项不超过 200 字符）。");
         var defaultModel = string.IsNullOrWhiteSpace(DefaultModel) ? null : DefaultModel.Trim();
         if (defaultModel is { Length: > 200 })
             throw new ArgumentException("默认子代理模型 ID 过长。");
+        var defaultEffort = string.IsNullOrWhiteSpace(DefaultEffort) ? null : DefaultEffort.Trim().ToLowerInvariant();
+        if (defaultEffort is not null && !ValidEfforts.Contains(defaultEffort, StringComparer.OrdinalIgnoreCase))
+            throw new ArgumentException("默认子代理推理强度必须是 off / low / medium / high / xhigh / max。");
         return this with
         {
             DefaultModel = defaultModel,
+            DefaultEffort = defaultEffort,
             AllowedModels = Array.AsReadOnly(AllowedModels.Select(m => m.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToArray()),
         };
     }
@@ -163,6 +188,7 @@ public sealed record SubagentPolicy
             AllowBackground = AllowBackground && ceiling.AllowBackground,
             AllowModelOverride = AllowModelOverride && ceiling.AllowModelOverride,
             DefaultModel = DefaultModel ?? ceiling.DefaultModel,
+            DefaultEffort = DefaultEffort ?? ceiling.DefaultEffort,
             AllowedModels = models,
             AllowSkills = AllowSkills && ceiling.AllowSkills,
             AllowMcp = AllowMcp && ceiling.AllowMcp,
@@ -170,6 +196,8 @@ public sealed record SubagentPolicy
             AllowExtensions = AllowExtensions && ceiling.AllowExtensions,
             MaxTurnsCeiling = MinNullable(MaxTurnsCeiling, ceiling.MaxTurnsCeiling),
             TimeoutCeilingSeconds = MinNullable(TimeoutCeilingSeconds, ceiling.TimeoutCeilingSeconds),
+            InlineResultChars = MinNullable(InlineResultChars, ceiling.InlineResultChars),
+            MaxRetainedJobs = MinNullable(MaxRetainedJobs, ceiling.MaxRetainedJobs),
         };
     }
 
@@ -184,7 +212,7 @@ public sealed record SubagentPolicy
     }
 
     public string SchemaStamp() =>
-        $"{Enabled}:{(int)AllowedWorkspaces}:{(int)AllowedEffects}:{MaxDepth}:{MaxBatchSize}:{AllowAdHoc}:{AllowFork}:{AllowBackground}:{AllowModelOverride}:{DefaultModel}:{string.Join(',', AllowedModels)}";
+        $"{Enabled}:{(int)AllowedWorkspaces}:{(int)AllowedEffects}:{MaxDepth}:{MaxBatchSize}:{AllowAdHoc}:{AllowFork}:{AllowBackground}:{AllowModelOverride}:{DefaultModel}:{DefaultEffort}:{InlineResultChars}:{string.Join(',', AllowedModels)}";
 
     private static int? MinNullable(int? a, int? b) => (a, b) switch
     {

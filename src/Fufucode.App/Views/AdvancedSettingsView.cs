@@ -214,16 +214,67 @@ public sealed class AdvancedSettingsView : UserControl
             wsChecks.Add(cb);
         }
 
+        var effectChecks = new List<Control>();
+        foreach (var eff in SecurityPolicyKeys.OrderedEffects)
+        {
+            var flag = eff.Flag;
+            var cb = new CheckBox { Content = eff.Name, IsChecked = sub.AllowedEffects.HasFlag(flag) };
+            AutomationProperties.SetAutomationId(cb, "advanced-subagents-effect-" + eff.Name);
+            cb.IsCheckedChanged += (_, _) =>
+            {
+                if (_syncing) return;
+                _model.SavePolicy(x => x with
+                {
+                    Subagents = x.Subagents with
+                    {
+                        AllowedEffects = cb.IsChecked == true
+                            ? x.Subagents.AllowedEffects | flag
+                            : x.Subagents.AllowedEffects & ~flag
+                    }
+                });
+            };
+            effectChecks.Add(cb);
+        }
+
+        var effortOptions = new[]
+        {
+            new EffortOption(null, "跟随预设/主模型"),
+            new EffortOption("off", "关 (off)"),
+            new EffortOption("low", "低 (low)"),
+            new EffortOption("medium", "中 (medium)"),
+            new EffortOption("high", "高 (high)"),
+            new EffortOption("xhigh", "很高 (xhigh)"),
+            new EffortOption("max", "最高 (max)"),
+        };
+        var effortBox = new ComboBox { ItemsSource = effortOptions, MinWidth = 180 };
+        AutomationProperties.SetAutomationId(effortBox, "advanced-subagents-default-effort");
+        AutomationProperties.SetName(effortBox, "默认推理强度");
+        effortBox.SelectedItem = effortOptions.FirstOrDefault(o =>
+            string.Equals(o.Value, sub.DefaultEffort, StringComparison.OrdinalIgnoreCase)) ?? effortOptions[0];
+        effortBox.SelectionChanged += (_, _) =>
+        {
+            if (_syncing || effortBox.SelectedItem is not EffortOption opt) return;
+            _model.SavePolicy(x => x with { Subagents = x.Subagents with { DefaultEffort = opt.Value } });
+        };
+
         var subRows = new List<Control>
         {
             PolicyToggle("启用子代理", sub.Enabled, (x, v) => x with { Subagents = x.Subagents with { Enabled = v } }, "advanced-subagents-enabled", "Sparkle"),
             SettingsLayout.Row("允许工作区形态", null, Actions(wsChecks.ToArray())),
+            SettingsLayout.Row("允许工具效应", null, Actions(effectChecks.ToArray())),
             PolicyToggle("允许后台运行", sub.AllowBackground, (x, v) => x with { Subagents = x.Subagents with { AllowBackground = v } }, "advanced-subagents-allow-background"),
             PolicyToggle("允许上下文复用 (Fork)", sub.AllowFork, (x, v) => x with { Subagents = x.Subagents with { AllowFork = v } }, "advanced-subagents-allow-fork"),
             PolicyToggle("允许临时定制", sub.AllowAdHoc, (x, v) => x with { Subagents = x.Subagents with { AllowAdHoc = v } }, "advanced-subagents-allow-adhoc"),
             PolicyToggle("允许覆盖模型", sub.AllowModelOverride, (x, v) => x with { Subagents = x.Subagents with { AllowModelOverride = v } }, "advanced-subagents-allow-model"),
             OptionalTextRow("默认子代理模型", sub.DefaultModel, "留空跟随主模型", "advanced-subagents-default-model",
                 raw => _model.SavePolicy(x => x with { Subagents = x.Subagents with { DefaultModel = SecurityPolicyKeys.ParseOptionalString(raw) } })),
+            SettingsLayout.Row("默认推理强度", null, effortBox),
+            OptionalTextRow("允许模型白名单", SecurityPolicyKeys.FormatAllowedModels(sub.AllowedModels), "不限（逗号分隔，支持 * 通配）", "advanced-subagents-allowed-models",
+                raw => _model.SavePolicy(x => x with { Subagents = x.Subagents with { AllowedModels = SecurityPolicyKeys.ParseAllowedModels(raw) } })),
+            PolicyToggle("允许继承技能 (Skills)", sub.AllowSkills, (x, v) => x with { Subagents = x.Subagents with { AllowSkills = v } }, "advanced-subagents-allow-skills"),
+            PolicyToggle("允许继承 MCP", sub.AllowMcp, (x, v) => x with { Subagents = x.Subagents with { AllowMcp = v } }, "advanced-subagents-allow-mcp"),
+            PolicyToggle("允许继承动态脚本", sub.AllowScripts, (x, v) => x with { Subagents = x.Subagents with { AllowScripts = v } }, "advanced-subagents-allow-scripts"),
+            PolicyToggle("允许继承扩展工具", sub.AllowExtensions, (x, v) => x with { Subagents = x.Subagents with { AllowExtensions = v } }, "advanced-subagents-allow-extensions"),
             OptionalIntRow("最大并发数", sub.MaxConcurrency, "无限制", "advanced-subagents-max-concurrency",
                 raw => _model.SavePolicy(x => x with { Subagents = x.Subagents with { MaxConcurrency = SecurityPolicyKeys.ParseOptionalPositiveInt(raw, SecurityPolicyKeys.SubagentsMaxConcurrency) } })),
             OptionalIntRow("最大嵌套深度", sub.MaxDepth, "无限制", "advanced-subagents-max-depth",
@@ -234,6 +285,10 @@ public sealed class AdvancedSettingsView : UserControl
                 raw => _model.SavePolicy(x => x with { Subagents = x.Subagents with { MaxTurnsCeiling = SecurityPolicyKeys.ParseOptionalPositiveInt(raw, SecurityPolicyKeys.SubagentsMaxTurns) } })),
             OptionalIntRow("超时上限（秒）", sub.TimeoutCeilingSeconds, "无限制", "advanced-subagents-timeout",
                 raw => _model.SavePolicy(x => x with { Subagents = x.Subagents with { TimeoutCeilingSeconds = SecurityPolicyKeys.ParseOptionalPositiveInt(raw, SecurityPolicyKeys.SubagentsTimeout, 3600) } })),
+            OptionalIntRow("内联结果上限（字符）", sub.InlineResultChars, $"默认 {SubagentPolicy.DefaultInlineResultChars}", "advanced-subagents-inline-chars",
+                raw => _model.SavePolicy(x => x with { Subagents = x.Subagents with { InlineResultChars = SecurityPolicyKeys.ParseOptionalBoundedInt(raw, SecurityPolicyKeys.SubagentsInlineResultChars, SubagentPolicy.MinInlineResultChars, SubagentPolicy.MaxInlineResultChars) } })),
+            OptionalIntRow("保留作业数上限", sub.MaxRetainedJobs, $"默认 {SubagentPolicy.DefaultMaxRetainedJobs}", "advanced-subagents-max-retained",
+                raw => _model.SavePolicy(x => x with { Subagents = x.Subagents with { MaxRetainedJobs = SecurityPolicyKeys.ParseOptionalBoundedInt(raw, SecurityPolicyKeys.SubagentsMaxRetainedJobs, SubagentPolicy.MinMaxRetainedJobs, SubagentPolicy.MaxMaxRetainedJobs) } })),
             SettingsLayout.Row("恢复内核策略默认", null, Button("恢复默认", () => _model.ResetKernelPolicies(), "advanced-kernel-policy-reset"), "ArrowUndo")
         };
         var subGroup = SettingsLayout.Group(subRows.ToArray());
@@ -263,7 +318,7 @@ public sealed class AdvancedSettingsView : UserControl
         var box = new TextBox { Text = value?.ToString() ?? "", PlaceholderText = placeholder, Width = 120 };
         AutomationProperties.SetAutomationId(box, id);
         AutomationProperties.SetName(box, title);
-        var btn = Button("保存", () => save(box.Text ?? ""));
+        var btn = Button("保存", () => save(box.Text ?? ""), id + "-save");
         return SettingsLayout.Row(title, null, Actions(box, btn));
     }
 
@@ -272,7 +327,7 @@ public sealed class AdvancedSettingsView : UserControl
         var box = new TextBox { Text = value ?? "", PlaceholderText = placeholder, MinWidth = 200 };
         AutomationProperties.SetAutomationId(box, id);
         AutomationProperties.SetName(box, title);
-        var btn = Button("保存", () => save(box.Text ?? ""));
+        var btn = Button("保存", () => save(box.Text ?? ""), id + "-save");
         return SettingsLayout.Row(title, null, Actions(box, btn));
     }
 
@@ -298,6 +353,11 @@ public sealed class AdvancedSettingsView : UserControl
         var wrap = new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 8, LineSpacing = 8 };
         foreach (var c in controls) wrap.Children.Add(c);
         return wrap;
+    }
+
+    private sealed record EffortOption(string? Value, string Label)
+    {
+        public override string ToString() => Label;
     }
 
     private static Border Panel(params Control[] controls)

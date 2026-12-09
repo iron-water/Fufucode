@@ -641,6 +641,72 @@ internal static class Case07FactoryChainTests
             checks.Check(!File.Exists(delFile) && !File.Exists(delFile + ".subagents.json"),
                 "SessionDeletion.Delete removes .subagents.json sidecar alongside session jsonl");
         }
+
+        // 5) SubagentPolicy 新增 3 项阈值/默认值：DefaultEffort、InlineResultChars、MaxRetainedJobs 实效验证。
+        {
+            var longPayload = "BEGIN_" + new string('Z', 2400) + "_END";
+            var probeModel = new PolicyThresholdProbeClient(longPayload);
+            var activePolicy = new SubagentPolicy
+            {
+                DefaultEffort = "low",
+                InlineResultChars = 1024,
+                MaxRetainedJobs = 2,
+            };
+            await using var rt = new SubagentRuntime(
+                probeModel, new ProductionToolDispatcher(workDir), "m", workDir, workDir,
+                policyProvider: () => activePolicy)
+            {
+                ParentFrameProvider = () => new GenerationFrame("m", "xhigh", [], null),
+                HistoryProvider = () => [new PureAgentMessage(PureAgentRole.System, "sys"), new PureAgentMessage(PureAgentRole.User, "hi")],
+            };
+
+            // DefaultEffort 生效，且 InlineResultChars=1024 截断 2400+ 字符输出并支持 read_result 分页续读。
+            var r1 = await rt.DispatchAsync(new PureToolCall("pt1", "subagent", """{"prompt":"long-1"}"""));
+            var id1 = Regex.Match(r1.Content, @"jobId:\s*([a-f0-9]+)").Groups[1].Value;
+            checks.Check(r1.Success &&
+                         probeModel.ObservedEfforts[^1] == "low" &&
+                         !r1.Content.Contains("_END") &&
+                         r1.Content.Contains("action=\"read_result\""),
+                "DefaultEffort applies to non-fork subagent and InlineResultChars=1024 triggers pagination hint");
+
+            var page2 = await rt.DispatchAsync(new PureToolCall("pt1-read", "subagent",
+                $$"""{"action":"read_result","jobId":"{{id1}}","section":"report","offset":0,"limit":4000}"""));
+            checks.Check(page2.Success && page2.Content.Contains("_END"),
+                "read_result retrieves full report beyond InlineResultChars");
+
+            // 显式 effort 覆盖 DefaultEffort；fork=true 忽略 DefaultEffort 以锁父推理档命中前缀缓存。
+            var r2 = await rt.DispatchAsync(new PureToolCall("pt2", "subagent", """{"prompt":"short-2","effort":"high"}"""));
+            var id2 = Regex.Match(r2.Content, @"jobId:\s*([a-f0-9]+)").Groups[1].Value;
+            checks.Check(r2.Success && probeModel.ObservedEfforts[^1] == "high",
+                "explicit spec.effort overrides policy DefaultEffort");
+
+            var r3 = await rt.DispatchAsync(new PureToolCall("pt3", "subagent", """{"prompt":"short-3","fork":true}"""));
+            var id3 = Regex.Match(r3.Content, @"jobId:\s*([a-f0-9]+)").Groups[1].Value;
+            checks.Check(r3.Success && probeModel.ObservedEfforts[^1] == "xhigh",
+                "fork=true ignores DefaultEffort and preserves parent frame reasoning");
+
+            // MaxRetainedJobs=2 同时淘汰 Results 与 Threads 中的最旧条目 id1，保留 id2 与 id3。
+            var evictedRead = await rt.DispatchAsync(new PureToolCall("pt1-evicted", "subagent",
+                $$"""{"action":"read_result","jobId":"{{id1}}"}"""));
+            var remainingIds = rt.ListJobs().Select(j => j.JobId).ToArray();
+            checks.Check(!evictedRead.Success &&
+                         remainingIds.Length == 2 &&
+                         !remainingIds.Contains(id1) &&
+                         remainingIds.Contains(id2) &&
+                         remainingIds.Contains(id3),
+                "MaxRetainedJobs=2 consistently bounds both SubagentResultStore and SubagentThreadStore");
+        }
+    }
+
+    private sealed class PolicyThresholdProbeClient(string longText) : IPureModelClient
+    {
+        public List<string?> ObservedEfforts { get; } = [];
+        public Task<PureModelResponse> GenerateAsync(PureModelRequest request, CancellationToken cancellationToken = default)
+        {
+            ObservedEfforts.Add(request.ReasoningEffort);
+            var user = request.Messages.Last(m => m.Role == PureAgentRole.User).Content;
+            return Task.FromResult(PureModelResponse.FromText(user.Contains("long-") ? longText : "short-ok"));
+        }
     }
 
     private sealed class ToolThenGateClient(TaskCompletionSource afterToolGate, TaskCompletionSource release) : IPureModelClient

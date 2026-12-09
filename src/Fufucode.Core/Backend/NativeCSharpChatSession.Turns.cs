@@ -182,8 +182,9 @@ public sealed partial class NativeCSharpChatSession
     private void HandleSubagentBackgroundCompleted(NativeSubagentNotification notification)
     {
         var body = notification.CardContent ?? string.Empty;
-        if (body.Length > 16_000)
-            body = body[..16_000] + $"\n… [通知输出已截断，用 action=\"read_result\" jobId=\"{notification.JobId}\" 续读]";
+        var inlineLimit = _subagents?.InlineResultChars ?? SubagentPolicy.DefaultInlineResultChars;
+        if (body.Length > inlineLimit)
+            body = body[..inlineLimit] + $"\n… [通知输出已截断，用 action=\"read_result\" jobId=\"{notification.JobId}\" 续读]";
         var status = notification.Stopped ? "stopped" : notification.Success ? "completed" : "failed";
         var note = $"<subagent_notification jobId=\"{EscapeXmlAttr(notification.JobId)}\" agent=\"{EscapeXmlAttr(notification.Agent)}\" workspace=\"{EscapeXmlAttr(notification.Workspace)}\" turn=\"{notification.Turn}\" status=\"{status}\">\n{body}\n</subagent_notification>";
 

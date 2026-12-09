@@ -151,7 +151,9 @@ public sealed class SubagentRunner : IDisposable
         string? parentJobId = null,
         string? threadsFilePath = null)
         : this(agents, modelClient, capabilities, defaultModelId, workspaceRoot, policyProvider, hooks,
-            projectRoot, userHome, new SubagentResultStore(artifactDirectory), new SubagentThreadStore(threadsFilePath),
+            projectRoot, userHome,
+            new SubagentResultStore(artifactDirectory, () => (policyProvider ?? (static () => SubagentPolicy.Default))().EffectiveMaxRetainedJobs),
+            new SubagentThreadStore(threadsFilePath, () => (policyProvider ?? (static () => SubagentPolicy.Default))().EffectiveMaxRetainedJobs),
             ownsStore: true, depth, depthLimitOverride, parentJobId)
     {
     }
@@ -589,7 +591,7 @@ public sealed class SubagentRunner : IDisposable
                 return Failure(runJobId, preset?.Name ?? label, workspace,
                     $"模型 '{resolvedModel}' 不在允许列表内（已拒绝，不静默替换）。", spec.Description);
             }
-            var rawEffort = FirstNonEmpty(spec.Effort, preset?.Effort);
+            var rawEffort = FirstNonEmpty(spec.Effort, preset?.Effort, policy.DefaultEffort);
             resolvedEffort = string.Equals(rawEffort, "off", StringComparison.OrdinalIgnoreCase) ? null : rawEffort;
         }
 
@@ -1190,7 +1192,7 @@ public sealed class SubagentRunner : IDisposable
                 CapabilityDescriptor.Meta(def, childCanWrite ? ToolEffect.Read | ToolEffect.Write : ToolEffect.Read, TrustTier.Kernel, "kernel") with
                 {
                     TracksOwnCheckpoints = true,
-                    MaxResultChars = 48 * 1024,
+                    MaxResultChars = Math.Max(48 * 1024, Math.Min(64 * 1024, childPolicy.EffectiveInlineResultChars * 3)),
                     IsReadOnlyCall = call => NativeSubagentContract.IsReadOnlyCall(call, Registry, Threads.ResolveWorkspace),
                     CustomClaim = (call, _) => NativeSubagentContract.MutatesParentWorkspace(call, Registry, Threads.ResolveWorkspace)
                         ? new ResourceClaim("*", ResourceAccess.Barrier)

@@ -31,7 +31,6 @@ internal static class Program
         FuiSettingsStore? loadedSettings = null;
         FuiRelaunchRequest? relaunch = null;
         ConsoleCancelEventHandler cancel = (_, e) => { e.Cancel = true; lifetime.Cancel(); };
-        Console.CancelKeyPress += cancel;
         try
         {
             var layout = new AppDataLayout(options.AppData);
@@ -40,6 +39,12 @@ internal static class Program
             var settings = FuiSettingsStore.Load(layout.Root);
             loadedSettings = settings;
             var terminal = FuiTerminalDetector.DetectCurrent();
+            // 信任闸门跑在整屏接管之前：项目里还有未决的受保护资源时，人类先在这里决定，
+            // 决定直接写 desktop.db（与 App / CLI 同一份），宿主下一回合就读到，不用先重启宿主。
+            var metadata = new DesktopMetadataStore(layout);
+            if (FuiProjectTrust.Ensure(metadata, layout.Root, options.Project) == FuiTrustGate.Quit) return 0;
+            // 闸门期间 Ctrl+C 走默认终止（终端里 ReadKey 不能被取消）；进整屏之后再接管它。
+            Console.CancelKeyPress += cancel;
             using (var surface = new TerminalSurface(settings.Current.Theme, terminal, onInput: SignalWake,
                 borderColor: settings.Current.BorderColor))
             {
@@ -141,7 +146,7 @@ internal static class Program
         catch (Exception error)
         {
             TryPlayCrashSound(loadedSettings?.Current);
-            return Fail(error.GetBaseException().Message, 3);
+            return Fail(Describe(error), 3);
         }
         finally { Console.CancelKeyPress -= cancel; }
     }
@@ -187,6 +192,17 @@ internal static class Program
         }
         catch (OperationCanceledException) { }
     }
+
+    /// <summary>
+    /// 外层消息已经是我们写给用户的说明（例如宿主拒绝码翻译后的中文）时不再换成内部异常原文：
+    /// <see cref="Exception.GetBaseException"/> 会把 <c>session.create：project-trust-required</c> 这类宿主编码直接顶到终端。
+    /// 只有聚合异常才继续往里走一层。
+    /// </summary>
+    private static string Describe(Exception error) => error switch
+    {
+        AggregateException { InnerExceptions.Count: 1 } aggregate => Describe(aggregate.InnerExceptions[0]),
+        _ => error.Message,
+    };
 
     private static int Fail(string message, int code)
     {

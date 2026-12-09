@@ -83,6 +83,28 @@ public static class AdvancedSettingsSelfTest
             Find<ToggleSwitch>("advanced-subagents-enabled").IsChecked = false;
             Check(!new Fufucode.Core.Security.SecurityPolicyStore(root).Current.Subagents.Enabled,
                 "子代理策略归入高级页并落盘 security.json");
+            Find<CheckBox>("advanced-subagents-effect-execute").IsChecked = false;
+            Find<ToggleSwitch>("advanced-subagents-allow-skills").IsChecked = false;
+            Find<ToggleSwitch>("advanced-subagents-allow-mcp").IsChecked = false;
+            Find<ToggleSwitch>("advanced-subagents-allow-scripts").IsChecked = false;
+            Find<ToggleSwitch>("advanced-subagents-allow-extensions").IsChecked = false;
+            Find<TextBox>("advanced-subagents-allowed-models").Text = "deepseek-*, claude-haiku-*";
+            Find<Button>("advanced-subagents-allowed-models-save").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var effortBox = Find<ComboBox>("advanced-subagents-default-effort");
+            effortBox.SelectedIndex = 2; // low
+            Find<TextBox>("advanced-subagents-inline-chars").Text = "8192";
+            Find<Button>("advanced-subagents-inline-chars-save").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Find<TextBox>("advanced-subagents-max-retained").Text = "128";
+            Find<Button>("advanced-subagents-max-retained-save").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var persistedSub = new Fufucode.Core.Security.SecurityPolicyStore(root).Current.Subagents;
+            Check(!persistedSub.AllowedEffects.HasFlag(Fufucode.Core.Backend.ToolEffect.Execute) &&
+                  persistedSub.AllowedEffects.HasFlag(Fufucode.Core.Backend.ToolEffect.Read) &&
+                  !persistedSub.AllowSkills && !persistedSub.AllowMcp && !persistedSub.AllowScripts && !persistedSub.AllowExtensions &&
+                  persistedSub.AllowedModels.SequenceEqual(["deepseek-*", "claude-haiku-*"]) &&
+                  persistedSub.DefaultEffort == "low" &&
+                  persistedSub.InlineResultChars == 8192 &&
+                  persistedSub.MaxRetainedJobs == 128,
+                "子代理扩展策略与阈值（工具效应/模型白名单/默认推理强度/内联上限/保留数/来源开关）在高级页落盘 security.json");
             Save(window, "advanced-changed.png");
 
             Find<Button>("advanced-fumo-reset").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
