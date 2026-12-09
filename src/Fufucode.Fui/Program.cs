@@ -31,6 +31,7 @@ internal static class Program
 
         FuiSettingsStore? loadedSettings = null;
         FuiRelaunchRequest? relaunch = null;
+        var legacyHost = false;
         ConsoleCancelEventHandler cancel = (_, e) => { e.Cancel = true; lifetime.Cancel(); };
         try
         {
@@ -47,8 +48,9 @@ internal static class Program
                 CheckpointsMode = options.CheckpointsMode,
                 StartHost = FumoClientRuntime.StartHostForTesting,
             };
-            if (!await FuiProjectTrust.EnsureAsync(trustOptions, options.Project, lifetime.Token))
-                return 0;
+            var gate = await FuiProjectTrust.EnsureAsync(trustOptions, options.Project, lifetime.Token);
+            if (gate == FuiTrustGate.Quit) return 0;
+            legacyHost = gate == FuiTrustGate.HostLacksTrustQuery;
             // 闸门期间 Ctrl+C 走默认终止（终端里 ReadKey 不能被取消）；进整屏之后再接管它。
             Console.CancelKeyPress += cancel;
             using (var surface = new TerminalSurface(settings.Current.Theme, terminal, onInput: SignalWake,
@@ -152,6 +154,9 @@ internal static class Program
         catch (Exception error)
         {
             TryPlayCrashSound(loadedSettings?.Current);
+            // 宿主还是没有 project.trust 的旧版本（例如新包已装但旧进程仍在跑）：把话说准，不负责任地提示重开。
+            if (legacyHost && error is InvalidOperationException { InnerException: HostRequestException { Error: "project-trust-required" } })
+                return Fail("项目尚未确认信任；当前 FumoHost 未提供信任确认，运行 fufucode host restart（或等它空闲退出）后重开 fui 会先询问，也可在桌面端改选。", 3);
             return Fail(Describe(error), 3);
         }
         finally { Console.CancelKeyPress -= cancel; }
