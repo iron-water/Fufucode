@@ -56,11 +56,6 @@ public sealed class StoragePage : UserControl
         var title = new TextBlock { Text = "存储与数据" };
         title.Classes.Add("settingsPageTitle");
         header.Children.Add(title);
-        var help = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(2, 0, 0, 0) };
-        help.Classes.Add("settingsRowDesc");
-        help.Text = "查看应用数据各目录的实际占用，按保留策略生成清理预览并记录实际结果。计量可取消；" +
-            "默认只清理可重建缓存与过期日志，不搬迁数据根、不动会话、配置、认证与资料。";
-        header.Children.Add(help);
         Grid.SetRow(header, 0);
         root.Children.Add(header);
 
@@ -172,7 +167,7 @@ public sealed class StoragePage : UserControl
                     _siteDataConfirmed = confirm.IsChecked == true;
                     UpdateCleanButtonState();
                 };
-                _sections.Children.Add(SettingsLayout.Row("确认清理登录数据", "未勾选时「执行清理」保持禁用", confirm, "Warning"));
+                _sections.Children.Add(SettingsLayout.Row("确认清理登录数据", null, confirm, "Warning"));
             }
         }
 
@@ -195,10 +190,6 @@ public sealed class StoragePage : UserControl
             _sections.Children.Add(SettingsLayout.Group(rows.ToArray()));
         }
 
-        _sections.Children.Add(SettingsLayout.Note(
-            "默认范围只有「可重建缓存」与「过期日志」；浏览器登录数据与 Service Worker 离线存储、会话、配置、认证、资料库、项目源码与工作树都不在自动清理内。" +
-            "发现、预览与执行都不跟随 junction/符号链接，也不删除链接目标；预览后发生变化的目标会保留并要求重新预览，不会把新内容并入删除范围。" +
-            "本页不移动或搬迁任何数据；被占用的文件会跳过并如实记录。"));
         UpdateCleanButtonState();
     }
 
@@ -212,12 +203,9 @@ public sealed class StoragePage : UserControl
         var line = SettingsLayout.Row(area.Title, area.UsageText + " · " + area.PolicyText, open, "Folder");
         if (line.Child is Grid grid && grid.Children.OfType<StackPanel>().FirstOrDefault() is { } textPanel)
         {
-            foreach (var text in new[] { area.Path, area.Description })
-            {
-                var detail = new TextBlock { Text = text };
-                detail.Classes.Add("settingsRowDesc");
-                textPanel.Children.Add(detail);
-            }
+            var detail = new TextBlock { Text = area.Path };
+            detail.Classes.Add("settingsRowDesc");
+            textPanel.Children.Add(detail);
         }
         line.Tag = area;
         return line;
@@ -229,7 +217,7 @@ public sealed class StoragePage : UserControl
         toggle.IsCheckedChanged += (_, _) => option.IsEnabled = toggle.IsChecked == true;
         toggle.Tag = option.Scope;
 
-        var description = option.Description + (option.HasWarning ? "\n" + option.Warning : string.Empty);
+        var description = option.HasWarning ? option.Warning : null;
         return SettingsLayout.Row(option.Title, description, toggle, option.HasWarning ? "Warning" : "Info");
     }
 

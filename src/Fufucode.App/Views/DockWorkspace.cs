@@ -19,7 +19,6 @@ using Fufucode.App.ViewModels;
 using Fufucode.App.Views;
 using Fufucode.Core;
 using Fufucode.App.Features.Extensions;
-using Fufucode.App.Features.Library;
 using Fufucode.App.Features.Plugins;
 using TextBlock = Avalonia.Controls.TextBlock;
 

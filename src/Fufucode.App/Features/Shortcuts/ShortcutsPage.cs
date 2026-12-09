@@ -72,10 +72,6 @@ public sealed class ShortcutsPage : UserControl
         var title = new TextBlock { Text = "键盘快捷键" };
         title.Classes.Add("settingsPageTitle");
         header.Children.Add(title);
-        var help = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(2, 0, 0, 0) };
-        help.Classes.Add("settingsRowDesc");
-        help.Text = "从应用动作目录生成；修改后立即生效，保存后重启保留。冲突会同时列出双方动作，不会静默覆盖。";
-        header.Children.Add(help);
         Grid.SetRow(header, 0);
         root.Children.Add(header);
 
@@ -168,7 +164,7 @@ public sealed class ShortcutsPage : UserControl
 
         if (_vm.Rows.Count == 0)
         {
-            _list.Children.Add(SettingsLayout.Row("没有匹配的动作", "换一个关键词，或把范围切回“全部范围”", null, "Search"));
+            _list.Children.Add(SettingsLayout.Row("没有匹配的动作", null, null, "Search"));
             return;
         }
 
@@ -192,7 +188,6 @@ public sealed class ShortcutsPage : UserControl
                         () => OpenGroup(group.Key), "Keyboard")).ToArray();
                 // 一级分组目录也要走 Group() 收进行列节奏：直接塞 _list（Spacing=0）会让行间距塌成 2px。
                 _list.Children.Add(SettingsLayout.Group(groups));
-                _list.Children.Add(SettingsLayout.Note("默认绑定沿袭现有产品行为；「全局」范围在终端输入焦点下自动让路，中文输入法组合期间的按键不参与绑定。"));
                 return;
             }
 
@@ -214,7 +209,6 @@ public sealed class ShortcutsPage : UserControl
             _list.Children.Add(SettingsLayout.GroupHeader(group.Key));
             _list.Children.Add(SettingsLayout.Group(group.Select(row => (Control)BuildRow(row)).ToArray()));
         }
-        _list.Children.Add(SettingsLayout.Note("默认绑定沿袭现有产品行为；「全局」范围在终端输入焦点下自动让路，中文输入法组合期间的按键不参与绑定。"));
     }
 
     private void OpenGroup(string group)

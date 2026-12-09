@@ -59,14 +59,14 @@ internal static class WiringIntegrationTests
                 var item = Find(settings, ExtensionId);
                 Check(!item.IsEnabled && !settings.IsCdpActive, "初始状态：设置页与运行时均未启用");
 
-                settings.TogglePluginEnabled(item);
+                settings.TogglePluginEnabledAsync(item).GetAwaiter().GetResult();
                 Check(item.IsEnabled && settings.IsCdpActive, "设置页启用后自身能力门禁解锁");
                 Check(pages.For(ExtensionId).Any(p => p.PageId == PageId),
                     "运行时同步挂载扩展页面贡献");
                 Check(runtime.Tools.Capabilities.Any(c => c.Descriptor.Name == ToolName),
                     "运行时同步注册扩展工具");
 
-                settings.TogglePluginEnabled(item);
+                settings.TogglePluginEnabledAsync(item).GetAwaiter().GetResult();
                 Check(!item.IsEnabled && !settings.IsCdpActive,
                     "设置页停用后能力门禁关闭");
                 Check(pages.For(ExtensionId).Count == 0,
@@ -74,7 +74,7 @@ internal static class WiringIntegrationTests
                 Check(!runtime.Tools.Capabilities.Any(c => c.Descriptor.Name == ToolName),
                     "停用同步撤销运行时工具");
 
-                settings.TogglePluginEnabled(item);
+                settings.TogglePluginEnabledAsync(item).GetAwaiter().GetResult();
                 Check(pages.For(ExtensionId).Any(p => p.PageId == PageId) &&
                       runtime.Tools.Capabilities.Any(c => c.Descriptor.Name == ToolName),
                     "重新启用后页面与工具同时恢复");

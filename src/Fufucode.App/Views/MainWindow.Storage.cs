@@ -13,7 +13,7 @@ public partial class MainWindow
     private void InitializeStorage()
     {
         var root = Program.SelfTestDataRoot ?? _options.CreateAppDataLayout().Root;
-        var catalog = new StorageCatalog(new AppDataLayout(root), Path.Combine(root, "webview"), Path.Combine(root, "library"));
+        var catalog = new StorageCatalog(new AppDataLayout(root), Path.Combine(root, "webview"));
         _storageManager = new(catalog, 14, path =>
         {
             try { _ = OpenFolderAsync(path); }

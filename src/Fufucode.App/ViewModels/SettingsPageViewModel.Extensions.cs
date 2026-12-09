@@ -10,7 +10,6 @@ using CommunityToolkit.Mvvm.Input;
 using Fufucode.App.Features.Plugins;
 using Fufucode.App.Integration;
 using Fufucode.Core;
-using Fufucode.Core.Backend;
 using Fufucode.Core.Extensions;
 using CoreExtensionCatalog = Fufucode.Core.Extensions.ExtensionCatalog;
 
@@ -34,6 +33,20 @@ public sealed partial class PluginItemViewModel : ObservableObject
         _ => "工具扩展",
     };
     [ObservableProperty] private string _statusMessage = "";
+
+    private bool _isBusy;
+    public bool IsBusy
+    {
+        get => _isBusy;
+        set
+        {
+            if (SetProperty(ref _isBusy, value))
+            {
+                OnPropertyChanged(nameof(CanToggle));
+                OnPropertyChanged(nameof(CanAction));
+            }
+        }
+    }
 
     private bool _isOffered;
     public bool IsOffered
@@ -100,9 +113,9 @@ public sealed partial class PluginItemViewModel : ObservableObject
         _ => IsEnabled ? "已启用" : "已停用",
     };
 
-    public bool CanToggle => IsOffered;
+    public bool CanToggle => IsOffered && !IsBusy;
     public string ActionButtonText => Phase == ExtensionPhase.Failed ? "重试" : "恢复默认";
-    public bool CanAction => IsOffered && (Phase == ExtensionPhase.Failed || ExplicitChoice);
+    public bool CanAction => IsOffered && !IsBusy && (Phase == ExtensionPhase.Failed || ExplicitChoice);
 
     public PluginItemViewModel(ExtensionManifest manifest, bool isOffered, bool isEnabled, bool explicitChoice,
         ExtensionPhase phase, string? error = null)
@@ -443,9 +456,10 @@ public sealed partial class SettingsPageViewModel
     public string CdpStatusText => BrowserUseStatusText;
 
     [RelayCommand]
-    public void ResetOrRetryPlugin(PluginItemViewModel? item)
+    public async Task ResetOrRetryPluginAsync(PluginItemViewModel? item)
     {
-        if (item is null || !item.IsOffered) return;
+        if (item is null || !item.IsOffered || item.IsBusy) return;
+        item.IsBusy = true;
         var host = ResolveExtensionHost();
         var runtime = ResolveExtensionRuntime();
         try
@@ -454,12 +468,12 @@ public sealed partial class SettingsPageViewModel
             {
                 if (item.Phase == ExtensionPhase.Failed)
                 {
-                    Task.Run(() => host.RetryExtensionAsync(item.Id)).GetAwaiter().GetResult();
+                    await host.RetryExtensionAsync(item.Id);
                     item.StatusMessage = "已重试加载";
                 }
                 else
                 {
-                    Task.Run(() => host.ResetExtensionAsync(item.Id)).GetAwaiter().GetResult();
+                    await host.ResetExtensionAsync(item.Id);
                     item.StatusMessage = "已恢复默认";
                 }
             }
@@ -467,13 +481,13 @@ public sealed partial class SettingsPageViewModel
             {
                 if (item.Phase == ExtensionPhase.Failed)
                 {
-                    Task.Run(() => runtime.RetryAsync(item.Id)).GetAwaiter().GetResult();
+                    await runtime.RetryAsync(item.Id);
                     item.StatusMessage = "已重试加载";
                 }
                 else
                 {
                     runtime.State.Reset(item.Id);
-                    Task.Run(() => runtime.RetryAsync(item.Id)).GetAwaiter().GetResult();
+                    await runtime.RetryAsync(item.Id);
                     item.StatusMessage = "已恢复默认";
                 }
             }
@@ -487,13 +501,18 @@ public sealed partial class SettingsPageViewModel
         {
             item.StatusMessage = "操作失败：" + ex.GetBaseException().Message;
         }
-        ProjectMarketplace();
+        finally
+        {
+            item.IsBusy = false;
+            ProjectMarketplace();
+        }
     }
 
     [RelayCommand]
-    public void TogglePluginEnabled(PluginItemViewModel? item)
+    public async Task TogglePluginEnabledAsync(PluginItemViewModel? item)
     {
-        if (item is null || !item.IsOffered) return;
+        if (item is null || !item.IsOffered || item.IsBusy) return;
+        item.IsBusy = true;
         var next = !item.IsEnabled;
         var host = ResolveExtensionHost();
         var runtime = ResolveExtensionRuntime();
@@ -501,11 +520,11 @@ public sealed partial class SettingsPageViewModel
         {
             if (host is not null)
             {
-                Task.Run(() => host.SetExtensionEnabledAsync(item.Id, next)).GetAwaiter().GetResult();
+                await host.SetExtensionEnabledAsync(item.Id, next);
             }
             else if (runtime is not null)
             {
-                Task.Run(() => runtime.SetEnabledAsync(item.Id, next)).GetAwaiter().GetResult();
+                await runtime.SetEnabledAsync(item.Id, next);
             }
             else if (_extensionState is not null)
             {
@@ -523,6 +542,10 @@ public sealed partial class SettingsPageViewModel
         {
             item.StatusMessage = "操作失败：" + ex.GetBaseException().Message;
         }
-        ProjectMarketplace();
+        finally
+        {
+            item.IsBusy = false;
+            ProjectMarketplace();
+        }
     }
 }

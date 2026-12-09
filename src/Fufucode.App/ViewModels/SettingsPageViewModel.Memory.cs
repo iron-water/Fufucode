@@ -13,5 +13,5 @@ public sealed partial class SettingsPageViewModel
     private void AttachMemory(Context context) =>
         Memory.Attach(context.DataRoot,
             () => MarketplacePlugins.FirstOrDefault(item => string.Equals(item.Id, MemoryNotebook.ExtensionId, StringComparison.OrdinalIgnoreCase)),
-            TogglePluginEnabled, path => _ = context.OpenFolder(path));
+            TogglePluginEnabledAsync, path => _ = context.OpenFolder(path));
 }

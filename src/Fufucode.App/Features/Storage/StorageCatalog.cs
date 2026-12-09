@@ -14,12 +14,11 @@ public sealed class StorageCatalog
 {
     private readonly List<string> _rootExcludedDirectoryNames;
 
-    public StorageCatalog(AppDataLayout layout, string? browserDataRoot = null, string? libraryRoot = null)
+    public StorageCatalog(AppDataLayout layout, string? browserDataRoot = null)
     {
         ArgumentNullException.ThrowIfNull(layout);
         DataRoot = layout.Root;
         BrowserDataRoot = Path.GetFullPath(browserDataRoot ?? Path.Combine(layout.Root, "webview"));
-        LibraryRoot = Path.GetFullPath(libraryRoot ?? Path.Combine(layout.Root, "library"));
 
         Areas = new List<StorageArea>
         {
@@ -47,9 +46,6 @@ public sealed class StorageCatalog
             new("webview", "浏览器数据", BrowserDataRoot, StorageAreaKind.BrowserData,
                 StorageAreaCleanupPolicy.CacheAndSiteData,
                 "WebView2 独立 profile：HTTP/着色器等可重建缓存默认清理；cookie、登录态与 Service Worker 离线存储需明确确认，清理后要重新登录或离线内容需重新下载"),
-            new("library", "资料库", LibraryRoot, StorageAreaKind.Library,
-                StorageAreaCleanupPolicy.Protected,
-                "资料库数据库与副本；不参与清理"),
         };
 
         _rootExcludedDirectoryNames = Areas
@@ -65,9 +61,6 @@ public sealed class StorageCatalog
 
     /// <summary>浏览器 profile 根目录（数据根下的 <c>webview</c>）。</summary>
     public string BrowserDataRoot { get; }
-
-    /// <summary>资料库根目录（数据根下的 <c>library</c>）。</summary>
-    public string LibraryRoot { get; }
 
     /// <summary>参与计量与展示的存储区域（互不重叠，求和即数据根实际占用）。</summary>
     public IReadOnlyList<StorageArea> Areas { get; }

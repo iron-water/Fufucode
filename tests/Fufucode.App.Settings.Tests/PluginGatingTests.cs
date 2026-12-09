@@ -75,18 +75,18 @@ internal static class PluginGatingTests
             settings.Attach(BuildContext(dataRoot));
             var browserItem = Find(settings, PluginAccess.BrowserUsePluginId);
             Check(!browserItem.IsEnabled && !settings.IsCdpActive, "接线后 Browser Use 保持停用态");
-            settings.TogglePluginEnabled(browserItem);
+            settings.TogglePluginEnabledAsync(browserItem).GetAwaiter().GetResult();
             Check(browserItem.IsEnabled && settings.IsCdpActive && settings.BrowserUseAdvancedEnabled,
                 "设置页启用 Browser Use 后门禁立即解锁");
-            settings.TogglePluginEnabled(browserItem);
+            settings.TogglePluginEnabledAsync(browserItem).GetAwaiter().GetResult();
             Check(!browserItem.IsEnabled && !settings.IsCdpActive,
                 "设置页停用 Browser Use 后门禁立即关闭");
 
             var seep = Find(settings, "tool.seep-reverse-lab");
             Check(seep.CategoryName == "工具扩展" && !seep.IsEnabled, "Seep 工作台归类为工具扩展且默认停用");
-            settings.TogglePluginEnabled(seep);
+            settings.TogglePluginEnabledAsync(seep).GetAwaiter().GetResult();
             Check(seep.IsEnabled && seep.ExplicitChoice, "设置页启用 Seep 后标记显式选择");
-            settings.ResetOrRetryPlugin(seep);
+            settings.ResetOrRetryPluginAsync(seep).GetAwaiter().GetResult();
             Check(!seep.IsEnabled && !seep.ExplicitChoice, "恢复默认后 Seep 回到默认停用态");
 
             return passed;

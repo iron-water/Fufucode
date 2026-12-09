@@ -19,7 +19,6 @@ using Fufucode.App.ViewModels;
 using Fufucode.App.Views;
 using Fufucode.Core;
 using Fufucode.App.Features.Extensions;
-using Fufucode.App.Features.Library;
 using Fufucode.App.Features.Plugins;
 using TextBlock = Avalonia.Controls.TextBlock;
 
@@ -162,14 +161,14 @@ public partial class MainWindow
                 var modules = WorkbenchModulePreferences.Restore(_host?.Manager.Metadata.GetPreference(Modules.ModulePreferenceKey()), out var diagnostic);
                 _modulePreferencesCanWrite = diagnostic is null;
                 _browserPageState = modules.BrowserState;
-                Modules.ApplyBrowserModuleState(modules.BrowserEnabled);
-                var browserActive = _workbenchPages.ContainsKey("browser");
-                _browserModule.ApplyState(browserActive, browserActive ? "已启用" : "已停用");
-                if (browserActive && _workbenchPages["browser"].Content is BrowserView browserView && modules.BrowserState is { } browserState)
-                    browserView.RestoreState(browserState);
-                Modules.ApplyLibraryModuleState(modules.LibraryEnabled);
-                var libraryActive = _workbenchPages.ContainsKey("library");
-                _libraryModule.ApplyState(libraryActive, libraryActive ? "已启用" : "已停用");
+                if (BuiltInBrowserSupport.IsSupportedOnCurrentOs)
+                {
+                    Modules.ApplyBrowserModuleState(modules.BrowserEnabled);
+                    var browserActive = _workbenchPages.ContainsKey("browser");
+                    _browserModule.ApplyState(browserActive, browserActive ? "已启用" : "已停用");
+                    if (browserActive && _workbenchPages["browser"].Content is BrowserView browserView && modules.BrowserState is { } browserState)
+                        browserView.RestoreState(browserState);
+                }
                 LocalReview.ApplyLocalReviewModuleState(modules.LocalReviewEnabled);
                 var reviewActive = _workbenchPages.ContainsKey("local-review");
                 _localReviewModule.ApplyState(reviewActive, reviewActive ? "已启用" : "已停用");
@@ -188,7 +187,9 @@ public partial class MainWindow
         Fufucode.Core.Diagnostics.StartupProbe.Mark("workspace.dock-render", "dock pages rendered");
         LocalReview.UpdateLocalReviewProject(path);
         // 所有可选页面安装状态统一由插件市场管理；设置不再维护第二套模块开关。
-        vm.Settings.AttachBuiltInModules([_browserModule, _libraryModule, _localReviewModule]);
+        vm.Settings.AttachBuiltInModules(BuiltInBrowserSupport.IsSupportedOnCurrentOs
+            ? [_browserModule, _localReviewModule]
+            : [_localReviewModule]);
         vm.Settings.ShortcutsContent = Shortcuts.Page;
         // 快捷键页内部分组下钻 → 同步到设置页子页路由，让面包屑/标题/淡入一起走。
         Shortcuts.Page.GroupOpened += group => vm.Settings.OpenShortcutsGroup(group);

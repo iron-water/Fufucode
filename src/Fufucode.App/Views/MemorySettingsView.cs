@@ -26,7 +26,7 @@ public sealed class MemorySettingsView : UserControl
 
         _enabled.IsCheckedChanged += (_, _) =>
         {
-            if (!_syncing) _model?.SetPluginEnabled(_enabled.IsChecked == true);
+            if (!_syncing && _model is not null) _ = _model.SetPluginEnabledAsync(_enabled.IsChecked == true);
         };
 
         var add = new Button { Content = "添加" };

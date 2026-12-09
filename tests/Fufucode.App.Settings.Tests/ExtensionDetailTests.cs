@@ -47,7 +47,7 @@ internal static class ExtensionDetailTests
                 var settings = new SettingsPageViewModel { ExtensionRuntimeAccessor = () => runtime };
                 settings.Attach(PluginGatingTests.BuildContext(dataRoot));
                 var item = settings.MarketplacePlugins.Single(p => p.Id == ExtensionId);
-                settings.TogglePluginEnabled(item);
+                settings.TogglePluginEnabledAsync(item).GetAwaiter().GetResult();
 
                 settings.SelectCategory("marketplace");
                 settings.OpenPage("marketplace.tools");
@@ -93,7 +93,7 @@ internal static class ExtensionDetailTests
                       detail.Detail!.Panels.Single().Metrics.Single().Value == "1",
                     "执行面板动作后显示结果并刷新快照");
 
-                settings.TogglePluginEnabled(item);
+                settings.TogglePluginEnabledAsync(item).GetAwaiter().GetResult();
                 detail.RefreshAsync().GetAwaiter().GetResult();
                 Check(detail.Detail!.Sections.Count == 0 && detail.Detail.Panels.Count == 0,
                     "停用后扩展贡献随之撤销");

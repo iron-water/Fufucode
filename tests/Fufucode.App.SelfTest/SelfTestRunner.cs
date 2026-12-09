@@ -125,7 +125,7 @@ public static partial class SelfTestRunner
 
         // M6/W1-a 设置页：主题持久化与失败保护、models.json 脱敏、诊断摘要、空态插画
         await RunOnHeadlessUiThreadAsync(TestSettingsThemeAsync);
-        TestModelsConfigParsing();
+        TestDiagnosticsSummaryRedaction();
         // W2 设置应用链路：代理/端点校验、密钥路径、运行中仅保存、待重启提示、存会合写
         await RunOnHeadlessUiThreadAsync(TestSettingsApplyAsync);
 
@@ -153,7 +153,6 @@ public static partial class SelfTestRunner
 
     private static async Task RunWave5R4ChecksAsync()
     {
-        await RunOnHeadlessUiThreadAsync(() => MarkdownSelfTest.RunAsync(Pass, Fail));
         await RunOnHeadlessUiThreadAsync(() => QueueStripSelfTest.RunAsync(Pass, Fail));
         await RunOnHeadlessUiThreadAsync(() => ComposerRestartSelfTest.RunAsync(Pass, Fail));
     }
@@ -1717,90 +1716,42 @@ public static partial class SelfTestRunner
         return Task.CompletedTask;
     }
 
-    private static void TestModelsConfigParsing()
+    private static void TestDiagnosticsSummaryRedaction()
     {
-        Console.WriteLine("[设置页：models.json 解析与脱敏]");
+        Console.WriteLine("[设置页：诊断摘要脱敏]");
         var root = Path.Combine(Path.GetTempPath(),
-            "fufucode-w1-models-" + Guid.NewGuid().ToString("N")[..8]);
+            "fufucode-diag-" + Guid.NewGuid().ToString("N")[..8]);
         Directory.CreateDirectory(root);
         const string secretValue = "sekrit-selftest-value-42";
-        const string literalKey = "LITERAL-SECRET-777";
         Environment.SetEnvironmentVariable("FUFUCODE_SELFTEST_KEY", secretValue);
         try
         {
-            File.WriteAllText(Path.Combine(root, "models.json"), """
-                {"providers":{
-                  "env":{"baseUrl":"https://a.example","api":"openai","apiKey":"$FUFUCODE_SELFTEST_KEY","models":[{"id":"m1"}]},
-                  "envUnset":{"apiKey":"${FUFUCODE_SELFTEST_UNSET}"},
-                  "literal":{"apiKey":"LITERAL-SECRET-777"},
-                  "nokey":{}
-                }}
-                """);
-            var snapshot = PiModelsConfig.Read(root);
-            var byName = snapshot.Providers.ToDictionary(p => p.Name);
-            var allText = string.Join("\n", snapshot.Providers.Select(p =>
-                $"{p.Name} {p.BaseUrl} {p.Api} {string.Join(",", p.ModelIds)} {p.KeyText}"));
-
-            var ok =
-                snapshot.FileExists && snapshot.Error is null && snapshot.Providers.Count == 4 &&
-                byName["env"].KeyText == "环境变量 FUFUCODE_SELFTEST_KEY（已设置）" &&
-                !byName["env"].KeyIsCaution &&
-                byName["envUnset"].KeyText == "环境变量 FUFUCODE_SELFTEST_UNSET（未设置）" &&
-                byName["envUnset"].KeyIsCaution &&
-                byName["literal"].KeyText == "字面密钥（已隐藏）" &&
-                byName["literal"].KeyIsCaution &&
-                byName["nokey"].KeyText == "未配置 apiKey" &&
-                byName["env"].ModelIds is ["m1"] &&
-                !allText.Contains(secretValue) && !allText.Contains(literalKey);
-            if (ok)
+            var settings = new AppSettings
             {
-                Pass("models.json：$VAR/${VAR}/字面量/缺省四种 apiKey 形态脱敏正确");
-            }
-            else
-            {
-                Fail("models.json 脱敏不符：" + allText.Replace("\n", " | "));
-            }
-
-            var missing = PiModelsConfig.Read(Path.Combine(root, "nope"));
-            if (!missing.FileExists)
-            {
-                Pass("models.json 缺失如实报告");
-            }
-            else
-            {
-                Fail("缺失 models.json 未如实报告");
-            }
-
-            File.WriteAllText(Path.Combine(root, "models.json"), "{not json");
-            var broken = PiModelsConfig.Read(root);
-            if (broken.Error is not null)
-            {
-                Pass("坏 JSON 如实报告解析错误");
-            }
-            else
-            {
-                Fail("坏 JSON 未报告错误");
-            }
-
-            // 诊断摘要不得含任何密钥值（$VAR 引用与字面量两种夹具）。
-            File.WriteAllText(Path.Combine(root, "models.json"), """
-                {"providers":{"env":{"apiKey":"$FUFUCODE_SELFTEST_KEY"},"literal":{"apiKey":"LITERAL-SECRET-777"}}}
-                """);
+                Endpoint = new CompatibleEndpoint(
+                    ProviderName: "custom-openai",
+                    BaseUrl: "https://a.example/v1",
+                    ModelId: "m1",
+                    ApiKeyEnvironmentVariable: "FUFUCODE_SELFTEST_KEY",
+                    Models: ["m1", "m2"],
+                    Api: "openai-completions"),
+            };
             var summary = DiagnosticsSummary.Build(new DiagnosticsSummary.Input(
                 ProjectPath: "C:\\proj",
-                ModeText: "真实 Pi 会话",
+                ModeText: "FUMO 会话",
                 ApprovalText: "Verified",
                 ApprovalDiagnostic: null,
                 LastStartupFailure: null,
                 AgentDirectory: root,
                 DataRoot: root,
                 LogsDirectory: root,
-                Settings: new AppSettings(),
+                Settings: settings,
                 SettingsLoadError: null));
-            if (!summary.Contains(secretValue) && !summary.Contains(literalKey) &&
-                summary.Contains("FUFUCODE_SELFTEST_KEY") && summary.Contains("字面密钥（已隐藏）"))
+            if (!summary.Contains(secretValue, StringComparison.Ordinal) &&
+                summary.Contains("FUFUCODE_SELFTEST_KEY", StringComparison.Ordinal) &&
+                summary.Contains("custom-openai", StringComparison.Ordinal))
             {
-                Pass("诊断摘要脱敏：含变量名/隐藏占位，不含密钥值");
+                Pass("诊断摘要脱敏：含端点与变量名，不含密钥值");
             }
             else
             {
@@ -1810,6 +1761,7 @@ public static partial class SelfTestRunner
         finally
         {
             Environment.SetEnvironmentVariable("FUFUCODE_SELFTEST_KEY", null);
+            try { Directory.Delete(root, recursive: true); } catch { }
         }
     }
 
@@ -1941,23 +1893,6 @@ public static partial class SelfTestRunner
             else
             {
                 Fail($"端点校验缺失：name={invalidName} url={invalidUrl} env={invalidEnv}");
-            }
-
-            // 5) models.json 同名非自有 provider 冲突拒绝
-            File.WriteAllText(Path.Combine(layout.AgentDirectory, "models.json"), """
-                {"providers":{"dup":{"baseUrl":"https://dup.example","apiKey":"$X","models":[{"id":"m"}]}}}
-                """);
-            vm.EndpointProviderName = "dup";
-            vm.EndpointEnvName = "GOOD_VAR";
-            await vm.SaveEndpointAsync(null);
-            if (vm.HasEndpointError && vm.EndpointError!.Contains("同名 provider") &&
-                store.Current.Endpoint is null)
-            {
-                Pass("同名非自有 provider 拒绝覆盖");
-            }
-            else
-            {
-                Fail($"同名冲突未拒绝：err={vm.EndpointError}");
             }
 
             // 6) API Key 路径：派生名写入 SaveCredential；ResolveCredential=null → 不保存
@@ -2382,7 +2317,7 @@ public static partial class SelfTestRunner
         if (ex is not KeyNotFoundException) return false;
         string[] optionalPages =
         [
-            "browser", "local-review", "library", "terminal", "auto-dev",
+            "browser", "local-review", "terminal", "auto-dev",
             "sketch", "speech-synthesis", "layerfs",
         ];
         return optionalPages.Any(id =>

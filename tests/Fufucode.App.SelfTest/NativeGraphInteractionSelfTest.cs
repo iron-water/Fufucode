@@ -55,7 +55,7 @@ internal static class NativeGraphInteractionSelfTest
             window.CustomizationForTesting.Pages.Single(page => page.Id == "graph-tickets").Title == "邮件", "shared page names follow the requested vocabulary");
         Check(!(await window.ActionsForTesting.ExecuteAsync("graph.structure")).Executed, "retired structure action cannot execute");
         using (var palette = new CommandPaletteViewModel(window.ActionsForTesting))
-            Check(palette.Items.All(item => item.Id is not ("files" or "changes" or "browser" or "library" or "terminal" or "graph.minimap")),
+            Check(palette.Items.All(item => item.Id is not ("files" or "changes" or "browser" or "terminal" or "graph.minimap")),
                 "Graph command candidates also follow its dock-page whitelist");
         window.DockLayoutForTesting.Pages[DockZone.Left].Add("graph-structure");
         window.DockLayoutForTesting.PinnedPages.Add("graph-structure");

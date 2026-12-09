@@ -148,16 +148,24 @@ public static class SettingsDestinationSelfTest
                 x.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "代理"));
             Check(page.FindControl<ListBox>("CompactSettingsCategories")!.IsVisible && Grid.GetRow(row.Children[2]) == 1 &&
                 Grid.GetColumnSpan(row.Children[2]) == 2, "420 DIP 时导航在顶部、控制行在说明下方");
-            var key = page.FindControl<TextBox>("EndpointKeyBox")!;
+            var keyVm = vm;
+            keyVm.SelectCategory("models");
+            keyVm.OpenPage("models.providers.edit");
+            await Dispatcher.Yield(DispatcherPriority.Background);
+            window.UpdateLayout();
+            var key = page.GetVisualDescendants().OfType<TextBox>().Single(x => x.Name == "EndpointKeyBox");
             key.Text = "transient-key-fixture";
             await Dispatcher.Yield(DispatcherPriority.Background);
             Check(vm.HasEndpointDraft, "密码输入只通过存在标志加入 dirty");
             vm.DiscardUnsavedChanges();
             Check(string.IsNullOrEmpty(key.Text) && !vm.HasEndpointDraft, "丢弃时真实密码输入框清空");
+            vm.SelectCategory("network");
             window.Width = 1280;
             await Task.Delay(100);
             await Dispatcher.Yield(DispatcherPriority.Background);
             page.UpdateResponsiveLayout();
+            row = page.GetVisualDescendants().OfType<Grid>().First(x => x.Classes.Contains("settingsControlRow") &&
+                x.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "代理"));
             Check(page.FindControl<ListBox>("SettingsCategoryList")!.IsVisible && !page.FindControl<ListBox>("CompactSettingsCategories")!.IsVisible &&
                 Grid.GetColumn(row.Children[2]) == 2 && Grid.GetRow(row.Children[2]) == 0, "1280 DIP 时恢复分类侧栏与左说明右控件");
         }

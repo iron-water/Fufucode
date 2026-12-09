@@ -19,7 +19,6 @@ using Fufucode.App.ViewModels;
 using Fufucode.App.Views;
 using Fufucode.Core;
 using Fufucode.App.Features.Extensions;
-using Fufucode.App.Features.Library;
 using Fufucode.App.Features.Plugins;
 using TextBlock = Avalonia.Controls.TextBlock;
 
@@ -37,9 +36,7 @@ public partial class MainWindow
     private IWorkspacePage? _terminalPage;
     private bool _terminalPageVisible;
     private BuiltInModuleViewModel _browserModule = null!;
-    private BuiltInModuleViewModel _libraryModule = null!;
     private BuiltInModuleViewModel _localReviewModule = null!;
-    private LibraryService? _libraryService;
     private BrowserPageState? _browserPageState;
     private DockZone? _browserDormantZone;
     private bool _modulePreferencesCanWrite = true;
@@ -75,26 +72,11 @@ public partial class MainWindow
     internal WorkbenchLayoutState DockLayoutForTesting => _dockLayout;
     internal Control PageForTesting(string id) => _workbenchPages[id].Content;
     internal BuiltInModuleViewModel BrowserModuleForTesting => _browserModule;
-    internal BuiltInModuleViewModel LibraryModuleForTesting => _libraryModule;
     internal BuiltInModuleViewModel LocalReviewModuleForTesting => _localReviewModule;
     internal bool PageAvailableForTesting(string id) => CanOpenDockPage(id);
 
-    // Resolve synchronously at click time, never after an asynchronous session switch.
-    internal string AcceptLibraryCitation(string text)
-    {
-        if (_vm is not { IsChatPage: true } target || string.IsNullOrWhiteSpace(text))
-            return "引用已复制；请先打开目标主聊天会话，再生成引用。";
-        var applied = target.Input.ApplyExternalText(text);
-        var message = applied
-            ? "资料引用已插入当前主聊天草稿，尚未发送。"
-            : "当前主聊天已有草稿；资料引用已保存为待恢复文本，未覆盖草稿。";
-        target.Timeline.AddNotification(message);
-        _chatPage.Input.Focus();
-        return message;
-    }
-
     /// <summary>
-    /// 浏览器引用/标注进入当前主聊天草稿：与资料库引用同一套“不覆盖已有草稿”语义。
+    /// 浏览器引用/标注进入当前主聊天草稿：“不覆盖已有草稿”语义。
     /// 标注截图先真实落盘，再由聊天附件读取；发送失败如实提示，不伪造成功。
     /// </summary>
     internal async Task<string> AcceptBrowserReferenceAsync(BrowserChatReference reference)
@@ -150,15 +132,16 @@ public partial class MainWindow
         _overview.DataContextChanged += (_, _) => RenderOverview();
         Add("files", "文件", "Folder", files);
         Add("changes", "变更", "Branch", changes);
-        // 浏览器、资料库、本地审查归 App 内建（D3），通过可选页面注册表管理生命周期。
-        _workbenchPages.RegisterOptional("browser", "浏览器", "Globe", "builtin.browser",
-            BrowserPages.CreateBrowserPage, control => (control as IDisposable)?.Dispose());
-        _workbenchPages.RegisterOptional("library", "资料库", "Library", "builtin.library",
-            CreateLibraryPage, control => (control as Features.Library.LibraryPageView)?.Detach());
+        // 内置浏览器（当前仅在支持内置 WebView 后端的平台启用）与本地审查归 App 内建，
+        // 通过可选页面注册表管理生命周期。
+        if (BuiltInBrowserSupport.IsSupportedOnCurrentOs)
+        {
+            _workbenchPages.RegisterOptional("browser", "浏览器", "Globe", "builtin.browser",
+                BrowserPages.CreateBrowserPage, control => (control as IDisposable)?.Dispose());
+        }
         _workbenchPages.RegisterOptional("local-review", "本地审查", "Branch", "builtin.local-review",
             LocalReview.CreateLocalReviewPage, control => (control as Features.LocalReview.LocalReviewPageView)?.Detach());
         _browserModule = new("builtin.browser", "浏览器", Modules.SetBrowserModuleEnabled);
-        _libraryModule = new("builtin.library", "资料库", Modules.SetLibraryModuleEnabled);
         _localReviewModule = new("builtin.local-review", "本地审查", LocalReview.SetLocalReviewModuleEnabled);
         Add("sidechat", "侧聊", "Chat", SideChat.CreateSideChatHost());
         WorkspacePanel.PreviewRequested += () => Dock.OpenDockPage("files", DockZone.Right);

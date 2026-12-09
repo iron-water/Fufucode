@@ -96,9 +96,9 @@ internal sealed class GlobalOverlays(IMainWindowShell shell)
             () => _shell.TerminalPage is null ? "未安装或未启用交互终端扩展" : null);
         _shell.Register("notifications", "通知中心", "全局", "", "显示或关闭通知页", () => { ToggleNotificationCenter(); return Task.CompletedTask; });
         _shell.Register("browser", "浏览器", "工作区", "", "内置浏览器", () => { _shell.OpenDockPage("browser", DockZone.Right); return Task.CompletedTask; },
-            () => !_shell.WorkbenchPages.ContainsKey("browser") ? "浏览器模块已停用，可在设置中启用" : WorkAreaUnavailable(), hideWhenUnavailable: true);
-        _shell.Register("library", "资料库", "工作区", "", "导入、检索与引用本地资料", () => { _shell.OpenDockPage("library", DockZone.Right); return Task.CompletedTask; },
-            () => !_shell.WorkbenchPages.ContainsKey("library") ? "资料库模块已停用，可在设置中启用" : WorkAreaUnavailable(), hideWhenUnavailable: true);
+            () => !BuiltInBrowserSupport.IsSupportedOnCurrentOs ? "当前平台暂未提供内置浏览器"
+                : !_shell.WorkbenchPages.ContainsKey("browser") ? "浏览器模块已停用，可在设置中启用"
+                : WorkAreaUnavailable(), hideWhenUnavailable: true);
         _shell.Graph.RegisterGraphActions();
         _shell.CaptionCommands.Command = _shell.Actions.GetCommand("commands");
         _shell.CaptionNotifications.Command = _shell.Actions.GetCommand("workspace.mode");

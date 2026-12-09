@@ -1121,7 +1121,6 @@ public partial class MainWindow : Window
             _actions.Changed -= Shortcuts.OnShortcutCapabilitiesChanged;
             Shortcuts.Manager.Changed -= Shortcuts.UpdateShortcutLabels;
             _storageManager.Dispose();
-            _libraryService?.Dispose();
             Overlays.Palette.Dispose();
             Infrastructure.NoticeHub.Shared.CornerRequested -= Overlays.ShowCornerNotice;
             Overlays.Notifications.Dispose();

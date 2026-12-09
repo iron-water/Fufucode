@@ -5,10 +5,7 @@ using System.Linq;
 using System.Threading;
 using Avalonia;
 using Avalonia.Controls;
-using Avalonia.Input;
-using Avalonia.Interactivity;
 using Avalonia.Layout;
-using Avalonia.Media;
 using Avalonia.Media.Transformation;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
@@ -16,22 +13,25 @@ using Fufucode.App.ViewModels;
 
 namespace Fufucode.App.Views;
 
-public partial class SettingsPage
-{
-    private async void WorkspaceSettingsClick(object? sender,RoutedEventArgs e)
-    { if(DataContext is SettingsPageViewModel {DataRoot: { } root} vm && TopLevel.GetTopLevel(this) is Window window) { await WorkspaceSetupDialog.Show(window,new(root));vm.RefreshWorkspaceStatus(); } }
-}
-
 public partial class SettingsPage : UserControl
 {
     private readonly Dictionary<Grid, RowLayout> _rowLayouts = new();
     private readonly Dictionary<string, Vector> _categoryOffsets = new();
+    private readonly Dictionary<string, Control> _sectionCache = new(StringComparer.Ordinal);
     private SettingsPageViewModel? _viewModel;
+    private NotificationDeliveryViewModel? _notificationDelivery;
+    private BrowserSettingsViewModel? _browserSettings;
+    private WorkbenchSectionsView? _workbenchSections;
+    private SecurityCenterView? _securityCenter;
+    private AdvancedSettingsView? _advancedSettings;
+    private MemorySettingsView? _memorySettings;
+    private SettingsAboutView? _aboutView;
     private string? _displayedCategory;
     private bool _restoringScroll;
     private int _scrollGeneration;
     private bool? _compactNavigation;
     private bool _syncingNav;
+    private CancellationTokenSource? _contentAnimCts;
 
     private sealed record Position(Control Control, int Column, int Row, int ColumnSpan, int RowSpan,
         Thickness Margin, HorizontalAlignment Alignment);
@@ -41,22 +41,15 @@ public partial class SettingsPage : UserControl
     {
         InitializeComponent();
         InitializeNavigationMarker();
-        EndpointKeyBox.TextChanged += (_, _) => _viewModel?.SetEndpointKeyDraftPresence(!string.IsNullOrEmpty(EndpointKeyBox.Text));
         // 侧栏选中项不双向绑定：搜索/升降级会重建条目实例，双向绑定会把选中写回成 null。
         SettingsCategoryList.SelectionChanged += OnNavSelectionChanged;
         CompactSettingsCategories.SelectionChanged += OnNavSelectionChanged;
-        WorkbenchSections.ActionRequested += id =>
-        {
-            if (TopLevel.GetTopLevel(this) is MainWindow window) _ = window.ExecuteWorkbenchActionAsync(id);
-        };
         Loaded += (_, _) =>
         {
             AttachViewModel();
-            // 每次进入设置页都重读一遍侧栏偏好：另一实例/手工改的 settings-nav.json、
-            // 或上次读取被文件占用而沿用的旧值，都能在这里自愈，不用重启应用。
             _viewModel?.RefreshNavPreference();
+            SyncActiveSection();
             UpdateResponsiveLayout();
-            // 首帧渲染后才同步选中——Loaded 时 Items 可能尚未 realize，SelectedItem 写入会被吞。
             Dispatcher.UIThread.Post(SyncNavSelection, DispatcherPriority.Loaded);
         };
         DataContextChanged += (_, _) => AttachViewModel();
@@ -67,10 +60,18 @@ public partial class SettingsPage : UserControl
         };
     }
 
-    private async void OnExportDiagnostics(object? sender, RoutedEventArgs args)
+    /// <summary>三个通知渠道共用一份已持久化偏好。</summary>
+    internal void AttachNotificationDelivery(NotificationDeliveryViewModel delivery)
     {
-        if (TopLevel.GetTopLevel(this) is MainWindow window)
-            await window.ExecuteWorkbenchActionAsync("diagnostics.export");
+        _notificationDelivery = delivery;
+        _workbenchSections?.AttachNotificationDelivery(delivery);
+    }
+
+    /// <summary>浏览器设置真源（BRW-1）：设置页只做投影，真源由组合根创建并落盘。</summary>
+    internal void AttachBrowserSettings(BrowserSettingsViewModel browserSettings)
+    {
+        _browserSettings = browserSettings;
+        _workbenchSections?.AttachBrowserSettings(browserSettings);
     }
 
     private void AttachViewModel()
@@ -79,7 +80,6 @@ public partial class SettingsPage : UserControl
         if (_viewModel is not null)
         {
             _viewModel.PropertyChanged -= OnViewModelChanged;
-            _viewModel.DraftsDiscarded -= OnDraftsDiscarded;
             _viewModel.NavigationRebuilt -= OnNavigationRebuilt;
         }
         _viewModel = DataContext as SettingsPageViewModel;
@@ -87,17 +87,15 @@ public partial class SettingsPage : UserControl
         _displayedCategory = _viewModel?.SelectedCategory?.Id;
         _scrollGeneration++;
         _restoringScroll = false;
-        EndpointKeyBox.Text = string.Empty;
         if (_viewModel is not null)
         {
             _viewModel.PropertyChanged += OnViewModelChanged;
-            _viewModel.DraftsDiscarded += OnDraftsDiscarded;
             _viewModel.NavigationRebuilt += OnNavigationRebuilt;
         }
         SyncNavSelection();
+        SyncActiveSection();
     }
 
-    private void OnDraftsDiscarded(object? sender, EventArgs args) => EndpointKeyBox.Text = string.Empty;
     private void OnNavigationRebuilt(object? sender, EventArgs args) => SyncNavSelection();
 
     private void OnNavSelectionChanged(object? sender, SelectionChangedEventArgs args)
@@ -107,7 +105,6 @@ public partial class SettingsPage : UserControl
             _viewModel.SelectCategory(category.Id);
     }
 
-    /// <summary>把 VM 的选中分类同步到侧栏列表；条目实例会随搜索/升降级重建，因此按 Id 查找。</summary>
     private void SyncNavSelection()
     {
         if (_viewModel is null) return;
@@ -115,7 +112,6 @@ public partial class SettingsPage : UserControl
         try
         {
             var id = _viewModel.SelectedCategory?.Id;
-            // 选中「其他」桶里的小功能（不在一级列表）时，回退高亮到「其他」占位项。
             var selected = FindNavItem(SettingsCategoryList, id);
             if (id is not null && selected is null)
                 selected = FindNavItem(SettingsCategoryList, SettingsPageViewModel.OtherHubId);
@@ -135,10 +131,130 @@ public partial class SettingsPage : UserControl
     private static SettingsCategoryViewModel? FindNavItem(ListBox list, string? id) =>
         id is null ? null : list.ItemsSource?.OfType<SettingsCategoryViewModel>().FirstOrDefault(item => item.Id == id);
 
-    /// <summary>内容切换动画（Win11 设置：新页淡入+轻微上滑 ~150ms）。
-    /// Opacity 走 DoubleTransition，位移走 TransformOperationsTransition（RenderTransform
-    /// 在样式里初始化为 translate(0,0)，这里先压起始偏移再回 0 触发补间）。</summary>
-    private CancellationTokenSource? _contentAnimCts;
+    private void SyncActiveSection()
+    {
+        var vm = _viewModel;
+        var categoryId = vm?.SelectedCategory?.Id;
+        if (vm is null || string.IsNullOrEmpty(categoryId) || categoryId == SettingsPageViewModel.OtherHubId)
+        {
+            ActiveSectionHost.Content = null;
+            return;
+        }
+
+        object? content = categoryId switch
+        {
+            "appearance" or "functions" or "config" or "browser" or "terminal" or "files" => GetOrCreateWorkbenchSections(vm),
+            "models" => GetOrCreateSection("models", () => new SettingsModelsView()),
+            "network" => GetOrCreateSection("network", () => new SettingsNetworkView()),
+            "marketplace" => GetOrCreateSection("extensions", () => new SettingsExtensionsView()),
+            "security" => GetOrCreateSecurityCenter(vm),
+            "advanced" => GetOrCreateAdvancedSettings(vm),
+            "memory" => GetOrCreateMemorySettings(vm),
+            "storage" or "performance" or "perf-monitor" or "notifications" or "background" or "modules" =>
+                GetOrCreateSection("system", () => new SettingsSystemView()),
+            "about" => GetOrCreateAboutView(),
+            "shortcuts" => vm.ShortcutsContent,
+            "automation" => vm.GraphSettingsContent,
+            _ => null,
+        };
+
+        if (!ReferenceEquals(ActiveSectionHost.Content, content))
+        {
+            ActiveSectionHost.Content = content;
+        }
+
+        SyncSubSectionProperties(vm);
+    }
+
+    private Control GetOrCreateSection(string key, Func<Control> factory)
+    {
+        if (!_sectionCache.TryGetValue(key, out var control))
+        {
+            control = factory();
+            _sectionCache[key] = control;
+        }
+        return control;
+    }
+
+    private Control GetOrCreateWorkbenchSections(SettingsPageViewModel vm)
+    {
+        if (_workbenchSections is null)
+        {
+            var view = new WorkbenchSectionsView();
+            view.ActionRequested += id =>
+            {
+                if (TopLevel.GetTopLevel(this) is MainWindow window) _ = window.ExecuteWorkbenchActionAsync(id);
+            };
+            view.PageRequested += id => _viewModel?.NavigateTo(id);
+            if (_notificationDelivery is not null) view.AttachNotificationDelivery(_notificationDelivery);
+            if (_browserSettings is not null) view.AttachBrowserSettings(_browserSettings);
+            _workbenchSections = view;
+            _sectionCache["workbench"] = view;
+        }
+        return _workbenchSections;
+    }
+
+    private Control GetOrCreateSecurityCenter(SettingsPageViewModel vm)
+    {
+        if (_securityCenter is null)
+        {
+            _securityCenter = new SecurityCenterView { DataContext = vm.Security };
+            _sectionCache["security"] = _securityCenter;
+        }
+        return _securityCenter;
+    }
+
+    private Control GetOrCreateAdvancedSettings(SettingsPageViewModel vm)
+    {
+        if (_advancedSettings is null)
+        {
+            _advancedSettings = new AdvancedSettingsView { DataContext = vm.Advanced };
+            _sectionCache["advanced"] = _advancedSettings;
+        }
+        return _advancedSettings;
+    }
+
+    private Control GetOrCreateMemorySettings(SettingsPageViewModel vm)
+    {
+        if (_memorySettings is null)
+        {
+            _memorySettings = new MemorySettingsView { DataContext = vm.Memory };
+            _sectionCache["memory"] = _memorySettings;
+        }
+        return _memorySettings;
+    }
+
+    private Control GetOrCreateAboutView()
+    {
+        if (_aboutView is null)
+        {
+            _aboutView = new SettingsAboutView();
+            _sectionCache["about"] = _aboutView;
+        }
+        return _aboutView;
+    }
+
+    private void SyncSubSectionProperties(SettingsPageViewModel vm)
+    {
+        if (_workbenchSections is not null)
+        {
+            if (!ReferenceEquals(_workbenchSections.DataContext, vm.Customization))
+                _workbenchSections.DataContext = vm.Customization;
+            _workbenchSections.Page = vm.ActivePageId;
+            _workbenchSections.SearchActive = vm.IsSearching;
+            _workbenchSections.SearchText = vm.SearchText;
+        }
+        if (_securityCenter is not null)
+        {
+            if (!ReferenceEquals(_securityCenter.DataContext, vm.Security))
+                _securityCenter.DataContext = vm.Security;
+            _securityCenter.Page = vm.ActivePageId;
+        }
+        if (_advancedSettings is not null && !ReferenceEquals(_advancedSettings.DataContext, vm.Advanced))
+            _advancedSettings.DataContext = vm.Advanced;
+        if (_memorySettings is not null && !ReferenceEquals(_memorySettings.DataContext, vm.Memory))
+            _memorySettings.DataContext = vm.Memory;
+    }
 
     private void AnimateContentIn()
     {
@@ -157,45 +273,50 @@ public partial class SettingsPage : UserControl
 
     private void OnViewModelChanged(object? sender, PropertyChangedEventArgs args)
     {
-        // 进入/退出子页时内容整页更换：滚动位置必须回到顶部，
-        // 否则会停在上一页的偏移处，看起来像一片空白。
-        if (args.PropertyName == nameof(SettingsPageViewModel.ActivePageId))
+        if (_viewModel is null) return;
+
+        switch (args.PropertyName)
         {
-            Dispatcher.UIThread.Post(() =>
-            {
-                SettingsScroller.Offset = default;
+            case nameof(SettingsPageViewModel.Customization):
+            case nameof(SettingsPageViewModel.SearchText):
+            case nameof(SettingsPageViewModel.IsSearching):
+                SyncSubSectionProperties(_viewModel);
+                return;
+
+            case nameof(SettingsPageViewModel.ShortcutsContent):
+            case nameof(SettingsPageViewModel.GraphSettingsContent):
+                SyncActiveSection();
+                return;
+
+            case nameof(SettingsPageViewModel.ActivePageId):
+                SyncActiveSection();
+                Dispatcher.UIThread.Post(() =>
+                {
+                    SettingsScroller.Offset = default;
+                    AnimateContentIn();
+                    UpdateResponsiveLayout();
+                }, DispatcherPriority.Loaded);
+                return;
+
+            case nameof(SettingsPageViewModel.SelectedCategory):
+                SyncNavSelection();
+                SyncActiveSection();
+                if (!_restoringScroll && _displayedCategory is { } previous) _categoryOffsets[previous] = SettingsScroller.Offset;
+                _displayedCategory = _viewModel.SelectedCategory?.Id;
+                var id = _displayedCategory;
+                var generation = ++_scrollGeneration;
+                _restoringScroll = true;
                 AnimateContentIn();
-            }, DispatcherPriority.Loaded);
-            return;
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (generation != _scrollGeneration) return;
+                    SettingsScroller.Offset = id is not null && _categoryOffsets.TryGetValue(id, out var offset) ? offset : default;
+                    _restoringScroll = false;
+                    UpdateResponsiveLayout();
+                }, DispatcherPriority.Loaded);
+                return;
         }
-
-        if (args.PropertyName != nameof(SettingsPageViewModel.SelectedCategory)) return;
-        SyncNavSelection();
-        if (!_restoringScroll && _displayedCategory is { } previous) _categoryOffsets[previous] = SettingsScroller.Offset;
-        _displayedCategory = _viewModel?.SelectedCategory?.Id;
-        var id = _displayedCategory;
-        var generation = ++_scrollGeneration;
-        _restoringScroll = true;
-        AnimateContentIn();
-        Dispatcher.UIThread.Post(() =>
-        {
-            if (generation != _scrollGeneration) return;
-            SettingsScroller.Offset = id is not null && _categoryOffsets.TryGetValue(id, out var offset) ? offset : default;
-            _restoringScroll = false;
-            UpdateResponsiveLayout();
-        }, DispatcherPriority.Loaded);
     }
-
-    /// <summary>三个通知渠道共用一份已持久化偏好。</summary>
-    internal void AttachNotificationDelivery(NotificationDeliveryViewModel delivery)
-    {
-        WorkbenchSections.AttachNotificationDelivery(delivery);
-        WorkbenchSections.PageRequested += id => (DataContext as SettingsPageViewModel)?.NavigateTo(id);
-    }
-
-    /// <summary>浏览器设置真源（BRW-1）：设置页只做投影，真源由组合根创建并落盘。</summary>
-    internal void AttachBrowserSettings(BrowserSettingsViewModel browserSettings)
-        => WorkbenchSections.AttachBrowserSettings(browserSettings);
 
     internal void UpdateResponsiveLayout()
     {
@@ -209,8 +330,6 @@ public partial class SettingsPage : UserControl
             CompactSettingsCategories.IsVisible = compact;
             SettingsBody.ColumnDefinitions = new ColumnDefinitions(compact ? "*" : "300,*");
             SettingsBody.RowDefinitions = new RowDefinitions(compact ? "Auto,*" : "*");
-            // 响应式重排的是 SettingsBody 的直接子级 SettingsContentHost；
-            // 改内层 SettingsContentArea 会让宿主留在已不存在的第 2 列，触发布局越界。
             Grid.SetColumn(SettingsContentHost, compact ? 0 : 1);
             Grid.SetRow(SettingsContentHost, compact ? 1 : 0);
         }
@@ -252,7 +371,7 @@ public partial class SettingsPage : UserControl
                 if (position.Column >= 2) position.Control.HorizontalAlignment = HorizontalAlignment.Stretch;
             }
         }
-        AboutActions.Orientation = narrowRows ? Orientation.Vertical : Orientation.Horizontal;
+        _aboutView?.SetNarrowRows(narrowRows);
     }
 
     private static void RestorePosition(Position position)
@@ -263,46 +382,5 @@ public partial class SettingsPage : UserControl
         Grid.SetRowSpan(position.Control, position.RowSpan);
         position.Control.Margin = position.Margin;
         position.Control.HorizontalAlignment = position.Alignment;
-    }
-
-    /// <summary>保存端点：密钥从密码框读出后即清空，绝不进入 VM 字符串属性。</summary>
-    /// <summary>「模型与思考」首页的提供商行：与其它行一致，用行级点击而不是内部按钮。</summary>
-    internal void OnOpenProvidersPressed(object? sender, PointerPressedEventArgs e)
-    {
-        if (DataContext is not SettingsPageViewModel vm) return;
-        if (!e.GetCurrentPoint(sender as Control).Properties.IsLeftButtonPressed) return;
-        vm.OpenProviderListCommand.Execute(null);
-    }
-
-    /// <summary>预设行：点击用该预设建立提供商并进入编辑页。</summary>
-    internal void OnPresetPressed(object? sender, PointerPressedEventArgs e)
-    {
-        if (DataContext is not SettingsPageViewModel vm) return;
-        if (!e.GetCurrentPoint(sender as Control).Properties.IsLeftButtonPressed) return;
-        if (sender is not Control { Tag: ProviderPreset preset }) return;
-        vm.ChoosePresetCommand.Execute(preset);
-    }
-
-    /// <summary>提供商列表行：点击进入该提供商的模型选择页。</summary>
-    internal void OnEditProviderPressed(object? sender, PointerPressedEventArgs e)
-    {
-        if (DataContext is not SettingsPageViewModel vm) return;
-        if (!e.GetCurrentPoint(sender as Control).Properties.IsLeftButtonPressed) return;
-        // 行内的删除按钮自行处理点击，不再触发行跳转。
-        if (e.Source is Button || (e.Source is Visual v && v.GetVisualAncestors().Any(a => a is Button))) return;
-        if (sender is not Control { Tag: EndpointProviderItem provider }) return;
-        vm.EditProviderCommand.Execute(provider);
-    }
-
-    internal async void OnSaveEndpointClick(object? sender, RoutedEventArgs e)
-    {
-        if (DataContext is not SettingsPageViewModel vm)
-        {
-            return;
-        }
-
-        var key = EndpointKeyBox.Text;
-        EndpointKeyBox.Text = string.Empty;
-        await vm.SaveEndpointAsync(key);
     }
 }

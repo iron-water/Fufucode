@@ -46,26 +46,21 @@ public sealed class ArchivePage : UserControl
 
         var header = new StackPanel { Spacing = 4, Margin = new Thickness(0, 0, 0, 12) };
         header.Children.Add(new TextBlock { Text = "归档管理", Classes = { "settingsPageTitle" } });
-        header.Children.Add(new TextBlock
-        {
-            Text = "归档只影响列表显示，不移动或删除任何会话文件。项目与其会话分开归档、分开恢复。",
-            TextWrapping = TextWrapping.Wrap, Classes = { "settingsRowDesc" },
-        });
         _root.Children.Add(header);
         _root.Children.Add(_status);
 
         var projects = _vm.LoadProjects();
         var sessions = _vm.LoadSessions();
 
-        AddSection("已归档项目", "归档项目后，该项目及其会话不再出现在概览与最近项目中。",
+        AddSection("已归档项目",
             projects.Select(BuildProjectRow).ToArray(),
             projects.Count == 0 ? "没有已归档的项目" : null);
-        AddSection("已归档会话", "已归档会话不再出现在侧栏与概览中；打开或恢复后回到原项目。",
+        AddSection("已归档会话",
             sessions.Select(BuildSessionRow).ToArray(),
             sessions.Count == 0 ? "没有已归档的会话" : null);
     }
 
-    private void AddSection(string title, string description, IReadOnlyList<Control> rows, string? emptyText)
+    private void AddSection(string title, IReadOnlyList<Control> rows, string? emptyText)
     {
         _root.Children.Add(new TextBlock
         {
@@ -75,13 +70,6 @@ public sealed class ArchivePage : UserControl
         });
         var panel = new Border { Classes = { "settingsPanel" } };
         var stack = new StackPanel { Spacing = 0 };
-        stack.Children.Add(new TextBlock
-        {
-            Text = description,
-            TextWrapping = TextWrapping.Wrap,
-            Classes = { "settingsRowDesc" },
-            Margin = new Thickness(0, 0, 0, 4),
-        });
         if (emptyText is not null)
         {
             stack.Children.Add(new TextBlock

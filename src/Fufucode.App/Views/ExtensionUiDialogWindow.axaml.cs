@@ -2,11 +2,14 @@ using System;
 using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
+using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Fufucode.Core;
 using Fufucode.Core.Approvals;
+using Fufucode.Core.Backend;
 using Fufucode.Core.Security;
 
 namespace Fufucode.App;
@@ -104,9 +107,6 @@ public partial class ExtensionUiDialogWindow : Window
                 break;
 
             case "editor":
-                // editor 在 Pi 端无 timeout（[轨道B] 清单）：host 不应答会永久挂起，
-                // 因此确定/取消两条路径都必须可达；Core 另有本地 60s 截止兜底。
-                AddBodyText("编辑内容后确定，或取消（按拒绝处理）：");
                 _entryBox = new TextBox
                 {
                     Text = Field("prefill") ?? string.Empty,
@@ -121,12 +121,281 @@ public partial class ExtensionUiDialogWindow : Window
                     accent: true);
                 break;
 
+            case ProductionToolDispatcher.AskUserToolName:
+                Title = "Fufucode 提问";
+                Width = 600;
+                BuildAskUser(request);
+                break;
+
             default:
                 // 契约外的 method 不应到达这里（Core 已忽略未知 method）；兜底按取消处理。
                 AddBodyText($"未支持的请求类型 {request.Method}，将按取消处理。");
                 AddButton("关闭", () => Answer(PiExtensionUiResponse.Cancel()), accent: true);
                 break;
         }
+    }
+
+    private void BuildAskUser(ExtensionUiRequest request)
+    {
+        if (!AskUserDialogModel.TryCreate(request.Payload, out var model) || model is null)
+        {
+            DialogTitle.Text = "模型提问";
+            AddBodyText("问答参数无效。");
+            AddButton("关闭", () => Answer(PiExtensionUiResponse.Cancel()), accent: true);
+            return;
+        }
+
+        void RenderCurrentQuestion()
+        {
+            var questionIndex = model.ActiveIndex;
+            var question = model.CurrentQuestion;
+
+            DialogTitle.Text = model.DialogTitleFor(questionIndex);
+            DialogBody.Children.Clear();
+            DialogButtons.Children.Clear();
+
+            if (model.QuestionCount > 1)
+            {
+                var tabStrip = new WrapPanel { Orientation = Orientation.Horizontal };
+                for (var i = 0; i < model.QuestionCount; i++)
+                {
+                    var target = i;
+                    var label = model.IsAnswered(i)
+                        ? $"✓ {model.TabLabel(i)}"
+                        : model.TabLabel(i);
+                    var tabButton = new Button
+                    {
+                        Content = label,
+                        Margin = new Thickness(0, 0, 6, 6),
+                        Padding = new Thickness(10, 4),
+                    };
+                    if (i == questionIndex)
+                    {
+                        tabButton.Classes.Add("accent");
+                    }
+
+                    tabButton.Click += (_, _) =>
+                    {
+                        if (model.SelectQuestion(target))
+                        {
+                            RenderCurrentQuestion();
+                        }
+                    };
+                    tabStrip.Children.Add(tabButton);
+                }
+
+                DialogBody.Children.Add(tabStrip);
+            }
+
+            var questionBlock = new TextBlock
+            {
+                Text = question.Question,
+                TextWrapping = TextWrapping.Wrap,
+                FontWeight = FontWeight.SemiBold,
+                FontSize = 14,
+            };
+            DialogBody.Children.Add(questionBlock);
+
+            RadioButton? customRadio = null;
+            TextBox? customBox = null;
+
+            if (question.Options.Count > 0)
+            {
+                var optionsPanel = new StackPanel { Spacing = 8 };
+                var groupName = $"ask_user_{request.Id}_{questionIndex}";
+
+                if (question.MultiSelect)
+                {
+                    for (var i = 0; i < question.Options.Count; i++)
+                    {
+                        var optionIndex = i;
+                        var option = question.Options[i];
+                        var check = new CheckBox
+                        {
+                            IsChecked = model.IsChecked(questionIndex, optionIndex),
+                            Content = BuildOptionContent(option.Label, option.Description, option.Recommended),
+                            HorizontalAlignment = HorizontalAlignment.Stretch,
+                        };
+                        check.IsCheckedChanged += (_, _) =>
+                            model.SetChecked(questionIndex, optionIndex, check.IsChecked == true);
+                        optionsPanel.Children.Add(check);
+                    }
+                }
+                else
+                {
+                    var selectedIndex = model.GetSelectedIndex(questionIndex);
+                    for (var i = 0; i < question.Options.Count; i++)
+                    {
+                        var optionIndex = i;
+                        var option = question.Options[i];
+                        var radio = new RadioButton
+                        {
+                            GroupName = groupName,
+                            IsChecked = selectedIndex == optionIndex,
+                            Content = BuildOptionContent(option.Label, option.Description, option.Recommended),
+                            HorizontalAlignment = HorizontalAlignment.Stretch,
+                        };
+                        radio.IsCheckedChanged += (_, _) =>
+                        {
+                            if (radio.IsChecked == true)
+                            {
+                                model.SelectOption(questionIndex, optionIndex);
+                            }
+                        };
+                        optionsPanel.Children.Add(radio);
+                    }
+
+                    if (question.AllowCustom)
+                    {
+                        var customIndex = question.Options.Count;
+                        customRadio = new RadioButton
+                        {
+                            GroupName = groupName,
+                            IsChecked = selectedIndex == customIndex,
+                            Content = BuildOptionContent("其他", null, recommended: false),
+                            HorizontalAlignment = HorizontalAlignment.Stretch,
+                        };
+                        customRadio.IsCheckedChanged += (_, _) =>
+                        {
+                            if (customRadio.IsChecked == true)
+                            {
+                                model.SelectOption(questionIndex, customIndex);
+                                customBox?.Focus();
+                            }
+                        };
+                        optionsPanel.Children.Add(customRadio);
+                    }
+                }
+
+                DialogBody.Children.Add(optionsPanel);
+            }
+
+            if (question.Options.Count == 0 || question.AllowCustom)
+            {
+                customBox = new TextBox
+                {
+                    Text = model.GetCustomText(questionIndex),
+                    PlaceholderText = question.Options.Count == 0 ? "输入回答" : "自定义回答",
+                    TextWrapping = TextWrapping.Wrap,
+                    AcceptsReturn = false,
+                };
+                customBox.TextChanged += (_, _) =>
+                {
+                    if (model.SetCustomText(questionIndex, customBox.Text) && customRadio is not null)
+                    {
+                        customRadio.IsChecked = true;
+                    }
+                };
+                customBox.KeyDown += (_, e) =>
+                {
+                    if (e.Key == Key.Enter)
+                    {
+                        e.Handled = true;
+                        if (questionIndex < model.QuestionCount - 1)
+                        {
+                            if (model.MoveNext())
+                            {
+                                RenderCurrentQuestion();
+                            }
+                        }
+                        else
+                        {
+                            Answer(PiExtensionUiResponse.WithValue(model.BuildResponseJson()));
+                        }
+                    }
+                };
+                DialogBody.Children.Add(customBox);
+            }
+
+            AddButton("取消", () => Answer(PiExtensionUiResponse.Cancel()));
+            if (model.QuestionCount > 1 && questionIndex > 0)
+            {
+                AddButton("上一题", () =>
+                {
+                    if (model.MovePrevious())
+                    {
+                        RenderCurrentQuestion();
+                    }
+                });
+            }
+
+            if (model.QuestionCount > 1 && questionIndex < model.QuestionCount - 1)
+            {
+                AddButton("提交", () => Answer(PiExtensionUiResponse.WithValue(model.BuildResponseJson())));
+                AddButton("下一题", () =>
+                {
+                    if (model.MoveNext())
+                    {
+                        RenderCurrentQuestion();
+                    }
+                }, accent: true);
+            }
+            else
+            {
+                AddButton("提交", () => Answer(PiExtensionUiResponse.WithValue(model.BuildResponseJson())),
+                    accent: true);
+            }
+        }
+
+        KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Escape)
+            {
+                e.Handled = true;
+                Answer(PiExtensionUiResponse.Cancel());
+            }
+        };
+
+        RenderCurrentQuestion();
+    }
+
+    private Control BuildOptionContent(string label, string? description, bool recommended)
+    {
+        var panel = new StackPanel { Spacing = 2 };
+        var header = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8,
+        };
+        var titleBlock = new TextBlock
+        {
+            Text = label,
+            TextWrapping = TextWrapping.Wrap,
+        };
+        titleBlock.Classes.Add("body");
+        header.Children.Add(titleBlock);
+
+        if (recommended)
+        {
+            var badge = new TextBlock
+            {
+                Text = "推荐",
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            badge.Classes.Add("caption");
+            if (this.TryFindResource("AppAccentText", ActualThemeVariant, out var brushObj) &&
+                brushObj is IBrush accentBrush)
+            {
+                badge.Foreground = accentBrush;
+            }
+            header.Children.Add(badge);
+        }
+
+        panel.Children.Add(header);
+
+        if (!string.IsNullOrWhiteSpace(description))
+        {
+            var descBlock = new TextBlock
+            {
+                Text = description,
+                TextWrapping = TextWrapping.Wrap,
+            };
+            descBlock.Classes.Add("caption");
+            descBlock.Classes.Add("secondary");
+            panel.Children.Add(descBlock);
+        }
+
+        return panel;
     }
 
     private void AddBodyText(string text)

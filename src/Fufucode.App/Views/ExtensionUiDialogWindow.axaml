@@ -13,8 +13,8 @@
     <TextBlock x:Name="DialogTitle" Classes="subtitle" FontSize="16"
                TextWrapping="Wrap" Margin="24,18,24,6" />
 
-    <ScrollViewer Grid.Row="1" MaxHeight="340" VerticalScrollBarVisibility="Auto">
-      <StackPanel x:Name="DialogBody" Spacing="8" Margin="24,0,24,12" />
+    <ScrollViewer Grid.Row="1" MaxHeight="440" VerticalScrollBarVisibility="Auto">
+      <StackPanel x:Name="DialogBody" Spacing="10" Margin="24,0,24,14" />
     </ScrollViewer>
 
     <Border Grid.Row="2" Background="{DynamicResource AppDialogFooterBackground}"

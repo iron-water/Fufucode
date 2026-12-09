@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using Fufucode.Core.Memory;
 
@@ -14,7 +15,7 @@ public sealed partial class MemorySettingsViewModel : ObservableObject
 {
     private MemoryNotebook? _notebook;
     private Func<PluginItemViewModel?> _plugin = () => null;
-    private Action<PluginItemViewModel> _toggle = _ => { };
+    private Func<PluginItemViewModel, Task> _toggle = _ => Task.CompletedTask;
     private Action<string> _openFolder = _ => { };
 
     [ObservableProperty] private bool _isAvailable;
@@ -25,7 +26,7 @@ public sealed partial class MemorySettingsViewModel : ObservableObject
     public string? FilePath => _notebook?.FilePath;
 
     public void Attach(string? dataRoot, Func<PluginItemViewModel?> plugin,
-        Action<PluginItemViewModel> toggle, Action<string> openFolder)
+        Func<PluginItemViewModel, Task> toggle, Action<string> openFolder)
     {
         _notebook = string.IsNullOrWhiteSpace(dataRoot) ? null : new MemoryNotebook(dataRoot);
         (_plugin, _toggle, _openFolder) = (plugin, toggle, openFolder);
@@ -41,9 +42,10 @@ public sealed partial class MemorySettingsViewModel : ObservableObject
         OnPropertyChanged(nameof(Plugin));
     }
 
-    public void SetPluginEnabled(bool enabled)
+    public async Task SetPluginEnabledAsync(bool enabled)
     {
-        if (Plugin is { CanToggle: true } item && item.IsEnabled != enabled) _toggle(item);
+        if (Plugin is { CanToggle: true } item && item.IsEnabled != enabled)
+            await _toggle(item);
         Refresh();
     }
 

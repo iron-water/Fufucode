@@ -1,31 +1,21 @@
 using System;
-using System.Collections.Generic;
-using System.ComponentModel;
 using System.IO;
-using System.Linq;
-using System.Threading.Tasks;
-using Avalonia;
-using Avalonia.Controls;
-using Avalonia.Input;
-using Avalonia.Interactivity;
-using Avalonia.Layout;
-using Avalonia.Threading;
-using Avalonia.VisualTree;
-using Fufucode.App.Abstractions;
 using Fufucode.App.Infrastructure;
-using Fufucode.App.Infrastructure.Browser;
-using Fufucode.App.Integration;
-using Fufucode.App.ViewModels;
 using Fufucode.App.Views;
-using Fufucode.Core;
-using Fufucode.App.Features.Extensions;
-using Fufucode.App.Features.Library;
-using Fufucode.App.Features.Plugins;
-using TextBlock = Avalonia.Controls.TextBlock;
 
 namespace Fufucode.App.Views;
 
-/// <summary>内建模块（浏览器、资料库）的启停与按项目保存的模块偏好。</summary>
+/// <summary>
+/// 内置浏览器（当前后端为 Windows WebView2）的平台可用性判定。
+/// 目前暂不在 Linux / macOS 提供安装与启用，但并不意味着未来永久为 Windows 专属；
+/// 接入跨平台 WebView 后端后可直接在此放开。
+/// </summary>
+internal static class BuiltInBrowserSupport
+{
+    internal static bool IsSupportedOnCurrentOs => OperatingSystem.IsWindows();
+}
+
+/// <summary>内建模块（内置浏览器）的启停与按项目保存的模块偏好。</summary>
 internal sealed class BuiltInModules(IMainWindowShell shell)
 {
     private readonly IMainWindowShell _shell = shell;
@@ -34,6 +24,11 @@ internal sealed class BuiltInModules(IMainWindowShell shell)
 
     internal void ApplyBrowserModuleState(bool enabled)
     {
+        if (!BuiltInBrowserSupport.IsSupportedOnCurrentOs)
+        {
+            return;
+        }
+
         if (!enabled && _shell.WorkbenchPages.ContainsKey("browser") &&
             _shell.WorkbenchPages["browser"].Content is BrowserView oldView)
         {
@@ -54,6 +49,11 @@ internal sealed class BuiltInModules(IMainWindowShell shell)
 
     internal string SetBrowserModuleEnabled(bool enabled)
     {
+        if (!BuiltInBrowserSupport.IsSupportedOnCurrentOs)
+        {
+            return "当前平台暂未提供内置浏览器";
+        }
+
         ApplyBrowserModuleState(enabled);
         _shell.ModulePreferencesCanWrite = true;
         var status = enabled ? "已启用" : "已停用";
@@ -77,31 +77,11 @@ internal sealed class BuiltInModules(IMainWindowShell shell)
             _shell.WorkbenchPages["browser"].Content is BrowserView browserView)
             _shell.BrowserPageState = browserView.CaptureState();
         _shell.Host.Manager.Metadata.SetPreference(ModulePreferenceKey(),
-            new WorkbenchModulePreferences(BrowserEnabled: _shell.WorkbenchPages.ContainsKey("browser"),
+            new WorkbenchModulePreferences(
+                BrowserEnabled: BuiltInBrowserSupport.IsSupportedOnCurrentOs && _shell.WorkbenchPages.ContainsKey("browser"),
                 BrowserState: _shell.BrowserPageState,
-                LibraryEnabled: _shell.WorkbenchPages.ContainsKey("library"),
                 LocalReviewEnabled: _shell.WorkbenchPages.ContainsKey("local-review"),
-                AutomationEnabled: false, AutomationDatabase: null).Serialize());
-    }
-
-    internal void ApplyLibraryModuleState(bool enabled)
-    {
-        _shell.WorkbenchPages.SetEnabled("library", enabled, MainWindow.DetachWorkbenchControl);
-        _shell.PluginPages.PruneDockLayout();
-        _shell.Dock.RenderDockPages();
-        _shell.Actions.RefreshCapabilities();
-    }
-
-    internal string SetLibraryModuleEnabled(bool enabled)
-    {
-        ApplyLibraryModuleState(enabled);
-        _shell.ModulePreferencesCanWrite = true;
-        if (_shell.Host is null) return (enabled ? "已启用" : "已停用") + " · 当前演示窗口";
-        try { SaveModulePreferences(); return (enabled ? "已启用" : "已停用") + " · 已保存到此项目"; }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
-        {
-            _shell.ViewModel?.Timeline.AddNotification("模块状态保存失败：" + error.Message);
-            return "状态已变更 · 保存失败，重开后可能恢复原状态";
-        }
+                AutomationEnabled: false,
+                AutomationDatabase: null).Serialize());
     }
 }

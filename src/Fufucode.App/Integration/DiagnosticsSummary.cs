@@ -1,5 +1,4 @@
-using System.Collections.Generic;
-using System.IO;
+using System;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -8,8 +7,7 @@ using Fufucode.Core;
 namespace Fufucode.App.Integration;
 
 /// <summary>
-/// “复制诊断摘要”的纯文本构建器。约束：绝不包含 apiKey 值、环境变量值或凭据；
-/// models.json 里的密钥经 <see cref="PiModelsConfig"/> 脱敏描述。
+/// “复制诊断摘要”的纯文本构建器。约束：绝不包含 apiKey 值、环境变量值或凭据。
 /// </summary>
 public static class DiagnosticsSummary
 {
@@ -29,7 +27,7 @@ public static class DiagnosticsSummary
     {
         var sb = new StringBuilder();
         sb.AppendLine("Fufucode 诊断摘要");
-        sb.AppendLine($"时间: {System.DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss zzz}");
+        sb.AppendLine($"时间: {DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss zzz}");
         sb.AppendLine($"应用版本: {AppVersion()}");
         sb.AppendLine($"运行时: {RuntimeInformation.FrameworkDescription}");
         sb.AppendLine($"Avalonia: {AvaloniaVersion()}");
@@ -48,26 +46,15 @@ public static class DiagnosticsSummary
             sb.AppendLine($"settings.json 加载错误: {loadError}");
         }
 
-        if (input.AgentDirectory is { } agentDir)
+        if (input.Settings.Endpoint is { } endpoint)
         {
-            var models = PiModelsConfig.Read(agentDir);
-            if (!models.FileExists)
-            {
-                sb.AppendLine("models.json: 不存在");
-            }
-            else if (models.Error is { } error)
-            {
-                sb.AppendLine("models.json: " + error);
-            }
-            else
-            {
-                foreach (var provider in models.Providers)
-                {
-                    sb.AppendLine($"provider {provider.Name}: baseUrl={provider.BaseUrl ?? "?"}, " +
-                                  $"api={provider.Api ?? "?"}, models=[{string.Join(", ", provider.ModelIds)}], " +
-                                  $"key={provider.KeyText}");
-                }
-            }
+            var envName = endpoint.ApiKeyEnvironmentVariable;
+            var keyStatus = string.IsNullOrWhiteSpace(envName)
+                ? "未配置"
+                : $"环境变量 {envName}（{(string.IsNullOrEmpty(Environment.GetEnvironmentVariable(envName)) ? "未设置" : "已设置")}）";
+            var models = string.Join(", ", endpoint.AvailableModels);
+            sb.AppendLine($"端点: provider={endpoint.ProviderName}, baseUrl={endpoint.BaseUrl}, " +
+                          $"api={endpoint.Api ?? "默认"}, models=[{models}], key={keyStatus}");
         }
 
         return sb.ToString();
@@ -84,5 +71,4 @@ public static class DiagnosticsSummary
 
     internal static string AvaloniaVersion() =>
         typeof(Avalonia.Application).Assembly.GetName().Version?.ToString() ?? "未知";
-
 }

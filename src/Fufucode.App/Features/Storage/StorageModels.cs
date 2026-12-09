@@ -14,7 +14,6 @@ public enum StorageAreaKind
     Logs,
     Exports,
     BrowserData,
-    Library,
 }
 
 /// <summary>区域参与清理的方式。<see cref="Protected"/> 的区域永不进入清理目标。</summary>

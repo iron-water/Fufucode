@@ -340,6 +340,7 @@ try
     Fufucode.App.Settings.Tests.ExtensionDetailTests.Run(Check);
     Fufucode.App.Settings.Tests.HostExtensionDetailTests.Run(Check);
     Fufucode.App.Settings.Tests.KernelTimelineTests.Run(Check);
+    Fufucode.App.Settings.Tests.AskUserDialogTests.Run(Check);
 
     Console.WriteLine($"\n全部通过：{passed} 项断言");
     return 0;

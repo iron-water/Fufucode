@@ -89,7 +89,7 @@ try
     // ── A. 合成数据根 ───────────────────────────────────────────────────
     var appRoot = Path.Combine(work, "app");
     var layout = new AppDataLayout(appRoot);
-    var catalog = new StorageCatalog(layout, Path.Combine(appRoot, "webview"), Path.Combine(appRoot, "library"));
+    var catalog = new StorageCatalog(layout, Path.Combine(appRoot, "webview"));
 
     long expectedTotal = 0;
     var expectedByArea = new Dictionary<string, long>(StringComparer.Ordinal);
@@ -106,8 +106,6 @@ try
     NewFile(Path.Combine(appRoot, "sessions", "p1", "s2.jsonl"), 2000);
     NewFile(Path.Combine(appRoot, "sessions", "p2", "s3.jsonl"), 3000); Area("sessions", 6000);
     NewFile(Path.Combine(appRoot, "exports", "diag.zip"), 300); Area("exports", 300);
-    NewFile(Path.Combine(appRoot, "library", "library.db"), 400);
-    NewFile(Path.Combine(appRoot, "library", "copies", "e1", "v1", "a.txt"), 128); Area("library", 528);
 
     var oldLog = NewFile(Path.Combine(appRoot, "logs", "app-old.jsonl"), 2048); SetAge(oldLog, 30);
     var oldLogFile = NewFile(Path.Combine(appRoot, "logs", "app-old.log"), 512); SetAge(oldLogFile, 40);
@@ -163,10 +161,9 @@ try
         "未选择站点数据范围时 cookie/历史不是目标");
     Check(!preview.Targets.Any(target => target.Path.StartsWith(Path.Combine(appRoot, "sessions"), StringComparison.OrdinalIgnoreCase)
         || target.Path.StartsWith(Path.Combine(appRoot, "pi-agent"), StringComparison.OrdinalIgnoreCase)
-        || target.Path.StartsWith(Path.Combine(appRoot, "library"), StringComparison.OrdinalIgnoreCase)
         || target.Path.StartsWith(Path.Combine(appRoot, "runtime"), StringComparison.OrdinalIgnoreCase)
         || target.Path.StartsWith(Path.Combine(appRoot, "exports"), StringComparison.OrdinalIgnoreCase)),
-        "会话/认证/资料/运行时/导出都不是清理目标");
+        "会话/认证/运行时/导出都不是清理目标");
     Check(preview.TotalBytes == 14336 + 2560, $"预览预计大小与目标实际大小一致（{preview.TotalBytes}）");
     Check(preview.TotalFiles == 5, "预览预计文件数与目标一致");
     Check(preview.AffectedAreaIds.SequenceEqual(new[] { "logs", "webview" }), "预览标明受影响区域");
@@ -176,7 +173,7 @@ try
     var protectedRoots = new[]
     {
         Path.Combine(appRoot, "sessions"), Path.Combine(appRoot, "pi-agent"), Path.Combine(appRoot, "runtime"),
-        Path.Combine(appRoot, "exports"), Path.Combine(appRoot, "library"),
+        Path.Combine(appRoot, "exports"),
     };
     var protectedBefore = Snapshot(protectedRoots);
     var settingsBefore = Snapshot(appRoot).Where(pair => !pair.Key.Contains("webview", StringComparison.OrdinalIgnoreCase)
@@ -279,7 +276,7 @@ try
     // ── G. 计量可取消 ───────────────────────────────────────────────────
     var cancelRoot = Path.Combine(work, "cancel");
     var cancelLayout = new AppDataLayout(cancelRoot);
-    var cancelCatalog = new StorageCatalog(cancelLayout, Path.Combine(cancelRoot, "webview"), Path.Combine(cancelRoot, "library"));
+    var cancelCatalog = new StorageCatalog(cancelLayout, Path.Combine(cancelRoot, "webview"));
     for (var index = 0; index < 2500; index++)
         NewFile(Path.Combine(cancelRoot, "webview", "EBWebView", "GrShaderCache", $"f{index:D4}.bin"), 1);
 
@@ -367,7 +364,7 @@ try
     var linkRoot = Path.Combine(work, "links");
     var outsideRoot = Path.Combine(work, "outside");
     var linkLayout = new AppDataLayout(linkRoot);
-    var linkCatalog = new StorageCatalog(linkLayout, Path.Combine(linkRoot, "webview"), Path.Combine(linkRoot, "library"));
+    var linkCatalog = new StorageCatalog(linkLayout, Path.Combine(linkRoot, "webview"));
     var linkWebview = Path.Combine(linkRoot, "webview");
     var linkCacheDir = Path.Combine(linkWebview, "EBWebView", "Default", "Cache");
     var linkShaderDir = Path.Combine(linkWebview, "EBWebView", "ShaderCache");
@@ -535,7 +532,7 @@ try
     // ── L. 执行时重新验证：旧预览不得删除已变化/不再过期的目标 ─────────────
     var staleRoot = Path.Combine(work, "stale");
     var staleLayout = new AppDataLayout(staleRoot);
-    var staleCatalog = new StorageCatalog(staleLayout, Path.Combine(staleRoot, "webview"), Path.Combine(staleRoot, "library"));
+    var staleCatalog = new StorageCatalog(staleLayout, Path.Combine(staleRoot, "webview"));
     var staleCleaner = new StorageCleaner(staleCatalog, new StorageRetentionPolicy(14), meter);
     var staleCacheDir = Path.Combine(staleRoot, "webview", "EBWebView", "GrShaderCache");
     var staleCacheDir2 = Path.Combine(staleRoot, "webview", "EBWebView", "ShaderCache");
@@ -616,7 +613,7 @@ try
     // ── I. 视图模型状态机 ───────────────────────────────────────────────
     var vmRoot = Path.Combine(work, "vm");
     var vmLayout = new AppDataLayout(vmRoot);
-    var vmCatalog = new StorageCatalog(vmLayout, Path.Combine(vmRoot, "webview"), Path.Combine(vmRoot, "library"));
+    var vmCatalog = new StorageCatalog(vmLayout, Path.Combine(vmRoot, "webview"));
     NewFile(Path.Combine(vmRoot, "settings.json"), 100);
     NewFile(Path.Combine(vmRoot, "sessions", "s.jsonl"), 500);
     NewFile(Path.Combine(vmRoot, "pi-agent", "auth.json"), 64);
@@ -682,7 +679,7 @@ try
 
     // 全新安装：数据根尚无内容时也要如实展示，不报错、不产生目标。
     var freshRoot = Path.Combine(work, "fresh");
-    var freshCatalog = new StorageCatalog(new AppDataLayout(freshRoot), Path.Combine(freshRoot, "webview"), Path.Combine(freshRoot, "library"));
+    var freshCatalog = new StorageCatalog(new AppDataLayout(freshRoot), Path.Combine(freshRoot, "webview"));
     using (var fresh = new StorageManagerViewModel(freshCatalog))
     {
         await fresh.MeasureAsync();
@@ -696,7 +693,7 @@ try
     // 取消计量：结果不发布，状态如实。
     var cancelVmRoot = Path.Combine(work, "vm-cancel");
     var cancelVmLayout = new AppDataLayout(cancelVmRoot);
-    var cancelVmCatalog = new StorageCatalog(cancelVmLayout, Path.Combine(cancelVmRoot, "webview"), Path.Combine(cancelVmRoot, "library"));
+    var cancelVmCatalog = new StorageCatalog(cancelVmLayout, Path.Combine(cancelVmRoot, "webview"));
     for (var index = 0; index < 2500; index++)
         NewFile(Path.Combine(cancelVmRoot, "webview", "EBWebView", "GrShaderCache", $"h{index:D4}.bin"), 1);
 
@@ -713,7 +710,7 @@ try
     // ── J. 无头页面冒烟 ─────────────────────────────────────────────────
     var pageRoot = Path.Combine(work, "page");
     var pageLayout = new AppDataLayout(pageRoot);
-    var pageCatalog = new StorageCatalog(pageLayout, Path.Combine(pageRoot, "webview"), Path.Combine(pageRoot, "library"));
+    var pageCatalog = new StorageCatalog(pageLayout, Path.Combine(pageRoot, "webview"));
     NewFile(Path.Combine(pageRoot, "settings.json"), 100);
     NewFile(Path.Combine(pageRoot, "sessions", "s.jsonl"), 500);
     var pageOldLog = NewFile(Path.Combine(pageRoot, "logs", "page-old.jsonl"), 400); SetAge(pageOldLog, 30);

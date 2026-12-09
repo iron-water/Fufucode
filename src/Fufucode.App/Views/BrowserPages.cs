@@ -28,7 +28,7 @@ internal sealed class BrowserPages(IMainWindowShell shell)
     /// </summary>
     internal bool OpenUrlInBrowser(string url)
     {
-        if (string.IsNullOrWhiteSpace(url)) return false;
+        if (!BuiltInBrowserSupport.IsSupportedOnCurrentOs || string.IsNullOrWhiteSpace(url)) return false;
         try
         {
             _shell.Dock.OpenDockPage("browser", DockZone.Right);
