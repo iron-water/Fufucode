@@ -88,7 +88,7 @@ public partial class MainWindow : Window
     private Fufucode.Core.Hosting.RemoteChatSession? _resyncWiredChat;
     private Action<Fufucode.Core.Hosting.HostSnapshot>? _resyncHandler;
     private IDisposable? _extensionUiWiring;
-    // AttachGlobalContext 的页面切换处理器：持引用以便换 VM/关闭时解除。
+    // Overlays.AttachGlobalContext 的页面切换处理器：持引用以便换 VM/关闭时解除。
     private PropertyChangedEventHandler? _globalVmPropertyChanged;
     private AppSettingsStore? _settingsStore;
     // 自测隔离：无头测试通过 Program.SelfTestDataRoot 指定数据根，同一根复用一份存储。
@@ -125,7 +125,7 @@ public partial class MainWindow : Window
         Core.Diagnostics.StartupProbe.Mark("window.workspace-shell", "dock/workbench pages registered");
         InitializeCaption();
         InitializeRowHover();
-        InitializeGlobalWorkspace();
+        Overlays.InitializeGlobalWorkspace();
         Core.Diagnostics.StartupProbe.Mark("window.global", "caption and global workspace ready");
         Appearance.InitializeCustomization();
         Core.Diagnostics.StartupProbe.Mark("window.customization", "customization/skin initialized");
@@ -257,7 +257,7 @@ public partial class MainWindow : Window
         Core.Diagnostics.StartupProbe.Mark("attach.workspace.begin", "workspace context");
         AttachWorkspaceContext(vm);
         Core.Diagnostics.StartupProbe.Mark("attach.workspace.done", "workspace context ready");
-        AttachGlobalContext(vm);
+        Overlays.AttachGlobalContext(vm);
         Core.Diagnostics.StartupProbe.Mark("attach.global.done", "global context ready");
         Sessions.InitializeSessionManagement();
         Core.Diagnostics.StartupProbe.Mark("attach.session-mgmt", "session management ready");
@@ -272,8 +272,8 @@ public partial class MainWindow : Window
         Core.Diagnostics.StartupProbe.Mark("attach.page-host", "page host updated");
 
         // 每个新 VM 只允许一条提交接线；旧 VM 的订阅随其输入对象一起丢弃。
-        vm.Input.SubmissionStarting += _notifications.BeginSubmission;
-        vm.Input.SubmissionRejected += _notifications.CancelSubmission;
+        vm.Input.SubmissionStarting += Overlays.Notifications.BeginSubmission;
+        vm.Input.SubmissionRejected += Overlays.Notifications.CancelSubmission;
     }
 
     /// <summary>设置页上下文（W2）：真实模式用 host.Manager.Settings（单一存储，Pi 启动读它）；
@@ -1566,9 +1566,9 @@ public partial class MainWindow : Window
             _shortcuts.Changed -= UpdateShortcutLabels;
             _storageManager.Dispose();
             _libraryService?.Dispose();
-            _palette.Dispose();
-            Infrastructure.NoticeHub.Shared.CornerRequested -= ShowCornerNotice;
-            _notifications.Dispose();
+            Overlays.Palette.Dispose();
+            Infrastructure.NoticeHub.Shared.CornerRequested -= Overlays.ShowCornerNotice;
+            Overlays.Notifications.Dispose();
             if (_workspaceSession is not null) _workspaceSession.Event -= OnWorkspaceSessionEvent;
             _vm?.WorkspacePanel.Dispose();
             _vm?.Sidebar.Dispose();

@@ -16,7 +16,7 @@ public partial class MainWindow
     private string _shortcutActionSignature = "";
     internal ShortcutManagerViewModel ShortcutsForTesting => _shortcuts;
     internal bool RouteShortcutForTesting(Key key, KeyModifiers modifiers) =>
-        HandleGlobalShortcut(new KeyEventArgs { Key = key, KeyModifiers = modifiers });
+        Overlays.HandleGlobalShortcut(new KeyEventArgs { Key = key, KeyModifiers = modifiers });
 
     private void InitializeShortcuts()
     {

@@ -82,6 +82,9 @@ public partial class MainWindow : IMainWindowShell
     private NotificationDeliveryModule? _noticeDelivery;
     internal NotificationDeliveryModule NoticeDelivery => _noticeDelivery ??= new(this);
 
+    private GlobalOverlays? _overlays;
+    internal GlobalOverlays Overlays => _overlays ??= new(this);
+
     private PluginPagesModule? _pluginPages;
     internal PluginPagesModule PluginPages => _pluginPages ??= new(this);
 
@@ -109,6 +112,9 @@ public partial class MainWindow : IMainWindowShell
     internal Task PromoteGraphSideChatForTestingAsync() => Graph.PromoteGraphSideChatForTestingAsync();
     internal NotificationDeliveryViewModel NotificationDeliveryForTesting => NoticeDelivery.NotificationDeliveryForTesting;
     internal Func<NotificationItemViewModel, Task<WindowsToastResult>>? WindowsNoticeDeliveryForTesting => NoticeDelivery.WindowsNoticeDeliveryForTesting;
+    internal bool NotificationCenterVisibleForTesting => Overlays.NotificationCenterVisibleForTesting;
+    internal NotificationCenterViewModel NotificationsForTesting => Overlays.NotificationsForTesting;
+    internal void OpenNotificationCenterOverlay() => Overlays.OpenNotificationCenterOverlay();
     internal Control SideChatHostForTesting => SideChat.SideChatHostForTesting;
 
     Task<string> IMainWindowShell.AcceptBrowserReferenceAsync(BrowserChatReference reference) => AcceptBrowserReferenceAsync(reference);
@@ -132,12 +138,16 @@ public partial class MainWindow : IMainWindowShell
     void IMainWindowShell.BuildActionSurfaces(WorkbenchAppearance settings) => Appearance.BuildActionSurfaces(settings);
     void IMainWindowShell.BuildSessionIsland() => BuildSessionIsland();
     bool IMainWindowShell.CanOpenDockPage(string id) => CanOpenDockPage(id);
+    Button IMainWindowShell.CaptionCommands => CaptionCommands;
     Button IMainWindowShell.CaptionNotifications => CaptionNotifications;
     Views.ChatPage IMainWindowShell.ChatPage => _chatPage;
     void IMainWindowShell.CheckSchedules(object? sender, EventArgs e) => CheckSchedules(sender, e);
     Grid IMainWindowShell.ChromeRoot => ChromeRoot;
     void IMainWindowShell.CloseDockPage(string id) => CloseDockPage(id);
     Task<bool> IMainWindowShell.ConfirmLeaveSettingsAsync() => ConfirmLeaveSettingsAsync();
+    Border IMainWindowShell.CornerNotice => CornerNotice;
+    PathIcon IMainWindowShell.CornerNoticeIcon => CornerNoticeIcon;
+    TextBlock IMainWindowShell.CornerNoticeText => CornerNoticeText;
     Border IMainWindowShell.CustomStatusBar => CustomStatusBar;
     StackPanel IMainWindowShell.CustomStatusLeft => CustomStatusLeft;
     StackPanel IMainWindowShell.CustomStatusRight => CustomStatusRight;
@@ -155,6 +165,10 @@ public partial class MainWindow : IMainWindowShell
     AppSettingsStore IMainWindowShell.EffectiveSettingsStore => EffectiveSettingsStore;
     AppExtensionHost? IMainWindowShell.ExtensionHostState { get => _extensionHost; set => _extensionHost = value; }
     FloatingDocks IMainWindowShell.FloatingDock => FloatingDock;
+    Grid IMainWindowShell.GlobalOverlay => GlobalOverlay;
+    ContentControl IMainWindowShell.GlobalOverlayHost => GlobalOverlayHost;
+    PropertyChangedEventHandler? IMainWindowShell.GlobalVmPropertyChanged { get => _globalVmPropertyChanged; set => _globalVmPropertyChanged = value; }
+    GraphWorkMode IMainWindowShell.Graph => Graph;
     bool IMainWindowShell.GraphEnabled => Graph.GraphEnabled;
     void IMainWindowShell.HideStartupOverlay() => HideStartupOverlay();
     RealSessionHost? IMainWindowShell.Host { get => _host; set => _host = value; }
@@ -169,11 +183,14 @@ public partial class MainWindow : IMainWindowShell
     Task IMainWindowShell.NameSessionAfterFirstTurnAsync(MainViewModel vm) => NameSessionAfterFirstTurnAsync(vm);
     Task IMainWindowShell.NavigateWorkspaceAsync(AppPage page) => NavigateWorkspaceAsync(page);
     Task IMainWindowShell.NewChatAsync() => NewChatAsync();
-    NotificationCenterViewModel IMainWindowShell.Notifications => _notifications;
-    Views.NotificationCenterView IMainWindowShell.NotificationsView => _notificationsView;
+    NotificationDeliveryModule IMainWindowShell.NoticeDelivery => NoticeDelivery;
+    Border IMainWindowShell.NotificationPrompt => NotificationPrompt;
+    NotificationCenterViewModel IMainWindowShell.Notifications => Overlays.Notifications;
+    Views.NotificationCenterView IMainWindowShell.NotificationsView => Overlays.NotificationsView;
     void IMainWindowShell.OnCustomizedTurnSettled(MainViewModel vm) => OnCustomizedTurnSettled(vm);
     void IMainWindowShell.OnPluginPageStateChanged(object? sender, EventArgs e) => OnPluginPageStateChanged(sender, e);
     void IMainWindowShell.OpenDockPage(string id, DockZone target) => OpenDockPage(id, target);
+    Task IMainWindowShell.OpenExtensionMarketAsync() => OpenExtensionMarketAsync();
     Task IMainWindowShell.OpenProjectAsync() => OpenProjectAsync();
     AppOptions IMainWindowShell.Options { get => _options; set => _options = value; }
     MainWindow IMainWindowShell.Owner => this;
@@ -185,17 +202,20 @@ public partial class MainWindow : IMainWindowShell
     void IMainWindowShell.RefreshNotificationFocus() => NoticeDelivery.RefreshNotificationFocus();
     void IMainWindowShell.RefreshWorkModeSurfaces() => RefreshWorkModeSurfaces();
     void IMainWindowShell.Register(string id, string title, string group, string shortcut, string description, Func<Task> action, Func<string?>? disabled, bool hideWhenUnavailable) => Register(id, title, group, shortcut, description, action, disabled, hideWhenUnavailable);
+    void IMainWindowShell.RegisterBrowserActions() => RegisterBrowserActions();
     void IMainWindowShell.RegisterWorkbenchActions() => RegisterWorkbenchActions();
     void IMainWindowShell.RenderDockPages() => RenderDockPages();
     void IMainWindowShell.RenderOverview() => RenderOverview();
     bool IMainWindowShell.Restarting => _restarting;
+    void IMainWindowShell.RestoreFocus(Control? control) => RestoreFocus(control);
     void IMainWindowShell.RestoreGraphDraft(InputViewModel input, string sessionId) => Graph.RestoreGraphDraft(input, sessionId);
     bool IMainWindowShell.RouteConfiguredShortcut(KeyEventArgs e, Control? focused) => RouteConfiguredShortcut(e, focused);
     void IMainWindowShell.SaveModulePreferences() => SaveModulePreferences();
     void IMainWindowShell.SaveWorkspaceDimensions() => SaveWorkspaceDimensions();
     SessionManagementCommands IMainWindowShell.Sessions => Sessions;
     SessionOverview IMainWindowShell.SessionsOverview => SessionsOverview;
-    void IMainWindowShell.SetNotificationPromptVisible(bool visible) => SetNotificationPromptVisible(visible);
+    void IMainWindowShell.SetBrowserOcclusion(bool value) => SetBrowserOcclusion(value);
+    void IMainWindowShell.SetNotificationPromptVisible(bool visible) => Overlays.SetNotificationPromptVisible(visible);
     Views.SettingsPage IMainWindowShell.SettingsPage => _settingsPage;
     AppPage IMainWindowShell.SettingsReturnPage { get => _settingsReturnPage; set => _settingsReturnPage = value; }
     ShortcutAction[] IMainWindowShell.ShortcutActions => _shortcutActions;

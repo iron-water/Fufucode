@@ -23,6 +23,14 @@ namespace Fufucode.App;
 
 public partial class MainWindow
 {
+    private readonly AppActionRegistry _actions = new();
+    public AppActionRegistry ActionsForTesting => _actions;
+    internal Task ExecuteWorkbenchActionAsync(string id) => _actions.ExecuteAsync(id);
+    private void Register(string id, string title, string group, string shortcut, string description,
+        Func<Task> action, Func<string?>? disabled = null, bool hideWhenUnavailable = false) =>
+        _actions.Register(new(id, title, group, shortcut, description, action,
+            () => ModeActionUnavailable(id) ?? disabled?.Invoke(), false,
+            hideWhenUnavailable || IsDockPageAction(id) || id.StartsWith("graph.", StringComparison.Ordinal) || id.StartsWith("session.", StringComparison.Ordinal)));
     private string _branchLabel = "Git：未查询";
     private SessionPresentation _mockPresentation = new();
     private readonly List<(string? Session, AppPage Page)> _navigationHistory = new();

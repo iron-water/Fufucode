@@ -87,12 +87,16 @@ internal interface IMainWindowShell
     void BuildActionSurfaces(WorkbenchAppearance settings);
     void BuildSessionIsland();
     bool CanOpenDockPage(string id);
+    Button CaptionCommands { get; }
     Button CaptionNotifications { get; }
     Views.ChatPage ChatPage { get; }
     void CheckSchedules(object? sender, EventArgs e);
     Grid ChromeRoot { get; }
     void CloseDockPage(string id);
     Task<bool> ConfirmLeaveSettingsAsync();
+    Border CornerNotice { get; }
+    PathIcon CornerNoticeIcon { get; }
+    TextBlock CornerNoticeText { get; }
     Border CustomStatusBar { get; }
     StackPanel CustomStatusLeft { get; }
     StackPanel CustomStatusRight { get; }
@@ -110,6 +114,10 @@ internal interface IMainWindowShell
     AppSettingsStore EffectiveSettingsStore { get; }
     AppExtensionHost? ExtensionHostState { get; set; }
     FloatingDocks FloatingDock { get; }
+    Grid GlobalOverlay { get; }
+    ContentControl GlobalOverlayHost { get; }
+    PropertyChangedEventHandler? GlobalVmPropertyChanged { get; set; }
+    GraphWorkMode Graph { get; }
     bool GraphEnabled { get; }
     void HideStartupOverlay();
     RealSessionHost? Host { get; set; }
@@ -124,11 +132,14 @@ internal interface IMainWindowShell
     Task NameSessionAfterFirstTurnAsync(MainViewModel vm);
     Task NavigateWorkspaceAsync(AppPage page);
     Task NewChatAsync();
+    NotificationDeliveryModule NoticeDelivery { get; }
+    Border NotificationPrompt { get; }
     NotificationCenterViewModel Notifications { get; }
     Views.NotificationCenterView NotificationsView { get; }
     void OnCustomizedTurnSettled(MainViewModel vm);
     void OnPluginPageStateChanged(object? sender, EventArgs e);
     void OpenDockPage(string id, DockZone target);
+    Task OpenExtensionMarketAsync();
     Task OpenProjectAsync();
     AppOptions Options { get; set; }
     MainWindow Owner { get; }
@@ -141,16 +152,19 @@ internal interface IMainWindowShell
     void RefreshWorkModeSurfaces();
     void Register(string id, string title, string group, string shortcut, string description,
         Func<Task> action, Func<string?>? disabled = null, bool hideWhenUnavailable = false);
+    void RegisterBrowserActions();
     void RegisterWorkbenchActions();
     void RenderDockPages();
     void RenderOverview();
     bool Restarting { get; }
+    void RestoreFocus(Control? control);
     void RestoreGraphDraft(InputViewModel input, string sessionId);
     bool RouteConfiguredShortcut(KeyEventArgs e, Control? focused);
     void SaveModulePreferences();
     void SaveWorkspaceDimensions();
     SessionManagementCommands Sessions { get; }
     SessionOverview SessionsOverview { get; }
+    void SetBrowserOcclusion(bool value);
     void SetNotificationPromptVisible(bool visible);
     Views.SettingsPage SettingsPage { get; }
     AppPage SettingsReturnPage { get; set; }

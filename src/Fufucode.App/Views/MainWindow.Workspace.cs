@@ -1000,7 +1000,7 @@ public partial class MainWindow
         if (Views.TableLightboxOverlay.IsOpen(this)) return;
         if (e.Key == Key.Escape && Docks().Select(dock => dock.CancelDrag()).ToArray().Any(canceled => canceled))
         { UpdateDockDropTarget(null); e.Handled = true; return; }
-        if (HandleGlobalShortcut(e)) { e.Handled = true; return; }
+        if (Overlays.HandleGlobalShortcut(e)) { e.Handled = true; return; }
         if (e.Key == Key.Escape && _leftDrawerOpen) { ToggleDock(DockZone.Left); e.Handled = true; }
         else if (e.Key == Key.Escape && IsRightDrawerForTesting && _rightDrawerOpen) { ToggleDock(DockZone.Right); e.Handled = true; }
     }

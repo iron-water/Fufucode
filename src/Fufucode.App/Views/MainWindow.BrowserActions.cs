@@ -15,7 +15,7 @@ public partial class MainWindow
 {
     private Views.BrowserView? _browserActionTarget;
     private Views.BrowserView? BrowserActionTarget => _browserActionTarget ??
-        FindBrowser(_overlayReturnFocus ?? FocusManager?.GetFocusedElement() as Control) ??
+        FindBrowser(Overlays.OverlayReturnFocus ?? FocusManager?.GetFocusedElement() as Control) ??
         (_workbenchPages.ContainsKey("browser") ? _workbenchPages["browser"].Content as Views.BrowserView : null);
     private static Views.BrowserView? FindBrowser(Control? control) => control as Views.BrowserView ??
         control?.GetVisualAncestors().OfType<Views.BrowserView>().FirstOrDefault();
