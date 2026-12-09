@@ -717,7 +717,11 @@ public sealed class BrowserRelayNativeHost : IAsyncDisposable
                     arguments = argsEl
                 }, ct).ConfigureAwait(false);
 
-                using var timeout = new CancellationTokenSource(ReverseCommandTimeout);
+                var requestedMs = argsEl.ValueKind == JsonValueKind.Object &&
+                                  argsEl.TryGetProperty("timeoutMs", out var tEl) &&
+                                  tEl.TryGetInt32(out var ms) ? ms : 0;
+                var cmdTimeout = TimeSpan.FromMilliseconds(Math.Clamp(requestedMs > 0 ? requestedMs + 10_000 : (int)ReverseCommandTimeout.TotalMilliseconds, 60_000, 120_000));
+                using var timeout = new CancellationTokenSource(cmdTimeout);
                 using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, timeout.Token);
                 return await tcs.Task.WaitAsync(linked.Token).ConfigureAwait(false);
             }

@@ -91,6 +91,37 @@ internal static class ExternalBrowserBridgeTests
                   (blockedError.GetString() ?? string.Empty).Contains("禁止访问", StringComparison.Ordinal),
                 "站点权限为禁止时外部动作被真实拒绝");
 
+            var tools = new Fufucode.Extensions.BrowserUse.BrowserUseTools(null, server);
+            check(tools.Definitions.Any(d => d.Name == Fufucode.Extensions.BrowserUse.BrowserUseTools.ExternalCdpTool),
+                "外部浏览器桥暴露 external_browser_cdp 工具");
+
+            settings = settings with { DefaultBrowsePermission = "allow", EnableFullCdpAccess = false };
+            var cdpDenied = tools.ExecuteAsync(new Fufucode.Core.Backend.PureToolCall(
+                "ext-cdp-0",
+                Fufucode.Extensions.BrowserUse.BrowserUseTools.ExternalCdpTool,
+                "{\"method\":\"Accessibility.getFullAXTree\"}"),
+                System.Threading.CancellationToken.None).GetAwaiter().GetResult();
+            check(!cdpDenied.Success && cdpDenied.Content.Contains("完整 CDP", StringComparison.Ordinal),
+                "完整 CDP 关闭时 external_browser_cdp 被拒绝");
+
+            settings = settings with { DefaultBrowsePermission = "allow", EnableFullCdpAccess = true };
+            server.ApprovalHandler = (_, _) => Task.FromResult(true);
+            var cdpExec = tools.ExecuteAsync(new Fufucode.Core.Backend.PureToolCall(
+                "ext-cdp-1",
+                Fufucode.Extensions.BrowserUse.BrowserUseTools.ExternalCdpTool,
+                "{\"method\":\"Accessibility.getFullAXTree\",\"params\":{\"depth\":1}}"),
+                System.Threading.CancellationToken.None);
+            var cdpCommand = GetJson(http, "/api/next", "test-token");
+            check(cdpCommand.GetProperty("action").GetString() == "cdp" &&
+                  cdpCommand.GetProperty("arguments").GetProperty("method").GetString() == "Accessibility.getFullAXTree",
+                "external_browser_cdp 经由外部桥下发 action='cdp'");
+            Send(http, HttpMethod.Post, "/api/result",
+                "{\"id\":" + JsonSerializer.Serialize(cdpCommand.GetProperty("id").GetString()) + ",\"ok\":true,\"result\":{\"ok\":true,\"nodes\":[]}}",
+                "test-token");
+            var cdpToolRes = cdpExec.GetAwaiter().GetResult();
+            check(cdpToolRes.Success && cdpToolRes.Content.Contains("nodes", StringComparison.Ordinal),
+                "external_browser_cdp 正常接收并回传结果");
+
             var stopped = Send(http, HttpMethod.Get, "/api/status", null, null);
             check(stopped.Status == HttpStatusCode.OK, "停止前服务仍可查询");
         }

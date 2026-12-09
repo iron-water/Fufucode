@@ -3,19 +3,44 @@ import { redactText, redactUrl, requiresExtensionConfirmation } from "../shared/
 import { detectDevSiteContext } from "../shared/selectors";
 import { attachRpcServer } from "../shared/rpc";
 import type { InspectProResult, PendingConfirmationRequest, RelayHostEndpoint, ShortcutWorkflow } from "../shared/protocol";
+import type { TabGroupColor } from "./tab-groups";
 import { NativeRelayClient } from "./native-relay";
 import { callHostHttp, discoverAllHosts, loadRemoteProfiles, pairHostWithCode, saveRemoteProfiles, toWebSocketUrl } from "./remote-relay";
-import { ensureScriptInjected, ensureTabInChatGroup, ensureTabStateHydrated, findSessionTab, getTabOwner, isRestrictedTabUrl, listOpenTabs, notifyUser, openOrFocusFullTab, overlayCall, setTabOwner } from "./tab-groups";
-import { captureVisibleTabPng, encodeFramesToGif, getRunScreenshots, recordRunScreenshot, runInspectProPick, runRegionCapturePick } from "./capture";
-import { evaluateInTabViaDebugger, getTabDiagnostics, initDebuggerListeners, toggleErrorCapture } from "./debugger-host";
+import {
+  clearWorkingTab,
+  ensureScriptInjected,
+  ensureTabInChatGroup,
+  ensureTabStateHydrated,
+  findSessionTab,
+  getTabOwner,
+  groupTabsExplicit,
+  isRestrictedTabUrl,
+  listOpenTabs,
+  notifyUser,
+  openOrFocusFullTab,
+  overlayCall,
+  removeTabClean,
+  restoreWorkingOverlayIfNeeded,
+  setTabOwner,
+  setWorkingTab,
+  tabToBrief,
+  ungroupTabsExplicit
+} from "./tab-groups";
+import { encodeFramesToGif, getRunScreenshots, runInspectProPick, runRegionCapturePick } from "./capture";
+import { adoptOrphanDebuggers, detachDebugger, evaluateInTabViaDebugger, getTabDiagnostics, initDebuggerListeners, setDebuggerCallbacks, toggleErrorCapture } from "./debugger-host";
+import { initDownloadListeners, setDownloadEventListener } from "./downloads";
+import { runCdpEnhancedAction, waitForTabNavigation } from "./cdp-actions";
 import { appendRecordedStep, clearTeachRecording, deleteShortcut, ensureTeachHydrated, getTeachState, initScheduleListener, listShortcuts, saveShortcut, setTeachListener, startTeachRecording, stopTeachRecording, syncAllShortcutAlarms, synthesizeShortcutPrompt } from "./teach";
 
 const PENDING_DRAFTS_KEY = "fufucode.pendingDrafts.v1";
+const KEEPALIVE_ALARM = "fufucode-relay-keepalive";
+const RELAY_CAPS = ["dom", "cdp", "aria", "screenshot", "debugger", "downloads", "emulation", "cookies", "inspect-pro", "tab-groups", "tabs"];
 
 const nativeRelay = new NativeRelayClient();
 const panelPorts = new Set<chrome.runtime.Port>();
 let hostsCache: RelayHostEndpoint[] = [], selectedHostId: string | null = null, activeSessionId: string | null = null, activeProjectPath: string | null = null;
 let reverseWs: WebSocket | null = null, reverseHostId: string | null = null, lpAbort: AbortController | null = null;
+let reverseReconnectTimer: ReturnType<typeof setTimeout> | null = null, reverseBackoffMs = 1000;
 let sessionWs: WebSocket | null = null, sessionWsKey: string | null = null;
 let hydrateOnce: Promise<void> | null = null;
 const lastSeqMap = new Map<string, number>();
@@ -84,22 +109,6 @@ async function ensureHydrated() {
   await hydrateOnce;
 }
 
-async function waitForTabComplete(tabId: number, timeoutMs = 8000): Promise<chrome.tabs.Tab | null> {
-  const cur = await chrome.tabs.get(tabId).catch(() => null);
-  if (!cur || cur.status === "complete") return cur;
-  return new Promise((resolve) => {
-    const timer = setTimeout(() => { chrome.tabs.onUpdated.removeListener(onUpd); void chrome.tabs.get(tabId).catch(() => null).then(resolve); }, timeoutMs);
-    const onUpd = (id: number, info: chrome.tabs.TabChangeInfo, tab: chrome.tabs.Tab) => {
-      if (id === tabId && info.status === "complete") {
-        clearTimeout(timer);
-        chrome.tabs.onUpdated.removeListener(onUpd);
-        resolve(tab);
-      }
-    };
-    chrome.tabs.onUpdated.addListener(onUpd);
-  });
-}
-
 async function proxyRpcWithHost<T = unknown>(host: RelayHostEndpoint | null, method: string, httpPath: string, nativeAction: string, nativeParams: Record<string, unknown> = {}, httpBody?: unknown): Promise<T> {
   if (!host) throw new Error("尚未连接 Fufucode 宿主");
   return host.hostType === "native" ? nativeRelay.request<T>(nativeAction, nativeParams) : callHostHttp<T>(host, method, httpPath, httpBody);
@@ -124,18 +133,49 @@ async function refreshHosts() {
   return hostsCache;
 }
 
-const closeReverse = () => { reverseHostId = null; try { reverseWs?.close(); } catch {} reverseWs = null; lpAbort?.abort(); lpAbort = null; };
+const closeReverse = () => {
+  reverseHostId = null;
+  if (reverseReconnectTimer) { clearTimeout(reverseReconnectTimer); reverseReconnectTimer = null; }
+  reverseBackoffMs = 1000;
+  try { reverseWs?.close(); } catch {}
+  reverseWs = null;
+  lpAbort?.abort(); lpAbort = null;
+};
 const closeSessionWs = () => { sessionWsKey = null; try { sessionWs?.close(); } catch {} sessionWs = null; };
+
+function pushReverseTelemetry(t: string, payload: Record<string, unknown>) {
+  if (reverseWs?.readyState === WebSocket.OPEN) {
+    try { reverseWs.send(JSON.stringify({ t, ...payload })); } catch { /* ignore */ }
+  }
+}
+
+function scheduleReverseReconnect(host: RelayHostEndpoint) {
+  if (reverseHostId !== host.id || reverseReconnectTimer) return;
+  const delay = reverseBackoffMs;
+  reverseBackoffMs = Math.min(10_000, reverseBackoffMs * 2);
+  reverseReconnectTimer = setTimeout(() => {
+    reverseReconnectTimer = null;
+    if (reverseHostId === host.id && (!reverseWs || reverseWs.readyState > WebSocket.OPEN)) {
+      void connectReverse(host);
+    }
+  }, delay);
+}
 
 async function connectReverse(host: RelayHostEndpoint) {
   if (reverseHostId === host.id && reverseWs && reverseWs.readyState <= WebSocket.OPEN) return;
-  closeReverse(); reverseHostId = host.id;
+  const keepBackoff = reverseHostId === host.id;
+  if (!keepBackoff) reverseBackoffMs = 1000;
+  if (reverseReconnectTimer) { clearTimeout(reverseReconnectTimer); reverseReconnectTimer = null; }
+  try { reverseWs?.close(); } catch {}
+  reverseHostId = host.id;
+  lpAbort?.abort(); lpAbort = null;
   try {
     const clientId = await getClientInstanceId();
     if (reverseHostId !== host.id) return;
     const ws = new WebSocket(toWebSocketUrl(host.url, "/api/reverse-browser"), host.token ? ["fufucode", host.token] : ["fufucode"]);
     reverseWs = ws;
     ws.onopen = async () => {
+      reverseBackoffMs = 1000;
       const tabs = await listOpenTabs().catch(() => []);
       ws.send(JSON.stringify({
         t: "handshake",
@@ -144,7 +184,8 @@ async function connectReverse(host: RelayHostEndpoint) {
         browserVersion: "MV3",
         tabCount: tabs.length,
         activeUrl: tabs.find((t) => t.active)?.url || "",
-        capabilities: ["dom", "screenshot", "debugger", "inspect-pro", "tab-groups", "tabs"]
+        capabilities: RELAY_CAPS,
+        tabs
       }));
       broadcast({ t: "host:reverseState", connected: true });
     };
@@ -155,16 +196,28 @@ async function connectReverse(host: RelayHostEndpoint) {
         else await callHostHttp(host, "POST", "/api/result", { id: m.id, ok, result, error }).catch(() => {});
       });
     };
-    ws.onclose = () => { if (reverseWs === ws) { reverseWs = null; broadcast({ t: "host:reverseState", connected: false }); if (reverseHostId === host.id) void startLongPoll(host); } };
-  } catch { void startLongPoll(host); }
+    ws.onclose = () => {
+      if (reverseWs === ws) {
+        reverseWs = null;
+        broadcast({ t: "host:reverseState", connected: false });
+        if (reverseHostId === host.id) {
+          scheduleReverseReconnect(host);
+          void startLongPoll(host);
+        }
+      }
+    };
+  } catch {
+    scheduleReverseReconnect(host);
+    void startLongPoll(host);
+  }
 }
 
 async function startLongPoll(host: RelayHostEndpoint) {
   lpAbort?.abort(); const ac = (lpAbort = new AbortController());
   const clientId = await getClientInstanceId();
   const browserName = navigator.userAgent.includes("Edg/") ? "Edge" : "Chrome";
-  try { await callHostHttp(host, "POST", "/api/extension/handshake", { clientId, browser: browserName, browserVersion: "MV3", capabilities: ["dom", "screenshot", "tabs"] }); } catch { return; }
-  while (!ac.signal.aborted && reverseHostId === host.id) {
+  try { await callHostHttp(host, "POST", "/api/extension/handshake", { clientId, browser: browserName, browserVersion: "MV3", capabilities: RELAY_CAPS }); } catch { return; }
+  while (!ac.signal.aborted && reverseHostId === host.id && reverseWs?.readyState !== WebSocket.OPEN) {
     try {
       const r = await fetch(`${host.url}/api/next`, { headers: host.token ? { Authorization: `Bearer ${host.token}` } : {}, signal: ac.signal });
       const cmd = r.ok ? JSON.parse((await r.text()) || "null") : null;
@@ -234,13 +287,21 @@ async function runReverseCommand(action: string, rawArgs: Record<string, unknown
     if (act === "tabs") {
       return reply(true, { ok: true, tabs: await listOpenTabs() });
     }
+    if (act === "group_tabs") {
+      const ids = Array.isArray(args.tabIds) ? args.tabIds.map(Number) : [];
+      return reply(true, await groupTabsExplicit(ids, typeof args.title === "string" ? args.title : undefined, typeof args.color === "string" ? (args.color as TabGroupColor) : undefined));
+    }
+    if (act === "ungroup_tabs") {
+      const ids = Array.isArray(args.tabIds) ? args.tabIds.map(Number) : [];
+      return reply(true, await ungroupTabsExplicit(ids));
+    }
     if (act === "open_tab") {
       const url = String(args.url || "");
       if (!/^https?:\/\//i.test(url)) return reply(false, null, "仅允许 http/https 地址");
       const created = await chrome.tabs.create({ url, active: args.active !== false });
       if (created.id) {
         await ensureTabInChatGroup(created.id, sessionKey);
-        if (args.wait !== false) await waitForTabComplete(created.id, 8000);
+        if (args.wait !== false) await waitForTabNavigation(created.id, String(args.waitUntil || "load"), Number(args.timeoutMs) || 8000);
       }
       const finalTab = created.id ? await chrome.tabs.get(created.id).catch(() => created) : created;
       return reply(true, { ok: true, tabId: finalTab?.id, url: redactUrl(finalTab?.url || url), title: finalTab?.title || "" });
@@ -260,7 +321,8 @@ async function runReverseCommand(action: string, rawArgs: Record<string, unknown
       if (!Number.isFinite(tid)) return reply(false, null, "缺少有效的 tabId");
       const tabOwner = getTabOwner(tid);
       if (tabOwner && tabOwner !== sessionKey) return reply(false, null, `标签页正被另一会话 (${tabOwner}) 占用`);
-      await chrome.tabs.remove(tid);
+      await detachDebugger(tid).catch(() => {});
+      await removeTabClean(tid);
       return reply(true, { ok: true, closedTabId: tid });
     }
 
@@ -271,15 +333,33 @@ async function runReverseCommand(action: string, rawArgs: Record<string, unknown
     }
 
     if (act === "open_url" || act === "navigate") {
+      const navDir = String(args.direction || args.action || (args.url ? "goto" : "")).toLowerCase();
+      if (navDir === "back" || navDir === "forward" || navDir === "reload") {
+        if (!tab?.id || isRestrictedTabUrl(tab.url)) return reply(false, null, "无可用的非受保护标签页");
+        const activeOwner = getTabOwner(tab.id);
+        if (activeOwner && activeOwner !== sessionKey) return reply(false, null, `目标标签页正被另一会话 (${activeOwner}) 占用`);
+        const gLabel = await ensureTabInChatGroup(tab.id, sessionKey);
+        await setWorkingTab(tab.id, `Fufucode · ${navDir}`, gLabel);
+        try {
+          const res = await runCdpEnhancedAction(tab as chrome.tabs.Tab & { id: number }, navDir, args, sessionKey);
+          return reply(res.ok !== false, res, res.error);
+        } finally { await clearWorkingTab(tab.id); }
+      }
       const url = String(args.url || "");
       if (!/^https?:\/\//i.test(url)) return reply(false, null, "仅允许 http/https 地址");
       const activeOwner = tab?.id ? getTabOwner(tab.id) : null;
       const shouldCreate = !tab?.id || isRestrictedTabUrl(tab.url) || (activeOwner && activeOwner !== sessionKey);
       tab = shouldCreate ? await chrome.tabs.create({ url, active: true }) : ((await chrome.tabs.update(tab!.id!, { url })) ?? tab);
       if (tab?.id) {
-        await ensureTabInChatGroup(tab.id, sessionKey);
-        await waitForTabComplete(tab.id, 8000);
-        tab = await chrome.tabs.get(tab.id).catch(() => tab);
+        const navTabId = tab.id;
+        const gLabel = await ensureTabInChatGroup(navTabId, sessionKey);
+        await setWorkingTab(navTabId, `Fufucode · navigate`, gLabel);
+        try {
+          await waitForTabNavigation(navTabId, String(args.waitUntil || "load"), Number(args.timeoutMs) || 12_000);
+          tab = await chrome.tabs.get(navTabId).catch(() => tab);
+        } finally {
+          await clearWorkingTab(navTabId);
+        }
       }
       return reply(true, { ok: true, tabId: tab?.id, url: redactUrl(tab?.url || url), title: tab?.title || "" });
     }
@@ -290,11 +370,12 @@ async function runReverseCommand(action: string, rawArgs: Record<string, unknown
       return reply(false, null, `目标标签页正被另一会话 (${existingOwner}) 占用，请使用 open_tab 新建标签页或在面板点击「接管」。`);
     }
 
-    // Pre-inspect resolved DOM target (e.g. { ref } / (x,y)) so dangerous buttons cannot bypass keyword/submit checks.
+    // Pre-inspect resolved DOM target (e.g. { ref } / (x,y) / aria-ref / text/ selector) so dangerous buttons cannot bypass keyword/submit checks.
     let peek: { found: boolean; selector?: string; text?: string; type?: string; isSubmitLike?: boolean } | undefined;
-    if (["click", "type", "fill", "input", "press_key", "key", "submit"].includes(act)) {
+    if (["click", "dblclick", "rightclick", "drag", "type", "fill", "input", "press_key", "key", "submit"].includes(act)) {
       await ensureScriptInjected(tab.id, ["content/dom-agent.js"]);
-      peek = (await chrome.scripting.executeScript({ target: { tabId: tab.id }, args: [args], func: (b: Record<string, unknown>) => window.__fufucodeDomAgent?.peekTarget(b) ?? { found: false } }))?.[0]?.result as typeof peek;
+      const targetArgs = act === "drag" ? { selector: args.fromSelector ?? args.toSelector, ref: args.fromRef ?? args.toRef, x: args.fromX ?? args.toX, y: args.fromY ?? args.toY } : args;
+      peek = (await chrome.scripting.executeScript({ target: { tabId: tab.id }, args: [targetArgs], func: (b: Record<string, unknown>) => window.__fufucodeDomAgent?.peekTarget(b) ?? { found: false } }))?.[0]?.result as typeof peek;
     }
 
     const risk = requiresExtensionConfirmation({
@@ -314,25 +395,23 @@ async function runReverseCommand(action: string, rawArgs: Record<string, unknown
         return reply(true, { ok: false, needsConfirmation: true, reason: risk.reason, text: peek?.text || risk.reason, url: redactUrl(tab.url || "") });
       }
       if (!preApproved || risk.highRisk) {
-        const approved = await waitConfirm(tab.id, tab.windowId, tab.url || "", action, risk.reason, `${action} ${JSON.stringify(args).slice(0, 120)}`);
+        const summary = typeof args.method === "string"
+          ? `${action} ${args.method} ${JSON.stringify(args.params ?? {}).slice(0, 80)}`
+          : Array.isArray(args.files)
+            ? `${action} ${(args.files as unknown[]).join(", ").slice(0, 100)}`
+            : `${action} ${JSON.stringify(args).slice(0, 120)}`;
+        const approved = await waitConfirm(tab.id, tab.windowId, tab.url || "", action, risk.reason, summary);
         if (!approved) return reply(false, null, `扩展侧安全拦截：${risk.reason}`);
       }
     }
 
     const gLabel = await ensureTabInChatGroup(tab.id, sessionKey);
-    await overlayCall(tab.id, { t: "overlay:showWorking", label: `Fufucode · ${action}`, groupLabel: gLabel });
+    await setWorkingTab(tab.id, `Fufucode · ${action}`, gLabel);
     try {
-      if (act === "screenshot") {
-        const image = await captureVisibleTabPng(tab.id);
-        await recordRunScreenshot(sessionKey, image);
-        return reply(true, { ok: true, url: redactUrl(tab.url || ""), title: tab.title || "", image });
-      }
-      if (act === "evaluate") return reply(true, { ok: true, value: await evaluateInTabViaDebugger(tab.id, String(args.script || args.expression || "")) });
-      await ensureScriptInjected(tab.id, ["content/dom-agent.js"]);
-      const res = (await chrome.scripting.executeScript({ target: { tabId: tab.id }, args: [action, args], func: (a: string, b: Record<string, unknown>) => window.__fufucodeDomAgent?.performAction(a, b) }))?.[0]?.result as { ok?: boolean; error?: string; point?: { x: number; y: number } } | undefined;
-      if (res?.point) await overlayCall(tab.id, { t: "overlay:pointerClick", x: res.point.x, y: res.point.y, label: action });
-      return reply(res?.ok !== false, res ?? { ok: true }, res?.error);
-    } finally { await overlayCall(tab.id, { t: "overlay:hideWorking" }); }
+      if (act === "evaluate") return reply(true, { ok: true, value: await evaluateInTabViaDebugger(tab.id, String(args.script || args.expression || ""), typeof args.sessionId === "string" ? args.sessionId : undefined) });
+      const res = await runCdpEnhancedAction(tab as chrome.tabs.Tab & { id: number }, action, args, sessionKey);
+      return reply(res.ok !== false, res, res.error);
+    } finally { await clearWorkingTab(tab.id); }
   } catch (e) { await reply(false, null, e instanceof Error ? e.message : String(e)); }
 }
 
@@ -451,6 +530,29 @@ export type BackgroundRpc = typeof rpcHandlers;
 
 chrome.sidePanel?.setPanelBehavior?.({ openPanelOnActionClick: true }).catch(() => {});
 initDebuggerListeners();
+initDownloadListeners();
+setDebuggerCallbacks({
+  onCdpEvent: (ev) => pushReverseTelemetry("cdpEvent", ev),
+  onDetached: (tabId, reason) => pushReverseTelemetry("cdpDetached", { tabId, reason })
+});
+setDownloadEventListener((event, payload) => pushReverseTelemetry(event, { payload }));
+void adoptOrphanDebuggers();
+
+chrome.alarms?.create?.(KEEPALIVE_ALARM, { periodInMinutes: 0.5 });
+chrome.alarms?.onAlarm?.addListener((alarm) => {
+  if (alarm.name !== KEEPALIVE_ALARM) return;
+  void ensureHydrated().then(() => {
+    const h = getHost();
+    if (h && h.hostType !== "native") {
+      if (reverseWs?.readyState === WebSocket.OPEN) {
+        pushReverseTelemetry("ping", { ts: Date.now() });
+      } else {
+        void connectReverse(h);
+      }
+    }
+  });
+});
+
 setTeachListener(() => broadcast({ t: "teach:state", state: getTeachState() }));
 nativeRelay.onStateChanged = (connected, error) => broadcast({ t: "native:state", connected, error });
 nativeRelay.onEvent = (ev) => { lastSeqMap.set(ev.sessionId, ev.seq); broadcast({ t: "relay:frame", sessionId: ev.sessionId, frame: { seq: ev.seq, t: ev.eventType, payload: ev.payload, ts: ev.timestampUtc } }); };
@@ -465,6 +567,14 @@ chrome.notifications.onClicked.addListener((notifId) => {
 
 chrome.runtime.onConnect.addListener((port) => {
   if (port.name === "fufucode-panel") { panelPorts.add(port); port.onDisconnect.addListener(() => panelPorts.delete(port)); }
+});
+chrome.tabs.onCreated.addListener((t) => pushReverseTelemetry("tabCreated", { tab: tabToBrief(t) }));
+chrome.tabs.onRemoved.addListener((tabId) => pushReverseTelemetry("tabRemoved", { tabId }));
+chrome.tabs.onUpdated.addListener((tabId, info, t) => {
+  if (info.status === "complete") void restoreWorkingOverlayIfNeeded(tabId);
+  if (info.status || info.url || info.title || info.discarded !== undefined) {
+    pushReverseTelemetry("tabUpdated", { tab: tabToBrief(t) });
+  }
 });
 chrome.tabs.onActivated.addListener((i) => chrome.tabs.get(i.tabId).then((t) => broadcast({ t: "tab:activeChanged", tab: { tabId: t.id, title: t.title || "", url: redactUrl(t.url || ""), siteContext: detectDevSiteContext(t.url) } })).catch(() => {}));
 

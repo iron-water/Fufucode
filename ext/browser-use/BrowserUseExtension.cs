@@ -32,6 +32,8 @@ public sealed class BrowserUseTools : ICapabilityProvider
     public const string ExternalStateTool = "external_browser_state";
     /// <summary>设备自带浏览器的通用动作工具；action 取值见 <see cref="ExternalBrowserActions"/>。</summary>
     public const string ExternalActionTool = "external_browser_action";
+    /// <summary>设备自带浏览器的原始 CDP 协议直通工具（需开启完整 CDP 权限并确认）。</summary>
+    public const string ExternalCdpTool = "external_browser_cdp";
 
     private const string CdpSchema =
         "{\"type\":\"object\",\"properties\":{\"method\":{\"type\":\"string\",\"description\":\"CDP 方法名，例如 Runtime.evaluate。\"}," +
@@ -88,10 +90,19 @@ public sealed class BrowserUseTools : ICapabilityProvider
 
     private const string ExternalActionSchema =
         "{\"type\":\"object\",\"properties\":{" +
-        "\"action\":{\"type\":\"string\",\"enum\":[\"navigate\",\"click\",\"type\",\"scroll\",\"hover\",\"key\",\"select\",\"wait\",\"get_dom\",\"screenshot\",\"evaluate\",\"tabs\",\"activate_tab\",\"open_tab\",\"close_tab\"]," +
+        "\"action\":{\"type\":\"string\",\"enum\":[\"state\",\"aria_snapshot\",\"navigate\",\"back\",\"forward\",\"reload\",\"click\",\"dblclick\",\"rightclick\",\"drag\",\"hover\",\"type\",\"fill\",\"clear\",\"scroll\",\"key\",\"select\",\"wait\",\"upload\",\"dialog\",\"get_dom\",\"screenshot\",\"pdf\",\"console\",\"network\",\"downloads\",\"download\",\"cookies\",\"storage\",\"emulate\",\"evaluate\",\"cdp\",\"cdp_targets\",\"cdp_detach\",\"tabs\",\"activate_tab\",\"open_tab\",\"close_tab\",\"group_tabs\",\"ungroup_tabs\"]," +
         "\"description\":\"要执行的设备浏览器动作。\"}," +
-        "\"arguments\":{\"type\":\"object\",\"description\":\"动作参数，例如 url、selector、ref、text、clear、x/y、deltaX/deltaY、direction、key、ctrl/shift/alt/meta、value、timeoutMs、maxText、maxHtml、tabId、script。\"}}," +
+        "\"arguments\":{\"type\":\"object\",\"description\":\"动作参数，例如 url、direction、waitUntil、selector、ref、x/y、fromSelector/toSelector、text、clear、submit、key、ctrl/shift/alt/meta、button、clickCount、value/values、files、accept、promptText、timeoutMs、waitForText、waitForUrl、loadState、fullPage、clip、format、maxDepth、op、kind、filter、errorsOnly、limit、cookies、viewport、userAgent、timezone、locale、geolocation、offline、colorScheme、network、filename、origin、allow、method、params、sessionId、tabId、tabIds、title、color、script。\"}}," +
         "\"required\":[\"action\"]}";
+
+    private const string ExternalCdpSchema =
+        "{\"type\":\"object\",\"properties\":{" +
+        "\"method\":{\"type\":\"string\",\"description\":\"CDP 方法名，例如 Page.navigate、DOM.getDocument、Accessibility.getFullAXTree、Input.dispatchMouseEvent。\"}," +
+        "\"params\":{\"type\":\"object\",\"description\":\"CDP 方法参数对象。\"}," +
+        "\"tabId\":{\"type\":\"integer\",\"description\":\"可选目标 Chrome 标签页 ID。\"}," +
+        "\"sessionId\":{\"type\":\"string\",\"description\":\"可选 OOPIF 子帧 flattened sessionId。\"}," +
+        "\"clearForeignFrames\":{\"type\":\"boolean\",\"description\":\"仅在明确授权时移除第三方冲突扩展 iframe。\"}}," +
+        "\"required\":[\"method\"]}";
 
     /// <summary>只声明接上了桥的那一侧工具：没有内置浏览器就不声明内置浏览器工具。</summary>
     public BrowserUseTools(BrowserUseBridge? bridge, ExternalBrowserBridge? externalBridge)
@@ -120,10 +131,11 @@ public sealed class BrowserUseTools : ICapabilityProvider
         }
         if (externalBridge is not null)
         {
-            tools.Add(new(ExternalStateTool, "读取设备自带浏览器（Chrome/Edge）的当前页签、地址、标题与连接状态。", ExternalStateSchema));
+            tools.Add(new(ExternalStateTool, "读取设备自带浏览器（Chrome/Edge）的当前页签、地址、标题、弹窗与交互元素状态。", ExternalStateSchema));
             tools.Add(new(ExternalActionTool,
-                "在设备自带浏览器中执行动作（导航、点击、输入、滚动、悬停、按键、选择、等待、读取 DOM、截图、求值、页签管理）。",
+                "在设备自带浏览器中执行全套 Chrome/CDP 控制（导航/前进后退刷新、isTrusted 点击/双击/右键/拖拽/输入/按键/选择、文件上传、JS 弹窗处理、ARIA 树快照、全页或元素截图、PDF 导出、控制台/网络日志、下载管理、Cookie/Storage、设备模拟、多页签分组管理等）。",
                 ExternalActionSchema));
+            tools.Add(new(ExternalCdpTool, "通过 Chrome DevTools Protocol 在设备自带浏览器标签页或 OOPIF 子帧直接调用底层 CDP 方法。", ExternalCdpSchema));
         }
         Definitions = tools;
         Capabilities = tools.Select(d => ExtensionToolScopeExtensions.Tool(d.Name, d.Description, d.ParametersJsonSchema, ExecuteAsync)).ToArray();
@@ -150,6 +162,7 @@ public sealed class BrowserUseTools : ICapabilityProvider
             {
                 ExternalStateTool => await ExternalStateAsync(call, cancellationToken).ConfigureAwait(false),
                 ExternalActionTool => await ExternalActionAsync(call, arguments, cancellationToken).ConfigureAwait(false),
+                ExternalCdpTool => await ExternalCdpAsync(call, arguments, cancellationToken).ConfigureAwait(false),
                 _ when Bridge is null => new PureToolResult(call.Id, false, "内置浏览器控制尚未接线到真实浏览器宿主。"),
                 CdpTool => await CallCdpAsync(call, arguments, cancellationToken).ConfigureAwait(false),
                 EvaluateTool => await EvaluateAsync(call, arguments, cancellationToken).ConfigureAwait(false),
@@ -205,6 +218,21 @@ public sealed class BrowserUseTools : ICapabilityProvider
             ? argsElement.GetRawText()
             : "{}";
         var payload = await ExternalBridge.ExecuteAsync(action, args, cancellationToken).ConfigureAwait(false);
+        return new PureToolResult(call.Id, !IsErrorPayload(payload), payload);
+    }
+
+    private async Task<PureToolResult> ExternalCdpAsync(PureToolCall call, string arguments, CancellationToken cancellationToken)
+    {
+        if (ExternalBridge is null)
+            return new PureToolResult(call.Id, false, "设备自带浏览器控制桥尚未接线。");
+        using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(arguments) ? "{}" : arguments);
+        var root = doc.RootElement;
+        if (root.ValueKind != JsonValueKind.Object ||
+            !root.TryGetProperty("method", out var methodElement) ||
+            methodElement.ValueKind != JsonValueKind.String ||
+            methodElement.GetString() is not { Length: > 0 } method)
+            return new PureToolResult(call.Id, false, "参数错误：'external_browser_cdp' 需要 method。");
+        var payload = await ExternalBridge.ExecuteAsync(ExternalBrowserActions.Cdp, root.GetRawText(), cancellationToken).ConfigureAwait(false);
         return new PureToolResult(call.Id, !IsErrorPayload(payload), payload);
     }
 

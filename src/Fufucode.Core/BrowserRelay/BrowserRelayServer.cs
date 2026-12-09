@@ -79,6 +79,7 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
     }
 
     public event Action? StatusChanged;
+    public event Action<string, string, JsonElement>? ReverseTelemetryReceived;
 
     public BrowserRelayDeviceStore Devices => _devices;
     public BrowserRelaySessionService? Sessions => _sessions;
@@ -422,8 +423,10 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
         var sourceClient = target is not null ? target.BrowserId : _clientId;
         var address = !string.IsNullOrWhiteSpace(targetUrl) ? targetUrl : sourceUrl;
         var gate = target is not null ? target.Gate : _executeGate;
+        var requestedTimeoutMs = ReadInt(args, "timeoutMs");
+        var commandTimeoutMs = Math.Clamp(requestedTimeoutMs > 0 ? requestedTimeoutMs + 10_000 : 45_000, 45_000, 120_000);
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _cts?.Token ?? CancellationToken.None);
-        lifetime.CancelAfter(TimeSpan.FromSeconds(60));
+        lifetime.CancelAfter(TimeSpan.FromMilliseconds(commandTimeoutMs + 30_000));
         var token = lifetime.Token;
 
         string? Denial()
@@ -449,9 +452,12 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
             {
                 return "设备浏览器页面或连接已改变，请重新请求。";
             }
-            if (action == ExternalBrowserActions.Evaluate && AllowEvaluate?.Invoke() == false)
-                return "完整 CDP 访问权限未开启，不能执行任意 JavaScript。";
-            if (action == ExternalBrowserActions.Screenshot && ScreenshotPolicy?.Invoke() == "never")
+            if ((string.Equals(action, ExternalBrowserActions.Evaluate, StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(action, ExternalBrowserActions.Cdp, StringComparison.OrdinalIgnoreCase)) &&
+                AllowEvaluate?.Invoke() == false)
+                return "完整 CDP 访问权限未开启，不能执行底层 CDP 或任意 JavaScript。";
+            if (string.Equals(action, ExternalBrowserActions.Screenshot, StringComparison.OrdinalIgnoreCase) &&
+                ScreenshotPolicy?.Invoke() == "never")
                 return "截图策略为“从不”。";
             return null;
         }
@@ -477,9 +483,15 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
                 if (Denial() is { } queued) return Error(queued);
                 var perm = SitePermissionEvaluator?.Invoke(address) ?? "approval";
                 var ssMode = ScreenshotPolicy?.Invoke() ?? "ask";
-                var needsApproval = action == ExternalBrowserActions.Evaluate ||
+                var highRiskAction = action.Equals(ExternalBrowserActions.Evaluate, StringComparison.OrdinalIgnoreCase) ||
+                    action.Equals(ExternalBrowserActions.Cdp, StringComparison.OrdinalIgnoreCase) ||
+                    action.Equals(ExternalBrowserActions.Upload, StringComparison.OrdinalIgnoreCase) ||
+                    action.Equals("file_upload", StringComparison.OrdinalIgnoreCase) ||
+                    action.Equals(ExternalBrowserActions.Cookies, StringComparison.OrdinalIgnoreCase) ||
+                    action.Equals(ExternalBrowserActions.Dialog, StringComparison.OrdinalIgnoreCase);
+                var needsApproval = highRiskAction ||
                     perm != "allow" ||
-                    (action == ExternalBrowserActions.Screenshot && ssMode == "ask");
+                    (string.Equals(action, ExternalBrowserActions.Screenshot, StringComparison.OrdinalIgnoreCase) && ssMode == "ask");
                 if (needsApproval && !await ApproveAsync(action).ConfigureAwait(false))
                     return Error("外部浏览器动作未获批准。");
                 if (Denial() is { } postApprove) return Error(postApprove);
@@ -487,7 +499,7 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
                 var owner = ApprovalOwnerResolver?.Invoke();
                 var preApproved = needsApproval || string.Equals(ExecutionModeResolver?.Invoke(), "manual", StringComparison.OrdinalIgnoreCase);
                 var dispatchArgs = WithControlMeta(args, owner, preApproved, confirmed: false);
-                var result = await DispatchCommandAsync(action, dispatchArgs, target, token).ConfigureAwait(false);
+                var result = await DispatchCommandAsync(action, dispatchArgs, target, commandTimeoutMs, token).ConfigureAwait(false);
                 using (var resp = JsonDocument.Parse(result))
                 {
                     if (resp.RootElement.ValueKind == JsonValueKind.Object &&
@@ -498,7 +510,7 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
                         if (!await ApproveAsync("敏感操作：" + reasonText, isEscalation: true).ConfigureAwait(false))
                             return Error("用户拒绝了敏感操作。");
                         if (Denial() is { } postSensitive) return Error(postSensitive);
-                        result = await DispatchCommandAsync(action, WithControlMeta(args, owner, preApproved: true, confirmed: true), target, token).ConfigureAwait(false);
+                        result = await DispatchCommandAsync(action, WithControlMeta(args, owner, preApproved: true, confirmed: true), target, commandTimeoutMs, token).ConfigureAwait(false);
                     }
                 }
                 token.ThrowIfCancellationRequested();
@@ -517,7 +529,7 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
         }
     }
 
-    private async Task<string> DispatchCommandAsync(string action, string args, BrowserClientState? target, CancellationToken cancellationToken)
+    private async Task<string> DispatchCommandAsync(string action, string args, BrowserClientState? target, int timeoutMs, CancellationToken cancellationToken)
     {
         var id = Guid.NewGuid().ToString("N");
         var tcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -565,11 +577,11 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
                 return Error("外部浏览器桥命令队列不可用。");
 
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeout.CancelAfter(TimeSpan.FromSeconds(45));
+            timeout.CancelAfter(TimeSpan.FromMilliseconds(timeoutMs));
             try { return await tcs.Task.WaitAsync(timeout.Token).ConfigureAwait(false); }
             catch (OperationCanceledException)
             {
-                return Error($"外部浏览器动作 {action} 超时（扩展未在 45 秒内回传结果）。");
+                return Error($"外部浏览器动作 {action} 超时（扩展未在 {Math.Round(timeoutMs / 1000.0)} 秒内回传结果）。");
             }
         }
         finally { _pending.TryRemove(id, out _); }
@@ -1005,6 +1017,36 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
             {
                 _socketBrowserIds.TryGetValue(socketId, out var browserId);
                 CompleteReverseCommand(raw, browserId);
+                return;
+            }
+            if (t is "ping" or "tabCreated" or "tabUpdated" or "tabRemoved" or "download" or "cdpEvent" or "cdpDetached")
+            {
+                var now = DateTimeOffset.UtcNow;
+                _lastSeenUtc = now;
+                _socketBrowserIds.TryGetValue(socketId, out var browserId);
+                if (browserId is not null && _browsers.TryGetValue(browserId, out var state))
+                {
+                    lock (state.Sync)
+                    {
+                        state.LastSeenUtc = now;
+                        if ((t is "tabUpdated" or "tabCreated") &&
+                            root.TryGetProperty("tab", out var tabEl) &&
+                            tabEl.ValueKind == JsonValueKind.Object &&
+                            tabEl.TryGetProperty("active", out var actEl) && actEl.ValueKind == JsonValueKind.True &&
+                            tabEl.TryGetProperty("url", out var urlEl) && urlEl.ValueKind == JsonValueKind.String)
+                        {
+                            var u = urlEl.GetString();
+                            if (!string.IsNullOrWhiteSpace(u))
+                            {
+                                state.ActiveUrl = u;
+                                state.LastHost = HostOf(u) ?? state.LastHost;
+                                _lastUrl = u;
+                                _lastHost = state.LastHost ?? _lastHost;
+                            }
+                        }
+                    }
+                }
+                if (t != "ping") ReverseTelemetryReceived?.Invoke(browserId ?? "default", t, root.Clone());
             }
         }
         catch { }

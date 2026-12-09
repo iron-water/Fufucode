@@ -75,11 +75,19 @@ export function requiresExtensionConfirmation(p: {
   const dom = isSensitiveUrl(p.url, p.customSensitiveDomains);
   if (dom.sensitive) return { required: true, highRisk: true, reason: `敏感域名保护命中 "${dom.matchedPattern}"` };
   if (act === "evaluate" || act === "eval") return { required: true, highRisk: true, reason: "远程执行页面 JavaScript (evaluate)" };
-  if (act === "submit" || Boolean(p.argumentsObj?.submit) || p.isSubmitLike || (act === "click" && (p.targetType || "").toLowerCase() === "submit")) {
+  if (act === "cdp") {
+    const method = typeof p.argumentsObj?.method === "string" && p.argumentsObj.method ? p.argumentsObj.method : "unknown";
+    return { required: true, highRisk: true, reason: `远程调用底层 CDP (${method})` };
+  }
+  if (act === "cookies") return { required: true, highRisk: true, reason: "读取或修改站点 Cookies" };
+  if (act === "upload" || act === "file_upload") return { required: true, highRisk: true, reason: "上传本地文件" };
+  if (act === "dialog" && p.argumentsObj?.accept !== false && String(p.argumentsObj?.decision || "").toLowerCase() !== "dismiss") {
+    return { required: true, highRisk: true, reason: "确认网页弹窗 (dialog accept)" };
+  }
+  if (act === "submit" || Boolean(p.argumentsObj?.submit) || p.isSubmitLike || ((act === "click" || act === "dblclick") && (p.targetType || "").toLowerCase() === "submit")) {
     return { required: true, highRisk: true, reason: "触发表单提交 (submit)" };
   }
-  if (act === "upload" || act === "file_upload") return { required: true, highRisk: true, reason: "上传本地文件" };
-  if (act === "click" || act === "press_key" || act === "key") {
+  if (act === "click" || act === "dblclick" || act === "rightclick" || act === "drag" || act === "press_key" || act === "key") {
     const hint = `${p.selector ?? ""} ${p.targetText ?? ""}`.toLowerCase();
     const kw = SENSITIVE_ACTION_KEYWORDS.find((w) => hint.includes(w));
     if (kw) return { required: true, highRisk: true, reason: `目标控件含高风险动作 "${kw}"` };

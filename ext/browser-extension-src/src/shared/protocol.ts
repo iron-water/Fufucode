@@ -37,6 +37,10 @@ export interface TabBrief {
   active?: boolean;
   windowId?: number;
   pinned?: boolean;
+  discarded?: boolean;
+  groupId?: number;
+  status?: string;
+  openerTabId?: number;
   inChatKey?: string | null;
 }
 

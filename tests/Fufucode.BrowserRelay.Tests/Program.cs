@@ -452,6 +452,93 @@ await RunCaseAsync("8. BrowserRelayServer strips spoofed confirm/owner tags, rou
     finally { CleanupTempDir(temp); }
 });
 
+await RunCaseAsync("9. OMP parity: BrowserRelayServer cdp + AllowEvaluate gate + upload/cookies approval + telemetry push", async () =>
+{
+    var temp = CreateTempDir();
+    try
+    {
+        var layout = new AppDataLayout(temp);
+        var devices = new BrowserRelayDeviceStore(layout);
+        var (code, _) = devices.GeneratePairingCode();
+        var paired = devices.TryPair(code, "ParityExt", null);
+        var cdpAllowed = false;
+        var approvalCount = 0;
+
+        await using var server = new BrowserRelayServer(layout, devices)
+        {
+            IsExternalBrowserEnabled = () => true,
+            AllowEvaluate = () => cdpAllowed,
+            ScreenshotPolicy = () => "allow",
+            SitePermissionEvaluator = _ => "allow",
+            ApprovalHandler = (_, _) => { approvalCount++; return Task.FromResult(true); }
+        };
+        var telemetryEvents = new List<string>();
+        server.ReverseTelemetryReceived += (_, kind, _) => telemetryEvents.Add(kind);
+        Assert(await server.StartAsync(0, IPAddress.Loopback), "relay started");
+
+        using var ws = new ClientWebSocket();
+        ws.Options.AddSubProtocol("fufucode");
+        ws.Options.AddSubProtocol(paired.Token!);
+        await ws.ConnectAsync(new Uri($"ws://127.0.0.1:{server.Port}/api/reverse-browser"), CancellationToken.None);
+        await ws.SendAsync(Encoding.UTF8.GetBytes("{\"t\":\"handshake\",\"clientId\":\"parity-ext\",\"browser\":\"Chrome\",\"tabCount\":1}"),
+            WebSocketMessageType.Text, true, CancellationToken.None);
+        await Task.Delay(50);
+
+        // Push tabUpdated telemetry -> updates LastPageHost and fires ReverseTelemetryReceived
+        await ws.SendAsync(Encoding.UTF8.GetBytes("{\"t\":\"tabUpdated\",\"tab\":{\"tabId\":7,\"active\":true,\"url\":\"https://github.com/fufucode\"}}"),
+            WebSocketMessageType.Text, true, CancellationToken.None);
+        await Task.Delay(50);
+        Assert(server.LastPageHost == "github.com" && telemetryEvents.Contains("tabUpdated"), "WS telemetry updates host & emits event");
+
+        // Blocked when AllowEvaluate == false (before calling approval handler)
+        var deniedJson = await server.ExecuteAsync(Fufucode.Core.Extensions.ExternalBrowserActions.Cdp,
+            "{\"method\":\"Page.captureScreenshot\"}");
+        Assert(deniedJson.Contains("完整 CDP", StringComparison.Ordinal) && approvalCount == 0,
+            "external cdp refused when full CDP disabled without approval prompt");
+
+        // Enable full CDP and roundtrip both cdp & upload through approval + WS
+        cdpAllowed = true;
+        var buf = new byte[16 * 1024];
+        var execTask = server.ExecuteAsync(Fufucode.Core.Extensions.ExternalBrowserActions.Cdp,
+            "{\"method\":\"Accessibility.getFullAXTree\",\"params\":{\"depth\":2}}");
+        var msg = await ws.ReceiveAsync(buf, CancellationToken.None);
+        using var cmdDoc = JsonDocument.Parse(Encoding.UTF8.GetString(buf, 0, msg.Count));
+        Assert(approvalCount == 1, "cdp triggers host approval even when site permission is allow");
+        Assert(cmdDoc.RootElement.GetProperty("action").GetString() == "cdp" &&
+               cmdDoc.RootElement.GetProperty("arguments").GetProperty("method").GetString() == "Accessibility.getFullAXTree",
+            "cdp passes method & params across relay WS");
+
+        var cmdId = cmdDoc.RootElement.GetProperty("id").GetString()!;
+        await ws.SendAsync(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
+        {
+            t = "result",
+            id = cmdId,
+            ok = true,
+            result = new { ok = true, result = new { nodes = new[] { new { role = "RootWebArea" } } } }
+        })), WebSocketMessageType.Text, true, CancellationToken.None);
+        var res = await execTask;
+        Assert(res.Contains("RootWebArea", StringComparison.Ordinal), "cdp returns CDP result");
+
+        var uploadTask = server.ExecuteAsync(Fufucode.Core.Extensions.ExternalBrowserActions.Upload,
+            "{\"selector\":\"input[type=file]\",\"files\":[\"C:/tmp/a.txt\"]}");
+        var msgUp = await ws.ReceiveAsync(buf, CancellationToken.None);
+        using var upDoc = JsonDocument.Parse(Encoding.UTF8.GetString(buf, 0, msgUp.Count));
+        Assert(approvalCount == 2 && upDoc.RootElement.GetProperty("action").GetString() == "upload", "upload triggers approval");
+        await ws.SendAsync(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
+        {
+            t = "result",
+            id = upDoc.RootElement.GetProperty("id").GetString()!,
+            ok = true,
+            result = new { ok = true, uploadedCount = 1 }
+        })), WebSocketMessageType.Text, true, CancellationToken.None);
+        var upRes = await uploadTask;
+        Assert(upRes.Contains("uploadedCount", StringComparison.Ordinal), "upload result returned");
+
+        await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "ok", CancellationToken.None);
+    }
+    finally { CleanupTempDir(temp); }
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed.");
 return failed == 0 ? 0 : 1;
 

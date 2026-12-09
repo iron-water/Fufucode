@@ -226,9 +226,15 @@ internal sealed class HostBrowserRelayService : IAsyncDisposable
             if (string.Equals(mode, "manual", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(mode, "full", StringComparison.OrdinalIgnoreCase))
                 return true;
-            if (string.Equals(mode, "auto", StringComparison.OrdinalIgnoreCase) &&
-                !string.Equals(request.Action, ExternalBrowserActions.Evaluate, StringComparison.OrdinalIgnoreCase) &&
-                !request.Action.StartsWith("screenshot", StringComparison.OrdinalIgnoreCase))
+            var isProtected =
+                string.Equals(request.Action, ExternalBrowserActions.Evaluate, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(request.Action, ExternalBrowserActions.Cdp, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(request.Action, ExternalBrowserActions.Upload, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(request.Action, "file_upload", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(request.Action, ExternalBrowserActions.Cookies, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(request.Action, ExternalBrowserActions.Dialog, StringComparison.OrdinalIgnoreCase) ||
+                request.Action.StartsWith("screenshot", StringComparison.OrdinalIgnoreCase);
+            if (string.Equals(mode, "auto", StringComparison.OrdinalIgnoreCase) && !isProtected)
                 return true;
         }
 

@@ -27,19 +27,43 @@ public abstract class ExternalBrowserBridge
 public static class ExternalBrowserActions
 {
     public const string State = "state";
+    public const string AriaSnapshot = "aria_snapshot";
     public const string Navigate = "navigate";
+    public const string Back = "back";
+    public const string Forward = "forward";
+    public const string Reload = "reload";
     public const string Click = "click";
+    public const string DoubleClick = "dblclick";
+    public const string RightClick = "rightclick";
+    public const string Drag = "drag";
     public const string Type = "type";
+    public const string Fill = "fill";
+    public const string Clear = "clear";
     public const string Scroll = "scroll";
     public const string Hover = "hover";
     public const string Key = "key";
     public const string Select = "select";
     public const string Wait = "wait";
+    public const string Upload = "upload";
+    public const string Dialog = "dialog";
     public const string GetDom = "get_dom";
     public const string Screenshot = "screenshot";
+    public const string Pdf = "pdf";
+    public const string Console = "console";
+    public const string Network = "network";
+    public const string Downloads = "downloads";
+    public const string Download = "download";
+    public const string Cookies = "cookies";
+    public const string Storage = "storage";
+    public const string Emulate = "emulate";
     public const string Evaluate = "evaluate";
+    public const string Cdp = "cdp";
+    public const string CdpTargets = "cdp_targets";
+    public const string CdpDetach = "cdp_detach";
     public const string Tabs = "tabs";
     public const string ActivateTab = "activate_tab";
     public const string OpenTab = "open_tab";
     public const string CloseTab = "close_tab";
+    public const string GroupTabs = "group_tabs";
+    public const string UngroupTabs = "ungroup_tabs";
 }

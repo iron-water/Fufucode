@@ -4,6 +4,7 @@ import { redactUrl } from "../shared/redaction";
 const TAB_STATE_KEY = "fufucode.tabState.v1";
 const tabOwners = new Map<number, string>();
 const chatGroups = new Map<string, number>();
+const workingTabs = new Map<number, { label: string; groupLabel?: string; at: number }>();
 let lastNotifAt = 0;
 let hydratePromise: Promise<void> | null = null;
 
@@ -14,6 +15,7 @@ export function ensureTabStateHydrated(): Promise<void> {
       const stored = (await chrome.storage.session.get(TAB_STATE_KEY))[TAB_STATE_KEY] as {
         owners?: Record<string, string>;
         groups?: Record<string, number>;
+        working?: Record<string, { label: string; groupLabel?: string; at: number }>;
       } | undefined;
       if (stored?.owners) {
         for (const [k, v] of Object.entries(stored.owners)) {
@@ -26,6 +28,13 @@ export function ensureTabStateHydrated(): Promise<void> {
           if (typeof v === "number") chatGroups.set(k, v);
         }
       }
+      if (stored?.working) {
+        const now = Date.now();
+        for (const [k, v] of Object.entries(stored.working)) {
+          const id = Number(k);
+          if (Number.isFinite(id) && v && now - (v.at || 0) < 120_000) workingTabs.set(id, v);
+        }
+      }
     } catch { /* ignore */ }
   })();
   return hydratePromise;
@@ -35,7 +44,8 @@ function persistTabState() {
   void chrome.storage.session.set({
     [TAB_STATE_KEY]: {
       owners: Object.fromEntries([...tabOwners.entries()].map(([k, v]) => [String(k), v])),
-      groups: Object.fromEntries(chatGroups.entries())
+      groups: Object.fromEntries(chatGroups.entries()),
+      working: Object.fromEntries([...workingTabs.entries()].map(([k, v]) => [String(k), v]))
     }
   }).catch(() => {});
 }
@@ -109,14 +119,111 @@ export async function ensureTabInChatGroup(tabId: number, chatKey: string, label
   } catch { persistTabState(); return undefined; }
 }
 
+export async function setWorkingTab(tabId: number, label: string, groupLabel?: string) {
+  workingTabs.set(tabId, { label, groupLabel, at: Date.now() });
+  persistTabState();
+  await overlayCall(tabId, { t: "overlay:showWorking", label, groupLabel });
+}
+
+export async function clearWorkingTab(tabId: number) {
+  workingTabs.delete(tabId);
+  persistTabState();
+  await overlayCall(tabId, { t: "overlay:hideWorking" });
+}
+
+export async function clearAllWorkingTabs() {
+  const ids = [...workingTabs.keys()];
+  workingTabs.clear();
+  persistTabState();
+  await Promise.all(ids.map((id) => overlayCall(id, { t: "overlay:hideWorking" })));
+}
+
+export async function restoreWorkingOverlayIfNeeded(tabId: number) {
+  await ensureTabStateHydrated();
+  const state = workingTabs.get(tabId);
+  if (!state) return;
+  if (Date.now() - state.at > 120_000) {
+    workingTabs.delete(tabId);
+    persistTabState();
+    return;
+  }
+  await overlayCall(tabId, { t: "overlay:showWorking", label: state.label, groupLabel: state.groupLabel });
+}
+
+export type TabGroupColor = chrome.tabGroups.UpdateProperties["color"];
+
+export async function groupTabsExplicit(tabIds: number[], title?: string, color?: TabGroupColor) {
+  const validIds = [...new Set(tabIds.filter((id) => Number.isFinite(id)))];
+  if (!validIds.length) throw new Error("缺少有效的 tabIds");
+  const tabs = (await Promise.all(validIds.map((id) => chrome.tabs.get(id).catch(() => null)))).filter((t): t is chrome.tabs.Tab & { id: number } => Boolean(t?.id));
+  const byWindow = new Map<number, number[]>();
+  for (const t of tabs) {
+    const wid = t.windowId ?? -1;
+    const arr = byWindow.get(wid) ?? [];
+    arr.push(t.id);
+    byWindow.set(wid, arr);
+  }
+  const groupIds: number[] = [];
+  for (const [windowId, ids] of byWindow.entries()) {
+    const gid = await chrome.tabs.group(windowId >= 0 ? { tabIds: ids, createProperties: { windowId } } : { tabIds: ids });
+    if (title || color) {
+      await chrome.tabGroups.update(gid, {
+        ...(title ? { title: title.slice(0, 32) } : {}),
+        ...(color ? { color } : {})
+      }).catch(() => {});
+    }
+    groupIds.push(gid);
+  }
+  return { ok: true, groupIds, tabIds: tabs.map((t) => t.id) };
+}
+
+export async function ungroupTabsExplicit(tabIds: number[]) {
+  const validIds = [...new Set(tabIds.filter((id) => Number.isFinite(id)))];
+  if (!validIds.length) throw new Error("缺少有效的 tabIds");
+  await chrome.tabs.ungroup(validIds as [number, ...number[]]);
+  return { ok: true, ungrouped: validIds };
+}
+
+export async function removeTabClean(tabId: number) {
+  await chrome.tabs.ungroup(tabId).catch(() => {});
+  let lastErr: unknown;
+  for (let i = 0; i < 3; i++) {
+    try {
+      await chrome.tabs.remove(tabId);
+      workingTabs.delete(tabId);
+      tabOwners.delete(tabId);
+      persistTabState();
+      return;
+    } catch (e) {
+      lastErr = e;
+      if (i < 2) await new Promise((r) => setTimeout(r, 80 * (i + 1)));
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
+}
+
+export function tabToBrief(t: chrome.tabs.Tab): TabBrief {
+  return {
+    tabId: t.id ?? -1,
+    title: t.title || t.url || `Tab ${t.id}`,
+    url: redactUrl(t.url || ""),
+    favIconUrl: t.favIconUrl,
+    active: t.active,
+    windowId: t.windowId,
+    pinned: t.pinned,
+    discarded: t.discarded,
+    groupId: t.groupId,
+    status: t.status,
+    openerTabId: t.openerTabId,
+    inChatKey: typeof t.id === "number" ? (tabOwners.get(t.id) ?? null) : null
+  };
+}
+
 export async function listOpenTabs(): Promise<TabBrief[]> {
   await ensureTabStateHydrated();
   return (await chrome.tabs.query({}))
     .filter((t): t is chrome.tabs.Tab & { id: number } => typeof t.id === "number")
-    .map((t) => ({
-      tabId: t.id, title: t.title || t.url || `Tab ${t.id}`, url: redactUrl(t.url || ""),
-      favIconUrl: t.favIconUrl, active: t.active, windowId: t.windowId, pinned: t.pinned, inChatKey: tabOwners.get(t.id) ?? null
-    }));
+    .map(tabToBrief);
 }
 
 export async function openOrFocusFullTab() {
@@ -131,5 +238,6 @@ export async function openOrFocusFullTab() {
 }
 
 chrome.tabs.onRemoved.addListener((id) => {
-  if (tabOwners.delete(id)) persistTabState();
+  const changed = tabOwners.delete(id) || workingTabs.delete(id);
+  if (changed) persistTabState();
 });
