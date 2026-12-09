@@ -1334,7 +1334,7 @@ internal sealed partial class TuiController
                         "image/gif" => "gif",
                         _ => "png"
                     };
-                    ProjectImage.TryInspect(bytes, mime, out var width, out var height, out var format, out var decoded);
+                    ModelImage.TryInspect(bytes, mime, out var width, out var height, out var format, out var decoded);
                     var preview = decoded is not null
                         ? ProjectImage.CreatePreview(decoded)
                         : ProjectImage.CreatePreview(bytes, mime);

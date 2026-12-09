@@ -7,7 +7,7 @@ using System.Xml.Linq;
 using SkiaSharp;
 using Svg.Skia;
 
-namespace Fufucode.Fui;
+namespace Fufucode.Imaging;
 
 internal sealed record DecodedImage(byte[] Rgba, int Width, int Height, string FormatLabel);
 
@@ -16,6 +16,8 @@ internal sealed record DecodedImage(byte[] Rgba, int Width, int Height, string F
 // Farbfeld, CUR), SkiaSharp (+ EXIF orientation) and Windows WIC (TIFF, JXL, HEIC/HEIF, AVIF, JXR, DDS, RAW).
 internal static class ImageDecoder
 {
+    /// <summary>与 FUI 单条消息附件上限一致：更大的输入不解码。</summary>
+    internal const int MaxInputBytes = 10 * 1024 * 1024;
     internal const int MaxDimension = 16384;
     internal const long MaxPixels = 64_000_000;
     internal static ReadOnlySpan<byte> JxlContainerSignature => [0, 0, 0, 12, 0x4a, 0x58, 0x4c, 0x20, 0x0d, 0x0a, 0x87, 0x0a];
@@ -23,7 +25,7 @@ internal static class ImageDecoder
     internal static DecodedImage? TryDecode(ReadOnlySpan<byte> bytes, string? mimeHint = null,
         int targetMaxWidth = 0, int targetMaxHeight = 0)
     {
-        if (bytes.IsEmpty || bytes.Length > ProjectFiles.MaxAttachmentBytes) return null;
+        if (bytes.IsEmpty || bytes.Length > MaxInputBytes) return null;
         var hint = mimeHint?.ToLowerInvariant();
 
         if (hint == "image/svg+xml" || LooksLikeSvg(bytes) || (hint == "image/svg+xml+gz") || IsSvgz(bytes, hint))
@@ -219,7 +221,7 @@ internal static class ImageDecoder
                 int read;
                 while ((read = gzip.Read(buffer, 0, buffer.Length)) > 0)
                 {
-                    if (output.Length + read > ProjectFiles.MaxAttachmentBytes) return null;
+                    if (output.Length + read > MaxInputBytes) return null;
                     output.Write(buffer, 0, read);
                 }
                 xmlBytes = output.ToArray();

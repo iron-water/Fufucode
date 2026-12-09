@@ -7,6 +7,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/Fufucode.Fui/Fufucode.Fui.csproj" />
+    <Using Include="Fufucode.Imaging" />
     <ProjectReference Include="../../src/Fufucode.Daemon/Fufucode.Daemon.csproj" />
     <!-- Loaded from their own output directories by the plugin integration fixtures. -->
     <ProjectReference Include="../../ext/diagram-plantuml/Fufucode.Extensions.DiagramPlantUml.csproj" ReferenceOutputAssembly="false" />

@@ -164,7 +164,7 @@ internal static class ImageAttachmentTests
 
         var dib = ClipboardDib();
         var converted = ProjectImage.DecodeClipboardFormats([1, 2, 3], null, dib, ProjectFiles.MaxAttachmentBytes)!;
-        Check(ProjectImage.Matches(converted, "image/png"), "DIB clipboard format was not converted to PNG");
+        Check(ModelImage.Matches(converted, "image/png"), "DIB clipboard format was not converted to PNG");
         var preview = ProjectImage.CreatePreview(converted, "image/png");
         Check(preview is { SourceWidth: 2, SourceHeight: 2 } &&
             preview.Pixels.Where(color => color.Alpha != 0).Select(color => (color.Red, color.Green, color.Blue)).Distinct().Count() > 1,

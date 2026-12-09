@@ -22,6 +22,14 @@ public sealed record AttachedFile(string Path, string Context, ChatImage? Image 
         path = System.IO.Path.GetFullPath(path);
         var info = new FileInfo(path);
         if (!info.Exists) throw new FileNotFoundException("文件不存在", path);
+        // SVG 是文本，按源码抽取；其余非原生图片格式原样发出，由 FumoHost 转码。
+        if (ImageFormats.MimeForPath(path) is { } other && other != "image/svg+xml" && !ImageFormats.IsNativeModelMime(other))
+        {
+            if (info.Length > MaxImageBytes) throw new IOException("图片超过 10 MB");
+            var data = await File.ReadAllBytesAsync(path);
+            if (ImageFormats.Sniff(data) is { } sniffed && ImageFormats.IsNativeModelMime(sniffed)) throw new IOException("图片文件头与扩展名不符");
+            return new(path, "图片：" + path, new(System.Convert.ToBase64String(data), other));
+        }
         if (ImageFormats.MimeForPath(path) is { } mime && ImageFormats.IsNativeModelMime(mime))
         {
             if (info.Length > MaxImageBytes) throw new IOException("图片超过 10 MB");

@@ -328,8 +328,7 @@ internal sealed partial class HubSession
         _endpoint = settings.Endpoint;
         _nativeProbeModel = string.IsNullOrWhiteSpace(_endpoint?.ModelId) ? settings.SelectedModel : _endpoint.ModelId;
         native.ConfigureImageCapabilityGate(requested => ImagesAllowed(requested ?? Session.Chat.CurrentModel, startProbe: true));
-        // 图片转码 / 缩放器（FUI 的 ProjectImage，依赖 SkiaSharp 与 FUI 解码器）还不在宿主里：
-        // read_file 仍可读 PNG / JPEG / WebP / GIF，其他格式由内核如实报错。见 fumohost-scope §12.5。
+        native.ConfigureImageNormalizer(Fufucode.Imaging.ModelImage.Normalize);
     }
 
     /// <summary>状态快照里只读已缓存的探测结果，不在切换模型或每次刷新状态时发额外的 /models 请求。</summary>

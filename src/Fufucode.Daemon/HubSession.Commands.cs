@@ -2,6 +2,7 @@ using Fufucode.App.Abstractions;
 using Fufucode.Core;
 using Fufucode.Core.Backend;
 using Fufucode.Core.Hosting;
+using Fufucode.Core.Reading;
 
 namespace Fufucode.Daemon;
 
@@ -15,6 +16,11 @@ internal sealed partial class HubSession
     {
         var images = args.Images ?? [];
         if (string.IsNullOrWhiteSpace(args.Text) && images.Count == 0) throw new ArgumentException("消息不能为空。");
+        if (images.Any(image => !ImageFormats.IsNativeModelMime(image.MimeType)))
+        {
+            (images, var hashes) = NormalizeImages(images, args.ImageHashes);
+            args = args with { Images = images, ImageHashes = hashes };
+        }
         long? expectedRevision = null;
         (string Model, bool? Declared)? probedImages = null;
         if (images.Count > 0)
@@ -103,6 +109,32 @@ internal sealed partial class HubSession
         catch (Exception e) when (e is IOException or InvalidOperationException) { }
         Publish(HostProtocol.Frames.Sent, HostProtocol.ToElement(new HostSent(client, args.Text, args.Delivery, images.Count)));
         RefreshState();
+    }
+
+    /// <summary>
+    /// 附件图片里模型不收的格式（BMP、TIFF、HEIC 等）在宿主转成 PNG，超限的顺带缩小；
+    /// 原生格式原样不动，保住客户端算好的内容哈希。转过的图没有客户端哈希。
+    /// </summary>
+    internal static (IReadOnlyList<ChatImage> Images, IReadOnlyList<string?>? Hashes) NormalizeImages(
+        IReadOnlyList<ChatImage> images, IReadOnlyList<string?>? hashes)
+    {
+        var result = images.ToArray();
+        var resultHashes = hashes?.ToArray();
+        for (var i = 0; i < result.Length; i++)
+        {
+            if (ImageFormats.IsNativeModelMime(result[i].MimeType)) continue;
+            try
+            {
+                var normalized = Fufucode.Imaging.ModelImage.Normalize(Convert.FromBase64String(result[i].Data), result[i].MimeType);
+                result[i] = new(Convert.ToBase64String(normalized.Bytes), normalized.MimeType);
+            }
+            catch (Exception error) when (error is FormatException or InvalidDataException or IOException)
+            {
+                throw new InvalidOperationException($"第 {i + 1} 张图片（{result[i].MimeType}）无法转码：{error.Message}", error);
+            }
+            if (resultHashes is not null && i < resultHashes.Length) resultHashes[i] = null;
+        }
+        return (result, resultHashes);
     }
 
     /// <summary>持锁调用，只做同步校验与提交；返回的任务在锁外等待。</summary>

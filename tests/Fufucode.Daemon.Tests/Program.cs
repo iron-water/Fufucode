@@ -454,6 +454,47 @@ await Case("kernel timeline: generations and workspace checkpoints are listed; r
            reloaded.Generations[1].Reason == "reload", "换代后时间线多一代并带原因");
 });
 
+await Case("images: read_file in a host session transcodes non-native formats and downsizes oversized images", async () =>
+{
+    await using var fixture = await Fixture.CreateAsync();
+    await using var a = await fixture.ConnectAsync("window-a");
+    var info = await fixture.CreateSessionAsync(a);
+    await Subscribe(a, info.Id);
+    const int width = 3000, height = 10;
+    var row = width * 3;
+    var bmp = new byte[54 + row * height];
+    "BM"u8.CopyTo(bmp);
+    System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(bmp.AsSpan(2), bmp.Length);
+    System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(bmp.AsSpan(10), 54);
+    System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(bmp.AsSpan(14), 40);
+    System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(bmp.AsSpan(18), width);
+    System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(bmp.AsSpan(22), height);
+    System.Buffers.Binary.BinaryPrimitives.WriteInt16LittleEndian(bmp.AsSpan(26), 1);
+    System.Buffers.Binary.BinaryPrimitives.WriteInt16LittleEndian(bmp.AsSpan(28), 24);
+    System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(bmp.AsSpan(34), row * height);
+    for (var i = 54; i < bmp.Length; i += 3) { bmp[i] = 0x30; bmp[i + 1] = 0x90; bmp[i + 2] = 0xe0; }
+    File.WriteAllBytes(Path.Combine(fixture.ProjectDirectory, "wide.bmp"), bmp);
+    fixture.Model.ToolCalls.Enqueue(("read_file", JsonSerializer.Serialize(new { path = "wide.bmp" })));
+    await a.RequestAsync(HostProtocol.Ops.Send, new HostSendArgs(info.Id, "look at the picture"));
+    await ReadUntilSettledAsync(a, info.Id);
+    var followUp = System.Text.RegularExpressions.Regex.Unescape(fixture.Model.Requests.ToArray()[^1]);
+    Assert(!followUp.Contains("没有图片转码器"), "宿主注入了图片转码器");
+    Assert(followUp.Contains("image/png · 2048x7 px") && followUp.Contains("已从 3000x10 缩放"),
+        "BMP 转成 PNG，超宽图等比缩到 2048 并带回原始尺寸");
+
+    var png = Convert.ToBase64String([137, 80, 78, 71, 13, 10, 26, 10]);
+    var (attached, hashes) = HubSession.NormalizeImages(
+        [new ChatImage(png, "image/png"), new ChatImage(Convert.ToBase64String(bmp), "image/bmp")], ["sha-png", "sha-bmp"]);
+    Assert(attached[0].Data == png && hashes![0] == "sha-png", "原生格式附件原样透传并保留哈希");
+    Assert(attached[1].MimeType == "image/png" && hashes![1] is null &&
+           Convert.FromBase64String(attached[1].Data).AsSpan(0, 4).SequenceEqual(new byte[] { 0x89, 0x50, 0x4E, 0x47 }),
+        "BMP 附件在宿主转成 PNG，哈希作废");
+    var broken = false;
+    try { HubSession.NormalizeImages([new ChatImage(Convert.ToBase64String("not an image"u8.ToArray()), "image/tiff")], null); }
+    catch (InvalidOperationException error) { broken = error.Message.Contains("无法转码"); }
+    Assert(broken, "解不开的附件如实报错");
+});
+
 await Case("environment: tool commands run with the environment of the client that opened the session", async () =>
 {
     await using var fixture = await Fixture.CreateAsync();

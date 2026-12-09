@@ -351,7 +351,7 @@ internal static partial class ComposerInputExtractor
                 return null;
             var bytes = await File.ReadAllBytesAsync(full, ct);
             if (files is not null && !files.CanReadExternalFile(full)) return null;
-            if (!ProjectImage.TryInspect(bytes, mime, out var width, out var height, out var format, out var decoded))
+            if (!ModelImage.TryInspect(bytes, mime, out var width, out var height, out var format, out var decoded))
                 return null;
             var preview = decoded is not null
                 ? ProjectImage.CreatePreview(decoded)

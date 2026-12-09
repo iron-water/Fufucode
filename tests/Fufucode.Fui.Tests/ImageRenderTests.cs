@@ -29,7 +29,7 @@ internal static class ImageRenderTests
         var dPng = ImageDecoder.TryDecode(pngAlpha, "image/png");
         Check(dPng is { Width: 12, Height: 8, FormatLabel: "PNG" } && dPng.Rgba[3] == 0 && dPng.Rgba[(4 * 12 + 6) * 4 + 3] == 255,
             "PNG decodes dimensions and alpha");
-        Check(ImageFormats.MimeForPath("anim.apng") == "image/png" && ProjectImage.Matches(pngAlpha, "image/png"),
+        Check(ImageFormats.MimeForPath("anim.apng") == "image/png" && ModelImage.Matches(pngAlpha, "image/png"),
             "APNG extension uses PNG container decoder");
 
         // JPEG + EXIF Orientation 6 (90 deg CW swaps 10x6 -> 6x10)
@@ -262,9 +262,9 @@ internal static class ImageRenderTests
                   prompt.Images[1].MimeType == "image/png" &&
                   prompt.Images[2].MimeType == "image/png" &&
                   prompt.Images[3].MimeType == "image/png" &&
-                  ProjectImage.Matches(Convert.FromBase64String(prompt.Images[1].Data), "image/png") &&
-                  ProjectImage.Matches(Convert.FromBase64String(prompt.Images[2].Data), "image/png") &&
-                  ProjectImage.Matches(Convert.FromBase64String(prompt.Images[3].Data), "image/png"),
+                  ModelImage.Matches(Convert.FromBase64String(prompt.Images[1].Data), "image/png") &&
+                  ModelImage.Matches(Convert.FromBase64String(prompt.Images[2].Data), "image/png") &&
+                  ModelImage.Matches(Convert.FromBase64String(prompt.Images[3].Data), "image/png"),
                 "PrepareAsync sends WebP natively and transcodes SVG/QOI/HDR to valid PNG");
 
             // Path traversal blocked by TryReadAllowedImage
@@ -362,7 +362,7 @@ internal static class ImageRenderTests
             var dibBytes = MakeBmp24(6, 4)[14..];
             var fromDib = ClipboardImage.TryBuildFromDib(dibBytes);
             Check(fromDib is { IsClipboard: true, MimeType: "image/png", ImageWidth: 6, ImageHeight: 4 } &&
-                  fromDib.ImageBytes is not null && ProjectImage.Matches(fromDib.ImageBytes, "image/png"),
+                  fromDib.ImageBytes is not null && ModelImage.Matches(fromDib.ImageBytes, "image/png"),
                 "ClipboardImage converts CF_DIB to valid PNG");
 
             var files = new ProjectFiles(project, data);

@@ -284,7 +284,7 @@ internal sealed class ProjectFiles
         var fileName = Path.GetFileName(full);
         if (extMime is not null)
         {
-            if (!ProjectImage.TryInspect(bytes, extMime, out var w, out var h, out var fmt, out var decoded))
+            if (!ModelImage.TryInspect(bytes, extMime, out var w, out var h, out var fmt, out var decoded))
                 throw new InvalidDataException($"{fileName} 不是有效或与扩展名相符的图片文件。");
             var preview = decoded is not null ? ProjectImage.CreatePreview(decoded) : ProjectImage.CreatePreview(bytes, extMime);
             return new(fileName, "", SHA256.HashData(bytes), extMime, bytes, w, h, fmt,
@@ -294,7 +294,7 @@ internal sealed class ProjectFiles
 
         // Magic-byte image sniffing for extensionless / unknown-extension external files.
         if (ImageFormats.Sniff(bytes) is { } sniffed &&
-            ProjectImage.TryInspect(bytes, sniffed, out var sw, out var sh, out var sfmt, out var sdec))
+            ModelImage.TryInspect(bytes, sniffed, out var sw, out var sh, out var sfmt, out var sdec))
         {
             var preview = sdec is not null ? ProjectImage.CreatePreview(sdec) : ProjectImage.CreatePreview(bytes, sniffed);
             return new(fileName, "", SHA256.HashData(bytes), sniffed, bytes, sw, sh, sfmt,
@@ -330,9 +330,9 @@ internal sealed class ProjectFiles
             if (ImageDecoder.UnpackAndAuditSvg(raw) is null)
                 throw new InvalidDataException("内联 SVG 图片未通过安全检查。");
         }
-        if (!ProjectImage.TryInspect(raw, effectiveMime, out var w, out var h, out var fmt, out var decoded))
+        if (!ModelImage.TryInspect(raw, effectiveMime, out var w, out var h, out var fmt, out var decoded))
             throw new InvalidDataException("内联 data:image 数据不是有效的图片。");
-        var (wireBytes, wireMime) = ProjectImage.PrepareModelImage("inline-image", raw, effectiveMime, decoded, MaxAttachmentBytes);
+        var (wireBytes, wireMime) = ModelImage.PrepareModelImage("inline-image", raw, effectiveMime, decoded, MaxAttachmentBytes);
         var digest = SHA256.HashData(wireBytes);
         var ext = wireMime switch { "image/jpeg" => ".jpg", "image/webp" => ".webp", "image/gif" => ".gif", _ => ".png" };
         var name = $"pasted-{Convert.ToHexString(digest.AsSpan(0, 4)).ToLowerInvariant()}{ext}";
@@ -369,7 +369,7 @@ internal sealed class ProjectFiles
                 if (ImageDecoder.UnpackAndAuditSvg(bytes) is null) return null;
                 return new(Relative(full), mime, bytes);
             }
-            if (!ProjectImage.TryInspect(bytes, mime, out _, out _, out _, out var decoded)) return null;
+            if (!ModelImage.TryInspect(bytes, mime, out _, out _, out _, out var decoded)) return null;
             return new(Relative(full), mime, bytes, decoded);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or InvalidDataException)
@@ -402,7 +402,7 @@ internal sealed class ProjectFiles
                 if (ImageDecoder.UnpackAndAuditSvg(bytes) is null) return null;
                 return new(label, mime, bytes);
             }
-            if (!ProjectImage.TryInspect(bytes, mime, out _, out _, out _, out var decoded)) return null;
+            if (!ModelImage.TryInspect(bytes, mime, out _, out _, out _, out var decoded)) return null;
             return new(label, mime, bytes, decoded);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or InvalidDataException or NotSupportedException or PathTooLongException)
@@ -484,7 +484,7 @@ internal sealed class ProjectFiles
         var bytes = file.EncodedBytes;
         if (bytes is not { Length: > 0 } || bytes.Length > MaxAttachmentBytes ||
             file.MimeType != "image/png" ||
-            !ProjectImage.TryInspect(bytes, "image/png", out var width, out var height, out var label, out _))
+            !ModelImage.TryInspect(bytes, "image/png", out var width, out var height, out var label, out _))
             throw new InvalidDataException("剪贴板图片不是有效的 PNG。");
         var digest = SHA256.HashData(bytes);
         return file with
@@ -508,7 +508,7 @@ internal sealed class ProjectFiles
         bytes = bytes.ToArray();
         if (bytes.Length > MaxAttachmentBytes)
             throw new IOException($"每条消息的附件总量最多 {MaxAttachmentBytes / 1024 / 1024} MiB。");
-        if (!ProjectImage.TryInspect(bytes, "image/png", out var width, out var height, out var label, out _))
+        if (!ModelImage.TryInspect(bytes, "image/png", out var width, out var height, out var label, out _))
             throw new InvalidDataException("剪贴板图片不是有效的 PNG。");
         var digest = SHA256.HashData(bytes);
         var name = $"剪贴板-{DateTime.Now:yyyyMMdd-HHmmss}-{Convert.ToHexString(digest.AsSpan(0, 2)).ToLowerInvariant()}.png";
@@ -537,7 +537,7 @@ internal sealed class ProjectFiles
         var rel = Relative(full);
         if (mime is not null)
         {
-            if (!ProjectImage.TryInspect(bytes, mime, out var width, out var height, out var label, out var decoded))
+            if (!ModelImage.TryInspect(bytes, mime, out var width, out var height, out var label, out var decoded))
                 throw new InvalidDataException($"{path} 不是有效或与扩展名相符的图片文件。");
             var preview = decoded is not null
                 ? ProjectImage.CreatePreview(decoded)
@@ -557,7 +557,7 @@ internal sealed class ProjectFiles
 
         // Magic-byte image sniffing for extensionless / unknown-extension project files.
         if (allowImages && ImageFormats.Sniff(bytes) is { } sniffed &&
-            ProjectImage.TryInspect(bytes, sniffed, out var sw, out var sh, out var sfmt, out var sdec))
+            ModelImage.TryInspect(bytes, sniffed, out var sw, out var sh, out var sfmt, out var sdec))
         {
             var preview = sdec is not null ? ProjectImage.CreatePreview(sdec) : ProjectImage.CreatePreview(bytes, sniffed);
             return (new(rel, "", SHA256.HashData(bytes), sniffed, bytes, sw, sh, sfmt,
@@ -601,7 +601,7 @@ internal sealed class ProjectFiles
                     throw new IOException($"每条消息的附件总量最多 {MaxAttachmentBytes / 1024 / 1024} MiB。");
                 if (!SHA256.HashData(payload).AsSpan().SequenceEqual(file.Digest))
                     throw new IOException($"{file.Path} 已更改；请先移除，再重新附加。");
-                if (!ProjectImage.TryInspect(payload, "image/png", out var width, out var height, out var label,
+                if (!ModelImage.TryInspect(payload, "image/png", out var width, out var height, out var label,
                         out decoded))
                     throw new InvalidDataException("剪贴板附件不是有效的 PNG；请重新粘贴。");
                 bytes = payload.ToArray();
@@ -636,7 +636,7 @@ internal sealed class ProjectFiles
                             throw new InvalidDataException($"{file.Path} 不是有效的 SVG 图片。");
                         decoded = null;
                     }
-                    else if (!ProjectImage.TryInspect(payload, externalMime, out _, out _, out _, out decoded))
+                    else if (!ModelImage.TryInspect(payload, externalMime, out _, out _, out _, out decoded))
                     {
                         throw new InvalidDataException($"{file.Path} 不是有效或与扩展名相符的图片文件。");
                     }
@@ -677,7 +677,7 @@ internal sealed class ProjectFiles
             if (current.MimeType is { } mime)
             {
                 var sourceBytes = current.ImageBytes ?? bytes;
-                var (wireBytes, wireMime) = ProjectImage.PrepareModelImage(
+                var (wireBytes, wireMime) = ModelImage.PrepareModelImage(
                     file.Path, sourceBytes, mime, decoded, remaining);
                 var chatImg = new ChatImage(Convert.ToBase64String(wireBytes), wireMime);
                 images.Add(chatImg);

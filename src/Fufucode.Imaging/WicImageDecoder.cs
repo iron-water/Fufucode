@@ -1,6 +1,6 @@
 using System.Runtime.InteropServices;
 
-namespace Fufucode.Fui;
+namespace Fufucode.Imaging;
 
 // Windows Imaging Component COM vtable decoder (in-memory only, zero temp files, bomb-checked before CopyPixels).
 // Automatically picks up built-in Windows codecs (TIFF, JXR/WDP/HDP, DDS, ICO, BMP, PNG, JPEG, GIF)

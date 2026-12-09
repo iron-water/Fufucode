@@ -10,6 +10,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Fufucode.Core/Fufucode.Core.csproj" />
+    <ProjectReference Include="../Fufucode.Imaging/Fufucode.Imaging.csproj" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Fufucode.Daemon.Tests" />
