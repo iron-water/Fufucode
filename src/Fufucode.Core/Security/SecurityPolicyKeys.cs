@@ -15,6 +15,7 @@ public static class SecurityPolicyKeys
     public const string ModelGrants = "fumo.model-grants";
     public const string SubagentsEnabled = "fumo.subagents.enabled";
     public const string SubagentsWorkspaces = "fumo.subagents.workspaces";
+    public const string SubagentsEffects = "fumo.subagents.effects";
     public const string SubagentsMaxConcurrency = "fumo.subagents.max-concurrency";
     public const string SubagentsMaxDepth = "fumo.subagents.max-depth";
     public const string SubagentsMaxBatchSize = "fumo.subagents.max-batch-size";
@@ -23,6 +24,11 @@ public static class SecurityPolicyKeys
     public const string SubagentsAllowAdHoc = "fumo.subagents.allow-ad-hoc";
     public const string SubagentsAllowModelOverride = "fumo.subagents.allow-model-override";
     public const string SubagentsDefaultModel = "fumo.subagents.default-model";
+    public const string SubagentsAllowedModels = "fumo.subagents.allowed-models";
+    public const string SubagentsAllowSkills = "fumo.subagents.allow-skills";
+    public const string SubagentsAllowMcp = "fumo.subagents.allow-mcp";
+    public const string SubagentsAllowScripts = "fumo.subagents.allow-scripts";
+    public const string SubagentsAllowExtensions = "fumo.subagents.allow-extensions";
     public const string SubagentsMaxTurns = "fumo.subagents.max-turns";
     public const string SubagentsTimeout = "fumo.subagents.timeout";
 
@@ -37,9 +43,11 @@ public static class SecurityPolicyKeys
     public static readonly IReadOnlyList<string> AllKeys =
     [
         WriteIsolation, DisableIsolationInFull, WritableRoots, ModelGrants,
-        SubagentsEnabled, SubagentsWorkspaces, SubagentsMaxConcurrency, SubagentsMaxDepth,
+        SubagentsEnabled, SubagentsWorkspaces, SubagentsEffects, SubagentsMaxConcurrency, SubagentsMaxDepth,
         SubagentsMaxBatchSize, SubagentsAllowBackground, SubagentsAllowFork, SubagentsAllowAdHoc,
-        SubagentsAllowModelOverride, SubagentsDefaultModel, SubagentsMaxTurns, SubagentsTimeout,
+        SubagentsAllowModelOverride, SubagentsDefaultModel, SubagentsAllowedModels,
+        SubagentsAllowSkills, SubagentsAllowMcp, SubagentsAllowScripts, SubagentsAllowExtensions,
+        SubagentsMaxTurns, SubagentsTimeout,
         SecurityEnabled, SecurityHighRiskCommand, SecurityInjectionProtection,
         SecuritySensitiveData, SecurityAudit, SecurityRemoteHttp, SecurityLocalHttp
     ];
@@ -56,6 +64,7 @@ public static class SecurityPolicyKeys
         ModelGrants => FormatModelGrants(s.ModelGrants),
         SubagentsEnabled => s.Subagents.Enabled,
         SubagentsWorkspaces => FormatWorkspaces(s.Subagents.AllowedWorkspaces),
+        SubagentsEffects => FormatEffects(s.Subagents.AllowedEffects),
         SubagentsMaxConcurrency => s.Subagents.MaxConcurrency,
         SubagentsMaxDepth => s.Subagents.MaxDepth,
         SubagentsMaxBatchSize => s.Subagents.MaxBatchSize,
@@ -64,6 +73,11 @@ public static class SecurityPolicyKeys
         SubagentsAllowAdHoc => s.Subagents.AllowAdHoc,
         SubagentsAllowModelOverride => s.Subagents.AllowModelOverride,
         SubagentsDefaultModel => s.Subagents.DefaultModel,
+        SubagentsAllowedModels => s.Subagents.AllowedModels,
+        SubagentsAllowSkills => s.Subagents.AllowSkills,
+        SubagentsAllowMcp => s.Subagents.AllowMcp,
+        SubagentsAllowScripts => s.Subagents.AllowScripts,
+        SubagentsAllowExtensions => s.Subagents.AllowExtensions,
         SubagentsMaxTurns => s.Subagents.MaxTurnsCeiling,
         SubagentsTimeout => s.Subagents.TimeoutCeilingSeconds,
         SecurityEnabled => s.Enabled,
@@ -84,6 +98,7 @@ public static class SecurityPolicyKeys
         ModelGrants => s with { ModelGrants = ParseModelGrants(rawValue) },
         SubagentsEnabled => s with { Subagents = s.Subagents with { Enabled = ParseBool(rawValue, key) } },
         SubagentsWorkspaces => s with { Subagents = s.Subagents with { AllowedWorkspaces = ParseWorkspaces(rawValue) } },
+        SubagentsEffects => s with { Subagents = s.Subagents with { AllowedEffects = ParseEffects(rawValue) } },
         SubagentsMaxConcurrency => s with { Subagents = s.Subagents with { MaxConcurrency = ParseOptionalPositiveInt(rawValue, key) } },
         SubagentsMaxDepth => s with { Subagents = s.Subagents with { MaxDepth = ParseOptionalNonNegativeInt(rawValue, key) } },
         SubagentsMaxBatchSize => s with { Subagents = s.Subagents with { MaxBatchSize = ParseOptionalPositiveInt(rawValue, key) } },
@@ -92,6 +107,11 @@ public static class SecurityPolicyKeys
         SubagentsAllowAdHoc => s with { Subagents = s.Subagents with { AllowAdHoc = ParseBool(rawValue, key) } },
         SubagentsAllowModelOverride => s with { Subagents = s.Subagents with { AllowModelOverride = ParseBool(rawValue, key) } },
         SubagentsDefaultModel => s with { Subagents = s.Subagents with { DefaultModel = ParseOptionalString(rawValue) } },
+        SubagentsAllowedModels => s with { Subagents = s.Subagents with { AllowedModels = ParseAllowedModels(rawValue) } },
+        SubagentsAllowSkills => s with { Subagents = s.Subagents with { AllowSkills = ParseBool(rawValue, key) } },
+        SubagentsAllowMcp => s with { Subagents = s.Subagents with { AllowMcp = ParseBool(rawValue, key) } },
+        SubagentsAllowScripts => s with { Subagents = s.Subagents with { AllowScripts = ParseBool(rawValue, key) } },
+        SubagentsAllowExtensions => s with { Subagents = s.Subagents with { AllowExtensions = ParseBool(rawValue, key) } },
         SubagentsMaxTurns => s with { Subagents = s.Subagents with { MaxTurnsCeiling = ParseOptionalPositiveInt(rawValue, key) } },
         SubagentsTimeout => s with { Subagents = s.Subagents with { TimeoutCeilingSeconds = ParseOptionalPositiveInt(rawValue, key, max: 3600) } },
         SecurityEnabled => s with { Enabled = ParseBool(rawValue, key) },
@@ -159,6 +179,60 @@ public static class SecurityPolicyKeys
             throw new ArgumentException($"未知子代理工作区形态：{token}。可选：all、none、shared_ro、shared_rw、worktree。");
         }
         return flags;
+    }
+
+    public static readonly IReadOnlyList<(ToolEffect Flag, string Name)> OrderedEffects =
+    [
+        (ToolEffect.Read, "read"),
+        (ToolEffect.Write, "write"),
+        (ToolEffect.Execute, "execute"),
+        (ToolEffect.Network, "network"),
+        (ToolEffect.Device, "device"),
+        (ToolEffect.Session, "session"),
+        (ToolEffect.Unknown, "unknown"),
+    ];
+
+    public static string FormatEffects(ToolEffect effects)
+    {
+        if (effects == ToolEffect.None) return "none";
+        if (effects == ToolEffect.All) return "all";
+        return string.Join(',', OrderedEffects.Where(item => effects.HasFlag(item.Flag)).Select(item => item.Name));
+    }
+
+    public static ToolEffect ParseEffects(string raw)
+    {
+        var trimmed = raw.Trim();
+        if (trimmed.Equals("all", StringComparison.OrdinalIgnoreCase) || trimmed.Equals("default", StringComparison.OrdinalIgnoreCase))
+            return ToolEffect.All;
+        if (trimmed.Length == 0 || trimmed.Equals("none", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.Equals("empty", StringComparison.OrdinalIgnoreCase) || trimmed.Equals("null", StringComparison.OrdinalIgnoreCase))
+            return ToolEffect.None;
+        var effects = ToolEffect.None;
+        foreach (var token in trimmed.Split([',', ';', ' '], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (Enum.TryParse<ToolEffect>(token, ignoreCase: true, out var parsed) && (parsed & ~ToolEffect.All) == 0)
+            {
+                effects |= parsed;
+                continue;
+            }
+            throw new ArgumentException($"未知子代理工具效应：{token}。可选：all、none、read、write、execute、network、device、session、unknown。");
+        }
+        return effects;
+    }
+
+    public static string FormatAllowedModels(IReadOnlyList<string> models) =>
+        models is { Count: > 0 } ? string.Join(", ", models) : "";
+
+    public static IReadOnlyList<string> ParseAllowedModels(string raw)
+    {
+        var trimmed = raw.Trim();
+        if (trimmed.Length == 0 || trimmed.Equals("null", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.Equals("none", StringComparison.OrdinalIgnoreCase) || trimmed == "不限")
+            return [];
+        return trimmed.Split([',', ';', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Where(item => item.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
     }
 
     public static IReadOnlyList<string> ParseWritableRoots(string raw)

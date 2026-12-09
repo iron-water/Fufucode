@@ -314,8 +314,29 @@ try
     Check(ApprovalRuleStore.Add(rulesRoot, workspace, "write_file") && ApprovalRuleStore.Clear(rulesRoot) && ApprovalRuleStore.List(rulesRoot).Count == 0, "approval rule store clears");
     var keyed = SecurityPolicyKeys.Apply(new SecuritySettings(), SecurityPolicyKeys.WriteIsolation, "true");
     keyed = SecurityPolicyKeys.Apply(keyed, SecurityPolicyKeys.SubagentsMaxConcurrency, "3");
+    keyed = SecurityPolicyKeys.Apply(keyed, SecurityPolicyKeys.SubagentsEffects, "read,write,network");
+    keyed = SecurityPolicyKeys.Apply(keyed, SecurityPolicyKeys.SubagentsAllowedModels, "deepseek-*, claude-haiku-*, DEEPSEEK-*");
+    keyed = SecurityPolicyKeys.Apply(keyed, SecurityPolicyKeys.SubagentsAllowSkills, "false");
+    keyed = SecurityPolicyKeys.Apply(keyed, SecurityPolicyKeys.SubagentsAllowMcp, "false");
+    keyed = SecurityPolicyKeys.Apply(keyed, SecurityPolicyKeys.SubagentsAllowScripts, "false");
+    keyed = SecurityPolicyKeys.Apply(keyed, SecurityPolicyKeys.SubagentsAllowExtensions, "false");
     keyed = SecurityPolicyKeys.Apply(keyed, SecurityPolicyKeys.SecurityRemoteHttp, "deny");
-    Check(keyed.WriteIsolation && keyed.Subagents.MaxConcurrency == 3 && keyed.RemoteHttpAction == SecurityAction.Deny, "shared security policy keys apply cleanly");
+    Check(keyed.WriteIsolation &&
+          keyed.Subagents.MaxConcurrency == 3 &&
+          keyed.Subagents.AllowedEffects == (ToolEffect.Read | ToolEffect.Write | ToolEffect.Network) &&
+          Equals(SecurityPolicyKeys.Read(keyed, SecurityPolicyKeys.SubagentsEffects), "read,write,network") &&
+          keyed.Subagents.AllowedModels.SequenceEqual(["deepseek-*", "claude-haiku-*"]) &&
+          !keyed.Subagents.AllowSkills && !keyed.Subagents.AllowMcp && !keyed.Subagents.AllowScripts && !keyed.Subagents.AllowExtensions &&
+          keyed.RemoteHttpAction == SecurityAction.Deny,
+        "shared security policy keys apply cleanly including all 6 subagent capability policies");
+    var clearedModels = SecurityPolicyKeys.Apply(keyed, SecurityPolicyKeys.SubagentsAllowedModels, "null");
+    var resetEffects = SecurityPolicyKeys.Apply(clearedModels, SecurityPolicyKeys.SubagentsEffects, "all");
+    Check(clearedModels.Subagents.AllowedModels.Count == 0 &&
+          resetEffects.Subagents.AllowedEffects == ToolEffect.All &&
+          Equals(SecurityPolicyKeys.Read(resetEffects, SecurityPolicyKeys.SubagentsEffects), "all"),
+        "subagent allowed-models and effects reset cleanly via null/all");
+    try { SecurityPolicyKeys.ParseEffects("bogus_effect"); Check(false, "invalid subagent effect rejected"); }
+    catch (ArgumentException) { Check(true, "invalid subagent effect rejected"); }
     // BrowserRelaySessionService never auto-trusts a protected project
     var relayRoot = Path.Combine(root, "relay-trust-data");
     var untrustedProj = Path.Combine(root, "relay-untrusted-proj");

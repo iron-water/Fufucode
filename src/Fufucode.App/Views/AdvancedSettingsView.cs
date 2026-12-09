@@ -214,16 +214,45 @@ public sealed class AdvancedSettingsView : UserControl
             wsChecks.Add(cb);
         }
 
+        var effectChecks = new List<Control>();
+        foreach (var eff in SecurityPolicyKeys.OrderedEffects)
+        {
+            var flag = eff.Flag;
+            var cb = new CheckBox { Content = eff.Name, IsChecked = sub.AllowedEffects.HasFlag(flag) };
+            AutomationProperties.SetAutomationId(cb, "advanced-subagents-effect-" + eff.Name);
+            cb.IsCheckedChanged += (_, _) =>
+            {
+                if (_syncing) return;
+                _model.SavePolicy(x => x with
+                {
+                    Subagents = x.Subagents with
+                    {
+                        AllowedEffects = cb.IsChecked == true
+                            ? x.Subagents.AllowedEffects | flag
+                            : x.Subagents.AllowedEffects & ~flag
+                    }
+                });
+            };
+            effectChecks.Add(cb);
+        }
+
         var subRows = new List<Control>
         {
             PolicyToggle("启用子代理", sub.Enabled, (x, v) => x with { Subagents = x.Subagents with { Enabled = v } }, "advanced-subagents-enabled", "Sparkle"),
             SettingsLayout.Row("允许工作区形态", null, Actions(wsChecks.ToArray())),
+            SettingsLayout.Row("允许工具效应", null, Actions(effectChecks.ToArray())),
             PolicyToggle("允许后台运行", sub.AllowBackground, (x, v) => x with { Subagents = x.Subagents with { AllowBackground = v } }, "advanced-subagents-allow-background"),
             PolicyToggle("允许上下文复用 (Fork)", sub.AllowFork, (x, v) => x with { Subagents = x.Subagents with { AllowFork = v } }, "advanced-subagents-allow-fork"),
             PolicyToggle("允许临时定制", sub.AllowAdHoc, (x, v) => x with { Subagents = x.Subagents with { AllowAdHoc = v } }, "advanced-subagents-allow-adhoc"),
             PolicyToggle("允许覆盖模型", sub.AllowModelOverride, (x, v) => x with { Subagents = x.Subagents with { AllowModelOverride = v } }, "advanced-subagents-allow-model"),
             OptionalTextRow("默认子代理模型", sub.DefaultModel, "留空跟随主模型", "advanced-subagents-default-model",
                 raw => _model.SavePolicy(x => x with { Subagents = x.Subagents with { DefaultModel = SecurityPolicyKeys.ParseOptionalString(raw) } })),
+            OptionalTextRow("允许模型白名单", SecurityPolicyKeys.FormatAllowedModels(sub.AllowedModels), "不限（逗号分隔，支持 * 通配）", "advanced-subagents-allowed-models",
+                raw => _model.SavePolicy(x => x with { Subagents = x.Subagents with { AllowedModels = SecurityPolicyKeys.ParseAllowedModels(raw) } })),
+            PolicyToggle("允许继承技能 (Skills)", sub.AllowSkills, (x, v) => x with { Subagents = x.Subagents with { AllowSkills = v } }, "advanced-subagents-allow-skills"),
+            PolicyToggle("允许继承 MCP", sub.AllowMcp, (x, v) => x with { Subagents = x.Subagents with { AllowMcp = v } }, "advanced-subagents-allow-mcp"),
+            PolicyToggle("允许继承动态脚本", sub.AllowScripts, (x, v) => x with { Subagents = x.Subagents with { AllowScripts = v } }, "advanced-subagents-allow-scripts"),
+            PolicyToggle("允许继承扩展工具", sub.AllowExtensions, (x, v) => x with { Subagents = x.Subagents with { AllowExtensions = v } }, "advanced-subagents-allow-extensions"),
             OptionalIntRow("最大并发数", sub.MaxConcurrency, "无限制", "advanced-subagents-max-concurrency",
                 raw => _model.SavePolicy(x => x with { Subagents = x.Subagents with { MaxConcurrency = SecurityPolicyKeys.ParseOptionalPositiveInt(raw, SecurityPolicyKeys.SubagentsMaxConcurrency) } })),
             OptionalIntRow("最大嵌套深度", sub.MaxDepth, "无限制", "advanced-subagents-max-depth",
@@ -263,7 +292,7 @@ public sealed class AdvancedSettingsView : UserControl
         var box = new TextBox { Text = value?.ToString() ?? "", PlaceholderText = placeholder, Width = 120 };
         AutomationProperties.SetAutomationId(box, id);
         AutomationProperties.SetName(box, title);
-        var btn = Button("保存", () => save(box.Text ?? ""));
+        var btn = Button("保存", () => save(box.Text ?? ""), id + "-save");
         return SettingsLayout.Row(title, null, Actions(box, btn));
     }
 
@@ -272,7 +301,7 @@ public sealed class AdvancedSettingsView : UserControl
         var box = new TextBox { Text = value ?? "", PlaceholderText = placeholder, MinWidth = 200 };
         AutomationProperties.SetAutomationId(box, id);
         AutomationProperties.SetName(box, title);
-        var btn = Button("保存", () => save(box.Text ?? ""));
+        var btn = Button("保存", () => save(box.Text ?? ""), id + "-save");
         return SettingsLayout.Row(title, null, Actions(box, btn));
     }
 
