@@ -103,6 +103,9 @@ public partial class MainWindow : IMainWindowShell
     private SideChatModule? _sideChat;
     internal SideChatModule SideChat => _sideChat ??= new(this);
 
+    private TrayIntegration? _tray;
+    internal TrayIntegration Tray => _tray ??= new(this);
+
     internal BrowserSettingsViewModel BrowserSettingsForTesting => Browser.BrowserSettingsForTesting;
     internal void PreviewArtifact(string path) => Commands.PreviewArtifact(path);
     internal void CloseDockPageForTesting(string id) => Dock.CloseDockPageForTesting(id);
@@ -140,6 +143,10 @@ public partial class MainWindow : IMainWindowShell
     internal NotificationCenterViewModel NotificationsForTesting => Overlays.NotificationsForTesting;
     internal void OpenNotificationCenterOverlay() => Overlays.OpenNotificationCenterOverlay();
     internal Control SideChatHostForTesting => SideChat.SideChatHostForTesting;
+    internal void FillTrayMenuForTesting(NativeMenu menu) => Tray.FillTrayMenuForTesting(menu);
+    internal bool HiddenToTrayForTesting => Tray.IsHiddenToTray;
+    internal void ShowFromTray() => Tray.ShowFromTray();
+    internal bool SimulateTrayAvailableForTesting { get => Tray.SimulateTrayAvailableForTesting; set => Tray.SimulateTrayAvailableForTesting = value; }
 
     Task<string> IMainWindowShell.AcceptBrowserReferenceAsync(BrowserChatReference reference) => AcceptBrowserReferenceAsync(reference);
     AppActionRegistry IMainWindowShell.Actions => _actions;
@@ -172,6 +179,7 @@ public partial class MainWindow : IMainWindowShell
     void IMainWindowShell.CheckSchedules(object? sender, EventArgs e) => CheckSchedules(sender, e);
     Grid IMainWindowShell.ChromeRoot => ChromeRoot;
     void IMainWindowShell.CloseDockPage(string id) => Dock.CloseDockPage(id);
+    WorkbenchCommands IMainWindowShell.Commands => Commands;
     Task<bool> IMainWindowShell.ConfirmLeaveSettingsAsync() => ConfirmLeaveSettingsAsync();
     Border IMainWindowShell.CornerNotice => CornerNotice;
     PathIcon IMainWindowShell.CornerNoticeIcon => CornerNoticeIcon;

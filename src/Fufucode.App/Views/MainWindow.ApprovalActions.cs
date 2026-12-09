@@ -52,7 +52,7 @@ public partial class MainWindow
         {
             return await Dispatcher.UIThread.InvokeAsync(() => HandleApprovalActionAsync(action));
         }
-        ShowFromTray();
+        Tray.ShowFromTray();
 
         // 目标项目与当前不同：先按项目的信任流程切换；切换失败就保持现状，不越权处理。
         if (!string.IsNullOrWhiteSpace(action.ProjectPath) &&

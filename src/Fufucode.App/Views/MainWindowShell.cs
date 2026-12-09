@@ -97,6 +97,7 @@ internal interface IMainWindowShell
     void CheckSchedules(object? sender, EventArgs e);
     Grid ChromeRoot { get; }
     void CloseDockPage(string id);
+    WorkbenchCommands Commands { get; }
     Task<bool> ConfirmLeaveSettingsAsync();
     Border CornerNotice { get; }
     PathIcon CornerNoticeIcon { get; }
