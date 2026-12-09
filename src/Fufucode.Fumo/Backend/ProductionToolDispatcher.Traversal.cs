@@ -2,8 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Text;
-using System.Text.RegularExpressions;
 using System.Threading;
 
 namespace Fufucode.Core.Backend;
@@ -16,16 +14,16 @@ public sealed partial class ProductionToolDispatcher
     /// （工作区根索引在大型主目录下会触碰所有兄弟目录，既拖慢 scoped 查询，也让索引 TTL 产生子目录假阴性）。
     /// <paramref name="includeIgnored"/> 为真时不读 .gitignore、不跳过默认排除目录（.git 除外），且不走索引。
     /// </summary>
-    private IEnumerable<(string Full, string Relative)> FileCandidates(string directory, Regex? globRegex,
+    private IEnumerable<(string Full, string Relative)> FileCandidates(string directory, GlobMatcher? globMatcher,
         bool includeIgnored, CancellationToken ct)
     {
         if (!includeIgnored && IsWorkspaceRoot(directory))
         {
             var indexed = false;
-            foreach (var candidate in IndexedCandidates(globRegex, () => indexed = true, ct)) yield return candidate;
+            foreach (var candidate in IndexedCandidates(globMatcher, () => indexed = true, ct)) yield return candidate;
             if (indexed) yield break;
         }
-        foreach (var candidate in EnumerateDirectoryCandidates(directory, globRegex, includeIgnored, ct))
+        foreach (var candidate in EnumerateDirectoryCandidates(directory, globMatcher, includeIgnored, ct))
             yield return candidate;
     }
 
@@ -34,14 +32,14 @@ public sealed partial class ProductionToolDispatcher
     /// 一次都没调用表示索引为空（根目录是索引建立之后才写入的，比如 run_command 刚生成的文件），
     /// 此时索引给不出可信结果，调用方必须回退磁盘真实枚举，否则"未找到"是假阴性。
     /// </summary>
-    private IEnumerable<(string Full, string Relative)> IndexedCandidates(Regex? globRegex, Action indexed,
+    private IEnumerable<(string Full, string Relative)> IndexedCandidates(GlobMatcher? globMatcher, Action indexed,
         CancellationToken ct)
     {
         foreach (var relative in WorkspaceFiles(ct))
         {
             ct.ThrowIfCancellationRequested();
             indexed();
-            if (!GlobAccepts(globRegex, relative, string.Empty)) continue;
+            if (!GlobAccepts(globMatcher, relative, string.Empty)) continue;
             var full = Path.Combine(_workspaceRoot, relative.Replace('/', Path.DirectorySeparatorChar));
             if (!SecurityReadable(full)) continue;
             yield return (full, relative);
@@ -53,7 +51,7 @@ public sealed partial class ProductionToolDispatcher
     /// 惰性产出，早停时不触碰剩余目录。.gitignore 按目录分层：起点祖先上的规则先装入，
     /// 遍历中遇到的子目录 .gitignore 追加为更深的一层。
     /// </summary>
-    private IEnumerable<(string Full, string Relative)> EnumerateDirectoryCandidates(string root, Regex? globRegex,
+    private IEnumerable<(string Full, string Relative)> EnumerateDirectoryCandidates(string root, GlobMatcher? globMatcher,
         bool includeIgnored, CancellationToken ct)
     {
         var scope = ScopePrefix(root);
@@ -85,7 +83,7 @@ public sealed partial class ProductionToolDispatcher
                 if (!SecurityReadable(file)) continue;
                 var relative = Path.GetRelativePath(_workspaceRoot, file).Replace('\\', '/');
                 if (ignore.IsIgnored(relative)) continue;
-                if (!GlobAccepts(globRegex, relative, scope)) continue;
+                if (!GlobAccepts(globMatcher, relative, scope)) continue;
                 yield return (file, relative);
             }
 
@@ -129,10 +127,13 @@ public sealed partial class ProductionToolDispatcher
     private static bool PathEquals(string left, string right) => string.Equals(
         Path.TrimEndingDirectorySeparator(left), Path.TrimEndingDirectorySeparator(right), PathComparison);
 
+    internal const int MaxNestedIgnoreCacheEntries = 512;
+
     private IgnoreStack? _rootIgnore;
     private DateTime _rootIgnoreStamp;
     private readonly object _ignoreGate = new();
     private readonly Dictionary<string, (DateTime Stamp, GitIgnoreRules Rules)> _nestedIgnore = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Queue<string> _nestedIgnoreOrder = new();
 
     /// <summary>根 .gitignore 与 .git/info/exclude（按修改时间缓存）。</summary>
     private IgnoreStack RootIgnore()
@@ -155,7 +156,7 @@ public sealed partial class ProductionToolDispatcher
         }
     }
 
-    /// <summary>子目录 .gitignore（按完整路径 + 修改时间缓存）。</summary>
+    /// <summary>子目录 .gitignore（按完整路径 + 修改时间缓存，带容量上限防止长会话遍历大树无限增长）。</summary>
     private GitIgnoreRules NestedIgnoreRules(string path)
     {
         var stamp = StampOf(path);
@@ -166,7 +167,16 @@ public sealed partial class ProductionToolDispatcher
         GitIgnoreRules rules;
         try { rules = GitIgnoreRules.Parse(File.ReadLines(path)); }
         catch (Exception error) when (IsTraversalFailure(error)) { rules = GitIgnoreRules.Empty; }
-        lock (_ignoreGate) _nestedIgnore[path] = (stamp, rules);
+        lock (_ignoreGate)
+        {
+            if (!_nestedIgnore.ContainsKey(path))
+            {
+                while (_nestedIgnore.Count >= MaxNestedIgnoreCacheEntries && _nestedIgnoreOrder.TryDequeue(out var oldest))
+                    _nestedIgnore.Remove(oldest);
+                _nestedIgnoreOrder.Enqueue(path);
+            }
+            _nestedIgnore[path] = (stamp, rules);
+        }
         return rules;
     }
 
@@ -192,69 +202,26 @@ public sealed partial class ProductionToolDispatcher
         catch (Exception error) when (IsTraversalFailure(error)) { return DateTime.MinValue; }
     }
 
-    private static readonly Regex NeverMatch = new("[^\\s\\S]", RegexOptions.None, TimeSpan.FromSeconds(1));
+    private static readonly GlobMatcher NeverMatch = GlobMatcher.NeverMatch;
 
     /// <summary>
-    /// 预编译通配符正则；null 表示匹配任意路径，NeverMatch 表示模式非法。
+    /// 预编译通配符匹配器；null 表示匹配任意路径，NeverMatch 表示模式非法。
     /// 支持 <c>**/</c>、<c>**</c>、<c>*</c>、<c>?</c>（不跨目录）、<c>{a,b}</c>（可嵌套）、<c>[abc]</c>/<c>[!abc]</c>；
     /// <c>\</c> 视为路径分隔符（相对路径统一用 <c>/</c>）。
     /// </summary>
-    private static Regex? BuildWildcardRegex(string pattern)
+    private static GlobMatcher? BuildWildcardMatcher(string pattern)
     {
         if (pattern is "*" or "**/*" or "**") return null;
-        if (TranslateWildcard(pattern.Replace('\\', '/')) is not { } body) return NeverMatch;
-        var options = RegexOptions.NonBacktracking;
-        if (OperatingSystem.IsWindows()) options |= RegexOptions.IgnoreCase;
-        try { return new Regex("^" + body + "$", options, TimeSpan.FromSeconds(1)); }
-        catch { return NeverMatch; }
-    }
-
-    /// <summary>通配符到正则体的逐字符翻译；括号不配对返回 null。</summary>
-    private static string? TranslateWildcard(string pattern)
-    {
-        var regex = new StringBuilder(pattern.Length * 2);
-        var depth = 0;
-        for (var i = 0; i < pattern.Length; i++)
-        {
-            var c = pattern[i];
-            switch (c)
-            {
-                case '*' when i + 1 < pattern.Length && pattern[i + 1] == '*':
-                    i++;
-                    if (i + 1 < pattern.Length && pattern[i + 1] == '/') { i++; regex.Append("(?:.*/)?"); }
-                    else regex.Append(".*");
-                    break;
-                case '*': regex.Append("[^/]*"); break;
-                case '?': regex.Append("[^/]"); break;
-                case '{': depth++; regex.Append("(?:"); break;
-                case '}' when depth > 0: depth--; regex.Append(')'); break;
-                case ',' when depth > 0: regex.Append('|'); break;
-                case '[':
-                {
-                    var close = pattern.IndexOf(']', i + 2 < pattern.Length ? i + 2 : pattern.Length - 1);
-                    if (close < 0) return null;
-                    var set = pattern[(i + 1)..close];
-                    var negate = set.StartsWith('!') || set.StartsWith('^');
-                    if (negate) set = set[1..];
-                    if (set.Length == 0) return null;
-                    regex.Append('[').Append(negate ? "^/" : "")
-                        .Append(set.Replace(@"\", @"\\").Replace("[", @"\[")).Append(']');
-                    i = close;
-                    break;
-                }
-                default: regex.Append(Regex.Escape(c.ToString())); break;
-            }
-        }
-        return depth == 0 ? regex.ToString() : null;
+        return GlobMatcher.TryParseWildcard(pattern.Replace('\\', '/'), ignoreCase: OperatingSystem.IsWindows()) ?? NeverMatch;
     }
 
     /// <summary>
     /// 文件名、工作区相对路径、相对检索起点（<paramref name="scope"/>，带尾 <c>/</c>，根为空）的路径，
     /// 任一与通配符匹配即接受：<c>path: "src", pattern: "app/*.cs"</c> 与 <c>"src/app/*.cs"</c> 等价。
     /// </summary>
-    private static bool GlobAccepts(Regex? regex, string relative, string scope) =>
-        regex is null || regex.IsMatch(Path.GetFileName(relative)) || regex.IsMatch(relative) ||
-        (scope.Length > 0 && relative.StartsWith(scope, PathComparison) && regex.IsMatch(relative.AsSpan(scope.Length)));
+    private static bool GlobAccepts(GlobMatcher? matcher, string relative, string scope) =>
+        matcher is null || matcher.IsMatch(Path.GetFileName(relative.AsSpan())) || matcher.IsMatch(relative) ||
+        (scope.Length > 0 && relative.StartsWith(scope, PathComparison) && matcher.IsMatch(relative.AsSpan(scope.Length)));
 
     /// <summary>检索起点相对工作区根的前缀（带尾 <c>/</c>）；起点是根时为空。</summary>
     private string ScopePrefix(string directory)

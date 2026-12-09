@@ -64,15 +64,15 @@ public sealed partial class ProductionToolDispatcher
         if (!Directory.Exists(targetDir))
             return new PureToolResult(call.Id, false, $"目录不存在：'{relPath}'。");
 
-        var globRegex = BuildWildcardRegex(pattern);
-        if (ReferenceEquals(globRegex, NeverMatch))
+        var globMatcher = BuildWildcardMatcher(pattern);
+        if (ReferenceEquals(globMatcher, NeverMatch))
             return new PureToolResult(call.Id, false, $"无效的通配符模式：'{pattern}'。");
 
         var matched = new List<string>();
         var truncated = false;
         {
             using var scanSpan = PerfTracer.Step("tool.glob.scan");
-            foreach (var (_, relative) in FileCandidates(targetDir, globRegex, includeIgnored, ct))
+            foreach (var (_, relative) in FileCandidates(targetDir, globMatcher, includeIgnored, ct))
             {
                 // 多看一条再截断：恰好 max_results 条时不误报"已截断"。
                 if (matched.Count == maxResults) { truncated = true; break; }

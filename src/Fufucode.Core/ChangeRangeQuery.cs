@@ -194,8 +194,10 @@ public static class ChangeRangeQuery
             RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = Encoding.UTF8 };
         foreach (var arg in new[] { "--no-optional-locks", "-C", directory, "-c", "core.fsmonitor=false" }.Concat(args)) start.ArgumentList.Add(arg);
         using var process = Process.Start(start) ?? throw new IOException("Could not start git.");
-        var output = process.StandardOutput.ReadToEndAsync(cancellationToken);
-        var error = process.StandardError.ReadToEndAsync(cancellationToken);
+        using var stdoutReader = process.StandardOutput;
+        using var stderrReader = process.StandardError;
+        var output = stdoutReader.ReadToEndAsync(cancellationToken);
+        var error = stderrReader.ReadToEndAsync(cancellationToken);
         try { await process.WaitForExitAsync(cancellationToken); }
         catch (OperationCanceledException) { if (!process.HasExited) process.Kill(true); throw; }
         await error;

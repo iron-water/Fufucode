@@ -35,5 +35,10 @@ internal sealed class LocalCommandProcess(Process child) : ICommandProcess
     public StreamReader StandardError => child.StandardError;
     public Task WaitForExitAsync(CancellationToken token) => child.WaitForExitAsync(token);
     public void Kill() => child.Kill(entireProcessTree: true);
-    public void Dispose() => child.Dispose();
+    public void Dispose()
+    {
+        try { child.StandardOutput.Dispose(); } catch { }
+        try { child.StandardError.Dispose(); } catch { }
+        child.Dispose();
+    }
 }

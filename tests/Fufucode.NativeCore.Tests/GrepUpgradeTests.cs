@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using Fufucode.Core.Backend;
@@ -21,6 +22,8 @@ internal static class GrepUpgradeTests
 
             await CheckIgnoreAsync(checks, root, dispatcher, Grep);
             await CheckEncodingAndModesAsync(checks, root, Grep);
+            await CheckGlobEdgeCasesAndMemoryCeilingAsync(checks);
+            await CheckGitProcessHandleLeakAsync(checks);
         }
         finally { TestTemp.Delete(root); }
     }
@@ -194,5 +197,161 @@ internal static class GrepUpgradeTests
         checks.Check(!mixed.Success && mixed.Content.Contains("cursor 无效"), "a content cursor is rejected in aggregate mode");
         var offset = await grep(new { pattern = "AGG_HIT", path = "modes5/agg", output_mode = "count", offset = 1 });
         checks.Check(!offset.Success && offset.Content.Contains("offset"), "offset stays content-only");
+    }
+
+    /// <summary>
+    /// 回归：.gitignore 与通配符必须使用轻量线性时间匹配器（零 RegexOptions.NonBacktracking），
+    /// 遍历 600 个含 25 条规则的嵌套 .gitignore（15,000 条规则）时，托管堆与 LOH 增量受控且无 ReDoS。
+    /// </summary>
+    private static async Task CheckGlobEdgeCasesAndMemoryCeilingAsync(Checks checks)
+    {
+        var root = TestTemp.Create("gitignore-mem");
+        try
+        {
+            var dispatcher = new ProductionToolDispatcher(root);
+            void Write(string relative, string content = "HIT\n")
+            {
+                var full = Path.Combine(root, relative.Replace('/', Path.DirectorySeparatorChar));
+                Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+                File.WriteAllText(full, content);
+            }
+
+            // 复杂语义：转义 ! / 空格、** 结尾、**/ 前缀与中段、字符集范围、嵌套花括号、>64 NFA 状态长模式、病态多 ** 无回溯超时。
+            Write("edge/.gitignore", "\\!bang.txt\n\\*.star\ntrail\\   \nfoo/**\n**/deep/*.tmp\n[a-c][!0-9].dat\n[]x]z.dat\n");
+            foreach (var f in new[]
+                     {
+                         "edge/!bang.txt", "edge/keep.txt", "edge/foo/a.txt", "edge/foo/bar/b.txt",
+                         "edge/a/deep/x.tmp", "edge/deep/y.tmp", "edge/deep/y.keep",
+                         "edge/ax.dat", "edge/a1.dat", "edge/dx.dat", "edge/]z.dat", "edge/xz.dat", "edge/yz.dat",
+                         "edge/long_segment_for_large_nfa_state_count_testing_0123456789_abcdef.cs"
+                     })
+                Write(f);
+
+            var edgeGrep = await dispatcher.DispatchAsync(new("edge-grep", "grep_search",
+                JsonSerializer.Serialize(new { path = "edge", pattern = "HIT", output_mode = "files_with_matches" })));
+            var edgeFiles = Listed(edgeGrep.Content);
+            checks.Check(edgeGrep.Success &&
+                         !edgeFiles.Contains("edge/!bang.txt") &&
+                         edgeFiles.Contains("edge/keep.txt") &&
+                         !edgeFiles.Contains("edge/foo/a.txt") &&
+                         !edgeFiles.Contains("edge/foo/bar/b.txt") &&
+                         !edgeFiles.Contains("edge/a/deep/x.tmp") &&
+                         !edgeFiles.Contains("edge/deep/y.tmp") &&
+                         edgeFiles.Contains("edge/deep/y.keep") &&
+                         !edgeFiles.Contains("edge/ax.dat") &&
+                         edgeFiles.Contains("edge/a1.dat") &&
+                         edgeFiles.Contains("edge/dx.dat") &&
+                         !edgeFiles.Contains("edge/]z.dat") &&
+                         !edgeFiles.Contains("edge/xz.dat") &&
+                         edgeFiles.Contains("edge/yz.dat"),
+                "gitignore handles escapes, foo/**, **/deep/*.tmp, negated ranges and leading ] classes (got " + string.Join(",", edgeFiles) + ")");
+
+            // >64 NFA 状态（触发 IsMatchLarge）与嵌套花括号/空分支
+            var largeGlob = await dispatcher.DispatchAsync(new("edge-large", "glob_files",
+                JsonSerializer.Serialize(new
+                {
+                    path = "edge",
+                    pattern = "long_segment_for_large_nfa_state_count_testing_0123456789_{xyz,{abc,def}def,abcdef}.{cs,}"
+                })));
+            checks.Check(largeGlob.Success && largeGlob.Content.Contains("long_segment_for_large_nfa_state_count_testing_0123456789_abcdef.cs"),
+                "GlobMatcher handles >64 NFA states and nested braces accurately");
+
+            // 病态多 ** 必须在线性时间内结束（无灾难性回溯）
+            var sw = Stopwatch.StartNew();
+            var pathological = await dispatcher.DispatchAsync(new("edge-redos", "glob_files",
+                JsonSerializer.Serialize(new { path = "edge", pattern = "**/**/**/**/**/**/**/**/never-exists-xyz.bin" })));
+            sw.Stop();
+            checks.Check(pathological.Success && sw.Elapsed < TimeSpan.FromSeconds(2),
+                $"pathological multi-** glob finishes in linear time ({sw.ElapsedMilliseconds}ms)");
+
+            // 600 个嵌套 .gitignore × 25 条规则 = 15,000 条规则：此前 NonBacktracking Regex 会膨胀至数 GB 并击穿 LOH。
+            var treeRoot = Path.Combine(root, "many");
+            var sampleRules = string.Join('\n',
+                "*.log", "*.tmp", "*.bak", "*.swp", "*.pyc", "*.pyo", "*.pyd", "*.min.js", "*.min.css", "*.map",
+                "*.tsbuildinfo", "*.cache", ".env.*.local", "node_modules/", "dist/", "build/", "coverage/",
+                "__pycache__/", "**/generated/*.g.cs", "sub_[0-9][0-9]/out/", "temp_?/*.dat",
+                "!keep.log", "ignored.txt", "[ab]skip.txt", "nested/**/drop_*.bin");
+            for (var i = 0; i < 600; i++)
+            {
+                var sub = Path.Combine(treeRoot, $"d{i:D4}");
+                Directory.CreateDirectory(sub);
+                File.WriteAllText(Path.Combine(sub, ".gitignore"), sampleRules + $"\nonly_{i:D4}_*.skip\n");
+                File.WriteAllText(Path.Combine(sub, "keep.txt"), "ok\n");
+                File.WriteAllText(Path.Combine(sub, "ignored.txt"), "no\n");
+                File.WriteAllText(Path.Combine(sub, $"only_{i:D4}_1.skip"), "no\n");
+            }
+
+            GC.Collect(2, GCCollectionMode.Forced, true, true);
+            GC.WaitForPendingFinalizers();
+            GC.Collect(2, GCCollectionMode.Forced, true, true);
+            var heapBefore = GC.GetTotalMemory(true);
+            var lohBefore = GC.GetGCMemoryInfo().GenerationInfo[3].SizeAfterBytes;
+
+            var manyGlob = await dispatcher.DispatchAsync(new("many-glob", "glob_files",
+                JsonSerializer.Serialize(new { path = "many", pattern = "**/*.{txt,skip}", max_results = 1000 })));
+
+            GC.Collect(2, GCCollectionMode.Forced, true, true);
+            GC.WaitForPendingFinalizers();
+            GC.Collect(2, GCCollectionMode.Forced, true, true);
+            var heapAfter = GC.GetTotalMemory(true);
+            var lohAfter = GC.GetGCMemoryInfo().GenerationInfo[3].SizeAfterBytes;
+            var heapDeltaMb = (heapAfter - heapBefore) / (1024.0 * 1024.0);
+            var lohDeltaMb = (lohAfter - lohBefore) / (1024.0 * 1024.0);
+
+            var keptCount = manyGlob.Content.Split('\n').Count(line => line.EndsWith("/keep.txt", StringComparison.Ordinal));
+            checks.Check(manyGlob.Success && keptCount == 600 &&
+                         !manyGlob.Content.Contains("ignored.txt") && !manyGlob.Content.Contains(".skip"),
+                $"600 nested .gitignore dirs honor all rules accurately (kept={keptCount})");
+            checks.Check(heapDeltaMb < 64.0 && lohDeltaMb < 8.0,
+                $"600 nested .gitignore files (~15,600 rules) stay within memory ceiling (heapDelta={heapDeltaMb:F2}MB, lohDelta={lohDeltaMb:F2}MB)");
+            GC.KeepAlive(dispatcher);
+        }
+        finally { TestTemp.Delete(root); }
+    }
+
+    /// <summary>
+    /// 回归：重复调用 ShadowGitHistory.CheckpointAsync（内部经 WorkspaceGit.Run 与 IgnoreChecker 多次启动 git）
+    /// 必须显式释放子进程重定向流，不得在 Windows/.NET 11 上永久泄漏管道句柄。
+    /// </summary>
+    private static async Task CheckGitProcessHandleLeakAsync(Checks checks)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var root = TestTemp.Create("git-handle-leak");
+        var data = TestTemp.Create("git-handle-data");
+        try
+        {
+            File.WriteAllText(Path.Combine(root, "a.txt"), "init\n");
+            checks.Check(ShadowGitHistory.TryCreate(root, data, out var history, out var reason) && history is not null,
+                "ShadowGitHistory initializes for handle leak test: " + reason);
+
+            // 预热 git 仓库与线程池句柄
+            for (var i = 0; i < 3; i++)
+            {
+                File.WriteAllText(Path.Combine(root, "a.txt"), $"warm-{i}\n");
+                await history!.CheckpointAsync(CancellationToken.None);
+            }
+            for (var g = 0; g < 3; g++) { GC.Collect(2, GCCollectionMode.Forced, true, true); GC.WaitForPendingFinalizers(); }
+            var current = Process.GetCurrentProcess();
+            current.Refresh();
+            var handlesBefore = current.HandleCount;
+
+            // 连续 20 次检查点（约 80+ 次 git 子进程调用）
+            for (var i = 0; i < 20; i++)
+            {
+                File.WriteAllText(Path.Combine(root, "a.txt"), $"step-{i}\n");
+                await history!.CheckpointAsync(CancellationToken.None);
+            }
+            for (var g = 0; g < 3; g++) { GC.Collect(2, GCCollectionMode.Forced, true, true); GC.WaitForPendingFinalizers(); }
+            current.Refresh();
+            var handlesAfter = current.HandleCount;
+            var delta = handlesAfter - handlesBefore;
+            checks.Check(delta < 20,
+                $"20 ShadowGitHistory checkpoints (~80+ git subprocesses) do not leak OS pipe handles (before={handlesBefore}, after={handlesAfter}, delta={delta})");
+        }
+        finally
+        {
+            TestTemp.Delete(root);
+            TestTemp.Delete(data);
+        }
     }
 }

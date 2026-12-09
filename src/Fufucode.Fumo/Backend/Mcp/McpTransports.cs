@@ -254,6 +254,9 @@ public sealed class StdioMcpTransport : IMcpTransport
             try { if (!_process.HasExited) _process.Kill(entireProcessTree: true); } catch { }
         }
         try { if (_readTask is not null) await _readTask.ConfigureAwait(false); } catch { }
+        try { _process.StandardInput.Dispose(); } catch { }
+        try { _process.StandardOutput.Dispose(); } catch { }
+        try { _process.StandardError.Dispose(); } catch { }
         _process.Dispose();
         _lifetime.Dispose();
         _writeGate.Dispose();

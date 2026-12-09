@@ -280,9 +280,11 @@ internal static class ShadowLayout
         public void Dispose()
         {
             if (_git is null) return;
-            Stop(_git);
-            _git.Dispose();
+            var git = _git;
             _git = null;
+            Stop(git);
+            DisposeStreams(git);
+            git.Dispose();
         }
 
         public async ValueTask DisposeAsync()
@@ -293,7 +295,15 @@ internal static class ShadowLayout
             Stop(git);
             try { await git.WaitForExitAsync().ConfigureAwait(false); } catch { }
             if (_error is not null) { try { await _error.ConfigureAwait(false); } catch { } }
+            DisposeStreams(git);
             git.Dispose();
+        }
+
+        private static void DisposeStreams(Process git)
+        {
+            try { git.StandardInput.Dispose(); } catch { }
+            try { git.StandardOutput.Dispose(); } catch { }
+            try { git.StandardError.Dispose(); } catch { }
         }
 
         private static async Task Send(Stream input, byte[] batch, CancellationToken ct)
