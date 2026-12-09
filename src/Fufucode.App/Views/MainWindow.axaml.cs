@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.IO;
@@ -24,6 +25,20 @@ namespace Fufucode.App;
 
 public partial class MainWindow : Window
 {
+    internal static void OpenExternal(string path) => Process.Start(new ProcessStartInfo { FileName = path, UseShellExecute = true });
+    private readonly AppActionRegistry _actions = new();
+    public AppActionRegistry ActionsForTesting => _actions;
+    internal Task ExecuteWorkbenchActionAsync(string id) => _actions.ExecuteAsync(id);
+    private void Register(string id, string title, string group, string shortcut, string description,
+        Func<Task> action, Func<string?>? disabled = null, bool hideWhenUnavailable = false) =>
+        _actions.Register(new(id, title, group, shortcut, description, action,
+            () => ModeActionUnavailable(id) ?? disabled?.Invoke(), false,
+            hideWhenUnavailable || IsDockPageAction(id) || id.StartsWith("graph.", StringComparison.Ordinal) || id.StartsWith("session.", StringComparison.Ordinal)));
+    internal string? CurrentSessionId => _host?.Current.Session.Id;
+    private string? Ready() => _vm is null ? "会话尚未就绪" : null;
+    private string? NavigationReady() => _host is null ? "会话尚未就绪" : _switching || _restarting ? "正在切换会话" : null;
+    private string? IdleReal() => _host is null ? "Mock 没有持久 Pi 会话"
+        : _switching || _vm?.Input.IsTurnActive == true ? "请等待当前回合结束" : null;
     private WorkbenchCustomizationViewModel _customization = null!;
     internal WorkbenchCustomizationViewModel CustomizationForTesting => _customization;
     private AppExtensionHost? _extensionHost;
@@ -139,7 +154,7 @@ public partial class MainWindow : Window
         InitializeStorage();
         Core.Diagnostics.StartupProbe.Mark("window.storage", "storage page initialized");
         Program.Startup?.Mark("window.plugins", "extension runtime wired");
-        AddHandler(GotFocusEvent, (_, e) => { if (e.Source is TextBox text) _lastTextFocus = text; }, Avalonia.Interactivity.RoutingStrategies.Bubble);
+        AddHandler(GotFocusEvent, (_, e) => { if (e.Source is TextBox text) Commands.LastTextFocus = text; }, Avalonia.Interactivity.RoutingStrategies.Bubble);
 
         // Mica：仅当系统实际启用了 Mica 才把页面/侧栏背景换为透明层，其余（含无头）保持实色。
         PropertyChanged += (_, args) =>
@@ -1287,7 +1302,7 @@ public partial class MainWindow : Window
         AddTrayAction(menu, "新建会话", () => _ = RunTrayActionAsync(async () =>
         {
             ShowFromTray();
-            await NewChatAsync();
+            await Commands.NewChatAsync();
             await NavigateWorkspaceAsync(AppPage.Chat);
         }));
         AddTrayAction(menu, "关于 Fufucode", () => OpenFufucodeRepository());

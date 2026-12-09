@@ -78,7 +78,7 @@ public partial class MainWindow
             }
             row.Children.Add(controls); panel.Children.Add(row);
         }
-        return ShowPanelAsync("计划任务（应用运行期间）", panel);
+        return Commands.ShowPanelAsync("计划任务（应用运行期间）", panel);
     }
 
     internal static IScheduleStore? ResolveScheduleStoreForTesting(string root) =>

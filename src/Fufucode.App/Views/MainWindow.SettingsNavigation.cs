@@ -64,7 +64,7 @@ public partial class MainWindow
             UpdateLayout();
             Views.SurfaceMotion.Reset(PageHost);
             await Task.Delay(180);
-            RecordNavigation();
+            Commands.RecordNavigation();
             if (returning) RestoreFocus(_settingsReturnFocus);
         }
         finally { _navigationPending = false; NavigationProgress.IsVisible = _switching; }

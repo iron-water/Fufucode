@@ -70,6 +70,9 @@ public partial class MainWindow : IMainWindowShell
     private BrowserControl? _browser;
     internal BrowserControl Browser => _browser ??= new(this);
 
+    private WorkbenchCommands? _commands;
+    internal WorkbenchCommands Commands => _commands ??= new(this);
+
     private FloatingDocks? _floatingDock;
     internal FloatingDocks FloatingDock => _floatingDock ??= new(this);
 
@@ -95,6 +98,7 @@ public partial class MainWindow : IMainWindowShell
     internal SideChatModule SideChat => _sideChat ??= new(this);
 
     internal BrowserSettingsViewModel BrowserSettingsForTesting => Browser.BrowserSettingsForTesting;
+    internal void PreviewArtifact(string path) => Commands.PreviewArtifact(path);
     internal void DockFloatingRegion(string id, DockZone? destination) => FloatingDock.DockFloatingRegion(id, destination);
     internal string? FloatDockPage(string id, double? preferredWidth, double? preferredHeight) => FloatingDock.FloatDockPage(id, preferredWidth, preferredHeight);
     internal string? FloatDockRegion(DockZone zone) => FloatingDock.FloatDockRegion(zone);
@@ -136,7 +140,7 @@ public partial class MainWindow : IMainWindowShell
     List<RealSessionHost> IMainWindowShell.BackgroundHosts => _backgroundHosts;
     CancellationTokenSource IMainWindowShell.BootstrapCts => _bootstrapCts;
     Task IMainWindowShell.BootstrapRealAsync() => BootstrapRealAsync();
-    string IMainWindowShell.BranchLabel => _branchLabel;
+    string IMainWindowShell.BranchLabel => Commands.BranchLabel;
     BrowserControl IMainWindowShell.Browser => Browser;
     void IMainWindowShell.BuildActionSurfaces(WorkbenchAppearance settings) => Appearance.BuildActionSurfaces(settings);
     void IMainWindowShell.BuildSessionIsland() => BuildSessionIsland();
@@ -151,6 +155,7 @@ public partial class MainWindow : IMainWindowShell
     Border IMainWindowShell.CornerNotice => CornerNotice;
     PathIcon IMainWindowShell.CornerNoticeIcon => CornerNoticeIcon;
     TextBlock IMainWindowShell.CornerNoticeText => CornerNoticeText;
+    string? IMainWindowShell.CurrentSessionId => CurrentSessionId;
     Border IMainWindowShell.CustomStatusBar => CustomStatusBar;
     StackPanel IMainWindowShell.CustomStatusLeft => CustomStatusLeft;
     StackPanel IMainWindowShell.CustomStatusRight => CustomStatusRight;
@@ -168,6 +173,7 @@ public partial class MainWindow : IMainWindowShell
     AppSettingsStore IMainWindowShell.EffectiveSettingsStore => EffectiveSettingsStore;
     AppExtensionHost? IMainWindowShell.ExtensionHostState { get => _extensionHost; set => _extensionHost = value; }
     FloatingDocks IMainWindowShell.FloatingDock => FloatingDock;
+    Task IMainWindowShell.ForkIntoWorktreeAsync() => ForkIntoWorktreeAsync();
     Grid IMainWindowShell.GlobalOverlay => GlobalOverlay;
     ContentControl IMainWindowShell.GlobalOverlayHost => GlobalOverlayHost;
     PropertyChangedEventHandler? IMainWindowShell.GlobalVmPropertyChanged { get => _globalVmPropertyChanged; set => _globalVmPropertyChanged = value; }
@@ -175,6 +181,7 @@ public partial class MainWindow : IMainWindowShell
     bool IMainWindowShell.GraphEnabled => Graph.GraphEnabled;
     void IMainWindowShell.HideStartupOverlay() => HideStartupOverlay();
     RealSessionHost? IMainWindowShell.Host { get => _host; set => _host = value; }
+    string? IMainWindowShell.IdleReal() => IdleReal();
     void IMainWindowShell.InitializePerformance(string dataRoot) => InitializePerformance(dataRoot);
     bool IMainWindowShell.IsClosed => _closed;
     bool IMainWindowShell.IsShortcutCompositionActive() => IsShortcutCompositionActive();
@@ -185,7 +192,8 @@ public partial class MainWindow : IMainWindowShell
     void IMainWindowShell.MoveDockPage(string id, DockZone target) => MoveDockPage(id, target);
     Task IMainWindowShell.NameSessionAfterFirstTurnAsync(MainViewModel vm) => NameSessionAfterFirstTurnAsync(vm);
     Task IMainWindowShell.NavigateWorkspaceAsync(AppPage page) => NavigateWorkspaceAsync(page);
-    Task IMainWindowShell.NewChatAsync() => NewChatAsync();
+    string? IMainWindowShell.NavigationReady() => NavigationReady();
+    Task IMainWindowShell.NewChatAsync() => Commands.NewChatAsync();
     NotificationDeliveryModule IMainWindowShell.NoticeDelivery => NoticeDelivery;
     Border IMainWindowShell.NotificationPrompt => NotificationPrompt;
     NotificationCenterViewModel IMainWindowShell.Notifications => Overlays.Notifications;
@@ -200,15 +208,17 @@ public partial class MainWindow : IMainWindowShell
     PerfHostWiring? IMainWindowShell.PerfWiring => _perfWiring;
     Features.Plugins.PluginWorkspacePageHost? IMainWindowShell.PluginPageHost { get => _pluginPageHost; set => _pluginPageHost = value; }
     void IMainWindowShell.PruneDockLayout() => PluginPages.PruneDockLayout();
-    void IMainWindowShell.RecordNavigation() => RecordNavigation();
+    string? IMainWindowShell.Ready() => Ready();
+    void IMainWindowShell.RecordNavigation() => Commands.RecordNavigation();
     void IMainWindowShell.RefreshIsland() => RefreshIsland();
     void IMainWindowShell.RefreshNotificationFocus() => NoticeDelivery.RefreshNotificationFocus();
     void IMainWindowShell.RefreshWorkModeSurfaces() => RefreshWorkModeSurfaces();
     void IMainWindowShell.Register(string id, string title, string group, string shortcut, string description, Func<Task> action, Func<string?>? disabled, bool hideWhenUnavailable) => Register(id, title, group, shortcut, description, action, disabled, hideWhenUnavailable);
     void IMainWindowShell.RegisterBrowserActions() => RegisterBrowserActions();
-    void IMainWindowShell.RegisterWorkbenchActions() => RegisterWorkbenchActions();
+    void IMainWindowShell.RegisterWorkbenchActions() => Commands.RegisterWorkbenchActions();
     void IMainWindowShell.RenderDockPages() => RenderDockPages();
     void IMainWindowShell.RenderOverview() => RenderOverview();
+    void IMainWindowShell.ResetDockLayout() => ResetDockLayout();
     bool IMainWindowShell.Restarting => _restarting;
     void IMainWindowShell.RestoreFocus(Control? control) => RestoreFocus(control);
     void IMainWindowShell.RestoreGraphDraft(InputViewModel input, string sessionId) => Graph.RestoreGraphDraft(input, sessionId);
@@ -224,9 +234,15 @@ public partial class MainWindow : IMainWindowShell
     ShortcutAction[] IMainWindowShell.ShortcutActions => _shortcutActions;
     ShortcutManagerViewModel IMainWindowShell.Shortcuts => _shortcuts;
     ShortcutsPage IMainWindowShell.ShortcutsPage => _shortcutsPage;
-    Task IMainWindowShell.ShowTextAsync(string title, string text) => ShowTextAsync(title, text);
+    Task IMainWindowShell.ShowAuthenticationAsync() => ShowAuthenticationAsync();
+    Task IMainWindowShell.ShowKernelTimelineAsync() => ShowKernelTimelineAsync();
+    Task IMainWindowShell.ShowSchedulesAsync() => ShowSchedulesAsync();
+    Task IMainWindowShell.ShowSpeechSettingsAsync() => ShowSpeechSettingsAsync();
+    Task IMainWindowShell.ShowTextAsync(string title, string text) => Commands.ShowTextAsync(title, text);
     SideChatModule IMainWindowShell.SideChat => SideChat;
     ExtensionUiDialogHost? IMainWindowShell.SideDialogHost => SideChat.DialogHost;
+    ISpeechService IMainWindowShell.Speech => Speech;
+    bool IMainWindowShell.SpeechInstalled => SpeechInstalled;
     Task IMainWindowShell.StartGraphSideChatAsync() => Graph.StartGraphSideChatAsync();
     StackPanel IMainWindowShell.StartupPickProject => StartupPickProject;
     Task IMainWindowShell.SwitchProjectAsync(string path) => SwitchProjectAsync(path);
@@ -237,6 +253,7 @@ public partial class MainWindow : IMainWindowShell
     void IMainWindowShell.SynchronizeAuxiliaryPageVisibility() => NoticeDelivery.SynchronizeAuxiliaryPageVisibility();
     IWorkspacePage? IMainWindowShell.TerminalPage { get => _terminalPage; set => _terminalPage = value; }
     bool IMainWindowShell.TerminalPageVisible { get => _terminalPageVisible; set => _terminalPageVisible = value; }
+    void IMainWindowShell.ToggleDock(DockZone zone) => ToggleDock(zone);
     void IMainWindowShell.UpdateDockDropTargetFromScreen(PixelPoint? screen) => UpdateDockDropTargetFromScreen(screen);
     void IMainWindowShell.UpdatePageHost() => UpdatePageHost();
     void IMainWindowShell.UpdateShortcutLabels() => UpdateShortcutLabels();

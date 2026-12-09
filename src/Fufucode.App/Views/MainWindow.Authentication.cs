@@ -81,7 +81,7 @@ public partial class MainWindow
         };
         refresh.Click += (_, _) => Refresh();
         Refresh();
-        return ShowPanelAsync("模型认证管理", new StackPanel { Spacing = 12, Children = {
+        return Commands.ShowPanelAsync("模型认证管理", new StackPanel { Spacing = 12, Children = {
             new TextBlock { Text = "认证来源", FontWeight = Avalonia.Media.FontWeight.SemiBold }, rows,
             list, name, password,
             new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 8, LineSpacing = 8, Children = { save, remove, refresh } }, status } });

@@ -97,6 +97,7 @@ internal interface IMainWindowShell
     Border CornerNotice { get; }
     PathIcon CornerNoticeIcon { get; }
     TextBlock CornerNoticeText { get; }
+    string? CurrentSessionId { get; }
     Border CustomStatusBar { get; }
     StackPanel CustomStatusLeft { get; }
     StackPanel CustomStatusRight { get; }
@@ -114,6 +115,7 @@ internal interface IMainWindowShell
     AppSettingsStore EffectiveSettingsStore { get; }
     AppExtensionHost? ExtensionHostState { get; set; }
     FloatingDocks FloatingDock { get; }
+    Task ForkIntoWorktreeAsync();
     Grid GlobalOverlay { get; }
     ContentControl GlobalOverlayHost { get; }
     PropertyChangedEventHandler? GlobalVmPropertyChanged { get; set; }
@@ -121,6 +123,7 @@ internal interface IMainWindowShell
     bool GraphEnabled { get; }
     void HideStartupOverlay();
     RealSessionHost? Host { get; set; }
+    string? IdleReal();
     void InitializePerformance(string dataRoot);
     bool IsClosed { get; }
     bool IsShortcutCompositionActive();
@@ -131,6 +134,7 @@ internal interface IMainWindowShell
     void MoveDockPage(string id, DockZone target);
     Task NameSessionAfterFirstTurnAsync(MainViewModel vm);
     Task NavigateWorkspaceAsync(AppPage page);
+    string? NavigationReady();
     Task NewChatAsync();
     NotificationDeliveryModule NoticeDelivery { get; }
     Border NotificationPrompt { get; }
@@ -146,6 +150,7 @@ internal interface IMainWindowShell
     PerfHostWiring? PerfWiring { get; }
     Features.Plugins.PluginWorkspacePageHost? PluginPageHost { get; set; }
     void PruneDockLayout();
+    string? Ready();
     void RecordNavigation();
     void RefreshIsland();
     void RefreshNotificationFocus();
@@ -156,6 +161,7 @@ internal interface IMainWindowShell
     void RegisterWorkbenchActions();
     void RenderDockPages();
     void RenderOverview();
+    void ResetDockLayout();
     bool Restarting { get; }
     void RestoreFocus(Control? control);
     void RestoreGraphDraft(InputViewModel input, string sessionId);
@@ -171,9 +177,15 @@ internal interface IMainWindowShell
     ShortcutAction[] ShortcutActions { get; }
     ShortcutManagerViewModel Shortcuts { get; }
     ShortcutsPage ShortcutsPage { get; }
+    Task ShowAuthenticationAsync();
+    Task ShowKernelTimelineAsync();
+    Task ShowSchedulesAsync();
+    Task ShowSpeechSettingsAsync();
     Task ShowTextAsync(string title, string text);
     SideChatModule SideChat { get; }
     ExtensionUiDialogHost? SideDialogHost { get; }
+    ISpeechService Speech { get; }
+    bool SpeechInstalled { get; }
     Task StartGraphSideChatAsync();
     StackPanel StartupPickProject { get; }
     Task SwitchProjectAsync(string path);
@@ -184,6 +196,7 @@ internal interface IMainWindowShell
     void SynchronizeAuxiliaryPageVisibility();
     IWorkspacePage? TerminalPage { get; set; }
     bool TerminalPageVisible { get; set; }
+    void ToggleDock(DockZone zone);
     void UpdateDockDropTargetFromScreen(PixelPoint? screen);
     void UpdatePageHost();
     void UpdateShortcutLabels();

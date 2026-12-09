@@ -48,6 +48,6 @@ public partial class MainWindow
             model = usage = null;
         }
         return new(title, activity, running, failed, model, usage, hasQueue, vm?.StatusBar.QueueText, outcome,
-            vm?.Sidebar.ProjectName, _branchLabel.Replace("Git：", ""), Appearance.TurnStarted, vm?.CurrentBackendId, vm?.CurrentBackendName);
+            vm?.Sidebar.ProjectName, Commands.BranchLabel.Replace("Git：", ""), Appearance.TurnStarted, vm?.CurrentBackendId, vm?.CurrentBackendName);
     }
 }
