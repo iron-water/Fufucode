@@ -21,46 +21,14 @@ using Fufucode.Core;
 
 namespace Fufucode.App.Views;
 
-/// <summary>会话页向主窗要的东西：当前会话与项目、导航与会话操作、对话框宿主。</summary>
-internal interface ISessionOverviewShell
-{
-    Window Window { get; }
-    RealSessionHost? Host { get; }
-    PersistentSessionManager? ProjectOnlyManager { get; }
-    MainViewModel? ViewModel { get; }
-    AppOptions Options { get; }
-    bool IsClosed { get; }
-    AppPage WorkMode { get; }
-    string? CurrentSessionId { get; }
-    string? CurrentWorkProjectId { get; }
-    IScheduleStore? ActiveScheduleStore { get; }
-    bool HasProjectGraph(ProjectRecord project);
-    string? NavigationReady();
-    string? IdleReal();
-    Task SwitchProjectAsync(string path);
-    Task SwitchSessionAsync(string? sessionId);
-    Task ArchiveCurrentAsync();
-    Task ShowArchivesAsync();
-    Task CopyAsync(string text);
-    string SessionMarkdown();
-    void OpenExternal(string path);
-    Task OpenSessionInSharedWindowAsync();
-    Task ShowOpenWithAsync();
-    Task ChooseForkPointAsync();
-    Task ForkIntoWorktreeAsync();
-    Task RenameManagedSessionAsync();
-    void NotifySessionChanged();
-    void RefreshArchivePage();
-}
-
 /// <summary>
 /// 会话页（侧栏“会话”）：按置顶 / 分区 / 项目 / 会话（或活动视图、Graph 项目）渲染会话树，
 /// 行内快捷操作与右键菜单，以及分区、项目的新建与编辑。折叠状态只影响展示，不写盘。
 /// </summary>
-internal sealed class SessionOverview(ISessionOverviewShell shell, OverviewView overview)
+internal sealed class SessionOverview(IMainWindowShell shell)
 {
-    private readonly ISessionOverviewShell _shell = shell;
-    private readonly OverviewView _overview = overview;
+    private readonly IMainWindowShell _shell = shell;
+    private OverviewView _overview => _shell.OverviewView;
 
     private DesktopMetadataStore? _mockOrganizationStore;
     private bool _overviewRefreshPending;
@@ -106,7 +74,7 @@ internal sealed class SessionOverview(ISessionOverviewShell shell, OverviewView 
     private static bool IsQuickAction(string id) => SessionQuickActions.Any(action => action.Id == id);
 
     /// <summary>真实会话用宿主元数据；mock 用一次性临时库，保证归档页也有一致的空态。</summary>
-    public DesktopMetadataStore MetadataOrMock() => _shell.Host?.Manager.Metadata ?? _shell.ProjectOnlyManager?.Metadata ??
+    public DesktopMetadataStore MetadataOrMock() => _shell.Host?.Manager.Metadata ?? _shell.Graph.ProjectOnlyManager?.Metadata ??
         (_mockOrganizationStore ??= new(new AppDataLayout(Path.Combine(Path.GetTempPath(), "Fufucode",
             "organization-demo-" + Guid.NewGuid().ToString("N")))));
 
@@ -130,7 +98,7 @@ internal sealed class SessionOverview(ISessionOverviewShell shell, OverviewView 
         toolbar.Children.Add(mode);
         var addMenu = OverviewContextMenu();
         addMenu.Items.Add(OverviewMenu("新建分区", () => EditSectionAsync(null)));
-        addMenu.Items.Add(OverviewMenu("添加项目", AddOverviewProjectAsync, _shell.Host is not null || _shell.ProjectOnlyManager is not null));
+        addMenu.Items.Add(OverviewMenu("添加项目", AddOverviewProjectAsync, _shell.Host is not null || _shell.Graph.ProjectOnlyManager is not null));
         Button add = null!;
         add = OverviewIcon("Add", "新建分区或项目",
             () => { addMenu.Open(add); return Task.CompletedTask; });
@@ -153,9 +121,9 @@ internal sealed class SessionOverview(ISessionOverviewShell shell, OverviewView 
                 var presentation = SessionPresentation.Load(_shell.Host!.Manager.Metadata, session.Id);
                 SessionPresentation.Save(_shell.Host.Manager.Metadata, session.Id, presentation with { Unread = false });
             }
-            _shell.NotifySessionChanged(); return Task.CompletedTask;
+            _shell.Sessions.NotifySessionChanged(); return Task.CompletedTask;
         }, _shell.Host is not null));
-        menu.Items.Add(OverviewMenu("管理已归档…", _shell.ShowArchivesAsync, _shell.Host is not null));
+        menu.Items.Add(OverviewMenu("管理已归档…", _shell.Commands.ShowArchivesAsync, _shell.Host is not null));
         options.ContextMenu = menu;
         options.Click += (_, _) => menu.Open(options);
         Grid.SetColumn(options, 2); toolbar.Children.Add(options);
@@ -190,7 +158,7 @@ internal sealed class SessionOverview(ISessionOverviewShell shell, OverviewView 
         if (state.ActivityView)
         {
             OverviewHeading("优先级");
-            var store = _shell.ActiveScheduleStore;
+            var store = _shell.Schedules.ActiveScheduleStore;
             var scheduled = (store?.Tasks ?? []).Where(t => t.State == "pending").Select(t => t.SessionId).ToHashSet();
             var important = all.Where(s => state.Priority switch
             {
@@ -271,7 +239,7 @@ internal sealed class SessionOverview(ISessionOverviewShell shell, OverviewView 
     public IReadOnlyList<ProjectRecord> Projects()
     {
         var metadata = MetadataOrMock();
-        var currentProjectId = _shell.CurrentWorkProjectId;
+        var currentProjectId = _shell.Graph.CurrentWorkProjectId;
         var scratchId = ScratchProject()?.Id;
         var visible = metadata.ListProjects()
             .Where(project => project.Id != scratchId)
@@ -418,7 +386,7 @@ internal sealed class SessionOverview(ISessionOverviewShell shell, OverviewView 
         };
         var count = new TextBlock
         {
-            Text = _shell.WorkMode == AppPage.Graph ? _shell.HasProjectGraph(project) ? "1 个图" : "未建图" : $"{projectSessions.Length} 个会话", Classes = { "meta" },
+            Text = _shell.WorkMode == AppPage.Graph ? _shell.Graph.HasProjectGraph(project) ? "1 个图" : "未建图" : $"{projectSessions.Length} 个会话", Classes = { "meta" },
             VerticalAlignment = VerticalAlignment.Center,
         };
         var content = new Grid { ColumnDefinitions = new("Auto,*,Auto"), ColumnSpacing = 8 };
@@ -427,7 +395,7 @@ internal sealed class SessionOverview(ISessionOverviewShell shell, OverviewView 
         Grid.SetColumn(count, 2); content.Children.Add(count);
 
         var row = new Button { Content = content, Classes = { "overviewProject" }, Margin = new Thickness(indent, 0, 0, 4) };
-        row.Classes.Set("selected", project.Id == _shell.CurrentWorkProjectId);
+        row.Classes.Set("selected", project.Id == _shell.Graph.CurrentWorkProjectId);
         Avalonia.Automation.AutomationProperties.SetHelpText(row, settings.Folder + "（点击折叠/展开会话）");
         AutomationProperties.SetAutomationId(row, "project.row." + project.Id);
         var sections = new MenuItem { Header = "分区" };
@@ -439,7 +407,7 @@ internal sealed class SessionOverview(ISessionOverviewShell shell, OverviewView 
         var menu = OverviewContextMenu();
         menu.Items.Add(OverviewMenu("打开项目", () => _shell.SwitchProjectAsync(_shell.WorkMode == AppPage.Graph ? project.Path : settings.Folder)));
         if (_shell.WorkMode == AppPage.Graph)
-            menu.Items.Add(OverviewMenu(_shell.HasProjectGraph(project) ? "打开图" : "新建图", () => _shell.SwitchProjectAsync(project.Path)));
+            menu.Items.Add(OverviewMenu(_shell.Graph.HasProjectGraph(project) ? "打开图" : "新建图", () => _shell.SwitchProjectAsync(project.Path)));
         else menu.Items.Add(OverviewMenu("新建会话", async () =>
         {
             await _shell.SwitchProjectAsync(settings.Folder);
@@ -452,7 +420,7 @@ internal sealed class SessionOverview(ISessionOverviewShell shell, OverviewView 
         menu.Items.Add(OverviewMenu("编辑项目", () => EditOverviewProjectAsync(project)));
         menu.Items.Add(sections);
         menu.Items.Add(OverviewMenu("归档项目", () => ArchiveOverviewProjectAsync(project, settings)));
-        menu.Items.Add(OverviewMenu("在资源管理器中打开", () => { _shell.OpenExternal(settings.Folder); return Task.CompletedTask; }));
+        menu.Items.Add(OverviewMenu("在资源管理器中打开", () => { MainWindow.OpenExternal(settings.Folder); return Task.CompletedTask; }));
         row.ContextMenu = menu;
 
         var stack = new StackPanel { Spacing = 2 };
@@ -463,7 +431,7 @@ internal sealed class SessionOverview(ISessionOverviewShell shell, OverviewView 
         {
             if (_shell.WorkMode == AppPage.Graph)
             {
-                var open = new Button { Content = _shell.HasProjectGraph(project) ? "打开图" : "新建图", Classes = { "subtle" }, Margin = new Thickness(indent + 16, 0, 0, 4) };
+                var open = new Button { Content = _shell.Graph.HasProjectGraph(project) ? "打开图" : "新建图", Classes = { "subtle" }, Margin = new Thickness(indent + 16, 0, 0, 4) };
                 AutomationProperties.SetAutomationId(open, "project.graph." + project.Id);
                 open.Click += (_, _) => OverviewRun(() => _shell.SwitchProjectAsync(project.Path));
                 children.Children.Add(open);
@@ -630,7 +598,7 @@ internal sealed class SessionOverview(ISessionOverviewShell shell, OverviewView 
         SessionOrganization organization)
     {
         var projectPath = MetadataOrMock().GetProject(session.ProjectId).Path;
-        menu.Items.Add(OverviewMenu("重命名", async () => { await ActivateSessionAsync(session); await _shell.RenameManagedSessionAsync(); }));
+        menu.Items.Add(OverviewMenu("重命名", async () => { await ActivateSessionAsync(session); await _shell.Sessions.RenameManagedSessionAsync(); }));
         menu.Items.Add(OverviewMenu(presentation.Pinned ? "取消置顶" : "置顶", () =>
         { SetOverviewPresentation(session.Id, p => p with { Pinned = !p.Pinned }); return Task.CompletedTask; }));
         menu.Items.Add(OverviewMenu(presentation.Unread ? "标为已读" : "标为未读", () =>
@@ -649,19 +617,19 @@ internal sealed class SessionOverview(ISessionOverviewShell shell, OverviewView 
         menu.Items.Add(sections);
         menu.Items.Add(new Separator());
         var forks = new MenuItem { Header = "分叉" };
-        forks.Items.Add(OverviewMenu("创建聊天分支", async () => { await ActivateSessionAsync(session); await _shell.ChooseForkPointAsync(); }));
-        forks.Items.Add(OverviewMenu("在新工作树中创建分支", async () => { await ActivateSessionAsync(session); await _shell.ForkIntoWorktreeAsync(); }, session.FilePath is not null));
+        forks.Items.Add(OverviewMenu("创建聊天分支", async () => { await ActivateSessionAsync(session); await _shell.ChatPage.ChooseForkPointAsync(); }));
+        forks.Items.Add(OverviewMenu("在新工作树中创建分支", async () => { await ActivateSessionAsync(session); await _shell.Fork.ForkIntoWorktreeAsync(); }, session.FilePath is not null));
         menu.Items.Add(forks);
-        menu.Items.Add(OverviewMenu("分享", () => _shell.CopyAsync(SessionDeepLink.Create(session.Id, projectPath))));
+        menu.Items.Add(OverviewMenu("分享", () => _shell.Commands.CopyAsync(SessionDeepLink.Create(session.Id, projectPath))));
         var copies = new MenuItem { Header = "复制" };
-        copies.Items.Add(OverviewMenu("复制深度链接", () => _shell.CopyAsync(SessionDeepLink.Create(session.Id, projectPath))));
-        copies.Items.Add(OverviewMenu("复制为 Markdown", async () => { await ActivateSessionAsync(session); await _shell.CopyAsync(_shell.SessionMarkdown()); }));
-        copies.Items.Add(OverviewMenu("复制工作目录", () => _shell.CopyAsync(projectPath)));
+        copies.Items.Add(OverviewMenu("复制深度链接", () => _shell.Commands.CopyAsync(SessionDeepLink.Create(session.Id, projectPath))));
+        copies.Items.Add(OverviewMenu("复制为 Markdown", async () => { await ActivateSessionAsync(session); await _shell.Commands.CopyAsync(_shell.Commands.SessionMarkdown()); }));
+        copies.Items.Add(OverviewMenu("复制工作目录", () => _shell.Commands.CopyAsync(projectPath)));
         menu.Items.Add(copies);
         menu.Items.Add(QuickActionsMenu(session, presentation));
         menu.Items.Add(new Separator());
-        menu.Items.Add(OverviewMenu("在新窗口中打开", async () => { await ActivateSessionAsync(session); await _shell.OpenSessionInSharedWindowAsync(); }));
-        menu.Items.Add(OverviewMenu("打开方式", async () => { await ActivateSessionAsync(session); await _shell.ShowOpenWithAsync(); }));
+        menu.Items.Add(OverviewMenu("在新窗口中打开", async () => { await ActivateSessionAsync(session); await _shell.Commands.OpenSessionInSharedWindowAsync(); }));
+        menu.Items.Add(OverviewMenu("打开方式", async () => { await ActivateSessionAsync(session); await _shell.Commands.ShowOpenWithAsync(); }));
         menu.Items.Add(OverviewMenu("归档", () => ArchiveOverviewSessionAsync(session)));
         menu.Items.Add(OverviewMenu("永久删除", () => DeleteOverviewSessionAsync(session),
             session.Id != _shell.CurrentSessionId));
@@ -709,21 +677,21 @@ internal sealed class SessionOverview(ISessionOverviewShell shell, OverviewView 
             { SetOverviewPresentation(session.Id, p => p with { Pinned = !p.Pinned }); return Task.CompletedTask; }),
             "archive" => OverviewIcon("Archive", "归档", () => ArchiveOverviewSessionAsync(session)),
             "rename" => OverviewIcon("Edit", "重命名", async () =>
-            { await ActivateSessionAsync(session); await _shell.RenameManagedSessionAsync(); }),
+            { await ActivateSessionAsync(session); await _shell.Sessions.RenameManagedSessionAsync(); }),
             "unread" => OverviewIcon("Chat", presentation.Unread ? "标为已读" : "标为未读", () =>
             { SetOverviewPresentation(session.Id, p => p with { Unread = !p.Unread }); return Task.CompletedTask; }),
             "fork" => OverviewIcon("Branch", "分叉", async () =>
-            { await ActivateSessionAsync(session); await _shell.ChooseForkPointAsync(); }),
+            { await ActivateSessionAsync(session); await _shell.ChatPage.ChooseForkPointAsync(); }),
             "copy" => OverviewIcon("Copy", "复制深度链接",
-                () => _shell.CopyAsync(SessionDeepLink.Create(session.Id,
+                () => _shell.Commands.CopyAsync(SessionDeepLink.Create(session.Id,
                     _shell.Host!.Manager.Metadata.GetProject(session.ProjectId).Path))),
             "share" => OverviewIcon("Share", "分享",
-                () => _shell.CopyAsync(SessionDeepLink.Create(session.Id,
+                () => _shell.Commands.CopyAsync(SessionDeepLink.Create(session.Id,
                     _shell.Host!.Manager.Metadata.GetProject(session.ProjectId).Path))),
             "openWindow" => OverviewIcon("WindowNew", "在新窗口中打开", async () =>
-            { await ActivateSessionAsync(session); await _shell.OpenSessionInSharedWindowAsync(); }),
+            { await ActivateSessionAsync(session); await _shell.Commands.OpenSessionInSharedWindowAsync(); }),
             "openWith" => OverviewIcon("Open", "打开方式", async () =>
-            { await ActivateSessionAsync(session); await _shell.ShowOpenWithAsync(); }),
+            { await ActivateSessionAsync(session); await _shell.Commands.ShowOpenWithAsync(); }),
             "delete" => OverviewIcon("DismissCircle", "永久删除", () => DeleteOverviewSessionAsync(session)),
             _ => null,
         };
@@ -770,13 +738,13 @@ internal sealed class SessionOverview(ISessionOverviewShell shell, OverviewView 
         if (!await Fufucode.App.Views.SkinDialog.ShowAsync<bool>(dialog, _shell.Window)) return;
         var project = _shell.Host.Manager.Metadata.GetProject(session.ProjectId);
         SessionDeletion.Delete(_shell.Host.Manager.Layout, _shell.Host.Manager.Metadata, project.Path, session.Id);
-        _shell.RefreshArchivePage();
-        _shell.NotifySessionChanged();
+        _shell.ArchivePage?.Refresh();
+        _shell.Sessions.NotifySessionChanged();
     }
     private void SetOverviewPresentation(string id, Func<SessionPresentation, SessionPresentation> change)
     {
         var store = _shell.Host!.Manager.Metadata;
-        SessionPresentation.Save(store, id, change(SessionPresentation.Load(store, id))); _shell.NotifySessionChanged();
+        SessionPresentation.Save(store, id, change(SessionPresentation.Load(store, id))); _shell.Sessions.NotifySessionChanged();
     }
     public async Task ActivateSessionAsync(SessionRecord session)
     {
@@ -794,10 +762,10 @@ internal sealed class SessionOverview(ISessionOverviewShell shell, OverviewView 
         if (session.Id == _shell.CurrentSessionId)
         {
             if (_shell.IdleReal() is { } reason) throw new InvalidOperationException(reason);
-            await _shell.ArchiveCurrentAsync();
+            await _shell.Commands.ArchiveCurrentAsync();
         }
         else SetOverviewPresentation(session.Id, p => p with { Archived = true });
-        _shell.RefreshArchivePage();
+        _shell.ArchivePage?.Refresh();
         Render();
     }
 
@@ -820,8 +788,8 @@ internal sealed class SessionOverview(ISessionOverviewShell shell, OverviewView 
             if (next is not null) await _shell.SwitchProjectAsync(next);
             else _shell.ViewModel?.Timeline.AddNotification("当前项目已归档；关闭应用后不会再自动打开。可在 设置 › 已归档 恢复。");
         }
-        _shell.RefreshArchivePage();
-        _shell.NotifySessionChanged();
+        _shell.ArchivePage?.Refresh();
+        _shell.Sessions.NotifySessionChanged();
     }
     private async Task EditSectionAsync(SessionSection? section)
     {

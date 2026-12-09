@@ -127,6 +127,7 @@ internal interface IMainWindowShell
     AppSettingsStore EffectiveSettingsStore { get; }
     AppExtensionHost? ExtensionHostState { get; set; }
     FloatingDocks FloatingDock { get; }
+    SessionFork Fork { get; }
     Task ForkIntoWorktreeAsync();
     Grid GlobalOverlay { get; }
     ContentControl GlobalOverlayHost { get; }
@@ -167,6 +168,7 @@ internal interface IMainWindowShell
     Task OpenProjectAsync();
     AppOptions Options { get; set; }
     GlobalOverlays Overlays { get; }
+    OverviewView OverviewView { get; }
     MainWindow Owner { get; }
     TransitioningContentControl PageHost { get; }
     Grid ParkedPages { get; }

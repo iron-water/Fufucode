@@ -121,6 +121,9 @@ public partial class MainWindow : IMainWindowShell
     private SessionManagementCommands? _sessions;
     internal SessionManagementCommands Sessions => _sessions ??= new(this);
 
+    private SessionOverview? _sessionsOverview;
+    internal SessionOverview SessionsOverview => _sessionsOverview ??= new(this);
+
     private ShortcutRouting? _shortcuts;
     internal ShortcutRouting Shortcuts => _shortcuts ??= new(this);
 
@@ -179,6 +182,8 @@ public partial class MainWindow : IMainWindowShell
     internal NotificationCenterViewModel NotificationsForTesting => Overlays.NotificationsForTesting;
     internal void OpenNotificationCenterOverlay() => Overlays.OpenNotificationCenterOverlay();
     internal string PerfDiagnosticLine => Performance.PerfDiagnosticLine;
+    internal void RenderOverview() => SessionsOverview.Render();
+    internal Task SwitchSessionForOverviewTestingAsync(string id) => SwitchSessionAsync(id);
     internal ShortcutManagerViewModel ShortcutsForTesting => Shortcuts.ShortcutsForTesting;
     internal Control SideChatHostForTesting => SideChat.SideChatHostForTesting;
     private void StartupOpenOther_Click(object? sender, RoutedEventArgs e) => Startup.StartupOpenOther_Click(sender, e);
@@ -251,6 +256,7 @@ public partial class MainWindow : IMainWindowShell
     AppSettingsStore IMainWindowShell.EffectiveSettingsStore => EffectiveSettingsStore;
     AppExtensionHost? IMainWindowShell.ExtensionHostState { get => _extensionHost; set => _extensionHost = value; }
     FloatingDocks IMainWindowShell.FloatingDock => FloatingDock;
+    SessionFork IMainWindowShell.Fork => Fork;
     Task IMainWindowShell.ForkIntoWorktreeAsync() => Fork.ForkIntoWorktreeAsync();
     Grid IMainWindowShell.GlobalOverlay => GlobalOverlay;
     ContentControl IMainWindowShell.GlobalOverlayHost => GlobalOverlayHost;
@@ -291,6 +297,7 @@ public partial class MainWindow : IMainWindowShell
     Task IMainWindowShell.OpenProjectAsync() => OpenProjectAsync();
     AppOptions IMainWindowShell.Options { get => _options; set => _options = value; }
     GlobalOverlays IMainWindowShell.Overlays => Overlays;
+    OverviewView IMainWindowShell.OverviewView => _overview;
     MainWindow IMainWindowShell.Owner => this;
     TransitioningContentControl IMainWindowShell.PageHost => PageHost;
     Grid IMainWindowShell.ParkedPages => _parkedPages;
