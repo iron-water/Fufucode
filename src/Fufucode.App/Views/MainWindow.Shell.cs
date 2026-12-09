@@ -88,6 +88,9 @@ public partial class MainWindow : IMainWindowShell
     private DockWorkspace? _dock;
     internal DockWorkspace Dock => _dock ??= new(this);
 
+    private DraftPersistence? _drafts;
+    internal DraftPersistence Drafts => _drafts ??= new(this);
+
     private FloatingDocks? _floatingDock;
     internal FloatingDocks FloatingDock => _floatingDock ??= new(this);
 
@@ -249,7 +252,7 @@ public partial class MainWindow : IMainWindowShell
     bool IMainWindowShell.DockPageAllowedInMode(string id) => DockPageAllowedInMode(id);
     DockZone? IMainWindowShell.DockTargetAtScreen(PixelPoint screen) => Dock.DockTargetAtScreen(screen);
     DockRegionView[] IMainWindowShell.Docks() => Dock.Docks();
-    DispatcherTimer? IMainWindowShell.DraftDebounce => _draftDebounce;
+    DispatcherTimer? IMainWindowShell.DraftDebounce => Drafts.Debounce;
     Control? IMainWindowShell.DrawerReturnFocus { get => _drawerReturnFocus; set => _drawerReturnFocus = value; }
     bool IMainWindowShell.DrawerWasVisible { get => _drawerWasVisible; set => _drawerWasVisible = value; }
     void IMainWindowShell.DropDockPageAtScreen(string id, PixelPoint screen) => Dock.DropDockPageAtScreen(id, screen);

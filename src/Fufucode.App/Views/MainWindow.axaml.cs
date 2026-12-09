@@ -52,10 +52,7 @@ public partial class MainWindow : Window
     private readonly CancellationTokenSource _bootstrapCts = new();
     private RealSessionHost? _host;
     private ExtensionUiDialogHost? _dialogHost;
-    private DispatcherTimer? _draftDebounce;
-    private Action? _draftFlush;
     // 当前挂有草稿防抖 Input.PropertyChanged 订阅的 VM（重建前先解除，避免多份订阅与旧计时器）。
-    private MainViewModel? _draftVm;
     private bool _closed;
     private bool _closeApproved;
     private bool _closingInProgress;
@@ -226,7 +223,7 @@ public partial class MainWindow : Window
             _extensionUiWiring = null;
             _extensionUiWiredSession = null;
             Appearance.DetachCustomizationSession();
-            DetachDraftPersistence();
+            Drafts.DetachDraftPersistence();
             _vm.Input.Dispose();
             _vm.Timeline.Dispose();
             _vm.WorkspacePanel.Dispose();
@@ -590,7 +587,7 @@ public partial class MainWindow : Window
             }
 
             // 旧 vm 的防抖 Tick 可能在 Dispose/打开的 await 间隙触发并写入新 host——先停掉。
-            _draftDebounce?.Stop();
+            Drafts.Debounce?.Stop();
             Startup.ShowStartup("正在打开项目…", inProgress: true);
             var newOptions = _options with { ProjectPath = path, SessionId = null };
             var next = await ProjectTrustFlow.RunAsync(
@@ -718,7 +715,7 @@ public partial class MainWindow : Window
         vm.Input.DraftText = host.LoadDraft() ?? string.Empty;
         Graph.RestoreGraphDraft(vm.Input, current.Id);
         // 每个窗口拥有自己的输入视图；已提交内容由共享会话同步。
-        WireDraftPersistence(vm);
+        Drafts.WireDraftPersistence(vm);
 
         Graph.AttachGraphConversation(host.Current);
         Performance.Wiring?.AttachSession(host.Chat, current.Name ?? current.Id, host.Chat.CurrentModel, deferHistory ? [] : host.CurrentTranscript(), current.Id);
@@ -924,7 +921,7 @@ public partial class MainWindow : Window
             }
 
             // 同上：先停防抖，避免旧 vm 的 Tick 在切换间隙把旧草稿写进新会话。
-            _draftDebounce?.Stop();
+            Drafts.Debounce?.Stop();
             // 保留原工作台，用顶栏加载线反馈，并先让出一帧，不能隐藏动画后同步解析历史。
             await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
             await ProjectTrustFlow.RunAsync<bool>(
@@ -1016,70 +1013,6 @@ public partial class MainWindow : Window
         }
     }
 
-    /// <summary>
-    /// 草稿防抖落盘：编辑停顿 250ms 后写入 desktop.db（按当前会话隔离）。
-    /// 中断安全：窗口失焦、关闭、切换会话时立即刷盘，不等防抖；
-    /// 这样崩溃/强杀/关机最多丢最后 250ms 的按键，而不是整段草稿。
-    /// </summary>
-    private void WireDraftPersistence(MainViewModel vm)
-    {
-        DetachDraftPersistence();
-
-        if (_host is null)
-        {
-            return;
-        }
-
-        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
-        void FlushDraft()
-        {
-            timer.Stop();
-            _host?.SaveDraft(vm.Input.ComposePrompt());
-        }
-        timer.Tick += (_, _) => FlushDraft();
-        _draftFlush = FlushDraft;
-        // 失焦与关闭立即刷盘：崩溃/关机前把最后一段输入落库，不等防抖。
-        Deactivated += OnDraftFlushRequested;
-        Closing += OnDraftFlushRequested;
-        // 局部函数在方法内即已确定，DetachDraftPersistence 解绑的是同一委托。
-        void OnInputPropertyChanged(object? sender, PropertyChangedEventArgs args)
-        {
-            if (args.PropertyName is nameof(InputViewModel.DraftText) or nameof(InputViewModel.ReferenceContext))
-            {
-                timer.Stop();
-                timer.Start();
-            }
-        }
-
-        vm.Input.PropertyChanged += OnInputPropertyChanged;
-        _draftDebounce = timer;
-        _draftVm = vm;
-    }
-
-    /// <summary>解除草稿防抖：移除旧 VM 的输入订阅并停掉计时器（重建/关闭时调用）。</summary>
-    private void DetachDraftPersistence()
-    {
-        if (_draftVm is not null) _draftVm.Input.PropertyChanged -= OnInputPropertyChanged;
-        _draftVm = null;
-        _draftDebounce?.Stop();
-        _draftDebounce = null;
-        Deactivated -= OnDraftFlushRequested;
-        Closing -= OnDraftFlushRequested;
-        _draftFlush = null;
-    }
-
-    private void OnDraftFlushRequested(object? sender, EventArgs e) => _draftFlush?.Invoke();
-
-    private void OnInputPropertyChanged(object? sender, PropertyChangedEventArgs args)
-    {
-        if (args.PropertyName is nameof(InputViewModel.DraftText) or nameof(InputViewModel.ReferenceContext)
-            && _draftDebounce is { } timer)
-        {
-            timer.Stop();
-            timer.Start();
-        }
-    }
-
     // ── 后台常驻（托盘） ──
 
     /// <summary>设置页写入的存储；真实模式为 host.Manager.Settings，mock 为进程级设置。</summary>
@@ -1136,7 +1069,7 @@ public partial class MainWindow : Window
         var stopOnExit = false;
         if (!Program.SelfTestMode && AnyWindowSessionRunning())
         {
-            var decision = await ResolveExitWhileRunningAsync();
+            var decision = await Views.ExitWhileRunningPrompt.ResolveAsync(_host?.Manager.Settings ?? EffectiveSettingsStore, this);
             if (decision is null)
             {
                 _closingInProgress = false;
@@ -1157,7 +1090,7 @@ public partial class MainWindow : Window
             _bootstrapCts.Cancel();
 
             _dialogHost?.Detach();
-            _draftDebounce?.Stop();
+            Drafts.Debounce?.Stop();
             Dock.SaveWorkspaceDimensions();
             Graph.SaveWorkModeLayout();
             FloatingDock.DisposeFloatingDocks();
@@ -1203,7 +1136,7 @@ public partial class MainWindow : Window
 
             // 释放主 VM：解除草稿防抖、扩展接线、定制/全局处理器与时间线的会话订阅
             // （_vm 可能不是 DataContext 绑定的实例，须单独释放）。
-            DetachDraftPersistence();
+            Drafts.DetachDraftPersistence();
             Appearance.DetachCustomizationSession();
             if (_vm is not null && _globalVmPropertyChanged is not null) _vm.PropertyChanged -= _globalVmPropertyChanged;
             _globalVmPropertyChanged = null;
@@ -1257,44 +1190,6 @@ public partial class MainWindow : Window
         if (_host is { AnySessionRunning: true }) return true;
         if (SideChat.Session is { Remote.State.Busy: true }) return true;
         return _backgroundHosts.Any(h => h.AnySessionRunning);
-    }
-
-    private async Task<bool?> ResolveExitWhileRunningAsync()
-    {
-        var store = _host?.Manager.Settings ?? EffectiveSettingsStore;
-        var policy = (store.Current.Background ?? new BackgroundSettings()).EffectiveExitWhileRunning;
-        if (policy == "background") return false;
-        if (policy == "stop") return true;
-
-        var dialog = new Window
-        {
-            Title = "运行中任务",
-            Width = 340,
-            SizeToContent = SizeToContent.Height,
-            CanResize = false,
-            WindowStartupLocation = WindowStartupLocation.CenterOwner,
-        };
-        var bgBtn = new Button { Content = "后台继续" };
-        var stopBtn = new Button { Content = "停止任务" };
-        var cancelBtn = new Button { Content = "取消", IsCancel = true };
-        bgBtn.Click += (_, _) => dialog.Close("background");
-        stopBtn.Click += (_, _) => dialog.Close("stop");
-        cancelBtn.Click += (_, _) => dialog.Close(null);
-        dialog.Content = new StackPanel
-        {
-            Orientation = Avalonia.Layout.Orientation.Horizontal,
-            HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Right,
-            Spacing = 8,
-            Margin = new Avalonia.Thickness(16),
-            Children = { cancelBtn, stopBtn, bgBtn }
-        };
-        var picked = await Views.SkinDialog.ShowAsync<string?>(dialog, this);
-        if (picked is not ("background" or "stop")) return null;
-        store.Update(s => s with
-        {
-            Background = (s.Background ?? new BackgroundSettings()) with { ExitWhileRunning = picked }
-        });
-        return picked == "stop";
     }
 
     private void OnClosed(object? sender, EventArgs e)
