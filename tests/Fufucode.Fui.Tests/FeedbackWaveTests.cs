@@ -1019,19 +1019,38 @@ internal static class FeedbackWaveTests
         var collapsed = layout.Arrange(view, 100, 30);
         var collapsedRows = collapsed.Rows.Select(r => r.Text).ToArray();
         var collapsedAll = string.Join('\n', collapsedRows);
-        Require(collapsedAll.Contains("╭── ● 工具调用 (3)", StringComparison.Ordinal) &&
+        Require(collapsedAll.Contains("╭ ● 工具调用 (3)", StringComparison.Ordinal) &&
                 collapsedAll.Contains("1 失败", StringComparison.Ordinal),
-            "consecutive collapsed tools render a cohesive group header with summary and failure count");
+            "consecutive collapsed tools render a cohesive group header aligned at col 4 with summary and failure count");
         var readRow = collapsedRows.First(r => r.Contains("TimelineEntryViewModels.cs", StringComparison.Ordinal));
-        Require(readRow.Contains("├── ", StringComparison.Ordinal) &&
-                !readRow.Contains('✓') &&
+        Require(readRow.StartsWith("├ ✓ 读取", StringComparison.Ordinal) &&
                 !readRow.Contains("Fufucode/src/", StringComparison.Ordinal) &&
                 readRow.Contains("736 行", StringComparison.Ordinal) &&
                 readRow.Contains("72ms", StringComparison.Ordinal),
-            "grouped succeeded tool omits noisy checkmark, strips redundant project prefix, and formats compact stats");
+            "grouped succeeded tool aligns verb at col 4 with status glyph, strips project prefix, and formats compact stats");
         var failRow = collapsedRows.First(r => r.Contains("dotnet build", StringComparison.Ordinal));
-        Require(failRow.Contains("╰── ", StringComparison.Ordinal) && failRow.Contains('✕'),
-            "last failed tool closes the tree with ╰── and keeps error glyph ✕");
+        Require(failRow.StartsWith("╰ ✕ 命令", StringComparison.Ordinal),
+            "last failed tool closes the tree with ╰ ✕ and aligns verb at exact col 4");
+
+        // Verify standalone single collapsed tool also places its verb at exact col 4 (same as grouped items & header).
+        var singleLines = new TuiLine[]
+        {
+            new("tool", "edit_file", new ToolCallSnapshot("edit_file", """{"path":"src/App.cs"}""",
+                ToolCallStatus.Completed, null, "ok", false, 20))
+        };
+        var singleFrame = layout.Arrange(view with { Lines = singleLines }, 100, 20);
+        var singleEditRow = singleFrame.Rows.First(r => r.Text.Contains("编辑", StringComparison.Ordinal)).Text;
+        Require(singleEditRow.StartsWith("▸ ✓ 编辑", StringComparison.Ordinal),
+            $"standalone collapsed tool aligns verb at col 4: [{singleEditRow}]");
+        var headerRow = collapsedRows.First(r => r.Contains("工具调用 (3)", StringComparison.Ordinal));
+        var headerCol = TerminalText.Width(headerRow.AsSpan(0, headerRow.IndexOf("工具调用", StringComparison.Ordinal)));
+        var readCol = TerminalText.Width(readRow.AsSpan(0, readRow.IndexOf("读取", StringComparison.Ordinal)));
+        var failCol = TerminalText.Width(failRow.AsSpan(0, failRow.IndexOf("命令", StringComparison.Ordinal)));
+        var singleCol = TerminalText.Width(singleEditRow.AsSpan(0, singleEditRow.IndexOf("编辑", StringComparison.Ordinal)));
+        Eq(4, headerCol, "group header label starts at col 4");
+        Eq(4, readCol, "grouped succeeded verb starts at col 4");
+        Eq(4, failCol, "grouped failed verb starts at col 4");
+        Eq(4, singleCol, "standalone collapsed verb starts at col 4");
 
         // Detailed view renders open left-rail card with header, section divider, and clean copyable body rows.
         var detailed = layout.Arrange(view with { ExpandTools = true, DetailedTools = true }, 90, 60);

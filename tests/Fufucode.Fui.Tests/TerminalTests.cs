@@ -595,11 +595,21 @@ internal static class TerminalTests
             "failed turns use a distinct terminal state");
         Eq(true, layout.Arrange(view with
             {
-                Status = "已完成",
-                LastTurnDuration = TimeSpan.FromSeconds(1.2)
+                Status = "生成中",
+                Busy = true,
+                BusySinceTimestamp = System.Diagnostics.Stopwatch.GetTimestamp(),
+                LiveTokensPerSecond = 64.2
             }, 80, 18).Rows.Any(row =>
-                row.Ink == Ink.Status && row.Text.Contains("● 已完成 1.2s", StringComparison.Ordinal)),
-            "completed status keeps the measured turn duration");
+                row.Ink == Ink.Status && row.Text.Contains("生成中 · 64.2 tok/s", StringComparison.Ordinal) &&
+                !row.Text.Contains("0.0s", StringComparison.Ordinal)),
+            "busy status displays real-time token speed instead of redundant elapsed timer");
+        Eq(true, layout.Arrange(view with
+            {
+                Status = "已完成",
+                LastTurnTokensPerSecond = 58.6
+            }, 80, 18).Rows.Any(row =>
+                row.Ink == Ink.Status && row.Text.Contains("● 已完成 · 58.6 tok/s", StringComparison.Ordinal)),
+            "completed status keeps the measured token speed");
 
         var approval = view with { Approval = "是否允许执行工具 read？\n{\"path\":\"src/中文.cs\"}" };
         var titleOnly = layout.Arrange(approval, 66, 6);

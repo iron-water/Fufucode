@@ -83,6 +83,10 @@ internal sealed partial class TuiController
     private Task<ChangeRangeReport>? _sidebarChangesTask;
     private ChangeRangeReport? _sidebarChangesReport;
     private string? _sidebarChangesProject;
+    private Task<FuiSessionInfo?>? _sidebarContextTask;
+    private FuiSessionInfo? _sidebarContextInfo;
+    private string? _sidebarContextSessionId;
+    private bool _sidebarContextDirty = true;
 
     private string? CurrentSessionTitle =>
         (_active as IFuiSessionTitleSession)?.SessionTitle ?? (_active as IFuiStatusProvider)?.SessionTitle;
@@ -129,7 +133,7 @@ internal sealed partial class TuiController
 
     private void NoteTranscriptAppended(string kind)
     {
-        if (_scroll > 0 && kind is not "info")
+        if (ShouldPreserveTranscriptViewport && kind is not "info")
             _unseenLines++;
     }
 
@@ -137,8 +141,11 @@ internal sealed partial class TuiController
     {
         _scroll = 0;
         _unseenLines = 0;
+        _transcriptSelection = null;
+        _selectingTranscript = false;
         _sidePanelFocused = false;
         _rightPanelFocused = false;
+        MarkUserScrollChanged();
         Dirty = true;
     }
 
@@ -531,6 +538,7 @@ internal sealed partial class TuiController
             {
                 _scroll = Math.Clamp(scrollOffset, 0, Math.Max(0, maxScroll));
                 if (_scroll == 0) _unseenLines = 0;
+                MarkUserScrollChanged();
             }
             ExitTimelinePreview(side);
             _sidePanelFocused = false;
@@ -837,7 +845,17 @@ internal sealed partial class TuiController
                 CloseSidePanel(side);
                 return true;
             case 'r' or 'R':
-                RefreshSidebarChanges(force: true);
+                var refreshTabId = isLeft ? _sidePanelId : _rightPanelId;
+                if (refreshTabId == "context")
+                {
+                    RefreshSidebarContext(force: true);
+                    _status = "正在刷新上下文采样…";
+                }
+                else
+                {
+                    RefreshSidebarChanges(force: true);
+                    _status = "正在刷新 Git 变更…";
+                }
                 Dirty = true;
                 return true;
             case >= '1' and <= '9':
@@ -963,6 +981,40 @@ internal sealed partial class TuiController
     {
         if ((_sidePanelOpen && _sidePanelId == "changes") || (_rightPanelOpen && _rightPanelId == "changes"))
             RefreshSidebarChanges(force: false);
+        if ((_sidePanelOpen && _sidePanelId == "context") || (_rightPanelOpen && _rightPanelId == "context"))
+            RefreshSidebarContext(force: false);
+    }
+
+    private void ResetSidebarContextState()
+    {
+        _sidebarContextTask = null;
+        _sidebarContextInfo = null;
+        _sidebarContextSessionId = null;
+        _sidebarContextDirty = true;
+    }
+
+    private void MarkSidebarContextDirty()
+    {
+        _sidebarContextDirty = true;
+        if ((_sidePanelOpen && _sidePanelId == "context") || (_rightPanelOpen && _rightPanelId == "context"))
+            RefreshSidebarContext(force: true);
+    }
+
+    private void RefreshSidebarContext(bool force)
+    {
+        if (_active is not IFuiSessionInspector inspector) return;
+        if (_sidebarContextTask is { IsCompleted: false }) return;
+        if (!force && !_sidebarContextDirty && _sidebarContextInfo is not null &&
+            string.Equals(_sidebarContextSessionId, _active.Id, StringComparison.Ordinal))
+            return;
+        var sessionId = _active.Id;
+        _sidebarContextSessionId = sessionId;
+        _sidebarContextDirty = false;
+        _sidebarContextTask = Task.Run(async () =>
+        {
+            try { return (FuiSessionInfo?)await inspector.InspectAsync(token).ConfigureAwait(false); }
+            catch { return null; }
+        }, token);
     }
 
     private void RefreshSidebarChanges(bool force)
@@ -978,16 +1030,35 @@ internal sealed partial class TuiController
 
     private void ObserveSidebarTasks()
     {
-        if (_sidebarChangesTask is not { IsCompleted: true } task) return;
-        _sidebarChangesTask = null;
-        try
+        if (_sidebarChangesTask is { IsCompleted: true } changesTask)
         {
-            _sidebarChangesReport = task.GetAwaiter().GetResult();
-            Dirty = true;
+            _sidebarChangesTask = null;
+            try
+            {
+                _sidebarChangesReport = changesTask.GetAwaiter().GetResult();
+                Dirty = true;
+            }
+            catch
+            {
+                // Keep sidebar resilient if git is unavailable in a temp/non-repo folder.
+            }
         }
-        catch
+        if (_sidebarContextTask is { IsCompleted: true } contextTask)
         {
-            // Keep sidebar resilient if git is unavailable in a temp/non-repo folder.
+            _sidebarContextTask = null;
+            try
+            {
+                var info = contextTask.GetAwaiter().GetResult();
+                if (info is not null && string.Equals(info.Id, _active.Id, StringComparison.Ordinal))
+                {
+                    _sidebarContextInfo = info;
+                    Dirty = true;
+                }
+            }
+            catch
+            {
+                // Keep sidebar resilient if background context inspection fails.
+            }
         }
     }
 
@@ -1205,14 +1276,200 @@ internal sealed partial class TuiController
     {
         var status = _active as IFuiStatusProvider;
         var stats = FuiStats.From(_lines, _attachments, _agentActivity, CurrentExecutionMode);
+        if (_sidebarContextInfo is null || _sidebarContextDirty ||
+            !string.Equals(_sidebarContextSessionId, _active.Id, StringComparison.Ordinal))
+        {
+            RefreshSidebarContext(force: false);
+        }
+        var info = _sidebarContextInfo is not null &&
+            string.Equals(_sidebarContextInfo.Id, _active.Id, StringComparison.Ordinal)
+            ? _sidebarContextInfo
+            : null;
+        var round = info?.Round;
+
         var lines = new List<ScreenRow>();
         var actions = new List<string?>();
         void Add(ScreenRow row, string? action = null) { lines.Add(row); actions.Add(action); }
+        static string FmtTok(long value) => FormatCompactTokens(value);
+        static string FmtOptTok(long? value) => value is { } v ? FmtTok(v) : "未知";
+        static string RenderBar(double ratio, int slots = 10)
+        {
+            var filled = Math.Clamp((int)Math.Round(ratio * slots), 0, slots);
+            return "[" + new string('█', filled) + new string('░', slots - filled) + "]";
+        }
 
-        Add(new($"窗口：{(status?.ContextWindow is { } w && w > 0 ? $"{status.ContextTokens ?? 0:N0}/{w:N0}" : "未知")}", Ink.Plain), "context");
-        Add(new($"消息：{stats.User + stats.Assistant} · 工具：{stats.Tools} · 错误：{stats.Errors}", Ink.Plain), "context");
-        if (status?.QueuedCount is > 0)
-            Add(new($"待发队列：{status.QueuedCount}", Ink.Plain), "context");
+        // 1. 上下文窗口与占用进度
+        Add(new("上下文窗口", Ink.Header), "context");
+        var window = status?.ContextWindow ?? info?.ContextWindow ?? round?.Request?.CapacityTokens;
+        var usedTokens = round?.PromptTokens ?? status?.ContextTokens;
+        if (window is > 0 && usedTokens is >= 0)
+        {
+            var ratio = Math.Clamp(usedTokens.Value / (double)window.Value, 0.0, 1.0);
+            var barInk = ratio >= 0.88 ? Ink.Error : ratio >= 0.70 ? Ink.ToolWarn : Ink.ToolSuccess;
+            Add(new($"{RenderBar(ratio)} {ratio:P1}", barInk), "context");
+            Add(new($"已用 {FmtTok(usedTokens.Value)} / {FmtTok(window.Value)}", Ink.Plain), "context");
+            var remain = Math.Max(0, window.Value - usedTokens.Value);
+            var src = string.IsNullOrWhiteSpace(info?.ContextWindowSource) ? "" : " · " + info.ContextWindowSource;
+            Add(new($"剩余 {FmtTok(remain)}{src}", Ink.Quiet), "context");
+            if (ratio >= 0.75)
+                Add(new("⚡ 占用偏高 · 压缩 (/compact)", Ink.ToolWarn), "compact");
+        }
+        else if (window is > 0)
+        {
+            var src = string.IsNullOrWhiteSpace(info?.ContextWindowSource) ? "" : " · " + info.ContextWindowSource;
+            Add(new($"容量：{FmtTok(window.Value)}{src}", Ink.Plain), "context");
+            Add(new(_sidebarContextTask is { IsCompleted: false } ? "本轮占用：采集中…" : "本轮占用：待回合采样", Ink.Quiet), "context");
+        }
+        else if (usedTokens is >= 0)
+        {
+            Add(new($"本轮输入：{FmtTok(usedTokens.Value)}（容量未知）", Ink.Plain), "context");
+            if (!string.IsNullOrWhiteSpace(info?.ContextWindowUnknownReason))
+                Add(new(info.ContextWindowUnknownReason, Ink.Quiet), "context");
+        }
+        else
+        {
+            Add(new("窗口：未知", Ink.Quiet), "context");
+            if (!string.IsNullOrWhiteSpace(info?.ContextWindowUnknownReason))
+                Add(new(info.ContextWindowUnknownReason, Ink.Quiet), "context");
+            else if (_sidebarContextTask is { IsCompleted: false })
+                Add(new("正在采集上下文快照…", Ink.Quiet), "context");
+        }
+
+        // 2. 本轮请求、缓存与构成估算
+        if (round is not null)
+        {
+            var hasRoundMetrics = round.HitRate.HasValue || round.Usage?.OutputTokens is > 0 ||
+                round.Request is { Parts.Count: > 0 } || round.Generation is > 0;
+            if (hasRoundMetrics)
+            {
+                Add(new(""));
+                Add(new("本轮采样与缓存", Ink.Header), "context");
+                if (round.HitRate is { } hitRate)
+                {
+                    var hitInk = hitRate >= 0.50 ? Ink.ToolSuccess : Ink.Info;
+                    Add(new($"缓存命中：{hitRate:P1} ({FmtOptTok(round.CachedTokens)}/{FmtOptTok(round.PromptTokens)})", hitInk), "context");
+                }
+                else if (round.State == Fufucode.Core.Backend.ContextUsageState.Measured && !string.IsNullOrWhiteSpace(round.CacheUnknownReason))
+                {
+                    Add(new($"缓存：{round.CacheUnknownReason}", Ink.Quiet), "context");
+                }
+                if (round.Usage?.OutputTokens is { } roundOut && roundOut > 0)
+                    Add(new($"本轮输出：{FmtTok(roundOut)} tokens", Ink.Plain), "context");
+                if (round.Generation is > 0 || !string.IsNullOrWhiteSpace(round.Request?.Prefix))
+                {
+                    var genPart = round.Generation is > 0 ? $"第 {round.Generation} 代" : "";
+                    var prefixPart = !string.IsNullOrWhiteSpace(round.Request?.Prefix)
+                        ? $"前缀 {TerminalText.Clip(round.Request.Prefix, 8)}"
+                        : "";
+                    var meta = string.Join(" · ", new[] { genPart, prefixPart }.Where(s => s.Length > 0));
+                    if (meta.Length > 0) Add(new(meta, Ink.Quiet), "context");
+                }
+                if (round.Request is { Parts.Count: > 0 } req)
+                {
+                    var estTotal = req.Parts.Sum(p => Math.Max(0L, p.Tokens));
+                    Add(new($"构成估算（共 {FmtTok(estTotal)}）", Ink.Info), "context");
+                    foreach (var part in req.Parts)
+                    {
+                        var share = estTotal > 0 ? $" ({part.Tokens * 100.0 / estTotal:0}%)" : "";
+                        Add(new($"· {part.Name}：{FmtTok(part.Tokens)}{share}", Ink.Plain), "context");
+                    }
+                }
+            }
+        }
+
+        // 3. 会话累计用量与实时生成速率
+        Add(new(""));
+        Add(new("会话用量与速率", Ink.Header), "usage");
+        var usage = info?.Usage ?? status?.LiveUsage;
+        if (usage is not null && (usage.Input is > 0 || usage.Output is > 0 || usage.Total is > 0))
+        {
+            Add(new($"输入 {FmtOptTok(usage.Input)} · 输出 {FmtOptTok(usage.Output)}", Ink.Plain), "usage");
+            if (usage.Total is > 0)
+                Add(new($"累计总计：{FmtTok(usage.Total.Value)}", Ink.Quiet), "usage");
+            if (usage.CacheRead is > 0 || usage.CacheWrite is > 0)
+            {
+                var cumHit = usage.Input is > 0 && usage.CacheRead is >= 0 && usage.CacheRead <= usage.Input
+                    ? $" · 命中 {usage.CacheRead.Value * 100.0 / usage.Input.Value:0.0}%"
+                    : "";
+                Add(new($"缓存读 {FmtOptTok(usage.CacheRead)} · 写 {FmtOptTok(usage.CacheWrite)}{cumHit}", Ink.Quiet), "usage");
+            }
+        }
+        else if (status?.UsageSummary is { Length: > 0 } summary)
+        {
+            Add(new($"输入/输出：{summary}", Ink.Plain), "usage");
+        }
+        else
+        {
+            Add(new("尚无模型用量", Ink.Quiet), "usage");
+        }
+        if (_busy && FuiTokenSpeedTracker.FormatSpeed(_tokenSpeed.LiveTokensPerSecond) is { } liveSpd)
+        {
+            var peakSuffix = _tokenSpeed.PeakTokensPerSecond is { } pk &&
+                _tokenSpeed.LiveTokensPerSecond is { } cur && pk > cur + 1.0 &&
+                FuiTokenSpeedTracker.FormatSpeed(pk) is { } pkText
+                ? $"（峰值 {pkText}）"
+                : "";
+            Add(new($"实时速率：{liveSpd}{peakSuffix}", Ink.Info), "stats");
+        }
+        else if (FuiTokenSpeedTracker.FormatSpeed(_tokenSpeed.LastTurnTokensPerSecond) is { } lastSpd)
+        {
+            Add(new($"上轮速率：{lastSpd}", Ink.Quiet), "stats");
+        }
+
+        // 4. 对话结构与高频工具分布
+        Add(new(""));
+        Add(new("对话分布", Ink.Header), "stats");
+        var realUserTurns = 0;
+        var historyImageCount = 0;
+        Dictionary<string, int>? toolCounts = null;
+        foreach (var line in _lines)
+        {
+            if (TerminalLayout.IsTimelineUserPrompt(line.Kind, line.Text, line.Images is { Count: > 0 }))
+                realUserTurns++;
+            if (line.Images is { Count: > 0 } imgs)
+                historyImageCount += imgs.Count;
+            if (line.Kind == "tool" && line.Tool is { Name.Length: > 0 } toolSnap)
+            {
+                toolCounts ??= new(StringComparer.OrdinalIgnoreCase);
+                toolCounts[toolSnap.Name] = toolCounts.GetValueOrDefault(toolSnap.Name) + 1;
+            }
+        }
+        Add(new($"轮次 {realUserTurns} · 消息 {stats.User + stats.Assistant} (用{stats.User}/助{stats.Assistant})", Ink.Plain), "stats");
+        Add(new($"思考 {stats.Thinking} · 工具 {stats.Tools} · 错误 {stats.Errors}", stats.Errors > 0 ? Ink.Error : Ink.Plain), "stats");
+        if (toolCounts is { Count: > 0 })
+        {
+            var topTools = toolCounts
+                .OrderByDescending(kv => kv.Value)
+                .ThenBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase)
+                .Take(3)
+                .Select(kv => $"{kv.Key}×{kv.Value}");
+            Add(new("常用：" + string.Join(" · ", topTools), Ink.Quiet), "transcript");
+        }
+        var totalImages = Math.Max(historyImageCount, info?.Attachments ?? 0);
+        if (totalImages > 0)
+            Add(new($"历史图片：{totalImages} 张", Ink.Quiet), "context");
+        if (info?.HistoryPartial == true)
+            Add(new("提示：历史仅读取可读部分", Ink.ToolWarn), "context");
+
+        // 5. 待发队列（插队 / 排队 / 可恢复）
+        var recoverableCount = info?.RecoverableQueue?.Count ?? 0;
+        var queuedCount = Math.Max(_queuedEntries.Count, status?.QueuedCount ?? 0);
+        if (queuedCount > 0 || recoverableCount > 0)
+        {
+            Add(new(""));
+            Add(new($"待发队列 ({queuedCount + recoverableCount})", Ink.Header), "queue");
+            foreach (var entry in _queuedEntries.Take(4))
+            {
+                var tag = entry.Steering ? "↳ 插队：" : "⇥ 排队：";
+                Add(new(tag + TerminalText.Clip(TerminalText.SingleLine(entry.Text), 24), entry.Steering ? Ink.Header : Ink.Info), "queue");
+            }
+            if (_queuedEntries.Count == 0 && queuedCount > 0)
+                Add(new($"排队中：{queuedCount} 条", Ink.Info), "queue");
+            if (recoverableCount > 0)
+                Add(new($"可恢复取消项：{recoverableCount} 条", Ink.Quiet), "queue");
+        }
+
+        // 6. 待发附件
         Add(new(""));
         Add(new($"待发附件 ({_attachments.Count})", Ink.Header), _attachments.Count > 0 ? "detach" : "attach");
         if (_attachments.Count == 0)
@@ -1224,11 +1481,46 @@ internal sealed partial class TuiController
             foreach (var file in _attachments)
             {
                 var kind = file.MimeType is not null ? "📷" : "📄";
-                Add(new($"{kind} {file.Path}", Ink.Info), "detach");
+                var name = Path.GetFileName(file.Path);
+                if (string.IsNullOrEmpty(name)) name = file.Path;
+                var size = file.ByteCount is > 0 ? $" ({FormatCompactBytes(file.ByteCount.Value)})" : "";
+                Add(new($"{kind} {name}{size}", Ink.Info), "detach");
             }
         }
+
+        // 7. 快捷入口
+        Add(new(""));
+        Add(new("⊞ 完整上下文 (/context)", Ink.Info), "context");
+        Add(new("⚡ 压缩上下文 (/compact)", Ink.Plain), "compact");
+        if (_active is IFuiSessionInspector)
+            Add(new("↻ 刷新采样 (按 r)", Ink.Quiet), "context-refresh");
         return (lines, actions);
     }
+
+    private static string FormatCompactTokens(long value)
+    {
+        if (value >= 1_000_000)
+        {
+            var m = value / 1_000_000.0;
+            return m >= 100 || value % 1_000_000 == 0
+                ? m.ToString("0", System.Globalization.CultureInfo.InvariantCulture) + "M"
+                : m.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + "M";
+        }
+        if (value >= 1_000)
+        {
+            return value % 1_000 == 0
+                ? (value / 1_000).ToString(System.Globalization.CultureInfo.InvariantCulture) + "k"
+                : (value / 1_000.0).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + "k";
+        }
+        return value.ToString(System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    private static string FormatCompactBytes(long bytes) => bytes switch
+    {
+        >= 1024 * 1024 => $"{bytes / (1024.0 * 1024.0):0.1} MB",
+        >= 1024 => $"{bytes / 1024.0:0.1} KB",
+        _ => $"{bytes} B"
+    };
 
     private (IReadOnlyList<ScreenRow>, IReadOnlyList<string?>) BuildChangesSidebarLines()
     {

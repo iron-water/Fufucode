@@ -49,12 +49,14 @@ internal sealed partial class TuiController
     private bool _busy;
     private long? _busySince;
     private TimeSpan? _lastTurnDuration;
+    private FuiTokenSpeedTracker _tokenSpeed = new();
     private int _scroll;
     private readonly TranscriptWheel _transcriptWheel = new();
     private readonly TranscriptWheel _leftSidebarWheel = new();
     private readonly TranscriptWheel _rightSidebarWheel = new();
     private bool _scrollAnchorRequested;
     private int? _scrollAnchorRow;
+    private bool _userScrollChanged;
     private FuiTranscriptSelection? _transcriptSelection;
     private bool _selectingTranscript;
     private bool _composerMarkdownPreview;
@@ -152,28 +154,59 @@ internal sealed partial class TuiController
     internal bool HasPendingBackgroundWork =>
         _job is not null || _send is not null || _stop is not null || _reply is not null ||
         _busyPrompt is not null || _subagentControlTask is not null || _sidebarChangesTask is not null ||
-        _autoTitleTask is not null || _remoteImageDirty || _shellDockDirty || HasBackgroundTabWork;
+        _sidebarContextTask is not null || _autoTitleTask is not null || _remoteImageDirty || _shellDockDirty || HasBackgroundTabWork;
     internal FuiTranscriptSelection? TranscriptSelection => _transcriptSelection;
     internal string PlanDockMode => _planDockMode;
 
+    private bool HasScrollLockSelection =>
+        _selectingTranscript ||
+        (_transcriptSelection is { } sel && !TranscriptSelectionHelper.IsEmpty(sel));
+
+    private bool ShouldPreserveTranscriptViewport => _scroll > 0 || HasScrollLockSelection;
+
+    private int? ActiveSelectionAnchorRow =>
+        _transcriptSelection is { } sel
+            ? Math.Min(sel.AnchorRow, sel.HeadRow)
+            : null;
+
+    private void MarkUserScrollChanged()
+    {
+        _userScrollChanged = true;
+        _scrollAnchorRequested = false;
+        _scrollAnchorRow = null;
+    }
+
     internal void RequestScrollAnchor(int? screenRow = null)
     {
-        if (_scroll == 0 && screenRow is null) return;
+        if (!ShouldPreserveTranscriptViewport && screenRow is null) return;
+        _userScrollChanged = false;
         _scrollAnchorRequested = true;
         if (screenRow is not null) _scrollAnchorRow = screenRow;
     }
 
     internal bool TakeScrollAnchorRequest(out int? screenRow)
     {
-        if (!_scrollAnchorRequested)
+        if (_scrollAnchorRequested)
         {
+            _scrollAnchorRequested = false;
+            _userScrollChanged = false;
+            screenRow = _scrollAnchorRow;
+            _scrollAnchorRow = null;
+            return true;
+        }
+        if (_userScrollChanged)
+        {
+            _userScrollChanged = false;
             screenRow = null;
             return false;
         }
-        _scrollAnchorRequested = false;
-        screenRow = _scrollAnchorRow;
-        _scrollAnchorRow = null;
-        return true;
+        if (ShouldPreserveTranscriptViewport)
+        {
+            screenRow = HasScrollLockSelection ? ActiveSelectionAnchorRow : null;
+            return true;
+        }
+        screenRow = null;
+        return false;
     }
 
     private void ResetWheelGestures()
@@ -209,7 +242,8 @@ internal sealed partial class TuiController
         ResolveProjectImage, _composer.SelectionStart, _composer.SelectionEnd, _composer.ModeLabel,
         _settings.ComposerShape, _settings.ShowWelcome, statusProvider?.ThinkingLevel,
         statusProvider?.ExecutionMode ?? (_active as IFuiPlanSession)?.ExecutionMode,
-        statusProvider?.ContextWindow, statusProvider?.ContextTokens, _busySince, _lastTurnDuration,
+        statusProvider?.ContextWindow ?? _sidebarContextInfo?.ContextWindow ?? _sidebarContextInfo?.Round?.Request?.CapacityTokens,
+        statusProvider?.ContextTokens ?? _sidebarContextInfo?.Round?.PromptTokens, _busySince, _lastTurnDuration,
         _detailedTools, _settings.EnterScheme, _unseenLines, BuildSidePanelView(), CurrentSessionTitle,
         Volatile.Read(ref _imageGeneration),
         _toolOverrides.Count == 0 ? null : new Dictionary<int, string>(_toolOverrides),
@@ -221,8 +255,7 @@ internal sealed partial class TuiController
         _settings.MaxDraftRows, _inlineEdit?.Hint, _approvals.FirstOrDefault()?.AllowSession == true, _dialog?.Snapshot(),
         MarkdownOptions: new MarkdownRenderOptions(
             Typographer: _settings.MarkdownTypographer,
-            NumberedHeadings: _settings.MarkdownNumberedHeadings,
-            CodeLineNumbers: _settings.MarkdownCodeLineNumbers),
+            NumberedHeadings: _settings.MarkdownNumberedHeadings),
         MathOptions: new FormulaRenderOptions(
             Scale: (float)_settings.MathScale,
             Brightness: (float)_settings.MathBrightness,
@@ -236,8 +269,15 @@ internal sealed partial class TuiController
         Tabs: BuildTabInfos(),
         ComposerMarkdownPreview: _composerMarkdownPreview,
         ComposerPreviewScroll: _composerPreviewScroll,
-        MarkdownPreviewKey: MarkdownPreviewKeyHint);
+        MarkdownPreviewKey: MarkdownPreviewKeyHint,
+        LiveTokensPerSecond: _tokenSpeed.LiveTokensPerSecond,
+        LastTurnTokensPerSecond: _tokenSpeed.LastTurnTokensPerSecond);
     }
+
+    private double NowSeconds() => _clock() / 1000.0;
+
+    private long? CurrentAuthoritativeOutputTokens() =>
+        (_active as IFuiStatusProvider)?.LiveUsage?.Output ?? _sidebarContextInfo?.Usage?.Output;
 
     private string MarkdownPreviewKeyHint =>
         FuiKeyBindingCatalog.Format(_settings, FuiKeyBindingCatalog.ToggleMarkdownPreview);
@@ -315,6 +355,7 @@ internal sealed partial class TuiController
         _approvalFocusChanged = false;
         _scroll = Math.Clamp(_scroll, 0, maxScroll);
         if (_scroll == 0) _unseenLines = 0;
+        _userScrollChanged = false;
         Dirty = false;
     }
 
@@ -366,11 +407,17 @@ internal sealed partial class TuiController
                     if (s.Busy)
                     {
                         _busySince ??= Stopwatch.GetTimestamp();
+                        _tokenSpeed.BeginTurn(NowSeconds(), CurrentAuthoritativeOutputTokens());
                     }
                     else
                     {
-                        if (_busy && _busySince is { } started)
-                            _lastTurnDuration = Stopwatch.GetElapsedTime(started);
+                        if (_busy)
+                        {
+                            if (_busySince is { } started)
+                                _lastTurnDuration = Stopwatch.GetElapsedTime(started);
+                            _tokenSpeed.CompleteTurn(NowSeconds(), CurrentAuthoritativeOutputTokens());
+                            if (!_drainingBackgroundTab) MarkSidebarContextDirty();
+                        }
                         _busySince = null;
                     }
                     (_status, _busy) = (s.Text, s.Busy);
@@ -409,7 +456,11 @@ internal sealed partial class TuiController
                     if (_approvals.Count == 0) _approvalFocusChanged = true;
                     _approvals.Add(a);
                     AppendLine("approval", a.Text, "approval:" + a.Id); // Full arguments stay available via scrollback.
-                    _scroll = 0;
+                    if (!ShouldPreserveTranscriptViewport)
+                    {
+                        _scroll = 0;
+                        MarkUserScrollChanged();
+                    }
                     if (_drainingBackgroundTab) _unseenLines++;
                     NotifyEvent(FuiNotificationEventKind.Attention,
                         $"{ProjectShortName()} · 需要人工审批确认");
@@ -446,6 +497,8 @@ internal sealed partial class TuiController
                     break;
                 case TuiEvent.TurnFinished turn:
                     FlushPendingDeltas();
+                    _tokenSpeed.CompleteTurn(NowSeconds(), CurrentAuthoritativeOutputTokens());
+                    if (!_drainingBackgroundTab) MarkSidebarContextDirty();
                     NotifyTurn(turn);
                     MaybeStartAutoTitle(turn);
                     break;
@@ -463,20 +516,29 @@ internal sealed partial class TuiController
     {
         if (_deltas.Count == 0) return;
         foreach (var (i, delta) in _deltas) _lines[i] = _lines[i] with { Text = _lines[i].Text + delta };
-        if (!_drainingBackgroundTab) _transcriptGeneration++;
+        if (!_drainingBackgroundTab)
+        {
+            _transcriptGeneration++;
+            if (ShouldPreserveTranscriptViewport && _unseenLines == 0)
+                _unseenLines = 1;
+        }
         _deltas.Clear();
     }
 
     private void ApplySyncedHistory(TuiEvent.HistorySynced synced)
     {
-        if (!_drainingBackgroundTab && _scroll > 0) RequestScrollAnchor();
+        if (!_drainingBackgroundTab && ShouldPreserveTranscriptViewport) RequestScrollAnchor();
         _lines.Clear();
         _lineSources.Clear();
         _indices.Clear();
         _deltas.Clear();
         _lines.AddRange(synced.Lines);
         _lineSources.AddRange(synced.Sources);
-        if (!_drainingBackgroundTab) _transcriptGeneration++;
+        if (!_drainingBackgroundTab)
+        {
+            _transcriptGeneration++;
+            MarkSidebarContextDirty();
+        }
         _status = "已同步跨端更新";
         Dirty = true;
     }
@@ -487,6 +549,8 @@ internal sealed partial class TuiController
         {
             _indices.Add(m.Id, _lines.Count);
             AppendLine(m.Kind, m.Text, m.Id, tool: m.Tool, images: m.Images);
+            if (_busy && m.Append && m.Kind is "assistant" or "thinking" or "tool" && !string.IsNullOrEmpty(m.Text))
+                _tokenSpeed.RecordDelta(m.Text, NowSeconds());
             if (m.Kind == "error" && _busy)
                 PlayNotificationSound(FuiNotificationEventKind.Error);
         }
@@ -494,11 +558,15 @@ internal sealed partial class TuiController
         {
             if (!_deltas.TryGetValue(i, out var buffer)) _deltas.Add(i, buffer = new());
             buffer.Append(m.Text);
+            if (_busy && m.Kind is "assistant" or "thinking" or "tool" && !string.IsNullOrEmpty(m.Text))
+                _tokenSpeed.RecordDelta(m.Text, NowSeconds());
             if (m.Tool is not null) _lines[i] = _lines[i] with { Tool = m.Tool };
         }
         else
         {
             _deltas.Remove(i);
+            if (_busy && m.Kind == "assistant" && !string.IsNullOrEmpty(m.Text))
+                _tokenSpeed.RecordFinalFallback(m.Text, NowSeconds());
             _lines[i] = _lines[i] with
             {
                 Kind = m.Kind,
@@ -506,7 +574,12 @@ internal sealed partial class TuiController
                 Tool = m.Tool,
                 Images = m.Images ?? _lines[i].Images
             }; // A final snapshot supersedes all preceding deltas.
-            _transcriptGeneration++;
+            if (!_drainingBackgroundTab)
+            {
+                _transcriptGeneration++;
+                if (ShouldPreserveTranscriptViewport && _unseenLines == 0 && m.Kind is not "info")
+                    _unseenLines = 1;
+            }
         }
 
         // Update live 1-line thinking preview and OMP Working activity label.
@@ -586,6 +659,9 @@ internal sealed partial class TuiController
             var step = Math.Max(1, viewportRows - 1);
             _scroll = key.Key == ConsoleKey.PageUp ? (int)Math.Min((long)_scroll + step, maxScroll) : Math.Max(0, _scroll - step);
             if (_scroll == 0) _unseenLines = 0;
+            _transcriptSelection = null;
+            _selectingTranscript = false;
+            MarkUserScrollChanged();
             return;
         }
         if (_approvals.Count == 0 && _picker is null && _completion is null && !_sidePanelFocused && !previewScrolling &&
@@ -1092,6 +1168,7 @@ internal sealed partial class TuiController
                 var step = _transcriptWheel.Lines(direction, nowMs, _settings.WheelLines) * altMultiplier;
                 _scroll = Math.Clamp(_scroll + direction * step, 0, Math.Max(0, maxScroll));
                 if (_scroll == 0) _unseenLines = 0;
+                MarkUserScrollChanged();
             }
             return;
         }
@@ -1472,6 +1549,7 @@ internal sealed partial class TuiController
         {
             _scroll = Math.Clamp(hit.Index, 0, Math.Max(0, maxScroll));
             if (_scroll == 0) _unseenLines = 0;
+            MarkUserScrollChanged();
             return;
         }
         if (hit.Kind == MouseHitKind.JumpLatest)
@@ -1540,6 +1618,7 @@ internal sealed partial class TuiController
         // Top of scrollbar == maxScroll (oldest); bottom == 0 (latest).
         _scroll = (int)Math.Round((1.0 - ratio) * effectiveMax);
         if (_scroll == 0) _unseenLines = 0;
+        MarkUserScrollChanged();
         Dirty = true;
     }
 
@@ -1747,6 +1826,7 @@ internal sealed partial class TuiController
         if (action == "rename") { _sidePanelFocused = false; _rightPanelFocused = false; HandleBareRename(fromMouse: true); return; }
         if (action == "stop") { Stop(); return; }
         if (action == "changes-refresh") { RefreshSidebarChanges(force: true); _status = "正在刷新 Git 变更…"; return; }
+        if (action == "context-refresh") { RefreshSidebarContext(force: true); _status = "正在刷新上下文采样…"; return; }
         if (_job is not null) return;
         if (action.StartsWith("diff:", StringComparison.Ordinal))
         {
@@ -2103,9 +2183,14 @@ internal sealed partial class TuiController
         ComposerDraftState? draftSnapshot = null)
     {
         _scroll = 0;
+        _unseenLines = 0;
+        _transcriptSelection = null;
+        _selectingTranscript = false;
+        MarkUserScrollChanged();
         ResetWheelGestures();
         _busy = true;
         _busySince ??= Stopwatch.GetTimestamp();
+        _tokenSpeed.BeginTurn(NowSeconds(), CurrentAuthoritativeOutputTokens());
         _status = autoAttachedPaths is { Count: > 0 }
             ? $"发送中 · 自动附加 {autoAttachedPaths.Count} 项"
             : "发送中";
@@ -2175,6 +2260,7 @@ internal sealed partial class TuiController
     {
         AppendLine("info", text, images: images);
         _scroll = 0;
+        MarkUserScrollChanged();
     }
 
     private static Task Invoke(Func<Task> command)

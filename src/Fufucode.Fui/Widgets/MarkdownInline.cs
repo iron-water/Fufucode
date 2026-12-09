@@ -8,8 +8,7 @@ namespace Fufucode.Fui;
 
 internal sealed record MarkdownRenderOptions(
     bool Typographer = false,
-    bool NumberedHeadings = false,
-    bool CodeLineNumbers = true)
+    bool NumberedHeadings = false)
 {
     internal static readonly MarkdownRenderOptions Default = new();
 }

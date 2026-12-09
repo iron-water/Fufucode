@@ -339,7 +339,7 @@ internal static class ToolCardTests
         var groupedFrame = layout.Arrange(new TuiView(@"C:\Projects\Fufucode", "S", "M", "就绪", mixedLines, "", 0, 0, null,
             ShowThinking: false), 100, 24);
         var groupedText = string.Join('\n', groupedFrame.Rows.Select(r => r.Text));
-        Check(groupedText.Contains("╭── ● 工具调用 (2)", StringComparison.Ordinal) &&
+        Check(groupedText.Contains("╭ ● 工具调用 (2)", StringComparison.Ordinal) &&
               !groupedText.Contains("C:\\Projects\\Fufucode\\src\\", StringComparison.Ordinal) &&
               groupedText.Contains("a.cs", StringComparison.Ordinal),
             "hidden thinking skips grouping split and full project root is stripped");

@@ -243,15 +243,14 @@ internal sealed partial class TuiController
             switch (ev)
             {
                 case InteractionUiPendingEvent.Notice notice:
-                    if (notice.Level == NoticeLevel.Error)
-                        Error(notice.Message);
-                    else if (notice.Level == NoticeLevel.Warning)
+                    var noticeKind = notice.Level == NoticeLevel.Error ? "error" : "info";
+                    var noticeText = notice.Level == NoticeLevel.Warning ? "[警告] " + notice.Message : notice.Message;
+                    AppendLine(noticeKind, noticeText);
+                    if (!ShouldPreserveTranscriptViewport)
                     {
-                        AppendLine("info", "[警告] " + notice.Message);
                         _scroll = 0;
+                        MarkUserScrollChanged();
                     }
-                    else
-                        Info(notice.Message);
                     break;
 
                 case InteractionUiPendingEvent.Status status:

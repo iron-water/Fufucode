@@ -22,7 +22,11 @@ internal enum Ink
     CodeLineNumber, CodeHighlight, BorderActive, GroupHeader
 }
 
-internal readonly record struct TranscriptScrollAnchor(int BlockIndex, int RowOffsetInBlock, int ViewportRowOffset);
+internal readonly record struct TranscriptScrollAnchor(
+    int BlockIndex,
+    int RowOffsetInBlock,
+    int ViewportRowOffset,
+    int TranscriptTopRow = -1);
 
 internal readonly record struct StyledSpan(
     string Text,
@@ -100,7 +104,7 @@ internal sealed class TerminalLayout
         {
             var block = _blocks[idx];
             if (block.RowCount > 0 && targetLine >= block.First && targetLine < block.First + block.RowCount)
-                return new(idx, targetLine - block.First, viewportOffset);
+                return new(idx, targetLine - block.First, viewportOffset, _transcriptTopRow);
         }
         return null;
     }
@@ -115,9 +119,34 @@ internal sealed class TerminalLayout
         var block = _blocks[idx];
         var clampedOffset = block.RowCount > 0 ? Math.Clamp(anchor.RowOffsetInBlock, 0, block.RowCount - 1) : 0;
         var desiredLine = block.First + clampedOffset;
-        var desiredFirst = Math.Max(0, desiredLine - Math.Clamp(anchor.ViewportRowOffset, 0, Math.Max(0, _bodyRows - 1)));
+        var targetViewportOffset = anchor.TranscriptTopRow >= 0
+            ? anchor.ViewportRowOffset + (anchor.TranscriptTopRow - _transcriptTopRow)
+            : anchor.ViewportRowOffset;
+        var desiredFirst = Math.Max(0, desiredLine - Math.Clamp(targetViewportOffset, 0, Math.Max(0, _bodyRows - 1)));
         var desiredEnd = desiredFirst + _bodyRows;
         return Math.Clamp(_total - desiredEnd, 0, maxScroll);
+    }
+
+    internal TerminalFrame ArrangeAnchored(TuiView view, int width, int height,
+        int? preserveAnchorRow, Action<int>? applyAnchoredScroll, ImageCells? cell = null)
+    {
+        TranscriptScrollAnchor? anchor = applyAnchoredScroll is not null
+            ? CaptureScrollAnchor(preserveAnchorRow)
+            : null;
+        var frame = Arrange(view, width, height, cell);
+        if (anchor is { } captured && applyAnchoredScroll is not null)
+        {
+            var appliedScroll = view.Scroll;
+            for (var pass = 0; pass < 2; pass++)
+            {
+                var anchoredScroll = ResolveScrollAnchor(captured);
+                if (anchoredScroll == appliedScroll) break;
+                appliedScroll = anchoredScroll;
+                applyAnchoredScroll(anchoredScroll);
+                frame = Arrange(view with { Scroll = anchoredScroll }, width, height, cell);
+            }
+        }
+        return frame;
     }
 
     internal TerminalFrame Arrange(TuiView view, int width, int height, ImageCells? cell = null)
@@ -260,11 +289,15 @@ internal sealed class TerminalLayout
             view.Project, cell, cardLayout, view.ResolveImage, view.ImageGeneration, view.ToolOverrides, markdownOptions, mathOptions);
 
         var allowScrollChrome = !hasModal && view.Approval is null && bodyRows >= 6;
+        var selectionCoversTop = view.TranscriptSelection is { } selTop &&
+            Math.Min(selTop.AnchorRow, selTop.HeadRow) <= headerRows;
+        var selectionCoversBottom = view.TranscriptSelection is { } selBot &&
+            Math.Max(selBot.AnchorRow, selBot.HeadRow) >= headerRows + bodyRows - 1;
         var tentativeMaxScroll = Math.Max(0, total - bodyRows);
         var tentativeScroll = Math.Clamp(view.Scroll, 0, tentativeMaxScroll);
-        var showJumpLatest = allowScrollChrome && tentativeScroll > 0;
+        var showJumpLatest = allowScrollChrome && tentativeScroll > 0 && !selectionCoversBottom;
         MessageBlock? pinnedPrompt = null;
-        if (allowScrollChrome && tentativeScroll > 0)
+        if (allowScrollChrome && tentativeScroll > 0 && !selectionCoversTop)
         {
             var probeEnd = Math.Max(0, total - tentativeScroll);
             var probeFirst = Math.Max(0, probeEnd - bodyRows);
@@ -1093,13 +1126,16 @@ internal sealed class TerminalLayout
     {
         if (columns <= 0) return new("");
         var status = TerminalText.SingleLine(view.Status);
+        var speedText = view.Busy
+            ? FuiTokenSpeedTracker.FormatSpeed(view.LiveTokensPerSecond)
+            : FuiTokenSpeedTracker.FormatSpeed(view.LastTurnTokensPerSecond);
         var state = view.Approval is not null
             ? "! 等待许可"
             : view.Busy
-                ? Spinner() + " " + status + (Elapsed(view) is { } elapsed ? " " + elapsed : "")
+                ? Spinner() + " " + status + (speedText is not null ? " · " + speedText : "")
                 : ((status.Contains("失败", StringComparison.Ordinal) ? "× " :
                     status.Contains("中断", StringComparison.Ordinal) ? "■ " : "● ") + status +
-                    (view.LastTurnDuration is { TotalMilliseconds: > 0 } duration ? " " + FormatDuration(duration) : ""));
+                    (speedText is not null ? " · " + speedText : ""));
         var leftText = leftHint;
         if (scroll > 0) leftText = leftText.Length == 0 ? $"↑ {scroll}" : $"↑ {scroll}  {leftText}";
         if (columns < 8) return new(TerminalText.Clip(state, columns), Ink.Status);
@@ -1492,16 +1528,6 @@ internal sealed class TerminalLayout
     {
         0 => "⠋", 1 => "⠙", 2 => "⠹", 3 => "⠸", 4 => "⠼", 5 => "⠴", 6 => "⠦", _ => "⠧"
     };
-
-    private static string? Elapsed(TuiView view)
-    {
-        if (view.BusySinceTimestamp is not { } started) return null;
-        return FormatDuration(Stopwatch.GetElapsedTime(started));
-    }
-
-    private static string FormatDuration(TimeSpan duration) => duration.TotalMinutes >= 1
-        ? $"{(int)duration.TotalMinutes}:{duration.Seconds:00}"
-        : $"{Math.Max(0, duration.TotalSeconds):0.0}s";
 
     private readonly record struct TrayCardEntry(FileAttachment? File, int AttachmentIndex, ComposerAtom? PasteAtom);
 
@@ -3377,7 +3403,7 @@ internal sealed class TerminalLayout
                 remaining -= w;
             }
             var dotInk = group.RunHasRunning ? Ink.ToolRunning : group.RunHasError ? Ink.ToolError : Ink.Tool;
-            Push("╭── ", Ink.ToolBorder);
+            Push("╭ ", Ink.ToolBorder);
             Push("● ", dotInk);
             Push("工具调用 ", Ink.ToolTitle, clip: true);
             Push($"({group.RunCount})", Ink.ToolWarn, clip: true);
@@ -3425,7 +3451,7 @@ internal sealed class TerminalLayout
 
             if (inTree)
             {
-                Push(group.IsLast ? "╰── " : "├── ", Ink.ToolBorder);
+                Push(group.IsLast ? "╰ " : "├ ", Ink.ToolBorder);
             }
             else if (!collapsed)
             {
@@ -3465,7 +3491,9 @@ internal sealed class TerminalLayout
                 Push(chevron, collapsed ? Ink.ToolBorder : Ink.Tool);
             }
 
-            // Status glyph: omit redundant ✓ inside multi-tool trees so only running/failed pop.
+            // Status glyph: keep a uniform 2-column status slot on both standalone and grouped collapsed
+            // rows so single (`▸ ✓ 编辑`), grouped header (`╭ ● 工具调用`), grouped succeeded (`├ ✓ 编辑`),
+            // and grouped running/failed (`╰ ⠴ 命令` / `╰ ✕ 命令`) all align their text strictly at column 4.
             if (tool.IsError)
             {
                 Push("✕ ", Ink.ToolError);
@@ -3478,7 +3506,7 @@ internal sealed class TerminalLayout
             {
                 Push("○ ", Ink.ToolPath);
             }
-            else if (!inTree)
+            else
             {
                 Push("✓ ", Ink.ToolSuccess);
             }

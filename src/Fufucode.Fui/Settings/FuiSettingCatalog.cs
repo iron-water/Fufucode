@@ -98,7 +98,7 @@ internal static class FuiSettingCatalog
             "一键解锁全部渲染能力、Sixel 图形协议、公式/TikZ/Typst、Markdown 排版、超链接与图表扩展开关",
             ["graphics-mode", "tikz-renderer", "inline-math-mode", "math-color-mode", "math-syntax",
              "math-scale", "math-brightness", "markdown-typographer", "markdown-numbered-headings",
-             "markdown-code-line-numbers", "hyperlinks"]),
+             "hyperlinks"]),
         new("reading", "📖", "阅读与侧栏",
             "思考块、工具卡片展开、紧凑卡片、待办底栏与左右双侧栏默认布局",
             ["show-thinking", "expand-tools", "compact-cards", "plan-dock", "timeline-page-size",
@@ -173,7 +173,6 @@ internal static class FuiSettingCatalog
         s.MathColorMode == "semantic" &&
         s.MarkdownTypographer &&
         s.MarkdownNumberedHeadings &&
-        s.MarkdownCodeLineNumbers &&
         s.Hyperlinks == "on";
 
     internal static FuiSettings ApplyRenderPreset(FuiSettings s, string preset) => preset.Trim().ToLowerInvariant() switch
@@ -187,7 +186,6 @@ internal static class FuiSettingCatalog
             MathColorMode = "semantic",
             MarkdownTypographer = true,
             MarkdownNumberedHeadings = true,
-            MarkdownCodeLineNumbers = true,
             Hyperlinks = "on"
         },
         "balanced" or "default" => s with
@@ -198,7 +196,6 @@ internal static class FuiSettingCatalog
             MathColorMode = "explicit",
             MarkdownTypographer = false,
             MarkdownNumberedHeadings = false,
-            MarkdownCodeLineNumbers = true,
             Hyperlinks = "auto"
         },
         "minimal" or "text" or "lite" => s with
@@ -209,7 +206,6 @@ internal static class FuiSettingCatalog
             MathColorMode = "mono",
             MarkdownTypographer = false,
             MarkdownNumberedHeadings = false,
-            MarkdownCodeLineNumbers = false,
             Hyperlinks = "off"
         },
         _ => throw new ArgumentException($"未知渲染预设：{preset}。可选：max、balanced、minimal。")
@@ -250,7 +246,6 @@ internal static class FuiSettingCatalog
             ["sixel"] = "graphics-mode",
             ["markdownTypographer"] = "markdown-typographer",
             ["markdownNumberedHeadings"] = "markdown-numbered-headings",
-            ["markdownCodeLineNumbers"] = "markdown-code-line-numbers",
             ["notificationSound"] = "notification-sound",
             ["sound"] = "notification-sound",
             ["soundOnComplete"] = "sound-complete",
@@ -360,7 +355,6 @@ internal static class FuiSettingCatalog
         "graphics-mode" => "终端像素图形协议：auto（按 DA1 探测 Sixel，否则自动降级 TrueColor 半块字符）、sixel（强制启用 Sixel）或 off（仅半块字符）；修改后立即生效。",
         "markdown-typographer" => "开启后将正文直引号、--、---、... 等美化为印刷标点（代码与公式内保持原样）。",
         "markdown-numbered-headings" => "开启后自动为 Markdown 各级标题添加 1. / 1.1 层级编号。",
-        "markdown-code-line-numbers" => "在围栏代码块左侧显示行号栏与 {1,3-5} 高亮标记。",
         "keys" => "全部可自定义安全快捷键；支持 Ctrl+Alt / Ctrl+Shift / Alt / F4–F12。",
         _ => key.StartsWith("key.", StringComparison.Ordinal)
             ? "安全动作按键；支持直接按键录制或 /settings set 修改，冲突与保留键会被拒绝。"
@@ -457,10 +451,6 @@ internal static class FuiSettingCatalog
                 Options(["false", "true"], ("false", "关闭"), ("true", "开启")),
                 false, settings => settings.MarkdownNumberedHeadings ? "true" : "false",
                 (settings, value) => settings with { MarkdownNumberedHeadings = ParseBool(value, "markdown-numbered-headings") }),
-            new("markdown-code-line-numbers", "排版与公式", "代码块行号", FuiSettingKind.Toggle,
-                Options(["true", "false"], ("true", "显示"), ("false", "隐藏")),
-                false, settings => settings.MarkdownCodeLineNumbers ? "true" : "false",
-                (settings, value) => settings with { MarkdownCodeLineNumbers = ParseBool(value, "markdown-code-line-numbers") }),
             new("copy-on-select", "编辑", "选中自动复制", FuiSettingKind.Toggle,
                 Options(["false", "true"], ("false", "关闭（手动复制）"), ("true", "开启（松手复制）")),
                 false, settings => settings.CopyOnSelect ? "true" : "false",

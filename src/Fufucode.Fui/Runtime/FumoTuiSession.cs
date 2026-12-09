@@ -82,6 +82,9 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
     public string RuntimeLabel => "FUMO";
     public int QueuedCount => _remote.State.QueuedCount;
     public bool CanSendImages => _remote.State.CanSendImages;
+    public FuiUsageInfo? LiveUsage => _remote.State.Usage is { AssistantMessageCount: > 0 } usage
+        ? new(usage.Input.Value, usage.Output.Value, usage.TotalTokens.Value, usage.CacheRead.Value, usage.CacheWrite.Value)
+        : null;
     public string? UsageSummary
     {
         get

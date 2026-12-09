@@ -228,19 +228,7 @@ internal sealed class TerminalSurface : IDisposable
             var previousCell = _paintedCell;
             _graphics.ApplyMode(view.GraphicsMode);
             _paintedCell = _graphics.Cell;
-            TranscriptScrollAnchor? anchor = applyAnchoredScroll is not null
-                ? _layout.CaptureScrollAnchor(preserveAnchorRow)
-                : null;
-            var frame = _layout.Arrange(view, width, height, _paintedCell);
-            if (anchor is { } captured && applyAnchoredScroll is not null)
-            {
-                var anchoredScroll = _layout.ResolveScrollAnchor(captured);
-                if (anchoredScroll != view.Scroll)
-                {
-                    applyAnchoredScroll(anchoredScroll);
-                    frame = _layout.Arrange(view with { Scroll = anchoredScroll }, width, height, _paintedCell);
-                }
-            }
+            var frame = _layout.ArrangeAnchored(view, width, height, preserveAnchorRow, applyAnchoredScroll, _paintedCell);
             var repaint = !ReferenceEquals(_paintedTheme, _theme) || _paintedHyperlinks != _hyperlinks.Enabled ||
                 previousCell != _paintedCell;
             _diffBuffer.Clear();

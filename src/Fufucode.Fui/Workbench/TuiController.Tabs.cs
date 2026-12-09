@@ -29,6 +29,7 @@ internal sealed partial class TuiController
         public bool Busy { get; set; }
         public long? BusySince { get; set; }
         public TimeSpan? LastTurnDuration { get; set; }
+        public FuiTokenSpeedTracker TokenSpeed { get; set; } = new();
         public int Scroll { get; set; }
         public int UnseenLines { get; set; }
         public int? ScrollTarget { get; set; }
@@ -130,7 +131,8 @@ internal sealed partial class TuiController
             BackgroundCommands = _backgroundCommands,
             Attachments = _attachments,
             DetachedAtomFiles = _detachedAtomFiles,
-            AgentActivity = _agentActivity
+            AgentActivity = _agentActivity,
+            TokenSpeed = _tokenSpeed
         });
         _activeTabIndex = 0;
     }
@@ -156,6 +158,7 @@ internal sealed partial class TuiController
         tab.Busy = _busy;
         tab.BusySince = _busySince;
         tab.LastTurnDuration = _lastTurnDuration;
+        tab.TokenSpeed = _tokenSpeed;
         tab.Scroll = _scroll;
         tab.UnseenLines = _unseenLines;
         tab.ScrollTarget = _scrollTarget;
@@ -206,6 +209,7 @@ internal sealed partial class TuiController
         _busy = tab.Busy;
         _busySince = tab.BusySince;
         _lastTurnDuration = tab.LastTurnDuration;
+        _tokenSpeed = tab.TokenSpeed;
         _scroll = tab.Scroll;
         _unseenLines = tab.UnseenLines;
         _scrollTarget = tab.ScrollTarget;
@@ -339,10 +343,12 @@ internal sealed partial class TuiController
         _canApprove = false;
         if (_approvals.Count > 0) _approvalFocusChanged = true;
         if (_scroll == 0) _unseenLines = 0;
+        MarkUserScrollChanged();
         _transcriptGeneration++;
         _sidePanelScroll = 0;
         _rightPanelScroll = 0;
         _sidebarChangesReport = null;
+        ResetSidebarContextState();
         AttachExtensionInteraction(_active);
         if (_active is IFuiTabSession focusedTab) focusedTab.NotifyFocused();
         TryPumpPendingExtensionDialog();
@@ -566,10 +572,12 @@ internal sealed partial class TuiController
         _canApprove = false;
         if (_approvals.Count > 0) _approvalFocusChanged = true;
         if (_scroll == 0) _unseenLines = 0;
+        MarkUserScrollChanged();
         _transcriptGeneration++;
         _sidePanelScroll = 0;
         _rightPanelScroll = 0;
         _sidebarChangesReport = null;
+        ResetSidebarContextState();
         AttachExtensionInteraction(_active);
         if (_active is IFuiTabSession focusedTab) focusedTab.NotifyFocused();
         TryPumpPendingExtensionDialog();
