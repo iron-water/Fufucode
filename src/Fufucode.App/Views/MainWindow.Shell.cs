@@ -160,8 +160,8 @@ public partial class MainWindow : IMainWindowShell
     private void ToggleSidebar_Click(object? sender, RoutedEventArgs e) => Dock.ToggleSidebar_Click(sender, e);
     private void ToggleTerminal_Click(object? sender, RoutedEventArgs e) => Dock.ToggleTerminal_Click(sender, e);
     internal void UpdateDockDropTargetFromScreen(PixelPoint? screen) => Dock.UpdateDockDropTargetFromScreen(screen);
-    internal void DockFloatingRegion(string id, DockZone? destination) => FloatingDock.DockFloatingRegion(id, destination);
-    internal string? FloatDockPage(string id, double? preferredWidth, double? preferredHeight) => FloatingDock.FloatDockPage(id, preferredWidth, preferredHeight);
+    internal void DockFloatingRegion(string id, DockZone? destination = null) => FloatingDock.DockFloatingRegion(id, destination);
+    internal string? FloatDockPage(string id, double? preferredWidth = null, double? preferredHeight = null) => FloatingDock.FloatDockPage(id, preferredWidth, preferredHeight);
     internal string? FloatDockRegion(DockZone zone) => FloatingDock.FloatDockRegion(zone);
     internal Window? FloatingDockWindowForTesting(string id) => FloatingDock.FloatingDockWindowForTesting(id);
     internal Task ForkFromMessageAsync(TimelineEntryViewModel? source = null, bool retry = false, Views.ChatPage? origin = null) => Fork.ForkFromMessageAsync(source, retry, origin);
@@ -177,14 +177,14 @@ public partial class MainWindow : IMainWindowShell
     internal Task OpenGraphSideChatForTestingAsync() => Graph.OpenGraphSideChatForTestingAsync();
     internal Task PromoteGraphSideChatForTestingAsync() => Graph.PromoteGraphSideChatForTestingAsync();
     internal NotificationDeliveryViewModel NotificationDeliveryForTesting => NoticeDelivery.NotificationDeliveryForTesting;
-    internal Func<NotificationItemViewModel, Task<WindowsToastResult>>? WindowsNoticeDeliveryForTesting => NoticeDelivery.WindowsNoticeDeliveryForTesting;
+    internal Func<NotificationItemViewModel, Task<WindowsToastResult>>? WindowsNoticeDeliveryForTesting { get => NoticeDelivery.WindowsNoticeDeliveryForTesting; set => NoticeDelivery.WindowsNoticeDeliveryForTesting = value; }
     private void GlobalScrim_Click(object? sender, RoutedEventArgs e) => Overlays.GlobalScrim_Click(sender, e);
     internal bool NotificationCenterVisibleForTesting => Overlays.NotificationCenterVisibleForTesting;
     private void NotificationPromptDismiss_Click(object? sender, RoutedEventArgs e) => Overlays.NotificationPromptDismiss_Click(sender, e);
     private void NotificationPromptOpen_Click(object? sender, RoutedEventArgs e) => Overlays.NotificationPromptOpen_Click(sender, e);
     internal NotificationCenterViewModel NotificationsForTesting => Overlays.NotificationsForTesting;
     internal void OpenNotificationCenterOverlay() => Overlays.OpenNotificationCenterOverlay();
-    internal string PerfDiagnosticLine => Performance.PerfDiagnosticLine;
+    public string PerfDiagnosticLine => Performance.PerfDiagnosticLine;
     internal void RenderOverview() => SessionsOverview.Render();
     internal Task SwitchSessionForOverviewTestingAsync(string id) => SwitchSessionAsync(id);
     internal ShortcutManagerViewModel ShortcutsForTesting => Shortcuts.ShortcutsForTesting;
