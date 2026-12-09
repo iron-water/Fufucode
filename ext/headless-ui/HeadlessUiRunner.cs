@@ -237,6 +237,13 @@ public static class HeadlessUiRunner
             else await window.ActionsForTesting.ExecuteAsync(target);
             await Dispatcher.UIThread.InvokeAsync(() => window.UpdateLayout(), DispatcherPriority.Background);
         }
+        // 设置分类与子页先就位，控件操作才能落在子页的控件上。
+        if (settingsCategory is not null && ((MainViewModel)window.DataContext!).Settings is { } settingsVm)
+        {
+            settingsVm.SelectCategory(settingsCategory);
+            if (settingsPage is not null) settingsVm.OpenPage(settingsPage);
+            await Dispatcher.UIThread.InvokeAsync(() => window.UpdateLayout(), DispatcherPriority.Background);
+        }
         object? controlResult = null;
         if (arguments[0] is "click" or "focus" or "toggle" or "set")
         {
@@ -258,12 +265,6 @@ public static class HeadlessUiRunner
             }
             await Task.Delay(2500);
             await CapturePerfWindowsAsync(window);
-        }
-        if (settingsCategory is not null && ((MainViewModel)window.DataContext!).Settings is { } settingsVm)
-        {
-            settingsVm.SelectCategory(settingsCategory);
-            if (settingsPage is not null) settingsVm.OpenPage(settingsPage);
-            await Dispatcher.UIThread.InvokeAsync(() => window.UpdateLayout(), DispatcherPriority.Background);
         }
         if (settingsScroll > 0 && window.GetVisualDescendants().OfType<ScrollViewer>()
                 .FirstOrDefault(viewer => viewer.Name == "SettingsScroller") is { } settingsScroller)

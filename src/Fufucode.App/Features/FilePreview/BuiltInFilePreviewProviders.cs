@@ -173,7 +173,7 @@ internal sealed class ImageFilePreviewProvider : FilePreviewProviderBase
     }
 
     /// <summary>拒绝脚本、事件处理与外部引用；只允许文档内 # 引用，再栅格化为 PNG 交给图片控件。</summary>
-    private static byte[]? RenderSvg(byte[] bytes, out string? error)
+    internal static byte[]? RenderSvg(byte[] bytes, out string? error)
     {
         error = null;
         using var xml = XmlReader.Create(new MemoryStream(bytes, writable: false), new XmlReaderSettings

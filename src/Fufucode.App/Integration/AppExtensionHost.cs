@@ -42,6 +42,7 @@ public sealed class AppExtensionHost : IAsyncDisposable
     private HostExtensionsSnapshot? _hostExtensions;
     private bool _hostSchedulesAvailable;
     private bool _hostSpeechAvailable;
+    private IReadOnlyList<HostDiagramRendererInfo> _hostDiagrams = [];
     private int _references;
     private bool _started;
     private bool _disposed;
@@ -79,6 +80,15 @@ public sealed class AppExtensionHost : IAsyncDisposable
     }
 
     public string DataRoot => _dataRoot;
+
+    /// <summary>宿主里已启用扩展认领的图表格式（围栏语言与文件后缀）；宿主离线时为空。</summary>
+    public IReadOnlyList<HostDiagramRendererInfo> HostDiagrams
+    {
+        get { lock (_hostStateGate) return _hostDiagrams; }
+    }
+
+    /// <summary>宿主协议客户端（不拉起宿主）：扩展详情页经它读写无头部件的设置与面板。</summary>
+    internal RemoteHostClient HostClient => _hostClient;
 
     public static AppExtensionHost? Current
     {
@@ -202,6 +212,10 @@ public sealed class AppExtensionHost : IAsyncDisposable
             }
             catch { }
 
+            IReadOnlyList<HostDiagramRendererInfo> diagrams = [];
+            try { diagrams = await client.DiagramsAsync(cancellationToken).ConfigureAwait(false); }
+            catch { }
+
             bool speechAvailable = false;
             try
             {
@@ -216,6 +230,7 @@ public sealed class AppExtensionHost : IAsyncDisposable
                 _hostExtensions = extensions;
                 _hostSchedulesAvailable = schedulesAvailable;
                 _hostSpeechAvailable = speechAvailable;
+                _hostDiagrams = diagrams;
             }
 
             await Runtime.ReloadStateAsync(cancellationToken).ConfigureAwait(false);

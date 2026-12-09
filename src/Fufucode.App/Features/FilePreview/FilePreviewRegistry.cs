@@ -50,6 +50,7 @@ public sealed class FilePreviewRegistry : IDisposable
 
         return new([
             new MermaidFilePreviewProvider(),
+            new ExtensionDiagramFilePreviewProvider(),
             new MarkdownFilePreviewProvider(),
             new StructuredFilePreviewProvider(),
             new CsvFilePreviewProvider(),

@@ -194,11 +194,11 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
         else OpenPage(id);
     }
 
-    /// <summary>动态子页的标题回退：shortcuts.{group} 直接用组名。</summary>
-    private static string? SubPageFallbackTitle(string id) =>
+    /// <summary>动态子页的标题回退：shortcuts.{group} 直接用组名；扩展详情用扩展名。</summary>
+    private string? SubPageFallbackTitle(string id) =>
         id.StartsWith("shortcuts.", StringComparison.Ordinal)
             ? Uri.UnescapeDataString(id["shortcuts.".Length..])
-            : null;
+            : ExtensionPageTitle(id);
     public bool IsSubPage => CurrentPageId.Length > 0;
     /// <summary>分区控件当前应渲染的页面：停在分类首页时用分类 id。</summary>
     public string ActivePageId => CurrentPageId.Length > 0 ? CurrentPageId : SelectedCategory?.Id ?? "appearance";
@@ -221,7 +221,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
     }
     private void NotifyPageState()
     {
-        foreach (var name in new[] { nameof(CurrentPageId), nameof(Breadcrumb), nameof(BreadcrumbTrail), nameof(PageTitle), nameof(ShowDraftBanner), nameof(BackToolTip), nameof(IsSubPage), nameof(CategorySubPages), nameof(HasSubPages), nameof(ActivePageId), nameof(IsSearching), nameof(ShowMarketplace), nameof(ShowMarketplaceGroup), nameof(MarketplaceGroupId), nameof(MarketplaceGroupPlugins), nameof(ShowPinSection) })
+        foreach (var name in new[] { nameof(CurrentPageId), nameof(Breadcrumb), nameof(BreadcrumbTrail), nameof(PageTitle), nameof(ShowDraftBanner), nameof(BackToolTip), nameof(IsSubPage), nameof(CategorySubPages), nameof(HasSubPages), nameof(ActivePageId), nameof(IsSearching), nameof(ShowMarketplace), nameof(ShowMarketplaceGroup), nameof(ShowExtensionDetail), nameof(MarketplaceGroupId), nameof(MarketplaceGroupPlugins), nameof(ShowPinSection) })
             OnPropertyChanged(name);
         NotifyCategoryVisibility();
     }
@@ -412,7 +412,7 @@ public sealed partial class SettingsPageViewModel : ViewModelBase
     private void NotifyCategoryVisibility()
     {
         foreach (var name in new[] { nameof(CategoryTitle), nameof(ShowAppearance), nameof(ShowFunctions), nameof(ShowConfigSection), nameof(ShowWorkbenchSection), nameof(ShowGraphSettings), nameof(WorkbenchSectionId), nameof(ShowModels), nameof(ShowProviderList), nameof(ShowProviderEditor), nameof(ShowPresetPicker), nameof(IsProviderPageOpen), nameof(ProviderSummary), nameof(ShowSecurity), nameof(ShowAdvanced), nameof(ShowAgentMemory), nameof(ShowNetwork), nameof(ShowNotifications), nameof(ShowBackground), nameof(ShowAbout), nameof(ShowModules),
-                     nameof(ShowStorage), nameof(ShowPerformanceMemory), nameof(ShowPerformance), nameof(ShowPerformanceHint), nameof(ShowArchive), nameof(ShowArchiveEmpty), nameof(ShowShortcuts), nameof(ShowOtherHub), nameof(OtherHubItems), nameof(ShowModelRow), nameof(ShowThinkingRow), nameof(ShowProxyRow), nameof(ShowEndpointRow), nameof(ShowEndpointForm), nameof(ShowModelsConfig), nameof(ShowMarketplace), nameof(ShowMarketplaceGroup), nameof(MarketplaceGroupId), nameof(MarketplaceGroupPlugins) })
+                     nameof(ShowStorage), nameof(ShowPerformanceMemory), nameof(ShowPerformance), nameof(ShowPerformanceHint), nameof(ShowArchive), nameof(ShowArchiveEmpty), nameof(ShowShortcuts), nameof(ShowOtherHub), nameof(OtherHubItems), nameof(ShowModelRow), nameof(ShowThinkingRow), nameof(ShowProxyRow), nameof(ShowEndpointRow), nameof(ShowEndpointForm), nameof(ShowModelsConfig), nameof(ShowMarketplace), nameof(ShowMarketplaceGroup), nameof(ShowExtensionDetail), nameof(MarketplaceGroupId), nameof(MarketplaceGroupPlugins) })
             OnPropertyChanged(name);
     }
 

@@ -9,5 +9,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/Fufucode.App/Fufucode.App.csproj" />
+    <!-- 进程内真实宿主：验证扩展详情页与图表预览经宿主协议的整条链路。 -->
+    <ProjectReference Include="../../src/Fufucode.Daemon/Fufucode.Daemon.csproj" />
   </ItemGroup>
 </Project>

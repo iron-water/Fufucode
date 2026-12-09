@@ -14,5 +14,6 @@
   <ItemGroup>
     <InternalsVisibleTo Include="Fufucode.Daemon.Tests" />
     <InternalsVisibleTo Include="Fufucode.Fui.Tests" />
+    <InternalsVisibleTo Include="Fufucode.App.Settings.Tests" />
   </ItemGroup>
 </Project>

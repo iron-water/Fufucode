@@ -145,11 +145,52 @@ public sealed partial class SettingsPageViewModel
     /// <summary>扩展管理首页（一级）：状态与分类入口卡。</summary>
     public bool ShowMarketplace => SelectedCategory?.Id == "marketplace" && CurrentPageId.Length == 0;
     /// <summary>扩展管理二级页：单个分类的扩展列表。</summary>
-    public bool ShowMarketplaceGroup => SelectedCategory?.Id == "marketplace" && CurrentPageId.StartsWith("marketplace.", StringComparison.Ordinal);
+    public bool ShowMarketplaceGroup => SelectedCategory?.Id == "marketplace" && MarketplaceSegments().Length == 2;
+
+    /// <summary>扩展管理三级页：单个扩展的信息、设置与面板（marketplace.{category}.{扩展 id，点号写作 ~}）。</summary>
+    public bool ShowExtensionDetail => SelectedCategory?.Id == "marketplace" && ExtensionDetail is not null &&
+        MarketplaceSegments().Length == 3;
 
     /// <summary>当前二级页的分类 id（marketplace.{category} 的后缀）。</summary>
     public string? MarketplaceGroupId =>
-        ShowMarketplaceGroup ? CurrentPageId["marketplace.".Length..] : null;
+        ShowMarketplaceGroup ? MarketplaceSegments()[1] : null;
+
+    private string[] MarketplaceSegments() =>
+        CurrentPageId.StartsWith("marketplace.", StringComparison.Ordinal) ? CurrentPageId.Split('.') : [];
+
+    /// <summary>打开中的扩展详情；离开三级页后保留，返回时不重建。</summary>
+    [ObservableProperty] private ExtensionDetailViewModel? _extensionDetail;
+
+    partial void OnExtensionDetailChanged(ExtensionDetailViewModel? value) => OnPropertyChanged(nameof(ShowExtensionDetail));
+
+    private static string ExtensionPageSegment(string id) => id.Replace('.', '~');
+
+    [RelayCommand]
+    public void OpenExtensionDetail(PluginItemViewModel? item)
+    {
+        if (item is null) return;
+        var group = MarketplaceGroups.FirstOrDefault(g => g.Title == item.CategoryName)?.Id ?? "tools";
+        OpenPage($"marketplace.{group}.{ExtensionPageSegment(item.Id)}");
+    }
+
+    /// <summary>三级页由路由决定：直接打开页 id 或点面包屑回到它时，按 id 找回扩展。</summary>
+    partial void OnCurrentPageIdChanged(string value)
+    {
+        var parts = value.Split('.');
+        if (parts.Length != 3 || parts[0] != "marketplace") return;
+        var item = MarketplacePlugins.FirstOrDefault(p => ExtensionPageSegment(p.Id) == parts[2]);
+        if (item is null || ExtensionDetail?.Item == item) return;
+        ExtensionDetail = new ExtensionDetailViewModel(item, () => new ExtensionDetailSource(
+            ExtensionDetailSource.HostFor(ResolveExtensionHost()), ResolveExtensionRuntime()));
+    }
+
+    /// <summary>三级页面包屑标题：扩展名。</summary>
+    private string? ExtensionPageTitle(string id)
+    {
+        var parts = id.Split('.');
+        if (parts.Length != 3 || parts[0] != "marketplace") return null;
+        return MarketplacePlugins.FirstOrDefault(p => ExtensionPageSegment(p.Id) == parts[2])?.Name;
+    }
 
     /// <summary>一级页的分类入口卡：按扩展目录顺序（后端内核→能力→服务→自动化→工作区→工具）。</summary>
     public IReadOnlyList<MarketplaceGroupViewModel> MarketplaceGroups =>

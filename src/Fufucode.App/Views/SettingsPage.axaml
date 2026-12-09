@@ -220,6 +220,13 @@
                                   Command="{Binding $parent[UserControl].((vm:SettingsPageViewModel)DataContext).ResetOrRetryPluginCommand}"
                                   CommandParameter="{Binding}"
                                   IsVisible="{Binding CanAction}"/>
+                          <Button Classes="subtle" Padding="8,4"
+                                  AutomationProperties.Name="{Binding Name, StringFormat='打开：{0}'}"
+                                  AutomationProperties.AutomationId="{Binding Id, StringFormat='extension-open-{0}'}"
+                                  Command="{Binding $parent[UserControl].((vm:SettingsPageViewModel)DataContext).OpenExtensionDetailCommand}"
+                                  CommandParameter="{Binding}">
+                            <PathIcon Data="{DynamicResource Icon.ChevronRight}" Width="12" Height="12"/>
+                          </Button>
                         </StackPanel>
                       </Grid>
                     </Border>
@@ -227,6 +234,11 @@
                 </ItemsControl.ItemTemplate>
               </ItemsControl>
             </StackPanel>
+
+            <!-- ═══ 扩展 → 分类 → 单个扩展（第三层） ═══ -->
+            <views:ExtensionDetailView x:Name="ExtensionDetail"
+                                       IsVisible="{Binding $parent[UserControl].((vm:SettingsPageViewModel)DataContext).ShowExtensionDetail}"
+                                       DataContext="{Binding ExtensionDetail}"/>
 
             <ContentControl IsVisible="{Binding ShowShortcuts}" Content="{Binding ShortcutsContent}"/>
             <!-- ═══ 储存（一级）→ 已归档（二级，面包屑：储存 › 已归档） ═══ -->
