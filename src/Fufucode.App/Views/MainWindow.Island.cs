@@ -29,7 +29,7 @@ public partial class MainWindow
         var model = vm?.StatusBar.ModelText;
         var usage = vm?.StatusBar.UsageText;
         var hasQueue = vm?.StatusBar.HasQueue == true;
-        if (vm?.IsGraphPage == true && !_graphEntryPending && _graphWorkspace is { } graph)
+        if (vm?.IsGraphPage == true && !Graph.GraphEntryPending && Graph.Workspace is { } graph)
         {
             var snapshot = graph.Model.Snapshot;
             title = snapshot.Title;
@@ -40,7 +40,7 @@ public partial class MainWindow
             usage = null;
             hasQueue = false;
         }
-        if (vm?.IsGraphPage == true && _graphEntryPending)
+        if (vm?.IsGraphPage == true && Graph.GraphEntryPending)
         {
             title = "新建图";
             activity = "待选择项目";

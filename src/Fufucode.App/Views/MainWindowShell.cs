@@ -67,14 +67,21 @@ internal interface IMainWindowShell
 {
     Task<string> AcceptBrowserReferenceAsync(BrowserChatReference reference);
     AppActionRegistry Actions { get; }
-    MainWindow.GraphWorkspace? ActiveGraphWorkspace { get; }
+    GraphWorkMode.GraphWorkspace? ActiveGraphWorkspace { get; }
     bool AnimateNextLayout { get; set; }
+    CustomizationModule Appearance { get; }
     void ApplyWorkspaceLayout(bool snap = false);
     Features.Archive.ArchivePage? ArchivePage { get; }
+    Task<ProjectTrustDecision?> AskTrustAsync(ProjectTrustStatus status);
     void AttachComputerCursorOverlay();
     void AttachGraphConversation(RemoteAppSession session, bool main = true);
     Task AttachRealSessionLoadedAsync(bool preservePage = false);
+    void AttachSession(IChatSession session, IReadOnlyList<SessionItemViewModel>? sessions,
+        SidebarViewModel.Callbacks? callbacks, IPromptSteering? steering = null, AppPage initialPage = AppPage.Chat);
     void AttachWorkspaceContext(MainViewModel vm);
+    List<RealSessionHost> BackgroundHosts { get; }
+    CancellationTokenSource BootstrapCts { get; }
+    Task BootstrapRealAsync();
     string BranchLabel { get; }
     BrowserControl Browser { get; }
     void BuildActionSurfaces(WorkbenchAppearance settings);
@@ -100,10 +107,12 @@ internal interface IMainWindowShell
     DockRegionView[] Docks();
     DispatcherTimer? DraftDebounce { get; }
     void DropDockPageAtScreen(string id, PixelPoint screen);
+    AppSettingsStore EffectiveSettingsStore { get; }
     AppExtensionHost? ExtensionHostState { get; set; }
     FloatingDocks FloatingDock { get; }
     bool GraphEnabled { get; }
-    RealSessionHost? Host { get; }
+    void HideStartupOverlay();
+    RealSessionHost? Host { get; set; }
     void InitializePerformance(string dataRoot);
     bool IsClosed { get; }
     bool IsShortcutCompositionActive();
@@ -114,12 +123,14 @@ internal interface IMainWindowShell
     void MoveDockPage(string id, DockZone target);
     Task NameSessionAfterFirstTurnAsync(MainViewModel vm);
     Task NavigateWorkspaceAsync(AppPage page);
+    Task NewChatAsync();
     NotificationCenterViewModel Notifications { get; }
     Views.NotificationCenterView NotificationsView { get; }
     void OnCustomizedTurnSettled(MainViewModel vm);
     void OnPluginPageStateChanged(object? sender, EventArgs e);
     void OpenDockPage(string id, DockZone target);
-    AppOptions Options { get; }
+    Task OpenProjectAsync();
+    AppOptions Options { get; set; }
     MainWindow Owner { get; }
     PerfHostWiring? PerfWiring { get; }
     Features.Plugins.PluginWorkspacePageHost? PluginPageHost { get; set; }
@@ -127,6 +138,9 @@ internal interface IMainWindowShell
     void RecordNavigation();
     void RefreshIsland();
     void RefreshNotificationFocus();
+    void RefreshWorkModeSurfaces();
+    void Register(string id, string title, string group, string shortcut, string description,
+        Func<Task> action, Func<string?>? disabled = null, bool hideWhenUnavailable = false);
     void RegisterWorkbenchActions();
     void RenderDockPages();
     void RenderOverview();
@@ -135,8 +149,11 @@ internal interface IMainWindowShell
     bool RouteConfiguredShortcut(KeyEventArgs e, Control? focused);
     void SaveModulePreferences();
     void SaveWorkspaceDimensions();
+    SessionManagementCommands Sessions { get; }
+    SessionOverview SessionsOverview { get; }
     void SetNotificationPromptVisible(bool visible);
     Views.SettingsPage SettingsPage { get; }
+    AppPage SettingsReturnPage { get; set; }
     ShortcutAction[] ShortcutActions { get; }
     ShortcutManagerViewModel Shortcuts { get; }
     ShortcutsPage ShortcutsPage { get; }
@@ -144,6 +161,8 @@ internal interface IMainWindowShell
     SideChatModule SideChat { get; }
     ExtensionUiDialogHost? SideDialogHost { get; }
     Task StartGraphSideChatAsync();
+    StackPanel StartupPickProject { get; }
+    Task SwitchProjectAsync(string path);
     Task SwitchSessionAsync(string? sessionId);
     bool Switching { get; set; }
     void SyncPerformanceSettings();
@@ -152,6 +171,7 @@ internal interface IMainWindowShell
     IWorkspacePage? TerminalPage { get; set; }
     bool TerminalPageVisible { get; set; }
     void UpdateDockDropTargetFromScreen(PixelPoint? screen);
+    void UpdatePageHost();
     void UpdateShortcutLabels();
     MainViewModel? ViewModel { get; }
     Window Window { get; }

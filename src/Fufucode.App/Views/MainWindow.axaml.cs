@@ -193,8 +193,8 @@ public partial class MainWindow : Window
         }
 
         // Preserve the outgoing mode before attaching a VM whose layout filtering differs.
-        SaveWorkModeLayout();
-        _modeLayoutProject = null;
+        Graph.SaveWorkModeLayout();
+        Graph.ModeLayoutProject = null;
         Core.Diagnostics.StartupProbe.Mark("attach.vm.begin", "MainViewModel construction");
         var vm = new MainViewModel(
             session,
@@ -285,7 +285,7 @@ public partial class MainWindow : Window
             ? SelfTestSettingsStore(selfTestRoot)
             : App.SettingsStore;
         var host = _host;
-        var projectManager = host?.Manager ?? _projectOnlyManager;
+        var projectManager = host?.Manager ?? Graph.ProjectOnlyManager;
         var layout = projectManager?.Layout;
         var context = new SettingsPageViewModel.Context(
             Store: projectManager?.Settings ?? _settingsStore,
@@ -403,10 +403,10 @@ public partial class MainWindow : Window
         PageHost.Content = _vm.CurrentPage switch
         {
             AppPage.Settings => _settingsPage,
-            AppPage.Graph => _graphEntryPending ? _graphEntryHost : _graphMainHost,
+            AppPage.Graph => Graph.GraphEntryPending ? Graph.GraphEntryHost : Graph.GraphMainHost,
             _ => (object)_chatPage,
         };
-        ApplyWorkModeLayout(_vm.CurrentPage);
+        Graph.ApplyWorkModeLayout(_vm.CurrentPage);
         _vm.Sidebar.SetConversationVisible(_vm.IsChatPage);
     }
 
@@ -473,7 +473,7 @@ public partial class MainWindow : Window
 
             if (_options.StartGraph && string.IsNullOrWhiteSpace(_options.SessionId))
             {
-                try { await OpenProjectGraphAsync(_options.ProjectPath!); }
+                try { await Graph.OpenProjectGraphAsync(_options.ProjectPath!); }
                 catch (Exception error) { ShowStartup("项目打开失败：" + error.Message, inProgress: false); }
                 return;
             }
@@ -506,7 +506,7 @@ public partial class MainWindow : Window
             var host = await ProjectTrustFlow.RunAsync(
                 () => OpenHostForTesting is { } testOpen
                     ? testOpen(_bootstrapCts.Token)
-                    : Task.Run(() => RealSessionHost.OpenAsync(_options, _bootstrapCts.Token, sessionToolProviders: GraphSessionTools), _bootstrapCts.Token),
+                    : Task.Run(() => RealSessionHost.OpenAsync(_options, _bootstrapCts.Token, sessionToolProviders: Graph.GraphSessionTools), _bootstrapCts.Token),
                 AskTrustAsync,
                 (status, decision) => RealSessionHost.SaveTrustDecision(_options, status, decision));
             Core.Diagnostics.StartupProbe.Mark("session.open.end", "RealSessionHost.OpenAsync returned");
@@ -604,7 +604,7 @@ public partial class MainWindow : Window
     {
         _options = _options with { ProjectPath = path, SessionId = null };
         StartupPickProject.IsVisible = false;
-        if (_options.StartGraph) _ = OpenProjectGraphAsync(path);
+        if (_options.StartGraph) _ = Graph.OpenProjectGraphAsync(path);
         else _ = BootstrapRealAsync();
     }
 
@@ -615,7 +615,7 @@ public partial class MainWindow : Window
         if (WorkMode == AppPage.Graph)
         {
             _switching = true;
-            try { await OpenProjectGraphAsync(path); }
+            try { await Graph.OpenProjectGraphAsync(path); }
             catch (Exception error) { _vm?.Timeline.AddNotification("打开项目失败：" + error.Message); }
             finally { _switching = false; }
             return;
@@ -642,7 +642,7 @@ public partial class MainWindow : Window
             ShowStartup("正在打开项目…", inProgress: true);
             var newOptions = _options with { ProjectPath = path, SessionId = null };
             var next = await ProjectTrustFlow.RunAsync(
-                () => Task.Run(() => RealSessionHost.OpenAsync(newOptions, _bootstrapCts.Token, sessionToolProviders: GraphSessionTools), _bootstrapCts.Token),
+                () => Task.Run(() => RealSessionHost.OpenAsync(newOptions, _bootstrapCts.Token, sessionToolProviders: Graph.GraphSessionTools), _bootstrapCts.Token),
                 AskTrustAsync,
                 (status, decision) => RealSessionHost.SaveTrustDecision(newOptions, status, decision));
             if (_closed)
@@ -735,7 +735,7 @@ public partial class MainWindow : Window
         var current = host.Current.Session;
         var callbacks = new SidebarViewModel.Callbacks(
             SwitchRequested: id => SwitchSessionAsync(id),
-            NewSessionRequested: () => WorkMode == AppPage.Graph ? NewGraphAsync() : SwitchSessionAsync(sessionId: null),
+            NewSessionRequested: () => WorkMode == AppPage.Graph ? Graph.NewGraphAsync() : SwitchSessionAsync(sessionId: null),
             RenameRequested: name => RenameSessionAsync(name),
             ProjectText: host.ProjectPath,
             CurrentName: current.Name ?? string.Empty,
@@ -770,11 +770,11 @@ public partial class MainWindow : Window
 
         // 草稿按会话隔离恢复（M4；desktop.db drafts 表）。
         vm.Input.DraftText = host.LoadDraft() ?? string.Empty;
-        RestoreGraphDraft(vm.Input, current.Id);
+        Graph.RestoreGraphDraft(vm.Input, current.Id);
         // 每个窗口拥有自己的输入视图；已提交内容由共享会话同步。
         WireDraftPersistence(vm);
 
-        AttachGraphConversation(host.Current);
+        Graph.AttachGraphConversation(host.Current);
         _perfWiring?.AttachSession(host.Chat, current.Name ?? current.Id, host.Chat.CurrentModel, deferHistory ? [] : host.CurrentTranscript(), current.Id);
         _dialogHost!.Attach(host.Chat);
         if (!ReferenceEquals(_resyncWiredChat, host.Current.Chat))
@@ -1536,7 +1536,7 @@ public partial class MainWindow : Window
             _dialogHost?.Detach();
             _draftDebounce?.Stop();
             SaveWorkspaceDimensions();
-            SaveWorkModeLayout();
+            Graph.SaveWorkModeLayout();
             FloatingDock.DisposeFloatingDocks();
             try { SaveModulePreferences(); }
             catch (Exception error) when (error is System.IO.IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
@@ -1550,9 +1550,9 @@ public partial class MainWindow : Window
             }
             foreach (var page in _workbenchPages.Values)
                 foreach (var browser in page.Content.GetVisualDescendants().OfType<Views.BrowserViewHost>()) browser.Dispose();
-            foreach (var subscription in _graphChatSubscriptions.Values) subscription.Session.Event -= subscription.Handler;
-            _graphChatSubscriptions.Clear();
-            foreach (var workspace in _graphProjects.Values)
+            foreach (var subscription in Graph.GraphChatSubscriptions.Values) subscription.Session.Event -= subscription.Handler;
+            Graph.GraphChatSubscriptions.Clear();
+            foreach (var workspace in Graph.GraphProjects.Values)
             {
                 workspace.Runtime.StopCoordinator();
                 try { await workspace.Service.StopAllAsync(); }
@@ -1560,7 +1560,7 @@ public partial class MainWindow : Window
                 workspace.Model.Dispose();
                 workspace.Runtime.Dispose();
             }
-            _graphProjects.Clear();
+            Graph.GraphProjects.Clear();
             _workbenchPages.Dispose();
             _actions.Changed -= OnShortcutCapabilitiesChanged;
             _shortcuts.Changed -= UpdateShortcutLabels;

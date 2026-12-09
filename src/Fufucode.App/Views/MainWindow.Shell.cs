@@ -73,6 +73,9 @@ public partial class MainWindow : IMainWindowShell
     private FloatingDocks? _floatingDock;
     internal FloatingDocks FloatingDock => _floatingDock ??= new(this);
 
+    private GraphWorkMode? _graph;
+    internal GraphWorkMode Graph => _graph ??= new(this);
+
     private LocalReviewModule? _localReview;
     internal LocalReviewModule LocalReview => _localReview ??= new(this);
 
@@ -93,20 +96,37 @@ public partial class MainWindow : IMainWindowShell
     internal string? FloatDockPage(string id, double? preferredWidth, double? preferredHeight) => FloatingDock.FloatDockPage(id, preferredWidth, preferredHeight);
     internal string? FloatDockRegion(DockZone zone) => FloatingDock.FloatDockRegion(zone);
     internal Window? FloatingDockWindowForTesting(string id) => FloatingDock.FloatingDockWindowForTesting(id);
+    internal Task CancelGraphEntryForTestingAsync() => Graph.CancelGraphEntryForTestingAsync();
+    internal string? GraphChatIdForTesting => Graph.GraphChatIdForTesting;
+    internal bool GraphEntryPendingForTesting => Graph.GraphEntryPendingForTesting;
+    internal GraphWorkspaceViewModel? GraphModelForTesting => Graph.GraphModelForTesting;
+    internal IGraphProjectService? GraphServiceForTesting => Graph.GraphServiceForTesting;
+    internal string? GraphSideChatIdForTesting => Graph.GraphSideChatIdForTesting;
+    internal MainViewModel? GraphSideChatModelForTesting => Graph.GraphSideChatModelForTesting;
+    internal Task OpenGraphChatForTestingAsync(string? module, string? ticket, string context) => Graph.OpenGraphChatForTestingAsync(module, ticket, context);
+    internal void OpenGraphPanelForTesting(string id) => Graph.OpenGraphPanelForTesting(id);
+    internal Task OpenGraphSideChatForTestingAsync() => Graph.OpenGraphSideChatForTestingAsync();
+    internal Task PromoteGraphSideChatForTestingAsync() => Graph.PromoteGraphSideChatForTestingAsync();
     internal NotificationDeliveryViewModel NotificationDeliveryForTesting => NoticeDelivery.NotificationDeliveryForTesting;
     internal Func<NotificationItemViewModel, Task<WindowsToastResult>>? WindowsNoticeDeliveryForTesting => NoticeDelivery.WindowsNoticeDeliveryForTesting;
     internal Control SideChatHostForTesting => SideChat.SideChatHostForTesting;
 
     Task<string> IMainWindowShell.AcceptBrowserReferenceAsync(BrowserChatReference reference) => AcceptBrowserReferenceAsync(reference);
     AppActionRegistry IMainWindowShell.Actions => _actions;
-    MainWindow.GraphWorkspace? IMainWindowShell.ActiveGraphWorkspace => _graphWorkspace;
+    GraphWorkMode.GraphWorkspace? IMainWindowShell.ActiveGraphWorkspace => Graph.Workspace;
     bool IMainWindowShell.AnimateNextLayout { get => _animateNextLayout; set => _animateNextLayout = value; }
+    CustomizationModule IMainWindowShell.Appearance => Appearance;
     void IMainWindowShell.ApplyWorkspaceLayout(bool snap) => ApplyWorkspaceLayout(snap);
     Features.Archive.ArchivePage? IMainWindowShell.ArchivePage => _archivePage;
+    Task<ProjectTrustDecision?> IMainWindowShell.AskTrustAsync(ProjectTrustStatus status) => AskTrustAsync(status);
     void IMainWindowShell.AttachComputerCursorOverlay() => AttachComputerCursorOverlay();
-    void IMainWindowShell.AttachGraphConversation(RemoteAppSession session, bool main) => AttachGraphConversation(session, main);
+    void IMainWindowShell.AttachGraphConversation(RemoteAppSession session, bool main) => Graph.AttachGraphConversation(session, main);
     Task IMainWindowShell.AttachRealSessionLoadedAsync(bool preservePage) => AttachRealSessionLoadedAsync(preservePage);
+    void IMainWindowShell.AttachSession(IChatSession session, IReadOnlyList<SessionItemViewModel>? sessions, SidebarViewModel.Callbacks? callbacks, IPromptSteering? steering, AppPage initialPage) => AttachSession(session, sessions, callbacks, steering, initialPage);
     void IMainWindowShell.AttachWorkspaceContext(MainViewModel vm) => AttachWorkspaceContext(vm);
+    List<RealSessionHost> IMainWindowShell.BackgroundHosts => _backgroundHosts;
+    CancellationTokenSource IMainWindowShell.BootstrapCts => _bootstrapCts;
+    Task IMainWindowShell.BootstrapRealAsync() => BootstrapRealAsync();
     string IMainWindowShell.BranchLabel => _branchLabel;
     BrowserControl IMainWindowShell.Browser => Browser;
     void IMainWindowShell.BuildActionSurfaces(WorkbenchAppearance settings) => Appearance.BuildActionSurfaces(settings);
@@ -125,17 +145,19 @@ public partial class MainWindow : IMainWindowShell
     StackPanel IMainWindowShell.CustomTopLeft => CustomTopLeft;
     StackPanel IMainWindowShell.CustomTopRight => CustomTopRight;
     WorkbenchCustomizationViewModel IMainWindowShell.Customization { get => _customization; set => _customization = value; }
-    void IMainWindowShell.DetachGraphConversation(string sessionId) => DetachGraphConversation(sessionId);
+    void IMainWindowShell.DetachGraphConversation(string sessionId) => Graph.DetachGraphConversation(sessionId);
     ExtensionUiDialogHost? IMainWindowShell.DialogHost => _dialogHost;
     WorkbenchLayoutState IMainWindowShell.DockLayout { get => _dockLayout; set => _dockLayout = value; }
     DockZone? IMainWindowShell.DockTargetAtScreen(PixelPoint screen) => DockTargetAtScreen(screen);
     DockRegionView[] IMainWindowShell.Docks() => Docks();
     DispatcherTimer? IMainWindowShell.DraftDebounce => _draftDebounce;
     void IMainWindowShell.DropDockPageAtScreen(string id, PixelPoint screen) => DropDockPageAtScreen(id, screen);
+    AppSettingsStore IMainWindowShell.EffectiveSettingsStore => EffectiveSettingsStore;
     AppExtensionHost? IMainWindowShell.ExtensionHostState { get => _extensionHost; set => _extensionHost = value; }
     FloatingDocks IMainWindowShell.FloatingDock => FloatingDock;
-    bool IMainWindowShell.GraphEnabled => GraphEnabled;
-    RealSessionHost? IMainWindowShell.Host => _host;
+    bool IMainWindowShell.GraphEnabled => Graph.GraphEnabled;
+    void IMainWindowShell.HideStartupOverlay() => HideStartupOverlay();
+    RealSessionHost? IMainWindowShell.Host { get => _host; set => _host = value; }
     void IMainWindowShell.InitializePerformance(string dataRoot) => InitializePerformance(dataRoot);
     bool IMainWindowShell.IsClosed => _closed;
     bool IMainWindowShell.IsShortcutCompositionActive() => IsShortcutCompositionActive();
@@ -146,12 +168,14 @@ public partial class MainWindow : IMainWindowShell
     void IMainWindowShell.MoveDockPage(string id, DockZone target) => MoveDockPage(id, target);
     Task IMainWindowShell.NameSessionAfterFirstTurnAsync(MainViewModel vm) => NameSessionAfterFirstTurnAsync(vm);
     Task IMainWindowShell.NavigateWorkspaceAsync(AppPage page) => NavigateWorkspaceAsync(page);
+    Task IMainWindowShell.NewChatAsync() => NewChatAsync();
     NotificationCenterViewModel IMainWindowShell.Notifications => _notifications;
     Views.NotificationCenterView IMainWindowShell.NotificationsView => _notificationsView;
     void IMainWindowShell.OnCustomizedTurnSettled(MainViewModel vm) => OnCustomizedTurnSettled(vm);
     void IMainWindowShell.OnPluginPageStateChanged(object? sender, EventArgs e) => OnPluginPageStateChanged(sender, e);
     void IMainWindowShell.OpenDockPage(string id, DockZone target) => OpenDockPage(id, target);
-    AppOptions IMainWindowShell.Options => _options;
+    Task IMainWindowShell.OpenProjectAsync() => OpenProjectAsync();
+    AppOptions IMainWindowShell.Options { get => _options; set => _options = value; }
     MainWindow IMainWindowShell.Owner => this;
     PerfHostWiring? IMainWindowShell.PerfWiring => _perfWiring;
     Features.Plugins.PluginWorkspacePageHost? IMainWindowShell.PluginPageHost { get => _pluginPageHost; set => _pluginPageHost = value; }
@@ -159,23 +183,30 @@ public partial class MainWindow : IMainWindowShell
     void IMainWindowShell.RecordNavigation() => RecordNavigation();
     void IMainWindowShell.RefreshIsland() => RefreshIsland();
     void IMainWindowShell.RefreshNotificationFocus() => NoticeDelivery.RefreshNotificationFocus();
+    void IMainWindowShell.RefreshWorkModeSurfaces() => RefreshWorkModeSurfaces();
+    void IMainWindowShell.Register(string id, string title, string group, string shortcut, string description, Func<Task> action, Func<string?>? disabled, bool hideWhenUnavailable) => Register(id, title, group, shortcut, description, action, disabled, hideWhenUnavailable);
     void IMainWindowShell.RegisterWorkbenchActions() => RegisterWorkbenchActions();
     void IMainWindowShell.RenderDockPages() => RenderDockPages();
     void IMainWindowShell.RenderOverview() => RenderOverview();
     bool IMainWindowShell.Restarting => _restarting;
-    void IMainWindowShell.RestoreGraphDraft(InputViewModel input, string sessionId) => RestoreGraphDraft(input, sessionId);
+    void IMainWindowShell.RestoreGraphDraft(InputViewModel input, string sessionId) => Graph.RestoreGraphDraft(input, sessionId);
     bool IMainWindowShell.RouteConfiguredShortcut(KeyEventArgs e, Control? focused) => RouteConfiguredShortcut(e, focused);
     void IMainWindowShell.SaveModulePreferences() => SaveModulePreferences();
     void IMainWindowShell.SaveWorkspaceDimensions() => SaveWorkspaceDimensions();
+    SessionManagementCommands IMainWindowShell.Sessions => Sessions;
+    SessionOverview IMainWindowShell.SessionsOverview => SessionsOverview;
     void IMainWindowShell.SetNotificationPromptVisible(bool visible) => SetNotificationPromptVisible(visible);
     Views.SettingsPage IMainWindowShell.SettingsPage => _settingsPage;
+    AppPage IMainWindowShell.SettingsReturnPage { get => _settingsReturnPage; set => _settingsReturnPage = value; }
     ShortcutAction[] IMainWindowShell.ShortcutActions => _shortcutActions;
     ShortcutManagerViewModel IMainWindowShell.Shortcuts => _shortcuts;
     ShortcutsPage IMainWindowShell.ShortcutsPage => _shortcutsPage;
     Task IMainWindowShell.ShowTextAsync(string title, string text) => ShowTextAsync(title, text);
     SideChatModule IMainWindowShell.SideChat => SideChat;
     ExtensionUiDialogHost? IMainWindowShell.SideDialogHost => SideChat.DialogHost;
-    Task IMainWindowShell.StartGraphSideChatAsync() => StartGraphSideChatAsync();
+    Task IMainWindowShell.StartGraphSideChatAsync() => Graph.StartGraphSideChatAsync();
+    StackPanel IMainWindowShell.StartupPickProject => StartupPickProject;
+    Task IMainWindowShell.SwitchProjectAsync(string path) => SwitchProjectAsync(path);
     Task IMainWindowShell.SwitchSessionAsync(string? sessionId) => SwitchSessionAsync(sessionId);
     bool IMainWindowShell.Switching { get => _switching; set => _switching = value; }
     void IMainWindowShell.SyncPerformanceSettings() => SyncPerformanceSettings();
@@ -184,6 +215,7 @@ public partial class MainWindow : IMainWindowShell
     IWorkspacePage? IMainWindowShell.TerminalPage { get => _terminalPage; set => _terminalPage = value; }
     bool IMainWindowShell.TerminalPageVisible { get => _terminalPageVisible; set => _terminalPageVisible = value; }
     void IMainWindowShell.UpdateDockDropTargetFromScreen(PixelPoint? screen) => UpdateDockDropTargetFromScreen(screen);
+    void IMainWindowShell.UpdatePageHost() => UpdatePageHost();
     void IMainWindowShell.UpdateShortcutLabels() => UpdateShortcutLabels();
     MainViewModel? IMainWindowShell.ViewModel => _vm;
     Window IMainWindowShell.Window => this;

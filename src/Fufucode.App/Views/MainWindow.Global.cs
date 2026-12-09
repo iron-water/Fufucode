@@ -99,7 +99,7 @@ public partial class MainWindow
             () => !_workbenchPages.ContainsKey("browser") ? "浏览器模块已停用，可在设置中启用" : WorkAreaUnavailable(), hideWhenUnavailable: true);
         Register("library", "资料库", "工作区", "", "导入、检索与引用本地资料", () => { OpenDockPage("library", DockZone.Right); return Task.CompletedTask; },
             () => !_workbenchPages.ContainsKey("library") ? "资料库模块已停用，可在设置中启用" : WorkAreaUnavailable(), hideWhenUnavailable: true);
-        RegisterGraphActions();
+        Graph.RegisterGraphActions();
         CaptionCommands.Command = _actions.GetCommand("commands");
         CaptionNotifications.Command = _actions.GetCommand("workspace.mode");
         Activated += (_, _) => _notifications.SetWindowFocused(true);

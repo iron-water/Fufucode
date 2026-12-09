@@ -47,7 +47,7 @@ public partial class MainWindow
         Now("toggle.bottom", "底部面板", "布局", () => ToggleDock(DockZone.Bottom), shortcut: "Ctrl+J");
         Now("layout.reset", "恢复默认布局", "布局", ResetDockLayout);
         Action("page.automation", "Graph 自主开发", "工作台", () => NavigateWorkspaceAsync(AppPage.Graph),
-            () => GraphEnabled ? null : "Graph 模式已停用", hideWhenUnavailable: true);
+            () => Graph.GraphEnabled ? null : "Graph 模式已停用", hideWhenUnavailable: true);
         Now("page.local-review", "本地审查", "项目", () => OpenDockPage("local-review", DockZone.Right),
             () => !_workbenchPages.ContainsKey("local-review") ? "请先在设置中启用本地审查模块" :
                 _vm is null ? "会话尚未就绪" : !_vm.IsChatPage ? "返回工作区后可使用" : null, hideWhenUnavailable: true);
@@ -57,7 +57,7 @@ public partial class MainWindow
         Action("navigate.forward", "前进", "导航", () => MoveHistoryAsync(1), () => _navigationIndex + 1 < _navigationHistory.Count ? null : "没有下一位置");
         Action("session.previous", "上一个会话", "导航", () => AdjacentSessionAsync(-1), NavigationReady);
         Action("session.next", "下一个会话", "导航", () => AdjacentSessionAsync(1), NavigationReady);
-        Action("session.new", "新建", "工作区", NewWorkspaceAsync, Ready);
+        Action("session.new", "新建", "工作区", Graph.NewWorkspaceAsync, Ready);
         // 多窗口：直接打开当前会话的另一个可编辑视图，共享唯一会话写入者；
         // 当前窗口即使在忙碌也不受影响。
         Action("window.new", "新建窗口", "窗口", OpenSessionInSharedWindowAsync);
@@ -138,8 +138,8 @@ public partial class MainWindow
             if (_options.Mode == AppSessionMode.Real)
             {
                 if (_switching || _restarting || _closed || !await ConfirmLeaveSettingsAsync()) return;
-                _graphEntryPending = false;
-                _options = _options with { ProjectPath = ScratchWorkspace.Ensure(GraphLayout), SessionId = null, NewSession = true, StartGraph = false };
+                Graph.GraphEntryPending = false;
+                _options = _options with { ProjectPath = ScratchWorkspace.Ensure(Graph.GraphLayout), SessionId = null, NewSession = true, StartGraph = false };
                 await BootstrapRealAsync();
             }
             else

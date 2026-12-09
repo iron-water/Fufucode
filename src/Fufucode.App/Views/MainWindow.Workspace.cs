@@ -538,12 +538,12 @@ public partial class MainWindow
         try
         {
             var project = SessionsOverview.MetadataOrMock().TryGetProject(path);
-            if (vm.IsGraphPage || project is not null && HasProjectGraph(project)) EnsureGraphProject(path);
+            if (vm.IsGraphPage || project is not null && Graph.HasProjectGraph(project)) Graph.EnsureGraphProject(path);
             else
             {
-                _graphWorkspace = null;
-                _graphMainHost.Child = null;
-                foreach (var slot in _graphPanelSlots.Values) slot.Child = null;
+                Graph.Workspace = null;
+                Graph.GraphMainHost.Child = null;
+                foreach (var slot in Graph.GraphPanelSlots.Values) slot.Child = null;
                 vm.Settings.GraphSettingsContent = null;
             }
         }
@@ -551,9 +551,9 @@ public partial class MainWindow
             error is IOException or Microsoft.Data.Sqlite.SqliteException or InvalidDataException or InvalidOperationException)
         {
             // Graph storage or lock issues must never prevent an ordinary Chat window from opening.
-            _graphWorkspace = null;
-            _graphMainHost.Child = null;
-            foreach (var slot in _graphPanelSlots.Values) slot.Child = null;
+            Graph.Workspace = null;
+            Graph.GraphMainHost.Child = null;
+            foreach (var slot in Graph.GraphPanelSlots.Values) slot.Child = null;
             vm.Settings.GraphSettingsContent = null;
             vm.Timeline.AddNotification("项目地图暂不可用：" + error.Message);
         }
@@ -986,8 +986,8 @@ public partial class MainWindow
 
     private void SaveWorkspaceDimensions()
     {
-        if (_graphEntryPending) return;
-        SaveWorkModeLayout();
+        if (Graph.GraphEntryPending) return;
+        Graph.SaveWorkModeLayout();
         _customization?.SynchronizeLayout(_dockLayout);
         if (_host is null) { LayoutStateText.Text = "演示布局 · 当前窗口"; return; }
         try { _host.Manager.Metadata.SetPreference(LayoutPreferenceKey(),_dockLayout.Serialize()); LayoutStateText.Text = "布局已保存"; }

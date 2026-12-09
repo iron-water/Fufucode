@@ -11,17 +11,17 @@ public partial class MainWindow
     // Settings and auxiliary pages inherit the development mode they were opened from.
     private AppPage WorkMode => _vm?.CurrentPage is AppPage.Chat or AppPage.Graph
         ? _vm.CurrentPage : _vm?.IsSettingsPage == true && _settingsReturnPage is AppPage.Chat or AppPage.Graph
-            ? _settingsReturnPage : _lastWorkMode;
+            ? _settingsReturnPage : Graph.LastWorkMode;
 
     private bool DockPageAllowedInMode(string id)
     {
         if (id == "graph-structure") return false;
-        if (_graphEntryPending) return id is "overview" or "notifications";
+        if (Graph.GraphEntryPending) return id is "overview" or "notifications";
         if (WorkMode == AppPage.Graph)
             return id is "overview" or "notifications" or "sidechat" ||
-                GraphEnabled && _graphWorkspace is not null && (id is "graph-properties" or "graph-tickets" or "graph-history");
+                Graph.GraphEnabled && Graph.Workspace is not null && (id is "graph-properties" or "graph-tickets" or "graph-history");
         return !id.StartsWith("graph-", StringComparison.Ordinal) ||
-            GraphEnabled && _graphWorkspace is not null && id == "graph-minimap";
+            Graph.GraphEnabled && Graph.Workspace is not null && id == "graph-minimap";
     }
 
     private bool CanOpenDockPage(string id) => _workbenchPages.ContainsKey(id) && DockPageAllowedInMode(id);
@@ -38,9 +38,9 @@ public partial class MainWindow
     private string? ModeActionUnavailable(string id)
     {
         if (IsDockPageAction(id) && !DockPageAllowedInMode(DockPageActionId(id))) return "此页面不属于当前工作模式";
-        if (id == "session.new" && WorkMode == AppPage.Graph && !GraphEnabled) return "Graph 模式已停用";
-        if (id == "session.side" && _graphEntryPending) return "请先选择图所属的项目";
-        if (id.StartsWith("graph.", StringComparison.Ordinal) && _graphEntryPending)
+        if (id == "session.new" && WorkMode == AppPage.Graph && !Graph.GraphEnabled) return "Graph 模式已停用";
+        if (id == "session.side" && Graph.GraphEntryPending) return "请先选择图所属的项目";
+        if (id.StartsWith("graph.", StringComparison.Ordinal) && Graph.GraphEntryPending)
             return "请先选择图所属的项目";
         if (id.StartsWith("graph.", StringComparison.Ordinal) && id != "graph.minimap" && WorkMode != AppPage.Graph)
             return "此操作仅在 Graph 模式可用";

@@ -33,15 +33,15 @@ public partial class MainWindow : ISessionOverviewShell
 
     Window ISessionOverviewShell.Window => this;
     RealSessionHost? ISessionOverviewShell.Host => _host;
-    PersistentSessionManager? ISessionOverviewShell.ProjectOnlyManager => _projectOnlyManager;
+    PersistentSessionManager? ISessionOverviewShell.ProjectOnlyManager => Graph.ProjectOnlyManager;
     MainViewModel? ISessionOverviewShell.ViewModel => _vm;
     AppOptions ISessionOverviewShell.Options => _options;
     bool ISessionOverviewShell.IsClosed => _closed;
     AppPage ISessionOverviewShell.WorkMode => WorkMode;
     string? ISessionOverviewShell.CurrentSessionId => CurrentSessionId;
-    string? ISessionOverviewShell.CurrentWorkProjectId => CurrentWorkProjectId;
+    string? ISessionOverviewShell.CurrentWorkProjectId => Graph.CurrentWorkProjectId;
     IScheduleStore? ISessionOverviewShell.ActiveScheduleStore => ActiveScheduleStore;
-    bool ISessionOverviewShell.HasProjectGraph(ProjectRecord project) => HasProjectGraph(project);
+    bool ISessionOverviewShell.HasProjectGraph(ProjectRecord project) => Graph.HasProjectGraph(project);
     string? ISessionOverviewShell.NavigationReady() => NavigationReady();
     string? ISessionOverviewShell.IdleReal() => IdleReal();
     Task ISessionOverviewShell.SwitchProjectAsync(string path) => SwitchProjectAsync(path);
