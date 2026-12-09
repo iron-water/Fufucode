@@ -69,14 +69,20 @@ internal interface IMainWindowShell
     AppActionRegistry Actions { get; }
     bool AnimateNextLayout { get; set; }
     Features.Archive.ArchivePage? ArchivePage { get; }
+    void AttachGraphConversation(RemoteAppSession session, bool main = true);
+    Task AttachRealSessionLoadedAsync(bool preservePage = false);
     bool CanOpenDockPage(string id);
     Button CaptionNotifications { get; }
+    Views.ChatPage ChatPage { get; }
     void CloseDockPage(string id);
+    Task<bool> ConfirmLeaveSettingsAsync();
     WorkbenchCustomizationViewModel Customization { get; }
+    void DetachGraphConversation(string sessionId);
     ExtensionUiDialogHost? DialogHost { get; }
     WorkbenchLayoutState DockLayout { get; }
     DockZone? DockTargetAtScreen(PixelPoint screen);
     DockRegionView[] Docks();
+    DispatcherTimer? DraftDebounce { get; }
     void DropDockPageAtScreen(string id, PixelPoint screen);
     AppExtensionHost? ExtensionHostState { get; }
     FloatingDocks FloatingDock { get; }
@@ -87,14 +93,18 @@ internal interface IMainWindowShell
     string? LayoutContext { get; }
     bool ModulePreferencesCanWrite { get; set; }
     void MoveDockPage(string id, DockZone target);
+    Task NavigateWorkspaceAsync(AppPage page);
     NotificationCenterViewModel Notifications { get; }
     Views.NotificationCenterView NotificationsView { get; }
     void OpenDockPage(string id, DockZone target);
     AppOptions Options { get; }
+    MainWindow Owner { get; }
     void PruneDockLayout();
     void RefreshNotificationFocus();
     void RenderDockPages();
     void RenderOverview();
+    bool Restarting { get; }
+    void RestoreGraphDraft(InputViewModel input, string sessionId);
     bool RouteConfiguredShortcut(KeyEventArgs e, Control? focused);
     void SaveModulePreferences();
     void SaveWorkspaceDimensions();
@@ -103,11 +113,14 @@ internal interface IMainWindowShell
     ShortcutsPage ShortcutsPage { get; }
     Task ShowTextAsync(string title, string text);
     ExtensionUiDialogHost? SideDialogHost { get; }
+    Task StartGraphSideChatAsync();
     Task SwitchSessionAsync(string? sessionId);
+    bool Switching { get; set; }
     void SynchronizeAuxiliaryPageVisibility();
     void UpdateDockDropTargetFromScreen(PixelPoint? screen);
     MainViewModel? ViewModel { get; }
     Window Window { get; }
+    AppPage WorkMode { get; }
     WorkbenchPageRegistry WorkbenchPages { get; }
     WorkspacePanelView WorkspacePanel { get; }
 }

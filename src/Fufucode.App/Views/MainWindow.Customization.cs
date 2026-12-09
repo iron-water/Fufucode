@@ -205,7 +205,7 @@ public partial class MainWindow
         var identity = settings.UseNamesInPrompt && (settings.UserName != "你" || settings.AssistantName != "Fufucode")
             ? $"用户希望称呼为 {settings.UserName}。助手显示名称为 {settings.AssistantName}。" : "";
         if (_vm is not null) _vm.Input.IdentityContext = identity;
-        if (_sideChatPage.DataContext is MainViewModel side) { side.Input.IdentityContext = identity; _sideChatPage.ApplyAppearance(settings); }
+        if (SideChat.Page.DataContext is MainViewModel side) { side.Input.IdentityContext = identity; SideChat.Page.ApplyAppearance(settings); }
         Fufucode.Core.Diagnostics.StartupProbe.Mark("custom.docks", "dock appearances applied");
         BuildActionSurfaces(settings);
         Fufucode.Core.Diagnostics.StartupProbe.Mark("custom.actions", "action surfaces rebuilt");

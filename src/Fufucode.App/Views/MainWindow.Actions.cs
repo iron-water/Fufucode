@@ -85,7 +85,7 @@ public partial class MainWindow
         Action("session.archives", "已归档会话", "会话", ShowArchivesAsync, () => _host is null ? "Mock 没有归档历史" : null);
         Action("session.fork", "分叉", "会话", () => _chatPage.ChooseForkPointAsync(), IdleReal);
         Action("session.kernel", "内核时间线", "会话", ShowKernelTimelineAsync, () => _host is null ? "Mock 会话没有内核事件日志" : null);
-        Action("session.side", "新建侧聊", "会话", StartSideChatAsync, IdleReal);
+        Action("session.side", "新建侧聊", "会话", SideChat.StartSideChatAsync, IdleReal);
         Action("session.schedule", "添加计划任务", "会话", ShowSchedulesAsync, Ready);
         Action("session.export", "导出为 Markdown", "会话", ExportSessionAsync, Ready);
         Action("session.export.metadata", "导出元数据", "会话", ExportSessionMetadataAsync, Ready);

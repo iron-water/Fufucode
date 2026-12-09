@@ -38,9 +38,9 @@ public partial class MainWindow
     internal async Task ForkFromMessageAsync(TimelineEntryViewModel? source = null, bool retry = false, Views.ChatPage? origin = null)
     {
         var host = _host ?? throw new InvalidOperationException("Mock 没有持久 Pi entry，无法分叉");
-        var side = ReferenceEquals(origin, _sideChatPage);
-        var activeVm = side ? _sideChatPage.DataContext as MainViewModel : _vm;
-        var session = side ? _sideSession : host.Current;
+        var side = ReferenceEquals(origin, SideChat.Page);
+        var activeVm = side ? SideChat.Page.DataContext as MainViewModel : _vm;
+        var session = side ? SideChat.Session : host.Current;
         if (session is null) throw new InvalidOperationException("会话已关闭");
         if (activeVm?.Input.IsTurnActive == true) throw new InvalidOperationException("请等待本轮完全结束后分叉");
         await session.RefreshHistoryAsync();
@@ -70,15 +70,15 @@ public partial class MainWindow
         var result = side ? await host.ForkSessionAsync(session, entries[choice].Id) : await host.ForkAsync(entries[choice].Id);
         if (side)
         {
-            var previousSide = _sideSession;
+            var previousSide = SideChat.Session;
             if (activeVm is not null) { activeVm.WorkspacePanel.Dispose(); activeVm.Sidebar.Dispose(); }
-            _sideSession = result.Session; AttachSideSession(result.Session);
-            (_sideChatPage.DataContext as MainViewModel)!.Input.DraftText = host.Manager.Metadata.GetDraft(result.Session.Session.Id) ?? "";
+            SideChat.Session = result.Session; SideChat.AttachSideSession(result.Session);
+            (SideChat.Page.DataContext as MainViewModel)!.Input.DraftText = host.Manager.Metadata.GetDraft(result.Session.Session.Id) ?? "";
             if (previousSide is not null && !ReferenceEquals(previousSide, result.Session))
                 await Integration.LiveSessionPool.ReleaseAsync(host.Manager, previousSide);
         }
         else await AttachRealSessionLoadedAsync();
-        var nextVm = side ? _sideChatPage.DataContext as MainViewModel : _vm;
+        var nextVm = side ? SideChat.Page.DataContext as MainViewModel : _vm;
         if (retry && !string.IsNullOrWhiteSpace(nextVm?.Input.DraftText)) await nextVm.Input.SendCommand.ExecuteAsync(null);
     }
 }

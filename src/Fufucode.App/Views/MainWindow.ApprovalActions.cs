@@ -67,7 +67,7 @@ public partial class MainWindow
         }
 
         if (_dialogHost is { } main && await main.RespondByIdAsync(action.RequestId, action.Decision)) return true;
-        if (_sideDialogHost is { } side && await side.RespondByIdAsync(action.RequestId, action.Decision)) return true;
+        if (SideChat.DialogHost is { } side && await side.RespondByIdAsync(action.RequestId, action.Decision)) return true;
         return false;
     }
 }

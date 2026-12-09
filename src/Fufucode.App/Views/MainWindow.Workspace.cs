@@ -166,7 +166,7 @@ public partial class MainWindow
         _browserModule = new("builtin.browser", "浏览器", SetBrowserModuleEnabled);
         _libraryModule = new("builtin.library", "资料库", SetLibraryModuleEnabled);
         _localReviewModule = new("builtin.local-review", "本地审查", LocalReview.SetLocalReviewModuleEnabled);
-        Add("sidechat", "侧聊", "Chat", CreateSideChatHost());
+        Add("sidechat", "侧聊", "Chat", SideChat.CreateSideChatHost());
         WorkspacePanel.PreviewRequested += () => OpenDockPage("files", DockZone.Right);
         foreach (var dock in Docks())
         {

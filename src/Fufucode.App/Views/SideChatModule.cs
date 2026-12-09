@@ -8,14 +8,17 @@ using Fufucode.App.ViewModels;
 using Fufucode.Core;
 using Fufucode.Core.Hosting;
 
-namespace Fufucode.App;
+namespace Fufucode.App.Views;
 
-public partial class MainWindow
+/// <summary>侧边对话：在主会话旁开一个临时会话，可关闭或提升为正式会话。</summary>
+internal sealed class SideChatModule(IMainWindowShell shell)
 {
+    private readonly IMainWindowShell _shell = shell;
+
     internal Control SideChatHostForTesting => _sideChatHost;
-    private RemoteAppSession? _sideSession;
-    private readonly Views.ChatPage _sideChatPage = new();
-    private ExtensionUiDialogHost? _sideDialogHost;
+    internal RemoteAppSession? Session { get; set; }
+    internal Views.ChatPage Page { get; } = new();
+    internal ExtensionUiDialogHost? DialogHost { get; set; }
     private IDisposable? _sideExtensionUiWiring;
     private string? _sideProject;
     private Button _sideStart = null!;
@@ -25,63 +28,63 @@ public partial class MainWindow
     private Mock.MockChatSession? _sideMock;
     private readonly Border _sideChatHost = new();
     private Border? _sideChatDockSlot;
-    private Control CreateSideChatHost()
+    internal Control CreateSideChatHost()
     {
-        _sideChatPage.DataContext = null;
+        Page.DataContext = null;
         _sideStart = new Button { Content = "新建侧聊", HorizontalAlignment = HorizontalAlignment.Left };
         _sideStatus = new TextBlock { Text = "尚无侧聊", TextWrapping = Avalonia.Media.TextWrapping.Wrap };
         _sideEmpty = new StackPanel { Margin = new Avalonia.Thickness(12), Spacing = 12, Children = { _sideStatus, _sideStart } };
-        _sideChatPage.IsVisible = false;
+        Page.IsVisible = false;
         _sideStart.Click += async (_, _) =>
         {
             try
             {
-                if (WorkMode == AppPage.Graph) await StartGraphSideChatAsync();
+                if (_shell.WorkMode == AppPage.Graph) await _shell.StartGraphSideChatAsync();
                 else await StartSideChatAsync();
             }
             catch (Exception error) { _sideStatus.Text = "启动失败：" + error.Message; }
         };
-        _sideChatHost.Child = new Grid { Children = { _sideChatPage, _sideEmpty } };
+        _sideChatHost.Child = new Grid { Children = { Page, _sideEmpty } };
         // 通用功能页只承载同一业务控件；移栏、隐藏和浮动不另建会话。
         _sideChatDockSlot = new Border { Child = _sideChatHost };
         return _sideChatDockSlot;
     }
-    private async Task StartSideChatAsync()
+    internal async Task StartSideChatAsync()
     {
         if (_sideStarting) return;
-        if (_options.Mode == AppSessionMode.Real && _host is null) throw new InvalidOperationException("主会话尚未就绪");
-        if ((_sideChatPage.DataContext as MainViewModel)?.Input.IsTurnActive == true) throw new InvalidOperationException("请先停止或等待侧聊结束");
+        if (_shell.Options.Mode == AppSessionMode.Real && _shell.Host is null) throw new InvalidOperationException("主会话尚未就绪");
+        if ((Page.DataContext as MainViewModel)?.Input.IsTurnActive == true) throw new InvalidOperationException("请先停止或等待侧聊结束");
         _sideStarting = true; _sideStart.IsEnabled = false;
         try
         {
             await CloseSideChatAsync();
             _sideStatus.Text = "正在创建侧聊…";
-            if (_host is null)
+            if (_shell.Host is null)
             {
                 _sideMock = new Mock.MockChatSession();
                 var vm = new MainViewModel(_sideMock, new AvaloniaClipboardService(), new DispatcherRefreshScheduler(TimeSpan.FromMilliseconds(33)));
                 vm.Input.Steering = _sideMock;
                 vm.Commands.Detach();
-                _sideChatPage.DataContext = vm;
+                Page.DataContext = vm;
                 await _sideMock.ConnectAsync();
-                _sideChatPage.ApplyAppearance(_customization.Current);
+                Page.ApplyAppearance(_shell.Customization.Current);
             }
             else
             {
-                var host = _host;
+                var host = _shell.Host;
                 var session = await host.CreateSideSessionAsync("侧聊");
-                if (_closed || !ReferenceEquals(host, _host)) { await LiveSessionPool.ReleaseAsync(host.Manager, session); return; }
-                _sideSession = session;
+                if (_shell.IsClosed || !ReferenceEquals(host, _shell.Host)) { await LiveSessionPool.ReleaseAsync(host.Manager, session); return; }
+                Session = session;
                 AttachSideSession(session);
             }
-            _sideEmpty.IsVisible = false; _sideChatPage.IsVisible = true;
-            _sideChatPage.AttachWorkbenchActions(_actions);
+            _sideEmpty.IsVisible = false; Page.IsVisible = true;
+            Page.AttachWorkbenchActions(_shell.Actions);
             var menu = new MenuFlyout();
             var create = new MenuItem { Header = "新建侧聊" };
             create.Click += async (_, _) =>
             {
                 try { await StartSideChatAsync(); }
-                catch (Exception error) { _sideChatPage.ReportActionError(error.Message); }
+                catch (Exception error) { Page.ReportActionError(error.Message); }
             };
             menu.Items.Add(create);
             var promote = new MenuItem { Header = "转到主聊天" };
@@ -89,17 +92,17 @@ public partial class MainWindow
             promote.Click += async (_, _) =>
             {
                 try { await PromoteSideChatAsync(); }
-                catch (Exception error) { _sideChatPage.ReportActionError(error.Message); }
+                catch (Exception error) { Page.ReportActionError(error.Message); }
             };
             menu.Items.Add(promote);
-            _sideChatPage.SetHeaderMenu(menu);
-            OpenDockPage("sidechat", DockZone.Right);
+            Page.SetHeaderMenu(menu);
+            _shell.OpenDockPage("sidechat", DockZone.Right);
         }
         finally { _sideStarting = false; _sideStart.IsEnabled = true; }
     }
-    private void AttachSideSession(RemoteAppSession session)
+    internal void AttachSideSession(RemoteAppSession session)
     {
-        _sideDialogHost?.Detach();
+        DialogHost?.Detach();
         _sideProject = session.Project.Path;
         MainViewModel vm = null!;
         var callbacks = new SidebarViewModel.Callbacks(_ => Task.CompletedTask, StartSideChatAsync, async name =>
@@ -110,8 +113,8 @@ public partial class MainWindow
         vm = new MainViewModel(session.Chat, new AvaloniaClipboardService(), new DispatcherRefreshScheduler(TimeSpan.FromMilliseconds(33)),
             [new SessionItemViewModel(session.Session.Name ?? "侧聊", "侧聊", session.Session.Id, true)], callbacks);
         vm.Input.Steering = new RealPromptSteering(session.Coordinator);
-        vm.Settings.Customization = _customization;
-        if (_vm?.Settings.AttachedContext is { } context)
+        vm.Settings.Customization = _shell.Customization;
+        if (_shell.ViewModel?.Settings.AttachedContext is { } context)
             vm.Settings.Attach(context with
             {
                 CurrentModel = () => session.Chat.CurrentModel,
@@ -125,72 +128,72 @@ public partial class MainWindow
                 ModelApplied = model => vm.StatusBar.SetModelOverride(model),
                 UsesEndpointModelIds = session.Session.Backend == BackendId.NativeCSharp
             });
-        _sideChatPage.DataContext = vm;
-        _sideEmpty.IsVisible = false; _sideChatPage.IsVisible = true;
-        vm.Input.IdentityContext = _vm?.Input.IdentityContext ?? "";
-        vm.Input.DraftText = _host?.Manager.Metadata.GetDraft(session.Session.Id) ?? "";
-        RestoreGraphDraft(vm.Input, session.Session.Id);
+        Page.DataContext = vm;
+        _sideEmpty.IsVisible = false; Page.IsVisible = true;
+        vm.Input.IdentityContext = _shell.ViewModel?.Input.IdentityContext ?? "";
+        vm.Input.DraftText = _shell.Host?.Manager.Metadata.GetDraft(session.Session.Id) ?? "";
+        _shell.RestoreGraphDraft(vm.Input, session.Session.Id);
         vm.Timeline.LoadHistory(MessageBlockMapper.MapTranscript(session.History.CurrentBranchMessages, session.Chat.CurrentModel));
-        _sideChatPage.ApplyAppearance(_customization.Current);
-        if (_host is not null)
+        Page.ApplyAppearance(_shell.Customization.Current);
+        if (_shell.Host is not null)
             vm.Commands.Attach(new CommandCatalog(session.Coordinator),
-                command => { vm.Input.ApplyExternalText(command.Invocation); _sideChatPage.Input.Focus(); });
-        _sideDialogHost = new ExtensionUiDialogHost(this);
-        _sideDialogHost.Attach(session.Chat);
+                command => { vm.Input.ApplyExternalText(command.Invocation); Page.Input.Focus(); });
+        DialogHost = new ExtensionUiDialogHost(_shell.Window);
+        DialogHost.Attach(session.Chat);
         _sideExtensionUiWiring = SessionUiWiring.AttachExtensionUi(session.Chat, vm.Timeline, vm.Input, vm.StatusBar, _ => { });
-        AttachGraphConversation(session, main: false);
+        _shell.AttachGraphConversation(session, main: false);
     }
 
-    private async Task PromoteSideChatAsync()
+    internal async Task PromoteSideChatAsync()
     {
-        if (_closed || _switching || _restarting || _sideSession is not { } side || _host is not { } host) return;
-        if (_vm?.Input.IsTurnActive == true || (_sideChatPage.DataContext as MainViewModel)?.Input.IsTurnActive == true)
+        if (_shell.IsClosed || _shell.Switching || _shell.Restarting || Session is not { } side || _shell.Host is not { } host) return;
+        if (_shell.ViewModel?.Input.IsTurnActive == true || (Page.DataContext as MainViewModel)?.Input.IsTurnActive == true)
             throw new InvalidOperationException("请先停止或等待当前聊天结束。");
-        if (!await ConfirmLeaveSettingsAsync()) return;
-        _switching = true;
+        if (!await _shell.ConfirmLeaveSettingsAsync()) return;
+        _shell.Switching = true;
         try
         {
-            if (_vm is { } previous) host.SaveDraft(previous.Input.ComposePrompt());
-            if (_sideChatPage.DataContext is MainViewModel sideVm)
+            if (_shell.ViewModel is { } previous) host.SaveDraft(previous.Input.ComposePrompt());
+            if (Page.DataContext is MainViewModel sideVm)
                 host.Manager.Metadata.SetDraft(side.Session.Id, sideVm.Input.ComposePrompt());
-            _draftDebounce?.Stop();
+            _shell.DraftDebounce?.Stop();
             var previousId = host.Current.Session.Id;
             await host.AdoptSessionAsync(side);
             await CloseSideChatAsync(releaseSession: false);
-            Integration.SessionWindowRegistry.RegisterOwner(side.Session.Id, host, this);
-            await AttachRealSessionLoadedAsync();
-            await NavigateWorkspaceAsync(AppPage.Chat);
+            Integration.SessionWindowRegistry.RegisterOwner(side.Session.Id, host, _shell.Owner);
+            await _shell.AttachRealSessionLoadedAsync();
+            await _shell.NavigateWorkspaceAsync(AppPage.Chat);
             if (host.Manager.Metadata.GetPreference("graph-session-link:" + side.Session.Id) is not null)
-                OpenDockPage("graph-minimap", DockZone.Right);
-            _chatPage.Input.Focus();
-            Integration.SessionChangeBus.Publish(this);
+                _shell.OpenDockPage("graph-minimap", DockZone.Right);
+            _shell.ChatPage.Input.Focus();
+            Integration.SessionChangeBus.Publish(_shell.Window);
         }
-        finally { _switching = false; }
+        finally { _shell.Switching = false; }
     }
 
-    private async Task CloseSideChatAsync(bool releaseSession = true)
+    internal async Task CloseSideChatAsync(bool releaseSession = true)
     {
-        if (_sideSession is { } linked) DetachGraphConversation(linked.Session.Id);
-        _sideDialogHost?.Detach(); _sideDialogHost = null;
+        if (Session is { } linked) _shell.DetachGraphConversation(linked.Session.Id);
+        DialogHost?.Detach(); DialogHost = null;
         _sideExtensionUiWiring?.Dispose(); _sideExtensionUiWiring = null;
-        if (_sideChatPage.DataContext is MainViewModel vm)
+        if (Page.DataContext is MainViewModel vm)
         {
-            if (_sideSession is { } current && _host is { } host) host.Manager.Metadata.SetDraft(current.Session.Id, vm.Input.ComposePrompt());
+            if (Session is { } current && _shell.Host is { } host) host.Manager.Metadata.SetDraft(current.Session.Id, vm.Input.ComposePrompt());
             // 侧聊换会话/关闭：解除旧时间线的会话订阅与工具组订阅，避免旧会话继续驱动。
             vm.Input.Dispose();
             vm.Timeline.Dispose();
             vm.WorkspacePanel.Dispose(); vm.Sidebar.Dispose();
         }
-        _sideChatPage.DataContext = null;
-        _sideChatPage.IsVisible = false;
+        Page.DataContext = null;
+        Page.IsVisible = false;
         _sideEmpty.IsVisible = true; _sideStatus.Text = "尚无侧聊";
         if (_sideMock is { } mock) { _sideMock = null; await mock.StopAsync(); }
-        if (_sideSession is { } session)
+        if (Session is { } session)
         {
-            _sideSession = null;
+            Session = null;
             if (releaseSession)
             {
-                if (_host is { } hostForRelease) await LiveSessionPool.ReleaseAsync(hostForRelease.Manager, session);
+                if (_shell.Host is { } hostForRelease) await LiveSessionPool.ReleaseAsync(hostForRelease.Manager, session);
                 else await session.DisposeAsync();
             }
         }

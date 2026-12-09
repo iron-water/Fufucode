@@ -60,10 +60,10 @@ public partial class MainWindow
     internal Task OpenGraphChatForTestingAsync(string? module, string? ticket, string context) => OpenGraphChatAsync(module, ticket, context);
     internal void OpenGraphPanelForTesting(string id) => OpenDockPage(id, DockZone.Right);
     internal Task OpenGraphSideChatForTestingAsync() => StartGraphSideChatAsync();
-    internal Task PromoteGraphSideChatForTestingAsync() => PromoteSideChatAsync();
+    internal Task PromoteGraphSideChatForTestingAsync() => SideChat.PromoteSideChatAsync();
     internal string? GraphChatIdForTesting => _host?.Current.Session.Id;
-    internal string? GraphSideChatIdForTesting => _sideSession?.Session.Id;
-    internal MainViewModel? GraphSideChatModelForTesting => _sideChatPage.DataContext as MainViewModel;
+    internal string? GraphSideChatIdForTesting => SideChat.Session?.Session.Id;
+    internal MainViewModel? GraphSideChatModelForTesting => SideChat.Page.DataContext as MainViewModel;
     private AppDataLayout GraphLayout => Program.SelfTestMode && Program.SelfTestDataRoot is { } root
         ? new AppDataLayout(root) : _options.CreateAppDataLayout();
 
@@ -92,7 +92,7 @@ public partial class MainWindow
     private void AttachGraphConversation(RemoteAppSession session, bool main = true)
     {
         if (main)
-            foreach (var id in _graphChatSubscriptions.Keys.Where(id => id != _sideSession?.Session.Id).ToArray())
+            foreach (var id in _graphChatSubscriptions.Keys.Where(id => id != SideChat.Session?.Session.Id).ToArray())
                 DetachGraphConversation(id);
         DetachGraphConversation(session.Session.Id);
         var json = new DesktopMetadataStore(GraphLayout).GetPreference("graph-session-link:" + session.Session.Id);
@@ -209,7 +209,7 @@ public partial class MainWindow
                     dialogs.Attach(chat);
                     return new GraphApprovalLease(dialogs);
                 }),
-                sessionInUse: id => _sideSession?.Session.Id == id ||
+                sessionInUse: id => SideChat.Session?.Session.Id == id ||
                     SessionWindowRegistry.TryGetOwner(id, out _, out _));
             var service = runtime.Service;
             if (service.ReadOptions().Enabled != GraphEnabled)
@@ -308,10 +308,10 @@ public partial class MainWindow
         var workspace = _graphWorkspace ?? throw new InvalidOperationException("尚未打开项目。");
         var returnToGraph = _vm?.IsGraphPage == true;
         await EnsureChatHostAsync();
-        if (_sideSession is null)
+        if (SideChat.Session is null)
         {
-            await StartSideChatAsync();
-            if (_sideSession is { } session && ReferenceEquals(workspace, _graphWorkspace))
+            await SideChat.StartSideChatAsync();
+            if (SideChat.Session is { } session && ReferenceEquals(workspace, _graphWorkspace))
             {
                 var module = workspace.Model.SelectedModuleId;
                 var ticket = workspace.Model.SelectedTicketId;
@@ -319,7 +319,7 @@ public partial class MainWindow
                 _host!.Manager.Metadata.SetPreference("graph-session-link:" + session.Session.Id,
                     JsonSerializer.Serialize(new GraphConversationLink(workspace.Model.Snapshot.ProjectId, module, ticket)));
                 AttachGraphConversation(session, main: false);
-                if (_sideChatPage.DataContext is MainViewModel side)
+                if (SideChat.Page.DataContext is MainViewModel side)
                     await AttachGraphContextAsync(side.Input, session.Session.Id, workspace.Model.Snapshot.Revision,
                         workspace.Service.BuildContext(module, ticket, workspace.Model.Snapshot.IsHistorical ? workspace.Model.Snapshot.Revision : null));
             }
@@ -435,7 +435,7 @@ public partial class MainWindow
         {
             if (_vm is { } previous) old.SaveDraft(previous.Input.ComposePrompt());
             _draftDebounce?.Stop();
-            await CloseSideChatAsync();
+            await SideChat.CloseSideChatAsync();
             Integration.SessionWindowRegistry.TryUnregisterOwner(old.Current.Session.Id, this);
             _dialogHost?.Detach();
             foreach (var subscription in _graphChatSubscriptions.Values) subscription.Session.Event -= subscription.Handler;

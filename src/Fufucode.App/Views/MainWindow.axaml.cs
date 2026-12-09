@@ -647,7 +647,7 @@ public partial class MainWindow : Window
             var previous = _host;
             var previousSessionId = previous.Current.Session.Id;
             _options = newOptions;
-            await CloseSideChatAsync();
+            await SideChat.CloseSideChatAsync();
             // 旧项目宿主保留在后台，其他窗口继续持有各自的引用。
             Integration.SessionWindowRegistry.TryUnregisterOwner(previousSessionId, this);
             _host = next;
@@ -1522,7 +1522,7 @@ public partial class MainWindow : Window
                 extHostForUnhook.Ui.Changed -= OnUiExtensionsChanged;
             }
             await Browser.DisposeBrowserControlAsync();
-            await CloseSideChatAsync();
+            await SideChat.CloseSideChatAsync();
             _bootstrapCts.Cancel();
 
             _dialogHost?.Detach();
@@ -1624,7 +1624,7 @@ public partial class MainWindow : Window
     private bool AnyWindowSessionRunning()
     {
         if (_host is { AnySessionRunning: true }) return true;
-        if (_sideSession is { Remote.State.Busy: true }) return true;
+        if (SideChat.Session is { Remote.State.Busy: true }) return true;
         return _backgroundHosts.Any(h => h.AnySessionRunning);
     }
 
