@@ -30,7 +30,7 @@ public partial class MainWindow
     /// </summary>
     private void InitializePluginPages()
     {
-        var root = _browserSettingsRoot();
+        var root = Browser.BrowserSettingsRoot();
         Program.PrepareExtensionRootForTesting?.Invoke(root);
 
         _extensionHost ??= AppExtensionHost.Acquire(root);
@@ -44,11 +44,11 @@ public partial class MainWindow
 
         InitializePerformance(root);
         _perfWiring?.Attach(_extensionHost);
-        AttachBrowserBridgeToExtensionHost();
+        Browser.AttachBrowserBridgeToExtensionHost();
         AttachComputerCursorOverlay();
 
         _pluginPageHost.Start(_host?.ProjectPath ?? _options.ProjectPath ?? Environment.CurrentDirectory);
-        OnBrowserPluginStateChanged();
+        Browser.OnBrowserPluginStateChanged();
         SyncSpeechService();
         SyncTerminalPageReference();
         SyncPerformanceSettings();
@@ -106,7 +106,7 @@ public partial class MainWindow
         Dispatcher.UIThread.Post(() =>
         {
             if (_closed) return;
-            OnBrowserPluginStateChanged();
+            Browser.OnBrowserPluginStateChanged();
             SyncSpeechService();
             SyncPerformanceSettings();
             _perfWiring?.OnExtensionsSynced();

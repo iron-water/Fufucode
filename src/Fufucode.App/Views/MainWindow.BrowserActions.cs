@@ -44,15 +44,15 @@ public partial class MainWindow
 
     private Views.BrowserView CreateBrowserPage()
     {
-        EnsureBrowserStores();
-        var view = new Views.BrowserView(_browserBookmarks, _browserHistory, _browserDownloads);
+        Browser.EnsureBrowserStores();
+        var view = new Views.BrowserView(Browser.BrowserBookmarks, Browser.BrowserHistory, Browser.BrowserDownloads);
         view.NativeShortcutHandler = (key, modifiers) => RouteNativeBrowserShortcut(view, key, modifiers);
-        view.ChatReferenceRequested += (_, reference) => OnChatReferenceRequested(view, reference);
+        view.ChatReferenceRequested += (_, reference) => Browser.OnChatReferenceRequested(view, reference);
         view.ViewModel.FullViewChanged += (_, full) => SetBrowserFullView(full);
         // BRW-1：新页面立即读取当前浏览器设置（显示完整网址 + Agent 控制门禁），不等下一次设置变化。
-        if (_browserSettings?.ViewModel is { } settings)
+        if (Browser.SettingsHost?.ViewModel is { } settings)
         {
-            ApplyLatestBrowserSettings(view);
+            Browser.ApplyLatestBrowserSettings(view);
         }
         return view;
     }

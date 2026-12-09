@@ -122,7 +122,7 @@ public partial class MainWindow : Window
         InitializeCustomization();
         Core.Diagnostics.StartupProbe.Mark("window.customization", "customization/skin initialized");
         // BRW-1：在 _customization 就绪后创建浏览器设置，便于一次性迁移旧偏好。
-        InitializeBrowserSettings();
+        Browser.InitializeBrowserSettings();
         Core.Diagnostics.StartupProbe.Mark("window.browser-settings", "browser settings initialized");
         InitializeShortcuts();
         Program.Startup?.Mark("window.shell", "workspace shell, caption and global workspace ready");
@@ -1521,7 +1521,7 @@ public partial class MainWindow : Window
                 extHostForUnhook.StateChanged -= OnExtensionRuntimeChanged;
                 extHostForUnhook.Ui.Changed -= OnUiExtensionsChanged;
             }
-            await DisposeBrowserControlAsync();
+            await Browser.DisposeBrowserControlAsync();
             await CloseSideChatAsync();
             _bootstrapCts.Cancel();
 

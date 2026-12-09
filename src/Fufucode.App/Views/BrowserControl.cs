@@ -17,35 +17,38 @@ using Fufucode.Core.BrowserRelay;
 using Fufucode.Core.Extensions;
 using Fufucode.Core;
 
-namespace Fufucode.App;
+namespace Fufucode.App.Views;
 
-public partial class MainWindow
+/// <summary>内置浏览器的设置、书签/历史/下载存储、智能体浏览器桥与外部浏览器网关状态。</summary>
+internal sealed class BrowserControl(IMainWindowShell shell)
 {
-    private BrowserSettingsHost _browserSettings = null!;
-    private BrowserBookmarkStore? _browserBookmarks;
-    private BrowserHistoryStore? _browserHistory;
-    private BrowserDownloadHistory? _browserDownloads;
+    private readonly IMainWindowShell _shell = shell;
+
+    internal BrowserSettingsHost SettingsHost { get; set; } = null!;
+    internal BrowserBookmarkStore? BrowserBookmarks { get; set; }
+    internal BrowserHistoryStore? BrowserHistory { get; set; }
+    internal BrowserDownloadHistory? BrowserDownloads { get; set; }
     private WebView2BrowserUseBridge? _wiredBridge;
     private IDisposable? _browserBridgeAttachment;
     private readonly SemaphoreSlim _externalBrowserLifecycle = new(1, 1);
     private readonly CancellationTokenSource _browserControlLifetime = new();
     private bool _browserControlDisposed;
     private BrowserSettings _lastBrowserSettings = BrowserSettings.Default;
-    internal BrowserSettingsViewModel BrowserSettingsForTesting => _browserSettings.ViewModel;
+    internal BrowserSettingsViewModel BrowserSettingsForTesting => SettingsHost.ViewModel;
 
     private bool IsBrowserUsePluginEnabled => !_browserControlDisposed &&
-        _extensionHost?.IsExtensionAvailable(PluginAccess.BrowserUsePluginId) == true;
+        _shell.ExtensionHostState?.IsExtensionAvailable(PluginAccess.BrowserUsePluginId) == true;
 
-    private void InitializeBrowserSettings()
+    internal void InitializeBrowserSettings()
     {
-        var root = _browserSettingsRoot();
-        _browserSettings = new BrowserSettingsHost(root);
+        var root = BrowserSettingsRoot();
+        SettingsHost = new BrowserSettingsHost(root);
         EnsureBrowserStores();
         MigrateLegacyBrowserSettings();
-        _browserSettings.ViewModel.Changed += ApplyBrowserSettings;
-        _settingsPage.AttachBrowserSettings(_browserSettings.ViewModel);
+        SettingsHost.ViewModel.Changed += ApplyBrowserSettings;
+        _shell.SettingsPage.AttachBrowserSettings(SettingsHost.ViewModel);
         WireBrowserUseBridge();
-        ApplyBrowserSettings(_browserSettings.ViewModel.CurrentSettings);
+        ApplyBrowserSettings(SettingsHost.ViewModel.CurrentSettings);
     }
 
     private void WireBrowserUseBridge()
@@ -53,16 +56,16 @@ public partial class MainWindow
         // 桥本身不保留 BrowserView；每次工具调用重新寻找仍挂载的可见页面。
         _wiredBridge = new WebView2BrowserUseBridge(ResolveBrowserControlView, () =>
         {
-            var settings = _browserSettings.Store?.Current ?? BrowserSettings.Default;
+            var settings = SettingsHost.Store?.Current ?? BrowserSettings.Default;
             return new BrowserSettingsGate(IsBrowserUsePluginEnabled && settings.BrowserUseEnabled, settings.EnableFullCdpAccess);
         }) { ApprovalHandler = ApproveBrowserAgentActionAsync };
     }
 
-    private void AttachBrowserBridgeToExtensionHost()
+    internal void AttachBrowserBridgeToExtensionHost()
     {
-        if (_extensionHost is null || _wiredBridge is null) return;
+        if (_shell.ExtensionHostState is null || _wiredBridge is null) return;
         _browserBridgeAttachment?.Dispose();
-        _browserBridgeAttachment = _extensionHost.AttachBrowserBridge(_wiredBridge);
+        _browserBridgeAttachment = _shell.ExtensionHostState.AttachBrowserBridge(_wiredBridge);
     }
 
     private BrowserView? ResolveBrowserControlView()
@@ -72,45 +75,45 @@ public partial class MainWindow
         return views.FirstOrDefault(view => view.IsEffectivelyVisible) ?? views.FirstOrDefault();
     }
 
-    private void OnBrowserPluginStateChanged()
+    internal void OnBrowserPluginStateChanged()
     {
         if (_browserControlDisposed) return;
-        void Apply() { if (!_browserControlDisposed) ApplyBrowserSettings(_browserSettings.ViewModel.CurrentSettings); }
+        void Apply() { if (!_browserControlDisposed) ApplyBrowserSettings(SettingsHost.ViewModel.CurrentSettings); }
         if (Avalonia.Threading.Dispatcher.UIThread.CheckAccess()) Apply();
         else Avalonia.Threading.Dispatcher.UIThread.Post(Apply);
     }
 
-    private void EnsureBrowserStores()
+    internal void EnsureBrowserStores()
     {
-        var root = _browserSettingsRoot();
-        _browserBookmarks ??= BrowserBookmarkStore.ForRoot(root);
-        _browserHistory ??= BrowserHistoryStore.ForRoot(root);
-        if (_browserDownloads is not null) return;
-        try { _browserDownloads = new BrowserDownloadHistory(root); }
+        var root = BrowserSettingsRoot();
+        BrowserBookmarks ??= BrowserBookmarkStore.ForRoot(root);
+        BrowserHistory ??= BrowserHistoryStore.ForRoot(root);
+        if (BrowserDownloads is not null) return;
+        try { BrowserDownloads = new BrowserDownloadHistory(root); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            _vm?.Timeline.AddNotification("下载历史不可用：" + error.Message);
+            _shell.ViewModel?.Timeline.AddNotification("下载历史不可用：" + error.Message);
         }
     }
 
-    private string _browserSettingsRoot() => Program.SelfTestMode
+    internal string BrowserSettingsRoot() => Program.SelfTestMode
         ? Program.SelfTestDataRoot ?? Path.Combine(Path.GetTempPath(), "fufucode-selftest-appdata")
-        : _options.CreateAppDataLayout().Root;
+        : _shell.Options.CreateAppDataLayout().Root;
 
     private void ApplyBrowserSettings(BrowserSettings settings)
     {
-        if (_closed || _browserControlDisposed) return;
+        if (_shell.IsClosed || _browserControlDisposed) return;
         _lastBrowserSettings = settings.Normalize();
         foreach (var view in BrowserViews()) ApplyLatestBrowserSettings(view);
         _ = ApplyExternalBrowserSettingsAsync();
     }
 
-    private void ApplyLatestBrowserSettings(BrowserView view)
+    internal void ApplyLatestBrowserSettings(BrowserView view)
     {
         var enabled = IsBrowserUsePluginEnabled;
         var settings = enabled ? _lastBrowserSettings : _lastBrowserSettings with { BrowserUseEnabled = false };
         view.ViewModel.ApplyShowFullUrl(settings.ShowFullUrl);
-        view.ApplyAgentControl(settings, _browserSettings?.Store, _browserSettings?.ViewModel);
+        view.ApplyAgentControl(settings, SettingsHost?.Store, SettingsHost?.ViewModel);
         view.SetAgentApprovalHandler(enabled ? ApproveBrowserAgentActionAsync : null);
     }
 
@@ -120,17 +123,17 @@ public partial class MainWindow
         await _externalBrowserLifecycle.WaitAsync();
         try
         {
-            var settings = _browserSettings.Store?.Current ?? BrowserSettings.Default;
+            var settings = SettingsHost.Store?.Current ?? BrowserSettings.Default;
             if (!IsBrowserUsePluginEnabled || !settings.ExternalBrowserEnabled)
             {
                 ReportExternalBrowserOnUi("未启动", 0, false, string.Empty, null);
                 return;
             }
             EnsureExternalBrowserIdentity();
-            settings = _browserSettings.Store?.Current ?? settings;
+            settings = SettingsHost.Store?.Current ?? settings;
 
-            var remoteHost = _host?.Host ?? new Fufucode.Core.Hosting.RemoteHostClient(
-                new Fufucode.Core.Hosting.RemoteSessionOptions(new AppDataLayout(_browserSettingsRoot()), "app")
+            var remoteHost = _shell.Host?.Host ?? new Fufucode.Core.Hosting.RemoteHostClient(
+                new Fufucode.Core.Hosting.RemoteSessionOptions(new AppDataLayout(BrowserSettingsRoot()), "app")
                 {
                     StartHost = false,
                 });
@@ -158,7 +161,7 @@ public partial class MainWindow
             }
 
             _externalBrowserExtensionPath = ExternalBrowserExtensionInstaller.Ensure(
-                _browserSettingsRoot(), hostStatus.Port, settings.ExternalBrowserPin);
+                BrowserSettingsRoot(), hostStatus.Port, settings.ExternalBrowserPin);
 
             var primary = hostStatus.Browsers.FirstOrDefault();
             var bridgeStatus = new ExternalBrowserBridgeStatus(
@@ -192,7 +195,7 @@ public partial class MainWindow
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            _vm?.Timeline.AddNotification("外部浏览器设置同步失败：" + error.Message);
+            _shell.ViewModel?.Timeline.AddNotification("外部浏览器设置同步失败：" + error.Message);
             ReportExternalBrowserOnUi("同步失败：" + error.Message, 0, false, string.Empty, null);
         }
         finally { _externalBrowserLifecycle.Release(); }
@@ -202,7 +205,7 @@ public partial class MainWindow
 
     private void EnsureExternalBrowserIdentity()
     {
-        if (_browserSettings.Store is not { } store) return;
+        if (SettingsHost.Store is not { } store) return;
         var current = store.Current;
         var pin = current.ExternalBrowserPin;
         if (pin.Length != 4) pin = Random.Shared.Next(0, 10000).ToString("D4");
@@ -218,7 +221,7 @@ public partial class MainWindow
         void Apply()
         {
             if (_browserControlDisposed) return;
-            _browserSettings.ViewModel.ReportExternalBrowser(text, port, connected, extPath, status);
+            SettingsHost.ViewModel.ReportExternalBrowser(text, port, connected, extPath, status);
         }
         if (Avalonia.Threading.Dispatcher.UIThread.CheckAccess()) Apply();
         else Avalonia.Threading.Dispatcher.UIThread.Post(Apply);
@@ -232,7 +235,7 @@ public partial class MainWindow
         _browserControlLifetime.Cancel();
         _browserBridgeAttachment?.Dispose();
         _browserBridgeAttachment = null;
-        if (_browserSettings is not null) _browserSettings.ViewModel.Changed -= ApplyBrowserSettings;
+        if (SettingsHost is not null) SettingsHost.ViewModel.Changed -= ApplyBrowserSettings;
         _wiredBridge = null;
         await _externalBrowserLifecycle.WaitAsync();
         _externalBrowserLifecycle.Release();
@@ -252,7 +255,7 @@ public partial class MainWindow
         });
         Avalonia.Threading.Dispatcher.UIThread.Post(() =>
         {
-            if (_closed || _browserControlDisposed || cancellationToken.IsCancellationRequested) { completion.TrySetResult(false); return; }
+            if (_shell.IsClosed || _browserControlDisposed || cancellationToken.IsCancellationRequested) { completion.TrySetResult(false); return; }
             try
             {
                 var payload = System.Text.Json.JsonSerializer.SerializeToElement(new
@@ -268,38 +271,38 @@ public partial class MainWindow
                     return Task.CompletedTask;
                 });
                 window.Closed += (_, _) => completion.TrySetResult(false);
-                if (IsVisible) window.Show(this); else window.Show();
+                if (_shell.Window.IsVisible) window.Show(_shell.Window); else window.Show();
             }
             catch (Exception error)
             {
-                _vm?.Timeline.AddNotification("浏览器动作确认卡片打开失败：" + error.Message);
+                _shell.ViewModel?.Timeline.AddNotification("浏览器动作确认卡片打开失败：" + error.Message);
                 completion.TrySetResult(false);
             }
         });
         return await completion.Task.ConfigureAwait(false);
     }
 
-    private void OnChatReferenceRequested(BrowserView view, BrowserChatReference reference) => _ = AcceptBrowserReferenceAsync(reference);
+    internal void OnChatReferenceRequested(BrowserView view, BrowserChatReference reference) => _ = _shell.AcceptBrowserReferenceAsync(reference);
 
     private void MigrateLegacyBrowserSettings()
     {
-        if (_browserSettings.Store is not { } store || store.Exists || _customization is not { } customization) return;
+        if (SettingsHost.Store is not { } store || store.Exists || _shell.Customization is not { } customization) return;
         try
         {
             var legacy = BrowserSettings.FromLegacy(customization.Current);
             store.Save(legacy with { BrowserUseEnabled = false }); // 旧模型默认 true 不代表用户显式授权控制。
-            _browserSettings.ViewModel.Attach(_browserSettingsRoot());
+            SettingsHost.ViewModel.Attach(BrowserSettingsRoot());
         }
         catch (Exception error)
         {
-            _vm?.Timeline.AddNotification("浏览器设置迁移失败（保留默认值）：" + error.GetBaseException().Message);
+            _shell.ViewModel?.Timeline.AddNotification("浏览器设置迁移失败（保留默认值）：" + error.GetBaseException().Message);
         }
     }
 
     private IEnumerable<BrowserView> BrowserViews()
     {
-        if (_workbenchPages.ContainsKey("browser") && _workbenchPages["browser"].Content is BrowserView page) yield return page;
-        if (WorkspacePanel is not { } panel) yield break;
+        if (_shell.WorkbenchPages.ContainsKey("browser") && _shell.WorkbenchPages["browser"].Content is BrowserView page) yield return page;
+        if (_shell.WorkspacePanel is not { } panel) yield break;
         BrowserView? preview = null;
         try
         {
