@@ -70,20 +70,25 @@ internal interface IMainWindowShell
     bool AnimateNextLayout { get; set; }
     Features.Archive.ArchivePage? ArchivePage { get; }
     bool CanOpenDockPage(string id);
+    Button CaptionNotifications { get; }
     void CloseDockPage(string id);
     WorkbenchCustomizationViewModel Customization { get; }
+    ExtensionUiDialogHost? DialogHost { get; }
     WorkbenchLayoutState DockLayout { get; }
     DockZone? DockTargetAtScreen(PixelPoint screen);
     DockRegionView[] Docks();
     void DropDockPageAtScreen(string id, PixelPoint screen);
     AppExtensionHost? ExtensionHostState { get; }
+    FloatingDocks FloatingDock { get; }
     RealSessionHost? Host { get; }
     bool IsClosed { get; }
     bool IsShortcutCompositionActive();
     bool IsShortcutCompositionActive(Control? focused);
+    string? LayoutContext { get; }
     bool ModulePreferencesCanWrite { get; set; }
     void MoveDockPage(string id, DockZone target);
     NotificationCenterViewModel Notifications { get; }
+    Views.NotificationCenterView NotificationsView { get; }
     void OpenDockPage(string id, DockZone target);
     AppOptions Options { get; }
     void PruneDockLayout();
@@ -93,9 +98,11 @@ internal interface IMainWindowShell
     bool RouteConfiguredShortcut(KeyEventArgs e, Control? focused);
     void SaveModulePreferences();
     void SaveWorkspaceDimensions();
+    void SetNotificationPromptVisible(bool visible);
     Views.SettingsPage SettingsPage { get; }
     ShortcutsPage ShortcutsPage { get; }
     Task ShowTextAsync(string title, string text);
+    ExtensionUiDialogHost? SideDialogHost { get; }
     Task SwitchSessionAsync(string? sessionId);
     void SynchronizeAuxiliaryPageVisibility();
     void UpdateDockDropTargetFromScreen(PixelPoint? screen);

@@ -12,6 +12,7 @@ namespace Fufucode.App;
 
 public partial class MainWindow
 {
+    internal Control SideChatHostForTesting => _sideChatHost;
     private RemoteAppSession? _sideSession;
     private readonly Views.ChatPage _sideChatPage = new();
     private ExtensionUiDialogHost? _sideDialogHost;

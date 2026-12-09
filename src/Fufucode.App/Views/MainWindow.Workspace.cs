@@ -802,8 +802,8 @@ public partial class MainWindow
         _syncingDockState = true;
         try { _vm?.SetRightPanelOpen(!_dockLayout.Hidden[DockZone.Right]); }
         finally { _syncingDockState = false; }
-        SynchronizeAuxiliaryPageVisibility();
-        RefreshNotificationChannel();
+        NoticeDelivery.SynchronizeAuxiliaryPageVisibility();
+        NoticeDelivery.RefreshNotificationChannel();
         ApplyWorkspaceLayout();
     }
 
@@ -813,7 +813,7 @@ public partial class MainWindow
         FloatingDock.RenderingDockPages = true;
         try
         {
-            SeedNotificationMigration();
+            NoticeDelivery.SeedNotificationMigration();
             _dockLayout.Normalize(_workbenchPages.KnownPageIds.Where(DockPageAllowedInMode));
             FloatingDock.SynchronizeFloatingHosts();
             foreach (var dock in FloatingDock.AllDockHosts()) dock.Catalog = ModePages.ToArray();
@@ -827,9 +827,9 @@ public partial class MainWindow
                 else _parkedPages.Children.Remove(page.Content);
             }
             foreach (var dock in FloatingDock.AllDockHosts()) dock.Render(_dockLayout);
-            RefreshNotificationChannel();
+            NoticeDelivery.RefreshNotificationChannel();
             FloatingDock.RenderFloatingWindows();
-            SynchronizeAuxiliaryPageVisibility();
+            NoticeDelivery.SynchronizeAuxiliaryPageVisibility();
             _syncingDockState = true;
             try
             {

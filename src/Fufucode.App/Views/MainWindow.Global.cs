@@ -67,7 +67,7 @@ public partial class MainWindow
         _notifications.PropertyChanged += OnNotificationPropertyChanged;
         // 应用级反馈统一走 NoticeHub：这里只接边角提示，悬浮留给审批/会话失败。
         NoticeHub.Shared.CornerRequested += ShowCornerNotice;
-        InitializeNotificationDelivery();
+        NoticeDelivery.InitializeNotificationDelivery();
         RenderDockPages();
         _actions.ExecutionFailed += message => _vm?.Timeline.AddNotification("动作失败：" + message);
 
@@ -103,7 +103,7 @@ public partial class MainWindow
         CaptionCommands.Command = _actions.GetCommand("commands");
         CaptionNotifications.Command = _actions.GetCommand("workspace.mode");
         Activated += (_, _) => _notifications.SetWindowFocused(true);
-        Deactivated += (_, _) => Dispatcher.UIThread.Post(RefreshNotificationFocus);
+        Deactivated += (_, _) => Dispatcher.UIThread.Post(NoticeDelivery.RefreshNotificationFocus);
         SizeChanged += (_, _) => ResizeGlobalOverlay();
         ResizeGlobalOverlay();
     }
@@ -235,7 +235,7 @@ public partial class MainWindow
         Avalonia.Automation.AutomationProperties.SetHelpText(CaptionNotifications, "切换 Chat / Graph");
         NotificationPrompt.DataContext = _notifications.LatestPrompt;
         // 浮层只在用户选择该渠道时出现；关掉浮层渠道后浮窗仍按原策略提醒。
-        if (_notificationDelivery is not null) RefreshNotificationChannel();
+        if (NoticeDelivery.ViewModel is not null) NoticeDelivery.RefreshNotificationChannel();
         else SetNotificationPromptVisible(_notifications.HasPrompt);
     }
 
