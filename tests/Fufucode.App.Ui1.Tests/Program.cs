@@ -169,11 +169,13 @@ Check(Fufucode.App.Integration.MemoryProfile.RecommendedSyntaxGrammarCacheCapaci
       Fufucode.App.Integration.MemoryProfile.RecommendedSyntaxGrammarCacheCapacity(64 * GiB, false) == 16,
     "MEM：语法高亮 grammar 缓存容量按主机内存自适应");
 
-// 6b. 静态图标解析：直接赋 Geometry，不创建 DynamicResource 绑定
+// 6b. 静态图标解析：直接赋 Geometry，不创建 DynamicResource 绑定；TopLevel 样式可继承禁用 ToolTip
 var iconProbe = new PathIcon();
 var fallbackBinding = IconResources.Apply(iconProbe, "Icon.Add");
 Check(fallbackBinding is null && iconProbe.Data is Geometry,
     "MEM：IconResources.Apply 直接命中静态 Geometry，不挂 DynamicResource 订阅");
+Check(ToolTip.ServiceEnabledProperty.Inherits,
+    "MEM：ToolTip.ServiceEnabled 为继承属性，可在 TopLevel 层级禁用而无需 :is(Control)");
 
 // 6c. SyntaxHighlighter 单 Registry 明暗切换 + 高水位滞回清理
 try

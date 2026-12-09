@@ -39,8 +39,10 @@ public partial class App : Application
         if (!_controlDefaultsOverridden)
         {
             _controlDefaultsOverridden = true;
-            // 用属性默认值替代全局 :is(Control) 样式，避免为数千个控件逐一生成 StyleInstance。
-            ToolTip.ServiceEnabledProperty.OverrideDefaultValue<Control>(false);
+            // 用属性变更类处理器替代全局 :is(Control) 样式，避免为数千个控件逐一生成 StyleInstance，
+            // 同时避免对已在 Control 上注册元数据的 ToolTip.ServiceEnabledProperty 重复 OverrideDefaultValue 抛异常。
+            ToolTip.TipProperty.Changed.AddClassHandler<Control>((control, _) =>
+                ToolTip.SetServiceEnabled(control, false));
         }
         Infrastructure.AppTypography.Initialize();
         AvaloniaXamlLoader.Load(this);
