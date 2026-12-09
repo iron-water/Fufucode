@@ -224,7 +224,7 @@ internal sealed class GlobalOverlays(IMainWindowShell shell)
         OverlayReturnFocus = null;
     }
 
-    private void GlobalScrim_Click(object? sender, RoutedEventArgs e) => CloseGlobalOverlay();
+    internal void GlobalScrim_Click(object? sender, RoutedEventArgs e) => CloseGlobalOverlay();
     private void OnNotificationPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         Avalonia.Automation.AutomationProperties.SetHelpText(_shell.CaptionNotifications, "切换 Chat / _shell.Graph");
@@ -293,8 +293,8 @@ internal sealed class GlobalOverlays(IMainWindowShell shell)
         _notificationPromptTimer = timer;
         timer.Start();
     }
-    private void NotificationPromptOpen_Click(object? sender, RoutedEventArgs e) => Notifications.ActivateCommand.Execute(Notifications.LatestPrompt);
-    private void NotificationPromptDismiss_Click(object? sender, RoutedEventArgs e) => Notifications.DismissPromptCommand.Execute(null);
+    internal void NotificationPromptOpen_Click(object? sender, RoutedEventArgs e) => Notifications.ActivateCommand.Execute(Notifications.LatestPrompt);
+    internal void NotificationPromptDismiss_Click(object? sender, RoutedEventArgs e) => Notifications.DismissPromptCommand.Execute(null);
 
     internal bool HandleGlobalShortcut(KeyEventArgs e)
     {

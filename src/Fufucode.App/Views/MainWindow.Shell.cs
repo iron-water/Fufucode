@@ -112,7 +112,10 @@ public partial class MainWindow : IMainWindowShell
     internal Task PromoteGraphSideChatForTestingAsync() => Graph.PromoteGraphSideChatForTestingAsync();
     internal NotificationDeliveryViewModel NotificationDeliveryForTesting => NoticeDelivery.NotificationDeliveryForTesting;
     internal Func<NotificationItemViewModel, Task<WindowsToastResult>>? WindowsNoticeDeliveryForTesting => NoticeDelivery.WindowsNoticeDeliveryForTesting;
+    private void GlobalScrim_Click(object? sender, RoutedEventArgs e) => Overlays.GlobalScrim_Click(sender, e);
     internal bool NotificationCenterVisibleForTesting => Overlays.NotificationCenterVisibleForTesting;
+    private void NotificationPromptDismiss_Click(object? sender, RoutedEventArgs e) => Overlays.NotificationPromptDismiss_Click(sender, e);
+    private void NotificationPromptOpen_Click(object? sender, RoutedEventArgs e) => Overlays.NotificationPromptOpen_Click(sender, e);
     internal NotificationCenterViewModel NotificationsForTesting => Overlays.NotificationsForTesting;
     internal void OpenNotificationCenterOverlay() => Overlays.OpenNotificationCenterOverlay();
     internal Control SideChatHostForTesting => SideChat.SideChatHostForTesting;
