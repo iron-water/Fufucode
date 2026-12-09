@@ -40,7 +40,7 @@ public partial class MainWindow
         Register("perf", "性能监控", "诊断", "", "打开性能分析窗口：概览、启动、全链路 span、时间线与检查器", () =>
         {
             if (!_workbenchPages.ContainsKey("perf")) return Task.CompletedTask;
-            OpenDockPage("perf", DockZone.Right);
+            Dock.OpenDockPage("perf", DockZone.Right);
             FloatingDock.FloatDockPage("perf", preferredWidth: 1180, preferredHeight: 760);
             return Task.CompletedTask;
         }, () => _workbenchPages.ContainsKey("perf") ? null : "未启用性能监控扩展");

@@ -389,21 +389,21 @@ public partial class MainWindow : Window
                     _rightDrawerOpen = viewModel.IsRightPanelOpen;
                     if (_rightDrawerOpen) _leftDrawerOpen = false;
                 }
-                SaveWorkspaceDimensions();
+                Dock.SaveWorkspaceDimensions();
             }
             if (_vm?.IsRightPanelOpen == true)
             {
                 _rightReturnFocus = FocusManager?.GetFocusedElement() as Control;
                 _ = _vm.WorkspacePanel.RefreshAsync();
             }
-            if (!_syncingDockState) ApplyWorkspaceLayout();
+            if (!_syncingDockState) Dock.ApplyWorkspaceLayout();
             if (_vm?.IsRightPanelOpen == false) RestoreFocus(_rightReturnFocus);
         }
 
         if (e.PropertyName == nameof(MainViewModel.CurrentPage))
         {
             UpdatePageHost();
-            ApplyWorkspaceLayout(snap: true);
+            Dock.ApplyWorkspaceLayout(snap: true);
         }
     }
 
@@ -1550,7 +1550,7 @@ public partial class MainWindow : Window
 
             _dialogHost?.Detach();
             _draftDebounce?.Stop();
-            SaveWorkspaceDimensions();
+            Dock.SaveWorkspaceDimensions();
             Graph.SaveWorkModeLayout();
             FloatingDock.DisposeFloatingDocks();
             try { SaveModulePreferences(); }

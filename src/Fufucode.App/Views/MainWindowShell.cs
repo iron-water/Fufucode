@@ -82,8 +82,10 @@ internal interface IMainWindowShell
     List<RealSessionHost> BackgroundHosts { get; }
     CancellationTokenSource BootstrapCts { get; }
     Task BootstrapRealAsync();
+    DockRegionView BottomDock { get; }
     string BranchLabel { get; }
     BrowserControl Browser { get; }
+    bool BrowserFullView { get; }
     void BuildActionSurfaces(WorkbenchAppearance settings);
     void BuildSessionIsland();
     bool CanOpenDockPage(string id);
@@ -107,10 +109,14 @@ internal interface IMainWindowShell
     WorkbenchCustomizationViewModel Customization { get; set; }
     void DetachGraphConversation(string sessionId);
     ExtensionUiDialogHost? DialogHost { get; }
+    int DockContentFreezeGeneration { get; set; }
     WorkbenchLayoutState DockLayout { get; set; }
+    bool DockPageAllowedInMode(string id);
     DockZone? DockTargetAtScreen(PixelPoint screen);
     DockRegionView[] Docks();
     DispatcherTimer? DraftDebounce { get; }
+    Control? DrawerReturnFocus { get; set; }
+    bool DrawerWasVisible { get; set; }
     void DropDockPageAtScreen(string id, PixelPoint screen);
     AppSettingsStore EffectiveSettingsStore { get; }
     AppExtensionHost? ExtensionHostState { get; set; }
@@ -126,9 +132,15 @@ internal interface IMainWindowShell
     string? IdleReal();
     void InitializePerformance(string dataRoot);
     bool IsClosed { get; }
+    bool IsRightDrawerForTesting { get; set; }
     bool IsShortcutCompositionActive();
     bool IsShortcutCompositionActive(Control? focused);
     string? LayoutContext { get; }
+    string LayoutPreferenceKey();
+    TextBlock LayoutStateText { get; }
+    DockRegionView LeftDock { get; }
+    bool LeftDrawerOpen { get; set; }
+    DeadZoneGridSplitter LeftPanelSplitter { get; }
     IEnumerable<Views.WorkbenchPage> ModePages { get; }
     bool ModulePreferencesCanWrite { get; set; }
     void MoveDockPage(string id, DockZone target);
@@ -147,6 +159,8 @@ internal interface IMainWindowShell
     Task OpenProjectAsync();
     AppOptions Options { get; set; }
     MainWindow Owner { get; }
+    TransitioningContentControl PageHost { get; }
+    Grid ParkedPages { get; }
     PerfHostWiring? PerfWiring { get; }
     Features.Plugins.PluginWorkspacePageHost? PluginPageHost { get; set; }
     void PruneDockLayout();
@@ -162,9 +176,15 @@ internal interface IMainWindowShell
     void RenderDockPages();
     void RenderOverview();
     void ResetDockLayout();
+    bool ResizingDock { get; set; }
     bool Restarting { get; }
     void RestoreFocus(Control? control);
     void RestoreGraphDraft(InputViewModel input, string sessionId);
+    DockRegionView RightDock { get; }
+    bool RightDrawerOpen { get; set; }
+    Button RightDrawerScrim { get; }
+    Border RightPanelBorder { get; }
+    DeadZoneGridSplitter RightPanelSplitter { get; }
     bool RouteConfiguredShortcut(KeyEventArgs e, Control? focused);
     void SaveModulePreferences();
     void SaveWorkspaceDimensions();
@@ -174,6 +194,7 @@ internal interface IMainWindowShell
     void SetNotificationPromptVisible(bool visible);
     Views.SettingsPage SettingsPage { get; }
     AppPage SettingsReturnPage { get; set; }
+    Grid ShellGrid { get; }
     ShortcutAction[] ShortcutActions { get; }
     ShortcutManagerViewModel Shortcuts { get; }
     ShortcutsPage ShortcutsPage { get; }
@@ -184,6 +205,7 @@ internal interface IMainWindowShell
     Task ShowTextAsync(string title, string text);
     SideChatModule SideChat { get; }
     ExtensionUiDialogHost? SideDialogHost { get; }
+    Border SidebarBorder { get; }
     ISpeechService Speech { get; }
     bool SpeechInstalled { get; }
     Task StartGraphSideChatAsync();
@@ -194,8 +216,11 @@ internal interface IMainWindowShell
     void SyncPerformanceSettings();
     void SyncSpeechService();
     void SynchronizeAuxiliaryPageVisibility();
+    bool SyncingDockState { get; set; }
+    Border TerminalBorder { get; }
     IWorkspacePage? TerminalPage { get; set; }
     bool TerminalPageVisible { get; set; }
+    DeadZoneGridSplitter TerminalSplitter { get; }
     void ToggleDock(DockZone zone);
     void UpdateDockDropTargetFromScreen(PixelPoint? screen);
     void UpdatePageHost();
@@ -205,4 +230,5 @@ internal interface IMainWindowShell
     AppPage WorkMode { get; }
     WorkbenchPageRegistry WorkbenchPages { get; }
     WorkspacePanelView WorkspacePanel { get; }
+    Grid WorkspaceShell { get; }
 }

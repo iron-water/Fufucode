@@ -28,7 +28,7 @@ public partial class MainWindow
         if (string.IsNullOrWhiteSpace(url)) return false;
         try
         {
-            OpenDockPage("browser", DockZone.Right);
+            Dock.OpenDockPage("browser", DockZone.Right);
             if (!_workbenchPages.ContainsKey("browser")) return false;
             if (_workbenchPages["browser"].Content is not Views.BrowserView view) return false;
 

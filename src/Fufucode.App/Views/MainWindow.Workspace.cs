@@ -48,13 +48,7 @@ public partial class MainWindow
     private readonly Grid _parkedPages = new() { IsVisible = false };
     private IChatSession? _workspaceSession;
     private string? _layoutContext;
-    private bool _applyingWorkspaceLayout;
 
-    /// <summary>下一次布局是否由用户主动开关触发；只有这种布局才做宽度动画。</summary>
-    private bool _animateNextLayout;
-    private DockRegionMotion _leftDockMotion = null!;
-    private DockRegionMotion _rightDockMotion = null!;
-    private DockRegionMotion _bottomDockMotion = null!;
     private bool _browserFullView;
 
     /// <summary>
@@ -65,7 +59,7 @@ public partial class MainWindow
     {
         if (_browserFullView == full) return;
         _browserFullView = full;
-        ApplyWorkspaceLayout(snap: true);
+        Dock.ApplyWorkspaceLayout(snap: true);
     }
     private bool _resizingDock;
     private bool _syncingDockState;
@@ -129,26 +123,26 @@ public partial class MainWindow
 
     private void InitializeWorkspaceShell()
     {
-        _leftDockMotion = new(SidebarBorder, LeftPanelSplitter, (extent, gap) =>
+        Dock.LeftDockMotion = new(SidebarBorder, LeftPanelSplitter, (extent, gap) =>
         {
             ShellGrid.ColumnDefinitions[0].Width = new GridLength(extent);
             ShellGrid.ColumnDefinitions[1].Width = new GridLength(gap);
         });
-        _rightDockMotion = new(RightPanelBorder, RightPanelSplitter, (extent, gap) =>
+        Dock.RightDockMotion = new(RightPanelBorder, RightPanelSplitter, (extent, gap) =>
         {
             WorkspaceShell.ColumnDefinitions[2].Width = new GridLength(extent);
             WorkspaceShell.ColumnDefinitions[1].Width = new GridLength(gap);
         });
-        _bottomDockMotion = new(TerminalBorder, TerminalSplitter, (extent, gap) =>
+        Dock.BottomDockMotion = new(TerminalBorder, TerminalSplitter, (extent, gap) =>
         {
             WorkspaceShell.RowDefinitions[2].Height = new GridLength(extent);
             WorkspaceShell.RowDefinitions[1].Height = new GridLength(gap);
         });
         Closed += (_, _) =>
         {
-            _leftDockMotion.Dispose();
-            _rightDockMotion.Dispose();
-            _bottomDockMotion.Dispose();
+            Dock.LeftDockMotion.Dispose();
+            Dock.RightDockMotion.Dispose();
+            Dock.BottomDockMotion.Dispose();
         };
         ShellGrid.Children.Add(_parkedPages);
         var (files, changes) = WorkspacePanel.TakeDockPages();
@@ -167,55 +161,55 @@ public partial class MainWindow
         _libraryModule = new("builtin.library", "资料库", SetLibraryModuleEnabled);
         _localReviewModule = new("builtin.local-review", "本地审查", LocalReview.SetLocalReviewModuleEnabled);
         Add("sidechat", "侧聊", "Chat", SideChat.CreateSideChatHost());
-        WorkspacePanel.PreviewRequested += () => OpenDockPage("files", DockZone.Right);
-        foreach (var dock in Docks())
+        WorkspacePanel.PreviewRequested += () => Dock.OpenDockPage("files", DockZone.Right);
+        foreach (var dock in Dock.Docks())
         {
             dock.Catalog = _workbenchPages.Values.ToArray();
-            dock.OpenRequested += MoveDockPage;
-            dock.MoveRequested += MoveDockPage;
-            dock.SelectRequested += id => OpenDockPage(id, dock.Zone);
-            dock.CloseRequested += CloseDockPage;
+            dock.OpenRequested += Dock.MoveDockPage;
+            dock.MoveRequested += Dock.MoveDockPage;
+            dock.SelectRequested += id => Dock.OpenDockPage(id, dock.Zone);
+            dock.CloseRequested += Dock.CloseDockPage;
             dock.FloatPageRequested += id => FloatingDock.FloatDockPage(id);
             dock.FloatRegionRequested += () => FloatingDock.FloatDockRegion(dock.Zone);
             dock.PinRequested += id =>
             {
                 if (!_dockLayout.PinnedPages.Remove(id)) _dockLayout.PinnedPages.Add(id);
-                RenderDockPages(); SaveWorkspaceDimensions();
+                Dock.RenderDockPages(); Dock.SaveWorkspaceDimensions();
             };
-            dock.ReorderRequested += (id, index) => { _dockLayout.Reorder(id, index); RenderDockPages(); SaveWorkspaceDimensions(); };
-            dock.HideRequested += ToggleDock;
-            dock.DragPositionChanged += UpdateDockDropTargetFromScreen;
-            dock.PageDragged += DropDockPageAtScreen;
+            dock.ReorderRequested += (id, index) => { _dockLayout.Reorder(id, index); Dock.RenderDockPages(); Dock.SaveWorkspaceDimensions(); };
+            dock.HideRequested += Dock.ToggleDock;
+            dock.DragPositionChanged += Dock.UpdateDockDropTargetFromScreen;
+            dock.PageDragged += Dock.DropDockPageAtScreen;
         }
         LeftDock.Zone = DockZone.Left; RightDock.Zone = DockZone.Right; BottomDock.Zone = DockZone.Bottom;
         Opened += (_, _) =>
         {
             Core.Diagnostics.StartupProbe.Mark("window.opened.docks", "native window shown; re-rendering docks");
-            RenderDockPages();
+            Dock.RenderDockPages();
         };
-        SizeChanged += (_, _) => ApplyWorkspaceLayout(snap: true);
+        SizeChanged += (_, _) => Dock.ApplyWorkspaceLayout(snap: true);
         _chatPage.FindControl<Border>("ComposerCard")!.SizeChanged += (_, e) =>
         {
             if (Math.Abs(e.NewSize.Height - e.PreviousSize.Height) > 0.5 && !_resizingDock)
-                Dispatcher.UIThread.Post(() => ApplyWorkspaceLayout());
+                Dispatcher.UIThread.Post(() => Dock.ApplyWorkspaceLayout());
         };
         foreach (var splitter in new[] { LeftPanelSplitter, RightPanelSplitter, TerminalSplitter })
         {
-            splitter.DragStarted += (_, _) => BeginDockResize();
-            splitter.DragCompleted += (_, _) => { CaptureWorkspaceDimensions(); _resizingDock = false; ApplyWorkspaceLayout(); };
+            splitter.DragStarted += (_, _) => Dock.BeginDockResize();
+            splitter.DragCompleted += (_, _) => { Dock.CaptureWorkspaceDimensions(); _resizingDock = false; Dock.ApplyWorkspaceLayout(); };
             splitter.PointerCaptureLost += (_, _) =>
             {
                 if (!_resizingDock) return;
-                CaptureWorkspaceDimensions(); _resizingDock = false; ApplyWorkspaceLayout();
+                Dock.CaptureWorkspaceDimensions(); _resizingDock = false; Dock.ApplyWorkspaceLayout();
             };
             splitter.AddHandler(KeyDownEvent, (_, e) =>
             {
-                if (e.Key is Key.Left or Key.Right or Key.Up or Key.Down) BeginDockResize();
+                if (e.Key is Key.Left or Key.Right or Key.Up or Key.Down) Dock.BeginDockResize();
             }, RoutingStrategies.Tunnel);
-            splitter.KeyUp += (_, _) => { CaptureWorkspaceDimensions(); _resizingDock = false; ApplyWorkspaceLayout(); };
+            splitter.KeyUp += (_, _) => { Dock.CaptureWorkspaceDimensions(); _resizingDock = false; Dock.ApplyWorkspaceLayout(); };
         }
         AddHandler(KeyDownEvent, OnWorkspaceKeyDown, RoutingStrategies.Tunnel);
-        RenderDockPages();
+        Dock.RenderDockPages();
 
         void Add(string id, string title, string icon, Control control) => _workbenchPages.RegisterCore(id, title, icon, control);
     }
@@ -226,7 +220,7 @@ public partial class MainWindow
     /// </summary>
     internal async Task ShowTurnChangesAsync(string? path)
     {
-        OpenDockPage("changes", DockZone.Right);
+        Dock.OpenDockPage("changes", DockZone.Right);
         if (_vm is not { } vm) return;
         var panel = vm.WorkspacePanel;
         if (panel.SelectedScope != WorkspaceChangeScope.SessionWrites)
@@ -265,10 +259,10 @@ public partial class MainWindow
             _workbenchPages["browser"].Content is BrowserView newView)
         {
             if (_browserPageState is { } state) newView.RestoreState(state);
-            OpenDockPage("browser", _browserDormantZone ?? DockZone.Right);
+            Dock.OpenDockPage("browser", _browserDormantZone ?? DockZone.Right);
         }
         PluginPages.PruneDockLayout();
-        RenderDockPages();
+        Dock.RenderDockPages();
         _actions.RefreshCapabilities();
     }
 
@@ -308,7 +302,7 @@ public partial class MainWindow
     {
         _workbenchPages.SetEnabled("library", enabled, DetachWorkbenchControl);
         PluginPages.PruneDockLayout();
-        RenderDockPages();
+        Dock.RenderDockPages();
         _actions.RefreshCapabilities();
     }
 
@@ -325,135 +319,8 @@ public partial class MainWindow
         }
     }
 
-    private DockRegionView[] Docks() => [LeftDock,RightDock,BottomDock];
-
     /// <summary>收起状态的停靠区没有可见边界，拖拽时用工作区边缘这段宽度承接。</summary>
-    private const double DockEdgeDropWidth = 72;
-
-    private DockZone? DockTargetAt(Point point)
-    {
-        foreach (var (zone, border) in new[] { (DockZone.Left, SidebarBorder), (DockZone.Right, RightPanelBorder), (DockZone.Bottom, TerminalBorder) })
-            if (border.IsEffectivelyVisible && border.TranslatePoint(default, this) is { } location && new Rect(location, border.Bounds.Size).Contains(point))
-                return zone;
-        // 所有区域都已展开时没有额外热点，避免把普通拖放误判成停靠。
-        if (Bounds.Width <= 0 || Bounds.Height <= 0 || point.X < 0 || point.Y < 0 ||
-            point.X > Bounds.Width || point.Y > Bounds.Height) return null;
-        if (DockClosed(DockZone.Left) && point.X is >= 0 and <= DockEdgeDropWidth) return DockZone.Left;
-        if (DockClosed(DockZone.Right) && point.X <= Bounds.Width && point.X >= Bounds.Width - DockEdgeDropWidth) return DockZone.Right;
-        if (DockClosed(DockZone.Bottom) && point.Y <= Bounds.Height && point.Y >= Bounds.Height - DockEdgeDropWidth) return DockZone.Bottom;
-        return null;
-    }
-
-    /// <summary>窄窗左右栏是抽屉，抽屉收起等同停靠区关闭。</summary>
-    private bool DockClosed(DockZone zone) => zone != DockZone.Bottom && Bounds.Width < 1100
-        ? zone == DockZone.Left ? !_leftDrawerOpen : !_rightDrawerOpen
-        : _dockLayout.Hidden[zone];
-
-    /// <summary>拖到收起的停靠区边缘时直接展开，让用户能把页面放进去，而不必先手动开启侧栏。</summary>
-    private void OpenDockZoneForDrop(DockZone zone)
-    {
-        if (!DockClosed(zone)) return;
-        _animateNextLayout = true;
-        if (zone != DockZone.Bottom && Bounds.Width < 1100)
-        { _leftDrawerOpen = zone == DockZone.Left; _rightDrawerOpen = zone == DockZone.Right; }
-        _dockLayout.Hidden[zone] = false;
-        RenderDockPages();
-    }
-
-    internal void UpdateDockDropTarget(Point? point)
-    {
-        var target = point is { } position ? DockTargetAt(position) : null;
-        // 拖动过程中只高亮目标，不重排布局：中途展开区域会重建控件并丢失指针捕获，导致这次拖放失效。
-        foreach (var dock in Docks()) dock.SetDropTarget(target == dock.Zone);
-    }
-
-    /// <summary>屏幕坐标 → 主窗客户区坐标。</summary>
-    private Point ClientFromScreen(PixelPoint screen) => this.PointToClient(screen);
-
-    /// <summary>屏幕坐标直接与各停靠区的屏幕矩形比较，避免跨窗口换算误差把“拖到左栏”误判成空白区。</summary>
-    private DockZone? DockTargetAtScreen(PixelPoint screen)
-    {
-        try { return DockTargetAtScreenCore(screen); }
-        catch (ArgumentException) { return DockTargetAt(ClientFromScreen(screen)); }
-    }
-
-    private DockZone? DockTargetAtScreenCore(PixelPoint screen)
-    {
-        var point = new Point(screen.X, screen.Y);
-        var scaling = RenderScaling > 0 ? RenderScaling : 1;
-        foreach (var (zone, border) in new[] { (DockZone.Left, SidebarBorder), (DockZone.Right, RightPanelBorder), (DockZone.Bottom, TerminalBorder) })
-        {
-            if (!border.IsEffectivelyVisible) continue;
-            var origin = border.PointToScreen(new Point(0, 0));
-            var size = new Size(border.Bounds.Width * scaling, border.Bounds.Height * scaling);
-            if (new Rect(origin.X, origin.Y, size.Width, size.Height).Contains(point)) return zone;
-        }
-        var windowOrigin = Avalonia.VisualExtensions.PointToScreen(this, new Point(0, 0));
-        var windowWidth = Bounds.Width * scaling;
-        var windowHeight = Bounds.Height * scaling;
-        if (screen.X < windowOrigin.X || screen.X > windowOrigin.X + windowWidth ||
-            screen.Y < windowOrigin.Y || screen.Y > windowOrigin.Y + windowHeight) return null;
-        var edge = DockEdgeDropWidth * scaling;
-        if (DockClosed(DockZone.Left) && screen.X >= windowOrigin.X && screen.X <= windowOrigin.X + edge) return DockZone.Left;
-        if (DockClosed(DockZone.Right) && screen.X >= windowOrigin.X + windowWidth - edge && screen.X <= windowOrigin.X + windowWidth) return DockZone.Right;
-        if (DockClosed(DockZone.Bottom) && screen.Y >= windowOrigin.Y + windowHeight - edge && screen.Y <= windowOrigin.Y + windowHeight) return DockZone.Bottom;
-        return null;
-    }
-
-    /// <summary>页签拖动上报的是屏幕坐标，跨窗口拖放也落在同一套命中逻辑里。</summary>
-    internal void UpdateDockDropTargetFromScreen(PixelPoint? screen)
-    {
-        var target = screen is { } point ? DockTargetAtScreen(point) : null;
-        foreach (var dock in Docks()) dock.SetDropTarget(target == dock.Zone);
-    }
-
-    internal void DropDockPage(string id, Point point)
-    {
-        UpdateDockDropTarget(null);
-        if (DockTargetAt(point) is { } zone) MoveDockPageAnimated(id, zone);
-        // 拖到非停靠区：直接变成独立窗口，不再需要栏头按钮。
-        else FloatPageFromDrag(id);
-    }
-
-    internal void DropDockPageAtScreen(string id, PixelPoint screen)
-    {
-        UpdateDockDropTarget(null);
-        if (DockTargetAtScreen(screen) is { } zone) MoveDockPageAnimated(id, zone);
-        else FloatPageFromDrag(id);
-    }
-
-    private void FloatPageFromDrag(string id)
-    {
-        if (!CanOpenDockPage(id) || _dockLayout.FindFloating(id) is not null) return;
-        _animateNextLayout = true;
-        FloatingDock.FloatDockPage(id);
-    }
-
-    /// <summary>拖入停靠区：区域展开 + 页面淡入；来自单页浮动窗时先让窗口淡出再关闭。</summary>
-    private void MoveDockPageAnimated(string id, DockZone zone)
-    {
-        void Commit()
-        {
-            _animateNextLayout = true;
-            MoveDockPage(id, zone);
-            Docks().FirstOrDefault(dock => dock.Zone == zone)?.AnimatePageArrival();
-        }
-        if (_dockLayout.FindFloating(id) is { Pages.Count: 1 } floating &&
-            FloatingDock.Windows.TryGetValue(floating.Id, out var host) && host.Window.IsVisible && !Motion.Reduced)
-        {
-            var window = host.Window;
-            var disposed = false;
-            _ = Motion.AnimateValue(1, 0, Motion.Fast, value => window.Opacity = value, () =>
-            {
-                if (disposed) return;
-                disposed = true;
-                window.Opacity = 1;
-                Commit();
-            });
-            return;
-        }
-        Commit();
-    }
+    internal const double DockEdgeDropWidth = 72;
 
     private void SetBrowserOcclusion(bool value)
     {
@@ -619,7 +486,7 @@ public partial class MainWindow
         _syncingDockState = true;
         try { vm.SetRightPanelOpen(!_dockLayout.Hidden[DockZone.Right]); }
         finally { _syncingDockState = false; }
-        RenderDockPages();
+        Dock.RenderDockPages();
         Fufucode.Core.Diagnostics.StartupProbe.Mark("workspace.dock-render", "dock pages rendered");
         LocalReview.UpdateLocalReviewProject(path);
         // 所有可选页面安装状态统一由插件市场管理；设置不再维护第二套模块开关。
@@ -677,338 +544,23 @@ public partial class MainWindow
         if (_syncingDockState || FloatingDock.RenderingDockPages) return;
         // A selection, shell exit or clipboard capability change is not a request to open a page.
         var placed = _dockLayout.Find("terminal") is not null || _dockLayout.FindFloating("terminal") is not null;
-        if (_terminalPageVisible && !placed) OpenDockPage("terminal", DockZone.Bottom);
-        else if (!_terminalPageVisible && placed) CloseDockPage("terminal");
-    }
-
-    internal void OpenDockPage(string id, DockZone target)
-    {
-        if (!CanOpenDockPage(id)) return;
-        _dockLayout.Open(id,target);
-        if (Bounds.Width < 1100 && _dockLayout.Find(id) is { } drawer && drawer != DockZone.Bottom)
-        { _leftDrawerOpen = drawer == DockZone.Left; _rightDrawerOpen = drawer == DockZone.Right; }
-        RenderDockPages(); SaveWorkspaceDimensions();
-        if (id == "terminal") _terminalPage?.Show();
-    }
-
-    internal void MoveDockPage(string id, DockZone target)
-    {
-        if (!CanOpenDockPage(id)) return;
-        _dockLayout.Move(id,target);
-        if (Bounds.Width < 1100 && target != DockZone.Bottom)
-        { _leftDrawerOpen = target == DockZone.Left; _rightDrawerOpen = target == DockZone.Right; }
-        RenderDockPages(); SaveWorkspaceDimensions();
-        if (id == "terminal") _terminalPage?.Show();
-    }
-
-    private void CloseDockPage(string id)
-    {
-        CloseDockPageCore(id);
-    }
-    internal void CloseDockPageForTesting(string id) => CloseDockPageCore(id);
-    private void CloseDockPageCore(string id)
-    {
-        // Closing a workspace page only removes its view, never kills the project-owned terminal.
-        var zone = _dockLayout.Find(id);
-        _dockLayout.Close(id);
-        if (id == "terminal" && _dockLayout.Find(id) is null && _dockLayout.FindFloating(id) is null) _terminalPage?.Hide();
-        if (zone is not null && _dockLayout.Pages.TryGetValue(zone.Value, out var pages) && pages.Count == 0) _dockLayout.Hidden[zone.Value] = true;
-        RenderDockPages(); SaveWorkspaceDimensions();
-    }
-
-    internal void ToggleDockForTesting(DockZone zone) => ToggleDock(zone);
-    private void ToggleDock(DockZone zone)
-    {
-        // 设置页占满工作区，三区被强制隐藏；在这里只翻 Hidden 不会产生任何可见变化，
-        // 用户看到的就是“点了没反应”。先把工作区切回来，再执行真正的开关。
-        if (_vm?.IsSettingsPage == true)
-        {
-            _ = ToggleDockFromSettingsAsync(zone);
-            return;
-        }
-        _animateNextLayout = true;
-        if (zone != DockZone.Bottom && Bounds.Width < 1100)
-        {
-            var opening = zone == DockZone.Left ? !_leftDrawerOpen : !_rightDrawerOpen;
-            _leftDrawerOpen = opening && zone == DockZone.Left;
-            _rightDrawerOpen = opening && zone == DockZone.Right;
-            _dockLayout.Hidden[zone] = !opening;
-            RefreshDockVisibility(); SaveWorkspaceDimensions();
-            return;
-        }
-        // Hidden 表达开关意图；关闭动画结束前面板仍可见，不能把它当作仍需关闭。
-        // 空右栏直接显示添加页面入口，不恢复用户已经关闭的页签。
-        // 插件直接挂载的可见空面板则仍可正常收起。
-        var border = zone switch
-        {
-            DockZone.Left => SidebarBorder,
-            DockZone.Right => RightPanelBorder,
-            _ => TerminalBorder,
-        };
-        var isOpen = !_dockLayout.Hidden[zone] &&
-            (_dockLayout.Pages[zone].Count > 0 || border.IsVisible);
-        if (isOpen) _dockLayout.Hidden[zone] = true;
-        else _dockLayout.Hidden[zone] = false;
-        RefreshDockVisibility(); SaveWorkspaceDimensions();
-    }
-
-    /// <summary>在设置页点停靠区开关：先回到对话工作区，并直接打开该区域的页签。
-    /// 设置页会把三区强制隐藏，此时按可见性翻转只会关掉逻辑上的开态，用户看到的仍是“没反应”。</summary>
-    private async Task ToggleDockFromSettingsAsync(DockZone zone)
-    {
-        await NavigateWorkspaceAsync(_settingsReturnPage);
-        if (_vm?.IsSettingsPage == true) return;
-        _animateNextLayout = true;
-        _dockLayout.Hidden[zone] = false;
-        if (zone != DockZone.Bottom && Bounds.Width < 1100)
-        {
-            _leftDrawerOpen = zone == DockZone.Left;
-            _rightDrawerOpen = zone == DockZone.Right;
-        }
-        RenderDockPages();
-        SaveWorkspaceDimensions();
+        if (_terminalPageVisible && !placed) Dock.OpenDockPage("terminal", DockZone.Bottom);
+        else if (!_terminalPageVisible && placed) Dock.CloseDockPage("terminal");
     }
 
     /// <summary>纯开关不重建页签或搬移页面；三区共用同一显隐刷新路径。</summary>
     private int _dockContentFreezeGeneration;
 
-    private void FreezeCentralLayoutDuringDockMotion()
-    {
-        if (Views.Motion.Reduced || MemoryProfile.DisableVisualEffects || PageHost.Bounds.Width <= 0) return;
-        var generation = ++_dockContentFreezeGeneration;
-        PageHost.Width = PageHost.Bounds.Width;
-        PageHost.Height = PageHost.Bounds.Height;
-        PageHost.HorizontalAlignment = HorizontalAlignment.Left;
-        PageHost.VerticalAlignment = VerticalAlignment.Top;
-        DispatcherTimer.RunOnce(Release, Views.Motion.StandardDuration + TimeSpan.FromMilliseconds(32));
-        void Release()
-        {
-            if (generation != _dockContentFreezeGeneration) return;
-            if (_leftDockMotion.IsAnimating || _rightDockMotion.IsAnimating || _bottomDockMotion.IsAnimating)
-            {
-                DispatcherTimer.RunOnce(Release, TimeSpan.FromMilliseconds(16));
-                return;
-            }
-            PageHost.ClearValue(WidthProperty);
-            PageHost.ClearValue(HeightProperty);
-            PageHost.ClearValue(HorizontalAlignmentProperty);
-            PageHost.ClearValue(VerticalAlignmentProperty);
-        }
-    }
-
-    private void RefreshDockVisibility()
-    {
-        FreezeCentralLayoutDuringDockMotion();
-        _syncingDockState = true;
-        try { _vm?.SetRightPanelOpen(!_dockLayout.Hidden[DockZone.Right]); }
-        finally { _syncingDockState = false; }
-        NoticeDelivery.SynchronizeAuxiliaryPageVisibility();
-        NoticeDelivery.RefreshNotificationChannel();
-        ApplyWorkspaceLayout();
-    }
-
-    private void RenderDockPages()
-    {
-        if (FloatingDock.RenderingDockPages) return;
-        FloatingDock.RenderingDockPages = true;
-        try
-        {
-            NoticeDelivery.SeedNotificationMigration();
-            _dockLayout.Normalize(_workbenchPages.KnownPageIds.Where(DockPageAllowedInMode));
-            FloatingDock.SynchronizeFloatingHosts();
-            foreach (var dock in FloatingDock.AllDockHosts()) dock.Catalog = ModePages.ToArray();
-            foreach (var dock in FloatingDock.AllDockHosts()) dock.ReleasePages(_dockLayout);
-            foreach (var page in _workbenchPages.Values)
-            {
-                if (_dockLayout.Find(page.Id) is null && _dockLayout.FindFloating(page.Id) is null)
-                {
-                    if (!_parkedPages.Children.Contains(page.Content)) _parkedPages.Children.Add(page.Content);
-                }
-                else _parkedPages.Children.Remove(page.Content);
-            }
-            foreach (var dock in FloatingDock.AllDockHosts()) dock.Render(_dockLayout);
-            NoticeDelivery.RefreshNotificationChannel();
-            FloatingDock.RenderFloatingWindows();
-            NoticeDelivery.SynchronizeAuxiliaryPageVisibility();
-            _syncingDockState = true;
-            try
-            {
-                _vm?.SetRightPanelOpen(!_dockLayout.Hidden[DockZone.Right]);
-            }
-            finally { _syncingDockState = false; }
-            ApplyWorkspaceLayout();
-        }
-        finally { FloatingDock.RenderingDockPages = false; }
-    }
-
-    private void BeginDockResize()
-    {
-        if (_resizingDock) return;
-        ApplyWorkspaceLayout(snap: true);
-        _resizingDock = true;
-    }
-
-    private void ApplyWorkspaceLayout(bool snap = false)
-    {
-        if (_applyingWorkspaceLayout || _resizingDock || _closed) return;
-        // 重复刷新保留当前动画；窗口缩放、页面切换与拖动前才取消并落到终态。
-        var shouldAnimate = _animateNextLayout;
-        _animateNextLayout = false;
-        _applyingWorkspaceLayout = true;
-        try
-        {
-            // 动画只能从"当前实际宽度"出发，否则会先跳到目标再回跳。
-            var currentLeftWidth = ShellGrid.ColumnDefinitions[0].ActualWidth;
-            var currentRightWidth = WorkspaceShell.ColumnDefinitions[2].ActualWidth;
-            var currentBottomHeight = WorkspaceShell.RowDefinitions[2].ActualHeight;
-            var width = Bounds.Width > 0 ? Bounds.Width : Width;
-            var settings = _vm?.IsSettingsPage == true;
-            var narrow = width < 1100;
-
-            // 保持标准 Grid 空间划分：各区域各占一格，互不遮挡，绝不重叠穿模。
-            var left = !settings && (narrow ? _leftDrawerOpen : !_dockLayout.Hidden[DockZone.Left]);
-            var leftWidth = Math.Clamp(_dockLayout.LeftWidth, 200, Math.Max(200, width - 750));
-            var targetLeftWidth = left && !narrow ? leftWidth : 0;
-            if (narrow) _leftDockMotion.SetDrawer(left, shouldAnimate, snap || settings);
-            else _leftDockMotion.SetDocked(targetLeftWidth, currentLeftWidth,
-                ShellGrid.ColumnDefinitions[1].ActualWidth, left, shouldAnimate, snap || settings);
-            Grid.SetColumn(SidebarBorder, 0);
-            Grid.SetColumnSpan(SidebarBorder, narrow ? 3 : 1);
-            SidebarBorder.ZIndex = narrow ? 12 : 0;
-            SidebarBorder.HorizontalAlignment = narrow ? HorizontalAlignment.Left : HorizontalAlignment.Stretch;
-            SidebarBorder.Width = narrow ? _dockLayout.LeftWidth : double.NaN;
-            if (narrow && SidebarBorder.IsVisible) SidebarBorder.Margin = DrawerBand();
-            else SidebarBorder.ClearValue(Layoutable.MarginProperty);
-
-            Grid.SetColumn(LeftPanelSplitter, 1);
-            Grid.SetColumnSpan(LeftPanelSplitter, 1);
-            LeftPanelSplitter.Margin = new Thickness(-8, 0);
-            LeftPanelSplitter.Width = DockSplitterHitSize;
-            LeftPanelSplitter.HorizontalAlignment = HorizontalAlignment.Center;
-            LeftPanelSplitter.ZIndex = 5;
-
-            Grid.SetColumn(WorkspaceShell, 2);
-            Grid.SetColumnSpan(WorkspaceShell, 1);
-
-            var available = width - (left && !narrow ? leftWidth + DockSplitterSize : 0);
-            var right = !settings && (narrow ? _rightDrawerOpen : !_dockLayout.Hidden[DockZone.Right]);
-            IsRightDrawerForTesting = narrow;
-            var rightWidth = Math.Clamp(_dockLayout.RightWidth, 32, Math.Max(32, available - 32));
-
-            WorkspaceShell.ColumnDefinitions[0].Width = new GridLength(1, GridUnitType.Star);
-            var targetRightWidth = right && !IsRightDrawerForTesting ? rightWidth : 0;
-            if (narrow) _rightDockMotion.SetDrawer(right, shouldAnimate, snap || settings);
-            else _rightDockMotion.SetDocked(targetRightWidth, currentRightWidth,
-                WorkspaceShell.ColumnDefinitions[1].ActualWidth, right, shouldAnimate, snap || settings);
-            RightDrawerScrim.IsVisible = right && IsRightDrawerForTesting;
-
-            Grid.SetColumn(RightPanelBorder, IsRightDrawerForTesting ? 0 : 2);
-            Grid.SetColumnSpan(RightPanelBorder, IsRightDrawerForTesting ? 3 : 1);
-            Grid.SetRow(RightPanelBorder, 0);
-            Grid.SetRowSpan(RightPanelBorder, IsRightDrawerForTesting ? 1 : 3);
-            RightPanelBorder.ZIndex = IsRightDrawerForTesting ? 12 : 0;
-            RightPanelBorder.HorizontalAlignment = IsRightDrawerForTesting ? HorizontalAlignment.Right : HorizontalAlignment.Stretch;
-            RightPanelBorder.Width = IsRightDrawerForTesting ? rightWidth : double.NaN;
-            if (IsRightDrawerForTesting && RightPanelBorder.IsVisible) RightPanelBorder.Margin = DrawerBand();
-            else RightPanelBorder.ClearValue(Layoutable.MarginProperty);
-
-            RightDrawerScrim.Margin = RightPanelBorder.Margin;
-            Grid.SetColumn(RightPanelSplitter, 1);
-            Grid.SetColumnSpan(RightPanelSplitter, 1);
-            RightPanelSplitter.Margin = new Thickness(-8, 0);
-            RightPanelSplitter.Width = DockSplitterHitSize;
-            RightPanelSplitter.HorizontalAlignment = HorizontalAlignment.Center;
-            RightPanelSplitter.ZIndex = 5;
-
-            var bottom = !settings && !_dockLayout.Hidden[DockZone.Bottom];
-            var height = WorkspaceShell.Bounds.Height > 0 ? WorkspaceShell.Bounds.Height : Height - 74;
-            var bottomHeight = Math.Clamp(_dockLayout.BottomHeight, 160, Math.Max(160, height - 360));
-            WorkspaceShell.RowDefinitions[0].Height = new GridLength(1, GridUnitType.Star);
-            var targetBottomHeight = bottom ? bottomHeight : 0;
-            _bottomDockMotion.SetDocked(targetBottomHeight, currentBottomHeight,
-                WorkspaceShell.RowDefinitions[1].ActualHeight, bottom, shouldAnimate, snap || settings);
-            TerminalBorder.Height = double.NaN;
-            TerminalBorder.VerticalAlignment = VerticalAlignment.Stretch;
-            Grid.SetColumn(TerminalBorder, 0);
-            Grid.SetRow(TerminalBorder, 2);
-            Grid.SetRowSpan(TerminalBorder, 1);
-            TerminalBorder.ZIndex = 0;
-            TerminalBorder.ClearValue(Layoutable.MarginProperty);
-
-            Grid.SetColumn(TerminalSplitter, 0);
-            Grid.SetRow(TerminalSplitter, 1);
-            Grid.SetRowSpan(TerminalSplitter, 1);
-            TerminalSplitter.Margin = new Thickness(0, -8);
-            TerminalSplitter.Height = DockSplitterHitSize;
-            TerminalSplitter.VerticalAlignment = VerticalAlignment.Center;
-            TerminalSplitter.ZIndex = 5;
-
-            var drawerVisible = narrow && (left || right);
-            if (drawerVisible && !_drawerWasVisible)
-                _drawerReturnFocus = FocusManager?.GetFocusedElement() as Control;
-            else if (!drawerVisible && _drawerWasVisible)
-            {
-                RestoreFocus(_drawerReturnFocus);
-                _drawerReturnFocus = null;
-            }
-            _drawerWasVisible = drawerVisible;
-
-            if (_browserFullView && right && _dockLayout.Find("browser") == DockZone.Right)
-            {
-                // 浏览器全宽：盖住聊天与终端，只保留左侧导航栏；controller 仍挂在原右栏宿主里。
-                Grid.SetColumn(RightPanelBorder, 0);
-                Grid.SetColumnSpan(RightPanelBorder, 3);
-                Grid.SetRowSpan(RightPanelBorder, 3);
-                RightPanelBorder.ZIndex = 12;
-                RightPanelBorder.IsVisible = true;
-                RightPanelBorder.Width = double.NaN;
-                RightPanelBorder.HorizontalAlignment = HorizontalAlignment.Stretch;
-                RightPanelBorder.Margin = default;
-                RightPanelSplitter.IsVisible = false;
-                RightDrawerScrim.IsVisible = false;
-            }
-        }
-        finally { _applyingWorkspaceLayout = false; }
-    }
-
-    private Thickness DrawerBand() => _vm?.IsChatPage == true ? new(0, _chatPage.HeaderBandHeight, 0, _chatPage.BottomReserveHeight) : default;
-
-    private void CaptureWorkspaceDimensions()
-    {
-        if (!_leftDockMotion.IsAnimating && !_dockLayout.Hidden[DockZone.Left] && SidebarBorder.IsVisible && Bounds.Width >= 1100)
-            _dockLayout.LeftWidth = ShellGrid.ColumnDefinitions[0].ActualWidth;
-        if (!_rightDockMotion.IsAnimating && !_dockLayout.Hidden[DockZone.Right] && RightPanelBorder.IsVisible && !IsRightDrawerForTesting && !_browserFullView)
-            _dockLayout.RightWidth = WorkspaceShell.ColumnDefinitions[2].ActualWidth;
-        if (!_bottomDockMotion.IsAnimating && !_dockLayout.Hidden[DockZone.Bottom] && TerminalBorder.IsVisible)
-            _dockLayout.BottomHeight = WorkspaceShell.RowDefinitions[2].ActualHeight;
-        SaveWorkspaceDimensions();
-    }
-
-    private void SaveWorkspaceDimensions()
-    {
-        if (Graph.GraphEntryPending) return;
-        Graph.SaveWorkModeLayout();
-        _customization?.SynchronizeLayout(_dockLayout);
-        if (_host is null) { LayoutStateText.Text = "演示布局 · 当前窗口"; return; }
-        try { _host.Manager.Metadata.SetPreference(LayoutPreferenceKey(),_dockLayout.Serialize()); LayoutStateText.Text = "布局已保存"; }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
-        { LayoutStateText.Text = "布局保存失败"; _vm?.Timeline.AddNotification("布局保存失败：" + error.Message); }
-    }
-
     private void OnWorkspaceKeyDown(object? sender, KeyEventArgs e)
     {
         if (Views.TableLightboxOverlay.IsOpen(this)) return;
-        if (e.Key == Key.Escape && Docks().Select(dock => dock.CancelDrag()).ToArray().Any(canceled => canceled))
-        { UpdateDockDropTarget(null); e.Handled = true; return; }
+        if (e.Key == Key.Escape && Dock.Docks().Select(dock => dock.CancelDrag()).ToArray().Any(canceled => canceled))
+        { Dock.UpdateDockDropTarget(null); e.Handled = true; return; }
         if (Overlays.HandleGlobalShortcut(e)) { e.Handled = true; return; }
-        if (e.Key == Key.Escape && _leftDrawerOpen) { ToggleDock(DockZone.Left); e.Handled = true; }
-        else if (e.Key == Key.Escape && IsRightDrawerForTesting && _rightDrawerOpen) { ToggleDock(DockZone.Right); e.Handled = true; }
+        if (e.Key == Key.Escape && _leftDrawerOpen) { Dock.ToggleDock(DockZone.Left); e.Handled = true; }
+        else if (e.Key == Key.Escape && IsRightDrawerForTesting && _rightDrawerOpen) { Dock.ToggleDock(DockZone.Right); e.Handled = true; }
     }
 
-    private void ToggleSidebar_Click(object? sender, RoutedEventArgs e) => ToggleDock(DockZone.Left);
-    private void ToggleTerminal_Click(object? sender, RoutedEventArgs e) => ToggleDock(DockZone.Bottom);
-    private void ToggleRightDock_Click(object? sender, RoutedEventArgs e) => ToggleDock(DockZone.Right);
-    private void CloseRightDrawer_Click(object? sender, RoutedEventArgs e) => ToggleDock(DockZone.Right);
     private void ToggleTheme_Click(object? sender, RoutedEventArgs e)
     {
         // 明暗主题和设置页“主题”必须是同一份外观主题：统一写 ui.json，再由 Appearance.ApplyCustomization
@@ -1018,7 +570,5 @@ public partial class MainWindow
         var next = ActualThemeVariant == Avalonia.Styling.ThemeVariant.Dark ? "light" : "dark";
         _customization.Change(settings => settings with { Theme = next });
     }
-    internal void ResetDockLayout() { _leftDrawerOpen = _rightDrawerOpen = false; _dockLayout = new() { NotificationMigrationApplied = true }; RenderDockPages(); SaveWorkspaceDimensions(); }
-    private void ResetLayout_Click(object? sender, RoutedEventArgs e) => ResetDockLayout();
     private void RestoreFocus(Control? control) => Dispatcher.UIThread.Post(() => { if (!_closed && control?.IsEffectivelyVisible == true) control.Focus(); });
 }

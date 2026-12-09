@@ -49,7 +49,7 @@ public partial class MainWindow
         return null;
     }
 
-    internal void RefreshModeLayoutForTesting() => RenderDockPages();
+    internal void RefreshModeLayoutForTesting() => Dock.RenderDockPages();
 
     private void RefreshWorkModeSurfaces()
     {

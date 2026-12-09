@@ -73,6 +73,9 @@ public partial class MainWindow : IMainWindowShell
     private WorkbenchCommands? _commands;
     internal WorkbenchCommands Commands => _commands ??= new(this);
 
+    private DockWorkspace? _dock;
+    internal DockWorkspace Dock => _dock ??= new(this);
+
     private FloatingDocks? _floatingDock;
     internal FloatingDocks FloatingDock => _floatingDock ??= new(this);
 
@@ -99,6 +102,17 @@ public partial class MainWindow : IMainWindowShell
 
     internal BrowserSettingsViewModel BrowserSettingsForTesting => Browser.BrowserSettingsForTesting;
     internal void PreviewArtifact(string path) => Commands.PreviewArtifact(path);
+    internal void CloseDockPageForTesting(string id) => Dock.CloseDockPageForTesting(id);
+    private void CloseRightDrawer_Click(object? sender, RoutedEventArgs e) => Dock.CloseRightDrawer_Click(sender, e);
+    internal void DropDockPageAtScreen(string id, PixelPoint screen) => Dock.DropDockPageAtScreen(id, screen);
+    internal void MoveDockPage(string id, DockZone target) => Dock.MoveDockPage(id, target);
+    internal void OpenDockPage(string id, DockZone target) => Dock.OpenDockPage(id, target);
+    internal void ResetDockLayout() => Dock.ResetDockLayout();
+    internal void ToggleDockForTesting(DockZone zone) => Dock.ToggleDockForTesting(zone);
+    private void ToggleRightDock_Click(object? sender, RoutedEventArgs e) => Dock.ToggleRightDock_Click(sender, e);
+    private void ToggleSidebar_Click(object? sender, RoutedEventArgs e) => Dock.ToggleSidebar_Click(sender, e);
+    private void ToggleTerminal_Click(object? sender, RoutedEventArgs e) => Dock.ToggleTerminal_Click(sender, e);
+    internal void UpdateDockDropTargetFromScreen(PixelPoint? screen) => Dock.UpdateDockDropTargetFromScreen(screen);
     internal void DockFloatingRegion(string id, DockZone? destination) => FloatingDock.DockFloatingRegion(id, destination);
     internal string? FloatDockPage(string id, double? preferredWidth, double? preferredHeight) => FloatingDock.FloatDockPage(id, preferredWidth, preferredHeight);
     internal string? FloatDockRegion(DockZone zone) => FloatingDock.FloatDockRegion(zone);
@@ -127,9 +141,9 @@ public partial class MainWindow : IMainWindowShell
     Task<string> IMainWindowShell.AcceptBrowserReferenceAsync(BrowserChatReference reference) => AcceptBrowserReferenceAsync(reference);
     AppActionRegistry IMainWindowShell.Actions => _actions;
     GraphWorkMode.GraphWorkspace? IMainWindowShell.ActiveGraphWorkspace => Graph.Workspace;
-    bool IMainWindowShell.AnimateNextLayout { get => _animateNextLayout; set => _animateNextLayout = value; }
+    bool IMainWindowShell.AnimateNextLayout { get => Dock.AnimateNextLayout; set => Dock.AnimateNextLayout = value; }
     CustomizationModule IMainWindowShell.Appearance => Appearance;
-    void IMainWindowShell.ApplyWorkspaceLayout(bool snap) => ApplyWorkspaceLayout(snap);
+    void IMainWindowShell.ApplyWorkspaceLayout(bool snap) => Dock.ApplyWorkspaceLayout(snap);
     Features.Archive.ArchivePage? IMainWindowShell.ArchivePage => _archivePage;
     Task<ProjectTrustDecision?> IMainWindowShell.AskTrustAsync(ProjectTrustStatus status) => AskTrustAsync(status);
     void IMainWindowShell.AttachComputerCursorOverlay() => AttachComputerCursorOverlay();
@@ -140,8 +154,10 @@ public partial class MainWindow : IMainWindowShell
     List<RealSessionHost> IMainWindowShell.BackgroundHosts => _backgroundHosts;
     CancellationTokenSource IMainWindowShell.BootstrapCts => _bootstrapCts;
     Task IMainWindowShell.BootstrapRealAsync() => BootstrapRealAsync();
+    DockRegionView IMainWindowShell.BottomDock => BottomDock;
     string IMainWindowShell.BranchLabel => Commands.BranchLabel;
     BrowserControl IMainWindowShell.Browser => Browser;
+    bool IMainWindowShell.BrowserFullView => _browserFullView;
     void IMainWindowShell.BuildActionSurfaces(WorkbenchAppearance settings) => Appearance.BuildActionSurfaces(settings);
     void IMainWindowShell.BuildSessionIsland() => BuildSessionIsland();
     bool IMainWindowShell.CanOpenDockPage(string id) => CanOpenDockPage(id);
@@ -150,7 +166,7 @@ public partial class MainWindow : IMainWindowShell
     Views.ChatPage IMainWindowShell.ChatPage => _chatPage;
     void IMainWindowShell.CheckSchedules(object? sender, EventArgs e) => CheckSchedules(sender, e);
     Grid IMainWindowShell.ChromeRoot => ChromeRoot;
-    void IMainWindowShell.CloseDockPage(string id) => CloseDockPage(id);
+    void IMainWindowShell.CloseDockPage(string id) => Dock.CloseDockPage(id);
     Task<bool> IMainWindowShell.ConfirmLeaveSettingsAsync() => ConfirmLeaveSettingsAsync();
     Border IMainWindowShell.CornerNotice => CornerNotice;
     PathIcon IMainWindowShell.CornerNoticeIcon => CornerNoticeIcon;
@@ -165,11 +181,15 @@ public partial class MainWindow : IMainWindowShell
     WorkbenchCustomizationViewModel IMainWindowShell.Customization { get => _customization; set => _customization = value; }
     void IMainWindowShell.DetachGraphConversation(string sessionId) => Graph.DetachGraphConversation(sessionId);
     ExtensionUiDialogHost? IMainWindowShell.DialogHost => _dialogHost;
+    int IMainWindowShell.DockContentFreezeGeneration { get => _dockContentFreezeGeneration; set => _dockContentFreezeGeneration = value; }
     WorkbenchLayoutState IMainWindowShell.DockLayout { get => _dockLayout; set => _dockLayout = value; }
-    DockZone? IMainWindowShell.DockTargetAtScreen(PixelPoint screen) => DockTargetAtScreen(screen);
-    DockRegionView[] IMainWindowShell.Docks() => Docks();
+    bool IMainWindowShell.DockPageAllowedInMode(string id) => DockPageAllowedInMode(id);
+    DockZone? IMainWindowShell.DockTargetAtScreen(PixelPoint screen) => Dock.DockTargetAtScreen(screen);
+    DockRegionView[] IMainWindowShell.Docks() => Dock.Docks();
     DispatcherTimer? IMainWindowShell.DraftDebounce => _draftDebounce;
-    void IMainWindowShell.DropDockPageAtScreen(string id, PixelPoint screen) => DropDockPageAtScreen(id, screen);
+    Control? IMainWindowShell.DrawerReturnFocus { get => _drawerReturnFocus; set => _drawerReturnFocus = value; }
+    bool IMainWindowShell.DrawerWasVisible { get => _drawerWasVisible; set => _drawerWasVisible = value; }
+    void IMainWindowShell.DropDockPageAtScreen(string id, PixelPoint screen) => Dock.DropDockPageAtScreen(id, screen);
     AppSettingsStore IMainWindowShell.EffectiveSettingsStore => EffectiveSettingsStore;
     AppExtensionHost? IMainWindowShell.ExtensionHostState { get => _extensionHost; set => _extensionHost = value; }
     FloatingDocks IMainWindowShell.FloatingDock => FloatingDock;
@@ -184,12 +204,18 @@ public partial class MainWindow : IMainWindowShell
     string? IMainWindowShell.IdleReal() => IdleReal();
     void IMainWindowShell.InitializePerformance(string dataRoot) => InitializePerformance(dataRoot);
     bool IMainWindowShell.IsClosed => _closed;
+    bool IMainWindowShell.IsRightDrawerForTesting { get => IsRightDrawerForTesting; set => IsRightDrawerForTesting = value; }
     bool IMainWindowShell.IsShortcutCompositionActive() => IsShortcutCompositionActive();
     bool IMainWindowShell.IsShortcutCompositionActive(Control? focused) => IsShortcutCompositionActive(focused);
     string? IMainWindowShell.LayoutContext => _layoutContext;
+    string IMainWindowShell.LayoutPreferenceKey() => LayoutPreferenceKey();
+    TextBlock IMainWindowShell.LayoutStateText => LayoutStateText;
+    DockRegionView IMainWindowShell.LeftDock => LeftDock;
+    bool IMainWindowShell.LeftDrawerOpen { get => _leftDrawerOpen; set => _leftDrawerOpen = value; }
+    DeadZoneGridSplitter IMainWindowShell.LeftPanelSplitter => LeftPanelSplitter;
     IEnumerable<Views.WorkbenchPage> IMainWindowShell.ModePages => ModePages;
     bool IMainWindowShell.ModulePreferencesCanWrite { get => _modulePreferencesCanWrite; set => _modulePreferencesCanWrite = value; }
-    void IMainWindowShell.MoveDockPage(string id, DockZone target) => MoveDockPage(id, target);
+    void IMainWindowShell.MoveDockPage(string id, DockZone target) => Dock.MoveDockPage(id, target);
     Task IMainWindowShell.NameSessionAfterFirstTurnAsync(MainViewModel vm) => NameSessionAfterFirstTurnAsync(vm);
     Task IMainWindowShell.NavigateWorkspaceAsync(AppPage page) => NavigateWorkspaceAsync(page);
     string? IMainWindowShell.NavigationReady() => NavigationReady();
@@ -200,11 +226,13 @@ public partial class MainWindow : IMainWindowShell
     Views.NotificationCenterView IMainWindowShell.NotificationsView => Overlays.NotificationsView;
     void IMainWindowShell.OnCustomizedTurnSettled(MainViewModel vm) => OnCustomizedTurnSettled(vm);
     void IMainWindowShell.OnPluginPageStateChanged(object? sender, EventArgs e) => OnPluginPageStateChanged(sender, e);
-    void IMainWindowShell.OpenDockPage(string id, DockZone target) => OpenDockPage(id, target);
+    void IMainWindowShell.OpenDockPage(string id, DockZone target) => Dock.OpenDockPage(id, target);
     Task IMainWindowShell.OpenExtensionMarketAsync() => OpenExtensionMarketAsync();
     Task IMainWindowShell.OpenProjectAsync() => OpenProjectAsync();
     AppOptions IMainWindowShell.Options { get => _options; set => _options = value; }
     MainWindow IMainWindowShell.Owner => this;
+    TransitioningContentControl IMainWindowShell.PageHost => PageHost;
+    Grid IMainWindowShell.ParkedPages => _parkedPages;
     PerfHostWiring? IMainWindowShell.PerfWiring => _perfWiring;
     Features.Plugins.PluginWorkspacePageHost? IMainWindowShell.PluginPageHost { get => _pluginPageHost; set => _pluginPageHost = value; }
     void IMainWindowShell.PruneDockLayout() => PluginPages.PruneDockLayout();
@@ -216,21 +244,28 @@ public partial class MainWindow : IMainWindowShell
     void IMainWindowShell.Register(string id, string title, string group, string shortcut, string description, Func<Task> action, Func<string?>? disabled, bool hideWhenUnavailable) => Register(id, title, group, shortcut, description, action, disabled, hideWhenUnavailable);
     void IMainWindowShell.RegisterBrowserActions() => RegisterBrowserActions();
     void IMainWindowShell.RegisterWorkbenchActions() => Commands.RegisterWorkbenchActions();
-    void IMainWindowShell.RenderDockPages() => RenderDockPages();
+    void IMainWindowShell.RenderDockPages() => Dock.RenderDockPages();
     void IMainWindowShell.RenderOverview() => RenderOverview();
-    void IMainWindowShell.ResetDockLayout() => ResetDockLayout();
+    void IMainWindowShell.ResetDockLayout() => Dock.ResetDockLayout();
+    bool IMainWindowShell.ResizingDock { get => _resizingDock; set => _resizingDock = value; }
     bool IMainWindowShell.Restarting => _restarting;
     void IMainWindowShell.RestoreFocus(Control? control) => RestoreFocus(control);
     void IMainWindowShell.RestoreGraphDraft(InputViewModel input, string sessionId) => Graph.RestoreGraphDraft(input, sessionId);
+    DockRegionView IMainWindowShell.RightDock => RightDock;
+    bool IMainWindowShell.RightDrawerOpen { get => _rightDrawerOpen; set => _rightDrawerOpen = value; }
+    Button IMainWindowShell.RightDrawerScrim => RightDrawerScrim;
+    Border IMainWindowShell.RightPanelBorder => RightPanelBorder;
+    DeadZoneGridSplitter IMainWindowShell.RightPanelSplitter => RightPanelSplitter;
     bool IMainWindowShell.RouteConfiguredShortcut(KeyEventArgs e, Control? focused) => RouteConfiguredShortcut(e, focused);
     void IMainWindowShell.SaveModulePreferences() => SaveModulePreferences();
-    void IMainWindowShell.SaveWorkspaceDimensions() => SaveWorkspaceDimensions();
+    void IMainWindowShell.SaveWorkspaceDimensions() => Dock.SaveWorkspaceDimensions();
     SessionManagementCommands IMainWindowShell.Sessions => Sessions;
     SessionOverview IMainWindowShell.SessionsOverview => SessionsOverview;
     void IMainWindowShell.SetBrowserOcclusion(bool value) => SetBrowserOcclusion(value);
     void IMainWindowShell.SetNotificationPromptVisible(bool visible) => Overlays.SetNotificationPromptVisible(visible);
     Views.SettingsPage IMainWindowShell.SettingsPage => _settingsPage;
     AppPage IMainWindowShell.SettingsReturnPage { get => _settingsReturnPage; set => _settingsReturnPage = value; }
+    Grid IMainWindowShell.ShellGrid => ShellGrid;
     ShortcutAction[] IMainWindowShell.ShortcutActions => _shortcutActions;
     ShortcutManagerViewModel IMainWindowShell.Shortcuts => _shortcuts;
     ShortcutsPage IMainWindowShell.ShortcutsPage => _shortcutsPage;
@@ -241,6 +276,7 @@ public partial class MainWindow : IMainWindowShell
     Task IMainWindowShell.ShowTextAsync(string title, string text) => Commands.ShowTextAsync(title, text);
     SideChatModule IMainWindowShell.SideChat => SideChat;
     ExtensionUiDialogHost? IMainWindowShell.SideDialogHost => SideChat.DialogHost;
+    Border IMainWindowShell.SidebarBorder => SidebarBorder;
     ISpeechService IMainWindowShell.Speech => Speech;
     bool IMainWindowShell.SpeechInstalled => SpeechInstalled;
     Task IMainWindowShell.StartGraphSideChatAsync() => Graph.StartGraphSideChatAsync();
@@ -251,10 +287,13 @@ public partial class MainWindow : IMainWindowShell
     void IMainWindowShell.SyncPerformanceSettings() => SyncPerformanceSettings();
     void IMainWindowShell.SyncSpeechService() => SyncSpeechService();
     void IMainWindowShell.SynchronizeAuxiliaryPageVisibility() => NoticeDelivery.SynchronizeAuxiliaryPageVisibility();
+    bool IMainWindowShell.SyncingDockState { get => _syncingDockState; set => _syncingDockState = value; }
+    Border IMainWindowShell.TerminalBorder => TerminalBorder;
     IWorkspacePage? IMainWindowShell.TerminalPage { get => _terminalPage; set => _terminalPage = value; }
     bool IMainWindowShell.TerminalPageVisible { get => _terminalPageVisible; set => _terminalPageVisible = value; }
-    void IMainWindowShell.ToggleDock(DockZone zone) => ToggleDock(zone);
-    void IMainWindowShell.UpdateDockDropTargetFromScreen(PixelPoint? screen) => UpdateDockDropTargetFromScreen(screen);
+    DeadZoneGridSplitter IMainWindowShell.TerminalSplitter => TerminalSplitter;
+    void IMainWindowShell.ToggleDock(DockZone zone) => Dock.ToggleDock(zone);
+    void IMainWindowShell.UpdateDockDropTargetFromScreen(PixelPoint? screen) => Dock.UpdateDockDropTargetFromScreen(screen);
     void IMainWindowShell.UpdatePageHost() => UpdatePageHost();
     void IMainWindowShell.UpdateShortcutLabels() => UpdateShortcutLabels();
     MainViewModel? IMainWindowShell.ViewModel => _vm;
@@ -262,4 +301,5 @@ public partial class MainWindow : IMainWindowShell
     AppPage IMainWindowShell.WorkMode => WorkMode;
     WorkbenchPageRegistry IMainWindowShell.WorkbenchPages => _workbenchPages;
     WorkspacePanelView IMainWindowShell.WorkspacePanel => WorkspacePanel;
+    Grid IMainWindowShell.WorkspaceShell => WorkspaceShell;
 }
