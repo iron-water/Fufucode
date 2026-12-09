@@ -18,12 +18,13 @@ using Avalonia.Interactivity;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
+using Fufucode.App;
 using Fufucode.App.Abstractions;
 using Fufucode.App.Integration;
 using Fufucode.App.Infrastructure;
 using Fufucode.App.ViewModels;
 
-namespace Fufucode.App.SelfTest;
+namespace Fufucode.HeadlessUi;
 
 /// <summary>Isolated preview over the product controls. Only navigation is writable.</summary>
 public static class HeadlessUiRunner
@@ -44,7 +45,7 @@ public static class HeadlessUiRunner
         var previewSkin = ValueAfter(args, "--skin") ?? "fluent";
         var previewTheme = ValueAfter(args, "--theme") ?? "dark";
         // 预览走 SelfTest 数据根（MainWindow 的皮肤存储用它），因此把种子写在同一个根上。
-        Program.SelfTestDataRoot = data;
+        Program.EnterSelfTestMode(data);
         try
         {
             Directory.CreateDirectory(data);
@@ -66,7 +67,7 @@ public static class HeadlessUiRunner
         }, DispatcherPriority.Background);
         try
         {
-            AppBuilder.Configure(() => new App(AppOptions.Mock with { AppDataRootOverride = data }))
+            AppBuilder.Configure(() => new Fufucode.App.App(AppOptions.Mock with { AppDataRootOverride = data }))
                 .UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false })
                 .UseSkia().WithInterFont().WithAppTypography().StartWithClassicDesktopLifetime([]);
             return completed.Task.IsCompleted ? completed.Task.Result : 3;
@@ -135,10 +136,10 @@ public static class HeadlessUiRunner
         {
             if (skinIndex + 1 >= arguments.Count) throw new ArgumentException("Missing --skin value.");
             skin = arguments[skinIndex + 1]; arguments.RemoveRange(skinIndex, 2);
-            if (!Features.Skins.SkinCatalog.TryParse(skin, out _))
+            if (!Fufucode.App.Features.Skins.SkinCatalog.TryParse(skin, out _))
             {
-                var activeSkins = string.Join(", ", Features.Skins.SkinCatalog.All.Select(s => s.StorageKey));
-                var kind = Features.Skins.SkinCatalog.IsRetired(skin) ? "retired" : "unknown";
+                var activeSkins = string.Join(", ", Fufucode.App.Features.Skins.SkinCatalog.All.Select(s => s.StorageKey));
+                var kind = Fufucode.App.Features.Skins.SkinCatalog.IsRetired(skin) ? "retired" : "unknown";
                 throw new ArgumentException($"Skin '{skin}' is {kind}. Active skins: {activeSkins}.");
             }
         }
@@ -165,10 +166,10 @@ public static class HeadlessUiRunner
             if (catIndex + 1 >= arguments.Count) throw new ArgumentException("Missing --settings-category value.");
             settingsCategory = arguments[catIndex + 1]; arguments.RemoveRange(catIndex, 2);
             if (!string.Equals(settingsCategory, SettingsPageViewModel.OtherHubId, StringComparison.Ordinal) &&
-                Features.SettingsExperience.SettingsNavCatalog.Find(settingsCategory) is null)
+                Fufucode.App.Features.SettingsExperience.SettingsNavCatalog.Find(settingsCategory) is null)
             {
                 var validIds = string.Join(", ",
-                    Features.SettingsExperience.SettingsNavCatalog.All.Select(d => d.Id)
+                    Fufucode.App.Features.SettingsExperience.SettingsNavCatalog.All.Select(d => d.Id)
                         .Append(SettingsPageViewModel.OtherHubId));
                 throw new ArgumentException($"Unknown --settings-category '{settingsCategory}'. Valid categories: {validIds}.");
             }
@@ -280,7 +281,7 @@ public static class HeadlessUiRunner
             await Dispatcher.UIThread.InvokeAsync(() => window.UpdateLayout(), DispatcherPriority.Background);
         }
         if (shortcutsGroup is not null &&
-            ((MainViewModel)window.DataContext!).Settings.ShortcutsContent is Features.Shortcuts.ShortcutsPage shortcutsPage)
+            ((MainViewModel)window.DataContext!).Settings.ShortcutsContent is Fufucode.App.Features.Shortcuts.ShortcutsPage shortcutsPage)
         {
             shortcutsPage.OpenGroupForTesting(shortcutsGroup);
             await Dispatcher.UIThread.InvokeAsync(() => window.UpdateLayout(), DispatcherPriority.Background);

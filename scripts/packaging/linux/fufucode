@@ -1,6 +1,6 @@
 #!/bin/sh
 # Linux entry, same contract as Windows Fufucode.exe: no arguments starts the desktop app,
-# any argument runs the CLI. --headless-ui stays in the foreground so its exit code is visible.
+# any argument runs the CLI.
 set -e
 self=$(readlink -f "$0")
 root=$(dirname "$(dirname "$self")")
@@ -12,5 +12,4 @@ if [ "$#" -eq 0 ]; then
     setsid -f "$root/app/Fufucode.App" </dev/null >/dev/null 2>&1
     exit 0
 fi
-if [ "$1" = "--headless-ui" ]; then exec "$root/app/Fufucode.App" "$@"; fi
 exec "$root/cli/Fufucode.Cli" "$@"

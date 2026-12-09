@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    fufucode ui 的独立宿主：不进 App 安装目录，作为 ext/ 包单独分发。
+    载荷只有本程序；App 程序集与原生库运行时从桌面端安装目录解析（见 HostProgram）。
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>$(FufucodeTargetFramework)</TargetFramework>
+    <Nullable>enable</Nullable>
+    <AssemblyName>Fufucode.HeadlessUi</AssemblyName>
+    <RootNamespace>Fufucode.HeadlessUi</RootNamespace>
+    <ExtensionHostProgram>true</ExtensionHostProgram>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/Fufucode.App/Fufucode.App.csproj" />
+    <PackageReference Include="Avalonia.Headless" Version="12.1.3" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- 桌面端不再引用 Avalonia.Headless，必须随包分发。 -->
+    <ExtensionHostDependency Include="Avalonia.Headless.dll" />
+  </ItemGroup>
+</Project>

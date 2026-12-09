@@ -13,7 +13,7 @@ public static class ExtensionFaces
 
 /// <summary>
 /// manifest.json（sdk 2）是扩展的唯一真源：名称、分类、权限、默认启用、部件、依赖与提示片段都只在这里声明。
-/// <c>fumo</c> 是全端生效的无头部件，<c>faces</c> 按端给出端部件；两者至少一个。
+/// <c>fumo</c> 是全端生效的无头部件，<c>faces</c> 按端给出端部件，<c>bin</c> 是不被任何端加载、按需启动的独立宿主程序；三者至少一个。
 /// </summary>
 public sealed record ExtensionManifest
 {
@@ -33,6 +33,10 @@ public sealed record ExtensionManifest
     public string? Fumo { get; init; }
     /// <summary>端部件：端标识 → 程序集文件名。</summary>
     public IReadOnlyDictionary<string, string> Faces { get; init; } = NoFaces;
+    /// <summary>独立宿主可执行文件名（不含扩展名时按平台补 .exe）；不被任何端加载，由调用方按需启动。</summary>
+    public string? Bin { get; init; }
+    /// <summary><c>bin</c> 承担的 CLI 子命令（如 <c>ui</c>）：CLI 按命令找提供者，不认识具体扩展。</summary>
+    public string? Command { get; init; }
     /// <summary>必须先启用的其他扩展 id。</summary>
     public IReadOnlyList<string> Requires { get; init; } = [];
     /// <summary>启用时追加到会话 System 尾部的片段。</summary>
@@ -76,7 +80,12 @@ public sealed record ExtensionManifest
                 }
             }
             if (fumo is not null) ExtensionPathGuard.Segment(fumo);
-            if (fumo is null && faces.Count == 0) throw new InvalidDataException("扩展清单至少要声明 fumo 或 faces 之一。");
+            var bin = Optional(root, "bin");
+            if (bin is not null) ExtensionPathGuard.Segment(bin);
+            var command = Optional(root, "command");
+            if (command is not null && bin is null) throw new InvalidDataException("扩展清单的 command 需要同时声明 bin。");
+            if (fumo is null && faces.Count == 0 && bin is null)
+                throw new InvalidDataException("扩展清单至少要声明 fumo、faces 或 bin 之一。");
             return new ExtensionManifest
             {
                 Id = id,
@@ -89,6 +98,8 @@ public sealed record ExtensionManifest
                 EnabledByDefault = root.TryGetProperty("enabledByDefault", out var enabled) && enabled.ValueKind == JsonValueKind.True,
                 Fumo = fumo,
                 Faces = new ReadOnlyDictionary<string, string>(faces),
+                Bin = bin,
+                Command = command,
                 Requires = Strings(root, "requires"),
                 Prompt = Optional(root, "prompt"),
             };

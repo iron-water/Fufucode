@@ -8,4 +8,8 @@
     <ProjectReference Include="../../ext/layerfs/Core/Fufucode.Extensions.LayerFs.csproj" />
     <ProjectReference Include="../../ext/layerfs/Avalonia/Fufucode.Extensions.LayerFs.Avalonia.csproj" />
   </ItemGroup>
+  <!-- 无头 Avalonia 平台：App 不再携带，测试自己引用。 -->
+  <ItemGroup>
+    <PackageReference Include="Avalonia.Headless" Version="12.1.3" />
+  </ItemGroup>
 </Project>

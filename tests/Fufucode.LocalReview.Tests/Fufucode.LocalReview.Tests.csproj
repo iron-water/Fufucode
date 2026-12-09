@@ -16,4 +16,8 @@
   <ItemGroup>
     <Using Include="Fufucode.App.Abstractions.Automation.Harnesses" />
   </ItemGroup>
+  <!-- 无头 Avalonia 平台：App 不再携带，测试自己引用。 -->
+  <ItemGroup>
+    <PackageReference Include="Avalonia.Headless" Version="12.1.3" />
+  </ItemGroup>
 </Project>

@@ -8,7 +8,7 @@ using Fufucode.App.Infrastructure;
 
 namespace Fufucode.App;
 
-internal static class Program
+public static class Program
 {
     /// <summary>无头自测模式：跳过启动期主题应用（自测自行控制 RequestedThemeVariant）。</summary>
     internal static bool SelfTestMode { get; set; }
@@ -22,7 +22,7 @@ internal static class Program
     internal static Action<string>? PrepareExtensionRootForTesting { get; set; }
 
     /// <summary>独立测试组件进入无头自测模式：隔离数据根并跳过启动期主题/产品路径副作用。</summary>
-    internal static void EnterSelfTestMode(string dataRoot)
+    public static void EnterSelfTestMode(string dataRoot)
     {
         SelfTestMode = true;
         SelfTestDataRoot = dataRoot;
@@ -75,8 +75,8 @@ internal static class Program
         var startupLayout = startupOptions.CreateAppDataLayout();
         Integration.ActivationInbox.Configure(startupLayout.Root);
         StartupActivationPayload = startupOptions.ActivationPayload;
-        // 自测/无头预览有自己的隔离数据根，且会在启动后重建；不把测试启动污染进用户性能目录。
-        var isolatedRun = args.Contains("--headless-ui") || args.Contains("--parallel-review");
+        // 并行审查有自己的隔离数据根；不把它的启动污染进用户性能目录。
+        var isolatedRun = args.Contains("--parallel-review");
 
         // 单实例：同一登录会话只允许一个 Fufucode。第二个实例先唤醒已有窗口（可能在托盘），
         // 再自己退出；不在用户数据目录留下启动记录。自测可并行，不参与单实例。
@@ -114,14 +114,6 @@ internal static class Program
         {
             Console.WriteLine("工具链 PATH 注入失败：" + error.Message);
         }
-        if (args.Length > 0 && args[0] == "--headless-ui")
-        {
-            // 里程碑必须只在真正进入该分支时记录；否则普通启动的追踪里会混入不存在的阶段。
-            Startup?.Mark("avalonia.headless", "headless preview");
-            SelfTestMode = true;
-            Environment.Exit(SelfTest.HeadlessUiRunner.RunProcess(args.Skip(1).ToArray()));
-        }
-
         // 部署的收尾：上次"部署最新构建"留下的锁定文件必须在本进程加载程序集之前替换，
         // 否则会一直读到旧程序集、且 restart-pending.json 永远残留。
         try

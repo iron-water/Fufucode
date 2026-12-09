@@ -7,27 +7,27 @@ internal static class CliUiTests
     public static async Task RunAsync(string root)
     {
         var binary = new DirectoryInfo(AppContext.BaseDirectory);
-        var appName = OperatingSystem.IsWindows() ? "Fufucode.App.exe" : "Fufucode.App";
-        // 允许用环境变量指向另一份 App 构建，避免正在运行的 Debug 实例锁住测试输出；也兼容 --artifacts-path 隔离构建。
+        var hostName = OperatingSystem.IsWindows() ? "Fufucode.HeadlessUi.exe" : "Fufucode.HeadlessUi";
+        // 允许用环境变量指向另一份宿主构建，避免正在运行的实例锁住测试输出；也兼容 --artifacts-path 隔离构建。
         string app;
-        if (Environment.GetEnvironmentVariable("FUFUCODE_UI_APP") is { Length: > 0 } overrideApp)
+        if (Environment.GetEnvironmentVariable("FUFUCODE_UI_HOST") is { Length: > 0 } overrideHost)
         {
-            app = Path.GetFullPath(overrideApp);
+            app = Path.GetFullPath(overrideHost);
         }
         else if (binary.Parent?.Parent is { } artifactsBin
             && string.Equals(artifactsBin.Name, "bin", StringComparison.OrdinalIgnoreCase)
-            && Path.Combine(artifactsBin.FullName, "Fufucode.App", binary.Name, appName) is var artifactsApp
-            && File.Exists(artifactsApp))
+            && Path.Combine(artifactsBin.FullName, "Fufucode.HeadlessUi", binary.Name, hostName) is var artifactsHost
+            && File.Exists(artifactsHost))
         {
-            app = artifactsApp;
+            app = artifactsHost;
         }
         else
         {
-            app = Path.Combine(root, "src", "Fufucode.App", "bin", binary.Parent!.Name, binary.Name, appName);
+            app = Path.Combine(root, "ext", "headless-ui", "bin", binary.Parent!.Name, binary.Name, hostName);
         }
         if (!File.Exists(app))
         {
-            Console.WriteLine("FAIL CLI UI: Build App before running GUI CLI acceptance: " + app);
+            Console.WriteLine("FAIL CLI UI: Build ext/headless-ui before running GUI CLI acceptance: " + app);
             Environment.ExitCode = 1;
             return;
         }
@@ -42,10 +42,10 @@ internal static class CliUiTests
             try
             {
                 Console.SetOut(output); Console.SetError(error);
-                code = await Fufucode.Cli.Program.Main(["ui", .. args, "--ui-app", app]);
+                code = await Fufucode.Cli.Program.Main(["ui", .. args, "--ui-host", app]);
             }
             finally { Console.SetOut(savedOutput); Console.SetError(savedError); }
-            records.Add(new { command = new[] { "ui" }.Concat(args).Concat(["--ui-app", app]), exitCode = code,
+            records.Add(new { command = new[] { "ui" }.Concat(args).Concat(["--ui-host", app]), exitCode = code,
                 stdout = output.ToString(), stderr = error.ToString() });
             return (code, output.ToString(), error.ToString());
         }
@@ -134,10 +134,22 @@ internal static class CliUiTests
             using var output = new StringWriter();
             try
             {
-                await Fufucode.Cli.CliUiCommands.RunAsync(["snapshot", "--ui-app", Path.Combine(artifacts, "missing.exe")], output, errors);
-                throw new UiTestFailure("Missing App was accepted.");
+                await Fufucode.Cli.CliUiCommands.RunAsync(["snapshot", "--ui-host", Path.Combine(artifacts, "missing.exe")], output, errors);
+                throw new UiTestFailure("Missing host was accepted.");
             }
-            catch (FileNotFoundException) { Console.WriteLine("PASS CLI preview reports missing App without starting a real session"); }
+            catch (FileNotFoundException) { Console.WriteLine("PASS CLI preview reports a missing host without starting a real session"); }
+            var savedRoots = Environment.GetEnvironmentVariable("FUFUCODE_EXTENSION_ROOT");
+            try
+            {
+                Environment.SetEnvironmentVariable("FUFUCODE_EXTENSION_ROOT", artifacts);
+                await Fufucode.Cli.CliUiCommands.RunAsync(["snapshot"], output, errors);
+                throw new UiTestFailure("Absent extension was accepted.");
+            }
+            catch (FileNotFoundException missing) when (missing.Message.Contains("no installed extension provides"))
+            {
+                Console.WriteLine("PASS CLI ui reports that no installed extension provides it");
+            }
+            finally { Environment.SetEnvironmentVariable("FUFUCODE_EXTENSION_ROOT", savedRoots); }
         }
         catch (Exception error) when (error is UiTestFailure or JsonException or InvalidOperationException or KeyNotFoundException or IOException)
         {

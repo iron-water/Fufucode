@@ -15,7 +15,7 @@ namespace Fufucode.App.Infrastructure;
 internal sealed record AppFontChoice(string Value, string Label);
 
 /// <summary>中英文按字形覆盖分开选择，所有原生顶层统一使用灰阶抗锯齿。</summary>
-internal static class AppTypography
+public static class AppTypography
 {
     internal const string DefaultFamily = "fonts:FufucodeLatin#Segoe UI, fonts:FufucodeLatin#Inter, fonts:FufucodeLatin#Microsoft YaHei UI";
     private const string ChineseSample = "一是在不了有和人这中大为上个国我以要他时来用们生到作地于出就分对成会可主发年动同工也能下过子说产种面而方后多定行学法所民得经之进着等部度家电力里如水化高自二理起小物现实加量都两体制机当使点从业本性好应开合还因由其些然前外天政四日那社义事平形相全表间样与关各重新线内数正心反你明看原又么利比或但质气第向道命此变条只没结解问意建月公无系军很情者最立代想已通并提直题程展果料象员位入常文总次品式活设及管特件长求老头基资边流路级少图山统接知较将组见计别她手角期根论运指区强放决西被干做必战先回则任取据处理世车价深字体附件消息权限保存继续变更审批规划确认";
@@ -55,7 +55,7 @@ internal static class AppTypography
 
     private static FontFamily CurrentFamily => _currentFamily ??= Resolve(new WorkbenchAppearance());
 
-    internal static AppBuilder WithAppTypography(this AppBuilder builder) => builder.With(new FontManagerOptions
+    public static AppBuilder WithAppTypography(this AppBuilder builder) => builder.With(new FontManagerOptions
     {
         DefaultFamilyName = DefaultFamily,
     });

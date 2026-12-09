@@ -25,7 +25,7 @@ public partial class MainWindow
     private readonly Views.NotificationCenterView _notificationsView = new();
     private Control? _overlayReturnFocus;
     private string? _overlayKind;
-    internal AppActionRegistry ActionsForTesting => _actions;
+    public AppActionRegistry ActionsForTesting => _actions;
     internal Task ExecuteWorkbenchActionAsync(string id) => _actions.ExecuteAsync(id);
     internal CommandPaletteViewModel PaletteForTesting => _palette;
     internal NotificationCenterViewModel NotificationsForTesting => _notifications;

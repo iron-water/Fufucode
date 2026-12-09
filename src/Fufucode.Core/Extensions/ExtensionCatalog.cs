@@ -4,6 +4,11 @@ namespace Fufucode.Core.Extensions;
 public sealed record ExtensionPackage(ExtensionManifest Manifest, string Directory)
 {
     public string Id => Manifest.Id;
+
+    /// <summary>清单 <c>bin</c> 声明的独立宿主程序完整路径；Windows 上未写 .exe 时自动补上。未声明时为 null。</summary>
+    public string? BinaryPath => Manifest.Bin is { } bin
+        ? Path.Combine(Directory, OperatingSystem.IsWindows() && !bin.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? bin + ".exe" : bin)
+        : null;
 }
 
 /// <summary>清单无法解析的目录；市场如实显示错误，不静默丢弃。</summary>
@@ -28,6 +33,10 @@ public sealed class ExtensionCatalog
     public IReadOnlyList<string> Roots { get; }
     public IReadOnlyList<ExtensionPackage> All { get; }
     public IReadOnlyList<ExtensionScanError> Errors { get; }
+
+    /// <summary>声明承担某个 CLI 子命令的包（清单 <c>command</c>）；多个时按 id 序取第一个。</summary>
+    public ExtensionPackage? FindCommand(string command) =>
+        All.FirstOrDefault(p => string.Equals(p.Manifest.Command, command, StringComparison.OrdinalIgnoreCase));
 
     public ExtensionPackage? Find(string id) =>
         All.FirstOrDefault(p => string.Equals(p.Id, id, StringComparison.OrdinalIgnoreCase));

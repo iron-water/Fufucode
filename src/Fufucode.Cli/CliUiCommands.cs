@@ -1,14 +1,19 @@
 using System.Diagnostics;
 using System.Globalization;
+using Fufucode.Core.Extensions;
 
 namespace Fufucode.Cli;
 
 /// <summary>
-/// 无头 UI 控制入口。CLI 不引用 Avalonia；真正的控件树与自动化操作由 App 的
-/// --headless-ui 进程执行。业务动作和控件操作一律要求 --allow-action。
+/// 无头 UI 控制入口。CLI 不引用 Avalonia；真正的控件树与自动化操作由清单声明 <c>"command": "ui"</c>
+/// 的可选扩展包自带的宿主程序执行，未安装时如实报告。业务动作和控件操作一律要求 --allow-action。
 /// </summary>
 public static class CliUiCommands
 {
+    public const string Command = "ui";
+    /// <summary>告诉宿主程序桌面端 App 的目录（安装版宿主不自带 App 程序集）。</summary>
+    public const string AppDirectoryVariable = "FUFUCODE_APP_DIR";
+
     private static readonly string[] ValueOptions =
     [
         "--page", "--skin", "--theme", "--settings-category", "--settings-page",
@@ -18,8 +23,8 @@ public static class CliUiCommands
     public static async Task<int> RunAsync(IReadOnlyList<string> arguments, TextWriter output, TextWriter errors,
         CancellationToken cancellationToken = default)
     {
-        var args = arguments.ToList(); string? app = null;
-        TakeOption("--ui-app", value => app = Path.GetFullPath(value));
+        var args = arguments.ToList(); string? host = null;
+        TakeOption("--ui-host", value => host = Path.GetFullPath(value));
         int? timeoutSeconds = null;
         TakeOption("--timeout", value =>
         {
@@ -82,15 +87,15 @@ public static class CliUiCommands
         if (command is "click" or "focus" or "toggle" or "set" && !allowAction)
             throw new ArgumentException("Control actions require --allow-action.");
 
-        app ??= ResolveApp();
-        if (!File.Exists(app)) throw new FileNotFoundException("Headless App was not found. Supply --ui-app PATH.");
-        var start = new ProcessStartInfo(app) { UseShellExecute = false, CreateNoWindow = true,
+        host ??= ResolveHost();
+        if (!File.Exists(host)) throw new FileNotFoundException("Headless UI host was not found: " + host);
+        var start = new ProcessStartInfo(host) { UseShellExecute = false, CreateNoWindow = true,
             RedirectStandardOutput = true, RedirectStandardError = true };
-        start.ArgumentList.Add("--headless-ui");
-        // App 的解析器要求命令在第一位；选项可以跟随其后。
+        // 宿主的解析器要求命令在第一位；选项可以跟随其后。
         foreach (var value in positionals) start.ArgumentList.Add(value);
         foreach (var value in options) start.ArgumentList.Add(value);
-        using var process = Process.Start(start) ?? throw new InvalidOperationException("Headless App could not start.");
+        ConfigureHostEnvironment(start);
+        using var process = Process.Start(start) ?? throw new InvalidOperationException("Headless UI host could not start.");
         var started = Stopwatch.GetTimestamp();
         var stdout = PumpAsync(process.StandardOutput, output);
         var stderr = PumpAsync(process.StandardError, errors);
@@ -103,12 +108,12 @@ public static class CliUiCommands
             if (!process.HasExited) process.Kill(entireProcessTree: true);
             await process.WaitForExitAsync(); await Task.WhenAll(stdout, stderr);
             if (!cancellationToken.IsCancellationRequested)
-                throw new TimeoutException($"Headless App did not finish within {limit} seconds.");
+                throw new TimeoutException($"Headless UI host did not finish within {limit} seconds.");
             throw;
         }
         await Task.WhenAll(stdout, stderr);
         if (process.ExitCode != 0)
-            await errors.WriteLineAsync($"Headless App exited with code {process.ExitCode} after " +
+            await errors.WriteLineAsync($"Headless UI host exited with code {process.ExitCode} after " +
                 $"{Stopwatch.GetElapsedTime(started).TotalMilliseconds:N0} ms.");
         return process.ExitCode;
 
@@ -127,14 +132,40 @@ public static class CliUiCommands
         "click|focus|toggle <automation-id> | set <automation-id> <value> " +
         "[--page chat|settings] [--skin NAME] [--theme NAME] " +
         "[--settings-category ID] [--settings-page ID] [--settings-scroll N] " +
-        "[--settings-anchor TEXT] [--shortcuts-group TEXT] [--results DIR] [--timeout SEC].");
+        "[--settings-anchor TEXT] [--shortcuts-group TEXT] [--results DIR] [--timeout SEC] [--ui-host PATH].");
 
     private static async Task PumpAsync(StreamReader source, TextWriter target)
     {
         while (await source.ReadLineAsync() is { } line) { await target.WriteLineAsync(line); await target.FlushAsync(); }
     }
 
-    internal static string ResolveApp()
+    /// <summary>扩展目录里声明承担 ui 命令的宿主程序；未安装时抛出并如实说明。</summary>
+    internal static string ResolveHost()
+    {
+        var package = ExtensionCatalog.ScanDefault().FindCommand(Command);
+        if (package?.BinaryPath is { } path && File.Exists(path)) return path;
+        throw new FileNotFoundException(
+            "Headless UI is unavailable: no installed extension provides `fufucode ui`. Supply --ui-host PATH to use a build.");
+    }
+
+    /// <summary>安装版宿主只带自身程序：告诉它 App 目录，并沿用本进程的 .NET 运行时根。</summary>
+    private static void ConfigureHostEnvironment(ProcessStartInfo start)
+    {
+        if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable(AppDirectoryVariable)) &&
+            TryResolveApp() is { } app)
+            start.Environment[AppDirectoryVariable] = Path.GetDirectoryName(app);
+        if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DOTNET_ROOT")))
+        {
+            var runtime = new DirectoryInfo(System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory());
+            if (runtime.Parent?.Parent?.Parent is { } root && Directory.Exists(Path.Combine(root.FullName, "host", "fxr")))
+                start.Environment["DOTNET_ROOT"] = root.FullName;
+        }
+    }
+
+    internal static string ResolveApp() =>
+        TryResolveApp() ?? throw new FileNotFoundException("Desktop App was not found.");
+
+    private static string? TryResolveApp()
     {
         var name = OperatingSystem.IsWindows() ? "Fufucode.App.exe" : "Fufucode.App";
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
@@ -157,6 +188,6 @@ public static class CliUiCommands
             var path = Path.Combine(source.FullName, "Fufucode.App", "bin", configuration, binary.Name, name);
             if (File.Exists(path)) return path;
         }
-        throw new FileNotFoundException("Headless App was not found. Supply --ui-app PATH.");
+        return null;
     }
 }

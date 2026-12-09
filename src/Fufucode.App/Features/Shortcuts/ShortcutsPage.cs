@@ -384,7 +384,7 @@ public sealed class ShortcutsPage : UserControl
     internal void CancelRecordingForTesting() => CancelRecording();
 
     /// <summary>测试钩子：等价于点击一级页的分组入口卡，进入该组二级页（走完整回调链）。</summary>
-    internal void OpenGroupForTesting(string group) => OpenGroup(group);
+    public void OpenGroupForTesting(string group) => OpenGroup(group);
 
     /// <summary>测试钩子：等价于点击二级页的返回行（走完整回调链）。</summary>
     internal void BackToGroupsForTesting() => BackToGroups();

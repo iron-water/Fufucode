@@ -773,7 +773,7 @@ public sealed record CliOptions(string Command, IReadOnlyList<string> Arguments,
           fufucode ui click|focus|toggle <automation-id> | set <automation-id> <value> --allow-action
                      [--page chat|settings] [--skin NAME] [--theme NAME]
                      [--settings-category ID] [--settings-page ID] [--settings-scroll N]
-                     [--settings-anchor TEXT] [--shortcuts-group TEXT] [--results DIR] [--timeout SEC] [--ui-app PATH]
+                     [--settings-anchor TEXT] [--shortcuts-group TEXT] [--results DIR] [--timeout SEC] [--ui-host PATH]
 
         Chat & Session Options:
           --new                                            Start a new conversation instead of resuming

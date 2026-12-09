@@ -266,7 +266,6 @@ set "APP_DIR=%~dp0app"
 set "CLI_DIR=%~dp0cli"
 
 if "%~1"=="" goto gui
-if /i "%~1"=="--headless-ui" goto gui
 "%CLI_DIR%\Fufucode.Cli.exe" %*
 exit /b %ERRORLEVEL%
 :gui
@@ -289,7 +288,7 @@ exit /b %ERRORLEVEL%
 Set-Content -Path (Join-Path $packageRoot 'Fufucode.ps1') -Value '$ErrorActionPreference = ''Stop''
 $Env:FUFUCODE_DATA = Join-Path $Env:LocalAppData ''Fufucode''
 $null = New-Item -ItemType Directory -Force $Env:FUFUCODE_DATA
-$component = if ($args.Count -eq 0 -or $args[0] -eq ''--headless-ui'') { ''app\Fufucode.App.exe'' } else { ''cli\Fufucode.Cli.exe'' }
+$component = if ($args.Count -eq 0) { ''app\Fufucode.App.exe'' } else { ''cli\Fufucode.Cli.exe'' }
 $exe = Join-Path $PSScriptRoot $component
 & $exe @args
 exit $LASTEXITCODE

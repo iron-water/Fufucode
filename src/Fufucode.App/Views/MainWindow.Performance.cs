@@ -18,7 +18,7 @@ public partial class MainWindow
     private string? _perfInitError;
 
     /// <summary>单行诊断（无头预览 / 自测使用）。</summary>
-    internal string PerfDiagnosticLine =>
+    public string PerfDiagnosticLine =>
         $"wiring={(_perfWiring is null ? "null" : "ok")}; monitor={(_perfWiring?.Monitor is null ? "-" : "ok")}; " +
         $"error={_perfInitError ?? "-"}; " +
         $"registered={_workbenchPages.ContainsKey("perf")}; hint={_vm?.Settings.PerformanceHintText ?? "-"}; " +
