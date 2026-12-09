@@ -125,8 +125,8 @@ public sealed partial class ProductionToolDispatcher
                 $"正则表达式无效：{ex.Message}\n只想按原文查找（含 ( [ . * 等符号）请加 literal: true。");
         }
 
-        var globRegex = string.IsNullOrEmpty(globPattern) ? null : BuildWildcardRegex(globPattern);
-        if (ReferenceEquals(globRegex, NeverMatch))
+        var globMatcher = string.IsNullOrEmpty(globPattern) ? null : BuildWildcardMatcher(globPattern);
+        if (ReferenceEquals(globMatcher, NeverMatch))
             return new PureToolResult(call.Id, false, $"无效的 glob 模式：'{globPattern}'。");
 
         try
@@ -137,11 +137,11 @@ public sealed partial class ProductionToolDispatcher
                 {
                     // 显式单文件不建索引、不看 .gitignore；glob 仍然生效。
                     var relative = Relative(targetDir);
-                    if (!GlobAccepts(globRegex, relative, string.Empty) || !SecurityReadable(targetDir)) return;
+                    if (!GlobAccepts(globMatcher, relative, string.Empty) || !SecurityReadable(targetDir)) return;
                     ScanCandidates([(targetDir, relative)], page, ct);
                     return;
                 }
-                ScanCandidates(FileCandidates(targetDir, globRegex, includeIgnored, ct), page, ct);
+                ScanCandidates(FileCandidates(targetDir, globMatcher, includeIgnored, ct), page, ct);
             }, ct).ConfigureAwait(false);
         }
         catch (RegexMatchTimeoutException)

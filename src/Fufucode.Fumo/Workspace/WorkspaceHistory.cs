@@ -61,10 +61,13 @@ internal static class WorkspaceGit
     {
         var start = StartInfo(gitDirectory, worktree, arguments, input is not null, index, userConfig);
         using var process = Process.Start(start) ?? throw new IOException("无法启动本机 git。");
+        using var stdoutReader = process.StandardOutput;
+        using var stderrReader = process.StandardError;
+        using var stdinWriter = input is not null ? process.StandardInput : null;
         using var output = new MemoryStream();
-        var stdout = process.StandardOutput.BaseStream.CopyToAsync(output);
-        var stderr = process.StandardError.ReadToEndAsync();
-        async Task Feed() { if (input is not null) { try { await process.StandardInput.BaseStream.WriteAsync(input, ct); } finally { process.StandardInput.Close(); } } }
+        var stdout = stdoutReader.BaseStream.CopyToAsync(output);
+        var stderr = stderrReader.ReadToEndAsync();
+        async Task Feed() { if (input is not null) { try { await stdinWriter!.BaseStream.WriteAsync(input, ct); } finally { stdinWriter!.Close(); } } }
         try { await Task.WhenAll(Feed(), process.WaitForExitAsync(ct)).ConfigureAwait(false); }
         catch (OperationCanceledException)
         {

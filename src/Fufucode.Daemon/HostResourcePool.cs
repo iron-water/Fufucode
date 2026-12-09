@@ -185,8 +185,10 @@ internal sealed class HostResourcePool : IAsyncDisposable
         psi.ArgumentList.Add(from + "^{commit}");
         using var proc = System.Diagnostics.Process.Start(psi)
             ?? throw new InvalidOperationException("无法启动 git 解析提交。");
-        var stdout = await proc.StandardOutput.ReadToEndAsync(ct).ConfigureAwait(false);
-        var stderr = await proc.StandardError.ReadToEndAsync(ct).ConfigureAwait(false);
+        using var stdoutReader = proc.StandardOutput;
+        using var stderrReader = proc.StandardError;
+        var stdout = await stdoutReader.ReadToEndAsync(ct).ConfigureAwait(false);
+        var stderr = await stderrReader.ReadToEndAsync(ct).ConfigureAwait(false);
         await proc.WaitForExitAsync(ct).ConfigureAwait(false);
         if (proc.ExitCode != 0)
             throw new InvalidOperationException($"无法解析提交 '{from}'：{stderr.Trim()}");

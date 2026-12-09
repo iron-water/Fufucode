@@ -138,12 +138,14 @@ public static partial class GitDiffSnapshot
             RedirectStandardOutput = true, RedirectStandardError = true };
         foreach (var arg in new[] { "--no-optional-locks", "cat-file", "blob", blob }) start.ArgumentList.Add(arg);
         using var process = Process.Start(start)!;
+        using var stdoutReader = process.StandardOutput;
+        using var stderrReader = process.StandardError;
         using var cancel = ct.Register(() => { try { process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { } });
-        var error = process.StandardError.ReadToEndAsync(ct);
+        var error = stderrReader.ReadToEndAsync(ct);
         using var bytes = new MemoryStream();
         var buffer = new byte[8192];
         int read;
-        while ((read = await process.StandardOutput.BaseStream.ReadAsync(buffer, ct)) != 0)
+        while ((read = await stdoutReader.BaseStream.ReadAsync(buffer, ct)) != 0)
         {
             if (bytes.Length + read > MaximumFileBytes) { process.Kill(entireProcessTree: true); await process.WaitForExitAsync(ct); return (null, "file-too-large"); }
             bytes.Write(buffer, 0, read);

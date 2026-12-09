@@ -166,8 +166,10 @@ public static class GitWorktreeService
         try
         {
             using var process = Process.Start(start) ?? throw new IOException("Could not start git.");
-            var output = process.StandardOutput.ReadToEndAsync(cancellationToken);
-            var error = process.StandardError.ReadToEndAsync(cancellationToken);
+            using var stdoutReader = process.StandardOutput;
+            using var stderrReader = process.StandardError;
+            var output = stdoutReader.ReadToEndAsync(cancellationToken);
+            var error = stderrReader.ReadToEndAsync(cancellationToken);
             try { await process.WaitForExitAsync(cancellationToken); }
             catch (OperationCanceledException)
             {
@@ -197,8 +199,10 @@ public static class GitWorktreeService
         };
         foreach (var argument in arguments) start.ArgumentList.Add(argument);
         using var process = Process.Start(start) ?? throw new InvalidOperationException("Git did not start.");
-        var output = process.StandardOutput.ReadToEndAsync();
-        var error = process.StandardError.ReadToEndAsync();
+        using var stdoutReader = process.StandardOutput;
+        using var stderrReader = process.StandardError;
+        var output = stdoutReader.ReadToEndAsync();
+        var error = stderrReader.ReadToEndAsync();
         try { await process.WaitForExitAsync(cancellationToken); }
         catch
         {
