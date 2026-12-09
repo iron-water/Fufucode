@@ -33,7 +33,7 @@ internal static class ClipboardImage
 
     internal static FileAttachment? TryBuildFromDib(ReadOnlySpan<byte> dib)
     {
-        if (dib.IsEmpty || dib.Length > ProjectFiles.MaxAttachmentBytes) return null;
+        if (dib.IsEmpty || dib.Length > ProjectImage.MaxRawDibBytes) return null;
         try
         {
             var png = ProjectImage.DibToPng(dib, ProjectFiles.MaxAttachmentBytes);

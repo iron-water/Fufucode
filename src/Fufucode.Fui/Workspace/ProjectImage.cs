@@ -11,6 +11,7 @@ namespace Fufucode.Fui;
 internal static class ProjectImage
 {
     internal const int PreviewWidth = 96, PreviewHeight = 64;
+    internal const int MaxRawDibBytes = 128 * 1024 * 1024;
     private const int MaxSourceDimension = 32768;
     private const long MaxSourcePixels = 64_000_000;
 
@@ -97,7 +98,8 @@ internal static class ProjectImage
 
     internal static byte[] DibToPng(ReadOnlySpan<byte> dib, int maxBytes)
     {
-        if (dib.Length > maxBytes) throw new IOException($"剪贴板图片超过 {maxBytes / 1024 / 1024} MiB。");
+        var rawLimit = Math.Max(maxBytes, MaxRawDibBytes);
+        if (dib.Length > rawLimit) throw new IOException($"剪贴板原始位图超过 {rawLimit / 1024 / 1024} MiB。");
         if (dib.Length < 40) throw new InvalidDataException("剪贴板 DIB 数据不完整。");
         var header = BinaryPrimitives.ReadUInt32LittleEndian(dib);
         if (header is not (40 or 52 or 56 or 108 or 124))
@@ -152,6 +154,7 @@ internal static class ProjectImage
     {
         private const uint CfDib = 8, CfDibV5 = 17, CfHDrop = 15;
         private static readonly uint CfPng = OperatingSystem.IsWindows() ? RegisterClipboardFormatW("PNG") : 0;
+        private static readonly uint CfImagePng = OperatingSystem.IsWindows() ? RegisterClipboardFormatW("image/png") : 0;
 
         internal static bool HasImageFormat()
         {
@@ -159,6 +162,7 @@ internal static class ProjectImage
             try
             {
                 return (CfPng != 0 && IsClipboardFormatAvailable(CfPng))
+                    || (CfImagePng != 0 && IsClipboardFormatAvailable(CfImagePng))
                     || IsClipboardFormatAvailable(CfDibV5)
                     || IsClipboardFormatAvailable(CfDib);
             }
@@ -229,12 +233,14 @@ internal static class ProjectImage
                 }
                 try
                 {
-                    var png = RegisterClipboardFormatW("PNG");
-                    var encoded = png != 0 && TryRead(png, maxBytes, out var clipboardPng) ? clipboardPng : null;
+                    var encoded = CfPng != 0 && TryRead(CfPng, maxBytes, out var clipboardPng) ? clipboardPng : null;
                     if (encoded is not null && ModelImage.Matches(encoded, "image/png")) return encoded;
-                    var dibV5 = TryRead(CfDibV5, maxBytes, out var vector) ? vector : null;
-                    var dib = TryRead(CfDib, maxBytes, out var bitmap) ? bitmap : null;
-                    return DecodeClipboardFormats(encoded, dibV5, dib, maxBytes);
+                    var mimePng = CfImagePng != 0 && TryRead(CfImagePng, maxBytes, out var qtPng) ? qtPng : null;
+                    if (mimePng is not null && ModelImage.Matches(mimePng, "image/png")) return mimePng;
+                    var rawDibLimit = Math.Max(maxBytes, MaxRawDibBytes);
+                    var dibV5 = TryRead(CfDibV5, rawDibLimit, out var vector) ? vector : null;
+                    var dib = dibV5 is null && TryRead(CfDib, rawDibLimit, out var bitmap) ? bitmap : null;
+                    return DecodeClipboardFormats(encoded ?? mimePng, dibV5, dib, maxBytes);
                 }
                 finally { CloseClipboard(); }
             }
@@ -243,9 +249,12 @@ internal static class ProjectImage
 
         internal static byte[]? DecodeClipboardFormats(byte[]? png, byte[]? dibV5, byte[]? dib, int maxBytes)
         {
-            foreach (var bytes in new[] { png, dibV5, dib })
-                if (bytes is { Length: > 0 } && bytes.Length > maxBytes)
-                    throw new IOException($"剪贴板图片超过 {maxBytes / 1024 / 1024} MiB。");
+            if (png is { Length: > 0 } && png.Length > maxBytes)
+                throw new IOException($"剪贴板图片超过 {maxBytes / 1024 / 1024} MiB。");
+            var rawDibLimit = Math.Max(maxBytes, MaxRawDibBytes);
+            foreach (var raw in new[] { dibV5, dib })
+                if (raw is { Length: > 0 } && raw.Length > rawDibLimit)
+                    throw new IOException($"剪贴板原始位图超过 {rawDibLimit / 1024 / 1024} MiB。");
             if (png is { Length: > 0 })
             {
                 if (ModelImage.Matches(png, "image/png")) return png;

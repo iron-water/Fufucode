@@ -365,6 +365,24 @@ internal static class ImageRenderTests
                   fromDib.ImageBytes is not null && ModelImage.Matches(fromDib.ImageBytes, "image/png"),
                 "ClipboardImage converts CF_DIB to valid PNG");
 
+            // Uncompressed 24-bit CF_DIB exceeding 10 MiB (e.g. 2100x1800 = 11.34 MiB) must encode cleanly
+            // to PNG and check MaxAttachmentBytes against the encoded PNG, not the raw bitmap bytes.
+            var largeRawDib = MakeBmp24(2100, 1800)[14..];
+            Check(largeRawDib.Length > ProjectFiles.MaxAttachmentBytes,
+                $"test raw DIB should exceed 10 MiB (got {largeRawDib.Length} bytes)");
+            var encodedLarge = ProjectImage.DecodeClipboardFormats(null, null, largeRawDib, ProjectFiles.MaxAttachmentBytes);
+            Check(encodedLarge is { Length: > 0 and <= ProjectFiles.MaxAttachmentBytes } &&
+                  ModelImage.Matches(encodedLarge, "image/png"),
+                "large uncompressed CF_DIB encodes cleanly to PNG under MaxAttachmentBytes");
+            var largeClip = ClipboardImage.TryBuildFromDib(largeRawDib);
+            Check(largeClip is { IsClipboard: true, MimeType: "image/png", ImageWidth: 2100, ImageHeight: 1800 } &&
+                  largeClip.ImageBytes is { Length: > 0 and <= ProjectFiles.MaxAttachmentBytes },
+                "ClipboardImage.TryBuildFromDib accepts >10 MiB raw CF_DIB whose PNG fits limit");
+            var rejectedTinyLimit = false;
+            try { ProjectImage.DibToPng(dibBytes, maxBytes: 16); }
+            catch (IOException) { rejectedTinyLimit = true; }
+            Check(rejectedTinyLimit, "DibToPng still enforces maxBytes on the final encoded PNG");
+
             var files = new ProjectFiles(project, data);
             var prompt = await files.PrepareAsync("see clip", [fromDib!], default);
             Check(prompt.Images.Count == 1 && prompt.Images[0].MimeType == "image/png" &&
