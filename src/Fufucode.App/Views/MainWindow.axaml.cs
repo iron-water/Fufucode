@@ -84,7 +84,6 @@ public partial class MainWindow : Window
     private bool _settingsApplyModelAfterRestart;
     // 启动遮罩“重试”按钮要执行的动作：初始启动失败=整体重启 bootstrap；
     // 会话重启失败=按同一 session id 再恢复（旧进程已释放，不再重复释放步骤）。
-    private Func<Task>? _startupRetry;
     // 自测接缝：注入重启操作与信任询问，验证失败后的无活动会话/遮罩/重试行为。
     internal Func<CancellationToken, Task>? RestartOperationForTesting;
     internal Func<ProjectTrustStatus, Task<ProjectTrustDecision?>>? AskTrustForTesting;
@@ -165,12 +164,12 @@ public partial class MainWindow : Window
         }
         else if (sharedHost is null)
         {
-            ShowStartup("正在启动会话…", inProgress: true);
+            Startup.ShowStartup("正在启动会话…", inProgress: true);
         }
         else
         {
             // 新窗口是已运行会话的新视图，不显示整套应用启动遮罩。
-            HideStartupOverlay();
+            Startup.HideStartupOverlay();
             NavigationProgress.IsVisible = true;
         }
 
@@ -449,11 +448,11 @@ public partial class MainWindow : Window
                     Integration.SessionWindowRegistry.RegisterOwner(sharedHost.Current.Session.Id, sharedHost, this);
                     _dialogHost = CreateDialogHost(sharedHost.ProjectPath);
                     await AttachRealSessionLoadedAsync();
-                    HideStartupOverlay();
+                    Startup.HideStartupOverlay();
                     ScrollToEnd();
                 }
                 catch (OperationCanceledException) { }
-                catch (Exception error) { ShowStartup("打开会话视图失败：" + error.GetBaseException().Message, inProgress: false); }
+                catch (Exception error) { Startup.ShowStartup("打开会话视图失败：" + error.GetBaseException().Message, inProgress: false); }
                 return;
             }
             // M3.1：无显式 --project 时回退到最近一个仍存在的项目；全部缺失则进入“选择项目”态。
@@ -472,7 +471,7 @@ public partial class MainWindow : Window
                 }
                 else
                 {
-                    ShowProjectPicker(recent.Where(Directory.Exists).Take(5).ToArray());
+                    Startup.ShowProjectPicker(recent.Where(Directory.Exists).Take(5).ToArray());
                     return;
                 }
             }
@@ -480,7 +479,7 @@ public partial class MainWindow : Window
             if (_options.StartGraph && string.IsNullOrWhiteSpace(_options.SessionId))
             {
                 try { await Graph.OpenProjectGraphAsync(_options.ProjectPath!); }
-                catch (Exception error) { ShowStartup("项目打开失败：" + error.Message, inProgress: false); }
+                catch (Exception error) { Startup.ShowStartup("项目打开失败：" + error.Message, inProgress: false); }
                 return;
             }
             Program.Startup?.Mark("session.bootstrap", "real session bootstrap begins");
@@ -507,7 +506,7 @@ public partial class MainWindow : Window
         try
         {
             StartupRetryButton.IsVisible = false;
-            ShowStartup("正在启动会话…", inProgress: true);
+            Startup.ShowStartup("正在启动会话…", inProgress: true);
             Core.Diagnostics.StartupProbe.Mark("session.open.begin", "RealSessionHost.OpenAsync");
             var host = await ProjectTrustFlow.RunAsync(
                 () => OpenHostForTesting is { } testOpen
@@ -527,7 +526,7 @@ public partial class MainWindow : Window
             _dialogHost = CreateDialogHost(host.ProjectPath);
             await AttachRealSessionLoadedAsync();
             ProjectPreferences.RecordOpened(host.Manager.Metadata, host.ProjectPath);
-            HideStartupOverlay();
+            Startup.HideStartupOverlay();
             StartupPickProject.IsVisible = false;
             ScrollToEnd();
             Core.Diagnostics.StartupProbe.Mark("session.ready", "startup overlay hidden, timeline scrolled");
@@ -546,7 +545,7 @@ public partial class MainWindow : Window
         catch (ProjectTrustDeclinedException)
         {
             // 用户放弃信任决定：不启动会话，保留遮罩并给出重试入口。
-            ShowStartup("未作出信任决定，会话未启动。", inProgress: false);
+            Startup.ShowStartup("未作出信任决定，会话未启动。", inProgress: false);
             StartupRetryButton.IsVisible = true;
             StartupOpenOtherButton.IsVisible = true;
         }
@@ -554,65 +553,13 @@ public partial class MainWindow : Window
         {
             // 启动失败记入诊断摘要的 LastStartupFailure。
             _lastStartupFailure = ex.GetBaseException().Message;
-            ShowStartup("启动失败：" + _lastStartupFailure, inProgress: false);
+            Startup.ShowStartup("启动失败：" + _lastStartupFailure, inProgress: false);
             StartupRetryButton.IsVisible = true;
             StartupOpenOtherButton.IsVisible = true;
         }
     }
 
     // ── M3.1 项目选择与运行中切换 ──
-
-    /// <summary>启动遮罩“选择项目”态：主按钮弹文件夹选择器，下方列最近项目（最多 5 个）。</summary>
-    private void ShowProjectPicker(IReadOnlyList<string> recent)
-    {
-        ShowStartup("选择一个可信项目开始。FUMO 默认以你的完整系统权限运行；命令及其后果由你负责。", inProgress: false);
-        StartupArt.IsVisible = false;
-        StartupPickProject.IsVisible = true;
-        StartupRecentProjects.ItemsSource = recent;
-        // 从失败/未信任态转入：隐藏原操作按钮。
-        StartupRetryButton.IsVisible = false;
-        StartupOpenOtherButton.IsVisible = false;
-    }
-
-    /// <summary>失败/未信任态“打开其他项目…”：进入与首次启动相同的选择项目态（最近列表含当前失败项目）。</summary>
-    private void StartupOpenOther_Click(object? sender, RoutedEventArgs e)
-    {
-        var metadata = new DesktopMetadataStore(_options.CreateAppDataLayout());
-        var recent = ProjectPreferences.LoadRecent(metadata).Where(Directory.Exists).Take(5).ToArray();
-        ShowProjectPicker(recent);
-    }
-
-    private async void StartupOpenProject_Click(object? sender, RoutedEventArgs e)
-    {
-        var folders = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
-        {
-            Title = "打开项目文件夹",
-            AllowMultiple = false,
-        });
-        var path = folders.Count > 0 ? folders[0].TryGetLocalPath() : null;
-        if (path is not null)
-        {
-            BeginProject(path);
-        }
-        // 取消选择器：停留在“选择项目”态。
-    }
-
-    private void StartupRecentProject_Click(object? sender, RoutedEventArgs e)
-    {
-        if ((sender as Control)?.DataContext is string path)
-        {
-            BeginProject(path);
-        }
-    }
-
-    /// <summary>选定项目后走标准真实启动流程（放弃任何 --session 指定，恢复该项目最近会话）。</summary>
-    private void BeginProject(string path)
-    {
-        _options = _options with { ProjectPath = path, SessionId = null };
-        StartupPickProject.IsVisible = false;
-        if (_options.StartGraph) _ = Graph.OpenProjectGraphAsync(path);
-        else _ = BootstrapRealAsync();
-    }
 
     /// <summary>运行中切换项目（先开后放：新项目打开成功才释放旧 host，失败/放弃旧会话原样保留）。</summary>
     private async Task SwitchProjectAsync(string path)
@@ -644,7 +591,7 @@ public partial class MainWindow : Window
 
             // 旧 vm 的防抖 Tick 可能在 Dispose/打开的 await 间隙触发并写入新 host——先停掉。
             _draftDebounce?.Stop();
-            ShowStartup("正在打开项目…", inProgress: true);
+            Startup.ShowStartup("正在打开项目…", inProgress: true);
             var newOptions = _options with { ProjectPath = path, SessionId = null };
             var next = await ProjectTrustFlow.RunAsync(
                 () => Task.Run(() => RealSessionHost.OpenAsync(newOptions, _bootstrapCts.Token, sessionToolProviders: Graph.GraphSessionTools), _bootstrapCts.Token),
@@ -669,20 +616,20 @@ public partial class MainWindow : Window
             _backgroundHosts.Add(previous);
             await AttachRealSessionLoadedAsync();
             ProjectPreferences.RecordOpened(_host.Manager.Metadata, _host.ProjectPath);
-            HideStartupOverlay();
+            Startup.HideStartupOverlay();
             StartupPickProject.IsVisible = false;
             ScrollToEnd();
             Integration.SessionChangeBus.Publish(this);
         }
         catch (ProjectTrustDeclinedException)
         {
-            HideStartupOverlay();
+            Startup.HideStartupOverlay();
             (DataContext as MainViewModel)?.Timeline.AddNotification(
                 "未切换项目：未作出信任决定，已保留当前会话。");
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            HideStartupOverlay();
+            Startup.HideStartupOverlay();
             (DataContext as MainViewModel)?.Timeline.AddNotification(
                 $"未切换项目：{ex.GetBaseException().Message}");
         }
@@ -712,12 +659,6 @@ public partial class MainWindow : Window
 
     /// <summary>自测观察口：启动解析/项目切换后的生效选项。</summary>
     internal AppOptions OptionsForTesting => _options;
-
-    private async void StartupRetryButton_Click(object? sender, RoutedEventArgs e)
-    {
-        StartupRetryButton.IsVisible = false;
-        await (_startupRetry ?? BootstrapRealAsync)();
-    }
 
     /// <summary>项目信任询问：模态对话框返回决定；点 X 放弃（null）。</summary>
     private Task<ProjectTrustDecision?> AskTrustAsync(ProjectTrustStatus status) =>
@@ -834,7 +775,7 @@ public partial class MainWindow : Window
         // 重启的独占条件由共享会话池检查，不能顺带关闭其他窗口。
         try
         {
-            ShowStartup("正在安全重启会话…", inProgress: true);
+            Startup.ShowStartup("正在安全重启会话…", inProgress: true);
             await ProjectTrustFlow.RunAsync(
                 async () =>
                 {
@@ -862,24 +803,24 @@ public partial class MainWindow : Window
                 await AttachRealSessionLoadedAsync();
             }
 
-            HideStartupOverlay();
+            Startup.HideStartupOverlay();
             ScrollToEnd();
-            _startupRetry = null;
+            Startup.StartupRetry = null;
         }
         catch (ProjectTrustDeclinedException)
         {
             // 旧进程已释放、会话实际未恢复：遮罩保持可见并给重试，不得谎称“已保留当前会话”。
-            ShowStartup("未作出信任决定，会话未恢复。", inProgress: false);
+            Startup.ShowStartup("未作出信任决定，会话未恢复。", inProgress: false);
             StartupRetryButton.IsVisible = true;
-            _startupRetry = RetryRestartAsync;
+            Startup.StartupRetry = RetryRestartAsync;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             // 旧进程已释放：保留遮罩 + 重试按钮（RetryRestartAsync 不再重复释放）。
             _lastStartupFailure = ex.GetBaseException().Message;
-            ShowStartup("重启失败：" + _lastStartupFailure, inProgress: false);
+            Startup.ShowStartup("重启失败：" + _lastStartupFailure, inProgress: false);
             StartupRetryButton.IsVisible = true;
-            _startupRetry = RetryRestartAsync;
+            Startup.StartupRetry = RetryRestartAsync;
             if (DataContext is MainViewModel vm)
             {
                 vm.Timeline.AddNotification($"重启会话失败：{_lastStartupFailure}");
@@ -1014,14 +955,14 @@ public partial class MainWindow : Window
             Integration.SessionWindowRegistry.TryUnregisterOwner(previousSessionId, this);
             Integration.SessionWindowRegistry.RegisterOwner(_host.Current.Session.Id, _host, this);
             await AttachRealSessionLoadedAsync();
-            HideStartupOverlay();
+            Startup.HideStartupOverlay();
             ScrollToEnd();
             Integration.SessionChangeBus.Publish(this);
         }
         catch (ProjectTrustDeclinedException)
         {
             // 信任决定被放弃：旧会话保持可用（RealSessionHost 先开后放），仅提示。
-            HideStartupOverlay();
+            Startup.HideStartupOverlay();
             if (DataContext is MainViewModel declined)
             {
                 declined.Timeline.AddNotification("未作出信任决定，已保留当前会话。");
@@ -1030,7 +971,7 @@ public partial class MainWindow : Window
         catch (Exception ex)
         {
             // 切换失败：旧会话保持可用（RealSessionHost 先开后放），如实报告。
-            HideStartupOverlay();
+            Startup.HideStartupOverlay();
             if (DataContext is MainViewModel vm)
             {
                 vm.Timeline.AddNotification($"切换会话失败：{ex.GetBaseException().Message}");
@@ -1137,75 +1078,6 @@ public partial class MainWindow : Window
             timer.Stop();
             timer.Start();
         }
-    }
-
-    private void ShowStartup(string message, bool inProgress)
-    {
-        // 启动/切换进行中仍显示启动卡：否则露出半成品工作台，只剩右下角转圈。
-        NavigationProgress.IsVisible = false;
-        StartupText.Text = message;
-        StartupProgress.IsVisible = inProgress;
-        // 失败态（非进行中）显示 interrupted 空态插画；进行中保持原标识。
-        StartupArt.IsVisible = !inProgress;
-        // 进行中态不显示“打开其他项目…”；失败态由各自 catch 分支决定。
-        if (inProgress)
-        {
-            StartupOpenOtherButton.IsVisible = false;
-        }
-
-        // 进行中只显示页面骨架与顶边进度；结果与选择留给中央卡片。状态文字仍供无障碍读取。
-        _startupSkeleton ??= CreateStartupSkeleton();
-        _startupSkeleton.IsVisible = inProgress;
-        StartupCard.IsVisible = !inProgress;
-        Avalonia.Automation.AutomationProperties.SetName(_startupSkeleton, message);
-        StartupOverlay.Opacity = 1;
-        StartupOverlay.IsVisible = true;
-        if (inProgress) _startupSkeleton.Restart();
-    }
-
-    private Views.SkeletonSurface? _startupSkeleton;
-
-    private Views.SkeletonSurface CreateStartupSkeleton()
-    {
-        var skeleton = Views.WorkbenchSkeleton.Create();
-        StartupSkeletonHost.Child = skeleton;
-        return skeleton;
-    }
-
-    private DispatcherTimer? _startupFadeTimer;
-
-    /// <summary>启动页淡出：180ms 透明度过渡期间不阻塞 UI；结束后从可视化树移除。</summary>
-    private void HideStartupOverlay()
-    {
-        NavigationProgress.IsVisible = _navigationPending || _switching;
-        if (!StartupOverlay.IsVisible) return;
-        if (Program.SelfTestMode || MotionPreference.ReducedMotion || _closed)
-        {
-            StartupOverlay.IsVisible = false;
-            StartupOverlay.Opacity = 1;
-            return;
-        }
-        if (StartupOverlay.Transitions is not { Count: > 0 })
-            StartupOverlay.Transitions = new Transitions
-            {
-                new DoubleTransition { Property = OpacityProperty, Duration = TimeSpan.FromMilliseconds(180), Easing = new CubicEaseOut() },
-            };
-        StartupOverlay.Opacity = 0;
-        _startupFadeTimer ??= CreateFadeTimer();
-        _startupFadeTimer.Stop();
-        _startupFadeTimer.Start();
-    }
-
-    private DispatcherTimer CreateFadeTimer()
-    {
-        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
-        timer.Tick += (_, _) =>
-        {
-            timer.Stop();
-            StartupOverlay.IsVisible = false;
-            StartupOverlay.Opacity = 1;
-        };
-        return timer;
     }
 
     // ── 后台常驻（托盘） ──

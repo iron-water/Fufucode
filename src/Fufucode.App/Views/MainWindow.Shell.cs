@@ -103,6 +103,9 @@ public partial class MainWindow : IMainWindowShell
     private SideChatModule? _sideChat;
     internal SideChatModule SideChat => _sideChat ??= new(this);
 
+    private StartupScreen? _startup;
+    internal StartupScreen Startup => _startup ??= new(this);
+
     private TrayIntegration? _tray;
     internal TrayIntegration Tray => _tray ??= new(this);
 
@@ -143,6 +146,10 @@ public partial class MainWindow : IMainWindowShell
     internal NotificationCenterViewModel NotificationsForTesting => Overlays.NotificationsForTesting;
     internal void OpenNotificationCenterOverlay() => Overlays.OpenNotificationCenterOverlay();
     internal Control SideChatHostForTesting => SideChat.SideChatHostForTesting;
+    private void StartupOpenOther_Click(object? sender, RoutedEventArgs e) => Startup.StartupOpenOther_Click(sender, e);
+    private void StartupOpenProject_Click(object? sender, RoutedEventArgs e) => Startup.StartupOpenProject_Click(sender, e);
+    private void StartupRecentProject_Click(object? sender, RoutedEventArgs e) => Startup.StartupRecentProject_Click(sender, e);
+    private void StartupRetryButton_Click(object? sender, RoutedEventArgs e) => Startup.StartupRetryButton_Click(sender, e);
     internal void FillTrayMenuForTesting(NativeMenu menu) => Tray.FillTrayMenuForTesting(menu);
     internal bool HiddenToTrayForTesting => Tray.IsHiddenToTray;
     internal void ShowFromTray() => Tray.ShowFromTray();
@@ -213,7 +220,7 @@ public partial class MainWindow : IMainWindowShell
     PropertyChangedEventHandler? IMainWindowShell.GlobalVmPropertyChanged { get => _globalVmPropertyChanged; set => _globalVmPropertyChanged = value; }
     GraphWorkMode IMainWindowShell.Graph => Graph;
     bool IMainWindowShell.GraphEnabled => Graph.GraphEnabled;
-    void IMainWindowShell.HideStartupOverlay() => HideStartupOverlay();
+    void IMainWindowShell.HideStartupOverlay() => Startup.HideStartupOverlay();
     RealSessionHost? IMainWindowShell.Host { get => _host; set => _host = value; }
     string? IMainWindowShell.IdleReal() => IdleReal();
     void IMainWindowShell.InitializePerformance(string dataRoot) => InitializePerformance(dataRoot);
@@ -232,6 +239,8 @@ public partial class MainWindow : IMainWindowShell
     void IMainWindowShell.MoveDockPage(string id, DockZone target) => Dock.MoveDockPage(id, target);
     Task IMainWindowShell.NameSessionAfterFirstTurnAsync(MainViewModel vm) => NameSessionAfterFirstTurnAsync(vm);
     Task IMainWindowShell.NavigateWorkspaceAsync(AppPage page) => NavigateWorkspaceAsync(page);
+    bool IMainWindowShell.NavigationPending => _navigationPending;
+    ProgressBar IMainWindowShell.NavigationProgress => NavigationProgress;
     string? IMainWindowShell.NavigationReady() => NavigationReady();
     Task IMainWindowShell.NewChatAsync() => Commands.NewChatAsync();
     NotificationDeliveryModule IMainWindowShell.NoticeDelivery => NoticeDelivery;
@@ -295,7 +304,16 @@ public partial class MainWindow : IMainWindowShell
     ISpeechService IMainWindowShell.Speech => Speech;
     bool IMainWindowShell.SpeechInstalled => SpeechInstalled;
     Task IMainWindowShell.StartGraphSideChatAsync() => Graph.StartGraphSideChatAsync();
+    Image IMainWindowShell.StartupArt => StartupArt;
+    Border IMainWindowShell.StartupCard => StartupCard;
+    Button IMainWindowShell.StartupOpenOtherButton => StartupOpenOtherButton;
+    Border IMainWindowShell.StartupOverlay => StartupOverlay;
     StackPanel IMainWindowShell.StartupPickProject => StartupPickProject;
+    ProgressBar IMainWindowShell.StartupProgress => StartupProgress;
+    ItemsControl IMainWindowShell.StartupRecentProjects => StartupRecentProjects;
+    Button IMainWindowShell.StartupRetryButton => StartupRetryButton;
+    Border IMainWindowShell.StartupSkeletonHost => StartupSkeletonHost;
+    TextBlock IMainWindowShell.StartupText => StartupText;
     Task IMainWindowShell.SwitchProjectAsync(string path) => SwitchProjectAsync(path);
     Task IMainWindowShell.SwitchSessionAsync(string? sessionId) => SwitchSessionAsync(sessionId);
     bool IMainWindowShell.Switching { get => _switching; set => _switching = value; }

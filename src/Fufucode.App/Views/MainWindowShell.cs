@@ -150,6 +150,8 @@ internal interface IMainWindowShell
     void MoveDockPage(string id, DockZone target);
     Task NameSessionAfterFirstTurnAsync(MainViewModel vm);
     Task NavigateWorkspaceAsync(AppPage page);
+    bool NavigationPending { get; }
+    ProgressBar NavigationProgress { get; }
     string? NavigationReady();
     Task NewChatAsync();
     NotificationDeliveryModule NoticeDelivery { get; }
@@ -214,7 +216,16 @@ internal interface IMainWindowShell
     ISpeechService Speech { get; }
     bool SpeechInstalled { get; }
     Task StartGraphSideChatAsync();
+    Image StartupArt { get; }
+    Border StartupCard { get; }
+    Button StartupOpenOtherButton { get; }
+    Border StartupOverlay { get; }
     StackPanel StartupPickProject { get; }
+    ProgressBar StartupProgress { get; }
+    ItemsControl StartupRecentProjects { get; }
+    Button StartupRetryButton { get; }
+    Border StartupSkeletonHost { get; }
+    TextBlock StartupText { get; }
     Task SwitchProjectAsync(string path);
     Task SwitchSessionAsync(string? sessionId);
     bool Switching { get; set; }
