@@ -5,7 +5,8 @@ export const STORAGE_KEYS = {
   remoteHosts: "fufucode.remoteHosts.v2",
   activeTarget: "fufucode.activeTarget.v2",
   shortcuts: "fufucode.shortcuts.v2",
-  sensitiveDomains: "fufucode.sensitiveDomains.v2"
+  sensitiveDomains: "fufucode.sensitiveDomains.v2",
+  clientId: "fufucode.clientId.v2"
 } as const;
 
 export const DEFAULT_SENSITIVE_DOMAIN_PATTERNS = [

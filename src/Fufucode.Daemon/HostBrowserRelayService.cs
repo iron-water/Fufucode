@@ -59,7 +59,22 @@ internal sealed class HostBrowserRelayService : IAsyncDisposable
             hub.Manager,
             activeSessionIdAccessor: () => hub.FocusedSessionId,
             hostSessionResolver: id => hub.FindLive(id)?.Session,
-            activeProjectPathAccessor: () => extensions.Project.Path);
+            activeProjectPathAccessor: () => extensions.Project.Path)
+        {
+            PromptSentObserver = (sessionId, isSteer) =>
+            {
+                if (!isSteer)
+                    hub.FindLive(sessionId)?.SetExternalTurnOwner();
+            },
+            SubscriberCountChangedObserver = (sessionId, count) =>
+                hub.FindLive(sessionId)?.SetExternalSubscribers(count),
+            ShouldDeliverUiToExtension = sessionId =>
+            {
+                var onlineOwner = hub.FindLive(sessionId)?.OnlineTurnOwner;
+                return onlineOwner is null ||
+                       string.Equals(onlineOwner, HubSession.BrowserExtensionClient, StringComparison.Ordinal);
+            },
+        };
 
         _server = new BrowserRelayServer(layout, _devices, _sessions)
         {
@@ -67,6 +82,16 @@ internal sealed class HostBrowserRelayService : IAsyncDisposable
             AllowEvaluate = () => ReadLegacySettings(layout).AllowEvaluate ?? true,
             ScreenshotPolicy = () => ReadLegacySettings(layout).ScreenshotMode ?? "allow",
             SitePermissionEvaluator = _ => "allow",
+            ApprovalOwnerResolver = () =>
+            {
+                var owner = hub.FindActiveLive()?.OnlineTurnOwner;
+                return string.Equals(owner, HubSession.BrowserExtensionClient, StringComparison.Ordinal)
+                    ? HubSession.BrowserExtensionClient
+                    : owner is not null
+                        ? "host-ui"
+                        : null;
+            },
+            ExecutionModeResolver = () => hub.FindActiveLive()?.State.ExecutionMode,
             ApprovalHandler = HandleApprovalAsync,
             CollectHandler = HandleCollectAsync,
         };
@@ -178,20 +203,39 @@ internal sealed class HostBrowserRelayService : IAsyncDisposable
     public HostBrowserRelayReleaseResult ReleaseBrowser(string agentId) =>
         new(_server.ReleaseBrowser(agentId));
 
-    private Task<bool> HandleApprovalAsync(BrowserRelayApprovalRequest request, CancellationToken cancellationToken)
+    private async Task<bool> HandleApprovalAsync(BrowserRelayApprovalRequest request, CancellationToken cancellationToken)
     {
-        _ = request;
-        if (cancellationToken.IsCancellationRequested) return Task.FromResult(false);
-        if (_autoApprove) return Task.FromResult(true);
-        var focusedId = _hub.FocusedSessionId;
-        if (!string.IsNullOrWhiteSpace(focusedId) && _hub.FindLive(focusedId) is { } live)
+        if (cancellationToken.IsCancellationRequested) return false;
+        if (_autoApprove) return true;
+
+        var live = _hub.FindActiveLive();
+        if (live is null) return false;
+
+        var owner = live.OnlineTurnOwner;
+        if (string.Equals(owner, HubSession.BrowserExtensionClient, StringComparison.Ordinal))
         {
-            var mode = live.State.ExecutionMode;
-            if (string.Equals(mode, "full", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(mode, "auto", StringComparison.OrdinalIgnoreCase))
-                return Task.FromResult(true);
+            // 上一轮由浏览器扩展接管：确认由扩展端自己收口，不在宿主侧或桌面端重复弹窗。
+            return true;
         }
-        return Task.FromResult(false);
+
+        var mode = live.State.ExecutionMode;
+        if (!request.IsExtensionEscalation)
+        {
+            // manual 模式下 SharedApprovalGate 已向宿主活跃客户端弹过工具审批；full 模式全放行；
+            // auto 模式仅在 evaluate 或 ask 策略截图时请求宿主确认。
+            if (string.Equals(mode, "manual", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(mode, "full", StringComparison.OrdinalIgnoreCase))
+                return true;
+            if (string.Equals(mode, "auto", StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(request.Action, ExternalBrowserActions.Evaluate, StringComparison.OrdinalIgnoreCase) &&
+                !request.Action.StartsWith("screenshot", StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+
+        var title = request.IsExtensionEscalation ? "敏感网页操作确认" : "外部浏览器操作确认";
+        var target = string.IsNullOrWhiteSpace(request.Address) ? request.Host : request.Address;
+        var message = $"{request.Action} → {request.Host}\n{target}\n\n允许继续执行？";
+        return await live.RequestRelayConfirmAsync(title, message, cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<string> HandleCollectAsync(BrowserRelayCollectRequest request)

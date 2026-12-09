@@ -31,9 +31,41 @@
         segs.unshift(`${c.tagName.toLowerCase()}[${n}]`);
       }
       return "/" + segs.join("/");
+    }, deepPoint = (x, y) => {
+      let doc = document, lx = x, ly = y;
+      for (let d = 0; d < 8; d++) {
+        let hit = doc.elementFromPoint(lx, ly);
+        if (!hit || hit.tagName === "FUFUCODE-RELAY-OVERLAY") return null;
+        if (hit.shadowRoot) {
+          let inner = hit.shadowRoot.elementFromPoint(lx, ly);
+          if (inner && inner !== hit) {
+            doc = hit.shadowRoot;
+            continue;
+          }
+        }
+        if (hit.tagName === "IFRAME")
+          try {
+            let idoc = hit.contentDocument;
+            if (idoc) {
+              let ir = hit.getBoundingClientRect();
+              lx -= ir.left, ly -= ir.top, doc = idoc;
+              continue;
+            }
+          } catch {
+          }
+        return hit;
+      }
+      return null;
+    }, globalRectOf = (el) => {
+      let r = el.getBoundingClientRect(), dx = 0, dy = 0, win = el.ownerDocument.defaultView;
+      for (; win && win !== window && win.frameElement; ) {
+        let fr = win.frameElement.getBoundingClientRect();
+        dx += fr.left, dy += fr.top, win = win.parent;
+      }
+      return { left: r.left + dx, top: r.top + dy, width: r.width, height: r.height };
     }, cssOf = (el) => {
       let parts = [];
-      for (let c = el, i = 0; i < 6 && c && c !== document.documentElement; i++, c = c.parentElement) {
+      for (let c = el, i = 0; i < 6 && c && c !== c.ownerDocument?.documentElement; i++, c = c.parentElement) {
         let n = 1;
         for (let s = c.previousElementSibling; s; s = s.previousElementSibling) s.tagName === c.tagName && n++;
         let seg = buildStableCssSegment({ tagName: c.tagName, id: c.id || void 0, testId: c.getAttribute("data-testid") || c.getAttribute("data-test"), ariaLabel: c.getAttribute("aria-label"), nameAttr: c.getAttribute("name"), classes: [...c.classList], nthOfType: n });
@@ -42,15 +74,15 @@
       return parts.join(" > ");
     };
     window.__fufucodeInspectPro = (p) => {
-      let el = (p?.selector ? (() => {
+      let el = (typeof p?.x == "number" && typeof p?.y == "number" ? deepPoint(p.x, p.y) : null) || (p?.selector ? (() => {
         try {
           return document.querySelector(p.selector);
         } catch {
           return null;
         }
-      })() : null) || (typeof p?.x == "number" && typeof p?.y == "number" ? document.elementFromPoint(p.x, p.y) : null);
+      })() : null);
       if (!el) return null;
-      let r = el.getBoundingClientRect(), cs = getComputedStyle(el), ariaLabel = el.getAttribute("aria-label"), role = el.getAttribute("role") || (el.tagName === "BUTTON" ? "button" : el.tagName === "A" ? "link" : null), text = redactText((el.innerText || el.textContent || "").trim().replace(/\s+/g, " ").slice(0, 400)), selector = cssOf(el);
+      let r = globalRectOf(el), cs = getComputedStyle(el), ariaLabel = el.getAttribute("aria-label"), role = el.getAttribute("role") || (el.tagName === "BUTTON" ? "button" : el.tagName === "A" ? "link" : null), text = redactText((el.innerText || el.textContent || "").trim().replace(/\s+/g, " ").slice(0, 400)), selector = cssOf(el);
       return {
         selector,
         playwrightSelector: buildPlaywrightLocatorFromDescriptor({ tagName: el.tagName, id: el.id || void 0, testId: el.getAttribute("data-testid") || el.getAttribute("data-test"), ariaLabel, nameAttr: el.getAttribute("name"), placeholder: el.getAttribute("placeholder"), classes: [...el.classList], role, accessibleName: ariaLabel || text.slice(0, 60) }, selector),

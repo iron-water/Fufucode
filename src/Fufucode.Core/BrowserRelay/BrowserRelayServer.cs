@@ -265,6 +265,8 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
     public Func<string?, string>? SitePermissionEvaluator { get; set; }
     public Func<bool>? AllowEvaluate { get; set; }
     public Func<string>? ScreenshotPolicy { get; set; }
+    public Func<string?>? ApprovalOwnerResolver { get; set; }
+    public Func<string?>? ExecutionModeResolver { get; set; }
     public Func<BrowserRelayCollectRequest, Task<string>>? CollectHandler { get; set; }
     public Func<BrowserRelayApprovalRequest, CancellationToken, Task<bool>>? ApprovalHandler { get; set; }
 
@@ -410,9 +412,9 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
         if (parsed.RootElement.ValueKind != JsonValueKind.Object)
             return Error("动作参数必须是 JSON 对象。");
 
-        // 剥离任何外部注入的 confirmed 标记
+        // 剥离任何外部注入的控制与确认标记
         args = JsonSerializer.Serialize(parsed.RootElement.EnumerateObject()
-            .Where(p => p.Name != "confirmed")
+            .Where(p => p.Name is not ("confirmed" or "__confirmed" or "__owner" or "__preApproved"))
             .ToDictionary(p => p.Name, p => p.Value));
 
         var targetUrl = ReadString(args, "url");
@@ -454,12 +456,12 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
             return null;
         }
 
-        async Task<bool> ApproveAsync(string desc)
+        async Task<bool> ApproveAsync(string desc, bool isEscalation = false)
         {
             if (ApprovalHandler is null) return false;
             try
             {
-                return await ApprovalHandler(new BrowserRelayApprovalRequest(desc, HostOf(address) ?? "设备浏览器", address ?? string.Empty), token)
+                return await ApprovalHandler(new BrowserRelayApprovalRequest(desc, HostOf(address) ?? "设备浏览器", address ?? string.Empty, isEscalation), token)
                     .WaitAsync(token).ConfigureAwait(false) && !token.IsCancellationRequested;
             }
             catch (OperationCanceledException) { throw; }
@@ -482,17 +484,21 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
                     return Error("外部浏览器动作未获批准。");
                 if (Denial() is { } postApprove) return Error(postApprove);
 
-                var result = await DispatchCommandAsync(action, args, target, token).ConfigureAwait(false);
+                var owner = ApprovalOwnerResolver?.Invoke();
+                var preApproved = needsApproval || string.Equals(ExecutionModeResolver?.Invoke(), "manual", StringComparison.OrdinalIgnoreCase);
+                var dispatchArgs = WithControlMeta(args, owner, preApproved, confirmed: false);
+                var result = await DispatchCommandAsync(action, dispatchArgs, target, token).ConfigureAwait(false);
                 using (var resp = JsonDocument.Parse(result))
                 {
                     if (resp.RootElement.ValueKind == JsonValueKind.Object &&
                         resp.RootElement.TryGetProperty("needsConfirmation", out var conf) &&
                         conf.ValueKind == JsonValueKind.True)
                     {
-                        if (!await ApproveAsync("敏感操作：" + (ReadString(result, "text") ?? action)).ConfigureAwait(false))
+                        var reasonText = ReadString(result, "text") ?? ReadString(result, "reason") ?? action;
+                        if (!await ApproveAsync("敏感操作：" + reasonText, isEscalation: true).ConfigureAwait(false))
                             return Error("用户拒绝了敏感操作。");
                         if (Denial() is { } postSensitive) return Error(postSensitive);
-                        result = await DispatchCommandAsync(action, AddConfirmed(args), target, token).ConfigureAwait(false);
+                        result = await DispatchCommandAsync(action, WithControlMeta(args, owner, preApproved: true, confirmed: true), target, token).ConfigureAwait(false);
                     }
                 }
                 token.ThrowIfCancellationRequested();
@@ -1318,18 +1324,28 @@ public sealed class BrowserRelayServer : ExternalBrowserBridge, IAsyncDisposable
             ? u.Host.ToLowerInvariant()
             : null;
 
-    private static string AddConfirmed(string argsJson)
+    private static string WithControlMeta(string argsJson, string? owner, bool preApproved, bool confirmed)
     {
         try
         {
             using var doc = JsonDocument.Parse(argsJson);
             var dict = doc.RootElement.ValueKind == JsonValueKind.Object
-                ? doc.RootElement.EnumerateObject().ToDictionary(p => p.Name, p => p.Value.GetRawText(), StringComparer.Ordinal)
+                ? doc.RootElement.EnumerateObject()
+                    .Where(p => p.Name is not ("confirmed" or "__confirmed" or "__owner" or "__preApproved"))
+                    .ToDictionary(p => p.Name, p => p.Value.GetRawText(), StringComparer.Ordinal)
                 : new Dictionary<string, string>(StringComparer.Ordinal);
-            dict["confirmed"] = "true";
+            if (!string.IsNullOrWhiteSpace(owner))
+                dict["__owner"] = JsonSerializer.Serialize(owner, SafeJson);
+            if (preApproved)
+                dict["__preApproved"] = "true";
+            if (confirmed)
+            {
+                dict["confirmed"] = "true";
+                dict["__confirmed"] = "true";
+            }
             return "{" + string.Join(",", dict.Select(kv => JsonSerializer.Serialize(kv.Key) + ":" + kv.Value)) + "}";
         }
-        catch { return "{\"confirmed\":true}"; }
+        catch { return confirmed ? "{\"confirmed\":true,\"__confirmed\":true}" : "{}"; }
     }
 
     private static IReadOnlyList<ChatImage>? ReadChatImages(string json)

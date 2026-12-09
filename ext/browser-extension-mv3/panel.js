@@ -931,7 +931,7 @@ function InspectPane({ inspect, onInject, onCopy }) {
       ] }),
       inspect.framework.componentChain.length > 0 && /* @__PURE__ */ u3("div", { style: { color: "var(--muted)", marginTop: 3 }, children: inspect.framework.componentChain.slice(0, 6).join(" \u2190 ") })
     ] }),
-    /* @__PURE__ */ u3("div", { className: "card-box", style: { fontSize: 12 }, children: [
+    /* @__PURE__ */ u3("div", { className: "card-box", style: { fontSize: 12, display: "flex", flexDirection: "column", gap: 3 }, children: [
       /* @__PURE__ */ u3("div", { children: [
         "\u5C3A\u5BF8\uFF1A",
         inspect.rect.width,
@@ -939,8 +939,25 @@ function InspectPane({ inspect, onInject, onCopy }) {
         inspect.rect.height,
         " (DPR ",
         inspect.rect.dpr,
-        ") \xB7 Padding: ",
+        ") \xB7 \u5185\u5BB9 ",
+        inspect.boxModel.content.width,
+        "\xD7",
+        inspect.boxModel.content.height
+      ] }),
+      /* @__PURE__ */ u3("div", { children: [
+        "\u76D2\u6A21\u578B\uFF1AMargin ",
+        inspect.boxModel.margin.join("/"),
+        " \xB7 Border ",
+        inspect.boxModel.border.join("/"),
+        " \xB7 Padding ",
         inspect.boxModel.padding.join("/")
+      ] }),
+      inspect.flexGrid && /* @__PURE__ */ u3("div", { children: [
+        "\u5E03\u5C40\uFF1A",
+        inspect.flexGrid.display,
+        inspect.flexGrid.flexDirection ? ` (${inspect.flexGrid.flexDirection})` : "",
+        inspect.flexGrid.gap && inspect.flexGrid.gap !== "normal" ? ` \xB7 gap ${inspect.flexGrid.gap}` : "",
+        inspect.flexGrid.gridTemplateColumns ? ` \xB7 cols ${inspect.flexGrid.gridTemplateColumns}` : ""
       ] }),
       /* @__PURE__ */ u3("div", { children: [
         "\u5B57\u4F53\uFF1A",
@@ -1120,11 +1137,17 @@ function DevToolsView() {
       setFailures(bad.slice(-40).reverse());
     }), chrome.devtools.inspectedWindow.eval(`(() => {
       const errs = [...document.querySelectorAll('vite-error-overlay,nextjs-portal')].map(n => n.shadowRoot?.textContent?.trim().slice(0, 1800)).filter(Boolean);
-      const el = $0; if (!el) return { devErrors: errs };
-      const fk = Object.keys(el).find(k => k.startsWith('__reactFiber$'));
-      let chain = [], src, line; let f = fk ? el[fk] : el.__vueParentComponent;
-      for (let i = 0; i < 16 && f; i++, f = f.return || f.parent) { const t = f.type, n = t?.displayName || t?.name || t?.__name; if (n) chain.push(n); src ||= f._debugSource?.fileName || t?.__file; line ||= f._debugSource?.lineNumber; }
-      return { selector: el.tagName.toLowerCase() + (el.id ? '#' + el.id : ''), componentName: chain[0], chain, sourceFile: src, lineNumber: line, devErrors: errs };
+      const el = $0; if (!el) return { devErrors: errs, pageUrl: location.href };
+      const fk = Object.keys(el).find(k => k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$'));
+      let chain = [], src, line; let f = fk ? el[fk] : (el.__vueParentComponent || el.__vue__);
+      for (let i = 0; i < 16 && f; i++, f = f.return || f.parent || f.$parent) {
+        const t = f.type || f.$options, n = typeof t === 'function' ? (t.displayName || t.name) : (t?.displayName || t?.name || t?.__name || t?.render?.displayName || t?.render?.name);
+        if (n) chain.push(n);
+        src ||= f._debugSource?.fileName || t?.__file;
+        line ||= f._debugSource?.lineNumber;
+        if (!src && typeof f._debugStack?.stack === 'string') { const m = /\\((?:https?:\\/\\/[^/]+)?([^():\\s]+):(\\d+):\\d+\\)/.exec(f._debugStack.stack); if (m) { src = m[1]; line = +m[2]; } }
+      }
+      return { selector: el.tagName.toLowerCase() + (el.id ? '#' + el.id : ''), componentName: chain[0], chain, sourceFile: src, lineNumber: line, devErrors: errs, pageUrl: location.href };
     })()`, (r3, e3) => {
       !e3 && r3 && setNodeInfo(r3);
     });
@@ -1141,16 +1164,23 @@ function DevToolsView() {
       /* @__PURE__ */ u3("div", { className: "chip-row", children: [
         /* @__PURE__ */ u3("button", { className: "btn-ghost", onClick: scan, children: "\u5237\u65B0" }),
         /* @__PURE__ */ u3("button", { className: "btn-ghost", onClick: async () => {
-          let r3 = await rpc.toggleErrorCapture(tabId);
-          setCapturing(r3.attached), setStatus(r3.attached ? "Console \u6355\u83B7\u5DF2\u5F00\u542F" : "\u5DF2\u505C\u6B62");
+          try {
+            let r3 = await rpc.toggleErrorCapture(tabId);
+            setCapturing(r3.attached), setStatus(r3.attached ? "Console \u6355\u83B7\u5DF2\u5F00\u542F" : "\u5DF2\u505C\u6B62");
+          } catch (e3) {
+            setStatus(e3 instanceof Error ? e3.message : String(e3));
+          }
         }, children: capturing ? "\u505C\u6B62\u6293\u9519" : "\u9644\u52A0 Console" }),
         /* @__PURE__ */ u3("button", { className: "btn-primary", onClick: async () => {
-          let txt = [
+          let cleanUrl = redactUrl(nodeInfo.pageUrl || ""), txt = [
             ...nodeInfo.devErrors?.length ? ["## \u5F00\u53D1\u62A5\u9519", ...nodeInfo.devErrors.map(redactText)] : [],
-            ...failures.length ? ["## 4xx/5xx \u8BF7\u6C42", ...failures.slice(0, 15).map((f4) => `- [${f4.status}] ${f4.method} \`${f4.url}\``)] : [],
-            ...nodeInfo.selector ? [`## $0: \`${nodeInfo.selector}\` (${nodeInfo.componentName || "-"} ${nodeInfo.sourceFile || ""})`] : []
+            ...failures.length ? ["## 4xx/5xx \u8BF7\u6C42", ...failures.slice(0, 15).map((f4) => `- [${f4.status}] ${f4.method} \`${f4.url}\`${f4.responseBodySnippet ? `
+  \`\`\`
+  ${f4.responseBodySnippet.slice(0, 500)}
+  \`\`\`` : ""}`)] : [],
+            ...nodeInfo.selector ? [`## $0: \`${nodeInfo.selector}\` (${nodeInfo.componentName || "-"} ${nodeInfo.sourceFile ? `${nodeInfo.sourceFile}:${nodeInfo.lineNumber ?? 1}` : ""})`] : []
           ].join(`
-`), r3 = await rpc.panelCollect({ tabId, kind: "F12 \u8BCA\u65AD", title: `HAR(${failures.length})`, content: txt });
+`), r3 = await rpc.panelCollect({ tabId, url: cleanUrl, kind: "F12 \u8BCA\u65AD", title: `HAR(${failures.length})`, content: txt });
           setStatus(r3.ok ? r3.message || "\u5DF2\u53D1\u9001" : "\u53D1\u9001\u5931\u8D25");
         }, children: "\u9001\u5165 Fufucode" })
       ] })
@@ -1188,6 +1218,66 @@ function DevToolsView() {
 
 // src/panel/App.tsx
 var rpc2 = createRpcProxy();
+function normalizeUiReq(raw) {
+  let pl = raw?.payload && typeof raw.payload == "object" ? raw.payload : {};
+  return {
+    id: String(raw?.id ?? ""),
+    method: raw?.method ?? "confirm",
+    title: raw?.title ?? pl.title,
+    message: raw?.message ?? pl.message ?? raw?.summary,
+    toolName: raw?.toolName ?? pl.toolName,
+    arguments: raw?.arguments ?? (typeof pl == "string" ? pl : void 0),
+    directory: raw?.directory ?? pl.directory,
+    shell: raw?.shell ?? pl.shell,
+    command: raw?.command ?? pl.command,
+    allowSession: !!(raw?.allowSession ?? pl.allowSession),
+    securityRequired: !!(raw?.securityRequired ?? pl.securityRequired),
+    options: raw?.options ?? pl.options,
+    placeholder: raw?.placeholder ?? pl.placeholder,
+    prefill: raw?.prefill ?? pl.prefill,
+    receivedAtUtc: raw?.receivedAtUtc,
+    timeoutSec: raw?.timeoutSec
+  };
+}
+function normalizeSnapshot(raw) {
+  if (!raw || typeof raw != "object") return raw;
+  let s3 = raw.session ?? {}, entries = (Array.isArray(raw.entries) ? raw.entries : Array.isArray(raw.messages) ? raw.messages : []).map((m3) => ({
+    id: String(m3.id ?? ""),
+    parentId: m3.parentId ?? null,
+    role: m3.role ?? "assistant",
+    timestampUtc: m3.timestampUtc ?? "",
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    blocks: (m3.blocks ?? []).map((b2) => ({
+      kind: b2.kind === "toolCall" ? "ToolCall" : b2.kind === "thinking" ? "Thinking" : b2.kind === "text" ? "Text" : b2.kind ?? "Text",
+      text: b2.text,
+      toolName: b2.toolName,
+      toolCallId: b2.toolCallId,
+      arguments: b2.arguments ?? b2.inputJson,
+      output: b2.output,
+      isError: b2.isError,
+      mimeType: b2.mimeType,
+      data: b2.data
+    }))
+  }));
+  return {
+    session: {
+      id: s3.id ?? "",
+      projectId: s3.projectId ?? "",
+      projectPath: s3.projectPath ?? "",
+      projectName: s3.projectName ?? "",
+      name: s3.name ?? null,
+      backend: s3.backend ?? "fumo",
+      activity: s3.activity ?? "Idle",
+      model: s3.model ?? null,
+      thinking: s3.thinking ?? s3.thinkingLevel ?? "off",
+      executionMode: s3.executionMode ?? "manual"
+    },
+    pendingUi: Array.isArray(raw.pendingUi) ? raw.pendingUi.map(normalizeUiReq) : [],
+    queuedTexts: raw.queuedTexts ?? s3.queuedTexts ?? [],
+    entries,
+    hasMoreEntries: !!(raw.hasMoreEntries ?? raw.hasEarlier)
+  };
+}
 function App() {
   let isFullTab = T2(() => new URLSearchParams(location.search).get("mode") === "fulltab", []), [drawerTab, setDrawerTab] = d2("chat"), [rightTab, setRightTab] = d2("diff"), [hosts, setHosts] = d2([]), [selectedHostId, setSelectedHostId] = d2(null), [nativeConnected, setNativeConnected] = d2(!1), [nativeError, setNativeError] = d2(null), [reverseConnected, setReverseConnected] = d2(!1), [tree, setTree] = d2(null), [snapshot, setSnapshot] = d2(null), [streamText, setStreamText] = d2(""), [streamThink, setStreamThink] = d2(""), [activeTools, setActiveTools] = d2([]), [models, setModels] = d2([]), [thinkingLevels, setThinkingLevels] = d2(["off", "low", "medium", "high", "xhigh", "max"]), [tabs, setTabs] = d2([]), [activeTabInfo, setActiveTabInfo] = d2(null), [tabMode, setTabMode] = d2("follow"), [pinnedTabId, setPinnedTabId] = d2(null), [multiTabIds, setMultiTabIds] = d2([]), [debuggerOn, setDebuggerOn] = d2(!1), [draft, setDraft] = d2(""), [attachments, setAttachments] = d2([]), [inspectResult, setInspectResult] = d2(null), [pendingUi, setPendingUi] = d2([]), [reverseConfirms, setReverseConfirms] = d2([]), [uiTexts, setUiTexts] = d2({}), [teachOpen, setTeachOpen] = d2(!1), [teachState, setTeachState] = d2({ recording: !1, steps: [] }), [shortcuts, setShortcuts] = d2([]), [settingsOpen, setSettingsOpen] = d2(!1), [sensitiveDomains, setSensitiveDomains] = d2([]), [toast, setToast] = d2(null), bottomRef = A2(null), flash = q2((m3) => {
     setToast(m3), setTimeout(() => setToast((p3) => p3 === m3 ? null : p3), 3e3);
@@ -1199,14 +1289,28 @@ function App() {
     }
   }, []), openSession = q2(async (sid) => {
     try {
-      let snap = await rpc2.openSession(sid);
+      let snap = normalizeSnapshot(await rpc2.openSession(sid));
       setSnapshot(snap), setPendingUi(snap?.pendingUi ?? []), setStreamText(""), setStreamThink(""), setActiveTools([]), isFullTab || setDrawerTab("chat"), refreshMeta(sid);
     } catch (e3) {
       flash(e3 instanceof Error ? e3.message : String(e3));
     }
   }, [flash, isFullTab, refreshMeta]), boot = q2(async () => {
     let res = await rpc2.initPanel();
-    if (setHosts(res.hosts ?? []), setSelectedHostId(res.selectedHostId), setNativeConnected(res.nativeConnected), setNativeError(res.nativeError), setTabs(res.tabs ?? []), setActiveTabInfo(res.activeTab), setTeachState(res.teachState), setShortcuts(res.shortcuts ?? []), setSensitiveDomains(res.customSensitiveDomains ?? []), setReverseConfirms(res.pendingConfirmations ?? []), res.selectedHostId) {
+    if (setHosts(res.hosts ?? []), setSelectedHostId(res.selectedHostId), setNativeConnected(res.nativeConnected), setNativeError(res.nativeError), setTabs(res.tabs ?? []), setActiveTabInfo(res.activeTab), setTeachState(res.teachState), setShortcuts(res.shortcuts ?? []), setSensitiveDomains(res.customSensitiveDomains ?? []), setReverseConfirms(res.pendingConfirmations ?? []), res.pendingDrafts?.attachments?.length) {
+      setAttachments((p3) => [
+        ...p3,
+        ...res.pendingDrafts.attachments.map((a3, idx) => ({ id: `att_${Date.now()}_${idx}`, dataUrl: a3.dataUrl, mimeType: "image/png", caption: a3.note }))
+      ]);
+      let notes = res.pendingDrafts.attachments.map((a3) => a3.note).filter(Boolean).join(`
+`);
+      notes && setDraft((d3) => d3 ? `${d3}
+${notes}` : notes);
+    }
+    if (res.pendingDrafts?.inspect) {
+      let insp = res.pendingDrafts.inspect;
+      setInspectResult(insp), setRightTab("inspect"), isFullTab || setDrawerTab("inspect"), insp.screenshotDataUrl && setAttachments((p3) => [...p3, { id: `insp_${Date.now()}`, dataUrl: insp.screenshotDataUrl, mimeType: "image/png", caption: insp.selector }]);
+    }
+    if (res.selectedHostId) {
       let t3 = await rpc2.workspaceTree().catch(() => null);
       if (t3) {
         setTree(t3);
@@ -1214,7 +1318,7 @@ function App() {
         sid ? await openSession(sid) : refreshMeta(null);
       }
     }
-  }, [openSession, refreshMeta]);
+  }, [isFullTab, openSession, refreshMeta]);
   h2(() => {
     boot();
     let port = chrome.runtime.connect({ name: "fufucode-panel" });
@@ -1243,14 +1347,45 @@ ${m3.payload.url}
 ${m3.payload.content}`);
         else if (m3.t === "relay:frame" && m3.frame) {
           let { t: ft, payload: fp = {} } = m3.frame;
-          ft === "snapshot" ? (setSnapshot(fp), setPendingUi(fp.pendingUi ?? []), setStreamText(""), setStreamThink(""), setActiveTools([])) : ft === "text_delta" ? setStreamText((s3) => s3 + String(fp.delta ?? "")) : ft === "thinking_delta" ? setStreamThink((s3) => s3 + String(fp.delta ?? "")) : ft === "tool_start" ? setActiveTools((a3) => [...a3, { toolCallId: fp.toolCallId, toolName: fp.toolName }]) : ft === "tool_end" ? setActiveTools((a3) => a3.filter((x2) => x2.toolCallId !== fp.toolCallId)) : (ft === "turn_end" || ft === "history_sync") && m3.sessionId ? openSession(m3.sessionId) : ft === "ui_requested" ? setPendingUi((p3) => [...p3.filter((x2) => x2.id !== fp.id), fp]) : ft === "ui_closed" ? setPendingUi((p3) => p3.filter((x2) => x2.id !== fp.id)) : ft === "approval_decided" ? setPendingUi((p3) => p3.filter((x2) => x2.id !== fp.approvalId && x2.id !== fp.requestId)) : ft === "mode_changed" ? setSnapshot((p3) => p3 && { ...p3, session: { ...p3.session, executionMode: fp.mode } }) : ft === "status" && setSnapshot((p3) => p3 && { ...p3, session: { ...p3.session, activity: fp.activity ?? p3.session.activity, model: fp.model ?? p3.session.model, thinking: fp.thinking ?? p3.session.thinking, executionMode: fp.executionMode ?? p3.session.executionMode }, queuedTexts: fp.queuedTexts ?? p3.queuedTexts });
+          if (ft === "snapshot") {
+            let ns = normalizeSnapshot(fp);
+            setSnapshot(ns), setPendingUi(ns.pendingUi ?? []), setStreamText(""), setStreamThink(""), setActiveTools([]);
+          } else if (ft === "text_delta" || ft === "textDelta") setStreamText((s3) => s3 + String(fp.delta ?? ""));
+          else if (ft === "thinking_delta" || ft === "thinkingDelta") setStreamThink((s3) => s3 + String(fp.delta ?? ""));
+          else if (ft === "tool_start" || ft === "blockStarted" && fp.kind === "ToolCall") setActiveTools((a3) => [...a3.filter((x2) => x2.toolCallId !== fp.toolCallId), { toolCallId: fp.toolCallId, toolName: fp.toolName }]);
+          else if (ft === "tool_end" || ft === "blockFinished" && fp.block?.kind === "toolCall") setActiveTools((a3) => a3.filter((x2) => x2.toolCallId !== (fp.toolCallId ?? fp.block?.toolCallId)));
+          else if ((ft === "turn_end" || ft === "turnSettled" || ft === "history_sync") && m3.sessionId) openSession(m3.sessionId);
+          else if (ft === "ui_requested" || ft === "uiRequest") {
+            let req = normalizeUiReq(fp);
+            setPendingUi((p3) => [...p3.filter((x2) => x2.id !== req.id), req]);
+          } else if (ft === "ui_closed" || ft === "uiRequestClosed") {
+            let cid = fp.id ?? fp.approvalId;
+            setPendingUi((p3) => p3.filter((x2) => x2.id !== cid));
+          } else ft === "approval_decided" ? setPendingUi((p3) => p3.filter((x2) => x2.id !== fp.approvalId && x2.id !== fp.requestId)) : ft === "mode_changed" ? setSnapshot((p3) => p3 && { ...p3, session: { ...p3.session, executionMode: fp.mode } }) : ft === "status" && setSnapshot((p3) => p3 && { ...p3, session: { ...p3.session, activity: fp.activity ?? p3.session.activity, model: fp.model ?? p3.session.model, thinking: fp.thinking ?? fp.thinkingLevel ?? p3.session.thinking, executionMode: fp.executionMode ?? p3.session.executionMode }, queuedTexts: fp.queuedTexts ?? p3.queuedTexts });
         }
       }
     }), () => port.disconnect();
   }, [boot, isFullTab, openSession]), h2(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [snapshot?.entries.length, streamText, activeTools.length]);
-  let activeSessionId = snapshot?.session.id ?? null, activeProjectPath = snapshot?.session.projectPath ?? tree?.activeProjectPath ?? null, busy = snapshot?.session.activity === "Running" || snapshot?.session.activity === "Compacting", currentTab = tabs.find((t3) => t3.active), selectedHost = hosts.find((h3) => h3.id === selectedHostId), online = selectedHost?.hostType === "native" ? nativeConnected : reverseConnected || !!selectedHost, withTabContext = (raw) => {
+  let activeSessionId = snapshot?.session.id ?? null, activeProjectPath = snapshot?.session.projectPath ?? tree?.activeProjectPath ?? null, busy = snapshot?.session.activity === "Running" || snapshot?.session.activity === "Compacting", currentTab = tabs.find((t3) => t3.active), selectedHost = hosts.find((h3) => h3.id === selectedHostId), online = selectedHost?.hostType === "native" ? nativeConnected : reverseConnected || !!selectedHost, injectInspectToDraft = q2((r3) => {
+    let lines = [
+      `## Inspect Pro <${r3.tagName}>`,
+      `- CSS: \`${r3.selector}\``,
+      `- Playwright: \`${r3.playwrightSelector}\``,
+      ...r3.framework.componentName ? [`- \u7EC4\u4EF6: \`${r3.framework.componentName}\`${r3.framework.sourceFile ? ` (${r3.framework.sourceFile}:${r3.framework.lineNumber ?? 1})` : ""}`] : [],
+      `- \u5C3A\u5BF8: ${r3.rect.width}\xD7${r3.rect.height} (DPR ${r3.rect.dpr}) \xB7 Margin ${r3.boxModel.margin.join("/")} \xB7 Padding ${r3.boxModel.padding.join("/")}`,
+      ...r3.flexGrid ? [`- \u5E03\u5C40: ${r3.flexGrid.display}${r3.flexGrid.flexDirection ? ` (${r3.flexGrid.flexDirection})` : ""}${r3.flexGrid.gap && r3.flexGrid.gap !== "normal" ? ` \xB7 gap ${r3.flexGrid.gap}` : ""}`] : [],
+      `- ARIA: ${r3.aria.role || "-"} "${r3.aria.name}"`,
+      `\`\`\`html
+${r3.outerHtmlSnippet}
+\`\`\``
+    ].join(`
+`);
+    setDraft((d3) => `${d3 ? d3 + `
+
+` : ""}${lines}`), r3.screenshotDataUrl && setAttachments((p3) => p3.some((x2) => x2.dataUrl === r3.screenshotDataUrl) ? p3 : [...p3, { id: `insp_${Date.now()}`, dataUrl: r3.screenshotDataUrl, mimeType: "image/png", caption: r3.selector }]), isFullTab || setDrawerTab("chat");
+  }, [isFullTab]), withTabContext = (raw) => {
     let picked = tabMode === "follow" ? currentTab ? [currentTab] : [] : tabMode === "pin" ? tabs.filter((t3) => t3.tabId === pinnedTabId) : tabMode === "add" ? tabs.filter((t3) => multiTabIds.includes(t3.tabId)) : [];
     return picked.length ? `${picked.map((t3) => `<chrome-tab id="${t3.tabId}" title="${t3.title.replace(/"/g, "&quot;")}" url="${t3.url}" />`).join(`
 `)}
@@ -1340,17 +1475,7 @@ ${c3.content.slice(0, 6e3)}`);
       /* @__PURE__ */ u3("div", { className: "col-center", children: [
         !isFullTab && drawerTab === "tree" && renderTree(),
         !isFullTab && drawerTab === "diff" && /* @__PURE__ */ u3(GitDiffPane, { projectPath: activeProjectPath }),
-        !isFullTab && drawerTab === "inspect" && /* @__PURE__ */ u3(InspectPane, { inspect: inspectResult, onInject: (r3) => {
-          setDraft((d3) => `${d3 ? d3 + `
-
-` : ""}## Inspect Pro <${r3.tagName}>
-- CSS: \`${r3.selector}\`
-- Playwright: \`${r3.playwrightSelector}\`
-${r3.framework.componentName ? `- \u7EC4\u4EF6: \`${r3.framework.componentName}\` (${r3.framework.sourceFile || ""})
-` : ""}\`\`\`html
-${r3.outerHtmlSnippet}
-\`\`\``), setDrawerTab("chat");
-        }, onCopy: (s3) => {
+        !isFullTab && drawerTab === "inspect" && /* @__PURE__ */ u3(InspectPane, { inspect: inspectResult, onInject: injectInspectToDraft, onCopy: (s3) => {
           navigator.clipboard.writeText(s3), flash("\u5DF2\u590D\u5236");
         } }),
         (isFullTab || drawerTab === "chat") && /* @__PURE__ */ u3(S, { children: [
@@ -1523,36 +1648,56 @@ ${b2.arguments.slice(0, 600)}` : "",
               onMode: async (m3) => setSnapshot(await rpc2.setMode(activeSessionId, m3)),
               onCompact: () => void (activeSessionId && rpc2.compactSession(activeSessionId).then(() => flash("\u5DF2\u538B\u7F29\u4E0A\u4E0B\u6587"))),
               onInspect: async () => {
-                let r3 = await rpc2.inspectPro();
-                "cancelled" in r3 || (setInspectResult(r3), setRightTab("inspect"), isFullTab || setDrawerTab("inspect"));
+                try {
+                  let r3 = await rpc2.inspectPro();
+                  "cancelled" in r3 || (setInspectResult(r3), setRightTab("inspect"), isFullTab || setDrawerTab("inspect"));
+                } catch (e3) {
+                  flash(e3 instanceof Error ? e3.message : String(e3));
+                }
               },
               onCapture: async () => {
-                let r3 = await rpc2.captureRegion();
-                !r3.cancelled && r3.dataUrl && (setAttachments((p3) => [...p3, { id: `c_${Date.now()}`, dataUrl: r3.dataUrl, mimeType: "image/png", caption: r3.note }]), r3.note && setDraft((d3) => d3 ? `${d3}
+                try {
+                  let r3 = await rpc2.captureRegion();
+                  !r3.cancelled && r3.dataUrl && (setAttachments((p3) => [...p3, { id: `c_${Date.now()}`, dataUrl: r3.dataUrl, mimeType: "image/png", caption: r3.note }]), r3.note && setDraft((d3) => d3 ? `${d3}
 ${r3.note}` : r3.note));
+                } catch (e3) {
+                  flash(e3 instanceof Error ? e3.message : String(e3));
+                }
               },
               onCollectMd: async () => {
-                let c3 = await rpc2.collectMarkdown();
-                setDraft((d3) => `${d3 ? d3 + `
+                try {
+                  let c3 = await rpc2.collectMarkdown();
+                  setDraft((d3) => `${d3 ? d3 + `
 
 ` : ""}\u3010\u6574\u9875 \xB7 ${c3.title}\u3011
 ${c3.url}
 
 ${c3.content.slice(0, 8e3)}`), flash("\u5DF2\u63D0\u7EAF Markdown");
+                } catch (e3) {
+                  flash(e3 instanceof Error ? e3.message : String(e3));
+                }
               },
               onToggleDbg: async () => {
-                let r3 = await rpc2.toggleErrorCapture();
-                setDebuggerOn(r3.attached);
+                try {
+                  let r3 = await rpc2.toggleErrorCapture();
+                  setDebuggerOn(r3.attached), flash(r3.attached ? "\u5DF2\u5F00\u542F\u9875\u9762\u62A5\u9519\u6355\u83B7" : "\u5DF2\u505C\u6B62\u62A5\u9519\u6355\u83B7");
+                } catch (e3) {
+                  flash(e3 instanceof Error ? e3.message : String(e3));
+                }
               },
               onSendDbg: async () => {
-                let d3 = await rpc2.getDiagnostics();
+                let d3 = await rpc2.getDiagnostics(), txt = [
+                  ...d3.consoleErrors.length ? ["## \u63A7\u5236\u53F0\u62A5\u9519", ...d3.consoleErrors.map((e3) => `- [${e3.level}] ${e3.text}${e3.url ? ` (${e3.url}${e3.line ? `:${e3.line}` : ""})` : ""}`)] : [],
+                  ...d3.networkFailures.length ? ["## \u5F02\u5E38\u8BF7\u6C42", ...d3.networkFailures.map((f4) => `- [${f4.status}${f4.statusText ? ` ${f4.statusText}` : ""}] ${f4.method} \`${f4.url}\`${f4.responseBodySnippet ? `
+  \`\`\`
+  ${f4.responseBodySnippet.slice(0, 500)}
+  \`\`\`` : ""}`)] : []
+                ].join(`
+`);
+                if (!txt) return flash("\u6682\u672A\u6355\u83B7\u5230\u65B0\u7684\u9875\u9762\u62A5\u9519");
                 setDraft((p3) => `${p3 ? p3 + `
 
-` : ""}## \u9875\u9762\u62A5\u9519
-${d3.consoleErrors.map((e3) => `- [${e3.level}] ${e3.text}`).join(`
-`)}
-${d3.networkFailures.map((f4) => `- [${f4.status}] ${f4.url}`).join(`
-`)}`);
+` : ""}${txt}`);
               },
               onOpenTeach: () => setTeachOpen(!0),
               onRunShortcut: (sc) => setDraft(sc.prompt)
@@ -1565,9 +1710,9 @@ ${d3.networkFailures.map((f4) => `- [${f4.status}] ${f4.url}`).join(`
           /* @__PURE__ */ u3("button", { className: `btn-ghost ${rightTab === "diff" ? "active" : ""}`, onClick: () => setRightTab("diff"), children: "Git Diff" }),
           /* @__PURE__ */ u3("button", { className: `btn-ghost ${rightTab === "inspect" ? "active" : ""}`, onClick: () => setRightTab("inspect"), children: "Inspect Pro" })
         ] }),
-        rightTab === "diff" ? /* @__PURE__ */ u3(GitDiffPane, { projectPath: activeProjectPath }) : /* @__PURE__ */ u3(InspectPane, { inspect: inspectResult, onInject: (r3) => setDraft((d3) => `${d3 ? d3 + `
-
-` : ""}\`${r3.selector}\` / \`${r3.playwrightSelector}\``), onCopy: (s3) => void navigator.clipboard.writeText(s3) })
+        rightTab === "diff" ? /* @__PURE__ */ u3(GitDiffPane, { projectPath: activeProjectPath }) : /* @__PURE__ */ u3(InspectPane, { inspect: inspectResult, onInject: injectInspectToDraft, onCopy: (s3) => {
+          navigator.clipboard.writeText(s3), flash("\u5DF2\u590D\u5236");
+        } })
       ] })
     ] }),
     /* @__PURE__ */ u3(TeachModal, { open: teachOpen, recording: teachState.recording, steps: teachState.steps, activeUrl: activeTabInfo?.url || "", onSave: async (sc) => {

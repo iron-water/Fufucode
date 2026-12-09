@@ -84,8 +84,10 @@ export function InspectPane({ inspect, onInject, onCopy }: { inspect: InspectPro
           {inspect.framework.componentChain.length > 0 && <div style={{ color: "var(--muted)", marginTop: 3 }}>{inspect.framework.componentChain.slice(0, 6).join(" ← ")}</div>}
         </div>
       )}
-      <div className="card-box" style={{ fontSize: 12 }}>
-        <div>尺寸：{inspect.rect.width}×{inspect.rect.height} (DPR {inspect.rect.dpr}) · Padding: {inspect.boxModel.padding.join("/")}</div>
+      <div className="card-box" style={{ fontSize: 12, display: "flex", flexDirection: "column", gap: 3 }}>
+        <div>尺寸：{inspect.rect.width}×{inspect.rect.height} (DPR {inspect.rect.dpr}) · 内容 {inspect.boxModel.content.width}×{inspect.boxModel.content.height}</div>
+        <div>盒模型：Margin {inspect.boxModel.margin.join("/")} · Border {inspect.boxModel.border.join("/")} · Padding {inspect.boxModel.padding.join("/")}</div>
+        {inspect.flexGrid && <div>布局：{inspect.flexGrid.display}{inspect.flexGrid.flexDirection ? ` (${inspect.flexGrid.flexDirection})` : ""}{inspect.flexGrid.gap && inspect.flexGrid.gap !== "normal" ? ` · gap ${inspect.flexGrid.gap}` : ""}{inspect.flexGrid.gridTemplateColumns ? ` · cols ${inspect.flexGrid.gridTemplateColumns}` : ""}</div>}
         <div>字体：{inspect.computedStyle.fontSize} · {inspect.computedStyle.color} · ARIA: {inspect.aria.role || "-"} "{inspect.aria.name}"</div>
       </div>
     </div>
@@ -208,7 +210,7 @@ export function SettingsModal({ open, hosts, nativeConnected, nativeError, sensi
 export function DevToolsView() {
   const tabId = chrome.devtools.inspectedWindow.tabId;
   const [failures, setFailures] = useState<DiagnosticNetworkFailure[]>([]);
-  const [nodeInfo, setNodeInfo] = useState<{ selector?: string; componentName?: string; chain?: string[]; sourceFile?: string; lineNumber?: number; devErrors?: string[] }>({});
+  const [nodeInfo, setNodeInfo] = useState<{ selector?: string; componentName?: string; chain?: string[]; sourceFile?: string; lineNumber?: number; devErrors?: string[]; pageUrl?: string }>({});
   const [status, setStatus] = useState("");
   const [capturing, setCapturing] = useState(false);
 
@@ -224,11 +226,17 @@ export function DevToolsView() {
     });
     const probe = `(() => {
       const errs = [...document.querySelectorAll('vite-error-overlay,nextjs-portal')].map(n => n.shadowRoot?.textContent?.trim().slice(0, 1800)).filter(Boolean);
-      const el = $0; if (!el) return { devErrors: errs };
-      const fk = Object.keys(el).find(k => k.startsWith('__reactFiber$'));
-      let chain = [], src, line; let f = fk ? el[fk] : el.__vueParentComponent;
-      for (let i = 0; i < 16 && f; i++, f = f.return || f.parent) { const t = f.type, n = t?.displayName || t?.name || t?.__name; if (n) chain.push(n); src ||= f._debugSource?.fileName || t?.__file; line ||= f._debugSource?.lineNumber; }
-      return { selector: el.tagName.toLowerCase() + (el.id ? '#' + el.id : ''), componentName: chain[0], chain, sourceFile: src, lineNumber: line, devErrors: errs };
+      const el = $0; if (!el) return { devErrors: errs, pageUrl: location.href };
+      const fk = Object.keys(el).find(k => k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$'));
+      let chain = [], src, line; let f = fk ? el[fk] : (el.__vueParentComponent || el.__vue__);
+      for (let i = 0; i < 16 && f; i++, f = f.return || f.parent || f.$parent) {
+        const t = f.type || f.$options, n = typeof t === 'function' ? (t.displayName || t.name) : (t?.displayName || t?.name || t?.__name || t?.render?.displayName || t?.render?.name);
+        if (n) chain.push(n);
+        src ||= f._debugSource?.fileName || t?.__file;
+        line ||= f._debugSource?.lineNumber;
+        if (!src && typeof f._debugStack?.stack === 'string') { const m = /\\((?:https?:\\/\\/[^/]+)?([^():\\s]+):(\\d+):\\d+\\)/.exec(f._debugStack.stack); if (m) { src = m[1]; line = +m[2]; } }
+      }
+      return { selector: el.tagName.toLowerCase() + (el.id ? '#' + el.id : ''), componentName: chain[0], chain, sourceFile: src, lineNumber: line, devErrors: errs, pageUrl: location.href };
     })()`;
     chrome.devtools.inspectedWindow.eval(probe, (r, e) => { if (!e && r) setNodeInfo(r as typeof nodeInfo); });
   }, []);
@@ -246,14 +254,21 @@ export function DevToolsView() {
         <strong>Fufucode F12 诊断 (零黄条 HAR + 组件透视)</strong>
         <div className="chip-row">
           <button className="btn-ghost" onClick={scan}>刷新</button>
-          <button className="btn-ghost" onClick={async () => { const r = await rpc.toggleErrorCapture(tabId); setCapturing(r.attached); setStatus(r.attached ? "Console 捕获已开启" : "已停止"); }}>{capturing ? "停止抓错" : "附加 Console"}</button>
+          <button className="btn-ghost" onClick={async () => {
+            try {
+              const r = await rpc.toggleErrorCapture(tabId);
+              setCapturing(r.attached);
+              setStatus(r.attached ? "Console 捕获已开启" : "已停止");
+            } catch (e) { setStatus(e instanceof Error ? e.message : String(e)); }
+          }}>{capturing ? "停止抓错" : "附加 Console"}</button>
           <button className="btn-primary" onClick={async () => {
+            const cleanUrl = redactUrl(nodeInfo.pageUrl || "");
             const txt = [
               ...(nodeInfo.devErrors?.length ? ["## 开发报错", ...nodeInfo.devErrors.map(redactText)] : []),
-              ...(failures.length ? ["## 4xx/5xx 请求", ...failures.slice(0, 15).map((f) => `- [${f.status}] ${f.method} \`${f.url}\``)] : []),
-              ...(nodeInfo.selector ? [`## $0: \`${nodeInfo.selector}\` (${nodeInfo.componentName || "-"} ${nodeInfo.sourceFile || ""})`] : [])
+              ...(failures.length ? ["## 4xx/5xx 请求", ...failures.slice(0, 15).map((f) => `- [${f.status}] ${f.method} \`${f.url}\`${f.responseBodySnippet ? `\n  \`\`\`\n  ${f.responseBodySnippet.slice(0, 500)}\n  \`\`\`` : ""}`)] : []),
+              ...(nodeInfo.selector ? [`## $0: \`${nodeInfo.selector}\` (${nodeInfo.componentName || "-"} ${nodeInfo.sourceFile ? `${nodeInfo.sourceFile}:${nodeInfo.lineNumber ?? 1}` : ""})`] : [])
             ].join("\n");
-            const r = await rpc.panelCollect({ tabId, kind: "F12 诊断", title: `HAR(${failures.length})`, content: txt });
+            const r = await rpc.panelCollect({ tabId, url: cleanUrl, kind: "F12 诊断", title: `HAR(${failures.length})`, content: txt });
             setStatus(r.ok ? r.message || "已发送" : "发送失败");
           }}>送入 Fufucode</button>
         </div>

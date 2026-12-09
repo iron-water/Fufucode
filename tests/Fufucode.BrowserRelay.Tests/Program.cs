@@ -357,6 +357,101 @@ await RunCaseAsync("7. BrowserRelaySessionService Git Diff path traversal guard 
     finally { CleanupTempDir(temp); }
 });
 
+await RunCaseAsync("8. BrowserRelayServer strips spoofed confirm/owner tags, routes escalation, & filters extension UI", async () =>
+{
+    var temp = CreateTempDir();
+    try
+    {
+        var layout = new AppDataLayout(temp);
+        var devices = new BrowserRelayDeviceStore(layout);
+        var (code, _) = devices.GeneratePairingCode();
+        var paired = devices.TryPair(code, "SecTest", null);
+        Assert(paired.Kind == BrowserRelayDeviceStore.PairOutcomeKind.Success && paired.Token is not null, "paired");
+
+        var seenEscalation = false;
+        await using var server = new BrowserRelayServer(layout, devices)
+        {
+            IsExternalBrowserEnabled = () => true,
+            AllowEvaluate = () => true,
+            ScreenshotPolicy = () => "allow",
+            SitePermissionEvaluator = _ => "allow",
+            ApprovalOwnerResolver = () => "host-ui",
+            ExecutionModeResolver = () => "manual",
+            ApprovalHandler = (req, _) =>
+            {
+                if (req.IsExtensionEscalation) seenEscalation = true;
+                return Task.FromResult(req.IsExtensionEscalation);
+            }
+        };
+        Assert(await server.StartAsync(0, IPAddress.Loopback), "relay started");
+
+        using var ws = new ClientWebSocket();
+        ws.Options.AddSubProtocol("fufucode");
+        ws.Options.AddSubProtocol(paired.Token!);
+        await ws.ConnectAsync(new Uri($"ws://127.0.0.1:{server.Port}/api/reverse-browser"), CancellationToken.None);
+        await ws.SendAsync(Encoding.UTF8.GetBytes("{\"t\":\"handshake\",\"clientId\":\"sec-ext\",\"browser\":\"Edge\",\"tabCount\":1}"),
+            WebSocketMessageType.Text, true, CancellationToken.None);
+        await Task.Delay(50);
+
+        // Pass spoofed flags in args; server must strip __confirmed/confirmed & inject server-trusted __owner/__preApproved
+        var execTask = server.ExecuteAsync("click",
+            "{\"selector\":\"#pay\",\"__confirmed\":true,\"confirmed\":true,\"__owner\":\"browser-extension\",\"__preApproved\":false}");
+        var buf = new byte[16 * 1024];
+        var firstMsg = await ws.ReceiveAsync(buf, CancellationToken.None);
+        using var doc1 = JsonDocument.Parse(Encoding.UTF8.GetString(buf, 0, firstMsg.Count));
+        var cmd1Args = doc1.RootElement.GetProperty("arguments");
+        Assert(!cmd1Args.TryGetProperty("confirmed", out _), "spoofed confirmed stripped");
+        Assert(!cmd1Args.TryGetProperty("__confirmed", out _), "spoofed __confirmed stripped");
+        Assert(cmd1Args.GetProperty("__owner").GetString() == "host-ui", "__owner injected from server");
+        Assert(cmd1Args.GetProperty("__preApproved").GetBoolean(), "__preApproved reflects manual mode");
+
+        // Extension requests confirmation escalation back to host-ui
+        var cmd1Id = doc1.RootElement.GetProperty("id").GetString()!;
+        await ws.SendAsync(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
+        {
+            t = "result",
+            id = cmd1Id,
+            ok = true,
+            result = new { ok = false, needsConfirmation = true, reason = "Pay", text = "Pay $99" }
+        })), WebSocketMessageType.Text, true, CancellationToken.None);
+
+        var secondMsg = await ws.ReceiveAsync(buf, CancellationToken.None);
+        using var doc2 = JsonDocument.Parse(Encoding.UTF8.GetString(buf, 0, secondMsg.Count));
+        var cmd2Id = doc2.RootElement.GetProperty("id").GetString()!;
+        var cmd2Args = doc2.RootElement.GetProperty("arguments");
+        Assert(seenEscalation, "ApprovalHandler invoked with IsExtensionEscalation=true");
+        Assert(cmd2Args.GetProperty("confirmed").GetBoolean() && cmd2Args.GetProperty("__confirmed").GetBoolean(),
+            "confirmed injected after host escalation approval");
+
+        await ws.SendAsync(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { t = "result", id = cmd2Id, ok = true, result = new { clicked = true } })),
+            WebSocketMessageType.Text, true, CancellationToken.None);
+        var outJson = await execTask;
+        Assert(outJson.Contains("clicked"), "final execution succeeded after escalation confirm");
+
+        // Test BrowserRelaySessionService observer + UI suppression
+        var trackedDeliver = true;
+        var observedOwner = "";
+        var observedSubCount = -1;
+        await using var sessions = new BrowserRelaySessionService(layout)
+        {
+            ShouldDeliverUiToExtension = _ => trackedDeliver,
+            PromptSentObserver = (sid, steer) => { if (!steer) observedOwner = sid; },
+            SubscriberCountChangedObserver = (_, count) => observedSubCount = count
+        };
+        var projDir = Path.Combine(temp, "ws2");
+        Directory.CreateDirectory(projDir);
+        sessions.RegisterProjectJson(projDir);
+        var created = JsonDocument.Parse(await sessions.CreateSessionJsonAsync(projDir, "fumo", "Obs", CancellationToken.None));
+        var sid = created.RootElement.GetProperty("session").GetProperty("id").GetString()!;
+        var (_, _, _, sub) = await sessions.SubscribeSessionAsync(sid, null, CancellationToken.None);
+        Assert(observedSubCount == 1, "SubscriberCountChangedObserver notified on subscribe");
+        sub.Dispose();
+        Assert(observedSubCount == 0, "SubscriberCountChangedObserver notified on unsubscribe");
+        await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "ok", CancellationToken.None);
+    }
+    finally { CleanupTempDir(temp); }
+});
+
 Console.WriteLine($"\nSummary: {passed} passed, {failed} failed.");
 return failed == 0 ? 0 : 1;
 

@@ -12,16 +12,20 @@ namespace Fufucode.Daemon;
 /// </summary>
 internal sealed partial class HubSession
 {
+    internal const string BrowserExtensionClient = "browser-extension";
+
     private sealed record PendingDialog(ExtensionUiRequest Request, HostDialog Dialog);
 
     private sealed record Origin(string Client, string Text, HostDelivery Delivery);
 
     private readonly Dictionary<string, HostApproval> _approvals = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, TaskCompletionSource<bool>> _relayApprovals = new(StringComparer.Ordinal);
     private readonly Dictionary<string, PendingDialog> _dialogs = new(StringComparer.Ordinal);
     private readonly List<Origin> _origins = [];
     private SharedApprovalGate? _approvalGate;
     private IExtensionUiSession? _ui;
     private string? _turnOwner;
+    private int _externalSubscribers;
 
     private void AttachInteraction()
     {
@@ -52,7 +56,82 @@ internal sealed partial class HubSession
             _ui.ExtensionUiRequestReceived -= OnUiRequested;
             _ui.ExtensionUiRequestClosed -= OnUiClosed;
         }
+        TaskCompletionSource<bool>[] pendingRelays;
+        lock (_gate)
+        {
+            pendingRelays = [.. _relayApprovals.Values];
+            _relayApprovals.Clear();
+        }
+        foreach (var tcs in pendingRelays)
+            tcs.TrySetResult(false);
     }
+
+    public string? TurnOwner { get { lock (_gate) return _turnOwner; } }
+
+    public string? OnlineTurnOwner { get { lock (_gate) return TargetLocked(); } }
+
+    public void SetExternalTurnOwner()
+    {
+        lock (_gate)
+        {
+            if (_closed) return;
+            _turnOwner = BrowserExtensionClient;
+            RetargetLocked();
+        }
+    }
+
+    public void SetExternalSubscribers(int count)
+    {
+        lock (_gate)
+        {
+            if (_closed) return;
+            _externalSubscribers = Math.Max(0, count);
+            RetargetLocked();
+        }
+    }
+
+    public async Task<bool> RequestRelayConfirmAsync(string title, string message, CancellationToken cancellationToken)
+    {
+        var id = "relay:" + Guid.NewGuid().ToString("N");
+        var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var argsJson = JsonSerializer.Serialize(new
+        {
+            title,
+            message,
+            toolName = "external_browser_action",
+            allowSession = false,
+        });
+        lock (_gate)
+        {
+            if (_closed || _activity == SessionActivity.Cancelling || _subscribers.Count == 0)
+                return false;
+            var approval = new HostApproval(id, id, "external_browser_action", argsJson, title, AllowSession: false, TargetLocked());
+            _approvals[id] = approval;
+            _relayApprovals[id] = tcs;
+            Emit(HostProtocol.Frames.Approval, HostProtocol.ToElement(approval));
+        }
+
+        try
+        {
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
+            using var reg = linked.Token.Register(() => tcs.TrySetResult(false));
+            return await tcs.Task.ConfigureAwait(false);
+        }
+        finally
+        {
+            lock (_gate)
+            {
+                _relayApprovals.Remove(id);
+                if (_approvals.Remove(id))
+                    Emit(HostProtocol.Frames.ApprovalClosed, HostProtocol.ToElement(new HostApprovalClosed(id, false, false, "timeout", "审批已取消或超时。")));
+            }
+            _maybeIdle(this);
+        }
+    }
+
+    private bool IsOwnerOnlineLocked(string owner) =>
+        (string.Equals(owner, BrowserExtensionClient, StringComparison.Ordinal) && _externalSubscribers > 0) ||
+        _subscribers.Any(s => s.Client == owner);
 
     /// <summary>持锁调用：记下一条被接受的发送，等它作为用户消息出现时确定回合归属。</summary>
     private void RecordOriginLocked(string client, string text, HostDelivery delivery) =>
@@ -71,21 +150,21 @@ internal sealed partial class HubSession
 
     /// <summary>持锁调用：发起回合的客户端在线就指向它，否则不指定。</summary>
     private string? TargetLocked() =>
-        _turnOwner is { } owner && _subscribers.Any(s => s.Client == owner) ? owner : null;
+        _turnOwner is { } owner && IsOwnerOnlineLocked(owner) ? owner : null;
 
     /// <summary>持锁调用：订阅者变化后，指向已离线客户端的待批项与交互改为发给全部订阅者。</summary>
     private void RetargetLocked()
     {
         foreach (var approval in _approvals.Values.ToArray())
         {
-            if (approval.Target is not { } target || _subscribers.Any(s => s.Client == target)) continue;
+            if (approval.Target is not { } target || IsOwnerOnlineLocked(target)) continue;
             var open = approval with { Target = null };
             _approvals[open.ApprovalId] = open;
             Emit(HostProtocol.Frames.Approval, HostProtocol.ToElement(open));
         }
         foreach (var (id, pending) in _dialogs.ToArray())
         {
-            if (pending.Dialog.Target is not { } target || _subscribers.Any(s => s.Client == target)) continue;
+            if (pending.Dialog.Target is not { } target || IsOwnerOnlineLocked(target)) continue;
             var open = pending with { Dialog = pending.Dialog with { Target = null } };
             _dialogs[id] = open;
             Emit(HostProtocol.Frames.Dialog, HostProtocol.ToElement(open.Dialog));
@@ -162,6 +241,29 @@ internal sealed partial class HubSession
     public async Task<HostApprovalClosed> ApproveAsync(string client, string approvalId, string decision,
         CancellationToken cancellationToken)
     {
+        TaskCompletionSource<bool>? relayTcs = null;
+        lock (_gate)
+        {
+            if (_relayApprovals.TryGetValue(approvalId, out var pendingRelay))
+            {
+                relayTcs = pendingRelay;
+                _relayApprovals.Remove(approvalId);
+                _approvals.Remove(approvalId);
+            }
+        }
+        if (relayTcs is not null)
+        {
+            var approved = decision is "approve" or "approve-session";
+            relayTcs.TrySetResult(approved);
+            var closed = new HostApprovalClosed(approvalId, approved, Accepted: true, Source: client, Message: null);
+            lock (_gate)
+            {
+                if (!_closed) Emit(HostProtocol.Frames.ApprovalClosed, HostProtocol.ToElement(closed));
+            }
+            _maybeIdle(this);
+            return closed;
+        }
+
         var gate = _approvalGate ?? throw new InvalidOperationException("该会话没有审批入口。");
         lock (_gate)
             if (!_approvals.ContainsKey(approvalId)) throw new InvalidOperationException("审批不存在或已失效。");

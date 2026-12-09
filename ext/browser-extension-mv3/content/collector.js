@@ -63,10 +63,14 @@ ${blazor.textContent.trim().slice(0, 1500)}`), out.map(redactText);
       let best = document.body || document.documentElement, bestScore = -1;
       return document.querySelectorAll("section, div, article, main").forEach((el) => {
         if (SKIP.has(el.tagName)) return;
-        let score = 0;
-        el.querySelectorAll(":scope > p, :scope > pre, :scope > h1, :scope > h2").forEach((c) => {
-          score += Math.min(400, c.textContent?.trim().length ?? 0);
-        }), score > bestScore && (bestScore = score, best = el);
+        let textLen = 0, blockCount = 0;
+        if (el.querySelectorAll("p, pre, h1, h2, h3").forEach((c) => {
+          if (c.closest("nav, footer, aside")) return;
+          let len = c.textContent?.trim().length ?? 0;
+          len > 10 && (textLen += Math.min(600, len), blockCount++);
+        }), !blockCount) return;
+        let total = Math.max(1, el.textContent?.length ?? 1), density = textLen / total, score = textLen * (0.4 + Math.min(1, density));
+        score > bestScore && (bestScore = score, best = el);
       }), best;
     }
     function nodeToMd(node, listDepth = 0) {
@@ -93,7 +97,12 @@ ${(code || el).textContent?.trim() || ""}
       if (tag === "CODE") return `\`${el.textContent || ""}\``;
       if (tag === "A") {
         let href = el.getAttribute("href"), txt = children().trim();
-        return href && !href.startsWith("javascript:") ? `[${txt || href}](${new URL(href, location.href).href})` : txt;
+        if (!href || href.startsWith("javascript:")) return txt;
+        try {
+          return `[${txt || href}](${new URL(href, location.href).href})`;
+        } catch {
+          return txt;
+        }
       }
       if (tag === "IMG") {
         let src = el.getAttribute("src");
@@ -123,8 +132,21 @@ ${children(listDepth + 1)}
         return `${"  ".repeat(Math.max(0, listDepth - 1))}${idx}${children().trim()}
 `;
       }
+      if (tag === "TABLE") {
+        let rows = Array.from(el.querySelectorAll("tr")).map(
+          (tr) => Array.from(tr.children).map((c) => nodeToMd(c, listDepth).trim().replace(/\|/g, "\\|"))
+        ).filter((r) => r.length > 0);
+        if (!rows.length) return "";
+        let cols = Math.max(...rows.map((r) => r.length)), pad = (r) => `| ${Array.from({ length: cols }, (_, i) => r[i] ?? "").join(" | ")} |`, sep = `| ${Array.from({ length: cols }, () => "---").join(" | ")} |`;
+        return `
+
+${[pad(rows[0]), sep, ...rows.slice(1).map(pad)].join(`
+`)}
+
+`;
+      }
       return tag === "TR" ? `| ${Array.from(el.children).map((c) => nodeToMd(c, listDepth).trim().replace(/\|/g, "\\|")).join(" | ")} |
-` : /^(P|DIV|SECTION|ARTICLE|HEADER|TABLE)$/.test(tag) ? `
+` : /^(P|DIV|SECTION|ARTICLE|HEADER)$/.test(tag) ? `
 
 ${children().trim()}
 

@@ -67,20 +67,24 @@ export function requiresExtensionConfirmation(p: {
   url?: string;
   selector?: string;
   targetText?: string;
+  targetType?: string;
+  isSubmitLike?: boolean;
   customSensitiveDomains?: string[];
-}): { required: boolean; reason: string } {
+}): { required: boolean; reason: string; highRisk?: boolean } {
   const act = p.action.toLowerCase();
   const dom = isSensitiveUrl(p.url, p.customSensitiveDomains);
-  if (dom.sensitive) return { required: true, reason: `敏感域名保护命中 "${dom.matchedPattern}"` };
-  if (act === "evaluate" || act === "eval") return { required: true, reason: "远程执行页面 JavaScript (evaluate)" };
-  if (act === "submit" || Boolean(p.argumentsObj?.submit)) return { required: true, reason: "触发表单提交 (submit)" };
-  if (act === "upload" || act === "file_upload") return { required: true, reason: "上传本地文件" };
+  if (dom.sensitive) return { required: true, highRisk: true, reason: `敏感域名保护命中 "${dom.matchedPattern}"` };
+  if (act === "evaluate" || act === "eval") return { required: true, highRisk: true, reason: "远程执行页面 JavaScript (evaluate)" };
+  if (act === "submit" || Boolean(p.argumentsObj?.submit) || p.isSubmitLike || (act === "click" && (p.targetType || "").toLowerCase() === "submit")) {
+    return { required: true, highRisk: true, reason: "触发表单提交 (submit)" };
+  }
+  if (act === "upload" || act === "file_upload") return { required: true, highRisk: true, reason: "上传本地文件" };
   if (act === "click" || act === "press_key" || act === "key") {
     const hint = `${p.selector ?? ""} ${p.targetText ?? ""}`.toLowerCase();
     const kw = SENSITIVE_ACTION_KEYWORDS.find((w) => hint.includes(w));
-    if (kw) return { required: true, reason: `目标控件含高风险动作 "${kw}"` };
+    if (kw) return { required: true, highRisk: true, reason: `目标控件含高风险动作 "${kw}"` };
     if (p.targetText && /提交|确认|付款|支付|购买|下单|删除|注销|清空|转账|撤销/.test(p.targetText)) {
-      return { required: true, reason: `目标按钮含敏感动作 "${p.targetText.slice(0, 20)}"` };
+      return { required: true, highRisk: true, reason: `目标按钮含敏感动作 "${p.targetText.slice(0, 20)}"` };
     }
   }
   return { required: false, reason: "" };

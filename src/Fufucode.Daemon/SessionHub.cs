@@ -231,6 +231,29 @@ internal sealed class SessionHub(HostServices services, TimeSpan idleGrace) : IA
         lock (_live) return _live.GetValueOrDefault(sessionId);
     }
 
+    internal HubSession? FindActiveLive()
+    {
+        lock (_live)
+        {
+            HubSession? singleRunning = null;
+            var runningCount = 0;
+            foreach (var session in _live.Values)
+            {
+                if (session.State.Activity == Fufucode.App.Abstractions.SessionActivity.Running)
+                {
+                    singleRunning = session;
+                    runningCount++;
+                }
+            }
+            if (runningCount == 1 && singleRunning is not null)
+                return singleRunning;
+            if (!string.IsNullOrWhiteSpace(_focusedSessionId) &&
+                _live.TryGetValue(_focusedSessionId, out var focused))
+                return focused;
+            return singleRunning ?? _live.Values.FirstOrDefault();
+        }
+    }
+
     internal Task UnloadIfIdleAsync(string sessionId) =>
         FindLive(sessionId) is { } live ? UnloadIfIdleAsync(live) : Task.CompletedTask;
 

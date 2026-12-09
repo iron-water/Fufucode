@@ -227,6 +227,10 @@ export interface ShortcutWorkflow {
   domain: string;
   urlPattern?: string;
   prompt: string;
+  /** 可选，保存时绑定的宿主/项目/会话目标，供 Chrome Alarms 唤醒恢复。 */
+  hostId?: string;
+  projectPath?: string;
+  sessionId?: string;
   steps?: RecordedStep[];
   narration?: string;
   schedule?: ScheduleConfig;

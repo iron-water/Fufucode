@@ -1,20 +1,57 @@
 import type { TabBrief } from "../shared/protocol";
 import { redactUrl } from "../shared/redaction";
 
+const TAB_STATE_KEY = "fufucode.tabState.v1";
 const tabOwners = new Map<number, string>();
 const chatGroups = new Map<string, number>();
 let lastNotifAt = 0;
+let hydratePromise: Promise<void> | null = null;
+
+export function ensureTabStateHydrated(): Promise<void> {
+  if (hydratePromise) return hydratePromise;
+  hydratePromise = (async () => {
+    try {
+      const stored = (await chrome.storage.session.get(TAB_STATE_KEY))[TAB_STATE_KEY] as {
+        owners?: Record<string, string>;
+        groups?: Record<string, number>;
+      } | undefined;
+      if (stored?.owners) {
+        for (const [k, v] of Object.entries(stored.owners)) {
+          const id = Number(k);
+          if (Number.isFinite(id) && typeof v === "string") tabOwners.set(id, v);
+        }
+      }
+      if (stored?.groups) {
+        for (const [k, v] of Object.entries(stored.groups)) {
+          if (typeof v === "number") chatGroups.set(k, v);
+        }
+      }
+    } catch { /* ignore */ }
+  })();
+  return hydratePromise;
+}
+
+function persistTabState() {
+  void chrome.storage.session.set({
+    [TAB_STATE_KEY]: {
+      owners: Object.fromEntries([...tabOwners.entries()].map(([k, v]) => [String(k), v])),
+      groups: Object.fromEntries(chatGroups.entries())
+    }
+  }).catch(() => {});
+}
 
 export const isRestrictedTabUrl = (url?: string) =>
   !url || /^(chrome|edge|about|chrome-extension):|^https:\/\/chrome(webstore\.google\.com|\.google\.com\/webstore)/i.test(url);
 
-export async function notifyUser(title: string, message: string, priority: 0 | 1 | 2 = 1) {
+export async function notifyUser(title: string, message: string, priority: 0 | 1 | 2 = 1, id?: string): Promise<string | null> {
   const now = Date.now();
-  if (now - lastNotifAt < 1200 && priority < 2) return;
+  if (!id && now - lastNotifAt < 1200 && priority < 2) return null;
   lastNotifAt = now;
-  chrome.notifications.create(`fufu-${now}`, {
+  const notifId = id || `fufu-${now}-${Math.random().toString(36).slice(2, 6)}`;
+  chrome.notifications.create(notifId, {
     type: "basic", iconUrl: chrome.runtime.getURL("icons/icon-128.png"), title, message: message.slice(0, 300), priority
   }, () => void chrome.runtime.lastError);
+  return notifId;
 }
 
 export async function ensureScriptInjected(tabId: number, files: string[]) {
@@ -32,9 +69,26 @@ export const overlayCall = async (tabId: number, msg: Record<string, unknown>) =
   try { await ensureOverlay(tabId); return await chrome.tabs.sendMessage(tabId, msg); } catch { return null; }
 };
 
-export const setTabOwner = (tabId: number, chatKey: string) => void tabOwners.set(tabId, chatKey);
+export const getTabOwner = (tabId: number): string | null => tabOwners.get(tabId) ?? null;
+
+export const setTabOwner = (tabId: number, chatKey: string) => {
+  tabOwners.set(tabId, chatKey);
+  persistTabState();
+};
+
+export const findSessionTab = async (chatKey: string): Promise<chrome.tabs.Tab | null> => {
+  await ensureTabStateHydrated();
+  for (const [id, owner] of tabOwners.entries()) {
+    if (owner !== chatKey) continue;
+    const t = await chrome.tabs.get(id).catch(() => null);
+    if (t && !isRestrictedTabUrl(t.url)) return t;
+    if (!t) { tabOwners.delete(id); persistTabState(); }
+  }
+  return null;
+};
 
 export async function ensureTabInChatGroup(tabId: number, chatKey: string, label?: string): Promise<string | undefined> {
+  await ensureTabStateHydrated();
   try {
     const tab = await chrome.tabs.get(tabId);
     if (isRestrictedTabUrl(tab.url)) return undefined;
@@ -50,11 +104,13 @@ export async function ensureTabInChatGroup(tabId: number, chatKey: string, label
       await chrome.tabGroups.update(gid, { title: `Fufucode · ${(label || "协同").slice(0, 18)}`, color: "cyan" });
       chatGroups.set(chatKey, gid);
     }
+    persistTabState();
     return (await chrome.tabGroups.get(gid)).title || "Fufucode";
-  } catch { return undefined; }
+  } catch { persistTabState(); return undefined; }
 }
 
 export async function listOpenTabs(): Promise<TabBrief[]> {
+  await ensureTabStateHydrated();
   return (await chrome.tabs.query({}))
     .filter((t): t is chrome.tabs.Tab & { id: number } => typeof t.id === "number")
     .map((t) => ({
@@ -74,4 +130,6 @@ export async function openOrFocusFullTab() {
   return chrome.tabs.create({ url, active: true });
 }
 
-chrome.tabs.onRemoved.addListener((id) => tabOwners.delete(id));
+chrome.tabs.onRemoved.addListener((id) => {
+  if (tabOwners.delete(id)) persistTabState();
+});

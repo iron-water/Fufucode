@@ -55,6 +55,9 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
     public Func<string?>? ActiveSessionIdAccessor { get; set; }
     public Func<string, PersistentSession?>? HostSessionResolver { get; set; }
     public Func<string?>? ActiveProjectPathAccessor { get; set; }
+    public Action<string, bool>? PromptSentObserver { get; set; }
+    public Action<string, int>? SubscriberCountChangedObserver { get; set; }
+    public Func<string, bool>? ShouldDeliverUiToExtension { get; set; }
 
     public string WorkspaceTreeJson()
     {
@@ -242,6 +245,7 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
         if (string.IsNullOrWhiteSpace(text) && (images is null || images.Count == 0))
             throw new ArgumentException("消息不能为空。");
         var tracked = await EnsureTrackedAsync(sessionId, cancellationToken).ConfigureAwait(false);
+        PromptSentObserver?.Invoke(sessionId, steer);
         var chat = tracked.Session.Chat;
         SessionPresence.MarkEstablished(_metadata, sessionId);
         if (images is { Count: > 0 })
@@ -614,8 +618,9 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
         }).ToArray()
     };
 
-    private static object[] BuildPendingUiDtos(TrackedSession tracked)
+    private object[] BuildPendingUiDtos(TrackedSession tracked)
     {
+        if (ShouldDeliverUiToExtension?.Invoke(tracked.Session.Session.Id) == false) return [];
         var ui = tracked.Session.Chat as IExtensionUiSession;
         if (ui is null) return [];
         var list = new List<object>();
@@ -728,6 +733,7 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
                     needSnapshot = true;
                 }
             }
+            _owner.SubscriberCountChangedObserver?.Invoke(_session.Session.Id, _subscribers.Count);
             return (catchup, needSnapshot, ch.Reader, new Sub(this, id, ch.Writer));
         }
 
@@ -757,6 +763,7 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
 
         private void OnApprovalRequested(SharedApprovalRequest req)
         {
+            if (_owner.ShouldDeliverUiToExtension?.Invoke(_session.Session.Id) == false) return;
             Emit("uiRequest", new
             {
                 id = req.ApprovalId,
@@ -787,6 +794,7 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
         private void OnUiRequestReceived(ExtensionUiRequest req)
         {
             if (req.Method == "confirm") return; // Handled by SharedApprovalGate
+            if (_owner.ShouldDeliverUiToExtension?.Invoke(_session.Session.Id) == false) return;
             Emit("uiRequest", new
             {
                 id = $"{req.Generation:N}:{req.Id}",
@@ -906,6 +914,7 @@ public sealed class BrowserRelaySessionService : IAsyncDisposable
             {
                 owner._subscribers.TryRemove(id, out _);
                 writer.TryComplete();
+                owner._owner.SubscriberCountChangedObserver?.Invoke(owner._session.Session.Id, owner._subscribers.Count);
             }
         }
     }

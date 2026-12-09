@@ -1,9 +1,10 @@
 import { buildPlaywrightLocatorFromDescriptor, buildStableCssSegment, cssEscapeIdent } from "../shared/selectors";
 
 export interface AnnotationStroke {
-  kind: "pen" | "rect";
+  kind: "pen" | "rect" | "text";
   color: string;
   points: { x: number; y: number }[];
+  text?: string;
 }
 
 declare global {
@@ -82,8 +83,14 @@ declare global {
     stopBtn.type = "button";
     stopBtn.onclick = (e) => {
       e.stopPropagation();
-      stopBtn.classList.add("ack"); stopBtn.textContent = "已发送停止…";
-      chrome.runtime.sendMessage({ t: "overlay:stopRequested" }).catch(() => {});
+      stopBtn.classList.add("ack");
+      if (needsYou) {
+        stopBtn.textContent = "已打开查看…";
+        chrome.runtime.sendMessage({ t: "overlay:viewConfirmRequested" }).catch(() => {});
+      } else {
+        stopBtn.textContent = "已发送停止…";
+        chrome.runtime.sendMessage({ t: "overlay:stopRequested" }).catch(() => {});
+      }
     };
     barEl.append(dot, barTxt, grpEl, stopBtn);
     barEl.addEventListener("mousemove", (e) => {
@@ -180,32 +187,59 @@ declare global {
     };
   }
 
+  function deepPick(x: number, y: number): { el: Element; left: number; top: number; width: number; height: number } | null {
+    let doc: Document | ShadowRoot = document;
+    let lx = x, ly = y, dx = 0, dy = 0;
+    for (let d = 0; d < 8; d++) {
+      const hit: Element | null = doc.elementFromPoint(lx, ly);
+      if (!hit || hit === host) return null;
+      if (hit.shadowRoot) {
+        const inner = hit.shadowRoot.elementFromPoint(lx, ly);
+        if (inner && inner !== hit) { doc = hit.shadowRoot; continue; }
+      }
+      if (hit.tagName === "IFRAME") {
+        try {
+          const idoc: Document | null = (hit as HTMLIFrameElement).contentDocument;
+          if (idoc) {
+            const ir = hit.getBoundingClientRect();
+            dx += ir.left; dy += ir.top; lx -= ir.left; ly -= ir.top; doc = idoc; continue;
+          }
+        } catch { /* cross-origin iframe stays on outer iframe rect */ }
+      }
+      const r = hit.getBoundingClientRect();
+      return { el: hit, left: r.left + dx, top: r.top + dy, width: r.width, height: r.height };
+    }
+    return null;
+  }
+
   function startElementPick() {
     const root = ensureHost();
     return new Promise((resolve) => {
       const box = mk("div", "box"), tip = mk("div", "tip", "悬停选元素，点击拾取，Esc 取消");
       root.append(box, tip);
-      let last: Element | null = null;
+      let last: { el: Element; left: number; top: number; width: number; height: number } | null = null;
       const done = (v: unknown) => {
         removeEventListener("mousemove", onMove, true); removeEventListener("click", onClick, true); removeEventListener("keydown", onKey, true);
         box.remove(); tip.remove(); resolve(v);
       };
       const onMove = (e: MouseEvent) => {
-        const el = document.elementFromPoint(e.clientX, e.clientY);
-        if (!el || el === host) return;
-        last = el;
-        const r = el.getBoundingClientRect();
-        Object.assign(box.style, { left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px` });
-        tip.textContent = `${el.tagName.toLowerCase()}${el.id ? "#" + cssEscapeIdent(el.id) : ""} · ${Math.round(r.width)}×${Math.round(r.height)}`;
+        const hit = deepPick(e.clientX, e.clientY);
+        if (!hit) return;
+        last = hit;
+        Object.assign(box.style, { left: `${hit.left}px`, top: `${hit.top}px`, width: `${hit.width}px`, height: `${hit.height}px` });
+        tip.textContent = `${hit.el.tagName.toLowerCase()}${hit.el.id ? "#" + cssEscapeIdent(hit.el.id) : ""} · ${Math.round(hit.width)}×${Math.round(hit.height)}`;
         tip.style.left = `${Math.min(innerWidth - 320, Math.max(8, e.clientX + 12))}px`;
-        tip.style.top = `${Math.max(8, r.top > 36 ? r.top - 30 : r.bottom + 8)}px`;
+        tip.style.top = `${Math.max(8, hit.top > 36 ? hit.top - 30 : hit.top + hit.height + 8)}px`;
       };
       const onClick = (e: MouseEvent) => {
         e.preventDefault(); e.stopPropagation();
-        const el = last || document.elementFromPoint(e.clientX, e.clientY);
-        if (!el) return done({ cancelled: true });
-        const r = el.getBoundingClientRect();
-        done({ rect: { x: Math.max(0, r.left), y: Math.max(0, r.top), width: Math.max(1, r.width), height: Math.max(1, r.height), dpr: devicePixelRatio || 1 }, point: { x: e.clientX, y: e.clientY }, ...elementSelectorMeta(el) });
+        const hit = last || deepPick(e.clientX, e.clientY);
+        if (!hit) return done({ cancelled: true });
+        done({
+          rect: { x: Math.max(0, hit.left), y: Math.max(0, hit.top), width: Math.max(1, hit.width), height: Math.max(1, hit.height), dpr: devicePixelRatio || 1, vw: innerWidth, vh: innerHeight },
+          point: { x: e.clientX, y: e.clientY },
+          ...elementSelectorMeta(hit.el)
+        });
       };
       const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") { e.preventDefault(); done({ cancelled: true }); } };
       addEventListener("mousemove", onMove, true); addEventListener("click", onClick, true); addEventListener("keydown", onKey, true);
@@ -216,29 +250,74 @@ declare global {
     const root = ensureHost();
     return new Promise((resolve) => {
       const bg = mk("div", "bg"), box = mk("div", "box"), tb = mk("div", "tb"), note = mk("input", "in");
-      box.style.display = "none"; note.placeholder = "可选批注…";
+      box.style.display = "none"; note.placeholder = "可选说明…";
       const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
       svg.setAttribute("class", "draw"); svg.setAttribute("viewBox", `0 0 ${innerWidth} ${innerHeight}`);
 
-      let mode: "select" | "pen" | "rect" = "select", color = "#4BBCE0";
+      let mode: "select" | "pen" | "rect" | "text" = "select", color = "#4BBCE0";
       let region: { x: number; y: number; width: number; height: number } | null = null;
       const strokes: AnnotationStroke[] = [];
-      const bSel = mk("button", "b on", "框选"), bPen = mk("button", "b", "画笔"), bRect = mk("button", "b", "矩形");
-      const bCol = mk("button", "b", "蓝"), bFull = mk("button", "b", "全视区"), bSend = mk("button", "b pri", "发送"), bCan = mk("button", "b", "取消");
+      const strokeEls: SVGElement[] = [];
+      const bSel = mk("button", "b on", "框选"), bPen = mk("button", "b", "画笔"), bRect = mk("button", "b", "矩形"), bTxt = mk("button", "b", "文字");
+      const bCol = mk("button", "b", "蓝"), bUndo = mk("button", "b", "撤销"), bClr = mk("button", "b", "清空");
+      const bFull = mk("button", "b", "全视区"), bSend = mk("button", "b pri", "发送"), bCan = mk("button", "b", "取消");
       bCol.style.color = color;
-      const setMode = (m: typeof mode) => { mode = m; bSel.classList.toggle("on", m === "select"); bPen.classList.toggle("on", m === "pen"); bRect.classList.toggle("on", m === "rect"); };
-      bSel.onclick = () => setMode("select"); bPen.onclick = () => setMode("pen"); bRect.onclick = () => setMode("rect");
+      const setMode = (m: typeof mode) => {
+        mode = m;
+        bSel.classList.toggle("on", m === "select");
+        bPen.classList.toggle("on", m === "pen");
+        bRect.classList.toggle("on", m === "rect");
+        bTxt.classList.toggle("on", m === "text");
+      };
+      bSel.onclick = () => setMode("select"); bPen.onclick = () => setMode("pen"); bRect.onclick = () => setMode("rect"); bTxt.onclick = () => setMode("text");
       bCol.onclick = () => { const p = [["#4BBCE0", "蓝"], ["#EF4444", "红"], ["#F59E0B", "橙"]] as const; const n = p[(p.findIndex(([c]) => c === color) + 1) % 3]; color = n[0]; bCol.textContent = n[1]; bCol.style.color = color; };
-      const done = (v: unknown) => { removeEventListener("keydown", onKey, true); bg.remove(); box.remove(); svg.remove(); tb.remove(); resolve(v); };
-      bFull.onclick = () => done({ fullViewport: true, rect: { x: 0, y: 0, width: innerWidth, height: innerHeight, dpr: devicePixelRatio || 1 }, strokes, note: note.value.trim() || undefined });
-      bSend.onclick = () => done({ fullViewport: !region, rect: { ...(region ?? { x: 0, y: 0, width: innerWidth, height: innerHeight }), dpr: devicePixelRatio || 1 }, strokes, note: note.value.trim() || undefined });
+      bUndo.onclick = () => { strokes.pop(); strokeEls.pop()?.remove(); };
+      bClr.onclick = () => {
+        strokes.length = 0;
+        while (strokeEls.length) strokeEls.pop()?.remove();
+        region = null; box.style.display = "none"; setMode("select");
+      };
+      let txtBox: HTMLInputElement | null = null;
+      const done = (v: unknown) => {
+        removeEventListener("mousemove", onWinMove, true);
+        removeEventListener("mouseup", onWinUp, true);
+        removeEventListener("keydown", onKey, true);
+        txtBox?.remove(); bg.remove(); box.remove(); svg.remove(); tb.remove();
+        resolve(v);
+      };
+      bFull.onclick = () => done({ fullViewport: true, rect: { x: 0, y: 0, width: innerWidth, height: innerHeight, dpr: devicePixelRatio || 1, vw: innerWidth, vh: innerHeight }, strokes, note: note.value.trim() || undefined });
+      bSend.onclick = () => done({ fullViewport: !region, rect: { ...(region ?? { x: 0, y: 0, width: innerWidth, height: innerHeight }), dpr: devicePixelRatio || 1, vw: innerWidth, vh: innerHeight }, strokes, note: note.value.trim() || undefined });
       bCan.onclick = () => done({ cancelled: true });
-      tb.append(bSel, bPen, bRect, bCol, note, bFull, bSend, bCan);
+      tb.append(bSel, bPen, bRect, bTxt, bCol, bUndo, bClr, note, bFull, bSend, bCan);
       root.append(bg, box, svg, tb);
 
       let drag = false, sx = 0, sy = 0, curS: AnnotationStroke | null = null, curEl: SVGElement | null = null;
       bg.onmousedown = (e) => {
         if (e.button !== 0) return;
+        if (mode === "text") {
+          txtBox?.remove();
+          const tx = e.clientX, ty = e.clientY;
+          const inp = mk("input", "in");
+          inp.placeholder = "输入文字标注后回车…";
+          Object.assign(inp.style, { position: "fixed", left: `${Math.min(innerWidth - 180, tx)}px`, top: `${Math.max(54, ty - 14)}px`, zIndex: "35", width: "170px", background: "#0f1722f5", borderColor: color });
+          const commit = () => {
+            const t = inp.value.trim();
+            inp.remove(); txtBox = null;
+            if (!t) return;
+            const label = document.createElementNS("http://www.w3.org/2000/svg", "text");
+            label.setAttribute("x", String(tx)); label.setAttribute("y", String(ty));
+            label.setAttribute("fill", color); label.setAttribute("font-size", "14"); label.setAttribute("font-weight", "600");
+            label.setAttribute("paint-order", "stroke"); label.setAttribute("stroke", "#0f1722"); label.setAttribute("stroke-width", "3");
+            label.textContent = t;
+            svg.appendChild(label);
+            strokes.push({ kind: "text", color, points: [{ x: tx, y: ty }], text: t });
+            strokeEls.push(label);
+          };
+          inp.onkeydown = (ke) => { if (ke.key === "Enter") { ke.preventDefault(); ke.stopPropagation(); commit(); } else if (ke.key === "Escape") { ke.preventDefault(); ke.stopPropagation(); inp.remove(); txtBox = null; } };
+          inp.onblur = commit;
+          root.appendChild(inp); txtBox = inp; setTimeout(() => inp.focus(), 0);
+          return;
+        }
         drag = true; sx = e.clientX; sy = e.clientY;
         if (mode === "select") Object.assign(box.style, { display: "block", left: `${sx}px`, top: `${sy}px`, width: "0", height: "0" });
         else {
@@ -248,21 +327,28 @@ declare global {
           svg.appendChild(curEl);
         }
       };
-      bg.onmousemove = (e) => {
+      const onWinMove = (e: MouseEvent) => {
         if (!drag) return;
         const x = Math.min(sx, e.clientX), y = Math.min(sy, e.clientY), w = Math.abs(e.clientX - sx), h = Math.abs(e.clientY - sy);
         if (mode === "select") Object.assign(box.style, { left: `${x}px`, top: `${y}px`, width: `${w}px`, height: `${h}px` });
         else if (mode === "pen" && curS && curEl) { curS.points.push({ x: e.clientX, y: e.clientY }); curEl.setAttribute("points", curS.points.map((p) => `${p.x},${p.y}`).join(" ")); }
         else if (curS && curEl) { curS.points[1] = { x: e.clientX, y: e.clientY }; curEl.setAttribute("x", String(x)); curEl.setAttribute("y", String(y)); curEl.setAttribute("width", String(w)); curEl.setAttribute("height", String(h)); }
       };
-      bg.onmouseup = (e) => {
+      const onWinUp = (e: MouseEvent) => {
         if (!drag) return; drag = false;
         if (mode === "select") {
           const w = Math.abs(e.clientX - sx), h = Math.abs(e.clientY - sy);
           if (w >= 12 && h >= 12) { region = { x: Math.min(sx, e.clientX), y: Math.min(sy, e.clientY), width: w, height: h }; setMode("pen"); }
-        } else if (curS) { strokes.push(curS); curS = null; curEl = null; }
+          else { region = null; box.style.display = "none"; }
+        } else if (curS && curEl) { strokes.push(curS); strokeEls.push(curEl); curS = null; curEl = null; }
       };
-      const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") { e.preventDefault(); done({ cancelled: true }); } else if (e.key === "Enter" && document.activeElement === note) bSend.click(); };
+      const onKey = (e: KeyboardEvent) => {
+        if (e.key === "Escape") { e.preventDefault(); done({ cancelled: true }); }
+        else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") { e.preventDefault(); bUndo.click(); }
+        else if (e.key === "Enter" && document.activeElement === note) bSend.click();
+      };
+      addEventListener("mousemove", onWinMove, true);
+      addEventListener("mouseup", onWinUp, true);
       addEventListener("keydown", onKey, true);
     });
   }

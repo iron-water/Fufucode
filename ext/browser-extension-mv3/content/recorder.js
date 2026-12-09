@@ -25,7 +25,13 @@
       }
       return out.join(" > ");
     }, emit = (step) => chrome.runtime.sendMessage({ t: "recorder:step", step }).catch(() => {
-    }), flush = () => {
+    }), targetOf = (e) => {
+      let path = typeof e.composedPath == "function" ? e.composedPath() : [];
+      for (let node of path)
+        if (node instanceof Element && node.tagName === "FUFUCODE-RELAY-OVERLAY") return null;
+      let first = path[0];
+      return first instanceof Element ? first : e.target instanceof Element ? e.target : null;
+    }, flush = () => {
       timer !== null && (clearTimeout(timer), timer = null);
       let el = pendingEl;
       if (pendingEl = null, !el) return;
@@ -34,23 +40,24 @@
     }, onClick = (e) => {
       if (!on || !e.isTrusted) return;
       flush();
-      let el = e.target;
+      let el = targetOf(e);
       for (let i = 0; i < 6 && el && !ACTIONABLE.has(el.tagName) && !el.hasAttribute("role"); i++) el = el.parentElement;
       el && emit({ kind: "click", timestamp: Date.now(), url: location.href, selector: selOf(el), role: roleOf(el), name: nameOf(el), tagName: el.tagName });
     }, onInput = (e) => {
       if (!on || !e.isTrusted) return;
-      let el = e.target;
+      let el = targetOf(e);
       el && (pendingEl && pendingEl !== el && flush(), pendingEl = el, timer && clearTimeout(timer), timer = window.setTimeout(flush, 450));
     }, onChange = (e) => {
       if (!on || !e.isTrusted) return;
-      let el = e.target;
+      let el = targetOf(e);
       !el || !/^(SELECT|checkbox|radio)$/.test(el.tagName === "SELECT" ? "SELECT" : el.type) || (flush(), emit({ kind: "change", timestamp: Date.now(), url: location.href, selector: selOf(el), role: roleOf(el), name: nameOf(el), value: el.type === "checkbox" ? String(el.checked) : el.value, tagName: el.tagName }));
     }, onSubmit = (e) => {
-      on && e.isTrusted && e.target instanceof Element && (flush(), emit({ kind: "submit", timestamp: Date.now(), url: location.href, selector: selOf(e.target), role: "form", name: nameOf(e.target), tagName: e.target.tagName }));
+      let el = targetOf(e);
+      on && e.isTrusted && el && (flush(), emit({ kind: "submit", timestamp: Date.now(), url: location.href, selector: selOf(el), role: "form", name: nameOf(el), tagName: el.tagName }));
     }, onKey = (e) => {
       if (on && e.isTrusted && (e.key === "Enter" || e.key === "Escape")) {
         flush();
-        let el = e.target || document.activeElement;
+        let el = targetOf(e) || document.activeElement;
         el && emit({ kind: "key", timestamp: Date.now(), url: location.href, selector: selOf(el), role: roleOf(el), name: nameOf(el), key: e.key, tagName: el.tagName });
       }
     }, setActive = (next) => {

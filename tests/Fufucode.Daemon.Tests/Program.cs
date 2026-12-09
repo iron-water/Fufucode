@@ -1108,6 +1108,139 @@ await Case("h7: unified browser relay supports concurrent browsers, exclusive ag
     }
 });
 
+await Case("h7b: manual mode routes browser relay approvals exclusively to the last-turn owner client", async () =>
+{
+    var root = Fixture.NewRoot("h7b-owner");
+    var project = Directory.CreateDirectory(Path.Combine(root, "project")).FullName;
+    var layout = new AppDataLayout(Path.Combine(root, "data"));
+    var cred = "FUMOHOST_TEST_H7B_" + Guid.NewGuid().ToString("N");
+    await using var model = new FakeModelServer();
+    Environment.SetEnvironmentVariable(cred, "loopback-fixture");
+    try
+    {
+        new AppSettingsStore(layout).Update(s => s with
+        {
+            Endpoint = new CompatibleEndpoint("loopback", model.BaseUrl, "main-chat-model", cred, Api: ModelApi.OpenAiCompletions),
+        });
+        await using var runtime = await HostRuntime.StartAsync(new(layout)
+        {
+            ExtensionRoots = [],
+            SchedulePollInterval = TimeSpan.Zero,
+            BrowserRelayEnabled = true,
+            BrowserRelayPort = 0,
+            BrowserRelayAutoApprove = false,
+        });
+        var opts = new RemoteSessionOptions(layout, "app") { StartHost = false, ClientId = "win-1" };
+        var hostClient = new RemoteHostClient(opts);
+        var status = await hostClient.BrowserRelayStatusAsync();
+        var pair = await hostClient.BrowserRelayPairAsync();
+        using var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{status.Port}/") };
+        using var pairResp = await http.PostAsync("/api/pair",
+            new StringContent(JsonSerializer.Serialize(new { code = pair.Code, label = "Ext" }), Encoding.UTF8, "application/json"));
+        pairResp.EnsureSuccessStatusCode();
+        var token = JsonDocument.Parse(await pairResp.Content.ReadAsStringAsync()).RootElement.GetProperty("token").GetString()!;
+
+        using var ws = new ClientWebSocket();
+        ws.Options.SetRequestHeader("Authorization", "Bearer " + token);
+        await ws.ConnectAsync(new Uri($"ws://127.0.0.1:{status.Port}/api/reverse-browser"), CancellationToken.None);
+        await ws.SendAsync(Encoding.UTF8.GetBytes("{\"t\":\"handshake\",\"clientId\":\"chrome-1\",\"browser\":\"Chrome\",\"tabCount\":1}"),
+            WebSocketMessageType.Text, true, CancellationToken.None);
+
+        await using var cApp = await FumoHostClient.ConnectAsync(layout, "app:1:w1");
+        await using var cFui = await FumoHostClient.ConnectAsync(layout, "fui:1:t1");
+        var sInfo = await cApp.RequestAsync<HostSessionInfo>(HostProtocol.Ops.Create,
+            new HostCreateArgs(project, Trust: true, ExecutionMode: "manual"));
+        await Subscribe(cApp, sInfo.Id);
+        await Subscribe(cFui, sInfo.Id);
+        await hostClient.FocusSessionAsync(sInfo.Id);
+
+        // 1. App starts a turn -> _turnOwner becomes app:1:w1
+        await cApp.RequestAsync(HostProtocol.Ops.Send, new HostSendArgs(sInfo.Id, "from app"));
+        _ = await ReadUntilSettledAsync(cApp, sInfo.Id);
+
+        // Pre-check in manual mode succeeds without silent block, passing __owner="host-ui";
+        // Extension returning needsConfirmation routes Approval exclusively to Target="app:1:w1"
+        var relayServer = runtime.BrowserRelay!.Server;
+        var execTask = relayServer.ExecuteAsync("click", "{\"selector\":\"#pay\"}");
+
+        var buf = new byte[16 * 1024];
+        var recv1 = await ws.ReceiveAsync(buf, CancellationToken.None);
+        using var cmd1 = JsonDocument.Parse(Encoding.UTF8.GetString(buf, 0, recv1.Count));
+        var cmd1Args = cmd1.RootElement.GetProperty("arguments");
+        Assert(cmd1Args.GetProperty("__owner").GetString() == "host-ui", "App 回合应标记 __owner=host-ui");
+        Assert(cmd1Args.GetProperty("__preApproved").GetBoolean(), "manual 模式下宿主预审批应放行");
+
+        await ws.SendAsync(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
+        {
+            t = "result",
+            id = cmd1.RootElement.GetProperty("id").GetString()!,
+            ok = true,
+            result = new { ok = false, needsConfirmation = true, text = "确认付款" }
+        })), WebSocketMessageType.Text, true, CancellationToken.None);
+
+        var approvalFrame = (await ReadUntilAsync(cFui, sInfo.Id, f => f.Type == HostProtocol.Frames.Approval))[^1];
+        var approval = HostProtocol.Read<HostApproval>(approvalFrame.Payload);
+        Assert(approval.Target == "app:1:w1", $"升级确认应仅指向发起上一轮的 App，实为 {approval.Target}");
+
+        var approved = await cApp.RequestAsync<HostApprovalClosed>(HostProtocol.Ops.Approve,
+            new HostApproveArgs(sInfo.Id, approval.ApprovalId, "approve"));
+        Assert(approved.Approved, "App 批准应生效");
+
+        var recv2 = await ws.ReceiveAsync(buf, CancellationToken.None);
+        using var cmd2 = JsonDocument.Parse(Encoding.UTF8.GetString(buf, 0, recv2.Count));
+        Assert(cmd2.RootElement.GetProperty("arguments").GetProperty("__confirmed").GetBoolean(),
+            "App 批准后扩展应收到 confirmed 重试");
+        await ws.SendAsync(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
+        {
+            t = "result",
+            id = cmd2.RootElement.GetProperty("id").GetString()!,
+            ok = true,
+            result = new { ok = true }
+        })), WebSocketMessageType.Text, true, CancellationToken.None);
+        Assert((await execTask).Contains("\"ok\":true"), "确认后点击完成");
+
+        // 2. Extension subscribes & sends prompt -> turn owner switches to browser-extension
+        using var sessWs = new ClientWebSocket();
+        sessWs.Options.SetRequestHeader("Authorization", "Bearer " + token);
+        await sessWs.ConnectAsync(new Uri($"ws://127.0.0.1:{status.Port}/api/sessions/{Uri.EscapeDataString(sInfo.Id)}/events"), CancellationToken.None);
+        _ = await sessWs.ReceiveAsync(buf, CancellationToken.None); // initial snapshot
+
+        using (var promptReq = new HttpRequestMessage(HttpMethod.Post, $"/api/sessions/{Uri.EscapeDataString(sInfo.Id)}/prompt"))
+        {
+            promptReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            promptReq.Content = new StringContent("{\"text\":\"from extension\"}", Encoding.UTF8, "application/json");
+            using var pr = await http.SendAsync(promptReq);
+            pr.EnsureSuccessStatusCode();
+        }
+        var extLive = runtime.Hub.FindLive(sInfo.Id)!;
+        Assert(extLive.OnlineTurnOwner == HubSession.BrowserExtensionClient,
+            $"扩展发消息后归属应切为 browser-extension，实为 {extLive.OnlineTurnOwner}");
+
+        // Next relay command marks __owner=browser-extension and does NOT pop on App/FUI
+        var extExecTask = relayServer.ExecuteAsync("evaluate", "{\"script\":\"1+1\"}");
+        var recv3 = await ws.ReceiveAsync(buf, CancellationToken.None);
+        using var cmd3 = JsonDocument.Parse(Encoding.UTF8.GetString(buf, 0, recv3.Count));
+        Assert(cmd3.RootElement.GetProperty("arguments").GetProperty("__owner").GetString() == "browser-extension",
+            "扩展接管回合时宿主直接放行给扩展收口确认");
+        await ws.SendAsync(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
+        {
+            t = "result",
+            id = cmd3.RootElement.GetProperty("id").GetString()!,
+            ok = true,
+            result = new { value = 2 }
+        })), WebSocketMessageType.Text, true, CancellationToken.None);
+        Assert((await extExecTask).Contains("2"), "扩展回合 evaluate 执行成功");
+
+        await sessWs.CloseAsync(WebSocketCloseStatus.NormalClosure, "bye", CancellationToken.None);
+        await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "bye", CancellationToken.None);
+    }
+    finally
+    {
+        Environment.SetEnvironmentVariable(cred, null);
+        Fixture.TryDelete(root);
+    }
+});
+
 await Case("h8: HostLauncher resolves current.txt layouts, HostLog rotates at runtime & autostart renders unit", async () =>
 {
     var root = Fixture.NewRoot("h8-ops");

@@ -59,7 +59,11 @@ public sealed record BrowserRelayStatusSnapshot(
 public sealed record BrowserRelayStreamFrame(long Seq, string Type, JsonElement Payload, DateTimeOffset TimestampUtc);
 
 /// <summary>反向控制扩展页面时的审批请求（无 UI 依赖版本）。</summary>
-public sealed record BrowserRelayApprovalRequest(string Action, string Host, string Address);
+public sealed record BrowserRelayApprovalRequest(
+    string Action,
+    string Host,
+    string Address,
+    bool IsExtensionEscalation = false);
 
 /// <summary>已连接到统一浏览器网关的单个浏览器实例状态（H7 多浏览器与单代理独占）。</summary>
 public sealed record BrowserRelayClientInfo(

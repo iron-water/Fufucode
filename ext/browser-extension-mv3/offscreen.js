@@ -490,7 +490,9 @@
     let gif = (0, import_gifenc.GIFEncoder)();
     for (let i = 0; i < frameDataUrls.length; i++) {
       let bmp = i === 0 ? firstImg : await loadBitmap(frameDataUrls[i]);
-      ctx.clearRect(0, 0, width, height), ctx.fillStyle = "#0f1722", ctx.fillRect(0, 0, width, height), ctx.drawImage(bmp, 0, 0, width, height), bmp.close?.();
+      ctx.clearRect(0, 0, width, height), ctx.fillStyle = "#0f1722", ctx.fillRect(0, 0, width, height);
+      let fit = Math.min(width / Math.max(1, bmp.width), height / Math.max(1, bmp.height)), dw = Math.round(bmp.width * fit), dh = Math.round(bmp.height * fit);
+      ctx.drawImage(bmp, Math.round((width - dw) / 2), Math.round((height - dh) / 2), dw, dh), bmp.close?.();
       let { data } = ctx.getImageData(0, 0, width, height), palette = (0, import_gifenc.quantize)(data, 128), index = (0, import_gifenc.applyPalette)(data, palette);
       gif.writeFrame(index, width, height, {
         palette,

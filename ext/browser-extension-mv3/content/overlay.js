@@ -53,8 +53,9 @@
       svg.draw{position:fixed;inset:0;pointer-events:none;z-index:25}`, frameEl = mk("div", "frame"), barEl = mk("div", "pill");
       let dot = mk("span", "dot");
       return barTxt = mk("span", "", "Fufucode \u6B63\u5728\u64CD\u4F5C\u2026"), grpEl = mk("span", "grp"), stopBtn = mk("button", "stop", "\u505C\u6B62"), stopBtn.type = "button", stopBtn.onclick = (e) => {
-        e.stopPropagation(), stopBtn.classList.add("ack"), stopBtn.textContent = "\u5DF2\u53D1\u9001\u505C\u6B62\u2026", chrome.runtime.sendMessage({ t: "overlay:stopRequested" }).catch(() => {
-        });
+        e.stopPropagation(), stopBtn.classList.add("ack"), needsYou ? (stopBtn.textContent = "\u5DF2\u6253\u5F00\u67E5\u770B\u2026", chrome.runtime.sendMessage({ t: "overlay:viewConfirmRequested" }).catch(() => {
+        })) : (stopBtn.textContent = "\u5DF2\u53D1\u9001\u505C\u6B62\u2026", chrome.runtime.sendMessage({ t: "overlay:stopRequested" }).catch(() => {
+        }));
       }, barEl.append(dot, barTxt, grpEl, stopBtn), barEl.addEventListener("mousemove", (e) => {
         let r = barEl.getBoundingClientRect();
         e.clientY >= r.top - 10 && e.clientY <= r.bottom + 10 && barEl.classList.toggle("top", barTop = !barTop);
@@ -121,6 +122,33 @@
         }, selector)
       };
     }
+    function deepPick(x, y) {
+      let doc = document, lx = x, ly = y, dx = 0, dy = 0;
+      for (let d = 0; d < 8; d++) {
+        let hit = doc.elementFromPoint(lx, ly);
+        if (!hit || hit === host) return null;
+        if (hit.shadowRoot) {
+          let inner = hit.shadowRoot.elementFromPoint(lx, ly);
+          if (inner && inner !== hit) {
+            doc = hit.shadowRoot;
+            continue;
+          }
+        }
+        if (hit.tagName === "IFRAME")
+          try {
+            let idoc = hit.contentDocument;
+            if (idoc) {
+              let ir = hit.getBoundingClientRect();
+              dx += ir.left, dy += ir.top, lx -= ir.left, ly -= ir.top, doc = idoc;
+              continue;
+            }
+          } catch {
+          }
+        let r = hit.getBoundingClientRect();
+        return { el: hit, left: r.left + dx, top: r.top + dy, width: r.width, height: r.height };
+      }
+      return null;
+    }
     function startElementPick() {
       let root = ensureHost();
       return new Promise((resolve) => {
@@ -129,17 +157,17 @@
         let last = null, done = (v) => {
           removeEventListener("mousemove", onMove, !0), removeEventListener("click", onClick, !0), removeEventListener("keydown", onKey, !0), box.remove(), tip.remove(), resolve(v);
         }, onMove = (e) => {
-          let el = document.elementFromPoint(e.clientX, e.clientY);
-          if (!el || el === host) return;
-          last = el;
-          let r = el.getBoundingClientRect();
-          Object.assign(box.style, { left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px` }), tip.textContent = `${el.tagName.toLowerCase()}${el.id ? "#" + cssEscapeIdent(el.id) : ""} \xB7 ${Math.round(r.width)}\xD7${Math.round(r.height)}`, tip.style.left = `${Math.min(innerWidth - 320, Math.max(8, e.clientX + 12))}px`, tip.style.top = `${Math.max(8, r.top > 36 ? r.top - 30 : r.bottom + 8)}px`;
+          let hit = deepPick(e.clientX, e.clientY);
+          hit && (last = hit, Object.assign(box.style, { left: `${hit.left}px`, top: `${hit.top}px`, width: `${hit.width}px`, height: `${hit.height}px` }), tip.textContent = `${hit.el.tagName.toLowerCase()}${hit.el.id ? "#" + cssEscapeIdent(hit.el.id) : ""} \xB7 ${Math.round(hit.width)}\xD7${Math.round(hit.height)}`, tip.style.left = `${Math.min(innerWidth - 320, Math.max(8, e.clientX + 12))}px`, tip.style.top = `${Math.max(8, hit.top > 36 ? hit.top - 30 : hit.top + hit.height + 8)}px`);
         }, onClick = (e) => {
           e.preventDefault(), e.stopPropagation();
-          let el = last || document.elementFromPoint(e.clientX, e.clientY);
-          if (!el) return done({ cancelled: !0 });
-          let r = el.getBoundingClientRect();
-          done({ rect: { x: Math.max(0, r.left), y: Math.max(0, r.top), width: Math.max(1, r.width), height: Math.max(1, r.height), dpr: devicePixelRatio || 1 }, point: { x: e.clientX, y: e.clientY }, ...elementSelectorMeta(el) });
+          let hit = last || deepPick(e.clientX, e.clientY);
+          if (!hit) return done({ cancelled: !0 });
+          done({
+            rect: { x: Math.max(0, hit.left), y: Math.max(0, hit.top), width: Math.max(1, hit.width), height: Math.max(1, hit.height), dpr: devicePixelRatio || 1, vw: innerWidth, vh: innerHeight },
+            point: { x: e.clientX, y: e.clientY },
+            ...elementSelectorMeta(hit.el)
+          });
         }, onKey = (e) => {
           e.key === "Escape" && (e.preventDefault(), done({ cancelled: !0 }));
         };
@@ -150,40 +178,62 @@
       let root = ensureHost();
       return new Promise((resolve) => {
         let bg = mk("div", "bg"), box = mk("div", "box"), tb = mk("div", "tb"), note = mk("input", "in");
-        box.style.display = "none", note.placeholder = "\u53EF\u9009\u6279\u6CE8\u2026";
+        box.style.display = "none", note.placeholder = "\u53EF\u9009\u8BF4\u660E\u2026";
         let svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
         svg.setAttribute("class", "draw"), svg.setAttribute("viewBox", `0 0 ${innerWidth} ${innerHeight}`);
-        let mode = "select", color = "#4BBCE0", region = null, strokes = [], bSel = mk("button", "b on", "\u6846\u9009"), bPen = mk("button", "b", "\u753B\u7B14"), bRect = mk("button", "b", "\u77E9\u5F62"), bCol = mk("button", "b", "\u84DD"), bFull = mk("button", "b", "\u5168\u89C6\u533A"), bSend = mk("button", "b pri", "\u53D1\u9001"), bCan = mk("button", "b", "\u53D6\u6D88");
+        let mode = "select", color = "#4BBCE0", region = null, strokes = [], strokeEls = [], bSel = mk("button", "b on", "\u6846\u9009"), bPen = mk("button", "b", "\u753B\u7B14"), bRect = mk("button", "b", "\u77E9\u5F62"), bTxt = mk("button", "b", "\u6587\u5B57"), bCol = mk("button", "b", "\u84DD"), bUndo = mk("button", "b", "\u64A4\u9500"), bClr = mk("button", "b", "\u6E05\u7A7A"), bFull = mk("button", "b", "\u5168\u89C6\u533A"), bSend = mk("button", "b pri", "\u53D1\u9001"), bCan = mk("button", "b", "\u53D6\u6D88");
         bCol.style.color = color;
         let setMode = (m) => {
-          mode = m, bSel.classList.toggle("on", m === "select"), bPen.classList.toggle("on", m === "pen"), bRect.classList.toggle("on", m === "rect");
+          mode = m, bSel.classList.toggle("on", m === "select"), bPen.classList.toggle("on", m === "pen"), bRect.classList.toggle("on", m === "rect"), bTxt.classList.toggle("on", m === "text");
         };
-        bSel.onclick = () => setMode("select"), bPen.onclick = () => setMode("pen"), bRect.onclick = () => setMode("rect"), bCol.onclick = () => {
+        bSel.onclick = () => setMode("select"), bPen.onclick = () => setMode("pen"), bRect.onclick = () => setMode("rect"), bTxt.onclick = () => setMode("text"), bCol.onclick = () => {
           let p = [["#4BBCE0", "\u84DD"], ["#EF4444", "\u7EA2"], ["#F59E0B", "\u6A59"]], n = p[(p.findIndex(([c]) => c === color) + 1) % 3];
           color = n[0], bCol.textContent = n[1], bCol.style.color = color;
+        }, bUndo.onclick = () => {
+          strokes.pop(), strokeEls.pop()?.remove();
+        }, bClr.onclick = () => {
+          for (strokes.length = 0; strokeEls.length; ) strokeEls.pop()?.remove();
+          region = null, box.style.display = "none", setMode("select");
         };
-        let done = (v) => {
-          removeEventListener("keydown", onKey, !0), bg.remove(), box.remove(), svg.remove(), tb.remove(), resolve(v);
+        let txtBox = null, done = (v) => {
+          removeEventListener("mousemove", onWinMove, !0), removeEventListener("mouseup", onWinUp, !0), removeEventListener("keydown", onKey, !0), txtBox?.remove(), bg.remove(), box.remove(), svg.remove(), tb.remove(), resolve(v);
         };
-        bFull.onclick = () => done({ fullViewport: !0, rect: { x: 0, y: 0, width: innerWidth, height: innerHeight, dpr: devicePixelRatio || 1 }, strokes, note: note.value.trim() || void 0 }), bSend.onclick = () => done({ fullViewport: !region, rect: { ...region ?? { x: 0, y: 0, width: innerWidth, height: innerHeight }, dpr: devicePixelRatio || 1 }, strokes, note: note.value.trim() || void 0 }), bCan.onclick = () => done({ cancelled: !0 }), tb.append(bSel, bPen, bRect, bCol, note, bFull, bSend, bCan), root.append(bg, box, svg, tb);
+        bFull.onclick = () => done({ fullViewport: !0, rect: { x: 0, y: 0, width: innerWidth, height: innerHeight, dpr: devicePixelRatio || 1, vw: innerWidth, vh: innerHeight }, strokes, note: note.value.trim() || void 0 }), bSend.onclick = () => done({ fullViewport: !region, rect: { ...region ?? { x: 0, y: 0, width: innerWidth, height: innerHeight }, dpr: devicePixelRatio || 1, vw: innerWidth, vh: innerHeight }, strokes, note: note.value.trim() || void 0 }), bCan.onclick = () => done({ cancelled: !0 }), tb.append(bSel, bPen, bRect, bTxt, bCol, bUndo, bClr, note, bFull, bSend, bCan), root.append(bg, box, svg, tb);
         let drag = !1, sx = 0, sy = 0, curS = null, curEl = null;
         bg.onmousedown = (e) => {
-          e.button === 0 && (drag = !0, sx = e.clientX, sy = e.clientY, mode === "select" ? Object.assign(box.style, { display: "block", left: `${sx}px`, top: `${sy}px`, width: "0", height: "0" }) : (curS = { kind: mode, color, points: [{ x: sx, y: sy }, ...mode === "rect" ? [{ x: sx, y: sy }] : []] }, curEl = document.createElementNS("http://www.w3.org/2000/svg", mode === "pen" ? "polyline" : "rect"), curEl.setAttribute("fill", "none"), curEl.setAttribute("stroke", color), curEl.setAttribute("stroke-width", "3"), svg.appendChild(curEl)));
-        }, bg.onmousemove = (e) => {
+          if (e.button === 0) {
+            if (mode === "text") {
+              txtBox?.remove();
+              let tx = e.clientX, ty = e.clientY, inp = mk("input", "in");
+              inp.placeholder = "\u8F93\u5165\u6587\u5B57\u6807\u6CE8\u540E\u56DE\u8F66\u2026", Object.assign(inp.style, { position: "fixed", left: `${Math.min(innerWidth - 180, tx)}px`, top: `${Math.max(54, ty - 14)}px`, zIndex: "35", width: "170px", background: "#0f1722f5", borderColor: color });
+              let commit = () => {
+                let t = inp.value.trim();
+                if (inp.remove(), txtBox = null, !t) return;
+                let label = document.createElementNS("http://www.w3.org/2000/svg", "text");
+                label.setAttribute("x", String(tx)), label.setAttribute("y", String(ty)), label.setAttribute("fill", color), label.setAttribute("font-size", "14"), label.setAttribute("font-weight", "600"), label.setAttribute("paint-order", "stroke"), label.setAttribute("stroke", "#0f1722"), label.setAttribute("stroke-width", "3"), label.textContent = t, svg.appendChild(label), strokes.push({ kind: "text", color, points: [{ x: tx, y: ty }], text: t }), strokeEls.push(label);
+              };
+              inp.onkeydown = (ke) => {
+                ke.key === "Enter" ? (ke.preventDefault(), ke.stopPropagation(), commit()) : ke.key === "Escape" && (ke.preventDefault(), ke.stopPropagation(), inp.remove(), txtBox = null);
+              }, inp.onblur = commit, root.appendChild(inp), txtBox = inp, setTimeout(() => inp.focus(), 0);
+              return;
+            }
+            drag = !0, sx = e.clientX, sy = e.clientY, mode === "select" ? Object.assign(box.style, { display: "block", left: `${sx}px`, top: `${sy}px`, width: "0", height: "0" }) : (curS = { kind: mode, color, points: [{ x: sx, y: sy }, ...mode === "rect" ? [{ x: sx, y: sy }] : []] }, curEl = document.createElementNS("http://www.w3.org/2000/svg", mode === "pen" ? "polyline" : "rect"), curEl.setAttribute("fill", "none"), curEl.setAttribute("stroke", color), curEl.setAttribute("stroke-width", "3"), svg.appendChild(curEl));
+          }
+        };
+        let onWinMove = (e) => {
           if (!drag) return;
           let x = Math.min(sx, e.clientX), y = Math.min(sy, e.clientY), w = Math.abs(e.clientX - sx), h = Math.abs(e.clientY - sy);
           mode === "select" ? Object.assign(box.style, { left: `${x}px`, top: `${y}px`, width: `${w}px`, height: `${h}px` }) : mode === "pen" && curS && curEl ? (curS.points.push({ x: e.clientX, y: e.clientY }), curEl.setAttribute("points", curS.points.map((p) => `${p.x},${p.y}`).join(" "))) : curS && curEl && (curS.points[1] = { x: e.clientX, y: e.clientY }, curEl.setAttribute("x", String(x)), curEl.setAttribute("y", String(y)), curEl.setAttribute("width", String(w)), curEl.setAttribute("height", String(h)));
-        }, bg.onmouseup = (e) => {
+        }, onWinUp = (e) => {
           if (drag)
             if (drag = !1, mode === "select") {
               let w = Math.abs(e.clientX - sx), h = Math.abs(e.clientY - sy);
-              w >= 12 && h >= 12 && (region = { x: Math.min(sx, e.clientX), y: Math.min(sy, e.clientY), width: w, height: h }, setMode("pen"));
-            } else curS && (strokes.push(curS), curS = null, curEl = null);
+              w >= 12 && h >= 12 ? (region = { x: Math.min(sx, e.clientX), y: Math.min(sy, e.clientY), width: w, height: h }, setMode("pen")) : (region = null, box.style.display = "none");
+            } else curS && curEl && (strokes.push(curS), strokeEls.push(curEl), curS = null, curEl = null);
+        }, onKey = (e) => {
+          e.key === "Escape" ? (e.preventDefault(), done({ cancelled: !0 })) : (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" ? (e.preventDefault(), bUndo.click()) : e.key === "Enter" && document.activeElement === note && bSend.click();
         };
-        let onKey = (e) => {
-          e.key === "Escape" ? (e.preventDefault(), done({ cancelled: !0 })) : e.key === "Enter" && document.activeElement === note && bSend.click();
-        };
-        addEventListener("keydown", onKey, !0);
+        addEventListener("mousemove", onWinMove, !0), addEventListener("mouseup", onWinUp, !0), addEventListener("keydown", onKey, !0);
       });
     }
     let api = {

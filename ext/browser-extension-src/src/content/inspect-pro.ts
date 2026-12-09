@@ -18,9 +18,43 @@ declare global {
     }
     return "/" + segs.join("/");
   };
+  const deepPoint = (x: number, y: number): Element | null => {
+    let doc: Document | ShadowRoot = document;
+    let lx = x, ly = y;
+    for (let d = 0; d < 8; d++) {
+      const hit: Element | null = doc.elementFromPoint(lx, ly);
+      if (!hit || hit.tagName === "FUFUCODE-RELAY-OVERLAY") return null;
+      if (hit.shadowRoot) {
+        const inner = hit.shadowRoot.elementFromPoint(lx, ly);
+        if (inner && inner !== hit) { doc = hit.shadowRoot; continue; }
+      }
+      if (hit.tagName === "IFRAME") {
+        try {
+          const idoc: Document | null = (hit as HTMLIFrameElement).contentDocument;
+          if (idoc) {
+            const ir = hit.getBoundingClientRect();
+            lx -= ir.left; ly -= ir.top; doc = idoc; continue;
+          }
+        } catch { /* cross-origin */ }
+      }
+      return hit;
+    }
+    return null;
+  };
+  const globalRectOf = (el: Element) => {
+    const r = el.getBoundingClientRect();
+    let dx = 0, dy = 0;
+    let win: Window | null = el.ownerDocument.defaultView;
+    while (win && win !== window && win.frameElement) {
+      const fr = win.frameElement.getBoundingClientRect();
+      dx += fr.left; dy += fr.top;
+      win = win.parent;
+    }
+    return { left: r.left + dx, top: r.top + dy, width: r.width, height: r.height };
+  };
   const cssOf = (el: Element) => {
     const parts: string[] = [];
-    for (let c: Element | null = el, i = 0; i < 6 && c && c !== document.documentElement; i++, c = c.parentElement) {
+    for (let c: Element | null = el, i = 0; i < 6 && c && c !== c.ownerDocument?.documentElement; i++, c = c.parentElement) {
       let n = 1; for (let s = c.previousElementSibling; s; s = s.previousElementSibling) if (s.tagName === c.tagName) n++;
       const seg = buildStableCssSegment({ tagName: c.tagName, id: c.id || undefined, testId: c.getAttribute("data-testid") || c.getAttribute("data-test"), ariaLabel: c.getAttribute("aria-label"), nameAttr: c.getAttribute("name"), classes: [...c.classList], nthOfType: n });
       parts.unshift(seg); if (seg.startsWith("#") || seg.startsWith("[data-testid")) break;
@@ -29,10 +63,10 @@ declare global {
   };
 
   window.__fufucodeInspectPro = (p) => {
-    const el = (p?.selector ? (() => { try { return document.querySelector(p.selector); } catch { return null; } })() : null)
-      || (typeof p?.x === "number" && typeof p?.y === "number" ? document.elementFromPoint(p.x, p.y) : null);
+    const el = (typeof p?.x === "number" && typeof p?.y === "number" ? deepPoint(p.x, p.y) : null)
+      || (p?.selector ? (() => { try { return document.querySelector(p.selector); } catch { return null; } })() : null);
     if (!el) return null;
-    const r = el.getBoundingClientRect(), cs = getComputedStyle(el), ariaLabel = el.getAttribute("aria-label");
+    const r = globalRectOf(el), cs = getComputedStyle(el), ariaLabel = el.getAttribute("aria-label");
     const role = el.getAttribute("role") || (el.tagName === "BUTTON" ? "button" : el.tagName === "A" ? "link" : null);
     const text = redactText(((el as HTMLElement).innerText || el.textContent || "").trim().replace(/\s+/g, " ").slice(0, 400));
     const selector = cssOf(el);

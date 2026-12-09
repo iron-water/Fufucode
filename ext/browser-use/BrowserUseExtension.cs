@@ -90,7 +90,7 @@ public sealed class BrowserUseTools : ICapabilityProvider
         "{\"type\":\"object\",\"properties\":{" +
         "\"action\":{\"type\":\"string\",\"enum\":[\"navigate\",\"click\",\"type\",\"scroll\",\"hover\",\"key\",\"select\",\"wait\",\"get_dom\",\"screenshot\",\"evaluate\",\"tabs\",\"activate_tab\",\"open_tab\",\"close_tab\"]," +
         "\"description\":\"要执行的设备浏览器动作。\"}," +
-        "\"arguments\":{\"type\":\"object\",\"description\":\"动作参数，例如 url、selector、text、x/y、key、tabId。\"}}," +
+        "\"arguments\":{\"type\":\"object\",\"description\":\"动作参数，例如 url、selector、ref、text、clear、x/y、deltaX/deltaY、direction、key、ctrl/shift/alt/meta、value、timeoutMs、maxText、maxHtml、tabId、script。\"}}," +
         "\"required\":[\"action\"]}";
 
     /// <summary>只声明接上了桥的那一侧工具：没有内置浏览器就不声明内置浏览器工具。</summary>

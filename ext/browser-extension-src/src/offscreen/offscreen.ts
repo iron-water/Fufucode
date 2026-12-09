@@ -29,7 +29,9 @@ async function encodeGif(frameDataUrls: string[], delayMs: number, maxWidth: num
     ctx.clearRect(0, 0, width, height);
     ctx.fillStyle = "#0f1722";
     ctx.fillRect(0, 0, width, height);
-    ctx.drawImage(bmp, 0, 0, width, height);
+    const fit = Math.min(width / Math.max(1, bmp.width), height / Math.max(1, bmp.height));
+    const dw = Math.round(bmp.width * fit), dh = Math.round(bmp.height * fit);
+    ctx.drawImage(bmp, Math.round((width - dw) / 2), Math.round((height - dh) / 2), dw, dh);
     bmp.close?.();
 
     const { data } = ctx.getImageData(0, 0, width, height);
