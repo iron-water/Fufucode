@@ -68,6 +68,7 @@ internal interface IMainWindowShell
     Task<string> AcceptBrowserReferenceAsync(BrowserChatReference reference);
     AppActionRegistry Actions { get; }
     GraphWorkMode.GraphWorkspace? ActiveGraphWorkspace { get; }
+    string? ActiveScheduledId { get; }
     bool AnimateNextLayout { get; set; }
     CustomizationModule Appearance { get; }
     void ApplyWorkspaceLayout(bool snap = false);

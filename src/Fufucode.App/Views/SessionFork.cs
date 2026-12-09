@@ -9,16 +9,19 @@ using Fufucode.App.ViewModels;
 using Fufucode.Core;
 using Fufucode.Core.Hosting;
 
-namespace Fufucode.App;
+namespace Fufucode.App.Views;
 
-public partial class MainWindow
+/// <summary>分叉会话：从某条消息分叉，或分叉到新的 Git worktree。</summary>
+internal sealed class SessionFork(IMainWindowShell shell)
 {
-    private async Task ForkIntoWorktreeAsync()
+    private readonly IMainWindowShell _shell = shell;
+
+    internal async Task ForkIntoWorktreeAsync()
     {
-        if (IdleReal() is { } reason) throw new InvalidOperationException(reason);
-        var host = _host!;
-        _switching = true;
-        _actions.RefreshCapabilities();
+        if (_shell.IdleReal() is { } reason) throw new InvalidOperationException(reason);
+        var host = _shell.Host!;
+        _shell.Switching = true;
+        _shell.Actions.RefreshCapabilities();
         try
         {
             await host.Current.RefreshHistoryAsync();
@@ -26,21 +29,21 @@ public partial class MainWindow
             var fork = await host.Current.Remote.ForkAsync(cursor);
             var destination = fork.Session.ProjectPath;
             var id = fork.Session.Id;
-            new MainWindow(_options with { ProjectPath = destination, SessionId = id }).Show();
+            new MainWindow(_shell.Options with { ProjectPath = destination, SessionId = id }).Show();
         }
         catch (Exception error)
         {
             throw new InvalidOperationException($"工作区分叉失败：{error.Message}", error);
         }
-        finally { _switching = false; _actions.RefreshCapabilities(); }
+        finally { _shell.Switching = false; _shell.Actions.RefreshCapabilities(); }
     }
 
     internal async Task ForkFromMessageAsync(TimelineEntryViewModel? source = null, bool retry = false, Views.ChatPage? origin = null)
     {
-        var host = _host ?? throw new InvalidOperationException("Mock 没有持久 Pi entry，无法分叉");
-        var side = ReferenceEquals(origin, SideChat.Page);
-        var activeVm = side ? SideChat.Page.DataContext as MainViewModel : _vm;
-        var session = side ? SideChat.Session : host.Current;
+        var host = _shell.Host ?? throw new InvalidOperationException("Mock 没有持久 Pi entry，无法分叉");
+        var side = ReferenceEquals(origin, _shell.SideChat.Page);
+        var activeVm = side ? _shell.SideChat.Page.DataContext as MainViewModel : _shell.ViewModel;
+        var session = side ? _shell.SideChat.Session : host.Current;
         if (session is null) throw new InvalidOperationException("会话已关闭");
         if (activeVm?.Input.IsTurnActive == true) throw new InvalidOperationException("请等待本轮完全结束后分叉");
         await session.RefreshHistoryAsync();
@@ -65,20 +68,20 @@ public partial class MainWindow
         var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right, Children = { cancel, confirm } };
         Grid.SetRow(row, 1); grid.Children.Add(row); dialog.Content = grid;
         cancel.Click += (_, _) => dialog.Close(-1); confirm.Click += (_, _) => dialog.Close(picker.SelectedIndex);
-        var response = await Fufucode.App.Views.SkinDialog.ShowAsync<int?>(dialog, this);
+        var response = await Fufucode.App.Views.SkinDialog.ShowAsync<int?>(dialog, _shell.Window);
         if (response is not { } choice || choice < 0 || choice >= entries.Length) return;
         var result = side ? await host.ForkSessionAsync(session, entries[choice].Id) : await host.ForkAsync(entries[choice].Id);
         if (side)
         {
-            var previousSide = SideChat.Session;
+            var previousSide = _shell.SideChat.Session;
             if (activeVm is not null) { activeVm.WorkspacePanel.Dispose(); activeVm.Sidebar.Dispose(); }
-            SideChat.Session = result.Session; SideChat.AttachSideSession(result.Session);
-            (SideChat.Page.DataContext as MainViewModel)!.Input.DraftText = host.Manager.Metadata.GetDraft(result.Session.Session.Id) ?? "";
+            _shell.SideChat.Session = result.Session; _shell.SideChat.AttachSideSession(result.Session);
+            (_shell.SideChat.Page.DataContext as MainViewModel)!.Input.DraftText = host.Manager.Metadata.GetDraft(result.Session.Session.Id) ?? "";
             if (previousSide is not null && !ReferenceEquals(previousSide, result.Session))
                 await Integration.LiveSessionPool.ReleaseAsync(host.Manager, previousSide);
         }
-        else await AttachRealSessionLoadedAsync();
-        var nextVm = side ? SideChat.Page.DataContext as MainViewModel : _vm;
+        else await _shell.AttachRealSessionLoadedAsync();
+        var nextVm = side ? _shell.SideChat.Page.DataContext as MainViewModel : _shell.ViewModel;
         if (retry && !string.IsNullOrWhiteSpace(nextVm?.Input.DraftText)) await nextVm.Input.SendCommand.ExecuteAsync(null);
     }
 }

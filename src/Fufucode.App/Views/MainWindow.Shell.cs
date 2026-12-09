@@ -67,6 +67,9 @@ public partial class MainWindow : IMainWindowShell
     private CustomizationModule? _appearance;
     internal CustomizationModule Appearance => _appearance ??= new(this);
 
+    private AuthenticationDialog? _authentication;
+    internal AuthenticationDialog Authentication => _authentication ??= new(this);
+
     private BrowserControl? _browser;
     internal BrowserControl Browser => _browser ??= new(this);
 
@@ -78,6 +81,9 @@ public partial class MainWindow : IMainWindowShell
 
     private FloatingDocks? _floatingDock;
     internal FloatingDocks FloatingDock => _floatingDock ??= new(this);
+
+    private SessionFork? _fork;
+    internal SessionFork Fork => _fork ??= new(this);
 
     private GraphWorkMode? _graph;
     internal GraphWorkMode Graph => _graph ??= new(this);
@@ -96,6 +102,9 @@ public partial class MainWindow : IMainWindowShell
 
     private PluginPagesModule? _pluginPages;
     internal PluginPagesModule PluginPages => _pluginPages ??= new(this);
+
+    private ScheduleCenter? _schedules;
+    internal ScheduleCenter Schedules => _schedules ??= new(this);
 
     private SessionManagementCommands? _sessions;
     internal SessionManagementCommands Sessions => _sessions ??= new(this);
@@ -126,6 +135,7 @@ public partial class MainWindow : IMainWindowShell
     internal string? FloatDockPage(string id, double? preferredWidth, double? preferredHeight) => FloatingDock.FloatDockPage(id, preferredWidth, preferredHeight);
     internal string? FloatDockRegion(DockZone zone) => FloatingDock.FloatDockRegion(zone);
     internal Window? FloatingDockWindowForTesting(string id) => FloatingDock.FloatingDockWindowForTesting(id);
+    internal Task ForkFromMessageAsync(TimelineEntryViewModel? source = null, bool retry = false, Views.ChatPage? origin = null) => Fork.ForkFromMessageAsync(source, retry, origin);
     internal Task CancelGraphEntryForTestingAsync() => Graph.CancelGraphEntryForTestingAsync();
     internal string? GraphChatIdForTesting => Graph.GraphChatIdForTesting;
     internal bool GraphEntryPendingForTesting => Graph.GraphEntryPendingForTesting;
@@ -158,6 +168,7 @@ public partial class MainWindow : IMainWindowShell
     Task<string> IMainWindowShell.AcceptBrowserReferenceAsync(BrowserChatReference reference) => AcceptBrowserReferenceAsync(reference);
     AppActionRegistry IMainWindowShell.Actions => _actions;
     GraphWorkMode.GraphWorkspace? IMainWindowShell.ActiveGraphWorkspace => Graph.Workspace;
+    string? IMainWindowShell.ActiveScheduledId => _activeScheduledId;
     bool IMainWindowShell.AnimateNextLayout { get => Dock.AnimateNextLayout; set => Dock.AnimateNextLayout = value; }
     CustomizationModule IMainWindowShell.Appearance => Appearance;
     void IMainWindowShell.ApplyWorkspaceLayout(bool snap) => Dock.ApplyWorkspaceLayout(snap);
@@ -183,7 +194,7 @@ public partial class MainWindow : IMainWindowShell
     Button IMainWindowShell.CaptionCommands => CaptionCommands;
     Button IMainWindowShell.CaptionNotifications => CaptionNotifications;
     Views.ChatPage IMainWindowShell.ChatPage => _chatPage;
-    void IMainWindowShell.CheckSchedules(object? sender, EventArgs e) => CheckSchedules(sender, e);
+    void IMainWindowShell.CheckSchedules(object? sender, EventArgs e) => Schedules.CheckSchedules(sender, e);
     Grid IMainWindowShell.ChromeRoot => ChromeRoot;
     void IMainWindowShell.CloseDockPage(string id) => Dock.CloseDockPage(id);
     WorkbenchCommands IMainWindowShell.Commands => Commands;
@@ -214,7 +225,7 @@ public partial class MainWindow : IMainWindowShell
     AppSettingsStore IMainWindowShell.EffectiveSettingsStore => EffectiveSettingsStore;
     AppExtensionHost? IMainWindowShell.ExtensionHostState { get => _extensionHost; set => _extensionHost = value; }
     FloatingDocks IMainWindowShell.FloatingDock => FloatingDock;
-    Task IMainWindowShell.ForkIntoWorktreeAsync() => ForkIntoWorktreeAsync();
+    Task IMainWindowShell.ForkIntoWorktreeAsync() => Fork.ForkIntoWorktreeAsync();
     Grid IMainWindowShell.GlobalOverlay => GlobalOverlay;
     ContentControl IMainWindowShell.GlobalOverlayHost => GlobalOverlayHost;
     PropertyChangedEventHandler? IMainWindowShell.GlobalVmPropertyChanged { get => _globalVmPropertyChanged; set => _globalVmPropertyChanged = value; }
@@ -293,9 +304,9 @@ public partial class MainWindow : IMainWindowShell
     ShortcutAction[] IMainWindowShell.ShortcutActions => _shortcutActions;
     ShortcutManagerViewModel IMainWindowShell.Shortcuts => _shortcuts;
     ShortcutsPage IMainWindowShell.ShortcutsPage => _shortcutsPage;
-    Task IMainWindowShell.ShowAuthenticationAsync() => ShowAuthenticationAsync();
+    Task IMainWindowShell.ShowAuthenticationAsync() => Authentication.ShowAuthenticationAsync();
     Task IMainWindowShell.ShowKernelTimelineAsync() => ShowKernelTimelineAsync();
-    Task IMainWindowShell.ShowSchedulesAsync() => ShowSchedulesAsync();
+    Task IMainWindowShell.ShowSchedulesAsync() => Schedules.ShowSchedulesAsync();
     Task IMainWindowShell.ShowSpeechSettingsAsync() => ShowSpeechSettingsAsync();
     Task IMainWindowShell.ShowTextAsync(string title, string text) => Commands.ShowTextAsync(title, text);
     SideChatModule IMainWindowShell.SideChat => SideChat;

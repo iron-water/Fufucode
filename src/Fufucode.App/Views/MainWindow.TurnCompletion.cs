@@ -19,7 +19,7 @@ public partial class MainWindow
         if (_activeScheduledId is { } id)
         {
             _activeScheduledId = null;
-            try { ActiveScheduleStore?.Update(id, t => t with { State = vm.Session.LastOutcome?.ToString().ToLowerInvariant() ?? "unknown" }); }
+            try { Schedules.ActiveScheduleStore?.Update(id, t => t with { State = vm.Session.LastOutcome?.ToString().ToLowerInvariant() ?? "unknown" }); }
             catch (Exception error) { vm.Timeline.AddNotification("计划任务终态保存失败：" + error.Message); }
         }
         if (_customization is null || !_customization.Current.AutoReadReplies || vm.Session.LastOutcome != SessionOutcome.Completed) return;

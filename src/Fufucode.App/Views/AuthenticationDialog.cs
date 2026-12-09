@@ -8,14 +8,17 @@ using Avalonia.Controls;
 using Avalonia.Layout;
 using Fufucode.Core;
 
-namespace Fufucode.App;
+namespace Fufucode.App.Views;
 
-public partial class MainWindow
+/// <summary>模型服务登录与凭据对话框。</summary>
+internal sealed class AuthenticationDialog(IMainWindowShell shell)
 {
-    private Task ShowAuthenticationAsync()
+    private readonly IMainWindowShell _shell = shell;
+
+    internal Task ShowAuthenticationAsync()
     {
-        var layout = _options.CreateAppDataLayout();
-        var settings = _host?.Manager.Settings ?? new AppSettingsStore(layout);
+        var layout = _shell.Options.CreateAppDataLayout();
+        var settings = _shell.Host?.Manager.Settings ?? new AppSettingsStore(layout);
         var vault = OperatingSystem.IsWindows() ? new WindowsPasswordVaultCredentialResolver() : null;
         var rows = new StackPanel { Spacing = 8 };
         var status = new TextBlock { TextWrapping = Avalonia.Media.TextWrapping.Wrap };
@@ -75,13 +78,13 @@ public partial class MainWindow
                 new TextBlock { Text = selected, TextWrapping = Avalonia.Media.TextWrapping.Wrap },
                 new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { no, yes } } } };
             yes.Click += (_, _) => confirm.Close(true); no.Click += (_, _) => confirm.Close(false);
-            if (!await Fufucode.App.Views.SkinDialog.ShowAsync<bool>(confirm, TopLevel.GetTopLevel(remove) as Window ?? this)) return;
+            if (!await Fufucode.App.Views.SkinDialog.ShowAsync<bool>(confirm, TopLevel.GetTopLevel(remove) as Window ?? _shell.Window)) return;
             try { vault!.Delete(selected); status.Text = "已移除凭据库条目；未修改环境变量或 Pi auth.json。"; Refresh(); }
             catch (Exception error) { status.Text = "移除失败：" + error.Message; }
         };
         refresh.Click += (_, _) => Refresh();
         Refresh();
-        return Commands.ShowPanelAsync("模型认证管理", new StackPanel { Spacing = 12, Children = {
+        return _shell.Commands.ShowPanelAsync("模型认证管理", new StackPanel { Spacing = 12, Children = {
             new TextBlock { Text = "认证来源", FontWeight = Avalonia.Media.FontWeight.SemiBold }, rows,
             list, name, password,
             new WrapPanel { Orientation = Orientation.Horizontal, ItemSpacing = 8, LineSpacing = 8, Children = { save, remove, refresh } }, status } });

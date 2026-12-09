@@ -40,7 +40,7 @@ public partial class MainWindow : ISessionOverviewShell
     AppPage ISessionOverviewShell.WorkMode => WorkMode;
     string? ISessionOverviewShell.CurrentSessionId => CurrentSessionId;
     string? ISessionOverviewShell.CurrentWorkProjectId => Graph.CurrentWorkProjectId;
-    IScheduleStore? ISessionOverviewShell.ActiveScheduleStore => ActiveScheduleStore;
+    IScheduleStore? ISessionOverviewShell.ActiveScheduleStore => Schedules.ActiveScheduleStore;
     bool ISessionOverviewShell.HasProjectGraph(ProjectRecord project) => Graph.HasProjectGraph(project);
     string? ISessionOverviewShell.NavigationReady() => NavigationReady();
     string? ISessionOverviewShell.IdleReal() => IdleReal();
@@ -54,7 +54,7 @@ public partial class MainWindow : ISessionOverviewShell
     Task ISessionOverviewShell.OpenSessionInSharedWindowAsync() => Commands.OpenSessionInSharedWindowAsync();
     Task ISessionOverviewShell.ShowOpenWithAsync() => Commands.ShowOpenWithAsync();
     Task ISessionOverviewShell.ChooseForkPointAsync() => _chatPage.ChooseForkPointAsync();
-    Task ISessionOverviewShell.ForkIntoWorktreeAsync() => ForkIntoWorktreeAsync();
+    Task ISessionOverviewShell.ForkIntoWorktreeAsync() => Fork.ForkIntoWorktreeAsync();
     Task ISessionOverviewShell.RenameManagedSessionAsync() => Sessions.RenameManagedSessionAsync();
     void ISessionOverviewShell.NotifySessionChanged() => Sessions.NotifySessionChanged();
     void ISessionOverviewShell.RefreshArchivePage() => _archivePage?.Refresh();
