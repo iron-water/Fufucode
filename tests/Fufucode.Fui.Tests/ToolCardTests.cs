@@ -461,7 +461,7 @@ internal static class ToolCardTests
             model: codex/gpt-6.2-sol
             tools: 8 (cmd=8) · 318250 ms · tokens in=158285 cached=122752 out=4974 total=163259
 
-            C:\Users\mio\AppData\Local\Temp\dotnet-sdk-11.0.101-win-x64\sdk\dotnet.exe
+            C:\Users\test\AppData\Local\Temp\dotnet-sdk-11.0.101-win-x64\sdk\dotnet.exe
 
             The official Windows x64 ZIP from Microsoft Builds matched the supplied SHA512 before extraction.
             </subagent_notification>
