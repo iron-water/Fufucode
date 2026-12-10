@@ -1,6 +1,7 @@
 using System.Threading.Channels;
 using Fufucode.App.Abstractions;
 using Fufucode.Core;
+using Fufucode.Core.Backend;
 
 namespace Fufucode.Fui;
 
@@ -172,6 +173,12 @@ internal interface IFuiSessionInspector
 internal interface IFuiRuntimeCatalogSource
 {
     Task<FuiRuntimeCatalog> ReadRuntimeCatalogAsync(CancellationToken ct);
+}
+
+internal interface IFuiRuntimeCatalogManagement : IFuiRuntimeCatalogSource
+{
+    Task<string> ManageDynamicAsync(DynamicCapabilityEntry entry, DynamicCapabilityAction action, CancellationToken ct);
+    Task<ProjectTrustStatus> SetProjectTrustAsync(ProjectTrustDecision decision, CancellationToken ct);
 }
 
 internal interface IFuiStatusProvider

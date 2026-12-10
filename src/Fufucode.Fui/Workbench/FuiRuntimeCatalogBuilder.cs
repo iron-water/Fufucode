@@ -1,3 +1,4 @@
+using Fufucode.Core;
 using Fufucode.Core.Backend;
 using Fufucode.Core.Extensions;
 using Fufucode.Core.Hosting;
@@ -16,7 +17,9 @@ internal sealed record FuiRuntimeCatalogInput(
     IReadOnlyList<NativeSubagentDescriptor> Subagents,
     IReadOnlyList<HostExtension> Extensions,
     IReadOnlyList<ExtensionScanError>? ScanErrors = null,
-    Func<string, bool>? HostToolAllowed = null)
+    Func<string, bool>? HostToolAllowed = null,
+    IReadOnlyList<DynamicCapabilityEntry>? DynamicCapabilities = null,
+    ProjectTrustStatus? Trust = null)
 {
     /// <summary>宿主报告的运行时事实；内置工具定义两端相同，取本进程的。</summary>
     public static FuiRuntimeCatalogInput From(HostRuntimeFacts facts, bool planMode) => new(
@@ -25,13 +28,15 @@ internal sealed record FuiRuntimeCatalogInput(
         facts.ExtensionTools,
         facts.Skills,
         facts.Mcp is not null,
-        facts.Mcp is { Servers.Count: > 0 },
+        facts.Mcp?.Servers.Any(server => server.Enabled) == true,
         facts.Mcp?.Servers ?? [],
         facts.SubagentsActive,
         facts.Subagents,
         facts.Extensions,
         facts.ScanErrors,
-        facts.DeclaredTools is { } declared ? declared.ToHashSet(StringComparer.Ordinal).Contains : null);
+        facts.DeclaredTools is { } declared ? declared.ToHashSet(StringComparer.Ordinal).Contains : null,
+        facts.DynamicCapabilities,
+        facts.Trust);
 }
 
 internal static class FuiRuntimeCatalogBuilder
@@ -121,7 +126,8 @@ internal static class FuiRuntimeCatalogBuilder
             server.Transport,
             server.Target,
             server.AuthType,
-            server.Enabled)).ToArray();
+            server.Enabled,
+            server.Connected)).ToArray();
 
         return new FuiRuntimeCatalog(
             capabilities,
@@ -130,6 +136,8 @@ internal static class FuiRuntimeCatalogBuilder
             servers,
             input.HasMcpFactSource,
             input.HasMcpFactSource ? null : FuiRuntimeCatalogWorkbench.EmptyMcp,
-            input.PlanMode);
+            input.PlanMode,
+            input.DynamicCapabilities,
+            input.Trust);
     }
 }

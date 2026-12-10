@@ -36,9 +36,7 @@
       </Border>
 
       <TextBlock Classes="body secondary" TextWrapping="Wrap"
-                 Text="选择「信任」后，Pi 会加载该项目的设置、技能（skills）、提示词（prompts）等同类资源；项目配置也可能请求安装包。项目扩展仍需在插件管理中单独启用。" />
-      <TextBlock Classes="body secondary" TextWrapping="Wrap"
-                 Text="信任不代替逐次工具审批；审批是否可用以状态栏审批指示为准。该决定只保存在本应用中，之后可以更改，并在下一次会话启动时生效。" />
+                 Text="信任后允许加载此项目的技能、脚本和 MCP 配置。项目 MCP 还需启用用户级项目配置开关。" />
     </StackPanel>
 
     <Border Grid.Row="2" Background="{DynamicResource AppDialogFooterBackground}"

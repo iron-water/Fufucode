@@ -20,7 +20,7 @@ public static class NativeSessionFactory
         string? persistFilePath = null, string? apiKey = null,
         bool supportsImages = true, SkillRegistry? skills = null, McpManager? mcp = null,
         INativeSubagentRuntime? subagents = null,
-        KernelHost? host = null)
+        KernelHost? host = null, Func<bool>? projectTrusted = null)
     {
         ArgumentNullException.ThrowIfNull(settings);
         // run_command 的默认 shell、超时等高级设置按存储实时读取（含子代理自建的调度器）。
@@ -67,7 +67,8 @@ public static class NativeSessionFactory
         log.RulesStamp = () => $"1:{host.Allowed}:{host.Permissions.Level}:{evaluator.Store.Revision}";
         var audit = new Security.SecurityAuditStore(settings.DataRoot);
         var authority = new ModelAuthority(() => evaluator.Store.Current.GrantsFor(projectRoot), host.GrantCeiling);
-        var scripts = new ScriptCatalog(projectRoot, settings.DataRoot, authority, log, () => host.Permissions);
+        var scripts = new ScriptCatalog(projectRoot, settings.DataRoot, authority, log, () => host.Permissions,
+            projectTrusted: projectTrusted);
         PureCSharpAgentEngine? activeEngine = null;
         var kernelTool = KernelCapability.For(
             log,
@@ -98,10 +99,11 @@ public static class NativeSessionFactory
             ExternalEffects: ProductionToolDispatcher.Describe(call.Name).ExternalEffects));
         bool discoverSkills = skills is null, discoverMcp = mcp is null;
         skills ??= SkillRegistry.DiscoverLive(projectRoot, authority: authority,
-            onChanged: (action, name, scope, hash) => log.Append(new("skill-changed", Detail: $"{action}:{scope}:{name}:{hash}")));
+            onChanged: (action, name, scope, hash) => log.Append(new("skill-changed", Detail: $"{action}:{scope}:{name}:{hash}")),
+            projectTrusted: projectTrusted);
         skills.Authority ??= authority;
         skills.OnChanged ??= (action, name, scope, hash) => log.Append(new("skill-changed", Detail: $"{action}:{scope}:{name}:{hash}"));
-        mcp ??= McpManager.LoadLive(projectRoot, executionRoot: workspaceRoot);
+        mcp ??= McpManager.LoadLive(projectRoot, executionRoot: workspaceRoot, projectTrusted: projectTrusted);
         var gateway = new McpGatewayDispatcher(builtin, mcp)
         {
             Authority = authority,

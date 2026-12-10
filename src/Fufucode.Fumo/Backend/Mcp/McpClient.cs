@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -167,8 +168,9 @@ public sealed record McpServerStatus(McpServerConfig Config, string Scope, bool 
 public sealed class McpManager : IAsyncDisposable
 {
     private const string UntrustedProjectMessage =
-        "项目级 MCP 配置未获用户信任（~/.fumo/mcp.json 中 trustProjectConfig 未设为 true）。" +
-        "模型不能修改 trustProjectConfig；请改用 scope='session'，或由人类在 ~/.fumo/mcp.json 中手动启用 trustProjectConfig。";
+        "项目级 MCP 配置需要同时信任当前项目，并在 ~/.fumo/mcp.json 中将 trustProjectConfig 设为 true。";
+
+    private sealed record SessionServer(McpServerConfig Config, JsonElement? Raw, bool RequiresProjectTrust = false);
 
     private sealed class Connection(McpServerConfig config, string scope, string fingerprint)
     {
@@ -190,16 +192,20 @@ public sealed class McpManager : IAsyncDisposable
     private readonly string? _executionRoot;
     private readonly bool _liveDisk;
     private readonly Func<McpServerConfig, IMcpTransport>? _transportFactory;
+    private readonly Func<bool>? _projectTrusted;
     private readonly SemaphoreSlim _syncGate = new(1, 1);
     private readonly Lock _gate = new();
     private readonly Dictionary<string, McpScopedServer> _diskServers = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, McpServerConfig> _sessionOverrides = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, SessionServer> _sessionOverrides = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Connection> _connections = new(StringComparer.OrdinalIgnoreCase);
     private readonly CancellationTokenSource _lifetime = new();
     private IReadOnlyList<McpScopedServer> _allServers = [];
     private IReadOnlyList<McpServerConfig> _servers = [];
+    private IReadOnlyList<McpScopedServer> _diskSources = [];
     private IReadOnlyList<string> _errors = [];
+    private IReadOnlyList<McpConfigIssue> _issues = [];
     private bool _trustProjectConfig;
+    private bool _lastProjectTrusted;
     private McpConfigStamp _lastStamp;
     private Task? _reaper;
     private bool _disposed;
@@ -209,9 +215,9 @@ public sealed class McpManager : IAsyncDisposable
         string? userHome,
         string? executionRoot,
         bool liveDisk,
-        McpConfigSnapshot initial,
-        McpConfigStamp initialStamp,
-        Func<McpServerConfig, IMcpTransport>? transportFactory)
+        Func<McpServerConfig, IMcpTransport>? transportFactory,
+        Func<bool>? projectTrusted = null,
+        IReadOnlyList<McpServerConfig>? sessionServers = null)
     {
         _workspaceRoot = string.IsNullOrWhiteSpace(workspaceRoot) ? null : Path.GetFullPath(workspaceRoot);
         _userHome = string.IsNullOrWhiteSpace(userHome)
@@ -220,46 +226,38 @@ public sealed class McpManager : IAsyncDisposable
         _executionRoot = string.IsNullOrWhiteSpace(executionRoot) ? null : Path.GetFullPath(executionRoot);
         _liveDisk = liveDisk;
         _transportFactory = transportFactory;
-        _trustProjectConfig = initial.TrustProjectConfig;
-        _errors = initial.Errors;
-        _lastStamp = initialStamp;
-        foreach (var entry in initial.AllServers)
-            _diskServers[entry.Config.Name] = entry;
-
-        var retired = new List<Connection>();
-        ReconcileLocked(retired);
+        _projectTrusted = projectTrusted;
+        if (sessionServers is not null)
+        {
+            foreach (var config in sessionServers)
+                _sessionOverrides[config.Name] = new SessionServer(config, Raw: null);
+            ReconcileLocked([]);
+        }
+        else
+        {
+            RefreshDiskLocked([]);
+        }
     }
 
     /// <summary>从 `~/.fumo/mcp.json` 与（受信任的）项目配置加载（静态快照）。</summary>
     public static McpManager Load(string? workspaceRoot, string? userHome = null) =>
-        new(workspaceRoot, userHome, null, liveDisk: false,
-            McpConfigLoader.LoadDetailed(workspaceRoot, userHome),
-            McpConfigLoader.ComputeStamp(workspaceRoot, userHome),
-            transportFactory: null);
+        new(workspaceRoot, userHome, null, liveDisk: false, transportFactory: null);
 
     /// <summary>从 `~/.fumo/mcp.json` 与（受信任的）项目配置加载，并启用按服务器增量热同步。</summary>
     public static McpManager LoadLive(
         string? workspaceRoot,
         string? userHome = null,
         string? executionRoot = null,
-        Func<McpServerConfig, IMcpTransport>? transportFactory = null) =>
-        new(workspaceRoot, userHome, executionRoot, liveDisk: true,
-            McpConfigLoader.LoadDetailed(workspaceRoot, userHome, executionRoot),
-            McpConfigLoader.ComputeStamp(workspaceRoot, userHome),
-            transportFactory);
+        Func<McpServerConfig, IMcpTransport>? transportFactory = null,
+        Func<bool>? projectTrusted = null) =>
+        new(workspaceRoot, userHome, executionRoot, liveDisk: true, transportFactory, projectTrusted);
 
     /// <summary>测试/组合根可直接注入服务器列表（支持 <c>session</c> 作用域热增删改）。</summary>
     public static McpManager Create(
         IReadOnlyList<McpServerConfig> servers,
         string? userHome = null,
-        Func<McpServerConfig, IMcpTransport>? transportFactory = null)
-    {
-        var scoped = servers.Select(s => new McpScopedServer(s, "session")).ToArray();
-        return new McpManager(null, userHome, null, liveDisk: false,
-            new McpConfigSnapshot(scoped, TrustProjectConfig: false, Errors: []),
-            default,
-            transportFactory);
-    }
+        Func<McpServerConfig, IMcpTransport>? transportFactory = null) =>
+        new(null, userHome, null, liveDisk: false, transportFactory, sessionServers: servers);
 
     public IReadOnlyList<McpServerConfig> Servers { get { lock (_gate) return _servers; } }
     public bool HasServers { get { lock (_gate) return _servers.Count > 0; } }
@@ -280,6 +278,122 @@ public sealed class McpManager : IAsyncDisposable
                     hasConn && conn!.Client is { IsConnected: true },
                     hasConn ? conn!.InFlight : 0);
             }).ToArray();
+        }
+    }
+
+    public async Task<IReadOnlyList<DynamicCapabilityEntry>> ListDynamicAsync(CancellationToken ct)
+    {
+        await SyncFromDiskIfChangedAsync(ct).ConfigureAwait(false);
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            var effective = _allServers.ToDictionary(entry => entry.Config.Name, StringComparer.OrdinalIgnoreCase);
+            var entries = new List<DynamicCapabilityEntry>();
+            foreach (var source in _diskSources)
+                AddServer(source.Config, source.Scope, canSave: false);
+            foreach (var session in _sessionOverrides.Values)
+            {
+                if (session.RequiresProjectTrust && !_trustProjectConfig)
+                    entries.Add(new(DynamicCapabilityKind.Mcp, session.Config.Name, "session", "blocked",
+                        UntrustedProjectMessage, CanRemove: true));
+                else
+                    AddServer(session.Config, "session", canSave: session.Raw is { ValueKind: JsonValueKind.Object });
+            }
+
+            foreach (var issue in _issues)
+                entries.Add(new(DynamicCapabilityKind.Mcp, issue.ServerName ?? "mcp.json", issue.Scope, "error",
+                    issue.Detail, CanRemove: issue.ServerName is not null));
+            if (_lastStamp.ProjectExists && !_trustProjectConfig)
+                entries.Add(new(DynamicCapabilityKind.Mcp, "mcp.json", "project", "blocked", UntrustedProjectMessage));
+
+            return entries.OrderBy(entry => entry.Name, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(entry => entry.Scope, StringComparer.Ordinal)
+                .ToArray();
+
+            void AddServer(McpServerConfig config, string scope, bool canSave)
+            {
+                string status;
+                string? detail = null;
+                if (effective.TryGetValue(config.Name, out var winner) && winner.Scope != scope)
+                {
+                    status = "shadowed";
+                    detail = config.Enabled
+                        ? $"当前会话优先使用 {winner.Scope} 作用域中的同名配置。"
+                        : $"此条目已停用，且被 {winner.Scope} 作用域中的同名配置覆盖。";
+                }
+                else if (!config.Enabled)
+                {
+                    status = "disabled";
+                }
+                else if (_connections.GetValueOrDefault(config.Name)?.Client is { IsConnected: true })
+                {
+                    status = "connected";
+                }
+                else
+                {
+                    status = "idle";
+                    detail = "等待调用时建立连接。";
+                }
+                entries.Add(new(DynamicCapabilityKind.Mcp, config.Name, scope, status, detail,
+                    CanSave: canSave, CanRemove: McpConfigLoader.IsValidServerName(config.Name),
+                    ProjectSaveBlockedReason: canSave && !_trustProjectConfig ? UntrustedProjectMessage : null));
+            }
+        }
+    }
+
+    public async Task<string> ManageDynamicAsync(DynamicCapabilityAction action, string name, string scope, CancellationToken ct)
+    {
+        if (!McpConfigLoader.IsValidServerName(name))
+            throw new McpException("MCP 服务器名称无效。");
+        if (scope is not ("session" or "project" or "global"))
+            throw new McpException("MCP 作用域无效，请选择 session、project 或 global。");
+
+        try
+        {
+            if (action == DynamicCapabilityAction.Remove)
+            {
+                await SyncFromDiskIfChangedAsync(ct).ConfigureAwait(false);
+                return await RemoveServerAsync(name, scope, ct).ConfigureAwait(false);
+            }
+
+            var destination = action switch
+            {
+                DynamicCapabilityAction.SaveProject => "project",
+                DynamicCapabilityAction.SaveGlobal => "global",
+                _ => throw new McpException("不支持此 MCP 管理操作。")
+            };
+            if (scope != "session")
+                throw new McpException("请从 session 作用域选择要保存的 MCP 服务器。");
+
+            await _syncGate.WaitAsync(ct).ConfigureAwait(false);
+            List<Connection> toDispose = [];
+            try
+            {
+                SessionServer session;
+                lock (_gate)
+                {
+                    ObjectDisposedException.ThrowIf(_disposed, this);
+                    session = _sessionOverrides.GetValueOrDefault(name)
+                        ?? throw new McpException($"session 作用域中不存在 MCP 服务器 '{name}'。");
+                }
+                if (session.Raw is not { ValueKind: JsonValueKind.Object } raw)
+                    throw new McpException($"MCP 服务器 '{name}' 缺少原始 JSON 配置，无法保存。");
+
+                var (anchor, path) = GetWritableConfig(destination);
+                McpConfigLoader.AddServerToFile(anchor, path, session.Config.Name, raw);
+                RefreshDiskLocked(toDispose);
+                return $"已保存 MCP 服务器 {destination}:{session.Config.Name}。当前会话仍优先使用同名 session 条目。";
+            }
+            finally
+            {
+                _syncGate.Release();
+                await DisposeConnectionsAsync(toDispose).ConfigureAwait(false);
+            }
+        }
+        catch (Exception error) when (error is IOException or JsonException or ArgumentException ||
+                                      error is InvalidOperationException and not ObjectDisposedException)
+        {
+            throw new McpException("无法修改 MCP 配置，请检查 mcp.json 的格式和文件权限。", inner: error);
         }
     }
 
@@ -306,27 +420,21 @@ public sealed class McpManager : IAsyncDisposable
     public async Task<bool> SyncFromDiskIfChangedAsync(CancellationToken cancellationToken = default)
     {
         if (!_liveDisk) return false;
-        var stamp = McpConfigLoader.ComputeStamp(_workspaceRoot, _userHome);
-        lock (_gate)
-        {
-            if (_disposed || stamp == _lastStamp) return false;
-        }
-
         await _syncGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         List<Connection> toDispose = [];
         try
         {
-            stamp = McpConfigLoader.ComputeStamp(_workspaceRoot, _userHome);
             lock (_gate)
-            {
-                if (_disposed || stamp == _lastStamp) return false;
-            }
-            var snapshot = McpConfigLoader.LoadDetailed(_workspaceRoot, _userHome, _executionRoot);
-            lock (_gate)
-            {
                 if (_disposed) return false;
-                ApplyDiskSnapshotLocked(snapshot, stamp, toDispose);
-            }
+
+            var stamp = McpConfigLoader.ComputeStamp(_workspaceRoot, _userHome);
+            var projectTrusted = IsCurrentProjectTrusted();
+            if (stamp == _lastStamp && projectTrusted == _lastProjectTrusted &&
+                (!projectTrusted || _workspaceRoot is null ||
+                 McpConfigLoader.IsProjectConfigTrusted(_userHome) == _trustProjectConfig))
+                return false;
+
+            RefreshDiskLocked(toDispose, stamp, projectTrusted);
         }
         finally
         {
@@ -349,17 +457,11 @@ public sealed class McpManager : IAsyncDisposable
         bool deferred = false;
         try
         {
-            McpConfigSnapshot? snapshot = _liveDisk
-                ? McpConfigLoader.LoadDetailed(_workspaceRoot, _userHome, _executionRoot)
-                : null;
-            var stamp = _liveDisk ? McpConfigLoader.ComputeStamp(_workspaceRoot, _userHome) : default;
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_liveDisk) RefreshDiskLocked(toDispose);
 
             lock (_gate)
             {
-                ObjectDisposedException.ThrowIf(_disposed, this);
-                if (snapshot is not null)
-                    ApplyDiskSnapshotLocked(snapshot, stamp, toDispose);
-
                 if (!string.IsNullOrWhiteSpace(serverName))
                 {
                     if (_connections.TryGetValue(serverName, out var existing))
@@ -385,9 +487,9 @@ public sealed class McpManager : IAsyncDisposable
         finally
         {
             _syncGate.Release();
+            await DisposeConnectionsAsync(toDispose).ConfigureAwait(false);
         }
 
-        await DisposeConnectionsAsync(toDispose).ConfigureAwait(false);
         if (!string.IsNullOrWhiteSpace(serverName))
         {
             return deferred
@@ -408,6 +510,7 @@ public sealed class McpManager : IAsyncDisposable
             throw new McpException("服务器名称无效。");
 
         var normalized = NormalizeExecutionRoot(config, scope);
+        var raw = rawServerElement?.Clone();
         await _syncGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         List<Connection> toDispose = [];
         bool shadowedBySession = false;
@@ -423,38 +526,23 @@ public sealed class McpManager : IAsyncDisposable
                     var prev = _connections.GetValueOrDefault(normalized.Name);
                     var fp = McpConfigLoader.ConfigFingerprint(normalized);
                     unchanged = prev is not null && normalized.Enabled && prev.Fingerprint == fp;
-                    _sessionOverrides[normalized.Name] = normalized;
+                    _sessionOverrides[normalized.Name] = new SessionServer(normalized, raw);
                     ReconcileLocked(toDispose);
                     deferred = prev is { Retired: true, InFlight: > 0 };
                 }
             }
             else if (scope is "project" or "global")
             {
-                if (rawServerElement is null)
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                if (raw is null)
                     throw new McpException("持久化写入需要原始服务器 JSON 对象。");
-                if (scope == "project")
-                {
-                    if (_workspaceRoot is null)
-                        throw new McpException("当前会话未绑定项目根目录，无法写入 project 作用域。");
-                    if (!McpConfigLoader.IsProjectConfigTrusted(_userHome))
-                        throw new UnauthorizedAccessException(UntrustedProjectMessage);
-                    McpConfigLoader.UpsertServerInFile(_workspaceRoot, McpConfigLoader.ProjectConfigPath(_workspaceRoot), normalized.Name, rawServerElement.Value);
-                }
-                else
-                {
-                    McpConfigLoader.UpsertServerInFile(_userHome, McpConfigLoader.UserConfigPath(_userHome), normalized.Name, rawServerElement.Value);
-                }
+                var (anchor, path) = GetWritableConfig(scope);
+                McpConfigLoader.UpsertServerInFile(anchor, path, normalized.Name, raw.Value);
 
-                var snapshot = McpConfigLoader.LoadDetailed(_workspaceRoot, _userHome, _executionRoot);
-                var stamp = McpConfigLoader.ComputeStamp(_workspaceRoot, _userHome);
+                deferred = RefreshAfterWrite(normalized.Name, toDispose);
                 lock (_gate)
-                {
-                    ObjectDisposedException.ThrowIf(_disposed, this);
-                    var prev = _connections.GetValueOrDefault(normalized.Name);
-                    ApplyDiskSnapshotLocked(snapshot, stamp, toDispose);
-                    shadowedBySession = _sessionOverrides.ContainsKey(normalized.Name);
-                    deferred = prev is { Retired: true, InFlight: > 0 };
-                }
+                    shadowedBySession = _allServers.Any(entry => entry.Scope == "session" &&
+                        StringComparer.OrdinalIgnoreCase.Equals(entry.Config.Name, normalized.Name));
             }
             else
             {
@@ -492,10 +580,7 @@ public sealed class McpManager : IAsyncDisposable
                 {
                     ObjectDisposedException.ThrowIf(_disposed, this);
                     var prev = _connections.GetValueOrDefault(name);
-                    var removed = _sessionOverrides.Remove(name);
-                    if (!removed && !_liveDisk && _diskServers.TryGetValue(name, out var staticEntry) && staticEntry.Scope == "session")
-                        removed = _diskServers.Remove(name);
-                    if (!removed)
+                    if (!_sessionOverrides.Remove(name))
                         throw new McpException($"session 作用域中不存在 MCP 服务器 '{name}'。");
                     ReconcileLocked(toDispose);
                     deferred = prev is { Retired: true, InFlight: > 0 };
@@ -503,29 +588,12 @@ public sealed class McpManager : IAsyncDisposable
             }
             else if (scope is "project" or "global")
             {
-                bool removed;
-                if (scope == "project")
-                {
-                    if (_workspaceRoot is null)
-                        throw new McpException("当前会话未绑定项目根目录，无法修改 project 作用域。");
-                    removed = McpConfigLoader.RemoveServerFromFile(_workspaceRoot, McpConfigLoader.ProjectConfigPath(_workspaceRoot), name);
-                }
-                else
-                {
-                    removed = McpConfigLoader.RemoveServerFromFile(_userHome, McpConfigLoader.UserConfigPath(_userHome), name);
-                }
-                if (!removed)
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                var (anchor, path) = GetWritableConfig(scope);
+                if (!McpConfigLoader.RemoveServerFromFile(anchor, path, name))
                     throw new McpException($"{scope} 作用域中不存在 MCP 服务器 '{name}'。");
 
-                var snapshot = McpConfigLoader.LoadDetailed(_workspaceRoot, _userHome, _executionRoot);
-                var stamp = McpConfigLoader.ComputeStamp(_workspaceRoot, _userHome);
-                lock (_gate)
-                {
-                    ObjectDisposedException.ThrowIf(_disposed, this);
-                    var prev = _connections.GetValueOrDefault(name);
-                    ApplyDiskSnapshotLocked(snapshot, stamp, toDispose);
-                    deferred = prev is { Retired: true, InFlight: > 0 };
-                }
+                deferred = RefreshAfterWrite(name, toDispose);
             }
             else
             {
@@ -558,44 +626,43 @@ public sealed class McpManager : IAsyncDisposable
                 lock (_gate)
                 {
                     ObjectDisposedException.ThrowIf(_disposed, this);
-                    McpServerConfig? baseConfig = null;
-                    if (_sessionOverrides.TryGetValue(name, out var sess)) baseConfig = sess;
-                    else if (_diskServers.TryGetValue(name, out var disk)) baseConfig = disk.Config;
-                    if (baseConfig is null)
+                    var session = _sessionOverrides.GetValueOrDefault(name);
+                    if (session is null && _diskServers.TryGetValue(name, out var disk))
+                        session = new SessionServer(disk.Config, Raw: null, RequiresProjectTrust: disk.Scope == "project");
+                    if (session is null)
                         throw new McpException($"未找到 MCP 服务器 '{name}'。");
+                    if (session.RequiresProjectTrust && !CanWriteProject())
+                        throw new UnauthorizedAccessException(UntrustedProjectMessage);
+
                     var prev = _connections.GetValueOrDefault(name);
-                    _sessionOverrides[baseConfig.Name] = baseConfig with { Enabled = enabled };
+                    var raw = session.Raw;
+                    if (raw is { } original && session.Config.Enabled != enabled)
+                    {
+                        var node = JsonNode.Parse(original.GetRawText(), documentOptions: new JsonDocumentOptions
+                        {
+                            AllowTrailingCommas = true,
+                            CommentHandling = JsonCommentHandling.Skip
+                        })!.AsObject();
+                        node["enabled"] = enabled;
+                        raw = JsonSerializer.SerializeToElement(node);
+                    }
+                    _sessionOverrides[session.Config.Name] = session with
+                    {
+                        Config = session.Config with { Enabled = enabled },
+                        Raw = raw
+                    };
                     ReconcileLocked(toDispose);
                     deferred = prev is { Retired: true, InFlight: > 0 };
                 }
             }
             else if (scope is "project" or "global")
             {
-                bool updated;
-                if (scope == "project")
-                {
-                    if (_workspaceRoot is null)
-                        throw new McpException("当前会话未绑定项目根目录，无法修改 project 作用域。");
-                    if (enabled && !McpConfigLoader.IsProjectConfigTrusted(_userHome))
-                        throw new UnauthorizedAccessException(UntrustedProjectMessage);
-                    updated = McpConfigLoader.ToggleServerInFile(_workspaceRoot, McpConfigLoader.ProjectConfigPath(_workspaceRoot), name, enabled);
-                }
-                else
-                {
-                    updated = McpConfigLoader.ToggleServerInFile(_userHome, McpConfigLoader.UserConfigPath(_userHome), name, enabled);
-                }
-                if (!updated)
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                var (anchor, path) = GetWritableConfig(scope);
+                if (!McpConfigLoader.ToggleServerInFile(anchor, path, name, enabled))
                     throw new McpException($"{scope} 作用域中不存在 MCP 服务器 '{name}'。");
 
-                var snapshot = McpConfigLoader.LoadDetailed(_workspaceRoot, _userHome, _executionRoot);
-                var stamp = McpConfigLoader.ComputeStamp(_workspaceRoot, _userHome);
-                lock (_gate)
-                {
-                    ObjectDisposedException.ThrowIf(_disposed, this);
-                    var prev = _connections.GetValueOrDefault(name);
-                    ApplyDiskSnapshotLocked(snapshot, stamp, toDispose);
-                    deferred = prev is { Retired: true, InFlight: > 0 };
-                }
+                deferred = RefreshAfterWrite(name, toDispose);
             }
             else
             {
@@ -625,15 +692,49 @@ public sealed class McpManager : IAsyncDisposable
         };
     }
 
-    private void ApplyDiskSnapshotLocked(McpConfigSnapshot snapshot, McpConfigStamp stamp, List<Connection> toDispose)
+    private bool IsCurrentProjectTrusted() => _projectTrusted?.Invoke() ?? true;
+
+    private bool CanWriteProject() => IsCurrentProjectTrusted() && McpConfigLoader.IsProjectConfigTrusted(_userHome);
+
+    private (string Anchor, string Path) GetWritableConfig(string scope)
     {
-        _diskServers.Clear();
-        foreach (var entry in snapshot.AllServers)
-            _diskServers[entry.Config.Name] = entry;
-        _trustProjectConfig = snapshot.TrustProjectConfig;
-        _errors = snapshot.Errors;
-        _lastStamp = stamp;
-        ReconcileLocked(toDispose);
+        if (scope == "global") return (_userHome, McpConfigLoader.UserConfigPath(_userHome));
+        if (_workspaceRoot is null)
+            throw new McpException("当前会话未绑定项目根目录，无法修改 project 作用域。");
+        if (!CanWriteProject())
+            throw new UnauthorizedAccessException(UntrustedProjectMessage);
+        return (_workspaceRoot, McpConfigLoader.ProjectConfigPath(_workspaceRoot));
+    }
+
+    private bool RefreshAfterWrite(string name, List<Connection> toDispose)
+    {
+        Connection? previous;
+        lock (_gate)
+            previous = _connections.GetValueOrDefault(name);
+        RefreshDiskLocked(toDispose);
+        lock (_gate)
+            return previous is { Retired: true, InFlight: > 0 };
+    }
+
+    // 调用者持有 _syncGate，或仍在构造管理器。
+    private void RefreshDiskLocked(List<Connection> toDispose, McpConfigStamp? stamp = null, bool? projectTrusted = null)
+    {
+        var currentStamp = stamp ?? McpConfigLoader.ComputeStamp(_workspaceRoot, _userHome);
+        var currentTrust = projectTrusted ?? IsCurrentProjectTrusted();
+        var sources = McpConfigLoader.LoadSources(_workspaceRoot, _userHome, _executionRoot, currentTrust);
+        lock (_gate)
+        {
+            _diskServers.Clear();
+            foreach (var entry in sources.Servers)
+                _diskServers[entry.Config.Name] = entry;
+            _diskSources = sources.Servers;
+            _trustProjectConfig = sources.TrustProjectConfig;
+            _errors = sources.Errors;
+            _issues = sources.Issues;
+            _lastStamp = currentStamp;
+            _lastProjectTrusted = currentTrust;
+            ReconcileLocked(toDispose);
+        }
     }
 
     private void ReconcileLocked(List<Connection> toDispose)
@@ -641,8 +742,11 @@ public sealed class McpManager : IAsyncDisposable
         var merged = new Dictionary<string, McpScopedServer>(StringComparer.OrdinalIgnoreCase);
         foreach (var (name, entry) in _diskServers)
             merged[name] = entry;
-        foreach (var (name, config) in _sessionOverrides)
-            merged[name] = new McpScopedServer(config, "session");
+        foreach (var (name, session) in _sessionOverrides)
+        {
+            if (!session.RequiresProjectTrust || _trustProjectConfig)
+                merged[name] = new McpScopedServer(session.Config, "session");
+        }
 
         var enabledKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var entry in merged.Values)
@@ -719,6 +823,7 @@ public sealed class McpManager : IAsyncDisposable
 
     private async Task<(Connection Connection, McpClient Client)> AcquireLeaseAsync(string serverName, CancellationToken cancellationToken)
     {
+        await SyncFromDiskIfChangedAsync(cancellationToken).ConfigureAwait(false);
         Connection connection;
         lock (_gate)
         {
@@ -887,14 +992,22 @@ public sealed class McpManager : IAsyncDisposable
     {
         Task? reaper;
         var toDispose = new List<Connection>();
-        lock (_gate)
+        await _syncGate.WaitAsync().ConfigureAwait(false);
+        try
         {
-            if (_disposed) return;
-            _disposed = true;
-            reaper = _reaper;
-            foreach (var connection in _connections.Values)
-                RetireConnectionLocked(connection, toDispose);
-            _connections.Clear();
+            lock (_gate)
+            {
+                if (_disposed) return;
+                _disposed = true;
+                reaper = _reaper;
+                foreach (var connection in _connections.Values)
+                    RetireConnectionLocked(connection, toDispose);
+                _connections.Clear();
+            }
+        }
+        finally
+        {
+            _syncGate.Release();
         }
         _lifetime.Cancel();
         if (reaper is not null)
@@ -903,6 +1016,5 @@ public sealed class McpManager : IAsyncDisposable
         }
         await DisposeConnectionsAsync(toDispose).ConfigureAwait(false);
         _lifetime.Dispose();
-        _syncGate.Dispose();
     }
 }

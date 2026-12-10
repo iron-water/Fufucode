@@ -252,9 +252,11 @@ public sealed partial class PersistentSessionManager
             // 图片能力探测是可选能力，不是打开会话的前置条件：本地网关未就绪时会白等 2 秒。
             // 先按“支持图片”创建会话，探测在后台完成后再更新能力位。
             var binding = BindKernel(project, session);
+            var projectTrustKey = ProjectTrustState.PreferenceKey(SourceProject(project.Path).Id);
             var chat = (NativeCSharpChatSession)NativeSessionFactory.Create(
                 _settings, session.Id, binding.Host.Workspace, persistFilePath: file, apiKey: apiKey,
-                extensionPrompt: binding.Prompt, extensionTools: binding.Tools, host: binding.Host);
+                extensionPrompt: binding.Prompt, extensionTools: binding.Tools, host: binding.Host,
+                projectTrusted: () => _metadata.GetPreference(projectTrustKey) == "trust");
             if (AllowSharedNativeSessions)
                 chat.ConfigureSharedTurnLock(sessionDirectory, ClientName);
             if (endpoint is not null && !string.IsNullOrWhiteSpace(resolvedModel))

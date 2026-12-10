@@ -51,11 +51,16 @@ public sealed class SkillRegistry : IPureToolDispatcher
     private readonly Lock _gate = new();
     private readonly string? _workspaceRoot;
     private readonly string _userHome;
-    private readonly IReadOnlyList<(string Root, string Scope)> _roots;
+    private sealed record DiskRoot(string Path, string Scope, bool RequiresProjectTrust = false);
+    private sealed record DiskEntry(string Path, string Scope, SkillDefinition? Skill, string? Error = null);
+
+    private readonly IReadOnlyList<DiskRoot> _roots;
+    private readonly Func<bool>? _projectTrusted;
     private readonly Dictionary<string, SkillDefinition> _sessionSkills = new(StringComparer.OrdinalIgnoreCase);
-    private Dictionary<string, SkillDefinition> _diskSkills = new(StringComparer.OrdinalIgnoreCase);
+    private IReadOnlyList<DiskEntry> _diskEntries = [];
     private Dictionary<string, SkillDefinition> _effective = new(StringComparer.OrdinalIgnoreCase);
     private string _diskStamp = string.Empty;
+    private bool _diskProjectTrusted;
 
     /// <summary>可选授权来源；配置后向 <c>project</c>/<c>global</c> 持久化会校验对应 <see cref="ModelGrant"/>。</summary>
     public ModelAuthority? Authority { get; set; }
@@ -63,12 +68,14 @@ public sealed class SkillRegistry : IPureToolDispatcher
     /// <summary>技能变更审计回调：<c>(action, name, scope, sha256)</c>。</summary>
     public Action<string, string, string, string>? OnChanged { get; set; }
 
-    private SkillRegistry(string? workspaceRoot, string userHome, IReadOnlyList<(string Root, string Scope)> roots)
+    private SkillRegistry(string? workspaceRoot, string userHome, IReadOnlyList<DiskRoot> roots,
+        Func<bool>? projectTrusted = null)
     {
         _workspaceRoot = workspaceRoot;
         _userHome = userHome;
         _roots = roots;
-        ReloadDiskLocked(ComputeDiskStamp());
+        _projectTrusted = projectTrusted;
+        ReloadDiskLocked();
     }
 
     /// <summary>判断一次 <c>skill</c> 工具调用是否严格只读（供 Plan 模式与检查点跳过使用）。</summary>
@@ -135,7 +142,7 @@ public sealed class SkillRegistry : IPureToolDispatcher
     /// <summary>强制重新扫描所有磁盘技能目录。</summary>
     public void Reload()
     {
-        lock (_gate) ReloadDiskLocked(ComputeDiskStamp());
+        lock (_gate) ReloadDiskLocked();
     }
 
     /// <summary>
@@ -149,83 +156,218 @@ public sealed class SkillRegistry : IPureToolDispatcher
     public static SkillRegistry Empty() =>
         new(null, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), []);
 
-    /// <summary>发现并绑定可选的授权检查与事件审计回调。</summary>
+    /// <summary>
+    /// 发现技能并绑定可选的授权检查、事件审计与动态项目信任回调。
+    /// <paramref name="projectTrusted"/> 返回 false 时隐藏项目及祖先兼容技能；省略时保留既有发现行为。
+    /// </summary>
     public static SkillRegistry DiscoverLive(
         string? workspaceRoot,
         string? userHome = null,
         ModelAuthority? authority = null,
-        Action<string, string, string, string>? onChanged = null)
+        Action<string, string, string, string>? onChanged = null,
+        Func<bool>? projectTrusted = null)
     {
-        var roots = new List<(string Root, string Scope)>();
+        var roots = new List<DiskRoot>();
         string? normalizedWorkspace = null;
         if (!string.IsNullOrWhiteSpace(workspaceRoot))
         {
             normalizedWorkspace = Path.GetFullPath(workspaceRoot);
-            roots.Add((Path.Combine(normalizedWorkspace, ".fumo", "skills"), "project"));
-            roots.Add((Path.Combine(normalizedWorkspace, ".agents", "skills"), "compat"));
-            roots.Add((Path.Combine(normalizedWorkspace, ".claude", "skills"), "compat"));
+            roots.Add(new(Path.Combine(normalizedWorkspace, ".fumo", "skills"), "project", RequiresProjectTrust: true));
+            roots.Add(new(Path.Combine(normalizedWorkspace, ".agents", "skills"), "compat", RequiresProjectTrust: true));
+            roots.Add(new(Path.Combine(normalizedWorkspace, ".claude", "skills"), "compat", RequiresProjectTrust: true));
             for (var parent = Directory.GetParent(normalizedWorkspace); parent is not null; parent = parent.Parent)
-                roots.Add((Path.Combine(parent.FullName, ".agents", "skills"), "compat"));
+                roots.Add(new(Path.Combine(parent.FullName, ".agents", "skills"), "compat", RequiresProjectTrust: true));
         }
 
         var resolvedHome = string.IsNullOrWhiteSpace(userHome)
             ? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)
             : Path.GetFullPath(userHome);
-        roots.Add((Path.Combine(resolvedHome, ".fumo", "skills"), "global"));
-        roots.Add((Path.Combine(resolvedHome, ".agents", "skills"), "compat"));
-        roots.Add((Path.Combine(resolvedHome, ".claude", "skills"), "compat"));
-        roots.Add((Path.Combine(AppContext.BaseDirectory, "skills"), "builtin"));
+        roots.Add(new(Path.Combine(resolvedHome, ".fumo", "skills"), "global"));
+        roots.Add(new(Path.Combine(resolvedHome, ".agents", "skills"), "compat"));
+        roots.Add(new(Path.Combine(resolvedHome, ".claude", "skills"), "compat"));
+        roots.Add(new(Path.Combine(AppContext.BaseDirectory, "skills"), "builtin"));
 
-        return new SkillRegistry(normalizedWorkspace, resolvedHome, roots)
+        return new SkillRegistry(normalizedWorkspace, resolvedHome, roots, projectTrusted)
         {
             Authority = authority,
             OnChanged = onChanged
         };
     }
 
+    public Task<IReadOnlyList<DynamicCapabilityEntry>> ListDynamicAsync(CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        lock (_gate)
+        {
+            SyncIfChangedLocked();
+            var rows = new List<DynamicCapabilityEntry>();
+            foreach (var skill in _sessionSkills.Values)
+            {
+                rows.Add(new(DynamicCapabilityKind.Skill, skill.Name, skill.Scope,
+                    skill.DisableModelInvocation ? "manual" : "active", skill.Description, CanSave: true, CanRemove: true));
+            }
+
+            var byName = _diskEntries.Where(entry => entry.Skill is not null)
+                .ToLookup(entry => entry.Skill!.Name, StringComparer.OrdinalIgnoreCase);
+            foreach (var entry in _diskEntries)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (entry.Skill is not { } skill)
+                {
+                    rows.Add(new(DynamicCapabilityKind.Skill, Path.GetFileName(entry.Path), entry.Scope, "error",
+                        $"{entry.Path}: {entry.Error}"));
+                    continue;
+                }
+
+                var status = !ReferenceEquals(_effective.GetValueOrDefault(skill.Name), skill) ? "shadowed"
+                    : skill.DisableModelInvocation ? "manual" : "active";
+                var detail = $"{entry.Path}\n{skill.Description}";
+                var canRemove = entry.Scope is "project" or "global" &&
+                    byName[skill.Name].Count(candidate => candidate.Scope == entry.Scope) == 1;
+                rows.Add(new(DynamicCapabilityKind.Skill, skill.Name, skill.Scope, status, detail, CanRemove: canRemove));
+            }
+            if (!_diskProjectTrusted)
+                rows.AddRange(_roots.Where(root => root.RequiresProjectTrust).SelectMany(root => ListBlockedSkills(root, ct)));
+            return Task.FromResult<IReadOnlyList<DynamicCapabilityEntry>>(rows.OrderBy(row => row.Name, StringComparer.OrdinalIgnoreCase).ToArray());
+        }
+    }
+
+    private static IEnumerable<DynamicCapabilityEntry> ListBlockedSkills(DiskRoot root, CancellationToken ct)
+    {
+        var (directories, error) = ReadSkillDirectories(root.Path);
+        if (error is not null)
+            yield return new(DynamicCapabilityKind.Skill, Path.GetFileName(root.Path), root.Scope, "error", $"{root.Path}: {error}");
+
+        foreach (var directory in directories)
+        {
+            ct.ThrowIfCancellationRequested();
+            var name = Path.GetFileName(directory);
+            if (FindSkillFile(directory, name) is not null)
+                yield return new(DynamicCapabilityKind.Skill, name, root.Scope, "blocked", $"项目未受信任：{directory}");
+        }
+    }
+
+    public Task<string> ManageDynamicAsync(DynamicCapabilityAction action, string name, string scope, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (string.IsNullOrWhiteSpace(name)) throw new ArgumentException("需要技能名称。", nameof(name));
+        if (action == DynamicCapabilityAction.Remove)
+            return Task.FromResult(RemoveDynamicSkill(name, scope));
+        if (action is not (DynamicCapabilityAction.SaveProject or DynamicCapabilityAction.SaveGlobal))
+            throw new ArgumentOutOfRangeException(nameof(action));
+        if (scope != "session") throw new ArgumentException("只能保存 session 作用域中的技能。", nameof(scope));
+
+        var destinationScope = action == DynamicCapabilityAction.SaveProject ? "project" : "global";
+        SkillDefinition skill;
+        string sha256;
+        lock (_gate)
+        {
+            if (!_sessionSkills.TryGetValue(name, out var sessionSkill))
+                throw new InvalidOperationException($"session 作用域中不存在技能 '{name}'。");
+            skill = sessionSkill;
+            sha256 = PersistDiskSkillLocked(skill, destinationScope, overwrite: false);
+        }
+        OnChanged?.Invoke("upsert", skill.Name, destinationScope, sha256);
+        return Task.FromResult($"已保存技能 {destinationScope}:{skill.Name}，当前会话继续使用 session 版本。");
+    }
+
+    private string RemoveDynamicSkill(string name, string scope)
+    {
+        if (scope == "session")
+        {
+            if (!RemoveSessionSkill(name))
+                throw new InvalidOperationException($"session 作用域中不存在技能 '{name}'。");
+            return $"已移除技能 session:{name}（立即生效）。";
+        }
+        if (scope is not ("project" or "global"))
+            throw new ArgumentException($"作用域 '{scope}' 不支持移除技能。", nameof(scope));
+
+        SkillDefinition skill;
+        lock (_gate)
+        {
+            DemandProjectTrust(scope);
+            var root = ResolveWritableRoot(scope);
+            var matches = ReadDiskEntries(new(root, scope))
+                .Select(entry => entry.Skill)
+                .OfType<SkillDefinition>()
+                .Where(entry => string.Equals(entry.Name, name, StringComparison.OrdinalIgnoreCase))
+                .Take(2).ToArray();
+            if (matches.Length == 0)
+                throw new InvalidOperationException($"{scope} 作用域中不存在可移除的技能 '{name}'。");
+            if (matches.Length > 1)
+                throw new InvalidOperationException($"{scope} 作用域中存在多个同名技能 '{name}'。");
+            skill = matches[0];
+            if (!DeleteDiskSkillLocked(scope, skill.Directory))
+                throw new InvalidOperationException($"{scope} 作用域中已不存在技能 '{name}'。");
+        }
+        OnChanged?.Invoke("delete", skill.Name, scope, string.Empty);
+        return $"已删除技能 {scope}:{skill.Name}（立即生效）。";
+    }
+
+    private bool IsProjectTrusted => _projectTrusted?.Invoke() != false;
+
     private bool SyncIfChangedLocked()
     {
-        var stamp = ComputeDiskStamp();
-        if (string.Equals(stamp, _diskStamp, StringComparison.Ordinal)) return false;
-        ReloadDiskLocked(stamp);
+        var projectTrusted = IsProjectTrusted;
+        var stamp = ComputeDiskStamp(projectTrusted);
+        if (projectTrusted == _diskProjectTrusted && string.Equals(stamp, _diskStamp, StringComparison.Ordinal)) return false;
+        ReloadDiskLocked(projectTrusted, stamp);
         return true;
     }
 
-    private void ReloadDiskLocked(string stamp)
+    private void ReloadDiskLocked()
     {
-        var disk = new Dictionary<string, SkillDefinition>(StringComparer.OrdinalIgnoreCase);
-        foreach (var (root, scope) in _roots)
-        {
-            if (!Directory.Exists(root)) continue;
-            IEnumerable<string> directories;
-            try { directories = Directory.EnumerateDirectories(root).OrderBy(path => path, StringComparer.Ordinal); }
-            catch { continue; }
+        var projectTrusted = IsProjectTrusted;
+        ReloadDiskLocked(projectTrusted, ComputeDiskStamp(projectTrusted));
+    }
 
-            foreach (var directory in directories)
-            {
-                var skill = TryLoad(directory, scope);
-                if (skill is not null && !disk.ContainsKey(skill.Name)) disk[skill.Name] = skill;
-            }
-        }
-
-        _diskSkills = disk;
+    private void ReloadDiskLocked(bool projectTrusted, string stamp)
+    {
+        _diskEntries = _roots.Where(root => projectTrusted || !root.RequiresProjectTrust)
+            .SelectMany(ReadDiskEntries).ToArray();
+        _diskProjectTrusted = projectTrusted;
         _diskStamp = stamp;
         RebuildEffectiveLocked();
     }
 
+    private static IEnumerable<DiskEntry> ReadDiskEntries(DiskRoot root)
+    {
+        var (directories, error) = ReadSkillDirectories(root.Path);
+        if (error is not null)
+            yield return new DiskEntry(root.Path, root.Scope, null, error);
+
+        foreach (var directory in directories)
+        {
+            var skill = TryLoad(directory, root.Scope, out var loadError);
+            if (skill is not null || loadError is not null)
+                yield return new DiskEntry(directory, root.Scope, skill, loadError);
+        }
+    }
+
+    private static (IReadOnlyList<string> Directories, string? Error) ReadSkillDirectories(string root)
+    {
+        try { return (Directory.GetDirectories(root).OrderBy(path => path, StringComparer.Ordinal).ToArray(), null); }
+        catch (DirectoryNotFoundException) { return ([], null); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return ([], error.Message); }
+    }
+
     private void RebuildEffectiveLocked()
     {
-        var merged = new Dictionary<string, SkillDefinition>(_diskSkills, StringComparer.OrdinalIgnoreCase);
-        foreach (var (key, value) in _sessionSkills)
-            merged[key] = value;
+        var merged = new Dictionary<string, SkillDefinition>(_sessionSkills, StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in _diskEntries)
+        {
+            if (entry.Skill is { } skill) merged.TryAdd(skill.Name, skill);
+        }
         _effective = merged;
     }
 
-    private string ComputeDiskStamp()
+    private string ComputeDiskStamp(bool projectTrusted)
     {
         var sb = new StringBuilder(256);
-        foreach (var (root, _) in _roots)
+        foreach (var source in _roots)
         {
+            if (!projectTrusted && source.RequiresProjectTrust) continue;
+            var root = source.Path;
             if (!Directory.Exists(root))
             {
                 sb.Append("0;");
@@ -237,10 +379,9 @@ public sealed class SkillRegistry : IPureToolDispatcher
                 foreach (var directory in Directory.EnumerateDirectories(root).OrderBy(path => path, StringComparer.Ordinal))
                 {
                     var name = Path.GetFileName(directory);
-                    var file = Path.Combine(directory, "SKILL.md");
-                    if (!File.Exists(file)) file = Path.Combine(directory, name + ".md");
+                    var file = FindSkillFile(directory, name);
                     sb.Append(name).Append('=').Append(Directory.GetLastWriteTimeUtc(directory).Ticks);
-                    if (File.Exists(file))
+                    if (file is not null)
                     {
                         var info = new FileInfo(file);
                         sb.Append('/').Append(info.Length).Append('/').Append(info.LastWriteTimeUtc.Ticks);
@@ -257,14 +398,22 @@ public sealed class SkillRegistry : IPureToolDispatcher
         return sb.ToString();
     }
 
-    private static SkillDefinition? TryLoad(string directory, string scope)
+    private static string? FindSkillFile(string directory, string name)
     {
+        var file = Path.Combine(directory, "SKILL.md");
+        if (File.Exists(file)) return file;
+        file = Path.Combine(directory, name + ".md");
+        return File.Exists(file) ? file : null;
+    }
+
+    private static SkillDefinition? TryLoad(string directory, string scope, out string? error)
+    {
+        error = null;
         try
         {
             var name = Path.GetFileName(directory);
-            var file = Path.Combine(directory, "SKILL.md");
-            if (!File.Exists(file)) file = Path.Combine(directory, name + ".md");
-            if (!File.Exists(file)) return null;
+            var file = FindSkillFile(directory, name);
+            if (file is null) return null;
 
             var raw = File.ReadAllText(file);
             var (frontmatter, body) = SplitFrontmatter(raw);
@@ -279,8 +428,9 @@ public sealed class SkillRegistry : IPureToolDispatcher
             if (skillName.Length == 0) return null;
             return new SkillDefinition(skillName, description, Path.GetFullPath(directory), body.Trim(), disable, scope);
         }
-        catch
+        catch (Exception exception)
         {
+            error = exception.Message;
             return null;
         }
     }
@@ -291,7 +441,7 @@ public sealed class SkillRegistry : IPureToolDispatcher
         var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         if (!text.StartsWith("---", StringComparison.Ordinal)) return (map, text);
 
-        var lines = text.Replace("\r\n", "\n").Split('\n');
+        var lines = text.Split('\n');
         var end = -1;
         for (var i = 1; i < lines.Length; i++)
         {
@@ -318,19 +468,24 @@ public sealed class SkillRegistry : IPureToolDispatcher
     private static string UnquoteYamlScalar(string value)
     {
         if (value.Length >= 2 && value[0] == '"' && value[^1] == '"')
-            return value[1..^1].Replace("\\\"", "\"", StringComparison.Ordinal).Replace("\\\\", "\\", StringComparison.Ordinal);
+            return Regex.Replace(value[1..^1], """\\(["\\nr])""", match => match.Value[1] switch
+            {
+                'n' => "\n",
+                'r' => "\r",
+                _ => match.Value[1..]
+            });
         if (value.Length >= 2 && value[0] == '\'' && value[^1] == '\'')
             return value[1..^1].Replace("''", "'", StringComparison.Ordinal);
         return value.Trim('"', '\'');
     }
 
-    private static string QuoteYamlScalar(string value)
+    private static string QuoteYamlScalar(string value, bool preserveLineBreaks = false)
     {
-        var singleLine = value.Replace("\r\n", " ", StringComparison.Ordinal)
-            .Replace('\r', ' ')
-            .Replace('\n', ' ')
-            .Trim();
-        return "\"" + singleLine.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("\"", "\\\"", StringComparison.Ordinal) + "\"";
+        if (!preserveLineBreaks)
+            value = value.Replace("\r\n", " ", StringComparison.Ordinal).Replace('\r', ' ').Replace('\n', ' ').Trim();
+        var escaped = value.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("\"", "\\\"", StringComparison.Ordinal)
+            .Replace("\r", "\\r", StringComparison.Ordinal).Replace("\n", "\\n", StringComparison.Ordinal);
+        return "\"" + escaped + "\"";
     }
 
     private static string? Read(IReadOnlyDictionary<string, string> map, string key) =>
@@ -456,56 +611,86 @@ public sealed class SkillRegistry : IPureToolDispatcher
             disable = disableElem.GetBoolean();
         }
 
-        var normalizedInstructions = instructions.Trim();
-        var markdown = BuildSkillMarkdown(name!, description, normalizedInstructions, disable);
-        var bytes = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(markdown);
-        var sha256 = Convert.ToHexString(SHA256.HashData(bytes));
-        bool shadowedBySession;
-
+        var skill = new SkillDefinition(name!, description, "(session)", instructions.Trim(), disable, scope);
         if (scope == "session")
         {
+            var bytes = EncodeSkill(skill);
             lock (_gate)
             {
                 SyncIfChangedLocked();
-                _sessionSkills[name!] = new SkillDefinition(name!, description, "(session)", normalizedInstructions, disable, "session");
+                _sessionSkills[skill.Name] = skill;
                 RebuildEffectiveLocked();
             }
-            OnChanged?.Invoke("upsert", name!, scope, sha256);
+            OnChanged?.Invoke("upsert", skill.Name, scope, Convert.ToHexString(SHA256.HashData(bytes)));
             return new PureToolResult(callId, true, $"已热更新技能 {scope}:{name}（立即生效，无需 /reload）。");
         }
 
-        Authority?.Demand(scope == "project" ? ModelGrant.SaveProject : ModelGrant.SaveGlobal);
-        var scopeRoot = ResolveWritableRoot(scope);
-        var targetDir = Path.Combine(scopeRoot, name!);
-        var targetFile = Path.Combine(targetDir, "SKILL.md");
-
+        string sha256;
+        bool shadowedBySession;
         lock (_gate)
         {
-            EnsureNoReparsePointsUnder(GetScopeAnchor(scope), scopeRoot);
-            Directory.CreateDirectory(scopeRoot);
-            EnsureWithinRoot(scopeRoot, targetDir);
-            EnsureNoReparsePointsUnder(scopeRoot, targetDir);
-            Directory.CreateDirectory(targetDir);
-            EnsureNoReparsePointsUnder(scopeRoot, targetFile);
-
-            var temp = targetFile + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            try
-            {
-                File.WriteAllBytes(temp, bytes);
-                File.Move(temp, targetFile, overwrite: true);
-            }
-            finally
-            {
-                if (File.Exists(temp)) File.Delete(temp);
-            }
-
-            ReloadDiskLocked(ComputeDiskStamp());
-            shadowedBySession = _sessionSkills.ContainsKey(name!);
+            Authority?.Demand(scope == "project" ? ModelGrant.SaveProject : ModelGrant.SaveGlobal);
+            sha256 = PersistDiskSkillLocked(skill, scope, overwrite: true);
+            shadowedBySession = _sessionSkills.ContainsKey(skill.Name);
         }
 
-        OnChanged?.Invoke("upsert", name!, scope, sha256);
+        OnChanged?.Invoke("upsert", skill.Name, scope, sha256);
         var note = shadowedBySession ? "（提示：当前会话存在同名 session 覆盖，仍优先使用 session 版本）" : "";
         return new PureToolResult(callId, true, $"已写入并热加载技能 {scope}:{name}（立即生效，无需 /reload）。{note}");
+    }
+
+    private string PersistDiskSkillLocked(SkillDefinition skill, string scope, bool overwrite)
+    {
+        DemandProjectTrust(scope);
+        var scopeRoot = ResolveWritableRoot(scope);
+        var targetDir = Path.Combine(scopeRoot, skill.Name);
+        var targetFile = Path.Combine(targetDir, "SKILL.md");
+        EnsureNoReparsePointsUnder(GetScopeAnchor(scope), scopeRoot);
+        EnsureWithinRoot(scopeRoot, targetDir);
+        EnsureNoReparsePointsUnder(scopeRoot, targetDir);
+        if (!overwrite)
+            EnsureDestinationAvailable(scopeRoot, targetDir, skill.Name, scope);
+
+        var bytes = EncodeSkill(skill, preserveDescriptionLineBreaks: !overwrite);
+        Directory.CreateDirectory(targetDir);
+        EnsureNoReparsePointsUnder(scopeRoot, targetFile);
+        var temp = targetFile + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            File.WriteAllBytes(temp, bytes);
+            DemandProjectTrust(scope);
+            File.Move(temp, targetFile, overwrite);
+        }
+        finally
+        {
+            if (File.Exists(temp)) File.Delete(temp);
+        }
+
+        ReloadDiskLocked();
+        return Convert.ToHexString(SHA256.HashData(bytes));
+    }
+
+    private static void EnsureDestinationAvailable(string scopeRoot, string targetDir, string name, string scope)
+    {
+        if (Directory.Exists(targetDir) || File.Exists(targetDir))
+            throw new IOException($"{scope} 作用域中已存在技能 '{name}'。");
+
+        var (directories, error) = ReadSkillDirectories(scopeRoot);
+        if (error is not null) throw new IOException(error);
+        foreach (var directory in directories)
+        {
+            var existing = TryLoad(directory, scope, out var loadError);
+            if (loadError is not null) throw new IOException(loadError);
+            if (string.Equals(Path.GetFileName(directory), name, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(existing?.Name, name, StringComparison.OrdinalIgnoreCase))
+                throw new IOException($"{scope} 作用域中已存在技能 '{name}'。");
+        }
+    }
+
+    private void DemandProjectTrust(string scope)
+    {
+        if (scope == "project" && !IsProjectTrusted)
+            throw new UnauthorizedAccessException("项目未受信任，不能修改 project 作用域中的技能。");
     }
 
     private PureToolResult HandleDelete(string callId, JsonElement root, string? name)
@@ -519,30 +704,17 @@ public sealed class SkillRegistry : IPureToolDispatcher
 
         if (scope == "session")
         {
-            bool removed;
-            lock (_gate)
-            {
-                SyncIfChangedLocked();
-                removed = _sessionSkills.Remove(name!);
-                if (removed) RebuildEffectiveLocked();
-            }
-            if (!removed)
+            if (!RemoveSessionSkill(name!))
                 return new PureToolResult(callId, false, $"session 作用域中不存在技能 '{name}'。");
-            OnChanged?.Invoke("delete", name!, scope, string.Empty);
             return new PureToolResult(callId, true, $"已移除技能 session:{name}（立即生效）。");
         }
 
-        Authority?.Demand(scope == "project" ? ModelGrant.SaveProject : ModelGrant.SaveGlobal);
-        var scopeRoot = ResolveWritableRoot(scope);
-        var targetDir = Path.Combine(scopeRoot, name!);
-
         lock (_gate)
         {
-            if (Directory.Exists(scopeRoot))
-                EnsureNoReparsePointsUnder(GetScopeAnchor(scope), scopeRoot);
-            EnsureWithinRoot(scopeRoot, targetDir);
-
-            if (!Directory.Exists(targetDir))
+            Authority?.Demand(scope == "project" ? ModelGrant.SaveProject : ModelGrant.SaveGlobal);
+            DemandProjectTrust(scope);
+            var targetDir = Path.Combine(ResolveWritableRoot(scope), name!);
+            if (!DeleteDiskSkillLocked(scope, targetDir))
             {
                 SyncIfChangedLocked();
                 if (_effective.TryGetValue(name!, out var existing) && existing.Scope is "compat" or "builtin")
@@ -550,14 +722,36 @@ public sealed class SkillRegistry : IPureToolDispatcher
                         $"技能 '{name}' 来自只读作用域 '{existing.Scope}'（{existing.Directory}），不能通过 skill 工具删除。");
                 return new PureToolResult(callId, false, $"{scope} 作用域中不存在技能 '{name}'。");
             }
-
-            EnsureNoReparsePointsInSubtree(scopeRoot, targetDir);
-            Directory.Delete(targetDir, recursive: true);
-            ReloadDiskLocked(ComputeDiskStamp());
         }
 
         OnChanged?.Invoke("delete", name!, scope, string.Empty);
         return new PureToolResult(callId, true, $"已删除技能 {scope}:{name}（立即生效）。");
+    }
+
+    private bool RemoveSessionSkill(string name)
+    {
+        lock (_gate)
+        {
+            SyncIfChangedLocked();
+            if (!_sessionSkills.Remove(name)) return false;
+            RebuildEffectiveLocked();
+        }
+        OnChanged?.Invoke("delete", name, "session", string.Empty);
+        return true;
+    }
+
+    private bool DeleteDiskSkillLocked(string scope, string targetDir)
+    {
+        var scopeRoot = ResolveWritableRoot(scope);
+        if (Directory.Exists(scopeRoot))
+            EnsureNoReparsePointsUnder(GetScopeAnchor(scope), scopeRoot);
+        EnsureWithinRoot(scopeRoot, targetDir);
+        if (!Directory.Exists(targetDir)) return false;
+
+        EnsureNoReparsePointsInSubtree(scopeRoot, targetDir);
+        Directory.Delete(targetDir, recursive: true);
+        ReloadDiskLocked();
+        return true;
     }
 
     private PureToolResult HandleReload(string callId)
@@ -565,7 +759,7 @@ public sealed class SkillRegistry : IPureToolDispatcher
         int total, invocable;
         lock (_gate)
         {
-            ReloadDiskLocked(ComputeDiskStamp());
+            ReloadDiskLocked();
             total = _effective.Count;
             invocable = _effective.Values.Count(s => !s.DisableModelInvocation);
         }
@@ -605,18 +799,18 @@ public sealed class SkillRegistry : IPureToolDispatcher
         return false;
     }
 
-    private static string BuildSkillMarkdown(string name, string description, string instructions, bool disableModelInvocation)
+    private static byte[] EncodeSkill(SkillDefinition skill, bool preserveDescriptionLineBreaks = false)
     {
         var sb = new StringBuilder();
         sb.AppendLine("---");
-        sb.Append("name: ").AppendLine(QuoteYamlScalar(name));
-        sb.Append("description: ").AppendLine(QuoteYamlScalar(description));
-        if (disableModelInvocation)
+        sb.Append("name: ").AppendLine(QuoteYamlScalar(skill.Name));
+        sb.Append("description: ").AppendLine(QuoteYamlScalar(skill.Description, preserveDescriptionLineBreaks));
+        if (skill.DisableModelInvocation)
             sb.AppendLine("disable-model-invocation: true");
         sb.AppendLine("---");
         sb.AppendLine();
-        sb.AppendLine(instructions);
-        return sb.ToString();
+        sb.AppendLine(skill.Instructions);
+        return Encoding.UTF8.GetBytes(sb.ToString());
     }
 
     private static void EnsureWithinRoot(string root, string candidate)

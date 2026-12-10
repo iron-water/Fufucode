@@ -138,7 +138,6 @@ public sealed class McpGatewayDispatcher(IPureToolDispatcher inner, McpManager m
                 }
                 case "list_tools":
                 {
-                    await manager.SyncFromDiskIfChangedAsync(cancellationToken).ConfigureAwait(false);
                     var server = String(root, "server");
                     if (string.IsNullOrWhiteSpace(server))
                         return new PureToolResult(call.Id, false, "list_tools 需要参数 'server'。");
@@ -172,7 +171,6 @@ public sealed class McpGatewayDispatcher(IPureToolDispatcher inner, McpManager m
                 }
                 case "call":
                 {
-                    await manager.SyncFromDiskIfChangedAsync(cancellationToken).ConfigureAwait(false);
                     var server = String(root, "server");
                     var tool = String(root, "tool");
                     if (string.IsNullOrWhiteSpace(server) || string.IsNullOrWhiteSpace(tool))
@@ -226,7 +224,7 @@ public sealed class McpGatewayDispatcher(IPureToolDispatcher inner, McpManager m
                     if (scope != "session")
                         Authority?.Demand(scope == "project" ? ModelGrant.SaveProject : ModelGrant.SaveGlobal);
                     var parsed = McpConfigLoader.ParseServerElement(server!, configElem);
-                    var message = await manager.UpsertServerAsync(parsed, configElem.Clone(), scope, cancellationToken)
+                    var message = await manager.UpsertServerAsync(parsed, configElem, scope, cancellationToken)
                         .ConfigureAwait(false);
                     OnChanged?.Invoke("upsert_server", server!, scope);
                     return new PureToolResult(call.Id, true, message);

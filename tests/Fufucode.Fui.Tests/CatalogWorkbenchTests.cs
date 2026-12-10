@@ -213,6 +213,28 @@ internal static class CatalogWorkbenchTests
         var unavailable = FuiRuntimeCatalog.Unavailable("no source", true);
         Check(unavailable.McpChoices().Count == 0 && unavailable.McpUnavailableReason == "no source",
             "MCP without a fact source did not degrade to an explicit empty state");
+
+        var dynamicCatalog = FuiRuntimeCatalogBuilder.Build(input with
+        {
+            DynamicCapabilities =
+            [
+                new(DynamicCapabilityKind.Mcp, "disabled-fixture", "global", "disabled"),
+                new(DynamicCapabilityKind.Mcp, "mcp.json", "project", "blocked"),
+                new(DynamicCapabilityKind.Script, "fixture_script", "session", "active", CanSave: true, CanRemove: true),
+                new(DynamicCapabilityKind.Script, "fixture_script", "project", "shadowed"),
+                new(DynamicCapabilityKind.Skill, "user-only", "global", "manual")
+            ]
+        });
+        Check(dynamicCatalog.McpChoices().Any(choice => choice.DynamicCapability is { Status: "disabled" }) &&
+            dynamicCatalog.McpChoices().Any(choice => choice.DynamicCapability is { Status: "blocked" }),
+            "MCP skips neither disabled nor blocked status rows");
+        var scripts = dynamicCatalog.CapabilityChoices(kind: FuiCapabilityKind.Script);
+        Check(scripts.Any(choice => choice.DynamicCapability is { Scope: "session", CanSave: true }) &&
+            scripts.Any(choice => choice.DynamicCapability is { Scope: "project", Status: "shadowed" }),
+            "script rows retain both the actionable source and its shadowed duplicate");
+        Check(dynamicCatalog.SkillChoices().Any(choice => choice.DynamicCapability is { Status: "manual" } &&
+            choice.Detail?.Contains("/skill:user-only", StringComparison.Ordinal) == true),
+            "skills picker keeps explicit invocation for manual skills");
     }
 
     private static void JobsProjection()

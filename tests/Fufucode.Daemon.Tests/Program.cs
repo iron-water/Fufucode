@@ -574,6 +574,59 @@ await Case("remote: RemoteSession mirrors state and streams a turn in frame orde
     Assert(facts.LastResult == "Completed", $"上次结果：{facts.LastResult}");
 });
 
+await Case("remote: dynamic capabilities honor project trust and allow explicit scoped saves", async () =>
+{
+    await using var fixture = await Fixture.CreateAsync();
+    var project = fixture.ProjectDirectory;
+    var skillFolder = Path.Combine(project, ".fumo", "skills", "project-review");
+    var scriptFolder = Path.Combine(project, ".fumo", "tools");
+    Directory.CreateDirectory(skillFolder);
+    Directory.CreateDirectory(scriptFolder);
+    await File.WriteAllTextAsync(Path.Combine(skillFolder, "SKILL.md"), "---\nname: project-review\ndescription: Review\n---\nCheck the diff.");
+    var manifest = """{"name":"project_probe","description":"Probe","parameters":{"type":"object"},"language":"json","source":"{\"constant\":true}"}""";
+    await File.WriteAllTextAsync(Path.Combine(scriptFolder, "project_probe.json"), manifest);
+    var manager = fixture.Runtime.Hub.Manager;
+    Assert(manager.GetProjectTrustStatus(project).RequiresDecision, "FUMO 技能和脚本文件触发信任确认");
+    manager.SetProjectTrustDecision(project, ProjectTrustDecision.DoNotTrust);
+
+    await using var remote = await RemoteSession.CreateAsync(fixture.RemoteOptions("window-a"),
+        new HostCreateArgs(project, Trust: false, ExecutionMode: "full"));
+    var denied = await remote.RuntimeAsync();
+    Assert(denied.Trust.Decision == ProjectTrustDecision.DoNotTrust &&
+        denied.Skills.All(skill => skill.Name != "project-review") &&
+        denied.DeclaredTools?.Contains("project_probe") == false, "拒绝信任后项目技能与脚本不进入能力路由");
+    Assert(denied.DynamicCapabilities?.Any(item => item is { Kind: DynamicCapabilityKind.Script, Status: "blocked" }) == true &&
+        denied.DynamicCapabilities.Any(item => item is { Kind: DynamicCapabilityKind.Skill, Status: "blocked" }),
+        "目录展示被信任拦截的来源");
+
+    await remote.SetProjectTrustAsync(ProjectTrustDecision.Trust);
+    var trusted = await remote.RuntimeAsync();
+    Assert(trusted.Skills.Any(skill => skill.Name == "project-review") &&
+        trusted.DeclaredTools?.Contains("project_probe") == true, "现有会话按更新的决定加载动态能力");
+
+    var sessionMount = "{\"action\":\"mount\",\"tool\":" + manifest.Replace("project_probe", "session_probe", StringComparison.Ordinal) + "}";
+    fixture.Model.ToolCalls.Enqueue(("script", sessionMount));
+    await remote.SendAsync("mount the session probe");
+    await ReadUpdatesUntilAsync(remote, update => update is RemoteUpdate.Event { Value: SessionEvent.TurnSettled });
+    await WaitStateAsync(remote, state => !state.Busy);
+    var mounted = await remote.RuntimeAsync();
+    Assert(mounted.DynamicCapabilities?.Any(item => item is { Name: "session_probe", Scope: "session", CanSave: true }) == true,
+        "会话条目提供显式保存操作");
+    await remote.ManageDynamicAsync(DynamicCapabilityKind.Script, DynamicCapabilityAction.SaveProject, "session_probe", "session");
+    var saved = await remote.RuntimeAsync();
+    Assert(File.Exists(Path.Combine(scriptFolder, "session_probe.json")) &&
+        saved.DynamicCapabilities?.Any(item => item is { Name: "session_probe", Scope: "project", Status: "shadowed" }) == true,
+        "显式保存到项目受逐项目信任约束，并保留会话覆盖");
+    await remote.ManageDynamicAsync(DynamicCapabilityKind.Script, DynamicCapabilityAction.Remove, "session_probe", "session");
+    var removed = await remote.RuntimeAsync();
+    Assert(removed.DynamicCapabilities?.Any(item => item is { Name: "session_probe", Scope: "project", Status: "active" }) == true,
+        "移除会话覆盖后，落盘的项目来源接管");
+    await remote.SetProjectTrustAsync(ProjectTrustDecision.DoNotTrust);
+    var revoked = await remote.RuntimeAsync();
+    Assert(revoked.Skills.All(skill => skill.Name != "project-review") &&
+        revoked.DeclaredTools?.Contains("session_probe") == false, "撤销信任卸载现有项目来源");
+});
+
 await Case("remote: survives a host restart and resynchronises from a snapshot", async () =>
 {
     await using var fixture = await Fixture.CreateAsync();

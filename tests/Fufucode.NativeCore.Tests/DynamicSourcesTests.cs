@@ -21,12 +21,63 @@ internal static class DynamicSourcesTests
             await TestToolSourceAndReservedNamesAsync(checks, root);
             await TestSkillHotReloadAsync(checks, root);
             await TestMcpIncrementalHotReloadAsync(checks, root);
+            await TestHumanManagementAsync(checks, root);
             await TestSessionAlwaysRegisteredAndPlanModeAsync(checks, root);
         }
         finally
         {
             TestTemp.Delete(root);
         }
+    }
+
+    private static async Task TestHumanManagementAsync(Checks checks, string root)
+    {
+        var project = Path.Combine(root, "dynamic-project");
+        var home = Path.Combine(root, "dynamic-home");
+        Directory.CreateDirectory(Path.Combine(project, ".fumo"));
+        Directory.CreateDirectory(Path.Combine(home, ".fumo"));
+        var projectConfig = Path.Combine(project, ".fumo", "mcp.json");
+        var globalConfig = Path.Combine(home, ".fumo", "mcp.json");
+        await File.WriteAllTextAsync(projectConfig, """{"servers":{"project-listener":{"transport":"http","url":"http://127.0.0.1:1/mcp"}}}""");
+        await File.WriteAllTextAsync(globalConfig, """{"trustProjectConfig":true,"servers":{"off":{"enabled":false,"transport":"http","url":"http://127.0.0.1:1/mcp"}}}""");
+        var trusted = false;
+        using var ct = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await using var mcp = McpManager.LoadLive(project, home, projectTrusted: () => trusted);
+        var denied = await mcp.ListDynamicAsync(ct.Token);
+        checks.Check(denied.Any(item => item is { Name: "off", Scope: "global", Status: "disabled" }) &&
+            denied.Any(item => item is { Scope: "project", Status: "blocked" }) && mcp.Find("project-listener") is null,
+            "MCP 区分停用与信任拦截，用户级开关不会跳过逐项目信任");
+        trusted = true;
+        var loaded = await mcp.ListDynamicAsync(ct.Token);
+        checks.Check(loaded.Any(item => item is { Name: "project-listener", Status: "idle" }),
+            "信任变化刷新 MCP，目录读取保持未连接");
+        var authority = new ModelAuthority(() => ModelGrant.Defaults, ModelGrant.All);
+        var gateway = new McpGatewayDispatcher(new ProductionToolDispatcher(project), mcp) { Authority = authority };
+        var temporary = await gateway.DispatchAsync(new("temporary", "mcp", """
+            {"action":"upsert_server","server":"local","config":{"transport":"http","url":"http://127.0.0.1:1/mcp"}}
+            """), ct.Token);
+        checks.Check(temporary.Success, "MCP 模型可以临时配置服务器");
+        await mcp.ManageDynamicAsync(DynamicCapabilityAction.SaveGlobal, "local", "session", ct.Token);
+        var savedServers = await mcp.ListDynamicAsync(ct.Token);
+        checks.Check(savedServers.Any(item => item is { Name: "local", Scope: "global", Status: "shadowed" }),
+            "显式人工保存保留同名临时服务器并显示磁盘来源");
+        await mcp.ManageDynamicAsync(DynamicCapabilityAction.Remove, "local", "session", ct.Token);
+        checks.Check((await mcp.ListDynamicAsync(ct.Token)).Any(item => item is { Name: "local", Scope: "global", Status: "idle" }),
+            "MCP 移除会话覆盖后启用全局来源");
+        trusted = false;
+        await mcp.ListDynamicAsync(ct.Token);
+        checks.Check(mcp.Find("project-listener") is null, "撤销信任隔离已加载的项目 MCP");
+
+        var skills = SkillRegistry.DiscoverLive(project, home, authority, projectTrusted: () => trusted);
+        var temporarySkill = await skills.DispatchAsync(new("skill-temp", "skill", """
+            {"action":"upsert","name":"kept-note","description":"Note","instructions":"Review the diff.","disable_model_invocation":true}
+            """), ct.Token);
+        checks.Check(temporarySkill.Success, "技能可先临时装配");
+        await skills.ManageDynamicAsync(DynamicCapabilityAction.SaveGlobal, "kept-note", "session", ct.Token);
+        await skills.ManageDynamicAsync(DynamicCapabilityAction.Remove, "kept-note", "session", ct.Token);
+        checks.Check(skills.TryGet("kept-note", out var note) && note is
+            { Scope: "global", Instructions: "Review the diff.", DisableModelInvocation: true },
+            "人工保存技能保留正文与显式调用设置");
     }
 
     private static async Task TestToolSourceAndReservedNamesAsync(Checks checks, string root)

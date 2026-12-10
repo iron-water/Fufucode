@@ -69,8 +69,8 @@ internal static class FuiTrustPrompt
         if (status.ProtectedResources.Count > MaxListedResources)
             lines.Add($"    …共 {status.ProtectedResources.Count} 项");
         lines.Add("");
-        lines.Add(Option("1", "信任此项目", "加载项目技能、扩展与提示词"));
-        lines.Add(Option("2", "不信任此项目", "跳过这些资源，照常开始"));
+        lines.Add(Option("1", "信任此项目", "允许加载项目技能、脚本与 MCP 配置"));
+        lines.Add(Option("2", "不信任此项目", "停用项目技能、脚本与 MCP，照常开始"));
         lines.Add(Option("3", "退出", "不记录信任决定"));
         lines.Add("");
         lines.Add("  按 1 / 2 / 3 或 y / n / q");

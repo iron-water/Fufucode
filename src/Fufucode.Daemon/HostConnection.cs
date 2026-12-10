@@ -26,7 +26,8 @@ internal sealed class HostConnection(HostRuntime runtime, WebSocket socket) : IF
         HostProtocol.Ops.Models, HostProtocol.Ops.ThinkingLevels, HostProtocol.Ops.SetModel, HostProtocol.Ops.SetThinking,
         HostProtocol.Ops.SetMode, HostProtocol.Ops.Reconnect, HostProtocol.Ops.Rename, HostProtocol.Ops.Compact,
         HostProtocol.Ops.Kernel, HostProtocol.Ops.Inspect, HostProtocol.Ops.GenerateTitle, HostProtocol.Ops.StopSubagent,
-        HostProtocol.Ops.ResumeSubagent, HostProtocol.Ops.Runtime, HostProtocol.Ops.SetMaxIterations,
+        HostProtocol.Ops.ResumeSubagent, HostProtocol.Ops.Runtime, HostProtocol.Ops.ManageDynamic,
+        HostProtocol.Ops.SetProjectTrust, HostProtocol.Ops.SetMaxIterations,
         HostProtocol.Ops.ToolResult, HostProtocol.Ops.RunSummary, HostProtocol.Ops.KernelTimeline,
         HostProtocol.Ops.RestoreCheckpoint,
     ];
@@ -330,7 +331,13 @@ internal sealed class HostConnection(HostRuntime runtime, WebSocket socket) : IF
                 case HostProtocol.Ops.ResumeSubagent:
                     var resume = Args<HostSubagentArgs>(request);
                     return await session.ResumeSubagentAsync(resume.JobId, resume.Prompt, token).ConfigureAwait(false);
-                case HostProtocol.Ops.Runtime: return session.RuntimeFacts();
+                case HostProtocol.Ops.Runtime: return await session.RuntimeFactsAsync(token).ConfigureAwait(false);
+                case HostProtocol.Ops.ManageDynamic:
+                    return new HostTextResult(await session.ManageDynamicAsync(Args<HostManageDynamicArgs>(request), token)
+                        .ConfigureAwait(false));
+                case HostProtocol.Ops.SetProjectTrust:
+                    return await session.SetProjectTrustAsync(Args<HostSetProjectTrustArgs>(request).Decision, token)
+                        .ConfigureAwait(false);
                 case HostProtocol.Ops.SetMaxIterations:
                     session.SetMaxIterations(Args<HostMaxIterationsArgs>(request).MaxIterations);
                     return new { accepted = true };

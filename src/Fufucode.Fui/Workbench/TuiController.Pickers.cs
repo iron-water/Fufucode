@@ -22,10 +22,11 @@ internal sealed partial class TuiController
         if (id == "move" && !string.IsNullOrWhiteSpace(query)) RefreshMovePickerChoices();
         if (!string.IsNullOrWhiteSpace(selectedValue))
         {
+            var visibleChoices = _picker.View.Items;
             var idx = -1;
-            for (var i = 0; i < choices.Count; i++)
+            for (var i = 0; i < visibleChoices.Count; i++)
             {
-                if (string.Equals(choices[i].Value, selectedValue, StringComparison.Ordinal))
+                if (string.Equals(visibleChoices[i].Value, selectedValue, StringComparison.Ordinal))
                 {
                     idx = i;
                     break;
@@ -54,6 +55,15 @@ internal sealed partial class TuiController
         if (_picker is not null)
         {
             var view = _picker.View;
+            if (_pickerAction is ("capabilities" or "mcp" or "skills") && view.Items.Count > 0 &&
+                view.Items[view.Selected] is { } choice)
+            {
+                if (_pickerAction == "skills" && choice.DynamicCapability is { } entry &&
+                    !FuiRuntimeCatalogWorkbench.CanInvokeSkill(entry))
+                    view = view with { Footer = FuiRuntimeCatalogWorkbench.McpFooter };
+                if (CanManageDynamicCapability(choice))
+                    view = view with { Footer = "F2 管理 · " + view.Footer };
+            }
             if (_pickerAction == "help")
                 return view with { DetailScroll = _helpScroll };
             if (_pickerAction == "model" &&
@@ -109,6 +119,12 @@ internal sealed partial class TuiController
             if (_pickerAction == "transcript" && key.Key == ConsoleKey.Tab)
             {
                 CycleTranscriptFilter(key.Modifiers.HasFlag(ConsoleModifiers.Shift));
+                return true;
+            }
+            if (_pickerAction is ("capabilities" or "mcp" or "skills") && key.Key == ConsoleKey.F2 &&
+                key.Modifiers == 0 && _picker.Current is { } capability && CanManageDynamicCapability(capability))
+            {
+                OpenDynamicCapabilityActions(capability);
                 return true;
             }
             if (_pickerAction == "capabilities" && key.Key == ConsoleKey.Tab)
@@ -444,7 +460,17 @@ internal sealed partial class TuiController
                 if (_composer.FindHistoryDraft(choice.Value) is { } draft) _composer.ImportDraft(draft);
                 else _composer.Replace(choice.Value);
                 return;
-            case "skills": _composer.Replace("/" + choice.Value.TrimStart('/') + " " + _composer.Text); return;
+            case "skills":
+                if (choice.DynamicCapability is not { } skill)
+                    _composer.Replace("/" + choice.Value.TrimStart('/') + " " + _composer.Text);
+                else if (FuiRuntimeCatalogWorkbench.CanInvokeSkill(skill))
+                    _composer.Replace("/skill:" + skill.Name + " " + _composer.Text);
+                else
+                    Info(choice.Detail ?? choice.Label);
+                return;
+            case "capabilities" when choice.ProjectTrustDecision is { } decision:
+                OpenProjectTrustConfirmation(decision, query);
+                return;
             case "capabilities":
             case "mcp":
                 Info(choice.Detail ?? choice.Label);
@@ -564,7 +590,7 @@ internal sealed partial class TuiController
         }
         var mention = _mentionStart;
         var pasteToken = _pendingLargePasteToken;
-        var query = id == "settings" ? _picker.View.Query : "";
+        var query = id is "settings" or "capabilities" ? _picker.View.Query : "";
         var settingsCategory = id == "settings" ? _settingsCategory : null;
         var previewedEffort = id == "model" &&
             string.Equals(_previewedEffortModel, current.Value, StringComparison.Ordinal)

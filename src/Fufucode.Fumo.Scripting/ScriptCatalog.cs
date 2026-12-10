@@ -6,51 +6,129 @@ using Fufucode.Core.Services;
 namespace Fufucode.Core.Backend;
 
 /// <summary>脚本按作用域登记；写入或执行都重新检查授权，磁盘内容和自报效应均不被当作可信实现。</summary>
-public sealed partial class ScriptCatalog(string project, string data, ModelAuthority authority, KernelEventLog log, Func<KernelPermissions> permissions) : IAsyncDisposable, IKernelInspector
+public sealed partial class ScriptCatalog(string project, string data, ModelAuthority authority, KernelEventLog log,
+    Func<KernelPermissions> permissions, Func<bool>? projectTrusted = null) : IAsyncDisposable, IKernelInspector
 {
+    private const string ProjectBlocked = "项目未受信任，不能加载、执行或保存项目脚本。";
+    private const int MaxManifestBytes = 128_000;
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private readonly KernelServices _services = new();
     private readonly ScriptRuntime _runtime = new();
     private readonly SemaphoreSlim _change = new(1);
-    private readonly Dictionary<(string Scope, string Name), (IAsyncDisposable Lease, string Hash)> _sources = [];
-    private readonly Dictionary<string, string> _errors = [];
+    private readonly Dictionary<(string Scope, string Name), (IAsyncDisposable Lease, string Hash, ScriptTool Tool)> _sources = [];
+    private readonly Dictionary<(string Scope, string Name), (string Status, string Detail)> _manifestIssues = [];
     private bool _disposed;
     private IAsyncDisposable[]? _bindings;
-    public IEnumerable<Capability> Capabilities => _services.All<Capability>().Reverse().DistinctBy(c => c.Descriptor.Name, StringComparer.Ordinal);
+    private bool IsProjectTrusted => projectTrusted?.Invoke() ?? true;
+
+    public IEnumerable<Capability> Capabilities
+    {
+        get
+        {
+            bool? trusted = null;
+            var names = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var capability in _services.All<Capability>().Reverse())
+            {
+                if (capability.Descriptor.Origin == "script:project")
+                {
+                    trusted ??= IsProjectTrusted;
+                    if (trusted == false) continue;
+                }
+                if (names.Add(capability.Descriptor.Name)) yield return capability;
+            }
+        }
+    }
+
+    private void DemandScopeTrust(string scope)
+    {
+        if (scope == "project" && !IsProjectTrusted) throw new UnauthorizedAccessException(ProjectBlocked);
+    }
 
     public async Task RefreshAsync(CancellationToken ct)
     {
         await _change.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            ObjectDisposedException.ThrowIf(_disposed, this);
-            await BindServicesAsync(ct).ConfigureAwait(false);
-            foreach (var (scope, dir) in new[] { ("global", Folder("global")), ("project", Folder("project")) })
-            {
-                var seen = new HashSet<string>();
-                if (Directory.Exists(dir))
-                {
-                    EnsureLocal(dir);
-                    foreach (var file in Directory.EnumerateFiles(dir, "*.json").Order(StringComparer.Ordinal))
-                    {
-                        var name = Path.GetFileNameWithoutExtension(file); seen.Add(name);
-                        try
-                        {
-                            EnsureLocal(file); if (new FileInfo(file).Length > 128_000) throw new InvalidDataException("脚本清单过大。");
-                            var bytes = await File.ReadAllBytesAsync(file, ct); var hash = Convert.ToHexString(SHA256.HashData(bytes));
-                            if (_sources.TryGetValue((scope, name), out var old) && old.Hash == hash) continue;
-                            var spec = JsonSerializer.Deserialize<ScriptTool>(bytes, Json) ?? throw new InvalidDataException("空脚本清单。");
-                            if (spec.Name != name) throw new InvalidDataException("文件名与工具名不一致。");
-                            await Register(scope, spec, hash, ct); _errors.Remove(file);
-                        }
-                        catch (Exception e) when (e is not OperationCanceledException) { await Remove(scope, name); _errors[file] = e.Message; }
-                    }
-                }
-                foreach (var key in _sources.Keys.Where(k => k.Scope == scope && !seen.Contains(k.Name)).ToArray()) await Remove(key.Scope, key.Name);
-            }
+            await RefreshCatalogAsync(ct).ConfigureAwait(false);
         }
         finally { _change.Release(); }
     }
+    private async Task RefreshCatalogAsync(CancellationToken ct)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (!IsProjectTrusted)
+            foreach (var key in _sources.Keys.Where(k => k.Scope == "project").ToArray())
+                await Remove(key.Scope, key.Name);
+        await BindServicesAsync(ct).ConfigureAwait(false);
+        await RefreshScopeAsync("global", ct).ConfigureAwait(false);
+        await RefreshScopeAsync("project", ct).ConfigureAwait(false);
+    }
+
+    private async Task RefreshScopeAsync(string scope, CancellationToken ct)
+    {
+        var folder = Folder(scope);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var key in _manifestIssues.Keys.Where(k => k.Scope == scope).ToArray()) _manifestIssues.Remove(key);
+        string[] files;
+        try
+        {
+            EnsureLocal(folder);
+            files = Directory.Exists(folder) ? Directory.GetFiles(folder, "*.json") : [];
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            _manifestIssues[(scope, string.Empty)] = ("error", e.Message);
+            files = [];
+        }
+        foreach (var file in files.Order(StringComparer.Ordinal))
+        {
+            ct.ThrowIfCancellationRequested();
+            var name = Path.GetFileNameWithoutExtension(file);
+            seen.Add(name);
+            await LoadManifestAsync(scope, name, file, ct).ConfigureAwait(false);
+        }
+        foreach (var key in _sources.Keys.Where(k => k.Scope == scope && !seen.Contains(k.Name)).ToArray())
+            await Remove(key.Scope, key.Name);
+    }
+
+    private async Task LoadManifestAsync(string scope, string name, string file, CancellationToken ct)
+    {
+        var key = (scope, name);
+        if (scope == "project" && !IsProjectTrusted)
+        {
+            await Remove(scope, name);
+            _manifestIssues[key] = ("blocked", ProjectBlocked);
+            return;
+        }
+        try
+        {
+            EnsureLocal(file);
+            if (new FileInfo(file).Length > MaxManifestBytes) throw new InvalidDataException("脚本清单过大。");
+            var bytes = await File.ReadAllBytesAsync(file, ct).ConfigureAwait(false);
+            DemandScopeTrust(scope);
+            var hash = Convert.ToHexString(SHA256.HashData(bytes));
+            if (_sources.TryGetValue(key, out var old) && old.Hash == hash) return;
+            var spec = JsonSerializer.Deserialize<ScriptTool>(bytes, Json) ?? throw new InvalidDataException("空脚本清单。");
+            if (spec.Name != name) throw new InvalidDataException("文件名与工具名不一致。");
+            try { await Register(scope, spec, hash, ct); }
+            catch (UnauthorizedAccessException e) when (scope != "project" || IsProjectTrusted)
+            {
+                await Remove(scope, name);
+                _manifestIssues[key] = ("disabled", e.Message);
+            }
+        }
+        catch (UnauthorizedAccessException) when (scope == "project" && !IsProjectTrusted)
+        {
+            await Remove(scope, name);
+            _manifestIssues[key] = ("blocked", ProjectBlocked);
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            await Remove(scope, name);
+            _manifestIssues[key] = ("error", e.Message);
+        }
+    }
+
     private string Folder(string scope) => scope == "project" ? Path.Combine(project, ".fumo", "tools") : Path.Combine(data, "tools");
     private static void EnsureLocal(string path)
     {
@@ -71,6 +149,7 @@ public sealed partial class ScriptCatalog(string project, string data, ModelAuth
     private async ValueTask Register(string scope, ScriptTool tool, string hash, CancellationToken ct)
     {
         await BindServicesAsync(ct).ConfigureAwait(false);
+        DemandScopeTrust(scope);
         Validate(tool); authority.Demand(Grant(tool));
         var required = tool.Requires ?? []; var optional = tool.Optional ?? [];
         if (required.Concat(optional).Any(s => s is not ("kernel" or "events"))) throw new InvalidDataException("未知的 JSON 服务契约。");
@@ -81,6 +160,7 @@ public sealed partial class ScriptCatalog(string project, string data, ModelAuth
             var faulty = new System.Collections.Concurrent.ConcurrentDictionary<long, int>();
             async Task<string> Run(string json, CancellationToken token)
             {
+                DemandScopeTrust(scope);
                 using var lease = life.EnterCall();
                 authority.Demand(Grant(tool));
                 using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, life.Token);
@@ -95,7 +175,8 @@ public sealed partial class ScriptCatalog(string project, string data, ModelAuth
                 life.On<ScriptNotice>(async (notice, token) => { if (notice.Topic == topic && notice.Publisher != tool.Name) _ = await Run(notice.Json, token); });
             return ValueTask.CompletedTask;
         }, scope switch { "session" => 3, "project" => 2, _ => 1 }), ct);
-        await Remove(scope, tool.Name); _sources[(scope, tool.Name)] = (lease, hash);
+        await Remove(scope, tool.Name); _sources[(scope, tool.Name)] = (lease, hash, tool);
+        _manifestIssues.Remove((scope, tool.Name));
         log.Append(new("tool-mounted", Detail: $"{scope}:{tool.Name}:{hash}"));
     }
     private async ValueTask Remove(string scope, string name)

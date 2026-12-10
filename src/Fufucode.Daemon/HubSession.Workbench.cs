@@ -180,20 +180,20 @@ internal sealed partial class HubSession
         }, cancellationToken);
 
     /// <summary>能力目录与诊断用的运行时事实：本轮声明的工具、扩展、技能、MCP、子代理、项目信任与诊断日志位置。</summary>
-    public HostRuntimeFacts RuntimeFacts()
+    public async Task<HostRuntimeFacts> RuntimeFactsAsync(CancellationToken cancellationToken)
     {
         var native = Session.Chat as NativeCSharpChatSession;
+        var dynamicCapabilities = native is null ? null : await native.ListDynamicAsync(cancellationToken).ConfigureAwait(false);
         var extensions = _services.Extensions;
         var mcp = native?.Mcp;
         HostMcp? mcpFacts = null;
         if (mcp is not null)
         {
-            var statuses = mcp.ListStatuses().ToDictionary(s => s.Config.Name, StringComparer.Ordinal);
-            mcpFacts = new(mcp.TrustProjectConfig, mcp.Servers.Select(server =>
+            mcpFacts = new(mcp.TrustProjectConfig, mcp.ListStatuses().Select(status =>
             {
-                statuses.TryGetValue(server.Name, out var status);
+                var server = status.Config;
                 return new HostMcpServer(server.Name, server.Transport, HostMcpTargets.Describe(server), server.Auth?.Type,
-                    server.Enabled, status?.Connected == true, status?.InFlight ?? 0);
+                    server.Enabled, status.Connected, status.InFlight);
             }).ToArray(), mcp.ConfigErrors);
         }
         var subagents = native?.Subagents is { IsActive: true } runtime ? runtime.Agents : [];
@@ -209,8 +209,16 @@ internal sealed partial class HubSession
             extensions.Catalog.Errors,
             _services.Manager.GetProjectTrustStatus(Session.Project.Path),
             Session.Coordinator.Snapshot.LastResult.ToString(),
-            Session.DiagnosticFilePath);
+            Session.DiagnosticFilePath,
+            dynamicCapabilities);
     }
+
+    public Task<string> ManageDynamicAsync(HostManageDynamicArgs args, CancellationToken cancellationToken) =>
+        MaintainAsync(() => Native("动态能力管理").ManageDynamicAsync(args.Kind, args.Action, args.Name, args.Scope,
+            cancellationToken), cancellationToken);
+
+    public Task<ProjectTrustStatus> SetProjectTrustAsync(ProjectTrustDecision decision, CancellationToken cancellationToken) =>
+        MaintainAsync(() => Task.FromResult(_services.Manager.SetProjectTrustDecision(Session.Project.Path, decision)), cancellationToken);
 
     /// <summary>后端无关的回合摘要：原生 FUMO 从内核事件读取，第三方后端从时间线与会话用量汇总。</summary>
     public HostRunSummary RunSummary()

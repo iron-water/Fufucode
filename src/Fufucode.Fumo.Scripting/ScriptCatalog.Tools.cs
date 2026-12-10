@@ -63,6 +63,13 @@ public sealed partial class ScriptCatalog
         try
         {
             var sample = log.InspectContext();
+            var errors = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var (key, issue) in _manifestIssues)
+            {
+                if (issue.Status == "blocked") continue;
+                var folder = Folder(key.Scope);
+                errors[key.Name.Length == 0 ? folder : Path.Combine(folder, key.Name + ".json")] = issue.Detail;
+            }
             return JsonSerializer.Serialize(new
             {
                 generation = log.CurrentGeneration,
@@ -88,7 +95,7 @@ public sealed partial class ScriptCatalog
                 grants = authority.Effective.ToString(),
                 tools = Capabilities.Select(c => c.Descriptor.Definition),
                 modules = _services.Status,
-                errors = _errors,
+                errors,
                 loadedCSharpVersions = DynamicCSharp.LoadedVersions,
                 restartSuggested = DynamicCSharp.LoadedVersions >= 64
             });
@@ -115,19 +122,19 @@ public sealed partial class ScriptCatalog
 
     private async Task<string> Mount(JsonElement args, CancellationToken ct)
     {
-        var tool = From(args); var scope = Scope(args); await Test(args, ct);
+        var tool = From(args);
+        var scope = Scope(args);
+        DemandScopeTrust(scope);
+        await Test(args, ct);
         await _change.WaitAsync(ct);
         try
         {
+            ObjectDisposedException.ThrowIf(_disposed, this);
             var bytes = JsonSerializer.SerializeToUtf8Bytes(tool, Json);
             if (scope != "session")
             {
                 authority.Demand(scope == "project" ? ModelGrant.SaveProject : ModelGrant.SaveGlobal);
-                var folder = Folder(scope); EnsureLocal(folder); Directory.CreateDirectory(folder);
-                var target = Path.Combine(folder, tool.Name + ".json"); EnsureLocal(target);
-                var temp = target + "." + Guid.NewGuid().ToString("N");
-                try { await File.WriteAllBytesAsync(temp, bytes, ct); File.Move(temp, target, true); }
-                finally { if (File.Exists(temp)) File.Delete(temp); }
+                await SaveManifestAsync(scope, tool.Name, bytes, overwrite: true, ct).ConfigureAwait(false);
             }
             await Register(scope, tool, Convert.ToHexString(SHA256.HashData(bytes)), ct);
             return $"已挂载 {scope}:{tool.Name}；本代使用 script(action=\"call\")。";
@@ -141,13 +148,114 @@ public sealed partial class ScriptCatalog
         await _change.WaitAsync(ct);
         try
         {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            DemandScopeTrust(scope);
             if (!_sources.ContainsKey((scope, name))) throw new KeyNotFoundException(name);
             if (scope != "session")
             {
                 authority.Demand(scope == "project" ? ModelGrant.SaveProject : ModelGrant.SaveGlobal);
-                var file = Path.Combine(Folder(scope), name + ".json"); EnsureLocal(file); File.Delete(file);
+                DeleteManifest(Path.Combine(Folder(scope), name + ".json"));
             }
             await Remove(scope, name); return $"已撤回 {scope}:{name}";
+        }
+        finally { _change.Release(); }
+    }
+
+    private async Task<string> SaveManifestAsync(string scope, string name, byte[] bytes, bool overwrite, CancellationToken ct)
+    {
+        DemandScopeTrust(scope);
+        var folder = Folder(scope);
+        EnsureLocal(folder);
+        Directory.CreateDirectory(folder);
+        var target = Path.Combine(folder, name + ".json");
+        EnsureLocal(target);
+        var temp = target + "." + Guid.NewGuid().ToString("N");
+        try
+        {
+            await File.WriteAllBytesAsync(temp, bytes, ct).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            DemandScopeTrust(scope);
+            File.Move(temp, target, overwrite);
+            return target;
+        }
+        finally { if (File.Exists(temp)) File.Delete(temp); }
+    }
+
+    private static void DeleteManifest(string file)
+    {
+        EnsureLocal(file);
+        File.Delete(file);
+    }
+
+    public async Task<IReadOnlyList<DynamicCapabilityEntry>> ListDynamicAsync(CancellationToken ct)
+    {
+        await _change.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            await RefreshCatalogAsync(ct).ConfigureAwait(false);
+            var routes = Capabilities.ToDictionary(c => c.Descriptor.Name, c => c.Descriptor.Origin, StringComparer.Ordinal);
+            var grants = authority.Effective;
+            var trusted = IsProjectTrusted;
+            var entries = new List<DynamicCapabilityEntry>();
+            foreach (var (key, source) in _sources)
+            {
+                var (scope, name) = key;
+                var grant = Grant(source.Tool);
+                var (status, detail) = scope == "project" && !trusted ? ("blocked", ProjectBlocked)
+                    : (grants & grant) != grant ? ("disabled", "该操作需要用户授权：" + grant)
+                    : routes.GetValueOrDefault(name) != $"script:{scope}" ? ("shadowed", routes.GetValueOrDefault(name))
+                    : ("active", null);
+                entries.Add(new(DynamicCapabilityKind.Script, name, scope, status, detail, CanSave: scope == "session", CanRemove: true));
+            }
+            foreach (var (key, issue) in _manifestIssues)
+                entries.Add(new(DynamicCapabilityKind.Script, key.Name, key.Scope, issue.Status, issue.Detail, CanRemove: key.Name.Length > 0));
+            return entries.OrderBy(e => e.Name, StringComparer.Ordinal).ThenBy(e => e.Scope, StringComparer.Ordinal).ToArray();
+        }
+        finally { _change.Release(); }
+    }
+
+    public async Task<string> ManageDynamicAsync(DynamicCapabilityAction action, string name, string scope, CancellationToken ct)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(name);
+        if (scope is not ("session" or "project" or "global")) throw new ArgumentException("作用域无效。", nameof(scope));
+        await _change.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            ct.ThrowIfCancellationRequested();
+            switch (action)
+            {
+                case DynamicCapabilityAction.SaveProject:
+                case DynamicCapabilityAction.SaveGlobal:
+                    if (scope != "session") throw new ArgumentException("只能保存会话脚本。", nameof(scope));
+                    if (!_sources.TryGetValue((scope, name), out var source)) throw new KeyNotFoundException(name);
+                    var destination = action == DynamicCapabilityAction.SaveProject ? "project" : "global";
+                    var bytes = JsonSerializer.SerializeToUtf8Bytes(source.Tool, Json);
+                    if (bytes.Length > MaxManifestBytes) throw new InvalidDataException("脚本清单过大。");
+                    var target = await SaveManifestAsync(destination, name, bytes, overwrite: false, ct).ConfigureAwait(false);
+                    await LoadManifestAsync(destination, name, target, CancellationToken.None).ConfigureAwait(false);
+                    return $"已保存脚本 {destination}:{name}，并保留当前会话版本。";
+                case DynamicCapabilityAction.Remove:
+                    if (scope == "session")
+                    {
+                        if (!_sources.ContainsKey((scope, name))) throw new KeyNotFoundException(name);
+                    }
+                    else
+                    {
+                        var folder = Folder(scope);
+                        EnsureLocal(folder);
+                        var file = Directory.Exists(folder)
+                            ? Directory.EnumerateFiles(folder, "*.json").FirstOrDefault(path => Path.GetFileNameWithoutExtension(path) == name)
+                            : null;
+                        if (file is not null) DeleteManifest(file);
+                        else if (!_sources.ContainsKey((scope, name))) throw new KeyNotFoundException(name);
+                        _manifestIssues.Remove((scope, name));
+                    }
+                    await Remove(scope, name);
+                    return $"已撤回 {scope}:{name}";
+                default:
+                    throw new ArgumentOutOfRangeException(nameof(action));
+            }
         }
         finally { _change.Release(); }
     }

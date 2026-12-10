@@ -4,6 +4,7 @@ using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
 using Fufucode.App.Abstractions;
 using Fufucode.App.Streaming;
+using Fufucode.Core.Backend;
 
 namespace Fufucode.Core.Hosting;
 
@@ -57,6 +58,8 @@ public static class HostProtocol
         public const string StopSubagent = "session.stopSubagent";
         public const string ResumeSubagent = "session.resumeSubagent";
         public const string Runtime = "session.runtime";
+        public const string ManageDynamic = "session.dynamic.manage";
+        public const string SetProjectTrust = "session.project.trust";
         public const string Focus = "session.focus";
         public const string ExtensionsList = "extensions.list";
         public const string ExtensionsSetEnabled = "extensions.setEnabled";
@@ -264,6 +267,9 @@ public sealed record HostRenameArgs(string SessionId, string Name, bool UserSet,
 public sealed record HostKernelArgs(string SessionId, string Command);
 
 public sealed record HostRestoreCheckpointArgs(string SessionId, string CheckpointId);
+public sealed record HostManageDynamicArgs(string SessionId, DynamicCapabilityKind Kind, DynamicCapabilityAction Action,
+    string Name, string Scope);
+public sealed record HostSetProjectTrustArgs(string SessionId, ProjectTrustDecision Decision);
 
 /// <summary><see cref="Kind"/> 与 <see cref="PiExtensionUiResponse"/> 一一对应。</summary>
 public sealed record HostDialogArgs(string SessionId, string DialogId, PiExtensionUiResponseKind Kind, string? Value = null,

@@ -55,6 +55,8 @@ internal static class WorkbenchSessionTests
             };
             new AppSettingsStore(layout).Update(s => s with { Endpoint = new("fixture", api.Url, "fixture-model", env) });
             var metadata = new DesktopMetadataStore(layout);
+            Check(FuiProjectTrust.Ensure(metadata, layout.Root, project, _ => ProjectTrustDecision.Trust) == FuiTrustGate.Proceed,
+                "the project fixture's skill requires the same trust decision as normal FUI startup");
             var owner = metadata.GetOrCreateProject(project);
             var foreign = metadata.CreateSession(metadata.GetOrCreateProject(other));
             async Task<FumoTuiSession> Open(string? session = null)
@@ -134,7 +136,9 @@ internal static class WorkbenchSessionTests
             await foreignCross.DisposeAsync();
             active.Remove(foreignCross);
             Check((await parent.ExecuteAsync("resume", parent.Id, ct)).Replacement == null, "self-switch tried to get a second lease");
-            Check((await parent.ChoicesAsync("skills", ct)).Any(c => c.Value == "skill:fui-fixture" && c.Detail!.Contains("demonstration")), "discovered skill missing");
+            Check((await parent.ChoicesAsync("skills", ct)).Any(c =>
+                c.DynamicCapability is { Name: "fui-fixture", Scope: "project", Status: "active", CanRemove: true } &&
+                c.Detail?.Contains("demonstration", StringComparison.Ordinal) == true), "discovered skill or project source missing");
             Check((await parent.ChoicesAsync("capabilities", ct)).Any(c => c.Value == "read_file" && c.Detail!.StartsWith("native")), "native tool missing");
             var models = await parent.ChoicesAsync("model", ct);
             Check(models.Any(c => c is { Value: "vendor/fui-model", Label: "Fixture Pro" }), "provider-prefixed catalogue id lost");

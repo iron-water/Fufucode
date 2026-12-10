@@ -95,7 +95,8 @@ public sealed record HostRuntimeFacts(
     IReadOnlyList<ExtensionScanError> ScanErrors,
     ProjectTrustStatus Trust,
     string LastResult,
-    string? DiagnosticFilePath);
+    string? DiagnosticFilePath,
+    IReadOnlyList<DynamicCapabilityEntry>? DynamicCapabilities = null);
 
 public sealed record HostExtensionTool(string ExtensionId, string Name, string Description);
 

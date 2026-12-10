@@ -1,3 +1,6 @@
+using Fufucode.Core;
+using Fufucode.Core.Backend;
+
 namespace Fufucode.Fui;
 
 internal sealed partial class TuiController
@@ -45,88 +48,141 @@ internal sealed partial class TuiController
         }, cancellable: true);
     }
 
-    private void Mcp()
-    {
-        if (_active is not IFuiRuntimeCatalogSource source)
-        {
-            OpenEmptyPanel("mcp", "MCP · 只读",
-                FuiRuntimeCatalogWorkbench.EmptyMcp, FuiOverlayKind.Mcp,
-                FuiRuntimeCatalogWorkbench.McpFooter);
-            return;
-        }
-        Begin("mcp", async ct =>
-        {
-            var catalog = await source.ReadRuntimeCatalogAsync(ct);
-            var choices = catalog.McpChoices();
-            var message = choices.Count != 0
-                ? null
-                : catalog.McpUnavailableReason ?? "当前会话没有可证明的 MCP 条目；未扫描配置，未联网。";
-            return new Result(
-                Choices: choices,
-                Title: "MCP · 只读",
-                Message: message,
-                Footer: FuiRuntimeCatalogWorkbench.McpFooter,
-                PanelKind: FuiOverlayKind.Mcp);
-        }, cancellable: true);
-    }
-
-    private void Skills()
-    {
-        if (_active is IFuiWorkbenchSession backend)
-        {
-            Begin("skills", async ct => new Result(
-                Choices: await backend.ChoicesAsync("skills", ct),
-                Title: "选择本会话技能"), cancellable: true);
-            return;
-        }
-        if (_active is IFuiRuntimeCatalogSource source)
-        {
-            Begin("skills", async ct =>
-            {
-                var catalog = await source.ReadRuntimeCatalogAsync(ct);
-                return new Result(
-                    Choices: catalog.SkillChoices(),
-                    Title: "选择本会话技能",
-                    Message: catalog.Capabilities.Any(e => e.Kind == FuiCapabilityKind.Skill) ? null : "当前会话没有可用技能。");
-            }, cancellable: true);
-            return;
-        }
-        OpenEmptyPanel("skills", "选择本会话技能", "当前会话未提供技能目录。", FuiOverlayKind.Picker, "Esc 关闭");
-    }
-
     private void Capabilities(string argument = "")
     {
         var arg = argument.Trim();
-        if (arg.Equals("skills", StringComparison.OrdinalIgnoreCase))
+        var view = arg.ToLowerInvariant() switch
         {
-            Skills();
+            "skills" => "skills",
+            "mcp" => "mcp",
+            _ => "capabilities"
+        };
+        var query = view == "capabilities" ? arg : "";
+        _capabilitySourceFilter = null;
+        _capabilityKindFilter = null;
+        var session = _active;
+        if (session is IFuiRuntimeCatalogSource source)
+        {
+            Begin(view, async ct => BuildCapabilityPanel(await source.ReadRuntimeCatalogAsync(ct), view, query,
+                canManage: session is IFuiRuntimeCatalogManagement), cancellable: true);
             return;
         }
-        if (arg.Equals("mcp", StringComparison.OrdinalIgnoreCase))
+        if (view == "skills" && session is IFuiWorkbenchSession backend)
         {
-            Mcp();
+            Begin("skills", async ct => new Result(
+                Choices: await backend.ChoicesAsync("skills", ct), Title: "选择本会话技能"), cancellable: true);
             return;
         }
-        if (_active is not IFuiRuntimeCatalogSource source)
+        var empty = BuildCapabilityPanel(FuiRuntimeCatalog.Unavailable(FuiRuntimeCatalogWorkbench.EmptyMcp), view, query);
+        OpenEmptyPanel(view, empty.Title!, empty.Message!, empty.PanelKind, empty.Footer!);
+    }
+
+    private static Result BuildCapabilityPanel(FuiRuntimeCatalog catalog, string view, string query,
+        bool canManage = false, FuiCapabilitySource? source = null, FuiCapabilityKind? kind = null,
+        string? selectedValue = null)
+    {
+        var (choices, title, empty, footer, panelKind) = view switch
         {
-            OpenEmptyPanel("capabilities", "能力目录",
-                FuiRuntimeCatalogWorkbench.EmptyCapabilities, FuiOverlayKind.Capabilities,
-                FuiRuntimeCatalogWorkbench.CapabilitiesFooter);
+            "skills" => (catalog.SkillChoices(), "选择本会话技能", "当前会话没有可用技能。",
+                "↑↓ 选择 · Enter 插入技能 · Esc 关闭", FuiOverlayKind.Capabilities),
+            "mcp" => (catalog.McpChoices(), "MCP", catalog.McpUnavailableReason ?? FuiRuntimeCatalogWorkbench.EmptyMcp,
+                FuiRuntimeCatalogWorkbench.McpFooter, FuiOverlayKind.Mcp),
+            _ => (catalog.CapabilityChoices(source, kind, canSetProjectTrust: canManage),
+                FuiRuntimeCatalogWorkbench.CapabilityTitle(source, kind), FuiRuntimeCatalogWorkbench.EmptyCapabilities,
+                FuiRuntimeCatalogWorkbench.CapabilitiesFooter, FuiOverlayKind.Capabilities)
+        };
+        return new Result(Choices: choices, Title: title, Message: choices.Count == 0 ? empty : null,
+            Footer: footer, PanelKind: panelKind, Runtime: catalog, Query: query, SelectedValue: selectedValue);
+    }
+
+    private bool CanManageDynamicCapability(FuiChoice choice) =>
+        _active is IFuiRuntimeCatalogManagement && choice.DynamicCapability is ({ CanSave: true } or { CanRemove: true });
+
+    private void OpenDynamicCapabilityActions(FuiChoice choice)
+    {
+        if (_active is not IFuiRuntimeCatalogManagement manager || choice.DynamicCapability is not { } entry ||
+            _picker is not { } picker || _pickerAction is not { } view)
             return;
-        }
-        Begin("capabilities", async ct =>
+
+        var query = picker.View.Query;
+        var buttons = new List<FuiDialogButton>();
+        var projectSaveBlocked = _runtimeCatalog?.Trust?.Decision != ProjectTrustDecision.Trust
+            ? "先在能力目录中信任此项目，再保存到项目。"
+            : entry.ProjectSaveBlockedReason;
+        if (entry.CanSave)
         {
-            var catalog = await source.ReadRuntimeCatalogAsync(ct);
-            var choices = catalog.CapabilityChoices();
-            return new Result(
-                Choices: choices,
-                Title: FuiRuntimeCatalogWorkbench.CapabilityTitle(null, null),
-                Message: choices.Count == 0 ? FuiRuntimeCatalogWorkbench.EmptyCapabilities : null,
-                Footer: FuiRuntimeCatalogWorkbench.CapabilitiesFooter,
-                PanelKind: FuiOverlayKind.Capabilities,
-                Runtime: catalog,
-                Query: arg);
-        }, cancellable: true);
+            if (projectSaveBlocked is null)
+                buttons.Add(new("project", "保存到项目"));
+            buttons.Add(new("global", "保存到全局"));
+        }
+        if (entry.CanRemove) buttons.Add(new("remove", "移除…", Destructive: true));
+        if (buttons.Count == 0) return;
+        buttons.Add(new("cancel", "取消", Primary: true));
+
+        void Apply(DynamicCapabilityAction action, string? destination = null) =>
+            RunCapabilityChange(manager, view, query, destination is null ? choice.Value :
+                FuiRuntimeCatalog.DynamicChoiceValue(entry with { Scope = destination }),
+                ct => manager.ManageDynamicAsync(entry, action, ct));
+
+        var target = $"{entry.Name} · 来源 {FuiRuntimeCatalogWorkbench.ScopeLabel(entry.Scope)}";
+        var detail = choice.Detail ?? choice.Label;
+        if (entry.CanSave && projectSaveBlocked is not null) detail += "\n" + projectSaveBlocked;
+        OpenDialog(new FuiDialog("capability:actions", target,
+            [FuiDialogField.Note("details", detail)], buttons,
+            footerHint: "Tab 选择操作 · Enter 确认 · Esc 取消",
+            onSubmit: (button, _) =>
+            {
+                switch (button)
+                {
+                    case "project": Apply(DynamicCapabilityAction.SaveProject, "project"); break;
+                    case "global": Apply(DynamicCapabilityAction.SaveGlobal, "global"); break;
+                    case "remove":
+                        ConfirmCapabilityChange("确认移除", target,
+                            () => Apply(DynamicCapabilityAction.Remove), destructive: true);
+                        break;
+                }
+            }));
+    }
+
+    private void OpenProjectTrustConfirmation(ProjectTrustDecision decision, string query)
+    {
+        if (_active is not IFuiRuntimeCatalogManagement manager || _runtimeCatalog?.Trust is not { } trust)
+            return;
+        ConfirmCapabilityChange(FuiRuntimeCatalogWorkbench.TrustChoiceLabel(decision),
+            FuiRuntimeCatalogWorkbench.TrustDetail(trust),
+            () => RunCapabilityChange(manager, "capabilities", query, selectedValue: null, async ct =>
+            {
+                var status = await manager.SetProjectTrustAsync(decision, ct);
+                return $"项目信任 · {FuiRuntimeCatalogWorkbench.TrustStatusLabel(status.Decision)} · {status.ProjectPath}";
+            }));
+    }
+
+    private void ConfirmCapabilityChange(string title, string detail, Action confirm, bool destructive = false) =>
+        OpenDialog(new FuiDialog("capability:confirm", title, [FuiDialogField.Note("details", detail)],
+            [new("confirm", "确认", Destructive: destructive), new("cancel", "取消", Primary: true)],
+            footerHint: "Tab 选择 · Enter 确认 · Esc 取消",
+            onSubmit: (button, _) => { if (button == "confirm") confirm(); }));
+
+    private void RunCapabilityChange(IFuiRuntimeCatalogManagement manager, string view, string query,
+        string? selectedValue, Func<CancellationToken, Task<string>> change)
+    {
+        if (!ReferenceEquals(_active, manager)) return;
+        var source = _capabilitySourceFilter;
+        var kind = _capabilityKindFilter;
+        Begin(view, async ct =>
+        {
+            var result = new FuiActionResult(await change(ct));
+            try
+            {
+                var catalog = await manager.ReadRuntimeCatalogAsync(ct);
+                return BuildCapabilityPanel(catalog, view, query, canManage: true, source, kind, selectedValue)
+                    with { Action = result };
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                return new Result(Action: result, Error: "无法刷新能力目录 · " + ex.GetBaseException().Message);
+            }
+        });
     }
 
     private void JobsCommand(string argument)
@@ -201,17 +257,14 @@ internal sealed partial class TuiController
             _capabilitySourceFilter = FuiRuntimeCatalogWorkbench.NextSource(_capabilitySourceFilter);
         else
             _capabilityKindFilter = FuiRuntimeCatalogWorkbench.NextKind(_capabilityKindFilter);
-        _picker = new(
-            FuiRuntimeCatalogWorkbench.CapabilityTitle(_capabilitySourceFilter, _capabilityKindFilter),
-            catalog.CapabilityChoices(_capabilitySourceFilter, _capabilityKindFilter),
-            query,
-            options: new(
-                GroupHeader: FuiChoiceGroups.IsGroup,
-                PreserveOrder: true,
-                Footer: FuiRuntimeCatalogWorkbench.CapabilitiesFooter,
-                Kind: FuiOverlayKind.Capabilities,
-                EmptyMessage: "当前来源/类型筛选没有可证明能力。"));
-        Dirty = true;
+        var panel = BuildCapabilityPanel(catalog, "capabilities", query, _active is IFuiRuntimeCatalogManagement,
+            _capabilitySourceFilter, _capabilityKindFilter);
+        OpenPicker("capabilities", panel.Title!, panel.Choices!, query, options: new(
+            GroupHeader: FuiChoiceGroups.IsGroup,
+            PreserveOrder: true,
+            Footer: panel.Footer,
+            Kind: panel.PanelKind,
+            EmptyMessage: "当前来源/类型筛选没有可证明能力。"));
     }
 
     private void ContextChoice(FuiChoice choice)

@@ -263,12 +263,13 @@ internal static class FuiCommandDocs
             Shortcut: "Alt+T"),
 
         ["capabilities"] = new(
-            "查看当前会话可用的内置工具、技能（Skills）与 MCP 服务目录。",
+            "查看能力目录并管理动态来源与项目信任。",
             "/capabilities [skills|mcp|关键词]",
             [
-                "不带参数：打开能力总览选择器，可按 Tab 在全部工具 / 技能 / MCP 之间切换。",
-                "skills：仅查看已发现的技能列表与触发说明。",
-                "mcp：仅查看已连接的 MCP 服务器及其暴露的工具。",
+                "不带参数：打开能力总览，Tab 筛选来源，Shift+Tab 筛选类型。",
+                "skills：查看技能，按 Enter 插入可调用技能。",
+                "mcp：查看 MCP 服务器及其状态。",
+                "支持管理的动态条目可按 F2 查看保存与移除操作。",
                 "关键词：按名称或描述筛选能力条目。"
             ],
             ["/capabilities", "/capabilities skills", "/capabilities mcp"]),

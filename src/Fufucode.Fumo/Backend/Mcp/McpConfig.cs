@@ -46,6 +46,14 @@ public sealed record McpConfigSnapshot(
     bool TrustProjectConfig,
     IReadOnlyList<string> Errors);
 
+internal sealed record McpConfigIssue(string Scope, string? ServerName, string Detail);
+
+internal sealed record McpConfigSources(
+    IReadOnlyList<McpScopedServer> Servers,
+    bool TrustProjectConfig,
+    IReadOnlyList<string> Errors,
+    IReadOnlyList<McpConfigIssue> Issues);
+
 /// <summary>用户级与项目级 <c>mcp.json</c> 的轻量 stat 印记。</summary>
 public readonly record struct McpConfigStamp(
     bool UserExists,
@@ -74,6 +82,7 @@ public static class McpConfigLoader
         CommentHandling = JsonCommentHandling.Skip
     };
     private static readonly JsonSerializerOptions WriteOptions = new() { WriteIndented = true };
+    private static readonly object WriteGate = new();
 
     public static string UserConfigPath(string userHome) =>
         Path.Combine(userHome, ".fumo", "mcp.json");
@@ -121,8 +130,15 @@ public static class McpConfigLoader
             : userHome;
         var userPath = UserConfigPath(resolvedHome);
         if (!File.Exists(userPath)) return false;
-        var (_, trust, _) = Parse(userPath);
-        return trust;
+        try
+        {
+            using var document = JsonDocument.Parse(File.ReadAllText(userPath), ReadOptions);
+            return ReadProjectTrust(document.RootElement);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return false;
+        }
     }
 
     /// <summary>加载并合并已启用配置；同名服务器项目级覆盖用户级。</summary>
@@ -136,30 +152,38 @@ public static class McpConfigLoader
     /// <summary>加载并合并完整快照（含已停用服务器、来源作用域、<c>trustProjectConfig</c> 与解析错误）。</summary>
     public static McpConfigSnapshot LoadDetailed(string? workspaceRoot, string? userHome = null, string? executionRoot = null)
     {
+        var sources = LoadSources(workspaceRoot, userHome, executionRoot, projectTrusted: true);
+        var ordered = sources.Servers
+            .GroupBy(entry => entry.Config.Name, StringComparer.OrdinalIgnoreCase)
+            .Select(group => group.Last())
+            .OrderBy(entry => entry.Config.Name, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        return new McpConfigSnapshot(ordered, sources.TrustProjectConfig, sources.Errors);
+    }
+
+    internal static McpConfigSources LoadSources(
+        string? workspaceRoot, string? userHome, string? executionRoot, bool projectTrusted)
+    {
         userHome ??= Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        var merged = new Dictionary<string, McpScopedServer>(StringComparer.OrdinalIgnoreCase);
+        var entries = new List<McpScopedServer>();
         var errors = new List<string>();
-        var trustProject = false;
-
-        var userPath = UserConfigPath(userHome);
-        if (File.Exists(userPath))
-        {
-            var (servers, trust, userErrors) = Parse(userPath);
-            trustProject = trust;
-            errors.AddRange(userErrors);
-            foreach (var server in servers) merged[server.Name] = new McpScopedServer(server, "global");
-        }
-
+        var issues = new List<McpConfigIssue>();
+        var trustProject = LoadScope(UserConfigPath(userHome), "global") && projectTrusted;
         if (!string.IsNullOrWhiteSpace(workspaceRoot) && trustProject)
+            LoadScope(ProjectConfigPath(workspaceRoot), "project");
+        return new McpConfigSources(entries, trustProject, errors, issues);
+
+        bool LoadScope(string path, string scope)
         {
-            var projectPath = ProjectConfigPath(workspaceRoot);
-            if (File.Exists(projectPath))
+            if (!File.Exists(path)) return false;
+            var (servers, trust, parseErrors) = Parse(path, scope, issues);
+            errors.AddRange(parseErrors);
+            foreach (var server in servers.GroupBy(server => server.Name, StringComparer.OrdinalIgnoreCase)
+                         .Select(group => group.Last()))
             {
-                var (servers, _, projectErrors) = Parse(projectPath);
-                errors.AddRange(projectErrors);
-                foreach (var server in servers)
+                try
                 {
-                    var normalized = executionRoot is null
+                    var normalized = scope != "project" || executionRoot is null
                         ? server
                         : server with
                         {
@@ -167,20 +191,24 @@ public static class McpConfigLoader
                                 ? executionRoot
                                 : Path.GetFullPath(server.WorkingDirectory, executionRoot)
                         };
-                    merged[normalized.Name] = new McpScopedServer(normalized, "project");
+                    entries.Add(new McpScopedServer(normalized, scope));
+                }
+                catch (Exception error) when (error is ArgumentException or IOException or NotSupportedException)
+                {
+                    errors.Add($"{path}: 服务器 '{server.Name}' 的工作目录无效。");
+                    AddIssue(scope, issues, server.Name, "服务器工作目录无效。");
                 }
             }
+            return trust;
         }
-
-        var ordered = merged.Values
-            .OrderBy(entry => entry.Config.Name, StringComparer.OrdinalIgnoreCase)
-            .ToArray();
-        return new McpConfigSnapshot(ordered, trustProject, errors);
     }
 
     /// <summary>解析单个配置文件；返回服务器、项目信任开关与错误列表。</summary>
     public static (IReadOnlyList<McpServerConfig> Servers, bool TrustProjectConfig,
-        IReadOnlyList<string> Errors) Parse(string path)
+        IReadOnlyList<string> Errors) Parse(string path) => Parse(path, string.Empty, null);
+
+    private static (IReadOnlyList<McpServerConfig> Servers, bool TrustProjectConfig,
+        IReadOnlyList<string> Errors) Parse(string path, string scope, List<McpConfigIssue>? issues)
     {
         var servers = new List<McpServerConfig>();
         var errors = new List<string>();
@@ -192,16 +220,19 @@ public static class McpConfigLoader
             if (root.ValueKind != JsonValueKind.Object)
             {
                 errors.Add($"{path}: 顶层必须是 JSON 对象。");
+                AddIssue(scope, issues, null, "配置文件的顶层必须是 JSON 对象。");
                 return (servers, false, errors);
             }
 
-            if (root.TryGetProperty("trustProjectConfig", out var trust) &&
-                trust.ValueKind is JsonValueKind.True or JsonValueKind.False)
-                trustProject = trust.GetBoolean();
-
-            if (!root.TryGetProperty("servers", out var serversElement) ||
-                serversElement.ValueKind != JsonValueKind.Object)
+            trustProject = ReadProjectTrust(root);
+            if (!root.TryGetProperty("servers", out var serversElement))
                 return (servers, trustProject, errors);
+            if (serversElement.ValueKind != JsonValueKind.Object)
+            {
+                errors.Add($"{path}: 'servers' 必须是 JSON 对象。");
+                AddIssue(scope, issues, null, "配置文件中的 servers 必须是 JSON 对象。");
+                return (servers, trustProject, errors);
+            }
 
             foreach (var entry in serversElement.EnumerateObject())
             {
@@ -213,16 +244,28 @@ public static class McpConfigLoader
                 catch (Exception error)
                 {
                     errors.Add($"{path}: 服务器 '{entry.Name}' 配置无效：{error.Message}");
+                    AddIssue(scope, issues, entry.Name, "服务器配置无效，请检查 mcp.json 中的配置。");
                 }
             }
         }
         catch (Exception error)
         {
             errors.Add($"{path}: {error.Message}");
+            var detail = error is JsonException json
+                ? $"JSON 格式错误（第 {json.LineNumber + 1} 行）。"
+                : "无法读取 MCP 配置文件，请检查文件权限。";
+            AddIssue(scope, issues, null, detail);
         }
 
         return (servers, trustProject, errors);
     }
+
+    private static bool ReadProjectTrust(JsonElement root) =>
+        root.ValueKind == JsonValueKind.Object &&
+        root.TryGetProperty("trustProjectConfig", out var trust) && trust.ValueKind == JsonValueKind.True;
+
+    private static void AddIssue(string scope, List<McpConfigIssue>? issues, string? name, string detail) =>
+        issues?.Add(new McpConfigIssue(scope, IsValidServerName(name) ? name : null, detail));
 
     /// <summary>解析并校验单个服务器配置对象（供 <c>mcp(action=upsert_server)</c> 与文件加载复用）。</summary>
     public static McpServerConfig ParseServerElement(string name, JsonElement element)
@@ -308,7 +351,14 @@ public static class McpConfigLoader
     }
 
     /// <summary>原子写入或更新单个服务器配置；严格保留既有 <c>trustProjectConfig</c> 与其它条目。</summary>
-    public static void UpsertServerInFile(string anchorDir, string filePath, string name, JsonElement rawServerObject)
+    public static void UpsertServerInFile(string anchorDir, string filePath, string name, JsonElement rawServerObject) =>
+        WriteServerInFile(anchorDir, filePath, name, rawServerObject, overwrite: true);
+
+    internal static void AddServerToFile(string anchorDir, string filePath, string name, JsonElement rawServerObject) =>
+        WriteServerInFile(anchorDir, filePath, name, rawServerObject, overwrite: false);
+
+    private static void WriteServerInFile(
+        string anchorDir, string filePath, string name, JsonElement rawServerObject, bool overwrite)
     {
         if (!IsValidServerName(name))
             throw new InvalidDataException("服务器名称无效。");
@@ -317,14 +367,20 @@ public static class McpConfigLoader
         if (rawServerObject.TryGetProperty("trustProjectConfig", out _))
             throw new UnauthorizedAccessException("模型不能修改 trustProjectConfig；请由人类在 ~/.fumo/mcp.json 中手动配置。");
 
-        EnsureSafeConfigPath(anchorDir, filePath);
-        var root = LoadMutableRoot(filePath);
-        var servers = EnsureServersObject(root);
-        var node = JsonNode.Parse(rawServerObject.GetRawText(), documentOptions: ReadOptions) as JsonObject
-                   ?? throw new InvalidDataException("服务器配置必须是 JSON 对象。");
-        RemoveCaseInsensitive(servers, name);
-        servers[name] = node;
-        WriteAtomic(filePath, root);
+        lock (WriteGate)
+        {
+            EnsureSafeConfigPath(anchorDir, filePath);
+            var root = LoadMutableRoot(filePath);
+            var servers = EnsureServersObject(root);
+            if (!overwrite && FindServerKey(servers, name) is not null)
+                throw new McpException($"目标作用域已存在同名 MCP 服务器 '{name}'，请先移除该条目再保存。");
+
+            var node = JsonNode.Parse(rawServerObject.GetRawText(), documentOptions: ReadOptions) as JsonObject
+                       ?? throw new InvalidDataException("服务器配置必须是 JSON 对象。");
+            RemoveCaseInsensitive(servers, name);
+            servers[name] = node;
+            WriteAtomic(filePath, root);
+        }
     }
 
     /// <summary>原子移除单个服务器配置；保留既有 <c>trustProjectConfig</c> 与其它条目。</summary>
@@ -332,14 +388,16 @@ public static class McpConfigLoader
     {
         if (!IsValidServerName(name))
             throw new InvalidDataException("服务器名称无效。");
-        if (!File.Exists(filePath)) return false;
-
-        EnsureSafeConfigPath(anchorDir, filePath);
-        var root = LoadMutableRoot(filePath);
-        if (root["servers"] is not JsonObject servers) return false;
-        if (!RemoveCaseInsensitive(servers, name)) return false;
-        WriteAtomic(filePath, root);
-        return true;
+        lock (WriteGate)
+        {
+            if (!File.Exists(filePath)) return false;
+            EnsureSafeConfigPath(anchorDir, filePath);
+            var root = LoadMutableRoot(filePath);
+            if (root["servers"] is not JsonObject servers) return false;
+            if (!RemoveCaseInsensitive(servers, name)) return false;
+            WriteAtomic(filePath, root);
+            return true;
+        }
     }
 
     /// <summary>原子切换单个服务器的 <c>enabled</c> 标志；保留既有 <c>trustProjectConfig</c> 与原始占位符。</summary>
@@ -347,17 +405,18 @@ public static class McpConfigLoader
     {
         if (!IsValidServerName(name))
             throw new InvalidDataException("服务器名称无效。");
-        if (!File.Exists(filePath)) return false;
-
-        EnsureSafeConfigPath(anchorDir, filePath);
-        var root = LoadMutableRoot(filePath);
-        if (root["servers"] is not JsonObject servers) return false;
-        var matchedKey = servers.Select(kv => kv.Key)
-            .FirstOrDefault(k => string.Equals(k, name, StringComparison.OrdinalIgnoreCase));
-        if (matchedKey is null || servers[matchedKey] is not JsonObject entry) return false;
-        entry["enabled"] = enabled;
-        WriteAtomic(filePath, root);
-        return true;
+        lock (WriteGate)
+        {
+            if (!File.Exists(filePath)) return false;
+            EnsureSafeConfigPath(anchorDir, filePath);
+            var root = LoadMutableRoot(filePath);
+            if (root["servers"] is not JsonObject servers) return false;
+            var matchedKey = FindServerKey(servers, name);
+            if (matchedKey is null || servers[matchedKey] is not JsonObject entry) return false;
+            entry["enabled"] = enabled;
+            WriteAtomic(filePath, root);
+            return true;
+        }
     }
 
     private static JsonObject LoadMutableRoot(string filePath)
@@ -378,6 +437,9 @@ public static class McpConfigLoader
         root["servers"] = created;
         return created;
     }
+
+    private static string? FindServerKey(JsonObject servers, string name) =>
+        servers.Select(kv => kv.Key).FirstOrDefault(key => string.Equals(key, name, StringComparison.OrdinalIgnoreCase));
 
     private static bool RemoveCaseInsensitive(JsonObject obj, string name)
     {

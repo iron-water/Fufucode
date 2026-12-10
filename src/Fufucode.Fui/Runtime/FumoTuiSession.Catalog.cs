@@ -1,3 +1,5 @@
+using Fufucode.Core;
+using Fufucode.Core.Backend;
 using Fufucode.Core.Extensions;
 
 namespace Fufucode.Fui;
@@ -18,5 +20,17 @@ internal sealed partial class FumoTuiSession
         using var operation = BeginOperation(ct);
         var facts = await FuiHostCalls.Run(() => _remote.RuntimeAsync(operation.Token));
         return FuiRuntimeCatalogBuilder.Build(FuiRuntimeCatalogInput.From(facts, ExecutionMode == "plan"));
+    }
+
+    public async Task<string> ManageDynamicAsync(DynamicCapabilityEntry entry, DynamicCapabilityAction action, CancellationToken ct)
+    {
+        using var operation = BeginOperation(ct);
+        return await FuiHostCalls.Run(() => _remote.ManageDynamicAsync(entry.Kind, action, entry.Name, entry.Scope, operation.Token));
+    }
+
+    public async Task<ProjectTrustStatus> SetProjectTrustAsync(ProjectTrustDecision decision, CancellationToken ct)
+    {
+        using var operation = BeginOperation(ct);
+        return await FuiHostCalls.Run(() => _remote.SetProjectTrustAsync(decision, operation.Token));
     }
 }

@@ -488,6 +488,14 @@ public sealed class RemoteSession : IAsyncDisposable
     public Task<HostRuntimeFacts> RuntimeAsync(CancellationToken cancellationToken = default) =>
         Request<HostRuntimeFacts>(HostProtocol.Ops.Runtime, new HostSessionArgs(Id), cancellationToken);
 
+    public async Task<string> ManageDynamicAsync(DynamicCapabilityKind kind, DynamicCapabilityAction action,
+        string name, string scope, CancellationToken cancellationToken = default) =>
+        (await Request<HostTextResult>(HostProtocol.Ops.ManageDynamic,
+            new HostManageDynamicArgs(Id, kind, action, name, scope), cancellationToken).ConfigureAwait(false)).Text;
+
+    public Task<ProjectTrustStatus> SetProjectTrustAsync(ProjectTrustDecision decision, CancellationToken ct = default) =>
+        Request<ProjectTrustStatus>(HostProtocol.Ops.SetProjectTrust, new HostSetProjectTrustArgs(Id, decision), ct);
+
     public async Task<string?> GenerateTitleAsync(string userPrompt, string assistantReply, string? preferredModel,
         CancellationToken cancellationToken = default)
     {

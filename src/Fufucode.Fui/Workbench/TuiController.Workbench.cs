@@ -209,12 +209,7 @@ internal sealed partial class TuiController
             if (done.Lifetime.IsCancellationRequested) return;
             if (result.ProviderModels is { } providerModels && _providerSetup is { } setup)
                 setup.Models = providerModels;
-            if (result.Runtime is { } runtime)
-            {
-                _runtimeCatalog = runtime;
-                _capabilitySourceFilter = null;
-                _capabilityKindFilter = null;
-            }
+            if (result.Runtime is { } runtime) _runtimeCatalog = runtime;
             if (result.Copy is { } copy)
                 OpenCopyPicker(copy);
             else if (result.Transcript is { } transcript)

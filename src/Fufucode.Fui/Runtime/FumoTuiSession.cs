@@ -13,7 +13,7 @@ namespace Fufucode.Fui;
 /// 帧投影成 <see cref="TuiEvent"/>；审批与交互只显示发给本窗口或未指定窗口的那些。关闭代理只是退订，回合在宿主里继续。
 /// </summary>
 internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession, IChatAttachments, IFuiStructuredPromptSession,
-    IFuiPlanSession, IFuiSessionInspector, IFuiStatusProvider, IFuiRuntimeCatalogSource, IFuiProviderSession,
+    IFuiPlanSession, IFuiSessionInspector, IFuiStatusProvider, IFuiRuntimeCatalogManagement, IFuiProviderSession,
     IFuiBusyPromptSession, IFuiBusyAttachmentSession, IFuiQueueControlSession, IFuiContextNoteSession,
     IFuiSessionSyncSession, IFuiDialogSession, IFuiExtensionSession, IFuiSubagentControlSession,
     IFuiAppSettingsSession, IFuiTabSession
