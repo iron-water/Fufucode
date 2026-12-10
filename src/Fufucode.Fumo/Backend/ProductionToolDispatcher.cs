@@ -92,7 +92,7 @@ public sealed partial class ProductionToolDispatcher : IPureToolDispatcher, ICap
                 return _workspaceFiles;
 
             var files = new List<string>();
-            foreach (var (_, relative) in EnumerateDirectoryCandidates(_workspaceRoot, CandidateFilter.All, includeIgnored: false, ct))
+            foreach (var (_, relative) in EnumerateDirectoryCandidates(_workspaceRoot, null, includeIgnored: false, ct))
                 files.Add(relative);
 
             // 保持磁盘遍历顺序（每层先文件后子目录），与索引为空时的回退枚举、子目录检索一致，cursor 才不随路径漂移。

@@ -576,9 +576,9 @@ internal static class PureCSharpContractTests
             var grepIndexFile = Path.Combine(tempDir, "IndexGrep.txt");
             await File.WriteAllTextAsync(grepIndexFile, "needle one");
             var firstGrep = await dispatcher.DispatchAsync(new PureToolCall("gi1", "grep_search",
-                "{\"pattern\":\"NEEDLE\",\"glob\":\"IndexGrep.txt\",\"ignore_case\":true}"));
+                "{\"pattern\":\"NEEDLE\",\"glob\":\"IndexGrep.txt\"}"));
             checks.Check(firstGrep.Success && firstGrep.Content.Contains("needle one"),
-                "字面量检索按 ignore_case 忽略大小写并命中索引文件");
+                "字面量检索大小写不敏感并命中索引文件");
             await dispatcher.DispatchAsync(new PureToolCall("gi2", "write_file",
                 "{\"path\":\"IndexGrep.txt\",\"content\":\"needle two\"}"));
             var secondGrep = await dispatcher.DispatchAsync(new PureToolCall("gi3", "grep_search",
@@ -760,18 +760,11 @@ internal static class PureCSharpContractTests
                          grouped.Content.IndexOf("sparse.cs", StringComparison.Ordinal),
                 "命中更密集的文件排在前面（相关度排序）");
 
-            var firstPage = await dispatcher.DispatchAsync(new PureToolCall("gg2", "grep_search",
-                "{\"pattern\":\"TARGET_MARK\",\"path\":\"grouped\",\"max_matches\":1}"));
-            var marker = firstPage.Content.LastIndexOf("next_cursor: ", StringComparison.Ordinal);
-            var cursor = marker < 0
-                ? null
-                : System.Text.Json.JsonSerializer.Deserialize<string>(firstPage.Content[(marker + 13)..].Trim());
-            checks.Check(firstPage.Success && cursor is not null, "content 页满时给出 next_cursor");
-            var nextPage = await dispatcher.DispatchAsync(new PureToolCall("gg3", "grep_search",
-                "{\"pattern\":\"TARGET_MARK\",\"path\":\"grouped\",\"max_matches\":1,\"cursor\":\"" + cursor + "\"}"));
-            checks.Check(nextPage.Success && nextPage.Content.Contains("## grouped/dense.cs") &&
-                         nextPage.Content.Contains("2: TARGET_MARK"),
-                "cursor 从上次命中的下一行继续，不丢文件内剩余命中");
+            var pagedGrep = await dispatcher.DispatchAsync(new PureToolCall("gg2", "grep_search",
+                "{\"pattern\":\"TARGET_MARK\",\"path\":\"grouped\",\"offset\":1}"));
+            checks.Check(pagedGrep.Success && !pagedGrep.Content.Contains("dense.cs") &&
+                         pagedGrep.Content.Contains("sparse.cs"),
+                "offset 按文件分页，跳过已看过的文件");
 
             // ════════════════ 扩展工具组合路由 ════════════════
             var extensionTools = new ExtensionTools();
