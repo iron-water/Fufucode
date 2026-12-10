@@ -201,3 +201,42 @@ public static class SessionArchive
         (presentations.TryGetValue(record.Id, out var presentation) && presentation.Archived) ||
         archivedProjects.Contains(record.ProjectId);
 }
+
+public sealed record SessionSummaryEntry(long Length, long LastWriteTicksUtc, bool Readable, int Count, string? Preview);
+
+/// <summary>
+/// 会话日志摘要缓存（键控 (Length, LastWriteTicksUtc)）：避免每次启动后首次 /resume 重新扫描几十上百 MB 的历史 .jsonl；
+/// 任何长度或最后修改时间戳变化均立即失效并按实重扫。
+/// </summary>
+public static class SessionSummaryCache
+{
+    private const string Key = "session:summaries:v1";
+
+    public static Dictionary<string, SessionSummaryEntry> Load(DesktopMetadataStore store)
+    {
+        var json = store.GetPreference(Key);
+        if (string.IsNullOrWhiteSpace(json)) return new(StringComparer.Ordinal);
+        try
+        {
+            return JsonSerializer.Deserialize<Dictionary<string, SessionSummaryEntry>>(json) is { } map
+                ? new(map, StringComparer.Ordinal)
+                : new(StringComparer.Ordinal);
+        }
+        catch (JsonException)
+        {
+            return new(StringComparer.Ordinal);
+        }
+    }
+
+    public static void Save(DesktopMetadataStore store, IReadOnlyDictionary<string, SessionSummaryEntry> entries)
+    {
+        try
+        {
+            store.SetPreference(Key, JsonSerializer.Serialize(entries));
+        }
+        catch (Exception ex) when (ex is Microsoft.Data.Sqlite.SqliteException or IOException or UnauthorizedAccessException)
+        {
+            // 缓存写入属纯加速优化；遇并发锁表或只读数据库时静默降级，不影响 /resume 主路径。
+        }
+    }
+}

@@ -398,6 +398,19 @@ internal static class ToolCardTests
               varCard.Target.Contains("edit.ts", StringComparison.Ordinal),
             $"variable preamble expands short filename in summary (got [{varCard.Target}])");
 
+        Eq("git status", Project("run_command", """{"command":"cd C:\\Projects\\Fucode; git status"}""",
+            ToolCallStatus.Completed, "ExitCode: 0\nSTDOUT:\nclean\nSTDERR:", false, 120).Target,
+            "semicolon-separated leading cd skips redundant path");
+        Eq("dotnet test", Project("run_command", """{"command":"cd \"C:\\Projects\\Fucode\" && dotnet test"}""",
+            ToolCallStatus.Completed, "ExitCode: 0\nSTDOUT:\npassed\nSTDERR:", false, 120).Target,
+            "and-chained leading cd skips redundant path");
+        Eq("Set-Location C:\\Projects\\Fucode", Project("run_command", """{"command":"Set-Location C:\\Projects\\Fucode"}""",
+            ToolCallStatus.Completed, "ExitCode: 0\nSTDOUT:\nSTDERR:", false, 15).Target,
+            "standalone cd statement preserves itself as summary");
+        Eq("git add a && git commit -m ok", Project("run_command", """{"command":"git add a && git commit -m ok"}""",
+            ToolCallStatus.Completed, "ExitCode: 0\nSTDOUT:\nSTDERR:", false, 90).Target,
+            "non-cd && command stays intact");
+
         // 3. Hidden thinking block does not split consecutive collapsed tool calls.
         var mixedLines = new TuiLine[]
         {

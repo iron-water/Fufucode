@@ -242,9 +242,9 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
         if (!File.Exists(path)) return string.IsNullOrWhiteSpace(record.FilePath);
         try
         {
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            var parsed = PersistentSessionManager.ParseNativeMessages(stream);
-            return parsed is not null && parsed.Messages.Count == 0;
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete,
+                64 * 1024, FileOptions.SequentialScan);
+            return KernelEventLog.InspectSummary(stream).MessageCount == 0;
         }
         catch
         {
@@ -329,9 +329,9 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
             !string.Equals(Path.GetFullPath(path), Path.GetFullPath(record.FilePath), comparison) &&
             !relocatedMatch)
             throw new InvalidDataException("FUMO 会话历史路径无效。");
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-        var parsed = PersistentSessionManager.ParseNativeMessages(stream) ?? throw new InvalidDataException("FUMO 会话历史不可读。");
-        return parsed.Messages.Count != 0;
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete,
+            64 * 1024, FileOptions.SequentialScan);
+        return KernelEventLog.InspectSummary(stream).MessageCount != 0;
     }
 
     // ── 发送、队列与停止 ──────────────────────────────────────────

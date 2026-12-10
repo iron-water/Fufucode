@@ -332,11 +332,7 @@ public sealed class NativeSessionCoordinator : ISessionCoordinator
         cancellationToken.ThrowIfCancellationRequested();
         var history = _session.GetHistoryMessages();
         return Task.FromResult(new RpcResponse("fumo", "get_entries", true,
-            JsonSerializer.SerializeToElement(new
-            {
-                entries = NativeEntries.Build(history, stableIds: true),
-                leafId = NativeEntries.Leaf(history, stableIds: true),
-            }), null));
+            NativeEntries.BuildEntriesResponse(history, stableIds: true), null));
     }
 
     public Task<RpcResponse> SetSessionNameAsync(string name, CancellationToken cancellationToken = default) =>

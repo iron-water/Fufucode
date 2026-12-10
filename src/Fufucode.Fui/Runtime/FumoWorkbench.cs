@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text.Json;
 using Fufucode.Core;
 using Fufucode.Core.Backend;
@@ -352,12 +353,18 @@ internal sealed partial class FumoTuiSession
         return SessionChoices(includeMissing, allProjects, hostBusy);
     }
 
+    private sealed record UncachedSessionInspect(int CandidateIndex, string SessionId, string FilePath, long Length, long LastWriteTicksUtc);
+
+    // Cache valid & invalid .jsonl summaries by (Length, LastWriteTimeUtc.Ticks) in RAM and desktop.db so /resume avoids re-scanning unchanged multi-MB logs.
+    private static readonly ConcurrentDictionary<string, SessionSummaryEntry> SummaryCache = new(StringComparer.OrdinalIgnoreCase);
+
     private IReadOnlyList<FuiChoice> SessionChoices(bool includeMissing, bool allProjects, IReadOnlySet<string> hostBusy)
     {
         var metadata = _runtime.Metadata;
         var org = SessionOrganizationBridge.Load(metadata);
         var projects = metadata.ListProjects().ToDictionary(p => p.Id, StringComparer.Ordinal);
         var archivedProjects = ProjectArchive.LoadSet(metadata);
+        var presentations = SessionPresentation.LoadAll(metadata);
         var all = metadata.ListAllSessions();
         var byId = all.ToDictionary(s => s.Id, StringComparer.Ordinal);
         string Family(SessionRecord s)
@@ -369,39 +376,135 @@ internal sealed partial class FumoTuiSession
         var current = byId.GetValueOrDefault(Id);
         var source = allProjects || current is null ? all : all.Where(s => Family(s) == Family(current));
 
-        var items = new List<(SessionRecord Record, ProjectRecord? Proj, ProjectDisplayInfo? ProjInfo, SessionPresentation Pres, bool SameProject,
-            bool Exists, bool Readable, int Count, string? Preview, bool OtherBusy, bool IsArchived, bool IsLegacyJson)>();
-        var archivedFallback = new List<(SessionRecord Record, ProjectRecord? Proj, ProjectDisplayInfo? ProjInfo, SessionPresentation Pres, bool SameProject,
-            bool Exists, bool Readable, int Count, string? Preview, bool OtherBusy, bool IsArchived, bool IsLegacyJson)>();
+        var projectExists = new Dictionary<string, bool>(projects.Count, StringComparer.Ordinal);
+        bool ProjectDirectoryExists(ProjectRecord proj)
+        {
+            if (!projectExists.TryGetValue(proj.Id, out var exists))
+            {
+                exists = Directory.Exists(proj.Path);
+                projectExists[proj.Id] = exists;
+            }
+            return exists;
+        }
+
+        var candidates = new List<(SessionRecord Record, ProjectRecord? Proj, ProjectDisplayInfo? ProjInfo,
+            SessionPresentation Pres, bool SameProject, bool IsArchived, string JsonlPath, bool Exists,
+            SessionSummaryEntry Summary)>();
+        var uncached = new List<UncachedSessionInspect>();
+        Dictionary<string, SessionSummaryEntry>? persistedSummaries = null;
+        var persistedDirty = false;
 
         foreach (var record in source)
         {
             if (record.Backend != BackendId.NativeCSharp) continue;
             var sameProject = string.Equals(record.ProjectId, _remote.Info.ProjectId, StringComparison.Ordinal);
             projects.TryGetValue(record.ProjectId, out var proj);
-            if (allProjects && proj is not null && !Directory.Exists(proj.Path)) continue;
+            if (allProjects && proj is not null && !ProjectDirectoryExists(proj)) continue;
             var projInfo = proj is null ? null : SessionOrganizationBridge.DescribeProject(org, proj);
 
-            var pres = SessionPresentation.Load(metadata, record.Id);
+            var pres = presentations.GetValueOrDefault(record.Id) ?? new();
             var isArchived = pres.Archived || archivedProjects.Contains(record.ProjectId);
-            var (exists, readable, count, preview) = InspectSessionSummary(record);
+
+            var jsonlPath = NativeSessionFactory.SessionFilePath(_runtime.Layout, record.ProjectId, record.Id);
+            var info = new FileInfo(jsonlPath);
+            var exists = info.Exists;
+            SessionSummaryEntry summary = new(0, 0, false, 0, null);
+            if (exists)
+            {
+                var length = info.Length;
+                var ticks = info.LastWriteTimeUtc.Ticks;
+                if (SummaryCache.TryGetValue(jsonlPath, out var memCached) &&
+                    memCached.Length == length && memCached.LastWriteTicksUtc == ticks)
+                {
+                    summary = memCached;
+                }
+                else
+                {
+                    persistedSummaries ??= SessionSummaryCache.Load(metadata);
+                    if (persistedSummaries.TryGetValue(record.Id, out var diskCached) &&
+                        diskCached.Length == length && diskCached.LastWriteTicksUtc == ticks)
+                    {
+                        summary = diskCached;
+                        SummaryCache[jsonlPath] = diskCached;
+                    }
+                    else
+                    {
+                        uncached.Add(new(candidates.Count, record.Id, jsonlPath, length, ticks));
+                    }
+                }
+            }
+            else
+            {
+                SummaryCache.TryRemove(jsonlPath, out _);
+            }
+
+            candidates.Add((record, proj, projInfo, pres, sameProject, isArchived, jsonlPath, exists, summary));
+        }
+
+        if (uncached.Count == 1)
+        {
+            var u = uncached[0];
+            var inspected = InspectSessionSummaryFile(u.FilePath, u.Length, u.LastWriteTicksUtc);
+            candidates[u.CandidateIndex] = candidates[u.CandidateIndex] with { Summary = inspected };
+            (persistedSummaries ??= SessionSummaryCache.Load(metadata))[u.SessionId] = inspected;
+            persistedDirty = true;
+        }
+        else if (uncached.Count > 1)
+        {
+            var inspectedResults = new SessionSummaryEntry[uncached.Count];
+            Parallel.For(0, uncached.Count, i =>
+            {
+                var u = uncached[i];
+                inspectedResults[i] = InspectSessionSummaryFile(u.FilePath, u.Length, u.LastWriteTicksUtc);
+            });
+            persistedSummaries ??= SessionSummaryCache.Load(metadata);
+            for (var i = 0; i < uncached.Count; i++)
+            {
+                var idx = uncached[i].CandidateIndex;
+                candidates[idx] = candidates[idx] with { Summary = inspectedResults[i] };
+                persistedSummaries[uncached[i].SessionId] = inspectedResults[i];
+            }
+            persistedDirty = true;
+        }
+
+        if (persistedDirty && persistedSummaries is not null)
+        {
+            var pruned = new Dictionary<string, SessionSummaryEntry>(persistedSummaries.Count, StringComparer.Ordinal);
+            foreach (var (id, entry) in persistedSummaries)
+                if (byId.ContainsKey(id)) pruned[id] = entry;
+            SessionSummaryCache.Save(metadata, pruned);
+        }
+
+        var items = new List<(SessionRecord Record, ProjectRecord? Proj, ProjectDisplayInfo? ProjInfo, SessionPresentation Pres, bool SameProject,
+            bool Exists, bool Readable, int Count, string? Preview, bool OtherBusy, bool IsArchived, bool IsLegacyJson)>(candidates.Count);
+        var archivedFallback = new List<(SessionRecord Record, ProjectRecord? Proj, ProjectDisplayInfo? ProjInfo, SessionPresentation Pres, bool SameProject,
+            bool Exists, bool Readable, int Count, string? Preview, bool OtherBusy, bool IsArchived, bool IsLegacyJson)>();
+
+        foreach (var candidate in candidates)
+        {
+            var record = candidate.Record;
+            var pres = candidate.Pres;
+            var exists = candidate.Exists;
+            var readable = candidate.Summary.Readable;
+            var count = candidate.Summary.Count;
+            var preview = candidate.Summary.Preview;
+            var established = count > 0 || pres.HasUserMessage || !string.IsNullOrWhiteSpace(record.Name);
+
+            if (!includeMissing && record.Id != Id && (!exists || !readable || !established))
+                continue;
+
             var isLegacyJson = !exists && !string.IsNullOrWhiteSpace(record.FilePath) &&
                 record.FilePath.EndsWith(".json", StringComparison.OrdinalIgnoreCase) &&
                 File.Exists(record.FilePath);
-            var established = count > 0 || pres.HasUserMessage || !string.IsNullOrWhiteSpace(record.Name);
 
             var fumoDir = Path.Combine(_runtime.Layout.ProjectSessionsDirectory(record.ProjectId), "fumo");
             var otherBusy = record.Id != Id && (hostBusy.Contains(record.Id) || SessionTurnLock.IsBusy(fumoDir, record.Id, out _));
-            var entry = (record, proj, projInfo, pres, sameProject, exists, readable, count, preview, otherBusy, isArchived, isLegacyJson);
+            var entry = (record, candidate.Proj, candidate.ProjInfo, pres, candidate.SameProject, exists, readable, count, preview, otherBusy, candidate.IsArchived, isLegacyJson);
 
-            if (!includeMissing && record.Id != Id)
+            if (!includeMissing && record.Id != Id && candidate.IsArchived)
             {
-                if (!exists || !readable || !established) continue;
-                if (isArchived)
-                {
-                    archivedFallback.Add(entry);
-                    continue;
-                }
+                archivedFallback.Add(entry);
+                continue;
             }
 
             items.Add(entry);
@@ -480,33 +583,38 @@ internal sealed partial class FumoTuiSession
         return choices;
     }
 
-    private (bool Exists, bool Readable, int Count, string? Preview) InspectSessionSummary(SessionRecord record)
+    private static SessionSummaryEntry InspectSessionSummaryFile(string path, long length, long lastWriteTicksUtc)
     {
-        var path = NativeSessionFactory.SessionFilePath(_runtime.Layout, record.ProjectId, record.Id);
-        if (!File.Exists(path)) return (false, false, 0, null);
         try
         {
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            var parsed = PersistentSessionManager.ParseNativeMessages(stream);
-            if (parsed is null) return (true, false, 0, null);
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete,
+                64 * 1024, FileOptions.SequentialScan);
+            var parsed = KernelEventLog.InspectSummary(stream, IsPreviewContentCandidate);
             string? preview = null;
-            foreach (var message in parsed.Messages)
+            if (parsed.FirstUserText is { Length: > 0 } rawPreview)
             {
-                if (message.Role != PureAgentRole.User || string.IsNullOrWhiteSpace(message.Content)) continue;
-                if (message.Content.StartsWith("[预算提示]", StringComparison.Ordinal)) continue;
-                if (NativeCSharpChatSession.IsBackgroundNotificationNote(message.Content)) continue;
-                if (NativeCSharpChatSession.IsContextDeltaNote(message.Content)) continue;
-                var line = TerminalText.SingleLine(message.Content).Trim();
-                if (line.Length == 0) continue;
-                preview = line.Length <= 42 ? line : line[..42] + "…";
-                break;
+                var line = TerminalText.SingleLine(rawPreview).Trim();
+                if (line.Length > 0) preview = line.Length <= 42 ? line : line[..42] + "…";
             }
-            return (true, true, parsed.Messages.Count, preview);
+            var summary = new SessionSummaryEntry(length, lastWriteTicksUtc, Readable: true, parsed.MessageCount, preview);
+            SummaryCache[path] = summary;
+            return summary;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
         {
-            return (true, false, 0, null);
+            var invalid = new SessionSummaryEntry(length, lastWriteTicksUtc, Readable: false, 0, null);
+            SummaryCache[path] = invalid;
+            return invalid;
         }
+    }
+
+    private static bool IsPreviewContentCandidate(string content)
+    {
+        if (string.IsNullOrWhiteSpace(content)) return false;
+        if (content.StartsWith("[预算提示]", StringComparison.Ordinal)) return false;
+        if (NativeCSharpChatSession.IsBackgroundNotificationNote(content)) return false;
+        if (NativeCSharpChatSession.IsContextDeltaNote(content)) return false;
+        return TerminalText.SingleLine(content).Trim().Length > 0;
     }
 
     private async Task<IReadOnlyList<HostModel>> ModelsAsync(CancellationToken ct) =>

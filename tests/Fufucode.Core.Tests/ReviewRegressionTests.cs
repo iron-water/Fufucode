@@ -48,10 +48,50 @@ internal static class ReviewRegressionTests
             catch (JsonException) { Check(File.ReadAllText(corrupt) == "{ this is not json", "损坏日志报告错误，原文件留在原处"); }
 
             var valid = Path.Combine(directory, "good.json");
-            var log = new KernelEventLog(); log.Bind(valid); log.Append(new("message", Message: new(PureAgentRole.User, "hello")));
-            Check(PersistentSessionManager.LoadNativeMessages(valid) is { Messages.Count: 1 },
+            var log = new KernelEventLog(); log.Bind(valid);
+            log.Append(new("selection") { Selection = new("model-a", "off", "full", ApprovalLevel.Full) });
+            log.Append(new("message", Message: new(PureAgentRole.User, "[预算提示] ignore")));
+            log.Append(new("message", Message: new(PureAgentRole.User, "hello") { EntryId = "u1" }));
+            log.Append(new("message", Message: new(PureAgentRole.Assistant, "hi",
+                ToolCalls: [new PureToolCall("c1", "run_command", "{\"command\":\"echo 1\"}")],
+                Usage: new PureUsage(120, 10, 130, CacheReadTokens: 80, CacheWriteTokens: 10))
+            {
+                EntryId = "a1",
+                ReasoningContent = "think",
+            }));
+            Check(PersistentSessionManager.LoadNativeMessages(valid) is { Messages.Count: 3 },
                 "有效历史仍可正常读取，文件保持原位");
             Check(File.Exists(valid), "有效历史读取后原文件仍存在");
+
+            using (var fs = File.OpenRead(valid))
+            {
+                var summary = KernelEventLog.InspectSummary(fs, content => !content.StartsWith("[预算提示]", StringComparison.Ordinal));
+                Check(summary.EventCount == 4 && summary.MessageCount == 3 && summary.FirstUserText == "hello",
+                    "KernelEventLog.InspectSummary 快速统计消息并提取首条非预算提示的用户消息");
+            }
+
+            var dataDir = Path.Combine(directory, "mgr-data");
+            var projectDir = Directory.CreateDirectory(Path.Combine(directory, "proj")).FullName;
+            var mgr = new PersistentSessionManager(new AppDataLayout(dataDir));
+            mgr.SetProjectTrustDecision(projectDir, ProjectTrustDecision.Trust);
+            var projRec = mgr.Metadata.GetOrCreateProject(projectDir);
+            var sessRec = mgr.Metadata.CreateSession(projRec, "native-entries-check", BackendId.NativeCSharp);
+            var sessFile = NativeSessionFactory.SessionFilePath(mgr.Layout, projRec.Id, sessRec.Id);
+            Directory.CreateDirectory(Path.GetDirectoryName(sessFile)!);
+            File.Copy(valid, sessFile);
+            mgr.Metadata.UpdateSessionFile(sessRec.Id, sessFile);
+            var lease = mgr.ResumeAsync(sessRec.Id).GetAwaiter().GetResult();
+            try
+            {
+                var entriesResp = lease.Coordinator.QueryEntriesAsync().GetAwaiter().GetResult();
+                Check(entriesResp.Success && entriesResp.Data is { } entriesRoot &&
+                      entriesRoot.GetProperty("leafId").GetString() == "native_a1" &&
+                      entriesRoot.GetProperty("entries").GetArrayLength() == 3 &&
+                      entriesRoot.GetProperty("entries")[2].GetProperty("message").GetProperty("usage").GetProperty("input").GetInt64() == 30 &&
+                      lease.History.Entries.Count == 3,
+                    "ResumeAsync 复用已解析日志且 QueryEntries 响应正确扣除缓存 Token");
+            }
+            finally { lease.DisposeAsync().AsTask().GetAwaiter().GetResult(); }
         }
         finally
         {

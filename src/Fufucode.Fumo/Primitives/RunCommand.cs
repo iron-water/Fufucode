@@ -34,7 +34,7 @@ public sealed partial class ProductionToolDispatcher
                         "items": { "type": "string" },
                         "description": "配合 escalate 使用：建议人类按本会话复用的简单命令词元前缀（如 [\"git\", \"pull\"]）；须与 command 开头一致，复合命令与嵌套解释器不会复用"
                     },
-                    "command": { "type": "string" },
+                    "command": { "type": "string", "description": "要执行的命令；默认已在当前工作区根目录运行，无需前缀 cd（仅在需更换目录时用 cwd）" },
                     "description": { "type": "string", "description": "用自然语言说明这条命令做什么（例如“运行离线回归测试”），人类审批与审计时展示；不要重复命令原文" },
                     "cwd": { "type": "string", "description": "起始目录，相对路径按工作区解析；工作区外的目录需用户授权" },
                     "shell": { "type": "string", "enum": ["pwsh", "powershell", "cmd", "git-bash", "sh", "bash"], "description": "省略时用系统提示中的默认 shell；只在需要其他语法时指定" },

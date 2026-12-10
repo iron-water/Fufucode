@@ -278,15 +278,14 @@ public sealed partial class PersistentSessionManager
             Diagnostics.StartupProbe.Mark("native.history.begin", File.Exists(file) ? "loading saved history" : "no saved history");
             if (File.Exists(file))
             {
-                var saved = LoadNativeMessages(file);
-                if (saved is not null)
+                // NativeSessionFactory.Create 已在 Bind 时解析过该文件，直接从内存事件日志投影，避免二次解析整份 JSONL。
+                var savedMessages = chat.GetHistoryMessages();
+                if (savedMessages.Count > 0)
                 {
-                    if (saved.Messages.Count > 0)
-                    {
-                        history.ApplyEntries(NativeEntries.Build(saved.Messages, stableIds: true), leaf: NativeEntries.Leaf(saved.Messages, stableIds: true), replace: true);
-                        interrupted |= saved.Messages[^1].Role == PureAgentRole.User;
-                        if (interrupted) chat.MarkInterrupted();
-                    }
+                    history.ApplyEntries(NativeEntries.Build(savedMessages, stableIds: true),
+                        leaf: NativeEntries.Leaf(savedMessages, stableIds: true), replace: true);
+                    interrupted |= savedMessages[^1].Role == PureAgentRole.User;
+                    if (interrupted) chat.MarkInterrupted();
                 }
                 chat.SyncDiskWatermark();
             }

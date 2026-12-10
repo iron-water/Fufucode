@@ -1195,7 +1195,7 @@ internal static class ToolCallProjection
 
         if (statements.Count > 0)
         {
-            var primary = statements[0];
+            var primary = SelectPrimaryCommandStatement(statements);
             if (hereBodyLines > 0 && statements.Count == 1 && hereVarName is null)
                 return TerminalText.SingleLine($"{primary} (脚本 {hereBodyLines} 行)").Trim();
             return TerminalText.SingleLine(primary).Trim();
@@ -1246,6 +1246,72 @@ internal static class ToolCallProjection
             return true;
         }
         return false;
+    }
+
+    private static string SelectPrimaryCommandStatement(List<string> statements)
+    {
+        foreach (var candidate in statements)
+        {
+            var stripped = StripLeadingDirectoryChangePrefixes(candidate);
+            if (stripped.Length > 0 && !IsPureDirectoryChangeStatement(stripped))
+                return stripped;
+        }
+        return statements[0];
+    }
+
+    private static string StripLeadingDirectoryChangePrefixes(string stmt)
+    {
+        var current = stmt.Trim();
+        while (current.Length > 0)
+        {
+            if (!TryFindDirectoryChangeEnd(current, out var sepIndex)) break;
+            if (sepIndex < 0) return current;
+            var rest = current[sepIndex..].Trim();
+            if (rest.Length == 0) return current;
+            current = rest;
+        }
+        return current;
+    }
+
+    private static bool IsPureDirectoryChangeStatement(string stmt) =>
+        TryFindDirectoryChangeEnd(stmt, out var sepIndex) && sepIndex < 0;
+
+    private static bool TryFindDirectoryChangeEnd(string stmt, out int nextCommandStart)
+    {
+        nextCommandStart = -1;
+        var span = stmt.AsSpan().TrimStart();
+        var matched = false;
+        foreach (var verb in (ReadOnlySpan<string>)["cd ", "cd\t", "chdir ", "chdir\t", "Set-Location ", "Set-Location\t", "Push-Location ", "Push-Location\t", "pushd ", "pushd\t"])
+        {
+            if (span.StartsWith(verb, StringComparison.OrdinalIgnoreCase))
+            {
+                matched = true;
+                break;
+            }
+        }
+        if (!matched) return false;
+
+        char quote = '\0';
+        for (var i = 0; i < span.Length; i++)
+        {
+            var ch = span[i];
+            if (quote != '\0')
+            {
+                if (ch == quote && (quote == '\'' || i == 0 || span[i - 1] != '`')) quote = '\0';
+                continue;
+            }
+            if (ch is '\'' or '"') { quote = ch; continue; }
+            if (i + 1 < span.Length && ((ch == '&' && span[i + 1] == '&') || (ch == '|' && span[i + 1] == '|')))
+            {
+                var rest = span[(i + 2)..].TrimStart();
+                if (rest.Length > 0)
+                {
+                    nextCommandStart = stmt.Length - rest.Length;
+                    return true;
+                }
+            }
+        }
+        return true;
     }
 
     private static bool IsBoilerplateCommandLine(string stmt) =>

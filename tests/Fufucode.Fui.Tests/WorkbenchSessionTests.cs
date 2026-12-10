@@ -512,6 +512,31 @@ internal static class WorkbenchSessionTests
                     SessionPresentation.Save(metadata, recId,
                         SessionPresentation.Load(metadata, recId) with { Archived = false });
             }
+
+            // Cached /resume summary invalidates cleanly when a session log grows or becomes corrupted.
+            Type("/resume"); Press(ConsoleKey.Enter, ctrl: true);
+            await WaitFor(v => v.Overlay?.Title == "恢复会话与分支树");
+            var beforeCountChoice = ui.View().Overlay!.Items.First(i => i.Value == grandchild.Id);
+            Check(beforeCountChoice.Detail is not null && beforeCountChoice.Detail.Contains("条消息", StringComparison.Ordinal),
+                "/resume fast inspector reports message count for valid session");
+            Press(ConsoleKey.Escape);
+
+            var grandchildPath = NativeSessionFactory.SessionFilePath(new AppDataLayout(dataRoot), metadata.GetSession(grandchild.Id).ProjectId, grandchild.Id);
+            var originalBytes = File.ReadAllBytes(grandchildPath);
+            try
+            {
+                File.AppendAllText(grandchildPath, "{ corrupt tail\n");
+                Type("/resume all"); Press(ConsoleKey.Enter, ctrl: true);
+                await WaitFor(v => v.Overlay?.Title == "恢复会话（全部项目含空/归档）");
+                var corruptedChoice = ui.View().Overlay!.Items.First(i => i.Value == grandchild.Id);
+                Check(corruptedChoice.Detail is not null && corruptedChoice.Detail.Contains("历史不可读", StringComparison.Ordinal),
+                    "/resume summary cache invalidates when underlying log changes and still flags corruption");
+                Press(ConsoleKey.Escape);
+            }
+            finally
+            {
+                File.WriteAllBytes(grandchildPath, originalBytes);
+            }
         }
         finally { await ui.FinishAsync(); }
     }

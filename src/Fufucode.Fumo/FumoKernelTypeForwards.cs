@@ -54,6 +54,7 @@ using System.Runtime.CompilerServices;
 [assembly: TypeForwardedTo(typeof(global::Fufucode.Core.Backend.KernelEvent))]
 [assembly: TypeForwardedTo(typeof(global::Fufucode.Core.Backend.KernelEventLog))]
 [assembly: TypeForwardedTo(typeof(global::Fufucode.Core.Backend.KernelHost))]
+[assembly: TypeForwardedTo(typeof(global::Fufucode.Core.Backend.KernelLogSummary))]
 [assembly: TypeForwardedTo(typeof(global::Fufucode.Core.Backend.KernelParameters))]
 [assembly: TypeForwardedTo(typeof(global::Fufucode.Core.Backend.KernelPathResolver))]
 [assembly: TypeForwardedTo(typeof(global::Fufucode.Core.Backend.KernelPermissions))]
