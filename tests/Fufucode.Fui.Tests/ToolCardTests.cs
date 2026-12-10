@@ -20,6 +20,7 @@ internal static class ToolCardTests
         BoundedOutput();
         Layout();
         EventProjection();
+        HistoryOutcomeReplay();
         CommandRenderingOverhaul();
         SubagentNotificationCards();
     }
@@ -144,6 +145,15 @@ internal static class ToolCardTests
             "plain command output never fabricates split streams");
         Check(!plain.Stats.Any(stat => stat.StartsWith("退出码", StringComparison.Ordinal)),
             "plain command output never fabricates an exit code");
+
+        var nonzeroCompleted = Project("run_command", args, ToolCallStatus.Completed,
+            "ExitCode: -532462766 (0xE0434352)\nSTDOUT:\n\nSTDERR:\nUnhandled exception", false);
+        Eq("完成", nonzeroCompleted.StatusLabel, "command non-zero exit keeps completed status");
+        Check(!nonzeroCompleted.IsError, "command non-zero exit is not marked tool error");
+        Check(nonzeroCompleted.Stats.Contains("退出码 -532462766"), "negative exit code extracted to collapsed stats");
+        Check(nonzeroCompleted.Sections.Any(section => section.Title == "ExitCode" &&
+            section.Lines.Any(line => line.Text == "-532462766 (0xE0434352)" && line.Ink == Ink.ToolWarn)),
+            "completed non-zero command exit code highlights with ToolWarn instead of Error");
     }
 
     private static void StreamingJsonAndSanitization()
@@ -304,6 +314,65 @@ internal static class ToolCardTests
         Eq(ToolCallStatus.Completed, finished.Tool!.Status, "BlockFinished supplies terminal status");
         Eq("alpha", finished.Tool.Output, "BlockFinished supplies exact output");
         Eq<long?>(12L, finished.Tool.DurationMs, "BlockFinished supplies reported duration");
+    }
+
+    private static void HistoryOutcomeReplay()
+    {
+        var call1 = new PureToolCall("tc-fail-plain", "edit_file", """{"path":"a.cs"}""");
+        var call2 = new PureToolCall("tc-cancel-plain", "run_command", """{"command":"sleep 10"}""");
+        var call3 = new PureToolCall("tc-nonzero", "run_command", """{"command":"dotnet test"}""");
+        var events = new KernelEvent[]
+        {
+            new("message", Message: new PureAgentMessage(PureAgentRole.User, "check history")),
+            new("message", Message: new PureAgentMessage(PureAgentRole.Assistant, "", ToolCalls: [call1, call2, call3])),
+            // Old persisted events had no ToolIsError on message, only on KernelEvent.Result!
+            new("result", Call: call1, Result: new PureToolResult(call1.Id, false, "文件不存在：'a.cs'。")),
+            new("message", Message: new PureAgentMessage(PureAgentRole.Tool, "文件不存在：'a.cs'。", ToolCallId: call1.Id)),
+            new("result", Call: call2, Result: new PureToolResult(call2.Id, false, "命令已被用户中断。") { Cancelled = true }),
+            new("message", Message: new PureAgentMessage(PureAgentRole.Tool, "命令已被用户中断。", ToolCallId: call2.Id)),
+            new("result", Call: call3, Result: new PureToolResult(call3.Id, true, "ExitCode: 1\nSTDOUT:\nfailed test\nSTDERR:") { ExitCode = 1 }),
+            new("message", Message: new PureAgentMessage(PureAgentRole.Tool, "ExitCode: 1\nSTDOUT:\nfailed test\nSTDERR:", ToolCallId: call3.Id)),
+        };
+
+        var transcript = ContextRenderer.Transcript(events);
+        var entriesJson = JsonSerializer.Serialize(new
+        {
+            entries = new object[]
+            {
+                new { id = "native_u1", parentId = (string?)null, type = "message", message = new { role = "user", content = new object[] { new { type = "text", text = "check history" } } } },
+                new
+                {
+                    id = "native_" + transcript[1].EntryId,
+                    parentId = "native_u1",
+                    type = "message",
+                    message = new
+                    {
+                        role = "assistant",
+                        content = new object[]
+                        {
+                            new { type = "toolCall", id = call1.Id, name = call1.Name, arguments = new { path = "a.cs" } },
+                            new { type = "toolCall", id = call2.Id, name = call2.Name, arguments = new { command = "sleep 10" } },
+                            new { type = "toolCall", id = call3.Id, name = call3.Name, arguments = new { command = "dotnet test" } },
+                        }
+                    }
+                },
+                new { id = "native_" + transcript[2].EntryId, parentId = "native_" + transcript[1].EntryId, type = "message", message = new { role = "toolResult", toolCallId = call1.Id, isError = true, content = new object[] { new { type = "text", text = "文件不存在：'a.cs'。" } } } },
+                new { id = "native_" + transcript[3].EntryId, parentId = "native_" + transcript[2].EntryId, type = "message", message = new { role = "toolResult", toolCallId = call2.Id, isError = true, cancelled = true, content = new object[] { new { type = "text", text = "命令已被用户中断。" } } } },
+                new { id = "native_" + transcript[4].EntryId, parentId = "native_" + transcript[3].EntryId, type = "message", message = new { role = "toolResult", toolCallId = call3.Id, isError = false, content = new object[] { new { type = "text", text = "ExitCode: 1\nSTDOUT:\nfailed test\nSTDERR:" } } } },
+            },
+            leafId = "native_" + transcript[4].EntryId,
+        });
+        using var entriesDoc = JsonDocument.Parse(entriesJson);
+        var history = new SessionHistory();
+        history.ApplyEntriesResponse(entriesDoc.RootElement, replace: true);
+        var (lines, _) = FumoEventProjection.ReadHistoryWithSources(history, transcript, sessionFilePath: null);
+        var tools = lines.Where(l => l.Tool is not null).Select(l => l.Tool!).ToArray();
+        Eq(3, tools.Length, "all three tool calls projected from transcript");
+        Eq(ToolCallStatus.Failed, tools[0].Status, "failed tool without <tool_use_error> prefix stays Failed on resume");
+        Check(tools[0].IsErrorOutput, "failed tool keeps IsErrorOutput on resume");
+        Eq(ToolCallStatus.Cancelled, tools[1].Status, "cancelled tool stays Cancelled on resume");
+        Eq(ToolCallStatus.Completed, tools[2].Status, "non-zero exit command stays Completed on resume");
+        Check(!tools[2].IsErrorOutput, "non-zero exit command is not marked IsErrorOutput on resume");
     }
 
     private static void CommandRenderingOverhaul()

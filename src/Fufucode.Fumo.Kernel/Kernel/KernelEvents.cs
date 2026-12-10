@@ -18,6 +18,9 @@ public sealed record KernelEvent(string Kind, PureAgentMessage? Message = null, 
     public GenerationFrame? Frame { get; init; }
     public SessionSelection? Selection { get; init; }
     public IReadOnlyList<PureAgentMessage>? View { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public DateTimeOffset? Timestamp { get; init; }
 }
 
 public sealed record GenerationFrame(string? Model, string? Reasoning, IReadOnlyList<string> Names,
@@ -55,7 +58,8 @@ public sealed partial class KernelEventLog : IKernelEventLog
             entry = entry with { Sequence = _events.Count + 1L, Generation = entry.Generation != 0 ? entry.Generation : CurrentGeneration,
                 Checkpoint = entry.Checkpoint ?? CurrentCheckpoint, RulesVersion = RulesStamp?.Invoke() ?? entry.RulesVersion,
                 ToolsVersion = ToolVersion(entry), Usage = entry.Usage ?? entry.Message?.Usage,
-                Cost = entry.Cost ?? entry.Usage?.Cost ?? entry.Message?.Usage?.Cost };
+                Cost = entry.Cost ?? entry.Usage?.Cost ?? entry.Message?.Usage?.Cost,
+                Timestamp = entry.Timestamp ?? DateTimeOffset.UtcNow };
             Persist(entry);
             _events.Add(entry);
             foreach (var listener in _listeners) listener.TryWrite(entry);

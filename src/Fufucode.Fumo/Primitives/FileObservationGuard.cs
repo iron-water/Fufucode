@@ -65,7 +65,56 @@ public sealed partial class ProductionToolDispatcher
             ClearObservedFiles();
             return;
         }
-        if (!string.Equals(call.Name, "read_file", StringComparison.Ordinal)) return;
+        if (TryExtractObservedPath(call, out var resolved))
+            RecordObservedFile(resolved!);
+    }
+
+    /// <summary>
+    /// 会话恢复/磁盘同步时重放历史已执行的文件读写事件：
+    /// 仅当目标文件自该次会话事件之后未被外部修改（磁盘 mtime 不晚于事件时间戳）时恢复已读记录，
+    /// 避免每次恢复会话都重复报错“本会话尚未读取”，同时绝不掩盖会话休眠期间的外部篡改。
+    /// </summary>
+    public void ReplayObservedEvents(IReadOnlyList<KernelEvent> events)
+    {
+        if (!EnforceReadBeforeEdit || events.Count == 0) return;
+        var latest = new Dictionary<string, DateTimeOffset>(
+            OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        foreach (var ev in events)
+        {
+            if (ev.Call is not { } call) continue;
+            if (WorkspaceTimeline.IsRestoreCall(call))
+            {
+                latest.Clear();
+                ClearObservedFiles();
+                continue;
+            }
+            if (ev.Kind is not ("result" or "executed") || ev.Result is not { Success: true } || ev.Timestamp is not { } observedAt) continue;
+            if (TryExtractObservedPath(call, out var resolved))
+            {
+                var full = Path.GetFullPath(resolved!, _workspaceRoot);
+                var real = ResolveRealPath(full);
+                latest[real] = observedAt;
+            }
+        }
+        foreach (var (real, observedAt) in latest)
+        {
+            try
+            {
+                var info = new FileInfo(real);
+                if (!info.Exists) continue;
+                if (info.LastWriteTimeUtc <= observedAt.UtcDateTime.AddSeconds(2))
+                    RecordObservedFile(real);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+            {
+            }
+        }
+    }
+
+    private bool TryExtractObservedPath(PureToolCall call, out string? resolved)
+    {
+        resolved = null;
+        if (call.Name is not ("read_file" or "write_file" or "edit_file")) return false;
         try
         {
             using var doc = JsonDocument.Parse(call.ArgumentsJson);
@@ -73,13 +122,16 @@ public sealed partial class ProductionToolDispatcher
                 !doc.RootElement.TryGetProperty("path", out var pathElem) ||
                 pathElem.ValueKind != JsonValueKind.String ||
                 pathElem.GetString() is not { Length: > 0 } rawPath)
-                return;
-            var (relPath, _) = SplitReadSelector(rawPath);
-            var resolved = ResolveReadablePath(relPath, _workspaceRoot, out _);
-            if (resolved is not null) RecordObservedFile(resolved);
+                return false;
+            var path = string.Equals(call.Name, "read_file", StringComparison.Ordinal)
+                ? SplitReadSelector(rawPath).Path
+                : rawPath;
+            resolved = ResolveReadablePath(path, _workspaceRoot, out _);
+            return resolved is not null;
         }
         catch (JsonException)
         {
+            return false;
         }
     }
 

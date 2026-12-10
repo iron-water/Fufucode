@@ -133,6 +133,18 @@ public sealed record PureAgentMessage(
     /// <summary>本轮模型在服务端执行的原生联网搜索记录（仅用于展示与历史回放，不作为客户端工具调用）。</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<PureWebSearchEvent>? WebSearches { get; init; }
+
+    /// <summary>工具调用是否失败（仅 <see cref="PureAgentRole.Tool"/> 使用；旧日志缺省时由前端兼容推断）。</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public bool? ToolIsError { get; init; }
+
+    /// <summary>工具调用是否被中断/取消（仅 <see cref="PureAgentRole.Tool"/> 使用）。</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public bool? ToolCancelled { get; init; }
+
+    /// <summary>命令类工具执行进程的真实退出码（仅 <see cref="PureAgentRole.Tool"/> 使用）。</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public int? ToolExitCode { get; init; }
 }
 
 /// <summary>一次模型响应的用量（未知字段保持 null，不补零）。</summary>
@@ -170,6 +182,10 @@ public sealed record PureToolResult(string Id, bool Success, string Content)
 {
     public bool Detached { get; init; }
     public bool Cancelled { get; init; }
+
+    /// <summary>命令执行进程的真实退出码；仅当进程正常启动并退出时填写，与工具是否成功执行区分开。</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public int? ExitCode { get; init; }
 
     /// <summary>工具返回的多模态图片块（如 <c>read_file</c> 读图片）；落盘时由事件存储自动外置到 <c>.assets/</c>。</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]

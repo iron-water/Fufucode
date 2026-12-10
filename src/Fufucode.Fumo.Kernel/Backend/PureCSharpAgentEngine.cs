@@ -237,7 +237,11 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
             history.RemoveRange(start, end - start);
             foreach (var call in message.ToolCalls)
                 history.Insert(++i, answers.GetValueOrDefault(call.Id) ?? new(PureAgentRole.Tool,
-                    "<tool_use_error>canceled before completion</tool_use_error>", ToolCallId: call.Id));
+                    "<tool_use_error>canceled before completion</tool_use_error>", ToolCallId: call.Id)
+                {
+                    ToolIsError = true,
+                    ToolCancelled = true,
+                });
         }
     }
 
@@ -255,7 +259,11 @@ public sealed partial class PureCSharpAgentEngine : IObservablePureCSharpAgentEn
             throw new InvalidDataException("工具调用批次历史失序，拒绝继续写入。");
         foreach (var call in assistant.ToolCalls.Skip(answered))
         {
-            var message = new PureAgentMessage(PureAgentRole.Tool, "<tool_use_error>canceled before completion</tool_use_error>", ToolCallId: call.Id);
+            var message = new PureAgentMessage(PureAgentRole.Tool, "<tool_use_error>canceled before completion</tool_use_error>", ToolCallId: call.Id)
+            {
+                ToolIsError = true,
+                ToolCancelled = true,
+            };
             Events.Append(new("message", Message: message));
             _history.Add(message);
         }

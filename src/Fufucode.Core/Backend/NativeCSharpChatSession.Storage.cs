@@ -68,6 +68,8 @@ public sealed partial class NativeCSharpChatSession
             if (_engine is not PureCSharpAgentEngine kernel) return false;
             kernel.Events.Refresh();
             kernel.RefreshView();
+            if (kernel.Primitives is ProductionToolDispatcher syncedPrimitives)
+                syncedPrimitives.ReplayObservedEvents(kernel.Events.Read());
             _stablePrompt = kernel.GetState().History?.FirstOrDefault(m => m.Role == PureAgentRole.System)?.Content;
             // 恢复的历史里已经带着各段落内容，_contextSections 却是空的。
             // 不武装的话，首轮会把技能/MCP/子代理/工作区全当成“新增”重复注入一遍。

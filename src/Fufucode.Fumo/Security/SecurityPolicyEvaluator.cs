@@ -30,16 +30,15 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
     }
     private SecurityDecision Evaluate(PureToolCall call, SecuritySettings s)
     {
-        // 无 OS 沙箱时只能拦截直接写入私有数据目录的明确路径；不把词法检查宣传为进程隔离。
-        if (Describe(call.Name).Effects.HasFlag(ToolEffect.Execute))
+        // 无 OS 沙箱时在开启安全中心后拦截命令直接引用内核私有数据目录；关闭安全中心时不误伤只读检查与环境变量名。
+        if (s.Enabled && Describe(call.Name).Effects.HasFlag(ToolEffect.Execute))
         {
             using var args = JsonDocument.Parse(call.ArgumentsJson);
             if (args.RootElement.TryGetProperty("command", out var text) && text.ValueKind == JsonValueKind.String)
             {
                 var normalized = text.GetString()!.Replace('\\', '/');
                 var data = Path.GetDirectoryName(store.FilePath)!.Replace('\\', '/').TrimEnd('/');
-                if (normalized.Contains(data + "/", OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal) ||
-                    normalized.Contains("FUFUCODE_DATA_ROOT", StringComparison.OrdinalIgnoreCase))
+                if (normalized.Contains(data + "/", OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
                     return new(SecurityAction.Deny, "kernel-data", "命令直接引用内核私有数据目录。");
             }
         }
@@ -111,20 +110,32 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
 
     private SecurityDecision EvaluateTool(PureToolCall call, SecuritySettings s)
     {
-        if (!s.Enabled && ManagedWorkspaceRoot is null) return new(SecurityAction.Allow, "policy", "安全中心已关闭。");
         using var doc = JsonDocument.Parse(call.ArgumentsJson);
         var args = doc.RootElement;
         if (args.ValueKind != JsonValueKind.Object) return new(SecurityAction.Deny, "arguments", "工具参数必须是对象。");
-        var decisions = new List<SecurityDecision>();
         var descriptor = Describe(call.Name);
+        if (!s.Enabled && ManagedWorkspaceRoot is null)
+        {
+            if (descriptor.ChangesWorkspace && descriptor.PathArgument is { } writePathKey)
+            {
+                var rawPath = args.TryGetProperty(writePathKey, out var wp) ? wp.GetString() ?? "." : ".";
+                if (FileAction(rawPath, "write", s) == SecurityAction.Deny)
+                    return new(SecurityAction.Deny, "kernel-data", DescribeFileDenial(rawPath, "write"));
+            }
+            return new(SecurityAction.Allow, "policy", "安全中心已关闭。");
+        }
+        var decisions = new List<SecurityDecision>();
         bool builtin = descriptor.Trust != TrustTier.External;
         if (descriptor.PathArgument is { } pathKey)
         {
             var path = args.TryGetProperty(pathKey, out var p) ? p.GetString() ?? "." : ".";
             // read_file permits path:line selectors; protect the underlying path as well.
             if (descriptor.LineSelector) path = Regex.Replace(path, @":-?\d+(?:[-+,\d]*)$", "");
-            decisions.Add(new(FileAction(path, descriptor.ChangesWorkspace ? "write" : "read", s),
-                "file", "文件访问规则"));
+            var operation = descriptor.ChangesWorkspace ? "write" : "read";
+            var action = FileAction(path, operation, s);
+            decisions.Add(new(action,
+                action == SecurityAction.Deny && IsPrivateDataPath(path) ? "kernel-data" : "file",
+                action == SecurityAction.Deny ? DescribeFileDenial(path, operation) : "文件访问规则"));
         }
         if (!s.Enabled)
             return decisions.FirstOrDefault() ?? new(SecurityAction.Allow, "policy", "安全中心已关闭。");
@@ -199,10 +210,7 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
             }
             if (!IsManagedSource(full) || !IsManagedSource(real)) return SecurityAction.Deny;
         }
-        var dataRoot = RealPath(Path.GetDirectoryName(store.FilePath)!);
-        bool IsPrivate(string candidate) => string.Equals(candidate, dataRoot, StringComparison.OrdinalIgnoreCase) ||
-            candidate.StartsWith(Path.TrimEndingDirectorySeparator(dataRoot) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
-        var isPrivate = ManagedWorkspaceRoot is null && (IsPrivate(full) || IsPrivate(real));
+        var isPrivate = IsPrivateDataPath(path, full, real);
         // 内核私有数据目录的写/删始终拒绝（不可关底线，防止篡改策略与会话库）；关闭安全策略时放行读取。
         if (isPrivate && (settings.Enabled || operation is "write" or "delete")) return SecurityAction.Deny;
         if (!settings.Enabled) return SecurityAction.Allow;
@@ -223,6 +231,42 @@ public sealed class SecurityPolicyEvaluator(SecurityPolicyStore store, string wo
         var literal = Match(full); var target = Match(real);
         if (literal == SecurityAction.Deny || target == SecurityAction.Deny) return SecurityAction.Deny;
         return literal == SecurityAction.Ask || target == SecurityAction.Ask ? SecurityAction.Ask : SecurityAction.Allow;
+    }
+
+    internal string DescribeFileDenial(string path, string operation)
+    {
+        try
+        {
+            if (IsPrivateDataPath(path))
+                return operation is "write" or "delete" ? "内核私有数据目录不可写入/删除。" : "内核私有数据目录受保护。";
+            if (ManagedWorkspaceRoot is { } managed)
+            {
+                var full = Path.GetFullPath(path, workspaceRoot);
+                var real = RealPath(full);
+                bool InManaged(string candidate)
+                {
+                    var relative = Path.GetRelativePath(managed, candidate);
+                    return !Path.IsPathRooted(relative) && relative != ".." &&
+                        !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal) &&
+                        !relative.Split(Path.DirectorySeparatorChar).Contains(".git", StringComparer.OrdinalIgnoreCase);
+                }
+                if (!InManaged(full) || !InManaged(real))
+                    return "受管工作树会话仅限访问工作树内文件。";
+            }
+        }
+        catch { }
+        return "文件访问规则";
+    }
+
+    private bool IsPrivateDataPath(string path, string? resolvedFull = null, string? resolvedReal = null)
+    {
+        if (ManagedWorkspaceRoot is not null) return false;
+        var full = resolvedFull ?? Path.GetFullPath(path, workspaceRoot);
+        var real = resolvedReal ?? RealPath(full);
+        var dataRoot = RealPath(Path.GetDirectoryName(store.FilePath)!);
+        bool IsPrivate(string candidate) => string.Equals(candidate, dataRoot, StringComparison.OrdinalIgnoreCase) ||
+            candidate.StartsWith(Path.TrimEndingDirectorySeparator(dataRoot) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+        return IsPrivate(full) || IsPrivate(real);
     }
 
     // A relative rule applies to the candidate's contents, even when the worktree is stored under AppData.

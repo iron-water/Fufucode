@@ -80,7 +80,7 @@ internal static class Case18SubagentEvidenceTests
             var recheck = await Call(parent, new { workspace = "worktree", prompt = "retest", baseRef = id });
             var log = await Read(parent, JobId(recheck), "commands");
             var verified = recheck.Success && Field(recheck.Content, "baseHead") == head && moved != head &&
-                           log.Contains(head) && log.Contains("#1 failed") && log.Contains("#2 ok") && log.Contains("ExitCode: 0");
+                           log.Contains(head) && log.Contains("#1 ok") && log.Contains("ExitCode: 1") && log.Contains("#2 ok") && log.Contains("ExitCode: 0");
             if (!verified) Console.Error.WriteLine(recheck.Content + "\n" + log);
             checks.Check(verified, "baseRef forks original baseline where fixture fails before patch and passes after patch");
             checks.Check(Git(root, "rev-parse", "HEAD").Trim() == moved && await File.ReadAllTextAsync(parentAnswer) == "unfixed\n",

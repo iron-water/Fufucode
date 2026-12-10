@@ -238,7 +238,10 @@ public sealed class NativeAgentLoop
                     var failRes = new PureToolResult(call.Id, false, "当前未配置工具调度器，无法执行工具。");
                     allToolResults.Add(failRes);
                     options.OnToolCompleted?.Invoke(call, failRes);
-                    var failMsg = new PureAgentMessage(PureAgentRole.Tool, failRes.Content, ToolCallId: call.Id);
+                    var failMsg = new PureAgentMessage(PureAgentRole.Tool, failRes.Content, ToolCallId: call.Id)
+                    {
+                        ToolIsError = true,
+                    };
                     conversationHistory.Add(failMsg);
                     options.OnMessageAppended?.Invoke(failMsg);
                 }
@@ -258,7 +261,12 @@ public sealed class NativeAgentLoop
                     var toolImages = result.Images is { Count: > 0 } imgs ? imgs : null;
                     var toolMsg = new PureAgentMessage(PureAgentRole.Tool,
                         PruneToolResult(result.Content, options.Parameters, sequence, descriptor.MaxResultChars),
-                        ToolCallId: call.Id, Images: toolImages);
+                        ToolCallId: call.Id, Images: toolImages)
+                    {
+                        ToolIsError = !result.Success,
+                        ToolCancelled = result.Cancelled ? true : null,
+                        ToolExitCode = result.ExitCode,
+                    };
                     conversationHistory.Add(toolMsg);
                     options.OnMessageAppended?.Invoke(toolMsg);
                 }

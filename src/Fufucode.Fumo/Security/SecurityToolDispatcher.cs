@@ -94,7 +94,13 @@ public sealed class SecurityToolDispatcher : IGuardedToolDispatcher
         catch (SecurityPolicyException) { return new(call.Id, false, "安全策略读取失败，工具结果已隐藏。"); }
         catch (OperationCanceledException) { throw; }
         catch (Exception ex)
-        { return new(call.Id, false, "安全执行失败（" + ex.GetType().Name + "），工具结果已隐藏。"); }
+        {
+            var settings = Evaluator.Store.Current;
+            var detail = settings.Enabled && settings.SensitiveDataProtectionEnabled
+                ? SecurityContentScanner.Redact(ex.Message, settings)
+                : ex.Message;
+            return new(call.Id, false, $"工具执行异常（{ex.GetType().Name}）：{detail}");
+        }
     }
 
     /// <summary>筛整份结果再取预览/分页，避免从规则命中区间中途切片绕过保护。使用当前策略。</summary>

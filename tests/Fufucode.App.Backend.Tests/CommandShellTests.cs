@@ -95,14 +95,14 @@ internal static class CommandShellTests
             };
 
             var ok = await Run(echo);
-            checks.Check(ok.Success && ok.Content.StartsWith("ExitCode: 0", StringComparison.Ordinal) && ok.Content.Contains("中文输出✓"),
+            checks.Check(ok.Success && ok.ExitCode == 0 && ok.Content.StartsWith("ExitCode: 0", StringComparison.Ordinal) && ok.Content.Contains("中文输出✓"),
                 $"{kind.Id}：UTF-8 中文输出不乱码且退出码 0");
             var native = await Run(failNative);
-            checks.Check(!native.Success && native.Content.StartsWith("ExitCode: 7", StringComparison.Ordinal),
-                $"{kind.Id}：外部程序失败时透传其退出码");
+            checks.Check(native.Success && native.ExitCode == 7 && native.Content.StartsWith("ExitCode: 7", StringComparison.Ordinal),
+                $"{kind.Id}：外部程序非零退出时透传退出码且不误报工具失败");
             var explicitExit = await Run(failExplicit);
-            checks.Check(!explicitExit.Success && explicitExit.Content.StartsWith("ExitCode: 5", StringComparison.Ordinal),
-                $"{kind.Id}：显式 exit 生效");
+            checks.Check(explicitExit.Success && explicitExit.ExitCode == 5 && explicitExit.Content.StartsWith("ExitCode: 5", StringComparison.Ordinal),
+                $"{kind.Id}：显式 exit 生效且保留退出码");
             var quotes = await Run(quoted);
             checks.Check(quotes.Success && quotes.Content.Contains("a  b") && quotes.Content.Contains("c\"d"),
                 $"{kind.Id}：命令中的引号与连续空格原样传递");
@@ -110,9 +110,9 @@ internal static class CommandShellTests
             if (kind.Family == CommandShellFamily.PowerShell)
             {
                 var cmdlet = await Run("Get-Item -LiteralPath './definitely-missing-file'");
-                checks.Check(!cmdlet.Success && cmdlet.Content.StartsWith("ExitCode: 1", StringComparison.Ordinal) &&
+                checks.Check(cmdlet.Success && cmdlet.ExitCode == 1 && cmdlet.Content.StartsWith("ExitCode: 1", StringComparison.Ordinal) &&
                              cmdlet.Content.Contains("definitely-missing-file"),
-                    $"{kind.Id}：cmdlet 出错时退出码 1 且错误进入输出");
+                    $"{kind.Id}：cmdlet 出错时退出码 1、错误进入输出且不标为工具失败");
                 var recovered = await Run("cmd.exe /c exit 3; Write-Output after");
                 checks.Check(recovered.Success && recovered.Content.Contains("after"),
                     $"{kind.Id}：退出码取最后一条语句");

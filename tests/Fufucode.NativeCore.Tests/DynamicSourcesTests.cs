@@ -488,6 +488,16 @@ internal static class DynamicSourcesTests
         checks.Check(enableBeta.Success && callReenabled.Success,
             "toggle_server(true) 立即重新启用服务器");
 
+        var scanAllTools = await gateway.DispatchAsync(new("m16b", "mcp", "{\"action\":\"list_tools\",\"filter\":\"ping\"}"));
+        var scanNoMatch = await gateway.DispatchAsync(new("m16c", "mcp", "{\"action\":\"list_tools\",\"filter\":\"missing-xyz\"}"));
+        checks.Check(scanAllTools.Success &&
+                     scanAllTools.Content.Contains("alpha") &&
+                     scanAllTools.Content.Contains("beta") &&
+                     scanAllTools.Content.Contains("ping") &&
+                     scanNoMatch.Success &&
+                     scanNoMatch.Content.Contains("无匹配工具"),
+            "mcp list_tools 省略 server 时支持跨全部已启用服务器扫描并按 filter 筛选");
+
         // trustProjectConfig 守卫：模型永远不能修改
         var rejectTrustRoot = await gateway.DispatchAsync(new("m17", "mcp", "{\"action\":\"list_servers\",\"trustProjectConfig\":true}"));
         var rejectTrustCfg = await gateway.DispatchAsync(new("m18", "mcp", JsonSerializer.Serialize(new

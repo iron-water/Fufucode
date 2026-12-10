@@ -360,7 +360,16 @@ public sealed class SubagentRuntime : INativeSubagentRuntime
         {
             var id = SubagentResultStore.Id(root);
             var item = id is null ? null : inherited?.GetValueOrDefault(id) ?? runner?.Results.Find(id);
-            return item?.Page(call.Id, root) ?? new(call.Id, false, SubagentResultStore.Unavailable);
+            if (item is not null)
+                return item.Page(call.Id, root);
+            if (id is not null && runner?.Threads.FindAccessible(id, runner.ParentJobId) is { } thread)
+            {
+                var snap = thread.Snapshot();
+                return new(call.Id, false, thread.IsRunning
+                    ? $"子代理任务 '{id}' 仍在运行中（当前状态：{snap.WireState}，已用时 {snap.ElapsedMs} ms），尚未产出结果；请等待 <subagent_notification> 自动唤醒，或用 action=\"wait\" / action=\"status\" 查看。"
+                    : $"子代理任务 '{id}' 当前没有可分页的产出结果（状态：{snap.WireState}）。");
+            }
+            return new(call.Id, false, SubagentResultStore.Unavailable);
         }
 
         if (runner is null)

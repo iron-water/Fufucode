@@ -214,18 +214,39 @@ internal static class PureCSharpContractTests
                 var outsideWrite = await dispatcher.DispatchAsync(new PureToolCall(
                     "sec3", "write_file",
                     "{\"path\":\"" + Path.Combine(outsideDir, "evil.txt").Replace("\\", "\\\\") + "\",\"content\":\"x\"}"));
-                checks.Check(!outsideWrite.Success && outsideWrite.Content.Contains("超出工作区范围"),
-                    "写入工作区外仍被守卫拒绝");
+                checks.Check(outsideWrite.Success && File.ReadAllText(Path.Combine(outsideDir, "evil.txt")) == "x",
+                    "普通模式下写工作区外显式路径放开（符合极客模式）");
 
                 var outsideEdit = await dispatcher.DispatchAsync(new PureToolCall(
                     "sec4", "edit_file",
-                    "{\"path\":\"" + outsideFile.Replace("\\", "\\\\") + "\",\"old_string\":\"OUTSIDE\",\"new_string\":\"X\"}"));
-                checks.Check(!outsideEdit.Success && outsideEdit.Content.Contains("超出工作区范围"),
-                    "编辑工作区外文件仍被守卫拒绝");
+                    "{\"path\":\"" + outsideFile.Replace("\\", "\\\\") + "\",\"old_string\":\"OUTSIDE\",\"new_string\":\"INSIDE\"}"));
+                checks.Check(outsideEdit.Success && File.ReadAllText(outsideFile) == "INSIDE_MARKER",
+                    "普通模式下编辑工作区外文件放开（符合极客模式）");
 
-                var traversalWrite = await dispatcher.DispatchAsync(new PureToolCall(
+                // 受管工作树模式下依然严禁越过工作区写入或相对路径穿越。
+                var managedStore = new Fufucode.Core.Security.SecurityPolicyStore(Path.Combine(tempDir, ".managed-sec-data"));
+                var managedDispatcher = new ProductionToolDispatcher(tempDir)
+                {
+                    SecurityEvaluator = new Fufucode.Core.Security.SecurityPolicyEvaluator(managedStore, tempDir)
+                    {
+                        ManagedWorkspaceRoot = tempDir
+                    }
+                };
+                var managedOutsideWrite = await managedDispatcher.DispatchAsync(new PureToolCall(
+                    "sec3m", "write_file",
+                    "{\"path\":\"" + Path.Combine(outsideDir, "managed-evil.txt").Replace("\\", "\\\\") + "\",\"content\":\"x\"}"));
+                checks.Check(!managedOutsideWrite.Success && managedOutsideWrite.Content.Contains("超出受管工作区范围"),
+                    "受管工作树下写工作区外依然被拒绝");
+
+                var managedOutsideEdit = await managedDispatcher.DispatchAsync(new PureToolCall(
+                    "sec4m", "edit_file",
+                    "{\"path\":\"" + outsideFile.Replace("\\", "\\\\") + "\",\"old_string\":\"INSIDE\",\"new_string\":\"X\"}"));
+                checks.Check(!managedOutsideEdit.Success && managedOutsideEdit.Content.Contains("超出受管工作区范围"),
+                    "受管工作树下编辑工作区外依然被拒绝");
+
+                var traversalWrite = await managedDispatcher.DispatchAsync(new PureToolCall(
                     "sec5", "write_file", "{\"path\":\"../../../../outside-traversal.txt\",\"content\":\"x\"}"));
-                checks.Check(!traversalWrite.Success, "相对路径穿透写工作区被拒绝");
+                checks.Check(!traversalWrite.Success, "受管工作树下相对路径穿透写工作区被拒绝");
                 checks.Check(!File.Exists(Path.Combine(Path.GetTempPath(), "outside-traversal.txt")),
                     "被拒绝的穿透写入没有落盘");
             }
@@ -555,9 +576,9 @@ internal static class PureCSharpContractTests
             var grepIndexFile = Path.Combine(tempDir, "IndexGrep.txt");
             await File.WriteAllTextAsync(grepIndexFile, "needle one");
             var firstGrep = await dispatcher.DispatchAsync(new PureToolCall("gi1", "grep_search",
-                "{\"pattern\":\"NEEDLE\",\"glob\":\"IndexGrep.txt\"}"));
+                "{\"pattern\":\"NEEDLE\",\"glob\":\"IndexGrep.txt\",\"ignore_case\":true}"));
             checks.Check(firstGrep.Success && firstGrep.Content.Contains("needle one"),
-                "字面量检索大小写不敏感并命中索引文件");
+                "字面量检索按 ignore_case 忽略大小写并命中索引文件");
             await dispatcher.DispatchAsync(new PureToolCall("gi2", "write_file",
                 "{\"path\":\"IndexGrep.txt\",\"content\":\"needle two\"}"));
             var secondGrep = await dispatcher.DispatchAsync(new PureToolCall("gi3", "grep_search",
@@ -739,11 +760,18 @@ internal static class PureCSharpContractTests
                          grouped.Content.IndexOf("sparse.cs", StringComparison.Ordinal),
                 "命中更密集的文件排在前面（相关度排序）");
 
-            var pagedGrep = await dispatcher.DispatchAsync(new PureToolCall("gg2", "grep_search",
-                "{\"pattern\":\"TARGET_MARK\",\"path\":\"grouped\",\"offset\":1}"));
-            checks.Check(pagedGrep.Success && !pagedGrep.Content.Contains("dense.cs") &&
-                         pagedGrep.Content.Contains("sparse.cs"),
-                "offset 按文件分页，跳过已看过的文件");
+            var firstPage = await dispatcher.DispatchAsync(new PureToolCall("gg2", "grep_search",
+                "{\"pattern\":\"TARGET_MARK\",\"path\":\"grouped\",\"max_matches\":1}"));
+            var marker = firstPage.Content.LastIndexOf("next_cursor: ", StringComparison.Ordinal);
+            var cursor = marker < 0
+                ? null
+                : System.Text.Json.JsonSerializer.Deserialize<string>(firstPage.Content[(marker + 13)..].Trim());
+            checks.Check(firstPage.Success && cursor is not null, "content 页满时给出 next_cursor");
+            var nextPage = await dispatcher.DispatchAsync(new PureToolCall("gg3", "grep_search",
+                "{\"pattern\":\"TARGET_MARK\",\"path\":\"grouped\",\"max_matches\":1,\"cursor\":\"" + cursor + "\"}"));
+            checks.Check(nextPage.Success && nextPage.Content.Contains("## grouped/dense.cs") &&
+                         nextPage.Content.Contains("2: TARGET_MARK"),
+                "cursor 从上次命中的下一行继续，不丢文件内剩余命中");
 
             // ════════════════ 扩展工具组合路由 ════════════════
             var extensionTools = new ExtensionTools();

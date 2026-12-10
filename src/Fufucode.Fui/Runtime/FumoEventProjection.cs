@@ -150,7 +150,7 @@ internal sealed class FumoEventProjection(ChannelWriter<TuiEvent> writer, int in
             .ToLookup(m => "native_" + m.EntryId, m => ToHistoryImages(m.Images!, assetsRoot));
         // Pair persisted tool results back onto their assistant tool calls so resumed sessions render
         // completed cyan tool cards with expandable outputs rather than duplicate raw toolResult rows.
-        var toolResultsByCallId = new Dictionary<string, (string Content, bool IsError)>(StringComparer.Ordinal);
+        var toolResultsByCallId = new Dictionary<string, (string Content, bool IsError, bool Cancelled)>(StringComparer.Ordinal);
         var pairedResultEntryIds = new HashSet<string>(StringComparer.Ordinal);
         if (nativeHistory is not null)
         {
@@ -169,7 +169,8 @@ internal sealed class FumoEventProjection(ChannelWriter<TuiEvent> writer, int in
                         if (string.IsNullOrEmpty(search.Id)) continue;
                         toolResultsByCallId[search.Id] = (
                             PureWebSearchFormat.FormatOutput(search),
-                            !string.IsNullOrWhiteSpace(search.Error));
+                            !string.IsNullOrWhiteSpace(search.Error),
+                            false);
                     }
                 }
             }
@@ -177,9 +178,12 @@ internal sealed class FumoEventProjection(ChannelWriter<TuiEvent> writer, int in
             {
                 if (msg.Role != PureAgentRole.Tool || string.IsNullOrEmpty(msg.ToolCallId)) continue;
                 var content = msg.Content ?? "";
-                var isError = content.StartsWith("<tool_use_error>", StringComparison.OrdinalIgnoreCase) ||
-                              content.StartsWith("Error:", StringComparison.OrdinalIgnoreCase);
-                toolResultsByCallId[msg.ToolCallId] = (content, isError);
+                var isError = msg.ToolIsError ??
+                              (content.StartsWith("<tool_use_error>", StringComparison.OrdinalIgnoreCase) ||
+                               content.StartsWith("Error:", StringComparison.OrdinalIgnoreCase));
+                var cancelled = msg.ToolCancelled == true ||
+                                (isError && content.Contains("canceled before completion", StringComparison.OrdinalIgnoreCase));
+                toolResultsByCallId[msg.ToolCallId] = (content, isError && !cancelled, cancelled);
                 if (knownCallIds.Contains(msg.ToolCallId))
                     pairedResultEntryIds.Add("native_" + msg.EntryId);
             }
@@ -252,7 +256,9 @@ internal sealed class FumoEventProjection(ChannelWriter<TuiEvent> writer, int in
                         if (!string.IsNullOrEmpty(tool.Id) &&
                             toolResultsByCallId.TryGetValue(tool.Id, out var paired))
                         {
-                            var status = paired.IsError ? ToolCallStatus.Failed : ToolCallStatus.Completed;
+                            var status = paired.Cancelled ? ToolCallStatus.Cancelled
+                                : paired.IsError ? ToolCallStatus.Failed
+                                : ToolCallStatus.Completed;
                             snapshot = new ToolCallSnapshot(tool.Name, arguments, status, null, paired.Content, paired.IsError);
                             toolText = ToolText(tool.Name, arguments, status, paired.Content);
                         }

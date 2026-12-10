@@ -95,8 +95,12 @@ public static class NativeSessionFactory
                 if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("当前平台不支持 Windows 写入隔离。");
                 return new WindowsWriteSandbox(workspaceRoot, settings.DataRoot, policy.WritableRoots);
             } };
-        builtin.HostExecutionAudit = (call, state, pid) => log.Append(new(state, Call: call, ProcessId: pid,
-            ExternalEffects: ProductionToolDispatcher.Describe(call.Name).ExternalEffects));
+        builtin.HostExecutionAudit = (call, state, pid) =>
+        {
+            if (state is "process-started" or "process-exited" or "effects-unknown")
+                log.Append(new(state, Call: call, ProcessId: pid,
+                    ExternalEffects: ProductionToolDispatcher.Describe(call.Name).ExternalEffects));
+        };
         bool discoverSkills = skills is null, discoverMcp = mcp is null;
         skills ??= SkillRegistry.DiscoverLive(projectRoot, authority: authority,
             onChanged: (action, name, scope, hash) => log.Append(new("skill-changed", Detail: $"{action}:{scope}:{name}:{hash}")),
@@ -184,7 +188,13 @@ public static class NativeSessionFactory
                 },
                 GetImageNormalizer = () => builtin.ImageNormalizer,
                 CommandServices = host.ApplicationServices,
-                HostExecutionAudit = builtin.HostExecutionAudit,
+                // 子代理拥有自己的局部执行周期；仅向父事件日志转发 OS 进程起停以便孤儿进程审计，
+                // 不把子代理内部的 dispatching / completed / failed 写入父会话 KernelEventLog。
+                HostExecutionAudit = (call, state, pid) =>
+                {
+                    if (state is "process-started" or "process-exited")
+                        builtin.HostExecutionAudit?.Invoke(call, state, pid);
+                },
                 ProcessEnvironment = host.ProcessEnvironment,
             };
             subagents = new SubagentRuntime(

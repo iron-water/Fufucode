@@ -118,13 +118,51 @@ public sealed class ContextRenderer : IContextRenderer
     public IReadOnlyList<PureAgentMessage> Render(IReadOnlyList<KernelEvent> events)
     {
         List<PureAgentMessage> view = [];
+        var outcomes = new Dictionary<string, PureToolResult>(StringComparer.Ordinal);
         foreach (var entry in events)
         {
-            if (entry.Kind == "generation" && entry.View is { } replacement) view = [.. replacement];
-            if (entry.Kind == "message" && entry.Message is { } message) view.Add(message);
+            if (entry.Kind == "result" && entry.Result is { } res)
+            {
+                var callId = !string.IsNullOrEmpty(entry.Call?.Id) ? entry.Call.Id : res.Id;
+                if (!string.IsNullOrEmpty(callId)) outcomes[callId] = res;
+            }
+            if (entry.Kind == "generation" && entry.View is { } replacement)
+                view = replacement.Select(m => AttachToolOutcome(m, outcomes)).ToList();
+            if (entry.Kind == "message" && entry.Message is { } message)
+                view.Add(AttachToolOutcome(message, outcomes));
         }
         return view;
     }
-    public static List<PureAgentMessage> Transcript(IEnumerable<KernelEvent> events) =>
-        events.Where(e => e.Kind == "message" && e.Message is not null).Select(e => e.Message!).ToList();
+
+    public static List<PureAgentMessage> Transcript(IEnumerable<KernelEvent> events)
+    {
+        var messages = new List<PureAgentMessage>();
+        var outcomes = new Dictionary<string, PureToolResult>(StringComparer.Ordinal);
+        foreach (var entry in events)
+        {
+            if (entry.Kind == "result" && entry.Result is { } res)
+            {
+                var callId = !string.IsNullOrEmpty(entry.Call?.Id) ? entry.Call.Id : res.Id;
+                if (!string.IsNullOrEmpty(callId)) outcomes[callId] = res;
+            }
+            if (entry.Kind == "message" && entry.Message is { } message)
+                messages.Add(AttachToolOutcome(message, outcomes));
+        }
+        return messages;
+    }
+
+    private static PureAgentMessage AttachToolOutcome(PureAgentMessage message,
+        IReadOnlyDictionary<string, PureToolResult> outcomes)
+    {
+        if (message.Role != PureAgentRole.Tool || string.IsNullOrEmpty(message.ToolCallId))
+            return message;
+        if (message.ToolIsError is not null || !outcomes.TryGetValue(message.ToolCallId, out var res))
+            return message;
+        return message with
+        {
+            ToolIsError = !res.Success,
+            ToolCancelled = res.Cancelled ? true : message.ToolCancelled,
+            ToolExitCode = res.ExitCode ?? message.ToolExitCode,
+        };
+    }
 }

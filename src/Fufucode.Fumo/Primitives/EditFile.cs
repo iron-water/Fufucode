@@ -78,7 +78,7 @@ public sealed partial class ProductionToolDispatcher
 
         var replaceAll = doc.RootElement.TryGetProperty("replace_all", out var repElem) && repElem.ValueKind == JsonValueKind.True;
 
-        var target = ResolveSafePath(relPath, out var error);
+        var target = ResolveWritablePath(relPath, out var error);
         if (target is null) return new PureToolResult(call.Id, false, error);
 
         using var pathLease = await AcquirePathAsync(target, ct).ConfigureAwait(false);
@@ -156,7 +156,7 @@ public sealed partial class ProductionToolDispatcher
             edits.Add((index++, oldStr, newStr, replaceAll));
         }
 
-        var target = ResolveSafePath(relPath, out var error);
+        var target = ResolveWritablePath(relPath, out var error);
         if (target is null) return new PureToolResult(call.Id, false, error);
         using var pathLease = await AcquirePathAsync(target, ct).ConfigureAwait(false);
         if (Directory.Exists(target))

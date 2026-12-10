@@ -96,6 +96,17 @@ internal static class NativeEntries
                 {
                     writer.WriteNull("usage");
                 }
+                if (message.Role == PureAgentRole.Tool)
+                {
+                    if (!string.IsNullOrEmpty(message.ToolCallId))
+                        writer.WriteString("toolCallId", message.ToolCallId);
+                    if (message.ToolIsError is { } isError)
+                        writer.WriteBoolean("isError", isError);
+                    if (message.ToolCancelled == true)
+                        writer.WriteBoolean("cancelled", true);
+                    if (message.ToolExitCode is { } exitCode)
+                        writer.WriteNumber("exitCode", exitCode);
+                }
                 writer.WriteEndObject();
                 writer.WriteEndObject();
             }

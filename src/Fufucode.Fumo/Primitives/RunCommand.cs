@@ -256,15 +256,16 @@ public sealed partial class ProductionToolDispatcher
         InvalidateWorkspaceIndex();
         if (timedOut)
         {
-            var partial = BuildCommandOutput(-1, stdout, stderr);
+            var partial = BuildTimedOutCommandOutput(stdout, stderr);
             var headline = scheduledDeadline?.WasOverridden == true
                 ? "命令执行超时已被强行终止。"
                 : $"命令执行超时（超过 {timeoutSeconds} 秒）已被强行终止。";
             return new PureToolResult(call.Id, false, headline + "\n" + partial);
         }
 
+        // 进程已启动并运行到退出：非零退出码属于命令自身返回语义，不把 run_command 标记为工具失败。
         var output = BuildCommandOutput(process.ExitCode, stdout, stderr);
-        return new PureToolResult(call.Id, process.ExitCode == 0, output);
+        return new PureToolResult(call.Id, true, output) { ExitCode = process.ExitCode };
     }
 
     private const int CommandOutputHeadChars = 32 * 1024;
@@ -309,7 +310,20 @@ public sealed partial class ProductionToolDispatcher
         catch { return new CapturedOutput(string.Empty, string.Empty, false, 0); }
     }
 
-    internal static string BuildCommandOutput(int exitCode, CapturedOutput stdout, CapturedOutput stderr)
+    private static readonly System.Text.RegularExpressions.Regex AnsiEscapeRegex = new(
+        @"\x1B\][^\x07\x1B]*(?:\x07|\x1B\\)|\x1B\[[0-?]*[ -/]*[@-~]|\x1B[@-Z\\-_]|\x9B[0-?]*[ -/]*[@-~]",
+        System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    internal static string StripAnsi(string text) =>
+        string.IsNullOrEmpty(text) ? text : AnsiEscapeRegex.Replace(text, string.Empty);
+
+    internal static string BuildCommandOutput(int exitCode, CapturedOutput stdout, CapturedOutput stderr) =>
+        BuildCommandOutputCore(exitCode, stdout, stderr, timedOut: false);
+
+    internal static string BuildTimedOutCommandOutput(CapturedOutput stdout, CapturedOutput stderr) =>
+        BuildCommandOutputCore(-1, stdout, stderr, timedOut: true);
+
+    private static string BuildCommandOutputCore(int exitCode, CapturedOutput stdout, CapturedOutput stderr, bool timedOut)
     {
         // 动态共享 40KB 输出池：另一条流为空或很短时，把富余预算让给真正有输出的流（如 stderr 编译报错）。
         var stdOutNeed = (int)Math.Min(stdout.TotalChars, CommandOutputTotalChars);
@@ -337,11 +351,13 @@ public sealed partial class ProductionToolDispatcher
             errBudget = CommandStderrBaseChars;
         }
 
-        var outText = FormatCapturedOutput(stdout, outBudget);
-        var errText = FormatCapturedOutput(stderr, errBudget);
-        if (stdout.Dropped) outText += "\n[标准输出超过 64KB，中间内容已丢弃]";
-        if (stderr.Dropped) errText += "\n[标准错误超过 64KB，中间内容已丢弃]";
-        var code = exitCode < 0 ? "aborted" : exitCode.ToString();
+        var outText = StripAnsi(FormatCapturedOutput(stdout, outBudget));
+        var errText = StripAnsi(FormatCapturedOutput(stderr, errBudget));
+        var code = timedOut
+            ? "aborted"
+            : exitCode < 0
+                ? $"{exitCode.ToString(System.Globalization.CultureInfo.InvariantCulture)} (0x{unchecked((uint)exitCode):X8})"
+                : exitCode.ToString(System.Globalization.CultureInfo.InvariantCulture);
         return $"ExitCode: {code}\nSTDOUT:\n{outText}\nSTDERR:\n{errText}".Trim();
     }
 

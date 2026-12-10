@@ -293,6 +293,26 @@ internal static class OutputToolsTests
         var afterRestore = await Call(d, "edit_file", new { path = "created.txt", old_string = "v3", new_string = "v4" });
         checks.Check(!afterRestore.Success && afterRestore.Content.Contains("尚未读取"),
             "workspace(restore) invalidates all file observations");
+
+        // Session resume replay: remembers fresh observed files and skips externally modified ones
+        var freshPath = Path.Combine(ws, "resumed-fresh.txt");
+        var staleDiskPath = Path.Combine(ws, "resumed-stale.txt");
+        await File.WriteAllTextAsync(freshPath, "hello-fresh");
+        await File.WriteAllTextAsync(staleDiskPath, "before-close");
+        var resumeDispatcher = new ProductionToolDispatcher(ws) { EnforceReadBeforeEdit = true };
+        var eventTime = DateTimeOffset.UtcNow.AddSeconds(5);
+        File.SetLastWriteTimeUtc(freshPath, eventTime.AddSeconds(-3).UtcDateTime);
+        File.SetLastWriteTimeUtc(staleDiskPath, eventTime.AddSeconds(10).UtcDateTime);
+        resumeDispatcher.ReplayObservedEvents([
+            new KernelEvent("result", Call: new("rr1", "read_file", """{"path":"resumed-fresh.txt"}"""),
+                Result: new("rr1", true, "hello-fresh")) { Timestamp = eventTime },
+            new KernelEvent("result", Call: new("rr2", "write_file", """{"path":"resumed-stale.txt","content":"before-close"}"""),
+                Result: new("rr2", true, "ok")) { Timestamp = eventTime },
+        ]);
+        var resumedFreshEdit = await Call(resumeDispatcher, "edit_file", new { path = "resumed-fresh.txt", old_string = "hello-fresh", new_string = "updated-fresh" });
+        var resumedStaleEdit = await Call(resumeDispatcher, "edit_file", new { path = "resumed-stale.txt", old_string = "before-close", new_string = "x" });
+        checks.Check(resumedFreshEdit.Success && !resumedStaleEdit.Success && resumedStaleEdit.Content.Contains("尚未读取"),
+            "ReplayObservedEvents remembers unchanged files on resume and skips externally modified ones");
     }
 
     private static async Task TestRunCommandAsync(Checks checks, string root)
@@ -369,6 +389,19 @@ internal static class OutputToolsTests
             "TryReadExitCode parses exit code under write-isolation banner");
         checks.Equal("aborted", (string?)tryReadExit.Invoke(null, ["[此命令在写入隔离下执行]\n命令执行超时（超过 5 秒）已被强行终止。\nExitCode: aborted\nSTDOUT:\n"]),
             "TryReadExitCode parses exit code under write-isolation + timeout banners");
+
+        // Negative process exit codes preserve exact decimal+hex instead of 'aborted', ANSI escapes are stripped,
+        // and dropped stream output no longer emits misleading 64KB label.
+        var coloredBoom = "\x1B[91mboom\x1B[0m";
+        var crashFormatted = (string)buildCmdOut.Invoke(null, [-532462766,
+            Captured(coloredBoom, "", false, coloredBoom.Length),
+            Captured(new string('A', 35_000), new string('Z', 35_000), true, 120_000)])!;
+        checks.Check(crashFormatted.StartsWith("ExitCode: -532462766 (0xE0434352)", StringComparison.Ordinal) &&
+                     !crashFormatted.Contains("aborted", StringComparison.Ordinal) &&
+                     !crashFormatted.Contains("\x1B[", StringComparison.Ordinal) &&
+                     crashFormatted.Contains("boom", StringComparison.Ordinal) &&
+                     !crashFormatted.Contains("超过 64KB", StringComparison.Ordinal),
+            "BuildCommandOutput preserves negative exit code, strips ANSI escapes, and avoids stale 64KB banner");
     }
 
     private static async Task TestPrefixRuleAndApprovalAsync(Checks checks, string root)
@@ -582,6 +615,15 @@ internal static class OutputToolsTests
         await checks.ThrowsAsync<InvalidDataException>(() => scriptTool.Execute(new("pm", "script",
             """{"action":"mount","tool":{"name":"kernel","description":"x","parameters":{"type":"object"},"language":"json","source":"{\"constant\":true}"}}"""), default),
             "kernel cannot be shadowed by dynamic script tool");
+
+        // ScriptCatalog returns clean tool error results (not unhandled exceptions) for unknown action/missing script name
+        var badScriptAction = await scriptTool.Execute(new("sa0", "script", """{"action":"list"}"""), default);
+        var missingScriptCall = await scriptTool.Execute(new("sa1", "script", """{"action":"call","name":"nope"}"""), default);
+        var missingNameCall = await scriptTool.Execute(new("sa2", "script", """{"action":"call"}"""), default);
+        checks.Check(!badScriptAction.Success && badScriptAction.Content.Contains("未知 action") &&
+                     !missingScriptCall.Success && missingScriptCall.Content.Contains("未找到") &&
+                     !missingNameCall.Success && missingNameCall.Content.Contains("'name'"),
+            "ScriptCatalog returns clean PureToolResult errors instead of throwing on bad action or missing script");
 
         // kernel(tighten_approval) & kernel(configure) clean error handling
         checks.Check(!(await kernelTool.Execute(new("at1", "kernel", """{"action":"tighten_approval","level":"Bogus"}"""), default)).Success,

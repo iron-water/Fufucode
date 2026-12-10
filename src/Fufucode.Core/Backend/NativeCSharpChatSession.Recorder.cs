@@ -216,14 +216,16 @@ public sealed partial class NativeCSharpChatSession
 
         private void CompleteTool(ToolState tool, PureToolResult result)
         {
-            tool.Status = result.Success ? ToolCallStatus.Completed : ToolCallStatus.Failed;
+            tool.Status = result.Cancelled
+                ? ToolCallStatus.Cancelled
+                : result.Success ? ToolCallStatus.Completed : ToolCallStatus.Failed;
             tool.Output = result.Content;
             tool.DurationMs = tool.StartedTicks is { } started
                 ? (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds
                 : null;
             session.Emit(new SessionEvent.ToolCallStatusChanged(
                 _messageId!, tool.ContentIndex, tool.Id, tool.Status, result.Content, tool.DurationMs));
-            if (_toolsByIndex.Values.All(t => t.Status is ToolCallStatus.Completed or ToolCallStatus.Failed))
+            if (_toolsByIndex.Values.All(t => t.Status is ToolCallStatus.Completed or ToolCallStatus.Failed or ToolCallStatus.Cancelled))
                 CloseMessage();
         }
 

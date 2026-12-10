@@ -40,13 +40,13 @@ public sealed class McpGatewayDispatcher(IPureToolDispatcher inner, McpManager m
 
     public static PureToolDefinition Definition { get; } = new(
         ToolName,
-        "访问并热管理 MCP 服务器（无需 /reload）：list_servers 查看状态；list_tools 查看工具 Schema（可用 filter 筛选）；call 调用工具；upsert_server / remove_server / toggle_server 按服务器增量变更（默认 session，project/global 需保存授权，且模型不能修改 trustProjectConfig）；reload 增量重载或重连单个服务器。",
+        "访问并热管理 MCP 服务器（无需 /reload）：list_servers 查看状态；list_tools 查看工具 Schema（可省略 server 跨全部已启用服务器扫描，可用 filter 筛选）；call 调用工具；upsert_server / remove_server / toggle_server 按服务器增量变更（默认 session，project/global 需保存授权，且模型不能修改 trustProjectConfig）；reload 增量重载或重连单个服务器。",
         """
         {
             "type": "object",
             "properties": {
                 "action": { "type": "string", "enum": ["list_servers", "list_tools", "call", "upsert_server", "remove_server", "toggle_server", "reload"], "description": "要执行的操作" },
-                "server": { "type": "string", "description": "服务器名称（list_tools / call / upsert_server / remove_server / toggle_server 必填；reload 可选）" },
+                "server": { "type": "string", "description": "服务器名称（call / upsert_server / remove_server / toggle_server 必填；list_tools 与 reload 可选，list_tools 省略时扫描全部已启用服务器）" },
                 "filter": { "type": "string", "description": "list_tools 可选：按名称或描述子串筛选（大小写不敏感）" },
                 "tool": { "type": "string", "description": "工具名称（call 必填）" },
                 "arguments": { "type": "object", "description": "工具参数对象（call 使用）" },
@@ -138,36 +138,108 @@ public sealed class McpGatewayDispatcher(IPureToolDispatcher inner, McpManager m
                 }
                 case "list_tools":
                 {
-                    var server = String(root, "server");
-                    if (string.IsNullOrWhiteSpace(server))
-                        return new PureToolResult(call.Id, false, "list_tools 需要参数 'server'。");
-                    var tools = await manager.ListToolsAsync(server!, cancellationToken).ConfigureAwait(false);
-                    if (tools.Count == 0)
-                        return new PureToolResult(call.Id, true, $"服务器 '{server}' 没有声明工具。");
-
+                    var server = String(root, "server")?.Trim();
                     var filter = String(root, "filter")?.Trim();
-                    var matched = string.IsNullOrEmpty(filter)
-                        ? tools
-                        : tools.Where(t => t.Name.Contains(filter, StringComparison.OrdinalIgnoreCase) ||
-                                           t.Description.Contains(filter, StringComparison.OrdinalIgnoreCase)).ToArray();
-                    if (matched.Count == 0)
-                        return new PureToolResult(call.Id, true, $"服务器 '{server}' 中没有匹配 '{filter}' 的工具（共 {tools.Count} 个）。");
-
-                    var builder = new StringBuilder();
-                    builder.Append("服务器 ").Append(server).Append(" 的工具（")
-                        .Append(string.IsNullOrEmpty(filter) ? $"共 {tools.Count} 个" : $"匹配 {matched.Count}/{tools.Count} 个")
-                        .AppendLine("）：");
-                    foreach (var tool in matched)
+                    if (!string.IsNullOrWhiteSpace(server))
                     {
-                        builder.Append("- ").Append(tool.Name);
-                        if (tool.Description.Length > 0) builder.Append("：").Append(tool.Description);
-                        builder.AppendLine();
-                        var schema = tool.InputSchemaJson.Length > 4000
-                            ? tool.InputSchemaJson[..SafeSlice(tool.InputSchemaJson, 4000)] + "…"
-                            : tool.InputSchemaJson;
-                        builder.Append("  inputSchema: ").AppendLine(schema);
+                        var tools = await manager.ListToolsAsync(server, cancellationToken).ConfigureAwait(false);
+                        if (tools.Count == 0)
+                            return new PureToolResult(call.Id, true, $"服务器 '{server}' 没有声明工具。");
+
+                        var matched = string.IsNullOrEmpty(filter)
+                            ? tools
+                            : tools.Where(t => t.Name.Contains(filter, StringComparison.OrdinalIgnoreCase) ||
+                                               t.Description.Contains(filter, StringComparison.OrdinalIgnoreCase)).ToArray();
+                        if (matched.Count == 0)
+                            return new PureToolResult(call.Id, true, $"服务器 '{server}' 中没有匹配 '{filter}' 的工具（共 {tools.Count} 个）。");
+
+                        var builder = new StringBuilder();
+                        builder.Append("服务器 ").Append(server).Append(" 的工具（")
+                            .Append(string.IsNullOrEmpty(filter) ? $"共 {tools.Count} 个" : $"匹配 {matched.Count}/{tools.Count} 个")
+                            .AppendLine("）：");
+                        foreach (var tool in matched)
+                        {
+                            builder.Append("- ").Append(tool.Name);
+                            if (tool.Description.Length > 0) builder.Append("：").Append(tool.Description);
+                            builder.AppendLine();
+                            var schema = tool.InputSchemaJson.Length > 4000
+                                ? tool.InputSchemaJson[..SafeSlice(tool.InputSchemaJson, 4000)] + "…"
+                                : tool.InputSchemaJson;
+                            builder.Append("  inputSchema: ").AppendLine(schema);
+                        }
+                        return new PureToolResult(call.Id, true, CapHardLimit(builder.ToString()));
                     }
-                    return new PureToolResult(call.Id, true, CapHardLimit(builder.ToString()));
+
+                    await manager.SyncFromDiskIfChangedAsync(cancellationToken).ConfigureAwait(false);
+                    var enabledServers = manager.ListStatuses()
+                        .Where(s => s.Config.Enabled)
+                        .Select(s => s.Config.Name)
+                        .ToArray();
+                    if (enabledServers.Length == 0)
+                        return new PureToolResult(call.Id, true, "当前没有已启用的 MCP 服务器（可用 list_servers 或 upsert_server 查看或配置）。");
+
+                    var scanBuilder = new StringBuilder();
+                    var scanErrors = new List<string>();
+                    var totalScanned = 0;
+                    var totalMatched = 0;
+                    foreach (var name in enabledServers)
+                    {
+                        IReadOnlyList<McpToolInfo> tools;
+                        try
+                        {
+                            tools = await manager.ListToolsAsync(name, cancellationToken).ConfigureAwait(false);
+                        }
+                        catch (OperationCanceledException) { throw; }
+                        catch (Exception ex)
+                        {
+                            scanErrors.Add($"{name}：{ex.Message}");
+                            continue;
+                        }
+
+                        totalScanned += tools.Count;
+                        var matched = string.IsNullOrEmpty(filter)
+                            ? tools
+                            : tools.Where(t => name.Contains(filter, StringComparison.OrdinalIgnoreCase) ||
+                                               t.Name.Contains(filter, StringComparison.OrdinalIgnoreCase) ||
+                                               t.Description.Contains(filter, StringComparison.OrdinalIgnoreCase)).ToArray();
+                        if (matched.Count == 0) continue;
+
+                        totalMatched += matched.Count;
+                        scanBuilder.AppendLine($"## {name}（{(string.IsNullOrEmpty(filter) ? $"共 {tools.Count} 个" : $"匹配 {matched.Count}/{tools.Count} 个")}）");
+                        foreach (var tool in matched)
+                        {
+                            scanBuilder.Append("- ").Append(tool.Name);
+                            if (tool.Description.Length > 0) scanBuilder.Append("：").Append(tool.Description);
+                            scanBuilder.AppendLine();
+                            var schema = tool.InputSchemaJson.Length > 4000
+                                ? tool.InputSchemaJson[..SafeSlice(tool.InputSchemaJson, 4000)] + "…"
+                                : tool.InputSchemaJson;
+                            scanBuilder.Append("  inputSchema: ").AppendLine(schema);
+                        }
+                    }
+
+                    if (totalMatched == 0 && scanErrors.Count == enabledServers.Length)
+                        return new PureToolResult(call.Id, false, "扫描已启用 MCP 服务器失败：\n" + string.Join('\n', scanErrors.Select(e => "- " + e)));
+
+                    var header = string.IsNullOrEmpty(filter)
+                        ? $"已扫描 {enabledServers.Length} 个已启用 MCP 服务器（共 {totalScanned} 个工具）："
+                        : $"已扫描 {enabledServers.Length} 个已启用 MCP 服务器，匹配 '{filter}' 共 {totalMatched}/{totalScanned} 个工具：";
+                    var combined = new StringBuilder(header);
+                    if (scanBuilder.Length > 0)
+                    {
+                        combined.AppendLine();
+                        combined.Append(scanBuilder);
+                    }
+                    else
+                    {
+                        combined.Append("\n（无匹配工具）");
+                    }
+                    if (scanErrors.Count > 0)
+                    {
+                        combined.AppendLine("\n部分服务器查询失败：");
+                        foreach (var err in scanErrors) combined.Append("- ").AppendLine(err);
+                    }
+                    return new PureToolResult(call.Id, true, CapHardLimit(combined.ToString().TrimEnd()));
                 }
                 case "call":
                 {

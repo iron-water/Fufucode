@@ -45,16 +45,31 @@ public sealed partial class ScriptCatalog
             if (!args.TryGetProperty("action", out var actionElem) || actionElem.ValueKind != JsonValueKind.String)
                 return new PureToolResult(call.Id, false, "缺少必需字符串参数 'action'（scaffold / test / mount / unmount / call）。");
 
-            var output = actionElem.GetString() switch
+            try
             {
-                "scaffold" => await Scaffold(args, ct).ConfigureAwait(false),
-                "test" => await Test(args, ct).ConfigureAwait(false),
-                "mount" => await Mount(args, ct).ConfigureAwait(false),
-                "unmount" => await Unmount(args, ct).ConfigureAwait(false),
-                "call" => await Call(args, ct).ConfigureAwait(false),
-                var unknown => throw new ArgumentException($"未知 action '{unknown}'；支持 scaffold / test / mount / unmount / call。")
-            };
-            return new PureToolResult(call.Id, true, output);
+                var action = actionElem.GetString();
+                if (action == "call")
+                    return await CallResult(call.Id, args, ct).ConfigureAwait(false);
+
+                var output = action switch
+                {
+                    "scaffold" => await Scaffold(args, ct).ConfigureAwait(false),
+                    "test" => await Test(args, ct).ConfigureAwait(false),
+                    "mount" => await Mount(args, ct).ConfigureAwait(false),
+                    "unmount" => await Unmount(args, ct).ConfigureAwait(false),
+                    var unknown => throw new ArgumentException($"未知 action '{unknown}'；支持 scaffold / test / mount / unmount / call。")
+                };
+                return new PureToolResult(call.Id, true, output);
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (KeyNotFoundException ex)
+            {
+                return new PureToolResult(call.Id, false, $"未找到脚本或作用域项：'{ex.Message}'。");
+            }
+            catch (Exception ex) when (ex is JsonException or ArgumentException or InvalidOperationException or FormatException or NotSupportedException)
+            {
+                return new PureToolResult(call.Id, false, ex.Message);
+            }
         });
 
     public async Task<string> InspectJsonAsync(CancellationToken ct = default)
@@ -260,16 +275,22 @@ public sealed partial class ScriptCatalog
         finally { _change.Release(); }
     }
 
-    private async Task<string> Call(JsonElement args, CancellationToken ct)
+    private async Task<PureToolResult> CallResult(string callId, JsonElement args, CancellationToken ct)
     {
         if (!args.TryGetProperty("name", out var nameElem) || nameElem.ValueKind != JsonValueKind.String || nameElem.GetString() is not { Length: > 0 } name)
-            throw new ArgumentException("缺少必需参数 'name'。");
-        var c = Capabilities.FirstOrDefault(c => c.Descriptor.Name == name) ?? throw new KeyNotFoundException(name);
+            return new PureToolResult(callId, false, "缺少必需参数 'name'。");
+        var c = Capabilities.FirstOrDefault(c => c.Descriptor.Name == name);
+        if (c is null)
+        {
+            var available = Capabilities.Select(item => item.Descriptor.Name).OrderBy(n => n, StringComparer.Ordinal).ToArray();
+            var hint = available.Length == 0 ? "当前没有已挂载的动态脚本工具。" : $"可用：{string.Join("、", available)}。";
+            return new PureToolResult(callId, false, $"未找到已挂载脚本工具 '{name}'；{hint}");
+        }
         var argumentsJson = args.TryGetProperty("arguments", out var argElem) && argElem.ValueKind != JsonValueKind.Null
             ? (argElem.ValueKind == JsonValueKind.Object ? argElem.GetRawText() : throw new ArgumentException("参数 'arguments' 必须是 JSON 对象。"))
             : "{}";
         var r = await c.Execute(new(Guid.NewGuid().ToString("N"), name, argumentsJson), ct).ConfigureAwait(false);
-        return r.Success ? r.Content : throw new InvalidOperationException(r.Content);
+        return new PureToolResult(callId, r.Success, r.Content) { Images = r.Images };
     }
 
     private static string Scope(JsonElement args) => !args.TryGetProperty("scope", out var s) ? "session" : s.GetString() switch

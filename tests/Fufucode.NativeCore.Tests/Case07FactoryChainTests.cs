@@ -695,6 +695,56 @@ internal static class Case07FactoryChainTests
                          remainingIds.Contains(id2) &&
                          remainingIds.Contains(id3),
                 "MaxRetainedJobs=2 consistently bounds both SubagentResultStore and SubagentThreadStore");
+
+            // 运行中任务的 read_result 应明确告知仍在运行，而不是返回“不存在或未授权”；
+            // 且子代理内部工具调用不向父事件日志泄露游离 dispatching/failed/cancelled 审计事件。
+            var bgGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var bgRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var bgDataRoot = Path.Combine(root, "bg-audit-data");
+            var bgLayout = new AppDataLayout(bgDataRoot);
+            var bgSession = (NativeCSharpChatSession)NativeSessionFactory.Create(
+                new AppSettingsStore(bgLayout), "bg-audit", workDir,
+                skills: SkillRegistry.DiscoverLive(workDir, bgDataRoot),
+                mcp: McpManager.Create([]),
+                host: new("chat", workDir));
+            await using (bgSession)
+            {
+                await bgSession.ReplaceModelClientAsync(new GatedReadResultModel(bgGate, bgRelease), "m", null, false);
+                var bgRt = (SubagentRuntime)typeof(NativeCSharpChatSession)
+                    .GetField("_subagents", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(bgSession)!;
+                var launch = await bgRt.DispatchAsync(new PureToolCall("bg-launch", "subagent",
+                    """{"agent":"explore","prompt":"gated-read-result","background":true}"""));
+                var bgId = Regex.Match(launch.Content, @"jobId:\s*([a-f0-9]+)").Groups[1].Value;
+                await bgGate.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                var runningRead = await bgRt.DispatchAsync(new PureToolCall("bg-rr", "subagent",
+                    $$"""{"action":"read_result","jobId":"{{bgId}}"}"""));
+                checks.Check(!runningRead.Success &&
+                             runningRead.Content.Contains("仍在运行", StringComparison.Ordinal) &&
+                             !runningRead.Content.Contains("不存在", StringComparison.Ordinal),
+                    "read_result distinguishes still-running background job from unavailable handle: " + runningRead.Content);
+                bgRelease.TrySetResult();
+                await bgRt.DispatchAsync(new PureToolCall("bg-wait", "subagent",
+                    $$"""{"action":"wait","jobId":"{{bgId}}"}"""));
+                var leakEvents = bgSession.KernelEvents.Read()
+                    .Where(e => e.Kind is "dispatching" or "completed" or "failed" or "cancelled")
+                    .ToArray();
+                checks.Equal(0, leakEvents.Length, "parent KernelEventLog stays free of orphan child HostExecutionAudit events");
+            }
+        }
+    }
+
+    private sealed class GatedReadResultModel(TaskCompletionSource entered, TaskCompletionSource release) : IPureModelClient
+    {
+        private int _calls;
+        public async Task<PureModelResponse> GenerateAsync(PureModelRequest request, CancellationToken cancellationToken = default)
+        {
+            if (Interlocked.Increment(ref _calls) == 1)
+            {
+                return PureModelResponse.FromToolCalls([new PureToolCall("child-missing", "read_file", "{\"path\":\"definitely-missing-file.txt\"}")]);
+            }
+            entered.TrySetResult();
+            await release.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+            return PureModelResponse.FromText("child-finished");
         }
     }
 

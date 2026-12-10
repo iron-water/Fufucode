@@ -92,7 +92,7 @@ public sealed partial class ProductionToolDispatcher : IPureToolDispatcher, ICap
                 return _workspaceFiles;
 
             var files = new List<string>();
-            foreach (var (_, relative) in EnumerateDirectoryCandidates(_workspaceRoot, null, includeIgnored: false, ct))
+            foreach (var (_, relative) in EnumerateDirectoryCandidates(_workspaceRoot, CandidateFilter.All, includeIgnored: false, ct))
                 files.Add(relative);
 
             // 保持磁盘遍历顺序（每层先文件后子目录），与索引为空时的回退枚举、子目录检索一致，cursor 才不随路径漂移。
@@ -206,15 +206,29 @@ public sealed partial class ProductionToolDispatcher : IPureToolDispatcher, ICap
         }
     }
 
-    private string? ResolveSafePath(string relativeOrAbsolute, out string error)
+    /// <summary>
+    /// 可写工具路径解析：极客模式下普通会话允许写入/编辑工作区外的显式路径（与 <see cref="RunCommand"/> 对齐），
+    /// 但仍受安全策略（受管工作树边界、内核私有数据目录底线、文件规则与写入隔离）约束。
+    /// </summary>
+    private string? ResolveWritablePath(string relativeOrAbsolute, out string error)
     {
-        var resolved = Path.GetFullPath(Path.Combine(_workspaceRoot, relativeOrAbsolute));
-        if (!IsWithinWorkspace(resolved) || !IsWithinWorkspace(ResolveRealPath(resolved)))
+        var resolved = ResolveReadablePath(relativeOrAbsolute, _workspaceRoot, out error);
+        if (resolved is null) return null;
+
+        // 若绑定了受管工作树边界，即使未外包 SecurityToolDispatcher 也维持工作树内约束。
+        if (SecurityEvaluator?.ManagedWorkspaceRoot is not null &&
+            (!IsWithinWorkspace(resolved) || !IsWithinWorkspace(ResolveRealPath(resolved))))
         {
-            error = $"访问被拒绝：路径 '{relativeOrAbsolute}' 超出工作区范围。";
+            error = $"访问被拒绝：路径 '{relativeOrAbsolute}' 超出受管工作区范围。";
             return null;
         }
-        error = string.Empty;
+
+        if (SecurityEvaluator?.FileAction(resolved, "write") == Security.SecurityAction.Deny)
+        {
+            error = $"访问被拒绝：{SecurityEvaluator.DescribeFileDenial(resolved, "write")}";
+            return null;
+        }
+
         return resolved;
     }
 
@@ -223,8 +237,7 @@ public sealed partial class ProductionToolDispatcher : IPureToolDispatcher, ICap
     ///
     /// 工作区限制读取不是有效安全边界——run_command 里的 shell 从来不受它约束，
     /// 硬拒只会白烧一轮并把模型教成"被拒就换工具绕"（Codex 同样允许读工作区外，
-    /// 锁的是写；Claude Code 明确不把自己当安全边界）。写与命令仍走 ResolveSafePath
-    /// 的工作区守卫；敏感路径的读权限留给安全中心的规则引擎统一管。
+    /// 锁的是写；Claude Code 明确不把自己当安全边界）；敏感路径与受管边界由安全策略统一裁决。
     /// </summary>
     private static string? ResolveReadablePath(string relativeOrAbsolute, string workspaceRoot, out string error)
     {

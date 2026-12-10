@@ -199,7 +199,7 @@ internal static class ToolCallProjection
             sections.Add(Bound("状态", statusText, maxLines: 12, maxChars: 2 * 1024));
 
         AddArgumentSections(sections, kind, root, args, plan);
-        AddResultSections(sections, kind, root, output, plan, command, list, grep, glob);
+        AddResultSections(sections, kind, snapshot.Status, root, output, plan, command, list, grep, glob);
 
         return new(
             kind,
@@ -397,7 +397,7 @@ internal static class ToolCallProjection
     }
 
     private static void AddResultSections(List<ToolCardSection> sections, ToolCardKind kind,
-        JsonElement? root, string? output, PlanFacts plan, CommandFacts command,
+        ToolCallStatus? status, JsonElement? root, string? output, PlanFacts plan, CommandFacts command,
         ListFacts list, GrepFacts grep, GlobFacts glob)
     {
         if (kind == ToolCardKind.SubagentResult)
@@ -423,7 +423,9 @@ internal static class ToolCallProjection
                 sections.Add(Bound("状态", command.Prefix, maxLines: 16, maxChars: 3 * 1024));
             if (command.ExitLabel is not null)
                 sections.Add(TextSection("ExitCode", [new(command.ExitLabel,
-                    command.ExitCode == 0 ? Ink.ToolSuccess : Ink.Error)]));
+                    command.ExitCode == 0 ? Ink.ToolSuccess
+                    : status == ToolCallStatus.Failed ? Ink.Error
+                    : Ink.ToolWarn)]));
             if (!string.IsNullOrEmpty(command.Stdout))
                 AddCommandStream(sections, "STDOUT", command.Stdout);
             if (!string.IsNullOrEmpty(command.Stderr))
@@ -685,10 +687,12 @@ internal static class ToolCallProjection
         else
             return CommandFacts.Empty;
         var stdout = output[stdoutStart..stderrHead];
-        int? exit = int.TryParse(codeText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var code)
+        var space = codeText.IndexOf(' ');
+        var numberSpan = space > 0 ? codeText.AsSpan(0, space) : codeText.AsSpan();
+        int? exit = int.TryParse(numberSpan, NumberStyles.Integer, CultureInfo.InvariantCulture, out var code)
             ? code
             : null;
-        var label = exit is { } known ? known.ToString(CultureInfo.InvariantCulture) : codeText;
+        var label = space > 0 || exit is null ? codeText : exit.Value.ToString(CultureInfo.InvariantCulture);
         var prefix = output[..marker].Trim();
         return new(true, exit, label.Length == 0 ? "未知" : label, stdout, stderr, prefix);
     }

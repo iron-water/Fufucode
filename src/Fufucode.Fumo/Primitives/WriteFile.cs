@@ -233,7 +233,7 @@ public sealed partial class ProductionToolDispatcher
             contentElem.ValueKind != JsonValueKind.String || contentElem.GetString() is not { } content)
             return new PureToolResult(call.Id, false, "缺少必需参数 'content'（字符串）。");
 
-        var target = ResolveSafePath(relPath, out var error);
+        var target = ResolveWritablePath(relPath, out var error);
         if (target is null) return new PureToolResult(call.Id, false, error);
 
         using var pathLease = await AcquirePathAsync(target, ct).ConfigureAwait(false);
