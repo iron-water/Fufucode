@@ -73,6 +73,8 @@ internal sealed partial class TuiController
         ToolCallSnapshot? Tool = null,
         IReadOnlyList<FileAttachment>? Files = null,
         IReadOnlyList<ResolvedPasteItem>? ResolvedPaste = null,
+        string? PasteFallbackText = null,
+        string? PasteFormatBadge = null,
         ComposerDraftState? DraftSnapshot = null,
         int StrippedInvisibleCount = 0,
         ITuiSession? NewTab = null,
@@ -319,35 +321,57 @@ internal sealed partial class TuiController
                 var attachedCount = 0;
                 string? singleName = null;
                 var warnings = new List<string>();
-                foreach (var item in resolvedPaste)
+                if (!resolvedPaste.Any(item => item.Attachment is not null) &&
+                    result.PasteFallbackText is { Length: > 0 } fallbackPaste)
                 {
-                    if (item.Attachment is { } att)
+                    _composer.InsertPastedText(fallbackPaste, out var foldedAtom, _pasteCache, result.PasteFormatBadge);
+                    SyncComposerAtomsWithAttachments();
+                    CloseCompletion();
+                    var stripNote = result.StrippedInvisibleCount > 0 ? $" · 已清洗 {result.StrippedInvisibleCount} 个隐形字符" : "";
+                    if (foldedAtom is not null)
                     {
-                        if (TryAttachChip(att, item.AppendTrailingSpace, out var label))
-                        {
-                            attachedCount++;
-                            singleName = label;
-                        }
-                        else if (item.LiteralText is { Length: > 0 } fallback)
-                        {
-                            _composer.InsertLiteralText(fallback);
-                        }
+                        _lastFoldedPasteToken = foldedAtom.Token;
+                        _pendingLargePasteToken = foldedAtom.Token;
+                        var fmt = foldedAtom.FormatBadge is { Length: > 0 } b && b != "文本" ? $" · {b}" : "";
+                        _status = $"已折叠粘贴 ({foldedAtom.LineCount} 行{fmt}) · 再次 Ctrl+V 展开{stripNote}";
                     }
-                    else if (item.LiteralText is { Length: > 0 } literal)
+                    else if (result.StrippedInvisibleCount > 0)
                     {
-                        _composer.InsertLiteralText(literal);
+                        _status = $"已清洗 {result.StrippedInvisibleCount} 个隐形字符";
                     }
-                    if (item.Warning is { Length: > 0 } warn)
-                        warnings.Add(warn);
                 }
-                SyncComposerAtomsWithAttachments();
-                CloseCompletion();
-                foreach (var warn in warnings) Error(warn);
-                var stripNote = result.StrippedInvisibleCount > 0 ? $" · 已清洗 {result.StrippedInvisibleCount} 个隐形字符" : "";
-                if (attachedCount > 0)
-                    _status = (attachedCount == 1 ? $"已识别并附加 {singleName}" : $"已识别并附加 {attachedCount} 项附件") + stripNote;
-                else if (result.StrippedInvisibleCount > 0)
-                    _status = $"已清洗 {result.StrippedInvisibleCount} 个隐形字符";
+                else
+                {
+                    foreach (var item in resolvedPaste)
+                    {
+                        if (item.Attachment is { } att)
+                        {
+                            if (TryAttachChip(att, item.AppendTrailingSpace, out var label))
+                            {
+                                attachedCount++;
+                                singleName = label;
+                            }
+                            else if (item.LiteralText is { Length: > 0 } fallback)
+                            {
+                                _composer.InsertLiteralText(fallback);
+                            }
+                        }
+                        else if (item.LiteralText is { Length: > 0 } literal)
+                        {
+                            _composer.InsertLiteralText(literal);
+                        }
+                        if (item.Warning is { Length: > 0 } warn)
+                            warnings.Add(warn);
+                    }
+                    SyncComposerAtomsWithAttachments();
+                    CloseCompletion();
+                    foreach (var warn in warnings) Error(warn);
+                    var stripNote = result.StrippedInvisibleCount > 0 ? $" · 已清洗 {result.StrippedInvisibleCount} 个隐形字符" : "";
+                    if (attachedCount > 0)
+                        _status = (attachedCount == 1 ? $"已识别并附加 {singleName}" : $"已识别并附加 {attachedCount} 项附件") + stripNote;
+                    else if (result.StrippedInvisibleCount > 0)
+                        _status = $"已清洗 {result.StrippedInvisibleCount} 个隐形字符";
+                }
             }
             if (result.Tool is { } toolResult)
             {
@@ -932,10 +956,15 @@ internal sealed partial class TuiController
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException)
                 {
                     // Preserve raw text inline when an individual entity is denied or unreadable instead of aborting the whole paste.
-                    resolved.Add(new(LiteralText: isPureEntities ? null : seg.RawText, Warning: ex.Message));
+                    // For opportunistic mixed-prose path guesses, fail silently back to plain text instead of spamming red errors.
+                    resolved.Add(new(LiteralText: isPureEntities ? null : seg.RawText, Warning: isPureEntities ? ex.Message : null));
                 }
             }
-            return new Result(ResolvedPaste: resolved, StrippedInvisibleCount: analysis.StrippedInvisibleCount);
+            return new Result(
+                ResolvedPaste: resolved,
+                PasteFallbackText: isPureEntities ? null : analysis.SanitizedText,
+                PasteFormatBadge: analysis.FormatBadge,
+                StrippedInvisibleCount: analysis.StrippedInvisibleCount);
         }, cancellable: true);
     }
 

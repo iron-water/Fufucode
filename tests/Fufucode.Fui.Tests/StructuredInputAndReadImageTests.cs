@@ -32,6 +32,7 @@ internal static class StructuredInputAndReadImageTests
         HtmlClipboardConversionAndInlineImages();
         await ClipboardPriorityAndFocusHintAsync();
         await MixedProsePasteWeirdPathsAndCjkMentionsAsync();
+        await ErrorLogAndExecutablePasteSafetyAsync();
         NonBlockingLargePasteAndRepeatCtrlVExpand();
         PromptDocumentIsolationAndPasteCacheHistory();
         SessionGlobalRefIds();
@@ -196,6 +197,78 @@ internal static class StructuredInputAndReadImageTests
             var mdAnalysis = SmartPasteRouter.AnalyzePaste($"请检查 ![err]({notePath}) 内容", projectDir);
             Require(mdAnalysis.HasEntities && mdAnalysis.Segments.Any(s => s.Kind == PasteSegmentKind.LocalPath),
                 "Markdown local image path extracted");
+        }
+        finally
+        {
+            root.Delete(true);
+        }
+    }
+
+    private static async Task ErrorLogAndExecutablePasteSafetyAsync()
+    {
+        var root = NewTempDir("exepaste");
+        var projectDir = Directory.CreateDirectory(Path.Combine(root.FullName, "proj")).FullName;
+        var dataDir = Directory.CreateDirectory(Path.Combine(root.FullName, "data")).FullName;
+        try
+        {
+            var fakeExe = Path.Combine(root.FullName, "winget.exe");
+            await File.WriteAllBytesAsync(fakeExe, [0x4D, 0x5A, 0x90, 0x00]); // MZ stub
+
+            // 1. Pasting a multi-line Winget error log with quoted .exe FileName must classify as Log,
+            //    skip auto-attaching the .exe, fold cleanly, and never emit any red error line.
+            var wingetLog = $"""
+                Package update operation for Package=Anki.Anki with Manager=Winget
+                Update options: <InstallOptions instance (only non-default values are shown)
+                	RunAsAdministrator: True
+                	OverridesNextLevelOpts: True>
+                Version: 26.9.5 -> 26.11
+                开始操作...
+                Executing process with StartInfo:
+                 - FileName: "{fakeExe}"
+                 - Arguments: "update --id \"Anki.Anki\" --exact --source winget"
+                Start Time: "2026/12/10 17:26:21"
+                已找到 Anki [Anki.Anki] 版本 26.11
+                执行此命令时发生意外错误：
+                0x80070020 : The process cannot access the file because it is being used by another process.
+                End Time: "2026/12/10 17:26:23"
+                Process return value: "-2147024864" (0x80070020)
+                无法更新 Anki
+                """;
+            var logAnalysis = SmartPasteRouter.AnalyzePaste(wingetLog, projectDir);
+            Eq("Log", logAnalysis.FormatBadge, "Winget process error log detected as Log");
+            Require(!logAnalysis.HasEntities, "error log with quoted .exe must not extract auto-attach entities");
+
+            var uiLog = new TuiController(new StructuredTestSession(projectDir), CancellationToken.None, dataRoot: dataDir);
+            Require(uiLog.PasteText(wingetLog), "Winget error log paste accepted");
+            uiLog.Update();
+            Require(uiLog.View().Attachments is null or { Count: 0 }, "pasting error log attaches no files");
+            Require(!uiLog.View().Lines.Any(l => l.Kind == "error"), "pasting error log emits zero error lines");
+            Require(uiLog.View().Draft.Contains("Log]", StringComparison.Ordinal),
+                $"expected folded Log paste chip, got [{uiLog.View().Draft}]");
+
+            // 2. Short mixed prose AND standalone .exe paste never auto-attach executable binaries.
+            var proseExe = SmartPasteRouter.AnalyzePaste($"看下 \"{fakeExe}\" 为什么报错", projectDir);
+            Require(!proseExe.HasEntities, "mixed prose mentioning .exe must not auto-attach executable");
+            var standaloneExe = SmartPasteRouter.AnalyzePaste(fakeExe, projectDir);
+            Require(!standaloneExe.HasEntities, "standalone .exe text paste must not auto-attach executable");
+
+            // 3. Mixed prose referencing an exclusively locked file falls back silently to plain text without red errors.
+            var lockedTxt = Path.Combine(root.FullName, "locked.txt");
+            await File.WriteAllTextAsync(lockedTxt, "locked body");
+            using (var locker = new FileStream(lockedTxt, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                var uiLocked = new TuiController(new StructuredTestSession(projectDir), CancellationToken.None, dataRoot: dataDir);
+                var mixedLocked = $"日志里提到 \"{lockedTxt}\" 无法读取";
+                Require(uiLocked.PasteText(mixedLocked), "mixed prose with locked file accepted");
+                await WaitUntilAsync(() =>
+                {
+                    uiLocked.Update();
+                    return uiLocked.View().Draft.Contains(lockedTxt, StringComparison.Ordinal);
+                });
+                Require(uiLocked.View().Attachments is null or { Count: 0 }, "locked file is not attached");
+                Require(!uiLocked.View().Lines.Any(l => l.Kind == "error"),
+                    "unreadable opportunistic inline path in mixed prose must not emit red transcript error");
+            }
         }
         finally
         {

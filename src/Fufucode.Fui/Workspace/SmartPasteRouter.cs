@@ -47,6 +47,23 @@ internal static partial class SmartPasteRouter
 {
     private const int MaxDataImageBase64Chars = 14 * 1024 * 1024;
 
+    private static readonly HashSet<string> NonAutoAttachBinaryExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".exe", ".dll", ".sys", ".msi", ".msp", ".mst", ".com", ".scr", ".cpl", ".drv", ".ocx",
+        ".mui", ".cat", ".lnk", ".appx", ".msix", ".appxbundle", ".msixbundle",
+        ".so", ".dylib", ".elf", ".pdb", ".obj", ".lib", ".a", ".o"
+    };
+
+    internal static bool IsNonAutoAttachablePath(string fullPath, bool isDirectory)
+    {
+        if (isDirectory || string.IsNullOrWhiteSpace(fullPath)) return false;
+        if (OperatingSystem.IsWindows() &&
+            fullPath.Contains(@"\WindowsApps\", StringComparison.OrdinalIgnoreCase))
+            return true;
+        var ext = Path.GetExtension(fullPath);
+        return ext.Length > 0 && NonAutoAttachBinaryExtensions.Contains(ext);
+    }
+
     [GeneratedRegex(@"!\[([^\]]*)\]\(([^)\r\n]+)\)")]
     private static partial Regex MarkdownImageRegex();
 
@@ -80,7 +97,7 @@ internal static partial class SmartPasteRouter
     [GeneratedRegex(@"^(?<base>.+?\.pdf)(?<sel>(?:\?pages?=\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*)|(?:#page=\d+)|(?::p\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*))$", RegexOptions.IgnoreCase)]
     private static partial Regex PdfPageSelectorRegex();
 
-    [GeneratedRegex(@"^(?:\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}|\[(?:ERROR|WARN|INFO|DEBUG|TRACE|FATAL)\]|Traceback \(most recent call last\):|\s+at\s+[\w.$<>]+\()", RegexOptions.Multiline)]
+    [GeneratedRegex(@"^(?:\d{4}[-/]\d{2}[-/]\d{2}[T ]\d{2}:\d{2}:\d{2}|\[(?:ERROR|WARN|INFO|DEBUG|TRACE|FATAL)\]|Traceback \(most recent call last\):|\s+at\s+[\w.$<>]+\(|(?:Start|End)\s+Time\s*:|Executing process\b|Process return value\s*:|Exit\s*Code\s*:|0x[0-9A-Fa-f]{8}\s*:|\s*-\s*(?:FileName|Arguments)\s*:)", RegexOptions.Multiline | RegexOptions.IgnoreCase)]
     private static partial Regex LogLineRegex();
 
     [GeneratedRegex(@"\b(?:SELECT|INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM|CREATE\s+TABLE|ALTER\s+TABLE|WITH\s+\w+\s+AS)\b", RegexOptions.IgnoreCase)]
@@ -570,6 +587,13 @@ internal static partial class SmartPasteRouter
             if (candidate.Length == 0) return false;
             if (File.Exists(candidate))
             {
+                // Reject unreadable NTFS reparse points such as Windows Store App Execution Aliases
+                // (e.g. WindowsApps\winget.exe, IO_REPARSE_TAG_APPEXECLINK) or broken symlinks up front.
+                if (File.GetAttributes(candidate).HasFlag(FileAttributes.ReparsePoint))
+                {
+                    using var _ = File.Open(candidate, FileMode.Open, FileAccess.Read,
+                        FileShare.ReadWrite | FileShare.Delete);
+                }
                 fullPath = candidate;
                 isDirectory = false;
                 return true;
@@ -661,7 +685,8 @@ internal static partial class SmartPasteRouter
                     if (matches.Count >= maxEntities) break;
                     if (Overlaps(m.Index, m.Index + m.Length)) continue;
                     var target = m.Groups[2].Value.Trim();
-                    if (TryResolveLocalReference(target, projectRoot, out var full, out var isDir, out var lSel, out var pSel) && !isDir)
+                    if (TryResolveLocalReference(target, projectRoot, out var full, out var isDir, out var lSel, out var pSel) &&
+                        !isDir && !IsNonAutoAttachablePath(full, isDir))
                     {
                         matches.Add((m.Index, m.Index + m.Length, new(
                             PasteSegmentKind.LocalPath, m.Value, full, false, lSel, pSel)));
@@ -677,7 +702,8 @@ internal static partial class SmartPasteRouter
                     if (matches.Count >= maxEntities) break;
                     if (Overlaps(m.Index, m.Index + m.Length)) continue;
                     var inner = m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value;
-                    if (TryResolveLocalReference(inner, projectRoot, out var full, out var isDir, out var lSel, out var pSel))
+                    if (TryResolveLocalReference(inner, projectRoot, out var full, out var isDir, out var lSel, out var pSel) &&
+                        !IsNonAutoAttachablePath(full, isDir))
                     {
                         matches.Add((m.Index, m.Index + m.Length, new(
                             PasteSegmentKind.LocalPath, m.Value, full, isDir, lSel, pSel)));
@@ -700,7 +726,8 @@ internal static partial class SmartPasteRouter
                         : m.Groups[2].Success ? m.Groups[2].Value
                         : m.Groups[3].Value;
                     var allowRel = start < m.Index || inner.Contains('/') || inner.Contains('\\') || inner.Contains('.');
-                    if (TryResolveLocalReference(inner, projectRoot, out var full, out var isDir, out var lSel, out var pSel, allowRel))
+                    if (TryResolveLocalReference(inner, projectRoot, out var full, out var isDir, out var lSel, out var pSel, allowRel) &&
+                        !IsNonAutoAttachablePath(full, isDir))
                     {
                         matches.Add((start, m.Index + m.Length, new(
                             PasteSegmentKind.LocalPath, normalized[start..(m.Index + m.Length)], full, isDir, lSel, pSel)));
@@ -717,7 +744,8 @@ internal static partial class SmartPasteRouter
                     var end = TrimTrailingPathPunctuation(normalized, m.Index, m.Index + m.Length);
                     if (Overlaps(m.Index, end)) continue;
                     var tok = normalized[m.Index..end];
-                    if (TryResolveLocalReference(tok, projectRoot, out var full, out var isDir, out var lSel, out var pSel, allowRelative: false))
+                    if (TryResolveLocalReference(tok, projectRoot, out var full, out var isDir, out var lSel, out var pSel, allowRelative: false) &&
+                        !IsNonAutoAttachablePath(full, isDir))
                     {
                         matches.Add((m.Index, end, new(PasteSegmentKind.LocalPath, tok, full, isDir, lSel, pSel)));
                     }
@@ -738,7 +766,8 @@ internal static partial class SmartPasteRouter
                     if (start > 0 && normalized[start - 1] == '@' && CanPrecededAtMention(normalized, start - 1))
                         start--;
                     if (TryResolveWithTrailingCjkTrim(normalized, m.Index, candidateEnd, projectRoot,
-                            out var matchedEnd, out var full, out var isDir, out var lSel, out var pSel))
+                            out var matchedEnd, out var full, out var isDir, out var lSel, out var pSel) &&
+                        !IsNonAutoAttachablePath(full, isDir))
                     {
                         if (Overlaps(start, matchedEnd)) continue;
                         matches.Add((start, matchedEnd, new(
@@ -755,7 +784,8 @@ internal static partial class SmartPasteRouter
                     if (matches.Count >= maxEntities) break;
                     var candidateEnd = TrimTrailingPathPunctuation(normalized, m.Index, m.Index + m.Length);
                     if (TryResolveWithTrailingCjkTrim(normalized, m.Index, candidateEnd, projectRoot,
-                            out var matchedEnd, out var full, out var isDir, out var lSel, out var pSel))
+                            out var matchedEnd, out var full, out var isDir, out var lSel, out var pSel) &&
+                        !IsNonAutoAttachablePath(full, isDir))
                     {
                         if (Overlaps(m.Index, matchedEnd)) continue;
                         matches.Add((m.Index, matchedEnd, new(
@@ -793,7 +823,8 @@ internal static partial class SmartPasteRouter
 
         // Single line whole path (may contain unquoted spaces on Windows!)
         if (!trimmed.Contains('\n') &&
-            TryResolveLocalReference(trimmed, projectRoot, out var singleFull, out var singleDir, out var singleLine, out var singlePage))
+            TryResolveLocalReference(trimmed, projectRoot, out var singleFull, out var singleDir, out var singleLine, out var singlePage) &&
+            !IsNonAutoAttachablePath(singleFull, singleDir))
         {
             segments.Add(new(PasteSegmentKind.LocalPath, trimmed, singleFull, singleDir, singleLine, singlePage));
             return true;
@@ -809,6 +840,7 @@ internal static partial class SmartPasteRouter
             if (parsed.Count >= maxEntities) return false;
             if (TryResolveLocalReference(line, projectRoot, out var full, out var isDir, out var lSel, out var pSel))
             {
+                if (IsNonAutoAttachablePath(full, isDir)) return false;
                 parsed.Add(new(PasteSegmentKind.LocalPath, line, full, isDir, lSel, pSel));
                 continue;
             }
@@ -817,7 +849,8 @@ internal static partial class SmartPasteRouter
                 return false;
             foreach (var tok in tokens)
             {
-                if (!TryResolveLocalReference(tok, projectRoot, out var tf, out var td, out var tl, out var tp))
+                if (!TryResolveLocalReference(tok, projectRoot, out var tf, out var td, out var tl, out var tp) ||
+                    IsNonAutoAttachablePath(tf, td))
                     return false;
                 parsed.Add(new(PasteSegmentKind.LocalPath, tok, tf, td, tl, tp));
             }

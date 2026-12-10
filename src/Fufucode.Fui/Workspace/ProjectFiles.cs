@@ -251,7 +251,7 @@ internal sealed class ProjectFiles
         if (!File.Exists(full))
             throw new FileNotFoundException($"文件不存在：{full}", full);
 
-        using var stream = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.Read, 8192, FileOptions.Asynchronous);
+        using var stream = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 8192, FileOptions.Asynchronous);
         var length = stream.Length;
         var extMime = ImageFormats.MimeForPath(full);
         if (length > MaxAttachmentBytes)
@@ -525,7 +525,7 @@ internal sealed class ProjectFiles
         ct.ThrowIfCancellationRequested();
         var full = Resolve(path);
         var mime = allowImages ? ImageFormats.MimeForPath(full) : null;
-        using var stream = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.Read, 8192, FileOptions.Asynchronous);
+        using var stream = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 8192, FileOptions.Asynchronous);
         var length = stream.Length;
         if (strictTextOnly && length > MaxFileBytes) throw new IOException($"文本文件超过 {MaxFileBytes / 1024} KiB。");
         if (length > remaining) throw new IOException($"每条消息的附件总量最多 {MaxAttachmentBytes / 1024 / 1024} MiB。");
