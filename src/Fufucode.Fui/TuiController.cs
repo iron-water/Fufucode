@@ -607,7 +607,9 @@ internal sealed partial class TuiController
                     }
                     else
                     {
-                        _liveWorkingLabel = "整理工具结果";
+                        _liveWorkingLabel = string.Equals(tool.Name, SubagentNotificationParser.SubagentToolName, StringComparison.Ordinal)
+                            ? "处理子代理结果"
+                            : "整理工具结果";
                     }
                 }
             }

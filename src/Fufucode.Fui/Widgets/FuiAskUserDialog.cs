@@ -163,7 +163,7 @@ internal static class FuiAskUserDialog
                 {
                     fields.Add(FuiDialogField.Radio(
                         ChoiceFieldId,
-                        "请选择一项（↑↓ / 数字键选择）：",
+                        "请选择一项（↑↓ / 数字键 / 双击选项确认）：",
                         opts,
                         Math.Clamp(st.SelectedIndex, 0, opts.Count - 1),
                         onLiveChange: f =>
@@ -236,10 +236,10 @@ internal static class FuiAskUserDialog
             }
 
             var footer = states.Length > 1
-                ? "↑↓ 选择 · ←→/点击页签 切题 · Space 勾选 · Tab 切自定义输入 · Enter 下一题/提交 · Esc 取消"
+                ? "↑↓ 选择 · 双击选项确认 · ←→/点击页签 切题 · Space 勾选 · Tab 自定义 · Enter 下一题/提交 · Esc 取消"
                 : q.MultiSelect
                     ? "↑↓ 移动 · Space 勾选 · Tab 切自定义输入 · Enter 提交 · Esc 取消"
-                    : "↑↓ / 数字键选择 · Tab 切自定义输入 · Enter 提交 · Esc 取消";
+                    : "↑↓ / 数字键选择 · 双击选项确认 · Tab 切自定义输入 · Enter 提交 · Esc 取消";
             return (fields, buttons, footer);
         }
 

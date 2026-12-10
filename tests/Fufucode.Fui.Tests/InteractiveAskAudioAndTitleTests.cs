@@ -17,6 +17,7 @@ internal static class InteractiveAskAudioAndTitleTests
         DynamicTitleBarAndRenameModes();
         await EveryTurnAutoTitleAndManualAiRenameAsync();
         await AskUserPrimitiveAndTuiWidgetEndToEndAsync();
+        AskUserMouseDoubleClickTests();
         AskUserToolCardProjection();
         MutedGrayContrastAndNoDoubleDimming();
     }
@@ -378,6 +379,141 @@ internal static class InteractiveAskAudioAndTitleTests
         {
             tempDir.Delete(true);
         }
+    }
+
+    private static void AskUserMouseDoubleClickTests()
+    {
+        static void ClickRadio(TuiController ui, TerminalLayout layout, int subIndex, double timestampMs)
+        {
+            var frame = layout.Arrange(ui.View(), 100, 28);
+            ui.UpdateLayoutMetrics(100, 0, 0, 0, 0, frame);
+            var hitInfo = frame.Mouse!.DialogHits!
+                .First(h => h.Kind == FuiDialogHitKind.RadioOption && h.SubIndex == subIndex);
+            var ev = new MouseEvent(0, hitInfo.StartCol + 2, hitInfo.Row, false, MouseWheel.None, false, true, timestampMs);
+            ui.Mouse(ev, frame.ViewportRows, frame.MaxScroll, frame.PickerRows, MouseInput.HitTest(frame.Mouse, ev));
+            ui.Update();
+        }
+
+        // 1. Single-question ask_user: single click selects without submitting; clicking another option does not submit;
+        //    double-clicking an option confirms and submits immediately.
+        var singleArgs = """
+            {
+              "title": "选择构建方式",
+              "questions": [
+                {
+                  "id": "build",
+                  "header": "构建",
+                  "question": "选择默认构建配置",
+                  "allow_custom": true,
+                  "options": [
+                    { "label": "Debug", "description": "快速增量构建" },
+                    { "label": "Release", "description": "优化发布构建", "recommended": true }
+                  ]
+                }
+              ]
+            }
+            """;
+        var layout = new TerminalLayout();
+        var session1 = new WaveDialogSession();
+        var ui1 = new TuiController(session1, CancellationToken.None);
+        session1.Emit(new TuiEvent.DialogRequest("req-dbl-1", "ask_user", "选择构建方式", PayloadJson: singleArgs));
+        ui1.Update();
+        Require(ui1.ActiveDialog is not null, "single-question ask_user dialog opens");
+
+        // Single click option 0 (Debug) -> selects Debug, stays open.
+        ClickRadio(ui1, layout, subIndex: 0, timestampMs: 1000);
+        Require(ui1.ActiveDialog is not null && ui1.ActiveDialog.FindField("choice")?.SelectedIndex == 0,
+            "single click selects option 0 without closing dialog");
+        Require(session1.LastDialogResponse is null, "single click does not submit response");
+
+        // Rapid click on a DIFFERENT option (option 1: Release) -> switches selection, stays open (not double-click).
+        ClickRadio(ui1, layout, subIndex: 1, timestampMs: 1120);
+        Require(ui1.ActiveDialog is not null && ui1.ActiveDialog.FindField("choice")?.SelectedIndex == 1,
+            "rapid click on different option switches choice without submitting");
+        Require(session1.LastDialogResponse is null, "switching options does not trigger double-click submit");
+
+        // Second click on option 1 within 650ms -> double-click confirms & submits!
+        ClickRadio(ui1, layout, subIndex: 1, timestampMs: 1280);
+        Require(ui1.ActiveDialog is null, "double-click on radio option submits and closes single-question ask_user dialog");
+        Require(session1.LastDialogResponse is { Kind: PiExtensionUiResponseKind.Value, Value: { Length: > 0 } json1 } &&
+                json1.Contains("\"Release\"", StringComparison.Ordinal),
+            "double-click submit sends the double-clicked option value");
+
+        // 2. Double-clicking "其他（自定义输入）" with empty custom text focuses the custom input instead of submitting empty.
+        var sessionCustom = new WaveDialogSession();
+        var uiCustom = new TuiController(sessionCustom, CancellationToken.None);
+        sessionCustom.Emit(new TuiEvent.DialogRequest("req-dbl-custom", "ask_user", "选择构建方式", PayloadJson: singleArgs));
+        uiCustom.Update();
+        ClickRadio(uiCustom, layout, subIndex: 2, timestampMs: 2000);
+        ClickRadio(uiCustom, layout, subIndex: 2, timestampMs: 2150);
+        Require(uiCustom.ActiveDialog is not null && uiCustom.ActiveDialog.FocusedField?.Id == "custom",
+            "double-clicking 'Other' with empty custom text focuses custom input rather than submitting empty");
+        Require(sessionCustom.LastDialogResponse is null, "empty custom option double-click keeps dialog open");
+
+        // 3. Multi-question ask_user: double-clicking Q1 option advances to Q2 and resets double-click state so
+        //    clicking the same option index on Q2 right away does NOT accidentally submit Q2; a second click submits all!
+        var multiArgs = """
+            {
+              "title": "两题确认",
+              "questions": [
+                {
+                  "id": "q1",
+                  "header": "第一题",
+                  "question": "选数据库",
+                  "allow_custom": false,
+                  "options": [
+                    { "label": "SQLite" },
+                    { "label": "JSONL" }
+                  ]
+                },
+                {
+                  "id": "q2",
+                  "header": "第二题",
+                  "question": "选主题",
+                  "allow_custom": false,
+                  "options": [
+                    { "label": "Dark" },
+                    { "label": "Light" }
+                  ]
+                }
+              ]
+            }
+            """;
+        var sessionMulti = new WaveDialogSession();
+        var uiMulti = new TuiController(sessionMulti, CancellationToken.None);
+        sessionMulti.Emit(new TuiEvent.DialogRequest("req-dbl-multi", "ask_user", "两题确认", PayloadJson: multiArgs));
+        uiMulti.Update();
+        ClickRadio(uiMulti, layout, subIndex: 1, timestampMs: 3000);
+        ClickRadio(uiMulti, layout, subIndex: 1, timestampMs: 3150);
+        Require(uiMulti.ActiveDialog is not null && uiMulti.ActiveDialog.ActiveTabIndex == 1,
+            "double-clicking Q1 radio option advances smoothly to Q2");
+        Require(sessionMulti.LastDialogResponse is null, "Q1 double-click does not submit before Q2");
+
+        // Immediate single click on Q2 option 1 (only 100ms after Q1 double-click!) must NOT confirm Q2 yet.
+        ClickRadio(uiMulti, layout, subIndex: 1, timestampMs: 3250);
+        Require(uiMulti.ActiveDialog is not null && uiMulti.ActiveDialog.ActiveTabIndex == 1,
+            "first click on Q2 option 1 does not inherit Q1 double-click state");
+        Require(sessionMulti.LastDialogResponse is null, "Q2 single click keeps dialog open");
+
+        // Second click on Q2 option 1 confirms and submits both answers.
+        ClickRadio(uiMulti, layout, subIndex: 1, timestampMs: 3420);
+        Require(uiMulti.ActiveDialog is null, "double-click on final question radio submits and closes dialog");
+        Require(sessionMulti.LastDialogResponse is { Kind: PiExtensionUiResponseKind.Value, Value: { Length: > 0 } jsonMulti } &&
+                jsonMulti.Contains("\"JSONL\"", StringComparison.Ordinal) &&
+                jsonMulti.Contains("\"Light\"", StringComparison.Ordinal),
+            "multi-question double-click response contains selections from both questions");
+
+        // 4. Extension "select" radio dialog also supports double-click confirm.
+        var sessionSel = new WaveDialogSession();
+        var uiSel = new TuiController(sessionSel, CancellationToken.None);
+        sessionSel.Emit(new TuiEvent.DialogRequest("req-sel-1", "select", "选择目标", Options: ["Alpha", "Beta"]));
+        uiSel.Update();
+        ClickRadio(uiSel, layout, subIndex: 1, timestampMs: 4000);
+        Require(uiSel.ActiveDialog is not null, "single click in select dialog keeps dialog open");
+        ClickRadio(uiSel, layout, subIndex: 1, timestampMs: 4180);
+        Require(uiSel.ActiveDialog is null &&
+                sessionSel.LastDialogResponse is { Kind: PiExtensionUiResponseKind.Value, Value: "Beta" },
+            "double-click in select dialog confirms chosen option");
     }
 
     private static void AskUserToolCardProjection()

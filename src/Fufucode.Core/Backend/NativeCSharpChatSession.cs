@@ -568,6 +568,17 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
     }
 
     /// <summary>
+    /// 识别内核自动注入的后台子代理完成或后台命令完成通知（以 User 角色进入模型上下文，但不是人类输入）。
+    /// </summary>
+    public static bool IsBackgroundNotificationNote(string? content)
+    {
+        if (string.IsNullOrWhiteSpace(content)) return false;
+        var trimmed = content.AsSpan().TrimStart();
+        return trimmed.StartsWith("<subagent_notification", StringComparison.Ordinal) ||
+               trimmed.StartsWith("<background_command_completed", StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// restart 入口用：最后一条真实用户消息。
     /// 从引擎历史倒着找，所以应用重启、回合被中断后依然可重发；
     /// 内核自己注入的预算提示与差量注记也是 User 角色，必须按前缀排除，否则 restart 会重发提示词。
@@ -584,7 +595,7 @@ public sealed partial class NativeCSharpChatSession : IChatSession, IQueuedChatS
                 if (message.Role != PureAgentRole.User) continue;
                 if (string.IsNullOrWhiteSpace(message.Content)) continue;
                 if (message.Content.StartsWith("[预算提示]", StringComparison.Ordinal)) continue;
-                if (message.Content.StartsWith("<subagent_notification", StringComparison.Ordinal)) continue;
+                if (IsBackgroundNotificationNote(message.Content)) continue;
                 if (IsContextDeltaNote(message.Content)) continue;
                 return message.Content;
             }

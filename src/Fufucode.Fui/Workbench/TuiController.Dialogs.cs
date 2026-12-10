@@ -8,8 +8,23 @@ internal sealed partial class TuiController
     private Queue<TuiEvent.DialogRequest> _pendingExtensionDialogs = new();
     private FuiDialogHit? _draggingDialogSlider;
     private bool _draggingDialogScrollbar;
+    private double _lastDialogRadioClickMs = double.NegativeInfinity;
+    private string? _lastDialogRadioClickDialogId;
+    private int _lastDialogRadioClickTab = -1;
+    private int _lastDialogRadioClickField = -1;
+    private int _lastDialogRadioClickOption = -1;
+    private const double DialogRadioDoubleClickWindowMs = 650.0;
 
     internal FuiDialog? ActiveDialog => _dialog;
+
+    private void ClearDialogRadioClick()
+    {
+        _lastDialogRadioClickMs = double.NegativeInfinity;
+        _lastDialogRadioClickDialogId = null;
+        _lastDialogRadioClickTab = -1;
+        _lastDialogRadioClickField = -1;
+        _lastDialogRadioClickOption = -1;
+    }
 
     internal void OpenDialog(FuiDialog dialog)
     {
@@ -20,6 +35,7 @@ internal sealed partial class TuiController
         _dialog = dialog;
         _draggingDialogSlider = null;
         _draggingDialogScrollbar = false;
+        ClearDialogRadioClick();
         Dirty = true;
     }
 
@@ -30,6 +46,7 @@ internal sealed partial class TuiController
         _previewBorderColor = null;
         _draggingDialogSlider = null;
         _draggingDialogScrollbar = false;
+        ClearDialogRadioClick();
         if (invokeCancel && current is not null)
             current.OnCancel?.Invoke(current);
         TryPumpPendingExtensionDialog();
@@ -57,6 +74,7 @@ internal sealed partial class TuiController
             _dialog = null;
             _draggingDialogSlider = null;
             _draggingDialogScrollbar = false;
+            ClearDialogRadioClick();
             TryPumpPendingExtensionDialog();
             Dirty = true;
             return;
@@ -175,6 +193,7 @@ internal sealed partial class TuiController
     private bool HandleDialogKey(ConsoleKeyInfo key)
     {
         if (_dialog is not { } dialog) return false;
+        ClearDialogRadioClick();
         var ctrl = key.Modifiers.HasFlag(ConsoleModifiers.Control);
         if (ctrl && key.Key == ConsoleKey.V && dialog.FocusedField is { Kind: FuiDialogControlKind.TextInput })
         {
@@ -206,9 +225,36 @@ internal sealed partial class TuiController
     private bool HandleDialogMouseClick(MouseEvent mouse, FuiDialogHit hit)
     {
         if (_dialog is not { } dialog) return false;
+        var isDoubleClick = false;
+        if (hit.Kind == FuiDialogHitKind.RadioOption)
+        {
+            var nowMs = mouse.TimestampMs ?? _clock();
+            isDoubleClick = string.Equals(_lastDialogRadioClickDialogId, dialog.Id, StringComparison.Ordinal) &&
+                _lastDialogRadioClickTab == dialog.ActiveTabIndex &&
+                _lastDialogRadioClickField == hit.FieldIndex &&
+                _lastDialogRadioClickOption == hit.SubIndex &&
+                nowMs >= _lastDialogRadioClickMs &&
+                nowMs - _lastDialogRadioClickMs <= DialogRadioDoubleClickWindowMs;
+            if (isDoubleClick)
+            {
+                ClearDialogRadioClick();
+            }
+            else
+            {
+                _lastDialogRadioClickDialogId = dialog.Id;
+                _lastDialogRadioClickTab = dialog.ActiveTabIndex;
+                _lastDialogRadioClickField = hit.FieldIndex;
+                _lastDialogRadioClickOption = hit.SubIndex;
+                _lastDialogRadioClickMs = nowMs;
+            }
+        }
+        else
+        {
+            ClearDialogRadioClick();
+        }
         var chatOffsetX = _lastFrame?.Mouse?.ChatOffsetX ?? 0;
         var chatCol = mouse.Column - chatOffsetX;
-        var (closed, buttonId, cancelled, startSliderDrag) = dialog.HandleClick(hit, chatCol);
+        var (closed, buttonId, cancelled, startSliderDrag) = dialog.HandleClick(hit, chatCol, isDoubleClick);
         if (startSliderDrag)
             _draggingDialogSlider = hit;
         if (closed)
@@ -216,12 +262,14 @@ internal sealed partial class TuiController
             var resolvedButton = buttonId ?? dialog.PrimaryButtonId;
             if (!cancelled && dialog.OnBeforeSubmit is { } beforeSubmit && !beforeSubmit(resolvedButton, dialog))
             {
+                ClearDialogRadioClick();
                 Dirty = true;
                 return true;
             }
             _dialog = null;
             _draggingDialogSlider = null;
             _draggingDialogScrollbar = false;
+            ClearDialogRadioClick();
             if (cancelled) dialog.OnCancel?.Invoke(dialog);
             else dialog.OnSubmit?.Invoke(resolvedButton, dialog);
             TryPumpPendingExtensionDialog();

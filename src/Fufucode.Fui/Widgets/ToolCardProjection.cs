@@ -18,6 +18,8 @@ internal enum ToolCardKind
     Plan,
     AskUser,
     Task,
+    SubagentResult,
+    BackgroundCommand,
     Extension,
     WebSearch,
     Fetch,
@@ -120,6 +122,9 @@ internal static class ToolCardRegistry
             ["agent"] = ToolCardKind.Task,
             ["delegate"] = ToolCardKind.Task,
             ["task_agent"] = ToolCardKind.Task,
+            ["subagent_notification"] = ToolCardKind.SubagentResult,
+            ["subagent_result"] = ToolCardKind.SubagentResult,
+            ["background_command_completed"] = ToolCardKind.BackgroundCommand,
 
             ["web_search"] = ToolCardKind.WebSearch,
             ["websearch"] = ToolCardKind.WebSearch,
@@ -182,7 +187,7 @@ internal static class ToolCallProjection
         var root = json?.RootElement;
 
         var plan = kind == ToolCardKind.Plan ? ReadPlan(root, output) : PlanFacts.Empty;
-        var command = kind == ToolCardKind.Command ? ReadCommand(output) : CommandFacts.Empty;
+        var command = kind is ToolCardKind.Command or ToolCardKind.BackgroundCommand ? ReadCommand(output) : CommandFacts.Empty;
         var list = kind == ToolCardKind.List ? ReadList(output) : ListFacts.Empty;
         var grep = kind == ToolCardKind.Grep ? ReadGrep(output) : GrepFacts.Empty;
         var glob = kind == ToolCardKind.Glob ? ReadGlob(output) : GlobFacts.Empty;
@@ -202,7 +207,7 @@ internal static class ToolCallProjection
             Verb(kind, name),
             target,
             snapshot.Status,
-            StatusLabel(snapshot.Status),
+            StatusLabel(snapshot.Status, kind),
             statusText,
             stats,
             sections,
@@ -324,6 +329,7 @@ internal static class ToolCallProjection
                 break;
             }
             case ToolCardKind.Command:
+            case ToolCardKind.BackgroundCommand:
             {
                 var parameters = new List<ToolCardText>();
                 AddFact(parameters, "mode", StringArg(value, "mode"));
@@ -339,6 +345,35 @@ internal static class ToolCallProjection
                         maxLines: ArgumentLineLimit, maxChars: ArgumentCharLimit));
                 else
                     AddRawArguments(sections, args, value);
+                break;
+            }
+            case ToolCardKind.SubagentResult:
+            {
+                var meta = new List<ToolCardText>();
+                var headline = new List<string>(4);
+                if (StringArg(value, "model") is { } model) headline.Add($"model: {SafeSingle(model, "")}");
+                if (StringArg(value, "workspace") is { } ws) headline.Add($"workspace: {SafeSingle(ws, "")}");
+                if (StringArg(value, "jobId") is { } jobId) headline.Add($"job: {SafeSingle(jobId, "")}");
+                if (TryIntArg(value, "turn", out var turn) && turn > 1) headline.Add($"turn: {turn}");
+                if (headline.Count > 0)
+                    meta.Add(new(string.Join(" · ", headline), Ink.ToolPath));
+                if (StringArg(value, "tools") is { } toolsSummary)
+                    meta.Add(new("tools · " + SafeSingle(toolsSummary, ""), Ink.ToolPath));
+                if (StringArg(value, "changedFiles") is { } changedFiles)
+                    meta.Add(new("changedFiles · " + SafeSingle(changedFiles, ""), Ink.ToolTarget));
+                if (StringArg(value, "applied") is { } applied)
+                    meta.Add(new("applied · " + SafeSingle(applied, ""), Ink.ToolTarget));
+                if (StringArg(value, "schemaWarning") is { } warn)
+                    meta.Add(new("schemaWarning · " + SafeSingle(warn, ""), Ink.ToolWarn));
+                if (value.TryGetProperty("notes", out var notesArr) && notesArr.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var n in notesArr.EnumerateArray())
+                        if (n.ValueKind == JsonValueKind.String && n.GetString() is { Length: > 0 } noteText)
+                            meta.Add(new("note · " + SafeSingle(noteText, ""), Ink.ToolWarn));
+                }
+                AddTextSection(sections, "元信息", meta);
+                if (StringArg(value, "error") is { } errText)
+                    sections.Add(Bound("错误", errText, maxLines: 20, maxChars: 4 * 1024, lineInk: _ => Ink.Error));
                 break;
             }
             case ToolCardKind.Task:
@@ -365,10 +400,24 @@ internal static class ToolCallProjection
         JsonElement? root, string? output, PlanFacts plan, CommandFacts command,
         ListFacts list, GrepFacts grep, GlobFacts glob)
     {
+        if (kind == ToolCardKind.SubagentResult)
+        {
+            var patch = root is { } subRoot ? StringArg(subRoot, "patch") : null;
+            var hasError = root is { } errRoot && StringArg(errRoot, "error") is not null;
+            if (!string.IsNullOrEmpty(output))
+                sections.Add(Bound("结果", output, language: null, markdown: true,
+                    OutputLineLimit, OutputCharLimit));
+            else if (string.IsNullOrEmpty(patch) && !hasError)
+                sections.Add(TextSection("结果", [new("无输出", Ink.Quiet)]));
+            if (!string.IsNullOrEmpty(patch))
+                sections.Add(Bound("补丁", patch, language: "diff", markdown: false,
+                    OutputLineLimit, OutputCharLimit));
+            return;
+        }
         if (output is null) return;
         if (kind == ToolCardKind.Plan && plan.HasItems) return;
 
-        if (kind == ToolCardKind.Command && command.Structured)
+        if (kind is ToolCardKind.Command or ToolCardKind.BackgroundCommand && command.Structured)
         {
             if (!string.IsNullOrWhiteSpace(command.Prefix))
                 sections.Add(Bound("状态", command.Prefix, maxLines: 16, maxChars: 3 * 1024));
@@ -449,11 +498,12 @@ internal static class ToolCallProjection
                 root is { } r ? PathArg(r) : null,
             ToolCardKind.Grep => root is { } r ? StringArg(r, "pattern", "query") : null,
             ToolCardKind.Glob => root is { } r ? StringArg(r, "pattern", "glob") : null,
-            ToolCardKind.Command => root is { } r
+            ToolCardKind.Command or ToolCardKind.BackgroundCommand => root is { } r
                 ? SummarizeCommandTarget(StringArg(r, "command", "cmd", "script"))
                 : null,
             ToolCardKind.Plan => plan.Active?.Title,
             ToolCardKind.AskUser => ReadAskUserTarget(root),
+            ToolCardKind.SubagentResult => root is { } r ? ReadSubagentResultTarget(r) : null,
             ToolCardKind.Task => root is { } r
                 ? FirstLine(StringArg(r, "agent", "subagent", "name", "description", "task", "job_id", "jobId"))
                   ?? (r.TryGetProperty("tasks", out var ts) && ts.ValueKind == JsonValueKind.Array
@@ -513,6 +563,7 @@ internal static class ToolCallProjection
                 if (glob.Truncated) stats.Add("含截断标记");
                 break;
             case ToolCardKind.Command:
+            case ToolCardKind.BackgroundCommand:
                 if (command.ExitCode is { } exit)
                 {
                     if (exit != 0) stats.Add($"退出码 {exit}");
@@ -523,6 +574,28 @@ internal static class ToolCallProjection
                 }
                 if (!string.IsNullOrEmpty(command.Stdout)) stats.Add($"stdout {LineCount(command.Stdout)} 行");
                 if (!string.IsNullOrEmpty(command.Stderr)) stats.Add($"stderr {LineCount(command.Stderr)} 行");
+                if (kind == ToolCardKind.BackgroundCommand && stats.Count == 0 && !string.IsNullOrEmpty(output))
+                    stats.Add($"输出 {LineCount(output)} 行");
+                break;
+            case ToolCardKind.SubagentResult:
+                if (root is { } subRoot)
+                {
+                    if (TryIntArg(subRoot, "toolCount", out var tc) && tc > 0)
+                        stats.Add($"{tc} 工具");
+                    if (StringArg(subRoot, "changedFiles") is { } cf)
+                    {
+                        var fileCount = cf.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Length;
+                        if (fileCount > 0) stats.Add($"改 {fileCount} 文件");
+                    }
+                    if (TryLongArg(subRoot, "totalTokens", out var totalTok) && totalTok > 0)
+                        stats.Add(FormatCompactTokens(totalTok));
+                    if (TryIntArg(subRoot, "turn", out var turn) && turn > 1)
+                        stats.Add($"第 {turn} 轮");
+                    if (string.Equals(StringArg(subRoot, "status"), "incomplete", StringComparison.OrdinalIgnoreCase))
+                        stats.Add("未完整");
+                }
+                if (stats.Count == 0 && !string.IsNullOrEmpty(output))
+                    stats.Add($"输出 {LineCount(output)} 行");
                 break;
             case ToolCardKind.Plan:
                 if (plan.HasItems) stats.Add($"计划 {plan.Completed}/{plan.Items.Count}");
@@ -881,6 +954,8 @@ internal static class ToolCallProjection
         ToolCardKind.Plan => "计划",
         ToolCardKind.AskUser => "问答",
         ToolCardKind.Task => "代理",
+        ToolCardKind.SubagentResult => "子代理结果",
+        ToolCardKind.BackgroundCommand => "后台命令",
         ToolCardKind.Extension => "扩展工具",
         ToolCardKind.WebSearch => "搜网",
         ToolCardKind.Fetch => "抓取",
@@ -948,14 +1023,47 @@ internal static class ToolCallProjection
         return false;
     }
 
-    private static string StatusLabel(ToolCallStatus? status) => status switch
+    private static string StatusLabel(ToolCallStatus? status, ToolCardKind kind = ToolCardKind.Unknown) => status switch
     {
         ToolCallStatus.Pending => "待执行",
         ToolCallStatus.Running => "执行中",
         ToolCallStatus.Completed => "完成",
         ToolCallStatus.Failed => "失败",
-        ToolCallStatus.Cancelled => "已取消",
+        ToolCallStatus.Cancelled => kind == ToolCardKind.SubagentResult ? "已停止" : "已取消",
         _ => "状态未提供"
+    };
+
+    private static string? ReadSubagentResultTarget(JsonElement root)
+    {
+        var agent = FirstLine(StringArg(root, "agent"));
+        var desc = FirstLine(StringArg(root, "description"));
+        if (!string.IsNullOrWhiteSpace(agent) && !string.IsNullOrWhiteSpace(desc))
+            return $"{agent} · {desc}";
+        return agent ?? desc ?? FirstLine(StringArg(root, "label", "jobId"));
+    }
+
+    private static bool TryIntArg(JsonElement root, string name, out int value)
+    {
+        value = 0;
+        return root.TryGetProperty(name, out var prop) &&
+               prop.ValueKind == JsonValueKind.Number &&
+               prop.TryGetInt32(out value);
+    }
+
+    private static bool TryLongArg(JsonElement root, string name, out long value)
+    {
+        value = 0;
+        return root.TryGetProperty(name, out var prop) &&
+               prop.ValueKind == JsonValueKind.Number &&
+               prop.TryGetInt64(out value);
+    }
+
+    private static string FormatCompactTokens(long tokens) => tokens switch
+    {
+        >= 1_000_000 => (tokens / 1_000_000d).ToString("0.0", CultureInfo.InvariantCulture) + "M tok",
+        >= 10_000 => (tokens / 1_000d).ToString("0.0", CultureInfo.InvariantCulture) + "k tok",
+        >= 1_000 => (tokens / 1_000d).ToString("0.0", CultureInfo.InvariantCulture) + "k tok",
+        _ => tokens.ToString(CultureInfo.InvariantCulture) + " tok"
     };
 
     private static Ink PlanInk(FuiPlanItemState state) => state switch

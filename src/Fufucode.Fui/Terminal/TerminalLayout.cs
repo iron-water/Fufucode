@@ -2665,6 +2665,8 @@ internal sealed class TerminalLayout
                 ToolCardKind.Edit => "编辑",
                 ToolCardKind.Write => "写入",
                 ToolCardKind.Task => "代理",
+                ToolCardKind.SubagentResult => "子代理结果",
+                ToolCardKind.BackgroundCommand => "后台命令",
                 ToolCardKind.WebSearch or ToolCardKind.Fetch => "网络",
                 _ => tool.Verb
             };
@@ -3525,7 +3527,7 @@ internal sealed class TerminalLayout
             {
                 var target = TerminalLayout.ShortenPathsInText(TerminalText.SingleLine(rawTarget), group.ProjectPrefix);
                 Push("  ", Ink.Plain);
-                if (tool.Kind == ToolCardKind.Command)
+                if (tool.Kind is ToolCardKind.Command or ToolCardKind.BackgroundCommand)
                 {
                     var argsSection = tool.Sections.FirstOrDefault(s => s.Title == "参数");
                     var modeLine = argsSection?.Lines.FirstOrDefault(l => l.Text.StartsWith("模式  ", StringComparison.Ordinal))?.Text;
@@ -3538,7 +3540,8 @@ internal sealed class TerminalLayout
                 }
 
                 var sep = target.LastIndexOfAny(['/', '\\']);
-                if (sep > 0 && sep + 1 < target.Length && !target.Contains(' ') && tool.Kind != ToolCardKind.Command)
+                if (sep > 0 && sep + 1 < target.Length && !target.Contains(' ') &&
+                    tool.Kind is not (ToolCardKind.Command or ToolCardKind.BackgroundCommand or ToolCardKind.SubagentResult))
                 {
                     var dir = target[..(sep + 1)];
                     var name = target[(sep + 1)..];
@@ -3644,7 +3647,8 @@ internal sealed class TerminalLayout
                 var first = section.Lines.FirstOrDefault(line => !string.IsNullOrWhiteSpace(line.Text));
                 if (first is null) continue;
                 var firstClean = TerminalText.SingleLine(first.Text);
-                if (tool.Kind == ToolCardKind.Command && section.Title == "命令" && section.Lines.Count == 1 &&
+                if (tool.Kind is ToolCardKind.Command or ToolCardKind.BackgroundCommand &&
+                    section.Title == "命令" && section.Lines.Count == 1 &&
                     !string.IsNullOrWhiteSpace(tool.Target) &&
                     string.Equals(firstClean, TerminalText.SingleLine(tool.Target), StringComparison.Ordinal))
                 {

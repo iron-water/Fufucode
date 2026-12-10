@@ -17,9 +17,11 @@ internal sealed class FumoEventProjection(ChannelWriter<TuiEvent> writer, int in
 {
     private sealed class Draft(MessageRole role, IReadOnlyList<TuiImage>? images)
     {
+        public readonly MessageRole Role = role;
         public readonly string TextKind = role == MessageRole.User ? "user" : "assistant";
         public readonly IReadOnlyList<TuiImage>? Images = images;
         public readonly Dictionary<int, ToolDraft> Tools = [];
+        public readonly Dictionary<int, StringBuilder> UserBuffers = [];
     }
 
     private sealed class ToolDraft(string name)
@@ -84,6 +86,10 @@ internal sealed class FumoEventProjection(ChannelWriter<TuiEvent> writer, int in
         for (var i = 0; i < message.Blocks.Count; i++)
             switch (message.Blocks[i])
             {
+                case TextBlock t when message.Role == MessageRole.User:
+                    if (!TryEmitUserNotificationRows(message.Id, i, t.Text, images: null, isFinal: true, out _))
+                        Row(message.Id, i, role, t.Text);
+                    break;
                 case TextBlock t: Row(message.Id, i, role, t.Text); break;
                 case ThinkingBlock t: Row(message.Id, i, "thinking", t.Text); break;
                 case ToolCallBlock t:
@@ -217,6 +223,23 @@ internal sealed class FumoEventProjection(ChannelWriter<TuiEvent> writer, int in
                 switch (block)
                 {
                     case PiTextBlock text:
+                        if (kind is "user" or "info" &&
+                            SubagentNotificationParser.TrySplit(text.Text, out var notificationSegments))
+                        {
+                            foreach (var seg in notificationSegments)
+                            {
+                                if (seg.Kind == "user" && images is { Count: > 0 })
+                                {
+                                    Add(new("user", WithImages(seg.Text, images.Count), Images: images), entry.Id);
+                                    images = null;
+                                }
+                                else
+                                {
+                                    Add(new(seg.Kind, seg.Text, seg.Tool), entry.Id);
+                                }
+                            }
+                            break;
+                        }
                         Add(new(kind, WithImages(text.Text, images?.Count ?? 0), Images: images), entry.Id);
                         images = null;
                         break;
@@ -271,6 +294,15 @@ internal sealed class FumoEventProjection(ChannelWriter<TuiEvent> writer, int in
                     _thinkingCount++;
                     break;
                 case SessionEvent.TextAppended text when _messages.TryGetValue(text.MessageId, out var message):
+                    if (message.Role == MessageRole.User)
+                    {
+                        if (!message.UserBuffers.TryGetValue(text.ContentIndex, out var userBuf))
+                            message.UserBuffers[text.ContentIndex] = userBuf = new StringBuilder();
+                        userBuf.Append(text.Delta);
+                        if (TryEmitUserNotificationRows(text.MessageId, text.ContentIndex, userBuf.ToString(),
+                                images: null, isFinal: false, out _))
+                            break;
+                    }
                     Row(text.MessageId, text.ContentIndex, message.TextKind, text.Delta, append: true);
                     break;
                 case SessionEvent.ThinkingAppended thinking:
@@ -309,6 +341,15 @@ internal sealed class FumoEventProjection(ChannelWriter<TuiEvent> writer, int in
                     for (var i = 0; i < final.FinalMessage.Blocks.Count; i++)
                         switch (final.FinalMessage.Blocks[i])
                         {
+                            case TextBlock t when final.FinalMessage.Role == MessageRole.User:
+                                if (TryEmitUserNotificationRows(final.MessageId, i, t.Text, images, isFinal: true, out var remainingImages))
+                                {
+                                    images = remainingImages;
+                                    break;
+                                }
+                                Row(final.MessageId, i, role, WithImages(t.Text, images?.Count ?? 0), images: images);
+                                images = null;
+                                break;
                             case TextBlock t:
                                 Row(final.MessageId, i, role, WithImages(t.Text, images?.Count ?? 0), images: images);
                                 images = null;
@@ -404,6 +445,32 @@ internal sealed class FumoEventProjection(ChannelWriter<TuiEvent> writer, int in
             (> 0, 0) => $"运行中 · 插队 {steer}",
             _ => $"运行中 · 排队 {follow}"
         };
+    }
+
+    private bool TryEmitUserNotificationRows(string messageId, int contentIndex, string text,
+        IReadOnlyList<TuiImage>? images, bool isFinal, out IReadOnlyList<TuiImage>? remainingImages)
+    {
+        remainingImages = images;
+        if (SubagentNotificationParser.TrySplit(text, out var segments))
+        {
+            for (var k = 0; k < segments.Count; k++)
+            {
+                var key = k == 0 ? $"{messageId}:{contentIndex}" : $"{messageId}:{contentIndex}:n{k}";
+                var seg = segments[k];
+                if (seg.Kind == "user" && remainingImages is { Count: > 0 })
+                {
+                    writer.TryWrite(new TuiEvent.Message(key, "user",
+                        WithImages(seg.Text, remainingImages.Count), Append: false, Images: remainingImages));
+                    remainingImages = null;
+                }
+                else
+                {
+                    writer.TryWrite(new TuiEvent.Message(key, seg.Kind, seg.Text, Append: false, Tool: seg.Tool));
+                }
+            }
+            return true;
+        }
+        return !isFinal && SubagentNotificationParser.StartsWithOpeningTag(text);
     }
 
     private void Row(string message, int index, string kind, string text, bool append = false,

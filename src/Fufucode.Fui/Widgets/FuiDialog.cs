@@ -682,7 +682,7 @@ internal sealed class FuiDialog
     }
 
     internal (bool Closed, string? SubmittedButtonId, bool Cancelled, bool StartSliderDrag) HandleClick(
-        FuiDialogHit hit, int chatCol)
+        FuiDialogHit hit, int chatCol, bool isDoubleClick = false)
     {
         switch (hit.Kind)
         {
@@ -736,6 +736,8 @@ internal sealed class FuiDialog
                 {
                     rad.SelectedIndex = hit.SubIndex;
                     rad.OnLiveChange?.Invoke(rad);
+                    if (isDoubleClick)
+                        return (true, PrimaryButtonId, false, false);
                 }
                 return (false, null, false, false);
 

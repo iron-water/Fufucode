@@ -1,6 +1,8 @@
 using System.Text.Json;
 using System.Threading.Channels;
 using Fufucode.App.Abstractions;
+using Fufucode.Core;
+using Fufucode.Core.Backend;
 using Fufucode.Fui;
 
 namespace Fufucode.Fui.Tests;
@@ -19,6 +21,7 @@ internal static class ToolCardTests
         Layout();
         EventProjection();
         CommandRenderingOverhaul();
+        SubagentNotificationCards();
     }
 
     private static void Registry()
@@ -377,6 +380,190 @@ internal static class ToolCardTests
         var panelFrame = layout.Arrange(new TuiView(@"C:\Projects\Fufucode", "S", "M", "就绪", [], "", 0, 0, null, RightPanel: panel), 110, 20);
         Check(!panelFrame.Rows.Any(r => r.Text.Trim() is ")" or "）"),
             "sidebar wrap prevents lonely closing paren orphan line");
+    }
+
+    private static void SubagentNotificationCards()
+    {
+        const string screenshotNotification = """
+            <subagent_notification jobId="f173b0ee9f464b8f" agent="general" workspace="shared_rw" turn="1" status="completed">
+            [子代理 general · shared_rw · Provision isolated .NET SDK]
+            jobId: f173b0ee9f464b8f
+            status: completed
+            model: codex/gpt-6.2-sol
+            tools: 8 (cmd=8) · 318250 ms · tokens in=158285 cached=122752 out=4974 total=163259
+
+            C:\Users\mio\AppData\Local\Temp\dotnet-sdk-11.0.101-win-x64\sdk\dotnet.exe
+
+            The official Windows x64 ZIP from Microsoft Builds matched the supplied SHA512 before extraction.
+            </subagent_notification>
+            """;
+
+        // 1. Live wakeup events project into a single collapsible tool card, NEVER a "user" message.
+        var channel = Channel.CreateUnbounded<TuiEvent>();
+        var projection = new FumoEventProjection(channel.Writer);
+        projection.OnEvent(new SessionEvent.MessageStarted("wake-1", MessageRole.User, null, 1));
+        projection.OnEvent(new SessionEvent.TextAppended("wake-1", 0, screenshotNotification));
+        projection.OnEvent(new SessionEvent.MessageFinished("wake-1",
+            new ChatMessage("wake-1", MessageRole.User, null, [new TextBlock(screenshotNotification)], null, true), null));
+
+        var liveMessages = Drain(channel.Reader);
+        Check(liveMessages.Count >= 1 && liveMessages.All(m => m.Kind == "tool" && m.Tool is not null),
+            "live <subagent_notification> emits only tool card events and never impersonates user input");
+        var liveCardMsg = liveMessages[^1];
+        Eq("wake-1:0", liveCardMsg.Id, "subagent notification reuses stable row key across TextAppended and MessageFinished");
+        Eq(SubagentNotificationParser.SubagentToolName, liveCardMsg.Tool!.Name, "tool snapshot name");
+        Eq(ToolCallStatus.Completed, liveCardMsg.Tool.Status, "completed status");
+        Eq<long?>(318250L, liveCardMsg.Tool.DurationMs, "parsed duration from tools line");
+
+        var view = ToolCallProjection.Project(liveCardMsg.Tool);
+        Eq(ToolCardKind.SubagentResult, view.Kind, "classifies as SubagentResult");
+        Eq("子代理结果", view.Verb, "verb is 子代理结果");
+        Eq("general · Provision isolated .NET SDK", view.Target, "target combines agent and description");
+        Check(view.Stats.Contains("8 工具"), "stats include tool count");
+        Check(view.Stats.Contains("163.3k tok"), "stats include compact token total");
+        Check(view.Stats.Contains("耗时 5 min 18 s"), "stats include formatted duration");
+        Check(view.Sections.Any(s => s.Title == "元信息" &&
+            s.Lines.Any(l => l.Text.Contains("codex/gpt-6.2-sol", StringComparison.Ordinal) &&
+                             l.Text.Contains("shared_rw", StringComparison.Ordinal) &&
+                             l.Text.Contains("f173b0ee9f464b8f", StringComparison.Ordinal))),
+            "metadata section summarizes model, workspace, and jobId");
+        var reportSection = view.Sections.FirstOrDefault(s => s.Title == "结果");
+        Check(reportSection is not null && reportSection.Markdown &&
+              reportSection.Lines.Any(l => l.Text.Contains("official Windows x64 ZIP", StringComparison.Ordinal)) &&
+              !reportSection.Lines.Any(l => l.Text.Contains("<subagent_notification", StringComparison.Ordinal)),
+            "report section is Markdown and strips XML wrapper and metadata header lines");
+
+        // 2. Default collapsed layout hides body and renders as tool card (no blue user bar);
+        //    compact/detailed expand cleanly.
+        var layout = new TerminalLayout();
+        var subLine = new TuiLine("tool", liveCardMsg.Text, liveCardMsg.Tool);
+        var collapsedFrame = layout.Arrange(
+            new TuiView(@"C:\Projects\Fucode", "S", "M", "就绪", [subLine], "", 0, 0, null, ExpandTools: false),
+            120, 20);
+        var collapsedText = string.Join('\n', collapsedFrame.Rows.Select(r => r.Text));
+        Check(collapsedText.Contains("▸ ✓ 子代理结果", StringComparison.Ordinal) &&
+              collapsedText.Contains("Provision isolated .NET SDK", StringComparison.Ordinal) &&
+              !collapsedText.Contains("<subagent_notification", StringComparison.Ordinal) &&
+              !collapsedText.Contains("official Windows x64 ZIP", StringComparison.Ordinal) &&
+              !collapsedText.Contains("▌ ", StringComparison.Ordinal),
+            "default collapsed subagent result renders 1 concise tool row without leaking body or user rail");
+
+        var compactFrame = layout.Arrange(
+            new TuiView(@"C:\Projects\Fucode", "S", "M", "就绪", [subLine], "", 0, 0, null, ExpandTools: true, DetailedTools: false),
+            120, 24);
+        var compactText = string.Join('\n', compactFrame.Rows.Select(r => r.Text));
+        Check(compactText.Contains("元信息", StringComparison.Ordinal) &&
+              compactText.Contains("结果", StringComparison.Ordinal) &&
+              compactText.Contains("再点查看详情", StringComparison.Ordinal),
+            "compact expanded subagent card previews metadata and report with drill-down footer");
+
+        var detailedFrame = layout.Arrange(
+            new TuiView(@"C:\Projects\Fucode", "S", "M", "就绪", [subLine], "", 0, 0, null, ExpandTools: true, DetailedTools: true),
+            120, 28);
+        var detailedText = string.Join('\n', detailedFrame.Rows.Select(r => r.Text));
+        Check(detailedText.Contains("├── 元信息", StringComparison.Ordinal) &&
+              detailedText.Contains("├── 结果", StringComparison.Ordinal) &&
+              detailedText.Contains("official Windows x64 ZIP", StringComparison.Ordinal) &&
+              detailedText.Contains("点击折叠", StringComparison.Ordinal),
+            "detailed expanded subagent card shows full metadata, markdown report, and collapse footer");
+
+        // 3. History replay splits coalesced multi-notifications, handles failed/stopped + patch + background command,
+        //    and leaves normal human text mentioning <subagent_notification> inline as a normal "user" line.
+        const string coalescedHistory = """
+            <subagent_notification jobId="job-fail" agent="coder" workspace="worktree" turn="2" status="failed">
+            [子代理 coder · worktree · Fix parser bug]
+            jobId: job-fail
+            status: failed
+            turn: 2
+            changedFiles: src/Parser.cs
+            tools: 3 (edit=1, cmd=2) · 4200 ms · tokens in=5000 out=800 total=5800
+            error: Build exited with code 1
+
+            Build failed on line 42.
+
+            <patch>
+            --- a/src/Parser.cs
+            +++ b/src/Parser.cs
+            @@ -1,1 +1,1 @@
+            -old
+            +new
+            </patch>
+            </subagent_notification>
+
+            <subagent_notification jobId="job-stop" agent="explore" workspace="read_only" turn="1" status="stopped">
+            [子代理 explore · read_only · Scan repo]
+            jobId: job-stop
+            status: stopped
+            tools: 1 · 900 ms
+            </subagent_notification>
+            """;
+        const string bgCommandNote = """
+            <background_command_completed command="dotnet test -c Release" success="true">
+            ExitCode: 0
+            STDOUT:
+            Passed!
+            STDERR:
+            </background_command_completed>
+            """;
+        const string humanInlineMention = "为什么 <subagent_notification> 会出现？";
+
+        var responseJson = JsonSerializer.Serialize(new
+        {
+            entries = new object[]
+            {
+                new { id = "e1", parentId = (string?)null, type = "message", message = new { role = "user", content = new object[] { new { type = "text", text = coalescedHistory } } } },
+                new { id = "e2", parentId = "e1", type = "message", message = new { role = "user", content = new object[] { new { type = "text", text = bgCommandNote } } } },
+                new { id = "e3", parentId = "e2", type = "message", message = new { role = "user", content = new object[] { new { type = "text", text = humanInlineMention } } } },
+            },
+            leafId = "e3"
+        });
+        using var entriesDoc = JsonDocument.Parse(responseJson);
+        var history = new SessionHistory();
+        history.ApplyEntriesResponse(entriesDoc.RootElement, replace: true);
+        var (replayedLines, replayedSources) = FumoEventProjection.ReadHistoryWithSources(history, nativeHistory: null, sessionFilePath: null);
+
+        Eq(4, replayedLines.Count, "coalesced 2 subagent notifications + 1 bg command + 1 human line = 4 lines");
+        Eq(4, replayedSources.Count, "replayed sources stay 1:1 with lines");
+        Eq("tool", replayedLines[0].Kind, "failed subagent history entry becomes tool card");
+        var failedCard = ToolCallProjection.Project(replayedLines[0].Tool!);
+        Eq(ToolCallStatus.Failed, failedCard.Status, "failed subagent status");
+        Check(failedCard.IsError, "failed subagent marks IsError");
+        Check(failedCard.Stats.Contains("改 1 文件") && failedCard.Stats.Contains("第 2 轮"), "failed subagent stats include changed files & turn");
+        Check(failedCard.Sections.Any(s => s.Title == "错误" && s.Lines.Any(l => l.Text.Contains("Build exited", StringComparison.Ordinal))),
+            "failed subagent extracts error section");
+        Check(failedCard.Sections.Any(s => s.Title == "补丁" && s.Lines.Any(l => l.Language == "diff")),
+            "subagent card extracts <patch> into diff-highlighted section");
+
+        Eq("tool", replayedLines[1].Kind, "stopped subagent history entry becomes tool card");
+        var stoppedCard = ToolCallProjection.Project(replayedLines[1].Tool!);
+        Eq(ToolCallStatus.Cancelled, stoppedCard.Status, "stopped subagent maps to Cancelled");
+        Eq("已停止", stoppedCard.StatusLabel, "stopped subagent displays 已停止 label");
+
+        Eq("tool", replayedLines[2].Kind, "background_command_completed becomes tool card");
+        var bgCard = ToolCallProjection.Project(replayedLines[2].Tool!);
+        Eq(ToolCardKind.BackgroundCommand, bgCard.Kind, "background command classifies as BackgroundCommand");
+        Eq("后台命令", bgCard.Verb, "background command verb is 后台命令");
+        Check(bgCard.Target is not null && bgCard.Target.Contains("dotnet test", StringComparison.Ordinal),
+            "background command target keeps command summary");
+
+        Eq("user", replayedLines[3].Kind, "normal human text mentioning <subagent_notification> inline stays user line");
+        Eq(humanInlineMention, replayedLines[3].Text, "human prose preserved verbatim");
+
+        // 4. Chunked streaming prefix never flashes raw XML as "user".
+        var streamCh = Channel.CreateUnbounded<TuiEvent>();
+        var streamProj = new FumoEventProjection(streamCh.Writer);
+        streamProj.OnEvent(new SessionEvent.MessageStarted("chunk-1", MessageRole.User, null, 1));
+        streamProj.OnEvent(new SessionEvent.TextAppended("chunk-1", 0, "<subagent_notification jobId=\"c1\" agent=\"explore\" workspace=\"ro\" turn=\"1\" status=\"completed\">\n"));
+        Eq(0, Drain(streamCh.Reader).Count, "incomplete opening <subagent_notification> chunk is buffered without flashing user row");
+        streamProj.OnEvent(new SessionEvent.TextAppended("chunk-1", 0, "done\n</subagent_notification>"));
+        var chunked = Drain(streamCh.Reader);
+        Eq(1, chunked.Count, "closing tag flushes collapsible tool card");
+        Eq("tool", chunked[0].Kind, "chunked notification emits tool card");
+
+        // 5. Core helper detects both notification tags cleanly.
+        Check(NativeCSharpChatSession.IsBackgroundNotificationNote(screenshotNotification), "Core identifies <subagent_notification>");
+        Check(NativeCSharpChatSession.IsBackgroundNotificationNote(bgCommandNote), "Core identifies <background_command_completed>");
+        Check(!NativeCSharpChatSession.IsBackgroundNotificationNote(humanInlineMention), "Core ignores inline mention in human prompt");
     }
 
     private static ToolCardView Project(string name, string arguments, ToolCallStatus? status,

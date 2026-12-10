@@ -18,8 +18,15 @@ public static class SessionForks
         var history = new SessionHistory();
         history.ApplyEntriesResponse(response.Data ?? throw new InvalidDataException("FUMO 未返回会话历史。"), replace: true);
         return history.Entries.Where(e => e.OnCurrentBranch && e.Message?.Role == "user")
-            .Select(e => new SessionForkPoint(e.Id,
-                string.Join(" ", e.Message!.Content.OfType<PiTextBlock>().Select(t => t.Text)) is { Length: > 0 } text ? text : e.Id))
+            .Select(e =>
+            {
+                var raw = string.Join(" ", e.Message!.Content.OfType<PiTextBlock>().Select(t => t.Text));
+                return (e.Id, Raw: raw);
+            })
+            .Where(x => !x.Raw.StartsWith("[预算提示]", StringComparison.Ordinal) &&
+                        !Backend.NativeCSharpChatSession.IsBackgroundNotificationNote(x.Raw) &&
+                        !Backend.NativeCSharpChatSession.IsContextDeltaNote(x.Raw))
+            .Select(x => new SessionForkPoint(x.Id, x.Raw.Length > 0 ? x.Raw : x.Id))
             .Reverse()
             .ToArray();
     }
