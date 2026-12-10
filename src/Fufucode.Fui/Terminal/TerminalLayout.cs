@@ -1252,19 +1252,58 @@ internal sealed class TerminalLayout
             Append(item.Text, item.Ink, item.Action);
         }
 
-        // Pack as many right-side live badges as fit with at least 2 spaces of breathing room.
-        if (rightBadges.Count > 0 && col + 4 < columns)
+        // Pack right-side live badges (⇥ queue, ◇ agents, ∑ usage, ◫ context), then place the active model
+        // immediately to their left using remaining width so live metrics are never pushed off on narrow terminals.
+        if (col + 4 < columns)
         {
-            var fittedRight = new List<(string Text, string? Action)>(rightBadges.Count);
+            var fittedRight = new List<(string Text, string? Action, Ink Ink)>(rightBadges.Count + 1);
             var rightW = 0;
             var budget = columns - col - 2;
             foreach (var badge in rightBadges)
             {
                 var w = TerminalText.Width(badge.Text) + (fittedRight.Count > 0 ? sepW : 0);
                 if (rightW + w > budget) break;
-                fittedRight.Add(badge);
+                fittedRight.Add((badge.Text, badge.Action, Ink.Quiet));
                 rightW += w;
             }
+
+            var modelName = TerminalText.SingleLine(view.Model ?? "").Trim();
+            if (modelName.Length > 0)
+            {
+                var modelBudget = budget - rightW - (fittedRight.Count > 0 ? sepW : 0);
+                if (modelBudget >= 6)
+                {
+                    var effort = string.IsNullOrWhiteSpace(view.ThinkingLevel)
+                        ? null
+                        : FuiThinkingLevels.Normalize(view.ThinkingLevel);
+                    var effortSuffix = effort is not null && !string.Equals(effort, "off", StringComparison.OrdinalIgnoreCase)
+                        ? " · " + FuiThinkingLevels.ChineseLabel(effort)
+                        : null;
+                    var maxWithEffort = Math.Min(modelBudget, 38);
+                    var maxModelOnly = Math.Min(modelBudget, 32);
+                    string shownModel;
+                    if (effortSuffix is not null && TerminalText.Width(modelName + effortSuffix) <= maxWithEffort)
+                        shownModel = modelName + effortSuffix;
+                    else if (TerminalText.Width(modelName) <= maxModelOnly)
+                        shownModel = modelName;
+                    else
+                        shownModel = TerminalText.Clip(modelName, maxModelOnly, tail: true);
+
+                    if (shownModel.Length > 0)
+                    {
+                        var modelInk = string.Equals(modelName, "未配置模型", StringComparison.Ordinal)
+                            ? Ink.ToolWarn
+                            : Ink.Info;
+                        var modelW = TerminalText.Width(shownModel) + (fittedRight.Count > 0 ? sepW : 0);
+                        if (rightW + modelW <= budget)
+                        {
+                            fittedRight.Insert(0, (shownModel, "model", modelInk));
+                            rightW += modelW;
+                        }
+                    }
+                }
+            }
+
             if (fittedRight.Count > 0)
             {
                 var gap = Math.Max(2, columns - col - rightW);
@@ -1272,7 +1311,7 @@ internal sealed class TerminalLayout
                 for (var i = 0; i < fittedRight.Count; i++)
                 {
                     if (i > 0) Append(sep, Ink.Quiet);
-                    Append(fittedRight[i].Text, Ink.Quiet, fittedRight[i].Action);
+                    Append(fittedRight[i].Text, fittedRight[i].Ink, fittedRight[i].Action);
                 }
             }
         }

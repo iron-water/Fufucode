@@ -264,12 +264,30 @@ internal static class ThemeTests
                 !toolbarRow.Text.Contains("∑ ?", StringComparison.Ordinal),
             "bottom toolbar suppresses zero-value queue/subagent and unknown usage placeholders");
         Require(toolbarRow.Text.Contains("⬢ 模型", StringComparison.Ordinal) &&
-                !toolbarRow.Text.Contains("deepseek-flash", StringComparison.Ordinal) &&
+                toolbarRow.Text.Contains("group/deepseek-flash · 最高", StringComparison.Ordinal) &&
                 toolbarRow.Text.Contains("完全访问", StringComparison.Ordinal) &&
                 toolbarRow.Text.Contains("⊞ 工具", StringComparison.Ordinal) &&
                 !toolbarRow.Text.Contains("✚ 诊断", StringComparison.Ordinal) &&
                 toolbarRow.Text.Contains("⚙ 设置", StringComparison.Ordinal),
-            "bottom toolbar displays compact model button, permission mode, tools hub, and settings without doctor duplication");
+            "bottom toolbar displays compact model button, active model badge on right side, permission mode, tools hub, and settings without doctor duplication");
+
+        // Verify active model badge appears immediately left of usage/context badges and routes click to "model".
+        var withMetrics = layout.Arrange(baseView with
+        {
+            StatusSegments = ["∑ 40.3k/413 · ◫ 500K"],
+            ContextWindow = 500_000
+        }, 110, 20);
+        var metricsBar = withMetrics.Rows[^1].Text;
+        var modelPos = metricsBar.IndexOf("group/deepseek-flash", StringComparison.Ordinal);
+        var usagePos = metricsBar.IndexOf("∑ 40.3k/413", StringComparison.Ordinal);
+        var ctxPos = metricsBar.IndexOf("◫ 500K", StringComparison.Ordinal);
+        Require(modelPos > 0 && usagePos > modelPos && ctxPos > usagePos,
+            $"active model badge sits immediately left of usage and context badges: [{metricsBar}]");
+        var modelClickCol = TerminalText.Width(metricsBar.AsSpan(0, modelPos)) + 2;
+        var modelHit = MouseInput.HitTest(withMetrics.Mouse!,
+            new MouseEvent(0, modelClickCol, withMetrics.Rows.Length - 1, false, MouseWheel.None, false, true));
+        Require(modelHit.Kind == MouseHitKind.StatusAction && modelHit.Action == "model",
+            "clicking active model badge on bottom toolbar opens model selector");
         Eq(1, frame1.Rows.Count(r => r.Text.Contains("唯一剩余项", StringComparison.Ordinal)),
             "single remaining TODO item collapses to 1 line without duplication");
 

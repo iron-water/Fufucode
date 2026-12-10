@@ -650,12 +650,12 @@ internal static class TerminalTests
                 !longHeader.Rows[0].Text.Contains("model-right", StringComparison.Ordinal),
             "header keeps a readable project identity without duplicating the model on top-right");
         Eq(true, longHeader.Rows[^1].Text.Contains("⬢ 模型", StringComparison.Ordinal) &&
-                !longHeader.Rows[^1].Text.Contains("model-right", StringComparison.Ordinal) &&
+                longHeader.Rows[^1].Text.Contains("model-right", StringComparison.Ordinal) &&
                 longHeader.Rows[^1].Text.Contains("▣ 权限", StringComparison.Ordinal) &&
                 longHeader.Rows[^1].Text.Contains("⊞ 工具", StringComparison.Ordinal) &&
                 !longHeader.Rows[^1].Text.Contains("✚ 诊断", StringComparison.Ordinal) &&
                 longHeader.Rows[^1].Text.Contains("⚙ 设置", StringComparison.Ordinal),
-            "bottom toolbar below composer exposes 4 clean buttons (model, permission, tools, settings) without doctor duplication");
+            "bottom toolbar below composer exposes 4 clean buttons plus active model display on the right without doctor duplication");
         var topBorder = longHeader.Rows.First(r => r.Ink == Ink.Status && r.Text.StartsWith("╭─", StringComparison.Ordinal));
         Eq(true, topBorder.Text.EndsWith("● 运行中 ─╮", StringComparison.Ordinal),
             "status pill is pinned to the top-right corner of the composer border");
