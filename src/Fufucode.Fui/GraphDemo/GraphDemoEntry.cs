@@ -25,7 +25,7 @@ internal static class GraphDemoEntry
         --updates N              每秒模拟状态变更次数（默认 20，0 表示关闭）
         --no-live                关闭实时更新
         --organization           直接进入责任视图
-        --bench                  无终端量测排版/路由/帧字节/刷新率/位移
+        --bench                  无终端量测（固定扫 50/200/1000 三个规模）
         --capture <目录>          无终端回放并导出截图与 asciinema 录制
         --width N --height N     --bench/--capture 使用的视口尺寸
         """;
