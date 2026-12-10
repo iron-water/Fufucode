@@ -801,7 +801,7 @@ internal sealed class TerminalSurface : IDisposable
         catch (Exception ex) when (ex is IOException or InvalidOperationException or NotSupportedException) { }
     }
 
-    private sealed class WindowsModes
+    internal sealed class WindowsModes
     {
         private readonly nint _input = GetStdHandle(-10), _output = GetStdHandle(-11);
         private uint _oldInput, _oldOutput;

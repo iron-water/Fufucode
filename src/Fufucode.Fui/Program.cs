@@ -8,6 +8,9 @@ internal static class Program
 {
     public static async Task<int> Main(string[] args)
     {
+        // 隐藏命令：终端画布技术验证 demo。不参与正式会话路径，也不进 Usage。
+        if (args.Length > 0 && string.Equals(args[0], "--graph-demo", StringComparison.Ordinal))
+            return await GraphDemo.GraphDemoEntry.RunAsync(args[1..]);
         TuiOptions options;
         try { options = TuiOptions.Parse(args); }
         catch (ArgumentException error) { return Fail(error.Message, 2); }

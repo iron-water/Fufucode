@@ -92,8 +92,13 @@ x = \frac{-b \pm \sqrt{b^2-4ac}}{2a}
 ```powershell
 dotnet run --project src/Fufucode.Fui -- --project C:\work\demo
 dotnet run --project tests/Fufucode.Fui.Tests
+dotnet run --project src/Fufucode.Fui -- --graph-demo      # 终端画布技术验证 Demo（隐藏命令）
 pwsh scripts/packaging/publish-fui.ps1          # 可选，自包含，不改 App/CLI 安装
 pwsh fucode/tests/fui-install-layout.ps1        # 检查 fui\fui.exe、PATH、旧 cli\fui.exe 迁移
 ```
+
+`--graph-demo` 是 AutoDev/Graph 工作台的终端复刻技术验证（不进会话、不读真实项目），
+用法、量测数据、复刻程度对照与结论见 [`src/Fufucode.Fui/GraphDemo/REPORT.md`](GraphDemo/REPORT.md)；
+`--bench` 与 `--capture` 是无终端模式（量测／导出截图）。
 
 默认 Windows 构建位置为 `out/fui/win-x64/fui.exe`。本机安装版位于独立的 `C:\CustomPrograms\Fufucode\fui\fui.exe`，不在底层 CLI 的 `cli` 目录；`pwsh fucode/publish-local.ps1 -Configuration Release -SelfContained -FuiOnly` 会创建 `fui` 目录、原子替换文件、迁移旧 `cli\fui.exe`，并把 `fui` 目录加入用户 PATH 且排在 `cli` 前；已打开的终端需重开才会读到新 PATH。单文件仍可复制到其它目录便携运行；Magpie 集成不由 `fui.exe` 携带。需要可交互的 VT 终端，建议 Windows Terminal。
