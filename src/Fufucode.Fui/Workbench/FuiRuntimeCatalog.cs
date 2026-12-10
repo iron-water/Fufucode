@@ -86,7 +86,7 @@ internal sealed record FuiRuntimeCatalog(
                 Source: FuiRuntimeCatalogWorkbench.DynamicSource(entry.Kind), Kind: FuiRuntimeCatalogWorkbench.DynamicKind(entry.Kind),
                 entry.Name, Choice: DynamicChoice(entry))));
         var choices = new List<FuiChoice>();
-        if (source is null && kind is null && canSetProjectTrust && Trust is { } trust)
+        if (source is null && kind is null && canSetProjectTrust && DynamicCapabilities is not null && Trust is { } trust)
         {
             choices.Add(FuiChoiceGroups.Header("项目信任 · " + FuiRuntimeCatalogWorkbench.TrustStatusLabel(trust.Decision)));
             foreach (var decision in Enum.GetValues<ProjectTrustDecision>().Where(decision => decision != trust.Decision))
