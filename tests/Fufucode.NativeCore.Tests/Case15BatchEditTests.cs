@@ -30,9 +30,9 @@ internal static class Case15BatchEditTests
             var searchDir = Path.Combine(workspace, "grep-fixture"); Directory.CreateDirectory(searchDir);
             var searchFile = Path.Combine(searchDir, "one.txt");
             await File.WriteAllTextAsync(searchFile, "before\nneedle\nafter\nNEEDLE\ntail\n");
-            Task<PureToolResult> Grep(string path, string pattern = "needle", string? glob = null, int context = 0, int max = 100, int offset = 0) =>
+            Task<PureToolResult> Grep(string path, string pattern = "needle", string? glob = null, int context = 0, int max = 100) =>
                 dispatcher.DispatchAsync(new PureToolCall(Guid.NewGuid().ToString("N"), "grep_search",
-                    JsonSerializer.Serialize(new { path, pattern, glob, context_lines = context, max_matches = max, offset })));
+                    JsonSerializer.Serialize(new { path, pattern, glob, context_lines = context, max_matches = max })));
             var fileGrep = await Grep(searchFile, context: 1);
             var directoryGrep = await Grep(searchDir, context: 1);
             checks.Check(fileGrep.Success && directoryGrep.Success && fileGrep.Content == directoryGrep.Content,
@@ -43,7 +43,10 @@ internal static class Case15BatchEditTests
             checks.Check(!(await Grep(searchFile, glob: "[" )).Content.Contains("## "), "nonmatching glob filters explicit file");
             checks.Check(!(await Grep(searchFile, glob: "*.cs")).Content.Contains("## "), "file respects glob exclusion");
             checks.Check((await Grep(searchFile, glob: "*.txt")).Content.Contains("## "), "file respects matching glob");
-            checks.Check(!(await Grep(searchFile, offset: 1)).Content.Contains("## "), "file respects grouped offset pagination");
+            var legacy = await dispatcher.DispatchAsync(new PureToolCall(Guid.NewGuid().ToString("N"), "grep_search",
+                JsonSerializer.Serialize(new { path = searchFile, pattern = "needle", offset = 1 })));
+            checks.Check(!legacy.Success && legacy.Content.Contains("next_cursor"),
+                "file grep rejects the removed offset argument with a cursor hint");
             var bounded = await Grep(searchFile, max: 1);
             checks.Check(bounded.Success && bounded.Content.Contains("1 处命中"), "file respects match limit");
             var large = Path.Combine(searchDir, "large.txt");

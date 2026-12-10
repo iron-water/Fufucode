@@ -14,23 +14,38 @@ namespace Fufucode.Core.Backend;
 /// <summary>grep_search 的三种输出形态：content 返回命中行；另两种只汇总文件，省 token。</summary>
 internal enum GrepOutputMode { Content, FilesWithMatches, Count }
 
-/// <summary>grep_search 的匹配选项。</summary>
-internal readonly record struct GrepQuery(string Pattern, bool CaseSensitive, bool Literal, bool Multiline);
+/// <summary>
+/// grep_search 的匹配选项，语义对齐 ripgrep：大小写默认敏感，<c>word</c>/<c>line</c> 约束命中边界，
+/// <c>invert</c> 反选，<c>onlyMatching</c> 一行多处时逐处输出。
+/// </summary>
+internal readonly record struct GrepQuery(string Pattern, bool IgnoreCase, bool Literal, bool Multiline,
+    bool Invert = false, bool OnlyMatching = false, bool MatchWord = false, bool MatchWholeLine = false);
 
 /// <summary>
-/// 并行预筛结果：<see cref="Scan"/> 表示交给串行 <see cref="GrepSearchPage.Scan"/>；
-/// 聚合模式下预筛已精确计数时 <see cref="Count"/> &gt; 0 且不再扫描；<see cref="NonUtf8"/> 记入跳过说明。
+/// 并行预筛结论：<see cref="Known"/> 表示结论可用，<see cref="Scan"/> 表示还需串行 <see cref="GrepSearchPage.Scan"/>；
+/// 二进制、超大与非 UTF-8 直接由预筛判定，串行扫描不再重复开文件嗅探。
 /// </summary>
-internal readonly record struct GrepProbe(bool Scan, int Count, bool NonUtf8)
+internal readonly record struct GrepProbe(bool Known, bool Scan, int Count, bool Binary, bool Oversize, bool NonUtf8,
+    long Size)
 {
-    public static readonly GrepProbe None = new(false, 0, false);
-    public static readonly GrepProbe Rescan = new(true, 0, false);
+    /// <summary>没有预筛结论（游标续页等串行路径）：Scan 自行嗅探二进制与大小。</summary>
+    public static readonly GrepProbe Unknown = default;
+    /// <summary>预筛判定为文本且可能命中，需要串行扫描。</summary>
+    public static readonly GrepProbe Rescan = new(true, true, 0, false, false, false, 0);
+    /// <summary>预筛判定为非 UTF-8：串行扫描用宽松解码继续，并记入跳过说明。</summary>
+    public static readonly GrepProbe NonUtf8Text = new(true, true, 0, false, false, true, 0);
+    /// <summary>没有命中，跳过。</summary>
+    public static readonly GrepProbe Skip = new(true, false, 0, false, false, false, 0);
+
+    public static GrepProbe OfBinary(long size) => new(true, false, 0, true, false, false, size);
+    public static GrepProbe OfOversize(long size) => new(true, false, 0, false, true, false, size);
+    public static GrepProbe OfAggregate(int count) => new(true, false, count, false, false, false, 0);
 }
 
 /// <summary>A single search, shared by indexed, explicit-file and uncached-directory scans.</summary>
 internal sealed class GrepSearchPage
 {
-    private const long FileLimit = 5 * 1024 * 1024;
+    internal const long DefaultFileLimit = 5 * 1024 * 1024;
     private const int ExcerptChars = 512;
     // Leave room below NativeAgentLoop's 64 Ki-character pruning threshold.
     private const int PageChars = 48 * 1024;
@@ -42,17 +57,17 @@ internal sealed class GrepSearchPage
     private readonly string _pattern;
     private readonly StringComparison _comparison;
     private readonly Regex? _regex;
-    private readonly bool _multiline;
+    private readonly bool _multiline, _invert, _onlyMatching, _word, _wholeLine;
     private readonly GrepOutputMode _mode;
-    private readonly int _maxMatches, _context, _offset;
+    private readonly int _maxMatches, _context;
+    private readonly long _fileLimit;
     private readonly List<Group> _groups = [];
-    private int _matches, _bodyChars, _skippedGroups, _skippedLargeFiles, _skippedBinaryFiles, _nonUtf8Files;
+    private int _matches, _bodyChars, _skippedLargeFiles, _skippedBinaryFiles, _nonUtf8Files;
     private long _skippedBytes, _totalHits;
     private bool _full;
     private readonly bool _resumed;
     private Cursor? _resume, _lastHit;
-    private bool SkipWindow => _offset - _skippedGroups >= _groups.Count;
-    public bool Done => BudgetError || (_full && !SkipWindow);
+    public bool Done => BudgetError || _full;
     public bool BudgetError { get; private set; }
     public bool CursorNotReached => _resume is not null;
     private bool Aggregate => _mode != GrepOutputMode.Content;
@@ -96,17 +111,22 @@ internal sealed class GrepSearchPage
     }
 
     /// <exception cref="ArgumentException">正则无效。</exception>
-    public GrepSearchPage(GrepQuery query, int maxMatches, int context, int offset, Cursor? cursor,
-        GrepOutputMode mode = GrepOutputMode.Content)
+    public GrepSearchPage(GrepQuery query, int maxMatches, int context, Cursor? cursor,
+        GrepOutputMode mode = GrepOutputMode.Content, long fileLimit = DefaultFileLimit)
     {
         _mode = mode;
         _multiline = query.Multiline;
+        _invert = query.Invert;
+        _onlyMatching = query.OnlyMatching;
+        _word = query.MatchWord;
+        _wholeLine = query.MatchWholeLine;
+        _fileLimit = fileLimit > 0 ? fileLimit : DefaultFileLimit;
         // 多行模式按整文件匹配：统一换行为 \n，模式里的 \r\n 同样归一。
         _pattern = query.Multiline ? NormalizeNewlines(query.Pattern) : query.Pattern;
-        _comparison = query.CaseSensitive ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+        _comparison = query.IgnoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         if (!query.Literal && query.Pattern.AsSpan().IndexOfAny(@"\.^$|?*+()[]{}") >= 0)
-            _regex = CreateRegex(query.Pattern, query.CaseSensitive, query.Multiline);
-        (_maxMatches, _context, _offset, _resume) = (maxMatches, context, offset, cursor);
+            _regex = CreateRegex(query.Pattern, query.IgnoreCase, query.Multiline);
+        (_maxMatches, _context, _resume) = (maxMatches, context, cursor);
         _resumed = cursor is not null;
     }
 
@@ -114,9 +134,9 @@ internal sealed class GrepSearchPage
     /// 先用 NonBacktracking（线性时间，不会灾难性回溯），模式用到它不支持的反向引用、环视等构造时回退到
     /// 回溯引擎 + 5 秒匹配超时。
     /// </summary>
-    internal static Regex CreateRegex(string pattern, bool caseSensitive, bool multiline)
+    internal static Regex CreateRegex(string pattern, bool ignoreCase, bool multiline)
     {
-        var options = (caseSensitive ? RegexOptions.None : RegexOptions.IgnoreCase) | RegexOptions.CultureInvariant;
+        var options = (ignoreCase ? RegexOptions.IgnoreCase : RegexOptions.None) | RegexOptions.CultureInvariant;
         if (multiline) options |= RegexOptions.Multiline | RegexOptions.Singleline;
         try
         {
@@ -131,25 +151,16 @@ internal sealed class GrepSearchPage
     private static string NormalizeNewlines(string text) =>
         text.Contains('\r') ? text.Replace("\r\n", "\n").Replace('\r', '\n') : text;
 
-    private void SkipLegacyWindow()
-    {
-        _skippedGroups += _groups.Count;
-        _groups.Clear();
-        _matches = _bodyChars = 0;
-        _full = false;
-        _lastHit = null;
-    }
-
     public void NoteNonUtf8() => _nonUtf8Files++;
 
     /// <summary>
     /// 串行扫描一个文件（宽松 UTF-8 解码，非法字节替换）。顺序、预算、游标都只在这里推进。
+    /// <paramref name="probe"/> 带预筛结论时不再重复 stat/嗅探二进制。
     /// </summary>
-    public void Scan(string path, string relative, CancellationToken ct)
+    public void Scan(string path, string relative, CancellationToken ct, in GrepProbe probe)
     {
         ct.ThrowIfCancellationRequested();
         if (Done) return;
-        if (_full) SkipLegacyWindow();
 
         // A cursor only selects a position in the normal, filtered traversal. It never opens a path.
         var resumeAfter = 0;
@@ -164,14 +175,24 @@ internal sealed class GrepSearchPage
             }
             resumeAfter = cursor.Line;
         }
+        if (probe.Known && probe.Count > 0) return; // 聚合结论不该走到这里
         try
         {
-            var size = new FileInfo(path).Length;
-            if (size > FileLimit) { _skippedLargeFiles++; _skippedBytes += size; return; }
-
-            // 二进制文件（前 8 KiB 含 NUL，且非 UTF-16/32 BOM）与 read_file 同口径跳过：
-            // 逐行解码二进制只会产生乱码命中，既浪费预算也误导模型。
-            if (IsBinaryFile(path)) { _skippedBinaryFiles++; return; }
+            long size;
+            if (probe.Known)
+            {
+                if (probe.Binary) return;
+                if (probe.Oversize) return;
+                size = probe.Size > 0 ? probe.Size : new FileInfo(path).Length;
+            }
+            else
+            {
+                size = new FileInfo(path).Length;
+                if (size > _fileLimit) { _skippedLargeFiles++; _skippedBytes += size; return; }
+                // 二进制文件（前 8 KiB 含 NUL，且非 UTF-16/32 BOM）与 read_file 同口径跳过：
+                // 逐行解码二进制只会产生乱码命中，既浪费预算也误导模型。
+                if (IsBinaryFile(path)) { _skippedBinaryFiles++; return; }
+            }
 
             if (_multiline)
             {
@@ -191,6 +212,7 @@ internal sealed class GrepSearchPage
     {
         Group? group = null;
         Queue<(int Number, string Text)>? before = null;
+        var rows = new List<string>(4);
         int number = 0, after = 0;
         int? footerChars = null;
         foreach (var line in File.ReadLines(path))
@@ -199,36 +221,31 @@ internal sealed class GrepSearchPage
             number++;
             if (number == resumeAfter) _resume = null;
 
-            string? match = null;
-            if (!_full && number > resumeAfter && Find(line, out var index, out var length))
+            rows.Clear();
+            if (!_full && number > resumeAfter) CollectRows(line, rows);
+
+            if (rows.Count > 0)
             {
+                // 整行的命中行原子写入：预算不足时不写半行，游标停在上一个已完整输出的行。
                 var headerChars = group is null ? relative.Length + 24 : 0;
                 footerChars ??= JsonSerializer.Serialize(relative).Length + 256;
-                var reserve = headerChars + footerChars.Value + (1 + (before?.Count ?? 0) + _context) * MaxRowChars;
-                if (_bodyChars + reserve > PageChars && group is null && SkipWindow && _matches > 0)
-                    SkipLegacyWindow(); // Do not lose the first hit of a new file to a skipped window.
-                if (_bodyChars + reserve <= PageChars)
+                var pending = (1 + (before?.Count ?? 0) + rows.Count + _context) * MaxRowChars;
+                if (_bodyChars + headerChars + footerChars.Value + pending > PageChars)
                 {
-                    match = MatchExcerpt(line, index, length);
-                    _bodyChars += headerChars;
+                    if (_matches == 0) { BudgetError = true; return; }
+                    _full = true;
+                    break;
                 }
-                else if (_matches == 0)
-                {
-                    BudgetError = true;
-                    return;
-                }
-                else _full = true;
-            }
 
-            if (match is not null)
-            {
                 if (group is null) _groups.Add(group = new(relative));
+                _bodyChars += headerChars + footerChars.Value;
                 while (before is not null && before.TryDequeue(out var row))
                     _bodyChars += group.AppendLine(row.Number, false, row.Text);
-                _bodyChars += group.AppendLine(number, true, match);
-                group.Matches++;
+                foreach (var text in rows) _bodyChars += group.AppendLine(number, true, text);
+                group.Matches += rows.Count;
                 _lastHit = new Cursor(relative, number);
-                _full = ++_matches == _maxMatches;
+                _matches += rows.Count;
+                _full = _matches >= _maxMatches;
                 after = _context;
             }
             else if (after > 0)
@@ -246,6 +263,63 @@ internal sealed class GrepSearchPage
             if (_full && after == 0) break;
         }
     }
+
+    /// <summary>收集当前行要输出的命中行：普通模式一行一处，only_matching 一行逐处，反选输出整行。</summary>
+    private void CollectRows(string line, List<string> rows)
+    {
+        if (_invert)
+        {
+            if (!TryFind(line, 0, out _, out _)) rows.Add(ContextExcerpt(line));
+            return;
+        }
+        if (!_onlyMatching)
+        {
+            if (TryFind(line, 0, out var index, out var length)) rows.Add(MatchExcerpt(line, index, length));
+            return;
+        }
+        for (var at = 0; at <= line.Length && TryFind(line, at, out var found, out var foundLength);)
+        {
+            rows.Add(MatchText(line, found, foundLength));
+            at = found + Math.Max(foundLength, 1);
+        }
+    }
+
+    /// <summary>
+    /// 从 <paramref name="startAt"/> 起找第一处满足 word/line 约束的匹配（rg 的 <c>-w</c>/<c>-x</c>）。
+    /// </summary>
+    private bool TryFind(string line, int startAt, out int index, out int length)
+    {
+        index = length = 0;
+        if (_regex is null)
+        {
+            var from = startAt;
+            while (from + _pattern.Length <= line.Length)
+            {
+                var at = line.IndexOf(_pattern, from, _comparison);
+                if (at < 0) return false;
+                if (Accept(line.AsSpan(), at, _pattern.Length)) { index = at; length = _pattern.Length; return true; }
+                from = at + 1;
+            }
+            return false;
+        }
+        foreach (var match in _regex.EnumerateMatches(line.AsSpan(startAt)))
+        {
+            var at = startAt + match.Index;
+            if (Accept(line.AsSpan(), at, match.Length)) { index = at; length = match.Length; return true; }
+        }
+        return false;
+    }
+
+    private bool Accept(ReadOnlySpan<char> text, int index, int length)
+    {
+        if (_wholeLine && (index != 0 || length != text.Length)) return false;
+        if (!_word) return true;
+        if (index > 0 && IsWordChar(text[index - 1])) return false;
+        var end = index + length;
+        return end >= text.Length || !IsWordChar(text[end]);
+    }
+
+    private static bool IsWordChar(char c) => char.IsLetterOrDigit(c) || c == '_';
 
     /// <summary>
     /// 多行 content：每处匹配展示起止行（超过 <see cref="MaxSpanLines"/> 行折叠），起点落在已展示行内的
@@ -323,48 +397,79 @@ internal sealed class GrepSearchPage
     }
 
     /// <summary>
-    /// 并行预筛：线程安全、无状态。content 模式只允许假阳性（交给 Scan 逐行确认）；
-    /// 聚合模式直接给出精确计数，命中文件不必再读第二遍。超大、二进制、读取失败与非 UTF-8 一律交回 Scan，
-    /// 由它按原口径计数或吞掉异常，保证预筛不改变任何输出。
+    /// 并行预筛：线程安全、无状态，只开一次文件——首个 64 KiB 块同时用于二进制嗅探与内容扫描。
+    /// content 模式只允许假阳性（交给 Scan 逐行确认）；聚合模式直接给出精确计数，命中文件不必再读第二遍。
+    /// 超大、二进制、读取失败与非 UTF-8 都带回明确结论，串行扫描不再重复嗅探。
     /// </summary>
     public GrepProbe Probe(string path, CancellationToken ct)
     {
+        FileStream? stream = null;
+        StreamReader? reader = null;
         try
         {
-            if (new FileInfo(path).Length > FileLimit || IsBinaryFile(path)) return GrepProbe.Rescan;
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 64 * 1024);
-            using var reader = new StreamReader(stream, StrictUtf8, detectEncodingFromByteOrderMarks: true);
+            stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 64 * 1024);
+            var size = stream.Length;
+            if (size > _fileLimit) return GrepProbe.OfOversize(size);
+            if (IsBinary(stream)) return GrepProbe.OfBinary(size);
+            stream.Position = 0;
+            reader = new StreamReader(stream, StrictUtf8, detectEncodingFromByteOrderMarks: true, 64 * 1024,
+                leaveOpen: true);
             if (_multiline)
             {
                 var text = NormalizeNewlines(reader.ReadToEnd());
-                if (!Aggregate) return HasMatch(text) ? GrepProbe.Rescan : GrepProbe.None;
+                if (!HasMatch(text)) return GrepProbe.Skip;
+                if (!Aggregate) return new GrepProbe(true, true, 0, false, false, false, size);
                 var count = CountMatches(text, ct);
-                return count == 0 ? GrepProbe.None : new(false, count, false);
+                return count == 0 ? GrepProbe.Skip : GrepProbe.OfAggregate(count);
             }
             if (!Aggregate)
             {
-                if (_regex is null) return ContainsLiteral(reader, ct) ? GrepProbe.Rescan : GrepProbe.None;
-                while (reader.ReadLine() is { } line)
+                if (_regex is null)
                 {
-                    ct.ThrowIfCancellationRequested();
-                    if (_regex.IsMatch(line)) return GrepProbe.Rescan;
+                    if (_invert || _onlyMatching || _word || _wholeLine)
+                        return HasLineHit(reader, ct) ? new GrepProbe(true, true, 0, false, false, false, size) : GrepProbe.Skip;
+                    return ContainsLiteral(reader, ct) ? new GrepProbe(true, true, 0, false, false, false, size) : GrepProbe.Skip;
                 }
-                return GrepProbe.None;
+                return HasLineHit(reader, ct) ? new GrepProbe(true, true, 0, false, false, false, size) : GrepProbe.Skip;
             }
             // 字面量不含换行（非多行模式已拒绝），分块命中必然是某一行的命中：files 模式可直接判定。
-            if (_mode == GrepOutputMode.FilesWithMatches && _regex is null)
-                return ContainsLiteral(reader, ct) ? new(false, 1, false) : GrepProbe.None;
+            if (_mode == GrepOutputMode.FilesWithMatches && _regex is null && !_invert && !_word && !_wholeLine)
+                return ContainsLiteral(reader, ct) ? GrepProbe.OfAggregate(1) : GrepProbe.Skip;
             var lines = CountLines(ReadLines(reader), ct);
-            return lines == 0 ? GrepProbe.None : new(false, lines, false);
+            return lines == 0 ? GrepProbe.Skip : GrepProbe.OfAggregate(lines);
         }
-        catch (DecoderFallbackException) { return new(true, 0, true); }
+        catch (DecoderFallbackException) { return GrepProbe.NonUtf8Text; }
         catch (IOException) { return GrepProbe.Rescan; }
         catch (UnauthorizedAccessException) { return GrepProbe.Rescan; }
+        finally
+        {
+            reader?.Dispose();
+            stream?.Dispose();
+        }
     }
 
     private static IEnumerable<string> ReadLines(TextReader reader)
     {
         while (reader.ReadLine() is { } line) yield return line;
+    }
+
+    /// <summary>逐行判定是否存在命中（含反选与 word/line 约束）：files 模式首个命中即停。</summary>
+    private bool HasLineHit(TextReader reader, CancellationToken ct)
+    {
+        while (reader.ReadLine() is { } line)
+        {
+            ct.ThrowIfCancellationRequested();
+            var hit = TryFind(line, 0, out _, out _);
+            if (_invert ? !hit : hit) return true;
+        }
+        return false;
+    }
+
+    /// <summary>多行模式下用整段文本判定是否命中。</summary>
+    private bool HasMatch(string text)
+    {
+        foreach (var _ in Matches(text)) return true;
+        return false;
     }
 
     /// <summary>聚合模式：files_with_matches 首个命中即停；count 统计命中行数。</summary>
@@ -374,7 +479,8 @@ internal sealed class GrepSearchPage
         foreach (var line in lines)
         {
             ct.ThrowIfCancellationRequested();
-            if (!Find(line, out _, out _)) continue;
+            var hit = TryFind(line, 0, out _, out _);
+            if (_invert ? hit : !hit) continue;
             count++;
             if (_mode == GrepOutputMode.FilesWithMatches) break;
         }
@@ -398,7 +504,6 @@ internal sealed class GrepSearchPage
     public void AddAggregate(string relative, int count)
     {
         if (count == 0 || Done) return;
-        if (_full) SkipLegacyWindow();
         var group = new Group(relative) { Matches = count };
         _groups.Add(group);
         _totalHits += count;
@@ -406,6 +511,13 @@ internal sealed class GrepSearchPage
         _matches++;
         _bodyChars += relative.Length + 16;
         if (_matches >= _maxMatches || _bodyChars > PageChars) _full = true;
+    }
+
+    /// <summary>登记预筛判定的跳过统计（二进制 / 超大），不重复开文件。</summary>
+    public void NoteSkipped(in GrepProbe probe)
+    {
+        if (probe.Binary) { _skippedBinaryFiles++; return; }
+        if (probe.Oversize) { _skippedLargeFiles++; _skippedBytes += probe.Size; }
     }
 
     /// <summary>分块字面检索：块间保留 pattern.Length-1 个字符的重叠，跨行命中只会是假阳性。</summary>
@@ -431,6 +543,14 @@ internal sealed class GrepSearchPage
         finally { ArrayPool<char>.Shared.Return(buffer); }
     }
 
+    /// <summary>流首块（≤8 KiB）含 NUL 且不是 UTF-16/32 BOM 文本即二进制，与 read_file 口径一致。</summary>
+    private static bool IsBinary(FileStream stream)
+    {
+        Span<byte> buffer = stackalloc byte[8192];
+        var read = stream.Read(buffer);
+        return read > 0 && IsBinaryContent(buffer[..read]);
+    }
+
     /// <summary>前 8 KiB 含 NUL 字节（且不是 UTF-16/32 BOM 文本）即二进制，与 read_file 口径一致。</summary>
     private static bool IsBinaryFile(string path)
     {
@@ -443,43 +563,36 @@ internal sealed class GrepSearchPage
         }
         catch (IOException) { return false; }
         catch (UnauthorizedAccessException) { return false; }
-        if (read == 0) return false;
-        // UTF-16 LE/BE 与 UTF-8 BOM 都是合法文本，即使后续字节含 NUL。
-        if (read >= 2 && ((buffer[0] == 0xFF && buffer[1] == 0xFE) || (buffer[0] == 0xFE && buffer[1] == 0xFF))) return false;
-        if (read >= 3 && buffer[0] == 0xEF && buffer[1] == 0xBB && buffer[2] == 0xBF) return false;
-        // UTF-32 BE（00 00 FE FF）不以 UTF-16 BOM 开头，单独识别。
-        if (read >= 4 && buffer[0] == 0 && buffer[1] == 0 && buffer[2] == 0xFE && buffer[3] == 0xFF) return false;
-        return buffer[..read].IndexOf((byte)0) >= 0;
+        return read > 0 && IsBinaryContent(buffer[..read]);
     }
 
-    private bool Find(string line, out int index, out int length)
+    private static bool IsBinaryContent(ReadOnlySpan<byte> buffer)
     {
-        if (_regex is null)
-        {
-            index = line.IndexOf(_pattern, _comparison);
-            length = _pattern.Length;
-            return index >= 0;
-        }
-        var matches = _regex.EnumerateMatches(line);
-        if (matches.MoveNext()) { (index, length) = (matches.Current.Index, matches.Current.Length); return true; }
-        index = length = 0;
-        return false;
+        if (buffer.Length == 0) return false;
+        // UTF-16 LE/BE 与 UTF-8 BOM 都是合法文本，即使后续字节含 NUL。
+        if (buffer.Length >= 2 && ((buffer[0] == 0xFF && buffer[1] == 0xFE) || (buffer[0] == 0xFE && buffer[1] == 0xFF))) return false;
+        if (buffer.Length >= 3 && buffer[0] == 0xEF && buffer[1] == 0xBB && buffer[2] == 0xBF) return false;
+        // UTF-32 BE（00 00 FE FF）不以 UTF-16 BOM 开头，单独识别。
+        if (buffer.Length >= 4 && buffer[0] == 0 && buffer[1] == 0 && buffer[2] == 0xFE && buffer[3] == 0xFF) return false;
+        return buffer.IndexOf((byte)0) >= 0;
     }
 
-    private bool HasMatch(string text) => _regex?.IsMatch(text) ?? text.Contains(_pattern, _comparison);
-
-    /// <summary>整段文本上的全部匹配（多行模式）；空匹配向前推进一个字符，避免死循环。</summary>
+    /// <summary>
+    /// 整段文本上满足 word/line 约束的全部匹配（多行模式）；空匹配向前推进一个字符，避免死循环。
+    /// </summary>
     private IEnumerable<(int Index, int Length)> Matches(string text)
     {
         if (_regex is null)
         {
             for (var at = text.IndexOf(_pattern, _comparison); at >= 0;
                  at = at + _pattern.Length >= text.Length ? -1 : text.IndexOf(_pattern, at + _pattern.Length, _comparison))
-                yield return (at, _pattern.Length);
+            {
+                if (Accept(text.AsSpan(), at, _pattern.Length)) yield return (at, _pattern.Length);
+            }
             yield break;
         }
         for (var match = _regex.Match(text); match.Success; match = match.NextMatch())
-            yield return (match.Index, match.Length);
+            if (Accept(text.AsSpan(), match.Index, match.Length)) yield return (match.Index, match.Length);
     }
 
     private static List<int> LineStarts(string text)
@@ -515,6 +628,10 @@ internal sealed class GrepSearchPage
         return (start > 0 ? "…" : "") + Slice(text, start, ExcerptChars) + (start + ExcerptChars < text.Length ? "…" : "");
     }
 
+    /// <summary>rg <c>-o</c> 的行文本：只给匹配本身，超长时截断并标记。</summary>
+    private static string MatchText(string text, int index, int length) =>
+        length <= ExcerptChars ? text.Substring(index, length) : Slice(text, index, ExcerptChars) + "…";
+
     private static string Slice(string text, int start, int length)
     {
         var end = start + length;
@@ -528,16 +645,14 @@ internal sealed class GrepSearchPage
     {
         if (Aggregate) return FormatAggregate();
         var output = new StringBuilder();
-        if (_groups.Count == 0 && _skippedGroups == 0) output.Append("未找到匹配项。");
-        else if (_offset - _skippedGroups >= _groups.Count)
-            output.Append($"[offset {_offset} 超出结果范围；共 {_skippedGroups + _groups.Count} 个命中文件]");
+        if (_groups.Count == 0) output.Append("未找到匹配项。");
         else
         {
-            foreach (var group in _groups.Skip(_offset - _skippedGroups))
+            foreach (var group in _groups)
                 output.Append("## ").Append(group.File).Append(" (").Append(group.Matches).Append(" 处命中)\n").Append(group.Body);
         }
         AppendSkipNotes(output);
-        if (_full && !SkipWindow && _lastHit is { } last)
+        if (_full && _lastHit is { } last)
         {
             output.Append('\n');
             output.Append("\n[本页已达命中或输出上限；保持原查询，用 cursor 继续。下一页可能无命中。]\n");
@@ -575,10 +690,17 @@ internal sealed class GrepSearchPage
         return output.ToString().TrimEnd();
     }
 
+    private static string FormatSize(long bytes) => bytes switch
+    {
+        >= 1L << 30 => $"{bytes / (double)(1L << 30):0.#}GB",
+        >= 1L << 20 => $"{bytes / (double)(1L << 20):0.#}MB",
+        _ => $"{Math.Max(1, bytes / 1024)}KB",
+    };
+
     private void AppendSkipNotes(StringBuilder output)
     {
         if (_skippedLargeFiles > 0)
-            output.Append($"\n[另有 {_skippedLargeFiles} 个超过 {FileLimit / (1024 * 1024)}MB 的文件未参与检索（合计 {_skippedBytes / (1024 * 1024)}MB）]");
+            output.Append($"\n[另有 {_skippedLargeFiles} 个超过 {FormatSize(_fileLimit)} 的文件未参与检索（合计 {FormatSize(_skippedBytes)}）]");
         if (_skippedBinaryFiles > 0)
             output.Append($"\n[另有 {_skippedBinaryFiles} 个二进制文件未参与检索；需要文本内容请用 read_file 确认]");
         if (_nonUtf8Files > 0)

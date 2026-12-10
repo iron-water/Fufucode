@@ -80,6 +80,13 @@ internal sealed class GlobMatcher
     public static GlobMatcher? TryParseGitIgnore(string pattern, bool anchored, bool ignoreCase) =>
         TryParse(pattern, ignoreCase, expandBraces: false, supportEscape: true, unanchoredPrefix: !anchored);
 
+    /// <summary>
+    /// rg <c>--glob</c> 语义：含 <c>/</c> 的模式锚定在检索起点，不含 <c>/</c> 的模式在任意深度匹配文件名；
+    /// 与 gitignore 的差别是允许 <c>{a,b}</c> 花括号交替。
+    /// </summary>
+    public static GlobMatcher? TryParseGlob(string pattern, bool anchored, bool ignoreCase) =>
+        TryParse(pattern, ignoreCase, expandBraces: true, supportEscape: true, unanchoredPrefix: !anchored);
+
     public static GlobMatcher? TryParseWildcard(string pattern, bool ignoreCase) =>
         TryParse(pattern, ignoreCase, expandBraces: true, supportEscape: false, unanchoredPrefix: false);
 

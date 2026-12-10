@@ -124,7 +124,7 @@ internal static class GrepUpgradeTests
                      both.Content.Contains("2: middle") && both.Content.Contains("4: start") && both.Content.Contains("5: middle") &&
                      !both.Content.Contains("3: end"),
             "multiline literal matches across LF and CRLF and shows every spanned line");
-        var span = await grep(new { pattern = "start.*end", path = ml, multiline = true, case_sensitive = true });
+        var span = await grep(new { pattern = "start.*end", path = ml, multiline = true });
         checks.Check(span.Success && span.Content.Contains("(1 处命中)") && span.Content.Contains("3: end"),
             "multiline regex: dot matches newline");
         var mlCount = await grep(new { pattern = @"^start$", path = "modes5", multiline = true, output_mode = "count" });
@@ -195,8 +195,12 @@ internal static class GrepUpgradeTests
 
         var mixed = await grep(new { pattern = "AGG_HIT", path = "modes5/agg", output_mode = "count", cursor = "3:modes5/agg/g0.txt" });
         checks.Check(!mixed.Success && mixed.Content.Contains("cursor 无效"), "a content cursor is rejected in aggregate mode");
-        var offset = await grep(new { pattern = "AGG_HIT", path = "modes5/agg", output_mode = "count", offset = 1 });
-        checks.Check(!offset.Success && offset.Content.Contains("offset"), "offset stays content-only");
+        var unknown = await grep(new { pattern = "AGG_HIT", path = "modes5/agg", output_mode = "count", max_files = 1 });
+        checks.Check(!unknown.Success && unknown.Content.Contains("未知参数"),
+            "未声明的参数报错而不是被静默忽略");
+        var legacy = await grep(new { pattern = "AGG_HIT", path = "modes5/agg", offset = 1 });
+        checks.Check(!legacy.Success && legacy.Content.Contains("next_cursor"),
+            "已移除的 offset 报错并指向 next_cursor");
     }
 
     /// <summary>

@@ -14,16 +14,16 @@ public sealed partial class ProductionToolDispatcher
     /// （工作区根索引在大型主目录下会触碰所有兄弟目录，既拖慢 scoped 查询，也让索引 TTL 产生子目录假阴性）。
     /// <paramref name="includeIgnored"/> 为真时不读 .gitignore、不跳过默认排除目录（.git 除外），且不走索引。
     /// </summary>
-    private IEnumerable<(string Full, string Relative)> FileCandidates(string directory, GlobMatcher? globMatcher,
+    private IEnumerable<(string Full, string Relative)> FileCandidates(string directory, CandidateFilter filter,
         bool includeIgnored, CancellationToken ct)
     {
         if (!includeIgnored && IsWorkspaceRoot(directory))
         {
             var indexed = false;
-            foreach (var candidate in IndexedCandidates(globMatcher, () => indexed = true, ct)) yield return candidate;
+            foreach (var candidate in IndexedCandidates(filter, () => indexed = true, ct)) yield return candidate;
             if (indexed) yield break;
         }
-        foreach (var candidate in EnumerateDirectoryCandidates(directory, globMatcher, includeIgnored, ct))
+        foreach (var candidate in EnumerateDirectoryCandidates(directory, filter, includeIgnored, ct))
             yield return candidate;
     }
 
@@ -32,14 +32,14 @@ public sealed partial class ProductionToolDispatcher
     /// 一次都没调用表示索引为空（根目录是索引建立之后才写入的，比如 run_command 刚生成的文件），
     /// 此时索引给不出可信结果，调用方必须回退磁盘真实枚举，否则"未找到"是假阴性。
     /// </summary>
-    private IEnumerable<(string Full, string Relative)> IndexedCandidates(GlobMatcher? globMatcher, Action indexed,
+    private IEnumerable<(string Full, string Relative)> IndexedCandidates(CandidateFilter filter, Action indexed,
         CancellationToken ct)
     {
         foreach (var relative in WorkspaceFiles(ct))
         {
             ct.ThrowIfCancellationRequested();
             indexed();
-            if (!GlobAccepts(globMatcher, relative, string.Empty)) continue;
+            if (!filter.Accept(relative)) continue;
             var full = Path.Combine(_workspaceRoot, relative.Replace('/', Path.DirectorySeparatorChar));
             if (!SecurityReadable(full)) continue;
             yield return (full, relative);
@@ -51,10 +51,9 @@ public sealed partial class ProductionToolDispatcher
     /// 惰性产出，早停时不触碰剩余目录。.gitignore 按目录分层：起点祖先上的规则先装入，
     /// 遍历中遇到的子目录 .gitignore 追加为更深的一层。
     /// </summary>
-    private IEnumerable<(string Full, string Relative)> EnumerateDirectoryCandidates(string root, GlobMatcher? globMatcher,
+    private IEnumerable<(string Full, string Relative)> EnumerateDirectoryCandidates(string root, CandidateFilter filter,
         bool includeIgnored, CancellationToken ct)
     {
-        var scope = ScopePrefix(root);
         var pending = new Stack<(string Directory, IgnoreStack Ignore)>();
         pending.Push((root, includeIgnored ? IgnoreStack.None : AncestorIgnore(root)));
         while (pending.Count > 0)
@@ -83,7 +82,7 @@ public sealed partial class ProductionToolDispatcher
                 if (!SecurityReadable(file)) continue;
                 var relative = Path.GetRelativePath(_workspaceRoot, file).Replace('\\', '/');
                 if (ignore.IsIgnored(relative)) continue;
-                if (!GlobAccepts(globMatcher, relative, scope)) continue;
+                if (!filter.Accept(relative)) continue;
                 yield return (file, relative);
             }
 
@@ -214,14 +213,6 @@ public sealed partial class ProductionToolDispatcher
         if (pattern is "*" or "**/*" or "**") return null;
         return GlobMatcher.TryParseWildcard(pattern.Replace('\\', '/'), ignoreCase: OperatingSystem.IsWindows()) ?? NeverMatch;
     }
-
-    /// <summary>
-    /// 文件名、工作区相对路径、相对检索起点（<paramref name="scope"/>，带尾 <c>/</c>，根为空）的路径，
-    /// 任一与通配符匹配即接受：<c>path: "src", pattern: "app/*.cs"</c> 与 <c>"src/app/*.cs"</c> 等价。
-    /// </summary>
-    private static bool GlobAccepts(GlobMatcher? matcher, string relative, string scope) =>
-        matcher is null || matcher.IsMatch(Path.GetFileName(relative.AsSpan())) || matcher.IsMatch(relative) ||
-        (scope.Length > 0 && relative.StartsWith(scope, PathComparison) && matcher.IsMatch(relative.AsSpan(scope.Length)));
 
     /// <summary>检索起点相对工作区根的前缀（带尾 <c>/</c>）；起点是根时为空。</summary>
     private string ScopePrefix(string directory)

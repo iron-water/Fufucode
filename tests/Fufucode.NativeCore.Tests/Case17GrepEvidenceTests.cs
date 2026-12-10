@@ -15,18 +15,23 @@ internal static class Case17GrepEvidenceTests
         {
             var dispatcher = new ProductionToolDispatcher(root);
             var options = new JsonSerializerOptions { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
-            Task<PureToolResult> Search(string path, string pattern, int context = 0, int limit = 100, int offset = 0, string? cursor = null) =>
+            Task<PureToolResult> Search(string path, string pattern, int context = 0, int limit = 100, string? cursor = null) =>
                 dispatcher.DispatchAsync(new("grep-test", "grep_search", JsonSerializer.Serialize(new { path, pattern,
-                    context_lines = context, max_matches = limit, offset, cursor }, options)));
+                    context_lines = context, max_matches = limit, cursor }, options)));
 
-            async Task<string[]> CollectMatchesAsync(string path, string pattern, int limit, int context = 0)
+            async Task<string[]> CollectMatchesAsync(string path, string pattern, int limit, int context = 0,
+                bool ignoreCase = false)
             {
                 var seen = new HashSet<string>(StringComparer.Ordinal);
                 var matches = new List<string>();
                 string? cursor = null;
                 for (var i = 0; i < 10; i++)
                 {
-                    var page = await Search(path, pattern, context, limit, cursor: cursor);
+                    var page = await dispatcher.DispatchAsync(new("grep-test", "grep_search",
+                        JsonSerializer.Serialize(new
+                        {
+                            path, pattern, context_lines = context, max_matches = limit, cursor, ignore_case = ignoreCase
+                        }, options)));
                     checks.Check(page.Success, $"cursor page {i + 1} succeeds for {path}");
                     checks.Check(page.Content == NativeAgentLoop.PruneForTest(page.Content),
                         "an entire grep page fits the model output budget");
@@ -45,7 +50,7 @@ internal static class Case17GrepEvidenceTests
             var path = Path.Combine(root, "trace.txt");
             var tag = "Release_Tag=7a9b2e";
             await File.WriteAllTextAsync(path, new string('a', 62000) + tag + new string('b', 38000));
-            foreach (var pattern in new[] { "release_tag=", @"Release_Tag=\w{6}" })
+            foreach (var pattern in new[] { "Release_Tag=", @"Release_Tag=\w{6}" })
             {
                 var evidence = await Search(path, pattern);
                 checks.Check(evidence.Success && NativeAgentLoop.PruneForTest(evidence.Content).Contains(tag),
@@ -66,21 +71,31 @@ internal static class Case17GrepEvidenceTests
                 "paging an explicit file recovers every hit, including a hit previously shown only as context");
             checks.Check(!(await Search(path, "hit", cursor: "99:trace.txt")).Success,
                 "a cursor beyond the end of a shortened file is rejected");
-            checks.Check(!(await Search(path, "hit", cursor: "invalid")).Success &&
-                         !(await Search(path, "hit", offset: 1, cursor: "2:trace.txt")).Success,
-                "invalid and conflicting cursor arguments are rejected");
+            checks.Check(!(await Search(path, "hit", cursor: "invalid")).Success,
+                "invalid cursor arguments are rejected");
+            var legacyOffset = await dispatcher.DispatchAsync(new("grep-legacy-offset", "grep_search",
+                JsonSerializer.Serialize(new { path, pattern = "hit", offset = 1 })));
+            checks.Check(!legacyOffset.Success && legacyOffset.Content.Contains("next_cursor"),
+                "the removed offset argument is rejected with a cursor hint");
 
             var dir = Directory.CreateDirectory(Path.Combine(root, "pages")).FullName;
             foreach (var name in new[] { "a", "b", "c" }) await File.WriteAllTextAsync(Path.Combine(dir, name + ".txt"), "match\n");
-            for (var offset = 0; offset < 3; offset++)
+            var visited = new List<string>();
+            string? pageCursor = null;
+            for (var pageNo = 0; pageNo < 3; pageNo++)
             {
-                var page = (await Search(dir, "match", limit: 1, offset: offset)).Content;
-                checks.Check(page.Contains($"## pages/{(char)('a' + offset)}.txt") && page.Split("## ").Length == 2,
-                    "file offset reaches the next unique group: " + offset);
-                checks.Check(ReadCursor(page) == $"1:pages/{(char)('a' + offset)}.txt", "full page supplies a line cursor");
+                var page = (await Search(dir, "match", limit: 1, cursor: pageCursor)).Content;
+                checks.Check(page.Contains("## pages/") && page.Split("## ").Length == 2,
+                    "cursor page reaches exactly one file group: " + pageNo);
+                visited.Add(page[page.IndexOf("## ", StringComparison.Ordinal)..].Split('\n')[0]);
+                pageCursor = ReadCursor(page);
             }
-            checks.Check(!(await Search(dir, "match", limit: 1, offset: int.MaxValue)).Content.Contains("## "),
-                "large offset cannot overflow or allocate proportional to the offset");
+            checks.Check(visited.SequenceEqual(new[] { "## pages/a.txt (1 处命中)", "## pages/b.txt (1 处命中)", "## pages/c.txt (1 处命中)" }),
+                "cursor paging visits every file once in traversal order (got " + string.Join("|", visited) + ")");
+            checks.Check(pageCursor is not null, "命中上限触发的末页仍给出 next_cursor");
+            var beyond = await Search(dir, "match", limit: 1, cursor: pageCursor);
+            checks.Check(beyond.Success && beyond.Content.StartsWith("未找到匹配项。", StringComparison.Ordinal),
+                "再往后一页如实返回未命中，而不是重复上一页");
 
             var cursorDir = Directory.CreateDirectory(Path.Combine(root, "cursor-pages")).FullName;
             var nested = Directory.CreateDirectory(Path.Combine(cursorDir, "z-child")).FullName;
@@ -112,6 +127,7 @@ internal static class Case17GrepEvidenceTests
             await CheckParallelPrefilterAsync(checks, root, dispatcher, CollectMatchesAsync);
             await CheckWildcardsAsync(checks, root, dispatcher);
             await GrepUpgradeTests.RunAsync(checks);
+            await GrepAlignmentTests.RunAsync(checks);
             CheckManagedWorkspaceBoundary(checks, root);
         }
         finally { TestTemp.Delete(root); }
@@ -141,7 +157,10 @@ internal static class Case17GrepEvidenceTests
             "an unknown output_mode is rejected");
         checks.Check(!(await dispatcher.DispatchAsync(new("mode-cursor", "grep_search",
                     JsonSerializer.Serialize(new { path = "modes", pattern = "MODE_HIT", output_mode = "count", cursor = "1:modes/a.txt" })))).Success,
-            "aggregate output modes reject cursor and offset");
+            "aggregate output modes reject a content cursor");
+        checks.Check(!(await dispatcher.DispatchAsync(new("mode-offset", "grep_search",
+                    JsonSerializer.Serialize(new { path = "modes", pattern = "MODE_HIT", offset = 1 })))).Success,
+            "the removed offset argument is rejected instead of silently ignored");
 
         // 前 8 KiB 含 NUL 就是二进制：不能作为文本参与匹配。
         byte[] binaryBytes = [0x00, 0x01, 0x02, 0x00, (byte)'M', (byte)'O', (byte)'D', (byte)'E', (byte)'_', (byte)'H', (byte)'I', (byte)'T'];
@@ -154,34 +173,37 @@ internal static class Case17GrepEvidenceTests
 
     /// <summary>并行预筛：跨多批、块边界与大小写都不能丢命中，且顺序与串行遍历一致。</summary>
     private static async Task CheckParallelPrefilterAsync(Checks checks, string root, ProductionToolDispatcher dispatcher,
-        Func<string, string, int, int, Task<string[]>> collect)
+        Func<string, string, int, int, bool, Task<string[]>> collect)
     {
         var dir = Directory.CreateDirectory(Path.Combine(root, "parallel")).FullName;
         int[] hits = [3, 40, 41, 130, 299];
         for (var i = 0; i < 300; i++)
             await File.WriteAllTextAsync(Path.Combine(dir, $"f{i:D3}.txt"),
                 hits.Contains(i) ? $"noise\nPAR_HIT {i}\n" : "noise only\n");
-        // 字面量正好跨越 64K 字符分块边界，且大小写不同（默认不区分大小写）。
+        // 字面量正好跨越 64K 字符分块边界，且大小写不同（需配合 ignore_case）。
         await File.WriteAllTextAsync(Path.Combine(dir, "z-boundary.txt"),
             new string('a', 64 * 1024 - 3) + "par_hit boundary\n");
 
         var expected = hits.Select(i => $"2: PAR_HIT {i}").Append("1: " + new string('a', 64 * 1024 - 3)).ToArray();
-        var paged = await collect("parallel", "PAR_HIT", 1, 0);
+        var paged = await collect("parallel", "PAR_HIT", 1, 0, true);
         checks.Check(paged.Length == expected.Length && paged.Take(hits.Length).SequenceEqual(expected.Take(hits.Length)) &&
                      paged[^1].Contains("par_hit boundary"),
             "parallel prefilter keeps every hit in traversal order across batches and chunk boundaries");
 
         var files = await dispatcher.DispatchAsync(new("parallel-files", "grep_search",
-            JsonSerializer.Serialize(new { path = "parallel", pattern = "PAR_HIT", output_mode = "files_with_matches" })));
+            JsonSerializer.Serialize(new
+            {
+                path = "parallel", pattern = "PAR_HIT", output_mode = "files_with_matches", ignore_case = true
+            })));
         checks.Check(files.Success && files.Content.Split('\n').Count(line => line.EndsWith(".txt")) == hits.Length + 1 &&
                      files.Content.EndsWith($"[共 {hits.Length + 1} 个文件]"),
             "files_with_matches over many batches lists exactly the matching files");
 
         var regex = await dispatcher.DispatchAsync(new("parallel-regex", "grep_search",
-            JsonSerializer.Serialize(new { path = "parallel", pattern = @"PAR_HIT \d{3}", case_sensitive = true, output_mode = "count" })));
+            JsonSerializer.Serialize(new { path = "parallel", pattern = @"PAR_HIT \d{3}", output_mode = "count" })));
         checks.Check(regex.Success && regex.Content.Contains("parallel/f130.txt: 1") && regex.Content.Contains("parallel/f299.txt: 1") &&
                      !regex.Content.Contains("f040.txt") && !regex.Content.Contains("z-boundary.txt"),
-            "regex prefilter matches per line with the requested case sensitivity");
+            "regex prefilter matches per line case-sensitively by default");
     }
 
     /// <summary>grep 的 glob 与 glob_files 共用通配符翻译：花括号、字符集、? 不跨目录、反斜杠分隔符。</summary>

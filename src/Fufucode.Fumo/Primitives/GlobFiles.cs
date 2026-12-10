@@ -67,12 +67,15 @@ public sealed partial class ProductionToolDispatcher
         var globMatcher = BuildWildcardMatcher(pattern);
         if (ReferenceEquals(globMatcher, NeverMatch))
             return new PureToolResult(call.Id, false, $"无效的通配符模式：'{pattern}'。");
+        var filter = globMatcher is null
+            ? CandidateFilter.All
+            : new WildcardCandidateFilter(globMatcher, ScopePrefix(targetDir));
 
         var matched = new List<string>();
         var truncated = false;
         {
             using var scanSpan = PerfTracer.Step("tool.glob.scan");
-            foreach (var (_, relative) in FileCandidates(targetDir, globMatcher, includeIgnored, ct))
+            foreach (var (_, relative) in FileCandidates(targetDir, filter, includeIgnored, ct))
             {
                 // 多看一条再截断：恰好 max_results 条时不误报"已截断"。
                 if (matched.Count == maxResults) { truncated = true; break; }
