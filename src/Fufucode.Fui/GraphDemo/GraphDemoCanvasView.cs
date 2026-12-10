@@ -174,22 +174,31 @@ internal static class GraphDemoCanvasView
             foreach (var edge in scene.Edges)
             {
                 if (string.IsNullOrEmpty(edge.Label) || edge.Route.Count < 2) continue;
-                var label = edge.Label;
+                // 密集近景下 10 格宽的标签几乎没有落点：优先用只含关系类型的短标签。
+                var label = TerminalText.Width(edge.Label) > 8
+                    ? DemoLabels.RelationKind(edge.Relation.Kind)
+                    : edge.Label;
                 var width = TerminalText.Width(label);
                 if (width + 2 > rect.Cols) { hiddenEdges++; continue; }
-                var (midX, midY) = LongestMidpoint(edge.Route);
-                var startX = ScreenX(midX) - rect.X - width / 2;
-                var row = ScreenY(midY) - rect.Y;
-                if (row < 0 || row >= rect.Rows) { hiddenEdges++; continue; }
+                // 錨點取「可見部分的中點」：場景通常比畫布大很多，整條路線的中點往往在屏外。
+                if (!TryVisibleMidpoint(edge.Route, out var anchor, out var visibleCells)) continue; // 完全在屏外，不算丟標籤
+                if (visibleCells < 3) { hiddenEdges++; continue; }
+                var startX = anchor.X - width / 2;
+                var row = anchor.Y;
                 var placed = false;
-                for (var shift = 0; shift <= 6 && !placed; shift++)
+                // 在錨點附近找一個真的能放下 width 格的空窗（優先最近、其次同一列）。
+                for (var distance = 0; distance <= 8 && !placed; distance++)
                 for (var direction = -1; direction <= 1 && !placed; direction += 2)
+                for (var rowOffset = 0; rowOffset <= 2 && !placed; rowOffset++)
                 {
-                    var column = startX + shift * direction;
+                    if (distance == 0 && direction < 0) continue;
+                    var offsetRow = rowOffset == 0 ? row : rowOffset == 1 ? row - 1 : row + 1;
+                    if (offsetRow < 0 || offsetRow >= rect.Rows) continue;
+                    var column = startX + distance * direction;
                     if (column < 0 || column + width > rect.Cols) continue;
-                    if (!Free(column, row, width)) continue;
-                    for (var i = 0; i < width; i++) usage[row * rect.Cols + column + i] = 2;
-                    PutText(rect.X + column, rect.Y + row, label, width, Ink.Quiet);
+                    if (!Free(column, offsetRow, width)) continue;
+                    for (var i = 0; i < width; i++) usage[offsetRow * rect.Cols + column + i] = 3;
+                    PutText(rect.X + column, rect.Y + offsetRow, label, width, Ink.Quiet);
                     placed = true;
                 }
                 if (!placed) hiddenEdges++;
@@ -197,13 +206,42 @@ internal static class GraphDemoCanvasView
         }
         app.HiddenEdgeLabels = hiddenEdges;
 
+        bool TryVisibleMidpoint(IReadOnlyList<CellPoint> route, out CellPoint anchor, out int visibleCells)
+        {
+            // 在路線格上按順序收集落在畫布內的格，取中間那個作為標籤錨點。
+            var count = 0;
+            CellPoint middle = default;
+            for (var i = 0; i < route.Count - 1; i++)
+            {
+                var from = route[i];
+                var to = route[i + 1];
+                var dx = Math.Sign(to.X - from.X);
+                var dy = Math.Sign(to.Y - from.Y);
+                var x = from.X;
+                var y = from.Y;
+                while (x != to.X || y != to.Y)
+                {
+                    x += dx;
+                    y += dy;
+                    var screenX = ScreenX(x) - rect.X;
+                    var screenY = ScreenY(y) - rect.Y;
+                    if (screenX < 0 || screenY < 0 || screenX >= rect.Cols || screenY >= rect.Rows) continue;
+                    count++;
+                    if (count % 2 == 1) middle = new CellPoint(screenX, screenY);
+                }
+            }
+            anchor = middle;
+            visibleCells = count;
+            return count > 0;
+        }
+
         bool Free(int column, int row, int width)
         {
             for (var i = 0; i < width; i++)
             {
                 if (column + i < 0 || column + i >= rect.Cols) return false;
-                // 標籤可以蓋在自己的線上，但不能壓在交叉點或其他連線上。
-                if (usage[row * rect.Cols + column + i] > 1) return false;
+                // 標籤可以蓋在自己的線上，但不能壓在交叉點或其他連線上（允許一條鄰線共用走廊）。
+                if (usage[row * rect.Cols + column + i] > 2) return false;
                 var worldX = column + i + panX;
                 var worldY = row + panY;
                 foreach (var node in scene.Nodes)

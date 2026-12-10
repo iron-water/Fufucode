@@ -10,10 +10,10 @@
 
 - 01-lod-far（160x44，18413B）
 - 02-lod-compact（160x44，16003B）
-- 03-lod-near（160x44，15500B）
-- 04-lod-detail（160x44，16612B）
+- 03-lod-near（160x44，15497B）
+- 04-lod-detail（160x44，16615B）
 - 05-drill-breadcrumb（160x44，13900B）
-- 06-narrow-80x24（80x24，5688B）
+- 06-narrow-80x24（80x24，5663B）
 - 07-narrow-overview（80x24，2941B）
 - 08-degraded-ansi16（120x36，7439B）
 - 09-degraded-nocolor（120x36，7204B）
