@@ -18,8 +18,8 @@ public static class CliUpdateCommands
           fufucode update apply --from <zip|tar.gz|url> [--sha256 <hex>] [--component <all|fui|host|cli|app>] [--install-root <dir>] [--version <x.y.z>] [--json]
 
         Notes:
-          - 默认下载当前平台发布归档并校验 SHA-256，对 Windows 下的 fui/ 与 host/ 走版本目录 + current.txt 原子热切换，不中断运行中的 FUI/FumoHost。
-          - 若桌面端 App 正在运行，默认跳过 app/ 避免破坏窗口；关闭桌面端后重跑 fufucode update 或加 --installer 走静默安装器。
+          - 默认下载当前平台发布归档并校验 SHA-256，对 Windows 下的 app/、fui/ 与 host/ 走版本目录 + current.txt 原子热切换，不中断运行中的桌面端、FUI 或 FumoHost。
+          - 若归档为旧平铺布局且桌面端 App 正在运行，默认跳过 app/ 避免破坏窗口；关闭桌面端后重跑 fufucode update 或加 --installer 走静默安装器。
           - 本地开发构建（channel=local）默认不自动连 GitHub 覆盖；需显式传 --from <归档> 或 --repo <owner/repo>。
         """;
 
@@ -301,6 +301,8 @@ public static class CliUpdateCommands
                 targetVersion = result.TargetVersion,
                 fuiRelaunchAvailable = result.FuiRelaunchAvailable,
                 fuiLauncherPath = result.FuiLauncherPath,
+                appRestartAvailable = result.AppRestartAvailable,
+                appLauncherPath = result.AppLauncherPath,
                 components = result.Components.Select(c => new
                 {
                     component = c.Component,
@@ -319,6 +321,8 @@ public static class CliUpdateCommands
             await output.WriteLineAsync($"  - {c.Component,-5} [{c.State}] {c.Detail}");
         if (result.FuiRelaunchAvailable)
             await output.WriteLineAsync("  提示：运行中的 FUI 未被中断；新开 fui 即使用新版，或在已有 FUI 窗口输入 /update relaunch 无缝重附着。");
+        if (result.AppRestartAvailable)
+            await output.WriteLineAsync("  提示：运行中的桌面端未被中断；重启桌面端或在设置页点击「重启使用新版」即切入新版。");
     }
 
     private static IProgress<UpdateProgressInfo>? CreateProgress(bool json, TextWriter output)

@@ -110,9 +110,20 @@ internal static class CliUpdateTests
             {
                 Check(doc.RootElement.GetProperty("ok").GetBoolean(), "全量 apply JSON ok=true");
                 Check(doc.RootElement.GetProperty("fuiRelaunchAvailable").GetBoolean(), "JSON 报告 fuiRelaunchAvailable=true");
+                Check(doc.RootElement.GetProperty("appRestartAvailable").GetBoolean(), "JSON 报告 appRestartAvailable=true");
             }
             Check(BuildInfo.Read(Path.Combine(installRoot, "cli"))?.Version == "2.1.0", "全量 apply 更新 cli/ 至 2.1.0");
-            Check(BuildInfo.Read(Path.Combine(installRoot, "app"))?.Version == "2.1.0", "全量 apply 更新 app/ 至 2.1.0");
+            if (OperatingSystem.IsWindows())
+            {
+                var appPtr = (await File.ReadAllTextAsync(Path.Combine(installRoot, "app", "current.txt"))).Trim();
+                Check(appPtr == "versions/2.1.0/Fufucode.App.dll", "全量 apply 原子切换 app/current.txt 至 2.1.0");
+                Check(BuildInfo.Read(Path.Combine(installRoot, "app", "versions", "2.1.0"))?.Version == "2.1.0",
+                    "全量 apply 写入 app/versions/2.1.0/build-info.json");
+            }
+            else
+            {
+                Check(BuildInfo.Read(Path.Combine(installRoot, "app"))?.Version == "2.1.0", "全量 apply 更新 app/ 至 2.1.0");
+            }
         }
         finally
         {
@@ -127,18 +138,22 @@ internal static class CliUpdateTests
         Directory.CreateDirectory(Path.Combine(dir, "ext", "chat.interactive-ui"));
         var build = new BuildInfo(version, DateTimeOffset.UtcNow, "github", "iron-water/Fufucode", "1234abcd");
         build.Write(Path.Combine(dir, "cli"));
-        build.Write(Path.Combine(dir, "app"));
         File.WriteAllText(Path.Combine(dir, "cli", "Fufucode.Cli.dll"), $"cli-{version}");
-        File.WriteAllText(Path.Combine(dir, "app", "Fufucode.App.dll"), $"app-{version}");
         File.WriteAllText(Path.Combine(dir, "ext", "chat.interactive-ui", "manifest.json"), $"{{\"id\":\"chat.interactive-ui\",\"version\":\"{version}\"}}");
         if (OperatingSystem.IsWindows())
         {
+            var appVer = Path.Combine(dir, "app", "versions", version);
             var fuiVer = Path.Combine(dir, "fui", "versions", version);
             var hostVer = Path.Combine(dir, "host", "versions", version);
+            Directory.CreateDirectory(appVer);
             Directory.CreateDirectory(fuiVer);
             Directory.CreateDirectory(hostVer);
+            build.Write(appVer);
             build.Write(fuiVer);
             build.Write(hostVer);
+            File.WriteAllText(Path.Combine(appVer, "Fufucode.App.dll"), $"app-{version}");
+            File.WriteAllText(Path.Combine(dir, "app", "Fufucode.App.exe"), "stub-app");
+            File.WriteAllText(Path.Combine(dir, "app", "current.txt"), $"versions/{version}/Fufucode.App.dll\n", Encoding.ASCII);
             File.WriteAllText(Path.Combine(fuiVer, "fui.dll"), $"fui-{version}");
             File.WriteAllText(Path.Combine(hostVer, "FumoHost.dll"), $"host-{version}");
             File.WriteAllText(Path.Combine(dir, "fui", "fui.exe"), "stub-fui");
@@ -152,8 +167,10 @@ internal static class CliUpdateTests
             Directory.CreateDirectory(Path.Combine(dir, "fui"));
             Directory.CreateDirectory(Path.Combine(dir, "host"));
             Directory.CreateDirectory(Path.Combine(dir, "bin"));
+            build.Write(Path.Combine(dir, "app"));
             build.Write(Path.Combine(dir, "fui"));
             build.Write(Path.Combine(dir, "host"));
+            File.WriteAllText(Path.Combine(dir, "app", "Fufucode.App.dll"), $"app-{version}");
             File.WriteAllText(Path.Combine(dir, "fui", "fui.dll"), $"fui-{version}");
             File.WriteAllText(Path.Combine(dir, "fui", "fui"), $"fui-{version}");
             File.WriteAllText(Path.Combine(dir, "host", "FumoHost.dll"), $"host-{version}");

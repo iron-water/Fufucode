@@ -30,7 +30,7 @@ if ([string]::IsNullOrWhiteSpace($InternalName)) {
     $InternalName = [IO.Path]::GetFileName($destFull)
 }
 $isGui = ($Role -eq 'app')
-$allowCurrent = ($Role -in @('fui', 'host'))
+$allowCurrent = ($Role -in @('app', 'fui', 'host'))
 
 if ([string]::IsNullOrWhiteSpace($AppVersion)) {
     $AppVersion = Resolve-RepoDefaultVersion -RepoRoot $root
@@ -46,7 +46,8 @@ if (!$toolchain) {
 
 $inputFiles = @(
     (Join-Path $hostDir 'host.c'),
-    (Join-Path $hostDir 'host.rc')
+    (Join-Path $hostDir 'host.rc'),
+    (Join-Path $PSScriptRoot 'build-native-host.ps1')
 )
 if ($isGui) {
     $inputFiles += (Join-Path $root 'assets\icon\fufucode.ico')

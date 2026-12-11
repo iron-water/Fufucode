@@ -10,7 +10,7 @@
  * Compile-time options:
  *   FUFUCODE_TARGET_DLL              wide literal, e.g. L"Fufucode.Cli.dll"
  *   FUFUCODE_GUI_HOST                WinMain GUI subsystem (Fufucode.App.exe)
- *   FUFUCODE_ALLOW_CURRENT_POINTER   read <exeDir>\current.txt -> versions\<id>\fui.dll
+ *   FUFUCODE_ALLOW_CURRENT_POINTER   read <exeDir>\current.txt -> versions\<id>\<target>.dll
  *
  * Compiles cleanly with both MSVC (cl.exe) and MinGW (gcc -municode).
  */

@@ -45,11 +45,11 @@ if (-not [IO.Path]::GetFullPath($packageRoot).StartsWith($root + [IO.Path]::Dire
 if (Test-Path -LiteralPath $packageRoot) { Remove-Item -LiteralPath $packageRoot -Recurse -Force }
 New-Item -ItemType Directory -Force $packageRoot | Out-Null
 
-# --- 1. 分层发布：CLI 为最底层并托管唯一共享 .NET 11 运行时（cli/dotnet），App 与 FUI 独立且不再混入 CLI ---
+# --- 1. 分层发布：CLI 为最底层并托管唯一共享 .NET 11 运行时（cli/dotnet），App、FUI 与 FumoHost 独立且共享运行时 ---
 $appDir = Join-Path $packageRoot 'app'
+$appPayload = if ($isWindowsTarget) { Join-Path $appDir "versions/$AppVersion" } else { $appDir }
 $cliDir = Join-Path $packageRoot 'cli'
-New-Item -ItemType Directory -Force $appDir | Out-Null
-New-Item -ItemType Directory -Force $cliDir | Out-Null
+New-Item -ItemType Directory -Force $appDir, $appPayload, $cliDir | Out-Null
 
 Write-Host "Publishing Fufucode.Cli $RuntimeIdentifier (shared-runtime, framework-dependent=$FrameworkDependent)..."
 dotnet publish (Join-Path $root 'src/Fufucode.Cli/Fufucode.Cli.csproj') -c Release -r $RuntimeIdentifier --artifacts-path $ArtifactsPath --self-contained false "-p:Version=$AppVersion" -o $cliDir
@@ -61,8 +61,12 @@ if (-not $FrameworkDependent) {
 }
 
 Write-Host "Publishing Fufucode.App $RuntimeIdentifier (shared-runtime, decoupled from CLI)..."
-dotnet publish (Join-Path $root 'src/Fufucode.App/Fufucode.App.csproj') -c Release -r $RuntimeIdentifier --artifacts-path $ArtifactsPath --self-contained false "-p:Version=$AppVersion" -o $appDir
+dotnet publish (Join-Path $root 'src/Fufucode.App/Fufucode.App.csproj') -c Release -r $RuntimeIdentifier --artifacts-path $ArtifactsPath --self-contained false "-p:Version=$AppVersion" -o $appPayload
 if ($LASTEXITCODE -ne 0) { throw 'Fufucode.App publish failed.' }
+if ($isWindowsTarget) {
+    $publishedAppHost = Join-Path $appPayload 'Fufucode.App.exe'
+    if (Test-Path -LiteralPath $publishedAppHost) { Remove-Item -LiteralPath $publishedAppHost -Force }
+}
 
 # 默认随包分发的对话增强插件（ext/chat.interactive-ui）与性能监控插件（ext/performance.monitor）
 # 统一经 stage-plugins.ps1 从 plugins-catalog.psd1 编译与裁剪。
@@ -75,7 +79,7 @@ $nonWindowsBackends = @('Avalonia.X11.dll', 'Avalonia.FreeDesktop.dll', 'Avaloni
     'Avalonia.Native.dll', 'Tmds.DBus.Protocol.dll')
 if ($RuntimeIdentifier -like 'win-*') {
     foreach ($unused in $nonWindowsBackends) {
-        $target = Join-Path $appDir $unused
+        $target = Join-Path $appPayload $unused
         if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Force }
     }
 }
@@ -90,6 +94,7 @@ if ($RuntimeIdentifier -like 'win-*') {
     & (Join-Path $PSScriptRoot 'build-native-host.ps1') -Role app -Destination (Join-Path $appDir 'Fufucode.App.exe') `
         -AppVersion $AppVersion -ProductName 'Fufucode' -InternalName 'Fufucode.App.exe'
     if ($LASTEXITCODE -ne 0) { throw 'App native host build failed.' }
+    Set-Content -LiteralPath (Join-Path $appDir 'current.txt') -Value "versions/$AppVersion/Fufucode.App.dll" -Encoding Ascii
 
     # 部署根目录 GUI 启动器 Fufucode.exe：无参起 app\Fufucode.App.exe、有参转发 cli\Fufucode.Cli.exe。
     $launcherExe = Join-Path $packageRoot 'Fufucode.exe'
@@ -100,7 +105,8 @@ if ($RuntimeIdentifier -like 'win-*') {
 # 解耦硬守卫：app/ 不得包含任何 CLI 入口或 coreclr，cli/ 不得混入 App/Avalonia。
 foreach ($forbiddenInApp in @('Fufucode.Cli.exe', 'Fufucode.Cli', 'Fufucode.Cli.dll', 'Fufucode.Cli.deps.json',
         'Fufucode.Cli.runtimeconfig.json', 'coreclr.dll', 'libcoreclr.so')) {
-    if (Test-Path -LiteralPath (Join-Path $appDir $forbiddenInApp)) {
+    if ((Test-Path -LiteralPath (Join-Path $appDir $forbiddenInApp)) -or
+        (Test-Path -LiteralPath (Join-Path $appPayload $forbiddenInApp))) {
         throw "Decoupled app/ must not contain '$forbiddenInApp'."
     }
 }
@@ -196,7 +202,7 @@ Write-Host "Symbols archive created: $symbolsZip ($([Math]::Round((Get-Item $sym
 # 移除 SDK 开发说明 XML（如 WebView2.Core.xml 0.584MB，非运行必需）
 $docXmls = @('Microsoft.Web.WebView2.Core.xml')
 foreach ($xml in $docXmls) {
-    $targetXml = Join-Path $appDir $xml
+    $targetXml = Join-Path $appPayload $xml
     if (Test-Path -LiteralPath $targetXml) {
         Remove-Item -LiteralPath $targetXml -Force
     }
@@ -207,11 +213,11 @@ foreach ($xml in $docXmls) {
 # - DesignerSupport 只服务于 XAML 设计器；
 # - WebView2Loader 在 runtimes/<rid>/native 已有 deps.json 指向的唯一副本。
 foreach ($name in @('Microsoft.DiaSymReader.Native.amd64.dll', 'Avalonia.DesignerSupport.dll')) {
-    $target = Join-Path $appDir $name
+    $target = Join-Path $appPayload $name
     if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Force }
 }
-$rootLoader = Join-Path $appDir 'WebView2Loader.dll'
-$ridLoader = Join-Path $appDir "runtimes/$RuntimeIdentifier/native/WebView2Loader.dll"
+$rootLoader = Join-Path $appPayload 'WebView2Loader.dll'
+$ridLoader = Join-Path $appPayload "runtimes/$RuntimeIdentifier/native/WebView2Loader.dll"
 if ((Test-Path -LiteralPath $rootLoader) -and (Test-Path -LiteralPath $ridLoader)) {
     Remove-Item -LiteralPath $rootLoader -Force
 }
@@ -242,7 +248,8 @@ $forbiddenPluginDlls = @(
     'Fufucode.Extensions.ReverseLab.dll'
 )
 foreach ($dll in $forbiddenPluginDlls) {
-    if (Test-Path -LiteralPath (Join-Path $packageRoot "app/$dll")) {
+    if ((Test-Path -LiteralPath (Join-Path $appDir $dll)) -or
+        (Test-Path -LiteralPath (Join-Path $appPayload $dll))) {
         throw "Default app package must not contain uninstalled plugin assembly '$dll'."
     }
 }
@@ -368,7 +375,8 @@ $buildChannel = if ($env:FUFUCODE_BUILD_CHANNEL) { $env:FUFUCODE_BUILD_CHANNEL }
 $githubRepo = $env:FUFUCODE_GITHUB_REPOSITORY
 if ($buildChannel -eq 'github') {
     if ([string]::IsNullOrWhiteSpace($githubRepo)) { throw 'GitHub 包必须指定仓库坐标。' }
-    if (Test-Path -LiteralPath (Join-Path $appDir 'AvaloniaUI.Licensing.dll')) { throw '公开包包含仅供本机使用的许可组件。' }
+    if ((Test-Path -LiteralPath (Join-Path $appDir 'AvaloniaUI.Licensing.dll')) -or
+        (Test-Path -LiteralPath (Join-Path $appPayload 'AvaloniaUI.Licensing.dll'))) { throw '公开包包含仅供本机使用的许可组件。' }
     foreach ($config in Get-ChildItem -LiteralPath $packageRoot -Recurse -File -Filter '*.runtimeconfig.json') {
         $props = (Get-Content -Raw -LiteralPath $config.FullName | ConvertFrom-Json).runtimeOptions.configProperties
         if ($props -and @($props.PSObject.Properties.Name -match '(?i)licen[cs]e').Count) {
@@ -385,7 +393,7 @@ $buildInfo = [ordered]@{
 }
 if ($buildCommit) { $buildInfo.commit = $buildCommit.Trim() }
 if (-not [string]::IsNullOrWhiteSpace($githubRepo)) { $buildInfo.githubRepository = $githubRepo }
-$buildInfo | ConvertTo-Json -Depth 3 | Set-Content -Path (Join-Path $appDir 'build-info.json') -Encoding Utf8
+$buildInfo | ConvertTo-Json -Depth 3 | Set-Content -Path (Join-Path $appPayload 'build-info.json') -Encoding Utf8
 if (Test-Path -LiteralPath $cliDir) { $buildInfo | ConvertTo-Json -Depth 3 | Set-Content -Path (Join-Path $cliDir 'build-info.json') -Encoding Utf8 }
 $buildInfo | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $fuiPayload 'build-info.json') -Encoding Utf8
 $buildInfo | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $hostPayload 'build-info.json') -Encoding Utf8

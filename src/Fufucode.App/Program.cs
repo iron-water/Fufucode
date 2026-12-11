@@ -38,6 +38,14 @@ public static class Program
     /// <summary>本进程持有的单实例守卫；自测/探针或命名对象不可用时为 null。</summary>
     internal static SingleInstanceGuard? SingleInstance { get; private set; }
 
+    /// <summary>自重启前主动释放单实例 Mutex，避免新拉起的进程误判已有实例在运行而立即退出。</summary>
+    internal static void ReleaseSingleInstanceForRestart()
+    {
+        var guard = SingleInstance;
+        SingleInstance = null;
+        try { guard?.Dispose(); } catch { }
+    }
+
     /// <summary>本进程启动时携带的审批协议负载；交给窗口在会话就绪后应答。</summary>
     internal static string? StartupActivationPayload { get; set; }
 

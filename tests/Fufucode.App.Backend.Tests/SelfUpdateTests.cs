@@ -21,6 +21,7 @@ internal static class SelfUpdateTests
         TestSha256SumsParsing(checks);
         await TestCheckPackageWindowsAndLinuxMinorSkipAsync(checks);
         await TestApplyZipHotSwitchAndSafetyAsync(checks);
+        await TestAppFlatToVersionedMigrationAndLegacyFallbackAsync(checks);
         await TestApplyTarGzAndTamperRejectionAsync(checks);
     }
 
@@ -138,8 +139,13 @@ internal static class SelfUpdateTests
             var fuiRunningDir = OperatingSystem.IsWindows()
                 ? Path.Combine(installRoot, "fui", "versions", "2.0.0")
                 : Path.Combine(installRoot, "fui");
+            var appRunningDir = OperatingSystem.IsWindows()
+                ? Path.Combine(installRoot, "app", "versions", "2.0.0")
+                : Path.Combine(installRoot, "app");
             checks.Equal(Path.GetFullPath(installRoot), SelfUpdateInstaller.ResolveInstallRoot(fuiRunningDir),
                 "ResolveInstallRoot 从 fui 版本目录定位安装根");
+            checks.Equal(Path.GetFullPath(installRoot), SelfUpdateInstaller.ResolveInstallRoot(appRunningDir),
+                "ResolveInstallRoot 从 app 版本目录定位安装根");
             var fakeRepo = Path.Combine(root, "repo");
             Directory.CreateDirectory(Path.Combine(fakeRepo, "cli"));
             Directory.CreateDirectory(Path.Combine(fakeRepo, "fui"));
@@ -147,28 +153,33 @@ internal static class SelfUpdateTests
             checks.Check(SelfUpdateInstaller.ResolveInstallRoot(Path.Combine(fakeRepo, "cli")) is null,
                 "ResolveInstallRoot 拒绝将含 Fufucode.sln 的源码仓库识别为安装目录");
 
-            // 构造 2.1.0 归档（含完整 integrity-native.sha256.json）
+            // 构造 2.1.0 归档（含完整 integrity-native.sha256.json，Windows 下 app/fui/host 均带 current.txt）
             CreateMockInstall(archiveDir, "2.1.0", isWindowsLayout: OperatingSystem.IsWindows());
             WriteIntegrityManifest(archiveDir);
             ZipFile.CreateFromDirectory(archiveDir, zipPath);
 
-            // 1) 当桌面端正在运行（appRunningOverride=true）时：FUI/Host 热切换、CLI/随包 ext 更新、App 安全延后、用户扩展保留
+            // 1) 即使桌面端正在运行（appRunningOverride=true）：App/FUI/Host 全量热切换、CLI/随包 ext 更新、用户扩展保留
             var runningBuild20 = BuildInfo.Read(fuiRunningDir)!;
-            var resDeferred = SelfUpdateInstaller.ApplyArchive(
+            var runningAppBuild20 = BuildInfo.Read(appRunningDir)!;
+            var res = SelfUpdateInstaller.ApplyArchive(
                 zipPath, installRoot, stagingParentDir: Path.Combine(root, "staging"), appRunningOverride: true);
-            checks.Check(resDeferred.Success, "桌面端运行中时自更新仍成功完成其余组件");
-            checks.Equal("2.1.0", resDeferred.TargetVersion, "自更新识别目标版本 2.1.0");
-            checks.Check(resDeferred.FuiRelaunchAvailable, "自更新完成后提示 FUI 可无缝重附着");
+            checks.Check(res.Success, "桌面端运行中时版本化热切换自更新成功");
+            checks.Equal("2.1.0", res.TargetVersion, "自更新识别目标版本 2.1.0");
+            checks.Check(res.FuiRelaunchAvailable, "自更新完成后提示 FUI 可无缝重附着");
+            checks.Check(res.AppRestartAvailable && !string.IsNullOrWhiteSpace(res.AppLauncherPath),
+                "自更新完成后提示桌面端可重启切入新版");
             checks.Equal(ComponentUpdateState.HotSwitched,
-                resDeferred.Components.First(c => c.Component == "fui").State, "FUI 以 HotSwitched 状态更新");
+                res.Components.First(c => c.Component == "fui").State, "FUI 以 HotSwitched 状态更新");
             checks.Equal(ComponentUpdateState.HotSwitched,
-                resDeferred.Components.First(c => c.Component == "host").State, "FumoHost 以 HotSwitched 状态更新");
+                res.Components.First(c => c.Component == "host").State, "FumoHost 以 HotSwitched 状态更新");
             if (OperatingSystem.IsWindows())
             {
-                checks.Equal(ComponentUpdateState.Deferred,
-                    resDeferred.Components.First(c => c.Component == "app").State, "Windows 桌面端运行中时安全跳过 app/");
-                checks.Equal("2.0.0", BuildInfo.Read(Path.Combine(installRoot, "app"))?.Version,
-                    "跳过 app/ 时原有 2.0.0 桌面端文件保持完好");
+                checks.Equal(ComponentUpdateState.HotSwitched,
+                    res.Components.First(c => c.Component == "app").State, "Windows 版本化 app/ 在桌面端运行中仍可热切换");
+                var appPtr = (await File.ReadAllTextAsync(Path.Combine(installRoot, "app", "current.txt"))).Trim();
+                checks.Equal("versions/2.1.0/Fufucode.App.dll", appPtr, "app/current.txt 原子切换至 2.1.0");
+                checks.Check(File.Exists(Path.Combine(installRoot, "app", "versions", "2.0.0", "Fufucode.App.dll")),
+                    "旧版 app/versions/2.0.0 保留不破坏运行中桌面端");
                 var ptr = (await File.ReadAllTextAsync(Path.Combine(installRoot, "fui", "current.txt"))).Trim();
                 checks.Equal("versions/2.1.0/fui.dll", ptr, "fui/current.txt 原子切换至 2.1.0");
                 checks.Check(File.Exists(Path.Combine(installRoot, "fui", "versions", "2.0.0", "fui.dll")),
@@ -176,22 +187,84 @@ internal static class SelfUpdateTests
                 var hostPtr = (await File.ReadAllTextAsync(Path.Combine(installRoot, "host", "current.txt"))).Trim();
                 checks.Equal("versions/2.1.0/FumoHost.dll", hostPtr, "host/current.txt 原子切换至 2.1.0");
             }
+            else
+            {
+                checks.Equal(ComponentUpdateState.Updated,
+                    res.Components.First(c => c.Component == "app").State, "Linux app/ 以原子覆盖完成更新");
+            }
             checks.Equal("2.1.0", BuildInfo.Read(Path.Combine(installRoot, "cli"))?.Version, "CLI 已更新至 2.1.0");
             checks.Check(!File.Exists(Path.Combine(installRoot, "cli", "obsolete.dll")), "CLI 已清理旧版冗余文件");
             checks.Check(File.Exists(userExtFile), "用户自行安装的可选扩展 ext/custom.user.plugin 完好保留");
 
-            // 验证旧 FUI 进程能探测到磁盘已切换至 2.1.0 并给出启动入口
-            var pending = SelfUpdateInstaller.DetectPendingFuiRelaunch(fuiRunningDir, runningBuild20);
-            checks.Check(pending is not null && pending.TargetVersion == "2.1.0",
+            // 验证旧 FUI / 旧桌面端进程均能准确探测待重启新版，且 CLI 目录不会误报
+            var pendingFui = SelfUpdateInstaller.DetectPendingFuiRelaunch(fuiRunningDir, runningBuild20);
+            checks.Check(pendingFui is not null && pendingFui.TargetVersion == "2.1.0",
                 "DetectPendingFuiRelaunch 检测到旧 FUI 落后于已切换的 2.1.0");
+            checks.Check(SelfUpdateInstaller.DetectPendingFuiRelaunch(Path.Combine(installRoot, "cli"), runningBuild20) is null,
+                "DetectPendingFuiRelaunch 在 cli/ 目录下不误报");
 
-            // 2) 关闭桌面端（appRunningOverride=false）后再应用：app/ 正常更新至 2.1.0
-            var resApp = SelfUpdateInstaller.ApplyArchive(
-                zipPath, installRoot, scope: UpdateComponentScope.App,
-                stagingParentDir: Path.Combine(root, "staging"), appRunningOverride: false);
-            checks.Equal(ComponentUpdateState.Updated,
-                resApp.Components.First(c => c.Component == "app").State, "桌面端关闭后 app/ 正常更新");
-            checks.Equal("2.1.0", BuildInfo.Read(Path.Combine(installRoot, "app"))?.Version, "app/build-info.json 已更新为 2.1.0");
+            var pendingApp = SelfUpdateInstaller.DetectPendingAppRestart(appRunningDir, runningAppBuild20);
+            checks.Check(pendingApp is not null && pendingApp.TargetVersion == "2.1.0",
+                "DetectPendingAppRestart 检测到旧桌面端落后于已切换的 2.1.0");
+            checks.Check(SelfUpdateInstaller.DetectPendingAppRestart(Path.Combine(installRoot, "cli"), runningAppBuild20) is null,
+                "DetectPendingAppRestart 在 cli/ 目录下不误报");
+        }
+        finally
+        {
+            try { if (Directory.Exists(root)) Directory.Delete(root, true); } catch { }
+        }
+    }
+
+    private static async Task TestAppFlatToVersionedMigrationAndLegacyFallbackAsync(Checks checks)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        var root = Path.Combine(Path.GetTempPath(), "fufucode-app-migrate-" + Guid.NewGuid().ToString("N")[..10]);
+        var installRoot = Path.Combine(root, "install");
+        var legacyPkgDir = Path.Combine(root, "legacy-pkg-2.0.5");
+        var legacyZip = Path.Combine(root, "legacy-2.0.5.zip");
+        var versionedPkgDir = Path.Combine(root, "versioned-pkg-2.1.0");
+        var versionedZip = Path.Combine(root, "versioned-2.1.0.zip");
+        try
+        {
+            // 构造旧版平铺 app/ 安装（模拟 v2.2.0 升级前）
+            CreateMockInstall(installRoot, "2.0.0", isWindowsLayout: true, versionedApp: false);
+            var oldAppDir = Path.Combine(installRoot, "app");
+            var oldAppBuild = BuildInfo.Read(oldAppDir)!;
+
+            // 1) 旧平铺归档在桌面端运行中（appRunningOverride=true）时必须继续安全跳过
+            CreateMockInstall(legacyPkgDir, "2.0.5", isWindowsLayout: true, versionedApp: false);
+            WriteIntegrityManifest(legacyPkgDir);
+            ZipFile.CreateFromDirectory(legacyPkgDir, legacyZip);
+
+            var legacyDeferred = SelfUpdateInstaller.ApplyArchive(
+                legacyZip, installRoot, scope: UpdateComponentScope.App,
+                stagingParentDir: Path.Combine(root, "staging"), appRunningOverride: true);
+            checks.Equal(ComponentUpdateState.Deferred,
+                legacyDeferred.Components.First(c => c.Component == "app").State,
+                "旧平铺归档在桌面端运行中时仍安全延后 app/");
+            checks.Equal("2.0.0", BuildInfo.Read(oldAppDir)?.Version, "旧平铺归档跳过时不改动原有 2.0.0 桌面端");
+
+            // 2) 新版本化归档可直接把旧平铺安装一次性迁移为 versions/2.1.0 + current.txt + 新存根
+            CreateMockInstall(versionedPkgDir, "2.1.0", isWindowsLayout: true, versionedApp: true);
+            await File.WriteAllTextAsync(Path.Combine(versionedPkgDir, "app", "Fufucode.App.exe"), "stub-app-pointer-aware");
+            WriteIntegrityManifest(versionedPkgDir);
+            ZipFile.CreateFromDirectory(versionedPkgDir, versionedZip);
+
+            var migrated = SelfUpdateInstaller.ApplyArchive(
+                versionedZip, installRoot, scope: UpdateComponentScope.App,
+                stagingParentDir: Path.Combine(root, "staging"), appRunningOverride: true);
+            checks.Equal(ComponentUpdateState.HotSwitched,
+                migrated.Components.First(c => c.Component == "app").State,
+                "旧平铺 app/ 可直接由版本化归档一次性热迁移");
+            checks.Equal("stub-app-pointer-aware",
+                await File.ReadAllTextAsync(Path.Combine(oldAppDir, "Fufucode.App.exe")),
+                "一次性迁移同步替换为支持 current.txt 的新存根");
+            var ptr = (await File.ReadAllTextAsync(Path.Combine(oldAppDir, "current.txt"))).Trim();
+            checks.Equal("versions/2.1.0/Fufucode.App.dll", ptr, "迁移后写入 app/current.txt");
+            var pendingFromFlat = SelfUpdateInstaller.DetectPendingAppRestart(oldAppDir, oldAppBuild);
+            checks.Check(pendingFromFlat is not null && pendingFromFlat.TargetVersion == "2.1.0",
+                "旧平铺运行中的桌面端能探测到刚迁移完成的 2.1.0 版本");
         }
         finally
         {
@@ -260,7 +333,7 @@ internal static class SelfUpdateTests
         }
     }
 
-    internal static void CreateMockInstall(string dir, string version, bool isWindowsLayout)
+    internal static void CreateMockInstall(string dir, string version, bool isWindowsLayout, bool versionedApp = true)
     {
         Directory.CreateDirectory(Path.Combine(dir, "cli"));
         Directory.CreateDirectory(Path.Combine(dir, "app"));
@@ -268,15 +341,29 @@ internal static class SelfUpdateTests
 
         var build = new BuildInfo(version, DateTimeOffset.UtcNow, "github", "iron-water/Fufucode", "abcdef123456");
         build.Write(Path.Combine(dir, "cli"));
-        build.Write(Path.Combine(dir, "app"));
 
         File.WriteAllText(Path.Combine(dir, "cli", "Fufucode.Cli.dll"), $"cli-{version}");
-        File.WriteAllText(Path.Combine(dir, "app", "Fufucode.App.dll"), $"app-{version}");
         File.WriteAllText(Path.Combine(dir, "ext", "chat.interactive-ui", "manifest.json"),
             $"{{\"id\":\"chat.interactive-ui\",\"version\":\"{version}\"}}");
 
         if (isWindowsLayout)
         {
+            if (versionedApp)
+            {
+                var appVer = Path.Combine(dir, "app", "versions", version);
+                Directory.CreateDirectory(appVer);
+                build.Write(appVer);
+                File.WriteAllText(Path.Combine(appVer, "Fufucode.App.dll"), $"app-{version}");
+                File.WriteAllText(Path.Combine(dir, "app", "Fufucode.App.exe"), "stub-app");
+                File.WriteAllText(Path.Combine(dir, "app", "current.txt"), $"versions/{version}/Fufucode.App.dll\n", Encoding.ASCII);
+            }
+            else
+            {
+                build.Write(Path.Combine(dir, "app"));
+                File.WriteAllText(Path.Combine(dir, "app", "Fufucode.App.dll"), $"app-{version}");
+                File.WriteAllText(Path.Combine(dir, "app", "Fufucode.App.exe"), "stub-app-legacy");
+            }
+
             var fuiVer = Path.Combine(dir, "fui", "versions", version);
             var hostVer = Path.Combine(dir, "host", "versions", version);
             Directory.CreateDirectory(fuiVer);
@@ -296,8 +383,10 @@ internal static class SelfUpdateTests
             Directory.CreateDirectory(Path.Combine(dir, "fui"));
             Directory.CreateDirectory(Path.Combine(dir, "host"));
             Directory.CreateDirectory(Path.Combine(dir, "bin"));
+            build.Write(Path.Combine(dir, "app"));
             build.Write(Path.Combine(dir, "fui"));
             build.Write(Path.Combine(dir, "host"));
+            File.WriteAllText(Path.Combine(dir, "app", "Fufucode.App.dll"), $"app-{version}");
             File.WriteAllText(Path.Combine(dir, "fui", "fui.dll"), $"fui-{version}");
             File.WriteAllText(Path.Combine(dir, "fui", "fui"), $"fui-bin-{version}");
             File.WriteAllText(Path.Combine(dir, "host", "FumoHost.dll"), $"host-{version}");

@@ -1,9 +1,12 @@
 using System;
 using System.Diagnostics;
+using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using Fufucode.App.Integration;
 using Fufucode.Core;
 using Fufucode.Core.Updates;
 
@@ -12,7 +15,7 @@ namespace Fufucode.App.ViewModels;
 /// <summary>
 /// 设置页的"构建与更新"：
 /// - 本地开发构建：按钮执行**部署**（把最新本机构建同步到运行位置），比较构建身份，不联网；
-/// - 发布渠道构建：按钮执行**更新**（检查 GitHub Release 并安装），比较版本号。
+/// - 发布渠道构建：按钮执行**更新**（检查 GitHub Release 并优先走便携归档原子热切换，不中断运行中的 FUI/FumoHost），比较版本号。
 /// 两条路径由构建标记 channel 决定，互不回退。
 /// </summary>
 public sealed partial class SettingsPageViewModel
@@ -36,6 +39,9 @@ public sealed partial class SettingsPageViewModel
 
     private CancellationTokenSource? _downloadCts;
     private BuildInfo? _build;
+    private string? _hotSwitchInstallRoot;
+    private ReleasePackageAsset? _hotSwitchArchive;
+    private PendingAppUpdateInfo? _pendingAppRestart;
 
     private AppDataLayout ResolveLayout() => new(
         _context?.DataRoot ?? Program.SelfTestDataRoot ?? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
@@ -58,11 +64,23 @@ public sealed partial class SettingsPageViewModel
         {
             var channelLabel = _build.IsTestChannel ? "实验性测试渠道" : "发布渠道";
             UpdateChannelText = $"{channelLabel}（{_build.GitHubRepository}）";
-            UpdateActionText = CanApplyUpdate ? "安装并重启" : "检查更新";
-            UpdateStatusText = "尚未检查更新。";
+            _pendingAppRestart = SelfUpdateInstaller.DetectPendingAppRestart(runningBuild: _build);
+            if (_pendingAppRestart is not null)
+            {
+                CanApplyUpdate = true;
+                UpdateActionText = "重启使用新版";
+                UpdateStatusText = $"新版本 v{_pendingAppRestart.TargetVersion ?? "新版"} 已就绪，点击重启桌面端生效。";
+            }
+            else
+            {
+                UpdateActionText = CanApplyUpdate ? "安装并重启" : "检查更新";
+                if (!CanApplyUpdate)
+                    UpdateStatusText = "尚未检查更新。";
+            }
         }
         else
         {
+            _pendingAppRestart = null;
             UpdateChannelText = "本地开发构建 · 部署本机最新构建";
             UpdateActionText = "部署最新构建";
             UpdateStatusText = "尚未部署。点击后同步本机最新构建。";
@@ -164,9 +182,10 @@ public sealed partial class SettingsPageViewModel
         UpdateStatusText = "正在检查 GitHub Release…";
         HasUpdateAvailable = false;
         CanApplyUpdate = false;
+        _hotSwitchInstallRoot = null;
+        _hotSwitchArchive = null;
         try
         {
-            var layout = ResolveLayout();
             using var service = new UpdateService();
             if (CurrentBuild.GitHubRepository is not { Length: > 0 } repository)
             {
@@ -176,15 +195,45 @@ public sealed partial class SettingsPageViewModel
 
             // 测试渠道的版本带 -test.N 预发布后缀，GitHub 的 /releases/latest 永远看不到它们，
             // 必须走完整 Release 列表并按版本号取最高者。
-            var result = await service.CheckAsync(CurrentBuild.Version, repository,
+            var result = await service.CheckPackageAsync(CurrentBuild.Version, repository,
                 includePreReleases: CurrentBuild.IsTestChannel);
             UpdateStatusText = result.Message;
-            if (result.Status == UpdateCheckStatus.UpdateAvailable && result.Manifest is not null)
+            if (result.Status == UpdateCheckStatus.UpdateAvailable && !string.IsNullOrWhiteSpace(result.TargetVersion))
             {
-                UpdateManifest = result.Manifest;
-                HasUpdateAvailable = true;
-                UpdateStatusText = result.Message + " 正在准备安装包…";
-                await DownloadUpdateCoreAsync();
+                var installRoot = SelfUpdateInstaller.ResolveInstallRoot();
+                if (installRoot is not null && result.Archive is not null)
+                {
+                    _hotSwitchInstallRoot = installRoot;
+                    _hotSwitchArchive = result.Archive;
+                    UpdateManifest = new AppUpdateManifest(
+                        result.TargetVersion,
+                        result.PublishedAt,
+                        result.ReleaseNotes,
+                        result.Archive.DownloadUrl,
+                        result.Archive.Sha256,
+                        result.Archive.SizeBytes);
+                    HasUpdateAvailable = true;
+                    UpdateStatusText = result.Message + " 正在下载更新包…";
+                    await DownloadUpdateCoreAsync();
+                }
+                else if (result.Installer is not null)
+                {
+                    UpdateManifest = new AppUpdateManifest(
+                        result.TargetVersion,
+                        result.PublishedAt,
+                        result.ReleaseNotes,
+                        result.Installer.DownloadUrl,
+                        result.Installer.Sha256,
+                        result.Installer.SizeBytes);
+                    HasUpdateAvailable = true;
+                    UpdateStatusText = result.Message + " 正在准备安装包…";
+                    await DownloadUpdateCoreAsync();
+                }
+                else
+                {
+                    UpdateManifest = null;
+                    HasUpdateAvailable = false;
+                }
             }
             else
             {
@@ -221,17 +270,33 @@ public sealed partial class SettingsPageViewModel
         try
         {
             var layout = ResolveLayout();
-            var service = new AppUpdateService(layout, ResolveSettingsStore(layout));
             var progress = new Progress<UpdateProgressInfo>(info =>
             {
                 UpdateProgressPercent = info.Percentage;
                 UpdateProgressText = info.StatusText;
             });
             _downloadCts = new CancellationTokenSource();
-            DownloadedInstallerPath = await service.DownloadUpdateAsync(UpdateManifest, progress, _downloadCts.Token);
+
+            if (_hotSwitchArchive is not null && _hotSwitchInstallRoot is not null)
+            {
+                var downloadDir = layout.UpdateStagingDirectory(UpdateManifest.Version);
+                DownloadedInstallerPath = await SelfUpdateInstaller.DownloadArchiveAsync(
+                    _hotSwitchArchive.DownloadUrl,
+                    downloadDir,
+                    _hotSwitchArchive.Sha256,
+                    httpClient: null,
+                    progress,
+                    _downloadCts.Token);
+            }
+            else
+            {
+                using var service = new AppUpdateService(layout, ResolveSettingsStore(layout));
+                DownloadedInstallerPath = await service.DownloadUpdateAsync(UpdateManifest, progress, _downloadCts.Token);
+            }
+
             CanApplyUpdate = true;
             UpdateActionText = "安装并重启";
-            UpdateStatusText = $"已下载 v{UpdateManifest.Version}（SHA-256 校验通过），点击按钮安装并重启。";
+            UpdateStatusText = $"已下载 v{UpdateManifest.Version}（SHA-256 校验通过），点击安装并重启。";
         }
         catch (Exception ex)
         {
@@ -257,9 +322,79 @@ public sealed partial class SettingsPageViewModel
     [RelayCommand]
     public async Task ApplyUpdateAsync()
     {
+        if (_pendingAppRestart is { } pending)
+        {
+            UpdateStatusText = $"正在重启至 v{pending.TargetVersion ?? "新版"}…";
+            try
+            {
+                if (!DesktopRestartHelper.ReleaseSingleInstanceAndRestart(pending.LauncherPath))
+                    UpdateStatusText = "未找到桌面端启动入口，请手动重启。";
+            }
+            catch (Exception ex)
+            {
+                UpdateStatusText = "重启桌面端失败：" + ex.GetBaseException().Message;
+            }
+            return;
+        }
+
         if (DownloadedInstallerPath is null || UpdateManifest is null) return;
         var layout = ResolveLayout();
-        var service = new AppUpdateService(layout, ResolveSettingsStore(layout));
+
+        if (_hotSwitchArchive is not null && _hotSwitchInstallRoot is not null)
+        {
+            IsCheckingUpdate = true;
+            UpdateStatusText = $"正在写入 v{UpdateManifest.Version}…";
+            try
+            {
+                var archivePath = DownloadedInstallerPath;
+                var installRoot = _hotSwitchInstallRoot;
+                var targetVersion = UpdateManifest.Version;
+                SelfUpdateResult applied;
+                try
+                {
+                    applied = await Task.Run(() => SelfUpdateInstaller.ApplyArchive(
+                        archivePath,
+                        installRoot,
+                        targetVersion,
+                        UpdateComponentScope.All,
+                        layout.UpdatesDirectory));
+                }
+                finally
+                {
+                    try { File.Delete(archivePath); } catch { }
+                    DownloadedInstallerPath = null;
+                }
+
+                var appReport = applied.Components.FirstOrDefault(c => c.Component == "app");
+                if (appReport?.State == ComponentUpdateState.Deferred)
+                {
+                    CanApplyUpdate = false;
+                    UpdateActionText = "检查更新";
+                    UpdateStatusText = appReport.Detail;
+                    return;
+                }
+
+                UpdateStatusText = $"已切换至 v{applied.TargetVersion}，正在重启桌面端…";
+                if (!DesktopRestartHelper.ReleaseSingleInstanceAndRestart(applied.AppLauncherPath))
+                {
+                    CanApplyUpdate = false;
+                    UpdateStatusText = $"已更新至 v{applied.TargetVersion}，请手动重启桌面端生效。";
+                }
+            }
+            catch (Exception ex)
+            {
+                UpdateStatusText = "应用更新失败：" + ex.GetBaseException().Message;
+                CanApplyUpdate = false;
+            }
+            finally
+            {
+                IsCheckingUpdate = false;
+                OnPropertyChanged(nameof(UpdateActionText));
+            }
+            return;
+        }
+
+        using var service = new AppUpdateService(layout, ResolveSettingsStore(layout));
         var hasActiveTasks = _context?.IsTurnActive?.Invoke() ?? false;
         var plan = await service.PrepareUpdateAsync(CurrentBuild.Version, UpdateManifest,
             DownloadedInstallerPath, hasActiveTasks);
@@ -273,15 +408,7 @@ public sealed partial class SettingsPageViewModel
         try
         {
             Process.Start(new ProcessStartInfo(plan.InstallerPath!, plan.Arguments ?? "") { UseShellExecute = true });
-            if (Avalonia.Application.Current?.ApplicationLifetime is Avalonia.Controls
-                .ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime desktop)
-            {
-                desktop.Shutdown();
-            }
-            else
-            {
-                Environment.Exit(0);
-            }
+            DesktopRestartHelper.ShutdownCurrentApplication();
         }
         catch (Exception ex)
         {
@@ -293,21 +420,7 @@ public sealed partial class SettingsPageViewModel
     {
         try
         {
-            var exe = Environment.ProcessPath;
-            if (exe is null) return;
-            var start = new ProcessStartInfo(exe) { UseShellExecute = true };
-            foreach (var argument in Environment.GetCommandLineArgs().AsSpan(1))
-                start.ArgumentList.Add(argument);
-            Process.Start(start);
-            if (Avalonia.Application.Current?.ApplicationLifetime is Avalonia.Controls
-                .ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime desktop)
-            {
-                desktop.Shutdown();
-            }
-            else
-            {
-                Environment.Exit(0);
-            }
+            DesktopRestartHelper.ReleaseSingleInstanceAndRestart();
         }
         catch (Exception)
         {
@@ -327,7 +440,7 @@ public sealed partial class SettingsPageViewModel
         try
         {
             var layout = ResolveLayout();
-            var service = new AppUpdateService(layout, ResolveSettingsStore(layout));
+            using var service = new AppUpdateService(layout, ResolveSettingsStore(layout));
             var interrupted = await service.CheckAndClearInterruptedStateAsync();
             if (interrupted is not null)
             {

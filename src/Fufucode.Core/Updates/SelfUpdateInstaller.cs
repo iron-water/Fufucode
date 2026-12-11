@@ -57,9 +57,19 @@ public sealed record SelfUpdateResult(
     IReadOnlyList<ComponentUpdateReport> Components,
     bool FuiRelaunchAvailable,
     string? FuiLauncherPath,
-    string Message);
+    string Message,
+    bool AppRestartAvailable = false,
+    string? AppLauncherPath = null);
 
 public sealed record PendingFuiUpdateInfo(
+    string InstallRoot,
+    string RunningDirectory,
+    string CurrentTargetDirectory,
+    string? RunningVersion,
+    string? TargetVersion,
+    string LauncherPath);
+
+public sealed record PendingAppUpdateInfo(
     string InstallRoot,
     string RunningDirectory,
     string CurrentTargetDirectory,
@@ -70,9 +80,9 @@ public sealed record PendingFuiUpdateInfo(
 /// <summary>
 /// 面向普通用户的跨平台原地自更新安装器：
 /// - 校验归档 SHA-256 与包内 integrity-native.sha256.json 后才触碰安装目录；
-/// - Windows 下对 fui/ 与 host/ 写入 versions/&lt;id&gt;/ 并原子切换 current.txt，绝不强关运行中的 FUI 或 FumoHost；
+/// - Windows 下对 app/、fui/ 与 host/ 写入 versions/&lt;id&gt;/ 并原子切换 current.txt，绝不强关运行中的桌面端、FUI 或 FumoHost；
 /// - Windows 下对 cli/ 正在占用的程序集采用同卷重命名旁移（.update-old/）再写入新文件，下次调用即生效；
-/// - 检测到桌面端 App 正在运行时跳过 app/ 避免半替换；
+/// - 若收到旧平铺布局归档且检测到桌面端 App 正在运行，安全跳过 app/ 避免半替换；
 /// - Linux 下采用临时文件 + POSIX 原子重命名替换并保留可执行位；
 /// - ext/ 仅更新归档自带的随包扩展，绝不删除用户已安装的可选扩展。
 /// </summary>
@@ -81,7 +91,7 @@ public static class SelfUpdateInstaller
     private const string OldTrashDirectoryName = ".update-old";
     private const string IntegrityManifestName = "integrity-native.sha256.json";
 
-    /// <summary>从当前运行目录（app/、cli/、fui/、fui/versions/&lt;id&gt;/、host/versions/&lt;id&gt;/）向上定位安装根目录。</summary>
+    /// <summary>从当前运行目录（app/、app/versions/&lt;id&gt;/、cli/、fui/、fui/versions/&lt;id&gt;/、host/versions/&lt;id&gt;/）向上定位安装根目录。</summary>
     public static string? ResolveInstallRoot(string? baseDirectory = null)
     {
         var dir = Path.GetFullPath((baseDirectory ?? AppContext.BaseDirectory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
@@ -107,7 +117,86 @@ public static class SelfUpdateInstaller
                File.Exists(Path.Combine(directory, "Fufucode.exe")) ||
                File.Exists(Path.Combine(directory, "bin", "fufucode")) ||
                File.Exists(Path.Combine(directory, "cli", BuildInfo.FileName)) ||
-               File.Exists(Path.Combine(directory, "fui", "current.txt"));
+               File.Exists(Path.Combine(directory, "fui", "current.txt")) ||
+               File.Exists(Path.Combine(directory, "app", "current.txt"));
+    }
+
+    /// <summary>解析桌面端 App 启动入口（Windows 为 app/Fufucode.App.exe，Linux 为 bin/fufucode 或 app/Fufucode.App）。</summary>
+    public static string? ResolveAppLauncherPath(string installRoot)
+    {
+        if (string.IsNullOrWhiteSpace(installRoot)) return null;
+        if (OperatingSystem.IsWindows())
+        {
+            var exe = Path.Combine(installRoot, "app", "Fufucode.App.exe");
+            if (File.Exists(exe)) return exe;
+            var rootLauncher = Path.Combine(installRoot, "Fufucode.exe");
+            return File.Exists(rootLauncher) ? rootLauncher : null;
+        }
+
+        var wrapper = Path.Combine(installRoot, "bin", "fufucode");
+        if (File.Exists(wrapper)) return wrapper;
+        var direct = Path.Combine(installRoot, "app", "Fufucode.App");
+        return File.Exists(direct) ? direct : null;
+    }
+
+    /// <summary>
+    /// 检测当前运行中的桌面端 App 是否落后于磁盘上已热切换的最新版（例如外部执行了 fufucode update）。
+    /// 仅当 runningDirectory 位于安装根的 app/ 目录内时生效，避免其它组件误报。
+    /// </summary>
+    public static PendingAppUpdateInfo? DetectPendingAppRestart(
+        string? runningDirectory = null,
+        BuildInfo? runningBuild = null)
+    {
+        var runningDir = NormalizePath(runningDirectory ?? AppContext.BaseDirectory);
+        var installRoot = ResolveInstallRoot(runningDir);
+        if (installRoot is null) return null;
+
+        var appRoot = NormalizePath(Path.Combine(installRoot, "app"));
+        if (!string.Equals(runningDir, appRoot, PathComparison) &&
+            !runningDir.StartsWith(appRoot + Path.DirectorySeparatorChar, PathComparison))
+            return null;
+
+        var launcher = ResolveAppLauncherPath(installRoot);
+        if (launcher is null) return null;
+
+        var currentRunning = runningBuild ?? BuildInfo.Read(runningDir);
+        var ptrFile = Path.Combine(appRoot, "current.txt");
+        if (File.Exists(ptrFile))
+        {
+            var rel = ReadRelativePointer(ptrFile);
+            if (!string.IsNullOrWhiteSpace(rel))
+            {
+                var targetDll = Path.GetFullPath(Path.Combine(appRoot, rel.Replace('/', Path.DirectorySeparatorChar)));
+                var targetDir = NormalizePath(Path.GetDirectoryName(targetDll) ?? appRoot);
+                if (Directory.Exists(targetDir) &&
+                    !string.Equals(runningDir, targetDir, PathComparison))
+                {
+                    var targetBuild = BuildInfo.Read(targetDir);
+                    return new PendingAppUpdateInfo(
+                        installRoot,
+                        runningDir,
+                        targetDir,
+                        currentRunning?.Version,
+                        targetBuild?.Version,
+                        launcher);
+                }
+            }
+            return null;
+        }
+
+        var diskBuild = BuildInfo.Read(appRoot);
+        if (currentRunning is not null && diskBuild is not null &&
+            (!currentRunning.SameBuild(diskBuild) || UpdateVersion.Compare(diskBuild.Version, currentRunning.Version) != 0))
+        {
+            return new PendingAppUpdateInfo(
+                installRoot,
+                runningDir,
+                appRoot,
+                currentRunning.Version,
+                diskBuild.Version,
+                launcher);
+        }
+        return null;
     }
 
     /// <summary>解析 FUI 启动入口（Windows 为 fui/fui.exe，Linux 为 bin/fui 或 fui/fui）。</summary>
@@ -137,11 +226,15 @@ public static class SelfUpdateInstaller
         var installRoot = ResolveInstallRoot(runningDir);
         if (installRoot is null) return null;
 
+        var fuiRoot = NormalizePath(Path.Combine(installRoot, "fui"));
+        if (!string.Equals(runningDir, fuiRoot, PathComparison) &&
+            !runningDir.StartsWith(fuiRoot + Path.DirectorySeparatorChar, PathComparison))
+            return null;
+
         var launcher = ResolveFuiLauncherPath(installRoot);
         if (launcher is null) return null;
 
         var currentRunning = runningBuild ?? BuildInfo.Read(runningDir);
-        var fuiRoot = Path.Combine(installRoot, "fui");
         var ptrFile = Path.Combine(fuiRoot, "current.txt");
         if (File.Exists(ptrFile))
         {
@@ -313,7 +406,7 @@ public static class SelfUpdateInstaller
             if (scope is UpdateComponentScope.All)
                 reports.Add(ApplyBundledExtensions(payloadRoot, installRoot, runTrashDir));
             if (scope is UpdateComponentScope.All or UpdateComponentScope.App)
-                reports.Add(ApplyDesktopApp(payloadRoot, installRoot, runTrashDir, appRunningOverride));
+                reports.Add(ApplyDesktopApp(payloadRoot, installRoot, targetVersion, keepVersions, runTrashDir, appRunningOverride));
             if (scope is UpdateComponentScope.All or UpdateComponentScope.Cli)
                 reports.Add(ApplyCliAndRootFiles(payloadRoot, installRoot, runTrashDir));
 
@@ -321,6 +414,10 @@ public static class SelfUpdateInstaller
             var launcher = ResolveFuiLauncherPath(installRoot);
             var relaunchAvailable = launcher is not null &&
                                     fuiReport?.State is ComponentUpdateState.HotSwitched or ComponentUpdateState.Updated;
+            var appReport = reports.FirstOrDefault(r => r.Component == "app");
+            var appLauncher = ResolveAppLauncherPath(installRoot);
+            var appRestartAvailable = appLauncher is not null &&
+                                      appReport?.State is ComponentUpdateState.HotSwitched or ComponentUpdateState.Updated;
             var deferred = reports.Where(r => r.State == ComponentUpdateState.Deferred).Select(r => r.Component).ToArray();
             var summary = deferred.Length == 0
                 ? $"已更新至 v{targetVersion}。"
@@ -334,7 +431,9 @@ public static class SelfUpdateInstaller
                 Components: reports,
                 FuiRelaunchAvailable: relaunchAvailable,
                 FuiLauncherPath: launcher,
-                Message: summary);
+                Message: summary,
+                AppRestartAvailable: appRestartAvailable,
+                AppLauncherPath: appLauncher);
         }
         finally
         {
@@ -420,18 +519,38 @@ public static class SelfUpdateInstaller
 
             CopyDirectoryFresh(stagedPayload, destVersionDir);
 
-            // 更新原生存根 exe（若未被占用）；占用中跳过不影响热切换，因存根只读 current.txt。
+            var pointerPath = Path.Combine(targetComponentRoot, "current.txt");
+            var hadPointerBefore = File.Exists(pointerPath);
+
+            // 更新原生存根 exe（仅当与当前存根内容不同时）。
+            // 若是从旧平铺布局首次迁移至版本指针布局，旧存根不含 FUFUCODE_ALLOW_CURRENT_POINTER，
+            // 必须先经同卷重命名旁移把新存根就位；若旁移也失败则延后本次组件，不写入不被读取的 current.txt。
             var stagedStub = Path.Combine(stagedComponentRoot, stubExeName);
             var targetStub = Path.Combine(targetComponentRoot, stubExeName);
-            if (File.Exists(stagedStub))
-                TryUpdateFileWithRenameFallback(stagedStub, targetStub, trashDir, componentDirName, ignoreLock: true);
+            if (File.Exists(stagedStub) && !FilesIdentical(stagedStub, targetStub))
+            {
+                var stubUpdated = TryUpdateFileWithRenameFallback(stagedStub, targetStub, trashDir, componentDirName, ignoreLock: false);
+                if (!stubUpdated && !hadPointerBefore)
+                {
+                    try { Directory.Delete(destVersionDir, recursive: true); } catch { }
+                    return new ComponentUpdateReport(
+                        componentDirName,
+                        ComponentUpdateState.Deferred,
+                        $"旧版 {stubExeName} 被占用且无法迁移至版本指针布局，关闭对应程序后重跑 fufucode update 即可完成一次性升级。");
+                }
+            }
 
             // 原子切换 current.txt 指针。
             var pointerRel = $"versions/{versionFolderName}/{managedDllName}";
-            var pointerPath = Path.Combine(targetComponentRoot, "current.txt");
             var pointerTmp = Path.Combine(targetComponentRoot, $"current.txt.{Guid.NewGuid():N}.tmp");
             File.WriteAllText(pointerTmp, pointerRel + Environment.NewLine, Encoding.ASCII);
             File.Move(pointerTmp, pointerPath, overwrite: true);
+
+            // 已切入版本指针布局后的后续更新，顺手尝试清理旧平铺残留的根入口清单。
+            if (hadPointerBefore)
+            {
+                try { File.Delete(Path.Combine(targetComponentRoot, BuildInfo.FileName)); } catch { }
+            }
 
             PruneOldVersionDirectories(versionsDir, versionFolderName, Math.Max(1, keepVersions));
             return new ComponentUpdateReport(
@@ -486,12 +605,24 @@ public static class SelfUpdateInstaller
     private static ComponentUpdateReport ApplyDesktopApp(
         string payloadRoot,
         string installRoot,
+        string targetVersion,
+        int keepVersions,
         string trashDir,
         bool? appRunningOverride)
     {
         var stagedApp = Path.Combine(payloadRoot, "app");
         if (!Directory.Exists(stagedApp))
             return new ComponentUpdateReport("app", ComponentUpdateState.NotPresent, "归档未包含桌面端 App。");
+
+        // 新版 Windows 归档已对 app/ 启用 versions/<ver>/ + current.txt 原子热切换布局：
+        // 即使桌面端正在运行也不中断当前窗口，下次启动或点击重启即进入新版。
+        if (OperatingSystem.IsWindows() &&
+            File.Exists(Path.Combine(stagedApp, "current.txt")))
+        {
+            return ApplyVersionedHostComponent(
+                payloadRoot, installRoot, "app", "Fufucode.App.exe", "Fufucode.App.dll",
+                targetVersion, keepVersions, trashDir);
+        }
 
         var targetApp = Path.Combine(installRoot, "app");
         if (OperatingSystem.IsWindows())
@@ -500,7 +631,7 @@ public static class SelfUpdateInstaller
             if (appRunning)
             {
                 return new ComponentUpdateReport("app", ComponentUpdateState.Deferred,
-                    "桌面端正在运行，已跳过 app/ 以避免破坏运行中窗口；关闭桌面端后重跑 fufucode update 即可补齐。");
+                    "桌面端正在运行且归档为旧平铺布局，已跳过 app/ 以避免破坏运行中窗口；关闭桌面端后重跑 fufucode update 即可补齐。");
             }
         }
 
@@ -865,23 +996,29 @@ public static class SelfUpdateInstaller
     {
         var cliInfo = BuildInfo.Read(Path.Combine(root, "cli"));
         if (cliInfo is not null) return cliInfo.Version;
-        var appInfo = BuildInfo.Read(Path.Combine(root, "app"));
-        if (appInfo is not null) return appInfo.Version;
-        var fuiRoot = Path.Combine(root, "fui");
-        var fuiInfo = BuildInfo.Read(fuiRoot);
-        if (fuiInfo is not null) return fuiInfo.Version;
-        var ptr = Path.Combine(fuiRoot, "current.txt");
+        return ReadComponentBuildVersion(Path.Combine(root, "app"))
+               ?? ReadComponentBuildVersion(Path.Combine(root, "fui"))
+               ?? ReadComponentBuildVersion(Path.Combine(root, "host"));
+    }
+
+    private static string? ReadComponentBuildVersion(string componentRoot)
+    {
+        var ptr = Path.Combine(componentRoot, "current.txt");
         if (File.Exists(ptr))
         {
             var rel = ReadRelativePointer(ptr);
             if (!string.IsNullOrWhiteSpace(rel))
             {
-                var dir = Path.GetDirectoryName(Path.Combine(fuiRoot, rel.Replace('/', Path.DirectorySeparatorChar)));
+                var dir = Path.GetDirectoryName(Path.Combine(componentRoot, rel.Replace('/', Path.DirectorySeparatorChar)));
                 if (!string.IsNullOrEmpty(dir))
-                    return BuildInfo.Read(dir)?.Version;
+                {
+                    var versioned = BuildInfo.Read(dir)?.Version;
+                    if (!string.IsNullOrWhiteSpace(versioned))
+                        return versioned;
+                }
             }
         }
-        return null;
+        return BuildInfo.Read(componentRoot)?.Version;
     }
 
     private static string? ReadRelativePointer(string pointerFile)

@@ -1,30 +1,41 @@
 using System;
+using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
-using Avalonia.Layout;
 using Avalonia.Media;
-using Avalonia.Threading;
+using Fufucode.Core;
 using Fufucode.Core.Updates;
 
 namespace Fufucode.App.Views;
 
-/// <summary>下载完成、等待宿主启动安装器的请求；<see cref="Arguments"/> 为安装器静默参数。</summary>
-internal sealed record UpdateInstallRequest(string InstallerPath, string? Arguments);
+/// <summary>更新动作完成、等待宿主执行的收尾请求：热切换自重启或启动外部安装器。</summary>
+internal sealed record UpdateInstallRequest(
+    bool IsSelfRestart,
+    string? ExecutablePath,
+    string? Arguments = null);
 
 /// <summary>
-/// 「发现新版本」提示窗口：显示版本、体积与发布说明，用户确认后原地下载并校验，
-/// 下载完成即关闭并把安装请求交给宿主（由宿主启动安装器并退出）。
+/// 「发现新版本」提示窗口：显示版本、体积与发布说明，用户确认后原地下载并校验；
+/// - 便携归档模式：校验后直接调用 <see cref="SelfUpdateInstaller"/> 原子热切换各组件（不中断 FUI/FumoHost），交由宿主自重启；
+/// - 独立安装器回退模式：下载安装器并把静默启动参数交由宿主执行。
 ///
 /// 只在发布渠道构建里出现（调用方用 <see cref="UpdateService.IsReleaseBuild"/> 把关）；
 /// 关闭窗口或点「稍后」返回 null，下载中途关闭会取消任务，不在磁盘留下半包。
 /// </summary>
 internal sealed class UpdatePromptDialog : Window
 {
+    private sealed record HotSwitchContext(
+        string InstallRoot,
+        ReleasePackageAsset Archive,
+        AppDataLayout Layout);
+
     private readonly AppUpdateManifest _manifest;
     private readonly string _currentVersion;
-    private readonly AppUpdateService _updates;
+    private readonly AppUpdateService? _legacyUpdates;
+    private readonly HotSwitchContext? _hotSwitch;
     private readonly ProgressBar _progress;
     private readonly TextBlock _status;
     private readonly Button _download;
@@ -32,11 +43,42 @@ internal sealed class UpdatePromptDialog : Window
     private CancellationTokenSource? _cts;
     private bool _busy;
 
+    /// <summary>便携归档原子热切换模式（优先使用，不中断运行中的 FUI/FumoHost）。</summary>
+    public UpdatePromptDialog(
+        string currentVersion,
+        ReleasePackageCheckResult checkResult,
+        string installRoot,
+        AppDataLayout layout)
+        : this(
+            new AppUpdateManifest(
+                checkResult.TargetVersion!,
+                checkResult.PublishedAt,
+                checkResult.ReleaseNotes,
+                checkResult.Archive!.DownloadUrl,
+                checkResult.Archive.Sha256,
+                checkResult.Archive.SizeBytes),
+            currentVersion,
+            legacyUpdates: null,
+            new HotSwitchContext(installRoot, checkResult.Archive, layout))
+    {
+    }
+
+    /// <summary>传统安装器回退模式（无便携归档或非标准安装目录时使用）。</summary>
     public UpdatePromptDialog(AppUpdateManifest manifest, string currentVersion, AppUpdateService updates)
+        : this(manifest, currentVersion, updates, hotSwitch: null)
+    {
+    }
+
+    private UpdatePromptDialog(
+        AppUpdateManifest manifest,
+        string currentVersion,
+        AppUpdateService? legacyUpdates,
+        HotSwitchContext? hotSwitch)
     {
         _manifest = manifest;
         _currentVersion = currentVersion;
-        _updates = updates;
+        _legacyUpdates = legacyUpdates;
+        _hotSwitch = hotSwitch;
 
         Title = "软件更新";
         Width = 620;
@@ -79,7 +121,12 @@ internal sealed class UpdatePromptDialog : Window
         };
 
         _later = new Button { Content = "稍后", MinWidth = 88, IsCancel = true };
-        _download = new Button { Content = "下载并安装", Classes = { "accent" }, MinWidth = 116 };
+        _download = new Button
+        {
+            Content = _hotSwitch is not null ? "更新并重启" : "下载并安装",
+            Classes = { "accent" },
+            MinWidth = 116,
+        };
         _later.Click += (_, _) => { CancelDownload(); Close(null); };
         _download.Click += async (_, _) => await DownloadAndCloseAsync();
 
@@ -112,16 +159,63 @@ internal sealed class UpdatePromptDialog : Window
                 _progress.Value = info.Percentage;
                 _status.Text = info.StatusText;
             });
-            var installer = await _updates.DownloadUpdateAsync(_manifest, progress, _cts.Token);
+
+            if (_hotSwitch is { } ctx)
+            {
+                var downloadDir = ctx.Layout.UpdateStagingDirectory(_manifest.Version);
+                var archivePath = await SelfUpdateInstaller.DownloadArchiveAsync(
+                    ctx.Archive.DownloadUrl,
+                    downloadDir,
+                    ctx.Archive.Sha256,
+                    httpClient: null,
+                    progress,
+                    _cts.Token);
+
+                _status.Text = "校验通过，正在写入新版本…";
+                SelfUpdateResult applied;
+                try
+                {
+                    applied = await Task.Run(
+                        () => SelfUpdateInstaller.ApplyArchive(
+                            archivePath,
+                            ctx.InstallRoot,
+                            _manifest.Version,
+                            UpdateComponentScope.All,
+                            ctx.Layout.UpdatesDirectory),
+                        _cts.Token);
+                }
+                finally
+                {
+                    try { File.Delete(archivePath); } catch { }
+                }
+
+                var appReport = applied.Components.FirstOrDefault(c => c.Component == "app");
+                if (appReport?.State == ComponentUpdateState.Deferred)
+                {
+                    Fail(appReport.Detail);
+                    return;
+                }
+
+                Close(new UpdateInstallRequest(IsSelfRestart: true, ExecutablePath: applied.AppLauncherPath));
+                return;
+            }
+
+            if (_legacyUpdates is null)
+            {
+                Fail("更新服务不可用。");
+                return;
+            }
+
+            var installer = await _legacyUpdates.DownloadUpdateAsync(_manifest, progress, _cts.Token);
             _status.Text = "校验通过，准备安装…";
             // 更新发生在启动阶段：此时用户还没有在途会话，直接放行。
-            var plan = await _updates.PrepareUpdateAsync(_currentVersion, _manifest, installer, hasActiveTasks: false);
+            var plan = await _legacyUpdates.PrepareUpdateAsync(_currentVersion, _manifest, installer, hasActiveTasks: false);
             if (plan.IsBlocked || plan.InstallerPath is null)
             {
                 Fail(plan.BlockReason ?? "安装器不可用。");
                 return;
             }
-            Close(new UpdateInstallRequest(plan.InstallerPath, plan.Arguments));
+            Close(new UpdateInstallRequest(IsSelfRestart: false, ExecutablePath: plan.InstallerPath, Arguments: plan.Arguments));
         }
         catch (OperationCanceledException)
         {
@@ -138,7 +232,7 @@ internal sealed class UpdatePromptDialog : Window
         _busy = false;
         _progress.IsVisible = false;
         _status.IsVisible = true;
-        _status.Text = "下载失败：" + message;
+        _status.Text = "更新失败：" + message;
         _download.IsEnabled = true;
         _later.IsEnabled = true;
     }

@@ -1,10 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.Threading.Tasks;
-using Avalonia;
-using Avalonia.Controls.ApplicationLifetimes;
 using Fufucode.App.Integration;
-using Fufucode.App.Views;
 using Fufucode.Core.Updates;
 
 namespace Fufucode.App.Views;
@@ -39,36 +36,75 @@ internal sealed class UpdateCheck(IMainWindowShell shell)
             if (_shell.IsClosed) return;
 
             using var service = new UpdateService();
-            var result = await service.CheckAsync(build.Version, build.GitHubRepository!,
+            var result = await service.CheckPackageAsync(build.Version, build.GitHubRepository!,
                 includePreReleases: build.IsTestChannel);
-            if (result.Status != UpdateCheckStatus.UpdateAvailable || result.Manifest is null) return;
+            if (result.Status != UpdateCheckStatus.UpdateAvailable || string.IsNullOrWhiteSpace(result.TargetVersion))
+                return;
             if (_shell.IsClosed) return;
 
-            await ShowUpdatePromptAsync(build, result.Manifest);
+            await ShowUpdatePromptAsync(build, result);
         }
         catch (Exception error)
         {
             // 检查更新失败不影响使用：网络不可用、限流、离线都属于正常情况。
-            System.Diagnostics.Trace.TraceWarning("_shell.Startup update check failed: {0}", error.GetBaseException().Message);
+            Trace.TraceWarning("_shell.Startup update check failed: {0}", error.GetBaseException().Message);
         }
     }
 
-    /// <summary>提示窗口确认后：下载已在窗口内完成，这里只负责启动安装器并退出。</summary>
-    private async Task ShowUpdatePromptAsync(BuildInfo build, AppUpdateManifest manifest)
+    /// <summary>
+    /// 提示窗口确认后：
+    /// - 安装目录下优先走便携归档原子热切换（不中断 FUI/FumoHost），窗口内已应用完成，此处释放单实例锁并重启桌面端；
+    /// - 仅在无归档或非标准安装目录时回退独立安装器并退出。
+    /// </summary>
+    private async Task ShowUpdatePromptAsync(BuildInfo build, ReleasePackageCheckResult checkResult)
     {
         var layout = _shell.Options.CreateAppDataLayout();
-        using var updates = new AppUpdateService(layout, _shell.EffectiveSettingsStore);
-        var dialog = new UpdatePromptDialog(manifest, build.Version, updates);
-        var request = await SkinDialog.ShowAsync<UpdateInstallRequest?>(dialog, _shell.Window);
-        if (request is null) return;
+        var installRoot = SelfUpdateInstaller.ResolveInstallRoot();
 
-        Process.Start(new ProcessStartInfo(request.InstallerPath, request.Arguments ?? string.Empty)
+        UpdatePromptDialog dialog;
+        AppUpdateService? legacyUpdater = null;
+        try
         {
-            UseShellExecute = true,
-        });
-        if (Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
-            desktop.Shutdown();
-        else
-            Environment.Exit(0);
+            if (installRoot is not null && checkResult.Archive is not null)
+            {
+                dialog = new UpdatePromptDialog(build.Version, checkResult, installRoot, layout);
+            }
+            else if (checkResult.Installer is { } installer)
+            {
+                var manifest = new AppUpdateManifest(
+                    checkResult.TargetVersion!,
+                    checkResult.PublishedAt,
+                    checkResult.ReleaseNotes,
+                    installer.DownloadUrl,
+                    installer.Sha256,
+                    installer.SizeBytes);
+                legacyUpdater = new AppUpdateService(layout, _shell.EffectiveSettingsStore);
+                dialog = new UpdatePromptDialog(manifest, build.Version, legacyUpdater);
+            }
+            else
+            {
+                return;
+            }
+
+            var request = await SkinDialog.ShowAsync<UpdateInstallRequest?>(dialog, _shell.Window);
+            if (request is null) return;
+
+            if (request.IsSelfRestart)
+            {
+                DesktopRestartHelper.ReleaseSingleInstanceAndRestart(request.ExecutablePath);
+                return;
+            }
+
+            if (string.IsNullOrWhiteSpace(request.ExecutablePath)) return;
+            Process.Start(new ProcessStartInfo(request.ExecutablePath, request.Arguments ?? string.Empty)
+            {
+                UseShellExecute = true,
+            });
+            DesktopRestartHelper.ShutdownCurrentApplication();
+        }
+        finally
+        {
+            legacyUpdater?.Dispose();
+        }
     }
 }
