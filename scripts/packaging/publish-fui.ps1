@@ -51,9 +51,14 @@ if ($SharedRuntime -and $isWindowsTarget) {
     $resolvedVersion = if (![string]::IsNullOrWhiteSpace($AppVersion)) { $AppVersion } else {
         (Get-Item -LiteralPath (Join-Path $output 'fui.dll')).VersionInfo.ProductVersion.Split('+')[0]
     }
-    if ([string]::IsNullOrWhiteSpace($resolvedVersion)) { $resolvedVersion = '1.4.0' }
-    & (Join-Path $PSScriptRoot 'build-native-host.ps1') -Role fui -Destination $exePath `
-        -AppVersion $resolvedVersion -ProductName 'FUI' -InternalName 'fui.exe'
+    $buildHostArgs = @{
+        Role = 'fui'
+        Destination = $exePath
+        ProductName = 'FUI'
+        InternalName = 'fui.exe'
+    }
+    if (![string]::IsNullOrWhiteSpace($resolvedVersion)) { $buildHostArgs.AppVersion = $resolvedVersion }
+    & (Join-Path $PSScriptRoot 'build-native-host.ps1') @buildHostArgs
     if ($LASTEXITCODE -ne 0) { throw 'FUI native host build failed.' }
 }
 

@@ -10,7 +10,7 @@
       <ExcludeAssets>runtime</ExcludeAssets>
     </ProjectReference>
   </ItemGroup>
-  <!-- 插件清单是载荷的一部分：随构建输出一起进 plugins-dist，市场安装时才有真实 manifest。 -->
+  <!-- 插件清单是载荷的一部分：随构建输出一起阶段化至 ext/，安装后可直接使用真实 manifest。 -->
   <ItemGroup>
     <None Update="manifest.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>

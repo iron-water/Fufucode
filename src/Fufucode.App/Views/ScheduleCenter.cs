@@ -83,7 +83,4 @@ internal sealed class ScheduleCenter(IMainWindowShell shell)
         }
         return _shell.Commands.ShowPanelAsync("计划任务（应用运行期间）", panel);
     }
-
-    internal static IScheduleStore? ResolveScheduleStoreForTesting(string root) =>
-        AppExtensionHost.TryGet(root)?.ScheduleStore;
 }

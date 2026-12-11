@@ -1,6 +1,6 @@
-; PKG-1 原生安装包（零 Node / 零 Pi 运行时）。
-; 与全量包 Fufucode.iss 并行、互不影响：独立 AppId、独立输出名、独立载荷目录 out\build-native。
-; App、CLI 与 FUI 共用 cli\dotnet；默认插件位于安装根的 ext\。
+; 原生安装包（零 Node / 零外置 Agent 运行时）。
+; 独立 AppId、独立输出名、载荷目录 out\build-native（或框架依赖 build-native-slim）。
+; App、CLI、FUI 与 FumoHost 共用 cli\dotnet；默认插件位于安装根的 ext\。
 #define AppName "Fufucode"
 #ifndef AppVersion
 #define AppVersion "0.1.0"
@@ -16,7 +16,7 @@
 AppId={{7C4D2E31-5B60-4F27-9F0E-2A6C1D8B3E54}
 AppName={#AppName}
 AppVersion={#AppVersion}
-; 独立的默认安装目录：原生包与全量包可并存，互不覆盖、互不卸载对方。
+; 独立的默认安装目录。
 DefaultDirName={localappdata}\Programs\Fufucode Native
 DefaultGroupName=Fufucode Native
 PrivilegesRequired=lowest
@@ -25,8 +25,6 @@ ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir=..\..\out
 OutputBaseFilename={#OutName}
 Compression=lzma2
-; 小载荷（两份 self-contained 发布、无 15k 文件的 Pi node_modules）允许 solid 压缩；
-; 全量包因 truncated-installer 历史问题保持 SolidCompression=no，两者互不牵连。
 SolidCompression=yes
 SetupLogging=yes
 ChangesEnvironment=yes

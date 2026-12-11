@@ -12,12 +12,9 @@
   <!-- 本机叠加层仅供本地构建；公开发布不得嵌入开发机的许可票据和配置。 -->
   <Import Project="$(USERPROFILE)\Directory.Build.props"
           Condition="'$(FUFUCODE_BUILD_CHANNEL)' != 'github' and Exists('$(USERPROFILE)\Directory.Build.props')" />
-  <!-- 本地开发开关（可选覆盖，不提交） -->
-  <Import Project="$(MSBuildThisFileDirectory)local.dev.props"
-          Condition="'$(FUFUCODE_BUILD_CHANNEL)' != 'github' and Exists('$(MSBuildThisFileDirectory)local.dev.props')" />
 
   <!--
-    开发期热重载开关：本机用户级配置的 LocalPreviewFeatures 或 local.dev.props 显式开启，默认关闭，只影响 Debug。
+    开发期热重载开关：本机用户级配置的 LocalPreviewFeatures 显式开启，默认关闭，只影响 Debug。
     扩展预览（授权组件）不再是编译开关，而是运行时插件 preview.enhanced，见 Fufucode.App.csproj 的许可票据说明。
   -->
   <PropertyGroup>

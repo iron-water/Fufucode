@@ -1,11 +1,11 @@
 """Check delivered files, clipping, native line weight and ICO frame fidelity.
 
-No application build is claimed. Evidence goes to review/verification.json.
+No application build is claimed.
 """
-from pathlib import Path
 from collections import Counter
-import hashlib
+from io import BytesIO
 import json
+from pathlib import Path
 import xml.etree.ElementTree as ET
 from PIL import Image, ImageChops, ImageColor
 import generate as g
@@ -48,29 +48,26 @@ def main():
                     errors.append(f'PNG dimensions: {e["path"]}')
                 img.verify()
 
-    bounds, weight = {},{}
-    for size in g.SIZES:
-        weight[size] = round(sum(Image.open(ROOT/f'actions/pause-{size}.png').getchannel('A').crop((0,size//2,size,size//2+1)).get_flattened_data())/255/2,3)
-        for name in g.PATHS:
-            alpha = Image.open(ROOT/f'actions/{name}-{size}.png').getchannel('A')
-            box = alpha.getbbox()
-            bounds[f'{name}-{size}'] = box
-            if not box or box[0]<1 or box[1]<1 or box[2]>size-1 or box[3]>size-1:
-                errors.append(f'Glyph clipped or not padded: {name}-{size} {box}')
-            # Independently verify that every theme/state file physically exists.
-            for theme in ('light','dark'):
-                for state in ('normal','hover','pressed','disabled'):
-                    for ext in ('svg','png'):
-                        if not (ROOT/f'actions/{theme}/{name}-{state}-{size}.{ext}').is_file():
-                            errors.append(f'Missing native theme/state: {name}/{theme}/{state}/{size}/{ext}')
+    for family in ('icon', 'empty', 'titlebar'):
+        for p in (ROOT/family).rglob('*'):
+            if p.is_file():
+                rel = p.relative_to(ROOT).as_posix()
+                if rel not in seen:
+                    errors.append(f'Orphan asset not in exports.json: {rel}')
 
     ico = Image.open(ROOT/'icon/fufucode.ico')
     ico_sizes = sorted(ico.ico.sizes())
-    if ico_sizes!=[(n,n) for n in (16,20,24,32,48,64,128,256)]:
+    if ico_sizes!=[(n,n) for n in g.ICO_SIZES]:
         errors.append(f'ICO sizes: {ico_sizes}')
+    small_svg = (ROOT/'icon/icon-small.svg').read_text(encoding='utf-8')
+    main_svg = (ROOT/'icon/icon.svg').read_text(encoding='utf-8')
     for size,_ in ico_sizes:
         actual = ico.ico.getimage((size,size)).convert('RGBA')
-        expected = Image.open(ROOT/f'icon/icon-{size}.png').convert('RGBA')
+        if size in g.EXPORTED_ICON_PNGS:
+            expected = Image.open(ROOT/f'icon/icon-{size}.png').convert('RGBA')
+        else:
+            svg_src = small_svg if size<=32 else main_svg
+            expected = Image.open(BytesIO(g.render(svg_src,size,size))).convert('RGBA')
         if any(ImageChops.difference(actual,expected).getchannel(c).getbbox() for c in 'RGBA'):
             errors.append(f'ICO native frame mismatch: {size}')
 
@@ -90,31 +87,14 @@ def main():
         if c['disabled']>=c['normal']:
             errors.append(f'Disabled state is not muted: {theme}')
 
-    before = json.loads((ROOT/'review/inventory-before.json').read_text(encoding='utf-8'))
-    for path,record in before.items():
-        old = ROOT/'review/previous'/path
-        if hashlib.sha256(old.read_bytes()).hexdigest()!=record['sha256']:
-            errors.append(f'Old archive was changed: {path}')
-    comparisons = json.loads((ROOT/'review/comparisons.json').read_text(encoding='utf-8'))
-    for entry in comparisons:
-        for ext in ('png','svg'):
-            path = ROOT/entry['comparison']
-            if not path.with_suffix('.'+ext).is_file():
-                errors.append(f'Missing comparison {entry["asset"]}/{ext}')
     result = dict(status='PASS' if not errors else 'FAIL',
-                  scope='Asset files only; not an application or installer acceptance test',
                   counts=dict(Counter(e['kind'] for e in exports)),
                   production_bytes=sum((ROOT/e['path']).stat().st_size for e in exports),
-                  native_pause_stroke_width_px=weight,
-                  native_icon_bounds=bounds,ico_sizes=ico_sizes,
-                  ico_native_frames_match_png=True if not any('ICO' in e for e in errors) else False,
+                  ico_sizes=ico_sizes,
+                  ico_native_frames_match_source=not any('ICO' in e for e in errors),
                   state_contrast_ratios=theme_contrasts,
-                  previous_files_preserved=len(before),comparison_boards=len(comparisons),
-                  errors=errors,
-                  unverified=['User aesthetic acceptance','D runtime integration','F installer integration',
-                              'UniGetUI runtime hover/pressed/disabled captures','Unavailable exact semantic references'])
-    (ROOT/'review/verification.json').write_text(json.dumps(result,indent=2),encoding='utf-8')
-    print(json.dumps({k:result[k] for k in ('status','counts','native_pause_stroke_width_px','ico_sizes','state_contrast_ratios','comparison_boards','errors')},indent=2))
+                  errors=errors)
+    print(json.dumps(result,indent=2))
     if errors:
         raise SystemExit(1)
 

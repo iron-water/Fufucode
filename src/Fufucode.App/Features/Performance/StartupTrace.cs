@@ -163,9 +163,6 @@ public sealed class StartupTrace : IDisposable
     }
 
     public void Dispose() => Finish();
-
-    /// <summary>启动完成的判定：主窗口首次 Loaded 事件。</summary>
-    public void FinishOnFirstRender() => Finish("first-render");
 }
 
 public sealed record StartupMilestone(string Name, double ElapsedMs, DateTimeOffset TimestampUtc, string? Detail);

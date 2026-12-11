@@ -355,20 +355,6 @@ public sealed class AssistantMessageViewModel : TimelineEntryViewModel
     /// <summary>变更卡内容变化后，产物块的可见性可能跟着变。</summary>
     internal void RaiseSummariesChanged() => OnPropertyChanged(nameof(ShowArtifactBlock));
 
-    /// <summary>摘要卡折叠状态。展开显示明细，折叠后只留一个简洁入口，仍参与正常布局。</summary>
-    private bool _summaryExpanded = true;
-    public bool SummaryExpanded
-    {
-        get => _summaryExpanded;
-        set
-        {
-            if (!SetProperty(ref _summaryExpanded, value)) return;
-            OnPropertyChanged(nameof(SummaryToggleLabel));
-        }
-    }
-    public string SummaryToggleLabel => SummaryExpanded ? "折叠摘要" : "摘要";
-    public void ToggleSummary() => SummaryExpanded = !SummaryExpanded;
-
     /// <summary>
     /// 合并一条 assistant 消息到本回合。按 (MessageId, index) upsert 块，
     /// 不重建已有块，因此流式刷新与展开状态都不会丢。

@@ -159,21 +159,6 @@ internal sealed class WorkbenchCommands(IMainWindowShell shell)
             await _shell.NavigateWorkspaceAsync(AppPage.Chat);
         }
     }
-    internal AppOptions CreateTemporaryOptions()
-    {
-        var root = Path.Combine(Path.GetTempPath(), "Fufucode", "temporary-" + Guid.NewGuid().ToString("N"));
-        var source = _shell.Options.CreateAppDataLayout();
-        var target = new AppDataLayout(root);
-        target.EnsureCreated();
-        new AppSettingsStore(target).Update(_ => new AppSettingsStore(source).Current);
-        // Carry provider configuration, while keeping history and desktop metadata isolated.
-        foreach (var name in new[] { "models.json", "auth.json", "fufucode-provider.txt" })
-        {
-            var path = Path.Combine(source.AgentDirectory, name);
-            if (File.Exists(path)) File.Copy(path, Path.Combine(target.AgentDirectory, name));
-        }
-        return _shell.Options with { AppDataRootOverride = root, SessionId = null, ProjectPath = _shell.Host?.ProjectPath ?? _shell.Options.ProjectPath };
-    }
     /// <summary>同一会话的同步视图：新窗口独立选择会话，事实仍归同一个持久会话。</summary>
     internal async Task OpenSessionInSharedWindowAsync()
     {

@@ -12,7 +12,7 @@ internal delegate void EmitEvent(SessionEvent e);
 internal delegate Task DelayAsync(int milliseconds, CancellationToken cancellationToken);
 
 /// <summary>
-/// mock 生成器：用脚本化的事件序列模拟 Pi 的流式输出节奏——思考块、文本增量、
+/// mock 生成器：用脚本化的事件序列模拟 FUMO 的流式输出节奏——思考块、文本增量、
 /// 工具调用（含 JSON 分片与失败态）、最终消息整体替换与累计用量。
 /// 不访问任何真实进程；内容仅用于演示与界面自测。
 /// </summary>
@@ -49,7 +49,7 @@ internal static class MockScenario
         emit(new SessionEvent.BlockFinished(messageId, 0, finalBlocks[^1]));
 
         // --- 文本块（含代码块，演示代码块渲染与复制） ---
-        const string intro = "我先看一下工程结构：\n\n```text\nFufucode/\n  src/\n    Fufucode.App/\n  docs/\n```\n\n接下来读取 README.md。";
+        const string intro = "我先看一下工程结构：\n\n```text\nFufucode/\n  src/\n    Fufucode.App/\n    Fufucode.Fumo/\n```\n\n接下来读取 README.md。";
         emit(new SessionEvent.BlockStarted(messageId, 1, MessageBlockKind.Text, null, null));
         foreach (var chunk in ChunkText(intro))
         {
@@ -69,17 +69,16 @@ internal static class MockScenario
         emit(new SessionEvent.ToolCallStatusChanged(messageId, 2, toolCallId1, ToolCallStatus.Running, "读取 README.md"));
         await delay(ToolExecDelayMs, ct);
         const string readmeOutput =
-            "# Fufucode\n\n基于 Pi 官方 RPC 的 Windows 优先 Avalonia coding agent 客户端。\n\n" +
-            "- 不移植 Agent 内核，全部由 Pi 执行\n- 桌面只负责消息时间线、工具卡片与审批入口\n" +
-            "- 详细计划见 docs/archive/AI_DEVELOPMENT_PLAN.md\n（mock 演示输出，非真实文件内容）";
+            "# Fufucode\n\n本地优先的纯 C#（FUMO 内核）Avalonia + 终端双端 Coding Agent 工作台。\n\n" +
+            "- 内核与扩展分立：`Fumo.Kernel` 负责事件日志、工作区检查点与能力总线\n- 桌面端与全屏终端工作台（FUI）平级消费同一套 `Core` 与 `ext/` 扩展\n" +
+            "- 本回合为 `--mock` 演示输出（非真实模型调用）";
         var readmeBlock = new ToolCallBlock(toolCallId1, "read_file", inputJson1,
             ToolCallStatus.Completed, "已读取 7 行", readmeOutput, false);
         finalBlocks.Add(readmeBlock);
         emit(new SessionEvent.BlockFinished(messageId, 2, readmeBlock));
 
         // --- 文本块：总结 ---
-        const string summary = "README 的要点：这是一个通过官方 RPC 驱动 Pi 的 Avalonia 客户端，" +
-                               "桌面不实现 Agent 内核。完整链路要等 M2 集成真实 Core 之后才能跑通。\n\n" +
+        const string summary = "README 的要点：这是一个由纯 C# FUMO 内核驱动的本地工作台，桌面与 FUI 共享内核、工作区检查点与扩展能力。\n\n" +
                                "顺便演示一次构建命令的失败态：";
         emit(new SessionEvent.BlockStarted(messageId, 3, MessageBlockKind.Text, null, null));
         foreach (var chunk in ChunkText(summary))

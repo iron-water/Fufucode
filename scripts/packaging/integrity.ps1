@@ -1,7 +1,5 @@
 param([ValidateSet('Write','Verify')][string]$Mode='Verify',[Parameter(Mandatory)][string]$PackageRoot,
-  # 双渠道打包：全量渠道用 integrity.sha256.json，原生渠道用 integrity-native.sha256.json。
-  # 默认值保持不变，既有调用方行为不受影响。
-  [string]$ManifestName='integrity.sha256.json')
+  [string]$ManifestName='integrity-native.sha256.json')
 $ErrorActionPreference='Stop'
 $root=(Resolve-Path -LiteralPath $PackageRoot).Path
 if([string]::IsNullOrWhiteSpace($ManifestName) -or $ManifestName -match '[\\/:*?"<>|]'){throw "Unsupported manifest name: $ManifestName"}

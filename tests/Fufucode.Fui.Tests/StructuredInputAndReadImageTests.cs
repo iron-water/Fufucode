@@ -525,11 +525,11 @@ internal static class StructuredInputAndReadImageTests
 
         // Submitted file attachments (e.g. pasted .md path) must render as bordered cards, NOT dump raw Markdown!
         var mdStandalone = new TuiLine("user",
-            "design.md\n\n[项目文件：docs/design.md]\n# 绝密原文件标题\n\n| 列A | 列B |\n| --- | --- |\n| raw_md_cell | 123 |\n[文件结束]");
+            "design.md\n\n[项目文件：notes/design.md]\n# 绝密原文件标题\n\n| 列A | 列B |\n| --- | --- |\n| raw_md_cell | 123 |\n[文件结束]");
         var mdFrame = new TerminalLayout().Arrange(
             new TuiView("C:/p", "S", "m", "就绪", [mdStandalone], "", 0, 0, null), 100, 24);
         var mdJoined = string.Join('\n', mdFrame.Rows.Select(r => r.Text));
-        Require(mdJoined.Contains("╭─ 📄 docs/design.md", StringComparison.Ordinal) &&
+        Require(mdJoined.Contains("╭─ 📄 notes/design.md", StringComparison.Ordinal) &&
                 mdJoined.Contains("Markdown · 5 行", StringComparison.Ordinal) &&
                 !mdJoined.Contains("绝密原文件标题", StringComparison.Ordinal) &&
                 !mdJoined.Contains("raw_md_cell", StringComparison.Ordinal) &&

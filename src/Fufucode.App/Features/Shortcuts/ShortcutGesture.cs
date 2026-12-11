@@ -92,30 +92,10 @@ public sealed record ShortcutGesture
         if (modifiers == KeyModifiers.None) return null;
         if (!Enum.TryParse<Key>(keyPart, ignoreCase: true, out var key)) return null;
         if (key is Key.None or Key.LeftCtrl or Key.RightCtrl or Key.LeftAlt or Key.RightAlt or Key.LeftShift or Key.RightShift
-            or Key.LWin or Key.RWin or Key.LWin or Key.RWin)
+            or Key.LWin or Key.RWin)
             return null;
 
         return new ShortcutGesture(key, modifiers);
-    }
-
-    /// <summary>修饰键集合的展示文本；无修饰时返回空串。</summary>
-    public static string ModifierText(KeyModifiers modifiers)
-    {
-        var names = ModifierOrder.Where(name => (modifiers & ModifierOf(name)) != 0).ToArray();
-        return string.Join("+", names);
-    }
-
-    /// <summary>
-    /// 记录状态下按下的修饰键集合。Alt 在 Avalonia 里按左右侧区分，
-    /// 记录时必须合并，否则「Alt+K」会被记成含 Alt 但枚举比较失败。
-    /// </summary>
-    public static bool TryReadModifiers(Key key, KeyModifiers modifiers, out bool isModifierOnly)
-    {
-        isModifierOnly = key is Key.LeftCtrl or Key.RightCtrl or Key.LeftAlt or Key.RightAlt
-            or Key.LeftShift or Key.RightShift or Key.LWin or Key.RWin or Key.LWin or Key.RWin;
-        foreach (var name in ModifierOrder)
-            if (modifiers.HasFlag(ModifierOf(name))) return true;
-        return isModifierOnly;
     }
 
     /// <summary>规范化比较：文本相同即视为同一手势。</summary>

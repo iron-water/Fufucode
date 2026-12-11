@@ -52,7 +52,6 @@ git diff | fufucode --new --plan "Review this diff for regressions."
 fufucode --continue "Which test covers the case we just discussed?"
 fufucode sessions list --json
 fufucode sessions export SESSION_ID --format md -o review.md
-fufucode backends list
 fufucode update
 ```
 
@@ -71,7 +70,7 @@ Default data directories: `%LOCALAPPDATA%\Fufucode` on Windows and `~/.local/sha
 
 - **Built-in:** file reads and edits, directory listing, glob and regex search, shell commands and task plans. The default shell uses your OS account's permissions. **Approvals are not a sandbox.** Start in Plan mode for inspection; enable Windows write isolation separately if you need it. In that mode HTTPS-dependent tools may fail.
 - **Extend a session:** load Markdown skills or MCP tools, or mount a JSON, JavaScript, Lua or restricted C# tool. FUMO uses Jint, Lua-CSharp and Roslyn in-process. The [tool-authoring skill](src/Fufucode.Fumo.Scripting/skills/fumo-plugin-author/SKILL.md) walks through testing and mounting a tool without changing the current prompt prefix.
-- **Install a plugin:** [`ext/`](ext/) holds optional backends (Pi, OMP, Claude Code, Codex and DeepSeek Harness), workspace tools and host integrations. External backends need their own plugin, runtime and credentials. The [browser extension](ext/browser-extension-mv3/README.md) is optional; desktop WebView2 features are Windows-specific.
+- **Install a plugin:** [`ext/`](ext/) holds agent capabilities, workspace tools, terminal/preview surfaces, diagram renderers and headless host extensions (`sdk: 2` manifests). External backend prototypes are quarantined under `ext/future/` and are not built or loaded. The [browser extension](ext/browser-extension-mv3/README.md) is optional; desktop WebView2 features are Windows-specific.
 - **Know the boundaries:** native Graph/AutoDev execution is unavailable pending its rewrite. Ordinary workspace forks use Git worktrees. ReFS block cloning requires a Dev Drive; it is not an NTFS feature. A checkpoint is useful undo, not a substitute for a backup.
 
 ## Build and test from source

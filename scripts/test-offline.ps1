@@ -174,31 +174,33 @@ if ($Suite.Count -eq 0) {
         })
         Write-Host "Fufucode.GraphDevelopmentHost.Git.Tests (--workspace) : $wsStatus (exit $wsExit)"
     }
-    $jsSuites = @(
+    $scriptSuites = @(
         @{ Name = 'ext.fufu-magpie'; Tool = 'node'; Args = @('--test', 'ext/fufu-magpie/tests/fufucode.agent.test.js'); WorkDir = $root; Probe = (Join-Path $root 'ext/fufu-magpie/tests/fufucode.agent.test.js') },
-        @{ Name = 'ext.browser-extension-src'; Tool = 'bun'; Args = @('test'); WorkDir = (Join-Path $root 'ext/browser-extension-src'); Probe = (Join-Path $root 'ext/browser-extension-src/package.json') }
+        @{ Name = 'ext.browser-extension-src'; Tool = 'bun'; Args = @('test'); WorkDir = (Join-Path $root 'ext/browser-extension-src'); Probe = (Join-Path $root 'ext/browser-extension-src/package.json') },
+        @{ Name = 'packaging.archive'; Tool = 'pwsh'; Args = @('-NoProfile', '-File', 'scripts/packaging/test-archive.ps1'); WorkDir = $root; Probe = (Join-Path $root 'scripts/packaging/test-archive.ps1') },
+        @{ Name = 'packaging.collect-notices'; Tool = 'pwsh'; Args = @('-NoProfile', '-File', 'scripts/packaging/test-collect-notices.ps1'); WorkDir = $root; Probe = (Join-Path $root 'scripts/packaging/test-collect-notices.ps1') }
     )
-    foreach ($js in $jsSuites) {
-        if (!(Test-Path -LiteralPath $js.Probe)) { continue }
-        $cmd = Get-Command $js.Tool -ErrorAction SilentlyContinue
+    foreach ($entry in $scriptSuites) {
+        if (!(Test-Path -LiteralPath $entry.Probe)) { continue }
+        $cmd = Get-Command $entry.Tool -ErrorAction SilentlyContinue
         if (!$cmd) {
-            $results.Add([pscustomobject]@{ Suite = $js.Name; Status = 'Skipped'; Reason = "$($js.Tool) not installed on PATH." })
-            Write-Host "$($js.Name) : Skipped ($($js.Tool) not installed)"
+            $results.Add([pscustomobject]@{ Suite = $entry.Name; Status = 'Skipped'; Reason = "$($entry.Tool) not installed on PATH." })
+            Write-Host "$($entry.Name) : Skipped ($($entry.Tool) not installed)"
             continue
         }
-        $log = Join-Path $output "$($js.Name).log"
+        $log = Join-Path $output "$($entry.Name).log"
         $timer = [Diagnostics.Stopwatch]::StartNew()
         $status = 'Failed'
         $exitCode = $null
         $process = $null
         try {
             $start = [Diagnostics.ProcessStartInfo]::new($cmd.Source)
-            $start.WorkingDirectory = $js.WorkDir
+            $start.WorkingDirectory = $entry.WorkDir
             $start.UseShellExecute = $false
             $start.CreateNoWindow = $true
             $start.RedirectStandardOutput = $true
             $start.RedirectStandardError = $true
-            foreach ($a in $js.Args) { $start.ArgumentList.Add($a) }
+            foreach ($a in $entry.Args) { $start.ArgumentList.Add($a) }
             $process = [Diagnostics.Process]::Start($start)
             $stdout = $process.StandardOutput.ReadToEndAsync()
             $stderr = $process.StandardError.ReadToEndAsync()
@@ -213,10 +215,10 @@ if ($Suite.Count -eq 0) {
             if ($process) { $process.Dispose() }
         }
         $results.Add([pscustomobject]@{
-            Suite = $js.Name; Status = $status; ExitCode = $exitCode
+            Suite = $entry.Name; Status = $status; ExitCode = $exitCode
             Seconds = [math]::Round($timer.Elapsed.TotalSeconds, 2); Log = $log
         })
-        Write-Host "$($js.Name) : $status (exit $exitCode)"
+        Write-Host "$($entry.Name) : $status (exit $exitCode)"
     }
 }
 ConvertTo-Json -InputObject @($results.ToArray()) -Depth 5 | Set-Content (Join-Path $output 'results.json')

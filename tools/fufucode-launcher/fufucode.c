@@ -1,7 +1,7 @@
 /* Fufucode native launcher.
  *
- * 无参 / --selftest / --headless-ui -> 启动 app\Fufucode.App.exe（GUI，无 console）
- * 其他参数                          -> AttachConsole 后转发 cli\Fufucode.Cli.exe（保持 Ctrl+C 语义）
+ * 无参 / --selftest -> 启动 app\Fufucode.App.exe（GUI，无 console）
+ * 其他参数           -> AttachConsole 后转发 cli\Fufucode.Cli.exe（保持 Ctrl+C 语义；ui 由 cli 调起 ext/headless-ui）
  *
  * 编译为 windows 子系统：双击/开始菜单不产生黑框；作为快捷方式目标时 Windows
  * 把它当普通应用（有图标、版本信息、进"应用"列表）。
@@ -137,10 +137,9 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmdLine, int nShow)
 
     const char* args = cmdline_tail(GetCommandLineA());
 
-    /* 判 GUI：无参、或第一个参数是 --selftest / --headless-ui 都走 App.exe（GUI 子系统无 console）。 */
+    /* 判 GUI：无参、或第一个参数是 --selftest 都走 App.exe（GUI 子系统无 console）。 */
     int gui = (*args == '\0')
-              || strncmp(args, "--selftest", 10) == 0
-              || strncmp(args, "--headless-ui", 13) == 0;
+              || strncmp(args, "--selftest", 10) == 0;
 
     char target[MAX_PATH];
     const char* subdir = gui ? "app" : "cli";

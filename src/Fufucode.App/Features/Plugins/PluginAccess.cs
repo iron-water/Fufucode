@@ -46,10 +46,6 @@ public static class PluginAccess
     public static string Status(WorkbenchCustomizationViewModel vm) =>
         Describe(vm?.DataRoot, BrowserUsePluginId, "Browser Use 扩展");
 
-    /// <summary>电脑操控的真实状态说明。</summary>
-    public static string ComputerStatus(WorkbenchCustomizationViewModel vm) =>
-        Describe(vm?.DataRoot, ComputerUsePluginId, "Computer Use 扩展");
-
     /// <summary>直接查询指定数据根下的扩展是否已发现且已启用。</summary>
     public static bool IsPluginActive(string? dataRoot, string extensionId)
     {

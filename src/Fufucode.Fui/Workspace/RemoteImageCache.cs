@@ -106,14 +106,6 @@ internal static class RemoteImageCache
         return null;
     }
 
-    internal static void SeedForTesting(string url, ResolvedImage? image)
-    {
-        var normalized = NormalizeUrl(url);
-        Cache[normalized] = new Entry { Loading = false, Image = image, TouchedTick = Environment.TickCount64 };
-    }
-
-    internal static void ClearForTesting() => Cache.Clear();
-
     private static string NormalizeUrl(string url)
     {
         var trimmed = url.Trim();

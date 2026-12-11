@@ -51,7 +51,8 @@ namespace Fufucode
             string[] keepNames,
             string[] hostPrefixes,
             bool stripAllPdbs,
-            bool clearDestination)
+            bool clearDestination,
+            bool hostProgramOnly = false)
         {
             if (clearDestination && Directory.Exists(destinationDir))
                 Directory.Delete(destinationDir, true);
@@ -60,10 +61,13 @@ namespace Fufucode
             var entryBase = Path.GetFileNameWithoutExtension(entryDll);
             var keep = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
             {
-                entryDll,
-                entryBase + ".pdb",
-                entryBase + ".deps.json"
+                entryDll
             };
+            if (!hostProgramOnly)
+            {
+                keep.Add(entryBase + ".pdb");
+                keep.Add(entryBase + ".deps.json");
+            }
             if (keepNames != null)
             {
                 foreach (var k in keepNames)
@@ -87,7 +91,15 @@ namespace Fufucode
                 }
 
                 var name = Path.GetFileName(file);
-                if (name.EndsWith(".pdb", StringComparison.OrdinalIgnoreCase))
+                if (hostProgramOnly)
+                {
+                    // 独立宿主（bin / ExtensionHostProgram）：仅复制明确白名单载荷与自身 pdb，
+                    // 其余 App 依赖与 deps.json 由宿主进程启动时从桌面端目录解析。
+                    if (rel.IndexOfAny(['\\', '/']) >= 0) continue;
+                    var isOwnPdb = !stripAllPdbs && string.Equals(name, entryBase + ".pdb", StringComparison.OrdinalIgnoreCase);
+                    if (!isOwnPdb && !keep.Contains(name)) continue;
+                }
+                else if (name.EndsWith(".pdb", StringComparison.OrdinalIgnoreCase))
                 {
                     if (stripAllPdbs) continue;
                     if (!name.StartsWith("Fufucode.", StringComparison.OrdinalIgnoreCase)) continue;
@@ -124,6 +136,7 @@ function Copy-LeanPluginPayload {
     )
 
     $entryDll = [string]$Entry.Dll
+    $hostProgramOnly = [bool]$Entry.HostProgram
     $extraDlls = @($Entry.ExtraDlls | ForEach-Object { [string]$_ } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
     $allKeep = [Collections.Generic.List[string]]::new()
     foreach ($k in @($Entry.Keep)) {
@@ -132,8 +145,10 @@ function Copy-LeanPluginPayload {
     }
     $entryBase = [IO.Path]::GetFileNameWithoutExtension($entryDll)
     $allKeep.Add($entryDll)
-    $allKeep.Add("$entryBase.pdb")
-    $allKeep.Add("$entryBase.deps.json")
+    if (!$hostProgramOnly) {
+        $allKeep.Add("$entryBase.pdb")
+        $allKeep.Add("$entryBase.deps.json")
+    }
     foreach ($extraDll in $extraDlls) {
         $extraBase = [IO.Path]::GetFileNameWithoutExtension($extraDll)
         $allKeep.Add($extraDll)
@@ -142,13 +157,13 @@ function Copy-LeanPluginPayload {
     }
     $keepArray = $allKeep.ToArray()
 
-    [Fufucode.PluginPayloadCopier]::CopyLean($BuildOutputDir, $DestinationDir, $entryDll, $keepArray, $hostPrefixes, $StripAllPdbs, $true)
+    [Fufucode.PluginPayloadCopier]::CopyLean($BuildOutputDir, $DestinationDir, $entryDll, $keepArray, $hostPrefixes, $StripAllPdbs, $true, $hostProgramOnly)
     foreach ($extraDll in $extraDlls) {
         $extraDir = $OutputByDll[$extraDll]
         if ([string]::IsNullOrWhiteSpace($extraDir) -or !(Test-Path -LiteralPath $extraDir -PathType Container)) {
             throw "未找到插件 $($Entry.Id) 的附加程序集编译输出目录（$extraDll）。"
         }
-        [Fufucode.PluginPayloadCopier]::CopyLean($extraDir, $DestinationDir, $extraDll, $keepArray, $hostPrefixes, $StripAllPdbs, $false)
+        [Fufucode.PluginPayloadCopier]::CopyLean($extraDir, $DestinationDir, $extraDll, $keepArray, $hostPrefixes, $StripAllPdbs, $false, $hostProgramOnly)
     }
 
     $projDir = Split-Path (Join-Path $root $Entry.Project) -Parent
@@ -164,24 +179,6 @@ function Copy-LeanPluginPayload {
             Copy-Item -LiteralPath $manifestSrc -Destination $manifestDest -Force
         } else {
             Write-Warning "$($Entry.Id): 源目录缺少 manifest.json，市场将视其为无载荷插件。"
-        }
-    }
-
-    $copySubdirs = if ($Entry.ContainsKey('CopySubdirs')) {
-        @($Entry.CopySubdirs | ForEach-Object { [string]$_ } | Where-Object { ![string]::IsNullOrWhiteSpace($_) })
-    } else {
-        @()
-    }
-    foreach ($subdir in $copySubdirs) {
-        $subdirSrc = Join-Path $pluginRootDir $subdir
-        if (!(Test-Path -LiteralPath $subdirSrc -PathType Container)) {
-            throw "插件 $($Entry.Id) 缺少必需子目录：$subdirSrc"
-        }
-        $subdirDest = Join-Path $DestinationDir $subdir
-        if (Test-Path -LiteralPath $subdirDest) { Remove-Item -LiteralPath $subdirDest -Recurse -Force }
-        Copy-Item -LiteralPath $subdirSrc -Destination $subdirDest -Recurse -Force
-        if (!(Test-Path -LiteralPath $subdirDest -PathType Container)) {
-            throw "插件 $($Entry.Id) 复制后缺少子目录：$subdirDest"
         }
     }
 

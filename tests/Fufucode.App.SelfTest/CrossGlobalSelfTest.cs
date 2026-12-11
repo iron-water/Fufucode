@@ -119,61 +119,6 @@ public static class CrossGlobalSelfTest
             !longContext.Contains(longPaste, StringComparison.Ordinal),
             "超长粘贴截断并保留完整文件位置");
 
-        var user = new PiMessage("user", [], null, null, null, default);
-        var measuredZero = new PiMessage("assistant", [], "stop", null, new PiUsage(0, 0, 0, 0, 0, default), default);
-        var large = new PiMessage("assistant", [], "stop", null, new PiUsage(4294967296, 12, null, 0, 4294967308, default), default);
-        var missing = new PiMessage("assistant", [], "stop", null, null, default);
-        var complete = SessionUsageQuery.Query([user, measuredZero]);
-        var incomplete = SessionUsageQuery.Query([user, measuredZero, user, large, missing]);
-        using (var usage = new UsageDetailsViewModel())
-        {
-            var queriedScope = "";
-            usage.AttachContext("usage-one",
-                _ => { queriedScope = "live"; return Task.FromResult(new UsageQuerySnapshot(incomplete,
-                    "live-session-current-branch", false, DateTimeOffset.Now)); },
-                _ => { queriedScope = "recorded"; return Task.FromResult(new UsageQuerySnapshot(incomplete,
-                    "recorded-session-all-branches", false, DateTimeOffset.Now)); });
-            await usage.RefreshAsync();
-            var originalSubtotal = usage.Counters[0].Counter.KnownSubtotal;
-            await usage.RefreshAsync();
-            Check(usage.Counters[0].IsUnknown && originalSubtotal == 4294967296 &&
-                usage.Counters[0].Counter.KnownSubtotal == originalSubtotal &&
-                usage.Counters[0].KnownSubtotalText.Contains("不完整"), "unknown不伪零，Int64小计保留且重复查询不累加");
-            usage.CurrentTurnCommand.Execute(null);
-            await usage.RefreshAsync();
-            Check(usage.SourceScope == "live-turn-current-branch" && usage.Counters[0].Counter.UnknownMessageCount == 1,
-                "本轮只查询当前分支最近用户锚定轮次");
-            usage.AllRecordedCommand.Execute(null);
-            await usage.RefreshAsync();
-            Check(queriedScope == "recorded" && usage.SourceScope == "recorded-session-all-branches" &&
-                usage.Turns.Count == 2, "全部记录使用独立查询与范围标签");
-            usage.ApplySnapshot(new(complete, "recorded-session-all-branches", true, DateTimeOffset.Now), UsageDetailScope.AllRecorded);
-            Check(usage.Counters[0].ValueText == "暂无完整数据" && usage.Counters[0].Counter.Value == 0 &&
-                usage.Counters[0].KnownSubtotalText.Contains("不完整") && usage.CompletenessText.Contains("尾部"),
-                "partialTail只有已知前缀，不显示完整总数");
-            usage.ApplySnapshot(new(complete, "live-session-current-branch", false, DateTimeOffset.Now), UsageDetailScope.CurrentSession);
-            Check(usage.Counters.All(counter => counter.ValueText == "0" && !counter.IsUnknown), "确实测得的0保留为0");
-            var cached = SessionUsageQuery.Query([user, new PiMessage("assistant", [], "stop", null,
-                new PiUsage(20, 10, 60, 20, 110, default), default)]);
-            usage.ApplySnapshot(new(cached, "live-session-current-branch", false, DateTimeOffset.Now), UsageDetailScope.CurrentSession);
-            Check(usage.CacheShareText.Contains("60") && usage.Turns.Count == 1 && usage.Turns[0].Totals?.CacheRead.Value == 60,
-                "production usage exposes measured cache share and per-turn input/output/cache breakdown");
-            usage.ApplySnapshot(new(incomplete, "live-session-current-branch", false, DateTimeOffset.Now), UsageDetailScope.CurrentSession);
-            Check(usage.CacheShareText.Contains("未知"), "production usage does not infer cache percentage from missing fields");
-            var stale = new TaskCompletionSource<UsageQuerySnapshot>();
-            usage.SelectedScopeIndex = 0;
-            usage.AttachContext("old", _ => stale.Task, _ => stale.Task);
-            var oldQuery = usage.RefreshAsync();
-            usage.AttachContext("new", _ => Task.FromResult(new UsageQuerySnapshot(complete,
-                "live-session-current-branch", false, DateTimeOffset.Now)),
-                _ => Task.FromResult(new UsageQuerySnapshot(complete, "recorded-session-all-branches", false, DateTimeOffset.Now)));
-            await usage.RefreshAsync();
-            stale.SetResult(new(incomplete, "stale-old-session", false, DateTimeOffset.Now));
-            await oldQuery;
-            Check(usage.SessionId == "new" && usage.SourceScope == "live-session-current-branch" &&
-                usage.Counters[0].ValueText == "0", "旧会话延迟查询不能覆盖新会话");
-        }
-
         var noticePreferences = new NotificationPreferencesViewModel();
         using (var center = new NotificationCenterViewModel(noticePreferences))
         {

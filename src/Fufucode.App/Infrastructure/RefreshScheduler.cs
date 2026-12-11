@@ -41,11 +41,3 @@ public sealed class DispatcherRefreshScheduler : IRefreshScheduler
         pending?.Invoke();
     }
 }
-
-/// <summary>同步刷新：立即执行。仅用于无头自测等需要确定性顺序的场景。</summary>
-public sealed class SynchronousRefreshScheduler : IRefreshScheduler
-{
-    public static readonly SynchronousRefreshScheduler Instance = new();
-
-    public void Schedule(Action action) => action();
-}

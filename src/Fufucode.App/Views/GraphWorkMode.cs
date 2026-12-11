@@ -596,7 +596,6 @@ internal sealed class GraphWorkMode
         _shell.RefreshWorkModeSurfaces();
     }
 
-    internal Task NewWorkspaceForTestingAsync() => NewWorkspaceAsync();
     internal Task CancelGraphEntryForTestingAsync() => CancelGraphEntryAsync();
     internal bool GraphEntryPendingForTesting => GraphEntryPending;
 

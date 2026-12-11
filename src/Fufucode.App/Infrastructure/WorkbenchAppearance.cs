@@ -170,8 +170,6 @@ public sealed record WorkbenchAppearance
     };
     public double Corner => Radius switch { "none" => 0, "high" => 8, _ => 4 };
     public double RowHeight => Density switch { "compact" => 32, "airy" => 48, _ => 40 };
-    /// <summary>当前生效布局里某停靠区是否为隐藏。供设置控件取值使用。</summary>
-    public bool LayoutHidden(DockZone zone) => (Layout ?? new()).Hidden.TryGetValue(zone, out var hidden) && hidden;
     /// <summary>某页面当前所在停靠区的序号文本；未打开时为 "3"（隐藏）。</summary>
     public string LayoutPageZone(string pageId) => (Layout ?? new()).Find(pageId) is { } zone ? ((int)zone).ToString() : "3";
 

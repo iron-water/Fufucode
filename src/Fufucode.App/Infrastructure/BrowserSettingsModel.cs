@@ -172,7 +172,4 @@ public sealed record BrowserSitePermission(string Host, string Permission = "app
     public BrowserSitePermission Normalize() => new(
         (Host ?? string.Empty).Trim().ToLowerInvariant(),
         BrowserSettings.PermissionModes is { Length: 3 } modes && Array.IndexOf(modes, Permission) >= 0 ? Permission : "approval");
-
-    /// <summary>导出为单行文本；<see cref="ListSeparator"/> 由 UI 文本框用逗号/分号/换行分隔后重新组装。</summary>
-    public string ToLine() => Normalize().Host + ListSeparator + Normalize().Permission;
 }

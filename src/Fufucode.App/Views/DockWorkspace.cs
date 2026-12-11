@@ -121,14 +121,6 @@ internal sealed class DockWorkspace(IMainWindowShell shell)
         foreach (var dock in Docks()) dock.SetDropTarget(target == dock.Zone);
     }
 
-    internal void DropDockPage(string id, Point point)
-    {
-        UpdateDockDropTarget(null);
-        if (DockTargetAt(point) is { } zone) MoveDockPageAnimated(id, zone);
-        // 拖到非停靠区：直接变成独立窗口，不再需要栏头按钮。
-        else FloatPageFromDrag(id);
-    }
-
     internal void DropDockPageAtScreen(string id, PixelPoint screen)
     {
         UpdateDockDropTarget(null);

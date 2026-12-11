@@ -1,5 +1,6 @@
 $ErrorActionPreference = 'Stop'
 $temporary = Join-Path ([IO.Path]::GetTempPath()) ('fufucode-archive-' + [Guid]::NewGuid().ToString('N'))
+try {
 $package = Join-Path $temporary 'package'
 New-Item -ItemType Directory -Path $package -Force | Out-Null
 $file = Join-Path $package 'symbols.pdb'
@@ -19,3 +20,6 @@ if (-not $rejected -or (Get-FileHash -LiteralPath $destination).Hash -ne $before
 }
 if (Get-ChildItem -LiteralPath $temporary -Filter '*.partial') { throw 'Partial archive was not cleaned.' }
 Write-Output 'PASS: shared-reader archive; changed source rejected; previous archive preserved; partial cleaned'
+} finally {
+    if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary -Recurse -Force -ErrorAction SilentlyContinue }
+}

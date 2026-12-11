@@ -72,6 +72,19 @@ function Resolve-NativeToolchain {
     }
 }
 
+function Resolve-RepoDefaultVersion {
+    param([Parameter(Mandatory = $true)][string]$RepoRoot)
+    $propsPath = Join-Path $RepoRoot 'build/Version.props'
+    if (Test-Path -LiteralPath $propsPath -PathType Leaf) {
+        try {
+            [xml]$vpXml = Get-Content -LiteralPath $propsPath -Raw
+            $ver = @($vpXml.SelectNodes('//Version') | ForEach-Object { $_.InnerText.Trim() } | Where-Object { $_ }) | Select-Object -First 1
+            if ($ver) { return $ver }
+        } catch { }
+    }
+    return '2.2.0'
+}
+
 function ConvertTo-VersionParts {
     param([Parameter(Mandatory = $true)][string]$AppVersion)
     $numericParts = @($AppVersion.Split('-')[0].Split('.')) | ForEach-Object {

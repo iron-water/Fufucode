@@ -1,6 +1,5 @@
 param([Parameter(Mandatory)][string]$PackageRoot, [Parameter(Mandatory)][string]$Destination,
-  # 与 integrity.ps1 对齐的双渠道清单名；默认仍是全量渠道清单。
-  [string]$ManifestName = 'integrity.sha256.json')
+  [string]$ManifestName = 'integrity-native.sha256.json')
 $ErrorActionPreference = 'Stop'
 if ([string]::IsNullOrWhiteSpace($ManifestName) -or $ManifestName -match '[\\/:*?"<>|]') { throw "Unsupported manifest name: $ManifestName" }
 Add-Type -AssemblyName System.IO.Compression

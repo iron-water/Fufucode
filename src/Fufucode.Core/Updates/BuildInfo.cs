@@ -39,11 +39,11 @@ public sealed record BuildInfo(
 {
     public const string FileName = "build-info.json";
 
-    /// <summary>正式发布渠道标记值（package-native.ps1 / package.ps1 写入）。</summary>
+    /// <summary>正式发布渠道标记值（package-native.ps1 写入）。</summary>
     public const string ReleaseChannel = "github";
 
     /// <summary>
-    /// 实验性测试渠道标记值（package-test.ps1 写入）。
+    /// 实验性测试渠道标记值。
     /// 与正式渠道同为"面向用户的发布构建"：走 GitHub 更新、拒绝被本地部署覆盖；
     /// 区别只在安装身份（独立 AppId/安装目录/数据根）与设置页文案。
     /// </summary>

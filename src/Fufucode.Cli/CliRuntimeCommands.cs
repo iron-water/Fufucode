@@ -5,7 +5,7 @@ using Fufucode.Core.Runtimes;
 namespace Fufucode.Cli;
 
 /// <summary>
-/// 工具链入口：运行时（node/bun/python/git-bash）与后端 CLI（pi/omp/claude/codex/dsh）
+/// 工具链入口：托管运行时（node/bun/python/git-bash）
 /// 使用同一套 status / install / remove 命令和同一张目录表。
 /// 系统中已有工具链时直接使用；缺失时才安装到 Fufucode 的 runtime/&lt;id&gt;。
 /// </summary>
@@ -65,7 +65,7 @@ internal static class CliRuntimeCommands
             }
             if (string.IsNullOrWhiteSpace(id))
                 throw new ArgumentException(
-                    "Usage: fufucode runtime install <node|bun|python|git-bash|pi|omp|claude|codex|dsh> --from <zip|url> [--sha256 HEX]");
+                    "Usage: fufucode runtime install <node|bun|python|git-bash> --from <zip|url> [--sha256 HEX]");
             var descriptor = ToolchainCatalog.Find(id)
                 ?? throw new ArgumentException($"未知工具链 '{id}'。");
             if (string.IsNullOrWhiteSpace(from))
@@ -83,7 +83,7 @@ internal static class CliRuntimeCommands
             var id = arguments.Count > 1 ? arguments[1] : null;
             if (string.IsNullOrWhiteSpace(id))
                 throw new ArgumentException(
-                    "Usage: fufucode runtime remove <node|bun|python|git-bash|pi|omp|claude|codex|dsh>");
+                    "Usage: fufucode runtime remove <node|bun|python|git-bash>");
             var descriptor = ToolchainCatalog.Find(id)
                 ?? throw new ArgumentException($"未知工具链 '{id}'。");
             new RuntimePackageService(layout).Remove(descriptor.Id);

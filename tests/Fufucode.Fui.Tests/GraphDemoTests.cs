@@ -214,7 +214,7 @@ internal static class GraphDemoTests
         var current = scene.FindBounds(app.FocusedId!) ?? throw new Exception("焦点必须在当前场景里");
         app.Key(new ConsoleKeyInfo('\0', ConsoleKey.RightArrow, false, false, false));
         Require(app.FocusedId is not null, "右移后仍有焦点");
-        var next = scene.FindBounds(app.FocusedId) ?? throw new Exception("焦点目标必须在当前场景里");
+        var next = scene.FindBounds(app.FocusedId!) ?? throw new Exception("焦点目标必须在当前场景里");
         Require(next.CenterX > current.CenterX || next.CenterY != current.CenterY, "右移不应停在原地或反向");
         app.Key(new ConsoleKeyInfo('\0', ConsoleKey.Escape, false, false, false));
         Require(!app.FocusMode, "Esc 先退出焦点模式");

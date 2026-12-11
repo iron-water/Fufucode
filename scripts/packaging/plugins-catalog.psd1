@@ -149,6 +149,21 @@
             Keep = @()
         }
         @{
+            Id = 'tool.headless-ui'
+            Project = 'ext/headless-ui/Fufucode.HeadlessUi.csproj'
+            Dll = 'Fufucode.HeadlessUi.dll'
+            HostProgram = $true
+            StageSubdir = 'ext/tool.headless-ui'
+            BundledInNativeSetup = $false
+            AlsoDistZip = $true
+            Keep = @(
+                'Fufucode.HeadlessUi.exe'
+                'Fufucode.HeadlessUi'
+                'Fufucode.HeadlessUi.runtimeconfig.json'
+                'Avalonia.Headless.dll'
+            )
+        }
+        @{
             Id = 'preview.enhanced'
             Project = 'ext/enhanced-preview.local/Fufucode.Extensions.EnhancedPreview.csproj'
             Dll = 'Fufucode.Extensions.EnhancedPreview.dll'
@@ -156,7 +171,6 @@
             BundledInNativeSetup = $false
             AlsoDistZip = $false
             LocalOnly = $true
-            RidPublish = $true
             Keep = @()
         }
     )

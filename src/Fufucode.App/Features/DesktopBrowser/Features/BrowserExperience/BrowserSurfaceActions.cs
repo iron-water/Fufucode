@@ -69,8 +69,8 @@ internal static class BrowserSurfaceActions
             Stop => vm.CanStop ? null : "当前没有正在进行的加载。",
             CopyAddress => string.IsNullOrWhiteSpace(vm.ActiveTab.NavigationAddress) ? "当前没有可复制的真实地址。" : null,
             OpenExternal => string.IsNullOrWhiteSpace(vm.ActiveTab.NavigationAddress) ? "当前没有可外部打开的地址。" : null,
-            DevTools => view.HostForTabForTesting(vm.ActiveTab).IsReady ? null : "浏览器运行时尚未就绪。",
-            Find => view.HostForTabForTesting(vm.ActiveTab).PageFindAvailable ? null : "当前 WebView2 运行时不支持页内查找。",
+            DevTools => view.HostFor(vm.ActiveTab).IsReady ? null : "浏览器运行时尚未就绪。",
+            Find => view.HostFor(vm.ActiveTab).PageFindAvailable ? null : "当前 WebView2 运行时不支持页内查找。",
             _ => null,
         };
     }

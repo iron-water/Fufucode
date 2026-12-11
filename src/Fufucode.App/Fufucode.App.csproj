@@ -10,7 +10,7 @@
     <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
     <!-- G 品牌资产：exe 图标直接引用 assets/（只链接，不复制进 src） -->
     <ApplicationIcon>..\..\assets\icon\fufucode.ico</ApplicationIcon>
-    <!-- E1 内置浏览器：WebView2 SDK 版本。许可证 BSD-3-Clause，解压体积 58 MB，三项详见 docs/archive/progress/progress-e.md。 -->
+    <!-- E1 内置浏览器：WebView2 SDK 版本（BSD-3-Clause）。 -->
     <WebView2Version>1.0.4258.31</WebView2Version>
   </PropertyGroup>
 
@@ -64,14 +64,8 @@
     <AvaloniaResource Include="..\..\assets\icon\fufucode.ico" Link="Assets\Brand\fufucode.ico" />
     <AvaloniaResource Include="..\..\assets\icon\icon-256.png" Link="Assets\Brand\icon-256.png" />
     <AvaloniaResource Include="..\..\assets\icon\icon-small-32.png" Link="Assets\Brand\icon-small-32.png" />
-    <AvaloniaResource Include="..\..\assets\empty\conversation-light@2x.png" Link="Assets\Brand\empty\conversation-light@2x.png" />
-    <AvaloniaResource Include="..\..\assets\empty\conversation-dark@2x.png" Link="Assets\Brand\empty\conversation-dark@2x.png" />
-    <AvaloniaResource Include="..\..\assets\empty\extensions-light@2x.png" Link="Assets\Brand\empty\extensions-light@2x.png" />
-    <AvaloniaResource Include="..\..\assets\empty\extensions-dark@2x.png" Link="Assets\Brand\empty\extensions-dark@2x.png" />
     <AvaloniaResource Include="..\..\assets\empty\interrupted-light@2x.png" Link="Assets\Brand\empty\interrupted-light@2x.png" />
     <AvaloniaResource Include="..\..\assets\empty\interrupted-dark@2x.png" Link="Assets\Brand\empty\interrupted-dark@2x.png" />
-    <AvaloniaResource Include="..\..\assets\empty\error-light@2x.png" Link="Assets\Brand\empty\error-light@2x.png" />
-    <AvaloniaResource Include="..\..\assets\empty\error-dark@2x.png" Link="Assets\Brand\empty\error-dark@2x.png" />
     <AvaloniaResource Include="..\..\assets\titlebar\light\*@2x.png" Link="Assets\Brand\titlebar\light\%(Filename)%(Extension)" />
     <AvaloniaResource Include="..\..\assets\titlebar\dark\*@2x.png" Link="Assets\Brand\titlebar\dark\%(Filename)%(Extension)" />
   </ItemGroup>

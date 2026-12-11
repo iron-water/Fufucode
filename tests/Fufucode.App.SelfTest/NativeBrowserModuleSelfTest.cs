@@ -77,8 +77,8 @@ internal static class NativeBrowserModuleSelfTest
         browser.ViewModel.NavigateCommand.Execute(null);
         await Until(() => browser.ViewModel.DocumentTitle == "LOOPBACK_TAB_OK");
         await Task.Delay(200);   // 让两个 renderer 的标题回写收敛，避免采样瞬间的假失败
-        var hostA = browser.HostForTabForTesting(tabA);
-        var hostB = browser.HostForTabForTesting(tabB);
+        var hostA = browser.HostFor(tabA);
+        var hostB = browser.HostFor(tabB);
         Check(browser.HostCountForTesting == 2 && !ReferenceEquals(hostA, hostB), "Each tab owns its own native host instance");
         Check(hostA.ControllerCreateCountForTesting == 1 && hostB.ControllerCreateCountForTesting == 1,
             "Each tab created exactly one real WebView2 controller");
@@ -266,7 +266,7 @@ internal static class NativeBrowserModuleSelfTest
         // 独立页签直接导航到 attachment URL：这是最可靠的 DownloadStarting 触发方式，且不影响其他页签。
         browser.ViewModel.NewTabCommand.Execute(null);
         var downloadTab = browser.ViewModel.ActiveTab;
-        var downloadHost = browser.HostForTabForTesting(downloadTab);
+        var downloadHost = browser.HostFor(downloadTab);
         await downloadHost.EnsureCoreAsync();
         await Until(() => downloadHost.IsReady);
         var downloadDir = Path.Combine(root, "downloads");
@@ -363,7 +363,7 @@ internal static class NativeBrowserModuleSelfTest
 
         // ---- 8. 停靠区往返（同一窗口内移动不重建 controller） ----
         var freshTab = browser.ViewModel.ActiveTab;
-        var freshHost = browser.HostForTabForTesting(freshTab);
+        var freshHost = browser.HostFor(freshTab);
         freshTab.AddressText = file;
         freshTab.NavigateCommand.Execute(null);
         await Until(() => freshHost.IsReady && freshTab.DocumentTitle == "NATIVE_MODULE_OK");

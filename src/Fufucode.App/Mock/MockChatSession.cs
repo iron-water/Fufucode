@@ -260,8 +260,7 @@ public sealed class MockChatSession : IChatSession, IPromptSteering, IPresentati
 
     private IReadOnlyList<MessageBlock> PlayLongConversationMessage(string messageId)
     {
-        const string body = "当前进度：M2 界面部分由 mock 数据驱动，外壳与时间线已可用。" +
-                            "真实链路要等 M2 集成轨道 A 的 Core 之后才能验证。这是长会话压力演示消息。";
+        const string body = "当前会话处于 `--mock` 演示模式：未连接真实 FUMO 运行时，用于演示时间线与长会话滚动压测。";
         Raise(new SessionEvent.MessageStarted(messageId, MessageRole.Assistant, MockScenario.Model, 1));
         Raise(new SessionEvent.BlockStarted(messageId, 0, MessageBlockKind.Text, null, null));
         Raise(new SessionEvent.TextAppended(messageId, 0, body));

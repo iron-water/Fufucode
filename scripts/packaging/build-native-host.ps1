@@ -7,7 +7,7 @@ with content-addressed caching under <MainRepoRoot>/tmp/native-host-cache.
 param(
     [Parameter(Mandatory = $true)][ValidateSet('cli', 'app', 'fui', 'host')][string]$Role,
     [Parameter(Mandatory = $true)][string]$Destination,
-    [string]$AppVersion = '1.4.0',
+    [string]$AppVersion = '',
     [string]$ProductName = 'Fufucode',
     [string]$InternalName = ''
 )
@@ -32,6 +32,9 @@ if ([string]::IsNullOrWhiteSpace($InternalName)) {
 $isGui = ($Role -eq 'app')
 $allowCurrent = ($Role -in @('fui', 'host'))
 
+if ([string]::IsNullOrWhiteSpace($AppVersion)) {
+    $AppVersion = Resolve-RepoDefaultVersion -RepoRoot $root
+}
 $ver = ConvertTo-VersionParts -AppVersion $AppVersion
 $numeric = $ver.Csv
 $numericString = $ver.Text

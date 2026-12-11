@@ -15,16 +15,16 @@
 #endif
 
 #ifndef VER_FILEVERSION_CSV
-#define VER_FILEVERSION_CSV         1,4,0,0
+#define VER_FILEVERSION_CSV         2,2,0,0
 #endif
 #ifndef VER_FILEVERSION_STR
-#define VER_FILEVERSION_STR         "1.4.0.0\0"
+#define VER_FILEVERSION_STR         "2.2.0.0\0"
 #endif
 #ifndef VER_PRODUCTVERSION_CSV
-#define VER_PRODUCTVERSION_CSV      1,4,0,0
+#define VER_PRODUCTVERSION_CSV      2,2,0,0
 #endif
 #ifndef VER_PRODUCTVERSION_STR
-#define VER_PRODUCTVERSION_STR      "1.4.0\0"
+#define VER_PRODUCTVERSION_STR      "2.2.0\0"
 #endif
 /* 实验性测试渠道传 "Fufucode Test"；正式渠道传 "Fufucode"。 */
 #ifndef VER_PRODUCT_NAME

@@ -22,7 +22,7 @@ Vim 模式可通过 `/settings vim` 或 `/settings` 的 `vim-mode` 持久开关�
 |---|---|
 | 连接模型提供商 | `/connect` 选择 Magpie、OpenAI Chat Completions、OpenAI Responses、Anthropic Messages 或自定义端点。Magpie 是普通网关入口，直接读取实时 `/v1/models`；Magpie 侧另有统一的 `fufu-magpie` 插件（合并管理 Fufucode 桌面端与 FUI），可让 Magpie 的 Agent 模型与思考等级写入 Fufucode 共享根 `settings.json`。手填端点可粘贴 `/v1` 或完整 `/chat/completions`、`/responses`、`/messages` 地址，有歧义时选择协议；模型目录不可用时仍可手填模型 ID。API Key 可直接存入 Windows Credential Manager，或输入 `env:NAME` 只引用环境变量。 |
 | 管理会话与内核 | `/new`（别名 `/clear`）新建；`/resume [ID\|all\|tree]` 搜索同项目或全部 FUMO 会话，传 `tree` 按父子分支树展开/折叠切换；`/rename [名称]` 改名（无参进入行内编辑）；`/fork [节点]` 从选中的用户消息分叉；`/move [路径]`（别名 `/mv`）移动到项目或文件夹；`/compact [force]` 压缩上下文；`/kernel [reload\|rollback]` 热重载新代前缀缓存或种子层回退上一代；`/context export [路径]` 导出 Markdown。切换后可找回本次打开期间原会话的未发草稿与附件。 |
-| 切模型、effort、能力与插件 | `/model` 从实际端点目录搜索选择并联动选择 effort。`/thinking`（别名 `/effort`，`Alt+T`）打开 6 档滑条+芯片弹窗修改推理等级；`/capabilities [skills\|mcp\|关键词]` 查看能力、动态来源状态和项目信任。`Tab` 按来源、`Shift+Tab` 按类型过滤，支持管理的条目按 `F2` 查看保存与移除操作。`skills` 视图按 `Enter` 插入可调用的 `/skill:<名称>`，`mcp` 视图列出服务器及其状态；`/plugins`（别名 `/ext`、`/plugin`）管理与桌面端共享 `ext/` 的插件生命周期、声明式设置与数据面板。 |
+| 切模型、effort、能力与扩展 | `/model` 从实际端点目录搜索选择并联动选择 effort。`/thinking`（别名 `/effort`，`Alt+T`）打开 6 档滑条+芯片弹窗修改推理等级；`/capabilities [skills\|mcp\|关键词]` 查看能力、动态来源状态和项目信任。`Tab` 按来源、`Shift+Tab` 按类型过滤，支持管理的条目按 `F2` 查看保存与移除操作。`skills` 视图按 `Enter` 插入可调用的 `/skill:<名称>`，`mcp` 视图列出服务器及其状态；`/extensions`（别名 `/ext`）管理与桌面端共享 `ext/` 的扩展生命周期、声明式设置与数据面板。 |
 | 在运行中补充输入 | 默认方案下 `Ctrl+Enter` 插话、`Shift+Enter` 排队；“Enter 发送”方案下直接 Enter 插话、`Ctrl+Enter` 排队。也可显式使用 `/steer [文本]`（无参行内编辑）、`/queue [文本]`；`Alt+↑` 撤回排队消息；草稿在服务端 ack 前保留，失败时显示真实错误。 |
 | 查看与控制子代理 / 后台作业 | 状态栏显示运行中的子代理数量；`/jobs` 在同一面板分「后台 Shell」、「子代理运行中」与「子代理已完成/取消/未知」展示 `FuiAgentActivitySnapshot` 作业事件与后台 `run_command` 命令，支持关键词检索、新事件实时刷新与重开会话自动恢复持久化线程；FUMO 会话支持 `F2`/`Ctrl+R` 后台恢复续跑、`F3`/`Ctrl+X` 单作业取消（保留上下文）以及 `/jobs resume|stop <jobId>`，无控制事实源的会话明确标为不可用。 |
 | 浏览项目、Diff 与附件 | `/diff [路径\|review]` 无参列出工作区 Git 变更列表，传 `review` 输出概览，传 `<路径>` 查看着色 unified diff。`/attach [路径\|preview [路径]\|detach [路径]]`（或 `@路径` + `Tab`）浏览并附加项目文本/图片、本机预览文本或图片（含 SIXEL/半块），≥2 附件时 `/attach detach` 打开批量复选框移除弹窗；`/paste` 或 `Alt+V` 直接粘贴 Windows 剪贴板图片。`/context` 统一展示模型、窗口、已报告 Token（`usage`）、统计（`stats`）、详情（`info`）、附件、队列、计划与工具索引，未知值保持未知，绝不按字符估算 token。每回合最多 4 个附件、合计 10 MiB，单个文本文件最多 64 KiB。 |
@@ -30,7 +30,7 @@ Vim 模式可通过 `/settings vim` 或 `/settings` 的 `vim-mode` 持久开关�
 
 Magpie 默认网关是 `http://127.0.0.1:3425/v1`。Magpie Agents 页面选中 Fufucode（别名 `fui`/`fufu`/`fumo`）后，直接正常启动 Fufucode 桌面端或 `fui` 即可；本机回环网关使用 Magpie 的本地 key（`magpie-fufucode`），不需要特殊环境变量或 shell wrapper。远端网关仍要求 Windows Credential Manager 或 `MAGPIE_API_KEY`。Fufucode 只调用标准 `/v1` 接口，不修改 Magpie 的第三方插件、路由或账户配置；Magpie 侧集成源码同步维护在 `ext/fufu-magpie/`（公开仓库 `iron-water/fufu-magpie`）。
 
-大纲在流式输出期间按节流刷新，选项身份使用稳定行位置，追加内容不会把当前选择指向另一条消息。复制成功显示 Unicode 字符数和 UTF-8 字节数，失败显示系统剪贴板原因；复制是本地操作，不发送消息、不改会话。FUI 不发射 OSC 52：终端协议没有可靠完成回执，无法证明远端剪贴板真的写入，因此不在失败时伪装成功。
+大纲在流式输出期间按节流刷新，选项身份使用稳定行位置，追加内容不会把当前选择指向另一条消息。复制成功显示 Unicode 字符数和 UTF-8 字节数，本地剪贴板写入失败时会明确提示原因，同时也会向支持终端发射 OSC 52 剪贴板序列；复制是本地操作，不发送消息、不改会话。
 
 ### Markdown 呈现
 
@@ -57,7 +57,7 @@ FUI 使用独立设置文件 `<data root>/fui/settings.json`，不读写 GUI 与
 在支持 SIXEL 的终端（含 Windows Terminal 1.22+、xterm.js SIXEL 等）中，FUI 直接以透明背景、240 色中位切分 + Floyd-Steinberg 抖动的方式渲染位图与矢量图，无需离开终端：
 
 - **输入与历史**：`/attach`、`@`、`/paste`、`Alt+V`、`/attach preview` 与 `/context` 会立即显示缩略图或大图；已发送的用户消息及 `--continue` / `/resume` 恢复的会话历史（含原生 `.assets`）都会直接渲染对应图片。模型原生支持 `PNG` / `JPEG` / `WebP` / `GIF` 时按原样发送，其余已解码格式会在发送前自动无损转码为 `PNG`。
-- **AI 回复与工具输出**：自动识别并渲染 Markdown `![alt](路径)`、HTML `<img src="...">` 以及内联 `data:image/...`（Base64 与 URL 编码 SVG）；流式输出未闭合的 `data:image/...` 会折叠为 `[图片加载中：…]`，不刷屏泄露原始 Base64。仅读取项目内且安全中心放行的路径；绝不发起远程 HTTP 拉取（`http://`/`https://` 显示 `[外链图片：…]`），越界路径、`.git`、符号链接和代码块内的图片语法保持原文。
+- **AI 回复与工具输出**：自动识别并渲染 Markdown `![alt](路径)`、HTML `<img src="...">` 以及内联 `data:image/...`（Base64 与 URL 编码 SVG）；流式输出未闭合的 `data:image/...` 会折叠为 `[图片加载中：…]`，不刷屏泄露原始 Base64。本地图片仅读取项目内且安全策略放行的路径；外链 `http://` / `https://` 图片按本地缓存与策略异步拉取，越界路径、`.git`、符号链接和代码块内的图片语法保持原文。
 - **支持格式**：
   - **内置光栅 / 矢量**：`PNG` / `APNG`、`JPEG`（含 EXIF 方向校正）、`WebP`、`GIF`、`BMP` / 无头 `DIB`、`ICO`、`CUR`、`WBMP`、`SVG` / `SVGZ`（加载前做 XML 安全审计：拒绝 `<!ENTITY`、`<script>`、`<foreignObject>`、`on*` 及外部 `href`/`src`/`url(...)`）。
   - **内置纯 C# 解码**：`QOI`、`TGA`（未压缩 / RLE、8/15/16/24/32 位）、`Netpbm`（`PBM`/`PGM`/`PPM`/`PNM`/`PAM`，P1–P7，8/16 位）、`Farbfeld`（`.ff`）、`Radiance HDR`（`.hdr`，未压缩 / RLE，Reinhard 色调映射）。
@@ -93,12 +93,9 @@ x = \frac{-b \pm \sqrt{b^2-4ac}}{2a}
 dotnet run --project src/Fufucode.Fui -- --project C:\work\demo
 dotnet run --project tests/Fufucode.Fui.Tests
 dotnet run --project src/Fufucode.Fui -- --graph-demo      # 终端画布技术验证 Demo（隐藏命令）
-pwsh scripts/packaging/publish-fui.ps1          # 可选，自包含，不改 App/CLI 安装
-pwsh fucode/tests/fui-install-layout.ps1        # 检查 fui\fui.exe、PATH、旧 cli\fui.exe 迁移
+pwsh scripts/packaging/publish-fui.ps1 -SharedRuntime        # 可选，共享 cli/dotnet 发布
 ```
 
-`--graph-demo` 是 AutoDev/Graph 工作台的终端复刻技术验证（不进会话、不读真实项目），
-用法、量测数据、复刻程度对照与结论见 [`src/Fufucode.Fui/GraphDemo/REPORT.md`](GraphDemo/REPORT.md)；
-`--bench` 与 `--capture` 是无终端模式（量测／导出截图）。
+`--graph-demo` 是 AutoDev/Graph 工作台的终端复刻技术验证（不进会话、不读真实项目），`--bench` 与 `--capture` 是无终端模式（量测／导出截图）。
 
-默认 Windows 构建位置为 `out/fui/win-x64/fui.exe`。本机安装版位于独立的 `C:\CustomPrograms\Fufucode\fui\fui.exe`，不在底层 CLI 的 `cli` 目录；`pwsh fucode/publish-local.ps1 -Configuration Release -SelfContained -FuiOnly` 会创建 `fui` 目录、原子替换文件、迁移旧 `cli\fui.exe`，并把 `fui` 目录加入用户 PATH 且排在 `cli` 前；已打开的终端需重开才会读到新 PATH。单文件仍可复制到其它目录便携运行；Magpie 集成不由 `fui.exe` 携带。需要可交互的 VT 终端，建议 Windows Terminal。
+默认可配合 `scripts/packaging/publish-fui.ps1` 构建共享运行时（`-SharedRuntime`）或独立单文件分发，便携拷贝亦可直接运行；需要可交互的 VT 终端，建议 Windows Terminal。

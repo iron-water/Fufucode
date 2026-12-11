@@ -1,18 +1,17 @@
-param(
+﻿param(
     [Parameter(Mandatory = $true)][string]$AppVersion,
     [Parameter(Mandatory = $true)][string]$OutName,
-    # 双渠道：默认全量渠道（Fufucode.iss + out/build）；原生渠道传 Fufucode-Native.iss + out/build-native。
-    [string]$IssName = 'Fufucode.iss',
+    [string]$IssName = 'Fufucode-Native.iss',
     [string]$PackageRoot,
     # 原生渠道的载荷目录名（相对 out/）；框架依赖瘦身版用 build-native-slim。
     [string]$PayloadRoot,
-    # 原生渠道的清单文件名与全量渠道不同，且由 package-native.ps1 提前写好，因此跳过热渠道专用的清单重写。
+    # 清单文件由 package-native.ps1 提前写好时跳过默认写清单步骤。
     [switch]$NoManifest
 )
 
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
-if ([string]::IsNullOrWhiteSpace($PackageRoot)) { $PackageRoot = Join-Path $root 'out/build' }
+if ([string]::IsNullOrWhiteSpace($PackageRoot)) { $PackageRoot = Join-Path $root 'out/build-native' }
 . (Join-Path $PSScriptRoot 'resolve-iscc.ps1')
 $iscc = Resolve-InnoCompiler
 $iss = Join-Path $root "scripts/packaging/$IssName"

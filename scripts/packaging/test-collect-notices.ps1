@@ -1,6 +1,7 @@
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $root = Join-Path $repo ('tmp/notices-test-' + [Guid]::NewGuid().ToString('N'))
+try {
 $cache = Join-Path $root 'cache'
 New-Item -ItemType Directory -Force -Path (Join-Path $cache 'runtime/1.0') | Out-Null
 Set-Content -LiteralPath (Join-Path $cache 'runtime/1.0/LICENSE.txt') -Value 'fixture license, not product licensing' -Encoding UTF8
@@ -38,4 +39,6 @@ $cacheWriteRejected = $false
 try { & (Join-Path $PSScriptRoot 'collect-notices.ps1') -Destination (Join-Path $cache 'forbidden-output') -AssetsFiles @($assetsFile) } catch { $cacheWriteRejected = $_.Exception.Message -match 'read-only' }
 if (-not $cacheWriteRejected -or (Test-Path -LiteralPath (Join-Path $cache 'forbidden-output'))) { throw 'Cache output was not rejected before writing.' }
 Write-Output 'PASS: runtime-only selection, deduplication, exact bytes, missing notices, escaping-path and source-write rejection'
-Write-Output "Evidence: $root"
+} finally {
+    if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue }
+}

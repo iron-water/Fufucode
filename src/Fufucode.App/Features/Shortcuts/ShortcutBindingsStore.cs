@@ -7,9 +7,6 @@ using System.Text.Json.Nodes;
 
 namespace Fufucode.App.Features.Shortcuts;
 
-/// <summary>单个动作的用户绑定记录。序列化进 keybindings.json 的绑定表。</summary>
-public sealed record ShortcutBindingEntry(string ActionId, string[] Gestures);
-
 /// <summary>
 /// keybindings.json 的内存模型。只存用户改动过的动作：
 /// 未出现的动作 = 沿用产品默认。保存以版本号为界，未知版本拒绝加载。

@@ -185,7 +185,6 @@ public partial class MainWindow : IMainWindowShell
     internal void OpenNotificationCenterOverlay() => Overlays.OpenNotificationCenterOverlay();
     public string PerfDiagnosticLine => Performance.PerfDiagnosticLine;
     internal void RenderOverview() => SessionsOverview.Render();
-    internal Task SwitchSessionForOverviewTestingAsync(string id) => SwitchSessionAsync(id);
     internal ShortcutManagerViewModel ShortcutsForTesting => Shortcuts.ShortcutsForTesting;
     internal Control SideChatHostForTesting => SideChat.SideChatHostForTesting;
     private void StartupOpenOther_Click(object? sender, RoutedEventArgs e) => Startup.StartupOpenOther_Click(sender, e);

@@ -145,9 +145,6 @@ public static class SettingsNavCatalog
     public static SettingsNavDefinition? Find(string id) =>
         All.FirstOrDefault(item => string.Equals(item.Id, id, StringComparison.Ordinal));
 
-    public static SettingsSubPageDefinition? FindSubPage(string id) =>
-        SubPages.FirstOrDefault(item => string.Equals(item.Id, id, StringComparison.Ordinal));
-
     /// <summary>目录中的原始层级；未知 id 返回 null。</summary>
     public static SettingsNavTier? TierOf(string id) => Find(id)?.Tier;
 }

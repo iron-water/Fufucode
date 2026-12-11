@@ -25,15 +25,3 @@ public sealed class AvaloniaClipboardService : IClipboardService
         return clipboard is null ? Task.CompletedTask : clipboard.SetTextAsync(text);
     }
 }
-
-/// <summary>不访问真实剪贴板的实现（自测用）：记录最后一次复制的文本。</summary>
-public sealed class RecordingClipboardService : IClipboardService
-{
-    public string? LastCopied { get; private set; }
-
-    public Task SetTextAsync(string text)
-    {
-        LastCopied = text;
-        return Task.CompletedTask;
-    }
-}

@@ -34,6 +34,7 @@
     <ProjectReference Include="..\ext\diagram-plantuml\Fufucode.Extensions.DiagramPlantUml.csproj" ReferenceOutputAssembly="false" Private="false" />
     <ProjectReference Include="..\ext\diagram-drawio\Fufucode.Extensions.DiagramDrawio.csproj" ReferenceOutputAssembly="false" Private="false" />
     <ProjectReference Include="..\ext\reverse-lab\Fufucode.Extensions.ReverseLab.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <ProjectReference Include="..\ext\headless-ui\Fufucode.HeadlessUi.csproj" ReferenceOutputAssembly="false" Private="false" />
   </ItemGroup>
 
   <Target Name="WritePluginOutputMap" AfterTargets="Build" Condition="'$(PluginOutputMapFile)' != ''">

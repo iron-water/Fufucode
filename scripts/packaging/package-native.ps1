@@ -2,11 +2,9 @@
 PKG-1 原生安装包渠道（零 Node / 零 Pi 运行时的极简 Setup 构建）。
 
 范围与边界：
-  - 发布 App、CLI、FUI 与两款随包插件，共享一份 .NET 11 运行时；
-  - 不打包 runtime/node、runtime/pi、extensions/fufucode-bridge、notices 与 Pi 启动脚本；
-  - 产物：out/FufucodeNative.zip + out/Fufucode-Native-Setup.exe + integrity-native.sha256.json；
-  - 全量渠道（scripts/packaging/package.ps1 + Fufucode.iss 的 Fufucode.zip / Fufucode-<版本>-setup.exe）
-    保持独立，本脚本不删除也不依赖其产物。
+  - 发布 App、CLI、FUI、FumoHost 与随包扩展，共享一份 .NET 11 运行时；
+  - 不打包 runtime/node、runtime/pi、extensions/fufucode-bridge 与外部代理脚本；
+  - 产物：out/FufucodeNative.zip + out/Fufucode-Native-Setup.exe + integrity-native.sha256.json。
 
 设计理由：自有 FUMO 原生内核（纯 C# 实现）是唯一后端，不需要 Node 或外部 agent 运行时。
 #>
@@ -99,9 +97,9 @@ if ($RuntimeIdentifier -like 'win-*') {
     if ($LASTEXITCODE -ne 0) { throw 'Fufucode launcher build failed.' }
 }
 
-# 解耦硬守卫：app/ 不得包含任何 CLI 入口或 Legacy 自动化程序集，cli/ 不得混入 App/Avalonia。
+# 解耦硬守卫：app/ 不得包含任何 CLI 入口或 coreclr，cli/ 不得混入 App/Avalonia。
 foreach ($forbiddenInApp in @('Fufucode.Cli.exe', 'Fufucode.Cli', 'Fufucode.Cli.dll', 'Fufucode.Cli.deps.json',
-        'Fufucode.Cli.runtimeconfig.json', 'Fufucode.Automation.Legacy.dll', 'coreclr.dll', 'libcoreclr.so')) {
+        'Fufucode.Cli.runtimeconfig.json', 'coreclr.dll', 'libcoreclr.so')) {
     if (Test-Path -LiteralPath (Join-Path $appDir $forbiddenInApp)) {
         throw "Decoupled app/ must not contain '$forbiddenInApp'."
     }
@@ -115,10 +113,10 @@ foreach ($forbiddenInCli in @('Fufucode.App.exe', 'Fufucode.App', 'Fufucode.App.
 # 共享运行时冒烟：CLI 必须通过 cli/dotnet（非系统 DOTNET_ROOT）正常启动。
 $cliProbeData = Join-Path ([IO.Path]::GetTempPath()) ('fufucode-cli-probe-' + [Guid]::NewGuid().ToString('N'))
 try {
-    $previousData = $env:FUFUCODE_DATA
+    $previousData = $env:FUFUCODE_DATA_ROOT
     $previousDotnet = $env:DOTNET_ROOT
     $previousDotnetX64 = $env:DOTNET_ROOT_X64
-    $env:FUFUCODE_DATA = $cliProbeData
+    $env:FUFUCODE_DATA_ROOT = $cliProbeData
     if (-not $FrameworkDependent) {
         if ($isWindowsTarget) {
             $env:DOTNET_ROOT = 'C:\fufucode-nonexistent-dotnet-probe'
@@ -133,7 +131,7 @@ try {
         throw "Packaged CLI failed to start on shared cli/dotnet runtime: $($cliProbe -join [Environment]::NewLine)"
     }
 } finally {
-    $env:FUFUCODE_DATA = $previousData
+    $env:FUFUCODE_DATA_ROOT = $previousData
     $env:DOTNET_ROOT = $previousDotnet
     $env:DOTNET_ROOT_X64 = $previousDotnetX64
     if (Test-Path -LiteralPath $cliProbeData) { Remove-Item -LiteralPath $cliProbeData -Recurse -Force -ErrorAction SilentlyContinue }
@@ -260,8 +258,8 @@ if ($RuntimeIdentifier -like 'win-*') {
 Write-Host "Writing launchers..."
 Set-Content -Path (Join-Path $packageRoot 'Fufucode.cmd') -Value '@echo off
 setlocal DisableDelayedExpansion
-set "FUFUCODE_DATA=%LocalAppData%\Fufucode"
-if not exist "%FUFUCODE_DATA%" mkdir "%FUFUCODE_DATA%"
+set "FUFUCODE_DATA_ROOT=%LocalAppData%\Fufucode"
+if not exist "%FUFUCODE_DATA_ROOT%" mkdir "%FUFUCODE_DATA_ROOT%"
 set "APP_DIR=%~dp0app"
 set "CLI_DIR=%~dp0cli"
 
@@ -286,8 +284,8 @@ exit /b %ERRORLEVEL%
 ' -Encoding Ascii
 
 Set-Content -Path (Join-Path $packageRoot 'Fufucode.ps1') -Value '$ErrorActionPreference = ''Stop''
-$Env:FUFUCODE_DATA = Join-Path $Env:LocalAppData ''Fufucode''
-$null = New-Item -ItemType Directory -Force $Env:FUFUCODE_DATA
+$Env:FUFUCODE_DATA_ROOT = Join-Path $Env:LocalAppData ''Fufucode''
+$null = New-Item -ItemType Directory -Force $Env:FUFUCODE_DATA_ROOT
 $component = if ($args.Count -eq 0) { ''app\Fufucode.App.exe'' } else { ''cli\Fufucode.Cli.exe'' }
 $exe = Join-Path $PSScriptRoot $component
 & $exe @args
@@ -315,6 +313,7 @@ Layout:
   cli/              lowest layer: Fufucode.Cli$(if (-not $FrameworkDependent) { ' + shared .NET 11 runtime (cli/dotnet)' } else { ' (framework-dependent)' })
   app/              desktop GUI (Fufucode.App, decoupled from CLI, shares cli/dotnet)
   fui/              terminal UI (fui, shares cli/dotnet)
+  host/             persistent FumoHost daemon (FumoHost, shares cli/dotnet)
   ext/              bundled plugin payloads shared by the hosts
   bin/              sh entries used by the links in ~/.local/bin
   share/            desktop icon
@@ -344,6 +343,7 @@ Layout:
   cli/              lowest layer: Fufucode.Cli + fufucode.exe$(if (-not $FrameworkDependent) { ' + shared .NET 11 runtime (cli/dotnet)' } else { ' (framework-dependent slim)' })
   app/              desktop GUI (shares cli/dotnet)
   fui/fui.exe       full-screen terminal UI; run fui in a new terminal after installing
+  host/FumoHost.exe persistent FumoHost daemon (shares cli/dotnet)
   ext/              bundled plugin payloads shared by the hosts
   integrity-native.sha256.json   SHA256 manifest of every shipped file
 
@@ -388,11 +388,12 @@ if (-not [string]::IsNullOrWhiteSpace($githubRepo)) { $buildInfo.githubRepositor
 $buildInfo | ConvertTo-Json -Depth 3 | Set-Content -Path (Join-Path $appDir 'build-info.json') -Encoding Utf8
 if (Test-Path -LiteralPath $cliDir) { $buildInfo | ConvertTo-Json -Depth 3 | Set-Content -Path (Join-Path $cliDir 'build-info.json') -Encoding Utf8 }
 $buildInfo | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $fuiPayload 'build-info.json') -Encoding Utf8
+$buildInfo | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $hostPayload 'build-info.json') -Encoding Utf8
 Write-Host "Build marker: channel=$buildChannel version=$AppVersion"
 
 Copy-Item -LiteralPath (Join-Path $root 'LICENSE'), (Join-Path $root 'THIRD-PARTY-NOTICES.md') -Destination $packageRoot
 $noticeRoot = Join-Path $packageRoot 'licenses'
-$assetFiles = @('Fufucode.App','Fufucode.Cli','Fufucode.Fui') | ForEach-Object { Join-Path $ArtifactsPath "obj/$_/project.assets.json" }
+$assetFiles = @('Fufucode.App','Fufucode.Cli','Fufucode.Fui','Fufucode.Daemon') | ForEach-Object { Join-Path $ArtifactsPath "obj/$_/project.assets.json" }
 & (Join-Path $PSScriptRoot 'collect-notices.ps1') -Destination $noticeRoot -AssetsFiles $assetFiles -RuntimeIdentifier $RuntimeIdentifier
 Copy-Item -LiteralPath (Join-Path $root 'assets/licenses/FUMO-RUNTIMES.txt') -Destination $noticeRoot
 
@@ -434,8 +435,6 @@ if ($RuntimeIdentifier -like 'win-*') {
 $distRoot = Join-Path $root 'out/ext'
 if (Test-Path -LiteralPath $distRoot) { Remove-Item -LiteralPath $distRoot -Recurse -Force }
 New-Item -ItemType Directory -Force $distRoot | Out-Null
-$sharedDistPool = Join-Path $distRoot '.shared-packages'
-New-Item -ItemType Directory -Force $sharedDistPool | Out-Null
 
 & (Join-Path $PSScriptRoot 'stage-plugins.ps1') -DistRoot $distRoot -DistOnly `
     -Configuration Release -RuntimeIdentifier $RuntimeIdentifier -ArtifactsPath $ArtifactsPath -AppVersion $AppVersion `

@@ -58,7 +58,7 @@ if [ "$src" != "$prefix" ]; then
     mv "$staging" "$prefix"
     rm -rf "$prefix.old.$$"
 fi
-chmod +x "$prefix/bin/fufucode" "$prefix/bin/fui" "$prefix/app/Fufucode.App" "$prefix/cli/Fufucode.Cli" "$prefix/fui/fui"
+chmod +x "$prefix/bin/fufucode" "$prefix/bin/fui" "$prefix/app/Fufucode.App" "$prefix/cli/Fufucode.Cli" "$prefix/fui/fui" "$prefix/host/FumoHost"
 
 mkdir -p "$bin_dir" "$(dirname "$desktop")" "$(dirname "$icon")"
 for name in fufucode fui; do

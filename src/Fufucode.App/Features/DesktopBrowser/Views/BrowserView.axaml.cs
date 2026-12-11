@@ -733,7 +733,6 @@ public partial class BrowserView : UserControl, IDisposable
     /// <summary>测试用：优先返回当前活动页签的宿主；已释放后返回最近一个真实宿主（不再新建）。</summary>
     internal BrowserViewHost HostForTesting =>
         _hosts.TryGetValue(_viewModel.ActiveTab.Id, out var host) ? host : _lastHost ?? HostFor(_viewModel.ActiveTab);
-    internal BrowserViewHost HostForTabForTesting(BrowserTab tab) => HostFor(tab);
     internal int HostCountForTesting => _hosts.Count;
     internal IReadOnlyList<BrowserTab> TabsForTesting => _viewModel.Tabs.ToList();
 
@@ -854,7 +853,7 @@ public partial class BrowserView : UserControl, IDisposable
         box.SelectAll();
     }
 
-    /// <summary>seam 上声明的 x:Name，D 轨据此用 TryPreviewFile 定位（见 docs/archive/progress/progress-e.md）。</summary>
+    /// <summary>XAML 中声明的浏览器控件 x:Name，Files 预览经 <see cref="TryPreviewFile"/> 定位它。</summary>
     public const string PreviewControlName = "PreviewBrowser";
 
     /// <summary>
@@ -880,7 +879,7 @@ public partial class BrowserView : UserControl, IDisposable
         return true;
     }
 
-    private BrowserViewHost HostFor(BrowserTab tab)
+    internal BrowserViewHost HostFor(BrowserTab tab)
     {
         if (_hosts.TryGetValue(tab.Id, out var existing)) return existing;
         var host = new BrowserViewHost();

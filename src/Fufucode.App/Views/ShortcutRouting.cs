@@ -18,8 +18,6 @@ internal sealed class ShortcutRouting(IMainWindowShell shell)
     internal ShortcutAction[] Actions { get; set; } = [];
     private string _shortcutActionSignature = "";
     internal ShortcutManagerViewModel ShortcutsForTesting => Manager;
-    internal bool RouteShortcutForTesting(Key key, KeyModifiers modifiers) =>
-        _shell.Overlays.HandleGlobalShortcut(new KeyEventArgs { Key = key, KeyModifiers = modifiers });
 
     internal void InitializeShortcuts()
     {

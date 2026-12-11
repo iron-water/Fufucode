@@ -84,10 +84,4 @@ public static class ShortcutRules
 
     private static bool HasNonShiftModifier(KeyModifiers modifiers) =>
         (modifiers & (KeyModifiers.Control | KeyModifiers.Alt | KeyModifiers.Meta)) != 0;
-
-    /// <summary>当前手势是否落在输入法组合确认键上（供录制器在组合期间忽略按键）。</summary>
-    public static bool IsImeCompositionKey(Key key) => ImeCompositionKeys.Contains(key);
-
-    /// <summary>当前手势是否属于终端自有键（供全局处理器让路判断）。</summary>
-    public static bool IsTerminalOwnedKey(Key key) => TerminalOwnedKeys.Contains(key);
 }

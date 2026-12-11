@@ -91,7 +91,7 @@ public sealed class WebView2BrowserUseBridge : BrowserUseBridge
             if (screenshot && (page.View.CurrentSettings.ScreenshotMode == "never" ||
                 (mode != "ask" && page.View.CurrentSettings.ScreenshotMode == "ask")))
                 return Error(action + " 被拒绝：截图策略已改变，请重新请求。");
-            var host = page.View.HostForTabForTesting(page.View.ViewModel.ActiveTab);
+            var host = page.View.HostFor(page.View.ViewModel.ActiveTab);
             if (requireReady && !host.IsReady) return Error(action + " 失败：浏览器运行时尚未就绪。");
             var result = await execute(page, host).WaitAsync(token);
             // 结果返回前也检查；导航命令本身会改变地址，由其执行前门禁保证。
@@ -139,13 +139,13 @@ public sealed class WebView2BrowserUseBridge : BrowserUseBridge
     }
 
     public override Task<string?> CallCdpAsync(string method, string parametersJson, CancellationToken cancellationToken = default) =>
-        AsNullable(RunAsync("browser_cdp", cancellationToken, async (_, host) =>
+        AsNullable(RunAsync(BrowserUseActionNames.CallCdp, cancellationToken, async (_, host) =>
             await host.CallDevToolsProtocolMethodAsync(method, parametersJson) ?? Error("浏览器运行时尚未就绪。"),
             fullCdp: true, forceApproval: true));
 
     // 任意 JavaScript 与 Runtime.evaluate 等价，必须同时拥有总开关、完整 CDP 和逐次批准。
     public override Task<string?> EvaluateAsync(string javaScript, CancellationToken cancellationToken = default) =>
-        AsNullable(RunAsync("browser_evaluate", cancellationToken, async (_, host) =>
+        AsNullable(RunAsync(BrowserUseActionNames.Evaluate, cancellationToken, async (_, host) =>
             await host.ExecuteScriptAsync(javaScript) ?? Error("浏览器运行时尚未就绪。"),
             fullCdp: true, forceApproval: true));
 
@@ -154,13 +154,13 @@ public sealed class WebView2BrowserUseBridge : BrowserUseBridge
     public override async Task<bool> NavigateAsync(string url, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(url)) return false;
-        var result = await RunAsync("browser_navigate", cancellationToken, (page, _) =>
+        var result = await RunAsync(BrowserUseActionNames.Navigate, cancellationToken, (page, _) =>
             Task.FromResult(page.View.NavigateFromAgent(url) ? "{\"navigated\":true}" : Error("导航被宿主拒绝。")), target: url, requireReady: false);
         return !IsErrorResult(result);
     }
 
     public override Task<string> ClickAsync(string selector, CancellationToken cancellationToken = default) =>
-        RunAsync("browser_click", cancellationToken, async (page, host) =>
+        RunAsync(BrowserUseActionNames.Click, cancellationToken, async (page, host) =>
         {
             var probe = await ScriptAsync(host,
                 "(function(sel){var el=document.querySelector(sel);if(!el)return {found:false};" +
@@ -185,7 +185,7 @@ public sealed class WebView2BrowserUseBridge : BrowserUseBridge
         });
 
     public override Task<string> TypeAsync(string selector, string text, bool clear, CancellationToken cancellationToken = default) =>
-        RunAsync("browser_type", cancellationToken, async (page, host) =>
+        RunAsync(BrowserUseActionNames.Type, cancellationToken, async (page, host) =>
         {
             var focused = await ScriptAsync(host,
                 "((sel,clear)=>{const el=document.querySelector(sel);if(!el||el.disabled||el.readOnly||el.type==='file'||" +
@@ -203,11 +203,11 @@ public sealed class WebView2BrowserUseBridge : BrowserUseBridge
         });
 
     public override Task<string> ScrollAsync(int deltaX, int deltaY, CancellationToken cancellationToken = default) =>
-        RunAsync("browser_scroll", cancellationToken, (_, host) => ScriptAsync(host,
+        RunAsync(BrowserUseActionNames.Scroll, cancellationToken, (_, host) => ScriptAsync(host,
             "(function(x,y){window.scrollBy({left:x,top:y,behavior:'instant'});return {scrollX:window.scrollX,scrollY:window.scrollY};})(" + deltaX + "," + deltaY + ")"));
 
     public override Task<string> HoverAsync(string selector, CancellationToken cancellationToken = default) =>
-        RunAsync("browser_hover", cancellationToken, async (page, host) =>
+        RunAsync(BrowserUseActionNames.Hover, cancellationToken, async (page, host) =>
         {
             var point = await PointerTargetAsync(host, selector);
             if (IsErrorResult(point)) return point;
@@ -229,7 +229,7 @@ public sealed class WebView2BrowserUseBridge : BrowserUseBridge
 
     public override Task<string> KeyAsync(string key, string? selector = null, bool ctrl = false, bool shift = false,
         bool alt = false, bool meta = false, CancellationToken cancellationToken = default) =>
-        RunAsync("browser_key", cancellationToken, async (page, host) =>
+        RunAsync(BrowserUseActionNames.Key, cancellationToken, async (page, host) =>
         {
             var normalized = key.Equals("Return", StringComparison.OrdinalIgnoreCase) ? "Enter" : key;
             var virtualKey = normalized switch
@@ -261,13 +261,13 @@ public sealed class WebView2BrowserUseBridge : BrowserUseBridge
         }, forceApproval: key.Equals("Enter", StringComparison.OrdinalIgnoreCase) || key.Equals("Return", StringComparison.OrdinalIgnoreCase));
 
     public override Task<string> SelectAsync(string selector, string value, CancellationToken cancellationToken = default) =>
-        RunAsync("browser_select", cancellationToken, (_, host) => ScriptAsync(host,
+        RunAsync(BrowserUseActionNames.Select, cancellationToken, (_, host) => ScriptAsync(host,
             "(function(sel,value){var el=document.querySelector(sel);if(!el)return {selected:false};el.focus();el.value=value;" +
             "el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));" +
             "return {selected:el.value===value,value:el.value};})(" + Ser(selector) + "," + Ser(value ?? string.Empty) + ")", "selected"));
 
     public override Task<string> WaitAsync(string selector, int timeoutMs, CancellationToken cancellationToken = default) =>
-        RunAsync("browser_wait", cancellationToken, async (page, host) =>
+        RunAsync(BrowserUseActionNames.Wait, cancellationToken, async (page, host) =>
         {
             var started = DateTime.UtcNow;
             var deadline = started.AddMilliseconds(Math.Clamp(timeoutMs <= 0 ? 5000 : timeoutMs, 100, 30000));
@@ -281,24 +281,24 @@ public sealed class WebView2BrowserUseBridge : BrowserUseBridge
                     return "{\"found\":true,\"elapsedMs\":" + (int)(DateTime.UtcNow - started).TotalMilliseconds + "}";
                 await Task.Delay(150, cancellationToken);
             }
-            return Error("browser_wait 超时：未出现匹配元素。");
+            return Error($"{BrowserUseActionNames.Wait} 超时：未出现匹配元素。");
         });
 
     public override Task<string> GetDomAsync(string? selector, int maxText, int maxHtml, CancellationToken cancellationToken = default) =>
-        RunAsync("browser_get_dom", cancellationToken, (_, host) => ScriptAsync(host,
+        RunAsync(BrowserUseActionNames.GetDom, cancellationToken, (_, host) => ScriptAsync(host,
             "(function(sel,maxText,maxHtml){var root=sel?document.querySelector(sel):document.body;if(!root)return {error:'missing'};" +
             "return {url:location.href,title:document.title,text:(root.innerText||'').slice(0,maxText),html:(root.outerHTML||'').slice(0,maxHtml)};})(" +
             (selector is null ? "null" : Ser(selector)) + "," + Math.Clamp(maxText <= 0 ? 8000 : maxText, 200, 50000) + "," +
             Math.Clamp(maxHtml <= 0 ? 20000 : maxHtml, 500, 200000) + ")"));
 
     public override Task<string> ScreenshotAsync(string? format = null, CancellationToken cancellationToken = default) =>
-        RunAsync("browser_screenshot", cancellationToken, async (_, host) =>
+        RunAsync(BrowserUseActionNames.Screenshot, cancellationToken, async (_, host) =>
             await host.CallDevToolsProtocolMethodAsync("Page.captureScreenshot", "{\"format\":\"" +
                 (string.Equals(format, "jpeg", StringComparison.OrdinalIgnoreCase) ? "jpeg" : "png") + "\"}") ?? Error("浏览器运行时尚未就绪。"),
             screenshot: true);
 
     public override Task<string> GetStateAsync(CancellationToken cancellationToken = default) =>
-        RunAsync("browser_get_state", cancellationToken, async (page, host) =>
+        RunAsync(BrowserUseActionNames.GetState, cancellationToken, async (page, host) =>
         {
             var rawTitle = await host.ExecuteScriptAsync("document.title");
             var title = rawTitle is null ? null : JsonSerializer.Deserialize<string>(rawTitle);

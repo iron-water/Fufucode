@@ -5,16 +5,14 @@ node_modules/
 # Python helper/test bytecode is generated locally.
 __pycache__/
 *.py[cod]
-# Pi 插件的本地载荷（可选 node.exe）；npm ci 生成物不入库。
-ext/backend-pi/runtime/node.exe
 *.user
 /logs/
 /tmp/
 /.dotnet/
 .vs/
 
-# 第三方参考仓库（独立克隆，不入库）
-reference/
+# 第三方参考仓库（仅锚定根目录，避免误屏蔽 assets/reference/）
+/reference/
 
 # F 轨道打包产物
 out/
@@ -22,7 +20,6 @@ out/
 # 工具与会话数据（不入库）
 .claude/
 .fufucode/
-.workbuddy/
 output/
 .playwright-mcp/
 

@@ -52,9 +52,14 @@ if ($SharedRuntime -and $isWindowsTarget) {
     $resolvedVersion = if (![string]::IsNullOrWhiteSpace($AppVersion)) { $AppVersion } else {
         (Get-Item -LiteralPath (Join-Path $output 'FumoHost.dll')).VersionInfo.ProductVersion.Split('+')[0]
     }
-    if ([string]::IsNullOrWhiteSpace($resolvedVersion)) { $resolvedVersion = '1.4.0' }
-    & (Join-Path $PSScriptRoot 'build-native-host.ps1') -Role host -Destination $exePath `
-        -AppVersion $resolvedVersion -ProductName 'FumoHost' -InternalName 'FumoHost.exe'
+    $buildHostArgs = @{
+        Role = 'host'
+        Destination = $exePath
+        ProductName = 'FumoHost'
+        InternalName = 'FumoHost.exe'
+    }
+    if (![string]::IsNullOrWhiteSpace($resolvedVersion)) { $buildHostArgs.AppVersion = $resolvedVersion }
+    & (Join-Path $PSScriptRoot 'build-native-host.ps1') @buildHostArgs
     if ($LASTEXITCODE -ne 0) { throw 'FumoHost native host build failed.' }
 }
 
