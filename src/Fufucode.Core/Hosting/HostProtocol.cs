@@ -193,7 +193,7 @@ public sealed record HostFrame(string Session, string Epoch, long Seq, string Ty
 
 public sealed record HostHello(int Protocol, string Client);
 
-public sealed record HostWelcome(int Protocol, string HostEpoch, int Pid, string DataRoot);
+public sealed record HostWelcome(int Protocol, string HostEpoch, int Pid, string DataRoot, bool IsElevated = false);
 
 public sealed record HostSessionInfo(string Id, string ProjectId, string ProjectPath, string? Name, string Backend,
     string? ParentSessionId = null);
@@ -223,7 +223,8 @@ public sealed record HostSubscribeResult(string Epoch, long Seq, HostSnapshot? S
 
 public sealed record HostLiveSession(string Id, SessionActivity Activity, int Subscribers, bool Busy);
 
-public sealed record HostStatus(string Epoch, int Pid, DateTimeOffset StartedAtUtc, IReadOnlyList<HostLiveSession> Sessions);
+public sealed record HostStatus(string Epoch, int Pid, DateTimeOffset StartedAtUtc, IReadOnlyList<HostLiveSession> Sessions,
+    bool IsElevated = false);
 
 /// <summary>
 /// <see cref="ExecutionMode"/> / <see cref="Model"/> / <see cref="ThinkingLevel"/> 为 null 时用会话默认；

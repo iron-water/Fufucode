@@ -134,6 +134,15 @@ public sealed class RemoteSession : IAsyncDisposable
     /// <summary>宿主数据根布局。</summary>
     public AppDataLayout Layout => _options.Layout;
 
+    /// <summary>当前所连 FumoHost 进程是否以管理员权限运行（断线重连后自动随新握手更新）。</summary>
+    public bool HostIsElevated => _client.Welcome.IsElevated;
+
+    /// <summary>当前所连 FumoHost 进程的 PID。</summary>
+    public int HostPid => _client.Welcome.Pid;
+
+    /// <summary>当前所连 FumoHost 实例的 Epoch。</summary>
+    public string HostEpoch => _client.Welcome.HostEpoch;
+
     public ChannelReader<RemoteUpdate> Updates => _updates.Reader;
 
     /// <summary>连接到（必要时拉起）宿主并订阅已有会话。</summary>

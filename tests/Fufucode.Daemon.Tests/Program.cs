@@ -1759,6 +1759,31 @@ await Case("ring: byte cap adapts to RAM, evicts oldest frames, and forces snaps
         $"续订点被字节预算淘汰后应返回快照（snapshot={resumed.Snapshot is not null}, replayed={resumed.Replayed}）");
 });
 
+await Case("elevation: HostWelcome, HostStatus and RemoteSession report host elevation accurately", async () =>
+{
+    var previous = HostElevation.IsElevatedOverrideForTesting;
+    try
+    {
+        HostElevation.IsElevatedOverrideForTesting = () => true;
+        await using var elevatedFixture = await Fixture.CreateAsync();
+        await using var client = await elevatedFixture.ConnectAsync("elev-probe");
+        Assert(client.Welcome.IsElevated, "HostWelcome.IsElevated 应反映高权限宿主");
+        var status = await client.RequestAsync<HostStatus>(HostProtocol.Ops.Status, null);
+        Assert(status.IsElevated, "HostStatus.IsElevated 应反映高权限宿主");
+
+        await using var remote = await RemoteSession.CreateAsync(
+            new RemoteSessionOptions(elevatedFixture.Layout, "elev-remote") { StartHost = false },
+            new HostCreateArgs(elevatedFixture.ProjectDirectory, Trust: true));
+        Assert(remote.HostIsElevated, "RemoteSession.HostIsElevated 应反映高权限宿主");
+        Assert(remote.HostPid == client.Welcome.Pid, "RemoteSession.HostPid 应与握手一致");
+        Assert(remote.HostEpoch == client.Welcome.HostEpoch, "RemoteSession.HostEpoch 应与握手一致");
+    }
+    finally
+    {
+        HostElevation.IsElevatedOverrideForTesting = previous;
+    }
+});
+
 Console.WriteLine($"Daemon tests: {passed} passed, {failed} failed");
 return failed == 0 ? 0 : 1;
 

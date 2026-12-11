@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Text.Json;
 using Fufucode.Core;
@@ -77,11 +78,13 @@ internal static class CliHostCommands
         }
 
         var running = status is not null;
+        var clientElevated = HostElevation.IsCurrentProcessElevated();
         if (json)
         {
             await output.WriteLineAsync(JsonSerializer.Serialize(new
             {
                 running,
+                clientElevated,
                 dataRoot = layout.Root,
                 executable,
                 logPath,
@@ -98,7 +101,11 @@ internal static class CliHostCommands
         await output.WriteLineAsync($"FumoHost ({layout.Root}): {(running ? "运行中" : "未运行")}");
         if (status is not null && endpoint is not null)
         {
+            var elevationNote = status.IsElevated != clientElevated
+                ? $"（与当前终端「{HostElevation.Label(clientElevated)}」权限不一致）"
+                : "（与当前终端一致）";
             await output.WriteLineAsync($"  PID={status.Pid}  Port={endpoint.Port}  Epoch={status.Epoch[..Math.Min(8, status.Epoch.Length)]}  Started={status.StartedAtUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss}");
+            await output.WriteLineAsync($"  权限：{HostElevation.Label(status.IsElevated)}{elevationNote}");
             await output.WriteLineAsync($"  活会话：{status.Sessions.Count}  活跃回合：{resources?.ActiveTurns ?? 0}  排队回合：{resources?.WaitingTurns ?? 0}");
             if (relay is not null)
                 await output.WriteLineAsync($"  浏览器网关：{(relay.Running ? $"{relay.BindAddress}:{relay.Port}（浏览器 {relay.Browsers.Count}）" : "未启动")}");
@@ -125,11 +132,12 @@ internal static class CliHostCommands
                 port = client.Endpoint.Port,
                 epoch = client.Welcome.HostEpoch,
                 dataRoot = client.Welcome.DataRoot,
+                isElevated = client.Welcome.IsElevated,
             }, PrettyJson));
         }
         else
         {
-            await output.WriteLineAsync($"FumoHost 运行中：PID={client.Welcome.Pid} Port={client.Endpoint.Port}");
+            await output.WriteLineAsync($"FumoHost 运行中：PID={client.Welcome.Pid} Port={client.Endpoint.Port} 权限={HostElevation.Label(client.Welcome.IsElevated)}");
         }
         return 0;
     }
@@ -174,11 +182,12 @@ internal static class CliHostCommands
                 pid = client.Welcome.Pid,
                 port = client.Endpoint.Port,
                 epoch = client.Welcome.HostEpoch,
+                isElevated = client.Welcome.IsElevated,
             }, PrettyJson));
         }
         else
         {
-            await output.WriteLineAsync($"FumoHost 已重启：PID={client.Welcome.Pid} Port={client.Endpoint.Port}");
+            await output.WriteLineAsync($"FumoHost 已重启：PID={client.Welcome.Pid} Port={client.Endpoint.Port} 权限={HostElevation.Label(client.Welcome.IsElevated)}");
         }
         return 0;
     }
@@ -192,6 +201,7 @@ internal static class CliHostCommands
         catch (HostUnavailableException) { return new("not_running", null); }
 
         var pid = client.Welcome.Pid;
+        var epoch = client.Welcome.HostEpoch;
         await using (client)
         {
             try
@@ -204,17 +214,25 @@ internal static class CliHostCommands
             }
         }
 
+        using var wait = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        wait.CancelAfter(TimeSpan.FromSeconds(15));
         try
         {
             using var proc = Process.GetProcessById(pid);
             if (!proc.HasExited)
-            {
-                using var wait = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                wait.CancelAfter(TimeSpan.FromSeconds(15));
                 await proc.WaitForExitAsync(wait.Token);
-            }
         }
-        catch (ArgumentException) { }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or Win32Exception)
+        {
+            // 普通权限客户端等待高权限宿主退出时可能抛出 Win32Exception，回退轮询端点文件。
+        }
+        while (!wait.IsCancellationRequested)
+        {
+            var current = HostEndpointFile.Read(layout);
+            if (current is null || current.Pid != pid || !string.Equals(current.Epoch, epoch, StringComparison.Ordinal))
+                break;
+            await Task.Delay(80, wait.Token);
+        }
         return new("stopped", pid);
     }
 

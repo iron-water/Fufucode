@@ -21,6 +21,7 @@ internal static class FuiCommands
         new("math-size", "调节公式渲染大小", "系统与设置", Argument: "[0.4..2.5|40%..250%|xs|sm|md|lg|xl|+|-|reset]", Picker: true),
         new("extensions", "扩展管理", "系统与设置", Argument: "[关键词|enable|disable|reset|retry|rescan|info] [id]", Picker: true),
         new("doctor", "终端与系统诊断", "系统与设置", Argument: "[terminal]"),
+        new("host", "FumoHost 宿主权限与重启", "系统与设置", Argument: "[status|restart [force]]"),
         new("update", "检查更新并热切换 FUI", "系统与设置", Argument: "[check|apply|relaunch|--from <归档>]"),
         // 会话与内核（7）
         new("new", "新建会话", "会话与内核", CommandKind.Session),

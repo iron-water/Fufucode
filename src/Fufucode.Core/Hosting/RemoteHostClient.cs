@@ -1,3 +1,5 @@
+using System.ComponentModel;
+using System.Diagnostics;
 using Fufucode.Core.BrowserRelay;
 using Fufucode.Core.Extensions;
 
@@ -136,4 +138,68 @@ public sealed class RemoteHostClient(RemoteSessionOptions options)
     public Task<HostSessionInfo> RenameSessionAsync(string sessionId, string name, bool userSet = true, CancellationToken ct = default) =>
         RemoteSession.QueryAsync<HostSessionInfo>(Options, HostProtocol.Ops.Rename,
             new HostRenameArgs(sessionId, name, userSet), ct);
+
+    /// <summary>
+    /// 优雅（或强制）停止当前数据根的 FumoHost 并立即以当前进程权限重新拉起新宿主；
+    /// 正在连接的 RemoteSession 会通过断线重连自动接管新宿主并恢复会话。
+    /// </summary>
+    public async Task<HostWelcome> RestartHostAsync(bool force = false, CancellationToken ct = default)
+    {
+        var layout = Options.Layout;
+        string? previousEpoch = null;
+        int? previousPid = null;
+        try
+        {
+            await using var existing = await FumoHostClient.ConnectAsync(layout, Options.ClientName + "-restart", ct)
+                .ConfigureAwait(false);
+            previousEpoch = existing.Welcome.HostEpoch;
+            previousPid = existing.Welcome.Pid;
+            try
+            {
+                await existing.RequestAsync(HostProtocol.Ops.Shutdown, new HostShutdownArgs(Force: force), ct)
+                    .ConfigureAwait(false);
+            }
+            catch (HostRequestException ex) when (string.Equals(ex.Error, "busy", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException("FumoHost 有运行中任务，拒绝平滑重启；请等待当前回合结束或使用 /host restart force 强制重启。", ex);
+            }
+        }
+        catch (HostUnavailableException)
+        {
+            // 宿主已不在运行，直接按当前进程权限启动。
+        }
+
+        if (previousPid is { } pid)
+            await WaitForHostExitAsync(layout, pid, previousEpoch, ct).ConfigureAwait(false);
+
+        await using var restarted = await HostLauncher.ConnectOrStartAsync(layout, Options.ClientName + "-restart",
+            Options.HostExecutable, cancellationToken: ct).ConfigureAwait(false);
+        return restarted.Welcome;
+    }
+
+    internal static async Task WaitForHostExitAsync(AppDataLayout layout, int pid, string? previousEpoch, CancellationToken ct)
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(TimeSpan.FromSeconds(15));
+        try
+        {
+            using var proc = Process.GetProcessById(pid);
+            if (!proc.HasExited)
+                await proc.WaitForExitAsync(limit.Token).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or Win32Exception)
+        {
+            // 普通权限客户端等待高权限 FumoHost 退出时，WaitForExitAsync 可能因跨完整性拒绝访问抛出 Win32Exception；
+            // 回退为轮询端点文件与进程存活状态。
+        }
+
+        while (!limit.IsCancellationRequested)
+        {
+            var current = HostEndpointFile.Read(layout);
+            if (current is null || current.Pid != pid ||
+                (!string.IsNullOrEmpty(previousEpoch) && !string.Equals(current.Epoch, previousEpoch, StringComparison.Ordinal)))
+                return;
+            await Task.Delay(80, limit.Token).ConfigureAwait(false);
+        }
+    }
 }

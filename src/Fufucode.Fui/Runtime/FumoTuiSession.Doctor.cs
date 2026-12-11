@@ -47,6 +47,12 @@ internal sealed partial class FumoTuiSession : IFuiDoctorSession
 
         var contextSummary = FormatContextSummary(((IFuiStatusProvider)this).ContextTokens, ContextWindow, endpointProbe.CatalogContextLength);
 
+        var clientElevated = HostElevation.IsCurrentProcessElevated();
+        var hostElevated = _remote.HostIsElevated;
+        var hostElevationStatus =
+            $"终端 {HostElevation.Label(clientElevated)} · 宿主 {HostElevation.Label(hostElevated)} (PID {_remote.HostPid})" +
+            (clientElevated != hostElevated ? " · ⚠ 权限不一致（/host restart 可对齐）" : " · 一致");
+
         totalSw.Stop();
         return new FuiDoctorLiveSnapshot(
             CollectedAt: collectedAt,
@@ -79,7 +85,8 @@ internal sealed partial class FumoTuiSession : IFuiDoctorSession
             BrowserRelayStatus: capabilityStats.BrowserRelay,
             DiagramAndMathStatus: capabilityStats.DiagramAndMath,
             GitStatus: gitStatus,
-            AppProxyUrl: appSettings.ProxyUrl);
+            AppProxyUrl: appSettings.ProxyUrl,
+            HostElevationStatus: hostElevationStatus);
     }
 
     private async Task<(HostRuntimeFacts? Facts, string? Error)> ProbeRuntimeFactsAsync(CancellationToken ct)

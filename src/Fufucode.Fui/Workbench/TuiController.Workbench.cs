@@ -79,7 +79,8 @@ internal sealed partial class TuiController
         int StrippedInvisibleCount = 0,
         ITuiSession? NewTab = null,
         string? NewTabId = null,
-        FuiRelaunchRequest? Relaunch = null);
+        FuiRelaunchRequest? Relaunch = null,
+        FuiHostElevationSnapshot? HostElevation = null);
     private sealed record Job(string Id, Task<Result> Task, CancellationTokenSource Lifetime, bool Cancellable)
     {
         public bool PreemptedByApproval { get; set; }
@@ -112,6 +113,8 @@ internal sealed partial class TuiController
             "rename-ai" => "AI 总结重命名",
             "attach-paste" => "读取粘贴附件",
             "settings-render-ext" => "更新图表渲染扩展",
+            "host-status" => "读取宿主权限状态",
+            "host-restart" => "重启 FumoHost",
             _ => "读取上下文"
         };
 
@@ -257,6 +260,8 @@ internal sealed partial class TuiController
             {
                 _status = "当前没有待撤回的排队/插话消息";
             }
+            if (result.HostElevation is { } hostElevation && !done.PreemptedByApproval)
+                ShowHostElevationDialog(hostElevation);
             if (result.File is { } file)
             {
                 if (_attachments.Count >= ProjectFiles.MaxAttachments && !_attachments.Any(x => SamePath(x.Path, file.Path)))
@@ -709,6 +714,7 @@ internal sealed partial class TuiController
             case "math-size": RunMathSizeCommand(argument); break;
             case "extensions": Extensions(argument); break;
             case "doctor": RunDoctorCommand(argument); break;
+            case "host": RunHostCommand(argument); break;
             case "update": RunUpdateCommand(argument); break;
             case "connect": Connect(argument); break;
             case "capabilities": Capabilities(argument); break;

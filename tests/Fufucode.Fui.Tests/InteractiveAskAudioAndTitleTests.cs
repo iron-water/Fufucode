@@ -4,6 +4,7 @@ using System.Threading.Channels;
 using Fufucode.App.Abstractions;
 using Fufucode.Core;
 using Fufucode.Core.Backend;
+using Fufucode.Core.Hosting;
 using Fufucode.Fui;
 
 namespace Fufucode.Fui.Tests;
@@ -20,6 +21,7 @@ internal static class InteractiveAskAudioAndTitleTests
         AskUserMouseDoubleClickTests();
         AskUserToolCardProjection();
         MutedGrayContrastAndNoDoubleDimming();
+        await HostElevationHeaderDialogAndRestartAsync();
     }
 
     private static void AudioSynthesizerProducesValidWavForAllPresets()
@@ -539,6 +541,79 @@ internal static class InteractiveAskAudioAndTitleTests
             $"TrueColor Quiet ink avoids ANSI SGR 2 double-dimming and uses crisp #A6B0BC (got {quietStyle.Replace("\x1b", "\\x1b")})");
     }
 
+    private static async Task HostElevationHeaderDialogAndRestartAsync()
+    {
+        var previousOverride = HostElevation.IsElevatedOverrideForTesting;
+        try
+        {
+            var layout = new TerminalLayout();
+            var baseView = new TuiView(@"C:\Projects\Fufucode", "s1", "m", "就绪", [], "", 0, 0, null);
+
+            // 1. Normal client + normal host -> no elevation badge.
+            var normalFrame = layout.Arrange(baseView with { ClientIsElevated = false, HostIsElevated = false }, 100, 20);
+            Require(!normalFrame.Rows[0].Text.Contains("宿主", StringComparison.Ordinal) &&
+                    !normalFrame.Rows[0].Text.Contains("管理员", StringComparison.Ordinal),
+                "matched normal terminal + normal host shows no elevation badge");
+
+            // 2. Admin client + normal host -> amber mismatch badge + clickable header zone.
+            var adminOnUserFrame = layout.Arrange(baseView with { ClientIsElevated = true, HostIsElevated = false }, 100, 20);
+            Require(adminOnUserFrame.Rows[0].Text.Contains("⚠ 宿主普通权限", StringComparison.Ordinal),
+                "admin terminal connected to normal host shows mismatch badge in header");
+            Require(adminOnUserFrame.Mouse?.HeaderZones?.Any(z => z.Action == "host-elevation") == true,
+                "mismatch header badge exposes clickable host-elevation action");
+            var adminOnUserNarrow = layout.Arrange(baseView with { ClientIsElevated = true, HostIsElevated = false }, 64, 20);
+            Require(adminOnUserNarrow.Rows[0].Text.Contains("⚠ 普通宿主", StringComparison.Ordinal),
+                "narrow terminal uses compact mismatch badge");
+
+            // 3. Normal client + admin host -> red caution badge.
+            var userOnAdminFrame = layout.Arrange(baseView with { ClientIsElevated = false, HostIsElevated = true }, 100, 20);
+            Require(userOnAdminFrame.Rows[0].Text.Contains("⚠ 宿主管理员", StringComparison.Ordinal),
+                "normal terminal connected to elevated host shows warning badge in header");
+
+            // 4. Admin client + admin host -> matched admin badge.
+            var bothAdminFrame = layout.Arrange(baseView with { ClientIsElevated = true, HostIsElevated = true }, 100, 20);
+            Require(bothAdminFrame.Rows[0].Text.Contains("⚡ 管理员", StringComparison.Ordinal),
+                "matched admin terminal + admin host shows active admin badge");
+
+            // 5. TuiController startup mismatch notice (emitted once per epoch), /host dialog, and restart trigger.
+            HostElevation.IsElevatedOverrideForTesting = () => true;
+            var session = new WaveDialogSession { HostIsElevated = false, HostPid = 4321, HostEpoch = "epoch-a" };
+            var ui = new TuiController(session, CancellationToken.None);
+            var noticeCount = ui.View().Lines.Count(l => l.Kind == "info" && l.Text.Contains("FumoHost 为普通用户权限", StringComparison.Ordinal));
+            Eq(1, noticeCount, "admin terminal on normal host emits one startup mismatch notice");
+
+            // Subsequent status events for the same epoch must not duplicate the notice.
+            session.Emit(new TuiEvent.Status("就绪", false));
+            ui.Update();
+            Eq(1, ui.View().Lines.Count(l => l.Kind == "info" && l.Text.Contains("FumoHost 为普通用户权限", StringComparison.Ordinal)),
+                "same host epoch does not duplicate elevation mismatch notice");
+
+            // /host opens dialog with live elevation snapshot and primary restart button.
+            Type(ui, "/host");
+            Submit(ui);
+            await WaitUntilAsync(() => { ui.Update(); return ui.ActiveDialog?.Id == "host-elevation"; });
+            Require(ui.ActiveDialog!.Buttons.Any(b => b.Id == "restart" && b.Primary),
+                "/host dialog promotes restart button when permissions mismatch");
+
+            // Confirming primary button restarts host (graceful) and aligns elevation.
+            ui.Key(new('\r', ConsoleKey.Enter, false, false, false), 20, 0);
+            await WaitUntilAsync(() => { ui.Update(); return session.RestartCalls == 1; });
+            Eq(false, session.LastRestartForce, "primary restart button uses graceful host restart");
+            Require(ui.View().Lines.Any(l => l.Text.Contains("已重启 FumoHost", StringComparison.Ordinal)),
+                "host restart reports completion notice");
+
+            // /host restart force passes force: true.
+            Type(ui, "/host restart force");
+            Submit(ui);
+            await WaitUntilAsync(() => { ui.Update(); return session.RestartCalls == 2; });
+            Eq(true, session.LastRestartForce, "/host restart force forwards force=true");
+        }
+        finally
+        {
+            HostElevation.IsElevatedOverrideForTesting = previousOverride;
+        }
+    }
+
     private static void Type(TuiController ui, string text)
     {
         foreach (var ch in text)
@@ -570,7 +645,7 @@ internal static class InteractiveAskAudioAndTitleTests
             throw new InvalidOperationException($"{message}: expected <{expected}>, got <{actual}>");
     }
 
-    private sealed class WaveDialogSession : ITuiSession, IFuiDialogSession, IFuiSessionTitleSession, IFuiSessionSyncSession, IFuiWorkbenchSession
+    private sealed class WaveDialogSession : ITuiSession, IFuiDialogSession, IFuiSessionTitleSession, IFuiSessionSyncSession, IFuiWorkbenchSession, IFuiStatusProvider, IFuiHostControlSession
     {
         private readonly Channel<TuiEvent> _events = Channel.CreateUnbounded<TuiEvent>();
         public string Project => @"C:\Projects\Fufucode";
@@ -581,6 +656,11 @@ internal static class InteractiveAskAudioAndTitleTests
         public string? SessionTitle { get; private set; }
         public int GenerateCalls { get; private set; }
         public bool UserLockedName { get; set; }
+        public bool? HostIsElevated { get; set; }
+        public int? HostPid { get; set; }
+        public string? HostEpoch { get; set; }
+        public int RestartCalls { get; private set; }
+        public bool LastRestartForce { get; private set; }
         public PiExtensionUiResponse? LastDialogResponse { get; private set; }
 
         public void Emit(TuiEvent ev) => _events.Writer.TryWrite(ev);
@@ -617,6 +697,25 @@ internal static class InteractiveAskAudioAndTitleTests
             Task.FromResult<IReadOnlyList<FuiChoice>>([]);
         public Task<FuiActionResult> ExecuteAsync(string command, string argument, CancellationToken ct) =>
             Task.FromResult(new FuiActionResult("ok"));
+        public Task<FuiHostElevationSnapshot> ReadHostElevationAsync(CancellationToken ct) =>
+            Task.FromResult(new FuiHostElevationSnapshot(
+                HostElevation.IsCurrentProcessElevated(),
+                HostIsElevated ?? false,
+                HostPid ?? 1000,
+                HostEpoch ?? "test-epoch",
+                LiveSessions: 1,
+                ActiveTurns: 0,
+                WaitingTurns: 0));
+        public Task<HostWelcome> RestartHostAsync(bool force, CancellationToken ct)
+        {
+            RestartCalls++;
+            LastRestartForce = force;
+            var elevated = HostElevation.IsCurrentProcessElevated();
+            HostIsElevated = elevated;
+            HostPid = 9000 + RestartCalls;
+            HostEpoch = $"epoch-restarted-{RestartCalls}";
+            return Task.FromResult(new HostWelcome(HostProtocol.Version, HostEpoch, HostPid.Value, @"C:\Data", elevated));
+        }
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 }

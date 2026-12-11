@@ -965,19 +965,22 @@ internal sealed class TerminalLayout
         var project = TerminalText.ProjectLabel(view.Project);
         var title = string.IsNullOrWhiteSpace(view.SessionTitle) ? "" : TerminalText.SingleLine(view.SessionTitle);
         var session = SessionLabel(view.Session);
-        var titleText = columns >= 52 && title.Length != 0 ? " · " + TerminalText.Clip(title, Math.Max(8, columns / 4)) : "";
-        var sessionText = columns >= 72 && session.Length != 0 ? "  #" + session : "";
+        var (elevationBadge, elevationInk) = ResolveHeaderElevationBadge(view, columns);
+        var elevationWidth = TerminalText.Width(elevationBadge);
         var showPanelToggles = columns >= 60;
         var toggleWidth = showPanelToggles ? 3 : 0; // "◧ ◨"
-        var reserved = brandWidth + toggleWidth +
+        var rightReserve = toggleWidth + (elevationWidth > 0 ? elevationWidth + (showPanelToggles ? 2 : 1) : 0);
+        var titleText = columns >= 52 && title.Length != 0 ? " · " + TerminalText.Clip(title, Math.Max(8, (columns - rightReserve) / 4)) : "";
+        var sessionText = columns >= 72 && session.Length != 0 ? "  #" + session : "";
+        var reserved = brandWidth + rightReserve +
             TerminalText.Width(titleText) + TerminalText.Width(sessionText) + (showPanelToggles ? 4 : 2);
         var pathLimit = Math.Max(1, columns - reserved);
         var path = TerminalText.Clip(project, pathLimit, tail: true);
         var left = brand + "  ▸ " + path + titleText + sessionText;
-        var fill = Math.Max(1, columns - TerminalText.Width(left) - toggleWidth);
+        var fill = Math.Max(1, columns - TerminalText.Width(left) - rightReserve);
 
-        var zoneList = new List<MouseZone>(8);
-        var spans = new List<StyledSpan>(12);
+        var zoneList = new List<MouseZone>(10);
+        var spans = new List<StyledSpan>(14);
         var col = 0;
 
         void AddSpan(string part, Ink ink, string? action = null)
@@ -999,18 +1002,39 @@ internal sealed class TerminalLayout
         if (col > projectStart) zoneList.Add(new(projectStart, col, "move"));
         if (titleText.Length != 0) AddSpan(titleText, Ink.Header, "rename");
         if (sessionText.Length != 0) AddSpan(sessionText, Ink.Quiet, "resume");
-        if (showPanelToggles)
+        if (elevationWidth > 0 || showPanelToggles)
         {
             AddSpan(new string(' ', fill), Ink.Quiet);
-            AddSpan("◧", view.SidePanel is not null ? Ink.Header : Ink.Quiet, "panel-left");
-            AddSpan(" ", Ink.Quiet);
-            AddSpan("◨", view.RightPanel is not null ? Ink.Header : Ink.Quiet, "panel-right");
+            if (elevationWidth > 0)
+            {
+                AddSpan(elevationBadge, elevationInk, "host-elevation");
+                if (showPanelToggles) AddSpan("  ", Ink.Quiet);
+            }
+            if (showPanelToggles)
+            {
+                AddSpan("◧", view.SidePanel is not null ? Ink.Header : Ink.Quiet, "panel-left");
+                AddSpan(" ", Ink.Quiet);
+                AddSpan("◨", view.RightPanel is not null ? Ink.Header : Ink.Quiet, "panel-right");
+            }
         }
 
         zones = zoneList.ToArray();
         var fitted = FitSpans(spans, columns);
         return new(fitted?.Text ?? TerminalText.Clip(string.Concat(spans.Select(s => s.Text)), columns),
             Ink.Header, Spans: fitted);
+    }
+
+    private static (string Badge, Ink Ink) ResolveHeaderElevationBadge(TuiView view, int columns)
+    {
+        if (columns < 36) return ("", Ink.Quiet);
+        if (view.HostIsElevated is not { } hostElevated) return ("", Ink.Quiet);
+        if (view.ClientIsElevated && !hostElevated)
+            return (columns >= 74 ? "⚠ 宿主普通权限" : "⚠ 普通宿主", Ink.ToolWarn);
+        if (!view.ClientIsElevated && hostElevated)
+            return (columns >= 74 ? "⚠ 宿主管理员" : "⚠ 高权宿主", Ink.Error);
+        if (view.ClientIsElevated && hostElevated)
+            return ("⚡ 管理员", Ink.AlertTip);
+        return ("", Ink.Quiet);
     }
 
     private static ScreenRow TabBarRow(IReadOnlyList<FuiTabInfo> tabs, int columns, out MouseZone[] zones)

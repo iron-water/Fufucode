@@ -16,7 +16,7 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
     IFuiPlanSession, IFuiSessionInspector, IFuiStatusProvider, IFuiRuntimeCatalogManagement, IFuiProviderSession,
     IFuiBusyPromptSession, IFuiBusyAttachmentSession, IFuiQueueControlSession, IFuiContextNoteSession,
     IFuiSessionSyncSession, IFuiDialogSession, IFuiExtensionSession, IFuiSubagentControlSession,
-    IFuiAppSettingsSession, IFuiTabSession
+    IFuiAppSettingsSession, IFuiTabSession, IFuiHostControlSession
 {
     private static readonly string NativeBackend = BackendCapabilities.StorageId(BackendId.NativeCSharp);
 
@@ -80,6 +80,9 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
     public string? ThinkingLevel => _remote.State.ThinkingLevel;
     public long? ContextWindow => _remote.State.ContextWindow;
     public string RuntimeLabel => "FUMO";
+    public bool? HostIsElevated => _remote.HostIsElevated;
+    public int? HostPid => _remote.HostPid;
+    public string? HostEpoch => _remote.HostEpoch;
     public int QueuedCount => _remote.State.QueuedCount;
     public bool CanSendImages => _remote.State.CanSendImages;
     public FuiUsageInfo? LiveUsage => _remote.State.Usage is { AssistantMessageCount: > 0 } usage
@@ -455,6 +458,46 @@ internal sealed partial class FumoTuiSession : ITuiSession, IFuiWorkbenchSession
     {
         ThrowIfClosing();
         return FuiHostCalls.Run(() => _remote.ResumeSubagentAsync(jobId, prompt, ct));
+    }
+
+    public async Task<FuiHostElevationSnapshot> ReadHostElevationAsync(CancellationToken ct)
+    {
+        ThrowIfClosing();
+        using var operation = BeginOperation(ct);
+        var clientElevated = HostElevation.IsCurrentProcessElevated();
+        try
+        {
+            var status = await FuiHostCalls.Run(() => _runtime.Host.StatusAsync(operation.Token)).ConfigureAwait(false);
+            HostResourceSnapshot? resources = null;
+            try { resources = await _runtime.Host.ResourcesAsync(operation.Token).ConfigureAwait(false); }
+            catch (Exception ex) when (ex is not OperationCanceledException) { }
+            return new FuiHostElevationSnapshot(
+                ClientElevated: clientElevated,
+                HostElevated: status.IsElevated,
+                HostPid: status.Pid,
+                HostEpoch: status.Epoch,
+                LiveSessions: status.Sessions.Count,
+                ActiveTurns: resources?.ActiveTurns ?? 0,
+                WaitingTurns: resources?.WaitingTurns ?? 0);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return new FuiHostElevationSnapshot(
+                ClientElevated: clientElevated,
+                HostElevated: _remote.HostIsElevated,
+                HostPid: _remote.HostPid,
+                HostEpoch: _remote.HostEpoch,
+                LiveSessions: 0,
+                ActiveTurns: 0,
+                WaitingTurns: 0);
+        }
+    }
+
+    public async Task<HostWelcome> RestartHostAsync(bool force, CancellationToken ct)
+    {
+        ThrowIfClosing();
+        using var operation = BeginOperation(ct);
+        return await FuiHostCalls.Run(() => _runtime.Host.RestartHostAsync(force, operation.Token)).ConfigureAwait(false);
     }
 
     public Task StopAsync(CancellationToken ct)

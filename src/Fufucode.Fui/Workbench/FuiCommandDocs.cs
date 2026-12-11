@@ -145,6 +145,18 @@ internal static class FuiCommandDocs
             ],
             ["/doctor", "/doctor terminal"]),
 
+        ["host"] = new(
+            "查看 FumoHost 宿主权限状态（普通用户 / 管理员）并支持一键重启对齐当前终端权限。",
+            "/host [status|restart [force]]",
+            [
+                "不带参数或 status：弹出宿主权限面板，对比当前终端权限与后台 FumoHost 权限、PID 与活跃回合数。",
+                "restart：平滑重启 FumoHost，使新拉起的宿主继承当前终端权限（运行中有活跃回合时拒绝平滑重启）。",
+                "restart force：强制重启 FumoHost（会中断所有正在运行的回合，随后所有打开的标签页自动重连）。",
+                "提示：AI 工具执行继承 FumoHost 权限；输入框手敲 ! / !! 命令继承当前终端权限。"
+            ],
+            ["/host", "/host status", "/host restart", "/host restart force"],
+            Tip: "当顶栏出现「⚠ 宿主普通权限」或「⚠ 宿主管理员」徽章时，直接鼠标点击即可打开本面板。"),
+
         ["update"] = new(
             "检查 GitHub 新版本、原地热切换安装目录，并在当前终端原地重附着到新版 FUI。",
             "/update [check|apply|relaunch] [--from <归档>] [--sha256 <hex>] [--component <all|fui|host|cli|app>] [--repo <owner/repo>] [--force]",

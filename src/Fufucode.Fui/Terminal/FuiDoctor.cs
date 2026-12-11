@@ -4,6 +4,7 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
 using Fufucode.Core.Backend;
+using Fufucode.Core.Hosting;
 using Fufucode.Core.Shell;
 using Fufucode.Core.Updates;
 
@@ -63,7 +64,8 @@ internal sealed record FuiDoctorLiveSnapshot(
     string BrowserRelayStatus,
     string DiagramAndMathStatus,
     string GitStatus,
-    string? AppProxyUrl);
+    string? AppProxyUrl,
+    string? HostElevationStatus = null);
 
 internal interface IFuiDoctorSession
 {
@@ -140,6 +142,9 @@ internal static class FuiDoctor
         Row("操作系统", $"{RuntimeInformation.OSDescription} ({RuntimeInformation.OSArchitecture})");
         Row(".NET 运行时", $"{RuntimeInformation.FrameworkDescription} · 进程架构 {RuntimeInformation.ProcessArchitecture}");
         Row("进程状态", CollectProcessSummary());
+        Row("权限状态", !string.IsNullOrWhiteSpace(live?.HostElevationStatus)
+            ? live.HostElevationStatus
+            : $"当前终端 {HostElevation.Label(HostElevation.IsCurrentProcessElevated())}");
         if (!string.IsNullOrWhiteSpace(Environment.ProcessPath))
             Row("可执行文件", Environment.ProcessPath);
         Row("网络代理", FormatProxySummary(live?.AppProxyUrl, environment));

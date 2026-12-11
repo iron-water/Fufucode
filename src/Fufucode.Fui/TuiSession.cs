@@ -55,7 +55,9 @@ internal sealed record TuiView(string Project, string Session, string Model, str
     int ComposerPreviewScroll = 0,
     string MarkdownPreviewKey = "Alt+M",
     double? LiveTokensPerSecond = null,
-    double? LastTurnTokensPerSecond = null);
+    double? LastTurnTokensPerSecond = null,
+    bool ClientIsElevated = false,
+    bool? HostIsElevated = null);
 
 internal abstract record TuiEvent
 {
@@ -192,6 +194,24 @@ internal interface IFuiStatusProvider
     long? ContextTokens => null;
     FuiUsageInfo? LiveUsage => null;
     string? SessionTitle => null;
+    bool? HostIsElevated => null;
+    int? HostPid => null;
+    string? HostEpoch => null;
+}
+
+internal sealed record FuiHostElevationSnapshot(
+    bool ClientElevated,
+    bool HostElevated,
+    int HostPid,
+    string HostEpoch,
+    int LiveSessions,
+    int ActiveTurns,
+    int WaitingTurns);
+
+internal interface IFuiHostControlSession
+{
+    Task<FuiHostElevationSnapshot> ReadHostElevationAsync(CancellationToken ct);
+    Task<Fufucode.Core.Hosting.HostWelcome> RestartHostAsync(bool force, CancellationToken ct);
 }
 
 internal interface IFuiProviderSession

@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text;
 using System.Threading.Channels;
 using Fufucode.App.Abstractions;
+using Fufucode.Core.Hosting;
 using Fufucode.Core.Reading;
 
 namespace Fufucode.Fui;
@@ -142,6 +143,7 @@ internal sealed partial class TuiController
         SeedAgentActivityFromSession(session);
         AttachExtensionInteraction(session);
         InitTabs();
+        CheckHostElevationMismatch();
     }
 
     public bool Dirty { get; private set; } = true;
@@ -271,7 +273,9 @@ internal sealed partial class TuiController
         ComposerPreviewScroll: _composerPreviewScroll,
         MarkdownPreviewKey: MarkdownPreviewKeyHint,
         LiveTokensPerSecond: _tokenSpeed.LiveTokensPerSecond,
-        LastTurnTokensPerSecond: _tokenSpeed.LastTurnTokensPerSecond);
+        LastTurnTokensPerSecond: _tokenSpeed.LastTurnTokensPerSecond,
+        ClientIsElevated: HostElevation.IsCurrentProcessElevated(),
+        HostIsElevated: statusProvider?.HostIsElevated);
     }
 
     private double NowSeconds() => _clock() / 1000.0;
@@ -406,6 +410,7 @@ internal sealed partial class TuiController
                         _unseenLines++;
                     break;
                 case TuiEvent.Status s:
+                    if (!_drainingBackgroundTab) CheckHostElevationMismatch();
                     if (s.Busy)
                     {
                         _busySince ??= Stopwatch.GetTimestamp();
@@ -508,6 +513,7 @@ internal sealed partial class TuiController
                     break;
                 case TuiEvent.HistorySynced synced:
                     ApplySyncedHistory(synced);
+                    if (!_drainingBackgroundTab) CheckHostElevationMismatch();
                     break;
             }
         }
@@ -1738,6 +1744,9 @@ internal sealed partial class TuiController
                 return;
             case "rename":
                 if (_job is null) HandleBareRename(fromMouse: true);
+                return;
+            case "host-elevation":
+                if (_job is null) OpenHostElevationDialog();
                 return;
             case "move" or "resume" or "model":
                 if (_job is null && FuiCommands.Get(action) is { } cmd && CanRun(cmd)) Run(cmd, "");
